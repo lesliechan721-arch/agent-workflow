@@ -125,10 +125,10 @@ const TEST_PLATFORM_ORDER: readonly PlatformTarget[] = ['codex', 'claude'];
 // halve the explicitly independent file intervals. With ~147s pack smoke on
 // shard 1, moving the two costly toolkit shards predicts 212/195/186s rather
 // than 312/192/90s (test execution + pack smoke, not end-to-end job wall-time).
+// dev-workflow has a single test file and uses the default Node shard order.
 const WINDOWS_CI_NODE_TEST_SHARDS: ReadonlyMap<string, readonly [number, number, number]> = new Map([
   ['agent-skill-toolkit', [1, 3, 2]],
   ['aw-development-toolkit', [3, 1, 2]],
-  ['dev-workflow', [1, 3, 2]],
   ['git-toolkit', [3, 2, 1]],
 ]);
 
