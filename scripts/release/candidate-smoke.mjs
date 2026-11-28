@@ -268,6 +268,7 @@ async function checkCatalog(root, bundleRoot, candidate, env, record) {
   record('catalog-dependencies');
   const { supportsPlatform } = await candidateCliImport(root, 'utils/platform-support');
   const { readMarketplaceManifestAtPath } = await candidateCliImport(root, 'utils/marketplace');
+  const { resolveStaticPlatformResourceRoot } = await candidateCliImport(root, 'utils/component-resources');
   for (const platform of ['codex', 'claude']) {
     const platformManifest = await readMarketplaceManifestAtPath(path.join(snapshot, platform === 'codex' ? '.agents/plugins/marketplace.json' : '.claude-plugin/marketplace.json'));
     const projected = marketplace.projectMarketplaceManifestForPlatform(platformManifest, platform);
@@ -275,7 +276,8 @@ async function checkCatalog(root, bundleRoot, candidate, env, record) {
     assert.deepEqual(projected.plugins.map((plugin) => plugin.name).sort(), plugins.filter((plugin) => supportsPlatform(plugin.manifest, platform)).map((plugin) => plugin.manifest.name).sort());
     let skillCount = 0;
     for (const plugin of plugins.filter((entry) => supportsPlatform(entry.manifest, platform))) {
-      const staticRoot = path.join(plugin.rootDir, platform, 'skills');
+      const resourceRoot = await resolveStaticPlatformResourceRoot(plugin.rootDir, platform);
+      const staticRoot = path.join(resourceRoot, 'skills');
       const staticSkills = await fs.readdir(staticRoot).catch((error) => { if (error.code === 'ENOENT') return []; throw error; });
       const dynamic = (plugin.manifest.artifacts?.targets ?? []).filter((target) => target.platform === platform && target.target === `${platform}.skill` && target.scopes.includes('user'));
       const selections = [...staticSkills.map((skill) => ({ skill, targetId: null })), ...dynamic.map((target) => ({ skill: target.skillKey, targetId: target.id }))];

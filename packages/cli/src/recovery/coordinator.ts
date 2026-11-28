@@ -25,7 +25,7 @@ import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, prepareNativeCliE
 import { portableRecoveryLayout, type PortableAgent } from '../portable/recovery-layout.js';
 import { canonicalizePathThroughExistingAncestor, resolveClaudeProjectKey, resolveCodexProjectKey } from '../utils/state-paths.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
-import { CatalogPreparationReadScope, catalogOperationBindingsMatch, selectCatalogOperationContext, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
+import { CatalogPreparationReadScope, catalogOperationBindingsMatch, recheckCatalogClosureForCommit, selectCatalogOperationContext, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
 import {
   activateCatalogSourceGeneration,
@@ -1216,7 +1216,7 @@ export function blockScopedRecoveryBeforeExecution(receipt: RecoveryReceipt, blo
 
 async function recheckPortableRecovery(plan: RecoveryPlan, groups: readonly PortablePreparation[] = plan.portableGroups,
   progress?: CheckedPortableProgress,
-  readScope = new CatalogPreparationReadScope({ env: plan.context.env, signal: plan.runtime.signal })): Promise<RecoveryDiagnostic | undefined> {
+  readScope?: CatalogPreparationReadScope): Promise<RecoveryDiagnostic | undefined> {
   const executable = groups.filter(({ options }) => !options.agents.every((agent) => pair(plan, options.selector, agent)?.blockers.length));
   const providers = new Set(executable.flatMap((group) => plan.options.portableProviderChecks?.get(group.options.selector) ?? []));
   const inspections = [
@@ -1225,17 +1225,45 @@ async function recheckPortableRecovery(plan: RecoveryPlan, groups: readonly Port
     ...providers,
   ];
   if (!inspections.length) return;
-  const active = new Map<string, Promise<CatalogOperationContext>>();
+  const useClosureRecheck = readScope === undefined;
+  const fallbackScope = readScope ?? new CatalogPreparationReadScope({ env: plan.context.env, signal: plan.runtime.signal });
+  const closurePluginsBySource = new Map<string, Set<string>>();
+  if (useClosureRecheck) {
+    for (const prepared of inspections) {
+      if (prepared.mode !== 'deploy' || !prepared.options.catalogOperationContext) continue;
+      const parsed = parsePluginId(prepared.options.selector);
+      if (!parsed.sourceId) continue;
+      let set = closurePluginsBySource.get(parsed.sourceId);
+      if (!set) { set = new Set(); closurePluginsBySource.set(parsed.sourceId, set); }
+      set.add(parsed.pluginName);
+    }
+  }
+  const active = new Map<string, Promise<{ current: CatalogOperationContext | undefined; scope: CatalogPreparationReadScope }>>();
   const problems = await mapInstallReads(inspections, async (prepared) => {
     let current: CatalogOperationContext | undefined;
-    const sourceId = parsePluginId(prepared.options.selector).sourceId;
+    let effectiveScope = fallbackScope;
+    const parsedSelector = parsePluginId(prepared.options.selector);
+    const sourceId = parsedSelector.sourceId;
     const reviewed = prepared.options.catalogOperationContext;
     if (sourceId && reviewed && prepared.mode === 'deploy') {
       try {
-        let pending = active.get(sourceId);
-        if (!pending) { pending = readScope.resolve({ sourceIds: [sourceId] }, true); active.set(sourceId, pending); }
-        current = await pending;
         const original = selectCatalogOperationContext(reviewed, [sourceId]);
+        let pending = active.get(sourceId);
+        if (!pending) {
+          pending = useClosureRecheck
+            ? recheckCatalogClosureForCommit({
+                env: plan.context.env,
+                signal: plan.runtime.signal,
+                sourceId,
+                original,
+                closurePluginNames: [...(closurePluginsBySource.get(sourceId) ?? [parsedSelector.pluginName])],
+              }).then((result) => ({ current: result.current, scope: result.readScope }))
+            : fallbackScope.resolve({ sourceIds: [sourceId] }, true).then((ctx) => ({ current: ctx, scope: fallbackScope }));
+          active.set(sourceId, pending);
+        }
+        const resolved = await pending;
+        current = resolved.current;
+        effectiveScope = resolved.scope;
         if (!catalogOperationBindingsMatch(original, current)) {
           return diagnostic('operationReviewStale');
         }
@@ -1244,7 +1272,7 @@ async function recheckPortableRecovery(plan: RecoveryPlan, groups: readonly Port
       }
     }
     const checked = await inspectPortableRecovery({ ...prepared.options, catalogOperationContext: current,
-      signal: plan.runtime.signal }, readScope);
+      signal: plan.runtime.signal }, effectiveScope);
     // The provider ran first. Its original missing state is never sufficient for a consumer.
     if (providers.has(prepared) && !isHealthyPortableProvider(checked)
       || !await portableReviewMatches(prepared, checked, progress?.completed)) return diagnostic('operationReviewStale');

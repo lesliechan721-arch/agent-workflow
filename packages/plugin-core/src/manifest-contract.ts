@@ -10,6 +10,10 @@ import {
   normalizeAwCapabilities,
 } from './aw-capabilities.js';
 import {
+  hasBundlePlatformOverride,
+  type CatalogBundleLayoutMode,
+} from './bundle-platform-layout.js';
+import {
   normalizePluginManifestSchemaVersion,
   PLUGIN_MANIFEST_SCHEMA_VERSION,
   SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION,
@@ -2010,18 +2014,28 @@ export async function validatePlatformManifestProjection(
   plugin: PluginMeta,
   platform: PlatformName,
   rawManifest: unknown,
+  layoutMode: CatalogBundleLayoutMode = 'legacy-expanded',
 ): Promise<PlatformPluginManifest> {
   const expected: PlatformPluginManifest = createPlatformManifestBase(plugin);
   const projectedPaths: string[] = [];
+  const usePlatformPrefix = layoutMode === 'legacy-expanded'
+    ? true
+    : await hasBundlePlatformOverride(plugin.rootDir, platform);
   if (plugin.manifest.skills) {
-    const projected = platformBundlePath(plugin.manifest.skills, platform);
+    const projected = usePlatformPrefix
+      ? platformBundlePath(plugin.manifest.skills, platform)
+      : plugin.manifest.skills;
     if (await isProjectedDirectory(plugin, projected)) {
       expected.skills = projected;
       projectedPaths.push(projected);
+    } else if (layoutMode === 'shared-platform') {
+      throw new Error(`Invalid ${platform} platform manifest projection: missing ${projected}.`);
     }
   }
   if (plugin.manifest.mcpServers) {
-    expected.mcpServers = platformBundlePath(plugin.manifest.mcpServers, platform);
+    expected.mcpServers = usePlatformPrefix
+      ? platformBundlePath(plugin.manifest.mcpServers, platform)
+      : plugin.manifest.mcpServers;
     projectedPaths.push(expected.mcpServers);
   }
   const canonicalExpected = JSON.parse(JSON.stringify(expected)) as PlatformPluginManifest;

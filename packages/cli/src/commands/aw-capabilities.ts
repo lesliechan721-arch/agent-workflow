@@ -64,6 +64,7 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.review-preparation.v2',
   'aw.review-inspection.v3',
   'aw.catalog-snapshot.v7',
+  'aw.catalog-shared-platform-bundle.v1',
   'aw.self-check.v2',
   'aw.plugin-recovery.v2',
 ] as const satisfies readonly RegisteredAwCapabilityId[]

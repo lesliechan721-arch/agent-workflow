@@ -4,7 +4,7 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
 import fs from 'fs-extra';
-import { isPlatformTarget, PLATFORM_TARGETS, resolveSupportedPlatforms, validateCatalogPluginClosureComplete, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { isPlatformTarget, PLATFORM_TARGETS, resolveCatalogBundleLayoutMode, resolveSupportedPlatforms, validateCatalogPluginClosureComplete, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { COMPONENT_KINDS, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
 import { createIsolatedSkillEnv, materializeProfilePluginComponents, prepareSkillPluginBundle, type ComponentPreparationBinding } from '../review/skill-materialization.js';
 
@@ -376,7 +376,11 @@ export async function recheckPortableCatalogBindingInput(
     || generation.snapshotDigest !== prepared.snapshotDigest) return undefined;
   const source = { ...generation, rootDir: generation.snapshotPath };
   const entries = resolvePortableCatalogClosureEntries(source, selector.pluginName);
-  const plugins = await validateCatalogPluginClosureComplete(source.rootDir, entries).catch((cause: unknown) => {
+  const plugins = await validateCatalogPluginClosureComplete(
+    source.rootDir,
+    entries,
+    resolveCatalogBundleLayoutMode(source.manifest),
+  ).catch((cause: unknown) => {
     throw new CatalogGenerationError({
       code: 'catalogGenerationMetadataInvalid',
       sourceId: source.sourceId,

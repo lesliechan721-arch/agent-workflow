@@ -5,6 +5,7 @@ import fs from 'fs-extra';
 import {
   getComponentFeatureRequirements,
   isSkillAgentReferenceMarkdown,
+  resolveBundlePlatformRoot,
   scanSkillAgentReferences,
   SKILL_AGENT_PLACEHOLDER_CAPABILITY,
   parseAwPluginRequirementsReceipt,
@@ -154,8 +155,7 @@ export async function resolvePlatformComponentResources(plugin: PluginMeta): Pro
 }
 
 export async function resolveStaticPlatformResourceRoot(pluginRoot: string, platform: PlatformTarget): Promise<string> {
-  const platformRoot = path.join(pluginRoot, platform);
-  return await fs.pathExists(platformRoot) ? platformRoot : pluginRoot;
+  return (await resolveBundlePlatformRoot(pluginRoot, platform, {})).resourceRoot;
 }
 
 /** Read only the bundle bytes used by the admitted static components. */

@@ -245,15 +245,9 @@ describe('catalog runtime projection', () => {
       .resolves.toMatchObject({
         requires: { aw: { capabilities: expect.arrayContaining(['aw.review-inspection.v3']) } },
       });
-    for (const receiptPath of [
-      'claude/skills/demo/aw-plugin-requirements.json',
-      'codex/skills/demo/aw-plugin-requirements.json',
-      'generic/skills/demo/aw-plugin-requirements.json',
-    ]) {
-      await expect(fs.readJson(path.join(outputRoot, receiptPath))).resolves.toMatchObject({
-        requiredCapabilities: expect.arrayContaining(['aw.review-inspection.v3']),
-      });
-    }
+    await expect(fs.readJson(path.join(outputRoot, 'skills/demo/aw-plugin-requirements.json'))).resolves.toMatchObject({
+      requiredCapabilities: expect.arrayContaining(['aw.review-inspection.v3']),
+    });
   });
 
   it('propagates artifact runtime import capabilities without a Skill runtime import', async () => {
@@ -381,13 +375,9 @@ describe('catalog runtime projection', () => {
     });
 
     expect(receivedImportPath).not.toBe('');
-    await expect(fs.readFile(path.join(outputRoot, 'codex', 'skills', 'demo', 'references', 'provider.json'), 'utf8'))
+    await expect(fs.readFile(path.join(outputRoot, 'skills', 'demo', 'references', 'provider.json'), 'utf8'))
       .resolves.toBe('{"provider":1}\n');
-    await expect(fs.readFile(path.join(outputRoot, 'claude', 'skills', 'demo', 'references', 'provider.json'), 'utf8'))
-      .resolves.toBe('{"provider":1}\n');
-    await expect(fs.readFile(path.join(outputRoot, 'codex', 'skills', 'demo', 'assets', 'generated.txt'), 'utf8'))
-      .resolves.toBe('generated\n');
-    await expect(fs.readFile(path.join(outputRoot, 'claude', 'skills', 'demo', 'assets', 'generated.txt'), 'utf8'))
+    await expect(fs.readFile(path.join(outputRoot, 'skills', 'demo', 'assets', 'generated.txt'), 'utf8'))
       .resolves.toBe('generated\n');
     expect(result.runtimeProjection.buildImports).toMatchObject([{
       provider: 'provider',
@@ -414,7 +404,7 @@ describe('catalog runtime projection', () => {
     expect(changedResult.runtimeProjection.skillRuntimeFiles[0]?.sourceDigest)
       .not.toBe(result.runtimeProjection.skillRuntimeFiles[0]?.sourceDigest);
     await expect(fs.readFile(
-      path.join(root, 'changed-bundle', 'codex', 'skills', 'demo', 'references', 'provider.json'),
+      path.join(root, 'changed-bundle', 'skills', 'demo', 'references', 'provider.json'),
       'utf8',
     )).resolves.toBe('{"provider":2}\n');
   });

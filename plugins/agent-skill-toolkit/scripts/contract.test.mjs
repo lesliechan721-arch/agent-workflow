@@ -13,8 +13,13 @@ const skills = [
   'audit-agent-skill-evals',
 ];
 
+function runtimeSkillsRoot(platform) {
+  const override = path.join(root, platform, 'skills');
+  return existsSync(override) ? override : path.join(root, 'skills');
+}
+
 function runtimeSkill(platform, name) {
-  return path.join(root, platform, 'skills', name);
+  return path.join(runtimeSkillsRoot(platform), name);
 }
 
 test('publishes two model-callable Skills with valid public metadata', () => {
@@ -22,7 +27,7 @@ test('publishes two model-callable Skills with valid public metadata', () => {
   assert.equal(manifest.name, 'agent-skill-toolkit');
   assert.ok(!(manifest.requires?.aw?.capabilities ?? []).includes('aw.review-publication.v1'));
   for (const platform of ['codex', 'claude']) {
-    assert.deepEqual(readdirSync(path.join(root, platform, 'skills')).sort(), [...skills].sort());
+    assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), [...skills].sort());
     for (const skill of skills) {
       const frontmatter = readFileSync(path.join(runtimeSkill(platform, skill), 'SKILL.md'), 'utf8')
         .split(/^---\s*$/mu)[1].split(/\r?\n/u).map(line => line.trim());

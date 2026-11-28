@@ -1583,7 +1583,7 @@ describe('authoring tools', () => {
     expect(developmentReport.checks[0]).not.toHaveProperty('targetVersion');
     expect(developmentReport.checks[0]).not.toHaveProperty('releaseIntentFiles');
     expect(developmentReport.checks[0].changedPaths).toContain(
-      'codex/skills/versioned-skill/SKILL.md',
+      'skills/versioned-skill/SKILL.md',
     );
 
     const changedManifest = await fs.readJson(manifestPath);
@@ -1940,8 +1940,7 @@ describe('authoring tools', () => {
       status: 'versionBumped',
       productionChanged: true,
       changedPaths: expect.arrayContaining([
-        'codex/skills/consumer-skill/references/standard.txt',
-        'claude/skills/consumer-skill/references/standard.txt',
+        'skills/consumer-skill/references/standard.txt',
       ]),
     });
 
@@ -3354,13 +3353,12 @@ describe('authoring tools', () => {
       runtimeResolver: createCatalogRuntimeImportResolver([validProvider, validConsumer]),
     })).resolves.toMatchObject({ outputRoot: validBundle });
     await expect(fs.readFile(
-      path.join(validBundle, 'codex', 'skills', 'demo', 'references', 'shared.txt'),
+      path.join(validBundle, 'skills', 'demo', 'references', 'shared.txt'),
       'utf8',
     )).resolves.toBe(providerBytes);
-    await expect(fs.readFile(
-      path.join(validBundle, 'generic', 'skills', 'demo', 'references', 'shared.txt'),
-      'utf8',
-    )).resolves.toBe(providerBytes);
+    await expect(fs.pathExists(
+      path.join(validBundle, 'claude', 'skills', 'demo', 'references', 'shared.txt'),
+    )).resolves.toBe(false);
   });
 
   it('aw dev plugin validate prepares static and dynamic generic Skills with verified runtime imports', async () => {
@@ -3458,7 +3456,7 @@ describe('authoring tools', () => {
         const outputRoot=path.join(root,'literal-bundle');
         await bundleLocalPlugin(consumer,outputRoot,{runtimeResolver:createCatalogRuntimeImportResolver([provider,consumer])});
         const runtime=scenario==='literal-runtime-text'
-          ? path.join(outputRoot,'generic/skills/portable-static/references/runtime.txt')
+          ? path.join(outputRoot,'skills/portable-static/references/runtime.txt')
           : path.join(outputRoot,'.agents-plugin/runtime-imports/runtime');
         await expect(fs.readFile(runtime,'utf8')).resolves.toBe(
           scenario==='literal-runtime-text'?'{{literal-runtime}}\n':'{{literal-provider-runtime}}\n');

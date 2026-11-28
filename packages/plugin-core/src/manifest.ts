@@ -105,5 +105,6 @@ export {
   type PlatformAgentNaming, type PlatformAgentNamingMode,
 } from './platform-agent-naming.js'
 export * from './plugin-components.js'
+export * from './bundle-platform-layout.js'
 
 export * from './hook-handlers.js';

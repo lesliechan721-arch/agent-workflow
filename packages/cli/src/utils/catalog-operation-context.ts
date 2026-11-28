@@ -1,3 +1,9 @@
+import {
+  resolveCatalogBundleLayoutMode,
+  validateCatalogPluginClosureComplete,
+  type CatalogBundleLayoutMode,
+  type CatalogManifestV7Entry,
+} from '@lesliechan721/aw-plugin-core';
 import type {
   CatalogGenerationSet,
   CatalogSourceId,
@@ -9,6 +15,7 @@ import {
   createCatalogPreparationStoreKey,
   resolveActiveCatalogGeneration,
   resolveCatalogGenerationSet,
+  resolveCatalogManifestSourcesForCommit,
 } from './catalog-generation-resolver.js';
 import {
   readCatalogGenerationControlSnapshot,
@@ -37,13 +44,27 @@ export interface ResolveCatalogOperationContextOptions {
 
 type PreparationCatalogOptions = Pick<ResolveCatalogOperationContextOptions, 'sourceIds' | 'configSnapshot'>;
 
+interface ValidatedClosureBinding {
+  snapshotRoot: string;
+  logicalIdentity: string;
+  snapshotDigest: string;
+  manifestDigest: string;
+  layoutMode: CatalogBundleLayoutMode;
+  validatedPlugins: Set<string>;
+  entriesByName: Map<string, CatalogManifestV7Entry>;
+}
+
 /** Bound Active evidence may be used by consumers of a single read-only preparation. */
 export class CatalogPreparationReadScope {
   readonly #options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
   readonly #validatedStoreEntries = new Map<string, CatalogStoreEntry>();
   readonly #validatingStoreEntries = new Map<string, Promise<CatalogStoreEntry>>();
   readonly #bindings = new WeakMap<CatalogSourceResolution,
-    Pick<CatalogSourceResolution, 'sourceId' | 'sourceIdentity' | 'requestedRef' | 'resolvedCommit'> & { key: string; entry: CatalogStoreEntry }>();
+    Pick<CatalogSourceResolution, 'sourceId' | 'sourceIdentity' | 'requestedRef' | 'resolvedCommit'> & {
+      key?: string;
+      entry?: CatalogStoreEntry;
+      closure?: ValidatedClosureBinding;
+    }>();
 
   constructor(options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal }) {
     this.#options = { env: options.env, signal: options.signal };
@@ -93,22 +114,145 @@ export class CatalogPreparationReadScope {
     return { active, sessionEntry, reused: entry === previous?.entry };
   }
 
+  registerValidatedClosure(source: CatalogSourceResolution, closure: ValidatedClosureBinding): void {
+    const { sourceId, sourceIdentity, requestedRef, resolvedCommit } = source;
+    this.#bindings.set(source, { sourceId, sourceIdentity, requestedRef, resolvedCommit, closure });
+  }
+
   static async validateEntries(readScope: CatalogPreparationReadScope | undefined, source: CatalogSourceResolution,
     pluginNames?: readonly string[]): Promise<void> {
     const signal = readScope ? readScope.#options.signal : undefined;
     signal?.throwIfAborted();
     const binding = readScope ? readScope.#bindings.get(source) : undefined;
-    if (binding?.entry.validateEntries && binding.sourceId === source.sourceId
-      && binding.sourceIdentity === source.sourceIdentity && binding.requestedRef === source.requestedRef
-      && binding.resolvedCommit === source.resolvedCommit && binding.entry.snapshotRoot === source.rootDir
+    const matchesBinding = binding !== undefined
+      && binding.sourceId === source.sourceId
+      && binding.sourceIdentity === source.sourceIdentity
+      && binding.requestedRef === source.requestedRef
+      && binding.resolvedCommit === source.resolvedCommit;
+    if (matchesBinding && binding.entry?.validateEntries
+      && binding.entry.snapshotRoot === source.rootDir
       && binding.entry.metadata.logicalIdentity === source.logicalIdentity
       && binding.entry.metadata.snapshotDigest === source.snapshotDigest
       && binding.entry.metadata.manifestDigest === source.manifestDigest) {
       await binding.entry.validateEntries(pluginNames);
+    } else if (matchesBinding && binding.closure && pluginNames && pluginNames.length > 0
+      && binding.closure.snapshotRoot === source.rootDir
+      && binding.closure.logicalIdentity === source.logicalIdentity
+      && binding.closure.snapshotDigest === source.snapshotDigest
+      && binding.closure.manifestDigest === source.manifestDigest) {
+      const missing = collectTransitiveClosureNames(binding.closure.entriesByName, pluginNames)
+        .filter((name) => !binding.closure!.validatedPlugins.has(name));
+      if (missing.length > 0) {
+        const missingEntries = missing.map((name) => {
+          const entry = binding.closure!.entriesByName.get(name);
+          if (!entry) throw new Error(`Catalog plugin ${JSON.stringify(name)} does not exist.`);
+          return entry;
+        });
+        await validateCatalogPluginClosureComplete(source.rootDir, missingEntries, binding.closure.layoutMode);
+        for (const name of missing) binding.closure.validatedPlugins.add(name);
+      }
     } else if (pluginNames) await validateCatalogSnapshotPluginEntriesComplete(source.rootDir, pluginNames);
     else await validateCatalogSnapshotComplete(source.rootDir);
     signal?.throwIfAborted();
   }
+}
+
+function collectTransitiveClosureNames(
+  entriesByName: ReadonlyMap<string, CatalogManifestV7Entry>,
+  roots: readonly string[],
+): string[] {
+  const visited = new Set<string>();
+  const ordered: string[] = [];
+  const visit = (name: string): void => {
+    if (visited.has(name)) return;
+    visited.add(name);
+    const entry = entriesByName.get(name);
+    if (entry) {
+      for (const dependency of entry.dependencies) visit(dependency);
+    }
+    ordered.push(name);
+  };
+  for (const name of roots) visit(name);
+  return ordered;
+}
+
+/**
+ * 写间实时闭包复检（策略 B：不遍历无关插件，同时保留完整 control/ref 绑定）：
+ * 1. 重读 catalog-sources.json、catalog-state.json、Store metadata.json、.aw-generated.json、catalog-manifest.json 摘要与能力兼容；
+ * 2. 严格比对 catalogOperationBindingsMatch(original, current)，漂移即返回交由调用方判 stale；
+ * 3. 对 closurePluginNames 及其传递依赖闭包执行 validateCatalogPluginClosureComplete(..., layoutMode)；
+ * 4. 将已验闭包写入新 closureReadScope.#bindings，防止下游静默退化为整库扫描。
+ */
+export async function recheckCatalogClosureForCommit(options: {
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  sourceId: string;
+  original: CatalogOperationContext;
+  closurePluginNames: readonly string[];
+}): Promise<{ current: CatalogOperationContext | undefined; readScope: CatalogPreparationReadScope }> {
+  const env = options.env ?? process.env;
+  options.signal?.throwIfAborted();
+  const readScope = new CatalogPreparationReadScope({ env, signal: options.signal });
+  const preparedSource = options.original.generationSet.sources.find((source) => source.sourceId === options.sourceId);
+  if (!preparedSource) {
+    const current = await readScope.resolve({ sourceIds: [options.sourceId] }, true);
+    return { current, readScope };
+  }
+  const control = await readCatalogGenerationControlSnapshot({ env });
+  options.signal?.throwIfAborted();
+  const sources = await resolveCatalogManifestSourcesForCommit({
+    sourceIds: [options.sourceId],
+    env,
+    preparedSource,
+  });
+  options.signal?.throwIfAborted();
+  if (!sources || sources.length === 0) {
+    return { current: undefined, readScope };
+  }
+  const primarySourceId = control.configSnapshot.config.sources.find((source) => source.primary)?.id ?? options.sourceId;
+  const generationSet: CatalogGenerationSet = {
+    configDigest: control.configSnapshot.digest,
+    primarySourceId,
+    sources,
+    generationSetDigest: calculateCatalogGenerationSetDigest(control.configSnapshot.digest, primarySourceId, sources),
+  };
+  const current = await createContext({ generationSet, control, signal: options.signal });
+  if (!catalogOperationBindingsMatch(options.original, current)) {
+    return { current, readScope };
+  }
+  const generation = sources.find((source) => source.sourceId === options.sourceId);
+  const resolution = current.catalog.sources.find((source) => source.sourceId === options.sourceId)?.resolution;
+  if (!generation || !resolution) {
+    return { current: undefined, readScope };
+  }
+  const entriesByName = new Map(generation.manifest.entries.map((entry) => [entry.name, entry]));
+  const closureNames = collectTransitiveClosureNames(entriesByName, options.closurePluginNames);
+  const closureEntries = closureNames.flatMap((name) => {
+    const entry = entriesByName.get(name);
+    return entry ? [entry] : [];
+  });
+  const layoutMode = resolveCatalogBundleLayoutMode(generation.manifest);
+  if (closureEntries.length > 0) {
+    await validateCatalogPluginClosureComplete(generation.snapshotPath, closureEntries, layoutMode).catch((cause: unknown) => {
+      throw new CatalogGenerationError({
+        code: 'catalogGenerationMetadataInvalid',
+        sourceId: generation.sourceId,
+        message: 'Catalog store snapshot is damaged. Remove the damaged store entry and run aw source sync.',
+        cause,
+      });
+    });
+  }
+  options.signal?.throwIfAborted();
+  readScope.registerValidatedClosure(resolution, {
+    snapshotRoot: resolution.rootDir,
+    logicalIdentity: resolution.logicalIdentity,
+    snapshotDigest: resolution.snapshotDigest,
+    manifestDigest: resolution.manifestDigest,
+    layoutMode,
+    validatedPlugins: new Set(closureEntries.map((entry) => entry.name)),
+    entriesByName,
+  });
+  return { current, readScope };
 }
 
 /** Full Active binding, not just the logical generation set digest (which omits ref/commit). */

@@ -523,7 +523,10 @@ describe('build smoke', () => {
           contentDigest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
         }))),
     });
-    expect(catalogManifest.requires.aw.capabilities).toEqual(['aw.catalog-snapshot.v7']);
+    expect(catalogManifest.requires.aw.capabilities).toEqual([
+      'aw.catalog-shared-platform-bundle.v1',
+      'aw.catalog-snapshot.v7',
+    ]);
     expect(catalogManifest.entries.every((entry) =>
       entry.requires.aw.capabilities.includes('aw.plugin-manifest.v4'))).toBe(true);
     for (const plugin of ['agent-explore', 'agent-advisor']) {

@@ -176,8 +176,8 @@ describe('Skill materialization', () => {
         const plugin = { ...prepared.bundlePlugin, sourceId: 'fixture', sourceIdentity: `sha256:${'a'.repeat(64)}` };
         if (scenario === 'missing-capability') {
           plugin.manifest.requires = { aw: { capabilities: [] } };
-          await fs.remove(path.join(prepared.bundleRoot, 'codex/skills/consumer/aw-plugin-requirements.json'));
-          await fs.remove(path.join(prepared.bundleRoot, 'codex/skills/independent/aw-plugin-requirements.json'));
+          await fs.remove(path.join(prepared.bundleRoot, 'skills/consumer/aw-plugin-requirements.json'));
+          await fs.remove(path.join(prepared.bundleRoot, 'skills/independent/aw-plugin-requirements.json'));
         }
         const result = finalize({ plugin, platform: 'codex', root, env });
         if (scenario === 'empty-routes') {
@@ -329,14 +329,14 @@ describe('Skill materialization', () => {
       env,
     });
     expect(prepared.bundlePlugin.rootDir).toBe(prepared.bundleRoot);
-    await expect(fs.readJson(path.join(prepared.bundleRoot, 'codex', 'skills', 'demo', 'references', 'environment.json'))).resolves.toEqual({
+    await expect(fs.readJson(path.join(prepared.bundleRoot, 'skills', 'demo', 'references', 'environment.json'))).resolves.toEqual({
       HOME: env.HOME,
       AW_HOME: env.AW_HOME,
       CODEX_HOME: env.CODEX_HOME,
       CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR,
       TMPDIR: env.TMPDIR,
     });
-    await expect(fs.readJson(path.join(prepared.bundleRoot, 'codex', 'skills', 'demo', 'references', 'registry.json'))).resolves.toEqual({ source: 'provider' });
+    await expect(fs.readJson(path.join(prepared.bundleRoot, 'skills', 'demo', 'references', 'registry.json'))).resolves.toEqual({ source: 'provider' });
     await prepared.cleanup();
     await expect(fs.pathExists(prepared.bundleRoot)).resolves.toBe(false);
   });

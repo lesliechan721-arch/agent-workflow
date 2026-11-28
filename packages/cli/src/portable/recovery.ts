@@ -4,7 +4,13 @@ import { isPortablePlatformTarget, PORTABLE_PLATFORM_TARGETS, type ComponentUnme
 import { getPlatformFeatureRegistry, isSkillInvocationFeature, type FeatureRequirement } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
-import { CatalogPreparationReadScope, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
+import {
+  catalogOperationBindingsMatch,
+  CatalogPreparationReadScope,
+  recheckCatalogClosureForCommit,
+  selectCatalogOperationContext,
+  type CatalogOperationContext,
+} from '../utils/catalog-operation-context.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { RecoveryDiagnostic } from '../recovery/receipt.js';
 import { PluginConfigDiagnosticError } from '../utils/plugin-config-diagnostics.js';
@@ -505,9 +511,27 @@ export async function executePortableRecovery(options: {
     const layout = portableRecoveryLayout(prepared.options.context);
     const read = async (): Promise<RecoveryDiagnostic | undefined> => {
       if (options.checkPrewrite) return options.checkPrewrite();
-      const current = cleanup ? await preparePortableCleanup(prepared.cleanupOptions!)
-        : await collectPreparation({ ...prepared.options, signal, catalogOperationContext: undefined }, false,
-            new CatalogPreparationReadScope({ env: prepared.options.context.env, signal }));
+      let current: PortablePreparation;
+      if (cleanup) {
+        current = await preparePortableCleanup(prepared.cleanupOptions!);
+      } else if (prepared.options.catalogOperationContext && parsePluginId(prepared.options.selector).sourceId) {
+        const parsed = parsePluginId(prepared.options.selector);
+        const original = selectCatalogOperationContext(prepared.options.catalogOperationContext, [parsed.sourceId!]);
+        const rechecked = await recheckCatalogClosureForCommit({
+          env: prepared.options.context.env,
+          signal,
+          sourceId: parsed.sourceId!,
+          original,
+          closurePluginNames: [parsed.pluginName],
+        });
+        if (!rechecked.current || !catalogOperationBindingsMatch(original, rechecked.current)) {
+          return { code: 'operationReviewStale', message: 'Portable review inputs changed.' };
+        }
+        current = await collectPreparation({ ...prepared.options, signal, catalogOperationContext: rechecked.current }, false, rechecked.readScope);
+      } else {
+        current = await collectPreparation({ ...prepared.options, signal, catalogOperationContext: undefined }, false,
+          new CatalogPreparationReadScope({ env: prepared.options.context.env, signal }));
+      }
       if (!await portableReviewMatches(prepared, current, progress.completed)) {
         return { code: 'operationReviewStale', message: 'Portable review inputs changed.' };
       }

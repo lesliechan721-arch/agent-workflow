@@ -35,10 +35,16 @@ import { assertPluginDependencyPlatformCoverage, isPlatformTarget, resolveSuppor
 import { validatePortableSkillDirectoriesRoot } from './portable-skill-validation.js';
 import { assertPluginConfigReferenceSchemas } from './plugin-config.js';
 import {
+  CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
   createAwPluginRequirementsReceipt,
   normalizeAwCapabilities,
   parseAwPluginRequirementsReceipt,
 } from './aw-capabilities.js';
+import {
+  hasBundlePlatformOverride,
+  resolveCatalogBundleLayoutMode,
+  type CatalogBundleLayoutMode,
+} from './bundle-platform-layout.js';
 import type { ReservedImportRegistry } from './manifest-contract.js';
 import type {
   CatalogChannel,
@@ -722,15 +728,27 @@ async function expectedCatalogEntry(plugin: PluginMeta, pluginRoot: string, veri
 async function validateBundleRuntimeRequirementsReceipts(
   plugin: PluginMeta,
   pluginRoot: string,
+  layoutMode: CatalogBundleLayoutMode = 'legacy-expanded',
 ): Promise<void> {
   // The transport evidence may precede this complete check. Inspect the
   // current inventory, including directories ignored by input-tree validation.
   const files = await listBundleFiles(pluginRoot);
-  const expectedReceiptPaths = new Set(files.flatMap((relative) =>
-    relative.split('/').length === 4 && isPlatformTarget(relative.split('/')[0])
-      && relative.split('/')[1] === 'skills' && relative.split('/')[3] === 'SKILL.md'
-      ? [path.posix.join(path.posix.dirname(relative), AW_PLUGIN_REQUIREMENTS_RECEIPT_FILENAME)]
-      : []));
+  const expectedReceiptPaths = new Set(files.flatMap((relative) => {
+    const segments = relative.split('/');
+    if (
+      segments.length === 4 && isPlatformTarget(segments[0])
+      && segments[1] === 'skills' && segments[3] === 'SKILL.md'
+    ) {
+      return [path.posix.join(path.posix.dirname(relative), AW_PLUGIN_REQUIREMENTS_RECEIPT_FILENAME)];
+    }
+    if (
+      layoutMode === 'shared-platform'
+      && segments.length === 3 && segments[0] === 'skills' && segments[2] === 'SKILL.md'
+    ) {
+      return [path.posix.join(path.posix.dirname(relative), AW_PLUGIN_REQUIREMENTS_RECEIPT_FILENAME)];
+    }
+    return [];
+  }));
   const actualReceiptPaths = files.filter((relative) =>
     path.posix.basename(relative) === AW_PLUGIN_REQUIREMENTS_RECEIPT_FILENAME);
   for (const relative of expectedReceiptPaths) {
@@ -854,7 +872,14 @@ export async function buildCatalogWorkspace(options: {
         schemaVersion: 7,
         catalogVersion,
         channel,
-        requires: { aw: { capabilities: ['aw.catalog-snapshot.v7'] } },
+        requires: {
+          aw: {
+            capabilities: normalizeAwCapabilities([
+              'aw.catalog-snapshot.v7',
+              CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+            ]),
+          },
+        },
         marketplace: {
           owner: catalogWorkspace.metadata.owner,
           interface: catalogWorkspace.metadata.interface,
@@ -1607,6 +1632,7 @@ export async function readCatalogSnapshotTransport(snapshotDirectory: string): P
   validateEntries(pluginNames?: readonly string[]): Promise<void>;
 }> {
   const { validation, verifiedEntryDigests } = await validateCatalogSnapshotTransportInternal(snapshotDirectory);
+  const layoutMode = resolveCatalogBundleLayoutMode(validation.manifest);
   const entriesByName = new Map(validation.manifest.entries.map((entry) => [entry.name, entry]));
   const checkedPlugins = new Map<string, Promise<PluginMeta>>();
   const entryWidth = 2;
@@ -1621,7 +1647,7 @@ export async function readCatalogSnapshotTransport(snapshotDirectory: string): P
         if (!entry) throw new Error(`Catalog plugin ${JSON.stringify(name)} does not exist.`);
         let checking = checkedPlugins.get(name);
         if (!checking) {
-          checking = bounded(() => validateCatalogPluginEntryComplete(validation.rootDir, entry, verifiedEntryDigests.get(name)))
+          checking = bounded(() => validateCatalogPluginEntryComplete(validation.rootDir, entry, verifiedEntryDigests.get(name), layoutMode))
             .catch((error) => {
               checkedPlugins.delete(name);
               throw error;
@@ -1642,23 +1668,45 @@ async function validateCatalogPluginEntryComplete(
   rootDir: string,
   entry: CatalogManifestV7Entry,
   verifiedDigests?: CatalogEntryDigests,
+  layoutMode: CatalogBundleLayoutMode = 'legacy-expanded',
 ): Promise<PluginMeta> {
   const pluginRoot = path.join(rootDir, 'plugins', entry.name);
   const plugin = await readPluginManifest(pluginRoot, { mode: 'bundle' });
-  await validateBundleRuntimeRequirementsReceipts(plugin, pluginRoot);
+  const supportedPlatforms = resolveSupportedPlatforms(plugin.manifest);
+  await validateBundleRuntimeRequirementsReceipts(plugin, pluginRoot, layoutMode);
   for (const platform of ['claude', 'codex'] as const) {
     const platformManifestPath = path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json');
     const exists = await fs.pathExists(platformManifestPath);
-    if (exists !== resolveSupportedPlatforms(plugin.manifest).has(platform)) {
+    if (exists !== supportedPlatforms.has(platform)) {
       throw new Error(`Catalog plugin ${JSON.stringify(entry.name)} has an inconsistent ${platform} bundle projection.`);
     }
     if (exists) {
       const rawPlatformManifest = await readRegularJson(platformManifestPath, `${platform} plugin manifest`);
-      await validatePlatformManifestProjection(plugin, platform, rawPlatformManifest);
+      await validatePlatformManifestProjection(plugin, platform, rawPlatformManifest, layoutMode);
     }
   }
-  if (plugin.manifest.skills) {
-    const portable = [...resolveSupportedPlatforms(plugin.manifest)]
+  if (layoutMode === 'shared-platform') {
+    const rootEntries = await fs.readdir(pluginRoot, { withFileTypes: true });
+    for (const child of rootEntries) {
+      if (isPlatformTarget(child.name) && !supportedPlatforms.has(child.name)) {
+        throw new Error(`Catalog plugin ${JSON.stringify(entry.name)} contains unsupported platform override directory ${JSON.stringify(child.name)}.`);
+      }
+    }
+    if (plugin.manifest.skills) {
+      const portable = [...supportedPlatforms]
+        .filter((platform) => platform !== 'codex' && platform !== 'claude');
+      if (portable.length > 0) {
+        // Validate canonical shared skills root once.
+        await validatePortableSkillDirectoriesRoot(path.join(pluginRoot, 'skills'), { frontmatterProfile: 'claude-current' });
+      }
+      await readInBatches(portable, 2, async (platform) => {
+        if (await hasBundlePlatformOverride(pluginRoot, platform)) {
+          await validatePortableSkillDirectoriesRoot(path.join(pluginRoot, platform, 'skills'), { frontmatterProfile: 'claude-current' });
+        }
+      });
+    }
+  } else if (plugin.manifest.skills) {
+    const portable = [...supportedPlatforms]
       .filter((platform) => platform !== 'codex' && platform !== 'claude');
     // With two independent entry checks per transport scope, at most four
     // portable platform validations run at once.
@@ -1681,7 +1729,9 @@ async function validateCatalogPluginEntryComplete(
  * its dependency closure; this deliberately does not validate other bundles.
  */
 export async function validateCatalogPluginClosureComplete(
-  snapshotDirectory: string, entries: readonly CatalogManifestV7Entry[],
+  snapshotDirectory: string,
+  entries: readonly CatalogManifestV7Entry[],
+  layoutMode: CatalogBundleLayoutMode = 'legacy-expanded',
 ): Promise<PluginMeta[]> {
   const rootDir = await assertDirectoryWithoutSymlinks(snapshotDirectory, 'Catalog snapshot');
   const pluginsRoot = path.join(rootDir, 'plugins');
@@ -1695,7 +1745,7 @@ export async function validateCatalogPluginClosureComplete(
     // Unlike the enclosing snapshot marker, every node of this bundle is bound.
     await digestDirectory(pluginRoot, observedFiles, false);
     const digests = await calculateCatalogEntryDigests(pluginRoot, observedFiles);
-    plugins.push(await validateCatalogPluginEntryComplete(rootDir, entry, digests));
+    plugins.push(await validateCatalogPluginEntryComplete(rootDir, entry, digests, layoutMode));
   }
   assertDependencyGraph(plugins);
   await assertSourceConfigReferences(plugins);

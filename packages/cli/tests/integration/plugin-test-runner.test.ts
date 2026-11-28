@@ -1409,7 +1409,7 @@ describe('plugin script test runner', () => {
       'import path from "node:path";',
       'test("catalog projection", async () => {',
       '  const context = JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, "utf8"));',
-      '  const projected = JSON.parse(await readFile(path.join(context.plugin.rootDir, "codex", "skills", "commit", "references", "registry.json"), "utf8"));',
+      '  const projected = JSON.parse(await readFile(path.join(context.plugin.rootDir, "skills", "commit", "references", "registry.json"), "utf8"));',
       '  assert.deepEqual(projected, { catalog: true });',
       '});',
     ].join('\n'));

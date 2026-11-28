@@ -15,7 +15,8 @@ if (process.env.AW_PLUGIN_CONTEXT) {
   assert.equal(context.plugin.name, 'human-content');
   assert.ok(['codex', 'claude'].includes(context.platform));
   manifestRoot = context.plugin.rootDir;
-  skillsRoot = path.join(context.plugin.rootDir, context.platform, 'skills');
+  const overrideSkillsRoot = path.join(context.plugin.rootDir, context.platform, 'skills');
+  skillsRoot = await access(overrideSkillsRoot).then(() => overrideSkillsRoot, () => path.join(context.plugin.rootDir, 'skills'));
   sourceRoot = context.sourceRoot ?? root;
   bundled = true;
 }
@@ -55,7 +56,10 @@ test('public package and self-contained explain-clearly resources are present', 
   await assertReadmeLinksResolve(path.join(sourceRoot, 'README.md'), sourceRoot);
 
   const runtimeRoots = bundled
-    ? m.platforms.map((platform) => path.join(manifestRoot, platform, 'skills'))
+    ? [...new Set(await Promise.all(m.platforms.map(async (platform) => {
+        const override = path.join(manifestRoot, platform, 'skills');
+        return access(override).then(() => override, () => path.join(manifestRoot, 'skills'));
+      })))]
     : [path.resolve(manifestRoot, m.skills)];
   for (const runtimeRoot of runtimeRoots) {
     assert.ok(runtimeRoot.startsWith(`${manifestRoot}${path.sep}`));

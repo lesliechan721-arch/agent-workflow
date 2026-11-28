@@ -76,6 +76,7 @@ import {
   CATALOG_SCHEMA_7_CAPABILITY,
   validateCatalogManifestV7,
 } from '../src/utils/catalog-manifest-v7.js';
+import { CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY } from '@lesliechan721/aw-plugin-core/manifest';
 import { validateCatalogSnapshotComplete } from '../src/utils/catalog-snapshot.js';
 import { validatePluginMetaDependencyGraph } from '../src/utils/plugin-dependencies.js';
 import { readJsonFile } from '../src/utils/json.js';
@@ -153,7 +154,7 @@ export async function stageCatalogArtifacts(
     },
     requires: {
       aw: {
-        capabilities: [CATALOG_SCHEMA_7_CAPABILITY],
+        capabilities: [CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY, CATALOG_SCHEMA_7_CAPABILITY],
       },
     },
     release: { state: 'development' },

@@ -1,4 +1,4 @@
-import type { PlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { resolveBundlePlatformRoot, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 import path from 'node:path';
 
 import fs from 'fs-extra';
@@ -1028,7 +1028,8 @@ export async function validateSkillRuntimeProjectionFreshness(
   provenance: readonly SkillRuntimeProjectionEvidence[],
 ): Promise<void> {
   for (const entry of provenance) {
-    const skillRoot = path.join(outputRoot, entry.platform, 'skills', entry.skill);
+    const resolved = await resolveBundlePlatformRoot(outputRoot, entry.platform, { skills: './skills' });
+    const skillRoot = path.join(resolved.skillsRoot!, entry.skill);
     const relativeTarget = normalizeLocalTarget(
       entry.skill,
       'projection',

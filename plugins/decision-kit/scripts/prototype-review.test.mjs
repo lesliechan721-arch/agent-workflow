@@ -93,7 +93,8 @@ function parseReceipt(stdout) {
 
 const context = await resolveContext();
 const skillsRoot = context.platform
-  ? path.join(context.bundleRoot, context.platform, 'skills')
+  ? await access(path.join(context.bundleRoot, context.platform, 'skills'))
+      .then(() => path.join(context.bundleRoot, context.platform, 'skills'), () => path.join(context.bundleRoot, 'skills'))
   : path.join(context.sourceRoot, 'skills');
 const skillRoot = path.join(skillsRoot, 'decision-prototype');
 const runtimeScript = path.join(skillRoot, 'scripts', 'prototype-review.mjs');

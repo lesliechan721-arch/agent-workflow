@@ -444,7 +444,7 @@ describe('local-plugin generator', () => {
       'Plugin documentation.',
     );
     await expect(fs.readFile(
-      path.join(outputRoot, 'codex', 'skills', 'commit', 'README.md'),
+      path.join(outputRoot, 'skills', 'commit', 'README.md'),
       'utf8',
     )).resolves.toContain('Commit report summary ships with the Skill.');
   });
@@ -511,12 +511,13 @@ describe('local-plugin generator', () => {
 
     expect(Object.keys(result.platformManifests)).toEqual(['codex']);
     expect(result.platformManifests.codex).toMatchObject({
-      skills: './codex/skills',
-      mcpServers: './codex/.mcp.json',
+      skills: './skills',
+      mcpServers: './.mcp.json',
     });
     expect(result.platformManifests.claude).toBeUndefined();
     await expect(fs.pathExists(path.join(outputRoot, '.codex-plugin', 'plugin.json'))).resolves.toBe(true);
-    await expect(fs.pathExists(path.join(outputRoot, 'codex', 'skills', 'commit', 'SKILL.md'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(outputRoot, 'skills', 'commit', 'SKILL.md'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(outputRoot, 'codex'))).resolves.toBe(false);
     await expect(fs.pathExists(path.join(outputRoot, '.claude-plugin'))).resolves.toBe(false);
     await expect(fs.pathExists(path.join(outputRoot, 'claude'))).resolves.toBe(false);
   });
@@ -537,12 +538,13 @@ describe('local-plugin generator', () => {
 
     expect(Object.keys(result.platformManifests)).toEqual(['claude']);
     expect(result.platformManifests.claude).toMatchObject({
-      skills: './claude/skills',
-      mcpServers: './claude/.mcp.json',
+      skills: './skills',
+      mcpServers: './.mcp.json',
     });
     expect(result.platformManifests.codex).toBeUndefined();
     await expect(fs.pathExists(path.join(outputRoot, '.claude-plugin', 'plugin.json'))).resolves.toBe(true);
-    await expect(fs.pathExists(path.join(outputRoot, 'claude', 'skills', 'commit', 'SKILL.md'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(outputRoot, 'skills', 'commit', 'SKILL.md'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(outputRoot, 'claude'))).resolves.toBe(false);
     await expect(fs.pathExists(path.join(outputRoot, '.codex-plugin'))).resolves.toBe(false);
     await expect(fs.pathExists(path.join(outputRoot, 'codex'))).resolves.toBe(false);
   });

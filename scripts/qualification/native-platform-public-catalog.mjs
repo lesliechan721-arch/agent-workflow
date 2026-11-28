@@ -323,10 +323,13 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
 }
 
 async function readShippedSkills(ctx, catalog, entry, id, receipt) {
-  const manifest = JSON.parse(await fs.readFile(path.join(catalog, entry.source, manifestFile), 'utf8'));
+  const pluginRoot = path.join(catalog, entry.source);
+  const manifest = JSON.parse(await fs.readFile(path.join(pluginRoot, manifestFile), 'utf8'));
   const verified = [];
   if (manifest.skills) {
-    const skillsPath = path.join(catalog, entry.source, ctx.platform, manifest.skills);
+    const { resolveBundlePlatformRoot } = await import('../../packages/plugin-core/dist/bundle-platform-layout.js');
+    const resolved = await resolveBundlePlatformRoot(pluginRoot, ctx.platform, manifest);
+    const skillsPath = resolved.skillsRoot;
     const { projectSkillDocument } = await import('../../packages/cli/dist/src/platforms/projection.js');
     for (const dir of await fs.readdir(skillsPath, { withFileTypes: true })) {
       if (!dir.isDirectory()) continue;

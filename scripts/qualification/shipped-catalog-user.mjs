@@ -16,6 +16,7 @@ import { COMPONENT_KINDS, readPluginManifest, getComponentFeatureRequirements, n
 import { preparePlatformComponents, resolveArtifactRenderConfig } from '../../packages/cli/dist/src/utils/artifact-renderer.js';
 import { writePluginConfigStore } from '../../packages/cli/dist/src/utils/plugin-config.js';
 import { finalizePlatformSkillProducers } from '../../packages/cli/dist/src/utils/component-command-preparation.js';
+import { resolveStaticPlatformResourceRoot } from '../../packages/cli/dist/src/utils/component-resources.js';
 
 const yaml = createRequire(path.join(repoRoot, 'packages/cli/package.json'))('yaml');
 // These expectations are independent of production flags. Regressing a
@@ -161,7 +162,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
           const unit = resolution.renderUnits.find(item => item.kinds.includes('skill'));
           assert(binding && unit, `Missing ${scope} Skill render unit for ${platform}`);
           const capabilities = adapter.capabilities({ binding, renderUnit: unit, profile: getQualifiedPlatformProfile(platform) });
-          const staticResourceRoot = manifest.skills ? path.join(plugin.rootDir, platform) : plugin.rootDir;
+          const staticResourceRoot = manifest.skills ? await resolveStaticPlatformResourceRoot(plugin.rootDir, platform) : plugin.rootDir;
           const options = { pluginRoot: plugin.rootDir, staticResourceRoot, manifest, platform, capabilities };
           const expected = await normalizeStaticPluginComponents(options);
           const subagent = manifest.name === 'agent-subagent';

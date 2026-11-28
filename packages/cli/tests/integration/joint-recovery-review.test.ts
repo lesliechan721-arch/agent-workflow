@@ -193,13 +193,15 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       saved.value.roots.push({ pluginId: `${sourceId}/d` });
       await writeIntent(user, saved.value);
     }
-    const marker = path.join(active.snapshotPath, 'plugins', 'z', 'generic', 'skills', 'z', 'README.md');
+    const marker = path.join(active.snapshotPath, 'plugins', 'z', 'skills', 'z', 'README.md');
+    const legacyMarker = path.join(active.snapshotPath, 'plugins', 'z', 'generic', 'skills', 'z', 'README.md');
     const plan = await prepareRecovery('install', ['team/b'], user);
     const readFile = fs.readFile.bind(fs);
     let executing = false;
     let scans = 0;
     const reads = vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
-      if (executing && String(args[0]) === marker) scans += 1;
+      const target = String(args[0]);
+      if (executing && (target === marker || target === legacyMarker)) scans += 1;
       return readFile(...args);
     });
     try {
@@ -208,7 +210,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       } } } });
       expect(receipt).toMatchObject({ ok: true, declarationChanged: true, outputsMayHaveChanged: true,
         remainingTargets: [] });
-      expect(scans).toBe(scenario === 'source alias' ? 2 : 1);
+      // Strategy B: between-write closure recheck never traverses unrelated plugin z.
+      expect(scans).toBe(0);
       await expect(fs.readFile(path.join(value.userRoot, 'b', 'SKILL.md'), 'utf8')).resolves.toContain('Use b.');
     } finally { reads.mockRestore(); }
   });
@@ -247,7 +250,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(plan.receipt.requestedTargets.map(({ pluginId, scope }) => `${pluginId}:${scope}`).sort())
       .toEqual(['team/a:user', 'team/b:project', 'team/b:user', 'team/d:user']);
 
-    const damagedFile = path.join(store.snapshotRoot, 'plugins', 'z', 'generic', 'skills', 'z', 'README.md');
+    // Strategy B: tamper with a file inside d's closure (d itself) so between-write closure recheck blocks d before its hook runs.
+    const damagedFile = path.join(store.snapshotRoot, 'plugins', 'd', 'skills', 'd', 'README.md');
     let changed = false;
     const receipt = await executeRecovery(plan, { runtime: { debugLogger: { log: async (event) => {
       // d waits for a. Change the source after the completed output and before d checks its scripts and files.

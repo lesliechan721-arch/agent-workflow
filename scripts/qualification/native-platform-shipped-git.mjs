@@ -28,11 +28,14 @@ function skillDocument(source) {
 }
 
 async function assertPublishedGitSkills(platform, directory, required) {
+  const { resolveBundlePlatformRoot } = await import('../../packages/plugin-core/dist/bundle-platform-layout.js');
+  const gitToolkitRoot = path.join(repoRoot, 'packages/cli/plugins-dist/plugins/git-toolkit');
+  const resolved = await resolveBundlePlatformRoot(gitToolkitRoot, platform, { skills: './skills' });
   const entries = await fs.readdir(directory, { withFileTypes: true });
   assert.deepEqual(entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort(), required);
   for (const name of required) {
     const published = path.join(directory, name);
-    const source = path.join(repoRoot, 'packages/cli/plugins-dist/plugins/git-toolkit', platform, 'skills', name);
+    const source = path.join(resolved.skillsRoot, name);
     const actual = skillDocument(await fs.readFile(path.join(published, 'SKILL.md'), 'utf8'));
     const authored = skillDocument(await fs.readFile(path.join(source, 'SKILL.md'), 'utf8'));
     assert.equal(actual.fields.name, name);
