@@ -118,7 +118,7 @@ Eval 引擎通过内部 Provider 注册表调度不同的执行后端：
 
 - **实现职责分工**：
   - `eval-process-management.ts`：负责执行运行前置预检（Codex permission profile、macOS keychain、进程树检查可用性与 Windows Job helper 准备），并返回受管元数据（`processManagement`）；
-  - `process-tree.ts`：负责扫描系统进程表、验证 PPID 链与启动 marker、按平台识别不可读形式、在单次预算内执行复查并判定三值语义（`markerMatches: true | false | null`）；
+  - `process-tree.ts` 作为薄公共门面，由 5 个严格无环内部模块组成：`process-tree-types.ts`（公开/内部类型、超时常量与 Windows 表纯辅助）← `process-tree-posix-query.ts`（POSIX `ps` 统一附 `LC_ALL=C` 查询解析、Darwin marker 确认与 Linux `/proc` 桥接）← `process-tree-posix-reconcile.ts`（单观测器快照调和、不可读 PID 复查、Linux `ps` 退出占位独立二次确认与诊断生成）← `process-tree-posix-sampler.ts`（共享采样器注册表、独立解耦的 250ms `identityTimer` 与 1,000ms `markerTimer` 双定时调度、订阅者交付队列与 lease 管理）← `process-tree-termination.ts`（即时快照、Windows `taskkill` 与 POSIX 信号/进程组终态确认）；
   - 进程生命周期、信号分发与直接子进程收尾的实际执行入口由各 Provider 运行时组件（`process.ts`、`custom-process.ts`、`codex-eval-process-tree.ts`）负责。
 - Linux 原生 CLI 和插件脚本的默认按需观察从 `/proc` 直接取得进程表。每一轮枚举可见 PID，通过同一进程目录的文件描述符读 `stat → environ → stat`，核对启动 ticks、环境区间和完整字节数，再匹配 NUL 分隔的精确环境项。扫描覆盖已脱离原组但持有本次标记的进程。进程正被回收时，内核的 `stat` 可能同时返回父 PID 为 0、进程组和会话 ID 为 -1、线程数为 0。读到这组值时，在原截止内对同一已打开的 PID 目录最多再读一次。若内核确认该进程已消失，沿用当前阶段的消失处理。若进程仍可见，须取得相同启动时间及完整身份才能继续。该记录持续缺少身份、启动时间变化、全表超过字节上限或缺少观察器自身身份时，扫描保留失败并报告固定错误码。读数不完整或区间发生变化时记录不可读，按当轮截止复核。收尾阶段每次重新采样，复查时以最新完整表重新核对全部 PID 和组成员。相关进程的标记持续不可读时保留首个失败和最近清理阶段的查询记录，该读数不能授权逐 PID 或整组信号。同轮独立核实的其他标记成员仍按 PID 清理并复查。
 - 在 Linux 上，资格工具为每条公开 AW 命令单独取得 procfs 检查租约，预检哨兵的启动身份和标记，再分别轮询身份与标记。每张完整标记表均检查同一张表能确认的后代，包括自建进程组的子进程。相关活进程的可读负标记立即记为失败。复查时已退出或成为僵尸的原候选可以从本次不可读判定中排除。复查表也可能首次读到另一个短命子进程，或读到首表中标记正常、此时已不可读的子进程。若复查表里的相关进程仍不可读，观察器按下文核对 PID 和启动身份。复查中遇到同一 PID 的新启动身份，须由后续独立扫描确认其标记后才能按 PID 清理。已证实原组长被替换后，原组号不再提供清理权限。

@@ -175,6 +175,7 @@ Git 来源连接保持非交互与确定性，杜绝悬挂阻塞与凭据泄漏�
 - TUI 自动检查与“重新检查”先执行轻量 Git ref probe，若 commit 未变则跳过完整 fetch；用户点击“完整验证”时强制执行 full resolve。
 - 完整拉取到的 candidate 可在当前会话内复用于普通 Review preparation，但必须持续匹配 session token、source config fingerprint 以及 Active store key。
 - 最终 Execute 阶段总是重新 resolve。会话缓存不持久化 Candidate，不改变 Active 或 Status。若候选要求当前 AW 不支持的 capability，TUI 显示 missing capability IDs，保留旧 Active，并阻止普通 update。
+- **提交前与写间闭包复检合同**：`aw source sync` 等来源激活路径继续对整库执行完整 Transport 校验（检查快照布局、清单投影与全部插件完整性）；锁内写间复检与恢复执行路径（`recheckCatalogClosureForCommit` / `recheckPortableRecovery`）仅对当前操作触及的根插件及其传递依赖闭包执行文件级完整性与布局复检，不重复全盘扫描无关插件。
 
 ---
 

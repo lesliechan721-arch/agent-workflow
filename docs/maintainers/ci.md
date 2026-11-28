@@ -27,9 +27,9 @@
 
 CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux Node 22 兼容验证）：
 
-- **Linux Node 22/24 普通测试**：每个 Node 版本包含一个 unit job 和两个 integration 分片 job，默认最多 4 workers：
-  - **Unit 入口**：保持名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types`。
-  - **Integration 入口**：名称为 `Linux x64 / Node <22|24> / integration 1 of 2` 和 `2 of 2`；同样保留前置 build。采用下述按文件耗时的两路分片，每个 Node 版本的分片 2 随后运行原有串行 `process-lifecycle`，Node 24 的分片 1 在集成测试前执行一次 shipped Catalog User capability matrix。
+- **Linux Node 22/24 普通测试**：每个 Node 版本包含一个 unit job 和一个 integration job，默认最多 4 workers：
+  - **Unit 入口**：名称 `Linux x64 / Node <22|24> / unit`，保留前置 `pnpm build`（部分真实作者验证单测依赖已构建的 Core 导出和 CLI dist 合同），然后运行 package 单元测试、`test:workers`，随后运行 `test:types`。
+  - **Integration 入口**：名称 `Linux x64 / Node <22|24> / integration`，保留前置 build 后运行完整 `pnpm test:integration`（含串行 `process-lifecycle`）；Node 24 在集成测试前执行一次 shipped Catalog User capability matrix。
 - **macOS arm64 普通测试**：普通 integration 按历史耗时分为两个独立 runner，每片默认最多 2 workers；分片 2 随后串行运行 integration 中的 `process-lifecycle` 测试。
 - **Linux 插件环境**：Linux 插件测试执行一次正式构建，并将构建出的 CLI 严格配置到 `PATH` 中；随后通过 `pnpm plugin:test:built` 运行已有 runner，不重复编译。
 - **矩阵复合 Action**：普通 CI 和 release candidate 的插件矩阵均调用共享的 `.github/actions/plugin-tests` 复合 action，与其他测试平铺显示，覆盖 Linux x64（默认 3 workers）、macOS arm64（默认 2 workers）和 Windows x64（显式 1 worker）。Linux/macOS 普通测试及非 Windows 插件测试的默认并发可由仓库变量 `AW_TEST_WORKERS` 覆盖；普通 Windows 集成与插件测试固定 1 worker，不受该仓库变量覆盖；显式参数与串行约束优先。
@@ -37,36 +37,35 @@ CI 覆盖三个主流操作系统平台，固定使用 Node 24（另有 Linux No
 
 ### 2.2 Windows 独立测试分片与长时任务（CI1）
 
-为应对 Windows 上文件系统与子进程创建耗时较高的特点，Windows CI 分别为**普通集成测试**与**插件测试**设计了两套独立的 Runner、分片算法与超时配置。十一个 job 都用固定 Go 工具链独立准备本次源码候选，不等待 `native-windows-job`。原生构建采用隔离临时 Go 缓存，`setup-go` 的 `cache` 保持 `false`，有真实净收益证据时再调整。
+为应对 Windows 上文件系统与子进程创建耗时较高的特点，Windows CI 分别为**普通集成测试**与**插件测试**设计了两套独立的 Runner、分片算法与超时配置。九个 Windows 测试 job 都用固定 Go 工具链独立准备本次源码候选，不等待 `native-windows-job`。原生构建采用隔离临时 Go 缓存，`setup-go` 的 `cache` 保持 `false`。
 
-#### 2.2.1 Windows 普通集成测试八路分片（Vitest Runner）
+#### 2.2.1 Windows 普通集成测试六路分片（Vitest Runner）
 
-- **Job 名称**：`win32 x64 / Node 24 / integration 1 of 8` 至 `8 of 8`。
+- **Job 名称**：`win32 x64 / Node 24 / integration 1 of 6` 至 `6 of 6`。
 - **工作目录**：`packages/cli`。
 - **执行命令**：
   ```bash
-  node ../../scripts/test/run-vitest.mjs run --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/8"
+  node ../../scripts/test/run-vitest.mjs run --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/6"
   ```
-- **并发与 Runner**：采用八个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。
-- **2 workers 准入**：[独立 Windows integration 对照工作流](../../.github/workflows/windows-integration-workers.yml) 使用同一真实平台准备、分片与串行尾步骤。工作流仅支持 `workflow_dispatch`，可指定 1 或 2 workers；该工作流需先存在于默认分支，才可对指定 ref 手动触发，不再因 PR 标签产生跳过记录。每个样本核对精确源码 SHA 与实际生效 workers，完整执行八片。固定同一 SHA 至少 3 次完整 2 workers 样本与同拓扑 1 worker 基线对照，所有样本零失败、文件锁错误或超时且逐次最慢片实际执行时长的中位数净降至少 15%，才允许切换普通 CI；排队单独记录。对照运行不是发布或普通 CI 必需证据；其他分片拓扑的历史对照不能作为八片的准入依据。
+- **并发与 Runner**：采用六个独立的 Vitest runner，普通 CI 使用固定 1 worker（不受仓库变量覆盖）。普通平台集成步骤由 `.github/actions/platform-integration` 共享，Windows 最后一片的 process-lifecycle、command-runtime-config 仍串行。整轮 CI 峰值并发控制在 ≤20 槽位内。
+- **2 workers 准入**：[独立 Windows integration 对照工作流](../../.github/workflows/windows-integration-workers.yml) 仅支持 `workflow_dispatch`，可指定 `workers=1|2` 与 `shards=6|4`，核对精确源码 SHA 与实际生效参数后执行完整分片。固定同一 SHA 至少 3 次完整样本与同拓扑 1 worker 基线对照，零失败且最慢片中位数净降 ≥15% 方可切换普通 CI；对照运行不构成发布或普通 CI 必需证据。
 - **完整互斥校验入口**：
-  为验证各分片在测试文件分配上的严格互斥与完整性，在 `packages/cli` 目录下执行：
+  在 `packages/cli` 目录下执行：
   ```bash
-  node ../../scripts/test/run-vitest.mjs list --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/8" --json
+  node ../../scripts/test/run-vitest.mjs list --project integration tests/integration --config vitest.integration-shard.config.ts --shard "<index>/6" --json
   ```
   **必须使用 `list --shard --json` 检查，严禁使用 `list --filesOnly`**。
-- **分片 8 附加任务**：
-  除集成测试外，分片 8 额外承接串行 `process-lifecycle` 测试（`node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration tests/unit/test-command-diagnostics.test.ts`）与诊断回归。
-  同一 Windows runner 运行 `tests/unit/command-runtime-config.test.ts`，验证托管命令通过原生、正斜杠和混合路径读取已安装的配置。
+- **分片 6 附加任务**：
+  除集成测试外，分片 6 额外承接串行 `process-lifecycle` 测试（`node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration tests/unit/test-command-diagnostics.test.ts`）与诊断回归，并运行 `tests/unit/command-runtime-config.test.ts`。
 - **作业超时**：该集成测试 Job 超时上限设置为 60 分钟。
 
 #### 普通集成测试的耗时分配
 
-Windows 八片、macOS 两片与 Linux 每个 Node 版本两片均使用 `packages/cli/scripts/integration-sequencer.mjs`。它从 Vitest 实际发现的文件出发，按对应平台的历史耗时从长到短，把下一文件交给当前预计耗时最短的分片；相同耗时按相对路径排序，分配不依赖本地 Vitest cache。文件不拆分，分片内继续使用 Vitest 默认排序。
+Windows 六片与 macOS 两片均使用 `packages/cli/scripts/integration-sequencer.mjs`。它从 Vitest 实际发现的文件出发，按对应平台的历史耗时从长到短，把下一文件交给当前预计耗时最短的分片；相同耗时按相对路径排序，分配不依赖本地 Vitest cache。
 
-`packages/cli/scripts/integration-durations.json` 保存 CI 文件级测试耗时（秒）与来源 run，Linux profile 取 Node 24 实测文件级样本，同样供 Node 22 分配。新增或重命名的文件使用该平台历史耗时的中位数，不会因缺少记录而漏跑；已删除文件的记录不参与测试发现。重测试拆分后的每个子文件必须使用不同于原文件的新文件名，避免旧的整文件实测耗时被误认为子文件耗时。暂缺新 CI 样本时，可按同一次本机实际文件耗时的相对份额分配原文件的历史权重；`splitEstimates` 记录估计来源（包括原始父文件权重的 `sourceRuns`，与本次刷新使用的 run 独立）。刷新时每个平台独立判断：仍存在的所有子文件均有至少两次实际样本后，才用实测耗时替换该组全部估计值；否则保留该组原有权重，继续刷新其他文件。所有平台均完成替换时才移除该组估计来源。观察到持续失衡或重测试发生变化时，从 3–5 次独立、完整成功的 CI attempt 的文件汇总刷新数据并核对来源，不按单次总 job 时长调权重。从仓库根目录运行 `node packages/cli/scripts/refresh-integration-durations.mjs --help` 查看参数，可输入多个成功的 `--run RUN_ID@ATTEMPT` 样本（允许同一 run 的多个完整 attempt）、完整 job 日志目录 `--log-dir` 或 `--tsv`。远端 bare run ID 解析为当前 attempt，记录的来源统一为 `RUN_ID@ATTEMPT`；历史本地 bare run ID 仍可读取。本地日志文件名为 `SAMPLE_ID-JOB_ID-PLATFORM-INDEX-of-COUNT.log`，TSV 沿用 `run_id` 列记录 sample ID。不能混用同一 run 的 bare ID 与明确 attempt，也不能复用 job ID。远端来源必须是指定 attempt 的成功 CI，核对该 attempt 的 job 归属、完整性及执行时间（非 skipped job 必须实际开始于本次 attempt），拒绝部分重跑或混入前次 job 的记录，即使 GitHub 为旧执行分配新 job ID。每个样本必须完整覆盖 Windows（历史 3、4 或 6 片，当前 8 片）、macOS（2 片）及 Linux Node 24（历史未分片或当前 2 片），同一平台在单个样本内禁止混合分片数或重复覆盖。先查看来源 run 覆盖、当前 8/2/2 预计分片分布、实测文件数（`measuredFiles`）、保留的估计文件（`retainedEstimateFiles`）及使用 fallback 的文件（`unmeasuredFiles`），再加 `--write` 更新表。脚本按实际发现集保留有多次测量的文件，以各 job 相对共同文件中位耗时的比例校正机型速度，再取多次样本的中位数。未测或完全跳过的文件继续使用已有 fallback。表中的值用于相对分配，不是性能门槛或 wall-clock 保证。
+`packages/cli/scripts/integration-durations.json` 保存 CI 文件级测试耗时（秒）与来源 run。新增或重命名的文件使用该平台历史耗时的中位数，已删除文件的记录不参与测试发现。通过 `node packages/cli/scripts/refresh-integration-durations.mjs --help` 从 3–5 次完整成功的 CI attempt 刷新数据并核对来源。
 
-Linux 两个 Node 版本和 macOS 使用相同命令，将分片参数改为 `<index>/2`。macOS job 名为 `darwin arm64 / Node 24 / integration 1 of 2` 和 `2 of 2`。Windows 分片 8、macOS 和 Linux 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
+macOS 使用相同分片命令（`<index>/2`），job 名为 `darwin arm64 / Node 24 / integration 1 of 2` 和 `2 of 2`。Windows 分片 6 与 macOS 分片 2 的串行生命周期步骤不参与普通 integration 分片。插件测试仍采用下面的独立算法。
 
 CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；本地未设置时使用宿主平台。跨平台检查分配时可显式选择对应 profile，这只检查分配，不能代替该平台实际测试。自定义 sequencer 只允许 `--project integration`；不指定分片 config 的本地完整测试入口保持原行为。
 
@@ -109,7 +108,7 @@ CI 显式设置 `AW_TEST_SHARD_PLATFORM` 为 `win32`、`darwin` 或 `linux`；�
 
 ### 3.2 检查清单同步与 API 容错
 
-- **Job 名称硬性同步**：CI job 名称发生变更时，**必须同步更新 `scripts/release/actions-inspection.mjs` 中的必要检查列表**和 `scripts/release/source-candidate.test.mjs` 中对应的验证。发布检查要求 `Linux x64 / Node 24 / release delivery` 和 `Linux x64 / Node 24 / release native evidence` 两项成功。缺少任一项（包括只有旧 `release verification` 的 main CI 证据）均安全回退至完整验证。`native-windows-job / qualified` 由 `release native evidence` 对整个 reusable workflow 的成功依赖与同次 `windows-job-qualified` 制品校验传递保护，不重复列为独立必要项；当前完整普通 CI 的 27 个非跳过作业对应 26 个显式必要检查。
+- **Job 名称硬性同步**：CI job 名称发生变更时，**必须同步更新 `scripts/release/actions-inspection.mjs` 中的必要检查列表**和 `scripts/release/source-candidate.test.mjs` 中对应的验证。发布检查要求 `Linux x64 / Node 24 / release delivery` 和 `Linux x64 / Node 24 / release native evidence` 两项成功。缺少任一项（包括只有旧 `release verification` 的 main CI 证据）均安全回退至完整验证。`native-windows-job / qualified` 由 `release native evidence` 对整个 reusable workflow 的成功依赖与同次 `windows-job-qualified` 制品校验传递保护，不重复列为独立必要项；当前完整普通 CI 的 23 个非跳过作业对应 22 个显式必要检查。
 - **历史快照 Transport 校验**：自动 Beta 比较 Catalog 时，当前候选执行完整校验；历史基线快照只执行 transport 校验（检查快照布局、摘要与 marketplace 投影），不按当前插件合同重新校验旧插件。历史快照无法读取或完整性校验失败时，按生产内容有变化选择新版本。
 
 ---
@@ -193,12 +192,15 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 
 手动运行选中 `component_matrix=true`，或给 PR 添加 `native-qualification-components` 标签，可在 `all` 的真实客户端资格中追加单组件、混合包和第一方安装检查。各检查使用独立临时 HOME 与本地 Catalog，断言安装回执、作用域、实际文件、无变化同步、更新、移除和重装。generic 还核对外来文件冲突及零产物，并在 Ubuntu x64 通过公开入口安装全部官方插件。全官方目录资格先取得固定版本的真实 `agent-browser` 原生程序，供 browser-use 的安装前检查在隔离 PATH 调用。Cursor 的固定发行包仅在 Ubuntu x64 运行。Pi 从 Git 原始字节提取冻结快照，先核对已发布清单的 SHA-256，确认候选 CLI 拒绝冻结的 beta.76 旧命令声明且未写入需求。已发布的 AW CLI beta.85 在隔离环境中建立旧安装，核对旧角色缺口与调度 Skill 依赖错误。随后在旧快照仍可用时撤销退役根插件的需求，切换到候选 Catalog 和 CLI，设置 Guide 的平台基线、同步 Guide 并安装两个新消费者；核对三个 Skill 的实际文件（候选不再交付原生 `subagent` 角色）。候选目录资格同时检查两套消费者的主会话 Instruction（generic 省略）及无专用原生角色。单独运行 frozen 套件时，`AW_QUALIFICATION_FROZEN_CLI_ROOT` 指向已安装的 beta.85 包目录。Antigravity 通过 `client=antigravity-user-public` 加同一开关，在专用的六宿主资格中检查两个作用域。也可选择单一客户端以单独复验。[公共组件资格](../../scripts/qualification/native-platform-public-components.mjs) · [工作流](../../.github/workflows/native-platform-qualification.yml)
 
-完整组件资格（`all` 加 `component_matrix=true`，或标签 `native-qualification-components`）在每台选中宿主上并行运行两组。每组使用同一次构建的候选，独立完成所选客户端的安装、验证和清理。两台 macOS 宿主合计四组作业。选择全部宿主时，另外的 `qualify-ubuntu-extras` 在 Ubuntu x64 独立承担 Cursor 和 generic 附加组件资格，同样只等待候选，不增加 macOS 作业。每组内部独立的资格操作共用并发池，macOS 和 Windows 一般默认 2 路、Linux 常规组默认 3 路；独立 Ubuntu Cursor/Generic 附加组采用 2 路受控复验（3 路完整矩阵出现独立的进程身份查询截止与计划过期失败，保持原失败/安全判定）；Hosted `macos-15-intel` 的两个完整组件组（`codex,pi,claude`、`copilot,grok,opencode`）默认 1 路：两路重复出现 Claude Project 移除和 Copilot 安装的收尾确认失败，核心组已实际串行通过，另一组采用同样的受控串行复验，保留原失败判定。macOS arm64 及 Intel 的单客户端/Antigravity 等其他选择仍为两路，本地未设置并发变量时仍按通常宿主默认值。同一源代码树两架构组件组的对照表明 Windows 两路可减少三个重型客户端操作竞争时出现的探测和多插件批次超时；通过环境变量 `AW_QUALIFICATION_CONCURRENCY` 指定 1–3，设为 1 可串行调试；手动触发可选择 `qualification_concurrency=1|2|3` 做固定候选对照，默认 auto 与 PR 标签采用上述宿主默认值。合成矩阵按完整输入变体共用组级临时作者环境和真实构建的模板；每套件复制自己的快照。模板环境不依赖单个套件的临时 PATH 或报告，首个套件退出后更新构建仍可运行；模板命令失败的受控证据归入每个受影响的套件，独立变体仍继续。
+完整组件资格（`all` 加 `component_matrix=true`，或标签 `native-qualification-components`）在 POSIX 宿主上并行运行 2 组（两台 macOS 宿主合计 4 组），在 Windows 宿主上并行运行 3 组（两台 Windows 宿主合计 6 组），全部宿主合计 15 个并行资格作业。选择全部宿主时，`qualify-ubuntu-extras` 在 Ubuntu x64 独立承担 Cursor 和 generic 附加组件资格。每组内部独立的资格操作共用并发池：macOS arm64、Windows 与 `qualify-ubuntu-extras` 默认 2 路，Linux 常规组默认 3 路，`macos-15-intel` 多客户端分组默认 1 路；通过环境变量 `AW_QUALIFICATION_CONCURRENCY` 或手动输入 `qualification_concurrency=1|2|3` 可覆盖。合成矩阵共用组级临时作者环境与模板，采用批量安装与「1 单包 + 剩余批量」移除并逐插件核验全部文件与外来保护。
 
-| 客户端 | 每台宿主的制品 | 宿主相关检查 |
+| 分组 | 每台宿主的制品 | 宿主相关检查 |
 | --- | --- | --- |
-| Codex、Pi、Claude | `native-qualification-<runner>` | 除 Ubuntu x64 外，其他宿主保留本机 generic 组件矩阵。Linux 和 Windows 另验 Claude + Pi 混合安装。Ubuntu x64 单独上传接口观察。 |
-| Copilot、Grok、OpenCode | `native-qualification-<runner>-copilot-grok-opencode` | Grok 在缺少固定发行包的 macOS x64、Windows arm64 记录为 `excluded` |
+| POSIX `pi,claude` | `native-qualification-<runner>` | 承接 `--mixed-native-aw`、非 Ubuntu 宿主的本机 generic 组件矩阵，以及 Ubuntu x64 单独上传的接口观察。 |
+| POSIX `copilot,codex,grok,opencode` | `native-qualification-<runner>-copilot-codex-grok-opencode` | Grok 在缺少固定发行包的 macOS x64 记录为 `excluded`。 |
+| Windows `pi,claude` | `native-qualification-<runner>` | 承接 `--mixed-native-aw` 与本机 generic 组件矩阵。 |
+| Windows `codex,opencode` | `native-qualification-<runner>-codex-opencode` | 独立运行 Codex 与 OpenCode 资格矩阵。 |
+| Windows `copilot,grok` | `native-qualification-<runner>-copilot-grok` | Grok 在缺少固定发行包的 Windows arm64 记录为 `excluded`。 |
 | Ubuntu x64 Cursor、generic 附加检查 | `native-qualification-ubuntu-24.04-cursor-generic` | 独立作业输出 `generic-components.json`、`generic-shipped.json`、`generic-project-inheritance.json`、`cursor-components.json`。仅完整组件资格且包含 Ubuntu x64 时运行。 |
 
 从同一次 Actions 运行读取每台宿主两组的 `report.json`、对应作业结果。Ubuntu x64 的完整组件资格还要求独立附加作业通过、四份组件报告齐全；该作业不生成主客户端 `report.json`，直接查看组件报告与步骤结果。各组报告在成功或失败后均上传，失败不取消其他组；只有实际成功的必需单元才构成通过。只选一个客户端或关闭组件矩阵时，每台宿主仍使用一个 `native-qualification-<runner>` 制品。接口观察仍由原 Ubuntu x64 客户端组单独上传，接口专项保留自己的报告。
@@ -242,7 +244,7 @@ gh workflow run native-platform-qualification.yml --ref "$TAG" -f client=antigra
 
 资格报告格式保持 schema 2。直接 Native 报告使用 `management-content-scope-v1`。启用公开 AW 场景后，`public-status-and-native-scope-v2` 要求 v2 公开状态在适用场景中与原生登记、有效启用、实际消费字节和作用域一致。Project 在外部目录禁用或不可见，User 在两处全局可见。普通 Skill 发现和加载单列 `observations`。必测场景的证据缺失、命令失败、进程审计失败或清理失败会使对应单元无法通过。报告标明候选源码、宿主、真实客户端版本、产品面、scope 和未覆盖场景。旧报告保留原判据与来源。
 
-候选 job 正式构建一次，运行资格执行器测试，记录源 SHA、全部 dist、Core 运行时 schema 和资格脚本文件摘要。各系统恢复同一候选的 JavaScript 和 Core schema 并校验字节，不重新编译。Windows Job helper 由同一源 SHA 的既有 `windows-job.yml` 独立构建，完成固定工具链重建和两架构真实资格后，再从 `windows-job-qualified` 恢复。Windows runner 校验该候选及资格证据，使用现有 source test preparation 将适用 EXE 放入正常 optional 平台包，并先运行资格 harness；客户端报告记录实际 helper 字节摘要。客户端包名、精确版本和官方来源集中在 [`native-platform-runtime.mjs`](../../scripts/qualification/native-platform-runtime.mjs)；通过公共 npm 在临时前缀安装，禁用安装脚本，记录 lock 摘要和 package integrity，不使用浮动 latest。Hosted npm 客户端下载通过 `AW_QUALIFICATION_NPM_CACHE` 复用缓存根：只保存和恢复 npm 的 `_cacache` 下载内容，key 包含 runner OS、CPU 及仅由所选客户端的固定包名/版本清单生成的定长摘要；各组仅恢复自己的精确 key，避免跨组命中。全部适用的所选客户端 acquisition 已完成固定包及入口验证后才尝试保存，即使其后业务断言失败仍可保存内容寻址的下载缓存；缺少 acquisition 或获取失败不保存，既有明确的官方分发排除不计下载。重新安装时仍执行原身份与完整性验证；缓存错误不改变资格结果，新 key 首次需冷填充。每次仍在新的临时前缀安装并记录实际入口摘要，不缓存已安装包、binary 或日志。每次下载使用独立的 `npm_config_logs_dir`，timing 只读本次日志；该缓存不传入客户端运行环境，也不改变 Antigravity、Cursor 等归档下载路径。Codex、Claude 和 OpenCode 直接选择固定官方 optional 平台包的原生入口，校验包身份、精确版本并记录实际 binary 摘要；不运行复制 binary 的 postinstall，也不通过替换进程的 Node wrapper。固定 Grok 1.0.77 的 Windows x64 npm 启动器依赖 `GROK_HOME/bin/grok.exe`；资格获取阶段在隔离前缀中核对父/可选平台包 lock integrity、压缩包路径和解压后的固定 EXE 摘要，解压一次，为每个独立 scope/suite 的临时 GROK_HOME 放置私有副本。仍禁用安装脚本、使用原 npm 启动器与真实版本、接口及管理验证，不共享运行状态、不缓存已安装 EXE。Grok 在 macOS x64、Windows arm64 没有官方分发，明确标为 `excluded`、不计应验单元；不能称该平台通过。其他获取失败或依赖安装脚本的入口仍报告未验证/失败，不静默改用其他版本。 Copilot 固定版的本地插件与 Skill 命令显式使用 `COPILOT_OFFLINE=true`、`COPILOT_AUTO_UPDATE=false`，禁用网络和自动更新入口；该路径仍会查询客户端认证存储，不能将离线配置视为跳过认证读取。真实 Copilot 资格与追加取证使用全新无凭据 Hosted 环境。Copilot Darwin 管理命令，以及 Linux 上通过固定包获取并验证为 1.0.95 的默认入口的两条本地只读命令 `plugin list --json` / `skill list --json`，复用普通 CLI 的 observed marker/identity 观察（Linux 其他命令、版本、提供的未验证入口及额外参数不在此例）：允许独立进程组，仍要求标记、PID/启动身份、原截止、确认清理及正常完成前已归属后代退出；该模式不是 Provider 评级或 OS 隔离证明。OpenCode 2.0.0 的隔离本地插件与 scope 查询在 POSIX 复用同一限定 observed 合同；Windows 保留实际 Job 合同，不照搬 POSIX 的模式声明。Antigravity 1.3.4 的 Linux x64 Hosted `agents` 清单查询按显式批准采用同一普通 observed 观察，保留原30秒截止、随机标记与PID/启动身份、正常完成前后代退出和确认清理；仅用于无凭据临时环境的清单观察，不认证、不发 prompt、不调用模型，不作为 Provider 或 OS 隔离评级。其余 Antigravity 管理命令及其他 Native 客户端与真正 Provider 的原合同保持。命令回执保存实际 containment、grading 与后代清理声明，旧严格合同下的离组失败保留原来源。
+候选 job 正式构建一次，运行资格执行器测试，记录源 SHA、全部 dist、Core 运行时 schema 和资格脚本文件摘要。各系统恢复同一候选的 JavaScript 和 Core schema 并校验字节，不重新编译。Windows Job helper 由同一源 SHA 的既有 `windows-job.yml` 独立构建，完成固定工具链重建和两架构真实资格后，再从 `windows-job-qualified` 恢复。Windows runner 校验该候选及资格证据，使用现有 source test preparation 将适用 EXE 放入正常 optional 平台包，并先运行资格 harness；客户端报告记录实际 helper 字节摘要。客户端包名、精确版本和官方来源集中在 [`native-platform-runtime.mjs`](../../scripts/qualification/native-platform-runtime.mjs)；通过公共 npm 在临时前缀安装，禁用安装脚本，记录 lock 摘要和 package integrity，不使用浮动 latest。Hosted npm 客户端下载通过 `AW_QUALIFICATION_NPM_CACHE` 复用缓存根：只保存和恢复 npm 的 `_cacache` 下载内容，key 包含 runner OS、CPU 及仅由所选客户端的固定包名/版本清单生成的定长摘要；各组仅恢复自己的精确 key，避免跨组命中。全部适用的所选客户端 acquisition 已完成固定包及入口验证后才尝试保存，即使其后业务断言失败仍可保存内容寻址的下载缓存；缺少 acquisition 或获取失败不保存，既有明确的官方分发排除不计下载。重新安装时仍执行原身份与完整性验证；缓存错误不改变资格结果，新 key 首次需冷填充。每次仍在新的临时前缀安装并记录实际入口摘要，不缓存已安装包、binary 或日志。每次下载使用独立的 `npm_config_logs_dir`，timing 只读本次日志；该缓存不传入客户端运行环境，也不改变 Antigravity、Cursor 等归档下载路径。Codex、Claude 和 OpenCode 直接选择固定官方 optional 平台包的原生入口，校验包身份、精确版本并记录实际 binary 摘要；不运行复制 binary 的 postinstall，也不通过替换进程的 Node wrapper。固定 Grok 1.0.77 的 Windows x64 npm 启动器依赖 `GROK_HOME/bin/grok.exe`；资格获取阶段在隔离前缀中核对父/可选平台包 lock integrity、压缩包路径和解压后的固定 EXE 摘要，解压一次，为每个独立 scope/suite 的临时 GROK_HOME 放置私有副本。仍禁用安装脚本、使用原 npm 启动器与真实版本、接口及管理验证，不共享运行状态、不缓存已安装 EXE。Grok 在 macOS x64、Windows arm64 没有官方分发，明确标为 `excluded`、不计应验单元；不能称该平台通过。其他获取失败或依赖安装脚本的入口仍报告未验证/失败，不静默改用其他版本。 Copilot 固定版的本地插件与 Skill 命令显式使用 `COPILOT_OFFLINE=true`、`COPILOT_AUTO_UPDATE=false`，禁用网络和自动更新入口；该路径仍会查询客户端认证存储，不能将离线配置视为跳过认证读取。真实 Copilot 资格与追加取证使用全新无凭据 Hosted 环境。Copilot Darwin 管理命令，以及 Linux 上通过固定包获取并验证为 1.0.95 的默认入口的三条本地只读命令 `plugin list --json` / `skill list --json` / `plugin marketplace list --json`，复用普通 CLI 的 observed marker/identity 观察（Linux 其他命令、版本、提供的未验证入口及额外参数不在此例）：允许独立进程组，仍要求标记、PID/启动身份、原截止、确认清理及正常完成前已归属后代退出；该模式不是 Provider 评级或 OS 隔离证明。OpenCode 2.0.0 的隔离本地插件与 scope 查询在 POSIX 复用同一限定 observed 合同；Windows 保留实际 Job 合同，不照搬 POSIX 的模式声明。Antigravity 1.3.4 的 Linux x64 Hosted `agents` 清单查询按显式批准采用同一普通 observed 观察，保留原30秒截止、随机标记与PID/启动身份、正常完成前后代退出和确认清理；仅用于无凭据临时环境的清单观察，不认证、不发 prompt、不调用模型，不作为 Provider 或 OS 隔离评级。其余 Antigravity 管理命令及其他 Native 客户端与真正 Provider 的原合同保持。命令回执保存实际 containment、grading 与后代清理声明，旧严格合同下的离组失败保留原来源。
 
 Linux 上，资格工具启动候选 AW CLI 时，从哨兵预检、运行期轮询到各阶段清理均使用独立的 `/proc` 观察，核对 PID、启动身份和标记。直接启动第三方客户端时使用对应客户端的观察路径。
 

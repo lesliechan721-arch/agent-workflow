@@ -218,8 +218,8 @@ aw dev catalog publish apply --workspace-root "$workspace" \
 - **`source status --remote` 模式**：临时拉取并执行 Transport Validation，返回脱敏候选与影响；清理临时材料，不写 store、Active、lastSync 或其它持久状态。
 - **普通 `sync` 操作入口与外部后果**：
   日常执行 `aw source sync <id>` 触发 `normal` 激活策略。成功同步更新本地 Active 指针并写入 store；若远端无变化则保持现有 Active 不变（正常 no-op）；若变更影响现场现有引用或清单不完整（unknown），需显式附加 `--yes`。Git 来源严格递增 SemVer 且拒绝逻辑身份变更等完整校验与拒绝分支参见 [Catalog 来源架构说明：四种激活策略定义](../maintainers/architecture/catalog-sources.md#52-四种激活策略定义)。
-- **来源兼容性（Compatibility）**：
-  `source status` 的 data 中各来源 `compatibility` 枚举为 `null`、`supported` 或带 required/missing capability 的 `unsupported`。unsupported 状态使来源处于 not ready 状态，且系统不公开 available capability 全集。
+- **来源兼容性（Compatibility）与共享平台包布局**：
+  `source status` 的 data 中各来源 `compatibility` 枚举为 `null`、`supported` 或带 required/missing capability 的 `unsupported`。unsupported 状态使来源处于 not ready 状态，且系统不公开 available capability 全集。当 Catalog 声明 `aw.catalog-shared-platform-bundle.v1` 时，插件 bundle 采用「根目录作为公共规范副本 + 仅在平台产物有差异时生成稀疏完整 `<platform>/` 覆盖目录」的布局；消费端按 `hasBundlePlatformOverride(pluginRoot, platform)` 解析实际平台根，且严格向后兼容旧版每平台全量目录布局。
 
 ### 5.4 来源损坏恢复与 Store 清理接口
 
