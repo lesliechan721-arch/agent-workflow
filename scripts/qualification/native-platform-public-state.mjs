@@ -410,6 +410,8 @@ const receiptCodes = new Set([
   'catalogImpactConfirmationRequired', 'catalogReplaceDamagedRequired', 'catalogLogicalIdentityChanged',
   'catalogVersionConflict', 'catalogRollbackDetected', 'pluginUnavailable', 'pluginManifestUnavailable', 'syncPluginNotDesired',
   'pluginSelectorAmbiguous', 'awCapabilityUnsupported', 'stateInventoryFailed', 'statusUnavailable', 'targetSelectionInvalid',
+  'targetUnavailable', 'clientDiscoveryIncomplete', 'clientEntryUnresolved', 'clientIdentityUnconfirmed',
+  'clientInstallInterfaceUnsupported', 'clientNotFound', 'clientProbeFailed', 'clientVersionUnknown', 'clientVersionUnsupported',
   // Joint and scoped recovery, dependency placement and preApply.
   'jointDemandUnknown', 'dependencyExcluded', 'dependencyContractInvalid', 'dependencyGraphInvalid',
   'dependencyNotReady', 'dependencyInstallFailed', 'dependencyApplyFailed', 'dependencyStillRequired',

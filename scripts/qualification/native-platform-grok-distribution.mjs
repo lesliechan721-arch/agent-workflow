@@ -8,6 +8,7 @@ import { brotliDecompress } from 'node:zlib';
 const parentName = '@xai-official/grok';
 const distribution = '@xai-official/grok-win32-x64';
 const version = '1.0.77';
+export const WINDOWS_GROK_PREPARED_VERSION = version;
 const exeSha256 = '0cea32ee0b320301683d7e6b0d2ef48f5e28d914461330a48b9c94af2e104e6e';
 const integrities = {
   [parentName]: 'sha512-zNGi+PGXR/cxL3URtxEIHX91Lm06jOb28ra98FWEO9keIJOO83Pr67rpmLtwufp7A51NvMM4Nm0Kh77/9l9rQg==',

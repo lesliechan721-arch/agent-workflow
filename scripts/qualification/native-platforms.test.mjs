@@ -687,21 +687,39 @@ test('Darwin native execution retains query timing and strict marker failures', 
   }
 });
 
-// The Linux exception is fixed to the approved version and two exact
+// The Linux exception is fixed to the approved version and three exact
 // inventory commands; neither a general client flag nor extra arguments suffice.
 test('limits Linux Copilot inventory observation to the approved version and commands', () => {
   const options = { nativeClient: 'copilot', nativeClientVersion: '1.0.95' };
   for (const arch of ['x64', 'arm64']) {
     const host = { platform: 'linux', arch };
     for (const kind of ['plugin', 'skill']) assert(usesCopilotInventoryObservation([kind, 'list', '--json'], options, host));
-    for (const args of [['plugin', 'list'], ['plugin', 'list', '--json', '--extra'], ['plugin', 'install', '--json'], ['skill', 'run', '--json'], ['--version']]) {
+    assert(usesCopilotInventoryObservation(['plugin', 'marketplace', 'list', '--json'], options, host));
+    for (const args of [['plugin', 'list'], ['plugin', 'list', '--json', '--extra'], ['plugin', 'install', '--json'], ['plugin', 'marketplace', 'add', '--json'], ['skill', 'run', '--json'], ['--version']]) {
       assert.equal(usesCopilotInventoryObservation(args, options, host), false);
     }
     for (const patch of [{ nativeClient: 'pi' }, { nativeClientVersion: undefined }, { nativeClientVersion: '1.0.96' }]) {
       assert.equal(usesCopilotInventoryObservation(['skill', 'list', '--json'], { ...options, ...patch }, host), false);
+      assert.equal(usesCopilotInventoryObservation(['plugin', 'marketplace', 'list', '--json'], { ...options, ...patch }, host), false);
     }
   }
   for (const platform of ['darwin', 'win32']) assert.equal(usesCopilotInventoryObservation(['plugin', 'list', '--json'], options, { platform }), false);
+});
+
+test('prepareWindowsGrokBinary fails fast on version or lock integrity mismatch', async () => {
+  const { prepareWindowsGrokBinary, WINDOWS_GROK_PREPARED_VERSION } = await import('./native-platform-grok-distribution.mjs');
+  assert.equal(WINDOWS_GROK_PREPARED_VERSION, '1.0.77');
+  await assert.rejects(
+    () => prepareWindowsGrokBinary(os.tmpdir(), { name: '@xai-official/grok', version: '1.0.78', bin: { grok: 'bin/grok' } }, { packages: {} }),
+    /installed-package-identity-mismatch/u,
+  );
+  await assert.rejects(
+    () => prepareWindowsGrokBinary(os.tmpdir(), {
+      name: '@xai-official/grok', version: '1.0.77', bin: { grok: 'bin/grok' },
+      optionalDependencies: { '@xai-official/grok-win32-x64': '1.0.77' },
+    }, { packages: {} }),
+    /client-lock-integrity-mismatch/u,
+  );
 });
 
 test('Linux approved Copilot inventory commands use ordinary observation without changing other commands', {

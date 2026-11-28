@@ -47,7 +47,19 @@ export async function qualificationGroup({ manifest, candidateRoot } = {}) {
   const candidate = await identity();
   const templates = new Map();
   const runUnit = qualificationPool();
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-qualification-group-'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-qualification-group-')));
+  const retryableRmCodes = new Set(['EACCES', 'EBUSY', 'EPERM', 'ENOTEMPTY']);
+  async function removeWithRetry(targetPath) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        await fs.rm(targetPath, { recursive: true, force: true, maxRetries: 5 });
+        return;
+      } catch (error) {
+        if (!retryableRmCodes.has(error?.code) || attempt === 5) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+      }
+    }
+  }
   return {
     candidate, runUnit, root,
     template(key, build) {
@@ -61,7 +73,7 @@ export async function qualificationGroup({ manifest, candidateRoot } = {}) {
           throw new Error('candidate-content-mismatch');
         }
       } finally {
-        await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+        await removeWithRetry(root);
       }
     },
   };

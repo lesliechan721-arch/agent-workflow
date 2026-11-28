@@ -32,7 +32,11 @@ export async function readPublicAwStages(file, { retainTail = false } = {}) {
       lines.pop();
       partial ||= bytesRead !== length || !text.endsWith('\n');
       for (const line of lines) {
-        const { time, event } = JSON.parse(line);
+        if (!line.trim()) continue;
+        let parsed;
+        try { parsed = JSON.parse(line); }
+        catch { partial = true; continue; }
+        const { time, event } = parsed ?? {};
         if (typeof time !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(time)
           || !['performance:stage', 'rebuild:action'].includes(event?.type)) continue;
         const { name, phase, durationMs } = event.data ?? {};

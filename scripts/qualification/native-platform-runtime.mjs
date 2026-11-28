@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { prepareWindowsGrokBinary } from './native-platform-grok-distribution.mjs';
+import { prepareWindowsGrokBinary, WINDOWS_GROK_PREPARED_VERSION } from './native-platform-grok-distribution.mjs';
 import { createProcessNameDiagnostic, createProcessMarkerRowDiagnostic, createLinuxEnvironmentDiagnostic } from './native-platform-process-names.mjs';
 import { createMarkerIdentityConfirmationCapture } from './native-platform-marker-confirmations.mjs';
 import { createProcessQueryTimingDiagnostic } from './native-platform-process-query-timings.mjs';
@@ -117,7 +117,8 @@ export function usesAntigravityAgentObservation(args, options, host = process, h
 
 export function usesCopilotInventoryObservation(args, options, host = process) {
   return host.platform === 'linux' && options.nativeClient === 'copilot' && options.nativeClientVersion === '1.0.95'
-    && args.length === 3 && ['plugin', 'skill'].includes(args[0]) && args[1] === 'list' && args[2] === '--json';
+    && ((args.length === 3 && ['plugin', 'skill'].includes(args[0]) && args[1] === 'list' && args[2] === '--json')
+      || (args.length === 4 && args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list' && args[3] === '--json'));
 }
 
 export async function execute(launcher, args, options) {
@@ -137,7 +138,7 @@ export async function execute(launcher, args, options) {
     ? (await import('./native-platform-public-process.mjs')).createDarwinPublicProcessDiagnostics() : undefined;
   const queryTimings = darwin?.timings;
   const names = options.captureProcessNames ? darwin?.names : undefined;
-  const nativeLinux = options.nativeClient === 'grok' && process.platform === 'linux' && hostedDiagnostics;
+  const nativeLinux = ['grok', 'copilot'].includes(options.nativeClient) && process.platform === 'linux' && hostedDiagnostics;
   const markerRows = nativeLinux ? createProcessMarkerRowDiagnostic(undefined, {
     learnMarkerEnvironmentVariable: 'AW_AGENT_SKILL_EVAL_PROCESS_MARKER',
     environmentProbe: createLinuxEnvironmentDiagnostic({ deadlineAt: Date.now() + (options.timeoutMs ?? 30_000) }),
@@ -319,8 +320,13 @@ export async function acquireClient(platform, root) {
       if (record?.version !== client.version || !/^sha512-[A-Za-z0-9+/]+=*$/u.test(record?.integrity ?? '')) throw new Error('client-lock-integrity-missing');
     }
   }
-  const grok = platform === 'grok' && process.platform === 'win32' && process.arch === 'x64' && client.version === '1.0.77'
-    ? await prepareWindowsGrokBinary(prefix, metadata, lock) : undefined;
+  let grok;
+  if (platform === 'grok' && process.platform === 'win32' && process.arch === 'x64') {
+    if (client.version !== WINDOWS_GROK_PREPARED_VERSION) {
+      throw new Error(`windows-grok-prepared-version-mismatch: expected ${WINDOWS_GROK_PREPARED_VERSION}, got ${client.version}`);
+    }
+    grok = await prepareWindowsGrokBinary(prefix, metadata, lock);
+  }
   return { launcher: { executable: node ? process.execPath : entry, prefix: node ? [entry] : [] }, binDirectory: prefix,
     ...(grok ? { grokBinary: grok.binary } : {}),
     acquisition: { package: client.package, version: client.version, source: client.source, download,

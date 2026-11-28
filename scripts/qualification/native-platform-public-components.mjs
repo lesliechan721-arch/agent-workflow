@@ -13,7 +13,7 @@ import { executePublicAw, publicAwNodeLauncher } from './native-platform-public-
 import { readPublicAwStages } from './native-platform-stage-evidence.mjs';
 import { prepareEnvironment, readManagedTrace, repoRoot, sha256, execute, assertCommand, clients } from './native-platform-runtime.mjs';
 import { prepareTemplateEnvironment, qualificationGroup } from './native-platform-qualification-group.mjs';
-import { verifyFixtureRemoval } from './native-platform-public-removal.mjs';
+import { verifyBatchFixtureRemoval, verifyFixtureRemoval } from './native-platform-public-removal.mjs';
 
 export const componentPlatforms = ['codex', 'claude', 'cursor', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
 const kinds = ['skill', 'agent', 'mcp', 'hook', 'instruction'];
@@ -76,17 +76,17 @@ function readComponentReceipt(result, command) {
   if (result.exitCode === 250 || (cleanupFailure ? result.exitCode === 1 : value.status === publicStatusByExitCode.get(result.exitCode))) return value;
 }
 
-const grokAvailabilityStates = ['available', 'missing', 'unsupported', 'unknown'];
-const grokDiscoveryReasons = ['clientDiscoveryIncomplete', 'clientEntryUnresolved', 'clientIdentityUnconfirmed',
+const targetAvailabilityStates = ['available', 'missing', 'unsupported', 'unknown'];
+const targetDiscoveryReasons = ['clientDiscoveryIncomplete', 'clientEntryUnresolved', 'clientIdentityUnconfirmed',
   'clientInstallInterfaceUnsupported', 'clientNotFound', 'clientProbeFailed', 'clientVersionUnknown', 'clientVersionUnsupported'];
 
-function grokTargetAvailability(value) {
-  const target = rows(value.data?.availability, 16).find(item => item?.id === 'grok');
-  if (!grokAvailabilityStates.includes(target?.availability)) return undefined;
-  const diagnosticCodes = rows(target.diagnostics, 8).map(item => item?.code).filter(code => grokDiscoveryReasons.includes(code));
-  return { target: 'grok', availability: target.availability, installations: rows(target.installations, 8)
-    .filter(item => item?.product === 'cli' && grokAvailabilityStates.includes(item.availability)).map(item => ({
-      availability: item.availability, reasonCodes: rows(item.reasonCodes, 8).filter(code => grokDiscoveryReasons.includes(code)),
+function targetAvailability(value, platform) {
+  const target = rows(value.data?.availability, 16).find(item => item?.id === platform);
+  if (!targetAvailabilityStates.includes(target?.availability)) return undefined;
+  const diagnosticCodes = rows(target.diagnostics, 8).map(item => item?.code).filter(code => targetDiscoveryReasons.includes(code));
+  return { target: platform, availability: target.availability, installations: rows(target.installations, 8)
+    .filter(item => item?.product === 'cli' && targetAvailabilityStates.includes(item.availability)).map(item => ({
+      availability: item.availability, reasonCodes: rows(item.reasonCodes, 8).filter(code => targetDiscoveryReasons.includes(code)),
     })), ...(diagnosticCodes.length ? { diagnosticCodes } : {}) };
 }
 
@@ -100,9 +100,9 @@ export function componentReceiptEvidence(value, command, platform) {
       ...(['not-run', 'no-op', 'applied', 'partial', 'failed'].includes(target.execution) ? { execution: target.execution } : {}),
       ...targetReceiptBlockers(target) };
   });
-  const targetAvailability = platform === 'grok' && command.command === 'target.set' ? grokTargetAvailability(value) : undefined;
+  const availability = command.command === 'target.set' ? targetAvailability(value, platform) : undefined;
   return { awReceipt: { status: value.status, ...receiptDiagnostics(value.diagnostics, command.pluginIds, platform, requestedScope), ...(targets.length ? { targets } : {}),
-    ...(targetAvailability ? { targetAvailability } : {}) } };
+    ...(availability ? { targetAvailability: availability } : {}) } };
 }
 
 class ComponentCommandError extends Error {
@@ -654,12 +654,9 @@ async function matrix(ctx, report, group, executeAw) {
   }
   const installFailures = [];
   report.installFailures = installFailures;
-  for (const spec of inputs) {
+  const recordSpecCell = async (spec, exitCode, value, commandFailure) => {
     const id = source + '/' + spec.name;
     const row = report.cells.find(row => spec.name === 'single-' + row.kind);
-    // A returned business failure for one independent root must not hide
-    // unrelated reads. An incomplete process observation still stops this scope.
-    const { exitCode, value, failure: commandFailure } = await ctx.result(installArgs([id]));
     if (exitCode !== 0) {
       assert(['blocked', 'partial', 'failed'].includes(value.status), id + ': unexpected command result');
       const target = commandFailure.awReceipt.targets?.find(item => item.pluginId === id);
@@ -667,7 +664,7 @@ async function matrix(ctx, report, group, executeAw) {
         diagnostics: (commandFailure.awReceipt.diagnostics ?? []).map(item => item.code) };
       if (row) row.failure = failure;
       installFailures.push(failure);
-      continue;
+      return;
     }
     assert.equal(value.status, 'success');
     const { remainingTargets } = value.data;
@@ -677,9 +674,9 @@ async function matrix(ctx, report, group, executeAw) {
       const failure = { id, exitCode, status: value.status, remainingTargetCount };
       if (row) row.failure = failure;
       installFailures.push(failure);
-      continue;
+      return;
     }
-    if (!row) continue;
+    if (!row) return;
     try {
       const outcome = await verifyFixture(ctx, value, spec, 1);
       row.observed = outcome.installed.length ? 'installed' : 'skipped';
@@ -688,6 +685,21 @@ async function matrix(ctx, report, group, executeAw) {
       if (error.code !== 'ERR_ASSERTION' && error.code !== 'ENOENT') throw error;
       row.failure = { id, exitCode, status: value.status, reason: error.message.replaceAll(ctx.root, '<isolated>') };
       installFailures.push(row.failure);
+    }
+  };
+  if (platform === 'grok' && scope === 'user') {
+    for (const spec of inputs) {
+      const id = source + '/' + spec.name;
+      const { exitCode, value, failure: commandFailure } = await ctx.result(installArgs([id]));
+      await recordSpecCell(spec, exitCode, value, commandFailure);
+    }
+  } else {
+    const alreadyInstalled = ['opencode', 'generic'].includes(platform) ? new Set(['hook-only']) : new Set();
+    const batchSpecs = inputs.filter(spec => !alreadyInstalled.has(spec.name));
+    const batchIds = batchSpecs.map(spec => source + '/' + spec.name);
+    const { exitCode, value, failure: commandFailure } = await ctx.result(installArgs(batchIds));
+    for (const spec of batchSpecs) {
+      await recordSpecCell(spec, exitCode, value, commandFailure);
     }
   }
   if (installFailures.length) {
@@ -729,10 +741,15 @@ async function matrix(ctx, report, group, executeAw) {
   report.removals = [];
   const controls = new Set();
   const remainingRoots = new Set(ids);
-  for (const fixture of report.cases) {
-    remainingRoots.delete(fixture.id);
-    await verifyFixtureRemoval(ctx, report, beforeRemoval, fixture.id === report.updated.id ? report.updated : fixture, controls, remainingRoots);
+  const removalFixtures = report.cases.map(fixture => (fixture.id === report.updated.id ? report.updated : fixture));
+  const primaryRemoval = removalFixtures.find(fixture => fixture.id === mixedId) ?? removalFixtures[0];
+  const restRemovals = removalFixtures.filter(fixture => fixture !== primaryRemoval);
+  if (primaryRemoval) {
+    remainingRoots.delete(primaryRemoval.id);
+    await verifyFixtureRemoval(ctx, report, beforeRemoval, primaryRemoval, controls, remainingRoots);
   }
+  for (const fixture of restRemovals) remainingRoots.delete(fixture.id);
+  await verifyBatchFixtureRemoval(ctx, report, beforeRemoval, restRemovals, controls, remainingRoots);
   await install([source + '/' + mixed.name]);
   report.reinstalled = await verifyFixture(ctx, await status(), mixed, 2);
   if (platform === 'generic') {
