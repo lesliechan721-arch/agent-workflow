@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { resolveBundlePlatformRoot } from '@lesliechan721/aw-plugin-core/manifest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -167,8 +168,9 @@ describe('catalog runtime projection', () => {
     await expect(fs.readFile(path.join(bundle, 'generic', target), 'utf8')).resolves.toBe(ref);
     const effective = (await fs.readJson(path.join(bundle, '.agents-plugin/plugin.json'))).requires.aw.capabilities;
     expect(effective).toContain(capability);
-    for (const platform of ['codex', 'generic']) {
-      expect(await fs.readJson(path.join(bundle, platform, 'skills/demo/aw-plugin-requirements.json'))).toMatchObject({
+    for (const platform of ['codex', 'generic'] as const) {
+      const resolved = await resolveBundlePlatformRoot(bundle, platform, plugin.manifest);
+      expect(await fs.readJson(path.join(resolved.skillsRoot!, 'demo/aw-plugin-requirements.json'))).toMatchObject({
         requiredCapabilities: effective, digest: computeAwCapabilitySetDigest(effective),
       });
     }

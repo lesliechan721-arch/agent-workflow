@@ -85,7 +85,7 @@ test('job speed normalization uses multiple runs and reports discovery gaps with
   assert.ok(!Object.hasOwn(table.seconds.win32, removed));
   assert.deepEqual(report.win32.unmeasuredFiles.sort(), [newFile, once]);
   assert.ok(report.win32.ignoredFiles.includes(removed));
-  for (const [platform, count] of [['win32', 8], ['darwin', 2], ['linux', 2]]) {
+  for (const [platform, count] of [['win32', 6], ['darwin', 2], ['linux', 1]]) {
     assert.equal(report[platform].shards.length, count);
     assert.equal(report[platform].shards.reduce((total, shard) => total + shard.files, 0), files.length);
   }

@@ -56,6 +56,24 @@ async function validateFixtureVariants(
   });
 }
 
+async function cloneTempRepo(
+  sourceRepo: string,
+  targetRepo: string,
+  distRoot?: string,
+): Promise<void> {
+  const distRel = path.join('packages', 'cli', 'dist');
+  await fs.copy(sourceRepo, targetRepo, {
+    filter: (sourcePath) => {
+      const relative = path.relative(sourceRepo, sourcePath);
+      return relative !== distRel && !relative.startsWith(`${distRel}${path.sep}`);
+    },
+  });
+  if (distRoot) {
+    await fs.ensureDir(path.join(targetRepo, 'packages', 'cli'));
+    await fs.ensureSymlink(distRoot, path.join(targetRepo, 'packages', 'cli', 'dist'), 'dir');
+  }
+}
+
 function repoRoot(): string {
   return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 }
@@ -365,60 +383,100 @@ describe('authoring tools', () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-'));
     tempDirs.push(tempRoot);
 
-    const tempRepo = path.join(tempRoot, 'repo');
-    await fs.copy(fixturePath('repo-template'), tempRepo);
-
-    const marketplaceSourcePath = path.join(tempRepo, 'plugins', 'marketplace-source.json');
-    const beforeMarketplaceSource = await fs.readFile(marketplaceSourcePath, 'utf8');
     const scriptPath = authoringScriptPath('init-plugin.mjs');
-    const initHelp = await execFileAsync('node', [scriptPath, '--help'], {
-      cwd: repoRoot(),
-      env: process.env,
-    });
-    expect(initHelp.stdout).toContain(
-      'During development, keep the current stable target',
-    );
-
-    for (const [pluginName, version] of [
-      ['prerelease-version', '1.2.3-beta.1'],
-      ['build-version', '1.2.3+build.1'],
-    ]) {
-      await expect(execFileAsync(
-        'node',
-        [
-          scriptPath,
-          pluginName,
-          '--description',
-          '用于验证源码插件稳定版本约束的示例插件。',
-          '--no-skills',
-          '--version',
-          version,
-          '--workspace-root',
-          tempRepo,
-        ],
-        { cwd: repoRoot(), env: process.env },
-      )).rejects.toMatchObject({
-        stderr: expect.stringContaining(
-          '--version must be a stable SemVer without prerelease or build metadata.',
-        ),
-      });
-      await expect(
-        fs.pathExists(path.join(tempRepo, 'plugins', pluginName)),
-      ).resolves.toBe(false);
-    }
-
-    for (const shortDescription of ['', '界'.repeat(65)]) {
-      await expect(
-        execFileAsync(
+    const tasks: Array<() => Promise<void>> = [
+      async () => {
+        const initHelp = await execFileAsync('node', [scriptPath, '--help'], {
+          cwd: repoRoot(),
+          env: process.env,
+        });
+        expect(initHelp.stdout).toContain(
+          'During development, keep the current stable target',
+        );
+      },
+      ...([
+        ['prerelease-version', '1.2.3-beta.1'],
+        ['build-version', '1.2.3+build.1'],
+      ] as const).map(([pluginName, version]) => async () => {
+        const taskRepo = path.join(tempRoot, `repo-${pluginName}`);
+        await fs.copy(fixturePath('repo-template'), taskRepo);
+        await expect(execFileAsync(
           'node',
           [
             scriptPath,
-            'invalid-skill-metadata',
+            pluginName,
             '--description',
-            '用于验证 skill UI metadata 长度约束的示例插件。',
+            '用于验证源码插件稳定版本约束的示例插件。',
+            '--no-skills',
+            '--version',
+            version,
+            '--workspace-root',
+            taskRepo,
+          ],
+          { cwd: repoRoot(), env: process.env },
+        )).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            '--version must be a stable SemVer without prerelease or build metadata.',
+          ),
+        });
+        await expect(
+          fs.pathExists(path.join(taskRepo, 'plugins', pluginName)),
+        ).resolves.toBe(false);
+      }),
+      ...([
+        ['short-empty', ''],
+        ['short-long', '界'.repeat(65)],
+      ] as const).map(([label, shortDescription]) => async () => {
+        const taskRepo = path.join(tempRoot, `repo-${label}`);
+        await fs.copy(fixturePath('repo-template'), taskRepo);
+        await expect(
+          execFileAsync(
+            'node',
+            [
+              scriptPath,
+              'invalid-skill-metadata',
+              '--description',
+              '用于验证 skill UI metadata 长度约束的示例插件。',
+              '--skill-description',
+              '检查仓库状态、配置、依赖与风险并输出可执行的诊断结论',
+              `--skill-short-description=${shortDescription}`,
+              '--workspace-root',
+              taskRepo,
+            ],
+            {
+              cwd: repoRoot(),
+              env: process.env,
+              maxBuffer: 10 * 1024 * 1024,
+            },
+          ),
+        ).rejects.toMatchObject({
+          stderr: expect.stringContaining('--skill-short-description must be 1-64 characters'),
+        });
+        await expect(
+          fs.pathExists(path.join(taskRepo, 'plugins', 'invalid-skill-metadata')),
+        ).resolves.toBe(false);
+      }),
+      async () => {
+        const tempRepo = path.join(tempRoot, 'repo');
+        await fs.copy(fixturePath('repo-template'), tempRepo);
+        const marketplaceSourcePath = path.join(tempRepo, 'plugins', 'marketplace-source.json');
+        const beforeMarketplaceSource = await fs.readFile(marketplaceSourcePath, 'utf8');
+
+        await execFileAsync(
+          'node',
+          [
+            scriptPath,
+            'repo-check',
+            '--description',
+            '检查仓库状态并输出诊断结论。',
+            '--display-name',
+            'Repo Check',
+            '--short-description',
+            '检查仓库状态',
+            '--skill-name',
+            'repo-check',
             '--skill-description',
-            '检查仓库状态、配置、依赖与风险并输出可执行的诊断结论',
-            `--skill-short-description=${shortDescription}`,
+            '检查仓库状态、执行风险核验并生成结构化诊断报告工作流',
             '--workspace-root',
             tempRepo,
           ],
@@ -427,560 +485,18 @@ describe('authoring tools', () => {
             env: process.env,
             maxBuffer: 10 * 1024 * 1024,
           },
-        ),
-      ).rejects.toMatchObject({
-        stderr: expect.stringContaining('--skill-short-description must be 1-64 characters'),
-      });
-      await expect(
-        fs.pathExists(path.join(tempRepo, 'plugins', 'invalid-skill-metadata')),
-      ).resolves.toBe(false);
-    }
+        );
 
-    await execFileAsync(
-      'node',
-      [
-        scriptPath,
-        'repo-check',
-        '--description',
-        '检查仓库状态并输出诊断结论。',
-        '--display-name',
-        'Repo Check',
-        '--short-description',
-        '检查仓库状态',
-        '--skill-name',
-        'repo-check',
-        '--skill-description',
-        '检查仓库状态、执行风险核验并生成结构化诊断报告工作流',
-        '--workspace-root',
-        tempRepo,
-      ],
-      {
-        cwd: repoRoot(),
-        env: process.env,
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    );
-
-    const scaffoldManifest = await fs.readJson(
-      path.join(tempRepo, 'plugins', 'repo-check', '.agents-plugin', 'plugin.json'),
-    );
-    expect(scaffoldManifest).toMatchObject({
-      schemaVersion: 4,
-      platforms: ['codex', 'claude'],
-      name: 'repo-check',
-      version: '0.1.0',
-      description: '检查仓库状态并输出诊断结论。',
-      skills: './skills',
-      marketplace: {
-        category: 'workflow',
-        strict: true,
-        policy: {
-          installation: 'AVAILABLE',
-          authentication: 'ON_INSTALL',
-        },
-      },
-      interface: {
-        displayName: 'Repo Check',
-        shortDescription: '检查仓库状态',
-        capabilities: ['Skills'],
-      },
-      extensions: {
-        instructions: [],
-        permissions: [],
-        hooks: [],
-        agents: [],
-      },
-    });
-    expect(scaffoldManifest.marketplace.policy).not.toHaveProperty('products');
-    await expect(
-      fs.pathExists(path.join(tempRepo, '.changes', 'plugins')),
-    ).resolves.toBe(false);
-    await expect(fs.readFile(
-      path.join(tempRepo, 'plugins', 'repo-check', 'README.md'),
-      'utf8',
-    )).resolves.toContain('检查仓库状态并输出诊断结论。');
-    await expect(fs.readFile(
-      path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'README.md'),
-      'utf8',
-    // Static contract exception: the generated production README must not point users to excluded author-only Eval files; behavior test is not suitable because the README text is the published artifact.
-    )).resolves.not.toContain('evals/');
-    await expect(
-      fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'SKILL.md')),
-    ).resolves.toBe(true);
-    const skillMdContent = await fs.readFile(
-      path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'SKILL.md'),
-      'utf8',
-    );
-    expect(skillMdContent).not.toContain('user-invocable:');
-    expect(skillMdContent).not.toContain('disable-model-invocation:');
-    expect(skillMdContent).toContain(
-      'metadata:\n  short-description: "检查仓库状态、执行风险核验并生成结构化诊断报告工作流"',
-    );
-    expect(skillMdContent).toContain('完成标准：');
-    expect(skillMdContent).toContain('## 验证');
-    expect(skillMdContent).toContain('## 输出');
-    expect(skillMdContent).toContain('## Gotchas / 边界');
-    await expect(
-      fs.pathExists(
-        path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'agents', 'openai.yaml'),
-      ),
-    ).resolves.toBe(true);
-    const openaiYamlContent = await fs.readFile(
-      path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'agents', 'openai.yaml'),
-      'utf8',
-    );
-    expect(openaiYamlContent).toContain('display_name: "Repo Check"');
-    expect(openaiYamlContent).toContain(
-      'short_description: "检查仓库状态、执行风险核验并生成结构化诊断报告工作流"',
-    );
-    expect(openaiYamlContent).toContain('allow_implicit_invocation: true');
-    await expect(
-      fs.readJson(
-        path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'evals', 'manifest.json'),
-      ),
-    ).resolves.toMatchObject({
-      version: 1,
-      defaults: { profile: 'project-default' },
-      profiles: {
-        'project-default': {
-          platform: 'codex',
-          scope: 'project',
-          plugins: { 'repo-check': {} },
-        },
-        'user-default': {
-          platform: 'codex',
-          scope: 'user',
-          plugins: { 'repo-check': {} },
-        },
-      },
-      suites: expect.arrayContaining([
-        expect.objectContaining({
-          id: 'trigger',
-          kind: 'trigger',
-          cases: 'trigger-cases.json',
-          runs: 3,
-          timeoutMs: 180000,
-        }),
-        expect.objectContaining({
-          id: 'behavior',
-          kind: 'conversation',
-          cases: 'behavior-cases.json',
-          runs: 1,
-          timeoutMs: 300000,
-        }),
-      ]),
-    });
-    const modelTriggerCasesPath = path.join(
-      tempRepo,
-      'plugins',
-      'repo-check',
-      'skills',
-      'repo-check',
-      'evals',
-      'trigger-cases.json',
-    );
-    await expect(fs.pathExists(modelTriggerCasesPath)).resolves.toBe(true);
-    const modelTriggerCases = await fs.readJson(modelTriggerCasesPath) as {
-      version: number;
-      suite: {
-        kind: string;
-        unitUnderTest: string;
-        policy: {
-          optimization: string;
-          falseNegativeCost: string;
-          falsePositiveCost: string;
-        };
-        runtime: {
-          isolation: string;
-          strictNegativeSplits: string[];
-        };
-      };
-      cases: Array<{
-        tags: string[];
-        input: {
-          query: string;
-          expectedLoad: boolean;
-        };
-        audit?: {
-          rationale: string;
-          minimalCounterexample: string;
-        };
-      }>;
-    };
-    expect(modelTriggerCases).toMatchObject({
-      version: 1,
-      suite: {
-        kind: 'trigger',
-        unitUnderTest: 'repo-check',
-        policy: {
-          optimization: 'balanced',
-          falseNegativeCost: 'high',
-          falsePositiveCost: 'high',
-        },
-        runtime: {
-          isolation: 'strict',
-          strictNegativeSplits: ['validation', 'sanity'],
-        },
-      },
-    });
-    expect(modelTriggerCases.cases
-      .filter((entry) => entry.input.expectedLoad)
-      .every((entry) => entry.input.query.includes(
-        '检查仓库状态、执行风险核验并生成结构化诊断报告工作流',
-      ))).toBe(true);
-    expect(modelTriggerCases.cases
-      .filter((entry) => entry.input.expectedLoad)
-      .every((entry) => entry.audit === undefined)).toBe(true);
-    expect(modelTriggerCases.cases
-      .filter((entry) => !entry.input.expectedLoad)
-      .every((entry) => (
-        entry.tags.includes('boundary')
-        && typeof entry.audit?.rationale === 'string'
-        && typeof entry.audit?.minimalCounterexample === 'string'
-      ))).toBe(true);
-    for (const entry of modelTriggerCases.cases) {
-      expect(entry).not.toHaveProperty('query');
-      expect(entry).not.toHaveProperty('should_load_skill');
-      expect(entry).not.toHaveProperty('eval_type');
-      expect(entry).not.toHaveProperty('scenario_family');
-      expect(entry).not.toHaveProperty('preconditions');
-      expect(entry).not.toHaveProperty('oracle');
-    }
-    expect(JSON.stringify(modelTriggerCases)).not.toContain('$repo-check');
-    const modelBehaviorCasesPath = path.join(
-      tempRepo,
-      'plugins',
-      'repo-check',
-      'skills',
-      'repo-check',
-      'evals',
-      'behavior-cases.json',
-    );
-    const modelBehaviorCases = await fs.readJson(modelBehaviorCasesPath) as {
-      version: number;
-      suite: {
-        kind: string;
-        unitUnderTest: string;
-        policy: {
-          optimization: string;
-          falseNegativeCost: string;
-          falsePositiveCost: string;
-        };
-        runtime: { isolation: string };
-      };
-      cases: Array<{
-        prompt: string;
-        assertions: string[];
-        expected: Record<string, unknown>;
-        audit?: Record<string, unknown>;
-      }>;
-    };
-    expect(modelBehaviorCases).toMatchObject({
-      version: 1,
-      suite: {
-        kind: 'conversation',
-        unitUnderTest: 'repo-check',
-        policy: {
-          optimization: 'precision-first',
-          falseNegativeCost: 'medium',
-          falsePositiveCost: 'high',
-        },
-        runtime: { isolation: 'strict' },
-      },
-      cases: [expect.objectContaining({
-        prompt: expect.any(String),
-        assertions: expect.any(Array),
-        expected: expect.any(Object),
-      })],
-    });
-    expect(modelBehaviorCases.cases[0]?.assertions.length).toBeGreaterThan(0);
-    expect(modelBehaviorCases.cases[0]?.audit).toBeUndefined();
-    const evalCaseValidatorPath = path.join(
-      repoRoot(),
-      'plugins',
-      'aw-skill-eval-runner',
-      'skills',
-      'run-aw-skill-evals',
-      'scripts',
-      'validate-eval-cases.mjs',
-    );
-    for (const evalCasesPath of [modelTriggerCasesPath, modelBehaviorCasesPath]) {
-      const validation = await execFileAsync(
-        'node',
-        [evalCaseValidatorPath, evalCasesPath, '--strict', '--format', 'json'],
-        { cwd: repoRoot(), env: process.env },
-      );
-      expect(JSON.parse(validation.stdout)).toMatchObject({
-        valid: true,
-        summary: {
-          errors: 0,
-        },
-      });
-    }
-    expect(scaffoldManifest).not.toHaveProperty('apps');
-    await expect(fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', '.app.json'))).resolves.toBe(false);
-    await expect(
-      fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', '.claude-plugin', 'plugin.json')),
-    ).resolves.toBe(false);
-    await expect(
-      fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', '.codex-plugin', 'plugin.json')),
-    ).resolves.toBe(false);
-    await expect(fs.readFile(marketplaceSourcePath, 'utf8')).resolves.toBe(beforeMarketplaceSource);
-  });
-
-  it('requires a Skill-specific description and maps explicit invocation modes', async () => {
-    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-invocation-'));
-    tempDirs.push(tempRoot);
-    const tempRepo = path.join(tempRoot, 'repo');
-    await fs.copy(fixturePath('repo-template'), tempRepo);
-    const scriptPath = authoringScriptPath('init-plugin.mjs');
-
-    await expect(execFileAsync('node', [
-      scriptPath,
-      'missing-skill-description',
-      '--description',
-      'Plugin-level description must not become a Skill discovery description.',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
-      stderr: expect.stringContaining('--skill-description is required'),
-    });
-
-    await execFileAsync('node', [
-      scriptPath,
-      'manual-workflow',
-      '--description',
-      'Manual workflow plugin.',
-      '--skill-description',
-      'Run a side-effecting release workflow only after explicit user invocation.',
-      '--skill-short-description',
-      'Run a controlled release workflow after explicit user approval.',
-      '--skill-invocation',
-      'manual',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-    const manualRoot = path.join(tempRepo, 'plugins', 'manual-workflow', 'skills', 'manual-workflow');
-    await expect(fs.readFile(path.join(manualRoot, 'SKILL.md'), 'utf8')).resolves.toEqual(
-      expect.stringContaining('user-invocable: true\ndisable-model-invocation: true'),
-    );
-    await expect(fs.readFile(path.join(manualRoot, 'agents', 'openai.yaml'), 'utf8')).resolves.toEqual(
-      expect.stringContaining('allow_implicit_invocation: false'),
-    );
-    const manualTriggerCases = await fs.readJson(
-      path.join(manualRoot, 'evals', 'trigger-cases.json'),
-    ) as {
-      suite: {
-        policy: {
-          optimization: string;
-          falseNegativeCost: string;
-          falsePositiveCost: string;
-        };
-      };
-      cases: Array<{ input: { query: string; expectedLoad: boolean } }>;
-    };
-    expect(manualTriggerCases.suite.policy).toMatchObject({
-      optimization: 'precision-first',
-      falseNegativeCost: 'medium',
-      falsePositiveCost: 'high',
-    });
-    expect(manualTriggerCases.cases
-      .filter((entry) => entry.input.expectedLoad)
-      .every((entry) => entry.input.query.includes('$manual-workflow'))).toBe(true);
-    expect(manualTriggerCases.cases
-      .filter((entry) => !entry.input.expectedLoad)
-      .every((entry) => !entry.input.query.includes('$manual-workflow'))).toBe(true);
-
-    await execFileAsync('node', [
-      scriptPath,
-      'claude-model-workflow',
-      '--description',
-      'Claude model-only workflow plugin.',
-      '--skill-description',
-      'Provide background knowledge to the model without a Claude picker entry.',
-      '--skill-short-description',
-      'Provide model-only background knowledge for repository tasks.',
-      '--skill-invocation',
-      'claude-model-only',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-    const claudeModelRoot = path.join(
-      tempRepo,
-      'plugins',
-      'claude-model-workflow',
-      'skills',
-      'claude-model-workflow',
-    );
-    await expect(fs.readFile(path.join(claudeModelRoot, 'SKILL.md'), 'utf8')).resolves.toEqual(
-      expect.stringContaining('user-invocable: false'),
-    );
-    await expect(
-      fs.readFile(path.join(claudeModelRoot, 'agents', 'openai.yaml'), 'utf8'),
-    ).resolves.toEqual(expect.stringContaining('allow_implicit_invocation: true'));
-
-    for (const skillRoot of [manualRoot, claudeModelRoot]) {
-      const pluginRoot = path.resolve(skillRoot, '..', '..');
-      const manifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'));
-      expect(manifest.platforms).toEqual(['codex', 'claude']);
-      const skillPath = path.join(skillRoot, 'SKILL.md');
-      const scaffold = await fs.readFile(skillPath, 'utf8');
-      await fs.writeFile(skillPath, scaffold.replace(/\[TODO:[^\]]+\]/gu, '核对平台、输入与输出，并报告验证结果'));
-      await expect(runValidatePlugin(pluginRoot)).resolves.toMatchObject({
-        stdout: expect.stringContaining('[PASS] All checks passed.'),
-      });
-    }
-
-    await expect(execFileAsync('node', [
-      scriptPath,
-      'invalid-invocation',
-      '--description',
-      'Invalid invocation plugin.',
-      '--skill-description',
-      'This description is long enough for the generated Skill UI metadata.',
-      '--skill-short-description',
-      'Validate an unsupported invocation mode for this initial Skill.',
-      '--skill-invocation',
-      'sometimes',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
-      stderr: expect.stringContaining('--skill-invocation must be one of'),
-    });
-  });
-
-  it('adds one static Skill to existing dual, Codex-only, and Claude-only plugins', async () => {
-    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-add-skill-'));
-    tempDirs.push(tempRoot);
-    const tempRepo = path.join(tempRoot, 'repo');
-    await fs.copy(fixturePath('repo-template'), tempRepo);
-    const scriptPath = authoringScriptPath('add-skill.mjs');
-
-    const dualPluginRoot = path.join(tempRepo, 'plugins', 'git-commit');
-    const dualReadmePath = path.join(dualPluginRoot, 'README.md');
-    await fs.writeFile(dualReadmePath, '# Git Commit\n\nExisting documentation.\n', 'utf8');
-    const dualReadmeBefore = await fs.readFile(dualReadmePath, 'utf8');
-    const dualAdded = await execFileAsync('node', [
-      scriptPath,
-      'git-commit',
-      '--skill-name',
-      'release-notes',
-      '--skill-description',
-      '根据当前分支变更生成结构化发布说明并核对风险与遗漏',
-      '--skill-short-description',
-      '生成发布说明',
-      '--skill-invocation',
-      'manual',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-
-    const dualManifest = await fs.readJson(
-      path.join(dualPluginRoot, '.agents-plugin', 'plugin.json'),
-    );
-    expect(dualManifest.version).toBe('0.1.0');
-    expect(dualManifest.skills).toBe('./skills');
-    expect(dualManifest.interface.capabilities).toContain('Skills');
-    expect(dualAdded.stdout).toContain('Keep the current stable target during development');
-    for (const command of [
-      'aw dev plugin validate',
-      'aw dev plugin test',
-      'aw dev plugin build',
-      'aw dev catalog build',
-      'aw dev catalog publish',
-    ]) expect(dualAdded.stdout).toContain(command);
-    expect(dualAdded.stdout).not.toContain('pnpm release');
-    await expect(fs.pathExists(path.join(tempRepo, '.changes'))).resolves.toBe(false);
-    const dualSkillRoot = path.join(dualPluginRoot, 'skills', 'release-notes');
-    await expect(fs.readFile(path.join(dualSkillRoot, 'SKILL.md'), 'utf8')).resolves.toEqual(
-      expect.stringContaining('disable-model-invocation: true'),
-    );
-    const dualOpenAiYaml = await fs.readFile(path.join(dualSkillRoot, 'agents', 'openai.yaml'), 'utf8');
-    expect(dualOpenAiYaml).toContain('short_description: "生成发布说明"');
-    expect(dualOpenAiYaml).toContain('allow_implicit_invocation: false');
-    const scaffoldManifest = await fs.readJson(path.join(dualSkillRoot, 'evals', 'manifest.json'));
-    expect(scaffoldManifest).toMatchObject({
-      version: 1,
-      defaults: { profile: 'project-default' },
-      profiles: {
-        'project-default': {
-          platform: 'codex',
-          plugins: { 'git-commit': {} },
-        },
-      },
-    });
-    expect(scaffoldManifest.suites).toEqual([
-      {
-        id: 'trigger',
-        kind: 'trigger',
-        cases: 'trigger-cases.json',
-        profiles: ['project-default'],
-        runs: 3,
-        timeoutMs: 180000,
-      },
-      {
-        id: 'behavior',
-        kind: 'conversation',
-        cases: 'behavior-cases.json',
-        profiles: ['project-default'],
-        runs: 1,
-        timeoutMs: 300000,
-      },
-    ]);
-    await expect(
-      fs.readJson(path.join(dualSkillRoot, 'evals', 'trigger-cases.json')),
-    ).resolves.toMatchObject({
-      version: 1,
-      suite: {
-        kind: 'trigger',
-        unitUnderTest: 'release-notes',
-        policy: {
-          optimization: 'precision-first',
-          falseNegativeCost: 'medium',
-          falsePositiveCost: 'high',
-        },
-      },
-      cases: expect.arrayContaining([
-        expect.objectContaining({
-          tags: expect.arrayContaining(['boundary']),
-          input: expect.objectContaining({ expectedLoad: false }),
-          audit: expect.objectContaining({
-            rationale: expect.any(String),
-            minimalCounterexample: expect.any(String),
-          }),
-        }),
-      ]),
-    });
-    await expect(fs.readFile(dualReadmePath, 'utf8')).resolves.toBe(dualReadmeBefore);
-
-    const manifestBeforeCollision = await fs.readFile(
-      path.join(dualPluginRoot, '.agents-plugin', 'plugin.json'),
-      'utf8',
-    );
-    await expect(execFileAsync('node', [
-      scriptPath,
-      'git-commit',
-      '--skill-name',
-      'commit',
-      '--skill-description',
-      '验证已有 Skill 名称冲突不会产生任何部分写入或版本变化',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
-      stderr: expect.stringContaining('Skill already exists'),
-    });
-    await expect(fs.readFile(
-      path.join(dualPluginRoot, '.agents-plugin', 'plugin.json'),
-      'utf8',
-    )).resolves.toBe(manifestBeforeCollision);
-
-    await mapWithConcurrency(['codex', 'claude', 'generic'] as const, authoringBatchConcurrency, async (platform) => {
-      const pluginName = `${platform}-only-add-skill`;
-      const { pluginDir } = await writeSourcePlugin(
-        path.join(tempRepo, 'plugins'),
-        pluginName,
-        createBaseManifest(pluginName, {
-          platforms: [platform],
+        const scaffoldManifest = await fs.readJson(
+          path.join(tempRepo, 'plugins', 'repo-check', '.agents-plugin', 'plugin.json'),
+        );
+        expect(scaffoldManifest).toMatchObject({
+          schemaVersion: 4,
+          platforms: ['codex', 'claude'],
+          name: 'repo-check',
+          version: '0.1.0',
+          description: '检查仓库状态并输出诊断结论。',
+          skills: './skills',
           marketplace: {
             category: 'workflow',
             strict: true,
@@ -990,72 +506,614 @@ describe('authoring tools', () => {
             },
           },
           interface: {
-            displayName: pluginName,
-            shortDescription: `${platform} only plugin`,
-            capabilities: [],
+            displayName: 'Repo Check',
+            shortDescription: '检查仓库状态',
+            capabilities: ['Skills'],
           },
-        }),
-      );
-      await execFileAsync('node', [
-        scriptPath,
-        pluginName,
-        '--skill-name',
-        'repo-report',
-        '--skill-description',
-        '检查仓库状态、核对配置和风险并生成可执行的结构化诊断报告',
-        '--skill-invocation',
-        platform === 'claude' ? 'claude-model-only' : 'manual',
-        '--workspace-root',
-        tempRepo,
-      ], { cwd: repoRoot(), env: process.env });
-
-      const skillRoot = path.join(pluginDir, 'skills', 'repo-report');
-      const skillMd = await fs.readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
-      if (platform === 'claude') {
-        expect(skillMd).toContain('user-invocable: false');
-        await expect(fs.pathExists(path.join(skillRoot, 'agents', 'openai.yaml'))).resolves.toBe(false);
-        await expect(fs.pathExists(path.join(skillRoot, 'evals'))).resolves.toBe(false);
-      } else if (platform === 'codex') {
-        expect(skillMd).not.toContain('disable-model-invocation:');
+          extensions: {
+            instructions: [],
+            permissions: [],
+            hooks: [],
+            agents: [],
+          },
+        });
+        expect(scaffoldManifest.marketplace.policy).not.toHaveProperty('products');
         await expect(
-          fs.readFile(path.join(skillRoot, 'agents', 'openai.yaml'), 'utf8'),
-        ).resolves.toEqual(expect.stringContaining('allow_implicit_invocation: false'));
-        await expect(fs.pathExists(path.join(skillRoot, 'evals', 'manifest.json'))).resolves.toBe(true);
-      } else {
-        expect(skillMd).not.toContain('user-invocable:');
-        expect(skillMd).not.toContain('disable-model-invocation:');
-        await expect(fs.pathExists(path.join(skillRoot, 'agents', 'openai.yaml'))).resolves.toBe(false);
-        await expect(fs.pathExists(path.join(skillRoot, 'evals'))).resolves.toBe(false);
-      }
-    });
+          fs.pathExists(path.join(tempRepo, '.changes', 'plugins')),
+        ).resolves.toBe(false);
+        await expect(fs.readFile(
+          path.join(tempRepo, 'plugins', 'repo-check', 'README.md'),
+          'utf8',
+        )).resolves.toContain('检查仓库状态并输出诊断结论。');
+        await expect(fs.readFile(
+          path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'README.md'),
+          'utf8',
+        // Static contract exception: the generated production README must not point users to excluded author-only Eval files; behavior test is not suitable because the README text is the published artifact.
+        )).resolves.not.toContain('evals/');
+        await expect(
+          fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'SKILL.md')),
+        ).resolves.toBe(true);
+        const skillMdContent = await fs.readFile(
+          path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'SKILL.md'),
+          'utf8',
+        );
+        expect(skillMdContent).not.toContain('user-invocable:');
+        expect(skillMdContent).not.toContain('disable-model-invocation:');
+        expect(skillMdContent).toContain(
+          'metadata:\n  short-description: "检查仓库状态、执行风险核验并生成结构化诊断报告工作流"',
+        );
+        expect(skillMdContent).toContain('完成标准：');
+        expect(skillMdContent).toContain('## 验证');
+        expect(skillMdContent).toContain('## 输出');
+        expect(skillMdContent).toContain('## Gotchas / 边界');
+        await expect(
+          fs.pathExists(
+            path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'agents', 'openai.yaml'),
+          ),
+        ).resolves.toBe(true);
+        const openaiYamlContent = await fs.readFile(
+          path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'agents', 'openai.yaml'),
+          'utf8',
+        );
+        expect(openaiYamlContent).toContain('display_name: "Repo Check"');
+        expect(openaiYamlContent).toContain(
+          'short_description: "检查仓库状态、执行风险核验并生成结构化诊断报告工作流"',
+        );
+        expect(openaiYamlContent).toContain('allow_implicit_invocation: true');
+        await expect(
+          fs.readJson(
+            path.join(tempRepo, 'plugins', 'repo-check', 'skills', 'repo-check', 'evals', 'manifest.json'),
+          ),
+        ).resolves.toMatchObject({
+          version: 1,
+          defaults: { profile: 'project-default' },
+          profiles: {
+            'project-default': {
+              platform: 'codex',
+              scope: 'project',
+              plugins: { 'repo-check': {} },
+            },
+            'user-default': {
+              platform: 'codex',
+              scope: 'user',
+              plugins: { 'repo-check': {} },
+            },
+          },
+          suites: expect.arrayContaining([
+            expect.objectContaining({
+              id: 'trigger',
+              kind: 'trigger',
+              cases: 'trigger-cases.json',
+              runs: 3,
+              timeoutMs: 180000,
+            }),
+            expect.objectContaining({
+              id: 'behavior',
+              kind: 'conversation',
+              cases: 'behavior-cases.json',
+              runs: 1,
+              timeoutMs: 300000,
+            }),
+          ]),
+        });
+        const modelTriggerCasesPath = path.join(
+          tempRepo,
+          'plugins',
+          'repo-check',
+          'skills',
+          'repo-check',
+          'evals',
+          'trigger-cases.json',
+        );
+        await expect(fs.pathExists(modelTriggerCasesPath)).resolves.toBe(true);
+        const modelTriggerCases = await fs.readJson(modelTriggerCasesPath) as {
+          version: number;
+          suite: {
+            kind: string;
+            unitUnderTest: string;
+            policy: {
+              optimization: string;
+              falseNegativeCost: string;
+              falsePositiveCost: string;
+            };
+            runtime: {
+              isolation: string;
+              strictNegativeSplits: string[];
+            };
+          };
+          cases: Array<{
+            tags: string[];
+            input: {
+              query: string;
+              expectedLoad: boolean;
+            };
+            audit?: {
+              rationale: string;
+              minimalCounterexample: string;
+            };
+          }>;
+        };
+        expect(modelTriggerCases).toMatchObject({
+          version: 1,
+          suite: {
+            kind: 'trigger',
+            unitUnderTest: 'repo-check',
+            policy: {
+              optimization: 'balanced',
+              falseNegativeCost: 'high',
+              falsePositiveCost: 'high',
+            },
+            runtime: {
+              isolation: 'strict',
+              strictNegativeSplits: ['validation', 'sanity'],
+            },
+          },
+        });
+        expect(modelTriggerCases.cases
+          .filter((entry) => entry.input.expectedLoad)
+          .every((entry) => entry.input.query.includes(
+            '检查仓库状态、执行风险核验并生成结构化诊断报告工作流',
+          ))).toBe(true);
+        expect(modelTriggerCases.cases
+          .filter((entry) => entry.input.expectedLoad)
+          .every((entry) => entry.audit === undefined)).toBe(true);
+        expect(modelTriggerCases.cases
+          .filter((entry) => !entry.input.expectedLoad)
+          .every((entry) => (
+            entry.tags.includes('boundary')
+            && typeof entry.audit?.rationale === 'string'
+            && typeof entry.audit?.minimalCounterexample === 'string'
+          ))).toBe(true);
+        for (const entry of modelTriggerCases.cases) {
+          expect(entry).not.toHaveProperty('query');
+          expect(entry).not.toHaveProperty('should_load_skill');
+          expect(entry).not.toHaveProperty('eval_type');
+          expect(entry).not.toHaveProperty('scenario_family');
+          expect(entry).not.toHaveProperty('preconditions');
+          expect(entry).not.toHaveProperty('oracle');
+        }
+        expect(JSON.stringify(modelTriggerCases)).not.toContain('$repo-check');
+        const modelBehaviorCasesPath = path.join(
+          tempRepo,
+          'plugins',
+          'repo-check',
+          'skills',
+          'repo-check',
+          'evals',
+          'behavior-cases.json',
+        );
+        const modelBehaviorCases = await fs.readJson(modelBehaviorCasesPath) as {
+          version: number;
+          suite: {
+            kind: string;
+            unitUnderTest: string;
+            policy: {
+              optimization: string;
+              falseNegativeCost: string;
+              falsePositiveCost: string;
+            };
+            runtime: { isolation: string };
+          };
+          cases: Array<{
+            prompt: string;
+            assertions: string[];
+            expected: Record<string, unknown>;
+            audit?: Record<string, unknown>;
+          }>;
+        };
+        expect(modelBehaviorCases).toMatchObject({
+          version: 1,
+          suite: {
+            kind: 'conversation',
+            unitUnderTest: 'repo-check',
+            policy: {
+              optimization: 'precision-first',
+              falseNegativeCost: 'medium',
+              falsePositiveCost: 'high',
+            },
+            runtime: { isolation: 'strict' },
+          },
+          cases: [expect.objectContaining({
+            prompt: expect.any(String),
+            assertions: expect.any(Array),
+            expected: expect.any(Object),
+          })],
+        });
+        expect(modelBehaviorCases.cases[0]?.assertions.length).toBeGreaterThan(0);
+        expect(modelBehaviorCases.cases[0]?.audit).toBeUndefined();
+        const evalCaseValidatorPath = path.join(
+          repoRoot(),
+          'plugins',
+          'aw-skill-eval-runner',
+          'skills',
+          'run-aw-skill-evals',
+          'scripts',
+          'validate-eval-cases.mjs',
+        );
+        for (const evalCasesPath of [modelTriggerCasesPath, modelBehaviorCasesPath]) {
+          const validation = await execFileAsync(
+            'node',
+            [evalCaseValidatorPath, evalCasesPath, '--strict', '--format', 'json'],
+            { cwd: repoRoot(), env: process.env },
+          );
+          expect(JSON.parse(validation.stdout)).toMatchObject({
+            valid: true,
+            summary: {
+              errors: 0,
+            },
+          });
+        }
+        expect(scaffoldManifest).not.toHaveProperty('apps');
+        await expect(fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', '.app.json'))).resolves.toBe(false);
+        await expect(
+          fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', '.claude-plugin', 'plugin.json')),
+        ).resolves.toBe(false);
+        await expect(
+          fs.pathExists(path.join(tempRepo, 'plugins', 'repo-check', '.codex-plugin', 'plugin.json')),
+        ).resolves.toBe(false);
+        await expect(fs.readFile(marketplaceSourcePath, 'utf8')).resolves.toBe(beforeMarketplaceSource);
+      },
+    ];
+    await mapWithConcurrency(tasks, authoringBatchConcurrency, (task) => task());
+  });
 
-    const { pluginDir: dynamicRoot } = await writeSourcePlugin(
-      path.join(tempRepo, 'plugins'), 'dynamic-names', createBaseManifest('dynamic-names', {
-        artifacts: { configKeys: [] }, scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } },
-      }), { 'render.mjs': "throw new Error('add-skill must not discover dynamic names by rendering');\n" },
-    );
-    await execFileAsync('node', [scriptPath, 'dynamic-names', '--skill-name', 'repo-report',
-      '--skill-description', 'Add a static Skill without evaluating dynamic component names.',
-      '--workspace-root', tempRepo], { cwd: repoRoot(), env: process.env });
-    await expect(fs.pathExists(path.join(dynamicRoot, 'skills', 'repo-report', 'SKILL.md'))).resolves.toBe(true);
+  it('requires a Skill-specific description and maps explicit invocation modes', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-invocation-'));
+    tempDirs.push(tempRoot);
+    const scriptPath = authoringScriptPath('init-plugin.mjs');
 
+    const tasks: Array<() => Promise<void>> = [
+      async () => {
+        const taskRepo = path.join(tempRoot, 'missing-skill-description', 'repo');
+        await fs.copy(fixturePath('repo-template'), taskRepo);
+        await expect(execFileAsync('node', [
+          scriptPath,
+          'missing-skill-description',
+          '--description',
+          'Plugin-level description must not become a Skill discovery description.',
+          '--workspace-root',
+          taskRepo,
+        ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
+          stderr: expect.stringContaining('--skill-description is required'),
+        });
+      },
+      async () => {
+        const taskRepo = path.join(tempRoot, 'manual-workflow', 'repo');
+        await fs.copy(fixturePath('repo-template'), taskRepo);
+        await execFileAsync('node', [
+          scriptPath,
+          'manual-workflow',
+          '--description',
+          'Manual workflow plugin.',
+          '--skill-description',
+          'Run a side-effecting release workflow only after explicit user invocation.',
+          '--skill-short-description',
+          'Run a controlled release workflow after explicit user approval.',
+          '--skill-invocation',
+          'manual',
+          '--workspace-root',
+          taskRepo,
+        ], { cwd: repoRoot(), env: process.env });
+        const manualRoot = path.join(taskRepo, 'plugins', 'manual-workflow', 'skills', 'manual-workflow');
+        await expect(fs.readFile(path.join(manualRoot, 'SKILL.md'), 'utf8')).resolves.toEqual(
+          expect.stringContaining('user-invocable: true\ndisable-model-invocation: true'),
+        );
+        await expect(fs.readFile(path.join(manualRoot, 'agents', 'openai.yaml'), 'utf8')).resolves.toEqual(
+          expect.stringContaining('allow_implicit_invocation: false'),
+        );
+        const manualTriggerCases = await fs.readJson(
+          path.join(manualRoot, 'evals', 'trigger-cases.json'),
+        ) as {
+          suite: {
+            policy: {
+              optimization: string;
+              falseNegativeCost: string;
+              falsePositiveCost: string;
+            };
+          };
+          cases: Array<{ input: { query: string; expectedLoad: boolean } }>;
+        };
+        expect(manualTriggerCases.suite.policy).toMatchObject({
+          optimization: 'precision-first',
+          falseNegativeCost: 'medium',
+          falsePositiveCost: 'high',
+        });
+        expect(manualTriggerCases.cases
+          .filter((entry) => entry.input.expectedLoad)
+          .every((entry) => entry.input.query.includes('$manual-workflow'))).toBe(true);
+        expect(manualTriggerCases.cases
+          .filter((entry) => !entry.input.expectedLoad)
+          .every((entry) => !entry.input.query.includes('$manual-workflow'))).toBe(true);
+        const pluginRoot = path.resolve(manualRoot, '..', '..');
+        const manifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'));
+        expect(manifest.platforms).toEqual(['codex', 'claude']);
+        const skillPath = path.join(manualRoot, 'SKILL.md');
+        const scaffold = await fs.readFile(skillPath, 'utf8');
+        await fs.writeFile(skillPath, scaffold.replace(/\[TODO:[^\]]+\]/gu, '核对平台、输入与输出，并报告验证结果'));
+        await expect(runValidatePlugin(pluginRoot)).resolves.toMatchObject({
+          stdout: expect.stringContaining('[PASS] All checks passed.'),
+        });
+      },
+      async () => {
+        const taskRepo = path.join(tempRoot, 'claude-model-workflow', 'repo');
+        await fs.copy(fixturePath('repo-template'), taskRepo);
+        await execFileAsync('node', [
+          scriptPath,
+          'claude-model-workflow',
+          '--description',
+          'Claude model-only workflow plugin.',
+          '--skill-description',
+          'Provide background knowledge to the model without a Claude picker entry.',
+          '--skill-short-description',
+          'Provide model-only background knowledge for repository tasks.',
+          '--skill-invocation',
+          'claude-model-only',
+          '--workspace-root',
+          taskRepo,
+        ], { cwd: repoRoot(), env: process.env });
+        const claudeModelRoot = path.join(
+          taskRepo,
+          'plugins',
+          'claude-model-workflow',
+          'skills',
+          'claude-model-workflow',
+        );
+        await expect(fs.readFile(path.join(claudeModelRoot, 'SKILL.md'), 'utf8')).resolves.toEqual(
+          expect.stringContaining('user-invocable: false'),
+        );
+        await expect(
+          fs.readFile(path.join(claudeModelRoot, 'agents', 'openai.yaml'), 'utf8'),
+        ).resolves.toEqual(expect.stringContaining('allow_implicit_invocation: true'));
+        const pluginRoot = path.resolve(claudeModelRoot, '..', '..');
+        const manifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'));
+        expect(manifest.platforms).toEqual(['codex', 'claude']);
+        const skillPath = path.join(claudeModelRoot, 'SKILL.md');
+        const scaffold = await fs.readFile(skillPath, 'utf8');
+        await fs.writeFile(skillPath, scaffold.replace(/\[TODO:[^\]]+\]/gu, '核对平台、输入与输出，并报告验证结果'));
+        await expect(runValidatePlugin(pluginRoot)).resolves.toMatchObject({
+          stdout: expect.stringContaining('[PASS] All checks passed.'),
+        });
+      },
+      async () => {
+        const taskRepo = path.join(tempRoot, 'invalid-invocation', 'repo');
+        await fs.copy(fixturePath('repo-template'), taskRepo);
+        await expect(execFileAsync('node', [
+          scriptPath,
+          'invalid-invocation',
+          '--description',
+          'Invalid invocation plugin.',
+          '--skill-description',
+          'This description is long enough for the generated Skill UI metadata.',
+          '--skill-short-description',
+          'Validate an unsupported invocation mode for this initial Skill.',
+          '--skill-invocation',
+          'sometimes',
+          '--workspace-root',
+          taskRepo,
+        ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
+          stderr: expect.stringContaining('--skill-invocation must be one of'),
+        });
+      },
+    ];
+    await mapWithConcurrency(tasks, authoringBatchConcurrency, (task) => task());
+  });
+
+  it('adds one static Skill to existing dual, Codex-only, and Claude-only plugins', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-add-skill-'));
+    tempDirs.push(tempRoot);
+    const scriptPath = authoringScriptPath('add-skill.mjs');
     const removedCases = [{ schemaVersion: 3 }, { slashCommands: './slash-commands' }, { apps: './.app.json' },
       { artifacts: { targets: [] } }].map((removed, index) => ({ removed, name: `removed-entry-${index}` }));
-    await mapWithConcurrency(removedCases, authoringBatchConcurrency, async ({ removed, name }) => {
-      const { pluginDir, manifestPath } = await writeSourcePlugin(path.join(tempRepo, 'plugins'),
-        name, createBaseManifest(name, removed));
-      const before = await fs.readFile(manifestPath, 'utf8');
-      await expect(execFileAsync('node', [scriptPath, name, '--skill-name', 'repo-report',
-        '--skill-description', 'Reject removed author entries before writing any Skill files.',
-        '--workspace-root', tempRepo], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
-        stderr: expect.stringContaining(Object.hasOwn(removed, 'schemaVersion')
-          ? 'Unsupported plugin manifest schemaVersion' : 'Invalid plugin manifest structure'),
-      });
-      expect(await fs.readFile(manifestPath, 'utf8')).toBe(before);
-      expect(await fs.pathExists(path.join(pluginDir, 'skills', 'repo-report'))).toBe(false);
-      await fs.remove(pluginDir);
-    });
 
+    const tasks: Array<() => Promise<void>> = [
+      async () => {
+        const tempRepo = path.join(tempRoot, 'dual', 'repo');
+        await fs.copy(fixturePath('repo-template'), tempRepo);
+        const dualPluginRoot = path.join(tempRepo, 'plugins', 'git-commit');
+        const dualReadmePath = path.join(dualPluginRoot, 'README.md');
+        await fs.writeFile(dualReadmePath, '# Git Commit\n\nExisting documentation.\n', 'utf8');
+        const dualReadmeBefore = await fs.readFile(dualReadmePath, 'utf8');
+        const dualAdded = await execFileAsync('node', [
+          scriptPath,
+          'git-commit',
+          '--skill-name',
+          'release-notes',
+          '--skill-description',
+          '根据当前分支变更生成结构化发布说明并核对风险与遗漏',
+          '--skill-short-description',
+          '生成发布说明',
+          '--skill-invocation',
+          'manual',
+          '--workspace-root',
+          tempRepo,
+        ], { cwd: repoRoot(), env: process.env });
+
+        const dualManifest = await fs.readJson(
+          path.join(dualPluginRoot, '.agents-plugin', 'plugin.json'),
+        );
+        expect(dualManifest.version).toBe('0.1.0');
+        expect(dualManifest.skills).toBe('./skills');
+        expect(dualManifest.interface.capabilities).toContain('Skills');
+        expect(dualAdded.stdout).toContain('Keep the current stable target during development');
+        for (const command of [
+          'aw dev plugin validate',
+          'aw dev plugin test',
+          'aw dev plugin build',
+          'aw dev catalog build',
+          'aw dev catalog publish',
+        ]) expect(dualAdded.stdout).toContain(command);
+        expect(dualAdded.stdout).not.toContain('pnpm release');
+        await expect(fs.pathExists(path.join(tempRepo, '.changes'))).resolves.toBe(false);
+        const dualSkillRoot = path.join(dualPluginRoot, 'skills', 'release-notes');
+        await expect(fs.readFile(path.join(dualSkillRoot, 'SKILL.md'), 'utf8')).resolves.toEqual(
+          expect.stringContaining('disable-model-invocation: true'),
+        );
+        const dualOpenAiYaml = await fs.readFile(path.join(dualSkillRoot, 'agents', 'openai.yaml'), 'utf8');
+        expect(dualOpenAiYaml).toContain('short_description: "生成发布说明"');
+        expect(dualOpenAiYaml).toContain('allow_implicit_invocation: false');
+        const scaffoldManifest = await fs.readJson(path.join(dualSkillRoot, 'evals', 'manifest.json'));
+        expect(scaffoldManifest).toMatchObject({
+          version: 1,
+          defaults: { profile: 'project-default' },
+          profiles: {
+            'project-default': {
+              platform: 'codex',
+              plugins: { 'git-commit': {} },
+            },
+          },
+        });
+        expect(scaffoldManifest.suites).toEqual([
+          {
+            id: 'trigger',
+            kind: 'trigger',
+            cases: 'trigger-cases.json',
+            profiles: ['project-default'],
+            runs: 3,
+            timeoutMs: 180000,
+          },
+          {
+            id: 'behavior',
+            kind: 'conversation',
+            cases: 'behavior-cases.json',
+            profiles: ['project-default'],
+            runs: 1,
+            timeoutMs: 300000,
+          },
+        ]);
+        await expect(
+          fs.readJson(path.join(dualSkillRoot, 'evals', 'trigger-cases.json')),
+        ).resolves.toMatchObject({
+          version: 1,
+          suite: {
+            kind: 'trigger',
+            unitUnderTest: 'release-notes',
+            policy: {
+              optimization: 'precision-first',
+              falseNegativeCost: 'medium',
+              falsePositiveCost: 'high',
+            },
+          },
+          cases: expect.arrayContaining([
+            expect.objectContaining({
+              tags: expect.arrayContaining(['boundary']),
+              input: expect.objectContaining({ expectedLoad: false }),
+              audit: expect.objectContaining({
+                rationale: expect.any(String),
+                minimalCounterexample: expect.any(String),
+              }),
+            }),
+          ]),
+        });
+        await expect(fs.readFile(dualReadmePath, 'utf8')).resolves.toBe(dualReadmeBefore);
+
+        const manifestBeforeCollision = await fs.readFile(
+          path.join(dualPluginRoot, '.agents-plugin', 'plugin.json'),
+          'utf8',
+        );
+        await expect(execFileAsync('node', [
+          scriptPath,
+          'git-commit',
+          '--skill-name',
+          'commit',
+          '--skill-description',
+          '验证已有 Skill 名称冲突不会产生任何部分写入或版本变化',
+          '--workspace-root',
+          tempRepo,
+        ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
+          stderr: expect.stringContaining('Skill already exists'),
+        });
+        await expect(fs.readFile(
+          path.join(dualPluginRoot, '.agents-plugin', 'plugin.json'),
+          'utf8',
+        )).resolves.toBe(manifestBeforeCollision);
+      },
+      ...(['codex', 'claude', 'generic'] as const).map((platform) => async () => {
+        const tempRepo = path.join(tempRoot, `platform-${platform}`, 'repo');
+        await fs.copy(fixturePath('repo-template'), tempRepo);
+        const pluginName = `${platform}-only-add-skill`;
+        const { pluginDir } = await writeSourcePlugin(
+          path.join(tempRepo, 'plugins'),
+          pluginName,
+          createBaseManifest(pluginName, {
+            platforms: [platform],
+            marketplace: {
+              category: 'workflow',
+              strict: true,
+              policy: {
+                installation: 'AVAILABLE',
+                authentication: 'ON_INSTALL',
+              },
+            },
+            interface: {
+              displayName: pluginName,
+              shortDescription: `${platform} only plugin`,
+              capabilities: [],
+            },
+          }),
+        );
+        await execFileAsync('node', [
+          scriptPath,
+          pluginName,
+          '--skill-name',
+          'repo-report',
+          '--skill-description',
+          '检查仓库状态、核对配置和风险并生成可执行的结构化诊断报告',
+          '--skill-invocation',
+          platform === 'claude' ? 'claude-model-only' : 'manual',
+          '--workspace-root',
+          tempRepo,
+        ], { cwd: repoRoot(), env: process.env });
+
+        const skillRoot = path.join(pluginDir, 'skills', 'repo-report');
+        const skillMd = await fs.readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
+        if (platform === 'claude') {
+          expect(skillMd).toContain('user-invocable: false');
+          await expect(fs.pathExists(path.join(skillRoot, 'agents', 'openai.yaml'))).resolves.toBe(false);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals'))).resolves.toBe(false);
+        } else if (platform === 'codex') {
+          expect(skillMd).not.toContain('disable-model-invocation:');
+          await expect(
+            fs.readFile(path.join(skillRoot, 'agents', 'openai.yaml'), 'utf8'),
+          ).resolves.toEqual(expect.stringContaining('allow_implicit_invocation: false'));
+          await expect(fs.pathExists(path.join(skillRoot, 'evals', 'manifest.json'))).resolves.toBe(true);
+        } else {
+          expect(skillMd).not.toContain('user-invocable:');
+          expect(skillMd).not.toContain('disable-model-invocation:');
+          await expect(fs.pathExists(path.join(skillRoot, 'agents', 'openai.yaml'))).resolves.toBe(false);
+          await expect(fs.pathExists(path.join(skillRoot, 'evals'))).resolves.toBe(false);
+        }
+      }),
+      async () => {
+        const tempRepo = path.join(tempRoot, 'dynamic-names', 'repo');
+        await fs.copy(fixturePath('repo-template'), tempRepo);
+        const { pluginDir: dynamicRoot } = await writeSourcePlugin(
+          path.join(tempRepo, 'plugins'), 'dynamic-names', createBaseManifest('dynamic-names', {
+            artifacts: { configKeys: [] }, scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } },
+          }), { 'render.mjs': "throw new Error('add-skill must not discover dynamic names by rendering');\n" },
+        );
+        await execFileAsync('node', [scriptPath, 'dynamic-names', '--skill-name', 'repo-report',
+          '--skill-description', 'Add a static Skill without evaluating dynamic component names.',
+          '--workspace-root', tempRepo], { cwd: repoRoot(), env: process.env });
+        await expect(fs.pathExists(path.join(dynamicRoot, 'skills', 'repo-report', 'SKILL.md'))).resolves.toBe(true);
+      },
+      ...removedCases.map(({ removed, name }) => async () => {
+        const tempRepo = path.join(tempRoot, name, 'repo');
+        await fs.copy(fixturePath('repo-template'), tempRepo);
+        const { pluginDir, manifestPath } = await writeSourcePlugin(path.join(tempRepo, 'plugins'),
+          name, createBaseManifest(name, removed));
+        const before = await fs.readFile(manifestPath, 'utf8');
+        await expect(execFileAsync('node', [scriptPath, name, '--skill-name', 'repo-report',
+          '--skill-description', 'Reject removed author entries before writing any Skill files.',
+          '--workspace-root', tempRepo], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
+          stderr: expect.stringContaining(Object.hasOwn(removed, 'schemaVersion')
+            ? 'Unsupported plugin manifest schemaVersion' : 'Invalid plugin manifest structure'),
+        });
+        expect(await fs.readFile(manifestPath, 'utf8')).toBe(before);
+        expect(await fs.pathExists(path.join(pluginDir, 'skills', 'repo-report'))).toBe(false);
+        await fs.remove(pluginDir);
+      }),
+    ];
+    await mapWithConcurrency(tasks, authoringBatchConcurrency, (task) => task());
   });
 
   const externalPluginRootTest = fs.existsSync(
@@ -1423,63 +1481,70 @@ describe('authoring tools', () => {
     await fs.remove(explicitManifestPath);
     await fs.symlink(victimManifestPath, explicitManifestPath, 'file');
 
-    const defaultCheck = execFileAsync('node', [
-      checkerPath,
-      'default-demo',
-      '--workspace-root',
-      workspaceRoot,
-    ], { cwd: workspaceRoot, env: process.env });
-    await expect(defaultCheck).rejects.toMatchObject({
-      code: 1,
-      stderr: expect.stringContaining(defaultPluginRoot),
-    });
-    await expect(defaultCheck).rejects.not.toMatchObject({
-      stderr: expect.stringContaining(victimDefaultRoot),
-    });
-
-    const explicitCheck = execFileAsync('node', [
-      checkerPath,
-      'explicit-demo',
-      '--workspace-root',
-      workspaceRoot,
-      '--plugin-root',
-      'tools/explicit-demo',
-    ], { cwd: workspaceRoot, env: process.env });
-    await expect(explicitCheck).rejects.toMatchObject({
-      code: 1,
-      stderr: expect.stringContaining('Unknown option: --plugin-root'),
-    });
-    await expect(explicitCheck).rejects.not.toMatchObject({
-      stderr: expect.stringContaining(victimManifestPath),
-    });
-
-    const validation = execFileAsync('node', [
-      validatePluginScriptPath(),
-      defaultPluginRoot,
-      '--json',
-    ], { cwd: workspaceRoot, env: process.env });
-    await expect(validation).rejects.toMatchObject({ code: 1 });
-    try {
-      await validation;
-    } catch (validationError) {
-      const result = JSON.parse((validationError as { stdout: string }).stdout);
-      expect(result).toMatchObject({
-        ok: false,
-        errors: [expect.stringContaining(defaultPluginRoot)],
-      });
-      expect(JSON.stringify(result)).not.toContain(victimDefaultRoot);
-    }
-
-    const allCheck = execFileAsync('node', [
-      checkerPath,
-      '--all',
-      '--workspace-root',
-      workspaceRoot,
-    ], { cwd: workspaceRoot, env: process.env });
-    await expect(allCheck).rejects.toMatchObject({
-      code: 1,
-      stderr: expect.stringContaining(defaultPluginRoot),
-    });
+    await mapWithConcurrency([
+      async () => {
+        const defaultCheck = execFileAsync('node', [
+          checkerPath,
+          'default-demo',
+          '--workspace-root',
+          workspaceRoot,
+        ], { cwd: workspaceRoot, env: process.env });
+        await expect(defaultCheck).rejects.toMatchObject({
+          code: 1,
+          stderr: expect.stringContaining(defaultPluginRoot),
+        });
+        await expect(defaultCheck).rejects.not.toMatchObject({
+          stderr: expect.stringContaining(victimDefaultRoot),
+        });
+      },
+      async () => {
+        const explicitCheck = execFileAsync('node', [
+          checkerPath,
+          'explicit-demo',
+          '--workspace-root',
+          workspaceRoot,
+          '--plugin-root',
+          'tools/explicit-demo',
+        ], { cwd: workspaceRoot, env: process.env });
+        await expect(explicitCheck).rejects.toMatchObject({
+          code: 1,
+          stderr: expect.stringContaining('Unknown option: --plugin-root'),
+        });
+        await expect(explicitCheck).rejects.not.toMatchObject({
+          stderr: expect.stringContaining(victimManifestPath),
+        });
+      },
+      async () => {
+        const validation = execFileAsync('node', [
+          validatePluginScriptPath(),
+          defaultPluginRoot,
+          '--json',
+        ], { cwd: workspaceRoot, env: process.env });
+        await expect(validation).rejects.toMatchObject({ code: 1 });
+        try {
+          await validation;
+        } catch (validationError) {
+          const result = JSON.parse((validationError as { stdout: string }).stdout);
+          expect(result).toMatchObject({
+            ok: false,
+            errors: [expect.stringContaining(defaultPluginRoot)],
+          });
+          expect(JSON.stringify(result)).not.toContain(victimDefaultRoot);
+        }
+      },
+      async () => {
+        const allCheck = execFileAsync('node', [
+          checkerPath,
+          '--all',
+          '--workspace-root',
+          workspaceRoot,
+        ], { cwd: workspaceRoot, env: process.env });
+        await expect(allCheck).rejects.toMatchObject({
+          code: 1,
+          stderr: expect.stringContaining(defaultPluginRoot),
+        });
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   const productionVersionCheckTest = fs.existsSync(
@@ -1539,236 +1604,272 @@ describe('authoring tools', () => {
     ]);
 
     const checkerPath = authoringScriptPath('plugin-status.mjs');
-    const skillMdPath = path.join(pluginDir, 'skills', 'versioned-skill', 'SKILL.md');
-    await expect(execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'versioned-plugin',
-      '--mode',
-      'author',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
-      stderr: expect.stringContaining('Unknown option: --mode'),
-    });
-    await fs.appendFile(skillMdPath, '\nChanged production behavior.\n', 'utf8');
-
-    const developmentStatus = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'versioned-plugin',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    const developmentReport = JSON.parse(developmentStatus.stdout);
-    expect(developmentReport.ok).toBe(true);
-    expect(developmentReport).toMatchObject({
-      schemaVersion: 3,
-      policy: 'development',
-      base: {
-        requested: 'HEAD',
-        commit: expect.stringMatching(/^[0-9a-f]{40}$/u),
+    const variantsRoot = path.join(tempRoot, 'variants');
+    const invalidModeRepo = path.join(variantsRoot, 'invalid-mode', 'repo');
+    const unreleasedRepo = path.join(variantsRoot, 'unreleased', 'repo');
+    await Promise.all([
+      cloneTempRepo(tempRepo, invalidModeRepo, distRoot),
+      cloneTempRepo(tempRepo, unreleasedRepo, distRoot),
+    ]);
+    await mapWithConcurrency([
+      async () => {
+        await expect(execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'versioned-plugin',
+          '--mode',
+          'author',
+          '--workspace-root',
+          invalidModeRepo,
+        ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
+          stderr: expect.stringContaining('Unknown option: --mode'),
+        });
       },
-    });
-    expect(developmentReport).not.toHaveProperty('mode');
-    expect(developmentReport.checks[0]).toMatchObject({
-      status: 'unreleasedChanges',
-      productionChanged: true,
-      currentTarget: '0.1.0',
-      warnings: [expect.stringContaining('release target may need adjustment')],
-    });
-    expect(developmentReport.checks[0]).not.toHaveProperty('plannedBump');
-    expect(developmentReport.checks[0]).not.toHaveProperty('targetVersion');
-    expect(developmentReport.checks[0]).not.toHaveProperty('releaseIntentFiles');
-    expect(developmentReport.checks[0].changedPaths).toContain(
-      'skills/versioned-skill/SKILL.md',
-    );
+      async () => {
+        const variantSkillMdPath = path.join(unreleasedRepo, 'plugins', 'versioned-plugin', 'skills', 'versioned-skill', 'SKILL.md');
+        await fs.appendFile(variantSkillMdPath, '\nChanged production behavior.\n', 'utf8');
+        const developmentStatus = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'versioned-plugin',
+          '--json',
+          '--workspace-root',
+          unreleasedRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        const developmentReport = JSON.parse(developmentStatus.stdout);
+        expect(developmentReport.ok).toBe(true);
+        expect(developmentReport).toMatchObject({
+          schemaVersion: 3,
+          policy: 'development',
+          base: {
+            requested: 'HEAD',
+            commit: expect.stringMatching(/^[0-9a-f]{40}$/u),
+          },
+        });
+        expect(developmentReport).not.toHaveProperty('mode');
+        expect(developmentReport.checks[0]).toMatchObject({
+          status: 'unreleasedChanges',
+          productionChanged: true,
+          currentTarget: '0.1.0',
+          warnings: [expect.stringContaining('release target may need adjustment')],
+        });
+        expect(developmentReport.checks[0]).not.toHaveProperty('plannedBump');
+        expect(developmentReport.checks[0]).not.toHaveProperty('targetVersion');
+        expect(developmentReport.checks[0]).not.toHaveProperty('releaseIntentFiles');
+        expect(developmentReport.checks[0].changedPaths).toContain(
+          'skills/versioned-skill/SKILL.md',
+        );
+      },
+      async () => {
+        await fs.appendFile(path.join(pluginDir, 'skills', 'versioned-skill', 'SKILL.md'), '\nChanged production behavior.\n', 'utf8');
+        const changedManifest = await fs.readJson(manifestPath);
+        changedManifest.version = '0.2.0';
+        await fs.writeJson(manifestPath, changedManifest, { spaces: 2 });
+        const bumped = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'versioned-plugin',
+          '--json',
+          '--workspace-root',
+          tempRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        expect(JSON.parse(bumped.stdout).checks[0]).toMatchObject({
+          status: 'versionBumped',
+          baseVersion: '0.1.0',
+          currentVersion: '0.2.0',
+          productionChanged: true,
+        });
+        await runGit(tempRepo, ['add', 'plugins']);
+        await runGit(tempRepo, [
+          '-c',
+          'user.name=AW Test',
+          '-c',
+          'user.email=aw-test@example.invalid',
+          'commit',
+          '-m',
+          'versioned production change',
+        ]);
+      },
+    ], authoringBatchConcurrency, (task) => task());
 
-    const changedManifest = await fs.readJson(manifestPath);
-    changedManifest.version = '0.2.0';
-    await fs.writeJson(manifestPath, changedManifest, { spaces: 2 });
-    const bumped = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'versioned-plugin',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    expect(JSON.parse(bumped.stdout).checks[0]).toMatchObject({
-      status: 'versionBumped',
-      baseVersion: '0.1.0',
-      currentVersion: '0.2.0',
-      productionChanged: true,
-    });
-    await runGit(tempRepo, ['add', 'plugins']);
-    await runGit(tempRepo, [
-      '-c',
-      'user.name=AW Test',
-      '-c',
-      'user.email=aw-test@example.invalid',
-      'commit',
-      '-m',
-      'versioned production change',
-    ]);
-    await fs.outputFile(
-      path.join(pluginDir, 'skills', 'versioned-skill', 'evals', 'cases.json'),
-      '{}\n',
-    );
-    await fs.outputFile(path.join(pluginDir, 'reports', 'run', 'summary.json'), '{}\n');
-    const authorOnly = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'versioned-plugin',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    expect(JSON.parse(authorOnly.stdout).checks[0]).toMatchObject({
-      status: 'unchanged',
-      productionChanged: false,
-    });
-
-    const skillReadmePath = path.join(pluginDir, 'skills', 'versioned-skill', 'README.md');
-    await fs.appendFile(skillReadmePath, '\nPublished documentation change.\n', 'utf8');
-    const readmeChange = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'versioned-plugin',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-    expect(readmeChange.stdout).toContain('unreleasedChanges');
-
-    await fs.writeFile(skillReadmePath, '# Versioned Skill\n', 'utf8');
-    for (const invalidVersion of ['0.2.1-beta.1', '0.2.0+metadata']) {
-      const invalidManifest = await fs.readJson(manifestPath);
-      invalidManifest.version = invalidVersion;
-      await fs.writeJson(manifestPath, invalidManifest, { spaces: 2 });
-      await expect(execFileAsync('node', [
-        checkerPath,
-        '--base',
-        'HEAD',
-        'versioned-plugin',
-        '--workspace-root',
-        tempRepo,
-      ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
-        stdout: expect.stringContaining('stable SemVer'),
-      });
-    }
-
-    const versionOnlyManifest = await fs.readJson(manifestPath);
-    versionOnlyManifest.version = '0.2.1';
-    await fs.writeJson(manifestPath, versionOnlyManifest, { spaces: 2 });
-    const versionOnly = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'versioned-plugin',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    expect(JSON.parse(versionOnly.stdout).checks[0]).toMatchObject({
-      status: 'versionOnly',
-      currentVersion: '0.2.1',
-      warnings: [expect.stringContaining('production bundle is unchanged')],
-    });
-
-    await writeSourcePlugin(
-      path.join(tempRepo, 'plugins'),
-      'new-plugin',
-      createBaseManifest('new-plugin'),
-    );
-    const newPlugin = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'new-plugin',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-    const newPluginReport = JSON.parse(newPlugin.stdout);
-    expect(newPluginReport.schemaVersion).toBe(3);
-    const newPluginCheck = newPluginReport.checks[0];
-    expect(newPluginCheck).toMatchObject({
-      status: 'new',
-      currentVersion: '0.1.0',
-      productionChanged: true,
-    });
-
-    await fs.writeJson(
-      path.join(tempRepo, 'plugins', 'marketplace-source.json'),
-      { owner: { name: 'Test' } },
-      { spaces: 2 },
-    );
-    const allChanged = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      '--all',
-      '--',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-    expect(JSON.parse(allChanged.stdout).checks.map((check: { plugin: string }) => check.plugin))
-      .toEqual(['new-plugin', 'versioned-plugin']);
-
-    await fs.remove(path.join(tempRepo, 'packages', 'cli', 'dist'));
-    const publishedRuntimeResult = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      '--all',
-      '--',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-    expect(JSON.parse(publishedRuntimeResult.stdout)).toMatchObject({
-      schemaVersion: 3,
-      ok: true,
-    });
-
-    await writeSourcePlugin(
-      path.join(tempRepo, 'plugins'),
-      'deleted-plugin',
-      createBaseManifest('deleted-plugin'),
-    );
-    await runGit(tempRepo, ['add', 'plugins/deleted-plugin']);
-    await runGit(tempRepo, [
-      '-c',
-      'user.name=AW Test',
-      '-c',
-      'user.email=aw-test@example.invalid',
-      'commit',
-      '-m',
-      'add plugin for deletion check',
-    ]);
-    await fs.remove(path.join(tempRepo, 'plugins', 'deleted-plugin'));
-    const deletedPluginResult = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      '--all',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env });
-    expect(JSON.parse(deletedPluginResult.stdout).checks).toContainEqual(
-      expect.objectContaining({
-        plugin: 'deleted-plugin',
-        status: 'deleted',
+    await mapWithConcurrency([
+      async () => {
+        const variantRepo = path.join(variantsRoot, 'author-only', 'repo');
+        await cloneTempRepo(tempRepo, variantRepo, distRoot);
+        const variantPluginDir = path.join(variantRepo, 'plugins', 'versioned-plugin');
+        await fs.outputFile(
+          path.join(variantPluginDir, 'skills', 'versioned-skill', 'evals', 'cases.json'),
+          '{}\n',
+        );
+        await fs.outputFile(path.join(variantPluginDir, 'reports', 'run', 'summary.json'), '{}\n');
+        const authorOnly = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'versioned-plugin',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        expect(JSON.parse(authorOnly.stdout).checks[0]).toMatchObject({
+          status: 'unchanged',
+          productionChanged: false,
+        });
+      },
+      async () => {
+        const variantRepo = path.join(variantsRoot, 'readme-change', 'repo');
+        await cloneTempRepo(tempRepo, variantRepo, distRoot);
+        const skillReadmePath = path.join(variantRepo, 'plugins', 'versioned-plugin', 'skills', 'versioned-skill', 'README.md');
+        await fs.appendFile(skillReadmePath, '\nPublished documentation change.\n', 'utf8');
+        const readmeChange = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'versioned-plugin',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env });
+        expect(readmeChange.stdout).toContain('unreleasedChanges');
+      },
+      ...(['0.2.1-beta.1', '0.2.0+metadata'] as const).map((invalidVersion, index) => async () => {
+        const variantRepo = path.join(variantsRoot, `invalid-semver-${index}`, 'repo');
+        await cloneTempRepo(tempRepo, variantRepo, distRoot);
+        const variantManifestPath = path.join(variantRepo, 'plugins', 'versioned-plugin', '.agents-plugin', 'plugin.json');
+        const invalidManifest = await fs.readJson(variantManifestPath);
+        invalidManifest.version = invalidVersion;
+        await fs.writeJson(variantManifestPath, invalidManifest, { spaces: 2 });
+        await expect(execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'versioned-plugin',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
+          stdout: expect.stringContaining('stable SemVer'),
+        });
       }),
-    );
+      async () => {
+        const variantRepo = path.join(variantsRoot, 'version-only', 'repo');
+        await cloneTempRepo(tempRepo, variantRepo, distRoot);
+        const variantManifestPath = path.join(variantRepo, 'plugins', 'versioned-plugin', '.agents-plugin', 'plugin.json');
+        const versionOnlyManifest = await fs.readJson(variantManifestPath);
+        versionOnlyManifest.version = '0.2.1';
+        await fs.writeJson(variantManifestPath, versionOnlyManifest, { spaces: 2 });
+        const versionOnly = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'versioned-plugin',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        expect(JSON.parse(versionOnly.stdout).checks[0]).toMatchObject({
+          status: 'versionOnly',
+          currentVersion: '0.2.1',
+          warnings: [expect.stringContaining('production bundle is unchanged')],
+        });
+      },
+      async () => {
+        const variantRepo = path.join(variantsRoot, 'new-and-all', 'repo');
+        await cloneTempRepo(tempRepo, variantRepo, distRoot);
+        await writeSourcePlugin(
+          path.join(variantRepo, 'plugins'),
+          'new-plugin',
+          createBaseManifest('new-plugin'),
+        );
+        const newPlugin = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'new-plugin',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env });
+        const newPluginReport = JSON.parse(newPlugin.stdout);
+        expect(newPluginReport.schemaVersion).toBe(3);
+        const newPluginCheck = newPluginReport.checks[0];
+        expect(newPluginCheck).toMatchObject({
+          status: 'new',
+          currentVersion: '0.1.0',
+          productionChanged: true,
+        });
+
+        await fs.writeJson(
+          path.join(variantRepo, 'plugins', 'marketplace-source.json'),
+          { owner: { name: 'Test' } },
+          { spaces: 2 },
+        );
+        const allChanged = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          '--all',
+          '--',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env });
+        expect(JSON.parse(allChanged.stdout).checks.map((check: { plugin: string }) => check.plugin))
+          .toEqual(['new-plugin', 'versioned-plugin']);
+
+        await fs.remove(path.join(variantRepo, 'packages', 'cli', 'dist'));
+        const publishedRuntimeResult = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          '--all',
+          '--',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env });
+        expect(JSON.parse(publishedRuntimeResult.stdout)).toMatchObject({
+          schemaVersion: 3,
+          ok: true,
+        });
+      },
+      async () => {
+        const variantRepo = path.join(variantsRoot, 'deleted-plugin', 'repo');
+        await cloneTempRepo(tempRepo, variantRepo, distRoot);
+        await writeSourcePlugin(
+          path.join(variantRepo, 'plugins'),
+          'deleted-plugin',
+          createBaseManifest('deleted-plugin'),
+        );
+        await runGit(variantRepo, ['add', 'plugins/deleted-plugin']);
+        await runGit(variantRepo, [
+          '-c',
+          'user.name=AW Test',
+          '-c',
+          'user.email=aw-test@example.invalid',
+          'commit',
+          '-m',
+          'add plugin for deletion check',
+        ]);
+        await fs.remove(path.join(variantRepo, 'plugins', 'deleted-plugin'));
+        const deletedPluginResult = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          '--all',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env });
+        expect(JSON.parse(deletedPluginResult.stdout).checks).toContainEqual(
+          expect.objectContaining({
+            plugin: 'deleted-plugin',
+            status: 'deleted',
+          }),
+        );
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   productionVersionCheckTest('resolves version-check runtime imports from isolated base and current source sets', async () => {
@@ -1776,9 +1877,7 @@ describe('authoring tools', () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-version-imports-'));
     tempDirs.push(tempRoot);
     const tempRepo = path.join(tempRoot, 'repo');
-    const checkerTempRoot = path.join(tempRoot, 'checker-tmp');
     await fs.ensureDir(tempRepo);
-    await fs.ensureDir(checkerTempRoot);
     await fs.ensureSymlink(distRoot, path.join(tempRepo, 'packages', 'cli', 'dist'), 'dir');
 
     const providerBytes = `${'base-provider-bytes-'.repeat(512 * 1024)}\n`;
@@ -1795,7 +1894,7 @@ describe('authoring tools', () => {
       }),
       { 'standard.txt': providerBytes },
     );
-    const { manifestPath: consumerManifestPath } = await writeSourcePlugin(
+    await writeSourcePlugin(
       path.join(tempRepo, 'plugins'),
       'runtime-consumer',
       createBaseManifest('runtime-consumer', {
@@ -1893,124 +1992,156 @@ describe('authoring tools', () => {
       'utf8',
     );
     const checkerPath = authoringScriptPath('plugin-status.mjs');
-    const allConsumers = await execFileAsync('node', [
-        checkerPath,
-        '--base',
-        'HEAD',
-        '--all',
-        '--json',
-        '--workspace-root',
-        tempRepo,
-      ], {
-        cwd: repoRoot(),
-        env: { ...process.env, TMPDIR: checkerTempRoot },
-        maxBuffer: 20 * 1024 * 1024,
-      });
-    const allConsumerChecks = JSON.parse(allConsumers.stdout).checks;
-    expect(allConsumerChecks).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        plugin: 'runtime-build-consumer',
-        status: 'unreleasedChanges',
-        productionChanged: true,
-      }),
-      expect.objectContaining({
-        plugin: 'runtime-consumer',
-        status: 'unreleasedChanges',
-        productionChanged: true,
-      }),
-    ]));
+    const prepareVariant = async (name: string) => {
+      const variantRoot = path.join(tempRoot, 'variants', name);
+      const variantRepo = path.join(variantRoot, 'repo');
+      const checkerTempRoot = path.join(variantRoot, 'checker-tmp');
+      await fs.ensureDir(checkerTempRoot);
+      await cloneTempRepo(tempRepo, variantRepo, distRoot);
+      return {
+        variantRepo,
+        checkerTempRoot,
+        variantProviderRoot: path.join(variantRepo, 'plugins', 'runtime-provider'),
+        variantConsumerManifestPath: path.join(variantRepo, 'plugins', 'runtime-consumer', '.agents-plugin', 'plugin.json'),
+      };
+    };
 
-    const consumerManifest = await fs.readJson(consumerManifestPath);
-    consumerManifest.version = '0.2.0';
-    await fs.writeJson(consumerManifestPath, consumerManifest, { spaces: 2 });
+    await mapWithConcurrency([
+      async () => {
+        const { variantRepo, checkerTempRoot } = await prepareVariant('all-consumers');
+        const allConsumers = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          '--all',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], {
+          cwd: repoRoot(),
+          env: { ...process.env, TMPDIR: checkerTempRoot },
+          maxBuffer: 20 * 1024 * 1024,
+        });
+        const allConsumerChecks = JSON.parse(allConsumers.stdout).checks;
+        expect(allConsumerChecks).toEqual(expect.arrayContaining([
+          expect.objectContaining({
+            plugin: 'runtime-build-consumer',
+            status: 'unreleasedChanges',
+            productionChanged: true,
+          }),
+          expect.objectContaining({
+            plugin: 'runtime-consumer',
+            status: 'unreleasedChanges',
+            productionChanged: true,
+          }),
+        ]));
+        await expect(fs.readdir(checkerTempRoot)).resolves.toEqual([]);
+      },
+      async () => {
+        const { variantRepo, checkerTempRoot, variantConsumerManifestPath } = await prepareVariant('isolated');
+        const consumerManifest = await fs.readJson(variantConsumerManifestPath);
+        consumerManifest.version = '0.2.0';
+        await fs.writeJson(variantConsumerManifestPath, consumerManifest, { spaces: 2 });
+        const isolated = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'runtime-consumer',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], {
+          cwd: repoRoot(),
+          env: { ...process.env, TMPDIR: checkerTempRoot },
+          maxBuffer: 20 * 1024 * 1024,
+        });
+        expect(JSON.parse(isolated.stdout).checks[0]).toMatchObject({
+          status: 'versionBumped',
+          productionChanged: true,
+          changedPaths: expect.arrayContaining([
+            'skills/consumer-skill/references/standard.txt',
+          ]),
+        });
+        await expect(fs.readdir(checkerTempRoot)).resolves.toEqual([]);
+      },
+      async () => {
+        const { variantRepo, checkerTempRoot, variantProviderRoot, variantConsumerManifestPath } = await prepareVariant('missing-provider');
+        const consumerManifest = await fs.readJson(variantConsumerManifestPath);
+        consumerManifest.version = '0.2.0';
+        await fs.writeJson(variantConsumerManifestPath, consumerManifest, { spaces: 2 });
+        await fs.remove(variantProviderRoot);
+        let missingProviderError: { stdout?: string; stderr?: string } | undefined;
+        try {
+          await execFileAsync('node', [
+            checkerPath,
+            '--base',
+            'HEAD',
+            'runtime-consumer',
+            '--json',
+            '--workspace-root',
+            variantRepo,
+          ], {
+            cwd: repoRoot(),
+            env: { ...process.env, TMPDIR: checkerTempRoot },
+            maxBuffer: 20 * 1024 * 1024,
+          });
+        } catch (error) {
+          missingProviderError = error as { stdout?: string; stderr?: string };
+        }
+        const missingProviderReport = JSON.parse(missingProviderError!.stdout!);
+        expect(missingProviderReport.checks[0]).toMatchObject({
+          status: 'error',
+          errors: [expect.stringContaining('provider plugin "runtime-provider" is unavailable')],
+        });
+        expect(`${missingProviderError?.stdout ?? ''}${missingProviderError?.stderr ?? ''}`)
+          .not.toContain('ENOTEMPTY');
+        await expect(fs.readdir(checkerTempRoot)).resolves.toEqual([]);
+      },
+      async () => {
+        const { variantRepo, checkerTempRoot, variantProviderRoot, variantConsumerManifestPath } = await prepareVariant('two-sided-error');
+        await fs.remove(variantProviderRoot);
+        const consumerManifest = await fs.readJson(variantConsumerManifestPath);
+        consumerManifest.version = '0.2.0';
+        consumerManifest.buildConfig.skillRuntimeFiles[0].import.plugin = 'base-missing-provider';
+        await fs.writeJson(variantConsumerManifestPath, consumerManifest, { spaces: 2 });
+        await runGit(variantRepo, ['add', 'plugins']);
+        await runGit(variantRepo, [
+          '-c',
+          'user.name=AW Test',
+          '-c',
+          'user.email=aw-test@example.invalid',
+          'commit',
+          '-m',
+          'missing base provider',
+        ]);
+        consumerManifest.buildConfig.skillRuntimeFiles[0].import.plugin = 'current-missing-provider';
+        await fs.writeJson(variantConsumerManifestPath, consumerManifest, { spaces: 2 });
 
-    const isolated = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'runtime-consumer',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], {
-      cwd: repoRoot(),
-      env: { ...process.env, TMPDIR: checkerTempRoot },
-      maxBuffer: 20 * 1024 * 1024,
-    });
-    expect(JSON.parse(isolated.stdout).checks[0]).toMatchObject({
-      status: 'versionBumped',
-      productionChanged: true,
-      changedPaths: expect.arrayContaining([
-        'skills/consumer-skill/references/standard.txt',
-      ]),
-    });
-
-    await fs.remove(providerRoot);
-    let missingProviderError: { stdout?: string; stderr?: string } | undefined;
-    try {
-      await execFileAsync('node', [
-        checkerPath,
-        '--base',
-        'HEAD',
-        'runtime-consumer',
-        '--json',
-        '--workspace-root',
-        tempRepo,
-      ], {
-        cwd: repoRoot(),
-        env: { ...process.env, TMPDIR: checkerTempRoot },
-        maxBuffer: 20 * 1024 * 1024,
-      });
-    } catch (error) {
-      missingProviderError = error as { stdout?: string; stderr?: string };
-    }
-    const missingProviderReport = JSON.parse(missingProviderError!.stdout!);
-    expect(missingProviderReport.checks[0]).toMatchObject({
-      status: 'error',
-      errors: [expect.stringContaining('provider plugin "runtime-provider" is unavailable')],
-    });
-    expect(`${missingProviderError?.stdout ?? ''}${missingProviderError?.stderr ?? ''}`)
-      .not.toContain('ENOTEMPTY');
-    await expect(fs.readdir(checkerTempRoot)).resolves.toEqual([]);
-
-    consumerManifest.buildConfig.skillRuntimeFiles[0].import.plugin = 'base-missing-provider';
-    await fs.writeJson(consumerManifestPath, consumerManifest, { spaces: 2 });
-    await runGit(tempRepo, ['add', 'plugins']);
-    await runGit(tempRepo, [
-      '-c',
-      'user.name=AW Test',
-      '-c',
-      'user.email=aw-test@example.invalid',
-      'commit',
-      '-m',
-      'missing base provider',
-    ]);
-    consumerManifest.buildConfig.skillRuntimeFiles[0].import.plugin = 'current-missing-provider';
-    await fs.writeJson(consumerManifestPath, consumerManifest, { spaces: 2 });
-
-    let twoSidedError: { stdout?: string } | undefined;
-    try {
-      await execFileAsync('node', [
-        checkerPath,
-        '--base',
-        'HEAD',
-        'runtime-consumer',
-        '--json',
-        '--workspace-root',
-        tempRepo,
-      ], {
-        cwd: repoRoot(),
-        env: { ...process.env, TMPDIR: checkerTempRoot },
-        maxBuffer: 20 * 1024 * 1024,
-      });
-    } catch (error) {
-      twoSidedError = error as { stdout?: string };
-    }
-    expect(JSON.parse(twoSidedError!.stdout!).checks[0].errors).toEqual([
-      expect.stringContaining('base: Invalid catalog runtime import: provider plugin "base-missing-provider" is unavailable'),
-      expect.stringContaining('Secondary bundle failure: current: Invalid catalog runtime import: provider plugin "current-missing-provider" is unavailable'),
-    ]);
-    await expect(fs.readdir(checkerTempRoot)).resolves.toEqual([]);
+        let twoSidedError: { stdout?: string } | undefined;
+        try {
+          await execFileAsync('node', [
+            checkerPath,
+            '--base',
+            'HEAD',
+            'runtime-consumer',
+            '--json',
+            '--workspace-root',
+            variantRepo,
+          ], {
+            cwd: repoRoot(),
+            env: { ...process.env, TMPDIR: checkerTempRoot },
+            maxBuffer: 20 * 1024 * 1024,
+          });
+        } catch (error) {
+          twoSidedError = error as { stdout?: string };
+        }
+        expect(JSON.parse(twoSidedError!.stdout!).checks[0].errors).toEqual([
+          expect.stringContaining('base: Invalid catalog runtime import: provider plugin "base-missing-provider" is unavailable'),
+          expect.stringContaining('Secondary bundle failure: current: Invalid catalog runtime import: provider plugin "current-missing-provider" is unavailable'),
+        ]);
+        await expect(fs.readdir(checkerTempRoot)).resolves.toEqual([]);
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   productionVersionCheckTest('validates new plugin runtime imports before reporting new', async () => {
@@ -2066,57 +2197,63 @@ describe('authoring tools', () => {
       'empty baseline',
     ]);
 
-    const checker = execFileAsync('node', [
-      authoringScriptPath('plugin-status.mjs'),
-      '--base',
-      'HEAD',
-      'new-import-consumer',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    await expect(checker).rejects.toMatchObject({ code: 1 });
-    try {
-      await checker;
-    } catch (error) {
-      const output = error as { stdout: string; stderr: string };
-      if (!output.stdout) throw new Error(output.stderr);
-      expect(JSON.parse(output.stdout).checks[0]).toMatchObject({
-        status: 'error',
-        errors: [expect.stringContaining('provider plugin "missing-provider" is unavailable')],
-      });
-    }
-
-    const validation = execFileAsync('node', [
-      validatePluginScriptPath(),
-      pluginDir,
-      '--json',
-    ], { cwd: tempRepo, env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    await expect(validation).rejects.toMatchObject({ code: 1 });
-    try {
-      await validation;
-    } catch (error) {
-      const errors = JSON.parse((error as { stdout: string }).stdout).errors as string[];
-      expect(errors).toEqual([
-        expect.stringContaining(
-          'Cannot resolve buildConfig.skillRuntimeFiles[0].import from provider "missing-provider" export "provider-file"',
-        ),
-      ]);
-      expect(errors.join('\n')).not.toContain(tempRoot);
-    }
+    await mapWithConcurrency([
+      async () => {
+        const checker = execFileAsync('node', [
+          authoringScriptPath('plugin-status.mjs'),
+          '--base',
+          'HEAD',
+          'new-import-consumer',
+          '--json',
+          '--workspace-root',
+          tempRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        await expect(checker).rejects.toMatchObject({ code: 1 });
+        try {
+          await checker;
+        } catch (error) {
+          const output = error as { stdout: string; stderr: string };
+          if (!output.stdout) throw new Error(output.stderr);
+          expect(JSON.parse(output.stdout).checks[0]).toMatchObject({
+            status: 'error',
+            errors: [expect.stringContaining('provider plugin "missing-provider" is unavailable')],
+          });
+        }
+      },
+      async () => {
+        const validation = execFileAsync('node', [
+          validatePluginScriptPath(),
+          pluginDir,
+          '--json',
+        ], { cwd: tempRepo, env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        await expect(validation).rejects.toMatchObject({ code: 1 });
+        try {
+          await validation;
+        } catch (error) {
+          const errors = JSON.parse((error as { stdout: string }).stdout).errors as string[];
+          expect(errors).toEqual([
+            expect.stringContaining(
+              'Cannot resolve buildConfig.skillRuntimeFiles[0].import from provider "missing-provider" export "provider-file"',
+            ),
+          ]);
+          expect(errors.join('\n')).not.toContain(tempRoot);
+        }
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   productionVersionCheckTest('uses historical closure mode only for the Git base bundle', async () => {
+    const distRoot = path.join(repoRoot(), 'packages', 'cli', 'dist');
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-historical-closure-'));
     tempDirs.push(tempRoot);
     const tempRepo = path.join(tempRoot, 'repo');
     await fs.ensureDir(tempRepo);
     await fs.ensureSymlink(
-      path.join(repoRoot(), 'packages', 'cli', 'dist'),
+      distRoot,
       path.join(tempRepo, 'packages', 'cli', 'dist'),
       'dir',
     );
-    const { pluginDir, manifestPath } = await writeSourcePlugin(
+    await writeSourcePlugin(
       path.join(tempRepo, 'plugins'),
       'historical-closure',
       createBaseManifest('historical-closure', {
@@ -2153,83 +2290,96 @@ describe('authoring tools', () => {
       'historical invalid closure',
     ]);
 
-    const currentManifest = await fs.readJson(manifestPath);
-    delete currentManifest.requires;
-    await fs.writeJson(manifestPath, currentManifest, { spaces: 2 });
-
-    const policyPath = path.join(pluginDir, 'skills', 'historical', 'POLICY.md');
-    await fs.writeFile(policyPath, 'current policy\n', 'utf8');
     const checkerPath = authoringScriptPath('plugin-status.mjs');
+    const prepareVariant = async (name: string, { version, writePolicy }: { version?: string; writePolicy: boolean }) => {
+      const variantRepo = path.join(tempRoot, 'variants', name, 'repo');
+      await cloneTempRepo(tempRepo, variantRepo, distRoot);
+      const variantPluginDir = path.join(variantRepo, 'plugins', 'historical-closure');
+      const variantManifestPath = path.join(variantPluginDir, '.agents-plugin', 'plugin.json');
+      const currentManifest = await fs.readJson(variantManifestPath);
+      delete currentManifest.requires;
+      if (version) currentManifest.version = version;
+      await fs.writeJson(variantManifestPath, currentManifest, { spaces: 2 });
+      if (writePolicy) {
+        await fs.writeFile(path.join(variantPluginDir, 'skills', 'historical', 'POLICY.md'), 'current policy\n', 'utf8');
+      }
+      return variantRepo;
+    };
 
-    const developmentStatus = await execFileAsync('node', [
-        checkerPath,
-        '--base',
-        'HEAD',
-        'historical-closure',
-        '--json',
-        '--workspace-root',
-        tempRepo,
-      ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    expect(JSON.parse(developmentStatus.stdout).checks[0]).toMatchObject({
-      status: 'unreleasedChanges',
-      productionChanged: true,
-    });
-
-    const manifest = await fs.readJson(manifestPath);
-    manifest.version = '0.0.9';
-    await fs.writeJson(manifestPath, manifest, { spaces: 2 });
-    const downgrade = execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'historical-closure',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    await expect(downgrade).rejects.toMatchObject({ code: 1 });
-    try {
-      await downgrade;
-    } catch (error) {
-      expect(JSON.parse((error as { stdout: string }).stdout).checks[0].status)
-        .toBe('versionDowngrade');
-    }
-
-    manifest.version = '0.2.0';
-    await fs.writeJson(manifestPath, manifest, { spaces: 2 });
-    const bumped = await execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'historical-closure',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    expect(JSON.parse(bumped.stdout).checks[0]).toMatchObject({
-      status: 'versionBumped',
-      productionChanged: true,
-    });
-
-    await fs.remove(policyPath);
-    const invalidCurrent = execFileAsync('node', [
-      checkerPath,
-      '--base',
-      'HEAD',
-      'historical-closure',
-      '--json',
-      '--workspace-root',
-      tempRepo,
-    ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
-    await expect(invalidCurrent).rejects.toMatchObject({ code: 1 });
-    try {
-      await invalidCurrent;
-    } catch (error) {
-      expect(JSON.parse((error as { stdout: string }).stdout).checks[0]).toMatchObject({
-        status: 'error',
-        errors: [expect.stringContaining('current: Invalid runtime Skill closure')],
-      });
-    }
+    await mapWithConcurrency([
+      async () => {
+        const variantRepo = await prepareVariant('unreleased', { writePolicy: true });
+        const developmentStatus = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'historical-closure',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        expect(JSON.parse(developmentStatus.stdout).checks[0]).toMatchObject({
+          status: 'unreleasedChanges',
+          productionChanged: true,
+        });
+      },
+      async () => {
+        const variantRepo = await prepareVariant('downgrade', { version: '0.0.9', writePolicy: true });
+        const downgrade = execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'historical-closure',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        await expect(downgrade).rejects.toMatchObject({ code: 1 });
+        try {
+          await downgrade;
+        } catch (error) {
+          expect(JSON.parse((error as { stdout: string }).stdout).checks[0].status)
+            .toBe('versionDowngrade');
+        }
+      },
+      async () => {
+        const variantRepo = await prepareVariant('bumped', { version: '0.2.0', writePolicy: true });
+        const bumped = await execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'historical-closure',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        expect(JSON.parse(bumped.stdout).checks[0]).toMatchObject({
+          status: 'versionBumped',
+          productionChanged: true,
+        });
+      },
+      async () => {
+        const variantRepo = await prepareVariant('invalid-current', { version: '0.2.0', writePolicy: false });
+        const invalidCurrent = execFileAsync('node', [
+          checkerPath,
+          '--base',
+          'HEAD',
+          'historical-closure',
+          '--json',
+          '--workspace-root',
+          variantRepo,
+        ], { cwd: repoRoot(), env: process.env, maxBuffer: 10 * 1024 * 1024 });
+        await expect(invalidCurrent).rejects.toMatchObject({ code: 1 });
+        try {
+          await invalidCurrent;
+        } catch (error) {
+          expect(JSON.parse((error as { stdout: string }).stdout).checks[0]).toMatchObject({
+            status: 'error',
+            errors: [expect.stringContaining('current: Invalid runtime Skill closure')],
+          });
+        }
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   productionVersionCheckTest('uses one verified external CLI provider when neither tree owns CLI source', async () => {
@@ -2560,51 +2710,56 @@ describe('authoring tools', () => {
       },
     });
 
-    const { stdout } = await execFileAsync(
-      'node',
-      [helperPath, 'json'],
-      {
-        cwd: tempRoot,
-        env: {
-          ...process.env,
-          AW_PLUGIN_CONTEXT: contextPath,
-          AW_HOME: path.join(tempRoot, 'unused-aw-home'),
-        },
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    );
+    await mapWithConcurrency([
+      async () => {
+        const { stdout } = await execFileAsync(
+          'node',
+          [helperPath, 'json'],
+          {
+            cwd: tempRoot,
+            env: {
+              ...process.env,
+              AW_PLUGIN_CONTEXT: contextPath,
+              AW_HOME: path.join(tempRoot, 'unused-aw-home'),
+            },
+            maxBuffer: 10 * 1024 * 1024,
+          },
+        );
 
-    const payload = JSON.parse(stdout);
-    expect(payload).toMatchObject({
-      pluginName: 'context-helper',
-      sourceId: 'team',
-      pluginId: 'team/context-helper',
-      scope: 'effective',
-      values: {
-        apiKey: '[redacted]',
-        mode: 'strict',
+        const payload = JSON.parse(stdout);
+        expect(payload).toMatchObject({
+          pluginName: 'context-helper',
+          sourceId: 'team',
+          pluginId: 'team/context-helper',
+          scope: 'effective',
+          values: {
+            apiKey: '[redacted]',
+            mode: 'strict',
+          },
+          sources: {
+            apiKey: 'user',
+            mode: 'project',
+          },
+        });
       },
-      sources: {
-        apiKey: 'user',
-        mode: 'project',
+      async () => {
+        await expect(execFileAsync(
+          'node',
+          [helperPath, 'json', '--scope', 'user'],
+          {
+            cwd: tempRoot,
+            env: {
+              ...process.env,
+              AW_PLUGIN_CONTEXT: contextPath,
+              AW_HOME: path.join(tempRoot, 'unused-aw-home'),
+            },
+            maxBuffer: 10 * 1024 * 1024,
+          },
+        )).rejects.toMatchObject({
+          stderr: expect.stringMatching(/only supports effective config reads; use aw plugin config.*explicit context/u),
+        });
       },
-    });
-
-    await expect(execFileAsync(
-      'node',
-      [helperPath, 'json', '--scope', 'user'],
-      {
-        cwd: tempRoot,
-        env: {
-          ...process.env,
-          AW_PLUGIN_CONTEXT: contextPath,
-          AW_HOME: path.join(tempRoot, 'unused-aw-home'),
-        },
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    )).rejects.toMatchObject({
-      stderr: expect.stringMatching(/only supports effective config reads; use aw plugin config.*explicit context/u),
-    });
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   it('scaffolds config helper, preApply, config schema, and plugin script tests on demand', async () => {
@@ -2665,25 +2820,31 @@ describe('authoring tools', () => {
     await expect(
       fs.pathExists(path.join(pluginDir, 'scripts', 'generated-script.test.mjs')),
     ).resolves.toBe(true);
-    const generatedTest = await execFileAsync(
-      process.execPath,
-      ['--test', path.join(pluginDir, 'scripts', 'generated-script.test.mjs')],
-      {
-        cwd: pluginDir,
-        env: process.env,
-        maxBuffer: 10 * 1024 * 1024,
+    await mapWithConcurrency([
+      async () => {
+        const generatedTest = await execFileAsync(
+          process.execPath,
+          ['--test', path.join(pluginDir, 'scripts', 'generated-script.test.mjs')],
+          {
+            cwd: pluginDir,
+            env: process.env,
+            maxBuffer: 10 * 1024 * 1024,
+          },
+        );
+        expect(generatedTest.stdout).toContain('pass 2');
       },
-    );
-    expect(generatedTest.stdout).toContain('pass 2');
-    await expect(
-      execFileAsync('node', [validateScriptPath, pluginDir], {
-        cwd: repoRoot(),
-        env: process.env,
-        maxBuffer: 10 * 1024 * 1024,
-      }),
-    ).resolves.toMatchObject({
-      stdout: expect.stringContaining('[PASS] All checks passed.'),
-    });
+      async () => {
+        await expect(
+          execFileAsync('node', [validateScriptPath, pluginDir], {
+            cwd: repoRoot(),
+            env: process.env,
+            maxBuffer: 10 * 1024 * 1024,
+          }),
+        ).resolves.toMatchObject({
+          stdout: expect.stringContaining('[PASS] All checks passed.'),
+        });
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   it('scaffolds YAML-safe skill metadata when descriptions contain quotes and colons', async () => {
@@ -3301,7 +3462,7 @@ describe('authoring tools', () => {
         }],
       },
     });
-    const { pluginDir: consumerDir, manifestPath } = await writeSourcePlugin(
+    const { pluginDir: consumerDir } = await writeSourcePlugin(
       path.join(tempRoot, 'plugins'),
       'surface-consumer',
       invalidManifest,
@@ -3322,44 +3483,57 @@ describe('authoring tools', () => {
       { cwd: tempRoot },
     );
 
-    const invalidValidation = await runValidatePlugin(consumerDir).catch(
-      (failure: unknown) => failure as { stdout: string; stderr: string },
-    );
-    expect(invalidValidation.stdout).toContain('Cannot resolve buildConfig.skillRuntimeFiles[0].import');
-    expect(`${invalidValidation.stdout}${invalidValidation.stderr}`).not.toContain(tempRoot);
-    expect(`${invalidValidation.stdout}${invalidValidation.stderr}`).not.toContain(providerBytes.trim());
-    const invalidProvider = await readPluginManifest(providerDir);
-    const invalidConsumer = await readPluginManifest(consumerDir);
-    await expect(bundleLocalPlugin(invalidConsumer, path.join(tempRoot, 'invalid-bundle'), {
-      runtimeResolver: createCatalogRuntimeImportResolver([invalidProvider, invalidConsumer]),
-    })).rejects.toThrow('unavailable for platform "claude"');
+    await mapWithConcurrency([
+      async () => {
+        const invalidValidation = await runValidatePlugin(consumerDir).catch(
+          (failure: unknown) => failure as { stdout: string; stderr: string },
+        );
+        expect(invalidValidation.stdout).toContain('Cannot resolve buildConfig.skillRuntimeFiles[0].import');
+        expect(`${invalidValidation.stdout}${invalidValidation.stderr}`).not.toContain(tempRoot);
+        expect(`${invalidValidation.stdout}${invalidValidation.stderr}`).not.toContain(providerBytes.trim());
+        const invalidProvider = await readPluginManifest(providerDir);
+        const invalidConsumer = await readPluginManifest(consumerDir);
+        await expect(bundleLocalPlugin(invalidConsumer, path.join(tempRoot, 'invalid-bundle'), {
+          runtimeResolver: createCatalogRuntimeImportResolver([invalidProvider, invalidConsumer]),
+        })).rejects.toThrow('unavailable for platform "claude"');
+      },
+      async () => {
+        const validRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-author-runtime-valid-'));
+        tempDirs.push(validRoot);
+        await cloneTempRepo(tempRoot, validRoot);
+        const validProviderDir = path.join(validRoot, 'plugins', 'surface-provider');
+        const validConsumerDir = path.join(validRoot, 'plugins', 'surface-consumer');
+        const validManifestPath = path.join(validConsumerDir, '.agents-plugin', 'plugin.json');
+        const validManifest = structuredClone(invalidManifest);
+        (validManifest.buildConfig as {
+          skillRuntimeFiles: Array<{ platforms?: string[] }>;
+        }).skillRuntimeFiles[0]!.platforms = ['codex', 'generic'];
 
-    const validManifest = structuredClone(invalidManifest);
-    validManifest.buildConfig.skillRuntimeFiles[0].platforms = ['codex', 'generic'];
-
-    await fs.writeJson(manifestPath, validManifest, { spaces: 2 });
-    await execFileAsync('git', ['add', '.'], { cwd: tempRoot });
-    await execFileAsync(
-      'git',
-      ['-c', 'user.name=AW Test', '-c', 'user.email=aw-test@example.invalid', 'commit', '-m', 'valid surfaces'],
-      { cwd: tempRoot },
-    );
-    await expect(runValidatePlugin(consumerDir, ['--json'])).resolves.toMatchObject({
-      stdout: expect.stringContaining('"ok": true'),
-    });
-    const validProvider = await readPluginManifest(providerDir);
-    const validConsumer = await readPluginManifest(consumerDir);
-    const validBundle = path.join(tempRoot, 'valid-bundle');
-    await expect(bundleLocalPlugin(validConsumer, validBundle, {
-      runtimeResolver: createCatalogRuntimeImportResolver([validProvider, validConsumer]),
-    })).resolves.toMatchObject({ outputRoot: validBundle });
-    await expect(fs.readFile(
-      path.join(validBundle, 'skills', 'demo', 'references', 'shared.txt'),
-      'utf8',
-    )).resolves.toBe(providerBytes);
-    await expect(fs.pathExists(
-      path.join(validBundle, 'claude', 'skills', 'demo', 'references', 'shared.txt'),
-    )).resolves.toBe(false);
+        await fs.writeJson(validManifestPath, validManifest, { spaces: 2 });
+        await execFileAsync('git', ['add', '.'], { cwd: validRoot });
+        await execFileAsync(
+          'git',
+          ['-c', 'user.name=AW Test', '-c', 'user.email=aw-test@example.invalid', 'commit', '-m', 'valid surfaces'],
+          { cwd: validRoot },
+        );
+        await expect(runValidatePlugin(validConsumerDir, ['--json'])).resolves.toMatchObject({
+          stdout: expect.stringContaining('"ok": true'),
+        });
+        const validProvider = await readPluginManifest(validProviderDir);
+        const validConsumer = await readPluginManifest(validConsumerDir);
+        const validBundle = path.join(validRoot, 'valid-bundle');
+        await expect(bundleLocalPlugin(validConsumer, validBundle, {
+          runtimeResolver: createCatalogRuntimeImportResolver([validProvider, validConsumer]),
+        })).resolves.toMatchObject({ outputRoot: validBundle });
+        await expect(fs.readFile(
+          path.join(validBundle, 'skills', 'demo', 'references', 'shared.txt'),
+          'utf8',
+        )).resolves.toBe(providerBytes);
+        await expect(fs.pathExists(
+          path.join(validBundle, 'claude', 'skills', 'demo', 'references', 'shared.txt'),
+        )).resolves.toBe(false);
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   it('aw dev plugin validate prepares static and dynamic generic Skills with verified runtime imports', async () => {
@@ -3625,20 +3799,27 @@ describe('authoring tools', () => {
         'console.log(JSON.stringify({ version: 3, components: [], omitted: [], unmet }));',
       ].join('\n'),
     });
-    const result = JSON.parse((await runValidatePlugin(pluginDir, ['--json'])).stdout);
-    expect(result).toMatchObject({
-      ok: true,
-      errors: [],
-      warnings: expect.arrayContaining([
-        'component unmet (claude/user): skill:native-helper [interface-unsupported] [{"feature":"skill.tools","values":["denylist"]}]',
-        'component unmet (claude/user): scoped-skill [interface-unsupported] [{"feature":"skill.tools","values":["denylist"]}]',
-      ]),
-    });
-
-    await writeAuthoringPluginManifest(pluginDir, { ...manifest, platforms: ['claude', 'codex'] });
-    await expect(runValidatePlugin(pluginDir, ['--json'])).rejects.toMatchObject({
-      stdout: expect.stringMatching(/extensions\.permissions.*codex.*outside command\.platforms/u),
-    });
+    const invalidPluginDir = path.join(root, 'invalid-claude-shared-author');
+    await fs.copy(pluginDir, invalidPluginDir);
+    await writeAuthoringPluginManifest(invalidPluginDir, { ...manifest, platforms: ['claude', 'codex'] });
+    await mapWithConcurrency([
+      async () => {
+        const result = JSON.parse((await runValidatePlugin(pluginDir, ['--json'])).stdout);
+        expect(result).toMatchObject({
+          ok: true,
+          errors: [],
+          warnings: expect.arrayContaining([
+            'component unmet (claude/user): skill:native-helper [interface-unsupported] [{"feature":"skill.tools","values":["denylist"]}]',
+            'component unmet (claude/user): scoped-skill [interface-unsupported] [{"feature":"skill.tools","values":["denylist"]}]',
+          ]),
+        });
+      },
+      async () => {
+        await expect(runValidatePlugin(invalidPluginDir, ['--json'])).rejects.toMatchObject({
+          stdout: expect.stringMatching(/extensions\.permissions.*codex.*outside command\.platforms/u),
+        });
+      },
+    ], authoringBatchConcurrency, (task) => task());
   });
 
   it('validate_plugin.mjs isolates the dynamic artifact renderer fixture environment', async () => {
@@ -5560,26 +5741,20 @@ describe('authoring tools', () => {
       fs.outputFile(path.join(pluginDir, 'skills', 'portable', 'README.md'), '# Portable\n'),
     ]);
 
-    const validator = path.join(authoringRoot, 'scripts', 'validate-plugin.mjs');
-    await expect(execFileAsync('node', [validator, pluginDir], {
-      cwd: tempRoot,
-      env: process.env,
-      maxBuffer: 10 * 1024 * 1024,
-    })).rejects.toMatchObject({
-      stdout: expect.stringMatching(/Plugin manifest contract v\d+ is unavailable/u),
-    });
-
     const legacyDir = path.join(tempRoot, 'plugins', 'legacy-native');
     await Promise.all([
       fs.outputJson(path.join(legacyDir, '.agents-plugin', 'plugin.json'), createBaseManifest('legacy-native')),
       fs.outputFile(path.join(legacyDir, 'README.md'), '# Legacy native\n'),
     ]);
-    await expect(execFileAsync('node', [validator, legacyDir], {
-      cwd: tempRoot,
-      env: process.env,
-      maxBuffer: 10 * 1024 * 1024,
-    })).rejects.toMatchObject({
-      stdout: expect.stringMatching(/Plugin manifest contract v\d+ is unavailable/u),
+    const validator = path.join(authoringRoot, 'scripts', 'validate-plugin.mjs');
+    await mapWithConcurrency([pluginDir, legacyDir], authoringBatchConcurrency, async (targetDir) => {
+      await expect(execFileAsync('node', [validator, targetDir], {
+        cwd: tempRoot,
+        env: process.env,
+        maxBuffer: 10 * 1024 * 1024,
+      })).rejects.toMatchObject({
+        stdout: expect.stringMatching(/Plugin manifest contract v\d+ is unavailable/u),
+      });
     });
   });
 

@@ -1777,11 +1777,13 @@ describe('pack smoke', () => {
 
     const pluginRoot = path.join(outputRoot, 'plugins', 'manual-review-only');
     for (const platform of ['claude', 'codex']) {
-      await expect(fs.readFile(path.join(pluginRoot, platform, 'skills/review/SKILL.md'), 'utf8')).resolves.toBe(skill);
-      await expect(fs.readFile(path.join(pluginRoot, platform, 'skills/review/agents/openai.yaml'), 'utf8'))
-        .resolves.toContain('allow_implicit_invocation: false');
+      await expect(fs.pathExists(path.join(pluginRoot, platform))).resolves.toBe(false);
+      await expect(fs.readJson(path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json')))
+        .resolves.toMatchObject({ name: 'manual-review-only', skills: './skills' });
     }
     await expect(fs.readFile(path.join(pluginRoot, 'skills/review/SKILL.md'), 'utf8')).resolves.toBe(skill);
+    await expect(fs.readFile(path.join(pluginRoot, 'skills/review/agents/openai.yaml'), 'utf8'))
+      .resolves.toContain('allow_implicit_invocation: false');
     const { validateBundleLayout } = (await import(
       pathToFileURL(path.join(unpackedPackageRoot, 'dist', 'src', 'utils', 'bundle-layout.js')).href
     )) as { validateBundleLayout: (rootDir: string) => Promise<void> };

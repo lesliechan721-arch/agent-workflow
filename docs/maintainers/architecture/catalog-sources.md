@@ -110,7 +110,7 @@ stateDiagram-v2
 
 - **Probe 阶段**：执行完整的 Transport Validation（核验快照目录结构、路径合法性、快照摘要、插件项 artifact/content 摘要、Marketplace 投影与 release metadata；**绝不解析未选插件的 bundle 内容，亦不是 Complete Validation**）。Probe 返回绑定 `sourceConfigFingerprint`、`sourceIdentity`、`logicalIdentity`、`ref`、`commit`、`version`、`channel`、`manifestDigest` 与 `snapshotDigest` 的 candidate evidence，清理临时 staging 目录，不取得写锁，不持久化 candidate，不写 store、Active 或 state。
 - **Active 读窗口的校验复用**：一次只读查询、准备或锁内重检中，按来源绑定复用同一次 Transport 校验及已核对的条目摘要；同一窗口内按需完整校验每个插件一次。Transport 内部可有界并行读取互相独立的目录和文件，仍检查全部节点、当期文件内容和条目状态；快照摘要及摘要遍历发现的首个错误保持原确定性顺序，返回前等待本次已启动的读取结束。同一窗口内完整条目验证也可有界并行，重叠请求共用条目校验，保留当期文件清单和 runtime receipt 的检查。每次请求条目集合仍须校验该集合的完整依赖图与配置引用（已校验插件不代表新请求的依赖闭包成立）。不同来源别名、改变的 Active 绑定及未绑定的来源对象不沿用旧证据；跨命令、跨锁、候选激活后及独立写前检查重新读盘，不持久化校验缓存。
-- **Portable 输出提交前复检**：准备期先完成 Transport 与消耗的插件闭包校验。暂存输出后、提交前不使用准备期缓存，重新读取所需来源的配置、Active 指针、Store metadata 与生成标记，核验 Catalog manifest 摘要和能力兼容性；随后完整重验目标插件及其传递依赖的当期磁盘文件、bundle/platform 投影、依赖图和配置引用，并重新计算当前有效配置的 profile input digest。来源绑定、插件或配置漂移拒绝提交（`reviewStale`），损坏同样拒绝提交；两者均清理本次 staging。与该操作无关的插件文件不在提交复检范围内，但下一次独立 Transport 校验仍会检出损坏。
+- **提交前与写间闭包复检**：`aw source sync` 等来源激活路径以及命令入口/终态校验继续对整库执行完整 Transport 校验（检查快照布局、清单投影与全部插件完整性）；而在 Portable 输出暂存后提交前与锁内写间复检及恢复执行路径（`recheckCatalogClosureForCommit` / `recheckPortableRecovery`）中，不使用准备期缓存，重新读取所需来源的配置、Active 指针、Store metadata 与生成标记，核验 Catalog manifest 摘要和能力兼容性，并仅对当前操作触及的目标插件及其传递依赖闭包执行当期磁盘文件、bundle/platform 投影、依赖图和配置引用复检（以及重新计算当前有效配置的 profile input digest；缺少 `CatalogOperationContext` 时 fail-closed 回退至完整校验）。来源绑定、插件或配置漂移拒绝提交（`reviewStale`），损坏同样拒绝提交；两者均清理本次 staging。与该操作无关的插件文件不在本次闭包复检范围内，但命令末尾 `status` 或下一次独立 Transport 校验仍会立即检出其损坏。
 - **`source status --remote` 模式**：临时拉取并执行 Transport Validation，返回脱敏候选与影响；清理临时材料，不写 store、Active、lastSync 或其它持久状态。
 - **普通 `sync` 提交流程**：
   普通内容寻址发布在锁外将快照写入 store；随后进入单一 `AW_HOME` mutation lock。在锁内先执行 source config 重新核验：重新读取 `catalog-sources.json` 确认来源仍存在（若缺失抛出 `catalogGenerationSourceMissing`），且 `sourceConfigFingerprint` 与 `sourceIdentity` 严格匹配候选证据（若不匹配抛出 `catalogGenerationIdentityMismatch`）；若调用方提供了 `expectedConfigDigest`，核对当前配置 digest（若漂移抛出 `catalogGenerationReviewStale`）。随后重新读取 expected Active 与必要 store evidence、重采 impact、执行共享 activation policy。在状态替换前（`beforeReplace`）再次核对 source config 拒绝漂移，确认无误后原子提交 `catalog-state.json` 中的 `Active` **和 `lastSync`**。同步失败时保持原 Active 不变。
@@ -175,7 +175,6 @@ Git 来源连接保持非交互与确定性，杜绝悬挂阻塞与凭据泄漏�
 - TUI 自动检查与“重新检查”先执行轻量 Git ref probe，若 commit 未变则跳过完整 fetch；用户点击“完整验证”时强制执行 full resolve。
 - 完整拉取到的 candidate 可在当前会话内复用于普通 Review preparation，但必须持续匹配 session token、source config fingerprint 以及 Active store key。
 - 最终 Execute 阶段总是重新 resolve。会话缓存不持久化 Candidate，不改变 Active 或 Status。若候选要求当前 AW 不支持的 capability，TUI 显示 missing capability IDs，保留旧 Active，并阻止普通 update。
-- **提交前与写间闭包复检合同**：`aw source sync` 等来源激活路径继续对整库执行完整 Transport 校验（检查快照布局、清单投影与全部插件完整性）；锁内写间复检与恢复执行路径（`recheckCatalogClosureForCommit` / `recheckPortableRecovery`）仅对当前操作触及的根插件及其传递依赖闭包执行文件级完整性与布局复检，不重复全盘扫描无关插件。
 
 ---
 

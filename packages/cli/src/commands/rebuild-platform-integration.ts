@@ -32,6 +32,7 @@ import { artifactValueDigest, mergeExpectedComponentSets } from '../utils/artifa
 import { preparePlatformComponents, resolveArtifactRenderConfig, type PreparedPlatformComponents } from '../utils/artifact-renderer.js';
 import { skillAgentBinding, type RawPlatformUnit } from '../utils/component-agent-binding.js';
 import { finalizePlatformSkillProducers, type FinalizedPlatformComponents } from '../utils/component-command-preparation.js';
+import { resolveStaticPlatformResourceRoot } from '../utils/component-resources.js';
 import { cleanupOwnedComponents, createSharedOwnerToken, inspectOwnedComponents, renderOwnedTextFile, writeOwnedTextFile,
   writeSkillOwnerMarker, type NativeProjectionEvidence, type OwnedComponent, type OwnedComponentExecutor } from '../utils/ownership.js';
 import type { CleanupResult } from '../utils/ownership.js';
@@ -959,8 +960,10 @@ export class PlatformRebuildSession {
     if (input.readOnlyInspectionPlan && !input.readOnlyShallowInspectionPlan) for (const entry of observed) {
       const unit = entry.layout.renderUnits.find((candidate) => candidate.output === 'supplement');
       if (!unit) continue;
-      const expected = await normalizeStaticPluginComponents({ pluginRoot: input.plugin.rootDir, manifest: input.plugin.manifest,
-        platform: input.platform, capabilities: adapter.capabilities({ binding: entry.binding, renderUnit: unit,
+      const staticResourceRoot = await resolveStaticPlatformResourceRoot(input.plugin.rootDir, input.platform);
+      const expected = await normalizeStaticPluginComponents({ pluginRoot: input.plugin.rootDir, staticResourceRoot,
+        manifest: input.plugin.manifest, platform: input.platform,
+        capabilities: adapter.capabilities({ binding: entry.binding, renderUnit: unit,
           profile: getQualifiedPlatformProfile(input.platform) }), allowedOutputKinds: unit.kinds });
       const supplements = await inspectStaticSupplements(ctx, entry.binding, expected.components);
       entry.observation.components.push(...supplements.components);
@@ -996,8 +999,7 @@ export class PlatformRebuildSession {
             pluginName: input.plugin.manifest.name, manifest: input.plugin.manifest, platform: input.platform,
             scope: unit.renderScope.kind, cwd: unit.renderScope.kind === 'project' ? unit.renderScope.projectRoot : input.cwd,
             env: this.context.env, referencePlugins: this.context.referencePlugins });
-          const platformRoot = path.join(input.plugin.rootDir, input.platform);
-          const staticResourceRoot = await fs.pathExists(platformRoot) ? platformRoot : input.plugin.rootDir;
+          const staticResourceRoot = await resolveStaticPlatformResourceRoot(input.plugin.rootDir, input.platform);
           const grokRoleUnit = input.platform === 'grok' && unit.output === 'supplement'
             ? bindingEntry.layout.renderUnits.find((candidate) => candidate.output === 'package'
               && artifactValueDigest(candidate.renderScope) === artifactValueDigest(unit.renderScope)) : undefined;
@@ -1517,7 +1519,7 @@ export class PlatformRebuildSession {
         && plan.evidence.sharedReferences === 'none' && plan.evidence.ownership.every((item) => item.state === 'absent')
         && plan.effects.every((effect) => ['publish-package', 'register'].includes(effect.kind));
       const checkedBatch = this.context.batchInstallPlatform === plan.binding.platform && plan.binding.platform !== 'codex';
-      const isBuiltinCursorWorkspaceHook = (effect: DeploymentPlan['effects'][number]): boolean =>
+      const isBuiltinCursorWorkspaceHook = (effect: FrozenDeploymentPlan['effects'][number]): boolean =>
         effect.kind === 'write-supplement'
         && plan.binding.route === 'cursor-workspace-hook'
         && driverState.contributions.some((entry) => entry.effectId === effect.id && entry.contribution.id === 'cursor-workspace-open');

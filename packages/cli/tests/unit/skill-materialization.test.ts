@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createIsolatedSkillEnv, materializeProfilePluginComponents, prepareSkillPluginBundle } from '../../src/review/skill-materialization.js';
 import { getAuthoringPlatformCapabilities } from '../../src/review/platform-profile.js';
 import { preparePlatformComponents, resolveArtifactRenderConfig } from '../../src/utils/artifact-renderer.js';
+import { resolveStaticPlatformResourceRoot } from '../../src/utils/component-resources.js';
 import { finalizePlatformSkillProducers } from '../../src/utils/component-command-preparation.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import type { PluginManifestSource, PluginMeta, PlatformName } from '../../src/types.js';
@@ -30,7 +31,7 @@ async function finalize(options: {
   const prepared = await preparePlatformComponents({
     plugin: options.plugin, platform: options.platform, renderScope: 'user',
     kinds: ['skill'], capabilities, config, cwd: options.root, commandEnv: options.env,
-    staticResourceRoot: path.join(options.plugin.rootDir, options.platform)
+    staticResourceRoot: await resolveStaticPlatformResourceRoot(options.plugin.rootDir, options.platform)
   });
   return finalizePlatformSkillProducers({
     ...options, prepared, cwd: options.root,

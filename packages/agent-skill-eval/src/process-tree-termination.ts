@@ -10,7 +10,6 @@ import {
   defaultExecFile,
   identityMatches,
   posixIdentityMatches,
-  posixInspectionTimeout,
   readWindowsProcessTable,
   refreshObservedProcesses,
   type KillSignal,

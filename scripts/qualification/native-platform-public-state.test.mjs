@@ -9,7 +9,7 @@ import { qualifyRemainingPlugins, shippedDynamicPlugins } from './native-platfor
 import { verifyCodexSharedProviderRemoval } from './native-platform-public-cases.mjs';
 import { assertPublicStatus, expectedOpenCodeObservation, readPublicRemovedNativeScope, readPublicNativeState, readDynamicConsumerContent } from './native-platform-public-state.mjs';
 import { componentReceiptEvidence, componentTraceMode, grokTrustTargets, recordComponentTrace, runComponentQualification, runComponentSuites } from './native-platform-public-components.mjs';
-import { confirmedSharedRetention, verifyFixtureRemoval } from './native-platform-public-removal.mjs';
+import { confirmedSharedRetention, verifyBatchFixtureRemoval, verifyFixtureRemoval } from './native-platform-public-removal.mjs';
 import { qualificationGroup } from './native-platform-qualification-group.mjs';
 import { executePublicAw } from './native-platform-public-process.mjs';
 import { execFile } from 'node:child_process';
@@ -580,25 +580,30 @@ function genericMatrixCommands() {
     if (!installed.has(env.AW_HOME)) installed.set(env.AW_HOME, new Map());
     const targets = installed.get(env.AW_HOME);
     if (command === 'plugin.install') {
-      const pluginId = args[2];
-      const name = pluginId.split('/')[1];
-      const scope = args[args.indexOf('--scope') + 1];
-      const components = name === 'mixed-components' ? kinds : name === 'without-skills' ? kinds.slice(1)
-        : [name === 'hook-only' ? 'hook' : name.replace('single-', '')];
-      const hasSkill = components.includes('skill');
-      if (hasSkill) {
-        const skill = name + '-skill';
-        const directory = path.join(scope === 'user' ? env.HOME : cwd, '.agents/skills', skill);
-        await fs.mkdir(directory, { recursive: true });
-        await fs.writeFile(path.join(directory, 'SKILL.md'), 'qualification-skill-revision-1' + (name === 'mixed-components' ? ' portable edition' : ''));
-        await fs.writeFile(path.join(directory, '.agent-workflows-owner.json'), JSON.stringify({ pluginId, skill, owner: 'agent-workflows', scope }));
+      const scopeIndex = args.indexOf('--scope');
+      const scope = args[scopeIndex + 1];
+      const pluginIds = args.slice(2, scopeIndex);
+      const batchTargets = [];
+      for (const pluginId of pluginIds) {
+        const name = pluginId.split('/')[1];
+        const components = name === 'mixed-components' ? kinds : name === 'without-skills' ? kinds.slice(1)
+          : [name === 'hook-only' ? 'hook' : name.replace('single-', '')];
+        const hasSkill = components.includes('skill');
+        if (hasSkill) {
+          const skill = name + '-skill';
+          const directory = path.join(scope === 'user' ? env.HOME : cwd, '.agents/skills', skill);
+          await fs.mkdir(directory, { recursive: true });
+          await fs.writeFile(path.join(directory, 'SKILL.md'), 'qualification-skill-revision-1' + (name === 'mixed-components' ? ' portable edition' : ''));
+          await fs.writeFile(path.join(directory, '.agent-workflows-owner.json'), JSON.stringify({ pluginId, skill, owner: 'agent-workflows', scope }));
+        }
+        const target = { pluginId, target: 'generic', scope, blockerCodes: [], installedComponentCount: Number(hasSkill),
+          satisfaction: hasSkill ? 'installed' : 'not-applicable', deploymentReceipts: [],
+          componentGaps: components.filter(kind => kind !== 'skill').map(kind => ({ kind, providerPluginId: pluginId,
+            id: kind + ':sample-' + kind, reasonCode: 'interface-unsupported', requiredFeatures: [kind] })) };
+        targets.set(pluginId, target);
+        batchTargets.push(target);
       }
-      const target = { pluginId, target: 'generic', scope, blockerCodes: [], installedComponentCount: Number(hasSkill),
-        satisfaction: hasSkill ? 'installed' : 'not-applicable', deploymentReceipts: [],
-        componentGaps: components.filter(kind => kind !== 'skill').map(kind => ({ kind, providerPluginId: pluginId,
-          id: kind + ':sample-' + kind, reasonCode: 'interface-unsupported', requiredFeatures: [kind] })) };
-      targets.set(pluginId, target);
-      return publicResponse(command, { targetResults: [target], remainingTargets: [] });
+      return publicResponse(command, { targetResults: batchTargets, remainingTargets: [] });
     }
     if (command === 'plugin.status') return publicResponse(command,
       { targetResults: [...targets.values()], inSync: true, allSatisfied: true, counts: { pending: 0 } });
@@ -776,96 +781,240 @@ test('attributes a failed shared matrix update to every waiting suite', async ()
   for (const catalog of copies) await assert.rejects(fs.stat(catalog), { code: 'ENOENT' });
 });
 
+async function mockMatrixDevCommand(command, args, cwd) {
+  if (command === 'dev.catalog.build') await fs.mkdir(path.join(cwd, '.aw/catalog'), { recursive: true });
+  if (command === 'dev.plugin.create') {
+    const folder = path.join(cwd, 'plugins', args[3] ?? 'single-skill', '.agents-plugin');
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, 'plugin.json'), '{}');
+  }
+}
+
 // Adjacent independent installs must keep separate native evidence, including
-// when AW returns partial and the next install fails outside the AW process.
-test('keeps Windows Codex Project matrix traces attached to the right installs', async () => {
-  const traceFiles = [];
-  const installs = [];
+// when AW returns partial on a batch and a subsequent install fails outside AW.
+test('keeps Windows Codex Project matrix traces attached to the right installs', async t => {
+  const runScenario = await componentScenarios(t);
   const sentinel = 'private_matrix_payload';
-  const report = await runComponentQualification({ platform: 'codex', scope: 'project', suite: 'matrix',
+  const expectedBatchIds = ['matrix/single-skill', 'matrix/single-agent', 'matrix/single-mcp', 'matrix/single-hook',
+    'matrix/single-instruction', 'matrix/mixed-components', 'matrix/hook-only'];
+  const matrixSpecs = [
+    { name: 'single-skill', kinds: ['skill'] },
+    { name: 'single-agent', kinds: ['agent'] },
+    { name: 'single-mcp', kinds: ['mcp'] },
+    { name: 'single-hook', kinds: ['hook'] },
+    { name: 'single-instruction', kinds: ['instruction'] },
+    { name: 'mixed-components', kinds: ['skill', 'agent', 'mcp', 'hook', 'instruction'] },
+    { name: 'hook-only', kinds: ['hook'] },
+  ];
+  const specFilePath = (cwd, pkg, spec, kind) => {
+    if (kind === 'agent') return path.join(cwd, '.codex', 'agents', `aw-matrix-${spec.name}-sample-agent.toml`);
+    if (kind === 'skill') return path.join(pkg, 'skills', `${spec.name}-skill`, 'SKILL.md');
+    if (kind === 'mcp') return path.join(pkg, '.mcp.json');
+    if (kind === 'hook') return path.join(pkg, 'hooks', 'hooks.json');
+    return path.join(pkg, 'scripts', 'aw-instructions.mjs');
+  };
+  const writeMockCodexFiles = async (cwd, specsToWrite, revision) => {
+    for (const spec of specsToWrite) {
+      const pkg = path.join(cwd, 'fixture-packages', spec.name);
+      await fs.mkdir(pkg, { recursive: true });
+      for (const kind of spec.kinds) {
+        const file = specFilePath(cwd, pkg, spec, kind);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const suffix = kind === 'skill' && spec.name === 'mixed-components' ? ' native edition' : '';
+        await fs.writeFile(file, `qualification-${kind}-revision-${revision}${suffix}\n`);
+      }
+    }
+  };
+  const mockTarget = (cwd, spec) => {
+    const pkg = path.join(cwd, 'fixture-packages', spec.name);
+    const state = { package: 'present', ownership: 'aw',
+      components: spec.kinds.map(kind => ({ id: `${kind}:${kind === 'skill' ? `${spec.name}-skill` : `sample-${kind}`}`, presence: 'present' })),
+      nativeIdentity: { packageId: spec.name, sourceLocation: pkg } };
+    return { pluginId: `matrix/${spec.name}`, target: 'codex', scope: 'project', execution: 'applied',
+      observation: 'verified', content: 'satisfied', blockerCodes: [],
+      deploymentObservations: [{ after: state }], deploymentReceipts: [{ after: state }] };
+  };
+  const partialValue = (pluginId) => ({
+    schemaVersion: 2, command: 'plugin.install', status: 'partial', diagnostics: [
+      { code: 'operationPlanStale', message: sentinel, detail: { reasonCode: sentinel } },
+      { code: 'platformExecutionFailed', detail: { reasonCode: 'deploymentPathsChanged' } }, { code: sentinel },
+    ], data: { targetResults: [{ pluginId, target: 'codex', scope: 'project', execution: 'not-run',
+      blockerCodes: ['operationPlanStale', sentinel], deploymentReceipts: [{ diagnostics: [{
+        code: 'operationPlanStale', severity: 'error', message: sentinel,
+        detail: { reasonCode: 'deploymentObservationChanged', path: sentinel } }] }],
+    }] },
+  });
+
+  // 1. Batched install with remainingTargets attributes incomplete count per MCP cell.
+  const remainingTraceFiles = [];
+  const remainingReport = await runScenario({ platform: 'codex', scope: 'project', suite: 'matrix',
     clientPath: process.env.PATH, traceEntry: process.execPath }, {
     executeCommand: async () => ({ exitCode: 0 }),
     async executeAw(_launcher, args, { env, cwd }) {
       const command = args.slice(0, args[0] === 'dev' ? 3 : 2).join('.');
       if (command !== 'plugin.install') assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE, undefined);
       if (command === 'target.set') return publicResponse(command, { availability: [{ id: 'codex', installations: [] }] });
-      if (command === 'dev.catalog.build') await fs.mkdir(path.join(cwd, '.aw/catalog'), { recursive: true });
-      if (command === 'dev.plugin.create') {
-        const folder = path.join(cwd, 'plugins', 'single-skill', '.agents-plugin');
-        await fs.mkdir(folder, { recursive: true });
-        await fs.writeFile(path.join(folder, 'plugin.json'), '{}');
-      }
+      await mockMatrixDevCommand(command, args, cwd);
       if (command !== 'plugin.install') return publicResponse(command, {});
-      const pluginId = args[2];
-      installs.push(pluginId);
+      assert.deepEqual(args.slice(2, args.indexOf('--scope')), expectedBatchIds);
       assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, 'codex-component-install');
       const traceFile = env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE;
-      traceFiles.push(traceFile);
+      remainingTraceFiles.push(traceFile);
       await assert.rejects(fs.stat(traceFile), { code: 'ENOENT' });
-      await fs.writeFile(traceFile, JSON.stringify({ phase: 'finish', category: 'codex-version', elapsedMs: installs.length,
+      await fs.writeFile(traceFile, JSON.stringify({ phase: 'finish', category: 'codex-version', elapsedMs: 1,
         exitCode: 0, threw: false, argv: [sentinel], stdout: sentinel, stderr: sentinel, env: { SECRET: sentinel } }) + '\n', { flag: 'wx' });
-      const target = { pluginId, target: 'codex', scope: 'project', blockerCodes: [] };
-      if (pluginId === 'matrix/single-skill') {
-        const folder = path.join(cwd, 'fixture-package');
-        const skill = path.join(folder, 'skills', 'single-skill-skill');
-        await fs.mkdir(skill, { recursive: true });
-        await fs.writeFile(path.join(skill, 'SKILL.md'), 'qualification-skill-revision-1');
-        return publicResponse(command, { remainingTargets: [], targetResults: [{ ...target, execution: 'applied',
-          observation: 'verified', content: 'satisfied', deploymentReceipts: [{ after: { package: 'present', ownership: 'aw',
-            components: [{ id: 'skill:single-skill-skill', presence: 'present' }],
-            nativeIdentity: { packageId: 'single-skill', sourceLocation: folder } } }] }] });
-      }
-      if (pluginId === 'matrix/single-mcp') return publicResponse(command, { remainingTargets: [
-        { pluginId, target: 'codex', scope: 'user', extra: sentinel },
+      return publicResponse(command, { remainingTargets: [
+        { pluginId: 'matrix/single-mcp', target: 'codex', scope: 'user', extra: sentinel },
         { pluginId: 'unrelated/plugin', target: 'claude', scope: 'project', extra: sentinel },
       ] });
-      const value = { schemaVersion: 2, command, status: 'partial', diagnostics: [
-        { code: 'operationPlanStale', message: sentinel, detail: { reasonCode: sentinel } },
-        { code: 'platformExecutionFailed', detail: { reasonCode: 'deploymentPathsChanged' } }, { code: sentinel },
-      ], data: { targetResults: [{ ...target, execution: 'not-run', blockerCodes: ['operationPlanStale', sentinel],
-        deploymentReceipts: [{ diagnostics: [{ code: 'operationPlanStale', severity: 'error', message: sentinel,
-          detail: { reasonCode: 'deploymentObservationChanged', path: sentinel } }] }],
-      }] } };
-      return { ...publicResponse(command, {}), exitCode: pluginId === 'matrix/single-agent' ? 4 : 250, stdout: JSON.stringify(value) };
     },
   });
-  assert.deepEqual(installs, ['matrix/single-skill', 'matrix/single-agent', 'matrix/single-mcp', 'matrix/single-hook']);
-  assert.equal(new Set(traceFiles).size, installs.length);
-  assert.equal(report.status, 'failed');
-  assert.equal(report.cells[0].observed, 'installed');
+  assert.equal(remainingTraceFiles.length, 1);
+  assert.equal(remainingReport.status, 'failed');
   const incomplete = { id: 'matrix/single-mcp', exitCode: 0, status: 'success', remainingTargetCount: 2 };
-  assert.deepEqual(report.installFailures.find(row => row.id === incomplete.id), incomplete);
-  assert.deepEqual(report.cells.find(row => row.kind === 'mcp').failure, incomplete);
-  assert.deepEqual(report.commandFailures[0].awReceipt, { status: 'partial',
+  assert.deepEqual(remainingReport.installFailures.find(row => row.id === incomplete.id), incomplete);
+  assert.deepEqual(remainingReport.cells.find(row => row.kind === 'mcp').failure, incomplete);
+  assert(!JSON.stringify(remainingReport).includes(sentinel));
+  await assert.rejects(fs.stat(remainingTraceFiles[0]), { code: 'ENOENT' });
+
+  // 2. Partial batch exit 4 filters AW receipt diagnostics/targets and captures bounded trace.
+  const partialTraceFiles = [];
+  const partialReport = await runScenario({ platform: 'codex', scope: 'project', suite: 'matrix',
+    clientPath: process.env.PATH, traceEntry: process.execPath }, {
+    executeCommand: async () => ({ exitCode: 0 }),
+    async executeAw(_launcher, args, { env, cwd }) {
+      const command = args.slice(0, args[0] === 'dev' ? 3 : 2).join('.');
+      if (command !== 'plugin.install') assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE, undefined);
+      if (command === 'target.set') return publicResponse(command, { availability: [{ id: 'codex', installations: [] }] });
+      await mockMatrixDevCommand(command, args, cwd);
+      if (command !== 'plugin.install') return publicResponse(command, {});
+      assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, 'codex-component-install');
+      const traceFile = env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE;
+      partialTraceFiles.push(traceFile);
+      await assert.rejects(fs.stat(traceFile), { code: 'ENOENT' });
+      await fs.writeFile(traceFile, JSON.stringify({ phase: 'finish', category: 'codex-version', elapsedMs: 1,
+        exitCode: 0, threw: false, argv: [sentinel], stdout: sentinel, stderr: sentinel, env: { SECRET: sentinel } }) + '\n', { flag: 'wx' });
+      return { ...publicResponse(command, {}), exitCode: 4, stdout: JSON.stringify(partialValue('matrix/single-agent')) };
+    },
+  });
+  assert.equal(partialTraceFiles.length, 1);
+  assert.equal(partialReport.status, 'failed');
+  assert.deepEqual(partialReport.commandFailures[0].pluginIds, expectedBatchIds);
+  assert.equal(partialReport.commandFailures[0].stage, 'command');
+  assert.equal(partialReport.commandFailures[0].exitCode, 4);
+  assert.equal(partialReport.commandFailures[0].nativeCommandTrace.records[0].elapsedMs, 1);
+  assert.deepEqual(partialReport.commandFailures[0].awReceipt, { status: 'partial',
     diagnostics: [{ code: 'operationPlanStale' }, { code: 'platformExecutionFailed' }],
     targets: [{ pluginId: 'matrix/single-agent', target: 'codex', scope: 'project', execution: 'not-run', blockerCodes: ['operationPlanStale'],
       diagnostics: [{ code: 'operationPlanStale', severity: 'error', reasonCode: 'deploymentObservationChanged' }] }] });
-  assert.deepEqual(report.commandFailures.map(failure => [failure.pluginIds[0], failure.stage, failure.exitCode,
-    failure.nativeCommandTrace.records[0].elapsedMs]), [['matrix/single-agent', 'command', 4, 2], ['matrix/single-hook', 'execute', 250, 4]]);
-  assert(!JSON.stringify(report).includes(sentinel));
+  assert(!JSON.stringify(partialReport).includes(sentinel));
+  await assert.rejects(fs.stat(partialTraceFiles[0]), { code: 'ENOENT' });
+
+  // 3. Adjacent batch install + mixed-components reinstall keep separate trace files without cross-contamination.
+  const adjacentTraceFiles = [];
+  const adjacentInstalls = [];
+  const remainingRoots = new Set(expectedBatchIds);
+  let revision = 1;
+  const adjacentReport = await runScenario({ platform: 'codex', scope: 'project', suite: 'matrix',
+    clientPath: process.env.PATH, traceEntry: process.execPath }, {
+    executeCommand: async () => ({ exitCode: 0 }),
+    async executeAw(_launcher, args, { env, cwd }) {
+      const command = args.slice(0, args[0] === 'dev' ? 3 : 2).join('.');
+      if (command !== 'plugin.install') assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE, undefined);
+      if (command === 'target.set') return publicResponse(command, { availability: [{ id: 'codex', installations: [] }] });
+      await mockMatrixDevCommand(command, args, cwd);
+      if (command === 'source.sync') {
+        revision = 2;
+        await writeMockCodexFiles(cwd, [matrixSpecs.find(spec => spec.name === 'mixed-components')], 2);
+        return publicResponse(command, {});
+      }
+      if (command === 'plugin.status') {
+        return publicResponse(command, { inSync: true, allSatisfied: true, counts: { pending: 0 }, remainingTargets: [],
+          targetResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
+      }
+      if (command === 'plugin.sync') {
+        return publicResponse(command, { remainingTargets: [], changes: { outputs: 'none' },
+          targetResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
+      }
+      if (command === 'plugin.remove') {
+        const removeIds = args.slice(2, args.indexOf('--scope'));
+        for (const id of removeIds) {
+          remainingRoots.delete(id);
+          const spec = matrixSpecs.find(item => `matrix/${item.name}` === id);
+          if (spec.kinds.includes('agent')) await fs.rm(specFilePath(cwd, '', spec, 'agent'), { force: true });
+          await fs.rm(path.join(cwd, 'fixture-packages', spec.name), { recursive: true, force: true });
+        }
+        return publicResponse(command, {
+          requirements: { roots: [...remainingRoots] }, remainingTargets: [],
+          targetResults: removeIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'project', execution: 'applied',
+            blockerCodes: [], deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }] })),
+        });
+      }
+      if (command !== 'plugin.install') return publicResponse(command, {});
+      const pluginIds = args.slice(2, args.indexOf('--scope'));
+      adjacentInstalls.push(pluginIds);
+      assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, 'codex-component-install');
+      const traceFile = env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE;
+      adjacentTraceFiles.push(traceFile);
+      await assert.rejects(fs.stat(traceFile), { code: 'ENOENT' });
+      await fs.writeFile(traceFile, JSON.stringify({ phase: 'finish', category: 'codex-version', elapsedMs: adjacentInstalls.length,
+        exitCode: 0, threw: false, argv: [sentinel], stdout: sentinel, stderr: sentinel, env: { SECRET: sentinel } }) + '\n', { flag: 'wx' });
+      if (adjacentInstalls.length === 1) {
+        assert.deepEqual(pluginIds, expectedBatchIds);
+        await writeMockCodexFiles(cwd, matrixSpecs, 1);
+        return publicResponse(command, { remainingTargets: [], targetResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
+      }
+      assert.deepEqual(pluginIds, ['matrix/mixed-components']);
+      return { ...publicResponse(command, {}), exitCode: 250, stdout: JSON.stringify(partialValue('matrix/mixed-components')) };
+    },
+  });
+  assert.deepEqual(adjacentInstalls, [expectedBatchIds, ['matrix/mixed-components']]);
+  assert.equal(new Set(adjacentTraceFiles).size, 2);
+  assert.equal(adjacentReport.status, 'failed');
+  assert.equal(adjacentReport.cells[0].observed, 'installed');
+  assert.deepEqual(adjacentReport.commandFailures.map(failure => [failure.pluginIds, failure.stage, failure.exitCode,
+    failure.nativeCommandTrace.records[0].elapsedMs]), [[['matrix/mixed-components'], 'execute', 250, 2]]);
+  assert(!JSON.stringify(adjacentReport).includes(sentinel));
+  for (const traceFile of adjacentTraceFiles) await assert.rejects(fs.stat(traceFile), { code: 'ENOENT' });
 });
 
-// Test Value Gate: this observed User install failure needs the trace of its
-// own command, without enabling the Project suite's broader trace selection.
-test('retains bounded Windows Codex User matrix trace only for the single-hook install', async () => {
+// Test Value Gate: an observed Codex User failure needs its bounded trace only
+// when the batched or single install includes matrix/single-hook.
+test('retains bounded Windows Codex User matrix trace only when single-hook is installed', async t => {
   const unit = { platform: 'codex', scope: 'user', suite: 'matrix', traceEntry: process.execPath };
   const hook = { command: 'plugin.install', scope: 'user', pluginIds: ['matrix/single-hook'] };
+  assert.equal(componentTraceMode(hook, unit), 'codex-component-install');
+  assert.equal(componentTraceMode({ ...hook, pluginIds: ['matrix/single-hook', 'matrix/single-mcp'] }, unit), 'codex-component-install');
   for (const other of [
     { ...hook, command: 'plugin.remove' }, { ...hook, scope: 'project' },
-    { ...hook, pluginIds: ['matrix/single-hook', 'matrix/single-mcp'] },
+    { ...hook, pluginIds: ['matrix/single-mcp', 'matrix/single-agent'] },
     { ...hook, pluginIds: ['other/single-hook'] },
   ]) assert.equal(componentTraceMode(other, unit), undefined);
   assert.equal(componentTraceMode(hook, { ...unit, suite: 'candidate' }), undefined);
   assert.equal(componentTraceMode(hook, { ...unit, traceEntry: undefined }), undefined);
 
+  const runScenario = await componentScenarios(t);
   const sentinel = 'private_user_hook_payload';
   const sample = { category: 'windows-system-powershell', elapsedMs: 102, threw: false, exitCode: 0 };
   const traces = [];
-  const report = await runComponentQualification({ ...unit, clientPath: process.env.PATH }, {
+  const expectedBatchIds = ['matrix/single-skill', 'matrix/single-agent', 'matrix/single-mcp', 'matrix/single-hook',
+    'matrix/single-instruction', 'matrix/mixed-components', 'matrix/hook-only'];
+  const matrixSpecs = [
+    { name: 'single-skill', kinds: ['skill'] },
+    { name: 'single-agent', kinds: ['agent'] },
+    { name: 'single-mcp', kinds: ['mcp'] },
+    { name: 'single-hook', kinds: ['hook'] },
+    { name: 'single-instruction', kinds: ['instruction'] },
+    { name: 'mixed-components', kinds: ['skill', 'agent', 'mcp', 'hook', 'instruction'] },
+    { name: 'hook-only', kinds: ['hook'] },
+  ];
+
+  // 1. Batched matrix install includes matrix/single-hook and captures its bounded trace.
+  const report = await runScenario({ ...unit, clientPath: process.env.PATH }, {
     executeCommand: async () => ({ exitCode: 0 }),
     async executeAw(_launcher, args, { env, cwd }) {
       const command = args.slice(0, args[0] === 'dev' ? 3 : 2).join('.');
-      const traced = command === 'plugin.install' && args[2] === 'matrix/single-hook';
+      const traced = command === 'plugin.install' && args.includes('matrix/single-hook');
       assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, traced ? 'codex-component-install' : undefined);
       if (traced) {
         assert.deepEqual(JSON.parse(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_ENTRIES), [process.execPath]);
@@ -878,31 +1027,115 @@ test('retains bounded Windows Codex User matrix trace only for the single-hook i
         ].map(row => JSON.stringify(row)).join('\n') + '\n', { flag: 'wx' });
       } else assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE, undefined);
       if (command === 'target.set') return publicResponse(command, { availability: [{ id: 'codex', installations: [] }] });
-      if (command === 'dev.catalog.build') await fs.mkdir(path.join(cwd, '.aw/catalog'), { recursive: true });
-      if (command === 'dev.plugin.create') {
-        const folder = path.join(cwd, 'plugins', 'single-skill', '.agents-plugin');
-        await fs.mkdir(folder, { recursive: true });
-        await fs.writeFile(path.join(folder, 'plugin.json'), '{}');
-      }
+      await mockMatrixDevCommand(command, args, cwd);
       if (command !== 'plugin.install') return publicResponse(command, {});
-      const pluginId = args[2];
+      const pluginIds = args.slice(2, args.indexOf('--scope'));
+      assert.deepEqual(pluginIds, expectedBatchIds);
       return { ...publicResponse(command, {}), exitCode: 4, stdout: JSON.stringify({
         schemaVersion: 2, command, status: 'partial', diagnostics: [{ code: 'operationPlanStale', message: sentinel }],
-        data: { targetResults: [{ pluginId, target: 'codex', scope: 'user', execution: 'not-run', blockerCodes: ['operationPlanStale'] }] },
+        data: { targetResults: pluginIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'user',
+          execution: 'not-run', blockerCodes: ['operationPlanStale'] })) },
       }) };
     },
   });
   assert.equal(report.status, 'failed');
   assert.equal(traces.length, 1);
-  const failure = report.commandFailures.find(item => item.pluginIds?.[0] === 'matrix/single-hook');
+  const [failure] = report.commandFailures;
+  assert.deepEqual(failure.pluginIds, expectedBatchIds);
   assert.equal(failure.exitCode, 4);
   assert.equal(failure.awReceipt.status, 'partial');
   assert.deepEqual(failure.awReceipt.diagnostics, [{ code: 'operationPlanStale' }]);
   assert.deepEqual(failure.nativeCommandTrace, { state: 'captured', installation: 'installed', records: [sample] });
-  assert(report.commandFailures.some(item => item !== failure));
-  assert(report.commandFailures.every(item => item === failure || item.nativeCommandTrace === undefined));
   assert(!JSON.stringify(report).includes(sentinel));
   await assert.rejects(fs.stat(traces[0]), { code: 'ENOENT' });
+
+  // 2. Subsequent single-plugin install without matrix/single-hook leaves nativeCommandTrace undefined.
+  const remainingRoots = new Set(expectedBatchIds);
+  const userPackageDir = (env, name) => path.join(env.CODEX_HOME, 'fixture-packages', name);
+  const specFilePath = (env, spec, kind) => {
+    const pkg = userPackageDir(env, spec.name);
+    if (kind === 'agent') return path.join(env.CODEX_HOME, 'agents', `aw-matrix-${spec.name}-sample-agent.toml`);
+    if (kind === 'skill') return path.join(pkg, 'skills', `${spec.name}-skill`, 'SKILL.md');
+    if (kind === 'mcp') return path.join(pkg, '.mcp.json');
+    if (kind === 'hook') return path.join(pkg, 'hooks', 'hooks.json');
+    return path.join(pkg, 'scripts', 'aw-instructions.mjs');
+  };
+  const writeUserMockFiles = async (env, specsToWrite, revision) => {
+    for (const spec of specsToWrite) {
+      await fs.mkdir(userPackageDir(env, spec.name), { recursive: true });
+      for (const kind of spec.kinds) {
+        const file = specFilePath(env, spec, kind);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const suffix = kind === 'skill' && spec.name === 'mixed-components' ? ' native edition' : '';
+        await fs.writeFile(file, `qualification-${kind}-revision-${revision}${suffix}\n`);
+      }
+    }
+  };
+  const mockTarget = (env, spec) => {
+    const state = { package: 'present', ownership: 'aw',
+      components: spec.kinds.map(kind => ({ id: `${kind}:${kind === 'skill' ? `${spec.name}-skill` : `sample-${kind}`}`, presence: 'present' })),
+      nativeIdentity: { packageId: spec.name, sourceLocation: userPackageDir(env, spec.name) } };
+    return { pluginId: `matrix/${spec.name}`, target: 'codex', scope: 'user', execution: 'applied',
+      observation: 'verified', content: 'satisfied', blockerCodes: [],
+      deploymentObservations: [{ after: state }], deploymentReceipts: [{ after: state }] };
+  };
+  let installs = 0;
+  const nontracedReport = await runScenario({ ...unit, clientPath: process.env.PATH }, {
+    executeCommand: async () => ({ exitCode: 0 }),
+    async executeAw(_launcher, args, { env, cwd }) {
+      const command = args.slice(0, args[0] === 'dev' ? 3 : 2).join('.');
+      if (command === 'target.set') return publicResponse(command, { availability: [{ id: 'codex', installations: [] }] });
+      await mockMatrixDevCommand(command, args, cwd);
+      if (command === 'source.sync') {
+        await writeUserMockFiles(env, [matrixSpecs.find(spec => spec.name === 'mixed-components')], 2);
+        return publicResponse(command, {});
+      }
+      if (command === 'plugin.status') {
+        return publicResponse(command, { inSync: true, allSatisfied: true, counts: { pending: 0 }, remainingTargets: [],
+          targetResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
+      }
+      if (command === 'plugin.sync') {
+        return publicResponse(command, { remainingTargets: [], changes: { outputs: 'none' },
+          targetResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
+      }
+      if (command === 'plugin.remove') {
+        const removeIds = args.slice(2, args.indexOf('--scope'));
+        for (const id of removeIds) {
+          remainingRoots.delete(id);
+          const spec = matrixSpecs.find(item => `matrix/${item.name}` === id);
+          if (spec.kinds.includes('agent')) await fs.rm(specFilePath(env, spec, 'agent'), { force: true });
+          await fs.rm(userPackageDir(env, spec.name), { recursive: true, force: true });
+        }
+        return publicResponse(command, {
+          requirements: { roots: [...remainingRoots] }, remainingTargets: [],
+          targetResults: removeIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'user', execution: 'applied',
+            blockerCodes: [], deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }] })),
+        });
+      }
+      if (command !== 'plugin.install') return publicResponse(command, {});
+      installs += 1;
+      const pluginIds = args.slice(2, args.indexOf('--scope'));
+      if (installs === 1) {
+        assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, 'codex-component-install');
+        await writeUserMockFiles(env, matrixSpecs, 1);
+        return publicResponse(command, { remainingTargets: [], targetResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
+      }
+      assert.deepEqual(pluginIds, ['matrix/mixed-components']);
+      assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, undefined);
+      assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE, undefined);
+      return { ...publicResponse(command, {}), exitCode: 4, stdout: JSON.stringify({
+        schemaVersion: 2, command, status: 'partial', diagnostics: [{ code: 'operationPlanStale', message: sentinel }],
+        data: { targetResults: [{ pluginId: 'matrix/mixed-components', target: 'codex', scope: 'user',
+          execution: 'not-run', blockerCodes: ['operationPlanStale'] }] },
+      }) };
+    },
+  });
+  assert.equal(installs, 2);
+  assert.equal(nontracedReport.status, 'failed');
+  assert.equal(nontracedReport.commandFailures.length, 1);
+  assert.deepEqual(nontracedReport.commandFailures[0].pluginIds, ['matrix/mixed-components']);
+  assert.equal(nontracedReport.commandFailures[0].nativeCommandTrace, undefined);
+  assert(!JSON.stringify(nontracedReport).includes(sentinel));
 });
 
 // A blocked target preference is just one AW command. Its evidence must
@@ -950,13 +1183,84 @@ test('retains Grok target selection evidence with or without a Windows command t
   }
 });
 
+// Test Value Gate: non-Grok targets (such as Copilot) must also filter and
+// redact targetAvailability and target-selection receiptCodes on target.set.
+test('extracts non-Grok targetAvailability and target-selection receiptCodes without raw leaks', () => {
+  const sentinel = 'private_copilot_discovery_payload';
+  const discoveryReasons = ['clientDiscoveryIncomplete', 'clientEntryUnresolved', 'clientIdentityUnconfirmed',
+    'clientInstallInterfaceUnsupported', 'clientNotFound', 'clientProbeFailed', 'clientVersionUnknown', 'clientVersionUnsupported'];
+  const evidence = componentReceiptEvidence({
+    status: 'blocked',
+    diagnostics: [{ code: 'targetUnavailable', message: sentinel }, { code: sentinel }],
+    data: { availability: [
+      { id: 'codex', availability: 'available', installations: [] },
+      { id: 'copilot', availability: 'unsupported',
+        diagnostics: [...discoveryReasons.slice(0, 8).map(code => ({ code, message: sentinel })), { code: sentinel }],
+        installations: [
+          { product: 'ide', availability: 'missing', reasonCodes: ['clientNotFound'] },
+          { product: 'cli', availability: 'missing', reasonCodes: [...discoveryReasons, sentinel] },
+        ] },
+    ] },
+  }, { command: 'target.set', scope: 'user' }, 'copilot');
+  assert.deepEqual(evidence, {
+    awReceipt: {
+      status: 'blocked',
+      diagnostics: [{ code: 'targetUnavailable' }],
+      targetAvailability: {
+        target: 'copilot',
+        availability: 'unsupported',
+        installations: [{ availability: 'missing', reasonCodes: discoveryReasons }],
+        diagnosticCodes: discoveryReasons,
+      },
+    },
+  });
+  assert(!JSON.stringify(evidence).includes(sentinel));
+});
+
+test('retains non-Grok targetAvailability and target-selection receiptCodes when target.set blocks', async t => {
+  const sentinel = 'private_copilot_discovery_payload';
+  const runScenario = await componentScenarios(t);
+  const report = await runScenario({ platform: 'copilot', scope: 'user', suite: 'matrix', clientPath: process.env.PATH }, {
+    executeCommand: async () => ({ exitCode: 0 }),
+    async executeAw(_launcher, args) {
+      const command = args.slice(0, 2).join('.');
+      assert.equal(command, 'target.set');
+      return { ...publicResponse(command, {}), exitCode: 3, stdout: JSON.stringify({
+        schemaVersion: 2, command, status: 'blocked',
+        diagnostics: [{ code: 'targetUnavailable', message: sentinel }, { code: sentinel }],
+        data: { availability: [
+          { id: 'grok', availability: 'unknown', installations: [], diagnostics: [{ code: 'clientNotFound' }] },
+          { id: 'copilot', availability: 'missing',
+            diagnostics: [{ code: 'clientNotFound', message: sentinel }, { code: 'clientVersionUnsupported', detail: { path: sentinel } }, { code: sentinel }],
+            installations: [{ product: 'cli', availability: 'unknown', id: sentinel,
+              reasonCodes: ['clientProbeFailed', 'clientVersionUnknown', sentinel], entry: { executable: sentinel } }] },
+        ] },
+      }) };
+    },
+  });
+  assert.equal(report.status, 'failed');
+  const [failure] = report.commandFailures;
+  assert.deepEqual(failure.awReceipt, {
+    status: 'blocked',
+    diagnostics: [{ code: 'targetUnavailable' }],
+    targetAvailability: {
+      target: 'copilot',
+      availability: 'missing',
+      installations: [{ availability: 'unknown', reasonCodes: ['clientProbeFailed', 'clientVersionUnknown'] }],
+      diagnosticCodes: ['clientNotFound', 'clientVersionUnsupported'],
+    },
+  });
+  assert(!JSON.stringify(report).includes(sentinel));
+});
+
 // Test Value Gate: both observed Claude hook-removal cleanup failures must
-// retain the existing bounded native trace, not just the first hook fixture.
-test('selects the Claude cleanup trace only for each individual Project matrix hook removal', () => {
+// retain the existing bounded native trace across single and batched removals.
+test('selects the Claude cleanup trace for each Project matrix hook removal including batches', () => {
   const unit = { traceEntry: process.execPath, platform: 'claude', scope: 'project', suite: 'matrix' };
   const command = { command: 'plugin.remove', scope: 'project', pluginIds: ['matrix/single-hook'] };
-  for (const id of ['matrix/hook-only', 'matrix/single-hook']) {
-    assert.equal(componentTraceMode({ ...command, pluginIds: [id] }, unit), 'claude-component-remove');
+  for (const ids of [['matrix/hook-only'], ['matrix/single-hook'], ['matrix/hook-only', 'matrix/single-mcp'],
+    ['matrix/single-hook', 'matrix/hook-only']]) {
+    assert.equal(componentTraceMode({ ...command, pluginIds: ids }, unit), 'claude-component-remove');
   }
   for (const ineligible of [
     { ...unit, traceEntry: undefined }, { ...unit, platform: 'codex' },
@@ -964,26 +1268,31 @@ test('selects the Claude cleanup trace only for each individual Project matrix h
   ]) assert.equal(componentTraceMode(command, ineligible), undefined);
   for (const ineligible of [
     { ...command, command: 'plugin.install' }, { ...command, scope: 'user' },
-    { ...command, pluginIds: [] }, { ...command, pluginIds: ['matrix/single-hook', 'matrix/hook-only'] },
+    { ...command, pluginIds: [] }, { ...command, pluginIds: ['matrix/single-skill', 'matrix/single-mcp'] },
     { ...command, pluginIds: ['matrix/single-agent'] }, { ...command, pluginIds: ['other/single-hook'] },
   ]) assert.equal(componentTraceMode(ineligible, unit), undefined);
 });
 
 // Removal may return exit 0 before a retained-file assertion fails. Its native
-// evidence must survive; the install trace must bind to the selected candidate.
-test('binds Copilot traces to the two hosted User commands', () => {
-  for (const [suite, command, pluginIds, mode] of [
-    ['matrix', 'plugin.remove', ['matrix/single-skill'], 'copilot-component-remove'],
-    ['candidate', 'plugin.install', ['qualification-official/agent-skill-toolkit', 'qualification-official/aw-skill-eval-runner'], 'copilot-component-install'],
+// evidence must survive even when batched with other matrix fixtures; the install
+// trace must bind to the selected candidate.
+test('binds Copilot traces to the two hosted User commands including batched matrix removals', () => {
+  for (const [suite, command, pluginIds, positiveBatches, negativeBatches, mode] of [
+    ['matrix', 'plugin.remove', ['matrix/single-skill'], [['matrix/single-skill', 'matrix/single-hook']],
+      [['other/single-skill'], ['matrix/single-hook', 'matrix/single-agent']], 'copilot-component-remove'],
+    ['candidate', 'plugin.install', ['qualification-official/agent-skill-toolkit', 'qualification-official/aw-skill-eval-runner'], [],
+      [['other/single-skill'], ['qualification-official/agent-skill-toolkit']], 'copilot-component-install'],
   ]) {
     const unit = { traceEntry: process.execPath, platform: 'copilot', scope: 'user', suite };
     const request = { command, scope: 'user', pluginIds };
     assert.equal(componentTraceMode(request, unit), mode);
+    for (const batchIds of positiveBatches) assert.equal(componentTraceMode({ ...request, pluginIds: batchIds }, unit), mode);
     for (const other of [{ ...unit, scope: 'project' }, { ...unit, suite: 'frozen' }, { ...unit, traceEntry: undefined }]) {
       assert.equal(componentTraceMode(request, other), undefined);
     }
-    for (const other of [{ ...request, scope: 'project' }, { ...request, pluginIds: ['other/single-skill'] },
-      { ...request, pluginIds: ['matrix/single-skill', 'matrix/single-hook'] }]) assert.equal(componentTraceMode(other, unit), undefined);
+    for (const other of [{ ...request, scope: 'project' }, ...negativeBatches.map(ids => ({ ...request, pluginIds: ids }))]) {
+      assert.equal(componentTraceMode(other, unit), undefined);
+    }
   }
 });
 
@@ -1384,6 +1693,223 @@ test('reads retained Copilot components through the isolated client launcher', a
     target: { level: 'native-management-state', active: false, present: true, version: '0.1.1' },
     neutral: { level: 'native-management-state', active: false, present: false },
   });
+});
+
+// Test Value Gate: verifyBatchFixtureRemoval must check exclusive batch removal,
+// foreignControls, root subsets, and unexpected survivors without needing retained CLIs.
+test('verifies exclusive batch removal, foreignControls, and survivor rejection in verifyBatchFixtureRemoval', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-removal-exclusive-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const emptyReport = { removals: [] };
+  await verifyBatchFixtureRemoval({ platform: 'codex', scope: 'project', root, result: async () => assert.fail('empty batch must be no-op') },
+    emptyReport, {}, [], new Set(), new Set());
+  assert.deepEqual(emptyReport.removals, []);
+
+  const alphaDir = path.join(root, 'marketplace', 'alpha');
+  const alphaSkill = path.join(alphaDir, 'skills', 'alpha', 'SKILL.md');
+  const alphaAgent = path.join(root, 'project', '.codex', 'agents', 'aw-matrix-alpha-sample-agent.toml');
+  const betaDir = path.join(root, 'marketplace', 'beta');
+  const betaSkill = path.join(betaDir, 'skills', 'beta', 'SKILL.md');
+  await fs.mkdir(path.dirname(alphaSkill), { recursive: true });
+  await fs.mkdir(path.dirname(alphaAgent), { recursive: true });
+  await fs.mkdir(path.dirname(betaSkill), { recursive: true });
+  await fs.writeFile(alphaSkill, 'alpha-bytes\n');
+  await fs.writeFile(alphaAgent, 'alpha-agent-bytes\n');
+  await fs.writeFile(betaSkill, 'beta-bytes\n');
+
+  const priorTarget = (id, dir) => ({
+    pluginId: id, target: 'codex', scope: 'project', blockerCodes: [],
+    deploymentObservations: [{ after: { physicalKey: `${id}-pk`, package: 'present', ownership: 'aw',
+      nativeIdentity: { packageId: id.split('/')[1], sourceLocation: dir } } }],
+  });
+  const observed = { data: { targetResults: [priorTarget('matrix/alpha', alphaDir), priorTarget('matrix/beta', betaDir)] } };
+  const fixtures = [
+    { id: 'matrix/alpha', installed: [
+      { path: path.relative(root, alphaSkill), kind: 'skill', sha256: createHash('sha256').update('alpha-bytes\n').digest('hex') },
+      { path: path.relative(root, alphaAgent), kind: 'agent', sha256: createHash('sha256').update('alpha-agent-bytes\n').digest('hex') },
+    ] },
+    { id: 'matrix/beta', installed: [
+      { path: path.relative(root, betaSkill), kind: 'skill', sha256: createHash('sha256').update('beta-bytes\n').digest('hex') },
+    ] },
+  ];
+  const calls = [];
+  const controls = new Set();
+  const report = { removals: [], updated: { id: 'another-fixture' } };
+  const ctx = { platform: 'codex', scope: 'project', root, project: path.join(root, 'project'), env: {}, async result(args) {
+    calls.push(args);
+    await fs.rm(alphaDir, { recursive: true, force: true });
+    await fs.rm(alphaAgent, { force: true });
+    await fs.rm(betaDir, { recursive: true, force: true });
+    return { exitCode: 0, value: {
+      status: 'success', diagnostics: [],
+      data: {
+        requirements: { roots: ['matrix/survivor'] }, remainingTargets: [],
+        targetResults: ['matrix/alpha', 'matrix/beta'].map(pluginId => ({
+          pluginId, target: 'codex', scope: 'project', execution: 'applied', blockerCodes: [],
+          deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }],
+        })),
+      },
+    } };
+  } };
+  await verifyBatchFixtureRemoval(ctx, report, observed, fixtures, controls, new Set(['matrix/survivor']));
+  assert.deepEqual(calls, [['plugin', 'remove', 'matrix/alpha', 'matrix/beta', '--scope', 'project', '--yes']]);
+  assert.equal(report.removals.length, 2);
+  assert.deepEqual(report.removals.map(row => row.files.map(file => file.observed)), [['absent', 'absent'], ['absent']]);
+  assert.match(report.removals[0].packageBefore.digest, /^sha256:[a-f0-9]{64}$/u);
+  assert.deepEqual(report.removals[1].foreignControls, [
+    'marketplace/unmanaged-matrix-control.txt',
+    'project/.codex/agents/unmanaged-matrix-control.txt',
+  ]);
+  for (const control of controls) assert.equal(await fs.readFile(control, 'utf8'), 'Owned independently of AW.\n');
+
+  await fs.mkdir(path.dirname(betaSkill), { recursive: true });
+  await fs.writeFile(betaSkill, 'unexpected-survivor\n');
+  await assert.rejects(verifyBatchFixtureRemoval({ ...ctx, async result() {
+    await fs.rm(alphaDir, { recursive: true, force: true });
+    await fs.rm(alphaAgent, { force: true });
+    return { exitCode: 0, value: {
+      status: 'success', diagnostics: [],
+      data: {
+        requirements: { roots: ['matrix/survivor'] }, remainingTargets: [],
+        targetResults: ['matrix/alpha', 'matrix/beta'].map(pluginId => ({
+          pluginId, target: 'codex', scope: 'project', execution: 'applied', blockerCodes: [],
+          deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }],
+        })),
+      },
+    } };
+  } }, { removals: [], updated: { id: 'another-fixture' } }, { data: { targetResults: [
+    { pluginId: 'matrix/alpha', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
+    { pluginId: 'matrix/beta', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
+  ] } }, fixtures, controls, new Set(['matrix/survivor'])), /unexpected surviving file/u);
+
+  await fs.writeFile(path.join(root, 'marketplace', 'unmanaged-matrix-control.txt'), 'tampered');
+  await assert.rejects(verifyBatchFixtureRemoval(ctx, { removals: [], updated: { id: 'another-fixture' } },
+    { data: { targetResults: [
+      { pluginId: 'matrix/alpha', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
+      { pluginId: 'matrix/beta', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
+    ] } }, fixtures, controls, new Set(['matrix/survivor'])), /Owned independently of AW/u);
+});
+
+// Test Value Gate: verifyBatchFixtureRemoval must also verify confirmedSharedRetention,
+// retained file SHA-256 digests, native disabled state, and foreignControls across a batch.
+test('verifies confirmedSharedRetention, retained file SHA-256, and foreignControls in verifyBatchFixtureRemoval', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-removal-retained-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const retained = removalFixture('copilot', 'project', { root, pluginName: 'aw-retained-batch' });
+  const retainedDir = path.join(root, 'marketplace', retained.ctx.pluginName);
+  const retainedComponent = path.join(retainedDir, 'component.md');
+  const retainedContent = 'Retained batch component.\n';
+  const retainedSha256 = createHash('sha256').update(retainedContent).digest('hex');
+  await fs.mkdir(retained.ctx.project);
+  await fs.mkdir(retainedDir, { recursive: true });
+  await fs.writeFile(retainedComponent, retainedContent);
+  retained.receipt.after.nativeIdentity.sourceLocation = retainedDir;
+  retained.target.deploymentObservations = [{ after: retained.receipt.after }];
+  Object.assign(retained.result.data, { requirements: { roots: [] }, remainingTargets: [] });
+  retained.result.diagnostics = [];
+
+  const exclusive = removalFixture('copilot', 'project', { root, pluginName: 'aw-exclusive-batch' });
+  const exclusiveDir = path.join(root, 'marketplace', exclusive.ctx.pluginName);
+  const exclusiveComponent = path.join(exclusiveDir, 'exclusive.md');
+  const exclusiveContent = 'Exclusive batch component.\n';
+  await fs.mkdir(exclusiveDir, { recursive: true });
+  await fs.writeFile(exclusiveComponent, exclusiveContent);
+  exclusive.receipt.after.nativeIdentity.sourceLocation = exclusiveDir;
+  exclusive.target.deploymentObservations = [{ after: exclusive.receipt.after }];
+  exclusive.plan.sharedReferences = 'none';
+  exclusive.plan.effects = [{ id: 'fixture-unregister', kind: 'unregister' }];
+  exclusive.receipt.after.package = 'absent';
+  exclusive.receipt.after.registration = 'absent';
+  exclusive.receipt.after.ownership = 'none';
+  exclusive.receipt.effects = [{ id: 'fixture-unregister', status: 'applied', mutation: 'confirmed', diagnostics: [] }];
+  exclusive.receipt.diagnostics = [];
+
+  const clientBin = path.join(root, 'npm prefix');
+  const packageRoot = path.join(clientBin, 'node_modules', ...clients.copilot.package.split('/'));
+  const entry = path.join(packageRoot, 'cli.js');
+  await fs.mkdir(packageRoot, { recursive: true });
+  await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({ name: clients.copilot.package, bin: { copilot: 'cli.js' } }));
+  const disabled = [{ name: retained.ctx.pluginName, version: '0.1.1', enabled: false }];
+  await fs.writeFile(entry, ['#!/usr/bin/env node',
+    "require('node:assert/strict').deepEqual(process.argv.slice(2), ['plugin', 'list', '--json']);",
+    "const directory = require('node:path').basename(process.cwd());",
+    "if (!['project', 'neutral-removal'].includes(directory)) process.exit(2);",
+    `console.log(JSON.stringify(directory === 'project' ? ${JSON.stringify(disabled)} : []));`,
+  ].join('\n'), { mode: 0o755 });
+  const env = await prepareEnvironment(root);
+  await preparePublicClientPath({ ...retained.ctx, root, env, clientBin, launcher: { executable: process.execPath, prefix: [entry] } });
+
+  const combinedResult = {
+    command: 'plugin.remove', status: 'success', diagnostics: [],
+    data: {
+      requirements: { roots: [] }, remainingTargets: [],
+      targetResults: [retained.target, exclusive.target],
+    },
+  };
+  const observed = {
+    data: {
+      targetResults: [
+        { ...retained.target, deploymentObservations: [{ after: retained.receipt.after }] },
+        { ...exclusive.target, deploymentObservations: [{ after: { ...retained.receipt.after, ownership: 'aw', package: 'present', registration: 'present' } }] },
+      ],
+    },
+  };
+  const fixtures = [
+    { id: retained.pluginId, installed: [{ path: path.relative(root, retainedComponent), kind: 'agent', sha256: retainedSha256 }] },
+    { id: exclusive.pluginId, installed: [{ path: path.relative(root, exclusiveComponent), kind: 'agent', sha256: createHash('sha256').update(exclusiveContent).digest('hex') }] },
+  ];
+  const calls = [];
+  const controls = new Set();
+  const report = { removals: [], updated: { id: 'another-fixture' } };
+  await verifyBatchFixtureRemoval({ ...retained.ctx, root, env, async result(args) {
+    calls.push(args);
+    await fs.rm(exclusiveDir, { recursive: true, force: true });
+    return { exitCode: 0, value: combinedResult };
+  } }, report, observed, fixtures, controls, new Set());
+
+  assert.deepEqual(calls, [['plugin', 'remove', retained.pluginId, exclusive.pluginId, '--scope', 'project', '--yes']]);
+  assert.equal(report.removals.length, 2);
+  assert.deepEqual(report.removals[0].files, [{
+    path: path.relative(root, retainedComponent), kind: 'agent', observed: 'present', sha256: retainedSha256,
+  }]);
+  assert.equal(report.removals[0].retainedPackageDigest, report.removals[0].packageBefore.digest);
+  assert.deepEqual(report.removals[0].activeAfter, {
+    target: { level: 'native-management-state', active: false, present: true, version: '0.1.1' },
+    neutral: { level: 'native-management-state', active: false, present: false },
+  });
+  assert.deepEqual(report.removals[1].files, [{
+    path: path.relative(root, exclusiveComponent), kind: 'agent', observed: 'absent',
+  }]);
+  assert.deepEqual(report.removals[0].foreignControls, ['marketplace/unmanaged-matrix-control.txt']);
+  for (const control of controls) assert.equal(await fs.readFile(control, 'utf8'), 'Owned independently of AW.\n');
+});
+
+// Retained component SHA-256 verification inside verifyBatchFixtureRemoval must fail
+// immediately when bytes drift after removal.
+test('rejects retained byte drift inside verifyBatchFixtureRemoval', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-removal-drift-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const retained = removalFixture('copilot', 'project', { root, pluginName: 'aw-retained-drift' });
+  const retainedDir = path.join(root, 'marketplace', retained.ctx.pluginName);
+  const retainedComponent = path.join(retainedDir, 'component.md');
+  const originalContent = 'Retained drift fixture.\n';
+  await fs.mkdir(retainedDir, { recursive: true });
+  await fs.writeFile(retainedComponent, originalContent);
+  retained.receipt.after.nativeIdentity.sourceLocation = retainedDir;
+  Object.assign(retained.result.data, { requirements: { roots: [] }, remainingTargets: [] });
+  retained.result.diagnostics = [];
+  await assert.rejects(verifyBatchFixtureRemoval({
+    ...retained.ctx, root, env: {},
+    async result() {
+      await fs.writeFile(retainedComponent, 'Tampered retained bytes.\n');
+      return { exitCode: 0, value: retained.result };
+    },
+  }, { removals: [], updated: { id: 'another-fixture' } }, {
+    data: { targetResults: [{ ...retained.target, deploymentObservations: [{ after: retained.receipt.after }] }] },
+  }, [{
+    id: retained.pluginId,
+    installed: [{ path: path.relative(root, retainedComponent), kind: 'agent', sha256: createHash('sha256').update(originalContent).digest('hex') }],
+  }], new Set(), new Set()), /retained component bytes changed/u);
 });
 
 test('rejects retained registrations without the successful shared removal boundary', async (t) => {

@@ -102,7 +102,9 @@ export class CatalogPreparationReadScope {
   async resolveActiveGeneration(sourceId: string, previousResolution?: CatalogSourceResolution) {
     this.#options.signal?.throwIfAborted();
     const previous = previousResolution && this.#bindings.get(previousResolution);
-    const entries = new Map<string, CatalogStoreEntry>(previous && [[previous.key, previous.entry]]);
+    const entries = new Map<string, CatalogStoreEntry>(
+      previous?.key && previous?.entry ? [[previous.key, previous.entry]] : undefined,
+    );
     const active = await resolveActiveCatalogGeneration({
       sourceId, env: this.#options.env, validatedStoreEntries: entries, reuseTransport: true,
     });
@@ -143,13 +145,14 @@ export class CatalogPreparationReadScope {
       const missing = collectTransitiveClosureNames(binding.closure.entriesByName, pluginNames)
         .filter((name) => !binding.closure!.validatedPlugins.has(name));
       if (missing.length > 0) {
-        const missingEntries = missing.map((name) => {
+        const closureNames = collectTransitiveClosureNames(binding.closure.entriesByName, missing);
+        const closureEntries = closureNames.map((name) => {
           const entry = binding.closure!.entriesByName.get(name);
           if (!entry) throw new Error(`Catalog plugin ${JSON.stringify(name)} does not exist.`);
           return entry;
         });
-        await validateCatalogPluginClosureComplete(source.rootDir, missingEntries, binding.closure.layoutMode);
-        for (const name of missing) binding.closure.validatedPlugins.add(name);
+        await validateCatalogPluginClosureComplete(source.rootDir, closureEntries, binding.closure.layoutMode);
+        for (const name of closureNames) binding.closure.validatedPlugins.add(name);
       }
     } else if (pluginNames) await validateCatalogSnapshotPluginEntriesComplete(source.rootDir, pluginNames);
     else await validateCatalogSnapshotComplete(source.rootDir);

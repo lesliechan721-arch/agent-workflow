@@ -52,6 +52,7 @@ import type {
   CatalogManifestV7Entry,
   MarketplaceSourceMeta,
   MarketplaceManifest,
+  PlatformTarget,
   PluginMeta,
 } from './types.js';
 
@@ -733,7 +734,7 @@ async function validateBundleRuntimeRequirementsReceipts(
   // The transport evidence may precede this complete check. Inspect the
   // current inventory, including directories ignored by input-tree validation.
   const files = await listBundleFiles(pluginRoot);
-  const expectedReceiptPaths = new Set(files.flatMap((relative) => {
+  const expectedReceiptPaths = new Set(plugin.manifest.skills ? files.flatMap((relative) => {
     const segments = relative.split('/');
     if (
       segments.length === 4 && isPlatformTarget(segments[0])
@@ -748,7 +749,7 @@ async function validateBundleRuntimeRequirementsReceipts(
       return [path.posix.join(path.posix.dirname(relative), AW_PLUGIN_REQUIREMENTS_RECEIPT_FILENAME)];
     }
     return [];
-  }));
+  }) : []);
   const actualReceiptPaths = files.filter((relative) =>
     path.posix.basename(relative) === AW_PLUGIN_REQUIREMENTS_RECEIPT_FILENAME);
   for (const relative of expectedReceiptPaths) {
@@ -1693,16 +1694,28 @@ async function validateCatalogPluginEntryComplete(
       }
     }
     if (plugin.manifest.skills) {
+      const overrides = new Map<PlatformTarget, boolean>(
+        await Promise.all([...supportedPlatforms].map(async (platform) => [
+          platform,
+          await hasBundlePlatformOverride(pluginRoot, platform),
+        ] as const)),
+      );
       const portable = [...supportedPlatforms]
         .filter((platform) => platform !== 'codex' && platform !== 'claude');
-      if (portable.length > 0) {
-        // Validate canonical shared skills root once.
+      const unoverriddenPortable = portable.filter((platform) => !overrides.get(platform));
+      const overriddenPortable = portable.filter((platform) => overrides.get(platform));
+      const hasUnoverriddenPlatform = [...supportedPlatforms].some((platform) => !overrides.get(platform));
+      if (unoverriddenPortable.length > 0) {
+        // Validate canonical shared skills root once for unoverridden portable platforms.
         await validatePortableSkillDirectoriesRoot(path.join(pluginRoot, 'skills'), { frontmatterProfile: 'claude-current' });
+      } else if (hasUnoverriddenPlatform) {
+        await assertDirectoryWithoutSymlinks(
+          path.join(pluginRoot, 'skills'),
+          `Catalog plugin ${JSON.stringify(entry.name)} canonical skills root`,
+        );
       }
-      await readInBatches(portable, 2, async (platform) => {
-        if (await hasBundlePlatformOverride(pluginRoot, platform)) {
-          await validatePortableSkillDirectoriesRoot(path.join(pluginRoot, platform, 'skills'), { frontmatterProfile: 'claude-current' });
-        }
+      await readInBatches(overriddenPortable, 2, async (platform) => {
+        await validatePortableSkillDirectoriesRoot(path.join(pluginRoot, platform, 'skills'), { frontmatterProfile: 'claude-current' });
       });
     }
   } else if (plugin.manifest.skills) {

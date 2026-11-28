@@ -617,6 +617,247 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     } finally { await item.context.platformRebuildSession!.dispose(); }
   });
 
+  // Test Value Gate: Cursor batch installs defer verification only for the
+  // built-in cursor-workspace-open supplement; any other write-supplement keeps
+  // full preparation verification.
+  it('defers Cursor batch verification only for built-in cursor-workspace-open supplements', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cursorRoot = path.join(isolation.layout.fixtureCwd, 'cursor-batch-source');
+    await fs.outputJson(path.join(cursorRoot, '.agents-plugin/plugin.json'), {
+      schemaVersion: 4, name: 'cursor-batch-demo', version: '1.0.0', description: 'Cursor batch verification.',
+      platforms: ['cursor'], skills: './skills',
+      marketplace: { category: 'development', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+    });
+    await fs.outputFile(path.join(cursorRoot, 'skills/check/SKILL.md'), '---\nname: check\ndescription: Check Cursor.\n---\nCheck.\n');
+    const cursorPlugin = await readPluginManifest(cursorRoot, { mode: 'bundle' });
+    Object.assign(cursorPlugin, { sourceId: 'team', pluginId: 'team/cursor-batch-demo', sourceIdentity: `sha256:${'e'.repeat(64)}` });
+
+    const createCursorIntegration = (batch: boolean, extraSupplement = false) => {
+      let discoveryReads = 0;
+      let inspectionReads = 0;
+      const context: RebuildExecutionContext = {
+        env: isolation.env,
+        nativeCliRunner: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+        reporter: createNoopReporter(),
+        debugLogger: createNoopDebugLogger(),
+        preparedArtifactRenderResults: new Map(),
+        ...(batch ? { batchInstallPlatform: 'cursor' as const } : {}),
+      };
+      const original = getAgentPluginAdapter('cursor');
+      const adapter: typeof original = {
+        ...original,
+        discover: async (ctx) => {
+          discoveryReads++;
+          return {
+            platform: 'cursor',
+            availability: 'available',
+            diagnostics: [],
+            installations: [{
+              id: 'cursor-app',
+              product: 'app',
+              version: '3.29',
+              availability: 'available',
+              reasonCodes: [],
+              entry: { kind: 'directory', configRoot: resolvePlatformConfigRoot('cursor', ctx) },
+            }],
+          };
+        },
+        inspect: async (ctx, binding) => {
+          inspectionReads++;
+          return original.inspect(ctx, binding);
+        },
+        ...(extraSupplement ? {
+          project: async (ctx, projectionInput) => {
+            const projected = await original.project(ctx, projectionInput);
+            const extraPath = path.join(isolation.layout.fixtureCwd, 'extra-cursor-policy.json');
+            await fs.outputJson(extraPath, { version: 1, hooks: { workspaceOpen: [{ command: 'aw internal custom-cursor-hook' }] } });
+            return {
+              ...projected,
+              supplements: [
+                ...projected.supplements,
+                {
+                  id: 'policy:cursor-custom',
+                  componentIds: projectionInput.components.map((component) => component.id),
+                  kind: 'config-entry' as const,
+                  destination: path.join(isolation.layout.fixtureCwd, '.cursor', 'custom-hooks.json'),
+                  contentDigest: `sha256:${'f'.repeat(64)}`,
+                  stagingPath: extraPath,
+                  mergeKey: 'cursor-custom:team-cursor-batch-demo',
+                },
+              ],
+            };
+          },
+        } : {}),
+      };
+      context.platformRebuildSession = new PlatformRebuildSession(context, () => adapter);
+      const integration = createRebuildIntegration({ context });
+      return {
+        context,
+        integration,
+        counts: () => ({ discoveryReads, inspectionReads }),
+        reset: () => { discoveryReads = 0; inspectionReads = 0; },
+      };
+    };
+
+    const batchRun = createCursorIntegration(true);
+    try {
+      const target = await batchRun.integration.buildTarget({
+        plugin: cursorPlugin,
+        platform: 'cursor',
+        scope: 'project',
+        cwd: isolation.layout.fixtureCwd,
+        command: 'install',
+        catalog: { rootDir: cursorRoot, source: 'local', catalogVersion: '1.0.0', channel: 'latest' },
+      });
+      expect(target.platformDeployment!.plans[0]!.effects.map((effect) => effect.kind)).toEqual(['publish-package', 'write-supplement']);
+      expect(target.platformDeployment!.canVerifyAtExecution()).toBe(true);
+      batchRun.reset();
+      const preparation = await prepareRebuildOperation({ command: 'install', target, driver: batchRun.integration.driver });
+      expect(preparation.status).toBe('ready');
+      if (preparation.status !== 'ready') throw new Error('Expected ready Cursor batch install.');
+      expect(batchRun.counts()).toEqual({ discoveryReads: 0, inspectionReads: 0 });
+      const executed = await executeRebuildOperation({
+        command: 'install',
+        target,
+        driver: batchRun.integration.driver,
+        preparation: preparation.preparation,
+      });
+      expect(executed.status, JSON.stringify(executed)).toBe('succeeded');
+      expect(batchRun.counts()).toEqual({ discoveryReads: 2, inspectionReads: 3 });
+      const hooks = await fs.readJson(path.join(isolation.layout.fixtureCwd, '.cursor', 'hooks.json'));
+      expect(JSON.stringify(hooks)).toContain('cursor-workspace-open');
+    } finally { await batchRun.context.platformRebuildSession?.dispose(); }
+
+    // A source edit after preparation must still fail preflight with 0 writes.
+    await fs.remove(path.join(isolation.layout.fixtureCwd, '.cursor'));
+    const staleBatchRun = createCursorIntegration(true);
+    try {
+      const target = await staleBatchRun.integration.buildTarget({
+        plugin: cursorPlugin,
+        platform: 'cursor',
+        scope: 'project',
+        cwd: isolation.layout.fixtureCwd,
+        command: 'install',
+        catalog: { rootDir: cursorRoot, source: 'local', catalogVersion: '1.0.0', channel: 'latest' },
+      });
+      expect(target.platformDeployment!.canVerifyAtExecution()).toBe(true);
+      const preparation = await prepareRebuildOperation({ command: 'install', target, driver: staleBatchRun.integration.driver });
+      if (preparation.status !== 'ready') throw new Error('Expected ready Cursor batch install.');
+      staleBatchRun.reset();
+      await fs.outputFile(path.join(cursorRoot, 'changed-after-review'), 'Changed.');
+      const stale = await executeRebuildOperation({
+        command: 'install',
+        target,
+        driver: staleBatchRun.integration.driver,
+        preparation: preparation.preparation,
+      });
+      expect(stale).toMatchObject({ status: 'failed', error: { phase: 'preflight', message: expect.stringContaining('operationPlanStale') } });
+      expect(stale.deploymentReceipts).toBeUndefined();
+      expect(staleBatchRun.counts()).toEqual({ discoveryReads: 1, inspectionReads: 0 });
+      expect(await fs.pathExists(path.join(isolation.layout.fixtureCwd, '.cursor', 'hooks.json'))).toBe(false);
+    } finally {
+      await fs.remove(path.join(cursorRoot, 'changed-after-review'));
+      await staleBatchRun.context.platformRebuildSession?.dispose();
+    }
+
+    // Without batch mode, Cursor keeps full preparation verification (more probes than batch).
+    const nonBatchRun = createCursorIntegration(false);
+    try {
+      const target = await nonBatchRun.integration.buildTarget({
+        plugin: cursorPlugin,
+        platform: 'cursor',
+        scope: 'project',
+        cwd: isolation.layout.fixtureCwd,
+        command: 'install',
+        catalog: { rootDir: cursorRoot, source: 'local', catalogVersion: '1.0.0', channel: 'latest' },
+      });
+      expect(target.platformDeployment!.canVerifyAtExecution()).toBe(false);
+      nonBatchRun.reset();
+      const preparation = await prepareRebuildOperation({ command: 'install', target, driver: nonBatchRun.integration.driver });
+      if (preparation.status !== 'ready') throw new Error('Expected ready Cursor non-batch install.');
+      expect(nonBatchRun.counts()).toEqual({ discoveryReads: 1, inspectionReads: 1 });
+      const executed = await executeRebuildOperation({
+        command: 'install',
+        target,
+        driver: nonBatchRun.integration.driver,
+        preparation: preparation.preparation,
+      });
+      expect(executed.status, JSON.stringify(executed)).toBe('succeeded');
+      expect(nonBatchRun.counts()).toEqual({ discoveryReads: 4, inspectionReads: 5 });
+    } finally { await nonBatchRun.context.platformRebuildSession?.dispose(); }
+
+    // Non-cursor-workspace-open write-supplement on cursor-workspace-hook is rejected.
+    await fs.remove(path.join(isolation.layout.fixtureCwd, '.cursor'));
+    const extraSupplementRun = createCursorIntegration(true, true);
+    try {
+      const target = await extraSupplementRun.integration.buildTarget({
+        plugin: cursorPlugin,
+        platform: 'cursor',
+        scope: 'project',
+        cwd: isolation.layout.fixtureCwd,
+        command: 'install',
+        catalog: { rootDir: cursorRoot, source: 'local', catalogVersion: '1.0.0', channel: 'latest' },
+      });
+      expect(target.platformDeployment!.plans[0]!.effects.filter((effect) => effect.kind === 'write-supplement')).toHaveLength(2);
+      expect(target.platformDeployment!.canVerifyAtExecution()).toBe(false);
+      extraSupplementRun.reset();
+      const preparation = await prepareRebuildOperation({ command: 'install', target, driver: extraSupplementRun.integration.driver });
+      expect(preparation.status).toBe('ready');
+      expect(extraSupplementRun.counts()).toEqual({ discoveryReads: 1, inspectionReads: 1 });
+    } finally { await extraSupplementRun.context.platformRebuildSession?.dispose(); }
+
+    // policyContributions write-supplement on another batch platform (opencode) is also rejected.
+    const policyRoot = path.join(isolation.layout.fixtureCwd, 'opencode-policy-source');
+    const opencodeBin = path.join(isolation.layout.fixtureCwd, 'opencode-policy-bin');
+    await fs.outputFile(path.join(opencodeBin, 'opencode'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await fs.outputJson(path.join(policyRoot, '.agents-plugin/plugin.json'), {
+      schemaVersion: 4, name: 'policy-supplement-demo', version: '1.0.0', description: 'Policy supplement boundary.',
+      platforms: ['opencode'], skills: './skills',
+      marketplace: { category: 'development', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      extensions: { permissions: [{ name: 'checks', allow: ['git status'] }] },
+    });
+    await fs.outputFile(path.join(policyRoot, 'skills/check/SKILL.md'), '---\nname: check\ndescription: Check policy.\n---\nCheck.\n');
+    const policyPlugin = await readPluginManifest(policyRoot, { mode: 'bundle' });
+    Object.assign(policyPlugin, { sourceId: 'team', pluginId: 'team/policy-supplement-demo', sourceIdentity: `sha256:${'f'.repeat(64)}` });
+    let opencodeDiscovery = 0;
+    let opencodeInspection = 0;
+    const opencodeContext: RebuildExecutionContext = {
+      env: { ...isolation.env, PATH: `${opencodeBin}${path.delimiter}${isolation.env.PATH ?? ''}` },
+      nativeCliRunner: async () => ({ exitCode: 0, stdout: 'opencode 2.0.0', stderr: '' }),
+      reporter: createNoopReporter(),
+      debugLogger: createNoopDebugLogger(),
+      preparedArtifactRenderResults: new Map(),
+      batchInstallPlatform: 'opencode',
+    };
+    const originalOpenCode = getAgentPluginAdapter('opencode');
+    const opencodeAdapter: typeof originalOpenCode = {
+      ...originalOpenCode,
+      discover: async (ctx) => { opencodeDiscovery++; return originalOpenCode.discover(ctx); },
+      inspect: async (ctx, binding) => { opencodeInspection++; return originalOpenCode.inspect(ctx, binding); },
+    };
+    opencodeContext.platformRebuildSession = new PlatformRebuildSession(opencodeContext, () => opencodeAdapter);
+    const opencodeIntegration = createRebuildIntegration({ context: opencodeContext });
+    try {
+      const target = await opencodeIntegration.buildTarget({
+        plugin: policyPlugin,
+        platform: 'opencode',
+        scope: 'user',
+        cwd: isolation.layout.fixtureCwd,
+        command: 'install',
+        catalog: { rootDir: policyRoot, source: 'local', catalogVersion: '1.0.0', channel: 'latest' },
+      });
+      expect(target.operationActions).toEqual([]);
+      expect(target.platformDeployment!.plans[0]!.effects.map((effect) => effect.kind)).toEqual(['publish-package', 'write-supplement']);
+      expect(target.platformDeployment!.deployments[0]!.driverState.contributions.map((entry) => entry.contribution.id)).toEqual(['policy:opencode-permissions']);
+      expect(target.platformDeployment!.canVerifyAtExecution()).toBe(false);
+      opencodeDiscovery = 0;
+      opencodeInspection = 0;
+      const preparation = await prepareRebuildOperation({ command: 'install', target, driver: opencodeIntegration.driver });
+      expect(preparation.status).toBe('ready');
+      expect({ opencodeDiscovery, opencodeInspection }).toEqual({ opencodeDiscovery: 1, opencodeInspection: 1 });
+    } finally { await opencodeContext.platformRebuildSession?.dispose(); }
+  });
+
   // Test Value Gate: multiple physical deployments and unsafe observations keep
   // their full preparation checks instead of entering the single-plan path.
   it.each(['multiple', 'foreign', 'unknown'] as const)('keeps preparation verification for %s Copilot deployments', async (boundary) => {
@@ -871,6 +1112,203 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
         expect(await fs.pathExists(path.join(item.layout.packageRoot, 'skills/check/SKILL.md'))).toBe(true);
       } finally { await item.context.platformRebuildSession?.dispose(); }
     });
+
+  // Test Value Gate: shared Copilot ensure without publish-package (e.g.
+  // activate-only or register+activate) still rechecks a marketplace timeout,
+  // while retained shared removal remains strictly isolated on checkRetainedCopilotDeactivation.
+  it.each([
+    { mode: 'activate-canonical', effects: ['activate'], recheckOutcome: 'canonical', succeeds: true },
+    { mode: 'activate-timeout', effects: ['activate'], recheckOutcome: 'timeout', succeeds: false },
+    { mode: 'register-activate-canonical', effects: ['register', 'activate'], recheckOutcome: 'canonical', succeeds: true },
+  ] as const)('rechecks Copilot marketplace timeout on shared ensure without publish-package ($mode)', async ({ effects, recheckOutcome, succeeds }) => {
+    const item = await nativeEvidenceFixture('copilot', { scope: 'user' });
+    item.context.env = { ...item.context.env, AW_NATIVE_CLI_TIMEOUT_MS: '5000' };
+    try {
+      expect((await executeRebuildOperation({ command: 'install', target: item.target, driver: item.integration.driver })).status).toBe('succeeded');
+      await item.context.platformRebuildSession!.dispose();
+
+      let nativeRegistered = effects[0] !== 'register';
+      let nativeMarketplacePresent = effects[0] !== 'register';
+      const settingsFile = path.join(item.layout.activationPath, 'settings.json');
+      if (!nativeRegistered) {
+        const currentSettings = await fs.readJson(settingsFile);
+        currentSettings.enabledPlugins[item.layout.nativeIdentity.registrationId!] = false;
+        await fs.writeJson(settingsFile, currentSettings);
+      }
+
+      const baseRunner = item.runner.getMockImplementation()!;
+      let mutationConfirmed = false;
+      let postWriteMarketReads = 0;
+      item.runner.mockClear().mockImplementation(async (invocation) => {
+        const args = invocation.args;
+        if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'list') {
+          if (mutationConfirmed) {
+            postWriteMarketReads++;
+            if (postWriteMarketReads === 1 || recheckOutcome === 'timeout') {
+              throw new NativeCliError({ invocation, reason: 'timeout', exitCode: 124, stdout: '', stderr: '' });
+            }
+            return {
+              exitCode: 0,
+              stderr: '',
+              stdout: JSON.stringify([{ name: item.layout.marketplaceName, source: item.layout.marketplaceRoot }]),
+            };
+          }
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: JSON.stringify(nativeMarketplacePresent ? [{ name: item.layout.marketplaceName, source: item.layout.marketplaceRoot }] : []),
+          };
+        }
+        if (args[0] === 'plugin' && args[1] === 'list') {
+          if (!nativeRegistered) return { exitCode: 0, stderr: '', stdout: '[]' };
+          return baseRunner(invocation);
+        }
+        if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
+          nativeMarketplacePresent = true;
+          return { exitCode: 0, stderr: '', stdout: '' };
+        }
+        if (args[0] === 'plugin' && args[1] === 'install') {
+          nativeRegistered = true;
+          mutationConfirmed = true;
+          return { exitCode: 0, stderr: '', stdout: '' };
+        }
+        return baseRunner(invocation);
+      });
+
+      const original = item.adapter.lifecycle;
+      const wrappedAdapter: typeof item.adapter = {
+        ...item.adapter,
+        lifecycle: {
+          ...original,
+          execute: (ctx, prepared) => original.execute({
+            ...ctx,
+            services: {
+              ...ctx.services,
+              setActivation: async (...args) => {
+                const outcome = await ctx.services.setActivation(...args);
+                mutationConfirmed = true;
+                return outcome;
+              },
+            },
+          }, prepared),
+        },
+      };
+      item.context.platformRebuildSession = new PlatformRebuildSession(item.context, () => wrappedAdapter);
+      const integration = createRebuildIntegration({ context: item.context });
+      const target = await integration.buildTarget({
+        ...item.input,
+        scope: effects[0] === 'register' ? 'user' : 'project',
+        command: effects[0] === 'register' ? 'sync' : 'install',
+      });
+      await integration.sealMarketplaceGenerations([target]);
+      const plan = target.platformDeployment!.plans[0]!;
+      expect(plan.effects.map((effect) => effect.kind)).toEqual(effects);
+      expect(plan.effects.some((effect) => effect.kind === 'publish-package')).toBe(false);
+
+      const result = await executeRebuildOperation({
+        command: effects[0] === 'register' ? 'sync' : 'install',
+        target,
+        driver: integration.driver,
+      });
+      const receipt = result.deploymentReceipts![0]!;
+      expect(postWriteMarketReads).toBe(2);
+      expect(receipt.effects.map(({ status, mutation }) => [status, mutation])).toEqual(
+        effects[0] === 'register'
+          ? [['applied', 'confirmed'], ['unchanged', 'none']]
+          : [['applied', 'confirmed']],
+      );
+      if (succeeds) {
+        expect(result.status, JSON.stringify(result)).toBe('succeeded');
+        expect(receipt.after.ownership).toBe('aw');
+        expect(receipt.diagnostics.some((entry) => entry.code === 'nativeMarketplaceUnconfirmed')).toBe(false);
+      } else {
+        expect(result.status).toBe('failed');
+        expect(receipt.after.ownership).toBe('unknown');
+        expect(receipt.diagnostics).toContainEqual(expect.objectContaining({
+          code: 'nativeMarketplaceUnconfirmed',
+          detail: { reasonCode: 'nativeCliTimedOut' },
+        }));
+      }
+    } finally { await item.context.platformRebuildSession?.dispose(); }
+  });
+
+  // Test Value Gate: remove with sharedReferences !== 'none' must remain strictly
+  // on checkRetainedCopilotDeactivation so an incomplete first read cannot be masked
+  // by recheckCopilotMarketplaceTimeout even when deactivate was confirmed.
+  it('keeps retained shared Copilot removal strictly on checkRetainedCopilotDeactivation on marketplace timeout', async () => {
+    const item = await nativeEvidenceFixture('copilot', { scope: 'user' });
+    item.context.env = { ...item.context.env, AW_NATIVE_CLI_TIMEOUT_MS: '5000' };
+    try {
+      expect((await executeRebuildOperation({ command: 'install', target: item.target, driver: item.integration.driver })).status).toBe('succeeded');
+      await item.context.platformRebuildSession!.dispose();
+
+      let deactivationConfirmed = false;
+      let postWriteInspections = 0;
+      const original = item.adapter.lifecycle;
+      const wrappedAdapter: typeof item.adapter = {
+        ...item.adapter,
+        inspect: async (ctx, binding) => {
+          if (deactivationConfirmed) postWriteInspections++;
+          return item.adapter.inspect(ctx, binding);
+        },
+        lifecycle: {
+          ...original,
+          execute: (ctx, prepared) => original.execute({
+            ...ctx,
+            services: {
+              ...ctx.services,
+              setActivation: async (...args) => {
+                const outcome = await ctx.services.setActivation(...args);
+                deactivationConfirmed = true;
+                return outcome;
+              },
+            },
+          }, prepared),
+        },
+      };
+      const baseRunner = item.runner.getMockImplementation()!;
+      item.runner.mockClear().mockImplementation(async (invocation) => {
+        if (deactivationConfirmed && postWriteInspections === 1) {
+          if (invocation.args.includes('marketplace')) {
+            throw new NativeCliError({ invocation, reason: 'timeout', exitCode: 124, stdout: '', stderr: '' });
+          }
+          // Live row missing installedFrom forces copilotRegistration.source === 'unknown'.
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: JSON.stringify([{
+              name: item.layout.nativeIdentity.packageId,
+              marketplace: item.layout.marketplaceName,
+              source: 'live',
+              enabled: false,
+            }]),
+          };
+        }
+        return baseRunner(invocation);
+      });
+      item.context.platformRebuildSession = new PlatformRebuildSession(item.context, () => wrappedAdapter);
+      const integration = createRebuildIntegration({ context: item.context });
+      const target = await integration.buildTarget({ ...item.input, command: 'uninstall' });
+      const plan = target.platformDeployment!.plans[0]!;
+      expect(plan.operation).toBe('remove');
+      expect(plan.evidence.sharedReferences).not.toBe('none');
+      expect(plan.effects.map((effect) => effect.kind)).toEqual(['deactivate']);
+
+      const result = await executeRebuildOperation({ command: 'uninstall', target, driver: integration.driver });
+      expect(postWriteInspections).toBe(2);
+      expect(result.status).toBe('failed');
+      const receipt = result.deploymentReceipts![0]!;
+      expect(receipt.effects).toMatchObject([{ status: 'applied', mutation: 'confirmed' }]);
+      expect(receipt.diagnostics).toContainEqual(expect.objectContaining({
+        code: 'nativeMarketplaceUnconfirmed',
+        detail: { reasonCode: 'nativeCliTimedOut' },
+      }));
+      expect(receipt.diagnostics).toContainEqual(expect.objectContaining({
+        code: 'nativeMutationPostcheckFailed',
+        detail: { reasonCode: 'nativeIdentityUnconfirmed' },
+      }));
+    } finally { await item.context.platformRebuildSession?.dispose(); }
+  });
 
   // Test Value Gate: a local no-op can disagree with effective native activation.
   it('fails the final check when an unchanged Copilot entry is disabled in native inventory', async () => {
@@ -1279,6 +1717,49 @@ describe('shared marketplace generation', () => {
       expect(item.targets[0]!.platformDeployment!.plans[0]).toEqual(reviewed);
       expect(await fs.pathExists(reviewed.evidence.layout.marketplaceRoot!)).toBe(false);
     } finally { await item.context.platformRebuildSession?.dispose(); }
+  });
+
+  // Test Value Gate: platform bundle root resolution during both read-only
+  // supplement inspection and write preparation must reject symlinked ./<platform> overrides.
+  it.runIf(process.platform !== 'win32')('rejects symlinked platform override directories via resolveStaticPlatformResourceRoot', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const root = path.join(isolation.layout.fixtureCwd, 'symlink-platform-plugin');
+    const outside = path.join(isolation.layout.fixtureCwd, 'outside-platform');
+    const bin = path.join(isolation.layout.fixtureCwd, 'codex-symlink-bin');
+    await fs.ensureDir(outside);
+    await fs.outputFile(path.join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await fs.outputJson(path.join(root, '.agents-plugin/plugin.json'), {
+      schemaVersion: 4, name: 'symlink-override-demo', version: '1.0.0', description: 'Symlink platform guard.',
+      platforms: ['codex'], skills: './skills',
+      marketplace: { category: 'development', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      extensions: { agents: [{ name: 'reviewer', description: 'Review', prompt: 'Review changes.' }] },
+    });
+    await fs.outputFile(path.join(root, 'skills/check/SKILL.md'), '---\nname: check\ndescription: Check.\n---\nCheck.\n');
+    const plugin = await readPluginManifest(root, { mode: 'bundle' });
+    Object.assign(plugin, { sourceId: 'team', pluginId: 'team/symlink-override-demo', sourceIdentity: `sha256:${'a'.repeat(64)}` });
+    const env = { ...isolation.env, PATH: `${bin}${path.delimiter}${isolation.env.PATH ?? ''}` };
+    const context: RebuildExecutionContext = {
+      env,
+      nativeCliRunner: async (request) => {
+        if (request.args.includes('--version')) return { exitCode: 0, stdout: 'codex-cli 0.167.0', stderr: '' };
+        return { exitCode: 0, stdout: JSON.stringify({ installed: [], available: [] }), stderr: '' };
+      },
+      reporter: createNoopReporter(),
+      debugLogger: createNoopDebugLogger(),
+      preparedArtifactRenderResults: new Map(),
+    };
+    const integration = createRebuildIntegration({ context });
+    const input = {
+      plugin, platform: 'codex' as const, scope: 'user' as const, cwd: isolation.layout.fixtureCwd,
+      command: 'install' as const, catalog: { rootDir: root, source: 'local' as const, catalogVersion: '1.0.0', channel: 'latest' as const },
+    };
+    try {
+      await fs.symlink(outside, path.join(root, 'codex'));
+      await expect(integration.buildTarget({ ...input, readOnlyInspectionPlan: true }))
+        .rejects.toThrow('Invalid plugin bundle platform directory: expected a regular directory at ./codex.');
+      await expect(integration.buildTarget(input))
+        .rejects.toThrow('Invalid plugin bundle platform directory: expected a regular directory at ./codex.');
+    } finally { await context.platformRebuildSession?.dispose(); }
   });
 });
 

@@ -92,6 +92,58 @@ test('retains the last fixed AW stages in a bounded batch debug log', async t =>
   assert.doesNotMatch(JSON.stringify(evidence), /private|partial"/u);
 });
 
+// Blank lines and malformed JSON mid-file must not stop subsequent retainTail reads.
+test('continues reading subsequent retainTail stages past mid-file blank and malformed lines', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-stage-gap-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const time = '2026-11-19T00:00:00.000Z';
+  const row = (name, phase = 'success') => JSON.stringify({ time, event: { type: 'performance:stage',
+    message: 'private debug message', data: { name, phase, durationMs: 7, detail: 'private detail' } } });
+
+  const blankFile = path.join(root, 'blank-stages');
+  await fs.writeFile(blankFile, [row('recovery.plan', 'start'), '', '   \t ', row('recovery.child.execute'), ''].join('\n'));
+  assert.deepEqual(await readPublicAwStages(blankFile, { retainTail: true }), {
+    state: 'captured',
+    records: [
+      { time, name: 'recovery.plan', phase: 'start', durationMs: 7 },
+      { time, name: 'recovery.child.execute', phase: 'success', durationMs: 7 },
+    ],
+  });
+
+  const malformedBounded = path.join(root, 'malformed-bounded');
+  await fs.writeFile(malformedBounded, [
+    row('recovery.plan', 'start'),
+    '',
+    '{"malformed":"private-corrupt-midline"',
+    'not-json-at-all private',
+    '  ',
+    row('postcheck.inspect'),
+    '',
+  ].join('\n'));
+  const partial = await readPublicAwStages(malformedBounded, { retainTail: true });
+  assert.deepEqual(partial, {
+    state: 'partial',
+    records: [
+      { time, name: 'recovery.plan', phase: 'start', durationMs: 7 },
+      { time, name: 'postcheck.inspect', phase: 'success', durationMs: 7 },
+    ],
+  });
+  assert.doesNotMatch(JSON.stringify(partial), /private/u);
+
+  const overflowFile = path.join(root, 'malformed-overflow');
+  const noise = JSON.stringify({ unrelated: 'private'.repeat(100) }) + '\n';
+  await fs.writeFile(overflowFile, row('recovery.plan', 'start') + '\n' + noise.repeat(500)
+    + '\n{"broken-tail-midline": "private-tail"\n  \n' + row('recovery.status') + '\n' + row('postcheck.inspect') + '\n');
+  const limited = await readPublicAwStages(overflowFile, { retainTail: true });
+  assert.equal(limited.state, 'limited');
+  assert.deepEqual(limited.records, [
+    { time, name: 'recovery.plan', phase: 'start', durationMs: 7 },
+    { time, name: 'recovery.status', phase: 'success', durationMs: 7 },
+    { time, name: 'postcheck.inspect', phase: 'success', durationMs: 7 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(limited), /private|broken/u);
+});
+
 // Test Value Gate: a runner using different runtime schema bytes cannot produce
 // evidence for the built candidate even when its compiled JavaScript matches.
 test('binds actual runtime schema bytes to the candidate', async t => {
@@ -648,6 +700,13 @@ test('Linux native Grok diagnostics retain a strict missing-marker failure', {
         assert(!JSON.stringify(error.qualificationMarkerRows).includes('deliberately-incorrect-marker'));
         return true;
       });
+      await assert.rejects(execute(nodeLauncher, ['-e', script], { ...options, nativeClient: 'copilot' }), error => {
+        assert.match(error.message, /lost its process marker/);
+        assert(error.qualificationMarkerRows?.length > 0);
+        assert(error.qualificationMarkerRows.every(row => row.markerMatches === false && row.commandForm));
+        assert(!JSON.stringify(error.qualificationMarkerRows).includes('deliberately-incorrect-marker'));
+        return true;
+      });
     });
   } finally {
     for (const [index, key] of keys.entries()) {
@@ -722,17 +781,43 @@ test('prepareWindowsGrokBinary fails fast on version or lock integrity mismatch'
   );
 });
 
+test('detects approved Linux Copilot inventory commands including marketplace list', () => {
+  for (const args of [
+    ['plugin', 'list', '--json'],
+    ['skill', 'list', '--json'],
+    ['plugin', 'marketplace', 'list', '--json'],
+  ]) {
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.95' }, { platform: 'linux' }), true);
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.95' }, { platform: 'darwin' }), false);
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.94' }, { platform: 'linux' }), false);
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'grok', nativeClientVersion: '1.0.95' }, { platform: 'linux' }), false);
+  }
+  for (const args of [
+    ['plugin', 'install', '--json'],
+    ['plugin', 'marketplace', 'add', '--json'],
+    ['plugin', 'marketplace', 'list'],
+  ]) {
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.95' }, { platform: 'linux' }), false);
+  }
+});
+
 test('Linux approved Copilot inventory commands use ordinary observation without changing other commands', {
   skip: process.platform !== 'linux', timeout: 30_000,
 }, async () => {
   await publicProcessFixture(async (options) => {
     const script = 'console.log(JSON.stringify(process.argv.slice(1)))';
     const launcher = { executable: process.execPath, prefix: ['-e', script, '--'] };
-    for (const args of [['plugin', 'list', '--json'], ['skill', 'list', '--json'], ['plugin', 'install', '--json']]) {
+    for (const args of [
+      ['plugin', 'list', '--json'],
+      ['skill', 'list', '--json'],
+      ['plugin', 'marketplace', 'list', '--json'],
+      ['plugin', 'marketplace', 'add', '--json'],
+      ['plugin', 'install', '--json'],
+    ]) {
       const result = await execute(launcher, args, { ...options, nativeClient: 'copilot', nativeClientVersion: '1.0.95' });
       assertCommand(result);
       assert.deepEqual(JSON.parse(result.stdout), args);
-      const inventory = args[1] === 'list';
+      const inventory = args.at(-2) === 'list';
       assert.equal(result.containmentMode, inventory ? 'observed' : 'verified-observed');
       assert.equal(result.gradingEvidenceAccepted, !inventory);
       if (inventory) assert.equal(result.descendantCleanupGuaranteed, false);

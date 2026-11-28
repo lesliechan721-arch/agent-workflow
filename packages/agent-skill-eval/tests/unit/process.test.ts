@@ -435,12 +435,20 @@ describe('shared provider process behavior', () => {
     try {
       await vi.advanceTimersByTimeAsync(elapsed)
       expect(onFailure).toHaveBeenCalledTimes(1)
-      expect(calls).toEqual([
-        { command: 'ps', args: ['-A', '-o', 'pid=,ppid=,pgid=,state=,lstart='],
-          options: { timeout: 2_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: expect.objectContaining({ LC_ALL: 'C' }) } },
-        { command: 'ps', args: ['eww', '-A', '-o', 'pid=,ppid=,pgid=,state=,lstart=,command='],
-          options: { timeout: 2_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: expect.objectContaining({ LC_ALL: 'C' }) } },
-      ])
+      const identityCall = {
+        command: 'ps',
+        args: ['-A', '-o', 'pid=,ppid=,pgid=,state=,lstart='],
+        options: { timeout: 2_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: expect.objectContaining({ LC_ALL: 'C' }) },
+      }
+      const markerCall = {
+        command: 'ps',
+        args: ['eww', '-A', '-o', 'pid=,ppid=,pgid=,state=,lstart=,command='],
+        options: { timeout: 2_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: expect.objectContaining({ LC_ALL: 'C' }) },
+      }
+      const expectedCalls = kind === 'marker' && outcome === 'deadline'
+        ? [identityCall, markerCall, ...Array.from({ length: 7 }, () => identityCall)]
+        : [identityCall, markerCall]
+      expect(calls).toEqual(expectedCalls)
       expect(observation.diagnostics[0]).toMatchObject({
         rootPid: 100, reason: `${kind}-lookup-failed`, snapshotStartedAt: 10_000, snapshotDeadline: 12_000,
         ...(kind === 'marker' ? { markerLookupAttempts: 1 } : {}),
@@ -452,7 +460,7 @@ describe('shared provider process behavior', () => {
       lateCallback?.(new Error('private-late-error'), 'private-late-output')
       await vi.advanceTimersByTimeAsync(0)
       expect(JSON.stringify(observation.diagnostics)).toBe(saved)
-      expect(calls).toHaveLength(2)
+      expect(calls).toHaveLength(expectedCalls.length)
     } finally {
       observation.dispose()
       vi.useRealTimers()
@@ -2968,6 +2976,161 @@ describe('shared provider process behavior', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('issues a fresh post-trustedTable confirmation instead of self-comparing a Linux ps dead-task placeholder', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(20_000)
+    let identityCalls = 0
+    let markerCalls = 0
+    let trustedTableCompletedAt = Number.POSITIVE_INFINITY
+    let thirdIdentityStartedAt = -1
+    const observerRow = `${process.pid} 1 ${process.pid} S Mon Jan  1 00:00:00 2026`
+    const rootRow = '100 1 100 S Mon Jan  1 00:00:01 2026'
+    const child101Row = '101 100 100 S Mon Jan  1 00:00:02 2026'
+    const child102Row = '102 100 100 S Mon Jan  1 00:00:02 2026'
+    const observation = observeProcessTree(100, 'marker-val', {
+      platform: 'linux',
+      enforceCooperativeProcessGroup: true,
+      execFile(_command, args, _options, callback) {
+        if (args[0] === 'eww') {
+          markerCalls += 1
+          callback(null, [
+            `${observerRow} node`,
+            `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`,
+            `${child101Row} [child]`,
+            `${child102Row} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`,
+          ].join('\n'))
+          return
+        }
+        identityCalls += 1
+        if (identityCalls === 1) {
+          callback(null, [observerRow, rootRow, child101Row, child102Row].join('\n'))
+          return
+        }
+        if (identityCalls === 2) {
+          setTimeout(() => {
+            trustedTableCompletedAt = Date.now()
+            callback(null, [
+              observerRow,
+              rootRow,
+              '102 0 4294967295 X Mon Jan  1 00:00:02 2026',
+            ].join('\n'))
+          }, 5)
+          return
+        }
+        thirdIdentityStartedAt = Date.now()
+        callback(null, [observerRow, rootRow].join('\n'))
+      },
+    })
+    const onFailure = vi.fn()
+    observation.onFailure(onFailure)
+    try {
+      await vi.advanceTimersByTimeAsync(10)
+      expect(markerCalls).toBe(2)
+      expect(identityCalls).toBe(3)
+      expect(thirdIdentityStartedAt).toBeGreaterThanOrEqual(trustedTableCompletedAt)
+      expect(onFailure).not.toHaveBeenCalled()
+      expect(observation.diagnostics).toEqual([])
+    } finally {
+      observation.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps 250ms identity polling decoupled while a slow marker scan is in flight', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(30_000)
+    let identityCalls = 0
+    let markerCalls = 0
+    const pendingMarkers: Array<() => void> = []
+    const rootRow = '100 1 100 S Mon Jan  1 00:00:01 2026'
+    const observation = observeProcessTree(100, 'marker-val', {
+      platform: 'linux',
+      enforceProcessMarker: true,
+      execFile(_command, args, _options, callback) {
+        if (args[0] === 'eww') {
+          markerCalls += 1
+          if (markerCalls === 1) {
+            callback(null, `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`)
+            return
+          }
+          pendingMarkers.push(() => callback(null, `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`))
+          return
+        }
+        identityCalls += 1
+        callback(null, rootRow)
+      },
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(identityCalls).toBe(1)
+      expect(markerCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(markerCalls).toBe(2)
+      const callsWhenMarkerStarted = identityCalls
+      await vi.advanceTimersByTimeAsync(750)
+      expect(identityCalls).toBeGreaterThanOrEqual(callsWhenMarkerStarted + 3)
+      pendingMarkers.splice(0).forEach(done => done())
+      await vi.advanceTimersByTimeAsync(0)
+    } finally {
+      observation.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('reschedules both dual-scheduler dimensions after sub-millisecond early timer wakeups', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(30_000)
+    let identityCalls = 0
+    let markerCalls = 0
+    const rootRow = '100 1 100 S Mon Jan  1 00:00:01 2026'
+    const observation = observeProcessTree(100, 'marker-val', {
+      platform: 'linux',
+      enforceProcessMarker: true,
+      execFile(_command, args, _options, callback) {
+        if (args[0] === 'eww') {
+          markerCalls += 1
+          callback(null, `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`)
+          return
+        }
+        identityCalls += 1
+        callback(null, rootRow)
+      },
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(identityCalls).toBe(1)
+      expect(markerCalls).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(249)
+      vi.setSystemTime(30_248)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(identityCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(identityCalls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(748)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(identityCalls).toBe(4)
+      expect(markerCalls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(identityCalls).toBe(5)
+      expect(markerCalls).toBe(2)
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(identityCalls).toBe(9)
+      expect(markerCalls).toBe(3)
+
+      observation.dispose()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(identityCalls).toBe(9)
+      expect(markerCalls).toBe(3)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      observation.dispose()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('explicit unmanaged-confirmed provider mode', () => {
@@ -3027,99 +3190,6 @@ describe('explicit unmanaged-confirmed provider mode', () => {
       })
     } finally {
       await rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it('issues a fresh post-trustedTable confirmation instead of self-comparing a Linux ps dead-task placeholder', async () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(20_000)
-    let identityCalls = 0
-    let markerCalls = 0
-    const observerRow = `${process.pid} 1 ${process.pid} S Mon Jan  1 00:00:00 2026`
-    const rootRow = '100 1 100 S Mon Jan  1 00:00:01 2026'
-    const observation = observeProcessTree(100, 'marker-val', {
-      platform: 'linux',
-      enforceCooperativeProcessGroup: true,
-      execFile(_command, args, _options, callback) {
-        if (args[0] === 'eww') {
-          markerCalls += 1
-          if (markerCalls === 1) {
-            callback(null, [
-              `${observerRow} node`,
-              `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`,
-              '101 100 100 S Mon Jan  1 00:00:02 2026 [child]',
-            ].join('\n'))
-            return
-          }
-          callback(null, [
-            `${observerRow} node`,
-            `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`,
-            '101 100 100 S Mon Jan  1 00:00:02 2026 [child]',
-          ].join('\n'))
-          return
-        }
-        identityCalls += 1
-        if (identityCalls === 1) {
-          callback(null, [observerRow, rootRow, '101 100 100 S Mon Jan  1 00:00:02 2026'].join('\n'))
-          return
-        }
-        if (identityCalls === 2) {
-          callback(null, [observerRow, rootRow, '101 0 4294967295 X Mon Jan  1 00:00:02 2026'].join('\n'))
-          return
-        }
-        callback(null, [observerRow, rootRow].join('\n'))
-      },
-    })
-    const onFailure = vi.fn()
-    observation.onFailure(onFailure)
-    try {
-      await vi.advanceTimersByTimeAsync(10)
-      expect(identityCalls).toBeGreaterThanOrEqual(3)
-      expect(onFailure).not.toHaveBeenCalled()
-    } finally {
-      observation.dispose()
-      vi.useRealTimers()
-    }
-  })
-
-  it('keeps 250ms identity polling decoupled while a slow marker scan is in flight', async () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(30_000)
-    let identityCalls = 0
-    let markerCalls = 0
-    const pendingMarkers: Array<() => void> = []
-    const rootRow = '100 1 100 S Mon Jan  1 00:00:01 2026'
-    const observation = observeProcessTree(100, 'marker-val', {
-      platform: 'linux',
-      enforceProcessMarker: true,
-      execFile(_command, args, _options, callback) {
-        if (args[0] === 'eww') {
-          markerCalls += 1
-          if (markerCalls === 1) {
-            callback(null, `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`)
-            return
-          }
-          pendingMarkers.push(() => callback(null, `${rootRow} node AW_NATIVE_CLI_PROCESS_MARKER=marker-val`))
-          return
-        }
-        identityCalls += 1
-        callback(null, rootRow)
-      },
-    })
-    try {
-      await vi.advanceTimersByTimeAsync(0)
-      expect(identityCalls).toBe(1)
-      expect(markerCalls).toBe(1)
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(markerCalls).toBe(2)
-      const callsWhenMarkerStarted = identityCalls
-      await vi.advanceTimersByTimeAsync(750)
-      expect(identityCalls).toBeGreaterThanOrEqual(callsWhenMarkerStarted + 3)
-      pendingMarkers.splice(0).forEach(done => done())
-      await vi.advanceTimersByTimeAsync(0)
-    } finally {
-      observation.dispose()
-      vi.useRealTimers()
     }
   })
 })

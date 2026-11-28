@@ -536,6 +536,9 @@ async function injectRequirementsReceipts(options: {
   plugin: PluginMeta;
   requiredCapabilities: readonly string[];
 }): Promise<void> {
+  if (!options.plugin.manifest.skills) {
+    return;
+  }
   const receipt = createAwPluginRequirementsReceipt(
     { name: options.plugin.manifest.name, version: options.plugin.manifest.version },
     options.requiredCapabilities,
@@ -1824,7 +1827,7 @@ export async function bundleLocalPlugin(
           files.add(filePath);
         }
         for (const filePath of [...files]) {
-          if (applyFileRules([filePath], ['**/*'], rules.exclude).length === 0) files.delete(filePath);
+          if (applyFileRules([filePath], ['**'], rules.exclude).length === 0) files.delete(filePath);
         }
       }
       for (const filePath of files) {
@@ -1858,17 +1861,6 @@ export async function bundleLocalPlugin(
     }
     for (const filePath of await collectAwRuntimeFiles(plugin)) {
       await copyBundleRootFile(plugin.rootDir, outputRoot, filePath);
-    }
-    if (plugin.manifest.skills) {
-      const collection = stripDotSlash(plugin.manifest.skills);
-      for (const file of await collectFilesForPath(plugin.rootDir, collection)) {
-        const relative = path.posix.relative(collection, file);
-        if (isSkillCollectionAuthorOnlyPath(relative)) continue;
-        await copyBundleRootFile(plugin.rootDir, outputRoot, file);
-      }
-    }
-    if (plugin.manifest.mcpServers) {
-      await copyBundleRootFile(plugin.rootDir, outputRoot, stripDotSlash(plugin.manifest.mcpServers));
     }
     await copyArtifactSourceDirectories(plugin, outputRoot);
     await copyManagedCommandPackage(plugin, outputRoot);
@@ -1917,7 +1909,6 @@ export async function bundleLocalPlugin(
         if (validatedSkillRoots.has(rootKey)) continue;
         validatedSkillRoots.add(rootKey);
         for (const entry of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
-          if (!entry.isDirectory()) continue;
           const skillRoot = path.join(root, entry.name);
           if (requiresPortable) {
             await validatePortableSkillDirectory(skillRoot, { frontmatterProfile: 'claude-current' });

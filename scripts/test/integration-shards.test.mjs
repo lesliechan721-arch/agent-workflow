@@ -50,7 +50,7 @@ test('Vitest list applies all platform profiles with complete, disjoint shards',
   for (const name of names) {
     await fs.writeFile(path.join(root, 'tests/integration', name), "import { test } from 'vitest'; test('is discovered', () => {});\n");
   }
-  for (const [platform, count] of [['win32', 8], ['darwin', 2], ['linux', 2]]) {
+  for (const [platform, count] of [['win32', 6], ['darwin', 2], ['linux', 1]]) {
     const all = [];
     for (let index = 1; index <= count; index++) {
       const result = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/test/run-vitest.mjs'),

@@ -31,6 +31,7 @@ import {
   type CodexMcpServerSnapshot
 } from '../utils/codex-config.js';
 import { isSafeCodexMarketplaceRoot } from '../utils/codex-marketplace-path.js';
+import { resolveCodexSkillsRelativeRoot } from '../utils/codex-skills-root.js';
 import {
   createCodexNativeObservationSession,
   type CodexNativeObservationSession,
@@ -2370,17 +2371,11 @@ export async function discoverRebuildTargetNames(options: {
       for (const pluginEntry of await fs.readdir(pluginsRoot, { withFileTypes: true })) {
         if (!pluginEntry.isDirectory()) continue;
         const pluginRoot = path.join(pluginsRoot, pluginEntry.name);
-        const platformManifest = await fs.readJson(
-          path.join(pluginRoot, '.codex-plugin', 'plugin.json'),
-        ).catch(() => null) as Record<string, unknown> | null;
-        const relativeSkillsRoot = typeof platformManifest?.skills === 'string'
-          ? path.posix.normalize(platformManifest.skills.replace(/^\.\//u, ''))
-          : 'codex/skills';
-        if (
-          relativeSkillsRoot === '..'
-          || relativeSkillsRoot.startsWith('../')
-          || path.isAbsolute(relativeSkillsRoot)
-        ) continue;
+        const relativeSkillsRoot = await resolveCodexSkillsRelativeRoot({
+          rootDir: pluginRoot,
+          manifest: { skills: undefined },
+        }).catch(() => null);
+        if (!relativeSkillsRoot) continue;
         for (const name of await discoverOwnerNamesInSkillRoot(
           path.join(pluginRoot, ...relativeSkillsRoot.split('/')),
           options.platform,

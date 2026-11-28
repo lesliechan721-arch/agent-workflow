@@ -11,6 +11,8 @@ import {
   selectCatalogOperationContext,
   type CatalogOperationContext,
 } from '../utils/catalog-operation-context.js';
+import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
+import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { RecoveryDiagnostic } from '../recovery/receipt.js';
 import { PluginConfigDiagnosticError } from '../utils/plugin-config-diagnostics.js';
@@ -516,16 +518,32 @@ export async function executePortableRecovery(options: {
         current = await preparePortableCleanup(prepared.cleanupOptions!);
       } else if (prepared.options.catalogOperationContext && parsePluginId(prepared.options.selector).sourceId) {
         const parsed = parsePluginId(prepared.options.selector);
-        const original = selectCatalogOperationContext(prepared.options.catalogOperationContext, [parsed.sourceId!]);
-        const rechecked = await recheckCatalogClosureForCommit({
-          env: prepared.options.context.env,
-          signal,
-          sourceId: parsed.sourceId!,
-          original,
-          closurePluginNames: [parsed.pluginName],
-        });
-        if (!rechecked.current || !catalogOperationBindingsMatch(original, rechecked.current)) {
-          return { code: 'operationReviewStale', message: 'Portable review inputs changed.' };
+        let rechecked: Awaited<ReturnType<typeof recheckCatalogClosureForCommit>>;
+        try {
+          const original = selectCatalogOperationContext(prepared.options.catalogOperationContext, [parsed.sourceId!]);
+          rechecked = await recheckCatalogClosureForCommit({
+            env: prepared.options.context.env,
+            signal,
+            sourceId: parsed.sourceId!,
+            original,
+            closurePluginNames: [parsed.pluginName],
+          });
+          if (!rechecked.current || !catalogOperationBindingsMatch(original, rechecked.current)) {
+            return { code: 'operationReviewStale', message: 'Portable review inputs changed.' };
+          }
+        } catch (error) {
+          if (recoveryInterruptionCode(error, signal)) {
+            if (error === undefined) signal?.throwIfAborted();
+            throw error;
+          }
+          const reasonCode = error instanceof CatalogGenerationError ? error.code : 'catalogReadFailed';
+          const sourceId = (error instanceof CatalogGenerationError ? error.sourceId : undefined) ?? parsed.sourceId;
+          return {
+            code: 'operationReviewStale',
+            message: 'Portable review inputs changed.',
+            ...(sourceId ? { subject: { sourceId } } : {}),
+            detail: { reasonCode },
+          };
         }
         current = await collectPreparation({ ...prepared.options, signal, catalogOperationContext: rechecked.current }, false, rechecked.readScope);
       } else {

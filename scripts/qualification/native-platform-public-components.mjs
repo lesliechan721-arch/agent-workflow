@@ -163,21 +163,21 @@ async function authoringAw(executeAw, args, cwd, env) {
 // Retain separate per-command files and the existing bounded evidence modes.
 export function componentTraceMode(command, { traceEntry, platform, scope, suite }) {
   if (!traceEntry) return undefined;
-  const matrixInstall = suite === 'matrix' && command.pluginIds?.length === 1;
+  const matrixInstall = suite === 'matrix' && (command.pluginIds?.length ?? 0) > 0;
   const userHookInstall = scope === 'user' && matrixInstall && command.scope === 'user'
-    && command.pluginIds[0] === 'matrix/single-hook';
+    && command.pluginIds.includes('matrix/single-hook');
   if (platform === 'codex' && command.command === 'plugin.install'
     && (scope === 'project' && (suite === 'candidate' || matrixInstall) || userHookInstall)) return 'codex-component-install';
   if (platform === 'copilot' && scope === 'user' && command.scope === 'user') {
-    if (suite === 'matrix' && command.command === 'plugin.remove' && command.pluginIds?.length === 1
-      && command.pluginIds[0] === 'matrix/single-skill') return 'copilot-component-remove';
+    if (suite === 'matrix' && command.command === 'plugin.remove'
+      && command.pluginIds?.includes('matrix/single-skill')) return 'copilot-component-remove';
     if (suite === 'candidate' && command.command === 'plugin.install'
       && command.pluginIds?.includes('qualification-official/aw-skill-eval-runner')) return 'copilot-component-install';
   }
   if (platform === 'grok' && command.command === 'target.set') return 'grok-component-discovery';
   if (platform === 'claude' && scope === 'project' && suite === 'matrix'
-    && command.command === 'plugin.remove' && command.scope === 'project' && command.pluginIds?.length === 1
-    && ['matrix/hook-only', 'matrix/single-hook'].includes(command.pluginIds[0])) return 'claude-component-remove';
+    && command.command === 'plugin.remove' && command.scope === 'project'
+    && command.pluginIds?.some(id => ['matrix/hook-only', 'matrix/single-hook'].includes(id))) return 'claude-component-remove';
 }
 
 const componentTraceCategories = {

@@ -14,6 +14,7 @@ import {
   defaultExecFile,
   posixCommandTimeout,
   posixInspectionTimeout,
+  usesLinuxProcfs,
   type MarkerOutput,
   type ObservationState,
   type PosixMarkerScan,
@@ -26,8 +27,9 @@ import {
   type ProcessTreeDependencies,
   type ProcessTreeInspectionLease,
   type ProcessTreeSentinel,
-  type PsMarkerScan,
 } from './process-tree-types.js';
+
+export { usesLinuxProcfs };
 
 export function measureProcessQuery<T>(
   kind: ProcessQueryDiagnostic['kind'],
@@ -292,14 +294,6 @@ export function readPosixMarkerOutput(
     execFileImpl,
     timeoutMs,
   );
-}
-
-export function usesLinuxProcfs(state: ObservationState): boolean {
-  if (state.dependencies.linuxProcessInspection === 'procfs') return true;
-  return state.platform === 'linux' && process.platform === 'linux' && state.dependencies.execFile === undefined
-    && state.dependencies.posixSamplerExecFile === undefined
-    && state.marker !== undefined && state.markerEnvironmentVariable === DEFAULT_PROCESS_MARKER_ENV
-    && !state.lease && !state.dependencies.enforceProcessMarker && !state.dependencies.enforceCooperativeProcessGroup;
 }
 
 export function queryLinuxMarkers(

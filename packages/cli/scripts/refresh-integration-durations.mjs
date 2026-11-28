@@ -8,7 +8,7 @@ import { partitionByDuration } from './integration-sequencer.mjs';
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url));
 const repoRoot = path.resolve(cliRoot, '../..');
-const shardCounts = { win32: 8, darwin: 2, linux: 2 };
+const shardCounts = { win32: 6, darwin: 2, linux: 1 };
 const acceptedCounts = { win32: [3, 4, 6, 8], darwin: [2], linux: [1, 2] };
 const jobPrefixes = { win32: 'win32 x64', darwin: 'darwin arm64', linux: 'Linux x64' };
 const timingHeader = 'run_id\tjob_id\tplatform\tshard\tfile\tseconds';

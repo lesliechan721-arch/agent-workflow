@@ -317,6 +317,14 @@ export function posixIdentityMatches(
   return identityMatches(identity, snapshot.table);
 }
 
+export function usesLinuxProcfs(state: ObservationState): boolean {
+  if (state.dependencies.linuxProcessInspection === 'procfs') return true;
+  return state.platform === 'linux' && process.platform === 'linux' && state.dependencies.execFile === undefined
+    && state.dependencies.posixSamplerExecFile === undefined
+    && state.marker !== undefined && state.markerEnvironmentVariable === DEFAULT_PROCESS_MARKER_ENV
+    && !state.lease && !state.dependencies.enforceProcessMarker && !state.dependencies.enforceCooperativeProcessGroup;
+}
+
 
 export async function readWindowsProcessTable(
   state: ObservationState,

@@ -18,6 +18,7 @@ import {
   resolvePublishedPluginVersions,
   resolveCatalogVersionMutation,
   resolveCatalogWorkspaceOutputPath,
+  validateCatalogPluginClosureComplete,
   validateCatalogSnapshotComplete,
   validateCatalogSnapshotTransport,
   validatePublishedCatalogSnapshot,
@@ -27,7 +28,9 @@ import {
 import { validateMarketplaceSourceMeta, validatePluginManifest } from '../../src/manifest-contract.js'
 import { deriveAwCapabilitiesFromManifest } from '../../src/plugin-requirements.js'
 import { validatePortableSkillDirectory } from '../../src/portable-skill-validation.js'
-import { createAwPluginRequirementsReceipt } from '../../src/aw-capabilities.js'
+import { CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY, createAwPluginRequirementsReceipt } from '../../src/aw-capabilities.js'
+import { PLATFORM_TARGETS } from '../../src/platform-support.js'
+import type { PlatformTarget } from '../../src/types.js'
 
 const temporaryRoots: string[] = []
 
@@ -81,25 +84,44 @@ async function writeNativeAndPortableSkillBundle(
   outputRoot: string,
   manifest: Record<string, unknown>,
   receiptVersion = String(manifest.version),
+  options: {
+    overridePlatforms?: readonly PlatformTarget[]
+    expanded?: boolean
+  } = {},
 ): Promise<void> {
-  await writeBundle(outputRoot, manifest)
   const capabilities = [
     'aw.plugin-manifest.v4',
     'aw.plugin-skills.v1',
     'aw.portable-skills.v1',
   ]
-  const sourceManifestPath = path.join(outputRoot, '.agents-plugin', 'plugin.json')
-  const sourceManifest = await fs.readJson(sourceManifestPath)
-  await fs.writeJson(sourceManifestPath, {
-    ...sourceManifest,
+  const overrideSet = new Set<PlatformTarget>(
+    options.expanded ? PLATFORM_TARGETS : (options.overridePlatforms ?? []),
+  )
+  const targetPlatforms = Array.isArray(manifest.platforms)
+    ? (manifest.platforms as PlatformTarget[])
+    : PLATFORM_TARGETS
+  const hasAllOverrides = targetPlatforms.every((platform) => overrideSet.has(platform))
+  await fs.ensureDir(path.join(outputRoot, '.agents-plugin'))
+  await fs.writeJson(path.join(outputRoot, '.agents-plugin', 'plugin.json'), {
+    ...manifest,
     requires: { aw: { capabilities } },
   })
+  if (!hasAllOverrides) {
+    await fs.writeJson(path.join(outputRoot, '.mcp.json'), { mcpServers: {} })
+  }
   for (const platform of ['claude', 'codex'] as const) {
-    const platformManifestPath = path.join(outputRoot, `.${platform}-plugin`, 'plugin.json')
-    const platformManifest = await fs.readJson(platformManifestPath)
-    await fs.writeJson(platformManifestPath, {
-      ...platformManifest,
-      skills: `./${platform}/skills`,
+    const overridden = overrideSet.has(platform)
+    await fs.ensureDir(path.join(outputRoot, `.${platform}-plugin`))
+    if (overridden) {
+      await fs.ensureDir(path.join(outputRoot, platform))
+      await fs.writeJson(path.join(outputRoot, platform, '.mcp.json'), { mcpServers: {} })
+    }
+    await fs.writeJson(path.join(outputRoot, `.${platform}-plugin`, 'plugin.json'), {
+      name: manifest.name,
+      version: manifest.version,
+      description: manifest.description,
+      mcpServers: overridden ? `./${platform}/.mcp.json` : './.mcp.json',
+      skills: overridden ? `./${platform}/skills` : './skills',
     })
   }
   const skill = [
@@ -115,17 +137,11 @@ async function writeNativeAndPortableSkillBundle(
     { name: String(manifest.name), version: receiptVersion },
     capabilities,
   ), null, 2)}\n`
-  for (const relative of [
-    'claude/skills/example',
-    'codex/skills/example',
-    'cursor/skills/example',
-    'antigravity/skills/example',
-    'opencode/skills/example',
-    'pi/skills/example',
-    'copilot/skills/example',
-    'grok/skills/example',
-    'generic/skills/example',
-  ]) {
+  const skillRoots = [
+    ...(hasAllOverrides ? [] : ['skills/example']),
+    ...[...overrideSet].map((platform) => `${platform}/skills/example`),
+  ]
+  for (const relative of skillRoots) {
     await fs.outputFile(path.join(outputRoot, relative, 'SKILL.md'), skill)
     await fs.outputFile(path.join(outputRoot, relative, 'README.md'), '# Example\n')
     await fs.outputFile(
@@ -177,13 +193,13 @@ describe('AW Catalog Workspace v1', () => {
         build: async ({ outputRoot }: { outputRoot: string }) => {
           await fs.outputJson(path.join(outputRoot, '.agents-plugin/plugin.json'), { ...manifest, requires: { aw: { capabilities } } })
           await fs.outputJson(path.join(outputRoot, '.mcp.json'), { mcpServers: {} })
-          const outputSkill = path.join(outputRoot, platform, 'skills/example')
+          const outputSkill = path.join(outputRoot, 'skills/example')
           await fs.copy(skillRoot, outputSkill)
           await fs.writeJson(path.join(outputSkill, 'aw-plugin-requirements.json'), createAwPluginRequirementsReceipt({ name: 'atomic-plugin', version: '0.1.0' }, capabilities))
         },
       } })
       await expect(validateCatalogSnapshotComplete(built.outputRoot)).resolves.toBeDefined()
-      await expect(validatePortableSkillDirectory(path.join(built.outputRoot, 'plugins/atomic-plugin', platform, 'skills/example'))).rejects.toThrow(/portable-profile-platform-extension/u)
+      await expect(validatePortableSkillDirectory(path.join(built.outputRoot, 'plugins/atomic-plugin/skills/example'))).rejects.toThrow(/portable-profile-platform-extension/u)
       await expect(validatePortableSkillDirectory(skillRoot, { frontmatterProfile: 'claude-current' })).resolves.toBeDefined()
       await fs.symlink('/tmp', path.join(skillRoot, 'unsafe'))
       await expect(validatePortableSkillDirectory(skillRoot, { frontmatterProfile: 'claude-current' })).rejects.toThrow(/符号链接/u)
@@ -208,7 +224,7 @@ describe('AW Catalog Workspace v1', () => {
         await fs.outputJson(path.join(outputRoot, '.agents-plugin', 'plugin.json'), {
           ...manifest, requires: { aw: { capabilities } },
         })
-        const skillRoot = path.join(outputRoot, 'cursor', 'skills', 'example')
+        const skillRoot = path.join(outputRoot, 'skills', 'example')
         await fs.copy(path.join(pluginRoot, 'skills', 'example'), skillRoot)
         await fs.outputJson(path.join(skillRoot, 'aw-plugin-requirements.json'),
           createAwPluginRequirementsReceipt({ name: 'atomic-plugin', version: '0.1.0' }, capabilities))
@@ -661,7 +677,7 @@ describe('AW Catalog Workspace v1', () => {
     await fs.outputFile(path.join(pluginRoot, 'skills/example/README.md'), '# Example\n')
     const built = await buildCatalogWorkspace({
       workspaceRoot: root,
-      adapter: { build: ({ outputRoot }) => writeNativeAndPortableSkillBundle(outputRoot, manifest) },
+      adapter: { build: ({ outputRoot }) => writeNativeAndPortableSkillBundle(outputRoot, manifest, undefined, { expanded: true }) },
     })
     const transport = await readCatalogSnapshotTransport(built.outputRoot)
     const platforms = ['antigravity', 'cursor']
@@ -1211,7 +1227,7 @@ describe('AW Catalog Workspace v1', () => {
     }
     const adapter = {
       build: ({ outputRoot }: { outputRoot: string }) =>
-        writeNativeAndPortableSkillBundle(outputRoot, manifest),
+        writeNativeAndPortableSkillBundle(outputRoot, manifest, undefined, { overridePlatforms: ['codex', 'cursor'] }),
     }
     await mutateCatalogWorkspaceVersion(root, { version: '1.0.0-beta.1' })
     const first = await preparePublishedCatalogWorkspace({
@@ -1223,7 +1239,7 @@ describe('AW Catalog Workspace v1', () => {
     expect(firstValidation.manifest.entries[0]?.version).toBe('0.1.0-beta.1')
     const firstContentDigest = firstValidation.manifest.entries[0]?.contentDigest
     for (const relative of [
-      'claude/skills/example',
+      'skills/example',
       'codex/skills/example',
       'cursor/skills/example',
     ]) {
@@ -1675,5 +1691,137 @@ describe('AW Catalog Workspace v1', () => {
       force: true,
       displayName: 'Different',
     })).rejects.toThrow(/different Catalog Workspace metadata/u)
+  })
+
+  async function writeSourceSkillPlugin(
+    root: string,
+    platforms?: readonly PlatformTarget[],
+  ): Promise<Record<string, unknown>> {
+    const manifest = await writeSourcePlugin(root)
+    manifest.skills = './skills'
+    if (platforms) manifest.platforms = [...platforms]
+    await fs.writeJson(
+      path.join(root, 'plugins', 'atomic-plugin', '.agents-plugin', 'plugin.json'),
+      manifest,
+    )
+    await fs.outputFile(path.join(root, 'plugins', 'atomic-plugin', 'skills/example/SKILL.md'), [
+      '---',
+      'name: example',
+      'description: Example Skill.',
+      '---',
+      '',
+      '# Example',
+      '',
+    ].join('\n'))
+    await fs.outputFile(
+      path.join(root, 'plugins', 'atomic-plugin', 'skills/example/README.md'),
+      '# Example\n',
+    )
+    await fs.outputFile(
+      path.join(root, 'plugins', 'atomic-plugin', 'skills/example/agents/openai.yaml'),
+      'policy:\n  allow_implicit_invocation: true\n',
+    )
+    return manifest
+  }
+
+  it('validates shared-platform pure shared root snapshots with zero platform override directories', async () => {
+    const root = await createWorkspace()
+    await initializeCatalogWorkspace({ workspaceRoot: root })
+    const manifest = await writeSourceSkillPlugin(root)
+    const built = await buildCatalogWorkspace({
+      workspaceRoot: root,
+      adapter: { build: ({ outputRoot }) => writeNativeAndPortableSkillBundle(outputRoot, manifest) },
+    })
+    const pluginRoot = path.join(built.outputRoot, 'plugins', 'atomic-plugin')
+    for (const platform of PLATFORM_TARGETS) {
+      await expect(fs.pathExists(path.join(pluginRoot, platform))).resolves.toBe(false)
+    }
+    const validation = await validateCatalogSnapshotComplete(built.outputRoot)
+    expect(validation.manifest.requires.aw.capabilities).toEqual([
+      CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+      'aw.catalog-snapshot.v7',
+    ])
+    await expect(validateCatalogPluginClosureComplete(built.outputRoot, validation.manifest.entries, 'shared-platform'))
+      .resolves.toHaveLength(1)
+
+    const allOverriddenRoot = await createWorkspace()
+    await initializeCatalogWorkspace({ workspaceRoot: allOverriddenRoot })
+    const nativeOnlyManifest = await writeSourceSkillPlugin(allOverriddenRoot, ['codex', 'claude'])
+    const builtOverrides = await buildCatalogWorkspace({
+      workspaceRoot: allOverriddenRoot,
+      adapter: {
+        build: ({ outputRoot }) => writeNativeAndPortableSkillBundle(
+          outputRoot,
+          nativeOnlyManifest,
+          undefined,
+          { overridePlatforms: ['codex', 'claude'] },
+        ),
+      },
+    })
+    await expect(validateCatalogSnapshotComplete(builtOverrides.outputRoot)).resolves.toBeDefined()
+    await expect(fs.pathExists(path.join(builtOverrides.outputRoot, 'plugins', 'atomic-plugin', 'skills'))).resolves.toBe(false)
+  })
+
+  it('keeps backward compatibility with legacy-expanded 9-platform snapshots lacking the shared capability', async () => {
+    const root = await createWorkspace()
+    await initializeCatalogWorkspace({ workspaceRoot: root })
+    const manifest = await writeSourceSkillPlugin(root)
+    const built = await buildCatalogWorkspace({
+      workspaceRoot: root,
+      adapter: { build: ({ outputRoot }) => writeNativeAndPortableSkillBundle(outputRoot, manifest, undefined, { expanded: true }) },
+    })
+    const catalogManifestPath = path.join(built.outputRoot, 'catalog-manifest.json')
+    const catalogManifest = await fs.readJson(catalogManifestPath)
+    catalogManifest.requires.aw.capabilities = ['aw.catalog-snapshot.v7']
+    await fs.writeJson(catalogManifestPath, catalogManifest, { spaces: 2 })
+
+    const validation = await validateCatalogSnapshotComplete(built.outputRoot)
+    expect(validation.manifest.requires.aw.capabilities).toEqual(['aw.catalog-snapshot.v7'])
+    await expect(validateCatalogPluginClosureComplete(built.outputRoot, validation.manifest.entries, 'legacy-expanded'))
+      .resolves.toHaveLength(1)
+
+    await fs.remove(path.join(built.outputRoot, 'plugins', 'atomic-plugin', 'cursor', 'skills'))
+    await expect(validateCatalogSnapshotComplete(built.outputRoot)).rejects.toThrow()
+  })
+
+  it('rejects shared-platform contradictions between native pointers, platform overrides, and canonical skills root', async () => {
+    const buildSharedSnapshot = async (
+      platforms?: readonly PlatformTarget[],
+      mutate?: (pluginRoot: string) => Promise<void>,
+    ) => {
+      const root = await createWorkspace()
+      await initializeCatalogWorkspace({ workspaceRoot: root })
+      const manifest = await writeSourceSkillPlugin(root, platforms)
+      return buildCatalogWorkspace({
+        workspaceRoot: root,
+        adapter: {
+          async build({ outputRoot }) {
+            await writeNativeAndPortableSkillBundle(outputRoot, manifest)
+            if (mutate) await mutate(outputRoot)
+          },
+        },
+      })
+    }
+
+    await expect(buildSharedSnapshot(undefined, async (pluginRoot) => {
+      const codexPath = path.join(pluginRoot, '.codex-plugin', 'plugin.json')
+      const codexManifest = await fs.readJson(codexPath)
+      codexManifest.skills = './codex/skills'
+      await fs.writeJson(codexPath, codexManifest)
+    })).rejects.toThrow(/Invalid codex platform manifest projection/u)
+
+    await expect(buildSharedSnapshot(undefined, async (pluginRoot) => {
+      await fs.ensureDir(path.join(pluginRoot, 'claude'))
+      await fs.copy(path.join(pluginRoot, 'skills'), path.join(pluginRoot, 'claude', 'skills'))
+      await fs.copy(path.join(pluginRoot, '.mcp.json'), path.join(pluginRoot, 'claude', '.mcp.json'))
+    })).rejects.toThrow(/Invalid claude platform manifest projection/u)
+
+    await expect(buildSharedSnapshot(['codex', 'claude'], async (pluginRoot) => {
+      await fs.remove(path.join(pluginRoot, 'skills'))
+    })).rejects.toThrow(/missing \.\/skills/u)
+
+    await expect(buildSharedSnapshot(['codex', 'claude'], async (pluginRoot) => {
+      await fs.ensureDir(path.join(pluginRoot, 'cursor'))
+    })).rejects.toThrow(/unsupported platform override directory "cursor"/u)
   })
 })

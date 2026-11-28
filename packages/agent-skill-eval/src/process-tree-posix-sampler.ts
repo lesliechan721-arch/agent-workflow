@@ -6,9 +6,11 @@ import {
   PROCESS_TREE_MARKER_INTERVAL_MS,
   cleanupUnconfirmed,
   commandFailure,
+  confirmationDeadline,
   defaultExecFile,
   posixCommandTimeout,
   posixInspectionTimeout,
+  posixSnapshotDeadline,
   readWindowsProcessTable,
   refreshDescendants,
   refreshObservedProcesses,
@@ -24,13 +26,16 @@ import {
   type ProcessTreeDependencies,
   type ProcessTreeInspectionLease,
   type ProcessTreeObservation,
+  type SamplerDeliveries,
 } from './process-tree-types.js';
 import {
+  confirmDarwinMarkers,
   defaultCreateSentinel,
   parseCompletePosixIdentityTable,
   parseMarkerProcessIds,
   parsePosixMarkerScan,
   parsePosixProcessTable,
+  posixMarkerLookupFailure,
   queryLinuxMarkers,
   readObservationMarkerOutput,
   readPosixIdentityTable,
@@ -38,7 +43,6 @@ import {
   readPosixProcessTable,
   unreadableMarkerPids,
   usesLinuxProcfs,
-  validateLeaseSnapshot,
 } from './process-tree-posix-query.js';
 import {
   acceptPosixSnapshot,
@@ -329,7 +333,10 @@ export function scanSamplerIdentity(
     !force &&
     Number.isFinite(sampler.identityCompletedAt) &&
     now - sampler.identityCompletedAt < PROCESS_TREE_IDENTITY_INTERVAL_MS
-  ) return Promise.resolve();
+  ) {
+    schedulePosixIdentitySampler(sampler);
+    return Promise.resolve();
+  }
   const timeoutMs = posixCommandTimeout(sampler.platform);
   const query: ProcessCommandPromise<MarkerOutput> = sampler.linuxMarker ? queryLinuxMarkers(timeoutMs, new Set())
     : readPosixIdentityTable(sampler.execFile, timeoutMs);
@@ -392,7 +399,10 @@ export function scanSamplerMarkers(
     !force &&
     Number.isFinite(sampler.markerCompletedAt) &&
     now - sampler.markerCompletedAt < PROCESS_TREE_MARKER_INTERVAL_MS
-  ) return Promise.resolve();
+  ) {
+    schedulePosixMarkerSampler(sampler);
+    return Promise.resolve();
+  }
   return runMarkerScan(sampler);
 }
 

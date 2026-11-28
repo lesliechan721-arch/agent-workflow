@@ -151,8 +151,8 @@ export async function execute(launcher, args, options) {
     }, darwin || markerRows ? { onSpawn(handle) { names?.onSpawn(handle); darwin?.onSpawn(); markerRows?.onSpawn(handle); } } : {}, { containment: 'verified-observed',
       ...(windowsJobHelperPath ? { processTree: { windowsJobHelperPath } } : {}),
       ...(darwin ? { processTree: { execFile: names?.execFile ?? queryTimings.execFile, posixSamplerExecFile: darwin.samplerExecFile } } : {}),
-      ...(markerRows ? { processTree: { execFile: markerRows.execFile, posixSamplerExecFile: execFile,
-        onLinuxMarkerIdentityConfirmation: confirmations.capture } } : {}),
+      ...(process.platform === 'linux' ? { processTree: { posixSamplerExecFile: execFile,
+        ...(markerRows ? { execFile: markerRows.execFile, onLinuxMarkerIdentityConfirmation: confirmations.capture } : {}) } } : {}),
     });
     const markerIdentityConfirmations = confirmations?.snapshot();
     const processQueryTimings = queryTimings?.snapshot();

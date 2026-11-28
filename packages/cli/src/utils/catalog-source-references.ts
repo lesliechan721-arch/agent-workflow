@@ -7,7 +7,7 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/agent-skill-eval';
-import { NATIVE_PLATFORM_TARGETS, isPlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
+import { NATIVE_PLATFORM_TARGETS, isPlatformTarget, resolveBundlePlatformRoot } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { readClaudeSettings } from '../adapters/helpers.js';
 import { readCodexConfigFile } from './codex-config.js';
@@ -909,10 +909,19 @@ async function resolveCanonicalPluginSkillRoots(
       cwd,
     }),
   ]) as [Record<string, unknown> | null, Record<string, unknown> | null];
-  const declared = safeRelativeSkillRoot(platformManifest?.skills ?? sourceManifest?.skills)
-    ?? 'codex/skills';
+  const safePlatformSkills = safeRelativeSkillRoot(platformManifest?.skills);
+  const safeSourceSkills = safeRelativeSkillRoot(sourceManifest?.skills);
+  const declaredPath = safePlatformSkills
+    ? path.join(pluginRoot, ...safePlatformSkills.split('/'))
+    : await resolveBundlePlatformRoot(pluginRoot, 'codex', {
+      skills: './skills',
+    }).then((resolved) => (
+      safeSourceSkills
+        ? path.join(resolved.resourceRoot, ...safeSourceSkills.split('/'))
+        : resolved.skillsRoot!
+    )).catch(() => path.join(pluginRoot, ...(safeSourceSkills ?? 'skills').split('/')));
   return [...new Set([
-    path.join(pluginRoot, ...declared.split('/')),
+    declaredPath,
     ...(includeLegacyFallbacks ? [
       path.join(pluginRoot, 'skills'),
       path.join(pluginRoot, 'codex', 'skills'),

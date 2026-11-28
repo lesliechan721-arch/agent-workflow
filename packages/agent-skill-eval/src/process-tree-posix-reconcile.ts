@@ -2,10 +2,13 @@ import {
   LINUX_PS_INVALID_PGID,
   PROCESS_TREE_SETTLE_MS,
   cleanupUnconfirmed,
+  collectDescendantProcessIds,
   commandFailure,
   confirmationDeadline,
   defaultExecFile,
+  identityMatches,
   posixCommandTimeout,
+  posixIdentityMatches,
   posixSnapshotDeadline,
   refreshDescendants,
   refreshObservedProcesses,
@@ -16,6 +19,7 @@ import {
   type ProcessCommandFailure,
   type ProcessCommandResult,
   type ProcessEntry,
+  type ProcessIdentity,
   type ProcessTreeDiagnostic,
 } from './process-tree-types.js';
 import {
@@ -652,9 +656,7 @@ export async function acceptPosixSnapshot(
     // from the original/recheck rows with one complete fresh identity table;
     // reuse a post-marker identity query only when it is strictly newer than
     // every sampled departure (never self-comparing trustedTable against itself).
-    const needsFreshConfirmation = !groupConfirmation
-      || groupDepartures.some(sample => sample.sourceQuery === groupConfirmation);
-    if (needsFreshConfirmation) {
+    if (!groupConfirmation || groupDepartures.some((sample) => sample.sourceQuery === groupConfirmation)) {
       const remaining = snapshotDeadline - Date.now();
       groupConfirmation = remaining > 0
         ? await readPosixIdentityTable(state.dependencies.execFile ?? defaultExecFile, remaining)

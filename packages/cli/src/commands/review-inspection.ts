@@ -4,6 +4,7 @@ import { canonicalJson, computeSkillDigest } from '@lesliechan721/agent-skill-ev
 import {
   DEFAULT_CATALOG_OUTPUT_PATH,
   GENERATED_OUTPUT_MARKER_FILENAME,
+  resolveBundlePlatformRoot,
   validateCatalogSnapshotComplete,
   type CatalogWorkspace,
   type Scope,
@@ -443,15 +444,13 @@ export async function inspectReviewTarget(
           snapshot.root
           && !skill.dynamic
         ) {
-          const finalPath = path.join(
-            snapshot.root,
-            'plugins',
-            skill.pluginName,
-            profile.platform,
-            'skills',
-            skill.name,
-          )
           try {
+            const resolved = await resolveBundlePlatformRoot(
+              path.join(snapshot.root, 'plugins', skill.pluginName),
+              profile.platform,
+              { skills: './skills' },
+            )
+            const finalPath = path.join(resolved.skillsRoot!, skill.name)
             candidates.push({
               path: finalPath,
               digest: await computeSkillDigest(finalPath),

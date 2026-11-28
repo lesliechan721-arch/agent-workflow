@@ -352,7 +352,7 @@ describe('native deployment state authority', () => {
 
   // Write-side observations lack a session. Only the two local inventories may
   // retry a clean timeout, and each new inspection must read the client again.
-  it.each(['recovered', 'persistent', 'override', 'cleanup', 'abort', 'bad JSON', 'exit', 'other host'] as const)(
+  it.each(['recovered', 'persistent', 'override', 'cleanup', 'abort', 'bad JSON', 'exit', 'other host', 'other host persistent'] as const)(
     'reads both independent Copilot inventories without a session on %s', async (scenario) => {
       const item = await fixture('copilot');
       const binding = { ...item.binding, consumers: [{ ...item.binding.consumers[0]!, entry: {
@@ -365,12 +365,13 @@ describe('native deployment state authority', () => {
         expect(invocation.timeoutMs).toBe(5_000);
         if (scenario === 'bad JSON') return { exitCode: 0, stdout: '{', stderr: '' };
         if (scenario === 'exit') return { exitCode: 124, stdout: '', stderr: '' };
-        if (count === 1 || scenario === 'persistent') throw new NativeCliError({ invocation,
+        if (count === 1 || scenario === 'persistent' || scenario === 'other host persistent') throw new NativeCliError({ invocation,
           reason: scenario === 'abort' ? 'aborted' : 'timeout', exitCode: 124, stdout: '', stderr: '',
           ...(scenario === 'cleanup' ? { cleanupError: new Error('unconfirmed') } : {}) });
         return item.ctx.runner!(invocation);
       };
-      const ctx = { ...item.ctx, runner, platform: scenario === 'other host' ? 'darwin' as const : 'win32' as const,
+      const otherHost = scenario === 'other host' || scenario === 'other host persistent';
+      const ctx = { ...item.ctx, runner, platform: otherHost ? 'darwin' as const : 'win32' as const,
         env: { ...item.ctx.env, ...(scenario === 'override' ? { Aw_Native_Cli_Timeout_Ms: '1200' } : {}) } };
       const inventories = () => Promise.all([
         inspectCopilotMarketplaceSource(ctx, binding, item.layout.marketplaceName!, item.layout.marketplaceRoot!),
@@ -378,8 +379,10 @@ describe('native deployment state authority', () => {
       ]);
       if (scenario === 'recovered') {
         for (let i = 0; i < 2; i++) await expect(inventories()).resolves.toEqual(['canonical', [expect.objectContaining({ enabled: true })]]);
+      } else if (scenario === 'other host') {
+        await expect(inventories()).resolves.toEqual(['canonical', [expect.objectContaining({ enabled: true })]]);
       } else await expect(inventories()).rejects.toBeInstanceOf(Error);
-      const count = scenario === 'recovered' ? 3 : (scenario === 'persistent' || scenario === 'other host') ? 2 : 1;
+      const count = scenario === 'recovered' ? 3 : (scenario === 'persistent' || otherHost) ? 2 : 1;
       expect(Object.fromEntries(counts)).toEqual({ 'plugin marketplace list --json': count, 'plugin list --json': count });
     });
 

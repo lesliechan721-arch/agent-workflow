@@ -276,18 +276,21 @@ describe('local-plugin generator', () => {
     const result = await bundleLocalPlugin(plugin, outputRoot);
     expect(Object.keys(result.platformManifests).sort()).toEqual(['claude', 'codex']);
     for (const platform of platforms) {
-      const skillPath = path.join(outputRoot, platform, 'skills', 'commit', 'SKILL.md');
-      expect(parseSkillFrontmatter(await fs.readFile(skillPath, 'utf8')).frontmatter)
-        .toMatchObject({ name: 'commit', 'user-invocable': true });
-      await expect(fs.readJson(path.join(outputRoot, platform, '.mcp.json'))).resolves.toHaveProperty('mcpServers');
-      await expect(fs.pathExists(path.join(outputRoot, platform, 'skills', 'commit', 'evals'))).resolves.toBe(false);
-      await expect(fs.pathExists(path.join(outputRoot, platform, 'skills', 'commit', 'reports'))).resolves.toBe(false);
-      await expect(fs.pathExists(path.join(outputRoot, platform, 'hooks'))).resolves.toBe(false);
-      await expect(fs.pathExists(path.join(outputRoot, platform, 'agents'))).resolves.toBe(false);
+      await expect(fs.pathExists(path.join(outputRoot, platform))).resolves.toBe(false);
     }
+    const skillPath = path.join(outputRoot, 'skills', 'commit', 'SKILL.md');
+    expect(parseSkillFrontmatter(await fs.readFile(skillPath, 'utf8')).frontmatter)
+      .toMatchObject({ name: 'commit', 'user-invocable': true });
+    await expect(fs.readJson(path.join(outputRoot, '.mcp.json'))).resolves.toHaveProperty('mcpServers');
+    await expect(fs.pathExists(path.join(outputRoot, 'skills', 'commit', 'aw-plugin-requirements.json'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(outputRoot, '.agents-plugin', 'portable-runtime-files.json'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(outputRoot, 'skills', 'commit', 'evals'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(outputRoot, 'skills', 'commit', 'reports'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(outputRoot, 'hooks'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(outputRoot, 'agents'))).resolves.toBe(false);
     for (const platform of ['codex', 'claude'] as const) {
       expect(result.platformManifests[platform]).toMatchObject({
-        skills: `./${platform}/skills`, mcpServers: `./${platform}/.mcp.json`,
+        skills: './skills', mcpServers: './.mcp.json',
       });
       expect(result.platformManifests[platform]).not.toHaveProperty('hooks');
       expect(result.platformManifests[platform]).not.toHaveProperty('agents');
@@ -443,10 +446,95 @@ describe('local-plugin generator', () => {
     await expect(fs.readFile(path.join(outputRoot, 'README.md'), 'utf8')).resolves.toContain(
       'Plugin documentation.',
     );
-    await expect(fs.readFile(
-      path.join(outputRoot, 'skills', 'commit', 'README.md'),
-      'utf8',
-    )).resolves.toContain('Commit report summary ships with the Skill.');
+    await expect(fs.pathExists(path.join(outputRoot, 'skills'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(outputRoot, '.mcp.json'))).resolves.toBe(false);
+    for (const platform of ['claude', 'codex']) {
+      await expect(fs.readFile(
+        path.join(outputRoot, platform, 'skills', 'commit', 'README.md'),
+        'utf8',
+      )).resolves.toContain('Commit report summary ships with the Skill.');
+      await expect(fs.pathExists(path.join(
+        outputRoot, platform, 'skills', 'commit', 'aw-plugin-requirements.json',
+      ))).resolves.toBe(true);
+    }
+  });
+
+  it('materializes sparse self-contained overrides only for differing platforms and avoids unrendered root copies', async () => {
+    const repoRoot = await makeTempRepo();
+    const pluginRoot = path.join(repoRoot, 'plugins', 'git-commit');
+    await fs.outputFile(path.join(pluginRoot, 'skills', 'commit', 'SKILL.md'), [
+      '---',
+      'name: commit',
+      'description: Commit for {{audience}}.',
+      '---',
+      '# Commit ({{audience}})',
+      '',
+    ].join('\n'));
+    await fs.outputFile(path.join(pluginRoot, 'extra.txt'), 'platform-only file\n');
+    const manifest = await readFixturePluginManifest(repoRoot);
+    manifest.platforms = ['codex', 'claude', 'generic'];
+    manifest.buildConfig = {
+      templates: {
+        include: ['skills/commit/SKILL.md'],
+        vars: {
+          audience: { codex: 'codex', claude: 'shared', generic: 'shared' },
+        },
+      },
+      fileRules: {
+        codex: { include: ['extra.txt'], exclude: [] },
+      },
+    };
+    await writeFixturePluginManifest(repoRoot, manifest);
+
+    const partialOutput = path.join(repoRoot, 'out', 'partial-override');
+    const partialResult = await bundleLocalPlugin(await readPluginManifest(pluginRoot), partialOutput);
+    await expect(fs.pathExists(path.join(partialOutput, 'codex', 'extra.txt'))).resolves.toBe(true);
+    await expect(fs.readFile(path.join(partialOutput, 'codex', 'skills', 'commit', 'SKILL.md'), 'utf8'))
+      .resolves.toContain('Commit for codex.');
+    await expect(fs.pathExists(path.join(partialOutput, 'codex', '.mcp.json'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(partialOutput, 'codex', 'skills', 'commit', 'aw-plugin-requirements.json'))).resolves.toBe(true);
+    expect(partialResult.platformManifests.codex).toMatchObject({
+      skills: './codex/skills',
+      mcpServers: './codex/.mcp.json',
+    });
+    // claude and generic share the rendered canonical root (no <platform>/ dir, no unrendered {{audience}}).
+    await expect(fs.readFile(path.join(partialOutput, 'skills', 'commit', 'SKILL.md'), 'utf8'))
+      .resolves.toContain('Commit for shared.');
+    await expect(fs.pathExists(path.join(partialOutput, 'claude'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(partialOutput, 'generic'))).resolves.toBe(false);
+    expect(partialResult.platformManifests.claude).toMatchObject({
+      skills: './skills',
+      mcpServers: './.mcp.json',
+    });
+
+    // When all supported platforms are ineligible for canonical root, no unrendered root skills/ or receipts remain.
+    manifest.buildConfig.templates.vars = {
+      audience: { codex: 'codex', claude: 'claude', generic: 'generic' },
+    };
+    manifest.buildConfig.fileRules = {
+      codex: { include: ['extra.txt'], exclude: [] },
+      claude: { include: ['extra.txt'], exclude: [] },
+      generic: { include: ['extra.txt'], exclude: [] },
+    };
+    await writeFixturePluginManifest(repoRoot, manifest);
+    const fullOverrideOutput = path.join(repoRoot, 'out', 'all-overridden');
+    const fullOverrideResult = await bundleLocalPlugin(await readPluginManifest(pluginRoot), fullOverrideOutput);
+    await expect(fs.pathExists(path.join(fullOverrideOutput, 'skills'))).resolves.toBe(false);
+    await expect(fs.pathExists(path.join(fullOverrideOutput, '.mcp.json'))).resolves.toBe(false);
+    for (const platform of ['codex', 'claude', 'generic'] as const) {
+      await expect(fs.readFile(path.join(fullOverrideOutput, platform, 'skills', 'commit', 'SKILL.md'), 'utf8'))
+        .resolves.toContain(`Commit for ${platform}.`);
+      await expect(fs.pathExists(path.join(fullOverrideOutput, platform, 'skills', 'commit', 'aw-plugin-requirements.json')))
+        .resolves.toBe(true);
+    }
+    expect(fullOverrideResult.platformManifests.codex).toMatchObject({
+      skills: './codex/skills',
+      mcpServers: './codex/.mcp.json',
+    });
+    expect(fullOverrideResult.platformManifests.claude).toMatchObject({
+      skills: './claude/skills',
+      mcpServers: './claude/.mcp.json',
+    });
   });
 
   it('rejects a reserved requirements receipt at a dynamic sourceDirs root', async () => {
@@ -471,6 +559,26 @@ describe('local-plugin generator', () => {
       plugin,
       path.join(repoRoot, 'out', plugin.manifest.name),
     )).rejects.toThrow('source root cannot declare reserved file aw-plugin-requirements.json');
+  });
+
+  it('does not inject aw-plugin-requirements.json into dynamic artifacts.sourceDirs named skills', async () => {
+    const repoRoot = await makeTempRepo();
+    const pluginRoot = path.join(repoRoot, 'plugins', 'git-commit');
+    const manifest = await readFixturePluginManifest(repoRoot);
+    delete manifest.skills;
+    await writeArtifactRendererFixture(pluginRoot);
+    manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render-artifacts.mjs' } } };
+    manifest.artifacts = { configKeys: [], sourceDirs: ['./skills'] };
+    await writeFixturePluginManifest(repoRoot, manifest);
+
+    const plugin = await readPluginManifest(pluginRoot);
+    const outputRoot = path.join(repoRoot, 'out', plugin.manifest.name);
+    await bundleLocalPlugin(plugin, outputRoot);
+
+    await expect(fs.pathExists(path.join(outputRoot, 'skills', 'commit', 'SKILL.md'))).resolves.toBe(true);
+    await expect(
+      fs.pathExists(path.join(outputRoot, 'skills', 'commit', 'aw-plugin-requirements.json')),
+    ).resolves.toBe(false);
   });
 
   it('preserves user-only renderer permissions without inventing static Skills', async () => {

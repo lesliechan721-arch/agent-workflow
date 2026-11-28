@@ -18,7 +18,10 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { resolveCatalogGenerationStatePath } from '../../src/utils/catalog-generation-state.js';
 import { resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
-import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
+import { resolveCatalogOperationContext, CatalogPreparationReadScope, recheckCatalogClosureForCommit } from '../../src/utils/catalog-operation-context.js';
+import { createScopeContext } from '../../src/intent/scope-context.js';
+import { preparePortableRecovery, executePortableRecovery } from '../../src/portable/recovery.js';
+import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { writeIntent, observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { recoveryRetryTargets } from '../../src/recovery/receipt.js';
 import { resolvePreferencesPath, writePreferences, setTargets } from '../../src/intent/deployment-preferences.js';
@@ -300,6 +303,111 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       expect(JSON.parse(await fs.readFile(value.hookTrace, 'utf8'))).toEqual({ plugin: 'd', platform: 'generic', scope: 'user' });
       await expect(fs.readFile(await resolveIntentPath(project))).resolves.toEqual(projectIntent);
       await expectSavedIntent(receipt, user);
+    }
+  });
+
+  it('does not block clean d when unrelated plugin z is damaged between writes, and detects z on trailing status', async () => {
+    const value = await fixture(false, ['generic'], ['d'], { a: [], b: ['d'], d: ['a'], z: [] });
+    const user = { ...value.options, scope: 'user' as const };
+    const project = { ...value.options, scope: 'project' as const };
+    const projectIntent = await fs.readFile(await resolveIntentPath(project));
+    const active = await resolveActiveCatalogGeneration({ ...user, sourceId: 'team' });
+    const zGenericReadme = path.join(active.snapshotPath, 'plugins', 'z', 'generic', 'skills', 'z', 'README.md');
+    const zRootReadme = path.join(active.snapshotPath, 'plugins', 'z', 'skills', 'z', 'README.md');
+    const damagedFile = (await fs.pathExists(zGenericReadme)) ? zGenericReadme : zRootReadme;
+    const plan = await prepareRecovery('install', ['team/a', 'team/b'], user);
+    expect(plan.receipt.blockers).toEqual([]);
+
+    let changed = false;
+    const receipt = await executeRecovery(plan, { runtime: { debugLogger: { log: async (event) => {
+      if (changed || event.data?.name !== 'recovery.child.execute' || event.data.phase !== 'success') return;
+      const times = await fs.stat(damagedFile);
+      await fs.writeFile(damagedFile, 'Use tampered z.\n');
+      await fs.utimes(damagedFile, times.atime, times.mtime);
+      changed = true;
+    } } } });
+    expect(changed).toBe(true);
+    expect(receipt).toMatchObject({
+      ok: false,
+      allSatisfied: null,
+      inSync: false,
+      remainingTargets: [],
+      targetResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/a', scope: 'user', execution: 'applied', observation: 'verified' }),
+        expect.objectContaining({ pluginId: 'team/d', scope: 'user', execution: 'applied', observation: 'verified' }),
+        expect.objectContaining({ pluginId: 'team/b', scope: 'user', execution: 'applied', observation: 'verified' }),
+        expect.objectContaining({ pluginId: 'team/b', scope: 'project', execution: 'applied', observation: 'verified' }),
+      ]),
+      errors: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'statusUnavailable',
+          detail: { reasonCode: 'sourceActiveUnavailable' },
+        }),
+      ]),
+    });
+    expect(JSON.parse((await fs.readFile(value.hookTrace, 'utf8')).trim()))
+      .toEqual({ plugin: 'd', platform: 'generic', scope: 'user' });
+    for (const [root, name] of [[value.userRoot, 'a'], [value.userRoot, 'd'], [value.userRoot, 'b'], [value.projectRoot, 'b']] as const) {
+      await expect(fs.readFile(path.join(root, name, 'SKILL.md'), 'utf8')).resolves.toContain(`Use ${name}.`);
+    }
+
+    const followUpStatus = await runPublicPluginStatus([], user);
+    expect(followUpStatus.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'sourceActiveUnavailable' }),
+    ]));
+    await expect(
+      new CatalogPreparationReadScope({ env: user.env }).resolve({ sourceIds: ['team'] }, true),
+    ).rejects.toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+    await expect(fs.readFile(await resolveIntentPath(project))).resolves.toEqual(projectIntent);
+  });
+
+  it('validates incremental dependency closures without false dependency errors and reports prewrite catalog damage cleanly', async () => {
+    const value = await fixture(false, ['generic'], false, { a: [], d: ['a'], z: [] });
+    const user = { ...value.options, scope: 'user' as const };
+    const original = await resolveCatalogOperationContext({ env: user.env, sourceIds: ['team'] });
+
+    const { current, readScope } = await recheckCatalogClosureForCommit({
+      env: user.env,
+      sourceId: 'team',
+      original,
+      closurePluginNames: ['a'],
+    });
+    const recheckedSource = current!.catalog.sources[0]!.resolution!;
+    // d depends on already-validated a; incremental validation must validate d's full closure without missing-dependency errors.
+    await expect(CatalogPreparationReadScope.validateEntries(readScope, recheckedSource, ['d'])).resolves.toBeUndefined();
+
+    // Standalone executePortableRecovery turns non-interruption closure recheck failures into operationReviewStale instead of rejecting.
+    const context = await createScopeContext({ scope: 'user', cwd: value.cwd, env: user.env });
+    try {
+      const prepared = await preparePortableRecovery({
+        scope: 'user',
+        context,
+        selector: 'team/d',
+        cliVersion: user.cliVersion,
+        agents: ['generic'],
+        catalogOperationContext: original,
+      });
+      const active = await resolveActiveCatalogGeneration({ ...user, sourceId: 'team' });
+      const dGenericReadme = path.join(active.snapshotPath, 'plugins', 'd', 'generic', 'skills', 'd', 'README.md');
+      const dRootReadme = path.join(active.snapshotPath, 'plugins', 'd', 'skills', 'd', 'README.md');
+      const damagedFile = (await fs.pathExists(dGenericReadme)) ? dGenericReadme : dRootReadme;
+      const times = await fs.stat(damagedFile);
+      await fs.writeFile(damagedFile, 'Tampered d.\n');
+      await fs.utimes(damagedFile, times.atime, times.mtime);
+
+      const execution = await withAwHomeMutationLock({
+        env: user.env,
+        action: (token) => executePortableRecovery({ prepared, token }),
+      });
+      expect(execution.execution).toBe('not-run');
+      expect(execution.blockers).toContain('operationReviewStale');
+      expect(execution.reviewProblem).toMatchObject({
+        code: 'operationReviewStale',
+        subject: { sourceId: 'team' },
+        detail: { reasonCode: 'catalogGenerationMetadataInvalid' },
+      });
+    } finally {
+      await context.dispose();
     }
   });
 

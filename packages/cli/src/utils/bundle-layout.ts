@@ -370,6 +370,7 @@ async function validateRuntimeBareImportResolvesInBundle(
 async function validateAwRuntimeLayout(
   pluginRoot: string,
   manifest: NormalizedPluginManifest,
+  layoutMode: CatalogBundleLayoutMode = 'shared-platform',
 ): Promise<void> {
   await validateManagedCommandSourceClosure(pluginRoot, manifest);
   if (manifest.scripts?.tests) {
@@ -383,8 +384,9 @@ async function validateAwRuntimeLayout(
   for (const platform of resolveSupportedPlatforms(manifest)) {
     if (platform === 'codex' || platform === 'claude') continue;
     const resolved = await resolveBundlePlatformRoot(pluginRoot, platform, manifest);
-    const relativeRoot = resolved.isPlatformOverride ? `./${platform}/skills` : './skills';
-    const expectedPrefix = resolved.isPlatformOverride ? `./${platform}/` : './';
+    const usePlatformPrefix = layoutMode === 'legacy-expanded' || resolved.isPlatformOverride;
+    const relativeRoot = usePlatformPrefix ? `./${platform}/skills` : './skills';
+    const expectedPrefix = usePlatformPrefix ? `./${platform}/` : './';
     if (!manifest.skills && !await fs.pathExists(path.join(pluginRoot, stripDotSlash(relativeRoot)))) continue;
     const resolvedRoot = await resolveSkillsCollectionRoot(pluginRoot, relativeRoot, `${platform}/skills`, expectedPrefix);
     if (validatedPortableSkillRoots.has(resolvedRoot)) continue;
@@ -625,7 +627,7 @@ export async function validateBundleLayout(
       manifestPath: sourceManifestPath,
       manifest: sourceManifest,
     });
-    await validateAwRuntimeLayout(pluginRoot, sourceManifest);
+    await validateAwRuntimeLayout(pluginRoot, sourceManifest, layoutMode);
 
     const supportedPlatforms = resolveSupportedPlatforms(sourceManifest);
     for (const platform of ['claude', 'codex'] as const) {
