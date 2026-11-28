@@ -974,7 +974,7 @@ describe('authoring tools', () => {
       'utf8',
     )).resolves.toBe(manifestBeforeCollision);
 
-    for (const platform of ['codex', 'claude', 'generic'] as const) {
+    await mapWithConcurrency(['codex', 'claude', 'generic'] as const, authoringBatchConcurrency, async (platform) => {
       const pluginName = `${platform}-only-add-skill`;
       const { pluginDir } = await writeSourcePlugin(
         path.join(tempRepo, 'plugins'),
@@ -1027,7 +1027,7 @@ describe('authoring tools', () => {
         await expect(fs.pathExists(path.join(skillRoot, 'agents', 'openai.yaml'))).resolves.toBe(false);
         await expect(fs.pathExists(path.join(skillRoot, 'evals'))).resolves.toBe(false);
       }
-    }
+    });
 
     const { pluginDir: dynamicRoot } = await writeSourcePlugin(
       path.join(tempRepo, 'plugins'), 'dynamic-names', createBaseManifest('dynamic-names', {
@@ -1039,12 +1039,13 @@ describe('authoring tools', () => {
       '--workspace-root', tempRepo], { cwd: repoRoot(), env: process.env });
     await expect(fs.pathExists(path.join(dynamicRoot, 'skills', 'repo-report', 'SKILL.md'))).resolves.toBe(true);
 
-    for (const removed of [{ schemaVersion: 3 }, { slashCommands: './slash-commands' }, { apps: './.app.json' },
-      { artifacts: { targets: [] } }]) {
+    const removedCases = [{ schemaVersion: 3 }, { slashCommands: './slash-commands' }, { apps: './.app.json' },
+      { artifacts: { targets: [] } }].map((removed, index) => ({ removed, name: `removed-entry-${index}` }));
+    await mapWithConcurrency(removedCases, authoringBatchConcurrency, async ({ removed, name }) => {
       const { pluginDir, manifestPath } = await writeSourcePlugin(path.join(tempRepo, 'plugins'),
-        'removed-entry', createBaseManifest('removed-entry', removed));
+        name, createBaseManifest(name, removed));
       const before = await fs.readFile(manifestPath, 'utf8');
-      await expect(execFileAsync('node', [scriptPath, 'removed-entry', '--skill-name', 'repo-report',
+      await expect(execFileAsync('node', [scriptPath, name, '--skill-name', 'repo-report',
         '--skill-description', 'Reject removed author entries before writing any Skill files.',
         '--workspace-root', tempRepo], { cwd: repoRoot(), env: process.env })).rejects.toMatchObject({
         stderr: expect.stringContaining(Object.hasOwn(removed, 'schemaVersion')
@@ -1053,7 +1054,7 @@ describe('authoring tools', () => {
       expect(await fs.readFile(manifestPath, 'utf8')).toBe(before);
       expect(await fs.pathExists(path.join(pluginDir, 'skills', 'repo-report'))).toBe(false);
       await fs.remove(pluginDir);
-    }
+    });
 
   });
 

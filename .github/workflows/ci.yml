@@ -16,21 +16,12 @@ concurrency:
 
 jobs:
   linux-tests:
-    name: Linux x64 / Node ${{ matrix.node }} / ${{ matrix.name }}
+    name: Linux x64 / Node ${{ matrix.node }} / ${{ matrix.suite }}
     strategy:
       fail-fast: false
       matrix:
         node: ['22', '24']
-        suite: [unit, integration-1, integration-2]
-        include:
-          - suite: unit
-            name: unit
-          - suite: integration-1
-            name: integration 1 of 2
-            shard: 1/2
-          - suite: integration-2
-            name: integration 2 of 2
-            shard: 2/2
+        suite: [unit, integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -52,21 +43,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Verify shipped Catalog User capability matrix
-        if: matrix.suite == 'integration-1' && matrix.node == '24'
+        if: matrix.suite == 'integration' && matrix.node == '24'
         run: node scripts/qualification/shipped-catalog-user.mjs
       - run: pnpm test:unit
         if: matrix.suite == 'unit'
-      - name: Run the integration shard
-        if: matrix.suite != 'unit'
-        working-directory: packages/cli
-        run: node ../../scripts/test/run-vitest.mjs run --project integration tests/integration --config vitest.integration-shard.config.ts --shard "$INTEGRATION_SHARD"
-        env:
-          INTEGRATION_SHARD: ${{ matrix.shard }}
-          AW_TEST_SHARD_PLATFORM: linux
-      - name: Run process lifecycle tests
-        if: matrix.suite == 'integration-2'
-        working-directory: packages/cli
-        run: node ../../scripts/test/run-vitest.mjs run --project process-lifecycle --pool=forks --maxWorkers=1 --no-file-parallelism tests/integration
+      - run: pnpm test:integration
+        if: matrix.suite == 'integration'
       - run: pnpm test:types
         if: matrix.suite == 'unit'
       - name: Save failed test diagnostics
@@ -255,50 +237,38 @@ jobs:
           - runner: windows-2025
             os: win32
             arch: x64
-            name: win32 x64 / Node 24 / integration 1 of 8
-            integration_shard: 1/8
+            name: win32 x64 / Node 24 / integration 1 of 6
+            integration_shard: 1/6
             process_lifecycle: false
           - runner: windows-2025
             os: win32
             arch: x64
-            name: win32 x64 / Node 24 / integration 2 of 8
-            integration_shard: 2/8
+            name: win32 x64 / Node 24 / integration 2 of 6
+            integration_shard: 2/6
             process_lifecycle: false
           - runner: windows-2025
             os: win32
             arch: x64
-            name: win32 x64 / Node 24 / integration 3 of 8
-            integration_shard: 3/8
+            name: win32 x64 / Node 24 / integration 3 of 6
+            integration_shard: 3/6
             process_lifecycle: false
           - runner: windows-2025
             os: win32
             arch: x64
-            name: win32 x64 / Node 24 / integration 4 of 8
-            integration_shard: 4/8
+            name: win32 x64 / Node 24 / integration 4 of 6
+            integration_shard: 4/6
             process_lifecycle: false
           - runner: windows-2025
             os: win32
             arch: x64
-            name: win32 x64 / Node 24 / integration 5 of 8
-            integration_shard: 5/8
+            name: win32 x64 / Node 24 / integration 5 of 6
+            integration_shard: 5/6
             process_lifecycle: false
           - runner: windows-2025
             os: win32
             arch: x64
-            name: win32 x64 / Node 24 / integration 6 of 8
-            integration_shard: 6/8
-            process_lifecycle: false
-          - runner: windows-2025
-            os: win32
-            arch: x64
-            name: win32 x64 / Node 24 / integration 7 of 8
-            integration_shard: 7/8
-            process_lifecycle: false
-          - runner: windows-2025
-            os: win32
-            arch: x64
-            name: win32 x64 / Node 24 / integration 8 of 8
-            integration_shard: 8/8
+            name: win32 x64 / Node 24 / integration 6 of 6
+            integration_shard: 6/6
             process_lifecycle: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
