@@ -1,8 +1,7 @@
-import { DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS } from '../constants.js';
 import { createSafeNeutralCwd } from '../intent/scope-context.js';
-import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, NATIVE_CLI_TIMEOUT_ENV, NativeCliError, runNativeCliChecked, type NativeCliRunner } from '../utils/native-cli.js';
-import { readEnvironmentValue } from '../utils/state-paths.js';
+import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, runNativeCliChecked, type NativeCliRunner } from '../utils/native-cli.js';
 import { installationInvocation, selectNativeProduct } from './discovery.js';
+import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from './read-only-retry-policy.js';
 import type { DeploymentBinding, ReadContext } from './contracts.js';
 
 export interface NativeQuerySession {
@@ -94,25 +93,18 @@ export async function queryNativeDeployment(ctx: ReadContext, binding: Deploymen
       : validatedUserCwd ?? (session ? await session.userCwd(env, forGrok) : neutral!.executionCwd);
     const queryArgs = typeof args === 'function' ? args(cwd) : args;
     const invocation = await installationInvocation(product, { ...ctx, cwd }, queryArgs);
-    const retryInventoryTimeout = (host === 'win32' && binding.route === 'copilot-marketplace')
-      || (host === 'darwin' && arch === 'x64' && binding.route === 'claude-marketplace' && binding.scope.kind === 'project');
-    const read = async (): Promise<string> => {
-      const output = await runNativeCliChecked({ ...invocation, signal: ctx.signal,
-        timeoutMs: DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS }, ctx.runner);
+    const budget = resolveReadOnlyProbeBudget({ kind: 'json-inventory', route: binding.route, args: queryArgs }, host, arch, env);
+    const read = async (timeoutMs: number): Promise<string> => {
+      const output = await runNativeCliChecked({ ...invocation, signal: ctx.signal, timeoutMs }, ctx.runner);
       if (Buffer.byteLength(output.stdout) + Buffer.byteLength(output.stderr) > 1024 * 1024) throw new Error('nativeObservationOutputLimit');
       return output.stdout;
     };
     const readInventory = async (): Promise<string> => {
-      try { return await read(); }
+      try { return await read(budget.initialTimeoutMs); }
       catch (error) {
         ctx.signal?.throwIfAborted();
-        if (!(error instanceof NativeCliError) || error.reason !== 'timeout' || error.name === 'AbortError' || error.cleanupError
-          || !retryInventoryTimeout || readEnvironmentValue(env, NATIVE_CLI_TIMEOUT_ENV, host) !== undefined) throw error;
-        const list = queryArgs[0] === 'plugin' && queryArgs.at(-1) === '--json'
-          && (queryArgs.length === 3 && queryArgs[1] === 'list'
-            || queryArgs.length === 4 && queryArgs[1] === 'marketplace' && queryArgs[2] === 'list');
-        if (!list) throw error;
-        return read();
+        if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
+        return read(budget.retryTimeoutMs!);
       }
     };
     if (!session) return await readInventory();

@@ -280,10 +280,10 @@ describe('read-only target discovery and production selection', () => {
       (error: unknown) => ({ error: error instanceof NativeCliError && error.cleanupError ? 'cleanup unconfirmed'
         : error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'unexpected' }));
     const unknown = { availability: 'unknown', version: null };
-    if (scenario === 'timeout') {
+    if (scenario === 'timeout' || scenario === 'x64') {
       expect(attempts).toEqual(['first', 'first', 'second'].map((entry) => ({ entry, timeoutMs: 5_000 })));
       expect(discovered).toEqual({ products: [{ availability: 'available', version: '0.167.0' }, unknown] });
-    } else if (scenario === 'explicit timeout' || scenario === 'x64') {
+    } else if (scenario === 'explicit timeout') {
       expect(attempts).toEqual(['first', 'second'].map((entry) => ({ entry, timeoutMs: 5_000 })));
       expect(discovered).toEqual({ products: [unknown, unknown] });
     } else {
@@ -376,7 +376,7 @@ describe('read-only target discovery and production selection', () => {
       { availability: 'unknown', version: null },
     ]);
     expect(calls).toEqual([
-      ...[10_000, 5_000].map((timeoutMs) => ({ command: process.execPath, args: [entry, '--version'], cwd: ctx.cwd, timeoutMs })),
+      ...[10_000, 10_000].map((timeoutMs) => ({ command: process.execPath, args: [entry, '--version'], cwd: ctx.cwd, timeoutMs })),
       { command: laterEntry, args: ['--version'], cwd: ctx.cwd, timeoutMs: 5_000 },
     ]);
   });
@@ -594,7 +594,7 @@ describe('read-only target discovery and production selection', () => {
     ]);
   });
 
-  it.runIf(process.platform !== 'win32')('does not repeat a Copilot version timeout on another OS', async () => {
+  it.runIf(process.platform !== 'win32')('bounds a Copilot version timeout to one retry on another OS', async () => {
     const ctx = await fixture(); await executable(ctx, 'copilot');
     let calls = 0;
     ctx.runner = async (invocation) => {
@@ -604,7 +604,7 @@ describe('read-only target discovery and production selection', () => {
     expect((await discoverPlatform('copilot', ctx)).installations[0]).toMatchObject({
       availability: 'unknown', reasonCodes: ['clientProbeFailed'],
     });
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
   });
 
   it.each([
@@ -754,7 +754,7 @@ describe('read-only target discovery and production selection', () => {
         await expect(pending).rejects.toMatchObject({ name: 'NativeCliError',
           ...(failure === 'cleanup' ? { cleanupError: expect.any(Error) } : { reason: 'aborted' }) });
       } else expect((await pending).installations[0]).toMatchObject({ availability: 'unknown', version: null });
-      expect(calls).toEqual(['--version']);
+      expect(calls).toEqual(failure === 'timeout' ? ['--version', '--version'] : ['--version']);
     },
   );
 

@@ -10,8 +10,9 @@ import { DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS, MINIMUM_AGENT_VERSIONS } from '
 import { discoverCodexExecutables, rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { extractStrictSemVerTokenFromVersionOutput } from '../utils/agent-version.js';
 import { compareStrictSemVer } from '../utils/manifest.js';
-import { NATIVE_CLI_TIMEOUT_ENV, NativeCliError, runNativeCli, type NativeCliInvocation, type NativeCliRunner } from '../utils/native-cli.js';
+import { NativeCliError, runNativeCli, type NativeCliInvocation, type NativeCliRunner } from '../utils/native-cli.js';
 import { getCodexHome, getClaudeHome, readEnvironmentValue, resolveUserHome } from '../utils/state-paths.js';
+import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from './read-only-retry-policy.js';
 import { resolveWindowsNpmCommand } from '../utils/windows-npm-shim.js';
 import { assertTestReadablePath } from '../utils/test-path-fence.js';
 import type { Diagnostic } from '../output/public-result.js';
@@ -312,12 +313,10 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
   // Fast entries leave the reserve available to later candidates.
   const host = ctx.platform ?? process.platform;
   const arch = ctx.arch ?? process.arch;
-  const hasVersionReserve = host === 'win32' && (platform === 'copilot'
-    || (platform === 'antigravity' && (arch === 'x64' || arch === 'arm64'))
-    || (platform === 'grok' && arch === 'x64'));
-  const canRetryFirstVersion = host === 'win32' && arch === 'x64' && (platform === 'copilot' || platform === 'grok');
+  const env = ctx.env ?? process.env;
   const versionTimeoutMs = DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS;
-  let extraVersionBudgetMs = hasVersionReserve ? versionTimeoutMs : 0;
+  const firstBudget = resolveReadOnlyProbeBudget({ kind: 'first-version', platform, isFirstCandidate: true }, host, arch, env);
+  let extraVersionBudgetMs = Math.max(0, firstBudget.initialTimeoutMs - versionTimeoutMs);
   const diagnostics: Diagnostic[] = candidates.incomplete ? [diagnostic(platform, 'clientEntryUnresolved',
     'A client entry could not be inspected safely. Repair its permissions or launcher and check again.')] : [];
   const checkCandidate = async (executable: string): Promise<{ product: ProductInstallation; failure?: Diagnostic }> => {
@@ -325,6 +324,10 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
     const product = installation(platform, 'cli', entry, 'unknown', null, ['clientProbeFailed']);
     try {
       const invocation = await installationInvocation(product, ctx, ['--version']);
+      const isFirstCandidate = executable === candidates.paths[0];
+      const budget = isFirstCandidate
+        ? firstBudget
+        : resolveReadOnlyProbeBudget({ kind: 'first-version', platform, isFirstCandidate: false }, host, arch, env);
       const readVersion = async (): Promise<string | null> => {
         const startedAt = extraVersionBudgetMs > 0 ? performance.now() : undefined;
         let versionOutput: string;
@@ -333,9 +336,8 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
         } catch (error) {
           if (!(error instanceof NativeCliError) || error.reason !== 'timeout') throw error;
           extraVersionBudgetMs = 0;
-          if (!canRetryFirstVersion || executable !== candidates.paths[0] || error.name === 'AbortError' || error.cleanupError
-            || readEnvironmentValue(ctx.env ?? process.env, NATIVE_CLI_TIMEOUT_ENV, 'win32') !== undefined) throw error;
-          versionOutput = await probe(ctx, invocation.command, invocation.args, versionTimeoutMs);
+          if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
+          versionOutput = await probe(ctx, invocation.command, invocation.args, budget.retryTimeoutMs!);
         } finally {
           if (startedAt !== undefined) {
             const extraElapsedMs = Math.max(0, Math.ceil(performance.now() - startedAt) - versionTimeoutMs);
@@ -409,23 +411,24 @@ function result(platform: PlatformTarget, installations: ProductInstallation[], 
 async function discoverCodex(ctx: ReadContext): Promise<DiscoveryResult> {
   const found = await discoverCodexExecutables({ ...ctx, queryRunner: ctx.runner });
   const products: ProductInstallation[] = [];
-  let retryVersionOnTimeout = (ctx.platform ?? os.platform()) === 'win32' && (ctx.arch ?? os.arch()) === 'arm64';
-  for (const candidate of found.candidates) {
+  const host = ctx.platform ?? process.platform;
+  const arch = ctx.arch ?? process.arch;
+  const env = ctx.env ?? process.env;
+  for (let index = 0; index < found.candidates.length; index += 1) {
+    const candidate = found.candidates[index]!;
     const executable = candidate.manager.argsPrefix[0] ?? candidate.manager.command;
     const entry: HostEntry = { kind: 'cli', executable, configRoot: resolvePlatformConfigRoot('codex', ctx) };
     const product = installation('codex', candidate.manager.kind === 'app' ? 'app' : 'cli', entry, 'unknown', null, ['clientProbeFailed']);
     try {
       const args = [...candidate.manager.argsPrefix, '--version'];
+      const budget = resolveReadOnlyProbeBudget({ kind: 'first-version', platform: 'codex', isFirstCandidate: index === 0 }, host, arch, env);
       const readVersion = async () => {
         let output: string;
         try {
-          output = await probe(ctx, candidate.manager.command, args);
+          output = await probe(ctx, candidate.manager.command, args, budget.initialTimeoutMs);
         } catch (error) {
-          if (!retryVersionOnTimeout || !(error instanceof NativeCliError) || error.reason !== 'timeout'
-            || error.name === 'AbortError' || error.cleanupError
-            || readEnvironmentValue(ctx.env ?? process.env, NATIVE_CLI_TIMEOUT_ENV, 'win32') !== undefined) throw error;
-          retryVersionOnTimeout = false;
-          output = await probe(ctx, candidate.manager.command, args);
+          if (!canRetryReadOnlyProbeTimeout(error, budget, ctx.signal)) throw error;
+          output = await probe(ctx, candidate.manager.command, args, budget.retryTimeoutMs!);
         }
         const version = extractStrictSemVerTokenFromVersionOutput(output);
         if (!version || !/\bcodex(?:-cli)?\b/iu.test(output) || candidate.expectedVersion && version !== candidate.expectedVersion) {

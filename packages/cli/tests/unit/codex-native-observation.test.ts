@@ -65,7 +65,7 @@ describe('Codex native observation session', () => {
   it.each([
     { scenario: 'persistent timeout', platform: 'win32', attempts: 2 },
     { scenario: 'explicit timeout', platform: 'win32', attempts: 1 },
-    { scenario: 'other host', platform: 'darwin', attempts: 1 },
+    { scenario: 'other host', platform: 'darwin', attempts: 2 },
   ] as const)('preserves the observation boundary for $scenario', async ({ scenario, platform, attempts }) => {
     const isolation = getCurrentSourceTestIsolation();
     const env = { ...isolation.env };

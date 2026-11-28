@@ -142,10 +142,11 @@ describe('native deployment state authority', () => {
       const ctx = { ...item.ctx, ...batch };
       await expect(read(ctx)).rejects.toBe(failure);
       await expect(read(ctx)).rejects.toBe(failure);
-      expect(cwds).toHaveLength(1);
+      expect(cwds).toHaveLength(2);
+      expect(cwds[1]).toBe(cwds[0]);
       controller.abort(cancellation);
       await expect(read(ctx)).rejects.toBe(cancellation);
-      expect(cwds).toHaveLength(1);
+      expect(cwds).toHaveLength(2);
       throw cancellation;
     })).rejects.toBe(cancellation);
     expect(await fs.pathExists(cwds[0]!)).toBe(false);
@@ -154,9 +155,9 @@ describe('native deployment state authority', () => {
     await withNativeObservationBatch({ runner }, async (batch) => {
       await expect(read({ ...item.ctx, ...batch })).resolves.toBe('[]');
     });
-    expect(cwds).toHaveLength(2);
-    expect(cwds[1]).not.toBe(cwds[0]);
-    expect(await fs.pathExists(cwds[1]!)).toBe(false);
+    expect(cwds).toHaveLength(3);
+    expect(cwds[2]).not.toBe(cwds[0]);
+    expect(await fs.pathExists(cwds[2]!)).toBe(false);
   });
 
   // Test Value Gate: conflicting local entries must not replace native effective activation.
@@ -292,7 +293,7 @@ describe('native deployment state authority', () => {
       await expect(queryNativeDeployment(ctx, item.binding, args)).rejects.toMatchObject(
         scenario === 'cancelled' ? { name: 'AbortError' } : { reason: scenario === 'normal exit' ? 'exit' : 'timeout' },
       );
-      expect(item.calls).toHaveLength(scenario === 'persistent' ? 2 : 1);
+      expect(item.calls).toHaveLength(['persistent', 'arm64', 'Linux', 'User'].includes(scenario) ? 2 : 1);
     });
 
   // Test Value Gate: User inventory must not include the caller project's merged settings.
@@ -378,7 +379,7 @@ describe('native deployment state authority', () => {
       if (scenario === 'recovered') {
         for (let i = 0; i < 2; i++) await expect(inventories()).resolves.toEqual(['canonical', [expect.objectContaining({ enabled: true })]]);
       } else await expect(inventories()).rejects.toBeInstanceOf(Error);
-      const count = scenario === 'recovered' ? 3 : scenario === 'persistent' ? 2 : 1;
+      const count = scenario === 'recovered' ? 3 : (scenario === 'persistent' || scenario === 'other host') ? 2 : 1;
       expect(Object.fromEntries(counts)).toEqual({ 'plugin marketplace list --json': count, 'plugin list --json': count });
     });
 

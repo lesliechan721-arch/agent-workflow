@@ -1517,11 +1517,16 @@ export class PlatformRebuildSession {
         && plan.evidence.sharedReferences === 'none' && plan.evidence.ownership.every((item) => item.state === 'absent')
         && plan.effects.every((effect) => ['publish-package', 'register'].includes(effect.kind));
       const checkedBatch = this.context.batchInstallPlatform === plan.binding.platform && plan.binding.platform !== 'codex';
+      const isBuiltinCursorWorkspaceHook = (effect: DeploymentPlan['effects'][number]): boolean =>
+        effect.kind === 'write-supplement'
+        && plan.binding.route === 'cursor-workspace-hook'
+        && driverState.contributions.some((entry) => entry.effectId === effect.id && entry.contribution.id === 'cursor-workspace-open');
       return plan.operation === 'ensure' && (checkedBatch || ['copilot-marketplace', 'pi-package'].includes(plan.binding.route))
         && plan.binding.platform === target.identity.platform && plan.expected.components.length > 0 && plan.expected.unmet.every(isDeliveryCapabilityGap)
         && driverState.before.package !== 'unknown' && (driverState.before.registration !== 'unknown' || hiddenEmptyPiProject)
         && ['absent', 'aw', 'shared'].includes(driverState.before.ownership)
-        && plan.effects.every((effect) => ['publish-package', 'register', 'refresh', 'activate'].includes(effect.kind));
+        && plan.effects.every((effect) => ['publish-package', 'register', 'refresh', 'activate'].includes(effect.kind)
+          || isBuiltinCursorWorkspaceHook(effect));
     };
     let privateStaging: string | undefined;
     let stagedPackage: string | undefined;
@@ -1844,8 +1849,12 @@ export class PlatformRebuildSession {
                 }
               }
             }
-            if (copilotRebase && publication?.mutation === 'confirmed') recheckCopilotMarketplaceTimeout(receipt, copilotRebase);
-            else checkRetainedCopilotDeactivation(prepared, receipt, copilotRebase);
+            if (prepared.plan.operation === 'remove' && prepared.plan.evidence.sharedReferences !== 'none') {
+              checkRetainedCopilotDeactivation(prepared, receipt, copilotRebase);
+            } else if (prepared.plan.operation !== 'remove' && copilotRebase
+              && receipt.effects.some((result) => result.status === 'applied' && result.mutation === 'confirmed')) {
+              recheckCopilotMarketplaceTimeout(receipt, copilotRebase);
+            }
           } catch (error) {
             receipt.diagnostics.push({ code: recoveryInterruptionCode(error) ?? 'operationPlanStale', severity: 'error', message: error instanceof Error ? error.message : String(error),
               subject: { target: prepared.plan.binding.platform, pluginId: prepared.plan.binding.plugin.pluginId, scope: prepared.plan.binding.scope.kind } });

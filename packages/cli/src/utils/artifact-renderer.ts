@@ -164,11 +164,12 @@ export interface PreparedArtifactRendererResult {
 }
 
 /** One preparation window. Share a child only among callers with the same cancellation and runner. */
-export type PreparedArtifactRenderResults = Map<string, {
+export interface PreparedArtifactRenderEntry {
   signal?: AbortSignal;
   runner?: PluginProcessRunner;
   promise: Promise<PluginProcessResult>;
-}>;
+}
+export type PreparedArtifactRenderResults = Map<string, PreparedArtifactRenderEntry[]>;
 
 /** One process boundary for all surfaces. Surface owners validate their response schema. */
 export async function runPreparedArtifactRenderer(options: {
@@ -222,10 +223,13 @@ export async function runPreparedArtifactRenderer(options: {
         : defaultPluginProcessRunner.run(invocation, { ...runOptions, sensitiveValues: options.sensitiveValues }));
     } finally { await fs.remove(tempDir); }
   };
-  const existing = preparationKey ? options.preparedResults!.get(preparationKey) : undefined;
-  const shared = existing && existing.signal === options.signal && existing.runner === options.runner;
-  const pending = shared ? existing : { signal: options.signal, runner: options.runner, promise: run() };
-  if (preparationKey && !existing) options.preparedResults!.set(preparationKey, pending);
+  let entries = preparationKey ? options.preparedResults!.get(preparationKey) : undefined;
+  const existing = entries?.find((entry) => entry.signal === options.signal && entry.runner === options.runner);
+  const pending: PreparedArtifactRenderEntry = existing ?? { signal: options.signal, runner: options.runner, promise: run() };
+  if (preparationKey && !existing) {
+    if (!entries) { entries = []; options.preparedResults!.set(preparationKey, entries); }
+    entries.push(pending);
+  }
   try {
     const result = await pending.promise;
     options.signal?.throwIfAborted();
@@ -243,8 +247,13 @@ export async function runPreparedArtifactRenderer(options: {
     // This cache is scoped to one operation. Every consumer still validates its surface and resources.
     return { value, target, exitCode: result.exitCode, signal: result.signal, stdout, stderr, timedOut: result.timedOut };
   } catch (error) {
-    if (preparationKey && options.preparedResults!.get(preparationKey) === pending) {
-      options.preparedResults!.delete(preparationKey);
+    if (preparationKey) {
+      const current = options.preparedResults!.get(preparationKey);
+      if (current) {
+        const idx = current.indexOf(pending);
+        if (idx >= 0) current.splice(idx, 1);
+        if (current.length === 0) options.preparedResults!.delete(preparationKey);
+      }
     }
     const message = error instanceof Error ? error.message : String(error);
     const redacted = redactPluginScriptOutput(message, options.sensitiveValues);
