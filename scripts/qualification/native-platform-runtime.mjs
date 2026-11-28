@@ -131,13 +131,13 @@ export async function execute(launcher, args, options) {
   const windowsJobHelperPath = process.platform === 'win32'
     ? await (await import('../../packages/agent-skill-eval/dist/windows-job.js')).prepareWindowsJobHelper()
     : undefined;
-  const queryTimings = process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true'
-    && process.env.AW_NATIVE_QUALIFICATION_PROCESS_NAMES === '1' ? createProcessQueryTimingDiagnostic() : undefined;
-  const names = options.captureProcessNames && process.platform === 'darwin'
-    && process.env.GITHUB_ACTIONS === 'true' && process.env.AW_NATIVE_QUALIFICATION_PROCESS_NAMES === '1'
-    ? createProcessNameDiagnostic(queryTimings?.execFile) : undefined;
-  const nativeLinux = options.nativeClient === 'grok' && process.platform === 'linux'
-    && process.env.GITHUB_ACTIONS === 'true' && process.env.AW_NATIVE_QUALIFICATION_PROCESS_NAMES === '1';
+  const hostedDiagnostics = process.env.GITHUB_ACTIONS === 'true'
+    && process.env.AW_NATIVE_QUALIFICATION_PROCESS_NAMES === '1';
+  const darwin = process.platform === 'darwin' && hostedDiagnostics
+    ? (await import('./native-platform-public-process.mjs')).createDarwinPublicProcessDiagnostics() : undefined;
+  const queryTimings = darwin?.timings;
+  const names = options.captureProcessNames ? darwin?.names : undefined;
+  const nativeLinux = options.nativeClient === 'grok' && process.platform === 'linux' && hostedDiagnostics;
   const markerRows = nativeLinux ? createProcessMarkerRowDiagnostic(undefined, {
     learnMarkerEnvironmentVariable: 'AW_AGENT_SKILL_EVAL_PROCESS_MARKER',
     environmentProbe: createLinuxEnvironmentDiagnostic({ deadlineAt: Date.now() + (options.timeoutMs ?? 30_000) }),
@@ -147,10 +147,10 @@ export async function execute(launcher, args, options) {
     const result = await runProviderProcess({ executable: launcher.executable, args: [...launcher.prefix, ...args],
       cwd: options.cwd, env: options.env, timeoutMs: options.timeoutMs ?? 30_000,
       maxBufferBytes: 2 * 1024 * 1024, ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
-    }, names || markerRows ? { onSpawn(handle) { names?.onSpawn(handle); markerRows?.onSpawn(handle); } } : {}, { containment: 'verified-observed',
+    }, darwin || markerRows ? { onSpawn(handle) { names?.onSpawn(handle); darwin?.onSpawn(); markerRows?.onSpawn(handle); } } : {}, { containment: 'verified-observed',
       ...(windowsJobHelperPath ? { processTree: { windowsJobHelperPath } } : {}),
-      ...(names || queryTimings ? { processTree: { execFile: names?.execFile ?? queryTimings.execFile } } : {}),
-      ...(markerRows ? { processTree: { execFile: markerRows.execFile,
+      ...(darwin ? { processTree: { execFile: names?.execFile ?? queryTimings.execFile, posixSamplerExecFile: darwin.samplerExecFile } } : {}),
+      ...(markerRows ? { processTree: { execFile: markerRows.execFile, posixSamplerExecFile: execFile,
         onLinuxMarkerIdentityConfirmation: confirmations.capture } } : {}),
     });
     const markerIdentityConfirmations = confirmations?.snapshot();
@@ -169,7 +169,7 @@ export async function execute(launcher, args, options) {
       if (timings) error.publicAwProcessQueryTimings = timings;
     } catch { /* Private diagnostic data must not replace the original failure. */ }
     throw error;
-  } finally { names?.stop(); markerRows?.stop(); confirmations?.stop(); queryTimings?.stop(); }
+  } finally { darwin?.finishing(); names?.stop(); markerRows?.stop(); confirmations?.stop(); queryTimings?.stop(); darwin?.stop(); }
 }
 
 export async function processManagementInfo() {

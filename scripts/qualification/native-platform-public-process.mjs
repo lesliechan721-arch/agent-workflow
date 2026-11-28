@@ -12,7 +12,7 @@ const MARKER_ENV = 'AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER';
 // Only the Darwin hosted qualification command uses this projected ps schema.
 // Keep private preflight, confirmation and cleanup queries on their own recorder.
 const darwinSamplerGroups = new WeakMap();
-function createDarwinPublicProcessDiagnostics(runCommand = execFile) {
+export function createDarwinPublicProcessDiagnostics(runCommand = execFile) {
   const timings = createProcessQueryTimingDiagnostic(runCommand);
   const names = createProcessNameDiagnostic(timings.execFile);
   let group = darwinSamplerGroups.get(runCommand);
@@ -110,6 +110,7 @@ export async function executePublicAw(launcher, args, options, processTree = {})
     enforceProcessMarker: true, enforceCooperativeProcessGroup: false,
     ...(procfs ? { linuxProcessInspection: 'procfs' } : {}),
     ...(darwin ? { posixSamplerExecFile: darwin.samplerExecFile } : {}),
+    ...(!procfs && process.platform === 'linux' && names ? { posixSamplerExecFile: processTree.posixSamplerExecFile ?? processTree.execFile ?? execFile } : {}),
     ...(names ? { execFile: markerRows?.execFile ?? names.execFile } : {}),
     ...(confirmations ? { onLinuxMarkerIdentityConfirmation: confirmations.capture } : {}) };
   const controller = new AbortController();
