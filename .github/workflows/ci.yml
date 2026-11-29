@@ -87,8 +87,6 @@ jobs:
       # Delivery builds the strict Catalog and dist contracts once. Source tests
       # and types run in linux-tests; beta also requires native evidence.
       - run: pnpm release:verify:delivery
-        env:
-          AW_TEST_WORKERS: ${{ vars.AW_TEST_WORKERS || '4' }}
       - run: pnpm test:perf:gate
       - run: pnpm test:smoke:cli:after-delivery
       - run: pnpm test:smoke:bootstrap:catalog

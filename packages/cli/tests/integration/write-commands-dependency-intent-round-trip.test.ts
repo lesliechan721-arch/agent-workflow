@@ -156,9 +156,9 @@ describe('five namespaced write commands', () => {
       roots: [{ pluginId: 'team/a', platforms: ['codex'] }], dependencyScopeOverrides: [],
     });
 
-    // Hosted macOS and Windows need room for the install and two independent CLI processes.
+    // Hosted runners need room for the install and two independent CLI processes under worker load.
     // Keep a bounded orchestration deadline; product timeouts and perf budgets stay separate.
-  }, process.platform === 'win32' || process.platform === 'darwin' ? 120_000 : 60_000);
+  }, 120_000);
 
   // Test Value Gate: an independent remove process must retain the User providers' real owned outputs.
   it('preserves User providers when an independent CLI process removes its Project consumer', async () => {
