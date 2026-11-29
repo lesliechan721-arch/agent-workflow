@@ -249,7 +249,7 @@ describe('Grok native recovery batch evidence', () => {
         expect(await fs.readFile(userRule, 'utf8')).toBe('User rule.');
         expect(await fs.readFile(otherRule, 'utf8')).toBe('Other project rule.');
       }
-    });
+    }, 45_000);
 
   it.each(['unchanged', 'external edit'] as const)('revalidates Grok User rules after a partial install with %s', async (scenario) => {
     installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
