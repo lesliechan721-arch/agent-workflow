@@ -76,6 +76,7 @@ function ownerPhysicalKey(namespaceRoot: string): string {
 
 async function directoryCatalog(root: string, platform: 'opencode' | 'codex' | 'claude') {
   const pluginRoot = path.join(root, 'plugins/demo');
+  await fs.remove(pluginRoot);
   const skillRoot = path.join(pluginRoot, 'skills/demo-skill');
   await fs.outputFile(path.join(skillRoot, 'SKILL.md'), '---\nname: demo-skill\ndescription: Fixture.\n---\n');
   await fs.outputFile(path.join(skillRoot, 'README.md'), '# Demo\nUse the fixture.\n');
@@ -92,7 +93,12 @@ async function directoryCatalog(root: string, platform: 'opencode' | 'codex' | '
   const meta = await readPluginManifest(pluginRoot, { mode: 'bundle' });
   const catalogPath = path.join(root, 'catalog-manifest.json');
   const catalog = await fs.readJson(catalogPath);
-  await fs.writeJson(catalogPath, { ...catalog, entries: [await createCatalogManifestV7Entry(meta, pluginRoot)] });
+  const capabilities = [...new Set([...(catalog.requires?.aw?.capabilities ?? []), 'aw.catalog-shared-platform-bundle.v1'])].sort();
+  await fs.writeJson(catalogPath, {
+    ...catalog,
+    requires: { aw: { capabilities } },
+    entries: [await createCatalogManifestV7Entry(meta, pluginRoot)],
+  });
 }
 
 async function nativeFixtureRuntime(): Promise<RebuildCommandRuntime> {

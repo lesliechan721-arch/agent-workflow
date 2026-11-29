@@ -280,10 +280,10 @@ describe('read-only target discovery and production selection', () => {
       (error: unknown) => ({ error: error instanceof NativeCliError && error.cleanupError ? 'cleanup unconfirmed'
         : error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'unexpected' }));
     const unknown = { availability: 'unknown', version: null };
-    if (scenario === 'timeout') {
+    if (scenario === 'timeout' || scenario === 'x64') {
       expect(attempts).toEqual(['first', 'first', 'second'].map((entry) => ({ entry, timeoutMs: 5_000 })));
       expect(discovered).toEqual({ products: [{ availability: 'available', version: '0.167.0' }, unknown] });
-    } else if (scenario === 'explicit timeout' || scenario === 'x64') {
+    } else if (scenario === 'explicit timeout') {
       expect(attempts).toEqual(['first', 'second'].map((entry) => ({ entry, timeoutMs: 5_000 })));
       expect(discovered).toEqual({ products: [unknown, unknown] });
     } else {
@@ -376,7 +376,7 @@ describe('read-only target discovery and production selection', () => {
       { availability: 'unknown', version: null },
     ]);
     expect(calls).toEqual([
-      ...[10_000, 5_000].map((timeoutMs) => ({ command: process.execPath, args: [entry, '--version'], cwd: ctx.cwd, timeoutMs })),
+      ...[10_000, 10_000].map((timeoutMs) => ({ command: process.execPath, args: [entry, '--version'], cwd: ctx.cwd, timeoutMs })),
       { command: laterEntry, args: ['--version'], cwd: ctx.cwd, timeoutMs: 5_000 },
     ]);
   });
@@ -384,12 +384,13 @@ describe('read-only target discovery and production selection', () => {
   // Test Value Gate: a fast entry leaves the extra time available to a later
   // entry, and slow entries cannot exceed the shared version budget.
   it.each([
-    { name: 'fast before slow', delays: [1_000, 7_000], deadlines: [10_000, 10_000], available: [true, true] },
-    { name: 'slow before fast', delays: [7_000, 1_000], deadlines: [10_000, 8_000], available: [true, true] },
-    { name: 'both deadlines expire', delays: [10_001, 5_001], deadlines: [10_000, 5_000], available: [false, false] },
-    { name: 'runner reports its deadline', firstFailure: 'timeout' as const, delays: [0, 4_000], deadlines: [10_000, 5_000], available: [false, true] },
-    { name: 'first entry exits 124', firstFailure: 'exit' as const, delays: [0, 7_000], deadlines: [10_000, 10_000], available: [false, true] },
-  ])('probes Windows Copilot in PATH order with $name', async ({ delays, deadlines, available, firstFailure }) => {
+    { name: 'fast before slow', delays: [1_000, 7_000], deadlines: [10_000], secondDeadline: 10_000, available: [true, true] },
+    { name: 'slow before fast', delays: [7_000, 1_000], deadlines: [10_000], secondDeadline: 8_000, available: [true, true] },
+    { name: 'both deadlines expire', delays: [10_001, 5_001], deadlines: [10_000, 10_000], secondDeadline: 5_000, available: [false, false] },
+    { name: 'runner reports its deadline', firstFailure: 'timeout' as const, delays: [0, 4_000], deadlines: [10_000, 10_000], secondDeadline: 5_000, available: [false, true] },
+    { name: 'first entry recovers after timeout', firstFailure: 'timeout-once' as const, delays: [0, 7_000], deadlines: [10_000, 10_000], secondDeadline: 5_000, available: [true, false] },
+    { name: 'first entry exits 124', firstFailure: 'exit' as const, delays: [0, 7_000], deadlines: [10_000], secondDeadline: 10_000, available: [false, true] },
+  ])('probes Windows Copilot in PATH order with $name', async ({ delays, deadlines, secondDeadline, available, firstFailure }) => {
     vi.useFakeTimers({ toFake: ['performance'] });
     onTestFinished(() => { vi.useRealTimers(); });
     const { ctx, entry } = await windowsCopilotFixture();
@@ -402,8 +403,10 @@ describe('read-only target discovery and production selection', () => {
     ctx.runner = async (invocation) => {
       const { command, args, timeoutMs } = invocation;
       calls.push({ command, args, timeoutMs });
-      if (calls.length === 1 && firstFailure) {
-        throw new NativeCliError({ invocation, exitCode: 124, stdout: '', stderr: '', reason: firstFailure });
+      if (command === process.execPath && firstFailure
+        && (firstFailure !== 'timeout-once' || calls.length === 1)) {
+        throw new NativeCliError({ invocation, exitCode: 124, stdout: '', stderr: '',
+          reason: firstFailure === 'timeout-once' ? 'timeout' : firstFailure });
       }
       const elapsedMs = invocation.command === process.execPath ? delays[0]! : delays[1]!;
       return timedVersion(invocation, elapsedMs, copilotVersionOutput);
@@ -416,16 +419,21 @@ describe('read-only target discovery and production selection', () => {
       expect(selectNativeProduct(found.installations)?.entry).toMatchObject({ kind: 'cli', executable: available[0] ? first : await fs.realpath(second) });
     }
     expect(calls).toEqual([
-      { command: process.execPath, args: [entry, '--version'], timeoutMs: deadlines[0] },
-      { command: await fs.realpath(second), args: ['--version'], timeoutMs: deadlines[1] },
+      ...deadlines.map((timeoutMs) => ({ command: process.execPath, args: [entry, '--version'], timeoutMs })),
+      { command: await fs.realpath(second), args: ['--version'], timeoutMs: secondDeadline },
     ]);
   });
 
   // Test Value Gate: an exit or an unsafe interruption must keep its original
   // result and run at most one process for the entry.
-  it.each(['exit 124', 'explicit timeout', 'cleanup', 'cancelled', 'aborted', 'AbortError'] as const)(
-    'runs one Windows Copilot version probe on %s', async (failure) => {
+  const versionInterruptions = ['exit 124', 'explicit timeout', 'cleanup', 'cancelled', 'aborted', 'AbortError'] as const;
+  it.each((['copilot', 'grok'] as const).flatMap(platform => versionInterruptions.map(failure => ({ platform, failure }))))(
+    'runs one Windows $platform version probe on $failure', async ({ platform, failure }) => {
       const { ctx } = await windowsCopilotFixture();
+      if (platform === 'grok') {
+        ctx.env!.GROK_HOME = path.join(ctx.cwd, 'grok-home');
+        await executable(ctx, 'grok.exe');
+      }
       ctx.arch = 'x64';
       ctx.env!.AW_NATIVE_CLI_TIMEOUT_MS = failure === 'explicit timeout' ? '1000' : undefined;
       const abort = new AbortController();
@@ -440,7 +448,7 @@ describe('read-only target discovery and production selection', () => {
         if (failure === 'AbortError') error.name = failure;
         throw error;
       };
-      const found = discoverPlatform('copilot', ctx);
+      const found = discoverPlatform(platform, ctx);
       if (failure === 'exit 124' || failure === 'explicit timeout') {
         expect((await found).installations[0]).toMatchObject({ availability: 'unknown', reasonCodes: ['clientProbeFailed'] });
       } else if (cleanupError) await expect(found).rejects.toMatchObject({ cleanupError });
@@ -496,7 +504,7 @@ describe('read-only target discovery and production selection', () => {
     { name: 'fast Windows ARM64', host: 'win32', arch: 'arm64', delay: 1_000, deadline: 10_000,
       help: 'Antigravity CLI', version: '1.3.4', exit: 0, availability: 'available' },
     { name: 'Windows ARM64 deadline', host: 'win32', arch: 'arm64', delay: 10_001, deadline: 10_000,
-      exit: 3, availability: 'unknown' },
+      versionDeadlines: [10_000, 10_000], exit: 3, availability: 'unknown' },
     { name: 'Windows ARM64 unrelated entry', host: 'win32', arch: 'arm64', delay: 7_000, deadline: 10_000,
       help: 'Unrelated tool', version: '1.3.4', exit: 3, availability: 'unknown' },
     { name: 'Windows ARM64 older version', host: 'win32', arch: 'arm64', delay: 7_000, deadline: 10_000,
@@ -506,13 +514,17 @@ describe('read-only target discovery and production selection', () => {
     { name: 'fast Windows x64', host: 'win32', arch: 'x64', delay: 179, deadline: 10_000,
       help: 'Antigravity CLI', version: '1.3.4', exit: 0, availability: 'available' },
     { name: 'Windows x64 deadline', host: 'win32', arch: 'x64', delay: 10_001, deadline: 10_000,
-      exit: 3, availability: 'unknown' },
+      versionDeadlines: [10_000, 10_000], exit: 3, availability: 'unknown' },
     { name: 'Windows x64 deadline with an explicit native timeout setting', host: 'win32', arch: 'x64', delay: 10_001,
       deadline: 10_000, nativeTimeout: '1000', exit: 3, availability: 'unknown' },
-    { name: 'Windows ia32 deadline', host: 'win32', arch: 'ia32', delay: 7_000, deadline: 5_000,
-      exit: 3, availability: 'unknown' },
+    { name: 'slow Windows ia32', host: 'win32', arch: 'ia32', delay: 7_000, deadline: 10_000,
+      help: 'Antigravity CLI', version: '1.3.4', exit: 0, availability: 'available' },
+    { name: 'Windows ia32 deadline', host: 'win32', arch: 'ia32', delay: 10_001, deadline: 10_000,
+      versionDeadlines: [10_000, 10_000], exit: 3, availability: 'unknown' },
+    { name: 'Linux ARM64 recovers after timeout', host: 'linux', arch: 'arm64', delay: 7_000, retryDelay: 1_000, deadline: 5_000,
+      versionDeadlines: [5_000, 5_000], help: 'Antigravity CLI', version: '1.3.4', exit: 0, availability: 'available' },
     { name: 'Linux ARM64 deadline', host: 'linux', arch: 'arm64', delay: 7_000, deadline: 5_000,
-      exit: 3, availability: 'unknown' },
+      versionDeadlines: [5_000, 5_000], exit: 3, availability: 'unknown' },
   ] as const)('enforces Antigravity target selection for $name', async (scenario) => {
     vi.useFakeTimers({ toFake: ['performance'] });
     onTestFinished(() => { vi.useRealTimers(); });
@@ -536,7 +548,9 @@ describe('read-only target discovery and production selection', () => {
       const { command, args, timeoutMs } = invocation;
       calls.push({ command, args, timeoutMs });
       if (invocation.args[0] === '--version') {
-        return timedVersion(invocation, scenario.delay, `${version}\n`);
+        const versionCalls = calls.filter((call) => call.args[0] === '--version').length;
+        const delay = versionCalls === 2 && 'retryDelay' in scenario ? scenario.retryDelay : scenario.delay;
+        return timedVersion(invocation, delay, `${version}\n`);
       }
       return { exitCode: 0, stdout: help, stderr: '' };
     };
@@ -549,8 +563,9 @@ describe('read-only target discovery and production selection', () => {
       })],
     })]) } });
     expect((await observePreferences({ ...ctx, scope: 'user' })).state).toBe(scenario.exit === 0 ? 'valid' : 'absent');
+    const versionDeadlines = 'versionDeadlines' in scenario ? scenario.versionDeadlines : [scenario.deadline];
     expect(calls).toEqual([
-      { command: entry, args: ['--version'], timeoutMs: scenario.deadline },
+      ...versionDeadlines.map((timeoutMs) => ({ command: entry, args: ['--version'], timeoutMs })),
       ...(help ? [{ command: entry, args: ['--help'], timeoutMs: DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS }] : []),
     ]);
   });
@@ -589,7 +604,7 @@ describe('read-only target discovery and production selection', () => {
     ]);
   });
 
-  it.runIf(process.platform !== 'win32')('does not repeat a Copilot version timeout on another OS', async () => {
+  it.runIf(process.platform !== 'win32')('bounds a Copilot version timeout to one retry on another OS', async () => {
     const ctx = await fixture(); await executable(ctx, 'copilot');
     let calls = 0;
     ctx.runner = async (invocation) => {
@@ -599,7 +614,7 @@ describe('read-only target discovery and production selection', () => {
     expect((await discoverPlatform('copilot', ctx)).installations[0]).toMatchObject({
       availability: 'unknown', reasonCodes: ['clientProbeFailed'],
     });
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
   });
 
   it.each([
@@ -749,7 +764,7 @@ describe('read-only target discovery and production selection', () => {
         await expect(pending).rejects.toMatchObject({ name: 'NativeCliError',
           ...(failure === 'cleanup' ? { cleanupError: expect.any(Error) } : { reason: 'aborted' }) });
       } else expect((await pending).installations[0]).toMatchObject({ availability: 'unknown', version: null });
-      expect(calls).toEqual(['--version']);
+      expect(calls).toEqual(failure === 'timeout' ? ['--version', '--version'] : ['--version']);
     },
   );
 
@@ -873,7 +888,8 @@ describe('read-only target discovery and production selection', () => {
   // before target selection can save the user's preference.
   it.each([
     { name: 'slow start', arch: 'x64', versionMs: 7_000, helpCount: 2, listHelp: '--json', availability: 'available' },
-    { name: 'version timeout', arch: 'x64', versionMs: 10_001, helpCount: 0, listHelp: '--json', availability: 'unknown' },
+    { name: 'recovered version timeout', arch: 'x64', versionMs: 10_001, retryMs: 244, helpCount: 2, listHelp: '--json', availability: 'available' },
+    { name: 'repeated version timeout', arch: 'x64', versionMs: 10_001, retryMs: 10_001, helpCount: 0, listHelp: '--json', availability: 'unknown' },
     { name: 'JSONL and JSON output options only', arch: 'x64', versionMs: 7_000, helpCount: 2,
       listHelp: '--jsonl --json-output', availability: 'unsupported' },
     { name: 'documented JSON flag without an option', arch: 'x64', versionMs: 7_000, helpCount: 2,
@@ -884,7 +900,8 @@ describe('read-only target discovery and production selection', () => {
       failedHelp: 'manager', availability: 'unknown' },
     { name: 'list help timeout', arch: 'x64', versionMs: 7_000, helpCount: 2, listHelp: '--json',
       failedHelp: 'list', availability: 'unknown' },
-    { name: 'Windows ARM64 with a slow version', arch: 'arm64', versionMs: 7_000, helpCount: 0, listHelp: '--json', availability: 'unknown' },
+    { name: 'Windows ARM64 with a slow version', arch: 'arm64', versionMs: 7_000, helpCount: 2, listHelp: '--json', availability: 'available' },
+    { name: 'Windows ARM64 repeated version timeout', arch: 'arm64', versionMs: 10_001, retryMs: 10_001, helpCount: 0, listHelp: '--json', availability: 'unknown' },
   ] as const)('bounds Windows Grok discovery and target selection for $name', async (scenario) => {
     vi.useFakeTimers({ toFake: ['performance'] });
     onTestFinished(() => { vi.useRealTimers(); });
@@ -897,7 +914,10 @@ describe('read-only target discovery and production selection', () => {
     ctx.runner = async (invocation) => {
       if (path.basename(invocation.command) !== 'grok.exe') return { exitCode: 0, stdout: '[]', stderr: '' };
       probes.push({ args: invocation.args, timeoutMs: invocation.timeoutMs });
-      if (invocation.args[0] === '--version') return timedVersion(invocation, scenario.versionMs, 'grok 1.0.77');
+      if (invocation.args[0] === '--version') {
+        const elapsed = probes.length === 2 && 'retryMs' in scenario ? scenario.retryMs : scenario.versionMs;
+        return timedVersion(invocation, elapsed, 'grok 1.0.77');
+      }
       const isList = invocation.args.includes('list');
       if ('failedHelp' in scenario) {
         if (!isList && scenario.failedHelp === 'manager') return { exitCode: 1, stdout: '', stderr: '' };
@@ -915,7 +935,8 @@ describe('read-only target discovery and production selection', () => {
     })]) } });
     expect((await observePreferences({ ...ctx, scope: 'user' })).state).toBe(selected ? 'valid' : 'absent');
     expect(probes).toEqual([
-      { args: ['--version'], timeoutMs: scenario.arch === 'x64' ? 10_000 : 5_000 },
+      { args: ['--version'], timeoutMs: 10_000 },
+      ...('retryMs' in scenario ? [{ args: ['--version'], timeoutMs: 10_000 }] : []),
       ...[{ args: ['plugin', '--help'], timeoutMs: 5_000 }, { args: ['plugin', 'list', '--help'], timeoutMs: 5_000 }]
         .slice(0, scenario.helpCount),
     ]);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,10 +8,15 @@ import test from 'node:test';
 const root = process.env.AW_PLUGIN_ROOT;
 const windows = process.platform === 'win32';
 
+function codexSkillsRoot() {
+  const override = path.join(root, 'codex', 'skills');
+  return existsSync(override) ? override : path.join(root, 'skills');
+}
+
 test('case checker distinguishes writable tools from authorized file changes', (t) => {
   const temporary = mkdtempSync(path.join(tmpdir(), 'aw-eval-no-write-'));
   t.after(() => rmSync(temporary, { recursive: true, force: true }));
-  const checker = realpathSync(path.join(root, 'codex', 'skills', 'run-aw-skill-evals', 'scripts', 'validate-eval-cases.mjs'));
+  const checker = realpathSync(path.join(codexSkillsRoot(), 'run-aw-skill-evals', 'scripts', 'validate-eval-cases.mjs'));
   const cases = [
     { expected: { workspaceUnchanged: false, allowedWorkspaceChanges: [] }, valid: true },
     { expected: { workspaceUnchanged: false }, valid: false },
@@ -48,9 +53,9 @@ test('publishes one model-callable Skill with the Eval capability', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
   assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v3'));
-  assert.deepEqual(readdirSync(path.join(root, 'codex', 'skills')).sort(), ['run-aw-skill-evals']);
+  assert.deepEqual(readdirSync(codexSkillsRoot()).sort(), ['run-aw-skill-evals']);
 
-  const skillRoot = path.join(root, 'codex', 'skills', 'run-aw-skill-evals');
+  const skillRoot = path.join(codexSkillsRoot(), 'run-aw-skill-evals');
   const policyLines = readFileSync(path.join(skillRoot, 'agents', 'openai.yaml'), 'utf8')
     .split(/\r?\n/u)
     .map((line) => line.trim())

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readLinuxStartupEnvironment } from './native-platform-linux-environment.mjs';
 
 const IDENTITY_COLUMNS = 'pid=,ppid=,pgid=,state=,lstart=';
+const MARKER_COLUMNS = `${IDENTITY_COLUMNS},command=`;
 const START = '(\\w{3}\\s+\\w{3}\\s+\\d{1,2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+\\d{4})';
 const identityAndName = new RegExp(`^(\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+\\S+\\s+${START})(?:[ \\t]+(.*))?$`, 'u');
 const normalizeStart = (value) => value.trim().replace(/\s+/gu, ' ');
@@ -12,23 +13,40 @@ const nameFailureReasons = new Set(['marked-process-group-changed', 'root-marker
 // Hosted qualification diagnostics only. The extra column changes this query's
 // output size and failure surface. Project every row back to the identity schema;
 // names never authorize a signal, establish ownership, or clear an original error.
+function projectIdentityNames(stdout, capture) {
+  if (typeof stdout !== 'string') throw new Error('qualification-identity-projection-failed');
+  const table = new Map();
+  const lines = stdout.split('\n').map((line) => {
+    if (!line.trim()) return line;
+    const match = identityAndName.exec(line);
+    if (!match || table.has(Number(match[2]))) throw new Error('qualification-identity-projection-failed');
+    const name = (match[6] ?? '').trim();
+    table.set(Number(match[2]), { pid: Number(match[2]), ppid: Number(match[3]),
+      startTime: normalizeStart(match[5]), ...(name && /^[A-Za-z0-9_.+-]{1,32}$/u.test(name)
+        ? { processName: name } : { unavailable: name ? 'name-rejected' : 'name-not-returned' }) });
+    return match[1];
+  });
+  capture(table);
+  return lines.join('\n');
+}
+
+export function runProcessNameQuery(runCommand, capture, command, args, options, callback) {
+  if (command !== 'ps' || args.length !== 3 || args[0] !== '-A'
+    || args[1] !== '-o' || args[2] !== IDENTITY_COLUMNS) return runCommand(command, args, options, callback);
+  return runCommand(command, ['-A', '-o', `${IDENTITY_COLUMNS},ucomm=`], options, (error, stdout, ...rest) => {
+    if (error) return callback(error, '', ...rest);
+    let projected;
+    try { projected = projectIdentityNames(stdout, capture); }
+    catch { return callback(new Error('qualification-identity-projection-failed'), '', ...rest); }
+    return callback(error, projected, ...rest);
+  });
+}
+
 export function createProcessNameDiagnostic(runCommand = execFile) {
   let rootPid;
   let closed = false;
   const recent = new Map();
-  function project(stdout) {
-    if (typeof stdout !== 'string') throw new Error('qualification-identity-projection-failed');
-    const table = new Map();
-    const lines = stdout.split('\n').map((line) => {
-      if (!line.trim()) return line;
-      const match = identityAndName.exec(line);
-      if (!match || table.has(Number(match[2]))) throw new Error('qualification-identity-projection-failed');
-      const name = (match[6] ?? '').trim();
-      table.set(Number(match[2]), { pid: Number(match[2]), ppid: Number(match[3]),
-        startTime: normalizeStart(match[5]), ...(name && /^[A-Za-z0-9_.+-]{1,32}$/u.test(name)
-          ? { processName: name } : { unavailable: name ? 'name-rejected' : 'name-not-returned' }) });
-      return match[1];
-    });
+  function capture(table) {
     if (!closed && table.has(rootPid)) {
       for (const row of table.values()) {
         let current = row;
@@ -44,20 +62,12 @@ export function createProcessNameDiagnostic(runCommand = execFile) {
         if (recent.size > 32) recent.delete(recent.keys().next().value);
       }
     }
-    return lines.join('\n');
   }
   return {
+    capture,
     onSpawn({ pid }) { rootPid = pid; },
     execFile(command, args, options, callback) {
-      if (command !== 'ps' || args.length !== 3 || args[0] !== '-A'
-        || args[1] !== '-o' || args[2] !== IDENTITY_COLUMNS) return runCommand(command, args, options, callback);
-      return runCommand(command, ['-A', '-o', `${IDENTITY_COLUMNS},ucomm=`], options, (error, stdout, ...rest) => {
-        if (error) return callback(error, '', ...rest);
-        let projected;
-        try { projected = project(stdout); }
-        catch { return callback(new Error('qualification-identity-projection-failed'), '', ...rest); }
-        return callback(error, projected, ...rest);
-      });
+      return runProcessNameQuery(runCommand, capture, command, args, options, callback);
     },
     snapshot(diagnostics = []) {
       const failures = diagnostics.filter((item) => nameFailureReasons.has(item.reason));
@@ -70,10 +80,23 @@ export function createProcessNameDiagnostic(runCommand = execFile) {
   };
 }
 
+export function runProcessMarkerRowQuery(runCommand, capture, command, args, options, callback) {
+  if (command !== 'ps' || args.length !== 4 || args[0] !== 'eww' || args[1] !== '-A'
+    || args[2] !== '-o' || args[3] !== MARKER_COLUMNS) return runCommand(command, args, options, callback);
+  const queryStartedAt = new Date().toISOString();
+  return runCommand(command, args, options, (error, stdout, ...rest) => {
+    if (!error) {
+      try {
+        capture(stdout, { queryStartedAt, queryCallbackAt: new Date().toISOString(), timeout: options?.timeout });
+      } catch { /* Diagnostic parsing cannot change the original callback. */ }
+    }
+    return callback(error, stdout, ...rest);
+  });
+}
+
 // Retain only row shape from the original successful marker query. This never
 // changes that query, its callback arguments, or the observer's decision.
 export function createProcessMarkerRowDiagnostic(runCommand = execFile, configuration = {}) {
-  const markerColumns = `${IDENTITY_COLUMNS},command=`;
   const rowPattern = new RegExp(`^\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+${START}\\s+(.*)$`, 'u');
   const recent = [];
   let rootPid;
@@ -140,21 +163,21 @@ export function createProcessMarkerRowDiagnostic(runCommand = execFile, configur
       if (recent.length > 32) { recent.shift(); cacheEvictions += 1; }
     }
   }
+  function captureQuery(stdout, meta) {
+    const query = {
+      queryId: ++queryId,
+      queryStartedAt: meta.queryStartedAt,
+      queryCallbackAt: meta.queryCallbackAt,
+      ...(configuration.environmentProbe ? { queryDeadlineAt: Date.parse(meta.queryStartedAt) + meta.timeout } : {}),
+    };
+    capture(stdout, query);
+  }
   return {
+    capture: captureQuery,
     onSpawn({ pid }) { rootPid = pid; },
     setMarker(name, value) { markerName = name; marker = value; },
     execFile(command, args, options, callback) {
-      if (command !== 'ps' || args.length !== 4 || args[0] !== 'eww' || args[1] !== '-A'
-        || args[2] !== '-o' || args[3] !== markerColumns) return runCommand(command, args, options, callback);
-      const query = { queryId: ++queryId, queryStartedAt: new Date().toISOString() };
-      return runCommand(command, args, options, (error, stdout, ...rest) => {
-        if (!error) {
-          try { capture(stdout, { ...query, queryCallbackAt: new Date().toISOString(),
-            ...(configuration.environmentProbe ? { queryDeadlineAt: Date.parse(query.queryStartedAt) + options.timeout } : {}) }); }
-          catch { /* Diagnostic parsing cannot change the original callback. */ }
-        }
-        return callback(error, stdout, ...rest);
-      });
+      return runProcessMarkerRowQuery(runCommand, captureQuery, command, args, options, callback);
     },
     snapshot(diagnostics = []) {
       const first = diagnostics.find((item) => item.rootPid === rootPid && nameFailureReasons.has(item.reason));

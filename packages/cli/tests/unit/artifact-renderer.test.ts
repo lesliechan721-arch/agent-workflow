@@ -14,7 +14,7 @@ import { getAuthoringPlatformCapabilities } from '../../src/review/platform-prof
 import type { PluginMeta } from '../../src/types.js';
 import {
   ARTIFACT_RENDERER_MAX_STDOUT_BYTES, preparePlatformComponents, runPreparedArtifactRenderer,
-  type ResolvedArtifactRenderConfig,
+  type PreparedArtifactRenderResults, type ResolvedArtifactRenderConfig,
 } from '../../src/utils/artifact-renderer.js';
 import { calculateFileDigest, type PluginProcessRunner } from '../../src/utils/plugin-scripts.js';
 import { projectPlatform } from '../../src/platforms/projection.js';
@@ -585,6 +585,176 @@ console.log(JSON.stringify({surface: process.env.AW_PLUGIN_SURFACE, home: proces
     expect(await fs.pathExists(output.contextPath)).toBe(false);
   });
 
+  it('shares child results only within equal effective requests and retries failed renders', async () => {
+    const item = await plugin(`import fs from 'node:fs';
+fs.appendFileSync('calls', 'call\\n');
+if (fs.existsSync('fail')) process.exit(9);
+console.log(JSON.stringify({ path: process.env.PATH, event: process.env.AW_PLUGIN_EVENT }));
+`);
+    const preparedResults = new Map();
+    const context = { surface: 'agent-plugin', scope: 'user' };
+    const options = { plugin: item, context, cwd: item.rootDir, sensitiveValues: [], preparedResults };
+    const calls = async () => (await fs.readFile(path.join(item.rootDir, 'calls'), 'utf8')).trim().split('\n').length;
+    const flag = path.join(item.rootDir, 'fail');
+    await fs.writeFile(flag, '');
+    const failed = await Promise.allSettled([runPreparedArtifactRenderer(options), runPreparedArtifactRenderer(options)]);
+    expect(failed.map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+    expect(await calls()).toBe(1);
+    await fs.remove(flag);
+    await runPreparedArtifactRenderer(options);
+    await runPreparedArtifactRenderer(options);
+    expect(await calls()).toBe(2);
+
+    const changedPath = item.rootDir + path.delimiter + (process.env.PATH ?? '');
+    const different = await runPreparedArtifactRenderer({ ...options, commandEnv: { ...process.env, PATH: changedPath } });
+    expect(different.value).toEqual({ path: changedPath, event: 'materialize' });
+    expect(await calls()).toBe(3);
+    const refresh = await runPreparedArtifactRenderer({ ...options, event: 'refresh' });
+    expect(refresh.value).toMatchObject({ event: 'refresh' });
+    expect(await calls()).toBe(4);
+
+    // A separate cancellation lifetime is not allowed to rely on another child's result.
+    const controller = new AbortController();
+    await runPreparedArtifactRenderer({ ...options, signal: controller.signal });
+    expect(await calls()).toBe(5);
+    controller.abort(new DOMException('cancelled', 'AbortError'));
+    await expect(runPreparedArtifactRenderer({ ...options, signal: controller.signal })).rejects.toBe(controller.signal.reason);
+    expect(await calls()).toBe(5);
+  });
+
+  it('caches distinct signal entries on the same key without permanent cache bypass', async () => {
+    const item = await plugin();
+    const preparedResults: PreparedArtifactRenderResults = new Map();
+    const context = { surface: 'agent-plugin', scope: 'user' };
+    let invocations = 0;
+    const s2Started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const gate34 = Promise.withResolvers<void>();
+    const s1 = new AbortController().signal;
+    const s2 = new AbortController().signal;
+    const runner: PluginProcessRunner = {
+      run: async (_invocation, runOptions) => {
+        invocations += 1;
+        if (runOptions.signal === s2) {
+          s2Started.resolve();
+          await gate.promise;
+        }
+        return { exitCode: 0, signal: null, stdout: JSON.stringify({ tag: invocations }), stderr: '', timedOut: false };
+      },
+    };
+    const base = { plugin: item, context, cwd: item.rootDir, sensitiveValues: [], runner, preparedResults };
+
+    let pendingS2: ReturnType<typeof runPreparedArtifactRenderer> | undefined;
+    let concurrentS2: ReturnType<typeof runPreparedArtifactRenderer> | undefined;
+    let concurrentGroup: Promise<unknown> | undefined;
+    try {
+      // Sequential S1 then S2 must retain independent cache entries instead of bypassing S2 forever.
+      const firstS1 = await runPreparedArtifactRenderer({ ...base, signal: s1 });
+      expect(invocations).toBe(1);
+      pendingS2 = runPreparedArtifactRenderer({ ...base, signal: s2 });
+      concurrentS2 = runPreparedArtifactRenderer({ ...base, signal: s2 });
+      await s2Started.promise;
+      expect(invocations).toBe(2);
+      expect(preparedResults.size).toBe(1);
+      expect([...preparedResults.values()][0]).toHaveLength(2);
+      gate.resolve();
+      const [resS2a, resS2b] = await Promise.all([pendingS2, concurrentS2]);
+      expect(resS2a.value).toEqual(resS2b.value);
+      expect((await runPreparedArtifactRenderer({ ...base, signal: s2 })).value).toEqual(resS2a.value);
+      expect((await runPreparedArtifactRenderer({ ...base, signal: s1 })).value).toEqual(firstS1.value);
+      expect(invocations).toBe(2);
+
+      // Concurrent S3 and S4 on the same key must each produce one shared entry.
+      const concurrentResults: PreparedArtifactRenderResults = new Map();
+      const s3 = new AbortController().signal;
+      const s4 = new AbortController().signal;
+      let concurrentCalls = 0;
+      const concurrentRunner: PluginProcessRunner = {
+        run: async () => {
+          const id = ++concurrentCalls;
+          await gate34.promise;
+          return { exitCode: 0, signal: null, stdout: JSON.stringify({ id }), stderr: '', timedOut: false };
+        },
+      };
+      const cBase = { ...base, runner: concurrentRunner, preparedResults: concurrentResults };
+      const p3a = runPreparedArtifactRenderer({ ...cBase, signal: s3 });
+      const p4a = runPreparedArtifactRenderer({ ...cBase, signal: s4 });
+      const p3b = runPreparedArtifactRenderer({ ...cBase, signal: s3 });
+      const p4b = runPreparedArtifactRenderer({ ...cBase, signal: s4 });
+      concurrentGroup = Promise.allSettled([p3a, p4a, p3b, p4b]);
+      gate34.resolve();
+      const [r3a, r4a, r3b, r4b] = await Promise.all([p3a, p4a, p3b, p4b]);
+      expect(concurrentCalls).toBe(2);
+      expect(r3a.value).toEqual(r3b.value);
+      expect(r4a.value).toEqual(r4b.value);
+      expect([...concurrentResults.values()][0]).toHaveLength(2);
+    } finally {
+      gate.resolve();
+      gate34.resolve();
+      await Promise.allSettled([pendingS2, concurrentS2, concurrentGroup].filter(Boolean));
+    }
+  });
+
+  it('removes only the failing pending signal entry on error and deletes the key only when empty', async () => {
+    const item = await plugin();
+    const preparedResults: PreparedArtifactRenderResults = new Map();
+    const context = { surface: 'agent-plugin', scope: 'user' };
+    const s1 = new AbortController().signal;
+    const s2 = new AbortController().signal;
+    const s2Started = Promise.withResolvers<void>();
+    const releaseS2 = Promise.withResolvers<void>();
+    let s1Attempts = 0;
+    let s2Attempts = 0;
+    let shouldFailS2 = false;
+    const runner: PluginProcessRunner = {
+      run: async (_invocation, runOptions) => {
+        if (runOptions.signal === s1) {
+          s1Attempts += 1;
+          if (s1Attempts === 1) {
+            return { exitCode: 9, signal: null, stdout: '', stderr: 's1 failed', timedOut: false };
+          }
+          return { exitCode: 0, signal: null, stdout: JSON.stringify({ ok: 's1-retried' }), stderr: '', timedOut: false };
+        }
+        s2Attempts += 1;
+        s2Started.resolve();
+        await releaseS2.promise;
+        if (shouldFailS2) {
+          return { exitCode: 8, signal: null, stdout: '', stderr: 's2 failed', timedOut: false };
+        }
+        return { exitCode: 0, signal: null, stdout: JSON.stringify({ ok: 's2-completed' }), stderr: '', timedOut: false };
+      },
+    };
+    const base = { plugin: item, context, cwd: item.rootDir, sensitiveValues: [], runner, preparedResults };
+
+    const p1 = runPreparedArtifactRenderer({ ...base, signal: s1 });
+    const p2 = runPreparedArtifactRenderer({ ...base, signal: s2 });
+    await s2Started.promise;
+    await expect(p1).rejects.toThrow('exit code 9');
+    expect(preparedResults.size).toBe(1);
+    const [remainingKey] = [...preparedResults.keys()];
+    expect(preparedResults.get(remainingKey!)).toHaveLength(1);
+    expect(preparedResults.get(remainingKey!)![0]!.signal).toBe(s2);
+
+    // A concurrent S2 caller must still attach to the surviving S2 pending entry.
+    const p2Joined = runPreparedArtifactRenderer({ ...base, signal: s2 });
+    expect(s2Attempts).toBe(1);
+    releaseS2.resolve();
+    const [r2a, r2b] = await Promise.all([p2, p2Joined]);
+    expect(r2a.value).toEqual({ ok: 's2-completed' });
+    expect(r2b.value).toEqual({ ok: 's2-completed' });
+    expect(s2Attempts).toBe(1);
+
+    // Retrying S1 runs fresh because only S1's failed entry was removed.
+    expect((await runPreparedArtifactRenderer({ ...base, signal: s1 })).value).toEqual({ ok: 's1-retried' });
+    expect(s1Attempts).toBe(2);
+
+    // When the last remaining entry for a key fails, the key itself is deleted.
+    const cleanMap: PreparedArtifactRenderResults = new Map();
+    shouldFailS2 = true;
+    await expect(runPreparedArtifactRenderer({ ...base, preparedResults: cleanMap, signal: s2 })).rejects.toThrow('exit code 8');
+    expect(cleanMap.size).toBe(0);
+  });
+
   it.each([
     { exitCode: 2, signal: null, stdout: '{}', stderr: 'private-token-value', timedOut: false },
     { exitCode: null, signal: null, stdout: '{}', stderr: '', timedOut: true },
@@ -611,15 +781,16 @@ const child = spawn(process.execPath, ['-e', 'setTimeout(()=>process.exit(124),3
 fs.writeFileSync('child.pid', String(child.pid)); setTimeout(()=>process.exit(124),30000);setInterval(()=>{},1000);`);
     const controller = new AbortController();
     const reason = new DOMException('cancelled', 'AbortError');
-    const running = runPreparedArtifactRenderer({ plugin: item, context: { surface: 'agent-plugin', scope: 'user' }, cwd: item.rootDir,
-      sensitiveValues: [], signal: controller.signal });
+    const options = { plugin: item, context: { surface: 'agent-plugin', scope: 'user' }, cwd: item.rootDir,
+      sensitiveValues: [], signal: controller.signal, preparedResults: new Map() };
+    const running = Promise.allSettled([runPreparedArtifactRenderer(options), runPreparedArtifactRenderer(options)]);
     const pidFile = path.join(item.rootDir, 'child.pid');
     for (let attempt = 0; attempt < 150 && !await fs.pathExists(pidFile); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     expect(await fs.pathExists(pidFile)).toBe(true);
     const pid = Number(await fs.readFile(pidFile, 'utf8'));
     controller.abort(reason);
     try {
-      await expect(running).rejects.toBe(reason);
+      await expect(running).resolves.toEqual([{ status: 'rejected', reason }, { status: 'rejected', reason }]);
       let runningChild = true;
       try { process.kill(pid, 0); } catch { runningChild = false; }
       expect(runningChild).toBe(false);

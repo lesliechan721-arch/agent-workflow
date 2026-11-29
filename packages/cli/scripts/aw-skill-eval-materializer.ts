@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 
 import { createRuntimeSkillSnapshot } from '@lesliechan721/agent-skill-eval';
 import fs from 'fs-extra';
-import { PLATFORM_TARGETS, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { PLATFORM_TARGETS, resolveBundlePlatformRoot, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
 
 import {
   createIsolatedSkillEnv,
@@ -370,7 +370,12 @@ export async function materializeAwSkillEvalSubject(
     const owners = new Map<string, string>();
     for (const installation of options.profile.plugins) {
       const prepared = preparedByName.get(installation.name)!;
-      const staticSkillsRoot = path.join(prepared.bundleRoot, options.profile.platform, 'skills');
+      const resolvedPlatform = await resolveBundlePlatformRoot(
+        prepared.bundleRoot,
+        options.profile.platform,
+        { skills: './skills' },
+      );
+      const staticSkillsRoot = resolvedPlatform.skillsRoot!;
       const staticSkills = await fs.pathExists(staticSkillsRoot)
         ? await fs.readdir(staticSkillsRoot, { withFileTypes: true })
         : [];

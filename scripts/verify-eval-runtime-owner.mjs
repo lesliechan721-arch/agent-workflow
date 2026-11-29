@@ -292,9 +292,11 @@ export async function verifyEvalRuntimeOwner() {
   }
 
   const closureValidator = await import(pathToFileURL(closureValidatorPath).href)
+  const layoutHelper = await import(pathToFileURL(path.join(repositoryRoot, 'packages', 'plugin-core', 'dist', 'bundle-platform-layout.js')).href)
   const runnerBundles = []
   for (const platform of ['claude', 'codex']) {
-    const skillRoot = path.join(runnerRoot, platform, 'skills', 'run-aw-skill-evals')
+    const resolved = await layoutHelper.resolveBundlePlatformRoot(runnerRoot, platform, { skills: './skills' })
+    const skillRoot = path.join(resolved.skillsRoot, 'run-aw-skill-evals')
     await closureValidator.validateRuntimeSkillClosure(skillRoot)
     const result = await assertRunnerSkillBundle(skillRoot)
     runnerBundles.push({

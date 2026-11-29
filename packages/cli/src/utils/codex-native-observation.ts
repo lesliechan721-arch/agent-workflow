@@ -5,7 +5,6 @@ import {
   buildCodexPluginListJsonInvocation,
   bindNativeCliRunnerSignal,
   getDefaultNativeCliRunner,
-  NATIVE_CLI_TIMEOUT_ENV,
   NativeCliError,
   parseCodexPluginListJson,
   runNativeCli,
@@ -16,9 +15,7 @@ import {
   type NativeCliResult,
   type NativeCliRunner,
 } from './native-cli.js';
-import { readEnvironmentValue } from './state-paths.js';
-
-const CODEX_PLUGIN_LIST_PROBE_TIMEOUT_MS = 5_000;
+import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from '../platforms/read-only-retry-policy.js';
 
 export type CodexNativePluginObservation =
   | { state: 'observed'; value: 'installed'; entry: CodexPluginListEntry }
@@ -109,18 +106,20 @@ interface CodexObservationProbe {
 
 async function runCodexPluginListProbe(invocation: NativeCliInvocation, runner: NativeCliRunner,
   probe: CodexObservationProbe): Promise<NativeCliResult> {
-  const request = { ...invocation, timeoutMs: CODEX_PLUGIN_LIST_PROBE_TIMEOUT_MS };
-  const read = () => runNativeCli(request, runner);
+  const host = probe.platform ?? os.platform();
+  const budget = resolveReadOnlyProbeBudget(
+    { kind: 'json-inventory', route: 'codex-marketplace', args: ['plugin', 'list'] },
+    host,
+    os.arch(),
+    invocation.env ?? process.env,
+  );
+  const read = (timeoutMs: number) => runNativeCli({ ...invocation, timeoutMs }, runner);
   let result: NativeCliResult;
   try {
-    result = await read();
+    result = await read(budget.initialTimeoutMs);
   } catch (error) {
-    // A cleaned-up Windows cold read can be repeated within the same scope.
-    if ((probe.platform ?? os.platform()) !== 'win32'
-      || !(error instanceof NativeCliError) || error.reason !== 'timeout'
-      || error.name === 'AbortError' || error.cleanupError
-      || readEnvironmentValue(invocation.env ?? process.env, NATIVE_CLI_TIMEOUT_ENV, 'win32') !== undefined) throw error;
-    result = await read();
+    if (!canRetryReadOnlyProbeTimeout(error, budget, probe.signal)) throw error;
+    result = await read(budget.retryTimeoutMs!);
   }
   if (Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > 1024 * 1024) {
     throw new Error('nativeObservationOutputLimit');

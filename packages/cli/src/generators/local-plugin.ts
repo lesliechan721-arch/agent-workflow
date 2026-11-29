@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,8 +7,8 @@ import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
 import {
-  preparePluginNativeTools, PLATFORM_TARGETS, type PlatformTarget, SKILL_AGENT_PLACEHOLDER_CAPABILITY,
-  scanSkillCollectionAgentReferences, validateStaticSkillAgentReferences,
+  preparePluginNativeTools, PLATFORM_TARGETS, type PlatformTarget, resolveBundlePlatformRoot,
+  SKILL_AGENT_PLACEHOLDER_CAPABILITY, scanSkillCollectionAgentReferences, validateStaticSkillAgentReferences,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { applyFileRules } from '../utils/file-rules.js';
@@ -115,13 +116,6 @@ export interface SkillRuntimeFileProvenance extends RuntimeImportProvenance {
   targetDigest: string;
 }
 
-interface PortableRuntimeFileMetadata {
-  platform: PlatformTarget;
-  skill: string;
-  target: string;
-  path: string;
-  digest: string;
-}
 
 interface SkillRuntimeFileProjection {
   provenance: SkillRuntimeFileProvenance;
@@ -542,11 +536,14 @@ async function injectRequirementsReceipts(options: {
   plugin: PluginMeta;
   requiredCapabilities: readonly string[];
 }): Promise<void> {
+  if (!options.plugin.manifest.skills) {
+    return;
+  }
   const receipt = createAwPluginRequirementsReceipt(
     { name: options.plugin.manifest.name, version: options.plugin.manifest.version },
     options.requiredCapabilities,
   );
-  for (const relativeRoot of PLATFORM_TARGETS.map((platform) => `${platform}/skills`)) {
+  for (const relativeRoot of ['skills', ...PLATFORM_TARGETS.map((platform) => `${platform}/skills`)]) {
     const skillsRoot = path.join(options.outputRoot, relativeRoot);
     if (!(await fs.pathExists(skillsRoot))) continue;
     for (const entry of await fs.readdir(skillsRoot, { withFileTypes: true })) {
@@ -1114,7 +1111,8 @@ async function validateGeneratedSkillRuntimeFiles(
   for (const [index, entry] of (plugin.manifest.buildConfig?.generatedSkillRuntimeFiles ?? []).entries()) {
     const surfaces = entry.platforms?.length ? entry.platforms : [...supportedPlatforms];
     for (const surface of surfaces) {
-      const targetPath = path.join(outputRoot, surface, 'skills', entry.skill, ...entry.target.split('/'));
+      const resolved = await resolveBundlePlatformRoot(outputRoot, surface, { skills: './skills' });
+      const targetPath = path.join(resolved.skillsRoot!, entry.skill, ...entry.target.split('/'));
       const stats = await fs.lstat(targetPath).catch(() => undefined);
       if (!stats?.isFile() || stats.isSymbolicLink()) {
         throw new Error(
@@ -1593,6 +1591,115 @@ function assertRequiredCapabilitiesSupported(
   }
 }
 
+async function computePlatformBundleTree(platformRoot: string): Promise<{
+  files: string[];
+  digest: string;
+}> {
+  if (!(await fs.pathExists(platformRoot))) {
+    return { files: [], digest: crypto.createHash('sha256').update('').digest('hex') };
+  }
+  const files = (await listFilesRecursively(platformRoot)).sort();
+  const records: string[] = [];
+  for (const relative of files) {
+    const filePath = path.join(platformRoot, ...relative.split('/'));
+    const stat = await fs.lstat(filePath);
+    const mode = (stat.mode & 0o111) === 0 ? '100644' : '100755';
+    const digest = await calculateFileDigest(filePath);
+    records.push(`${relative}\0${mode}\0${digest}`);
+  }
+  return {
+    files,
+    digest: crypto.createHash('sha256').update(records.join('\n')).digest('hex'),
+  };
+}
+
+function isCanonicalRootEligible(
+  files: readonly string[],
+  manifest: PluginMeta['manifest'],
+): boolean {
+  const mcpRelative = manifest.mcpServers ? stripDotSlash(manifest.mcpServers) : undefined;
+  return files.every((file) => (
+    (Boolean(manifest.skills) && file.startsWith('skills/'))
+    || (mcpRelative !== undefined && file === mcpRelative)
+  ));
+}
+
+async function deduplicateBundlePlatforms(options: {
+  outputRoot: string;
+  plugin: PluginMeta;
+  supportedPlatforms: ReadonlySet<PlatformTarget>;
+  platformManifests: Partial<Record<PlatformName, PlatformPluginManifest>>;
+}): Promise<void> {
+  const { outputRoot, plugin, supportedPlatforms, platformManifests } = options;
+  const orderedPlatforms = PLATFORM_TARGETS.filter((platform) => supportedPlatforms.has(platform));
+  const inspected = new Map<PlatformTarget, { files: string[]; digest: string; eligible: boolean }>();
+  const digestCounts = new Map<string, number>();
+
+  for (const platform of orderedPlatforms) {
+    const platformRoot = path.join(outputRoot, platform);
+    const { files, digest } = await computePlatformBundleTree(platformRoot);
+    const eligible = isCanonicalRootEligible(files, plugin.manifest);
+    inspected.set(platform, { files, digest, eligible });
+    if (eligible) {
+      digestCounts.set(digest, (digestCounts.get(digest) ?? 0) + 1);
+    }
+  }
+
+  let canonicalDigest: string | undefined;
+  let canonicalPlatform: PlatformTarget | undefined;
+  let maxCount = 0;
+  for (const platform of orderedPlatforms) {
+    const entry = inspected.get(platform);
+    if (!entry?.eligible) continue;
+    const count = digestCounts.get(entry.digest) ?? 0;
+    if (count > maxCount) {
+      maxCount = count;
+      canonicalDigest = entry.digest;
+      canonicalPlatform = platform;
+    }
+  }
+
+  if (!canonicalPlatform || canonicalDigest === undefined) {
+    return;
+  }
+
+  const canonicalRoot = path.join(outputRoot, canonicalPlatform);
+  if (plugin.manifest.skills) {
+    const targetSkillsRoot = path.join(outputRoot, 'skills');
+    const sourceSkillsRoot = path.join(canonicalRoot, 'skills');
+    await fs.remove(targetSkillsRoot);
+    if (await fs.pathExists(sourceSkillsRoot)) {
+      await fs.copy(sourceSkillsRoot, targetSkillsRoot, { dereference: false });
+    }
+  }
+  if (plugin.manifest.mcpServers) {
+    const mcpRelative = stripDotSlash(plugin.manifest.mcpServers);
+    const targetMcpPath = path.join(outputRoot, ...mcpRelative.split('/'));
+    const sourceMcpPath = path.join(canonicalRoot, ...mcpRelative.split('/'));
+    await fs.remove(targetMcpPath);
+    if (await fs.pathExists(sourceMcpPath)) {
+      await fs.ensureDir(path.dirname(targetMcpPath));
+      await fs.copy(sourceMcpPath, targetMcpPath, { dereference: false });
+    }
+  }
+
+  for (const platform of orderedPlatforms) {
+    const entry = inspected.get(platform);
+    if (!entry?.eligible || entry.digest !== canonicalDigest) continue;
+    await fs.remove(path.join(outputRoot, platform));
+    if (platform === 'codex' || platform === 'claude') {
+      const manifest = platformManifests[platform];
+      if (!manifest) continue;
+      if (manifest.skills && plugin.manifest.skills) {
+        manifest.skills = plugin.manifest.skills;
+      }
+      if (manifest.mcpServers && plugin.manifest.mcpServers) {
+        manifest.mcpServers = plugin.manifest.mcpServers;
+      }
+    }
+  }
+}
+
 export async function bundleLocalPlugin(
   plugin: PluginMeta,
   outputRoot: string,
@@ -1650,22 +1757,6 @@ export async function bundleLocalPlugin(
       resolver: buildPlugin.runtimeContext.resolver,
     });
     const skillRuntimeFiles = skillRuntimeFileProjections.map(({ provenance }) => provenance);
-    const portableRuntimeFiles: PortableRuntimeFileMetadata[] = skillRuntimeFiles
-      .filter((entry) => entry.distribution === 'agent-skills')
-      .map((entry) => ({
-        skill: entry.skill,
-        target: entry.target,
-        platform: entry.platform,
-        path: `./${entry.platform}/skills/${entry.skill}/${entry.target}`,
-        digest: entry.targetDigest,
-        provider: entry.provider,
-        providerVersion: entry.providerVersion,
-        exportName: entry.name,
-        source: entry.source,
-        sourceDigest: entry.sourceDigest,
-        requiredCapabilities: entry.requiredCapabilities,
-        capabilitySetDigest: entry.capabilitySetDigest,
-      }));
     const artifactRuntimeProjection = await resolveArtifactRuntimeImports({
       plugin,
       outputRoot,
@@ -1736,7 +1827,7 @@ export async function bundleLocalPlugin(
           files.add(filePath);
         }
         for (const filePath of [...files]) {
-          if (applyFileRules([filePath], ['**/*'], rules.exclude).length === 0) files.delete(filePath);
+          if (applyFileRules([filePath], ['**'], rules.exclude).length === 0) files.delete(filePath);
         }
       }
       for (const filePath of files) {
@@ -1771,17 +1862,6 @@ export async function bundleLocalPlugin(
     for (const filePath of await collectAwRuntimeFiles(plugin)) {
       await copyBundleRootFile(plugin.rootDir, outputRoot, filePath);
     }
-    if (plugin.manifest.skills) {
-      const collection = stripDotSlash(plugin.manifest.skills);
-      for (const file of await collectFilesForPath(plugin.rootDir, collection)) {
-        const relative = path.posix.relative(collection, file);
-        if (isSkillCollectionAuthorOnlyPath(relative)) continue;
-        await copyBundleRootFile(plugin.rootDir, outputRoot, file);
-      }
-    }
-    if (plugin.manifest.mcpServers) {
-      await copyBundleRootFile(plugin.rootDir, outputRoot, stripDotSlash(plugin.manifest.mcpServers));
-    }
     await copyArtifactSourceDirectories(plugin, outputRoot);
     await copyManagedCommandPackage(plugin, outputRoot);
     await copyProductionPackageRoot(plugin, outputRoot);
@@ -1790,12 +1870,12 @@ export async function bundleLocalPlugin(
       path.join(outputRoot, '.agents-plugin', 'plugin.json'),
       bundleManifest,
     );
-    if (portableRuntimeFiles.length > 0) {
-      await writeJsonFile(
-        path.join(outputRoot, '.agents-plugin', 'portable-runtime-files.json'),
-        portableRuntimeFiles,
-      );
-    }
+    await deduplicateBundlePlatforms({
+      outputRoot,
+      plugin,
+      supportedPlatforms,
+      platformManifests,
+    });
     for (const platform of PLATFORM_ORDER) {
       const manifest = platformManifests[platform];
       if (!manifest) {
@@ -1819,11 +1899,18 @@ export async function bundleLocalPlugin(
     );
     await validateGeneratedSkillRuntimeFiles(plugin, outputRoot, supportedPlatforms);
     if ((options.runtimeSkillClosureValidation ?? 'current') === 'current') {
+      const validatedSkillRoots = new Set<string>();
       for (const platform of supportedPlatforms) {
-        const root = path.join(outputRoot, platform, 'skills');
+        const resolved = await resolveBundlePlatformRoot(outputRoot, platform, plugin.manifest);
+        const root = resolved.skillsRoot;
+        if (!root) continue;
+        const requiresPortable = platform !== 'codex' && platform !== 'claude';
+        const rootKey = `${root}:${requiresPortable ? 'portable' : 'native'}`;
+        if (validatedSkillRoots.has(rootKey)) continue;
+        validatedSkillRoots.add(rootKey);
         for (const entry of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
           const skillRoot = path.join(root, entry.name);
-          if (platform !== 'codex' && platform !== 'claude') {
+          if (requiresPortable) {
             await validatePortableSkillDirectory(skillRoot, { frontmatterProfile: 'claude-current' });
           }
           await validateRuntimeSkillClosure(skillRoot);

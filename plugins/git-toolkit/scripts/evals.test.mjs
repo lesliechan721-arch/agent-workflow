@@ -7,6 +7,7 @@ import {
   readFile,
   realpath,
   rm,
+  stat,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -404,11 +405,13 @@ function assertCoreReconcileContract(skill) {
 }
 
 async function testSkillRenders(context) {
-  const skillsRoot = path.join(
-    context.bundleRoot,
-    ...(context.platform ? [context.platform] : []),
-    'skills',
-  );
+  const platformSkillsRoot = context.platform
+    ? path.join(context.bundleRoot, context.platform, 'skills')
+    : null;
+  const skillsRoot = platformSkillsRoot
+    && await stat(platformSkillsRoot).then((entry) => entry.isDirectory(), () => false)
+    ? platformSkillsRoot
+    : path.join(context.bundleRoot, 'skills');
   const [renderedCommitSkill, renderedReconcileSkill] = await Promise.all([
     readFile(path.join(skillsRoot, 'git-commit', 'SKILL.md'), 'utf8'),
     readFile(path.join(skillsRoot, 'git-reconcile', 'SKILL.md'), 'utf8'),

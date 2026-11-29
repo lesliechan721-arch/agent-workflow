@@ -239,6 +239,7 @@ export function parseWindowsProcessTree(rootPid, rawProcessTable) {
 export function snapshotPosixProcessTree(rootPid, signal) {
   return new Promise((resolve, reject) => {
     const ps = spawn('ps', ['-Ao', 'pid=,ppid=,lstart='], {
+      env: { ...process.env, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     let output = '';
@@ -350,7 +351,10 @@ export function snapshotPosixRunProcesses(
       'eww',
       '-Ao',
       'pid=,ppid=,pgid=,state=,lstart=,command=',
-    ], { stdio: ['ignore', 'pipe', 'ignore'] });
+    ], {
+      env: { ...process.env, LC_ALL: 'C' },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     let output = '';
     let settled = false;
     const finish = (error) => {

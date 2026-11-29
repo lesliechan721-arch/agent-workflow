@@ -4,6 +4,7 @@ import fs from 'fs-extra';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/agent-skill-eval';
 import {
   COMPONENT_KINDS,
+  resolveBundlePlatformRoot,
   type ComponentKind,
   type PlatformCapabilitiesV3,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -15,7 +16,7 @@ import { resolveDeployments } from '../platforms/layout.js';
 import { getQualifiedPlatformProfile } from '../platforms/capabilities.js';
 import { projectPlatform, projectSkillDocument } from '../platforms/projection.js';
 import { artifactValueDigest, mergeExpectedComponentSets } from '../utils/artifact-plan.js';
-import { preparePlatformComponents, resolveArtifactRenderConfig, type ResolvedArtifactRenderConfig } from '../utils/artifact-renderer.js';
+import { preparePlatformComponents, resolveArtifactRenderConfig, type ResolvedArtifactRenderConfig, type PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import { createCatalogRuntimeImportResolver } from '../utils/catalog-runtime-projection.js';
 import { skillAgentBinding, type RawPlatformUnit } from '../utils/component-agent-binding.js';
 import { finalizePlatformSkillProducers } from '../utils/component-command-preparation.js';
@@ -108,6 +109,7 @@ export async function materializeProfilePluginComponents(options: {
   kinds?: readonly ComponentKind[];
   config?: ResolvedArtifactRenderConfig;
   userConfig?: ResolvedArtifactRenderConfig;
+  preparedResults?: PreparedArtifactRenderResults;
   commandRecord?: Parameters<typeof finalizePlatformSkillProducers>[0]['commandRecord'];
   signal?: AbortSignal;
   scriptTimeoutMs?: number;
@@ -162,8 +164,11 @@ export async function materializeProfilePluginComponents(options: {
         sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity,
         platform: options.platform, scope: unit.renderScope.kind, cwd: options.cwd, env: options.env,
       });
-      const platformResourceRoot = path.join(options.plugin.rootDir, options.platform);
-      const staticResourceRoot = await fs.pathExists(platformResourceRoot) ? platformResourceRoot : options.plugin.rootDir;
+      const { resourceRoot: staticResourceRoot } = await resolveBundlePlatformRoot(
+        options.plugin.rootDir,
+        options.platform,
+        options.plugin.manifest,
+      );
       const grokRoleUnit = options.platform === 'grok' && unit.output === 'supplement' ? rawUnits.find((entry) =>
         entry.unit.output === 'package' && artifactValueDigest(entry.unit.renderScope) === artifactValueDigest(unit.renderScope)) : undefined;
       const request: RawPlatformUnit['request'] = {

@@ -7,9 +7,12 @@ import { execFile, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { aggregateQualificationStatus, parseArgs, run, runScope, versionFrom, redact, publicAwFailureSummary, removeQualificationRoot,
-  readPublicAwEnvelope, readQualificationCodexSources, observeQualification, readSharedProviderStages } from './native-platforms.mjs';
-import { executePublicAw } from './native-platform-public-process.mjs';
-import { repoRoot, isolatedEnvironment, prepareEnvironment, renderPackage, execute, assertCommand, writeCandidate, verifyCandidate } from './native-platform-runtime.mjs';
+  readPublicAwEnvelope, readQualificationCodexSources, observeQualification } from './native-platforms.mjs';
+import { readPublicAwStages } from './native-platform-stage-evidence.mjs';
+import { qualificationGroup, qualificationPool } from './native-platform-qualification-group.mjs';
+import { createLinuxSharedSampler, executePublicAw } from './native-platform-public-process.mjs';
+import { createProcessMarkerRowDiagnostic, createProcessNameDiagnostic } from './native-platform-process-names.mjs';
+import { repoRoot, isolatedEnvironment, prepareEnvironment, renderPackage, execute, assertCommand, writeCandidate, verifyCandidate, usesCopilotInventoryObservation } from './native-platform-runtime.mjs';
 import { waitForRpcGroupExit } from './native-platform-rpc.mjs';
 import { observeNativeWorkingDirectory, readSkills as readPublicSkills } from './native-platform-public-aw.mjs';
 import { assertMixedInstallReceipt, mixedNativeInstallIntervals } from './native-platform-public-batch.mjs';
@@ -27,6 +30,35 @@ import './native-platform-opencode.test.mjs';
 import './native-platform-opencode-public.test.mjs';
 import './native-platform-codex-behavior.test.mjs';
 
+// A failed unit must release its slot, even when a sibling has not finished.
+test('bounds active qualification units and drains independent work after a failure', async () => {
+  for (const limit of [1, 2]) {
+    const runUnit = qualificationPool(limit);
+    const started = [];
+    const cleaned = [];
+    const first = Promise.withResolvers();
+    const full = Promise.withResolvers();
+    let active = 0;
+    const units = [0, 1, 2].map(id => runUnit(async () => {
+      started.push(id);
+      assert(++active <= limit);
+      if (active === limit) full.resolve();
+      try {
+        if (id === 0) await first.promise;
+        if (id === 1) throw new Error('fixture-failure');
+        return id;
+      } finally { active--; cleaned.push(id); }
+    }));
+    const results = Promise.allSettled(units);
+    await full.promise;
+    first.resolve();
+    const outcomes = await results;
+    assert.deepEqual(started, [0, 1, 2]);
+    assert.deepEqual(cleaned.sort(), [0, 1, 2]);
+    assert.deepEqual(outcomes.map(outcome => outcome.value ?? outcome.reason.message), [0, 'fixture-failure', 2]);
+  }
+});
+
 test('retains only fixed shared-provider stages before an interrupted debug record', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-codex-stage-test-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -35,9 +67,82 @@ test('retains only fixed shared-provider stages before an interrupted debug reco
   const row = (name) => JSON.stringify({ time, event: { type: 'performance:stage', message: 'private',
     data: { name, phase: 'success', durationMs: 12, detail: 'private' } } });
   await fs.writeFile(file, [row('recovery.child.plan'), row('private'), '{"partial"'].join('\n'));
-  assert.deepEqual(await readSharedProviderStages(file), { state: 'partial', records: [
+  assert.deepEqual(await readPublicAwStages(file), { state: 'partial', records: [
     { time, name: 'recovery.child.plan', phase: 'success', durationMs: 12 },
   ] });
+});
+
+// Test Value Gate: a timed-out batch can emit more than the bounded log window.
+// Preserve its final fixed progress without copying arbitrary debug content.
+test('retains the last fixed AW stages in a bounded batch debug log', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-stage-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'stages');
+  const time = '2026-11-19T00:00:00.000Z';
+  const row = name => JSON.stringify({ time, event: { type: 'performance:stage',
+    message: 'private debug message', data: { name, phase: 'success', durationMs: 12, detail: 'private detail' } } });
+  const noise = JSON.stringify({ unrelated: 'private'.repeat(100) }) + '\n';
+  await fs.writeFile(file, row('recovery.plan') + '\n' + noise.repeat(500)
+    + row('recovery.child.execute') + '\n' + '{"partial"');
+  const evidence = await readPublicAwStages(file, { retainTail: true });
+  assert.equal(evidence.state, 'limited');
+  assert.deepEqual(evidence.records, [
+    { time, name: 'recovery.plan', phase: 'success', durationMs: 12 },
+    { time, name: 'recovery.child.execute', phase: 'success', durationMs: 12 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(evidence), /private|partial"/u);
+});
+
+// Blank lines and malformed JSON mid-file must not stop subsequent retainTail reads.
+test('continues reading subsequent retainTail stages past mid-file blank and malformed lines', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-batch-stage-gap-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const time = '2026-11-19T00:00:00.000Z';
+  const row = (name, phase = 'success') => JSON.stringify({ time, event: { type: 'performance:stage',
+    message: 'private debug message', data: { name, phase, durationMs: 7, detail: 'private detail' } } });
+
+  const blankFile = path.join(root, 'blank-stages');
+  await fs.writeFile(blankFile, [row('recovery.plan', 'start'), '', '   \t ', row('recovery.child.execute'), ''].join('\n'));
+  assert.deepEqual(await readPublicAwStages(blankFile, { retainTail: true }), {
+    state: 'captured',
+    records: [
+      { time, name: 'recovery.plan', phase: 'start', durationMs: 7 },
+      { time, name: 'recovery.child.execute', phase: 'success', durationMs: 7 },
+    ],
+  });
+
+  const malformedBounded = path.join(root, 'malformed-bounded');
+  await fs.writeFile(malformedBounded, [
+    row('recovery.plan', 'start'),
+    '',
+    '{"malformed":"private-corrupt-midline"',
+    'not-json-at-all private',
+    '  ',
+    row('postcheck.inspect'),
+    '',
+  ].join('\n'));
+  const partial = await readPublicAwStages(malformedBounded, { retainTail: true });
+  assert.deepEqual(partial, {
+    state: 'partial',
+    records: [
+      { time, name: 'recovery.plan', phase: 'start', durationMs: 7 },
+      { time, name: 'postcheck.inspect', phase: 'success', durationMs: 7 },
+    ],
+  });
+  assert.doesNotMatch(JSON.stringify(partial), /private/u);
+
+  const overflowFile = path.join(root, 'malformed-overflow');
+  const noise = JSON.stringify({ unrelated: 'private'.repeat(100) }) + '\n';
+  await fs.writeFile(overflowFile, row('recovery.plan', 'start') + '\n' + noise.repeat(500)
+    + '\n{"broken-tail-midline": "private-tail"\n  \n' + row('recovery.status') + '\n' + row('postcheck.inspect') + '\n');
+  const limited = await readPublicAwStages(overflowFile, { retainTail: true });
+  assert.equal(limited.state, 'limited');
+  assert.deepEqual(limited.records, [
+    { time, name: 'recovery.plan', phase: 'start', durationMs: 7 },
+    { time, name: 'recovery.status', phase: 'success', durationMs: 7 },
+    { time, name: 'postcheck.inspect', phase: 'success', durationMs: 7 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(limited), /private|broken/u);
 });
 
 // Test Value Gate: a runner using different runtime schema bytes cannot produce
@@ -55,7 +160,13 @@ test('binds actual runtime schema bytes to the candidate', async t => {
   await fs.writeFile(schema, '{"type":"object"}\n');
   await writeCandidate(manifest, sourceSha, root);
   assert.equal((await verifyCandidate(manifest, root)).sourceSha, sourceSha);
+  const group = await qualificationGroup({ manifest, candidateRoot: root });
+  const standalone = await qualificationGroup({ candidateRoot: root });
+  await fs.writeFile(path.join(root, 'scripts/qualification/harness.mjs'), 'changed harness');
+  await assert.rejects(standalone.finish(), /candidate-content-mismatch/u);
+  await fs.unlink(path.join(root, 'scripts/qualification/harness.mjs'));
   await fs.writeFile(schema, '{"type":"string"}\n');
+  await assert.rejects(group.finish(), /candidate-content-mismatch/u);
   await assert.rejects(verifyCandidate(manifest, root), /candidate-content-mismatch/u);
 });
 
@@ -226,13 +337,15 @@ test('qualifies the selected group with the same candidate and scope requirement
   const acquire = async (platform, installRoot) => {
     acquired.push({ platform, installRoot });
     if (platform !== 'pi') throw new Error('client-install-failed');
-    return { launcher: { executable: process.execPath, prefix: [client] }, binDirectory: root };
+    const entry = path.join(installRoot, 'client.mjs');
+    await fs.copyFile(client, entry);
+    return { launcher: { executable: process.execPath, prefix: [entry] }, binDirectory: installRoot };
   };
 
   const report = await run(options('codex,pi,claude', '--mixed-native-aw'), acquire);
   assert.equal(report.candidate?.sourceSha, sourceSha);
   assert.deepEqual(report.clients.map(({ platform }) => platform), ['codex', 'pi', 'claude']);
-  assert.deepEqual(acquired.map(({ platform }) => platform), ['codex', 'pi', 'claude']);
+  assert.deepEqual(acquired.map(({ platform }) => platform).sort(), ['claude', 'codex', 'pi']);
   assert.equal(report.status, 'failed');
   assert.equal(report.acceptancePolicy.required.includes('codex-manual-skill-and-native-role-resolution'), true);
   assert.equal(report.boundary.modelRequests, 'loopback qualification fixtures only');
@@ -250,7 +363,7 @@ test('qualifies the selected group with the same candidate and scope requirement
   assert.deepEqual(second.clients.map(({ platform, status }) => [platform, status]), [
     ['copilot', 'failed'], ['grok', grokUnavailable ? 'excluded' : 'failed'], ['opencode', 'failed'],
   ]);
-  assert.deepEqual(acquired.slice(3).map(({ platform }) => platform), grokUnavailable ? ['copilot', 'opencode'] : ['copilot', 'grok', 'opencode']);
+  assert.deepEqual(acquired.slice(3).map(({ platform }) => platform).sort(), grokUnavailable ? ['copilot', 'opencode'] : ['copilot', 'grok', 'opencode']);
   assert.equal(second.status, 'failed');
   assert.equal(second.acceptancePolicy.required.includes('codex-manual-skill-and-native-role-resolution'), false);
   assert.equal(second.boundary.modelRequests, 'loopback qualification fixtures only');
@@ -588,6 +701,13 @@ test('Linux native Grok diagnostics retain a strict missing-marker failure', {
         assert(!JSON.stringify(error.qualificationMarkerRows).includes('deliberately-incorrect-marker'));
         return true;
       });
+      await assert.rejects(execute(nodeLauncher, ['-e', script], { ...options, nativeClient: 'copilot' }), error => {
+        assert.match(error.message, /lost its process marker/);
+        assert(error.qualificationMarkerRows?.length > 0);
+        assert(error.qualificationMarkerRows.every(row => row.markerMatches === false && row.commandForm));
+        assert(!JSON.stringify(error.qualificationMarkerRows).includes('deliberately-incorrect-marker'));
+        return true;
+      });
     });
   } finally {
     for (const [index, key] of keys.entries()) {
@@ -627,9 +747,87 @@ test('Darwin native execution retains query timing and strict marker failures', 
   }
 });
 
-// Test Value Gate: the approved ordinary-client contract is limited to Copilot
-// Darwin; other native clients retain their existing qualification contract.
-test('selects ordinary observation only for Copilot Darwin native commands', { timeout: 30_000 }, async () => {
+// The Linux exception is fixed to the approved version and three exact
+// inventory commands; neither a general client flag nor extra arguments suffice.
+test('limits Linux Copilot inventory observation to the approved version and commands', () => {
+  const options = { nativeClient: 'copilot', nativeClientVersion: '1.0.95' };
+  for (const arch of ['x64', 'arm64']) {
+    const host = { platform: 'linux', arch };
+    for (const kind of ['plugin', 'skill']) assert(usesCopilotInventoryObservation([kind, 'list', '--json'], options, host));
+    assert(usesCopilotInventoryObservation(['plugin', 'marketplace', 'list', '--json'], options, host));
+    for (const args of [['plugin', 'list'], ['plugin', 'list', '--json', '--extra'], ['plugin', 'install', '--json'], ['plugin', 'marketplace', 'add', '--json'], ['skill', 'run', '--json'], ['--version']]) {
+      assert.equal(usesCopilotInventoryObservation(args, options, host), false);
+    }
+    for (const patch of [{ nativeClient: 'pi' }, { nativeClientVersion: undefined }, { nativeClientVersion: '1.0.96' }]) {
+      assert.equal(usesCopilotInventoryObservation(['skill', 'list', '--json'], { ...options, ...patch }, host), false);
+      assert.equal(usesCopilotInventoryObservation(['plugin', 'marketplace', 'list', '--json'], { ...options, ...patch }, host), false);
+    }
+  }
+  for (const platform of ['darwin', 'win32']) assert.equal(usesCopilotInventoryObservation(['plugin', 'list', '--json'], options, { platform }), false);
+});
+
+test('prepareWindowsGrokBinary fails fast on version or lock integrity mismatch', async () => {
+  const { prepareWindowsGrokBinary, WINDOWS_GROK_PREPARED_VERSION } = await import('./native-platform-grok-distribution.mjs');
+  assert.equal(WINDOWS_GROK_PREPARED_VERSION, '1.0.77');
+  await assert.rejects(
+    () => prepareWindowsGrokBinary(os.tmpdir(), { name: '@xai-official/grok', version: '1.0.78', bin: { grok: 'bin/grok' } }, { packages: {} }),
+    /installed-package-identity-mismatch/u,
+  );
+  await assert.rejects(
+    () => prepareWindowsGrokBinary(os.tmpdir(), {
+      name: '@xai-official/grok', version: '1.0.77', bin: { grok: 'bin/grok' },
+      optionalDependencies: { '@xai-official/grok-win32-x64': '1.0.77' },
+    }, { packages: {} }),
+    /client-lock-integrity-mismatch/u,
+  );
+});
+
+test('detects approved Linux Copilot inventory commands including marketplace list', () => {
+  for (const args of [
+    ['plugin', 'list', '--json'],
+    ['skill', 'list', '--json'],
+    ['plugin', 'marketplace', 'list', '--json'],
+  ]) {
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.95' }, { platform: 'linux' }), true);
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.95' }, { platform: 'darwin' }), false);
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.94' }, { platform: 'linux' }), false);
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'grok', nativeClientVersion: '1.0.95' }, { platform: 'linux' }), false);
+  }
+  for (const args of [
+    ['plugin', 'install', '--json'],
+    ['plugin', 'marketplace', 'add', '--json'],
+    ['plugin', 'marketplace', 'list'],
+  ]) {
+    assert.equal(usesCopilotInventoryObservation(args, { nativeClient: 'copilot', nativeClientVersion: '1.0.95' }, { platform: 'linux' }), false);
+  }
+});
+
+test('Linux approved Copilot inventory commands use ordinary observation without changing other commands', {
+  skip: process.platform !== 'linux', timeout: 30_000,
+}, async () => {
+  await publicProcessFixture(async (options) => {
+    const script = 'console.log(JSON.stringify(process.argv.slice(1)))';
+    const launcher = { executable: process.execPath, prefix: ['-e', script, '--'] };
+    for (const args of [
+      ['plugin', 'list', '--json'],
+      ['skill', 'list', '--json'],
+      ['plugin', 'marketplace', 'list', '--json'],
+      ['plugin', 'marketplace', 'add', '--json'],
+      ['plugin', 'install', '--json'],
+    ]) {
+      const result = await execute(launcher, args, { ...options, nativeClient: 'copilot', nativeClientVersion: '1.0.95' });
+      assertCommand(result);
+      assert.deepEqual(JSON.parse(result.stdout), args);
+      const inventory = args.at(-2) === 'list';
+      assert.equal(result.containmentMode, inventory ? 'observed' : 'verified-observed');
+      assert.equal(result.gradingEvidenceAccepted, !inventory);
+      if (inventory) assert.equal(result.descendantCleanupGuaranteed, false);
+    }
+  });
+});
+
+// Other native clients retain their existing qualification contract.
+test('retains the existing Copilot Darwin native command observation', { timeout: 30_000 }, async () => {
   await publicProcessFixture(async (options) => {
     for (const nativeClient of ['copilot', 'pi']) {
       const result = await execute(nodeLauncher, ['-e', 'console.log("native observation fixture")'], { ...options, nativeClient });
@@ -983,7 +1181,13 @@ test('public AW rejects a zero-exit root that leaves an independently grouped ch
       const {spawn}=require('node:child_process');
       spawn(process.execPath,['-e','setTimeout(()=>{},5000)'],{detached:true,stdio:'ignore'}).unref();
       setTimeout(()=>process.exit(0),1400);
-    `], options), /all provider descendants must exit before completion/);
+    `], options), error => {
+      assert.match(error.message, /all provider descendants must exit before completion/);
+      assert.equal(error.result?.exitCode, 0);
+      assert.deepEqual(error.publicAwProcessFailure, { stage: 'process-execution', reason: 'process-cleanup-unconfirmed',
+        processCleanup: 'unconfirmed', leaseCleanup: 'confirmed' });
+      return true;
+    });
   });
 });
 
@@ -994,6 +1198,8 @@ test('public AW rejects timeout, output limit and cancellation despite a zero ex
       assert.match(error.message, /public-aw-process-timeout/);
       assert.equal(error.result.stdout, 'started');
       assert.equal(error.result.terminationReason, 'timeout');
+      assert.deepEqual(error.publicAwProcessFailure, { stage: 'process-result', reason: 'process-result-rejected',
+        processCleanup: 'confirmed', leaseCleanup: 'confirmed' });
       return true;
     });
     await assert.rejects(executePublicAw(nodeLauncher, ['-e', 'process.stdout.write("x".repeat(3*1024*1024));setTimeout(()=>{},10000)'],
@@ -1013,7 +1219,13 @@ test('public AW inspection preflight failure prevents command launch', posixOnly
     const marker = path.join(options.cwd, 'launched');
     await assert.rejects(executePublicAw(nodeLauncher, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'yes')`],
       options, { execFile(_command, _args, _options, callback) { callback(new Error('inspection unavailable'), ''); } }),
-    /process identity lookup failed|process marker lookup failed/);
+    error => {
+      assert.match(error.message, /process identity lookup failed|process marker lookup failed/);
+      assert.equal(error.result, undefined);
+      assert.deepEqual(error.publicAwProcessFailure, { stage: 'inspection-lease-acquire', reason: 'inspection-lease-acquisition-failed',
+        processCleanup: 'not-needed', leaseCleanup: 'unconfirmed' });
+      return true;
+    });
     await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
   });
 });
@@ -1049,8 +1261,94 @@ test('public AW lease release failure cannot become success', posixOnly, async (
         const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},10000)'],
           { env: { PATH: process.env.PATH, [name]: marker }, stdio: 'ignore' });
         const closed = once(child, 'close');
+        await once(child, 'spawn');
         return { pid: child.pid, async stop() { child.kill('SIGTERM'); await closed; throw new Error('release failed'); } };
       },
-    }), /public-aw-inspection-lease-release-failed/);
+    }), error => {
+      assert.match(error.message, /public-aw-inspection-lease-release-failed/);
+      assert.equal(error.result?.exitCode, 0);
+      assert.deepEqual(error.publicAwProcessFailure, { stage: 'inspection-lease-release', reason: 'inspection-lease-release-failed',
+        processCleanup: 'confirmed', leaseCleanup: 'unconfirmed' });
+      return true;
+    });
   });
+});
+
+// Test Value Gate: Linux shared non-procfs sampler must keep one stable sampler key
+// while forwarding shared ps eww marker rows and optional identity names to every active observer.
+test('Linux shared sampler shares one execFile identity and forwards marker rows and names to active observers', async () => {
+  const calls = [];
+  const baseExecFile = (command, args, options, callback) => {
+    calls.push({ command, args });
+    if (args[0] === 'eww') {
+      const stdout = [
+        '100 1 100 S Sun Nov 29 09:00:00 2026 node root-a AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER=11111111-1111-4111-8111-111111111111',
+        '101 100 100 S Sun Nov 29 09:00:01 2026 node child-a AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER=deliberately-incorrect-marker',
+        '200 1 200 S Sun Nov 29 09:00:00 2026 node root-b AW_AGENT_SKILL_EVAL_PROCESS_MARKER=22222222-2222-4222-8222-222222222222',
+        '201 200 200 S Sun Nov 29 09:00:01 2026 node child-b AW_AGENT_SKILL_EVAL_PROCESS_MARKER=deliberately-incorrect-marker',
+      ].join('\n');
+      callback(null, stdout, '');
+      return;
+    }
+    if (args.at(-1)?.endsWith(',ucomm=')) {
+      callback(null, '100 1 100 S Sun Nov 29 09:00:00 2026 node\n101 100 100 S Sun Nov 29 09:00:01 2026 child-a\n', '');
+      return;
+    }
+    callback(null, '200 1 200 S Sun Nov 29 09:00:00 2026\n', '');
+  };
+  const namesA = createProcessNameDiagnostic(baseExecFile);
+  const markerA = createProcessMarkerRowDiagnostic(baseExecFile);
+  const markerB = createProcessMarkerRowDiagnostic(baseExecFile, { learnMarkerEnvironmentVariable: 'AW_AGENT_SKILL_EVAL_PROCESS_MARKER' });
+  namesA.onSpawn({ pid: 100 });
+  markerA.onSpawn({ pid: 100 });
+  markerA.setMarker('AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER', '11111111-1111-4111-8111-111111111111');
+  markerB.onSpawn({ pid: 200 });
+  const samplerA = createLinuxSharedSampler(baseExecFile, { names: namesA, markerRows: markerA });
+  const samplerB = createLinuxSharedSampler(baseExecFile, { markerRows: markerB });
+  const samplerC = createLinuxSharedSampler(baseExecFile, {});
+  try {
+    assert.equal(samplerA.samplerExecFile, samplerB.samplerExecFile);
+    assert.equal(samplerB.samplerExecFile, samplerC.samplerExecFile);
+    samplerA.onSpawn();
+    samplerB.onSpawn();
+    samplerC.onSpawn();
+
+    await new Promise((resolve, reject) => {
+      samplerA.samplerExecFile('ps', ['eww', '-A', '-o', 'pid=,ppid=,pgid=,state=,lstart=,command='], { timeout: 2000 }, (err) => (err ? reject(err) : resolve()));
+    });
+    const identityStdoutWithNames = await new Promise((resolve, reject) => {
+      samplerA.samplerExecFile('ps', ['-A', '-o', 'pid=,ppid=,pgid=,state=,lstart='], { timeout: 2000 }, (err, out) => (err ? reject(err) : resolve(out)));
+    });
+    assert(!identityStdoutWithNames.includes('child-a'));
+    assert(calls.at(-1).args.at(-1).endsWith(',ucomm='));
+
+    const capturedAt = new Date(Date.now() + 1000).toISOString();
+    const rowsA = markerA.snapshot([{ rootPid: 100, reason: 'known-process-marker-missing', capturedAt,
+      affectedPids: [101], processes: [{ pid: 101, startTime: 'Sun Nov 29 09:00:01 2026' }] }]);
+    const rowsB = markerB.snapshot([{ rootPid: 200, reason: 'known-process-marker-missing', capturedAt,
+      affectedPids: [201], processes: [{ pid: 201, startTime: 'Sun Nov 29 09:00:01 2026' }] }]);
+    assert.equal(rowsA.length, 1);
+    assert.equal(rowsA[0].markerMatches, false);
+    assert(!JSON.stringify(rowsA).includes('deliberately-incorrect-marker'));
+    assert.equal(rowsB.length, 1);
+    assert.equal(rowsB[0].markerMatches, false);
+    assert(!JSON.stringify(rowsB).includes('deliberately-incorrect-marker'));
+    const hintsA = namesA.snapshot([{ rootPid: 100, reason: 'known-process-marker-missing', capturedAt,
+      affectedPids: [101], processes: [{ pid: 101, startTime: 'Sun Nov 29 09:00:01 2026' }] }]);
+    assert.equal(hintsA[0]?.processName, 'child-a');
+
+    // Once the only name observer finishes, identity queries are no longer mutated with ucomm.
+    samplerA.finishing();
+    await new Promise((resolve, reject) => {
+      samplerB.samplerExecFile('ps', ['-A', '-o', 'pid=,ppid=,pgid=,state=,lstart='], { timeout: 2000 }, (err) => (err ? reject(err) : resolve()));
+    });
+    assert.equal(calls.at(-1).args.at(-1), 'pid=,ppid=,pgid=,state=,lstart=');
+  } finally {
+    samplerA.stop();
+    samplerB.stop();
+    samplerC.stop();
+    namesA.stop();
+    markerA.stop();
+    markerB.stop();
+  }
 });

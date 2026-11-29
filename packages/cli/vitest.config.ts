@@ -31,6 +31,9 @@ const processTests = [
 ];
 const distContractTests = [
   'tests/integration/authoring-tools.test.ts',
+  'tests/integration/authoring-tools-validation.dist.test.ts',
+  'tests/integration/authoring-tools-profiles.dist.test.ts',
+  'tests/integration/authoring-tools-contracts.dist.test.ts',
 ];
 const common = {
   environment: 'node' as const,

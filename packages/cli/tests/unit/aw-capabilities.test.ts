@@ -2,12 +2,14 @@ import os from 'node:os'
 import path from 'node:path'
 
 import {
+  CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+  checkAwCapabilitySupport,
   computeAwCapabilitySetDigest,
   getAwCapabilityRegistry,
   resolvePluginRequirements,
 } from '@lesliechan721/aw-plugin-core/manifest'
 import fs from 'fs-extra'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   describeCurrentAw,
@@ -15,7 +17,13 @@ import {
   IMPLEMENTED_AW_CAPABILITIES,
 } from '../../src/commands/aw-capabilities.js'
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js'
-import { readPluginManifest } from '../../src/utils/manifest.js'
+import { CatalogProviderCompatibilityError } from '../../src/utils/catalog-public-error.js'
+import * as manifestUtils from '../../src/utils/manifest.js'
+import { catalogPathProviderInternal } from '../../src/utils/path-catalog-provider.js'
+import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js'
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js'
+
+const { readPluginManifest } = manifestUtils
 
 const tempDirs: string[] = []
 
@@ -47,6 +55,7 @@ describe('current AW executable capabilities', () => {
     ]))
     expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-suggestions.'))).toEqual(['aw.plugin-config-suggestions.v2'])
     expect(result.capabilities).toContain('aw.catalog-snapshot.v7')
+    expect(result.capabilities).toContain('aw.catalog-shared-platform-bundle.v1')
     expect(result.capabilities).toContain('aw.catalog-source.v3')
     expect(result.capabilities).toContain('aw.catalog-dev-source.v2')
     expect(result.capabilities).not.toContain('aw.catalog-context.v1')
@@ -142,5 +151,48 @@ describe('current AW executable capabilities', () => {
     const nested = path.join(root, 'nested')
     await fs.ensureDir(path.join(nested, 'aw-plugin-requirements.json'))
     await expect(discoverAwPluginRequirements(nested)).rejects.toThrow('expected a regular file')
+  })
+
+  it('throws CatalogProviderCompatibilityError when a CLI capability set lacks aw.catalog-shared-platform-bundle.v1', async () => {
+    const legacyCapabilities = IMPLEMENTED_AW_CAPABILITIES.filter(
+      (capability) => capability !== CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+    )
+    const requiredCapabilities = [
+      CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+      'aw.catalog-snapshot.v7',
+    ]
+    const support = checkAwCapabilitySupport(requiredCapabilities, legacyCapabilities)
+    expect(support).toEqual({
+      supported: false,
+      missing: [CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY],
+    })
+
+    const isolation = getCurrentSourceTestIsolation()
+    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'shared-bundle-source')
+    await createCatalogSnapshotFixture(sourceRoot)
+    const manifestPath = path.join(sourceRoot, 'catalog-manifest.json')
+    const manifest = await fs.readJson(manifestPath)
+    manifest.requires.aw.capabilities = requiredCapabilities
+    await fs.writeJson(manifestPath, manifest, { spaces: 2 })
+
+    const spy = vi.spyOn(manifestUtils, 'checkAwCapabilitySupport').mockImplementationOnce(
+      (required) => checkAwCapabilitySupport(required, legacyCapabilities),
+    )
+    try {
+      const error = await catalogPathProviderInternal.resolve({
+        id: 'team',
+        type: 'path',
+        primary: true,
+        path: sourceRoot,
+      }, { cliVersion: '1.0.0', env: isolation.env }).then(() => undefined, (reason: unknown) => reason)
+      expect(error).toBeInstanceOf(CatalogProviderCompatibilityError)
+      expect(error).toMatchObject({
+        code: 'awCapabilityUnsupported',
+        requiredCapabilities,
+        missingCapabilities: [CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY],
+      })
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 
+export const CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY = 'aw.catalog-shared-platform-bundle.v1' as const
+
 export const AW_CAPABILITY_IDS = [
   'aw.cli-output.v2',
   'aw.plugin-manifest.v4',
@@ -38,6 +40,7 @@ export const AW_CAPABILITY_IDS = [
   'aw.review-preparation.v2',
   'aw.review-inspection.v3',
   'aw.catalog-snapshot.v7',
+  CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
   'aw.self-check.v2',
   'aw.plugin-recovery.v2',
 ] as const

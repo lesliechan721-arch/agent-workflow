@@ -15,6 +15,12 @@ import {
 } from './manifest.js';
 import { readJsonFile } from './json.js';
 import { readMarketplaceManifestAtPath } from './marketplace.js';
+import {
+  hasBundlePlatformOverride,
+  resolveBundlePlatformRoot,
+  resolveCatalogBundleLayoutMode,
+  type CatalogBundleLayoutMode,
+} from '@lesliechan721/aw-plugin-core/manifest';
 import { resolveSupportedPlatforms } from './platform-support.js';
 import { scanNodeImportContract } from './plugin-script-contract.js';
 import {
@@ -153,6 +159,7 @@ async function validatePlatformManifest(
   manifest: PlatformPluginManifest,
   platform: PlatformName,
   ownerMarkerPolicy: 'reject' | 'ignore',
+  layoutMode: CatalogBundleLayoutMode,
 ): Promise<void> {
   for (const key of Object.keys(manifest)) {
     if (!['name', 'version', 'description', 'skills', 'mcpServers', 'interface'].includes(key)) {
@@ -160,12 +167,20 @@ async function validatePlatformManifest(
     }
   }
   assertStrictSemVer(manifest.version, `${platform} manifest.version`);
+  const hasOverride = await hasBundlePlatformOverride(pluginRoot, platform);
+  const expectedPrefix = layoutMode === 'legacy-expanded' || hasOverride ? `./${platform}/` : './';
   if (manifest.skills) {
-    if (platform === 'codex') await validateCodexSkillsTree(pluginRoot, manifest.skills, ownerMarkerPolicy);
-    else await validateClaudeSkillsTree(pluginRoot, manifest.skills, ownerMarkerPolicy);
+    if (layoutMode === 'shared-platform' && !hasOverride && manifest.skills.startsWith(`./${platform}/`)) {
+      throw new Error(`Invalid ${platform}.skills: pointer ${JSON.stringify(manifest.skills)} contradicts missing ./${platform} override directory.`);
+    }
+    if (platform === 'codex') await validateCodexSkillsTree(pluginRoot, manifest.skills, ownerMarkerPolicy, expectedPrefix);
+    else await validateClaudeSkillsTree(pluginRoot, manifest.skills, ownerMarkerPolicy, expectedPrefix);
   }
   if (manifest.mcpServers) {
-    await assertMcpArtifact(pluginRoot, manifest.mcpServers, `${platform}.mcpServers`, `./${platform}/`);
+    if (layoutMode === 'shared-platform' && !hasOverride && manifest.mcpServers.startsWith(`./${platform}/`)) {
+      throw new Error(`Invalid ${platform}.mcpServers: pointer ${JSON.stringify(manifest.mcpServers)} contradicts missing ./${platform} override directory.`);
+    }
+    await assertMcpArtifact(pluginRoot, manifest.mcpServers, `${platform}.mcpServers`, expectedPrefix);
   }
 }
 
@@ -225,12 +240,13 @@ async function validateClaudeSkillsTree(
   pluginRoot: string,
   relativePath: string,
   ownerMarkerPolicy: 'reject' | 'ignore',
+  expectedPrefix = './claude/',
 ): Promise<void> {
   const skillsRoot = await resolveSkillsCollectionRoot(
     pluginRoot,
     relativePath,
     'claude.skills',
-    './claude/',
+    expectedPrefix,
   );
   for (const skillName of await listSkillDirectories(skillsRoot)) {
     const skillRoot = path.join(skillsRoot, skillName);
@@ -247,12 +263,13 @@ async function validateCodexSkillsTree(
   pluginRoot: string,
   relativePath: string,
   ownerMarkerPolicy: 'reject' | 'ignore',
+  expectedPrefix = './codex/',
 ): Promise<void> {
   const skillsRoot = await resolveSkillsCollectionRoot(
     pluginRoot,
     relativePath,
     'codex.skills',
-    './codex/',
+    expectedPrefix,
   );
   for (const skillName of await listSkillDirectories(skillsRoot)) {
     const skillRoot = path.join(skillsRoot, skillName);
@@ -353,6 +370,7 @@ async function validateRuntimeBareImportResolvesInBundle(
 async function validateAwRuntimeLayout(
   pluginRoot: string,
   manifest: NormalizedPluginManifest,
+  layoutMode: CatalogBundleLayoutMode = 'shared-platform',
 ): Promise<void> {
   await validateManagedCommandSourceClosure(pluginRoot, manifest);
   if (manifest.scripts?.tests) {
@@ -362,11 +380,17 @@ async function validateAwRuntimeLayout(
     throw new Error('Invalid bundle source manifest: scripts.node.build must not be included in runtime bundle.');
   }
 
+  const validatedPortableSkillRoots = new Set<string>();
   for (const platform of resolveSupportedPlatforms(manifest)) {
     if (platform === 'codex' || platform === 'claude') continue;
-    const relativeRoot = `./${platform}/skills`;
+    const resolved = await resolveBundlePlatformRoot(pluginRoot, platform, manifest);
+    const usePlatformPrefix = layoutMode === 'legacy-expanded' || resolved.isPlatformOverride;
+    const relativeRoot = usePlatformPrefix ? `./${platform}/skills` : './skills';
+    const expectedPrefix = usePlatformPrefix ? `./${platform}/` : './';
     if (!manifest.skills && !await fs.pathExists(path.join(pluginRoot, stripDotSlash(relativeRoot)))) continue;
-    const resolvedRoot = await resolveSkillsCollectionRoot(pluginRoot, relativeRoot, `${platform}/skills`, `./${platform}/`);
+    const resolvedRoot = await resolveSkillsCollectionRoot(pluginRoot, relativeRoot, `${platform}/skills`, expectedPrefix);
+    if (validatedPortableSkillRoots.has(resolvedRoot)) continue;
+    validatedPortableSkillRoots.add(resolvedRoot);
     for (const entry of await fs.readdir(resolvedRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error(`Invalid ${platform}/skills: direct children must be regular Skill directories (${entry.name}).`);
       const skillRoot = path.join(resolvedRoot, entry.name);
@@ -561,9 +585,19 @@ function validateMarketplaceEntriesForPlatform(
 
 export async function validateBundleLayout(
   rootDir: string,
-  options?: { ownerMarkerPolicy?: 'reject' | 'ignore' },
+  options?: { ownerMarkerPolicy?: 'reject' | 'ignore'; layoutMode?: CatalogBundleLayoutMode },
 ): Promise<void> {
   const ownerMarkerPolicy = options?.ownerMarkerPolicy ?? 'reject';
+  let layoutMode = options?.layoutMode;
+  if (!layoutMode) {
+    const catalogManifestPath = path.join(rootDir, 'catalog-manifest.json');
+    if (await fs.pathExists(catalogManifestPath)) {
+      const catalogManifest = await readJsonFile<{ requires?: { aw?: { capabilities?: string[] } } }>(catalogManifestPath);
+      layoutMode = resolveCatalogBundleLayoutMode({ requires: { aw: { capabilities: catalogManifest.requires?.aw?.capabilities } } });
+    } else {
+      layoutMode = 'shared-platform';
+    }
+  }
   const [claudeMarketplace, codexMarketplace, bundledPluginNames] = await Promise.all([
     readMarketplaceManifestFromBundle(rootDir, 'claude'),
     readMarketplaceManifestFromBundle(rootDir, 'codex'),
@@ -593,7 +627,7 @@ export async function validateBundleLayout(
       manifestPath: sourceManifestPath,
       manifest: sourceManifest,
     });
-    await validateAwRuntimeLayout(pluginRoot, sourceManifest);
+    await validateAwRuntimeLayout(pluginRoot, sourceManifest, layoutMode);
 
     const supportedPlatforms = resolveSupportedPlatforms(sourceManifest);
     for (const platform of ['claude', 'codex'] as const) {
@@ -611,7 +645,7 @@ export async function validateBundleLayout(
         }
 
         const platformManifest = await readJsonFile<PlatformPluginManifest>(manifestPath);
-        await validatePlatformManifest(pluginRoot, platformManifest, platform, ownerMarkerPolicy);
+        await validatePlatformManifest(pluginRoot, platformManifest, platform, ownerMarkerPolicy, layoutMode);
         continue;
       }
 

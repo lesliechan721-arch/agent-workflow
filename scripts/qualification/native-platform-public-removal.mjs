@@ -147,3 +147,80 @@ export async function verifyFixtureRemoval(ctx, report, observed, fixture, contr
   for (const control of controls) assert.equal(await fs.readFile(control, 'utf8'), 'Owned independently of AW.\n');
   record.foreignControls = [...controls].map(control => location(ctx, control));
 }
+
+export async function verifyBatchFixtureRemoval(ctx, report, observed, fixtures, controls, remainingRoots) {
+  if (!fixtures.length) return;
+  const prepared = [];
+  for (const fixture of fixtures) {
+    const id = fixture.id;
+    const prior = targetOf(observed, ctx, id);
+    const directory = nativePackage(prior);
+    let before;
+    if (routes[ctx.platform] && directory) {
+      assert(beneath(ctx.root, directory));
+      const original = prior.deploymentObservations.map(r => r.after).find(state => state.nativeIdentity?.sourceLocation === directory);
+      assert.equal(original.ownership, 'aw');
+      const contributions = new Set(fixture.installed.filter(entry => ctx.platform === 'codex' && entry.kind === 'agent')
+        .map(entry => path.join(ctx.root, entry.path)).filter(file => !beneath(directory, file)));
+      before = { physicalKey: original.physicalKey, directory, digest: await packageDigest(directory), contributions };
+      await foreignControl(ctx, path.dirname(directory), controls);
+    }
+    if (ctx.platform === 'codex') {
+      for (const entry of fixture.installed.filter(item => item.kind === 'agent')) {
+        await foreignControl(ctx, path.dirname(path.join(ctx.root, entry.path)), controls);
+      }
+    }
+    prepared.push({ fixture, id, directory, before });
+  }
+  const batchIds = prepared.map(item => item.id);
+  const { value: result, exitCode } = await ctx.result(['plugin', 'remove', ...batchIds, '--scope', ctx.scope, '--yes']);
+  const roots = result.data.requirements?.roots;
+  for (const { fixture, id, directory, before } of prepared) {
+    const target = result.data.targetResults?.find(row => row.pluginId === id && row.scope === ctx.scope && row.target === ctx.platform);
+    const record = { id, exitCode, status: result.status, diagnostics: result.diagnostics.map(item => item.code), rootsAfter: roots, execution: target?.execution, plans: removalEvidence(ctx, target), files: [],
+      ...(before ? { packageBefore: { directory: location(ctx, directory), digest: before.digest } } : {}) };
+    report.removals.push(record);
+    assert.equal(exitCode, 0, id + ': batch remove failed');
+    assert.equal(result.status, 'success');
+    assert.deepEqual(roots?.toSorted(), [...remainingRoots].sort(), id + ': batch remove must revoke only requested roots');
+    assert.deepEqual(result.data.remainingTargets, []);
+    const retained = confirmedSharedRetention({ ...ctx, id }, target, before);
+    for (const entry of fixture.installed) {
+      const file = path.join(ctx.root, entry.path);
+      const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      const fact = { path: entry.path, kind: entry.kind, observed: stat ? 'present' : 'absent' };
+      record.files.push(fact);
+      if (!stat) continue;
+      assert(retained && beneath(directory, file), id + ': unexpected surviving file ' + entry.path);
+      assert(stat.isFile() && !stat.isSymbolicLink());
+      fact.sha256 = sha256(await fs.readFile(file));
+      assert.equal(fact.sha256, entry.sha256, id + ': retained component bytes changed');
+    }
+    if (retained) {
+      const { runNativeCli } = await import('../../packages/cli/dist/src/utils/native-cli.js');
+      const pluginName = id.split('/')[1];
+      const native = { ...ctx, pluginName, async command(args, cwd) {
+        let command = ctx.platform;
+        if (process.platform === 'win32' && ctx.platform === 'copilot') {
+          const { resolveWindowsNpmCommand } = await import('../../packages/cli/dist/src/utils/windows-npm-shim.js');
+          const { bin, package: packageName } = clients.copilot;
+          const launcher = await resolveWindowsNpmCommand({ command: bin, binName: bin, packageName, cwd, env: ctx.env });
+          command = launcher.command;
+          args = [...launcher.argsPrefix, ...args];
+        }
+        const output = await runNativeCli({ command, args, cwd, env: ctx.env, timeoutMs: 30_000 });
+        assert.equal(output.exitCode, 0, id + ': native scope lookup failed');
+        return output;
+      } };
+      const neutral = path.join(ctx.root, 'neutral-removal');
+      await fs.mkdir(neutral, { recursive: true });
+      const options = { active: false, version: fixture.id === report.updated.id ? '0.1.2' : '0.1.1' };
+      record.activeAfter = { target: await readPublicNativeState(native, ctx.project, 1, options),
+        neutral: await readPublicNativeState(native, neutral, 1, options) };
+      record.retainedPackageDigest = await packageDigest(directory);
+      assert.equal(record.retainedPackageDigest, before.digest);
+    }
+    record.foreignControls = [...controls].map(control => location(ctx, control));
+  }
+  for (const control of controls) assert.equal(await fs.readFile(control, 'utf8'), 'Owned independently of AW.\n');
+}

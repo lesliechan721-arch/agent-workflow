@@ -30,7 +30,7 @@ Codex 使用 CODEX_HOME，缺省用户 .codex；Claude 使用 CLAUDE_CONFIG_DIR�
 
 数字门槛是必要接口条件，不是完整运行资格。所有组件使用同一确定性平台基线，不要求版本等于历史实测值。作者 profile ID 为平台 ID 与接口基线拼接（如 codex:0.155.0），不含 OS、架构或取证版本。本机存在任一可用入口即可采用该能力基线，若无可用入口则按缺失、不支持或未知原因报告。无需 CLI 且没有必要版本门槛的目录路由，身份和接口已确认时可 available，另显示版本未知；代码扩展仍检查实际 runtime API。Copilot 官方版本句末的单个句点只在完整品牌行内规范化，随后仍走严格版本解析；其他客户端和非法版本不放宽。历史记录未覆盖的 OS、产品面、消费者或子能力仍缺少实测证据，不由相邻版本或文档推定运行成功。Pi 的 npm JS 入口每次运行原生版本 probe。仅在原生输出为 `1.5.0`、元数据为 `@earendil-works/pi-coding-agent@1.5.0` 且 `bin.pi` 精确指向本次 `dist/bundle/cli.js` 时省去重复 help。元数据读取有界，不是发布者签名；缺失、损坏、不匹配或越界时回到原帮助身份 probe，不缓存版本或降低最低版本条件。
 
-Windows 上的 Copilot CLI、Windows x64 和 arm64 上的 Antigravity CLI，以及 Windows x64 上的 Grok Build，各自在发现时共享一次 5 秒的版本查询启动余量。每个入口的首次 `--version` 在 5 秒基础时限上加上剩余余量，最多可连续运行 10 秒。提前返回时只扣除超出基础时限的部分，剩余时间供后续入口使用。执行器报告探测超时会耗尽该余量。Antigravity 和 Grok 每个入口只执行一次版本探测。Grok 随后的插件管理和 JSON 清单接口检查各有 5 秒时限。任一查询失败时入口状态为 unknown，查询成功但缺少所需命令或 `--json` 时为 unsupported。Windows x64 的 Copilot 首个 PATH 入口若耗尽 10 秒，在确认清理、探测未取消且未设置 `AW_NATIVE_CLI_TIMEOUT_MS` 时，可在同一入口及工作目录再查询一次，期限为 5 秒。共享本次发现的消费者取得同一结果。成功输出须通过客户端身份和最低版本核验，需要 `--help` 补证身份时期限为 5 秒。持续失败保留未知。
+只读版本探测与只读 JSON 清单查询由统一策略表 `packages/cli/src/platforms/read-only-retry-policy.ts`（`resolveReadOnlyProbeBudget`）控制：`--version` 基础时限为 5 秒，Windows 上的 Copilot CLI、Grok Build 和 Antigravity CLI 额外享有跨多 PATH 候选共享的 5 秒余量（首候选最高 10 秒，超时耗尽余量；首个候选超时重试预算为 10 秒），其余受支持客户端及全部 POSIX 宿主首候选预算及重试预算均为 5 秒。在未设置 `AW_NATIVE_CLI_TIMEOUT_MS`（Windows 大小写无关）、未取消且已确认超时进程清理的前提下，仅首个 PATH 候选的 `--version` 允许单次重试（非首个候选不重试）；全部精确白名单只读 JSON 清单查询（Claude/Copilot 的 `plugin list --json` 与 `plugin marketplace list --json`、Codex scoped list、Grok `plugin list --json`/`inspect --json`、Antigravity `plugin list --json`）跨平台与作用域统一允许单次 5 秒重试。显式设置 `AW_NATIVE_CLI_TIMEOUT_MS` 时维持固定只读探针预算并禁用隐式重试。写操作、OpenCode `api GET --standalone` 与非 JSON 的 `pi list` 严禁重试。成功输出仍须通过客户端身份和最低版本核验，需要 `--help` 补证身份时期限为 5 秒；持续失败保留未知。
 
 Pi 的一次只读发现最多并行检查两个独立入口。每个入口先读自身版本，再按上述条件决定是否执行 help。候选与普通失败诊断保持 PATH 顺序。取消或失败时等待本批全部探测结束，优先报告未确认的进程清理错误。
 
@@ -47,7 +47,7 @@ Antigravity CLI `1.3.4` 在 Linux、macOS、Windows 的 x64/arm64 六环境取�
 
 Codex 发现复用安全 PATH/npm launcher 与 App 边界；App 内置入口须在合法 bundle/package 内，版本同样通过。macOS 检查 ~/Applications 与 /Applications；Windows 每次发现先在当前用户注册的 Main 包中查找 `OpenAI.Codex`，存在候选时核对开始菜单的精确 `<PackageFamilyName>!App`、架构和路径链，再做有界搜索。包查询失败时仍查开始菜单，有对应家族则报告发现不完整。单候选失败保留安全诊断，继续独立候选。多个产品面在同一 target 下分别保留，不以最高版本结果覆盖另一个面。
 
-Windows arm64 的 Codex 平台发现中，固定 5 秒的 `--version` 超时且已确认进程清理时，同一入口可再探测一次。每轮发现最多重试一次，每次仍为 5 秒。已配置 `AW_NATIVE_CLI_TIMEOUT_MS`、取消或清理未确认时沿用单次执行规则。重新取得的结果仍需通过身份和最低版本核验，持续失败的产品面保持未知。
+Codex 平台发现与 scoped plugin list 探测遵循上述统一只读重试策略表：首个候选 `--version` 与 scoped list 在未设置 `AW_NATIVE_CLI_TIMEOUT_MS`、未取消且已确认清理的超时后最多单次 5 秒重试；重新取得的结果仍须通过身份与最低版本核验，持续失败的产品面保持未知。Cursor 的内置 `cursor-workspace-open` `write-supplement` 在满足单计划、无 `runPreApply` 与已知 `before` 等全部前置安全条件时可进入 `canVerifyAtExecution()` 校验路径（不放行其他任意 supplement）。
 
 手动 Skill 与普通 Skill 使用同一交付路径。AW 交付完整正文和资源，并写入宿主定义的调用字段。安装按统一平台能力及现场观测产生[CLI 诊断](../../reference/cli.md#4-业务-payload-的边界)，不因缺少实测记录单独提示。以下表格保存实际取证范围，不是能力配置。[固定版本取证](../../../scripts/qualification/evidence/native-manual-skill-invocation-2026-11-20.json)
 
@@ -146,11 +146,11 @@ Antigravity Project 使用 `.agents/plugins/<pluginName>/`，因此两个范围�
 
 每个配对原生动作后，AW 只在配置完全等于固定版本预期变换时窄恢复此前的全局、全部项目与其他插件字段，并更新本次快照；失败时也只接受未改变或已知变换，遇到 stale 不覆盖外部修改。重装后再核对实际原生副本与本次冻结投影的完整摘要，原生退出 0、版本或登记存在均不能替代字节检查。失败保留 AW 源包和已核验的激活规则，以 partial/unknown 及 `nativeInstallContentPostcheckFailed` 等诊断给出恢复；不回滚包、不删除未知数据、不新建恢复 ledger，也不为其他项目新增信任。用户须先保留或处理本地数据、修复弱 owner 或安装现场，再在同一工作区显式运行许可恢复命令。
 
-Copilot 的用户配置根遵循 `COPILOT_HOME`，未设置时使用 `HOME/.copilot`。项目启用规则独立写入项目配置。原生 marketplace 的 `Local: ` 显示前缀可以解析，后续路径须为与本次 AW marketplace 精确一致的绝对路径。`plugin list --json` 可能显示尚未发布的本地 marketplace 候选。若该条目报告 `source: live`、`enabled: false`，`installedFrom` 精确匹配已确认的 marketplace，包路径确实缺席，且适用的用户、项目共享和项目本地配置都没有该插件条目，则登记判为缺席。禁用条目若已有包或配置中有显式记录，保留其登记和激活事实。来源缺失或相关配置不可读时保持未知，来源不符时保护外来内容。Windows 上，同一只读快照的 marketplace list 若因超时退出且已确认进程清理，可再运行一次同样的清单。每次执行的期限均为 5 秒。同一快照中的插件共享最终结果，持续失败时归属保持未知，已知的外来或共享归属继续保留。包已确认发布、插件已登记，且写后观察仅因市场查询超时而无法确认归属时，回执采用同一 binding 在写后重核中重新取得的完整观察。再次超时或发现其他来源时，同步保留已发布的包并报告部分完成。
+Copilot 的用户配置根遵循 `COPILOT_HOME`，未设置时使用 `HOME/.copilot`。项目启用规则独立写入项目配置。原生 marketplace 的 `Local: ` 显示前缀可以解析，后续路径须为与本次 AW marketplace 精确一致的绝对路径。`plugin list --json` 可能显示尚未发布的本地 marketplace 候选。若该条目报告 `source: live`、`enabled: false`，`installedFrom` 精确匹配已确认的 marketplace，包路径确实缺席，且适用的用户、项目共享和项目本地配置都没有该插件条目，则登记判为缺席。禁用条目若已有包或配置中有显式记录，保留其登记和激活事实。来源缺失或相关配置不可读时保持未知，来源不符时保护外来内容。只读 `plugin list --json` 与 `plugin marketplace list --json` 查询遵循统一只读重试策略表，同一只读快照中的插件共享最终结果。在 `ensure`/`reinstall` 路径中，凡有已确认生效的变更且写后观察仅因市场查询超时无法确认归属时，调用 `recheckCopilotMarketplaceTimeout` 复核；在 `remove` 且存在共享引用的保留卸载路径中，严格互斥地只调用 `checkRetainedCopilotDeactivation`，按选中的实际插件清单行核对原归属、同源登记及所选作用域的禁用状态，不先用市场重查覆盖首读证据。双重未知、其它错误、外来来源或仍启用均报告未完成，未知/共享文件不删除。
 
 Codex 本地 marketplace 登记在 Windows 上接受完整 drive/UNC 路径与对应 `\\?\` / `\\?\UNC\` 写法等价。仅统一 drive letter，目录组件及 UNC server/share 仍逐字比较；相对路径、其他设备路径、点组件、内部空组件、尾点/空格、ADS 和保留设备名均不匹配。不通过 realpath、symlink、8.3 或全串大小写折叠扩大来源归属。此比较不证明目录存在或 AW 所有，物理路径、owner、共享引用及锁内检查继续按[生命周期](lifecycle.md#ownership-与删除权限)执行。
 
-Codex 的固定 5 秒 scoped plugin list 探测在 Windows 上遇到已确认清理的超时时，可以在同一工作目录、同一入口和 marketplace 再执行一次，每次期限均为 5 秒。设置了 `AW_NATIVE_CLI_TIMEOUT_MS` 时只执行原有的单次探测。同一观察会话中的同范围消费者共享最终结果。取消、清理未确认或持续失败沿用现有诊断，缺少成功清单的范围保持未知。
+Codex scoped plugin list 与 Claude Code 只读清单（`plugin list --json` / `plugin marketplace list --json`）均遵循统一只读重试策略表，同一观察会话共享最终读回；设置 `AW_NATIVE_CLI_TIMEOUT_MS`、取消、清理未确认或持续失败沿用现有诊断，不重试写入或放宽保护。
 
 Codex Instructions 不写顶层 developer_instructions 或共享 AGENTS；角色本身的 prompt 仍属于 Agent。直接注入覆盖受支持的 Startup/Fork，接受子代理压缩后不再注入的限制。Hook 禁用、trust 或管理策略受限时保持未满足，不回退其他载体。Claude 主会话和子代理分别核验，不能用一条事件推定另一条。
 
@@ -174,7 +174,7 @@ Grok 的 `list` 提供登记信息。`inspect` 的版本须有效且与本次入
 
 刷新已登记的 User 包时，AW 在个人工作目录 `$AW_HOME/runtime/user` 核对 Grok 的两份证据。该目录在 `trusted_folders.toml` 中必须有明确同意的记录，且在同一目录运行 `grok inspect --json` 必须返回 `projectRoot: null` 和 `projectTrusted: true`。Grok 1.0.77 在没有启用 Hook 时，即使用户已拒绝该目录，也可能返回 `projectTrusted: true`。回执给出需要授权的准确目录。用户拒绝、记录缺失或无法确认时，AW 保留现有登记及原生副本。授权核实且登记精确同源、独占时，AW 才在该目录执行 `uninstall --confirm --keep-data` 和 `install --trust`，保留插件持久数据，并核对实际副本的完整摘要。最终移除使用默认卸载。刷新中途失败且登记缺失时，AW 保留新源包，回执给出恢复该来源的宿主安装参数。每次重试都重新核验现场。
 
-User 批量安装和同步会再次核对本次已确认刷新的登记、AW 源包和 Grok 实际副本。首次登记因来源授信明确受阻且原生登记未改变时，后续独立目标仍可接受本批已确认写入的独立规则，须匹配原生规则记录及含 AW 归属头的完整字节；不接受未完成的包登记、其他失败或不确定的原生变更。两种范围都允许升级包新增或移除自己的组件。已有组件的顺序与批次开始时核对，新组件的位置与写入后的原生回执核对。升级一个包后，内容未变的其他包可以返回无需改动，外来的顺序变化仍会中止后续写入。
+User 批量安装和同步会再次核对本次已确认刷新的登记、AW 源包和 Grok 实际副本。首次登记因来源授信明确受阻且原生登记未改变时，后续独立目标仍可接受本批已确认写入的独立规则，须匹配原生规则记录及含 AW 归属头的完整字节；不接受未完成的包登记、其他失败或不确定的原生变更。两种范围都允许升级包新增或移除自己的组件。已有组件的顺序与批次开始时核对，新组件的位置与写入后的原生回执核对。升级一个包后，内容未变的其他包可以返回无需改动，外来的顺序变化仍会中止后续写入。User 批量移除同样在同一次操作会话中核销前序已确认的卸载、仅变更 `[plugins]` 列表的 `disable` 配置改写、自有规则删除与离线权限撤回；已禁用包和存在兼容层重叠的包按精确原生安装根核销并保留兼容内容，半途失败、外源变更或剩余登记顺序漂移仍中止后续移除。
 
 ### 平台权限投影
 

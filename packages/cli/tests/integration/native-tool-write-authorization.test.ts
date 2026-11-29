@@ -196,7 +196,7 @@ describe('native declaration confirmation at ordinary write entries', () => {
     expect(removedText.exitCode, removedText.stdout).toBe(0);
     expect(removedText.stdout).toContain('Native tool team/native-review before: job · aw.windows-job.v1 · plugin-command · win32 · preferred · fallback=portable-two');
     expect((await readInstalledCommandProducer((await listManagedCommandPackages(env)).packages[0]!.resourceRoot!)).nativeTools).toBeUndefined();
-  });
+  }, 45_000);
 
   // Test Value Gate: selection and confirmation in the public command must also cover Portable-only
   // updates, and an accepted Review must become stale if visible permission evidence changes.

@@ -95,16 +95,26 @@ afterEach(async () => {
 describe('build smoke', () => {
   const root = repoRoot();
 
-  it.each(['claude', 'codex'])('ships the current %s Eval Runner bundle', async (platform) => {
+  it.each(['claude', 'codex'] as const)('ships the current %s Eval Runner bundle', async (platform) => {
     const snapshot = await requireBuildSnapshot();
-    const runnerRoot = path.join(
-      snapshot.catalogOutputRoot,
-      'plugins',
-      'aw-skill-eval-runner',
-      platform,
-      'skills',
-      'run-aw-skill-evals',
-    );
+    const { resolveBundlePlatformRoot } = await importSmokeSnapshotModule<{
+      resolveBundlePlatformRoot: (
+        pluginRoot: string,
+        platform: string,
+        manifest: { skills?: string; mcpServers?: string },
+      ) => Promise<{ resourceRoot: string; isPlatformOverride: boolean; skillsRoot?: string }>;
+    }>(path.join(
+      snapshot.corePackageRoot ?? path.join(snapshot.root, 'packages', 'plugin-core'),
+      'dist',
+      'bundle-platform-layout.js',
+    ));
+    const pluginRoot = path.join(snapshot.catalogOutputRoot, 'plugins', 'aw-skill-eval-runner');
+    const resolved = await resolveBundlePlatformRoot(pluginRoot, platform, { skills: './skills' });
+    expect(resolved.isPlatformOverride).toBe(false);
+    await expect(fs.pathExists(path.join(pluginRoot, platform))).resolves.toBe(false);
+    await expect(fs.readJson(path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json')))
+      .resolves.toMatchObject({ skills: './skills' });
+    const runnerRoot = path.join(resolved.skillsRoot!, 'run-aw-skill-evals');
     const bundle = await assertRunnerSkillBundle(runnerRoot);
 
     expect(new Set(bundle.files)).toEqual(new Set([
@@ -324,20 +334,32 @@ describe('build smoke', () => {
     const { validateRuntimeSkillClosuresRoot } = await importSmokeSnapshotModule<{
       validateRuntimeSkillClosuresRoot: (skillsRoot: string) => Promise<void>;
     }>(path.join(snapshot.cliDistRoot, 'src', 'utils', 'runtime-skill-closure.js'));
+    const { resolveBundlePlatformRoot } = await importSmokeSnapshotModule<{
+      resolveBundlePlatformRoot: (
+        pluginRoot: string,
+        platform: string,
+        manifest: { skills?: string; mcpServers?: string },
+      ) => Promise<{ resourceRoot: string; isPlatformOverride: boolean; skillsRoot?: string }>;
+    }>(path.join(
+      snapshot.corePackageRoot ?? path.join(snapshot.root, 'packages', 'plugin-core'),
+      'dist',
+      'bundle-platform-layout.js',
+    ));
     for (const [pluginName, platforms] of Object.entries(EXPECTED_PLUGIN_PLATFORMS)) {
-      const manifest = await fs.readJson(path.join(outputRoot, 'plugins', pluginName, '.agents-plugin', 'plugin.json'));
+      const pluginRoot = path.join(outputRoot, 'plugins', pluginName);
+      const manifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'));
       expect(manifest.schemaVersion).toBe(4);
       expect(new Set(manifest.platforms)).toEqual(new Set(platforms));
+      const validatedSkillRoots = new Set<string>();
       for (const platform of platforms) {
-        const skillsRoot = path.join(
-          outputRoot,
-          'plugins',
-          pluginName,
-          platform,
-          'skills',
-        );
-        if (manifest.skills) await expect(fs.pathExists(skillsRoot), `${pluginName}/${platform}`).resolves.toBe(true);
-        if (await fs.pathExists(skillsRoot)) {
+        const resolved = await resolveBundlePlatformRoot(pluginRoot, platform, manifest);
+        const skillsRoot = resolved.skillsRoot;
+        if (manifest.skills) {
+          expect(skillsRoot, `${pluginName}/${platform}`).toBeTruthy();
+          await expect(fs.pathExists(skillsRoot!), `${pluginName}/${platform}`).resolves.toBe(true);
+        }
+        if (skillsRoot && !validatedSkillRoots.has(skillsRoot) && await fs.pathExists(skillsRoot)) {
+          validatedSkillRoots.add(skillsRoot);
           await expect(
             validateRuntimeSkillClosuresRoot(skillsRoot),
             `${pluginName}/${platform}`,
@@ -349,21 +371,15 @@ describe('build smoke', () => {
       ['decision-kit', 'decision-grill'],
       ['git-toolkit', 'git-commit'],
     ]) {
+      const pluginRoot = path.join(outputRoot, 'plugins', pluginName);
+      await expect(fs.pathExists(path.join(pluginRoot, 'skills', skillName, 'SKILL.md'))).resolves.toBe(true);
+      for (const authorDirectory of ['evals', 'reports']) {
+        await expect(fs.pathExists(path.join(pluginRoot, 'skills', skillName, authorDirectory))).resolves.toBe(false);
+      }
       for (const platform of ['claude', 'codex']) {
-        await expect(fs.pathExists(path.join(
-          outputRoot, 'plugins', pluginName, platform, 'skills', skillName, 'SKILL.md',
-        ))).resolves.toBe(true);
-        for (const authorDirectory of ['evals', 'reports']) {
-          await expect(fs.pathExists(path.join(
-            outputRoot,
-            'plugins',
-            pluginName,
-            platform,
-            'skills',
-            skillName,
-            authorDirectory,
-          ))).resolves.toBe(false);
-        }
+        await expect(fs.pathExists(path.join(pluginRoot, platform))).resolves.toBe(false);
+        await expect(fs.readJson(path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json')))
+          .resolves.toMatchObject({ skills: './skills' });
       }
     }
     for (const [pluginName, skillName] of [
@@ -523,7 +539,10 @@ describe('build smoke', () => {
           contentDigest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
         }))),
     });
-    expect(catalogManifest.requires.aw.capabilities).toEqual(['aw.catalog-snapshot.v7']);
+    expect(catalogManifest.requires.aw.capabilities).toEqual([
+      'aw.catalog-shared-platform-bundle.v1',
+      'aw.catalog-snapshot.v7',
+    ]);
     expect(catalogManifest.entries.every((entry) =>
       entry.requires.aw.capabilities.includes('aw.plugin-manifest.v4'))).toBe(true);
     for (const plugin of ['agent-explore', 'agent-advisor']) {
@@ -712,10 +731,11 @@ describe('build smoke', () => {
     await expect(fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'))).resolves.toMatchObject({
       schemaVersion: 4, extensions: { nativeHooks: manifest.extensions.nativeHooks },
     });
+    await expect(fs.pathExists(path.join(pluginRoot, 'skills', 'commit', 'SKILL.md'))).resolves.toBe(true);
     for (const platform of ['claude', 'codex']) {
-      await expect(fs.pathExists(path.join(pluginRoot, platform, '.mcp.json'))).resolves.toBe(true);
+      await expect(fs.pathExists(path.join(pluginRoot, platform))).resolves.toBe(false);
       const projected = await fs.readJson(path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json'));
-      expect(projected).toMatchObject({ name: 'git-commit', skills: `./${platform}/skills`, mcpServers: `./${platform}/.mcp.json` });
+      expect(projected).toMatchObject({ name: 'git-commit', skills: './skills', mcpServers: './.mcp.json' });
       expect(projected).not.toHaveProperty('hooks');
       expect(projected).not.toHaveProperty('agents');
       await expect(fs.pathExists(path.join(pluginRoot, platform, 'hooks'))).resolves.toBe(false);

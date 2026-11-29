@@ -928,7 +928,8 @@ test('prepared bundle renders the two static Skills on every supported platform'
     path.join(context.bundleRoot, `.${context.platform}-plugin`, 'plugin.json'),
   );
   assert.equal(platformManifest.name, 'decision-kit');
-  assert.equal(platformManifest.skills, `./${context.platform}/skills`);
+  const hasPlatformOverride = await access(path.join(context.bundleRoot, context.platform)).then(() => true, () => false);
+  assert.equal(platformManifest.skills, hasPlatformOverride ? `./${context.platform}/skills` : './skills');
   const bundleManifest = await readJson(path.join(
     context.bundleRoot, '.agents-plugin', 'plugin.json',
   ));
@@ -936,12 +937,14 @@ test('prepared bundle renders the two static Skills on every supported platform'
   assert.deepEqual(bundleManifest.dependencies, ['human-content']);
 
   for (const platform of bundleManifest.platforms) {
+    const overrideSkillsRoot = path.join(context.bundleRoot, platform, 'skills');
+    const platformSkillsRoot = await access(overrideSkillsRoot).then(() => overrideSkillsRoot, () => path.join(context.bundleRoot, 'skills'));
     assert.deepEqual(
-      (await readdir(path.join(context.bundleRoot, platform, 'skills'))).sort(),
+      (await readdir(platformSkillsRoot)).sort(),
       [...requiredSkills].sort(),
     );
     for (const skillName of requiredSkills) {
-      const skillRoot = path.join(context.bundleRoot, platform, 'skills', skillName);
+      const skillRoot = path.join(platformSkillsRoot, skillName);
       const skill = await readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
       await access(path.join(skillRoot, 'README.md'));
       if (platform === 'codex') {
@@ -954,7 +957,7 @@ test('prepared bundle renders the two static Skills on every supported platform'
       // Static contract exception: an engineering-plugin reference in a standalone decision Skill creates an undeclared cross-plugin dependency; behavior test is not suitable because absence must be checked across the shipped instructions.
       assert.doesNotMatch(skill, /\bdev-workflow\b/);
     }
-    const prototypeRoot = path.join(context.bundleRoot, platform, 'skills', 'decision-prototype');
+    const prototypeRoot = path.join(platformSkillsRoot, 'decision-prototype');
     for (const resource of [
       'assets/prototype-brief.md',
       'assets/prototype-verdict.md',

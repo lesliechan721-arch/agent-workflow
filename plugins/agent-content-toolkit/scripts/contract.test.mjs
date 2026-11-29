@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
 const root = process.env.AW_PLUGIN_ROOT;
 const windows = process.platform === 'win32';
 
+function codexSkillsRoot() {
+  const override = path.join(root, 'codex', 'skills');
+  return existsSync(override) ? override : path.join(root, 'skills');
+}
+
 function codexSkill(name) {
-  return path.join(root, 'codex', 'skills', name);
+  return path.join(codexSkillsRoot(), name);
 }
 
 function invocationPolicy(name) {
@@ -22,7 +27,7 @@ function invocationPolicy(name) {
 test('publishes one model-callable Skill with valid public metadata', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'agent-content-toolkit');
-  assert.deepEqual(readdirSync(path.join(root, 'codex', 'skills')).sort(), ['agent-content']);
+  assert.deepEqual(readdirSync(codexSkillsRoot()).sort(), ['agent-content']);
   invocationPolicy('agent-content');
 
   const skillRoot = codexSkill('agent-content');

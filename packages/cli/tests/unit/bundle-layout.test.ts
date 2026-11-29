@@ -81,6 +81,20 @@ async function createEmbeddedRootFromFixture(
   return { repoRoot, embeddedRoot };
 }
 
+async function createOverriddenEmbeddedRoot(
+  updater?: (manifest: Record<string, any>) => void,
+): Promise<{ repoRoot: string; embeddedRoot: string }> {
+  return createEmbeddedRootFromFixture((manifest) => {
+    manifest.buildConfig = {
+      fileRules: {
+        claude: { include: ['**/*'], exclude: [] },
+        codex: { include: ['**/*'], exclude: [] },
+      },
+    };
+    updater?.(manifest);
+  });
+}
+
 async function createClaudeOnlyEmbeddedRoot(): Promise<{ repoRoot: string; embeddedRoot: string }> {
   const repoRoot = await makeTempRepo();
   await updateFixturePluginManifest(repoRoot, (manifest) => {
@@ -301,22 +315,21 @@ describe('bundle layout validation', () => {
     const bundledFiles = await fs.readdir(bundledPluginRoot);
     expect(bundledFiles).not.toContain('.DS_Store');
     for (const platform of ['claude', 'codex']) {
-      await expect(fs.pathExists(path.join(
-        bundledPluginRoot,
-        platform,
-        'skills',
-        'commit',
-        'references',
-        '.DS_Store',
-      ))).resolves.toBe(false);
-      await expect(fs.readFile(path.join(
-        bundledPluginRoot,
-        platform,
-        'skills',
-        'commit',
-        '.runtime-hidden',
-      ), 'utf8')).resolves.toBe('hidden production file\n');
+      await expect(fs.pathExists(path.join(bundledPluginRoot, platform))).resolves.toBe(false);
     }
+    await expect(fs.pathExists(path.join(
+      bundledPluginRoot,
+      'skills',
+      'commit',
+      'references',
+      '.DS_Store',
+    ))).resolves.toBe(false);
+    await expect(fs.readFile(path.join(
+      bundledPluginRoot,
+      'skills',
+      'commit',
+      '.runtime-hidden',
+    ), 'utf8')).resolves.toBe('hidden production file\n');
   });
 
   it('accepts platform-filtered marketplaces that match supported plugin sets', async () => {
@@ -678,7 +691,6 @@ describe('bundle layout validation', () => {
         embeddedRoot,
         'plugins',
         'git-commit',
-        'codex',
         'skills',
         'commit',
         'agents',
@@ -699,7 +711,6 @@ describe('bundle layout validation', () => {
         embeddedRoot,
         'plugins',
         'git-commit',
-        'codex',
         'skills',
         'commit',
         'agents',
@@ -720,7 +731,6 @@ describe('bundle layout validation', () => {
       embeddedRoot,
       'plugins',
       'git-commit',
-      'claude',
       'skills',
       'commit',
       'SKILL.md',
@@ -744,7 +754,6 @@ describe('bundle layout validation', () => {
       embeddedRoot,
       'plugins',
       'git-commit',
-      'claude',
       'skills',
       'commit',
       'SKILL.md',
@@ -777,7 +786,6 @@ describe('bundle layout validation', () => {
           embeddedRoot,
           'plugins',
           'git-commit',
-          'codex',
           'skills',
           'commit',
         ),
@@ -798,7 +806,7 @@ describe('bundle layout validation', () => {
     manifestDir,
     runtimeDir,
   ) => {
-    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const { embeddedRoot } = await createOverriddenEmbeddedRoot();
     const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const manifestPath = path.join(pluginRoot, manifestDir, 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
@@ -821,7 +829,7 @@ describe('bundle layout validation', () => {
     manifestDir,
     runtimeDir,
   ) => {
-    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const { embeddedRoot } = await createOverriddenEmbeddedRoot();
     const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const manifestPath = path.join(pluginRoot, manifestDir, 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
@@ -840,7 +848,7 @@ describe('bundle layout validation', () => {
     manifestDir,
     runtimeDir,
   ) => {
-    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const { embeddedRoot } = await createOverriddenEmbeddedRoot();
     const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const manifestPath = path.join(pluginRoot, manifestDir, 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
@@ -864,7 +872,6 @@ describe('bundle layout validation', () => {
         embeddedRoot,
         'plugins',
         'git-commit',
-        'claude',
         'skills',
       );
       await fs.chmod(skillsRoot, 0o000);
@@ -967,7 +974,7 @@ describe('bundle layout validation', () => {
   });
 
   it('rejects Claude manifest artifact paths that normalize into the Codex subtree', async () => {
-    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const { embeddedRoot } = await createOverriddenEmbeddedRoot();
     const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const manifestPath = path.join(pluginRoot, '.claude-plugin', 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
@@ -985,7 +992,7 @@ describe('bundle layout validation', () => {
   });
 
   it('rejects Codex manifest artifact paths that normalize into the Claude subtree', async () => {
-    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const { embeddedRoot } = await createOverriddenEmbeddedRoot();
     const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const manifestPath = path.join(pluginRoot, '.codex-plugin', 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
@@ -1003,7 +1010,7 @@ describe('bundle layout validation', () => {
   });
 
   it('rejects Claude manifest artifact symlinks that point into the Codex subtree', async () => {
-    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const { embeddedRoot } = await createOverriddenEmbeddedRoot();
     const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const manifestPath = path.join(pluginRoot, '.claude-plugin', 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
@@ -1021,7 +1028,7 @@ describe('bundle layout validation', () => {
   });
 
   it('rejects Codex manifest artifact symlinks that point into the Claude subtree', async () => {
-    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const { embeddedRoot } = await createOverriddenEmbeddedRoot();
     const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const manifestPath = path.join(pluginRoot, '.codex-plugin', 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
@@ -1035,6 +1042,39 @@ describe('bundle layout validation', () => {
 
     await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow(
       'Invalid codex.mcpServers: resolved target must stay inside "./codex/".',
+    );
+  });
+
+  it('rejects shared-platform manifest pointers that contradict platform override directories', async () => {
+    const { embeddedRoot } = await createEmbeddedRootFromFixture();
+    const pluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
+    const codexManifestPath = path.join(pluginRoot, '.codex-plugin', 'plugin.json');
+    const codexManifest = await fs.readJson(codexManifestPath);
+
+    await fs.writeJson(codexManifestPath, { ...codexManifest, skills: './codex/skills' }, { spaces: 2 });
+    await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow(
+      /contradicts missing \.\/codex override directory/u,
+    );
+
+    await fs.writeJson(codexManifestPath, codexManifest, { spaces: 2 });
+    await fs.copy(path.join(pluginRoot, 'skills'), path.join(pluginRoot, 'codex', 'skills'));
+    await fs.copy(path.join(pluginRoot, '.mcp.json'), path.join(pluginRoot, 'codex', '.mcp.json'));
+    await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow(
+      /expected path to start with "\.\/codex\/"/u,
+    );
+  });
+
+  it('rejects portable fallback to root ./skills in legacy-expanded mode', async () => {
+    const { embeddedRoot } = await createEmbeddedRootFromFixture((manifest) => {
+      manifest.platforms = ['codex', 'claude', 'cursor'];
+    });
+    const catalogManifestPath = path.join(embeddedRoot, 'catalog-manifest.json');
+    const catalogManifest = await fs.readJson(catalogManifestPath);
+    catalogManifest.requires.aw.capabilities = ['aw.catalog-snapshot.v7'];
+    await fs.writeJson(catalogManifestPath, catalogManifest, { spaces: 2 });
+
+    await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow(
+      'Invalid cursor/skills: "./cursor/skills" does not exist in bundle.',
     );
   });
 

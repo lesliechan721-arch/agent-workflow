@@ -172,12 +172,18 @@ export async function bundlePlugins(
         strictRequirements: options.strictRequirements,
       },
     );
+    const portableOverrideSkillRoots: string[] = [];
+    for (const platform of resolveSupportedPlatforms(result.plugin.manifest)) {
+      if (platform === 'codex' || platform === 'claude' || !result.plugin.manifest.skills) continue;
+      if (await fs.pathExists(path.join(bundledPluginRoot, platform))) {
+        portableOverrideSkillRoots.push(`./${platform}/skills`);
+      }
+    }
     const preservedRoots = [
       ...(result.plugin.manifest.command ? [result.plugin.manifest.command.sourceDir] : []),
+      ...(result.plugin.manifest.skills ? [result.plugin.manifest.skills] : []),
       ...Object.values(result.platformManifests).flatMap((manifest) => manifest.skills ?? []),
-      ...[...resolveSupportedPlatforms(result.plugin.manifest)]
-        .filter((platform) => platform !== 'codex' && platform !== 'claude' && result.plugin.manifest.skills)
-        .map((platform) => `./${platform}/skills`),
+      ...portableOverrideSkillRoots,
     ];
     await removeGeneratedEmptyDirectories(bundledPluginRoot, preservedRoots
       .map((relativePath) => path.resolve(bundledPluginRoot, relativePath)));

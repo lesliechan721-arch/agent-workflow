@@ -11,8 +11,13 @@ const invocation = new Map([
   ['publish-aw-catalog', false],
 ]);
 
+function runtimeSkillsRoot(platform) {
+  const override = path.join(root, platform, 'skills');
+  return existsSync(override) ? override : path.join(root, 'skills');
+}
+
 function runtimeSkill(platform, name) {
-  return path.join(root, platform, 'skills', name);
+  return path.join(runtimeSkillsRoot(platform), name);
 }
 
 test('publishes one AW development entry and one manual-only Publisher', () => {
@@ -25,7 +30,7 @@ test('publishes one AW development entry and one manual-only Publisher', () => {
   assert.equal(manifest.requires.aw.capabilities.includes('aw.review-publication.v1'), false);
   assert.equal(manifest.buildConfig?.runtimeExports?.some(entry => entry.name === 'review-publication-reference') ?? false, false);
   for (const platform of ['codex', 'claude']) {
-    assert.deepEqual(readdirSync(path.join(root, platform, 'skills')).sort(), [...invocation.keys()].sort());
+    assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), [...invocation.keys()].sort());
   }
 
   for (const [skill, expected] of invocation) {
