@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.88",
+  "catalogVersion": "0.1.0-beta.89",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "5837c36abc7df6ba1cbd1ba0f5508e631fa1dd39"
+    "sourceHead": "de7e8bf87cbd1accb8f31dbee905da03b2d6cb0c"
   },
   "entries": [
     {
@@ -105,7 +105,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.15",
+      "version": "0.1.0-beta.16",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -116,9 +116,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:48a65708448bf475627fc306314d3fcc929b912a0a62ce053e891674e91f79d5",
-      "manifestDigest": "sha256:3d557c7ab3c70b42eea7f761f55f26f53988dde634ad6083df3cef801fca08de",
-      "contentDigest": "sha256:7fbc4e46c9306f2251426a26054ab73e63a71282c738b75fdd9f5a70efadec27"
+      "artifactDigest": "sha256:c21ae0c47df6ed573156ef4efd04e6133d001f1a6dceb5189f2186c4a0ca38a7",
+      "manifestDigest": "sha256:e9a5db5b4a05dfc2ff34a0ae6435f36155514f1f833c23bf04ddf11de9b9f84b",
+      "contentDigest": "sha256:53463fde1d1371159d7a0e8f0be69aa2305f4b4d56f9480b69fb139b03a8a15d"
     },
     {
       "name": "agent-explore",
@@ -201,7 +201,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.20",
+      "version": "0.1.0-beta.21",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -215,9 +215,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:4ec792d85662c2604b53e212a0c20eecb0287350a0625120260a7906d6e67bac",
-      "manifestDigest": "sha256:007004a2a904580b7863e112352636bc60b32e9c3242c7becf2e0fadb5a4fc84",
-      "contentDigest": "sha256:7bea83606f8e94e7d114a70663469c3e2e97abf4c862cbbe2834654546979d2b"
+      "artifactDigest": "sha256:232cb7ccb6f3474beb29cdefe88564abb48ea7587d4e955878864221455e1459",
+      "manifestDigest": "sha256:007245c3d06a4b286bed2b6b265abb7a16930a4b5ec6f4b0fe84b905173a78d3",
+      "contentDigest": "sha256:65637e2334d4c2c12f22b5b27f7cad06458f933b5ce35fd00ef3551155e928fd"
     },
     {
       "name": "agent-subagent",
