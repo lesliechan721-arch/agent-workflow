@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import type { LinuxMarkerScan } from './linux-process-marker.js';
 
 import {
   DEFAULT_PROCESS_MARKER_ENV,
   PROCESS_TREE_IDENTITY_INTERVAL_MS,
   PROCESS_TREE_MARKER_INTERVAL_MS,
+  PROCESS_TREE_SETTLE_MS,
   cleanupUnconfirmed,
   commandFailure,
   confirmationDeadline,
@@ -63,6 +65,49 @@ export const linuxInspectionLeases = new WeakMap<ProcessTreeInspectionLease, str
 export const preLeaseMarkerQueries = new WeakMap<ProcessTreeInspectionLease, Promise<void>>();
 
 
+export async function runLinuxProcfsPreflight(
+  query: (
+    timeoutMs: number,
+    markers: Set<string>,
+    name: string,
+  ) => Promise<ProcessCommandResult<LinuxMarkerScan>>,
+  timeoutMs: number,
+  marker: string,
+  markerEnvironmentVariable: string,
+  sentinelPid: number,
+  settleMs = PROCESS_TREE_SETTLE_MS,
+): Promise<{ output: LinuxMarkerScan; attempts: number }> {
+  const verified = (scan: LinuxMarkerScan | null): scan is LinuxMarkerScan =>
+    scan !== null && scan.table.has(sentinelPid) && (scan.markerPidsByValue.get(marker)?.has(sentinelPid) ?? false);
+  let attempts = 1;
+  let preflight = await query(timeoutMs, new Set([marker]), markerEnvironmentVariable);
+  if (!verified(preflight.output)) {
+    if (settleMs > 0) await new Promise((resolve) => setTimeout(resolve, settleMs));
+    attempts += 1;
+    preflight = await query(timeoutMs, new Set([marker]), markerEnvironmentVariable);
+  }
+  if (preflight.output === null) {
+    const failure = preflight.failure;
+    const reason = failure?.reason ?? 'unknown';
+    const fields = [
+      `attempts=${attempts}`,
+      `reason=${reason}`,
+      ...(failure?.code !== undefined ? [`code=${failure.code}`] : []),
+    ];
+    throw Object.assign(
+      cleanupUnconfirmed(`Linux inspection preflight lookup failed (${fields.join(', ')}).`),
+      {
+        processTreePreflightFailure: {
+          attempts,
+          reason,
+          ...(failure?.code !== undefined ? { code: String(failure.code) } : {}),
+        },
+      },
+    );
+  }
+  return { output: preflight.output, attempts };
+}
+
 export async function acquireProcessTreeInspectionLease(
   dependencies: ProcessTreeDependencies = {},
 ): Promise<ProcessTreeInspectionLease> {
@@ -85,9 +130,18 @@ export async function acquireProcessTreeInspectionLease(
   try {
     let snapshot: PosixProcessSnapshot | null;
     if (procfs) {
-      const preflight = await queryLinuxMarkers(posixCommandTimeout(platform), new Set([marker]), markerEnvironmentVariable);
-      if (preflight.output === null) throw cleanupUnconfirmed('Linux inspection preflight lookup failed.');
-      snapshot = successfulPosixSnapshot({ platform, markerEnvironmentVariable, marker }, preflight.output, { markerLookupAttempts: 1 });
+      const preflight = await runLinuxProcfsPreflight(
+        queryLinuxMarkers,
+        posixCommandTimeout(platform),
+        marker,
+        markerEnvironmentVariable,
+        sentinel.pid,
+      );
+      snapshot = successfulPosixSnapshot(
+        { platform, markerEnvironmentVariable, marker },
+        preflight.output,
+        { markerLookupAttempts: preflight.attempts },
+      );
     } else {
       snapshot = await readPosixProcessTable(platform, dependencies.execFile ?? defaultExecFile, markerEnvironmentVariable, marker);
     }
@@ -103,7 +157,16 @@ export async function acquireProcessTreeInspectionLease(
     }
     const entry = snapshot.table.get(sentinel.pid);
     if (!entry || !snapshot.markerPids.has(sentinel.pid)) {
-      throw cleanupUnconfirmed('POSIX inspection sentinel could not be verified.');
+      throw Object.assign(
+        cleanupUnconfirmed('POSIX inspection sentinel could not be verified.'),
+        {
+          processTreePreflightFailure: {
+            attempts: snapshot.markerLookupAttempts ?? 1,
+            reason: 'sentinel-unverified',
+            ...(snapshot.unreadableMarkerPids.has(sentinel.pid) ? { code: 'SENTINEL_UNREADABLE' } : {}),
+          },
+        },
+      );
     }
     let released = false;
     const lease: ProcessTreeInspectionLease = {

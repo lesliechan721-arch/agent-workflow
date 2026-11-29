@@ -221,12 +221,19 @@ export async function executePublicAw(launcher, args, options, processTree = {})
       // sentinel preflight. Neither an exit code nor sentinel cleanup can be
       // inferred from that failure. Record only phases we actually reached.
       const cleanupFailed = error.name === 'ProviderProcessCleanupError';
+      const preflight = stage === 'inspection-lease-acquire' && error.processTreePreflightFailure
+        && typeof error.processTreePreflightFailure === 'object' ? error.processTreePreflightFailure : undefined;
       error.publicAwProcessFailure = { stage, reason: stage === 'inspection-lease-acquire'
         ? 'inspection-lease-acquisition-failed' : cleanupFailed ? 'process-cleanup-unconfirmed'
           : observationFailed ? 'process-observation-failed' : stage === 'process-result'
             ? 'process-result-rejected' : 'provider-process-threw',
         processCleanup: stage === 'inspection-lease-acquire' ? 'not-needed'
-          : cleanupConfirmed && !cleanupFailed ? 'confirmed' : 'unconfirmed' };
+          : cleanupConfirmed && !cleanupFailed ? 'confirmed' : 'unconfirmed',
+        ...(preflight ? {
+          ...(Number.isSafeInteger(preflight.attempts) ? { preflightAttempts: preflight.attempts } : {}),
+          ...(typeof preflight.reason === 'string' ? { preflightReason: preflight.reason } : {}),
+          ...(typeof preflight.code === 'string' ? { preflightCode: preflight.code } : {}),
+        } : {}) };
       const diagnostics = observation?.diagnostics ?? [];
       error.publicAwProcessDiagnostics = diagnostics.length > 1 ? [diagnostics[0], diagnostics.at(-1)] : diagnostics;
       try {

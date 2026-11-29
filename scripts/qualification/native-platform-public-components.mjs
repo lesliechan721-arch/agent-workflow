@@ -248,12 +248,20 @@ function componentProcessFailure(error, result) {
   const evidence = error?.publicAwProcessFailure;
   if (!evidence && result) return {};
   const fixed = (field, values) => values.includes(evidence?.[field]) ? evidence[field] : 'unknown';
+  const optionalFixed = (field, values) => values.includes(evidence?.[field]) ? { [field]: evidence[field] } : {};
   const cleanupStates = ['not-needed', 'confirmed', 'unconfirmed'];
+  const preflightAttempts = Number.isSafeInteger(evidence?.preflightAttempts)
+    && evidence.preflightAttempts >= 1 && evidence.preflightAttempts <= 4
+    ? { preflightAttempts: evidence.preflightAttempts } : {};
   return { processFailure: { stage: fixed('stage', ['before-launch', 'inspection-lease-acquire', 'process-execution',
     'process-result', 'inspection-lease-release']), reason: fixed('reason', ['cancelled', 'inspection-lease-acquisition-failed',
     'process-cleanup-unconfirmed', 'process-observation-failed', 'process-result-rejected', 'provider-process-threw',
     'inspection-lease-release-failed']), resultAvailable: Boolean(result),
-    processCleanup: fixed('processCleanup', cleanupStates), leaseCleanup: fixed('leaseCleanup', cleanupStates) } };
+    processCleanup: fixed('processCleanup', cleanupStates), leaseCleanup: fixed('leaseCleanup', cleanupStates),
+    ...preflightAttempts,
+    ...optionalFixed('preflightReason', ['deadline-exceeded', 'callback-error', 'sentinel-unverified', 'synchronous-error']),
+    ...optionalFixed('preflightCode', ['PROCFS_INVALID_IDENTITY', 'PROCFS_IDENTITY_CHANGED', 'PROCFS_BYTE_LIMIT',
+      'PROCFS_OBSERVER_MISSING', 'SENTINEL_UNREADABLE', 'ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'EMFILE', 'EAGAIN']) } };
 }
 
 function componentProcessEvidence(error, response) {

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 
 import * as linux from '../../src/linux-process-marker.js';
+import { runLinuxProcfsPreflight } from '../../src/process-tree-posix-sampler.js';
 import {
   acquireProcessTreeInspectionLease,
   hasOnlyZombieLinuxProcessGroupMembers,
@@ -1266,4 +1267,55 @@ it.skipIf(process.platform !== 'linux').each([false, true])('claims a replacemen
     expect(scans).toBe(4);
     expect(f.kill.mock.calls.at(-1)).toEqual([f.child, 'SIGKILL']);
   } finally { await f.close(); vi.useRealTimers(); }
+});
+
+// Test Value Gate: Linux procfs lease preflight must recover from one transient
+// scan failure (e.g. an unrelated concurrently-reaped process) while still
+// failing closed with bounded failure metadata when both attempts fail.
+it('retries a transient Linux procfs preflight failure once and reports persistent failure metadata', async () => {
+  const sentinelPid = 4242;
+  const marker = 'lease-marker';
+  const validScan: linux.LinuxMarkerScan = {
+    table: new Map([[sentinelPid, { ppid: 1, pgid: sentinelPid, state: 'S', startTime: '100' }]]),
+    markerPidsByValue: new Map([[marker, new Set([sentinelPid])]]),
+    unreadablePids: new Set(),
+  };
+  const unreadableScan: linux.LinuxMarkerScan = {
+    table: new Map([[sentinelPid, { ppid: 1, pgid: sentinelPid, state: 'S', startTime: '100' }]]),
+    markerPidsByValue: new Map(),
+    unreadablePids: new Set([sentinelPid]),
+  };
+
+  let calls = 0;
+  const recoveredFromError = await runLinuxProcfsPreflight(async () => {
+    calls += 1;
+    if (calls === 1) {
+      return { output: null, failure: { reason: 'callback-error', code: 'PROCFS_INVALID_IDENTITY' } };
+    }
+    return { output: validScan };
+  }, 2000, marker, 'AW_MARKER', sentinelPid, 0);
+  expect(recoveredFromError).toEqual({ output: validScan, attempts: 2 });
+  expect(calls).toBe(2);
+
+  calls = 0;
+  const recoveredFromUnreadable = await runLinuxProcfsPreflight(async () => {
+    calls += 1;
+    return { output: calls === 1 ? unreadableScan : validScan };
+  }, 2000, marker, 'AW_MARKER', sentinelPid, 0);
+  expect(recoveredFromUnreadable).toEqual({ output: validScan, attempts: 2 });
+  expect(calls).toBe(2);
+
+  calls = 0;
+  let failure: (Error & { processTreePreflightFailure?: unknown }) | undefined;
+  try {
+    await runLinuxProcfsPreflight(async () => {
+      calls += 1;
+      return { output: null, failure: { reason: 'deadline-exceeded' } };
+    }, 2000, marker, 'AW_MARKER', sentinelPid, 0);
+  } catch (error) {
+    failure = error as Error & { processTreePreflightFailure?: unknown };
+  }
+  expect(failure?.message).toContain('attempts=2, reason=deadline-exceeded');
+  expect(failure?.processTreePreflightFailure).toEqual({ attempts: 2, reason: 'deadline-exceeded' });
+  expect(calls).toBe(2);
 });
