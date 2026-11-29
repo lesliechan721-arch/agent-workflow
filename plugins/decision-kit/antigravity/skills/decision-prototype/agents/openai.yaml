@@ -1,6 +1,0 @@
-interface:
-  display_name: "decision-prototype"
-  short_description: "通过轻量原型取得证据与反馈。"
-  default_prompt: "使用 $decision-prototype 做一个可操作的状态模型，让我确认撤销行为并记录接受范围。"
-policy:
-  allow_implicit_invocation: true

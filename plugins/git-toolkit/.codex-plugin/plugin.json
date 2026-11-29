@@ -1,6 +1,6 @@
 {
   "name": "git-toolkit",
-  "version": "0.1.0-beta.8",
+  "version": "0.1.0-beta.9",
   "description": "提供本地 Git 提交，以及覆盖 merge、rebase 与 cherry-pick 的冲突解决与语义协调工作流。",
   "interface": {
     "displayName": "Git Toolkit",
@@ -9,5 +9,5 @@
       "Skills"
     ]
   },
-  "skills": "./codex/skills"
+  "skills": "./skills"
 }

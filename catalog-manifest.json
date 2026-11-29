@@ -1,10 +1,11 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.87",
+  "catalogVersion": "0.1.0-beta.88",
   "channel": "beta",
   "requires": {
     "aw": {
       "capabilities": [
+        "aw.catalog-shared-platform-bundle.v1",
         "aw.catalog-snapshot.v7"
       ]
     }
@@ -20,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "07ab901bd054f690546effc0ac8d0f8a4f58fbf2"
+    "sourceHead": "5837c36abc7df6ba1cbd1ba0f5508e631fa1dd39"
   },
   "entries": [
     {
@@ -104,7 +105,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.14",
+      "version": "0.1.0-beta.15",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -115,9 +116,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:75a32cec6312e41f078413320fbc44c8aaf4684ffc6e295a621c419a3346efb5",
-      "manifestDigest": "sha256:5fa2300c117a65db7bc3beeeeabf25d9642505d11f4545e0a91011e42880d8a5",
-      "contentDigest": "sha256:567694d8a00f4420ce73c0f8b9f2ef845efa5fffd9e8511cdbed3c3124ca3785"
+      "artifactDigest": "sha256:48a65708448bf475627fc306314d3fcc929b912a0a62ce053e891674e91f79d5",
+      "manifestDigest": "sha256:3d557c7ab3c70b42eea7f761f55f26f53988dde634ad6083df3cef801fca08de",
+      "contentDigest": "sha256:7fbc4e46c9306f2251426a26054ab73e63a71282c738b75fdd9f5a70efadec27"
     },
     {
       "name": "agent-explore",
@@ -200,7 +201,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.19",
+      "version": "0.1.0-beta.20",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -214,9 +215,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:712b398f3c653a2e4f7bfba82781ccd517a2691fc00fa029126178c27eded99d",
-      "manifestDigest": "sha256:057eb4437f6be70135ab1d8921430b462be92d1543fac3f72ecef93d59490a3d",
-      "contentDigest": "sha256:852af3544ca3419fcaba0e946dad05bbf2adc2a091cc83ff533045a6b017e883"
+      "artifactDigest": "sha256:4ec792d85662c2604b53e212a0c20eecb0287350a0625120260a7906d6e67bac",
+      "manifestDigest": "sha256:007004a2a904580b7863e112352636bc60b32e9c3242c7becf2e0fadb5a4fc84",
+      "contentDigest": "sha256:7bea83606f8e94e7d114a70663469c3e2e97abf4c862cbbe2834654546979d2b"
     },
     {
       "name": "agent-subagent",
@@ -245,7 +246,7 @@
           "CODEX"
         ]
       },
-      "version": "0.2.0-beta.3",
+      "version": "0.2.0-beta.4",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -273,9 +274,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:a699be6edff8f351f1772c5b62d989b5a71f3dea20446e024db09ca7cabfc2c2",
-      "manifestDigest": "sha256:8f0809ba7aa87151daec7790ca36395a44d0b2c7dab73b371094138b2bc351b0",
-      "contentDigest": "sha256:cbfaa2dd3e02854ea31176b87a77ddfafb03ef6b17781d8861cb3746d5e943f5"
+      "artifactDigest": "sha256:30ad942eb848af73df424c3073af9255a978a1fd113ad2d0b3b457401cd6dc20",
+      "manifestDigest": "sha256:9142a1749d11dfcedaa268736c28560b1f5ed14ce5e3eaa291436bb7a2434407",
+      "contentDigest": "sha256:bc5a958eb431852e339e4594aa85c56b8e432500b859c7a733272e74d28092a0"
     },
     {
       "name": "aw-development-toolkit",
@@ -298,7 +299,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.24",
+      "version": "0.1.0-beta.25",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -324,9 +325,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:1a885c8f7fa8c40b5b77cc8373f33e1b18cb147a3d501160088c3e2c77a7d972",
-      "manifestDigest": "sha256:50981eefa17ae89fa8dc4f7c31c3c869cfbcc1e5e4df4025820d7c86817d128f",
-      "contentDigest": "sha256:ad086c5422b17602d9a22433363c3dfaa7b163ecbdbb6810c5b5fd5b876d5726"
+      "artifactDigest": "sha256:f07ce0cd62767c667cc53095806277286768b1ee4af1368ba188f57d530e544e",
+      "manifestDigest": "sha256:b85f0079456569355b76fa0ba257d644e8494121bd804c64c7d4736e55d2875f",
+      "contentDigest": "sha256:7f44fa827215d11186d29fa82703abc3df800630c38094847af752770743aa12"
     },
     {
       "name": "aw-skill-eval-runner",
@@ -349,7 +350,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.13",
+      "version": "0.1.0-beta.14",
       "dependencies": [
         "agent-skill-toolkit"
       ],
@@ -364,9 +365,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:b81ceb88f4fc98add8a6327e484571031c3e81bcf5d753ffbb736f7b2150f731",
-      "manifestDigest": "sha256:c3cc80feda3e71bebe61231c435999d633d51b14fc238f4bf960bcb6d80e7dce",
-      "contentDigest": "sha256:f1dd712a321daed7d8b7f1943afc6165444b9fc9e116d8b2a77a34f093d47df0"
+      "artifactDigest": "sha256:5a6a7a2a5cd09755c194de881ec127ce5b63351b484efc47810450693632dbea",
+      "manifestDigest": "sha256:9391c6df1c8556dcb475ef5d28288c3ca954adb8b5fdd3f18df05039227b8dc3",
+      "contentDigest": "sha256:1864bacc191fc850f89576af87a8cc5d150b0d3e7383c6c3f2291294fa51f085"
     },
     {
       "name": "browser-use",
@@ -389,7 +390,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.8",
+      "version": "0.1.0-beta.9",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -401,9 +402,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:682e5b6f46537263b099124709d5be55686301cf9c8474ec13564e1884e1444c",
-      "manifestDigest": "sha256:2c69aba3ddb5724de7c6dbb32c554ef64b3d874766bb7246a0df76bb8ffb11ed",
-      "contentDigest": "sha256:982bd5f948e25332bd327293ebd0215e6c146dc054a743b547f00ad6f3ec8269"
+      "artifactDigest": "sha256:11d0804bc622bcc431a9cc8a716283a0440a00f583f7ff98c988a7d1b5e0bbbc",
+      "manifestDigest": "sha256:81e5258c9a54208143f597b16c1b4b535ff86dfe29a7bf709ce60bcfef88c8ed",
+      "contentDigest": "sha256:67693664ea3959c21de15fc98c4e1bd40bb4e1bc78faf83a9006f2de182a3d80"
     },
     {
       "name": "decision-kit",
@@ -432,7 +433,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.14",
+      "version": "0.1.0-beta.15",
       "dependencies": [
         "human-content"
       ],
@@ -445,9 +446,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:e185ae0f2abd25f5348e4992e375a47b38749ee27925e0b80ad6970e3ac4ad35",
-      "manifestDigest": "sha256:1c45a81e19f91177af4940247673b7d948d2261f4a4bf07b2f1d1f567a4a793a",
-      "contentDigest": "sha256:22e9738552b8a93f2179c01733ae9c90fc3b1710282f25d5ed383c2aaab3fe7a"
+      "artifactDigest": "sha256:ea2fe8edcfc154f0e5e646ec1c1089dd1897b4c09531fcb1c84c2ac375a296f2",
+      "manifestDigest": "sha256:b224a6d0c00311f998707d207172a2581596442292772c2f6b276d7c3623aec3",
+      "contentDigest": "sha256:b7c29046974ef994c941e86b9cbff45eb2947133eeeddcfec8a7176271fdb671"
     },
     {
       "name": "dev-workflow",
@@ -532,7 +533,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.9",
+      "version": "0.1.0-beta.10",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -543,9 +544,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:464e49803a63e1fb0f381a3cd84cdf19e01425d1377effbba933f7ea8956b9fa",
-      "manifestDigest": "sha256:1da4880d28d5cda3e74d429f2335410a921272df5da84615ef3d5dc8a0ef30d1",
-      "contentDigest": "sha256:0bcf17189978e1d11df16b59d3efd3c19c4e953cb3a82e6d315f940de71081a5"
+      "artifactDigest": "sha256:1838061582d656c64188fb2966121bf8ad280150f220f3fdd4c7a5fb9223c1e3",
+      "manifestDigest": "sha256:14978c5c512fa34a0db8deac350e79aa24996be48e26ae7b976a0a76d29da75c",
+      "contentDigest": "sha256:4f51a8cedf5edc7f70c59226a8ed67449567bed30f50f0363fa1eb91822c341a"
     },
     {
       "name": "git-toolkit",
@@ -576,7 +577,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.8",
+      "version": "0.1.0-beta.9",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -587,9 +588,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:fb587670ec2b59738fabffe7a8a33648b60bd9744c5f677463c564a0a8c85c9f",
-      "manifestDigest": "sha256:5adc7b7a399352ebd6845a9efbe8c23f69a279843ed172421d4f0293dec7b94a",
-      "contentDigest": "sha256:48b87c511cd9dde2f35c4b7c19672a77843a18b936192098908cd000b9a106f9"
+      "artifactDigest": "sha256:3087cc1a61d5130d261cbd2fc3d29c1efb7a91120acc121617480683e2ca9fcc",
+      "manifestDigest": "sha256:a01d232e0f1558cf2db859072a56316dae598df072f956b8cb9f808d0c5c69f6",
+      "contentDigest": "sha256:6f601a5d74f572d82c3a2ba5048c125a574ba0894c466b95aa45fe0010ce25fb"
     },
     {
       "name": "human-content",
@@ -618,7 +619,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.8",
+      "version": "0.1.0-beta.9",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -629,9 +630,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:7f94286f3a9319cfc587bb3a534547f192d6fe39371a8ccf7850ab54ab1d7fb4",
-      "manifestDigest": "sha256:6377c73565a18c56debadfd9bdad6ece03206942551820f2102007ebaef186ba",
-      "contentDigest": "sha256:0e49e04d389435f92ff72625ff1f6273538a247bc83a16cf8da49ff82cf89b34"
+      "artifactDigest": "sha256:1631cb4fe58337d2aab0ff1fc0e1ebc6de04c76bcd48ca419cb59ce2fea22cc0",
+      "manifestDigest": "sha256:39aa50a36205cfdab4d8e50077cf58dd951b0c88515e88a32f6ab82ca0e2a432",
+      "contentDigest": "sha256:5f6ac34365ad6fb54affb52e689999da765d3710a5cfefb582578394fc474ef9"
     }
   ]
 }
