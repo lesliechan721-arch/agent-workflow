@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { readLinuxStartupEnvironment } from './native-platform-linux-environment.mjs';
 
 const IDENTITY_COLUMNS = 'pid=,ppid=,pgid=,state=,lstart=';
+const MARKER_COLUMNS = `${IDENTITY_COLUMNS},command=`;
 const START = '(\\w{3}\\s+\\w{3}\\s+\\d{1,2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+\\d{4})';
 const identityAndName = new RegExp(`^(\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+\\S+\\s+${START})(?:[ \\t]+(.*))?$`, 'u');
 const normalizeStart = (value) => value.trim().replace(/\s+/gu, ' ');
@@ -79,10 +80,23 @@ export function createProcessNameDiagnostic(runCommand = execFile) {
   };
 }
 
+export function runProcessMarkerRowQuery(runCommand, capture, command, args, options, callback) {
+  if (command !== 'ps' || args.length !== 4 || args[0] !== 'eww' || args[1] !== '-A'
+    || args[2] !== '-o' || args[3] !== MARKER_COLUMNS) return runCommand(command, args, options, callback);
+  const queryStartedAt = new Date().toISOString();
+  return runCommand(command, args, options, (error, stdout, ...rest) => {
+    if (!error) {
+      try {
+        capture(stdout, { queryStartedAt, queryCallbackAt: new Date().toISOString(), timeout: options?.timeout });
+      } catch { /* Diagnostic parsing cannot change the original callback. */ }
+    }
+    return callback(error, stdout, ...rest);
+  });
+}
+
 // Retain only row shape from the original successful marker query. This never
 // changes that query, its callback arguments, or the observer's decision.
 export function createProcessMarkerRowDiagnostic(runCommand = execFile, configuration = {}) {
-  const markerColumns = `${IDENTITY_COLUMNS},command=`;
   const rowPattern = new RegExp(`^\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)\\s+${START}\\s+(.*)$`, 'u');
   const recent = [];
   let rootPid;
@@ -149,21 +163,21 @@ export function createProcessMarkerRowDiagnostic(runCommand = execFile, configur
       if (recent.length > 32) { recent.shift(); cacheEvictions += 1; }
     }
   }
+  function captureQuery(stdout, meta) {
+    const query = {
+      queryId: ++queryId,
+      queryStartedAt: meta.queryStartedAt,
+      queryCallbackAt: meta.queryCallbackAt,
+      ...(configuration.environmentProbe ? { queryDeadlineAt: Date.parse(meta.queryStartedAt) + meta.timeout } : {}),
+    };
+    capture(stdout, query);
+  }
   return {
+    capture: captureQuery,
     onSpawn({ pid }) { rootPid = pid; },
     setMarker(name, value) { markerName = name; marker = value; },
     execFile(command, args, options, callback) {
-      if (command !== 'ps' || args.length !== 4 || args[0] !== 'eww' || args[1] !== '-A'
-        || args[2] !== '-o' || args[3] !== markerColumns) return runCommand(command, args, options, callback);
-      const query = { queryId: ++queryId, queryStartedAt: new Date().toISOString() };
-      return runCommand(command, args, options, (error, stdout, ...rest) => {
-        if (!error) {
-          try { capture(stdout, { ...query, queryCallbackAt: new Date().toISOString(),
-            ...(configuration.environmentProbe ? { queryDeadlineAt: Date.parse(query.queryStartedAt) + options.timeout } : {}) }); }
-          catch { /* Diagnostic parsing cannot change the original callback. */ }
-        }
-        return callback(error, stdout, ...rest);
-      });
+      return runProcessMarkerRowQuery(runCommand, captureQuery, command, args, options, callback);
     },
     snapshot(diagnostics = []) {
       const first = diagnostics.find((item) => item.rootPid === rootPid && nameFailureReasons.has(item.reason));

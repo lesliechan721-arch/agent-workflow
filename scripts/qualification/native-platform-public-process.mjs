@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execute, repoRoot } from './native-platform-runtime.mjs';
-import { createProcessNameDiagnostic, createProcessMarkerRowDiagnostic, createLinuxEnvironmentDiagnostic, runProcessNameQuery } from './native-platform-process-names.mjs';
+import { createProcessNameDiagnostic, createProcessMarkerRowDiagnostic, createLinuxEnvironmentDiagnostic, runProcessNameQuery, runProcessMarkerRowQuery } from './native-platform-process-names.mjs';
 import { createMarkerIdentityConfirmationCapture } from './native-platform-marker-confirmations.mjs';
 import { createProcessQueryTimingDiagnostic } from './native-platform-process-query-timings.mjs';
 
@@ -42,6 +42,49 @@ export function createDarwinPublicProcessDiagnostics(runCommand = execFile) {
     stop() {
       group.observers.delete(observer);
       if (group.observers.size === 0) darwinSamplerGroups.delete(runCommand);
+    },
+  };
+}
+
+// Share one Linux non-procfs PosixProcessSampler across concurrent commands
+// while still forwarding shared ps outputs to each active observer's private
+// name and marker-row diagnostics.
+const linuxSamplerGroups = new WeakMap();
+export function createLinuxSharedSampler(runCommand = execFile, { names, markerRows } = {}) {
+  let group = linuxSamplerGroups.get(runCommand);
+  if (!group) {
+    const observers = new Set();
+    group = { observers, execFile(command, args, options, callback) {
+      const participants = [...observers].filter(observer => observer.sampling);
+      const forwardNames = (table) => {
+        for (const observer of observers) {
+          if (observer.sampling || participants.includes(observer)) observer.names?.capture(table);
+        }
+      };
+      const forwardMarkerRows = (stdout, meta) => {
+        for (const observer of observers) {
+          if (observer.sampling || participants.includes(observer)) observer.markerRows?.capture(stdout, meta);
+        }
+      };
+      if (participants.some(observer => observer.names)) {
+        return runProcessNameQuery(
+          (cmd, cmdArgs, cmdOpts, cb) => runProcessMarkerRowQuery(runCommand, forwardMarkerRows, cmd, cmdArgs, cmdOpts, cb),
+          forwardNames, command, args, options, callback,
+        );
+      }
+      return runProcessMarkerRowQuery(runCommand, forwardMarkerRows, command, args, options, callback);
+    } };
+    linuxSamplerGroups.set(runCommand, group);
+  }
+  const observer = { names, markerRows, sampling: false };
+  group.observers.add(observer);
+  return {
+    samplerExecFile: group.execFile,
+    onSpawn() { observer.sampling = true; },
+    finishing() { observer.sampling = false; },
+    stop() {
+      group.observers.delete(observer);
+      if (group.observers.size === 0) linuxSamplerGroups.delete(runCommand);
     },
   };
 }
@@ -106,11 +149,14 @@ export async function executePublicAw(launcher, args, options, processTree = {})
       environmentProbe: createLinuxEnvironmentDiagnostic({ deadlineAt: Date.now() + (options.timeoutMs ?? 60_000) }),
     }) : undefined;
   const confirmations = hostedDiagnostics && process.platform === 'linux' ? createMarkerIdentityConfirmationCapture() : undefined;
+  const linuxSampler = hostedDiagnostics && !procfs && process.platform === 'linux'
+    ? createLinuxSharedSampler(processTree.posixSamplerExecFile ?? processTree.execFile ?? execFile, { names, markerRows })
+    : undefined;
   const dependencies = { ...processTree, markerEnvironmentVariable: MARKER_ENV,
     enforceProcessMarker: true, enforceCooperativeProcessGroup: false,
     ...(procfs ? { linuxProcessInspection: 'procfs' } : {}),
     ...(darwin ? { posixSamplerExecFile: darwin.samplerExecFile } : {}),
-    ...(!procfs && process.platform === 'linux' && names ? { posixSamplerExecFile: processTree.posixSamplerExecFile ?? processTree.execFile ?? execFile } : {}),
+    ...(linuxSampler ? { posixSamplerExecFile: linuxSampler.samplerExecFile } : {}),
     ...(names ? { execFile: markerRows?.execFile ?? names.execFile } : {}),
     ...(confirmations ? { onLinuxMarkerIdentityConfirmation: confirmations.capture } : {}) };
   const controller = new AbortController();
@@ -139,6 +185,7 @@ export async function executePublicAw(launcher, args, options, processTree = {})
         names?.onSpawn({ pid });
         darwin?.onSpawn();
         markerRows?.onSpawn({ pid });
+        linuxSampler?.onSpawn();
         observation = observeProcessTree(pid, lease.marker, dependencies, lease);
         stopFailureListener = observation.onFailure((error) => {
           observationFailed = true;
@@ -147,6 +194,7 @@ export async function executePublicAw(launcher, args, options, processTree = {})
       },
       async terminateProcessTree({ pid }, reason) {
         darwin?.finishing();
+        linuxSampler?.finishing();
         if (!observation) throw new Error('public-aw-inspection-not-started');
         // The provider runner owns the ChildProcess handle and its fallback.
         // This hook signals only identities revalidated by the observation.
@@ -198,6 +246,7 @@ export async function executePublicAw(launcher, args, options, processTree = {})
   } finally {
     options.signal?.removeEventListener('abort', abort);
     darwin?.stop();
+    linuxSampler?.stop();
     names?.stop();
     markerRows?.stop();
     confirmations?.stop();

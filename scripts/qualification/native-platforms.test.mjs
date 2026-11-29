@@ -10,7 +10,8 @@ import { aggregateQualificationStatus, parseArgs, run, runScope, versionFrom, re
   readPublicAwEnvelope, readQualificationCodexSources, observeQualification } from './native-platforms.mjs';
 import { readPublicAwStages } from './native-platform-stage-evidence.mjs';
 import { qualificationGroup, qualificationPool } from './native-platform-qualification-group.mjs';
-import { executePublicAw } from './native-platform-public-process.mjs';
+import { createLinuxSharedSampler, executePublicAw } from './native-platform-public-process.mjs';
+import { createProcessMarkerRowDiagnostic, createProcessNameDiagnostic } from './native-platform-process-names.mjs';
 import { repoRoot, isolatedEnvironment, prepareEnvironment, renderPackage, execute, assertCommand, writeCandidate, verifyCandidate, usesCopilotInventoryObservation } from './native-platform-runtime.mjs';
 import { waitForRpcGroupExit } from './native-platform-rpc.mjs';
 import { observeNativeWorkingDirectory, readSkills as readPublicSkills } from './native-platform-public-aw.mjs';
@@ -1271,4 +1272,83 @@ test('public AW lease release failure cannot become success', posixOnly, async (
       return true;
     });
   });
+});
+
+// Test Value Gate: Linux shared non-procfs sampler must keep one stable sampler key
+// while forwarding shared ps eww marker rows and optional identity names to every active observer.
+test('Linux shared sampler shares one execFile identity and forwards marker rows and names to active observers', async () => {
+  const calls = [];
+  const baseExecFile = (command, args, options, callback) => {
+    calls.push({ command, args });
+    if (args[0] === 'eww') {
+      const stdout = [
+        '100 1 100 S Sun Nov 29 09:00:00 2026 node root-a AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER=11111111-1111-4111-8111-111111111111',
+        '101 100 100 S Sun Nov 29 09:00:01 2026 node child-a AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER=deliberately-incorrect-marker',
+        '200 1 200 S Sun Nov 29 09:00:00 2026 node root-b AW_AGENT_SKILL_EVAL_PROCESS_MARKER=22222222-2222-4222-8222-222222222222',
+        '201 200 200 S Sun Nov 29 09:00:01 2026 node child-b AW_AGENT_SKILL_EVAL_PROCESS_MARKER=deliberately-incorrect-marker',
+      ].join('\n');
+      callback(null, stdout, '');
+      return;
+    }
+    if (args.at(-1)?.endsWith(',ucomm=')) {
+      callback(null, '100 1 100 S Sun Nov 29 09:00:00 2026 node\n101 100 100 S Sun Nov 29 09:00:01 2026 child-a\n', '');
+      return;
+    }
+    callback(null, '200 1 200 S Sun Nov 29 09:00:00 2026\n', '');
+  };
+  const namesA = createProcessNameDiagnostic(baseExecFile);
+  const markerA = createProcessMarkerRowDiagnostic(baseExecFile);
+  const markerB = createProcessMarkerRowDiagnostic(baseExecFile, { learnMarkerEnvironmentVariable: 'AW_AGENT_SKILL_EVAL_PROCESS_MARKER' });
+  namesA.onSpawn({ pid: 100 });
+  markerA.onSpawn({ pid: 100 });
+  markerA.setMarker('AW_NATIVE_QUALIFICATION_PUBLIC_AW_MARKER', '11111111-1111-4111-8111-111111111111');
+  markerB.onSpawn({ pid: 200 });
+  const samplerA = createLinuxSharedSampler(baseExecFile, { names: namesA, markerRows: markerA });
+  const samplerB = createLinuxSharedSampler(baseExecFile, { markerRows: markerB });
+  const samplerC = createLinuxSharedSampler(baseExecFile, {});
+  try {
+    assert.equal(samplerA.samplerExecFile, samplerB.samplerExecFile);
+    assert.equal(samplerB.samplerExecFile, samplerC.samplerExecFile);
+    samplerA.onSpawn();
+    samplerB.onSpawn();
+    samplerC.onSpawn();
+
+    await new Promise((resolve, reject) => {
+      samplerA.samplerExecFile('ps', ['eww', '-A', '-o', 'pid=,ppid=,pgid=,state=,lstart=,command='], { timeout: 2000 }, (err) => (err ? reject(err) : resolve()));
+    });
+    const identityStdoutWithNames = await new Promise((resolve, reject) => {
+      samplerA.samplerExecFile('ps', ['-A', '-o', 'pid=,ppid=,pgid=,state=,lstart='], { timeout: 2000 }, (err, out) => (err ? reject(err) : resolve(out)));
+    });
+    assert(!identityStdoutWithNames.includes('child-a'));
+    assert(calls.at(-1).args.at(-1).endsWith(',ucomm='));
+
+    const capturedAt = new Date(Date.now() + 1000).toISOString();
+    const rowsA = markerA.snapshot([{ rootPid: 100, reason: 'known-process-marker-missing', capturedAt,
+      affectedPids: [101], processes: [{ pid: 101, startTime: 'Sun Nov 29 09:00:01 2026' }] }]);
+    const rowsB = markerB.snapshot([{ rootPid: 200, reason: 'known-process-marker-missing', capturedAt,
+      affectedPids: [201], processes: [{ pid: 201, startTime: 'Sun Nov 29 09:00:01 2026' }] }]);
+    assert.equal(rowsA.length, 1);
+    assert.equal(rowsA[0].markerMatches, false);
+    assert(!JSON.stringify(rowsA).includes('deliberately-incorrect-marker'));
+    assert.equal(rowsB.length, 1);
+    assert.equal(rowsB[0].markerMatches, false);
+    assert(!JSON.stringify(rowsB).includes('deliberately-incorrect-marker'));
+    const hintsA = namesA.snapshot([{ rootPid: 100, reason: 'known-process-marker-missing', capturedAt,
+      affectedPids: [101], processes: [{ pid: 101, startTime: 'Sun Nov 29 09:00:01 2026' }] }]);
+    assert.equal(hintsA[0]?.processName, 'child-a');
+
+    // Once the only name observer finishes, identity queries are no longer mutated with ucomm.
+    samplerA.finishing();
+    await new Promise((resolve, reject) => {
+      samplerB.samplerExecFile('ps', ['-A', '-o', 'pid=,ppid=,pgid=,state=,lstart='], { timeout: 2000 }, (err) => (err ? reject(err) : resolve()));
+    });
+    assert.equal(calls.at(-1).args.at(-1), 'pid=,ppid=,pgid=,state=,lstart=');
+  } finally {
+    samplerA.stop();
+    samplerB.stop();
+    samplerC.stop();
+    namesA.stop();
+    markerA.stop();
+    markerB.stop();
+  }
 });
