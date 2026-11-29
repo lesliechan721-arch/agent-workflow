@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { sealPermissionBatches } from './permission-batch.js';
 import { COMMAND_ROUTE_UNREACHABLE, HOST_PERMISSION_ADDITIONAL_IMPACT, publicHostPermissionResource } from '../output/component-delivery.js';
 import { createMarketplaceManifestEntry, getComponentFeatureRequirements, normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
@@ -22,6 +23,8 @@ import { cursorWorkspaceOpenCommand } from '../platforms/projection.js';
 import { grokProjectPermissionsAuthorized } from '../platforms/grok-permission-config.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { hostPermissionFingerprint, missingPermissionOwnershipWarning, pendingRelatedProjectNotices, permissionComponent, permissionOwnerContentDigest, updateHostPermissions } from '../platforms/permission-ownership.js';
+import { permissionFileFingerprint, readPermissionSidecar } from '../platforms/permission-sidecar.js';
+import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
 import type { RelatedOpenCodeProjectBatch } from '../platforms/opencode-related-permissions.js';
 import { cursorHookEntryCommand, cursorHooks } from '../platforms/cursor-workspace-hook.js';
 import { gapSupplementFiles, ownedSupplementFile, staticSupplementFiles } from '../platforms/supplement-layout.js';
@@ -148,6 +151,69 @@ interface GrokProjectRetirement {
   userSource: string;
   userContentDigest: string;
   userPhysicalKey: string;
+}
+type GrokRemoval =
+  | {
+      kind: 'package';
+      scope: 'user';
+      scopeRoot: string;
+      pluginId: string;
+      packageName: string;
+      installedRoot: string;
+      priorNativeDigest: string;
+      sourceOrderAfter: string[];
+    }
+  | {
+      kind: 'rule';
+      scope: DeploymentBinding['scope']['kind'];
+      scopeRoot: string;
+      pluginId: string;
+      rulePath: string;
+      priorInstructionDigest?: string;
+    };
+async function readOptionalUtf8(file: string): Promise<string | null> {
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return null;
+    return await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
+    return null;
+  }
+}
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function isGrokDisableConfigTransition(beforeText: string | null, afterText: string | null, packageName: string): boolean {
+  if (afterText === null || beforeText === afterText) return false;
+  try {
+    const beforeDoc = beforeText === null ? {} : getStaticTOMLValue(parseTOML(beforeText));
+    const afterDoc = getStaticTOMLValue(parseTOML(afterText));
+    if (!isPlainRecord(beforeDoc) || !isPlainRecord(afterDoc)) return false;
+    const { plugins: beforePluginsRaw, ...beforeRest } = beforeDoc;
+    const { plugins: afterPluginsRaw, ...afterRest } = afterDoc;
+    if (artifactValueDigest(beforeRest) !== artifactValueDigest(afterRest)) return false;
+    const beforePlugins = beforePluginsRaw === undefined ? {} : beforePluginsRaw;
+    const afterPlugins = afterPluginsRaw === undefined ? {} : afterPluginsRaw;
+    if (!isPlainRecord(beforePlugins) || !isPlainRecord(afterPlugins)) return false;
+    const { enabled: beforeEnabledRaw, disabled: beforeDisabledRaw, ...beforePluginRest } = beforePlugins;
+    const { enabled: afterEnabledRaw, disabled: afterDisabledRaw, ...afterPluginRest } = afterPlugins;
+    if (artifactValueDigest(beforePluginRest) !== artifactValueDigest(afterPluginRest)) return false;
+    const beforeEnabled = beforeEnabledRaw === undefined ? [] : beforeEnabledRaw;
+    const beforeDisabled = beforeDisabledRaw === undefined ? [] : beforeDisabledRaw;
+    const afterEnabled = afterEnabledRaw === undefined ? [] : afterEnabledRaw;
+    const afterDisabled = afterDisabledRaw === undefined ? [] : afterDisabledRaw;
+    if (![beforeEnabled, beforeDisabled, afterEnabled, afterDisabled].every(
+      (list) => Array.isArray(list) && list.every((entry) => typeof entry === 'string'),
+    )) return false;
+    const expectedEnabled = (beforeEnabled as string[]).filter((name) => name !== packageName);
+    const expectedDisabled = (beforeDisabled as string[]).includes(packageName)
+      ? (beforeDisabled as string[]) : [...(beforeDisabled as string[]), packageName];
+    return artifactValueDigest(afterEnabled) === artifactValueDigest(expectedEnabled)
+      && artifactValueDigest(afterDisabled) === artifactValueDigest(expectedDisabled);
+  } catch {
+    return false;
+  }
 }
 function matchesGrokComponentOrder(before: GrokOrderEntry[], after: GrokOrderEntry[], publishedRoots: ReadonlySet<string>): boolean {
   // Leave newly added or removed identities out of both sides. Every other
@@ -548,7 +614,7 @@ export class PlatformRebuildSession {
     return [...this.openCodeProjectBatches.values()].flatMap((batch) => pendingRelatedProjectNotices(batch, interrupted));
   }
   private readonly grokPermissionWrites = new Map<string, { previous: string | null; current: string | null }>();
-  private recordPermissionWrite(target: string, previous: string, current: string, host?: { previous: string | null; current: string | null }): void {
+  recordPermissionWrite(target: string, previous: string, current: string, host?: { previous: string | null; current: string | null }): void {
     const last = this.permissionWrites.get(target);
     this.permissionWrites.set(target, { previous: last?.current === previous ? last.previous : previous, current });
     if (host && host.previous !== host.current) {
@@ -556,8 +622,35 @@ export class PlatformRebuildSession {
       this.grokPermissionWrites.set(target, { previous: earlier && earlier.current === host.previous ? earlier.previous : host.previous, current: host.current });
     }
   }
+  private async recordGrokDisableConfigWrite(configPath: string, beforeText: string | null, afterText: string): Promise<void> {
+    const prevDigest = beforeText === null ? null : crypto.createHash('sha256').update(beforeText).digest('hex');
+    const nextDigest = crypto.createHash('sha256').update(afterText).digest('hex');
+    if (prevDigest !== nextDigest) {
+      const earlier = this.grokPermissionWrites.get(configPath);
+      this.grokPermissionWrites.set(configPath, {
+        previous: earlier && earlier.current === prevDigest ? earlier.previous : prevDigest,
+        current: nextDigest,
+      });
+    }
+    const sidecar = await readPermissionSidecar(this.context.env, 'grok', configPath).catch(() => undefined);
+    if (sidecar && !sidecar.unreadable && sidecar.raw !== null) {
+      const previous = permissionFileFingerprint(beforeText, sidecar.raw);
+      const current = permissionFileFingerprint(afterText, sidecar.raw);
+      if (previous !== current) {
+        const last = this.permissionWrites.get(configPath);
+        this.permissionWrites.set(configPath, { previous: last?.current === previous ? last.previous : previous, current });
+      }
+    }
+  }
   private readonly grokPublications = new Map<string, GrokPublication>();
   private readonly grokProjectRetirements = new Map<string, GrokProjectRetirement>();
+  private readonly grokRemovals = new Map<string, GrokRemoval>();
+  private readonly offlinePermissionRemovals = new Map<string, Set<string>>();
+  recordOfflinePermissionRemoval(settingsPath: string, ownerKey: string): void {
+    let owners = this.offlinePermissionRemovals.get(settingsPath);
+    if (!owners) this.offlinePermissionRemovals.set(settingsPath, owners = new Set());
+    owners.add(ownerKey);
+  }
   private readonly exclusions = new Map<string, DeploymentExclusion[]>();
   private readonly contexts = new Set<ReadContext>();
   private readonly mutableChecks = new Map<string, { physicalKey: string; marketplaceRoot: string | null;
@@ -664,6 +757,62 @@ export class PlatformRebuildSession {
       }
     }
   }
+  private recordGrokRemovals(prepared: PreparedDeployment<PlatformDriverState>, receipt: DeploymentReceipt): void {
+    const { binding, operation, evidence: { layout } } = prepared.plan;
+    const sources = receipt.after.prerequisites.nativeSources;
+    const evidence = sources?.grokScopeEvidence;
+    if (!['grok-cli', 'grok-directory'].includes(binding.route) || !['remove', 'cleanup'].includes(operation)
+      || receipt.diagnostics.some((item) => item.severity === 'error')
+      || receipt.effects.some((effect) => effect.mutation === 'possible' || ['failed', 'unknown', 'blocked', 'skipped'].includes(effect.status))
+      || sources?.observation !== 'complete' || !evidence) return;
+    const { before, removals } = prepared.driverState;
+    const priorSources = before.prerequisites.nativeSources;
+    const priorEvidence = priorSources?.grokScopeEvidence;
+    if (priorSources?.observation !== 'complete' || !priorEvidence) return;
+    const scope = binding.scope.kind;
+    const scopeRoot = binding.scope.kind === 'project' ? binding.scope.projectRoot : layout.activationPath;
+    if (binding.route === 'grok-cli' && receipt.after.registration === 'absent') {
+      const registrationId = before.nativeIdentity?.registrationId;
+      const packageName = before.nativeIdentity?.packageId;
+      const unregistered = prepared.plan.effects.some((effect) => effect.kind === 'unregister'
+        && receipt.effects.some((result) => result.id === effect.id && result.status === 'applied' && result.mutation === 'confirmed'));
+      if (unregistered && registrationId && packageName) {
+        const index = priorSources.sources.findIndex((source) =>
+          source.name === packageName && source.scope === 'user' && source.origin === 'native'
+          && path.basename(source.path) === registrationId && path.basename(path.dirname(source.path)) === 'installed-plugins');
+        const priorNativeDigest = index >= 0 ? priorEvidence.sourceDigests[index] : undefined;
+        const installedRoot = index >= 0 ? path.normalize(priorSources.sources[index]!.path) : undefined;
+        if (installedRoot && priorNativeDigest && !sources.sources.some((source) => path.normalize(source.path) === installedRoot)) {
+          this.grokRemovals.set(installedRoot, {
+            kind: 'package', scope: 'user', scopeRoot, pluginId: binding.plugin.pluginId, packageName,
+            installedRoot, priorNativeDigest,
+            sourceOrderAfter: sources.sources.map((source) => path.normalize(source.path)),
+          });
+        }
+      }
+    }
+    if (layout.supplementRoot) {
+      for (const { effectId, component } of removals) {
+        if (component.kind !== 'owned-text-file') continue;
+        const rulePath = path.normalize(component.path);
+        if (path.dirname(rulePath) !== layout.supplementRoot) continue;
+        if (!receipt.effects.some((effect) => effect.id === effectId && effect.status === 'applied' && effect.mutation === 'confirmed')) continue;
+        const priorRows = priorEvidence.instructions.filter((row) => row.rulePath === rulePath);
+        if (priorRows.length === 1 && !evidence.instructions.some((row) => row.rulePath === rulePath)) {
+          this.grokRemovals.set(rulePath, {
+            kind: 'rule', scope, scopeRoot, pluginId: binding.plugin.pluginId, rulePath,
+            priorInstructionDigest: priorRows[0]!.digest,
+          });
+        }
+      }
+    }
+  }
+  recordGrokOfflineRuleRemoval(removal: { scope: DeploymentBinding['scope']['kind']; scopeRoot: string; pluginId: string; rulePath: string }): void {
+    const rulePath = path.normalize(removal.rulePath);
+    if (!this.grokRemovals.has(rulePath)) {
+      this.grokRemovals.set(rulePath, { kind: 'rule', ...removal, rulePath });
+    }
+  }
   recordGrokProjectRetirement(projectRoot: string, project: DeploymentObservation, user: DeploymentObservation,
     removed: readonly string[]): void {
     const old = project.nativeIdentity;
@@ -694,6 +843,8 @@ export class PlatformRebuildSession {
     this.nativeEffects.clear(); this.piProjectRegisteredRoots.clear(); this.exclusions.clear();
     this.grokPublications.clear();
     this.grokProjectRetirements.clear();
+    this.grokRemovals.clear();
+    this.offlinePermissionRemovals.clear();
     this.contexts.clear(); this.mutableChecks.clear(); this.requestedOperations.clear(); this.marketplaces.clear();
     this.marketplaceTargets.clear(); this.marketplaceCandidatesFrozen = false;
   }
@@ -786,7 +937,7 @@ export class PlatformRebuildSession {
     for (const target of targets) this.marketplaceTargets.add(target);
     targets = [...this.marketplaceTargets];
     await this.freezeSharedPreApplyActions(targets);
-    await sealPermissionBatches(targets, (target) => readContext(this.context, target.identity.cwd), this.adapterFor);
+    await sealPermissionBatches(targets, (target) => readContext(this.context, target.identity.cwd), this.adapterFor, this.offlinePermissionRemovals);
     const retained = new Map(targets.flatMap((target) => (target.platformDeployment?.plans ?? [])
       .filter((plan) => plan.evidence.retainPackage).map((plan) => [plan.binding.physicalKey, plan.expected.unmet] as const)));
     for (const target of targets) for (const deployment of [...target.platformDeployment?.deployments ?? []]) {
@@ -1199,9 +1350,12 @@ export class PlatformRebuildSession {
           (item) => item.scope === binding.scope.kind && item.scopeRoot === scopeRoot && item.owner.identity.pluginId !== binding.plugin.pluginId) : [];
         const retirements = binding.route === 'grok-directory' && operation(input) === 'ensure'
           ? [...this.grokProjectRetirements.values()].filter((item) => item.projectRoot === scopeRoot) : [];
+        const removals = scopeRoot && ['remove', 'cleanup'].includes(operation(input))
+          ? [...this.grokRemovals.values()].filter(
+              (item) => item.scope === binding.scope.kind && item.scopeRoot === scopeRoot && item.pluginId !== binding.plugin.pluginId) : [];
         const baselineDigest = artifactValueDigest(mutableBaseline);
         if (artifactValueDigest(current) === baselineDigest) return true;
-        if (!scopeRoot || !publications.length && !retirements.length && !this.grokPermissionWrites.size) return false;
+        if (!scopeRoot || !publications.length && !retirements.length && !removals.length && !this.grokPermissionWrites.size) return false;
         const before = mutableBaseline.observation.prerequisites.nativeSources;
         const after = current.observation.prerequisites.nativeSources;
         const priorEvidence = before?.grokScopeEvidence;
@@ -1229,7 +1383,31 @@ export class PlatformRebuildSession {
         const orderChecks = [priorEvidence];
         const instructions = [...scopeEvidence.instructions];
         const retiredSources = new Set<string>();
+        const retiredRules = new Set<string>();
         let adjusted = permissionChanged;
+        for (const removal of removals) {
+          ctx.signal?.throwIfAborted();
+          if (removal.kind === 'package') {
+            if (removal.packageName === entry.layout.nativeIdentity.packageId) return false;
+            const priorIndex = priorPaths.indexOf(removal.installedRoot);
+            if (priorIndex < 0) continue;
+            if (priorEvidence.sourceDigests[priorIndex] !== removal.priorNativeDigest
+              || paths.includes(removal.installedRoot)
+              || await pathEvidence(removal.installedRoot) !== null) return false;
+            retiredSources.add(removal.installedRoot);
+            publishedRoots.add(removal.installedRoot);
+            adjusted = true;
+          } else {
+            const priorRows = priorEvidence.instructions.filter((row) => row.rulePath === removal.rulePath);
+            if (!priorRows.length) continue;
+            if (priorRows.length !== 1
+              || removal.priorInstructionDigest !== undefined && priorRows[0]!.digest !== removal.priorInstructionDigest
+              || instructions.some((row) => row.rulePath === removal.rulePath)
+              || await pathEvidence(removal.rulePath) !== null) return false;
+            retiredRules.add(removal.rulePath);
+            adjusted = true;
+          }
+        }
         for (const retirement of retirements) {
           const { name, projectPackage, projectDigest, userPackage, userDigest, userSource, userContentDigest, userPhysicalKey } = retirement;
           if (!priorPaths.includes(projectPackage)) continue;
@@ -1313,27 +1491,43 @@ export class PlatformRebuildSession {
         }
         ctx.signal?.throwIfAborted();
         if (!adjusted) return artifactValueDigest(current) === baselineDigest;
-        for (const { sourceOrderAfter } of publications) {
-          if (!sourceOrderAfter) continue;
-          // Sources that remained visible since the Project publication keep their receipt order.
+        for (const sourceOrderAfter of [
+          ...publications.flatMap((item) => item.sourceOrderAfter ? [item.sourceOrderAfter] : []),
+          ...removals.flatMap((item) => item.kind === 'package' ? [item.sourceOrderAfter] : []),
+        ]) {
+          // Sources that remained visible since the Project publication or User removal keep their receipt order.
           if (artifactValueDigest(sourceOrderAfter.filter((root) => paths.includes(root)))
             !== artifactValueDigest(paths.filter((root) => sourceOrderAfter.includes(root)))) return false;
         }
         // The reviewed order anchors surviving rows. Each publication's receipt
         // also anchors its new rows against later cross-package moves.
         for (const previous of orderChecks) {
-          if (!matchesGrokComponentOrder(previous.hookOrder, scopeEvidence.hookOrder, publishedRoots)
+          if (!matchesGrokComponentOrder(previous.listOrder, scopeEvidence.listOrder, publishedRoots)
+            || !matchesGrokComponentOrder(previous.hookOrder, scopeEvidence.hookOrder, publishedRoots)
             || !scopeEvidence.resourceOrder.every((order, index) => matchesGrokComponentOrder(previous.resourceOrder[index]!, order, publishedRoots))) return false;
         }
         const normalizedSources = { ...after, sources: sources.filter((_, index) => !addedSources.has(paths[index]!)),
           configurationEvidence: before.configurationEvidence, grokScopeEvidence: { ...scopeEvidence, instructions, permissionConfigs: priorEvidence.permissionConfigs,
-            permissionInventoryDigest: priorEvidence.permissionInventoryDigest, hookOrder: priorEvidence.hookOrder, resourceOrder: priorEvidence.resourceOrder,
+            permissionInventoryDigest: priorEvidence.permissionInventoryDigest, listOrder: priorEvidence.listOrder, hookOrder: priorEvidence.hookOrder,
+            resourceOrder: priorEvidence.resourceOrder,
             sourceDigests: sourceDigests.filter((_, index) => !addedSources.has(paths[index]!)) } };
         const observation = { ...current.observation, prerequisites: { ...current.observation.prerequisites, nativeSources: normalizedSources } };
-        const normalizedBefore = { ...before, sources: before.sources.filter((_, index) => !retiredSources.has(priorPaths[index]!)),
-          grokScopeEvidence: { ...priorEvidence, sourceDigests: priorEvidence.sourceDigests.filter((_, index) => !retiredSources.has(priorPaths[index]!)) } };
-        const baselineObservation = { ...mutableBaseline.observation, prerequisites: { ...mutableBaseline.observation.prerequisites,
-          nativeSources: normalizedBefore } };
+        const remainingBeforeSources = before.sources.filter((_, index) => !retiredSources.has(priorPaths[index]!));
+        const normalizedBeforeOverlaps = retiredSources.size
+          ? [...new Set(remainingBeforeSources.filter((source) => remainingBeforeSources.some((other) => other !== source && other.name === source.name))
+              .map((source) => source.name))].sort()
+          : before.overlaps;
+        const normalizedBefore = { ...before, sources: remainingBeforeSources, overlaps: normalizedBeforeOverlaps,
+          grokScopeEvidence: { ...priorEvidence,
+            sourceDigests: priorEvidence.sourceDigests.filter((_, index) => !retiredSources.has(priorPaths[index]!)),
+            instructions: retiredRules.size
+              ? priorEvidence.instructions.filter((row) => row.rulePath === null || !retiredRules.has(row.rulePath))
+              : priorEvidence.instructions } };
+        const baselineDiagnostics = before.overlaps.length > 0 && normalizedBeforeOverlaps.length === 0
+          ? mutableBaseline.observation.diagnostics.filter(({ code }) => code !== 'nativeCompatibilityOverlap')
+          : mutableBaseline.observation.diagnostics;
+        const baselineObservation = { ...mutableBaseline.observation, diagnostics: baselineDiagnostics,
+          prerequisites: { ...mutableBaseline.observation.prerequisites, nativeSources: normalizedBefore } };
         return artifactValueDigest({ ...current, observation }) === artifactValueDigest({ ...mutableBaseline, observation: baselineObservation });
       };
       const check = async (discovery?: { value: unknown }, batch?: NativeObservationBatch): ReturnType<BindingEvidenceCheck> => {
@@ -1698,6 +1892,16 @@ export class PlatformRebuildSession {
           const nativeServices = createNativeLifecycleServices(ctx, prepared.plan.evidence, peers.length ? async () => {
             for (const peer of peers) await peer.assertStable();
           } : undefined);
+          const grokDisablePackage = prepared.plan.binding.route === 'grok-cli'
+            && ['remove', 'cleanup'].includes(prepared.plan.operation)
+            && prepared.plan.effects.some((effect) => effect.kind === 'deactivate')
+            ? prepared.driverState.before.nativeIdentity?.packageId ?? prepared.driverState.identity?.packageId
+            : undefined;
+          const grokDisableConfigPath = grokDisablePackage
+            ? path.join(await canonicalizePathThroughExistingAncestor(prepared.plan.evidence.layout.activationPath), 'config.toml')
+            : undefined;
+          const grokDisableConfigBefore = grokDisableConfigPath ? await readOptionalUtf8(grokDisableConfigPath) : undefined;
+          let grokDisableConfigRecorded = false;
           try { receipt = await adapter.lifecycle.execute({ ...ctx, nativeEffects: this.nativeEffects, inspect: (binding) => adapter.inspect(ctx, binding), services: {
             ...nativeServices,
             registerMarketplace: async (binding, identity) => {
@@ -1790,6 +1994,14 @@ export class PlatformRebuildSession {
               let permissionFailure: unknown;
               const executor = locator ? { ...this.ownership, removeShared: async () => {
                 try {
+                  if (grokDisableConfigPath && grokDisablePackage && !grokDisableConfigRecorded
+                    && locator.platform === 'grok' && locator.settingsPath === grokDisableConfigPath) {
+                    const midText = await readOptionalUtf8(grokDisableConfigPath);
+                    if (midText !== null && isGrokDisableConfigTransition(grokDisableConfigBefore ?? null, midText, grokDisablePackage)) {
+                      await this.recordGrokDisableConfigWrite(grokDisableConfigPath, grokDisableConfigBefore ?? null, midText);
+                      grokDisableConfigRecorded = true;
+                    }
+                  }
                   await updateHostPermissions(ctx, locator, undefined, (previous, current, target = locator.settingsPath, host) => this.recordPermissionWrite(target, previous, current, locator.platform === 'grok' ? host : undefined), batch,
                     (notices) => {
                       for (const notice of notices) {
@@ -1867,6 +2079,18 @@ export class PlatformRebuildSession {
           // registration needs explicit trust. Account for the confirmed rule
           // bytes before considering the next target, not for the blocked package.
           this.recordGrokWrites(prepared, receipt, publication?.mutation === 'confirmed', writtenFiles, shadowedUsers.get(prepared.plan.binding.id));
+          if (grokDisableConfigPath && grokDisablePackage && !grokDisableConfigRecorded
+            && !receipt.diagnostics.some((item) => item.severity === 'error')
+            && !receipt.effects.some((effect) => effect.mutation === 'possible' || ['failed', 'unknown', 'blocked', 'skipped'].includes(effect.status))
+            && prepared.plan.effects.some((effect) => effect.kind === 'deactivate'
+              && receipt.effects.some((result) => result.id === effect.id && result.status === 'applied' && result.mutation === 'confirmed'))) {
+            const afterText = await readOptionalUtf8(grokDisableConfigPath);
+            if (afterText !== null && isGrokDisableConfigTransition(grokDisableConfigBefore ?? null, afterText, grokDisablePackage)) {
+              await this.recordGrokDisableConfigWrite(grokDisableConfigPath, grokDisableConfigBefore ?? null, afterText);
+              grokDisableConfigRecorded = true;
+            }
+          }
+          this.recordGrokRemovals(prepared, receipt);
           if (receipt.effects.some((effect) => ['failed', 'unknown', 'blocked', 'skipped'].includes(effect.status))) continue;
           const piInventoryKey = piProjectInventoryKey(prepared.plan.binding, prepared.plan.evidence.layout.activationPath);
           if (piInventoryKey && piProjectEmptyDeliveryObserved(prepared.plan.binding, prepared.driverState.before)

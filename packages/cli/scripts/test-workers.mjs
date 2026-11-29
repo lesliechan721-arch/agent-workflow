@@ -47,7 +47,7 @@ export function vitestWorkerInvocation(args, env = process.env) {
     values.set(name, [...(values.get(name) ?? []), value]);
   }
   const serial = (values.get('project') ?? []).includes('process-lifecycle') ||
-    (values.get('config') ?? []).some((value) => /^vitest\.(dist|smoke|perf|process-lock-child|intent-round-trip-child)\.config\.[cm]?[jt]s$/u.test(path.basename(value))) ||
+    (values.get('config') ?? []).some((value) => /^vitest\.(smoke|perf|process-lock-child|intent-round-trip-child)\.config\.[cm]?[jt]s$/u.test(path.basename(value))) ||
     args.some((arg) => ['--no-file-parallelism', '--fileParallelism=false', '--file-parallelism=false'].includes(arg));
   const explicit = values.get('maxWorkers')?.at(-1);
   const resolved = resolveTestWorkers({ env, explicit, serial });

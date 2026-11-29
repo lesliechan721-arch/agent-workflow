@@ -20,7 +20,7 @@ interface Participant {
 
 /** Freeze all declarations for each shared permission file after eligible targets are known. */
 export async function sealPermissionBatches(targets: readonly DesiredTarget[], context: (target: DesiredTarget) => ReadContext,
-  adapterFor: typeof getAgentPluginAdapter): Promise<void> {
+  adapterFor: typeof getAgentPluginAdapter, offlineRemovals?: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
   const files = new Map<string, Participant[]>();
   for (const target of targets) for (const deployment of target.platformDeployment?.deployments ?? []) {
     const { plan, driverState } = deployment;
@@ -46,10 +46,12 @@ export async function sealPermissionBatches(targets: readonly DesiredTarget[], c
     entries.push({ target, deployment, locator, contribution, claims });
     files.set(locator.settingsPath, entries);
   }
-  for (const entries of files.values()) {
-    const only = entries.length === 1 ? entries[0] : undefined;
+  for (const [settingsPath, entries] of files) {
+    const extraRemovals = [...(offlineRemovals?.get(settingsPath) ?? [])].sort();
+    const only = entries.length === 1 && !extraRemovals.length ? entries[0] : undefined;
     if (only?.contribution && (only.locator.platform !== 'opencode' || only.locator.projectRoot)) continue;
     const owners: PermissionBatchOwners = {};
+    for (const ownerKey of extraRemovals) owners[ownerKey] = [];
     for (const entry of entries.sort((a, b) => a.locator.ownerKey.localeCompare(b.locator.ownerKey))) owners[entry.locator.ownerKey] = entry.claims;
     for (const { target, deployment, locator, contribution, claims } of entries) {
       const { plan } = deployment;

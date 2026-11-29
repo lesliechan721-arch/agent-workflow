@@ -539,4 +539,252 @@ describe('Grok native recovery batch evidence', () => {
     expect(await fs.readFile(trace, 'utf8')).toBe(rendered);
   });
 
+  // Test Value Gate: batch User removal must account for AW's own confirmed Grok
+  // uninstall, disable config transition, offline rule/permission cleanup, and
+  // disabled/overlap packages, while still rejecting external changes between targets.
+  it.each([
+    'mixed-batch',
+    'disabled-and-overlap',
+    'perm-only-then-pkg-with-perm',
+    'tamper-installed-copy',
+    'tamper-foreign-plugin',
+    'tamper-config',
+    'tamper-foreign-rule',
+    'tamper-reorder-list',
+    'tamper-possible-mutation',
+  ] as const)('revalidates Grok User batch removal under %s', async (scenario) => {
+    installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const cwd = await fs.realpath(layout.fixtureCwd);
+    await fs.ensureDir(path.join(cwd, '.git'));
+    const catalog = path.join(cwd, 'grok-user-batch-remove-catalog');
+    const host = resolvePlatformConfigRoot('grok', { cwd, env });
+    const rulesDir = path.join(host, 'rules');
+    const configPath = path.join(host, 'config.toml');
+    const isPermScenario = scenario === 'perm-only-then-pkg-with-perm';
+    const names = isPermScenario
+      ? ['perm-only', 'pkg-perm'] as const
+      : ['alpha', 'rule-only', 'beta', 'keep'] as const;
+    for (const name of names) {
+      if (name === 'rule-only' || name === 'perm-only') continue;
+      const skill = path.join(catalog, 'plugins', name, 'skills', name);
+      await fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nUse ${name}.\n`);
+      await fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`);
+    }
+    await createDependencyCatalogSnapshotFixture(catalog, names.map((name) => ({
+      name,
+      dependencies: [],
+      configureManifest(manifest) {
+        manifest.platforms = ['grok'];
+        delete manifest.extensions;
+        if (name === 'rule-only') {
+          manifest.extensions = {
+            instructions: [{ name: 'only-rule', title: 'Only Rule', content: 'Rule only content.', coverage: ['main'] }],
+          };
+        } else if (name === 'perm-only') {
+          manifest.extensions = {
+            permissions: [{ name: 'p1', deny: ['report perm-only-a', 'report perm-only-b'] }],
+          };
+        } else if (name === 'pkg-perm') {
+          manifest.skills = './skills';
+          manifest.extensions = {
+            permissions: [{ name: 'p2', deny: ['report pkg-perm-a', 'report pkg-perm-b'] }],
+          };
+        } else {
+          manifest.skills = './skills';
+          if (name === 'beta') {
+            manifest.extensions = {
+              hooks: [{ id: 'start', event: 'session_start', feedback: 'notify', command: 'true' }],
+            };
+          }
+        }
+      },
+    })));
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] },
+      expectedDigest: config.digest,
+      env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
+    await setTargets({ cwd, env, scope: 'user' }, ['grok']);
+
+    const registered = new Map<string, { name: string; repo_key: string; path: string; source: string; status: string; version: string; enabled: boolean }>();
+    const compatDir = path.join(cwd, 'compat-claude-alpha');
+    const foreignDir = path.join(host, 'installed-plugins', 'manual-foreign');
+    const foreignRulePath = path.join(rulesDir, 'manual-foreign-rule.md');
+    let reverseList = false;
+    let firstUninstalled = false;
+    let tampered = false;
+
+    const writeGrokPluginsSection = async (enabled: string[], disabled: string[]) => {
+      const existing = await fs.pathExists(configPath) ? await fs.readFile(configPath, 'utf8') : '';
+      const stripped = existing.replace(/\n?\[plugins\][\s\S]*$/u, '').trimEnd();
+      const lines = ['[plugins]'];
+      if (enabled.length) lines.push(`enabled = [${enabled.map((n) => JSON.stringify(n)).join(', ')}]`);
+      if (disabled.length) lines.push(`disabled = [${disabled.map((n) => JSON.stringify(n)).join(', ')}]`);
+      const next = (stripped ? stripped + '\n\n' : '') + lines.join('\n') + '\n';
+      await fs.outputFile(configPath, next);
+    };
+    const syncConfigPlugins = async () => {
+      const enabled = [...registered.values()].filter((p) => p.enabled).map((p) => p.name).sort();
+      const disabled = [...registered.values()].filter((p) => !p.enabled).map((p) => p.name).sort();
+      await writeGrokPluginsSection(enabled, disabled);
+    };
+    const installCopy = async (sourcePath: string, enabled = true) => {
+      const { name, version } = await fs.readJson(path.join(sourcePath, '.grok-plugin/plugin.json')) as { name: string; version: string };
+      const key = 'local-' + name;
+      const installed = path.join(host, 'installed-plugins', key);
+      await fs.copy(sourcePath, installed);
+      registered.set(name, { name, repo_key: key, path: installed, source: sourcePath, status: 'installed', version, enabled });
+      await syncConfigPlugins();
+    };
+    if (scenario === 'disabled-and-overlap') {
+      await fs.outputJson(path.join(compatDir, '.claude-plugin/plugin.json'), { name: 'alpha', version: '2.0.0' });
+    }
+    const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
+      if (args.includes('--version')) return { exitCode: 0, stdout: 'grok 1.0.77', stderr: '' };
+      if (firstUninstalled && !tampered && scenario.startsWith('tamper-') && scenario !== 'tamper-possible-mutation') {
+        tampered = true;
+        if (scenario === 'tamper-installed-copy') {
+          const targetSkill = path.join(registered.get('beta')!.path, 'skills/beta/SKILL.md');
+          await fs.appendFile(targetSkill, '\nExternal tamper.\n');
+        } else if (scenario === 'tamper-foreign-plugin') {
+          await fs.outputJson(path.join(foreignDir, '.grok-plugin/plugin.json'), { name: 'manual-foreign', version: '1.0.0' });
+          registered.set('manual-foreign', {
+            name: 'manual-foreign', repo_key: 'manual-foreign', path: foreignDir,
+            source: path.join(cwd, 'manual-foreign-src'), status: 'installed', version: '1.0.0', enabled: true,
+          });
+        } else if (scenario === 'tamper-config') {
+          await fs.appendFile(configPath, '\n# external config edit\n[extra]\nflag = true\n');
+        } else if (scenario === 'tamper-foreign-rule') {
+          await fs.outputFile(foreignRulePath, '# Foreign rule\n');
+        } else if (scenario === 'tamper-reorder-list') {
+          reverseList = true;
+        }
+      }
+      let list = [...registered.values()].sort((a, b) => a.name.localeCompare(b.name));
+      if (reverseList) list = [...list].reverse();
+      if (args[0] === 'plugin' && args[1] === 'list') {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify(list.map(({ name, repo_key, path: p, source: s, status, version }) =>
+            ({ name, repo_key, path: p, source: s, status, version }))),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'inspect') {
+        const ruleFiles = await fs.pathExists(rulesDir)
+          ? (await fs.readdir(rulesDir)).filter((f) => f.endsWith('.md')).sort() : [];
+        const projectInstructions = await Promise.all(ruleFiles.map(async (file) => {
+          const full = path.join(rulesDir, file);
+          const stat = await fs.stat(full);
+          return { scope: 'global', fileType: 'rules', path: full, size: stat.size };
+        }));
+        const plugins = [
+          ...list.map(({ name, path: installed, enabled }) => ({ name, path: installed, enabled, scope: 'user' })),
+          ...(scenario === 'disabled-and-overlap' ? [{ name: 'alpha', path: compatDir, enabled: true, scope: 'user' }] : []),
+        ];
+        const hooks = (await Promise.all(list.map(async (plugin) => {
+          const target = path.join(plugin.path, 'hooks/hooks.json');
+          return await fs.pathExists(target) ? [{
+            event: '(plugin)', hookType: 'file', target, matcher: null,
+            source: { type: 'plugin', plugin_name: plugin.name, path: plugin.path },
+          }] : [];
+        }))).flat();
+        const skills = list.map((plugin) => ({
+          name: plugin.name,
+          source: { type: 'plugin', plugin_name: plugin.name, path: path.join(plugin.path, 'skills', plugin.name, 'SKILL.md') },
+        }));
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            grokVersion: '1.0.77', projectRoot: null, projectTrusted: true,
+            projectInstructions, plugins, hooks, skills, agents: [], mcpServers: [],
+          }),
+          stderr: '',
+        };
+      }
+      if (args[0] === 'plugin' && args[1] === 'disable') {
+        const targetName = args[2]!;
+        const entry = registered.get(targetName);
+        if (entry) entry.enabled = false;
+        // Mirror real grok 1.0.77: disable rewrites ~/.grok/config.toml [plugins] and uninstall leaves it.
+        const currentEnabled = [...registered.values()].filter((p) => p.enabled).map((p) => p.name).sort();
+        const existingCfg = await fs.pathExists(configPath) ? await fs.readFile(configPath, 'utf8') : '';
+        const prevDisabledMatch = existingCfg.match(/disabled\s*=\s*\[([^\]]*)\]/u);
+        const prevDisabled = prevDisabledMatch
+          ? prevDisabledMatch[1]!.split(',').map((s) => s.trim().replace(/^"|"$/gu, '')).filter(Boolean) : [];
+        const nextDisabled = prevDisabled.includes(targetName) ? prevDisabled : [...prevDisabled, targetName];
+        await writeGrokPluginsSection(currentEnabled, nextDisabled);
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'plugin' && args[1] === 'uninstall') {
+        const targetName = args[2]!;
+        const entry = registered.get(targetName);
+        if (entry) {
+          await fs.remove(entry.path);
+          registered.delete(targetName);
+        }
+        if (targetName === 'alpha') firstUninstalled = true;
+        if (scenario === 'tamper-possible-mutation' && targetName === 'alpha') {
+          return { exitCode: 1, stdout: '', stderr: 'simulated uninstall failure after partial removal' };
+        }
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      throw new Error('Unexpected Grok invocation: ' + JSON.stringify(args));
+    };
+
+    const options = { cwd, env, cliVersion: '1.0.0', scope: 'user' as const, context: 'user' as const, targets: ['grok'], yes: true };
+    if (isPermScenario) {
+      await fs.outputFile(configPath, '[permission]\nrules = [{ action = "ask", tool = "read", pattern = "notes/**" }]\n');
+    }
+    for (const name of names) {
+      const res = await runPublicLifecycle('install', ['local/' + name], options, { nativeCliRunner });
+      if (name === 'rule-only' || name === 'perm-only') {
+        expect(res.status, JSON.stringify(res.diagnostics)).toBe('success');
+      } else {
+        const sourcePath = res.diagnostics.find(({ code }) => code === 'grokNativeInstallRecovery')?.detail?.path;
+        expect(sourcePath, JSON.stringify(res.diagnostics)).toBeTruthy();
+        await installCopy(sourcePath!, !(scenario === 'disabled-and-overlap' && name === 'alpha'));
+        if (!(scenario === 'disabled-and-overlap' && name === 'alpha')) {
+          const synced = await runPublicLifecycle('sync', ['local/' + name], options, { nativeCliRunner });
+          expect(synced.status, JSON.stringify(synced.diagnostics)).toBe('success');
+        }
+      }
+    }
+
+    const toRemove = isPermScenario
+      ? ['local/perm-only', 'local/pkg-perm']
+      : ['local/alpha', 'local/rule-only', 'local/beta'];
+    const removed = await runRecovery('uninstall', toRemove, options, { nativeCliRunner });
+    if (scenario.startsWith('tamper-')) {
+      expect(removed.ok).toBe(false);
+      const betaTarget = removed.targetResults.find((t) => t.pluginId === 'local/beta');
+      expect(betaTarget?.execution).toBe('failed');
+      expect(betaTarget?.blockers.map((b) => b.code)).toContain('nativeUnregistrationRequired');
+      const warnings = (betaTarget?.backend as { warnings?: string[] } | undefined)?.warnings ?? [];
+      expect(warnings.some((w) => w.includes('operationPlanStale'))).toBe(true);
+      expect(registered.has('beta')).toBe(true);
+      expect(await fs.pathExists(registered.get('beta')!.path)).toBe(true);
+    } else {
+      expect(removed.ok, JSON.stringify(removed.targetResults.map((t) => ({
+        id: t.pluginId, exec: t.execution, blockers: t.blockers, warnings: (t.backend as { warnings?: string[] } | undefined)?.warnings,
+      })), null, 2)).toBe(true);
+      if (isPermScenario) {
+        expect(registered.size).toBe(0);
+        const cfgText = await fs.readFile(configPath, 'utf8');
+        expect(cfgText).toContain('notes/**');
+        expect(cfgText).not.toContain('report perm-only-a');
+        expect(cfgText).not.toContain('report pkg-perm-a');
+      } else {
+        expect([...registered.keys()]).toEqual(['keep']);
+        expect(await fs.pathExists(path.join(rulesDir, 'aw-local-rule-only-only-rule.md'))).toBe(false);
+        if (scenario === 'disabled-and-overlap') {
+          expect(await fs.pathExists(path.join(compatDir, '.claude-plugin/plugin.json'))).toBe(true);
+        }
+      }
+    }
+  });
+
 });

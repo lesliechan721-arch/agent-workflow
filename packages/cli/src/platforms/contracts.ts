@@ -226,6 +226,7 @@ interface GrokScopeEvidence {
   /** Exact, exclusive User registration (installed copy and source) for the Project target's name. */
   userRegistrationDigest?: string;
   sourceDigests: string[];
+  listOrder: GrokOrderEntry[];
   hookOrder: GrokOrderEntry[];
   resourceOrder: GrokOrderEntry[][];
   instructions: Array<{ rulePath: string | null; digest: string }>;

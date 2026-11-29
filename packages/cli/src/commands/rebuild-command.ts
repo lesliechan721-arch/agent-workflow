@@ -155,6 +155,9 @@ import {
   inspectNativeMarketplaceRegistration,
   isNativeActivationOnlyTarget,
   postcheckCodexReconcileActivations,
+  recordPreparedGrokOfflineRuleRemoval,
+  recordPreparedOfflinePermissionRemoval,
+  recordPreparedPermissionWrite,
   removeForceCleanupCodexRoleRegistration,
   type PreparedRebuildTarget,
   type RebuildExecutionContext,
@@ -1578,10 +1581,20 @@ async function prepareOfflineNativeCleanup(options: {
       warnings.push(`nativeCleanupPreparationFailed: ${evidence.pluginId}:${evidence.platform}/${evidence.scope}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  await integration.sealMarketplaceGenerations([...targets.values()]);
   const locators = options.evidence.flatMap((target) => target.plan.actions.flatMap(({ action, component }) =>
     action === 'removeOwnedOutput' && component?.kind === 'shared-config' && component.locator.kind === 'host-permissions'
       ? [component.locator] : []));
+  if (context.preparedArtifactRenderResults) {
+    for (const evidence of options.evidence) {
+      if (targets.has(offlineCleanupKey(evidence))) continue;
+      for (const { action, component } of evidence.plan.actions) {
+        if (action === 'removeOwnedOutput' && component?.kind === 'shared-config' && component.locator.kind === 'host-permissions') {
+          recordPreparedOfflinePermissionRemoval(context.preparedArtifactRenderResults, component.locator.settingsPath, component.locator.ownerKey);
+        }
+      }
+    }
+  }
+  await integration.sealMarketplaceGenerations([...targets.values()]);
   const invocationCwd = options.runtime?.invocationCwd ?? options.cwd;
   const permissionRemovals = await reviewPermissionRemovals({ cwd: options.cwd, env: options.env, invocationCwd }, locators);
   return { integration, targets, warnings, deploymentExclusions, permissionRemovals, invocationCwd };
@@ -1600,6 +1613,7 @@ async function cleanupOfflineOwnedComponents(options: {
   preserveLegacyNativeSkills?: boolean;
   nativePreparation?: OfflineNativeCleanupPreparation;
   retirementNativePlatforms?: readonly PlatformName[];
+  preparedArtifactRenderResults?: import('../utils/artifact-renderer.js').PreparedArtifactRenderResults;
 }): Promise<RebuildCommandResult> {
   const results: RebuildResult[] = [];
   const warnings: string[] = [...options.nativePreparation?.warnings ?? []];
@@ -1616,7 +1630,13 @@ async function cleanupOfflineOwnedComponents(options: {
       const expected = advanced.get(locator.settingsPath) ?? review.fingerprint;
       try {
         await updateHostPermissions({ env: options.env, cwd: options.cwd, invocationCwd: options.nativePreparation?.invocationCwd },
-          locator, undefined, (_previous, current, target = locator.settingsPath) => advanced.set(target, current), review.batch,
+          locator, undefined, (previous, current, target = locator.settingsPath, host) => {
+            advanced.set(target, current);
+            if (options.preparedArtifactRenderResults) {
+              recordPreparedPermissionWrite(options.preparedArtifactRenderResults, target, previous, current,
+                locator.platform === 'grok' ? host : undefined);
+            }
+          }, review.batch,
           (notices) => permissionNotices.push(...notices), expected,
           locator.platform === 'opencode' && !locator.projectRoot ? relatedProjectBatch : undefined);
       } catch (error) {
@@ -1819,6 +1839,24 @@ async function cleanupOfflineOwnedComponents(options: {
         target: desired,
         driver: integration.driver,
       });
+      if (target.platform === 'grok' && options.preparedArtifactRenderResults
+        && result.status === 'succeeded' && !result.failures.length && !result.residual.length && !result.quarantined.length) {
+        const scopeRoot = target.scope === 'project'
+          ? canonicalizePathThroughExistingAncestorSync(resolveRepoRootSync(options.cwd))
+          : canonicalizePathThroughExistingAncestorSync(resolvePlatformConfigRoot('grok', cleanupContext));
+        const rulesRoot = canonicalizePathThroughExistingAncestorSync(
+          target.scope === 'project' ? path.join(scopeRoot, '.grok', 'rules') : path.join(scopeRoot, 'rules'),
+        );
+        for (const component of desired.ownedComponents) {
+          if (component.kind !== 'owned-text-file') continue;
+          const normalized = canonicalizePathThroughExistingAncestorSync(component.path);
+          if (path.dirname(normalized) !== rulesRoot) continue;
+          if (!result.removed.includes(component.path)) continue;
+          recordPreparedGrokOfflineRuleRemoval(options.preparedArtifactRenderResults, {
+            scope: target.scope, scopeRoot, pluginId: target.pluginId, rulePath: normalized,
+          });
+        }
+      }
       if (nativeResult) {
         const combined = { ...result, actions: [...nativeResult.actions, ...result.actions],
           cleanupAttempted: nativeResult.cleanupAttempted || result.cleanupAttempted,
@@ -2593,6 +2631,7 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
     executeCleanupOperation: options.runtime?.executeCleanupOperation,
     preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
     removeObsoleteInstallationContracts: options.runtime?.removeObsoleteInstallationContracts,
+    preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
   });
   withRetainedPackages(result, operationPlan);
   const residual = current.blockers.filter((blocker) => !blocker.includes('Config'));
@@ -3179,6 +3218,7 @@ async function runRebuildCommandInSession(
       codexManager: options.runtime?.codexManager,
       executeCleanupOperation: options.runtime?.executeCleanupOperation,
       preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
+      preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
     });
     const liveKeys = new Set(cleanupLiveTargets.map((target) =>
       `${target.pluginId}\0${target.platform}\0${target.scope}`));

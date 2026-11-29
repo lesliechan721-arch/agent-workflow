@@ -218,6 +218,7 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
   const resourceOrderEntries = new Map<Record<string, unknown>, GrokOrderEntry>();
   const hooks: unknown[] | undefined = Array.isArray(inspect.hooks) ? inspect.hooks : undefined;
   const hookPackages = new Map<unknown, GrokOrderEntry>();
+  const listEntries = new Map<Record<string, unknown>, GrokOrderEntry>();
   const sourceDigests: string[] = [];
   const scopedList = [...list];
   let sourcesComplete = true;
@@ -228,7 +229,8 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
     const native = within(path.join(hostRoot, 'installed-plugins'), plugin.path) || within(path.join(hostRoot, 'plugins'), plugin.path)
       || !!projectRoot && within(path.join(projectRoot, '.grok', 'plugins'), plugin.path);
     let origin: 'native' | 'compatibility' | 'unknown' = native ? 'native' : 'unknown';
-    const inventory = list.find((row) => row.name === plugin.name && row.path === plugin.path);
+    const inventoryMatches = list.filter((row) => row.name === plugin.name && row.path === plugin.path);
+    const inventory = inventoryMatches[0];
     let version = typeof inventory?.version === 'string' ? inventory.version : typeof plugin.version === 'string' ? plugin.version : null;
     const evidenceStart = evidence.length;
     // Public manifests provide version evidence for compatibility discoveries;
@@ -256,16 +258,20 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
     sources.push({ name: plugin.name, version, path: plugin.path, scope: plugin.scope, origin,
       enabled: typeof plugin.enabled === 'boolean' ? plugin.enabled : null,
       effectiveComponents: resources.map(({ kind, row }) => `${kind}:${String(row.name)}`).sort() });
+    const packageRoot = path.normalize(plugin.path);
     // Only the installed version of an observed User plugin moves with its
-    // package. The scope retains the complete registration identity and order.
+    // package. Unmatched or ambiguous list rows remain bound in scopeDigest.
     const registeredUser = inventory?.status === 'installed' && plugin.scope === 'user' && typeof inventory.version === 'string'
       && within(path.join(hostRoot, 'installed-plugins'), plugin.path);
-    if (!projectRoot && registeredUser) {
+    const uniqueRegisteredUser = registeredUser && inventoryMatches.length === 1;
+    const boundListRow = !projectRoot && uniqueRegisteredUser && !listEntries.has(inventory);
+    if (boundListRow) {
+      listEntries.set(inventory, { sourceRoot: packageRoot, key: packageRoot });
+    } else if (!projectRoot && registeredUser) {
       scopedList[list.indexOf(inventory)] = { ...inventory, version: null };
     }
     // A Project can show the registered User package until its namesake is
     // published. Only the exact plugin hook pointer follows the visible source.
-    const packageRoot = path.normalize(plugin.path);
     const packageHooks = plugin.scope === binding.scope.kind || registeredUser
       ? hooks?.filter((hook) => isPackageHook(hook, plugin.name as string, packageRoot)) ?? [] : [];
     if (packageHooks.length === 1) hookPackages.set(packageHooks[0], { sourceRoot: packageRoot, key: packageRoot });
@@ -280,7 +286,13 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
     for (const [key, row] of uniqueResources) {
       if (row) resourceOrderEntries.set(row, { sourceRoot: packageRoot, key });
     }
-    sourceDigests.push(evidenceDigest([plugin, ...(inventory ? [inventory.version] : []), resources.map(({ kind, row }) => [kind, row]), packageHooks, ...evidence.slice(evidenceStart)]));
+    sourceDigests.push(evidenceDigest([
+      plugin,
+      ...(inventory ? [...(uniqueRegisteredUser ? [{ ...inventory, version: null }] : []), inventory.version] : []),
+      resources.map(({ kind, row }) => [kind, row]),
+      packageHooks,
+      ...evidence.slice(evidenceStart),
+    ]));
   }
   // Rule rows have no plugin source. Keep every row in order so execution can
   // compare the complete inventory after accounting for its own exact writes.
@@ -293,7 +305,7 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
   const scopeEvidence = {
     ...(projectRoot && installed && !sharedRegistration && installed.path === path.join(hostRoot, 'installed-plugins', installed.repo_key as string)
       ? { userRegistrationDigest: artifactValueDigest([installed.path, installed.source]) } : {}),
-    scopeDigest: evidenceDigest([binding.scope, scopedList, {
+    scopeDigest: evidenceDigest([binding.scope, scopedList.filter((row) => !listEntries.has(row)), {
       ...nativeEvidence, permissions: nativePermissions, configSources: nativeConfigSources, plugins: undefined,
       hooks: hooks ? [] : nativeEvidence.hooks,
       projectInstructions: instructions ? [] : nativeEvidence.projectInstructions,
@@ -304,6 +316,7 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
     permissionInventoryDigest: evidenceDigest([isRecord(inspect.permissions) ? [inspect.permissions.sources, inspect.permissions.loaded] : null,
       isRecord(inspect.configSources) ? inspect.configSources.layers : null]),
     sourceDigests, instructions: instructions ?? [],
+    listOrder: list.map((row) => listEntries.get(row) ?? { sourceRoot: null, key: evidenceDigest(row) }),
     // A bound hook's full row is in its source digest. Keep hook order across packages, too.
     hookOrder: hooks?.map((hook) => hookPackages.get(hook) ?? { sourceRoot: null, key: evidenceDigest(hook) }) ?? [],
     // Per-package digests retain row contents. A surviving identity also

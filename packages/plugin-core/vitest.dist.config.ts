@@ -5,6 +5,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     include: ['tests/dist-contract/**/*.test.ts'],
-    ...vitestWorkerOptions({ serial: true }),
+    fileParallelism: true,
+    ...vitestWorkerOptions({ defaultWorkers: 2 }),
   },
 })

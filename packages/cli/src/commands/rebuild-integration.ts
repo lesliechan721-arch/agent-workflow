@@ -130,6 +130,27 @@ export function recordPreparedGrokProjectRetirement(results: PreparedArtifactRen
   sessions?.get(undefined)?.recordGrokProjectRetirement(...retirement);
 }
 
+export function recordPreparedGrokOfflineRuleRemoval(results: PreparedArtifactRenderResults,
+  removal: Parameters<PlatformRebuildSession['recordGrokOfflineRuleRemoval']>[0]): void {
+  const sessions = platformRebuildSessions.get(results);
+  sessions?.get('grok')?.recordGrokOfflineRuleRemoval(removal);
+  sessions?.get(undefined)?.recordGrokOfflineRuleRemoval(removal);
+}
+
+export function recordPreparedPermissionWrite(results: PreparedArtifactRenderResults,
+  ...args: Parameters<PlatformRebuildSession['recordPermissionWrite']>): void {
+  for (const session of platformRebuildSessions.get(results)?.values() ?? []) {
+    session.recordPermissionWrite(...args);
+  }
+}
+
+export function recordPreparedOfflinePermissionRemoval(results: PreparedArtifactRenderResults,
+  settingsPath: string, ownerKey: string): void {
+  for (const session of platformRebuildSessions.get(results)?.values() ?? []) {
+    session.recordOfflinePermissionRemoval(settingsPath, ownerKey);
+  }
+}
+
 export async function disposePreparedPlatformRebuildSession(results: PreparedArtifactRenderResults): Promise<void> {
   const sessions = platformRebuildSessions.get(results);
   platformRebuildSessions.delete(results);
