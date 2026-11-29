@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'fs-extra';
 
 export const execFileAsync = promisify(execFile);
-export const authoringBatchConcurrency = 4;
+export const authoringBatchConcurrency = 2;
 
 export async function mapWithConcurrency<T>(
   values: readonly T[],

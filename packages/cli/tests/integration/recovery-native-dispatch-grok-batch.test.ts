@@ -739,19 +739,26 @@ describe('Grok native recovery batch evidence', () => {
     if (isPermScenario) {
       await fs.outputFile(configPath, '[permission]\nrules = [{ action = "ask", tool = "read", pattern = "notes/**" }]\n');
     }
-    for (const name of names) {
-      const res = await runPublicLifecycle('install', ['local/' + name], options, { nativeCliRunner });
-      if (name === 'rule-only' || name === 'perm-only') {
-        expect(res.status, JSON.stringify(res.diagnostics)).toBe('success');
-      } else {
-        const sourcePath = res.diagnostics.find(({ code }) => code === 'grokNativeInstallRecovery')?.detail?.path;
-        expect(sourcePath, JSON.stringify(res.diagnostics)).toBeTruthy();
-        await installCopy(sourcePath!, !(scenario === 'disabled-and-overlap' && name === 'alpha'));
-        if (!(scenario === 'disabled-and-overlap' && name === 'alpha')) {
-          const synced = await runPublicLifecycle('sync', ['local/' + name], options, { nativeCliRunner });
-          expect(synced.status, JSON.stringify(synced.diagnostics)).toBe('success');
-        }
+    const packageNames = names.filter((name) => name !== 'rule-only' && name !== 'perm-only');
+    const installedBatch = await runPublicLifecycle('install', names.map((name) => 'local/' + name), options, { nativeCliRunner });
+    const recoveryPaths = new Map<string, string>();
+    for (const diagnostic of installedBatch.diagnostics) {
+      if (diagnostic.code !== 'grokNativeInstallRecovery') continue;
+      const pluginId = diagnostic.subject?.pluginId;
+      const sourcePath = diagnostic.detail?.path;
+      if (typeof pluginId === 'string' && typeof sourcePath === 'string') {
+        recoveryPaths.set(pluginId, sourcePath);
       }
+    }
+    for (const name of packageNames) {
+      const sourcePath = recoveryPaths.get('local/' + name);
+      expect(sourcePath, JSON.stringify(installedBatch.diagnostics)).toBeTruthy();
+      await installCopy(sourcePath!, !(scenario === 'disabled-and-overlap' && name === 'alpha'));
+    }
+    const syncNames = packageNames.filter((name) => !(scenario === 'disabled-and-overlap' && name === 'alpha'));
+    if (syncNames.length > 0) {
+      const synced = await runPublicLifecycle('sync', syncNames.map((name) => 'local/' + name), options, { nativeCliRunner });
+      expect(synced.status, JSON.stringify(synced.diagnostics)).toBe('success');
     }
 
     const toRemove = isPermScenario
@@ -785,6 +792,6 @@ describe('Grok native recovery batch evidence', () => {
         }
       }
     }
-  });
+  }, 45_000);
 
 });

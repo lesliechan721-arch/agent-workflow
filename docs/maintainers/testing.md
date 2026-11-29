@@ -8,7 +8,7 @@
 
 本地和 CI 可以设置 `AW_TEST_WORKERS` 调整普通 Vitest 与插件 Node test 的文件并发。未设置或空值保留入口默认值；合法值是十进制正安全整数，例如 `1`、`2`、`4`。`0`、负数、小数、百分比、空白和非数字会在准备或启动测试前失败。普通 Vitest 的默认上限为 2，最小 worker 为 1；插件 Node test 未设置时保留 Node runner 的默认并发。`pnpm test:workers` 使用真实 Vitest 子进程验证这些边界，并验证 [CI 集成测试分片](ci.md#普通集成测试的耗时分配)的完整性与互斥性；耗时表刷新测试同时覆盖多轮速度归一、缺失测量、不完整或重复分片日志的拒绝。
 
-定向 Vitest 命令可用 `--maxWorkers=4` 覆盖合法的环境值，`--minWorkers` 必须是正安全整数且不能超过上限。`pnpm plugin:test <plugin> --test-concurrency=4` 同样支持显式覆盖。非法环境值始终失败，即使同时提供显式值。process-lifecycle、锁/子 runner、smoke、performance 和 qualification 保持串行；通用环境变量不能解除约束，固定串行入口拒绝大于 1 的显式 worker 请求。日志中的 `AW_TEST_WORKERS` JSON 行显示生效上限和来源。worker 只控制单个 runner 的文件并发，不改变 package 执行顺序或 Actions 矩阵数量。CLI authoring 与各包 dist contract 通过 `vitest.dist.config.ts` 默认使用 2 个文件 worker（独立 `mkdtemp` 隔离）；单个 authoring 用例内部仅对具备独立 fixture 路径的子进程组使用最多 4 个并发任务，并在清理 fixture 前等待全部任务结束。
+定向 Vitest 命令可用 `--maxWorkers=4` 覆盖合法的环境值，`--minWorkers` 必须是正安全整数且不能超过上限。`pnpm plugin:test <plugin> --test-concurrency=4` 同样支持显式覆盖。非法环境值始终失败，即使同时提供显式值。process-lifecycle、锁/子 runner、smoke、performance 和 qualification 保持串行；通用环境变量不能解除约束，固定串行入口拒绝大于 1 的显式 worker 请求。日志中的 `AW_TEST_WORKERS` JSON 行显示生效上限和来源。worker 只控制单个 runner 的文件并发，不改变 package 执行顺序或 Actions 矩阵数量。CLI authoring 与各包 dist contract 通过 `vitest.dist.config.ts` 默认使用 2 个文件 worker（独立 `mkdtemp` 隔离）；单个 authoring 用例内部仅对具备独立 fixture 路径的子进程组使用最多 2 个并发任务，并在清理 fixture 前等待全部任务结束。
 
 `pnpm test:perf:gate` 隔离通用 worker 环境值；性能测量固定 1 worker，被测 fast lane 固定 2 workers。普通 `pnpm test:unit:fast` 使用 `AW_TEST_WORKERS`，性能门禁中的同一 fast lane 使用固定基线。
 
