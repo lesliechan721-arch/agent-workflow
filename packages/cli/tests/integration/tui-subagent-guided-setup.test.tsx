@@ -17,6 +17,8 @@ import { ConsoleAppV4 } from '../../src/tui/console-app-v4.js';
 import { TuiController } from '../../src/tui/controller.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
+import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
+import { readPluginManifest } from '../../src/utils/manifest.js';
 import { resolvePluginConfigStorePath } from '../../src/utils/plugin-config.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
@@ -32,16 +34,16 @@ const codexBaseline = { executor: 'native', model: 'fixture-main', reasoningEffo
 const antigravityBaseline = { executor: 'native', model: 'gemini-4-neon-medium' };
 const expectedProfiles = {
   codex: {
-    generalTaskProfile: codexBaseline,
-    simpleTaskProfile: { executor: 'native', model: 'fixture-mini', reasoningEffort: 'low' },
-    complexTaskProfile: { executor: 'native', model: 'fixture-pro', reasoningEffort: 'high' },
-    advancedTaskProfile: { executor: 'native', model: 'fixture-pro', reasoningEffort: 'xhigh' },
+    setupBaseline: codexBaseline,
+    setupFast: { executor: 'native', model: 'fixture-mini', reasoningEffort: 'low' },
+    setupStrong: { executor: 'native', model: 'fixture-pro', reasoningEffort: 'high' },
+    setupDeep: { executor: 'native', model: 'fixture-pro', reasoningEffort: 'xhigh' },
   },
   antigravity: {
-    generalTaskProfile: antigravityBaseline,
-    simpleTaskProfile: { executor: 'native', model: 'gemini-3.8-flash-low' },
-    complexTaskProfile: { executor: 'native', model: 'gemini-4-neon-high' },
-    advancedTaskProfile: { executor: 'native', model: 'gemini-4-neon-xhigh' },
+    setupBaseline: antigravityBaseline,
+    setupFast: { executor: 'native', model: 'gemini-3.8-flash-low' },
+    setupStrong: { executor: 'native', model: 'gemini-4-neon-high' },
+    setupDeep: { executor: 'native', model: 'gemini-4-neon-xhigh' },
   },
 };
 type GuidedPlatform = keyof typeof expectedProfiles;
@@ -59,7 +61,7 @@ async function waitFrame(instance: ReturnType<typeof render>, label: string): Pr
   await vi.waitFor(() => expect(instance.lastFrame()).toContain(label), { timeout: 25_000 });
 }
 
-async function fixture() {
+async function fixture(syntheticRequired = false) {
   installNativeTestDiscovery({ platforms: ['codex', 'antigravity'] });
   const isolation = getCurrentSourceTestIsolation();
   const { env, layout: { fixtureCwd: cwd } } = isolation;
@@ -145,6 +147,39 @@ async function fixture() {
   const entries = manifest.entries.filter((entry: { name: string }) => names.includes(entry.name));
   expect(entries).toHaveLength(names.length);
   await Promise.all(names.map((name) => fs.copy(path.join(staged, 'plugins', name), path.join(catalog, 'plugins', name))));
+  if (syntheticRequired) {
+    // A test-only schema adds four platform-local objects to the otherwise
+    // optional real Guide bundle. Keep the real suggestion script, runtime and
+    // provider protocol, but don't make the product's optional pools required.
+    const root = path.join(catalog, 'plugins/agent-subagent');
+    const manifestPath = path.join(root, '.agents-plugin/plugin.json');
+    const synthetic = await fs.readJson(manifestPath);
+    const fields = [
+      ['setupBaseline', 'balanced'], ['setupFast', 'fast'],
+      ['setupStrong', 'strong'], ['setupDeep', 'deep'],
+    ] as const;
+    for (const [key, hint] of fields) {
+      synthetic.config.fields[key] = {
+        type: 'object', platformOnly: true, title: key,
+        ...(key === 'setupBaseline' ? { required: true } : {}),
+        properties: {
+          executor: { type: 'string', valueRef: { field: 'subagentCommands', key: 'key', include: ['native'] },
+            clearsOnChange: ['model', 'reasoningEffort'] },
+          model: { type: 'string', suggestions: { provider: 'executor-models', dependsOn: ['executor'] } },
+          reasoningEffort: { type: 'string', suggestions: { provider: 'executor-efforts', dependsOn: ['executor', 'model'] } },
+        },
+        additionalProperties: false,
+        suggestions: { provider: 'executor-model-profile', hint, dependsOn: ['executor'], targets: ['model', 'reasoningEffort'] },
+      };
+    }
+    synthetic.config.presentation.groups.unshift({
+      id: 'synthetic-setup', title: 'Fixture guided setup', fields: fields.map(([key]) => key),
+    });
+    synthetic.requires.aw.capabilities = [...new Set([...synthetic.requires.aw.capabilities, 'aw.plugin-config-platform-only.v1'])].sort();
+    await fs.writeJson(manifestPath, synthetic);
+    const index = entries.findIndex((entry: { name: string }) => entry.name === 'agent-subagent');
+    entries[index] = await createCatalogManifestV7Entry(await readPluginManifest(root, { mode: 'bundle' }), root);
+  }
   await fs.outputJson(path.join(catalog, 'catalog-manifest.json'), { ...manifest, entries });
   for (const relative of ['.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json']) {
     const marketplace = await fs.readJson(path.join(staged, relative));
@@ -204,7 +239,7 @@ async function fixture() {
   return { location, invoke, run, set, get, store, readProbes, mount, status, copies, codex };
 }
 
-async function startInstall(screen: ReturnType<typeof render>): Promise<void> {
+async function startInstall(screen: ReturnType<typeof render>, expectGuided = true): Promise<void> {
   await vi.waitFor(() => expect(screen.lastFrame()).not.toContain('请先选择 Agent'), { timeout: 25_000 });
   await focusAction(screen, '添加插件…');
   await input(screen, '\r');
@@ -214,7 +249,8 @@ async function startInstall(screen: ReturnType<typeof render>): Promise<void> {
   if (screen.lastFrame()?.includes('恢复结果')) {
     await input(screen, 'd');
   }
-  expect(screen.lastFrame()).toContain('需要初始化平台配置');
+  expect(screen.lastFrame()).toContain(expectGuided ? '需要初始化平台配置' : '确认恢复可执行目标');
+  if (!expectGuided) expect(screen.lastFrame()).not.toContain('需要初始化平台配置');
 }
 
 async function finishInstall(screen: ReturnType<typeof render>): Promise<void> {
@@ -231,14 +267,14 @@ async function finishInstall(screen: ReturnType<typeof render>): Promise<void> {
 
 // Windows needs the packaged Job helper for actual suggestions/renderer child
 // processes; like the dist probe contract, exercise them on POSIX runners.
-// Test Value Gate: real manifests, provider protocol and UI wiring together
-// across dependency-first guided setup, Store confirmation and native output.
-it.skipIf(process.platform === 'win32')('initializes both platforms for the real explorer dependency and clears inactive layers', async () => {
-  const f = await fixture();
+// Test Value Gate: synthetic required fields exercise the real provider protocol
+// and UI wiring across dependency-first guided setup, Store confirmation and native output.
+it.skipIf(process.platform === 'win32')('initializes both platforms for a synthetic required dependency', async () => {
+  const f = await fixture(true);
   const { controller, screen } = await f.mount(explorer);
   await startInstall(screen);
   expect(screen.lastFrame()).toContain(guide);
-  expect(screen.lastFrame()).toContain('generalTaskProfile');
+  expect(screen.lastFrame()).toContain('setupBaseline');
   expect(screen.lastFrame()).not.toContain('跳过未配置平台');
   expect(await fs.pathExists(f.store(guide))).toBe(false);
   expect(await observeIntent(f.location)).toMatchObject({ state: 'absent' });
@@ -288,6 +324,28 @@ it.skipIf(process.platform === 'win32')('initializes both platforms for the real
   const ready = await f.status();
   expect(ready.status).toBe('success');
   expect(ready.diagnostics).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
+}, 120_000);
+
+// Test Value Gate: the shipped optional routing config must never introduce an
+// initialization blocker. Verify the actual UI, native output, stores and
+// inactive-layer lifecycle without the synthetic required schema above.
+it.skipIf(process.platform === 'win32')('installs the real zero-required Guide without guided setup and clears inactive layers', async () => {
+  const f = await fixture();
+  const { screen } = await f.mount(explorer);
+  await startInstall(screen, false);
+  expect(await fs.pathExists(f.store(guide))).toBe(false);
+  expect(await observeIntent(f.location)).toMatchObject({ state: 'absent' });
+  await finishInstall(screen);
+  expect(await observeIntent(f.location)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: explorer }] } });
+  expect(await fs.pathExists(f.store(guide))).toBe(false);
+  expect(await fs.pathExists(f.store(explorer))).toBe(false);
+  expect(await f.readProbes()).toEqual([]);
+  expect(f.copies.size).toBe(2);
+  expect([...f.copies.values()].flatMap((copy) => copy.skills)).toEqual(expect.arrayContaining(['spawn-subagent', 'explore-facts']));
+  const ready = await f.status();
+  expect(ready.status).toBe('success');
+  expect(ready.diagnostics).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
+  expect([...f.codex.packageRoots.keys()].map((id) => id.split('@')[0]).sort()).toEqual(['agent-explore', 'agent-subagent']);
 
   screen.unmount();
   // The third real plugin needs no setup of its own.
@@ -300,21 +358,21 @@ it.skipIf(process.platform === 'win32')('initializes both platforms for the real
   const registry = [{ key: 'historical-fixture', adapter: 'codex', modelsPolicy: 'override',
     models: [{ id: 'fixture-external' }] }];
   await f.set(guide, 'subagentCommands', registry);
-  await f.set(guide, 'generalTaskProfile', { executor: 'historical-fixture' }, 'antigravity');
-  await f.set(advisor, 'advisorProfile', { executor: 'historical-fixture' }, 'antigravity');
+  await f.set(guide, 'defaultCandidates', [{ executor: 'historical-fixture' }], 'antigravity');
+  await f.set(advisor, 'advisorCandidates', [{ executor: 'historical-fixture' }], 'antigravity');
   await f.run(['target', 'set', 'codex', '--context', 'user']);
   await f.set(guide, 'subagentCommands', []);
-  const activeOverride = { executor: 'native', model: 'fixture-main', reasoningEffort: 'low' };
-  await f.set(guide, 'simpleTaskProfile', activeOverride, 'codex');
+  const activeOverride = [{ executor: 'native', model: 'fixture-main', reasoningEffort: 'low' }];
+  await f.set(guide, 'defaultCandidates', activeOverride, 'codex');
   const inactiveStatus = await f.status();
   expect(inactiveStatus.diagnostics.filter(({ code, subject }) =>
     subject?.target === 'antigravity' && ['requiredConfigMissing', 'configInvalid', 'invalidConfig'].includes(code))).toEqual([]);
-  const historical = await f.get(advisor, 'advisorProfile', 'antigravity');
+  const historical = await f.get(advisor, 'advisorCandidates', 'antigravity');
   expect(historical).toMatchObject({ fields: [expect.objectContaining({
-    key: 'advisorProfile', storedValue: { executor: 'historical-fixture' }, canUnset: true,
+    key: 'advisorCandidates', storedValue: [{ executor: 'historical-fixture' }], canUnset: true,
   })] });
-  const denied = await f.invoke(['plugin', 'config', 'set', advisor, 'advisorProfile', '--platform', 'antigravity',
-    '--context', 'user', '--value-json', '{"executor":"native"}']);
+  const denied = await f.invoke(['plugin', 'config', 'set', advisor, 'advisorCandidates', '--platform', 'antigravity',
+    '--context', 'user', '--value-json', '[{"executor":"native"}]']);
   expect(denied.exitCode).toBe(3);
   expect(denied.parseJsonStdout()).toMatchObject({ status: 'blocked',
     diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'configPlatformNotEnabled' })]) });
@@ -326,14 +384,14 @@ it.skipIf(process.platform === 'win32')('initializes both platforms for the real
   await focusAction(residue.screen, '历史残留层（1 个）');
   await input(residue.screen, '\r');
   await waitFrame(residue.screen, '重置Antigravity');
-  expect(residue.screen.lastFrame()).toContain('generalTaskProfile');
+  expect(residue.screen.lastFrame()).toContain('defaultCandidates');
   expect(residue.screen.lastFrame()).not.toContain('historical-fixture');
   await input(residue.screen, '\r');
   await vi.waitFor(() => expect(residue.controller.snapshot.router.current.route.name).toBe('review'));
   await confirmReview(residue.screen, residue.controller);
   await vi.waitFor(async () => expect((await fs.readJson(f.store(guide))).platforms.antigravity).toBeUndefined(), { timeout: 25_000 });
   expect((await fs.readJson(f.store(guide))).platforms.codex).toEqual({
-    ...expectedProfiles.codex, simpleTaskProfile: activeOverride,
+    defaultCandidates: activeOverride,
   });
   await f.run(['plugin', 'config', 'reset', advisor, '--context', 'user', '--platform', 'antigravity', '--yes']);
   expect(await fs.pathExists(f.store(advisor))).toBe(false);
@@ -341,9 +399,9 @@ it.skipIf(process.platform === 'win32')('initializes both platforms for the real
 
 // Test Value Gate: skip is a filtered output operation, not a target exclusion
 // or partial declaration. Observe the actual Intent and absent native copies.
-it.skipIf(process.platform === 'win32')('skips the unconfigured dependency platform without excluding or losing global Intent', async () => {
-  const f = await fixture();
-  await f.set(guide, 'generalTaskProfile', { executor: 'native' }, 'codex');
+it.skipIf(process.platform === 'win32')('skips the synthetic unconfigured dependency platform without excluding or losing global Intent', async () => {
+  const f = await fixture(true);
+  await f.set(guide, 'setupBaseline', { executor: 'native' }, 'codex');
   const preferencePath = await resolvePreferencesPath(f.location);
   const before = await fs.readFile(preferencePath);
   const { screen } = await f.mount(explorer);
@@ -360,7 +418,7 @@ it.skipIf(process.platform === 'win32')('skips the unconfigured dependency platf
   expect(screen.lastFrame()).toContain('跳过未配置平台');
   expect(await fs.readFile(preferencePath)).toEqual(before);
   expect(await observeIntent(f.location)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: explorer }] } });
-  expect((await fs.readJson(f.store(guide))).platforms).toEqual({ codex: { generalTaskProfile: { executor: 'native' } } });
+  expect((await fs.readJson(f.store(guide))).platforms).toEqual({ codex: { setupBaseline: { executor: 'native' } } });
   expect(await f.readProbes()).toEqual([]);
   expect([...f.copies.values()]).toEqual([]);
   expect([...f.codex.packageRoots.keys()].map((id) => id.split('@')[0]).sort()).toEqual(['agent-explore', 'agent-subagent']);
@@ -368,7 +426,7 @@ it.skipIf(process.platform === 'win32')('skips the unconfigured dependency platf
   expect(status.status).toBe('partial');
   expect(status.diagnostics).toContainEqual(expect.objectContaining({
     code: 'requiredConfigMissing', subject: { pluginId: guide, target: 'antigravity', scope: 'user' },
-    detail: { reasonCode: 'missingRequired', fieldKeys: ['generalTaskProfile'] },
+    detail: { reasonCode: 'missingRequired', fieldKeys: ['setupBaseline'] },
   }));
   expect(status.data).toMatchObject({ inventory: expect.arrayContaining([
     expect.objectContaining({ pluginId: explorer, targetResults: expect.arrayContaining([

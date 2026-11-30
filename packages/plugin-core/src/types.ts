@@ -213,7 +213,7 @@ type PluginConfigNonSensitiveScalarField =
 export type PluginConfigScalarPropertyField = DistributiveOmit<
   PluginConfigNonSensitiveScalarField,
   'default' | 'sensitive' | 'platformOnly'
-> & { sensitive?: never; platformOnly?: never; clearsOnChange?: string[] };
+> & { sensitive?: never; platformOnly?: boolean; clearsOnChange?: string[] };
 export interface PluginConfigLeafArrayField extends Omit<PluginConfigFieldBase<PluginConfigScalarArray>, 'default' | 'platformOnly'> {
   type: 'array';
   items: PluginConfigAdditionalPropertiesField;
@@ -228,7 +228,7 @@ export interface PluginConfigLeafObjectField extends Omit<PluginConfigFieldBase<
   validation?: PluginConfigObjectValidation;
 }
 export type PluginConfigNestedPropertyField =
-  | PluginConfigScalarPropertyField
+  | (DistributiveOmit<PluginConfigScalarPropertyField, 'platformOnly'> & { platformOnly?: never })
   | PluginConfigLeafArrayField
   | PluginConfigLeafObjectField;
 export interface PluginConfigNestedObjectField {
@@ -245,7 +245,8 @@ export interface PluginConfigNestedObjectArrayField
   items: PluginConfigNestedObjectField;
   validation?: PluginConfigArrayValidation;
 }
-export type PluginConfigObjectPropertyField = PluginConfigNestedPropertyField | PluginConfigNestedObjectArrayField;
+export type PluginConfigObjectPropertyField = PluginConfigScalarPropertyField | PluginConfigLeafArrayField
+  | PluginConfigLeafObjectField | PluginConfigNestedObjectArrayField;
 export type PluginConfigAdditionalPropertiesField = DistributiveOmit<
   PluginConfigNonSensitiveScalarField,
   'default' | 'required' | 'sensitive' | 'suggestions' | 'platformOnly'
@@ -304,6 +305,7 @@ export interface PluginConfigJoinSummary {
   parts: Array<{ path: string; format?: 'raw' | 'choiceTitle' }>;
   separator: string;
   missing: string;
+  omitMissing?: boolean;
 }
 export interface PluginConfigPresentation {
   summaries?: Record<string, PluginConfigJoinSummary>;

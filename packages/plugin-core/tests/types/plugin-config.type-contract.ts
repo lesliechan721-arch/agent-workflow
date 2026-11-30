@@ -277,9 +277,13 @@ export const scalarRejectsClearsOnChange: PluginConfigScalarField = {
   // @ts-expect-error Only scalar properties within fixed objects can clear siblings.
   clearsOnChange: ['other'],
 }
-export const propertyRejectsPlatformOnly: PluginConfigObjectPropertyField = {
+export const propertyAcceptsPlatformOnly: PluginConfigObjectPropertyField = {
   type: 'string',
-  // @ts-expect-error Platform-only selection applies to top-level fields.
+  platformOnly: true,
+}
+export const nestedPropertyRejectsPlatformOnly: import('../../src/types.js').PluginConfigNestedPropertyField = {
+  type: 'string',
+  // @ts-expect-error Platform-only properties are not allowed in nested object array items.
   platformOnly: true,
 }
 export const arrayItemRejectsPlatformOnly: PluginConfigArrayField = {

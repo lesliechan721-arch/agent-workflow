@@ -11,7 +11,7 @@ aw plugin install dev-workflow --scope user
 
 支持 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。
 
-安装会自动检查同源依赖 `decision-kit`、`human-content` 和 `agent-subagent`，分别提供产品决策访谈/原型、复杂材料清晰呈现与跨平台子代理调度。`dev-workflow` 自身不要求任何必填配置；若当前环境尚未初始化 `agent-subagent` 且目标不是 `generic`，首次连带安装会先由 `agent-subagent` 引导完成基础档位配置。
+安装会自动检查同源依赖 `decision-kit`、`human-content` 和 `agent-subagent`，分别提供产品决策访谈/原型、复杂材料清晰呈现与跨平台子代理自省调度。本插件与 `agent-subagent` 均**零必填配置、开箱即用**，无需初始化引导页。
 
 ## 包含的 Skill
 
@@ -59,18 +59,27 @@ aw plugin install dev-workflow --scope user
 核验这次索引构建优化的提速数字是否可信，给出交替多轮中位数、极差和真实瓶颈。
 ```
 
-## 可选面板配置
+## 异构候选池配置（零必填，支持 `common` 跨平台共享）
 
-插件自身 0 必填。常规编码与子代理委派直接沿用 `agent-subagent` 的基础档位与复杂度路由；如需为当前平台固定多视角竞争或对抗实测的座次，可在平台设置页按需配置以下可选字段：
+插件自身 0 必填。常规编码、调试与调查委派直接沿用 `agent-subagent` 的路由策略与自省选型；`dev-arena` 与 `dev-review` 默认优先跨模型家族异构（纯单家族环境保留多席同源隔离并如实披露）。如需指定专属成员池，可在 `common` 一次配置并按平台覆盖（仅给 `native` 精确锁模型时须在目标平台层配置）：
 
-- `arenaRunners`：`dev-arena` 并行候选使用的执行器与模型座次列表（最多 8 项）。
-- `arenaCrossJudge`：`dev-arena` 独立只读裁判的模型配置；留空时仍默认启动 1 名干净上下文独立裁判。
-- `reviewAdversaries`：`dev-review` 对抗实测模式使用的隔离对抗者座次列表（最多 8 项）。
+- `arenaCandidates[]`：`dev-arena` Phase B 竞争候选池 `{ executor?, model?, reasoningEffort? }`（最多 16 项）。留空按 `agent-subagent` 允许范围经自省组 2–3 席；非空时默认择优 2–3 席在线异构组合并支持离线池内补位（当轮显式要求才全量并发）。
+- `arenaJudgeCandidates[]`：`dev-arena` Phase C 独立只读裁判候选池（最多 8 项）。留空选 1 席深度推理裁判并优先避开 Phase B 参赛家族；填 1 项即锁定单裁判，填多项按在线状态与避开参赛家族动态择优。
+- `reviewCandidates[]`：共用于 `dev-review` 常规独立视角审查（择优 1 席与作者异构）与对抗实测（择优 2 席跨家族异构）的候选池（最多 16 项）；支持离线池内补位。
 
-未配置且任务未禁止外发时，多候选、独立裁判与对抗实测会软偏好组合异构外部执行器或宿主多家族模型，无可用异构能力时回退同源隔离并如实披露。
+所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；基座允许外发时，非空池优先于基座兜底并放行池内 `explicit-only` 执行器）。
+
+## 升级说明（`0.1.0 → 0.2.0`）
+
+`0.2.0` 移除了旧版平台固定座次字段（`arenaRunners`、`arenaCrossJudge`、`reviewAdversaries`），升级为支持 `common` 跨平台共享的 3 个候选池。此前若已保存旧字段，请按需清理并重新应用：
+
+```bash
+aw plugin config reset dev-workflow --yes                      # 清除 common 层旧配置
+aw plugin config reset dev-workflow --platform <target> --yes  # 如曾在特定平台层保存过旧配置，按平台逐一清除
+```
 
 ## 边界
 
 - **只读与设计硬边界**：`dev-design` 严格停在写代码之前；`dev-investigate`、`dev-review`（含对抗破防）只读报告，不直接修改产品代码。
-- **外部传输边界**：凡任务明确禁止外发材料，此约束优先于未配置默认路由和已配置的外部面板，一律限定宿主原生执行（若同时显式硬要求外部执行器，则停止并报告冲突）。
+- **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
 - **验证与防呆边界**：`dev-verify` 不会在缺少入口时越权建设整套验证资产（需显式启动 `$dev-verify-author`）；`dev-correct` 只固化重复出现 ≥2 次的错误类；不可逆外部动作（部署、删真实数据、强推共享分支、对外发信）仍需明确授权。

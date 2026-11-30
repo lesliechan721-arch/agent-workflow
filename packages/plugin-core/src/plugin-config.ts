@@ -66,7 +66,12 @@ const MAX_PATTERN_CODE_POINTS = 512
 const MAX_STRING_CODE_POINTS = 4096
 const DANGEROUS_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 type ConfigVersion = 2 | 3 | 4 | 5
-type ConfigOwner = { plugin?: string; dependencies?: readonly string[]; hasSuggestionsScript?: boolean }
+type ConfigOwner = {
+  plugin?: string
+  dependencies?: readonly string[]
+  hasSuggestionsScript?: boolean
+  platforms?: readonly PlatformTarget[]
+}
 
 function createPropertyMap<Value>(): Record<string, Value> {
   return Object.create(null) as Record<string, Value>
@@ -349,6 +354,30 @@ export interface PluginConfigObjectPropertiesResolution {
   issues: PluginConfigValidationIssue[]
 }
 
+interface StrippedPlatformOnlyProperties {
+  common: ReadonlySet<string>
+  cases: ReadonlyMap<string, ReadonlySet<string>>
+  otherwise?: ReadonlySet<string>
+}
+
+const strippedPlatformOnlyProperties = new WeakMap<PluginConfigObjectField, StrippedPlatformOnlyProperties>()
+
+function strippedPropertiesForVariant(
+  field: PluginConfigObjectField,
+  variant: PluginConfigObjectPropertiesResolution['variant'],
+): ReadonlySet<string> {
+  const stripped = strippedPlatformOnlyProperties.get(field)
+  if (stripped === undefined) return new Set<string>()
+  const branch = variant?.kind === 'case' ? stripped.cases.get(variant.case!)
+    : variant?.kind === 'otherwise' ? stripped.otherwise : undefined
+  return new Set([...stripped.common, ...(branch ?? [])])
+}
+
+/** A common-profile object's declared platform-only properties omitted in the selected branch. */
+export function getStrippedPlatformOnlyProperties(field: PluginConfigObjectField, value: unknown): ReadonlySet<string> {
+  return strippedPropertiesForVariant(field, resolvePluginConfigObjectProperties(field, value).variant)
+}
+
 /** Resolve visible and allowed own properties without changing the supplied value. */
 export function resolvePluginConfigObjectProperties(
   definition: PluginConfigObjectField,
@@ -399,6 +428,7 @@ function validateObjectField(
   const input = value as Record<string, unknown>
   const keys = Object.keys(input)
   const resolved = resolvePluginConfigObjectProperties(fieldDefinition, value, field)
+  const stripped = strippedPropertiesForVariant(fieldDefinition, resolved.variant)
   const issues: PluginConfigValidationIssue[] = [...resolved.issues]
   if (keys.length > MAX_OBJECT_PROPERTIES) {
     issues.push(createIssue('maxProperties', field, `Expected at most ${MAX_OBJECT_PROPERTIES} properties.`))
@@ -440,7 +470,13 @@ function validateObjectField(
     }
     const dynamicChild = fieldDefinition.additionalProperties
     if (dynamicChild === undefined || dynamicChild === false) {
-      issues.push(createIssue('additionalProperty', field, 'Additional property is not allowed.', property))
+      issues.push(stripped.has(property)
+        ? {
+            ...createIssue('platformOnlyProperty', field,
+              `Property "${property}" is platform-only for this branch and must be configured on a specific platform profile.`, property),
+            path: { field, property, segments: [field, property] },
+          }
+        : createIssue('additionalProperty', field, 'Additional property is not allowed.', property))
       continue
     }
     if (fieldDefinition.validation?.key !== undefined) {
@@ -657,7 +693,7 @@ function assertSuggestionOwners(
       if (owner.hasSuggestionsScript === false) {
         throw new Error(`Invalid ${path}.suggestions: local suggestions require scripts.config.suggestions.`)
       }
-    } else if (declaration.plugin === owner.plugin || !owner.dependencies?.includes(declaration.plugin)) {
+    } else if (declaration.plugin === owner.plugin || (owner.dependencies !== undefined && !owner.dependencies.includes(declaration.plugin))) {
       throw new Error(`Invalid ${path}.suggestions.plugin: "${declaration.plugin}" must be an explicit direct dependency.`)
     }
   }
@@ -798,8 +834,20 @@ export function assertPluginConfigReferenceSchemas(
       plugins: Object.fromEntries(Object.entries(context.plugins).map(([plugin, entry]) =>
         [plugin, { ...entry, definition: completeConfigProfile(entry.definition, platform) }])) }
     const source = sourceConfig === undefined ? undefined : asObject(sourceConfig, 'config')
+    const allPlatformsDeclared = platform === undefined && getConfigSourceFacts(definition)?.allSupportedPlatformsDeclared === true
     assertConfigProfileReferenceSchemas(compiled, profileContext,
-      source?.schemaVersion === 5 ? platformConfigSource(source, platform, 'config') : source)
+      source?.schemaVersion === 5 ? platformConfigSource(source, platform, 'config') : source,
+      allPlatformsDeclared)
+    if (platform === undefined && [definition, ...Object.values(context.plugins).map((entry) => entry.definition)]
+      .some((config) => config.schemaVersion === 5)) {
+      // Runtime common references cannot depend on fields or properties that
+      // were removed, even though the authored platform schema is valid.
+      assertConfigProfileReferenceSchemas(selectConfigProfile(definition), {
+        ...context, platform,
+        plugins: Object.fromEntries(Object.entries(context.plugins).map(([plugin, entry]) =>
+          [plugin, { ...entry, definition: selectConfigProfile(entry.definition) }])),
+      })
+    }
   }
 }
 
@@ -807,6 +855,7 @@ function assertConfigProfileReferenceSchemas(
   definition: PluginConfigCompiledDefinition,
   context: PluginConfigReferenceContext,
   sourceConfig?: Record<string, unknown>,
+  skipDefaults = false,
 ): void {
   getPluginConfigDependencyFields(definition, Object.keys(definition.fields), context)
   const defaults = (config: PluginConfigDefinition): Record<string, unknown> => Object.fromEntries(
@@ -824,7 +873,7 @@ function assertConfigProfileReferenceSchemas(
     const issues = validatePluginConfigCandidate(config, values, keys, defaultContext)
     if (issues.length > 0) throw new Error(`valueRefDefault: Invalid config.default for plugin "${context.plugin}" (${context.platform ?? 'common'}): ${formatPluginConfigIssue(issues[0]!)}`)
   }
-  assertDefaults(definition, defaultValues, Object.keys(defaultValues))
+  if (!skipDefaults) assertDefaults(definition, defaultValues, Object.keys(defaultValues))
   if (sourceConfig !== undefined) {
     const source = sourceConfig
     if (source.definitions !== undefined) {
@@ -1056,7 +1105,7 @@ function assertValueReferenceSchemas(
         if (!allowCrossPlugin) throw new Error(`Invalid ${path}.valueRef.plugin: cross-plugin references require Config Definition v4.`)
         if (!PLUGIN_NAME_PATTERN.test(ref.plugin)) throw new Error(`Invalid ${path}.valueRef.plugin: expected a plugin name.`)
         if (owner?.plugin === ref.plugin) throw new Error(`Invalid ${path}.valueRef.plugin: self references must use a local field.`)
-        if (owner !== undefined && !owner.dependencies?.includes(ref.plugin)) {
+        if (owner?.dependencies !== undefined && !owner.dependencies.includes(ref.plugin)) {
           throw new Error(`Invalid ${path}.valueRef.plugin: "${ref.plugin}" must be an explicit direct dependency.`)
         }
         continue
@@ -1212,7 +1261,7 @@ function normalizeSuggestionsDeclaration(raw: Record<string, unknown>, path: str
 function normalizeScalarField(
   value: unknown,
   path: string,
-  options: { allowDefault: boolean; allowRequired: boolean; allowSensitive: boolean; allowConst?: boolean; allowSuggestions?: boolean; allowClearsOnChange?: boolean },
+  options: { allowDefault: boolean; allowRequired: boolean; allowSensitive: boolean; allowConst?: boolean; allowSuggestions?: boolean; allowClearsOnChange?: boolean; allowPlatformOnly?: boolean },
 ): PluginConfigScalarField | PluginConfigScalarPropertyField | PluginConfigAdditionalPropertiesField {
   const input = asObject(value, path)
   const type = nonEmptyString(input.type, `${path}.type`)
@@ -1222,6 +1271,7 @@ function normalizeScalarField(
   const allowed = ['type', 'title', 'description']
   if (options.allowDefault) allowed.push('default')
   if (options.allowRequired) allowed.push('required')
+  if (options.allowPlatformOnly) allowed.push('platformOnly')
   if (options.allowSensitive && type === 'string') allowed.push('sensitive')
   allowed.push('choices', 'valueRef')
   if (options.allowConst) allowed.push('const')
@@ -1295,6 +1345,8 @@ function normalizeScalarField(
     title: optionalText(input.title, `${path}.title`),
     description: optionalText(input.description, `${path}.description`),
     ...(options.allowRequired ? { required: optionalBoolean(input.required, `${path}.required`) } : {}),
+    ...(options.allowPlatformOnly && input.platformOnly !== undefined
+      ? { platformOnly: optionalBoolean(input.platformOnly, `${path}.platformOnly`) } : {}),
     ...(valueRef === undefined ? {} : { valueRef }),
     ...(clearsOnChange === undefined ? {} : { clearsOnChange }),
   }
@@ -1395,7 +1447,7 @@ function assertFieldConstraints(definition: PluginConfigSchemaField, path: strin
 }
 
 function normalizeObjectProperty(
-  value: unknown, path: string, version: ConfigVersion, allowNestedArrays: boolean,
+  value: unknown, path: string, version: ConfigVersion, nestedArrayItem: boolean,
 ): PluginConfigObjectPropertyField {
   const input = asObject(value, path)
   let definition: PluginConfigObjectPropertyField
@@ -1407,12 +1459,13 @@ function normalizeObjectProperty(
       throw new Error(`Invalid ${path}: nested objects must be scalar key-value objects.`)
     }
     definition = (input.type === 'array'
-      ? normalizeArrayField(input, path, version, allowNestedArrays ? 'property' : 'leafProperty')
+      ? normalizeArrayField(input, path, version, nestedArrayItem ? 'leafProperty' : 'property')
       : normalizeObjectField(input, path, version)) as PluginConfigObjectPropertyField
     delete (definition as { default?: unknown }).default
   } else {
     definition = normalizeScalarField(input, path, {
       allowDefault: false, allowRequired: true, allowSensitive: false, allowConst: version >= 4, allowSuggestions: version === 5, allowClearsOnChange: version === 5,
+      allowPlatformOnly: version === 5 && !nestedArrayItem,
     }) as PluginConfigScalarPropertyField
   }
   assertFieldConstraints(definition as PluginConfigSchemaField, path)
@@ -1444,8 +1497,12 @@ function normalizeObjectVariants(
   const input = asObject(value, path)
   assertAllowedKeys(input, path, ['discriminator', 'cases', 'missing', 'otherwise'])
   const discriminator = nonEmptyString(input.discriminator, `${path}.discriminator`)
-  if (ownProperty(properties, discriminator)?.type !== 'string') {
+  const discriminatorField = ownProperty(properties, discriminator)
+  if (discriminatorField?.type !== 'string') {
     throw new Error(`Invalid ${path}.discriminator: expected a declared own string property.`)
+  }
+  if (discriminatorField.platformOnly === true) {
+    throw new Error(`Invalid ${path}.discriminator: the discriminator cannot be platformOnly.`)
   }
   const casesInput = asObject(input.cases, `${path}.cases`)
   if (Object.keys(casesInput).length < 1 || Object.keys(casesInput).length > MAX_OBJECT_PROPERTIES) {
@@ -1462,7 +1519,7 @@ function normalizeObjectVariants(
     for (const [key, child] of Object.entries(children)) {
       if (isDangerousConfigKey(key)) throw new Error(`Invalid ${variantPath}.properties: dangerous config key.`)
       if (Object.hasOwn(properties, key)) throw new Error(`Invalid ${variantPath}.properties: case cannot override common property "${key}".`)
-      result[key] = normalizeObjectProperty(child, `${variantPath}.properties.${key}`, version, true)
+      result[key] = normalizeObjectProperty(child, `${variantPath}.properties.${key}`, version, false)
     }
     assertSuggestionDependencies(result, `${variantPath}.properties`, properties)
     return { properties: result }
@@ -1581,7 +1638,7 @@ function normalizeObjectField(
       if (isDangerousConfigKey(property)) {
         throw new Error(`Invalid ${path}.properties: dangerous config key "${property}" is not allowed.`)
       }
-      properties[property] = normalizeObjectProperty(child, `${path}.properties.${property}`, version, !nestedArrayItem)
+      properties[property] = normalizeObjectProperty(child, `${path}.properties.${property}`, version, nestedArrayItem)
     }
     assertSuggestionDependencies(properties, `${path}.properties`)
   }
@@ -1659,6 +1716,7 @@ function normalizeArrayField(
   path: string,
   version: ConfigVersion,
   scope: 'field' | 'property' | 'leafProperty' = 'field',
+  validateItemChoices = true,
 ): PluginConfigArrayField {
   const input = asObject(value, path)
   const itemPath = `${path}.items`
@@ -1682,7 +1740,7 @@ function normalizeArrayField(
       allowDefault: false, allowRequired: false, allowSensitive: false, allowConst: version >= 4,
     }) as PluginConfigArrayItemField
   }
-  assertFieldConstraints(items as PluginConfigSchemaField, itemPath)
+  if (validateItemChoices || items.type !== 'object') assertFieldConstraints(items as PluginConfigSchemaField, itemPath)
   let validation: PluginConfigArrayValidation | undefined
   if (input.validation !== undefined) {
     const rawValidation = asObject(input.validation, `${path}.validation`)
@@ -1704,6 +1762,9 @@ function normalizeArrayField(
     if (uniqueBy !== undefined && (uniqueProperty === undefined
       || uniqueProperty.type === 'array' || uniqueProperty.type === 'object')) {
       throw new Error(`Invalid ${path}.validation.uniqueBy: expected a declared fixed scalar property.`)
+    }
+    if (uniqueProperty !== undefined && 'platformOnly' in uniqueProperty && uniqueProperty.platformOnly === true) {
+      throw new Error(`Invalid ${path}.validation.uniqueBy: the uniqueBy property cannot be platformOnly.`)
     }
     validation = {
       minItems,
@@ -1743,7 +1804,8 @@ function configVersion(input: Record<string, unknown>): ConfigVersion {
 
 function expandConfigReferences(input: Record<string, unknown>, path: string, version: ConfigVersion,
   owner?: ConfigOwner,
-  collectedDefinitions?: Record<string, PluginConfigSchemaField>): Record<string, unknown> {
+  collectedDefinitions?: Record<string, PluginConfigSchemaField>,
+  deferCommonValueChecks = false): Record<string, unknown> {
   const definitions = input.definitions === undefined ? {} : asObject(input.definitions, `${path}.definitions`)
   if (Object.keys(definitions).length > PLUGIN_CONFIG_V3_MAX_DEFINITIONS) {
     throw new Error(`Invalid ${path}.definitions: expected at most ${PLUGIN_CONFIG_V3_MAX_DEFINITIONS} definitions.`)
@@ -1834,13 +1896,19 @@ function expandConfigReferences(input: Record<string, unknown>, path: string, ve
     [key, expand(value, `${path}.fields.${key}`, [])]))
   if (normalizedDefinitions.some((definition) => scalarSchemas(definition).some((scalar) => 'valueRef' in scalar && scalar.valueRef !== undefined))) {
     const normalizedFields = Object.fromEntries(Object.entries(expanded).map(([key, value]) =>
-      [key, normalizeConfigField(value, `${path}.fields.${key}`, version)]))
+      [key, normalizeConfigField(value, `${path}.fields.${key}`, version, false, deferCommonValueChecks)]))
     assertValueReferenceSchemas(normalizedFields, normalizedDefinitions, `${path}.definitions`, true, version >= 4, owner)
   }
   return expanded
 }
 
-function normalizeConfigField(rawDefinition: unknown, path: string, version: ConfigVersion, sourceDefinition = false): PluginConfigSchemaField {
+function normalizeConfigField(
+  rawDefinition: unknown,
+  path: string,
+  version: ConfigVersion,
+  sourceDefinition = false,
+  deferCommonValueChecks = false,
+): PluginConfigSchemaField {
   let rawField = asObject(rawDefinition, path)
   let platformOnly: boolean | undefined
   if (version === 5 && Object.hasOwn(rawField, 'platformOnly')) {
@@ -1848,32 +1916,38 @@ function normalizeConfigField(rawDefinition: unknown, path: string, version: Con
     platformOnly = optionalBoolean(rawPlatformOnly, `${path}.platformOnly`)
     rawField = field
   }
+  const deferToCommonView = deferCommonValueChecks && platformOnly !== true
   const definition = rawField.type === 'object'
     ? normalizeObjectField(rawField, path, version)
     : rawField.type === 'array' && version >= 3
-      ? normalizeArrayField(rawField, path, version)
+      ? normalizeArrayField(rawField, path, version, 'field', !deferToCommonView)
     : normalizeScalarField(rawField, path, {
       allowDefault: true, allowRequired: true, allowSensitive: true, allowConst: version >= 4, allowSuggestions: version === 5,
       allowClearsOnChange: version === 5 && sourceDefinition,
     }) as PluginConfigScalarField
   if (platformOnly !== undefined) definition.platformOnly = platformOnly
-  assertFieldConstraints(definition, path)
-  if (definition.default !== undefined) {
-    const issues = validatePluginConfigValue(definition, definition.default, path)
-    if (issues.length > 0) throw new Error(`Invalid ${path}.default: ${formatPluginConfigIssue(issues[0]!)}`)
+  if (!deferToCommonView) {
+    assertFieldConstraints(definition, path)
+    if (definition.default !== undefined) {
+      const issues = validatePluginConfigValue(definition, definition.default, path)
+      if (issues.length > 0) throw new Error(`Invalid ${path}.default: ${formatPluginConfigIssue(issues[0]!)}`)
+    }
+  } else if (definition.type !== 'object' && definition.type !== 'array' && definition.const !== undefined) {
+    const issues = validateScalarField(definition, definition.const, path)
+    if (issues.length > 0) throw new Error(`Invalid ${path}.const: ${formatPluginConfigIssue(issues[0]!)}`)
   }
   return definition
 }
 
 function normalizeConfigSummaries(
-  input: Record<string, unknown>, fields: Record<string, PluginConfigSchemaField>, path: string,
+  input: Record<string, unknown>, fields: Record<string, PluginConfigSchemaField>, path: string, version: ConfigVersion,
 ): Pick<PluginConfigPresentation, 'summaries' | 'fieldViews'> {
   const summaries: Record<string, PluginConfigJoinSummary> = createPropertyMap()
   for (const [name, raw] of Object.entries(input.summaries === undefined ? {} : asObject(input.summaries, `${path}.summaries`))) {
     const summaryPath = `${path}.summaries.${name}`
     if (!CONFIG_KEY_PATTERN.test(name) || isDangerousConfigKey(name)) throw new Error(`Invalid ${summaryPath}: invalid summary name.`)
     const summary = asObject(raw, summaryPath)
-    assertAllowedKeys(summary, summaryPath, ['kind', 'parts', 'separator', 'missing'])
+    assertAllowedKeys(summary, summaryPath, ['kind', 'parts', 'separator', 'missing', ...(version === 5 ? ['omitMissing'] : [])])
     if (summary.kind !== 'join') throw new Error(`Invalid ${summaryPath}.kind: expected join.`)
     if (!Array.isArray(summary.parts) || summary.parts.length < 1 || summary.parts.length > PLUGIN_CONFIG_SUMMARY_MAX_PARTS) {
       throw new Error(`Invalid ${summaryPath}.parts: expected 1..${PLUGIN_CONFIG_SUMMARY_MAX_PARTS} parts.`)
@@ -1884,6 +1958,7 @@ function normalizeConfigSummaries(
     if (typeof summary.missing !== 'string') throw new Error(`Invalid ${summaryPath}.missing: expected a string.`)
     summaries[name] = {
       kind: 'join', separator: summary.separator, missing: summary.missing,
+      ...(summary.omitMissing === undefined ? {} : { omitMissing: optionalBoolean(summary.omitMissing, `${summaryPath}.omitMissing`) }),
       parts: summary.parts.map((rawPart, index) => {
         const partPath = `${summaryPath}.parts[${index}]`
         const part = asObject(rawPart, partPath)
@@ -1944,19 +2019,20 @@ function normalizeConfigProfile(
   path = 'config',
   owner?: ConfigOwner,
   collectedDefinitions?: Record<string, PluginConfigSchemaField>,
+  deferCommonValueChecks = false,
 ): PluginConfigDefinition {
   const input = asObject(value, path)
   const version = configVersion(input)
   const allowRefs = version >= 3
   assertAllowedKeys(input, path, allowRefs ? ['schemaVersion', 'definitions', 'fields', 'presentation'] : ['fields', 'presentation'])
-  const fieldsInput = allowRefs ? expandConfigReferences(input, path, version, owner, collectedDefinitions) : asObject(input.fields, `${path}.fields`)
+  const fieldsInput = allowRefs ? expandConfigReferences(input, path, version, owner, collectedDefinitions, deferCommonValueChecks) : asObject(input.fields, `${path}.fields`)
   const fields = createPropertyMap<PluginConfigSchemaField>()
   for (const [field, rawDefinition] of Object.entries(fieldsInput)) {
     if (!CONFIG_KEY_PATTERN.test(field) || isDangerousConfigKey(field)) {
       throw new Error(`Invalid ${path}.fields: config key "${field}" is not valid.`)
     }
     const fieldPath = `${path}.fields.${field}`
-    const definition = normalizeConfigField(rawDefinition, fieldPath, version)
+    const definition = normalizeConfigField(rawDefinition, fieldPath, version, false, deferCommonValueChecks)
     if (definition.type !== 'object' && definition.type !== 'array' && (definition.suggestions?.dependsOn?.length ?? 0) > 0) {
       throw new Error(`Invalid ${fieldPath}.suggestions.dependsOn: top-level fields do not have sibling dependencies.`)
     }
@@ -1964,10 +2040,13 @@ function normalizeConfigProfile(
   }
   if (version === 5) assertSuggestionOwners(configSuggestions(Object.values(fields)), `${path}.fields`, owner)
   assertValueReferenceSchemas(fields, Object.values(fields), path, allowRefs, version >= 4, owner)
-  const defaultValues = Object.fromEntries(Object.entries(fields).flatMap(([field, definition]) =>
+  const referenceProfile = deferCommonValueChecks && version === 5
+    ? selectConfigProfile({ schemaVersion: 5, fields })
+    : { schemaVersion: 4 as const, fields }
+  const defaultValues = Object.fromEntries(Object.entries(referenceProfile.fields).flatMap(([field, definition]) =>
     definition.default === undefined ? [] : [[field, definition.default]]))
   // Cross-plugin defaults require the caller's complete dependency context.
-  const defaultIssues = validatePluginConfigReferences({ schemaVersion: 4, fields }, defaultValues, Object.keys(fields), undefined, undefined, true)
+  const defaultIssues = validatePluginConfigReferences(referenceProfile, defaultValues, Object.keys(referenceProfile.fields), undefined, undefined, true)
     .filter((issue) => Object.hasOwn(defaultValues, issue.path.field))
   if (defaultIssues.length > 0) {
     throw new Error(`Invalid ${path}.default: ${formatPluginConfigIssue(defaultIssues[0]!)}`)
@@ -1983,7 +2062,7 @@ function normalizeConfigProfile(
     const groupIds = new Set<string>()
     const groupedFields = new Set<string>()
     presentation = {
-      ...(allowRefs ? normalizeConfigSummaries(presentationInput, fields, `${path}.presentation`) : {}),
+      ...(allowRefs ? normalizeConfigSummaries(presentationInput, fields, `${path}.presentation`, version) : {}),
       groups: (presentationInput.groups as unknown[] | undefined)?.map((rawGroup, index) => {
         const groupPath = `${path}.presentation.groups[${index}]`
         const group = asObject(rawGroup, groupPath)
@@ -2050,9 +2129,23 @@ export function normalizePluginConfigDefinition(
   assertAllowedKeys(input, path, ['schemaVersion', 'definitions', 'fields', 'presentation', 'platforms'])
   const facts = scanConfigSource(input)
   assertSuggestionOwners(facts.definitionSuggestions, `${path}.definitions`, owner)
+  const rawPlatforms = input.platforms === undefined ? {} : asObject(input.platforms, `${path}.platforms`)
+  const allSupportedPlatformsDeclared = owner?.platforms !== undefined && owner.platforms.length > 0
+    && owner.platforms.every((platform) => Object.hasOwn(rawPlatforms, platform))
+  facts.allSupportedPlatformsDeclared = allSupportedPlatformsDeclared
   const commonDefinitions = createPropertyMap<PluginConfigSchemaField>()
-  const common = normalizeConfigProfile(platformConfigSource(input, undefined, path), path, owner, commonDefinitions)
+  const common = normalizeConfigProfile(platformConfigSource(input, undefined, path), path, owner, commonDefinitions, allSupportedPlatformsDeclared)
   facts.definitionSuggestions.push(...configSuggestions(Object.values(commonDefinitions)))
+  facts.hasPropertyPlatformOnly ||= scanConfigSource({ definitions: commonDefinitions }).hasPropertyPlatformOnly
+  for (const [field, schema] of Object.entries(selectConfigProfile(common).fields)) {
+    const fieldPath = `${path}.fields.${field}`
+    assertChoices(schema, fieldPath)
+    if (schema.type === 'array') assertChoices(schema.items as PluginConfigSchemaField, `${fieldPath}.items`)
+    if (schema.default !== undefined) {
+      const issues = validatePluginConfigValue(schema, schema.default, fieldPath)
+      if (issues.length > 0) throw new Error(`Invalid ${fieldPath}.default: ${formatPluginConfigIssue(issues[0]!)}`)
+    }
+  }
   const platforms: NonNullable<Extract<PluginConfigDefinition, { schemaVersion: 5 }>['platforms']> = createPropertyMap()
   if (input.platforms !== undefined) {
     for (const [platform, value] of Object.entries(asObject(input.platforms, `${path}.platforms`))) {
@@ -2063,6 +2156,7 @@ export function normalizePluginConfigDefinition(
       const branchDefinitions = createPropertyMap<PluginConfigSchemaField>()
       const compiled = normalizeConfigProfile(platformConfigSource(input, platform, path), branchPath, owner, branchDefinitions)
       facts.definitionSuggestions.push(...configSuggestions(Object.values(branchDefinitions)))
+      facts.hasPropertyPlatformOnly ||= scanConfigSource({ definitions: branchDefinitions }).hasPropertyPlatformOnly
       for (const [field, schema] of Object.entries(common.fields)) {
         if ('sensitive' in schema && schema.sensitive === true && compiled.fields[field]?.sensitive !== true) {
           throw new Error(`Invalid ${branchPath}.fields.${field}: a platform cannot weaken common sensitive protection.`)
@@ -2079,6 +2173,7 @@ export function normalizePluginConfigDefinition(
     schemaVersion: 5, fields: common.fields, presentation: common.presentation,
     ...(input.platforms === undefined ? {} : { platforms }),
   }
+  facts.hasPropertyPlatformOnly ||= scanConfigSource(definition).hasPropertyPlatformOnly
   setConfigSourceFacts(definition, facts)
   return definition
 }
@@ -2093,12 +2188,66 @@ function completeConfigProfile(
     presentation: profile === undefined ? definition.presentation : profile.presentation }
 }
 
+/** Work on a copy so that common selection never alters the platform baseline. */
+function stripPlatformOnlyObjectProperties(field: PluginConfigObjectField): PluginConfigObjectField {
+  if (field.properties === undefined || !objectPropertyDeclarations(field.properties, field.variants)
+    .some((properties) => Object.values(properties).some((child) => 'platformOnly' in child && child.platformOnly === true))) {
+    return field
+  }
+  const result = structuredClone(field)
+  const strip = (properties: Record<string, PluginConfigObjectPropertyField>): ReadonlySet<string> => {
+    const removed = new Set<string>()
+    for (const [name, child] of Object.entries(properties)) {
+      if ('platformOnly' in child && child.platformOnly === true) {
+        removed.add(name)
+        delete properties[name]
+      }
+    }
+    return removed
+  }
+  const common = strip(result.properties!)
+  const cases = new Map<string, ReadonlySet<string>>()
+  for (const [name, variant] of Object.entries(result.variants?.cases ?? {})) {
+    cases.set(name, strip(variant.properties))
+  }
+  const otherwise = result.variants?.otherwise === undefined ? undefined : strip(result.variants.otherwise.properties)
+  strippedPlatformOnlyProperties.set(result, { common, cases, otherwise })
+
+  const groups = objectPropertyDeclarations(result.properties!, result.variants)
+  const exists = (name: string): boolean => groups.some((properties) => Object.hasOwn(properties, name))
+  for (const properties of groups) {
+    for (const child of Object.values(properties)) {
+      if ('clearsOnChange' in child && child.clearsOnChange !== undefined) {
+        const targets = child.clearsOnChange.filter(exists)
+        if (targets.length === 0) delete child.clearsOnChange
+        else child.clearsOnChange = targets
+      }
+    }
+  }
+  if (result.suggestions !== undefined && !result.suggestions.targets.some(exists)) {
+    delete result.suggestions
+  }
+  return result
+}
+
+function stripPlatformOnlyProperties(field: PluginConfigSchemaField): PluginConfigSchemaField {
+  if (field.type === 'object') return stripPlatformOnlyObjectProperties(field)
+  if (field.type === 'array' && field.items.type === 'object' && field.items.properties !== undefined) {
+    const items = stripPlatformOnlyObjectProperties(field.items as PluginConfigObjectField) as PluginConfigArrayItemField
+    return items === field.items ? field : { ...field, items }
+  }
+  return field
+}
+
 function selectConfigProfile(definition: PluginConfigDefinition, platform?: PlatformTarget): PluginConfigCompiledDefinition {
   const profile = completeConfigProfile(definition, platform)
   if (definition.schemaVersion !== 5 || platform !== undefined) return profile
   const entries = Object.entries(definition.fields).filter(([, field]) => field.platformOnly !== true)
-  if (entries.length === Object.keys(definition.fields).length) return profile
+    .map(([key, field]) => [key, stripPlatformOnlyProperties(field)] as const)
+  const strippedTopLevel = entries.length !== Object.keys(definition.fields).length
+  if (!strippedTopLevel && entries.every(([key, field]) => field === definition.fields[key])) return profile
   const fields = Object.assign(createPropertyMap<PluginConfigSchemaField>(), Object.fromEntries(entries))
+  if (!strippedTopLevel) return { schemaVersion: 4, fields, presentation: profile.presentation }
   const presentation = definition.presentation
   return { schemaVersion: 4, fields,
     ...(presentation === undefined ? {} : { presentation: { ...presentation,
@@ -2112,7 +2261,8 @@ function selectConfigProfile(definition: PluginConfigDefinition, platform?: Plat
 
 /**
  * Select a profile from an already normalized definition without validating it again.
- * Field definitions and retained presentation entries share the input's mutable objects; copy them before editing.
+ * Common fixed objects are copied to remove platform-only properties.
+ * Other field definitions and retained presentation entries may share the input's mutable objects; copy them before editing.
  */
 export function selectPluginConfigProfile(
   definition: PluginConfigDefinition,

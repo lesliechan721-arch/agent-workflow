@@ -119,12 +119,17 @@ describe('plugin capabilities command', () => {
     const entries = JSON.parse(output.stdout()).data.capabilities.config;
     for (const [field, capability] of [
       ['platformOnly', 'aw.plugin-config-platform-only.v1'],
+      ['properties.<property>.platformOnly', 'aw.plugin-config-platform-only.v2'],
       ['properties.<property>.clearsOnChange', 'aw.plugin-config-clears-on-change.v1'],
       ['$ref', 'aw.plugin-config-ref-override.v1'],
       ['suggestions', 'aw.plugin-config-suggestions.v2'],
     ]) {
       expect(entries).toContainEqual(expect.objectContaining({ field: `config.fields.<key>.${field}`, requires: expect.stringContaining(capability) }));
     }
+    expect(entries).toContainEqual(expect.objectContaining({
+      field: 'config.presentation.summaries.<name>.omitMissing',
+      requires: expect.stringContaining('aw.plugin-config-summary.v2'),
+    }));
   });
 
   it('renders a compact human view', async () => {

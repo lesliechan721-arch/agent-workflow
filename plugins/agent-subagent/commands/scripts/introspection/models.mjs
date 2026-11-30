@@ -21,7 +21,10 @@ export function validateConfiguredModels(executor) {
   if (!object(executor) || !builtinAdapters.has(executor.adapter) && !['custom', 'custom-managed'].includes(executor.adapter)) {
     fail('executorInvalid', 'Update the executor to the current adapter configuration and sync.', ['config', 'sync']);
   }
-  const { models = [], modelsPolicy = 'merge' } = executor;
+  const { models = [], modelsPolicy = 'merge', routingScope = 'auto' } = executor;
+  if (!['auto', 'explicit-only'].includes(routingScope)) {
+    fail('executorInvalid', 'routingScope must be auto or explicit-only.', ['config', 'sync']);
+  }
   if (!Array.isArray(models) || models.length > 64 || models.some((m) => !fields(m, ['id', 'description', 'efforts', 'default', 'defaultEffort'])
     || !identifier(m.id) || m.description !== undefined && !boundedText(m.description, 512)
     || m.efforts !== undefined && !validEfforts(m.efforts) || m.default !== undefined && typeof m.default !== 'boolean'

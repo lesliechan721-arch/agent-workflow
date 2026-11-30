@@ -79,12 +79,17 @@ const adapterFacts: Readonly<Partial<Record<
   config: {
     'config.presentation': { conflicts: 'Schema mutation and sensitive or path values in presets.' },
     'config.fields.<key>.platformOnly': { requires: 'Config v5 and aw.plugin-config-platform-only.v1. Set the value on each selected platform.' },
+    'config.fields.<key>.properties.<property>.platformOnly': {
+      requires: 'Config v5 and aw.plugin-config-platform-only.v2. Set the property on each selected platform. Also applies to top-level object array items and variants.cases/otherwise properties.',
+      conflicts: 'Variant discriminator, uniqueBy properties, non-scalar properties, nested object array item properties, and common defaults or presets containing a stripped property.',
+    },
     'config.fields.<key>.properties.<property>.clearsOnChange': { requires: 'Config v5 and aw.plugin-config-clears-on-change.v1. Targets must be writable siblings.' },
     'config.fields.<key>.$ref': { requires: 'Overriding platformOnly or suggestions requires Config v5 and aw.plugin-config-ref-override.v1.' },
     'config.fields.<key>.suggestions': {
       requires: 'aw.plugin-config-suggestions.v2 and a local suggestion script or a same-source direct provider dependency. Fixed objects require 1..8 editable scalar targets.',
       conflicts: 'Sensitive, constant, value reference and preset-only fields.',
     },
+    'config.presentation.summaries.<name>.omitMissing': { requires: 'Config v5 and aw.plugin-config-summary.v2 (in addition to aw.plugin-config-summary.v1) when true.' },
   },
   'pre-apply': {
     'scripts.preApply': { requires: 'A Node entry inside the plugin root.' },

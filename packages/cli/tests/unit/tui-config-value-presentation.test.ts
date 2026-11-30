@@ -135,3 +135,24 @@ describe('Config v3 join presentation', () => {
       .toEqual({ text: '关闭/0', state: 'value', complete: false, hiddenProperties: ['model/name'] });
   });
 });
+
+describe('Config v5 join presentation', () => {
+  const definition: PluginConfigSchemaField = {
+    type: 'object', additionalProperties: false,
+    properties: { executor: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' } },
+  };
+  const summary = {
+    kind: 'join' as const, parts: [{ path: '/executor' }, { path: '/model' }, { path: '/effort' }],
+    separator: '/', missing: '自动自省', omitMissing: true,
+  };
+  it('omits individual absent or inapplicable parts and falls back only when all are absent', () => {
+    expect(presentConfigValue({ definition, summary, value: {} }).text).toBe('自动自省');
+    expect(presentConfigValue({ definition, summary, value: { executor: 'native' } }).text).toBe('native');
+    expect(presentConfigValue({ definition, summary, value: { executor: 'external', model: 'alpha' } }).text).toBe('external/alpha');
+    expect(presentConfigValue({ definition, summary, value: { executor: 'external', model: 'alpha', effort: 'high' } }).text).toBe('external/alpha/high');
+    const commonDefinition: PluginConfigSchemaField = { ...definition, properties: { executor: { type: 'string' } } };
+    expect(presentConfigValue({ definition: commonDefinition, summary, value: { executor: 'native' } }).text).toBe('native');
+    expect(presentConfigValue({ definition: commonDefinition, summary: { ...summary, omitMissing: false }, value: { executor: 'native' } }).text)
+      .toBe('native/自动自省/自动自省');
+  });
+});

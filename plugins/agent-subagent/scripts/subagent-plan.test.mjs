@@ -89,6 +89,24 @@ test('plans all adapters with independent communication and resume choices', () 
   }
 });
 
+// An explicit start may use either routing scope; invalid values must fail
+// before any launch, including on the managed adapter's narrower field list.
+test('accepts explicit-only executors without changing their execution selection', () => {
+  for (const command of [
+    { adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'antigravity' },
+    { adapter: 'custom', command: process.execPath },
+    { adapter: 'custom-managed', commandId: 'fixture/tool' },
+  ]) {
+    for (const routingScope of ['auto', 'explicit-only']) {
+      const plan = select({ ...command, routingScope }, { model: 'manual' });
+      assert.deepEqual(plan.execution, { executor: 'selected', model: 'manual' });
+    }
+    for (const routingScope of [null, '', 'automatic', true]) {
+      assert.throws(() => select({ ...command, routingScope }), { code: 'executorInvalid' });
+    }
+  }
+});
+
 // Test Value Gate: malformed installed controls must fail before spawning a
 // backend, including foreign controls that might otherwise bypass trust checks.
 test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () => {

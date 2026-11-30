@@ -121,17 +121,20 @@ export function presentConfigValue(options: {
   const properties = resolvePluginConfigObjectProperties(definition, object).properties;
   if (options.summary && definition.properties) {
     const selected = new Set<string>();
-    const text = options.summary.parts.map((part) => {
+    const summary = options.summary;
+    const parts = summary.parts.flatMap((part) => {
       const property = decodePluginConfigSummaryPath(part.path);
       selected.add(property);
       const child = properties[property];
       if (!child || !Object.hasOwn(object, property) && !('const' in child && child.const !== undefined)) {
-        return safeConfigText(options.summary!.missing);
+        return summary.omitMissing === true ? [] : [safeConfigText(summary.missing)];
       }
       const value = object[property] ?? ('const' in child ? child.const : undefined);
       const title = part.format === 'choiceTitle' ? matchPluginConfigPreset(child, value)?.title : undefined;
-      return title === undefined ? presentConfigValue({ definition: child, value }).text : safeConfigText(title);
-    }).join(safeConfigText(options.summary.separator));
+      return [title === undefined ? presentConfigValue({ definition: child, value }).text : safeConfigText(title)];
+    });
+    const text = parts.length === 0 && summary.omitMissing === true
+      ? safeConfigText(summary.missing) : parts.join(safeConfigText(summary.separator));
     return boundedValue(text, Object.keys(object).filter((key) => !selected.has(key)));
   }
   const keys = definition.properties

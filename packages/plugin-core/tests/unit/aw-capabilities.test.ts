@@ -59,6 +59,12 @@ describe('AW capability contracts', () => {
       'aw.plugin-config-clears-on-change.v1', 'aw.plugin-config-ref-override.v1',
     ]))
     expect(registry.filter((id) => id.startsWith('aw.plugin-config-suggestions.'))).toEqual(['aw.plugin-config-suggestions.v2'])
+    expect(registry.filter((id) => id.startsWith('aw.plugin-config-platform-only.'))).toEqual([
+      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2',
+    ])
+    expect(registry.filter((id) => id.startsWith('aw.plugin-config-summary.'))).toEqual([
+      'aw.plugin-config-summary.v1', 'aw.plugin-config-summary.v2',
+    ])
     expect(registry.filter((id) => id.startsWith('aw.platform-render-context.'))).toEqual(['aw.platform-render-context.v3'])
     expect(registry).toContain('aw.installed-runtime-config.v2')
     expect(registry).not.toContain('aw.installed-runtime-config.v1')

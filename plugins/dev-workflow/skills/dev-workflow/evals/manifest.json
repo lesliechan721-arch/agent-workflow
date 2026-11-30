@@ -9,11 +9,7 @@
         "dev-workflow": {},
         "decision-kit": {},
         "human-content": {},
-        "agent-subagent": {
-          "generalTaskProfile": {
-            "executor": "native"
-          }
-        }
+        "agent-subagent": {}
       }
     }
   },

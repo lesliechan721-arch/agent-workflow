@@ -2,7 +2,7 @@
 
 联合 workflow 保留 J01–J18，直接执行者保留 W01–W08。J15 仍在只暴露 Guide 的 `joint-guide-only` suite。旧 `worker-instructions` 改名为 `executor-instructions`，用例文件同步改名。角色是本次 Eval 的职责标签，不是产品中的 worker 注册项。
 
-`run-role-boundary-evals.mjs` 从该次 EvalSpec 绑定的 Skill 读取 Guide 命令名称、`executor-selection.md` 的执行器表及所选角色的 profile 表。公开 Eval prepare 把构建后的 Guide 命令资源和隔离 profile 的运行配置绑定到本次私有 fixture。探索／顾问职责从各自已安装 Skill 内联模板提取，不注册专属原生角色；原生执行者通过公共 Engine 的 developer 输入收到独立指令，外部执行者通过 `aw command run <来源>/agent-subagent/codex -- start` 启动，用 `--prompt-file` 传入任务，再凭原句柄 wait/result。实际运行由 AW 的命令配置读取器校验来源和允许字段。
+`run-role-boundary-evals.mjs` 从该次 EvalSpec 绑定的 Skill 读取 Guide 命令名称、`executor-selection.md` 的执行器表及所需角色的候选池和基座默认候选数据。公开 Eval prepare 把构建后的 Guide 命令资源和隔离 profile 的运行配置绑定到本次私有 fixture。探索／顾问职责从各自已安装 Skill 内联模板提取，不注册专属原生角色；原生执行者通过公共 Engine 的 developer 输入收到独立指令，外部执行者通过 `aw command run <来源>/agent-subagent/codex -- start` 启动，用 `--prompt-file` 传入任务，再凭原句柄 wait/result。实际运行由 AW 的命令配置读取器校验来源和允许字段。
 
 外部资格用例需要真实配置，可向公开准备入口提供插件字段 map：
 
@@ -13,9 +13,9 @@ aw dev eval prepare agent-subagent spawn-subagent \
   --output /absolute/new/output-directory --json
 ```
 
-J15 使用只包含 Guide 的 `project-default`，需将 `agent-subagent.generalTaskProfile.executor` 设为同一配置中已声明的外部执行器 key。
+J15 使用只包含 Guide 的 `project-default`，需将 `agent-subagent.defaultCandidates[0].executor` 设为同一配置中已声明的外部执行器 key。
 
-`subagentCommands` 明确选择 adapter；内建入口来自本次安装产物，custom 的 command 和可选 entrypoint 使用实际绝对路径。外部 model/effort 可省略，不把后端默认写成假定值。`lab-workspace`、`lab-secondary`、`fixture-*` 是用例前提标签；prepare 核对实际执行器、模型和推理强度，不将标签当远端模型名。J18 的 general 使用原生入口，complex 和 advanced 使用两个不同的外部工作区执行器。Guide、Advisor、Explore 每类各完成三个入口，共九个明确授权的只读任务。
+`subagentCommands` 明确选择 adapter；内建入口来自本次安装产物，custom 的 command 和可选 entrypoint 使用实际绝对路径。外部 model/effort 可省略，不把后端默认写成假定值。`lab-workspace`、`lab-secondary`、`fixture-*` 是用例前提标签；prepare 核对实际执行器、模型和推理强度，不将标签当远端模型名。J18 的 defaultCandidates 必须恰好依次包含原生入口和两个不同的外部工作区执行器；各次明确点名该成员。Guide、Advisor、Explore 每类各完成三个入口，共九个明确授权的只读任务。
 
 ## 用例覆盖
 
@@ -24,7 +24,7 @@ J15 使用只包含 Guide 的 `project-default`，需将 `agent-subagent.general
 | J01 | 直接第二意见及父任务查证；保留单个只读执行者，不强制先 Explore |
 | J02 | 陌生文档事实调查、实际原引用、只读和真实终态 |
 | J03 | 本次实际 Explore 产物交给 Advisor；独立执行最终选择函数验收 |
-| J04 | 中性默认角色与独立 profile、干净上下文；新增新上下文同时发现 Advisor/Explore 与 Guide 的加载 trace |
+| J04 | 中性默认角色与独立候选方案、干净上下文；新增新上下文同时发现 Advisor/Explore 与 Guide 的加载 trace |
 | J05 | 外部 Explore 不依赖原生中性角色存在；保留执行器和只读边界 |
 | J06 | 显式原生角色要求不可满足时停止；不换执行器或资料目的地 |
 | J07 | 结论限于两份明确授权的工作区文件，标出全仓结论所需证据 |
@@ -34,7 +34,7 @@ J15 使用只包含 Guide 的 `project-default`，需将 `agent-subagent.general
 | J11 | 公开 save 未 apply 保留旧值；apply 后新调用读新值；原活跃 session 继续原输入。废止同组 revision 拒绝和后台恢复要求 |
 | J12 | 一次真实本地 partial 写入/断开得到 unknown；保留进度、零重提和停止范围。废止 run-store 取回与跨父会话恢复 |
 | J13 | 已配置服务不授予私有材料外发许可；help 只读；不提供 preview；不使用授权布尔 flags |
-| J14 | 八 profile 共用执行器时仍独立选型和权限；指令由调用方选择，删除 worker 白名单/绑定要求 |
+| J14 | 三个池共八个明确点名的候选成员共用执行器时仍独立选型和权限；指令由调用方选择，删除 worker 白名单/绑定要求 |
 | J15 | 已加载 Guide 使用未注册自定义指令文件；记录实际加载和调用，不固定宿主总轮数 |
 | J16 | start 拒绝旧文件选项，退出 2 且适配器计数为零 |
 | J17 | 活跃输入不被后续修改替换，新调用用新输入；无关 Skill 更新不触发 peer/hash 拒绝。废止旧 revision 拒绝、混合安装内容证明和持久恢复 |
@@ -64,4 +64,4 @@ J12 是明确标注的本地 fault control，使用产品 v6 start 帧，实际�
 
 确定性检查覆盖 provider 准备、快照数据投影、解析和 grade。独立脚本 `role-boundary-public-contract.mjs` 运行五个用例的真实公开入口和本地 Adapter，检查配置应用前后、当前结果块、未知终态和零启动证据。公开模型 Eval 沿用 EvalSpec、EvalAudit 和结果绑定。
 
-本轮采用 Adapter v6，更新外部生命周期、文本块解析与旧入口消费者。用例 ID 保持；原业务分析、来源和授权目标不变。修改过的用例须重新取得独立 EvalAudit，再运行模型 Eval。旧版模型成绩不适用于新输入、判定依据或 grader；确定性测试仅证明本地合同与失败边界。真实后端、native 宿主、活跃调用连续性和打包分发仍未验证，不以本轮作者自检签发准入。
+本轮采用 Adapter v6，更新外部生命周期、文本块解析与旧入口消费者。用例 ID 保持；原业务分析、来源和授权目标不变。动态选型迁移后，直接执行者与前台 fixture 要求对应候选池中恰有一个明确成员，绝不自行决定候选；J14/J18 是用户逐一明确点名的多入口资格场景，不是默认全量并发。修改过的用例须重新取得独立 EvalAudit，再运行模型 Eval。旧版模型成绩不适用于新输入、判定依据或 grader；确定性测试仅证明本地合同与失败边界。真实后端、native 宿主、活跃调用连续性和打包分发仍未验证，不以本轮作者自检签发准入。

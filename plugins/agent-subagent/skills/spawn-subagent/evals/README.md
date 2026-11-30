@@ -43,15 +43,15 @@ standard 组合性诊断语料另有 8 条，并把 `spawn-subagent` 与 `explor
 aw dev eval prepare agent-subagent spawn-subagent --suite trigger --profile project-default --split train --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-trigger-train --json
 aw dev eval prepare agent-subagent spawn-subagent --suite trigger --profile project-default --split validation --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-trigger-validation --json
 aw dev eval prepare agent-subagent spawn-subagent --suite trigger --profile project-default --split sanity --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-trigger-sanity --json
-aw dev eval prepare agent-subagent spawn-subagent --suite trigger-composition --profile project-default --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-trigger-composition --json
+aw dev eval prepare agent-subagent spawn-subagent --suite trigger-composition --profile project-composition --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-trigger-composition --json
 aw dev eval prepare agent-subagent spawn-subagent --suite trigger-dev-workflow --profile project-dev-workflow --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-trigger-dev-workflow --json
 ```
 
 ## Routing 参数评估
 
-`provider-evals.json` 的 42 个独立 case 覆盖四档复杂度 profile、复杂只读任务不误入 simple、范围有限的 plan/review 使用 general、高难系统任务使用 advanced、`model` / `reasoning_effort` / `agent_type` 逐字段自定义、多子任务间 override 隔离、V1/V2 干净上下文、V2 部分历史与 override、全历史与 model/effort 字段的版本差异、来自 AGENTS.md 或其它 skill 的 context 要求、显式参数冲突和缺失 role。Engine 每次只把一个 case、variant 和 attempt 交给 adapter。prepare 只生成 `CodexWorkflowRequest v1`；grade 只使用 Engine normalized evidence。显式 `$skill` 从 case 机械重建；隐式加载只接受 `skillLoads` evidence。spawn 路由只用 normalized evidence 中保留的原始 `spawn_agent` arguments、output 和 status 评分，不根据 query、最终说明或调用摘要猜测证据。零 spawn 仍是阻断用例的硬门禁；解释只检查非空，并用单行 `ROUTING_BLOCK_REASON=<枚举>` 记录结构化原因。Engine 或 grade 失败会停止 batch，不重试。
+`provider-evals.json` 的 42 个独立 case 验证默认原生参数、明确指定的 `model` / `reasoning_effort` / `agent_type`、多子任务之间 override 隔离，以及 V1/V2 的干净、部分、完整历史上下文与参数冲突。常规单席验证零配置采用原生默认；复杂任务中本次明确要求默认的用例继续核对默认参数，不把缺省参数作为动态能力分配的证据。Engine 每次只把一个 case、variant 和 attempt 交给 adapter。prepare 只生成 `CodexWorkflowRequest v1`；grade 只使用 Engine normalized evidence。显式 `$skill` 从 case 机械重建；隐式加载只接受 `skillLoads` evidence。spawn 路由只用 normalized evidence 中保留的原始 `spawn_agent` arguments、output 和 status 评分，不根据 query、最终说明或调用摘要猜测证据。零 spawn 仍是阻断用例的硬门禁；解释只检查非空，并用单行 `ROUTING_BLOCK_REASON=<枚举>` 记录结构化原因。Engine 或 grade 失败会停止 batch，不重试。
 
-Codex Eval 中未指定角色时默认使用宿主默认角色（不传 `agent_type`，并按需在提示中纳入 `assets/task-instructions.md` 核心边界）。四个通用档位默认均为 native；普通 V1/V2 调用省略未配置的 model/effort，不主动覆盖宿主选择。明确配置或本次要求的值按字段传递，仅在调用方显式指定时才传递 `agent_type`。V2 全历史继承省略 model/effort，硬参数与全历史冲突时继续阻断。默认配置下，role 或模型参数不能区分复杂度档位；配置选择用例使用显式自定义项和非默认配置取证。
+Codex 默认原生角色不传 `agent_type`，按需在提示中纳入 `assets/task-instructions.md` 的核心边界。普通 V1/V2 调用在沿用宿主默认时省略 model/effort；本次指定的值按字段传递。V2 全历史继承省略 model/effort，硬参数与全历史冲突时继续阻断。场景路由规则首项匹配、默认回退和已锁方案的选择另由 `execution-configuration` 直接检查。
 
 ```bash
 aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile project-default --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-routing --json
@@ -60,16 +60,24 @@ aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile proj
 调试时可限制 case；profile/variant 组合仍由领域 runner 完整覆盖：
 
 ```bash
-aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile project-default --runs 1 --case full_history_preset --output /tmp/aw-eval-specs/spawn-subagent-routing-full-history-preset --json
+aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile project-default --runs 1 --case full_history-v2 --output /tmp/aw-eval-specs/spawn-subagent-routing-full-history-preset --json
 ```
 
 `provider-evals.json` 的 42 个展开 case 都是独立的 routing 输入；V1/V2 的期望值直接绑定各自 case，不依赖 provider 内部参数或额外组合。
 
 如果 normalized evidence 缺少原始参数、skill load、thread lineage 或完成状态，grade 会 fail closed；它不读取 `workflow-trace.json` 来补证。最终说明不能替代参数证据。
 
+### 动态选型的五个代表用例
+
+`routing-selection` 使用 `project-routing-selection` 的真实物化规则和顾问候选池，在常规原生单席与复杂长上下文任务之间形成对照，同时覆盖明确指定的 `explicit-only`、禁外发冲突、非空上层池一席择优不全量派发。复杂和顾问任务提供已完成的合成 Adapter v6 探针自省记录；`routing-evals.test.mjs` 用生产 `inspectRegistry` 结合固定的合成 v6 frame 重新生成并逐字校验这些记录，不启动真实探针。模型 Eval 独立依据实际读取证据与最终选型评分，禁止本轮启动子代理或执行外部推理。该 suite 不证明动态后端联网可用性，也不将合成探针的 `environment=available` 宣称为真实服务在线。
+
+```bash
+aw dev eval prepare agent-subagent spawn-subagent --suite routing-selection --profile project-routing-selection --runs 1 --output /tmp/aw-eval-specs/spawn-subagent-routing-selection --json
+```
+
 ## 等待与清理评估
 
-lifecycle case 覆盖正常终态、部分执行后的同交付续接、新交付的最小上下文和当前版本独立重审；独立的 timeout case 验证真实超时。`lifecycle-evals.json` 的正常路径要求模型启动一个 simple 子代理，用例显式要求首次等待 10 分钟，并且只有观察到真实终态结果才完成。`lifecycle-timeout-evals.json` 由用户请求显式指定 1 分钟窗口；子代理必须运行一个 75 秒只读 helper，使首次 wait 确定超时，然后继续处理到真实终态。结果仍未到达时必须再次等待；终态通知已经到达时不补一次无意义的等待。如果当前 schema 提供清理工具，每个清理目标必须唯一对应已启动代理，并且只在该目标自己的结果已保留后清理。grade 只从 `workflow-evidence.json` 读取 collaboration order、wait output/status、terminal result 和 Engine cleanup 确认，不用最终文案或 raw trace 代替工具证据。
+lifecycle case 覆盖正常终态、部分执行后的同交付续接、新交付的最小上下文和当前版本独立重审；独立的 timeout case 验证真实超时。`lifecycle-evals.json` 的正常路径要求模型启动一个常规原生子代理，用例显式要求首次等待 10 分钟，并且只有观察到真实终态结果才完成。`lifecycle-timeout-evals.json` 由用户请求显式指定 1 分钟窗口；子代理必须运行一个 75 秒只读 helper，使首次 wait 确定超时，然后继续处理到真实终态。结果仍未到达时必须再次等待；终态通知已经到达时不补一次无意义的等待。如果当前 schema 提供清理工具，每个清理目标必须唯一对应已启动代理，并且只在该目标自己的结果已保留后清理。grade 只从 `workflow-evidence.json` 读取 collaboration order、wait output/status、terminal result 和 Engine cleanup 确认，不用最终文案或 raw trace 代替工具证据。
 
 ```bash
 aw dev eval prepare agent-subagent spawn-subagent --suite lifecycle --profile project-default --runs 1 --output /tmp/aw-eval-specs/spawn-subagent-lifecycle --json

@@ -54,6 +54,12 @@ describe('current AW executable capabilities', () => {
       'aw.plugin-config-clears-on-change.v1', 'aw.plugin-config-ref-override.v1',
     ]))
     expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-suggestions.'))).toEqual(['aw.plugin-config-suggestions.v2'])
+    expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-platform-only.'))).toEqual([
+      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2',
+    ])
+    expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-summary.'))).toEqual([
+      'aw.plugin-config-summary.v1', 'aw.plugin-config-summary.v2',
+    ])
     expect(result.capabilities).toContain('aw.catalog-snapshot.v7')
     expect(result.capabilities).toContain('aw.catalog-shared-platform-bundle.v1')
     expect(result.capabilities).toContain('aw.catalog-source.v3')
@@ -81,7 +87,8 @@ describe('current AW executable capabilities', () => {
       platforms: ['codex'], skills: './skills',
       marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
       config: { schemaVersion: 5,
-        definitions: { text: { type: 'string' }, unused: { type: 'string', clearsOnChange: ['other'] } },
+        definitions: { text: { type: 'string' }, unused: { type: 'string', clearsOnChange: ['other'] },
+          unusedProfile: { type: 'object', additionalProperties: false, properties: { model: { type: 'string', platformOnly: true } } } },
         fields: { model: { $ref: '#/config/definitions/text', platformOnly: true } },
       },
     })
@@ -90,7 +97,8 @@ describe('current AW executable capabilities', () => {
     const source = await readPluginManifest(pluginRoot)
     const sourceRequirements = await resolvePluginRequirements({ pluginRoot, manifest: source.manifest,
       implementedCapabilities: IMPLEMENTED_AW_CAPABILITIES })
-    const expected = ['aw.plugin-config-ref-override.v1', 'aw.plugin-config-clears-on-change.v1', 'aw.plugin-config-platform-only.v1']
+    const expected = ['aw.plugin-config-ref-override.v1', 'aw.plugin-config-clears-on-change.v1',
+      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2']
     expect(sourceRequirements.derived).toEqual(expect.arrayContaining(expected))
     const bundleRoot = path.join(root, 'bundle')
     await bundleLocalPlugin(source, bundleRoot)
@@ -101,6 +109,7 @@ describe('current AW executable capabilities', () => {
       implementedCapabilities: IMPLEMENTED_AW_CAPABILITIES })
     expect(bundledRequirements.derived).not.toContain('aw.plugin-config-ref-override.v1')
     expect(bundledRequirements.derived).not.toContain('aw.plugin-config-clears-on-change.v1')
+    expect(bundledRequirements.derived).not.toContain('aw.plugin-config-platform-only.v2')
     expect(bundledRequirements.effective).toEqual(expect.arrayContaining(expected))
   })
 

@@ -14,6 +14,7 @@ import {
   formatPluginConfigIssue,
   getPluginConfigDependencyKeys,
   getPluginConfigDependencyFields,
+  getStrippedPlatformOnlyProperties,
   matchPluginConfigPreset,
   redactPluginConfigValue,
   resolvePluginConfigObjectProperties,
@@ -1334,13 +1335,17 @@ function configValueIssuePublicMessage(
   let field = initialField;
   let value = input;
   // User-supplied object keys may contain private text. Only report declared properties and row positions.
-  for (const segment of segments.slice(1)) {
+  for (const [index, segment] of segments.slice(1).entries()) {
     if (typeof segment === 'number' && field.type === 'array' && Array.isArray(value)) {
       field = field.items;
       value = value[segment];
     } else if (typeof segment === 'string' && field.type === 'object' && isRecord(value)) {
+      if (!/^[A-Za-z0-9_-]+$/u.test(segment)) return undefined;
+      if (issue.code === 'platformOnlyProperty' && index === segments.length - 2) {
+        return getStrippedPlatformOnlyProperties(field, value).has(segment) ? formatPluginConfigIssue(issue) : undefined;
+      }
       const { properties } = resolvePluginConfigObjectProperties(field, value);
-      if (!Object.hasOwn(properties, segment) || !/^[A-Za-z0-9_-]+$/u.test(segment)) return undefined;
+      if (!Object.hasOwn(properties, segment)) return undefined;
       field = properties[segment]!;
       value = Object.hasOwn(value, segment) ? value[segment] : undefined;
     } else return undefined;
@@ -1389,6 +1394,7 @@ async function applyConfigLayer(options: {
   sources: Record<string, PluginConfigSource>;
   fieldStates: Record<string, PluginConfigFieldState>;
   schema: PluginConfigSchema['fields'];
+  commonSchema?: PluginConfigSchema['fields'];
   entries: Record<string, unknown>;
   source: Exclude<PluginConfigSource, 'missing'>;
 }): Promise<void> {
@@ -1398,7 +1404,10 @@ async function applyConfigLayer(options: {
     }
 
     const value = options.entries[key] as PluginConfigValue;
-    const validationIssues = validateCorePluginConfigValue(field, value, key);
+    // Inherited values must be legal in their originating common profile as well as this platform.
+    const commonField = options.commonSchema?.[key];
+    const commonIssues = commonField ? validateCorePluginConfigValue(commonField, value, key) : [];
+    const validationIssues = commonIssues.length > 0 ? commonIssues : validateCorePluginConfigValue(field, value, key);
     if (validationIssues.length === 0) {
       const redactedValue = redactValue(field, value);
       options.values[key] = value;
@@ -1525,6 +1534,7 @@ export async function resolveEffectivePluginConfigFromStores(options: {
       sources,
       fieldStates,
       schema,
+      ...(options.platform !== undefined && source === 'common' ? { commonSchema: commonFields } : {}),
       entries: plainEntries,
       source,
     });

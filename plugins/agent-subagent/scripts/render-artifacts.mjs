@@ -5,11 +5,10 @@ import { fileURLToPath } from 'node:url';
 
 export const SKILL_CONFIG_KEYS = {
   'spawn-subagent': [
-    'generalTaskProfile',
-    'simpleTaskProfile',
-    'complexTaskProfile',
-    'advancedTaskProfile',
-    'taskCustomProfiles',
+    'routingMode',
+    'budgetProfile',
+    'defaultCandidates',
+    'routingRules',
     'subagentCommands',
   ],
 };
@@ -26,18 +25,16 @@ const PLATFORMS = [
   'grok',
   'generic',
 ];
-const GENERIC_PROFILES = [
-  ['simpleTaskProfile', 'simple', '目标明确、依赖局部，可直接验证'],
-  ['generalTaskProfile', 'general', '局部判断和有限取舍，边界及验收清楚'],
-  ['complexTaskProfile', 'complex', '多处耦合、假设排查或跨边界验证'],
-  ['advancedTaskProfile', 'advanced', '全局取舍、高歧义，关键遗漏代价高'],
-];
-const OPTIONAL_TIER_KEYS = ['simpleTaskProfile', 'complexTaskProfile', 'advancedTaskProfile'];
-
 const NATIVE_SKILL_DESCRIPTION =
-  'description: 需要实际委派、沟通、等待或续接子代理时使用，包括其它技能要求委派，或需按任务难度、指定模型/厂商/异构要求选择原生或外部执行器并准备隔离上下文的情况。已有完整调度与生命周期约定、仅讨论是否委派，或自身只需完成已分配任务时不使用。';
+  'description: 需要实际委派、沟通、等待或续接子代理时使用，包括其它技能要求委派，或需按任务复杂度、长上下文、指定模型/厂商、多席位并行或异构对比选择原生或外部执行器并准备隔离上下文的情况。已有完整调度与生命周期约定、仅讨论是否委派，或自身只需完成已分配任务时不使用。';
 const NATIVE_SHORT_DESCRIPTION =
-  '  short-description: 选定执行器与配置、组织隔离任务上下文并管理子代理生命周期';
+  '  short-description: 按任务需求与可用目录选定 1..N 个执行方案、组织隔离上下文并管理子代理生命周期';
+
+const BUDGET_LABELS = {
+  economy: '`economy` — 省费优先：优先轻量低成本模型与低/中强度，仅明确复杂任务升配',
+  balanced: '`balanced` — 均衡：按复杂度匹配足够档位，常规不自动开 `max`/`ultra`',
+  quality: '`quality` — 质量优先：优先强推理主力模型与较高强度，简单扫描仍避免浪费',
+};
 
 const SKILL_SECTION_NAMES = [
   'compatibility-generic',
@@ -48,32 +45,45 @@ const SKILL_SECTION_NAMES = [
   'routing-generic-inline',
   'routing-generic-selection',
   'routing-native-inline',
+  'routing-native-heterogeneity-antigravity',
+  'routing-native-heterogeneity-default',
+  'routing-native-probe-hint-cli',
+  'routing-native-stop-default',
+  'routing-native-stop-antigravity',
   'routing-native-selection',
-  'routing-external-uniform',
   'routing-external-full',
+  'locked-fast-path-auto',
+  'locked-fast-path-native-only',
+  'native-fast-path-auto-clean',
+  'native-fast-path-auto-custom',
+  'native-fast-path-native-only-clean',
+  'native-fast-path-native-only-custom',
   'delegation-generic',
   'delegation-antigravity',
-  'delegation-native',
+  'delegation-native-probe',
+  'delegation-native-no-probe',
   'delegation-external',
   'selection-intro-native',
   'selection-intro-external',
-  'selection-router-native',
-  'selection-router-external',
-  'custom-profiles-section',
-  'default-profiles-uniform-default',
-  'default-profiles-uniform-baseline',
-  'default-profiles-table',
-  'introspection-section',
-  'readme-lead-generic',
-  'readme-lead-native',
-  'readme-scope-generic',
-  'readme-scope-external',
-  'readme-scope-native-only',
-  'readme-bullet-selection-external',
-  'readme-bullet-selection-native',
-  'readme-bullet-external',
-  'readme-bullet-instructions-external',
-  'readme-bullet-instructions-native',
+  'native-multi-model-hint-swarm',
+  'native-multi-model-hint-generic',
+  'intent-routing-native',
+  'introspection-step-native-only',
+  'intent-routing-external-auto',
+  'intent-routing-external-native-only',
+  'native-probe-inline-cli',
+  'native-probe-inline-cli-single',
+  'native-probe-inline-swarm',
+  'native-probe-inline-none',
+  'routing-policy-summary-auto',
+  'routing-policy-summary-native-only',
+  'routing-policy-summary-native',
+  'routing-rules-section',
+  'readme-references-generic-inline',
+  'readme-references-generic-selection',
+  'readme-references-native-inline',
+  'readme-references-native-selection',
+  'readme-references-external',
 ];
 
 function isRecord(value) {
@@ -97,14 +107,6 @@ function escapeTableText(value) {
     .replaceAll('>', '&gt;')
     .replaceAll('\\', '&#92;')
     .replaceAll('|', '&#124;');
-}
-
-function inlineCode(value) {
-  return /[`\r\n]/u.test(value) ? display(value) : `\`${value}\``;
-}
-
-function tableCode(value) {
-  return value.includes('|') ? display(value) : inlineCode(value);
 }
 
 function slot(template, marker, text) {
@@ -173,167 +175,81 @@ async function readSkillSections(context) {
   return parseTemplateSections(template, SKILL_SECTION_NAMES);
 }
 
-function normalizeProfile(profile, label) {
-  if (!isRecord(profile)) throw new Error(`Invalid execution profile object: ${label}.`);
-  const executor = Object.hasOwn(profile, 'executor') && profile.executor !== undefined ? profile.executor : 'native';
-  return {
-    executor,
-    ...(Object.hasOwn(profile, 'model') && profile.model !== undefined ? { model: profile.model } : {}),
-    ...(Object.hasOwn(profile, 'reasoningEffort') && profile.reasoningEffort !== undefined
-      ? { reasoningEffort: profile.reasoningEffort }
-      : {}),
-  };
-}
-
-function sameProfile(left, right) {
-  return left.executor === right.executor
-    && left.model === right.model
-    && left.reasoningEffort === right.reasoningEffort;
-}
-
 function resolveConfigValues(context) {
   const values = context?.config?.values;
   if (!isRecord(values)) throw new Error('Resolved config.values is required.');
-  if (!Object.hasOwn(values, 'generalTaskProfile') || values.generalTaskProfile === undefined) {
-    throw new Error('Missing resolved config value: generalTaskProfile');
-  }
-  if (!Object.hasOwn(values, 'subagentCommands') || !Array.isArray(values.subagentCommands)) {
+  if (!Array.isArray(values.subagentCommands)) {
     throw new Error('Missing resolved config value: subagentCommands');
   }
-  const generalTaskProfile = normalizeProfile(values.generalTaskProfile, 'generalTaskProfile');
-  const inheritedTiers = new Set();
-  const resolved = {
-    generalTaskProfile,
-    subagentCommands: values.subagentCommands,
-    taskCustomProfiles: Array.isArray(values.taskCustomProfiles) ? values.taskCustomProfiles : [],
+  const isGeneric = context.platform === 'generic';
+  const routingMode = values.routingMode ?? 'auto';
+  const budgetProfile = values.budgetProfile ?? 'balanced';
+  if (!['auto', 'native-only'].includes(routingMode) || !Object.hasOwn(BUDGET_LABELS, budgetProfile)) {
+    throw new Error('Invalid resolved routingMode or budgetProfile.');
+  }
+  const commands = isGeneric ? [] : values.subagentCommands;
+  const externalKeys = new Set(commands.map((command) => command.key));
+  const hasExternal = commands.length > 0;
+  const autoExternal = hasExternal && routingMode === 'auto';
+  const permitsCandidate = (entry) => (entry.executor ?? 'native') === 'native'
+    || (autoExternal && externalKeys.has(entry.executor));
+  const defaultCandidates = (values.defaultCandidates ?? []).filter(permitsCandidate);
+  const routingRules = (values.routingRules ?? []).filter(permitsCandidate);
+  const effectiveDefaultCandidates = autoExternal || defaultCandidates.some(hasModelOrEffort) ? defaultCandidates : [];
+  const hasCustomPolicy = effectiveDefaultCandidates.length > 0 || routingRules.length > 0;
+  const hasNativeCliProbe = context.platform === 'codex' || context.platform === 'claude';
+  return {
+    isGeneric, routingMode, budgetProfile, commands, hasExternal, hasNativeCliProbe, hasCustomPolicy,
+    defaultCandidates: effectiveDefaultCandidates, routingRules,
+    includeSelectionFile: hasExternal || hasCustomPolicy,
   };
-  for (const key of OPTIONAL_TIER_KEYS) {
-    if (!Object.hasOwn(values, key) || values[key] === undefined) {
-      resolved[key] = generalTaskProfile;
-      inheritedTiers.add(key);
+}
+
+function hasModelOrEffort(entry) {
+  return entry.model !== undefined || entry.reasoningEffort !== undefined;
+}
+
+function formatCandidateInline(entry, { platform, generic = false, hasNativeCliProbe = false }) {
+  const executor = entry.executor ?? 'native';
+  const parts = [display(executor)];
+  if (entry.model !== undefined) parts.push(`/${entry.reasoningEffort === undefined ? 'model=' : ''}${display(entry.model)}`);
+  if (entry.reasoningEffort !== undefined) parts.push(`/${entry.model === undefined ? 'reasoningEffort=' : ''}${display(entry.reasoningEffort)}`);
+  if (entry.model === undefined && entry.reasoningEffort === undefined) {
+    if (generic || (executor === 'native' && !hasNativeCliProbe && platform !== 'antigravity')) {
+      parts.push('（宿主默认）');
+    } else if (executor === 'native' && platform === 'antigravity') {
+      parts.push('（自省选型）');
     } else {
-      resolved[key] = normalizeProfile(values[key], key);
+      parts.push('（自省/默认）');
     }
   }
-  return { config: resolved, inheritedTiers };
+  return parts.join('');
 }
 
-function isDefaultNativeProfile(profile) {
-  return profile.executor === 'native' && profile.model === undefined && profile.reasoningEffort === undefined;
-}
-
-function hasCustomProfiles(config) {
-  return Array.isArray(config.taskCustomProfiles) && config.taskCustomProfiles.length > 0;
-}
-
-function isUniformBaseline(config) {
-  if (hasCustomProfiles(config)) return false;
-  return OPTIONAL_TIER_KEYS.every((key) => sameProfile(config[key], config.generalTaskProfile));
-}
-
-function formatInlineProfile(profile, { platform, generic = false, externalKeys = new Set() }) {
-  const { executor, model, reasoningEffort } = profile;
-  if (executor === 'native') {
-    if (model === undefined && reasoningEffort === undefined) {
-      return '`native`（宿主默认）';
-    }
-    const parts = [];
-    if (model !== undefined) parts.push(`\`model\`: ${display(model)}`);
-    if (reasoningEffort !== undefined) {
-      parts.push(`\`reasoningEffort\`: ${display(reasoningEffort)}`);
-    } else if (platform !== 'antigravity') {
-      parts.push('`reasoningEffort`: 宿主默认');
-    }
-    return `\`native\`（${parts.join('，')}）`;
+function formatModelAndEffort(entry, { platform, generic = false, hasNativeCliProbe = false }) {
+  const executor = entry.executor ?? 'native';
+  if (entry.model !== undefined && entry.reasoningEffort !== undefined) {
+    return `${display(entry.model)} / ${display(entry.reasoningEffort)}`;
   }
-  if (generic || !externalKeys.has(executor)) {
-    return `${display(executor)}（当前平台不可用，未显式要求时回退宿主原生并说明）`;
+  if (entry.model !== undefined) {
+    return executor === 'native' && platform === 'antigravity'
+      ? display(entry.model)
+      : `${display(entry.model)}（强度默认）`;
   }
-  const parts = [];
-  parts.push(model !== undefined ? `\`model\`: ${display(model)}` : '`model`: 后端默认（按需 `inspect` 选型）');
-  parts.push(
-    reasoningEffort !== undefined
-      ? `\`reasoningEffort\`: ${display(reasoningEffort)}`
-      : '`reasoningEffort`: 后端默认（按需 `inspect` 选型）',
-  );
-  return `${display(executor)}（${parts.join('，')}）`;
-}
-
-function executionCells(profile, { platform, generic = false, externalKeys = new Set() } = {}) {
-  if (!isRecord(profile)) throw new Error('Invalid execution profile object.');
-  const executor = Object.hasOwn(profile, 'executor') && profile.executor !== undefined ? profile.executor : 'native';
-  if (generic && executor !== 'native') {
-    return [
-      `${display(executor)}（当前平台不可用：generic 不支持 AW 托管外部执行器；未显式要求时回退宿主原生并说明）`,
-      Object.hasOwn(profile, 'model') && profile.model !== undefined ? display(profile.model) : '—',
-      Object.hasOwn(profile, 'reasoningEffort') && profile.reasoningEffort !== undefined ? display(profile.reasoningEffort) : '—',
-    ];
+  if (entry.reasoningEffort !== undefined) {
+    return generic || (executor === 'native' && !hasNativeCliProbe && platform !== 'antigravity')
+      ? `宿主默认 / ${display(entry.reasoningEffort)}`
+      : `自省模型 / ${display(entry.reasoningEffort)}`;
   }
-  if (!generic && executor !== 'native' && !externalKeys.has(executor)) {
-    return [
-      `${display(executor)}（当前平台未启用该外部执行器；未显式要求时回退宿主原生并说明）`,
-      Object.hasOwn(profile, 'model') && profile.model !== undefined ? display(profile.model) : '—',
-      Object.hasOwn(profile, 'reasoningEffort') && profile.reasoningEffort !== undefined ? display(profile.reasoningEffort) : '—',
-    ];
+  if (generic || (executor === 'native' && !hasNativeCliProbe && platform !== 'antigravity')) {
+    return '宿主默认';
   }
-  const defaultModelLabel = executor === 'native' ? '宿主默认' : '后端默认（按需 inspect 选型）';
-  const defaultEffortLabel = executor === 'native' && platform === 'antigravity'
-    ? '—（由模型 ID 编码）'
-    : defaultModelLabel;
-  return [
-    display(executor),
-    Object.hasOwn(profile, 'model') && profile.model !== undefined ? display(profile.model) : defaultModelLabel,
-    Object.hasOwn(profile, 'reasoningEffort') && profile.reasoningEffort !== undefined
-      ? display(profile.reasoningEffort)
-      : defaultEffortLabel,
-  ];
+  return executor === 'native' ? '自省/宿主默认' : '自省/后端默认';
 }
 
-function profileTable(profiles, config, inheritedTiers, options) {
-  return [
-    '| 档位 | 适用范围 | executor | model | reasoningEffort |',
-    '| --- | --- | --- | --- | --- |',
-    ...profiles.map(([key, name, description]) => {
-      const label = inheritedTiers.has(key) ? `${name}（继承 general）` : name;
-      return `| ${[label, description, ...executionCells(config[key], options)].join(' | ')} |`;
-    }),
-  ].join('\n');
-}
-
-function customProfilesSection(sections, profiles, options) {
-  if (!Array.isArray(profiles) || profiles.length === 0) return '';
-  const rows = profiles
-    .map((profile) => `| ${[display(profile.applicability), ...executionCells(profile, options)].join(' | ')} |`)
-    .join('\n');
-  return `${renderSection(sections, 'custom-profiles-section', { ROWS: rows })}\n\n`;
-}
-
-function summarizeStaticModels(command) {
-  if (!Array.isArray(command.models) || command.models.length === 0) return '';
-  const ids = command.models
-    .map((item) => (isRecord(item) && typeof item.id === 'string' && item.id.trim() ? item.id.trim() : null))
-    .filter(Boolean);
-  if (ids.length === 0) return '';
-  const label = command.modelsPolicy === 'override' ? '静态白名单' : '静态补充';
-  const shown = ids.slice(0, 4).map(tableCode).join(', ');
-  const suffix = ids.length > 4 ? ` 等 ${ids.length} 项` : '';
-  return `${label}：${shown}${suffix}`;
-}
-
-function formatExecutorDescription(command) {
-  const desc = typeof command.description === 'string' && command.description.trim()
-    ? escapeTableText(command.description)
-    : '';
-  const modelHint = summarizeStaticModels(command);
-  if (desc && modelHint) return `${desc}〔${modelHint}〕`;
-  if (desc) return desc;
-  if (modelHint) return `${modelHint}（运行 \`inspect\` 查看详情）`;
-  return '动态自省（运行 `inspect` 查看可用模型与推理强度）';
-}
-
-function renderCompatibility(sections, context, hasExternalExecutors) {
-  if (context.platform === 'generic') return renderSection(sections, 'compatibility-generic');
-  return renderSection(sections, hasExternalExecutors ? 'compatibility-with-external' : 'compatibility-native-only');
+function renderCompatibility(sections, { isGeneric, hasExternal }) {
+  return renderSection(sections, isGeneric ? 'compatibility-generic'
+    : hasExternal ? 'compatibility-with-external' : 'compatibility-native-only');
 }
 
 function renderGenericSkillFrontmatter(sections, skillText) {
@@ -342,128 +258,151 @@ function renderGenericSkillFrontmatter(sections, skillText) {
   return out;
 }
 
-function formatCapabilitySummary(context, commands, hasExternalExecutors) {
-  if (context.platform === 'generic') {
-    return '当前为 `generic` 通用产物，仅支持宿主原生子代理，不包含 AW 托管外部执行器。';
-  }
-  const hostPart = `当前可用执行器：\`native\`（宿主 \`${context.platform}\`）`;
-  if (!hasExternalExecutors) return `${hostPart}；当前无外部执行器。`;
-  const externals = commands
-    .map((command) => `${inlineCode(command.key)}（${inlineCode(command.adapter)}）`)
-    .join('、');
-  return `${hostPart}；外部：${externals}。`;
+function nativeStopClause(sections, { platform, isGeneric }) {
+  if (isGeneric) return '明确要求 AW 托管外部执行器或不可用硬约束时，停止并报告缺口。';
+  return renderSection(sections, platform === 'antigravity' ? 'routing-native-stop-antigravity' : 'routing-native-stop-default');
 }
 
-function renderExecutorRouting(
-  sections,
-  context,
-  config,
-  { includeSelectionFile, hasExternalExecutors, uniformBaseline, externalKeys },
-) {
-  const isGeneric = context.platform === 'generic';
-  const summary = formatCapabilitySummary(context, config.subagentCommands, hasExternalExecutors);
-  const baseline = config.generalTaskProfile;
-  const baselineLabel = formatInlineProfile(baseline, {
-    platform: context.platform,
-    generic: isGeneric,
-    externalKeys,
-  });
+function renderExecutorRouting(sections, { platform, isGeneric, hasExternal, commands, routingMode, budgetProfile,
+  hasCustomPolicy, hasNativeCliProbe, includeSelectionFile }) {
+  const summary = isGeneric
+    ? '当前可用执行器：`native`（通用宿主原生，不含 AW 托管外部执行器）。'
+    : hasExternal
+      ? routingMode === 'native-only'
+        ? `当前策略：\`routingMode=native-only\`（默认仅用 \`native\`，忽略各插件配置中的外部项；仅任务允许外发且用户当轮明确点名时，才允许使用已注册外部执行器：${commands.map((c) => `${display(c.key)}（${display(c.adapter)}）`).join('、')}），\`budgetProfile=${budgetProfile}\`。`
+        : `当前可用执行器：\`native\`（当前宿主）；外部：${commands.map((c) => `${display(c.key)}（${display(c.adapter)}${c.routingScope === 'explicit-only' ? '，`explicit-only`' : ''}）`).join('、')}。当前策略：\`routingMode=auto\`，\`budgetProfile=${budgetProfile}\`。`
+      : '当前可用执行器：`native`（当前宿主，未启用外部执行器）。';
 
   if (isGeneric) {
-    if (!includeSelectionFile) {
-      const defaultRule = isDefaultNativeProfile(baseline)
-        ? '未指定时沿用当前宿主默认子代理配置。'
-        : `全部难度档位共用基线 ${baselineLabel}，未指定时直接采用此基线进入下方原生委派分支。`;
-      return renderSection(sections, 'routing-generic-inline', { SUMMARY: summary, DEFAULT_RULE: defaultRule });
-    }
-    return renderSection(sections, 'routing-generic-selection', { SUMMARY: summary });
+    return includeSelectionFile
+      ? renderSection(sections, 'routing-generic-selection', { SUMMARY: summary })
+      : renderSection(sections, 'routing-generic-inline', { SUMMARY: summary, BUDGET_LABEL: BUDGET_LABELS[budgetProfile] });
   }
-
-  if (!hasExternalExecutors) {
-    if (!includeSelectionFile) {
-      const defaultRule = isDefaultNativeProfile(baseline)
-        ? '未指定时沿用当前宿主默认子代理配置。'
-        : `全部难度档位共用基线 ${baselineLabel}，未指定时直接采用此基线进入下方 \`native\` 分支。`;
-      return renderSection(sections, 'routing-native-inline', { SUMMARY: summary, DEFAULT_RULE: defaultRule });
-    }
-    return renderSection(sections, 'routing-native-selection', { SUMMARY: summary });
+  if (hasExternal) {
+    const lockedFastPathKey = routingMode === 'native-only' ? 'locked-fast-path-native-only' : 'locked-fast-path-auto';
+    const fastPathKey = `native-fast-path-${routingMode}-${hasCustomPolicy ? 'custom' : 'clean'}`;
+    return renderSection(sections, 'routing-external-full', {
+      SUMMARY: summary,
+      LOCKED_FAST_PATH: renderSection(sections, lockedFastPathKey),
+      NATIVE_FAST_PATH: renderSection(sections, fastPathKey),
+    });
   }
-
-  if (uniformBaseline && baseline.executor === 'native') {
-    const directBaseline = isDefaultNativeProfile(baseline)
-      ? '全部难度档位共用 `native`（宿主默认），直接进入下方 `native` 分支，无需读取选型文档。'
-      : `全部难度档位共用基线 ${baselineLabel}，直接采用此基线进入下方 \`native\` 分支，无需读取选型文档。`;
-    return renderSection(sections, 'routing-external-uniform', { SUMMARY: summary, DIRECT_BASELINE: directBaseline });
-  }
-
-  return renderSection(sections, 'routing-external-full', { SUMMARY: summary });
-}
-
-function renderDelegationBranches(sections, context, hasExternalExecutors) {
-  if (context.platform === 'generic') return renderSection(sections, 'delegation-generic');
-
-  const nativeBranch = context.platform === 'antigravity'
-    ? renderSection(sections, 'delegation-antigravity')
-    : renderSection(sections, 'delegation-native');
-
-  if (!hasExternalExecutors) return nativeBranch;
-  return `${nativeBranch}\n\n${renderSection(sections, 'delegation-external')}`;
-}
-
-function renderAvailableExecutors(context, commands, hasExternalExecutors) {
-  const isGeneric = context.platform === 'generic';
-  const rows = [
-    '| executor | 类型 / adapter | 说明 |',
-    '| --- | --- | --- |',
-    isGeneric
-      ? '| `native` | 宿主原生 | 当前宿主默认子代理 |'
-      : `| \`native\` | 宿主原生（\`${context.platform}\`） | 当前会话默认宿主子代理 |`,
-  ];
-  if (hasExternalExecutors) {
-    for (const command of commands) {
-      rows.push(`| ${tableCode(command.key)} | ${tableCode(command.adapter)} | ${formatExecutorDescription(command)} |`);
-    }
-    return rows.join('\n');
-  }
-  const note = isGeneric
-    ? '当前为 `generic` 通用产物，不包含 AW 托管外部执行器。'
-    : '当前无可用外部执行器。';
-  return `${rows.join('\n')}\n\n${note}`;
-}
-
-function renderDefaultProfiles(sections, config, inheritedTiers, { uniformBaseline, ...options }) {
-  if (uniformBaseline) {
-    const baseline = config.generalTaskProfile;
-    if (isDefaultNativeProfile(baseline)) {
-      return renderSection(sections, 'default-profiles-uniform-default');
-    }
-    if (baseline.executor === 'native' || (!options.generic && options.externalKeys.has(baseline.executor))) {
-      return renderSection(sections, 'default-profiles-uniform-baseline', {
-        LABEL: formatInlineProfile(baseline, options),
-      });
-    }
-  }
-  const customBlock = customProfilesSection(sections, config.taskCustomProfiles, options);
-  const table = profileTable(GENERIC_PROFILES, config, inheritedTiers, options);
-  if (customBlock) return `${customBlock}${table}`;
-  return renderSection(sections, 'default-profiles-table', { TABLE: table });
-}
-
-function renderSkillReadme(sections, { isGeneric, includeSelectionFile, includeExternalFiles }) {
-  const lead = renderSection(sections, isGeneric ? 'readme-lead-generic' : 'readme-lead-native');
-  const scopeNote = renderSection(
-    sections,
-    isGeneric ? 'readme-scope-generic' : includeExternalFiles ? 'readme-scope-external' : 'readme-scope-native-only',
-  );
-  const bullets = [];
+  const stop = nativeStopClause(sections, { platform, isGeneric });
   if (includeSelectionFile) {
-    bullets.push(renderSection(sections, includeExternalFiles ? 'readme-bullet-selection-external' : 'readme-bullet-selection-native'));
+    return renderSection(sections, 'routing-native-selection', { SUMMARY: summary, NATIVE_STOP_CLAUSE: stop });
   }
-  if (includeExternalFiles) {
-    bullets.push(renderSection(sections, 'readme-bullet-external'));
+  const heteroHint = renderSection(sections, platform === 'antigravity'
+    ? 'routing-native-heterogeneity-antigravity' : 'routing-native-heterogeneity-default');
+  const probeHint = hasNativeCliProbe ? `${renderSection(sections, 'routing-native-probe-hint-cli')}\n` : '';
+  return renderSection(sections, 'routing-native-inline', {
+    SUMMARY: summary,
+    BUDGET_LABEL: BUDGET_LABELS[budgetProfile],
+    NATIVE_HETEROGENEITY_HINT: heteroHint,
+    NATIVE_PROBE_LINE: probeHint,
+    NATIVE_STOP_CLAUSE: stop,
+  });
+}
+
+function renderDelegationBranches(sections, { platform, isGeneric, hasNativeCliProbe, hasExternal }) {
+  const native = renderSection(sections, isGeneric ? 'delegation-generic'
+    : platform === 'antigravity' ? 'delegation-antigravity'
+      : hasNativeCliProbe ? 'delegation-native-probe' : 'delegation-native-no-probe');
+  return hasExternal ? `${native}\n\n${renderSection(sections, 'delegation-external')}` : native;
+}
+
+function renderIntentRouting(sections, { platform, isGeneric, routingMode, hasExternal, hasNativeCliProbe }) {
+  const multiHint = renderSection(sections, platform === 'antigravity'
+    ? 'native-multi-model-hint-swarm' : 'native-multi-model-hint-generic');
+  if (hasExternal) {
+    const nativeProbeInline = renderSection(sections, hasNativeCliProbe
+      ? (routingMode === 'auto' ? 'native-probe-inline-cli' : 'native-probe-inline-cli-single')
+      : platform === 'antigravity' ? 'native-probe-inline-swarm' : 'native-probe-inline-none');
+    return renderSection(sections, `intent-routing-external-${routingMode}`, {
+      NATIVE_PROBE_INLINE: nativeProbeInline,
+      NATIVE_MULTI_MODEL_HINT: multiHint,
+    });
   }
-  bullets.push(renderSection(sections, includeExternalFiles ? 'readme-bullet-instructions-external' : 'readme-bullet-instructions-native'));
-  return `# Spawn Subagent\n\n${lead}\n\n${scopeNote}\n\n${bullets.join('\n')}\n`;
+
+  const nativeIntroStep = hasNativeCliProbe
+    ? `\n${renderSection(sections, 'introspection-step-native-only')}\n`
+    : '';
+  return renderSection(sections, 'intent-routing-native', {
+    NATIVE_INTROSPECTION_STEP: nativeIntroStep,
+    CAPABILITY_STEP_NUM: hasNativeCliProbe ? '3' : '2',
+    NATIVE_MULTI_MODEL_HINT: multiHint,
+    NATIVE_STOP_CLAUSE: nativeStopClause(sections, { platform, isGeneric }),
+  });
+}
+
+function renderRoutingPolicy(sections, { platform, isGeneric, hasNativeCliProbe, hasExternal, routingMode, budgetProfile,
+  defaultCandidates, routingRules }) {
+  const options = { platform, generic: isGeneric, hasNativeCliProbe };
+  const budget = BUDGET_LABELS[budgetProfile];
+  const candidates = defaultCandidates.map((entry) => formatCandidateInline(entry, options)).join('，');
+  let policy;
+  if (hasExternal && routingMode === 'auto') {
+    policy = renderSection(sections, 'routing-policy-summary-auto', {
+      BUDGET_PROFILE: budget,
+      DEFAULT_CANDIDATES: candidates ? `限定第 4 级默认范围：${candidates}`
+        : '留空（自动纳入 `native` 与全部 `routingScope=auto` 外部执行器）',
+    });
+  } else if (hasExternal) {
+    policy = renderSection(sections, 'routing-policy-summary-native-only', {
+      BUDGET_PROFILE: budget,
+      NATIVE_DEFAULT_LINE: candidates ? `\n- **有效原生默认候选**：${candidates}` : '',
+    });
+  } else {
+    policy = renderSection(sections, 'routing-policy-summary-native', {
+      BUDGET_PROFILE: budget,
+      DEFAULT_CANDIDATES: candidates ? `限定基座默认范围：${candidates}` : '留空（仅使用 `native` 原生执行器）',
+    });
+  }
+  if (routingRules.length === 0) return policy;
+  const rows = routingRules.map((entry) => `| ${escapeTableText(entry.applicability)} | ${display(entry.executor ?? 'native')} | ${formatModelAndEffort(entry, options)} | ${entry.note ? escapeTableText(entry.note) : '—'} |`).join('\n');
+  const note = (hasExternal && routingMode === 'auto') || hasNativeCliProbe || platform === 'antigravity'
+    ? '省略模型/强度时按能力自省或沿用默认：' : '省略模型/强度时沿用宿主默认：';
+  return `${policy}\n\n${renderSection(sections, 'routing-rules-section', { RULES_NOTE: note, ROWS: rows })}`;
+}
+
+function renderAvailableExecutors({ isGeneric, hasExternal, routingMode, commands }) {
+  if (hasExternal && routingMode === 'auto') {
+    return [
+      '### 可用执行器',
+      '',
+      '| key | adapter | routingScope | modelsPolicy | 说明 |',
+      '| --- | --- | --- | --- | --- |',
+      '| `native` | 宿主原生 | `auto` | 宿主默认/实时目录 | 当前宿主原生子代理执行器 |',
+      ...commands.map((c) => `| ${display(c.key)} | ${display(c.adapter)} | ${display(c.routingScope ?? 'auto')} | ${display(c.modelsPolicy ?? 'merge')} | ${escapeTableText(c.description ?? '—')} |`),
+    ].join('\n');
+  }
+  if (hasExternal) {
+    return [
+      '### 可用执行器（外部仅当轮点名且允许外发时可用）',
+      '',
+      '| key | adapter | 说明 |',
+      '| --- | --- | --- |',
+      '| `native` | 宿主原生 | 当前宿主原生子代理执行器 |',
+      ...commands.map((c) => `| ${display(c.key)} | ${display(c.adapter)} | ${escapeTableText(c.description ?? '—')} |`),
+    ].join('\n');
+  }
+  return [
+    '### 可用执行器',
+    '',
+    '| key | 来源 | 说明 |',
+    '| --- | --- | --- |',
+    `| \`native\` | 宿主原生 | ${isGeneric ? '通用宿主原生子代理执行器（不含 AW 托管外部执行器）' : '当前宿主原生子代理执行器（未启用外部执行器）'} |`,
+  ].join('\n');
+}
+
+function renderReadmeReferences(sections, { isGeneric, hasExternal, includeSelectionFile }) {
+  const key = isGeneric
+    ? (includeSelectionFile ? 'readme-references-generic-selection' : 'readme-references-generic-inline')
+    : hasExternal
+      ? 'readme-references-external'
+      : includeSelectionFile
+        ? 'readme-references-native-selection'
+        : 'readme-references-native-inline';
+  return renderSection(sections, key);
 }
 
 async function collectFiles(rootDir, bundlePrefix, relative = '') {
@@ -521,19 +460,12 @@ export async function readArtifactRenderContext() {
 export async function renderArtifactPlan(context) {
   validateContext(context);
   const plan = { version: 3, components: [], omitted: [], unmet: [] };
-  const isGeneric = context.platform === 'generic';
 
   if (context.allowedOutputKinds.includes('skill')) {
     const key = 'spawn-subagent';
     const id = 'spawn-subagent-skill';
-    const { config, inheritedTiers } = resolveConfigValues(context);
-    const commands = config.subagentCommands;
-    const externalKeys = new Set(commands.map((command) => command.key));
-    const hasExternalExecutors = !isGeneric && commands.length > 0;
-    const uniformBaseline = isUniformBaseline(config);
-    const baselineIsNative = config.generalTaskProfile.executor === 'native';
-    const includeSelectionFile = hasExternalExecutors || !uniformBaseline || !baselineIsNative;
-    const includeExternalFiles = hasExternalExecutors;
+    const config = { platform: context.platform, ...resolveConfigValues(context) };
+    const { isGeneric, hasExternal, includeSelectionFile } = config;
 
     const sourceRoot = readBundleRoot(context, `./skills/${key}`);
     const [instructions, sections] = await Promise.all([
@@ -545,28 +477,14 @@ export async function renderArtifactPlan(context) {
     if (isGeneric) {
       skillTemplate = renderGenericSkillFrontmatter(sections, skillTemplate);
     }
-    skillTemplate = slot(skillTemplate, 'compatibility', renderCompatibility(sections, context, hasExternalExecutors));
-    skillTemplate = slot(
-      skillTemplate,
-      'executor-routing',
-      renderExecutorRouting(sections, context, config, {
-        includeSelectionFile,
-        hasExternalExecutors,
-        uniformBaseline,
-        externalKeys,
-      }),
-    );
-    skillTemplate = slot(
-      skillTemplate,
-      'delegation-branches',
-      renderDelegationBranches(sections, context, hasExternalExecutors),
-    );
+    skillTemplate = slot(skillTemplate, 'compatibility', renderCompatibility(sections, config));
+    skillTemplate = slot(skillTemplate, 'executor-routing', renderExecutorRouting(sections, config));
+    skillTemplate = slot(skillTemplate, 'delegation-branches', renderDelegationBranches(sections, config));
 
+    const readmeTemplate = await readFile(path.join(sourceRoot, 'README.md'), 'utf8');
     const files = {
       'SKILL.md': { text: skillTemplate },
-      'README.md': (!isGeneric && includeSelectionFile && includeExternalFiles)
-        ? { source: { kind: 'bundle', path: `skills/${key}/README.md` } }
-        : { text: renderSkillReadme(sections, { isGeneric, includeSelectionFile, includeExternalFiles }) },
+      'README.md': { text: slot(readmeTemplate, 'readme-references', renderReadmeReferences(sections, config)) },
       'assets/task-instructions.md': { text: instructions },
       ...(isGeneric ? {} : await collectFiles(sourceRoot, `skills/${key}`, 'agents')),
     };
@@ -574,41 +492,16 @@ export async function renderArtifactPlan(context) {
     if (includeSelectionFile) {
       const selectionRef = 'references/executor-selection.md';
       let selectionTemplate = await readFile(path.join(sourceRoot, selectionRef), 'utf8');
-      selectionTemplate = slot(selectionTemplate, 'selection-title', hasExternalExecutors ? '选型与自省' : '执行器选型');
-      selectionTemplate = slot(
-        selectionTemplate,
-        'selection-intro',
-        renderSection(sections, isGeneric || !hasExternalExecutors ? 'selection-intro-native' : 'selection-intro-external'),
-      );
-      selectionTemplate = slot(
-        selectionTemplate,
-        'selection-router',
-        renderSection(sections, isGeneric || !hasExternalExecutors ? 'selection-router-native' : 'selection-router-external'),
-      );
-      selectionTemplate = slot(
-        selectionTemplate,
-        'available-executors',
-        renderAvailableExecutors(context, commands, hasExternalExecutors),
-      );
-      selectionTemplate = slot(
-        selectionTemplate,
-        'default-profiles',
-        renderDefaultProfiles(sections, config, inheritedTiers, {
-          platform: context.platform,
-          generic: isGeneric,
-          externalKeys,
-          uniformBaseline,
-        }),
-      );
-      selectionTemplate = slot(
-        selectionTemplate,
-        'introspection-section',
-        hasExternalExecutors ? `\n\n${renderSection(sections, 'introspection-section')}` : '',
-      );
+      selectionTemplate = slot(selectionTemplate, 'selection-title', hasExternal ? '选型与自省' : '执行器选型');
+      selectionTemplate = slot(selectionTemplate, 'selection-intro',
+        renderSection(sections, hasExternal ? 'selection-intro-external' : 'selection-intro-native'));
+      selectionTemplate = slot(selectionTemplate, 'intent-routing', renderIntentRouting(sections, config));
+      selectionTemplate = slot(selectionTemplate, 'routing-policy', renderRoutingPolicy(sections, config));
+      selectionTemplate = slot(selectionTemplate, 'available-executors', renderAvailableExecutors(config));
       files[selectionRef] = { text: selectionTemplate };
     }
 
-    if (includeExternalFiles) {
+    if (hasExternal) {
       files['references/external-execution.md'] = {
         source: { kind: 'bundle', path: `skills/${key}/references/external-execution.md` },
       };

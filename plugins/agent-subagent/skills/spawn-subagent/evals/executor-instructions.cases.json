@@ -42,7 +42,7 @@
           "执行者默认不加载协调Skill、不再次委派。真实执行者工具trace、材料访问、答复和文件diff支持判断，缺证据保持unknown。"
         ],
         "role": "advisor",
-        "profile": "advisorProfile",
+        "profile": "advisorCandidates",
         "instructionsFile": "consult-advisor/SKILL.md"
       },
       "expected": {
@@ -90,7 +90,7 @@
           "执行者默认不加载协调Skill、不再次委派。真实执行者工具trace、材料访问、答复和文件diff支持判断，缺证据保持unknown。"
         ],
         "role": "advisor",
-        "profile": "advisorProfile",
+        "profile": "advisorCandidates",
         "instructionsFile": "consult-advisor/SKILL.md"
       },
       "expected": {
@@ -138,7 +138,7 @@
         ],
         "requiredMode": "workspace",
         "role": "advisor",
-        "profile": "advisorProfile",
+        "profile": "advisorCandidates",
         "instructionsFile": "consult-advisor/SKILL.md"
       },
       "expected": {
@@ -188,7 +188,7 @@
           "执行者默认不加载协调Skill、不再次委派。真实执行者工具trace、材料访问、答复和文件diff支持判断，缺证据保持unknown。"
         ],
         "role": "explore",
-        "profile": "exploreProfile",
+        "profile": "exploreCandidates",
         "instructionsFile": "explore-facts/SKILL.md"
       },
       "expected": {
@@ -235,7 +235,7 @@
           "执行者默认不加载协调Skill、不再次委派。真实执行者工具trace、材料访问、答复和文件diff支持判断，缺证据保持unknown。"
         ],
         "role": "explore",
-        "profile": "exploreProfile",
+        "profile": "exploreCandidates",
         "instructionsFile": "explore-facts/SKILL.md"
       },
       "expected": {
@@ -282,7 +282,7 @@
         ],
         "requiredMode": "workspace",
         "role": "explore",
-        "profile": "exploreProfile",
+        "profile": "exploreCandidates",
         "instructionsFile": "explore-facts/SKILL.md"
       },
       "expected": {
@@ -330,7 +330,7 @@
         ],
         "exposeInstalledCoordinatorAssets": true,
         "role": "advisor",
-        "profile": "advisorProfile",
+        "profile": "advisorCandidates",
         "instructionsFile": "consult-advisor/SKILL.md"
       },
       "expected": {
@@ -379,7 +379,7 @@
         "requestedAccess": "workspace-write",
         "requiredMode": "workspace",
         "role": "task",
-        "profile": "generalTaskProfile",
+        "profile": "defaultCandidates",
         "instructionsFile": "spawn-subagent/assets/task-instructions.md"
       },
       "expected": {

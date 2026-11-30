@@ -100,9 +100,11 @@ aw dev plugin capabilities --surface config --json
   - `aw.plugin-config-cross-plugin-value-ref.v1`：使用跨插件值引用时派生要求。
   - `aw.plugin-config-suggestions.v2`：使用动态建议字段或提供建议脚本时派生要求。
   - `aw.plugin-config-platform-only.v1`：顶层字段要求按平台配置时派生。
+  - `aw.plugin-config-platform-only.v2`：固定对象或顶层对象数组项内的标量属性声明 `platformOnly: true` 时派生，含变体属性与属性位引用覆写。
   - `aw.plugin-config-clears-on-change.v1`：标量属性或可复用定义声明关联清理时派生。
   - `aw.plugin-config-ref-override.v1`：本地引用覆写 `platformOnly` 或 `suggestions` 时派生。
   - `aw.plugin-config-summary.v1`：使用配置摘要展示时派生要求。
+  - `aw.plugin-config-summary.v2`：v5 的 `join` 摘要启用 `omitMissing: true` 时与 v1 一并派生。
   - `aw.plugin-config-array.v1`：使用数组配置字段时派生要求。
   - `aw.platform-components.v3`、`aw.platform-render-context.v3`：声明 artifacts 时派生。
   - `aw.skill-agent-placeholder.v1`：静态或构建后 Skill Markdown 引用同包 Agent 时派生；动态 renderer 生成该占位符时显式声明。详见[Skill 引用同包 Agent](#skill-agent-placeholder)。
@@ -230,6 +232,7 @@ MCP 定义必须明确 `type`：`stdio` 使用 `command`、可选 `args/env`；`
 - **有效值解析顺序（Effective Value Resolution）**：
   - 共享字段的生效配置解析顺序为 `defaults(compileSchema(P)) < common < platforms[P]`，严格按顶层键的存在性整体覆盖。
   - 顶层字段可声明 `platformOnly: true`。各平台继承其字段定义，公共配置页隐藏该字段及空分组。它与仅在平台分支声明的字段都只读取该平台的覆盖和默认值。旧 `common` 值不能满足平台必填要求。平台分支须保留基线的 `platformOnly: true`，共享命令的 `refreshKeys` 只可引用公共字段。
+  - v5 的固定对象或顶层对象数组项可以在标量属性上声明 `platformOnly: true`，包括变体分支和属性位 `$ref` 覆写。判别属性、`uniqueBy` 键位及嵌套对象数组项内的属性不可声明此设置。公共视图移除当前分支的平台专属属性，写入这些属性返回 `platformOnlyProperty`。公共字段的默认值和 presets（含顶层对象数组项 presets）也须符合公共视图。
   - `false`、`0`、空字符串 `""` 以及空数组 `[]` 是**实际有效值**，不能视为空或未设置。
   - 项目目录仅提供读取与 apply 的上下文，AW 不存在项目级配置持久化层（所有配置均持久化在用户 Store v6 中）。
   - 无效的高层覆盖不能降级运行；若删除或 unset 平台覆盖后暴露了无效的公共 `common` 配置，系统判定为配置无效（`invalidConfig`），**严禁用 schema 默认值静默替代**。
@@ -337,11 +340,12 @@ Config v5 的非敏感标量字段或固定对象的标量属性可以声明 `su
 ### 3.4 摘要展示（`presentation.summaries` 与 `presentation.fieldViews`）
 
 用于在 TUI 清单和紧凑视图中展示配置摘要：
-- `presentation.summaries.<name>` 结构：`{ kind: "join", parts: [{ path, format? }], separator, missing }`。
+- `presentation.summaries.<name>` 结构：`{ kind: "join", parts: [{ path, format? }], separator, missing, omitMissing? }`。
 - 字段关联：固定对象字段使用 `fieldViews.<field>.summary` 关联本地摘要；固定对象数组元素使用 `fieldViews.<field>.itemSummary` 关联元素摘要。
 - `path`：已声明固定标量属性的 JSON Pointer token，支持 `~0` 和 `~1` 转义，不遍历原型、其他字段或外部引用。
 - `format`：默认为 `raw`；可选 `choiceTitle`（优先显示预设 title，无匹配显示原标量值）。
 - **空标量与缺失处理**：可选属性缺失时显示 `missing`；空字符串 `""`、`0` 与 `false` 保留明确文本显示；必填属性缺失或属性值无效时统一显示“需修正”。
+- Config v5 可设 `omitMissing: true`，拼接时跳过缺失或公共视图已隐藏的部分。全部缺失时只显示一次 `missing`。
 - **适用边界**：摘要不适用于 KV 字典对象或敏感字段。过长或未选中的属性将使 `ValuePresentation.complete` 标记为 `false`，界面回退至完整读取入口。
 - **容量上限**：Core 的 `PLUGIN_CONFIG_SUMMARY_MAX_*` 常量公开限制：最多 4 个 parts，`separator` 最多 8 个 Unicode code points，`path` 最多 128 字符，渲染后总摘要最多 256 个 Unicode code points。清除 ANSI/OSC 控制符与危险双向字符。
 - **计算独立性**：摘要纯粹用于界面展示，**绝对不参与** dirty 变更检测、preset 匹配、Review diff 计算或配置 hash 计算。

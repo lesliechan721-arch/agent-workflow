@@ -335,20 +335,6 @@ async function sample(input, env, project) {
       }),
     ]);
 
-    // The current Guide requires an explicit host-default baseline on native platforms.
-    const { writePluginConfigStore } = await fromBuild('utils/plugin-config.js');
-    for (const [id, catalog] of Object.entries(catalogs)) {
-      const entry = catalog.entries.find(item => item.name === 'agent-subagent');
-      if (!entry) continue;
-      const manifest = JSON.parse(await fs.readFile(path.join(catalog.path, entry.source, '.agents-plugin/plugin.json'), 'utf8'));
-      if (!manifest.config?.fields?.generalTaskProfile?.platformOnly) continue;
-      for (const platform of measuredTargets.filter(target => target !== 'generic')) {
-        await writePluginConfigStore({ sourceId: id, sourceIdentity: state.sources[id].active.sourceIdentity,
-          logicalIdentity: state.sources[id].active.logicalIdentity, pluginName: 'agent-subagent', scope: 'user',
-          cwd: project, env, platform, values: { generalTaskProfile: { executor: 'native' } } });
-      }
-    }
-
     // A completed Core transport digest is the hash of the whole snapshot.
     // Match the actual Active digest at the hashing boundary for all builds.
     const originalDigest = Hash.prototype.digest;

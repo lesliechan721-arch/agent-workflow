@@ -27,11 +27,9 @@
 
 配置声明由 [plugin manifest](https://github.com/lesliechan721-arch/agent-workflow/blob/main/plugins/agent-subagent/.agents-plugin/plugin.json) 拥有：
 
-- **平台专属执行档位（`platformOnly: true`）**：`generalTaskProfile`、`simpleTaskProfile`、`complexTaskProfile`、`advancedTaskProfile` 与 `taskCustomProfiles` 仅属于各活跃平台层，严禁在 `common` 写入或兜底：
-  - 仅 `generalTaskProfile` 为必填基线（`generic` 平台保留默认 `{ "executor": "native" }` 豁免）；
-  - `simple` / `complex` / `advanced` 为可选覆盖，省略时自动继承 `generalTaskProfile`；`taskCustomProfiles` 省略按 `[]` 处理；
-  - `agentExecutor` 声明 `clearsOnChange: ["model", "reasoningEffort"]`，在 TUI 切换执行器时自动清理旧值并合并进确认预览。
-- **跨平台共享外部执行器注册表**：`subagentCommands` 与 `subagentRetentionHours` 保持非 `platformOnly`，支持在 `common` 共享配置并按平台覆盖。`subagentCommands` 每项具有 `key`、`adapter`；`key` 大小写敏感、唯一，`native` 为保留值。配置中的 `executor` 精确引用 `key`；运行入口必须显式传入 `executor`；`key` 只在 `agent-subagent` 自身的安装配置中查找，其他插件（如 `agent-explore`、`agent-advisor`）经跨插件 `valueRef` 引用该注册表但不扩大来源。
+- **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`。
+- **候选与规则**：`defaultCandidates` 是常规任务的候选池。`routingRules` 按顺序匹配 `applicability`，首条命中的规则指定一个候选。候选的 `executor` 省略时为 `native`。要给原生候选指定模型或强度，请写入具体平台层。外部候选可在公共层锁定模型与强度。
+- **跨平台共享外部执行器注册表**：`subagentCommands` 与 `subagentRetentionHours` 保持非 `platformOnly`，支持在 `common` 共享配置并按平台覆盖。`subagentCommands` 每项具有 `key`、`adapter`；`key` 大小写敏感、唯一，`native` 为保留值。配置中的 `executor` 精确引用 `key`；`routingScope` 默认为 `auto`，设为 `explicit-only` 可将该项排除在自动发现范围之外；运行入口必须显式传入 `executor`；`key` 只在 `agent-subagent` 自身的安装配置中查找，其他插件（如 `agent-explore`、`agent-advisor`）经跨插件 `valueRef` 引用该注册表但不扩大来源。
 
 | adapter | 用户配置入口 |
 | --- | --- |
@@ -50,7 +48,7 @@ Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypass
 ```json
 {
   "subagentRetentionHours": 24,
-  "generalTaskProfile": { "executor": "codex-local" },
+  "defaultCandidates": [{ "executor": "codex-local" }],
   "subagentCommands": [
     { "key": "codex-local", "adapter": "codex", "codexProfile": "advanced", "codexCliSource": "auto", "codexBypassHookTrust": false, "communication": true, "resume": true },
     { "key": "claude-local", "adapter": "claude-code" },
@@ -66,11 +64,11 @@ Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypass
 }
 ```
 
-这是平台生效字段值示例，不是完整 Config Store v6 文档（`generalTaskProfile` 仅存储于具体 `platforms.<platform>` 层）。外部 profile 的 `model`/`reasoningEffort` 可省略，调用方按本次显式要求、已选配置、自省或后端默认确定参数，再传给脚本；运行层不查找 profile 或继承其模型参数；省略不生成空参数。通用 `native` profile 的 `model` 和 `reasoningEffort` 也可省略，表示不主动覆盖宿主选择。非法配置或不可用执行器不触发换后端或近似模型替换。
+上例展示生效字段值。候选可以省略 `model` 或 `reasoningEffort`。调用方按需自省，选好参数再传给命令；命令只接收显式的运行参数。
 
 Config Definition v5 的有限对象分支、`platformOnly`、标量 `const`、对象级 Suggestions v2、`clearsOnChange` 与叶级数组/KV 由 Core 统一实现，CLI、TUI、生效值与物化共用。正式字段合同见 [Plugin Manifest 与配置声明合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/manifest-and-config.md)。
 
-`references/executor-selection.md` 展示宿主原生能力、已配置的外部执行器、静态模型提示、生效档位与选型规则。仅在需要选型时阅读；当当前平台没有外部执行器、没有 `taskCustomProfiles` 且 4 个难度档位共用同一原生基线时，渲染器直接将该基线内联于 `SKILL.md` 并省略选型与外部执行参考。探索与第二意见等可选上层基础能力由独立插件（如 `agent-explore`、`agent-advisor`）维护，其 `executor` 引用同 source 的 `agent-subagent` 注册表并共享 Suggestions v2 建议提供方。
+当前平台没有外部执行器且没有有效原生覆盖时，渲染器把委派步骤直接写入 `SKILL.md`。存在外部执行器、有效原生候选覆盖或规则时，按需读取 `references/executor-selection.md`。
 
 八个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，读取选定平台的已应用快照。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
 
@@ -126,7 +124,7 @@ CLI 必填 `--executor`，且必须只提供 `--prompt TEXT` 或 `--prompt-file 
 
 ## 自省和模型建议（Suggestions v2 与三态 `effortSupport`）
 
-`aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该执行器的环境、模型、三态推理强度（`separate` / `none` / `unknown`）和来源。无参调用离线列出执行器，加 `--json` 读取指定执行器的结构化输出（含每模型 `effortSupport`）。只读探针的时限为 10 秒。模型目录超过 32 KiB 时，输出会省略部分条目，保留主要诊断并标示截断。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
+`aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该执行器的环境、模型、三态推理强度（`separate` / `none` / `unknown`）和来源。无参调用离线列出所有已配置执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同目标。`--all` 查询全部 `auto` 外部执行器，配合 `--include-native` 可同时查询当前宿主。`native` 只使用可用的内建只读探针。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。模型目录超过 32 KiB 时，输出会省略部分条目，保留主要诊断并标示截断。批量结果若仅保留执行器标识、默认模型和主诊断仍超限，会返回 `introspectionOutputTooLarge`。此时可用 `--executor` 分批查询。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
 
 执行器可配置 `description`、`modelsPolicy` 与 `models[]`。模型项包含 `id`，可提供 `description`、`efforts`、`defaultEffort` 与 `default`。显式配置 `efforts: []` 表示该模型不支持独立推理强度（`effortSupport: "none"`），在 `merge` 模式下覆盖动态结果；省略 `efforts` 才继承动态值或标记 `unknown`。同一执行器只能将一项标为 `default: true`，否则查询返回 `executorInvalid`。默认 `merge` 将静态配置与探针合并；`override` 使用静态模型清单作为白名单。
 

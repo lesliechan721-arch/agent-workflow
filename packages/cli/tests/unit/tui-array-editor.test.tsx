@@ -53,6 +53,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 const request = JSON.parse(readFileSync(0, 'utf8'));
+if (request.kind === 'object') {
+  if (request.dependencyValues.executor !== 'external' || request.targets.join(',') !== 'model,effort') throw new Error('Wrong branch');
+  console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ title: '推荐模型', set: { model: 'sample-model' },
+    children: { title: '选择强度', items: [{ title: '高强度', set: { effort: 'high' } }] } }] }));
+  process.exit(0);
+}
 const mode = readFileSync(join(request.cwd, 'probe-mode'), 'utf8');
 if (mode === 'slow' || mode === 'invalid') {
   writeFileSync(join(request.cwd, 'suggestions-started'), mode);
@@ -140,6 +146,18 @@ console.log(JSON.stringify(mode === 'offline'
       definition.fields.advisorProfile = { ...profile, title: '角色', default: { executor: 'demo' } };
       manifest.config = { ...definition, schemaVersion: 5 };
     }
+    if (fieldKey === 'candidates') {
+      manifest.config = { schemaVersion: 5, fields: { candidates: { type: 'array', title: '候选池', default: [{}], items: {
+        type: 'object', additionalProperties: false, properties: { executor: { type: 'string', title: '执行器', clearsOnChange: ['model', 'effort'],
+          choices: { allowCustom: false, presets: [{ id: 'native', title: '原生', value: 'native' }, { id: 'external', title: '外部', value: 'external' }] },
+        } }, variants: { discriminator: 'executor', missing: 'native', cases: {
+          native: { properties: { model: { type: 'string', title: '模型', platformOnly: true }, effort: { type: 'string', title: '推理强度', platformOnly: true } } },
+        }, otherwise: { properties: { model: { type: 'string', title: '模型' }, effort: { type: 'string', title: '推理强度' } } } },
+        suggestions: { provider: 'models', title: '推荐组合', dependsOn: ['executor'], targets: ['model', 'effort'] },
+      } } }, presentation: { summaries: { candidate: { kind: 'join', parts: [
+        { path: '/executor' }, { path: '/model' }, { path: '/effort' },
+      ], separator: '/', missing: '自动自省', omitMissing: true } }, fieldViews: { candidates: { itemSummary: 'candidate' } } } };
+    }
   });
   const initial = await readCatalogSourcesConfigSnapshot(isolation.env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }] }, expectedDigest: initial.digest, env: isolation.env });
@@ -171,9 +189,10 @@ console.log(JSON.stringify(mode === 'offline'
   }
   const controller = new TuiController(dependencies);
   await controller.load();
-  controller.push({ name: 'configFields', pluginId: 'team/arrays', layer: { profile: 'codex' } });
+  const profile = fieldKey === 'candidates' ? 'common' : 'codex';
+  controller.push({ name: 'configFields', pluginId: 'team/arrays', layer: { profile } });
   const objectField = fieldKey === 'advisorProfile' || fieldKey === 'worker';
-  controller.push({ name: 'configFieldEditor', pluginId: 'team/arrays', layer: { profile: 'codex' }, fieldKey,
+  controller.push({ name: 'configFieldEditor', pluginId: 'team/arrays', layer: { profile }, fieldKey,
     editor: fieldKey === 'suggested' ? 'string' : objectField ? 'object' : 'array',
     ...(fieldKey === 'fixed' || fieldKey === 'suggested' ? { mode: 'choices' as const } : {}) });
   const ui = render(<ConsoleAppV4 controller={controller} size={size} />);
@@ -222,6 +241,47 @@ console.log(JSON.stringify(mode === 'offline'
 }
 
 describe('array editor with real config runtime', () => {
+  it('hides common native model controls, restores composite suggestions for external candidates, and clears them on switch back', async () => {
+    const { ui, probeRuns, store } = await setup('candidates', { columns: 100, rows: 34 }, true);
+    const choose = async (label: string) => {
+      await vi.waitFor(() => expect(ui.lastFrame()).toContain(label));
+      await focusAction(ui, label);
+      await keys(ui, '\r');
+    };
+    expect(ui.lastFrame()).toContain('自动自省');
+    await keys(ui, '\r');
+    const assertNative = () => {
+      expect(ui.lastFrame()).toContain('执行器');
+      expect(ui.lastFrame()).not.toMatch(/模型|推理强度|推荐组合/u);
+    };
+    assertNative();
+    expect(probeRuns).toHaveLength(0);
+    await choose('执行器');
+    await choose('外部');
+    await choose('使用此候选草稿');
+    expect(ui.lastFrame()).toContain('自动自省/默认');
+    expect(ui.lastFrame()).toContain('推理强度');
+    await choose('推荐组合');
+    await choose('推荐模型');
+    await choose('高强度');
+    expect(ui.lastFrame()).toContain('sample-model / high');
+    expect(probeRuns.map((probe) => probe.path)).toEqual([['candidates', 0]]);
+    await choose('执行器');
+    await choose('修改值');
+    await choose('原生');
+    expect(ui.lastFrame()).toContain('确认分支切换');
+    expect(ui.lastFrame()).toContain('sample-model');
+    expect(ui.lastFrame()).toContain('high');
+    await choose('使用此候选草稿');
+    assertNative();
+    await choose('使用这一项');
+    expect(ui.lastFrame()).toContain('01  native');
+    await keys(ui, 'c', 's');
+    await vi.waitFor(() => expect(ui.lastFrame()).toContain('已保存，是否更新插件？'), { timeout: 5000 });
+    expect((await store('common')).values.candidates).toEqual([{ executor: 'native' }]);
+    expect((await store('codex')).values).toEqual({});
+  });
+
   it('edits a nested model list, validates exact paths and saves the confirmed ordered value', async () => {
     const { ui, captured, store } = await setup('workers', { columns: 80, rows: 24 });
     await keys(ui, '\r');

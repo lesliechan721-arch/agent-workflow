@@ -3,6 +3,8 @@ import type { PluginConfigObjectSuggestionsDeclaration, PluginConfigSuggestionsD
 interface ConfigSourceFacts {
   hasRefOverride: boolean
   hasClearsOnChange: boolean
+  hasPropertyPlatformOnly: boolean
+  allSupportedPlatformsDeclared?: boolean
   definitionSuggestions: Array<PluginConfigSuggestionsDeclaration | PluginConfigObjectSuggestionsDeclaration>
 }
 
@@ -18,34 +20,44 @@ export function setConfigSourceFacts(definition: object, facts: ConfigSourceFact
   sourceFacts.set(definition, facts)
 }
 
-export function scanConfigSource(input: Record<string, unknown>): ConfigSourceFacts {
+export function scanConfigSource(input: object): ConfigSourceFacts {
   const previous = sourceFacts.get(input)
   const facts: ConfigSourceFacts = {
     hasRefOverride: previous?.hasRefOverride ?? false,
     hasClearsOnChange: previous?.hasClearsOnChange ?? false,
+    hasPropertyPlatformOnly: previous?.hasPropertyPlatformOnly ?? false,
+    ...(previous?.allSupportedPlatformsDeclared === undefined ? {} : { allSupportedPlatformsDeclared: previous.allSupportedPlatformsDeclared }),
     definitionSuggestions: [...(previous?.definitionSuggestions ?? [])],
   }
   const record = (value: unknown): Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}
   const entries = (value: unknown): unknown[] => Object.values(record(value))
-  const profiles = [input, ...entries(input.platforms).map(record)]
-  const pending = profiles.flatMap((profile) => [...entries(profile.definitions), ...entries(profile.fields)])
-  const seen = new Set<object>()
+  const root = record(input)
+  const profiles = [root, ...entries(root.platforms).map(record)]
+  type Container = 'root' | 'property'
+  const pending: Array<{ value: unknown; container: Container }> = []
+  const enqueue = (values: unknown[], container: Container) => {
+    pending.push(...values.map((value) => ({ value, container })))
+  }
+  for (const profile of profiles) enqueue([...entries(profile.definitions), ...entries(profile.fields)], 'root')
+  const seen: Record<Container, Set<object>> = { root: new Set(), property: new Set() }
   // Visit schema nodes only, never arbitrary data in defaults, choices or presentation.
   while (pending.length > 0) {
-    const field = record(pending.pop())
-    if (seen.has(field)) continue
-    seen.add(field)
+    const { value, container } = pending.pop()!
+    const field = record(value)
+    if (seen[container].has(field)) continue
+    seen[container].add(field)
     if (Object.hasOwn(field, '$ref') && (Object.hasOwn(field, 'platformOnly') || Object.hasOwn(field, 'suggestions'))) {
       facts.hasRefOverride = true
     }
     if (field.clearsOnChange !== undefined) facts.hasClearsOnChange = true
-    pending.push(...entries(field.properties))
-    if (field.items !== undefined) pending.push(field.items)
-    if (field.additionalProperties && typeof field.additionalProperties === 'object') pending.push(field.additionalProperties)
+    if (container === 'property' && field.platformOnly === true) facts.hasPropertyPlatformOnly = true
+    enqueue(entries(field.properties), 'property')
+    if (field.items !== undefined) enqueue([field.items], 'root')
+    if (field.additionalProperties && typeof field.additionalProperties === 'object') enqueue([field.additionalProperties], 'root')
     const variants = record(field.variants)
     for (const variant of [...entries(variants.cases), variants.otherwise]) {
-      pending.push(...entries(record(variant).properties))
+      enqueue(entries(record(variant).properties), 'property')
     }
   }
   return facts

@@ -23,7 +23,6 @@ import fs from 'fs-extra';
 import { fileURLToPath } from 'node:url';
 import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from './catalog-source-fixture.js';
 import { createSyntheticEmbeddedRoot } from './embedded-root.js';
-import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { prepareSubagentForNativeFixture } from './subagent-native-fixture.js';
 import { createCommandTestTiming } from './command-timing.js';
 import type { CommandEvent } from '../../src/output/model.js';
@@ -392,11 +391,6 @@ export async function prepareSubagentCompositionPublicCommandFixture(timing?: Re
   await measure('fixture-step', 'catalog.source.sync', () => syncCatalogSourceGeneration({
     sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
   }));
-  for (const platform of ['codex', 'claude', 'pi'] as const) {
-    await writePluginConfigStore({ sourceId: 'team', sourceIdentity, logicalIdentity,
-      pluginName: 'agent-subagent', scope: 'user', cwd: isolation.layout.fixtureCwd,
-      env: isolation.env, platform, values: { generalTaskProfile: { executor: 'native' } } });
-  }
   const runtime = await measure('fixture-step', 'fake-codex.prepare', () => createCodexNativeTestRuntime(isolation));
   const runPublic = (args: string[]) => measure('command', [
     args[0], args[1],

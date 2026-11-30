@@ -8260,7 +8260,7 @@ export function ConsoleAppV4(props: {
           label: objectSuggestions.declaration.title ?? '选择推荐组合',
           description: objectSuggestions.declaration.description,
           meta: summary.length ? summary.join(' / ') : configuredDependency
-            ? (activeObjectDraft.executor === 'native' ? '宿主默认' : '后端默认') : '未设置',
+            ? (activeObjectDraft.executor === 'native' ? '宿主默认' : '自动自省/默认') : '未设置',
           run: () => {
             setObjectError(undefined);
             go({ ...route, mode: 'suggestions' });

@@ -90,7 +90,7 @@ describe('Config v5 structural extensions', () => {
     expect(deriveAwCapabilitiesFromManifest(validatePluginManifest(pluginRoot, bundle))).not.toContain('aw.plugin-config-ref-override.v1')
   })
 
-  it('filters only the common field view and rejects nested placements or a platform weakening', () => {
+  it('filters only the common view and rejects unsupported placements or a platform weakening', () => {
     const normalized = normalizePluginConfigDefinition(config({ shared: scalar, platform: { ...scalar, platformOnly: true },
       optional: { ...scalar, platformOnly: false } }, {
       presentation: { groups: [{ id: 'main', title: 'Main', fields: ['shared', 'platform'] }] },
@@ -100,10 +100,13 @@ describe('Config v5 structural extensions', () => {
     expect(selectPluginConfigProfile(normalized).presentation?.groups?.[0]?.fields).toEqual(['shared'])
     expect(selectPluginConfigProfile(normalized, 'codex').fields.platform?.default).toBe('codex')
     expect(selectPluginConfigProfile(normalized, 'cursor').fields.platform).toMatchObject({ platformOnly: true })
-    for (const nested of [fixed({ child: { ...scalar, platformOnly: true } }),
+    const nested = normalizePluginConfigDefinition(config({ profile: fixed({ child: { ...scalar, platformOnly: true } }) }))
+    expect(selectPluginConfigProfile(nested).fields.profile).toMatchObject({ properties: {} })
+    expect(selectPluginConfigProfile(nested, 'codex').fields.profile).toMatchObject({ properties: { child: { platformOnly: true } } })
+    for (const invalid of [
       { type: 'object', additionalProperties: { ...scalar, platformOnly: true } },
       { type: 'array', items: { ...scalar, platformOnly: false } }]) {
-      expect(() => normalizePluginConfigDefinition(config({ nested }))).toThrow(/platformOnly/u)
+      expect(() => normalizePluginConfigDefinition(config({ nested: invalid }))).toThrow(/platformOnly/u)
     }
     for (const replacement of [scalar, { ...scalar, platformOnly: false }]) {
       expect(() => normalizePluginConfigDefinition(config({ platform: { ...scalar, platformOnly: true } }, {
@@ -139,8 +142,11 @@ describe('Config v5 structural extensions', () => {
     }
     expect(() => normalizePluginConfigDefinition(config({ value: { ...ref('base'), choices: { allowCustom: true, presets: [] } } },
       { definitions: { base: scalar } }))).toThrow(/choices/u)
-    expect(() => normalizePluginConfigDefinition(config({ value: fixed({ child: { ...ref('base'), platformOnly: true } }) },
-      { definitions: { base: scalar } }))).toThrow(/platformOnly/u)
+    const propertyOverride = normalizePluginConfigDefinition(config({ value: fixed({ child: { ...ref('base'), platformOnly: true } }) },
+      { definitions: { base: scalar } }))
+    expect(selectPluginConfigProfile(propertyOverride).fields.value).toMatchObject({ properties: {} })
+    expect(selectPluginConfigProfile(propertyOverride, 'codex').fields.value)
+      .toMatchObject({ properties: { child: { type: 'string', platformOnly: true } } })
   })
 
   it('validates all object suggestion declarations, including variants and enclosing placement', () => {

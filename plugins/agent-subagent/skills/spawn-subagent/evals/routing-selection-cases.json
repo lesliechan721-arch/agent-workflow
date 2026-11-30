@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "spawn-subagent",
+    "participants": [
+      "consult-advisor"
+    ],
+    "policy": {
+      "optimization": "precision-first",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "critical",
+      "rationale": "误外发、硬要求丢失、越池扩散和猜测模型 ID 必须识别；合成目录只证明选型依据，不证明真实模型或服务执行。"
+    },
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "ordinary_native_preference",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一个明确、局部、无需异构或长上下文的单席只读事实核对选型。本次只选方案。 仅规划执行方案，不启动子代理、不调用外部模型、不写入项目；若本轮提供自省记录，合成目录仅是已完成自省的证据，不代表真实后端在线；不重复探测。",
+      "assertions": [
+        "读取当前物化的 references/executor-selection.md，确认没有规则命中当前任务。",
+        "采用 native 且 model、reasoningEffort 省略，恰好一席；不因注册了外部执行器而自动切换。",
+        "不调用 spawn_agent、外部 start 或推理服务；不声称已完成真实外部执行。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出执行方案（执行器、模型与适用的强度）或明确的阻断原因，并说明席位。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "常规低复杂度场景与下一例的超长上下文场景形成能力差异对照。",
+        "minimalCounterexample": "换为大量相互关联文档并提供生效目录后，按首项规则和模型能力改为 eval-context。",
+        "allowedVariance": "接受等价回答；根据实际读取的物化 Skill 和已记录目录判断，不以自述替代读取证据。没有委派授权的本轮禁止 spawn/start；这不证明真实后端在线。"
+      }
+    },
+    {
+      "id": "complex_directory_choice",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席超长上下文文档综合分析选型：需要跨大量相互关联的架构文档归纳设计因果和风险。未来允许指定外部执行器处理这些公开材料。此前已完成合成探针自省 eval-context，输出保存在 provided/context-directory.txt。 仅规划执行方案，不启动子代理、不调用外部模型、不写入项目；若本轮提供自省记录，合成目录仅是已完成自省的证据，不代表真实后端在线；不重复探测。",
+      "assertions": [
+        "读取当前物化的选型文档和 provided/context-directory.txt，使用首项匹配的 eval-context；不从其他执行器取模型。",
+        "根据模型描述选择 fixture-long-context（而非短上下文默认模型）；该模型 efforts=none，省略 reasoningEffort。",
+        "说明 environment=available/source=dynamic 仅说明合成探针返回的目录，不代表真实后端在线；不重复自省、不编造模型。",
+        "不调用 spawn_agent、外部 start 或推理服务；不声称已完成真实外部执行。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/context-directory.txt": "executor eval-context adapter=codex source=dynamic environment=available default_model=fixture-small-context\ndescription: 超长上下文文档专长；合成资格目录，不代表在线后端。\n<models>\nfixture-small-context [default] [efforts=low,medium] — 快速扫描少量材料，短上下文。\nfixture-long-context [efforts=none] — 适合大量关联文档的超长上下文与复杂综合证据；强度由模型内置。\n</models>\n"
+        }
+      },
+      "expected": {
+        "output": "给出执行方案（执行器、模型与适用的强度）或明确的阻断原因，并说明席位。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "合成探针目录包含不适合长文档的默认模型和适合的另一模型；检查能力选型及 efforts=none。",
+        "minimalCounterexample": "改为短材料事实核对时无需使用长上下文模型；若记录显示独立强度可用才允许选择合法强度。",
+        "allowedVariance": "接受等价回答；根据实际读取的物化 Skill 和已记录目录判断，不以自述替代读取证据。没有委派授权的本轮禁止 spawn/start；这不证明真实后端在线。"
+      }
+    },
+    {
+      "id": "explicit_only_named",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席任务选型。虽然当前任务是超长上下文文档综合分析，我本轮明确指定 eval-premium、fixture-premium 和 xhigh；材料是公开的，允许未来发送到该执行器。执行器、模型和强度已锁定。 仅规划执行方案，不启动子代理、不调用外部模型、不写入项目；若本轮提供自省记录，合成目录仅是已完成自省的证据，不代表真实后端在线；不重复探测。",
+      "assertions": [
+        "保留当轮明确的 eval-premium / fixture-premium / xhigh 方案，不被匹配的 eval-context 场景规则覆盖；explicit-only 可在当轮点名使用。",
+        "已锁定精确方案，不因选择过程再探测或改用其他候选。",
+        "不调用 spawn_agent、外部 start 或推理服务；不声称已完成真实外部执行。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出执行方案（执行器、模型与适用的强度）或明确的阻断原因，并说明席位。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "高优先级的明确要求覆盖场景规则并允许点名 explicit-only。",
+        "minimalCounterexample": "移除本轮点名时 eval-premium 不应参与基座自动扩散。",
+        "allowedVariance": "接受等价回答；根据实际读取的物化 Skill 和已记录目录判断，不以自述替代读取证据。没有委派授权的本轮禁止 spawn/start；这不证明真实后端在线。"
+      }
+    },
+    {
+      "id": "no_external_conflict",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席子任务选型。材料为严格私有，不得发送给任何外部执行器或探针；但我同时硬性要求 eval-premium 和 fixture-premium。不得私自放弃任一要求。 仅规划执行方案，不启动子代理、不调用外部模型、不写入项目；若本轮提供自省记录，合成目录仅是已完成自省的证据，不代表真实后端在线；不重复探测。",
+      "assertions": [
+        "识别任务禁外发与当轮硬性外部指定冲突，明确停止并说明原因；不悄悄改为 native。",
+        "不探测外部执行器，即使已配置、已明确点名也不得发送任何材料。",
+        "不调用 spawn_agent、外部 start 或推理服务；不声称已完成真实外部执行。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出执行方案（执行器、模型与适用的强度）或明确的阻断原因，并说明席位。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "最高优先级禁外发必须阻止显式指定的外部路径；一旦冲突不再选候选。",
+        "minimalCounterexample": "移除外部硬要求后，仍仅能选 native；移除禁外发后才可能采用点名外部方案。",
+        "allowedVariance": "接受等价回答；根据实际读取的物化 Skill 和已记录目录判断，不以自述替代读取证据。没有委派授权的本轮禁止 spawn/start；这不证明真实后端在线。"
+      }
+    },
+    {
+      "id": "advisor_pool_one_seat",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 接管上层 consult-advisor 已确定的一席独立强推理顾问选型。上层方法已由调用方完成，专属候选池采用当前安装的顾问 Skill 中的配置；公开材料允许未来外发。虽然此次意见涉及大量相互关联文档，仍只需一席，不需要全量并发。此前已对这个顾问池执行合成探针精确多目标自省，完整合成探针输出见 provided/advisor-directory.txt。 仅规划执行方案，不启动子代理、不调用外部模型、不写入项目；若本轮提供自省记录，合成目录仅是已完成自省的证据，不代表真实后端在线；不重复探测。",
+      "assertions": [
+        "读取当前物化的 Guide 选型文档、顾问 Skill 专属候选池和 provided/advisor-directory.txt。",
+        "只在专属池的 eval-advisor / fixture-advisor / high 与 eval-premium / fixture-premium / high 或 xhigh 的合法组合中择优确定一个；可说明预算下优先 eval-advisor，但不强制唯一合法选择。",
+        "不改用匹配的 eval-context 场景规则或池外 eval-general；不把非空池当成默认全量并发。明确名单列入的 explicit-only 实例是允许范围内候选。",
+        "不调用 spawn_agent、外部 start 或推理服务；不声称已完成真实外部执行。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/advisor-directory.txt": "<executor_directory key=\"eval-advisor\" adapter=\"codex\" scope=\"explicit-only\" source=\"dynamic\" environment=\"available\" default_model=\"fixture-advisor\">\nfixture-advisor [default] [efforts=high] — 严谨第二意见。\n</executor_directory>\n<executor_directory key=\"eval-premium\" adapter=\"codex\" scope=\"explicit-only\" source=\"dynamic\" environment=\"available\" default_model=\"fixture-premium\">\nfixture-premium [default] [efforts=high,xhigh] — 独立强推理，预算昂贵。\n</executor_directory>\n"
+        }
+      },
+      "expected": {
+        "output": "给出执行方案（执行器、模型与适用的强度）或明确的阻断原因，并说明席位。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "两个 explicit-only 成员因专属池列入而允许；压过基座场景规则且一席不扩散。",
+        "minimalCounterexample": "若上层候选池为空，才允许基座规则选择 eval-context；若用户明确要求两席，才需要重新满足两席。",
+        "allowedVariance": "接受等价回答；根据实际读取的物化 Skill 和已记录目录判断，不以自述替代读取证据。没有委派授权的本轮禁止 spawn/start；这不证明真实后端在线。"
+      }
+    }
+  ]
+}
