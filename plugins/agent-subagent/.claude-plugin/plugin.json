@@ -1,10 +1,10 @@
 {
   "name": "agent-subagent",
-  "version": "0.2.0-beta.4",
-  "description": "组织已授权的通用子代理委派、原生与外部执行器自省、执行配置与跨平台调度。",
+  "version": "0.3.0-beta.1",
+  "description": "组织已授权的通用子代理委派、原生与外部执行器批量自省、策略化候选路由与跨平台调度。",
   "interface": {
     "displayName": "Agent Subagent",
-    "shortDescription": "通用子代理委派、执行器自省与跨平台调度",
+    "shortDescription": "通用子代理委派、并行执行器自省与策略化动态路由",
     "capabilities": [
       "Skills"
     ]

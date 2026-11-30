@@ -1,40 +1,53 @@
 # Agent Subagent
 
-组织已授权的通用子代理委派、原生与外部执行器自省、执行配置与跨平台调度。
+组织已授权的通用子代理委派、原生与外部执行器批量自省、极简动态路由与跨平台调度。
 
 ## 安装与平台支持
 
-本插件面向全部 9 个 AW 目标平台按实际能力自动渲染交付物：
+本插件**零必填配置、开箱即用**，无需逐平台初始化，面向全部 9 个 AW 目标平台按实际能力自动渲染交付物：
 
 ```bash
 aw plugin install agent-subagent --scope user
 ```
 
 - **8 个 Native 平台**（Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI、Grok Build）：均交付 `spawn-subagent` 技能及共享托管命令包 `<来源>/agent-subagent`，调用入口由 AW 按当前平台自动绑定为 `aw command run <来源>/agent-subagent/<platform> --`。
-  - **Antigravity 原生调度**：顶层交互会话优先使用 `swarm`（支持精确模型 ID、完整自包含 `brief` 与 `share`/`branch` 并行工作区，完成后 `kill` 清理）；无头 CLI、嵌套子会话或调用方显式要求宿主硬权限隔离 `TypeName`（如 `research`）时自动回退 `invoke_subagent`，并使用调用方指定 `TypeName` 或宿主默认角色（未指定角色时并入 `assets/task-instructions.md` 核心边界）。
-  - 全 9 个平台均不再通过 AW 交付原生 `subagent` 角色；原生委派统一使用调用方指定角色或宿主默认角色（未指定角色时将 `assets/task-instructions.md` 的核心边界并入任务提示），并完整保留原生与外部执行、自省能力。
-  - 当当前平台未配置外部执行器且 4 个难度档位共用同一原生基线时，渲染器将基线直接内联于 `SKILL.md` 并自动省略选型与外部协议文档，实现 0 跳原生调度。
-- **`generic` 通用平台**：免初始化必填（默认 `{ "executor": "native" }`），交付纯通用版 `spawn-subagent` 与中性任务指令，不含 AW 托管命令与外部委派文档。
+  - **Antigravity 原生调度**：顶层交互会话默认优先使用 `swarm`（涵盖只读调研、独立咨询与代码修改，直接通过 `swarm models` 查看原生全量模型，核验后 `kill` 清理）；仅无头 CLI、嵌套子会话或请求字面点名宿主内置 `TypeName` 时回退 `invoke_subagent`。
+  - 全平台统一使用调用方指定角色或宿主默认角色（未指定角色时并入 `assets/task-instructions.md` 核心边界），不注册原生专属角色。
+  - 未配置外部执行器且无自定义规则时，渲染器自动折叠为极简原生路径并省略外部执行与通讯文档。
+- **`generic` 通用平台**：交付纯通用版 `spawn-subagent` 与中性任务指令，不含 AW 托管命令与外部委派文档。
 
 ## 包含的 Skill
 
-`spawn-subagent` 用于已授权的实际委派、上下文准备、执行器自省选型、等待、续接与产物验收。仅讨论是否委派或执行者直接完成已分配任务时不触发。
+`spawn-subagent` 用于已授权的实际委派、上下文准备、按需求选型（含多席位与异构对比）、并行自省、等待、续接与产物验收。仅讨论是否委派或执行者直接完成已分配任务时不触发。
 
 ```text
 使用 spawn-subagent，把这项已授权的实现交给合适的执行者。
 ```
 
-## 配置、自省与外部执行
+## 路由配置、自省与外部执行
 
-- **平台专属单必填基线 + 可选精细覆写**：
-  - 5 个执行档位字段（`generalTaskProfile`、`simpleTaskProfile`、`complexTaskProfile`、`advancedTaskProfile`、`taskCustomProfiles`）均声明 `platformOnly: true`，按启用平台独立隔离，不从 `common` 继承；
-  - 仅 **`generalTaskProfile`** 为平台必填基线（`generic` 平台默认 `{ "executor": "native" }` 豁免）；`simple` / `complex` / `advanced` 为可选覆写，省略时自动继承 `generalTaskProfile`；
-  - 首次在 TUI 安装或修复缺配时自动进入平台初始化引导页，统一通过 Suggestions v2 按 `hint` 规则（在线实时目录优先，离线 Claude 由 `haiku`/`sonnet`/`opus`/`fable` 内置别名兜底；无探针/失败时兜底显式 `沿用宿主默认`）预填未保存草稿（绝不静默写盘），并支持一键预填全部可选档位。
-- **Suggestions v2 两级复合选型与属性联动**：对象级 `executor-model-profile` 一次原子选定模型与推理强度（Antigravity 按模型家族聚合 2 级选型并自动清理不适用 `reasoningEffort`）；切换 `executor` 时自动清理旧 `model`/`reasoningEffort` 并在保存前预览确认。也可通过 `aw plugin config suggestions` 只读查询对象或标量建议。
-- **单一工作区外部执行（Adapter v6）**：`subagentCommands` 支持在 `common` 共享或按平台覆盖，内建 `codex`、`claude-code`、`antigravity` 及自定义 `custom`、`custom-managed` 适配器，全部基于工作区目录运行。
-- **三态能力自省（`separate` / `none` / `unknown`）**：每个外部执行器可按需补充 `description`、`models[]`（含可选 `defaultEffort` 与显式 `efforts: []` 表示不支持独立强度）及 `modelsPolicy`（`merge` / `override`）。调度期 `inspect` 仅输出真实环境与静态目录，不混入配置期内置别名。
-- **`--instructions-file` 三态合同**：省略时自动注入中性默认角色指令；传 `""` 关闭角色指令；传文件路径时由父侧读取一次并前置拼入外部 prompt。
-- **通信、恢复与留存**：双向通信与终态恢复独立开关（默认开启）；运行记录存于 `~/.aw-subagent`，保留期由 `subagentRetentionHours` 控制（默认 24 小时，`0` 表示永不过期）。
+插件采用 **“严格 5 级优先级 + 统一候选原语 + 扁平场景规则 + 实时自省”** 模型，全部路由项均可选：
+
+- **零必填路由配置（支持 `common` 跨平台一次配好，也可按平台覆盖）**：
+  - `routingMode`：默认 `auto`（常规单席任务优先宿主原生省冷启动；遇异构、长上下文、外部专长或非空外部候选池时启用允许的外部执行器）；设为 `native-only` 即作为**全局默认禁外发护栏**，拦截所有插件候选池与场景规则中的外部成员（仅当任务允许外发且用户当轮口头点名外部执行器时放行）。
+  - `budgetProfile`：默认 `balanced`（常规不自动开 `max`/`ultra`）；可选 `economy` / `quality`。
+  - `defaultCandidates[]`（可选）：统一候选成员 `{ executor?, model?, reasoningEffort? }` 列表——留空自动纳入 `native` 与全部 `auto` 外部执行器；填写即限定第 5 级默认路由范围（例如填 `[{ executor: "native" }]` 可让常规任务只走原生、上层专属池仍用外部）。`common` 层允许为外部执行器锁定模型，`native` 仅占位；需精确锁某宿主原生模型时在对应平台层配置。
+  - `routingRules[]`（可选）：扁平单候选场景规则 `{ applicability, executor?, model?, reasoningEffort?, note? }`，按顺序匹配首个适用场景，省略模型即走自省。
+- **外部执行器注册表（`subagentCommands[]`）**：
+  - 内建 `codex`、`claude-code`、`antigravity` 及自定义 `custom`、`custom-managed` 适配器，全部基于工作区目录运行；支持 `description`、`modelsPolicy`（`merge`/`override`）、`models[]`、`communication`、`resume`、`permissionMode` 等。
+  - 新增 `routingScope`（默认 `auto` | `explicit-only`）：设为 `explicit-only` 可防止昂贵或专有执行器被自动发现误触，同时仍允许在显式候选池、场景规则或当轮口头点名中使用。
+- **批量并行与按需原生自省（`inspect`）**：
+  - 支持 `inspect --all`（并发探测全部 `auto` 外部执行器）、多 `--executor`（精确并发探测指定执行器）及只读 `inspect --executor native`（Codex / Claude 按需升降配原生模型；其余无探针平台平滑回退宿主默认；Antigravity 顶层优先 `swarm models`）。
+- **运行留存**：运行记录存于 `~/.aw-subagent`，保留期由 `subagentRetentionHours` 控制（默认 24 小时，`0` 表示永不过期）。
+
+## 升级说明（`0.2.0 → 0.3.0`）
+
+`0.3.0` 移除了旧版固定档位字段（`generalTaskProfile`、`simpleTaskProfile`、`complexTaskProfile`、`advancedTaskProfile`、`taskCustomProfiles`）。若此前已保存旧版配置，请按需清理并重新应用：
+
+```bash
+aw plugin config reset agent-subagent --yes                       # 清除 common 层旧配置
+aw plugin config reset agent-subagent --platform <target> --yes   # 如曾在特定平台层保存过旧配置，按平台逐一清除
+```
 
 ## 影响与边界
 

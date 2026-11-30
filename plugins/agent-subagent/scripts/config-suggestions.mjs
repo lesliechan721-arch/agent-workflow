@@ -169,7 +169,7 @@ function modelProfiles(executor, models, request) {
     });
     return recommendedHints.length ? { recommendedHints, ...(recommendedHints.includes(hint) && { recommended: true }) } : {};
   };
-  const items = [{ title: executor.key === 'native' ? '沿用宿主默认' : '沿用后端默认',
+  const items = [{ title: executor.key === 'native' ? '沿用宿主默认' : '自动自省/默认',
     unset: canSetEffort ? ['model', 'reasoningEffort'] : ['model'] }];
   const modelPatch = (model) => ({ set: { model: model.id } });
   const base = (model) => ({ title: modelTitle(model), description: modelDescription(model), source: model.source });

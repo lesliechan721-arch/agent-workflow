@@ -1,16 +1,16 @@
 # Agent Explore
 
-为各类工作提供大范围、陌生多源材料的隔离只读事实调查能力：当主会话面临海量阅读或中途搜索范围迅速膨胀时，模型可自发将只读查证卸载给低成本隔离探索子代理，返回带出处、冲突标注与覆盖边界的事实底稿。
+为各类工作提供大范围、陌生多源材料的隔离只读事实调查能力：当主会话面临海量阅读或中途搜索范围迅速膨胀时，模型可自发将只读查证卸载给低成本、合适上下文容量的隔离探索子代理，返回带出处、冲突标注与覆盖边界的事实底稿。
 
 ## 安装
 
-安装 `agent-explore` 会自动检查同源依赖 `agent-subagent`。零配置开箱即用，无需额外必填初始化；支持全部 AW 目标平台（原生 8 平台交付 Skill 与 1 条极简主会话触发规则，`generic` 仅交付 Skill）。
+安装 `agent-explore` 会自动检查同源依赖 `agent-subagent`。**零必填配置、开箱即用**，支持全部 AW 目标平台（原生 8 平台交付 Skill 与 1 条极简主会话触发规则，`generic` 仅交付 Skill）。
 
 ```bash
 aw plugin install agent-explore --scope user
 ```
 
-> 若某个平台（例如仅使用原生模型的 Claude Code）已自带满足需求的探索自发性，可通过 AW 插件平台排除功能不为该平台启用 `agent-explore`。
+> 若某个平台已自带满足需求的探索自发性，可通过 AW 插件平台排除功能不为该平台启用 `agent-explore`。
 
 ## 包含的能力
 
@@ -29,16 +29,23 @@ aw plugin install agent-explore --scope user
 使用 explore-facts，查清这个陌生仓库里权限开关从入口到后台任务的完整传递路径，给出可核验的文件与行号证据。
 ```
 
-## 可选配置
+## 候选池配置（零必填，支持 `common` 跨平台共享）
 
-默认不要求任何配置，未配置时直接按任务复杂度沿用 `agent-subagent` 的 `simple` / `general` / `complex` 档位。如需为当前平台绑定专用探索模型（例如固定卸载给低成本快模型或外部执行器），可在插件设置页按平台可选配置：
+零配置即可开箱使用（常规扫描偏 `fast` 低冷启动原生优先；高歧义、多源强冲突或超长上下文深查升配 `strong` 动态选型）。如需指定专属探索成员，仅需配置 1 个可选字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型时在目标平台层配置）：
 
-- `exploreProfile`：常规/快速探索覆盖（省略沿用 `agent-subagent` 的 `simple` / `general`）。
-- `deepExploreProfile`：高歧义/强冲突深度探索覆盖（省略沿用 `agent-subagent` 的 `complex`）。
-- `exploreCustomProfiles`：按适用范围优先匹配的自定义路由列表。
+- `exploreCandidates[]`：可选探索候选成员列表 `{ executor?, model?, reasoningEffort? }`。留空自动按 `agent-subagent` 允许的执行器经自省选型；填写即限定专属探索池，并在 `agent-subagent` 允许外发时放行池内 `explicit-only` 执行器。若需单独锁定仅原生，直接填入 `[{ "executor": "native" }]` 即可。
+
+## 升级说明（`0.1.0 → 0.2.0`）
+
+`0.2.0` 移除了旧版单点固定档位字段（`exploreProfile`、`deepExploreProfile`、`exploreCustomProfiles`）。此前若已保存旧字段，请按需清理并重新应用：
+
+```bash
+aw plugin config reset agent-explore --yes                       # 清除 common 层旧配置
+aw plugin config reset agent-explore --platform <target> --yes   # 如曾在特定平台层保存过旧配置，按平台逐一清除
+```
 
 ## 边界
 
 - 只读事实调查，不修改项目、不替主任务做最终决策或方案拍板。
 - 已知 1–3 个具体文件或一步可定位的小查询直接读取，不启动子代理；需要特定领域深度专项流程（如代码提交历史追因或性能剖析）且环境已安装对应专精技能时，按其专精流程处理。
-- 使用外部执行器时的材料访问、网络行为与费用遵守本次任务授权及 `agent-subagent` 注册配置。
+- 遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部）。

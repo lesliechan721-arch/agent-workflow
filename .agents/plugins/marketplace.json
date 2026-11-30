@@ -11,10 +11,10 @@
     {
       "name": "agent-advisor",
       "source": "./plugins/agent-advisor",
-      "description": "面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助独立顾问（未配置覆盖且允许外发时优先异构外部模型），主会话逐条核验后再裁决。",
+      "description": "面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助异构顾问，重大分歧时自适应并行对比多个异构模型并由主会话逐条核验裁决。",
       "interface": {
         "displayName": "Agent Advisor",
-        "shortDescription": "跨平台、全领域的独立第二意见顾问与异构视角咨询",
+        "shortDescription": "跨平台、全领域的独立第二意见顾问与多模型异构对比",
         "capabilities": [
           "Skills",
           "Instructions"
@@ -27,7 +27,8 @@
         "reasoning",
         "subagent",
         "readonly",
-        "cross-model"
+        "cross-model",
+        "panel"
       ],
       "strict": true,
       "policy": {
@@ -64,7 +65,7 @@
     {
       "name": "agent-explore",
       "source": "./plugins/agent-explore",
-      "description": "面向任意工作的大范围只读事实调查：在首轮与任务中途自发将高噪声查证卸载给隔离探索子代理，交付带出处、分证据层级与覆盖边界的事实底稿。",
+      "description": "面向任意工作的大范围只读事实调查：在首轮与任务中途自发将高噪声查证卸载给隔离探索子代理，按速度、成本与上下文容量动态选型并交付带出处、分证据层级与覆盖边界的事实底稿。",
       "interface": {
         "displayName": "Agent Explore",
         "shortDescription": "跨平台、全领域的大范围只读事实调查与上下文隔离卸载",
@@ -117,10 +118,10 @@
     {
       "name": "agent-subagent",
       "source": "./plugins/agent-subagent",
-      "description": "组织已授权的通用子代理委派、原生与外部执行器自省、执行配置与跨平台调度。",
+      "description": "组织已授权的通用子代理委派、原生与外部执行器批量自省、策略化候选路由与跨平台调度。",
       "interface": {
         "displayName": "Agent Subagent",
-        "shortDescription": "通用子代理委派、执行器自省与跨平台调度",
+        "shortDescription": "通用子代理委派、并行执行器自省与策略化动态路由",
         "capabilities": [
           "Skills"
         ]
@@ -130,7 +131,8 @@
         "subagent",
         "delegation",
         "execution",
-        "introspection"
+        "introspection",
+        "routing"
       ],
       "strict": true,
       "policy": {
@@ -239,10 +241,10 @@
     {
       "name": "dev-workflow",
       "source": "./plugins/dev-workflow",
-      "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填可选跨模型面板动态渲染。",
+      "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台异构候选池与自省动态路由。",
       "interface": {
         "displayName": "Dev Workflow",
-        "shortDescription": "统一开发工作流、核心工程能力、真实验证与可选多模型面板路由。",
+        "shortDescription": "统一开发工作流、核心工程能力、真实验证与跨平台异构候选池路由。",
         "capabilities": [
           "Skills"
         ]
@@ -255,7 +257,8 @@
         "debugging",
         "review",
         "verification",
-        "benchmark"
+        "benchmark",
+        "cross-model"
       ],
       "strict": true,
       "policy": {

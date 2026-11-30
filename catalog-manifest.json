@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.89",
+  "catalogVersion": "0.1.0-beta.90",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,16 +21,16 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "de7e8bf87cbd1accb8f31dbee905da03b2d6cb0c"
+    "sourceHead": "b935d6f54b295422f3a3966707d4556c8b5c6d41"
   },
   "entries": [
     {
       "name": "agent-advisor",
       "source": "./plugins/agent-advisor",
-      "description": "面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助独立顾问（未配置覆盖且允许外发时优先异构外部模型），主会话逐条核验后再裁决。",
+      "description": "面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助异构顾问，重大分歧时自适应并行对比多个异构模型并由主会话逐条核验裁决。",
       "interface": {
         "displayName": "Agent Advisor",
-        "shortDescription": "跨平台、全领域的独立第二意见顾问与异构视角咨询",
+        "shortDescription": "跨平台、全领域的独立第二意见顾问与多模型异构对比",
         "capabilities": [
           "Skills",
           "Instructions"
@@ -43,7 +43,8 @@
         "reasoning",
         "subagent",
         "readonly",
-        "cross-model"
+        "cross-model",
+        "panel"
       ],
       "strict": true,
       "policy": {
@@ -54,7 +55,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.2",
+      "version": "0.2.0-beta.1",
       "dependencies": [
         "agent-subagent"
       ],
@@ -66,10 +67,11 @@
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
             "aw.plugin-config-cross-plugin-value-ref.v1",
-            "aw.plugin-config-platform-only.v1",
+            "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
+            "aw.plugin-config-summary.v2",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -80,9 +82,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:9dad8ce5e2ee17f90ac36cbf7f3476721e683cec9c2d4306c5a65b07809fdd48",
-      "manifestDigest": "sha256:c20c245d64596fccd40f61c8944c07e0ec0181d763b60168d757514684c13823",
-      "contentDigest": "sha256:b87e605cb54e138a2b97e3a7b683c5c8554383f45e058df0419fe788fb47fce9"
+      "artifactDigest": "sha256:2abae9d2b614f697eafff3d18bc14d25d9adf6f76cc71dab94c6f80b38413439",
+      "manifestDigest": "sha256:7c7e6562e02d71feb22766d44215133cd4d31a4285c20b2fae4f26bd3d335393",
+      "contentDigest": "sha256:8fe16ce76480c18b9f3126c1cadd03a871d3000d3cac0cf9603cd13dab9d5998"
     },
     {
       "name": "agent-content-toolkit",
@@ -123,7 +125,7 @@
     {
       "name": "agent-explore",
       "source": "./plugins/agent-explore",
-      "description": "面向任意工作的大范围只读事实调查：在首轮与任务中途自发将高噪声查证卸载给隔离探索子代理，交付带出处、分证据层级与覆盖边界的事实底稿。",
+      "description": "面向任意工作的大范围只读事实调查：在首轮与任务中途自发将高噪声查证卸载给隔离探索子代理，按速度、成本与上下文容量动态选型并交付带出处、分证据层级与覆盖边界的事实底稿。",
       "interface": {
         "displayName": "Agent Explore",
         "shortDescription": "跨平台、全领域的大范围只读事实调查与上下文隔离卸载",
@@ -150,7 +152,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.2",
+      "version": "0.2.0-beta.1",
       "dependencies": [
         "agent-subagent"
       ],
@@ -162,10 +164,11 @@
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
             "aw.plugin-config-cross-plugin-value-ref.v1",
-            "aw.plugin-config-platform-only.v1",
+            "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
+            "aw.plugin-config-summary.v2",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -176,9 +179,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:49109a23d468ef57d67669bbb9678f9b0b7c6a1783a6bd31ce2f1a153c817451",
-      "manifestDigest": "sha256:901b44de30f8c28ca8a71f862087e4ba12ccfbcc60a8dbb02fe64448a5cb3918",
-      "contentDigest": "sha256:22a9c83d3abab4a8f363775295634083183adb9c94a3e0ad929704bfb55f7125"
+      "artifactDigest": "sha256:6b061fd2d3f596bb8064c70505185f9fc2df18a662df40794b07c00b9f246c8f",
+      "manifestDigest": "sha256:74fad888311a4d8de93db860c0dbe8126482635569eb858cb20f11eef788d8d8",
+      "contentDigest": "sha256:28cb9988918db2643843d3556717eb4df7e024587445bf134c48819573f32fdc"
     },
     {
       "name": "agent-skill-toolkit",
@@ -222,10 +225,10 @@
     {
       "name": "agent-subagent",
       "source": "./plugins/agent-subagent",
-      "description": "组织已授权的通用子代理委派、原生与外部执行器自省、执行配置与跨平台调度。",
+      "description": "组织已授权的通用子代理委派、原生与外部执行器批量自省、策略化候选路由与跨平台调度。",
       "interface": {
         "displayName": "Agent Subagent",
-        "shortDescription": "通用子代理委派、执行器自省与跨平台调度",
+        "shortDescription": "通用子代理委派、并行执行器自省与策略化动态路由",
         "capabilities": [
           "Skills"
         ]
@@ -235,7 +238,8 @@
         "subagent",
         "delegation",
         "execution",
-        "introspection"
+        "introspection",
+        "routing"
       ],
       "strict": true,
       "policy": {
@@ -246,7 +250,7 @@
           "CODEX"
         ]
       },
-      "version": "0.2.0-beta.4",
+      "version": "0.3.0-beta.1",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -259,10 +263,11 @@
             "aw.plugin-build-config.v1",
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
-            "aw.plugin-config-platform-only.v1",
+            "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
+            "aw.plugin-config-summary.v2",
             "aw.plugin-config-unique-by.v1",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
@@ -274,9 +279,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:30ad942eb848af73df424c3073af9255a978a1fd113ad2d0b3b457401cd6dc20",
-      "manifestDigest": "sha256:9142a1749d11dfcedaa268736c28560b1f5ed14ce5e3eaa291436bb7a2434407",
-      "contentDigest": "sha256:bc5a958eb431852e339e4594aa85c56b8e432500b859c7a733272e74d28092a0"
+      "artifactDigest": "sha256:72af8299875c7382d3db3d232af0e80e10c5d7d4696b899ec66aada0b857ea0f",
+      "manifestDigest": "sha256:a3f80e323abd71b4a6c63207b6c4a92da465bb73074eb7ca3e633737e9cd7951",
+      "contentDigest": "sha256:120ae7b95dc21c95b2c8bf5279e73417bb550f2acb171513e997e7da61ac4952"
     },
     {
       "name": "aw-development-toolkit",
@@ -299,7 +304,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.25",
+      "version": "0.1.0-beta.26",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -325,9 +330,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:f07ce0cd62767c667cc53095806277286768b1ee4af1368ba188f57d530e544e",
-      "manifestDigest": "sha256:b85f0079456569355b76fa0ba257d644e8494121bd804c64c7d4736e55d2875f",
-      "contentDigest": "sha256:7f44fa827215d11186d29fa82703abc3df800630c38094847af752770743aa12"
+      "artifactDigest": "sha256:32caf28f0ac30bf8318dcf514ace40fd2cda0590d6baeb39310cfafe46c134c0",
+      "manifestDigest": "sha256:fc969edf1c94e4a45f5e3035fc53a9cf753582a7f6852f0fd7be9f3eedb14979",
+      "contentDigest": "sha256:c555e8f8d94b1cee91432620e98ae44a67e580b4c88491ef52dc68b398f18f16"
     },
     {
       "name": "aw-skill-eval-runner",
@@ -453,10 +458,10 @@
     {
       "name": "dev-workflow",
       "source": "./plugins/dev-workflow",
-      "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填可选跨模型面板动态渲染。",
+      "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台异构候选池与自省动态路由。",
       "interface": {
         "displayName": "Dev Workflow",
-        "shortDescription": "统一开发工作流、核心工程能力、真实验证与可选多模型面板路由。",
+        "shortDescription": "统一开发工作流、核心工程能力、真实验证与跨平台异构候选池路由。",
         "capabilities": [
           "Skills"
         ]
@@ -469,7 +474,8 @@
         "debugging",
         "review",
         "verification",
-        "benchmark"
+        "benchmark",
+        "cross-model"
       ],
       "strict": true,
       "policy": {
@@ -480,7 +486,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.24",
+      "version": "0.2.0-beta.1",
       "dependencies": [
         "agent-subagent",
         "decision-kit",
@@ -494,10 +500,11 @@
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
             "aw.plugin-config-cross-plugin-value-ref.v1",
-            "aw.plugin-config-platform-only.v1",
+            "aw.plugin-config-platform-only.v2",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
+            "aw.plugin-config-summary.v2",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -508,9 +515,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:868a0df39ccb9d7e50bdbdcdca57ea6154d1af1bdb7ed9a1c79c957ee4a30fcf",
-      "manifestDigest": "sha256:393fc40b0101793c3ef1a4ff68e4b47a9f745afac940ed2711e8c93e0e2b8aa6",
-      "contentDigest": "sha256:9f9b6f1fb956247004c36ca3a2203666c09eb7fd42ffd945efc823da53617862"
+      "artifactDigest": "sha256:70de5c1ac6f1dcbc963b3f85b4a4fc2fef76037eba52829cdd91c582492cd4b3",
+      "manifestDigest": "sha256:8a400f9767182a847769a4473a6dad01ab3faa8d93e99fd7b25e7968a0373a51",
+      "contentDigest": "sha256:52d5933cff19880d82904f95b82103b9317da9ef84a9a599030d37e90e16684d"
     },
     {
       "name": "frontend-design",
