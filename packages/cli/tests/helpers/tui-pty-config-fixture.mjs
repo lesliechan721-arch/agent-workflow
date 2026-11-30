@@ -10,6 +10,8 @@ function field(key, title, type, extra = {}) {
     required: false,
     sensitive: false,
     writable: true,
+    canSet: true,
+    canUnset: false,
     dirty: false,
     inherited: true,
     configured: false,
@@ -22,10 +24,16 @@ function field(key, title, type, extra = {}) {
   return { ...base, ...extra };
 }
 
-export function createConfigPage(pluginId, layer) {
+export function createConfigPage(pluginId, options = {}) {
+  const profile = options?.platform ?? 'common';
+  const context = options?.context ?? 'user';
+  const inherited = profile !== 'common';
   return {
     pluginId,
-    layer,
+    profile,
+    context,
+    layer: { profile, context },
+    configurableLayers: ['common', 'codex'],
     storedCount: 0,
     presets: [],
     groups: [{
@@ -60,7 +68,9 @@ export function createConfigPage(pluginId, layer) {
             default: { model: 'gpt-5.6-sol', reasoningEffort: 'high' },
           },
           required: true,
-          displayValue: '模型=gpt-5.6-sol · 推理强度=high',
+          inherited,
+          sourceLabel: inherited ? '未设置' : '插件默认',
+          displayValue: inherited ? '未设置' : '模型=gpt-5.6-sol · 推理强度=high',
           effectiveDisplayValue: '模型=gpt-5.6-sol · 推理强度=high',
           effectiveSourceLabel: '插件默认',
           effectiveValue: { model: 'gpt-5.6-sol', reasoningEffort: 'high' },
@@ -68,7 +78,9 @@ export function createConfigPage(pluginId, layer) {
         }),
         field('enabled', '启用审查', 'boolean', {
           definition: { type: 'boolean' },
-          displayValue: '关闭',
+          inherited,
+          sourceLabel: inherited ? '未设置' : '插件默认',
+          displayValue: inherited ? '未设置' : '关闭',
           effectiveDisplayValue: '关闭',
           effectiveSourceLabel: '插件默认',
           effectiveValue: false,
@@ -88,13 +100,16 @@ export function configEvidence(intent) {
     },
     configBatch: {
       groups: intent.groups.map((group) => ({
-        scope: group.scope,
-        targetFingerprint: `sha256:config-${group.scope}`,
+        scope: 'user',
+        ...(group.platform ? { platform: group.platform } : {}),
+        targetFingerprint: `sha256:config-${group.platform ?? 'common'}`,
         config: {
-          scope: group.scope,
-          storeDigest: `sha256:store-${group.scope}`,
+          scope: 'user',
+          ...(group.platform ? { platform: group.platform } : {}),
+          context: intent.context ?? 'user',
+          storeDigest: `sha256:store-${group.platform ?? 'common'}`,
           impactState: 'known',
-          affectedTargets: [{ platform: 'codex', scope: group.scope }],
+          affectedTargets: [{ platform: group.platform ?? 'codex', scope: 'user' }],
         },
       })),
     },
@@ -109,34 +124,73 @@ export function configRetryEvidence(intent) {
       snapshotDigest: 'sha256:snapshot', contentDigest: 'sha256:content',
     },
     config: {
-      scope: intent.scope,
-      storeDigest: `sha256:store-${intent.scope}`,
+      scope: 'user',
+      ...(intent.platform ? { platform: intent.platform } : {}),
+      context: intent.context ?? 'user',
+      storeDigest: `sha256:store-${intent.platform ?? 'common'}`,
       impactState: 'known',
-      affectedTargets: [{ platform: 'codex', scope: intent.scope }],
+      affectedTargets: [{ platform: intent.platform ?? 'codex', scope: 'user' }],
     },
   };
 }
 
-export function partialConfigExecution(intent) {
+export function partialConfigSaveExecution(intent) {
   return {
     status: 'partial',
-    groups: intent.groups.map((group) => group.scope === 'project'
+    groups: intent.groups.map((group) => !group.platform
       ? {
-          scope: group.scope,
-          status: 'failed',
+          scope: 'user',
+          status: 'succeeded',
           configSaved: true,
-          applyRequested: true,
-          applyStatus: 'failed',
-          errorCode: 'runtimeApplyFailed',
+          applyRequested: false,
+          applyStatus: 'notRequested',
         }
       : {
-          scope: group.scope,
+          scope: 'user',
+          platform: group.platform,
           status: 'failed',
           configSaved: false,
-          applyRequested: true,
+          applyRequested: false,
           applyStatus: 'notRequested',
           errorCode: 'configWriteFailed',
         }),
+  };
+}
+
+export function succeededConfigSaveExecution(intent) {
+  return {
+    status: 'succeeded',
+    groups: intent.groups.map((group) => ({
+      scope: 'user',
+      ...(group.platform ? { platform: group.platform } : {}),
+      status: 'succeeded',
+      configSaved: true,
+      applyRequested: false,
+      applyStatus: 'notRequested',
+    })),
+  };
+}
+
+export function partialConfigApplyExecution(intent) {
+  return {
+    configWrite: 'succeeded',
+    overallState: 'partial',
+    apply: {
+      state: 'partial',
+      targetResults: [{
+        target: {
+          pluginId: intent.pluginId,
+          pluginName: intent.pluginId.split('/').at(-1),
+          sourceId: intent.pluginId.split('/')[0],
+          platform: intent.platform ?? 'codex',
+          scope: 'user',
+        },
+        action: 'sync',
+        state: 'failed',
+        requiredBy: [],
+        error: { code: 'runtimeApplyFailed', message: 'synthetic apply failure' },
+      }],
+    },
   };
 }
 

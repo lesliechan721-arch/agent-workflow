@@ -73,14 +73,21 @@ def compact_plain(output: bytes) -> bytes:
 
 
 class PtySession:
-    def __init__(self, columns: int, rows: int, timeout: float, scenario: str) -> None:
+    def __init__(
+        self,
+        columns: int,
+        rows: int,
+        timeout: float,
+        scenario: str,
+        cli_entry: Path = CLI_ENTRY,
+    ) -> None:
         self.columns = columns
         self.rows = rows
         self.timeout = timeout
         self.started = time.monotonic()
         self.output = bytearray()
         self.temp = tempfile.TemporaryDirectory(prefix="aw-tui-pty-")
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.event_path = self.root / "events.jsonl"
         self.failure_evidence_dir = os.environ.get("AW_TUI_PTY_EVIDENCE_DIR")
         self.master_fd, slave_fd = pty.openpty()
@@ -126,7 +133,7 @@ class PtySession:
         launch_cwd = self.root / "non-repository" if real_entry else ROOT
         if real_entry:
             launch_cwd.mkdir()
-            if launch_cwd.is_relative_to(ROOT):
+            if launch_cwd.is_relative_to(ROOT.resolve()):
                 raise HarnessFailure("real CLI cwd must be outside the checkout")
         self.launch_cwd = launch_cwd
         self.launch_env = env
@@ -139,7 +146,7 @@ class PtySession:
                 raise HarnessFailure("the real CLI PTY scenario requires a network-denying sandbox")
             env["PATH"] = os.pathsep.join((str(Path(node).parent), "/usr/bin", "/bin", "/usr/sbin", "/sbin"))
             command = [network_sandbox, "-p", "(version 1) (allow default) (deny network*)",
-                       node, str(CLI_ENTRY)]
+                       node, str(cli_entry)]
         else:
             command = [node, str(FIXTURE)]
         self.process = subprocess.Popen(
@@ -197,7 +204,7 @@ class PtySession:
                 )
         raise HarnessFailure(f"did not observe {description}")
 
-    def wait_route(self, name: str, context_check=None) -> None:
+    def wait_route(self, name: str, context_check=None, route_check=None) -> None:
         def matches(events: list[dict[str, object]]) -> bool:
             latest = None
             for event in reversed(events):
@@ -209,14 +216,16 @@ class PtySession:
             route = latest.get("route")
             context = latest.get("context")
             return isinstance(route, dict) and route.get("name") == name and (
+                route_check is None or route_check(route)
+            ) and (
                 context_check is None or context_check(context if isinstance(context, dict) else {})
             )
 
         self.wait_for(matches, f"route {name}")
 
-    def wait_text(self, text: str) -> None:
+    def wait_text(self, text: str, offset: int = 0) -> None:
         encoded = text.encode("utf-8")
-        self.wait_for(lambda _events: encoded in ANSI.sub(b"", bytes(self.output)), f"text {text!r}")
+        self.wait_for(lambda _events: encoded in ANSI.sub(b"", bytes(self.output[offset:])), f"text {text!r}")
 
     def wait_event(self, event_type: str) -> None:
         self.wait_for(
@@ -225,7 +234,14 @@ class PtySession:
         )
 
     def send(self, data: bytes) -> None:
-        os.write(self.master_fd, data)
+        try:
+            os.write(self.master_fd, data)
+        except OSError as error:
+            if error.errno == errno.EIO or self.process.poll() is not None:
+                raise HarnessFailure(
+                    f"process exited {self.process.poll()} while sending input {data!r}"
+                ) from error
+            raise
         time.sleep(0.12)
         self.drain()
 
@@ -365,12 +381,14 @@ def run_browse(columns: int, rows: int, timeout: float, resize_to: tuple[int, in
         session.wait_route("pluginList")
         mark("pluginList")
         stage = "enter query"
+        query_offset = len(session.output)
         session.send(b"/")
         session.send(b"Review")
         session.send(b"\x1b")
         session.wait_route("pluginList", lambda context: context.get("query") == "Review")
-        session.wait_text("搜索 [/] Review")
-        session.wait_text("Review Gate 审查门禁")
+        session.wait_text("搜索 Review", offset=query_offset)
+        session.wait_text("[/] 搜索", offset=query_offset)
+        session.wait_text("Review Gate 审查门禁", offset=query_offset)
         mark("query")
         stage = "filter installed"
         session.send(b"f")
@@ -440,48 +458,49 @@ def run_native_install(columns: int, rows: int, timeout: float) -> dict[str, obj
     stage = "plugin detail"
     try:
         session.wait_route("pluginDetail")
+        session.wait_event("agent-settings-loaded")
         session.wait_text("代理实验室")
-        session.send(b"a")
-        session.wait_text("› 安装")
-        time.sleep(0.5)
+        session.wait_text("› 添加插件…")
+        time.sleep(0.35)
         session.drain()
         session.send(b"\r")
-        time.sleep(0.5)
-        session.drain()
-        if last_route(read_events(session.event_path)) == "pluginDetail":
-            session.send(b"\r")
-        stage = "target selection"
+        stage = "install scope selection"
         session.wait_route("installTargets")
+        session.wait_text("选择使用范围")
         session.wait_text("Codex")
-        session.send(b"\r")
-        session.send(b"c")
-        stage = "placement"
-        session.wait_route("installPlacement")
+        session.wait_text("所有项目")
+        review_offset = len(session.output)
         session.send(b"\r")
         stage = "review"
-        session.wait_route("review")
-        session.wait_text("安装")
+        session.wait_event("scoped-prepare")
+        session.wait_text("操作汇总", offset=review_offset)
+        session.wait_text("新增安装", offset=review_offset)
+        result_offset = len(session.output)
         session.send(b"\r")
         stage = "result"
-        session.wait_event("fake-execute")
-        session.wait_for(
-            lambda events: last_route(events) in ("result", "pluginDetail"),
-            "install result or returned detail",
-        )
-        if last_route(read_events(session.event_path)) == "result":
-            session.send(b"\x1b")
-            session.wait_route("pluginDetail")
-        session.wait_text("状态已重新检查")
+        session.wait_event("scoped-execute")
+        session.wait_text("恢复结果", offset=result_offset)
+        session.wait_text("请求已完成。", offset=result_offset)
+        back_offset = len(session.output)
+        session.send(b"\r")
+        session.wait_text("选择使用范围", offset=back_offset)
+        session.send(b"\x1b")
+        session.wait_route("pluginDetail")
         session.send(b"\x1b")
         session.wait_route("pluginList")
         output, events = exit_ui(session)
         assert_isolation(events, "native-install")
         plain = assert_terminal_output(output)
-        for marker in ("选择目标平台", "Codex", "安装"):
+        for marker in ("选择使用范围", "Codex", "操作汇总", "恢复结果"):
             if marker not in plain:
                 raise HarnessFailure(f"native install PTY output is missing {marker!r}")
-        executions = [event for event in events if event.get("type") == "fake-execute"]
-        if len(executions) != 1 or executions[0].get("intentKind") != "pluginWrite":
+        executions = [event for event in events if event.get("type") == "scoped-execute"]
+        if (
+            len(executions) != 1
+            or executions[0].get("command") != "install"
+            or executions[0].get("scope") != "user"
+            or executions[0].get("selectors") != ["official/agent-lab"]
+        ):
             raise HarnessFailure(f"unexpected fake execution evidence: {executions}")
         return {
             "scenario": "native-install",
@@ -490,15 +509,16 @@ def run_native_install(columns: int, rows: int, timeout: float) -> dict[str, obj
             "cleanup": "natural",
             "ptyBytes": len(output),
             "fixtureAnchor": ["pluginList", "pluginDetail"],
-            "inputRouteSequence": ["pluginDetail", "installTargets", "installPlacement", "review", "pluginDetail", "pluginList"],
-            "fakeExecution": "pluginWrite",
+            "inputRouteSequence": ["pluginDetail", "installTargets", "scopedReview", "scopedResult", "pluginDetail", "pluginList"],
+            "fakeExecution": "scopedRecovery:install",
             "colorSgrObserved": False,
             "isolatedHomes": True,
         }
     except HarnessFailure as error:
         events = read_events(session.event_path)
+        plain_tail = ANSI.sub(b"", bytes(session.output[-1800:])).decode("utf-8", errors="replace")
         raise HarnessFailure(
-            f"native-install {columns}x{rows} stage {stage}: {error}; route={last_route(events)}"
+            f"native-install {columns}x{rows} stage {stage}: {error}; route={last_route(events)}; output={plain_tail!r}"
         ) from error
     finally:
         session.close()
@@ -573,13 +593,16 @@ def run_config_partial(columns: int, rows: int, timeout: float) -> dict[str, obj
     session = PtySession(columns, rows, timeout, "config-partial")
     stage = "config fields"
     try:
-        session.wait_route("configFields")
+        session.wait_route(
+            "configFields",
+            route_check=lambda route: isinstance(route.get("layer"), dict) and route["layer"].get("profile") == "common",
+        )
         session.wait_text("审查 Profile")
-        time.sleep(0.5)
+        time.sleep(0.35)
         session.drain()
 
         session.send(b"\r")
-        stage = "edit project object field"
+        stage = "edit common object field"
         session.wait_route("configFieldEditor")
         session.wait_text("编辑审查 Profile")
         session.send(b"\r")
@@ -605,101 +628,111 @@ def run_config_partial(columns: int, rows: int, timeout: float) -> dict[str, obj
             ),
             "focused complete object action",
         )
+        common_commit_offset = len(session.output)
         session.send(b"\r")
-        session.wait_route("configLayer")
-        project_target_offset = len(session.output)
-        session.send(b"\r")
-        session.wait_route("configFields")
+        session.wait_route(
+            "configFields",
+            route_check=lambda route: isinstance(route.get("layer"), dict) and route["layer"].get("profile") == "common",
+        )
         session.wait_for(
             lambda _events: "模型=gpt-6-astra · 推理强度=high".encode() in ANSI.sub(
-                b"", bytes(session.output[project_target_offset:])
+                b"", bytes(session.output[common_commit_offset:])
             ),
-            "complete project object draft",
+            "complete common object draft",
         )
 
-        stage = "edit user field"
+        stage = "switch to codex profile and edit boolean field"
+        codex_offset = len(session.output)
+        session.send(b"\t")
+        session.wait_route(
+            "configFields",
+            route_check=lambda route: isinstance(route.get("layer"), dict) and route["layer"].get("profile") == "codex",
+        )
+        session.wait_text("Codex 专用", offset=codex_offset)
         session.send(b"\x1b[B")
         session.send(b"\r")
         session.wait_route("configFieldEditor")
         session.send(b"\r")
-        session.wait_route("configLayer")
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.wait_route("configFields")
+        session.wait_route(
+            "configFields",
+            route_check=lambda route: isinstance(route.get("layer"), dict) and route["layer"].get("profile") == "codex",
+        )
 
-        stage = "save review"
-        save_summary_offset = len(session.output)
+        stage = "partial save preserving failed profile draft"
+        partial_save_offset = len(session.output)
         session.send(b"s")
-        session.wait_route("review")
-        summary_markers = (
-            "确认保存设置", "当前项目", "审查Profile", "个人默认", "启用审查", "开启",
-        )
-        for _ in range(12):
-            session.drain()
-            if all(
-                marker.encode() in compact_plain(bytes(session.output[save_summary_offset:]))
-                for marker in summary_markers
-            ):
-                break
-            session.send(b"\x1b[C")
         session.wait_for(
-            lambda _events: all(
-                marker.encode() in compact_plain(bytes(session.output[save_summary_offset:]))
-                for marker in summary_markers
-            ),
-            "single two-scope config review with both changed fields",
+            lambda events: sum(event.get("type") == "config-save" for event in events) >= 1,
+            "first config save attempt",
         )
-        confirm_review(session)
+        session.wait_text("部分设置未保存", offset=partial_save_offset)
 
-        stage = "partial result"
+        stage = "retry saving remaining codex draft"
+        second_save_offset = len(session.output)
+        session.send(b"s")
         session.wait_for(
-            lambda events: sum(event.get("type") == "config-execute" for event in events) >= 1,
-            "first config execution",
+            lambda events: sum(event.get("type") == "config-save" for event in events) >= 2,
+            "second config save attempt",
+        )
+        session.wait_text("已保存，是否更新插件？", offset=second_save_offset)
+        session.wait_text("更新插件", offset=second_save_offset)
+
+        stage = "apply saved config and observe partial apply"
+        session.send(b"\r")
+        session.wait_route("review")
+        confirm_review(session)
+        session.wait_for(
+            lambda events: sum(event.get("type") == "config-apply" for event in events) >= 1,
+            "first config apply execution",
         )
         session.wait_route("result")
-        session.wait_text("已保存 · 应用失败")
-        session.wait_text("保存失败")
         session.wait_text("重试应用")
 
         stage = "exact apply retry"
+        retry_offset = len(session.output)
         session.send(b"\r")
         session.wait_route("review")
-        session.wait_text("重试应用插件设置")
+        session.wait_text("确认更新已有插件内容", offset=retry_offset)
+        session.wait_text("重新应用 Codex", offset=retry_offset)
         confirm_review(session)
         session.wait_for(
-            lambda events: sum(event.get("type") == "config-execute" for event in events) >= 2,
-            "second config execution",
+            lambda events: sum(event.get("type") == "config-apply" for event in events) >= 2,
+            "second config apply execution",
         )
         session.wait_for(
             lambda events: last_route(events) in ("result", "pluginDetail"),
             "retry result",
         )
 
-        output, events = exit_ui(session, dirty=True)
+        output, events = exit_ui(session, dirty=False)
         assert_isolation(events, "config-partial")
         plain = assert_terminal_output(output)
-        executions = [event for event in events if event.get("type") == "config-execute"]
-        if len(executions) != 2:
-            raise HarnessFailure(f"expected two config executions, got {executions!r}")
-        first, retry = executions
-        first_scopes = first.get("scopes")
-        first_updates = first.get("updates")
-        if first_scopes != ["project", "user"] or first_updates != [
+        saves = [event for event in events if event.get("type") == "config-save"]
+        applies = [event for event in events if event.get("type") == "config-apply"]
+        if len(saves) != 2:
+            raise HarnessFailure(f"expected two config save attempts, got {saves!r}")
+        first_save, second_save = saves
+        if first_save.get("profiles") != ["common", "codex"] or first_save.get("updates") != [
             {
-                "scope": "project",
+                "profile": "common",
                 "keys": ["profile"],
                 "values": {"profile": {"model": "gpt-6-astra", "reasoningEffort": "high"}},
             },
-            {"scope": "user", "keys": ["enabled"], "values": {"enabled": True}},
+            {"profile": "codex", "keys": ["enabled"], "values": {"enabled": True}},
         ]:
-            raise HarnessFailure(f"first config batch lost field/scope intent: {first!r}")
-        if retry.get("scopes") != ["project"] or retry.get("updates") != [
-            {"scope": "project", "keys": [], "values": {}},
+            raise HarnessFailure(f"first config save lost profile/field intent: {first_save!r}")
+        if second_save.get("profiles") != ["codex"] or second_save.get("updates") != [
+            {"profile": "codex", "keys": ["enabled"], "values": {"enabled": True}},
         ]:
-            raise HarnessFailure(f"retry was not project apply-only: {retry!r}")
+            raise HarnessFailure(f"second config save did not retry only unsaved codex draft: {second_save!r}")
+        if len(applies) != 2 or not all(
+            entry.get("retryApply") is True and entry.get("updates") == {}
+            for entry in applies
+        ):
+            raise HarnessFailure(f"unexpected config apply executions: {applies!r}")
         for marker in (
-            "审查 Profile", "模型=gpt-6-astra · 推理强度=high", "启用审查",
-            "已保存 · 应用失败", "保存失败",
+            "审查 Profile", "模型=gpt-6-astra · 推理强度=high", "Codex 专用",
+            "部分设置未保存", "已保存，是否更新插件？", "重试应用",
         ):
             if marker not in plain:
                 raise HarnessFailure(f"config PTY output is missing {marker!r}")
@@ -711,17 +744,17 @@ def run_config_partial(columns: int, rows: int, timeout: float) -> dict[str, obj
             "ptyBytes": len(output),
             "fixtureAnchor": ["pluginList", "pluginDetail", "configFields"],
             "inputRouteSequence": [
-                "configFields", "configFieldEditor", "configObjectPropertyEditor",
-                "configObjectPropertyEditor", "configFieldEditor", "configLayer", "configFields",
-                "configFieldEditor", "configLayer", "configFields",
-                "review", "result", "review", "result",
+                "configFields:common", "configFieldEditor", "configObjectPropertyEditor",
+                "configFieldEditor", "configFields:common",
+                "configFields:codex", "configFieldEditor", "configFields:codex",
+                "configSavePartial", "configSaveRetry", "review", "result", "review", "result",
             ],
-            "firstBatch": {
-                "project": {"profile": {"model": "gpt-6-astra", "reasoningEffort": "high"}},
-                "user": {"enabled": True},
+            "firstSaveBatch": {
+                "common": {"profile": {"model": "gpt-6-astra", "reasoningEffort": "high"}},
+                "codex": {"enabled": True},
             },
-            "partialFacts": {"project": "saved/apply-failed", "user": "save-failed"},
-            "retry": {"scope": "project", "mode": "apply-only"},
+            "secondSaveBatch": {"codex": {"enabled": True}},
+            "applyRetry": {"attempts": 2, "mode": "apply-only"},
             "colorSgrObserved": False,
             "isolatedHomes": True,
         }
@@ -772,12 +805,23 @@ def run_scoped_inventory(columns: int, rows: int, timeout: float) -> dict[str, o
         session.send(b"c")
         session.wait_text("操作汇总")
         stages.append(("恢复计划", len(session.output)))
-        session.send(b"\x1b[C")
-        session.wait_text("输出变更（计划）")
-        stages.append(("恢复计划第二页", len(session.output)))
+        details_start = len(session.output)
+        session.send(b"d")
+        session.wait_text("技术详情", offset=details_start)
+        for _ in range(6):
+            session.drain()
+            if "输出变更（计划）".encode("utf-8") in ANSI.sub(b"", bytes(session.output[details_start:])):
+                break
+            session.send(b"\x1b[C")
+        session.wait_text("输出变更（计划）", offset=details_start)
+        stages.append(("恢复计划技术详情", len(session.output)))
+        resize_start = len(session.output)
         session.resize(60 if columns == 80 else 80, 18 if rows == 24 else 24)
-        session.wait_text("操作汇总")
+        session.wait_text("操作汇总", offset=resize_start)
         stages.append(("恢复计划调整窗口", len(session.output)))
+        summary_start = len(session.output)
+        session.send(b"d")
+        session.wait_text("本次变化", offset=summary_start)
         risk_start = len(session.output)
         session.send(b"\r")
         session.wait_for(lambda _events: "请确认本次风险".encode("utf-8")
@@ -856,10 +900,15 @@ def run_scoped_inventory(columns: int, rows: int, timeout: float) -> dict[str, o
         session.close()
 
 
-def run_entry_nonrepo(columns: int, rows: int, timeout: float) -> dict[str, object]:
+def run_entry_nonrepo(
+    columns: int,
+    rows: int,
+    timeout: float,
+    cli_entry: Path = CLI_ENTRY,
+) -> dict[str, object]:
     """Use the built aw entry and real status readers from a fresh non-repo cwd."""
-    session = PtySession(columns, rows, timeout, "entry-nonrepo")
-    stage = "home"
+    session = PtySession(columns, rows, timeout, "entry-nonrepo", cli_entry=cli_entry)
+    stage = "onboarding"
     stages: list[tuple[str, int]] = []
 
     def wait_after(marker: str, offset: int) -> None:
@@ -869,38 +918,65 @@ def run_entry_nonrepo(columns: int, rows: int, timeout: float) -> dict[str, obje
         )
 
     try:
-        session.wait_text("管理  Agent Workflows 插件")
-        session.wait_text("插件清单")
+        session.wait_text("欢迎使用 AW")
+        session.wait_text("稍后再说")
+        stages.append(("首次引导", len(session.output)))
+
+        stage = "home"
+        home_start = len(session.output)
+        session.send(b"\x1b[B")
+        session.send(b"\r")
+        wait_after("管理  Agent Workflows 插件", home_start)
+        wait_after("项目插件", home_start)
+        wait_after("q 退出", home_start)
         stages.append(("真实 CLI 首页", len(session.output)))
 
-        stage = "scope choice"
+        stage = "personal inventory"
         session.send(b"\x1b[B")
+        inventory_start = len(session.output)
+        session.send(b"\r")
+        wait_after("个人清单", inventory_start)
+        wait_after("清单尚未添加插件。", inventory_start)
+        inventory = ANSI.sub(b"", bytes(session.output[inventory_start:])).decode("utf-8", errors="replace")
+        if "当前项目清单" in inventory or "正在检查清单。" in inventory.split("清单尚未添加插件。")[-1]:
+            raise HarnessFailure("non-repo personal inventory did not finish its real status read")
+        stages.append(("真实个人清单", len(session.output)))
+
+        stage = "scope choice"
+        focused_switch = False
+        for _ in range(8):
+            step_offset = len(session.output)
+            session.send(b"\x1b[B")
+            step_screen = ANSI.sub(b"", bytes(session.output[step_offset:])).decode("utf-8", errors="replace")
+            if "› 切换清单范围" in step_screen:
+                focused_switch = True
+                break
+        if not focused_switch:
+            raise HarnessFailure("could not focus '切换清单范围' from personal inventory")
         choice_start = len(session.output)
         session.send(b"\r")
         wait_after("选择清单范围", choice_start)
         wait_after("当前没有项目；个人清单仍可使用。", choice_start)
-        choice = ANSI.sub(b"", bytes(session.output[choice_start:])).decode("utf-8")
+        choice = ANSI.sub(b"", bytes(session.output[choice_start:])).decode("utf-8", errors="replace")
         if "当前项目 ·" in choice or "随仓库共享的插件需求" in choice:
             raise HarnessFailure("non-repo scope choice offered a project inventory")
         if "跨项目使用的插件需求" not in choice:
             raise HarnessFailure("non-repo scope choice did not offer the personal inventory")
         stages.append(("仅个人范围可选", len(session.output)))
 
-        stage = "personal inventory"
-        inventory_start = len(session.output)
+        stage = "return to personal inventory"
+        return_start = len(session.output)
         session.send(b"\r")
-        wait_after("个人清单", inventory_start)
-        wait_after("清单尚未添加插件。", inventory_start)
-        inventory = ANSI.sub(b"", bytes(session.output[inventory_start:])).decode("utf-8")
-        if "当前项目清单" in inventory or "正在检查清单。" in inventory.split("清单尚未添加插件。")[-1]:
-            raise HarnessFailure("non-repo personal inventory did not finish its real status read")
-        stages.append(("真实个人清单", len(session.output)))
+        wait_after("个人清单", return_start)
+        wait_after("清单尚未添加插件。", return_start)
+        stages.append(("返回个人清单", len(session.output)))
 
         stage = "natural exit"
+        exit_start = len(session.output)
         session.send(b"q")
-        session.wait_text("退出控制台？")
+        wait_after("退出控制台？", exit_start)
         session.send(b"\x1b[B")
-        time.sleep(0.7)
+        time.sleep(0.5)
         session.drain()
         session.send(b"\r")
         output, events = session.finish()
@@ -924,14 +1000,14 @@ def run_entry_nonrepo(columns: int, rows: int, timeout: float) -> dict[str, obje
             (destination / f"{stem}.stages.txt").write_text("\n\n".join(snapshots), encoding="utf-8")
         return {
             "scenario": "entry-nonrepo", "initialSize": {"columns": columns, "rows": rows},
-            "entry": "packages/cli/dist/index.js", "businessState": "real status and intent readers",
+            "entry": str(cli_entry), "businessState": "real status and intent readers",
             "cwd": "isolated temporary directory outside checkout", "isolatedEnvironment": sorted(
                 name for name in session.launch_env if name in (
                     "HOME", "AW_HOME", "AW_CODEX_HOME", "AW_CLAUDE_HOME", "CODEX_HOME",
                     "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                     "XDG_CACHE_HOME", "XDG_STATE_HOME")),
             "exitCode": session.process.returncode, "cleanup": "natural", "ptyBytes": len(output),
-            "scopeChoices": ["user"], "projectAvailable": False,
+            "onboardingDismissed": True, "scopeChoices": ["user"], "projectAvailable": False,
             "personalInventory": "absent intent read completed", "colorSgrObserved": False,
             "networkDenied": True,
         }
@@ -985,168 +1061,27 @@ def run_portable_recheck(columns: int, rows: int, timeout: float) -> dict[str, o
         session.close()
 
 
-def run_portable_flow(columns: int, rows: int, timeout: float) -> dict[str, object]:
-    session = PtySession(columns, rows, timeout, "portable-flow")
-    try:
-        session.wait_route("pluginDetail")
-        session.send(b"a")
-        session.wait_text("› 安装")
-        time.sleep(0.5)
-        session.drain()
-        session.send(b"\r")
-        session.wait_route("installTargets")
-        session.wait_text("通用 Agent Skills")
-        session.send(b"\x1b[B")
-        session.send(b"\x1b[B")
-        session.wait_text("› 通用 Agent Skills →")
-        session.send(b"\r")
-        session.wait_route("portablePreparing")
-        session.wait_text("正在准备可安装的 Skills")
-        session.wait_route("portableSkillSelect")
-        session.wait_text("author-skill")
-        time.sleep(0.5)
-        session.drain()
-        session.send(b"\x1b[B")
-        session.wait_text("› [x] review-skill")
-        session.send(b"\x1b[A")
-        time.sleep(0.3)
-        session.drain()
-        session.send(b"\r")
-        session.wait_for(
-            lambda events: any(
-                event.get("type") == "controller"
-                and isinstance(event.get("portableDraft"), dict)
-                and event["portableDraft"].get("selected") == ["review-skill"]
-                for event in events[-3:]
-            ),
-            "exact portable Skill selection",
-        )
-        session.send(b"c")
-        session.wait_route("portableAgentMode")
-        session.wait_text("指定 Agent")
-        time.sleep(0.3)
-        session.drain()
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.wait_route("portableAgentInput")
-        session.send(b"codex")
-        session.send(b"\r")
-        session.wait_route("portableScope")
-        session.wait_text("所有项目")
-        time.sleep(0.3)
-        session.drain()
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.wait_route("review")
-        time.sleep(0.5)
-        session.drain()
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.wait_route("portableBlocker")
-        session.wait_text("重新检查")
-        session.send(b"\r")
-        session.wait_route("portableSkillSelect")
-        events = read_events(session.event_path)
-        latest = next(event for event in reversed(events) if event.get("type") == "controller")
-        draft = latest.get("portableDraft")
-        if not isinstance(draft, dict) or draft.get("selected") != ["review-skill"]:
-            raise HarnessFailure(f"portable recheck changed the exact selection: {draft!r}")
-        if draft.get("candidates") != ["author-skill", "review-skill", "new-skill"]:
-            raise HarnessFailure(f"portable recheck candidate set is unexpected: {draft!r}")
-        if draft.get("agentMode") != "explicit" or draft.get("requestedAgents") != ["codex"]:
-            raise HarnessFailure(f"portable recheck changed the explicit Agent selection: {draft!r}")
-        if draft.get("scope") != "user":
-            raise HarnessFailure(f"portable recheck changed the selected scope: {draft!r}")
-
-        time.sleep(0.5)
-        session.drain()
-        session.send(b"\x1b[B")
-        session.send(b"\x1b[B")
-        session.wait_text("new-skill")
-        time.sleep(0.5)
-        session.drain()
-        session.send(b"c")
-        session.wait_route("portableAgentMode")
-        time.sleep(0.3)
-        session.drain()
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.wait_route("portableAgentInput")
-        session.send(b"\x15")
-        session.send(b"codex")
-        session.send(b"\r")
-        session.wait_route("portableScope")
-        time.sleep(0.3)
-        session.drain()
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.send(b"\x1b[B")
-        session.send(b"\r")
-        session.wait_route("review")
-        time.sleep(0.5)
-        session.drain()
-        confirmation_offset = len(session.output)
-        session.send(b"\r")
-        session.wait_for(
-            lambda _events: "确认本次影响".encode() in ANSI.sub(b"", bytes(session.output[confirmation_offset:])),
-            "new user-scope confirmation",
-        )
-        session.send(b"\x1b[B")
-        session.wait_for(
-            lambda _events: "› 确认并执行".encode() in ANSI.sub(b"", bytes(session.output[confirmation_offset:])),
-            "focused portable confirmation",
-        )
-        session.send(b"\r")
-        session.wait_route("result")
-        session.wait_text("结果未知")
-        session.send(b"\r")
-        session.wait_event("portable-recheck")
-        session.wait_text("只读检查进行中")
-        session.wait_text("通用 Skills 已安装")
-        output, events = exit_ui(session)
-        assert_isolation(events, "portable-flow")
-        assert_terminal_output(output)
-        executes = [event for event in events if event.get("type") == "portable-execute"]
-        rechecks = [event for event in events if event.get("type") == "portable-recheck"]
-        if len(executes) != 1 or executes[0].get("selectedSkills") != ["review-skill"]:
-            raise HarnessFailure(f"portable flow write was not exact: {executes!r}")
-        execution = executes[0]
-        if execution.get("agentMode") != "explicit" or execution.get("requestedAgents") != ["codex"]:
-            raise HarnessFailure(f"portable flow execution used the wrong Agent selection: {execution!r}")
-        if execution.get("scope") != "user":
-            raise HarnessFailure(f"portable flow execution used the wrong scope: {execution!r}")
-        if len(rechecks) != 1 or rechecks[0].get("readOnly") is not True:
-            raise HarnessFailure(f"portable flow read-only recheck is invalid: {rechecks!r}")
-        return {
-            "scenario": "portable-flow", "initialSize": {"columns": columns, "rows": rows},
-            "exitCode": session.process.returncode, "cleanup": "natural", "ptyBytes": len(output),
-            "fixtureAnchor": ["pluginDetail"],
-            "inputRouteSequence": ["pluginDetail", "installTargets", "portablePreparing", "portableSkillSelect", "portableAgentMode", "portableAgentInput", "portableScope", "portableBlocker", "portableSkillSelect", "review", "result", "readOnlyRecheck", "result"],
-            "selectedSkills": execution["selectedSkills"],
-            "agentMode": execution["agentMode"],
-            "requestedAgents": execution["requestedAgents"], "scope": execution["scope"],
-            "newCandidateAutoSelected": False, "writeExecutions": 1, "readOnlyRechecks": 1,
-            "colorSgrObserved": False, "isolatedHomes": True,
-        }
-    finally:
-        session.close()
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=float, default=15.0, help="timeout for each PTY session")
     parser.add_argument(
-        "--scenario", choices=("all", "browse", "native-install", "source-check", "config-partial", "scoped-inventory", "portable-recheck", "portable-flow", "entry-nonrepo"), default="all",
+        "--cli-entry",
+        default=None,
+        help="override built CLI entry for entry-nonrepo (default: packages/cli/dist/index.js)",
+    )
+    parser.add_argument(
+        "--scenario",
+        choices=("all", "browse", "native-install", "source-check", "config-partial", "scoped-inventory", "portable-recheck", "entry-nonrepo"),
+        default="all",
         help="run one scenario at both terminal sizes",
     )
     args = parser.parse_args()
     if os.name != "posix":
         raise HarnessFailure("this acceptance harness requires POSIX pty support")
-    if not FIXTURE.is_file() or not DIST_ENTRY.is_file():
+    cli_entry = Path(args.cli_entry).resolve() if args.cli_entry else CLI_ENTRY
+    if args.scenario != "entry-nonrepo" and (not FIXTURE.is_file() or not DIST_ENTRY.is_file()):
         raise HarnessFailure("compiled CLI dist is missing; run the repository build before this harness")
-    if args.scenario == "entry-nonrepo" and not CLI_ENTRY.is_file():
+    if args.scenario == "entry-nonrepo" and not cli_entry.is_file():
         raise HarnessFailure("built CLI entry is missing; run the official build before this scenario")
 
     sessions = []
@@ -1180,13 +1115,11 @@ def main() -> int:
             run_portable_recheck(80, 24, args.timeout),
             run_portable_recheck(60, 18, args.timeout),
         ])
-    if args.scenario in ("all", "portable-flow"):
-        sessions.extend([
-            run_portable_flow(80, 24, args.timeout),
-            run_portable_flow(60, 18, args.timeout),
-        ])
     if args.scenario == "entry-nonrepo":
-        sessions.append(run_entry_nonrepo(60, 18, args.timeout))
+        sessions.extend([
+            run_entry_nonrepo(80, 24, args.timeout, cli_entry=cli_entry),
+            run_entry_nonrepo(60, 18, args.timeout, cli_entry=cli_entry),
+        ])
     report = {
             "schemaVersion": 1,
         "kind": "aw-tui-posix-pty",

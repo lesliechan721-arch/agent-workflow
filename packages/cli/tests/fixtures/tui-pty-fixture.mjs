@@ -11,7 +11,9 @@ import {
   configEvidence,
   configRetryEvidence,
   createConfigPage,
-  partialConfigExecution,
+  partialConfigApplyExecution,
+  partialConfigSaveExecution,
+  succeededConfigSaveExecution,
   successfulSingleConfigRetry,
 } from '../helpers/tui-pty-config-fixture.mjs';
 
@@ -154,8 +156,10 @@ function loadResult() {
       },
     ],
   };
-  if (scenario === 'scoped-inventory') return { ...result, projectRoot: process.cwd() };
-  if (scenario === 'portable-recheck' || scenario === 'portable-flow') {
+  if (scenario === 'scoped-inventory' || scenario === 'native-install') {
+    return { ...result, projectRoot: process.cwd() };
+  }
+  if (scenario === 'portable-recheck') {
     return { ...result, portablePluginIds: ['official/agent-lab'] };
   }
   return result;
@@ -235,10 +239,8 @@ const recordResize = () => {
 };
 process.stdout.on('resize', recordResize);
 
-let configExecutionCount = 0;
-let portablePrepareCaptureCount = 0;
-let portableReviewBlocked = false;
-let portableReviewPrepared = false;
+let configSaveCount = 0;
+let configApplyCount = 0;
 const scopedReceipt = {
   schemaVersion: 1, kind: 'aw-recovery', scope: 'user', command: 'sync', ok: true,
   intent: { state: 'valid', roots: ['official/agent-lab'] },
@@ -248,22 +250,89 @@ const scopedReceipt = {
   declarationChanged: false, preferencesChanged: false, configChanged: false,
   outputsMayHaveChanged: false,
 };
+
+function installReceipt(scope, executed) {
+  return {
+    ...scopedReceipt,
+    scope,
+    command: 'install',
+    declarationChanged: executed,
+    outputsMayHaveChanged: executed,
+    targetResults: [{
+      pluginId: 'official/agent-lab',
+      agent: 'codex',
+      scope,
+      delivery: { kind: 'native', platform: 'codex' },
+      execution: executed ? 'applied' : 'not-run',
+      observation: executed ? 'verified' : 'missing',
+      content: executed ? 'satisfied' : 'absent',
+      satisfaction: executed ? 'installed' : 'missing',
+      blockers: [],
+      requiredBy: [],
+    }],
+  };
+}
+
 const controller = new TuiController({
-  prepareScopedTask: scenario === 'scoped-inventory' ? async (request) => {
-    record({ type: 'scoped-prepare', scope: request.scope, selectors: request.selectors });
-    return { kind: 'recovery', scope: request.scope, plan: {
-      receipt: { ...scopedReceipt, scope: request.scope },
-      plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
-      changes: ['精确同步所选插件与工具'], warnings: [], context: { dispose: async () => {} },
-      nativeGroups: [{ preview: { codexReconcilePlans: [{ review: {
-        requiresConfirmation: true, sharedImpact: { warning: '共享原生内容可能影响其他项目。' },
-      } }] } }], portableGroups: [],
-    } };
-  } : undefined,
-  executeScopedTask: scenario === 'scoped-inventory' ? async (plan) => {
-    record({ type: 'scoped-execute', scope: plan.scope });
-    return { kind: 'recovery', receipt: { ...scopedReceipt, scope: plan.scope } };
-  } : undefined,
+  readAgentSettings: async () => {
+    const targets = ['codex'];
+    record({ type: 'agent-settings-loaded', targets });
+    return {
+      preferences: { schemaVersion: 2, kind: 'aw-deployment-preferences', targets, exclusions: [] },
+      revision: 'sha256:preferences',
+      plugins: [],
+      context: scenario === 'scoped-inventory' || scenario === 'native-install' ? 'project' : 'user',
+      ...(scenario === 'scoped-inventory' || scenario === 'native-install' ? { projectRoot: process.cwd() } : {}),
+      availability: [{
+        id: 'codex',
+        group: 'available',
+        availability: 'available',
+        selected: true,
+        label: 'Codex',
+        reason: '隔离测试可用',
+      }],
+    };
+  },
+  prepareScopedTask: scenario === 'scoped-inventory'
+    ? async (request) => {
+        record({ type: 'scoped-prepare', scope: request.scope, command: request.command ?? 'sync', selectors: request.selectors });
+        return { kind: 'recovery', scope: request.scope, plan: {
+          receipt: { ...scopedReceipt, scope: request.scope },
+          plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
+          changes: ['精确同步所选插件与工具'], warnings: [], context: { dispose: async () => {} },
+          nativeGroups: [{ preview: { codexReconcilePlans: [{ review: {
+            requiresConfirmation: true, sharedImpact: { warning: '共享原生内容可能影响其他项目。' },
+          } }] } }], portableGroups: [],
+        } };
+      }
+    : scenario === 'native-install'
+      ? async (request) => {
+          record({ type: 'scoped-prepare', scope: request.scope, command: request.command ?? 'install', selectors: request.selectors });
+          return { kind: 'recovery', scope: request.scope, plan: {
+            command: request.command ?? 'install',
+            receipt: installReceipt(request.scope, false),
+            plannedImpact: { declaration: true, preferences: false, config: false, outputs: true },
+            changes: ['向 Codex 安装代理实验室'], warnings: [], context: { dispose: async () => {} },
+            nativeGroups: [], portableGroups: [],
+          } };
+        }
+      : undefined,
+  executeScopedTask: scenario === 'scoped-inventory'
+    ? async (plan) => {
+        record({ type: 'scoped-execute', scope: plan.scope, command: 'sync' });
+        return { kind: 'recovery', receipt: { ...scopedReceipt, scope: plan.scope } };
+      }
+    : scenario === 'native-install'
+      ? async (plan) => {
+          record({
+            type: 'scoped-execute',
+            scope: plan.scope,
+            command: plan.plan.command ?? 'install',
+            selectors: plan.plan.receipt.requestedRoots,
+          });
+          return { kind: 'recovery', receipt: installReceipt(plan.scope, true) };
+        }
+      : undefined,
   loadScopedStatus: async (scope) => {
     record({ type: 'scoped-status-load', scope });
     return { scope, intent: { state: 'valid' }, selection: { agents: ['codex'], preferences: 'valid' },
@@ -280,29 +349,10 @@ const controller = new TuiController({
   captureEvidence: async (intent) => intent.kind === 'configSaveBatch'
     ? configEvidence(intent)
     : intent.kind === 'configSave' ? configRetryEvidence(intent)
-      : intent.kind === 'portableInstall' ? (async () => {
-            if (intent.selectedSkills.length === 0) portablePrepareCaptureCount += 1;
-            else if (scenario === 'portable-flow') portableReviewPrepared = true;
-            if (scenario === 'portable-flow' && !portableReviewPrepared
-              && intent.selectedSkills.length === 0 && portablePrepareCaptureCount <= 2) {
-              await new Promise((resolve) => setTimeout(resolve, 450));
-            }
-            if (scenario === 'portable-flow' && portableReviewPrepared && !portableReviewBlocked
-              && intent.selectedSkills.length === 0 && portablePrepareCaptureCount <= 4) {
-              if (portablePrepareCaptureCount === 4) portableReviewBlocked = true;
-              throw Object.assign(new Error('synthetic portable validation failed'), {
-                code: 'portableValidationFailed', diagnosticCode: 'portableSkillInvalid',
-              });
-            }
-            const portable = portableReview(intent);
-            if (scenario === 'portable-flow' && portablePrepareCaptureCount > 2) {
-              portable.selected = [...portable.selected, {
-                name: 'new-skill', description: '重查新增 Skill', providerPluginId: 'official/agent-lab',
-                providerDisplayName: '代理实验室', relation: 'requested', dynamic: false, filesDigest: 'sha256:new',
-              }];
-            }
-            return { catalog: { configDigest: 'sha256:config', compositeDigest: portable.evidenceDigest }, portable };
-          })() : evidence,
+      : intent.kind === 'portableInstall' ? {
+          catalog: { configDigest: 'sha256:config', compositeDigest: portableReview(intent).evidenceDigest },
+          portable: portableReview(intent),
+        } : evidence,
   recheckPortableInstall: async (receipt) => {
     record({ type: 'portable-recheck', readOnly: true, selectedSkills: receipt.selectedSkills.map((skill) => skill.name) });
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -314,33 +364,34 @@ const controller = new TuiController({
   executeIntent: async (intent) => {
     record({ type: 'fake-execute', intentKind: intent.kind });
     if (intent.kind === 'configSaveBatch') {
-      configExecutionCount += 1;
+      configSaveCount += 1;
       record({
-        type: 'config-execute',
-        attempt: configExecutionCount,
-        scopes: intent.groups.map((group) => group.scope),
+        type: 'config-save',
+        attempt: configSaveCount,
+        profiles: intent.groups.map((group) => group.platform ?? 'common'),
         updates: intent.groups.map((group) => ({
-          scope: group.scope,
+          profile: group.platform ?? 'common',
           keys: Object.keys(group.updates ?? {}),
           values: group.updates ?? {},
         })),
       });
-      return partialConfigExecution(intent);
+      return configSaveCount === 1
+        ? partialConfigSaveExecution(intent)
+        : succeededConfigSaveExecution(intent);
     }
     if (intent.kind === 'configSave') {
-      configExecutionCount += 1;
+      configApplyCount += 1;
       record({
-        type: 'config-execute',
-        attempt: configExecutionCount,
-        scopes: [intent.scope],
-        updates: [{
-          scope: intent.scope,
-          keys: Object.keys(intent.updates ?? {}),
-          values: intent.updates ?? {},
-        }],
+        type: 'config-apply',
+        attempt: configApplyCount,
+        platform: intent.platform ?? 'common',
+        targets: intent.targets ?? [],
+        updates: intent.updates ?? {},
         retryApply: intent.retryApply === true,
       });
-      return successfulSingleConfigRetry();
+      return configApplyCount === 1
+        ? partialConfigApplyExecution(intent)
+        : successfulSingleConfigRetry();
     }
     if (intent.kind === 'portableInstall') {
       record({
@@ -351,26 +402,6 @@ const controller = new TuiController({
         scope: intent.scope,
       });
       return portableReceipt(intent, false);
-    }
-    if (intent.kind === 'pluginWrite') {
-      return {
-        platforms: [intent.platform],
-        plugins: [intent.pluginId],
-        warnings: [], rebuildResults: [], receiptTargets: [],
-        targetResults: [{
-          target: {
-            pluginId: intent.pluginId,
-            pluginName: intent.pluginId.split('/').at(-1),
-            sourceId: intent.pluginId.split('/')[0],
-            platform: intent.platform,
-            scope: intent.scope,
-          },
-          action: intent.action,
-          state: 'completed',
-          requiredBy: [],
-        }],
-        overallState: 'succeeded',
-      };
     }
     return { overallState: 'succeeded', targetResults: [] };
   },
@@ -383,7 +414,7 @@ const controller = new TuiController({
     },
   } : {}),
   ...(scenario === 'config-partial' ? {
-    getConfigPage: async (pluginId, layer) => createConfigPage(pluginId, layer),
+    getConfigPage: async (pluginId, options) => createConfigPage(pluginId, options),
   } : {}),
   now: () => Date.now(),
 });
@@ -440,8 +471,6 @@ if (scenario !== 'browse') {
     controller.togglePortableSkill('author-skill');
     const review = await controller.buildPortableInstallReview();
     await controller.executeOperation(review.reviewToken);
-  } else if (scenario === 'portable-flow') {
-    controller.push({ name: 'pluginDetail', pluginId: 'official/agent-lab' });
   } else {
     throw new Error(`unknown AW_PTY_SCENARIO: ${scenario}`);
   }
