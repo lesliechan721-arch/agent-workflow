@@ -218,7 +218,7 @@ test('Antigravity groups real families in directory order, suggests full IDs, an
   const external = await suggest({ ...objectRequest, dependencyValues: { executor: 'agy' }, providerConfigValues: {
     subagentCommands: [{ key: 'agy', adapter: 'antigravity' }],
   } }, opts);
-  assert.equal(external.items[0].title, '沿用后端默认');
+  assert.equal(external.items[0].title, '自动自省/默认');
   assert.deepEqual(recommendations(external), recommendations(result));
 });
 
@@ -289,7 +289,7 @@ test('custom profiles recommend a static default and preserve unknown effort whi
     ] },
   ] } };
   const result = await suggest(req, { env: {}, probe: assert.fail });
-  assert.equal(result.items[0].title, '沿用后端默认');
+  assert.equal(result.items[0].title, '自动自省/默认');
   assert.equal(result.items[1].unset, undefined);
   assert.deepEqual(result.items[2].unset, ['reasoningEffort']);
   assert.deepEqual(Object.values(recommendations(result)), Array(5).fill(['preferred', 'high']));

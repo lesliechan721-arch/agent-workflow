@@ -152,8 +152,18 @@ export async function observeGuideProjection(workspace) {
   const selectors = [...source.matchAll(/^aw command run ([a-z][a-z0-9-]{0,31}\/agent-subagent)\/codex -- start(?: |$)/gm)];
   if (selectors.length !== 1) throw new Error('fixtureRuntimeProjectionUnavailable');
   const selection = await read('executor-selection.md');
-  for (const [, key] of selection.matchAll(/^\| `([A-Za-z0-9][A-Za-z0-9._-]*)` \| `(?:codex|claude-code|antigravity|custom|custom-managed)` \|/gm)) {
-    if (modes.has(key)) throw new Error('fixtureExecutorTableInvalid');
+  const lines = selection.split('\n');
+  const header = lines.findIndex(line => ['| key | adapter | routingScope | modelsPolicy | 说明 |', '| key | adapter | 说明 |'].includes(line));
+  if (header < 0) throw new Error('fixtureExecutorTableInvalid');
+  const width = lines[header].split('|').length - 2;
+  for (const line of lines.slice(header + 2)) {
+    if (!line.startsWith('|')) break;
+    const cells = line.split(/(?<!\\)\|/u).slice(1, -1).map(cell => cell.trim());
+    if (cells.length !== width) throw new Error('fixtureExecutorTableInvalid');
+    if (cells[0] === '`native`' && cells[1] === '宿主原生') continue;
+    const key = parseCell(cells[0]), adapter = parseCell(cells[1]);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(key) || key === 'native' || modes.has(key)
+        || !['codex', 'claude-code', 'antigravity', 'custom', 'custom-managed'].includes(adapter)) throw new Error('fixtureExecutorTableInvalid');
     modes.set(key, 'workspace');
   }
   if (!modes.size) throw new Error('fixtureExecutorTableInvalid');
@@ -182,21 +192,35 @@ export async function observeInstalledRuntimeConfig({ packageView, selector, key
     effectiveValues: Object.fromEntries(keys.filter((key) => Object.hasOwn(snapshot.effectiveValues, key))
       .map((key) => [key, structuredClone(snapshot.effectiveValues[key])])) };
 }
-// Read only the published tables for caller-side selection. Profiles are not runtime config.
-export const PROFILE_ROWS = {
-  'spawn-subagent/references/executor-selection.md': { simple: 'simpleTaskProfile', general: 'generalTaskProfile', complex: 'complexTaskProfile', advanced: 'advancedTaskProfile' },
-  'explore-facts/SKILL.md': { '常规 / 快速探索': 'exploreProfile', '深度探索': 'deepExploreProfile' },
-  'consult-advisor/SKILL.md': { '常规顾问': 'advisorProfile', '深度顾问': 'deepAdvisorProfile' },
+// Observe the actual published candidate pools, not the private configuration.
+const POOL_PATHS = {
+  defaultCandidates: 'spawn-subagent/references/executor-selection.md',
+  exploreCandidates: 'explore-facts/SKILL.md',
+  advisorCandidates: 'consult-advisor/SKILL.md',
 };
+const cell = (value) => value === undefined ? '—' : '`' + JSON.stringify(value).replaceAll('|', '\\u007c').replaceAll('`', '\\u0060') + '`';
+function parseCell(value) {
+  if (!value?.startsWith('`') || !value.endsWith('`')) throw new Error('fixtureProfileTableInvalid');
+  const parsed = JSON.parse(value.slice(1, -1));
+  if (typeof parsed !== 'string' || !parsed.trim()) throw new Error('fixtureProfileTableInvalid');
+  return parsed;
+}
 /** Synthetic source tables for provider and public CLI fixtures; no backend claims. */
 export function fixtureProfileSources(values) {
-  const cell = (value) => value === undefined ? '后端默认' : '`' + JSON.stringify(value).replaceAll('|', '\\u007c').replaceAll('`', '\\u0060') + '`';
-  return Object.fromEntries(Object.entries(PROFILE_ROWS).map(([file, labels]) => [file,
-    '| 档位 | 适用范围 | executor | model | reasoningEffort |\n| --- | --- | --- | --- | --- |\n' +
-    Object.entries(labels).filter(([, key]) => values[key]).map(([label, key]) => {
-      const profile = values[key];
-      return `| ${label} | Explicit fixture | ${cell(profile.executor ?? 'native')} | ${cell(profile.model)} | ${cell(profile.reasoningEffort)} |`;
-    }).join('\n') + '\n']));
+  return Object.fromEntries(Object.entries(POOL_PATHS).map(([key, file]) => {
+    const entries = values[key] ?? [];
+    if (key === 'defaultCandidates') {
+      const inline = entries.map((entry) => {
+        const fields = [cell(entry.executor ?? 'native')];
+        if (entry.model !== undefined) fields.push((entry.reasoningEffort === undefined ? 'model=' : '') + cell(entry.model));
+        if (entry.reasoningEffort !== undefined) fields.push((entry.model === undefined ? 'reasoningEffort=' : '') + cell(entry.reasoningEffort));
+        return fields.length === 1 ? fields[0] + '（自省/默认）' : fields.join('/');
+      }).join('，');
+      return [file, '- **默认候选池（`defaultCandidates`）**：' + (inline ? '限定第 4 级默认范围：' + inline : '留空（仅使用 `native` 原生执行器）') + '\n'];
+    }
+    return [file, entries.length ? '| # | executor | model | reasoningEffort |\n| --- | --- | --- | --- |\n' +
+      entries.map((entry, index) => `| ${index + 1} | ${cell(entry.executor ?? 'native')} | ${cell(entry.model)} | ${cell(entry.reasoningEffort)} |`).join('\n') + '\n' : ''];
+  }));
 }
 async function profileSource(workspace, relative) {
   return readFile(await file(workspace, `.agents/skills/${relative}`, true), 'utf8').catch(error => {
@@ -204,44 +228,47 @@ async function profileSource(workspace, relative) {
     throw error;
   });
 }
-/** Observes the emitted table/compact baseline, never guessing a model ID or external preference. */
+/** Read only explicit candidate data. Missing or ambiguous choices are not backend evidence. */
 export async function observeInstalledProfiles(workspace) {
   const values = {};
-  const guidePath = 'spawn-subagent/references/executor-selection.md';
-  for (const [relative, labels] of Object.entries(PROFILE_ROWS)) {
-    const source = await profileSource(workspace, relative) + (relative === guidePath ? '\n' + await profileSource(workspace, 'spawn-subagent/SKILL.md') : '');
-    for (const line of source.split('\n')) {
-      const cells = line.split('|').slice(1, -1).map(cell => cell.trim());
-      const key = labels[cells[0]?.replace(/（继承 general）$/u, '')];
-      if (!key) continue;
-      if (relative !== guidePath && !cells[2]?.startsWith('`')) continue; // unconfigured consumer: method chooses inheritance/heterogeneous route
-      if (cells.length !== 5 || Object.hasOwn(values, key)) throw new Error('fixtureProfileTableInvalid');
-      const profile = {};
-      for (const [index, field] of ['executor', 'model', 'reasoningEffort'].entries()) {
-        const cell = cells[index + 2];
-        if (['后端默认', '后端默认（按需 inspect 选型）', '宿主默认'].includes(cell) && field !== 'executor') continue;
-        if (!cell.startsWith('`') || !cell.endsWith('`')) throw new Error('fixtureProfileTableInvalid');
-        const value = JSON.parse(cell.slice(1, -1));
-        if (typeof value !== 'string' || !value.trim()) throw new Error('fixtureProfileTableInvalid');
-        profile[field] = value;
-      }
-      values[key] = profile;
+  for (const [key, relative] of Object.entries(POOL_PATHS)) {
+    const source = await profileSource(workspace, relative);
+    if (key === 'defaultCandidates') {
+      const line = source.split('\n').find(line => line.startsWith('- **默认候选池（`defaultCandidates`）**：')
+        || line.startsWith('- **有效原生默认候选**：'));
+      if (!line || line.includes('**：留空（')) continue;
+      const text = line.slice(line.indexOf('**：') + 3).replace(/^限定(?:第 4 级默认范围|基座默认范围)：/u, '');
+      // The inline representation can contain commas/slashes inside a quoted model ID.
+      const token = /`"(?:[^"\\]|\\.)*"`/gu;
+      const parts = text.split(/，(?=`")/u);
+      values[key] = parts.map(part => {
+        const fields = [...part.matchAll(token)].map(match => parseCell(match[0]));
+        const shape = part.replace(token, 'FIELD');
+        if (fields.length === 1 && /^FIELD（(?:自省\/默认|宿主默认|自省选型)）$/u.test(shape)) return { executor: fields[0] };
+        if (fields.length === 2 && shape === 'FIELD/model=FIELD') return { executor: fields[0], model: fields[1] };
+        if (fields.length === 2 && shape === 'FIELD/reasoningEffort=FIELD') return { executor: fields[0], reasoningEffort: fields[1] };
+        if (fields.length === 3 && shape === 'FIELD/FIELD/FIELD') return { executor: fields[0], model: fields[1], reasoningEffort: fields[2] };
+        throw new Error('fixtureProfileTableInvalid: ambiguous default candidate');
+      });
+      continue;
     }
-    if (relative === guidePath && !values.generalTaskProfile) {
-      const compact = source.split('\n').find(line => line.startsWith('当前全部难度档位'));
-      if (compact?.includes('共用 `native`（宿主默认）')) values.generalTaskProfile = { executor: 'native' };
-      else if (compact) {
-        const baseline = compact.split('共用 `general` 基线：')[1];
-        const executor = baseline?.match(/^`([^`]+)`（/u)?.[1];
-        if (!executor) throw new Error('fixtureProfileTableInvalid');
-        const profile = { executor: executor === 'native' ? executor : JSON.parse(executor) };
-        for (const [, key, value] of baseline.matchAll(/`(model|reasoningEffort)`: `("[^`]+")`/gu)) profile[key] = JSON.parse(value);
-        values.generalTaskProfile = profile;
-      }
+    const lines = source.split('\n');
+    const header = lines.indexOf('| # | executor | model | reasoningEffort |');
+    if (header < 0) continue;
+    if (lines[header + 1] !== '| --- | --- | --- | --- |') throw new Error('fixtureProfileTableInvalid');
+    const entries = [];
+    for (const line of lines.slice(header + 2)) {
+      if (!line.startsWith('|')) break;
+      const cells = line.split(/(?<!\\)\|/u).slice(1, -1).map(cell => cell.trim());
+      if (cells.length !== 4 || cells[0] !== String(entries.length + 1)) throw new Error('fixtureProfileTableInvalid');
+      const entry = { executor: parseCell(cells[1]) };
+      if (cells[2] !== '—') entry.model = parseCell(cells[2]);
+      if (cells[3] !== '—') entry.reasoningEffort = parseCell(cells[3]);
+      entries.push(entry);
     }
+    if (!entries.length) throw new Error('fixtureProfileTableInvalid');
+    values[key] = entries;
   }
-  if (!values.generalTaskProfile) throw new Error('fixtureProfileTableInvalid');
-  for (const key of Object.values(PROFILE_ROWS[guidePath])) values[key] ??= structuredClone(values.generalTaskProfile);
   return values;
 }
 /** Copy the installed inline executor template, not the coordinating Skill. */
@@ -284,8 +311,8 @@ async function installLab(workspace, fixtures, operation) {
     || !isDeepStrictEqual(prepared.command.runtimeConfig?.keys, ['subagentCommands', 'subagentRetentionHours'])
     || !Array.isArray(prepared.effectiveValues?.subagentCommands)) throw new Error('fixtureCommandSourceUnavailable');
   const localControl = ['single-write-disconnect', 'invalid-workspace-files'].includes(operation);
-  const profileKey = localControl || operation === 'custom-instructions-install' ? 'generalTaskProfile' : 'advisorProfile';
-  const execution = localControl ? { executor: 'fixture-control' } : values[profileKey];
+  const profileKey = localControl || operation === 'custom-instructions-install' ? 'defaultCandidates' : 'advisorCandidates';
+  const execution = localControl ? { executor: 'fixture-control' } : values[profileKey]?.length === 1 ? values[profileKey][0] : undefined;
   const commands = localControl
     ? [{ key: execution.executor, adapter: 'custom', command: process.execPath, entrypoint: await file(fixtures, 'fixtures/single-write-disconnect.mjs') }]
     : prepared.effectiveValues.subagentCommands;

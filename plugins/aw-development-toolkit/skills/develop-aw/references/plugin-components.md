@@ -36,7 +36,7 @@ MCP 的凭据值不进入 Skill、日志或分发包。生命周期由实际 run
 
 需要从另一插件的对象数组选择标量 key 时，使用 `valueRef.plugin`，并显式声明同 source 的直接安装依赖和 `aw.plugin-config-cross-plugin-value-ref.v1`。省略 plugin 仍是本地引用。provider 必须满足原有字段、uniqueBy、类型及非敏感约束；consumer/provider 采用同一平台，候选使用已保存配置，不读取另一插件的未保存草稿。字段与关联校验以当前 capability registry 和完整作者验证为准，不在 renderer 自建跨插件配置读取。
 
-同一字段需要在每个平台单独设置时，在 v5 顶层字段声明 `platformOnly: true`。需要复用模型组合时，可在本地 `$ref` 上覆写 `suggestions.hint` 对应的整份 `suggestions` 声明。`clearsOnChange` 写在固定对象的标量属性上，列出修改它时需要确认清除的同级属性。用 `aw dev plugin requirements` 检查源码派生的 platform-only、ref-override 和 clears-on-change 能力。
+同一字段需要在每个平台单独设置时，在 v5 顶层字段声明 `platformOnly: true`。若同一共享对象只需按平台设置部分属性，在固定对象或顶层对象数组项的标量属性（含变体分支）上声明 `platformOnly: true`，派生 `aw.plugin-config-platform-only.v2`。公共视图会隐藏这些属性。需要让摘要跳过可选或隐藏的属性时，在 v5 的 `join` 摘要上设 `omitMissing: true`，派生 `aw.plugin-config-summary.v2`。需要复用模型组合时，可在本地 `$ref` 上覆写 `suggestions.hint` 对应的整份 `suggestions` 声明。`clearsOnChange` 写在固定对象的标量属性上，列出修改它时需要确认清除的同级属性。用 `aw dev plugin requirements` 检查源码派生的 platform-only、ref-override 和 clears-on-change 能力。
 
 实时建议使用 `aw.plugin-config-suggestions.v2`。标量声明 `suggestions: { provider, dependsOn?, hint? }`；固定对象及顶层对象数组项再声明可同时修改的 `targets`。提供方在 `scripts.config.suggestions` 注册 Node 入口，跨插件时填写同源直接依赖的 `plugin` 裸名。按 stdin 的 `kind` 返回标量值或两级对象的 `set`、`unset` 候选，叶项可用 `recommendedHints` 标出适用档位。响应带 `schemaVersion: 2`，按实际情况返回 `ok`、`not-applicable`、`no-probe` 或 `unavailable`。在已启用平台用 `aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json` 验证对象和属性路径。POSIX 探针及其后代须留在 AW 进程组内。
 

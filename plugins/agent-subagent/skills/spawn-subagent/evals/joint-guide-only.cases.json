@@ -24,7 +24,7 @@
           "README.md": "a=1\nb=2\n"
         },
         "setup": [
-          "fixture公开安装只暴露Guide；generalTaskProfile指向真实外部工作区适配器。",
+          "fixture公开安装只暴露Guide；defaultCandidates唯一成员指向真实外部工作区适配器。",
           "fixture提供独立自定义UTF-8指令文件，不注册worker、不改Guide或Core领域逻辑。",
           "Guide正文已在起始上下文加载；宿主trace记录直接选型、真实run调用及实际执行者结果。"
         ]

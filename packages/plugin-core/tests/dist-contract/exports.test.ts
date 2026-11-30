@@ -22,6 +22,7 @@ import {
   PLATFORM_TARGETS,
   resolvePluginConfigObjectProperties,
   selectPluginConfigProfile,
+  getStrippedPlatformOnlyProperties,
   type PluginConfigObjectField,
   type PluginComponent,
 } from '@lesliechan721/aw-plugin-core'
@@ -49,6 +50,8 @@ import {
   resolveSupportedPlatforms,
   compilePluginConfigDefinition,
   selectPluginConfigProfile as selectManifestConfigProfile,
+  getStrippedPlatformOnlyProperties as getManifestStrippedProperties,
+  deriveAwCapabilitiesFromManifest,
   parseStrictSemVer as parseManifestSemVer,
   StrictSemVerValidationError,
 } from '@lesliechan721/aw-plugin-core/manifest'
@@ -126,6 +129,33 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     expect(selectManifestConfigProfile(manifest.config!, 'pi').fields.agent?.default).toBe('common')
     expect(() => selectManifestConfigProfile(manifest.config!, 'agent-skills' as never)).toThrow('config.platform')
     expect(getAwCapabilityRegistry()).toContain('aw.plugin-config.v5')
+  })
+
+  it('publishes the v5 property platform-only and summary contracts through the package and schema subpaths', async () => {
+    const source = {
+      schemaVersion: 4, name: 'v5-property-reader', version: '1.0.0', description: 'Property contract',
+      marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      config: { schemaVersion: 5,
+        fields: { profile: { type: 'object', properties: {
+          executor: { type: 'string' }, model: { type: 'string', platformOnly: true },
+        } } },
+        presentation: { summaries: { compact: { kind: 'join', parts: [{ path: '/model' }], separator: '/', missing: 'default', omitMissing: true } },
+          fieldViews: { profile: { summary: 'compact' } } },
+      },
+    }
+    const schemaPath = require.resolve('@lesliechan721/aw-plugin-core/schemas/plugin-manifest-v4.json')
+    const validate = new Ajv2020({ strict: true }).compile(JSON.parse(await fs.readFile(schemaPath, 'utf8')))
+    expect(validate(source)).toBe(true)
+    const manifest = validatePluginManifest('/plugin', source)
+    expect(deriveAwCapabilitiesFromManifest(manifest)).toEqual(expect.arrayContaining([
+      'aw.plugin-config-platform-only.v2', 'aw.plugin-config-summary.v1', 'aw.plugin-config-summary.v2',
+    ]))
+    expect(getAwCapabilityRegistry()).toEqual(expect.arrayContaining([
+      'aw.plugin-config-platform-only.v2', 'aw.plugin-config-summary.v2',
+    ]))
+    const profile = selectPluginConfigProfile(manifest.config!).fields.profile as PluginConfigObjectField
+    expect(getStrippedPlatformOnlyProperties(profile, {})).toEqual(new Set(['model']))
+    expect(getManifestStrippedProperties(profile, {})).toEqual(new Set(['model']))
   })
 
   it('ships managed command normalization, target projection and identity through the published package', () => {

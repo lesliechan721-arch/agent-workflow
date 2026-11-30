@@ -23,7 +23,7 @@ import { setTargets, writePreferences, createEmptyPreferences, resolvePreference
 
 const discoverPlatforms = platformDiscovery.discoverPlatforms;
 
-async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platform-only' = 'config') {
+async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platform-only' | 'property-only' = 'config') {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = isolation.layout.fixtureCwd;
   const env = isolation.env;
@@ -69,6 +69,13 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
     ].join('\n'));
   }
   await createCatalogSnapshotFixture(sourceRoot, 'demo', [], '# Config fixture\n', (manifest) => {
+    const candidate = {
+      type: 'object' as const, properties: {
+        executor: { type: 'string' as const, clearsOnChange: ['model', 'reasoningEffort'] },
+      }, variants: { discriminator: 'executor', missing: 'native', cases: {
+        native: { properties: { model: { type: 'string' as const, platformOnly: true }, reasoningEffort: { type: 'string' as const, platformOnly: true } } },
+      }, otherwise: { properties: { model: { type: 'string' as const }, reasoningEffort: { type: 'string' as const } } } },
+    };
     manifest.platforms = ['cursor', 'generic'];
     if (kind === 'skill') {
       manifest.artifacts = { configKeys: ['enabled'], scopes: ['project'] };
@@ -84,6 +91,10 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
         presets: [{ id: 'fast', title: 'Common fast', value: 'common-fast' }] } },
       enabled: { type: 'boolean', default: true },
       token: { type: 'string', sensitive: true },
+      ...(kind === 'property-only' ? {
+        profile: candidate,
+        candidates: { type: 'array', items: candidate, default: [{}] },
+      } : {}),
       ...(kind === 'nested' ? {
         subagentCommands: { type: 'array', items: { type: 'object', properties: {
           key: { type: 'string', required: true },
@@ -196,6 +207,44 @@ describe('platform configuration CLI', () => {
       value: { data: { fields: [expect.objectContaining({ effectiveValue: '[redacted]', canUnset: true })] } } });
     expect(await f.run([...prefix, 'unset', selector, 'profile'])).toMatchObject({ exitCode: 0 });
     expect(await fs.readJson(f.file)).toMatchObject({ common: {}, platforms: { cursor: { profile: 'configured' } } });
+  });
+
+  it('rejects platform-only properties on common writes and reads while allowing valid platform overrides', async () => {
+    const f = await fixture('property-only');
+    const prefix = ['plugin', 'config'];
+    const set = (value: unknown, platform?: string) => f.run([...prefix, 'set', 'team/demo', 'candidates',
+      '--value-json', JSON.stringify(value), ...(platform ? ['--platform', platform] : [])]);
+    const get = (platform: string) => f.run([...prefix, 'get', 'team/demo', 'candidates', '--platform', platform]);
+    const native = [{ executor: 'native', model: 'opus' }];
+    expect(await f.run([...prefix, 'set', 'team/demo', 'profile', '--value-json', JSON.stringify(native[0])]))
+      .toMatchObject({ exitCode: 2, value: { diagnostics: [expect.objectContaining({
+        message: expect.stringContaining('profile.model: Property "model" is platform-only for this branch'),
+      })] } });
+    expect(await set(native)).toMatchObject({ exitCode: 2, value: { diagnostics: [expect.objectContaining({
+      message: expect.stringContaining('candidates[0].model: Property "model" is platform-only for this branch'),
+    })] } });
+    expect(await fs.pathExists(f.file)).toBe(false);
+    const unknown = await set([{ executor: 'native', 'private-unknown-key': 'private-value' }]);
+    expect(unknown).toMatchObject({ exitCode: 2, value: { diagnostics: [expect.objectContaining({
+      message: 'Invalid value for configuration field "candidates".',
+    })] } });
+    expect(unknown.stdout).not.toContain('private-unknown-key');
+    expect(unknown.stderr).not.toContain('private-unknown-key');
+    const external = [{ executor: 'codex-local', model: 'gpt-5.4', reasoningEffort: 'xhigh' }];
+    expect(await set(external)).toMatchObject({ exitCode: 0 });
+    expect(await get('cursor')).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: external }] } } });
+    expect(await set([{}])).toMatchObject({ exitCode: 0 });
+    expect(await set([{ executor: 'native' }])).toMatchObject({ exitCode: 0 });
+    // A cross-machine transfer or manual edit can bypass the normal write checks.
+    const document = await fs.readJson(f.file);
+    await fs.writeJson(f.file, { ...document, common: { candidates: native } });
+    const invalid = await get('cursor');
+    expect(invalid).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: null, valueState: 'invalid',
+      invalidOverride: { sourceLayer: 'common' } }] } } });
+    expect(invalid.stdout).not.toContain('opus');
+    expect(await set(native, 'cursor')).toMatchObject({ exitCode: 0 });
+    expect(await get('cursor')).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: native,
+      sourceLayer: 'platform', fallback: { state: 'invalid', sourceLayer: 'common' } }] } } });
   });
   it.each([
     ['team/missing', 'pluginUnavailable'],

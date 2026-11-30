@@ -2,12 +2,10 @@
 
 <!-- selection-intro -->
 
-<!-- selection-router -->
+<!-- intent-routing -->
 
-## 可用执行器
+## 当前配置与可用执行器
+
+<!-- routing-policy -->
 
 <!-- available-executors -->
-
-## 默认执行档位
-
-<!-- default-profiles --><!-- introspection-section -->

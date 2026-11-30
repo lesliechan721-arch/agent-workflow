@@ -116,7 +116,7 @@
           }
         },
         "presentation": {
-          "$ref": "#/$defs/configV4/properties/presentation"
+          "$ref": "#/$defs/configV5Presentation"
         },
         "schemaVersion": {
           "const": 5
@@ -184,7 +184,99 @@
           "$ref": "#/$defs/configV5/properties/fields"
         },
         "presentation": {
-          "$ref": "#/$defs/configV4/properties/presentation"
+          "$ref": "#/$defs/configV5Presentation"
+        }
+      }
+    },
+    "configV5Presentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "fields"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "fields": {
+                "$ref": "#/$defs/stringArray"
+              },
+              "advanced": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "summaries": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+            "not": {
+              "enum": [
+                "__proto__",
+                "constructor",
+                "prototype"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/configV5JoinSummary"
+          }
+        },
+        "fieldViews": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+            "not": {
+              "enum": [
+                "__proto__",
+                "constructor",
+                "prototype"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "summary"
+                ],
+                "properties": {
+                  "summary": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "itemSummary"
+                ],
+                "properties": {
+                  "itemSummary": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
         }
       }
     },
@@ -3469,6 +3561,56 @@
         }
       }
     },
+    "configV5JoinSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "parts",
+        "separator",
+        "missing"
+      ],
+      "properties": {
+        "kind": {
+          "const": "join"
+        },
+        "parts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^/(?:[^~/]|~[01])*$"
+              },
+              "format": {
+                "enum": [
+                  "raw",
+                  "choiceTitle"
+                ]
+              }
+            }
+          }
+        },
+        "separator": {
+          "type": "string",
+          "maxLength": 8
+        },
+        "missing": {
+          "type": "string"
+        },
+        "omitMissing": {
+          "type": "boolean"
+        }
+      }
+    },
     "configV2": {
       "type": "object",
       "additionalProperties": false,
@@ -4994,7 +5136,16 @@
     "configV5PropertyField": {
       "anyOf": [
         {
-          "$ref": "#/$defs/configV5LeafPropertyField"
+          "$ref": "#/$defs/configV5ScalarChildField"
+        },
+        {
+          "$ref": "#/$defs/configV4LeafArrayField"
+        },
+        {
+          "$ref": "#/$defs/configV4LeafObjectField"
+        },
+        {
+          "$ref": "#/$defs/configV5ChildReference"
         },
         {
           "$ref": "#/$defs/configV5NestedObjectArrayField"
@@ -5737,6 +5888,9 @@
         },
         "clearsOnChange": {
           "$ref": "#/$defs/configSiblingKeys"
+        },
+        "platformOnly": {
+          "type": "boolean"
         }
       }
     },
@@ -5777,6 +5931,9 @@
         },
         "clearsOnChange": {
           "$ref": "#/$defs/configSiblingKeys"
+        },
+        "platformOnly": {
+          "type": "boolean"
         }
       }
     },
@@ -5814,6 +5971,9 @@
         },
         "clearsOnChange": {
           "$ref": "#/$defs/configSiblingKeys"
+        },
+        "platformOnly": {
+          "type": "boolean"
         }
       }
     },
@@ -5846,10 +6006,140 @@
         }
       ]
     },
+    "configV5NestedStringChildField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "valueRef": {
+          "$ref": "#/$defs/configValueReference"
+        },
+        "type": {
+          "const": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "sensitive": false,
+        "choices": {
+          "$ref": "#/$defs/configStringChoices"
+        },
+        "validation": {
+          "$ref": "#/$defs/configStringValidation"
+        },
+        "const": {
+          "type": "string"
+        },
+        "suggestions": {
+          "$ref": "#/$defs/configSuggestionsDeclaration"
+        },
+        "clearsOnChange": {
+          "$ref": "#/$defs/configSiblingKeys"
+        }
+      }
+    },
+    "configV5NestedNumberChildField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "valueRef": {
+          "$ref": "#/$defs/configValueReference"
+        },
+        "type": {
+          "const": "number"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "sensitive": false,
+        "choices": {
+          "$ref": "#/$defs/configNumberChoices"
+        },
+        "validation": {
+          "$ref": "#/$defs/configNumberValidation"
+        },
+        "const": {
+          "type": "number"
+        },
+        "suggestions": {
+          "$ref": "#/$defs/configSuggestionsDeclaration"
+        },
+        "clearsOnChange": {
+          "$ref": "#/$defs/configSiblingKeys"
+        }
+      }
+    },
+    "configV5NestedBooleanChildField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "valueRef": {
+          "$ref": "#/$defs/configValueReference"
+        },
+        "type": {
+          "const": "boolean"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "sensitive": false,
+        "choices": {
+          "$ref": "#/$defs/configBooleanChoices"
+        },
+        "const": {
+          "type": "boolean"
+        },
+        "suggestions": {
+          "$ref": "#/$defs/configSuggestionsDeclaration"
+        },
+        "clearsOnChange": {
+          "$ref": "#/$defs/configSiblingKeys"
+        }
+      }
+    },
+    "configV5NestedScalarChildField": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/configV5NestedStringChildField"
+        },
+        {
+          "$ref": "#/$defs/configV5NestedNumberChildField"
+        },
+        {
+          "$ref": "#/$defs/configV5NestedBooleanChildField"
+        }
+      ]
+    },
     "configV5LeafPropertyField": {
       "oneOf": [
         {
-          "$ref": "#/$defs/configV5ScalarChildField"
+          "$ref": "#/$defs/configV5NestedScalarChildField"
         },
         {
           "$ref": "#/$defs/configV4LeafArrayField"
@@ -5858,7 +6148,7 @@
           "$ref": "#/$defs/configV4LeafObjectField"
         },
         {
-          "$ref": "#/$defs/configV5ChildReference"
+          "$ref": "#/$defs/configV5NestedChildReference"
         }
       ]
     },
@@ -9423,6 +9713,34 @@
       }
     },
     "configV5ChildReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$ref"
+      ],
+      "properties": {
+        "$ref": {
+          "type": "string",
+          "pattern": "^#/config/definitions/[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "suggestions": {
+          "$ref": "#/$defs/configSuggestionsDeclaration"
+        },
+        "platformOnly": {
+          "type": "boolean"
+        }
+      }
+    },
+    "configV5NestedChildReference": {
       "type": "object",
       "additionalProperties": false,
       "required": [

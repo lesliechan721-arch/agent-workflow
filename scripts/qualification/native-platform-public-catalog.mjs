@@ -144,10 +144,6 @@ export async function qualifyProjectDependencies(ctx, report) {
 
 export async function qualifyCatalog(ctx, report, catalog, frozen) {
   const roleSkills = frozen ? frozenRoleSkills : candidateRoleSkills;
-  const seedBaseline = async () => {
-    if (ctx.platform !== 'generic') await ctx.aw(['plugin', 'config', 'set', `${catalogId}/agent-subagent`,
-      'generalTaskProfile', '--platform', ctx.platform, '--value-json', '{"executor":"native"}']);
-  };
   const snapshot = await fs.readFile(path.join(catalog, 'catalog-manifest.json'));
   const metadata = JSON.parse(snapshot);
   const label = frozen ? 'frozen' : 'candidate';
@@ -169,10 +165,9 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
     entry.dependencies.map(name => name.includes('/') ? name : catalogId + '/' + name));
   await ctx.aw(['source', 'add', catalogId, '--path', local, '--primary', '--no-auto-check', '--yes']);
   await ctx.aw(['source', 'sync', catalogId, '--yes']);
-  if (!frozen) await seedBaseline();
   const active = JSON.parse(await fs.readFile(path.join(ctx.env.AW_HOME, 'catalog-state.json'), 'utf8')).sources[catalogId].active;
   report.catalog = { kind: label, version: metadata.catalogVersion, manifestSha256: sha256(snapshot), active,
-    config: frozen ? 'isolated historical defaults' : 'isolated host-default baseline', plugins: Object.fromEntries(Object.keys(roleSkills).map(name => {
+    config: frozen ? 'isolated historical defaults' : 'isolated zero-config defaults', plugins: Object.fromEntries(Object.keys(roleSkills).map(name => {
       const plugin = metadata.entries.find(entry => entry.name === name);
       return [name, { version: plugin.version, artifactDigest: plugin.artifactDigest }];
     })) };
@@ -286,7 +281,6 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
     await fs.cp(catalogCandidate, local, { recursive: true });
     await fs.copyFile(path.join(retained, '.aw-generated.json'), marker);
     await ctx.aw(['source', 'sync', catalogId, '--yes']);
-    await seedBaseline();
     const refresh = await ctx.aw(['plugin', 'sync', `${catalogId}/agent-subagent`, '--context', ctx.scope, '--target', 'pi', '--yes']);
     assert.deepEqual(refresh.data.remainingTargets, []);
     await ctx.aw(['plugin', 'install', `${catalogId}/agent-explore`, `${catalogId}/agent-advisor`, '--scope', ctx.scope, '--target', 'pi', '--yes']);

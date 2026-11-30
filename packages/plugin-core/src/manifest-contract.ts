@@ -1419,6 +1419,7 @@ export function validatePluginManifest(
     manifest.config = normalizePluginConfigDefinition(input.config, 'config', {
       plugin: manifest.name, dependencies: manifest.dependencies ?? [],
       hasSuggestionsScript: manifest.scripts?.config?.suggestions !== undefined,
+      platforms: [...resolveSupportedPlatforms(manifest)],
     });
   }
 

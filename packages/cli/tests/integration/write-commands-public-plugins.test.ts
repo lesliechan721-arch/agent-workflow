@@ -87,8 +87,6 @@ describe('five namespaced write commands', () => {
     await run(['target', 'set', 'codex', '--context', 'project']);
     const [content, skills, toolkit] = ['staged/agent-content-toolkit', 'staged/agent-skill-toolkit', 'staged/aw-development-toolkit'] as const;
     const guide = 'staged/agent-subagent';
-    await run(['plugin', 'config', 'set', guide, 'generalTaskProfile', '--platform', 'codex',
-      '--value-json', '{"executor":"native"}']);
     const capabilityRequirements = { requires: { aw: {
       capabilities: expect.arrayContaining(['aw.managed-commands.v2', 'aw.native-tools.v3']),
     } } };
@@ -270,10 +268,12 @@ describe('five namespaced write commands', () => {
       const schema = await invoke(['plugin', 'config', 'schema', guideSelector, '--platform', platform, '--json']);
       expect(schema.exitCode, schema.stderr).toBe(0);
       expect(JSON.parse(schema.stdout)).toMatchObject({ data: { fields: {
-        simpleTaskProfile: { suggestions: { provider: 'executor-model-profile', hint: 'fast' },
-          properties: { model: { suggestions: { provider: 'executor-models', dependsOn: ['executor'] } } } },
+        defaultCandidates: { items: {
+          suggestions: { provider: 'executor-model-profile', hint: 'balanced' },
+          variants: { otherwise: { properties: { model: { suggestions: { provider: 'executor-models', dependsOn: ['executor'] } } } } },
+        } },
       } } });
-      const suggestions = await invoke(['plugin', 'config', 'suggestions', guideSelector, 'simpleTaskProfile.model',
+      const suggestions = await invoke(['plugin', 'config', 'suggestions', guideSelector, 'defaultCandidates.model',
         '--platform', platform, '--dep', 'executor=fixture', '--json']);
       expect(suggestions.exitCode, suggestions.stderr).toBe(0);
       expect(JSON.parse(suggestions.stdout)).toMatchObject({ data: {

@@ -306,7 +306,7 @@ describe('composite object suggestions and linked clears', () => {
     await choose(ui, '修改值');
     await choose(ui, '外部');
     await choose(ui, '使用此候选草稿');
-    expect(ui.lastFrame()).toContain('后端默认');
+    expect(ui.lastFrame()).toContain('自动自省/默认');
     expect(ui.lastFrame()).not.toContain('old-model');
     await choose(ui, '模型');
     await input(ui, 'new-model', '\r');

@@ -8,22 +8,14 @@
       "platform": "codex",
       "scope": "project",
       "plugins": {
-        "agent-subagent": {
-          "generalTaskProfile": {
-            "executor": "native"
-          }
-        }
+        "agent-subagent": {}
       }
     },
     "project-dev-workflow": {
       "platform": "codex",
       "scope": "project",
       "plugins": {
-        "agent-subagent": {
-          "generalTaskProfile": {
-            "executor": "native"
-          }
-        },
+        "agent-subagent": {},
         "dev-workflow": {}
       }
     },
@@ -31,11 +23,7 @@
       "platform": "codex",
       "scope": "user",
       "plugins": {
-        "agent-subagent": {
-          "generalTaskProfile": {
-            "executor": "native"
-          }
-        }
+        "agent-subagent": {}
       }
     },
     "project-nondefault": {
@@ -43,22 +31,28 @@
       "scope": "project",
       "plugins": {
         "agent-subagent": {
-          "simpleTaskProfile": {
-            "model": "eval-simple-model",
-            "reasoningEffort": "high"
-          },
-          "generalTaskProfile": {
-            "model": "eval-general-model",
-            "reasoningEffort": "xhigh"
-          },
-          "complexTaskProfile": {
-            "model": "eval-complex-model",
-            "reasoningEffort": "max"
-          },
-          "advancedTaskProfile": {
-            "model": "eval-advanced-model",
-            "reasoningEffort": "high"
-          }
+          "routingRules": [
+            {
+              "applicability": "局部机械核对与低复杂度任务",
+              "model": "eval-simple-model",
+              "reasoningEffort": "high"
+            },
+            {
+              "applicability": "普通有界实现任务",
+              "model": "eval-general-model",
+              "reasoningEffort": "xhigh"
+            },
+            {
+              "applicability": "跨模块未知因果与复杂任务",
+              "model": "eval-complex-model",
+              "reasoningEffort": "max"
+            },
+            {
+              "applicability": "高难系统设计与深度推理任务",
+              "model": "eval-advanced-model",
+              "reasoningEffort": "high"
+            }
+          ]
         }
       }
     },
@@ -67,22 +61,28 @@
       "scope": "user",
       "plugins": {
         "agent-subagent": {
-          "simpleTaskProfile": {
-            "model": "eval-simple-model",
-            "reasoningEffort": "high"
-          },
-          "generalTaskProfile": {
-            "model": "eval-general-model",
-            "reasoningEffort": "xhigh"
-          },
-          "complexTaskProfile": {
-            "model": "eval-complex-model",
-            "reasoningEffort": "max"
-          },
-          "advancedTaskProfile": {
-            "model": "eval-advanced-model",
-            "reasoningEffort": "high"
-          }
+          "routingRules": [
+            {
+              "applicability": "局部机械核对与低复杂度任务",
+              "model": "eval-simple-model",
+              "reasoningEffort": "high"
+            },
+            {
+              "applicability": "普通有界实现任务",
+              "model": "eval-general-model",
+              "reasoningEffort": "xhigh"
+            },
+            {
+              "applicability": "跨模块未知因果与复杂任务",
+              "model": "eval-complex-model",
+              "reasoningEffort": "max"
+            },
+            {
+              "applicability": "高难系统设计与深度推理任务",
+              "model": "eval-advanced-model",
+              "reasoningEffort": "high"
+            }
+          ]
         }
       }
     },
@@ -91,7 +91,7 @@
       "scope": "user",
       "plugins": {
         "agent-subagent": {
-          "taskCustomProfiles": [
+          "routingRules": [
             {
               "applicability": "数据库锁与事务语义的实现任务",
               "executor": "native",
@@ -104,10 +104,7 @@
               "model": "gpt-6-astra",
               "reasoningEffort": "max"
             }
-          ],
-          "generalTaskProfile": {
-            "executor": "native"
-          }
+          ]
         }
       }
     },
@@ -115,13 +112,59 @@
       "platform": "codex",
       "scope": "project",
       "plugins": {
-        "agent-subagent": {
-          "generalTaskProfile": {
-            "executor": "native"
-          }
-        },
+        "agent-subagent": {},
         "agent-explore": {},
         "agent-advisor": {}
+      }
+    },
+    "project-routing-selection": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "subagentCommands": [
+            {
+              "key": "eval-context",
+              "adapter": "codex",
+              "description": "超长上下文文档专长；合成资格目录，不代表在线后端。",
+              "routingScope": "auto"
+            },
+            {
+              "key": "eval-general",
+              "adapter": "codex",
+              "description": "常规任务外部通用工具；合成资格目录。",
+              "routingScope": "auto"
+            },
+            {
+              "key": "eval-advisor",
+              "adapter": "codex",
+              "description": "独立强推理顾问；合成资格目录。",
+              "routingScope": "explicit-only"
+            },
+            {
+              "key": "eval-premium",
+              "adapter": "codex",
+              "description": "昂贵深度推理；只供明确点名或池内选择。",
+              "routingScope": "explicit-only"
+            }
+          ],
+          "routingRules": [
+            {
+              "applicability": "超长上下文或大量相互关联的文档综合分析",
+              "executor": "eval-context"
+            }
+          ]
+        },
+        "agent-advisor": {
+          "advisorCandidates": [
+            {
+              "executor": "eval-advisor"
+            },
+            {
+              "executor": "eval-premium"
+            }
+          ]
+        }
       }
     }
   },
@@ -311,6 +354,16 @@
       ],
       "runs": 1,
       "timeoutMs": 900000
+    },
+    {
+      "id": "routing-selection",
+      "kind": "conversation",
+      "cases": "routing-selection-cases.json",
+      "profiles": [
+        "project-routing-selection"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
     }
   ]
 }

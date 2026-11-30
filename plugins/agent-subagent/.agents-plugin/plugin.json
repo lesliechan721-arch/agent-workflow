@@ -1,8 +1,8 @@
 {
   "schemaVersion": 4,
   "name": "agent-subagent",
-  "version": "0.2.0",
-  "description": "组织已授权的通用子代理委派、原生与外部执行器自省、执行配置与跨平台调度。",
+  "version": "0.3.0",
+  "description": "组织已授权的通用子代理委派、原生与外部执行器批量自省、策略化候选路由与跨平台调度。",
   "platforms": [
     "codex",
     "claude",
@@ -20,7 +20,8 @@
       "subagent",
       "delegation",
       "execution",
-      "introspection"
+      "introspection",
+      "routing"
     ],
     "strict": true,
     "policy": {
@@ -30,7 +31,7 @@
   },
   "interface": {
     "displayName": "Agent Subagent",
-    "shortDescription": "通用子代理委派、执行器自省与跨平台调度",
+    "shortDescription": "通用子代理委派、并行执行器自省与策略化动态路由",
     "capabilities": [
       "Skills"
     ]
@@ -121,7 +122,7 @@
       "agentModel": {
         "type": "string",
         "title": "模型",
-        "description": "留空沿用宿主/后端默认；外部执行器留空时可在调度期通过 inspect 按任务难度自省选型。",
+        "description": "留空交由调度期自省动态选型（或沿用宿主/后端默认）。",
         "suggestions": {
           "provider": "executor-models",
           "dependsOn": [
@@ -135,7 +136,7 @@
       "agentReasoningEffort": {
         "type": "string",
         "title": "推理强度",
-        "description": "推理强度偏好；留空沿用宿主/后端默认，实际支持范围由所选执行器与模型决定。",
+        "description": "留空交由调度期自省或沿用后端默认，实际支持范围由所选执行器与模型决定。",
         "choices": {
           "allowCustom": true,
           "presets": [
@@ -177,24 +178,47 @@
           "minLength": 1
         }
       },
-      "agentProfile": {
+      "candidateEntry": {
         "type": "object",
         "properties": {
           "executor": {
             "$ref": "#/config/definitions/agentExecutor"
-          },
-          "model": {
-            "$ref": "#/config/definitions/agentModel"
-          },
-          "reasoningEffort": {
-            "$ref": "#/config/definitions/agentReasoningEffort"
           }
         },
         "additionalProperties": false,
+        "variants": {
+          "discriminator": "executor",
+          "missing": "native",
+          "cases": {
+            "native": {
+              "properties": {
+                "model": {
+                  "$ref": "#/config/definitions/agentModel",
+                  "platformOnly": true
+                },
+                "reasoningEffort": {
+                  "$ref": "#/config/definitions/agentReasoningEffort",
+                  "platformOnly": true
+                }
+              }
+            }
+          },
+          "otherwise": {
+            "properties": {
+              "model": {
+                "$ref": "#/config/definitions/agentModel"
+              },
+              "reasoningEffort": {
+                "$ref": "#/config/definitions/agentReasoningEffort"
+              }
+            }
+          }
+        },
         "suggestions": {
           "provider": "executor-model-profile",
+          "hint": "balanced",
           "title": "选择推荐模型组合",
-          "description": "按当前执行器实时目录原子选择模型与推理强度。",
+          "description": "按当前执行器实时目录原子选择模型与推理强度，或留空交由调度期自省。",
           "dependsOn": [
             "executor"
           ],
@@ -284,115 +308,135 @@
       }
     },
     "fields": {
-      "generalTaskProfile": {
-        "$ref": "#/config/definitions/agentProfile",
-        "platformOnly": true,
-        "title": "常规任务基线配置",
-        "description": "当前平台的必填基线（general 档位），也是其他省略档位的默认继承目标。",
-        "required": true,
-        "suggestions": {
-          "provider": "executor-model-profile",
-          "hint": "balanced",
-          "title": "选择常规任务推荐组合",
-          "description": "优先推荐均衡主力模型组合，也可显式选择沿用宿主默认。",
-          "dependsOn": [
-            "executor"
-          ],
-          "targets": [
-            "model",
-            "reasoningEffort"
+      "routingMode": {
+        "type": "string",
+        "title": "外部执行器策略",
+        "description": "控制未在当轮口头指定执行器时是否允许自动使用外部执行器；设为 native-only 即作为全局默认禁外发护栏，压倒所有插件候选池与场景规则中的外部成员。",
+        "default": "auto",
+        "choices": {
+          "allowCustom": false,
+          "presets": [
+            {
+              "id": "auto",
+              "title": "允许自动使用外部（默认）",
+              "description": "常规单席任务优先宿主原生省冷启动；遇异构、长上下文、外部专长或非空外部候选池时启用允许的外部执行器。",
+              "value": "auto",
+              "recommended": true
+            },
+            {
+              "id": "native-only",
+              "title": "仅宿主原生（全局默认禁外发）",
+              "description": "拦截所有候选池与场景规则中的外部执行器，仅使用宿主原生 native；仅当任务允许外发且用户当轮口头点名外部执行器时放行。",
+              "value": "native-only"
+            }
           ]
         }
       },
-      "simpleTaskProfile": {
-        "$ref": "#/config/definitions/agentProfile",
-        "platformOnly": true,
-        "title": "简单任务配置",
-        "description": "可选。simple 档位的执行器、模型与推理强度覆盖；省略时继承常规任务基线。",
-        "suggestions": {
-          "provider": "executor-model-profile",
-          "hint": "fast",
-          "title": "选择轻量快速推荐组合",
-          "description": "优先推荐低延迟、低成本的模型组合。",
-          "dependsOn": [
-            "executor"
-          ],
-          "targets": [
-            "model",
-            "reasoningEffort"
+      "budgetProfile": {
+        "type": "string",
+        "title": "费用与推理护栏",
+        "description": "指导调度期自省选型时的成本与推理强度倾向，防止常规任务无节制使用最高强度或最昂贵模型。",
+        "default": "balanced",
+        "choices": {
+          "allowCustom": false,
+          "presets": [
+            {
+              "id": "economy",
+              "title": "省费优先",
+              "description": "优先轻量低成本模型与低/中推理强度，仅明确复杂任务才升配。",
+              "value": "economy"
+            },
+            {
+              "id": "balanced",
+              "title": "均衡（默认）",
+              "description": "按任务复杂度与遗漏代价匹配足够档位，常规不自动使用 max/ultra 强度。",
+              "value": "balanced",
+              "recommended": true
+            },
+            {
+              "id": "quality",
+              "title": "质量优先",
+              "description": "优先强推理主力模型与较高强度，仍避免在简单扫描任务上浪费。",
+              "value": "quality"
+            }
           ]
         }
       },
-      "complexTaskProfile": {
-        "$ref": "#/config/definitions/agentProfile",
-        "platformOnly": true,
-        "title": "复杂任务配置",
-        "description": "可选。complex 档位的执行器、模型与推理强度覆盖；省略时继承常规任务基线。",
-        "suggestions": {
-          "provider": "executor-model-profile",
-          "hint": "strong",
-          "title": "选择复杂主力推荐组合",
-          "description": "优先推荐强推理与多步验证能力更强的主力组合。",
-          "dependsOn": [
-            "executor"
-          ],
-          "targets": [
-            "model",
-            "reasoningEffort"
-          ]
-        }
-      },
-      "advancedTaskProfile": {
-        "$ref": "#/config/definitions/agentProfile",
-        "platformOnly": true,
-        "title": "高难任务配置",
-        "description": "可选。advanced 档位的执行器、模型与推理强度覆盖；省略时继承常规任务基线。",
-        "suggestions": {
-          "provider": "executor-model-profile",
-          "hint": "deep",
-          "title": "选择高难深度推荐组合",
-          "description": "优先推荐最高深度推理模型组合。",
-          "dependsOn": [
-            "executor"
-          ],
-          "targets": [
-            "model",
-            "reasoningEffort"
-          ]
-        }
-      },
-      "taskCustomProfiles": {
+      "defaultCandidates": {
         "type": "array",
-        "platformOnly": true,
-        "title": "通用委派自定义配置",
-        "description": "可选。按数组顺序采用首个适用范围匹配项；未匹配时使用内建档位。",
+        "title": "默认候选池",
+        "description": "可选。留空自动纳入 native 与所有 routingScope=auto 的外部执行器；填写即限定第 5 级默认路由范围并放行池内 explicit-only 执行器（例如填 [{ executor: \"native\" }] 可让常规任务只走原生、上层专属池仍用外部）。common 层仅允许为外部执行器锁定模型。",
+        "items": {
+          "$ref": "#/config/definitions/candidateEntry"
+        },
+        "validation": {
+          "maxItems": 16
+        }
+      },
+      "routingRules": {
+        "type": "array",
+        "title": "场景路由规则",
+        "description": "可选。扁平单候选规则，按数组顺序采用首个适用场景匹配项（省略模型即走自省）；优先级位于上层非空专属候选池之后、默认候选池之前，服从任务禁外发与 routingMode=native-only 护栏。",
         "items": {
           "type": "object",
           "properties": {
             "applicability": {
               "type": "string",
-              "title": "适用范围",
+              "title": "适用场景",
+              "description": "例如“前端视觉与长上下文文档”“核心并发与安全修改”“简单快速检索”。",
               "required": true,
               "validation": {
-                "minLength": 1
+                "minLength": 1,
+                "maxLength": 256
               }
             },
             "executor": {
               "$ref": "#/config/definitions/agentExecutor"
             },
-            "model": {
-              "$ref": "#/config/definitions/agentModel"
-            },
-            "reasoningEffort": {
-              "$ref": "#/config/definitions/agentReasoningEffort"
+            "note": {
+              "type": "string",
+              "title": "补充偏好",
+              "description": "可选。给调度模型的额外能力或上下文提示（如“优先强推理与严谨验证”）。",
+              "validation": {
+                "minLength": 1,
+                "maxLength": 256
+              }
             }
           },
           "additionalProperties": false,
+          "variants": {
+            "discriminator": "executor",
+            "missing": "native",
+            "cases": {
+              "native": {
+                "properties": {
+                  "model": {
+                    "$ref": "#/config/definitions/agentModel",
+                    "platformOnly": true
+                  },
+                  "reasoningEffort": {
+                    "$ref": "#/config/definitions/agentReasoningEffort",
+                    "platformOnly": true
+                  }
+                }
+              }
+            },
+            "otherwise": {
+              "properties": {
+                "model": {
+                  "$ref": "#/config/definitions/agentModel"
+                },
+                "reasoningEffort": {
+                  "$ref": "#/config/definitions/agentReasoningEffort"
+                }
+              }
+            }
+          },
           "suggestions": {
             "provider": "executor-model-profile",
             "hint": "balanced",
             "title": "选择推荐模型组合",
-            "description": "按当前执行器实时目录原子选择模型与推理强度。",
+            "description": "按当前执行器实时目录原子选择模型与推理强度，或留空交由调度期自省。",
             "dependsOn": [
               "executor"
             ],
@@ -401,6 +445,9 @@
               "reasoningEffort"
             ]
           }
+        },
+        "validation": {
+          "maxItems": 32
         }
       },
       "subagentCommands": {
@@ -451,10 +498,31 @@
                 ]
               }
             },
+            "routingScope": {
+              "type": "string",
+              "title": "自动路由范围",
+              "description": "省略时为 auto（允许纳入自动发现与 inspect --all）；设为 explicit-only 时仅在显式候选池、场景规则或用户当轮点名时启用，防昂贵/特殊执行器误用。",
+              "choices": {
+                "allowCustom": false,
+                "presets": [
+                  {
+                    "id": "auto",
+                    "title": "允许自动选用（默认）",
+                    "value": "auto",
+                    "recommended": true
+                  },
+                  {
+                    "id": "explicit-only",
+                    "title": "仅显式指定",
+                    "value": "explicit-only"
+                  }
+                ]
+              }
+            },
             "description": {
               "type": "string",
               "title": "执行器说明",
-              "description": "给主代理参考的定位或选型提示，会渲染在选型与自省的可用执行器表中。",
+              "description": "给主代理参考的专长、成本或适用场景提示，会渲染在选型与自省表中。",
               "validation": {
                 "minLength": 1,
                 "maxLength": 512
@@ -681,45 +749,16 @@
         "required": true
       }
     },
-    "platforms": {
-      "generic": {
-        "fields": {
-          "generalTaskProfile": {
-            "$ref": "#/config/definitions/agentProfile",
-            "platformOnly": true,
-            "title": "常规任务基线配置",
-            "description": "generic 通用平台豁免必填初始化，默认沿用当前宿主原生子代理。",
-            "default": {
-              "executor": "native"
-            },
-            "required": true,
-            "suggestions": {
-              "provider": "executor-model-profile",
-              "hint": "balanced",
-              "title": "选择常规任务推荐组合",
-              "dependsOn": [
-                "executor"
-              ],
-              "targets": [
-                "model",
-                "reasoningEffort"
-              ]
-            }
-          }
-        }
-      }
-    },
     "presentation": {
       "groups": [
         {
-          "id": "spawn-subagent",
-          "title": "spawn-subagent",
+          "id": "routing-policy",
+          "title": "路由策略与候选",
           "fields": [
-            "generalTaskProfile",
-            "simpleTaskProfile",
-            "complexTaskProfile",
-            "advancedTaskProfile",
-            "taskCustomProfiles"
+            "routingMode",
+            "budgetProfile",
+            "defaultCandidates",
+            "routingRules"
           ]
         },
         {
@@ -733,7 +772,7 @@
         }
       ],
       "summaries": {
-        "modelAndEffort": {
+        "candidateSummary": {
           "kind": "join",
           "parts": [
             {
@@ -747,7 +786,28 @@
             }
           ],
           "separator": "/",
-          "missing": "默认"
+          "omitMissing": true,
+          "missing": "native(自动自省)"
+        },
+        "ruleSummary": {
+          "kind": "join",
+          "parts": [
+            {
+              "path": "/applicability"
+            },
+            {
+              "path": "/executor"
+            },
+            {
+              "path": "/model"
+            },
+            {
+              "path": "/reasoningEffort"
+            }
+          ],
+          "separator": " · ",
+          "omitMissing": true,
+          "missing": "未命名场景"
         },
         "executorSummary": {
           "kind": "join",
@@ -757,24 +817,23 @@
             },
             {
               "path": "/adapter"
+            },
+            {
+              "path": "/routingScope",
+              "format": "choiceTitle"
             }
           ],
           "separator": " · ",
+          "omitMissing": true,
           "missing": "未设置"
         }
       },
       "fieldViews": {
-        "generalTaskProfile": {
-          "summary": "modelAndEffort"
+        "defaultCandidates": {
+          "itemSummary": "candidateSummary"
         },
-        "simpleTaskProfile": {
-          "summary": "modelAndEffort"
-        },
-        "complexTaskProfile": {
-          "summary": "modelAndEffort"
-        },
-        "advancedTaskProfile": {
-          "summary": "modelAndEffort"
+        "routingRules": {
+          "itemSummary": "ruleSummary"
         },
         "subagentCommands": {
           "itemSummary": "executorSummary"
@@ -784,11 +843,10 @@
   },
   "artifacts": {
     "configKeys": [
-      "generalTaskProfile",
-      "simpleTaskProfile",
-      "complexTaskProfile",
-      "advancedTaskProfile",
-      "taskCustomProfiles",
+      "routingMode",
+      "budgetProfile",
+      "defaultCandidates",
+      "routingRules",
       "subagentCommands"
     ],
     "sourceDirs": [
@@ -804,8 +862,9 @@
         "aw.plugin-config-unique-by.v1",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-summary.v1",
+        "aw.plugin-config-summary.v2",
         "aw.plugin-config-suggestions.v2",
-        "aw.plugin-config-platform-only.v1",
+        "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.managed-commands.v2",

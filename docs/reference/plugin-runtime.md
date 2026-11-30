@@ -112,7 +112,7 @@ reader 同时核对来源证据与 binding；原生产物所在包具有当前 n
 
 在 `scripts.config.suggestions` 声明 `{ "runner": "node", "path": "./scripts/config-suggestions.mjs", "timeoutMs": 10000 }`。入口及其依赖必须位于可分发的插件文件闭包内。AW 从 Active Catalog 取得提供方，插件安装前即可查询。在插件根目录以当前 Node 启动脚本，stdin 收一个 UTF-8 JSON 对象后关闭，stdout 只写一个响应对象，最多 1 MiB。
 
-请求带 `schemaVersion: 2`、`kind`（`scalar` 或 `object`）、可选 `hint`、`provider`、`profile`、按名称和数字索引分段的 `fieldPath`、调用者 `cwd`、`consumer` 和 `providerPlugin`。两个插件身份均含 `pluginId`、`name`、`version`，提供方另含 `rootDir`。平台层请求带 `platform`，公共层省略。对象建议还带当前变体可编辑的 `targets`。已填的依赖属性位于 `dependencyValues`，提供方的非敏感有效配置位于 `providerConfigValues`。同插件查询叠加当前草稿，正在编辑的对象可包含部分有效属性，数组保留行的位置。跨插件查询使用提供方已保存的有效值。Store 损坏或无法读取时以空对象为基础，同插件仍叠加当前草稿。
+请求带 `schemaVersion: 2`、`kind`（`scalar` 或 `object`）、可选 `hint`、`provider`、`profile`、按名称和数字索引分段的 `fieldPath`、调用者 `cwd`、`consumer` 和 `providerPlugin`。两个插件身份均含 `pluginId`、`name`、`version`，提供方另含 `rootDir`。平台层请求带 `platform`，公共层省略。对象建议还带当前变体可编辑的 `targets`。若当前分支没有可编辑目标，AW 直接返回 `not-applicable`，跳过脚本启动。已填的依赖属性位于 `dependencyValues`，提供方的非敏感有效配置位于 `providerConfigValues`。同插件查询叠加当前草稿，正在编辑的对象可包含部分有效属性，数组保留行的位置。跨插件查询使用提供方已保存的有效值。Store 损坏或无法读取时以空对象为基础，同插件仍叠加当前草稿。
 
 `deadlineAt` 给出本次执行时限的 Unix 毫秒时间戳，供探针预留返回静态候选的时间。AW 还可在请求中提供 `commandHost: { schemaVersion: 1, nodeExecutable, cliEntry, awHome }`。这三个绝对路径指向当前 Node、当前 AW 的公开 CLI 入口和本次 AW home，供兼容的提供方查询已注册命令。此对象只提供路径。命令仍须通过公开 `command show` 和 `command run` 接口进行验证和调用。
 

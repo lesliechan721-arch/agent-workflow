@@ -13,7 +13,7 @@
 
 1. 按可独立验收的原子单元拆解，**风险最高、最可能推翻假设的未知排最前**；先建脚手架与验证工具，再写业务功能。
 2. **先搭验证 harness 并采基线**：动手改功能前先建好可复跑的对比检查并保存改前基线，使后续每步都能输出“旧值 vs 新值”。
-3. 复用既有专业能力：不可逆大设计过 `dev-architect` / `dev-arena`（已清晰的机械改动绝不硬开竞赛）；仅沿无共享写入的天然接缝做并行扇出，每名子代理配独立目录或 worktree，经 `spawn-subagent`（默认中性角色）用 `assets/implementation-task-template.md` 交接。
+3. 复用既有专业能力：不可逆大设计过 `dev-architect` / `dev-arena`（已清晰的机械改动绝不硬开竞赛）；仅沿无共享写入的天然接缝做并行扇出，每名子代理配独立目录或 worktree，经 `spawn-subagent`（默认中性执行角色，按 `SKILL.md` 意图映射传递能力偏向与专长信号）用 `assets/implementation-task-template.md` 交接。
 4. 明确写下阶段清单（输入、负责人、产物、依赖、验证谓词与失败出口）；复用 `playbooks/feature.md`、`playbooks/refactor.md`、`playbooks/hillclimb.md` 作为子阶段，不重写它们的方法。
 
 ## Phase C：逐单元假设实验循环

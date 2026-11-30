@@ -180,11 +180,11 @@ describe('five namespaced write commands', () => {
       { ...createEmptyPreferences(), targets: ['codex'] });
     const { isolation, runtime, runPublic } = await prepareSubagentCompositionPublicCommandFixture();
     const id = 'team/agent-explore';
-    const saveProfile = (model: string, effort: string, apply = false) => runPublic([
-      'plugin', 'config', 'set', id, 'exploreProfile', '--context', 'project', '--platform', 'codex',
-      '--value-json', JSON.stringify({ executor: 'native', model, reasoningEffort: effort }), ...(apply ? ['--apply', '--yes'] : []),
+    const saveCandidates = (model: string, effort: string, apply = false) => runPublic([
+      'plugin', 'config', 'set', id, 'exploreCandidates', '--context', 'project', '--platform', 'codex',
+      '--value-json', JSON.stringify([{ executor: 'native', model, reasoningEffort: effort }]), ...(apply ? ['--apply', '--yes'] : []),
     ]);
-    expect(await saveProfile('initial-explore', 'high')).toMatchObject({ exitCode: 0 });
+    expect(await saveCandidates('initial-explore', 'high')).toMatchObject({ exitCode: 0 });
     expect(await runPublic(['plugin', 'install', id, 'team/agent-advisor', '--scope', 'project', '--yes']))
       .toMatchObject({ exitCode: 0, payload: { status: 'success' } });
     const explore = nativePackage(runtime, 'agent-explore');
@@ -209,9 +209,9 @@ describe('five namespaced write commands', () => {
         .map(component => component.nativeName)).toEqual([name]);
       await expect(fs.pathExists(path.join(root!, 'skills', name!, AW_RUNTIME_CONFIG_BINDING_PATH))).resolves.toBe(false);
     }
-    expect(await saveProfile('saved-explore', 'medium')).toMatchObject({ exitCode: 0, payload: { data: { apply: { state: 'skipped' } } } });
+    expect(await saveCandidates('saved-explore', 'medium')).toMatchObject({ exitCode: 0, payload: { data: { apply: { state: 'skipped' } } } });
     await expect(fs.readFile(exploreFile, 'utf8')).resolves.toBe(initialExplore);
-    expect(await saveProfile('updated-explore', 'high', true)).toMatchObject({ exitCode: 0 });
+    expect(await saveCandidates('updated-explore', 'high', true)).toMatchObject({ exitCode: 0 });
     await expect(fs.readFile(exploreFile, 'utf8')).resolves.toContain('"updated-explore"');
     await expect(fs.readFile(advisorFile)).resolves.toEqual(initialAdvisor);
     await expect(fs.readFile(guideSkillFile)).resolves.toEqual(initialGuideSkill);

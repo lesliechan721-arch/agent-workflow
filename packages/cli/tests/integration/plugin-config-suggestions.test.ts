@@ -28,7 +28,7 @@ async function fixture() {
   const cwd = layout.fixtureCwd;
   const root = path.join(cwd, 'catalog');
   await fs.outputFile(path.join(root, 'plugins/provider/scripts/suggestions.mjs'), `
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 let wire = '';
 for await (const bytes of process.stdin) wire += bytes;
@@ -43,6 +43,9 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
 } else if (request.provider === 'no-probe-quiet') {
   console.log(JSON.stringify({ schemaVersion: 2, status: 'no-probe', message: 'No probe for this platform.',
     items: [{ value: 'discarded', title: 'Discarded candidate' }] }));
+} else if (request.provider === 'branch-object') {
+  writeFileSync(join(request.cwd, 'branch-provider-ran'), JSON.stringify({ targets: request.targets, dependencyValues: request.dependencyValues }));
+  console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ title: 'Model', set: { model: 'sample' }, children: { items: [{ title: 'High', set: { effort: 'high' } }] } }] }));
 } else if (request.kind === 'object') {
   const targets = request.dependencyValues.executor === 'external' ? ['model', 'remote'] : ['model', 'effort'];
   if (JSON.stringify(request.targets) !== JSON.stringify(targets)) throw Error('Wrong active targets');
@@ -126,6 +129,14 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
         fastProfile: objectProfile('fast'), strongProfile: objectProfile('strong'),
         legacyFast: objectProfile('fast', 'object-legacy'), legacyStrong: objectProfile('strong', 'object-legacy'),
         profiles: { type: 'array', items: objectProfile('strong'), default: [{ executor: 'external' }] },
+        branchProfiles: { type: 'array', default: [{ executor: 'external' }], items: {
+          type: 'object', additionalProperties: false, properties: {
+            executor: { type: 'string', clearsOnChange: ['model', 'effort'] },
+          }, variants: { discriminator: 'executor', missing: 'native', cases: {
+            native: { properties: { model: { type: 'string', platformOnly: true }, effort: { type: 'string', platformOnly: true } } },
+          }, otherwise: { properties: { model: { type: 'string' }, effort: { type: 'string' } } } },
+          suggestions: { plugin: 'provider', provider: 'branch-object', dependsOn: ['executor'], targets: ['model', 'effort'] },
+        } },
         noProbe: { type: 'string', suggestions: { plugin: 'provider', provider: 'no-probe' } },
         skipped: { type: 'string', suggestions: { plugin: 'provider', provider: 'not-applicable' } },
         skippedQuiet: { type: 'string', suggestions: { plugin: 'provider', provider: 'no-probe-quiet' } },
@@ -218,6 +229,13 @@ describe('plugin config suggestions', () => {
         { children: { items: [{ set: { remote: 'yes' } }] } },
       ],
     } } });
+    const unindexed = await run('suggestions', consumerId, 'profiles', '--platform', 'codex');
+    expect(unindexed, unindexed.stdout).toMatchObject({ exitCode: 0, data: { data: {
+      kind: 'object', fieldPath: ['profiles'], items: [
+        { unset: ['model', 'effort'] },
+        { children: { items: [{ set: { effort: 'low' } }, { set: { effort: 'high' } }] } },
+      ],
+    } } });
     const overridden = await run('suggestions', consumerId, 'fastProfile', '--dep', 'executor=external');
     expect(overridden, overridden.stdout).toMatchObject({ exitCode: 0, data: { data: {
       kind: 'object', items: [{ unset: ['model', 'remote'] }, { children: { items: [{ set: { remote: 'yes' } }] } }],
@@ -242,6 +260,30 @@ describe('plugin config suggestions', () => {
     expect(common, common.stdout).toMatchObject({ exitCode: 3, data: {
       status: 'blocked', diagnostics: [{ code: 'configCommonLayerUnavailable' }], data: {},
     } });
+  });
+
+  it('short-circuits empty common branch targets without invoking the provider and probes visible targets', async () => {
+    const { cwd, run } = await fixture();
+    const marker = path.join(cwd, 'branch-provider-ran');
+    for (const args of [['branchProfiles'], ['branchProfiles.0', '--dep', 'executor=native']]) {
+      const result = await run('suggestions', consumerId, ...args);
+      expect(result, result.stdout).toMatchObject({ exitCode: 0, data: {
+        status: 'success', diagnostics: [{ code: 'configSuggestionsNotApplicable', severity: 'warning' }],
+        data: { kind: 'object', status: 'not-applicable', items: [] },
+      } });
+      expect(await fs.pathExists(marker)).toBe(false);
+    }
+    for (const args of [['branchProfiles.0'], ['branchProfiles', '--dep', 'executor=external']]) {
+      const result = await run('suggestions', consumerId, ...args);
+      expect(result, result.stdout).toMatchObject({ exitCode: 0, data: { data: { status: 'ok',
+        items: [{ set: { model: 'sample' }, children: { items: [{ set: { effort: 'high' } }] } }],
+      } } });
+      expect(await fs.readJson(marker)).toEqual({ targets: ['model', 'effort'], dependencyValues: { executor: 'external' } });
+      await fs.unlink(marker);
+    }
+    const native = await run('suggestions', consumerId, 'branchProfiles', '--platform', 'codex', '--dep', 'executor=native');
+    expect(native, native.stdout).toMatchObject({ exitCode: 0, data: { data: { status: 'ok' } } });
+    expect(await fs.readJson(marker)).toEqual({ targets: ['model', 'effort'], dependencyValues: { executor: 'native' } });
   });
 
   it('shares hint-aware object probes, isolates legacy hint slots and removes both slots on refresh', async () => {

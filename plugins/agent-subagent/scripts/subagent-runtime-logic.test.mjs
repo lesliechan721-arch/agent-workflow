@@ -358,6 +358,13 @@ test('parse rejects missing, mixed, repeated, stdin and removed options', () => 
     ['result', '--run', 'x', '--export'], ['result', '--run', 'x', '--output-file', 'file', '--export'],
     ['result', '--run', 'x', '--details'], ['result', '--run', 'x', '--output-file', 'a', '--output-file', 'b'],
     ['start', '--executor', 'x', '--prompt-file', 'a', '--prompt-file', 'b'],
+    ['start', '--executor', 'x', '--executor', 'x', '--prompt', 'task'],
+    ['inspect', '--all', '--executor', 'x'],
+    ['inspect', '--json'],
+    ['inspect', '--include-native'],
+    ['inspect', '--executor', 'x', '--include-native'],
+    ['inspect', '--all', '--all'],
+    ['inspect', ...Array.from({ length: 17 }, (_, i) => ['--executor', String(i)]).flat()],
     ['start', '--executor', 'x', '--prompt', 'task', '--file', 'file'],
     ['start', '--executor', 'x', '--prompt', 'task', '--mode', 'workspace'],
     ['send', '--run', 'x', '--text', 'a', '--text', 'b'], ['wait', '--run', 'x', '--text', 'a'],
@@ -368,6 +375,7 @@ test('parse rejects missing, mixed, repeated, stdin and removed options', () => 
   invalid.push(['start', '--executor', 'x', '--platform', 'claude', '--prompt', 'task']);
   for (const args of invalid) assert.throws(() => cli.parseCommand(args), { code: 'argumentsInvalid' }, args.join(' '));
   assert.equal(cli.parseCommand(['start', '--executor', 'x', '--prompt-file', './-']).promptFile, './-');
+  assert.equal(cli.parseCommand(['start', '--executor', 'x', '--prompt-file', './-']).executor, 'x');
   assert.equal(cli.parseCommand(['wait', '--run', 'x', '--run', 'x', '--timeout-ms', '0']).timeoutMs, 0);
 });
 
@@ -376,14 +384,14 @@ test('parse rejects missing, mixed, repeated, stdin and removed options', () => 
 test('command help bypasses required task inputs and diagnostics parses for every operation', async () => {
   const overview = await cli.executeCommand(cli.parseCommand(['--help']));
   assert.equal(overview.exitCode, 0);
-  for (const operation of ['start', 'send', 'wait', 'result', 'stop']) {
+  for (const operation of ['inspect', 'start', 'send', 'wait', 'result', 'stop']) {
     const help = await cli.executeCommand(cli.parseCommand([operation, '--help']));
     assert.equal(help.exitCode, 0);
     assert.notEqual(help.text, overview.text);
     assert.match(help.text, new RegExp(`Usage: ${operation} `));
     assert.deepEqual(cli.parseCommand([operation, '-h']), cli.parseCommand([operation, '--help']));
     const args = operation === 'start' ? ['--executor', 'x', '--prompt', 'task']
-      : operation === 'send' ? ['--run', 'x', '--text', 'input'] : ['--run', 'x'];
+      : operation === 'send' ? ['--run', 'x', '--text', 'input'] : operation === 'inspect' ? [] : ['--run', 'x'];
     assert.equal(cli.parseCommand([operation, ...args, '--diagnostics']).showDiagnostics, true);
     assert.throws(() => cli.parseCommand([operation, ...args, '--diagnostics', '--diagnostics']), { code: 'argumentsInvalid' });
   }

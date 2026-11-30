@@ -30,7 +30,7 @@ export function selectExecution(snapshot, request) {
   const executor = commands.find((entry) => entry.key === executorKey);
   if (!executor) fail('executorUnknown', 'The selected executor is missing. Correct the registry and sync.', ['config', 'sync']);
   validateConfiguredModels(executor);
-  const allowed = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'command', 'entrypoint', 'commandId', 'subcommand', 'args', 'env', 'envFrom', 'communication', 'resume', 'codexProfile', 'codexCliSource', 'codexBypassHookTrust', 'permissionMode'];
+  const allowed = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'routingScope', 'command', 'entrypoint', 'commandId', 'subcommand', 'args', 'env', 'envFrom', 'communication', 'resume', 'codexProfile', 'codexCliSource', 'codexBypassHookTrust', 'permissionMode'];
   if (Object.keys(executor).some((key) => !allowed.includes(key))) fail('executorInvalid', 'Update the executor to the current adapter configuration and sync.', ['config', 'sync']);
   for (const field of ['communication', 'resume']) {
     if (Object.hasOwn(executor, field) && typeof executor[field] !== 'boolean') fail('executorInvalid', `${field} must be a boolean.`, ['config', 'sync']);
@@ -49,7 +49,7 @@ export function selectExecution(snapshot, request) {
     command = process.execPath;
     entrypoint = path.join(snapshot.resourceRoot, 'scripts', 'adapters', descriptor.entrypoint);
   } else if (executor.adapter === 'custom-managed') {
-    const fields = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'commandId', 'subcommand', 'args', 'env', 'envFrom', 'communication', 'resume'];
+    const fields = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'routingScope', 'commandId', 'subcommand', 'args', 'env', 'envFrom', 'communication', 'resume'];
     if (Object.keys(executor).some((key) => !fields.includes(key)) ||
       !(isUserCommandId(executor.commandId) || isPluginCommandSelector(executor.commandId)) || executor.commandId.length > 256 ||
       (Object.hasOwn(executor, 'subcommand') && !isCommandSubcommand(executor.subcommand))) fail('executorInvalid', 'Managed custom adapters require a command selector or user ID and a valid optional subcommand.');

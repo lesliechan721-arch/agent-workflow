@@ -72,19 +72,20 @@ async function guideConfigFixture() {
 describe('Config Definition v4 CLI boundaries', () => {
   // Test Value Gate: use the shipped plugin schema, writer and runtime snapshot so
   // convenience fields cannot be accepted in the wrong branch or lost on apply.
-  it('saves Agent Subagent backend options and keeps profile values out of installed runtime', async () => {
+  it('saves Agent Subagent backend options and keeps routing values out of installed runtime', async () => {
     const { store, plugin, save, runtimeValues } = await guideConfigFixture();
     const defaults = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user' });
-    for (const key of ['simpleTaskProfile', 'generalTaskProfile', 'complexTaskProfile', 'advancedTaskProfile']) {
+    for (const key of ['defaultCandidates', 'routingRules']) {
       expect(defaults.values).not.toHaveProperty(key);
     }
-    const missing = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'codex' });
-    expect(missing.values).not.toHaveProperty('generalTaskProfile');
-    expect(missing.issues).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'generalTaskProfile' })]));
-    const generic = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'generic' });
-    expect(generic.values.generalTaskProfile).toEqual({ executor: 'native' });
+    expect(defaults.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced' });
+    for (const platform of ['codex', 'generic'] as const) {
+      const zeroConfig = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform });
+      expect(zeroConfig.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced', subagentCommands: [], subagentRetentionHours: 24 });
+      expect(zeroConfig.issues).toEqual([]);
+    }
     const commands = [
-      { key: 'claude-catalog', adapter: 'claude-code', description: 'Working review catalog',
+      { key: 'claude-catalog', adapter: 'claude-code', routingScope: 'explicit-only', description: 'Working review catalog',
         modelsPolicy: 'override', models: [
           { id: 'fixture-review', description: 'Review model', efforts: ['high'], defaultEffort: 'high', default: true },
           { id: 'fixture-fast', efforts: ['low'] },
@@ -103,18 +104,24 @@ describe('Config Definition v4 CLI boundaries', () => {
           key: `${adapter}-${permissionMode}-permission`, adapter, permissionMode, communication: false,
         }))),
     ];
-    const generalTaskProfile = { executor: 'claude-catalog', model: 'fixture-review', reasoningEffort: 'high' };
+    const external = { executor: 'claude-catalog', model: 'fixture-review', reasoningEffort: 'high' };
+    const sharedCandidates = [{ executor: 'native' }, external];
+    const defaultCandidates = [{ executor: 'native', model: 'host-model', reasoningEffort: 'medium' }, external];
+    const routingRules = [{ applicability: 'review changes', ...external }];
     await save({ subagentCommands: commands });
-    await expect(save({ generalTaskProfile })).rejects.toThrow();
-    await save({ generalTaskProfile }, 'codex');
+    await save({ defaultCandidates: sharedCandidates, routingRules });
+    await expect(save({ defaultCandidates })).rejects.toThrow();
+    await save({ defaultCandidates }, 'codex');
     const config = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'codex' });
-    expect(config.values).toMatchObject({ subagentCommands: commands, generalTaskProfile });
-    expect(config.values).not.toHaveProperty('simpleTaskProfile');
+    expect(config.values).toMatchObject({ subagentCommands: commands, defaultCandidates, routingRules });
+    const inherited = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'claude' });
+    expect(inherited.values).toMatchObject({ defaultCandidates: sharedCandidates, routingRules });
     expect(await runtimeValues()).toEqual({ subagentCommands: commands, subagentRetentionHours: 24 });
     const file = resolvePluginConfigStorePath(store);
     const before = await fs.readFile(file);
     for (const invalid of [
       { ...commands[0], modelsPolicy: 'unknown' },
+      { ...commands[0], routingScope: 'unknown' },
       { ...commands[0], models: [{ id: 'duplicate' }, { id: 'duplicate' }] },
       { ...commands[2], adapter: 'oracle' }, { ...commands[2], adapter: 'claude-code' },
       ...['', '  ', '\0', 'x'.repeat(4097)].map((codexProfile) => ({ ...commands[2], codexProfile })),
@@ -148,7 +155,6 @@ describe('Config Definition v4 CLI boundaries', () => {
   // zero must survive saving, and invalid values must preserve the prior file.
   it('saves Guide retention hours including zero and rejects invalid ranges atomically', async () => {
     const { store, plugin, save, runtimeValues } = await guideConfigFixture();
-    await save({ generalTaskProfile: { executor: 'native' } }, 'codex');
     const maximum = Math.floor(Number.MAX_SAFE_INTEGER / 3_600_000);
     for (const subagentRetentionHours of [maximum, 1, 0]) {
       await save({ subagentRetentionHours });

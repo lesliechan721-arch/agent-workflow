@@ -14,7 +14,6 @@ import { getAgentPluginAdapters } from '../../packages/cli/dist/src/platforms/re
 import { getQualifiedPlatformProfile } from '../../packages/cli/dist/src/platforms/capabilities.js';
 import { COMPONENT_KINDS, readPluginManifest, getComponentFeatureRequirements, normalizeStaticPluginComponents, resolveInvocationPolicy } from '../../packages/cli/dist/src/utils/manifest.js';
 import { preparePlatformComponents, resolveArtifactRenderConfig } from '../../packages/cli/dist/src/utils/artifact-renderer.js';
-import { writePluginConfigStore } from '../../packages/cli/dist/src/utils/plugin-config.js';
 import { finalizePlatformSkillProducers } from '../../packages/cli/dist/src/utils/component-command-preparation.js';
 import { resolveStaticPlatformResourceRoot } from '../../packages/cli/dist/src/utils/component-resources.js';
 
@@ -135,10 +134,6 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
   const report = { level: staticOnly ? 'static-preparation-with-simulated-darwin-arm64-cli-discovery' : 'candidate-projection-with-simulated-darwin-arm64-cli-discovery', scopes: ['user', 'project'], plugins: {}, projectPlugins: {}, gitToolkit: {} };
   try {
     const ctx = { env: await prepareEnvironment(root), cwd: root };
-    for (const platform of Object.keys(userTargets)) {
-      await writePluginConfigStore({ ...ctx, sourceId: 'official', sourceIdentity, pluginName: 'agent-subagent',
-        scope: 'user', platform, values: { generalTaskProfile: { executor: 'native' } } });
-    }
     for (const [scope, pluginInventory] of [['user', report.plugins], ['project', report.projectPlugins]]) {
       for (const plugin of plugins) {
         const { manifest } = plugin;

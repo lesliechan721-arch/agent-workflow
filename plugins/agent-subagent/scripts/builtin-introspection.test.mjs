@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 import { resolveProbeExecutable, runProbeProcess } from '../commands/scripts/introspection/process.mjs';
+import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
 
 const sourceScripts = guideRuntimeScripts(new URL('./', import.meta.url));
 const packageModules = fileURLToPath(new URL('./node_modules', import.meta.url));
@@ -361,6 +362,46 @@ test('Antigravity checks agy and parses only model rows', async (t) => {
   const empty = await runAdapter(state, 'antigravity');
   assert.equal(empty.code, 0);
   assert.deepEqual(JSON.parse(empty.stdout).environment, { status: 'unavailable', code: 'introspectionFailed' });
+});
+
+// Test Value Gate: native inspection is an actual live probe, not a
+// configuration-time alias list. The process boundary is a fake local CLI.
+test('native inspect maps each supported platform to its read-only backend directory', async (t) => {
+  const state = await fixture(t);
+  await installCli(state.bin, 'codex', '@openai/codex', `
+    ${testEnvironmentChecks}
+    const lines = require('node:readline').createInterface({ input: process.stdin });
+    lines.on('line', (line) => {
+      const frame = JSON.parse(line);
+      assert.ok(['initialize', 'initialized', 'model/list'].includes(frame.method));
+      if (frame.method === 'initialize') console.log(JSON.stringify({ id: frame.id, result: {} }));
+      if (frame.method === 'model/list') console.log(JSON.stringify({ id: frame.id, result: { data: [{ id: 'codex-live', isDefault: true }] } }));
+    });
+  `);
+  await installCli(state.bin, 'claude', '@anthropic-ai/claude-code', `
+    ${testEnvironmentChecks}
+    require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+      assert.deepEqual(JSON.parse(line), { type: 'control_request', request_id: 'introspect-1', request: { subtype: 'initialize' } });
+      console.log(JSON.stringify({ type: 'control_response', response: {
+        request_id: 'introspect-1', subtype: 'success', response: { models: [{ value: 'only-live', supportsEffort: false }] }
+      } }));
+    });
+  `);
+  await installCli(state.bin, 'agy', 'agy', `
+    ${testEnvironmentChecks}
+    if (process.argv[2] === '--version') console.log('1.5.15');
+    else { assert.deepEqual(process.argv.slice(2), ['models']); console.log('agy-native\\tAGY Native'); }
+  `);
+  for (const [platform, adapter, id] of [['codex', 'codex', 'codex-live'], ['claude', 'claude-code', 'only-live'], ['antigravity', 'antigravity', 'agy-native']]) {
+    const result = JSON.parse(await inspectRegistry([], { executors: ['native'], json: true },
+      { platform, workspace: state.root, env: state.env }));
+    assert.equal(result.executor, 'native');
+    assert.equal(result.adapter, adapter);
+    assert.equal(result.platform, platform);
+    assert.equal(result.source, 'dynamic');
+    assert.equal(result.environment, 'available');
+    assert.deepEqual(result.models.map((model) => model.id), [id]);
+  }
 });
 
 // Test Value Gate: a batch path and a link must not become process commands.

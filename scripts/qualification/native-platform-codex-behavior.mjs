@@ -315,7 +315,6 @@ export async function qualifyPublicCodexManualSkill(ctx) {
 export async function qualifyPublicCodexBehavior(ctx) {
   const source = officialSource;
   const installed = await ctx.check('public-codex-official-skill-materialization', async () => {
-    await ctx.aw(['plugin', 'config', 'set', `${source}/agent-subagent`, 'generalTaskProfile', '--platform', 'codex', '--value-json', '{"executor":"native"}']);
     await ctx.aw(['plugin', 'install', `${source}/agent-explore`, `${source}/agent-advisor`, '--scope', 'user', '--target', 'codex', '--yes'],
       ctx.project, { timeoutMs: 180_000 });
     return { source, plugins: ['agent-subagent', 'agent-explore', 'agent-advisor'] };

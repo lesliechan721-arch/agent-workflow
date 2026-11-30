@@ -19,14 +19,17 @@ const sourceManifest = testContext
 const platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
 const manualSkills = ['dev-workflow', 'dev-design', 'dev-correct', 'dev-verify-author'];
 const skillNames = [...manualSkills, 'dev-investigate', 'dev-debug', 'dev-architect', 'dev-arena', 'dev-tdd', 'dev-review', 'dev-verify', 'dev-benchmark'];
-const fields = ['arenaRunners', 'arenaCrossJudge', 'reviewAdversaries'];
+const fields = ['arenaCandidates', 'arenaJudgeCandidates', 'reviewCandidates'];
 const configured = {
-  arenaRunners: [
+  arenaCandidates: [
     { model: 'fixture-candidate-native' },
     { executor: 'fixture-external', model: 'fixture-candidate-external', reasoningEffort: 'high' },
   ],
-  arenaCrossJudge: { executor: 'fixture-judge', model: 'fixture-judge-model', reasoningEffort: 'max' },
-  reviewAdversaries: [
+  arenaJudgeCandidates: [
+    { executor: 'fixture-judge', model: 'fixture-judge-model', reasoningEffort: 'max' },
+    { executor: 'fixture-other-judge' },
+  ],
+  reviewCandidates: [
     { executor: 'native', model: 'fixture-review-native', reasoningEffort: 'medium' },
     { executor: 'fixture-review-external' },
   ],
@@ -74,7 +77,7 @@ function context(platform, values, allowedOutputKinds = ['skill'], scope = 'user
 }
 
 // Test Value Gate: configuration consumers depend on the public manifest profile contract.
-test('declares the 12-Skill dynamic plugin and three optional platform-only panel controls', () => {
+test('declares the 12-Skill dynamic plugin and three optional common candidate pools', () => {
   assert.deepEqual(manifest.platforms, platforms);
   assert.deepEqual(manifest.dependencies, ['decision-kit', 'human-content', 'agent-subagent']);
   assert.deepEqual(manifest.interface.capabilities, ['Skills']);
@@ -86,29 +89,46 @@ test('declares the 12-Skill dynamic plugin and three optional platform-only pane
   const { definitions } = sourceManifest.config;
   const { fields: declared } = manifest.config;
   for (const field of Object.values(declared)) {
-    assert.equal(field.platformOnly, true);
+    assert.equal(field.type, 'array');
+    assert.notEqual(field.platformOnly, true);
     assert.notEqual(field.required, true);
     assert.equal(field.default, undefined);
   }
+  assert.deepEqual(Object.keys(sourceManifest.config.platforms ?? {}), []);
+  assert.ok(manifest.requires.aw.capabilities.includes('aw.plugin-config-platform-only.v2'));
+  assert.ok(manifest.requires.aw.capabilities.includes('aw.plugin-config-summary.v2'));
+  assert.equal(manifest.config.presentation.summaries.candidateSummary.omitMissing, true);
   assert.deepEqual(definitions.agentExecutor.valueRef, {
     plugin: 'agent-subagent', field: 'subagentCommands', key: 'key', include: ['native'],
   });
   assert.deepEqual(definitions.agentExecutor.clearsOnChange, ['model', 'reasoningEffort']);
-  for (const [key, hint] of [['arenaRunners', 'strong'], ['arenaCrossJudge', 'deep'], ['reviewAdversaries', 'strong']]) {
+  const candidate = definitions.candidateEntry;
+  for (const [key, hint, limit] of [['arenaCandidates', 'strong', 16], ['arenaJudgeCandidates', 'deep', 8], ['reviewCandidates', 'strong', 16]]) {
     const field = declared[key];
-    if (key !== 'arenaCrossJudge') assert.equal(field.validation.maxItems, 8);
-    const { plugin, provider, hint: actualHint, dependsOn, targets } = (field.items ?? field).suggestions;
+    assert.equal(field.validation.maxItems, limit);
+    const sourceItem = sourceManifest.config.fields[key].items;
+    assert.equal(sourceItem.$ref, '#/config/definitions/candidateEntry');
+    const item = testContext ? field.items : candidate;
+    const { plugin, provider, hint: actualHint, dependsOn, targets } = (field.items.suggestions ?? item.suggestions);
     assert.deepEqual({ plugin, provider, hint: actualHint, dependsOn, targets }, {
       plugin: 'agent-subagent', provider: 'executor-model-profile', hint, dependsOn: ['executor'], targets: ['model', 'reasoningEffort'],
     });
+    assert.equal(item.variants.discriminator, 'executor');
+    assert.equal(item.variants.missing, 'native');
+    for (const property of ['model', 'reasoningEffort']) {
+      assert.equal(item.variants.cases.native.properties[property].platformOnly, true);
+      assert.notEqual(item.variants.otherwise.properties[property].platformOnly, true);
+    }
     // The installed bundle has expanded the author's local $refs.
     if (testContext) {
-      const { executor, model, reasoningEffort } = (field.items ?? field).properties;
-      assert.deepEqual(executor.valueRef, definitions.agentExecutor.valueRef);
-      assert.deepEqual(executor.clearsOnChange, definitions.agentExecutor.clearsOnChange);
-      assert.deepEqual(model.suggestions, definitions.agentModel.suggestions);
-      assert.deepEqual(reasoningEffort.suggestions, definitions.agentReasoningEffort.suggestions);
+      assert.deepEqual(item.properties.executor.valueRef, definitions.agentExecutor.valueRef);
+      assert.deepEqual(item.properties.executor.clearsOnChange, definitions.agentExecutor.clearsOnChange);
+      for (const properties of [item.variants.cases.native.properties, item.variants.otherwise.properties]) {
+        assert.deepEqual(properties.model.suggestions, definitions.agentModel.suggestions);
+        assert.deepEqual(properties.reasoningEffort.suggestions, definitions.agentReasoningEffort.suggestions);
+      }
     }
+    assert.equal(manifest.config.presentation.fieldViews[key].itemSummary, 'candidateSummary');
   }
 });
 
@@ -128,13 +148,20 @@ async function materializedFiles(component) {
   })));
 }
 
-function assertSkillClosure(skillName, files) {
+function assertSkillClosure(skillName, files, platform) {
   assert.ok(Object.hasOwn(files, 'README.md'), skillName);
   for (const [name, body] of Object.entries(files)) {
     if (!name.endsWith('.md')) continue;
     if (!name.includes('/')) assert.ok(['SKILL.md', 'README.md'].includes(name), `${skillName}/${name}`);
     // Static contract exception: unresolved placeholders or internal routing details in a published Skill can break its instructions; behavior test is not suitable because consumers read the rendered Markdown itself.
-    assert.doesNotMatch(body, /<!--|@@[A-Z0-9_]+@@|\{\{aw\.agent:|--instructions-file|worker-instructions|workerProfile|arenaRunners|arenaCrossJudge|reviewAdversaries/u, `${skillName}/${name}`);
+    assert.doesNotMatch(body, /<!--|@@[A-Z0-9_]+@@|\{\{aw\.agent:|--instructions-file|worker-instructions|workerProfile|arenaRunners|arenaCrossJudge|reviewAdversaries|diversityPolicy|arenaCandidates|arenaJudgeCandidates|reviewCandidates/u, `${skillName}/${name}`);
+    // Static contract exception: host-specific instructions or copied base routing policies would misdirect the published Skill; behavior test is not suitable because platform neutrality and routing ownership are visible restrictions on the rendered text.
+    assert.doesNotMatch(body, /\b(?:Antigravity|swarm|Codex|Claude)\b|inspect --executor native/u, `${skillName}/${name}`);
+    if (name !== 'README.md') {
+      if (platform === 'generic') assert.doesNotMatch(body, /自省|inspect --/u, `${skillName}/${name}`);
+      assert.doesNotMatch(body, /routingMode|routingRules|routingScope|defaultCandidates|explicit-only|基座仅宿主原生护栏|仅显式执行器|未配置专属|遵守其统一裁决优先级|任务明确禁止外发材料时|由模型 ID 编码|宿主默认|后端默认|按基座策略自省择优|经自省|无固定(?:多候选|独立裁判|对抗)座次|`(?:simple|general|complex|advanced)`/u, `${skillName}/${name}`);
+    }
+    assert.doesNotMatch(body, /\n{3,}/u, `${skillName}/${name}`);
     // Static contract exception: a published instruction must not direct an Agent to retired capabilities; behavior test is not suitable because absence of stale references is a contract of the delivered text.
     assert.doesNotMatch(body, /\b(?:verify-project|measure-performance|author-project-verification|dev-worker|dev-build|dev-implement|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template)\b/u, `${skillName}/${name}`);
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/gu)) {
@@ -224,40 +251,46 @@ function assertSharedProjection(outputs) {
   assert.equal(outputs['dev-verify-author']['references/formal-check.md'], formalCheck);
 }
 
-function row(body, label) {
-  return body.split('\n').find((line) => line.startsWith(`| ${label} |`))?.split('|').slice(2, -1).map((cell) => cell.trim());
+function poolTables(body) {
+  return [...body.matchAll(/^\| 候选 \| executor \| model \| reasoningEffort \|\n\| --- \| --- \| --- \| --- \|\n((?:\| .* \|\n?)+)/gmu)]
+    .map(([, rows]) => rows.trimEnd().split('\n').map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim())));
 }
 
 function assertRouting(outputs, platform, values) {
   const generic = platform === 'generic';
   const arena = outputs['dev-arena']['SKILL.md'];
-  const review = outputs['dev-review']['references/adversarial-interrogate.md'];
+  const independent = outputs['dev-review']['SKILL.md'];
+  const adversarial = outputs['dev-review']['references/adversarial-interrogate.md'];
   if (Object.keys(values).length === 0) {
-    assert.equal(row(arena, 'candidate-1'), undefined);
-    assert.equal(row(arena, 'cross-judge'), undefined);
-    assert.equal(row(review, 'adversary-1'), undefined);
+    for (const body of [arena, independent, adversarial]) {
+      assert.deepEqual(poolTables(body), []);
+      assert.doesNotMatch(body, /专属(?:竞争|裁判|审查)候选池（/u);
+      assert.doesNotMatch(body, /^\| .*executor.*\|$/mu);
+    }
     return;
   }
-  assert.deepEqual(row(arena, 'candidate-1'), [
-    '`"native"`', '`"fixture-candidate-native"`', platform === 'antigravity' ? '—（由模型 ID 编码）' : '宿主默认',
-  ]);
-  assert.deepEqual(row(review, 'adversary-1'), ['`"native"`', '`"fixture-review-native"`', '`"medium"`']);
-  for (const [body, label, executor, model, effort] of [
-    [arena, 'candidate-2', 'fixture-external', '`"fixture-candidate-external"`', '`"high"`'],
-    [arena, 'cross-judge', 'fixture-judge', '`"fixture-judge-model"`', '`"max"`'],
-    [review, 'adversary-2', 'fixture-review-external', generic ? '—' : '后端默认（按需 inspect 选型）', generic ? '—' : '后端默认（按需 inspect 选型）'],
-  ]) {
-    const [execution, actualModel, actualEffort] = row(body, label);
-    if (generic) {
-      assert.ok(execution.startsWith(`\`"${executor}"\``));
-      assert.match(execution, /不支持 AW 托管外部执行器[^]*回退宿主原生/u);
-    } else {
-      assert.equal(execution, `\`"${executor}"\``);
-    }
-    assert.deepEqual([actualModel, actualEffort], [model, effort]);
+  const candidateRows = [
+    ['#1', '`"native"`', '`"fixture-candidate-native"`', '—'],
+    ['#2', '`"fixture-external"`', '`"fixture-candidate-external"`', '`"high"`'],
+  ];
+  const judgeRows = [
+    ['#1', '`"fixture-judge"`', '`"fixture-judge-model"`', '`"max"`'],
+    ['#2', '`"fixture-other-judge"`', '—', '—'],
+  ];
+  const reviewRows = [
+    ['#1', '`"native"`', '`"fixture-review-native"`', '`"medium"`'],
+    ['#2', '`"fixture-review-external"`', '—', '—'],
+  ];
+  assert.deepEqual(poolTables(arena), generic ? [candidateRows.slice(0, 1)] : [candidateRows, judgeRows]);
+  for (const body of [independent, adversarial]) {
+    assert.deepEqual(poolTables(body), generic ? [reviewRows.slice(0, 1)] : [reviewRows]);
   }
-  assert.equal(row(arena, 'candidate-3'), undefined);
-  assert.equal(row(review, 'adversary-3'), undefined);
+  if (generic) {
+    for (const body of [arena, independent, adversarial]) {
+      assert.doesNotMatch(body, /fixture-(?:external|candidate-external|judge|other-judge|review-external)|自省/u);
+    }
+    assert.doesNotMatch(arena, /专属裁判候选池（/u);
+  }
 }
 
 test('source renderer excludes top-level author-only files but keeps runtime resources', async (t) => {
@@ -276,15 +309,19 @@ test('source renderer excludes top-level author-only files but keeps runtime res
   assert.ok(!Object.keys(files).some((file) => /^(?:evals|reports)\//u.test(file)));
   assert.ok(Object.hasOwn(files, 'references/reports/runtime.md'));
   await assert.rejects(
-    renderArtifactPlan(context('codex', { arenaCrossJudge: 'invalid-profile' })),
-    /Config field "arenaCrossJudge" must be an object\./u,
+    renderArtifactPlan(context('codex', { arenaJudgeCandidates: 'invalid-pool' })),
+    /Config field "arenaJudgeCandidates" must be an array\./u,
+  );
+  await assert.rejects(
+    renderArtifactPlan(context('codex', { arenaCandidates: ['invalid-entry'] })),
+    /Config field "arenaCandidates" must contain candidate objects\./u,
   );
 });
 
 // Test Value Gate: actual renderer results are the public components read by AW and installed Skills.
 for (const platform of platforms) {
   for (const [profile, values] of [['default', {}], ['configured', configured]]) {
-    test(`${platform}/${profile}: produces twelve closed Skills with the expected invocation metadata and panel routing`, async () => {
+    test(`${platform}/${profile}: produces twelve closed Skills with the expected invocation metadata and candidate pool routing`, async () => {
       const plan = await renderArtifactPlan(context(platform, values));
       assert.equal(plan.version, 3);
       assert.deepEqual(plan.omitted, []);
@@ -297,7 +334,7 @@ for (const platform of platforms) {
         const files = await materializedFiles(component);
         outputs[component.name] = files;
         assertMetadata(component.name, files, platform);
-        assertSkillClosure(component.name, files);
+        assertSkillClosure(component.name, files, platform);
       }
       assertSharedProjection(outputs);
       assertRouting(outputs, platform, values);
@@ -308,6 +345,40 @@ for (const platform of platforms) {
       { version: 3, components: [], omitted: [], unmet: [] });
   });
 }
+
+// Test Value Gate: a generic profile must not expose unusable external candidates or a pool that does not override its defaults.
+test('omits explicit empty pools and ignores missing values without leaving holes', async () => {
+  for (const platform of ['codex', 'generic']) {
+    const empty = await renderArtifactPlan(context(platform, {}));
+    assert.deepEqual(await renderArtifactPlan(context(platform, {
+      arenaCandidates: [], arenaJudgeCandidates: [], reviewCandidates: [],
+    })), empty);
+    const missing = context(platform, configured);
+    missing.config.sources = Object.fromEntries(fields.map((field) => [field, 'missing']));
+    assert.deepEqual(await renderArtifactPlan(missing), empty);
+  }
+});
+
+test('generic drops external-only and bare native pools without leaving holes', async () => {
+  const empty = await renderArtifactPlan(context('generic', {}));
+  assert.deepEqual(await renderArtifactPlan(context('generic', {
+    arenaCandidates: [{ executor: 'native' }, { executor: 'fixture-external' }],
+    arenaJudgeCandidates: [{ executor: 'fixture-judge' }],
+    reviewCandidates: [{}, { executor: 'fixture-review-external' }],
+  })), empty);
+});
+
+test('generic keeps a meaningful native judge pool, retaining bare native siblings and reindexing filtered rows', async () => {
+  const plan = await renderArtifactPlan(context('generic', {
+    arenaJudgeCandidates: [{ executor: 'fixture-judge' }, { reasoningEffort: 'medium' }, { executor: 'native' }],
+  }));
+  const arena = plan.components.find(({ name }) => name === 'dev-arena').content.files['SKILL.md'].text;
+  assert.deepEqual(poolTables(arena), [[
+    ['#1', '`"native"`', '—', '`"medium"`'],
+    ['#2', '`"native"`', '—', '—'],
+  ]]);
+  assert.doesNotMatch(arena, /fixture-judge|专属竞争候选池（/u);
+});
 
 // Test Value Gate: execute the shipped append-only decision ledger, checking its file and exit status.
 test('rendered decision ledger accepts literal flag values, preserves history and rejects an invalid log', async (t) => {

@@ -59,12 +59,15 @@ export function deriveAwCapabilitiesFromManifest(
     capabilities.push('aw.plugin-config.v3')
     if (manifest.config.schemaVersion === 4 || manifest.config.schemaVersion === 5) capabilities.push('aw.plugin-config.v4')
     if (manifest.config.schemaVersion === 5) capabilities.push('aw.plugin-config.v5')
-    const definition = normalizePluginConfigDefinition(manifest.config)
+    const definition = normalizePluginConfigDefinition(manifest.config, 'config', {
+      platforms: [...resolveSupportedPlatforms(manifest)],
+    })
     if (getPluginConfigSuggestions(definition, manifest.config).length > 0) capabilities.push('aw.plugin-config-suggestions.v2')
     const profiles = definition.schemaVersion === 5 ? Object.values(definition.platforms ?? {}) : []
     const configFields: PluginConfigSchemaField[] = [definition, ...profiles].flatMap((profile) => Object.values(profile.fields))
     if (configFields.some((field) => field.platformOnly === true)) capabilities.push('aw.plugin-config-platform-only.v1')
     const sourceFacts = getConfigSourceFacts(definition)
+    if (sourceFacts?.hasPropertyPlatformOnly) capabilities.push('aw.plugin-config-platform-only.v2')
     if (sourceFacts?.hasRefOverride) capabilities.push('aw.plugin-config-ref-override.v1')
     if (sourceFacts?.hasClearsOnChange) capabilities.push('aw.plugin-config-clears-on-change.v1')
     const hasArray = (field: PluginConfigSchemaField, uniqueBy = false): boolean => {
@@ -97,6 +100,10 @@ export function deriveAwCapabilitiesFromManifest(
     if (presentations.some((presentation) => ('summaries' in presentation && presentation.summaries)
       || ('fieldViews' in presentation && presentation.fieldViews))) {
       capabilities.push('aw.plugin-config-summary.v1')
+    }
+    if (definition.schemaVersion === 5 && presentations.some((presentation) =>
+      'summaries' in presentation && Object.values(presentation.summaries ?? {}).some((summary) => summary.kind === 'join' && summary.omitMissing === true))) {
+      capabilities.push('aw.plugin-config-summary.v2')
     }
   }
   const permissions = manifest.extensions?.permissions ?? []

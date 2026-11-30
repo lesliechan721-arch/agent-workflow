@@ -506,8 +506,8 @@ describe('build smoke', () => {
       fs.pathExists(path.join(outputRoot, 'plugins', 'decision-kit', 'codex', 'skills', 'decision-kit')),
     ).resolves.toBe(false);
     for (const [plugin, skill, keys] of [
-      ['agent-explore', 'explore-facts', ['exploreProfile', 'deepExploreProfile', 'exploreCustomProfiles']],
-      ['agent-advisor', 'consult-advisor', ['advisorProfile', 'deepAdvisorProfile', 'advisorCustomProfiles']],
+      ['agent-explore', 'explore-facts', ['exploreCandidates']],
+      ['agent-advisor', 'consult-advisor', ['advisorCandidates']],
     ] as const) {
       const pluginRoot = path.join(outputRoot, 'plugins', plugin);
       for (const relative of ['.codex-plugin/plugin.json', '.claude-plugin/plugin.json',
@@ -517,7 +517,7 @@ describe('build smoke', () => {
       await expect(fs.readJson(path.join(pluginRoot, '.agents-plugin/plugin.json'))).resolves.toMatchObject({
         name: plugin, interface: { capabilities: ['Skills', 'Instructions'] },
         scripts: { artifacts: { render: { runner: 'node', path: './scripts/render-artifacts.mjs' } } },
-        artifacts: { configKeys: expect.arrayContaining([...keys]), sourceDirs: ['./shared', `./skills/${skill}`] },
+        artifacts: { configKeys: [...keys], sourceDirs: ['./shared', `./skills/${skill}`] },
       });
       await expect(fs.readJson(path.join(pluginRoot, '.codex-plugin/plugin.json'))).resolves.toMatchObject({ name: plugin });
       await expect(fs.pathExists(path.join(pluginRoot, 'claude'))).resolves.toBe(false);

@@ -233,6 +233,10 @@ function resolveSuggestionField(
       field = undefined;
     }
   }
+  if (field?.type === 'array' && field.items.type === 'object' && field.items.suggestions) {
+    field = field.items;
+    value = undefined;
+  }
   if (!field || field.type === 'array' || field.sensitive || !field.suggestions) {
     throw new ConfigSuggestionArgumentError('The selected field does not declare dynamic suggestions.');
   }
@@ -353,9 +357,13 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
           && (patch.unset ?? []).every((key) => !!ownValue(properties, key) && properties[key]!.required !== true),
       } : {}),
     }),
-    run: (runSignal = signal) => runPluginConfigSuggestions({
-      request, entry: script.path, env: options.env ?? process.env, timeoutMs: options.timeoutMs ?? script.timeoutMs,
-      signal: runSignal, sensitiveValues,
-    }),
+    run: async (runSignal = signal) => {
+      runSignal?.throwIfAborted();
+      if (targets?.length === 0) return { schemaVersion: 2, status: 'not-applicable', items: [] };
+      return runPluginConfigSuggestions({
+        request, entry: script.path, env: options.env ?? process.env, timeoutMs: options.timeoutMs ?? script.timeoutMs,
+        signal: runSignal, sensitiveValues,
+      });
+    },
   };
 }

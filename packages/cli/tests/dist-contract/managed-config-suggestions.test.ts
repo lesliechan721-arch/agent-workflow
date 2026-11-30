@@ -85,7 +85,7 @@ else console.log(JSON.stringify({ protocolVersion: 6, type: 'introspection', sta
   ], diagnostics: [{ code: 'introspectionTimeout' }] } });
   expect(await run(['plugin', 'config', 'suggestions', 'fixture/agent-subagent', 'profile', '--dep', 'executor=managed']))
     .toMatchObject({ status: 'success', data: { kind: 'object', status: 'ok', items: [
-      { title: '沿用后端默认', unset: ['model', 'reasoningEffort'] },
+      { title: '自动自省/默认', unset: ['model', 'reasoningEffort'] },
       { title: 'Fixture Live', set: { model: 'fixture-live' }, source: 'dynamic', recommended: true, children: { items: [
         { title: '沿用模型默认', unset: ['reasoningEffort'] },
         { title: 'medium', set: { reasoningEffort: 'medium' } },
