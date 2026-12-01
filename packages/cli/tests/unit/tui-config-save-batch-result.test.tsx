@@ -262,12 +262,57 @@ describe('TUI config save batch result', () => {
     await chooseConfigProfile(instance, value, 'claude');
     await input(instance, '\r', '\u0015', 'claude-value', '\r', 's');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('部分设置未保存'));
+    expect(instance.lastFrame()).toContain('configWriteFailed');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('claude-value'));
     const review = await value.buildOperationReview({ kind: 'configSave', pluginId, platform: 'codex', apply: true, retryApply: true, updates: {} });
     await value.executeOperation(review.reviewToken); await nextTurn(5);
     expect(captured.at(-1)).toMatchObject({ kind: 'configSave', platform: 'codex', retryApply: true, updates: {} });
     expect(instance.lastFrame()).toContain('已应用已保存的设置');
     expect(value.externalDrafts).toEqual([expect.objectContaining({ kind: 'configDraft', owner: pluginId })]);
+  });
+
+  // Test Value Gate: passing new failure details to the editor must not disclose draft secrets.
+  it('redacts sensitive draft values in save-only failure details', async () => {
+    const secret = 'a-private-draft-value';
+    const value = new TuiController({
+      loadStatus: vi.fn().mockResolvedValue(status()),
+      captureEvidence: vi.fn(async (intent) => evidence(intent)),
+      executeIntent: vi.fn(async () => ({ status: 'failed', groups: [
+        { scope: 'user', platform: 'codex', status: 'failed', configSaved: false,
+          applyRequested: false, applyStatus: 'notRequested', errorCode: 'configReferenceInvalid',
+          failureDetail: { kind: 'message', message: `The candidate ${secret} does not satisfy its reference.` } },
+      ] })),
+    });
+    try {
+      await value.load();
+      const result = await value.saveConfigDraft({ kind: 'configSaveBatch', pluginId, apply: false, groups: [
+        { platform: 'codex', updates: { mode: secret }, sensitiveKeys: ['mode'] },
+      ] });
+      expect(result).toMatchObject({ status: 'failed', savedProfiles: [], failedProfiles: [{
+        profile: 'codex', errorCode: 'configReferenceInvalid',
+        errorMessage: 'The candidate [REDACTED] does not satisfy its reference.',
+      }] });
+      expect(JSON.stringify(result)).not.toContain(secret);
+    } finally {
+      value.dispose();
+    }
+  });
+
+  // Test Value Gate: an unknown exception's message must not become a visible diagnostic code.
+  it('does not derive a save failure code from an unknown exception message', async () => {
+    const value = new TuiController({
+      loadStatus: vi.fn().mockResolvedValue(status()),
+      captureEvidence: vi.fn(async (intent) => evidence(intent)),
+      executeIntent: vi.fn(async () => { throw new Error('PrivateUnclassifiedMessage'); }),
+    });
+    try {
+      await value.load();
+      await expect(value.saveConfigDraft({ kind: 'configSaveBatch', pluginId, apply: false, groups: [
+        { platform: 'codex', updates: { mode: 'draft' } },
+      ] })).rejects.toMatchObject({ code: 'operationBlocked', message: 'operationBlocked' });
+    } finally {
+      value.dispose();
+    }
   });
 
   it('shows each profile result and retries only the saved profile whose apply failed', async () => {

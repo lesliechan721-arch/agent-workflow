@@ -5066,14 +5066,23 @@ export function ConsoleAppV4(props: {
           setConfigSaveState({ status: 'saved', pluginId: intent.pluginId, profiles: pendingApply, context });
         }
       } else {
-        const error = result.status === 'partial' ? '部分设置未保存。已保留未保存的草稿，请检查后重试。'
+        const summary = result.status === 'partial' ? '部分设置未保存。已保留未保存的草稿，请检查后重试。'
           : '设置未保存。已保留草稿，请检查后重试。';
+        const failure = result.failedProfiles.find((profile) => profile.errorMessage)
+          ?? result.failedProfiles.find((profile) => profile.errorCode);
+        const reason = failure?.errorMessage || failure?.errorCode;
+        const error = failure && reason
+          ? `${summary}\n${configLayerLabel(failure)}：${reason}${result.failedProfiles.length > 1
+            ? `（另有 ${result.failedProfiles.length - 1} 个设置层未保存）` : ''}`
+          : summary;
         setConfigSaveState({ status: 'error', pluginId: intent.pluginId, profiles: pendingApply, context, error });
         setConfigActionError(error);
       }
     } catch (error) {
       props.controller.recordUiFailure(error, { code: 'tuiConfigSaveFailed', stage: 'config-save' });
-      const message = '设置未保存。请重新检查修改后重试。';
+      const message = error instanceof TuiOperationBlockedError
+        ? `设置未保存。已保留草稿，请检查后重试。\n${error.message || error.code}`
+        : '设置未保存。请重新检查修改后重试。';
       setConfigSaveState({ status: 'error', pluginId: intent.pluginId, profiles: previouslySaved, context, error: message });
       setConfigActionError(message);
     }
