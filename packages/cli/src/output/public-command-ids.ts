@@ -1,0 +1,43 @@
+// Public results have two production paths: receipt projection and direct results.
+// Keep this list exhaustive with the registered CLI leaf commands.
+export const PROJECTED_COMMAND_IDS = [
+  'self.describe', 'self.check',
+  'source.status', 'source.add', 'source.update', 'source.remove', 'source.sync',
+  'cache.status', 'cache.prune',
+  'target.list', 'target.set', 'target.exclude', 'target.include',
+  'plugin.config.schema', 'plugin.config.get', 'plugin.config.set',
+  'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply',
+  'command.install', 'command.update', 'command.remove', 'command.list', 'command.show',
+  'command.package.sync', 'command.package.remove',
+  'dev.plugin.capabilities', 'dev.plugin.requirements', 'dev.plugin.create',
+  'dev.plugin.validate', 'dev.plugin.test', 'dev.plugin.build',
+  'dev.plugin.remove', 'dev.plugin.status',
+  'dev.skill.create', 'dev.skill.export', 'dev.skill.validate',
+  'dev.review.inspect', 'dev.review.prepare',
+  'dev.eval.check', 'dev.eval.prepare',
+  'dev.catalog.create', 'dev.catalog.version', 'dev.catalog.build',
+  'dev.catalog.validate', 'dev.catalog.status',
+  'dev.catalog.publish.plan', 'dev.catalog.publish.apply',
+  'dev.source.activate', 'dev.source.status', 'dev.source.deactivate',
+] as const;
+
+export const DIRECT_RESULT_COMMAND_IDS = [
+  'plugin.install', 'plugin.remove', 'plugin.sync',
+  'plugin.list', 'plugin.show', 'plugin.status',
+  'plugin.config.suggestions', 'help', 'version', 'tui',
+] as const;
+
+export const PUBLIC_RESULT_COMMAND_IDS = [...PROJECTED_COMMAND_IDS, ...DIRECT_RESULT_COMMAND_IDS] as const;
+export const NON_RESULT_BYPASS_COMMAND_IDS = ['command.run'] as const;
+
+export type ProjectedCommandId = (typeof PROJECTED_COMMAND_IDS)[number];
+export type PublicResultCommandId = (typeof PUBLIC_RESULT_COMMAND_IDS)[number];
+
+const projected = new Set<string>(PROJECTED_COMMAND_IDS);
+const publicResults = new Set<string>(PUBLIC_RESULT_COMMAND_IDS);
+export function isProjectedCommandId(command: string): command is ProjectedCommandId {
+  return projected.has(command);
+}
+export function isPublicResultCommandId(command: string | null): command is PublicResultCommandId {
+  return command !== null && publicResults.has(command);
+}

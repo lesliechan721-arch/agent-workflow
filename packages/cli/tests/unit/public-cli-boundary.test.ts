@@ -124,7 +124,9 @@ describe('public CLI result boundary', () => {
     const text = renderPublicResult(result);
     for (const fact of ['prepared', planDigest, 'release', 'catalog-beta', 'catalog-v1.0.0']) expect(text).toContain(fact);
     expect(result.nextActions).toContainEqual(expect.objectContaining({ kind: 'command', argv: ['aw', 'dev', 'catalog', 'publish', 'apply', '--workspace-root', '/workspace', '--remote', 'release', '--branch', 'catalog-beta', '--expected-plan-digest', planDigest], requiresConfirmation: true }));
-    expect(text).not.toContain('--yes');
+    const next = text.split('\n').find((line) => line.startsWith('  $ aw dev catalog publish apply'));
+    expect(next).toContain('  (requires --yes)');
+    expect(next?.split('  (requires --yes)')[0]).not.toContain('--yes');
   });
 
   // Missing prerequisites must guide explicit creation and leave the folder alone.
@@ -204,7 +206,7 @@ describe('public CLI result boundary', () => {
   it('does not interpret an option value as a presentation switch', async () => {
     const output = await invoke(['plugin', 'config', 'set', 'official/demo', 'token', '--value-json', '--json', '--unknown']);
     expect(output.code, output.stdout + output.stderr).toBe(2);
-    expect(output.stdout).toMatch(/^FAILED/u);
+    expect(output.stdout).toMatch(/^× FAILED/u);
   });
   it('returns registered help without requiring business arguments or starting a prompt', async () => {
     const output = await invoke(['plugin', 'remove', '--help', '--json']);

@@ -40,6 +40,28 @@ function realFileSystem(overrides: Partial<ProcessLockFileSystem> = {}): Process
 }
 
 describe('process lock lease', () => {
+  it('reports contention once, and only when acquisition actually waits', async () => {
+    const target = lockPath('contention-progress');
+    let contentionCount = 0;
+    const onContention = () => { contentionCount += 1; };
+    const owner = await acquireProcessLock({ lockPath: target, onContention });
+    expect(contentionCount).toBe(0);
+    try {
+      await expect(acquireProcessLock({
+        lockPath: target, timeoutMs: 40, pollMs: 1, onContention,
+      })).rejects.toThrow('Timed out waiting for process lock');
+      expect(contentionCount).toBe(1);
+    } finally {
+      await owner.release();
+    }
+    const next = await acquireProcessLock({ lockPath: target, onContention });
+    try {
+      expect(contentionCount).toBe(1);
+    } finally {
+      await next.release();
+    }
+  });
+
   it('stops a lock contender when its AbortSignal fires', async () => {
     const target = lockPath('abort-contender');
     const owner = await acquireProcessLock({ lockPath: target });

@@ -47,8 +47,9 @@ describe('CLI entry', () => {
         '--allow-managed-codex-install',
       ], { io: output.io })).toBe(2);
       expect(output.stdout()).toContain('FAILED');
-      expect(output.stderr()).toContain('invalidArguments');
-      expect(output.stderr()).toContain('--allow-managed-codex-install');
+      expect(output.stdout()).toContain('invalidArguments');
+      expect(output.stdout()).toContain('--allow-managed-codex-install');
+      expect(output.stderr()).not.toContain('invalidArguments');
     });
 
   it('publishes execution target filters and explicit output removal', async () => {
@@ -142,7 +143,8 @@ describe('CLI entry', () => {
 
     const removedContext = capture();
     expect(await runCli(['dev', 'catalog', 'context'], { io: removedContext.io })).toBe(2);
-    expect(removedContext.stderr()).toContain('invalidArguments');
+    expect(removedContext.stdout()).toContain('invalidArguments');
+    expect(removedContext.stderr()).not.toContain('invalidArguments');
 
     const apply = capture();
     expect(await runCli(['dev', 'catalog', 'publish', 'apply', '--help'], { io: apply.io })).toBe(0);
@@ -153,8 +155,9 @@ describe('CLI entry', () => {
     expect(await runCli([
       'dev', 'catalog', 'publish', '--workspace-root', '.', '--yes',
     ], { io: removedPublish.io })).toBe(2);
-    expect(removedPublish.stderr()).toContain('invalidArguments');
-    expect(removedPublish.stderr()).toContain('--workspace-root');
+    expect(removedPublish.stdout()).toContain('invalidArguments');
+    expect(removedPublish.stdout()).toContain('--workspace-root');
+    expect(removedPublish.stderr()).not.toContain('invalidArguments');
   });
 
   it.each([['plugin', 'create'], ['skill', 'create']])('keeps %s %s help on public authoring commands', async (...command) => {
@@ -194,8 +197,9 @@ describe('CLI entry', () => {
     expect(await runCli([
       'plugin', 'remove', 'git-commit', '--only', 'outputs', '--scope', 'user', '--target', 'codex', '--dependency-index',
     ], { io: output.io })).toBe(2);
-    expect(output.stderr()).toContain('invalidArguments');
-    expect(output.stderr()).toContain('--dependency-index');
+    expect(output.stdout()).toContain('invalidArguments');
+    expect(output.stdout()).toContain('--dependency-index');
+    expect(output.stderr()).not.toContain('invalidArguments');
   });
 
   it.each(['install', 'remove'])(

@@ -52,6 +52,7 @@ export interface CatalogSourceListPayload {
 }
 
 export type CatalogSourceCommandRuntime = {
+  onContention?: (status: 'start' | 'done' | 'fail') => void;
   onProgress?: (event: CatalogSourceMutationProgress) => Promise<void> | void;
   awHomeMutationToken?: AwHomeMutationToken;
   afterImpactInspected?: () => Promise<void>;
@@ -180,6 +181,7 @@ async function withCatalogSourceMutationLock<T>(options: {
   return withAwHomeMutationLock({
     env,
     token: options.runtime?.awHomeMutationToken,
+    onContention: options.runtime?.onContention,
     action: (awHomeMutationToken) => options.action({
       env,
       runtime: { ...options.runtime, awHomeMutationToken },

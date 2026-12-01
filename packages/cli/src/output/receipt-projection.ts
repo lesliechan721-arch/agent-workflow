@@ -1,3 +1,4 @@
+import { isProjectedCommandId, type ProjectedCommandId } from './public-command-ids.js';
 import type { AwSelfCheckResult, AwSelfDescribeResult, PluginRequirementsResult } from '../commands/aw-capabilities.js';
 import type { CatalogSourceMutationReceipt } from '../commands/catalog-source.js';
 import type { CatalogGenerationStatusEntry } from '../utils/catalog-generation-service.js';
@@ -217,7 +218,7 @@ const writeCommands = new Set(['source.add', 'source.update', 'source.remove', '
   'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.catalog.publish.apply', 'dev.review.prepare', 'dev.eval.prepare', 'dev.plugin.requirements']);
 export function isPublicWrite(command: string): boolean { return writeCommands.has(command); }
 
-function projectData(command: string, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
+function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: Diagnostic[]): RecordValue {
   switch (command) {
     case 'self.describe': return pick(r as unknown as AwSelfDescribeResult, ['awVersion', 'coreVersion', 'capabilities', 'capabilitySetDigest']);
     case 'self.check': {
@@ -447,7 +448,10 @@ function projectData(command: string, r: RecordValue, diagnostics: Diagnostic[])
     case 'dev.catalog.version': return pick(r, ['workspaceRoot', 'workspaceRootResolvedFrom', 'catalogVersion', 'changed']);
     case 'dev.catalog.build': return pick(r, ['workspaceRoot', 'workspaceRootResolvedFrom', 'outputRoot', 'catalogVersion', 'channel', 'pluginNames']);
     case 'dev.catalog.validate': return pick(r, ['snapshotDirectory', 'catalogVersion', 'channel', 'snapshotDigest']);
-    default: throw new Error(`No public result projection is defined for ${command}.`);
+    default: {
+      const exhaustive: never = command;
+      throw new Error(`No public result projection is defined for ${exhaustive}.`);
+    }
   }
 }
 
@@ -520,6 +524,7 @@ export function projectReceipt(command: string, input: unknown, options: { yes?:
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('The command returned an invalid result.');
   const r = record(input);
   if (r.schemaVersion === CLI_OUTPUT_SCHEMA_VERSION && ['success', 'partial', 'blocked', 'failed'].includes(String(r.status)) && r.data && Array.isArray(r.diagnostics) && Array.isArray(r.nextActions)) return input as CommandResult;
+  if (!isProjectedCommandId(command)) throw new Error(`No public result projection is defined for ${command}.`);
   const authorRoots = command.startsWith('dev.') && typeof r.workspaceRoot === 'string' ? [r.workspaceRoot] : [];
   const subject: Diagnostic['subject'] = {
     ...(typeof r.sourceId === 'string' ? { sourceId: r.sourceId } : {}),

@@ -244,6 +244,7 @@ export async function publishCatalogStoreEntry(options: {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   afterInactiveRepairPrepared?: () => Promise<void>;
+  onContention?: (status: 'start' | 'done' | 'fail') => void;
 }): Promise<CatalogStoreEntry> {
   options.signal?.throwIfAborted();
   const logicalIdentity = await readCatalogSnapshotLogicalIdentity(options.resolution.rootDir);
@@ -343,6 +344,7 @@ async function publishInactiveCatalogStoreEntryReplacement(options: {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   afterInactiveRepairPrepared?: () => Promise<void>;
+  onContention?: (status: 'start' | 'done' | 'fail') => void;
 }): Promise<CatalogStoreEntry> {
   const prepared = await prepareCatalogStoreEntryRepair({
     resolution: options.resolution,
@@ -356,6 +358,7 @@ async function publishInactiveCatalogStoreEntryReplacement(options: {
     return await withAwHomeMutationLock({
       env: options.env,
       signal: options.signal,
+      onContention: options.onContention,
       action: async () => {
         let damagedEntryError: unknown;
         try {

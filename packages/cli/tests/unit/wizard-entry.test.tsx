@@ -76,7 +76,8 @@ describe('scoped write command entry', () => {
       interactive: true, io: captured.io, tuiRunner: { launch } as never,
     })).toBe(2);
     expect(captured.readStdout()).toContain('FAILED');
-    expect(captured.readStderr()).toContain("missing required argument 'plugins'");
+    expect(captured.readStdout()).toContain("missing required argument 'plugins'");
+    expect(captured.readStderr()).not.toContain("missing required argument 'plugins'");
     expect(launch).not.toHaveBeenCalled();
   });
 });

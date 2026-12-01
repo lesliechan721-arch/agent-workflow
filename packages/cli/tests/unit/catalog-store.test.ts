@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { syncCatalogSourceCommand } from '../../src/commands/catalog-generation.js';
 import { catalogStorePrune, catalogStoreStatus } from '../../src/commands/catalog-store.js';
+import type { CliPhaseEventData } from '../../src/output/model.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import {
   readCatalogSourcesConfigSnapshot,
@@ -60,6 +61,10 @@ describe('Catalog immutable store maintenance', () => {
     const isolation = getCurrentSourceTestIsolation();
     const root = path.join(isolation.layout.fixtureCwd, 'catalog-store-formal');
     const env = await configureSource(root);
+    const progress: CliPhaseEventData[] = [];
+    const onProgress = (event: CliPhaseEventData) => { progress.push(event); };
+    expect((await catalogStoreStatus({ env, now: NOW, onProgress })).entries).toEqual([]);
+    expect(progress).toEqual([]);
     const first = await sync(root, env);
     const firstLocation = resolveCatalogStoreLocation({
       logicalIdentity: first.active!.logicalIdentity,
@@ -68,7 +73,11 @@ describe('Catalog immutable store maintenance', () => {
     });
     await sync(root, env, 'second\n');
 
-    const young = await catalogStoreStatus({ env, now: NOW });
+    const young = await catalogStoreStatus({ env, now: NOW, onProgress });
+    expect(progress.map(({ phase, status, completed, total }) => [phase, status, completed, total])).toEqual([
+      ['inspect-cache', 'start', 0, 2], ['inspect-cache', 'update', 1, 2],
+      ['inspect-cache', 'update', 2, 2], ['inspect-cache', 'done', 2, 2],
+    ]);
     expect(young).toMatchObject({ catalogStoreSchemaVersion: 2, ok: true, errors: [] });
     expect(young.entries).toEqual(expect.arrayContaining([
       expect.objectContaining({ storeKey: firstLocation.storeKey, status: 'retained', generationReference: 'none', reason: 'inactiveWithin30Days' }),
@@ -84,8 +93,10 @@ describe('Catalog immutable store maintenance', () => {
     await expect(fs.pathExists(firstLocation.entryDir)).resolves.toBe(true);
 
     let claimedPath: string | undefined;
+    progress.length = 0;
     const pruned = await catalogStorePrune({
       dryRun: false,
+      onProgress,
       env,
       now: NOW,
       runtime: {
@@ -100,6 +111,10 @@ describe('Catalog immutable store maintenance', () => {
         },
       },
     });
+    expect(progress.filter(({ phase }) => phase === 'prune-cache').map(({ status, completed, total }) => [status, completed, total])).toEqual([
+      ['start', 0, 1], ['update', 1, 1], ['done', 1, 1],
+    ]);
+    expect(JSON.stringify(progress)).not.toContain(firstLocation.entryDir);
     expect(pruned.deleted).toContainEqual(expect.objectContaining({ storeKey: firstLocation.storeKey }));
     expect(claimedPath).toBeDefined();
     await expect(fs.pathExists(firstLocation.entryDir)).resolves.toBe(false);

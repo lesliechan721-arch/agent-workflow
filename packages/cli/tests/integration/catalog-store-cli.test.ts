@@ -245,7 +245,8 @@ describe('Catalog cache CLI', () => {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
     });
     expect(human.exitCode).toBe(4);
-    expect(human.stderr).toContain('catalogStoreInspectionFailed');
+    expect(human.stdout).toContain('catalogStoreInspectionFailed');
+    expect(human.stderr).not.toContain('catalogStoreInspectionFailed');
 
     const dryRun = await runCliEntry(['cache', 'prune', '--json'], {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
