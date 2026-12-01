@@ -1,6 +1,6 @@
 import { ConfigPatternMemoryError, testConfigPattern } from './config-pattern.js'
 import { isPlatformTarget } from './platform-support.js'
-import { getConfigSourceFacts, scanConfigSource, setConfigSourceFacts } from './plugin-config-source-facts.js'
+import { getConfigSourceFacts, mergeConfigSourceSchemaFacts, scanConfigSource, setConfigSourceFacts } from './plugin-config-source-facts.js'
 
 import type {
   PluginConfigAdditionalPropertiesField,
@@ -14,6 +14,7 @@ import type {
   PluginConfigDependencyField,
   PluginConfigReferenceContext,
   PluginConfigJoinSummary,
+  PluginConfigFixedObjectField,
   PluginConfigNumberValidation,
   PluginConfigObject,
   PluginConfigObjectField,
@@ -1465,7 +1466,7 @@ function normalizeObjectProperty(
   } else {
     definition = normalizeScalarField(input, path, {
       allowDefault: false, allowRequired: true, allowSensitive: false, allowConst: version >= 4, allowSuggestions: version === 5, allowClearsOnChange: version === 5,
-      allowPlatformOnly: version === 5 && !nestedArrayItem,
+      allowPlatformOnly: version === 5,
     }) as PluginConfigScalarPropertyField
   }
   assertFieldConstraints(definition as PluginConfigSchemaField, path)
@@ -1493,6 +1494,7 @@ function normalizeObjectVariants(
   properties: Record<string, PluginConfigObjectPropertyField>,
   path: string,
   version: ConfigVersion,
+  nestedArrayItem: boolean,
 ): PluginConfigObjectVariants {
   const input = asObject(value, path)
   assertAllowedKeys(input, path, ['discriminator', 'cases', 'missing', 'otherwise'])
@@ -1519,7 +1521,7 @@ function normalizeObjectVariants(
     for (const [key, child] of Object.entries(children)) {
       if (isDangerousConfigKey(key)) throw new Error(`Invalid ${variantPath}.properties: dangerous config key.`)
       if (Object.hasOwn(properties, key)) throw new Error(`Invalid ${variantPath}.properties: case cannot override common property "${key}".`)
-      result[key] = normalizeObjectProperty(child, `${variantPath}.properties.${key}`, version, false)
+      result[key] = normalizeObjectProperty(child, `${variantPath}.properties.${key}`, version, nestedArrayItem)
     }
     assertSuggestionDependencies(result, `${variantPath}.properties`, properties)
     return { properties: result }
@@ -1615,8 +1617,9 @@ function normalizeObjectField(
     'properties',
     'additionalProperties',
     'validation',
-    ...(nestedArrayItem ? [] : ['default', 'required', 'choices', ...(version >= 4 ? ['variants'] : []),
-      ...(version === 5 ? ['suggestions'] : [])]),
+    ...(nestedArrayItem ? [] : ['default', 'required', 'choices']),
+    ...(version >= 4 ? ['variants'] : []),
+    ...(version === 5 ? ['suggestions'] : []),
   ])
   if (nestedArrayItem && input.properties === undefined) {
     throw new Error(`Invalid ${path}.properties: nested object array items require fixed properties.`)
@@ -1684,7 +1687,7 @@ function normalizeObjectField(
     throw new Error(`Invalid ${path}.variants: variants require a fixed object.`)
   }
   const variants = input.variants === undefined ? undefined
-    : normalizeObjectVariants(input.variants, properties!, `${path}.variants`, version)
+    : normalizeObjectVariants(input.variants, properties!, `${path}.variants`, version, nestedArrayItem)
   if (properties !== undefined && version === 5) assertClearsOnChange(properties, variants, `${path}.properties`)
   let suggestions: PluginConfigObjectSuggestionsDeclaration | undefined
   if (input.suggestions !== undefined) {
@@ -1863,7 +1866,7 @@ function expandConfigReferences(input: Record<string, unknown>, path: string, ve
     if (field.additionalProperties !== undefined && field.additionalProperties !== false) {
       result.additionalProperties = expand(field.additionalProperties, `${fieldPath}.additionalProperties`, chain, 'scalar')
     }
-    if (version >= 4 && context !== 'nestedItem' && field.variants !== undefined) {
+    if (version >= 4 && field.variants !== undefined) {
       const variants = asObject(field.variants, `${fieldPath}.variants`)
       const cases = asObject(variants.cases, `${fieldPath}.variants.cases`)
       if (Object.keys(cases).length > MAX_OBJECT_PROPERTIES) throw new Error(`Invalid ${fieldPath}.variants.cases: expected at most ${MAX_OBJECT_PROPERTIES} cases.`)
@@ -1872,7 +1875,7 @@ function expandConfigReferences(input: Record<string, unknown>, path: string, ve
         const properties = asObject(variant.properties, `${variantPath}.properties`)
         if (Object.keys(properties).length > MAX_OBJECT_PROPERTIES) throw new Error(`Invalid ${variantPath}.properties: expected at most ${MAX_OBJECT_PROPERTIES} properties.`)
         return { ...variant, properties: Object.fromEntries(Object.entries(properties).map(([key, child]) =>
-          [key, expand(child, `${variantPath}.properties.${key}`, chain, 'property')])) }
+          [key, expand(child, `${variantPath}.properties.${key}`, chain, context === 'nestedItem' ? 'leafProperty' : 'property')])) }
       }
       result.variants = { ...variants, cases: Object.fromEntries(Object.entries(cases).map(([name, variant]) =>
         [name, expandVariant(variant, `${fieldPath}.variants.cases.${name}`)])),
@@ -1967,46 +1970,73 @@ function normalizeConfigSummaries(
         try { decodePluginConfigSummaryPath(propertyPath) } catch (error) {
           throw new Error(`Invalid ${partPath}.path: ${(error as Error).message}`)
         }
-        if (part.format !== undefined && part.format !== 'raw' && part.format !== 'choiceTitle') {
-          throw new Error(`Invalid ${partPath}.format: expected raw or choiceTitle.`)
+        if (part.format !== undefined && part.format !== 'raw' && part.format !== 'choiceTitle'
+          && !(part.format === 'count' && version === 5)) {
+          throw new Error(`Invalid ${partPath}.format: expected raw, choiceTitle${version === 5 ? ' or count' : ''}.`)
         }
         return { path: propertyPath, ...(part.format === undefined ? {} : { format: part.format }) }
       }),
     }
   }
-  const fieldViews: Record<string, { summary: string; itemSummary?: never } | { itemSummary: string; summary?: never }> = createPropertyMap()
+  const declarations = (object: PluginConfigFixedObjectField, property: string): PluginConfigObjectPropertyField[] =>
+    objectPropertyDeclarations(object.properties, object.variants).flatMap((properties) => {
+      const child = ownProperty(properties, property)
+      return child === undefined ? [] : [child]
+    })
+  const summaryReference = (raw: unknown, object: PluginConfigFixedObjectField, referencePath: string): string => {
+    const name = nonEmptyString(raw, referencePath)
+    const summary = ownProperty(summaries, name)
+    if (!summary) throw new Error(`Invalid ${referencePath}: unknown summary.`)
+    for (const part of summary.parts) {
+      const children = declarations(object, decodePluginConfigSummaryPath(part.path))
+      const count = part.format === 'count'
+      if (children.length === 0 || children.some((child) => count ? child.type !== 'array'
+        : child.type === 'array' || child.type === 'object')) {
+        throw new Error(`Invalid ${referencePath}: summary path "${part.path}" must name a declared ${count ? 'array' : 'scalar'} property.`)
+      }
+    }
+    return name
+  }
+  const fieldViews: NonNullable<PluginConfigPresentation['fieldViews']> = createPropertyMap()
   for (const [key, raw] of Object.entries(input.fieldViews === undefined ? {} : asObject(input.fieldViews, `${path}.fieldViews`))) {
     const viewPath = `${path}.fieldViews.${key}`
     const field = ownProperty(fields, key)
     const view = asObject(raw, viewPath)
-    assertAllowedKeys(view, viewPath, ['summary', 'itemSummary'])
+    assertAllowedKeys(view, viewPath, ['summary', 'itemSummary', ...(version === 5 ? ['propertyViews'] : [])])
     const itemSummary = Object.hasOwn(view, 'itemSummary')
-    if (itemSummary === Object.hasOwn(view, 'summary')) {
-      throw new Error(`Invalid ${viewPath}: expected exactly one summary reference.`)
+    const summary = Object.hasOwn(view, 'summary')
+    if ((summary && itemSummary) || (!summary && !itemSummary && view.propertyViews === undefined)) {
+      throw new Error(`Invalid ${viewPath}: expected a summary reference.`)
     }
-    const objectField = itemSummary
-      ? field?.type === 'array' && field.items.type === 'object' ? field.items : undefined
-      : field?.type === 'object' ? field : undefined
-    if (!objectField?.properties) {
+    const object = field?.type === 'array' ? field.items : field
+    if (object?.type !== 'object' || !object.properties || (summary && field?.type !== 'object') || (itemSummary && field?.type !== 'array')) {
       throw new Error(`Invalid ${viewPath}: summary requires a declared fixed object${itemSummary ? ' array item' : ' field'}.`)
     }
-    const name = nonEmptyString(itemSummary ? view.itemSummary : view.summary, `${viewPath}.${itemSummary ? 'itemSummary' : 'summary'}`)
-    const summary = ownProperty(summaries, name)
-    if (!summary) throw new Error(`Invalid ${viewPath}.${itemSummary ? 'itemSummary' : 'summary'}: unknown summary.`)
-    for (const part of summary.parts) {
-      const propertyName = decodePluginConfigSummaryPath(part.path)
-      const declarations = [objectField.properties,
-        ...Object.values(objectField.variants?.cases ?? {}).map((variant) => variant.properties),
-        ...(objectField.variants?.otherwise === undefined ? [] : [objectField.variants.otherwise.properties])]
-        .flatMap((properties) => {
-          const property = ownProperty(properties, propertyName)
-          return property === undefined ? [] : [property]
-        })
-      if (declarations.length === 0 || declarations.some((property) => property.type === 'array' || property.type === 'object')) {
-        throw new Error(`Invalid ${viewPath}: summary path "${part.path}" must name a declared scalar property.`)
+    const propertyViews: Record<string, { itemSummary: string }> = createPropertyMap()
+    if (view.propertyViews !== undefined) {
+      const viewsPath = `${viewPath}.propertyViews`
+      const entries = Object.entries(asObject(view.propertyViews, viewsPath))
+      if (entries.length > MAX_OBJECT_PROPERTIES) throw new Error(`Invalid ${viewsPath}: expected at most ${MAX_OBJECT_PROPERTIES} properties.`)
+      for (const [property, rawChild] of entries) {
+        const childPath = `${viewsPath}.${property}`
+        const childView = asObject(rawChild, childPath)
+        assertAllowedKeys(childView, childPath, ['itemSummary'])
+        const children = declarations(object, property)
+        if (children.length === 0) throw new Error(`Invalid ${childPath}: unknown property.`)
+        const name = nonEmptyString(childView.itemSummary, `${childPath}.itemSummary`)
+        for (const child of children) {
+          if (child.type !== 'array' || child.items.type !== 'object' || !child.items.properties) {
+            throw new Error(`Invalid ${childPath}: itemSummary requires a fixed object array property.`)
+          }
+          summaryReference(name, child.items, `${childPath}.itemSummary`)
+        }
+        propertyViews[property] = { itemSummary: name }
       }
     }
-    fieldViews[key] = itemSummary ? { itemSummary: name } : { summary: name }
+    const nestedViews = view.propertyViews === undefined ? {} : { propertyViews }
+    if (summary) fieldViews[key] = { summary: summaryReference(view.summary, object, `${viewPath}.summary`), ...nestedViews }
+    else if (itemSummary) fieldViews[key] = { itemSummary: summaryReference(view.itemSummary, object, `${viewPath}.itemSummary`), ...nestedViews }
+    else fieldViews[key] = { propertyViews }
   }
   return {
     ...(input.summaries === undefined ? {} : { summaries }),
@@ -2136,7 +2166,7 @@ export function normalizePluginConfigDefinition(
   const commonDefinitions = createPropertyMap<PluginConfigSchemaField>()
   const common = normalizeConfigProfile(platformConfigSource(input, undefined, path), path, owner, commonDefinitions, allSupportedPlatformsDeclared)
   facts.definitionSuggestions.push(...configSuggestions(Object.values(commonDefinitions)))
-  facts.hasPropertyPlatformOnly ||= scanConfigSource({ definitions: commonDefinitions }).hasPropertyPlatformOnly
+  mergeConfigSourceSchemaFacts(facts, scanConfigSource({ definitions: commonDefinitions }))
   for (const [field, schema] of Object.entries(selectConfigProfile(common).fields)) {
     const fieldPath = `${path}.fields.${field}`
     assertChoices(schema, fieldPath)
@@ -2156,7 +2186,7 @@ export function normalizePluginConfigDefinition(
       const branchDefinitions = createPropertyMap<PluginConfigSchemaField>()
       const compiled = normalizeConfigProfile(platformConfigSource(input, platform, path), branchPath, owner, branchDefinitions)
       facts.definitionSuggestions.push(...configSuggestions(Object.values(branchDefinitions)))
-      facts.hasPropertyPlatformOnly ||= scanConfigSource({ definitions: branchDefinitions }).hasPropertyPlatformOnly
+      mergeConfigSourceSchemaFacts(facts, scanConfigSource({ definitions: branchDefinitions }))
       for (const [field, schema] of Object.entries(common.fields)) {
         if ('sensitive' in schema && schema.sensitive === true && compiled.fields[field]?.sensitive !== true) {
           throw new Error(`Invalid ${branchPath}.fields.${field}: a platform cannot weaken common sensitive protection.`)
@@ -2173,7 +2203,7 @@ export function normalizePluginConfigDefinition(
     schemaVersion: 5, fields: common.fields, presentation: common.presentation,
     ...(input.platforms === undefined ? {} : { platforms }),
   }
-  facts.hasPropertyPlatformOnly ||= scanConfigSource(definition).hasPropertyPlatformOnly
+  mergeConfigSourceSchemaFacts(facts, scanConfigSource(definition))
   setConfigSourceFacts(definition, facts)
   return definition
 }
@@ -2188,24 +2218,27 @@ function completeConfigProfile(
     presentation: profile === undefined ? definition.presentation : profile.presentation }
 }
 
-/** Work on a copy so that common selection never alters the platform baseline. */
-function stripPlatformOnlyObjectProperties(field: PluginConfigObjectField): PluginConfigObjectField {
-  if (field.properties === undefined || !objectPropertyDeclarations(field.properties, field.variants)
-    .some((properties) => Object.values(properties).some((child) => 'platformOnly' in child && child.platformOnly === true))) {
-    return field
-  }
-  const result = structuredClone(field)
+function hasPlatformOnlyObjectProperties(field: PluginConfigFixedObjectField): boolean {
+  return objectPropertyDeclarations(field.properties, field.variants).some((properties) => Object.values(properties).some((child) =>
+    ('platformOnly' in child && child.platformOnly === true)
+    || (child.type === 'array' && child.items.type === 'object' && hasPlatformOnlyObjectProperties(child.items))))
+}
+
+/** Keep removal evidence on the exact common-view node consulted by nested value validation. */
+function stripClonedObjectProperties(result: PluginConfigFixedObjectField): void {
   const strip = (properties: Record<string, PluginConfigObjectPropertyField>): ReadonlySet<string> => {
     const removed = new Set<string>()
     for (const [name, child] of Object.entries(properties)) {
       if ('platformOnly' in child && child.platformOnly === true) {
         removed.add(name)
         delete properties[name]
+      } else if (child.type === 'array' && child.items.type === 'object') {
+        stripClonedObjectProperties(child.items)
       }
     }
     return removed
   }
-  const common = strip(result.properties!)
+  const common = strip(result.properties)
   const cases = new Map<string, ReadonlySet<string>>()
   for (const [name, variant] of Object.entries(result.variants?.cases ?? {})) {
     cases.set(name, strip(variant.properties))
@@ -2213,7 +2246,7 @@ function stripPlatformOnlyObjectProperties(field: PluginConfigObjectField): Plug
   const otherwise = result.variants?.otherwise === undefined ? undefined : strip(result.variants.otherwise.properties)
   strippedPlatformOnlyProperties.set(result, { common, cases, otherwise })
 
-  const groups = objectPropertyDeclarations(result.properties!, result.variants)
+  const groups = objectPropertyDeclarations(result.properties, result.variants)
   const exists = (name: string): boolean => groups.some((properties) => Object.hasOwn(properties, name))
   for (const properties of groups) {
     for (const child of Object.values(properties)) {
@@ -2227,6 +2260,13 @@ function stripPlatformOnlyObjectProperties(field: PluginConfigObjectField): Plug
   if (result.suggestions !== undefined && !result.suggestions.targets.some(exists)) {
     delete result.suggestions
   }
+}
+
+/** Work on a copy so that common selection never alters the platform baseline. */
+function stripPlatformOnlyObjectProperties(field: PluginConfigObjectField): PluginConfigObjectField {
+  if (field.properties === undefined || !hasPlatformOnlyObjectProperties(field)) return field
+  const result = structuredClone(field)
+  stripClonedObjectProperties(result)
   return result
 }
 

@@ -189,7 +189,25 @@ describe('aw dev eval commands', () => {
     const fixture = await createWorkspace()
     const manifestPath = path.join(fixture.ownerRoot, '.agents-plugin', 'plugin.json')
     const pluginManifest = await fs.readJson(manifestPath)
-    pluginManifest.artifacts = { configKeys: ['mode'] }
+    const defaultPool = { scope: 'strict', candidates: [{ executor: 'native', model: 'example' }] }
+    const subagentCommands = [{ key: 'external', models: [{ id: 'example', efforts: ['high', 'max'] }] }]
+    pluginManifest.config.schemaVersion = 5
+    pluginManifest.config.fields.defaultPool = { type: 'object', properties: {
+      scope: { type: 'string', required: true },
+      candidates: { type: 'array', required: true, validation: { minItems: 1 }, items: {
+        type: 'object', properties: { executor: { type: 'string', required: true }, model: { type: 'string' } },
+        additionalProperties: false,
+      } },
+    }, additionalProperties: false }
+    pluginManifest.config.fields.subagentCommands = { type: 'array', items: {
+      type: 'object', properties: {
+        key: { type: 'string', required: true },
+        models: { type: 'array', items: { type: 'object', properties: {
+          id: { type: 'string', required: true }, efforts: { type: 'array', items: { type: 'string' } },
+        }, additionalProperties: false } },
+      }, additionalProperties: false,
+    } }
+    pluginManifest.artifacts = { configKeys: ['mode', 'defaultPool', 'subagentCommands'] }
     pluginManifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } }
     await fs.writeJson(manifestPath, pluginManifest, { spaces: 2 })
     await fs.outputFile(path.join(fixture.ownerRoot, 'scripts', 'render.mjs'), [
@@ -201,7 +219,7 @@ describe('aw dev eval commands', () => {
       '    "SKILL.md": {text:"---\\nname: configured-skill\\ndescription: Inspect deterministic configured content.\\n---\\nRead render.json.\\n"},',
       '    "README.md": {text:"Inspect deterministic configured content.\\n"},',
       '    "agents/openai.yaml": {text:"policy:\\n  allow_implicit_invocation: true\\n"},',
-      '    "render.json": {text:JSON.stringify({ mode: context.config.values.mode })},',
+      '    "render.json": {text:JSON.stringify(context.config.values)},',
       '  } },',
       '}] : [];',
       'process.stdout.write(JSON.stringify({version:3,components,omitted:[],unmet:[]}));',
@@ -216,11 +234,12 @@ describe('aw dev eval commands', () => {
     await fs.writeJson(path.join(fixture.evalRoot, 'manifest.json'), {
       version: 1,
       defaults: { profile: 'local' },
-      profiles: { local: { platform: 'codex', scope: 'project', plugins: { 'eval-owner': { mode: 'profile-value' } } } },
+      profiles: { local: { platform: 'codex', scope: 'project', plugins: { 'eval-owner': { mode: 'profile-value', subagentCommands } } } },
       suites: [{ id: 'configured', kind: 'trigger', cases: 'cases.json' }],
     })
     const configFile = path.join(fixture.outputRoot, 'config.json')
-    await fs.writeJson(configFile, { 'eval-owner': { mode: 'explicit-value' } })
+    const overrides = { mode: 'explicit-value', defaultPool }
+    await fs.writeJson(configFile, { 'eval-owner': overrides })
     const output = path.join(fixture.outputRoot, 'configured')
     const io = capture()
     const args = [
@@ -229,14 +248,21 @@ describe('aw dev eval commands', () => {
     ]
     expect(await runCli(args, { cwd: fixture.root, env: fixture.env, io: io.io }), io.stdout()).toBe(0)
     expect(await fs.readJson(path.join(output, 'workspace', 'subject', '.agents', 'skills', 'configured-skill', 'render.json')))
-      .toEqual({ mode: 'explicit-value' })
+      .toEqual({ ...overrides, subagentCommands })
     const sourceBindingPath = JSON.parse(io.stdout()).data.sourceBindingPath as string
-    expect((await fs.readJson(sourceBindingPath)).profile.config).toEqual({ 'eval-owner': { mode: 'explicit-value' } })
+    expect((await fs.readJson(sourceBindingPath)).profile.config).toEqual({ 'eval-owner': overrides })
     const workspaceContext = await createAwSourceBindingWorkspaceValidationContext(fixture.root)
     expect((await validateAwSourceBindingForWorkspace({
       bindingPath: sourceBindingPath, cwd: fixture.root, context: workspaceContext,
       expectedSubject: { plugin: 'eval-owner', skill: 'owner-skill', suite: 'configured' },
     })).state).toBe('verified')
+
+    await fs.writeJson(configFile, { 'eval-owner': { defaultPool: { ...defaultPool, candidates: [] } } })
+    const invalid = capture()
+    expect(await runCli(args.map((arg) => arg === output ? `${output}-invalid` : arg), {
+      cwd: fixture.root, env: fixture.env, io: invalid.io,
+    })).toBe(1)
+    expect(await fs.pathExists(`${output}-invalid`)).toBe(false)
 
     await fs.writeJson(configFile, { 'eval-owner': { token: 'never-expose-this-token' } })
     const sensitive = capture()

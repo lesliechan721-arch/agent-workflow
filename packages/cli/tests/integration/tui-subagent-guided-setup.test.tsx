@@ -22,7 +22,9 @@ import { readPluginManifest } from '../../src/utils/manifest.js';
 import { resolvePluginConfigStorePath } from '../../src/utils/plugin-config.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
-import { focusAction, input, nextTurn, confirmReview } from '../helpers/tui-console-app-input.js';
+import {
+  chooseConfigProfile, chooseConfigSave, confirmReview, focusAction, input, nextTurn,
+} from '../helpers/tui-console-app-input.js';
 import { createCodexNativeTestRuntime } from '../helpers/write-command-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
@@ -358,21 +360,24 @@ it.skipIf(process.platform === 'win32')('installs the real zero-required Guide w
   const registry = [{ key: 'historical-fixture', adapter: 'codex', modelsPolicy: 'override',
     models: [{ id: 'fixture-external' }] }];
   await f.set(guide, 'subagentCommands', registry);
-  await f.set(guide, 'defaultCandidates', [{ executor: 'historical-fixture' }], 'antigravity');
-  await f.set(advisor, 'advisorCandidates', [{ executor: 'historical-fixture' }], 'antigravity');
+  const historicalPool = { scope: 'strict', candidates: [{ executor: 'historical-fixture' }] };
+  await f.set(guide, 'defaultPool', historicalPool, 'antigravity');
+  await f.set(advisor, 'advisorPool', historicalPool, 'antigravity');
   await f.run(['target', 'set', 'codex', '--context', 'user']);
   await f.set(guide, 'subagentCommands', []);
-  const activeOverride = [{ executor: 'native', model: 'fixture-main', reasoningEffort: 'low' }];
-  await f.set(guide, 'defaultCandidates', activeOverride, 'codex');
+  const activeOverride = {
+    scope: 'prefer', candidates: [{ executor: 'native', model: 'fixture-main', reasoningEffort: 'low' }],
+  };
+  await f.set(guide, 'defaultPool', activeOverride, 'codex');
   const inactiveStatus = await f.status();
   expect(inactiveStatus.diagnostics.filter(({ code, subject }) =>
     subject?.target === 'antigravity' && ['requiredConfigMissing', 'configInvalid', 'invalidConfig'].includes(code))).toEqual([]);
-  const historical = await f.get(advisor, 'advisorCandidates', 'antigravity');
+  const historical = await f.get(advisor, 'advisorPool', 'antigravity');
   expect(historical).toMatchObject({ fields: [expect.objectContaining({
-    key: 'advisorCandidates', storedValue: [{ executor: 'historical-fixture' }], canUnset: true,
+    key: 'advisorPool', storedValue: historicalPool, canUnset: true,
   })] });
-  const denied = await f.invoke(['plugin', 'config', 'set', advisor, 'advisorCandidates', '--platform', 'antigravity',
-    '--context', 'user', '--value-json', '[{"executor":"native"}]']);
+  const denied = await f.invoke(['plugin', 'config', 'set', advisor, 'advisorPool', '--platform', 'antigravity',
+    '--context', 'user', '--value-json', JSON.stringify({ scope: 'strict', candidates: [{ executor: 'native' }] })]);
   expect(denied.exitCode).toBe(3);
   expect(denied.parseJsonStdout()).toMatchObject({ status: 'blocked',
     diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'configPlatformNotEnabled' })]) });
@@ -384,17 +389,85 @@ it.skipIf(process.platform === 'win32')('installs the real zero-required Guide w
   await focusAction(residue.screen, '历史残留层（1 个）');
   await input(residue.screen, '\r');
   await waitFrame(residue.screen, '重置Antigravity');
-  expect(residue.screen.lastFrame()).toContain('defaultCandidates');
+  expect(residue.screen.lastFrame()).toContain('defaultPool');
   expect(residue.screen.lastFrame()).not.toContain('historical-fixture');
   await input(residue.screen, '\r');
   await vi.waitFor(() => expect(residue.controller.snapshot.router.current.route.name).toBe('review'));
   await confirmReview(residue.screen, residue.controller);
   await vi.waitFor(async () => expect((await fs.readJson(f.store(guide))).platforms.antigravity).toBeUndefined(), { timeout: 25_000 });
   expect((await fs.readJson(f.store(guide))).platforms.codex).toEqual({
-    defaultCandidates: activeOverride,
+    defaultPool: activeOverride,
   });
   await f.run(['plugin', 'config', 'reset', advisor, '--context', 'user', '--platform', 'antigravity', '--yes']);
   expect(await fs.pathExists(f.store(advisor))).toBe(false);
+}, 120_000);
+
+// Test Value Gate: use the shipped Explore editor and the Guide's executor
+// registry/provider together, then verify what the selected host receives.
+it.skipIf(process.platform === 'win32')('applies a nested Explore pool chosen from the Guide model directory', async () => {
+  const f = await fixture();
+  await f.set(guide, 'subagentCommands', [{ key: 'pool-codex', adapter: 'codex' }]);
+  await f.run(['plugin', 'install', explorer, '--scope', 'user', '--yes']);
+  const { controller, screen } = await f.mount(explorer);
+  async function choose(label: string): Promise<void> {
+    await waitFrame(screen, label);
+    await focusAction(screen, label);
+    await input(screen, '\r');
+  }
+
+  await choose('插件设置');
+  await waitFrame(screen, '探索候选池');
+  await chooseConfigProfile(screen, controller, 'antigravity');
+  await waitFrame(screen, 'Antigravity 专用');
+  await choose('探索候选池');
+  await choose('候选池边界');
+  await choose('仅限池内（完全封闭）');
+  await choose('候选列表');
+  await choose('添加一项');
+  await choose('执行器');
+  await choose('pool-codex');
+  await choose('使用此候选草稿');
+  expect(await f.readProbes()).toEqual([]);
+  await choose('选择推荐探索模型组合');
+  await choose('fixture-pro');
+  await choose('high');
+  await waitFrame(screen, 'fixture-pro / high');
+  expect(await f.readProbes()).toEqual(['codex']);
+  await choose('适用条件');
+  const useWhen = '核对调用顺序';
+  await input(screen, useWhen, '\r', 'c');
+  const rowSummary = `pool-codex / fixture-pro / high / ${useWhen}`;
+  await waitFrame(screen, `01  ${rowSummary}`);
+  await input(screen, 'c');
+  await waitFrame(screen, rowSummary);
+  await input(screen, 'c');
+  await waitFrame(screen, '仅限池内（完全封闭） · 1 项');
+  expect(await fs.pathExists(f.store(explorer))).toBe(false);
+
+  const skillPath = path.join(f.copies.get('agent-explore')!.path, 'skills/explore-facts/SKILL.md');
+  const before = await fs.readFile(skillPath, 'utf8');
+  expect(before).not.toContain(useWhen);
+  await input(screen, 's');
+  // Committing the pool can start another read of the Guide registry.
+  // Retry only when the editor explicitly asks to save again after that read.
+  await vi.waitFor(async () => {
+    if (screen.lastFrame()?.includes('正在读取引用来源，请稍后保存。')) await input(screen, 's');
+    expect(screen.lastFrame()).toContain('已保存，是否更新插件？');
+  }, { timeout: 25_000 });
+  const expected = {
+    scope: 'strict', candidates: [{ executor: 'pool-codex', model: 'fixture-pro', reasoningEffort: 'high', useWhen }],
+  };
+  expect(await f.get(explorer, 'explorePool', 'antigravity')).toMatchObject({
+    fields: [{ key: 'explorePool', storedValue: expected }],
+  });
+  expect((await fs.readJson(f.store(explorer))).platforms).toEqual({ antigravity: { explorePool: expected } });
+  expect(await fs.readFile(skillPath, 'utf8')).toBe(before);
+  await chooseConfigSave(screen, controller, 'apply');
+  await confirmReview(screen, controller);
+  await vi.waitFor(() => expect(controller.snapshot.result?.state, screen.lastFrame()).toBe('succeeded'), { timeout: 25_000 });
+  const applied = await fs.readFile(skillPath, 'utf8');
+  for (const value of ['pool-codex', 'fixture-pro', 'high', useWhen]) expect(applied).toContain(value);
+  expect(await f.readProbes()).toEqual(['codex']);
 }, 120_000);
 
 // Test Value Gate: skip is a filtered output operation, not a target exclusion

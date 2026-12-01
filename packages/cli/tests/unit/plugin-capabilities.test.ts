@@ -126,6 +126,19 @@ describe('plugin capabilities command', () => {
     ]) {
       expect(entries).toContainEqual(expect.objectContaining({ field: `config.fields.<key>.${field}`, requires: expect.stringContaining(capability) }));
     }
+    for (const [field, capability] of [
+      ['config.fields.<key>.properties.<property>.items.variants', 'aw.plugin-config-nested-object-variants.v1'],
+      ['config.fields.<key>.properties.<property>.items.suggestions', 'aw.plugin-config-nested-object-suggestions.v1'],
+      ['config.fields.<key>.properties.<property>.items.properties.<leaf>.platformOnly', 'aw.plugin-config-platform-only.v3'],
+      ['config.presentation.fieldViews.<key>.propertyViews', 'aw.plugin-config-summary.v3'],
+      ['config.presentation.summaries.<name>.parts[].format', 'aw.plugin-config-summary.v3'],
+    ]) {
+      expect(entries).toContainEqual(expect.objectContaining({ field, requires: expect.stringContaining(capability) }));
+    }
+    expect(entries).toContainEqual(expect.objectContaining({
+      field: 'config.presentation.summaries.<name>.parts[].format', acceptedValues: ['raw', 'choiceTitle', 'count'],
+    }));
+    expect(output.stderr()).toBe('');
     expect(entries).toContainEqual(expect.objectContaining({
       field: 'config.presentation.summaries.<name>.omitMissing',
       requires: expect.stringContaining('aw.plugin-config-summary.v2'),

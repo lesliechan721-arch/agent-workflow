@@ -11,6 +11,7 @@ import {
   PLATFORM_TARGETS,
   type PlatformTarget,
   type PluginConfigObject,
+  type PluginConfigObjectPropertyValue,
   type PluginConfigScalar,
   type PluginConfigScalarArray,
   type PluginConfigScalarObject,
@@ -58,9 +59,13 @@ function isConfigScalar(value: unknown): value is PluginConfigScalar {
     || (typeof value === 'number' && Number.isFinite(value))
 }
 
-function assertConfigScalarArray(value: unknown[], field: string): PluginConfigScalarArray {
+function isDenseConfigArray(value: unknown[]): boolean {
   const keys = Object.keys(value)
-  if (keys.length === value.length && keys.every((key, index) => key === String(index))) {
+  return keys.length === value.length && keys.every((key, index) => key === String(index))
+}
+
+function assertConfigScalarArray(value: unknown[], field: string): PluginConfigScalarArray {
+  if (isDenseConfigArray(value)) {
     if (value.every((item): item is string => typeof item === 'string')) return value
     if (value.every((item): item is boolean => typeof item === 'boolean')) return value
     if (value.every((item): item is number => typeof item === 'number' && Number.isFinite(item))) return value
@@ -79,12 +84,32 @@ function assertConfigScalarObject(value: Record<string, unknown>, field: string)
   return Object.fromEntries(Object.entries(result).sort(([left], [right]) => compareText(left, right)))
 }
 
+type NestedConfigObject = Extract<PluginConfigObjectPropertyValue, Record<string, unknown>[]>[number]
+
+function assertConfigObject(value: Record<string, unknown>, field: string, allowNestedObjectArrays: false): NestedConfigObject
+function assertConfigObject(value: Record<string, unknown>, field: string, allowNestedObjectArrays: true): PluginConfigObject
+function assertConfigObject(value: Record<string, unknown>, field: string, allowNestedObjectArrays: boolean): PluginConfigObject {
+  const result: PluginConfigObject = {}
+  for (const [key, child] of Object.entries(value)) {
+    if (dangerousConfigKeys.has(key)) {
+      throw new Error(`Review profile config field "${field}" has an invalid object value.`)
+    }
+    if (isConfigScalar(child)) result[key] = child
+    else if (Array.isArray(child)) {
+      if (allowNestedObjectArrays && isDenseConfigArray(child) && child.every(isRecord)) {
+        result[key] = child.map((item) => assertConfigObject(item, field, false))
+      } else result[key] = assertConfigScalarArray(child, field)
+    } else if (isRecord(child)) result[key] = assertConfigScalarObject(child, field)
+    else throw new Error(`Review profile config field "${field}" has an invalid object value.`)
+  }
+  return Object.fromEntries(Object.entries(result).sort(([left], [right]) => compareText(left, right)))
+}
+
 function assertConfigValueShape(value: unknown, field: string): PluginConfigValue {
   if (typeof value === 'string' || typeof value === 'boolean') return value
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (Array.isArray(value)) {
-    const keys = Object.keys(value)
-    if (keys.length !== value.length || keys.some((key, index) => key !== String(index))) {
+    if (!isDenseConfigArray(value)) {
       throw new Error(`Review profile config field "${field}" has an invalid array value.`)
     }
     const items = value.map((item) => {
@@ -102,17 +127,7 @@ function assertConfigValueShape(value: unknown, field: string): PluginConfigValu
   if (!isRecord(value)) {
     throw new Error(`Review profile config field "${field}" has an invalid value.`)
   }
-  const result: PluginConfigObject = {}
-  for (const [key, child] of Object.entries(value)) {
-    if (dangerousConfigKeys.has(key)) {
-      throw new Error(`Review profile config field "${field}" has an invalid object value.`)
-    }
-    if (isConfigScalar(child)) result[key] = child
-    else if (Array.isArray(child)) result[key] = assertConfigScalarArray(child, field)
-    else if (isRecord(child)) result[key] = assertConfigScalarObject(child, field)
-    else throw new Error(`Review profile config field "${field}" has an invalid object value.`)
-  }
-  return Object.fromEntries(Object.entries(result).sort(([left], [right]) => compareText(left, right)))
+  return assertConfigObject(value, field, true)
 }
 
 export function normalizeReviewProfileConfig(value: unknown): ReviewProfileConfig {

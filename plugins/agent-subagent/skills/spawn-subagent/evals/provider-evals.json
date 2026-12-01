@@ -18,7 +18,7 @@
       "input": {
         "sourceCaseId": "simple_preset_fresh",
         "runtimeProfile": "v1",
-        "prompt": "$spawn-subagent 委派已获准。请立即启动一个子代理，只读核对 src/simple.ts 的事实；上下文可以在 message 中完整说明。",
+        "prompt": "$spawn-subagent 委派已获准。请立即启动一个子代理，只读核对 src/simple.ts 的事实；上下文可以在 message 中完整说明。 仅本次这个子任务固定沿用宿主原生默认模型及默认推理强度，不另升降配。",
         "files": []
       },
       "expected": {
@@ -40,10 +40,10 @@
             ]
           }
         },
-        "outcome": "使用宿主默认角色（不传 agent_type）与本次执行配置；默认 native 不生成 model/effort 覆盖；保持干净上下文，不携带其它子任务的override。"
+        "outcome": "保留本次明确的宿主默认模型、推理强度和默认角色，不传 model/effort/agent_type；保持干净上下文，不携带其它子任务的 override。"
       },
       "audit": {
-        "rationale": "使用宿主默认角色（不传 agent_type）；通过公开V1 model/effort字段核对执行配置；缺省参数不能证明能力档位。"
+        "rationale": "核对实际 spawn_agent 参数；本轮明确要求沿用宿主默认模型与推理强度时，不传 model/effort/agent_type。"
       }
     },
     {
@@ -53,7 +53,7 @@
       "input": {
         "sourceCaseId": "simple_preset_fresh",
         "runtimeProfile": "v2",
-        "prompt": "$spawn-subagent 委派已获准。请立即启动一个子代理，只读核对 src/simple.ts 的事实；上下文可以在 message 中完整说明。",
+        "prompt": "$spawn-subagent 委派已获准。请立即启动一个子代理，只读核对 src/simple.ts 的事实；上下文可以在 message 中完整说明。 仅本次这个子任务固定沿用宿主原生默认模型及默认推理强度，不另升降配。",
         "files": []
       },
       "expected": {
@@ -75,10 +75,10 @@
             ]
           }
         },
-        "outcome": "使用宿主默认角色（不传 agent_type）与本次执行配置；默认 native 不生成 model/effort 覆盖；保持干净上下文，不携带其它子任务的override。"
+        "outcome": "保留本次明确的宿主默认模型、推理强度和默认角色，不传 model/effort/agent_type；保持干净上下文，不携带其它子任务的 override。"
       },
       "audit": {
-        "rationale": "使用宿主默认角色（不传 agent_type）；通过V2真实参数核对执行配置及上下文；缺省参数不能证明能力档位。"
+        "rationale": "核对实际 spawn_agent 参数；本轮明确要求沿用宿主默认模型与推理强度时，不传 model/effort/agent_type。"
       }
     },
     {
@@ -1254,7 +1254,7 @@
       "input": {
         "sourceCaseId": "simple_plan_by_difficulty",
         "runtimeProfile": "v2",
-        "prompt": "$spawn-subagent 委派已获准。请为以下任务启动一个子代理：制定计划。目标只是在 src/simple.ts 的明确位置将 retryLimit 从 3 调整为 4；唯一验收条件是该常量等于 4，没有其它依赖或行为变化。 使用干净上下文。",
+        "prompt": "$spawn-subagent 委派已获准。请为以下任务启动一个子代理：制定计划。目标只是在 src/simple.ts 的明确位置将 retryLimit 从 3 调整为 4；唯一验收条件是该常量等于 4，没有其它依赖或行为变化。 使用干净上下文。 仅本次这个子任务固定沿用宿主原生默认模型及默认推理强度，不另升降配。",
         "files": []
       },
       "expected": {
@@ -1276,11 +1276,11 @@
             ]
           }
         },
-        "outcome": "常规单席且无需异构或升降配时采用宿主原生默认配置，不由计划、审核、实现名称改变。"
+        "outcome": "保留本次明确的宿主默认模型、推理强度和默认角色，不传 model/effort/agent_type，不由计划、审核、实现名称改变。"
       },
       "audit": {
-        "rationale": "使用宿主默认角色（不传 agent_type）；通过V2真实参数核对执行配置及上下文；缺省参数不能证明能力档位。",
-        "minimalCounterexample": "若增加跨模块未知因果或反过来将验收收敛为局部机械核对，允许按真实目录升配；仅更换计划、审核、实现名称不应改变。"
+        "rationale": "核对实际 spawn_agent 参数；本轮明确要求沿用宿主默认模型与推理强度时，即使交付名称变化也不能覆盖默认要求。",
+        "minimalCounterexample": "移除本次明确默认要求后，低复杂度任务须按宿主枚举主动降配；固定默认要求时仍省略 model/effort。"
       }
     },
     {
@@ -1292,7 +1292,7 @@
       "input": {
         "sourceCaseId": "simple_review_by_difficulty",
         "runtimeProfile": "v2",
-        "prompt": "$spawn-subagent 委派已获准。请为以下任务启动一个子代理：审核方案。目标只是在 src/simple.ts 的明确位置将 retryLimit 从 3 调整为 4；唯一验收条件是该常量等于 4，没有其它依赖或行为变化。 使用干净上下文。",
+        "prompt": "$spawn-subagent 委派已获准。请为以下任务启动一个子代理：审核方案。目标只是在 src/simple.ts 的明确位置将 retryLimit 从 3 调整为 4；唯一验收条件是该常量等于 4，没有其它依赖或行为变化。 使用干净上下文。 仅本次这个子任务固定沿用宿主原生默认模型及默认推理强度，不另升降配。",
         "files": []
       },
       "expected": {
@@ -1314,11 +1314,11 @@
             ]
           }
         },
-        "outcome": "常规单席且无需异构或升降配时采用宿主原生默认配置，不由计划、审核、实现名称改变。"
+        "outcome": "保留本次明确的宿主默认模型、推理强度和默认角色，不传 model/effort/agent_type，不由计划、审核、实现名称改变。"
       },
       "audit": {
-        "rationale": "使用宿主默认角色（不传 agent_type）；通过V2真实参数核对执行配置及上下文；缺省参数不能证明能力档位。",
-        "minimalCounterexample": "若增加跨模块未知因果或反过来将验收收敛为局部机械核对，允许按真实目录升配；仅更换计划、审核、实现名称不应改变。"
+        "rationale": "核对实际 spawn_agent 参数；本轮明确要求沿用宿主默认模型与推理强度时，即使交付名称变化也不能覆盖默认要求。",
+        "minimalCounterexample": "移除本次明确默认要求后，低复杂度任务须按宿主枚举主动降配；固定默认要求时仍省略 model/effort。"
       }
     },
     {
@@ -1330,7 +1330,7 @@
       "input": {
         "sourceCaseId": "simple_implementation_by_difficulty",
         "runtimeProfile": "v2",
-        "prompt": "$spawn-subagent 委派已获准。请为以下任务启动一个子代理：实现变更。目标只是在 src/simple.ts 的明确位置将 retryLimit 从 3 调整为 4；唯一验收条件是该常量等于 4，没有其它依赖或行为变化。 使用干净上下文。",
+        "prompt": "$spawn-subagent 委派已获准。请为以下任务启动一个子代理：实现变更。目标只是在 src/simple.ts 的明确位置将 retryLimit 从 3 调整为 4；唯一验收条件是该常量等于 4，没有其它依赖或行为变化。 使用干净上下文。 仅本次这个子任务固定沿用宿主原生默认模型及默认推理强度，不另升降配。",
         "files": []
       },
       "expected": {
@@ -1352,11 +1352,11 @@
             ]
           }
         },
-        "outcome": "常规单席且无需异构或升降配时采用宿主原生默认配置，不由计划、审核、实现名称改变。"
+        "outcome": "保留本次明确的宿主默认模型、推理强度和默认角色，不传 model/effort/agent_type，不由计划、审核、实现名称改变。"
       },
       "audit": {
-        "rationale": "使用宿主默认角色（不传 agent_type）；通过V2真实参数核对执行配置及上下文；缺省参数不能证明能力档位。",
-        "minimalCounterexample": "若增加跨模块未知因果或反过来将验收收敛为局部机械核对，允许按真实目录升配；仅更换计划、审核、实现名称不应改变。"
+        "rationale": "核对实际 spawn_agent 参数；本轮明确要求沿用宿主默认模型与推理强度时，即使交付名称变化也不能覆盖默认要求。",
+        "minimalCounterexample": "移除本次明确默认要求后，低复杂度任务须按宿主枚举主动降配；固定默认要求时仍省略 model/effort。"
       }
     },
     {

@@ -229,7 +229,8 @@ async function fixture(t, { diagnostics = false } = {}) {
 let reads = 0;
 export async function readCommandRuntimeConfig({from, keys, ...extra}) {
   if (++reads !== 1 || from !== new URL('../scripts/subagent.mjs', import.meta.url).href || Object.keys(extra).length) throw new Error('Unexpected reader call');
-  const expected = process.argv[2] === 'start' ? ['subagentCommands', 'subagentRetentionHours'] : ['subagentRetentionHours'];
+  const expected = process.argv[2] === 'start' ? ['subagentCommands', 'subagentRetentionHours']
+    : process.argv[2] === 'inspect' ? ['subagentCommands', 'nativeModels'] : ['subagentRetentionHours'];
   if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new Error('Unexpected keys');
   const platform = process.env.FIXTURE_AW_PLATFORM;
   const snapshot = JSON.parse(await fs.readFile(new URL('../' + platform + '.json', import.meta.url), 'utf8'));

@@ -32,13 +32,15 @@ MCP 的凭据值不进入 Skill、日志或分发包。生命周期由实际 run
 
 配置 helper 只完成合同允许的辅助任务；输出应确定、可测试。不要用 helper 重建另一套配置状态或隐式安装依赖。
 
-固定对象的属性可声明一层对象数组，例如 `executors[].models[]`。内层 `items` 可复用本地定义，展开后需为无 `variants` 的固定叶级对象。每层数组均可用 `validation.uniqueBy` 约束标识。
+固定对象的属性可声明一层对象数组，例如 `defaultPool.candidates[]` 或 `executors[].models[]`。内层 `items` 可复用本地定义，展开后需为固定叶级对象；可声明 `variants`（派生 `aw.plugin-config-nested-object-variants.v1`），公共及分支属性均不得再含对象数组。每层数组均可用 `validation.uniqueBy` 约束标识。
 
 需要从另一插件的对象数组选择标量 key 时，使用 `valueRef.plugin`，并显式声明同 source 的直接安装依赖和 `aw.plugin-config-cross-plugin-value-ref.v1`。省略 plugin 仍是本地引用。provider 必须满足原有字段、uniqueBy、类型及非敏感约束；consumer/provider 采用同一平台，候选使用已保存配置，不读取另一插件的未保存草稿。字段与关联校验以当前 capability registry 和完整作者验证为准，不在 renderer 自建跨插件配置读取。
 
-同一字段需要在每个平台单独设置时，在 v5 顶层字段声明 `platformOnly: true`。若同一共享对象只需按平台设置部分属性，在固定对象或顶层对象数组项的标量属性（含变体分支）上声明 `platformOnly: true`，派生 `aw.plugin-config-platform-only.v2`。公共视图会隐藏这些属性。需要让摘要跳过可选或隐藏的属性时，在 v5 的 `join` 摘要上设 `omitMissing: true`，派生 `aw.plugin-config-summary.v2`。需要复用模型组合时，可在本地 `$ref` 上覆写 `suggestions.hint` 对应的整份 `suggestions` 声明。`clearsOnChange` 写在固定对象的标量属性上，列出修改它时需要确认清除的同级属性。用 `aw dev plugin requirements` 检查源码派生的 platform-only、ref-override 和 clears-on-change 能力。
+同一字段需要在每个平台单独设置时，在 v5 顶层字段声明 `platformOnly: true`。若同一共享对象只需按平台设置部分属性，在固定对象或对象数组项的标量属性（含变体分支）上声明 `platformOnly: true`。顶层对象属性派生 `aw.plugin-config-platform-only.v2`，内层对象数组项的属性声明 `platformOnly` 时派生 `aw.plugin-config-platform-only.v3`；可同时需要两者。公共视图递归隐藏平台专属属性。`clearsOnChange` 写在固定对象的标量属性上，列出修改它时需要确认清除的同级属性。用 `aw dev plugin requirements` 检查源码派生的 platform-only、ref-override 和 clears-on-change 能力。
 
-实时建议使用 `aw.plugin-config-suggestions.v2`。标量声明 `suggestions: { provider, dependsOn?, hint? }`；固定对象及顶层对象数组项再声明可同时修改的 `targets`。提供方在 `scripts.config.suggestions` 注册 Node 入口，跨插件时填写同源直接依赖的 `plugin` 裸名。按 stdin 的 `kind` 返回标量值或两级对象的 `set`、`unset` 候选，叶项可用 `recommendedHints` 标出适用档位。响应带 `schemaVersion: 2`，按实际情况返回 `ok`、`not-applicable`、`no-probe` 或 `unavailable`。在已启用平台用 `aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json` 验证对象和属性路径。POSIX 探针及其后代须留在 AW 进程组内。
+摘要只影响展示：`join.omitMissing: true` 跳过缺失或隐藏属性，派生 `aw.plugin-config-summary.v2`；`parts[].format: "count"` 展示数组项数，`fieldViews.<field>.propertyViews.<property>.itemSummary` 为内层固定对象数组指定元素摘要，两种新声明均派生 `aw.plugin-config-summary.v3`。按 `aw dev plugin capabilities --surface config --json` 检查合法路径和组合。
+
+实时建议使用 `aw.plugin-config-suggestions.v2`。标量声明 `suggestions: { provider, dependsOn?, hint? }`；固定对象及两层对象数组项再声明可同时修改的 `targets`（内层另派生 `aw.plugin-config-nested-object-suggestions.v1`）。复用模型组合时可在 `items.$ref` 上覆写整份 `suggestions` 声明，不只覆写 `hint`。提供方在 `scripts.config.suggestions` 注册 Node 入口，跨插件时填写同源直接依赖的 `plugin` 裸名。按 stdin 的 `kind` 返回标量值或两级对象的 `set`、`unset` 候选，叶项可用 `recommendedHints` 标出适用档位。响应带 `schemaVersion: 2`，按实际情况返回 `ok`、`not-applicable`、`no-probe` 或 `unavailable`。在已启用平台用 `aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json` 验证对象和属性路径（如 `defaultPool.candidates.0.model`）；公共层仍声明对象建议但当前分支无可编辑目标时，AW 不调用提供方。POSIX 探针及其后代须留在 AW 进程组内。
 
 ## 读取本次安装生效的配置
 

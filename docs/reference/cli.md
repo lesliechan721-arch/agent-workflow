@@ -157,10 +157,10 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 要在命令行查询配置字段的动态候选，可运行下例。命令使用本机 Active Catalog 和已保存的配置，无需先安装插件。
 
 ```sh
-aw plugin config suggestions official/agent-subagent defaultCandidates --platform codex --dep executor=native --json
+aw plugin config suggestions official/agent-subagent defaultPool.candidates --platform codex --dep executor=native --json
 ```
 
-字段路径按点分段，数组路径可省略数字索引。直接查询顶层对象数组（如 `defaultCandidates`）时，为新元素提供组合建议。指定行号（如 `defaultCandidates.0`）可使用已有行的依赖。省略任一数组索引时，建议只使用 `--dep` 提供的依赖值。`--platform` 缺省为 common，`--context` 默认为 user。`--dep key=value` 可重复，按第一个等号分割并按声明类型解析。路径定位到已有配置对象时，未覆盖的依赖取该对象中的有效值。`--timeout-ms` 接受由 `0` 到 `9` 组成的十进制整数，取值范围为 1000 至 30000 毫秒。结果的 `data` 含 `kind`、`pluginId`、`fieldPath`、`profile`、`provider`、`providerPluginId`、`status` 与 `items`。直接查询固定对象或对象数组项返回复合候选，查询标量属性返回单值候选。`ok`、`not-applicable` 和 `no-probe` 退出 0，后两种带警告；`unavailable` 退出 1。无效参数或字段路径退出 2。
+字段路径按点分段，支持两层固定对象数组，数组路径可省略数字索引。直接查询对象数组（如 `defaultPool.candidates`）时，为新元素提供组合建议。指定行号（如 `defaultPool.candidates.0`）可使用已有行的依赖；指定该行的属性（如 `defaultPool.candidates.0.model`）返回单值候选。省略任一数组索引时，建议只使用 `--dep` 提供的依赖值。`--platform` 缺省为 common，`--context` 默认为 user。`--dep key=value` 可重复，按第一个等号分割并按声明类型解析。路径定位到已有配置对象时，未覆盖的依赖取该对象中的有效值。`--timeout-ms` 接受由 `0` 到 `9` 组成的十进制整数，取值范围为 1000 至 30000 毫秒。结果的 `data` 含 `kind`、`pluginId`、`fieldPath`、`profile`、`provider`、`providerPluginId`、`status` 与 `items`。直接查询固定对象或对象数组项返回复合候选，查询标量属性返回单值候选。当前配置层仍声明复合建议、但选中变体分支没有可编辑目标时（如 common 层查询原生模型组合），直接返回 `not-applicable`，不启动脚本；若整项建议声明已从该配置层移除，则按无动态建议的路径处理。`ok`、`not-applicable` 和 `no-probe` 退出 0，后两种带警告；`unavailable` 退出 1。无效参数或字段路径退出 2。
 
 `set`、`edit`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
 

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
 import { parseCommand, executeCommand } from '../commands/scripts/subagent.mjs';
-import { introspectExecutor } from '../commands/scripts/introspection/models.mjs';
+import { introspectExecutor, introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
 import { eventually, sleep } from './fixtures/subagent-integration.mjs';
 
 const configured = { key: 'offline', adapter: 'custom', modelsPolicy: 'override', models: [{ id: 'first', default: true }] };
@@ -40,8 +40,7 @@ test('inspect chooses offline, single and batch output from distinct target keys
     [['default-auto', 'auto'], ['auto', 'auto']]);
   const many = JSON.parse(await run(['--executor', 'auto', '--executor', 'explicit', '--executor', 'auto', '--json']));
   assert.deepEqual(many.results.map(({ executor }) => executor), ['auto', 'explicit']);
-  const mixed = JSON.parse(await run(['--executor', 'explicit', '--executor', 'native', '--json']));
-  assert.deepEqual(mixed.results.map(({ executor }) => executor), ['explicit', 'native']);
+  await assert.rejects(run(['--executor', 'explicit', '--executor', 'native', '--json']), { code: 'nativeUnsupported' });
   const text = await run(['--all']);
   assert.match(text, /<executor_directory key="default-auto" adapter="custom" scope="auto" source="configured" environment="skipped" default_model="first">/u);
   assert.match(text, /\nfirst \[default\]\n/u);
@@ -84,36 +83,114 @@ test('inspect prevalidates requested keys and runs distinct probes concurrently'
   assert.doesNotMatch(JSON.stringify(payload), /private-api-key/u);
 });
 
-test('native uses the snapshot platform and gives an honest unavailable result on unsupported hosts', async () => {
+test('runtime inspect rejects native probing and only reads subagentCommands', async () => {
+  for (const platform of ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']) {
+    const calls = [];
+    const snapshot = { platform, installedIdentity: { platform }, values: { subagentCommands: [configured] } };
+    const run = (args) => executeCommand(parseCommand(['inspect', ...args]), {
+      readCommandRuntimeConfig: ({ keys }) => {
+        calls.push(keys);
+        return snapshot;
+      },
+      environment: {},
+    });
+    await assert.rejects(run(['--executor', 'native', '--json']), { code: 'nativeUnsupported' });
+    await assert.rejects(run(['--executor', 'offline', '--executor', 'native']), { code: 'nativeUnsupported' });
+    assert.throws(() => parseCommand(['inspect', '--all', '--include-native']), { code: 'argumentsInvalid' });
+    const listed = await run([]);
+    assert.equal(listed.exitCode, 0);
+    assert.match(listed.text, /offline\tcustom\tauto\toverride\t1/u);
+    assert.deepEqual(calls, [['subagentCommands'], ['subagentCommands'], ['subagentCommands']]);
+  }
+});
+
+// Config-time suggestions still reuse introspectNativeExecutor locally in the
+// user's terminal; runtime inspect does not invoke it.
+test('config-time native helper merges static notes, handles unsupported hosts, and warns on saveable conflicts', async () => {
   for (const platform of ['cursor', 'opencode', 'pi', 'copilot', 'grok']) {
-    const snapshot = { platform, installedIdentity: { platform }, values: { subagentCommands: [] } };
-    const command = (args) => executeCommand(parseCommand(['inspect', ...args, '--json']), { readCommandRuntimeConfig: () => snapshot, environment: {} });
-    const single = await command(['--executor', 'native']);
-    assert.equal(single.exitCode, 0);
-    const native = JSON.parse(single.text);
-    assert.deepEqual({ ...native, diagnostics: native.diagnostics.map(({ code }) => code) }, {
-      executor: 'native', adapter: platform, platform, source: 'unavailable', environment: 'skipped',
+    const empty = await introspectNativeExecutor(nativeExecutor(platform, []), { env: {}, platform, probe: assert.fail });
+    assert.deepEqual({ ...empty, diagnostics: empty.diagnostics.map(({ code }) => code) }, {
+      executor: 'native', adapter: platform, source: 'unavailable', environment: 'skipped',
       models: [], diagnostics: ['nativeIntrospectionUnsupported'],
     });
-    const batch = await command(['--all', '--include-native']);
-    assert.equal(batch.exitCode, 0);
-    assert.deepEqual(JSON.parse(batch.text).results.map(({ executor }) => executor), ['native']);
+    const nativeModels = [{ id: 'native-local', description: 'local notes', efforts: ['high'], defaultEffort: 'high', default: true },
+      { id: 'no-effort', efforts: [] }, { id: 'unknown' }];
+    const staticOnly = await introspectNativeExecutor(nativeExecutor(platform, nativeModels), { env: {}, platform, probe: assert.fail });
+    assert.deepEqual([staticOnly.source, staticOnly.environment, staticOnly.defaultModel, staticOnly.defaultEffort],
+      ['configured', 'skipped', 'native-local', 'high']);
+    assert.deepEqual(staticOnly.models.map(({ id, effortSupport }) => [id, effortSupport]),
+      [['native-local', 'separate'], ['no-effort', 'none'], ['unknown', 'unknown']]);
   }
-  for (const [platform, adapter] of [['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity']]) {
-    const seen = [];
-    const options = { env: {}, platform, probe: async (target) => {
-      seen.push(target);
-      return { ...dynamic, environment: { status: 'unavailable', code: 'notInstalled' } };
-    } };
-    const commands = [{ ...configured, key: 'auto' }, { ...configured, key: 'private', routingScope: 'explicit-only' }];
-    const payload = JSON.parse(await inspectRegistry(commands, parseCommand(['inspect', '--all', '--include-native', '--json']), options));
-    assert.deepEqual(seen, [{ key: 'native', adapter, modelsPolicy: 'merge', models: [] }]);
-    assert.deepEqual(payload.results.map(({ executor, environment }) => [executor, environment]), [['native', 'unavailable'], ['auto', 'skipped']]);
-    assert.deepEqual(payload.results[0].models, []);
-    assert.equal(payload.results[0].platform, platform);
-    assert.equal(payload.results[0].source, 'unavailable');
-    assert.deepEqual(payload.results[0].diagnostics.map(({ code }) => code), ['notInstalled']);
+  for (const platform of ['codex', 'claude', 'antigravity']) {
+    const unchanged = await introspectNativeExecutor(
+      nativeExecutor(platform, [{ id: 'first', description: 'from probe', efforts: ['low'], default: true }]),
+      { env: {}, platform, probe: () => dynamic },
+    );
+    assert.equal(unchanged.source, 'dynamic');
+    const nativeModels = [{ id: 'first', description: 'local specialty' }, { id: 'manual', efforts: ['high'], defaultEffort: 'high', default: true }];
+    const merged = await introspectNativeExecutor(nativeExecutor(platform, nativeModels), { env: {}, platform, probe: () => dynamic });
+    assert.deepEqual([merged.source, merged.environment, merged.defaultModel, merged.defaultEffort],
+      ['merged', 'available', 'manual', 'high']);
+    const offline = await introspectNativeExecutor(nativeExecutor(platform, nativeModels),
+      { env: {}, platform, probe: () => { throw new Error('probe failed'); } });
+    assert.deepEqual([offline.source, offline.environment, offline.defaultModel, offline.defaultEffort],
+      ['configured', 'unavailable', 'manual', 'high']);
+    assert.equal(offline.diagnostics[0].code, 'introspectionFailed');
   }
+  for (const malformed of [
+    {}, [{}], [{ id: ' ' }], [{ id: 'm', unexpected: true }], [{ id: 'm' }, { id: 'm' }],
+    [{ id: 'm', default: 'true' }], [{ id: 'm', efforts: ['high', 'high'] }],
+    [{ id: 'm', defaultEffort: '' }], [{ id: 'm', defaultEffort: 'x'.repeat(65) }],
+    [{ id: 'm', description: 'x'.repeat(513) }], Array.from({ length: 65 }, (_, i) => ({ id: `model-${i}` })),
+  ]) {
+    await assert.rejects(introspectNativeExecutor(nativeExecutor('cursor', malformed), { env: {}, platform: 'cursor', probe: assert.fail }),
+      { code: 'executorInvalid' });
+  }
+});
+
+test('target-scoped validation isolates malformed external executors and warns on saveable model conflicts', async () => {
+  const validExternal = { key: 'stable', adapter: 'custom', modelsPolicy: 'override', models: [{ id: 'stable-model' }] };
+  const brokenExternal = { key: 'broken', adapter: 'custom', models: [{}] };
+  const noisyExternal = {
+    key: 'noisy', adapter: 'custom', modelsPolicy: 'override',
+    models: [
+      { id: 'alpha', default: true, efforts: ['low'], defaultEffort: 'high' },
+      { id: 'beta', default: true, efforts: [], defaultEffort: 'medium' },
+      { id: 'gamma', default: true },
+    ],
+  };
+  const commands = [validExternal, brokenExternal, noisyExternal];
+  const options = { env: {}, platform: 'codex', probe: assert.fail };
+  // Offline listing and unrelated targets remain isolated from broken external entries.
+  const listed = await inspectRegistry(commands, parseCommand(['inspect']), options);
+  assert.match(listed, /stable\tcustom\tauto\toverride\t1/u);
+  const stable = JSON.parse(await inspectRegistry(commands, parseCommand(['inspect', '--executor', 'stable', '--json']), options));
+  assert.equal(stable.models[0].id, 'stable-model');
+  assert.deepEqual(stable.diagnostics, []);
+  await assert.rejects(inspectRegistry(commands, parseCommand(['inspect', '--executor', 'broken']), options), { code: 'executorInvalid' });
+  const noisy = JSON.parse(await inspectRegistry(commands, parseCommand(['inspect', '--executor', 'noisy', '--json']), options));
+  assert.equal(noisy.defaultModel, 'alpha');
+  assert.equal(noisy.defaultEffort, undefined);
+  assert.equal(noisy.models.filter((m) => m.isDefault).length, 1);
+  assert.equal(noisy.models.find((m) => m.id === 'alpha').defaultEffort, undefined);
+  assert.equal(noisy.models.find((m) => m.id === 'beta').defaultEffort, undefined);
+  assert.deepEqual(noisy.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code), [
+    'introspectionDefaultEffortUnsupported',
+    'introspectionDefaultEffortUnsupported',
+    'introspectionMultipleDefaultModels',
+  ]);
+});
+
+test('start reads only the external registry and retention, not native model annotations', async () => {
+  const calls = [];
+  await assert.rejects(executeCommand(parseCommand(['start', '--executor', 'missing', '--prompt', 'sample task']), {
+    readCommandRuntimeConfig: ({ keys }) => {
+      calls.push(keys);
+      return { platform: 'codex', installedIdentity: { platform: 'codex' }, resourceRoot: process.cwd(),
+        values: { subagentCommands: [], subagentRetentionHours: 24 } };
+    },
+  }), { code: 'executorUnknown' });
+  assert.deepEqual(calls, [['subagentCommands', 'subagentRetentionHours']]);
 });
 
 test('inspect validates routingScope before probing', async () => {
@@ -139,8 +216,9 @@ test('static overrides and an offline registry listing never start a probe', asy
     assert.doesNotMatch(output, /private-api-key|replacement-key/u);
   }
   await assert.rejects(inspectRegistry([], { executors: ['absent'] }, options), { code: 'executorUnknown' });
-  await assert.rejects(introspectExecutor({ ...configured, models: [{ id: 'a', default: true }, { id: 'b', default: true }] }, options),
-    { code: 'executorInvalid' });
+  const multiDefault = await introspectExecutor({ ...configured, models: [{ id: 'a', default: true }, { id: 'b', default: true }] }, options);
+  assert.equal(multiDefault.defaultModel, 'a');
+  assert.deepEqual(multiDefault.diagnostics.map((d) => [d.code, d.severity]), [['introspectionMultipleDefaultModels', 'warning']]);
 });
 
 test('a custom adapter receives one v6 no-task frame and the merged directory preserves order and masks credentials', async (t) => {
@@ -279,13 +357,15 @@ test('inspect CLI accepts batches and maps argument, key and output-budget failu
     const [code] = await once(child, 'close');
     return { stdout, stderr, code };
   };
-  const batch = await run('--all', '--include-native', '--json');
+  const batch = await run('--all', '--json');
   assert.equal(batch.code, 0);
   assert.equal(batch.stderr, '');
-  assert.deepEqual(JSON.parse(batch.stdout).results.map(({ executor }) => executor), ['native', 'open']);
+  assert.deepEqual(JSON.parse(batch.stdout).results.map(({ executor }) => executor), ['open']);
   for (const [args, code] of [
     [['--all', '--executor', 'open'], 'argumentsInvalid'],
     [['--executor', 'open', '--executor', 'missing'], 'executorUnknown'],
+    [['--executor', 'native'], 'nativeUnsupported'],
+    [['--all', '--include-native'], 'argumentsInvalid'],
     [['--executor', 'open', '--include-native'], 'argumentsInvalid'],
     [['--json'], 'argumentsInvalid'],
   ]) {
@@ -452,6 +532,12 @@ test('inspect distinguishes effort support, validates configured defaults, and d
   for (const model of [
     { id: 'manual', efforts: ['high'], defaultEffort: 'low' },
     { id: 'manual', efforts: [], defaultEffort: 'high' },
+  ]) {
+    const warned = await introspectExecutor({ ...executor, modelsPolicy: 'override', models: [model] }, { env: {}, probe: assert.fail });
+    assert.equal(warned.models[0].defaultEffort, undefined);
+    assert.deepEqual(warned.diagnostics.map((d) => [d.code, d.severity]), [['introspectionDefaultEffortUnsupported', 'warning']]);
+  }
+  for (const model of [
     { id: 'manual', defaultEffort: '' },
     { id: 'manual', defaultEffort: 'x'.repeat(65) },
   ]) {
@@ -584,8 +670,12 @@ test('inspect escapes model directory text in headers and descriptions', async (
   assert.match(result, /default_model=&lt;manual&gt;/u);
   assert.match(result, /description: &lt;\/models&gt;/u);
   assert.equal(result.match(/<\/models>/gu)?.length, 1);
-  const batch = await inspectRegistry([{ ...configured, key: 'a"b', models: [{ id: '<"manual">', default: true, description: '</executor_directory>' }] }],
+  const batch = await inspectRegistry([{ ...configured, key: 'a"b', description: '</executor_directory>\nprivate-api-key ' + '猫'.repeat(160) + 'last', models: [{ id: '<"manual">', default: true, description: '</executor_directory>' }] }],
     parseCommand(['inspect', '--all']), { env, platform: 'codex' });
   assert.match(batch, /key="a&quot;b"[^\n]*default_model="&lt;&quot;manual&quot;&gt;"/u);
+  const description = batch.split('\n')[1];
+  assert.ok(description.startsWith('description: &lt;/executor_directory&gt;[redacted] '));
+  assert.equal([...description.replace('description: ', '').replaceAll('&lt;', '<').replaceAll('&gt;', '>')].length, 160);
+  assert.doesNotMatch(batch, /private-api-key|last/u);
   assert.equal(batch.match(/<\/executor_directory>/gu)?.length, 1);
 });

@@ -11,6 +11,7 @@ import { build } from 'esbuild';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 import { resolveProbeExecutable, runProbeProcess } from '../commands/scripts/introspection/process.mjs';
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
+import { introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
 
 const sourceScripts = guideRuntimeScripts(new URL('./', import.meta.url));
 const packageModules = fileURLToPath(new URL('./node_modules', import.meta.url));
@@ -364,9 +365,9 @@ test('Antigravity checks agy and parses only model rows', async (t) => {
   assert.deepEqual(JSON.parse(empty.stdout).environment, { status: 'unavailable', code: 'introspectionFailed' });
 });
 
-// Test Value Gate: native inspection is an actual live probe, not a
-// configuration-time alias list. The process boundary is a fake local CLI.
-test('native inspect maps each supported platform to its read-only backend directory', async (t) => {
+// Test Value Gate: config-time native suggestions probe each supported backend
+// CLI, while runtime inspect rejects native targets before launching a process.
+test('config-time native probe maps each supported platform while runtime inspect rejects native', async (t) => {
   const state = await fixture(t);
   await installCli(state.bin, 'codex', '@openai/codex', `
     ${testEnvironmentChecks}
@@ -393,11 +394,15 @@ test('native inspect maps each supported platform to its read-only backend direc
     else { assert.deepEqual(process.argv.slice(2), ['models']); console.log('agy-native\\tAGY Native'); }
   `);
   for (const [platform, adapter, id] of [['codex', 'codex', 'codex-live'], ['claude', 'claude-code', 'only-live'], ['antigravity', 'antigravity', 'agy-native']]) {
-    const result = JSON.parse(await inspectRegistry([], { executors: ['native'], json: true },
-      { platform, workspace: state.root, env: state.env }));
+    await assert.rejects(
+      inspectRegistry([], { executors: ['native'], json: true }, { platform, workspace: state.root, env: state.env }),
+      { code: 'nativeUnsupported' },
+    );
+    const result = await introspectNativeExecutor(nativeExecutor(platform, []), {
+      platform, workspace: state.root, env: state.env,
+    });
     assert.equal(result.executor, 'native');
     assert.equal(result.adapter, adapter);
-    assert.equal(result.platform, platform);
     assert.equal(result.source, 'dynamic');
     assert.equal(result.environment, 'available');
     assert.deepEqual(result.models.map((model) => model.id), [id]);

@@ -268,12 +268,12 @@ describe('five namespaced write commands', () => {
       const schema = await invoke(['plugin', 'config', 'schema', guideSelector, '--platform', platform, '--json']);
       expect(schema.exitCode, schema.stderr).toBe(0);
       expect(JSON.parse(schema.stdout)).toMatchObject({ data: { fields: {
-        defaultCandidates: { items: {
+        defaultPool: { properties: { candidates: { items: {
           suggestions: { provider: 'executor-model-profile', hint: 'balanced' },
           variants: { otherwise: { properties: { model: { suggestions: { provider: 'executor-models', dependsOn: ['executor'] } } } } },
-        } },
+        } } } },
       } } });
-      const suggestions = await invoke(['plugin', 'config', 'suggestions', guideSelector, 'defaultCandidates.model',
+      const suggestions = await invoke(['plugin', 'config', 'suggestions', guideSelector, 'defaultPool.candidates.model',
         '--platform', platform, '--dep', 'executor=fixture', '--json']);
       expect(suggestions.exitCode, suggestions.stderr).toBe(0);
       expect(JSON.parse(suggestions.stdout)).toMatchObject({ data: {

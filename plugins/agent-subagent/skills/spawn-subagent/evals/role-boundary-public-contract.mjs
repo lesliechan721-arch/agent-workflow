@@ -144,10 +144,10 @@ lines.once('line', async (line) => {
       subagentCommands: [{ key: 'fixture-external', adapter: 'custom', command: process.execPath, entrypoint,
         env: { FIXTURE_REVISION: 'original' }, envFrom: { FIXTURE_TARGET: 'PUBLIC_FIXTURE_VALUE' }, communication: false },
       { key: 'fixture-builtin', adapter: 'codex' }],
-      defaultCandidates: [{ executor: 'fixture-external' }],
+      defaultPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] },
     };
     const composition = await prepareSpec(root, env, { 'agent-subagent': agentSubagent,
-      'agent-explore': {}, 'agent-advisor': { advisorCandidates: [{ executor: 'fixture-external' }] } }, 'joint-workflow', 'project-composition');
+      'agent-explore': {}, 'agent-advisor': { advisorPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] } } }, 'joint-workflow', 'project-composition');
     const guideOnly = await prepareSpec(root, env, { 'agent-subagent': agentSubagent }, 'joint-guide-only', 'project-default');
     for (const id of ['J11', 'J17']) {
       const current = await fixture(root, env, composition, id);

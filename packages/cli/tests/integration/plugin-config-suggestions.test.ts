@@ -23,7 +23,7 @@ const consumerId = 'team/consumer';
 const config = ['plugin', 'config'];
 const futureSecret = 'future-fixture-secret';
 
-async function fixture() {
+async function fixture(nestedPools = false) {
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = layout.fixtureCwd;
   const root = path.join(cwd, 'catalog');
@@ -46,6 +46,11 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
 } else if (request.provider === 'branch-object') {
   writeFileSync(join(request.cwd, 'branch-provider-ran'), JSON.stringify({ targets: request.targets, dependencyValues: request.dependencyValues }));
   console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ title: 'Model', set: { model: 'sample' }, children: { items: [{ title: 'High', set: { effort: 'high' } }] } }] }));
+} else if (request.provider === 'pool-object' || request.provider === 'pool-model' || request.provider === 'pool-effort') {
+  writeFileSync(join(request.cwd, 'pool-provider-ran'), JSON.stringify({ fieldPath: request.fieldPath, profile: request.profile, targets: request.targets, dependencyValues: request.dependencyValues }));
+  const items = request.provider === 'pool-object' ? [{ title: 'Model', set: { model: 'sample' }, children: { items: [{ title: 'High', set: { reasoningEffort: 'high' } }] } }]
+    : [{ title: 'Option', value: request.provider === 'pool-model' ? 'sample' : 'high' }];
+  console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items }));
 } else if (request.kind === 'object') {
   const targets = request.dependencyValues.executor === 'external' ? ['model', 'remote'] : ['model', 'effort'];
   if (JSON.stringify(request.targets) !== JSON.stringify(targets)) throw Error('Wrong active targets');
@@ -90,6 +95,32 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
       external: { properties: { remote: { type: 'string' as const } } },
     } }, suggestions: { plugin: 'provider', provider, hint, dependsOn: ['executor'], targets: ['model', 'effort', 'remote'] },
   });
+  const poolProperties = (branched = false) => {
+    const branchProperties = (platformOnly: boolean) => ({
+      model: { type: 'string' as const, platformOnly, suggestions: { plugin: 'provider', provider: 'pool-model', dependsOn: ['executor'] } },
+      reasoningEffort: { type: 'string' as const, platformOnly,
+        suggestions: { plugin: 'provider', provider: 'pool-effort', dependsOn: ['executor', 'model'] } },
+    });
+    const candidates = { type: 'array' as const, items: {
+          type: 'object' as const, additionalProperties: false as const,
+          properties: { executor: { type: 'string' as const, clearsOnChange: ['model', 'reasoningEffort'] } },
+          variants: { discriminator: 'executor', missing: 'native', cases: {
+            native: { properties: branchProperties(true) },
+          }, otherwise: { properties: branchProperties(false) } },
+          suggestions: { plugin: 'provider', provider: 'pool-object', dependsOn: ['executor'], targets: ['model', 'reasoningEffort'] },
+    } };
+    return {
+      type: 'object' as const, properties: {
+        scope: { type: 'string' as const, required: true },
+        // A parent property, even a discriminator, is not a new row's dependency.
+        executor: { type: 'string' as const },
+        ...(!branched ? { candidates } : {}),
+      }, ...(branched ? { variants: { discriminator: 'executor', cases: {
+        'parent-external': { properties: { candidates } },
+      }, otherwise: { properties: {} } } } : {}),
+      default: { scope: 'strict', executor: 'parent-external', candidates: [{ executor: 'external', model: 'saved-model' }] },
+    };
+  };
   await createDependencyCatalogSnapshotFixture(root, [
     { name: 'provider', configureManifest(manifest) {
       manifest.scripts = { config: { suggestions: { runner: 'node', path: './scripts/suggestions.mjs' } } };
@@ -137,6 +168,7 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
           }, otherwise: { properties: { model: { type: 'string' }, effort: { type: 'string' } } } },
           suggestions: { plugin: 'provider', provider: 'branch-object', dependsOn: ['executor'], targets: ['model', 'effort'] },
         } },
+        ...(nestedPools ? { defaultPool: poolProperties(), advisorPool: poolProperties(true) } : {}),
         noProbe: { type: 'string', suggestions: { plugin: 'provider', provider: 'no-probe' } },
         skipped: { type: 'string', suggestions: { plugin: 'provider', provider: 'not-applicable' } },
         skippedQuiet: { type: 'string', suggestions: { plugin: 'provider', provider: 'no-probe-quiet' } },
@@ -284,6 +316,61 @@ describe('plugin config suggestions', () => {
     const native = await run('suggestions', consumerId, 'branchProfiles', '--platform', 'codex', '--dep', 'executor=native');
     expect(native, native.stdout).toMatchObject({ exitCode: 0, data: { data: { status: 'ok' } } });
     expect(await fs.readJson(marker)).toEqual({ targets: ['model', 'effort'], dependencyValues: { executor: 'native' } });
+  });
+
+  it('resolves nested object suggestions, resets siblings for new rows, and uses working row dependencies', async () => {
+    const { cwd, env, run, store } = await fixture(true);
+    const marker = path.join(cwd, 'pool-provider-ran');
+    for (const args of [['defaultPool.candidates'], ['defaultPool.candidates', '--dep', 'executor=native'],
+      ['advisorPool.candidates', '--dep', 'executor=native'],
+      ['defaultPool.candidates.0', '--dep', 'executor=native']]) {
+      const result = await run('suggestions', consumerId, ...args);
+      expect(result, result.stdout).toMatchObject({ exitCode: 0, data: {
+        status: 'success', diagnostics: [{ code: 'configSuggestionsNotApplicable', severity: 'warning' }],
+        data: { kind: 'object', status: 'not-applicable', items: [] },
+      } });
+      expect(await fs.pathExists(marker)).toBe(false);
+    }
+
+    const targets = ['model', 'reasoningEffort'];
+    for (const [args, fieldPath, profile, dependencyValues] of [
+      [['defaultPool.candidates.0'], ['defaultPool', 'candidates', 0], 'common', { executor: 'external' }],
+      [['advisorPool.candidates', '--dep', 'executor=external'], ['advisorPool', 'candidates'], 'common', { executor: 'external' }],
+      [['defaultPool.candidates', '--platform', 'codex', '--dep', 'executor=native'], ['defaultPool', 'candidates'], 'codex', { executor: 'native' }],
+    ] as const) {
+      const result = await run('suggestions', consumerId, ...args);
+      expect(result, result.stdout).toMatchObject({ exitCode: 0, data: { data: {
+        kind: 'object', status: 'ok', fieldPath, items: [
+          { set: { model: 'sample' }, children: { items: [{ set: { reasoningEffort: 'high' } }] } },
+        ],
+      } } });
+      expect(await fs.readJson(marker)).toEqual({ fieldPath, profile, dependencyValues, targets });
+      await fs.unlink(marker);
+    }
+    for (const [field, fieldPath, value, dependencyValues] of [
+      ['defaultPool.candidates.0.model', ['defaultPool', 'candidates', 0, 'model'], 'sample', { executor: 'external' }],
+      ['advisorPool.candidates.0.reasoningEffort', ['advisorPool', 'candidates', 0, 'reasoningEffort'], 'high',
+        { executor: 'external', model: 'saved-model' }],
+    ] as const) {
+      const result = await run('suggestions', consumerId, field);
+      expect(result, result.stdout).toMatchObject({ exitCode: 0, data: { data: {
+        kind: 'scalar', status: 'ok', fieldPath, items: [{ value }],
+      } } });
+      expect(await fs.readJson(marker)).toEqual({ fieldPath, profile: 'common', dependencyValues });
+      await fs.unlink(marker);
+    }
+
+    // Resolve through the same preparation entry that receives unsaved editor values, not through a mocked path walker.
+    await withResolvedCatalogPlugin({ selector: consumerId, cliVersion: '1.0.0', env, consume: async ({ plugin }) => {
+      const prepared = await preparePluginConfigSuggestions({ plugin, context: 'user', cwd, env,
+        fieldPath: ['defaultPool', 'candidates', 0],
+        draftValues: { defaultPool: { scope: 'strict', candidates: [{ executor: 'draft-external' }] } },
+      });
+      expect(await prepared.run()).toMatchObject({ status: 'ok', items: [{ set: { model: 'sample' } }] });
+      expect(await fs.readJson(marker)).toEqual({ fieldPath: ['defaultPool', 'candidates', 0], profile: 'common',
+        dependencyValues: { executor: 'draft-external' }, targets });
+    } });
+    expect(await fs.pathExists(store('consumer'))).toBe(false);
   });
 
   it('shares hint-aware object probes, isolates legacy hint slots and removes both slots on refresh', async () => {

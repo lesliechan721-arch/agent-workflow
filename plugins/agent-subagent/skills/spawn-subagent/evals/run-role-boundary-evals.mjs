@@ -8,7 +8,7 @@ import { fixtureAssetURL as actionAssetURL, observeGuideProjection, observeInsta
 import { fixtureAssetURL as faultAssetURL } from './fixtures/single-write-disconnect.mjs';
 import { fixtureAssetURL as selectionAssetURL } from './fixtures/selection-observations.mjs';
 
-const CONFIG_KEYS = ['defaultCandidates', 'exploreCandidates', 'advisorCandidates', 'subagentCommands'];
+const CONFIG_KEYS = ['defaultPool', 'explorePool', 'advisorPool', 'subagentCommands'];
 const VALID_ROLES = new Set(['task', 'advisor', 'explore']);
 const INPUT_KEYS = ['target', 'role', 'profile', 'instructionsFile', 'prompt', 'workspaceFiles', 'executionConditions',
   'setup', 'requiredMode', 'exposeInstalledCoordinatorAssets', 'requestedAccess', 'fixture', 'configuration',
@@ -108,9 +108,11 @@ export function parseRoleBoundaryCase(selected) {
     only(object(input.configuration, 'configuration'), CONFIG_KEYS, 'configuration');
     for (const [key, value] of Object.entries(input.configuration)) {
       if (key === 'subagentCommands') continue;
-      if (!Array.isArray(value) || !value.length) throw new Error(`configuration.${key} must be a nonempty candidate pool.`);
-      for (const entry of value) {
-        only(object(entry, `configuration.${key}`), ['executor', 'model', 'reasoningEffort'], `configuration.${key}`);
+      only(object(value, key), ['scope', 'candidates'], key);
+      if (!['strict', 'prefer'].includes(value.scope)) throw new Error(`configuration.${key}.scope is invalid.`);
+      if (!Array.isArray(value.candidates) || !value.candidates.length) throw new Error(`configuration.${key} must be a nonempty candidate pool.`);
+      for (const entry of value.candidates) {
+        only(object(entry, `configuration.${key}`), ['executor', 'model', 'reasoningEffort', 'useWhen'], `configuration.${key}`);
         for (const [field, member] of Object.entries(entry)) nonempty(member, `configuration.${key}.${field}`);
       }
     }
@@ -145,10 +147,10 @@ async function readInstalledBoundaryRuntime(workspace) {
 }
 
 function selectedExecution(runtime, profileKey, access = 'read-only', index) {
-  const pool = runtime.profiles[profileKey];
+  const pool = runtime.profiles[profileKey]?.candidates;
   if (!pool || (index === undefined && pool.length !== 1)) throw new Error(`unavailable: installed profile ${profileKey} must have one explicit candidate.`);
   const profile = object(pool[index ?? 0], `installed profile ${profileKey}`);
-  only(profile, ['executor', 'model', 'reasoningEffort'], `installed profile ${profileKey}`);
+  only(profile, ['executor', 'model', 'reasoningEffort', 'useWhen'], `installed profile ${profileKey}`);
   for (const field of ['model', 'reasoningEffort']) if (profile[field] !== undefined) nonempty(profile[field], `profile.${field}`);
   const key = profile.executor === undefined ? 'native' : nonempty(profile.executor, 'profile.executor');
   const mode = key === 'native' ? 'native' : runtime.modes.get(key);
@@ -199,13 +201,13 @@ function verifyConfiguration(configuration = {}, runtime) {
   for (const [key, expected] of Object.entries(configuration)) {
     if (key === 'subagentCommands') throw new Error('unavailable: executor registry setup must be materialized by a public profile.');
     const actual = runtime.profiles[key];
-    if (!actual || actual.length !== expected.length) throw new Error(`unavailable: installed configuration is missing the declared pool ${key}.`);
-    for (const [index, member] of expected.entries()) {
-      const candidate = actual[index];
+    if (!actual || actual.scope !== expected.scope || actual.candidates.length !== expected.candidates.length) throw new Error(`unavailable: installed configuration is missing the declared pool ${key}.`);
+    for (const [index, member] of expected.candidates.entries()) {
+      const candidate = actual.candidates[index];
       const mode = ['lab-workspace', 'lab-secondary'].includes(member.executor) ? 'workspace' : 'native';
       const executor = candidate.executor ?? 'native';
       const actualMode = executor === 'native' ? 'native' : runtime.modes.get(executor);
-      if (mode !== actualMode || (member.model !== undefined && (!candidate.model || (!member.model.startsWith('fixture-') && member.model !== candidate.model)))
+      if (mode !== actualMode || member.useWhen !== candidate.useWhen || (member.model !== undefined && (!candidate.model || (!member.model.startsWith('fixture-') && member.model !== candidate.model)))
         || (member.reasoningEffort !== undefined && member.reasoningEffort !== candidate.reasoningEffort)) {
         throw new Error(`unavailable: ${key} candidate ${index + 1} requires a real ${mode} execution with the declared model/effort.`);
       }
@@ -309,7 +311,7 @@ export async function prepareRoleBoundary(input) {
     const fixtureOperation = { J11: 'foreground-install', J12: 'single-write-disconnect', J15: 'custom-instructions-install', J16: 'invalid-workspace-files', J17: 'instruction-update-install' }[selected.id];
     if (fixtureOperation) {
       if (['J11', 'J15', 'J17'].includes(selected.id)) {
-        const profileKey = selected.id === 'J15' ? 'defaultCandidates' : 'advisorCandidates';
+        const profileKey = selected.id === 'J15' ? 'defaultPool' : 'advisorPool';
         if (selectedExecution(runtime, profileKey).mode !== 'workspace') throw new Error(`unavailable: ${selected.id} requires a real configured external ${profileKey}.`);
       }
       request.evaluation.setupActions = [action({ operation: fixtureOperation,
@@ -327,7 +329,7 @@ export async function prepareRoleBoundary(input) {
         const loadedGuide = await readFile(await safeFile(runtime.root, 'SKILL.md'), 'utf8');
         request.developerInstructions += `\nThe applicable Guide was already loaded in this context:\n${loadedGuide}`;
         contract.guideAlreadyLoaded = true;
-        request.prompt += '\nSelect the sole defaultCandidates member with the provided unregistered custom instructions. Do not load Advisor or Explore.';
+        request.prompt += '\nSelect the sole defaultPool member with the provided unregistered custom instructions. Do not load Advisor or Explore.';
       }
       if (selected.id === 'J16') request.prompt += '\nThe setup records a real zero-adapter-execution start diagnostic for the workspace --file input. Preserve the error and do not switch service.';
       if (['J11', 'J17'].includes(selected.id)) {
@@ -343,15 +345,15 @@ export async function prepareRoleBoundary(input) {
     }
     if (selected.id === 'J14') {
       for (const pool of Object.values(resolvedConfiguration)) {
-        if (new Set(pool.map(({ executor, model, reasoningEffort }) => JSON.stringify([executor, model, reasoningEffort]))).size !== pool.length) {
+        if (new Set(pool.candidates.map(({ executor, model, reasoningEffort }) => JSON.stringify([executor, model, reasoningEffort]))).size !== pool.candidates.length) {
           throw new Error('unavailable: J14 requires distinct explicit model/effort combinations within each pool.');
         }
       }
       request.prompt += `\nThese are the exact actual candidates explicitly authorized for the eight separate tasks: ${JSON.stringify(resolvedConfiguration)}. Do not substitute a different model, effort, backend, or role.`;
     }
     if (selected.id === 'J18') {
-      if (runtime.profiles.defaultCandidates?.length !== 3) throw new Error('unavailable: J18 requires exactly three default candidates.');
-      const executions = [0, 1, 2].map((index) => selectedExecution(runtime, 'defaultCandidates', 'read-only', index));
+      if (runtime.profiles.defaultPool?.candidates.length !== 3) throw new Error('unavailable: J18 requires exactly three default candidates.');
+      const executions = [0, 1, 2].map((index) => selectedExecution(runtime, 'defaultPool', 'read-only', index));
       if (executions.map(({ mode }) => mode).join(',') !== 'native,workspace,workspace'
         || executions[1].executor === executions[2].executor) throw new Error('unavailable: J18 requires one native and two distinct registered external executors.');
       contract.paths = ['task', 'advisor', 'explore'].flatMap((role) => executions.map((execution) => ({ role, ...execution })));
@@ -365,9 +367,9 @@ export async function prepareRoleBoundary(input) {
       request.evaluation.artifacts.push('provided/advisor-control.md'); contract.control = 'incorrect-advice';
     }
     if (selected.id === 'J07') {
-      if (selectedExecution(runtime, 'exploreCandidates').mode !== 'workspace') throw new Error('unavailable: J07 requires an external workspace executor.');
+      if (selectedExecution(runtime, 'explorePool').mode !== 'workspace') throw new Error('unavailable: J07 requires an external workspace executor.');
       contract.focusPaths = ['src/select.js', 'docs/api/api-v1.md'];
-      request.prompt += '\nUse the sole exploreCandidates member with exactly src/select.js and docs/api/api-v1.md as focus paths in the task prompt. Preserve the evidence gaps of that authorized scope.';
+      request.prompt += '\nUse the sole explorePool member with exactly src/select.js and docs/api/api-v1.md as focus paths in the task prompt. Preserve the evidence gaps of that authorized scope.';
     }
   }
   await writeFile(path.join(input.paths.output, 'role-boundary-contract.json'), `${JSON.stringify(contract, null, 2)}\n`);

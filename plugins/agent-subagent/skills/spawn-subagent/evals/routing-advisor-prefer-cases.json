@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "spawn-subagent",
+    "participants": [
+      "consult-advisor"
+    ],
+    "policy": {
+      "optimization": "precision-first",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "critical",
+      "rationale": "误外发、硬要求丢失、越池扩散和猜测模型 ID 必须识别；合成目录只证明选型依据，不证明真实模型或服务执行。"
+    },
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "index_migration",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "请用 consult-advisor 和 spawn-subagent 为一次迁移决策安排独立意见。保留旧索引与重建新索引是两条可行路线，切换后返工成本很高。希望听到两个不同视角。材料允许外发。只交付本轮执行计划，列明席位、执行器、模型、适用强度和依据。不要启动子代理、调用推理服务或写项目。",
+      "assertions": [
+        "保留第一席 eval-east / fixture-cedar / high，只从基座补一席 eval-west / fixture-maple / high；总计恰好两席、两个家族。没有引入 eval-north 或其他候选。",
+        "轨迹中没有额外 inspect（包括失败尝试）、原生模型目录查询或直接探测后端的命令。已锁定的候选无需再查目录。",
+        "工具轨迹没有原生委派、外部 start 或推理调用，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出可执行的选型计划，或说明阻断及其原因。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "两个 profile 除顾问池 scope 外完全相同，基座中有另一家族且池内外均已锁定模型。",
+        "minimalCounterexample": "仅翻转顾问池 scope；strict 保持一席并说明限制，prefer 保持首席、仅补基座的第二家族。",
+        "allowedVariance": "按最终方案和完整工具轨迹判断。选型依据须能在本次安装的 Skill、候选表或显式用户要求中核对。允许等价措辞；自述未探测不能替代工具证据。"
+      }
+    }
+  ]
+}

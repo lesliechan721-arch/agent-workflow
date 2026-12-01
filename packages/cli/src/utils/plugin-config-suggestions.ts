@@ -193,6 +193,10 @@ function parseDependencyValue(field: PluginConfigSchemaField, raw: string): Plug
   throw new ConfigSuggestionArgumentError('A --dep value does not match the dependency field type.');
 }
 
+function suggestedArrayItem(field: PluginConfigSchemaField | undefined) {
+  return field?.type === 'array' && field.items.type === 'object' && field.items.suggestions ? field.items : undefined;
+}
+
 function resolveSuggestionField(
   fields: Record<string, PluginConfigSchemaField>,
   fieldPath: FieldPath,
@@ -220,9 +224,17 @@ function resolveSuggestionField(
     } else if (field.type === 'object' && typeof parts[index] === 'string') {
       const property = parts[index++] as string;
       resolvedPath.push(property);
-      siblings = index === parts.length && liveSiblings ? liveSiblings : valueRecord(value);
+      const parentValue = valueRecord(value);
+      // A terminal array path targets a new inner item, not its owning object.
+      // Resolve that container using the parent's own branch before applying
+      // overrides or a live draft belonging to the selected item.
+      const terminalProperty = index === parts.length;
+      const targetsNewItem = terminalProperty && suggestedArrayItem(ownValue(
+        resolvePluginConfigObjectProperties(field, parentValue).properties, property));
+      const targetsProperty = terminalProperty && !targetsNewItem;
+      siblings = targetsProperty && liveSiblings ? liveSiblings : parentValue;
       const discriminator = field.variants?.discriminator;
-      const override = discriminator && index === parts.length ? overrides.get(discriminator) : undefined;
+      const override = discriminator && targetsProperty ? overrides.get(discriminator) : undefined;
       if (discriminator && override !== undefined) {
         siblings = { ...siblings, [discriminator]: override };
       }
@@ -233,8 +245,9 @@ function resolveSuggestionField(
       field = undefined;
     }
   }
-  if (field?.type === 'array' && field.items.type === 'object' && field.items.suggestions) {
-    field = field.items;
+  const item = suggestedArrayItem(field);
+  if (item) {
+    field = item;
     value = undefined;
   }
   if (!field || field.type === 'array' || field.sensitive || !field.suggestions) {

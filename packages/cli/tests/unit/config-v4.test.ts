@@ -75,7 +75,7 @@ describe('Config Definition v4 CLI boundaries', () => {
   it('saves Agent Subagent backend options and keeps routing values out of installed runtime', async () => {
     const { store, plugin, save, runtimeValues } = await guideConfigFixture();
     const defaults = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user' });
-    for (const key of ['defaultCandidates', 'routingRules']) {
+    for (const key of ['defaultPool', 'nativeModels']) {
       expect(defaults.values).not.toHaveProperty(key);
     }
     expect(defaults.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced' });
@@ -105,17 +105,20 @@ describe('Config Definition v4 CLI boundaries', () => {
         }))),
     ];
     const external = { executor: 'claude-catalog', model: 'fixture-review', reasoningEffort: 'high' };
-    const sharedCandidates = [{ executor: 'native' }, external];
-    const defaultCandidates = [{ executor: 'native', model: 'host-model', reasoningEffort: 'medium' }, external];
-    const routingRules = [{ applicability: 'review changes', ...external }];
-    await save({ subagentCommands: commands });
-    await save({ defaultCandidates: sharedCandidates, routingRules });
-    await expect(save({ defaultCandidates })).rejects.toThrow();
-    await save({ defaultCandidates }, 'codex');
+    const sharedPool = { scope: 'prefer', candidates: [{ executor: 'native' }, { ...external, useWhen: 'review changes' }] };
+    const defaultPool = { scope: 'strict', candidates: [{ executor: 'native', model: 'host-model', reasoningEffort: 'medium' }, external] };
+    const nativeModels = [{ id: 'host-model', description: 'Complex changes', efforts: ['medium'], defaultEffort: 'medium' }];
+    const claudeNativeModels = [{ id: 'claude-host', description: 'Fast review' }];
+    await save({ subagentCommands: commands, defaultPool: sharedPool });
+    await expect(save({ defaultPool })).rejects.toThrow();
+    await expect(save({ nativeModels })).rejects.toThrow();
+    await save({ defaultPool, nativeModels }, 'codex');
+    await setTargets(store, ['codex', 'claude']);
+    await save({ nativeModels: claudeNativeModels }, 'claude');
     const config = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'codex' });
-    expect(config.values).toMatchObject({ subagentCommands: commands, defaultCandidates, routingRules });
+    expect(config.values).toMatchObject({ subagentCommands: commands, defaultPool, nativeModels });
     const inherited = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'claude' });
-    expect(inherited.values).toMatchObject({ defaultCandidates: sharedCandidates, routingRules });
+    expect(inherited.values).toMatchObject({ defaultPool: sharedPool, nativeModels: claudeNativeModels });
     expect(await runtimeValues()).toEqual({ subagentCommands: commands, subagentRetentionHours: 24 });
     const file = resolvePluginConfigStorePath(store);
     const before = await fs.readFile(file);

@@ -260,6 +260,9 @@
                 "properties": {
                   "summary": {
                     "type": "string"
+                  },
+                  "propertyViews": {
+                    "$ref": "#/$defs/configV5PropertyViews"
                   }
                 }
               },
@@ -272,10 +275,50 @@
                 "properties": {
                   "itemSummary": {
                     "type": "string"
+                  },
+                  "propertyViews": {
+                    "$ref": "#/$defs/configV5PropertyViews"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "propertyViews"
+                ],
+                "properties": {
+                  "propertyViews": {
+                    "$ref": "#/$defs/configV5PropertyViews"
                   }
                 }
               }
             ]
+          }
+        }
+      }
+    },
+    "configV5PropertyViews": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "not": {
+          "enum": [
+            "__proto__",
+            "constructor",
+            "prototype"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "itemSummary"
+        ],
+        "properties": {
+          "itemSummary": {
+            "type": "string"
           }
         }
       }
@@ -3579,24 +3622,7 @@
           "minItems": 1,
           "maxItems": 4,
           "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "path"
-            ],
-            "properties": {
-              "path": {
-                "type": "string",
-                "maxLength": 128,
-                "pattern": "^/(?:[^~/]|~[01])*$"
-              },
-              "format": {
-                "enum": [
-                  "raw",
-                  "choiceTitle"
-                ]
-              }
-            }
+            "$ref": "#/$defs/configV5SummaryPart"
           }
         },
         "separator": {
@@ -3608,6 +3634,27 @@
         },
         "omitMissing": {
           "type": "boolean"
+        }
+      }
+    },
+    "configV5SummaryPart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^/(?:[^~/]|~[01])*$"
+        },
+        "format": {
+          "enum": [
+            "raw",
+            "choiceTitle",
+            "count"
+          ]
         }
       }
     },
@@ -5094,6 +5141,75 @@
         },
         "validation": {
           "$ref": "#/$defs/configObjectValidation"
+        },
+        "variants": {
+          "$ref": "#/$defs/configV5NestedObjectVariants"
+        },
+        "suggestions": {
+          "$ref": "#/$defs/configObjectSuggestionsDeclaration"
+        }
+      }
+    },
+    "configV5NestedObjectVariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "properties"
+      ],
+      "properties": {
+        "properties": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "__proto__",
+                "constructor",
+                "prototype"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/configV5LeafPropertyField"
+          }
+        }
+      }
+    },
+    "configV5NestedObjectVariants": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "discriminator",
+        "cases"
+      ],
+      "properties": {
+        "discriminator": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cases": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 32,
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "__proto__",
+                "constructor",
+                "prototype"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/configV5NestedObjectVariant"
+          }
+        },
+        "missing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "otherwise": {
+          "$ref": "#/$defs/configV5NestedObjectVariant"
         }
       }
     },
@@ -5124,7 +5240,7 @@
               "$ref": "#/$defs/configV5NestedObjectItem"
             },
             {
-              "$ref": "#/$defs/configArrayItemReference"
+              "$ref": "#/$defs/configV5ArrayItemReference"
             }
           ]
         },
@@ -6043,6 +6159,9 @@
         },
         "clearsOnChange": {
           "$ref": "#/$defs/configSiblingKeys"
+        },
+        "platformOnly": {
+          "type": "boolean"
         }
       }
     },
@@ -6083,6 +6202,9 @@
         },
         "clearsOnChange": {
           "$ref": "#/$defs/configSiblingKeys"
+        },
+        "platformOnly": {
+          "type": "boolean"
         }
       }
     },
@@ -6120,6 +6242,9 @@
         },
         "clearsOnChange": {
           "$ref": "#/$defs/configSiblingKeys"
+        },
+        "platformOnly": {
+          "type": "boolean"
         }
       }
     },
@@ -9762,6 +9887,9 @@
         },
         "suggestions": {
           "$ref": "#/$defs/configSuggestionsDeclaration"
+        },
+        "platformOnly": {
+          "type": "boolean"
         }
       }
     },

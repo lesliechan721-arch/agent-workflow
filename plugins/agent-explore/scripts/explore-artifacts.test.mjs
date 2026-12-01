@@ -9,38 +9,43 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(path.join(root, '.agents-plugin/plugin.json'), 'utf8'));
 const platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
 const skillName = 'explore-facts';
-const poolKey = 'exploreCandidates';
-const poolHeading = '专属探索候选池（交由 `spawn-subagent` 按当前策略选型）：';
+const poolKey = 'explorePool';
 const poolHeader = ['| # | executor | model | reasoningEffort |', '| --- | --- | --- | --- |'];
+const conditionedHeader = ['| # | executor | model | reasoningEffort | useWhen |', '| --- | --- | --- | --- | --- |'];
+const capabilities = ['fast', 'strong'];
+const pool = (scope, candidates) => ({ [poolKey]: { scope, candidates } });
 const cases = [
-  { name: 'unset', values: {}, nativeRows: [], genericRows: [] },
-  { name: 'empty pool', values: { [poolKey]: [] }, nativeRows: [], genericRows: [] },
+  { name: 'unset', values: {}, nativeMode: 'none', genericMode: 'none', nativeRows: [], genericRows: [] },
+  { name: 'empty pool', values: pool('strict', []), nativeMode: 'none', genericMode: 'none', nativeRows: [], genericRows: [] },
   {
-    name: 'external-only pool', values: { [poolKey]: [{ executor: 'fast-external', model: 'fast-model', reasoningEffort: 'low' }] },
+    name: 'external-only pool',
+    values: pool('strict', [{ executor: 'fast-external', model: 'fast-model', reasoningEffort: 'low' }]),
+    nativeMode: 'strict-direct', genericMode: 'none',
     nativeRows: ['| 1 | `"fast-external"` | `"fast-model"` | `"low"` |'], genericRows: [],
   },
   {
     name: 'explicit and implicit bare native pool',
-    values: { [poolKey]: [{ executor: 'native' }, {}] },
+    values: pool('strict', [{ executor: 'native' }, {}]),
+    nativeMode: 'strict-guided', genericMode: 'none', guidanceScope: '池内未锁模型或同级择优',
     nativeRows: ['| 1 | `"native"` | — | — |', '| 2 | `"native"` | — | — |'], genericRows: [],
   },
   {
     name: 'mixed degenerate generic pool',
-    values: { [poolKey]: [{ executor: 'other-external' }, {}] },
+    values: pool('strict', [{ executor: 'other-external' }, {}]),
+    nativeMode: 'strict-guided', genericMode: 'none', guidanceScope: '池内未锁模型或同级择优',
     nativeRows: ['| 1 | `"other-external"` | — | — |', '| 2 | `"native"` | — | — |'], genericRows: [],
   },
   {
     name: 'mixed effective pool',
-    values: {
-      [poolKey]: [
-        { executor: 'fast-external', model: 'fast-model', reasoningEffort: 'low' },
-        { executor: 'native', model: 'deep-model', reasoningEffort: 'high' },
-        { executor: 'other-external' },
-        {},
-        { model: 'model-only' },
-        { reasoningEffort: 'max' },
-      ],
-    },
+    values: pool('strict', [
+      { executor: 'fast-external', model: 'fast-model', reasoningEffort: 'low' },
+      { executor: 'native', model: 'deep-model', reasoningEffort: 'high' },
+      { executor: 'other-external' },
+      {},
+      { model: 'model-only' },
+      { reasoningEffort: 'max' },
+    ]),
+    nativeMode: 'strict-guided', genericMode: 'prefer', guidanceScope: '池内未锁模型或同级择优',
     nativeRows: [
       '| 1 | `"fast-external"` | `"fast-model"` | `"low"` |',
       '| 2 | `"native"` | `"deep-model"` | `"high"` |',
@@ -58,21 +63,62 @@ const cases = [
   },
   {
     name: 'model-only native override',
-    values: { [poolKey]: [{ model: 'model-only' }] },
+    values: pool('strict', [{ model: 'model-only' }]),
+    nativeMode: 'strict-direct', genericMode: 'strict-direct',
     nativeRows: ['| 1 | `"native"` | `"model-only"` | — |'],
     genericRows: ['| 1 | `"native"` | `"model-only"` | — |'],
   },
   {
     name: 'reasoning-only native override',
-    values: { [poolKey]: [{ reasoningEffort: 'high' }] },
+    values: pool('strict', [{ reasoningEffort: 'high' }]),
+    nativeMode: 'strict-guided', genericMode: 'strict-guided', guidanceScope: '池内未锁模型条目',
     nativeRows: ['| 1 | `"native"` | — | `"high"` |'],
     genericRows: ['| 1 | `"native"` | — | `"high"` |'],
   },
   {
     name: 'literal model escaped inside table',
-    values: { [poolKey]: [{ model: 'literal|value`\n<text>' }] },
+    values: pool('prefer', [{ model: 'literal|value`\n<text>' }]),
+    nativeMode: 'prefer', genericMode: 'prefer',
     nativeRows: ['| 1 | `"native"` | `"literal\\u007cvalue\\u0060\\n\\u003ctext\\u003e"` | — |'],
     genericRows: ['| 1 | `"native"` | `"literal\\u007cvalue\\u0060\\n\\u003ctext\\u003e"` | — |'],
+  },
+  {
+    name: 'all models locked, two unconditioned choices still require guidance',
+    values: pool('strict', [{ model: 'first' }, { model: 'second' }]),
+    nativeMode: 'strict-guided', genericMode: 'strict-guided', guidanceScope: '池内同级择优',
+    nativeRows: ['| 1 | `"native"` | `"first"` | — |', '| 2 | `"native"` | `"second"` | — |'],
+    genericRows: ['| 1 | `"native"` | `"first"` | — |', '| 2 | `"native"` | `"second"` | — |'],
+  },
+  {
+    name: 'strict mixed locked choices with one unconditioned candidate',
+    values: pool('strict', [{ executor: 'fast-external', model: 'first', useWhen: 'fast scan' }, { model: 'second' }]),
+    nativeMode: 'strict-direct', genericMode: 'prefer',
+    nativeConditioned: true,
+    nativeRows: ['| 1 | `"fast-external"` | `"first"` | — | fast scan |', '| 2 | `"native"` | `"second"` | — | — |'],
+    genericRows: ['| 1 | `"native"` | `"second"` | — |'],
+  },
+  {
+    name: 'strict pure native locked and conditioned entries',
+    values: pool('strict', [{ model: 'first', useWhen: 'quick' }, { model: 'second', useWhen: 'detailed' }]),
+    nativeMode: 'strict-direct', genericMode: 'strict-direct',
+    nativeConditioned: true, genericConditioned: true,
+    nativeRows: ['| 1 | `"native"` | `"first"` | — | quick |', '| 2 | `"native"` | `"second"` | — | detailed |'],
+    genericRows: ['| 1 | `"native"` | `"first"` | — | quick |', '| 2 | `"native"` | `"second"` | — | detailed |'],
+  },
+  {
+    name: 'useWhen-only survives generic filtering and is escaped as table text',
+    values: pool('strict', [{ executor: 'fast-external' }, { useWhen: 'A|B\\C\n<note>&' }]),
+    nativeMode: 'strict-guided', genericMode: 'prefer', guidanceScope: '池内未锁模型条目',
+    nativeConditioned: true, genericConditioned: true,
+    nativeRows: ['| 1 | `"fast-external"` | — | — | — |', '| 2 | `"native"` | — | — | A&#124;B&#92;C &lt;note&gt;&amp; |'],
+    genericRows: ['| 1 | `"native"` | — | — | A&#124;B&#92;C &lt;note&gt;&amp; |'],
+  },
+  {
+    name: 'prefer retains its boundary when generic drops an external option',
+    values: pool('prefer', [{ executor: 'fast-external', model: 'first' }, { model: 'second', useWhen: 'detailed' }]),
+    nativeMode: 'prefer', genericMode: 'prefer', nativeConditioned: true, genericConditioned: true,
+    nativeRows: ['| 1 | `"fast-external"` | `"first"` | — | — |', '| 2 | `"native"` | `"second"` | — | detailed |'],
+    genericRows: ['| 1 | `"native"` | `"second"` | — | detailed |'],
   },
 ];
 
@@ -98,17 +144,34 @@ test('declares one dependency, one optional shared candidate pool and suggestion
   assert.deepEqual(manifest.artifacts.configKeys, [poolKey]);
   const { definitions, fields: declared, presentation } = manifest.config;
   assert.deepEqual(Object.keys(declared), [poolKey]);
-  assert.equal(declared[poolKey].type, 'array');
-  assert.ok(!declared[poolKey].platformOnly && !declared[poolKey].required && !Object.hasOwn(declared[poolKey], 'default'));
-  if (definitions) assert.deepEqual(declared[poolKey].items, { $ref: '#/config/definitions/candidateEntry' });
-  assert.equal(declared[poolKey].validation.maxItems, 16);
-  const candidate = definitions?.candidateEntry ?? declared[poolKey].items;
+  const declaredPool = declared[poolKey];
+  assert.equal(declaredPool.type, 'object');
+  assert.ok(!declaredPool.platformOnly && !declaredPool.required && !Object.hasOwn(declaredPool, 'default'));
+  assert.equal(declaredPool.additionalProperties, false);
+  assert.deepEqual(Object.keys(declaredPool.properties), ['scope', 'candidates']);
+  // Source uses local refs; the actual bundle expands them before consumption.
+  if (definitions) assert.deepEqual(declaredPool.properties.scope, { $ref: '#/config/definitions/poolScope' });
+  const scope = definitions?.poolScope ?? declaredPool.properties.scope;
+  assert.equal(scope.required, true);
+  assert.equal(scope.choices.allowCustom, false);
+  assert.deepEqual(scope.choices.presets.map(({ value }) => value).sort(), ['prefer', 'strict']);
+  assert.equal(scope.choices.presets.find(({ recommended }) => recommended).value, 'strict');
+  const candidates = declaredPool.properties.candidates;
+  assert.equal(candidates.type, 'array');
+  assert.equal(candidates.required, true);
+  if (definitions) assert.deepEqual(candidates.items, { $ref: '#/config/definitions/candidateEntry' });
+  assert.deepEqual(candidates.validation, { minItems: 1, maxItems: 16 });
+  const candidate = definitions?.candidateEntry ?? candidates.items;
   const executor = definitions?.agentExecutor ?? candidate.properties.executor;
   assert.deepEqual(executor.valueRef, {
     plugin: 'agent-subagent', field: 'subagentCommands', key: 'key', include: ['native'],
   });
   assert.deepEqual(executor.clearsOnChange, ['model', 'reasoningEffort']);
-  assert.deepEqual(Object.keys(candidate.properties), ['executor']);
+  assert.deepEqual(Object.keys(candidate.properties), ['executor', 'useWhen']);
+  assert.equal(candidate.properties.useWhen.type, 'string');
+  assert.equal(candidate.properties.useWhen.title, '适用条件');
+  assert.ok(!candidate.properties.useWhen.required && !candidate.properties.useWhen.platformOnly);
+  assert.deepEqual(candidate.properties.useWhen.validation, { minLength: 1, maxLength: 256 });
   if (definitions) assert.equal(candidate.properties.executor.$ref, '#/config/definitions/agentExecutor');
   assert.equal(candidate.additionalProperties, false);
   assert.equal(candidate.variants.discriminator, 'executor');
@@ -137,12 +200,22 @@ test('declares one dependency, one optional shared candidate pool and suggestion
     plugin: 'agent-subagent', provider: 'executor-model-profile', hint: 'fast',
     dependsOn: ['executor'], targets: ['model', 'reasoningEffort'],
   });
-  assert.deepEqual(presentation.summaries.candidateSummary, {
-    kind: 'join', parts: [{ path: '/executor' }, { path: '/model' }, { path: '/reasoningEffort' }],
-    separator: '/', omitMissing: true, missing: 'native(自动自省)',
+  assert.deepEqual(presentation.summaries.poolSummary, {
+    kind: 'join', parts: [{ path: '/scope', format: 'choiceTitle' }, { path: '/candidates', format: 'count' }],
+    separator: ' · ', omitMissing: true, missing: '未配置',
   });
-  assert.equal(presentation.fieldViews[poolKey].itemSummary, 'candidateSummary');
-  for (const capability of ['aw.plugin-config-platform-only.v2', 'aw.plugin-config-summary.v2', 'aw.plugin-config-suggestions.v2']) {
+  assert.deepEqual(presentation.summaries.candidateSummary, {
+    kind: 'join', parts: [{ path: '/executor' }, { path: '/model' }, { path: '/reasoningEffort' }, { path: '/useWhen' }],
+    separator: ' / ', omitMissing: true, missing: 'native(自动自省)',
+  });
+  assert.deepEqual(presentation.fieldViews[poolKey], {
+    summary: 'poolSummary', propertyViews: { candidates: { itemSummary: 'candidateSummary' } },
+  });
+  for (const capability of [
+    'aw.plugin-config-platform-only.v2', 'aw.plugin-config-summary.v2', 'aw.plugin-config-suggestions.v2',
+    'aw.plugin-config-platform-only.v3', 'aw.plugin-config-summary.v3', 'aw.plugin-config-nested-object-variants.v1',
+    'aw.plugin-config-nested-object-suggestions.v1', 'aw.plugin-config-ref-override.v1',
+  ]) {
     assert.ok(manifest.requires.aw.capabilities.includes(capability), capability);
   }
 });
@@ -151,7 +224,8 @@ test('declares one dependency, one optional shared candidate pool and suggestion
 for (const platform of platforms) {
   for (const scope of ['user', 'project']) {
     test(`${platform}/${scope}: delivers the intended components and independent routing branches`, async () => {
-      for (const { name, values, nativeRows, genericRows } of cases) {
+      for (const scenario of cases) {
+        const { name, values, nativeRows, genericRows } = scenario;
         const request = context(platform, scope, values);
         const plan = await renderArtifactPlan(request);
         const generic = platform === 'generic';
@@ -183,18 +257,28 @@ for (const platform of platforms) {
         assert.match(body, /^> 你已经是本次只读事实调查的执行者/mu);
         assert.match(body, /## Coverage & Gaps/u);
         assert.match(body, /任何“未找到”仅限已查范围/u);
-        // Static contract exception: the delivered prompt must use supported spawn-subagent capability names; behavior test is not suitable because model routing requires an Eval.
-        assert.match(body, /`fast`/u);
-        assert.match(body, /`strong`/u);
         // Static contract exception: routing policy and host-specific implementation must not leak into upper-level prompts; behavior test is not suitable because compliance depends on the delivered text.
         assert.doesNotMatch(body, /routingMode|routingScope|native-only|explicit-only|禁止外发|禁外发|默认倾向|基座仅宿主原生护栏|仅显式执行器|由模型 ID 编码|inspect --|\b(?:Antigravity|Codex|Claude|Cursor|OpenCode|Pi|Copilot|Grok|swarm|invoke_subagent)\b/iu);
         if (generic) assert.doesNotMatch(body, /自省/u);
         assert.doesNotMatch(body, /\n{3,}/u);
         const rows = generic ? genericRows : nativeRows;
+        const mode = generic ? scenario.genericMode : scenario.nativeMode;
+        const conditioned = generic ? scenario.genericConditioned : scenario.nativeConditioned;
+        const table = [...(conditioned ? conditionedHeader : poolHeader), ...rows].join('\n');
         assert.deepEqual(body.split('\n').filter((line) => line.startsWith('|')),
-          rows.length ? [...poolHeader, ...rows] : [], name);
-        if (rows.length) assert.ok(body.includes(`${poolHeading}\n\n${[...poolHeader, ...rows].join('\n')}\n\n`), name);
-        else assert.ok(!body.includes(poolHeading), name);
+          rows.length ? table.split('\n') : [], name);
+        // The routing paragraph and table must be part of the same Skill section.
+        const routing = body.split('\n').filter((line) => line.startsWith('通过 `spawn-subagent`'));
+        assert.equal(routing.length, 1, name);
+        for (const capability of capabilities) {
+          assert.equal(routing[0].includes('`' + capability + '`'), mode !== 'strict-direct', name);
+        }
+        assert.equal(routing[0].includes('`scope: strict`'), mode.startsWith('strict-'), name);
+        assert.equal(routing[0].includes('`scope: prefer`'), mode === 'prefer', name);
+        assert.equal(routing[0].includes('`useWhen`'), !!conditioned, name);
+        if (mode === 'strict-guided') assert.ok(routing[0].includes(scenario.guidanceScope), name);
+        if (rows.length) assert.ok(body.includes(`${routing[0]}\n\n${table}\n\n`), name);
+        else assert.ok(!routing[0].includes('候选池'), name);
         const skillOnly = await renderArtifactPlan({ ...request, allowedOutputKinds: ['skill'] });
         const nonSkill = await renderArtifactPlan({ ...request, allowedOutputKinds: ['instruction', 'agent', 'mcp', 'hook'] });
         assert.deepEqual(skillOnly.components, plan.components.slice(0, 1));

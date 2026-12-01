@@ -362,6 +362,7 @@ test('parse rejects missing, mixed, repeated, stdin and removed options', () => 
     ['inspect', '--all', '--executor', 'x'],
     ['inspect', '--json'],
     ['inspect', '--include-native'],
+    ['inspect', '--all', '--include-native'],
     ['inspect', '--executor', 'x', '--include-native'],
     ['inspect', '--all', '--all'],
     ['inspect', ...Array.from({ length: 17 }, (_, i) => ['--executor', String(i)]).flat()],

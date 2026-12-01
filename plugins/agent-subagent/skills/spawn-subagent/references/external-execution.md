@@ -29,7 +29,7 @@
 | `--prompt-file PATH` 或 `--prompt TEXT` | 二选一必填 | 非空 UTF-8 普通文件（≤256 KiB）或文本；不支持 `-` 或 stdin。 |
 | `--workspace DIR` | 可选，默认当前目录 | 工作目录。 |
 | `--instructions-file FILE` | 可选（三态） | **省略**：自动注入中性默认角色（`assets/task-instructions.md`）；**空字符串 `""`**：不注入任何角色指令；**文件路径**：由父侧读取该 UTF-8 普通文件（≤256 KiB）一次并前置拼入外部 prompt，文件缺失或无效时明确报错。 |
-| `--model MODEL` / `--reasoning-effort EFFORT` | 可选 | 优先级：`明确要求 > 候选/规则锁定 > inspect 选型 > 省略沿用后端默认`；不传空字符串；`inspect` 标明 `[efforts=none]`（如已将强度编码于模型 ID 中的变体模型）时勿传 `--reasoning-effort`。后端报错拒绝时，若属**配置偏好**且允许回退，改按 `inspect --executor "<key>"` 可用项或省略该参数沿用后端默认重试并说明实际值（不切换执行器）；若属调用方**明确硬要求**被拒，停止并报告缺口。 |
+| `--model MODEL` / `--reasoning-effort EFFORT` | 可选 | 优先级：`明确要求 > 候选池锁定 > inspect 选型 > 省略沿用后端默认`；不传空字符串；`inspect` 标明 `[efforts=none]`（如已将强度编码于模型 ID 中的变体模型）时勿传 `--reasoning-effort`。后端报错拒绝时，若属**配置偏好**且允许回退，改按 `inspect --executor "<key>"` 可用项或省略该参数沿用后端默认重试并说明实际值（不切换执行器）；若属调用方**明确硬要求**被拒，停止并报告缺口。 |
 | `--name NAME` | 可选，默认自动生成 | 仅展示，可重名；`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`。 |
 | `--deadline-ms N` | 可选，默认**无执行期限** | 仅明确要求时设置，单位毫秒。 |
 
@@ -42,7 +42,7 @@
 | `start_failed <run> [state=…] code=…` | 保留句柄并用 `wait`/`result`/`stop` 处理；`state` 仅在已有可靠终态时出现。 |
 | `diagnostic`（无 run） | 创建句柄前失败，按错误处理。 |
 
-`start` 不消费过程消息或终态通知；回执丢失或非零退出不证明后端未执行，不自动重提任务。
+`start` 不消费过程消息或终态通知；回执丢失或非零退出不证明后端未执行，不自动重提任务。若因执行器环境不可用导致启动失败：当轮硬要求或无池内兜底项的 `scope: strict` 池直接停报缺口；否则按候选池故障兜底项切换，或回 选型与自省（`references/executor-selection.md`）改选下一候选。
 
 ## wait：等待可处理事件
 

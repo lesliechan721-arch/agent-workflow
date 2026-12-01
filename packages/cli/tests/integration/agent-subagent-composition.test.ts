@@ -88,13 +88,12 @@ it('installs the four routing plugins without initialization, uses their shared 
   // A static override makes this a deterministic test of the actual provider
   // and its protocol, while never invoking a model or probing a real backend.
   const pools = [
-    [guide, 'defaultCandidates', 'balanced'],
-    [guide, 'routingRules', 'balanced'],
-    [explorer, 'exploreCandidates', 'fast'],
-    [advisor, 'advisorCandidates', 'strong'],
-    [workflow, 'arenaCandidates', 'strong'],
-    [workflow, 'arenaJudgeCandidates', 'deep'],
-    [workflow, 'reviewCandidates', 'strong'],
+    [guide, 'defaultPool', 'balanced'],
+    [explorer, 'explorePool', 'fast'],
+    [advisor, 'advisorPool', 'strong'],
+    [workflow, 'arenaPool', 'strong'],
+    [workflow, 'arenaJudgePool', 'deep'],
+    [workflow, 'reviewPool', 'strong'],
   ] as const;
   const registry = [...pools.map(([, field]) => field), 'historical-fixture'].map((field) => ({
     key: `external-${field.toLowerCase()}`, adapter: 'codex', routingScope: 'explicit-only',
@@ -111,16 +110,17 @@ it('installs the four routing plugins without initialization, uses their shared 
   ]);
   for (const [pluginId, field, hint] of pools) {
     const selected = external(field);
-    const candidates = field === 'routingRules'
-      ? [{ applicability: 'review source', ...selected }, { applicability: 'scan files', ...native }]
-      : [native, selected];
-    await run(set(pluginId, field, candidates));
+    const pool = {
+      scope: field === 'arenaJudgePool' || field === 'explorePool' ? 'strict' : 'prefer',
+      candidates: [{ ...selected, useWhen: 'Review complex source' }, native],
+    };
+    await run(set(pluginId, field, pool));
     expect(await get(pluginId, field, 'codex')).toMatchObject({
-      fields: [expect.objectContaining({ key: field, effectiveValue: candidates, sourceLayer: 'common' })],
+      fields: [expect.objectContaining({ key: field, effectiveValue: pool, sourceLayer: 'common' })],
     });
-    // The actual Guide suggestions provider serves the top-level array item
+    // The actual Guide suggestions provider serves the nested array item
     // query and the selected stored row's scalar query across plugin boundaries.
-    const object = await run([...config, 'suggestions', pluginId, field, '--platform', 'codex', '--dep', `executor=${selected.executor}`]);
+    const object = await run([...config, 'suggestions', pluginId, `${field}.candidates`, '--platform', 'codex', '--dep', `executor=${selected.executor}`]);
     expect(object).toMatchObject({
       kind: 'object', provider: 'executor-model-profile', providerPluginId: guide, status: 'ok',
       items: expect.arrayContaining([expect.objectContaining({
@@ -129,28 +129,37 @@ it('installs the four routing plugins without initialization, uses their shared 
         })]) }),
       })]),
     });
-    const row = field === 'routingRules' ? 0 : 1;
-    const scalar = await run([...config, 'suggestions', pluginId, `${field}.${row}.model`, '--platform', 'codex']);
+    const scalar = await run([...config, 'suggestions', pluginId, `${field}.candidates.0.model`, '--platform', 'codex']);
     expect(scalar).toMatchObject({
       kind: 'scalar', provider: 'executor-models', providerPluginId: guide, status: 'ok',
       items: [expect.objectContaining({ value: 'fixture-model', source: 'configured' })],
     });
   }
+  // The common layer exposes the same provider for external rows, while a
+  // native row has no editable targets until the platform is specified.
+  const commonExternal = await run([...config, 'suggestions', advisor, 'advisorPool.candidates.0']);
+  expect(commonExternal).toMatchObject({
+    kind: 'object', providerPluginId: guide, status: 'ok',
+    items: expect.arrayContaining([expect.objectContaining({ set: { model: 'fixture-model' } })]),
+  });
+  const commonNative = await run([...config, 'suggestions', advisor, 'advisorPool.candidates.1']);
+  expect(commonNative).toMatchObject({ kind: 'object', status: 'not-applicable', items: [] });
+
   // A common native candidate cannot lock a host model, but replacing a pool
   // in a specific platform layer may lock it and keep the external member.
-  const shared = [native, external('advisorCandidates')];
-  const overridden = [nativeOverride, external('advisorCandidates')];
-  const rejected = await invoke(set(advisor, 'advisorCandidates', overridden));
+  const shared = { scope: 'prefer', candidates: [{ ...external('advisorPool'), useWhen: 'Review complex source' }, native] };
+  const overridden = { scope: 'strict', candidates: [nativeOverride, external('advisorPool')] };
+  const rejected = await invoke(set(advisor, 'advisorPool', overridden));
   expect(rejected.exitCode).not.toBe(0);
-  expect(await get(advisor, 'advisorCandidates', 'codex')).toMatchObject({
+  expect(await get(advisor, 'advisorPool', 'codex')).toMatchObject({
     fields: [expect.objectContaining({ effectiveValue: shared, sourceLayer: 'common' })],
   });
-  await run(set(advisor, 'advisorCandidates', overridden, 'codex'));
-  expect(await get(advisor, 'advisorCandidates', 'codex')).toMatchObject({
+  await run(set(advisor, 'advisorPool', overridden, 'codex'));
+  expect(await get(advisor, 'advisorPool', 'codex')).toMatchObject({
     fields: [expect.objectContaining({ effectiveValue: overridden, sourceLayer: 'platform' })],
   });
-  const historicalSelection = [{ executor: registry.at(-1)!.key }];
-  await run(set(advisor, 'advisorCandidates', historicalSelection, 'claude'));
+  const historicalSelection = { scope: 'prefer', candidates: [{ executor: registry.at(-1)!.key }] };
+  await run(set(advisor, 'advisorPool', historicalSelection, 'claude'));
 
   await run(['target', 'set', 'codex', '--context', 'user']);
   // Each field gets its own registry key so another active reference cannot
@@ -179,8 +188,8 @@ it('installs the four routing plugins without initialization, uses their shared 
   // A saved but inactive Claude selection remains readable and cannot veto
   // the common provider registry change.
   await run(set(guide, 'subagentCommands', []));
-  const historical = await get(advisor, 'advisorCandidates', 'claude');
+  const historical = await get(advisor, 'advisorPool', 'claude');
   expect(historical).toMatchObject({
-    fields: [expect.objectContaining({ key: 'advisorCandidates', storedValue: historicalSelection })],
+    fields: [expect.objectContaining({ key: 'advisorPool', storedValue: historicalSelection })],
   });
 }, 180_000);

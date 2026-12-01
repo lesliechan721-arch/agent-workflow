@@ -1,12 +1,12 @@
 import { fileURLToPath } from 'node:url';
-import { hasModelOverride, introspectExecutor, MAXIMUM_INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/models.mjs';
+import { hasModelOverride, introspectExecutor, introspectNativeExecutor, nativeExecutor, validModelCatalogItem,
+  MAXIMUM_INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/models.mjs';
 import { effectiveModelEfforts } from '../commands/scripts/introspection/presentation.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/process.mjs';
-import { RuntimeError } from '../commands/scripts/runtime/contracts.mjs';
+import { NATIVE_PLATFORMS, RuntimeError } from '../commands/scripts/runtime/contracts.mjs';
 
 const response = (status, items = [], message, diagnostics) => ({ schemaVersion: 2, status, items,
   ...(message && { message }), ...(diagnostics && { diagnostics }) });
-const nativeAdapters = new Map([['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity']]);
 const shorten = (text, limit) => [...text].slice(0, limit).join('');
 const responseReserveMs = 300;
 // Leave room for the eight bounded diagnostics, status, and JSON framing.
@@ -201,6 +201,22 @@ function modelProfiles(executor, models, request) {
     || item.children?.items.some((child) => child.recommendedHints), modelProfileByteBudget);
 }
 
+// The editor can request the first model ID while its object is still empty.
+// Only structurally incomplete or duplicate-ID draft rows are skipped here;
+// saveable relationship warnings (multiple defaults / unsupported defaultEffort)
+// surface through introspection diagnostics.
+function nativeModelDraft(value) {
+  const models = [];
+  const seen = new Set();
+  for (const model of Array.isArray(value) ? value : []) {
+    if (!validModelCatalogItem(model) || seen.has(model.id)) continue;
+    models.push(model);
+    seen.add(model.id);
+    if (models.length === 64) break;
+  }
+  return models;
+}
+
 export async function suggest(request, options = {}) {
   const objectProvider = request.provider === 'executor-model-profile';
   if (request.schemaVersion !== 2 || !(objectProvider ? request.kind === 'object' : request.kind === 'scalar'
@@ -212,12 +228,13 @@ export async function suggest(request, options = {}) {
   const modelId = request.dependencyValues?.model;
   let executor;
   if (key === 'native') {
-    const adapter = nativeAdapters.get(request.platform);
-    if (request.profile === 'common' || !adapter) return response('no-probe', [], 'This profile has no native model probe.');
-    if (adapter === 'antigravity' && request.provider === 'executor-efforts' && modelId === undefined) {
+    if (['common', 'generic'].includes(request.profile) || !NATIVE_PLATFORMS.includes(request.platform)) {
+      return response('no-probe', [], 'This profile has no native model probe.');
+    }
+    executor = nativeExecutor(request.platform, nativeModelDraft(request.providerConfigValues?.nativeModels));
+    if (executor.adapter === 'antigravity' && request.provider === 'executor-efforts' && modelId === undefined) {
       return response('not-applicable', [], 'Antigravity selects reasoning effort as part of the model ID. Leave this field empty.');
     }
-    executor = { adapter, key };
   } else {
     executor = request.providerConfigValues?.subagentCommands?.find((entry) => entry.key === key);
     if (!executor) return response('unavailable', [], 'The selected executor is not configured.');
@@ -226,8 +243,9 @@ export async function suggest(request, options = {}) {
   const timeoutMs = Math.min(budget, MAXIMUM_INTROSPECTION_TIMEOUT_MS) - responseReserveMs;
   let result;
   try {
-    result = await introspectExecutor(executor, {
-      workspace: request.cwd, commandHost: request.commandHost, timeoutMs, ...options,
+    const introspect = key === 'native' ? introspectNativeExecutor : introspectExecutor;
+    result = await introspect(executor, {
+      workspace: request.cwd, commandHost: request.commandHost, timeoutMs, ...options, platform: request.platform,
     });
   } catch (error) {
     if (!(error instanceof RuntimeError) || error.code !== 'executorInvalid') throw error;

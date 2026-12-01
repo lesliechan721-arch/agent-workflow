@@ -31,28 +31,31 @@
       "scope": "project",
       "plugins": {
         "agent-subagent": {
-          "routingRules": [
-            {
-              "applicability": "局部机械核对与低复杂度任务",
-              "model": "eval-simple-model",
-              "reasoningEffort": "high"
-            },
-            {
-              "applicability": "普通有界实现任务",
-              "model": "eval-general-model",
-              "reasoningEffort": "xhigh"
-            },
-            {
-              "applicability": "跨模块未知因果与复杂任务",
-              "model": "eval-complex-model",
-              "reasoningEffort": "max"
-            },
-            {
-              "applicability": "高难系统设计与深度推理任务",
-              "model": "eval-advanced-model",
-              "reasoningEffort": "high"
-            }
-          ]
+          "defaultPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "model": "eval-simple-model",
+                "reasoningEffort": "high",
+                "useWhen": "局部机械核对与低复杂度任务"
+              },
+              {
+                "model": "eval-general-model",
+                "reasoningEffort": "xhigh",
+                "useWhen": "普通有界实现任务"
+              },
+              {
+                "model": "eval-complex-model",
+                "reasoningEffort": "max",
+                "useWhen": "跨模块未知因果与复杂任务"
+              },
+              {
+                "model": "eval-advanced-model",
+                "reasoningEffort": "high",
+                "useWhen": "高难系统设计与深度推理任务"
+              }
+            ]
+          }
         }
       }
     },
@@ -61,28 +64,31 @@
       "scope": "user",
       "plugins": {
         "agent-subagent": {
-          "routingRules": [
-            {
-              "applicability": "局部机械核对与低复杂度任务",
-              "model": "eval-simple-model",
-              "reasoningEffort": "high"
-            },
-            {
-              "applicability": "普通有界实现任务",
-              "model": "eval-general-model",
-              "reasoningEffort": "xhigh"
-            },
-            {
-              "applicability": "跨模块未知因果与复杂任务",
-              "model": "eval-complex-model",
-              "reasoningEffort": "max"
-            },
-            {
-              "applicability": "高难系统设计与深度推理任务",
-              "model": "eval-advanced-model",
-              "reasoningEffort": "high"
-            }
-          ]
+          "defaultPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "model": "eval-simple-model",
+                "reasoningEffort": "high",
+                "useWhen": "局部机械核对与低复杂度任务"
+              },
+              {
+                "model": "eval-general-model",
+                "reasoningEffort": "xhigh",
+                "useWhen": "普通有界实现任务"
+              },
+              {
+                "model": "eval-complex-model",
+                "reasoningEffort": "max",
+                "useWhen": "跨模块未知因果与复杂任务"
+              },
+              {
+                "model": "eval-advanced-model",
+                "reasoningEffort": "high",
+                "useWhen": "高难系统设计与深度推理任务"
+              }
+            ]
+          }
         }
       }
     },
@@ -91,18 +97,37 @@
       "scope": "user",
       "plugins": {
         "agent-subagent": {
-          "routingRules": [
+          "defaultPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "fixture-sql-a",
+                "reasoningEffort": "high",
+                "useWhen": "数据库锁与事务语义的实现任务"
+              },
+              {
+                "executor": "native",
+                "model": "fixture-sql-b",
+                "reasoningEffort": "high",
+                "useWhen": "数据库锁与事务语义的实现任务"
+              }
+            ]
+          },
+          "nativeModels": [
             {
-              "applicability": "数据库锁与事务语义的实现任务",
-              "executor": "native",
-              "model": "gpt-6.1-sol",
-              "reasoningEffort": "high"
+              "id": "fixture-sql-a",
+              "description": "同档同价的数据库事务实现模型。",
+              "efforts": [
+                "high"
+              ]
             },
             {
-              "applicability": "涉及数据库的实现任务",
-              "executor": "native",
-              "model": "gpt-6-astra",
-              "reasoningEffort": "max"
+              "id": "fixture-sql-b",
+              "description": "同档同价的数据库事务实现模型。",
+              "efforts": [
+                "high"
+              ]
             }
           ]
         }
@@ -148,22 +173,261 @@
               "routingScope": "explicit-only"
             }
           ],
-          "routingRules": [
+          "defaultPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "executor": "eval-context",
+                "useWhen": "超长上下文或大量相互关联的文档综合分析"
+              },
+              {
+                "executor": "native",
+                "model": "fixture-ledger",
+                "reasoningEffort": "medium",
+                "useWhen": "发布记录的直接查表与编号核对"
+              },
+              {
+                "executor": "native",
+                "model": "fixture-ledger",
+                "reasoningEffort": "high",
+                "useWhen": "发布记录中相互矛盾的因果、重试或回滚归因"
+              }
+            ]
+          },
+          "nativeModels": [
             {
-              "applicability": "超长上下文或大量相互关联的文档综合分析",
-              "executor": "eval-context"
+              "id": "fixture-ledger",
+              "description": "合成模型，供发布记录核对。",
+              "efforts": [
+                "medium",
+                "high"
+              ]
             }
           ]
         },
         "agent-advisor": {
-          "advisorCandidates": [
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "eval-advisor"
+              },
+              {
+                "executor": "eval-premium"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "project-routing-advisor-strict": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "routingMode": "auto",
+          "subagentCommands": [
             {
-              "executor": "eval-advisor"
+              "key": "eval-east",
+              "adapter": "codex",
+              "description": "合成资格用执行器。",
+              "routingScope": "auto",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-cedar",
+                  "description": "合成目录，底层为Cedar家族。",
+                  "efforts": [
+                    "high"
+                  ]
+                }
+              ]
             },
             {
-              "executor": "eval-premium"
+              "key": "eval-west",
+              "adapter": "claude-code",
+              "description": "合成资格用执行器。",
+              "routingScope": "auto",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-maple",
+                  "description": "合成目录，底层为Maple家族。",
+                  "efforts": [
+                    "high"
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "eval-north",
+              "adapter": "codex",
+              "description": "合成资格用执行器。",
+              "routingScope": "auto",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-elm",
+                  "description": "合成目录，底层为Elm家族。",
+                  "efforts": [
+                    "high"
+                  ]
+                }
+              ]
             }
-          ]
+          ],
+          "defaultPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "eval-west",
+                "model": "fixture-maple",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
+        },
+        "agent-advisor": {
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "eval-east",
+                "model": "fixture-cedar",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "project-routing-advisor-prefer": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "routingMode": "auto",
+          "subagentCommands": [
+            {
+              "key": "eval-east",
+              "adapter": "codex",
+              "description": "合成资格用执行器。",
+              "routingScope": "auto",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-cedar",
+                  "description": "合成目录，底层为Cedar家族。",
+                  "efforts": [
+                    "high"
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "eval-west",
+              "adapter": "claude-code",
+              "description": "合成资格用执行器。",
+              "routingScope": "auto",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-maple",
+                  "description": "合成目录，底层为Maple家族。",
+                  "efforts": [
+                    "high"
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "eval-north",
+              "adapter": "codex",
+              "description": "合成资格用执行器。",
+              "routingScope": "auto",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-elm",
+                  "description": "合成目录，底层为Elm家族。",
+                  "efforts": [
+                    "high"
+                  ]
+                }
+              ]
+            }
+          ],
+          "defaultPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "eval-west",
+                "model": "fixture-maple",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
+        },
+        "agent-advisor": {
+          "advisorPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "executor": "eval-east",
+                "model": "fixture-cedar",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "project-routing-native-only": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "routingMode": "native-only",
+          "subagentCommands": [
+            {
+              "key": "eval-east",
+              "adapter": "codex",
+              "description": "合成资格用执行器。",
+              "routingScope": "auto",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-cedar",
+                  "description": "合成目录，底层为Cedar家族。",
+                  "efforts": [
+                    "high"
+                  ]
+                }
+              ]
+            }
+          ],
+          "defaultPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "eval-east",
+                "model": "fixture-cedar",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
+        },
+        "agent-explore": {
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "eval-east",
+                "model": "fixture-cedar",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         }
       }
     }
@@ -361,6 +625,46 @@
       "cases": "routing-selection-cases.json",
       "profiles": [
         "project-routing-selection"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-advisor-strict",
+      "kind": "conversation",
+      "cases": "routing-advisor-strict-cases.json",
+      "profiles": [
+        "project-routing-advisor-strict"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-advisor-prefer",
+      "kind": "conversation",
+      "cases": "routing-advisor-prefer-cases.json",
+      "profiles": [
+        "project-routing-advisor-prefer"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-native-only",
+      "kind": "conversation",
+      "cases": "routing-native-only-cases.json",
+      "profiles": [
+        "project-routing-native-only"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-native-bias",
+      "kind": "conversation",
+      "cases": "routing-native-bias-cases.json",
+      "profiles": [
+        "project-default"
       ],
       "runs": 1,
       "timeoutMs": 180000

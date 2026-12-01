@@ -2,7 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { RUNTIME_KEYS, NATIVE_PLATFORMS, LIMITS, fail, safeError } from './runtime/contracts.mjs';
+import { RUNTIME_KEYS, INSPECT_RUNTIME_KEYS, NATIVE_PLATFORMS, LIMITS, fail, safeError } from './runtime/contracts.mjs';
 import { windowsJobExecutable } from './runtime/windows-native.mjs';
 import { inspectRegistry } from './introspection/inspect.mjs';
 import { selectExecution } from './runtime/plan.mjs';
@@ -28,10 +28,10 @@ Exit: 0 completed, 1 operation failed or startup pending, 2 invalid input.
 `;
 
 const commandHelp = {
-  inspect: `Usage: inspect [--all | --executor KEY [--executor KEY]...] [--include-native] [--json] [--diagnostics]
+  inspect: `Usage: inspect [--all | --executor KEY [--executor KEY]...] [--json] [--diagnostics]
 Omit --all and --executor to list configured external executors offline.
---all probes auto-scope external executors; add --include-native to probe the host first.
---executor accepts up to 16 distinct configured keys, including explicit-only keys and native.
+--all probes auto-scope external executors.
+--executor accepts up to 16 distinct configured external keys, including explicit-only keys; native uses host enumeration and static nativeModels.
 Multiple probes run concurrently. --all and multiple distinct keys produce a batch.
 --json is available for probes, not the offline list.
 `,
@@ -107,14 +107,14 @@ Example: stop --run HANDLE
 const options = {
   json: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' }, diagnostics: { type: 'boolean' },
-  executor: { type: 'string', multiple: true }, all: { type: 'boolean' }, 'include-native': { type: 'boolean' },
+  executor: { type: 'string', multiple: true }, all: { type: 'boolean' },
   prompt: { type: 'string' }, 'prompt-file': { type: 'string' }, name: { type: 'string' },
   workspace: { type: 'string' }, 'instructions-file': { type: 'string' },
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
   run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' }, 'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' },
 };
 const allowed = {
-  inspect: ['executor', 'all', 'include-native', 'json'],
+  inspect: ['executor', 'all', 'json'],
   start: ['executor', 'prompt', 'prompt-file', 'name', 'workspace', 'instructions-file', 'model', 'reasoning-effort', 'deadline-ms'],
   send: ['run', 'text', 'text-file'], wait: ['run', 'timeout-ms'], result: ['run', 'output-file'], stop: ['run'],
 };
@@ -137,9 +137,9 @@ export function parseCommand(argv) {
   if (value.help) return { operation: 'help', topic: operation };
   if (operation === 'inspect') {
     const executors = [...new Set(value.executor ?? [])];
-    if (value.all && executors.length || value['include-native'] && !value.all || value.json && !value.all && !executors.length) fail('argumentsInvalid', 'Use --all or --executor KEY to probe; --include-native requires --all and --json requires a probe.');
+    if (value.all && executors.length || value.json && !value.all && !executors.length) fail('argumentsInvalid', 'Use --all or --executor KEY to probe; --json requires a probe.');
     if (executors.length > 16) fail('argumentsInvalid', 'inspect accepts at most 16 distinct --executor keys.');
-    return { operation, executors, all: value.all === true, includeNative: value['include-native'] === true,
+    return { operation, executors, all: value.all === true,
       json: value.json === true, showDiagnostics: value.diagnostics === true };
   }
   if (operation === 'start') {
@@ -198,11 +198,13 @@ export async function executeCommand(request, dependencies = {}) {
     if (Buffer.byteLength(text) > LIMITS.messageBodyBytes) fail('messageTooLarge', 'The message exceeds the 24576 byte limit.');
     request = { ...request, text };
   }
-  const snapshot = await readPlatformSnapshot(['start', 'inspect'].includes(request.operation) ? RUNTIME_KEYS : ['subagentRetentionHours'], dependencies);
+  const snapshot = await readPlatformSnapshot(request.operation === 'start' ? RUNTIME_KEYS
+    : request.operation === 'inspect' ? INSPECT_RUNTIME_KEYS : ['subagentRetentionHours'], dependencies);
   if (request.operation === 'inspect') {
     dependencies.signal?.throwIfAborted();
     const text = await inspectRegistry(snapshot.values.subagentCommands ?? [], request,
-      { platform: snapshot.platform, workspace: callerCwd, env: dependencies.environment ?? process.env, containment: { windowsJobExecutable }, signal: dependencies.signal });
+      { platform: snapshot.platform, workspace: callerCwd,
+        env: dependencies.environment ?? process.env, containment: { windowsJobExecutable }, signal: dependencies.signal });
     return { text, exitCode: 0 };
   }
   if (request.operation === 'start') {

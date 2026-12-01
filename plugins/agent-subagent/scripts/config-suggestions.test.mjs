@@ -43,6 +43,50 @@ test('native directory probes are limited to the three supported host profiles',
   }
 });
 
+test('native model suggestions keep valid overlay rows but do not let incomplete or invalid drafts block the live directory', async () => {
+  const options = { env: {}, probe: () => frame([{ id: 'dynamic' }, { id: 'overlay', description: 'from backend' }]) };
+  const draft = { ...request, profile: 'codex', platform: 'codex', fieldPath: ['nativeModels', 0, 'id'], providerConfigValues: { nativeModels: [{}] } };
+  const first = await suggest(draft, options);
+  assert.equal(first.status, 'ok');
+  assert.deepEqual(first.items.map(({ value, source }) => [value, source]), [['dynamic', 'dynamic'], ['overlay', 'dynamic']]);
+  const result = await suggest({ ...draft, providerConfigValues: { nativeModels: [
+    {}, { id: 'overlay', description: 'local specialty' }, { id: 'overlay', description: 'duplicate' },
+    { id: 'manual', default: true, efforts: ['high'], defaultEffort: 'high' }, { id: 'second-default', default: true },
+    { id: ' ' }, { id: 'bad-description', description: 'x'.repeat(513) }, { id: 'bad-effort', efforts: ['low'], defaultEffort: 'high' },
+    { id: 'bad-default', default: 'yes' }, { id: 'bad-efforts', efforts: ['high', 'high'] }, { id: 'bad-shape', other: true },
+  ] } }, options);
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.items.map(({ value, source }) => [value, source]), [
+    ['dynamic', 'merged'], ['overlay', 'merged'], ['manual', 'configured'], ['second-default', 'configured'], ['bad-effort', 'configured'],
+  ]);
+  assert.match(result.items[1].description, /local specialty/);
+  assert.equal(result.items[2].recommended, true);
+  assert.equal(result.items[3].recommended, undefined);
+  assert.deepEqual(result.diagnostics.map(({ code }) => code), ['introspectionMultipleDefaultModels', 'introspectionDefaultEffortUnsupported']);
+});
+
+test('native suggestions on hosts without probes use the static directory for model, effort and profile choices', async () => {
+  for (const platform of ['cursor', 'opencode', 'pi', 'copilot', 'grok']) {
+    const nativeModels = [{}, { id: 'manual', efforts: ['low', 'high'], default: true, defaultEffort: 'high' }, { id: 'unknown' }];
+    const input = { ...request, profile: platform, platform, providerConfigValues: { nativeModels } };
+    const opts = { env: {}, probe: assert.fail };
+    const result = await suggest(input, opts);
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(result.items.map(({ value, source }) => [value, source]), [['manual', 'configured'], ['unknown', 'configured']]);
+    assert.deepEqual(result.diagnostics.map(({ code }) => code), ['nativeIntrospectionUnsupported']);
+    assert.equal(result.items[0].recommended, true);
+    assert.deepEqual((await suggest({ ...input, provider: 'executor-efforts', dependencyValues: { model: 'manual' } }, opts)).items,
+      [{ value: 'low', source: 'configured', title: 'low' }, { value: 'high', source: 'configured', title: 'high', recommended: true }]);
+    const profiles = await suggest({ ...input, kind: 'object', provider: 'executor-model-profile', targets: objectRequest.targets }, opts);
+    assert.equal(profiles.status, 'ok');
+    assert.deepEqual(recommendations(profiles).balanced, ['manual', 'high']);
+  }
+  for (const profile of ['common', 'generic']) {
+    const result = await suggest({ ...request, profile, platform: 'codex', providerConfigValues: { nativeModels: [{ id: 'manual' }] } }, { env: {}, probe: assert.fail });
+    assert.equal(result.status, 'no-probe');
+  }
+});
+
 test('model and effort suggestions use the same unsaved executor and its static override', async () => {
   const draft = { ...request, dependencyValues: { executor: 'draft', model: 'm' }, providerConfigValues: { subagentCommands: [
     { key: 'draft', adapter: 'custom', modelsPolicy: 'override', models: [{ id: 'm', default: true, description: 'Local', efforts: ['high'] }] },
@@ -54,14 +98,26 @@ test('model and effort suggestions use the same unsaved executor and its static 
   assert.equal((await suggest({ ...draft, providerConfigValues: {} }, opts)).status, 'unavailable');
 });
 
-test('invalid model defaults return an actionable diagnostic for all suggestion providers', async () => {
-  const draft = { ...request, dependencyValues: { executor: 'draft' }, providerConfigValues: { subagentCommands: [
+test('saveable multiple defaults warn while structurally invalid catalogs fail all suggestion providers', async () => {
+  const warnedDraft = { ...request, dependencyValues: { executor: 'draft' }, providerConfigValues: { subagentCommands: [
     { key: 'draft', adapter: 'custom', modelsPolicy: 'override', models: [
-      { id: 'first', default: true }, { id: 'second', default: true },
+      { id: 'first', default: true, efforts: ['high'] }, { id: 'second', default: true },
     ] },
   ] } };
   for (const provider of ['executor-models', 'executor-efforts', 'executor-model-profile']) {
-    const result = await suggest({ ...draft, provider, ...(provider === 'executor-model-profile' && { kind: 'object', targets: objectRequest.targets }) },
+    const result = await suggest({ ...warnedDraft, provider, ...(provider === 'executor-model-profile' && { kind: 'object', targets: objectRequest.targets }) },
+      { env: {}, probe: assert.fail });
+    assert.equal(result.status, 'ok');
+    assert.ok(result.items.length > 0);
+    assert.deepEqual(result.diagnostics.map(({ code }) => code), ['introspectionMultipleDefaultModels']);
+  }
+  const invalidDraft = { ...request, dependencyValues: { executor: 'draft' }, providerConfigValues: { subagentCommands: [
+    { key: 'draft', adapter: 'custom', modelsPolicy: 'override', models: [
+      { id: 'dup' }, { id: 'dup' },
+    ] },
+  ] } };
+  for (const provider of ['executor-models', 'executor-efforts', 'executor-model-profile']) {
+    const result = await suggest({ ...invalidDraft, provider, ...(provider === 'executor-model-profile' && { kind: 'object', targets: objectRequest.targets }) },
       { env: {}, probe: assert.fail });
     assert.equal(result.status, 'unavailable');
     assert.deepEqual(result.items, []);

@@ -136,6 +136,43 @@ describe('same-source configuration references', () => {
     await expect(f.save(f.provider, { registry: [] })).resolves.toMatchObject({ configWrite: 'succeeded', apply: { reason: 'notRequested' } });
   });
 
+  // Test Value Gate: reference closure must include the active variant inside a second-level object array.
+  it('blocks deleting a registry entry selected by a nested variant and permits unrelated removals', async () => {
+    const f = await fixture();
+    f.consumer.manifest.config = normalizePluginConfigDefinition({ schemaVersion: 5, fields: {
+      advisorPool: { type: 'object', properties: {
+        scope: { type: 'string', required: true },
+        candidates: { type: 'array', required: true, validation: { minItems: 1 }, items: {
+          type: 'object', additionalProperties: false, properties: { kind: { type: 'string', required: true } },
+          variants: { discriminator: 'kind', cases: {
+            native: { properties: {} },
+            external: { properties: { executor: { type: 'string', required: true,
+              valueRef: { plugin: 'provider', field: 'registry', key: 'key' },
+            } } },
+          } },
+        } },
+      } },
+    } });
+    f.consumer.manifest.artifacts!.configKeys = ['advisorPool'];
+    await fs.outputJson(f.consumer.manifestPath, f.consumer.manifest);
+    const remote = { key: 'remote', label: 'Remote' };
+    await f.save(f.provider, { registry: [remote, { key: 'unrelated', label: 'Unrelated' }] });
+    const pool = { scope: 'strict', candidates: [{ kind: 'external', executor: 'remote' }] };
+    expect(await f.save(f.consumer, { advisorPool: pool })).toMatchObject({ configWrite: 'succeeded' });
+    expect((await f.resolve(f.consumer)).values.advisorPool).toEqual(pool);
+    expect(await f.save(f.provider, { registry: [remote] })).toMatchObject({ configWrite: 'succeeded' });
+    const file = resolvePluginConfigStorePath(f.store(f.provider));
+    const before = await fs.readFile(file);
+    await expect(f.save(f.provider, { registry: [] })).rejects.toMatchObject({ code: 'configReferenceInUse',
+      message: expect.stringContaining('advisorPool.candidates[0].executor'),
+    });
+    expect(await fs.readFile(file)).toEqual(before);
+    expect((await f.resolve(f.consumer)).values.advisorPool).toEqual(pool);
+    expect(await f.save(f.consumer, { advisorPool: { scope: 'strict', candidates: [{ kind: 'native' }] } }))
+      .toMatchObject({ configWrite: 'succeeded' });
+    expect(await f.save(f.provider, { registry: [] })).toMatchObject({ configWrite: 'succeeded' });
+  });
+
   // Test Value Gate: adding a reserved source key must not invalidate an existing included selection.
   it('rejects a new source collision while allowing changes beside existing unrelated errors', async () => {
     const f = await fixture();

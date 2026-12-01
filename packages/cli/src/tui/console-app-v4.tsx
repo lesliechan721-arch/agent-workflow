@@ -2,7 +2,7 @@ import { guidedFieldAvailable, guidedSetupPreflight, guidedSkipWarning, guidedSu
 import { configReferenceKey, configReferenceValues, configReferenceScalars, configReferenceSelection, configReferenceMessage, configReferenceSource, configCrossLayerDependencies, type ConfigReferenceContext } from './config-references.js';
 import { arrayDraftChanged, arrayDraftValue, createConfigArrayDraft, editConfigArrayDraft, isNestedConfigObjectArray, type ConfigArrayDraft, type ConfigArrayEdit } from './config-array-draft.js';
 import { formatPluginConfigIssue, PLATFORM_TARGETS, PLUGIN_CONFIG_ARRAY_MAX_ITEMS, type PlatformTarget, type PluginConfigScalarField } from '@lesliechan721/aw-plugin-core';
-import { presentConfigValue, safeConfigText } from './config-value-presentation.js';
+import { configPropertyItemSummary, presentConfigValue, safeConfigText } from './config-value-presentation.js';
 import { ConfigLeafEditor, type ConfigLeafEditorDraft } from './config-leaf-editor.js';
 import { configSuggestionScalar, useConfigSuggestions, useConfigSuggestionsResponse, type ConfigSuggestionLookup } from './config-suggestions.js';
 import { objectSuggestionContext, objectSuggestionFallback, objectSuggestionGroupKey, applyObjectSuggestionPatch } from './config-object-suggestions.js';
@@ -2833,7 +2833,8 @@ export function ConsoleAppV4(props: {
         title: nestedDefinition.title ?? nestedArray.propertyKey,
         description: nestedDefinition.description,
         value: nestedValue, draftValue: nestedValue, configured: nestedValue !== undefined,
-        choices: undefined, itemSummary: undefined, summary: undefined,
+        choices: undefined, itemSummary: configPropertyItemSummary(parentField.propertyViews, nestedArray.propertyKey),
+        summary: undefined, propertyViews: undefined,
       }
     : undefined;
   const activeArrayKey = nestedArray
@@ -2913,7 +2914,7 @@ export function ConsoleAppV4(props: {
   );
   const suggestionMenu = Boolean(suggestedScalar && (route.name === 'configFieldEditor' && route.mode !== 'custom'
     || route.name === 'configObjectPropertyEditor' && route.stage === 'choices'));
-  const objectSuggestionDefinition = activeField?.definition.type === 'object' && !nestedArray
+  const objectSuggestionDefinition = activeField?.definition.type === 'object'
     ? activeField.definition : undefined;
   const objectSuggestions = objectSuggestionDefinition && activeObjectDraft
     ? objectSuggestionContext(objectSuggestionDefinition, activeObjectDraft) : undefined;
@@ -2936,7 +2937,7 @@ export function ConsoleAppV4(props: {
     if ((property !== undefined || objectSuggestionMenu) && activeObjectDraft) {
       let workingObject = objectSuggestionMenu ? objectSuggestions!.draft : activeObjectDraft;
       if (nestedArray && arrayItem && activeArrayDraft && parentObjectDraft) {
-        const workingArray = editConfigArrayDraft(activeArrayDraft, { kind: 'set', rowId: arrayItem.rowId, value: activeObjectDraft });
+        const workingArray = editConfigArrayDraft(activeArrayDraft, { kind: 'set', rowId: arrayItem.rowId, value: workingObject });
         workingObject = { ...parentObjectDraft, [nestedArray.propertyKey]: arrayDraftValue(workingArray) as PluginConfigObject[string] };
       }
       const workingValue = parentItem && topArrayDraft
@@ -4441,6 +4442,7 @@ export function ConsoleAppV4(props: {
       privateValue: field.sensitive,
       summary: field.summary,
       itemSummary: field.itemSummary,
+      propertyViews: field.propertyViews,
       full,
     }).text;
   const effectiveFieldDisplay = (field: ConfigFieldViewModel): string => {
@@ -8115,7 +8117,9 @@ export function ConsoleAppV4(props: {
       const errors = activeArrayDraft ? validatePluginConfigValue(definition, arrayDraftValue(activeArrayDraft), activeField.key) : [];
       const itemActions: ActionItem[] = rows.map((row, index) => ({
         actionId: `array:${row.rowId}`,
-        label: `${String(index + 1).padStart(2, '0')}  ${presentConfigValue({ definition: definition.items, value: row.value, summary: activeField.itemSummary }).text}`,
+        label: `${String(index + 1).padStart(2, '0')}  ${presentConfigValue({
+          definition: definition.items, value: row.value, summary: activeField.itemSummary, propertyViews: activeField.propertyViews,
+        }).text}`,
         run: () => openArrayItem(row.rowId),
       }));
       bottomActions = [{
@@ -8219,6 +8223,7 @@ export function ConsoleAppV4(props: {
           value: activeObjectDraft[property], privateValue: activeField.sensitive,
           configured: Object.hasOwn(activeObjectDraft, property),
           nestedArray: isNestedConfigObjectArray(definition),
+          itemSummary: configPropertyItemSummary(activeField.propertyViews, property),
         });
         return presentation.state === 'unset' && 'required' in definition && definition.required
           ? '必填 · 未设置' : presentation.text;
@@ -13216,6 +13221,7 @@ export function ConsoleAppV4(props: {
       <Box position="absolute" marginTop={3} marginLeft={3} width={size.columns - 6} flexDirection="column">
         <ReviewCard title={`调整第 ${index + 1} 项`} description={row ? presentConfigValue({
           definition: activeField.definition.items, value: row.value, summary: activeField.itemSummary,
+          propertyViews: activeField.propertyViews,
         }).text : ''}>
           <SemanticRows actions={[{ label: '上移' }, { label: '下移' }, { label: '删除这一项', status: 'error' }]}
             focus={arrayToolFocus} kind="action" compact />

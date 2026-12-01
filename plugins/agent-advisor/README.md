@@ -29,13 +29,16 @@ aw plugin install agent-advisor --scope user
 
 ## 候选池配置（零必填，支持 `common` 跨平台共享）
 
-零配置即可开箱使用（默认自适应：常规卡点派 1 名优先异构顾问；不可逆高代价实质对立分歧自动升为 2 名异构对比，无第二家族时保持 1 名独立顾问并说明限制）。如需指定专属顾问成员，仅需配置 1 个可选字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型时在目标平台层配置）：
+零配置即可开箱使用（默认自适应：常规卡点派 1 名优先异构顾问；不可逆高代价实质对立分歧自动升为 2 名异构对比，允许范围内无第二家族时保持 1 名独立顾问并说明限制）。如需指定专属顾问成员，仅需配置 1 个可选对象字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型时在目标平台层配置）：
 
-- `advisorCandidates[]`：可选顾问候选成员列表 `{ executor?, model?, reasoningEffort? }`。留空自动按 `agent-subagent` 允许的执行器经自省动态选型；填写即限定专属顾问池，并在 `agent-subagent` 允许外发时放行池内 `explicit-only` 执行器。若需单独锁定仅原生，直接填入 `[{ "executor": "native" }]` 即可。
+- `advisorPool`：可选统一候选池对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`。
+  - 每条候选支持 `{ executor?, model?, reasoningEffort?, useWhen? }`，可用 `useWhen` 指定触发条件/适用场景（如“后端架构首选（较慢）”）；非匹配场景将直接排除该条目，若条目需参与 2 席异构对比补位或全场景通用请留空 `useWhen`；
+  - `scope: "prefer"`（推荐）支持部分定制——优先匹配池内首选，未命中、离线或 2 席对比缺少第二模型家族时，仅对缺失席位落入基座策略补位；
+  - `scope: "strict"` 完全封闭——仅限池内候选，绝不溢出池外，全池不可用且无池内兜底时停报缺口。
 
-## 升级说明（`0.1.0 → 0.2.0`）
+## 升级说明（`0.2.0 → 0.3.0`）
 
-`0.2.0` 移除了旧版单点固定档位字段（`advisorProfile`、`deepAdvisorProfile`、`advisorCustomProfiles`）。此前若已保存旧字段，请按需清理并重新应用：
+`0.3.0` 将原平铺数组 `advisorCandidates` 升级为统一候选池对象 `advisorPool`（含必填 `scope` 与带可选 `useWhen` 的 `candidates[]`）。此前若已保存旧字段，请按需清理并重新应用：
 
 ```bash
 aw plugin config reset agent-advisor --yes                       # 清除 common 层旧配置

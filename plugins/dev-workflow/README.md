@@ -11,7 +11,7 @@ aw plugin install dev-workflow --scope user
 
 支持 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。
 
-安装会自动检查同源依赖 `decision-kit`、`human-content` 和 `agent-subagent`，分别提供产品决策访谈/原型、复杂材料清晰呈现与跨平台子代理自省调度。本插件与 `agent-subagent` 均**零必填配置、开箱即用**，无需初始化引导页。
+安装会自动检查同源依赖 `decision-kit`、`human-content` 和 `agent-subagent`，分别提供产品决策访谈/原型、复杂材料清晰呈现与跨平台子代理定向自省调度。本插件与 `agent-subagent` 均**零必填配置、开箱即用**，无需初始化引导页。
 
 ## 包含的 Skill
 
@@ -59,19 +59,19 @@ aw plugin install dev-workflow --scope user
 核验这次索引构建优化的提速数字是否可信，给出交替多轮中位数、极差和真实瓶颈。
 ```
 
-## 异构候选池配置（零必填，支持 `common` 跨平台共享）
+## 统一候选池配置（零必填，支持 `common` 跨平台共享）
 
-插件自身 0 必填。常规编码、调试与调查委派直接沿用 `agent-subagent` 的路由策略与自省选型；`dev-arena` 与 `dev-review` 默认优先跨模型家族异构（纯单家族环境保留多席同源隔离并如实披露）。如需指定专属成员池，可在 `common` 一次配置并按平台覆盖（仅给 `native` 精确锁模型时须在目标平台层配置）：
+插件自身 0 必填。常规编码、调试与调查委派直接沿用 `agent-subagent` 的路由策略与自省选型；`dev-arena` 与 `dev-review` 默认优先跨模型家族异构（允许范围内仅单家族时保留多席同源隔离并如实披露）。如需指定专属成员池，可在 `common` 一次配置并按平台覆盖（仅给 `native` 精确锁模型时须在目标平台层配置），每个池均采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..N] }`，条目支持 `{ executor?, model?, reasoningEffort?, useWhen? }`：
 
-- `arenaCandidates[]`：`dev-arena` Phase B 竞争候选池 `{ executor?, model?, reasoningEffort? }`（最多 16 项）。留空按 `agent-subagent` 允许范围经自省组 2–3 席；非空时默认择优 2–3 席在线异构组合并支持离线池内补位（当轮显式要求才全量并发）。
-- `arenaJudgeCandidates[]`：`dev-arena` Phase C 独立只读裁判候选池（最多 8 项）。留空选 1 席深度推理裁判并优先避开 Phase B 参赛家族；填 1 项即锁定单裁判，填多项按在线状态与避开参赛家族动态择优。
-- `reviewCandidates[]`：共用于 `dev-review` 常规独立视角审查（择优 1 席与作者异构）与对抗实测（择优 2 席跨家族异构）的候选池（最多 16 项）；支持离线池内补位。
+- `arenaPool`：`dev-arena` Phase B 竞争候选池（1–16 项，推荐 `scope: "prefer"`）。留空按 `agent-subagent` 允许范围经自省组 2–3 席；可通过 `useWhen` 限定场景条件并在 `prefer` 模式下向基座补齐缺失家族（非匹配 `useWhen` 会被直接排除；在 `strict` 池中若需多席跨家族并行，请为补位成员留空 `useWhen` 或覆盖更宽场景）。
+- `arenaJudgePool`：`dev-arena` Phase C 独立只读裁判候选池（1–8 项，推荐 `scope: "strict"`）。留空选 1 席深度推理裁判并优先避开 Phase B 参赛家族；`strict` 模式下严格限定裁判范围，绝不溢出池外。
+- `reviewPool`：共用于 `dev-review` 常规独立视角审查（择优 1 席与作者异构）与对抗实测（择优 2 席跨家族异构）的候选池（1–16 项，推荐 `scope: "prefer"`）；可通过 `useWhen` 为对抗压测等特定场景加条件，并为通用审查/第 2 席异构留空 `useWhen`。
 
-所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；基座允许外发时，非空池优先于基座兜底并放行池内 `explicit-only` 执行器）。
+所有候选池均遵循 `agent-subagent` 统一 5 级决策主链路（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；基座允许外发时，入选候选放行池内 `explicit-only` 执行器，被 `useWhen` 排除的条目既不选中也不放行）。
 
-## 升级说明（`0.1.0 → 0.2.0`）
+## 升级说明（`0.2.0 → 0.3.0`）
 
-`0.2.0` 移除了旧版平台固定座次字段（`arenaRunners`、`arenaCrossJudge`、`reviewAdversaries`），升级为支持 `common` 跨平台共享的 3 个候选池。此前若已保存旧字段，请按需清理并重新应用：
+`0.3.0` 将原平铺数组 `arenaCandidates`、`arenaJudgeCandidates`、`reviewCandidates` 升级为统一候选池对象 `arenaPool`、`arenaJudgePool`、`reviewPool`（含必填 `scope` 与带可选 `useWhen` 的 `candidates[]`）。此前若已保存旧字段，请按需清理并重新应用：
 
 ```bash
 aw plugin config reset dev-workflow --yes                      # 清除 common 层旧配置

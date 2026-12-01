@@ -2296,7 +2296,7 @@ title?: string
 description?: string
 required?: boolean
 sensitive?: never
-items: (ConfigV5NestedObjectItem | ConfigArrayItemReference)
+items: (ConfigV5NestedObjectItem | ConfigV5ArrayItemReference)
 validation?: ConfigArrayValidation
 }
 /**
@@ -2313,6 +2313,8 @@ properties: {
 }
 additionalProperties?: false
 validation?: ConfigObjectValidation
+variants?: ConfigV5NestedObjectVariants
+suggestions?: ConfigObjectSuggestionsDeclaration
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2330,6 +2332,7 @@ validation?: ConfigStringValidation
 const?: string
 suggestions?: ConfigSuggestionsDeclaration
 clearsOnChange?: ConfigSiblingKeys
+platformOnly?: boolean
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2347,6 +2350,7 @@ validation?: ConfigNumberValidation
 const?: number
 suggestions?: ConfigSuggestionsDeclaration
 clearsOnChange?: ConfigSiblingKeys
+platformOnly?: boolean
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2363,6 +2367,7 @@ choices?: ConfigBooleanChoices
 const?: boolean
 suggestions?: ConfigSuggestionsDeclaration
 clearsOnChange?: ConfigSiblingKeys
+platformOnly?: boolean
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2374,6 +2379,51 @@ title?: string
 description?: string
 required?: boolean
 suggestions?: ConfigSuggestionsDeclaration
+platformOnly?: boolean
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5NestedObjectVariants".
+ */
+export interface ConfigV5NestedObjectVariants {
+discriminator: string
+cases: {
+[k: string]: ConfigV5NestedObjectVariant
+}
+missing?: string
+otherwise?: ConfigV5NestedObjectVariant
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5NestedObjectVariant".
+ */
+export interface ConfigV5NestedObjectVariant {
+properties: {
+[k: string]: ConfigV5LeafPropertyField
+}
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configObjectSuggestionsDeclaration".
+ */
+export interface ConfigObjectSuggestionsDeclaration {
+plugin?: string
+provider: string
+dependsOn?: string[]
+hint?: string
+targets: ConfigSiblingKeys
+title?: string
+description?: string
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5ArrayItemReference".
+ */
+export interface ConfigV5ArrayItemReference {
+$ref: string
+title?: string
+description?: string
+suggestions?: ConfigObjectSuggestionsDeclaration
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2395,19 +2445,6 @@ export interface ConfigV5ObjectVariant {
 properties: {
 [k: string]: ConfigV5PropertyField
 }
-}
-/**
- * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
- * via the `definition` "configObjectSuggestionsDeclaration".
- */
-export interface ConfigObjectSuggestionsDeclaration {
-plugin?: string
-provider: string
-dependsOn?: string[]
-hint?: string
-targets: ConfigSiblingKeys
-title?: string
-description?: string
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2463,16 +2500,6 @@ suggestions?: ConfigObjectSuggestionsDeclaration
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
- * via the `definition` "configV5ArrayItemReference".
- */
-export interface ConfigV5ArrayItemReference {
-$ref: string
-title?: string
-description?: string
-suggestions?: ConfigObjectSuggestionsDeclaration
-}
-/**
- * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5ArrayChoices".
  */
 export interface ConfigV5ArrayChoices {
@@ -2521,8 +2548,12 @@ summaries?: {
 fieldViews?: {
 [k: string]: ({
 summary: string
+propertyViews?: ConfigV5PropertyViews
 } | {
 itemSummary: string
+propertyViews?: ConfigV5PropertyViews
+} | {
+propertyViews: ConfigV5PropertyViews
 })
 }
 }
@@ -2532,13 +2563,27 @@ itemSummary: string
  */
 export interface ConfigV5JoinSummary {
 kind: "join"
-parts: {
-path: string
-format?: ("raw" | "choiceTitle")
-}[]
+parts: ConfigV5SummaryPart[]
 separator: string
 missing: string
 omitMissing?: boolean
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5SummaryPart".
+ */
+export interface ConfigV5SummaryPart {
+path: string
+format?: ("raw" | "choiceTitle" | "count")
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5PropertyViews".
+ */
+export interface ConfigV5PropertyViews {
+[k: string]: {
+itemSummary: string
+}
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
