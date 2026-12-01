@@ -363,7 +363,7 @@ describe('five namespaced write commands', () => {
         })).toBe(0);
         const stdout = captured.readStdout();
         if (json) expect(JSON.parse(stdout).nextActions).toContainEqual(expect.objectContaining({ kind: 'command', argv: expectedArgv, requiresConfirmation: false }));
-        else expect(stdout).toContain(`Next: ${expectedArgv.join(' ')}`);
+        else expect(stdout).toContain(`$ ${expectedArgv.join(' ')}`);
         for (const forbidden of [invalidToken, '--value-json', '--preset', '--apply', '--yes']) expect(stdout).not.toContain(forbidden);
       }
     }
@@ -661,9 +661,9 @@ describe('five namespaced write commands', () => {
         'plugin', 'config', 'set', 'team/demo', 'mode', '--value-json', '"fast"', '--context', 'project', '--platform', 'codex',
       ]);
       expect(human.exitCode).toBe(0);
-      expect(human.stdout).toContain('configWrite: succeeded');
-      expect(human.stdout).toContain('Apply: skipped (notRequested)');
-      expect(human.stderr).not.toContain('projectConfigShareabilityUnverified');
+      expect(human.stdout).toMatch(/Config write\s+succeeded/u);
+      expect(human.stdout).toMatch(/Apply\s+skipped \(notRequested\)/u);
+      expect(human.stdout + human.stderr).not.toContain('projectConfigShareabilityUnverified');
       expect((await readStore()).values).toEqual({ mode: 'fast' });
       await expect(fs.pathExists(configPath)).resolves.toBe(false);
 
@@ -679,7 +679,7 @@ describe('five namespaced write commands', () => {
       ]);
       for (const result of [userSet, userUnset, userReset]) {
         expect(result.exitCode).toBe(0);
-        expect(result.stdout).toContain('scope: user');
+        expect(result.stdout).toMatch(/Scope\s+user/u);
         expect(result.stdout + result.stderr).not.toMatch(/[\u3400-\u9fff]/u);
       }
 
@@ -756,13 +756,14 @@ describe('five namespaced write commands', () => {
         'plugin', 'config', 'set', 'team/demo', 'mode', '--value-json', '"slow"', '--context', 'project', '--platform', 'codex', '--apply', '--yes',
       ]);
       expect(unavailableHuman).toMatchObject({ exitCode: 4 });
-      expect(unavailableHuman.stdout).toContain('configWrite: succeeded');
-      expect(unavailableHuman.stdout).toContain('codex/project: skipped');
-      expect(unavailableHuman.stderr).toContain('invalidConfig');
+      expect(unavailableHuman.stdout).toMatch(/Config write\s+succeeded/u);
+      expect(unavailableHuman.stdout).toMatch(/codex\s+project\s+skipped/u);
+      expect(unavailableHuman.stdout).toContain('invalidConfig');
+      expect(unavailableHuman.stderr).not.toContain('invalidConfig');
       expect(unavailableHuman.stdout).toContain(
         'aw plugin sync team/demo --context project --target codex',
       );
-      expect(unavailableHuman.stderr).not.toContain('preserved');
+      expect(unavailableHuman.stdout + unavailableHuman.stderr).not.toContain('preserved');
 
       const repaired = await runPublic([
         'plugin', 'config', 'set', 'team/demo', 'labels', '--value-json', '{"good_key":"repaired"}',
@@ -791,12 +792,13 @@ describe('five namespaced write commands', () => {
         'plugin', 'config', 'set', 'team/demo', 'mode', '--value-json', '"fail"', '--context', 'project', '--platform', 'codex', '--apply', '--yes',
       ]);
       expect(failed).toMatchObject({ exitCode: 4 });
-      expect(failed.stdout).toContain('codex/project: failed');
-      expect(failed.stderr).toContain('writeFailed');
+      expect(failed.stdout).toMatch(/codex\s+project\s+failed/u);
+      expect(failed.stdout).toContain('writeFailed');
+      expect(failed.stderr).not.toContain('writeFailed');
       expect(failed.stdout).toContain(
         'aw plugin sync team/demo --context project --target codex',
       );
-      expect(failed.stderr).not.toContain('file:///');
+      expect(failed.stdout + failed.stderr).not.toContain('file:///');
       expect((await readStore()).values).toEqual({
         labels: { good_key: 'repaired' },
         mode: 'fail',

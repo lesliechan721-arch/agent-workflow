@@ -142,7 +142,13 @@ export async function executeJointInstall(options: {
   };
   const state = (target: Position, value: 'running' | 'completed') => {
     const previous = states.get(positionKey(target));
-    if (previous && previous.value !== value) { previous.value = value; report(); }
+    if (previous && previous.value !== value) {
+      previous.value = value;
+      report();
+      try {
+        options.runtime.onInstallTargetState?.({ pluginId: target.pluginId, platform: target.agent, scope: target.scope }, value);
+      } catch { /* Progress observers cannot change execution. */ }
+    }
   };
   const runtime: RebuildCommandRuntime = { ...options.runtime, signal, installAdmission: admission,
     onInstallTargetState: (identity, value) => {

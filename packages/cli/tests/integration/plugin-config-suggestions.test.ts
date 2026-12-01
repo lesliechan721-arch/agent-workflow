@@ -276,9 +276,9 @@ describe('plugin config suggestions', () => {
     expect(scalar, scalar.stdout).toMatchObject({ exitCode: 0, data: { data: { kind: 'scalar', items: [{ value: 'codex / codex-label / none' }] } } });
     const printed = await text('suggestions', consumerId, 'fastProfile');
     expect(printed.exitCode, printed.stdout).toBe(0);
-    expect(printed.stdout).toContain('- Host default (unset model, effort)');
-    expect(printed.stdout).toContain('- Example model (set {"model":"example"})');
-    expect(printed.stdout).toContain('  - Fast (set {"effort":"low"}) · recommended');
+    expect(printed.stdout).toContain('• Host default (unset model, effort)');
+    expect(printed.stdout).toContain('• Example model (set {"model":"example"})');
+    expect(printed.stdout).toContain('└─ Fast (set {"effort":"low"}) · recommended');
     expect(await fs.pathExists(store('consumer'))).toBe(false);
   });
 

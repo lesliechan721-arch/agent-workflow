@@ -26,7 +26,7 @@ describe('public domain result projection', () => {
     expect(publicExitCode(result)).toBe(3);
     const output = renderPublicResult(result);
     expect(output).toContain('Config fields: alpha, zeta');
-    expect(output).toContain('[team/demo / antigravity / user]');
+    expect(output).toContain('[requiredConfigMissing] team/demo · antigravity/user');
     expect(output).toContain("aw plugin config set team/demo alpha --platform antigravity --value-json '...'");
     expect(JSON.stringify(result)).not.toContain('private-secret');
     const targetReceipt = projectReceipt('target.set', { ok: false, scope: 'user', errors: [diagnostic] });
@@ -39,22 +39,29 @@ describe('public domain result projection', () => {
       plugin: 'consumer', context: { context: 'project', projectRoot: '/work/project' }, confirmation: null,
       errors: [{ code: 'operationInterrupted', message: 'The operation was interrupted.' }] };
     const waiting = renderPublicResult(projectReceipt('plugin.config.apply', request)).split('\n');
-    expect(waiting).toEqual(expect.arrayContaining(['plugin: consumer', 'context: project', 'Project: /work/project', 'Confirmation: not prepared']));
-    expect(waiting.some((line) => line.startsWith('pluginId:') || line.startsWith('Effect:'))).toBe(false);
+    expect(waiting).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^Plugin\s+consumer$/u), expect.stringMatching(/^Context\s+project$/u),
+      expect.stringMatching(/^Project\s+\/work\/project$/u), 'Confirmation: not prepared',
+    ]));
+    expect(waiting).not.toContain('Confirmation');
+    expect(waiting.join('\n')).not.toContain('team/consumer');
 
     const resolved = { ...request, pluginId: 'team/consumer', sourceId: 'team' };
     const preparing = renderPublicResult(projectReceipt('plugin.config.apply', resolved)).split('\n');
-    expect(preparing).toEqual(expect.arrayContaining(['pluginId: team/consumer', 'context: project', 'Confirmation: not prepared']));
-    expect(preparing).not.toContain('plugin: consumer');
+    expect(preparing).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^Plugin\s+team\/consumer$/u), expect.stringMatching(/^Context\s+project$/u),
+      'Confirmation: not prepared',
+    ]));
+    expect(preparing.some((line) => /^Plugin\s+consumer$/u.test(line))).toBe(false);
 
     const effects = ['provider', 'consumer'].map((name) => ({ code: 'runPreApply', message: 'Run the selected script.',
       subject: { pluginId: `team/${name}`, target: 'codex', scope: 'user' }, impact: 'selected-scope' }));
     const executing = renderPublicResult(projectReceipt('plugin.config.apply', {
       ...resolved, confirmation: { required: true, provided: true, effects },
     })).split('\n');
-    expect(executing).toEqual(expect.arrayContaining(['Confirmation: required=yes, provided=yes',
-      'Effect: Run the selected script. [team/provider / codex / user / selected-scope]',
-      'Effect: Run the selected script. [team/consumer / codex / user / selected-scope]']));
+    expect(executing).toEqual(expect.arrayContaining(['Confirmation', '  Confirmed with --yes.']));
+    expect(executing.join('\n')).toContain('  [selected-scope] team/provider · codex/user\n    Run the selected script.');
+    expect(executing.join('\n')).toContain('  [selected-scope] team/consumer · codex/user\n    Run the selected script.');
     expect(executing).not.toContain('Confirmation: not prepared');
   });
 
@@ -82,15 +89,17 @@ describe('public domain result projection', () => {
         }],
       },
     });
-    expect(renderPublicResult(result).split('\n')).toEqual(expect.arrayContaining([
-      'team/provider codex/user: completed',
-      'team/consumer codex/user: failed (some outputs verified) [platformComponentsUnmet]',
-      'team/later codex/user: skipped [dependencyFailed]',
-      'Command package team/consumer: unchanged, unavailable (failed) [processCleanupUnconfirmed]',
-      'Command package team/provider: updated, ready (completed)',
-      '  aw command run team/provider/codex -- publish',
-      '  aw command run team/provider/claude -- publish',
+    const text = renderPublicResult(result);
+    expect(text.split('\n')).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^team\/provider\s+codex\s+user\s+completed\s+/u),
+      expect.stringMatching(/^team\/consumer\s+codex\s+user\s+failed \(some outputs verified\) \[platformComponentsUnmet\]/u),
+      expect.stringMatching(/^team\/later\s+codex\s+user\s+skipped \[dependencyFailed\]/u),
+      expect.stringMatching(/^team\/consumer\s+unchanged\s+unavailable\s+failed$/u),
+      expect.stringMatching(/^team\/provider\s+updated\s+ready\s+completed$/u),
+      '    aw command run team/provider/codex -- publish',
+      '    aw command run team/provider/claude -- publish',
     ]));
+    expect(text).toContain('  • team/consumer\n    Blockers: processCleanupUnconfirmed');
   });
 
   it('shows each nested status target and marks only the scope with a confirmed disablement', () => {
@@ -103,9 +112,9 @@ describe('public domain result projection', () => {
       subject: { pluginId, target: 'codex', scope: 'project' } }] });
     const lines = renderPublicResult(result).split('\n');
     expect(lines).toEqual(expect.arrayContaining([
-      expect.stringMatching(/team\/demo\s+codex\s+user\s+Ready/u),
-      expect.stringMatching(/team\/demo\s+codex\s+project\s+Disabled/u),
-      expect.stringMatching(/team\/demo\s+claude\s+project\s+Needs sync/u),
+      expect.stringMatching(/team\/demo\s+codex\s+user\s+✓ Ready/u),
+      expect.stringMatching(/team\/demo\s+codex\s+project\s+○ Disabled/u),
+      expect.stringMatching(/team\/demo\s+claude\s+project\s+• Needs sync/u),
     ]));
   });
 

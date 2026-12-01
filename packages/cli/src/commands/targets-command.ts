@@ -1,4 +1,6 @@
+import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
 import type { Scope } from '../types.js';
+import { reportCliPhase } from '../output/model.js';
 import type { RebuildCommandRuntime } from './rebuild-command.js';
 import {
   createEmptyPreferences,
@@ -117,6 +119,27 @@ async function applyCandidatePolicy(
   }
 }
 
+async function discoverTargets(options: TargetsCommandOptions) {
+  const ctx = { cwd: options.cwd, env: options.env, runner: options.runtime?.nativeCliRunner, ...options.discovery };
+  const reporter = options.runtime?.reporter;
+  if (!reporter) return discoverPlatforms(ctx);
+  const total = PLATFORM_TARGETS.length;
+  let completed = 0;
+  const startedAt = performance.now();
+  reportCliPhase(reporter, 'probe-targets', 'start', { completed, total });
+  try {
+    const discovery = await discoverPlatforms(ctx, (count) => {
+      completed = count;
+      reportCliPhase(reporter, 'probe-targets', 'update', { completed, total });
+    });
+    reportCliPhase(reporter, 'probe-targets', 'done', { completed, total, durationMs: performance.now() - startedAt });
+    return discovery;
+  } catch (error) {
+    reportCliPhase(reporter, 'probe-targets', 'fail', { completed, total, durationMs: performance.now() - startedAt });
+    throw error;
+  }
+}
+
 export async function targetsSet(options: TargetsCommandOptions & {
   targets: readonly string[];
 }): Promise<TargetsCommandReceipt> {
@@ -125,8 +148,7 @@ export async function targetsSet(options: TargetsCommandOptions & {
     try { targets = normalizeAgents(options.targets); }
     catch { throw new Error('invalidArguments: Unknown target ID. Use aw target list.'); }
     await resolveWorkContext(options);
-    const discovery = await discoverPlatforms({ cwd: options.cwd, env: options.env,
-      runner: options.runtime?.nativeCliRunner, ...options.discovery });
+    const discovery = await discoverTargets(options);
     const forceRetry = ['aw', 'target', 'set', ...(targets.length ? targets : ['--none']), '--force',
       ...(options.context ? ['--context', options.context] : []), ...(options.apply ? ['--apply'] : []), ...(options.yes ? ['--yes'] : [])];
     const availabilityIssues = (blocked: typeof discovery) => blocked.map((item) => ({ code: 'targetUnavailable',
@@ -152,7 +174,9 @@ export async function targetsSet(options: TargetsCommandOptions & {
         throw error;
       }
     }
-    const saved = await withAwHomeMutationLock({ env: options.env, action: async (token) => {
+    const saved = await withAwHomeMutationLock({ env: options.env, onContention: (status) => {
+      if (options.runtime?.directCli && options.runtime.reporter) reportCliPhase(options.runtime.reporter, 'wait-lock', status);
+    }, action: async (token) => {
       const location = { ...options, token, scope: 'user' as const };
       const current = await observePreferences(location);
       if (current.state !== 'valid' && current.state !== 'absent') throw new Error('deploymentPreferencesInvalid');
@@ -185,7 +209,9 @@ export async function targetsChangeExclusion(options: TargetsCommandOptions & {
         return { ...current, exclusions };
       }, (candidate) => validateExclusions(options, candidate));
     }
-    const saved = await withAwHomeMutationLock({ env: options.env, action: async (token) => {
+    const saved = await withAwHomeMutationLock({ env: options.env, onContention: (status) => {
+      if (options.runtime?.directCli && options.runtime.reporter) reportCliPhase(options.runtime.reporter, 'wait-lock', status);
+    }, action: async (token) => {
       const location = { ...options, scope: 'user' as const, token };
       const current = await observePreferences(location);
       if (current.state !== 'valid' && current.state !== 'absent') throw new Error('deploymentPreferencesInvalid');
@@ -204,7 +230,6 @@ export async function targetsList(options: TargetsCommandOptions): Promise<Targe
   const observation = await observePreferences({ ...options, scope: 'user' });
   const selected = await receipt(options, 'targets:list', false,
     observation.state === 'valid' || observation.state === 'absent' ? [] : [failure(new Error(observation.code))]);
-  const discovery = await discoverPlatforms({ cwd: options.cwd, env: options.env,
-    runner: options.runtime?.nativeCliRunner, ...options.discovery });
+  const discovery = await discoverTargets(options);
   return { ...selected, availability: targetAvailabilityViews(discovery, selected.policy?.targets ?? []) };
 }

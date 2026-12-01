@@ -86,7 +86,8 @@ describe('review command options', () => {
 
     expect(exitCode).toBe(3)
     expect(output.stdout()).toContain('BLOCKED')
-    expect(output.stderr()).toContain('catalogWorkspaceMissing:')
+    expect(output.stdout()).toContain('[catalogWorkspaceMissing]')
+    expect(output.stderr()).not.toContain('catalogWorkspaceMissing')
     expect(() => JSON.parse(output.stdout())).toThrow()
   })
 })

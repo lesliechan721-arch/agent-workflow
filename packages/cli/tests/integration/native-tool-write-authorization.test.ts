@@ -130,7 +130,7 @@ describe('native declaration confirmation at ordinary write entries', () => {
     expect(installedText.exitCode, installedText.stdout).toBe(0);
     expect(await fs.readFile(scriptMarker, 'utf8')).toBe('executed');
     await fs.remove(scriptMarker);
-    expect(installedText.stdout).toContain('Native tool team/native-review after: job · aw.windows-job.v1 · plugin-command · win32 · required');
+    expect(installedText.stdout).toMatch(/Native Tools\n\s+• team\/native-review\n(?:[^\n]+\n)*?\s+after: job · aw.windows-job.v1 · plugin-command · win32 · required/u);
     const initialProducer = await readInstalledCommandProducer((await listManagedCommandPackages(env)).packages[0]!.resourceRoot!);
     const initialSettings = await fs.readFile(settingsPath, 'utf8');
     const initialIntent = await readIntentFixture(intentOptions);
@@ -194,7 +194,7 @@ describe('native declaration confirmation at ordinary write entries', () => {
     const removedText = await run(['plugin', 'sync', 'team/native-review', '--target', 'claude',
       '--context', 'user', '--yes', '--verbose'], false);
     expect(removedText.exitCode, removedText.stdout).toBe(0);
-    expect(removedText.stdout).toContain('Native tool team/native-review before: job · aw.windows-job.v1 · plugin-command · win32 · preferred · fallback=portable-two');
+    expect(removedText.stdout).toMatch(/Native Tools\n\s+• team\/native-review\n\s+before: job · aw.windows-job.v1 · plugin-command · win32 · preferred · fallback=portable-two/u);
     expect((await readInstalledCommandProducer((await listManagedCommandPackages(env)).packages[0]!.resourceRoot!)).nativeTools).toBeUndefined();
   }, 45_000);
 

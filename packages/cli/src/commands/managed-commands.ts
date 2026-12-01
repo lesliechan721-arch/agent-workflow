@@ -1,4 +1,5 @@
 import type { Confirmation } from '../output/public-result.js';
+import { reportCliPhase } from '../output/model.js';
 import path from 'node:path';
 
 import type { Command } from 'commander';
@@ -207,7 +208,8 @@ async function syncPackage(options: {
       await confirm(context, flags, [message, ...describeManagedCommandRouteReview(packageReview),
         ...describeManagedCommandRuntimeConfigChanges(packageReview.runtimeConfigChanges), ...native].join('\n'));
 
-      await withAwHomeMutationLock({ env: context.env, signal: context.signal, action: async () => {
+      await withAwHomeMutationLock({ env: context.env, signal: context.signal,
+        onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status), action: async () => {
         let found = false;
         try {
           await withResolvedCatalogPlugin({ ...lookup, consume: async ({ plugin: currentPlugin }) => {
@@ -263,7 +265,8 @@ async function removePackage(options: {
   setConfirmation(receipt, flags, selector, message);
   await confirm(context, flags, [message, ...describeManagedCommandRouteReview(packageReview), ...native].join('\n'));
 
-  await withAwHomeMutationLock({ env: context.env, signal: context.signal, action: async () => {
+  await withAwHomeMutationLock({ env: context.env, signal: context.signal,
+        onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status), action: async () => {
     const namedId = await currentNamedId();
     if (!exact && namedId !== id) {
       throw new ManagedCommandError('operationReviewStale', 'The Catalog source binding changed. Review the package again.');
@@ -337,7 +340,8 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
         setConfirmation(receipt, options, selector, message);
         if (receipt.confirmation?.required) await confirm(context, options, message);
 
-        await withAwHomeMutationLock({ env: context.env, signal: context.signal, action: async () => {
+        await withAwHomeMutationLock({ env: context.env, signal: context.signal,
+        onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status), action: async () => {
           if (action === 'install') {
             const id = await installUserCommand({ sourceDirectory: path.resolve(context.cwd, selector),
               name: textOption(options, '--name', true)!, launch: launch as CommandLaunch, env: context.env });
@@ -393,7 +397,7 @@ export function registerManagedCommandCli(program: Command, context: (options?: 
       const current = args.at(-1) as Command;
       const tokens = [...(entry.parent === packages ? ['package'] : []), entry.name, ...current.args];
       for (const option of current.options) {
-        if (['verbose', 'debug', 'logFile'].includes(option.attributeName())) continue;
+        if (['verbose', 'debug', 'logFile', 'color', 'progress'].includes(option.attributeName())) continue;
         const value = current.getOptionValue(option.attributeName());
         if (value === undefined || value === false) continue;
         tokens.push(option.long!);

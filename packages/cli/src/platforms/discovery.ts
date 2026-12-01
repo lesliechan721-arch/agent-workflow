@@ -660,8 +660,23 @@ async function discoverPlatformUncached(platform: PlatformTarget, ctx: ReadConte
     return result(platform, [], [diagnostic(platform, 'clientDiscoveryIncomplete', 'The client discovery could not complete. Check permissions and retry.')]);
   }
 }
-export async function discoverPlatforms(ctx: ReadContext): Promise<DiscoveryResult[]> {
-  return Promise.all(PLATFORM_TARGETS.map((platform) => discoverPlatform(platform, ctx)));
+export async function discoverPlatforms(ctx: ReadContext,
+  onTargetProbed?: (completed: number, total: number, target: PlatformTarget) => void): Promise<DiscoveryResult[]> {
+  let completed = 0;
+  let settled = false;
+  try {
+    return await Promise.all(PLATFORM_TARGETS.map(async (platform) => {
+      const result = await discoverPlatform(platform, ctx);
+      completed += 1;
+      if (!settled) {
+        try { onTargetProbed?.(completed, PLATFORM_TARGETS.length, platform); }
+        catch { /* progress observers cannot fail discovery */ }
+      }
+      return result;
+    }));
+  } finally {
+    settled = true;
+  }
 }
 export function targetAvailabilityViews(discovery: readonly DiscoveryResult[], selected: readonly PlatformTarget[]): TargetAvailabilityView[] {
   return discovery.map((item) => ({ ...item, id: item.platform, displayName: TARGET_DISPLAY_NAMES[item.platform], selected: selected.includes(item.platform),

@@ -1,3 +1,4 @@
+import type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import type {
   CommandAction,
   PlatformName,
@@ -57,6 +58,43 @@ export interface NativePostCheckEventData {
 export type RebuildActionEventData = SharedRebuildActionEventData;
 export type RebuildActionEvent = SharedRebuildActionEvent;
 
+// The key, rather than an arbitrary event label, is the public progress
+// formatter's authority. Subjects are checked separately at the presentation
+// boundary. Read activity is delayed in line mode to keep fast queries quiet.
+export const CLI_PHASES = {
+  'prepare-source': { label: 'Preparing source', done: 'Prepared source', activity: 'write', subject: 'source' },
+  'activate-source': { label: 'Activating source', done: 'Activated source', activity: 'write', subject: 'source' },
+  'prepare-recovery': { label: 'Preparing recovery', done: 'Prepared recovery', activity: 'read' },
+  'inspect-cache': { label: 'Inspecting cache entries', done: 'Inspected cache entries', activity: 'read' },
+  'prune-cache': { label: 'Pruning cache entries', done: 'Pruned cache entries', activity: 'write' },
+  'probe-targets': { label: 'Probing local targets', done: 'Probed local targets', activity: 'read' },
+  'load-suggestions': { label: 'Loading suggestions for', done: 'Loaded suggestions for', activity: 'read', subject: 'field' },
+  'inspect-plugins': { label: 'Inspecting installed plugins', done: 'Inspected installed plugins', activity: 'read' },
+  'observe-opencode': { label: 'Observing OpenCode native load', done: 'Observed OpenCode native load', activity: 'read' },
+  'check-remote-source': { label: 'Checking remote source', done: 'Checked remote source', activity: 'read', subject: 'source' },
+  'sync-source': { label: 'Syncing source', done: 'Synced source', activity: 'write', subject: 'source' },
+  'wait-lock': { label: 'Waiting for AW_HOME lock', done: 'Acquired AW_HOME lock', activity: 'write' },
+  'build-plugin': { label: 'Building plugin', done: 'Built plugin', activity: 'write', subject: 'name' },
+  'test-plugin': { label: 'Running plugin tests', done: 'Finished plugin tests', activity: 'read', subject: 'name' },
+  'build-catalog': { label: 'Building catalog', done: 'Built catalog', activity: 'write' },
+  'publish-plan': { label: 'Checking remote refs', done: 'Checked remote refs', activity: 'read' },
+  'publish-apply': { label: 'Pushing catalog release', done: 'Published catalog release', activity: 'write' },
+  'prepare-review': { label: 'Preparing review staging', done: 'Prepared review staging', activity: 'write' },
+  'prepare-eval': { label: 'Preparing eval workspace', done: 'Prepared eval workspace', activity: 'write' },
+} as const;
+export type CliPhase = keyof typeof CLI_PHASES;
+
+export interface CliPhaseEventData {
+  phase: CliPhase;
+  label: string;
+  status: 'start' | 'update' | 'done' | 'fail';
+  completed?: number;
+  total?: number;
+  subject?: string;
+  profile?: string;
+  durationMs?: number;
+}
+
 export type CommandEventType =
   | 'native:marketplace'
   | 'native:rpc'
@@ -66,6 +104,8 @@ export type CommandEventType =
 export type CommandEventData =
   | Record<string, unknown>
   | RebuildActionEventData
+  | CliPhaseEventData
+  | InstallTaskProgress
   | NativeMarketplaceEventData
   | NativeRpcEventData
   | NativePostCheckEventData;
@@ -104,4 +144,30 @@ export interface DebugLogger {
   readonly logFile?: string;
   log: (event: CommandEvent) => void | Promise<void>;
   flush?: () => void | Promise<void>;
+}
+
+type PhaseDetails = Omit<CliPhaseEventData, 'phase' | 'label' | 'status'>;
+
+export function reportCliPhase(reporter: CommandReporter, phase: CliPhase, status: CliPhaseEventData['status'], details: PhaseDetails = {}): void {
+  // Observability must not change the operation or its error classification.
+  try {
+    void Promise.resolve(reporter.event({ type: 'cli:phase', data: { ...details, phase, label: CLI_PHASES[phase].label, status } })).catch(() => undefined);
+  } catch { /* progress observers cannot fail the command */ }
+}
+
+export async function withCliPhase<T>(
+  reporter: CommandReporter, phase: CliPhase, operation: () => Promise<T>,
+  options: PhaseDetails & { failed?: (result: T) => boolean } = {},
+): Promise<T> {
+  const { failed, ...details } = options;
+  const start = performance.now();
+  reportCliPhase(reporter, phase, 'start', details);
+  try {
+    const result = await operation();
+    reportCliPhase(reporter, phase, failed?.(result) ? 'fail' : 'done', { ...details, durationMs: performance.now() - start });
+    return result;
+  } catch (error) {
+    reportCliPhase(reporter, phase, 'fail', { ...details, durationMs: performance.now() - start });
+    throw error;
+  }
 }

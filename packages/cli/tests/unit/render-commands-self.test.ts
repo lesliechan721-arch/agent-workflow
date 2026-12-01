@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest';
+import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
+
+describe('command and self human results', () => {
+  it('lists plugin packages independently of empty user commands', () => {
+    const result = commandResult('command.list', {
+      commands: [], packages: [{ selector: 'local/tool', packageId: 'pkg_example', availability: 'ready',
+        subcommands: ['check'], hasFallback: true, requiresPlatformContext: true }],
+      orphanedPackages: [],
+    });
+    const output = renderPublicResult(result);
+    expect(output).toContain('Plugin Command Packages');
+    expect(output).toContain('local/tool');
+    expect(output).toContain('check');
+    expect(output).toMatch(/fallback/iu);
+    expect(output).not.toMatch(/commands:\s*none/iu);
+    expect(renderPublicResult(result, true)).toContain('pkg_example');
+  });
+
+  it('shows route selectors and exposes the complete published launch information only on verbose', () => {
+    const result = commandResult('command.show', { commands: [{
+      selector: 'local/tool', packageId: 'pkg_example', owner: { kind: 'plugin', producer: { sourceId: 'local', pluginName: 'tool' } },
+      availability: 'ready', pluginVersion: '1.2.3', requiresPlatformContext: true,
+      runtimeConfigPlatforms: ['codex', 'claude'], resourceRoot: '/published/resource',
+      routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'main.js', args: ['--fixed', 'two words'], cwd: 'resource' }] },
+    }] });
+    const output = renderPublicResult(result);
+    expect(output).toContain('local/tool');
+    expect(output).toContain('1.2.3');
+    expect(output).toContain('check');
+    expect(output).toContain('codex');
+    expect(output).toContain('claude');
+    expect(output).not.toContain('/published/resource');
+    const verbose = renderPublicResult(result, true);
+    expect(verbose).toContain('/published/resource');
+    expect(verbose).toContain('pkg_example');
+    expect(verbose).toContain('main.js');
+    expect(verbose).toContain('two words');
+  });
+
+  it('distinguishes required and missing capabilities and preserves observations', () => {
+    const result = commandResult('self.check', { awVersion: '1.0.0', coreVersion: '2.0.0',
+      requiredCapabilities: ['aw.supported', 'aw.missing'], missingCapabilities: ['aw.missing'],
+      observations: [{ code: 'aw-command-unmapped', blocking: false, path: 'SKILL.md', provenance: 'shell-fence', message: 'Declaration needs update.' }],
+      capabilitySetDigest: 'digest_example',
+    }, { status: 'blocked' });
+    const output = renderPublicResult(result);
+    expect(output).toContain('Required capabilities');
+    expect(output).toContain('aw.supported');
+    expect(output).toMatch(/aw\.missing[^\n]*Missing/iu);
+    expect(output).toContain('aw-command-unmapped');
+    expect(output).toContain('Declaration needs update.');
+    expect(output).not.toContain('digest_example');
+    expect(renderPublicResult(result, true)).toContain('digest_example');
+  });
+});

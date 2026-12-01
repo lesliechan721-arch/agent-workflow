@@ -4,6 +4,7 @@ import { isRecoveryReviewStaleBeforeExecution, recoveryRetryDispositions, recove
 import type { NativeToolChange } from '../utils/native-tool-review.js';
 import path from 'node:path';
 import type { CommandResult, Confirmation, Diagnostic, NextAction } from '../output/public-result.js';
+import type { PublicResultCommandId } from '../output/public-command-ids.js';
 import { commandPackageRecoveryActions, commandResult, safePublicMessage, type PublicCommandProducerResult } from '../output/public-result.js';
 import { isOpenCodePermission } from '../platforms/opencode-permissions.js';
 import { redactString } from '../output/redact.js';
@@ -457,7 +458,7 @@ function cleanupRecoveryActions(receipt: RecoveryReceipt): Array<{ kind: 'manual
   return [...actions.values()];
 }
 
-export function receiptResult(command: string, data: LifecycleData, receipt: RecoveryReceipt): CommandResult<LifecycleData> {
+export function receiptResult(command: PublicResultCommandId, data: LifecycleData, receipt: RecoveryReceipt): CommandResult<LifecycleData> {
   data.requirements = { ...receipt.intent, roots: receipt.intent.roots ? [...receipt.intent.roots] : null };
   data.request.plugins = [...receipt.requestedRoots];
   data.targetResults = receipt.targetResults.map((target) => projectTarget(target, receipt));

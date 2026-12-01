@@ -448,7 +448,8 @@ for (const relativePath of ['nested/.git', 'nested/node_modules']) {
     const removed = capture();
     expect(await runCli(['dev', 'catalog', 'create', '--repo-root', root], { cwd: root, io: removed.io }))
       .toBe(2);
-    expect(removed.stderr()).toMatch(/unknown option/iu);
+    expect(removed.stdout()).toMatch(/\[invalidArguments\] Unknown option/iu);
+    expect(removed.stderr()).not.toMatch(/unknown option/iu);
 
     const removedJson = capture();
     expect(await runCli(['dev', 'catalog', 'create', '--repo-root', root, '--json'], {

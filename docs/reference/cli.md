@@ -287,15 +287,16 @@ CLI 升级后，使用 v1 的已安装插件脚本须重新部署。先运行 `a
 
 ## 6. stdout、stderr 与英文文本
 
-- 默认纯文本；`--json` / `-j` 固定 JSON 格式。格式不因 TTY、管道或 CI 变化。
-- JSON 模式 stdout 在受控结束时只有一个完整 JSON 文档和结尾换行。进度、提示、第三方构建日志和调试信息不得混入 stdout。
-- 人工进度与受控诊断写 stderr，使用英文并脱敏；不以 stderr 是否为空判断成功。JSON 内始终保留完成判断必需的诊断。
-- `--verbose` 可增加文本细节和 stderr 诊断，不能改变 JSON 业务字段是否存在；`--debug`/`--log-file` 沿用诊断用途并继续脱敏。
-- 默认文本按“结果 → 作用范围 → 实际变化/逐项结果 → 需要用户做什么”的顺序。详细组件在 verbose 中展开，不用内部对象 dump 代替友好文本。
+- 默认输出面向人的文本；`--json` / `-j` 固定 JSON 协议，不随终端、管道或 CI 改变 schema、业务字段与退出码。自动化应读取 JSON，而不是解析人工文本或以 stderr 是否为空判断成功。
+- 非 JSON stdout 是一份完整的英文结果文档：状态徽章 → Context / Summary → 结构化逐项结果 → Confirmation 与 Errors / Warnings / Notes → Next。所有公开诊断（包括 info）在 Next 前分组展示，同一 code、severity、主体和 message 的重复诊断在展示层合并，并保留安全定位信息。stderr 不重复打印结果诊断。
+- 默认文本收拢详细部署证据，健康目标单行；组件缺口及跳过的产品面仍显示。`--verbose` / `-v` 展开组件 ID、逐产品部署观测、回执、安装路径和原因码等；不使用内部对象 dump 代替友好文本。缓存键在交互 TTY 默认显示两段缩写，管道或 verbose 保留完整 storeKey。
+- JSON 模式 stdout 在受控结束时只有一个完整 schemaVersion 2 JSON 文档和结尾换行。保留既有 stderr 的诊断（code: message）和 `dev plugin test` 脱敏测试日志回放。默认 JSON 无中间进度；`--json --verbose` 允许 stderr 英文里程碑。`--verbose` 不改变 JSON 业务字段，`--debug` / `--log-file` 沿用脱敏调试用途。
+- 非 JSON 在交互 stderr TTY（非 CI、非 TERM=dumb）中显示延迟 200ms、节流的实时进度，最多两行，结束或受控中断前清行且不隐藏光标；其它终端或 CI 使用无 ANSI、无回车的英文里程碑。只读查询在 200ms 内完成不输出进度，空扫描不刷屏。进度只使用安全公开标识与计数，不输出内部路径、凭据或异常原文。非 JSON stderr 还保留 `dev plugin test` 的脱敏测试日志回放及 verbose 缓冲运行日志。
+- 全局 `--no-color` 禁用结果和进度的 ANSI SGR 配色（不禁用 TTY 进度清行）；JSON 始终无配色。未显式关闭时，`FORCE_COLOR=0` 禁用颜色，非零且非空的 `FORCE_COLOR` 优先于非空 `NO_COLOR`，否则仅非 dumb TTY 启用配色。`--no-progress` 禁用所有中间进度（包括 JSON+verbose），不抑制诊断或测试/verbose 日志。两项均可用于裸 `aw` 入口，不改变 TUI 的独立呈现。
 - AW 生成的帮助、摘要、错误、进度、状态标签与枚举说明均为英文。配置原值、插件原始内容、路径和子程序字节保持原样；不为界面语言改写用户数据。
 - 对公开字段使用领域既有路径和敏感信息边界。作者明确请求的产物路径可以返回；内部 AW_HOME、marketplace、临时执行上下文、credential、原始异常栈不得顺带暴露。
 
 **两个必要的协议边界：**
 
-1. 有运行配置的插件使用 `来源/插件/平台`，其他插件使用 `来源/插件`。`aw command run <调用选择器> [--no-fallback] -- [args...]` 与 `aw command run <cmdu-id> -- [args...]` 透传 stdin/stdout/stderr、二进制或流式字节和子程序退出码。AW 根据 `--` 后的首词匹配插件子命令，剩余参数按原 argv 传入业务入口。启动前错误使用安全英文 stderr，语法和路由错误退出码为 2，其他启动错误退出码为 1。[调用与路由](managed-commands.md#调用与路由)
+1. 有运行配置的插件使用 `来源/插件/平台`，其他插件使用 `来源/插件`。`aw command run <调用选择器> [--no-fallback] -- [args...]` 与 `aw command run <cmdu-id> -- [args...]` 透传 stdin/stdout/stderr、二进制或流式字节和子程序退出码。AW 根据 `--` 后的首词匹配插件子命令，剩余参数按原 argv 传入业务入口。启动前错误使用安全英文 stderr，语法和路由错误退出码为 2，其他启动错误退出码为 1。`command run` 不支持 `--` 前的 `--no-color` / `--no-progress`；这些参数在 `--` 后由子程序自行解释且原样透传。[调用与路由](managed-commands.md#调用与路由)
 2. TUI 是单独的交互呈现，不把画面输出视为 CLI 机器协议。`aw tui --json` 是无效组合，不启动界面；TUI 继续直接使用共享领域服务和 Review 证据。

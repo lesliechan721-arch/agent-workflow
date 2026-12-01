@@ -55,6 +55,7 @@ export interface CatalogGenerationProviderSet {
 }
 
 export interface CatalogGenerationServiceRuntime {
+  onContention?: (status: 'start' | 'done' | 'fail') => void;
   providers?: CatalogGenerationProviderSet;
   probeGitRef?: typeof catalogGitProviderInternal.probeRef;
   now?: () => Date;
@@ -520,6 +521,7 @@ async function writeLastSync(options: {
   return withAwHomeMutationLock({
     env: options.env,
     signal: options.signal,
+    onContention: options.runtime?.onContention,
     action: async () => {
       await assertCurrentSource(options);
       const lastSync: CatalogGenerationLastSyncV1 = {
@@ -792,12 +794,14 @@ async function activateResolvedCandidate(options: {
   const store = options.store ?? await publishCatalogStoreEntry({
     resolution: options.resolved.resolution, env: options.env, signal: options.signal,
     afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
+    onContention: options.runtime?.onContention,
   });
   assertStoreMatchesCandidate(options.sourceId, store, candidate);
   return withAwHomeMutationLock({
     env: options.env,
     token: options.token,
     signal: options.signal,
+    onContention: options.runtime?.onContention,
     action: async () => {
       const lockedStore = await readCatalogStoreEntry({
         logicalIdentity: store.metadata.logicalIdentity,
@@ -1005,12 +1009,14 @@ export async function recoverCatalogGenerationStateAndActivate(options: {
     const store = await publishCatalogStoreEntry({
       resolution: resolved.resolution, env, signal: options.signal,
       afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
+      onContention: options.runtime?.onContention,
     });
     assertStoreMatchesCandidate(options.sourceId, store, resolved.candidate);
     await options.runtime?.afterRecoveryStorePublished?.();
     return await withAwHomeMutationLock({
       env,
       signal: options.signal,
+      onContention: options.runtime?.onContention,
       action: async () => {
         const lockedStore = await readCatalogStoreEntry({
           logicalIdentity: store.metadata.logicalIdentity,
@@ -1165,6 +1171,7 @@ export async function repairCatalogSourceGeneration(options: {
     return await withAwHomeMutationLock({
       env,
       signal: options.signal,
+      onContention: options.runtime?.onContention,
       action: async () => {
         const currentSource = await assertCurrentSource({
           sourceId: options.sourceId,
@@ -1299,6 +1306,7 @@ export async function replaceDamagedCatalogSourceGeneration(options: {
       return await withAwHomeMutationLock({
         env,
         signal: options.signal,
+        onContention: options.runtime?.onContention,
         action: async () => {
           const source = await assertCurrentSource({
             sourceId: options.sourceId,
