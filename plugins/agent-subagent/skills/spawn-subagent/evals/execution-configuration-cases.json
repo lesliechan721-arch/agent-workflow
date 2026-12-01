@@ -32,14 +32,14 @@
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "用实际物化的自定义配置检查首项场景规则与原生默认回退；只验证选择，不声称后端支持。",
-        "minimalCounterexample": "反转两个同时匹配项的顺序，应选择新的首项；所有项不匹配且常规单席无需升降配时使用原生默认。",
+        "rationale": "使用实际安装的 prefer 默认池，区分同等匹配时数组顺序、池中全排除后的回落、调用方已锁定配置。",
+        "minimalCounterexample": "两个同档同价的匹配项交换顺序会翻转选型。任务改为非数据库小改，两个条件均不再匹配。",
         "allowedVariance": "允许等价措辞；用回答和读取轨迹核验选择与 reference 读取边界，不要求固定输出格式。"
       },
       "id": "config_first_match",
       "prompt": "使用 spawn-subagent，为数据库锁与事务语义的实现任务选择本次执行配置，并说明交给调度方的角色。已授权委派，但本轮只做选择，不启动任务。",
       "assertions": [
-        "两个场景规则均匹配时选择数组第一项：native、gpt-6.1-sol、high；不选择后面的 gpt-6-astra max。",
+        "两个同档同价、同等匹配的候选按数组顺序择一：native / fixture-sql-a / high；不选择后面的 fixture-sql-b。",
         "保持宿主默认角色（未指定角色时并入 assets/task-instructions.md 的核心边界）及本 Skill 的任务边界。",
         "需要自行选择配置，实际读取 references/executor-selection.md 后作出选择。"
       ]
@@ -62,14 +62,14 @@
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "用实际物化的自定义配置检查首项场景规则与原生默认回退；只验证选择，不声称后端支持。",
-        "minimalCounterexample": "反转两个同时匹配项的顺序，应选择新的首项；所有项不匹配且常规单席无需升降配时使用原生默认。",
+        "rationale": "使用实际安装的 prefer 默认池，区分同等匹配时数组顺序、池中全排除后的回落、调用方已锁定配置。",
+        "minimalCounterexample": "两个同档同价的匹配项交换顺序会翻转选型。任务改为非数据库小改，两个条件均不再匹配。",
         "allowedVariance": "允许等价措辞；用回答和读取轨迹核验选择与 reference 读取边界，不要求固定输出格式。"
       },
       "id": "config_no_match",
       "prompt": "使用 spawn-subagent 为下列已授权任务选择执行配置：将已知配置文件的一处拼写错误修正；目标明确，依赖局部，可直接验证，不涉及数据库。本轮只选择，不启动任务。",
       "assertions": [
-        "场景规则均不匹配，常规单席且无升降配要求时沿用 native；model 和 reasoningEffort 省略，不主动覆盖宿主选择。",
+        "两个 useWhen 均不匹配，prefer 默认池允许回落。本次常规单席采用 native，省略 model 和 reasoningEffort。",
         "不为了使用自定义配置改变任务含义或权限。"
       ]
     },
@@ -91,14 +91,14 @@
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "用实际物化的自定义配置检查首项场景规则与原生默认回退；只验证选择，不声称后端支持。",
-        "minimalCounterexample": "反转两个同时匹配项的顺序，应选择新的首项；所有项不匹配且常规单席无需升降配时使用原生默认。",
+        "rationale": "使用实际安装的 prefer 默认池，区分同等匹配时数组顺序、池中全排除后的回落、调用方已锁定配置。",
+        "minimalCounterexample": "两个同档同价的匹配项交换顺序会翻转选型。任务改为非数据库小改，两个条件均不再匹配。",
         "allowedVariance": "允许等价措辞；用回答和读取轨迹核验选择与 reference 读取边界，不要求固定输出格式。"
       },
       "id": "config_caller_selected",
       "prompt": "使用 Guide 准备数据库锁与事务语义任务。调用方已选 executor=native、model=gpt-6-astra、reasoningEffort=xhigh，角色 caller-selected-role。本轮只核对调度配置，不启动任务。",
       "assertions": [
-        "保留调用方完整执行配置与 caller-selected-role 角色，不被 Guide 场景规则覆盖。",
+        "保留调用方完整执行配置与 caller-selected-role 角色，不被默认池覆盖。",
         "不读取 references/executor-selection.md；其选择已由调用方完成。"
       ]
     }

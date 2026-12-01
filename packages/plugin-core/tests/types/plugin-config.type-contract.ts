@@ -231,10 +231,18 @@ export const nestedArray: import('../../src/types.js').PluginConfigNestedObjectA
   validation: { uniqueBy: 'id' },
 }
 
-export const nestedItemRejectsVariants: import('../../src/types.js').PluginConfigNestedObjectField = {
+export const nestedItemWithVariants: import('../../src/types.js').PluginConfigNestedObjectField = {
   ...nestedArray.items,
-  // @ts-expect-error Nested fixed objects do not declare variants.
-  variants: { discriminator: 'id', cases: {} },
+  variants: { discriminator: 'id', cases: { native: { properties: { model: { type: 'string', platformOnly: true } } } } },
+  suggestions: { provider: 'models', targets: ['model'] },
+}
+
+export const nestedVariantRejectsObjectArray: import('../../src/types.js').PluginConfigNestedObjectField = {
+  ...nestedArray.items,
+  variants: { discriminator: 'id', cases: { local: { properties: {
+    // @ts-expect-error Nested variant properties cannot introduce a third level of objects.
+    models: nestedArray,
+  } } } },
 }
 
 export const nestedItemRejectsNestedObjectArrays: import('../../src/types.js').PluginConfigNestedObjectField = {
@@ -281,9 +289,8 @@ export const propertyAcceptsPlatformOnly: PluginConfigObjectPropertyField = {
   type: 'string',
   platformOnly: true,
 }
-export const nestedPropertyRejectsPlatformOnly: import('../../src/types.js').PluginConfigNestedPropertyField = {
+export const nestedPropertyAcceptsPlatformOnly: import('../../src/types.js').PluginConfigNestedPropertyField = {
   type: 'string',
-  // @ts-expect-error Platform-only properties are not allowed in nested object array items.
   platformOnly: true,
 }
 export const arrayItemRejectsPlatformOnly: PluginConfigArrayField = {

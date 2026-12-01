@@ -137,14 +137,61 @@ describe('Config v3 join presentation', () => {
 });
 
 describe('Config v5 join presentation', () => {
-  const definition: PluginConfigSchemaField = {
+  const definition = {
     type: 'object', additionalProperties: false,
     properties: { executor: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' } },
-  };
+  } satisfies PluginConfigSchemaField;
   const summary = {
     kind: 'join' as const, parts: [{ path: '/executor' }, { path: '/model' }, { path: '/effort' }],
     separator: '/', missing: '自动自省', omitMissing: true,
   };
+  const pool = {
+    type: 'object', properties: {
+      scope: { type: 'string', choices: { allowCustom: false,
+        presets: [{ id: 'strict', title: '仅限池内', value: 'strict' }] } },
+      candidates: { type: 'array', items: definition },
+    },
+  } satisfies PluginConfigSchemaField;
+  it('counts array summary parts, keeping empty and missing distinct', () => {
+    const poolSummary = { ...summary, separator: ' · ', parts: [
+      { path: '/scope', format: 'choiceTitle' as const }, { path: '/candidates', format: 'count' as const },
+    ] };
+    for (const [value, expected] of [
+      [{ scope: 'strict', candidates: [{ executor: 'native' }, { model: 'example' }] }, '仅限池内 · 2 项'],
+      [{ scope: 'strict', candidates: [] }, '仅限池内 · 0 项'],
+      [{ scope: 'strict' }, '仅限池内'],
+      [{}, '自动自省'],
+    ] as const) {
+      expect(presentConfigValue({ definition: pool, summary: poolSummary, value }).text).toBe(expected);
+    }
+    expect(presentConfigValue({ definition: pool, summary: { ...poolSummary, omitMissing: false },
+      value: { scope: 'strict' } }).text).toBe('仅限池内 · 自动自省');
+  });
+
+  it('previews the first two nested rows with their declared summary, including inside an array of parents', () => {
+    const propertyViews = { candidates: summary };
+    const candidate = { executor: 'external', model: 'alpha', effort: 'high' };
+    const value = { candidates: [candidate, { executor: 'native' }, { executor: 'third' }] };
+    const text = 'candidates=3 项 · external/alpha/high · native';
+    expect(presentConfigValue({ definition: pool, propertyViews, value })).toMatchObject({ text, complete: false });
+    expect(presentConfigValue({ definition: { type: 'array', items: pool }, propertyViews, value: [value] }))
+      .toMatchObject({ text, complete: false });
+    expect(presentConfigValue({ definition: pool, propertyViews, value: { candidates: [candidate] } }))
+      .toMatchObject({ text: 'candidates=1 项 · external/alpha/high', complete: true });
+
+    const preview = presentConfigValue({ definition: pool.properties.candidates, nestedArray: true, itemSummary: summary,
+      value: [{ ...candidate, model: '深'.repeat(200) }, { executor: 'native' }] });
+    expect(preview.text).toMatch(/^2 项 · external\/深+… · native$/u);
+    expect(Buffer.byteLength(preview.text)).toBeLessThanOrEqual(256);
+    expect(preview.complete).toBe(false);
+  });
+
+  it('uses the default preview for an unbound nested property named toString', () => {
+    const definition: PluginConfigSchemaField = { type: 'object',
+      properties: { ...pool.properties, toString: pool.properties.candidates } };
+    expect(presentConfigValue({ definition, propertyViews: { candidates: summary },
+      value: { toString: [{ executor: 'native' }] } }).text).toBe('toString=1 项');
+  });
   it('omits individual absent or inapplicable parts and falls back only when all are absent', () => {
     expect(presentConfigValue({ definition, summary, value: {} }).text).toBe('自动自省');
     expect(presentConfigValue({ definition, summary, value: { executor: 'native' } }).text).toBe('native');

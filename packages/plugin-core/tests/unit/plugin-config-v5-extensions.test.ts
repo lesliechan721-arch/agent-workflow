@@ -7,9 +7,12 @@ import {
   createBundleSourceManifest,
   createRuntimeConfigSnapshot,
   deriveAwCapabilitiesFromManifest,
+  getPluginConfigDependencyFields,
   getPluginConfigSuggestions,
   normalizePluginConfigDefinition,
   selectPluginConfigProfile,
+  validatePluginConfigCandidate,
+  validatePluginConfigValue,
   validatePluginManifest,
 } from '../../src/manifest.js'
 
@@ -177,7 +180,7 @@ describe('Config v5 structural extensions', () => {
       { ...fixed({}, { suggestions: composite }) },
       { type: 'object', additionalProperties: scalar, suggestions: composite },
       { ...object, choices: { allowCustom: false, presets: [{ id: 'one', title: 'One', value: {} }] } },
-      fixed({ nested: { type: 'array', items: fixed({ model: scalar }, { suggestions: { provider: 'models', targets: ['model'] } }) } }),
+      fixed({ nested: { type: 'array', items: fixed({ model: scalar }, { suggestions: { provider: 'models', targets: ['unknown'] } }) } }),
     ]) expect(() => normalizePluginConfigDefinition(config({ profile }))).toThrow()
 
     const cross = fixed({ model: scalar }, { suggestions: { provider: 'models', plugin: 'provider', targets: ['model'] } })
@@ -209,5 +212,117 @@ describe('Config v5 structural extensions', () => {
     const misleading = view(manifest('consumer', config({ profile: { type: 'object', additionalProperties: scalar,
       default: { clearsOnChange: 'data', suggestions: 'data' } } })))
     expect(deriveAwCapabilitiesFromManifest(misleading.manifest)).not.toContain('aw.plugin-config-clears-on-change.v1')
+  })
+})
+
+describe('nested Config v5 candidate pools', () => {
+  const candidate = fixed({ executor: { ...scalar, clearsOnChange: ['model'] } }, {
+    variants: { discriminator: 'executor', cases: {
+      native: { properties: { model: { ...ref('text'), platformOnly: true } } },
+    }, otherwise: { properties: { model: ref('text'), efforts: { type: 'array', items: scalar } } } },
+  })
+  const suggestions = { provider: 'models', dependsOn: ['executor'], targets: ['model'] }
+  const candidates = { type: 'array', required: true, items: { ...ref('candidate'), suggestions }, validation: { minItems: 1 } }
+  const scope = { ...scalar, required: true }
+  const pool = fixed({ scope, candidates })
+  const definitions = { text: scalar, candidate }
+  const value = { scope: 'strict', candidates: [{ executor: 'native', model: 'x' }] }
+  const join = (parts: Array<{ path: string; format?: string }>) => ({ kind: 'join', parts, missing: '-', separator: ' / ' })
+
+  it.each([false, true])('strips only the selected nested branch and preserves the original platform schema (parent variant %s)', (inBranch) => {
+    const field = inBranch ? fixed({ scope }, {
+      variants: { discriminator: 'scope', cases: { strict: { properties: { candidates } } } },
+    }) : pool
+    const source = config({ defaultPool: field }, { definitions })
+    expect(() => assertPluginManifestStructure(manifest('consumer', source))).not.toThrow()
+    const normalized = normalizePluginConfigDefinition(source)
+    const common = selectPluginConfigProfile(normalized).fields.defaultPool!
+    const platform = selectPluginConfigProfile(normalized, 'codex').fields.defaultPool!
+    expect(validatePluginConfigValue(common, value, 'defaultPool')).toMatchObject([
+      { code: 'platformOnlyProperty', path: { segments: ['defaultPool', 'candidates', 0, 'model'] } },
+    ])
+    expect(validatePluginConfigValue(platform, value)).toEqual([])
+    expect(validatePluginConfigValue(common, { scope: 'strict', candidates: [{ executor: 'local', model: 'x' }] })).toEqual([])
+    expect(validatePluginConfigValue(common, { scope: 'strict', candidates: [] })).toMatchObject([{ code: 'minItems' }])
+    expect(validatePluginConfigValue(common, { candidates: [{ executor: 'native' }] }, 'defaultPool')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'required', path: expect.objectContaining({ property: 'scope' }) }),
+    ]))
+    expect(getPluginConfigSuggestions(normalized)).toContainEqual(suggestions)
+    for (const extra of [{ default: value }, { choices: { allowCustom: true, presets: [{ id: 'x', title: 'X', value }] } }]) {
+      expect(() => normalizePluginConfigDefinition(config({ defaultPool: { ...field, ...extra } }, { definitions })))
+        .toThrow(/platform-only for this branch/u)
+    }
+  })
+
+  it('binds count and nested item summaries to fixed object, array item, and variant properties', () => {
+    const pools = { type: 'array', items: fixed({ scope }, {
+      variants: { discriminator: 'scope', cases: { strict: { properties: { candidates } } } },
+    }) }
+    const fields = { defaultPool: fixed({ scope, candidates, labels: { type: 'object', additionalProperties: scalar } }), pools }
+    const summaries = { pool: join([{ path: '/scope' }, { path: '/candidates', format: 'count' }]),
+      candidate: join([{ path: '/model' }, { path: '/efforts', format: 'count' }]) }
+    const propertyViews = { candidates: { itemSummary: 'candidate' } }
+    const fieldViews = { defaultPool: { summary: 'pool', propertyViews }, pools: { itemSummary: 'pool', propertyViews } }
+    for (const view of [fieldViews, { defaultPool: { propertyViews } }]) {
+      const source = config(fields, { definitions, presentation: { summaries, fieldViews: view } })
+      expect(() => assertPluginManifestStructure(manifest('consumer', source))).not.toThrow()
+      expect(normalizePluginConfigDefinition(source).presentation).toMatchObject({ summaries, fieldViews: view })
+    }
+    for (const [path, format] of [['/scope', 'count'], ['/labels', 'count'], ['/candidates', 'raw'], ['/missing', 'count']] as const) {
+      expect(() => normalizePluginConfigDefinition(config(fields, { definitions, presentation: {
+        summaries: { ...summaries, pool: join([{ path, format }]) }, fieldViews,
+      } }))).toThrow(/summary path/u)
+    }
+    for (const bad of [{ candidates: { itemSummary: 'missing' } }, { scope: { itemSummary: 'pool' } },
+      { candidates: { itemSummary: 'pool' } }]) {
+      expect(() => normalizePluginConfigDefinition(config(fields, { definitions, presentation: {
+        summaries, fieldViews: { defaultPool: { propertyViews: bad } },
+      } }))).toThrow(/fieldViews/u)
+    }
+    const overLimit = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`property${i}`, { itemSummary: 'candidate' }]))
+    const overLimitSource = config(fields, { definitions, presentation: { summaries, fieldViews: { defaultPool: { propertyViews: overLimit } } } })
+    expect(() => assertPluginManifestStructure(manifest('consumer', overLimitSource))).toThrow()
+    expect(() => normalizePluginConfigDefinition(overLimitSource)).toThrow(/at most 32/u)
+    // Use a v4-compatible field so that rejection isolates the new presentation declarations.
+    for (const presentation of [
+      { summaries: { pool: join([{ path: '/tags', format: 'count' }]) }, fieldViews: { pool: { summary: 'pool' } } },
+      { summaries: {}, fieldViews: { pool: { propertyViews: {} } } },
+    ]) {
+      const legacy = { schemaVersion: 4, fields: { pool: fixed({ tags: { type: 'array', items: scalar } }) }, presentation }
+      expect(() => assertPluginManifestStructure(manifest('consumer', legacy))).toThrow()
+      expect(() => normalizePluginConfigDefinition(legacy)).toThrow()
+    }
+  })
+
+  it('applies discriminator, uniqueBy, and sibling edit restrictions inside nested arrays', () => {
+    const inline = (items: unknown, validation?: unknown) => config({ pool: fixed({ candidates: { type: 'array', items, validation } }) })
+    const native = { discriminator: 'executor', cases: { native: { properties: { model: scalar } } } }
+    expect(() => normalizePluginConfigDefinition(inline(fixed({ executor: { ...scalar, platformOnly: true } }, { variants: native }))))
+      .toThrow(/discriminator cannot be platformOnly/u)
+    expect(() => normalizePluginConfigDefinition(inline(fixed({ id: { ...scalar, platformOnly: true } }), { uniqueBy: 'id' })))
+      .toThrow(/uniqueBy property cannot be platformOnly/u)
+    expect(() => normalizePluginConfigDefinition(inline(fixed({ executor: scalar }, { variants: native,
+      suggestions: { provider: 'models', targets: ['executor'] } })))).toThrow(/targets/u)
+    expect(() => normalizePluginConfigDefinition(inline(fixed({ executor: { ...scalar, clearsOnChange: ['unknown'] } }, { variants: native }))))
+      .toThrow(/clearsOnChange/u)
+  })
+
+  it('tracks cross-plugin references in a nested variant when the provider removes a selected id', () => {
+    const definition = normalizePluginConfigDefinition(config({ defaultPool: fixed({ candidates: { type: 'array',
+      items: fixed({ executor: scalar }, { variants: { discriminator: 'executor', cases: { local: {
+        properties: { model: { ...scalar, valueRef: { plugin: 'provider', field: 'registry', key: 'id' } } },
+      } } } }),
+    } }) }))
+    const provider = normalizePluginConfigDefinition(config({ registry: { type: 'array', items: fixed({ id: scalar }), validation: { uniqueBy: 'id' } } }))
+    const context = (registry: Array<{ id: string }>) => ({ plugin: 'consumer', dependencies: ['provider'],
+      plugins: { provider: { definition: provider, dependencies: [], values: { registry } } } })
+    const values = { defaultPool: { candidates: [{ executor: 'local', model: 'fast' }] } }
+    expect(getPluginConfigDependencyFields(definition, ['defaultPool'], context([]))).toEqual([
+      { plugin: 'consumer', field: 'defaultPool' }, { plugin: 'provider', field: 'registry' },
+    ])
+    expect(validatePluginConfigCandidate(definition, values, ['defaultPool'], context([{ id: 'fast' }]))).toEqual([])
+    expect(validatePluginConfigCandidate(definition, values, ['defaultPool'], context([]))).toMatchObject([
+      { code: 'valueRef', path: { segments: ['defaultPool', 'candidates', 0, 'model'] } },
+    ])
   })
 })

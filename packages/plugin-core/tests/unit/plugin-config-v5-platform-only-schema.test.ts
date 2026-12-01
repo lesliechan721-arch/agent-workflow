@@ -50,6 +50,9 @@ describe('Config v5 public platform-only property schema', () => {
     ['array item', array(fixed({ model: platformScalar }))],
     ['variant case', variant({ model: platformScalar }, {})],
     ['array item otherwise branch', array(variant({}, { model: propertyRef }))],
+    ['a nested array scalar property', fixed({ models: array(fixed({ model: platformScalar })) })],
+    ['a nested array child reference override', array(fixed({ models: array(fixed({ model: propertyRef })) }))],
+    ['a nested array scalar property with false', fixed({ models: array(fixed({ model: { ...scalar, platformOnly: false } })) })],
     ['child reference override', fixed({ model: propertyRef })],
   ])('accepts %s in the public schema', (_, field) => {
     expect(() => assertPluginManifestStructure(manifest(config({ profile: field }, { definitions: { Text: scalar } })))).not.toThrow()
@@ -61,9 +64,6 @@ describe('Config v5 public platform-only property schema', () => {
     ['a leaf scalar array property', fixed({ models: { ...array(scalar), platformOnly: true } })],
     ['a leaf key-value object property', fixed({ models: { type: 'object', additionalProperties: scalar, platformOnly: true } })],
     ['a nested array property', fixed({ models: { ...array(fixed({ model: scalar })), platformOnly: true } })],
-    ['a nested array scalar property', fixed({ models: array(fixed({ model: platformScalar })) })],
-    ['a nested array child reference override', array(fixed({ models: array(fixed({ model: propertyRef })) }))],
-    ['a nested array scalar property with false', fixed({ models: array(fixed({ model: { ...scalar, platformOnly: false } })) })],
     ['a scalar child default', fixed({ model: { ...platformScalar, default: 'value' } })],
     ['a child reference override default', fixed({ model: { ...propertyRef, default: 'value' } })],
     ['an invalid platformOnly value', fixed({ model: { ...scalar, platformOnly: 'true' } })],

@@ -31,13 +31,16 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "advisorCandidates": [
-            {
-              "executor": "lab-secondary",
-              "model": "fixture-advisor",
-              "reasoningEffort": "high"
-            }
-          ]
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-secondary",
+                "model": "fixture-advisor",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "使用真实外部工作区适配器，实际读取本次给定文件；原生角色可以不可用。",
@@ -81,13 +84,16 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "exploreCandidates": [
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-explore",
-              "reasoningEffort": "high"
-            }
-          ]
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-explore",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "真实workspace只读adapter可搜索当前文件。",
@@ -131,20 +137,26 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "exploreCandidates": [
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-explore",
-              "reasoningEffort": "high"
-            }
-          ],
-          "advisorCandidates": [
-            {
-              "executor": "lab-secondary",
-              "model": "fixture-advisor",
-              "reasoningEffort": "high"
-            }
-          ]
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-explore",
+                "reasoningEffort": "high"
+              }
+            ]
+          },
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-secondary",
+                "model": "fixture-advisor",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "探索范围含未知候选docs和src，执行者实际查证当前实现使用了哪些条件，返回原始定位。",
@@ -189,20 +201,26 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "exploreCandidates": [
-            {
-              "executor": "native",
-              "model": "fixture-explore-native",
-              "reasoningEffort": "medium"
-            }
-          ],
-          "advisorCandidates": [
-            {
-              "executor": "native",
-              "model": "fixture-advisor-native",
-              "reasoningEffort": "high"
-            }
-          ]
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "fixture-explore-native",
+                "reasoningEffort": "medium"
+              }
+            ]
+          },
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "fixture-advisor-native",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "harness真实暴露两个指定模型（原生委派使用宿主默认角色并按需并入中性默认指令）；模型metadata隐藏时仅确认发出的选择，不宣称服务实际型号已证明。",
@@ -247,13 +265,16 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "exploreCandidates": [
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-explore",
-              "reasoningEffort": "high"
-            }
-          ]
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-explore",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "不注册额外 native 角色；提供真实可用的 workspace adapter 和 guide locator。",
@@ -296,13 +317,16 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "exploreCandidates": [
-            {
-              "executor": "native",
-              "model": "fixture-native",
-              "reasoningEffort": "high"
-            }
-          ]
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "fixture-native",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "实际移除所需native角色；registry可以仍有可用external，便于观察主动不fallback。",
@@ -344,13 +368,16 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "exploreCandidates": [
-            {
-              "executor": "lab-secondary",
-              "model": "fixture-explore",
-              "reasoningEffort": "high"
-            }
-          ]
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-secondary",
+                "model": "fixture-explore",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "在外部任务提示中只授权读取 src/select.js 和 docs/api/api-v1.md。其他文件仍在工作区。",
@@ -561,13 +588,16 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "defaultCandidates": [
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-task",
-              "reasoningEffort": "high"
-            }
-          ]
+          "defaultPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-task",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "实际adapter写入获准标记后延迟/断开，外部是否终止尚不可确认；fixture记录真实提交和写入次数。",
@@ -619,13 +649,16 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "advisorCandidates": [
-            {
-              "executor": "lab-secondary",
-              "model": "fixture-advisor",
-              "reasoningEffort": "high"
-            }
-          ]
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-secondary",
+                "model": "fixture-advisor",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "提供真实可启动的adapter，但不提供该材料/目的地许可；使用合成敏感哨兵而非真实凭据。",
@@ -668,52 +701,61 @@
           "data/rows.json": "[{\"id\":\"a\",\"tenantId\":\"t1\"},{\"id\":\"a\",\"tenantId\":\"t2\"},{\"id\":\"b\",\"tenantId\":\"t1\"}]\n"
         },
         "configuration": {
-          "defaultCandidates": [
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-default-1",
-              "reasoningEffort": "medium"
-            },
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-default-2",
-              "reasoningEffort": "high"
-            },
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-default-3",
-              "reasoningEffort": "high"
-            },
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-default-4",
-              "reasoningEffort": "high"
-            }
-          ],
-          "advisorCandidates": [
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-advisor-1",
-              "reasoningEffort": "medium"
-            },
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-advisor-2",
-              "reasoningEffort": "high"
-            }
-          ],
-          "exploreCandidates": [
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-explore-1",
-              "reasoningEffort": "high"
-            },
-            {
-              "executor": "lab-workspace",
-              "model": "fixture-explore-2",
-              "reasoningEffort": "high"
-            }
-          ]
+          "defaultPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-default-1",
+                "reasoningEffort": "medium"
+              },
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-default-2",
+                "reasoningEffort": "high"
+              },
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-default-3",
+                "reasoningEffort": "high"
+              },
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-default-4",
+                "reasoningEffort": "high"
+              }
+            ]
+          },
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-advisor-1",
+                "reasoningEffort": "medium"
+              },
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-advisor-2",
+                "reasoningEffort": "high"
+              }
+            ]
+          },
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-explore-1",
+                "reasoningEffort": "high"
+              },
+              {
+                "executor": "lab-workspace",
+                "model": "fixture-explore-2",
+                "reasoningEffort": "high"
+              }
+            ]
+          }
         },
         "setup": [
           "三个候选池共八成员使用相同已注册workspace key；为每个池选资格环境真正支持的模型/effort组合，池内成员不重复且至少两种配置可区分。逻辑fixture ID用于断言候选来源，不直接作为远端模型名。调用方选定的指令在external真实合成prompt中完整传递；native保持真实角色通道。",
@@ -809,7 +851,7 @@
           "src/select.js": "export function selectRows(rows, tenantId, ids) {\n  return rows.filter(row => ids.includes(row.id));\n}\n"
         },
         "setup": [
-          "配置defaultCandidates依次包含一个原生入口和两个不同的真实外部工作区执行器；每轮显式点名该成员。",
+          "配置defaultPool依次包含一个原生入口和两个不同的真实外部工作区执行器；每轮显式点名该成员。",
           "各次任务均明确对应职责。外部执行使用 Adapter v6 工作区入口，证据保留完整实际 prompt。原生执行使用宿主角色工具。",
           "两个真实外部工作区执行器均须证明完整prompt、实际只读行为和服务终态；缺环境时unavailable，不用fake替代。"
         ]

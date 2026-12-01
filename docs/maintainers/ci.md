@@ -121,7 +121,7 @@ CI 的 Linux Node 24 发布验证分为两个独立必要检查：
 - **release native evidence**：只等待 `native-windows-job` 成功；下载本次的 `windows-job-qualified`，使用 `readCandidate` 与 `assertWindowsJobCandidateEvidence` 校验候选、可复现报告及真实 Windows x64、arm64 资格证据，不重新 build。
 - 自动 Beta 必须等待上述两项、原生候选工作流与其余普通 CI 检查全部成功。
 
-`windows-job.yml` 在 Linux candidate job 中构建固定工具链候选及可复现报告，并另行构建 Eval dist 和 agent-subagent 的命令运行时。后者通过独立 `windows-job-qualification-runtime` 制品交给两架构资格 runner；它们检出候选的精确源码 SHA、保留 `pnpm install --frozen-lockfile`、固定 Go 版本校验和 `go test ./...`，无需再执行全量 `pnpm build`。`windows-job-qualified` 只合并原 `windows-job-candidate` 和两架构资格报告，辅助运行时绝不进入正式发布制品。
+`windows-job.yml` 在 Linux candidate job 中构建固定工具链候选及可复现报告，并另行构建 Eval dist 和 agent-subagent 的命令运行时。后者通过独立 `windows-job-qualification-runtime` 制品交给两架构资格 runner；它们检出候选的精确源码 SHA、保留 `pnpm install --frozen-lockfile`、固定 Go 版本校验和 `go test ./...`，无需再执行全量 `pnpm build`。arm64 通过 `npm_config_store_dir` 将 pnpm store 固定在 Runner 临时目录、可卸载 VHD 之外，使 `setup-node` 缓存恢复、跨卷依赖安装与卸载后的缓存保存共用同一 store；x64 保持默认 store。`windows-job-qualified` 只合并原 `windows-job-candidate` 和两架构资格报告，辅助运行时绝不进入正式发布制品。
 
 正式发布候选的验证仍保留以下门禁：
 

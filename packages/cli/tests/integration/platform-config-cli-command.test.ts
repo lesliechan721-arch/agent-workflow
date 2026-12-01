@@ -23,7 +23,7 @@ import { setTargets, writePreferences, createEmptyPreferences, resolvePreference
 
 const discoverPlatforms = platformDiscovery.discoverPlatforms;
 
-async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platform-only' | 'property-only' = 'config') {
+async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platform-only' | 'property-only' | 'nested-property-only' = 'config') {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = isolation.layout.fixtureCwd;
   const env = isolation.env;
@@ -94,6 +94,12 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
       ...(kind === 'property-only' ? {
         profile: candidate,
         candidates: { type: 'array', items: candidate, default: [{}] },
+      } : {}),
+      ...(kind === 'nested-property-only' ? {
+        defaultPool: { type: 'object', properties: {
+          scope: { type: 'string', required: true },
+          candidates: { type: 'array', required: true, validation: { minItems: 1 }, items: candidate },
+        } },
       } : {}),
       ...(kind === 'nested' ? {
         subagentCommands: { type: 'array', items: { type: 'object', properties: {
@@ -244,6 +250,35 @@ describe('platform configuration CLI', () => {
     expect(invalid.stdout).not.toContain('opus');
     expect(await set(native, 'cursor')).toMatchObject({ exitCode: 0 });
     expect(await get('cursor')).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: native,
+      sourceLayer: 'platform', fallback: { state: 'invalid', sourceLayer: 'common' } }] } } });
+  });
+
+  it('rejects a nested platform-only branch property on common writes and never inherits it into a platform', async () => {
+    const f = await fixture('nested-property-only');
+    const prefix = ['plugin', 'config'];
+    const set = (value: unknown, platform?: string) => f.run([...prefix, 'set', 'team/demo', 'defaultPool',
+      '--value-json', JSON.stringify(value), ...(platform ? ['--platform', platform] : [])]);
+    const get = () => f.run([...prefix, 'get', 'team/demo', 'defaultPool', '--platform', 'cursor']);
+    const native = { scope: 'strict', candidates: [{ executor: 'native', model: 'private-native-model' }] };
+    const rejected = await set(native);
+    expect(rejected, rejected.stdout).toMatchObject({ exitCode: 2, value: { diagnostics: [expect.objectContaining({
+      message: expect.stringContaining('defaultPool.candidates[0].model: Property "model" is platform-only for this branch'),
+    })] } });
+    expect(rejected.stdout + rejected.stderr).not.toContain('private-native-model');
+    expect(await fs.pathExists(f.file)).toBe(false);
+
+    const external = { scope: 'strict', candidates: [{ executor: 'external', model: 'portable-model' }] };
+    expect(await set(external)).toMatchObject({ exitCode: 0 });
+    expect(await get()).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: external }] } } });
+    const document = await fs.readJson(f.file);
+    await fs.writeJson(f.file, { ...document, common: { defaultPool: native } });
+    const invalid = await get();
+    expect(invalid, invalid.stdout).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: null, valueState: 'invalid',
+      invalidOverride: { sourceLayer: 'common' } }] } } });
+    expect(invalid.stdout + invalid.stderr).not.toContain('private-native-model');
+
+    expect(await set(native, 'cursor')).toMatchObject({ exitCode: 0 });
+    expect(await get()).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: native,
       sourceLayer: 'platform', fallback: { state: 'invalid', sourceLayer: 'common' } }] } } });
   });
   it.each([

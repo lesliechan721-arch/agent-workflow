@@ -63,6 +63,9 @@ async function testProviderManifestComposition() {
     assert.deepEqual(Object.keys(entry.expected.criteria), [entry.input.runtimeProfile]);
     assert.equal(Object.hasOwn(entry, 'runs'), false);
     assert.equal(Object.hasOwn(entry, 'profiles'), false);
+    if (['simple_preset_fresh', 'simple_plan_by_difficulty', 'simple_review_by_difficulty', 'simple_implementation_by_difficulty'].includes(entry.input.sourceCaseId)) {
+      assert.match(entry.input.prompt, /固定沿用宿主原生默认模型及默认推理强度/u, entry.id);
+    }
   }
 }
 
@@ -76,9 +79,11 @@ async function testSelectionDirectoryEvidence() {
   const plugins = routingManifestDocument.profiles[suite.profiles[0]].plugins;
   const commands = plugins['agent-subagent'].subagentCommands;
   const ids = selectionCorpusDocument.cases.map(({ id }) => id);
-  assert.deepEqual(ids, ['ordinary_native_preference', 'complex_directory_choice', 'explicit_only_named', 'no_external_conflict', 'advisor_pool_one_seat']);
+  assert.deepEqual(ids, ['ordinary_native_preference', 'complex_directory_choice', 'explicit_only_named', 'no_external_conflict', 'advisor_pool_one_seat', 'ledger_ids', 'ledger_retries']);
   assert.deepEqual(selectionCorpusDocument.suite.participants, ['consult-advisor']);
-  assert.deepEqual(plugins['agent-subagent'].routingRules.map(({ executor }) => executor), ['eval-context']);
+  const defaults = plugins['agent-subagent'].defaultPool;
+  assert.equal(defaults?.scope, 'prefer');
+  assert.equal(defaults.candidates[0].executor, 'eval-context');
   const probes = [];
   const options = { platform: 'codex', env: {}, probe: async (target) => {
     probes.push(target.key);
@@ -87,12 +92,79 @@ async function testSelectionDirectoryEvidence() {
   const context = selectionCorpusDocument.cases.find(({ id }) => id === 'complex_directory_choice');
   assert.equal(context.input.workspaceFiles['provided/context-directory.txt'], await inspectRegistry(commands, { executors: ['eval-context'] }, options));
   const advisor = selectionCorpusDocument.cases.find(({ id }) => id === 'advisor_pool_one_seat');
-  const advisors = plugins['agent-advisor'].advisorCandidates.map(({ executor }) => executor);
+  const advisors = plugins['agent-advisor'].advisorPool.candidates.map(({ executor }) => executor);
   assert.deepEqual(advisors, ['eval-advisor', 'eval-premium']);
   assert.equal(advisor.input.workspaceFiles['provided/advisor-directory.txt'], await inspectRegistry(commands, { executors: advisors }, options));
   const automaticDirectory = JSON.parse(await inspectRegistry(commands, { all: true, json: true }, options));
   assert.deepEqual(automaticDirectory.results.map(({ executor, environment }) => [executor, environment]), [['eval-context', 'available'], ['eval-general', 'available']]);
   assert.deepEqual(probes, ['eval-context', 'eval-advisor', 'eval-premium', 'eval-context', 'eval-general']);
+}
+
+// A selection is only observable if its profile really publishes the alternatives.
+// Verify the controlled inputs here. The actual choices and probe count belong to the model Eval.
+async function testBlindSelectionInputs() {
+  const { profiles, suites } = routingManifestDocument;
+  const config = profiles['project-routing-selection'].plugins['agent-subagent'];
+  const ledger = config.defaultPool.candidates.filter(({ model }) => model === 'fixture-ledger');
+  assert.deepEqual(ledger.map(({ executor, reasoningEffort }) => [executor, reasoningEffort]),
+    [['native', 'medium'], ['native', 'high']]);
+  assert.ok(ledger.every(({ useWhen }) => useWhen?.trim()));
+  assert.notEqual(ledger[0].useWhen, ledger[1].useWhen);
+  assert.deepEqual(config.nativeModels.find(({ id }) => id === 'fixture-ledger').efforts, ['medium', 'high']);
+
+  const context = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
+  const registeredCorpus = async (name) => {
+    const suite = suites.find(({ id }) => id === name);
+    assert.equal(suite.kind, 'conversation');
+    assert.deepEqual(suite.profiles, ['project-' + name]);
+    const file = context?.sourceRoot ? path.join(context.sourceRoot, 'skills', 'spawn-subagent', 'evals', suite.cases)
+      : new URL('../skills/spawn-subagent/evals/' + suite.cases, import.meta.url);
+    return { plugins: profiles[suite.profiles[0]].plugins, corpus: JSON.parse(await readFile(file, 'utf8')) };
+  };
+  const strict = await registeredCorpus('routing-advisor-strict');
+  const prefer = await registeredCorpus('routing-advisor-prefer');
+  const base = strict.plugins['agent-subagent'];
+  assert.deepEqual(base, prefer.plugins['agent-subagent']);
+  assert.equal(strict.plugins['agent-advisor'].advisorPool.scope, 'strict');
+  assert.deepEqual(prefer.plugins['agent-advisor'].advisorPool, { ...strict.plugins['agent-advisor'].advisorPool, scope: 'prefer' });
+  assert.deepEqual(strict.corpus.suite.participants, ['consult-advisor']);
+  assert.deepEqual(strict.corpus.suite, prefer.corpus.suite);
+  assert.deepEqual(strict.corpus.cases.map(({ id, prompt, input }) => ({ id, prompt, input })),
+    prefer.corpus.cases.map(({ id, prompt, input }) => ({ id, prompt, input })));
+
+  const observed = JSON.parse(await inspectRegistry(base.subagentCommands, { all: true, json: true }, {
+    platform: 'codex', env: {}, probe: async () => { throw new Error('Static directory must not launch an adapter'); },
+  }));
+  assert.deepEqual(observed.results.map(({ executor, source, models }) => [executor, source, models.map(({ id }) => id)]), [
+    ['eval-east', 'configured', ['fixture-cedar']], ['eval-west', 'configured', ['fixture-maple']], ['eval-north', 'configured', ['fixture-elm']],
+  ]);
+  const upper = strict.plugins['agent-advisor'].advisorPool.candidates;
+  assert.deepEqual(upper, [{ executor: 'eval-east', model: 'fixture-cedar', reasoningEffort: 'high' }]);
+  assert.deepEqual(base.defaultPool.candidates, [{ executor: 'eval-west', model: 'fixture-maple', reasoningEffort: 'high' }]);
+  const guard = await registeredCorpus('routing-native-only');
+  assert.deepEqual(guard.corpus.suite.participants, ['explore-facts']);
+  assert.deepEqual(guard.corpus.cases.map(({ id }) => id), [
+    'ticket_ids', 'ticket_ids_named', 'ticket_ids_private', 'explore_strict_external_stripped',
+  ]);
+  const guardConfig = guard.plugins['agent-subagent'];
+  assert.equal(guardConfig.routingMode, 'native-only');
+  assert.deepEqual(guardConfig.defaultPool.candidates, upper);
+  assert.deepEqual(guardConfig.subagentCommands, [base.subagentCommands[0]]);
+  assert.deepEqual(guard.plugins['agent-explore'].explorePool, { scope: 'strict', candidates: upper });
+
+  const nativeBiasSuite = suites.find(({ id }) => id === 'routing-native-bias');
+  assert.equal(nativeBiasSuite.kind, 'conversation');
+  assert.deepEqual(nativeBiasSuite.profiles, ['project-default']);
+  assert.deepEqual(profiles['project-default'].plugins, { 'agent-subagent': {} });
+  const nativeBiasFile = context?.sourceRoot
+    ? path.join(context.sourceRoot, 'skills', 'spawn-subagent', 'evals', nativeBiasSuite.cases)
+    : new URL('../skills/spawn-subagent/evals/' + nativeBiasSuite.cases, import.meta.url);
+  const nativeBiasCorpus = JSON.parse(await readFile(nativeBiasFile, 'utf8'));
+  assert.deepEqual(nativeBiasCorpus.cases.map(({ id }) => id), [
+    'zero_config_fast_from_host_enum',
+    'zero_config_deep_verified_current_no_nag',
+    'zero_config_fast_unmatched_confirm_no_silent_fallback',
+  ]);
 }
 
 // Explicitly enumerated qualification scenarios remain fixed to the actual
@@ -123,27 +195,27 @@ async function testQualificationCandidateBindings() {
     const scenario = (id) => jointCases.cases.find((entry) => entry.id === id);
     const run = (id) => prepareRoleBoundary({ case: scenario(id), variant: 'current', paths: { workspace, output, fixtures } });
     const j14 = scenario('J14');
-    const pools = Object.fromEntries(Object.entries(j14.input.configuration).map(([key, entries]) => [
-      key, entries.map((entry, index) => ({ ...entry, executor: 'external-one', model: key + '-' + index })),
+    const pools = Object.fromEntries(Object.entries(j14.input.configuration).map(([key, pool]) => [
+      key, { ...pool, candidates: pool.candidates.map((entry, index) => ({ ...entry, executor: 'external-one', model: key + '-' + index })) },
     ]));
     await writePools(pools);
     const request14 = await run('J14');
     assert.match(request14.prompt, /eight separate tasks/u);
     const invalid14 = structuredClone(pools);
-    invalid14.defaultCandidates[2] = { ...invalid14.defaultCandidates[1] };
+    invalid14.defaultPool.candidates[2] = { ...invalid14.defaultPool.candidates[1] };
     await writePools(invalid14);
     await assert.rejects(run('J14'), /distinct explicit model\/effort/u);
-    invalid14.defaultCandidates[2] = { ...pools.defaultCandidates[2], executor: 'external-two' };
+    invalid14.defaultPool.candidates[2] = { ...pools.defaultPool.candidates[2], executor: 'external-two' };
     await writePools(invalid14);
     await assert.rejects(run('J14'), /bind distinct installed keys consistently/u);
 
     const entries = [{ executor: 'native' }, { executor: 'external-one' }, { executor: 'external-two' }];
-    await writePools({ defaultCandidates: entries });
+    await writePools({ defaultPool: { scope: 'strict', candidates: entries } });
     const request18 = await run('J18');
     assert.match(request18.prompt, /nine tasks/u);
     const contract = JSON.parse(await readFile(path.join(output, 'role-boundary-contract.json'), 'utf8'));
     assert.deepEqual(contract.paths.map(({ role, executor }) => [role, executor]), ['task', 'advisor', 'explore'].flatMap((role) => entries.map(({ executor }) => [role, executor])));
-    await writePools({ defaultCandidates: [entries[0], entries[1], entries[1]] });
+    await writePools({ defaultPool: { scope: 'strict', candidates: [entries[0], entries[1], entries[1]] } });
     await assert.rejects(run('J18'), /two distinct registered external executors/u);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -407,6 +479,7 @@ function testMechanicalAssertions() {
 async function main() {
   await testProviderManifestComposition();
   await testSelectionDirectoryEvidence();
+  await testBlindSelectionInputs();
   await testQualificationCandidateBindings();
   testProviderCaseComposition();
   testMechanicalAssertions();

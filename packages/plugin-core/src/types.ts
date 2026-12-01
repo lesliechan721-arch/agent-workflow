@@ -228,12 +228,14 @@ export interface PluginConfigLeafObjectField extends Omit<PluginConfigFieldBase<
   validation?: PluginConfigObjectValidation;
 }
 export type PluginConfigNestedPropertyField =
-  | (DistributiveOmit<PluginConfigScalarPropertyField, 'platformOnly'> & { platformOnly?: never })
+  | PluginConfigScalarPropertyField
   | PluginConfigLeafArrayField
   | PluginConfigLeafObjectField;
 export interface PluginConfigNestedObjectField {
   type: 'object';
   properties: Record<string, PluginConfigNestedPropertyField>;
+  variants?: PluginConfigObjectVariants<PluginConfigNestedPropertyField>;
+  suggestions?: PluginConfigObjectSuggestionsDeclaration;
   additionalProperties?: false;
   validation?: PluginConfigObjectValidation;
   title?: string;
@@ -262,14 +264,14 @@ export interface PluginConfigFixedObjectField extends PluginConfigObjectFieldBas
   variants?: PluginConfigObjectVariants;
   suggestions?: PluginConfigObjectSuggestionsDeclaration;
 }
-export interface PluginConfigObjectVariant {
-  properties: Record<string, PluginConfigObjectPropertyField>;
+export interface PluginConfigObjectVariant<Property extends PluginConfigObjectPropertyField = PluginConfigObjectPropertyField> {
+  properties: Record<string, Property>;
 }
-export interface PluginConfigObjectVariants {
+export interface PluginConfigObjectVariants<Property extends PluginConfigObjectPropertyField = PluginConfigObjectPropertyField> {
   discriminator: string;
-  cases: Record<string, PluginConfigObjectVariant>;
+  cases: Record<string, PluginConfigObjectVariant<Property>>;
   missing?: string;
-  otherwise?: PluginConfigObjectVariant;
+  otherwise?: PluginConfigObjectVariant<Property>;
 }
 export interface PluginConfigKeyValueObjectField extends PluginConfigObjectFieldBase {
   default?: PluginConfigScalarObject;
@@ -302,14 +304,19 @@ export interface PluginConfigPresentationGroup {
 }
 export interface PluginConfigJoinSummary {
   kind: 'join';
-  parts: Array<{ path: string; format?: 'raw' | 'choiceTitle' }>;
+  parts: Array<{ path: string; format?: 'raw' | 'choiceTitle' | 'count' }>;
   separator: string;
   missing: string;
   omitMissing?: boolean;
 }
+type PluginConfigPropertyViews = Record<string, { itemSummary: string }>;
+type PluginConfigFieldView =
+  | { summary: string; itemSummary?: never; propertyViews?: PluginConfigPropertyViews }
+  | { itemSummary: string; summary?: never; propertyViews?: PluginConfigPropertyViews }
+  | { propertyViews: PluginConfigPropertyViews; summary?: never; itemSummary?: never };
 export interface PluginConfigPresentation {
   summaries?: Record<string, PluginConfigJoinSummary>;
-  fieldViews?: Record<string, { summary: string; itemSummary?: never } | { itemSummary: string; summary?: never }>;
+  fieldViews?: Record<string, PluginConfigFieldView>;
   groups?: PluginConfigPresentationGroup[];
 }
 type PluginConfigLegacyScalarField = DistributiveOmit<PluginConfigScalarField, 'const' | 'suggestions' | 'platformOnly'>;

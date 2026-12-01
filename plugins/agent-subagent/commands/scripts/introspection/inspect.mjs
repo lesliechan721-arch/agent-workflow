@@ -7,7 +7,6 @@ const byteLimit = 32 * 1024;
 const escape = (text) => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const attribute = (text) => escape(text).replaceAll('"', '&quot;');
 const truncation = { code: 'introspectionTruncated', message: 'The model directory exceeded the output limit. Remaining items were omitted.' };
-const nativeAdapters = new Map([['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity']]);
 
 function directoryText(result) {
   const lines = [
@@ -60,6 +59,7 @@ function batchDirectoryText(result) {
     + (result.defaultModel ? ` default_model="${attribute(result.defaultModel)}"` : '')
     + (result.defaultEffort ? ` default_effort="${attribute(result.defaultEffort)}"` : '') + '>',
   ];
+  if (result.description) lines.push('description: ' + escape([...result.description].slice(0, 160).join('')));
   for (const model of result.models) {
     const description = [...[model.displayName, model.description].filter(Boolean).join(' — ')].slice(0, 96).join('');
     const efforts = effectiveModelEfforts(model, result.supportedEfforts);
@@ -144,23 +144,10 @@ function boundedBatch(platform, results, json) {
   return prefix + parts.join(json ? ',' : '\n') + suffix;
 }
 
-function unavailableNative(platform) {
-  return { executor: 'native', adapter: platform, platform, source: 'unavailable', environment: 'skipped', models: [],
-    diagnostics: [{ code: 'nativeIntrospectionUnsupported', message: 'No read-only native model probe is implemented for this platform.' }] };
-}
-
-async function inspectTarget(target, options) {
-  if (target.key !== 'native') return introspectExecutor(target, options);
-  return nativeAdapters.has(options.platform)
-    ? { ...await introspectExecutor(target, options), platform: options.platform }
-    : unavailableNative(options.platform);
-}
-
 export async function inspectRegistry(commands, request, options) {
   const { env, platform } = options;
   if (!Array.isArray(commands) || commands.some((entry) => !object(entry) || !cleanString(entry.key) || entry.key === 'native')
     || new Set(commands.map((entry) => entry.key)).size !== commands.length) fail('registryInvalid', 'Configure unique external executor keys.');
-  for (const executor of commands) validateConfiguredModels(executor);
   const executors = request.executors ?? [];
   if (!request.all && !executors.length) {
     const lines = ['key\tadapter\trouting_scope\tmodels_policy\tstatic_models\tcommunication\tresume\tdescription'];
@@ -174,26 +161,28 @@ export async function inspectRegistry(commands, request, options) {
     }
     return (commands.length ? lines.join('\n') : 'No external executors configured.') + '\n';
   }
-  const native = { key: 'native', adapter: nativeAdapters.get(platform) ?? platform, modelsPolicy: 'merge', models: [] };
   const targets = request.all
-    ? [...(request.includeNative ? [native] : []), ...commands.filter((entry) => entry.routingScope !== 'explicit-only')]
+    ? commands.filter((entry) => entry.routingScope !== 'explicit-only')
     : executors.map((key) => {
-      const target = key === 'native' ? native : commands.find((entry) => entry.key === key);
+      if (key === 'native') fail('nativeUnsupported', 'Use the native host tools directly for native model enumeration.');
+      const target = commands.find((entry) => entry.key === key);
       if (!target) fail('executorUnknown', 'The selected executor is not configured.');
       return target;
     });
+  for (const target of targets) {
+    validateConfiguredModels(target);
+  }
   const probeOptions = { ...options, timeoutMs: INTROSPECTION_TIMEOUT_MS };
   if (!request.all && targets.length === 1) {
-    return boundedDirectory(await inspectTarget(targets[0], probeOptions), request.json);
+    return boundedDirectory(await introspectExecutor(targets[0], probeOptions), request.json);
   }
-  const settled = await Promise.allSettled(targets.map((target) => inspectTarget(target, probeOptions)));
+  const settled = await Promise.allSettled(targets.map((target) => introspectExecutor(target, probeOptions)));
   const results = settled.map((outcome, i) => {
     const target = targets[i];
     const result = outcome.status === 'fulfilled' ? outcome.value
       : { executor: executorPresentation(target, env).display(target.key), adapter: target.adapter,
         source: 'unavailable', environment: 'unavailable', models: [],
-        diagnostics: [{ code: 'introspectionFailed', message: 'The backend probe could not finish.' }],
-        ...(target.key === 'native' && { platform }) };
+        diagnostics: [{ code: 'introspectionFailed', message: 'The backend probe could not finish.' }] };
     return { ...result, routingScope: target.routingScope ?? 'auto' };
   });
   return boundedBatch(platform, results, request.json);

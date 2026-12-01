@@ -29,20 +29,37 @@ export const platformOnlyProperties: ConfigV5 = {
   },
 }
 
-export const nestedPropertyRejectsPlatformOnly: ConfigV5NestedObjectItem = {
-  type: 'object',
-  properties: {
-    // @ts-expect-error Nested object array properties do not accept platformOnly.
-    model: { type: 'string', platformOnly: true },
-  },
+export const nestedCandidate: ConfigV5NestedObjectItem = {
+  type: 'object', additionalProperties: false,
+  properties: { executor: { type: 'string' }, effort: { type: 'number', platformOnly: false } },
+  variants: { discriminator: 'executor', cases: {
+    native: { properties: { model: { $ref: '#/config/definitions/Text', platformOnly: true } } },
+  } },
+  suggestions: { provider: 'models', targets: ['model'] },
 }
 
-export const nestedReferenceRejectsPlatformOnly: ConfigV5NestedObjectItem = {
-  type: 'object',
-  properties: {
-    // @ts-expect-error Nested object array property references do not accept platformOnly overrides.
-    model: { $ref: '#/config/definitions/Text', platformOnly: true },
-  },
+export const sourceRejectsThirdLevel: ConfigV5NestedObjectItem = {
+  type: 'object', properties: { executor: { type: 'string' } },
+  variants: { discriminator: 'executor', cases: { native: { properties: {
+    // @ts-expect-error Nested variant properties may only contain arrays of scalars.
+    candidates: { type: 'array', items: nestedCandidate },
+  } } } },
+}
+
+export const poolPresentation: ConfigV5['presentation'] = {
+  summaries: { pool: { kind: 'join', parts: [{ path: '/candidates', format: 'count' }], missing: '-', separator: '/' } },
+  fieldViews: { pool: { summary: 'pool', propertyViews: { candidates: { itemSummary: 'candidate' } } } },
+}
+
+export const olderSummaryRejectsCount: ConfigV4['presentation'] = {
+  summaries: { pool: { kind: 'join', parts: [
+    // @ts-expect-error Array counts require Config v5.
+    { path: '/models', format: 'count' },
+  ], missing: '-', separator: '/' } },
+}
+export const olderSummaryRejectsPropertyViews: ConfigV4['presentation'] = {
+  // @ts-expect-error Nested array summaries require Config v5.
+  fieldViews: { pool: { summary: 'pool', propertyViews: { candidates: { itemSummary: 'candidate' } } } },
 }
 
 export const olderSummaryRejectsOmitMissing: ConfigV4 = {

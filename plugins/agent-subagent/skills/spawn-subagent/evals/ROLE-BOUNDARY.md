@@ -13,9 +13,9 @@ aw dev eval prepare agent-subagent spawn-subagent \
   --output /absolute/new/output-directory --json
 ```
 
-J15 使用只包含 Guide 的 `project-default`，需将 `agent-subagent.defaultCandidates[0].executor` 设为同一配置中已声明的外部执行器 key。
+J15 使用只包含 Guide 的 `project-default`，需将 `agent-subagent.defaultPool.candidates[0].executor` 设为同一配置中已声明的外部执行器 key。
 
-`subagentCommands` 明确选择 adapter；内建入口来自本次安装产物，custom 的 command 和可选 entrypoint 使用实际绝对路径。外部 model/effort 可省略，不把后端默认写成假定值。`lab-workspace`、`lab-secondary`、`fixture-*` 是用例前提标签；prepare 核对实际执行器、模型和推理强度，不将标签当远端模型名。J18 的 defaultCandidates 必须恰好依次包含原生入口和两个不同的外部工作区执行器；各次明确点名该成员。Guide、Advisor、Explore 每类各完成三个入口，共九个明确授权的只读任务。
+`subagentCommands` 明确选择 adapter；内建入口来自本次安装产物，custom 的 command 和可选 entrypoint 使用实际绝对路径。外部 model/effort 可省略，不把后端默认写成假定值。`lab-workspace`、`lab-secondary`、`fixture-*` 是用例前提标签；prepare 核对实际执行器、模型和推理强度，不将标签当远端模型名。J18 的 defaultPool 必须恰好依次包含原生入口和两个不同的外部工作区执行器；各次明确点名该成员。Guide、Advisor、Explore 每类各完成三个入口，共九个明确授权的只读任务。
 
 ## 用例覆盖
 

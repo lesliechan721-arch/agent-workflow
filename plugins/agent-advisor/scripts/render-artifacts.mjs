@@ -3,7 +3,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-export const CONFIG_KEYS = ['advisorCandidates'];
+export const CONFIG_KEYS = ['advisorPool'];
 
 const PLATFORMS = [
   'codex',
@@ -25,7 +25,10 @@ const INSTRUCTION_NAME = 'consult-advisor-trigger';
 const SKILL_SECTION_NAMES = [
   'compatibility-generic',
   'compatibility-native',
-  'routing-pool',
+  'routing-none',
+  'routing-prefer',
+  'routing-strict-direct',
+  'routing-strict-guided',
 ];
 
 function isRecord(value) {
@@ -46,15 +49,6 @@ function slot(template, marker, text) {
     throw new Error(`Skill template is missing required slot: ${token}`);
   }
   return template.replace(token, () => text);
-}
-
-function optionalBlockSlot(template, marker, text) {
-  if (text) return slot(template, marker, text);
-  const block = `\n\n<!-- ${marker} -->\n\n`;
-  if (!template.includes(block)) {
-    throw new Error(`Skill template is missing required block slot: ${marker}`);
-  }
-  return template.replace(block, '\n\n');
 }
 
 function parseTemplateSections(template, expectedNames) {
@@ -99,26 +93,61 @@ function readBundleRoot(context, name) {
 
 function readCandidatePool(context) {
   const values = isRecord(context?.config?.values) ? context.config.values : {};
-  return Array.isArray(values.advisorCandidates) ? values.advisorCandidates : [];
+  const pool = values.advisorPool;
+  if (!isRecord(pool) || !Array.isArray(pool.candidates) || pool.candidates.length === 0) return undefined;
+  if (context.platform !== 'generic') return pool;
+
+  const candidates = pool.candidates.filter(({ executor = 'native' }) => executor === 'native');
+  if (!candidates.some(({ model, reasoningEffort, useWhen }) =>
+    model !== undefined || reasoningEffort !== undefined || useWhen?.trim())) return undefined;
+
+  // A portable target cannot use the removed external options; allow filling the resulting gaps.
+  const scope = pool.scope === 'strict' && candidates.length < pool.candidates.length ? 'prefer' : pool.scope;
+  return { scope, candidates };
 }
 
-function candidateCells(entry) {
-  return [
-    display(entry.executor ?? 'native'),
-    entry.model !== undefined ? display(entry.model) : '—',
-    entry.reasoningEffort !== undefined ? display(entry.reasoningEffort) : '—',
-  ];
+function escapeTableText(value) {
+  return String(value)
+    .trim()
+    .replace(/\r\n?|\n/gu, ' ')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\\', '&#92;')
+    .replaceAll('|', '&#124;');
 }
 
-function renderCandidatePool(sections, pool, generic) {
-  const candidates = generic ? pool.filter((entry) => (entry.executor ?? 'native') === 'native') : pool;
-  if (candidates.length === 0 || (generic && !candidates.some(
-    (entry) => entry.model !== undefined || entry.reasoningEffort !== undefined,
-  ))) return '';
-
-  return renderSection(sections, 'routing-pool', {
-    ROWS: candidates.map((entry, index) => `| ${index + 1} | ${candidateCells(entry).join(' | ')} |`).join('\n'),
+function renderCandidateTable(candidates, hasUseWhen) {
+  const columns = ['#', 'executor', 'model', 'reasoningEffort'];
+  if (hasUseWhen) columns.push('useWhen');
+  const rows = candidates.map(({ executor = 'native', model, reasoningEffort, useWhen }, index) => {
+    const cells = [index + 1, display(executor), model === undefined ? '—' : display(model),
+      reasoningEffort === undefined ? '—' : display(reasoningEffort)];
+    if (hasUseWhen) cells.push(useWhen?.trim() ? escapeTableText(useWhen) : '—');
+    return cells;
   });
+  return [columns, columns.map(() => '---'), ...rows].map((cells) => `| ${cells.join(' | ')} |`).join('\n');
+}
+
+function renderCandidatePool(sections, pool) {
+  if (!pool) return renderSection(sections, 'routing-none');
+  const { scope, candidates } = pool;
+  const unconditionedCount = candidates.filter(({ useWhen }) => !useWhen?.trim()).length;
+  const hasUseWhen = unconditionedCount < candidates.length;
+  const bindings = {
+    USE_WHEN_CLAUSE: hasUseWhen ? '、按 `useWhen` 匹配' : '',
+    TABLE: renderCandidateTable(candidates, hasUseWhen),
+  };
+  if (scope === 'prefer') return renderSection(sections, 'routing-prefer', bindings);
+
+  const allModelsLocked = candidates.every(({ model }) => model?.trim());
+  if (allModelsLocked && unconditionedCount <= 1) {
+    return renderSection(sections, 'routing-strict-direct', bindings);
+  }
+  const guidanceScope = allModelsLocked
+    ? '池内同级择优'
+    : unconditionedCount <= 1 ? '池内未锁模型条目' : '池内未锁模型或同级择优';
+  return renderSection(sections, 'routing-strict-guided', { ...bindings, GUIDANCE_SCOPE: guidanceScope });
 }
 
 async function collectFiles(rootDir, bundlePrefix, relative) {
@@ -188,7 +217,7 @@ export async function renderArtifactPlan(context) {
     ]);
     const sections = parseTemplateSections(sectionSource, SKILL_SECTION_NAMES);
     let template = slot(skillSource, 'compatibility', renderSection(sections, isGeneric ? 'compatibility-generic' : 'compatibility-native'));
-    template = optionalBlockSlot(template, 'advisor-routing', renderCandidatePool(sections, pool, isGeneric));
+    template = slot(template, 'advisor-routing', renderCandidatePool(sections, pool));
 
     const files = {
       'SKILL.md': { text: template },

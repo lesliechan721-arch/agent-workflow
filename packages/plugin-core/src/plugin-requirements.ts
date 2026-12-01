@@ -68,6 +68,9 @@ export function deriveAwCapabilitiesFromManifest(
     if (configFields.some((field) => field.platformOnly === true)) capabilities.push('aw.plugin-config-platform-only.v1')
     const sourceFacts = getConfigSourceFacts(definition)
     if (sourceFacts?.hasPropertyPlatformOnly) capabilities.push('aw.plugin-config-platform-only.v2')
+    if (sourceFacts?.hasNestedPropertyPlatformOnly) capabilities.push('aw.plugin-config-platform-only.v3')
+    if (sourceFacts?.hasNestedObjectSuggestions) capabilities.push('aw.plugin-config-nested-object-suggestions.v1')
+    if (sourceFacts?.hasNestedObjectVariants) capabilities.push('aw.plugin-config-nested-object-variants.v1')
     if (sourceFacts?.hasRefOverride) capabilities.push('aw.plugin-config-ref-override.v1')
     if (sourceFacts?.hasClearsOnChange) capabilities.push('aw.plugin-config-clears-on-change.v1')
     const hasArray = (field: PluginConfigSchemaField, uniqueBy = false): boolean => {
@@ -104,6 +107,13 @@ export function deriveAwCapabilitiesFromManifest(
     if (definition.schemaVersion === 5 && presentations.some((presentation) =>
       'summaries' in presentation && Object.values(presentation.summaries ?? {}).some((summary) => summary.kind === 'join' && summary.omitMissing === true))) {
       capabilities.push('aw.plugin-config-summary.v2')
+    }
+    if (definition.schemaVersion === 5 && presentations.some((presentation) =>
+      ('fieldViews' in presentation && Object.values(presentation.fieldViews ?? {}).some((view) =>
+        'propertyViews' in view && view.propertyViews !== undefined))
+      || ('summaries' in presentation && Object.values(presentation.summaries ?? {}).some((summary) =>
+        summary.kind === 'join' && summary.parts.some((part) => part.format === 'count'))))) {
+      capabilities.push('aw.plugin-config-summary.v3')
     }
   }
   const permissions = manifest.extensions?.permissions ?? []

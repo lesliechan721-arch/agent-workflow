@@ -469,6 +469,7 @@ export interface ConfigFieldViewModel {
   definition: PluginConfigSchemaField;
   summary?: PluginConfigJoinSummary;
   itemSummary?: PluginConfigJoinSummary;
+  propertyViews?: Readonly<Record<string, PluginConfigJoinSummary>>;
   displayValue: string;
   required: boolean;
   sensitive: boolean;
@@ -2564,6 +2565,7 @@ function displayConfigValue(options: {
   field: PluginConfigSchemaField;
   summary?: PluginConfigJoinSummary;
   itemSummary?: PluginConfigJoinSummary;
+  propertyViews?: ConfigFieldViewModel['propertyViews'];
   privateValue: boolean;
   inherited: boolean;
   configured: boolean;
@@ -2573,6 +2575,7 @@ function displayConfigValue(options: {
     definition: options.field,
     summary: options.summary,
     itemSummary: options.itemSummary,
+    propertyViews: options.propertyViews,
     value: options.value,
     configured: options.configured,
     privateValue: options.privateValue,
@@ -2670,6 +2673,10 @@ export function buildConfigGroups(options: {
     const summaries = presentation && 'summaries' in presentation ? presentation.summaries : undefined;
     const summary = fieldView?.summary ? summaries?.[fieldView.summary] : undefined;
     const itemSummary = fieldView?.itemSummary ? summaries?.[fieldView.itemSummary] : undefined;
+    const propertyViews = fieldView?.propertyViews && summaries
+      ? Object.fromEntries(Object.entries(fieldView.propertyViews)
+          .map(([property, view]) => [property, summaries[view.itemSummary]!]))
+      : undefined;
     const privateValue = schema.sensitive === true || configObjectHasSensitiveChild(schema);
     const choices = schema.choices;
     const selectedValue = effectivePage ? entry?.effectiveValue : entry?.storedValue;
@@ -2733,10 +2740,12 @@ export function buildConfigGroups(options: {
       definition: configEditorDefinition(schema),
       ...(summary ? { summary } : {}),
       ...(itemSummary ? { itemSummary } : {}),
+      ...(propertyViews ? { propertyViews } : {}),
       displayValue: selectedStoredInvalid ? '需修正' : displayConfigValue({
         field: schema,
         summary,
         itemSummary,
+        propertyViews,
         privateValue,
         inherited,
         configured,
@@ -2757,6 +2766,7 @@ export function buildConfigGroups(options: {
         field: schema,
         summary,
         itemSummary,
+        propertyViews,
         privateValue,
         inherited: false,
         configured: effectiveConfigured,
@@ -2780,6 +2790,7 @@ export function buildConfigGroups(options: {
               field: schema,
               summary,
               itemSummary,
+              propertyViews,
               privateValue,
               inherited: false,
               configured: fallbackConfigured,

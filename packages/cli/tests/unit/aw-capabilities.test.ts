@@ -55,10 +55,13 @@ describe('current AW executable capabilities', () => {
     ]))
     expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-suggestions.'))).toEqual(['aw.plugin-config-suggestions.v2'])
     expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-platform-only.'))).toEqual([
-      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2',
+      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2', 'aw.plugin-config-platform-only.v3',
+    ])
+    expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-nested-object-'))).toEqual([
+      'aw.plugin-config-nested-object-suggestions.v1', 'aw.plugin-config-nested-object-variants.v1',
     ])
     expect(result.capabilities.filter((id) => id.startsWith('aw.plugin-config-summary.'))).toEqual([
-      'aw.plugin-config-summary.v1', 'aw.plugin-config-summary.v2',
+      'aw.plugin-config-summary.v1', 'aw.plugin-config-summary.v2', 'aw.plugin-config-summary.v3',
     ])
     expect(result.capabilities).toContain('aw.catalog-snapshot.v7')
     expect(result.capabilities).toContain('aw.catalog-shared-platform-bundle.v1')
@@ -86,19 +89,29 @@ describe('current AW executable capabilities', () => {
       schemaVersion: 4, name: 'config-v5-example', version: '1.0.0', description: 'Config v5 bundle example',
       platforms: ['codex'], skills: './skills',
       marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      scripts: { config: { suggestions: { runner: 'node', path: './suggestions.mjs' } } },
       config: { schemaVersion: 5,
         definitions: { text: { type: 'string' }, unused: { type: 'string', clearsOnChange: ['other'] },
-          unusedProfile: { type: 'object', additionalProperties: false, properties: { model: { type: 'string', platformOnly: true } } } },
+          unusedProfile: { type: 'object', additionalProperties: false, properties: { model: { type: 'string', platformOnly: true } } },
+          candidate: { type: 'object', additionalProperties: false, properties: { executor: { type: 'string' } },
+            variants: { discriminator: 'executor', cases: { native: { properties: { model: { type: 'string', platformOnly: false } } } } },
+            suggestions: { provider: 'models', targets: ['model'] } },
+          unusedPool: { type: 'object', additionalProperties: false,
+            properties: { candidates: { type: 'array', items: { $ref: '#/config/definitions/candidate' } } } },
+        },
         fields: { model: { $ref: '#/config/definitions/text', platformOnly: true } },
       },
     })
+    await fs.outputFile(path.join(pluginRoot, 'suggestions.mjs'), 'console.log(JSON.stringify({ schemaVersion: 2, items: [] }))\n')
     await fs.outputFile(path.join(pluginRoot, 'skills', 'example', 'SKILL.md'), '---\nname: example\ndescription: Example skill\n---\n')
     await fs.outputFile(path.join(pluginRoot, 'skills', 'example', 'agents', 'openai.yaml'), 'interface:\n  display_name: Example\n')
     const source = await readPluginManifest(pluginRoot)
     const sourceRequirements = await resolvePluginRequirements({ pluginRoot, manifest: source.manifest,
       implementedCapabilities: IMPLEMENTED_AW_CAPABILITIES })
+    const nestedRequirements = ['aw.plugin-config-nested-object-suggestions.v1', 'aw.plugin-config-nested-object-variants.v1',
+      'aw.plugin-config-platform-only.v3']
     const expected = ['aw.plugin-config-ref-override.v1', 'aw.plugin-config-clears-on-change.v1',
-      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2']
+      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2', ...nestedRequirements]
     expect(sourceRequirements.derived).toEqual(expect.arrayContaining(expected))
     const bundleRoot = path.join(root, 'bundle')
     await bundleLocalPlugin(source, bundleRoot)
@@ -111,6 +124,10 @@ describe('current AW executable capabilities', () => {
     expect(bundledRequirements.derived).not.toContain('aw.plugin-config-clears-on-change.v1')
     expect(bundledRequirements.derived).not.toContain('aw.plugin-config-platform-only.v2')
     expect(bundledRequirements.effective).toEqual(expect.arrayContaining(expected))
+    for (const requirement of nestedRequirements) expect(bundledRequirements.derived).not.toContain(requirement)
+    expect(checkAwCapabilitySupport(bundledRequirements.effective, IMPLEMENTED_AW_CAPABILITIES.filter(
+      (capability) => !nestedRequirements.includes(capability),
+    ))).toEqual({ supported: false, missing: nestedRequirements })
   })
 
   it('uses the nearest candidate and does not skip a damaged receipt', async () => {

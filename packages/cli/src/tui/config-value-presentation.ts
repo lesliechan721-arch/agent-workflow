@@ -51,6 +51,13 @@ function boundedValue(text: string, hiddenProperties: string[] = []): ValuePrese
   };
 }
 
+export function configPropertyItemSummary(
+  views: Readonly<Record<string, PluginConfigJoinSummary>> | undefined,
+  property: string,
+): PluginConfigJoinSummary | undefined {
+  return views && Object.hasOwn(views, property) ? views[property] : undefined;
+}
+
 /** Accept safe projected values; callers keep the complete value for editing and diffs. */
 export function presentConfigValue(options: {
   definition: PluginConfigSchemaField;
@@ -61,6 +68,7 @@ export function presentConfigValue(options: {
   full?: boolean;
   summary?: PluginConfigJoinSummary;
   itemSummary?: PluginConfigJoinSummary;
+  propertyViews?: Readonly<Record<string, PluginConfigJoinSummary>>;
   nestedArray?: boolean;
 }): ValuePresentation {
   const { definition, value } = options;
@@ -85,12 +93,14 @@ export function presentConfigValue(options: {
     if (options.nestedArray) {
       const count = `${items.length} 项`;
       const key = definition.validation?.uniqueBy;
-      if (key === undefined || items.length === 0) return boundedValue(count);
+      if (items.length === 0 || (!options.itemSummary && key === undefined)) return boundedValue(count);
       const separator = ' · ';
-      const previews = (items as PluginConfigObject[]).slice(0, 2).map((item) => scalarText(item[key] as PluginConfigScalar));
+      const previews = (items as PluginConfigObject[]).slice(0, 2).map((item) => options.itemSummary
+        ? presentConfigValue({ definition: definition.items, value: item, summary: options.itemSummary })
+        : { text: scalarText(item[key!] as PluginConfigScalar), complete: false });
       const byteLimit = Math.floor((PLUGIN_CONFIG_SUMMARY_MAX_CODE_POINTS
         - Buffer.byteLength(count + separator.repeat(previews.length))) / previews.length);
-      const text = [count, ...previews.map((preview) => {
+      const text = [count, ...previews.map(({ text: preview }) => {
         if (Buffer.byteLength(preview) <= byteLimit) return preview;
         let shortened = '';
         let bytes = Buffer.byteLength('…');
@@ -101,13 +111,16 @@ export function presentConfigValue(options: {
         }
         return `${shortened}…`;
       })].join(separator);
-      return { text, state: 'value', complete: false };
+      const complete = items.length <= 2
+        && previews.every((preview) => preview.complete && Buffer.byteLength(preview.text) <= byteLimit);
+      return { text, state: 'value', complete };
     }
     if (items.length === 0) return boundedValue('空列表');
     const previews = items.slice(0, 2).map((item) => presentConfigValue({
       definition: definition.items,
       value: item,
       summary: options.itemSummary,
+      propertyViews: options.propertyViews,
     }));
     const text = previews.map((preview) => definition.items.type === 'object'
       ? preview.text : `[${preview.text}]`).join(' · ')
@@ -122,20 +135,27 @@ export function presentConfigValue(options: {
   if (options.summary && definition.properties) {
     const selected = new Set<string>();
     const summary = options.summary;
+    const missing = summary.omitMissing === true ? [] : [safeConfigText(summary.missing)];
+    let complete = true;
     const parts = summary.parts.flatMap((part) => {
       const property = decodePluginConfigSummaryPath(part.path);
       selected.add(property);
       const child = properties[property];
-      if (!child || !Object.hasOwn(object, property) && !('const' in child && child.const !== undefined)) {
-        return summary.omitMissing === true ? [] : [safeConfigText(summary.missing)];
+      const value = Object.hasOwn(object, property) ? object[property]
+        : child && 'const' in child ? child.const : undefined;
+      if (!child || value === undefined) return missing;
+      if (part.format === 'count') {
+        if (!Array.isArray(value)) return missing;
+        if (value.length > 0) complete = false;
+        return [`${value.length} 项`];
       }
-      const value = object[property] ?? ('const' in child ? child.const : undefined);
       const title = part.format === 'choiceTitle' ? matchPluginConfigPreset(child, value)?.title : undefined;
       return [title === undefined ? presentConfigValue({ definition: child, value }).text : safeConfigText(title)];
     });
     const text = parts.length === 0 && summary.omitMissing === true
       ? safeConfigText(summary.missing) : parts.join(safeConfigText(summary.separator));
-    return boundedValue(text, Object.keys(object).filter((key) => !selected.has(key)));
+    const result = boundedValue(text, Object.keys(object).filter((key) => !selected.has(key)));
+    return { ...result, complete: result.complete && complete };
   }
   const keys = definition.properties
     ? Object.keys(properties).filter((key) => {
@@ -147,7 +167,8 @@ export function presentConfigValue(options: {
   const previews = keys.slice(0, 2).map((key) => {
     const child = properties[key] ?? (definition.additionalProperties === false ? undefined : definition.additionalProperties);
     const title = child?.title ?? key;
-    const preview = child ? presentConfigValue({ definition: child, value: object[key], nestedArray: isNestedConfigObjectArray(child) })
+    const preview = child ? presentConfigValue({ definition: child, value: object[key],
+      nestedArray: isNestedConfigObjectArray(child), itemSummary: configPropertyItemSummary(options.propertyViews, key) })
       : { text: safeConfigText(JSON.stringify(object[key])), complete: true };
     return { text: `${safeConfigText(title)}=${preview.text}`, complete: preview.complete };
   });

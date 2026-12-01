@@ -1,8 +1,8 @@
 {
   "schemaVersion": 4,
   "name": "agent-subagent",
-  "version": "0.3.0",
-  "description": "组织已授权的通用子代理委派、原生与外部执行器批量自省、策略化候选路由与跨平台调度。",
+  "version": "0.4.0",
+  "description": "组织已授权的通用子代理委派、原生与外部执行器按需定向自省、统一候选池路由与跨平台调度。",
   "platforms": [
     "codex",
     "claude",
@@ -31,7 +31,7 @@
   },
   "interface": {
     "displayName": "Agent Subagent",
-    "shortDescription": "通用子代理委派、并行执行器自省与策略化动态路由",
+    "shortDescription": "通用子代理委派、按需定向自省与统一候选池路由",
     "capabilities": [
       "Skills"
     ]
@@ -122,7 +122,7 @@
       "agentModel": {
         "type": "string",
         "title": "模型",
-        "description": "留空交由调度期自省动态选型（或沿用宿主/后端默认）。",
+        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）。",
         "suggestions": {
           "provider": "executor-models",
           "dependsOn": [
@@ -183,6 +183,15 @@
         "properties": {
           "executor": {
             "$ref": "#/config/definitions/agentExecutor"
+          },
+          "useWhen": {
+            "type": "string",
+            "title": "适用条件",
+            "description": "可选。填写触发条件或适用场景（如“后端复杂算法与并发”“常规大范围扫描”“外部不可用时兜底”）；非匹配场景将直接排除此项且不放行 explicit-only。若条目需参与多席异构补位或全场景兜底，请留空（或覆盖更宽场景）。",
+            "validation": {
+              "minLength": 1,
+              "maxLength": 256
+            }
           }
         },
         "additionalProperties": false,
@@ -225,6 +234,30 @@
           "targets": [
             "model",
             "reasoningEffort"
+          ]
+        }
+      },
+      "poolScope": {
+        "type": "string",
+        "title": "候选池边界",
+        "description": "决定是否允许选择本池以外的模型或执行器。",
+        "required": true,
+        "choices": {
+          "allowCustom": false,
+          "presets": [
+            {
+              "id": "prefer",
+              "title": "优先池内（允许池外补位）",
+              "description": "优先按本池适用说明匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
+              "value": "prefer",
+              "recommended": true
+            },
+            {
+              "id": "strict",
+              "title": "仅限池内（完全封闭）",
+              "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用时停报缺口（需兜底宿主请显式在池内添加 native）。",
+              "value": "strict"
+            }
           ]
         }
       },
@@ -305,13 +338,68 @@
           }
         },
         "additionalProperties": false
+      },
+      "nativeModelItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "模型 ID",
+            "required": true,
+            "suggestions": {
+              "provider": "executor-models"
+            },
+            "validation": {
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "description": {
+            "type": "string",
+            "title": "适用说明",
+            "validation": {
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "efforts": {
+            "type": "array",
+            "title": "支持的推理强度",
+            "description": "省略时继承动态探针结果或标记为未知；显式设为空数组 [] 表示该模型不支持独立推理强度（effortSupport: none）。",
+            "items": {
+              "type": "string",
+              "validation": {
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "validation": {
+              "maxItems": 16,
+              "uniqueItems": true
+            }
+          },
+          "defaultEffort": {
+            "type": "string",
+            "title": "默认推理强度",
+            "description": "可选；须包含在有效 efforts 列表中。",
+            "validation": {
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "default": {
+            "type": "boolean",
+            "title": "默认模型"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "fields": {
       "routingMode": {
         "type": "string",
         "title": "外部执行器策略",
-        "description": "控制未在当轮口头指定执行器时是否允许自动使用外部执行器；设为 native-only 即作为全局默认禁外发护栏，压倒所有插件候选池与场景规则中的外部成员。",
+        "description": "控制未在当轮口头指定执行器时是否允许自动使用外部执行器；设为 native-only 即作为全局默认禁外发护栏，压倒所有插件候选池中的外部成员。",
         "default": "auto",
         "choices": {
           "allowCustom": false,
@@ -319,14 +407,14 @@
             {
               "id": "auto",
               "title": "允许自动使用外部（默认）",
-              "description": "常规单席任务优先宿主原生省冷启动；遇异构、长上下文、外部专长或非空外部候选池时启用允许的外部执行器。",
+              "description": "常规单席任务优先宿主原生省冷启动；遇异构、长上下文、外部专长或已配置外部候选池时启用允许的外部执行器。",
               "value": "auto",
               "recommended": true
             },
             {
               "id": "native-only",
               "title": "仅宿主原生（全局默认禁外发）",
-              "description": "拦截所有候选池与场景规则中的外部执行器，仅使用宿主原生 native；仅当任务允许外发且用户当轮口头点名外部执行器时放行。",
+              "description": "拦截所有插件候选池中的外部执行器，仅使用宿主原生 native；仅当任务允许外发且用户当轮口头点名外部执行器时放行。",
               "value": "native-only"
             }
           ]
@@ -362,92 +450,41 @@
           ]
         }
       },
-      "defaultCandidates": {
-        "type": "array",
+      "defaultPool": {
+        "type": "object",
         "title": "默认候选池",
-        "description": "可选。留空自动纳入 native 与所有 routingScope=auto 的外部执行器；填写即限定第 5 级默认路由范围并放行池内 explicit-only 执行器（例如填 [{ executor: \"native\" }] 可让常规任务只走原生、上层专属池仍用外部）。common 层仅允许为外部执行器锁定模型。",
-        "items": {
-          "$ref": "#/config/definitions/candidateEntry"
-        },
-        "validation": {
-          "maxItems": 16
-        }
-      },
-      "routingRules": {
-        "type": "array",
-        "title": "场景路由规则",
-        "description": "可选。扁平单候选规则，按数组顺序采用首个适用场景匹配项（省略模型即走自省）；优先级位于上层非空专属候选池之后、默认候选池之前，服从任务禁外发与 routingMode=native-only 护栏。",
-        "items": {
-          "type": "object",
-          "properties": {
-            "applicability": {
-              "type": "string",
-              "title": "适用场景",
-              "description": "例如“前端视觉与长上下文文档”“核心并发与安全修改”“简单快速检索”。",
-              "required": true,
-              "validation": {
-                "minLength": 1,
-                "maxLength": 256
-              }
-            },
-            "executor": {
-              "$ref": "#/config/definitions/agentExecutor"
-            },
-            "note": {
-              "type": "string",
-              "title": "补充偏好",
-              "description": "可选。给调度模型的额外能力或上下文提示（如“优先强推理与严谨验证”）。",
-              "validation": {
-                "minLength": 1,
-                "maxLength": 256
-              }
-            }
+        "description": "可选。留空自动纳入 native 与所有 routingScope=auto 的外部执行器；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选，同时可通过每条目的适用条件（useWhen）按场景分流。",
+        "properties": {
+          "scope": {
+            "$ref": "#/config/definitions/poolScope"
           },
-          "additionalProperties": false,
-          "variants": {
-            "discriminator": "executor",
-            "missing": "native",
-            "cases": {
-              "native": {
-                "properties": {
-                  "model": {
-                    "$ref": "#/config/definitions/agentModel",
-                    "platformOnly": true
-                  },
-                  "reasoningEffort": {
-                    "$ref": "#/config/definitions/agentReasoningEffort",
-                    "platformOnly": true
-                  }
-                }
-              }
+          "candidates": {
+            "type": "array",
+            "title": "候选列表",
+            "description": "优先按适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型。",
+            "required": true,
+            "items": {
+              "$ref": "#/config/definitions/candidateEntry"
             },
-            "otherwise": {
-              "properties": {
-                "model": {
-                  "$ref": "#/config/definitions/agentModel"
-                },
-                "reasoningEffort": {
-                  "$ref": "#/config/definitions/agentReasoningEffort"
-                }
-              }
+            "validation": {
+              "minItems": 1,
+              "maxItems": 32
             }
-          },
-          "suggestions": {
-            "provider": "executor-model-profile",
-            "hint": "balanced",
-            "title": "选择推荐模型组合",
-            "description": "按当前执行器实时目录原子选择模型与推理强度，或留空交由调度期自省。",
-            "dependsOn": [
-              "executor"
-            ],
-            "targets": [
-              "model",
-              "reasoningEffort"
-            ]
           }
         },
+        "additionalProperties": false
+      },
+      "nativeModels": {
+        "type": "array",
+        "title": "宿主原生模型说明",
+        "description": "可选（仅按平台配置）。为当前宿主原生模型补充专长、成本/配额定位或推理强度清单（用于补充宿主部分枚举未列全的模型），直接渲染到选型表并参与配置期补全；不污染 common 跨平台路由池。",
+        "platformOnly": true,
+        "items": {
+          "$ref": "#/config/definitions/nativeModelItem"
+        },
         "validation": {
-          "maxItems": 32
+          "uniqueBy": "id",
+          "maxItems": 64
         }
       },
       "subagentCommands": {
@@ -501,7 +538,7 @@
             "routingScope": {
               "type": "string",
               "title": "自动路由范围",
-              "description": "省略时为 auto（允许纳入自动发现与 inspect --all）；设为 explicit-only 时仅在显式候选池、场景规则或用户当轮点名时启用，防昂贵/特殊执行器误用。",
+              "description": "省略时为 auto（允许纳入自动发现与 inspect --all）；设为 explicit-only 时仅在入选候选池条目或用户当轮点名时启用，防昂贵/特殊执行器误用。",
               "choices": {
                 "allowCustom": false,
                 "presets": [
@@ -522,7 +559,7 @@
             "description": {
               "type": "string",
               "title": "执行器说明",
-              "description": "给主代理参考的专长、成本或适用场景提示，会渲染在选型与自省表中。",
+              "description": "给主代理参考的专长、成本或适用场景提示，会渲染在选型表与 inspect 输出中。",
               "validation": {
                 "minLength": 1,
                 "maxLength": 512
@@ -552,7 +589,7 @@
             "models": {
               "type": "array",
               "title": "静态模型声明",
-              "description": "可选。内建执行器可留空由动态自省获取；填写后在 merge 模式下补充/覆盖说明并作为离线兜底，在 override 模式下作为生效白名单。",
+              "description": "可选。内建执行器可留空由动态自省获取；填写后在 merge 模式下补充/覆盖说明并作为离线兜底，在 override 模式下作为生效白名单，带适用说明的条目还会透出到选型表中。",
               "items": {
                 "$ref": "#/config/definitions/executorModelItem"
               },
@@ -605,7 +642,7 @@
               "additionalProperties": {
                 "type": "string",
                 "validation": {
-                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                  "pattern": "^[^\\x00]*$",
                   "maxLength": 4096
                 }
               },
@@ -757,14 +794,14 @@
           "fields": [
             "routingMode",
             "budgetProfile",
-            "defaultCandidates",
-            "routingRules"
+            "defaultPool"
           ]
         },
         {
           "id": "executors",
-          "title": "外部执行器",
+          "title": "执行器与模型说明",
           "fields": [
+            "nativeModels",
             "subagentCommands",
             "subagentRetentionHours"
           ],
@@ -772,6 +809,22 @@
         }
       ],
       "summaries": {
+        "poolSummary": {
+          "kind": "join",
+          "parts": [
+            {
+              "path": "/scope",
+              "format": "choiceTitle"
+            },
+            {
+              "path": "/candidates",
+              "format": "count"
+            }
+          ],
+          "separator": " · ",
+          "omitMissing": true,
+          "missing": "未配置"
+        },
         "candidateSummary": {
           "kind": "join",
           "parts": [
@@ -783,31 +836,28 @@
             },
             {
               "path": "/reasoningEffort"
+            },
+            {
+              "path": "/useWhen"
             }
           ],
-          "separator": "/",
+          "separator": " / ",
           "omitMissing": true,
           "missing": "native(自动自省)"
         },
-        "ruleSummary": {
+        "nativeModelSummary": {
           "kind": "join",
           "parts": [
             {
-              "path": "/applicability"
+              "path": "/id"
             },
             {
-              "path": "/executor"
-            },
-            {
-              "path": "/model"
-            },
-            {
-              "path": "/reasoningEffort"
+              "path": "/description"
             }
           ],
-          "separator": " · ",
+          "separator": " / ",
           "omitMissing": true,
-          "missing": "未命名场景"
+          "missing": "未命名模型"
         },
         "executorSummary": {
           "kind": "join",
@@ -829,11 +879,16 @@
         }
       },
       "fieldViews": {
-        "defaultCandidates": {
-          "itemSummary": "candidateSummary"
+        "defaultPool": {
+          "summary": "poolSummary",
+          "propertyViews": {
+            "candidates": {
+              "itemSummary": "candidateSummary"
+            }
+          }
         },
-        "routingRules": {
-          "itemSummary": "ruleSummary"
+        "nativeModels": {
+          "itemSummary": "nativeModelSummary"
         },
         "subagentCommands": {
           "itemSummary": "executorSummary"
@@ -845,8 +900,8 @@
     "configKeys": [
       "routingMode",
       "budgetProfile",
-      "defaultCandidates",
-      "routingRules",
+      "defaultPool",
+      "nativeModels",
       "subagentCommands"
     ],
     "sourceDirs": [
@@ -863,8 +918,13 @@
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
+        "aw.plugin-config-summary.v3",
         "aw.plugin-config-suggestions.v2",
+        "aw.plugin-config-nested-object-variants.v1",
+        "aw.plugin-config-nested-object-suggestions.v1",
+        "aw.plugin-config-platform-only.v1",
         "aw.plugin-config-platform-only.v2",
+        "aw.plugin-config-platform-only.v3",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.managed-commands.v2",

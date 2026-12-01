@@ -29,7 +29,7 @@ PlatformCapabilitiesV3 用 `kinds[*].status`、`kinds[*].delivery` 和 `features
 
 核对安装态时，从公开原生命令/API 取得对应状态；本地配置只补充显式条目、scope、归属和内容，不能覆盖原生结果。共享包的当前项目 enabled 不证明独立项目安装；查询未提供的事实保留 unknown。字段和观察副作用通过 aw plugin status --json 查看原生事实与 configuration 补充；显式 --observe-native 可启动原生观察服务并加载插件代码。
 
-Config v5 先按平台替换原始 definitions/fields，再展开引用，值按 defaults < common < platforms[P] 解析；项目 scope 不新增配置存储层。
+Config v5 先按平台替换原始 definitions/fields，再展开引用，值按 defaults < common < platforms[P] 解析；项目 scope 不新增配置存储层。平台专属顶层字段及固定对象数组内的平台专属标量属性不进入 common 视图；对象仍整体覆盖，不按子属性深合并。新增内层 variants、suggestions 或 propertyViews 时先用 组件与配置（`references/plugin-components.md`）核对能力与公共/平台视图。
 
 ## 同包 Agent 的实际调用名
 

@@ -111,7 +111,9 @@ describe('Config v5 nested fixed object arrays', () => {
       { ...modelItem, properties: { next: { type: 'object', properties: {} } } },
       { ...modelItem, properties: { id: { ...string, default: 'invalid' } } },
       { ...modelItem, properties: { id: { ...string, sensitive: true } } },
-      { ...modelItem, variants: { discriminator: 'id', cases: { example: { properties: {} } } } },
+      { ...modelItem, variants: { discriminator: 'id', cases: {
+        example: { properties: { next: { type: 'array', items: { type: 'object', properties: {} } } } },
+      } } },
       { ...modelItem, required: true },
       { ...modelItem, default: { id: 'invalid' } },
       { ...modelItem, sensitive: true },

@@ -91,7 +91,12 @@ describe('Review profile reference validation', () => {
     { args: ['mixed', true] },
     { envFrom: { TOKEN: { nested: 'HOST_TOKEN' } } },
     { env: JSON.parse('{"constructor":"unsafe"}') as unknown },
-  ])('rejects containers outside the finite v4 shape: %j', (properties) => {
+    { models: [{ variants: [{ id: 'third-level' }] }] },
+    { models: [{ id: 'mixed' }, 'scalar'] },
+    { models: [{ id: 'non-finite', weight: Infinity }] },
+    { models: [JSON.parse('{"__proto__":"unsafe"}') as unknown] },
+    { models: Object.assign(new Array<unknown>(2), { 1: { id: 'value' }, extra: { id: 'value' } }) },
+  ])('rejects containers outside the finite config shape: %j', (properties) => {
     expect(() => normalizeReviewProfileConfig({ 'review-profile': {
       subagentCommands: [{ key: 'oracle', ...properties }],
     } })).toThrow(/invalid (array|object) value/u)

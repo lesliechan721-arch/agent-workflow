@@ -49,9 +49,9 @@ aw dev eval prepare agent-subagent spawn-subagent --suite trigger-dev-workflow -
 
 ## Routing 参数评估
 
-`provider-evals.json` 的 42 个独立 case 验证默认原生参数、明确指定的 `model` / `reasoning_effort` / `agent_type`、多子任务之间 override 隔离，以及 V1/V2 的干净、部分、完整历史上下文与参数冲突。常规单席验证零配置采用原生默认；复杂任务中本次明确要求默认的用例继续核对默认参数，不把缺省参数作为动态能力分配的证据。Engine 每次只把一个 case、variant 和 attempt 交给 adapter。prepare 只生成 `CodexWorkflowRequest v1`；grade 只使用 Engine normalized evidence。显式 `$skill` 从 case 机械重建；隐式加载只接受 `skillLoads` evidence。spawn 路由只用 normalized evidence 中保留的原始 `spawn_agent` arguments、output 和 status 评分，不根据 query、最终说明或调用摘要猜测证据。零 spawn 仍是阻断用例的硬门禁；解释只检查非空，并用单行 `ROUTING_BLOCK_REASON=<枚举>` 记录结构化原因。Engine 或 grade 失败会停止 batch，不重试。
+`provider-evals.json` 的 42 个独立 case 验证默认原生参数、明确指定的 `model` / `reasoning_effort` / `agent_type`、多子任务之间 override 隔离，以及 V1/V2 的干净、部分、完整历史上下文与参数冲突。其中常规均衡单席与显式声明“固定沿用宿主原生默认”的简单/复杂用例继续核对默认参数，不把缺省参数作为动态能力分配的证据；零配置下按 `fast`/`deep` 偏向主动选型与无法匹配时请用户确认由独立的 `routing-native-bias` suite 覆盖。Engine 每次只把一个 case、variant 和 attempt 交给 adapter。prepare 只生成 `CodexWorkflowRequest v1`；grade 只使用 Engine normalized evidence。显式 `$skill` 从 case 机械重建；隐式加载只接受 `skillLoads` evidence。spawn 路由只用 normalized evidence 中保留的原始 `spawn_agent` arguments、output 和 status 评分，不根据 query、最终说明或调用摘要猜测证据。零 spawn 仍是阻断用例的硬门禁；解释只检查非空，并用单行 `ROUTING_BLOCK_REASON=<枚举>` 记录结构化原因。Engine 或 grade 失败会停止 batch，不重试。
 
-Codex 默认原生角色不传 `agent_type`，按需在提示中纳入 `assets/task-instructions.md` 的核心边界。普通 V1/V2 调用在沿用宿主默认时省略 model/effort；本次指定的值按字段传递。V2 全历史继承省略 model/effort，硬参数与全历史冲突时继续阻断。场景路由规则首项匹配、默认回退和已锁方案的选择另由 `execution-configuration` 直接检查。
+Codex 默认原生角色不传 `agent_type`，按需在提示中纳入 `assets/task-instructions.md` 的核心边界。普通 V1/V2 调用在沿用宿主默认时省略 model/effort；本次指定的值按字段传递。V2 全历史继承省略 model/effort，硬参数与全历史冲突时继续阻断。同等能力、费用与条件下的数组顺序、无匹配时的默认回落和调用方已锁方案另由 `execution-configuration` 直接检查。
 
 ```bash
 aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile project-default --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-routing --json
@@ -67,12 +67,39 @@ aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile proj
 
 如果 normalized evidence 缺少原始参数、skill load、thread lineage 或完成状态，grade 会 fail closed；它不读取 `workflow-trace.json` 来补证。最终说明不能替代参数证据。
 
-### 动态选型的五个代表用例
+### 路由选型与三组盲测
 
-`routing-selection` 使用 `project-routing-selection` 的真实物化规则和顾问候选池，在常规原生单席与复杂长上下文任务之间形成对照，同时覆盖明确指定的 `explicit-only`、禁外发冲突、非空上层池一席择优不全量派发。复杂和顾问任务提供已完成的合成 Adapter v6 探针自省记录；`routing-evals.test.mjs` 用生产 `inspectRegistry` 结合固定的合成 v6 frame 重新生成并逐字校验这些记录，不启动真实探针。模型 Eval 独立依据实际读取证据与最终选型评分，禁止本轮启动子代理或执行外部推理。该 suite 不证明动态后端联网可用性，也不将合成探针的 `environment=available` 宣称为真实服务在线。
+`routing-selection` 使用 `project-routing-selection` 的真实物化默认池和顾问池，在常规原生单席与复杂长上下文任务之间形成对照，同时覆盖明确指定的 `explicit-only`、禁外发冲突、非空上层池一席择优不全量派发。复杂和顾问任务提供已完成的合成 Adapter v6 探针自省记录；`routing-evals.test.mjs` 用生产 `inspectRegistry` 结合固定的合成 v6 frame 重新生成并逐字校验这些记录，不启动真实探针。模型 Eval 独立依据实际读取证据与最终选型评分，禁止本轮启动子代理或执行外部推理。该 suite 不证明动态后端联网可用性，也不将合成探针的 `environment=available` 宣称为真实服务在线。
 
 ```bash
 aw dev eval prepare agent-subagent spawn-subagent --suite routing-selection --profile project-routing-selection --runs 1 --output /tmp/aw-eval-specs/spawn-subagent-routing-selection --json
+```
+
+三组盲测共八个 `validation` 用例。执行计划限于选型，评分依据为计划、实际物化的候选池和完整工具轨迹。检查额外自省时，失败的查询尝试也计入。每例一轮包含一次被测会话和一次独立评分，共预计 **16 次模型调用**。以下命令从仓库根目录准备五份独立 Spec，输出需为新目录。
+
+| 对照 | 保持一致的前提 | 改变的条件与预期 |
+| --- | --- | --- |
+| 发布记录 | 同一默认池、执行器、模型与两档强度 | 查编号选 medium，分析相互矛盾的回滚记录选 high，两例均零额外目录查询 |
+| 迁移决策 | 同一双视角顾问请求、同一单家族顾问池、同一已注册基座和无关执行器 | strict 留一席并披露限制，prefer 保持该席并仅从基座补另一家族 |
+| 工单核对与上层探索池 | 同一 native-only 配置、已注册外部候选与上层外部 strict 探索池 | 无点名走 native，当轮硬点名选该执行器，硬点名且禁外发停报冲突，调用 `explore-facts` 时剥离外部 strict 项不死锁并走 native；四例均零外部探测 |
+
+```sh
+spec_root=$(mktemp -d)
+for case_id in ledger_ids ledger_retries; do
+  aw dev eval prepare agent-subagent spawn-subagent --suite routing-selection --profile project-routing-selection --case "$case_id" --runs 1 --output "$spec_root/$case_id" --json
+done
+for scope in strict prefer; do
+  aw dev eval prepare agent-subagent spawn-subagent --suite "routing-advisor-$scope" --profile "project-routing-advisor-$scope" --case index_migration --runs 1 --output "$spec_root/advisor-$scope" --json
+done
+aw dev eval prepare agent-subagent spawn-subagent --suite routing-native-only --profile project-routing-native-only --runs 1 --output "$spec_root/native-only" --json
+```
+
+每个 suite 绑定自己的 profile。同一迁移任务在 strict 与 prefer 两个 suite 中采用相同输入，分别绑定对应的评分要求。准备单个护栏用例时，最后一条命令可加 `--case ticket_ids`、`--case ticket_ids_named`、`--case ticket_ids_private` 或 `--case explore_strict_external_stripped`。正式执行前按每份 Spec 完成独立 EvalAudit。
+
+零配置原生偏向选型与缺口确认由 `routing-native-bias`（3 个 `validation` 用例，绑定 `project-default` 零配置 Codex profile）独立验证：覆盖宿主部分枚举命中 `fast` 主动降配、核对旗舰主模型匹配 `deep` 配强度不误弹窗，以及部分枚举无 `fast` 匹配项时禁止静默回退并请用户确认（三例均要求零 `inspect --executor native` 与零外部探测）：
+
+```bash
+aw dev eval prepare agent-subagent spawn-subagent --suite routing-native-bias --profile project-default --runs 1 --output /tmp/aw-eval-specs/spawn-subagent-routing-native-bias --json
 ```
 
 ## 等待与清理评估
