@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-design"
-  short_description: "形成可实施设计，按请求交付完整规格。"
-  default_prompt: "$dev-design 为当前需求形成可实施设计，说明依据与未决项。"
+  short_description: "经对齐与原型优先校准默认落盘轻锚点 spec.md，停在写代码前。"
+  default_prompt: "$dev-design 为当前需求对齐并形成可实施的 spec.md，先不写代码。"
 policy:
   allow_implicit_invocation: false

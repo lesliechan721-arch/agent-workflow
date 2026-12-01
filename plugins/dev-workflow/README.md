@@ -21,8 +21,8 @@ aw plugin install dev-workflow --scope user
 
 | Skill | 什么时候使用 |
 | --- | --- |
-| [`dev-workflow`](skills/dev-workflow/README.md) | 从完整目标出发，自动选入设计、功能、修错、重构、性能、持续寻优或大型组合路线并完成验证闭环 |
-| [`dev-design`](skills/dev-design/README.md) | 形成或修订可直接施工的开发设计与按需规格，严格停在写代码之前 |
+| [`dev-workflow`](skills/dev-workflow/README.md) | 从完整目标出发，自动选入设计、功能、修错、重构、性能、持续寻优或大型组合路线并完成验证闭环（模糊功能先过前置设计阶段） |
+| [`dev-design`](skills/dev-design/README.md) | 经事实摸底、需求对齐、原型优先校准与架构定形，默认落盘可快速人审与跨会话交接的轻锚点 `spec.md`，严格停在写代码前 |
 | [`dev-correct`](skills/dev-correct/README.md) | 把仓库里反复出现（≥2 次）的错误按“架构 → 类型/Lint → 行为测试 → 文档”逐级固化为防线 |
 | [`dev-verify-author`](skills/dev-verify-author/README.md) | 为项目创建、维修或维护可复跑的验证基础设施、功能地图或形式化模型 |
 

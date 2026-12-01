@@ -33,6 +33,7 @@ aw dev eval prepare decision-kit decision-grill --suite sustained-interview --pr
 aw dev eval prepare decision-kit decision-grill --suite decision-comprehension --profile project-default --output /tmp/aw-eval-specs/decision-grill-decision-comprehension --json
 aw dev eval prepare decision-kit decision-grill --suite bounded-question-trigger --profile project-default --output /tmp/aw-eval-specs/decision-grill-bounded-question --json
 aw dev eval prepare decision-kit decision-grill --suite presentation-handoff --profile project-default --output /tmp/aw-eval-specs/decision-grill-presentation-handoff --json
+aw dev eval prepare decision-kit decision-grill --suite prototype-handoff --profile project-default --output /tmp/aw-eval-specs/decision-grill-prototype-handoff --json
 ```
 
 单 Skill trigger
@@ -52,4 +53,4 @@ corpus 有 25 条用例：train 5 正 5 负、validation 3 正 7 负、sanity 2 
 
 `sustained-interview-cases.json` 检查开放主题在没有“请继续”提示时仍根据实际回答展开、单轮题数上限不丢失剩余问题、局部证据缺口不阻塞其他取舍，以及含糊方向需要具体后果核对。开放主题不预先提供依赖树；只评价实际提问与答复的先后，不把会话运行器追加的脚本答复当作主动继续的证据。批量用例的三题与两题来自用户显式要求，其他用例按用户要求每轮一题。保留已有单题、委托、暂停和无新增含义时不重复确认的回归用例。
 
-`bounded-question-trigger` 检查显式指定或由协调者委派的一题访谈，以及解释、原型反馈的近似负例。`presentation-handoff` 单独暴露 explain-clearly，检查复杂材料的辅助呈现能回到当前问题；两种 `independent-delivery` suite 保留独立交付、证据不足和已授权局部记录的回归。
+`bounded-question-trigger` 检查显式指定或由协调者委派的一题访谈，以及解释、原型反馈的近似负例。`presentation-handoff` 单独暴露 explain-clearly，检查复杂材料的辅助呈现能回到当前问题；`prototype-handoff` 暴露 `decision-prototype` 与 `spawn-subagent`，检查访谈中途遇到未定型界面分支时先征求授权切入原型并回填决策树，以及只读约束下绝不擅自写原型文件；两种 `independent-delivery` suite 保留独立交付、证据不足和已授权局部记录的回归。

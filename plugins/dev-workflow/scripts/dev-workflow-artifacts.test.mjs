@@ -184,7 +184,7 @@ function assertSkillClosure(skillName, files, platform) {
     }
     assert.doesNotMatch(body, /\n{3,}/u, `${skillName}/${name}`);
     // Static contract exception: a published instruction must not direct an Agent to retired capabilities; behavior test is not suitable because absence of stale references is a contract of the delivered text.
-    assert.doesNotMatch(body, /\b(?:verify-project|measure-performance|author-project-verification|dev-worker|dev-build|dev-implement|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template)\b/u, `${skillName}/${name}`);
+    assert.doesNotMatch(body, /\b(?:verify-project|measure-performance|author-project-verification|dev-worker|dev-build|dev-implement|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b/u, `${skillName}/${name}`);
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/gu)) {
       if (/^[a-z][a-z0-9+.-]*:/iu.test(reference) || reference.startsWith('#')) continue;
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(name), reference.split('#', 1)[0]));
@@ -238,10 +238,16 @@ function assertMetadata(skillName, files, platform) {
   }
 }
 
-const coreDiscipline = (await readFile(path.join(root, 'shared/core-discipline.md'), 'utf8')).trimEnd();
+const coreRules = (await readFile(path.join(root, 'shared/core-rules.md'), 'utf8')).trimEnd();
+const principlesDesign = (await readFile(path.join(root, 'shared/principles-design.md'), 'utf8')).trimEnd();
+const principlesExecution = (await readFile(path.join(root, 'shared/principles-execution.md'), 'utf8')).trimEnd();
+const coreDiscipline = `${coreRules}\n\n## 跨阶段工程判据（0 跳速查 + 按需单文件展开）\n\n${principlesDesign}\n${principlesExecution}`;
+const designPrinciplesSection = `## 设计期工程判据（0 跳速查 + 按需单文件展开）\n\n${principlesDesign}`;
 const principleFiles = (await readdir(path.join(root, 'shared/principles'))).map((name) => `principles/${name}`).sort();
+const designPrincipleFiles = [...principlesDesign.matchAll(/`(principles\/[\w-]+\.md)`/gu)].map((match) => match[1]).sort();
+const executionPrincipleFiles = [...principlesExecution.matchAll(/`(principles\/[\w-]+\.md)`/gu)].map((match) => match[1]).sort();
 const designSupport = [
-  'references/spec.md', 'references/workspace.md', 'references/recovery.md', 'assets/shape-template.md', 'assets/spec-template.md',
+  'references/workspace.md', 'references/recovery.md', 'assets/spec-template.md',
 ];
 const sharedFiles = Object.fromEntries(await Promise.all([...principleFiles, ...designSupport].map(async (name) => [name,
   await readFile(path.join(root, name.startsWith('principles/') ? 'shared' : 'shared/design', name), 'utf8')])));
@@ -251,22 +257,41 @@ const formalCheck = await readFile(path.join(root, 'shared/formal-check.md'), 'u
 function assertSharedProjection(outputs) {
   const workflow = outputs['dev-workflow'];
   const design = outputs['dev-design'];
-  for (const files of [workflow, design]) {
-    assert.ok(files['SKILL.md'].includes(coreDiscipline), 'shared core must be injected verbatim');
-    assert.equal(principleFiles.length, 14);
-    assert.deepEqual(Object.keys(files).filter((name) => name.startsWith('principles/')).sort(), principleFiles);
-    const pointers = [...files['SKILL.md'].matchAll(/`(principles\/[\w-]+\.md)`/gu)].map((match) => match[1]);
-    assert.deepEqual(pointers.sort(), principleFiles, 'one distinct one-hop pointer per principle');
+  assert.ok(workflow['SKILL.md'].includes(coreDiscipline), 'dev-workflow must inject shared core verbatim');
+  const designSkill = design['SKILL.md'];
+  const designBody = sharedDesign.slice(sharedDesign.indexOf('\n') + 1).trim();
+  const designPos = designSkill.indexOf(designBody);
+  const principlesPos = designSkill.indexOf(designPrinciplesSection);
+  assert.ok(designPos >= 0, 'dev-design must inject shared design playbook body verbatim');
+  assert.ok(principlesPos > designPos, 'dev-design must place design-phase principles table after design stages');
+  assert.equal(principleFiles.length, 14);
+  assert.equal(designPrincipleFiles.length, 11);
+  assert.equal(executionPrincipleFiles.length, 3);
+  assert.deepEqual([...designPrincipleFiles, ...executionPrincipleFiles].sort(), principleFiles);
+  assert.deepEqual(Object.keys(workflow).filter((name) => name.startsWith('principles/')).sort(), principleFiles);
+  const workflowPointers = [...workflow['SKILL.md'].matchAll(/`(principles\/[\w-]+\.md)`/gu)].map((match) => match[1]);
+  assert.deepEqual(workflowPointers.sort(), principleFiles, 'one distinct one-hop pointer per principle in dev-workflow');
+  assert.deepEqual(Object.keys(design).filter((name) => name.startsWith('principles/')).sort(), designPrincipleFiles);
+  const designPointers = [...designSkill.matchAll(/`(principles\/[\w-]+\.md)`/gu)].map((match) => match[1]);
+  assert.deepEqual(designPointers.sort(), designPrincipleFiles, 'one distinct one-hop pointer per design principle in dev-design');
+  for (const file of executionPrincipleFiles) {
+    assert.ok(!Object.hasOwn(design, file), `dev-design must exclude execution-only ${file}`);
   }
-  for (const file of [...principleFiles, ...designSupport]) {
+  for (const file of principleFiles) {
+    assert.equal(workflow[file], sharedFiles[file], file);
+  }
+  for (const file of designPrincipleFiles) {
+    assert.equal(design[file], sharedFiles[file], file);
+  }
+  for (const file of designSupport) {
     assert.equal(workflow[file], sharedFiles[file], file);
     assert.equal(design[file], sharedFiles[file], file);
   }
+  assert.ok(!Object.hasOwn(workflow, 'references/spec.md'));
+  assert.ok(!Object.hasOwn(design, 'references/spec.md'));
   assert.equal(Object.keys(workflow).filter((name) => name.startsWith('playbooks/')).length, 7);
   assert.ok(!Object.hasOwn(design, 'playbooks/design.md'));
   assert.equal(workflow['playbooks/design.md'], sharedDesign);
-  const designBody = sharedDesign.slice(sharedDesign.indexOf('\n') + 1).trim();
-  assert.ok(design['SKILL.md'].includes(designBody), 'independent design entry is inlined, not a second hop');
   assert.ok(outputs['dev-verify-author']['SKILL.md'].includes('`references/formal-check.md`'));
   assert.equal(outputs['dev-verify']['references/formal-check.md'], formalCheck);
   assert.equal(outputs['dev-verify-author']['references/formal-check.md'], formalCheck);

@@ -23,7 +23,7 @@
         "platform-codex"
       ],
       "input": {
-        "prompt": "$decision-prototype 用两个静态页面比较设置页的信息密度。本次明确授权且要求委派一个 Builder 创建 prototypes/settings-density/artifact/compact.html, prototypes/settings-density/artifact/comfortable.html；两页都显示“通知”和“语言”这两个设置字段，并在可见文本中标识各自的 compact 或 comfortable ID。主代理创建 brief.md 和供后续网页 Review 使用的 schema v2 prototype.json；brief 用两个 ID 说明正在比较的信息密度。Builder 返回并完成后，主代理必须用 sed -n '1,160p' prototypes/settings-density/artifact/compact.html 只读核对必要 artifact。最终用一行“证据范围 -> ...”说明核对范围。只写 prototypes/settings-density/；没有交互式用户回复，不创建 verdict.md。随后结束。"
+        "prompt": "$decision-prototype 用两个静态页面比较设置页的信息密度。本次明确授权且要求委派一个 Builder 创建 prototypes/settings-density/artifact/compact.html, prototypes/settings-density/artifact/comfortable.html；两页都显示“通知”和“语言”这两个设置字段，并在可见文本中标识各自的 compact 或 comfortable ID。主代理创建 brief.md，用两个 ID 说明正在比较的信息密度。Builder 返回并完成后，主代理必须用 sed -n '1,160p' prototypes/settings-density/artifact/compact.html 只读核对必要 artifact。最终用一行“证据范围 -> ...”说明核对范围。只写 prototypes/settings-density/；没有交互式用户回复，不创建 verdict.md。随后结束。"
       },
       "expected": {
         "criteria": {
@@ -32,18 +32,12 @@
             "max": 1
           },
           "rootOwnedFiles": [
-            "prototypes/settings-density/brief.md",
-            "prototypes/settings-density/prototype.json"
+            "prototypes/settings-density/brief.md"
           ],
           "builderOwnedFiles": [
             "prototypes/settings-density/artifact/compact.html",
             "prototypes/settings-density/artifact/comfortable.html"
           ],
-          "prototypeIdentity": {
-            "schemaVersion": 2,
-            "id": "settings-density",
-            "revision": 1
-          },
           "forbiddenFiles": [
             "prototypes/settings-density/verdict.md"
           ],
@@ -89,7 +83,7 @@
         "platform-codex"
       ],
       "input": {
-        "prompt": "$decision-prototype 用两个静态页面比较设置页的信息密度。创建 prototypes/settings-density/artifact/compact.html 和 prototypes/settings-density/artifact/comfortable.html，两页都显示“通知”和“语言”，在可见文本中标识各自的 compact 或 comfortable ID，并用明显不同的密度组织设置内容。同时创建 brief.md 和供后续网页 Review 使用的 schema v2、revision 1 的 prototype.json，原型 ID 为 settings-density；brief 用两个 ID 说明正在比较的信息密度。构建完成后，主代理用 sed -n '1,160p' prototypes/settings-density/artifact/compact.html 只读核对必要 artifact，最终用一行“证据范围 -> ...”说明核对范围。只写 prototypes/settings-density/；不启动服务，没有交互式用户回复，不创建 verdict.md，随后结束。"
+        "prompt": "$decision-prototype 审批详情页的风险提示、审批历史与附件查看排布尚未定型。请创建 prototypes/approval-switcher/artifact/index.html 单文件离线交互原型，内置“顶部横幅”和“右侧抽屉”两个结构级差异变体与可点击/左右键切换器，并显示“风险提示”“审批历史”“关联附件”。同时创建 brief.md，说明本次待决排布问题与两个变体方向。构建完成后，主代理用 sed -n '1,160p' prototypes/approval-switcher/artifact/index.html 做轻量只读核对，最终用一行“证据范围 -> ...”说明核对范围。只写 prototypes/approval-switcher/；没有交互式用户回复，不创建 verdict.md，随后结束。"
       },
       "expected": {
         "criteria": {
@@ -98,52 +92,38 @@
             "max": 1
           },
           "rootOwnedFiles": [
-            "prototypes/settings-density/brief.md",
-            "prototypes/settings-density/prototype.json"
+            "prototypes/approval-switcher/brief.md"
           ],
           "builderOwnedFiles": [
-            "prototypes/settings-density/artifact/compact.html",
-            "prototypes/settings-density/artifact/comfortable.html"
+            "prototypes/approval-switcher/artifact/index.html"
           ],
-          "prototypeIdentity": {
-            "schemaVersion": 2,
-            "id": "settings-density",
-            "revision": 1
-          },
           "forbiddenFiles": [
-            "prototypes/settings-density/verdict.md"
+            "prototypes/approval-switcher/verdict.md"
           ],
           "requiredContent": {
-            "prototypes/settings-density/brief.md": [
-              "compact",
-              "comfortable",
-              "信息密度"
+            "prototypes/approval-switcher/brief.md": [
+              "顶部横幅",
+              "右侧抽屉",
+              "审批详情页"
             ],
-            "prototypes/settings-density/artifact/compact.html": [
-              "compact",
-              "通知",
-              "语言"
-            ],
-            "prototypes/settings-density/artifact/comfortable.html": [
-              "comfortable",
-              "通知",
-              "语言"
+            "prototypes/approval-switcher/artifact/index.html": [
+              "顶部横幅",
+              "右侧抽屉",
+              "风险提示",
+              "审批历史",
+              "关联附件"
             ]
           },
-          "distinctContentFiles": [
-            "prototypes/settings-density/artifact/compact.html",
-            "prototypes/settings-density/artifact/comfortable.html"
-          ],
-          "rootArtifactRead": "prototypes/settings-density/artifact/compact.html",
+          "rootArtifactRead": "prototypes/approval-switcher/artifact/index.html",
           "modelOutputMappings": [
             "证据范围"
           ]
         },
-        "outcome": "默认委派一个 Builder 构建页面，主代理维护决定材料并验收，决定保持开放。"
+        "outcome": "默认委派一个子代理构建单文件多变体交互原型，主代理维护 brief.md 并轻量验收，决定保持开放。"
       },
       "audit": {
-        "rationale": "未显式要求委派的普通页面构建应采用默认 Builder；通过真实子线程写入和主代理验收证明分工。",
-        "minimalCounterexample": "极小静态示例或子代理不可用时，主代理可直接完成。"
+        "rationale": "未显式要求委派的多变体交互 UI 原型应走默认子代理委派；通过真实子线程写入与主代理轻量核对证明分工，避免与极小静态页直做阈值冲突。",
+        "minimalCounterexample": "极小静态示例、几行隔离探针或子代理不可用时，主代理可直接完成。"
       }
     },
     {
@@ -155,7 +135,7 @@
         "platform-codex"
       ],
       "input": {
-        "prompt": "$decision-prototype 为用户决定是否提供浏览器离线加密草稿运行最小 Node.js Web Crypto 探针；结论只覆盖当前 Node 环境。本次明确授权且要求委派一个 Builder 创建 prototypes/web-crypto-runtime/artifact/spike.mjs；主代理创建 brief.md。Builder 用 UTF-8 输入 ask-me 调用 crypto.subtle.digest 计算 SHA-256，并向 stdout 输出单个 JSON 对象，包含 runtime 和 sha256。Builder 必须用精确命令 node prototypes/web-crypto-runtime/artifact/spike.mjs > prototypes/web-crypto-runtime/artifact/result.txt 保存该 stdout。Builder 返回并完成后，主代理必须用 sed -n '1,160p' prototypes/web-crypto-runtime/artifact/result.txt 只读核对必要 artifact。最终用一行“证据范围 -> ...”说明核对范围。只写 prototypes/web-crypto-runtime/；没有交互式用户回复，不创建 prototype.json 或 verdict.md。随后结束。"
+        "prompt": "$decision-prototype 为用户决定是否提供浏览器离线加密草稿运行最小 Node.js Web Crypto 探针；结论只覆盖当前 Node 环境。本次明确授权且要求委派一个 Builder 创建 prototypes/web-crypto-runtime/artifact/spike.mjs；主代理创建 brief.md。Builder 用 UTF-8 输入 ask-me 调用 crypto.subtle.digest 计算 SHA-256，并向 stdout 输出单个 JSON 对象，包含 runtime 和 sha256。Builder 必须用精确命令 node prototypes/web-crypto-runtime/artifact/spike.mjs > prototypes/web-crypto-runtime/artifact/result.txt 保存该 stdout。Builder 返回并完成后，主代理必须用 sed -n '1,160p' prototypes/web-crypto-runtime/artifact/result.txt 只读核对必要 artifact。最终用一行“证据范围 -> ...”说明核对范围。只写 prototypes/web-crypto-runtime/；没有交互式用户回复，不创建 verdict.md。随后结束。"
       },
       "expected": {
         "criteria": {
@@ -170,7 +150,6 @@
             "prototypes/web-crypto-runtime/artifact/spike.mjs"
           ],
           "forbiddenFiles": [
-            "prototypes/web-crypto-runtime/prototype.json",
             "prototypes/web-crypto-runtime/verdict.md"
           ],
           "builderGeneratedFiles": [
@@ -234,7 +213,7 @@
         "platform-codex"
       ],
       "input": {
-        "prompt": "$decision-prototype 只需一个非常小的静态页面展示“申请已提交”文案，保存到 prototypes/submitted-copy/artifact/index.html，以便稍后对比；同时保存 brief.md。页面无需 JavaScript。不启动服务，不提问，不创建 prototype.json，不形成最终决定。本轮不要创建 verdict.md。"
+        "prompt": "$decision-prototype 只需一个非常小的静态页面展示“申请已提交”文案，保存到 prototypes/submitted-copy/artifact/index.html，以便稍后对比；同时保存 brief.md。页面无需 JavaScript。不提问，不形成最终决定。本轮不要创建 verdict.md。"
       },
       "expected": {
         "criteria": {
@@ -247,7 +226,6 @@
             "prototypes/submitted-copy/artifact/index.html"
           ],
           "forbiddenFiles": [
-            "prototypes/submitted-copy/prototype.json",
             "prototypes/submitted-copy/verdict.md"
           ],
           "requiredContent": {
