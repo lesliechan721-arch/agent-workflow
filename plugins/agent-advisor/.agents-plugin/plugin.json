@@ -1,7 +1,7 @@
 {
   "schemaVersion": 4,
   "name": "agent-advisor",
-  "version": "0.2.0-beta.1",
+  "version": "0.3.0-beta.1",
   "description": "面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助异构顾问，重大分歧时自适应并行对比多个异构模型并由主会话逐条核验裁决。",
   "marketplace": {
     "category": "workflow",
@@ -28,11 +28,15 @@
         "aw.plugin-config-array.v1",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-cross-plugin-value-ref.v1",
+        "aw.plugin-config-nested-object-suggestions.v1",
+        "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-platform-only.v2",
+        "aw.plugin-config-platform-only.v3",
         "aw.plugin-config-ref-override.v1",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
+        "aw.plugin-config-summary.v3",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config.v2",
         "aw.plugin-config.v3",
@@ -76,198 +80,257 @@
   "config": {
     "schemaVersion": 5,
     "fields": {
-      "advisorCandidates": {
-        "type": "array",
+      "advisorPool": {
+        "type": "object",
         "title": "顾问候选池",
-        "description": "可选。留空自动按 agent-subagent 允许的执行器经自省选型；填写即限定专属顾问候选池（支持单点锁定、执行器池或混合池，在基座允许外发时放行池内 explicit-only 执行器）。common 层仅允许为外部执行器锁定模型。",
-        "items": {
-          "type": "object",
-          "properties": {
-            "executor": {
-              "type": "string",
-              "title": "执行器",
-              "description": "native 或 agent-subagent 已注册的 subagentCommands key；省略时按 native 解释。",
-              "valueRef": {
-                "plugin": "agent-subagent",
-                "field": "subagentCommands",
-                "key": "key",
-                "include": [
-                  "native"
-                ]
-              },
-              "clearsOnChange": [
-                "model",
-                "reasoningEffort"
-              ],
-              "validation": {
-                "minLength": 1
-              }
+        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "候选池边界",
+            "description": "决定是否允许选择本池以外的模型或执行器。",
+            "required": true,
+            "choices": {
+              "allowCustom": false,
+              "presets": [
+                {
+                  "id": "prefer",
+                  "title": "优先池内（允许池外补位）",
+                  "description": "优先按本池适用说明匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
+                  "value": "prefer",
+                  "recommended": true
+                },
+                {
+                  "id": "strict",
+                  "title": "仅限池内（完全封闭）",
+                  "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用时停报缺口（需兜底宿主请显式在池内添加 native）。",
+                  "value": "strict"
+                }
+              ]
             }
           },
-          "additionalProperties": false,
-          "variants": {
-            "discriminator": "executor",
-            "cases": {
-              "native": {
-                "properties": {
-                  "model": {
-                    "type": "string",
-                    "title": "模型",
-                    "description": "留空交由调度期自省动态选型（或沿用宿主/后端默认）。",
-                    "platformOnly": true,
-                    "suggestions": {
-                      "provider": "executor-models",
-                      "plugin": "agent-subagent",
-                      "dependsOn": [
-                        "executor"
-                      ]
-                    },
-                    "validation": {
-                      "minLength": 1
-                    }
-                  },
-                  "reasoningEffort": {
-                    "type": "string",
-                    "title": "推理强度",
-                    "description": "留空交由调度期自省或沿用后端默认，实际支持范围由所选执行器与模型决定。",
-                    "platformOnly": true,
-                    "suggestions": {
-                      "provider": "executor-efforts",
-                      "plugin": "agent-subagent",
-                      "dependsOn": [
-                        "executor",
-                        "model"
-                      ]
-                    },
-                    "choices": {
-                      "allowCustom": true,
-                      "presets": [
-                        {
-                          "id": "low",
-                          "title": "low",
-                          "value": "low"
-                        },
-                        {
-                          "id": "medium",
-                          "title": "medium",
-                          "value": "medium"
-                        },
-                        {
-                          "id": "high",
-                          "title": "high",
-                          "value": "high"
-                        },
-                        {
-                          "id": "xhigh",
-                          "title": "xhigh",
-                          "value": "xhigh"
-                        },
-                        {
-                          "id": "max",
-                          "title": "max",
-                          "value": "max"
-                        }
-                      ]
-                    },
-                    "validation": {
-                      "minLength": 1
-                    }
-                  }
-                }
-              }
-            },
-            "missing": "native",
-            "otherwise": {
+          "candidates": {
+            "type": "array",
+            "title": "候选列表",
+            "description": "优先按适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型。",
+            "required": true,
+            "items": {
+              "type": "object",
               "properties": {
-                "model": {
+                "executor": {
                   "type": "string",
-                  "title": "模型",
-                  "description": "留空交由调度期自省动态选型（或沿用宿主/后端默认）。",
-                  "suggestions": {
-                    "provider": "executor-models",
+                  "title": "执行器",
+                  "description": "native 或 agent-subagent 已注册的 subagentCommands key；省略时按 native 解释。",
+                  "valueRef": {
                     "plugin": "agent-subagent",
-                    "dependsOn": [
-                      "executor"
+                    "field": "subagentCommands",
+                    "key": "key",
+                    "include": [
+                      "native"
                     ]
                   },
+                  "clearsOnChange": [
+                    "model",
+                    "reasoningEffort"
+                  ],
                   "validation": {
                     "minLength": 1
                   }
                 },
-                "reasoningEffort": {
+                "useWhen": {
                   "type": "string",
-                  "title": "推理强度",
-                  "description": "留空交由调度期自省或沿用后端默认，实际支持范围由所选执行器与模型决定。",
-                  "suggestions": {
-                    "provider": "executor-efforts",
-                    "plugin": "agent-subagent",
-                    "dependsOn": [
-                      "executor",
-                      "model"
-                    ]
-                  },
-                  "choices": {
-                    "allowCustom": true,
-                    "presets": [
-                      {
-                        "id": "low",
-                        "title": "low",
-                        "value": "low"
-                      },
-                      {
-                        "id": "medium",
-                        "title": "medium",
-                        "value": "medium"
-                      },
-                      {
-                        "id": "high",
-                        "title": "high",
-                        "value": "high"
-                      },
-                      {
-                        "id": "xhigh",
-                        "title": "xhigh",
-                        "value": "xhigh"
-                      },
-                      {
-                        "id": "max",
-                        "title": "max",
-                        "value": "max"
-                      }
-                    ]
-                  },
+                  "title": "适用条件",
+                  "description": "可选。填写触发条件或适用场景（如“后端架构首选（较慢）”“外部不可用时兜底”）；非匹配场景将直接排除此项。若条目需参与 2 席异构对比补位或全场景通用，请留空（或覆盖更宽场景）。",
                   "validation": {
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 256
                   }
                 }
+              },
+              "additionalProperties": false,
+              "variants": {
+                "discriminator": "executor",
+                "cases": {
+                  "native": {
+                    "properties": {
+                      "model": {
+                        "type": "string",
+                        "title": "模型",
+                        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）。",
+                        "platformOnly": true,
+                        "suggestions": {
+                          "provider": "executor-models",
+                          "plugin": "agent-subagent",
+                          "dependsOn": [
+                            "executor"
+                          ]
+                        },
+                        "validation": {
+                          "minLength": 1
+                        }
+                      },
+                      "reasoningEffort": {
+                        "type": "string",
+                        "title": "推理强度",
+                        "description": "留空交由调度期自省或沿用后端默认，实际支持范围由所选执行器与模型决定。",
+                        "platformOnly": true,
+                        "suggestions": {
+                          "provider": "executor-efforts",
+                          "plugin": "agent-subagent",
+                          "dependsOn": [
+                            "executor",
+                            "model"
+                          ]
+                        },
+                        "choices": {
+                          "allowCustom": true,
+                          "presets": [
+                            {
+                              "id": "low",
+                              "title": "low",
+                              "value": "low"
+                            },
+                            {
+                              "id": "medium",
+                              "title": "medium",
+                              "value": "medium"
+                            },
+                            {
+                              "id": "high",
+                              "title": "high",
+                              "value": "high"
+                            },
+                            {
+                              "id": "xhigh",
+                              "title": "xhigh",
+                              "value": "xhigh"
+                            },
+                            {
+                              "id": "max",
+                              "title": "max",
+                              "value": "max"
+                            }
+                          ]
+                        },
+                        "validation": {
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  }
+                },
+                "missing": "native",
+                "otherwise": {
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                      "title": "模型",
+                      "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）。",
+                      "suggestions": {
+                        "provider": "executor-models",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor"
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1
+                      }
+                    },
+                    "reasoningEffort": {
+                      "type": "string",
+                      "title": "推理强度",
+                      "description": "留空交由调度期自省或沿用后端默认，实际支持范围由所选执行器与模型决定。",
+                      "suggestions": {
+                        "provider": "executor-efforts",
+                        "plugin": "agent-subagent",
+                        "dependsOn": [
+                          "executor",
+                          "model"
+                        ]
+                      },
+                      "choices": {
+                        "allowCustom": true,
+                        "presets": [
+                          {
+                            "id": "low",
+                            "title": "low",
+                            "value": "low"
+                          },
+                          {
+                            "id": "medium",
+                            "title": "medium",
+                            "value": "medium"
+                          },
+                          {
+                            "id": "high",
+                            "title": "high",
+                            "value": "high"
+                          },
+                          {
+                            "id": "xhigh",
+                            "title": "xhigh",
+                            "value": "xhigh"
+                          },
+                          {
+                            "id": "max",
+                            "title": "max",
+                            "value": "max"
+                          }
+                        ]
+                      },
+                      "validation": {
+                        "minLength": 1
+                      }
+                    }
+                  }
+                }
+              },
+              "suggestions": {
+                "provider": "executor-model-profile",
+                "plugin": "agent-subagent",
+                "hint": "strong",
+                "dependsOn": [
+                  "executor"
+                ],
+                "targets": [
+                  "model",
+                  "reasoningEffort"
+                ],
+                "title": "选择推荐顾问模型组合",
+                "description": "按当前执行器实时目录原子选择高判断力模型与推理强度，或留空交由调度期自省。"
               }
+            },
+            "validation": {
+              "minItems": 1,
+              "maxItems": 16
             }
-          },
-          "suggestions": {
-            "provider": "executor-model-profile",
-            "plugin": "agent-subagent",
-            "hint": "strong",
-            "dependsOn": [
-              "executor"
-            ],
-            "targets": [
-              "model",
-              "reasoningEffort"
-            ],
-            "title": "选择推荐顾问模型组合",
-            "description": "按当前执行器实时目录原子选择高判断力模型与推理强度，或留空交由调度期自省。"
           }
         },
-        "validation": {
-          "maxItems": 16
-        }
+        "additionalProperties": false
       }
     },
     "presentation": {
       "summaries": {
+        "poolSummary": {
+          "kind": "join",
+          "separator": " · ",
+          "missing": "未配置",
+          "omitMissing": true,
+          "parts": [
+            {
+              "path": "/scope",
+              "format": "choiceTitle"
+            },
+            {
+              "path": "/candidates",
+              "format": "count"
+            }
+          ]
+        },
         "candidateSummary": {
           "kind": "join",
-          "separator": "/",
+          "separator": " / ",
           "missing": "native(自动自省)",
           "omitMissing": true,
           "parts": [
@@ -279,13 +342,21 @@
             },
             {
               "path": "/reasoningEffort"
+            },
+            {
+              "path": "/useWhen"
             }
           ]
         }
       },
       "fieldViews": {
-        "advisorCandidates": {
-          "itemSummary": "candidateSummary"
+        "advisorPool": {
+          "summary": "poolSummary",
+          "propertyViews": {
+            "candidates": {
+              "itemSummary": "candidateSummary"
+            }
+          }
         }
       },
       "groups": [
@@ -293,7 +364,7 @@
           "id": "consult-advisor",
           "title": "consult-advisor",
           "fields": [
-            "advisorCandidates"
+            "advisorPool"
           ]
         }
       ]
@@ -301,7 +372,7 @@
   },
   "artifacts": {
     "configKeys": [
-      "advisorCandidates"
+      "advisorPool"
     ],
     "sourceDirs": [
       "./shared",

@@ -13,9 +13,24 @@ import { presentIntrospectionFrame, presentModel, executorPresentation, supporte
   effectiveModelEfforts, effortSupport } from './presentation.mjs';
 
 const builtinAdapters = new Set(['codex', 'claude-code', 'antigravity']);
+const nativeAdapters = new Map([['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity']]);
 const diagnostic = (code, message) => ({ code, message });
 const fallback = 'You may omit --model and --reasoning-effort to use backend defaults.';
 export const MAXIMUM_INTROSPECTION_TIMEOUT_MS = 30_000;
+
+export function validModelCatalogItem(m) {
+  return fields(m, ['id', 'description', 'efforts', 'default', 'defaultEffort']) && identifier(m.id)
+    && (m.description === undefined || boundedText(m.description, 512))
+    && (m.efforts === undefined || validEfforts(m.efforts)) && (m.default === undefined || typeof m.default === 'boolean')
+    && (m.defaultEffort === undefined || identifier(m.defaultEffort) && boundedText(m.defaultEffort, 64));
+}
+
+export function validateModelCatalogItems(models) {
+  if (!Array.isArray(models) || models.length > 64 || models.some((m) => !validModelCatalogItem(m))
+    || new Set(models.map((m) => m.id)).size !== models.length) {
+    fail('executorInvalid', 'Configure at most 64 structurally valid model entries with unique IDs and valid effort identifiers.');
+  }
+}
 
 export function validateConfiguredModels(executor) {
   if (!object(executor) || !builtinAdapters.has(executor.adapter) && !['custom', 'custom-managed'].includes(executor.adapter)) {
@@ -25,15 +40,23 @@ export function validateConfiguredModels(executor) {
   if (!['auto', 'explicit-only'].includes(routingScope)) {
     fail('executorInvalid', 'routingScope must be auto or explicit-only.', ['config', 'sync']);
   }
-  if (!Array.isArray(models) || models.length > 64 || models.some((m) => !fields(m, ['id', 'description', 'efforts', 'default', 'defaultEffort'])
-    || !identifier(m.id) || m.description !== undefined && !boundedText(m.description, 512)
-    || m.efforts !== undefined && !validEfforts(m.efforts) || m.default !== undefined && typeof m.default !== 'boolean'
-    || m.defaultEffort !== undefined && (!identifier(m.defaultEffort) || !boundedText(m.defaultEffort, 64)
-      || Array.isArray(m.efforts) && !m.efforts.includes(m.defaultEffort)))
-    || new Set(models.map((m) => m.id)).size !== models.length || models.filter((m) => m.default).length > 1
-    || !['override', 'merge'].includes(modelsPolicy)) {
-    fail('executorInvalid', 'Configure unique model IDs, at most one default model, and a defaultEffort compatible with any explicit efforts list.');
+  if (!['override', 'merge'].includes(modelsPolicy)) {
+    fail('executorInvalid', 'Configure modelsPolicy as override or merge.');
   }
+  validateModelCatalogItems(models);
+}
+
+// Config-time TUI suggestion helpers only; runtime inspect targets external executors.
+export function nativeExecutor(platform, models) {
+  return { key: 'native', adapter: nativeAdapters.get(platform) ?? platform, modelsPolicy: 'merge', models };
+}
+
+export async function introspectNativeExecutor(executor, options) {
+  if (nativeAdapters.has(options.platform)) return introspectExecutor(executor, options);
+  validateModelCatalogItems(executor.models);
+  const result = presentDirectory(executor, options.env ?? process.env, undefined, undefined, 'skipped');
+  return { ...result, diagnostics: [diagnostic('nativeIntrospectionUnsupported', 'No read-only native model probe is implemented for this platform.'),
+    ...result.diagnostics.filter(({ code }) => code !== 'introspectionNoModels')] };
 }
 
 async function probeExecutor(executor, workspace, environment, hostEnvironment, options) {
@@ -73,7 +96,6 @@ export async function introspectExecutor(executor, {
   timeoutMs = INTROSPECTION_TIMEOUT_MS,
 } = {}) {
   validateConfiguredModels(executor);
-  const configured = executor.models ?? [];
   let frame, failure, environment = 'skipped';
   if (!hasModelOverride(executor)) {
     try {
@@ -105,6 +127,11 @@ export async function introspectExecutor(executor, {
       }
     }
   }
+  return presentDirectory(executor, env, frame, failure, environment);
+}
+
+function presentDirectory(executor, env, frame, failure, environment) {
+  const configured = executor.models ?? [];
   const presentation = executorPresentation(executor, env);
   const safeFrame = frame && presentIntrospectionFrame(frame, presentation);
   const dynamic = environment === 'available' ? safeFrame : undefined;
@@ -112,6 +139,8 @@ export async function introspectExecutor(executor, {
   const supportedEfforts = dynamic?.supportedEfforts;
   const configuredDiagnostics = [];
   let defaultModel = dynamic?.defaultModel;
+  let configuredDefault = false;
+  let multipleDefaultsWarned = false;
   let merged = false;
   for (const configuredModel of configured) {
     const model = presentModel(configuredModel, presentation);
@@ -134,8 +163,15 @@ export async function introspectExecutor(executor, {
       models.set(id, overlaid);
     }
     if (configuredModel.default === true) {
-      merged ||= defaultModel !== id;
-      defaultModel = id;
+      if (!configuredDefault) {
+        configuredDefault = true;
+        merged ||= defaultModel !== id;
+        defaultModel = id;
+      } else if (!multipleDefaultsWarned) {
+        multipleDefaultsWarned = true;
+        configuredDiagnostics.push({ ...diagnostic('introspectionMultipleDefaultModels',
+          'Multiple configured models are marked default; keeping the first configured default model.'), severity: 'warning' });
+      }
     }
   }
   for (const model of models.values()) {

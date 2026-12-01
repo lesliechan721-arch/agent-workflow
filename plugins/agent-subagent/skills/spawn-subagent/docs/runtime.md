@@ -221,7 +221,7 @@ worker 消失、后端终态不明、输出超限、协议冲突或本地收尾�
 
 父侧命令通过 `aw command run <来源>/agent-subagent/<平台> -- <子命令>` 选择已应用的平台快照。当前平台的 TTL 仅用于该平台的运行记录。异平台句柄可用于 wait/result 或本机 stop。仍在运行的异平台句柄发送消息返回 `platformMismatch`，终态恢复返回 `resumePlatformMismatch`。两种 send 都应通过原平台入口执行。
 
-`inspect` 离线列出当前平台已配置的执行器及其自动路由范围。`inspect --all [--include-native]` 并行探测自动候选；`inspect --executor <key> [--executor <key> ...] [--json]` 精确查询可用模型、推理强度和环境。此调用不创建 run，不触发过期扫描。`inspect` 中断时先清理探针进程树，stdout 为空。`SIGINT` 和 `SIGTERM` 的退出码分别为 `130` 和 `143`；POSIX 上收到 `SIGHUP` 时以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议)。
+`inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`）。此调用不创建 run，不触发过期扫描。`inspect` 中断时先清理探针进程树，stdout 为空。`SIGINT` 和 `SIGTERM` 的退出码分别为 `130` 和 `143`；POSIX 上收到 `SIGHUP` 时以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议)。
 
 ## 操作系统与安装闭包
 

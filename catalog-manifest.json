@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.90",
+  "catalogVersion": "0.1.0-beta.91",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "b935d6f54b295422f3a3966707d4556c8b5c6d41"
+    "sourceHead": "555f055bb7c02753fe38b898c74b0dd59f4d07bb"
   },
   "entries": [
     {
@@ -55,7 +55,7 @@
           "CODEX"
         ]
       },
-      "version": "0.2.0-beta.1",
+      "version": "0.3.0-beta.1",
       "dependencies": [
         "agent-subagent"
       ],
@@ -67,11 +67,15 @@
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
             "aw.plugin-config-cross-plugin-value-ref.v1",
+            "aw.plugin-config-nested-object-suggestions.v1",
+            "aw.plugin-config-nested-object-variants.v1",
             "aw.plugin-config-platform-only.v2",
+            "aw.plugin-config-platform-only.v3",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
+            "aw.plugin-config-summary.v3",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -82,9 +86,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:2abae9d2b614f697eafff3d18bc14d25d9adf6f76cc71dab94c6f80b38413439",
-      "manifestDigest": "sha256:7c7e6562e02d71feb22766d44215133cd4d31a4285c20b2fae4f26bd3d335393",
-      "contentDigest": "sha256:8fe16ce76480c18b9f3126c1cadd03a871d3000d3cac0cf9603cd13dab9d5998"
+      "artifactDigest": "sha256:6a365a87a6cab0c2bbeaf9fff919bbef68166508cffd1c2217e4df9b3b8567ef",
+      "manifestDigest": "sha256:eb979b473a0058bff63d3c1d8cd0f4ef9a0c6427e194f6fb5ae3ce9ecbffb185",
+      "contentDigest": "sha256:65dcf2b76880125541ab8dac4ddca8c7b8db77bf9ef749ed386bcdd5579841fe"
     },
     {
       "name": "agent-content-toolkit",
@@ -152,7 +156,7 @@
           "CODEX"
         ]
       },
-      "version": "0.2.0-beta.1",
+      "version": "0.3.0-beta.1",
       "dependencies": [
         "agent-subagent"
       ],
@@ -164,11 +168,15 @@
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
             "aw.plugin-config-cross-plugin-value-ref.v1",
+            "aw.plugin-config-nested-object-suggestions.v1",
+            "aw.plugin-config-nested-object-variants.v1",
             "aw.plugin-config-platform-only.v2",
+            "aw.plugin-config-platform-only.v3",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
+            "aw.plugin-config-summary.v3",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -179,9 +187,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:6b061fd2d3f596bb8064c70505185f9fc2df18a662df40794b07c00b9f246c8f",
-      "manifestDigest": "sha256:74fad888311a4d8de93db860c0dbe8126482635569eb858cb20f11eef788d8d8",
-      "contentDigest": "sha256:28cb9988918db2643843d3556717eb4df7e024587445bf134c48819573f32fdc"
+      "artifactDigest": "sha256:3fdd598dc606cbd291f692f58bd7ccb2ec64718ea1b8df65b74be685fecaefbc",
+      "manifestDigest": "sha256:0c7f126f8ab1ede65814288dcf56eb0b178c2b1212c38fc935e9f565ed63767d",
+      "contentDigest": "sha256:84bee4b67cb35aa593d8b9a71021a729f0cc45fab9ea8d3e217f579d6abe4118"
     },
     {
       "name": "agent-skill-toolkit",
@@ -225,10 +233,10 @@
     {
       "name": "agent-subagent",
       "source": "./plugins/agent-subagent",
-      "description": "组织已授权的通用子代理委派、原生与外部执行器批量自省、策略化候选路由与跨平台调度。",
+      "description": "组织已授权的通用子代理委派、原生与外部执行器按需定向自省、统一候选池路由与跨平台调度。",
       "interface": {
         "displayName": "Agent Subagent",
-        "shortDescription": "通用子代理委派、并行执行器自省与策略化动态路由",
+        "shortDescription": "通用子代理委派、按需定向自省与统一候选池路由",
         "capabilities": [
           "Skills"
         ]
@@ -250,7 +258,7 @@
           "CODEX"
         ]
       },
-      "version": "0.3.0-beta.1",
+      "version": "0.4.0-beta.1",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -263,11 +271,16 @@
             "aw.plugin-build-config.v1",
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
+            "aw.plugin-config-nested-object-suggestions.v1",
+            "aw.plugin-config-nested-object-variants.v1",
+            "aw.plugin-config-platform-only.v1",
             "aw.plugin-config-platform-only.v2",
+            "aw.plugin-config-platform-only.v3",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
+            "aw.plugin-config-summary.v3",
             "aw.plugin-config-unique-by.v1",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
@@ -279,9 +292,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:72af8299875c7382d3db3d232af0e80e10c5d7d4696b899ec66aada0b857ea0f",
-      "manifestDigest": "sha256:a3f80e323abd71b4a6c63207b6c4a92da465bb73074eb7ca3e633737e9cd7951",
-      "contentDigest": "sha256:120ae7b95dc21c95b2c8bf5279e73417bb550f2acb171513e997e7da61ac4952"
+      "artifactDigest": "sha256:ec8995648696153d9c29b7ba969a45ada2d5d4b881db7f5763a53394bd77f485",
+      "manifestDigest": "sha256:b5e324489db3064d406c5a4ce4303e410446d23aa564f7f9f23d7d90f6de30fe",
+      "contentDigest": "sha256:1a7236e1fd52c206df36c6b645819a22a174d6a71386d3750cde331ecae1553f"
     },
     {
       "name": "aw-development-toolkit",
@@ -304,7 +317,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.26",
+      "version": "0.1.0-beta.27",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -330,9 +343,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:32caf28f0ac30bf8318dcf514ace40fd2cda0590d6baeb39310cfafe46c134c0",
-      "manifestDigest": "sha256:fc969edf1c94e4a45f5e3035fc53a9cf753582a7f6852f0fd7be9f3eedb14979",
-      "contentDigest": "sha256:c555e8f8d94b1cee91432620e98ae44a67e580b4c88491ef52dc68b398f18f16"
+      "artifactDigest": "sha256:c4c9cf334ab48a2a8a68bcc372cb85c8e163146cdb68433a3ef0157d1936b32c",
+      "manifestDigest": "sha256:6a8061cf442f1f5ab469ce86689daa9e656320c1709422f7c9546c935be0d359",
+      "contentDigest": "sha256:578bd23c2031c8b3bb25cafede6b50aa9a5e2fd88e3936ff47b1a14e6c7f93c4"
     },
     {
       "name": "aw-skill-eval-runner",
@@ -458,10 +471,10 @@
     {
       "name": "dev-workflow",
       "source": "./plugins/dev-workflow",
-      "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台异构候选池与自省动态路由。",
+      "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台统一候选池与按需定向自省路由。",
       "interface": {
         "displayName": "Dev Workflow",
-        "shortDescription": "统一开发工作流、核心工程能力、真实验证与跨平台异构候选池路由。",
+        "shortDescription": "统一开发工作流、核心工程能力、真实验证与跨平台统一候选池路由。",
         "capabilities": [
           "Skills"
         ]
@@ -486,7 +499,7 @@
           "CODEX"
         ]
       },
-      "version": "0.2.0-beta.1",
+      "version": "0.3.0-beta.1",
       "dependencies": [
         "agent-subagent",
         "decision-kit",
@@ -500,11 +513,15 @@
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
             "aw.plugin-config-cross-plugin-value-ref.v1",
+            "aw.plugin-config-nested-object-suggestions.v1",
+            "aw.plugin-config-nested-object-variants.v1",
             "aw.plugin-config-platform-only.v2",
+            "aw.plugin-config-platform-only.v3",
             "aw.plugin-config-ref-override.v1",
             "aw.plugin-config-suggestions.v2",
             "aw.plugin-config-summary.v1",
             "aw.plugin-config-summary.v2",
+            "aw.plugin-config-summary.v3",
             "aw.plugin-config-value-ref.v1",
             "aw.plugin-config.v2",
             "aw.plugin-config.v3",
@@ -515,9 +532,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:70de5c1ac6f1dcbc963b3f85b4a4fc2fef76037eba52829cdd91c582492cd4b3",
-      "manifestDigest": "sha256:8a400f9767182a847769a4473a6dad01ab3faa8d93e99fd7b25e7968a0373a51",
-      "contentDigest": "sha256:52d5933cff19880d82904f95b82103b9317da9ef84a9a599030d37e90e16684d"
+      "artifactDigest": "sha256:09b6f7cfe7afd1e29aeecd85d9304a812517f87fa1c674397a69496af7281bc5",
+      "manifestDigest": "sha256:78b13fdf5699622c7970292a0d67b697b09cd02d8464a402b90467c5945d3d66",
+      "contentDigest": "sha256:3492c506590a02f1264947bb8b235d142a7ebbeb28f1e974e773b16c68ba211a"
     },
     {
       "name": "frontend-design",

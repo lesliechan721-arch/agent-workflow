@@ -31,13 +31,16 @@ aw plugin install agent-explore --scope user
 
 ## 候选池配置（零必填，支持 `common` 跨平台共享）
 
-零配置即可开箱使用（常规扫描偏 `fast` 低冷启动原生优先；高歧义、多源强冲突或超长上下文深查升配 `strong` 动态选型）。如需指定专属探索成员，仅需配置 1 个可选字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型时在目标平台层配置）：
+零配置即可开箱使用（常规扫描偏 `fast` 低冷启动原生优先；高歧义、多源强冲突或超长上下文深查升配 `strong` 动态选型）。如需指定专属探索成员，仅需配置 1 个可选对象字段（支持在 `common` 跨平台共享，仅给 `native` 精确锁模型时在目标平台层配置）：
 
-- `exploreCandidates[]`：可选探索候选成员列表 `{ executor?, model?, reasoningEffort? }`。留空自动按 `agent-subagent` 允许的执行器经自省选型；填写即限定专属探索池，并在 `agent-subagent` 允许外发时放行池内 `explicit-only` 执行器。若需单独锁定仅原生，直接填入 `[{ "executor": "native" }]` 即可。
+- `explorePool`：可选统一候选池对象 `{ scope: "strict" | "prefer", candidates: CandidateEntry[1..16] }`。
+  - 每条候选支持 `{ executor?, model?, reasoningEffort?, useWhen? }`，可用 `useWhen` 指定触发条件以区分“常规大范围扫描”与“高歧义或复杂因果深查”（支持同一模型配两档不同推理强度，命中即 0 探针直发）；非匹配场景将直接排除该条目，留空 `useWhen` 为全场景通用候选；
+  - `scope: "strict"`（推荐）完全封闭——仅限池内候选，绝不溢出池外，全池不可用时停报缺口（需故障兜底宿主可在池内显式加入 `{ "executor": "native", "useWhen": "外部不可用时兜底" }`）；
+  - `scope: "prefer"` 支持部分定制——优先匹配池内候选，无适用项或候选离线时落入基座策略补位。
 
-## 升级说明（`0.1.0 → 0.2.0`）
+## 升级说明（`0.2.0 → 0.3.0`）
 
-`0.2.0` 移除了旧版单点固定档位字段（`exploreProfile`、`deepExploreProfile`、`exploreCustomProfiles`）。此前若已保存旧字段，请按需清理并重新应用：
+`0.3.0` 将原平铺数组 `exploreCandidates` 升级为统一候选池对象 `explorePool`（含必填 `scope` 与带可选 `useWhen` 的 `candidates[]`）。此前若已保存旧字段，请按需清理并重新应用：
 
 ```bash
 aw plugin config reset agent-explore --yes                       # 清除 common 层旧配置
