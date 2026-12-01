@@ -566,9 +566,15 @@ describe('five namespaced write commands', () => {
       ]));
     });
     await vi.waitFor(() => {
+      // Active health and call counts do not mean the background check has
+      // finished copying the source that the fixture is about to rewrite.
+      expect(controller.snapshot.catalogFreshness).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sourceId: 'good', state: 'current' }),
+        expect.objectContaining({ sourceId: 'missing', state: 'checkFailed' }),
+      ]));
       expect(goodProviderCalls).toBe(1);
       expect(missingProviderCalls).toBe(1);
-    });
+    }, { timeout: 5000 });
 
     await writeGoodSource('2.0.0', 'newMode', 'new generation');
     await syncCatalogSourceGeneration({
