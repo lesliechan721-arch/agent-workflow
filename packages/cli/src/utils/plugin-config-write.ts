@@ -54,7 +54,8 @@ import {
   type PluginConfigValue,
 } from './plugin-config.js';
 import { analyzePluginConfigMutationImpact, discoverPluginConfigManagedCommandPackages, pluginSharedNativeConfigRenderUnits, type ManagedCommandPackageDiscovery, type PluginConfigImpactMutation } from './plugin-config-impact.js';
-import { collectPluginConfigReferenceEvidence, resolvePluginConfigReferencePlugins, resolvePluginConfigReferenceConsumers } from './plugin-config-references.js';
+import { collectPluginConfigReferenceEvidence, resolvePluginConfigReferencePlugins, resolvePluginConfigReferenceConsumers,
+  formatPluginConfigReferenceBlocker, PluginConfigReferenceBlockedError } from './plugin-config-references.js';
 import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
 import { publishPreparedManagedCommandPackage } from './managed-command-materialization.js';
 import { ManagedCommandError, managedCommandDiagnostic } from './managed-command-store.js';
@@ -852,7 +853,7 @@ async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOpt
   await assertPluginConfigMutationCandidate({ ...identity, pluginName, manifest: plugin.manifest,
     scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env, updates, removeKeys,
     referencePlugins: options.rebuildRuntime?.referencePlugins });
-  if (impact.referenceBlockers?.length) throw Object.assign(new Error(`configReferenceInUse: ${impact.referenceBlockers.join(' ')}`), { code: 'configReferenceInUse' });
+  if (impact.referenceBlockers?.length) throw new PluginConfigReferenceBlockedError(impact.referenceBlockers);
   if (impact.storeChanged) {
     try {
       await patchPluginConfigStore({ ...identity, pluginName, scope: 'user', platform: options.platform,
@@ -980,35 +981,45 @@ export async function applyPluginConfigWrite(
             // Requested sensitive values and generic credential redaction remain available.
           }
         }
-        let message = redactPluginScriptOutput(
-          error instanceof Error ? error.message : String(error),
-          sensitiveValues,
-        );
-        message = message.split(options.cwd).join('<project>');
-        for (const scope of ['user', 'project'] as const) {
-          const configPath = resolvePluginConfigStorePath({
+        const configPaths = (['user', 'project'] as const).map((scope) => ({
+          path: resolvePluginConfigStorePath({
             sourceId: options.plugin?.sourceId,
             pluginName: requestedPluginName,
             scope,
             cwd: options.cwd,
             env: options.env,
-          });
-          message = message.split(configPath).join(`${scope}/plugin-config/${[
+          }),
+          label: `${scope}/plugin-config/${[
             options.plugin?.sourceId,
             requestedPluginName,
             'config.json',
-          ].filter(Boolean).join('/')}`);
-        }
+          ].filter(Boolean).join('/')}`,
+        }));
+        const redactText = (text: string): string => {
+          let safe = redactPluginScriptOutput(text, sensitiveValues).split(options.cwd).join('<project>');
+          for (const { path, label } of configPaths) safe = safe.split(path).join(label);
+          return safe;
+        };
+        const message = redactText(error instanceof Error ? error.message : String(error));
         if (error instanceof ConfigApplyInterruptedError) {
           error.message = message;
           if (configCommitted) error.configWrite = 'succeeded';
           throw error;
         }
-        const safeError = new Error(message) as Error & {
+        // Preserve reference classification through the same redaction boundary as the
+        // public error text; saved credentials may not be present in the TUI draft.
+        const safeError = (error instanceof PluginConfigReferenceBlockedError
+          ? new PluginConfigReferenceBlockedError(error.blockers.map((blocker) => blocker.kind === 'unreadable'
+            ? { kind: 'unreadable', location: redactText(blocker.location) }
+            : { kind: 'validation', provider: redactText(blocker.provider), key: redactText(blocker.key),
+              consumer: redactText(blocker.consumer), issueCode: blocker.issueCode,
+              issuePath: redactText(blocker.issuePath), issueMessage: redactText(blocker.issueMessage) }))
+          : new Error(message)) as Error & {
           code?: string;
           configWrite?: 'failed' | 'succeeded';
           operationDiagnostic?: unknown;
         };
+        safeError.message = message;
         const code = (error as { code?: unknown }).code;
         safeError.code = typeof code === 'string' ? code
           : message.startsWith('schemaVersionUnsupported:') ? 'schemaVersionUnsupported'
@@ -1079,7 +1090,7 @@ async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWri
         platform: options.platform, cwd: options.cwd, env: options.env, visibleTargets: [],
         commandDiscovery: { packages: [], errors: [] }, referencePlugins: options.rebuildRuntime?.referencePlugins,
         mutation: { kind: 'reset' } });
-      warnings.push(...impact.referenceWarnings ?? [], ...impact.referenceBlockers ?? []);
+      warnings.push(...impact.referenceWarnings ?? [], ...(impact.referenceBlockers ?? []).map(formatPluginConfigReferenceBlocker));
     } catch { warnings.push('Configuration references could not be checked. Reset will still clear the selected layer.'); }
   }
   let reset: Awaited<ReturnType<typeof resetPluginConfigStore>>;

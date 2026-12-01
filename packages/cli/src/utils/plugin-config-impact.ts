@@ -37,6 +37,7 @@ import {
   pluginConfigHasExternalReferences,
   resolvePluginConfigReferenceContext,
   resolvePluginConfigReferenceConsumers,
+  type PluginConfigReferenceBlocker,
 } from './plugin-config-references.js';
 import { getProfileRenderScopes } from '../platforms/layout.js';
 
@@ -89,7 +90,7 @@ export interface PluginConfigMutationImpact {
   commandPackages: ManagedCommandPackageDiscovery['packages'];
   affectedCommandPackages: ManagedCommandPackageDiscovery['packages'];
   commandDiscoveryErrors: ManagedCommandPackageDiscovery['errors'];
-  referenceBlockers?: string[];
+  referenceBlockers?: PluginConfigReferenceBlocker[];
   referenceWarnings?: string[];
 }
 
@@ -375,6 +376,10 @@ export async function analyzePluginConfigMutationImpact(options: {
   const afterStores = { user: replacePluginConfigStoreLayer(user, values, options.platform) };
   const referenceImpact = await analyzePluginConfigReferenceMutation({ ...options, plugins: options.referencePlugins, preferences,
     beforeStores: stores, afterStores });
+  const referenceBlockers: PluginConfigReferenceBlocker[] = [
+    ...referenceImpact.blockedReferences,
+    ...referenceImpact.unreadableConsumers.map((location) => ({ kind: 'unreadable' as const, location })),
+  ];
   const referenceWarnings: string[] = [];
   const resolved = new Map<string, { before: ResolvedEffectivePluginConfig; after: ResolvedEffectivePluginConfig }>();
   const resolveProfile = async (platform?: PlatformTarget) => {
@@ -450,10 +455,10 @@ export async function analyzePluginConfigMutationImpact(options: {
       storeChanged, storeDigest, changedKeys, updatedKeys, removedKeys, staleRemovedKeys, affectedTargets: dedupeTargets(affectedTargets),
       sharedNativeRenderUnits: [...sharedNativeRenderUnits.values()], commandPackages: selectedCommands.packages,
       affectedCommandPackages, commandDiscoveryErrors: commands.errors, referenceWarnings,
-      referenceBlockers: [...referenceImpact.blockedReferences, ...referenceImpact.unreadableConsumers.map((location) => `Cannot check config references in ${location}.`)] };
+      referenceBlockers };
   } catch {
     return { ...unknownImpact({ ...options, visibleTargets, commands: selectedCommands, stores, storeChanged,
       changedKeys, updatedKeys, removedKeys, staleRemovedKeys, plugins: [...allPlugins.values()] }), storeDigest: currentStoreDigest, referenceWarnings,
-      referenceBlockers: [...referenceImpact.blockedReferences, ...referenceImpact.unreadableConsumers.map((location) => `Cannot check config references in ${location}.`)] };
+      referenceBlockers };
   }
 }

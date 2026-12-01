@@ -26,6 +26,7 @@ import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { NativeCliError } from '../utils/native-cli.js';
 import { ConfigApplyInterruptedError } from '../utils/plugin-config-write.js';
+import { PluginConfigReferenceBlockedError, type PluginConfigReferenceBlocker } from '../utils/plugin-config-references.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import type {
   CatalogGenerationFreshnessState,
@@ -342,8 +343,13 @@ export interface ConfigSaveBatchGroupResult {
   applyRequested: boolean;
   applyStatus: 'notRequested' | 'notStarted' | 'notNeeded' | 'succeeded' | 'partial' | 'failed';
   errorCode?: string;
+  failureDetail?: ConfigSaveFailureDetail;
   execution?: unknown;
 }
+
+type ConfigSaveFailureDetail =
+  | { kind: 'referenceBlocked'; blockers: readonly PluginConfigReferenceBlocker[] }
+  | { kind: 'message'; message: string };
 
 export interface ConfigSaveBatchExecutionResult {
   status: 'succeeded' | 'partial' | 'failed';
@@ -353,7 +359,7 @@ export interface ConfigSaveBatchExecutionResult {
 export interface ConfigDraftSaveResult {
   status: 'succeeded' | 'partial' | 'failed';
   savedProfiles: ConfigProfileKey[];
-  failedProfiles: Array<{ profile: ConfigProfileKey; errorCode?: string }>;
+  failedProfiles: Array<{ profile: ConfigProfileKey; errorCode?: string; errorMessage?: string }>;
 }
 
 export interface IssueOrigin {
@@ -1086,6 +1092,36 @@ export class TuiOperationBlockedError extends Error {
   }
 }
 
+/** Classify the original error, before any generic operation-error wrapping. */
+export function configSaveFailureDetail(error: unknown): ConfigSaveFailureDetail | undefined {
+  if (error instanceof PluginConfigReferenceBlockedError) {
+    return { kind: 'referenceBlocked', blockers: error.blockers };
+  }
+  if (error instanceof TuiOperationBlockedError
+    || (error instanceof Error && 'code' in error && error.code === 'configReferenceInvalid')) {
+    return { kind: 'message', message: error.message };
+  }
+  return undefined;
+}
+
+function configSaveFailureMessage(detail: ConfigSaveFailureDetail, sensitiveValues: readonly string[]): string {
+  const sanitize = (message: string): string => sanitizeDiagnosticText(message, [], sensitiveValues);
+  if (detail.kind === 'message') return sanitize(detail.message);
+  const [blocker, ...others] = detail.blockers;
+  const more = others.length ? `另有 ${others.length} 个阻断原因。` : '';
+  if (!blocker) return 'configReferenceInUse';
+  if (blocker.kind === 'unreadable') {
+    return `无法核实配置引用，请检查并修复相关配置或来源。${more}\n${sanitize(`configReferenceInUse: ${blocker.location}`)}`;
+  }
+  // Redact before shortening the key so a sensitive token cannot be displayed partially.
+  const safeKey = sanitize(blocker.key);
+  const key = safeKey.length > 48 ? `${safeKey.slice(0, 47)}…` : safeKey;
+  const guidance = blocker.issueCode === 'valueRef' ? '仍有配置引用，请先修改引用。'
+    : blocker.issueCode === 'valueRefReserved' ? '配置键与保留值冲突，请修改该键。'
+      : '引用配置校验失败，请检查相关配置。';
+  return `${guidance}${more}\n${sanitize(`configReferenceInUse: ${blocker.consumer} · ${blocker.issuePath} · key ${key} · ${blocker.issueMessage}`)}`;
+}
+
 export class TuiConfigInvalidStoreError extends Error {
   readonly code = 'invalidConfigStores';
   readonly evidence: ConfigInvalidStoreEvidence[];
@@ -1587,7 +1623,7 @@ function originIssueRemains(
 }
 
 
-function issueCode(error: unknown): string {
+function explicitIssueCode(error: unknown): string | undefined {
   const safeOperationError = readSafeOperationError(error);
   if (safeOperationError) return safeDiagnosticCode(safeOperationError.code, 'operationBlocked');
   if (error instanceof TuiOperationBlockedError) return error.code;
@@ -1595,6 +1631,12 @@ function issueCode(error: unknown): string {
   if (error instanceof Error && error.name === 'CatalogSourcesConfigConflictError') {
     return 'operationReviewStale';
   }
+  return undefined;
+}
+
+function issueCode(error: unknown): string {
+  const explicit = explicitIssueCode(error);
+  if (explicit !== undefined) return explicit;
   const message = error instanceof Error ? error.message : String(error);
   const prefix = message.split(':', 1)[0];
   return /^[A-Za-z][A-Za-z0-9]*$/u.test(prefix) ? prefix : 'operationBlocked';
@@ -4517,12 +4559,14 @@ export class TuiController {
         const execution = await this.dependencies.executeIntent(intent, evidence, combined);
         if (intent.kind === 'configSaveBatch') {
           const batch = execution as ConfigSaveBatchExecutionResult;
+          const sensitiveValues = collectOperationSensitiveValues(intent);
           return {
             status: batch.status,
             savedProfiles: batch.groups.filter((group) => group.configSaved).map((group) => group.platform ?? 'common'),
             failedProfiles: batch.groups.filter((group) => !group.configSaved).map((group) => ({
               profile: group.platform ?? 'common',
               ...(group.errorCode ? { errorCode: safeDiagnosticCode(group.errorCode, 'configWriteFailed') } : {}),
+              ...(group.failureDetail ? { errorMessage: configSaveFailureMessage(group.failureDetail, sensitiveValues) } : {}),
             })),
           };
         }
@@ -4531,10 +4575,13 @@ export class TuiController {
         return { status: saved ? 'succeeded' : 'failed', savedProfiles: saved ? [intent.platform ?? 'common'] : [],
           failedProfiles: saved ? [] : [{ profile: intent.platform ?? 'common', errorCode: 'configWriteUnconfirmed' }] };
       } catch (error) {
-        await this.#logOperationError(error, issueCode(error), intent);
-        throw new TuiOperationBlockedError(issueCode(error), sanitizeDiagnosticText(
-          error instanceof Error ? error.message : '设置未保存。', [], collectOperationSensitiveValues(intent),
-        ));
+        const code = safeDiagnosticCode(explicitIssueCode(error)
+          ?? (error && typeof error === 'object' && 'code' in error ? error.code : undefined), 'operationBlocked');
+        await this.#logOperationError(error, code, intent);
+        const detail = configSaveFailureDetail(error);
+        throw new TuiOperationBlockedError(code, detail
+          ? configSaveFailureMessage(detail, collectOperationSensitiveValues(intent)) || code
+          : code);
       }
     })();
     this.#configSaveInflight = promise;

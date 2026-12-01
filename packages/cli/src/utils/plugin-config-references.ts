@@ -6,7 +6,6 @@ import {
   selectPluginConfigProfile,
   type PlatformTarget,
   getPluginConfigDependencyFields,
-  formatPluginConfigIssue,
   type PluginConfigReferenceContext,
   type PluginConfigValidationIssue,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -38,6 +37,26 @@ export interface PluginConfigReferenceEvidence {
   definitionDigest: string;
   stores: Partial<Record<Scope, Pick<PluginConfigStore, 'exists' | 'state' | 'rawDigest'>>>;
   sources: Record<string, PluginConfigSource>;
+}
+
+export type PluginConfigReferenceBlocker =
+  | { kind: 'validation'; provider: string; key: string; consumer: string;
+      issueCode: string; issuePath: string; issueMessage: string }
+  | { kind: 'unreadable'; location: string };
+
+export function formatPluginConfigReferenceBlocker(blocker: PluginConfigReferenceBlocker): string {
+  return blocker.kind === 'unreadable'
+    ? `Cannot check config references in ${blocker.location}.`
+    : `${blocker.provider}: key ${blocker.key}; ${blocker.consumer}: ${blocker.issuePath}: ${blocker.issueMessage}`;
+}
+
+export class PluginConfigReferenceBlockedError extends Error {
+  readonly code = 'configReferenceInUse';
+
+  constructor(readonly blockers: readonly PluginConfigReferenceBlocker[]) {
+    super(`configReferenceInUse: ${blockers.map(formatPluginConfigReferenceBlocker).join(' ')}`);
+    this.name = 'PluginConfigReferenceBlockedError';
+  }
 }
 
 function createReferenceEvidence(plugin: PluginMeta, platform?: PlatformTarget): PluginConfigReferenceEvidence {
@@ -271,10 +290,11 @@ export async function analyzePluginConfigReferenceMutation(options: {
   preferences?: PreferencesObservation;
   beforeStores: { user: PluginConfigStore; project?: PluginConfigStore };
   afterStores: { user: PluginConfigStore; project?: PluginConfigStore };
-}): Promise<{ consumers: PluginConfigReferenceConsumerImpact[]; blockedReferences: string[];
+}): Promise<{ consumers: PluginConfigReferenceConsumerImpact[]; blockedReferences: Array<Extract<PluginConfigReferenceBlocker, { kind: 'validation' }>>;
   unreadableConsumers: string[]; removesCandidates: boolean; evidence: unknown[] }> {
   options = { ...options, scope: options.context ?? options.scope };
-  const result = { consumers: [] as PluginConfigReferenceConsumerImpact[], blockedReferences: [] as string[],
+  const result = { consumers: [] as PluginConfigReferenceConsumerImpact[],
+    blockedReferences: [] as Array<Extract<PluginConfigReferenceBlocker, { kind: 'validation' }>>,
     unreadableConsumers: [] as string[], removesCandidates: false, evidence: [] as unknown[] };
   const preferences = options.preferences ?? await observePreferences(options);
   const profiles = configValidationProfiles(options.plugin, preferences).filter((platform) => !options.platform || platform === options.platform);
@@ -393,8 +413,15 @@ export async function analyzePluginConfigReferenceMutation(options: {
             : rawEffectiveValues(after);
           for (const segment of segments) selected = selected && typeof selected === 'object'
             ? (selected as Record<string | number, unknown>)[segment] : undefined;
-          result.blockedReferences.push(`${options.plugin.manifest.name}${foreign ? `/${issue.path.field}` : ''}: key ${JSON.stringify(selected)}; `
-            + `${consumer.manifest.name}/${field} (${platform ?? 'common'}, ${scope} context): ${formatPluginConfigIssue(issue)}`);
+          result.blockedReferences.push({
+            kind: 'validation',
+            provider: `${options.plugin.manifest.name}${foreign ? `/${issue.path.field}` : ''}`,
+            key: String(JSON.stringify(selected)),
+            consumer: `${consumer.manifest.name}/${field} (${platform ?? 'common'}, ${scope} context)`,
+            issueCode: issue.code,
+            issuePath: segments.map((segment, index) => typeof segment === 'number' ? `[${segment}]` : index === 0 ? segment : `.${segment}`).join(''),
+            issueMessage: issue.message,
+          });
         }
         result.consumers.push({ plugin: consumer, scope, platform, before, after });
         result.evidence.push({ plugin: consumer.manifest.name, scope, platform,

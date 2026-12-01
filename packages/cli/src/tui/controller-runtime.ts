@@ -90,6 +90,7 @@ import {
   operationEvidenceMatches,
   operationEvidenceFingerprint,
   configApplyHasCompletedWork,
+  configSaveFailureDetail,
   TuiConfigInvalidStoreError,
   TuiController,
   TuiOperationBlockedError,
@@ -3192,6 +3193,7 @@ export function createTuiControllerDependencies(
                   && 'code' in error && typeof error.code === 'string'
                   ? error.code
                   : configSaved ? 'runtimeApplyFailed' : 'configWriteFailed';
+                const failureDetail = configSaved ? undefined : configSaveFailureDetail(error);
                 results.push({
                   scope: 'user', platform: group.platform,
                   status: 'failed',
@@ -3200,6 +3202,7 @@ export function createTuiControllerDependencies(
                   applyStatus: !intent.apply ? 'notRequested'
                     : configApplyHasCompletedWork(interruption?.apply) ? 'partial' : 'failed',
                   errorCode,
+                  ...(failureDetail ? { failureDetail } : {}),
                   ...(interruption || operationRebuildResults.length > 0
                     ? { execution: {
                         operationRebuildResults,
