@@ -179,10 +179,15 @@ export function targetSections(result: CommandResult<object>, rows: readonly Pub
       return sublines.length ? [{ marker: '•', text: `${row.pluginId} · ${row.target}/${row.scope}`, sublines }] : [];
     });
     if (items.length) sections.push({ title: 'Target Details', blocks: [{ kind: 'list', items }] });
-  } else if (rows.some((row) => row.deploymentReceipts?.length || row.deploymentObservations?.length || row.deploymentPlans?.length || row.deploymentExclusions?.length || row.installedComponentIds?.length)) {
-    sections.push({ blocks: [{ kind: 'note', tone: 'muted', text: 'Tip: Run with --verbose for per-product activation, component presence, and native sources.' }] });
   }
   return sections;
+}
+
+// The hint belongs to the result document, not each target table.
+export function targetDetailsTip(rows: readonly PublicTargetResult[], options: RenderOptions): DocumentSection[] {
+  return !options.verbose && rows.some((row) => row.deploymentReceipts?.length || row.deploymentObservations?.length || row.deploymentPlans?.length || row.deploymentExclusions?.length || row.installedComponentIds?.length)
+    ? [{ blocks: [{ kind: 'note', tone: 'muted', text: 'Tip: Run with --verbose for per-product activation, component presence, and native sources.' }] }]
+    : [];
 }
 
 export function commandPackageSections(results: readonly PublicCommandProducerResult[], options: RenderOptions): DocumentSection[] {

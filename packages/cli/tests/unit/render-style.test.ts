@@ -58,6 +58,38 @@ describe('human result document', () => {
     expect(output).toContain('Repair its permissions or launcher and check again.');
   });
 
+  it.each([
+    { inventoryDetails: true, extraDetails: true },
+    { inventoryDetails: true, extraDetails: false },
+    { inventoryDetails: false, extraDetails: true },
+    { inventoryDetails: false, extraDetails: false },
+  ])('offers detailed target observations once per status document (%j)', ({ inventoryDetails, extraDetails }) => {
+    const observation = {
+      bindingId: 'binding', products: [],
+      after: { physicalKey: 'fixture', package: 'present', registration: 'present', ownership: 'managed', consumers: [], components: [] },
+    };
+    const target = { target: 'codex', scope: 'user', delivery: 'native', observation: 'verified', content: 'satisfied' };
+    const result = commandResult('plugin.status', {
+      inventory: [{ pluginId: 'official/demo', targetResults: [{
+        ...target, pluginId: 'official/demo', execution: 'not-run', requiredBy: [], blockerCodes: [],
+        deploymentObservations: inventoryDetails ? [observation] : [],
+      }] }],
+      extraObserved: [{
+        ...target, pluginId: 'official/extra', deploymentObservations: extraDetails ? [observation] : [],
+      }],
+    });
+    const text = renderPublicResult(result);
+    const tip = /Tip: Run with --verbose for per-product activation/gu;
+    expect(text).toContain('official/demo');
+    expect(text).toMatch(/Extra Observed[\s\S]*official\/extra/u);
+    expect(text.match(tip) ?? []).toHaveLength(inventoryDetails || extraDetails ? 1 : 0);
+
+    const verbose = renderPublicResult(result, { verbose: true });
+    expect(verbose).not.toMatch(tip);
+    expect(verbose.match(/Package: present; registration=present/gu) ?? [])
+      .toHaveLength(Number(inventoryDetails) + Number(extraDetails));
+  });
+
   it('aligns and wraps wide descriptions without cutting identifiers or overflowing an 80-column table', () => {
     const description = '面向任意工作的独立只读第二意见：在任务中途陷入判断卡点或高代价拍板前自发求助异构顾问。'.repeat(3);
     const result = commandResult('plugin.list', { items: [{ pluginId: 'official/agent-advisor', version: '0.2.0-beta.1', description }] });

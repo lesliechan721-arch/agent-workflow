@@ -53,6 +53,31 @@ describe('CLI progress output', () => {
     controller.finish();
   });
 
+  it('resumes the same waiting phase after a one-column TTY recovers without new events', () => {
+    const sink = { isTTY: true, columns: 72, write: () => {} };
+    const current = resolveTerminalCapabilities({ options: { promptOutputSink: sink }, env: {} });
+    const { controller, writes } = fixture(resolveCliProgressMode({
+      json: false, verbose: false, noProgress: false, bypass: false, capabilities: current,
+    }));
+    reportCliPhase(controller.reporter, 'wait-lock', 'start');
+    vi.advanceTimersByTime(200);
+    expect(writes.at(-1)).toContain('Waiting for AW_HOME lock');
+
+    sink.columns = 1;
+    vi.advanceTimersByTime(100);
+    expect(writes.at(-1)).toBe('\r\x1b[2K');
+    const count = writes.length;
+    vi.advanceTimersByTime(300);
+    expect(writes).toHaveLength(count);
+
+    sink.columns = 80;
+    vi.advanceTimersByTime(100);
+    expect(writes.at(-1)).toContain('Waiting for AW_HOME lock');
+    controller.finish();
+    expect(writes.at(-1)).toBe('\r\x1b[2K');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('keeps fast and empty reads entirely quiet and cancels their timers', () => {
     for (const mode of [tty, lines]) {
       const { controller, output } = fixture(mode);

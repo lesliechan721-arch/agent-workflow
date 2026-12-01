@@ -1,6 +1,6 @@
 import type { Scope } from '../../../types.js';
 import type { LifecycleData, PublicTargetResult } from '../../../commands/public-lifecycle-result.js';
-import { targetSections, commandPackageSections, nativeToolSections, remainingTargetSections } from '../shared.js';
+import { targetSections, targetDetailsTip, commandPackageSections, nativeToolSections, remainingTargetSections } from '../shared.js';
 import { renderShellCommand } from '../../equivalent-command.js';
 import type { DocumentSection, KeyValue, ViewProjector } from '../document.js';
 
@@ -86,7 +86,8 @@ export const lifecycleView: ViewProjector = (result, options) => {
     summary.push({ label: 'Changes', value: detail.join(', ') || 'none' });
   }
   if (data.allSatisfied === false || data.allSatisfied === null) summary.push({ label: 'All satisfied', value: data.allSatisfied === null ? 'unknown' : 'no' });
-  sections.push(...targetSections(result, data.targetResults ?? [], options, 'lifecycle'),
+  const rows = data.targetResults ?? [];
+  sections.push(...targetSections(result, rows, options, 'lifecycle'), ...targetDetailsTip(rows, options),
     ...commandPackageSections(data.commandResults ?? [], options), ...nativeToolSections(data.nativeToolChanges ?? []),
     ...remainingTargetSections(data.remainingTargets ?? []));
   return { summary, sections };
@@ -109,10 +110,13 @@ export const pluginStatusView: ViewProjector = (result, options) => {
     extraObserved?: ExtraObservation[]; allSatisfied?: boolean | null; inSync?: boolean | null; };
   const summary: KeyValue[] = [];
   const sections: DocumentSection[] = [];
+  const rows = Array.isArray(data.inventory) ? data.inventory.flatMap((item) => item.targetResults ?? []) : [];
+  // Extra observations have no execution, requirement, or component-delivery claim.
+  const extraRows = (data.extraObserved ?? []).map((item): PublicTargetResult => ({ ...item, target: item.target ?? '-',
+    execution: 'not-run', requiredBy: [], blockerCodes: [] }));
   if (data.context) summary.push({ label: 'Context', value: contextLabel(data.context, data.coverage) });
   if (data.coverage?.requestComplete === false) summary.push({ label: 'Requested selection', value: 'incomplete' });
   if (Array.isArray(data.inventory)) {
-    const rows = data.inventory.flatMap((item) => item.targetResults ?? []);
     const ready = rows.filter((row) => row.content === 'satisfied').length;
     const pending = rows.filter((row) => row.content === 'drifted' || row.content === 'absent').length;
     const conflict = rows.filter((row) => row.content === 'conflict').length;
@@ -127,14 +131,12 @@ export const pluginStatusView: ViewProjector = (result, options) => {
     if (!data.inventory.length) sections.push({ blocks: [{ kind: 'note', tone: 'muted', text: 'No requested plugins.' }] });
   } else if (data.inventory === null) summary.push({ label: 'Inventory', value: 'unconfirmed' });
   if (data.allSatisfied === false || data.allSatisfied === null) summary.push({ label: 'All satisfied', value: data.allSatisfied === null ? 'unknown' : 'no' });
-  if (data.extraObserved?.length) {
-    // Extra observations have no execution, requirement, or component-delivery claim.
-    const rows = data.extraObserved.map((item): PublicTargetResult => ({ ...item, target: item.target ?? '-',
-      execution: 'not-run', requiredBy: [], blockerCodes: [] }));
-    const observed = targetSections(result, rows, options, 'status');
+  if (extraRows.length) {
+    const observed = targetSections(result, extraRows, options, 'status');
     if (observed[0]) observed[0].title = 'Extra Observed';
     sections.push(...observed);
   }
+  sections.push(...targetDetailsTip([...rows, ...extraRows], options));
   return { summary, sections };
 };
 

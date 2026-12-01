@@ -172,7 +172,7 @@ export function renderTable(
   const remaining = options.width - columns.reduce((sum, _, index) =>
     sum + (index === flexIndex ? 0 : widths[index]!), 0) - 2 * (columns.length - 1);
   const stacked = flexIndex !== -1 && remaining < 24;
-  if (flexIndex !== -1 && !stacked) widths[flexIndex] = remaining;
+  if (flexIndex !== -1 && !stacked) widths[flexIndex] = Math.min(widths[flexIndex]!, remaining);
   const shown = columns.flatMap((col, index) => stacked && index === flexIndex ? [] : [{ col, width: widths[index]! }]);
   function padded(text: string, length: number, rendered: string, right: boolean): string {
     const pad = ' '.repeat(Math.max(0, length - stringWidth(text)));

@@ -160,6 +160,36 @@ describe('public Catalog Workspace authoring commands', () => {
       .resolves.toBe(true);
   });
 
+  it('keeps authoring verbose logs but not errors already projected into a result', async () => {
+    const root = await createRoot();
+    await runCli(['dev', 'catalog', 'create', '--workspace-root', root], { cwd: root, io: capture().io });
+    const args = ['dev', 'plugin', 'create', 'demo', '--description', 'Local example.', '--no-skills',
+      '--workspace-root', '.', '--verbose', '--no-progress'];
+    const created = capture();
+    expect(await runCli(args, { cwd: root, io: created.io })).toBe(0);
+    expect(created.stderr()).toContain('[OK] Created plugin scaffold');
+
+    for (const failing of [
+      { args, diagnostic: 'authoringFailed', text: 'plugin already exists' },
+      { args: ['dev', 'plugin', 'remove', 'missing', '--workspace-root', root, '--yes', '--verbose', '--no-progress'],
+        diagnostic: 'pluginNotFound', text: 'Plugin root is not a directory' },
+    ]) {
+      const human = capture();
+      expect(await runCli(failing.args, { cwd: root, io: human.io })).toBe(1);
+      expect(human.stdout()).toContain(`[${failing.diagnostic}]`);
+      expect(human.stdout()).toContain(failing.text);
+      expect(human.stderr()).not.toContain(failing.text);
+
+      const machine = capture();
+      expect(await runCli([...failing.args, '--json'], { cwd: root, io: machine.io })).toBe(1);
+      expect(JSON.parse(machine.stdout())).toMatchObject({
+        schemaVersion: 2, status: 'failed', diagnostics: [expect.objectContaining({ code: failing.diagnostic })],
+      });
+      expect(machine.stderr()).toContain(`${failing.diagnostic}:`);
+      expect(machine.stderr()).toContain(`[ERROR] ${failing.text}`);
+    }
+  });
+
   it('validates a canonical plugin with positional-first and options-first arguments', async () => {
     const root = await createRoot();
     await runCli(['dev', 'catalog', 'create', '--workspace-root', root], { cwd: root, io: capture().io });

@@ -310,11 +310,16 @@ export function createCliProgressController(write: (text: string) => void, downs
       ?? activities.find((entry) => entry.kind === 'target' || entry.kind === 'package');
     const fallback = activities.find((entry) => entry.kind === 'native');
     const startedAt = installs?.startedAt ?? phase?.startedAt ?? child?.startedAt ?? fallback?.startedAt;
-    if (startedAt === undefined || mode.width < 2) {
+    if (startedAt === undefined) {
       clearFrame();
       return;
     }
     const now = Date.now();
+    if (mode.width < 2) {
+      clearFrame();
+      if (mode.kind === 'tty') scheduleAt(now + mode.throttleMs);
+      return;
+    }
     const due = lastFrameAt === undefined ? startedAt + mode.delayMs : lastFrameAt + mode.throttleMs;
     if (now < due) {
       scheduleAt(due);

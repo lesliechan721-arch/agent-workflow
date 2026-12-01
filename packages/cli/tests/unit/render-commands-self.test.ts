@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
 
 describe('command and self human results', () => {
+  it('keeps a short user command name compact before its status', () => {
+    const result = commandResult('command.list', {
+      commands: [{ id: 'cmdu-demo', name: 'demo', availability: 'ready', owner: { kind: 'user' } }],
+      packages: [], orphanedPackages: [],
+    });
+    expect(renderPublicResult(result)).toContain('ID         NAME  STATUS\ncmdu-demo  demo  ✓ ready\n');
+  });
+
   it('lists plugin packages independently of empty user commands', () => {
     const result = commandResult('command.list', {
       commands: [], packages: [{ selector: 'local/tool', packageId: 'pkg_example', availability: 'ready',

@@ -1,6 +1,8 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildProgram, runCli, type CliRuntimeOptions } from '../../src/index.js';
 import { NON_RESULT_BYPASS_COMMAND_IDS, PUBLIC_RESULT_COMMAND_IDS } from '../../src/output/public-command-ids.js';
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 async function invoke(argv: string[], options: CliRuntimeOptions = {}) {
   let stdout = '';
@@ -25,10 +27,10 @@ describe('public CLI presentation boundary', () => {
   });
 
   it('moves only non-JSON diagnostics into the document before Next', async () => {
-    const human = await invoke(['plugin', 'install', '--bogus']);
+    const human = await invoke(['plugin', 'install', '--bogus', '--verbose', '--no-progress']);
     expect(human.code).toBe(2);
     expect(human.stdout).toContain('[invalidArguments]');
-    expect(human.stderr).not.toContain('invalidArguments:');
+    expect(human.stderr).toBe('');
     const machine = await invoke(['plugin', 'install', '--bogus', '--json']);
     expect(machine.code).toBe(2);
     const result = JSON.parse(machine.stdout);
@@ -36,6 +38,50 @@ describe('public CLI presentation boundary', () => {
     expect(result.diagnostics[0].code).toBe('invalidArguments');
     expect(machine.stderr).toContain('invalidArguments:');
     expect(machine.stdout.trim().split('\n')).toHaveLength(1);
+  });
+
+  it.each([
+    { args: ['source', 'sync', 'absent'], diagnostic: 'catalogGenerationSourceMissing' },
+    { args: ['plugin', 'config', 'set', 'absent/demo', 'example', '--value-json', 'true'], diagnostic: 'catalogSourceUnavailable' },
+    { args: ['source', 'sync', '目录'], diagnostic: 'catalogGenerationSourceMissing',
+      projected: 'The operation reported catalogGenerationSourceMissing.', raw: 'Catalog source "目录" is not configured.' },
+  ])('does not replay result diagnostics as human verbose logs (%j)', async ({ args, diagnostic, projected, raw }) => {
+    const message = projected ?? 'Catalog source "absent" is not configured.';
+    const human = await invoke([...args, '--verbose', '--no-progress']);
+    expect(human.code).toBe(3);
+    expect(human.stdout).toContain(`[${diagnostic}]`);
+    expect(human.stdout).toContain(message);
+    expect(human.stderr).toBe('');
+
+    const machine = await invoke([...args, '--json', '--verbose', '--no-progress']);
+    expect(machine.code).toBe(3);
+    expect(JSON.parse(machine.stdout)).toMatchObject({
+      schemaVersion: 2, status: 'blocked',
+      diagnostics: [expect.objectContaining({ code: diagnostic, message })],
+    });
+    // Preserve the legacy JSON verbose stderr contract, including its raw log.
+    expect(machine.stderr).toBe(`${diagnostic}: ${message}\n${raw ?? message}\n`);
+  });
+
+  it('retains genuine verbose runtime messages when a result diagnostic is present', async () => {
+    const { layout } = getCurrentSourceTestIsolation();
+    const result = await invoke(['plugin', 'config', 'set', 'absent/demo', 'example', '--value-json', 'true',
+      '--verbose', '--debug', '--log-file', path.join(layout.fixtureCwd, 'debug.log'), '--no-progress']);
+    expect(result.code).toBe(3);
+    expect(result.stdout).toContain('[catalogSourceUnavailable]');
+    expect(result.stderr).toContain('Debug log:');
+    expect(result.stderr).not.toContain('Catalog source "absent" is not configured.');
+  });
+
+  it('does not echo raw Commander errors in human verbose output', async () => {
+    const args = ['plugin', '--bogus', '--verbose', '--no-progress'];
+    const human = await invoke(args);
+    expect(human.code).toBe(2);
+    expect(human.stdout).toContain('Unknown option --bogus.');
+    expect(human.stderr).toBe('');
+    const machine = await invoke([...args, '--json']);
+    expect(machine.code).toBe(2);
+    expect(machine.stderr).toBe("invalidArguments: Unknown option --bogus.\nerror: unknown option '--bogus'\n");
   });
 
   it('isolates injected IO and honors explicit no-color over FORCE_COLOR', async () => {

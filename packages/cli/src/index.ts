@@ -930,7 +930,7 @@ function writeConfigReadHuman(
   }
 }
 
-export function buildProgram(options: CliRuntimeOptions = {}): Command {
+export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSink?: CliIo['stderr']): Command {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   const commandExitState = { exitCode: 0 };
@@ -938,6 +938,9 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
     ...createDefaultIo(),
     ...options.io,
   };
+  // Direct buildProgram consumers keep the legacy stderr output. runCli
+  // captures these receipt diagnostics separately from ordinary verbose logs.
+  const writeLegacyDiagnostic = legacyDiagnosticSink ?? io.stderr;
 
   const createActionContext = (
     commandName: string,
@@ -962,7 +965,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
     .exitOverride()
     .configureOutput({
       writeOut: (text) => io.stdout(text),
-      writeErr: (text) => io.stderr(text),
+      writeErr: (text) => writeLegacyDiagnostic(text),
       outputError: (text, write) => write(text),
     });
 
@@ -1448,7 +1451,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         if (error instanceof CatalogWorkspaceMissingError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         if (rawOptions.json) writeJsonReceipt(io.stdout, { command: 'plugin:test', ok: false, errors: [{ message }] });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1485,7 +1488,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         if (error instanceof CatalogWorkspaceMissingError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         if (rawOptions.json) writeJsonReceipt(io.stdout, { command: 'plugin:build', ok: false, errors: [{ message }] });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1539,7 +1542,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (rawOptions.json) writeJsonReceipt(io.stdout, { command: 'catalog:init', ok: false, errors: [{ message }] });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1573,7 +1576,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         if (error instanceof CatalogWorkspaceMissingError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         if (rawOptions.json) writeJsonReceipt(io.stdout, { command: 'catalog:version', ok: false, errors: [{ message }] });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1603,7 +1606,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         if (error instanceof CatalogWorkspaceMissingError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         if (rawOptions.json) writeJsonReceipt(io.stdout, { command: 'catalog:build', ok: false, errors: [{ message }] });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1623,7 +1626,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (rawOptions.json) writeJsonReceipt(io.stdout, { command: 'catalog:validate', ok: false, errors: [{ message }] });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1697,7 +1700,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
           ],
         });
         if (rawOptions.json) writeJsonReceipt(io.stdout, failure);
-        writeLine(io.stderr, failure.message);
+        writeLine(writeLegacyDiagnostic, failure.message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1759,7 +1762,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
           ],
         });
         if (rawOptions.json) writeJsonReceipt(io.stdout, { ...failure, ...(error instanceof CatalogPublicationApplyFailure ? { overallState: 'partial', ...error.outcome } : {}) });
-        writeLine(io.stderr, failure.message);
+        writeLine(writeLegacyDiagnostic, failure.message);
         commandExitState.exitCode = 1;
       }
     });
@@ -1890,7 +1893,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         errors: [{ code: failure.code ?? failure.name ?? 'catalogSourceMutationFailed', message }],
       });
     }
-    writeLine(io.stderr, message);
+    writeLine(writeLegacyDiagnostic, message);
     commandExitState.exitCode = 1;
   };
 
@@ -1916,7 +1919,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         errors: [{ code: catalogGenerationErrorCode(error), message }],
       });
     }
-    writeLine(io.stderr, message);
+    writeLine(writeLegacyDiagnostic, message);
     commandExitState.exitCode = 1;
   };
 
@@ -1966,7 +1969,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
           env,
           [cwd],
         ));
-    writeLine(io.stderr, message);
+    writeLine(writeLegacyDiagnostic, message);
     commandExitState.exitCode = failure.code === 'invalidArguments' ? 2
       : ['configSchemaUnavailable', 'schemaUnavailable', 'configUnavailable', 'requiredConfigMissing'].includes(failure.code) ? 3 : 1;
   };
@@ -2161,7 +2164,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         });
         if (rawOptions.json) writeJsonReceipt(io.stdout, { ...receipt, impact: preview?.references ?? null, confirmation: sourceConfirmation(id, rawOptions.yes, preview) });
         else writeLine(io.stdout, `Catalog source ${id} added.`);
-        for (const diagnostic of receipt.errors) writeLine(io.stderr, `Warning: ${diagnostic.message}`);
+        for (const diagnostic of receipt.errors) writeLine(writeLegacyDiagnostic, `Warning: ${diagnostic.message}`);
       } catch (error) {
         await writeCatalogSourceFailure(
           'catalog:source:add',
@@ -2259,7 +2262,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         });
         if (rawOptions.json) writeJsonReceipt(io.stdout, { ...receipt, impact: preview.references, confirmation: sourceConfirmation(id, rawOptions.yes, preview) });
         else writeLine(io.stdout, `Catalog source ${id} updated.`);
-        for (const diagnostic of receipt.errors) writeLine(io.stderr, `Warning: ${diagnostic.message}`);
+        for (const diagnostic of receipt.errors) writeLine(writeLegacyDiagnostic, `Warning: ${diagnostic.message}`);
       } catch (error) {
         await writeCatalogSourceFailure(
           'catalog:source:update',
@@ -2331,7 +2334,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
           entries: [],
           errors: [{ code: catalogStoreErrorCode(error), message }],
         });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -2379,7 +2382,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
           reclaimableBytes: null,
           deletedBytes: 0,
         });
-        writeLine(io.stderr, message);
+        writeLine(writeLegacyDiagnostic, message);
         commandExitState.exitCode = 1;
       }
     });
@@ -2912,7 +2915,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
       commandExitState.exitCode = result.ok ? 0 : 1;
     });
 
-  configurePublicCommands(program, options, io, commandExitState);
+  configurePublicCommands(program, options, io, commandExitState, writeLegacyDiagnostic);
   Object.assign(program, { __awCommandExitState: commandExitState });
   return program;
 }
@@ -3002,7 +3005,7 @@ function commandId(command: Command): string {
   return names.join('.');
 }
 
-function configurePublicCommands(program: Command, options: CliRuntimeOptions, io: CliIo, exit: { exitCode: number }): void {
+function configurePublicCommands(program: Command, options: CliRuntimeOptions, io: CliIo, exit: { exitCode: number }, writeLegacyDiagnostic: CliIo['stderr']): void {
   const find = (parent: Command, name: string): Command => {
     const result = parent.commands.find((entry) => entry.name() === name);
     if (!result) throw new Error(`Missing registered command: ${name}`);
@@ -3099,13 +3102,22 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
           tokens.push('--workspace-root', workspace.workspaceRoot);
         }
         let protocol = '';
-        let scriptDiagnostics = '';
-        exit.exitCode = await runAuthoringCliAdapter(tokens, { ...options, interactive: false, io: { stdout: (text) => { if (hasProtocol) protocol += text; else io.stderr(text); }, stderr: (text) => { scriptDiagnostics += text; io.stderr(text); } } });
-        if (hasProtocol && protocol.trim()) {
+        const scriptStderr: string[] = [];
+        exit.exitCode = await runAuthoringCliAdapter(tokens, { ...options, interactive: false, io: {
+          stdout: (text) => { if (hasProtocol) protocol += text; else io.stderr(text); },
+          stderr: (text) => { scriptStderr.push(text); },
+        } });
+        const hasReceipt = hasProtocol && Boolean(protocol.trim());
+        // A failed fallback receipt incorporates the script's stderr as its
+        // diagnostic. remove-plugin also mirrors its JSON failure on stderr.
+        const writeScriptStderr = exit.exitCode !== 0 && (!hasReceipt || id === 'dev.plugin.remove')
+          ? writeLegacyDiagnostic : io.stderr;
+        for (const text of scriptStderr) writeScriptStderr(text);
+        if (hasReceipt) {
           let value: unknown;
           try { value = JSON.parse(protocol); } catch { throw new Error('The authoring tool returned invalid structured output.'); }
           io.result?.(value);
-        } else io.result?.({ ok: exit.exitCode === 0, pluginName: raw.plugin ?? selected.args[0], workspaceRoot: raw.workspaceRoot ?? options.cwd, ...(exit.exitCode ? { errors: [{ code: 'authoringFailed', message: scriptDiagnostics.trim() || 'The authoring tool did not complete.' }] } : {}) });
+        } else io.result?.({ ok: exit.exitCode === 0, pluginName: raw.plugin ?? selected.args[0], workspaceRoot: raw.workspaceRoot ?? options.cwd, ...(exit.exitCode ? { errors: [{ code: 'authoringFailed', message: scriptStderr.join('').trim() || 'The authoring tool did not complete.' }] } : {}) });
       });
       if (!cmd.options.some((option) => option.long === '--json')) cmd.option('-j, --json', 'Output one JSON result');
       const json = cmd.options.find((option) => option.long === '--json')!;
@@ -3207,12 +3219,13 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const awArgs = delimiter < 0 ? argv : argv.slice(0, delimiter);
   const context = createCliExecutionContext({ ...options, io });
   let receipt: unknown;
-  const stderr: string[] = [];
+  const stderr: Array<{ kind: 'log' | 'legacy-diagnostic'; text: string }> = [];
+  const bufferLog = (text: string): void => { stderr.push({ kind: 'log', text }); };
   const progress = createCliProgressController(io.stderr, options.reporter);
   const commandOptions: CliRuntimeOptions = { ...options, interactive: false, reporter: progress.reporter, io: {
-    stdout: (text) => { stderr.push(text); }, stderr: (text) => { stderr.push(text); }, result: (value) => { receipt = value; },
+    stdout: bufferLog, stderr: bufferLog, result: (value) => { receipt = value; },
   } };
-  const program = buildProgram(commandOptions);
+  const program = buildProgram(commandOptions, (text) => { stderr.push({ kind: 'legacy-diagnostic', text }); });
   const presentation = scanPresentation(program, awArgs);
   const json = presentation.json;
   const verbose = presentation.verbose || options.diagnostics?.verbose === true;
@@ -3262,7 +3275,11 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       verbose, color: capabilities.colorStdout, tty: capabilities.stdoutIsTty, width: capabilities.stdoutColumns,
     }));
     if (json) for (const diagnostic of result.diagnostics) io.stderr(`${diagnostic.code}: ${diagnostic.message}\n`);
-    if (json ? options.diagnostics?.verbose || awArgs.includes('--verbose') : verbose) for (const line of stderr) io.stderr(`${safePublicMessage(line.trim())}\n`);
+    if (json ? options.diagnostics?.verbose || awArgs.includes('--verbose') : verbose) {
+      for (const { kind, text } of stderr) {
+        if (json || (kind === 'log' && text.trim())) io.stderr(`${safePublicMessage(text.trim())}\n`);
+      }
+    }
     return interruption.cleanupFailed ? 1 : interruption.exitCode ?? publicExitCode(result, invalid);
   };
   if (presentation.version) return emit(commandResult('version', { version: resolveCliVersion(), resultSchemaVersion: CLI_OUTPUT_SCHEMA_VERSION }));
@@ -3424,7 +3441,19 @@ export async function main(
 }
 
 export function runExecutableCli(): void {
-  void withNativeCliInterruption(() => main()).then((exitCode) => {
+  const stderr = process.stderr;
+  let stderrClosed = false;
+  // Standard streams can emit EPIPE asynchronously without becoming
+  // non-writable. A disappearing diagnostic/progress reader must not
+  // invalidate the command's stdout or domain outcome.
+  stderr.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') throw error;
+    stderrClosed = true;
+  });
+  void withNativeCliInterruption(() => main(undefined, {
+    promptOutputSink: stderr,
+    io: { stderr: (text) => { if (!stderrClosed) stderr.write(text); } },
+  })).then((exitCode) => {
     if (exitCode !== 0) {
       process.exitCode = exitCode;
     }

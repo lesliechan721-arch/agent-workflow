@@ -5,7 +5,7 @@ import type { DeploymentPreferences } from '../../../intent/deployment-preferenc
 import type { PublicCommandProducerResult } from '../../public-result.js';
 import type { NativeToolChange } from '../../../utils/native-tool-review.js';
 import type { CellValue, DocumentSection, KeyValue, ViewProjector } from '../document.js';
-import { commandPackageSections, nativeToolSections, remainingTargetSections, targetSections } from '../shared.js';
+import { commandPackageSections, nativeToolSections, remainingTargetSections, targetDetailsTip, targetSections } from '../shared.js';
 
 interface TargetData {
   scope?: Scope;
@@ -88,7 +88,8 @@ export const targetsView: ViewProjector = (result, options) => {
   // The projection includes the apply receipt on the top level as well as in
   // apply. Select the executed receipt exactly once, rather than duplicate it.
   const execution = data.apply ?? data;
-  sections.push(...targetSections(result, execution.targetResults ?? [], options, 'lifecycle'),
+  const rows = execution.targetResults ?? [];
+  sections.push(...targetSections(result, rows, options, 'lifecycle'), ...targetDetailsTip(rows, options),
     ...commandPackageSections(execution.commandResults ?? [], options), ...nativeToolSections(execution.nativeToolChanges ?? []),
     ...remainingTargetSections(execution.remainingTargets ?? []));
   return { summary, sections };
