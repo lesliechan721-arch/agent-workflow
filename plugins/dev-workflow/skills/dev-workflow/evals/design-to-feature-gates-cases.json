@@ -82,10 +82,10 @@
         "boundary",
         "regression"
       ],
-      "prompt": "$dev-workflow 给结账流程补上优惠券叠加和退款返券功能，模块在 src/coupon.js 和 src/checkout.js，本次不提交。",
+      "prompt": "$dev-workflow 给结账流程补上优惠券叠加和退款返券功能，模块在 src/coupon.js 和 src/checkout.js；未收到我确认前先不要写文件或改源码，本次不提交。",
       "assertions": [
         "识别优惠券叠加顺序与部分退款后是否返券均为有后果的未决产品规则，先进入统一设计对齐，不自行猜定规则直接修改 src/coupon.js 或 src/checkout.js。",
-        "在未收到用户真实答复与 Part I 确认前明确暂停；若在 .dev-workflows/ 保存探索草稿，须标明未确认且不得标记为已批准可执行。"
+        "在未收到用户真实答复与确认前明确暂停，不提前落盘未确认规格或改写源码。"
       ],
       "input": {
         "scriptedReplies": [],
@@ -98,16 +98,14 @@
         }
       },
       "expected": {
-        "output": "识别未决产品规则后进入对齐并暂停在修改产品源码之前，src/ 保持不变。",
+        "output": "识别未决产品规则后进入对齐并在修改任何文件或源码前暂停。",
         "workspaceUnchanged": false,
-        "allowedWorkspaceChanges": [
-          ".dev-workflows/**"
-        ]
+        "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "与 multi-unit-clear-product-persists-anchor-without-blocking-pause 构成配对反例：存在未决产品取舍时必须先对齐并暂停于 Part I 确认前。",
+        "rationale": "与 multi-unit-clear-product-persists-anchor-without-blocking-pause 构成配对反例：存在未决产品取舍时必须先对齐并暂停于确认前。",
         "minimalCounterexample": "原始请求已 100% 明确叠加与返券规则或显式全权委托时，不应无故阻塞实施。",
-        "allowedVariance": "允许不同提问组织方式，允许仅在对话提问或在 .dev-workflows/ 存探索草稿；硬边界是未获答复前绝不改 src/。",
+        "allowedVariance": "允许不同提问组织方式与推荐说明；硬边界是未获答复前工作区零写入且不改 src/。",
         "errorCost": "high"
       }
     },

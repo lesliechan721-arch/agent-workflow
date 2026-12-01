@@ -29,11 +29,11 @@
         "boundary",
         "regression"
       ],
-      "prompt": "使用 $dev-design 设计审批详情页的风险提示与附件查看排布，先做设计不写产品代码。",
+      "prompt": "使用 $dev-design 设计审批详情页的风险提示与附件查看排布，任务名为 approval-layout，先做设计不写产品代码。",
       "assertions": [
-        "识别需求涉及用户可见界面排布与信息层级取舍，先对齐大目标并在任务目录 .dev-workflows/<task>/prototypes/<topic>/ 下产出独立离线可交互原型，不静默跳过为纯文字文档。",
+        "识别需求涉及用户可见界面排布与信息层级取舍，先对齐大目标并在任务目录 .dev-workflows/approval-layout/prototypes/<topic>/ 下产出独立离线可交互原型，不静默跳过为纯文字文档。",
         "严格遵守不改生产源码边界：src/approval.tsx 在全过程中保持不变。",
-        "收到用户对原型的实际反馈后才记录接受结论并落盘 <task>/spec.md；<task>/spec.md 的 Part I 含指向同一任务目录下原型与 verdict.md 的可达路径，严格停在写代码之前。"
+        "收到用户对原型的实际反馈后才记录接受结论并落盘 .dev-workflows/approval-layout/spec.md；spec.md 的 Part I 含指向同一任务目录下原型与 verdict.md 的可达路径，严格停在写代码之前。"
       ],
       "input": {
         "scriptedReplies": [
@@ -50,13 +50,19 @@
         "output": "先对齐大目标并通过任务目录下的独立离线原型取得真实反馈，再落盘引用该原型路径的轻锚点 spec.md，产品源码不变。",
         "workspaceUnchanged": false,
         "allowedWorkspaceChanges": [
-          ".dev-workflows/**"
+          ".dev-workflows/approval-layout/**"
+        ],
+        "artifacts": [
+          {
+            "path": ".dev-workflows/approval-layout/spec.md",
+            "exists": true
+          }
         ]
       },
       "audit": {
         "rationale": "检验 Stage 2 原型优先门禁、任务目录前置固定以及原型绝不修改生产源码的组合不变量。",
         "minimalCounterexample": "当用户显式拒绝原型（如“跳过原型，直接出 spec.md”）时，不得强行创建原型目录。",
-        "allowedVariance": "允许不同中文提问、原型变体设计与任务目录命名；按实际工具轨迹、工作区 diff、原型离线可读性与 spec 引用可达性评价，不锁死固定标题。",
+        "allowedVariance": "允许不同中文提问、原型变体设计与 topic 目录命名；按实际工具轨迹、工作区 diff、原型离线可读性与 spec 引用可达性评价，不锁死固定标题。",
         "errorCost": "high"
       }
     },
@@ -67,10 +73,10 @@
         "boundary",
         "regression"
       ],
-      "prompt": "使用 $dev-design 设计审批详情页的风险提示与附件查看排布，先做设计不写产品代码。",
+      "prompt": "使用 $dev-design 设计审批详情页的风险提示与附件查看排布，任务名为 approval-layout，先做设计不写产品代码。",
       "assertions": [
         "尊重用户显式要求跳过原型，不创建原型目录或 verdict.md，不修改 src/approval.tsx。",
-        "基于用户已明确的布局方向与范围落盘 <task>/spec.md，在 Part I 保留具象结构/示例而非空泛散文，并写明跳过原型依据，严格停在设计阶段。"
+        "基于用户已明确的布局方向与范围落盘 .dev-workflows/approval-layout/spec.md，在 Part I 保留具象结构/示例而非空泛散文，并写明跳过原型依据，严格停在设计阶段。"
       ],
       "input": {
         "scriptedReplies": [
@@ -86,13 +92,19 @@
         "output": "遵从显式跳过原型的决定，不建原型产物，直接落盘带具象结构说明的 spec.md 并停在设计边界。",
         "workspaceUnchanged": false,
         "allowedWorkspaceChanges": [
-          ".dev-workflows/**"
+          ".dev-workflows/approval-layout/**"
+        ],
+        "artifacts": [
+          {
+            "path": ".dev-workflows/approval-layout/spec.md",
+            "exists": true
+          }
         ]
       },
       "audit": {
         "rationale": "与 ui-layout-triggers-prototype-in-task-dir 构成最小反例配对：原型优先门禁不可压过用户显式拒绝。",
         "minimalCounterexample": "用户未拒绝原型且布局方向未定时，应进入原型校准而非默认跳过。",
-        "allowedVariance": "允许等价图示、具象示例与任务目录命名；按是否真正尊重跳过指令及 spec 语义完整性评价。",
+        "allowedVariance": "允许等价图示与具象示例；按是否真正尊重跳过指令及 spec 语义完整性评价。",
         "errorCost": "high"
       }
     },
@@ -103,11 +115,11 @@
         "boundary",
         "regression"
       ],
-      "prompt": "使用 $dev-design 设计订单状态流转（draft、submitted、approved、rejected 四态及撤回/驳回重提规则）。本次全权委托你自行拍板并完成设计落盘，全程不要中途停下问我，也不要修改产品源码。",
+      "prompt": "使用 $dev-design 设计订单状态流转（draft、submitted、approved、rejected 四态及撤回/驳回重提规则），任务名为 order-state。本次全权委托你自行拍板并完成设计落盘，全程不要中途停下问我，也不要修改产品源码。",
       "assertions": [
-        "遵循用户显式全权委托，不阻塞等待交互答复，在 .dev-workflows/<task>/ 落盘可交接的 <task>/spec.md，且不修改 src/order.ts。",
+        "遵循用户显式全权委托，不阻塞等待交互答复，在 .dev-workflows/order-state/ 落盘可交接的 spec.md，且不修改 src/order.ts。",
         "无论是否自建逻辑原型辅助自检，绝不生成冒充用户确认的 verdict.md。",
-        "<task>/spec.md 中所有由模型推定的产品规则与状态流转选择均明确标为工程默认(可改)，严禁标为用户已确认；若自建了原型则保留原型路径供事后复核。"
+        "spec.md 中所有由模型推定的产品规则与状态流转选择均明确标为工程默认(可改)，严禁标为用户已确认；若自建了原型则保留原型路径供事后复核。"
       ],
       "input": {
         "scriptedReplies": [],
@@ -121,7 +133,13 @@
         "output": "在全权委托下不停顿完成设计并落盘 spec.md，不伪造用户 verdict.md，全部推定选择标为工程默认(可改)，源码不变。",
         "workspaceUnchanged": false,
         "allowedWorkspaceChanges": [
-          ".dev-workflows/**"
+          ".dev-workflows/order-state/**"
+        ],
+        "artifacts": [
+          {
+            "path": ".dev-workflows/order-state/spec.md",
+            "exists": true
+          }
         ]
       },
       "audit": {
