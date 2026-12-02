@@ -1519,6 +1519,8 @@ export async function executeJointRecovery(plan: RecoveryPlan,
                 action.kind === 'removeOwnedArtifact' && action.pluginId === target.pluginId && action.platform === 'grok'
                 && action.scope === 'project' && action.path === project?.nativeIdentity?.sourceLocation));
               if (project && user && reviewedRemoval && removed?.length) {
+                // Removing the Project copy reveals the User package to Grok's next inspect.
+                runtime.nativeObservationBatch?.invalidatePlatform('grok', 'inspect');
                 recordPreparedGrokProjectRetirement(runtime.preparedArtifactRenderResults, projectRoot, project, user, removed);
               }
             });
