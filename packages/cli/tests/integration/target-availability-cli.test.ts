@@ -95,6 +95,39 @@ ${owner === 'host' ? `process.once(${JSON.stringify(signal)}, () => writeFileSyn
     },
   );
 
+  // A TTY can draw progress during a filesystem-only phase with no
+  // detached native child; the existing owner must still clear the line.
+  it.skipIf(process.platform === 'win32').each(['SIGINT', 'SIGTERM'] as const)(
+    'clears registered progress on %s without a native child', async (signal) => {
+      const { env, layout } = getCurrentSourceTestIsolation();
+      const entry = new URL('../../dist/src/utils/native-cli-interruption.js', import.meta.url).href;
+      const script = [
+        'import { registerBeforeSignalExit, withNativeCliInterruption } from ' + JSON.stringify(entry) + ';',
+        "withNativeCliInterruption(() => {",
+        "  registerBeforeSignalExit(() => process.stderr.write('cleared'));",
+        "  process.stdout.write('ready');",
+        "  setTimeout(() => process.exit(98), 5000);",
+        "});",
+      ].join(' ');
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: layout.fixtureCwd, env, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stderr = '', stdout = '';
+      child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+      child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+      const exited = once(child, 'close');
+      try {
+        await vi.waitFor(() => expect(stdout).toBe('ready'));
+        child.kill(signal);
+        expect(await exited).toEqual([null, signal]);
+        expect(stderr).toBe('cleared');
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await exited;
+      }
+    },
+  );
+
   it('lists all targets and requires force only for unavailable additions', async () => {
     const isolated = getCurrentSourceTestIsolation();
     const cwd = isolated.layout.fixtureCwd;

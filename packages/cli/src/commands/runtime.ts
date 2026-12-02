@@ -196,7 +196,7 @@ export interface CliExecutionContextInput extends CommandExecutionContextInput {
   cwd?: string;
   io?: Partial<CliIo>;
   stdin?: NodeJS.ReadableStream;
-  stdout?: { isTTY?: boolean };
+  stdout?: { isTTY?: boolean; columns?: number };
   promptOutputSink?: CliPromptOutputSink;
   tuiRunner?: TuiRunner;
 }
@@ -204,6 +204,7 @@ export interface CliExecutionContextInput extends CommandExecutionContextInput {
 export interface CliPromptOutputSink {
   write: (text: string) => unknown;
   isTTY?: boolean;
+  columns?: number;
 }
 
 interface ReporterRoute {

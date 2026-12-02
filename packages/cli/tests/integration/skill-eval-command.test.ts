@@ -1185,7 +1185,8 @@ describe('aw dev eval commands', () => {
       expect(await runCli([
         'skill', 'eval', command,
       ], { cwd: fixture.root, env: fixture.env, io: removedCommand.io })).toBe(2)
-      expect(removedCommand.stderr()).toMatch(/unknown command/iu)
+      expect(removedCommand.stdout()).toMatch(/\[invalidArguments\] Unknown command/iu)
+      expect(removedCommand.stderr()).not.toMatch(/unknown command/iu)
     }
   }, 20_000)
 })

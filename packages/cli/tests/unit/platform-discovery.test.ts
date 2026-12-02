@@ -188,7 +188,10 @@ describe('read-only target discovery and production selection', () => {
     expect(result.status).toBe('success');
     expect((result.data as { availability: unknown[] }).availability).toHaveLength(PLATFORM_TARGETS.length);
     const text = renderPublicResult(result);
-    expect(text).toContain('GitHub Copilot CLI'); expect(text).toContain('clientVersionUnsupported');
+    expect(text).toContain('GitHub Copilot CLI'); expect(renderPublicResult(result, true)).toContain('clientVersionUnsupported');
+    expect(text).not.toContain('targetResults: none');
+    expect(text).not.toContain(ctx.env.PATH!);
+    expect(renderPublicResult(result, true)).toContain(ctx.env.PATH!);
     expect(text).not.toContain('must not be exposed');
     expect((await observePreferences({ ...ctx, scope: 'user' })).state).toBe('absent');
   });

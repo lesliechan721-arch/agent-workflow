@@ -39,7 +39,8 @@ describe('public plugin and Skill scaffolds', () => {
       const rejected = await execute(['dev', 'plugin', 'create', 'removed-apps', '--description',
         'Removed Apps entry.', '--no-skills', option, '--workspace-root', root]);
       expect(rejected.exitCode).toBe(2);
-      expect(rejected.stderr).toMatch(/unknown option.*--with-apps/iu);
+      expect(rejected.stdout).toMatch(/unknown option.*--with-apps/iu);
+      expect(rejected.stderr).not.toMatch(/unknown option.*--with-apps/iu);
       expect(await fs.pathExists(path.join(root, 'plugins', 'removed-apps'))).toBe(false);
     }
     const created = await execute(['dev', 'plugin', 'create', 'source-scaffold', '--description',
@@ -90,7 +91,8 @@ describe('public plugin and Skill scaffolds', () => {
     const beforeDuplicate = await fs.readFile(manifestPath, 'utf8');
     const duplicate = await execute(addArgs);
     expect(duplicate.exitCode).toBe(1);
-    expect(duplicate.stderr).toContain('Skill already exists');
+    expect(duplicate.stdout).toContain('Skill already exists');
+    expect(duplicate.stderr).not.toContain('Skill already exists');
     expect(await fs.readFile(manifestPath, 'utf8')).toBe(beforeDuplicate);
     expect(await fs.readFile(path.join(pluginRoot, 'README.md'), 'utf8')).toBe(readmeBefore);
     expect(await fs.readFile(marketplacePath, 'utf8')).toBe(marketplaceBefore);

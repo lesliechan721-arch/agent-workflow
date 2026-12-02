@@ -81,7 +81,7 @@ describe('Catalog static status CLI', () => {
       cwd: root,
       io: human.io,
     })).toBe(0);
-    expect(human.stdout()).toContain('Snapshot: absent');
+    expect(human.stdout()).toMatch(/Snapshot\s+absent/u);
     expect(human.stdout()).not.toContain('Publication');
   });
 

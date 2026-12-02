@@ -172,7 +172,8 @@ describe('platform configuration CLI', () => {
     const blockedText = createCapturedCliIo();
     expect(await runCli(set, { cwd: f.cwd, env: f.env, io: blockedText.io, interactive: false })).toBe(3);
     expect(blockedText.readStdout()).toContain('BLOCKED');
-    expect(blockedText.readStderr()).toContain('configPlatformNotEnabled');
+    expect(blockedText.readStdout()).toContain('configPlatformNotEnabled');
+    expect(blockedText.readStderr()).not.toContain('configPlatformNotEnabled');
     const getText = createCapturedCliIo();
     expect(await runCli([...prefix, 'get', selector, 'cursorOnly', '--platform', 'cursor'],
       { cwd: f.cwd, env: f.env, io: getText.io, interactive: false })).toBe(0);

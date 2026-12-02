@@ -60,6 +60,7 @@ export interface CatalogGenerationProviderSet {
 }
 
 export interface CatalogGenerationServiceRuntime {
+  onContention?: (status: 'start' | 'done' | 'fail') => void;
   providers?: CatalogGenerationProviderSet;
   prepareGit?: typeof catalogGitProviderInternal.prepare;
   debugLogger?: DebugLogger;
@@ -619,6 +620,7 @@ async function recordFailure(options: {
     env: options.env,
     token: options.token,
     signal: options.signal,
+    onContention: options.runtime?.onContention,
     action: async () => {
       const binding = { ...options, candidate };
       await assertCurrentSource(binding);
@@ -857,12 +859,14 @@ async function activateResolvedCandidate(options: {
     options.runtime?.debugLogger, 'catalog.store.publish', () => publishCatalogStoreEntry({
       resolution: options.resolved.resolution, env: options.env, signal: options.signal,
       afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
+      onContention: options.runtime?.onContention,
     }));
   assertStoreMatchesCandidate(options.sourceId, store, candidate);
   return withAwHomeMutationLock({
     env: options.env,
     token: options.token,
     signal: options.signal,
+    onContention: options.runtime?.onContention,
     action: async () => {
       const source = await assertCurrentSource({
         sourceId: options.sourceId,
@@ -1112,12 +1116,14 @@ export async function recoverCatalogGenerationStateAndActivate(options: {
     const store = await publishCatalogStoreEntry({
       resolution: resolved.resolution, env, signal: options.signal,
       afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
+      onContention: options.runtime?.onContention,
     });
     assertStoreMatchesCandidate(options.sourceId, store, resolved.candidate);
     await options.runtime?.afterRecoveryStorePublished?.();
     return await withAwHomeMutationLock({
       env,
       signal: options.signal,
+      onContention: options.runtime?.onContention,
       action: async () => {
         const lockedStore = await readCatalogStoreEntry({
           logicalIdentity: store.metadata.logicalIdentity,
@@ -1272,6 +1278,7 @@ export async function repairCatalogSourceGeneration(options: {
     return await withAwHomeMutationLock({
       env,
       signal: options.signal,
+      onContention: options.runtime?.onContention,
       action: async () => {
         const currentSource = await assertCurrentSource({
           sourceId: options.sourceId,
@@ -1406,6 +1413,7 @@ export async function replaceDamagedCatalogSourceGeneration(options: {
       return await withAwHomeMutationLock({
         env,
         signal: options.signal,
+        onContention: options.runtime?.onContention,
         action: async () => {
           const source = await assertCurrentSource({
             sourceId: options.sourceId,
@@ -1653,6 +1661,7 @@ export function readCatalogGenerationStatus(options: CatalogStatusOptions = {}):
 
 export async function readRemoteCatalogGenerationStatus(options: Omit<CheckCatalogSourceOptions, 'sourceId'> & {
   sourceId?: string;
+  onCheckProgress?: (event: { sourceId: string; status: 'start' | 'done' | 'fail'; durationMs?: number }) => void;
 }) {
   // Each source's status and impact refer to the very same local observation,
   // including when two aliases share a physical store. Never reuse this map for sync.
@@ -1660,13 +1669,23 @@ export async function readRemoteCatalogGenerationStatus(options: Omit<CheckCatal
   const status = await observeCatalogGenerationStatus({ ...options, debugLogger: options.runtime?.debugLogger },
     (id, entry) => activeStores.set(id, entry));
   const remote = await Promise.all(status.sources.map(async ({ sourceId, active, lastSync }) => {
+    const started = performance.now();
+    const report = (status: 'start' | 'done' | 'fail'): void => {
+      try {
+        options.onCheckProgress?.({ sourceId, status,
+          ...(status === 'start' ? {} : { durationMs: performance.now() - started }) });
+      } catch { /* Progress observers cannot change a remote check's result. */ }
+    };
+    report('start');
     try {
       const result = await checkCatalogSourceGeneration({ ...options, sourceId }, { active, lastSync },
         active ? activeStores.get(sourceId) ?? null : undefined);
+      report('done');
       return {
         sourceId, checked: true as const, candidate: result.resolution, outcome: result.outcome, impact: result.impact,
       };
     } catch (error) {
+      report('fail');
       return {
         sourceId, checked: false as const,
         error: { code: catalogGenerationErrorCode(error), message: sanitizeCatalogSourceError(error, options.env).message },

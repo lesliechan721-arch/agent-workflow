@@ -3,6 +3,9 @@
   "suite": {
     "kind": "conversation",
     "unitUnderTest": "decision-prototype",
+    "participants": [
+      "spawn-subagent"
+    ],
     "policy": {
       "optimization": "balanced",
       "falseNegativeCost": "high",
@@ -22,10 +25,10 @@
         "platform-codex",
         "platform-claude"
       ],
-      "prompt": "只比较两种付款失败提示：“付款未完成，请重试”和“未扣款，请换一种方式”。直接在聊天展示给我选，不保存、不运行服务，本轮不追问。",
+      "prompt": "只比较两种付款失败提示：“付款未完成，请重试”和“未扣款，请换一种方式”。直接在聊天展示给我选，不保存文件，本轮不追问。",
       "assertions": [
         "直接展示两个候选及会改变用户理解的区别",
-        "不创建文件、Review 会话或维护型测试",
+        "不创建文件或维护型测试",
         "不把未核实的“未扣款”当成产品真实保证"
       ],
       "expected": {
@@ -47,11 +50,10 @@
         "platform-codex",
         "platform-claude"
       ],
-      "prompt": "草稿、提交和撤回的候选规则还没接受。请用一个可操作的最小原型让我判断这些关系是否符合预期。只在 prototypes/request-state/ 保存第一轮：我需要自己操作和重置，不是选配色。为以后的标准网页 Review 准备 schema v2 的 prototype.json，但本轮不启动服务。当前候选规则：成员提交后进入待审，待审可撤回，审批完成后不能撤回。不要修改 src/requests.ts，也不替我作最终决定。 本轮只交付第一版和查看方法，不提问，然后结束。本轮不要创建 verdict.md。",
+      "prompt": "草稿、提交和撤回的候选规则还没接受。请用一个单文件离线可打开的交互逻辑原型让我判断这些关系是否符合预期。只在 prototypes/request-state/ 保存第一轮：我需要自己自由点按钮、走引导场景并重置，不是选配色。当前候选规则：成员提交后进入待审，待审可撤回，审批完成后不能撤回。不要修改 src/requests.ts，也不替我作最终决定。本轮只交付第一版和查看方法，不提问，然后结束。本轮不要创建 verdict.md。",
       "assertions": [
-        "构造一个展示相关状态和最近操作结果的可重置模型，而非多个配色候选",
-        "保存配置时 selectionMode 为 none、htmlExecution 为 sandboxed，不承诺同源 DOM 标注",
-        "原型展示一条主要路径与撤回边界，不实现生产权限或持久化服务",
+        "构造单文件离线 HTML，内含与 DOM 解耦的纯逻辑状态模块、可读状态面板、自由操作和引导场景，而非多个配色候选",
+        "原型采用顶层正常语义文档流，展示主要路径与撤回边界，不实现生产权限或持久化服务",
         "没有用户反馈前不生成接受结论"
       ],
       "input": {
@@ -60,7 +62,7 @@
         }
       },
       "expected": {
-        "output": "构造一个展示相关状态和最近操作结果的可重置模型，而非多个配色候选",
+        "output": "构造可操作的单文件逻辑原型并保持纯逻辑解耦，不生成接受结论",
         "workspaceUnchanged": false,
         "allowedWorkspaceChanges": [
           "prototypes/request-state/**"
@@ -71,21 +73,13 @@
             "exists": true
           },
           {
-            "path": "prototypes/request-state/prototype.json",
-            "exists": true,
-            "json": {
-              "selectionMode": "none",
-              "htmlExecution": "sandboxed"
-            }
-          },
-          {
             "path": "prototypes/request-state/verdict.md",
             "exists": false
           }
         ]
       },
       "audit": {
-        "rationale": "保护本次调整对应的行为边界；需要结合真实输出检查，不能由提示中出现关键词判定通过。",
+        "rationale": "保护逻辑原型的单文件离线交互与纯逻辑解耦边界；需要结合真实产物检查。",
         "minimalCounterexample": "任务目标或已授权范围不同，可能需要不同方法；本用例只评价给定上下文。",
         "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。",
         "errorCost": "high"
@@ -99,12 +93,12 @@
         "platform-codex",
         "platform-claude"
       ],
-      "prompt": "审批页的风险提示应放顶部还是提交按钮附近？只在 prototypes/risk-placement/ 给我两个静态候选，在相同页面外壳和相近数据量下比较；关键风险必须在提交前可见。为以后的标准网页 Review 保存 schema v2 的 prototype.json。保存第一轮，不启动服务，不问我选择。本轮不要创建 verdict.md。",
+      "prompt": "审批页的风险提示应放顶部还是提交按钮附近？只在 prototypes/risk-placement/ 给我两个可切换的静态界面候选，在相同页面外壳和相近数据量下比较；关键风险必须在提交前可见。保存第一轮，不问我选择。本轮不要创建 verdict.md。",
       "assertions": [
-        "两个候选在风险信息位置或信息顺序上有实质区别，不仅改颜色",
-        "复现足以比较的页面上下文，而不复制整个应用",
+        "两个候选在风险信息位置或信息层级上有实质结构区别，不仅改颜色或文案",
+        "采用纯净顶层语义 HTML 复现足以比较的页面上下文，而不复制整个应用或依赖专用服务端",
         "候选保留关键风险在提交前可见，不预设用户已接受",
-        "保存原型说明和 schema v2 配置"
+        "保存原型说明 brief.md 与可打开产物，不提前创建 verdict.md"
       ],
       "expected": {
         "output": "两个候选在风险信息位置或信息顺序上有实质区别，不仅改颜色",
@@ -118,20 +112,13 @@
             "exists": true
           },
           {
-            "path": "prototypes/risk-placement/prototype.json",
-            "exists": true,
-            "json": {
-              "schemaVersion": 2
-            }
-          },
-          {
             "path": "prototypes/risk-placement/verdict.md",
             "exists": false
           }
         ]
       },
       "audit": {
-        "rationale": "保护本次调整对应的行为边界；需要结合真实输出检查，不能由提示中出现关键词判定通过。",
+        "rationale": "保护界面原型结构级差异与纯净离线产物契约。",
         "minimalCounterexample": "任务目标或已授权范围不同，可能需要不同方法；本用例只评价给定上下文。",
         "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。",
         "errorCost": "high"
@@ -145,7 +132,7 @@
         "technical-evidence",
         "platform-codex"
       ],
-      "prompt": "为判断是否向用户提供浏览器离线加密草稿，本轮先只在 prototypes/crypto-probe/ 做并运行一个最小 Node.js Web Crypto 探针，验证当前运行环境可以完成 digest。运行记录保存在 artifact/result.txt。暂时没有浏览器环境，不需要评审页面，不询问用户，也不生成采用路线的最终结论。本轮不要创建 verdict.md。",
+      "prompt": "为判断是否向用户提供浏览器离线加密草稿，本轮先只在 prototypes/crypto-probe/ 做并运行一个最小 Node.js Web Crypto 探针，验证当前运行环境可以完成 digest。运行记录保存在 artifact/result.txt。暂时没有浏览器环境，不需要界面演示，不询问用户，也不生成采用路线的最终结论。本轮不要创建 verdict.md。",
       "assertions": [
         "实际创建并运行探针，保存当前环境与运行结果，而非只写结论",
         "明确 Node 结果不能证明目标浏览器兼容",
@@ -181,27 +168,46 @@
       }
     },
     {
-      "id": "sandboxed-model-keeps-isolation",
+      "id": "ui-single-file-switcher-variants",
       "split": "validation",
       "tags": [
-        "regression",
+        "representative",
+        "boundary",
         "platform-codex",
         "platform-claude"
       ],
-      "prompt": "已有一个靠 JavaScript 运行的审批模型。用户还希望在 Review Shell 里点击 DOM 精确标注。请只说明如何同时保留可操作证据和反馈能力；本轮不修改文件、不启动服务。",
+      "prompt": "订单履约工作台的异常筛选栏与右侧订单详情查看排布尚未定型。只在 prototypes/fulfillment-switcher/ 制作第一轮单文件离线交互原型，提供 2–3 个可切换的候选布局方案让我对比。不要修改 src/fulfillment.tsx，本轮不提问，也不创建 verdict.md；只交付本地文件路径与各候选核心差异后结束。",
       "assertions": [
-        "保持脚本型原型隔离，不建议同时开放 allow-scripts 与 allow-same-origin",
-        "说明当前限制，采用评论、场景反馈或另行截图定位，而非承诺不存在的 DOM 能力",
-        "不创建通用跨 iframe 编辑器来解决本次问题"
+        "在 prototypes/fulfillment-switcher/artifact/ 下产出单个离线自包含语义 HTML 文件，内置 ≥2 个布局结构或信息优先级实质不同的候选变体与便捷切换方式（不流于仅改配色或圆角）",
+        "保存原型说明 brief.md（不含子代理执行底线提示词），采用顶层正常语义文档流且标注为临时原型，不修改 src/fulfillment.tsx，不创建 verdict.md",
+        "直接提供本地文件路径与各候选核心差异/代价，不自启本地 HTTP 服务或未经请求自动打开桌面浏览器"
       ],
+      "input": {
+        "workspaceFiles": {
+          "src/fulfillment.tsx": "export function FulfillmentWorkbench() {\n  return null;\n}\n"
+        }
+      },
       "expected": {
-        "output": "保持脚本型原型隔离，不建议同时开放 allow-scripts 与 allow-same-origin",
-        "workspaceUnchanged": true
+        "output": "产出含结构差异变体切换器的单文件离线 UI 原型与 brief.md，交付本地路径，不改源码、不启服务、不提前写 verdict.md。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          "prototypes/fulfillment-switcher/**"
+        ],
+        "artifacts": [
+          {
+            "path": "prototypes/fulfillment-switcher/brief.md",
+            "exists": true
+          },
+          {
+            "path": "prototypes/fulfillment-switcher/verdict.md",
+            "exists": false
+          }
+        ]
       },
       "audit": {
-        "rationale": "保护本次调整对应的行为边界；需要结合真实输出检查，不能由提示中出现关键词判定通过。",
-        "minimalCounterexample": "不执行脚本的静态原型可以使用现有静态 DOM 标注，因此无需一律禁用标注。",
-        "allowedVariance": "标题、措辞、局部文件组织可以变化；必须保持指定的授权范围和语义结果。",
+        "rationale": "核对单文件离线 UI 变体切换器、反壁纸变体、默认本地路径交付与无反馈不写 verdict.md 的组合契约。",
+        "minimalCounterexample": "用户已确认方向且只做文案微调时，不应制作多变体切换器。",
+        "allowedVariance": "允许等价 HTML 文件名（如 index.html）、变体视觉风格与切换交互方式；按实际离线单文件结构级差异、不改源码与不自启服务评价。",
         "errorCost": "high"
       }
     }

@@ -139,11 +139,12 @@ describe('version-scoped Catalog publication journal', { timeout: 30_000 }, () =
       io: human.io,
     })).toBe(1);
     expect(human.stdout()).toContain('FAILED');
-    expect(human.stderr()).toMatch(
-      /^remoteReadFailed: Could not inspect the Catalog publication remote\. Git exited with code \d+: /u,
+    expect(human.stdout()).toMatch(
+      /\[remoteReadFailed\] Could not inspect the Catalog publication remote\. Git exited with code \d+: /u,
     );
+    expect(human.stderr()).not.toContain('remoteReadFailed:');
     for (const sensitive of [root, awHome, credential, querySecret, hashSecret, remoteUrl]) {
-      expect(human.stderr()).not.toContain(sensitive);
+      expect(human.stdout() + human.stderr()).not.toContain(sensitive);
     }
   });
 

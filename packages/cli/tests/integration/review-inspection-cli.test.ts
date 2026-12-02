@@ -136,7 +136,8 @@ describe('review inspect CLI entry', () => {
       cwd: outside,
       io: textOutput.io,
     })).toBe(0)
-    expect(textOutput.stderr()).toContain('requiredFinalMissing')
+    expect(textOutput.stdout()).toContain('requiredFinalMissing')
+    expect(textOutput.stderr()).not.toContain('requiredFinalMissing')
     expect(textOutput.stdout()).toContain('SUCCESS')
     expect(textOutput.stdout()).toContain('fixture')
     expect(textOutput.stdout()).toContain('missing')
@@ -171,7 +172,8 @@ describe('review inspect CLI entry', () => {
     for (const command of ['digest', 'publish', 'verify', 'list', 'show']) {
       const output = capture()
       expect(await runCli(['dev', 'review', command], { cwd: root, io: output.io })).not.toBe(0)
-      expect(output.stderr()).toMatch(/unknown command/iu)
+      expect(output.stdout()).toMatch(/unknown command/iu)
+      expect(output.stderr()).not.toMatch(/unknown command/iu)
     }
 
     expect(await fs.readFile(reportPath)).toEqual(report)

@@ -456,7 +456,7 @@ describe('preApply script', () => {
   );
 
   it.skipIf(process.platform === 'win32').each([
-    [false, 'cleanup-failure'], [true, 'cleanup-failure'], [true, 'wait-lock'], [true, 'wait-confirmed-lock'],
+    [false, 'cleanup-failure'], [true, 'cleanup-failure'], [true, 'wait-lock'], [true, 'prepared-before-write'],
   ] as const)(
     'returns the signal or cleanup failure exit code (public CLI: %s, stage: %s)',
     async (publicCli, stage) => {
@@ -500,8 +500,14 @@ describe('preApply script', () => {
         const result = JSON.parse(stdout);
         expect(result).toMatchObject({ command: 'plugin.install', status: 'blocked',
           diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'operationInterrupted' })]),
-          data: { changes: { requirements: 'none', outputs: 'none' } } });
-        if (stage === 'wait-confirmed-lock') expect(result.data).toMatchObject({
+          data: { changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' } } });
+        if (stage === 'wait-lock') {
+          // No plan has been prepared under the contested lock yet.
+          expect(result.data.requirements).toBeUndefined();
+          expect(result.data.targetResults).toBeUndefined();
+          expect(result.data.remainingTargets).toBeUndefined();
+        }
+        if (stage === 'prepared-before-write') expect(result.data).toMatchObject({
           targetResults: [expect.objectContaining({ target: 'generic', execution: 'not-run' })],
           remainingTargets: [{ pluginId: 'local/demo', scope: 'project', target: 'generic' }],
         });

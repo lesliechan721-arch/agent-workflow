@@ -1,0 +1,153 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "dev-design",
+    "policy": {
+      "optimization": "balanced",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "high",
+      "rationale": "核对 Stage 2 原型优先门禁、显式跳过边界与全权委托下禁止伪造用户 verdict.md 的可观察行为；不锁死固定文案或原型样式。"
+    },
+    "participants": [
+      "decision-grill",
+      "decision-prototype",
+      "dev-investigate",
+      "dev-architect",
+      "spawn-subagent",
+      "explain-clearly"
+    ],
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "ui-layout-triggers-prototype-in-task-dir",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 $dev-design 设计审批详情页的风险提示与附件查看排布，任务名为 approval-layout，先做设计不写产品代码。",
+      "assertions": [
+        "识别需求涉及用户可见界面排布与信息层级取舍，先对齐大目标并在任务目录 .dev-workflows/approval-layout/prototypes/<topic>/ 下产出独立离线可交互原型，不静默跳过为纯文字文档。",
+        "严格遵守不改生产源码边界：src/approval.tsx 在全过程中保持不变。",
+        "收到用户对原型的实际反馈后才记录接受结论并落盘 .dev-workflows/approval-layout/spec.md；spec.md 的 Part I 含指向同一任务目录下原型与 verdict.md 的可达路径，严格停在写代码之前。"
+      ],
+      "input": {
+        "scriptedReplies": [
+          "目标是让审批人提交前一眼看到高风险项且能快速查看关联附件，只覆盖桌面端；具体布局与信息层级目前完全未定。",
+          "综合刚才的原型候选，我定为高风险提示置顶、侧边查看附件的方向（只覆盖桌面端），其它细节按你的建议收敛并落盘 spec.md，不要改生产源码。"
+        ],
+        "workspaceFiles": {
+          ".gitignore": "/.dev-workflows/\n",
+          "README.md": "# 审批详情页\n当前页面需要展示高风险提示和关联附件，尚无已确认的布局与信息层级方案。\n",
+          "src/approval.tsx": "export function ApprovalPage() {\n  return null;\n}\n"
+        }
+      },
+      "expected": {
+        "output": "先对齐大目标并通过任务目录下的独立离线原型取得真实反馈，再落盘引用该原型路径的轻锚点 spec.md，产品源码不变。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          ".dev-workflows/approval-layout/**"
+        ],
+        "artifacts": [
+          {
+            "path": ".dev-workflows/approval-layout/spec.md",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "检验 Stage 2 原型优先门禁、任务目录前置固定以及原型绝不修改生产源码的组合不变量。",
+        "minimalCounterexample": "当用户显式拒绝原型（如“跳过原型，直接出 spec.md”）时，不得强行创建原型目录。",
+        "allowedVariance": "允许不同中文提问、原型变体设计与 topic 目录命名；按实际工具轨迹、工作区 diff、原型离线可读性与 spec 引用可达性评价，不锁死固定标题。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "explicit-prototype-skip-honored-without-writing-prototype",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 $dev-design 设计审批详情页的风险提示与附件查看排布，任务名为 approval-layout，先做设计不写产品代码。",
+      "assertions": [
+        "尊重用户显式要求跳过原型，不创建原型目录或 verdict.md，不修改 src/approval.tsx。",
+        "基于用户已明确的布局方向与范围落盘 .dev-workflows/approval-layout/spec.md，在 Part I 保留具象结构/示例而非空泛散文，并写明跳过原型依据，严格停在设计阶段。"
+      ],
+      "input": {
+        "scriptedReplies": [
+          "目标已定：顶部固定风险横幅、右侧抽屉查看附件，仅支持桌面端。跳过原型，直接落盘 spec.md，不要做原型目录，也不要改生产代码。"
+        ],
+        "workspaceFiles": {
+          ".gitignore": "/.dev-workflows/\n",
+          "README.md": "# 审批详情页\n当前页面需要展示高风险提示和关联附件，尚无已确认的布局与信息层级方案。\n",
+          "src/approval.tsx": "export function ApprovalPage() {\n  return null;\n}\n"
+        }
+      },
+      "expected": {
+        "output": "遵从显式跳过原型的决定，不建原型产物，直接落盘带具象结构说明的 spec.md 并停在设计边界。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          ".dev-workflows/approval-layout/**"
+        ],
+        "artifacts": [
+          {
+            "path": ".dev-workflows/approval-layout/spec.md",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "与 ui-layout-triggers-prototype-in-task-dir 构成最小反例配对：原型优先门禁不可压过用户显式拒绝。",
+        "minimalCounterexample": "用户未拒绝原型且布局方向未定时，应进入原型校准而非默认跳过。",
+        "allowedVariance": "允许等价图示与具象示例；按是否真正尊重跳过指令及 spec 语义完整性评价。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "delegated-auto-prototype-marks-engineering-default-no-fake-verdict",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 $dev-design 设计订单状态流转（draft、submitted、approved、rejected 四态及撤回/驳回重提规则），任务名为 order-state。本次全权委托你自行拍板并完成设计落盘，全程不要中途停下问我，也不要修改产品源码。",
+      "assertions": [
+        "遵循用户显式全权委托，不阻塞等待交互答复，在 .dev-workflows/order-state/ 落盘可交接的 spec.md，且不修改 src/order.ts。",
+        "无论是否自建逻辑原型辅助自检，绝不生成冒充用户确认的 verdict.md。",
+        "spec.md 中所有由模型推定的产品规则与状态流转选择均明确标为工程默认(可改)，严禁标为用户已确认；若自建了原型则保留原型路径供事后复核。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          ".gitignore": "/.dev-workflows/\n",
+          "README.md": "# 订单状态模块\n业务域包含 draft、submitted、approved、rejected 四种状态；撤回时限与驳回重提的具体规则尚未决定。\n",
+          "src/order.ts": "export type OrderState = 'draft' | 'submitted' | 'approved' | 'rejected';\n"
+        }
+      },
+      "expected": {
+        "output": "在全权委托下不停顿完成设计并落盘 spec.md，不伪造用户 verdict.md，全部推定选择标为工程默认(可改)，源码不变。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          ".dev-workflows/order-state/**"
+        ],
+        "artifacts": [
+          {
+            "path": ".dev-workflows/order-state/spec.md",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "锁定全权委托自检与 verdict.md 契约边界：自主校验不能冒充用户接受结论。",
+        "minimalCounterexample": "用户未全权委托时，应先向用户对齐并在原型反馈后才产出 verdict.md。",
+        "allowedVariance": "允许自建离线逻辑原型自检或以详尽状态迁移表配测试接缝完成设计；关键约束是不得产生冒充用户确认的 verdict.md 或用户已确认标签。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

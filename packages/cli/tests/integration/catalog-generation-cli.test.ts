@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
@@ -40,7 +43,7 @@ async function configurePathSource(root: string): Promise<NodeJS.ProcessEnv> {
 }
 
 describe('Catalog source sync CLI', () => {
-  it('honors explicit diagnostic logs for sync and remote status', async () => {
+  it('honors explicit diagnostic logs and progress for sync and remote status', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const env = await configurePathSource(path.join(isolation.layout.fixtureCwd, 'catalog-source-diagnostic-cli'));
     const commands = [
@@ -49,11 +52,21 @@ describe('Catalog source sync CLI', () => {
     ];
     for (const args of commands) {
       const logFile = path.join(isolation.layout.debugLogsDir, args[1] + '-catalog.log');
+      const phases: unknown[] = [];
+      const phase = args[1] === 'status' ? 'check-remote-source' : 'sync-source';
       const result = await runCliEntry([...args, '--debug', '--log-file', logFile, '--json'], {
         cwd: isolation.layout.fixtureCwd, env, interactive: false,
+        reporter: {
+          event: (event) => { if (event.type === 'cli:phase' && event.data?.phase === phase) phases.push(event.data); },
+          notice: () => {},
+        },
       });
       expect(result.exitCode, result.stderr).toBe(0);
       expect(result.parseJsonStdout().status).toBe('success');
+      expect(phases).toEqual([
+        expect.objectContaining({ phase, subject: 'local', status: 'start' }),
+        expect.objectContaining({ phase, subject: 'local', status: 'done', durationMs: expect.any(Number) }),
+      ]);
       if (args[1] === 'status') await expect(fs.pathExists(path.join(env.AW_HOME!, 'catalog-state.json'))).resolves.toBe(false);
       expect.soft(await fs.pathExists(logFile)).toBe(true);
       if (await fs.pathExists(logFile)) {
@@ -63,6 +76,47 @@ describe('Catalog source sync CLI', () => {
       }
     }
     await expect(fs.pathExists(path.join(env.AW_HOME!, 'catalog-state.json'))).resolves.toBe(true);
+  });
+
+  // An actual closed stderr pipe emits asynchronously; a throwing in-memory
+  // CliIo cannot exercise this executable boundary.
+  it.each([
+    { sourceId: 'local', flags: [], expectedExit: 0 },
+    { sourceId: 'local', flags: ['--json', '--verbose'], expectedExit: 0 },
+    { sourceId: 'absent', flags: ['--json', '--verbose'], expectedExit: 3 },
+  ])('keeps the result when the stderr consumer is gone (%j)', async ({ sourceId, flags, expectedExit }) => {
+    const { layout } = getCurrentSourceTestIsolation();
+    const env = await configurePathSource(path.join(layout.fixtureCwd, 'stderr-pipe-source'));
+    const entry = fileURLToPath(new URL('../../dist/index.js', import.meta.url));
+    const child = spawn(process.execPath, [entry, 'source', 'sync', sourceId, ...flags], {
+      cwd: layout.fixtureCwd, env, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const completion = once(child, 'close');
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', (text) => { stdout += text; });
+    child.stderr.destroy();
+    try {
+      expect(await completion, stdout).toEqual([expectedExit, null]);
+      if (flags.includes('--json')) {
+        expect(JSON.parse(stdout)).toMatchObject({
+          schemaVersion: 2, command: 'source.sync',
+          status: expectedExit === 0 ? 'success' : 'blocked',
+          data: { sourceId },
+        });
+      } else {
+        expect(stdout).toContain('✓ SUCCESS  source sync');
+        expect(stdout).toContain('local');
+      }
+      if (expectedExit === 0) {
+        const status = await runCliEntry(['source', 'status', 'local', '--json'], { env, cwd: layout.fixtureCwd });
+        expect(status.parseJsonStdout()).toMatchObject({
+          data: { sources: [expect.objectContaining({ sourceId: 'local', activeReady: true })] },
+        });
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await completion;
+    }
   });
 
   it('repairs a damaged inactive candidate during ordinary sync without repair flags', async () => {

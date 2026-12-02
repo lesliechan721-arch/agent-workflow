@@ -33,7 +33,7 @@ describe('managed command CLI', () => {
     let stdout = '';
     let stderr = '';
     const exitCode = await runCli(args, { cwd: isolated.layout.fixtureCwd, env: { ...isolated.env, ...extraEnvironment }, interactive: false, io: { stdout: (value) => { stdout += value; }, stderr: (value) => { stderr += value; } } });
-    return { exitCode, stdout, stderr, receipt: stdout ? JSON.parse(stdout) : undefined };
+    return { exitCode, stdout, stderr, receipt: stdout && args.includes('--json') ? JSON.parse(stdout) : undefined };
   }
   const invoke = (args: string[], extraEnvironment?: NodeJS.ProcessEnv) => invokeCli(['command', ...args], extraEnvironment);
 
@@ -140,7 +140,7 @@ describe('managed command CLI', () => {
 
   it.each([
     ['routing', '--'], ['official/routing'], ['official/routing', '--no-fallback', '--'],
-    ['official/routing', '--unknown', '--'], ['official/routing', '-xh', '--'], ['official/route/extra', '--'],
+    ['official/routing', '--unknown', '--'], ['official/routing', '--no-color', '--'], ['official/routing', '--no-progress', '--'], ['official/routing', '-xh', '--'], ['official/route/extra', '--'],
     ['OFFICIAL/routing', '--'], ['official/Routing', '--'], ['official/routing', '--no-fallback=true', '--', 'export'],
     ['official/routing/generic', '--'], ['official/routing/codex/extra', '--'], ['official/routing/', '--'],
     ['cmdu_12345678-1234-4234-8234-123456789abc', '--no-fallback', '--', 'export'],
@@ -378,6 +378,16 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(installed.receipt.data.changes).toEqual([{ kind: 'command', id, action: 'created' }]);
     expect((await invoke(['list', '--json'])).receipt.data.commands).toEqual([expect.objectContaining({ id })]);
     expect((await invoke(['show', id, '--json'])).receipt.data.commands[0]).toMatchObject({ id, name: '工具', availability: 'ready', owner: { kind: 'user' } });
+    // Presentation flags belong to management, never to child invocation or forwarded default options.
+    const shown = await invoke(['show', id, '--no-color'], { FORCE_COLOR: '1' });
+    expect(shown.exitCode, shown.stdout + shown.stderr).toBe(0);
+    expect(shown.stdout).toContain(id);
+    expect(shown.stdout).toContain('工具');
+    expect(shown.stdout).not.toContain('\x1b[');
+    const updated = await invoke(['update', id, '--from', source, '--name', 'updated-tool', '--yes', '--json']);
+    expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
+    expect(updated.receipt.data.changes).toEqual([{ kind: 'command', id, action: 'updated' }]);
+    expect((await invoke(['show', id, '--json'])).receipt.data.commands[0]).toMatchObject({ id, name: 'updated-tool' });
     const refused = await invoke(['remove', id, '--json']);
     expect(refused.exitCode).toBe(3);
     expect(refused.receipt).toMatchObject({ status: 'blocked', data: { changes: [], confirmation: { required: true, provided: false } }, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]) });
@@ -409,14 +419,20 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(invalid.stdout).toBe('');
     expect(invalid.stderr).toContain('aw: invalidArguments:');
     await expect(fs.lstat(report)).rejects.toMatchObject({ code: 'ENOENT' });
-    const ran = await invoke(['run', id, '--', '--json', '-h', '', '换行\n参数'], {
+    for (const flag of ['--no-color', '--no-progress']) {
+      expect(await invokeCli([flag, 'command', 'run', id, '--', 'unused'])).toMatchObject({
+        exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: invalidArguments:'),
+      });
+      await expect(fs.lstat(report)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    const ran = await invoke(['run', id, '--', '--json', '-h', '--no-color', '--no-progress', '', '换行\n参数'], {
       INPUT: '', AW_SUBAGENT_WORKER: 'preserved', AW_PLUGIN_CONTEXT: 'removed', AW_COMMAND_RUNTIME_CONFIG: '{stale',
     });
     expect(ran.exitCode).toBe(17);
     expect(ran.stdout).toBe('');
     expect(ran.stderr).toBe('');
     const observed = JSON.parse(await fs.readFile(report, 'utf8'));
-    expect(observed).toMatchObject({ args: ['', '--json', '-h', '', '换行\n参数'], cwd: (await resolveManagedCommand(id, isolated.env)).resourceRoot, source: '', worker: 'preserved', host: { schemaVersion: 1, nodeExecutable: process.execPath, awHome: await fs.realpath(isolated.layout.awHomeDir) } });
+    expect(observed).toMatchObject({ args: ['', '--json', '-h', '--no-color', '--no-progress', '', '换行\n参数'], cwd: (await resolveManagedCommand(id, isolated.env)).resourceRoot, source: '', worker: 'preserved', host: { schemaVersion: 1, nodeExecutable: process.execPath, awHome: await fs.realpath(isolated.layout.awHomeDir) } });
     expect(observed.author).toBeUndefined();
     expect(observed.runtimeConfig).toBeUndefined();
   });

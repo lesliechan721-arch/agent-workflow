@@ -15,6 +15,7 @@ import { describeStrongStateProblem } from '../intent/diagnostics.js';
 import { observePreferences, normalizeAgents, writePreferences, type AgentId } from '../intent/deployment-preferences.js';
 import { createNativeObservationBatch, withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
 import { createScopeContext } from '../intent/scope-context.js';
+import { reportCliPhase } from '../output/model.js';
 import { LockedPreparedExecution } from './locked-prepared-execution.js';
 import { advanceAwHomeMutationEpoch, isActiveAwHomeMutationToken, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
@@ -1182,6 +1183,9 @@ export async function executeJointRecovery(plan: RecoveryPlan,
     lockWaitStartedAt = performance.now();
     await recordRecoveryPerformanceStage(performanceRuntime, 'recovery.lock.wait', 'start', lockWaitStartedAt);
     return await withAwHomeMutationLock({ env: plan.options.env, tracksWrites: true, signal: performanceRuntime.signal, token: tokenForExecution,
+      onContention: (status) => {
+        if (performanceRuntime.directCli && performanceRuntime.reporter) reportCliPhase(performanceRuntime.reporter, 'wait-lock', status);
+      },
       action: async (token) => {
         const acquiredAt = lockWaitStartedAt!;
         lockWaitStartedAt = undefined;

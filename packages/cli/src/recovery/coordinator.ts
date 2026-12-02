@@ -19,6 +19,7 @@ import type { CliPrompt } from '../commands/runtime.js';
 import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
 import { refreshSealedNativePreview, runRebuildCommand, type PreApplyAuthorizationTarget, type RebuildCommandResult, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { buildRebuildReceiptJson } from '../output/command-receipt.js';
+import { reportCliPhase } from '../output/model.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, prepareNativeCliExecution } from '../utils/native-cli.js';
 import { portableRecoveryLayout, type PortableAgent } from '../portable/recovery-layout.js';
@@ -1492,6 +1493,9 @@ export async function executeScopedRecovery(plan: RecoveryPlan,
     return completeReceipt(receipt);
   }
   return await withAwHomeMutationLock({ env: plan.options.env, token: plan.runtime.awHomeMutationToken,
+    onContention: (status) => {
+      if (plan.runtime?.directCli && plan.runtime.reporter) reportCliPhase(plan.runtime.reporter, 'wait-lock', status);
+    },
     action: async (token) => {
       const catalogReadScope = new CatalogPreparationReadScope({ env: plan.context.env, signal: plan.runtime.signal });
       const reviewedCatalog = plan.options.catalogOperationContext;

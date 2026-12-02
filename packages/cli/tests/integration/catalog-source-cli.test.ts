@@ -39,6 +39,21 @@ async function runJson(args: string[]) {
 }
 
 describe('source auto-check CLI', () => {
+  it('keeps an incomplete-inventory diagnostic in the result without repeating its legacy Warning line', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const source = path.join(layout.fixtureCwd, 'local-source');
+    await fs.ensureDir(source);
+    await fs.outputFile(path.join(env.CODEX_HOME!, 'config.toml'), 'invalid = [\n');
+    const output = capture();
+    const code = await runCli(['source', 'add', 'local', '--path', source, '--primary', '--yes', '--verbose', '--no-progress'], {
+      cwd: layout.fixtureCwd, env, io: output.io,
+    });
+    expect(code, output.stderr()).toBe(0);
+    expect(output.stdout()).toContain('[stateInventoryFailed]');
+    expect(output.stdout()).toContain('Catalog source reference inventory is incomplete.');
+    expect(output.stderr()).not.toContain('Catalog source reference inventory is incomplete.');
+  });
+
   it('adds a disabled path source and lists an explicit effective boolean for every source', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'auto-check-path');

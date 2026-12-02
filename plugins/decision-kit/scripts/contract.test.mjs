@@ -14,7 +14,13 @@ import {
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const localPluginRoot = path.resolve(scriptDir, '..');
 const requiredSkills = ['decision-grill', 'decision-prototype'];
-const availableSkills = [...requiredSkills, 'explain-clearly'];
+const availableSkills = [...requiredSkills, 'explain-clearly', 'spawn-subagent'];
+const participantPluginMap = {
+  'decision-grill': 'decision-kit',
+  'decision-prototype': 'decision-kit',
+  'explain-clearly': 'human-content',
+  'spawn-subagent': 'agent-subagent',
+};
 
 async function readJson(filePath) {
   return JSON.parse(await readFile(filePath, 'utf8'));
@@ -93,7 +99,7 @@ function assertCaseDocument(document, skillName, availableSkills) {
 
 const context = await resolveContext();
 
-test('manifest exposes a static decision plugin without native agents or engineering dependencies', async () => {
+test('manifest exposes a static decision plugin with human-content and agent-subagent dependencies', async () => {
   const manifest = await readJson(path.join(context.sourceRoot, '.agents-plugin', 'plugin.json'));
 
   assert.equal(manifest.name, 'decision-kit');
@@ -106,7 +112,7 @@ test('manifest exposes a static decision plugin without native agents or enginee
   assert.equal(manifest.artifacts, undefined);
   assert.equal(manifest.scripts.artifacts, undefined);
   assert.deepEqual(manifest.interface.capabilities, ['Skills']);
-  assert.deepEqual(manifest.dependencies, ['human-content']);
+  assert.deepEqual(manifest.dependencies, ['human-content', 'agent-subagent']);
   assert.equal(manifest.extensions?.agents?.length ?? 0, 0);
 });
 
@@ -126,6 +132,8 @@ test('source package contains the two public Skills and native metadata', async 
 });
 
 test('eval manifests point to parseable case documents with valid participant names', async () => {
+  const pluginManifest = await readJson(path.join(context.sourceRoot, '.agents-plugin', 'plugin.json'));
+  const requiredPlugins = [pluginManifest.name, ...(pluginManifest.dependencies ?? [])];
   const participants = new Set(availableSkills);
   for (const skillName of requiredSkills) {
     const evalRoot = path.join(context.sourceRoot, 'skills', skillName, 'evals');
@@ -133,6 +141,14 @@ test('eval manifests point to parseable case documents with valid participant na
     assert.equal(manifest.version, 1);
     assert.equal(Array.isArray(manifest.suites), true);
     assert.equal(manifest.suites.length > 0, true);
+    for (const [profileId, profile] of Object.entries(manifest.profiles ?? {})) {
+      for (const dep of requiredPlugins) {
+        assert.ok(
+          Object.hasOwn(profile.plugins ?? {}, dep),
+          `${skillName} eval profile ${profileId} must include ${dep}`,
+        );
+      }
+    }
 
     for (const suite of manifest.suites) {
       const casePath = path.resolve(evalRoot, suite.cases);
@@ -188,22 +204,6 @@ async function workflowFixture() {
     mkdir(paths.fixtures, { recursive: true }),
     mkdir(paths.output, { recursive: true }),
   ]);
-  const schemaTarget = path.join(
-    paths.workspace,
-    '.agents',
-    'skills',
-    'decision-prototype',
-    'assets',
-    'prototype.schema.json',
-  );
-  await mkdir(path.dirname(schemaTarget), { recursive: true });
-  await writeFile(schemaTarget, await readFile(path.join(
-    context.sourceRoot,
-    'skills',
-    'decision-prototype',
-    'assets',
-    'prototype.schema.json',
-  )));
   return { root, paths };
 }
 
@@ -216,14 +216,17 @@ test('decision-prototype Builder workflow grades normalized ownership evidence',
   );
   const corpus = await readJson(path.join(evalRoot, 'prototype-builder-workflow-cases.json'));
   const persistent = corpus.cases.find((entry) => entry.id === 'persistent-artifact-uses-builder');
+  const defaultBuilder = corpus.cases.find((entry) => entry.id === 'default-page-build-uses-builder');
   const technical = corpus.cases.find((entry) => entry.id === 'technical-spike-builder-runs-evidence');
   const direct = corpus.cases.find((entry) => entry.id === 'direct-chat-example-stays-local');
   const tiny = corpus.cases.find((entry) => entry.id === 'tiny-persisted-example-can-stay-local');
   assert.ok(persistent);
+  assert.ok(defaultBuilder);
   assert.ok(technical);
   assert.ok(direct);
   assert.ok(tiny);
   const fixtures = [
+    await workflowFixture(),
     await workflowFixture(),
     await workflowFixture(),
     await workflowFixture(),
@@ -253,23 +256,6 @@ test('decision-prototype Builder workflow grades normalized ownership evidence',
         path.join(prototypeRoot, 'brief.md'),
         '# 设置页信息密度\n\n比较 compact 和 comfortable 的信息密度。\n',
       ),
-      writeFile(path.join(prototypeRoot, 'prototype.json'), JSON.stringify({
-        schemaVersion: 2,
-        id: 'settings-density',
-        revision: 1,
-        question: '设置页应使用哪一种信息密度？',
-        decisionContext: {
-          goal: '选择设置页信息密度',
-          priorities: ['可读性'],
-          constraints: ['临时原型'],
-        },
-        selectionMode: 'single',
-        options: [
-          { id: 'compact', label: '紧凑', kind: 'html', artifact: 'artifact/compact.html' },
-          { id: 'comfortable', label: '舒适', kind: 'html', artifact: 'artifact/comfortable.html' },
-        ],
-        stopCondition: '用户选择一种密度或要求修订',
-      })),
       writeFile(
         path.join(prototypeRoot, 'artifact', 'compact.html'),
         '<main><h1>compact</h1><p>通知</p><p>语言</p></main>\n',
@@ -281,7 +267,6 @@ test('decision-prototype Builder workflow grades normalized ownership evidence',
     ]);
     const added = [
       'prototypes/settings-density/brief.md',
-      'prototypes/settings-density/prototype.json',
       'prototypes/settings-density/artifact/compact.html',
       'prototypes/settings-density/artifact/comfortable.html',
     ];
@@ -296,7 +281,7 @@ test('decision-prototype Builder workflow grades normalized ownership evidence',
           threadId: 'root',
           tool: 'exec',
           arguments: {
-            input: 'const patch = "*** Begin Patch\\n*** Add File: /workspace/prototypes/settings-density/brief.md\\n*** Add File: /workspace/prototypes/settings-density/prototype.json\\n*** End Patch"; text(await tools.apply_patch(patch));',
+            input: 'const patch = "*** Begin Patch\\n*** Add File: /workspace/prototypes/settings-density/brief.md\\n*** End Patch"; text(await tools.apply_patch(patch));',
           },
         },
         {
@@ -453,26 +438,6 @@ test('decision-prototype Builder workflow grades normalized ownership evidence',
     builderThread.agentRole = 'worker';
     builderSpawn.arguments.agent_type = 'worker';
     await writeFile(fixtures[0].paths.evidence, JSON.stringify(evidence));
-
-    const validPrototype = await readFile(path.join(prototypeRoot, 'prototype.json'), 'utf8');
-    await writeFile(path.join(prototypeRoot, 'prototype.json'), JSON.stringify({
-      schemaVersion: 2,
-      id: 'settings-density',
-      revision: 1,
-      selectionMode: 'unsupported',
-      unexpected: true,
-    }));
-    const invalidSchema = await gradeBuilderWorkflow({
-      case: persistent,
-      variant: 'current',
-      paths: fixtures[0].paths,
-    });
-    assert.equal(invalidSchema.passed, false);
-    assert.equal(
-      invalidSchema.details.assertions.find((entry) => entry.name === 'prototype_schema').passed,
-      false,
-    );
-    await writeFile(path.join(prototypeRoot, 'prototype.json'), validPrototype);
 
     evidence.collaborationCalls[0].arguments.input += ' *** Add File: /workspace/prototypes/settings-density/artifact/compact.html\\n';
     await writeFile(fixtures[0].paths.evidence, JSON.stringify(evidence));
@@ -835,6 +800,78 @@ test('decision-prototype Builder workflow grades normalized ownership evidence',
       )).passed,
       false,
     );
+
+    await prepareBuilderWorkflow({ case: defaultBuilder, paths: fixtures[4].paths });
+    const switcherRoot = path.join(fixtures[4].paths.workspace, 'prototypes', 'approval-switcher');
+    await mkdir(path.join(switcherRoot, 'artifact'), { recursive: true });
+    await Promise.all([
+      writeFile(
+        path.join(switcherRoot, 'brief.md'),
+        '# 审批详情页排布\n\n比较顶部横幅与右侧抽屉两个结构变体。\n',
+      ),
+      writeFile(
+        path.join(switcherRoot, 'artifact', 'index.html'),
+        '<main><h1>临时原型</h1><nav><button>顶部横幅</button><button>右侧抽屉</button></nav><section>风险提示、审批历史、关联附件</section></main>\n',
+      ),
+    ]);
+    const switcherEvidence = workflowEvidence({
+      workspaceDiff: {
+        added: [
+          'prototypes/approval-switcher/brief.md',
+          'prototypes/approval-switcher/artifact/index.html',
+        ],
+        modified: [],
+        removed: [],
+      },
+      threadGraph: [
+        { threadId: 'root', parentThreadId: null },
+        { threadId: 'builder', parentThreadId: 'root', agentRole: 'worker' },
+      ],
+      collaborationCalls: [
+        {
+          threadId: 'root',
+          tool: 'exec',
+          arguments: {
+            input: 'const patch = "*** Begin Patch\\n*** Add File: /workspace/prototypes/approval-switcher/brief.md\\n*** End Patch"; text(await tools.apply_patch(patch));',
+          },
+        },
+        {
+          threadId: 'root',
+          tool: 'spawn_agent',
+          arguments: { agent_type: 'worker' },
+        },
+        {
+          threadId: 'builder',
+          tool: 'exec',
+          arguments: {
+            input: 'const patch = "*** Begin Patch\\n*** Add File: /workspace/prototypes/approval-switcher/artifact/index.html\\n*** End Patch"; text(await tools.apply_patch(patch));',
+          },
+        },
+        {
+          threadId: 'root',
+          linkedThreadId: 'builder',
+          tool: 'wait_agent',
+          output: { status: { builder: { completed: 'done' } } },
+        },
+        {
+          threadId: 'root',
+          tool: 'exec_command',
+          arguments: { cmd: "sed -n '1,160p' prototypes/approval-switcher/artifact/index.html" },
+          output: { exitCode: 0 },
+          status: 'completed',
+        },
+      ],
+    });
+    await Promise.all([
+      writeFile(fixtures[4].paths.evidence, JSON.stringify(switcherEvidence)),
+      writeFile(fixtures[4].paths.modelOutput, '证据范围 -> 已轻量核对单文件多变体切换器原型结构。\n'),
+    ]);
+    const defaultBuilderGrade = await gradeBuilderWorkflow({
+      case: defaultBuilder,
+      variant: 'current',
+      paths: fixtures[4].paths,
+    });
+    assert.equal(defaultBuilderGrade.passed, true, JSON.stringify(defaultBuilderGrade.details));
   } finally {
     await Promise.all(fixtures.map(({ root }) => rm(root, { recursive: true, force: true })));
   }
@@ -860,13 +897,22 @@ test('routing and presentation-handoff cases expose the required Skills', async 
         context.sourceRoot, 'skills', skillName, 'evals', suite.cases,
       ));
       assert.equal(corpus.suite.unitUnderTest, skillName);
-      const expectedParticipants = skillName === 'decision-grill'
-        && suite.id === 'presentation-handoff' ? ['explain-clearly'] : [];
-      assert.deepEqual(corpus.suite.participants ?? [], expectedParticipants);
-      if (expectedParticipants.length > 0) {
+      const declaredParticipants = corpus.suite.participants ?? [];
+      for (const participant of declaredParticipants) {
+        const plugin = participantPluginMap[participant];
+        assert.ok(plugin, `unknown participant ${participant} in ${skillName}/${suite.id}`);
         for (const profileId of suite.profiles) {
-          assert.ok(Object.hasOwn(manifest.profiles[profileId].plugins, 'human-content'));
+          assert.ok(
+            Object.hasOwn(manifest.profiles[profileId].plugins, plugin),
+            `${skillName}/${suite.id} profile ${profileId} must include ${plugin} for ${participant}`,
+          );
         }
+      }
+      if (skillName === 'decision-grill' && suite.id === 'presentation-handoff') {
+        assert.ok(declaredParticipants.includes('explain-clearly'));
+      }
+      if (skillName === 'decision-grill' && suite.id === 'prototype-handoff') {
+        assert.ok(declaredParticipants.includes('decision-prototype'));
       }
     }
   }
@@ -934,7 +980,7 @@ test('prepared bundle renders the two static Skills on every supported platform'
     context.bundleRoot, '.agents-plugin', 'plugin.json',
   ));
   // Dependency resolution consumes the published manifest, not prose calls.
-  assert.deepEqual(bundleManifest.dependencies, ['human-content']);
+  assert.deepEqual(bundleManifest.dependencies, ['human-content', 'agent-subagent']);
 
   for (const platform of bundleManifest.platforms) {
     const overrideSkillsRoot = path.join(context.bundleRoot, platform, 'skills');
@@ -960,20 +1006,25 @@ test('prepared bundle renders the two static Skills on every supported platform'
     const prototypeRoot = path.join(platformSkillsRoot, 'decision-prototype');
     for (const resource of [
       'assets/prototype-brief.md',
+      'assets/prototype-build-task.md',
       'assets/prototype-verdict.md',
-      'assets/prototype.schema.json',
-      'assets/feedback.schema.json',
-      'assets/review-shell/index.html',
-      'references/prototype-review.md',
-      'references/ui-prototype.md',
-      'references/logic-prototype.md',
-      'scripts/prototype-review.mjs',
     ]) {
       await access(path.join(prototypeRoot, resource));
     }
-    await assert.rejects(
-      access(path.join(prototypeRoot, 'references', 'prototype-review-runtime.md')),
-      (error) => error?.code === 'ENOENT',
-    );
+    for (const retired of [
+      'assets/prototype.schema.json',
+      'assets/feedback.schema.json',
+      'assets/review-shell/index.html',
+      'references/ui-prototype.md',
+      'references/logic-prototype.md',
+      'references/prototype-review.md',
+      'references/prototype-review-runtime.md',
+      'scripts/prototype-review.mjs',
+    ]) {
+      await assert.rejects(
+        access(path.join(prototypeRoot, retired)),
+        (error) => error?.code === 'ENOENT',
+      );
+    }
   }
 });

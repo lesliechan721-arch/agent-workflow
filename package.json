@@ -29,7 +29,6 @@
     "test:smoke:publish:release": "pnpm --filter @lesliechan721/aw test:smoke:publish:release",
     "test:smoke:bootstrap:catalog": "pnpm --filter @lesliechan721/aw test:smoke:bootstrap:catalog",
     "test:smoke:fetch": "pnpm --filter @lesliechan721/aw test:smoke:fetch",
-    "test:smoke:decision-kit-browser": "pnpm --filter @lesliechan721/aw test:smoke:decision-kit-browser",
     "qualification:codex-project-native": "node scripts/qualification/codex-project-native.mjs",
     "qualification:native-platforms": "node scripts/qualification/native-platforms.mjs",
     "test:qualification:native-platforms:harness": "node --test --test-concurrency=1 scripts/qualification/native-platforms.test.mjs",

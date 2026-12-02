@@ -4,6 +4,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 
 import { CATALOG_STORE_DIRECTORY } from '../constants.js';
+import { CLI_PHASES, type CliPhaseEventData } from '../output/model.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { createCatalogStoreKey, readCatalogStoreEntry } from '../utils/catalog-generation-store.js';
 import { catalogGenerationErrorCode } from '../utils/catalog-generation-error.js';
@@ -442,9 +443,34 @@ async function reinspectCandidate(options: {
   });
 }
 
+type StoreProgress = (event: CliPhaseEventData) => void;
+
+function reportStorePhase(onProgress: StoreProgress | undefined, phase: CliPhaseEventData['phase'],
+  status: CliPhaseEventData['status'], details: Pick<CliPhaseEventData, 'completed' | 'total' | 'durationMs'> = {}): void {
+  try { onProgress?.({ phase, label: CLI_PHASES[phase].label, status, ...details }); }
+  catch { /* a progress observer cannot fail the store operation */ }
+}
+
+function startCountedProgress(onProgress: StoreProgress | undefined, phase: 'inspect-cache' | 'prune-cache', total: number) {
+  let completed = 0;
+  const started = performance.now();
+  if (total > 0) reportStorePhase(onProgress, phase, 'start', { completed, total });
+  return {
+    update() {
+      if (total > 0) reportStorePhase(onProgress, phase, 'update', { completed: ++completed, total });
+    },
+    finish(failed: boolean) {
+      if (total > 0) reportStorePhase(onProgress, phase, failed ? 'fail' : 'done', {
+        completed, total, durationMs: performance.now() - started,
+      });
+    },
+  };
+}
+
 async function inspectCatalogStore(options: {
   env: NodeJS.ProcessEnv;
   nowMs: number;
+  onProgress?: StoreProgress;
 }): Promise<InternalInspectionEntry[]> {
   const { activeKeys, orphanKeys } = await generationReferenceKeys(options.env);
   const storeRoot = path.join(resolveAwHome(options.env), CATALOG_STORE_DIRECTORY);
@@ -462,22 +488,23 @@ async function inspectCatalogStore(options: {
       reason: 'unsafeStoreRoot',
     })];
   }
-  const entries: InternalInspectionEntry[] = [];
+  // Take the entry names before inspecting their trees, so progress counts the
+  // actual items inspected (not identity directories or descendants).
+  const pending: Array<() => Promise<InternalInspectionEntry>> = [];
   const identityNames = await fs.readdir(storeRoot).then((names) => names.sort());
   for (const identityName of identityNames) {
     const identityDir = path.join(storeRoot, identityName);
     const identityStat = await fs.lstat(identityDir).catch(() => null);
     if (!HEX_SEGMENT.test(identityName) || !identityStat?.isDirectory() || identityStat.isSymbolicLink()) {
-      const evidence = await inspectTree(identityDir, options.nowMs);
-      entries.push(retainedEntry({
+      pending.push(async () => retainedEntry({
         storeKey: opaqueForeignKey('', identityName), category: 'foreign', absolutePath: identityDir,
-        evidence, reason: 'unrecognizedIdentityNode',
+        evidence: await inspectTree(identityDir, options.nowMs), reason: 'unrecognizedIdentityNode',
       }));
       continue;
     }
     const childNames = await fs.readdir(identityDir).then((names) => names.sort()).catch(() => null);
     if (!childNames) {
-      entries.push(retainedEntry({
+      pending.push(async () => retainedEntry({
         storeKey: `${identityName}/<unreadable>`, category: 'foreign', absolutePath: identityDir,
         evidence: {
           ageMs: null,
@@ -496,10 +523,10 @@ async function inspectCatalogStore(options: {
       continue;
     }
     for (const childName of childNames) {
-      const entryDir = path.join(identityDir, childName);
-      const evidence = await inspectTree(entryDir, options.nowMs);
-      if (HEX_SEGMENT.test(childName)) {
-        entries.push(await inspectFormalEntry({
+      pending.push(async () => {
+        const entryDir = path.join(identityDir, childName);
+        const evidence = await inspectTree(entryDir, options.nowMs);
+        if (HEX_SEGMENT.test(childName)) return inspectFormalEntry({
           identitySegment: identityName,
           digestSegment: childName,
           entryDir,
@@ -507,31 +534,40 @@ async function inspectCatalogStore(options: {
           orphanKeys,
           evidence,
           env: options.env,
-        }));
-      } else if (TEMP_SEGMENT.test(childName)) {
-        entries.push(await inspectTempEntry({
+        });
+        if (TEMP_SEGMENT.test(childName)) return inspectTempEntry({
           identitySegment: identityName,
           name: childName,
           entryDir,
           evidence,
           env: options.env,
-        }));
-      } else if (DELETE_CLAIM_SEGMENT.test(childName)) {
-        entries.push(await inspectDeleteClaim({
+        });
+        if (DELETE_CLAIM_SEGMENT.test(childName)) return inspectDeleteClaim({
           identitySegment: identityName,
           name: childName,
           entryDir,
           evidence,
-        }));
-      } else {
-        entries.push(retainedEntry({
+        });
+        return retainedEntry({
           storeKey: opaqueForeignKey(identityName, childName), category: 'foreign', absolutePath: entryDir,
           evidence, reason: 'unrecognizedStoreNode',
-        }));
-      }
+        });
+      });
     }
   }
-  return entries;
+  const entries: InternalInspectionEntry[] = [];
+  const progress = startCountedProgress(options.onProgress, 'inspect-cache', pending.length);
+  try {
+    for (const inspect of pending) {
+      entries.push(await inspect());
+      progress.update();
+    }
+    progress.finish(entries.some((entry) => entry.status === 'error'));
+    return entries;
+  } catch (error) {
+    progress.finish(true);
+    throw error;
+  }
 }
 
 function publicEntries(entries: InternalInspectionEntry[]): CatalogStoreInspectionEntry[] {
@@ -661,10 +697,12 @@ async function inspectDeleteClaimAfterFailure(options: {
 export async function catalogStoreStatus(options: {
   env?: NodeJS.ProcessEnv;
   now?: Date;
+  onProgress?: StoreProgress;
 } = {}): Promise<CatalogStoreStatusResult> {
   const entries = publicEntries(await inspectCatalogStore({
     env: options.env ?? process.env,
     nowMs: (options.now ?? new Date()).getTime(),
+    onProgress: options.onProgress,
   }));
   const errors = inspectionErrors(entries);
   return {
@@ -688,8 +726,9 @@ async function executePrune(options: {
   authorizedItems?: readonly CatalogStorePruneItemKey[];
   remove: (target: string) => Promise<void>;
   runtime?: CatalogStorePruneRuntime;
+  onProgress?: StoreProgress;
 }): Promise<CatalogStorePruneResult> {
-  const inspected = await inspectCatalogStore({ env: options.env, nowMs: options.nowMs });
+  const inspected = await inspectCatalogStore({ env: options.env, nowMs: options.nowMs, onProgress: options.onProgress });
   const deleted: CatalogStorePruneResult['deleted'] = [];
   const deleteErrors: CatalogStorePruneResult['errors'] = [];
   const retainedAfterError = new Set<string>();
@@ -712,98 +751,109 @@ async function executePrune(options: {
         && (authorizedItemKeys === undefined
           || authorizedItemKeys.has(catalogStorePruneItemKey(entry))));
     await options.runtime?.afterInitialInspection?.(publicEntries(inspected));
-    for (const { entry: initial, index } of candidates) {
-      let current: InternalInspectionEntry | undefined;
-      try {
-        const references = await generationReferenceKeys(options.env);
-        current = await reinspectCandidate({
-          initial,
-          references,
-          env: options.env,
-          nowMs: options.nowMs,
-        });
-      } catch {
-        inspected[index] = failedReinspectionEntry(initial);
-        retainedReasons.set(initial.storeKey, 'reinspectionFailed');
-        continue;
-      }
-      if (!current || !sameDeletionEvidence(initial, current)) {
-        inspected[index] = staleInspectionEntry(initial, current);
-        retainedReasons.set(initial.storeKey, current?.status === 'active'
-          ? 'active'
-          : current?.status === 'error' ? current.reason : 'staleBeforeDelete');
-        continue;
-      }
-      inspected[index] = current;
-      const parentPath = path.dirname(current.absolutePath);
-      const parentIdentity = await readDirectoryIdentity(parentPath);
-      if (!parentIdentity) {
-        inspected[index] = staleInspectionEntry(initial, current);
-        retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
-        continue;
-      }
-      const claimPath = path.join(parentPath, `.delete-${crypto.randomUUID()}.tmp`);
-      try {
-        await fs.rename(current.absolutePath, claimPath);
-      } catch {
-        inspected[index] = staleInspectionEntry(initial, current);
-        retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
-        continue;
-      }
-      try {
-        const claimTime = new Date(options.nowMs);
-        if (options.runtime?.updateDeleteClaimTime) {
-          await options.runtime.updateDeleteClaimTime(claimPath, claimTime);
-        } else {
-          await fs.utimes(claimPath, claimTime, claimTime);
+    const progress = startCountedProgress(options.onProgress, 'prune-cache', candidates.length);
+    try {
+      for (const { entry: initial, index } of candidates) {
+        try {
+          let current: InternalInspectionEntry | undefined;
+          try {
+            const references = await generationReferenceKeys(options.env);
+            current = await reinspectCandidate({
+              initial,
+              references,
+              env: options.env,
+              nowMs: options.nowMs,
+            });
+          } catch {
+            inspected[index] = failedReinspectionEntry(initial);
+            retainedReasons.set(initial.storeKey, 'reinspectionFailed');
+            continue;
+          }
+          if (!current || !sameDeletionEvidence(initial, current)) {
+            inspected[index] = staleInspectionEntry(initial, current);
+            retainedReasons.set(initial.storeKey, current?.status === 'active'
+              ? 'active'
+              : current?.status === 'error' ? current.reason : 'staleBeforeDelete');
+            continue;
+          }
+          inspected[index] = current;
+          const parentPath = path.dirname(current.absolutePath);
+          const parentIdentity = await readDirectoryIdentity(parentPath);
+          if (!parentIdentity) {
+            inspected[index] = staleInspectionEntry(initial, current);
+            retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
+            continue;
+          }
+          const claimPath = path.join(parentPath, `.delete-${crypto.randomUUID()}.tmp`);
+          try {
+            await fs.rename(current.absolutePath, claimPath);
+          } catch {
+            inspected[index] = staleInspectionEntry(initial, current);
+            retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
+            continue;
+          }
+          try {
+            const claimTime = new Date(options.nowMs);
+            if (options.runtime?.updateDeleteClaimTime) {
+              await options.runtime.updateDeleteClaimTime(claimPath, claimTime);
+            } else {
+              await fs.utimes(claimPath, claimTime, claimTime);
+            }
+          } catch {
+            const restored = await restoreStaleClaim(claimPath, current.absolutePath);
+            if (restored) {
+              inspected[index] = staleInspectionEntry(initial, current);
+              retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
+            } else {
+              const failedClaim = await inspectDeleteClaimAfterFailure({
+                claimPath,
+                nowMs: options.nowMs,
+              });
+              inspected[index] = staleInspectionEntry(initial, failedClaim ?? undefined);
+              retainedReasons.set(inspected[index]!.storeKey, 'staleBeforeDelete');
+            }
+            continue;
+          }
+          await options.runtime?.afterDeleteClaim?.({ storeKey: initial.storeKey, claimPath });
+          const [claimedIdentity, currentParentIdentity] = await Promise.all([
+            readNodeIdentity(claimPath),
+            readDirectoryIdentity(parentPath),
+          ]);
+          if (!sameNodeIdentity(current.rootIdentity, claimedIdentity)
+            || !sameNodeIdentity(parentIdentity, currentParentIdentity)) {
+            await restoreStaleClaim(claimPath, current.absolutePath);
+            inspected[index] = staleInspectionEntry(initial, current);
+            retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
+            continue;
+          }
+          try {
+            await options.remove(claimPath);
+            deleted.push({ storeKey: initial.storeKey, bytes: current.reclaimableBytes! });
+          } catch {
+            const failedClaim = await inspectDeleteClaimAfterFailure({
+              claimPath,
+              nowMs: options.nowMs,
+            });
+            if (!failedClaim) {
+              deleted.push({ storeKey: initial.storeKey, bytes: current.reclaimableBytes! });
+              continue;
+            }
+            inspected[index] = failedClaim;
+            retainedAfterError.add(failedClaim.storeKey);
+            deleteErrors.push({
+              storeKey: failedClaim.storeKey,
+              code: 'catalogStoreDeleteFailed',
+              message: `Could not safely complete deletion of Catalog store item ${failedClaim.storeKey}. Retry prune.`,
+            });
+          }
+        } finally {
+          progress.update();
         }
-      } catch {
-        const restored = await restoreStaleClaim(claimPath, current.absolutePath);
-        if (restored) {
-          inspected[index] = staleInspectionEntry(initial, current);
-          retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
-        } else {
-          const failedClaim = await inspectDeleteClaimAfterFailure({
-            claimPath,
-            nowMs: options.nowMs,
-          });
-          inspected[index] = staleInspectionEntry(initial, failedClaim ?? undefined);
-          retainedReasons.set(inspected[index]!.storeKey, 'staleBeforeDelete');
-        }
-        continue;
       }
-      await options.runtime?.afterDeleteClaim?.({ storeKey: initial.storeKey, claimPath });
-      const [claimedIdentity, currentParentIdentity] = await Promise.all([
-        readNodeIdentity(claimPath),
-        readDirectoryIdentity(parentPath),
-      ]);
-      if (!sameNodeIdentity(current.rootIdentity, claimedIdentity)
-        || !sameNodeIdentity(parentIdentity, currentParentIdentity)) {
-        await restoreStaleClaim(claimPath, current.absolutePath);
-        inspected[index] = staleInspectionEntry(initial, current);
-        retainedReasons.set(initial.storeKey, 'staleBeforeDelete');
-        continue;
-      }
-      try {
-        await options.remove(claimPath);
-        deleted.push({ storeKey: initial.storeKey, bytes: current.reclaimableBytes! });
-      } catch {
-        const failedClaim = await inspectDeleteClaimAfterFailure({
-          claimPath,
-          nowMs: options.nowMs,
-        });
-        if (!failedClaim) {
-          deleted.push({ storeKey: initial.storeKey, bytes: current.reclaimableBytes! });
-          continue;
-        }
-        inspected[index] = failedClaim;
-        retainedAfterError.add(failedClaim.storeKey);
-        deleteErrors.push({
-          storeKey: failedClaim.storeKey,
-          code: 'catalogStoreDeleteFailed',
-          message: `Could not safely complete deletion of Catalog store item ${failedClaim.storeKey}. Retry prune.`,
-        });
-      }
+      progress.finish(deleteErrors.length > 0 || candidates.some(({ index }) => inspected[index]?.status === 'error'));
+    } catch (error) {
+      progress.finish(true);
+      throw error;
     }
   }
   const entries = publicEntries(inspected);
@@ -842,6 +892,7 @@ export async function catalogStorePrune(options: {
   authorizedItems?: readonly CatalogStorePruneItemKey[];
   remove?: (target: string) => Promise<void>;
   runtime?: CatalogStorePruneRuntime;
+  onProgress?: StoreProgress;
 } = {}): Promise<CatalogStorePruneResult> {
   const env = options.env ?? process.env;
   const nowMs = (options.now ?? new Date()).getTime();
@@ -853,7 +904,10 @@ export async function catalogStorePrune(options: {
     authorizedItems: options.authorizedItems,
     remove: options.remove ?? ((target) => fs.remove(target)),
     runtime: options.runtime,
+    onProgress: options.onProgress,
   });
   if (dryRun) return action();
-  return withAwHomeMutationLock({ env, action });
+  return withAwHomeMutationLock({ env, action,
+    onContention: (status) => reportStorePhase(options.onProgress, 'wait-lock', status),
+  });
 }

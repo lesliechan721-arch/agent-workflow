@@ -285,8 +285,9 @@ describe('CLI JSON recovery and independent command harness', () => {
 
       expect(result.exitCode).toBe(2);
       expect(() => JSON.parse(result.stdout)).toThrow();
-      expect(result.stderr).toContain('--unknown');
-      expect(result.stderr).not.toContain('private-value');
+      expect(result.stdout).toContain('--unknown');
+      expect(result.stderr).not.toContain('--unknown');
+      expect(result.stdout + result.stderr).not.toContain('private-value');
     },
   );
 
@@ -300,7 +301,8 @@ describe('CLI JSON recovery and independent command harness', () => {
 
     expect(result.exitCode).toBe(2);
     expect(() => JSON.parse(result.stdout)).toThrow();
-    expect(result.stderr).toContain('--context');
+    expect(result.stdout).toContain('--context');
+    expect(result.stderr).not.toContain('--context');
   });
 
   it('does not scan for JSON intent after --', async () => {
@@ -308,7 +310,8 @@ describe('CLI JSON recovery and independent command harness', () => {
 
     expect(result.exitCode).toBe(2);
     expect(() => JSON.parse(result.stdout)).toThrow();
-    expect(result.stderr).toContain("missing required argument 'field'");
+    expect(result.stdout).toContain("missing required argument 'field'");
+    expect(result.stderr).not.toContain("missing required argument 'field'");
   });
 
   it('fails closed when the selected config store is missing', async () => {

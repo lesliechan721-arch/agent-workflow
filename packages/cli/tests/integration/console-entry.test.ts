@@ -225,7 +225,8 @@ describe('console entry', () => {
       });
 
       expect(exitCode).toBe(2);
-      expect(captured.readStderr()).toContain('invalidArguments');
+      expect(captured.readStdout()).toContain('invalidArguments');
+      expect(captured.readStderr()).not.toContain('invalidArguments');
     },
   );
 
@@ -234,7 +235,8 @@ describe('console entry', () => {
     const exitCode = await runCli(['invalid-command'], { io: captured.io });
 
     expect(exitCode).toBe(2);
-    expect(captured.readStderr()).toMatch(/unknown command/iu);
+    expect(captured.readStdout()).toMatch(/unknown command/iu);
+    expect(captured.readStderr()).not.toMatch(/unknown command/iu);
     expect(captured.readStdout()).toContain('FAILED');
   });
 });

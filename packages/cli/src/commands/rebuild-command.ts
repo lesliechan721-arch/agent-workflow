@@ -39,6 +39,7 @@ import { getCodexOperationRequirement, probeAgentVersion } from '../utils/agent-
 import { resolveArtifactRenderConfig } from '../utils/artifact-renderer.js';
 import { configIssueDiagnostic, configReadDiagnostic } from '../utils/plugin-config-diagnostics.js';
 import type { RecoveryDiagnostic } from '../recovery/receipt.js';
+import { reportCliPhase } from '../output/model.js';
 import { advanceAwHomeMutationEpoch, awHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import {
   catalogGenerationErrorCode,
@@ -2388,6 +2389,9 @@ interface RemovedPluginCleanupRequest {
 export async function executeRemovedPluginOutputCleanup(options: RemovedPluginCleanupRequest): Promise<RebuildCommandResult> {
   if (options.runtime?.previewOperationPlan) return removedPluginOutputCleanupInContext(options);
   return withAwHomeMutationLock({ env: options.context.env, token: options.runtime?.awHomeMutationToken,
+    onContention: (status) => {
+      if (options.runtime?.directCli && options.runtime.reporter) reportCliPhase(options.runtime.reporter, 'wait-lock', status);
+    },
     signal: options.runtime?.signal, action: (token) => removedPluginOutputCleanupInContext({
       ...options, runtime: { ...options.runtime, awHomeMutationToken: token },
     }) });

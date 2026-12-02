@@ -9,6 +9,7 @@ import {
 import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner } from '../utils/native-cli.js';
 import { inventoryCatalogSourceReferences, type CatalogSourceReferenceInventory } from '../utils/catalog-source-references.js';
 import { hasSharedUserPackage } from '../platforms/layout.js';
+import { reportCliPhase } from '../output/model.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { deletePluginConfigStore } from '../utils/plugin-config.js';
@@ -305,6 +306,9 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
       return finish(receipt, plan.options, plan.portable);
     }
     return await withAwHomeMutationLock({ env: plan.context.env, token: runtime.awHomeMutationToken,
+    onContention: (status) => {
+      if (runtime?.directCli && runtime.reporter) reportCliPhase(runtime.reporter, 'wait-lock', status);
+    },
       action: async (token) => {
         if (receipt.blockers.some((entry) => blocksStrongRetirement(entry.code, plan.options.deleteConfig === true))) {
           return finish(receipt, plan.options, plan.portable);

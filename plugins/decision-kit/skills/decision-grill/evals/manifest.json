@@ -7,7 +7,8 @@
       "scope": "project",
       "plugins": {
         "decision-kit": {},
-        "human-content": {}
+        "human-content": {},
+        "agent-subagent": {}
       }
     },
     "user-default": {
@@ -15,7 +16,8 @@
       "scope": "user",
       "plugins": {
         "decision-kit": {},
-        "human-content": {}
+        "human-content": {},
+        "agent-subagent": {}
       }
     }
   },
@@ -114,6 +116,16 @@
       "id": "presentation-handoff",
       "kind": "conversation",
       "cases": "presentation-handoff-cases.json",
+      "profiles": [
+        "project-default"
+      ],
+      "runs": 1,
+      "timeoutMs": 300000
+    },
+    {
+      "id": "prototype-handoff",
+      "kind": "conversation",
+      "cases": "prototype-handoff-cases.json",
       "profiles": [
         "project-default"
       ],

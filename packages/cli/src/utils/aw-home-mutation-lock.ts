@@ -107,6 +107,7 @@ export async function withAwHomeMutationLock<T>(options: {
   /** A nested writer that advances the epoch at each mutation may keep read-only portions reusable. */
   tracksWrites?: true;
   signal?: AbortSignal;
+  onContention?: (status: 'start' | 'done' | 'fail') => void;
   action: (token: AwHomeMutationToken) => Promise<T>;
 }): Promise<T> {
   options.signal?.throwIfAborted();
@@ -120,11 +121,26 @@ export async function withAwHomeMutationLock<T>(options: {
   }
 
   await ensureRegularDirectoryPath(coordinationRoot, 'AW_HOME mutation coordination root');
-  const lease = await acquireProcessLock({
-    lockPath: path.join(coordinationRoot, 'aw-home-mutation.lock'),
-    timeoutMs: AW_HOME_MUTATION_LOCK_TIMEOUT_MS,
-    signal: options.signal,
-  });
+  let waited = false;
+  const reportContention = (status: 'start' | 'done' | 'fail'): void => {
+    try { options.onContention?.(status); } catch { /* progress cannot change lock acquisition */ }
+  };
+  let lease: ProcessLockLease;
+  try {
+    lease = await acquireProcessLock({
+      lockPath: path.join(coordinationRoot, 'aw-home-mutation.lock'),
+      timeoutMs: AW_HOME_MUTATION_LOCK_TIMEOUT_MS,
+      signal: options.signal,
+      onContention: () => {
+        waited = true;
+        reportContention('start');
+      },
+    });
+  } catch (error) {
+    if (waited) reportContention('fail');
+    throw error;
+  }
+  if (waited) reportContention('done');
   const token = Object.freeze({}) as AwHomeMutationToken;
   const cleanups = new Set<() => Promise<void>>();
   leases.set(token, { root: coordinationRoot, writeEpoch: 0, inputEpoch: 0, cleanups });

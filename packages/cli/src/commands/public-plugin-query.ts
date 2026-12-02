@@ -1,5 +1,7 @@
 import path from 'node:path';
 import type { Scope, CatalogManifestV7Entry } from '../types.js';
+import { withCliPhase } from '../output/model.js';
+import type { PublicResultCommandId } from '../output/public-command-ids.js';
 import { commandResult, type CommandResult, type NextAction } from '../output/public-result.js';
 import { configRecoveryActions, inventoryRecoveryActions, publicDiagnostic, projectDeploymentNotices, projectDeploymentObservation, projectTarget, recoverySyncAction } from './public-lifecycle-result.js';
 import { isDeliveryNoticeCode } from '../output/component-delivery.js';
@@ -22,10 +24,10 @@ export interface PublicPluginQueryOptions {
   requested?: boolean; target?: string[]; targets?: string[];
   observeNative?: boolean;
 }
-function invalid(command: string, field: string, message: string): CommandResult {
+function invalid(command: PublicResultCommandId, field: string, message: string): CommandResult {
   return commandResult(command, {}, { status: 'failed', diagnostics: [{ code: 'invalidOptionValue', severity: 'error', message, subject: { field } }] });
 }
-function queryFailure(command: string, code: string): CommandResult {
+function queryFailure(command: PublicResultCommandId, code: string): CommandResult {
   return commandResult(command, {}, { status: 'blocked', diagnostics: [publicDiagnostic(code)] });
 }
 function failureCode(error: unknown, fallback: string): string {
@@ -102,11 +104,14 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
   try {
     const work = await resolveWorkContext({ cwd: options.cwd, context: options.context as Scope | undefined });
     const location = { cwd: work.projectRoot ?? options.cwd, env: context.env };
+    const readPreferences = observePreferences({ ...location, scope: 'user' });
     const [status, preferences, declarations] = await Promise.all([
-      readRecoveryStatus({ ...location, context: work.context, cliVersion: options.cliVersion, nativeCliRunner: context.nativeCliRunner,
+      readPreferences.then((preferences) => withCliPhase(context.reporter, options.observeNative
+        && (filters ?? (preferences.state === 'valid' ? preferences.value.targets : [])).includes('opencode')
+        ? 'observe-opencode' : 'inspect-plugins', () => readRecoveryStatus({ ...location, context: work.context, cliVersion: options.cliVersion, nativeCliRunner: context.nativeCliRunner,
         observeNative: options.observeNative, plugins, targets: filters, debugLogger: context.debugLogger, signal: context.signal,
-        catalogReadScope: new CatalogPreparationReadScope({ env: context.env, signal: context.signal }) }),
-      observePreferences({ ...location, scope: 'user' }),
+        catalogReadScope: new CatalogPreparationReadScope({ env: context.env, signal: context.signal }) }), { failed: (result) => !result.ok })),
+      readPreferences,
       Promise.all(work.scopes.map(async (scope) => { const observation = await observeIntent({ ...location, scope }); return { scope, state: observation.state,
         roots: observation.state === 'valid' ? observation.value.roots.map((root) => root.pluginId) : observation.state === 'absent' ? [] : null }; })),
     ]);

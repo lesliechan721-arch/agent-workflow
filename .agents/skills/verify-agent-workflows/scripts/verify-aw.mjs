@@ -48,7 +48,6 @@ const DELIVERY_GATES = Object.freeze({
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
   'publish-catalog': { cmd: 'pnpm', args: ['run', 'test:smoke:publish:catalog'], description: 'Local bare Git remote catalog publish/fetch/provider smoke' },
   'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + deterministic perf budget gate' },
-  'browser-review': { cmd: 'pnpm', args: ['run', 'test:smoke:decision-kit-browser'], description: 'Playwright Chromium decision-kit review start/wait smoke' },
 });
 
 function printHelp() {

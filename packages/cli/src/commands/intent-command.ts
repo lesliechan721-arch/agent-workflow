@@ -9,7 +9,8 @@ import { observePreferences, selectAgents, resolvePreferencesPath } from '../int
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
 import type { RecoveryDiagnostic, RecoveryReceipt } from '../recovery/receipt.js';
 
-export interface IntentCommandOptions { scope: Scope; cwd: string; env?: NodeJS.ProcessEnv; token?: AwHomeMutationToken; signal?: AbortSignal }
+export interface IntentCommandOptions { scope: Scope; cwd: string; env?: NodeJS.ProcessEnv; token?: AwHomeMutationToken; signal?: AbortSignal;
+  onContention?: (status: 'start' | 'done' | 'fail') => void; }
 export interface IntentAddResult { changed: boolean; roots: string[]; errors: RecoveryDiagnostic[]; state?: PluginIntent }
 
 function exactId(selector: string): string {
@@ -47,7 +48,7 @@ export async function addRequirements(options: IntentCommandOptions & {
     return { changed: false, roots, errors: [diagnostic('invalidArguments')] };
   }
   try {
-    return await withAwHomeMutationLock({ env: options.env, token: options.token, signal: options.signal, action: async (token) => {
+    return await withAwHomeMutationLock({ env: options.env, token: options.token, signal: options.signal, onContention: options.onContention, action: async (token) => {
       const current = await observeIntent(options);
       if (current.state !== 'valid' && current.state !== 'absent') {
         return { changed: false, roots, errors: [diagnostic('pluginIntentStateInvalid')] };
@@ -148,7 +149,7 @@ export async function intentRemove(options: IntentCommandOptions & {
     roots = [...new Set(requested.map(exactId))];
   } catch { return intentReceipt('intent:remove', options, { changed: false, roots: [...requested], errors: [diagnostic('invalidArguments')] }); }
   try {
-    const saved = await withAwHomeMutationLock({ env: options.env, token: options.token, signal: options.signal, action: async (token) => {
+    const saved = await withAwHomeMutationLock({ env: options.env, token: options.token, signal: options.signal, onContention: options.onContention, action: async (token) => {
       const current = await observeIntent(options);
       if (current.state !== 'valid' && current.state !== 'absent') throw new Error('pluginIntentStateInvalid');
       let next = current.state === 'valid' ? current.value : createEmptyIntent();

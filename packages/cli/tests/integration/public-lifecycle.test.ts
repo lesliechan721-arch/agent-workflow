@@ -145,11 +145,29 @@ describe('public plugin lifecycle', () => {
     expect(finalLists).toBe(0);
   });
 
+  it('reports a running generic target before its verified install and sync completions', async () => {
+    const { location } = await fixture({ targets: ['generic'], platforms: ['generic'] });
+    for (const action of ['install', 'sync'] as const) {
+      const events: unknown[] = [];
+      const output = await runCliEntry(['plugin', action, 'team/demo',
+        ...(action === 'install' ? ['--scope', 'project'] : ['--context', 'project', '--rebuild']), '--yes', '--no-progress'],
+      { ...location, reporter: {
+        event: (event) => { if (event.type === 'rebuild:target') events.push(event.data); },
+        notice: () => {},
+      } });
+      expect(output.exitCode, output.stdout + output.stderr).toBe(0);
+      expect(events).toEqual([
+        expect.objectContaining({ phase: 'start', pluginId: 'team/demo', target: 'generic' }),
+        expect.objectContaining({ phase: 'success', pluginId: 'team/demo', target: 'generic', durationMs: expect.any(Number) }),
+      ]);
+    }
+  });
+
   it('publishes a manual Skill and reports the invocation limit in text and the v2 receipt', async () => {
     const { location, output } = await fixture({ targets: ['generic'], platforms: ['generic'], manualSkill: true });
     const installed = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes'], location);
     expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
-    expect(installed.stdout.match(/Warning · team\/demo \/ generic \/ project/gu)).toHaveLength(1);
+    expect(installed.stdout.match(/! \[skillInvocationPolicyNotGuaranteed\] team\/demo · generic\/project/gu)).toHaveLength(1);
     expect(installed.stdout).toContain('no bound host');
     expect(installed.stdout).toContain('skill.invocation.manual=true');
     expect(installed.stdout).toContain('skill.invocation.model=false');

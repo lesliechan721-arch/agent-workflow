@@ -324,6 +324,7 @@ export async function acquireProcessLock(options: {
   timeoutMs?: number;
   pollMs?: number;
   signal?: AbortSignal;
+  onContention?: () => void;
   persistentFaultPath?: string;
   malformedOwnerGraceMs?: number;
   fileSystem?: ProcessLockFileSystem;
@@ -351,8 +352,13 @@ export async function acquireProcessLock(options: {
     error.name = 'AbortError';
     throw error;
   };
+  let contentionReported = false;
   const waitForPoll = async (): Promise<void> => {
     throwIfAborted();
+    if (!contentionReported) {
+      contentionReported = true;
+      try { options.onContention?.(); } catch { /* progress cannot change lock acquisition */ }
+    }
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(finish, pollMs);
       const abort = (): void => {

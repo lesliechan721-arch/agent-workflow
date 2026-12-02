@@ -256,7 +256,7 @@ it('reports an OpenCode grant withheld by an existing ask rule', async () => {
 });
 
 it('requires confirmation for a User restriction that changes a previously installed Project grant', async () => {
-  const { projectA, projectB, projectConfig, userConfig, cli, success } = await fixture('exact');
+  const { env, projectA, projectB, projectConfig, userConfig, cli, success } = await fixture('exact');
   await success(projectA, ['plugin', 'install', owner, '--scope', 'project', '--context', 'project', '--target', 'opencode', '--yes']);
   const original = await fs.readJson(projectConfig);
   expect(original.permissions).toContainEqual(sharedAllow);
@@ -283,7 +283,16 @@ it('requires confirmation for a User restriction that changes a previously insta
   expect(removal.result.data).toMatchObject({ confirmation: { required: true, provided: false, effects: expect.arrayContaining([
     expect.objectContaining({ code: 'changeRelatedProjectPermissions', impact: 'shared', message: expect.stringContaining(projectConfig) }),
   ]) } });
-  await success(projectB, [...remove, '--yes']);
+  // Default human output must expose cross-project permission restoration, not just the machine receipt.
+  const captured = createCapturedCliIo();
+  expect(await runCli([...remove, '--yes'], {
+    cwd: projectB, env, interactive: false, io: captured.io,
+  })).toBe(0);
+  expect(captured.readStdout()).toContain('SUCCESS');
+  expect(captured.readStdout()).toMatch(/Notes\n[\s\S]*?\[permissionRelatedProjectUpdated\]/u);
+  expect(captured.readStdout()).toContain(projectConfig);
+  expect(captured.readStdout()).toContain(`Add allow shell ${sharedAllow.resource}`);
+  expect(captured.readStderr()).not.toContain('permissionRelatedProjectUpdated');
   expect(await fs.readJson(projectConfig)).toEqual(original);
 });
 
@@ -310,7 +319,9 @@ it('requires configuration apply confirmation to update a known OpenCode Project
   };
   const preview = await cli(projectB, apply);
   expect(preview).toMatchObject({ exitCode: 3, result: { data: { confirmation } } });
-  expect(renderPublicResult(preview.result)).toContain(`Warning: allow ${sharedAllow.resource} · ${projectConfig}`);
+  const previewText = renderPublicResult(preview.result);
+  expect(previewText).toContain('Confirmation');
+  expect(previewText).toContain(`allow ${sharedAllow.resource} · ${projectConfig}`);
   expect(await cli(projectB, set)).toMatchObject({ exitCode: 3, result: { data: { confirmation, configWrite: 'notStarted' } } });
   const controller = createConsoleTuiV4Controller(createCliExecutionContext({ cwd: projectB, env, interactive: false }));
   await controller.load();

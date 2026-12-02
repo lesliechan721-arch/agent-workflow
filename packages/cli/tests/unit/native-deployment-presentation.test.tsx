@@ -3,10 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import type { FrozenDeploymentPlan, DeploymentReceipt, DeploymentExclusion } from '../../src/platforms/contracts.js';
 import type { RecoveryTarget } from '../../src/recovery/receipt.js';
-import { projectDeploymentReceipt, receiptResult, type LifecycleData } from '../../src/commands/public-lifecycle-result.js';
+import { projectDeploymentReceipt, receiptResult, type LifecycleData, type PublicTargetResult } from '../../src/commands/public-lifecycle-result.js';
 import type { Diagnostic } from '../../src/output/public-result.js';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
-import { renderPublicResult } from '../../src/output/public-result.js';
+import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
 import { ConsoleAppV4 } from '../../src/tui/console-app-v4.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
 import { controller, deferred, loadResult, scopedPlan, scopedReceipt, type ScopedTaskRequest } from '../helpers/tui-console-app-fixture.js';
@@ -115,8 +115,10 @@ describe('native deployment public and TUI consumers', () => {
     })]);
     const cli = renderPublicResult(result);
     expect(cli).toContain('No applicable components');
-    expect(cli).toContain('Installed components: 0');
-    expect(cli).toContain('Skipped component (official/agent-lab / grok / user)');
+    expect(renderPublicResult(result, true)).toContain('Installed components: 0');
+    expect(renderPublicResult(result, true)).toContain('Skipped component (official/agent-lab / grok / user)');
+    expect(cli).toContain('Component Gaps');
+    expect(cli).toContain('official/agent-lab · grok/user');
     expect(cli).toContain('Pi roles are installed. No compatible role extension was detected.');
     expect(cli).toContain('Antigravity CLI does not support skill.visibility=hidden');
     expect(cli).toContain('Antigravity App did not enforce skill.invocation.model=false');
@@ -343,9 +345,10 @@ describe('native deployment public and TUI consumers', () => {
     expect(publicTarget.deploymentReceipts[0]!.after).toMatchObject({
       scopeRegistration: 'absent', configuration: { scope: 'project', activation: 'disabled' }, consumers: [{ activation: 'enabled' }, {}],
     });
-    expect(renderPublicResult(projected)).toContain('activation=enabled');
-    expect(renderPublicResult(projected)).toContain('Native registration in requested scope: absent');
-    expect(renderPublicResult(projected)).toContain('activation-entry=disabled; not native effective state');
+    expect(renderPublicResult(projected)).not.toContain('activation=enabled');
+    expect(renderPublicResult(projected, true)).toContain('activation=enabled');
+    expect(renderPublicResult(projected, true)).toContain('Native registration in requested scope: absent');
+    expect(renderPublicResult(projected, true)).toContain('activation-entry=disabled; not native effective state');
     const observed = { bindingId: completed.bindingId, products: completed.products, after: completed.after };
     const lines = deploymentObservationLines([observed]).join('\n');
     expect(lines).toContain('启用 已启用');
@@ -438,16 +441,20 @@ describe('native deployment public and TUI consumers', () => {
       execution: 'not-run', reasonCode: 'clientVersionUnsupported', scope: 'user', productId: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
       product: { product: 'app', version: '0.151.0' }, recoveryActions: ['aw target list'],
     }] });
-    expect(renderPublicResult(result)).toContain('app: version 0.151.0; not-run; clientVersionUnsupported');
-    expect(renderPublicResult(result)).toContain('origin=unknown');
-    expect(renderPublicResult(result)).toContain('dynamic-skill: featureUnsupported; skill.runtime-config=aw.installed-runtime-config.v2');
+    expect(renderPublicResult(result)).toContain('Skipped Product Faces');
+    expect(renderPublicResult(result)).toContain('app 0.151.0 — clientVersionUnsupported');
+    expect(renderPublicResult(result, true)).toContain('app: version 0.151.0; not-run; clientVersionUnsupported');
+    expect(renderPublicResult(result, true)).toContain('origin=unknown');
+    expect(renderPublicResult(result, true)).toContain('mutation=confirmed');
+    expect(renderPublicResult(result, true)).toContain('mutation=possible');
+    expect(renderPublicResult(result, true)).toContain('dynamic-skill: featureUnsupported; skill.runtime-config=aw.installed-runtime-config.v2');
     expect((result.data as { targetResults: object[] }).targetResults[1]).toMatchObject({ componentGaps: [{
       providerPluginId: 'official/provider', renderScope: 'user', componentId: 'dynamic-skill',
       requiredFeatures: [{ feature: 'skill.runtime-config', values: ['aw.installed-runtime-config.v2'] }],
     }] });
     expect(JSON.stringify(result)).not.toContain('private-content.invalid'); expect(JSON.stringify(result)).not.toContain('private-internal-evidence');
-    expect(renderPublicResult(result)).toContain('hook.common.before_tool=block');
-    expect(renderPublicResult(result)).toContain('instruction.coverage=plugin-agents');
+    expect(renderPublicResult(result, true)).toContain('hook.common.before_tool=block');
+    expect(renderPublicResult(result, true)).toContain('instruction.coverage=plugin-agents');
     expect(result.status).toBe('partial');
     const observed = receipt.targetResults[0]!.deploymentReceipts![0]!;
     receipt.targetResults[0]!.deploymentObservations = [{ bindingId: observed.bindingId, products: observed.products, after: observed.after }];
@@ -457,6 +464,21 @@ describe('native deployment public and TUI consumers', () => {
     expect(observation).toMatchObject({ products: [{ product: 'cli' }, { product: 'app' }], after: { package: 'present' } });
     expect(observation).not.toHaveProperty('effects');
     expect(JSON.stringify(observation)).not.toContain('private-internal-evidence');
+    // The exact same skipped product can affect many declared plugin targets.
+    // Keep the separate rows and verbose recovery facts, but summarize once by face.
+    const row = (status.data as { targetResults: PublicTargetResult[] }).targetResults[0]!;
+    const second = { ...row, pluginId: 'official/second', deploymentExclusions: row.deploymentExclusions?.map((entry) => ({ ...entry, pluginId: 'official/second' })) };
+    const inventory = commandResult('plugin.status', { inventory: [{ pluginId: row.pluginId, targetResults: [row] }, { pluginId: second.pluginId, targetResults: [second] }] });
+    const compact = renderPublicResult(inventory);
+    expect(compact.match(/app 0\.151\.0 — clientVersionUnsupported/gu)).toHaveLength(1);
+    expect(compact).toContain("(2 targets; run 'aw target list')");
+    expect(compact).toContain('official/second');
+    expect(compact).not.toContain('physical content present');
+    expect(compact).not.toContain('Native sources');
+    const verbose = renderPublicResult(inventory, true);
+    expect(verbose.match(/app: version 0\.151\.0; not-run; clientVersionUnsupported/gu)).toHaveLength(2);
+    expect(verbose).toContain('physical content present');
+    expect(verbose).toContain('Native sources');
   });
 
   // Test Value Gate: real Ink review/progress/result must retain the frozen component gaps and must retry only a precise missing target, never an unknown mutation.
