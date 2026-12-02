@@ -2,15 +2,71 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { beforeEach, expect, it } from 'vitest';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import { prepareRecovery, executeRecovery } from '../../src/recovery/coordinator.js';
+import { addRequirements } from '../../src/commands/intent-command.js';
+import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recovery/coordinator.js';
+import { deriveJointDemand, deriveSharedReferenceView, readJointDemand } from '../../src/recovery/joint-demand.js';
+import { readRecoveryPlanningStatus, readRecoveryStatus } from '../../src/recovery/status.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { fixture } from '../helpers/joint-recovery-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
 
 beforeEach(() => { installNativeTestDiscovery(); });
+
+it('narrows detail to the selected dependency closure without narrowing global ownership', async () => {
+  const f = await fixture(false, ['claude'], false, { a: ['b'], b: [], c: [] });
+  const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
+  const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
+  await setTargets(options, ['claude']);
+  expect((await addRequirements({ ...options, selectors: ['team/c'] })).errors).toEqual([]);
+  expect(await runRecovery('sync', [], { ...options, all: true, yes: true }, claude.runtime)).toMatchObject({ ok: true });
+  const snapshot = await readJointDemand(options);
+  const observed = { ...options, nativeCliRunner: claude.nativeCliRunner };
+  const full = await readRecoveryStatus(observed, snapshot);
+  const selected = await readRecoveryPlanningStatus(observed, snapshot, 'team/a');
+  const fullView = deriveSharedReferenceView(snapshot, deriveJointDemand(snapshot, full.projectSkillProviders), full);
+  const selectedView = deriveSharedReferenceView(snapshot, deriveJointDemand(snapshot, selected.projectSkillProviders), selected);
+  expect(fullView.observed.map(({ pluginId }) => pluginId).sort()).toEqual(['team/a', 'team/b', 'team/c']);
+  expect(selectedView).toEqual(fullView);
+  const inClosure = ({ pluginId }: { pluginId: string }) => pluginId === 'team/a' || pluginId === 'team/b';
+  expect(selected.observedTargets?.filter(inClosure)).toEqual(full.observedTargets?.filter(inClosure));
+});
+
+it.skipIf(process.platform === 'win32')('checks the current safety of an unrelated owned package after staging a single sync', async () => {
+  const f = await fixture(false, ['opencode'], false, { a: [], b: [], c: [] });
+  const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
+  await setTargets(options, ['opencode']);
+  expect((await addRequirements({ ...options, selectors: ['team/c'] })).errors).toEqual([]);
+  expect(await runRecovery('sync', [], { ...options, all: true })).toMatchObject({ ok: true });
+  const selected = path.join(f.nativeSkill('opencode', 'user', 'a'), 'SKILL.md');
+  const original = await fs.readFile(selected, 'utf8');
+  const outside = path.join(f.cwd, 'outside-owned-package');
+  await fs.writeFile(outside, 'unowned, do not touch');
+  const link = path.join(f.nativeSkill('opencode', 'user', 'c'), 'late-link');
+  let staged = false;
+  let injected = false;
+  const result = await runCliEntry(['plugin', 'sync', 'team/a', '--context', 'user', '--yes', '--json'], {
+    ...options, debugLogger: { log(event) {
+      if (event.data?.name === 'target.build' && event.data.phase === 'success') staged = true;
+      if (!injected && event.data?.name === 'recovery.locked.demand' && event.data.phase === 'start') {
+        expect(staged).toBe(true);
+        fs.symlinkSync(outside, link);
+        injected = true;
+      }
+    } },
+  });
+  expect(injected).toBe(true);
+  expect(result.exitCode, result.stdout).not.toBe(0);
+  expect(result.parseJsonStdout()).toMatchObject({ status: 'partial', data: {
+    targetResults: [expect.objectContaining({ pluginId: 'team/a', execution: 'failed', blockerCodes: ['stateInventoryFailed'] })],
+  } });
+  await expect(fs.readFile(selected, 'utf8')).resolves.toBe(original);
+  await expect(fs.readlink(link)).resolves.toBe(outside);
+  await expect(fs.readFile(outside, 'utf8')).resolves.toBe('unowned, do not touch');
+});
 
 it.each([false, true])('reuses the staged native target only before an intervening same-lock write (%s)', async (rewrite) => {
   const f = await fixture(false, ['opencode'], false, { a: [], b: [] });

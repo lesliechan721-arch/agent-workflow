@@ -3032,7 +3032,7 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
         sourceId: id, cliVersion: resolveCliVersion(), cwd: options.cwd, env,
         signal: action.signal, runtime: { debugLogger: action.debugLogger },
         onCheckProgress: ({ sourceId, status, durationMs }) => reportCliPhase(action.reporter, 'check-remote-source', status, { subject: sourceId, durationMs }),
-      }) : catalogSourceStatusCommand({ sourceId: id, env }).then((status) => ({ ...status, remote: undefined })),
+      }) : catalogSourceStatusCommand({ sourceId: id, env, debugLogger: action.debugLogger }).then((status) => ({ ...status, remote: undefined })),
       listCatalogSources({ env }),
     ]);
     const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) };

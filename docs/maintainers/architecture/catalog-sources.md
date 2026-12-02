@@ -115,7 +115,7 @@ stateDiagram-v2
 - **普通 `sync` 提交流程**：
   普通内容寻址发布在锁外将快照写入 store；随后进入单一 `AW_HOME` mutation lock。在锁内先执行 source config 重新核验：重新读取 `catalog-sources.json` 确认来源仍存在（若缺失抛出 `catalogGenerationSourceMissing`），且 `sourceConfigFingerprint` 与 `sourceIdentity` 严格匹配候选证据（若不匹配抛出 `catalogGenerationIdentityMismatch`）；若调用方提供了 `expectedConfigDigest`，核对当前配置 digest（若漂移抛出 `catalogGenerationReviewStale`）。随后重新读取 expected Active 与必要 store evidence、重采 impact、执行共享 activation policy。在状态替换前（`beforeReplace`）再次核对 source config 拒绝漂移，确认无误后原子提交 `catalog-state.json` 中的 `Active` **和 `lastSync`**。同步失败时保持原 Active 不变。
 - **损坏非 Active 条目的自动替换资格**：
-  若候选 key 对应的旧非 Active store entry 已损坏，普通 sync 会在 mutation lock 内确认合法 state 没有任何 Active 引用后，安全 quarantine 并替换该条目，无需手动传入 repair flag；并发修复直接复用。若该 key 已成为 Active 或 state 损坏，系统立即 fail closed。此在锁内替换损坏条目属于明确例外，不是普通发布的通用步骤。
+  若候选 key 对应的旧非 Active store entry 已损坏，普通 sync 会在同一把 mutation lock 内（上层已持锁时沿用该 token）确认合法 state 没有任何 Active 引用后，安全 quarantine 并替换该条目，无需手动传入 repair flag；并发修复直接复用。若该 key 已成为 Active 或 state 损坏，系统立即 fail closed。此在锁内替换损坏条目属于明确例外，不是普通发布的通用步骤。
 
 ### 5.2 四种激活策略定义
 
@@ -123,7 +123,7 @@ stateDiagram-v2
 
 | 策略标识 | 触发场景 | 核心校验与前置条件 | 失败恢复语义 |
 | --- | --- | --- | --- |
-| **`normal`（普通同步）** | 日常执行 `aw source sync <id>` | Git 来源严格要求更高 Catalog version（SemVer 递增）。**若 logical identity 与 snapshot digest 与当前 Active 完全一致，判定为正常 no-op，保持现有 Active 不变**。**严格拒绝相同 version 不同 digest 或较低 version**，且**严格拒绝 logical identity 发生任何变化**。Path 来源允许内容发生变化。若存在删除插件、新能力不兼容或依赖传递破坏的现有引用，需 `--yes`。 | 失败保持旧 Active 不变。 |
+| **`normal`（普通同步）** | 日常执行 `aw source sync <id>` | Git 来源严格要求更高 Catalog version（SemVer 递增）。**若 logical identity 与 snapshot digest 与当前 Active 完全一致，判定为正常 no-op，不切换现有 Active 快照；仅可刷新该提交已核实的 Git ref 绑定**。**严格拒绝相同 version 不同 digest 或较低 version**，且**严格拒绝 logical identity 发生任何变化**。Path 来源允许内容发生变化。若存在删除插件、新能力不兼容或依赖传递破坏的现有引用，需 `--yes`。 | 失败保持旧 Active 不变。 |
 | **`explicitSourceChange`（显式来源切换）** | 来源配置发生变更（如切换 URL、分支或类型）后的首次同步 | 必须由 service 证明来源配置相对于 Active 所记录的 fingerprint / identity 发生了已核验的变化。允许合法的版本重置或内容调整。 | 失败保持旧 Active，提示重新同步。 |
 | **`exactRepair`（精确修复）** | Active state 有效但物理 store 缺失或损坏 | Git 来源使用当前 transport 配置与 `Active.resolvedCommit` 拉取旧快照。必须在 `logicalIdentity`、`snapshotDigest`、`manifestDigest` 与 `resolvedCommit` 四项全部严格匹配时原地修复旧 key；来源配置不变。CLI 修复后继续执行当前候选的 normal sync；TUI 修复成功后立即停止。 | 旧 commit 不可取得或 Path 内容不是旧 key 时，返回 typed `replace-required`。只替换精确 key，失败还原目标，清理失败仅产生 warning。 |
 | **`replaceDamaged`（替换损坏条目）** | 旧 commit 不可取得，或开发 Path 内容变更导致无法原地修复 | 必须显式传入 `--replace-damaged --yes`，或在 TUI 独立替换 Review 中授权。在短锁内重新绑定 expected Active、candidate 和 source config digest，确认旧 entry 确已损坏。仅跳过无法完成的旧版本比较；未经核验证明的 source config 变更严禁改变 logical identity。 | 失败保持原样，拒绝未经授权的身份迁移。 |
@@ -154,9 +154,11 @@ Git 来源连接保持非交互与确定性，杜绝悬挂阻塞与凭据泄漏�
 
 ### 7.1 探针与超时策略
 
-完整解析显式 `refs/*` 时，直接浅拉取指定 ref 并在本地解析到 commit，一次成功的远端往返可处理 branch、annotated tag 和自定义 ref。短名先用定向 `ls-remote` 同时匹配 branch、tag 与 peeled tag，发现歧义即停止。显式同步、远端状态查询及 TUI 执行固定 SHA 时总是访问远端。服务端明确不支持 shallow 时，完整 ref 或固定 SHA 可回退一次普通 fetch；其他失败（包括认证、超时及进程清理未确认）不因此重试。TUI 自动新鲜度检查只探测移动 ref，不下载对象，固定 SHA 返回 fixed 状态；完整验证仍走远端解析。
+完整解析显式 `refs/*` 时，直接浅拉取指定 ref 并在本地解析到 commit，一次成功的远端往返可处理 branch、annotated tag 和自定义 ref。短名先用定向 `ls-remote` 同时匹配 branch、tag 与 peeled tag，发现歧义即停止。显式同步、远端状态查询及 TUI 执行固定 SHA 时总是访问远端。服务端明确不支持 shallow 时，完整 ref 或固定 SHA 可回退一次普通 fetch；其他失败（包括认证、超时及进程清理未确认）不因此重试。TUI 新鲜度先探测移动 ref，不在这一步下载对象；固定 SHA 返回 fixed 状态。需要完整验证时仍走远端解析。
 
-对经 Git URL 重写后仍指向本机仓库或 Git bundle 文件路径的完整 ref，读取其对象格式，以便首次拉取即可接收 SHA-256 对象。未知格式的完整 ref 先按 SHA-1 拉取；格式相关失败（包括 Git 协议 v0/v1 的对象格式拒绝、v2 的算法不匹配，以及 dumb HTTPS 无法解释 64 位 commit）且进程清理已确认时，额外进行一次精确 ref 的定向 `ls-remote`，只有确认 SHA-256 才按该格式重试一次；已识别的 shallow 能力限制继续生效。成功的 SHA-1 直连路径不增加远端探测。
+对经 Git URL 重写后仍指向本机仓库或 Git bundle 文件路径的完整 ref，读取其对象格式，以便首次拉取即可接收 SHA-256 对象。未知格式的完整 ref 先按 SHA-1 拉取。Git 普通退出失败且已确认完成进程清理时（例如静态 HTTPS 读取打包的 SHA-256 对象时报 `SHA1 mismatch`），最多额外进行一次精确 ref 的定向 `ls-remote`。只有确认 SHA-256 才按该格式重试一次；认证失败、明确缺少 ref、超时或进程清理未确认不触发探测。已知的 shallow 能力限制继续生效。成功的 SHA-1 直连路径不增加远端探测。
+
+Git bundle 的带注释标签可能只公布 tag 对象，不能把它当成 commit。完整拉取证明该对象可解引用为 commit 后，Active 对该来源和请求 ref 另外记录对象 ID。再次观测到相同对象可复用已验证的 commit；未记录的旧 Active 或对象变化时重新解析。健康 Active 的同一已证实绑定允许远端状态和 TUI freshness 只读取 ref，不下载对象。
 
 普通同步在移动 ref 仍指向同一提交时可以省去解包和发布。锁内仍重新核对来源、Active 物理完整性、能力、影响和激活策略。同 commit 切换 channel 会更新实际请求的 ref。若锁内才发现快照损坏，使用本次取得的远端候选和既有修复规则处理。
 

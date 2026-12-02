@@ -92,7 +92,8 @@ it.each(['transient timeout', 'persistent timeout', 'version change'] as const)(
   expect(versionProbes[1]).toEqual(versionProbes[0]);
 });
 
-async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'codex'> = ['claude'], dynamic: boolean | readonly string[] = false) {
+async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'codex'> = ['claude'],
+  dynamic: boolean | readonly string[] = false, latePlatform?: 'codex') {
   const isolation = getCurrentSourceTestIsolation();
   const claude = await createClaudeNativeTestRuntime(isolation);
   const cwd = isolation.layout.fixtureCwd;
@@ -104,11 +105,24 @@ async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'cod
       import fs from 'node:fs/promises';
       const context = JSON.parse(await fs.readFile(process.env.AW_PLUGIN_CONTEXT));
       if (context.surface === 'agent-plugin') {
-        if (${name === 'slow'}) {
+        const late = context.platform === ${JSON.stringify(latePlatform ?? null)};
+        if (${name === 'slow'} || late) {
           const firstBuild = ${JSON.stringify(path.join(cwd, 'first-target-built'))};
           while (!await fs.access(firstBuild).then(() => true, () => false)) {
             await new Promise((resolve) => setTimeout(resolve, 10));
           }
+        }
+        if (late) {
+          await new Promise((resolve) => setTimeout(resolve, 180));
+          const action = await fs.readFile(${JSON.stringify(path.join(cwd, 'late-renderer-action'))}, 'utf8').catch(() => '');
+          if (action === 'changed activation') {
+            const settingsPath = ${JSON.stringify(path.join(claude.claudeHome, 'settings.json'))};
+            const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+            for (const id of Object.keys(settings.enabledPlugins)) settings.enabledPlugins[id] = false;
+            await fs.writeFile(settingsPath, JSON.stringify(settings));
+          }
+          await fs.writeFile(${JSON.stringify(path.join(cwd, 'late-platform-rendered'))}, '');
+          if (action === 'failed renderer') process.exit(23);
         }
         await fs.writeFile(${JSON.stringify(path.join(cwd, 'rendered-' + name))}, '');
         console.log(JSON.stringify({version: 3, components: [], unmet: [], omitted: []}));
@@ -262,6 +276,87 @@ it.each(['steady', 'changed at seal'] as const)('checks its Claude baseline and 
       expect(completedAtProbe.slice(0, 3)).toEqual([0, 2, 2]);
     }
   } finally { await plan.context.dispose(); }
+}, 30_000);
+
+// Direct single sync can combine the adjacent post-render checks, but must
+// still detect drift both at the combined seal and at the independent execution gate.
+it.each(['steady', 'changed at seal', 'changed before execution'] as const)('seals a direct locked single sync without a duplicate post-render wave (%s)', async (scenario) => {
+  const { claude, options } = await claudeCatalog(['first'], ['claude'], true);
+  expect(await runRecovery('install', ['team/first'], options, claude.runtime)).toMatchObject({ ok: true });
+  const marker = path.join(options.cwd, 'rendered-first');
+  await fs.remove(marker);
+  const installedBefore = await fs.readFile(claude.installedPath, 'utf8');
+  let phase = 'prepare';
+  const versions: Array<{ phase: string; rendered: boolean }> = [];
+  const debugLogger: DebugLogger = { log(event) {
+    if (event.type !== 'performance:stage' || event.data?.phase !== 'start') return;
+    if (event.data.name === 'recovery.locked.demand') phase = 'execute';
+    if (event.data.name === 'recovery.status') phase = 'final';
+  } };
+  const nativeCliRunner: NativeCliRunner = async (request) => {
+    const output = await claude.nativeCliRunner(request);
+    if (!claude.isClaudeInvocation(request) || request.args.at(-1) !== '--version') return output;
+    const rendered = await fs.pathExists(marker);
+    versions.push({ phase, rendered });
+    return rendered && ((scenario === 'changed at seal' && phase === 'prepare')
+      || (scenario === 'changed before execution' && phase === 'execute'))
+      ? { ...output, stdout: '2.1.300 (Claude Code)' } : output;
+  };
+  const result = await runCliEntry(['plugin', 'sync', 'team/first', '--context', 'user', '--yes', '--json'],
+    { ...options, nativeCliRunner, debugLogger });
+  expect(versions.filter((version) => version.phase === 'prepare').map((version) => version.rendered)).toEqual([false, true]);
+  if (scenario === 'steady') expect(result.exitCode, result.stdout).toBe(0);
+  else {
+    expect(result.exitCode, result.stdout).not.toBe(0);
+    expect(result.stdout).toContain('operationPlanStale');
+    expect(await fs.readFile(claude.installedPath, 'utf8')).toBe(installedBefore);
+  }
+  if (scenario !== 'changed at seal') expect(versions).toContainEqual({ phase: 'execute', rendered: true });
+}, 30_000);
+
+// Independent same-scope host groups must not seal between a sibling's script
+// launch and cleanup. The final pre-write observation is still independent.
+it.each(['steady', 'changed activation', 'failed renderer'] as const)('takes the direct sync seal after the last renderer on a sibling host (%s)', async (scenario) => {
+  const { claude, options } = await claudeCatalog(['first'], ['claude', 'codex'], true, 'codex');
+  const codex = await createCodexNativeTestRuntime({ env: options.env, layout: { fixtureCwd: options.cwd } }, '0.167.0');
+  isolateCodexAppDiscoveryQueries();
+  const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(2);
+  onTestFinished(() => parallelism.mockRestore());
+  const first = path.join(options.cwd, 'first-target-built');
+  const late = path.join(options.cwd, 'late-platform-rendered');
+  await fs.outputFile(first, '');
+  const runner: NativeCliRunner = (request) => claude.isClaudeInvocation(request)
+    ? claude.nativeCliRunner(request) : codex.nativeCliRunner(request);
+  expect(await runRecovery('install', ['team/first'], options, { nativeCliRunner: runner })).toMatchObject({ ok: true });
+  await fs.remove(first);
+  await fs.remove(late);
+  if (scenario !== 'steady') await fs.outputFile(path.join(options.cwd, 'late-renderer-action'), scenario);
+  const settingsPath = path.join(claude.claudeHome, 'settings.json');
+  const installedBefore = await fs.readFile(claude.installedPath, 'utf8');
+  let preparing = true;
+  const lateAtClaudeProbe: boolean[] = [];
+  const debugLogger: DebugLogger = { async log(event) {
+    if (event.type !== 'performance:stage') return;
+    if (event.data?.name === 'target.build' && event.data.phase === 'success') await fs.outputFile(first, '');
+    if (event.data?.name === 'recovery.locked.demand' && event.data.phase === 'start') preparing = false;
+  } };
+  const nativeCliRunner: NativeCliRunner = async (request) => {
+    if (preparing && claude.isClaudeInvocation(request) && request.args.at(-1) === '--version') {
+      lateAtClaudeProbe.push(await fs.pathExists(late));
+    }
+    return runner(request);
+  };
+  const result = await runCliEntry(['plugin', 'sync', 'team/first', '--context', 'user', '--yes', '--json'],
+    { ...options, nativeCliRunner, debugLogger });
+  expect(lateAtClaudeProbe).toEqual([false, true]);
+  if (scenario === 'steady') expect(result.exitCode, result.stdout).toBe(0);
+  else expect(result.exitCode, result.stdout).not.toBe(0);
+  if (scenario === 'changed activation') {
+    expect(result.stdout).toContain('operationPlanStale');
+    const settings = await fs.readJson(settingsPath) as { enabledPlugins: Record<string, boolean> };
+    expect(Object.values(settings.enabledPlugins)).toEqual([false]);
+    expect(await fs.readFile(claude.installedPath, 'utf8')).toBe(installedBefore);
+  }
 }, 30_000);
 
 // A renderer in User must not cause a second ordinary discovery in Project;

@@ -190,6 +190,8 @@ export interface RebuildIntegration {
     observationBatch?: import('../platforms/inspection-query.js').NativeObservationBatch;
     /** The selected group's rendered targets are checked together before any can enter Review. */
     afterGroupRender?: (verify: () => Promise<void>) => void;
+    /** A direct locked single-target sync may merge adjacent host-only checks into its final seal. */
+    combinePostRenderSeal?: boolean;
     readOnlyShallowInspectionPlan?: boolean;
   }): Promise<DesiredTarget>;
 }
@@ -1526,7 +1528,7 @@ function createNativeDriver(options: {
         deferredPostchecks.push({
           target,
           postcheck: async () => {
-            if (target.requiresNative) {
+            if (target.requiresNative && !target.platformDeployment?.hasCurrentNoWriteSettlement?.()) {
               const marketplaceName = target.identity.marketplaceName ?? MARKETPLACE_NAME;
               await checkCodexInstalledVersion(target, `${target.identity.pluginName}@${marketplaceName}`, marketplaceName);
             }

@@ -927,7 +927,8 @@ export async function executeRebuildOperation(options: {
         : succeeded(options.command, options.target, accumulator);
       if (result.status === 'succeeded' && options.command !== 'cleanup' && options.command !== 'uninstall') {
         const deployment = options.target.platformDeployment;
-        if (options.driver.deferPostcheck?.(options.target, () => deployment.postcheck(receipts, { refresh: true })) !== true) {
+        if (options.driver.deferPostcheck?.(options.target, () => deployment.postcheck(receipts,
+          deployment.hasCurrentNoWriteSettlement?.() ? undefined : { refresh: true })) !== true) {
           try { await deployment.postcheck(receipts); }
           catch (error) { result = failed(options.command, options.target, accumulator, 'postcheck.inspect', errorMessage(error), rebuildFailureDiagnostic(error)); }
         }

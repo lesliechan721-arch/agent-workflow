@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -22,7 +22,7 @@ import {
   type PluginScriptInvocation,
 } from '../../src/utils/plugin-scripts.js';
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
-import { assertProcessTreeInspectionAvailable, terminateProcessTree } from '../../src/utils/process-tree.js';
+import { assertProcessTreeInspectionAvailable, observeProcessTree, terminateProcessTree, type ProcessTreeDependencies } from '../../src/utils/process-tree.js';
 import { waitForProcessExit } from '../support/process-tree.js';
 
 const tempDirs: string[] = [];
@@ -644,6 +644,24 @@ describe('preApply script', () => {
       vi.useRealTimers();
     }
   });
+
+  it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable)(
+    'audits a successful plugin subprocess with one fresh POSIX marker scan', async () => {
+      const plugin = await createPlugin();
+      let markerScans = 0;
+      const inspect: NonNullable<ProcessTreeDependencies['execFile']> = (command, args, options, callback) => {
+        if (args[0] === 'eww' && args.includes('-A')) markerScans++;
+        return execFile(command, args, { ...options, encoding: 'utf8' }, (error, stdout) => callback(error, stdout));
+      };
+      const runner = createDefaultPluginProcessRunner({
+        observeProcessTree: (pid, marker, dependencies) => observeProcessTree(pid, marker, { ...dependencies, execFile: inspect }),
+      });
+      const result = await runner.run({ command: process.execPath, args: ['-e', 'process.stdout.write("observed")'],
+        cwd: plugin.rootDir, env: process.env }, { timeoutMs: 5_000 });
+      expect(result).toMatchObject({ exitCode: 0, signal: null, stdout: 'observed', timedOut: false });
+      expect(markerScans).toBe(1);
+    },
+  );
 
   it.each([
     ['normal POSIX exit', 'linux', 'exit', false, true, true, false],

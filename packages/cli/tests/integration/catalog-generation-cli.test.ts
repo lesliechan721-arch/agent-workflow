@@ -78,6 +78,25 @@ describe('Catalog source sync CLI', () => {
     await expect(fs.pathExists(path.join(env.AW_HOME!, 'catalog-state.json'))).resolves.toBe(true);
   });
 
+  it('honors explicit diagnostic logs for local source status, plugin list and show', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const env = await configurePathSource(path.join(isolation.layout.fixtureCwd, 'catalog-local-diagnostic-cli'));
+    const location = { cwd: isolation.layout.fixtureCwd, env, interactive: false };
+    expect((await runCliEntry(['source', 'sync', 'local', '--json'], location)).exitCode).toBe(0);
+    for (const args of [['source', 'status', 'local'], ['plugin', 'list'], ['plugin', 'show', 'local/demo']]) {
+      const logFile = path.join(isolation.layout.debugLogsDir, `${args[0]}-${args[1]}.log`);
+      const result = await runCliEntry([...args, '--debug', '--log-file', logFile, '--json'], location);
+      expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+      expect(result.parseJsonStdout().status).toBe('success');
+      expect.soft(await fs.pathExists(logFile), args.join(' ')).toBe(true);
+      if (await fs.pathExists(logFile)) {
+        const entries = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+        expect(entries.some(({ event }) => event?.type === 'performance:stage'
+          && event.data?.name === 'catalog.transport.validate'), args.join(' ')).toBe(true);
+      }
+    }
+  });
+
   // An actual closed stderr pipe emits asynchronously; a throwing in-memory
   // CliIo cannot exercise this executable boundary.
   it.each([

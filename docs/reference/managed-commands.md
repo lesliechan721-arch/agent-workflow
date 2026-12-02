@@ -181,7 +181,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 
 | 操作 | 共享命令包效果 |
 | --- | --- |
-| `aw plugin install` / `aw plugin sync` / `aw plugin sync --rebuild` | 命中 `command.platforms` 时发布一次共享包，并重新计算本次目标平台的快照。其他平台沿用已应用值。新版配置不再接受的旧值会重算并在 Review 展示，已排除的平台会移出快照。 |
+| `aw plugin install` / `aw plugin sync` / `aw plugin sync --rebuild` | 命中 `command.platforms` 时重新计算本次目标平台的快照，共享包首次或有变化时发布一次；产物与已安装证据完全相同时保留当前 revision。其他平台沿用已应用值。新版配置不再接受的旧值会重算并在 Review 展示，已排除的平台会移出快照。 |
 | 平台卸载或清理 | 撤回本次所选部署中可确认归属的 Skill 和权限。共享包及快照保留，包含最后一处卸载的情况。需要删除整包时，按回执执行 `aw command package remove`。 |
 | `aw source sync` | 刷新 Active Catalog。已安装命令包继续使用当前 revision。 |
 | 确认更新到不含 `command` 的插件版本 | 在写锁内按 owner 撤销共享包，包括本次只选择 Portable 部署的更新。撤销后按名查询或执行会报 `commandNotFound`。需要清理损坏残留时，使用回执中的精确 `pkg-id`。 |

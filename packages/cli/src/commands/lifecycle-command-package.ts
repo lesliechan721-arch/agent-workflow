@@ -5,12 +5,14 @@ import type { CommandProducerResult, PlatformName, PluginMeta } from '../types.j
 import { inspectManagedCommandRouteChanges, reviewInstalledInvocationPlatforms, reviewInvocationPlatforms } from '../utils/managed-command-cli-review.js';
 import {
   managedCommandProducerIdentity, prepareManagedCommandPackage, publishPreparedManagedCommandPackage, verifyPreparedManagedCommandPackage,
+  type PreparedManagedCommandPackage,
 } from '../utils/managed-command-materialization.js';
 import {
   captureManagedCommandPackageEvidence, listManagedCommandPackages, managedCommandDiagnostic, ManagedCommandError,
   readInstalledCommandProducer, readManagedCommandPackageView, removeManagedCommandPackage, type ManagedCommandPackageView,
 } from '../utils/managed-command-store.js';
 import { nativeToolChangesForPackage } from '../utils/native-tool-review.js';
+import { calculateManagedCommandResourceDigest } from '../utils/managed-command-closure.js';
 import type { OperationAction } from './operation-plan.js';
 import type { RebuildExecutionContext } from './rebuild-integration.js';
 import type { DesiredTarget } from './rebuild-operations.js';
@@ -53,6 +55,16 @@ async function installedPackage(id: string, env: NodeJS.ProcessEnv): Promise<Man
     if (error instanceof ManagedCommandError && error.code === 'commandNotFound') return undefined;
     throw error;
   }
+}
+
+async function matchesInstalledPackage(candidate: PreparedManagedCommandPackage,
+  installed: ManagedCommandPackageView | undefined): Promise<boolean> {
+  // The resource digest includes runtime snapshots and native tool files;
+  // the normalized producer record (including routes) is a separate proof.
+  return installed?.availability === 'ready' && installed.resourceRoot !== null
+    && candidate.expectedPackage !== null && candidate.runtimeConfigChanges.length === 0
+    && canonicalizeIdentityValue(await readInstalledCommandProducer(installed.resourceRoot)) === canonicalizeIdentityValue(candidate.record)
+    && await calculateManagedCommandResourceDigest(installed.resourceRoot, { installed: true }).catch(() => null) === candidate.resourceDigest;
 }
 
 type PreparedPackageAction = { record: InstalledCommandProducer | null; actions: OperationAction[] };
@@ -142,9 +154,11 @@ export async function prepareLifecycleCommandPackage(options: {
     }
   }
   const { record, previous } = candidate;
+  const keepRevision = previous && await matchesInstalledPackage(candidate, await installedPackage(packageId, env));
   const routeReview = await inspectManagedCommandRouteChanges({ before: previous?.record.routes, beforePlatforms: reviewInvocationPlatforms(previous?.record), after: record.routes, afterPlatforms: reviewInvocationPlatforms(record), selector: pluginId, cwd, env });
   const prepared: PreparedPackageAction = { record, actions: [{ kind: 'syncManagedCommandPackage', pluginId, scope: 'user', producer, record,
     expectedPackage: candidate.expectedPackage, contentDigest: candidate.resourceDigest, routeReview, runtimeConfigChanges: candidate.runtimeConfigChanges,
+    ...(keepRevision ? { keepRevision: true } : {}),
     nativeToolChanges: nativeToolChangesForPackage(producer, previous?.record.nativeTools, record.nativeTools),
   }] };
   reviewed.set(reviewKey, prepared);
@@ -188,16 +202,30 @@ export async function publishLifecycleCommandPackage(action: PublicationAction, 
       || canonicalizeIdentityValue(candidate.expectedPackage) !== canonicalizeIdentityValue(action.expectedPackage)) {
       throw new ManagedCommandError('operationReviewStale', 'The reviewed command package changed.');
     }
-    // A published command revision is a known output, not a new config or
-    // Catalog input. Its own expected package and route review are checked above.
-    if (context.awHomeMutationToken) advanceAwHomeMutationEpoch(context.awHomeMutationToken, 'outputs');
-    const { errors, recoveryActions } = await publishPreparedManagedCommandPackage({ candidate, plugin, referencePlugins: context.referencePlugins, cwd, env });
+    const unchanged = action.keepRevision === true;
+    let errors: CommandProducerResult['errors'] = [];
+    let recoveryActions: string[] = [];
+    if (unchanged) {
+      // A reviewed no-op cannot turn into an unreviewed publication.
+      if (!installed || !await matchesInstalledPackage(candidate, installed)) {
+        throw new ManagedCommandError('operationReviewStale', 'The unchanged command package no longer matches its reviewed revision.');
+      }
+      await verifyPreparedManagedCommandPackage({ candidate, plugin, referencePlugins: context.referencePlugins, cwd, env });
+      const current = await captureManagedCommandPackageEvidence(installed, env);
+      if (canonicalizeIdentityValue(current) !== canonicalizeIdentityValue(candidate.expectedPackage)) {
+        throw new ManagedCommandError('operationReviewStale', 'The installed command package changed after Review.');
+      }
+    } else {
+      // A real publication changes only an output, not a config/Catalog input.
+      if (context.awHomeMutationToken) advanceAwHomeMutationEpoch(context.awHomeMutationToken, 'outputs');
+      ({ errors, recoveryActions } = await publishPreparedManagedCommandPackage({ candidate, plugin, referencePlugins: context.referencePlugins, cwd, env }));
+    }
     const subcommands = candidate.record.routes.subcommands.map(({ name }) => name);
     const hasFallback = !!candidate.record.routes.fallback;
     const invocationSelectors = getManagedCommandInvocationSelectors(selector, !!candidate.record.runtimeConfigKeys?.length,
       candidate.record.runtimeConfigPlatforms);
     await event(errors.length ? 'failure' : 'success');
-    return { ...base, action: candidate.expectedPackage ? 'updated' : 'created', availability: subcommands.length || hasFallback ? 'ready' : 'empty',
+    return { ...base, action: unchanged ? 'unchanged' : candidate.expectedPackage ? 'updated' : 'created', availability: subcommands.length || hasFallback ? 'ready' : 'empty',
       subcommands, hasFallback, invocationSelectors, state: errors.length ? 'partial' : 'completed', errors, recoveryActions };
   } catch (error) {
     const remaining = await installedPackage(packageId, env).catch(() => undefined);

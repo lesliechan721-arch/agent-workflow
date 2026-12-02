@@ -416,6 +416,7 @@ describe('Catalog providers', () => {
   it.each([
     ['v2', 'fatal: mismatched algorithms: client sha1; server sha256'],
     ['v0/v1', "fatal: Server does not support this repository's object format"],
+    ['packed dumb HTTPS', 'fatal: pack is corrupted (SHA1 mismatch)'],
   ])('renegotiates a remote SHA-256 full ref only after a clean %s mismatch', async (_protocol, rejection) => {
     const { source: fixture, commit } = await makeBareGitCatalog('git-remote-format', 'sha256');
     const source = { ...fixture, url: 'https://catalog.example.invalid/remote-format.git' };
@@ -475,6 +476,30 @@ describe('Catalog providers', () => {
     } finally {
       setNativeCliRunnerOverrideForTests(null);
     }
+  });
+
+  it.each([
+    'fatal: Authentication failed',
+    'git@catalog.example.invalid: Permission denied (publickey).',
+    'fatal: could not find remote ref refs/heads/stable',
+  ])('does not probe object format after a definitive fetch rejection: %s', async (stderr) => {
+    const { source: fixture } = await makeBareGitCatalog('git-definitive-rejection');
+    const source = { ...fixture, url: 'https://catalog.example.invalid/repo.git' };
+    let fetches = 0;
+    let probes = 0;
+    setNativeCliRunnerOverrideForTests(async (invocation) => {
+      if (invocation.args.includes('fetch')) {
+        fetches++;
+        throw new NativeCliError({ invocation, exitCode: 128, stdout: '', stderr });
+      }
+      if (invocation.args.includes('ls-remote') && !invocation.args.includes('--get-url')) probes++;
+      return execFileNativeCliRunner(invocation);
+    });
+    try {
+      await expect(catalogGitProviderInternal.prepare(source, { cliVersion: '1.0.0', env: getCurrentSourceTestIsolation().env })).rejects.toThrow();
+      expect(fetches).toBe(1);
+      expect(probes).toBe(0);
+    } finally { setNativeCliRunnerOverrideForTests(null); }
   });
 
   it.each([

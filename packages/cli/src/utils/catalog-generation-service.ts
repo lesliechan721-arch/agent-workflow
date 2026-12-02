@@ -37,7 +37,7 @@ import { calculateCatalogSourceConfigFingerprint, calculateCatalogSourceIdentity
 import { readCatalogSourcesConfigSnapshot } from './catalog-sources.js';
 import { measureCatalogPerformanceStage } from './catalog-performance.js';
 import { CatalogProviderCompatibilityError, sanitizeCatalogSourceError } from './catalog-public-error.js';
-import { catalogGitProviderInternal, getGitCatalogTransportValidation } from './git-catalog-provider.js';
+import { catalogGitProviderInternal, getGitCatalogTransportValidation, matchObservedGitRef } from './git-catalog-provider.js';
 import { catalogPathProviderInternal } from './path-catalog-provider.js';
 import {
   readValidatedCatalogGenerationStoreEntry,
@@ -279,7 +279,8 @@ async function resolveCandidate(options: {
       assertProviderIdentity(source, sourceIdentity, prepared);
       const materialize = async () => validateResolution(source, sourceIdentity,
         await prepared.materialize(), options.runtime?.debugLogger);
-      if (!prepared.fixed && prepared.resolvedCommit === active.resolvedCommit) {
+      const matched = prepared.fixed ? undefined : matchObservedGitRef(prepared, active);
+      if (matched) {
         const store = options.reviewedStore === undefined
           ? await readActiveStore(active, options.env, options.runtime?.debugLogger).catch(() => null)
           : options.reviewedStore;
@@ -288,14 +289,14 @@ async function resolveCandidate(options: {
           const candidate = {
             sourceConfigFingerprint: active.sourceConfigFingerprint,
             sourceIdentity, logicalIdentity: active.logicalIdentity,
-            requestedRef: prepared.requestedRef, resolvedCommit: prepared.resolvedCommit,
+            requestedRef: prepared.requestedRef, resolvedCommit: matched.resolvedCommit,
             manifestDigest: active.manifestDigest, snapshotDigest: active.snapshotDigest,
             catalogVersion: store.metadata.catalogVersion, channel: store.metadata.channel,
           };
           return {
             source, candidate,
             resolution: {
-              ...candidate, sourceId: source.id, transport: 'git', rootDir: store.snapshotRoot,
+              ...candidate, ...matched, sourceId: source.id, transport: 'git', rootDir: store.snapshotRoot,
               manifest: store.manifest, cleanup: () => prepared.cleanup(),
             },
             reusedGit: { active, store, materialize },
@@ -362,6 +363,11 @@ function publicEvidence(candidate: CatalogGenerationCandidateEvidence) {
   return evidence;
 }
 
+function gitRefProvenance(resolution: CatalogSourceResolution): Pick<CatalogGenerationActiveV1, 'resolvedRefObject'> {
+  return resolution.transport === 'git' && resolution.resolvedRefObject
+    ? { resolvedRefObject: resolution.resolvedRefObject } : {};
+}
+
 function sameActive(
   active: CatalogGenerationActiveV1 | undefined,
   next: Omit<CatalogGenerationActiveV1, 'activatedAt'>,
@@ -377,7 +383,7 @@ function sameActive(
 }
 
 const ACTIVE_FIELDS: ReadonlyArray<keyof CatalogGenerationActiveV1> = [
-  'sourceConfigFingerprint', 'sourceIdentity', 'requestedRef', 'resolvedCommit',
+  'sourceConfigFingerprint', 'sourceIdentity', 'requestedRef', 'resolvedCommit', 'resolvedRefObject',
   'logicalIdentity', 'manifestDigest', 'snapshotDigest', 'activatedAt',
 ];
 
@@ -803,12 +809,13 @@ export async function probeCatalogSourceFreshness(options: {
         activeResolvedCommit: active.resolvedCommit,
       };
     }
-    if (remote.resolvedCommit === active.resolvedCommit) {
+    const matched = matchObservedGitRef(remote, active.active);
+    if (matched) {
       return {
         sourceId: source.id,
         state: 'current',
         activeVersion: active.catalogVersion,
-        activeResolvedCommit: remote.resolvedCommit,
+        activeResolvedCommit: matched.resolvedCommit,
       };
     }
   }
@@ -857,7 +864,7 @@ async function activateResolvedCandidate(options: {
   const reused = options.resolved.reusedGit;
   const store = reused?.store ?? options.store ?? await measureCatalogPerformanceStage(
     options.runtime?.debugLogger, 'catalog.store.publish', () => publishCatalogStoreEntry({
-      resolution: options.resolved.resolution, env: options.env, signal: options.signal,
+      resolution: options.resolved.resolution, env: options.env, signal: options.signal, token: options.token,
       afterInactiveRepairPrepared: options.runtime?.afterInactiveStoreRepairPrepared,
       onContention: options.runtime?.onContention,
     }));
@@ -949,13 +956,14 @@ async function activateResolvedCandidate(options: {
             sourceIdentity: candidate.sourceIdentity,
             requestedRef: candidate.requestedRef,
             resolvedCommit: candidate.resolvedCommit,
+            ...gitRefProvenance(repairResolution ?? options.resolved.resolution),
             logicalIdentity: store.metadata.logicalIdentity,
             manifestDigest: store.metadata.manifestDigest,
             snapshotDigest: store.metadata.snapshotDigest,
           };
           const unchanged = policy.preserveActive || sameActive(previous, activeInput);
           const active: CatalogGenerationActiveV1 = unchanged
-            ? policy.preserveActive && source.type === 'git'
+            ? source.type === 'git'
               ? { ...activeInput, activatedAt: previous!.activatedAt }
               : previous!
             : { ...activeInput, activatedAt: syncedAt };
@@ -1170,6 +1178,7 @@ export async function recoverCatalogGenerationStateAndActivate(options: {
           sourceIdentity: candidate.sourceIdentity,
           requestedRef: candidate.requestedRef,
           resolvedCommit: candidate.resolvedCommit,
+          ...gitRefProvenance(resolved!.resolution),
           logicalIdentity: store.metadata.logicalIdentity,
           manifestDigest: store.metadata.manifestDigest,
           snapshotDigest: store.metadata.snapshotDigest,
@@ -1467,13 +1476,14 @@ export async function replaceDamagedCatalogSourceGeneration(options: {
                 sourceIdentity: resolved!.candidate.sourceIdentity,
                 requestedRef: resolved!.candidate.requestedRef,
                 resolvedCommit: resolved!.candidate.resolvedCommit,
+                ...gitRefProvenance(resolved!.resolution),
                 logicalIdentity: store.metadata.logicalIdentity,
                 manifestDigest: store.metadata.manifestDigest,
                 snapshotDigest: store.metadata.snapshotDigest,
               };
               const unchanged = sameActive(previous, activeInput);
               const active: CatalogGenerationActiveV1 = unchanged
-                ? previous!
+                ? { ...activeInput, activatedAt: previous!.activatedAt }
                 : { ...activeInput, activatedAt: syncedAt };
               const lastSync: CatalogGenerationLastSyncV1 = {
                 syncedAt,

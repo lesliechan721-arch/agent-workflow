@@ -43,7 +43,9 @@ function item(sourceId: string, entry: CatalogManifestV7Entry) {
 }
 
 export async function runPublicPluginList(options: PublicPluginQueryOptions, input: CommandExecutionContextInput = {}): Promise<CommandResult> {
-  const command = 'plugin.list'; const env = options.env ?? input.env ?? process.env;
+  const command = 'plugin.list';
+  const context = createCommandExecutionContext({ ...input, env: options.env ?? input.env, interactive: false });
+  const env = context.env;
   if (options.scope !== undefined && !['user', 'project'].includes(options.scope)) return invalid(command, 'scope', 'Expected user or project.');
   if (options.requested && !options.scope) return invalid(command, 'scope', 'Requested plugin listing requires an explicit scope.');
   if (!options.requested && options.scope) return invalid(command, 'scope', 'Scope is only valid with --requested.');
@@ -55,7 +57,7 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
       return commandResult(command, { requested: true, scope: options.scope, requirements: { state: observation.state, roots }, items: roots?.map((pluginId) => ({ pluginId, sourceId: parsePluginId(pluginId).sourceId!, direct: true })) ?? null },
         { status: roots === null ? 'blocked' : 'success', diagnostics: roots === null ? [publicDiagnostic('pluginIntentStateInvalid')] : [] });
     }
-    const catalog = await resolvePartialCatalogOperationContext({ env });
+    const catalog = await resolvePartialCatalogOperationContext({ env, debugLogger: context.debugLogger });
     const valid = catalog.catalog.sources.filter((source) => source.resolution);
     const diagnostics = catalog.catalog.sources.filter((source) => source.error).map((source) => publicDiagnostic('sourceActiveUnavailable', { sourceId: source.sourceId }));
     return commandResult(command, { requested: false, items: valid.flatMap((source) => source.resolution!.manifest.entries.map((entry) => item(source.sourceId, entry))),
@@ -65,12 +67,14 @@ export async function runPublicPluginList(options: PublicPluginQueryOptions, inp
 }
 
 export async function runPublicPluginShow(pluginId: string, options: PublicPluginQueryOptions, input: CommandExecutionContextInput = {}): Promise<CommandResult> {
-  const command = 'plugin.show'; const env = options.env ?? input.env ?? process.env;
+  const command = 'plugin.show';
+  const context = createCommandExecutionContext({ ...input, env: options.env ?? input.env, interactive: false });
+  const env = context.env;
   let parsed: ReturnType<typeof parsePluginId>;
   try { parsed = parsePluginId(pluginId); } catch { return invalid(command, 'plugin', 'Specify a valid source-qualified plugin ID.'); }
   if (!parsed.sourceId) return invalid(command, 'plugin', 'Plugin show requires a source-qualified plugin ID.');
   try {
-    const catalog = await resolvePartialCatalogOperationContext({ env, sourceIds: [parsed.sourceId] });
+    const catalog = await resolvePartialCatalogOperationContext({ env, sourceIds: [parsed.sourceId], debugLogger: context.debugLogger });
     const source = catalog.catalog.sources[0]?.resolution;
     if (!source) return queryFailure(command, 'sourceActiveUnavailable');
     const entry = source.manifest.entries.find((entry) => entry.name === parsed.pluginName);

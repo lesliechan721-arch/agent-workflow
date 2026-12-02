@@ -63,6 +63,8 @@ export interface PreparedPlatformTarget {
   verify(batch?: NativeObservationBatch): Promise<void>;
   canVerifyAtExecution(): boolean;
   canSettleWithoutWrites?(): Promise<boolean>;
+  readonly combinedPostRenderSeal?: boolean;
+  hasCurrentNoWriteSettlement?(): boolean;
   execute(options?: { verifyBeforeExecution: true } | { managedCommandsApplied: true }): Promise<DeploymentReceipt[]>;
   postcheck(receipts: readonly DeploymentReceipt[], options?: { refresh?: true; deliveredSkillsOnly?: true }): Promise<void>;
 }
@@ -1169,6 +1171,7 @@ export class PlatformRebuildSession {
     // host independently after its last opaque renderer, then check the full seal.
     const groupDiscovery = baselineChecks && ordinaryEvidence && operation(input) === 'ensure'
       ? captured?.discovery ?? await adapter.discover(ordinaryCtx) : undefined;
+    const combinedPostRenderSeal = !!groupDiscovery && input.combinePostRenderSeal === true && lockedBatch() !== undefined;
     if (ordinaryEvidence && (ordinaryCtx.nativeQuerySession || !input.readOnlyInspectionPlan)) {
       // Keep the first observation used for placement, including for targets
       // built after the observation batch has already ended.
@@ -1405,7 +1408,7 @@ export class PlatformRebuildSession {
       if (ordinaryObservation !== undefined && ordinaryObservation !== artifactValueDigest(mutableBaseline.observation)) {
         throw new Error('operationPlanStale: deployment evidence changed after the ordinary observation.');
       }
-      if (groupDiscovery && baselineChecks) baselineChecks.push(async (batch) => {
+      if (groupDiscovery && baselineChecks && !combinedPostRenderSeal) baselineChecks.push(async (batch) => {
         const fresh = batch?.readContextFor(input.platform, 'baseline', ctx) ?? ctx;
         if (artifactValueDigest(await adapter.discover(fresh)) !== ordinaryEvidence!.discovery) {
           throw new Error('operationPlanStale: client discovery changed after the ordinary observation.');
@@ -1629,6 +1632,12 @@ export class PlatformRebuildSession {
         }
         if (reads?.[1].status === 'rejected') throw reads[1].reason;
         const current = reads?.[1].status === 'fulfilled' ? reads[1].value : await currentMutable(seal);
+        // For the collapsed group, the final seal runs both original host
+        // comparisons against the same fresh post-render observation. The
+        // subsequent execution/write window remains independently observed.
+        if (combinedPostRenderSeal && kind === 'seal' && ordinaryObservation !== artifactValueDigest(current.observation)) {
+          return 'deploymentObservationChanged';
+        }
         if (parallelNativeReads ? matchesMutable(current) : await matchesAfterGrokPublications(current)) return true;
         if (current.references !== mutableBaseline.references) return 'deploymentReferencesChanged';
         if (artifactValueDigest(current.paths) !== artifactValueDigest(mutableBaseline.paths)) return 'deploymentPathsChanged';
@@ -1793,21 +1802,26 @@ export class PlatformRebuildSession {
     };
     const lockedNoEffects = () => this.context.nativeObservationBatch?.phase === 'locked-execution'
       && deployments.length > 0 && !blockedReceipts.length && deployments.every(({ plan }) => plan.operation === 'ensure' && !plan.effects.length);
-    const verify = (batch?: NativeObservationBatch): Promise<void> => {
+    type ExecutionVerification = { batch: NativeObservationBatch; epoch: number; session: ReadContext['nativeQuerySession'] };
+    let executionVerification: ExecutionVerification | undefined;
+    let noWriteSettlement: ExecutionVerification | undefined;
+    const currentVerification = (proof?: ExecutionVerification): boolean => !!proof && proof.batch === lockedBatch()
+      && proof.epoch === proof.batch.writeEpoch && proof.session === executionRead().nativeQuerySession;
+    const verify = async (batch?: NativeObservationBatch): Promise<void> => {
+      executionVerification = undefined;
       const locked = batch ?? lockedBatch();
       const writesOutsideDriver = hasPlannedPreApply(target) || target.operationActions?.some((action) =>
-        action.kind === 'syncManagedCommandPackage' || action.kind === 'removeManagedCommandPackage');
+        action.kind === 'syncManagedCommandPackage' && !action.keepRevision || action.kind === 'removeManagedCommandPackage');
       if (!batch && locked && writesOutsideDriver) {
-        // These actions can be executed before the lifecycle driver. Their
-        // own preflight must see the current host, not the prepared inventory.
+        // Keep the independent F1 gate before every possible package write.
         locked.refreshExecutionInspection(input.platform);
-        return verifyChecks(checks.values(), locked, 'execution');
       }
-      // Preparatory verification is not the actual write gate. Once a host
-      // has entered execution, reuse its latest readback for further preflight
-      // checks; verifyEvidence still requests a fresh inventory for every write.
-      return verifyChecks(checks.values(), locked,
-        !batch && locked ? 'execution' : 'seal');
+      const kind = !batch && locked ? 'execution' : 'seal';
+      const proof = kind === 'execution' && locked ? {
+        batch: locked, epoch: locked.writeEpoch, session: executionRead().nativeQuerySession,
+      } : undefined;
+      await verifyChecks(checks.values(), locked, kind);
+      if (currentVerification(proof)) executionVerification = proof;
     };
     const canSettleWithoutWrites = async (managedCommandsApplied = false): Promise<boolean> => {
       if (!lockedNoEffects() || !target.operationActions || target.operationActions.some((action) =>
@@ -1897,8 +1911,9 @@ export class PlatformRebuildSession {
           stagedPackage = undefined;
         },
       } : undefined;
-    target.platformDeployment = { deployments, plans, blockedReceipts, cleanupResults, privatePackage,
+    target.platformDeployment = { deployments, plans, blockedReceipts, cleanupResults, privatePackage, combinedPostRenderSeal,
       canVerifyAtExecution, canSettleWithoutWrites: () => canSettleWithoutWrites(),
+      hasCurrentNoWriteSettlement: () => currentVerification(noWriteSettlement),
       verify,
       postcheck: async (receipts, options) => {
         let incomplete = false;
@@ -2017,6 +2032,7 @@ export class PlatformRebuildSession {
         if (incomplete) throw new Error('deploymentPostcheckFailed: the final observation does not confirm the requested deployment.');
       },
       execute: async (options) => {
+        noWriteSettlement = undefined;
         let verifiedPlan: FrozenDeploymentPlan | undefined;
         if (options && 'verifyBeforeExecution' in options) {
           if (!canVerifyAtExecution()) throw new Error('deploymentExecutionVerificationUnsupported');
@@ -2032,8 +2048,15 @@ export class PlatformRebuildSession {
         // executeRebuildOperation publishes the reviewed managed command
         // package before invoking this host driver. The outer keep shortcut
         // cannot accept those actions; only this host-only settlement can.
-        if (await canSettleWithoutWrites(options !== undefined && 'managedCommandsApplied' in options)) {
-          await verify();
+        const managedCommandsApplied = options !== undefined && 'managedCommandsApplied' in options;
+        if (await canSettleWithoutWrites(managedCommandsApplied)) {
+          // Only a User command-package action may bridge these reads. It
+          // changes AW_HOME, not the host. Project settlement still has to
+          // confirm its own activation after a provider in User was updated.
+          const commandOnly = input.scope === 'user' && managedCommandsApplied
+            && target.operationActions?.some((action) => action.kind === 'syncManagedCommandPackage');
+          if (!commandOnly || !currentVerification(executionVerification)) await verify();
+          if (commandOnly) noWriteSettlement = executionVerification;
           return deployments.map(({ plan, driverState }) => ({
             bindingId: plan.binding.id, effects: [], after: structuredClone(driverState.before),
             unmet: plan.expected.unmet.map((gap) => ({ ...gap, productIds: plan.binding.consumers.map(({ id }) => id) })),

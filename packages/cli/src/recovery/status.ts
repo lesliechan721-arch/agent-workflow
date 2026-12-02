@@ -119,6 +119,8 @@ export interface ReadRecoveryStatusOptions {
   debugLogger?: import('../commands/runtime.js').CommandExecutionContext['debugLogger'];
   /** Complete graph is resolved before this internal observation selection is set. */
   observationPlugins?: ReadonlySet<string>;
+  /** Internal: retain full live reference evidence, project detailed content only for these plugins. */
+  planningDetails?: ReadonlySet<string>;
 }
 
 interface StatusDispatchGate { promise: Promise<void>; resolve(): void }
@@ -212,8 +214,9 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
         }
       };
       // Missing clients/bindings cannot hide a known configuration problem. Keep inspecting live ownership.
-      const scopedConfig = await configForScope(demand.scope, context.executionCwd);
-      return { root, observation, configForScope, scopedConfig,
+      const detailed = !options.planningDetails || options.planningDetails.has(root.pluginId);
+      const scopedConfig = detailed ? await configForScope(demand.scope, context.executionCwd) : undefined;
+      return { root, observation, configForScope, scopedConfig, detailed,
         existing: [] as NonNullable<RecoveryStatus['existingTargets']>, owned: [] as NonNullable<RecoveryStatus['ownedTargets']> };
     }, { signal: options.signal, limit: rootReadLimit });
     observations.push(...configuredRoots.map(({ observation }) => observation));
@@ -226,7 +229,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
         && resolvePlatformConfigRoot(platform, ctx) !== resolvePlatformConfigRoot(platform, { ...ctx, cwd: neutralCwd })
         ? ctx.cwd : neutralCwd;
       const discovery = await measureRecoveryPerformanceStage(options, 'status.discovery', () => adapter.discover({ ...ctx, cwd: discoveryCwd }));
-      await mapInstallReads(configuredRoots, async ({ root, observation, configForScope, scopedConfig, existing, owned }) => {
+      await mapInstallReads(configuredRoots, async ({ root, observation, configForScope, scopedConfig, detailed, existing, owned }) => {
         options.signal?.throwIfAborted();
         let nativePackage: NonNullable<(typeof existing)[number]['nativePackage']> | undefined;
         try {
@@ -255,9 +258,9 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
           const currentMatches: boolean[] = [];
           const versions: Array<string | undefined> = [];
           const deliveredIds = new Set<string>();
-          const staticResourceRoot = await resolveStaticPlatformResourceRoot(plugin.rootDir, platform);
+          const staticResourceRoot = detailed ? await resolveStaticPlatformResourceRoot(plugin.rootDir, platform) : undefined;
           let commandRoutes;
-          if (plugin.sourceIdentity && plugin.manifest.command?.platforms.includes(platform)) {
+          if (detailed && plugin.sourceIdentity && plugin.manifest.command?.platforms.includes(platform)) {
             let commandPackage = commandPackages.get(root.pluginId);
             if (!commandPackage) {
               commandPackage = readManagedCommandPackage({ sourceId: root.sourceId,
@@ -274,7 +277,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             versions.push(live.packageVersion);
             options.signal?.throwIfAborted();
             observation.deploymentObservations!.push({ bindingId: binding.id, products: binding.consumers, after: live });
-            if (isPermissionHost(platform)) {
+            if (detailed && isPermissionHost(platform)) {
               const { policy } = selectPlatformInvocationPolicy(resolveInvocationPolicy(plugin.manifest, platform, root.pluginId), subject, commandRoutes ?? null);
               const claims = hostPermissionClaims(policy.permissions, policy.invocationSelector);
               const previous = inventory.some(({ ownedComponent }) => ownedComponent?.kind === 'shared-config'
@@ -298,6 +301,11 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
               if (!shared) nativePackage ??= { sourceIdentity: binding.plugin.sourceIdentity, skillsReady: false };
               existing.push({ pluginId: root.pluginId, agent: platform, scope: demand.scope,
                 ...(nativePackage ? { nativePackage } : {}) });
+            }
+            if (!detailed) {
+              observation.blockers.push(...live.diagnostics.filter((entry) => isNativeReadError(entry)));
+              states.push('unknown');
+              continue;
             }
             if (!scopedConfig) { states.push('unknown'); continue; }
             const unmet: ComponentUnmet[] = [];
@@ -731,7 +739,7 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
           target.blockers.push(diagnostic('nativeObservationUnavailable'));
           errors.push({ ...diagnostic('nativeObservationUnavailable'), pluginId: root.pluginId });
         }
-      } else {
+      } else if (!options.planningDetails || options.planningDetails.has(root.pluginId)) {
         try {
           const portable = await inspectPortableRecovery({ scope: options.scope, context: options.context,
             selector: root.pluginId, agents: [agent as import('../portable/recovery-layout.js').PortableAgent], env: options.env, signal: options.signal,
@@ -861,7 +869,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       && (!options.targets || options.targets.includes(entry.platform)));
     const portableExtra = options.targets && !options.targets.includes('generic') ? { targets: [], complete: true }
       : await inspectPortableExtraInstalled({
-        scope: options.scope, context, env: context.env, signal: options.signal, plugins: options.observationPlugins,
+        scope: options.scope, context, env: context.env, signal: options.signal, plugins: options.observationPlugins ?? options.planningDetails,
       });
     options.signal?.throwIfAborted();
     const sourceCandidates = [...candidates, ...portableExtra.targets.flatMap((target) => {
@@ -1031,7 +1039,8 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       const plugin = observedPlugins.get(entry.pluginId);
       const key = `${entry.pluginId}\0${entry.agent}`;
       const current = plugin?.catalogLogicalIdentity !== undefined && plugin.catalogLogicalIdentity === entry.logicalIdentity;
-      if (current && !portableConfigBlockers.has(key) && demand.preferences.state === 'valid'
+      if (current && (!options.planningDetails || options.planningDetails.has(entry.pluginId))
+        && !portableConfigBlockers.has(key) && demand.preferences.state === 'valid'
         && (!options.observationPlugins || options.observationPlugins.has(entry.pluginId)
           || options.observationPlugins.has(parsePluginId(entry.pluginId).pluginName))
         && resolveActiveConfigPlatforms(entry.pluginId, plugin.manifest, demand.preferences).includes(entry.agent)) {
@@ -1175,6 +1184,18 @@ export async function readRecoveryStatus(options: ReadRecoveryStatusOptions & {
   return withStatusNativeQueries(options, (nativeOptions) => readRecoveryStatusWithQueries(nativeOptions, preparedDemand));
 }
 
+/** Direct single-root sync needs whole ownership/reference coverage, not a
+ * full content report for unrelated roots. Public/final status stays full. */
+export function readRecoveryPlanningStatus(options: ReadRecoveryStatusOptions, snapshot: JointDemandSnapshot,
+  selector: string): Promise<RecoveryStatus> {
+  const plan = deriveJointDemand(snapshot);
+  const details = expandStatusPluginSelection(snapshot, plan, [selector]);
+  // Other candidates can move a provider between scopes and therefore still
+  // contribute to the same global desired/actual shared-reference fingerprint.
+  for (const candidate of [...projectSkillCandidates(plan), ...(options.projectSkillProbes ?? [])]) details.add(candidate.pluginId);
+  return readRecoveryStatus({ ...options, planningDetails: details }, snapshot);
+}
+
 async function readRecoveryStatusWithQueries(options: ReadRecoveryStatusOptions & {
   onDemand?: (demand: DemandSnapshot) => string[] | undefined;
   onNativeStatus?: (status: RecoveryStatus, demand: DemandSnapshot) => void | Promise<void>;
@@ -1263,6 +1284,29 @@ function projectSkillCopy(user: RecoveryTarget, project: RecoveryTarget, userAbs
   return deployments.some(({ after }) => after.package === 'present' || after.antigravityLegacyProjectPackage?.state === 'owned') ? 'owned' : 'absent';
 }
 
+function expandStatusPluginSelection(snapshot: JointDemandSnapshot, plan: ReturnType<typeof deriveJointDemand>,
+  selectors: readonly string[]): Set<string> {
+  const matches = (id: string) => selectors.some((selector) => selector === id
+    || !selector.includes('/') && parsePluginId(id).pluginName === selector);
+  const pluginsForObservation = new Set(plan.placements.filter((item) => matches(item.pluginId)
+    || item.contributions.some((contribution) => matches(contribution.root))).map((item) => item.pluginId));
+  {
+    const plugins = [...new Map([snapshot.user, ...(snapshot.project ? [snapshot.project] : [])]
+      .flatMap((demand) => demand.plugins).map((plugin) => [plugin.pluginId!, plugin])).values()];
+    for (const id of pluginsForObservation) {
+      const plugin = plugins.find((entry) => entry.pluginId === id);
+      if (!plugin) continue;
+      for (const dependency of plugin.manifest.dependencies ?? []) pluginsForObservation.add(`${plugin.sourceId}/${dependency}`);
+      const slots = new Set(plugin.manifest.extensions?.agents?.map((agent) => agent.name) ?? []);
+      for (const candidate of plugins) if (candidate.manifest.extensions?.agents?.some((agent) => slots.has(agent.name))) {
+        pluginsForObservation.add(candidate.pluginId!);
+      }
+    }
+  }
+  for (const selector of selectors) pluginsForObservation.add(selector);
+  return pluginsForObservation;
+}
+
 async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & {
   onDemand?: (demand: DemandSnapshot) => string[] | undefined;
   onNativeStatus?: (status: RecoveryStatus, demand: DemandSnapshot) => void | Promise<void>;
@@ -1275,22 +1319,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   const matchesPlugin = (id: string): boolean => !options.plugins?.length || options.plugins.some((selector) =>
     selector === id || !selector.includes('/') && parsePluginId(id).pluginName === selector);
   const selected = Boolean(options.plugins?.length || options.targets);
-  const observationPlugins = options.plugins?.length ? new Set(plan.placements.filter((item) => matchesPlugin(item.pluginId)
-    || item.contributions.some((contribution) => matchesPlugin(contribution.root))).map((item) => item.pluginId)) : undefined;
-  if (observationPlugins) {
-    const plugins = [...new Map([snapshot.user, ...(snapshot.project ? [snapshot.project] : [])]
-      .flatMap((demand) => demand.plugins).map((plugin) => [plugin.pluginId!, plugin])).values()];
-    for (const id of observationPlugins) {
-      const plugin = plugins.find((entry) => entry.pluginId === id);
-      if (!plugin) continue;
-      for (const dependency of plugin.manifest.dependencies ?? []) observationPlugins.add(`${plugin.sourceId}/${dependency}`);
-      const slots = new Set(plugin.manifest.extensions?.agents?.map((agent) => agent.name) ?? []);
-      for (const candidate of plugins) if (candidate.manifest.extensions?.agents?.some((agent) => slots.has(agent.name))) {
-        observationPlugins.add(candidate.pluginId!);
-      }
-    }
-  }
-  if (observationPlugins) for (const plugin of options.plugins ?? []) observationPlugins.add(plugin);
+  const observationPlugins = options.plugins?.length ? expandStatusPluginSelection(snapshot, plan, options.plugins) : undefined;
   const selectedPlacement = (item: (typeof plan.placements)[number]): boolean =>
     (!options.targets || options.targets.includes(item.target)) && (!observationPlugins || observationPlugins.has(item.pluginId));
   const candidates = [...new Map([...projectSkillCandidates(plan), ...(options.projectSkillProbes ?? [])]

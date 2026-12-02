@@ -10,7 +10,7 @@ import type {
   CatalogManifestV7,
   CatalogSourceResolution,
 } from '../types.js';
-import { withAwHomeMutationLock } from './aw-home-mutation-lock.js';
+import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { CatalogGenerationError } from './catalog-generation-error.js';
 import { readCatalogGenerationState } from './catalog-generation-state.js';
 import { readCatalogSnapshotTransport, validateCatalogSnapshotTransport, type CatalogSnapshotValidation } from './catalog-snapshot.js';
@@ -247,6 +247,7 @@ export async function publishCatalogStoreEntry(options: {
   resolution: CatalogSourceResolution;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  token?: AwHomeMutationToken;
   afterInactiveRepairPrepared?: () => Promise<void>;
   onContention?: (status: 'start' | 'done' | 'fail') => void;
 }): Promise<CatalogStoreEntry> {
@@ -366,6 +367,7 @@ async function publishInactiveCatalogStoreEntryReplacement(options: {
   location: CatalogStoreLocation;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  token?: AwHomeMutationToken;
   afterInactiveRepairPrepared?: () => Promise<void>;
   onContention?: (status: 'start' | 'done' | 'fail') => void;
 }): Promise<CatalogStoreEntry> {
@@ -381,6 +383,7 @@ async function publishInactiveCatalogStoreEntryReplacement(options: {
     return await withAwHomeMutationLock({
       env: options.env,
       signal: options.signal,
+      token: options.token,
       onContention: options.onContention,
       action: async () => {
         let damagedEntryError: unknown;

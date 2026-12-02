@@ -201,6 +201,10 @@ export interface NativeExecutionInput {
 export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   /** Opt in only for a preparation immediately followed by execution under this lease. */
   prepareLockedExecution?: boolean;
+  /** Single selected sync prepared directly inside the public CLI lease. */
+  singleLockedSync?: true;
+  /** Same-scope direct single sync: no sibling renderer may still be running at the seal. */
+  awaitLockedPeerRenderers?: () => Promise<void>;
   /** In-memory identity of the locked Review. Its fingerprint alone cannot convey prepared targets. */
   reviewedNativePlan?: OperationPlan;
   installAdmission?: InstallAdmission;
@@ -2544,13 +2548,13 @@ async function runRebuildCommandInSession(
   const readInventory = options.runtime?.inventoryCatalogSourceReferences
     ?? inventoryCatalogSourceReferences;
   const inventoryRequest = { cwd: options.commandOptions.cwd, env: runtimeEnv, scope: options.commandOptions.scope };
-  const readCurrentInventory = (): Promise<CatalogSourceReferenceInventory> => {
-    if (!admission || !options.runtime?.batchInstallPlatform) return readInventory(inventoryRequest);
+  const readCurrentInventory = (request: Parameters<typeof inventoryCatalogSourceReferences>[0] = inventoryRequest): Promise<CatalogSourceReferenceInventory> => {
+    if (!admission || !options.runtime?.batchInstallPlatform) return readInventory(request);
     // The inventory includes other hosts' registries and owner markers. Sample them
     // outside any target or script lease, while sibling publishers are between writes.
     const roots = [resolveAwHome(runtimeEnv), resolveRepoRootSync(inventoryRequest.cwd),
       ...NATIVE_PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, inventoryRequest))];
-    return admission.run(roots.map((value) => ({ kind: 'path', value, access: 'read' })), () => readInventory(inventoryRequest),
+    return admission.run(roots.map((value) => ({ kind: 'path', value, access: 'read' })), () => readInventory(request),
       options.runtime.signal);
   };
   const readCache = preparationReads(options.runtime);
@@ -3445,7 +3449,14 @@ async function runRebuildCommandInSession(
       if (options.runtime?.previewOperationPlan) {
         await options.runtime.onPreviewStage?.('inventory');
       }
-      const stateInventory = await readOrdinaryInventory();
+      const preparedGroup = !options.runtime?.reviewPreflight && !rebuildCommandTestHooks?.afterTargetBuilt
+        ? LockedPreparedExecution.consumeGroup(options.runtime?.nativeObservationBatch,
+          options.runtime?.awHomeMutationToken, options.runtime?.reviewedNativePlan) : undefined;
+      const touched = preparedGroup && options.command === 'sync' && options.runtime?.singleLockedSync
+        && readInventory === inventoryCatalogSourceReferences
+        ? new Set(closureEntries.map((entry) => entry.pluginId)) : undefined;
+      const stateInventory = touched ? await measureCommandPerformanceStage(options.runtime, 'inventory', () =>
+        readCurrentInventory({ ...inventoryRequest, nativePathEvidencePlugins: touched })) : await readOrdinaryInventory();
       const assertWriteInventoryComplete = (
         inventory: Awaited<ReturnType<typeof inventoryCatalogSourceReferences>>,
         exactOwnedTextErrorLocations?: ReadonlySet<string>,
@@ -4235,8 +4246,9 @@ async function runRebuildCommandInSession(
         const preparedTargetErrors = new Map<string, unknown>();
         const collisionSelections: DesiredArtifactSelection[] = [];
         const groupChecks = new Map<string, () => Promise<void>>();
+        const awaitPeerRenderers = options.runtime?.previewOperationPlan ? options.runtime.awaitLockedPeerRenderers : undefined;
         const collectNativeChecks = !!options.runtime?.previewOperationPlan && !!executionContext.nativeObservationBatch
-          && (options.command === 'install' || options.command === 'sync') && (awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
+          && (options.command === 'install' || options.command === 'sync') && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
             planTargetFor(plan, selection)?.action !== 'block' && selection.entry.plugin.manifest.scripts?.artifacts?.render));
         const inputs = executionSelections.flatMap((selection) => {
           const planned = planTargetFor(plan, selection)!;
@@ -4289,6 +4301,7 @@ async function runRebuildCommandInSession(
                 command: buildCommand,
                 observationBatch,
                 afterGroupRender: collectNativeChecks ? (verify) => groupChecks.set(key, verify) : undefined,
+                combinePostRenderSeal: options.runtime?.singleLockedSync && !awaitSharedNativePreparation && inputs.length === 1,
                 catalog: toCatalogResolution(entry.source),
               }),
             );
@@ -4322,6 +4335,7 @@ async function runRebuildCommandInSession(
             return { key, error };
           }
         });
+        if (awaitPeerRenderers) await awaitPeerRenderers();
         if (groupChecks.size) await mapInstallReads(builds, async (build) => {
           if (!build?.target) return;
           const check = groupChecks.get(build.key);
@@ -4540,9 +4554,6 @@ async function runRebuildCommandInSession(
               candidate.name === entry.plugin.manifest.name)?.contentDigest,
           });
       }
-        const preparedGroup = !options.runtime?.reviewPreflight && !rebuildCommandTestHooks?.afterTargetBuilt
-          ? LockedPreparedExecution.consumeGroup(options.runtime?.nativeObservationBatch,
-            options.runtime?.awHomeMutationToken, options.runtime?.reviewedNativePlan) : undefined;
         let lockedPlan = preparedGroup?.dependencyPlan ?? await measureCommandPerformanceStage(
           options.runtime,
           'dependency.plan',
@@ -5310,7 +5321,9 @@ async function runRebuildCommandInSession(
         const publishesCommands = nativeTargetExecution && (nativeTargetExecution.produces?.(identity) ?? true);
         const recheckRetained = planned.action === 'keep' && (admission || providerKeys.has(key))
           && currentGeneration() !== initialGeneration;
-        if ((publishesCommands || retainedCodexProvider || recheckRetained) && !operationPreparationFailures.has(key)) {
+        const requiresEarlyExecutionCheck = keptDeployment?.combinedPostRenderSeal
+          && (isHealthyWiderDependency(planned) || planned.action === 'keep' && await keptDeployment.canSettleWithoutWrites?.());
+        if ((publishesCommands || retainedCodexProvider || recheckRetained || requiresEarlyExecutionCheck) && !operationPreparationFailures.has(key)) {
           try {
             if (publishesCommands || retainedCodexProvider) executionContext.nativeObservationBatch?.refreshExecutionInspection(platform);
             await preparedTargets.get(key)?.target.platformDeployment?.verify();

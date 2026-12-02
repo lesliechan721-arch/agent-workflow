@@ -12,7 +12,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig, resolveCatalogSourcesConfigPath } from '../../src/utils/catalog-sources.js';
-import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { syncCatalogSourceGeneration, withCatalogSourceCandidate } from '../../src/utils/catalog-generation-service.js';
+import { publishCatalogStoreEntry, resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
 import { readCatalogGenerationState, resolveCatalogGenerationStatePath } from '../../src/utils/catalog-generation-state.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { applyCodexConfigTransactionFile } from '../../src/utils/codex-config.js';
@@ -531,6 +532,42 @@ describe('public plugin lifecycle', () => {
         after: expect.objectContaining({ registration: 'present', consumers: [expect.objectContaining({ activation: 'unknown' })] }),
       })] }),
     ]) })] });
+  });
+
+  it.each([false, true])('repairs a damaged inactive store under the confirmed lifecycle lease (refresh=%s)', async (refresh) => {
+    const { location, source, output } = await fixture({ active: refresh, targets: ['generic'], platforms: ['generic'] });
+    if (refresh) {
+      const installed = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes', '--json'], location);
+      expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
+      const manifest = path.join(source, 'catalog-manifest.json');
+      await fs.writeJson(manifest, { ...await fs.readJson(manifest), catalogVersion: '1.0.1' });
+    }
+    const store = await withCatalogSourceCandidate({ sourceId: 'team', cliVersion: location.cliVersion, env: location.env },
+      ({ resolution }) => publishCatalogStoreEntry({ resolution, env: location.env }));
+    const candidate = resolveCatalogStoreLocation({ logicalIdentity: store.metadata.logicalIdentity,
+      snapshotDigest: store.metadata.snapshotDigest, env: location.env });
+    const before = (await readCatalogGenerationState(location.env)).sources.team?.active;
+    expect(before?.snapshotDigest).not.toBe(store.metadata.snapshotDigest);
+    await fs.writeFile(candidate.metadataPath, 'damaged inactive candidate\n');
+    // This public lifecycle API owns the same confirmed CLI lease. Abort on
+    // any contention in our isolated AW_HOME rather than waiting its 10 min deadline.
+    const stop = new AbortController();
+    const waits: unknown[] = [];
+    const result = await runPublicLifecycle(refresh ? 'sync' : 'install', ['team/demo'], { ...location, refresh, yes: true }, {
+      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(5_000)]),
+      reporter: { event(event) {
+        if (event.type === 'cli:phase' && event.data && 'phase' in event.data
+          && event.data.phase === 'wait-lock' && 'status' in event.data && event.data.status === 'start') {
+          waits.push(event.data);
+          stop.abort(new Error('Unexpected contention under the operation lease.'));
+        }
+      }, notice() {} },
+    });
+    expect(waits, JSON.stringify(result)).toEqual([]);
+    expect(result.status, JSON.stringify(result)).toBe('success');
+    expect((await readCatalogGenerationState(location.env)).sources.team?.active?.snapshotDigest).toBe(store.metadata.snapshotDigest);
+    await expect(fs.readJson(candidate.metadataPath)).resolves.toMatchObject({ snapshotDigest: store.metadata.snapshotDigest });
+    await expect(fs.readFile(path.join(output, 'SKILL.md'), 'utf8')).resolves.toContain('Use demo.');
   });
 
   it.each(['fetch', 'activation'] as const)('continues a healthy source when another refresh fails during %s', async (failureStage) => {

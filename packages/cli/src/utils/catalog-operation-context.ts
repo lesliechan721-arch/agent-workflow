@@ -31,6 +31,7 @@ import type { CatalogStoreEntry } from './catalog-generation-store.js';
 import { validateCatalogSnapshotComplete, validateCatalogSnapshotPluginEntriesComplete } from './catalog-snapshot.js';
 import { readCatalogSourcesConfigSnapshot, type CatalogSourcesConfigSnapshot } from './catalog-sources.js';
 import type { MultiSourceCatalogResolution } from './multi-source-catalog.js';
+import type { DebugLogger } from '../output/model.js';
 
 export interface CatalogOperationContext {
   generationSet: CatalogGenerationSet;
@@ -39,6 +40,7 @@ export interface CatalogOperationContext {
 }
 
 export interface ResolveCatalogOperationContextOptions {
+  debugLogger?: DebugLogger;
   sourceIds?: CatalogSourceId[];
   configSnapshot?: CatalogSourcesConfigSnapshot;
   env?: NodeJS.ProcessEnv;
@@ -48,7 +50,7 @@ export interface ResolveCatalogOperationContextOptions {
   reuseTransport?: boolean;
 }
 
-type PreparationCatalogOptions = Pick<ResolveCatalogOperationContextOptions, 'sourceIds' | 'configSnapshot'>;
+type PreparationCatalogOptions = Pick<ResolveCatalogOperationContextOptions, 'sourceIds' | 'configSnapshot' | 'debugLogger'>;
 
 interface ValidatedClosureBinding {
   snapshotRoot: string;
@@ -580,6 +582,7 @@ export async function resolveCatalogOperationContext(
     controlSnapshot: control,
     validatedStoreEntries: options.validatedStoreEntries,
     validatingStoreEntries: options.validatingStoreEntries,
+    debugLogger: options.debugLogger,
     reuseTransport: options.reuseTransport,
   });
   return createContext({ generationSet, control, signal: options.signal });
@@ -604,6 +607,7 @@ export async function resolvePartialCatalogOperationContext(
         controlSnapshot: control,
         validatedStoreEntries: options.validatedStoreEntries,
         validatingStoreEntries: options.validatingStoreEntries,
+        debugLogger: options.debugLogger,
         reuseTransport: options.reuseTransport,
       });
       return { sourceId, context: await createContext({ generationSet, control, signal: options.signal }) };

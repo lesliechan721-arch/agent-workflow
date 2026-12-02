@@ -46,6 +46,8 @@ type OperationActionDefinition =
     })
   | {
       kind: 'syncManagedCommandPackage';
+      /** Identical reviewed revision; execution may verify and retain it, never publish. */
+      keepRevision?: true;
       pluginId: string;
       platform?: undefined;
       scope: 'user';

@@ -266,7 +266,7 @@ function classifyGitDiagnostic(error: unknown, depth = 0): SafeOperationErrorMet
       safeMessage: 'Git is not installed or cannot be found.',
       cause: { code: 'ENOENT', safeMessage: 'The Git executable was not found.' },
     };
-    if (/(?:authentication failed|permission denied \(publickey\)|could not read username|terminal prompts disabled)/iu
+    if (/(?:authentication failed|permission denied \(publickey\)|could not read (?:username|password)|terminal prompts disabled|invalid username or token|requested URL returned error: (?:401|403))/iu
       .test(`${error.stderr}\n${error.stdout}`)) {
       return {
         code: 'catalogGitAuthorizationFailed', stage: 'catalogGit',
@@ -321,32 +321,33 @@ function parseLsRemote(stdout: string): RemoteRef[] {
   });
 }
 
-function resolveAdvertisedRef(requestedRef: string, refs: RemoteRef[]): RemoteRef {
+interface AdvertisedRef {
+  direct: RemoteRef;
+  peeled?: RemoteRef;
+}
+
+function resolveAdvertisedRef(requestedRef: string, refs: RemoteRef[]): AdvertisedRef {
+  let direct: RemoteRef | undefined;
   if (requestedRef.startsWith('refs/')) {
-    const exact = refs.find((entry) => entry.ref === requestedRef);
-    if (!exact) throw new CatalogGitPolicyError(`Catalog Git ref "${requestedRef}" does not exist.`);
-    return refs.find((entry) => entry.ref === `${requestedRef}^{}`) ?? exact;
-  }
-  const branch = refs.find((entry) => entry.ref === `refs/heads/${requestedRef}`);
-  const tag = refs.find((entry) => entry.ref === `refs/tags/${requestedRef}`);
-  if (branch && tag) {
-    throw new CatalogGitPolicyError(
+    direct = refs.find((entry) => entry.ref === requestedRef);
+  } else {
+    const branch = refs.find((entry) => entry.ref === `refs/heads/${requestedRef}`);
+    const tag = refs.find((entry) => entry.ref === `refs/tags/${requestedRef}`);
+    if (branch && tag) throw new CatalogGitPolicyError(
       `Catalog Git ref "${requestedRef}" is ambiguous between a branch and tag.`,
     );
+    direct = branch ?? tag;
   }
-  const selected = branch ?? tag;
-  if (!selected) throw new CatalogGitPolicyError(`Catalog Git ref "${requestedRef}" does not exist.`);
-  return tag
-    ? refs.find((entry) => entry.ref === `${tag.ref}^{}`) ?? tag
-    : selected;
+  if (!direct) throw new CatalogGitPolicyError(`Catalog Git ref "${requestedRef}" does not exist.`);
+  return { direct, peeled: refs.find((entry) => entry.ref === `${direct.ref}^{}`) };
 }
 
 type GitObjectFormat = 'sha1' | 'sha256';
 
 /** Advisory format for an already URL-checked local transport. Fetch still
  * selects the ref and proves that the commit is available from that source. */
-async function readLocalGitObjectFormat(transport: string, env: NodeJS.ProcessEnv,
-  deadline: CatalogGitDeadline): Promise<GitObjectFormat | undefined> {
+async function readLocalGitTransport(transport: string, env: NodeJS.ProcessEnv,
+  deadline: CatalogGitDeadline): Promise<{ objectFormat: GitObjectFormat; bundleHeads?: RemoteRef[] } | undefined> {
   const location = /^file:/iu.test(transport) ? fileURLToPath(transport) : transport;
   if (!path.isAbsolute(location) || (process.platform === 'win32' && /^[/\\]{2}/u.test(location))) return undefined;
 
@@ -359,8 +360,12 @@ async function readLocalGitObjectFormat(transport: string, env: NodeJS.ProcessEn
       const result = await runGit({
         args: ['bundle', 'list-heads', '--', location], local: true, env, deadline,
       });
-      const sha = /^([0-9a-f]{40}|[0-9a-f]{64}) /mu.exec(result.stdout)?.[1];
-      return sha?.length === 64 ? 'sha256' : sha ? 'sha1' : undefined;
+      const bundleHeads = result.stdout.split(/\r?\n/u).flatMap((line) => {
+        const match = /^([0-9a-f]{40}|[0-9a-f]{64}) (.+)$/u.exec(line);
+        return match ? [{ sha: match[1]!, ref: match[2]! }] : [];
+      });
+      const sha = bundleHeads[0]?.sha;
+      return sha ? { objectFormat: sha.length === 64 ? 'sha256' : 'sha1', bundleHeads } : undefined;
     } catch (error) {
       if (error instanceof NativeCliError && error.reason === 'exit' && !error.cleanupError) return undefined;
       throw error;
@@ -378,31 +383,66 @@ async function readLocalGitObjectFormat(transport: string, env: NodeJS.ProcessEn
     });
     // Older Git can echo an unrecognized rev-parse option as-is.
     const format = result.stdout.trim();
-    return format === 'sha1' || format === 'sha256' ? format : undefined;
+    return format === 'sha1' || format === 'sha256' ? { objectFormat: format } : undefined;
   } catch (error) {
     if (error instanceof NativeCliError && error.reason === 'exit' && !error.cleanupError) return undefined;
     throw error;
   }
 }
 
+/** A ref advertisement can prove a commit, or only name an unpeeled object.
+ * Never present an unpeeled tag object as a resolved commit. */
+type GitRefObservation =
+  | { resolvedCommit: string; resolvedRefObject?: string; unpeeledRefObject?: never }
+  | { resolvedCommit?: never; resolvedRefObject?: never; unpeeledRefObject: string };
+
+type FetchedGitCommit = Extract<GitRefObservation, { resolvedCommit: string }>;
+
 interface GitFetchTarget {
   fetchSpec: string;
   objectFormat: GitObjectFormat;
+  observation?: GitRefObservation;
+}
+
+function advertisedFetchTarget(advertised: AdvertisedRef): GitFetchTarget & { observation: GitRefObservation } {
+  const { direct, peeled } = advertised;
+  const selected = peeled ?? direct;
+  const observation: GitRefObservation = peeled
+    ? { resolvedCommit: peeled.sha, ...(direct.sha === peeled.sha ? {} : { resolvedRefObject: direct.sha }) }
+    : direct.ref.startsWith('refs/heads/')
+      ? { resolvedCommit: direct.sha }
+      : { unpeeledRefObject: direct.sha };
+  return { fetchSpec: selected.sha, objectFormat: selected.sha.length === 64 ? 'sha256' : 'sha1', observation };
 }
 
 type GitProviderRuntimeOptions = CatalogProviderRuntimeOptions & { debugLogger?: DebugLogger };
 
-export interface CatalogGitRefProbeResult {
+export type CatalogGitRefProbeResult = {
   sourceId: string;
   sourceIdentity: string;
   requestedRef: string;
-  resolvedCommit: string;
   fixed: boolean;
-}
+} & GitRefObservation;
 
-export interface CatalogPreparedGitSource extends CatalogGitRefProbeResult {
+export type CatalogPreparedGitSource = CatalogGitRefProbeResult & {
   materialize(): Promise<CatalogSourceResolution>;
   cleanup(): Promise<void>;
+};
+
+/** Reuse the commit only when a known Active ref object is advertised again.
+ * A lightweight tag may itself be the already verified commit. */
+export function matchObservedGitRef(observed: CatalogGitRefProbeResult, active: {
+  requestedRef: string; resolvedCommit: string; resolvedRefObject?: string;
+}): FetchedGitCommit | undefined {
+  if (observed.resolvedCommit !== undefined) return observed.resolvedCommit === active.resolvedCommit
+    ? { resolvedCommit: observed.resolvedCommit,
+        ...(observed.resolvedRefObject ? { resolvedRefObject: observed.resolvedRefObject } : {}) }
+    : undefined;
+  if (observed.unpeeledRefObject === active.resolvedCommit) return { resolvedCommit: active.resolvedCommit };
+  if (observed.requestedRef === active.requestedRef && observed.unpeeledRefObject === active.resolvedRefObject) return {
+    resolvedCommit: active.resolvedCommit, resolvedRefObject: active.resolvedRefObject,
+  };
+  return undefined;
 }
 
 // Only resolutions originating from this provider's private, validated staging
@@ -430,11 +470,12 @@ async function resolveFetchTarget(options: {
   env: NodeJS.ProcessEnv;
   deadline: CatalogGitDeadline;
   debugLogger?: DebugLogger;
-}): Promise<GitFetchTarget> {
+}): Promise<GitFetchTarget & { observation: GitRefObservation }> {
   if (COMMIT_PATTERN.test(options.requestedRef)) {
     return {
       fetchSpec: options.requestedRef,
       objectFormat: options.requestedRef.length === 64 ? 'sha256' : 'sha1',
+      observation: { resolvedCommit: options.requestedRef },
     };
   }
   const patterns = options.requestedRef.startsWith('refs/')
@@ -457,11 +498,7 @@ async function resolveFetchTarget(options: {
   } catch (error) {
     throw new CatalogGitRemoteUnavailableError('Catalog Git remote ref listing failed.', error);
   }
-  const selected = resolveAdvertisedRef(options.requestedRef, advertised);
-  return {
-    fetchSpec: selected.sha,
-    objectFormat: selected.sha.length === 64 ? 'sha256' : 'sha1',
-  };
+  return advertisedFetchTarget(resolveAdvertisedRef(options.requestedRef, advertised));
 }
 
 /** A complete ref is a literal name, never a wildcard, refspec, or revision expression. */
@@ -501,7 +538,7 @@ async function fetchCommit(options: {
   env: NodeJS.ProcessEnv;
   deadline: CatalogGitDeadline;
   debugLogger?: DebugLogger;
-}): Promise<string> {
+}): Promise<FetchedGitCommit> {
   const temporaryRef = `refs/aw/catalog/${crypto.randomUUID()}`;
   const fetch = (shallow: boolean) => measureCatalogPerformanceStage(
     options.debugLogger, 'catalog.git.fetch', () => runGit({
@@ -518,16 +555,26 @@ async function fetchCommit(options: {
   try {
     let objectFormat = options.objectFormat;
     let shallow = true;
+    let formatProbed = false;
     for (;;) {
       try {
         await fetch(shallow);
         break;
       } catch (error) {
-        if (options.fetchSpec.startsWith('refs/') && objectFormat === 'sha1'
-            && isGitFetchRejection(error, /(?:mismatched algorithms: client sha1; server sha256|Server does not support this repository's object format|bad revision ['"][0-9a-f]{64}['"])/iu)) {
-          // Smart transports can reject a format explicitly; dumb HTTP can
-          // instead fail to interpret the 64-digit revision. Confirm the
-          // exact advertised ref's format before rebuilding the private repo.
+        if (shallow && isGitFetchRejection(
+          error, /(?:does not support shallow (?:clients|capabilities)|shallow (?:fetch|requests?) (?:is|are) not (?:supported|allowed)|shallow capabilities? (?:is|are) not supported|shallow SHA (?:fetch|requests?) (?:is|are) not (?:supported|allowed))/iu,
+        )) {
+          shallow = false;
+          continue;
+        }
+        if (!formatProbed && options.fetchSpec.startsWith('refs/') && objectFormat === 'sha1'
+          && error instanceof NativeCliError && error.reason === 'exit' && !error.cleanupError
+          && classifyGitDiagnostic(error) === undefined
+          && !isGitFetchRejection(error, /could(?: not|n't) find remote ref/iu)) {
+          // A clean ordinary failure does not prove an object-format mismatch.
+          // Confirm the literal ref's advertised format once, retaining the
+          // shallow capability already established. Never retry a guess.
+          formatProbed = true;
           const target = await resolveFetchTarget({
             ...options, gitDir: options.objectsDir, requestedRef: options.fetchSpec,
           });
@@ -535,16 +582,9 @@ async function fetchCommit(options: {
           objectFormat = target.objectFormat;
           await fs.remove(options.objectsDir);
           await initializeObjects({ ...options, objectFormat });
-        } else if (shallow && isGitFetchRejection(
-          error, /(?:does not support shallow (?:clients|capabilities)|shallow (?:fetch|requests?) (?:is|are) not (?:supported|allowed)|shallow capabilities? (?:is|are) not supported|shallow SHA (?:fetch|requests?) (?:is|are) not (?:supported|allowed))/iu,
-        )) {
-          // Older servers and dumb HTTP may support the same ref or SHA
-          // without shallow fetch. Each capability may be retried only once;
-          // authentication, missing objects, deadlines, and cleanup failures must not retry.
-          shallow = false;
-        } else {
-          throw error;
+          continue;
         }
+        throw error;
       }
     }
   } catch (error) {
@@ -555,6 +595,7 @@ async function fetchCommit(options: {
     }
     throw new CatalogGitRemoteUnavailableError('Catalog Git fetch failed.', error);
   }
+  let refObject = options.fetchSpec;
   if (options.fetchSpec.startsWith('refs/')) {
     // Git's non-wildcard refspec matching still does DWIM expansion: a missing
     // refs/heads/x can fetch refs/heads/refs/heads/x. FETCH_HEAD records the
@@ -572,6 +613,7 @@ async function fetchCommit(options: {
     if (!entry?.[2]?.startsWith(description)) {
       throw new CatalogGitPolicyError(`Catalog Git ref "${options.fetchSpec}" does not exist.`);
     }
+    refObject = entry[1]!;
   }
   const commit = (await runGit({
     gitDir: options.objectsDir,
@@ -584,7 +626,7 @@ async function fetchCommit(options: {
     throw new CatalogGitPolicyError('Catalog Git ref did not resolve to a complete commit SHA.');
   }
   // The entire temporary bare repo is removed by cleanup; no update-ref needed.
-  return commit;
+  return { resolvedCommit: commit, ...(refObject === commit ? {} : { resolvedRefObject: refObject }) };
 }
 
 async function materializeCommit(options: {
@@ -686,7 +728,7 @@ async function probeGitCatalogSourceRef(
       sourceId: source.id,
       sourceIdentity,
       requestedRef,
-      resolvedCommit: target.fetchSpec,
+      ...target.observation,
       fixed: false,
     };
   } catch (error) {
@@ -772,34 +814,40 @@ async function prepareGitCatalogSource(
       gitDir: objectsDir,
       configuredTransport: source.url, env, deadline,
     });
-    const target = fullRef || fixed
-      ? {
-        fetchSpec: requestedRef,
-        objectFormat: fullRef
-          ? await readLocalGitObjectFormat(effectiveTransport, env, deadline) ?? initialFormat
-          : initialFormat,
-      }
-      : await resolveFetchTarget({
-        gitDir: objectsDir, transport: source.url, requestedRef, env, deadline,
-        debugLogger: options.debugLogger,
-      });
+    const local = fullRef ? await readLocalGitTransport(effectiveTransport, env, deadline) : undefined;
+    const bundleTag = fullRef && requestedRef.startsWith('refs/tags/') && local?.bundleHeads !== undefined;
+    const target: GitFetchTarget = bundleTag
+      ? { ...advertisedFetchTarget(resolveAdvertisedRef(requestedRef, local!.bundleHeads!)), fetchSpec: requestedRef }
+      : fullRef || fixed
+        ? { fetchSpec: requestedRef, objectFormat: local?.objectFormat ?? initialFormat }
+        : await resolveFetchTarget({
+          gitDir: objectsDir, transport: source.url, requestedRef, env, deadline,
+          debugLogger: options.debugLogger,
+        });
     if (target.objectFormat !== initialFormat) {
       await fs.remove(objectsDir);
       await initializeObjects({ objectsDir, objectFormat: target.objectFormat, env, deadline });
     }
-    const fetch = () => fetchCommit({
-      objectsDir, transport: source.url, ...target, env, deadline, debugLogger: options.debugLogger,
-    });
-    // Full refs: one shallow fetch, no ref advertisement subprocess. Fixed SHAs
-    // always access the remote. Short refs can defer even the fetch itself.
-    let commit: string | undefined = fullRef || fixed ? await fetch() : undefined;
+    const fetch = async (): Promise<FetchedGitCommit> => {
+      const result = await fetchCommit({ objectsDir, transport: source.url, ...target, env, deadline, debugLogger: options.debugLogger });
+      // A peeled advertisement binds the direct ref object to the fetched
+      // commit. For an unpeeled fetch, fetchCommit proves that relation itself.
+      const observed = target.observation;
+      return !result.resolvedRefObject && observed?.resolvedCommit === result.resolvedCommit && observed.resolvedRefObject
+        ? { ...result, resolvedRefObject: observed.resolvedRefObject } : result;
+    };
+    // Full non-bundle refs and fixed SHAs keep the direct fetch. Short refs
+    // and already listed local bundle tags may defer payload materialization.
+    let fetched: FetchedGitCommit | undefined = (fullRef && !bundleTag || fixed) ? await fetch() : undefined;
+    const observation = fetched ?? target.observation;
+    if (!observation) throw new CatalogGitPolicyError('Catalog Git ref observation is unavailable.');
     let materializing: Promise<CatalogSourceResolution> | undefined;
     const materialize = async (): Promise<CatalogSourceResolution> => {
       try {
         throwIfAborted(deadline.signal);
-        commit ??= await fetch();
+        fetched ??= await fetch();
         await materializeCommit({
-          objectsDir, commit, subdir: source.subdir, destination: stagingRoot, env, deadline,
+          objectsDir, commit: fetched.resolvedCommit, subdir: source.subdir, destination: stagingRoot, env, deadline,
         });
         const validation = await validateCatalogSnapshotTransport(stagingRoot, options.debugLogger);
         throwIfAborted(deadline.signal);
@@ -816,7 +864,7 @@ async function prepareGitCatalogSource(
         resolution = {
           sourceId: source.id, sourceIdentity,
           logicalIdentity: await readCatalogSnapshotLogicalIdentity(stagingRoot),
-          requestedRef, resolvedCommit: commit, rootDir: stagingRoot,
+          requestedRef, ...fetched, rootDir: stagingRoot,
           manifest: validation.manifest,
           manifestDigest: validation.manifestDigest,
           snapshotDigest: validation.snapshotDigest,
@@ -833,7 +881,7 @@ async function prepareGitCatalogSource(
     };
     return {
       sourceId: source.id, sourceIdentity, requestedRef,
-      resolvedCommit: commit ?? target.fetchSpec,
+      ...observation,
       fixed,
       materialize() {
         if (cleaned) throw new Error('Cannot materialize cleaned Catalog Git staging.');

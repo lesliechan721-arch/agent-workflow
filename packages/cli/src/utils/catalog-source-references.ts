@@ -1419,8 +1419,26 @@ async function observedProjectReference(options: {
     } });
 }
 
+/** Keep the global namespace/ownership gate without hashing unrelated bytes.
+ * The selected paths still receive their full revision evidence. */
+async function verifyOrdinaryPackageTree(root: string): Promise<void> {
+  const rootStat = await fs.lstat(root);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error('offlineCleanupPathUnsafe');
+  const walk = async (directory: string): Promise<void> => {
+    const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const location = path.join(directory, entry.name);
+      const node = await fs.lstat(location);
+      if (node.isDirectory()) await walk(location);
+      else if (node.isFile()) await fs.access(location, fs.constants.R_OK);
+      else throw new Error('offlineCleanupPathUnsafe');
+    }
+  };
+  await walk(root);
+}
+
 async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.ProcessEnv; scope?: Scope;
-  collectPathEvidence?: boolean; observationPlugins?: ReadonlySet<string> },
+  collectPathEvidence?: boolean; nativePathEvidencePlugins?: ReadonlySet<string>; observationPlugins?: ReadonlySet<string> },
   errors: CatalogSourceInventoryError[]): Promise<CatalogSourceReference[]> {
   const references: CatalogSourceReference[] = [];
   const ctx = { cwd: options.cwd, env: options.env };
@@ -1519,7 +1537,12 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
         const component: OwnedComponent = projectComponent ?? { kind: 'owned-directory', path: packageRoot, allowedRoot: root, identity };
         const scopes: Scope[] = descriptor.scope === 'user' && options.scope !== 'user'
           && ['codex', 'claude', 'copilot'].includes(descriptor.platform) ? ['user', 'project'] : [descriptor.scope];
-        const pathEvidence = options.collectPathEvidence === false ? undefined : await offlineOwnedPathEvidence(packageRoot);
+        let pathEvidence: string | undefined;
+        if (options.collectPathEvidence !== false) {
+          if (!options.nativePathEvidencePlugins || options.nativePathEvidencePlugins.has(marker.pluginId)) {
+            pathEvidence = await offlineOwnedPathEvidence(packageRoot);
+          } else await verifyOrdinaryPackageTree(packageRoot);
+        }
         for (const scope of scopes) {
           const scopedBinding = { ...binding, scope: scope === 'user' ? { kind: 'user' as const }
             : { kind: 'project' as const, projectRoot }, consumers: binding.consumers.map((consumer) => ({ ...consumer })) };
@@ -1575,6 +1598,8 @@ export async function inventoryCatalogSourceReferences(options: {
   /** Names from a verified Catalog graph, independent of damaged owner headers. */
   knownPluginNames?: readonly string[];
   collectPathEvidence?: boolean;
+  /** Retain exact ownership/structure everywhere; hash Native package bytes only for this proven write closure. */
+  nativePathEvidencePlugins?: ReadonlySet<string>;
   observationPlugins?: ReadonlySet<string>;
 }): Promise<CatalogSourceReferenceInventory> {
   const env = options.env ?? process.env;

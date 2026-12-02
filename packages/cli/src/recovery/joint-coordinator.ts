@@ -31,9 +31,9 @@ import { hasSharedUserPackage } from '../platforms/layout.js';
 import { preparePortableRecovery, type CheckedPortableProgress, type PortablePreparation } from '../portable/recovery.js';
 import { canReuseProviderAcrossScopes, hasInheritableSkills, isInstalledSkillProvider, projectSkillCandidates, readJointDemand, deriveJointDemand, deriveSharedReferenceView, indexJointDependencies, type DemandContribution, type JointDemandSnapshot, type JointDemandPlan, type JointPlacement } from './joint-demand.js';
 import { checkFootprints, prepareScopedRecovery, executeScopedRecovery, executeRecoveryPreApply, refreshRecoveryNativePreviews, describeRecoveryPlan, errorCode, catalogRecheckDiagnostic, blockScopedRecoveryBeforeExecution, type RecoveryCommand, type RecoveryOptions, type RecoveryPlan, type RecoveryPreparationReads } from './coordinator.js';
-import { isTargetObservationReadError, readScopedRecoveryStatus, readRecoveryStatus, type RecoveryStatus } from './status.js';
+import { isTargetObservationReadError, readScopedRecoveryStatus, readRecoveryPlanningStatus, readRecoveryStatus, type RecoveryStatus } from './status.js';
 import { recoveryRetryDispositions, recoveryStatusContext, retriesFromRequestedRoots, type RecoveryReceipt, type RecoveryDiagnostic } from './receipt.js';
-import { createInstallPhaseBarrier, limitInstallNativeRunner, mapInstallReads } from './install-concurrency.js';
+import { createInstallPhaseBarrier, installConcurrencyLimits, limitInstallNativeRunner, mapInstallReads } from './install-concurrency.js';
 import { executeJointInstall } from './joint-install-execution.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from './interruption.js';
 import { measureRecoveryPerformanceStage, recordRecoveryPerformanceStage } from './performance.js';
@@ -336,6 +336,15 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const savedDemand = snapshot;
   const initialNativeReads = { nativeCliRunner: nativeObservationBatch?.runner ?? runtime.nativeCliRunner,
     nativeObservationBatch, nativeObservationExactCwd: snapshot.context.projectRoot ?? options.cwd };
+  const directSingleSelector = command === 'sync' && selectors.length === 1 && runtime.directCli
+    && runtime.prepareLockedExecution && runtime.awHomeMutationToken && nativeObservationBatch?.phase === 'locked-execution'
+    && !options.all && !options.existingOnly && !options.exactTargets && !options.retireUnselectedTargets && !options.preferences
+    ? selectors[0] : undefined;
+  const readPlanningStatus = (probes?: JointPlacement[]) => {
+    const statusOptions = { ...options, catalogReadScope, ...initialNativeReads, targets: undefined, projectSkillProbes: probes };
+    return directSingleSelector === undefined ? readRecoveryStatus(statusOptions, savedDemand)
+      : readRecoveryPlanningStatus(statusOptions, savedDemand, directSingleSelector);
+  };
   let observedStatus: RecoveryStatus | undefined;
   const evidence = snapshotEvidence(snapshot);
   const scope = options.scope ?? snapshot.context.context;
@@ -455,8 +464,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const pendingUserSkills: JointRecoveryState['pendingUserSkills'] = [];
   const candidates = projectSkillCandidates(demand).filter((item) => !options.targets || options.targets.includes(item.target));
   if (candidates.length) {
-    observedStatus ??= await readRecoveryStatus({ ...options, catalogReadScope, ...initialNativeReads, targets: undefined,
-      projectSkillProbes: candidates }, savedDemand);
+    observedStatus ??= await readPlanningStatus(candidates);
     const providers = observedStatus.projectSkillProviders?.map((provider) => {
       if ((!provider.userNeedsRepair && !provider.userAbsent) || provider.projectCopy === 'blocked' || command !== 'sync' || options.existingOnly) return provider;
       // A joint sync can repair its selected, owned User package before the Project consumer runs.
@@ -624,7 +632,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   };
   if (plan.blockExecution) return plan;
   try {
-    const currentStatus = observedStatus ?? await readRecoveryStatus({ ...options, catalogReadScope, ...initialNativeReads, targets: undefined }, savedDemand);
+    const currentStatus = observedStatus ?? await readPlanningStatus();
     const sharedReferenceView = deriveSharedReferenceView(snapshot, demand, currentStatus);
     const ownsOutput = (item: { pluginId: string; agent: string | null; scope: Scope }): boolean =>
       currentStatus.ownedTargets?.some((owned) => owned.pluginId === item.pluginId
@@ -753,10 +761,11 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       if (!platforms.includes(target)) platforms.push(target);
       commandPackagePlatforms.set(pluginId, platforms);
     }
-    runtime = { ...runtime, commandPackagePlatforms, retainCommandPackages: command === 'uninstall' };
+    runtime = { ...runtime, commandPackagePlatforms, retainCommandPackages: command === 'uninstall',
+      singleLockedSync: directSingleSelector === undefined ? undefined : true };
     plan.runtime = runtime;
     const prepareGroup = async (currentScope: Scope, groupTargets: typeof targets,
-      awaitSharedNativePreparation?: () => Promise<void>) => {
+      awaitSharedNativePreparation?: () => Promise<void>, awaitLockedPeerRenderers?: () => Promise<void>) => {
       const inheritedPortableProviderIds = currentScope === 'user' && groupTargets.includes('generic')
         ? [...inheritedScripts].filter((item) => item.target === 'generic').map((item) => item.pluginId) : [];
       const placements = preparedPlacements.filter((item) => item.scope === currentScope && groupTargets.includes(item.target));
@@ -792,11 +801,13 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
               && !placements.some((item) => item.pluginId === provider.pluginId && item.target === provider.target))
               .map((item) => ({ pluginId: item.pluginId, platform: item.target as import('../types.js').PlatformName, scope: 'user' as const })) : [],
         }, batch && groupTargets[0] !== 'generic'
-          ? { ...runtime, batchInstallPlatform: groupTargets[0] as import('../types.js').PlatformName, awaitSharedNativePreparation } : runtime,
+          ? { ...runtime, batchInstallPlatform: groupTargets[0] as import('../types.js').PlatformName,
+              awaitSharedNativePreparation, awaitLockedPeerRenderers } : runtime,
         { catalogReadScope, portableGenerations, portableRenderResults, nativeObservationBatch });
       // Track contexts as soon as acquired, including a sibling that finishes after cancellation.
       children.push(child);
       delete child.runtime.awaitSharedNativePreparation;
+      delete child.runtime.awaitLockedPeerRenderers;
       // Synthetic roots are only an execution projection, never persisted Intent.
       child.originalIntent = observationEvidence(sourceDemand.intent);
       if (options.existingOnly) {
@@ -857,7 +868,20 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         const scoped = jobs.filter((job) => job.currentScope === currentScope);
         if (batch) {
           const start = children.length;
-          const ordered = await mapInstallReads(scoped, (job) => prepareGroup(job.currentScope, job.groupTargets), { signal: options.signal });
+          // Distinct hosts in one scope can finish their builds at different
+          // times. Seal only after all their renderers (including process-tree
+          // cleanup) have finished, so the last script cannot invalidate a
+          // sibling's just-read seal. No cross-scope or Portable plan opts in.
+          const peers = directSingleSelector !== undefined && opaquePreparation && !sharesPlatform
+            && scoped.length > 1 && scoped.length === jobs.length && nativeJobs.length === jobs.length
+            && scoped.length <= installConcurrencyLimits().reads
+            ? createInstallPhaseBarrier(scoped.length, options.signal) : undefined;
+          const tickets = peers ? new Map(scoped.map((job) => [job, peers.ticket()])) : undefined;
+          const ordered = await mapInstallReads(scoped, async (job) => {
+            const ticket = tickets?.get(job);
+            try { return await prepareGroup(job.currentScope, job.groupTargets, undefined, ticket?.wait); }
+            finally { ticket?.arrive(); }
+          }, { signal: options.signal, ...(peers ? { limit: scoped.length } : {}) });
           children.splice(start, children.length - start, ...ordered.filter((child): child is RecoveryPlan => child !== undefined));
         } else for (const job of scoped) await prepareGroup(job.currentScope, job.groupTargets);
       }

@@ -14,6 +14,7 @@ import {
   probeCatalogSourceFreshness,
   probeCatalogSourceGeneration,
   readCatalogGenerationStatus,
+  readRemoteCatalogGenerationStatus,
   recoverCatalogGenerationStateAndActivate,
   repairCatalogSourceGeneration,
   syncCatalogSourceGeneration,
@@ -953,6 +954,71 @@ describe('Catalog Active store and state', () => {
           compatibility: null,
         }],
       });
+  });
+
+  it.each(['v1', 'refs/tags/v1'])('reuses the proven commit for an unchanged annotated bundle ref %s without payload', async (ref) => {
+    const { env, source } = await arrangeGitCatalog();
+    const repo = source.url;
+    const commit = await git(repo, ['rev-parse', 'HEAD'], env);
+    const bundle = fixturePath('annotated.bundle');
+    const tagged = ref.startsWith('refs/') ? 'inner' : 'HEAD';
+    if (tagged === 'inner') await git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'tag', '-a', 'inner', '-m', 'nested tag'], env);
+    const tag = (message: string) => git(repo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      'tag', '-a', '-f', 'v1', tagged, '-m', message], env);
+    await tag('published annotation');
+    const object = await git(repo, ['rev-parse', 'refs/tags/v1'], env);
+    expect(object).not.toBe(commit);
+    await git(repo, ['bundle', 'create', bundle, 'refs/tags/v1'], env);
+    await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+      sources: [{ ...source, url: bundle, refPolicy: { type: 'explicit', ref } }] },
+      expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest, env });
+    const trace = fixturePath('annotated-bundle.trace');
+    const options = { sourceId: source.id, cliVersion: '1.0.0', env: { ...env, GIT_TRACE: trace } };
+    const initial = await syncCatalogSourceGeneration(options);
+    expect(initial.active).toMatchObject({ resolvedCommit: commit, resolvedRefObject: object });
+    const statePath = path.join(env.AW_HOME!, 'catalog-state.json');
+    const stateBefore = await fs.readFile(statePath);
+    await fs.writeFile(trace, '');
+    expect(await probeCatalogSourceFreshness(options)).toMatchObject({ state: 'current', activeResolvedCommit: commit });
+    expect(await fs.readFile(trace, 'utf8')).not.toMatch(/built-in: git (?:fetch|archive) /u);
+    await fs.writeFile(trace, '');
+    const checked = await readRemoteCatalogGenerationStatus(options);
+    expect(checked.remote).toEqual([expect.objectContaining({ checked: true, candidate: expect.objectContaining({ resolvedCommit: commit }) })]);
+    expect(await fs.readFile(trace, 'utf8')).not.toMatch(/built-in: git (?:fetch|archive) /u);
+    expect(await fs.readFile(statePath)).toEqual(stateBefore);
+    if (ref === 'v1') {
+      // Older Active records cannot prove the tag object's relation to the
+      // commit. Read-only verification must materialize once, not guess it.
+      const previous = JSON.parse(stateBefore.toString('utf8'));
+      delete previous.sources[source.id].active.resolvedRefObject;
+      await fs.writeJson(statePath, previous);
+      const legacyBytes = await fs.readFile(statePath);
+      await fs.writeFile(trace, '');
+      expect(await probeCatalogSourceFreshness(options)).toMatchObject({ state: 'current' });
+      expect(await fs.readFile(trace, 'utf8')).toMatch(/built-in: git fetch /u);
+      expect(await fs.readFile(statePath)).toEqual(legacyBytes);
+      const rebound = await syncCatalogSourceGeneration(options);
+      expect(rebound).toMatchObject({ activeChanged: false, active: { resolvedCommit: commit, resolvedRefObject: object } });
+      // The exact tag object, not just its name, must still match. Re-tagging
+      // the same commit requires fresh peel evidence, and checks stay read-only.
+      await tag('different annotation');
+      const changedObject = await git(repo, ['rev-parse', 'refs/tags/v1'], env);
+      expect(changedObject).not.toBe(object);
+      const nextBundle = fixturePath('retagged.bundle');
+      await git(repo, ['bundle', 'create', nextBundle, 'refs/tags/v1'], env);
+      await fs.rename(nextBundle, bundle);
+      const beforeRetagCheck = await fs.readFile(statePath);
+      await fs.writeFile(trace, '');
+      expect((await readRemoteCatalogGenerationStatus(options)).remote).toEqual([
+        expect.objectContaining({ checked: true, candidate: expect.objectContaining({ resolvedCommit: commit }) })]);
+      expect(await fs.readFile(trace, 'utf8')).toMatch(/built-in: git fetch /u);
+      expect(await fs.readFile(statePath)).toEqual(beforeRetagCheck);
+      expect(await syncCatalogSourceGeneration(options)).toMatchObject({ activeChanged: false,
+        active: { resolvedCommit: commit, resolvedRefObject: changedObject } });
+      await fs.writeFile(trace, '');
+      expect(await probeCatalogSourceFreshness(options)).toMatchObject({ state: 'current' });
+      expect(await fs.readFile(trace, 'utf8')).not.toMatch(/built-in: git (?:fetch|archive) /u);
+    }
   });
 
   it('reuses only a healthy same-commit Git Active, rechecks impact under lock and repairs late damage', async () => {

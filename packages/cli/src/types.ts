@@ -132,6 +132,8 @@ export interface CatalogSourceResolution {
   logicalIdentity: string;
   requestedRef: string;
   resolvedCommit: string;
+  /** Distinct Git ref object proven by peeling to resolvedCommit. */
+  resolvedRefObject?: string;
   rootDir: string;
   manifest: CatalogManifestV7;
   manifestDigest: string;
@@ -145,6 +147,8 @@ export interface CatalogGenerationActiveV1 {
   sourceIdentity: SourceIdentity;
   requestedRef: string;
   resolvedCommit: string;
+  /** Distinct Git ref object proven by peeling to resolvedCommit. */
+  resolvedRefObject?: string;
   logicalIdentity: string;
   manifestDigest: string;
   snapshotDigest: string;

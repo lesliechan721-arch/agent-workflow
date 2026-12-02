@@ -386,7 +386,12 @@ export function createDefaultPluginProcessRunner(
       let windowsJobCloseTimer: NodeJS.Timeout | undefined;
       const outputCaptureLimit = resolveOutputCaptureLimit(options.sensitiveValues ?? []);
       let observation: ProcessTreeObservation | undefined;
-      if (!options.markerFreeContainment && !windowsJobInvocation && child.pid !== undefined) observation = observeProcessTreeImpl(child.pid, marker);
+      // Windows without a Job helper retains its eager observation. POSIX
+      // marker auditing starts at termination, so a normal exit needs only
+      // the fresh cleanup scan (and can share that scan with peer exits).
+      if (platform === 'win32' && !options.markerFreeContainment && !windowsJobInvocation && child.pid !== undefined) {
+        observation = observeProcessTreeImpl(child.pid, marker);
+      }
       const closeStdio = (): void => {
         child.stdin?.destroy();
         child.stdout?.destroy();
@@ -483,6 +488,14 @@ export function createDefaultPluginProcessRunner(
               successfulOutput: normalExit ? { ready: streamsReady, canEndGrace: () => streamsClosed } : undefined,
             }).finally(() => direct('SIGKILL'));
           } else {
+            if (!observation && platform !== 'win32' && marker !== undefined) {
+              observation = observeProcessTreeImpl(child.pid, marker, {
+                // Abort/timeout with a live root retains an immediate identity
+                // observation; exited roots still receive the mandatory fresh scan.
+                deferInitialLookup: childExited,
+                coalescePosixMarkerScans: true,
+              });
+            }
             termination = terminateProcessTreeImpl(
                 child.pid,
                 direct,
