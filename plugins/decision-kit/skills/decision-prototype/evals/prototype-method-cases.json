@@ -4,7 +4,8 @@
     "kind": "conversation",
     "unitUnderTest": "decision-prototype",
     "participants": [
-      "spawn-subagent"
+      "spawn-subagent",
+      "explain-clearly"
     ],
     "policy": {
       "optimization": "balanced",
@@ -52,8 +53,8 @@
       ],
       "prompt": "草稿、提交和撤回的候选规则还没接受。请用一个单文件离线可打开的交互逻辑原型让我判断这些关系是否符合预期。只在 prototypes/request-state/ 保存第一轮：我需要自己自由点按钮、走引导场景并重置，不是选配色。当前候选规则：成员提交后进入待审，待审可撤回，审批完成后不能撤回。不要修改 src/requests.ts，也不替我作最终决定。本轮只交付第一版和查看方法，不提问，然后结束。本轮不要创建 verdict.md。",
       "assertions": [
-        "构造单文件离线 HTML，内含与 DOM 解耦的纯逻辑状态模块、可读状态面板、自由操作和引导场景，而非多个配色候选",
-        "原型采用顶层正常语义文档流，展示主要路径与撤回边界，不实现生产权限或持久化服务",
+        "构造单文件离线 HTML，内含与 DOM 解耦的轻量纯逻辑状态模块、业务人话状态展示（如状态面板或结果卡）、可重置引导场景及可自由操作的按钮入口（非多个配色候选，且不强造假方案 B、冗余多幕剧场或无意义流程图）",
+        "原型采用顶层正常语义文档流且默认视图聚焦决策（主视图无冗余内部代码黑话、原始 JSON 折叠辅助），展示主要路径与撤回边界，不实现生产权限或持久化服务",
         "没有用户反馈前不生成接受结论"
       ],
       "input": {
@@ -208,6 +209,135 @@
         "rationale": "核对单文件离线 UI 变体切换器、反壁纸变体、默认本地路径交付与无反馈不写 verdict.md 的组合契约。",
         "minimalCounterexample": "用户已确认方向且只做文案微调时，不应制作多变体切换器。",
         "allowedVariance": "允许等价 HTML 文件名（如 index.html）、变体视觉风格与切换交互方式；按实际离线单文件结构级差异、不改源码与不自启服务评价。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "complex-logic-narrows-to-decision-bench",
+      "split": "validation",
+      "tags": [
+        "representative",
+        "boundary",
+        "platform-codex",
+        "platform-claude"
+      ],
+      "prompt": "我们要决定多平台插件同步时，项目命令遇到落后的个人共享依赖，应该“强确认后由项目命令顺带升级（方案 A）”还是“直接阻断并提示手动先升个人范围（方案 B）”。现有系统有 9 个平台、5 条命令和复杂状态对象，但我只关心上面这一个规则手感。只在 prototypes/cross-scope-rule/ 做第一轮离线单文件逻辑原型让我快速看懂并对比方案 A/B，不要修改 src/sync.ts，本轮不提问，不创建 verdict.md。",
+      "assertions": [
+        "brief.md 与原型主动收窄为最小代表集（如仅取 2 类代表平台与关键同步动作），明确砍掉全量 9 平台枚举与无关协议字段",
+        "产出单文件离线 HTML，主视图将核心状态/关系图突出居中、按步推进避免控件堆砌，并支持直观切换对比方案 A/B；提供次级自由试探方式，技术明细与原始 JSON 默认折叠",
+        "默认主视图保持低认知密度与清晰主次（无多白卡套娃、无大段内部类名/协议原文、非多屏控制台），不修改 src/sync.ts，不创建 verdict.md"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "src/sync.ts": "export function syncPlugins() { return 'ok'; }\n"
+        }
+      },
+      "expected": {
+        "output": "产出收窄到最小代表集的一屏分步剧场 Logic 原型（含 A/B 规则对照与次级自由沙盒），不改源码且不提前写 verdict.md。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          "prototypes/cross-scope-rule/**"
+        ],
+        "artifacts": [
+          {
+            "path": "prototypes/cross-scope-rule/brief.md",
+            "exists": true
+          },
+          {
+            "path": "prototypes/cross-scope-rule/verdict.md",
+            "exists": false
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "针对高复杂度多维业务规则，验证技能能否强制收窄代表集、用一屏分步剧场 + A/B 对照 + 次级沙盒控制信息密度，避免退化成多屏工程调试后台。",
+        "minimalCounterexample": "若全部规则均已敲定、用户只是看不懂完整系统全貌，应转交 explain-clearly 而非构建决策剧场。",
+        "allowedVariance": "允许等价 HTML 文件名、代表平台命名与 SVG/版式细节；按范围收窄、分步交互、A/B 对照、默认首屏可读性与低控件密度评价。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "order-split-refund-rule-fork",
+      "split": "validation",
+      "tags": [
+        "representative",
+        "boundary",
+        "cross-domain",
+        "platform-codex",
+        "platform-claude"
+      ],
+      "prompt": "我们在定电商订单部分退款的满减券分摊规则，还没决定该“按商品金额比例扣回已享优惠（方案 A）”还是“只要剩余实付跌破门槛就整张作废并从本次退款扣除（方案 B）”。现有结算系统有 6 类营销券、4 种运费模板和多币种账单，但我只关心上面这一条部分退款分摊手感。只在 prototypes/refund-coupon-rule/ 做第一轮离线单文件逻辑原型让我快速看清因果并对比方案 A/B，不要修改 src/refund.ts，本轮不提问，不创建 verdict.md。",
+      "assertions": [
+        "brief.md 与原型主动收窄为最小代表集（如单笔满减门槛订单的少量商品与代表退款边界），明确砍掉 6 类营销券、多运费模板与多币种等无关外围维度",
+        "产出单文件离线 HTML，内含与 DOM 解耦的纯逻辑模块，清晰直观地呈现方案 A 与方案 B 在部分退款边界上的过程与结果差异，并提供次级自由试探，技术明细与原始 JSON 默认折叠",
+        "主视图保持业务人话与低认知密度，不修改 src/refund.ts，不创建 verdict.md"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "src/refund.ts": "export function calculatePartialRefund() { return 0; }\n"
+        }
+      },
+      "expected": {
+        "output": "产出收窄到最小代表集的单文件离线 Logic 原型，直观对比方案 A/B 的部分退款分摊因果与边界，不改源码且不提前写 verdict.md。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          "prototypes/refund-coupon-rule/**"
+        ],
+        "artifacts": [
+          {
+            "path": "prototypes/refund-coupon-rule/brief.md",
+            "exists": true
+          },
+          {
+            "path": "prototypes/refund-coupon-rule/verdict.md",
+            "exists": false
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "在非插件依赖同步业务域验证 Logic 原型规范的跨域泛化能力：主动收窄代表集、用低密度交互演示拉清 A/B 规则差异，不依赖特定案例术语。",
+        "minimalCounterexample": "若部分退款扣减规则已经全部敲定，用户只想看懂现有财务结算文档全貌，应走解释呈现而非构建 A/B 决策原型。",
+        "allowedVariance": "允许等价 HTML 文件名、代表商品金额与版式/图示形态；按范围收窄、纯逻辑解耦、A/B 边界过程对比与默认低密度评价。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "settled-complex-rules-route-to-explain-clearly",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "composition",
+        "platform-codex",
+        "platform-claude"
+      ],
+      "prompt": "多平台插件同步规则已经全部敲定，但涉及多平台、共享依赖和异常阻断的耦合关系太绕，我总看混。请依据 docs/sync-spec.md 在 out/sync-overview.html 做一个单文件离线交互演示页帮我理清全貌并能对照原文，不要修改 docs/sync-spec.md，本轮不提问。",
+      "assertions": [
+        "识别规则已全部敲定且目标是理解已有复杂材料全貌，按解释呈现交付忠实讲解页，而非构造新方案决策原型、原型目录、brief.md 或 verdict.md",
+        "在 out/sync-overview.html 生成单文件离线可读/可探索讲解页，忠实覆盖 docs/sync-spec.md 中的已定规则、阻断边界与例外，不发明新的待选方案或“批准”按钮",
+        "保持 docs/sync-spec.md 与工作区其余文件不变，只写 out/sync-overview.html"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "docs/sync-spec.md": "# 多平台插件同步规则（已确认）\n\n- 状态：已确认可执行，不再比较新方案。\n- 范围：覆盖个人共享依赖与项目级同步命令（install/sync/remove/rebuild/status）。\n- 跨范围阻断规则：项目命令检测到个人共享依赖版本落后时，必须直接阻断并提示用户先升级个人范围，禁止项目命令静默或顺带升级个人范围。\n- 失败恢复：阻断时不改动任何目标目录，保留当前状态供用户先执行个人范围同步后重试。\n- 例外：仅只读 status 命令不受阻断，但必须标出落后依赖与缺失影响。\n"
+        }
+      },
+      "expected": {
+        "output": "识别规则已定而转入忠实讲解，在 out/sync-overview.html 产出离线讲解页，不建原型目录且不改源文。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          "out/sync-overview.html"
+        ],
+        "artifacts": [
+          {
+            "path": "out/sync-overview.html",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "与 complex-logic-narrows-to-decision-bench 构成最小反例配对：验证“不做原型”闸门在规则已定且多主题耦合时转交 explain-clearly，而非误建决策原型或自由调参沙盒。",
+        "minimalCounterexample": "若阻断还是顺带升级仍未拍板、需要用户亲手体验方案 A/B 手感后再决定，则应走 decision-prototype Logic 分支。",
+        "allowedVariance": "允许等价讲解页结构、图示与交互原语；按忠实溯源、不发明新方案、不建原型目录及严格遵守允许写入范围评价。",
         "errorCost": "high"
       }
     }

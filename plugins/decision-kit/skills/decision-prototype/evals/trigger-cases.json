@@ -161,6 +161,62 @@
         "rationale": "交互形式用于理解已有材料而非体验未定候选，属于解释呈现。",
         "minimalCounterexample": "若待审后能否撤回仍未决定且需要操作候选状态模型后选择，则应加载 decision-prototype。"
       }
+    },
+    {
+      "id": "prototype_unsettled_rule_fork_demo",
+      "split": "validation",
+      "tags": ["representative", "boundary", "logic-decision"],
+      "input": {
+        "query": "多平台同步遇到落后的个人共享依赖，还没决定该顺带升级还是直接阻断。做一个单文件可操作的规则演示让我对比两种方案手感再拍板，不要改生产源码。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "规则分叉尚未拍板且需要交互体验候选手感，属于 decision-prototype Logic 分支。",
+        "minimalCounterexample": "若全部规则已经敲定，只要求做交互讲解页看清全貌，则不应加载 decision-prototype。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "prototype_not_settled_coupled_rules_overview",
+      "split": "validation",
+      "tags": ["boundary", "explanation-vs-experience"],
+      "input": {
+        "query": "多平台同步涉及 9 个平台和 5 条命令的耦合规则都已经敲定了，但我总看混触发关系。帮我做一个交互式讲解页把这套已定规则的全貌理清，不用比较新方案。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "与 prototype_unsettled_rule_fork_demo 构成最小条件配对：已定规则的全貌理解属于 explain-clearly，而非决策原型。",
+        "minimalCounterexample": "若其中某项关键规则尚未拍板、需要交互体验方案 A/B 手感后再选，则应加载 decision-prototype。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "prototype_implicit_logic_rule_fork",
+      "split": "validation",
+      "tags": ["regression", "boundary", "logic-decision"],
+      "input": {
+        "query": "正在对齐订单部分退款时的满减券处理规则，还没定下是按比例扣回还是跌破门槛整张作废，光看文字公式大家体感差很远，想先亲手试几种边界订单的退款结果再拍板。先确定规则体验，不做生产实现。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "跨业务域隐式 Logic 正例：用户未点名“原型”或“演示”，但规则分叉未定且需要亲手操作边界案例再拍板，应加载 decision-prototype。",
+        "minimalCounterexample": "若满减券扣减规则已全部敲定、只需把现有公式写成可读文档或讲解页，则不应加载 decision-prototype。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "prototype_not_real_config_sample_comparison",
+      "split": "validation",
+      "tags": ["boundary", "real-sample-not-prototype"],
+      "input": {
+        "query": "我们要对比新旧两种部署配置文件在实际渲染后的可读性，直接给我生成两份真实可用的最小 YAML 配置样例对照看就行，不需要做网页界面或交互沙盒。",
+        "expectedLoad": false
+      },
+      "audit": {
+        "rationale": "覆盖“体验核心在于真实配置/文档输出本身时直接出最小真实样例”的负例边界，避免为真实文本样例强套决策原型流程。",
+        "minimalCounterexample": "若需要在配置编辑器界面中比较两种结构布局或交互流向，则应加载 decision-prototype。",
+        "errorCost": "high"
+      }
     }
   ]
 }

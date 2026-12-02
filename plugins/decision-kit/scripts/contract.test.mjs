@@ -1008,6 +1008,8 @@ test('prepared bundle renders the two static Skills on every supported platform'
       'assets/prototype-brief.md',
       'assets/prototype-build-task.md',
       'assets/prototype-verdict.md',
+      'references/ui-prototype.md',
+      'references/logic-prototype.md',
     ]) {
       await access(path.join(prototypeRoot, resource));
     }
@@ -1015,8 +1017,6 @@ test('prepared bundle renders the two static Skills on every supported platform'
       'assets/prototype.schema.json',
       'assets/feedback.schema.json',
       'assets/review-shell/index.html',
-      'references/ui-prototype.md',
-      'references/logic-prototype.md',
       'references/prototype-review.md',
       'references/prototype-review-runtime.md',
       'scripts/prototype-review.mjs',
