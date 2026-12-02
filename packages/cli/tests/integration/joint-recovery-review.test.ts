@@ -30,7 +30,7 @@ import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { readRecoveryStatus } from '../../src/recovery/status.js';
 import { snapshotRegularTree } from '../helpers/write-command-fixture.js';
-import { fixture, expectSavedIntent, failManifestAfterActiveCheck } from '../helpers/joint-recovery-fixture.js';
+import { fixture, expectSavedIntent, failDemandManifestRead } from '../helpers/joint-recovery-fixture.js';
 
 describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
@@ -778,21 +778,10 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect((await runRecovery('sync', ['team/a'], project)).ok).toBe(true);
     await setTargets(user, ['generic', 'cursor']);
     const active = await resolveActiveCatalogGeneration({ env: project.env, sourceId: 'team' });
-    const file = path.join(active.snapshotPath, 'plugins', affected === 'requested' ? 'd' : 'x', '.agents-plugin', 'plugin.json');
-    const readJson = fs.readJson.bind(fs);
-    const reads = vi.spyOn(fs, 'readJson');
-    let manifestReads = 0;
+    const fault = failDemandManifestRead(active.snapshotPath, affected === 'requested' ? 'd' : 'x', 'recovery.status');
     try {
-      const result = await runPublicLifecycle('install', ['team/b'], { ...project, targets: ['generic'] }, {
-        debugLogger: { log: (event) => {
-          if (event.data?.name !== 'recovery.status' || event.data.phase !== 'start') return;
-          reads.mockImplementation(async (...args: Parameters<typeof fs.readJson>) => {
-            // Let Active validate the file. Fail its subsequent demand-manifest read once.
-            if (String(args[0]) === file && ++manifestReads === 2) throw Object.assign(new Error('read failed'), { code: 'EIO' });
-            return readJson(...args);
-          });
-        } },
-      });
+      const result = await runPublicLifecycle('install', ['team/b'], { ...project, targets: ['generic'] }, fault.runtime);
+      expect(fault.failed()).toBe(true);
       expect(result.data).toMatchObject({ changes: { requirements: 'changed', outputs: 'changed' }, remainingTargets: [],
         targetResults: ['d', 'c', 'b'].map((name) => expect.objectContaining({ pluginId: `team/${name}`, scope: 'project',
           target: 'generic', execution: 'applied', observation: 'verified' })) });
@@ -803,7 +792,6 @@ describe('joint recovery through real Catalog and owned outputs', () => {
           nextActions: [{ kind: 'command', argv: ['aw', 'plugin', 'status', '--context', 'project', '--json'],
             requiresConfirmation: false, reason: expect.any(String) }] });
       } else expect(result).toMatchObject({ status: 'success', nextActions: [] });
-      manifestReads = 0;
       const current = await readRecoveryStatus(project);
       const independent = affected === 'requested' ? 'team/a' : 'team/b';
       expect(current.inventory?.find((root) => root.pluginId === independent)?.targetResults.find((target) => target.agent === 'generic'))
@@ -814,7 +802,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       expect(unavailable?.targetResults.find((target) => target.agent === 'cursor')).toMatchObject({
         satisfaction: 'unsupported', observation: 'verified', blockers: [] });
       expect(result.data).toMatchObject({ allSatisfied: current.allSatisfied, inSync: current.inSync });
-    } finally { reads.mockRestore(); }
+    } finally { fault.restore(); }
     await expect(fs.readFile(path.join(value.projectRoot, 'b', 'SKILL.md'), 'utf8')).resolves.toContain('Use b.');
   });
 
@@ -832,9 +820,10 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     if (relation === 'project root') expect((await runPublicLifecycle('install', ['team/d'], project)).status).toBe('success');
     await fs.writeFile(value.hookTrace, '');
     const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env: user.env });
-    const fault = failManifestAfterActiveCheck(path.join(active.snapshotPath, 'plugins/x/.agents-plugin/plugin.json'), ['recovery.status']);
+    const fault = failDemandManifestRead(active.snapshotPath, 'x', 'recovery.status');
     try {
       const result = await runPublicLifecycle('install', ['team/b'], project, fault.runtime);
+      expect(fault.failed()).toBe(true);
       expect(result).toMatchObject({ status: ambiguous ? 'partial' : 'success', data: { changes: { requirements: 'changed', outputs: 'changed' },
         allSatisfied: null, remainingTargets: [], targetResults: expect.arrayContaining([expect.objectContaining({ pluginId: 'team/b', target,
           scope: 'project', execution: 'applied', observation: 'verified' })]) } });

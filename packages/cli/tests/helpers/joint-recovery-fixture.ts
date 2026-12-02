@@ -7,6 +7,7 @@ import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.j
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { CatalogPreparationReadScope } from '../../src/utils/catalog-operation-context.js';
 import { writeIntent, observeIntent } from '../../src/intent/intent-store.js';
 import { type RecoveryReceipt } from '../../src/recovery/receipt.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
@@ -91,21 +92,26 @@ export async function expectSavedIntent(receipt: RecoveryReceipt, location: Para
     roots: saved.value.roots.map((root) => root.pluginId) });
 }
 
-export function failManifestAfterActiveCheck(file: string, stages: string[], transportAlreadyChecked: string[] = []) {
-  const readJson = fs.readJson.bind(fs);
-  let reads: number | undefined;
-  const spy = vi.spyOn(fs, 'readJson').mockImplementation(async (...args: Parameters<typeof fs.readJson>) => {
-    if (String(args[0]) === file && reads !== undefined && ++reads === 2) {
+export function failDemandManifestRead(snapshotRoot: string, pluginName: string,
+  startAt: 'recovery.plan' | 'recovery.locked.demand' | 'recovery.status',
+): { runtime: RebuildCommandRuntime; failed: () => boolean; restore: () => void } {
+  const readManifest = CatalogPreparationReadScope.readManifest.bind(CatalogPreparationReadScope);
+  let armed = false;
+  let failed = false;
+  // Simulate an unavailable demand manifest, not damage to the Active catalog.
+  // Keep the failure in effect for both scopes after the chosen boundary, whether
+  // the demand read would parse the file or reuse verified evidence.
+  const spy = vi.spyOn(CatalogPreparationReadScope, 'readManifest').mockImplementation(async (scope, source, name) => {
+    if (armed && source.rootDir === snapshotRoot && name === pluginName) {
+      failed = true;
       throw Object.assign(new Error('read failed'), { code: 'EIO' });
     }
-    return readJson(...args);
+    return readManifest(scope, source, name);
   });
   const runtime: RebuildCommandRuntime = { debugLogger: { log: (event) => {
-    if (event.data?.phase === 'start' && stages.includes(String(event.data.name))) {
-      // Public remove's source preflight and plan now share a read window. Fail
-      // the later semantic manifest read, not the successful Transport read.
-      reads = transportAlreadyChecked.includes(String(event.data.name)) ? 1 : 0;
+    if (event.type === 'performance:stage' && event.data?.phase === 'start' && event.data.name === startAt) {
+      armed = true;
     }
   } } };
-  return { runtime, restore: () => spy.mockRestore() };
+  return { runtime, failed: () => failed, restore: () => spy.mockRestore() };
 }

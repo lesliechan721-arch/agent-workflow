@@ -12,7 +12,7 @@ import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recovery/coordinator.js';
 import { readRecoveryStatus } from '../../src/recovery/status.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
-import { fixture } from '../helpers/joint-recovery-fixture.js';
+import { fixture, failDemandManifestRead } from '../helpers/joint-recovery-fixture.js';
 
 describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
@@ -54,30 +54,21 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     // Only the user root is installed. The saved project requirement still protects its provider.
     expect((await runRecovery('install', ['team/a'], user)).ok).toBe(true);
     const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env: project.env });
-    const file = path.join(active.snapshotPath, 'plugins', 'x', '.agents-plugin', 'plugin.json');
-    const readJson = fs.readJson.bind(fs);
-    let manifestReads = 0;
-    const reads = vi.spyOn(fs, 'readJson').mockImplementation(async (...args: Parameters<typeof fs.readJson>) => {
-      if (String(args[0]) === file && ++manifestReads === 2) throw Object.assign(new Error('read failed'), { code: 'EIO' });
-      return readJson(...args);
-    });
+    const fault = failDemandManifestRead(active.snapshotPath, 'x', 'recovery.plan');
     try {
-      const plan = await prepareRecovery('uninstall', ['team/a'], user);
+      const plan = await prepareRecovery('uninstall', ['team/a'], user, fault.runtime);
       try {
+        expect(fault.failed()).toBe(true);
         expect(plan.joint?.demand.roots).toContainEqual(expect.objectContaining({ pluginId: 'team/b', scope: 'project',
           state: 'unknown', blockers: [expect.objectContaining({ code: 'pluginManifestUnavailable' })] }));
         expect(plan.joint?.demand.complete).toBe(false);
         expect(plan.dependencyCleanupTargets).toEqual([]);
         expect(plan.receipt.requestedTargets.map((target) => target.pluginId)).toEqual(['team/a']);
-        const removed = await executeRecovery(plan, { yes: true, runtime: { debugLogger: { log: (event) => {
-          if (event.data?.phase === 'start' && ['recovery.locked.demand', 'recovery.locked.recheck'].includes(String(event.data.name))) {
-            manifestReads = 0;
-          }
-        } } } });
+        const removed = await executeRecovery(plan, { yes: true });
         expect(removed).toMatchObject({ declarationChanged: true,
           targetResults: [expect.objectContaining({ pluginId: 'team/a', execution: 'applied' })] });
       } finally { await plan.context.dispose(); }
-    } finally { reads.mockRestore(); }
+    } finally { fault.restore(); }
     await expect(fs.pathExists(path.join(value.userRoot, 'a'))).resolves.toBe(false);
     await expect(fs.pathExists(path.join(value.userRoot, 'd', 'SKILL.md'))).resolves.toBe(true);
     await expect(observeIntent(project)).resolves.toMatchObject({ value: { roots: [{ pluginId: 'team/b' }] } });

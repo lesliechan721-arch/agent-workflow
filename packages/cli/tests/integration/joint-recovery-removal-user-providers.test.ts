@@ -10,7 +10,7 @@ import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recover
 import { readRecoveryStatus } from '../../src/recovery/status.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { snapshotRegularTree } from '../helpers/write-command-fixture.js';
-import { fixture, expectSavedIntent, failManifestAfterActiveCheck } from '../helpers/joint-recovery-fixture.js';
+import { fixture, expectSavedIntent, failDemandManifestRead } from '../helpers/joint-recovery-fixture.js';
 
 describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
@@ -21,11 +21,12 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const project = { ...value.options, scope: 'project' as const };
     expect((await runPublicLifecycle('install', ['team/a'], user)).status).toBe('success');
     const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env: user.env });
-    const fault = failManifestAfterActiveCheck(path.join(active.snapshotPath, 'plugins/x/.agents-plugin/plugin.json'),
-      [...(relation === 'required at recheck' ? [] : ['recovery.plan']), 'recovery.locked.demand'], ['recovery.plan']);
+    const fault = failDemandManifestRead(active.snapshotPath, 'x',
+      relation === 'required at recheck' ? 'recovery.locked.demand' : 'recovery.plan');
     const before = await observeIntent(user);
     try {
       const result = await runPublicLifecycle('remove', ['team/a'], user, fault.runtime);
+      expect(fault.failed()).toBe(true);
       if (required) {
         expect(result).toMatchObject({ status: 'blocked', data: { changes: { requirements: 'none', outputs: 'none' } },
           diagnostics: expect.arrayContaining([expect.objectContaining({ code: relation === 'required at recheck'
@@ -54,8 +55,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     if (copy === 'drifted') await fs.appendFile(projectCopy, 'Local edit.\n');
     if (copy === 'unowned') await fs.remove(path.join(path.dirname(projectCopy), SKILL_OWNER_MARKER));
     const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env: user.env });
-    const fault = failManifestAfterActiveCheck(path.join(active.snapshotPath, 'plugins/x/.agents-plugin/plugin.json'),
-      [...(copy === 'manifest lost under lock' ? [] : ['recovery.plan']), 'recovery.locked.demand'], ['recovery.plan']);
+    const fault = failDemandManifestRead(active.snapshotPath, 'x',
+      copy === 'manifest lost under lock' ? 'recovery.locked.demand' : 'recovery.plan');
     const projectIntent = await observeIntent(project);
     const userIntent = await observeIntent(user);
     try {
@@ -65,6 +66,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
           await fs.remove(path.dirname(projectCopy));
         }
       } } });
+      expect(fault.failed()).toBe(true);
       if (copy === 'verified') {
         expect(result.data).toMatchObject({ changes: { requirements: 'changed', outputs: 'changed' } });
         expect(await fs.pathExists(userCopy)).toBe(false);
