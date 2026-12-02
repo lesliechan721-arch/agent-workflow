@@ -45,10 +45,8 @@ const PLATFORMS = [
 ];
 
 const DESIGN_SHARED_SUPPORT_FILES = {
-  'references/spec.md': 'shared/design/references/spec.md',
   'references/workspace.md': 'shared/design/references/workspace.md',
   'references/recovery.md': 'shared/design/references/recovery.md',
-  'assets/shape-template.md': 'shared/design/assets/shape-template.md',
   'assets/spec-template.md': 'shared/design/assets/spec-template.md',
 };
 
@@ -74,6 +72,14 @@ function slot(template, marker, text) {
 
 function stripLeadingHeading(markdown) {
   return markdown.replace(/^# [^\r\n]+\r?\n+/u, '').trimEnd();
+}
+
+function extractPrinciplePaths(markdown, label) {
+  const paths = [...markdown.matchAll(/`(principles\/[\w-]+\.md)`/gu)].map((match) => match[1]);
+  if (paths.length === 0 || new Set(paths).size !== paths.length) {
+    throw new Error(`${label} must contain distinct principle file pointers.`);
+  }
+  return paths;
 }
 
 function parseSections(template) {
@@ -235,7 +241,11 @@ export async function renderArtifactPlan(context) {
   const sharedRoot = readBundleResourceRoot(context, './shared');
 
   if (context.allowedOutputKinds.includes('skill')) {
-    const coreDiscipline = (await readFile(path.join(sharedRoot, 'core-discipline.md'), 'utf8')).trimEnd();
+    const coreRules = (await readFile(path.join(sharedRoot, 'core-rules.md'), 'utf8')).trimEnd();
+    const principlesDesign = (await readFile(path.join(sharedRoot, 'principles-design.md'), 'utf8')).trimEnd();
+    const principlesExecution = (await readFile(path.join(sharedRoot, 'principles-execution.md'), 'utf8')).trimEnd();
+    const coreDiscipline = `${coreRules}\n\n## 跨阶段工程判据（0 跳速查 + 按需单文件展开）\n\n${principlesDesign}\n${principlesExecution}`;
+    const designPrinciplesSection = `## 设计期工程判据（0 跳速查 + 按需单文件展开）\n\n${principlesDesign}`;
     const designPlaybookRaw = await readFile(path.join(sharedRoot, 'design/playbooks/design.md'), 'utf8');
     const designPlaybookBody = stripLeadingHeading(designPlaybookRaw);
     const sections = parseSections(await readFile(path.join(sharedRoot, 'skill-sections.md'), 'utf8'));
@@ -256,6 +266,19 @@ export async function renderArtifactPlan(context) {
     if (Object.keys(sharedPrinciples).length === 0) {
       throw new Error('Expected principle files under shared/principles.');
     }
+    const designPrinciplePaths = extractPrinciplePaths(principlesDesign, 'shared/principles-design.md');
+    const executionPrinciplePaths = extractPrinciplePaths(principlesExecution, 'shared/principles-execution.md');
+    const combinedPrinciplePaths = [...designPrinciplePaths, ...executionPrinciplePaths];
+    if (
+      new Set(combinedPrinciplePaths).size !== combinedPrinciplePaths.length
+      || combinedPrinciplePaths.length !== Object.keys(sharedPrinciples).length
+      || combinedPrinciplePaths.some((relPath) => !Object.hasOwn(sharedPrinciples, relPath))
+    ) {
+      throw new Error('Design and execution principle tables must partition shared/principles exactly.');
+    }
+    const sharedDesignPrinciples = Object.fromEntries(
+      designPrinciplePaths.map((relPath) => [relPath, sharedPrinciples[relPath]]),
+    );
 
     for (const skillName of ALL_SKILLS) {
       const skillRoot = readBundleResourceRoot(context, `./skills/${skillName}`);
@@ -271,12 +294,12 @@ export async function renderArtifactPlan(context) {
       } else if (skillName === 'dev-design') {
         const raw = await readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
         const rendered = slot(
-          slot(raw, 'core-discipline', coreDiscipline),
-          'design-playbook',
-          designPlaybookBody,
+          slot(raw, 'design-playbook', designPlaybookBody),
+          'design-principles',
+          designPrinciplesSection,
         );
         files['SKILL.md'] = { text: rendered };
-        Object.assign(files, sharedDesignSupport, sharedPrinciples);
+        Object.assign(files, sharedDesignSupport, sharedDesignPrinciples);
       } else if (skillName === 'dev-arena') {
         const raw = await readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
         let text = slot(raw, 'compatibility', renderSection(sections, `arena-compatibility-${compatibility}`));

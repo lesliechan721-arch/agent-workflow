@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.92",
+  "catalogVersion": "0.1.0-beta.93",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "6a811907c5cfee38570b3fb2d93262c47777588d"
+    "sourceHead": "e68c156a222ae81da4246aa6d1cae6fa2d67d325"
   },
   "entries": [
     {
@@ -212,7 +212,7 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.22",
+      "version": "0.1.0-beta.23",
       "dependencies": [
         "agent-content-toolkit"
       ],
@@ -226,9 +226,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:24d2558ce1215c1b0da2fe46a51a12672ab2ab299d2c5db45c1fdf8aff81302f",
-      "manifestDigest": "sha256:72054b784b8bcdac6a499b0f1f92c7cd582b0a8b20f077b4298ad8e0dd232d0e",
-      "contentDigest": "sha256:cba83b30899516e30ffe3796d9155def008fd8e474c045d62623645aea420ee9"
+      "artifactDigest": "sha256:da70a316f9a3c04bedb4fd618a2c6e43ba56bf6bab9a993d51bea774ce638cba",
+      "manifestDigest": "sha256:1bd3bb94885274454a9be1b04ee6e9f98738f6df78898d4d000ba35acd1ff0da",
+      "contentDigest": "sha256:21b3c888572e63f02711a57d8d16b4fef12ac976cd0bab7a76a24e07cdf0cbd9"
     },
     {
       "name": "agent-subagent",
@@ -451,8 +451,9 @@
           "CODEX"
         ]
       },
-      "version": "0.1.0-beta.15",
+      "version": "0.1.0-beta.16",
       "dependencies": [
+        "agent-subagent",
         "human-content"
       ],
       "requires": {
@@ -464,9 +465,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:ea2fe8edcfc154f0e5e646ec1c1089dd1897b4c09531fcb1c84c2ac375a296f2",
-      "manifestDigest": "sha256:b224a6d0c00311f998707d207172a2581596442292772c2f6b276d7c3623aec3",
-      "contentDigest": "sha256:b7c29046974ef994c941e86b9cbff45eb2947133eeeddcfec8a7176271fdb671"
+      "artifactDigest": "sha256:e7752859f9f012ea5ea376dca48957d065eadbc7f94faf48180dec31ca88ab60",
+      "manifestDigest": "sha256:589d047f74ae28ce0277f1367e7d170092824e2a3d440db70ca0f018f0379fd4",
+      "contentDigest": "sha256:772065bc63f97159c82cd066335c7b009328dbf838e627e240d7443108659d9b"
     },
     {
       "name": "dev-workflow",
@@ -499,7 +500,7 @@
           "CODEX"
         ]
       },
-      "version": "0.3.0-beta.1",
+      "version": "0.3.0-beta.2",
       "dependencies": [
         "agent-subagent",
         "decision-kit",
@@ -532,9 +533,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:09b6f7cfe7afd1e29aeecd85d9304a812517f87fa1c674397a69496af7281bc5",
-      "manifestDigest": "sha256:78b13fdf5699622c7970292a0d67b697b09cd02d8464a402b90467c5945d3d66",
-      "contentDigest": "sha256:3492c506590a02f1264947bb8b235d142a7ebbeb28f1e974e773b16c68ba211a"
+      "artifactDigest": "sha256:b9ce49166024dfb3436330a2ac6fe83c9c9b6ff83d919c0368fdf68ce2a0d12c",
+      "manifestDigest": "sha256:17bb6267b78ac802ced026fe7bfb9853dba350ad798518c229e9eeeee5e494c6",
+      "contentDigest": "sha256:39ed1c8363f307860126e528915fc800ed0af9aa1342aa5dbabb8e4ef1c2c222"
     },
     {
       "name": "frontend-design",

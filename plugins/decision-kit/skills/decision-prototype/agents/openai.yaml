@@ -1,6 +1,6 @@
 interface:
   display_name: "decision-prototype"
-  short_description: "通过轻量原型取得证据与反馈。"
+  short_description: "具象优先做低成本可丢弃 UI/逻辑原型，收集反馈并记录接受范围。"
   default_prompt: "使用 $decision-prototype 做一个可操作的状态模型，让我确认撤销行为并记录接受范围。"
 policy:
   allow_implicit_invocation: true
