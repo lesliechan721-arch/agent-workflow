@@ -33,11 +33,17 @@ const NATIVE_CLI_PROCESS_MARKER_ENV = 'AW_NATIVE_CLI_PROCESS_MARKER';
 const INSTALL_POSIX_MARKER_SCAN_PLATFORMS: readonly NodeJS.Platform[] = ['darwin'];
 const installPosixMarkerScans = Symbol('installPosixMarkerScans');
 
+export type NativeCliCleanupAuditPolicy = 'on-failure' | 'always';
+export type NativeCliAgentKind = 'codex' | 'claude' | 'antigravity' | 'cursor' | 'opencode' | 'pi' | 'copilot' | 'grok';
+
 export interface NativeCliInvocation {
   [installPosixMarkerScans]?: true;
   command: string;
   args: string[];
-  agentKind?: 'codex' | 'claude';
+  /** Controls the default Agent timeout. */
+  agentKind?: NativeCliAgentKind;
+  /** 'on-failure' is reserved for controlled local tools and trusted native entries. */
+  cleanupAudit?: NativeCliCleanupAuditPolicy;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -387,6 +393,10 @@ interface SuccessfulNativeCliOutput {
   canEndGrace(): boolean;
 }
 
+interface CompletedNativeCliOutput extends SuccessfulNativeCliOutput {
+  canConfirmDeniedGroup(): boolean;
+}
+
 export async function terminateNativeCliProcessGroup(
   pid: number,
   killProcess: typeof process.kill,
@@ -471,10 +481,13 @@ function settleNativeCliTerminationCleanup(
   allowUnobservedWindowsProcessOnNormalCompletion: boolean,
   processGroupPlatform: NodeJS.Platform | undefined,
   inspectLinuxGroup: boolean,
-  allowUnavailablePosixAudit: boolean,
-  processTreeAuditPreparationError: Error | undefined,
   killProcess: typeof process.kill,
-  successfulOutput?: SuccessfulNativeCliOutput,
+  exitOutput?: CompletedNativeCliOutput,
+  readPosixAudit?: () => {
+    observation?: ProcessTreeObservation;
+    preparationError?: Error;
+    allowUnavailable(): boolean;
+  },
 ): Promise<Error | undefined> {
   let directKillAttempted = false;
   const killDirectChild = (): void => {
@@ -515,7 +528,7 @@ function settleNativeCliTerminationCleanup(
         cleanupError = permissionDeniedGroupSignal;
         // At this point the marker audit has finished and any signals it sent
         // are behind us. Only a missing group confirms cleanup after EPERM.
-        if (successfulOutput?.canEndGrace()) {
+        if (exitOutput?.canConfirmDeniedGroup()) {
           try {
             killProcess(-childPid, 0);
           } catch (error) {
@@ -546,7 +559,7 @@ function settleNativeCliTerminationCleanup(
                 platform: processGroupPlatform,
                 allowDarwinPermissionDeniedSignal: processGroupPlatform === 'darwin' && observation !== undefined,
                 inspectLinuxGroup,
-                successfulOutput,
+                successfulOutput: exitOutput,
               });
             } catch (error) {
               processGroupError = error instanceof Error
@@ -554,14 +567,18 @@ function settleNativeCliTerminationCleanup(
                 : new Error('Native CLI cleanup unconfirmed: process-group cleanup rejected.');
             }
 
-            let auditError = processTreeAuditPreparationError;
-            if (observation) {
+            // Cancellation or output overflow can arrive after the root exited,
+            // while group cleanup is still in progress. Audit even a trusted
+            // command in that case, without launching a second observation.
+            const audit = readPosixAudit?.();
+            let auditError = audit?.preparationError;
+            if (audit?.observation) {
               try {
                 await terminateProcessTreeImpl(
                   childPid,
                   () => killDirectChild(),
                   {},
-                  { observation, requireConfirmedCleanup: true },
+                  { observation: audit.observation, requireConfirmedCleanup: true },
                 );
               } catch (error) {
                 auditError = error instanceof Error
@@ -574,7 +591,7 @@ function settleNativeCliTerminationCleanup(
             if (permissionDeniedGroupSignal && auditError) throw permissionDeniedGroupSignal;
             if (
               auditError &&
-              !(allowUnavailablePosixAudit && isPosixProcessInspectionUnavailableError(auditError))
+              !(audit?.allowUnavailable() && isPosixProcessInspectionUnavailableError(auditError))
             ) {
               throw auditError;
             }
@@ -673,11 +690,12 @@ export function createExecFileNativeCliRunner(
             })
           : undefined
       : undefined;
+    const skipCleanExitMarkerAudit = shouldSkipCleanExitMarkerAudit(invocation);
     const cleanupStrategy = windowsJobInvocation
       ? 'windows-job'
       : platform !== 'win32'
         ? 'process-group'
-        : isAgentNativeCliInvocation(invocation) ? 'on-demand-tree' : 'observed-tree';
+        : skipCleanExitMarkerAudit ? 'on-demand-tree' : 'observed-tree';
 
     return new Promise<NativeCliResult>((resolve, reject) => {
       let settled = false;
@@ -698,33 +716,38 @@ export function createExecFileNativeCliRunner(
         startTermination('aborted', invocation.signal?.reason);
       };
 
+      const hasPosixFailure = (): boolean => Boolean(
+        terminationReason || callbackError || child.exitCode != null && child.exitCode !== 0 || child.signalCode != null,
+      );
+      const preparePosixAudit = (force: boolean): void => {
+        if (cleanupStrategy !== 'process-group' ||
+          skipCleanExitMarkerAudit && !force ||
+          processTreeObservation !== undefined || processTreeAuditPreparationError !== undefined ||
+          child.pid === undefined) return;
+        try {
+          const rootExited = child.exitCode != null || child.signalCode != null;
+          processTreeObservation = observeProcessTreeImpl?.(child.pid, processMarker, {
+            // An exited root needs only the fresh scan in terminateProcessTree.
+            // Concurrent completions can share that scan before it launches.
+            deferInitialLookup: rootExited,
+            coalescePosixMarkerScans: rootExited || invocation[installPosixMarkerScans] === true ||
+              dependencies.coalescePosixMarkerScans === true,
+          });
+        } catch (error) {
+          processTreeAuditPreparationError = new Error(
+            'Native CLI cleanup unconfirmed: POSIX process marker lookup failed.',
+            { cause: error },
+          );
+        }
+      };
       const cleanupProcessTree = (
         requireConfirmedCleanup: boolean,
         allowUnobservedWindowsProcessOnNormalCompletion: boolean = false,
         allowUnavailablePosixAudit: boolean = false,
         auditTrustedPosixFailure: boolean = false,
-        successfulOutput?: SuccessfulNativeCliOutput,
+        exitOutput?: CompletedNativeCliOutput,
       ): Promise<Error | undefined> => {
-        if (
-          cleanupStrategy === 'process-group' &&
-          (!trustedAgentCli || auditTrustedPosixFailure) &&
-          processTreeObservation === undefined &&
-          child.pid !== undefined
-        ) {
-          try {
-            if (observeProcessTreeImpl === observeProcessTree &&
-              (invocation[installPosixMarkerScans] || dependencies.coalescePosixMarkerScans)) {
-              processTreeObservation = observeProcessTree(child.pid, processMarker, { coalescePosixMarkerScans: true });
-            } else {
-              processTreeObservation = observeProcessTreeImpl?.(child.pid, processMarker);
-            }
-          } catch (error) {
-            processTreeAuditPreparationError = new Error(
-              'Native CLI cleanup unconfirmed: POSIX process marker lookup failed.',
-              { cause: error },
-            );
-          }
-        }
+        preparePosixAudit(auditTrustedPosixFailure);
         processTreeCleanup ??= settleNativeCliTerminationCleanup(
           child,
           terminateProcessTreeImpl,
@@ -733,10 +756,16 @@ export function createExecFileNativeCliRunner(
           allowUnobservedWindowsProcessOnNormalCompletion,
           cleanupStrategy === 'process-group' ? platform : undefined,
           usesPosixSpawn && platform === 'linux',
-          allowUnavailablePosixAudit,
-          processTreeAuditPreparationError,
           killProcess,
-          successfulOutput,
+          exitOutput,
+          () => {
+            preparePosixAudit(hasPosixFailure());
+            return {
+              observation: processTreeObservation,
+              preparationError: processTreeAuditPreparationError,
+              allowUnavailable: () => allowUnavailablePosixAudit && !hasPosixFailure(),
+            };
+          },
         );
         return processTreeCleanup;
       };
@@ -915,14 +944,20 @@ export function createExecFileNativeCliRunner(
           clearTimeout(timeout);
           timeout = undefined;
         }
-        const successfulOutput: SuccessfulNativeCliOutput | undefined =
-          cleanupStrategy === 'process-group' && child.exitCode === 0 &&
+        const canConfirmOutput = () =>
+          terminationReason === undefined && callbackOutput !== undefined && callbackError == null;
+        const exitOutput: CompletedNativeCliOutput | undefined =
+          cleanupStrategy === 'process-group' && child.exitCode != null &&
+          (child.exitCode === 0 || platform === 'darwin' && !skipCleanExitMarkerAudit) &&
           child.signalCode == null && callbackError == null
             ? {
                 ready: callbackOutput === undefined
                   ? new Promise<void>((resolve) => { notifySuccessfulOutput = resolve; })
                   : Promise.resolve(),
-                canEndGrace: () => terminationReason === undefined && callbackOutput !== undefined && callbackError == null,
+                // Failed commands retain the full grace period. On Darwin a
+                // fully audited non-zero exit can still establish group absence.
+                canEndGrace: () => child.exitCode === 0 && canConfirmOutput(),
+                canConfirmDeniedGroup: canConfirmOutput,
               }
             : undefined;
         void cleanupProcessTree(
@@ -930,17 +965,12 @@ export function createExecFileNativeCliRunner(
           allowUnobservedWindowsProcessOnNormalCompletion,
           platform !== 'win32' && callbackError == null &&
             (child.exitCode == null || child.exitCode === 0) && child.signalCode == null,
-          platform !== 'win32' && trustedAgentCli && Boolean(
-            callbackError
-            || child.exitCode != null && child.exitCode !== 0
-            || child.signalCode != null
-          ),
-          successfulOutput,
+          platform !== 'win32' && hasPosixFailure(),
+          exitOutput,
         ).then(finishCallback);
       };
 
       const processMarker = randomUUID();
-      const trustedAgentCli = isAgentNativeCliInvocation(invocation);
       const options = {
         // Ordinary cwd strings also identify native trust scopes. Preserve
         // them while retaining the existing libuv handling for long paths.
@@ -1095,6 +1125,21 @@ function isAgentNativeCliInvocation(invocation: NativeCliInvocation): boolean {
   }
   const commandName = normalizeNativeCliCommandName(invocation.command);
   return commandName === 'codex' || commandName === 'claude';
+}
+
+function isNodeScriptInvocation(invocation: NativeCliInvocation): boolean {
+  return /\.[cm]?js$/iu.test(invocation.command) ||
+    invocation.command === process.execPath && /\.[cm]?js$/iu.test(invocation.args[0] ?? '');
+}
+
+function shouldSkipCleanExitMarkerAudit(invocation: NativeCliInvocation): boolean {
+  if (invocation.cleanupAudit === 'always') return false;
+  if (invocation.cleanupAudit === 'on-failure') return true;
+  if (isNodeScriptInvocation(invocation)) return false;
+  // Preserve the existing trusted Codex/Claude contract only. PATH discovery
+  // must explicitly request an audit before an entry's identity is confirmed.
+  const kind = invocation.agentKind ?? normalizeNativeCliCommandName(invocation.command);
+  return kind === 'codex' || kind === 'claude';
 }
 
 function readAgentNativeCliTimeout(env: NodeJS.ProcessEnv): number {

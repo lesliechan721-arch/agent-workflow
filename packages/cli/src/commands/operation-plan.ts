@@ -46,6 +46,8 @@ type OperationActionDefinition =
     })
   | {
       kind: 'syncManagedCommandPackage';
+      /** Identical reviewed revision; execution may verify and retain it, never publish. */
+      keepRevision?: true;
       pluginId: string;
       platform?: undefined;
       scope: 'user';
@@ -65,15 +67,6 @@ type OperationActionDefinition =
       force: boolean;
       routeReview: ManagedCommandRouteReview;
     })
-  | {
-      kind: 'ensureNativeRegistration';
-      pluginId: string;
-      platform: PlatformName;
-      scope: Scope;
-      registration: string;
-      marketplaceName?: string;
-      marketplaceRoot?: string;
-    }
   | {
       kind: 'removeNativeRegistration';
       pluginId: string;

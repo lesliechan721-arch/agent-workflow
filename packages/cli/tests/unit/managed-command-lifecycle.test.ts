@@ -152,6 +152,30 @@ describe('managed command plugin lifecycle', () => {
     await expect(resolveManagedCommand(selector, isolated.env)).rejects.toMatchObject({ code: 'commandNotFound' });
   });
 
+  it('keeps an identical command revision and publishes only a real package change', async () => {
+    const plugin = await fixture();
+    await execute(plugin, 'install');
+    const id = getCommandPackageId(managedCommandProducerIdentity({ plugin }));
+    const before = await readManagedCommandPackageView(id, isolated.env);
+    expect(before.availability).toBe('ready');
+    const unchanged = await execute(plugin, 'sync');
+    expect(unchanged.context.commandResults).toMatchObject([{ action: 'unchanged', state: 'completed', availability: 'ready' }]);
+    expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).toBe(before.resourceRoot);
+    // Same metadata alone is not sufficient: even a changed resource with
+    // valid routes must be reconciled to the actual prepared bytes.
+    await fs.appendFile(path.join(before.resourceRoot!, 'tool.mjs'), '\n// local drift\n');
+    const restored = await execute(plugin, 'sync');
+    expect(restored.context.commandResults).toMatchObject([{ action: 'updated', state: 'completed' }]);
+    const repaired = await readManagedCommandPackageView(id, isolated.env);
+    expect(repaired.resourceRoot).not.toBe(before.resourceRoot);
+    await expect(fs.readFile(path.join(repaired.resourceRoot!, 'tool.mjs'), 'utf8')).resolves.toBe(tool);
+    await writePluginConfigStore({ sourceId: source.id, sourceIdentity, pluginName: plugin.manifest.name,
+      scope: 'user', platform: 'opencode', env: isolated.env, cwd: isolated.layout.fixtureCwd, values: { mode: 'changed' } });
+    const changed = await execute(plugin, 'sync');
+    expect(changed.context.commandResults).toMatchObject([{ action: 'updated', state: 'completed' }]);
+    expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).not.toBe(repaired.resourceRoot);
+  });
+
   it('rejects configuration changed after Review before publishing a command revision', async () => {
     const plugin = await fixture();
     await execute(plugin, 'install');
@@ -163,5 +187,52 @@ describe('managed command plugin lifecycle', () => {
       env: isolated.env, cwd: isolated.layout.fixtureCwd, values: { mode: 'unreviewed' } });
     await expect(integration.driver.applyManagedCommands!(target)).rejects.toMatchObject({ code: 'operationReviewStale' });
     expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).toBe(resourceRoot);
+  });
+
+  it('does not turn a reviewed command no-op into a write if its resource drifts', async () => {
+    const plugin = await fixture();
+    await execute(plugin, 'install');
+    const id = getCommandPackageId(managedCommandProducerIdentity({ plugin }));
+    const { resourceRoot } = await readManagedCommandPackageView(id, isolated.env);
+    const { integration } = integrationFor();
+    const target = await integration.buildTarget(input(plugin, 'sync', 'opencode'));
+    expect(target.operationActions).toContainEqual(expect.objectContaining({ kind: 'syncManagedCommandPackage', keepRevision: true }));
+    const resource = path.join(resourceRoot!, 'tool.mjs');
+    await fs.appendFile(resource, '\n// external change after planning\n');
+    await expect(integration.driver.applyManagedCommands!(target)).rejects.toMatchObject({ code: 'operationReviewStale' });
+    expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).toBe(resourceRoot);
+    await expect(fs.readFile(resource, 'utf8')).resolves.toContain('external change after planning');
+  });
+
+  it('keeps an identical empty-route command revision on unchanged sync and updates on drift', async () => {
+    await fs.outputFile(path.join(pluginRoot, 'tools/tool.mjs'), tool);
+    await fs.outputFile(path.join(pluginRoot, 'skills/provider/README.md'), 'Lifecycle fixture.\n');
+    await fs.outputFile(path.join(pluginRoot, 'skills/provider/SKILL.md'), '---\nname: provider\ndescription: Lifecycle fixture.\n---\nProvider.\n');
+    await fs.outputJson(path.join(pluginRoot, '.agents-plugin/plugin.json'), {
+      ...baseManifest, version: '1.0.0', scripts: undefined, skills: './skills',
+      config: { schemaVersion: 5, fields: { mode: { type: 'string', default: 'shared' } } },
+      command: {
+        mode: 'static', sourceDir: './tools', platforms: ['opencode', 'claude'],
+        runtimeConfig: { keys: ['mode'] },
+        routes: { subcommands: [] },
+      },
+    });
+    const plugin = await readFixture();
+    await execute(plugin, 'install');
+    const id = getCommandPackageId(managedCommandProducerIdentity({ plugin }));
+    const before = await readManagedCommandPackageView(id, isolated.env);
+    expect(before.availability).toBe('empty');
+
+    const unchanged = await execute(plugin, 'sync');
+    expect(unchanged.target.operationActions).toContainEqual(
+      expect.objectContaining({ kind: 'syncManagedCommandPackage', keepRevision: true }),
+    );
+    expect(unchanged.context.commandResults).toMatchObject([{ action: 'unchanged', state: 'completed', availability: 'empty' }]);
+    expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).toBe(before.resourceRoot);
+
+    await fs.appendFile(path.join(before.resourceRoot!, 'tool.mjs'), '\n// empty-route drift\n');
+    const restored = await execute(plugin, 'sync');
+    expect(restored.context.commandResults).toMatchObject([{ action: 'updated', state: 'completed', availability: 'empty' }]);
+    expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).not.toBe(before.resourceRoot);
   });
 });

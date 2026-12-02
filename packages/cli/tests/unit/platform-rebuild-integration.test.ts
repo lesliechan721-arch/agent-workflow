@@ -17,7 +17,7 @@ import { readCodexConfigFile } from '../../src/utils/codex-config.js';
 import { NativeCliError } from '../../src/utils/native-cli.js';
 import type { ProductInstallation } from '../../src/platforms/contracts.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
-import { withNativeObservationBatch } from '../../src/platforms/inspection-query.js';
+import { createNativeObservationBatch, withNativeObservationBatch } from '../../src/platforms/inspection-query.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { resolveAbsoluteAwHome } from '../../src/utils/state-paths.js';
 
@@ -196,6 +196,119 @@ async function nativeEvidenceFixture(platform: 'copilot' | 'antigravity' | 'pi',
 }
 
 describe('native evidence checks', () => {
+  it('rechecks a settled host before publishing a reviewed command package', async () => {
+    const item = await nativeEvidenceFixture('copilot');
+    try {
+      const installed = await executeRebuildOperation({ command: 'install', target: item.target, driver: item.integration.driver });
+      expect(installed.status).toBe('succeeded');
+      await item.context.platformRebuildSession!.dispose();
+      await withNativeObservationBatch({ phase: 'locked-execution', runner: item.runner }, async (batch) => {
+        const context = { ...item.context, nativeObservationBatch: batch, preparedArtifactRenderResults: new Map() };
+        context.platformRebuildSession = new PlatformRebuildSession(context, () => item.adapter);
+        try {
+          const integration = createRebuildIntegration({ context });
+          const target = await integration.buildTarget({ ...item.input, command: 'sync' });
+          await integration.sealMarketplaceGenerations([target]);
+          expect(target.platformDeployment!.plans[0]!.effects).toEqual([]);
+          target.operationActions = [{ kind: 'syncManagedCommandPackage', pluginId: 'team/evidence-demo', scope: 'user',
+            producer: { sourceId: 'team', sourceIdentity: item.input.plugin.sourceIdentity!, pluginName: 'evidence-demo',
+              kind: 'package', key: 'tools', platform: null, scope: 'user', projectRoot: null, placementKey: null },
+            sets: [], files: [], contentDigest: 'sha256:commands' }];
+          const applyManagedCommands = vi.fn(async () => {});
+          const driver = { ...integration.driver, applyManagedCommands };
+          const preparation = await prepareRebuildOperation({ command: 'sync', target, driver });
+          if (preparation.status !== 'ready') throw new Error('Expected ready command publication.');
+          item.reads.copilotActivation = () => false;
+          const result = await executeRebuildOperation({ command: 'sync', target, driver, preparation: preparation.preparation });
+          expect(result).toMatchObject({ status: 'failed', error: { phase: 'preflight', message: expect.stringContaining('operationPlanStale') } });
+          expect(applyManagedCommands).not.toHaveBeenCalled();
+        } finally { await context.platformRebuildSession.dispose(); }
+      });
+    } finally { await item.context.platformRebuildSession!.dispose(); }
+  });
+
+  it('captures deferred Codex snapshots in the current execution window after each script', async () => {
+    const item = await registrationFixture({ availableProduct: 'app' });
+    const target = item.targets[0]!;
+    const plan = target.platformDeployment!.plans[0]!;
+    const marketplace = plan.evidence.layout.marketplaceName!;
+    const pluginId = plan.evidence.layout.nativeIdentity.registrationId!;
+    const entry = plan.binding.consumers[0]!.entry;
+    if (entry?.kind !== 'cli') throw new Error('Expected fixture executable.');
+    let enabled = true;
+    const runner = vi.fn<typeof item.context.nativeCliRunner>(async () => ({ exitCode: 0, stderr: '',
+      stdout: JSON.stringify({ installed: [{ pluginId, installed: true, enabled }], available: [] }) }));
+    try {
+      await withNativeObservationBatch({ phase: 'locked-execution', runner, codexExactCwd: target.identity.cwd }, async (batch) => {
+        const context = { ...item.context, nativeCliRunner: runner, nativeObservationBatch: batch };
+        const integration = createRebuildIntegration({ context, operationScopedNativePhases: true, preparedTargets: [target] });
+        for (const current of [true, false]) {
+          enabled = current;
+          batch.invalidateAll();
+          integration.driver.deferPostcheck!(target, async () => {});
+          runner.mockClear();
+          await integration.captureCodexPostMutationSnapshots();
+          const observed = await batch.readContextFor('codex', 'execution', { cwd: target.identity.cwd, env: context.env })
+            .codexObservationSession!.inspectPlugin({ pluginId, scope: 'user' });
+          expect(observed.activations.user).toBe(current);
+          expect(runner.mock.calls.map(([call]) => [call.command, call.args])).toEqual([
+            [entry.executable, ['plugin', 'list', '--marketplace', marketplace, '--json']],
+          ]);
+          expect(await integration.driver.completePostchecks!()).toEqual([]);
+        }
+      });
+    } finally { await item.context.platformRebuildSession!.dispose(); }
+  });
+
+  it.each([
+    { event: 'renderer', fails: false }, { event: 'renderer', fails: true },
+    { event: 'preApply', fails: false }, { event: 'preApply', fails: true },
+  ])('refreshes all Codex windows after a Pi $event exits (failed=$fails)', async ({ event, fails }) => {
+    const item = await nativeEvidenceFixture('pi');
+    await item.context.platformRebuildSession!.dispose();
+    const marker = path.join(item.input.cwd, 'changed-by-pi-script');
+    const manifest = await fs.readJson(item.input.plugin.manifestPath);
+    const script = { runner: 'node', path: './script.mjs' };
+    if (event === 'renderer') {
+      manifest.artifacts = { configKeys: [] };
+      manifest.scripts = { artifacts: { render: script } };
+    } else manifest.scripts = { preApply: { path: script.path } };
+    await fs.writeJson(item.input.plugin.manifestPath, manifest);
+    await fs.outputFile(path.join(item.root, 'script.mjs'), `
+      import fs from 'node:fs';
+      fs.writeFileSync(${JSON.stringify(marker)}, 'changed');
+      console.log(JSON.stringify({ version: 3, components: [], unmet: [], omitted: [] }));
+      process.exitCode = ${fails ? 1 : 0};
+    `);
+    const plugin = { ...item.input.plugin, manifest: (await readPluginManifest(item.root, { mode: 'bundle' })).manifest };
+    const runner: typeof item.context.nativeCliRunner = async (request) => {
+      if (request.args.includes('--marketplace')) {
+        const installed = await fs.pathExists(marker) ? [{ pluginId: 'demo@team', installed: true, enabled: true }] : [];
+        return { exitCode: 0, stdout: JSON.stringify({ installed, available: [] }), stderr: '' };
+      }
+      return item.runner(request);
+    };
+    await withNativeObservationBatch({ phase: 'locked-execution', runner }, async (nativeObservationBatch) => {
+      const context = { ...item.context, nativeCliRunner: runner, nativeObservationBatch, preparedArtifactRenderResults: new Map() };
+      const read = () => Promise.all((['ordinary', 'baseline', 'seal'] as const).map(async (kind) => {
+        const ctx = nativeObservationBatch.readContextFor('codex', kind, { cwd: item.input.cwd, env: context.env });
+        const snapshot = await ctx.codexObservationSession!.snapshot('team', 'user');
+        return snapshot.neutral?.has('demo@team');
+      }));
+      context.platformRebuildSession = new PlatformRebuildSession(context, () => item.adapter);
+      try {
+        expect(await read()).toEqual([false, false, false]);
+        const integration = createRebuildIntegration({ context });
+        const execution = event === 'renderer' ? integration.buildTarget({ ...item.input, plugin })
+          : integration.driver.runPreApply({ plugin, target: item.target });
+        if (fails) await expect(execution).rejects.toThrow();
+        else await execution;
+        expect(await fs.pathExists(marker)).toBe(true);
+        expect(await read()).toEqual([true, true, true]);
+      } finally { await context.platformRebuildSession.dispose(); }
+    });
+  });
+
   // A role with a new tool restriction must not keep running with its old defaults.
   it.each([
     { withSkill: false, foreign: false }, { withSkill: true, foreign: false },
@@ -290,8 +403,8 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
       request.args.join(' ') === 'list' ? [request.cwd] : []);
     item.runner.mockClear();
     try {
-      await withNativeObservationBatch({ runner: item.runner }, async (nativeObservationBatch) => {
-        const ctx = { cwd: item.input.cwd, env: item.context.env, ...nativeObservationBatch };
+      await withNativeObservationBatch({ phase: 'unlocked-preview', runner: item.runner }, async (nativeObservationBatch) => {
+        const ctx = nativeObservationBatch.readContextFor('pi', 'ordinary', { cwd: item.input.cwd, env: item.context.env });
         expect((await item.adapter.inspect(ctx, binding)).registration).toBe('absent');
         const integration = createRebuildIntegration({ context: { ...item.context, nativeObservationBatch } });
         const placement = await integration.buildTarget({ ...item.input, readOnlyInspectionPlan: true });
@@ -328,8 +441,8 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     const integration = createRebuildIntegration({ context });
     try {
       await integration.buildTarget(item.input);
-      await withNativeObservationBatch({ runner: context.nativeCliRunner }, async (batch) => {
-        const ctx = { cwd: item.input.cwd, env: context.env, ...batch };
+      await withNativeObservationBatch({ phase: 'unlocked-preview', runner: context.nativeCliRunner }, async (batch) => {
+        const ctx = batch.readContextFor('pi', 'ordinary', { cwd: item.input.cwd, env: context.env });
         expect((await getAgentPluginAdapter('pi').discover(ctx)).installations[0]?.version).toBe('1.5.0');
         const before = probes;
         version = '1.5.1';
@@ -354,7 +467,7 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     item.runner.mockClear();
     const inventoryCwds = () => item.runner.mock.calls.flatMap(([request]) =>
       request.args.join(' ') === 'list' ? [request.cwd] : []);
-    await withNativeObservationBatch({ runner: item.runner }, async (nativeObservationBatch) => {
+    await withNativeObservationBatch({ phase: 'unlocked-preview', runner: item.runner }, async (nativeObservationBatch) => {
       const context = { ...item.context, preparedArtifactRenderResults: new Map(), nativeObservationBatch };
       const session = new PlatformRebuildSession(context, () => adapter);
       try {
@@ -926,6 +1039,34 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     } finally { await item.context.platformRebuildSession!.dispose(); }
   });
 
+  // Host registration may drift after the locked plan is sealed, before a
+  // confirmed script is allowed to run.
+  it('rechecks registration before starting preApply in a locked observation batch', async () => {
+    const item = await nativeEvidenceFixture('copilot');
+    await item.context.platformRebuildSession!.dispose();
+    await withNativeObservationBatch({ phase: 'locked-execution', runner: item.runner }, async (batch) => {
+      item.context.nativeObservationBatch = batch;
+      item.context.platformRebuildSession = new PlatformRebuildSession(item.context, () => item.adapter);
+      try {
+        const integration = createRebuildIntegration({ context: item.context });
+        const target = await integration.buildTarget(item.input);
+        await integration.sealMarketplaceGenerations([target]);
+        target.preApplySource.manifest.scripts = { preApply: { path: './prepare.mjs' } };
+        target.operationActions = [{ kind: 'runPreApply', pluginId: 'team/evidence-demo', platform: 'copilot', scope: 'user',
+          script: './prepare.mjs', scriptDigest: 'sha256:script' }];
+        item.changeRegistration();
+        const runPreApply = vi.fn(async () => {});
+        const result = await prepareRebuildOperation({ command: 'install', target,
+          driver: { ...integration.driver, runPreApply } });
+        expect(result).toMatchObject({ status: 'failed', result: { error: {
+          phase: 'preflight', message: expect.stringContaining('operationPlanStale'),
+        } } });
+        expect(runPreApply).not.toHaveBeenCalled();
+        expect(await fs.pathExists(path.join(item.layout.packageRoot, 'plugin.json'))).toBe(false);
+      } finally { await item.context.platformRebuildSession!.dispose(); }
+    });
+  });
+
   // Test Value Gate: managed writes and missing action evidence cannot reuse a
   // pre-write success after the managed boundary changes a frozen input.
   it.each(['managed write', 'missing actions'] as const)('keeps full checks across %s', async (boundary) => {
@@ -1117,12 +1258,15 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
   // activate-only or register+activate) still rechecks a marketplace timeout,
   // while retained shared removal remains strictly isolated on checkRetainedCopilotDeactivation.
   it.each([
-    { mode: 'activate-canonical', effects: ['activate'], recheckOutcome: 'canonical', succeeds: true },
-    { mode: 'activate-timeout', effects: ['activate'], recheckOutcome: 'timeout', succeeds: false },
-    { mode: 'register-activate-canonical', effects: ['register', 'activate'], recheckOutcome: 'canonical', succeeds: true },
-  ] as const)('rechecks Copilot marketplace timeout on shared ensure without publish-package ($mode)', async ({ effects, recheckOutcome, succeeds }) => {
+    { mode: 'activate-canonical', effects: ['activate'], recheckOutcome: 'canonical', succeeds: true, locked: false },
+    { mode: 'activate-timeout', effects: ['activate'], recheckOutcome: 'timeout', succeeds: false, locked: false },
+    { mode: 'register-activate-canonical', effects: ['register', 'activate'], recheckOutcome: 'canonical', succeeds: true, locked: false },
+    { mode: 'locked-activate-canonical', effects: ['activate'], recheckOutcome: 'canonical', succeeds: true, locked: true },
+    { mode: 'locked-activate-timeout', effects: ['activate'], recheckOutcome: 'timeout', succeeds: false, locked: true },
+  ] as const)('rechecks Copilot marketplace timeout on shared ensure without publish-package ($mode)', async ({ effects, recheckOutcome, succeeds, locked }) => {
     const item = await nativeEvidenceFixture('copilot', { scope: 'user' });
     item.context.env = { ...item.context.env, AW_NATIVE_CLI_TIMEOUT_MS: '5000' };
+    const batch = locked ? createNativeObservationBatch({ phase: 'locked-execution', runner: item.runner }) : undefined;
     try {
       expect((await executeRebuildOperation({ command: 'install', target: item.target, driver: item.integration.driver })).status).toBe('succeeded');
       await item.context.platformRebuildSession!.dispose();
@@ -1193,6 +1337,7 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
           }, prepared),
         },
       };
+      item.context.nativeObservationBatch = batch;
       item.context.platformRebuildSession = new PlatformRebuildSession(item.context, () => wrappedAdapter);
       const integration = createRebuildIntegration({ context: item.context });
       const target = await integration.buildTarget({
@@ -1229,7 +1374,10 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
           detail: { reasonCode: 'nativeCliTimedOut' },
         }));
       }
-    } finally { await item.context.platformRebuildSession?.dispose(); }
+    } finally {
+      await item.context.platformRebuildSession?.dispose();
+      await batch?.dispose();
+    }
   });
 
   // Test Value Gate: remove with sharedReferences !== 'none' must remain strictly

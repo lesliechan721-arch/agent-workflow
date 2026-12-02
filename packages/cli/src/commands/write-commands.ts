@@ -64,9 +64,6 @@ export function mergeWriteCommandResults(
       ? { nativeFootprints: results.flatMap((result) => result.nativeFootprints ?? []) }
       : {}),
     ...(dependencyPlan ? { dependencyPlan } : {}),
-    ...(results.some((result) => result.codexReconcilePlans !== undefined)
-      ? { codexReconcilePlans: results.flatMap((result) => result.codexReconcilePlans ?? []) }
-      : {}),
     ...(operationPlans.length > 0 ? {
       operationPlan: createOperationPlan({
         deploymentExclusions: operationPlans.flatMap((plan) => plan.deploymentExclusions ?? []),

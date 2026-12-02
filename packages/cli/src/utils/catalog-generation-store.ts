@@ -4,15 +4,17 @@ import path from 'node:path';
 import fs from 'fs-extra';
 
 import { CATALOG_STORE_DIRECTORY, CATALOG_STORE_METADATA_FILE } from '../constants.js';
+import type { DebugLogger } from '../output/model.js';
 import type {
   CatalogGenerationMetadataV1,
   CatalogManifestV7,
   CatalogSourceResolution,
 } from '../types.js';
-import { withAwHomeMutationLock } from './aw-home-mutation-lock.js';
+import { withAwHomeMutationLock, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { CatalogGenerationError } from './catalog-generation-error.js';
 import { readCatalogGenerationState } from './catalog-generation-state.js';
 import { readCatalogSnapshotTransport, validateCatalogSnapshotTransport, type CatalogSnapshotValidation } from './catalog-snapshot.js';
+import { takeGitCatalogTransportValidation } from './git-catalog-provider.js';
 import { normalizeAwCapabilities, parseStrictSemVer } from './manifest.js';
 import {
   canonicalizePathThroughExistingAncestorSync,
@@ -39,6 +41,7 @@ export interface CatalogStoreEntry {
   manifest: CatalogManifestV7;
   reused: boolean;
   validateEntries?: Awaited<ReturnType<typeof readCatalogSnapshotTransport>>['validateEntries'];
+  invalidateEntryReads?: () => void;
 }
 
 export interface PreparedCatalogStoreRepair {
@@ -209,11 +212,12 @@ export async function readCatalogSnapshotLogicalIdentity(snapshotRoot: string): 
 async function validateEntry(options: {
   location: CatalogStoreLocation;
   reuseTransport?: boolean;
+  debugLogger?: DebugLogger;
 }): Promise<CatalogStoreEntry> {
   try {
     const metadata = await readMetadataAtLocation(options.location);
     const readTransport = options.reuseTransport ? readCatalogSnapshotTransport : validateCatalogSnapshotTransport;
-    const validation: CatalogSnapshotValidation & Pick<CatalogStoreEntry, 'validateEntries'> = await readTransport(options.location.snapshotRoot)
+    const validation: CatalogSnapshotValidation & Pick<CatalogStoreEntry, 'validateEntries' | 'invalidateEntryReads'> = await readTransport(options.location.snapshotRoot, options.debugLogger)
       .catch((error: unknown) => { throw metadataError('Catalog store snapshot is damaged.', error); });
     if (
       validation.rootDir !== options.location.snapshotRoot
@@ -231,7 +235,7 @@ async function validateEntry(options: {
       metadata,
       manifest: validation.manifest,
       reused: true,
-      ...('validateEntries' in validation ? { validateEntries: validation.validateEntries } : {}),
+      ...('validateEntries' in validation ? { validateEntries: validation.validateEntries, invalidateEntryReads: validation.invalidateEntryReads } : {}),
     };
   } catch (error) {
     if (error instanceof CatalogGenerationError) throw error;
@@ -243,6 +247,7 @@ export async function publishCatalogStoreEntry(options: {
   resolution: CatalogSourceResolution;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  token?: AwHomeMutationToken;
   afterInactiveRepairPrepared?: () => Promise<void>;
   onContention?: (status: 'start' | 'done' | 'fail') => void;
 }): Promise<CatalogStoreEntry> {
@@ -275,15 +280,31 @@ export async function publishCatalogStoreEntry(options: {
   try {
     await fs.mkdir(stagingDir);
     const snapshotRoot = path.join(stagingDir, 'snapshot');
-    await fs.copy(options.resolution.rootDir, snapshotRoot, {
-      dereference: false,
-      preserveTimestamps: true,
-      filter: () => {
-        options.signal?.throwIfAborted();
-        return true;
-      },
-    });
-    const validation = await validateCatalogSnapshotTransport(snapshotRoot);
+    let liveSourceRoot = options.resolution.rootDir;
+    const gitValidation = takeGitCatalogTransportValidation(options.resolution);
+    let validation: CatalogSnapshotValidation | undefined;
+    if (gitValidation?.rootDir === liveSourceRoot
+      && gitValidation.manifestDigest === options.resolution.manifestDigest
+      && gitValidation.snapshotDigest === options.resolution.snapshotDigest) {
+      try {
+        await fs.rename(liveSourceRoot, snapshotRoot);
+        liveSourceRoot = snapshotRoot;
+        validation = gitValidation;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+      }
+    }
+    if (!validation) {
+      await fs.copy(liveSourceRoot, snapshotRoot, {
+        dereference: false,
+        preserveTimestamps: true,
+        filter: () => {
+          options.signal?.throwIfAborted();
+          return true;
+        },
+      });
+      validation = await validateCatalogSnapshotTransport(snapshotRoot);
+    }
     if (
       validation.manifestDigest !== options.resolution.manifestDigest
       || validation.snapshotDigest !== options.resolution.snapshotDigest
@@ -316,8 +337,11 @@ export async function publishCatalogStoreEntry(options: {
       try {
         return await validateEntry({ location });
       } catch {
-        return publishInactiveCatalogStoreEntryReplacement({
+        // The validated Git snapshot may now live inside stagingDir. Keep it
+        // alive until the losing publisher has prepared and committed repair.
+        return await publishInactiveCatalogStoreEntryReplacement({
           ...options,
+          resolution: { ...options.resolution, rootDir: liveSourceRoot },
           logicalIdentity,
           location,
         });
@@ -343,6 +367,7 @@ async function publishInactiveCatalogStoreEntryReplacement(options: {
   location: CatalogStoreLocation;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  token?: AwHomeMutationToken;
   afterInactiveRepairPrepared?: () => Promise<void>;
   onContention?: (status: 'start' | 'done' | 'fail') => void;
 }): Promise<CatalogStoreEntry> {
@@ -358,6 +383,7 @@ async function publishInactiveCatalogStoreEntryReplacement(options: {
     return await withAwHomeMutationLock({
       env: options.env,
       signal: options.signal,
+      token: options.token,
       onContention: options.onContention,
       action: async () => {
         let damagedEntryError: unknown;
@@ -387,8 +413,9 @@ export async function readCatalogStoreEntry(options: {
   snapshotDigest: string;
   env?: NodeJS.ProcessEnv;
   reuseTransport?: boolean;
+  debugLogger?: DebugLogger;
 }): Promise<CatalogStoreEntry> {
-  return validateEntry({ location: resolveCatalogStoreLocation(options), reuseTransport: options.reuseTransport });
+  return validateEntry({ location: resolveCatalogStoreLocation(options), reuseTransport: options.reuseTransport, debugLogger: options.debugLogger });
 }
 
 export async function prepareCatalogStoreEntryRepair(options: {

@@ -6,10 +6,10 @@ import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { sealPermissionBatches } from './permission-batch.js';
 import { COMMAND_ROUTE_UNREACHABLE, HOST_PERMISSION_ADDITIONAL_IMPACT, publicHostPermissionResource } from '../output/component-delivery.js';
 import { createMarketplaceManifestEntry, getComponentFeatureRequirements, normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
-import type { DeploymentBinding, DeploymentEvidenceChangeReason, DeploymentExclusion, DeploymentObservation, DeploymentReceipt, FrozenDeploymentPlan, HostContribution, MutationOutcome, PreparedDeployment,
+import type { DeploymentBinding, DeploymentEvidenceChangeReason, DeploymentExclusion, DeploymentObservation, DeploymentReceipt, DiscoveryResult, FrozenDeploymentPlan, HostContribution, MutationOutcome, PreparedDeployment,
   GrokOrderEntry, PreparationEvidence, ProjectionResult, ReadContext, RenderUnit, Resolution } from '../platforms/contracts.js';
-import { selectNativeProduct, supportsSharedNativeProbe, type PlacementProbeGroup } from '../platforms/discovery.js';
-import type { NativeObservationBatch } from '../platforms/inspection-query.js';
+import { selectNativeProduct } from '../platforms/discovery.js';
+import type { NativeObservationBatch, NativeObservationWindowKind } from '../platforms/inspection-query.js';
 import { getAgentPluginAdapter } from '../platforms/registry.js';
 import { getQualifiedPlatformProfile } from '../platforms/capabilities.js';
 import { getDeploymentLayout, getDeploymentResourceKey, getInvocationPolicyPhysicalKey, scopedPermissionPath, isAntigravityProjectDirectory, hasSharedUserPackage } from '../platforms/layout.js';
@@ -39,8 +39,8 @@ import { resolveStaticPlatformResourceRoot } from '../utils/component-resources.
 import { cleanupOwnedComponents, createSharedOwnerToken, inspectOwnedComponents, renderOwnedTextFile, writeOwnedTextFile,
   writeSkillOwnerMarker, type NativeProjectionEvidence, type OwnedComponent, type OwnedComponentExecutor } from '../utils/ownership.js';
 import type { CleanupResult } from '../utils/ownership.js';
-import { createPlatformInputEvidence, platformPackageInputDigest, platformPermissionNotices, readPlatformPackageContentDigest, writePlatformEmptyState, type PlatformEmptyState } from '../utils/platform-empty-state.js';
-import { writePlatformSupplementState } from '../platforms/supplement-state.js';
+import { createPlatformInputEvidence, platformPackageInputDigest, platformPermissionNotices, matchesPlatformEmptyState, readPlatformPackageContentDigest, writePlatformEmptyState, type PlatformEmptyState } from '../utils/platform-empty-state.js';
+import { inspectPlatformSupplementState, writePlatformSupplementState } from '../platforms/supplement-state.js';
 import { atomicReplaceSafeFile, assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import { captureManagedCommandReviewEvidence } from '../utils/managed-command-review.js';
 import { readClaudeSettings } from '../adapters/helpers.js';
@@ -51,7 +51,7 @@ import type { RebuildExecutionContext, RebuildIntegration } from './rebuild-inte
 import { applyPlannedOperationAction, isNativeActivationOnlyTarget } from './rebuild-integration.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { InstallResource } from '../recovery/install-concurrency.js';
-import type { DesiredTarget } from './rebuild-operations.js';
+import { hasPlannedPreApply, type DesiredTarget } from './rebuild-operations.js';
 
 type TargetInput = Parameters<RebuildIntegration['buildTarget']>[0];
 export interface PreparedPlatformTarget {
@@ -62,7 +62,10 @@ export interface PreparedPlatformTarget {
   privatePackage?: { prepare(): Promise<void>; dispose(): Promise<void> };
   verify(batch?: NativeObservationBatch): Promise<void>;
   canVerifyAtExecution(): boolean;
-  execute(options?: { verifyBeforeExecution: true }): Promise<DeploymentReceipt[]>;
+  canSettleWithoutWrites?(): Promise<boolean>;
+  readonly combinedPostRenderSeal?: boolean;
+  hasCurrentNoWriteSettlement?(): boolean;
+  execute(options?: { verifyBeforeExecution: true } | { managedCommandsApplied: true }): Promise<DeploymentReceipt[]>;
   postcheck(receipts: readonly DeploymentReceipt[], options?: { refresh?: true; deliveredSkillsOnly?: true }): Promise<void>;
 }
 /** Resources touched by the frozen adapter plans, including host-managed writes. */
@@ -265,7 +268,11 @@ async function grokUserBehindProject(ctx: ReadContext, binding: DeploymentBindin
 }
 interface ResolvedTargetRequest { request?: TargetInput; resolution?: TargetResolution }
 interface TargetResolution extends Resolution {
-  ordinaryEvidence?: { discovery: string; observations: Map<string, string> };
+  ordinaryEvidence?: {
+    discovery: string;
+    observations: Map<string, string>;
+    captured?: Promise<{ discovery: DiscoveryResult; observations: Map<string, DeploymentObservation> }>;
+  };
 }
 
 function nativeCopyIncomplete(binding: DeploymentBinding, after: DeploymentObservation, contentDigest: string): boolean {
@@ -425,7 +432,7 @@ async function ownedSupplements(binding: DeploymentBinding, root: string | null,
 }
 function readContext(context: RebuildExecutionContext, cwd: string, confirmedCatalogRetirement?: true): ReadContext {
   return { cwd, invocationCwd: context.invocationCwd, env: context.env, runner: context.nativeCliRunner, signal: context.signal,
-    confirmedCatalogRetirement, codexObservationSession: confirmedCatalogRetirement ? undefined : context.codexObservationSession };
+    confirmedCatalogRetirement };
 }
 function operation(input: TargetInput): 'ensure' | 'reinstall' | 'remove' | 'cleanup' {
   return input.command === 'uninstall' ? 'remove' : input.command === 'cleanup' ? 'cleanup'
@@ -599,7 +606,10 @@ async function sharedReferences(context: RebuildExecutionContext, binding: Deplo
 }
 
 export class PlatformRebuildSession {
-  private readonly targets = new Map<string, Promise<DesiredTarget>>();
+  private readonly targets = new Map<string, {
+    result: Promise<DesiredTarget>;
+    baselineChecks: Array<(batch?: NativeObservationBatch) => Promise<void>>;
+  }>();
   private readonly resolutions = new Map<string, Promise<TargetResolution>>();
   private readonly rawUnits = new Map<string, Promise<Pick<RawPlatformUnit, 'request' | 'prepared'>>>();
   private readonly units = new Map<string, Promise<UnitPreparation>>();
@@ -614,7 +624,8 @@ export class PlatformRebuildSession {
     return [...this.openCodeProjectBatches.values()].flatMap((batch) => pendingRelatedProjectNotices(batch, interrupted));
   }
   private readonly grokPermissionWrites = new Map<string, { previous: string | null; current: string | null }>();
-  recordPermissionWrite(target: string, previous: string, current: string, host?: { previous: string | null; current: string | null }): void {
+  recordPermissionWrite(platform: DeploymentBinding['platform'], target: string, previous: string, current: string, host?: { previous: string | null; current: string | null }): void {
+    this.context.nativeObservationBatch?.invalidatePlatform(platform, 'inspect');
     const last = this.permissionWrites.get(target);
     this.permissionWrites.set(target, { previous: last?.current === previous ? last.previous : previous, current });
     if (host && host.previous !== host.current) {
@@ -668,7 +679,8 @@ export class PlatformRebuildSession {
     currentFingerprint: string;
     publication?: Promise<void>;
   }>();
-  private closedObservationBatch?: RebuildExecutionContext['nativeObservationBatch'];
+  private readonly rejectedTargets = new Set<string>();
+  private readonly sealedEpochs = new WeakMap<DesiredTarget, { batch: NativeObservationBatch; epoch: number }>();
   private staging?: Promise<string>;
   constructor(private context: RebuildExecutionContext,
     private readonly adapterFor: typeof getAgentPluginAdapter = getAgentPluginAdapter) {}
@@ -678,13 +690,10 @@ export class PlatformRebuildSession {
   }
   setOwnershipExecutor(executor: OwnedComponentExecutor): void { this.ownership = executor; }
   private root(): Promise<string> { return this.staging ??= fs.mkdtemp(path.join(os.tmpdir(), 'aw-deployment-')); }
-  private ordinaryReadContext(ctx: ReadContext, platform: TargetInput['platform']): ReadContext {
-    const batch = this.context.nativeObservationBatch;
-    // A locked re-Review starts its own observation batch. Cached targets of
-    // the earlier Review do not close the new batch before its first build.
-    const open = platform === 'pi'
-      ? batch !== this.closedObservationBatch : this.targets.size === 0 && platform !== 'codex';
-    return open && batch ? { ...ctx, ...batch } : ctx;
+  private readWindow(input: TargetInput, kind: NativeObservationWindowKind, base: ReadContext): ReadContext {
+    if (base.confirmedCatalogRetirement || this.rejectedTargets.has(this.key(input))) return base;
+    const batch = input.observationBatch ?? this.context.nativeObservationBatch;
+    return batch ? batch.readContextFor(input.platform, kind, base) : base;
   }
   private recordGrokWrites(prepared: PreparedDeployment<PlatformDriverState>, receipt: DeploymentReceipt,
     packagePublished: boolean, writtenFiles: ReadonlyMap<string, { digest: string }>, shadowedUser?: GrokShadowedUser): void {
@@ -845,7 +854,7 @@ export class PlatformRebuildSession {
     this.grokProjectRetirements.clear();
     this.grokRemovals.clear();
     this.offlinePermissionRemovals.clear();
-    this.contexts.clear(); this.mutableChecks.clear(); this.requestedOperations.clear(); this.marketplaces.clear();
+    this.rejectedTargets.clear(); this.contexts.clear(); this.mutableChecks.clear(); this.requestedOperations.clear(); this.marketplaces.clear();
     this.marketplaceTargets.clear(); this.marketplaceCandidatesFrozen = false;
   }
   freezeMarketplaceCandidates(): void { this.marketplaceCandidatesFrozen = true; }
@@ -854,7 +863,7 @@ export class PlatformRebuildSession {
   }
   private key(input: TargetInput): string { return artifactValueDigest({ plugin: sourceIdentity(input), platform: input.platform, scope: input.scope, cwd: input.scope === 'project' ? input.cwd : null,
     operation: operation(input), confirmedCatalogRetirement: this.retirementMode(input) }); }
-  private resolve(input: TargetInput, placementProbeGroup?: PlacementProbeGroup): Promise<TargetResolution> {
+  private resolve(input: TargetInput): Promise<TargetResolution> {
     const key = this.key(input);
     // Inspection of a shared package does not request activation in that scope.
     if (!input.readOnlyInspectionPlan) this.requestedOperations.set(key, input);
@@ -864,14 +873,13 @@ export class PlatformRebuildSession {
         const adapter = this.adapterFor(input.platform);
         const mode = this.retirementMode(input);
         const readCtx = readContext(this.context, input.cwd, mode);
-        const ctx = mode ? readCtx : input.readOnlyInspectionPlan && input.observationBatch ? { ...readCtx, ...input.observationBatch }
-          : this.ordinaryReadContext(readCtx, input.platform);
+        const ctx = this.readWindow(input, 'ordinary', readCtx);
         const plugin = sourceIdentity(input);
         const recoveryCandidates = (this.context.recoveryCandidates ?? []).filter((candidate) => candidate.binding.platform === input.platform
           && candidate.binding.plugin.sourceIdentity === plugin.sourceIdentity && candidate.binding.plugin.pluginId === plugin.pluginId
           && candidate.binding.scope.kind === input.scope && (candidate.binding.scope.kind !== 'project' || candidate.binding.scope.projectRoot === input.cwd));
         const scope = input.scope === 'project' ? { kind: 'project' as const, projectRoot: input.cwd } : { kind: 'user' as const };
-        const discovery = await adapter.discover(placementProbeGroup ? { ...ctx, placementProbeGroup } : ctx);
+        const discovery = await adapter.discover(ctx);
         const resolution = await adapter.resolve(ctx, { plugin, scope, operation: operation(input), discovery, recoveryCandidates });
         this.exclusions.set(key, resolution.exclusions.flatMap((exclusion): DeploymentExclusion[] => {
           if (!exclusion.productId) return [];
@@ -894,18 +902,56 @@ export class PlatformRebuildSession {
     }
     return result;
   }
-  /** Resolve the whole selected scope before any physical unit is rendered. */
-  async resolveAll(inputs: readonly TargetInput[]): Promise<void> {
-    const first = inputs[0];
-    const samePlacement = supportsSharedNativeProbe && first && inputs.length > 1
-      && this.context.batchInstallPlatform === first.platform && this.context.nativeObservationBatch?.scriptFreePlacement === true
-      && inputs.every((input) => input.platform === first.platform && input.scope === first.scope && input.cwd === first.cwd
-        && operation(input) === 'ensure');
-    const group = samePlacement ? { scope: first.scope, probes: new Map() } : undefined;
-    await Promise.allSettled(inputs.map((input) => this.resolve(input, group)));
+  /** Freeze the group's ordinary host evidence before any opaque renderer starts. */
+  async resolveAll(inputs: readonly TargetInput[], captureOrdinary = false): Promise<void> {
+    await Promise.allSettled(inputs.map(async (input) => {
+      const resolution = await this.resolve(input);
+      const evidence = resolution.ordinaryEvidence;
+      if (!captureOrdinary || !evidence || operation(input) !== 'ensure') return;
+      evidence.captured ??= (async () => {
+        const adapter = this.adapterFor(input.platform);
+        const ctx = this.readWindow(input, 'ordinary', readContext(this.context, input.cwd, this.retirementMode(input)));
+        const discovery = await adapter.discover(ctx);
+        const observations = new Map(await Promise.all(resolution.bindings.map(async (binding) =>
+          [binding.id, await adapter.inspect(ctx, binding)] as const)));
+        return { discovery, observations };
+      })();
+      await evidence.captured;
+    }));
   }
+  /** Import only the selected ordinary evidence, never a private reader's driver or context. */
+  async adoptOrdinaryFrom(reader: PlatformRebuildSession, inputs: readonly TargetInput[]): Promise<void> {
+    for (const input of inputs) {
+      const key = this.key(input);
+      const pending = reader.resolutions.get(reader.key(input));
+      if (!pending) continue;
+      this.requestedOperations.set(key, input);
+      const prior = this.resolutions.get(key);
+      if (prior) {
+        const [first, next] = await Promise.allSettled([prior, pending]);
+        if (first.status !== 'fulfilled' || next.status !== 'fulfilled') continue;
+        const firstCaptured = await first.value.ordinaryEvidence?.captured;
+        const nextCaptured = await next.value.ordinaryEvidence?.captured;
+        if (artifactValueDigest(first.value.bindings) !== artifactValueDigest(next.value.bindings)
+          || first.value.ordinaryEvidence?.discovery !== next.value.ordinaryEvidence?.discovery
+          || firstCaptured && nextCaptured && artifactValueDigest([...firstCaptured.observations]) !== artifactValueDigest([...nextCaptured.observations])) {
+          throw new Error('operationPlanStale: ordinary host evidence changed between scopes.');
+        }
+        // Keep the first sample; if it came from a shallow placement read,
+        // attach the now-complete evidence from the same ordinary phase.
+        if (!firstCaptured && nextCaptured && first.value.ordinaryEvidence) {
+          first.value.ordinaryEvidence.captured = Promise.resolve(nextCaptured);
+        }
+      } else {
+        this.resolutions.set(key, pending);
+        const exclusions = reader.exclusions.get(reader.key(input));
+        if (exclusions) this.exclusions.set(key, exclusions);
+      }
+    }
+  }
+
   private async freezeSharedPreApplyActions(targets: readonly DesiredTarget[]): Promise<void> {
-    const prepared = (await Promise.allSettled(this.targets.values())).flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+    const prepared = (await Promise.allSettled([...this.targets.values()].map(({ result }) => result))).flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
     for (const target of targets) {
       if (target.identity.scope !== 'project' || !target.operationActions?.some((action) => action.kind === 'runPreApply')) continue;
       const plans = target.platformDeployment?.plans ?? [];
@@ -921,7 +967,7 @@ export class PlatformRebuildSession {
       const input = { sourceId: target.identity.sourceId!, sourceIdentity: target.identity.sourceIdentity!,
         pluginName: target.plugin.manifest.name, manifest: target.plugin.manifest, platform: target.identity.platform,
         logicalIdentity: target.plugin.catalogLogicalIdentity, cwd: target.identity.cwd,
-        env: this.context.env, referencePlugins: this.context.referencePlugins };
+        env: this.context.env, referencePlugins: this.context.referencePlugins, catalogReadScope: this.context.catalogReadScope };
       const [userConfig, projectConfig] = await Promise.all([
         resolveArtifactRenderConfig({ ...input, scope: 'user' }), resolveArtifactRenderConfig({ ...input, scope: 'project' }),
       ]);
@@ -936,6 +982,15 @@ export class PlatformRebuildSession {
     }
     for (const target of targets) this.marketplaceTargets.add(target);
     targets = [...this.marketplaceTargets];
+    // Other builds may have run a renderer since a sibling took its seal.
+    const batch = this.context.nativeObservationBatch;
+    if (batch) for (const target of targets) {
+      const sealed = this.sealedEpochs.get(target);
+      if (sealed?.batch === batch && sealed.epoch !== batch.writeEpoch) {
+        await target.platformDeployment?.verify(batch);
+        this.sealedEpochs.set(target, { batch, epoch: batch.writeEpoch });
+      }
+    }
     await this.freezeSharedPreApplyActions(targets);
     await sealPermissionBatches(targets, (target) => readContext(this.context, target.identity.cwd), this.adapterFor, this.offlinePermissionRemovals);
     const retained = new Map(targets.flatMap((target) => (target.platformDeployment?.plans ?? [])
@@ -1024,6 +1079,7 @@ export class PlatformRebuildSession {
         await atomicReplaceSafeFile({ filePath: path.join(root, file.relativePath), allowedRoot: root,
           content: Buffer.from(file.contentBase64, 'base64').toString('utf8'), label: 'Native marketplace source' });
       }
+      this.context.nativeObservationBatch?.invalidatePlatform(plan.binding.platform, 'inspect');
       generation.currentFingerprint = artifactValueDigest(await Promise.all(generation.evidence.files.map((file) => pathEvidence(path.join(root, file.relativePath)))));
     })();
     await generation.publication;
@@ -1032,18 +1088,31 @@ export class PlatformRebuildSession {
     if (input.readOnlyInspectionPlan) return this.build(input);
     const key = this.key(input);
     let verifyInitial: (() => Promise<void>) | undefined;
-    let target = this.targets.get(key);
-    if (!target) {
-      target = this.build(input, (check) => { verifyInitial = check; });
-      this.targets.set(key, target);
+    let prepared = this.targets.get(key);
+    if (!prepared) {
+      const baselineChecks: Array<(batch?: NativeObservationBatch) => Promise<void>> = [];
+      const result = this.build(input, (check) => { verifyInitial = check; }, input.afterGroupRender ? baselineChecks : undefined);
+      prepared = { result, baselineChecks };
+      this.targets.set(key, prepared);
     }
-    // A writable build or cached-target verification ends ordinary sharing,
-    // before any renderer, plan verification or mutation can consume it.
-    if (this.context.nativeObservationBatch) this.closedObservationBatch = this.context.nativeObservationBatch;
-    const result = await target;
-    if (verifyInitial) await verifyInitial();
-    else await result.platformDeployment?.verify(input.observationBatch);
-    return result;
+    const rejected = (error: unknown): never => {
+      this.rejectedTargets.add(key);
+      throw error;
+    };
+    const target = await prepared.result.catch(rejected);
+    const { baselineChecks } = prepared;
+    const verify = async () => {
+      const batch = this.rejectedTargets.has(key) ? undefined : input.observationBatch ?? this.context.nativeObservationBatch;
+      const epoch = batch?.writeEpoch;
+      for (const check of [...baselineChecks]) await check(batch);
+      if (verifyInitial) await verifyInitial();
+      else await target.platformDeployment?.verify(batch);
+      baselineChecks.length = 0;
+      if (batch && epoch !== undefined) this.sealedEpochs.set(target, { batch, epoch });
+    };
+    if (input.afterGroupRender) input.afterGroupRender(() => verify().catch(rejected));
+    else await verify().catch(rejected);
+    return target;
   }
   private prepareRawUnit(key: string, requestFor: () => Promise<RawPlatformUnit['request']>) {
     let result = this.rawUnits.get(key);
@@ -1073,17 +1142,18 @@ export class PlatformRebuildSession {
     });
     return result.prepared;
   }
-  private async build(input: TargetInput, receiveInitialVerifier?: (check: () => Promise<void>) => void): Promise<DesiredTarget> {
-    const { command: pluginCommand, scripts } = input.plugin.manifest;
-    const cursorPreviewBatch = input.platform === 'cursor'
-      && this.context.nativeObservationBatch?.initialInstallPreview === true
-      && pluginCommand?.mode !== 'dynamic' && !scripts?.artifacts?.render && !scripts?.preApply && !scripts?.node?.build
-      ? this.context.nativeObservationBatch : undefined;
+  private async build(input: TargetInput, receiveInitialVerifier?: (check: () => Promise<void>) => void,
+    baselineChecks?: Array<(batch?: NativeObservationBatch) => Promise<void>>): Promise<DesiredTarget> {
     const confirmedCatalogRetirement = this.retirementMode(input);
     const ctx = readContext(this.context, input.cwd, confirmedCatalogRetirement);
-    const ordinaryCtx = confirmedCatalogRetirement ? ctx : input.readOnlyInspectionPlan && input.observationBatch ? { ...ctx, ...input.observationBatch }
-      : this.ordinaryReadContext(ctx, input.platform);
     const resolution = await this.resolve(input);
+    const captured = baselineChecks ? await resolution.ordinaryEvidence?.captured : undefined;
+    const ordinaryCtx = captured ? ctx : this.readWindow(input, 'ordinary', ctx);
+    const lockedBatch = () => !confirmedCatalogRetirement && !this.rejectedTargets.has(this.key(input))
+      && this.context.nativeObservationBatch?.phase === 'locked-execution' ? this.context.nativeObservationBatch : undefined;
+    // Resolve the execution window at each read, never retain a query session
+    // across an observed host mutation.
+    const executionRead = () => lockedBatch()?.readContextFor(input.platform, 'execution', { ...ctx, codexManager: this.context.codexManager }) ?? ctx;
     if (!resolution.bindings.length) throw Object.assign(
       new Error(`platformUnavailable: ${resolution.exclusions.map((item) => item.reasonCode).join(', ') || input.platform}`),
       { deploymentExclusions: this.exclusions.get(this.key(input)) ?? [] });
@@ -1094,8 +1164,14 @@ export class PlatformRebuildSession {
     });
     this.contexts.add(ctx);
     const observed = await Promise.all(resolution.bindings.map(async (binding) => ({ binding,
-      observation: await adapter.inspect(ordinaryCtx, binding), layout: await getDeploymentLayout(ctx, binding) })));
+      observation: captured ? structuredClone(captured.observations.get(binding.id)!) : await adapter.inspect(ordinaryCtx, binding),
+      layout: await getDeploymentLayout(ctx, binding) })));
     const { ordinaryEvidence } = resolution;
+    // A group freezes local input bytes at each target's usual point. Recheck the
+    // host independently after its last opaque renderer, then check the full seal.
+    const groupDiscovery = baselineChecks && ordinaryEvidence && operation(input) === 'ensure'
+      ? captured?.discovery ?? await adapter.discover(ordinaryCtx) : undefined;
+    const combinedPostRenderSeal = !!groupDiscovery && input.combinePostRenderSeal === true && lockedBatch() !== undefined;
     if (ordinaryEvidence && (ordinaryCtx.nativeQuerySession || !input.readOnlyInspectionPlan)) {
       // Keep the first observation used for placement, including for targets
       // built after the observation batch has already ended.
@@ -1149,7 +1225,8 @@ export class PlatformRebuildSession {
           const config = await resolveArtifactRenderConfig({ ...sourceIdentity(input), logicalIdentity: input.plugin.catalogLogicalIdentity,
             pluginName: input.plugin.manifest.name, manifest: input.plugin.manifest, platform: input.platform,
             scope: unit.renderScope.kind, cwd: unit.renderScope.kind === 'project' ? unit.renderScope.projectRoot : input.cwd,
-            env: this.context.env, referencePlugins: this.context.referencePlugins });
+            env: this.context.env, referencePlugins: this.context.referencePlugins,
+            catalogReadScope: this.context.catalogReadScope });
           const staticResourceRoot = await resolveStaticPlatformResourceRoot(input.plugin.rootDir, input.platform);
           const grokRoleUnit = input.platform === 'grok' && unit.output === 'supplement'
             ? bindingEntry.layout.renderUnits.find((candidate) => candidate.output === 'package'
@@ -1158,7 +1235,11 @@ export class PlatformRebuildSession {
             renderScope: unit.renderScope.kind, kinds: unit.kinds, capabilities, config, cwd: input.cwd,
             hasInstructionAgentRecipients: grokRoleUnit && rawUnits.get(grokRoleUnit.id)?.prepared.expected.components.some(({ kind }) => kind === 'agent'),
             commandEnv: this.context.env, signal: this.context.signal, scriptTimeoutMs: this.context.scriptTimeoutMs,
-            preparedResults: this.context.preparedArtifactRenderResults };
+            preparedResults: this.context.preparedArtifactRenderResults,
+            onScriptExecuted: () => {
+              (input.observationBatch ?? this.context.nativeObservationBatch)?.invalidateAll();
+              this.context.catalogReadScope?.invalidateBundleReads();
+            } };
         });
         rawUnits.set(unit.id, { unit: commonUnit, ...raw });
       }
@@ -1175,7 +1256,7 @@ export class PlatformRebuildSession {
               platform: input.platform, renderUnit: unit, prepared: raw.prepared, agentBinding: skillAgentBinding(raw, peers, extraAgents),
               skillWorkRoot: path.join(await this.root(), artifactValueDigest(unit.physicalKey).slice(7), 'skills'),
               cwd: input.cwd, env: this.context.env, signal: this.context.signal, scriptTimeoutMs: this.context.scriptTimeoutMs,
-              commandRecord: input.commandRecord });
+              commandRecord: input.commandRecord, onScriptExecuted: raw.request.onScriptExecuted });
             return { unit, prepared: finalized.prepared, finalized, evidenceInput: { renderUnit: unit, capabilities, config } };
           })();
           this.units.set(unit.physicalKey, promise);
@@ -1187,7 +1268,7 @@ export class PlatformRebuildSession {
     const plans: FrozenDeploymentPlan[] = [];
     const blockedReceipts: DeploymentReceipt[] = [];
     const cleanupResults: CleanupResult[] = [];
-    type BindingEvidenceCheck = (batch?: NativeObservationBatch) => Promise<true | DeploymentEvidenceChangeReason>;
+    type BindingEvidenceCheck = (batch?: NativeObservationBatch, kind?: NativeObservationWindowKind) => Promise<true | DeploymentEvidenceChangeReason>;
     const checks = new Map<string, BindingEvidenceCheck>();
     const shadowedUsers = new Map<string, GrokShadowedUser>();
     let initialDiscoveryCheck: BindingEvidenceCheck | undefined;
@@ -1270,8 +1351,8 @@ export class PlatformRebuildSession {
       const inspected = await inspectOwnedComponents({ components, executor: this.ownership });
       const managedCommandReview = await captureManagedCommandReviewEvidence({ binding: entry.binding,
         renderUnits: entry.layout.renderUnits, inactivePermissions: units.flatMap((unit) => unit.finalized.invocationPolicy.inactivePermissions), projections });
-      const currentMutable = async (batch?: NativeObservationBatch) => {
-        const observation = await adapter.inspect(batch && !confirmedCatalogRetirement ? { ...ctx, ...batch } : ctx, entry.binding);
+      const currentMutable = async (observationCtx = ctx, captured?: DeploymentObservation) => {
+        const observation = captured ?? await adapter.inspect(observationCtx, entry.binding);
         return { observation, references: await sharedReferences(this.context, entry.binding, observation, entry.layout),
           paths: await Promise.all(components.map(async (component) => {
             if ('path' in component) return pathEvidence(component.path);
@@ -1287,18 +1368,19 @@ export class PlatformRebuildSession {
           })) };
       };
       const shadowedUser = operation(input) === 'ensure' ? await grokUserBehindProject(ctx, entry.binding, entry.observation) : undefined;
-      const fingerprintParts = async (discovery?: { value: unknown }) => ({
+      const fingerprintParts = async (discovery?: { value: unknown }, observationCtx = ctx) => ({
         confirmedCatalogRetirement: this.retirementMode(input),
         ...(shadowedUser && { grokUserContent: await grokUserContentDigest(shadowedUser) }),
         managedCommandReview,
         source: removing ? null : await pathEvidence(input.plugin.rootDir),
         discovery: discovery ? discovery.value : removing ? { consumers: entry.binding.consumers, executables: await Promise.all(entry.binding.consumers.map((consumer) =>
-          consumer.entry?.kind === 'cli' ? pathEvidence(consumer.entry.executable) : null)) } : await adapter.discover(ctx),
+          consumer.entry?.kind === 'cli' ? pathEvidence(consumer.entry.executable) : null)) } : await adapter.discover(observationCtx),
         sharedReferenceView: this.context.sharedReferenceView,
         layout: await getDeploymentLayout(ctx, entry.binding),
         config: await Promise.all(units.map((unit) => resolveArtifactRenderConfig({ ...sourceIdentity(input), pluginName: input.plugin.manifest.name,
           logicalIdentity: input.plugin.catalogLogicalIdentity, manifest: input.plugin.manifest, platform: input.platform,
-          scope: unit.unit.renderScope.kind, cwd: input.cwd, env: this.context.env, referencePlugins: this.context.referencePlugins }))),
+          scope: unit.unit.renderScope.kind, cwd: input.cwd, env: this.context.env, referencePlugins: this.context.referencePlugins,
+          catalogReadScope: this.context.catalogReadScope }))),
         staging: await Promise.all(projections.map(async (projection) => ({
           bundle: projection.bundle ? await pathEvidence(projection.bundle.stagingRoot) : null,
           supplements: await Promise.all(projection.supplements.map((contribution) => pathEvidence(contribution.stagingPath))),
@@ -1307,10 +1389,12 @@ export class PlatformRebuildSession {
       // Discovery and inspection are independent reads for these routes. Settle
       // both before comparing or throwing, while preserving immutable priority.
       const parallelNativeReads = ['copilot-marketplace', 'pi-package'].includes(entry.binding.route);
-      const initialReads = parallelNativeReads
-        ? await Promise.allSettled([fingerprintParts(), currentMutable()]) : null;
+      const baseline = groupDiscovery ? ordinaryCtx : this.readWindow(input, 'baseline', ctx);
+      const readParts = () => fingerprintParts(groupDiscovery && { value: groupDiscovery }, baseline);
+      const readMutable = () => currentMutable(baseline, groupDiscovery && entry.observation);
+      const initialReads = parallelNativeReads ? await Promise.allSettled([readParts(), readMutable()]) : null;
       if (initialReads?.[0].status === 'rejected') throw initialReads[0].reason;
-      const initialParts = initialReads?.[0].status === 'fulfilled' ? initialReads[0].value : await fingerprintParts();
+      const initialParts = initialReads?.[0].status === 'fulfilled' ? initialReads[0].value : await readParts();
       if (shadowedUser && initialParts.grokUserContent) {
         shadowedUsers.set(entry.binding.id, { ...shadowedUser, contentDigest: initialParts.grokUserContent });
       }
@@ -1318,14 +1402,21 @@ export class PlatformRebuildSession {
         throw new Error('operationPlanStale: client discovery changed after the ordinary observation.');
       }
       const initial = artifactValueDigest(initialParts);
-      const fingerprint = async (discovery?: { value: unknown }): Promise<string> =>
-        artifactValueDigest(await fingerprintParts(discovery));
       if (initialReads?.[1].status === 'rejected') throw initialReads[1].reason;
-      let mutableBaseline = initialReads?.[1].status === 'fulfilled' ? initialReads[1].value : await currentMutable();
+      let mutableBaseline = initialReads?.[1].status === 'fulfilled' ? initialReads[1].value : await readMutable();
       const ordinaryObservation = ordinaryEvidence?.observations.get(entry.binding.id);
       if (ordinaryObservation !== undefined && ordinaryObservation !== artifactValueDigest(mutableBaseline.observation)) {
         throw new Error('operationPlanStale: deployment evidence changed after the ordinary observation.');
       }
+      if (groupDiscovery && baselineChecks && !combinedPostRenderSeal) baselineChecks.push(async (batch) => {
+        const fresh = batch?.readContextFor(input.platform, 'baseline', ctx) ?? ctx;
+        if (artifactValueDigest(await adapter.discover(fresh)) !== ordinaryEvidence!.discovery) {
+          throw new Error('operationPlanStale: client discovery changed after the ordinary observation.');
+        }
+        if (artifactValueDigest(await adapter.inspect(fresh, entry.binding)) !== ordinaryObservation) {
+          throw new Error('operationPlanStale: deployment evidence changed after the ordinary observation.');
+        }
+      });
       const preparationObservation = confirmedCatalogRetirement || entry.binding.route === 'antigravity-cli' || antigravityProject
         ? mutableBaseline.observation : entry.observation;
       const piInventoryKey = piProjectInventoryKey(entry.binding, entry.layout.activationPath);
@@ -1530,34 +1621,40 @@ export class PlatformRebuildSession {
           prerequisites: { ...mutableBaseline.observation.prerequisites, nativeSources: normalizedBefore } };
         return artifactValueDigest({ ...current, observation }) === artifactValueDigest({ ...mutableBaseline, observation: baselineObservation });
       };
-      const check = async (discovery?: { value: unknown }, batch?: NativeObservationBatch): ReturnType<BindingEvidenceCheck> => {
-        const reads = parallelNativeReads ? await Promise.allSettled([fingerprintParts(discovery), currentMutable(batch)]) : null;
+      const check = async (discovery?: { value: unknown }, batch?: NativeObservationBatch, kind: NativeObservationWindowKind = 'seal'): ReturnType<BindingEvidenceCheck> => {
+        const seal = batch && !confirmedCatalogRetirement ? batch.readContextFor(input.platform, kind, ctx) : ctx;
+        const reads = parallelNativeReads ? await Promise.allSettled([fingerprintParts(discovery, seal), currentMutable(seal)]) : null;
         if (reads?.[0].status === 'rejected') throw reads[0].reason;
-        const parts = reads?.[0].status === 'fulfilled' ? reads[0].value : await fingerprintParts(discovery);
+        const parts = reads?.[0].status === 'fulfilled' ? reads[0].value : await fingerprintParts(discovery, seal);
         if (artifactValueDigest(parts) !== initial) {
           return artifactValueDigest(parts.discovery) !== artifactValueDigest(initialParts.discovery)
             ? 'clientDiscoveryChanged' : 'deploymentInputsChanged';
         }
         if (reads?.[1].status === 'rejected') throw reads[1].reason;
-        const current = reads?.[1].status === 'fulfilled' ? reads[1].value : await currentMutable(batch);
+        const current = reads?.[1].status === 'fulfilled' ? reads[1].value : await currentMutable(seal);
+        // For the collapsed group, the final seal runs both original host
+        // comparisons against the same fresh post-render observation. The
+        // subsequent execution/write window remains independently observed.
+        if (combinedPostRenderSeal && kind === 'seal' && ordinaryObservation !== artifactValueDigest(current.observation)) {
+          return 'deploymentObservationChanged';
+        }
         if (parallelNativeReads ? matchesMutable(current) : await matchesAfterGrokPublications(current)) return true;
         if (current.references !== mutableBaseline.references) return 'deploymentReferencesChanged';
         if (artifactValueDigest(current.paths) !== artifactValueDigest(mutableBaseline.paths)) return 'deploymentPathsChanged';
         return 'deploymentObservationChanged';
       };
-      checks.set(entry.binding.id, (batch) => check(undefined, batch));
-      if (resolution.bindings.length === 1 && (entry.binding.route === 'pi-package'
-        || cursorPreviewBatch && entry.binding.route === 'cursor-workspace-hook')) {
+      checks.set(entry.binding.id, (batch, kind) => check(undefined, batch, kind));
+      if (!this.context.nativeObservationBatch && !input.observationBatch && resolution.bindings.length === 1 && entry.binding.route === 'pi-package') {
         initialDiscoveryCheck = () => check({ value: initialParts.discovery });
       }
       this.mutableChecks.set(entry.binding.id, { physicalKey: entry.binding.physicalKey,
         marketplaceRoot: entry.layout.marketplaceRoot, sourceId: entry.binding.plugin.sourceId,
         sourceIdentity: entry.binding.plugin.sourceIdentity,
         assertStable: async () => {
-          if (await checks.get(entry.binding.id)!() !== true) throw new Error('operationPlanStale: deployment evidence changed before source registration.');
+          if (await checks.get(entry.binding.id)!(lockedBatch(), 'execution') !== true) throw new Error('operationPlanStale: deployment evidence changed before source registration.');
         },
         acceptMarketplaceRegistration: async () => {
-          const current = await currentMutable();
+          const current = await currentMutable(executionRead());
           if (artifactValueDigest(current) === artifactValueDigest(mutableBaseline)) return;
           const withoutRegistration = { ...current, observation: { ...current.observation,
             registration: mutableBaseline.observation.registration } };
@@ -1571,7 +1668,7 @@ export class PlatformRebuildSession {
             && artifactValueDigest({ ...withoutRegistration, observation: { ...withoutRegistration.observation,
               configuration: { ...current.observation.configuration, marketplace: mutableBaseline.observation.configuration.marketplace },
             } }) === artifactValueDigest(mutableBaseline);
-          if ((!onlyRegistration && !onlyMarketplace) || await fingerprint() !== initial) {
+          if ((!onlyRegistration && !onlyMarketplace) || artifactValueDigest(await fingerprintParts(undefined, executionRead())) !== initial) {
             throw new Error('operationPlanStale: deployment evidence changed during source registration.');
           }
           // This is the one shared observation changed by our confirmed source
@@ -1580,16 +1677,16 @@ export class PlatformRebuildSession {
         },
         rebase: async (writtenFiles) => {
           const reads = parallelNativeReads
-            ? await Promise.allSettled([fingerprintParts(), currentMutable()]) : null;
+            ? await Promise.allSettled([fingerprintParts(undefined, executionRead()), currentMutable(executionRead())]) : null;
           if (reads?.[0].status === 'rejected') throw reads[0].reason;
-          const current = reads?.[0].status === 'fulfilled' ? reads[0].value : await fingerprintParts();
+          const current = reads?.[0].status === 'fulfilled' ? reads[0].value : await fingerprintParts(undefined, executionRead());
           if (artifactValueDigest(current) !== initial) {
             const changed = (Object.keys(initialParts) as Array<keyof typeof initialParts>)
               .filter((key) => artifactValueDigest(current[key]) !== artifactValueDigest(initialParts[key]));
             throw new Error(`operationPlanStale: immutable deployment input changed (${changed.join(', ')}).`);
           }
           if (reads?.[1].status === 'rejected') throw reads[1].reason;
-          const mutable = reads?.[1].status === 'fulfilled' ? reads[1].value : await currentMutable();
+          const mutable = reads?.[1].status === 'fulfilled' ? reads[1].value : await currentMutable(executionRead());
           mutableBaseline = mutable;
           // The same rebase already hashes the exact paths. Match the owner's
           // header and the desired bytes without opening each file again.
@@ -1662,7 +1759,8 @@ export class PlatformRebuildSession {
             && (!complete || evidence.sharedReferences !== 'none' || preparationObservation.ownership !== 'aw'));
       }
       if (!removing) {
-        const inputEvidence = await createPlatformInputEvidence({ plugin: input.plugin, commandRoutes: input.commandRecord?.routes, binding: entry.binding, units: units.map((unit) => unit.evidenceInput) });
+        const inputEvidence = await createPlatformInputEvidence({ plugin: input.plugin, commandRoutes: input.commandRecord?.routes, binding: entry.binding,
+          units: units.map((unit) => unit.evidenceInput), catalogReadScope: this.context.catalogReadScope });
         const packageComponents = projections.find((projection) => projection.bundle)?.components;
         inputDigests.set(entry.binding.id, platformPackageInputDigest(inputEvidence, packageComponents));
         if (expected.unmet.every(isDeliveryCapabilityGap)) {
@@ -1697,17 +1795,86 @@ export class PlatformRebuildSession {
     }
     target.ownedComponents = plans.flatMap((plan) => plan.evidence.ownership.map((item) => item.component));
     target.desiredOwnedComponents = target.ownedComponents;
-    const verifyChecks = async (selected: Iterable<BindingEvidenceCheck>, batch?: NativeObservationBatch): Promise<void> => {
-      for (const check of selected) if (await check(batch) !== true) throw new Error('operationPlanStale: deployment evidence changed.');
+    const verifyChecks = async (selected: Iterable<BindingEvidenceCheck>, batch?: NativeObservationBatch,
+      kind: NativeObservationWindowKind = 'seal'): Promise<void> => {
+      for (const check of selected) if (await check(batch, kind) !== true) throw new Error('operationPlanStale: deployment evidence changed.');
       for (const plan of plans) if (!await this.verifyMarketplace(plan)) throw new Error('operationPlanStale: marketplace evidence changed.');
     };
-    const verify = (batch?: NativeObservationBatch): Promise<void> => verifyChecks(checks.values(), batch);
+    const lockedNoEffects = () => this.context.nativeObservationBatch?.phase === 'locked-execution'
+      && deployments.length > 0 && !blockedReceipts.length && deployments.every(({ plan }) => plan.operation === 'ensure' && !plan.effects.length);
+    type ExecutionVerification = { batch: NativeObservationBatch; epoch: number; session: ReadContext['nativeQuerySession'] };
+    let executionVerification: ExecutionVerification | undefined;
+    let noWriteSettlement: ExecutionVerification | undefined;
+    const currentVerification = (proof?: ExecutionVerification): boolean => !!proof && proof.batch === lockedBatch()
+      && proof.epoch === proof.batch.writeEpoch && proof.session === executionRead().nativeQuerySession;
+    const verify = async (batch?: NativeObservationBatch): Promise<void> => {
+      executionVerification = undefined;
+      const locked = batch ?? lockedBatch();
+      const writesOutsideDriver = hasPlannedPreApply(target) || target.operationActions?.some((action) =>
+        action.kind === 'syncManagedCommandPackage' && !action.keepRevision || action.kind === 'removeManagedCommandPackage');
+      if (!batch && locked && writesOutsideDriver) {
+        // Keep the independent F1 gate before every possible package write.
+        locked.refreshExecutionInspection(input.platform);
+      }
+      const kind = !batch && locked ? 'execution' : 'seal';
+      const proof = kind === 'execution' && locked ? {
+        batch: locked, epoch: locked.writeEpoch, session: executionRead().nativeQuerySession,
+      } : undefined;
+      await verifyChecks(checks.values(), locked, kind);
+      if (currentVerification(proof)) executionVerification = proof;
+    };
+    const canSettleWithoutWrites = async (managedCommandsApplied = false): Promise<boolean> => {
+      if (!lockedNoEffects() || !target.operationActions || target.operationActions.some((action) =>
+        !managedCommandsApplied || action.kind !== 'syncManagedCommandPackage')) return false;
+      for (const { plan, driverState } of deployments) {
+        const { binding, evidence } = plan;
+        const before = driverState.before;
+        if (evidence.retainPackage || evidence.permissionOwnershipWarning || driverState.retainedPaths.length
+          || before.ownership === 'unknown' || before.ownership === 'foreign'
+          || plan.expected.components.some((component) => !before.components.some(({ id, presence, reasonCodes }) =>
+            id === component.id && presence === 'present' && !reasonCodes.length))
+          || before.diagnostics.length || plan.projections.some(({ diagnostics }) => diagnostics.length)
+          || !plan.expected.unmet.every(isDeliveryCapabilityGap)
+          || evidence.ownership.some(({ state }) => !['absent', 'present'].includes(state))) return false;
+        const empty = gapStates.get(binding.id) ?? emptyStates.get(binding.id);
+        if (empty && !await matchesPlatformEmptyState({ state: empty, env: this.context.env })) return false;
+        if (!plan.expected.components.length && (!empty || before.package !== 'absent'
+          || !['absent', 'not-applicable'].includes(before.registration)
+          || evidence.ownership.some(({ state }) => state !== 'absent'))) return false;
+        const supplementDigest = supplementInputDigests.get(binding.id);
+        if (supplementDigest) {
+          const supplement = await inspectPlatformSupplementState(ctx, binding, supplementDigest);
+          const files = componentSupplementFiles(plan);
+          if (!supplement?.inputMatches || supplement.components.length !== files.length
+            || files.some((file) => !supplement.components.some(({ id, presence, reasonCodes }) =>
+              id === file.id && presence === 'present' && !reasonCodes.length))) return false;
+        }
+        const bundle = driverState.bundle;
+        if (bundle) {
+          const owner = driverState.packageComponent;
+          if (!evidence.contentMatches || owner?.kind !== 'owned-directory'
+            || !packageDeliveryConfirmed(binding, before, bundle.contentDigest, requireIndependentActivation)) return false;
+          const marker = await readSkillOwnerMarker({ skillRoot: owner.path, allowedRoot: owner.allowedRoot, expectedIdentity: owner.identity });
+          const projection = marker?.nativeProjection;
+          if (!projection || projection.inputDigest !== inputDigests.get(binding.id) || projection.contentDigest !== bundle.contentDigest
+            || projection.preparation !== 'complete' || projection.piExtensionDigest !== bundle.piExtensionDigest
+            || artifactValueDigest(projection.components) !== artifactValueDigest(plan.projections.filter((item) => item.bundle).flatMap((item) => item.components))
+            || artifactValueDigest(projection.physicalIdentity) !== artifactValueDigest((await getDeploymentLayout(ctx, binding)).physicalIdentity)) return false;
+        }
+      }
+      return true;
+    };
     const canVerifyAtExecution = (): boolean => {
       const prepared = deployments[0];
       if (!prepared || deployments.length !== 1 || plans.length !== 1 || plans[0] !== prepared.plan || blockedReceipts.length
         || target.operationActions === undefined || target.operationActions.some((action) =>
           action.kind === 'runPreApply' || action.kind === 'syncManagedCommandPackage' || action.kind === 'removeManagedCommandPackage')) return false;
       const { plan, driverState } = prepared;
+      // Codex's lifecycle returns per-effect diagnostics from its own fresh
+      // evidence check. With no preceding script or package action, this is
+      // the first writer and the only execution preflight it needs.
+      if (lockedBatch() && plan.binding.platform === 'codex' && plan.effects.length
+        && (plan.operation === 'ensure' || plan.operation === 'reinstall')) return true;
       const hiddenEmptyPiProject = piProjectRegistrationHidden(plan.binding, driverState.before)
         && driverState.before.package === 'absent' && driverState.before.ownership === 'absent'
         && plan.evidence.sharedReferences === 'none' && plan.evidence.ownership.every((item) => item.state === 'absent')
@@ -1717,7 +1884,7 @@ export class PlatformRebuildSession {
         effect.kind === 'write-supplement'
         && plan.binding.route === 'cursor-workspace-hook'
         && driverState.contributions.some((entry) => entry.effectId === effect.id && entry.contribution.id === 'cursor-workspace-open');
-      return plan.operation === 'ensure' && (checkedBatch || ['copilot-marketplace', 'pi-package'].includes(plan.binding.route))
+      return plan.operation === 'ensure' && (!lockedBatch() || plan.effects.length > 0) && (checkedBatch || ['copilot-marketplace', 'pi-package'].includes(plan.binding.route))
         && plan.binding.platform === target.identity.platform && plan.expected.components.length > 0 && plan.expected.unmet.every(isDeliveryCapabilityGap)
         && driverState.before.package !== 'unknown' && (driverState.before.registration !== 'unknown' || hiddenEmptyPiProject)
         && ['absent', 'aw', 'shared'].includes(driverState.before.ownership)
@@ -1744,8 +1911,9 @@ export class PlatformRebuildSession {
           stagedPackage = undefined;
         },
       } : undefined;
-    target.platformDeployment = { deployments, plans, blockedReceipts, cleanupResults, privatePackage,
-      canVerifyAtExecution,
+    target.platformDeployment = { deployments, plans, blockedReceipts, cleanupResults, privatePackage, combinedPostRenderSeal,
+      canVerifyAtExecution, canSettleWithoutWrites: () => canSettleWithoutWrites(),
+      hasCurrentNoWriteSettlement: () => currentVerification(noWriteSettlement),
       verify,
       postcheck: async (receipts, options) => {
         let incomplete = false;
@@ -1753,7 +1921,7 @@ export class PlatformRebuildSession {
           if (!['ensure', 'reinstall'].includes(plan.operation) || !plan.expected.components.length) continue;
           const receipt = receipts.find((entry) => entry.bindingId === plan.binding.id);
           if (!receipt || options?.deliveredSkillsOnly && plan.evidence.retainPackage) continue;
-          const after = options?.refresh ? await adapter.inspect(ctx, plan.binding) : receipt.after;
+          const after = options?.refresh ? await adapter.inspect(executionRead(), plan.binding) : receipt.after;
           const supplementFiles = componentSupplementFiles(plan);
           const supplementIds = new Set(supplementFiles.flatMap((contribution) => contribution.componentIds));
           if (!options?.deliveredSkillsOnly) {
@@ -1864,15 +2032,37 @@ export class PlatformRebuildSession {
         if (incomplete) throw new Error('deploymentPostcheckFailed: the final observation does not confirm the requested deployment.');
       },
       execute: async (options) => {
+        noWriteSettlement = undefined;
         let verifiedPlan: FrozenDeploymentPlan | undefined;
-        if (options?.verifyBeforeExecution) {
+        if (options && 'verifyBeforeExecution' in options) {
           if (!canVerifyAtExecution()) throw new Error('deploymentExecutionVerificationUnsupported');
           // Keep failures outside the lifecycle catch so the caller retains its
           // preflight error classification. Only this call can consume success.
-          await verify();
-          verifiedPlan = deployments[0]!.plan;
+          if (input.platform !== 'codex') {
+            lockedBatch()?.refreshExecutionInspection(input.platform);
+            await verifyChecks(checks.values(), lockedBatch(), 'execution');
+            verifiedPlan = deployments[0]!.plan;
+          }
         }
         cleanupResults.length = 0;
+        // executeRebuildOperation publishes the reviewed managed command
+        // package before invoking this host driver. The outer keep shortcut
+        // cannot accept those actions; only this host-only settlement can.
+        const managedCommandsApplied = options !== undefined && 'managedCommandsApplied' in options;
+        if (await canSettleWithoutWrites(managedCommandsApplied)) {
+          // Only a User command-package action may bridge these reads. It
+          // changes AW_HOME, not the host. Project settlement still has to
+          // confirm its own activation after a provider in User was updated.
+          const commandOnly = input.scope === 'user' && managedCommandsApplied
+            && target.operationActions?.some((action) => action.kind === 'syncManagedCommandPackage');
+          if (!commandOnly || !currentVerification(executionVerification)) await verify();
+          if (commandOnly) noWriteSettlement = executionVerification;
+          return deployments.map(({ plan, driverState }) => ({
+            bindingId: plan.binding.id, effects: [], after: structuredClone(driverState.before),
+            unmet: plan.expected.unmet.map((gap) => ({ ...gap, productIds: plan.binding.consumers.map(({ id }) => id) })),
+            reload: 'none', diagnostics: [],
+          }));
+        }
         const receipts: DeploymentReceipt[] = [...blockedReceipts];
         for (const prepared of deployments) {
           const batch = prepared.plan.evidence.permissionBatch;
@@ -1889,9 +2079,12 @@ export class PlatformRebuildSession {
           const peers = prepared.plan.binding.route === 'codex-marketplace' ? [...this.mutableChecks.values()].filter((check) =>
             check.physicalKey !== prepared.plan.binding.physicalKey && check.marketplaceRoot === prepared.plan.evidence.layout.marketplaceRoot
             && check.sourceId === prepared.plan.binding.plugin.sourceId && check.sourceIdentity === prepared.plan.binding.plugin.sourceIdentity) : [];
-          const nativeServices = createNativeLifecycleServices(ctx, prepared.plan.evidence, peers.length ? async () => {
+          const onMutation = (scope: 'inspect' | 'all') => {
+            this.context.nativeObservationBatch?.invalidatePlatform(input.platform, scope);
+          };
+          const nativeServices = () => createNativeLifecycleServices(executionRead(), prepared.plan.evidence, peers.length ? async () => {
             for (const peer of peers) await peer.assertStable();
-          } : undefined);
+          } : undefined, () => onMutation('inspect'));
           const grokDisablePackage = prepared.plan.binding.route === 'grok-cli'
             && ['remove', 'cleanup'].includes(prepared.plan.operation)
             && prepared.plan.effects.some((effect) => effect.kind === 'deactivate')
@@ -1902,12 +2095,11 @@ export class PlatformRebuildSession {
             : undefined;
           const grokDisableConfigBefore = grokDisableConfigPath ? await readOptionalUtf8(grokDisableConfigPath) : undefined;
           let grokDisableConfigRecorded = false;
-          try { receipt = await adapter.lifecycle.execute({ ...ctx, nativeEffects: this.nativeEffects, inspect: (binding) => adapter.inspect(ctx, binding), services: {
-            ...nativeServices,
+          try { receipt = await adapter.lifecycle.execute({ ...ctx, onMutation, nativeEffects: this.nativeEffects, inspect: (binding) => adapter.inspect(executionRead(), binding), services: {
+            setActivation: (binding, identity, enabled) => nativeServices().setActivation(binding, identity, enabled),
             registerMarketplace: async (binding, identity) => {
-              const outcome = await nativeServices.registerMarketplace(binding, identity);
+              const outcome = await nativeServices().registerMarketplace(binding, identity);
               if (outcome.mutation === 'confirmed') {
-                ctx.codexObservationSession?.invalidate(prepared.plan.evidence.layout.marketplaceName ?? undefined);
                 for (const peer of peers) await peer.acceptMarketplaceRegistration();
               }
               return outcome;
@@ -1916,7 +2108,8 @@ export class PlatformRebuildSession {
               const verified = verifiedPlan === plan;
               verifiedPlan = undefined;
               if (verified) return true;
-              const evidence = await checks.get(plan.binding.id)!();
+              lockedBatch()?.refreshExecutionInspection(input.platform);
+              const evidence = await checks.get(plan.binding.id)!(lockedBatch(), 'execution');
               if (evidence !== true) return evidence;
               return await this.verifyMarketplace(plan) || 'marketplaceChanged';
             },
@@ -1956,7 +2149,7 @@ export class PlatformRebuildSession {
               } else if (component.kind === 'shared-config' && component.locator.kind === 'host-permissions') {
                 const locator = component.locator;
                 const changed = await updateHostPermissions(ctx, locator, await jsonObject(contribution.stagingPath),
-                  (previous, current, target = locator.settingsPath, host) => this.recordPermissionWrite(target, previous, current, locator.platform === 'grok' ? host : undefined), batch,
+                  (previous, current, target = locator.settingsPath, host) => this.recordPermissionWrite(locator.platform, target, previous, current, locator.platform === 'grok' ? host : undefined), batch,
                   (notices) => appliedPermissionNotices.push(...notices), undefined, relatedProjectBatch);
                 return { mutation: changed ? 'confirmed' : 'none', changed };
               } else if (component.kind === 'shared-config' && component.locator.kind === 'claude-permissions') {
@@ -2002,7 +2195,7 @@ export class PlatformRebuildSession {
                       grokDisableConfigRecorded = true;
                     }
                   }
-                  await updateHostPermissions(ctx, locator, undefined, (previous, current, target = locator.settingsPath, host) => this.recordPermissionWrite(target, previous, current, locator.platform === 'grok' ? host : undefined), batch,
+                  await updateHostPermissions(ctx, locator, undefined, (previous, current, target = locator.settingsPath, host) => this.recordPermissionWrite(locator.platform, target, previous, current, locator.platform === 'grok' ? host : undefined), batch,
                     (notices) => {
                       for (const notice of notices) {
                         (notice.code === 'hostPermissionRestored' ? restorations : appliedPermissionNotices).push(notice);
@@ -2023,12 +2216,13 @@ export class PlatformRebuildSession {
               return { mutation: result.removed.length ? 'confirmed' : 'none', changed: result.removed.length > 0, diagnostics: restorations };
             },
           } }, prepared); } catch (error) {
+            onMutation('inspect');
             const diagnostic = { code: recoveryInterruptionCode(error) ?? 'platformExecutionFailed', severity: 'error' as const,
               message: error instanceof Error ? error.message : String(error),
               subject: { target: prepared.plan.binding.platform, pluginId: prepared.plan.binding.plugin.pluginId, scope: prepared.plan.binding.scope.kind } };
             receipt = { bindingId: prepared.plan.binding.id, effects: prepared.plan.effects.map((effect) => ({
               id: effect.id, status: 'unknown', mutation: 'possible', diagnostics: [diagnostic] })),
-              after: await adapter.inspect(ctx, prepared.plan.binding).catch(() => prepared.driverState.before),
+              after: await adapter.inspect(executionRead(), prepared.plan.binding).catch(() => prepared.driverState.before),
               unmet: prepared.plan.expected.unmet.map((gap) => ({ ...gap, productIds: prepared.plan.binding.consumers.map(({ id }) => id) })),
               reload: 'unknown', diagnostics: [diagnostic] };
           }
@@ -2050,6 +2244,11 @@ export class PlatformRebuildSession {
           try {
             let copilotRebase: DeploymentObservation | undefined;
             if (receipt.effects.some((effect) => effect.mutation !== 'none')) {
+              // Copilot's retained removal and marketplace-timeout recovery
+              // compare two independent post-write observations.
+              if (prepared.plan.binding.route === 'copilot-marketplace') {
+                lockedBatch()?.refreshExecutionInspection(input.platform);
+              }
               for (const [bindingId, check] of this.mutableChecks) if (check.physicalKey === prepared.plan.binding.physicalKey) {
                 const { observation: fresh, verifiedSupplementIds } = await check.rebase(bindingId === receipt.bindingId ? writtenFiles : undefined);
                 if (verifiedSupplementIds.length) {
@@ -2117,9 +2316,11 @@ export class PlatformRebuildSession {
                   ? { piExtensionDigest: bundle.piExtensionDigest } : {}),
                 physicalIdentity: (await getDeploymentLayout(ctx, prepared.plan.binding)).physicalIdentity };
               if (marker && (!marker.nativeProjection || artifactValueDigest(marker.nativeProjection) !== artifactValueDigest(projection))) {
-                await writeSkillOwnerMarker({ skillRoot: root, allowedRoot: packageOwner.allowedRoot, identity: packageOwner.identity, nativeProjection: projection });
+                try {
+                  await writeSkillOwnerMarker({ skillRoot: root, allowedRoot: packageOwner.allowedRoot, identity: packageOwner.identity, nativeProjection: projection });
+                } finally { onMutation('inspect'); }
                 for (const check of this.mutableChecks.values()) if (check.physicalKey === prepared.plan.binding.physicalKey) await check.rebase();
-                receipt.after = await adapter.inspect(ctx, prepared.plan.binding);
+                receipt.after = await adapter.inspect(executionRead(), prepared.plan.binding);
               }
             }
             const emptyState = gapStates.get(prepared.plan.binding.id) ?? emptyStates.get(prepared.plan.binding.id);
@@ -2160,8 +2361,7 @@ export class PlatformRebuildSession {
     };
     if (initialDiscoveryCheck) {
       const firstCheck = initialDiscoveryCheck;
-      const canReuseDiscovery = () => (cursorPreviewBatch
-        ? this.context.nativeObservationBatch === cursorPreviewBatch : this.targets.size === 1)
+      const canReuseDiscovery = () => this.targets.size === 1
         && deployments.length === 1 && plans.length === 1
         && plans[0] === deployments[0]!.plan && !blockedReceipts.length && plans[0]!.operation === 'ensure'
         && plans[0]!.expected.components.length > 0 && !plans[0]!.expected.unmet.length;

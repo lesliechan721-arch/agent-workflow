@@ -89,6 +89,7 @@ export async function inspectSystemCodex(
         command: candidate.manager.command,
         args: [...candidate.manager.argsPrefix, '--version'],
         agentKind: 'codex',
+        cleanupAudit: 'always',
         cwd: options.cwd,
         env: { ...env, CODEX_HOME: getCodexHome(env) },
         timeoutMs: DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS,

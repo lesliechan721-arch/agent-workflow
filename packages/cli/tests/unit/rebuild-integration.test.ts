@@ -2,7 +2,6 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it, vi } from 'vitest';
 import { createRebuildIntegration, disposePreparedPlatformRebuildSession, discoverRebuildTargetNames, inspectCodexSharedNativeLive, type RebuildExecutionContext } from '../../src/commands/rebuild-integration.js';
-import { projectTargetRevision } from '../../src/commands/status-v6.js';
 import type { NativeCliInvocation, NativeCliRunner } from '../../src/utils/native-cli.js';
 import { createSharedOwnerToken, writeOwnedTextFile } from '../../src/utils/ownership.js';
 import { createCommandExecutionContext } from '../../src/commands/runtime.js';
@@ -204,18 +203,6 @@ describe('rebuild native observation and ownership boundaries', () => {
         });
       },
     );
-
-  it('projects only lower strict SemVer evidence as an available upgrade', () => {
-      expect(projectTargetRevision('2.0.0', '1.0.0')).toEqual({
-        state: 'upgradeAvailable', availableVersion: '2.0.0', installedVersion: '1.0.0',
-      });
-      expect(projectTargetRevision('2.0.0', '3.0.0')).toEqual({
-        state: 'unknown', availableVersion: '2.0.0', installedVersion: '3.0.0',
-      });
-      expect(projectTargetRevision('2.0.0', 'not-semver')).toEqual({
-        state: 'unknown', availableVersion: '2.0.0', installedVersion: 'not-semver',
-      });
-    });
 
   it('does not call native list during Claude owner discovery', async () => {
       const isolation = getCurrentSourceTestIsolation();

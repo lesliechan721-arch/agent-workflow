@@ -658,7 +658,10 @@ export function observeProcessTree(
       || dependencies.execFile || dependencies.posixSamplerExecFile || !dependencies.enforceProcessMarker || dependencies.enforceCooperativeProcessGroup
       || (dependencies.platform ?? process.platform) !== 'linux') throw cleanupUnconfirmed('Linux procfs inspection lease is incompatible.');
   }
-  return createProcessTreeObservation(pid, marker, dependencies, true, lease);
+  const deferInitialLookup = dependencies.deferInitialLookup === true &&
+    (dependencies.platform ?? process.platform) !== 'win32' && lease === undefined &&
+    !dependencies.enforceProcessMarker && !dependencies.enforceCooperativeProcessGroup;
+  return createProcessTreeObservation(pid, marker, dependencies, !deferInitialLookup, lease);
 }
 
 export async function assertProcessTreeInspectionAvailable(

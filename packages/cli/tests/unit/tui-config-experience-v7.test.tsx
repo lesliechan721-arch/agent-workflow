@@ -327,7 +327,7 @@ describe('TUI config experience v7', () => {
     const instance = await openChangedProfileSave(value, 80, 24);
     await chooseConfigSave(instance, value, 'apply');
     expect(captured[0]).toMatchObject({ kind: 'configSaveBatch', apply: false });
-    expect(captured.at(-1)).toMatchObject({ kind: 'configSave', platform: 'codex', context: 'project', apply: true, retryApply: true, updates: {} });
+    expect(captured.at(-1)).toMatchObject({ kind: 'configSave', platform: 'codex', context: 'project', apply: true, retryApply: true, savedProfiles: ['codex'], updates: {} });
   });
 
   it('declines an update without writing the saved profile again', async () => {

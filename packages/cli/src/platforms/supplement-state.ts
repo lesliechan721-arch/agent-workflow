@@ -45,8 +45,15 @@ export async function writePlatformSupplementState(ctx: ReadContext, binding: De
   inputDigest: string, outputs: PlatformSupplementOutput[]): Promise<void> {
   const { root, filePath } = statePath(binding, ctx.env);
   const record = { schemaVersion: 2, bindingId: binding.id, inputDigest, outputs };
-  await atomicReplaceSafeFile({ filePath, allowedRoot: root, label: 'Platform supplement state',
-    content: `${JSON.stringify({ ...record, outputDigest: artifactValueDigest(record) }, null, 2)}\n` });
+  const content = `${JSON.stringify({ ...record, outputDigest: artifactValueDigest(record) }, null, 2)}\n`;
+  const location = { filePath, allowedRoot: root, label: 'Platform supplement state' };
+  await assertSafeFileMutationPath(location);
+  const size = await fs.lstat(filePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (size?.isFile() && size.size === Buffer.byteLength(content) && await fs.readFile(filePath, 'utf8') === content) return;
+  await atomicReplaceSafeFile({ ...location, content });
 }
 
 export async function inspectPlatformSupplementState(ctx: ReadContext, binding: DeploymentBinding,

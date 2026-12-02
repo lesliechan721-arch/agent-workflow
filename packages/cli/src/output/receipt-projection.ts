@@ -245,8 +245,9 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
       const data = pick(r, ['primarySourceId', 'sources', 'remote', 'complete']);
       mapField(data, 'sources', sourceEntry);
       mapField(data, 'remote', (entry) => {
-        const remote = pick(entry, ['sourceId', 'checked', 'candidate', 'outcome']);
+        const remote = pick(entry, ['sourceId', 'checked', 'candidate', 'outcome', 'impact']);
         mapField(remote, 'candidate', resolution);
+        mapField(remote, 'impact', sourceImpact);
         if (entry.error) diagnostics.push(diagnostic(entry.error, 'error', { sourceId: String(entry.sourceId) }));
         return remote;
       });

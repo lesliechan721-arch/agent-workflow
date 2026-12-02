@@ -17,11 +17,6 @@ import { createConfigV4Definition } from '../helpers/config-v4-fixture.js';
 import { escape, focusAction } from '../helpers/tui-console-app-input.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
-const mocks = vi.hoisted(() => ({ status: vi.fn() }));
-vi.mock('../../src/commands/status-v6.js', async (original) => ({
-  ...await original<typeof import('../../src/commands/status-v6.js')>(),
-  statusCommandV8: (...args: unknown[]) => mocks.status(...args),
-}));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 async function turn(): Promise<void> {
@@ -192,12 +187,6 @@ console.log(JSON.stringify(mode === 'offline'
   await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env: isolation.env });
   await writePreferences({ scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env }, {
     schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['codex'], exclusions: [],
-  });
-  const configured = await readCatalogSourcesConfigSnapshot(isolation.env);
-  mocks.status.mockResolvedValue({
-    payload: { schemaVersion: 8, catalog: { configDigest: configured.digest, compositeDigest: 'sha256:composite', primarySourceId: 'team', sources: [] }, filters: { plugins: [], platform: 'both', cwd: isolation.layout.fixtureCwd }, targets: [], errors: [] },
-    pluginSummaries: [{ pluginId: 'team/arrays', pluginName: 'arrays', sourceId: 'team', displayName: '数组测试', version: '1.0.0', configFieldCount: 6, supportedTargets: { codex: ['user', 'project'], claude: ['user', 'project'] } }],
-    targetRevisions: [], projectIntentObservation: { state: 'absent' },
   });
   const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd: isolation.layout.fixtureCwd, env: isolation.env, interactive: false }));
   const captured: OperationIntent[] = [];

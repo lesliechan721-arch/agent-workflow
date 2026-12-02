@@ -17,11 +17,10 @@ import type {
 } from '../types.js';
 import type { CliPrompt } from '../commands/runtime.js';
 import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
-import { runRebuildCommand, type PreApplyAuthorizationTarget, type RebuildCommandResult, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import { refreshSealedNativePreview, runRebuildCommand, type PreApplyAuthorizationTarget, type RebuildCommandResult, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { buildRebuildReceiptJson } from '../output/command-receipt.js';
 import { reportCliPhase } from '../output/model.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
-import { createCodexNativeObservationSession } from '../utils/codex-native-observation.js';
 import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, prepareNativeCliExecution } from '../utils/native-cli.js';
 import { portableRecoveryLayout, type PortableAgent } from '../portable/recovery-layout.js';
 import { canonicalizePathThroughExistingAncestor, resolveClaudeProjectKey, resolveCodexProjectKey } from '../utils/state-paths.js';
@@ -96,6 +95,8 @@ export interface RecoveryOptions {
   scope?: Scope;
   context?: Scope;
   existingOnly?: boolean;
+  /** Standalone config apply can compare saved inputs with verified Native outputs. */
+  comparePublishedConfigOutputs?: boolean;
   /** Internal precise updates may select members of the complete desired closure. */
   allowDependencySelectors?: boolean;
   keepDependencies?: boolean;
@@ -356,7 +357,8 @@ async function nativeOperation(plan: RecoveryPlan, pluginIds: string[], platform
         runtime.nativeCliRunner ?? getDefaultNativeCliRunner(), runtime.signal) } : {}),
       env: plan.options.env,
       catalogOperationContext: plan.demand.catalogOperationContext,
-      catalogReadScope,
+      catalogReadScope: catalogReadScope ?? (runtime.nativeObservationBatch?.phase === 'locked-execution'
+        ? runtime.catalogReadScope : undefined),
       previewOperationPlan: preview,
       executionInput: {
         context: plan.context,
@@ -540,11 +542,13 @@ function nativeResults(plan: RecoveryPlan, group: NativeGroup,
 
 /** All scopes share one final marketplace generation before Review is returned. */
 export async function refreshRecoveryNativePreviews(plan: RecoveryPlan, catalogReadScope?: CatalogPreparationReadScope,
-  signal: AbortSignal | undefined = plan.runtime.signal): Promise<void> {
-  const previews = await readNativeGroups(plan.nativeGroups, (group) =>
-    nativeOperation(plan, group.pluginIds, group.platform, true,
-      { ...plan.runtime, signal }, group.command, nativeGroupTargets(group), catalogReadScope), signal);
-  for (const [index, group] of plan.nativeGroups.entries()) {
+  signal: AbortSignal | undefined = plan.runtime.signal, groups = plan.nativeGroups,
+  nativeObservationBatch = plan.runtime.nativeObservationBatch, useSealedPreview = false): Promise<void> {
+  const previews = await readNativeGroups(groups, (group) =>
+    (useSealedPreview && nativeObservationBatch ? refreshSealedNativePreview(nativeObservationBatch, group.preview) : undefined)
+    ?? nativeOperation(plan, group.pluginIds, group.platform, true,
+      { ...plan.runtime, signal, nativeObservationBatch }, group.command, nativeGroupTargets(group), catalogReadScope), signal);
+  for (const [index, group] of groups.entries()) {
     group.preview = previews[index]!;
     nativeResults(plan, group, group.preview, false);
   }
@@ -677,8 +681,14 @@ function isHealthyPortableProvider(group: PortablePreparation): boolean {
       && target.observation === 'satisfied' && target.installedDigest === target.expectedDigest);
 }
 
-function preparePortablePreApplyAuthorization(plan: RecoveryPlan): void {
-  if (plan.command === 'cleanup' || plan.command === 'uninstall') return;
+/** Old config may hide the hooks a subsequent valid mutation must authorize. */
+export function isPortableConfigRepairBlocker(entry: RecoveryDiagnostic): boolean {
+  return entry.code === 'requiredConfigMissing' && entry.detail?.reasonCode === 'missingRequired'
+    || entry.code === 'configInvalid' && (entry.detail?.reasonCode === 'invalidConfig' || entry.detail?.reasonCode === 'configReadFailed');
+}
+
+export function collectPortablePreApplyAuthorization(plan: RecoveryPlan, configRepair = false): PreApplyAuthorizationTarget[] {
+  if (plan.command === 'cleanup' || plan.command === 'uninstall') return [];
   const authorization = new Map<string, PreApplyAuthorizationTarget>();
   const verifiedProviders = new Set(plan.portableGroups.filter((group) =>
     plan.options.inheritedPortableProviderIds?.includes(group.options.selector) && isHealthyPortableProvider(group))
@@ -687,7 +697,8 @@ function preparePortablePreApplyAuthorization(plan: RecoveryPlan): void {
     for (const plugin of portablePluginClosure(plan, prepared)) {
       if (!plugin.manifest.scripts?.preApply || verifiedProviders.has(plugin.pluginId!)) continue;
       for (const platform of prepared.options.agents) {
-        if (pair(plan, prepared.options.selector, platform)?.blockers.length) continue;
+        const blockers = pair(plan, prepared.options.selector, platform)?.blockers ?? [];
+        if (blockers.length && !(configRepair && blockers.every(isPortableConfigRepairBlocker))) continue;
         const target: PreApplyAuthorizationTarget = {
           pluginId: plugin.pluginId!, pluginName: plugin.manifest.name,
           sourceId: plugin.sourceId!, sourceIdentity: plugin.sourceIdentity!,
@@ -700,7 +711,12 @@ function preparePortablePreApplyAuthorization(plan: RecoveryPlan): void {
       }
     }
   }
-  plan.preApplyAuthorization = [...authorization.values()];
+  return [...authorization.values()];
+}
+
+function preparePortablePreApplyAuthorization(plan: RecoveryPlan): void {
+  if (plan.command === 'cleanup' || plan.command === 'uninstall') return;
+  plan.preApplyAuthorization = collectPortablePreApplyAuthorization(plan);
   plan.changes.push(...plan.preApplyAuthorization.map((target) =>
     `运行插件 preApply 脚本：${target.pluginId} / ${target.platform} / ${target.scope}。`));
 }
@@ -734,7 +750,8 @@ async function executePreApplyAuthorization(plan: RecoveryPlan, required: readon
       if (!execution) {
         execution = runPreApplyScript({ plugin, platform: target.platform, scope: target.scope,
           cwd: context.executionCwd, context: { env: context.env, interruption: runtime.interruption },
-          referencePlugins: plan.demand.plugins, scriptTimeoutMs: plan.options.scriptTimeoutMs });
+          referencePlugins: plan.demand.plugins, scriptTimeoutMs: plan.options.scriptTimeoutMs,
+          onScriptExecuted: () => { runtime.nativeObservationBatch?.invalidateAll(); runtime.catalogReadScope?.invalidateBundleReads(); } });
         cache.set(key, execution);
       }
       await execution;
@@ -1070,7 +1087,9 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
         ? await preparePortableCleanup({ scope: options.scope, context, selector: pluginId, agents, force: options.force, signal: options.signal })
         : await preparePortableRecovery({ scope: options.scope, context, selector: pluginId, agents,
           env: options.env, cliVersion: options.cliVersion, signal: options.signal,
-          catalogOperationContext: demand.catalogOperationContext, excludedPluginIds: options.excludedPluginIds }, catalogReadScope, portableGenerations, portableRenderResults);
+          catalogOperationContext: demand.catalogOperationContext, excludedPluginIds: options.excludedPluginIds,
+          onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
+        }, catalogReadScope, portableGenerations, portableRenderResults);
       return { ok: true as const, prepared };
     } catch (error) {
       if (recoveryInterruptionCode(error, options.signal)) throw error;
@@ -1095,7 +1114,9 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
       try {
         const prepared = await preparePortableRecovery({ scope: options.scope, context, selector: root.pluginId,
             env: options.env, agents: portableAgents, cliVersion: options.cliVersion, signal: options.signal,
-            catalogOperationContext: demand.catalogOperationContext, excludedPluginIds: options.excludedPluginIds }, catalogReadScope, portableGenerations, portableRenderResults);
+            catalogOperationContext: demand.catalogOperationContext, excludedPluginIds: options.excludedPluginIds,
+          onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope.invalidateBundleReads(); }
+        }, catalogReadScope, portableGenerations, portableRenderResults);
         if (!prepared.globalBlockers.length) return prepared;
       } catch (error) {
         if (recoveryInterruptionCode(error, options.signal)) throw error;
@@ -1110,6 +1131,7 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
   options.signal?.throwIfAborted();
   for (const prepared of [...plan.portableGroups, ...plan.portableProtectionGroups]) {
     delete prepared.options.signal;
+    delete prepared.options.onScriptExecuted;
   }
   plan.plannedImpact.outputs = !plan.blockExecution && (
     plan.nativeGroups.some((group) => (group.preview.operationPlan?.actions.length ?? 0) > 0
@@ -1292,7 +1314,7 @@ async function executeNativeGroup(plan: RecoveryPlan, group: NativeGroup, native
         if (target && state === 'running') running.add(target);
         else if (target) running.delete(target);
         nativeRuntime.onInstallTargetState?.(identity, state);
-      }, expectedPlanFingerprint: group.preview.operationPlan?.planFingerprint },
+      }, reviewedNativePlan: group.preview.operationPlan, expectedPlanFingerprint: group.preview.operationPlan?.planFingerprint },
       group.command, nativeGroupTargets(group));
     receipt.outputsMayHaveChanged ||= result.rebuildResults.some((result) => result.actions.some((action) =>
       action.name === 'stale.cleanup' || action.name === 'native.write' || action.name === 'artifacts.write'
@@ -1342,6 +1364,7 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
     const providers = plan.options.portableProviderChecks?.get(prepared.options.selector);
     const checkPrewrite = jointChecked || providers?.length ? () => recheckPortableRecovery(plan, [prepared], progress) : undefined;
     const agents: PortableAgent[] = [];
+    await nativeRuntime.rootHookPhase?.before();
     for (const agent of prepared.options.agents) {
       if (pair(plan, prepared.options.selector, agent)!.blockers.length) continue;
       const outcomes: PortableExecutionTarget[] = prepared.targets.filter((entry) => entry.agent === agent).map((entry) => {
@@ -1375,6 +1398,7 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
       }
       agents.push(agent);
     }
+    await nativeRuntime.rootHookPhase?.after();
     if (!agents.length) continue;
     let interruption: PortableInterruptedError | undefined;
     const result = await executePortableRecovery({ prepared, token: nativeRuntime.awHomeMutationToken!, authorizeUpdate: plan.options.yes,
@@ -1497,19 +1521,9 @@ export async function executeScopedRecovery(plan: RecoveryPlan,
       if (intentEvidence(actualIntent) !== plan.originalIntent || preferenceEvidence(current) !== plan.preferencesEvidence || !catalogStable) {
         return blockScopedRecoveryBeforeExecution(receipt, diagnostic('operationReviewStale'));
       }
-      const previewManager = plan.nativeGroups.map((group) => group.preview.codexManagerPreview)
-        .find((entry) => entry?.state === 'system');
-      const session = plan.runtime.codexObservationSession ?? (plan.nativeGroups.length ? await createCodexNativeObservationSession({
-        exactCwd: plan.context.executionCwd, env: plan.context.env,
-        runner: plan.runtime.nativeCliRunner ?? getDefaultNativeCliRunner(),
-        manager: plan.runtime.codexManager ?? (previewManager?.state === 'system'
-          ? previewManager.manager : undefined),
-      }) : undefined);
       const nativeRuntime = { ...plan.runtime, awHomeMutationToken: token,
         managedCommandProducerCache: plan.runtime.managedCommandProducerCache
-          ?? new Map<string, Promise<CommandProducerResult>>(),
-        ...(session ? { codexObservationSession: session } : {}) };
-      try {
+          ?? new Map<string, Promise<CommandProducerResult>>() };
       // The lock has supplied fresh, bound Active evidence. Reuse it only for
       // this recheck, not the subsequent writers or their prewrite checks.
       const checkedPlan = { ...plan, demand: { ...plan.demand, catalogOperationContext: current.catalogOperationContext } };
@@ -1594,7 +1608,6 @@ export async function executeScopedRecovery(plan: RecoveryPlan,
           roots: intent.state === 'valid' ? intent.value.roots.map((root) => root.pluginId) : null };
       }
       return completeReceipt(receipt);
-      } finally { if (!plan.runtime.codexObservationSession) await session?.dispose(); }
     } });
   } catch (error) {
     const code = recoveryInterruptionCode(error, plan.runtime.signal);

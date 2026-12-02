@@ -239,7 +239,7 @@ describe('TUI config save batch result', () => {
       { scope: 'user', platform: 'generic', updates: { mode: 'generic-value' } },
     ] });
     await chooseConfigSave(instance, value, 'apply');
-    expect(captured.at(-1)).toMatchObject({ kind: 'configSave', apply: true, retryApply: true, targets: ['cursor', 'generic'], updates: {} });
+    expect(captured.at(-1)).toMatchObject({ kind: 'configSave', apply: true, retryApply: true, savedProfiles: ['cursor', 'generic'], targets: ['cursor', 'generic'], updates: {} });
   });
 
   it('keeps the failed Claude draft after applying an already saved Codex profile', async () => {

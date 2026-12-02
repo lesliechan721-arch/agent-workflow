@@ -19,6 +19,27 @@ async function fixture(platform: ResolveRequest['discovery']['platform']) {
       installations: ['cli', 'app'].map((product) => ({ id: product, product: product as 'cli' | 'app', version: '1.0.0', availability: 'available', reasonCodes: [], entry: { kind: 'cli', executable: path.join(root, product), configRoot: path.join(root, `.${platform}`) } })) } };
   return { root, ctx, request };
 }
+it('only reuses local capability views whose validated contents cannot change', async () => {
+  const { ctx, request } = await fixture('codex');
+  const resolution = await resolveDeployments(ctx, request);
+  const input = { binding: resolution.bindings[0]!, renderUnit: resolution.renderUnits[0]!,
+    profile: getQualifiedPlatformProfile('codex') };
+  const available = getPlatformCapabilities(input);
+  expect(() => available.features['agent.execution']!.values!.push('invented')).toThrow(TypeError);
+  expect(() => { available.kinds.agent.status = 'unsupported'; }).toThrow(TypeError);
+  const external = structuredClone(available);
+  external.agentNamingMode = 'unsupported';
+  expect(() => assertPlatformCapabilities(external)).toThrow(/agentNamingMode mismatch/u);
+  const invalid = structuredClone(input.profile);
+  invalid.features['agent.execution']!.values = ['invented'];
+  expect(() => getPlatformCapabilities({ ...input, profile: invalid })).toThrow();
+  const unavailable = getPlatformCapabilities({ ...input, renderUnit: { ...input.renderUnit,
+    consumers: input.renderUnit.consumers.map((consumer) => ({ ...consumer, availability: 'missing' })) } });
+  expect(unavailable).not.toBe(available);
+  expect(unavailable.kinds.agent.status).toBe('unsupported');
+  expect(available.kinds.agent.status).toBe('supported');
+});
+
 it('shares Codex products and user rendering while keeping project roles and activation separate', async () => {
   const { root, ctx, request } = await fixture('codex');
   request.discovery.installations = request.discovery.installations.map((entry) => ({ ...entry, version: '0.167.0' }));

@@ -10,13 +10,47 @@ import {
 import { assertTestWritablePath } from './test-path-fence.js';
 
 const AW_HOME_MUTATION_LOCK_TIMEOUT_MS = 600_000;
-const tokenRoots = new WeakMap<object, string>();
+const leases = new WeakMap<object, {
+  root: string;
+  writeEpoch: number;
+  inputEpoch: number;
+  cleanups: Set<() => Promise<void>>;
+}>();
 
 declare const awHomeMutationTokenBrand: unique symbol;
 
 export type AwHomeMutationToken = Readonly<{
   [awHomeMutationTokenBrand]: true;
 }>;
+
+function activeLease(token: AwHomeMutationToken) {
+  const lease = leases.get(token);
+  if (!lease) throw new Error('Invalid AW_HOME mutation token.');
+  return lease;
+}
+
+export function isActiveAwHomeMutationToken(token: AwHomeMutationToken): boolean {
+  return leases.has(token);
+}
+
+export function awHomeMutationEpoch(token: AwHomeMutationToken, scope: 'all' | 'inputs' = 'all'): number {
+  const lease = activeLease(token);
+  return scope === 'inputs' ? lease.inputEpoch : lease.writeEpoch;
+}
+
+/** Known output writes still invalidate a whole Review before it is consumed.
+ * During execution only strong-state changes and unbounded effects invalidate every prepared group. */
+export function advanceAwHomeMutationEpoch(token: AwHomeMutationToken, impact: 'inputs' | 'outputs' = 'inputs'): void {
+  const lease = activeLease(token);
+  lease.writeEpoch++;
+  if (impact === 'inputs') lease.inputEpoch++;
+}
+
+export function onAwHomeMutationRelease(token: AwHomeMutationToken, cleanup: () => Promise<void>): () => void {
+  const { cleanups } = activeLease(token);
+  cleanups.add(cleanup);
+  return () => cleanups.delete(cleanup);
+}
 
 function resolveAwHomeMutationCoordinationRoot(
   env: NodeJS.ProcessEnv = process.env,
@@ -70,6 +104,8 @@ function releaseWarning(): void {
 export async function withAwHomeMutationLock<T>(options: {
   env?: NodeJS.ProcessEnv;
   token?: AwHomeMutationToken;
+  /** A nested writer that advances the epoch at each mutation may keep read-only portions reusable. */
+  tracksWrites?: true;
   signal?: AbortSignal;
   onContention?: (status: 'start' | 'done' | 'fail') => void;
   action: (token: AwHomeMutationToken) => Promise<T>;
@@ -77,13 +113,10 @@ export async function withAwHomeMutationLock<T>(options: {
   options.signal?.throwIfAborted();
   const coordinationRoot = resolveAwHomeMutationCoordinationRoot(options.env);
   if (options.token !== undefined) {
-    const tokenRoot = tokenRoots.get(options.token);
-    if (tokenRoot === undefined) {
-      throw new Error('Invalid AW_HOME mutation token.');
-    }
-    if (tokenRoot !== coordinationRoot) {
+    if (activeLease(options.token).root !== coordinationRoot) {
       throw new Error('AW_HOME mutation token belongs to a different coordination root.');
     }
+    if (!options.tracksWrites) advanceAwHomeMutationEpoch(options.token);
     return options.action(options.token);
   }
 
@@ -109,7 +142,8 @@ export async function withAwHomeMutationLock<T>(options: {
   }
   if (waited) reportContention('done');
   const token = Object.freeze({}) as AwHomeMutationToken;
-  tokenRoots.set(token, coordinationRoot);
+  const cleanups = new Set<() => Promise<void>>();
+  leases.set(token, { root: coordinationRoot, writeEpoch: 0, inputEpoch: 0, cleanups });
 
   let result: T | undefined;
   let actionError: unknown;
@@ -121,7 +155,13 @@ export async function withAwHomeMutationLock<T>(options: {
   } catch (error) {
     actionError = error;
   }
-  tokenRoots.delete(token);
+  for (const cleanup of cleanups) {
+    try { await cleanup(); }
+    catch (error) {
+      if (succeeded) { succeeded = false; actionError = error; }
+    }
+  }
+  leases.delete(token);
   try {
     await releaseMutationLease(lease);
   } catch {

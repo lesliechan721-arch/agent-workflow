@@ -27,21 +27,22 @@ function isClaudeInvocation(invocation: NativeCliInvocation): boolean {
     || invocation.args.some((arg) => arg.includes('@anthropic-ai') && arg.includes('claude-code'));
 }
 
-async function createNativeReferenceFixture(preApply = false) {
+async function createNativeReferenceFixture(preApply = false, renderTrace?: string) {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = isolation.layout.fixtureCwd;
   execFileSync('git', ['init', '-q'], { cwd });
   const env = isolation.env;
   const sourceRoot = path.join(cwd, 'cross-config-source');
   const trace = path.join(cwd, 'pre-apply.jsonl');
-  const providerRefreshKeys = preApply ? [] : ['registry'];
+  const providerRefreshKeys = preApply ? [] : ['registry', 'label'];
   for (const name of ['provider', 'consumer']) {
     const pluginRoot = path.join(sourceRoot, 'plugins', name);
     await fs.outputFile(path.join(pluginRoot, 'render.mjs'), [
       "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT,'utf8'));",
       `const name=${JSON.stringify(name)};`,
+      ...(renderTrace ? [`fs.appendFileSync(${JSON.stringify(renderTrace)}, name+'\\n');`] : []),
       "const files={'SKILL.md':`---\\nname: ${name}\\ndescription: Config reference integration fixture.\\n---\\n# Reference fixture\\n`,'README.md':'# Reference fixture\\n','agents/openai.yaml':'policy:\\n  allow_implicit_invocation: true\\n'};",
-      `console.log(JSON.stringify({version:3,components:c.allowedOutputKinds.includes('skill')?[{id:name,kind:'skill',name,content:{files:Object.fromEntries(Object.entries(files).map(([p,text])=>[p,{text}]))},${name === 'consumer' || !preApply ? `runtimeConfig:{keys:${JSON.stringify(name === 'provider' ? ['registry'] : ['selected'])}}` : ''}}]:[],omitted:[],unmet:[]}));`,
+      `console.log(JSON.stringify({version:3,components:c.allowedOutputKinds.includes('skill')?[{id:name,kind:'skill',name,content:{files:Object.fromEntries(Object.entries(files).map(([p,text])=>[p,{text}]))},${name === 'consumer' || !preApply ? `runtimeConfig:{keys:${JSON.stringify(name === 'provider' ? ['registry', 'label'] : ['selected'])}}` : ''}}]:[],omitted:[],unmet:[]}));`,
     ].join('\n'));
     if (preApply && name === 'consumer') await fs.outputFile(path.join(pluginRoot, 'pre-apply.mjs'), [
       "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync(0,'utf8'));",
@@ -53,7 +54,7 @@ async function createNativeReferenceFixture(preApply = false) {
       manifest.platforms = ['codex', 'claude'];
       manifest.config = { schemaVersion: 5, fields: { registry: { type: 'array', default: [], validation: { uniqueBy: 'key' }, items: {
         type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false,
-      } } } };
+      } }, label: { type: 'string', default: 'original' } } };
       manifest.extensions = undefined;
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
       manifest.artifacts = { configKeys: providerRefreshKeys, scopes: ['user', 'project'] };
@@ -92,7 +93,8 @@ async function createNativeReferenceFixture(preApply = false) {
   const store = (pluginName: string, platform?: 'codex') => ({ sourceId: 'team', sourceIdentity: source.sourceIdentity,
     logicalIdentity: source.logicalIdentity, pluginName, scope: 'user' as const, ...(platform ? { platform } : {}), cwd, env });
   const binding = path.join([...codex.marketplaces.values()][0]!, 'plugins/consumer/skills/consumer/.aw-runtime-config.json');
-  return { cwd, env, trace, runner, run, store, binding };
+  const providerBinding = path.join([...codex.marketplaces.values()][0]!, 'plugins/provider/skills/provider/.aw-runtime-config.json');
+  return { cwd, env, trace, runner, run, store, binding, providerBinding };
 }
 
 describe('cross-plugin public config apply', () => {
@@ -166,7 +168,9 @@ describe('cross-plugin public config apply', () => {
   // Test Value Gate: real intent discovery, source binding, script authorization and dependency plans
   // must preserve committed config after one platform fails and allow a later consumer sync to recover.
   // Windows gets a finite completion window for this sequential multi-command flow.
-  it('discovers visible consumers, keeps independent targets running, and recovers through consumer sync', async (test) => {
+  // The script-bearing case tests the hook rendezvous. The hook-free case
+  // deliberately overlaps a native write and another group's inventory read.
+  for (const hooks of [true, false]) it(`discovers visible consumers, keeps independent targets running, and recovers through consumer sync (hooks=${hooks})`, async (test) => {
     const timing = createCommandTestTiming(test);
     const isolation = getCurrentSourceTestIsolation();
     const cwd = isolation.layout.fixtureCwd;
@@ -181,7 +185,7 @@ describe('cross-plugin public config apply', () => {
     const scoped = await import('../../src/recovery/coordinator.js');
     const execute = scoped.executeCheckedScopedInstall;
     const scopedSpy = vi.spyOn(scoped, 'executeCheckedScopedInstall').mockImplementation(async (plan, execution) => {
-      if (!failProvider || execution.runtime.batchInstallPlatform !== 'codex') return execute(plan, execution);
+      if (hooks || !failProvider || execution.runtime.batchInstallPlatform !== 'codex') return execute(plan, execution);
       await claudeWriting.promise;
       const admission = execution.runtime.installAdmission!;
       return execute(plan, { ...execution, runtime: { ...execution.runtime,
@@ -224,7 +228,7 @@ describe('cross-plugin public config apply', () => {
           manifest.config = { schemaVersion: 5, fields: { registry: { type: 'array', default: [], validation: { uniqueBy: 'key' }, items: {
             type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false,
           } } } };
-          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } }, preApply: { path: './pre-apply.mjs' } };
+          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } }, ...(hooks ? { preApply: { path: './pre-apply.mjs' } } : {}) };
           manifest.artifacts = { configKeys: ['registry'], scopes: ['user', 'project'] };
           } },
         { name: 'consumer', dependencies: ['provider'], requiredCapabilities: ['aw.installed-runtime-config.v2'], configureManifest(manifest) {
@@ -244,7 +248,7 @@ describe('cross-plugin public config apply', () => {
       return { native, codex };
     });
     const runner = vi.fn(async (invocation: NativeCliInvocation) => {
-      if (failProvider && isClaudeInvocation(invocation) && invocation.args.includes('update')) {
+      if (!hooks && failProvider && isClaudeInvocation(invocation) && invocation.args.includes('update')) {
         const before = await fs.readFile(native.installedPath);
         await fs.writeFile(native.installedPath, '{');
         claudeWriting.resolve();
@@ -331,7 +335,7 @@ describe('cross-plugin public config apply', () => {
     }));
     expect((await fs.readJson(resolvePluginConfigStorePath({ sourceId: 'team', pluginName: 'provider', scope: 'user', cwd, env }))).common.registry).toEqual([{ key: 'remote' }]);
     expect(await fs.readFile(consumerBinding)).toEqual(before);
-    expect((await fs.readFile(trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line).platform).sort()).toEqual(['claude', 'codex']);
+    expect((await fs.readFile(trace, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line).platform).sort()).toEqual(hooks ? ['claude', 'codex'] : []);
     failProvider = false;
     const recovered = await run(['plugin', 'sync', 'team/consumer', '--target', 'codex', '--context', 'user', '--yes']);
     expect(recovered, JSON.stringify(recovered)).toMatchObject({
@@ -343,6 +347,119 @@ describe('cross-plugin public config apply', () => {
     expect((await fs.readJson(consumerBinding)).effectiveValues).toEqual({ selected: 'remote' });
     expect((await fs.readJson(providerBinding)).effectiveValues.registry).toEqual([{ key: 'remote' }]);
   }, process.platform === 'win32' ? 60_000 : 30_000);
+  // Test Value Gate: a TUI save-only handoff updates the actually affected output; an
+  // independently saved new configuration must not inherit that narrower authorization.
+  it('applies only the saved profile impact and falls back when its saved store changes', async () => {
+    const { cwd, env, runner, store, binding, providerBinding } = await createNativeReferenceFixture();
+    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, nativeCliRunner: runner, interactive: false }));
+    const signal = new AbortController().signal;
+    await dependencies.loadStatus(signal);
+    const save: OperationIntent = { kind: 'configSaveBatch', pluginId: 'team/provider', context: 'project',
+      apply: false, groups: [{ scope: 'user', updates: { label: 'updated' } }] };
+    const review = await dependencies.prepareReviewEvidence!(save, signal, () => undefined);
+    await expect(dependencies.executeIntent(save, review, signal)).resolves.toMatchObject({
+      status: 'succeeded', groups: [{ configSaved: true }],
+    });
+    const applyIntent: OperationIntent = { kind: 'configSave', pluginId: 'team/provider', scope: 'user', context: 'project', apply: true,
+      retryApply: true, savedProfiles: ['common'] };
+    const savedReview = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
+    expect(savedReview.config?.affectedTargets).toEqual([{ pluginName: 'provider', platform: 'codex', scope: 'project' }]);
+    const consumerBefore = await fs.readFile(binding);
+    await expect(dependencies.executeIntent(applyIntent, savedReview, signal)).resolves.toMatchObject({
+      configWrite: 'notStarted', apply: { state: 'succeeded' },
+    });
+    expect((await fs.readJson(providerBinding)).effectiveValues.label).toBe('updated');
+    expect(await fs.readFile(binding)).toEqual(consumerBefore);
+
+    // A new TUI refresh is a separate read operation: the completed Apply
+    // must not hide intervening native, intent, preference or config changes.
+    runner.mockClear();
+    const refreshed = await dependencies.loadStatus(signal);
+    expect(refreshed.configStoreInventory).toContainEqual(expect.objectContaining({ pluginId: 'team/provider' }));
+    expect(refreshed.scopedRecovery?.project?.existingTargets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'team/provider', agent: 'codex', scope: 'project' }),
+      expect.objectContaining({ pluginId: 'team/consumer', agent: 'codex', scope: 'project' }),
+    ]));
+    expect(refreshed.dependencyOverviews).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'team/consumer' }),
+    ]));
+    expect(runner.mock.calls.some(([invocation]) => invocation.args.includes('list'))).toBe(true);
+
+    const saveAgain: OperationIntent = { ...save, groups: [{ scope: 'user', updates: { label: 'pending' } }] };
+    const again = await dependencies.prepareReviewEvidence!(saveAgain, signal, () => undefined);
+    await expect(dependencies.executeIntent(saveAgain, again, signal)).resolves.toMatchObject({ status: 'succeeded' });
+    const pending = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
+    expect(pending.config?.affectedTargets).toEqual([{ pluginName: 'provider', platform: 'codex', scope: 'project' }]);
+    const standalone = await dependencies.prepareReviewEvidence!({ ...applyIntent, savedProfiles: undefined }, signal, () => undefined);
+    expect(standalone.config?.affectedTargets).toEqual(expect.arrayContaining([
+      { pluginName: 'consumer', platform: 'codex', scope: 'project' },
+    ]));
+    await writePluginConfigStore({ ...store('provider'), values: { label: 'external', registry: [] } });
+    const fallback = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
+    expect(fallback.config?.affectedTargets).toEqual(expect.arrayContaining([
+      { pluginName: 'provider', platform: 'codex', scope: 'project' },
+      { pluginName: 'consumer', platform: 'codex', scope: 'project' },
+    ]));
+    expect(await fs.readFile(binding)).toEqual(consumerBefore);
+
+    await dependencies.loadStatus(signal);
+    const noChange: OperationIntent = { ...save, groups: [{ scope: 'user', updates: { label: 'external' } }] };
+    const noChangeReview = await dependencies.prepareReviewEvidence!(noChange, signal, () => undefined);
+    await expect(dependencies.executeIntent(noChange, noChangeReview, signal)).resolves.toMatchObject({ status: 'succeeded' });
+    const noChangeApply = await dependencies.prepareReviewEvidence!(applyIntent, signal, () => undefined);
+    expect(noChangeApply.config?.affectedTargets).toEqual(expect.arrayContaining([
+      { pluginName: 'provider', platform: 'codex', scope: 'project' },
+      { pluginName: 'consumer', platform: 'codex', scope: 'project' },
+    ]));
+  }, 120_000);
+
+  // Test Value Gate: a fresh process has no mutation to replay. A verified consumer must
+  // keep both its published bytes and its renderer untouched when only the provider drifted.
+  it('compares saved config with published outputs before rendering standalone apply', async () => {
+    const renderTrace = path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'standalone-config-renders.log');
+    const { run, binding, providerBinding } = await createNativeReferenceFixture(false, renderTrace);
+    const before = await fs.readFile(binding);
+    const saved = await run(['plugin', 'config', 'set', 'team/provider', 'label', '--context', 'project',
+      '--platform', 'codex', '--value-json', '"saved-provider"']);
+    expect(saved.exitCode, JSON.stringify(saved.payload)).toBe(0);
+    await fs.writeFile(renderTrace, '');
+    const applied = await run(['plugin', 'config', 'apply', 'team/provider', '--context', 'project', '--yes']);
+    expect(applied.exitCode, JSON.stringify(applied.payload)).toBe(0);
+    expect(applied.payload.data.apply.targetResults).toEqual([expect.objectContaining({
+      target: expect.objectContaining({ pluginId: 'team/provider', platform: 'codex', scope: 'project' }), state: 'completed',
+    })]);
+    expect([...new Set((await fs.readFile(renderTrace, 'utf8')).trim().split('\n'))]).toEqual(['provider']);
+    expect((await fs.readJson(providerBinding)).effectiveValues.label).toBe('saved-provider');
+    expect(await fs.readFile(binding)).toEqual(before);
+  }, 30_000);
+
+  // Test Value Gate: a script-free Codex projection must retain the exact shared-output
+  // confirmation while building only the plan that can deliver the saved configuration.
+  it('reviews a shared Codex config edit and prepares its single execution after save', async () => {
+    const { run, store, providerBinding, binding } = await createNativeReferenceFixture();
+    const plan = vi.spyOn(await import('../../src/recovery/coordinator.js'), 'prepareRecovery');
+    try {
+      const args = ['plugin', 'config', 'set', 'team/provider', 'label', '--context', 'project', '--platform', 'codex',
+        '--value-json', '"codex-only"', '--apply'];
+      const before = await fs.readFile(binding);
+      const configStore = store('provider', 'codex');
+      await writePluginConfigStore({ ...configStore, values: { label: 'previous' } });
+      const oldConfig = await fs.readFile(resolvePluginConfigStorePath(configStore));
+      const denied = await run(args);
+      expect(denied.exitCode, JSON.stringify(denied.payload)).toBe(3);
+      expect(denied.payload.data.confirmation.effects).toContainEqual(expect.objectContaining({ code: 'replaceSharedOutput',
+        subject: { pluginId: 'team/provider', target: 'codex', scope: 'project' } }));
+      expect(plan).not.toHaveBeenCalled();
+      expect(await fs.readFile(resolvePluginConfigStorePath(configStore))).toEqual(oldConfig);
+      const accepted = await run([...args, '--yes']);
+      expect(accepted.exitCode, JSON.stringify(accepted.payload)).toBe(0);
+      expect(accepted.payload.data.confirmation.effects).toEqual(denied.payload.data.confirmation.effects);
+      expect(plan).toHaveBeenCalledTimes(1);
+      expect((await fs.readJson(providerBinding)).effectiveValues.label).toBe('codex-only');
+      expect(await fs.readFile(binding)).toEqual(before);
+    } finally { plan.mockRestore(); }
+  }, 30_000);
+
   // Test Value Gate: missing CLI confirmation preserves config and shared output; TUI retry uses independently saved values.
   it('requires CLI confirmation before saving shared native changes and retains TUI project apply', async () => {
     const { cwd, env, runner, run, store, binding } = await createNativeReferenceFixture();

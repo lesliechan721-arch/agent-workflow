@@ -48,6 +48,7 @@ export async function finalizePlatformSkillProducers(options: {
   portable?: boolean;
   signal?: AbortSignal;
   scriptTimeoutMs?: number;
+  onScriptExecuted?: () => void;
 }): Promise<FinalizedPlatformComponents> {
   const { plugin, platform, renderUnit } = options;
   const subject = { pluginId: plugin.pluginId, target: platform, scope: renderUnit.renderScope.kind };

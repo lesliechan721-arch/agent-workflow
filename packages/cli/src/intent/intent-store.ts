@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 
 import type { Scope } from '../types.js';
-import { withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { atomicReplaceConfigFile } from '../utils/plugin-config.js';
 import {
   assertCanonicalProjectManagedRoots,
@@ -120,7 +120,7 @@ async function mutateIntent(
   location: IntentLocation,
   update: (current: PluginIntent) => PluginIntent,
 ): Promise<IntentWriteResult> {
-  return withAwHomeMutationLock({ env: location.env, token: location.token, action: async () => {
+  return withAwHomeMutationLock({ env: location.env, token: location.token, tracksWrites: true, action: async (token) => {
     const observation = await observeIntent(location);
     if (observation.state !== 'absent' && observation.state !== 'valid') {
       const diagnostic = describeStrongStateProblem({
@@ -138,6 +138,7 @@ async function mutateIntent(
     const visibility = location.scope === 'project'
       ? await assertProjectSharedConfigPathVisible({ cwd: allowedRoot, targetPath: filePath, env: location.env })
       : undefined;
+    advanceAwHomeMutationEpoch(token);
     await atomicReplaceConfigFile({ filePath, allowedRoot, content: serializeIntent(next) });
     return { value: next, changed: true, ...(visibility ? { visibility } : {}) };
   } });

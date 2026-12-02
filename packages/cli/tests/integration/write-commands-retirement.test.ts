@@ -18,7 +18,6 @@ import {
   type RemovedPluginCleanupPreparation,
 } from '../../src/commands/rebuild-command.js';
 import { createScopeContext } from '../../src/intent/scope-context.js';
-import { statusCommandV8 } from '../../src/commands/status-v6.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -1217,18 +1216,13 @@ describe('five namespaced write commands', () => {
       const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env: isolation.env });
       expect(active.manifest.entries.map((entry) => entry.name)).toEqual(['other']);
 
-      const status = await statusCommandV8({
+      const status = await readRecoveryStatus({
         plugins: ['team/demo'], cwd: isolation.layout.fixtureCwd, env: isolation.env,
-        cliVersion: '1.0.0', platform: 'codex', scope: 'project', json: true,
+        cliVersion: '1.0.0', targets: ['codex'], context: 'project', nativeCliRunner: runtime.nativeCliRunner,
       });
-      expect(status.payload.targets).toEqual([
-        expect.objectContaining({
-          pluginId: 'team/demo',
-          reasons: expect.arrayContaining([expect.objectContaining({
-            code: 'codexIntentSourceUnavailable',
-          })]),
-        }),
-      ]);
+      expect(status.inventory).toContainEqual(expect.objectContaining({
+        pluginId: 'team/demo', blockers: expect.arrayContaining([expect.objectContaining({ code: 'pluginUnavailable' })]),
+      }));
       const dependencies = createTuiControllerDependencies(createCliExecutionContext({
         cwd: isolation.layout.fixtureCwd,
         env: isolation.env,

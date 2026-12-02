@@ -53,7 +53,7 @@ export async function renderManagedCommandRoutes(options: ManagedCommandRoutesRe
     artifactSources: [], commandSources: [{ sourceDir: options.sourceDir }], runtimeImports: [],
   };
   const result = await runPreparedArtifactRenderer({ plugin, context, event, cwd: rootDir, commandEnv: env,
-    signal, scriptTimeoutMs: options.scriptTimeoutMs, sensitiveValues: collectSensitivePluginConfigValues(manifest, resolved.values) });
+    signal, onScriptExecuted: options.onScriptExecuted, scriptTimeoutMs: options.scriptTimeoutMs, sensitiveValues: collectSensitivePluginConfigValues(manifest, resolved.values) });
   signal?.throwIfAborted();
   return validateCommandRoutesPlan(result.value, request.refreshKeys).routes;
 }

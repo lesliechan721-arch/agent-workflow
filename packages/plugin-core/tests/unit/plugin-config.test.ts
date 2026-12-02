@@ -150,6 +150,19 @@ describe('Plugin Config v2 contract', () => {
     expect(validatePluginConfigValue(config.fields.value!, value, 'value')).toEqual([])
   })
 
+  it('revalidates capture names after failed reads and does not reuse syntax results as matches', () => {
+    for (let index = 0; index < 3; index += 1) {
+      expect(() => normalizePluginConfigDefinition({
+        fields: { value: { type: 'string', validation: { pattern: '^(?<constructor>yes)$', maxLength: 40 } } },
+      })).toThrow('expected a valid RE2 regular expression')
+      const config = normalizePluginConfigDefinition({
+        fields: { value: { type: 'string', validation: { pattern: '^(?<answer>yes)$', maxLength: 40 } } },
+      })
+      expect(validatePluginConfigValue(config.fields.value!, 'yes', 'value')).toEqual([])
+      expect(validatePluginConfigValue(config.fields.value!, 'no', 'value')[0]?.code).toBe('pattern')
+    }
+  })
+
   // Test Value Gate: repeated catalog reads must not exhaust the WASM heap,
   // including reads of changing or invalid author-supplied patterns.
   it('keeps pattern definition validation usable across repeated reads', () => {

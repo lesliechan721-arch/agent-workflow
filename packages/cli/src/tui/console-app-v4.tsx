@@ -283,10 +283,6 @@ function scopedRiskReasons(plan: ScopedTuiPlan): string[] {
     for (const withdrawal of entry.portableCommandWithdrawals ?? []) {
       reasons.push(`本次会撤销 ${withdrawal.selector} 的共享命令入口，影响所有项目。`);
     }
-    reasons.push(...entry.nativeGroups.flatMap((group) =>
-      (group.preview.codexReconcilePlans ?? []).filter((item) => item.review.requiresConfirmation)
-        .map((item) => item.review.sharedImpact.warning
-          ?? '本次共享原生内容变更可能影响其他使用位置。')));
     if (entry.receipt.scope === 'user' && entry.portableGroups.length > 0) {
       reasons.push('本次可能修改所选工具的个人 Skills 目录，适用于所有项目。');
     }
@@ -1844,9 +1840,7 @@ function reviewSymbol(change: OperationReviewChange): string {
 }
 
 function isTechnicalReviewGroup(group: OperationReviewChange['group']): boolean {
-  return group === 'projectIntent' || group === 'userIntent' || group === 'sharedCodexNative'
-    || group === 'userActivation' || group === 'projectActivation'
-    || group === 'awExtensions' || group === 'runtime';
+  return group === 'projectIntent' || group === 'userIntent' || group === 'runtime';
 }
 
 function currentPlugin(controller: TuiController, route: TuiRoute): PluginListItemViewModel | undefined {
@@ -5096,7 +5090,7 @@ export function ConsoleAppV4(props: {
     setConfigSaveState(undefined);
     beginReview({
       kind: 'configSave', pluginId: saved.pluginId, context: saved.context,
-      apply: true, retryApply: true, updates: {},
+      apply: true, retryApply: true, updates: {}, savedProfiles: saved.profiles,
       ...(saved.profiles.includes('common') ? {}
         : platforms.length === 1 ? { platform: platforms[0] } : { targets: platforms }),
     });
@@ -9959,10 +9953,6 @@ export function ConsoleAppV4(props: {
       dependencies: review.operationKind === 'portableInstall' ? '已选择 Skills · 来自依赖插件' : '必需依赖',
       projectIntent: '当前项目使用设置',
       userIntent: '所有项目使用设置',
-      sharedCodexNative: 'Codex 平台共享内容',
-      userActivation: '所有项目启用位置',
-      projectActivation: '当前项目启用位置',
-      awExtensions: 'AW 管理附加能力',
       runtime: '执行设置',
       portableTarget: '安装目标',
       portableInputs: '准备内容',
@@ -9975,7 +9965,7 @@ export function ConsoleAppV4(props: {
       change.kind === 'remove' ? 'error'
         : change.kind === 'warning' ? 'warning'
           : change.kind === 'keep' || change.kind === 'add' ? 'success' : undefined;
-    const groupOrder = ['portableWarnings', 'portableTarget', 'configChanges', 'configImpact', 'requested', 'dependencies', 'projectIntent', 'userIntent', 'sharedCodexNative', 'userActivation', 'projectActivation', 'awExtensions', 'runtime', 'preserved', 'portableInputs'] as const;
+    const groupOrder = ['portableWarnings', 'portableTarget', 'configChanges', 'configImpact', 'requested', 'dependencies', 'projectIntent', 'userIntent', 'runtime', 'preserved', 'portableInputs'] as const;
     const groupedSpecs = groupedChanges
       ? groupOrder.map((group) => ({
           key: group,
@@ -9989,8 +9979,7 @@ export function ConsoleAppV4(props: {
           { key: 'changes', label: undefined, protectedCount: false, changes: review.changes.filter((change) => change.kind !== 'warning' && change.kind !== 'keep') },
         ];
     const technicalGroups = new Set([
-      'projectIntent', 'userIntent', 'sharedCodexNative',
-      'userActivation', 'projectActivation', 'awExtensions', 'runtime',
+      'projectIntent', 'userIntent', 'runtime',
     ]);
     const userReviewChanges = review.changes.filter((change) =>
       change.group === undefined

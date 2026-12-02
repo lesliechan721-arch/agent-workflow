@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
 
 import {
   validatePluginConfigCandidate,
@@ -14,9 +13,8 @@ import type { NormalizedPluginManifest, PluginMeta, Scope } from '../types.js';
 import { resolveWorkContext } from '../intent/work-context.js';
 import { observePreferences, type PreferencesObservation } from '../intent/deployment-preferences.js';
 import { resolveConfigurableLayers } from './config-platforms.js';
-import { resolveCatalogOperationContext, type CatalogOperationContext } from './catalog-operation-context.js';
+import { resolveCatalogOperationContext, CatalogPreparationReadScope, type CatalogOperationContext } from './catalog-operation-context.js';
 import { readCatalogSourcesConfigSnapshot } from './catalog-sources.js';
-import { readPluginManifest } from './manifest.js';
 import { formatPluginId } from './multi-source-catalog.js';
 import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
 import {
@@ -86,6 +84,7 @@ export async function resolvePluginConfigReferencePlugins(options: {
   logicalIdentity?: string;
   plugins?: readonly PluginMeta[];
   operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
   env?: NodeJS.ProcessEnv;
 }): Promise<PluginMeta[]> {
   if (options.plugins) {
@@ -101,7 +100,8 @@ export async function resolvePluginConfigReferencePlugins(options: {
   if (!operation) {
     const configured = await readCatalogSourcesConfigSnapshot(options.env);
     if (!configured.config.sources.some((source) => source.id === options.sourceId)) return [];
-    operation = await resolveCatalogOperationContext({ sourceIds: [options.sourceId], env: options.env });
+    operation = await resolveCatalogOperationContext({ sourceIds: [options.sourceId], env: options.env },
+      options.catalogReadScope);
   }
   const source = operation.catalog.sources.find((source) => source.sourceId === options.sourceId)?.resolution;
   if (!source) throw new Error('operationPlanStale: the configuration reference source is unavailable.');
@@ -110,7 +110,7 @@ export async function resolvePluginConfigReferencePlugins(options: {
     throw new Error('operationPlanStale: the configuration reference source identity changed.');
   }
   return Promise.all(source.manifest.entries.map(async (entry) => {
-    const plugin = await readPluginManifest(path.join(source.rootDir, 'plugins', entry.name), { mode: 'bundle' });
+    const plugin = await CatalogPreparationReadScope.readManifest(options.catalogReadScope, source, entry.name);
     return { ...plugin, sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
       catalogLogicalIdentity: source.logicalIdentity,
       pluginId: formatPluginId({ sourceId: source.sourceId, pluginName: entry.name }) };
@@ -128,6 +128,7 @@ export async function resolvePluginConfigReferenceContext(options: {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   plugins?: readonly PluginMeta[];
+  catalogReadScope?: CatalogPreparationReadScope;
   storeOverrides?: ReadonlyMap<string, Partial<Record<Scope, PluginConfigStore>>>;
   /** Suggestions may proceed with no referenced values from a damaged or unreadable Store. */
   allowInvalidStores?: boolean;

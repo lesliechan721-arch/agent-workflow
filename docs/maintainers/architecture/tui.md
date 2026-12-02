@@ -14,7 +14,7 @@ CLI 的非交互规则不改变 TUI 配置编辑、草稿和 Review。TUI 直接
 
 ## 来源与插件更新
 
-TUI 初始 load 不访问网络，也不等待 freshness 检查。首页一次读取中，User 和 Project 各插件共用本次绑定的 Active 完整性校验。首页核对各来源的代次、可用状态与配置，发现读取期间切换了 Active 或来源配置有变时，会重新读取。只有当前加载完成后，它读到的来源和状态才供详情、范围清单和 Review 使用。准备普通安装时会重新校验所选来源。若它已切换，先提示按 `H` 重载，再准备安装。进入 ready 后，每个 session 只为 `autoCheck` 开启的 source 自动检查一次：primary 先开始，其它 source 最多并发两个。关闭 `autoCheck` 的来源只在用户显式检查时 probe。健康 Git Active 先只解析远端 ref；ref 未变化时不 fetch，固定 commit 不联网；ref 变化时才 fetch 并完整验证。检查结果只进入 session-private overlay，不修改统一恢复状态、Active、固定的 session Catalog 子集、插件列表或 target revision。远端失败只显示 `checkFailed`，健康 Active 仍可浏览。reload 不重复全量检查；退出时取消所有 probe，session、token 和 source fingerprint 拒绝迟到结果。
+TUI 初始 load 不访问网络，也不等待 freshness 检查。首页一次读取中，User 和 Project 各插件共用本次绑定的 Active 完整性校验。首页核对各来源的代次、可用状态与配置，发现读取期间切换了 Active 或来源配置有变时，会重新读取。只有当前加载完成后，它读到的来源和状态才供详情、范围清单和 Review 使用。准备普通安装时会重新校验所选来源。若它已切换，先提示按 `H` 重载，再准备安装。进入 ready 后，每个 session 只为 `autoCheck` 开启的 source 自动检查一次：primary 先开始，其它 source 最多并发两个。关闭 `autoCheck` 的来源只在用户显式检查时 probe。健康 Git Active 先只解析远端 ref；能确认还是同一 commit（包括与 Active 已验证的 bundle 标签对象相同）就不 fetch，固定 commit 不联网；绑定变化或旧 Active 缺少该证明时，才 fetch 并完整验证。检查结果只进入 session-private overlay，不修改统一恢复状态、Active、固定的 session Catalog 子集、插件列表或 target revision。远端失败只显示 `checkFailed`，健康 Active 仍可浏览。reload 不重复全量检查；退出时取消所有 probe，session、token 和 source fingerprint 拒绝迟到结果。
 
 TUI generation 使用 generation status v2 的 Active compatibility 投影。健康但 unsupported 的 Active 显示为 `incompatible`，技术详情显示 required 和 missing capability ID；不显示 available capability 全集，也不把该状态显示为损坏或提供重新下载修复动作。
 
@@ -112,7 +112,7 @@ TUI preview 保持只读，显示本次本机 CLI 的来源与版本。CLI 缺�
 
 ## 设置保存与应用
 
-TUI 把结构损坏的 store、Catalog/schema 不可用和字段覆盖无效分开处理。结构损坏页只显示 profile、脱敏 target 摘要和稳定 code，并只允许整层 reset 或返回；qualified plugin ID 和 profile 可直接建立 reset Review，不要求 Catalog 或 schema 可用。Catalog/schema 不可用时不打开字段编辑器；可确定设置层目标时仍可整层 reset。用户可从该页进入嵌套来源恢复；完成后返回原 plugin、profile、group 和 field 锚点，重新读取 schema 并重新校验父草稿。消失或变为无效的字段必须显式显示并阻止保存，直到用户放弃该项草稿；旧 Review ticket、evidence 和确认不能复用，也不能自动提交。字段覆盖无效时继续提供字段修改、unset 和整层 reset，并只把低层脱敏值显示为“删除后恢复”的解释，不把它投影为可运行 effective。配置已提交但 apply 失败的结果页明确保留设置，并可通过新的 Review 重新采集 evidence 后调用现有 runtime replay；`invalidConfig` 结果只返回设置修复，不提供直接 retry apply。reset 结果页显示四种 receipt disposition，quarantine 仍只显示 basename。
+TUI 把结构损坏的 store、Catalog/schema 不可用和字段覆盖无效分开处理。结构损坏页只显示 profile、脱敏 target 摘要和稳定 code，并只允许整层 reset 或返回；qualified plugin ID 和 profile 可直接建立 reset Review，不要求 Catalog 或 schema 可用。Catalog/schema 不可用时不打开字段编辑器；可确定设置层目标时仍可整层 reset。用户可从该页进入嵌套来源恢复；完成后返回原 plugin、profile、group 和 field 锚点，重新读取 schema 并重新校验父草稿。消失或变为无效的字段必须显式显示并阻止保存，直到用户放弃该项草稿；旧 Review ticket、evidence 和确认不能复用，也不能自动提交。字段覆盖无效时继续提供字段修改、unset 和整层 reset，并只把低层脱敏值显示为“删除后恢复”的解释，不把它投影为可运行 effective。保存、批保存和重置 Review 共用[配置影响判断](config-and-status.md#42-保存提交save与应用生效apply的解耦架构)，未知影响仍显示保守的原生和 generic 目标；重置只清除配置层，不授权运行安装脚本。配置已提交但 apply 失败的结果页明确保留设置，并可通过新的 Review 重新采集 evidence 后调用现有 runtime replay；`invalidConfig` 结果只返回设置修复，不提供直接 retry apply。reset 结果页显示四种 receipt disposition，quarantine 仍只显示 basename。
 
 进入声明了建议的标量属性时异步查询，复合对象在依赖属性之后、目标属性之前提供组合选择入口。公共视图隐藏当前分支的平台专属属性。切换执行器时按新分支更新可编辑属性，只有存在可编辑目标时才显示组合入口。开启 `omitMissing` 的摘要只拼接现有值，全部缺失时使用缺省文本。选择叶项会把整组设置与清除动作合并进对象草稿；两级选择器返回父级时保留草稿。成功结果带说明时仍展示。已确认不适用的属性只提供说明、手工输入及已有值删除；没有探针、暂时失败或无候选时，只显示匹配当前依赖的静态预设。按 `r` 刷新，离开或取消时忽略迟到结果。带有效推荐标识的对象响应按共享身份缓存，使用不同档位时重新投影；其他响应按档位隔离。缓存只在当前会话保留。标量属性的 `clearsOnChange` 与变体切换产生的清理合并展示，确认后一起写回草稿。
 

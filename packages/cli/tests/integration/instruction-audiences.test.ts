@@ -143,6 +143,10 @@ it.each([
     ...ruleNames.slice(1).map((name) => path.join(grokRules, `aw-local-demo-${name}.md`))];
   const readFiles = () => Promise.all(projectedFiles.map(async (file) => ({ contents: await fs.readFile(file, 'utf8'), mtime: (await fs.stat(file)).mtimeMs })));
   const projected = await readFiles();
+  const supplementDir = path.join(env.AW_HOME!, 'platforms', target, 'supplements');
+  const records = dynamicRules && !hasRole ? await fs.readdir(supplementDir) : [];
+  const supplementTimes = () => Promise.all(records.map(async (name) => (await fs.stat(path.join(supplementDir, name))).mtimeMs));
+  const previousEvidenceTimes = await supplementTimes();
   const status = await aw('status');
   expect(status.data, JSON.stringify(status)).toMatchObject({ counts: { pending: 0, unconfirmed: 0 }, inSync: true, allSatisfied: true,
     inventory: [{ targetResults: [expected] }] });
@@ -156,6 +160,7 @@ it.each([
   expect(sync.data, JSON.stringify(sync)).toMatchObject({ remainingTargets: [], changes: { outputs: 'none' }, targetResults: [expected] });
   expect(nativeWrites).toBe(writes);
   expect(await readFiles()).toEqual(projected);
+  expect(await supplementTimes()).toEqual(previousEvidenceTimes);
   expect(await fs.readFile(unrelated, 'utf8')).toBe('A role from another scope.\n');
 
   let supplementRecord: string | undefined;
@@ -169,8 +174,12 @@ it.each([
     expect(unconfirmed.exitCode).toBe(3);
     expect(unconfirmed.parseJsonStdout<CommandResult>().data).toMatchObject({ counts: { unconfirmed: 1 }, inSync: null, allSatisfied: null,
       inventory: [{ targetResults: [{ content: 'unknown' }] }] });
-    await fs.writeFile(record, evidence);
     if (scope === 'user') {
+      const recovered = await aw('sync', 'local/demo', '--yes');
+      expect(recovered.data).toMatchObject({ remainingTargets: [], changes: { outputs: 'none' } });
+      expect(await fs.readFile(record)).toEqual(evidence);
+      expect((await aw('status')).data).toMatchObject({ inSync: true, allSatisfied: true });
+      expect(nativeWrites).toBe(writes);
       grokInventory = 'unreadable';
       const unreadable = (await invoke('status')).parseJsonStdout<CommandResult>();
       expect(unreadable.data).toMatchObject({ inSync: null, allSatisfied: null, inventory: [{ targetResults: [{ content: 'unknown',
@@ -185,6 +194,7 @@ it.each([
       expect(await readFiles()).toEqual(projected);
       grokInventory = 'empty';
     } else {
+      await fs.writeFile(record, evidence);
       supplementRecord = path.join(env.AW_HOME!, 'platforms', target, 'supplements', recordName!);
       const complete = await fs.readJson(supplementRecord);
       const { bindingId, inputDigest, outputs: legacyOutputs } = complete;

@@ -33,6 +33,7 @@ async function createRepo(): Promise<string> {
     'packages/plugin-core/src/index.ts': 'export const coreValue = 1\n',
     'packages/plugin-core/schemas/plugin-manifest-v3.json': '{}\n',
     'packages/plugin-core/scripts/generate-manifest-types.mjs': 'export {}\n',
+    'packages/plugin-core/scripts/generate-schema-validators.mjs': 'export {}\n',
     'packages/cli/package.json': '{}\n',
     'packages/cli/tsconfig.json': '{}\n',
     'packages/cli/tsconfig.dev.json': '{}\n',
@@ -69,6 +70,7 @@ function createBuilders(repoRoot: string, builds: string[], generations: Map<str
         await write('packages/agent-skill-eval/dist/schemas/digests.json', '{}\n');
       } else if (target.id === 'plugin-core') {
         await write('packages/plugin-core/dist/index.js', `export const generation = ${generation}\n`);
+        await write('packages/plugin-core/dist/generated/schema-validators.cjs', `module.exports = { generation: ${generation} };\n`);
       } else if (target.id === 'cli-typescript') {
         await write('packages/cli/dist/index.js', `export const generation = ${generation}\n`);
         await write('packages/cli/dist/scripts/bundle-plugins.js', 'export {}\n');

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -22,7 +22,7 @@ import {
   type PluginScriptInvocation,
 } from '../../src/utils/plugin-scripts.js';
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
-import { assertProcessTreeInspectionAvailable, terminateProcessTree } from '../../src/utils/process-tree.js';
+import { assertProcessTreeInspectionAvailable, observeProcessTree, terminateProcessTree, type ProcessTreeDependencies } from '../../src/utils/process-tree.js';
 import { waitForProcessExit } from '../support/process-tree.js';
 
 const tempDirs: string[] = [];
@@ -456,7 +456,7 @@ describe('preApply script', () => {
   );
 
   it.skipIf(process.platform === 'win32').each([
-    [false, 'cleanup-failure'], [true, 'cleanup-failure'], [true, 'wait-lock'], [true, 'wait-confirmed-lock'],
+    [false, 'cleanup-failure'], [true, 'cleanup-failure'], [true, 'wait-lock'], [true, 'prepared-before-write'],
   ] as const)(
     'returns the signal or cleanup failure exit code (public CLI: %s, stage: %s)',
     async (publicCli, stage) => {
@@ -500,8 +500,14 @@ describe('preApply script', () => {
         const result = JSON.parse(stdout);
         expect(result).toMatchObject({ command: 'plugin.install', status: 'blocked',
           diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'operationInterrupted' })]),
-          data: { changes: { requirements: 'none', outputs: 'none' } } });
-        if (stage === 'wait-confirmed-lock') expect(result.data).toMatchObject({
+          data: { changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' } } });
+        if (stage === 'wait-lock') {
+          // No plan has been prepared under the contested lock yet.
+          expect(result.data.requirements).toBeUndefined();
+          expect(result.data.targetResults).toBeUndefined();
+          expect(result.data.remainingTargets).toBeUndefined();
+        }
+        if (stage === 'prepared-before-write') expect(result.data).toMatchObject({
           targetResults: [expect.objectContaining({ target: 'generic', execution: 'not-run' })],
           remainingTargets: [{ pluginId: 'local/demo', scope: 'project', target: 'generic' }],
         });
@@ -638,6 +644,24 @@ describe('preApply script', () => {
       vi.useRealTimers();
     }
   });
+
+  it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable)(
+    'audits a successful plugin subprocess with one fresh POSIX marker scan', async () => {
+      const plugin = await createPlugin();
+      let markerScans = 0;
+      const inspect: NonNullable<ProcessTreeDependencies['execFile']> = (command, args, options, callback) => {
+        if (args[0] === 'eww' && args.includes('-A')) markerScans++;
+        return execFile(command, args, { ...options, encoding: 'utf8' }, (error, stdout) => callback(error, stdout));
+      };
+      const runner = createDefaultPluginProcessRunner({
+        observeProcessTree: (pid, marker, dependencies) => observeProcessTree(pid, marker, { ...dependencies, execFile: inspect }),
+      });
+      const result = await runner.run({ command: process.execPath, args: ['-e', 'process.stdout.write("observed")'],
+        cwd: plugin.rootDir, env: process.env }, { timeoutMs: 5_000 });
+      expect(result).toMatchObject({ exitCode: 0, signal: null, stdout: 'observed', timedOut: false });
+      expect(markerScans).toBe(1);
+    },
+  );
 
   it.each([
     ['normal POSIX exit', 'linux', 'exit', false, true, true, false],
@@ -1425,6 +1449,56 @@ describe('preApply script', () => {
       const descendantPid = Number(await fs.readFile(descendantPidPath, 'utf8'));
       descendantPids.add(descendantPid);
       await waitForProcessExit(descendantPid);
+      descendantPids.delete(descendantPid);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable).each([0, 7] as const)(
+    'terminates a same-group clean-env descendant when the preApply parent exits %s',
+    async (exitCode) => {
+      const plugin = await createPlugin();
+      const descendantPidPath = path.join(plugin.rootDir, 'same-group-descendant.pid');
+      const readyPath = path.join(plugin.rootDir, 'same-group-descendant.ready');
+      const descendantSource = [
+        'import { writeFileSync } from "node:fs";',
+        'process.on("SIGTERM", () => {});',
+        `writeFileSync(${JSON.stringify(readyPath)}, String(process.pid));`,
+        `setTimeout(() => process.exit(0), ${SYNTHETIC_DESCENDANT_MAX_LIFETIME_MS});`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n');
+      await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
+        'import { spawn } from "node:child_process";',
+        'import { existsSync, writeFileSync } from "node:fs";',
+        'import { setTimeout as delay } from "node:timers/promises";',
+        `const descendant = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(descendantSource)}], {`,
+        '  detached: false,',
+        '  env: { PATH: process.env.PATH ?? "" },',
+        '  stdio: "ignore",',
+        '});',
+        `writeFileSync(${JSON.stringify(descendantPidPath)}, String(descendant.pid));`,
+        'descendant.unref();',
+        `while (!existsSync(${JSON.stringify(readyPath)})) await delay(10);`,
+        `process.exit(${exitCode});`,
+      ].join('\n'));
+
+      const running = runPreApplyScript({
+        plugin,
+        platform: 'codex',
+        scope: 'user',
+        cwd: plugin.rootDir,
+        context: createCommandExecutionContext({
+          env: { AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH },
+        }),
+      });
+      if (exitCode === 0) {
+        await expect(running).resolves.toBeUndefined();
+      } else {
+        await expect(running).rejects.toThrow(`preApply failed with exit code ${exitCode}`);
+      }
+
+      const descendantPid = Number(await fs.readFile(descendantPidPath, 'utf8'));
+      descendantPids.add(descendantPid);
+      expect(() => process.kill(descendantPid, 0)).toThrow();
       descendantPids.delete(descendantPid);
     },
   );

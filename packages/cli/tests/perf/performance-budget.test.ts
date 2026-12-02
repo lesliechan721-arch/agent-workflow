@@ -13,7 +13,7 @@ import { writePreferences } from '../../src/intent/deployment-preferences.js';
 import { createEmptyIntent } from '../../src/intent/intent-codec.js';
 import { writeIntent } from '../../src/intent/intent-store.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { loadConsoleItemsResult, statusCommandV8 } from '../../src/commands/status-v6.js';
+import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { installWriteCommand } from '../../src/commands/write-commands.js';
 import type { CommandEvent } from '../../src/output/model.js';
 import { runRecovery } from '../../src/recovery/coordinator.js';
@@ -262,13 +262,27 @@ describe('multi-source performance budgets', () => {
 
   it('keeps warm multi-source status and console loading within budget', async () => {
     setNativeCliRunnerOverrideForTests(nativeCliRunner);
+    // Current status observes declarations/residue rather than all Catalog entries.
+    // Establish a real requested deployment independently of other benchmark cases.
+    const installed = await runRecovery('install', ['local/demo'], {
+      cwd: root, env, targets: ['codex'], scope: 'user', context: 'user', cliVersion: '1.0.0', yes: true,
+    }, { env, nativeCliRunner });
+    expect(installed.ok, JSON.stringify(installed)).toBe(true);
     const durations = await sample(async () => {
-      const result = await statusCommandV8({
-        cwd: root, env, cliVersion: '1.0.0', json: true, nativeCliRunner,
-      });
-      const consoleResult = await loadConsoleItemsResult({ cwd: root }, { env });
-      expect(result.payload.catalog.sources[0]?.id).toBe('local');
-      expect(consoleResult.items[0]?.pluginName).toBe('local/demo');
+      const result = await runPublicPluginStatus(['local/demo'], {
+        cwd: root, env, cliVersion: '1.0.0', context: 'user',
+      }, { nativeCliRunner });
+      const consoleResult = await createTuiControllerDependencies(createCliExecutionContext({
+        cwd: root, env, interactive: false, nativeCliRunner,
+      })).loadStatus(new AbortController().signal);
+      expect(result).toMatchObject({ status: 'success', data: { inventory: [
+        expect.objectContaining({ pluginId: 'local/demo', targetResults: [expect.objectContaining({ content: 'satisfied' })] }),
+      ] } });
+      expect(consoleResult.payload.catalog.sources[0]?.id).toBe('local');
+      expect(consoleResult.pluginSummaries[0]?.pluginId).toBe('local/demo');
+      expect(consoleResult.scopedRecovery?.user?.inventory).toContainEqual(expect.objectContaining({
+        pluginId: 'local/demo', targetResults: [expect.objectContaining({ content: 'satisfied' })],
+      }));
     });
     const summary = createPerfSummary(
       'multi-source-status-console-warm',

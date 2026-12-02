@@ -79,7 +79,14 @@ function translatePattern(pattern: string): string {
   return result.join('')
 }
 
+// Cache syntax only after successful compilation and capture-name validation.
+// Never retain WASM handles, and never skip an actual value match.
+const validatedPatterns = new Set<string>()
+const MAX_VALIDATED_PATTERNS = 2048
+
 export function testConfigPattern(pattern: string, value?: string): boolean {
+  if (value === undefined && validatedPatterns.has(pattern)) return true
+  let matched: boolean
   try {
     // re2-wasm's declarations omit the embind delete() method.
     const regex = new re2Wasm.WrappedRE2(translatePattern(pattern), false, false, false) as WrappedRE2 & NativeHandle
@@ -102,7 +109,7 @@ export function testConfigPattern(pattern: string, value?: string): boolean {
       } finally {
         names.delete()
       }
-      return value === undefined || regex.match(value, 0, false).index >= 0
+      matched = value === undefined || regex.match(value, 0, false).index >= 0
     } finally {
       regex.delete()
     }
@@ -112,4 +119,11 @@ export function testConfigPattern(pattern: string, value?: string): boolean {
     }
     throw error
   }
+  if (value === undefined) {
+    if (validatedPatterns.size >= MAX_VALIDATED_PATTERNS) {
+      validatedPatterns.delete(validatedPatterns.values().next().value!)
+    }
+    validatedPatterns.add(pattern)
+  }
+  return matched
 }

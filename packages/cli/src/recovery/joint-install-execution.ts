@@ -5,7 +5,7 @@ import type { CommandProducerResult } from '../types.js';
 import type { AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { executeCheckedScopedInstall, type CheckedPortableProgress, type RecoveryPlan } from './coordinator.js';
-import { createInstallAdmission, runInstallTasks, type InstallTask } from './install-concurrency.js';
+import { createInstallAdmission, createInstallPhaseBarrier, runInstallTasks, type InstallTask } from './install-concurrency.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from './interruption.js';
 import { rebaseCheckedProjectInstall } from './joint-install-native-rebase.js';
 import { indexJointDependencies, type JointDemandPlan } from './joint-demand.js';
@@ -195,11 +195,47 @@ export async function executeJointInstall(options: {
     await admission.run(awHome ? [{ kind: 'path', value: path.join(awHome, 'commands') }] : [{ kind: 'exclusive' }],
       () => applyPackage(entry));
   }
+  // Only groups with the same predecessors can enter the independent-hook
+  // phase together. A dependent script remains on its existing provider DAG.
+  const cohorts = new Map<string, InstallGroup[]>();
+  for (const group of groups) {
+    const key = JSON.stringify([...group.dependencies].sort());
+    const peers = cohorts.get(key) ?? [];
+    peers.push(group); cohorts.set(key, peers);
+  }
+  const hookPhases = new Map<InstallGroup, { before(): Promise<void>; after(): Promise<void>; retire(): void }>();
+  const waitForHooks = new Map<InstallGroup, () => Promise<void>>();
+  for (const peers of cohorts.values()) {
+    const members = peers.filter((group) => {
+      const child = group.child;
+      if (!child) return false;
+      const isIndependent = (target: { pluginId: string }) => child.demand.plugins.some((plugin) =>
+        plugin.pluginId === target.pluginId && !plugin.manifest.dependencies?.length)
+        && group.targets.some((position) => position.pluginId === target.pluginId && !position.blockers.length);
+      if (group.targets[0]?.agent === 'generic') {
+        return child.portableGroups.filter((prepared) => prepared.options.selector === group.targets[0]?.pluginId).length === 1
+          && child.preApplyAuthorization?.some(isIndependent);
+      }
+      return child.nativeGroups.length === 1 && child.nativeGroups[0]!.preview.preApplyAuthorization?.some(isIndependent);
+    });
+    if (members.length < 2) continue;
+    const start = createInstallPhaseBarrier(members.length, signal);
+    const done = createInstallPhaseBarrier(members.length, signal);
+    for (const group of peers) {
+      if (!members.includes(group)) { waitForHooks.set(group, done.wait); continue; }
+      const before = start.ticket();
+      const after = done.ticket();
+      hookPhases.set(group, { before: before.wait, after: after.wait,
+        retire() { before.arrive(); after.arrive(); } });
+    }
+  }
   const receipts = new Map<InstallGroup, RecoveryReceipt>();
   const tasks: InstallTask<void>[] = groups.map((group) => ({
     id: group.id, dependencies: [...group.dependencies], resources: [],
     run: async () => {
+      const hookPhase = hookPhases.get(group);
       try {
+        await waitForHooks.get(group)?.();
         for (const target of group.targets) {
           const provider = group.providerPositions.get(target)?.find((item) => failed.has(positionKey(item)));
           if (provider) target.blockers.push({ code: provider.scope === 'user' && target.scope === 'project'
@@ -220,7 +256,7 @@ export async function executeJointInstall(options: {
           return;
         }
         const generic = group.targets[0]!.agent === 'generic';
-        const childRuntime: RebuildCommandRuntime = { ...runtime, batchInstallPlatform: child.runtime.batchInstallPlatform };
+        const childRuntime: RebuildCommandRuntime = { ...runtime, batchInstallPlatform: child.runtime.batchInstallPlatform, rootHookPhase: hookPhase };
         const ownedPackages = (identity: { pluginId?: string; platform: Position['agent']; scope: Position['scope'] }) =>
           group.packages.filter((entry) => consumesPackage({ pluginId: identity.pluginId ?? '', agent: identity.platform, scope: identity.scope }, entry));
         if (group.packages.length) childRuntime.nativeTargetExecution = {
@@ -257,6 +293,8 @@ export async function executeJointInstall(options: {
         if (error instanceof RecoveryInterruptedError) receipts.set(group, error.receipt);
         stop.abort(error);
         throw error;
+      } finally {
+        hookPhase?.retire();
       }
     },
   }));

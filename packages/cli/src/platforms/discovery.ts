@@ -9,7 +9,7 @@ import { DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS, MINIMUM_AGENT_VERSIONS } from '
 import { discoverCodexExecutables, rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { extractStrictSemVerTokenFromVersionOutput } from '../utils/agent-version.js';
 import { compareStrictSemVer } from '../utils/manifest.js';
-import { NativeCliError, runNativeCli, type NativeCliInvocation, type NativeCliRunner } from '../utils/native-cli.js';
+import { NativeCliError, runNativeCli, type NativeCliCleanupAuditPolicy, type NativeCliInvocation, type NativeCliRunner } from '../utils/native-cli.js';
 import { getCodexHome, getClaudeHome, readEnvironmentValue, resolveUserHome } from '../utils/state-paths.js';
 import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from './read-only-retry-policy.js';
 import { resolveWindowsNpmCommand } from '../utils/windows-npm-shim.js';
@@ -29,6 +29,8 @@ export interface ProductInstallation {
   availability: Availability;
   reasonCodes: string[];
   entry: HostEntry | null;
+  /** In-process discovery evidence for the narrowly qualified native agy commands. */
+  nativeAuditImage?: readonly string[];
 }
 export interface DiscoveryResult {
   platform: PlatformTarget;
@@ -159,10 +161,10 @@ export function resolvePlatformConfigRoot(platform: PlatformTarget, ctx: ReadCon
   return path.join(home, platform === 'antigravity' ? '.gemini/config' : `.${platform}`);
 }
 async function probe(ctx: ReadContext, command: string, args: string[],
-  timeoutMs = DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS): Promise<string> {
+  timeoutMs = DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS, cleanupAudit: NativeCliCleanupAuditPolicy = 'always'): Promise<string> {
   ctx.signal?.throwIfAborted();
   const result = await runNativeCli({ command, args, cwd: ctx.cwd, env: ctx.env,
-    signal: ctx.signal, timeoutMs }, ctx.runner);
+    signal: ctx.signal, timeoutMs, cleanupAudit }, ctx.runner);
   if (result.exitCode !== 0 || Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) > MAX_PROBE_OUTPUT_BYTES) {
     throw new Error('probeFailed');
   }
@@ -184,6 +186,32 @@ async function nativeImageIdentity(command: string, os: NodeJS.Platform): Promis
     if (bytesRead !== 4 || !stat.isFile() || !known) return undefined;
     return [real, stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs, stat.mode].map(String);
   } finally { await file.close(); }
+}
+
+/** Only canonical POSIX agy images qualify, and an unreadable image is not trusted. */
+async function agyNativeAuditImage(command: string, ctx: ReadContext): Promise<string[] | undefined> {
+  const host = ctx.platform ?? process.platform;
+  if ((host !== 'darwin' && host !== 'linux') || path.basename(command) !== 'agy') return undefined;
+  try {
+    const image = await nativeImageIdentity(command, host);
+    return image?.[0] === command ? image : undefined;
+  } catch (error) {
+    rethrowFatalError(error);
+    ctx.signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
+function sameNativeImage(before: readonly string[] | undefined, after: readonly string[] | undefined): boolean {
+  return before !== undefined && after !== undefined && before.length === after.length
+    && before.every((value, index) => value === after[index]);
+}
+
+function agyAuditCommand(args: readonly string[]): boolean {
+  return args.length === 3 && args[0] === 'plugin' && (
+    args[1] === 'list' && args[2] === '--json'
+    || args[1] === 'install' && path.isAbsolute(args[2]!)
+    || args[1] === 'enable' && !!args[2] && !args[2].startsWith('-'));
 }
 
 async function placementVersion(ctx: ReadContext, platform: PlatformTarget, product: ProductInstallation,
@@ -255,16 +283,23 @@ export async function installationInvocation(product: ProductInstallation, ctx: 
   args: string[]): Promise<NativeCliInvocation> {
   if (product.entry?.kind !== 'cli') throw new Error('clientEntryUnavailable');
   const executable = product.entry.executable;
-  if (executable.endsWith('.js')) return { command: process.execPath, args: [executable, ...args], cwd: ctx.cwd, env: ctx.env, signal: ctx.signal };
+  if (executable.endsWith('.js')) return { command: process.execPath, args: [executable, ...args], cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, cleanupAudit: 'always' };
   const commandName = path.basename(executable).replace(/\.(?:cmd|exe|com|bat)$/iu, '');
   const profile = Object.values(cliProfiles).find((candidate) => candidate.names.some((name) => name === commandName));
   if ((ctx.platform ?? process.platform) === 'win32' && profile && 'packageName' in profile) {
     const resolved = await resolveWindowsNpmCommand({ command: executable, packageName: profile.packageName,
       binName: profile.names[0], cwd: ctx.cwd, env: ctx.env });
-    return { command: resolved.command, args: [...resolved.argsPrefix, ...args], cwd: ctx.cwd, env: ctx.env, signal: ctx.signal };
+    return { command: resolved.command, args: [...resolved.argsPrefix, ...args], cwd: ctx.cwd, env: ctx.env, signal: ctx.signal, cleanupAudit: 'always' };
   }
   if (/\.(?:cmd|bat)$/iu.test(executable)) throw new Error('clientLauncherUnsupported');
-  return { command: executable, args, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal };
+  if (commandName === 'agy' || product.id === productId('antigravity', product.product, product.entry)) {
+    const trusted = product.availability === 'available' && product.nativeAuditImage && agyAuditCommand(args)
+      && sameNativeImage(product.nativeAuditImage, await agyNativeAuditImage(executable, ctx));
+    return { command: executable, args, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal,
+      cleanupAudit: trusted ? 'on-failure' : 'always' };
+  }
+  return { command: executable, args, cwd: ctx.cwd, env: ctx.env, signal: ctx.signal,
+    ...(product.availability !== 'available' ? { cleanupAudit: 'always' as const } : {}) };
 }
 
 /** Metadata binds the declared version and npm bin to this JS entry; native probes remain required. */
@@ -304,6 +339,29 @@ function grokManagementInterfaceConfirmed(help: string, listHelp: string): boole
   return hasJson && ['install', 'uninstall', 'enable', 'disable'].every((name) => commandNames.includes(name));
 }
 
+/** Preserve input order and wait for every launched probe, including failure cleanup. */
+async function settleDiscovery<T>(tasks: readonly Promise<T>[]): Promise<T[]> {
+  const settled = await Promise.allSettled(tasks);
+  // An earlier cancellation must not hide a sibling's unconfirmed cleanup.
+  const cleanupFailure = settled.find((item) => item.status === 'rejected'
+    && item.reason instanceof NativeCliError && item.reason.cleanupError);
+  if (cleanupFailure?.status === 'rejected') throw cleanupFailure.reason;
+  return settled.map((item) => {
+    if (item.status === 'rejected') throw item.reason;
+    return item.value;
+  });
+}
+
+const MAX_CONCURRENT_CANDIDATE_PROBES = 4;
+async function checkCandidates<T, R>(candidates: readonly T[], batchSize: number,
+  check: (candidate: T) => Promise<R>): Promise<R[]> {
+  const checked: R[] = [];
+  for (let start = 0; start < candidates.length; start += batchSize) {
+    checked.push(...await settleDiscovery(candidates.slice(start, start + batchSize).map(check)));
+  }
+  return checked;
+}
+
 async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext): Promise<DiscoveryResult> {
   const profile = cliProfiles[platform];
   const products: ProductInstallation[] = [];
@@ -323,6 +381,7 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
     const product = installation(platform, 'cli', entry, 'unknown', null, ['clientProbeFailed']);
     try {
       const invocation = await installationInvocation(product, ctx, ['--version']);
+      const auditImage = platform === 'antigravity' ? await agyNativeAuditImage(executable, ctx) : undefined;
       const isFirstCandidate = executable === candidates.paths[0];
       const budget = isFirstCandidate
         ? firstBudget
@@ -376,6 +435,9 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
         const compatible = platformVersionSupported(platform, version);
         product.availability = compatible ? 'available' : 'unsupported';
         product.reasonCodes = compatible ? [] : ['clientVersionUnsupported'];
+        if (compatible && auditImage && sameNativeImage(auditImage, await agyNativeAuditImage(executable, ctx))) {
+          product.nativeAuditImage = auditImage;
+        }
       }
     } catch (error) {
       rethrowFatalError(error);
@@ -385,19 +447,12 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
     }
     return { product };
   };
-  // Each Pi entry still proves its own identity, including the version-to-help fallback.
-  const batchSize = platform === 'pi' ? 2 : 1;
-  for (let start = 0; start < candidates.paths.length; start += batchSize) {
-    const batch = await Promise.allSettled(candidates.paths.slice(start, start + batchSize).map(checkCandidate));
-    // An earlier cancellation must not hide a sibling's unconfirmed cleanup.
-    const cleanupFailure = batch.find((item) => item.status === 'rejected'
-      && item.reason instanceof NativeCliError && item.reason.cleanupError);
-    if (cleanupFailure?.status === 'rejected') throw cleanupFailure.reason;
-    for (const item of batch) {
-      if (item.status === 'rejected') throw item.reason;
-      products.push(item.value.product);
-      if (item.value.failure) diagnostics.push(item.value.failure);
-    }
+  // A shared reserve is spent in PATH order; do not let concurrent candidates
+  // observe the same remaining budget. Keep Pi's existing narrower bound.
+  const batchSize = extraVersionBudgetMs > 0 ? 1 : platform === 'pi' ? 2 : MAX_CONCURRENT_CANDIDATE_PROBES;
+  for (const item of await checkCandidates(candidates.paths, batchSize, checkCandidate)) {
+    products.push(item.product);
+    if (item.failure) diagnostics.push(item.failure);
   }
   return result(platform, products, diagnostics);
 }
@@ -413,14 +468,13 @@ async function discoverCodex(ctx: ReadContext): Promise<DiscoveryResult> {
   const host = ctx.platform ?? process.platform;
   const arch = ctx.arch ?? process.arch;
   const env = ctx.env ?? process.env;
-  for (let index = 0; index < found.candidates.length; index += 1) {
-    const candidate = found.candidates[index]!;
+  const checkCandidate = async (candidate: typeof found.candidates[number]): Promise<ProductInstallation> => {
     const executable = candidate.manager.argsPrefix[0] ?? candidate.manager.command;
     const entry: HostEntry = { kind: 'cli', executable, configRoot: resolvePlatformConfigRoot('codex', ctx) };
     const product = installation('codex', candidate.manager.kind === 'app' ? 'app' : 'cli', entry, 'unknown', null, ['clientProbeFailed']);
     try {
       const args = [...candidate.manager.argsPrefix, '--version'];
-      const budget = resolveReadOnlyProbeBudget({ kind: 'first-version', platform: 'codex', isFirstCandidate: index === 0 }, host, arch, env);
+      const budget = resolveReadOnlyProbeBudget({ kind: 'first-version', platform: 'codex', isFirstCandidate: candidate === found.candidates[0] }, host, arch, env);
       const readVersion = async () => {
         let output: string;
         try {
@@ -441,8 +495,14 @@ async function discoverCodex(ctx: ReadContext): Promise<DiscoveryResult> {
       product.availability = platformVersionSupported('codex', version) ? 'available' : 'unsupported';
       product.reasonCodes = product.availability === 'available' ? [] : ['clientVersionUnsupported'];
     } catch (error) { rethrowFatalError(error); ctx.signal?.throwIfAborted(); }
-    products.push(product);
-  }
+    return product;
+  };
+  // Windows keeps the first candidate's retry and cancellation gate ahead of
+  // later launches; independent remaining candidates can share a probe batch.
+  const first = host === 'win32' ? found.candidates[0] : undefined;
+  if (first) products.push(await checkCandidate(first));
+  products.push(...await checkCandidates(found.candidates.slice(first ? 1 : 0),
+    MAX_CONCURRENT_CANDIDATE_PROBES, checkCandidate));
   for (const app of found.appsWithoutExecutable ?? []) {
     products.push(installation('codex', 'app', null, 'unsupported', null, ['clientInstallEntryUnavailable'], app));
   }
@@ -528,7 +588,7 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
         const canonicalBundle = await fs.realpath(bundle);
         product = appProduct(platform, canonicalBundle, ctx);
         installations.push(product);
-        const read = async (key: string) => (await probe(ctx, '/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist])).trim();
+        const read = async (key: string) => (await probe(ctx, '/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist], undefined, 'on-failure')).trim();
         const identity = await read('CFBundleIdentifier');
         if (platform === 'cursor' && identity !== 'com.todesktop.230313mzl4w4u92'
           || platform === 'opencode' && identity !== 'ai.opencode.desktop') { installations.pop(); continue; }
@@ -537,8 +597,8 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
           // The official App is distributed into Applications. Validate the
           // sealed Google application, rather than treating a display name as identity.
           product.reasonCodes = ['appIdentityUnconfirmed'];
-          await probe(ctx, '/usr/bin/codesign', ['--verify', '--strict', '-R=anchor apple generic and certificate leaf[subject.O] = "Google LLC"', canonicalBundle]);
-          const signature = await probe(ctx, '/usr/bin/codesign', ['--display', '--verbose=2', canonicalBundle]);
+          await probe(ctx, '/usr/bin/codesign', ['--verify', '--strict', '-R=anchor apple generic and certificate leaf[subject.O] = "Google LLC"', canonicalBundle], undefined, 'on-failure');
+          const signature = await probe(ctx, '/usr/bin/codesign', ['--display', '--verbose=2', canonicalBundle], undefined, 'on-failure');
           if (!/Authority=Developer ID Application: Google LLC \(/u.test(signature)
             || !signature.split(/\r?\n/u).includes(`Identifier=${identity}`)) continue;
           product.availability = 'available'; product.reasonCodes = [];
@@ -648,12 +708,13 @@ async function discoverPlatformUncached(platform: PlatformTarget, ctx: ReadConte
       return result(platform, [installation(platform, 'generic', entry, 'notApplicable', null, ['clientNotApplicable'])], []);
     }
     if (platform === 'codex') return await discoverCodex(ctx);
-    const cli = await discoverCli(platform, ctx);
     if (platform === 'cursor' || platform === 'antigravity' || platform === 'opencode') {
-      const app = await discoverApps(platform, ctx);
-      return result(platform, [...cli.installations, ...app.installations], [...cli.diagnostics, ...app.diagnostics]);
+      const [cli, app] = await settleDiscovery<Pick<DiscoveryResult, 'installations' | 'diagnostics'>>([
+        discoverCli(platform, ctx), discoverApps(platform, ctx),
+      ]);
+      return result(platform, [...cli!.installations, ...app!.installations], [...cli!.diagnostics, ...app!.diagnostics]);
     }
-    return cli;
+    return await discoverCli(platform, ctx);
   } catch (error) {
     rethrowFatalError(error);
     ctx.signal?.throwIfAborted();
@@ -663,20 +724,13 @@ async function discoverPlatformUncached(platform: PlatformTarget, ctx: ReadConte
 export async function discoverPlatforms(ctx: ReadContext,
   onTargetProbed?: (completed: number, total: number, target: PlatformTarget) => void): Promise<DiscoveryResult[]> {
   let completed = 0;
-  let settled = false;
-  try {
-    return await Promise.all(PLATFORM_TARGETS.map(async (platform) => {
-      const result = await discoverPlatform(platform, ctx);
-      completed += 1;
-      if (!settled) {
-        try { onTargetProbed?.(completed, PLATFORM_TARGETS.length, platform); }
-        catch { /* progress observers cannot fail discovery */ }
-      }
-      return result;
-    }));
-  } finally {
-    settled = true;
-  }
+  return settleDiscovery(PLATFORM_TARGETS.map(async (platform) => {
+    const result = await discoverPlatform(platform, ctx);
+    completed += 1;
+    try { onTargetProbed?.(completed, PLATFORM_TARGETS.length, platform); }
+    catch { /* progress observers cannot fail discovery */ }
+    return result;
+  }));
 }
 export function targetAvailabilityViews(discovery: readonly DiscoveryResult[], selected: readonly PlatformTarget[]): TargetAvailabilityView[] {
   return discovery.map((item) => ({ ...item, id: item.platform, displayName: TARGET_DISPLAY_NAMES[item.platform], selected: selected.includes(item.platform),

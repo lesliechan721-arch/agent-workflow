@@ -306,7 +306,8 @@ export async function inspectCatalogSourceImpact(options: {
   sourcePrimary?: boolean;
   primaryChange?: CatalogSourcePrimaryChange;
   mode: 'none' | 'remove' | 'identityChange' | 'generation';
-  currentManifest?: CatalogManifestV7;
+  /** null records an unreadable Active already checked in this observation. */
+  currentManifest?: CatalogManifestV7 | null;
   candidateManifest?: CatalogManifestV7;
   inventory?: CatalogSourceReferenceInventory;
 }): Promise<CatalogSourceImpact> {
@@ -358,8 +359,8 @@ export async function inspectCatalogSourceImpact(options: {
         },
     }));
   let currentManifest = options.currentManifest;
-  let currentManifestUnavailable = false;
-  if (options.mode === 'generation' && !currentManifest) {
+  let currentManifestUnavailable = currentManifest === null;
+  if (options.mode === 'generation' && currentManifest === undefined) {
     try {
       const active = (await readCatalogGenerationState(env)).sources[options.sourceId]?.active;
       if (active) {

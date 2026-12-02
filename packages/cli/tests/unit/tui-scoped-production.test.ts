@@ -802,6 +802,10 @@ describe('scoped TUI production reads', () => {
     const refreshPreviews = recoveryCoordinator.refreshRecoveryNativePreviews;
     vi.spyOn(recoveryCoordinator, 'refreshRecoveryNativePreviews').mockImplementation(async (...args) => {
       refresh = true;
+      // With unchanged evidence a multi-scope seal can now be reprojected
+      // without another adapter call. Exercise the required fresh read after
+      // an intervening opaque-effect invalidation, where cancellation matters.
+      args[4]?.invalidateAll();
       return refreshPreviews(...args);
     });
     const adapter = getAgentPluginAdapter('codex');

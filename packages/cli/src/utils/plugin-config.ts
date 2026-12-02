@@ -26,6 +26,7 @@ import {
   type PluginConfigValidationIssue,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
+import type { CatalogPreparationReadScope } from './catalog-operation-context.js';
 import type {
   CliConfigPromptOptions,
   CliConfigPromptSchema,
@@ -1439,6 +1440,7 @@ export async function resolveEffectivePluginConfig(options: {
   sourceId?: string; sourceIdentity?: string; logicalIdentity?: string; pluginName?: string;
   manifest: NormalizedPluginManifest; platform?: PlatformTarget; targetScope?: Scope; context?: Scope;
   cwd: string; env?: NodeJS.ProcessEnv; referencePlugins?: readonly PluginMeta[];
+  catalogReadScope?: CatalogPreparationReadScope;
   referenceContext?: PluginConfigReferenceContext;
 }): Promise<ResolvedEffectivePluginConfig> {
   const workContext = options.context ? await resolveWorkContext({ cwd: options.cwd, context: options.context }) : undefined;

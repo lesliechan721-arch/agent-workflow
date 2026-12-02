@@ -52,6 +52,7 @@ const realAdapters = new Map(registry.getAgentPluginAdapters().map((adapter) => 
 export function installNativeTestDiscovery(options: {
   platforms?: readonly PlatformName[];
   executable?: string;
+  onDiscover?: () => void;
 } = {}): { restore(): void } {
   const platforms = new Set(options.platforms ?? NATIVE_PLATFORM_TARGETS);
   const adapters = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
@@ -59,6 +60,7 @@ export function installNativeTestDiscovery(options: {
     if (!platforms.has(platform as PlatformName)) return adapter;
     return { ...adapter,
       async discover(ctx: ReadContext) {
+        options.onDiscover?.();
         const versions: Record<PlatformName, string> = { codex: '0.167.0', claude: '2.1.292', cursor: '2026.11.05-86047df',
           antigravity: '1.3.4', opencode: '2.2.6', pi: '1.5.0', copilot: '1.0.95', grok: '1.0.77' };
         return { platform, availability: 'available' as const, diagnostics: [], installations: [{

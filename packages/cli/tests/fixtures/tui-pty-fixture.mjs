@@ -297,12 +297,16 @@ const controller = new TuiController({
     ? async (request) => {
         record({ type: 'scoped-prepare', scope: request.scope, command: request.command ?? 'sync', selectors: request.selectors });
         return { kind: 'recovery', scope: request.scope, plan: {
-          receipt: { ...scopedReceipt, scope: request.scope },
+          receipt: { ...scopedReceipt, scope: request.scope }, options: request,
           plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
           changes: ['精确同步所选插件与工具'], warnings: [], context: { dispose: async () => {} },
-          nativeGroups: [{ preview: { codexReconcilePlans: [{ review: {
-            requiresConfirmation: true, sharedImpact: { warning: '共享原生内容可能影响其他项目。' },
-          } }] } }], portableGroups: [],
+          nativeGroups: [{ preview: { operationPlan: { planFingerprint: 'sha256:shared-review', actions: [], deploymentPlans: [{
+            binding: { id: 'shared-demo', platform: 'codex', plugin: { pluginId: 'official/agent-lab' },
+              scope: { kind: request.scope }, consumers: [] },
+            effects: [{ id: 'refresh', physicalKey: 'shared', kind: 'refresh', componentIds: [] }],
+            expected: { components: [], unmet: [], omitted: [] }, projections: [],
+            evidence: { layout: { packageRoot: '/package/demo' }, sharedReferences: 'present', ownership: [] },
+          }] } } }], portableGroups: [],
         } };
       }
     : scenario === 'native-install'

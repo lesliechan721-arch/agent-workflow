@@ -4,14 +4,14 @@ import fs from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/index.js';
-import { setTargets } from '../../src/intent/deployment-preferences.js';
+import { createEmptyPreferences, setTargets, writePreferences } from '../../src/intent/deployment-preferences.js';
 import { executeRecovery, executeRecoveryPreApply, prepareRecovery } from '../../src/recovery/coordinator.js';
 import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
-import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
+import { readPluginConfigStore, resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { applyPluginConfig, preparePluginConfigApply, disposePluginConfigApply } from '../../src/utils/plugin-config-write.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
@@ -24,6 +24,8 @@ import { getDeploymentLayout } from '../../src/platforms/layout.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
 import { effectsForPlan } from '../../src/commands/public-lifecycle.js';
+import { createCliExecutionContext } from '../../src/commands/runtime.js';
+import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 
 const targets = ['antigravity', 'cursor', 'opencode', 'pi', 'generic'] as const;
 type FixtureTarget = (typeof targets)[number];
@@ -32,7 +34,7 @@ afterEach(async () => {
   await Promise.all(sessions.splice(0).map((session) => session.dispose()));
 });
 
-async function fixture(platforms: FixtureTarget[], dependency = false, options: { trustedPi?: boolean } = {}) {
+async function fixture(platforms: FixtureTarget[], dependency = false, options: { trustedPi?: boolean; requiredValue?: boolean } = {}) {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = isolation.layout.fixtureCwd;
   const env = isolation.env;
@@ -99,7 +101,8 @@ async function fixture(platforms: FixtureTarget[], dependency = false, options: 
       manifest.skills = './skills';
       delete manifest.extensions;
       manifest.scripts = { preApply: { path: './scripts/pre-apply.mjs' } };
-      manifest.config = { schemaVersion: 5, fields: { value: { type: 'number', default: 7 } },
+      manifest.config = { schemaVersion: 5, fields: { value: { type: 'number', default: 7 },
+        ...(options.requiredValue ? { requiredValue: { type: 'string', required: true } } : {}) },
         platforms: Object.fromEntries(platforms.map((platform) => [platform, {
           fields: { value: { type: 'string', default: `default-${platform}` } },
         }])) };
@@ -152,6 +155,179 @@ async function fixture(platforms: FixtureTarget[], dependency = false, options: 
 }
 
 describe('Native and generic preApply execution', () => {
+  it('shows the installed Portable target and its hook when reviewing a configuration change in the TUI', async () => {
+    const f = await fixture(['generic']);
+    expect((await f.run(['install', 'team/demo', '--scope', 'project', '--yes'])).exitCode).toBe(0);
+    await writePluginConfigStore({ ...f.store, platform: 'generic', values: { value: 'old' } });
+    const tui = createTuiControllerDependencies(createCliExecutionContext({
+      cwd: f.cwd, env: f.env, nativeCliRunner: f.runtime().nativeCliRunner, interactive: false,
+    }));
+    const review = await tui.captureEvidence({ kind: 'configSave', pluginId: 'team/demo', scope: 'user',
+      context: 'project', platform: 'generic', apply: true, updates: { value: 'new' },
+      changes: [{ key: 'value', title: 'value', before: 'old', after: 'new' }] });
+    expect(review.config?.noEffectiveChange).not.toBe(true);
+    expect(review.config?.affectedTargets).toEqual([{ pluginName: 'demo', platform: 'generic', scope: 'project' }]);
+    expect(review.config?.preApplyAuthorization).toContainEqual(expect.objectContaining({
+      pluginId: 'team/demo', platform: 'generic', scope: 'project',
+    }));
+  });
+  // Test Value Gate: a structurally invalid layer must not hide any installed
+  // Portable consumer or its preApply scope in either TUI preparation path.
+  it.each(['fresh', 'session'] as const)('keeps Portable impact and hook authorization in %s Review for damaged JSON', async (mode) => {
+    const f = await fixture(['generic']);
+    expect((await f.run(['install', 'team/demo', '--scope', 'project', '--yes'])).exitCode).toBe(0);
+    const storePath = resolvePluginConfigStorePath(f.store);
+    await fs.outputFile(storePath, '{invalid json');
+    const tui = createTuiControllerDependencies(createCliExecutionContext({
+      cwd: f.cwd, env: f.env, nativeCliRunner: f.runtime().nativeCliRunner, interactive: false,
+    }));
+    const signal = new AbortController().signal;
+    await tui.loadStatus(signal);
+    const review = (intent: Parameters<typeof tui.captureEvidence>[0]) => mode === 'session'
+      ? tui.prepareReviewEvidence!(intent, signal, () => undefined)
+      : tui.captureEvidence(intent);
+    const before = await f.events();
+    const save = { kind: 'configSave', pluginId: 'team/demo', scope: 'user', context: 'project',
+      platform: 'generic', apply: true, updates: { value: 'new' },
+      changes: [{ key: 'value', title: 'value', before: 'old', after: 'new' }] } as const;
+    const reset = await review({ kind: 'configReset', pluginId: 'team/demo', scope: 'user', context: 'project', platform: 'generic' });
+    const saveEvidence = await review({ ...save, changes: [...save.changes] });
+    const batchEvidence = await review({ kind: 'configSaveBatch', pluginId: 'team/demo', context: 'project', apply: true,
+      groups: [{ scope: 'user', platform: 'generic', updates: { value: 'new' }, changes: [...save.changes] }] });
+    expect.soft(reset.config).toMatchObject({ impactState: 'unknown',
+      affectedTargets: [{ platform: 'generic', scope: 'project' }] });
+    for (const config of [saveEvidence.config, batchEvidence.configBatch?.groups[0]?.config]) {
+      expect.soft(config).toMatchObject({ impactState: 'unknown',
+        affectedTargets: [{ pluginName: 'demo', platform: 'generic', scope: 'project' }],
+        preApplyAuthorization: [expect.objectContaining({ pluginId: 'team/demo', platform: 'generic', scope: 'project' })] });
+    }
+    // Reset is save-only in the TUI. Showing impact cannot grant script authorization.
+    expect(reset.config?.preApplyAuthorization).toBeUndefined();
+    expect(await f.events()).toEqual(before);
+    expect(await fs.readFile(storePath, 'utf8')).toBe('{invalid json');
+  }, 30_000);
+
+  // Test Value Gate: the first page read after a successful TUI apply must not
+  // contradict new external requirements, exclusions, or the saved config.
+  it.each(['intent', 'exclusion', 'config'] as const)('reads externally changed %s on the first TUI refresh after apply', async (change) => {
+    const f = await fixture(['opencode'], change === 'intent', { requiredValue: change === 'config' });
+    const pluginId = f.plugin.pluginId!;
+    if (change === 'config') await writePluginConfigStore({ ...f.store, values: { requiredValue: 'initial' } });
+    const installed = await f.run(['install', pluginId, '--scope', 'project', '--yes']);
+    expect(installed.exitCode, JSON.stringify(installed.value)).toBe(0);
+    const tui = createTuiControllerDependencies(createCliExecutionContext({
+      cwd: f.cwd, env: f.env, nativeCliRunner: f.runtime().nativeCliRunner, interactive: false,
+    }));
+    const signal = new AbortController().signal;
+    await tui.loadStatus(signal);
+    const intent = { kind: 'configSave', pluginId, scope: 'user', context: 'project',
+      platform: 'opencode', apply: true, updates: { value: 'applied' } } as const;
+    const evidence = await tui.captureEvidence(intent);
+    const applied = await tui.executeIntent(intent, evidence);
+    expect(applied, JSON.stringify(applied)).toMatchObject({ configWrite: 'succeeded', apply: { state: 'succeeded' } });
+
+    if (change === 'intent') {
+      const other = await f.run(['install', 'team/independent', '--scope', 'project', '--yes']);
+      expect(other.exitCode, JSON.stringify(other.value)).toBe(0);
+    } else if (change === 'exclusion') {
+      await writePreferences({ ...f.store }, {
+        ...createEmptyPreferences(), targets: ['opencode'], exclusions: [{ plugin: pluginId, target: 'opencode' }],
+      });
+    } else {
+      await writePluginConfigStore({ ...f.store, values: {} });
+    }
+    const status = (await tui.loadStatus(signal)).scopedRecovery!.project!;
+    if (change === 'intent') {
+      expect(status.existingTargets).toContainEqual(expect.objectContaining({ pluginId: 'team/independent',
+        agent: 'opencode', scope: 'project' }));
+    } else {
+      const target = status.inventory!.find((entry) => entry.pluginId === pluginId)!.targetResults
+        .find((entry) => entry.agent === 'opencode' && entry.scope === 'project');
+      if (change === 'exclusion') expect(target).toMatchObject({ satisfaction: 'excluded' });
+      else expect(target).toMatchObject({ blockers: expect.arrayContaining([expect.objectContaining({ code: 'requiredConfigMissing' })]) });
+    }
+  }, 30_000);
+
+  // Test Value Gate: a broken saved value can hide Portable hooks from ordinary preparation.
+  // An unconfirmed repair must preserve its bytes; a confirmed repair must deliver its new value.
+  it('confirms the existing Generic project hook before repairing an invalid profile', async () => {
+    const f = await fixture(['generic']);
+    expect((await f.run(['install', 'team/demo', '--scope', 'project', '--yes'])).exitCode).toBe(0);
+    await writePluginConfigStore({ ...f.store, platform: 'generic', values: { value: 999 } });
+    const args = ['config', 'set', 'team/demo', 'value', '--context', 'project', '--platform', 'generic',
+      '--value-json', '"repaired"', '--apply'];
+    const before = await f.events();
+    const denied = await f.run(args);
+    expect(denied.value, JSON.stringify(denied.value)).toMatchObject({ status: 'blocked', data: { confirmation: {
+      required: true, provided: false, effects: expect.arrayContaining([expect.objectContaining({ code: 'runPreApply',
+        subject: { pluginId: 'team/demo', target: 'generic', scope: 'project' } })]),
+    } } });
+    expect((await readPluginConfigStore({ ...f.store, platform: 'generic' })).values).toEqual({ value: 999 });
+    expect(await f.events()).toEqual(before);
+    const repaired = await f.run([...args, '--yes']);
+    expect(repaired.exitCode, JSON.stringify(repaired.value)).toBe(0);
+    expect(repaired.value).toMatchObject({ status: 'success', data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } });
+    const events = await f.events();
+    expect(events).toHaveLength(before.length + 1);
+    expect(events.at(-1)).toMatchObject({ target: { platform: 'generic', scope: 'project' }, config: { values: { value: 'repaired' } } });
+  }, 30_000);
+
+  // Test Value Gate: repairing missing required configuration still requires hook confirmation,
+  // but the old missing value must not prevent a valid repair of an existing deployment.
+  it('confirms the Generic project hook before filling a missing required value', async () => {
+    const f = await fixture(['generic'], false, { requiredValue: true });
+    await writePluginConfigStore({ ...f.store, values: { requiredValue: 'initial' } });
+    const installed = await f.run(['install', 'team/demo', '--scope', 'project', '--yes']);
+    expect(installed.exitCode, JSON.stringify(installed.value)).toBe(0);
+    expect((await f.run(['config', 'reset', 'team/demo', '--yes'])).exitCode).toBe(0);
+    const args = ['config', 'set', 'team/demo', 'requiredValue', '--context', 'project',
+      '--value-json', '"repaired"', '--apply'];
+    const before = await f.events();
+    const denied = await f.run(args);
+    expect(denied.value, JSON.stringify(denied.value)).toMatchObject({ status: 'blocked', data: { confirmation: {
+      required: true, provided: false, effects: expect.arrayContaining([expect.objectContaining({ code: 'runPreApply',
+        subject: { pluginId: 'team/demo', target: 'generic', scope: 'project' } })]),
+    } } });
+    expect((await readPluginConfigStore(f.store)).values).toEqual({});
+    expect(await f.events()).toEqual(before);
+    const repaired = await f.run([...args, '--yes']);
+    expect(repaired.exitCode, JSON.stringify(repaired.value)).toBe(0);
+    expect(repaired.value).toMatchObject({ status: 'success', data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } });
+    const events = await f.events();
+    expect(events).toHaveLength(before.length + 1);
+    expect(events.at(-1)).toMatchObject({ target: { platform: 'generic', scope: 'project' },
+      config: { values: { requiredValue: 'repaired' } } });
+  }, 30_000);
+
+  // Test Value Gate: an explicit reset can recover an unreadable store using schema defaults;
+  // Unconfirmed reset leaves damaged bytes untouched; confirmed reset still authorizes the hook.
+  it('confirms the Generic project hook before resetting unreadable JSON', async () => {
+    const f = await fixture(['generic']);
+    const installed = await f.run(['install', 'team/demo', '--scope', 'project', '--yes']);
+    expect(installed.exitCode, JSON.stringify(installed.value)).toBe(0);
+    const storePath = resolvePluginConfigStorePath(f.store);
+    await fs.outputFile(storePath, '{invalid json');
+    const args = ['config', 'reset', 'team/demo', '--context', 'project', '--apply'];
+    const before = await f.events();
+    const denied = await f.run(args);
+    expect(denied.value, JSON.stringify(denied.value)).toMatchObject({ status: 'blocked', data: { confirmation: {
+      required: true, provided: false, effects: expect.arrayContaining([expect.objectContaining({ code: 'deletePluginConfig' })]),
+    } } });
+    expect(await fs.readFile(storePath, 'utf8')).toBe('{invalid json');
+    expect(await f.events()).toEqual(before);
+    const repaired = await f.run([...args, '--yes']);
+    expect(repaired.exitCode, JSON.stringify(repaired.value)).toBe(0);
+    expect(repaired.value).toMatchObject({ status: 'success', data: { configWrite: 'succeeded', apply: { state: 'succeeded' } } });
+    expect(repaired.value.data.confirmation).toMatchObject({ provided: true, effects: expect.arrayContaining([
+      expect.objectContaining({ code: 'runPreApply', subject: { pluginId: 'team/demo', target: 'generic', scope: 'project' } }),
+    ]) });
+    expect(await fs.pathExists(storePath)).toBe(false);
+    const events = await f.events();
+    expect(events).toHaveLength(before.length + 1);
+    expect(events.at(-1)).toMatchObject({ target: { platform: 'generic', scope: 'project' },
+      config: { values: { value: 'default-generic' } } });
+  }, 30_000);
+
   // Test Value Gate: each target must use its compiled profile, require explicit script authorization,
   // and run the real process once after Review without allowing status to repeat it.
   it.each(targets)('authorizes %s and runs its actual platform profile once', async (platform) => {

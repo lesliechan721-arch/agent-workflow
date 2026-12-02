@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import fs from 'fs-extra';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
-import { discoverPlatforms, discoverPlatform, resolvePlatformConfigRoot, selectNativeProduct, type ReadContext } from '../../src/platforms/discovery.js';
+import { discoverPlatforms, discoverPlatform, installationInvocation, resolvePlatformConfigRoot, selectNativeProduct, type ReadContext } from '../../src/platforms/discovery.js';
 import { DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS } from '../../src/constants.js';
 import { targetsList, targetsSet } from '../../src/commands/targets-command.js';
 import { createEmptyPreferences, observePreferences, writePreferences } from '../../src/intent/deployment-preferences.js';
@@ -295,6 +295,86 @@ describe('read-only target discovery and production selection', () => {
     }
   });
 
+  // A later faster candidate must not displace the first usable PATH entry.
+  // Hold the external probes open to measure the concurrency bound, independent of host timing.
+  it.runIf(process.platform !== 'win32').each(['claude', 'codex'] as const)('discovers independent %s entries concurrently in PATH order', async (platform) => {
+    const ctx = await fixture();
+    const entries = await Promise.all([0, 1, 2, 3, 4].map(async (index) => {
+      const file = path.join(ctx.cwd, `bin-${index}`, platform);
+      await fs.outputFile(file, 'controlled probe boundary', { mode: 0o755 });
+      return fs.realpath(file);
+    }));
+    ctx.env = { ...ctx.env, PATH: entries.map((entry) => path.dirname(entry)).join(':') };
+    const gates = entries.map(() => Promise.withResolvers<void>());
+    let active = 0;
+    let peak = 0;
+    const started: string[] = [];
+    const completed: string[] = [];
+    const pending = discoverPlatform(platform, { ...ctx, runner: async ({ command }) => {
+      const index = entries.indexOf(command);
+      started.push(command);
+      peak = Math.max(peak, ++active);
+      await gates[index]!.promise;
+      active--;
+      completed.push(command);
+      return { exitCode: 0, stdout: platform === 'codex' ? `codex-cli 0.${167 + index}.0`
+        : `2.1.${317 + index} (Claude Code)`, stderr: '' };
+    } });
+    try {
+      await vi.waitFor(() => expect(started.length).toBeGreaterThan(1));
+      expect(peak).toBeLessThanOrEqual(4);
+      for (const gate of gates.slice(1)) gate.resolve();
+      await vi.waitFor(() => expect(completed.length).toBeGreaterThan(0));
+      expect(completed).not.toContain(entries[0]);
+    } finally {
+      for (const gate of gates) gate.resolve();
+      await pending;
+    }
+    const found = await pending;
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(found.installations).toMatchObject(entries.map((executable) => ({ entry: { executable }, availability: 'available' })));
+    expect(selectNativeProduct(found.installations)?.entry).toMatchObject({ executable: entries[0] });
+  });
+
+  // CLI and App observations are independent; a cancelled CLI must not hide
+  // an already-started App probe's unconfirmed process cleanup.
+  it.runIf(process.platform !== 'win32')('awaits concurrent CLI and App discovery and prioritizes cleanup failure', async () => {
+    const ctx = await fixture();
+    await executable(ctx, 'cursor-agent');
+    const apps = path.join(ctx.cwd, 'Applications');
+    await fs.outputFile(path.join(apps, 'Cursor.app', 'Contents', 'Info.plist'), '<plist/>');
+    const abort = new AbortController();
+    const cli = Promise.withResolvers<void>();
+    const app = Promise.withResolvers<void>();
+    const cleanupError = new Error('cleanup unconfirmed');
+    const started: string[] = [];
+    let settled = false;
+    const pending = discoverPlatform('cursor', { ...ctx, platform: 'darwin', macApplicationsDirectories: [apps],
+      signal: abort.signal, runner: async (invocation) => {
+        if (invocation.command === '/usr/bin/plutil') {
+          started.push('app');
+          await app.promise;
+          throw new NativeCliError({ invocation, reason: 'aborted', exitCode: 1, stdout: '', stderr: '', cleanupError });
+        }
+        started.push('cli');
+        await cli.promise;
+        throw abort.signal.reason;
+      } }).catch((error: unknown) => error).finally(() => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(started).toEqual(expect.arrayContaining(['cli', 'app'])));
+      abort.abort();
+      cli.resolve();
+      await setImmediate();
+      expect(settled).toBe(false);
+    } finally {
+      abort.abort();
+      cli.resolve();
+      app.resolve();
+      await pending;
+    }
+    expect(await pending).toMatchObject({ name: 'NativeCliError', cleanupError });
+  });
+
   // Test Value Gate: a same-name executable is not sufficient product identity.
   it('does not accept an unrelated same-name executable with a plausible version', async () => {
     const ctx = await fixture(); await executable(ctx, 'copilot');
@@ -497,6 +577,65 @@ describe('read-only target discovery and production selection', () => {
     expect(calls.map(({ args, timeoutMs }) => [args.at(-1), timeoutMs])).toEqual([
       ['--version', 10_000], ['--help', DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS],
     ]);
+  });
+
+  // A successful probe alone must not authorize script launchers or a replaced binary.
+  it.each([
+    { name: 'native ELF', host: 'linux', header: '7f454c46', audit: 'on-failure' },
+    { name: 'native Mach-O', host: 'darwin', header: 'cffaedfe', audit: 'on-failure' },
+    { name: 'shell shim', host: 'linux', header: '23212f62', audit: 'always' },
+    { name: 'unrecognized binary', host: 'linux', header: '00000000', audit: 'always' },
+    { name: 'Windows', host: 'win32', header: '4d5a0000', audit: 'always' },
+  ] as const)('limits agy management cleanup audit for $name', async ({ host, header, audit }) => {
+    const ctx = await fixture();
+    ctx.platform = host;
+    if (host === 'win32') ctx.env = { ...ctx.env, USERPROFILE: 'C:\\Users\\qualification' };
+    ctx.macApplicationsDirectories = [];
+    ctx.windowsApplicationsDirectories = [];
+    ctx.linuxDesktopDirectories = [];
+    ctx.discoveryCache = new Map();
+    const file = path.join(ctx.env!.PATH!, host === 'win32' ? 'agy.exe' : 'agy');
+    await fs.outputFile(file, Buffer.from(header + '000000000000', 'hex'), { mode: 0o755 });
+    const calls: NativeCliInvocation[] = [];
+    ctx.runner = async (invocation) => {
+      calls.push(invocation);
+      return { exitCode: 0, stdout: invocation.args[0] === '--version' ? '1.3.4' : 'Antigravity CLI', stderr: '' };
+    };
+    const product = selectNativeProduct((await discoverPlatform('antigravity', ctx)).installations)!;
+    expect(product.availability).toBe('available');
+    expect(calls.map(({ args, cleanupAudit }) => [args, cleanupAudit])).toEqual([
+      [['--version'], 'always'], [['--help'], 'always'],
+    ]);
+    const packageRoot = path.join(ctx.cwd, 'package');
+    for (const args of [['plugin', 'list', '--json'], ['plugin', 'install', packageRoot], ['plugin', 'enable', 'test-package']]) {
+      expect((await installationInvocation(product, ctx, args)).cleanupAudit).toBe(audit);
+    }
+    for (const args of [['--version'], ['--help'], ['plugin', 'list'], ['plugin', 'disable', 'test-package'],
+      ['plugin', 'install', 'remote-url'], ['plugin', 'enable', 'test-package', '--extra']]) {
+      expect((await installationInvocation(product, ctx, args)).cleanupAudit).toBe('always');
+    }
+    // A native image replaced since its identity probe has no matching authorization.
+    await fs.appendFile(file, Buffer.from('replaced'));
+    expect((await installationInvocation(product, ctx, ['plugin', 'list', '--json'])).cleanupAudit).toBe('always');
+  });
+
+  it('does not authorize agy with an unconfirmed identity or an image changed during its probe', async () => {
+    const ctx = await fixture();
+    ctx.linuxDesktopDirectories = [];
+    const file = path.join(ctx.env!.PATH!, 'agy');
+    await fs.outputFile(file, Buffer.from('7f454c4600000000', 'hex'), { mode: 0o755 });
+    ctx.runner = async () => ({ exitCode: 0, stdout: '1.3.4 unrelated tool', stderr: '' });
+    const unknown = (await discoverPlatform('antigravity', ctx)).installations[0]!;
+    expect(unknown.availability).toBe('unknown');
+    expect((await installationInvocation(unknown, ctx, ['plugin', 'list', '--json'])).cleanupAudit).toBe('always');
+
+    ctx.runner = async () => {
+      await fs.appendFile(file, 'new image');
+      return { exitCode: 0, stdout: 'Antigravity CLI 1.3.4', stderr: '' };
+    };
+    const available = selectNativeProduct((await discoverPlatform('antigravity', ctx)).installations)!;
+    expect(available.availability).toBe('available');
+    expect((await installationInvocation(available, ctx, ['plugin', 'list', '--json'])).cleanupAudit).toBe('always');
   });
 
   // Test Value Gate: a slow native version must still prove identity before

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { mapInstallReads, runInstallTasks, type InstallAdmission, type InstallTask, type InstallTaskProgress } from '../recovery/install-concurrency.js';
 export type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import { withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
+import { LockedPreparedExecution, type PreparedRebuildGroup } from '../recovery/locked-prepared-execution.js';
 import { RebuildInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 
@@ -39,7 +40,7 @@ import { resolveArtifactRenderConfig } from '../utils/artifact-renderer.js';
 import { configIssueDiagnostic, configReadDiagnostic } from '../utils/plugin-config-diagnostics.js';
 import type { RecoveryDiagnostic } from '../recovery/receipt.js';
 import { reportCliPhase } from '../output/model.js';
-import { withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, awHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import {
   catalogGenerationErrorCode,
   isOfflineCleanupCatalogGenerationError,
@@ -49,7 +50,9 @@ import type { CatalogGenerationServiceRuntime } from '../utils/catalog-generatio
 import {
   CatalogPreparationReadScope,
   catalogOperationBindingsMatch,
+  recheckCatalogClosureForCommit,
   resolveCatalogOperationContext,
+  selectCatalogOperationContext,
   type CatalogOperationContext,
 } from '../utils/catalog-operation-context.js';
 import { sanitizeCatalogSourceErrorMessage } from '../utils/catalog-public-error.js';
@@ -65,15 +68,9 @@ import {
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { readCodexConfigFile } from '../utils/codex-config.js';
 import {
-  previewCodexManager,
   resolveCodexManager,
   resolveCodexOperationConsumer,
-  type CodexManagerPreview,
 } from '../utils/codex-manager.js';
-import { createCodexNativeObservationSession } from '../utils/codex-native-observation.js';
-import {
-  type CodexReconcilePlan
-} from '../utils/codex-reconciler.js';
 import { isCanonicalCodexMarketplaceRegistration } from '../utils/codex-shared-native.js';
 import { analyzeCodexSurface } from '../utils/codex-surface-analysis.js';
 import {
@@ -149,13 +146,10 @@ import type { CleanupCommandOptions, UninstallCommandOptions } from './options.j
 import { deploymentConfirmationEffects } from './deployment-confirmation.js';
 import {
   assertNoClaudeUnboundNativeNameCollision,
-  CodexActivationPostcheckError,
   createRebuildIntegration,
   disposePreparedPlatformRebuildSession,
-  executeCodexReconcileActivations,
   inspectNativeMarketplaceRegistration,
   isNativeActivationOnlyTarget,
-  postcheckCodexReconcileActivations,
   recordPreparedGrokOfflineRuleRemoval,
   recordPreparedOfflinePermissionRemoval,
   recordPreparedPermissionWrite,
@@ -182,16 +176,45 @@ import {
 
 // A read scope belongs to one Review or its independent locked recheck.
 const nativePreparationReads = new WeakMap<CatalogPreparationReadScope, {
-  plugins: Map<string, Promise<PluginMeta>>;
   inventories: Map<typeof inventoryCatalogSourceReferences, Map<string, Promise<CatalogSourceReferenceInventory>>>;
 }>();
+
+const lockedPreWriteInventories = new WeakMap<
+  AwHomeMutationToken,
+  { epoch: number; admissionGen: number; entries: Map<string, Promise<CatalogSourceReferenceInventory>> }
+>();
+
+function readSharedLockedPreWriteInventory(
+  token: AwHomeMutationToken | undefined,
+  admissionGen: number,
+  key: string,
+  read: () => Promise<CatalogSourceReferenceInventory>,
+): Promise<CatalogSourceReferenceInventory> {
+  if (!token) return read();
+  const epoch = awHomeMutationEpoch(token);
+  let bucket = lockedPreWriteInventories.get(token);
+  if (!bucket || bucket.epoch !== epoch || bucket.admissionGen !== admissionGen) {
+    bucket = { epoch, admissionGen, entries: new Map() };
+    lockedPreWriteInventories.set(token, bucket);
+  }
+  let pending = bucket.entries.get(key);
+  if (!pending) {
+    const activeBucket = bucket;
+    pending = read().catch((error) => {
+      if (activeBucket.entries.get(key) === pending) activeBucket.entries.delete(key);
+      throw error;
+    });
+    bucket.entries.set(key, pending);
+  }
+  return pending;
+}
 
 function preparationReads(runtime?: RebuildCommandRuntime) {
   const scope = runtime?.catalogReadScope;
   if (!scope || !runtime.previewOperationPlan || !runtime.batchInstallPlatform) return;
   let reads = nativePreparationReads.get(scope);
   if (!reads) {
-    reads = { plugins: new Map(), inventories: new Map() };
+    reads = { inventories: new Map() };
     nativePreparationReads.set(scope, reads);
   }
   return reads;
@@ -206,7 +229,19 @@ export interface NativeExecutionInput {
 }
 
 export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
+  /** Opt in only for a preparation immediately followed by execution under this lease. */
+  prepareLockedExecution?: boolean;
+  /** Single selected sync prepared directly inside the public CLI lease. */
+  singleLockedSync?: true;
+  /** Same-scope direct single sync: no sibling renderer may still be running at the seal. */
+  awaitLockedPeerRenderers?: () => Promise<void>;
+  /** In-memory identity of the locked Review. Its fingerprint alone cannot convey prepared targets. */
+  reviewedNativePlan?: OperationPlan;
   installAdmission?: InstallAdmission;
+  /** Joint peers rendezvous outside admission while ready independent hooks run. */
+  rootHookPhase?: { before(): Promise<void>; after(): Promise<void> };
+  /** Freeze ordinary evidence across groups before taking the platform's shared build turn. */
+  awaitSharedNativePreparation?: () => Promise<void>;
   nativeInstallBlockers?: ReadonlyMap<string, string>;
   onInstallProgress?: (progress: InstallTaskProgress) => void;
   onInstallTargetState?: (identity: Pick<RebuildTargetIdentity, 'pluginId' | 'scope'> & { platform: PlatformTarget },
@@ -226,7 +261,6 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
     execute(pluginId: string, scope: Scope, token: AwHomeMutationToken, packageId?: string): Promise<CommandProducerResult[]>;
     blocked(pluginId: string, scope: Scope, code: string, packageId?: string): CommandProducerResult[];
   };
-  awHomeMutationToken?: AwHomeMutationToken;
   executionInput?: NativeExecutionInput;
   catalogResolution?: CatalogResolution;
   resolvedCatalogPlugins?: PluginMeta[];
@@ -258,7 +292,6 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   directCli?: boolean;
   codexManagerResolver?: typeof resolveCodexManager;
   codexOperationConsumerResolver?: typeof resolveCodexOperationConsumer;
-  codexManagerPreviewer?: typeof previewCodexManager;
   onPreviewStage?: (stage: 'catalog' | 'inventory' | 'dependencyPlan') => Promise<void> | void;
   removeObsoleteInstallationContracts?: (directory: string) => Promise<void>;
   executeCleanupOperation?: typeof executeRebuildOperation;
@@ -352,13 +385,23 @@ export interface RebuildCommandResult {
     scope: Scope;
   }>;
   dependencyPlan?: ReconcileOperationPlan;
-  codexReconcilePlans?: CodexReconcilePlan[];
+  /** Epoch at the start of the final host check, local to this preparation. */
+  nativePreviewEpoch?: number;
   /** In-memory physical output paths from the prepared targets; never persisted. */
   nativeFootprints?: Array<{ path: string; pluginId: string; platform: PlatformName; scope: Scope; shared: boolean; sharedMarketplace?: boolean }>;
   operationPlan?: OperationPlan;
-  codexManagerPreview?: CodexManagerPreview;
   offlineCleanupPlans?: OfflineCleanupTargetEvidence[];
   preApplyAuthorization?: PreApplyAuthorizationTarget[];
+}
+
+type RefreshSealedPreview = (reviewed: RebuildCommandResult) => Promise<RebuildCommandResult>;
+const sealedPreviews = new WeakMap<NativeObservationBatch, WeakMap<OperationPlan, RefreshSealedPreview>>();
+
+/** A later scope can update a prepared target's shared descriptor, retention or script actions.
+ * Within the same observation epoch those are projections of the already checked targets. */
+export function refreshSealedNativePreview(batch: NativeObservationBatch, result: RebuildCommandResult) {
+  if (!result.operationPlan || result.nativePreviewEpoch !== batch.writeEpoch) return;
+  return sealedPreviews.get(batch)?.get(result.operationPlan)?.(result);
 }
 
 export interface PreApplyAuthorizationTarget {
@@ -460,113 +503,6 @@ function omitSelectedPluginConfigErrors(
 
 function selectedPlatforms(selection: CommandOptions['platform']): PlatformName[] {
   return selection === 'both' ? ['codex', 'claude'] : [selection];
-}
-
-function selectCodexActivationPlans(
-  plans: readonly CodexReconcilePlan[],
-  targetScopes: ReadonlySet<string>,
-  preservedActivations?: {
-    user: ReadonlyMap<string, boolean>;
-    project: ReadonlyMap<string, boolean>;
-  },
-  originalUserActivations?: ReadonlyMap<string, boolean>,
-): CodexReconcilePlan[] {
-  return plans.flatMap((plan) => {
-    const includesScope = (pluginId: string, scope: Scope) =>
-      targetScopes.has(`${pluginId}\0${scope}`);
-    const pluginIds = new Set(plan.desiredTargets.flatMap((target) =>
-      (['user', 'project'] as const).some((scope) => includesScope(target.pluginId, scope))
-        ? [target.pluginId]
-        : []));
-    if (pluginIds.size === 0) return [];
-    const includesActivationAction = (
-      action: CodexReconcilePlan['activationActions'][Scope][number],
-    ) => includesScope(action.pluginId, action.scope);
-    const sharedNativeActions = plan.sharedNativeActions.filter((action) =>
-      pluginIds.has(action.pluginId));
-    const userActions = plan.activationActions.user.filter((action) =>
-      pluginIds.has(action.pluginId) && includesActivationAction(action));
-    for (const action of plan.activationActions.user) {
-      if (!originalUserActivations || includesScope(action.pluginId, 'user')
-        || !includesScope(action.pluginId, 'project')
-        || !sharedNativeActions.some((shared) => shared.pluginId === action.pluginId
-          && (shared.action === 'install' || shared.action === 'replace' || shared.action === 'repair'))) {
-        continue;
-      }
-      const original = originalUserActivations.get(action.codexPluginId) === true;
-      if ((preservedActivations?.user.get(action.codexPluginId) === true) === original) continue;
-      userActions.push({ ...action, action: original ? 'enable' : 'disable', desired: original });
-    }
-    const projectActions = plan.activationActions.project.filter((action) =>
-      pluginIds.has(action.pluginId) && includesActivationAction(action));
-    const desiredTargets = plan.desiredTargets.flatMap((target) => {
-      const scopes = target.scopes.filter((scope) => includesScope(target.pluginId, scope));
-      return scopes.length > 0 ? [{ ...target, scopes }] : [];
-    });
-    const postcheckPlugins = plan.postcheck.plugins.filter((plugin) =>
-      pluginIds.has(plugin.pluginId)).map((plugin) => ({
-        ...plugin,
-        expectedUserEnabled: userActions.some((action) => action.pluginId === plugin.pluginId)
-          ? plugin.expectedUserEnabled
-          : preservedActivations?.user.get(plugin.codexPluginId) ?? false,
-        expectedProjectEnabled: projectActions.some((action) => action.pluginId === plugin.pluginId)
-          ? plugin.expectedProjectEnabled
-          : preservedActivations?.project.get(plugin.codexPluginId) ?? false,
-      }));
-    const codexPluginIds = new Set([
-      ...sharedNativeActions.map((action) => action.codexPluginId),
-      ...userActions.map((action) => action.codexPluginId),
-      ...projectActions.map((action) => action.codexPluginId),
-      ...postcheckPlugins.map((plugin) => plugin.codexPluginId),
-    ]);
-    return [{
-      ...plan,
-      desiredTargets,
-      sharedNativeActions,
-      activationActions: { user: userActions, project: projectActions },
-      extensionWrites: plan.extensionWrites.filter((action) =>
-        includesScope(action.pluginId, action.scope)),
-      extensionRemovals: plan.extensionRemovals.filter((action) =>
-        includesScope(action.pluginId, action.scope)),
-      staleActivationRemovals: plan.staleActivationRemovals.filter((action) =>
-        codexPluginIds.has(action.codexPluginId)
-        && [...pluginIds].some((pluginId) => includesScope(pluginId, action.scope))),
-      postcheck: { ...plan.postcheck, plugins: postcheckPlugins },
-    }];
-  });
-}
-
-function failedCodexActivationTargetScopes(options: {
-  error: unknown;
-  plans: readonly CodexReconcilePlan[];
-  successfulTargetScopes: ReadonlySet<string>;
-}): Set<string> {
-  const error = options.error;
-  if (!(error instanceof CodexActivationPostcheckError)) {
-    return new Set(options.successfulTargetScopes);
-  }
-  const ownersByCodexPluginId = new Map<string, Set<string>>();
-  for (const entry of options.plans.flatMap((plan) => [
-    ...plan.activationActions.user,
-    ...plan.activationActions.project,
-    ...plan.postcheck.plugins,
-  ])) {
-    const owners = ownersByCodexPluginId.get(entry.codexPluginId) ?? new Set<string>();
-    owners.add(entry.pluginId);
-    ownersByCodexPluginId.set(entry.codexPluginId, owners);
-  }
-  const failed = new Set<string>();
-  for (const codexPluginId of error.codexPluginIds) {
-    const owners = ownersByCodexPluginId.get(codexPluginId);
-    if (!owners || owners.size === 0) return new Set(options.successfulTargetScopes);
-    for (const pluginId of owners) {
-      for (const scope of ['user', 'project'] as const) {
-        const key = `${pluginId}\0${scope}`;
-        if (options.successfulTargetScopes.has(key)) failed.add(key);
-      }
-    }
-  }
-  return failed.size > 0 ? failed : new Set(options.successfulTargetScopes);
 }
 
 function effectiveDependencyScopeOverrides(options: {
@@ -727,6 +663,8 @@ async function runSingleSourceRebuildCommand(options: {
   };
 }): Promise<RebuildCommandResult> {
   const runtime: RebuildExecutionContext = {
+    awHomeMutationToken: options.runtime?.awHomeMutationToken,
+    catalogReadScope: options.runtime?.catalogReadScope,
     invocationCwd: options.runtime?.invocationCwd,
     referencePlugins: options.runtime?.referencePlugins,
     recoveryCandidates: options.runtime?.recoveryCandidates,
@@ -746,8 +684,7 @@ async function runSingleSourceRebuildCommand(options: {
     debugLogger: options.runtime?.debugLogger ?? createNoopDebugLogger(),
     ...(options.runtime?.codexManager ? { codexManager: options.runtime.codexManager } : {}),
     expectedCatalogConfigDigest: options.runtime?.expectedCatalogConfigDigest,
-    codexUserActivationDesired: options.runtime?.codexUserActivationDesired,
-    codexObservationSession: options.runtime?.codexObservationSession,
+    nativeObservationBatch: options.runtime?.nativeObservationBatch,
     preApplyExecutionCache: options.runtime?.preApplyExecutionCache,
     managedCommandProducerCache: options.runtime?.managedCommandProducerCache ?? new Map(),
     preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
@@ -1024,9 +961,6 @@ function mergeRebuildCommandResults(results: RebuildCommandResult[]): RebuildCom
     ...(results.find((result) => result.dependencyPlan)?.dependencyPlan
       ? { dependencyPlan: results.find((result) => result.dependencyPlan)!.dependencyPlan }
       : {}),
-    ...(results.find((result) => result.codexManagerPreview)?.codexManagerPreview
-      ? { codexManagerPreview: results.find((result) => result.codexManagerPreview)!.codexManagerPreview }
-      : {}),
     ...(results.find((result) => result.operationPlan)?.operationPlan
       ? { operationPlan: results.find((result) => result.operationPlan)!.operationPlan }
       : {}),
@@ -1072,59 +1006,24 @@ function createRebuildOperationPlan(options: {
   deploymentExclusions?: OperationPlan['deploymentExclusions'];
   deploymentPlans?: OperationPlan['deploymentPlans'];
   dependencyPlan: ReconcileOperationPlan;
-  codexPlans: readonly CodexReconcilePlan[];
   targetActions?: readonly OperationAction[];
   catalogSources: readonly CatalogSourceResolution[];
   requirements: NativeDemandView;
   scope: Scope;
   configDigests: OperationPlanEvidence['configDigests'];
 }): OperationPlan {
-  const actions: OperationAction[] = [
-    ...(options.targetActions ?? []),
-    ...options.codexPlans.flatMap((plan) => [
-    ...plan.sharedNativeActions.flatMap((action): OperationAction[] =>
-      action.action === 'install' || action.action === 'replace' || action.action === 'repair'
-        ? [{
-            kind: 'ensureNativeRegistration',
-            pluginId: action.pluginId,
-            platform: 'codex',
-            scope: options.dependencyPlan.targets.find((target) =>
-              target.pluginId === action.pluginId && target.platform === 'codex')?.resolvedScope ?? 'user',
-            registration: action.codexPluginId,
-          }]
-        : []),
-    ...(['user', 'project'] as const).flatMap((scope) =>
-      plan.activationActions[scope].flatMap((action): OperationAction[] =>
-        action.action === 'none'
-          ? []
-          : [{
-              kind: 'setActivation',
-              pluginId: action.pluginId,
-              platform: 'codex',
-              scope,
-              enabled: action.desired,
-            }])),
-    ...plan.staleActivationRemovals.map((action): OperationAction => ({
-      kind: 'setActivation',
-      pluginId: action.codexPluginId,
-      platform: 'codex',
-      scope: action.scope,
-      enabled: false,
-    })),
-    ]),
-  ];
   return createOperationPlan({
     deploymentExclusions: options.deploymentExclusions,
     ...(options.deploymentPlans ? { deploymentPlans: options.deploymentPlans } : {}),
     intentChanges: [],
-    actions,
+    actions: [...options.targetActions ?? []],
     changes: options.dependencyPlan.targets.map((target) => [
       target.pluginId,
       target.platform,
       target.resolvedScope,
       target.action,
     ].join(':')),
-    warnings: options.codexPlans.flatMap((plan) => plan.warnings),
+    warnings: [],
     evidence: {
       catalogDigests: options.catalogSources.map((source) => ({
         sourceId: source.sourceId,
@@ -1634,7 +1533,7 @@ async function cleanupOfflineOwnedComponents(options: {
           locator, undefined, (previous, current, target = locator.settingsPath, host) => {
             advanced.set(target, current);
             if (options.preparedArtifactRenderResults) {
-              recordPreparedPermissionWrite(options.preparedArtifactRenderResults, target, previous, current,
+              recordPreparedPermissionWrite(options.preparedArtifactRenderResults, locator.platform, target, previous, current,
                 locator.platform === 'grok' ? host : undefined);
             }
           }, review.batch,
@@ -1988,7 +1887,6 @@ async function previewOfflineOwnedComponents(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   nativeCliRunner?: NativeCliRunner;
-  codexManagerPreviewer?: typeof previewCodexManager;
   onPreviewStage?: RebuildCommandRuntime['onPreviewStage'];
 }): Promise<RebuildCommandResult> {
   await options.onPreviewStage?.('inventory');
@@ -2619,7 +2517,6 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
         cwd: options.context.executionCwd,
         env: options.context.env,
         nativeCliRunner: options.runtime?.nativeCliRunner,
-        codexManagerPreviewer: options.runtime?.codexManagerPreviewer,
         onPreviewStage: options.runtime?.onPreviewStage,
       })
     : await cleanupOfflineOwnedComponents({
@@ -2668,7 +2565,6 @@ async function runRebuildCommandInSession(
   const runtimeEnv = executionInput.context.env;
   const admission = options.runtime?.installAdmission;
   const initialGeneration = admission?.exclusiveGeneration ?? 0;
-  if (initialGeneration && requestedPlatforms.includes('codex')) options.runtime?.codexObservationSession?.invalidate();
   const retainSelectors = options.command === 'cleanup' ? options.pluginNames.map(parsePluginId) : [];
   const primarySourceId = retainSelectors.some((selector) => !selector.sourceId)
     ? await readCatalogSourcesConfigSnapshot(runtimeEnv)
@@ -2682,13 +2578,13 @@ async function runRebuildCommandInSession(
   const readInventory = options.runtime?.inventoryCatalogSourceReferences
     ?? inventoryCatalogSourceReferences;
   const inventoryRequest = { cwd: options.commandOptions.cwd, env: runtimeEnv, scope: options.commandOptions.scope };
-  const readCurrentInventory = (): Promise<CatalogSourceReferenceInventory> => {
-    if (!admission || !options.runtime?.batchInstallPlatform) return readInventory(inventoryRequest);
+  const readCurrentInventory = (request: Parameters<typeof inventoryCatalogSourceReferences>[0] = inventoryRequest): Promise<CatalogSourceReferenceInventory> => {
+    if (!admission || !options.runtime?.batchInstallPlatform) return readInventory(request);
     // The inventory includes other hosts' registries and owner markers. Sample them
     // outside any target or script lease, while sibling publishers are between writes.
     const roots = [resolveAwHome(runtimeEnv), resolveRepoRootSync(inventoryRequest.cwd),
       ...NATIVE_PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, inventoryRequest))];
-    return admission.run(roots.map((value) => ({ kind: 'path', value, access: 'read' })), () => readInventory(inventoryRequest),
+    return admission.run(roots.map((value) => ({ kind: 'path', value, access: 'read' })), () => readInventory(request),
       options.runtime.signal);
   };
   const readCache = preparationReads(options.runtime);
@@ -3279,6 +3175,8 @@ async function runRebuildCommandInSession(
       && catalogOperation?.generationSetDigest !== options.runtime.expectedGenerationSetDigest) {
       throw new Error('operationReviewStale: Active Catalog generation changed before mutation.');
     }
+    let preparedGroupForReview: PreparedRebuildGroup | undefined;
+    let refreshSealedPreview: RefreshSealedPreview | undefined;
     const resolvedResult = await withResolvedMultiSourceCatalog({
       cliVersion: resolveRuntimeCliVersion(),
       ...(sourceIds ? { sourceIds } : {}),
@@ -3369,6 +3267,7 @@ async function runRebuildCommandInSession(
             ...removalConsumerEntries,
           ].map((candidate) =>
             [candidate.pluginId, candidate] as const)).values()];
+      const checkedManifestSources = new Map<string, { source: CatalogSourceResolution; scope: CatalogPreparationReadScope }>();
       if (dependencyEnabled) {
         for (const candidate of requiredEntryClosure) {
           const requiredCapabilities = candidate.entry.requires.aw.capabilities ?? [];
@@ -3384,19 +3283,35 @@ async function runRebuildCommandInSession(
               .filter((candidate) => candidate.source.sourceId === source.sourceId)
               .map((candidate) => candidate.entry.name);
             if (names.length > 0) {
-              await CatalogPreparationReadScope.validateEntries(options.runtime?.catalogReadScope, source, names);
+              if (!options.runtime?.previewOperationPlan && options.runtime?.nativeObservationBatch?.phase === 'locked-execution') {
+                // The locked preparation has already validated Transport. A
+                // native group entering execution must still read its current
+                // source binding and complete dependency closure from disk.
+                const original = selectCatalogOperationContext(catalogOperation, [source.sourceId]);
+                const { current, readScope } = await recheckCatalogClosureForCommit({
+                  env: runtimeEnv, signal: options.runtime.signal, sourceId: source.sourceId,
+                  original, closurePluginNames: names,
+                });
+                const checkedSource = current?.catalog.sources.find((item) => item.sourceId === source.sourceId)?.resolution;
+                if (!checkedSource || !catalogOperationBindingsMatch(original, current)) {
+                  throw new Error('operationReviewStale: Active Catalog changed before native execution.');
+                }
+                checkedManifestSources.set(source.sourceId, { source: checkedSource, scope: readScope });
+              } else {
+                await CatalogPreparationReadScope.validateEntries(options.runtime?.catalogReadScope, source, names);
+              }
             }
           }
         });
       }
       const available = await Promise.all(requiredEntryClosure.map(async (candidate) => {
-        const root = path.join(candidate.source.rootDir, 'plugins', candidate.entry.name);
-        const key = JSON.stringify([root, candidate.source.sourceIdentity, candidate.source.snapshotDigest, candidate.entry.contentDigest]);
-        const read = readCache?.plugins.get(key) ?? readPluginManifest(root, { mode: 'bundle' });
-        readCache?.plugins.set(key, read);
-        const plugin = { ...await read, sourceId: candidate.source.sourceId, sourceIdentity: candidate.source.sourceIdentity,
-          catalogLogicalIdentity: candidate.source.logicalIdentity, pluginId: candidate.pluginId };
-        return { source: candidate.source, plugin, pluginId: candidate.pluginId };
+        const checked = checkedManifestSources.get(candidate.source.sourceId);
+        const source = checked?.source ?? candidate.source;
+        const scope = checked?.scope ?? (options.runtime?.previewOperationPlan ? options.runtime.catalogReadScope : undefined);
+        const read = await CatalogPreparationReadScope.readManifest(scope, source, candidate.entry.name);
+        const plugin = { ...read, sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
+          catalogLogicalIdentity: source.logicalIdentity, pluginId: candidate.pluginId };
+        return { source, plugin, pluginId: candidate.pluginId };
       }));
       const selected = selectedEntries.map((entry) => available.find((candidate) =>
         candidate.pluginId === entry.pluginId)!);
@@ -3564,7 +3479,41 @@ async function runRebuildCommandInSession(
       if (options.runtime?.previewOperationPlan) {
         await options.runtime.onPreviewStage?.('inventory');
       }
-      const stateInventory = await readOrdinaryInventory();
+      const preparedGroup = !options.runtime?.reviewPreflight && !rebuildCommandTestHooks?.afterTargetBuilt
+        ? LockedPreparedExecution.consumeGroup(options.runtime?.nativeObservationBatch,
+          options.runtime?.awHomeMutationToken, options.runtime?.reviewedNativePlan) : undefined;
+      const touched = preparedGroup && options.command === 'sync' && options.runtime?.singleLockedSync
+        && readInventory === inventoryCatalogSourceReferences
+        ? new Set(closureEntries.map((entry) => entry.pluginId)) : undefined;
+      const canShareLockedInventory = !options.runtime?.previewOperationPlan
+        && readInventory === inventoryCatalogSourceReferences
+        && options.runtime?.awHomeMutationToken !== undefined;
+      const stateInventory = touched
+        ? await readSharedLockedPreWriteInventory(
+            options.runtime?.awHomeMutationToken,
+            admission?.exclusiveGeneration ?? 0,
+            JSON.stringify([
+              inventoryRequest.cwd,
+              inventoryRequest.scope,
+              [...touched].sort(),
+              Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b)),
+            ]),
+            () => measureCommandPerformanceStage(options.runtime, 'inventory', () =>
+              readCurrentInventory({ ...inventoryRequest, nativePathEvidencePlugins: touched })),
+          )
+        : canShareLockedInventory
+          ? await readSharedLockedPreWriteInventory(
+              options.runtime?.awHomeMutationToken,
+              admission?.exclusiveGeneration ?? 0,
+              JSON.stringify([
+                inventoryRequest.cwd,
+                inventoryRequest.scope,
+                null,
+                Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b)),
+              ]),
+              () => readOrdinaryInventory(),
+            )
+          : await readOrdinaryInventory();
       const assertWriteInventoryComplete = (
         inventory: Awaited<ReturnType<typeof inventoryCatalogSourceReferences>>,
         exactOwnedTextErrorLocations?: ReadonlySet<string>,
@@ -3687,26 +3636,13 @@ async function runRebuildCommandInSession(
         }
       }
       const codexObservationScopeByMarketplace = new Map<string, 'user' | 'both'>();
-      const projectCodexConfig = options.commandOptions.scope === 'project'
-        ? await readCodexConfigFile(
-            resolveCodexPaths(options.commandOptions.cwd, 'project', runtimeEnv).configTomlPath,
-          )
-        : undefined;
       for (const { entry, platform } of executionSelections) {
-        if (platform !== 'codex') continue;
-        const marketplaceName = getNamespacedMarketplaceName(entry.source.sourceId);
-        const codexPluginId = `${entry.plugin.manifest.name}@${marketplaceName}`;
-        const requiredScope = options.commandOptions.scope === 'project'
-          || (projectCodexConfig !== undefined
-            && Object.hasOwn(projectCodexConfig.snapshot.plugins, codexPluginId))
-          ? 'both'
-          : 'user';
-        if (requiredScope === 'both'
-          || !codexObservationScopeByMarketplace.has(marketplaceName)) {
-          codexObservationScopeByMarketplace.set(marketplaceName, requiredScope);
-        }
+        if (platform === 'codex') codexObservationScopeByMarketplace.set(
+          getNamespacedMarketplaceName(entry.source.sourceId), options.commandOptions.scope === 'project' ? 'both' : 'user');
       }
       const executionContext: RebuildExecutionContext = {
+        awHomeMutationToken: options.runtime?.awHomeMutationToken,
+        catalogReadScope: options.runtime?.catalogReadScope,
         invocationCwd: options.runtime?.invocationCwd,
         recoveryCandidates: options.runtime?.recoveryCandidates,
         sharedReferenceView: options.runtime?.executionInput?.requirements.sharedReferenceView ?? options.runtime?.sharedReferenceView,
@@ -3727,8 +3663,7 @@ async function runRebuildCommandInSession(
         reporter: options.runtime?.reporter ?? createNoopReporter(),
         debugLogger: options.runtime?.debugLogger ?? createNoopDebugLogger(),
         expectedCatalogConfigDigest: catalog.configDigest,
-        codexObservationSession: options.runtime?.codexObservationSession,
-        nativeObservationBatch: options.runtime?.previewOperationPlan ? options.runtime.nativeObservationBatch : undefined,
+        nativeObservationBatch: options.runtime?.nativeObservationBatch,
         codexObservationScopeByMarketplace,
         preApplyExecutionCache: options.runtime?.preApplyExecutionCache,
         managedCommandProducerCache: options.runtime?.managedCommandProducerCache,
@@ -3736,9 +3671,13 @@ async function runRebuildCommandInSession(
         nativeActivationOnlyTargets: options.runtime?.nativeActivationOnlyTargets,
         commandResults: options.runtime?.commandResults,
       };
+      const awaitSharedNativePreparation = options.runtime?.previewOperationPlan ? options.runtime.awaitSharedNativePreparation : undefined;
+      const ordinaryContext = awaitSharedNativePreparation
+        ? { ...executionContext, platformRebuildSession: undefined } as RebuildExecutionContext : executionContext;
       const inspection = createRebuildIntegration({
-        context: executionContext,
+        context: ordinaryContext,
         scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
+        ...(awaitSharedNativePreparation ? { isolatedObservation: true } : {}),
       });
       let plannedOwnedTextTargets = new Map<string, Set<string>>();
       let plannedSkillMarkerTargets = new Map<string, Set<string>>();
@@ -3770,18 +3709,11 @@ async function runRebuildCommandInSession(
         }
         return output;
       };
-      const readSelections = async <T>(read: (selection: ExecutionSelection, batch?: NativeObservationBatch) => Promise<T>,
-        existingBatch?: NativeObservationBatch): Promise<T[]> => {
-        const batchInstall = !!options.runtime?.batchInstallPlatform;
-        const run = (batch?: NativeObservationBatch) => mapInstallReads(executionSelections, (selection) => read(selection, batch),
-          { signal: executionContext.signal, limit: batchInstall ? undefined : 1 });
-        if (!batchInstall || executionSelections.length < 2) return run();
-        if (existingBatch) return run(existingBatch);
-        return withNativeObservationBatch({ runner: executionContext.nativeCliRunner, signal: executionContext.signal }, run);
-      };
+      const readSelections = <T>(read: (selection: ExecutionSelection, batch?: NativeObservationBatch) => Promise<T>) =>
+        mapInstallReads(executionSelections, (selection) => read(selection, executionContext.nativeObservationBatch),
+          { signal: executionContext.signal, limit: options.runtime?.batchInstallPlatform ? undefined : 1 });
       const createPlan = async (
         inventory: Awaited<ReturnType<typeof inventoryCatalogSourceReferences>>,
-        _codexManager?: CodexManager,
         planOptions?: { skipConfigValidation?: boolean },
       ): Promise<ReconcileOperationPlan> => {
         plannedOwnedTextTargets = new Map();
@@ -3897,7 +3829,7 @@ async function runRebuildCommandInSession(
               : inspectScope(otherScope),
           ]);
           return { requestedInspection, otherInspection, otherScope };
-        }, executionContext.nativeObservationBatch);
+        });
         for (const [order, selection] of executionSelections.entries()) {
           const { entry, platform } = selection;
           const relation = executionInput.selectedTargets.some((target) =>
@@ -4106,6 +4038,7 @@ async function runRebuildCommandInSession(
                 pluginName: entry.plugin.manifest.name,
                 manifest: entry.plugin.manifest,
                 referencePlugins: options.runtime?.referencePlugins,
+                catalogReadScope: executionContext.catalogReadScope,
                 scope,
                 platform,
                 cwd: options.commandOptions.cwd,
@@ -4296,11 +4229,6 @@ async function runRebuildCommandInSession(
           preflightTargets,
         );
       };
-      const createCodexPlans = async (
-        _plan: ReconcileOperationPlan,
-        _activationSupport: 'observed' | 'assumed' = 'observed',
-        _codexManager?: CodexManager,
-      ): Promise<CodexReconcilePlan[]> => [];
       const operationNeedsNativeCli = async (
         platform: PlatformName,
         plan?: ReconcileOperationPlan,
@@ -4369,42 +4297,45 @@ async function runRebuildCommandInSession(
       };
       const prepareRenderedTargets = async (
         plan: ReconcileOperationPlan,
-        codexPlans: readonly CodexReconcilePlan[],
         runTargetHook: boolean,
       ) => {
-        const integration = createRebuildIntegration({
-          context: executionContext,
-          scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
-          operationScopedNativePhases: true,
-        });
         const preparedTargets = new Map<string, PreparedRebuildTarget>();
         const preparedTargetErrors = new Map<string, unknown>();
         const collisionSelections: DesiredArtifactSelection[] = [];
-        await integration.resolvePlatformTargets(executionSelections.flatMap((selection) => {
+        const groupChecks = new Map<string, () => Promise<void>>();
+        const awaitPeerRenderers = options.runtime?.previewOperationPlan ? options.runtime.awaitLockedPeerRenderers : undefined;
+        const collectNativeChecks = !!options.runtime?.previewOperationPlan && !!executionContext.nativeObservationBatch
+          && (options.command === 'install' || options.command === 'sync') && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
+            planTargetFor(plan, selection)?.action !== 'block' && selection.entry.plugin.manifest.scripts?.artifacts?.render));
+        const inputs = executionSelections.flatMap((selection) => {
           const planned = planTargetFor(plan, selection)!;
           if (planned.action === 'block') return [];
           return [{ sourceId: selection.entry.source.sourceId, sourceIdentity: selection.entry.source.sourceIdentity,
             pluginId: selection.entry.pluginId, plugin: selection.entry.plugin, platform: selection.platform,
             scope: planned.resolvedScope, cwd: options.commandOptions.cwd, command: commandForTarget(selection, plan),
             catalog: toCatalogResolution(selection.entry.source) }];
-        }));
+        });
+        if (awaitSharedNativePreparation) {
+          await inspection.resolvePlatformTargets(inputs, true);
+          await awaitSharedNativePreparation();
+        }
+        const integration = createRebuildIntegration({
+          context: executionContext,
+          scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
+          operationScopedNativePhases: true,
+        });
+        if (awaitSharedNativePreparation) {
+          const reader = ordinaryContext.platformRebuildSession!;
+          try { await executionContext.platformRebuildSession!.adoptOrdinaryFrom(reader, inputs); }
+          finally { await reader.dispose(); }
+        }
+        await integration.resolvePlatformTargets(inputs, collectNativeChecks);
         const builds = await readSelections(async (selection, observationBatch) => {
           const { entry, platform } = selection;
           const planned = planTargetFor(plan, selection)!;
           const key = executionKey(selection, plan);
           if (planned.action === 'block') return;
           const buildCommand = commandForTarget(selection, plan);
-          const plannedNative = platform === 'codex'
-            ? codexPlans.flatMap((codexPlan) => codexPlan.sharedNativeActions).find((action) =>
-                action.pluginId === entry.pluginId)
-            : undefined;
-          const codexNativeStillDesired = platform === 'codex'
-            && codexPlans.some((codexPlan) => codexPlan.desiredTargets.some((target) =>
-              target.pluginId === entry.pluginId && target.scopes.length > 0));
-          const preserveSharedNative = plannedNative?.action === 'reuse'
-            || (plannedNative?.action === 'none' && codexNativeStillDesired)
-            || options.command === 'cleanup'
-            || options.command === 'uninstall';
           const marketplaceName = getNamespacedMarketplaceName(entry.source.sourceId);
           try {
             const target = await measureCommandPerformanceStage(
@@ -4426,71 +4357,11 @@ async function runRebuildCommandInSession(
                 cwd: options.commandOptions.cwd,
                 command: buildCommand,
                 observationBatch,
+                afterGroupRender: collectNativeChecks ? (verify) => groupChecks.set(key, verify) : undefined,
+                combinePostRenderSeal: options.runtime?.singleLockedSync && !awaitSharedNativePreparation && inputs.length === 1,
                 catalog: toCatalogResolution(entry.source),
-                ...(platform === 'codex'
-                  && (buildCommand === 'cleanup' || buildCommand === 'uninstall')
-                  ? { includeNativeCleanupCandidate: false }
-                  : {}),
               }),
             );
-            if (plannedNative) {
-              const writesSharedNative = plannedNative.action === 'install'
-                || plannedNative.action === 'replace'
-                || plannedNative.action === 'repair';
-              const isActivationComponent = (component: OwnedComponent) =>
-                component.kind === 'shared-config'
-                && component.locator.kind === 'codex-activation';
-              const activationArtifactKeys = new Set(target.ownedComponents
-                .filter(isActivationComponent)
-                .map((component) => component.identity.artifactKey));
-              target.ownedComponents = target.ownedComponents.filter((component) =>
-                !isActivationComponent(component));
-              target.desiredOwnedComponents = target.desiredOwnedComponents?.filter((component) =>
-                !isActivationComponent(component));
-              target.optionalOwnedComponents = target.optionalOwnedComponents?.filter((component) =>
-                !isActivationComponent(component));
-              target.artifacts = target.artifacts.filter((artifact) =>
-                artifact.artifactKey === undefined
-                || !activationArtifactKeys.has(artifact.artifactKey));
-              target.operationActions = target.operationActions?.filter((action) =>
-                action.kind !== 'setActivation');
-              target.writeNativeRequired = writesSharedNative;
-              const hasExtensionMutation = codexPlans.some((codexPlan) => [
-                ...codexPlan.extensionWrites,
-                ...codexPlan.extensionRemovals,
-              ].some((action) =>
-                action.pluginId === entry.pluginId
-                && action.scope === planned.resolvedScope));
-              const hasActivationMutation = codexPlans.some((codexPlan) => [
-                ...codexPlan.activationActions.user,
-                ...codexPlan.activationActions.project,
-              ].some((action) =>
-                action.pluginId === entry.pluginId
-                && action.action !== 'none'));
-              target.codexNativeObservationExpectation = preserveSharedNative && hasExtensionMutation
-                ? (plannedNative.action === 'reuse' ? 'installed' : 'observed')
-                : undefined;
-              target.codexNativeSensitivePreflightRequired = preserveSharedNative
-                && hasActivationMutation;
-              if (!writesSharedNative) {
-                const isSharedNativeComponent = (component: OwnedComponent) =>
-                  component.kind === 'native-plugin'
-                  || (component.kind === 'shared-config'
-                    && component.identity.artifactKey.startsWith('marketplace-'));
-                target.requiresNative = false;
-                target.ownedComponents = target.ownedComponents.filter((component) =>
-                  !isSharedNativeComponent(component));
-                target.desiredOwnedComponents = target.desiredOwnedComponents?.filter((component) =>
-                  !isSharedNativeComponent(component));
-                target.optionalOwnedComponents = target.optionalOwnedComponents?.filter((component) =>
-                  !isSharedNativeComponent(component));
-                target.operationActions = target.operationActions?.filter((action) =>
-                  action.kind !== 'ensureNativeRegistration');
-              }
-              if (target.codexNativeSensitivePreflightRequired && !hasExtensionMutation) {
-                await integration.driver.preflightMutation?.(target);
-              }
-            }
             if (runTargetHook) {
               await rebuildCommandTestHooks?.afterTargetBuilt?.({
                 command: selection.requestedMethod ?? options.command,
@@ -4521,8 +4392,19 @@ async function runRebuildCommandInSession(
             return { key, error };
           }
         });
+        if (awaitPeerRenderers) await awaitPeerRenderers();
+        if (groupChecks.size) await mapInstallReads(builds, async (build) => {
+          if (!build?.target) return;
+          const check = groupChecks.get(build.key);
+          if (!check) return;
+          try { await check(); }
+          catch (error) {
+            if (recoveryInterruptionCode(error, executionContext.signal) || readSafeOperationError(error)) throw error;
+            preparedTargetErrors.set(build.key, error);
+          }
+        }, { signal: executionContext.signal });
         for (const build of builds) {
-          if (!build) continue;
+          if (!build || preparedTargetErrors.has(build.key)) continue;
           if (build.target) {
             preparedTargets.set(build.key, { target: build.target });
             collisionSelections.push(build.collision);
@@ -4575,6 +4457,7 @@ async function runRebuildCommandInSession(
             pluginName: entry.plugin.manifest.name,
             manifest: entry.plugin.manifest,
             referencePlugins: options.runtime?.referencePlugins,
+            catalogReadScope: executionContext.catalogReadScope,
             targetScope: scope,
             platform,
             cwd: options.commandOptions.cwd,
@@ -4587,9 +4470,11 @@ async function runRebuildCommandInSession(
             effectiveValues: effective.values,
           });
         }));
+        const nativePreviewEpoch = executionContext.nativeObservationBatch?.writeEpoch;
+        const sealInputEpoch = executionContext.awHomeMutationToken && awHomeMutationEpoch(executionContext.awHomeMutationToken, 'inputs');
         await integration.sealMarketplaceGenerations([...preparedTargets.values()].map(({ target }) => target));
         return {
-          integration,
+          integration, nativePreviewEpoch, sealInputEpoch,
           deploymentPlans: [...preparedTargets.values()].flatMap(({ target }) => target.platformDeployment?.plans ?? []),
           deploymentExclusions: [...[...preparedTargets.values()].flatMap(({ target }) => target.deploymentExclusions ?? []),
             ...[...preparedTargetErrors.values()].flatMap(deploymentExclusionsFromError)],
@@ -4604,7 +4489,7 @@ async function runRebuildCommandInSession(
         const authorizationPlan = await measureCommandPerformanceStage(
           options.runtime,
           'dependency.plan',
-          () => createPlan(stateInventory, undefined, { skipConfigValidation: true }),
+          () => createPlan(stateInventory, { skipConfigValidation: true }),
         );
         assertWriteInventoryComplete(
           stateInventory,
@@ -4628,15 +4513,12 @@ async function runRebuildCommandInSession(
           exactOwnedTextTargets(initialPlan),
           exactSkillMarkerTargets(initialPlan),
         );
-        const provisionalCodexPlans = await createCodexPlans(initialPlan);
-        const initialCodexPlans = provisionalCodexPlans;
         const previewPreparation = await prepareRenderedTargets(
-          initialPlan,
-          initialCodexPlans,
-          false,
+          initialPlan, false,
         );
         const preview = mergeRebuildCommandResults([]);
         preview.dependencyPlan = initialPlan;
+        preview.nativePreviewEpoch = previewPreparation.nativePreviewEpoch;
         preview.preApplyAuthorization = preApplyAuthorizationForPlan(initialPlan, previewPreparation.preparedTargets);
         const blockedTargets = [...previewPreparation.preparedTargets.values()].flatMap(({ target }) => {
           const receipts = target.platformDeployment?.blockedReceipts ?? [];
@@ -4667,11 +4549,10 @@ async function runRebuildCommandInSession(
           }));
         }
         preview.nativeFootprints = preparedNativeFootprints([...previewPreparation.preparedTargets.values()].map((entry) => entry.target));
-        preview.operationPlan = createRebuildOperationPlan({
+        const operationPlanFor = (targetActions: OperationAction[], deploymentPlans: NonNullable<OperationPlan['deploymentPlans']>) => createRebuildOperationPlan({
           dependencyPlan: initialPlan,
-          codexPlans: initialCodexPlans,
-          targetActions: previewPreparation.targetActions,
-          deploymentPlans: previewPreparation.deploymentPlans,
+          targetActions,
+          deploymentPlans,
           deploymentExclusions: previewPreparation.deploymentExclusions,
           catalogSources: catalog.sources.flatMap((source) =>
             source.resolution ? [source.resolution] : []),
@@ -4679,18 +4560,26 @@ async function runRebuildCommandInSession(
           scope: options.commandOptions.scope,
           configDigests: previewPreparation.configDigests,
         });
-        if (initialCodexPlans.length > 0) preview.codexReconcilePlans = initialCodexPlans;
-        if (initialCodexPlans.some((plan) => plan.sharedNativeActions.some((action) =>
-          action.action === 'install' || action.action === 'replace' || action.action === 'repair')
-          || plan.postcheck.plugins.length > 0)) {
-          preview.codexManagerPreview = await (
-            options.runtime.codexManagerPreviewer ?? previewCodexManager
-          )({
-            cwd: options.commandOptions.cwd,
-            env: runtimeEnv,
-            runner: options.runtime?.nativeCliRunner,
-            signal: options.runtime?.signal,
-          });
+        preview.operationPlan = operationPlanFor(previewPreparation.targetActions, previewPreparation.deploymentPlans);
+        if (options.runtime.nativeObservationBatch && catalogOperation) {
+          const batch = options.runtime.nativeObservationBatch;
+          const group: PreparedRebuildGroup = { ...previewPreparation, dependencyPlan: initialPlan,
+            ownedTextTargets: exactOwnedTextTargets(initialPlan), skillMarkerTargets: exactSkillMarkerTargets(initialPlan) };
+          if (batch.phase === 'locked-execution') preparedGroupForReview = group;
+          refreshSealedPreview = async (reviewed) => {
+            const targets = [...group.preparedTargets.values()].map(({ target }) => target);
+            const targetActions = targets.flatMap((target) => target.operationActions ?? []);
+            const deploymentPlans = targets.flatMap((target) => target.platformDeployment?.plans ?? []);
+            const operationPlan = operationPlanFor(targetActions, deploymentPlans);
+            if (operationPlan.planFingerprint === reviewed.operationPlan!.planFingerprint) return reviewed;
+            const next = await withResolvedMultiSourceCatalog({
+              cliVersion: resolveRuntimeCliVersion(), operationContext: catalogOperation, env: runtimeEnv,
+              signal: options.runtime?.signal, consume: async () => ({ operationPlan,
+                nativeFootprints: preparedNativeFootprints(targets), preApplyAuthorization: preApplyAuthorizationForPlan(initialPlan, group.preparedTargets) }),
+            });
+            LockedPreparedExecution.retainGroup(batch, next.operationPlan, { ...group, targetActions, deploymentPlans });
+            return { ...reviewed, ...next };
+          };
         }
         return preview;
       }
@@ -4722,28 +4611,24 @@ async function runRebuildCommandInSession(
               candidate.name === entry.plugin.manifest.name)?.contentDigest,
           });
       }
-        let lockedPlan = await measureCommandPerformanceStage(
+        let lockedPlan = preparedGroup?.dependencyPlan ?? await measureCommandPerformanceStage(
           options.runtime,
           'dependency.plan',
           () => createPlan(stateInventory),
         );
         assertWriteInventoryComplete(
           stateInventory,
-          exactOwnedTextTargets(lockedPlan),
-          exactSkillMarkerTargets(lockedPlan),
+          preparedGroup?.ownedTextTargets ?? exactOwnedTextTargets(lockedPlan),
+          preparedGroup?.skillMarkerTargets ?? exactSkillMarkerTargets(lockedPlan),
         );
         assertPreApplyAuthorization(lockedPlan);
-        const provisionalLockedCodexPlans = await createCodexPlans(lockedPlan);
-        const codexManagerRequired = provisionalLockedCodexPlans.some((plan) =>
-          plan.sharedNativeActions.some((action) =>
-            action.action === 'install'
-            || action.action === 'replace'
-            || action.action === 'repair'));
-        let lockedCodexPlans = provisionalLockedCodexPlans;
-        let lockedPreparation = await prepareRenderedTargets(lockedPlan, lockedCodexPlans, true);
+        let lockedPreparation = preparedGroup
+          ? { ...preparedGroup, integration: createRebuildIntegration({ context: executionContext,
+            scriptTimeoutMs: options.commandOptions.scriptTimeoutMs, operationScopedNativePhases: true,
+            preparedTargets: [...preparedGroup.preparedTargets.values()].map(({ target }) => target) }) }
+          : await prepareRenderedTargets(lockedPlan, true);
         let lockedOperationPlan = createRebuildOperationPlan({
           dependencyPlan: lockedPlan,
-          codexPlans: lockedCodexPlans,
           targetActions: lockedPreparation.targetActions,
           deploymentPlans: lockedPreparation.deploymentPlans,
           deploymentExclusions: lockedPreparation.deploymentExclusions,
@@ -4770,9 +4655,7 @@ async function runRebuildCommandInSession(
         if (options.runtime?.directCli
           && options.commandOptions.yes !== true
           && lifecycleCommand) {
-          const sharedNativeImpact = lockedCodexPlans.some((plan) =>
-            plan.review.requiresConfirmation)
-            || (lockedOperationPlan.deploymentPlans ?? []).some((plan) =>
+          const sharedNativeImpact = (lockedOperationPlan.deploymentPlans ?? []).some((plan) =>
               deploymentConfirmationEffects(plan).some((effect) => effect.impact === 'shared'));
           if (sharedNativeImpact) {
             throw namespacedPreflightError(
@@ -4797,16 +4680,7 @@ async function runRebuildCommandInSession(
         const deferredPreApply = new Set<string>();
         let serialScriptGeneration = 0;
         const currentGeneration = () => admission?.exclusiveGeneration ?? serialScriptGeneration;
-        let observationGeneration = initialGeneration;
-        const refreshCodexObservation = (includeSerial = false) => {
-          if (!admission && !includeSerial) return;
-          const generation = currentGeneration();
-          if (observationGeneration === generation) return;
-          executionContext.codexObservationSession?.invalidate();
-          observationGeneration = generation;
-        };
         const prepareOperation = async (input: Parameters<typeof prepareRebuildOperation>[0]) => {
-          refreshCodexObservation();
           const prepared = await prepareRebuildOperation({ ...input, onActionEvent: async (event) => {
             if (event.data.name === 'preApply' && event.data.phase === 'start') {
               if (!admission) serialScriptGeneration++;
@@ -4828,7 +4702,6 @@ async function runRebuildCommandInSession(
         const prepareLockedTargets = async (preparationOptions: {
           eligibleKeys?: ReadonlySet<string>;
           skipPreApply?: boolean;
-          deferCodexNativeInspection?: boolean;
         }): Promise<{
           preparations: Map<string, PreparedRebuildOperation>;
           failures: Map<string, RebuildResult>;
@@ -4842,7 +4715,16 @@ async function runRebuildCommandInSession(
             preparedTargets: [...lockedPreparation.preparedTargets.values()].map((entry) =>
               entry.target),
           });
-          for (const selection of executionSelections) {
+          const hookPhase = !preparationOptions.skipPreApply && !preparationOptions.eligibleKeys ? options.runtime?.rootHookPhase : undefined;
+          const independentHooks = hookPhase ? executionSelections.filter((selection) => {
+            const target = lockedPreparation.preparedTargets.get(executionKey(selection, lockedPlan))?.target;
+            return target && !selection.entry.plugin.manifest.dependencies?.length && hasPlannedPreApply(target);
+          }) : [];
+          const hooks = new Set(independentHooks);
+          const ordered = hookPhase ? [...independentHooks, ...executionSelections.filter((selection) => !hooks.has(selection))] : executionSelections;
+          await hookPhase?.before();
+          for (const [index, selection] of ordered.entries()) {
+            if (index === independentHooks.length) await hookPhase?.after();
             const { entry, platform } = selection;
             const key = executionKey(selection, lockedPlan);
             const planned = planTargetFor(lockedPlan, selection)!;
@@ -4916,12 +4798,6 @@ async function runRebuildCommandInSession(
               target: prepared.target,
               driver: integration.driver,
               skipPreApply,
-              ...(preparationOptions.deferCodexNativeInspection
-                && platform === 'codex'
-                && executionContext.codexManager === undefined
-                && (prepared.target.writeNativeRequired ?? prepared.target.requiresNative)
-                ? { deferNativeInspection: true }
-                : {}),
             });
             const preparedOperation = admission && hasScript && !skipPreApply
               ? await admission.run([{ kind: 'exclusive' }], prepare, executionContext.signal) : await prepare();
@@ -4933,12 +4809,11 @@ async function runRebuildCommandInSession(
             preparations.set(key, preparedOperation.preparation);
             states.set(key, 'ready');
           }
+          if (ordered.length === independentHooks.length) await hookPhase?.after();
           return { preparations, failures };
         };
         if (lifecycleCommand) {
-          const initialPreparation = await prepareLockedTargets({
-            deferCodexNativeInspection: codexManagerRequired,
-          });
+          const initialPreparation = await prepareLockedTargets({});
           for (const [key, preparation] of initialPreparation.preparations) {
             operationPreparations.set(key, preparation);
           }
@@ -4952,25 +4827,6 @@ async function runRebuildCommandInSession(
               ? [key]
               : [],
           ));
-          const activationPluginIds = new Set(provisionalLockedCodexPlans.flatMap((plan) =>
-            plan.postcheck.plugins.map((plugin) => plugin.pluginId)));
-          const activationPreparationKeys = new Set([...operationPreparations].flatMap(
-            ([key, preparation]) => preparation.target.identity.platform === 'codex'
-              && preparation.target.identity.pluginId
-              && activationPluginIds.has(preparation.target.identity.pluginId)
-              ? [key]
-              : [],
-          ));
-          const codexRequirementScopeFor = (keys: ReadonlySet<string>): Scope => {
-            const pluginIds = new Set([...keys].flatMap((key) => {
-              const pluginId = operationPreparations.get(key)?.target.identity.pluginId;
-              return pluginId ? [pluginId] : [];
-            }));
-            return provisionalLockedCodexPlans.some((plan) => plan.desiredTargets.some((target) =>
-              pluginIds.has(target.pluginId) && target.scopes.includes('project')))
-              ? 'project'
-              : 'user';
-          };
           let refreshCodexNativePlan = false;
           const failPreparedTargets = (keys: ReadonlySet<string>, error: unknown): void => {
             const message = error instanceof Error ? error.message : String(error);
@@ -4987,15 +4843,15 @@ async function runRebuildCommandInSession(
           if (executionContext.codexManager === undefined
             && nativePreparationKeys.size > 0) {
             try {
+              const requirement = getCodexOperationRequirement([...nativePreparationKeys].some((key) =>
+                operationPreparations.get(key)?.target.identity.scope === 'project') ? 'project' : 'user');
               if (options.runtime?.codexManagerResolver) {
                 executionContext.codexManager = await options.runtime.codexManagerResolver({
                   cwd: options.commandOptions.cwd,
                   env: runtimeEnv,
                   runner: executionContext.nativeCliRunner,
                   signal: options.runtime?.signal,
-                  operationRequirement: getCodexOperationRequirement(
-                    codexRequirementScopeFor(nativePreparationKeys),
-                  ),
+                  operationRequirement: requirement,
                 });
               } else {
                 const consumer = await (
@@ -5005,9 +4861,7 @@ async function runRebuildCommandInSession(
                   env: runtimeEnv,
                   runner: executionContext.nativeCliRunner,
                   signal: options.runtime?.signal,
-                  operationRequirement: getCodexOperationRequirement(
-                    codexRequirementScopeFor(nativePreparationKeys),
-                  ),
+                  operationRequirement: requirement,
                 });
                 if (consumer.support !== 'observed') {
                   throw new Error('Codex native materialization requires an observed CLI consumer.');
@@ -5018,46 +4872,18 @@ async function runRebuildCommandInSession(
             } catch (error) {
               failPreparedTargets(nativePreparationKeys, error);
             }
-          } else if (executionContext.codexManager === undefined
-            && activationPreparationKeys.size > 0) {
-            try {
-              const consumer = await (
-                options.runtime?.codexOperationConsumerResolver ?? resolveCodexOperationConsumer
-              )({
-                cwd: options.commandOptions.cwd,
-                env: runtimeEnv,
-                runner: executionContext.nativeCliRunner,
-                signal: options.runtime?.signal,
-                operationRequirement: getCodexOperationRequirement(
-                  codexRequirementScopeFor(activationPreparationKeys),
-                ),
-              });
-              executionContext.codexManager = consumer.manager;
-              refreshCodexNativePlan = true;
-            } catch (error) {
-              failPreparedTargets(activationPreparationKeys, error);
-            }
           }
-          if (executionContext.codexManager) {
-            executionContext.codexObservationSession?.setManager(executionContext.codexManager);
-          }
-
           if (refreshCodexNativePlan) {
             if (executionContext.codexManager) {
-              lockedPlan = await createPlan(stateInventory, executionContext.codexManager);
+              lockedPlan = await createPlan(stateInventory);
               assertWriteInventoryComplete(
                 stateInventory,
                 exactOwnedTextTargets(lockedPlan),
                 exactSkillMarkerTargets(lockedPlan),
               );
             }
-            lockedCodexPlans = await createCodexPlans(
-              lockedPlan,
-              'observed',
-              executionContext.codexManager,
-            );
             assertPreApplyAuthorization(lockedPlan);
-            lockedPreparation = await prepareRenderedTargets(lockedPlan, lockedCodexPlans, false);
+            lockedPreparation = await prepareRenderedTargets(lockedPlan, false);
             const eligibleKeys = new Set(operationPreparations.keys());
             const initialOperationPreparations = new Map(operationPreparations);
             const finalPreparation = await prepareLockedTargets({
@@ -5086,7 +4912,6 @@ async function runRebuildCommandInSession(
         }
         lockedOperationPlan = createRebuildOperationPlan({
           dependencyPlan: lockedPlan,
-          codexPlans: lockedCodexPlans,
           targetActions: lockedPreparation.targetActions,
           deploymentPlans: lockedPreparation.deploymentPlans,
           deploymentExclusions: lockedPreparation.deploymentExclusions,
@@ -5106,9 +4931,8 @@ async function runRebuildCommandInSession(
         if (options.runtime?.directCli
           && options.commandOptions.yes !== true
           && lifecycleCommand
-          && (lockedCodexPlans.some((plan) => plan.review.requiresConfirmation)
-            || (lockedOperationPlan.deploymentPlans ?? []).some((plan) =>
-              deploymentConfirmationEffects(plan).some((effect) => effect.impact === 'shared')))) {
+          && (lockedOperationPlan.deploymentPlans ?? []).some((plan) =>
+              deploymentConfirmationEffects(plan).some((effect) => effect.impact === 'shared'))) {
           throw namespacedPreflightError(
             'sharedNativeImpactAuthorizationRequired: Replacing or force-reinstalling shared native state requires --yes.',
             preflightTargets,
@@ -5177,7 +5001,6 @@ async function runRebuildCommandInSession(
                 }
                 executionContext.codexManager = consumer.manager;
               }
-              executionContext.codexObservationSession?.setManager(executionContext.codexManager);
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               for (const { key, target } of removalTargets) {
@@ -5231,17 +5054,6 @@ async function runRebuildCommandInSession(
           executionContext.signal?.throwIfAborted();
           failClaudeTargets(error);
         }
-        const codexUserActivationDesired = new Set(lockedCodexPlans.flatMap((plan) =>
-          plan.activationActions.user.flatMap((action) =>
-            action.desired ? [action.codexPluginId] : [])));
-        executionContext.codexUserActivationDesired = codexUserActivationDesired;
-        const originalUserActivations = options.commandOptions.scope === 'project'
-          && lockedCodexPlans.length > 0
-          ? new Map(Object.entries((await readCodexConfigFile(resolveCodexPaths(
-              options.commandOptions.cwd, 'user', runtimeEnv,
-            ).configTomlPath)).snapshot.plugins)
-              .map(([pluginId, activation]) => [pluginId, activation.enabled === true]))
-          : undefined;
         const preparedTargets = lockedPreparation.preparedTargets;
         const preparedTargetErrors = lockedPreparation.preparedTargetErrors;
         const removalRequiredConsumers = new Map<string, Set<string>>();
@@ -5460,7 +5272,6 @@ async function runRebuildCommandInSession(
         const target = preparedTargets.get(key)?.target;
         if (generation === initialGeneration || !directProviders.get(key)?.length
           || !target || !providersReady(key) || operationPreparationFailures.has(key)) return;
-        refreshCodexObservation(true);
         for (const provider of providerClosure(key)) {
           if (verifiedGenerations.get(provider) === generation) continue;
           try {
@@ -5513,22 +5324,6 @@ async function runRebuildCommandInSession(
             return state === 'failed' || state === 'skipped';
           });
         const identity = targetIdentity(selection, planned.resolvedScope);
-        const codexReconcilePlan = platform === 'codex'
-          ? lockedCodexPlans.find((plan) =>
-              plan.desiredTargets.some((target) => target.pluginId === entry.pluginId))
-          : undefined;
-        const plannedNativeAction = codexReconcilePlan?.sharedNativeActions.find((action) =>
-          action.pluginId === entry.pluginId);
-        const hasCodexExtensionMutation = codexReconcilePlan !== undefined
-          && [...codexReconcilePlan.extensionWrites, ...codexReconcilePlan.extensionRemovals]
-            .some((action) => action.pluginId === entry.pluginId);
-        const reconcileActivationOnly = platform === 'codex'
-          && plannedNativeAction !== undefined
-          && (plannedNativeAction.action === 'reuse'
-            || plannedNativeAction.action === 'none')
-          && !hasCodexExtensionMutation
-          && !lockedPreparation.preparedTargets.get(key)?.target.ownedComponents.some((component) =>
-            component.kind === 'native-plugin');
         if (failedDependency || failedConsumer || planned.action === 'block') {
           const code = failedConsumer
             ? 'dependencyStillRequired'
@@ -5573,13 +5368,21 @@ async function runRebuildCommandInSession(
             failedDependency || failedConsumer ? 'skipped' : 'failed');
           return;
         }
-        // Target execution normally verifies its deployment immediately before writing.
-        // A producer or a retained target can finish without entering that executor.
-        if ((admission || providerKeys.has(key)) && currentGeneration() !== initialGeneration
-          && (planned.action === 'keep' || reconcileActivationOnly || nativeTargetExecution && (nativeTargetExecution.produces?.(identity) ?? true))
-          && !operationPreparationFailures.has(key)) {
+        const keptTarget = preparedTargets.get(key)?.target;
+        const keptDeployment = keptTarget?.platformDeployment;
+        // A healthy dependency retained by Codex placement is outside the
+        // requested update. Preserve its package bytes and scope activation.
+        const retainedCodexProvider = platform === 'codex' && planned.relation === 'dependency'
+          && planned.state === 'present' && keptTarget?.operationActions?.length === 0;
+        // The joint publisher can run before the host driver, including for a healthy wider provider.
+        const publishesCommands = nativeTargetExecution && (nativeTargetExecution.produces?.(identity) ?? true);
+        const recheckRetained = planned.action === 'keep' && (admission || providerKeys.has(key))
+          && currentGeneration() !== initialGeneration;
+        const requiresEarlyExecutionCheck = keptDeployment?.combinedPostRenderSeal
+          && (isHealthyWiderDependency(planned) || planned.action === 'keep' && await keptDeployment.canSettleWithoutWrites?.());
+        if ((publishesCommands || retainedCodexProvider || recheckRetained || requiresEarlyExecutionCheck) && !operationPreparationFailures.has(key)) {
           try {
-            refreshCodexObservation(true);
+            if (publishesCommands || retainedCodexProvider) executionContext.nativeObservationBatch?.refreshExecutionInspection(platform);
             await preparedTargets.get(key)?.target.platformDeployment?.verify();
           }
           catch (error) {
@@ -5658,66 +5461,8 @@ async function runRebuildCommandInSession(
             return;
           }
         }
-        if (reconcileActivationOnly) {
-          const preparedError = preparedTargetErrors.get(key);
-          if (preparedError) {
-            const message = preparedError instanceof Error
-              ? preparedError.message
-              : String(preparedError);
-            const result = failedResult(requestedMethod, identity, message);
-            record({
-              platforms: [platform], plugins: [], warnings: [], rebuildResults: [result],
-              targetResults: [{
-                target: identity,
-                action: planned.action,
-                state: 'failed',
-                errorCode: message.split(':', 1)[0] ?? 'targetPreparationFailed',
-                message,
-              }],
-              overallState: 'failed',
-              receiptTargets: [{
-                pluginName: identity.pluginName, pluginId: identity.pluginId,
-                sourceId: identity.sourceId, platform, scope: planned.resolvedScope,
-              }],
-            });
-            dependencyStates.set(key, 'failed');
-            return;
-          }
-          const actions = operationPreparations.get(key)?.actions
-            ?? [];
-          let result: RebuildResult | undefined;
-          result ??= {
-            status: 'succeeded', command: requestedMethod, target: identity,
-            actions,
-            cleanupAttempted: false, removed: [], absent: [], residual: [], quarantined: [], failures: [],
-          };
-          record({
-            platforms: [platform],
-            plugins: result.status === 'succeeded' ? [identity.pluginName] : [],
-            warnings: result.failures.map((failure) => failure.message),
-            rebuildResults: [result],
-            targetResults: [{
-              ...toTargetResult(result),
-              action: result.status === 'succeeded' && result.removed.length === 0
-                && codexReconcilePlan
-                && [...codexReconcilePlan.activationActions.user,
-                  ...codexReconcilePlan.activationActions.project].every((action) =>
-                  action.pluginId !== entry.pluginId || action.action === 'none')
-                ? 'keep' : planned.action,
-            }],
-            overallState: result.status === 'succeeded' ? 'succeeded' : 'failed',
-            receiptTargets: [{
-              pluginName: identity.pluginName, pluginId: identity.pluginId,
-              sourceId: identity.sourceId, platform, scope: planned.resolvedScope,
-            }],
-          });
-          dependencyStates.set(
-            key,
-            result.status === 'succeeded' ? 'completed' : 'failed',
-          );
-          return;
-        }
         if (planned.action === 'keep'
+          && (!keptDeployment || retainedCodexProvider || await keptDeployment.canSettleWithoutWrites?.())
           && !(preparedTargets.get(key)?.target.writeNativeRequired ?? false)
           && options.command !== 'cleanup'
           && options.command !== 'uninstall') {
@@ -5893,7 +5638,6 @@ async function runRebuildCommandInSession(
       const pendingCodex = new Set<ExecutionSelection>();
       const runSelection = async (selection: ExecutionSelection, index: number): Promise<void> => {
         reportTargetState(selection, 'running');
-        refreshCodexObservation();
         await executeSelection(selection, index);
         const key = executionKey(selection, lockedPlan);
         if (selection.platform === 'codex') pendingCodex.add(selection);
@@ -5924,7 +5668,6 @@ async function runRebuildCommandInSession(
         reportTargetState(selection, 'completed');
       };
       const finishCodex = async () => {
-        refreshCodexObservation();
         for (const selection of codexSelections) {
           const key = executionKey(selection, lockedPlan);
           if (!admission || admission.exclusiveGeneration === verifiedGenerations.get(key)) continue;
@@ -5937,87 +5680,10 @@ async function runRebuildCommandInSession(
             }
           }
         }
-        const activationMutationPluginIds = new Set(lockedCodexPlans.flatMap((plan) => [
-          ...plan.activationActions.user,
-          ...plan.activationActions.project,
-        ].flatMap((action) => action.action === 'none' ? [] : [action.pluginId])));
-        for (const selection of executionSelections) {
-          const { entry, platform } = selection;
-          const key = executionKey(selection, lockedPlan);
-          if (platform !== 'codex'
-            || !activationMutationPluginIds.has(entry.pluginId)
-            || (dependencyStates.get(key) !== 'completed'
-              && dependencyStates.get(key) !== 'kept')) continue;
-          const prepared = preparedTargets.get(key)?.target;
-          if (!prepared) continue;
-          try {
-            await lockedPreparation.integration.prepareNativeMarketplaceGroup(prepared);
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            failCompletedCodexTarget({ identity: prepared.identity, message, phase: 'native.write' });
-          }
-        }
-        const successfulCodexTargetScopes = new Set(executionSelections.flatMap((selection) =>
-          selection.platform === 'codex'
-          && (dependencyStates.get(executionKey(selection, lockedPlan)) === 'completed'
-            || dependencyStates.get(executionKey(selection, lockedPlan)) === 'kept')
-            ? [`${selection.entry.pluginId}\0${planTargetFor(
-                lockedPlan,
-                selection,
-              )!.resolvedScope}`]
-            : []));
-        const activationUserBefore = await readCodexConfigFile(resolveCodexPaths(
-          options.commandOptions.cwd,
-          'user',
-          runtimeEnv,
-        ).configTomlPath);
-        const activationProjectBefore = options.commandOptions.scope === 'project'
-          ? await readCodexConfigFile(resolveCodexPaths(
-              options.commandOptions.cwd,
-              'project',
-              runtimeEnv,
-            ).configTomlPath)
-          : undefined;
-        const preservedActivations = {
-          user: new Map(Object.entries(activationUserBefore.snapshot.plugins)
-            .map(([pluginId, activation]) => [pluginId, activation.enabled === true])),
-          project: new Map(Object.entries(activationProjectBefore?.snapshot.plugins ?? {})
-            .map(([pluginId, activation]) => [pluginId, activation.enabled === true])),
-        };
-        const activationPlans = selectCodexActivationPlans(
-          lockedCodexPlans,
-          successfulCodexTargetScopes,
-          preservedActivations,
-          originalUserActivations,
-        );
-        if (activationPlans.length > 0
-          || lockedPreparation.integration.driver.completePostchecks) {
-          let activationError: unknown;
-          const activationMutationMarketplaces = new Set<string>();
-          try {
-            if (activationPlans.length > 0) {
-              await executeCodexReconcileActivations({
-                plans: activationPlans,
-                cwd: options.commandOptions.cwd,
-                env: runtimeEnv,
-                manager: executionContext.codexManager,
-                runner: executionContext.nativeCliRunner,
-                observationSession: executionContext.codexObservationSession,
-                preflightCompleted: true,
-                mutationMarketplaces: activationMutationMarketplaces,
-                observationScopeByMarketplace: codexObservationScopeByMarketplace,
-              });
-            }
-          } catch (error) {
-            activationError = error;
-          }
-          try {
-            await lockedPreparation.integration.captureCodexPostMutationSnapshots(
-              [...activationMutationMarketplaces],
-            );
-          } catch (error) {
-            activationError ??= error;
-          }
+        if (lockedPreparation.integration.driver.completePostchecks) {
+          let captureError: unknown;
+          try { await lockedPreparation.integration.captureCodexPostMutationSnapshots(); }
+          catch (error) { captureError = error; }
           const failedCodexTargetScopes = new Set(executionSelections.flatMap((selection) =>
             selection.platform === 'codex'
             && (dependencyStates.get(executionKey(selection, lockedPlan)) === 'failed'
@@ -6027,7 +5693,9 @@ async function runRebuildCommandInSession(
                   selection,
                 )!.resolvedScope}`]
               : []));
-          for (const failure of await lockedPreparation.integration.driver.completePostchecks?.() ?? []) {
+          const successful = captureError ? codexSelections.filter((selection) =>
+              ['completed', 'kept'].includes(dependencyStates.get(executionKey(selection, lockedPlan)) ?? '')) : [];
+          for (const failure of await lockedPreparation.integration.driver.completePostchecks()) {
             if (recoveryInterruptionCode(failure.error, executionContext.signal)) throw failure.error;
             const message = failure.error instanceof Error
               ? failure.error.message
@@ -6040,62 +5708,14 @@ async function runRebuildCommandInSession(
               );
             }
           }
-          if (!activationError && activationPlans.length > 0) {
-            const postcheckTargetScopes = new Set([...successfulCodexTargetScopes]
-              .filter((key) => !failedCodexTargetScopes.has(key)));
-            const postcheckPlans = selectCodexActivationPlans(
-              activationPlans,
-              postcheckTargetScopes,
-              preservedActivations,
-              originalUserActivations,
-            );
-            try {
-              await postcheckCodexReconcileActivations({
-                plans: postcheckPlans,
-                cwd: options.commandOptions.cwd,
-                env: runtimeEnv,
-                manager: executionContext.codexManager,
-                runner: executionContext.nativeCliRunner,
-                observationScopeByMarketplace: codexObservationScopeByMarketplace,
-                observationSession: executionContext.codexObservationSession,
-              });
-            } catch (error) {
-              activationError = error;
-            }
-          }
-          if (activationError) {
-            if (recoveryInterruptionCode(activationError, executionContext.signal)) throw activationError;
-            const failedActivationTargetScopes = failedCodexActivationTargetScopes({
-              error: activationError,
-              plans: activationPlans,
-              successfulTargetScopes: successfulCodexTargetScopes,
-            });
-            const message = activationError instanceof Error
-              ? activationError.message
-              : String(activationError);
-            const failedSelections = executionSelections.filter((candidate) =>
-              candidate.platform === 'codex'
-              && failedActivationTargetScopes.has(`${candidate.entry.pluginId}\0${planTargetFor(
-                lockedPlan,
-                candidate,
-              )!.resolvedScope}`));
-            if (failedSelections.length === 0) throw activationError;
-            for (const selection of failedSelections) {
-              const planned = planTargetFor(lockedPlan, selection)!;
-              const identity: RebuildTargetIdentity = {
-                sourceId: selection.entry.source.sourceId,
-                sourceIdentity: selection.entry.source.sourceIdentity,
-                pluginId: selection.entry.pluginId,
-                pluginName: selection.entry.plugin.manifest.name,
-                pluginVersion: selection.entry.plugin.manifest.version,
-                platform: 'codex',
-                scope: planned.resolvedScope,
-                cwd: options.commandOptions.cwd,
-              };
-              if (!failCompletedCodexTarget({ identity, message })) throw activationError;
-              failedCodexTargetScopes.add(
-                `${selection.entry.pluginId}\0${planned.resolvedScope}`,
-              );
+          if (captureError) {
+            if (recoveryInterruptionCode(captureError, executionContext.signal)) throw captureError;
+            const message = captureError instanceof Error ? captureError.message : String(captureError);
+            if (!successful.length) throw captureError;
+            for (const selection of successful) {
+              const scope = planTargetFor(lockedPlan, selection)!.resolvedScope;
+              if (!failCompletedCodexTarget({ identity: targetIdentity(selection, scope), message })) throw captureError;
+              failedCodexTargetScopes.add(`${selection.entry.pluginId}\0${scope}`);
             }
           }
           let propagated = true;
@@ -6251,12 +5871,22 @@ async function runRebuildCommandInSession(
         lockedPlan,
         merged.rebuildResults,
       );
-      if (lockedCodexPlans.length > 0) merged.codexReconcilePlans = lockedCodexPlans;
       merged.operationPlan = lockedOperationPlan;
       merged.nativeFootprints = preparedNativeFootprints([...lockedPreparation.preparedTargets.values()].map((entry) => entry.target));
       return leaseSafeRebuildResult(merged);
     },
     });
+    // The Catalog lease returns a checked plain-data copy. Bind the private staging
+    // to the actual plan object the coordinator receives, after the lease boundary.
+    if (refreshSealedPreview && resolvedResult.operationPlan && options.runtime?.nativeObservationBatch) {
+      const batch = options.runtime.nativeObservationBatch;
+      let groups = sealedPreviews.get(batch);
+      if (!groups) sealedPreviews.set(batch, groups = new WeakMap());
+      groups.set(resolvedResult.operationPlan, refreshSealedPreview);
+    }
+    if (preparedGroupForReview && resolvedResult.operationPlan) {
+      LockedPreparedExecution.retainGroup(options.runtime?.nativeObservationBatch, resolvedResult.operationPlan, preparedGroupForReview);
+    }
     if (cleanupForce && !options.runtime?.previewOperationPlan) {
       try {
         await (options.runtime?.removeObsoleteInstallationContracts ?? fs.remove)(
@@ -6355,25 +5985,16 @@ export async function runRebuildCommand(
     runtime: { ...options.runtime, env: executionInput.context.env },
   };
   try {
-    if (scopedOptions.runtime?.codexObservationSession
-      || scopedOptions.runtime?.batchInstallPlatform && scopedOptions.runtime.batchInstallPlatform !== 'codex') {
-      return withCommands(await runRebuildCommandInSession(scopedOptions));
-    }
-    const env = executionInput.context.env;
-    const session = await createCodexNativeObservationSession({
-      exactCwd: executionInput.context.executionCwd,
-      env,
-      runner: scopedOptions.runtime?.nativeCliRunner ?? getDefaultNativeCliRunner(),
-      manager: scopedOptions.runtime?.codexManager,
-    });
-    try {
-      return withCommands(await runRebuildCommandInSession({
-        ...scopedOptions,
-        runtime: { ...scopedOptions.runtime, codexObservationSession: session },
-      }));
-    } finally {
-      await session.dispose();
-    }
+    const runtime = scopedOptions.runtime!;
+    const run = async (nativeObservationBatch: NativeObservationBatch) => withCommands(await runRebuildCommandInSession({
+      ...scopedOptions, runtime: { ...runtime, nativeObservationBatch },
+    }));
+    const borrowed = runtime.nativeObservationBatch;
+    if (borrowed && (runtime.previewOperationPlan || borrowed.phase === 'locked-execution')) return await run(borrowed);
+    const token = runtime.awHomeMutationToken;
+    return await withNativeObservationBatch({ phase: runtime.previewOperationPlan && !token ? 'unlocked-preview' : 'locked-execution',
+      runner: runtime.nativeCliRunner, signal: runtime.signal, codexExactCwd: executionInput.context.executionCwd,
+      onInvalidate: token && ((impact) => advanceAwHomeMutationEpoch(token, impact === 'all' ? 'inputs' : 'outputs')) }, run);
   } finally {
     if (ownsPreparation && !options.runtime?.previewOperationPlan) await disposePreparedPlatformRebuildSession(renderResults);
   }

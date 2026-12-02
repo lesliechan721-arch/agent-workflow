@@ -1630,36 +1630,49 @@ type CatalogSnapshotValidationResult = {
 
 /** A transport read can serve several entry checks in the same preparation. */
 export async function readCatalogSnapshotTransport(snapshotDirectory: string): Promise<CatalogSnapshotValidationResult & {
-  validateEntries(pluginNames?: readonly string[]): Promise<void>;
+  validateEntries(pluginNames?: readonly string[], onValidated?: (plugins: readonly PluginMeta[]) => void): Promise<void>;
+  invalidateEntryReads(): void;
 }> {
   const { validation, verifiedEntryDigests } = await validateCatalogSnapshotTransportInternal(snapshotDirectory);
   const layoutMode = resolveCatalogBundleLayoutMode(validation.manifest);
   const entriesByName = new Map(validation.manifest.entries.map((entry) => [entry.name, entry]));
-  const checkedPlugins = new Map<string, Promise<PluginMeta>>();
+  let checkedPlugins = new Map<string, Promise<PluginMeta>>();
+  let entryDigests = verifiedEntryDigests;
   const entryWidth = 2;
   // Concurrent requests for different entry sets share this scope-wide bound
   // as well as the in-flight checks for entries they have in common.
   const bounded = createBoundedReader(entryWidth);
   return {
     ...structuredClone(validation),
-    async validateEntries(pluginNames: readonly string[] = validation.manifest.entries.map((entry) => entry.name)) {
+    invalidateEntryReads() {
+      // Transport metadata still describes the bound generation, but an opaque
+      // script may have changed any plugin byte. Recheck actual entries without
+      // borrowing the earlier transport's file digests or normalized manifests.
+      checkedPlugins = new Map();
+      entryDigests = new Map();
+    },
+    async validateEntries(pluginNames: readonly string[] = validation.manifest.entries.map((entry) => entry.name),
+      onValidated?: (plugins: readonly PluginMeta[]) => void) {
+      const checks = checkedPlugins;
+      const digests = entryDigests;
       const plugins = await readInBatches(pluginNames, entryWidth, async (name) => {
         const entry = entriesByName.get(name);
         if (!entry) throw new Error(`Catalog plugin ${JSON.stringify(name)} does not exist.`);
-        let checking = checkedPlugins.get(name);
+        let checking = checks.get(name);
         if (!checking) {
-          checking = bounded(() => validateCatalogPluginEntryComplete(validation.rootDir, entry, verifiedEntryDigests.get(name), layoutMode))
+          checking = bounded(() => validateCatalogPluginEntryComplete(validation.rootDir, entry, digests.get(name), layoutMode))
             .catch((error) => {
-              checkedPlugins.delete(name);
+              checks.delete(name);
               throw error;
             });
-          checkedPlugins.set(name, checking);
+          checks.set(name, checking);
         }
         return checking;
       });
       // Entry evidence is reusable, but the caller's requested closure is not.
       assertDependencyGraph(plugins);
       await assertSourceConfigReferences(plugins);
+      if (checks === checkedPlugins) onValidated?.(structuredClone(plugins));
     },
   };
 }
@@ -1769,7 +1782,7 @@ export async function validateCatalogSnapshotPluginEntriesComplete(
   snapshotDirectory: string,
   pluginNames: readonly string[],
 ): Promise<CatalogSnapshotValidationResult> {
-  const { validateEntries, ...validation } = await readCatalogSnapshotTransport(snapshotDirectory);
+  const { validateEntries, invalidateEntryReads: _invalidateEntryReads, ...validation } = await readCatalogSnapshotTransport(snapshotDirectory);
   await validateEntries(pluginNames);
   return validation;
 }
@@ -1777,7 +1790,7 @@ export async function validateCatalogSnapshotPluginEntriesComplete(
 export async function validateCatalogSnapshotComplete(
   snapshotDirectory: string,
 ): Promise<CatalogSnapshotValidationResult> {
-  const { validateEntries, ...validation } = await readCatalogSnapshotTransport(snapshotDirectory);
+  const { validateEntries, invalidateEntryReads: _invalidateEntryReads, ...validation } = await readCatalogSnapshotTransport(snapshotDirectory);
   await validateEntries();
   return validation;
 }

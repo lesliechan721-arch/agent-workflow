@@ -698,10 +698,6 @@ describe('five namespaced write commands', () => {
     await fs.remove(active.snapshotPath);
 
     nativeCliRunner.mockClear();
-    const codexManagerPreviewer = vi.fn(async () => ({
-      state: 'blocked' as const, code: 'codexCliNotFound' as const,
-      diagnostic: 'Install or repair the local Codex CLI.',
-    }));
     const codexManagerResolver = vi.fn(async () => ({
       kind: 'system' as const, version: '0.200.0', command: 'codex', argsPrefix: [],
     }));
@@ -711,7 +707,6 @@ describe('five namespaced write commands', () => {
     }, {
       ...runtime,
       previewOperationPlan: true,
-      codexManagerPreviewer,
       codexManagerResolver,
       removeObsoleteInstallationContracts,
     });
@@ -723,7 +718,6 @@ describe('five namespaced write commands', () => {
       const pluginIndex = args.indexOf('plugin');
       return args.includes('--version') || pluginIndex >= 0 && args[pluginIndex + 1] === 'list';
     })).toBe(true);
-    expect(codexManagerPreviewer).not.toHaveBeenCalled();
     expect(codexManagerResolver).not.toHaveBeenCalled();
     expect(removeObsoleteInstallationContracts).not.toHaveBeenCalled();
 
@@ -1367,10 +1361,6 @@ describe('five namespaced write commands', () => {
     });
 
     const removeObsoleteInstallationContracts = vi.fn(async () => undefined);
-    const codexManagerPreviewer = vi.fn(async () => ({
-      state: 'blocked' as const, code: 'codexCliNotFound' as const,
-      diagnostic: 'Install or repair the local Codex CLI.',
-    }));
     const codexManagerResolver = vi.fn(async () => ({
       kind: 'system' as const, version: '0.200.0', command: 'codex', argsPrefix: [],
     }));
@@ -1396,13 +1386,11 @@ describe('five namespaced write commands', () => {
       ...forceRuntime,
       previewOperationPlan: true,
       removeObsoleteInstallationContracts,
-      codexManagerPreviewer,
       codexManagerResolver,
     });
 
     expect(preview.overallState).toBe('succeeded');
     expect(removeObsoleteInstallationContracts).not.toHaveBeenCalled();
-    expect(codexManagerPreviewer).not.toHaveBeenCalled();
     expect(codexManagerResolver).not.toHaveBeenCalled();
     expect(providerCalls).toBe(0);
     await expect(fs.readFile(renderCounter)).resolves.toEqual(renderCountBefore);

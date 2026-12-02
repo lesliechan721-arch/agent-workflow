@@ -472,6 +472,8 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       } else {
         outcome = await executeNativeLifecycle(ctx, prepared, effect);
       }
+      if (outcome.mutation !== 'none' && (effect.kind === 'publish-package' || contribution || removal
+        || effect.kind === 'remove-marketplace-entry')) ctx.onMutation?.('inspect');
       if (outcome.diagnostics) result.diagnostics.push(...outcome.diagnostics);
       result.mutation = outcome.mutation;
       result.status = outcome.mutation === 'possible' ? 'unknown' : outcome.changed ? 'applied' : 'unchanged';
@@ -512,6 +514,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
     } catch (error) {
       const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
       const mutation = error && typeof error === 'object' && 'mutation' in error ? error.mutation : undefined;
+      if (started && mutation !== 'none') ctx.onMutation?.('inspect');
       const fatal = cleanupFailure ?? recordCleanupFailure(error);
       if (fatal) {
         result.status = 'unknown';

@@ -44,7 +44,7 @@ function parseDate(value: unknown, name: string): string {
 function parseActive(value: unknown, name: string): CatalogGenerationActiveV1 {
   if (!isRecord(value)) throw stateError(`Invalid ${name}: expected an object.`);
   assertKeys(value, name, [
-    'sourceConfigFingerprint', 'sourceIdentity', 'requestedRef', 'resolvedCommit',
+    'sourceConfigFingerprint', 'sourceIdentity', 'requestedRef', 'resolvedCommit', 'resolvedRefObject',
     'logicalIdentity', 'manifestDigest', 'snapshotDigest', 'activatedAt',
   ]);
   if (
@@ -56,6 +56,10 @@ function parseActive(value: unknown, name: string): CatalogGenerationActiveV1 {
     || value.requestedRef.length === 0
     || typeof value.resolvedCommit !== 'string'
     || !COMMIT_PATTERN.test(value.resolvedCommit)
+    || (value.resolvedRefObject !== undefined && (typeof value.resolvedRefObject !== 'string'
+      || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value.resolvedRefObject)
+      || value.resolvedRefObject.length !== value.resolvedCommit.length
+      || value.resolvedRefObject === value.resolvedCommit))
     || typeof value.logicalIdentity !== 'string'
     || value.logicalIdentity.trim() === ''
     || value.logicalIdentity !== value.logicalIdentity.trim()
@@ -69,6 +73,7 @@ function parseActive(value: unknown, name: string): CatalogGenerationActiveV1 {
     sourceIdentity: value.sourceIdentity,
     requestedRef: value.requestedRef,
     resolvedCommit: value.resolvedCommit,
+    ...(value.resolvedRefObject === undefined ? {} : { resolvedRefObject: value.resolvedRefObject }),
     logicalIdentity: value.logicalIdentity,
     manifestDigest: value.manifestDigest,
     snapshotDigest: value.snapshotDigest,

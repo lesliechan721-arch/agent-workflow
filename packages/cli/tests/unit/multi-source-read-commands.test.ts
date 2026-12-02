@@ -8,14 +8,16 @@ import {
   listCatalogSources,
   updateCatalogSourceCommand,
 } from '../../src/commands/catalog-source.js';
-import { loadConsoleItemsResult, statusCommandV8 } from '../../src/commands/status-v6.js';
+import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { createCliExecutionContext } from '../../src/commands/runtime.js';
+import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { runCli } from '../../src/index.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
 import { CatalogLeaseEscapeError, withResolvedCatalogPlugin } from '../../src/utils/multi-source-catalog.js';
-import { setNativeCliRunnerOverrideForTests } from '../../src/utils/native-cli.js';
+import { setNativeCliRunnerOverrideForTests, type NativeCliRunner } from '../../src/utils/native-cli.js';
 import {
   readCatalogSourcesConfigSnapshot,
   replaceCatalogSourcesConfig as replaceCatalogSourcesConfigWithoutActive,
@@ -72,6 +74,13 @@ async function configureTwoPaths(validRoot: string, invalidRoot: string): Promis
     env: isolation.env,
   });
   return isolation.env;
+}
+
+async function loadDashboard(env = getCurrentSourceTestIsolation().env) {
+  const { layout } = getCurrentSourceTestIsolation();
+  return createTuiControllerDependencies(createCliExecutionContext({
+    cwd: layout.fixtureCwd, env, interactive: false,
+  })).loadStatus(new AbortController().signal);
 }
 
 async function withSuccessfulCodexPluginList<T>(operation: () => Promise<T>): Promise<T> {
@@ -213,71 +222,47 @@ describe('multi-source read commands', () => {
         })] })],
       },
     });
-    const backend = await statusCommandV8({
-      plugins: ['local/demo'], cwd: isolation.layout.fixtureCwd,
-      env: isolation.env, platform: 'codex', scope: 'user', cliVersion: '1.0.0',
-    });
-    expect(backend.payload.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ reasons: expect.arrayContaining([
-        expect.objectContaining({ code: 'awCapabilityUnsupported' }),
-      ]) }),
-    ]));
+    expect(JSON.parse(statusOutput.readStdout()).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'awCapabilityUnsupported' }),
+    );
   });
 
-  it('reports status schema 8 and continues after one source failure', async () => {
+  it('keeps the dashboard catalog loadable after one source failure', async () => {
     installNativeTestDiscovery({ platforms: ['codex', 'claude'] });
-    const isolation = getCurrentSourceTestIsolation();
     const good = fixturePath('good');
     const bad = fixturePath('bad');
     await Promise.all([createCatalogSnapshotFixture(good), fs.ensureDir(bad)]);
     const env = await configureTwoPaths(good, bad);
-
-    const result = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd,
-      env,
-      cliVersion: '1.0.0',
-      json: true,
+    const result = await loadDashboard(env);
+    expect(result.payload.catalog).toMatchObject({
+      primarySourceId: 'good',
+      configDigest: expect.stringMatching(/^sha256:/),
+      compositeDigest: expect.stringMatching(/^sha256:/),
+      sources: expect.arrayContaining([
+        expect.objectContaining({ id: 'good', freshness: 'active' }),
+        expect.objectContaining({
+          id: 'bad', error: expect.any(String), errorCode: 'catalogGenerationUnavailable',
+        }),
+      ]),
     });
-
-    expect(result.hasErrors).toBe(true);
-    expect(result.payload).toMatchObject({
-      schemaVersion: 8,
-      catalog: {
-        primarySourceId: 'good',
-        configDigest: expect.stringMatching(/^sha256:/),
-        compositeDigest: expect.stringMatching(/^sha256:/),
-        sources: expect.arrayContaining([
-          expect.objectContaining({ id: 'good', freshness: 'active' }),
-          expect.objectContaining({
-            id: 'bad',
-            error: expect.any(String),
-            errorCode: 'catalogGenerationUnavailable',
-          }),
-        ]),
-      },
-    });
-    expect(result.payload.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        pluginName: 'demo',
-        sourceId: 'good',
-        pluginId: 'good/demo',
-        state: 'absent',
-      }),
-    ]));
-    expect(result.targetRevisions).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        pluginId: 'good/demo',
-        revision: expect.objectContaining({ state: 'unknown', availableVersion: '1.0.0' }),
-      }),
-    ]));
-    expect(JSON.parse(result.output)).not.toHaveProperty('targetRevisions');
+    expect(result.pluginSummaries).toEqual([
+      expect.objectContaining({ pluginName: 'demo', pluginId: 'good/demo', version: '1.0.0' }),
+    ]);
+    expect(result.scopedRecovery?.user?.inventory).toEqual([]);
   });
 
   it('keeps typed config preflight details internal and isolates a safe read diagnostic', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const root = fixturePath('status-config-preflight');
+    // Keep the fixture's Portable bundle valid so the missing configuration, not bundle validation, is the blocker.
+    await fs.outputFile(path.join(root, 'plugins/demo/skills/example/SKILL.md'),
+      '---\nname: example\ndescription: Example skill.\n---\nExample.\n');
+    await fs.outputFile(path.join(root, 'plugins/demo/skills/example/README.md'), 'Example.\n');
+    installNativeTestDiscovery();
+    const nativeCliRunner: NativeCliRunner = async () => ({ exitCode: 1, stdout: '', stderr: 'Fixture host observation unavailable.' });
     await createCatalogSnapshotFixture(root, 'demo', [], 'demo\n', (manifest) => {
       manifest.platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
+      manifest.skills = './skills';
       manifest.config = { fields: { rules: { type: 'string', title: '规则', required: true } } };
     });
     const initial = await readCatalogSourcesConfigSnapshot(isolation.env);
@@ -287,33 +272,38 @@ describe('multi-source read commands', () => {
       env: isolation.env,
     });
 
-    const options = { cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', json: true, scope: 'user' };
+    const options = { cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', context: 'user' as const, nativeCliRunner };
     const targets = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
     await setTargets({ scope: 'user', cwd: options.cwd, env: options.env }, targets);
-    const undeclared = await statusCommandV8(options);
-    expect(undeclared.pluginSummaries[0]?.configIssues).toBeUndefined();
+    const undeclared = await readRecoveryStatus(options);
+    expect(undeclared.inventory).toEqual([]);
+    expect(undeclared.errors).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
     await writeIntentFixture({ scope: 'user', cwd: options.cwd, env: options.env }, {
       roots: [{ pluginId: 'good/demo' }], agents: targets, exclusions: [{ plugin: 'good/demo', target: 'pi' }],
     });
-    const missing = await statusCommandV8(options);
-    expect(missing.pluginSummaries[0]?.configIssues).toHaveLength(8);
-    expect(missing.pluginSummaries[0]?.configIssues).toEqual(expect.arrayContaining(targets.filter((platform) => platform !== 'pi').map((platform) => ({
-      platform, scope: 'user', type: 'missing-required', key: 'rules', title: '规则', source: 'missing',
-    }))));
-    expect(JSON.parse(missing.output)).not.toHaveProperty('pluginSummaries');
+    const missing = await readRecoveryStatus(options);
+    const positions = missing.inventory?.[0]?.targetResults ?? [];
+    expect(positions).toHaveLength(targets.length);
+    for (const platform of targets.filter((platform) => platform !== 'pi')) {
+      expect(positions.find((position) => position.agent === platform)?.blockers).toContainEqual(
+        expect.objectContaining({ code: 'requiredConfigMissing', detail: expect.objectContaining({ fieldKeys: ['rules'] }) }),
+      );
+    }
+    expect(positions.find((position) => position.agent === 'pi')).toMatchObject({ satisfaction: 'excluded', blockers: [] });
 
     await fs.outputFile(path.join(
       isolation.env.AW_HOME!, 'plugin-config', 'good', 'demo', 'config.json',
     ), '{ private invalid config');
-    const unreadable = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', json: true,
-    });
-    expect(unreadable.pluginSummaries[0]?.configDiagnostic).toEqual({
-      scope: 'user',
-      code: 'configReadFailed',
-      message: '插件设置当前不可读。未读取或显示设置值。',
-    });
-    expect(JSON.stringify(unreadable)).not.toContain('private invalid config');
+    const unreadable = createCapturedCliIo();
+    expect(await runCli(['plugin', 'status', '--context', 'user', '--json'], {
+      cwd: options.cwd, env: options.env, io: unreadable.io, interactive: false, nativeCliRunner,
+    })).toBe(4);
+    const result = JSON.parse(unreadable.readStdout());
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'configInvalid', detail: expect.objectContaining({ reasonCode: 'configReadFailed' }),
+    }));
+    expect(unreadable.readStdout() + unreadable.readStderr()).not.toContain('private invalid config');
+    expect(result.data).not.toHaveProperty('pluginSummaries');
   });
 
   it('keeps unobserved Codex output out of ready state and reports damaged legacy Project Skill markers safely', () => withSuccessfulCodexPluginList(async () => {
@@ -386,32 +376,14 @@ describe('multi-source read commands', () => {
     expect(ordinaryPayload.coverage.currentProject).toBe(true);
     expect(JSON.stringify(ordinaryPayload.inventory)).not.toContain(isolation.layout.rootDir);
 
-    const ordinaryConsole = await loadConsoleItemsResult({
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-    }, { env: isolation.env });
-    const verboseConsole = await loadConsoleItemsResult({
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      verbose: true,
-    }, { env: isolation.env });
-    expect(ordinaryConsole.items.find((item) => item.pluginName === 'team/demo')?.targets[0]?.state)
-      .not.toBe('ready');
-    expect(verboseConsole.items.find((item) => item.pluginName === 'team/demo')?.targets[0]?.state)
-      .toBe(ordinaryConsole.items.find((item) => item.pluginName === 'team/demo')?.targets[0]?.state);
-    expect(ordinaryConsole.items.find((item) => item.pluginName === 'team/demo')?.targets[0]?.components)
-      .not.toEqual(expect.arrayContaining([
-        expect.objectContaining({ key: 'review' }),
-      ]));
-    expect(verboseConsole.items.find((item) => item.pluginName === 'team/demo')?.targets[0]?.components)
-      .not.toEqual(expect.arrayContaining([
-        expect.objectContaining({ key: 'review' }),
-      ]));
-    expect(JSON.stringify(
-      verboseConsole.items.flatMap((item) => item.targets.flatMap((target) => target.components)),
-    )).not.toContain(isolation.layout.rootDir);
+    const dashboard = await loadDashboard();
+    const project = dashboard.scopedRecovery?.project;
+    expect(project?.inventory).toContainEqual(expect.objectContaining({
+      pluginId: 'team/demo',
+      targetResults: [expect.objectContaining({ agent: 'codex', content: 'unknown' })],
+    }));
+    expect(project?.inventory?.flatMap((entry) => entry.targetResults).flatMap((entry) => entry.installedComponentIds ?? []))
+      .not.toContain('review');
 
     const ordinaryHuman = createCapturedCliIo();
     await runCli([
@@ -445,18 +417,11 @@ describe('multi-source read commands', () => {
       inventory: [expect.objectContaining({ targetResults: [expect.objectContaining({ content: 'unknown' })] })],
     });
     expect(JSON.stringify(brokenPayload.inventory[0]!.targetResults)).not.toContain('"key":"review"');
-    const brokenNative = await statusCommandV8({
-      plugins: ['team/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      platform: 'codex',
-      scope: 'project',
-      json: true,
-      verbose: true,
-    });
-    expect(brokenNative.payload.targets[0]?.components)
-      .not.toContainEqual(expect.objectContaining({ key: 'review' }));
-    expect(JSON.stringify(brokenNative.payload.targets[0]?.components)).not.toContain(isolation.layout.rootDir);
+    const brokenDashboard = await loadDashboard();
+    expect(brokenDashboard.scopedRecovery?.project?.inventory).toContainEqual(expect.objectContaining({
+      pluginId: 'team/demo',
+      targetResults: [expect.objectContaining({ agent: 'codex', content: 'unknown' })],
+    }));
     expect(JSON.stringify(brokenPayload.inventory[0]!.targetResults)).not.toContain(isolation.layout.rootDir);
 
     const collisionHuman = createCapturedCliIo();
@@ -514,28 +479,18 @@ describe('multi-source read commands', () => {
     });
     await fs.outputFile(path.join(skillsRoot, 'collision', 'foreign.txt'), 'keep\n');
 
-    const result = await statusCommandV8({
-      plugins: ['team/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      platform: 'codex',
-      scope: 'project',
-      json: true,
-      verbose: true,
+    const result = await readRecoveryStatus({
+      plugins: ['team/demo'], cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets: ['codex'], context: 'project',
     });
-    expect(result.payload).toMatchObject({
-      schemaVersion: 8,
-      targets: [expect.objectContaining({
-        state: 'absent',
-        reasons: [],
-      })],
-    });
-    expect(result.payload.targets[0]!.components)
-      .not.toContainEqual(expect.objectContaining({ key: expect.stringMatching(/owned|collision/u) }));
+    // No requirements and these historical/foreign markers do not establish Native ownership.
+    expect(result.inventory).toEqual([]);
+    expect(result.ownedTargets ?? []).not.toContainEqual(expect.objectContaining({ pluginId: 'team/demo' }));
+    expect(result.extraObserved).not.toContainEqual(expect.objectContaining({ pluginId: 'team/demo' }));
     await expect(fs.pathExists(ownedRoot)).resolves.toBe(true);
     await expect(fs.readFile(path.join(skillsRoot, 'collision', 'foreign.txt'), 'utf8'))
       .resolves.toBe('keep\n');
-    expect(JSON.stringify(result.payload.targets[0]!.reasons)).not.toContain(isolation.layout.rootDir);
+    expect(JSON.stringify(result.errors)).not.toContain(isolation.layout.rootDir);
   }));
 
   it('preserves available plugin data when another source is unavailable', async () => {
@@ -729,7 +684,7 @@ describe('multi-source read commands', () => {
       diagnostics: [expect.objectContaining({ code: 'identityMismatch' })] });
   });
 
-  it('uses qualified plugin IDs in the multi-source console writes', async () => {
+  it('uses qualified plugin IDs in the multi-source dashboard', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const first = fixturePath('first');
     const second = fixturePath('second');
@@ -746,15 +701,12 @@ describe('multi-source read commands', () => {
       expectedDigest: initial.digest,
       env: isolation.env,
     });
-    const loaded = await loadConsoleItemsResult({ cwd: isolation.layout.fixtureCwd }, {
-      env: isolation.env,
-    });
-
-    expect(loaded.catalogUnavailable).toBe(false);
-    expect(loaded.items.map((item) => item.pluginName)).toEqual(['first/demo', 'second/demo']);
+    const loaded = await loadDashboard();
+    expect(loaded.payload.catalog.sources.every((source) => !source.error)).toBe(true);
+    expect(loaded.pluginSummaries.map((item) => item.pluginId)).toEqual(['first/demo', 'second/demo']);
   });
 
-  it('applies qualified, ambiguous bare, unknown, and mixed selector semantics', async () => {
+  it('rejects an ambiguous mixed write selector and accepts a qualified selector', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const first = fixturePath('first');
     const second = fixturePath('second');
@@ -771,34 +723,6 @@ describe('multi-source read commands', () => {
       expectedDigest: initial.digest,
       env: isolation.env,
     });
-
-    const ambiguous = await statusCommandV8({
-      plugins: ['demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-    });
-    expect(ambiguous.hasErrors).toBe(true);
-    expect(ambiguous.payload.targets).toEqual([]);
-    expect(ambiguous.payload.errors).toEqual([
-      expect.objectContaining({ code: 'ambiguousPlugin' }),
-    ]);
-
-    const mixed = await statusCommandV8({
-      plugins: ['missing', 'first/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-      platform: 'codex',
-      scope: 'user',
-    });
-    expect(mixed.hasErrors).toBe(true);
-    expect(mixed.payload.targets).toEqual([
-      expect.objectContaining({ pluginId: 'first/demo', sourceId: 'first' }),
-    ]);
-    expect(mixed.payload.errors).toEqual([
-      expect.objectContaining({ code: 'pluginNotFound' }),
-    ]);
 
     const captured = createCapturedCliIo();
     expect(await runCli(['plugin', 'install', '--only', 'requirements', 'demo', 'first/demo', 'missing', '--scope', 'user', '--json'], {
@@ -833,43 +757,20 @@ describe('multi-source read commands', () => {
     await createCatalogSnapshotFixture(good);
     const env = await configureTwoPaths(good, bad);
 
-    const qualified = await statusCommandV8({
-      plugins: ['good/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env,
-      cliVersion: '1.0.0',
+    const read = (plugins: string[]) => readRecoveryStatus({ plugins,
+      cwd: isolation.layout.fixtureCwd, env, context: 'user', cliVersion: '1.0.0',
     });
-    expect(qualified.hasErrors).toBe(false);
-    expect(qualified.payload.catalog.sources.map((source) => source.id)).toEqual(['good']);
-    expect(qualified.payload.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'good/demo' }),
-    ]));
+    const qualified = await read(['good/demo']);
+    expect(qualified.errors).toEqual([]);
+    expect(qualified.inventory).toEqual([]);
 
-    const bare = await statusCommandV8({
-      plugins: ['demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env,
-      cliVersion: '1.0.0',
-    });
-    expect(bare.hasErrors).toBe(true);
-    expect(bare.payload.targets).toEqual([]);
-    expect(bare.payload.errors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: 'catalogSourceUnavailable' }),
-    ]));
+    const bare = await read(['demo']);
+    expect(bare.errors).toContainEqual(expect.objectContaining({ code: 'sourceActiveUnavailable' }));
+    expect(bare.inventory).toEqual([]);
 
-    const mixed = await statusCommandV8({
-      plugins: ['good/demo', 'demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env,
-      cliVersion: '1.0.0',
-    });
-    expect(mixed.hasErrors).toBe(true);
-    expect(mixed.payload.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'good/demo' }),
-    ]));
-    expect(mixed.payload.errors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: 'catalogSourceUnavailable' }),
-    ]));
+    const mixed = await read(['good/demo', 'demo']);
+    expect(mixed.errors).toContainEqual(expect.objectContaining({ code: 'sourceActiveUnavailable' }));
+    expect(mixed.inventory).toEqual([]);
   });
 
   it('does not let another source inventory error hide a qualified missing selector', async () => {
@@ -893,20 +794,16 @@ describe('multi-source read commands', () => {
       'config.json',
     ), '{');
 
-    const result = await statusCommandV8({
-      plugins: ['missing/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
+    const result = await readRecoveryStatus({
+      plugins: ['missing/demo'], cwd: isolation.layout.fixtureCwd,
+      env: isolation.env, cliVersion: '1.0.0', context: 'user',
     });
-
-    expect(result.hasErrors).toBe(true);
-    expect(result.payload.targets).toEqual([]);
-    expect(result.payload.errors).toContainEqual(expect.objectContaining({ code: 'pluginNotFound' }));
-    expect(result.payload.errors).not.toContainEqual(expect.objectContaining({ code: 'stateInventoryFailed' }));
+    expect(result.inventory).toEqual([]);
+    expect(result.errors).toContainEqual(expect.objectContaining({ code: 'sourceMissing' }));
+    expect(result.errors).not.toContainEqual(expect.objectContaining({ code: 'stateInventoryFailed' }));
   });
 
-  it('keeps each parsed selector relevant without suppressing another selector failure', async () => {
+  it('reports a missing source even in a mixed qualified query with a damaged saved store', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const good = fixturePath('inventory-own-error-good');
     await createCatalogSnapshotFixture(good, 'foo');
@@ -927,19 +824,13 @@ describe('multi-source read commands', () => {
       'config.json',
     ), '{');
 
-    const result = await statusCommandV8({
-      plugins: ['good/foo', 'missing/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
+    const result = await readRecoveryStatus({
+      plugins: ['good/foo', 'missing/demo'], cwd: isolation.layout.fixtureCwd,
+      env: isolation.env, cliVersion: '1.0.0', context: 'user',
     });
-
-    expect(result.hasErrors).toBe(true);
-    expect(result.payload.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'good/foo' }),
-    ]));
-    expect(result.payload.errors).toContainEqual(expect.objectContaining({ code: 'stateInventoryFailed' }));
-    expect(result.payload.errors).not.toContainEqual(expect.objectContaining({ code: 'pluginNotFound' }));
+    expect(result.inventory).toEqual([]);
+    expect(result.errors).toContainEqual(expect.objectContaining({ code: 'sourceMissing', pluginId: 'missing/demo' }));
+    expect(result.errors).not.toContainEqual(expect.objectContaining({ code: 'pluginUnavailable' }));
   });
 
   it('projects supported targets and reports an explicitly unsupported target', async () => {
@@ -962,32 +853,8 @@ describe('multi-source read commands', () => {
       env: isolation.env,
     });
 
-    const defaultTargets = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-    });
-    expect(defaultTargets.payload.targets.map((target) => `${target.platform}/${target.scope}`).sort())
-      .toEqual(['claude/project', 'claude/user']);
-
-    const unsupported = await statusCommandV8({
-      plugins: ['local/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-      platform: 'codex',
-      scope: 'user',
-    });
-    expect(unsupported.hasErrors).toBe(true);
-    expect(unsupported.payload.targets).toEqual([
-      expect.objectContaining({
-        pluginId: 'local/demo',
-        platform: 'codex',
-        state: 'blocked',
-        reasons: [expect.objectContaining({ code: 'unsupportedTarget' })],
-        placements: [expect.objectContaining({ scope: 'user' })],
-      }),
-    ]);
+    const dashboard = await loadDashboard();
+    expect(dashboard.pluginSummaries[0]?.supportedTargets).toEqual({ claude: ['user', 'project'] });
 
     const filtered = createCapturedCliIo();
     const filteredExit = await runCli(['plugin', 'status', '--context', 'user', '--json'], {
@@ -1021,7 +888,11 @@ describe('multi-source read commands', () => {
     });
   });
 
-  it('uses the qualified Codex native surface for project target support', async () => {
+  it('uses current Codex native Project delivery with and without Skills', async () => {
+    installNativeTestDiscovery({ platforms: ['codex'] });
+    const nativeCliRunner: NativeCliRunner = async () => ({
+      exitCode: 0, stdout: JSON.stringify({ installed: [], available: [] }), stderr: '',
+    });
     const isolation = getCurrentSourceTestIsolation();
     await ensureProjectRepository();
     const codexOnly = fixturePath('codex-only');
@@ -1042,30 +913,15 @@ describe('multi-source read commands', () => {
       env: isolation.env,
     });
 
-    const result = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-    });
-    expect(result.payload.targets.flatMap((target) => target.platform === 'codex'
-      ? target.placements.map((placement) => `${target.platform}/${placement.scope}`)
-      : [`${target.platform}/${target.scope}`]))
-      .toEqual(['codex/user']);
-
-    const unsupported = await statusCommandV8({
-      plugins: ['local/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-      platform: 'codex',
-      scope: 'project',
-    });
-    expect(unsupported.payload.targets).toEqual([
-      expect.objectContaining({
-        state: 'blocked',
-        reasons: [expect.objectContaining({ code: 'codexProjectPluginUnsupported' })],
-      }),
-    ]);
+    await declarePlugin('local/demo', ['codex'], 'project');
+    const read = () => readRecoveryStatus({ cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      context: 'project', cliVersion: '1.0.0', targets: ['codex'], plugins: ['local/demo'], nativeCliRunner });
+    const withoutSkills = await read();
+    expect(withoutSkills.inventory).toContainEqual(expect.objectContaining({
+      pluginId: 'local/demo', targetResults: [expect.objectContaining({ agent: 'codex', scope: 'project',
+        delivery: { kind: 'native', platform: 'codex' } })],
+    }));
+    expect(withoutSkills.inventory?.[0]?.targetResults[0]?.satisfaction).not.toBe('unsupported');
 
     const projectCapable = fixturePath('codex-project-capable');
     await fs.outputFile(
@@ -1094,17 +950,12 @@ describe('multi-source read commands', () => {
     await syncCatalogSourceGeneration({
       sourceId: 'local', cliVersion: '1.0.0', env: isolation.env,
     });
-    const supported = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-    });
-    expect(supported.payload.targets.flatMap((target) => target.platform === 'codex'
-      ? target.placements.map((placement) => `${target.platform}/${placement.scope}`)
-      : [`${target.platform}/${target.scope}`]))
-      .toEqual(['codex/project', 'codex/user']);
-    expect(supported.pluginSummaries[0]?.supportedTargets.codex)
-      .toEqual(['user', 'project']);
+    await declarePlugin('local/demo', ['codex'], 'project');
+    const supported = await read();
+    expect(supported.inventory).toContainEqual(expect.objectContaining({
+      pluginId: 'local/demo', targetResults: [expect.objectContaining({ agent: 'codex', scope: 'project',
+        delivery: expect.objectContaining({ kind: 'native', platform: 'codex' }) })],
+    }));
   });
 
   it('lists and reports a missing persisted path, then updates it to a valid path', async () => {
@@ -1124,11 +975,7 @@ describe('multi-source read commands', () => {
     await expect(listCatalogSources({ env: isolation.env })).resolves.toMatchObject({
       sources: [{ id: 'local', sourceIdentity: expect.stringMatching(/^sha256:/) }],
     });
-    const unavailable = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-    });
+    const unavailable = await loadDashboard();
     expect(unavailable.payload.catalog.sources).toEqual([
       expect.objectContaining({ id: 'local', error: expect.any(String) }),
     ]);
@@ -1258,28 +1105,16 @@ describe('multi-source read commands', () => {
     const unrelatedPath = path.join(isolation.env.AW_CODEX_HOME!, 'config.toml');
     await fs.outputFile(unrelatedPath, '[invalid');
 
-    const result = await statusCommandV8({
-      plugins: ['good/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-      platform: 'claude',
-      scope: 'project',
-      json: true,
+    await declarePlugin('good/demo', ['claude'], 'project');
+    const result = await readRecoveryStatus({
+      plugins: ['good/demo'], cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets: ['claude'], context: 'project',
     });
-
-    expect(result.hasErrors).toBe(false);
-    expect(result.payload.errors).toEqual([]);
-    expect(result.payload.targets).toEqual([
-      expect.objectContaining({
-        pluginId: 'good/demo',
-        platform: 'claude',
-        scope: 'project',
-        state: 'absent',
-      }),
-    ]);
-    expect(result.output).not.toContain('config.toml');
-    expect(result.output).not.toContain(unrelatedPath);
+    expect(result.errors).not.toContainEqual(expect.objectContaining({ code: 'nativeStateUnreadable' }));
+    expect(result.inventory).toEqual([expect.objectContaining({
+      pluginId: 'good/demo', targetResults: [expect.objectContaining({ agent: 'claude', scope: 'project' })],
+    })]);
+    expect(JSON.stringify(result.errors)).not.toContain(unrelatedPath);
   });
 
   it('does not project another plugin Codex residue failure into a Claude project query', async () => {
@@ -1324,25 +1159,15 @@ describe('multi-source read commands', () => {
       ), '{'),
     ]);
 
-    const result = await statusCommandV8({
-      plugins: ['team/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-      platform: 'claude',
-      scope: 'project',
-      json: true,
+    await declarePlugin('team/demo', ['claude'], 'project');
+    const result = await readRecoveryStatus({
+      plugins: ['team/demo'], cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets: ['claude'], context: 'project',
     });
-
-    expect(result.hasErrors).toBe(false);
-    expect(result.payload.errors).toEqual([]);
-    expect(result.payload.targets).toEqual([
-      expect.objectContaining({
-        pluginId: 'team/demo',
-        platform: 'claude',
-        scope: 'project',
-      }),
-    ]);
+    expect(result.errors).not.toContainEqual(expect.objectContaining({ code: 'nativeStateUnreadable' }));
+    expect(result.inventory).toEqual([expect.objectContaining({
+      pluginId: 'team/demo', targetResults: [expect.objectContaining({ agent: 'claude', scope: 'project' })],
+    })]);
   });
 
   it('does not project an invalid project config store into an explicit user status query', async () => {
@@ -1367,57 +1192,31 @@ describe('multi-source read commands', () => {
       'config.json',
     ), '{');
 
-    const result = await statusCommandV8({
-      plugins: ['good/demo'],
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-      platform: 'codex',
-      scope: 'user',
+    const result = await readRecoveryStatus({
+      plugins: ['good/demo'], cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets: ['codex'], context: 'user',
     });
-
-    expect(result.payload.errors).not.toContainEqual(expect.objectContaining({
-      code: 'stateInventoryFailed',
-    }));
+    expect(result.errors).not.toContainEqual(expect.objectContaining({ code: 'stateInventoryFailed' }));
   });
 
-  it.each([
-    ['user', 'project', (isolation: ReturnType<typeof getCurrentSourceTestIsolation>) =>
-      path.join(isolation.env.AW_HOME!, 'plugin-config')],
-    ['project', 'user', (isolation: ReturnType<typeof getCurrentSourceTestIsolation>) =>
-      path.join(isolation.layout.fixtureCwd, '.agent-workflows', 'plugin-config')],
-  ] as const)(
-    'does not project an invalid %s config root into an explicit %s status query',
-    async (_invalidScope, selectedScope, configRoot) => {
-      const isolation = getCurrentSourceTestIsolation();
-      if (selectedScope === 'project') await ensureProjectRepository();
-      const good = fixturePath(`status-${_invalidScope}-config-root-error`);
-      await createCatalogSnapshotFixture(good);
-      const initial = await readCatalogSourcesConfigSnapshot(isolation.env);
-      await replaceCatalogSourcesConfig({
-        config: {
-          schemaVersion: 2,
-          sources: [{ id: 'good', type: 'path', primary: true, path: good }],
-        },
-        expectedDigest: initial.digest,
-        env: isolation.env,
-      });
-      await fs.outputFile(configRoot(isolation), 'not a directory\n');
-
-      const result = await statusCommandV8({
-        plugins: ['good/demo'],
-        cwd: isolation.layout.fixtureCwd,
-        env: isolation.env,
-        cliVersion: '1.0.0',
-        platform: 'codex',
-        scope: selectedScope,
-      });
-
-      expect(result.payload.errors).not.toContainEqual(expect.objectContaining({
-        code: 'stateInventoryFailed',
-      }));
-    },
-  );
+  // Project output status intentionally uses shared User configuration, so the reverse is not a scoped-isolation contract.
+  it('does not project an invalid Project config root into a User status query', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const good = fixturePath('status-project-config-root-error');
+    await createCatalogSnapshotFixture(good);
+    const initial = await readCatalogSourcesConfigSnapshot(isolation.env);
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ id: 'good', type: 'path', primary: true, path: good }] },
+      expectedDigest: initial.digest,
+      env: isolation.env,
+    });
+    await fs.outputFile(path.join(isolation.layout.fixtureCwd, '.agent-workflows', 'plugin-config'), 'not a directory\n');
+    const result = await readRecoveryStatus({
+      plugins: ['good/demo'], cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets: ['codex'], context: 'user',
+    });
+    expect(result.errors).not.toContainEqual(expect.objectContaining({ code: 'stateInventoryFailed' }));
+  });
 
   it.each(['codex', 'claude'] as const)(
     'keeps the qualified config view and field read available when unrelated %s config is invalid',
@@ -1556,7 +1355,7 @@ describe('multi-source read commands', () => {
     }
   });
 
-  it('exposes qualified multi-source config mutations in the dashboard', async () => {
+  it('exposes qualified configuration metadata in the multi-source dashboard', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const good = fixturePath('configurable');
     await createCatalogSnapshotFixture(
@@ -1577,16 +1376,12 @@ describe('multi-source read commands', () => {
       expectedDigest: initial.digest,
       env: isolation.env,
     });
-    const loaded = await loadConsoleItemsResult({ cwd: isolation.layout.fixtureCwd }, {
-      env: isolation.env,
-    });
-    const item = loaded.items[0]!;
+    const loaded = await loadDashboard();
+    const item = loaded.pluginSummaries[0]!;
     expect(item).toMatchObject({
-      pluginName: 'good/demo',
-      pluginSummary: {
-        description: 'demo plugin',
-        configSchema: { mode: { type: 'string', default: 'fast' } },
-      },
+      pluginId: 'good/demo',
+      description: 'demo plugin',
+      configSchema: { mode: { type: 'string', default: 'fast' } },
     });
     expect(JSON.stringify(item)).not.toContain('rootDir');
   });

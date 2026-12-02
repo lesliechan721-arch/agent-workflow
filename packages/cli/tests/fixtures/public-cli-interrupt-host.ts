@@ -36,8 +36,9 @@ await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: 
 await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', cwd, env });
 await setTargets({ cwd, scope: 'project', env }, ['generic']);
 const productionRunner = defaultPluginProcessRunner.run.bind(defaultPluginProcessRunner);
-const waitingForLock = mode === 'wait-lock' || mode === 'wait-confirmed-lock';
-if (readyPath && !waitingForLock) defaultPluginProcessRunner.run = async (invocation, options) => {
+const waitingForLock = mode === 'wait-lock';
+const preparedBeforeWrite = mode === 'prepared-before-write';
+if (readyPath && !waitingForLock && !preparedBeforeWrite) defaultPluginProcessRunner.run = async (invocation, options) => {
   if (!invocation.args.some((argument) => argument.endsWith('pre-apply.mjs'))) return productionRunner(invocation, options);
   return new Promise((_resolve, reject) => {
     const finish = (): void => { clearTimeout(deadline); reject(new Error('synthetic cleanup failure')); };
@@ -71,16 +72,30 @@ if (waitingForLock && readyPath) {
     await Promise.race([acquired.promise, holder]);
   };
   try {
-    if (mode === 'wait-lock') await holdLock();
-    process.exitCode = await runCli(args, { cwd, env, interactive: false, debugLogger: {
-      async log(event) {
-        if (!holder && event.data?.name === 'recovery.lock.wait' && event.data.phase === 'start') await holdLock();
-      },
-    } });
+    await holdLock();
+    process.exitCode = await runCli(args, { cwd, env, interactive: false });
   } finally {
     fs.mkdir = mkdir;
     release.resolve();
     await holder;
   }
+} else if (preparedBeforeWrite && readyPath) {
+  // Confirmed CLI preparation now starts inside its only lease. Interrupt at
+  // the real recheck boundary, without trying to acquire another write lock.
+  let paused = false;
+  process.exitCode = await runCli(args, { cwd, env, interactive: false, debugLogger: {
+    async log(event) {
+      if (paused || event.data?.name !== 'recovery.locked.demand' || event.data.phase !== 'start') return;
+      paused = true;
+      // An unresolved Promise and signal listener alone do not keep Node's
+      // event loop alive while the parent observes the readiness file.
+      const keepAlive = setInterval(() => {}, 1_000);
+      try {
+        const interrupted = new Promise<void>((resolve) => process.once('SIGTERM', resolve));
+        await fs.outputFile(readyPath, 'prepared\n');
+        await interrupted;
+      } finally { clearInterval(keepAlive); }
+    },
+  } });
 } else process.exitCode = await runCli(args, { cwd, env, interactive: false });
 await fs.outputFile(continued, 'boundary-returned\n');

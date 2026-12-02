@@ -251,7 +251,7 @@ describe('five namespaced write commands', () => {
       { ...createEmptyPreferences(), targets: ['codex'] });
     const native = await createCodexNativeTestRuntime(isolation, '0.167.0');
     const unusedDiscovery = vi.fn(async () => { throw new Error('Unexpected eager legacy manager discovery.'); });
-    const runtime = { ...native, codexManagerResolver: unusedDiscovery, codexManagerPreviewer: unusedDiscovery,
+    const runtime = { ...native, codexManagerResolver: unusedDiscovery,
       codexOperationConsumerResolver: unusedDiscovery };
     const reviewed = await prepareRecovery('install', ['team/demo'], { cwd: isolation.layout.fixtureCwd, env: isolation.env,
       scope: 'user', targets: ['codex'], cliVersion: '1.0.0', yes: true }, runtime);
@@ -1202,7 +1202,15 @@ describe('five namespaced write commands', () => {
         expect(pluginCalls.length).toBeGreaterThan(0);
         expect(pluginCalls.every(([invocation]) => invocation.command === canonicalAppCommand)).toBe(true);
         const listCalls = pluginCalls.filter(([invocation]) => invocation.args.includes('list'));
-        expect(listCalls.length).toBeLessThanOrEqual(4);
+        // Independent ordinary, baseline, seal, and actual write precheck,
+        // followed by one fresh post-mutation snapshot. No duplicate App probes.
+        const firstWrite = pluginCalls.findIndex(([invocation]) => invocation.args.includes('add'));
+        expect(firstWrite).toBeGreaterThanOrEqual(0);
+        const pre = pluginCalls.slice(0, firstWrite).filter(([invocation]) => invocation.args.includes('list'));
+        const post = pluginCalls.slice(firstWrite).filter(([invocation]) => invocation.args.includes('list'));
+        expect(pre).toHaveLength(4);
+        expect(post).toHaveLength(1);
+        expect(new Set(listCalls.map(([invocation]) => invocation.cwd)).size).toBe(5);
         expect(listCalls.every(([invocation]) => [
           ...[...native.marketplaceRoots.keys()].map((name) => `plugin list --marketplace ${name} --json`),
           'plugin list --marketplace aw --json',

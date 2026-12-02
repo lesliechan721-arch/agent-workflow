@@ -1087,111 +1087,6 @@ describe('ConsoleAppV4', () => {
     instance.unmount();
   });
 
-  it.each([[60, 18], [80, 24]] as const)(
-    'requires the Phase4 shared impact confirmation before executing at %ix%i',
-    async (columns, rows) => {
-      const intent = {
-        kind: 'pluginWrite' as const,
-        action: 'install' as const,
-        pluginId: 'official/agent-lab',
-        platform: 'codex' as const,
-        scope: 'project' as const,
-        dependencyScopeOverrides: [{
-          pluginId: 'official/skill-toolkit', platform: 'codex' as const, scope: 'user' as const,
-        }],
-      };
-      const plan = placementPlanFor(intent);
-      const codexReconcilePlans = [{
-        sharedNativeActions: [{
-          pluginId: 'official/agent-lab', codexPluginId: 'agent-lab@aw-official',
-          action: 'replace', desiredVersion: '2.0.0', affectsOtherScopes: true,
-        }],
-        activationActions: {
-          user: [{
-            pluginId: 'official/skill-toolkit', codexPluginId: 'skill-toolkit@aw-official',
-            scope: 'user', action: 'enable', desired: true,
-          }],
-          project: [{
-            pluginId: 'official/agent-lab', codexPluginId: 'agent-lab@aw-official',
-            scope: 'project', action: 'enable', desired: true,
-          }],
-        },
-        extensionWrites: [{
-          pluginId: 'official/agent-lab', componentKey: 'extensions.instructions:guide',
-          kind: 'instruction', scope: 'project', action: 'write',
-        }],
-        extensionRemovals: [],
-        review: {
-          requiresConfirmation: true,
-          sharedImpact: {
-            pluginIds: ['agent-lab@aw-official'],
-            warning: '被共用的 native 内容会影响其他项目。',
-          },
-        },
-      }] as unknown as NonNullable<OperationEvidence['codexReconcilePlans']>;
-      const executeIntent = vi.fn().mockResolvedValue({
-        overallState: 'succeeded', dependencyPlan: plan, targetResults: [],
-      });
-      const value = controller({
-        loadStatus: vi.fn().mockResolvedValue(dependencyLoadResult()),
-        captureEvidence: vi.fn().mockResolvedValue({
-          ...evidence, dependencyPlan: plan, codexReconcilePlans,
-        }),
-        executeIntent,
-      });
-      await value.load();
-      await value.buildOperationReview(intent);
-      const navigate = vi.fn().mockResolvedValue('completed');
-      const instance = render(<ConsoleAppV4 controller={value} size={{ columns, rows }}
-        onSessionNavigation={navigate} />);
-      await nextTurn(2);
-
-      const initial = instance.lastFrame() ?? '';
-      expect(initial).toContain('需要确认会影响其他项目的内容');
-      for (const layer of [
-        'Project intent', 'User intent', 'Shared Codex native',
-        'User activation', 'Project activation', 'AW extensions',
-      ]) expect(initial).not.toContain(layer);
-      expect(initial).toMatch(/↑↓(?:\s+移动|\/Enter\s+菜单)/u);
-      expect(initial.split('\n').length).toBeLessThanOrEqual(rows);
-      await input(instance, ...Array.from({ length: 10 }, () => '\u001B[6~'));
-      for (const layer of [
-        'Project intent', 'User intent', 'Shared Codex native',
-        'User activation', 'Project activation', 'AW extensions',
-      ]) expect(instance.lastFrame()).not.toContain(layer);
-      await input(instance, ...Array.from({ length: 10 }, () => '\u001B[5~'));
-      await input(instance, 'd');
-      expect(instance.lastFrame()).toContain('另有');
-      await input(instance, '\r');
-      expect(executeIntent).not.toHaveBeenCalled();
-      expect(instance.lastFrame()).toContain('返回检查');
-      expect(instance.lastFrame()).toContain('我已了解影响');
-
-      if (columns === 80) {
-        await input(instance, 'h');
-        expect(navigate).toHaveBeenCalledWith('home', { discardDrafts: false });
-      } else {
-        await input(instance, '\r');
-        expect(instance.lastFrame()).toContain('替换由平台共用的内容');
-      }
-      expect(executeIntent).not.toHaveBeenCalled();
-      await input(instance, '\r');
-      if (columns === 60) {
-        instance.rerender(<ConsoleAppV4 controller={value} size={{ columns: 59, rows: 17 }} />);
-        await nextTurn(2);
-        expect(instance.lastFrame()).toContain('终端空间不足');
-        await input(instance, '\r');
-        expect(executeIntent).not.toHaveBeenCalled();
-        instance.rerender(<ConsoleAppV4 controller={value} size={{ columns, rows }} />);
-        await nextTurn(2);
-        expect(instance.lastFrame()).toContain('返回检查');
-      }
-      await input(instance, '\u001B[B', '\r');
-      await nextTurn(3);
-      expect(executeIntent).toHaveBeenCalledTimes(1);
-    },
-  );
-
   it('shows a completed install on the stable detail and one Esc preserves the browse anchor', async () => {
     const value = controller();
     await value.load();
@@ -1434,9 +1329,13 @@ describe('ConsoleAppV4', () => {
     async (columns, rows) => {
       const prepareScopedTask = vi.fn(async (request: ScopedTaskRequest) => {
         const prepared = scopedPlan(request) as Extract<ScopedTuiPlan, { kind: 'recovery' }>;
-        prepared.plan.nativeGroups = [{ preview: { codexReconcilePlans: [{ review: {
-          requiresConfirmation: true, sharedImpact: { warning: '共享内容可能影响其他项目。' },
-        } }] } }] as typeof prepared.plan.nativeGroups;
+        prepared.plan.nativeGroups = [{ preview: { operationPlan: { planFingerprint: 'sha256:shared-review', actions: [], deploymentPlans: [{
+          binding: { id: 'shared-dependency', platform: 'codex', plugin: { pluginId: 'official/skill-toolkit' },
+            scope: { kind: 'project' }, consumers: [] },
+          effects: [{ id: 'refresh', physicalKey: 'shared', componentIds: [], kind: 'refresh' }],
+          expected: { components: [], unmet: [], omitted: [] }, projections: [],
+          evidence: { layout: { packageRoot: '/package/skill-toolkit' }, sharedReferences: 'present', ownership: [] },
+        }] } } }] as unknown as typeof prepared.plan.nativeGroups;
         return prepared;
       });
       const executeScopedTask = vi.fn();

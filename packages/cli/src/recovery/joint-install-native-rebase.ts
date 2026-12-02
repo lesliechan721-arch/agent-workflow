@@ -44,10 +44,13 @@ export async function rebaseCheckedProjectInstall(child: RecoveryPlan, previous:
   for (const [index, group] of child.nativeGroups.entries()) {
     if (!group.preview.operationPlan || !group.preview.dependencyPlan?.targets.some((target) =>
       providers.some((provider) => provider.pluginId === target.pluginId))) continue;
-    const candidate = { ...child, nativeGroups: [{ ...group }], runtime: { ...child.runtime, ...runtime },
+    // The write driver already invalidated all Codex windows when it changed the User package.
+    // Rebase against that live locked batch, including when the old preview belongs to another scope.
+    const candidate = { ...child, nativeGroups: [{ ...group }], runtime: { ...child.runtime, ...runtime,
+      nativeObservationBatch: runtime.nativeObservationBatch },
       receipt: structuredClone(child.receipt) };
     try {
-      await refreshRecoveryNativePreviews(candidate, undefined, runtime.signal);
+      await refreshRecoveryNativePreviews(candidate, runtime.catalogReadScope, runtime.signal);
       const checked = candidate.nativeGroups[0]!;
       if (checked.preview.operationPlan && (checked.preview.operationPlan.planFingerprint === group.preview.operationPlan.planFingerprint
         || equivalentAfterUserInstall(group, checked.preview.operationPlan, providers))) {

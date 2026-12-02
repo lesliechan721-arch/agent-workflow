@@ -229,6 +229,7 @@ async function discoverMacApps(
         }
         const result = await (options.queryRunner ?? queryRunner)({
           command: '/usr/bin/plutil',
+          cleanupAudit: 'on-failure',
           args: ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist],
           cwd: options.cwd,
           env,

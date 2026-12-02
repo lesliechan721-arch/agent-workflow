@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 
+import type { DebugLogger } from '../output/model.js';
 import type {
   CatalogGenerationActiveV1,
   CatalogGenerationSet,
@@ -60,6 +61,7 @@ export function createCatalogPreparationStoreKey(binding: CatalogPreparationStor
 }
 
 export async function readValidatedCatalogGenerationStoreEntry(options: {
+  debugLogger?: DebugLogger;
   logicalIdentity: string;
   snapshotDigest: string;
   env: NodeJS.ProcessEnv;
@@ -79,6 +81,7 @@ export async function readValidatedCatalogGenerationStoreEntry(options: {
       snapshotDigest: options.snapshotDigest,
       env: options.env,
       reuseTransport: options.preparationBinding !== undefined,
+      debugLogger: options.debugLogger,
     });
     options.validatingStoreEntries?.set(key, pending);
   }
@@ -152,6 +155,7 @@ async function readCatalogStoreManifestForCommit(options: {
 }
 
 async function resolveFromState(options: {
+  debugLogger?: DebugLogger;
   source: CatalogSource;
   sourceIdentity: SourceIdentity;
   active?: CatalogGenerationActiveV1;
@@ -193,6 +197,7 @@ async function resolveFromState(options: {
       logicalIdentity: binding.logicalIdentity,
       snapshotDigest: binding.snapshotDigest,
       env: options.env,
+      debugLogger: options.debugLogger,
       validatedStoreEntries: options.validatedStoreEntries,
       validatingStoreEntries: options.validatingStoreEntries,
       preparationBinding: options.reuseTransport ? { ...binding, requestedRef: options.active.requestedRef } : undefined,
@@ -226,6 +231,7 @@ async function resolveFromState(options: {
 }
 
 interface ResolveActiveCatalogGenerationOptions {
+  debugLogger?: DebugLogger;
   sourceId: string;
   env?: NodeJS.ProcessEnv;
   validatedStoreEntries?: Map<string, CatalogStoreEntry>;
@@ -251,6 +257,7 @@ async function resolveActiveCatalogGenerationWithPolicy(
     active: control.generationState.sources[source.id]?.active,
     env,
     requireCompatibility,
+    debugLogger: options.debugLogger,
     validatedStoreEntries: options.validatedStoreEntries,
     validatingStoreEntries: options.validatingStoreEntries,
     reuseTransport: options.reuseTransport,
@@ -385,6 +392,7 @@ export function calculateCatalogGenerationSetDigest(
 }
 
 interface ResolveCatalogGenerationSetOptions {
+  debugLogger?: DebugLogger;
   sourceIds?: string[];
   env?: NodeJS.ProcessEnv;
   controlSnapshot?: CatalogGenerationControlSnapshot;
@@ -418,6 +426,7 @@ async function resolveCatalogGenerationSources(
     env,
     requireCompatibility: true,
     manifestOnlyForCommit,
+    debugLogger: options.debugLogger,
     validatedStoreEntries: options.validatedStoreEntries,
     validatingStoreEntries: options.validatingStoreEntries,
     reuseTransport: options.reuseTransport,

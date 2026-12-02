@@ -14,7 +14,6 @@ import type { CommandResult } from '../../src/output/public-result.js';
 import { PlatformRebuildSession } from '../../src/commands/rebuild-platform-integration.js';
 import type { FrozenDeploymentPlan } from '../../src/platforms/contracts.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
-import { createCodexNativeObservationSession } from '../../src/utils/codex-native-observation.js';
 import { runCli } from '../../src/index.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
@@ -423,6 +422,7 @@ describe('five namespaced write commands', () => {
     const reviewed = new Map(children.flatMap((child) => child.nativeGroups.flatMap((group) => group.preview.operationPlan?.deploymentPlans ?? []))
       .flatMap((deployment) => deployment.effects.map((effect) => [effect.id, effect] as const)));
     expect([...reviewed.values()].filter((effect) => effect.kind === 'publish-package')).toHaveLength(pluginNames.length);
+    const executionStart = runtime.nativeCliRunner.mock.calls.length;
     const result = await dependencies.executeScopedTask(plan);
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'recovery', receipt: { kind: 'aw-recovery', ok: true } });
     if (result.kind !== 'recovery') throw new Error('Expected recovery receipt.');
@@ -432,8 +432,18 @@ describe('five namespaced write commands', () => {
     const calls = runtime.nativeCliRunner.mock.calls.slice(callStart).map(([call]) => call);
     const lists = calls.filter((call) => call.args.includes('list'));
     expect(lists.every((call) => call.args.includes('--json'))).toBe(true);
-    // Registration and activation each permit one exact/neutral pair per package, plus preview/lock pairs.
-    expect(lists.length).toBeLessThanOrEqual(4 * pluginNames.length + 8);
+    // Project observations are exact/neutral pairs. Review and locked preparation
+    // each independently read ordinary, post-render baseline and seal. Execution
+    // needs a fresh write gate and readback per package, a separate provider
+    // verification before admitting dependents, and a final status pair.
+    // The independent provider read detects drift even without an intervening AW
+    // write (codex-install-provider-postcheck.test.ts).
+    const preparationLists = 2 * 3;
+    const executionLists = preparationLists + 4 * pluginNames.length + 2 * dependencyNames.length + 2;
+    expect(runtime.nativeCliRunner.mock.calls.slice(callStart, executionStart)
+      .filter(([call]) => call.args.includes('list')).length).toBeLessThanOrEqual(preparationLists);
+    expect(runtime.nativeCliRunner.mock.calls.slice(executionStart)
+      .filter(([call]) => call.args.includes('list')).length).toBeLessThanOrEqual(executionLists);
     expect(calls.filter((call) => call.args[0] === 'plugin' && call.args[1] === 'add').map((call) => call.args[2]).sort())
       .toEqual(pluginNames.map(nativeId).sort());
     expect(runtime.installed).toEqual(new Set(pluginNames.map(nativeId)));
@@ -854,19 +864,28 @@ describe('five namespaced write commands', () => {
         return args.join(' ') === `plugin list --marketplace ${codexLayout.marketplaceName} --json`;
       },
     );
+    let callsAtSeal = -1;
+    const afterSeal = (calls: readonly [NativeCliInvocation, ...unknown[]][]): RebuildCommandRuntime['debugLogger'] => ({
+      log(event) {
+        if (event.type === 'performance:stage' && event.data?.name === 'target.build' && event.data.phase === 'success') {
+          callsAtSeal = calls.length;
+        }
+      },
+    });
     const assertUserOnlyGenerations = (
       calls: readonly [NativeCliInvocation, ...unknown[]][],
-      maximumLists: number,
     ) => {
       const lists = listCalls(calls);
-      expect(lists.length, JSON.stringify(calls.map(([invocation]) => ({
-        args: invocation.args,
-        cwd: invocation.cwd,
-      })))).toBeLessThanOrEqual(maximumLists);
+      // Ordinary, baseline and seal each have their own neutral directory.
+      // Once sealed, a write needs only its fresh gate and one readback.
+      expect(listCalls(calls.slice(0, callsAtSeal))).toHaveLength(3);
+      const execution = calls.slice(callsAtSeal);
+      expect(listCalls(execution).length).toBeLessThanOrEqual(2);
+      expect(new Set(lists.map(([invocation]) => invocation.cwd)).size).toBe(lists.length);
       expect(lists.every(([invocation]) =>
         path.resolve(invocation.cwd ?? '.') !== path.resolve(isolation.layout.fixtureCwd))).toBe(true);
       let generationLists = 0;
-      for (const [invocation] of calls) {
+      for (const [invocation] of execution) {
         const pluginIndex = invocation.args.indexOf('plugin');
         const args = pluginIndex >= 0 ? invocation.args.slice(pluginIndex) : invocation.args;
         const generationBoundary = invocation.args.includes('--version')
@@ -886,18 +905,19 @@ describe('five namespaced write commands', () => {
       cwd: isolation.layout.fixtureCwd,
       platform: 'codex',
       scope: 'user',
-    }, runtime);
+    }, { ...runtime, debugLogger: afterSeal(runtime.nativeCliRunner.mock.calls) });
     expect(success.overallState, JSON.stringify(success)).toBe('succeeded');
-    assertUserOnlyGenerations(runtime.nativeCliRunner.mock.calls, 2);
+    assertUserOnlyGenerations(runtime.nativeCliRunner.mock.calls);
 
+    callsAtSeal = -1;
     runtime.nativeCliRunner.mockClear();
     const noOp = await syncFixturePlugin(['team/demo'], {
       cwd: isolation.layout.fixtureCwd,
       platform: 'codex',
       scope: 'user',
-    }, runtime);
+    }, { ...runtime, debugLogger: afterSeal(runtime.nativeCliRunner.mock.calls) });
     expect(noOp.overallState, JSON.stringify(noOp)).toBe('succeeded');
-    assertUserOnlyGenerations(runtime.nativeCliRunner.mock.calls, 2);
+    assertUserOnlyGenerations(runtime.nativeCliRunner.mock.calls);
 
     const uncertainRunner = vi.fn(async (invocation: NativeCliInvocation) => {
       const result = await runtime.nativeCliRunner(invocation);
@@ -907,16 +927,17 @@ describe('five namespaced write commands', () => {
         ? { ...result, exitCode: 1, stderr: 'synthetic uncertain add' }
         : result;
     });
+    callsAtSeal = -1;
     const uncertain = await reinstallWriteCommand(['team/demo'], {
       cwd: isolation.layout.fixtureCwd,
       platform: 'codex',
       scope: 'user',
-    }, { ...runtime, nativeCliRunner: uncertainRunner });
+    }, { ...runtime, nativeCliRunner: uncertainRunner, debugLogger: afterSeal(uncertainRunner.mock.calls) });
     expect(uncertain.overallState, JSON.stringify({
       uncertain,
       calls: uncertainRunner.mock.calls.map(([invocation]) => invocation.args),
     })).not.toBe('succeeded');
-    assertUserOnlyGenerations(uncertainRunner.mock.calls, 2);
+    assertUserOnlyGenerations(uncertainRunner.mock.calls);
   }, 30_000);
 
   it('keeps an earlier native success and the shared marketplace after a later group target fails', async () => {
@@ -1903,17 +1924,11 @@ describe('five namespaced write commands', () => {
         }
         return runtime.nativeCliRunner(invocation);
       });
-      const observationSession = await createCodexNativeObservationSession({
-        exactCwd: isolation.layout.fixtureCwd,
-        env: isolation.env,
-        runner: nativeCliRunner,
-      });
       setRebuildCommandTestHooksForTests({
         afterTargetBuilt: async ({ identity }) => {
           if (identity.pluginId !== 'team/demo') return;
           callsAtTargetBuild = nativeCliRunner.mock.calls.length;
           rejectObservation = true;
-          observationSession.invalidate(codexLayout.marketplaceName!);
         },
       });
       let result: Awaited<ReturnType<typeof syncWriteCommand>>;
@@ -1921,13 +1936,12 @@ describe('five namespaced write commands', () => {
         result = sharedAction === 'reuse'
           ? await installFixturePlugin(['team/demo'], {
             cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
-            }, { ...runtime, nativeCliRunner, codexObservationSession: observationSession })
+            }, { ...runtime, nativeCliRunner })
           : await uninstallWriteCommand(['team/demo'], {
               cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'user',
-            }, { ...runtime, nativeCliRunner, codexObservationSession: observationSession });
+            }, { ...runtime, nativeCliRunner });
       } finally {
         setRebuildCommandTestHooksForTests(undefined);
-        await observationSession.dispose();
       }
 
       expect(rejectedLists).toBeGreaterThan(0);
@@ -2007,42 +2021,30 @@ describe('five namespaced write commands', () => {
       fs.readFile(userConfigPath, 'utf8'),
       fs.readFile(projectConfigPath, 'utf8').catch(() => undefined),
     ]);
-    let rejectObservation = false;
     const preApplyEvents: string[] = [];
     const nativeCliRunner = vi.fn(async (invocation: NativeCliInvocation) => {
       const pluginIndex = invocation.args.indexOf('plugin');
       const pluginArgs = pluginIndex >= 0 ? invocation.args.slice(pluginIndex) : invocation.args;
-      if (rejectObservation && pluginArgs.join(' ') === `plugin list --marketplace ${codexLayout.marketplaceName} --json`) {
+      if (pluginArgs.join(' ') === `plugin list --marketplace ${codexLayout.marketplaceName} --json`
+        && (await readCodexConfigFile(projectConfigPath)).snapshot.plugins[installedPluginId]?.enabled === true) {
         throw Object.assign(new Error('private native failure'), { code: 'ENOENT' });
       }
       return runtime.nativeCliRunner(invocation);
     });
-    setRebuildCommandTestHooksForTests({
-      afterTargetBuilt: async ({ identity }) => {
-        if (identity.pluginId === 'team/demo' && identity.scope === 'project') {
-          rejectObservation = true;
-        }
+    const result = await installFixturePlugin(['team/demo'], {
+      cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project', yes: true,
+    }, {
+      ...runtime,
+      nativeCliRunner,
+      reporter: {
+        event: (event) => {
+          if (event.type === 'rebuild:action' && event.data?.name === 'preApply') {
+            preApplyEvents.push(event.data.phase);
+          }
+        },
+        notice: () => {},
       },
     });
-    let result: Awaited<ReturnType<typeof installWriteCommand>>;
-    try {
-      result = await installFixturePlugin(['team/demo'], {
-        cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project', yes: true,
-      }, {
-        ...runtime,
-        nativeCliRunner,
-        reporter: {
-          event: (event) => {
-            if (event.type === 'rebuild:action' && event.data?.name === 'preApply') {
-              preApplyEvents.push(event.data.phase);
-            }
-          },
-          notice: () => {},
-        },
-      });
-    } finally {
-      setRebuildCommandTestHooksForTests(undefined);
-    }
 
     expect(result.targetResults).toContainEqual(expect.objectContaining({
       state: 'failed', errorCode: 'nativeMutationPostcheckFailed',
@@ -3485,8 +3487,10 @@ describe('five namespaced write commands', () => {
       env: fixedEnv, nativeCliRunner: statusRunner,
       cliVersion: '1.0.0', targets: ['codex'], context: 'project' });
     expect(catalogReads).toHaveBeenCalledTimes(1);
-    // One integrity-validation read and one demand-graph read; neither repeats for User/Project.
-    expect(manifestReads).toHaveBeenCalledTimes(2);
+    // Integrity validation supplies the same bundle to both scopes and to demand resolution.
+    expect(manifestReads).toHaveBeenCalledTimes(1);
+    expect(manifestReads.mock.calls[0]).toEqual([expect.stringContaining(path.join('plugins', 'demo')), { mode: 'bundle' }]);
+    await expect(manifestReads.mock.results[0]!.value).resolves.toMatchObject({ manifest: { name: 'demo', version: '1.0.0' } });
     catalogReads.mockRestore();
     manifestReads.mockRestore();
     const projectTarget = observedTarget(status, 'team/demo', 'project');

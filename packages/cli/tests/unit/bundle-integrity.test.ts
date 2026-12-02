@@ -7,6 +7,25 @@ import { calculatePluginBundleFingerprint } from '../../src/utils/bundle-integri
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 describe('plugin bundle fingerprint', () => {
+  it('keeps the stored v2 fingerprint for DFS directories, binary chunks, links and multiple read batches', async () => {
+    const bundle = path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'v2-bundle');
+    const bytes = Buffer.alloc(200_000);
+    for (let index = 0; index < bytes.length; index += 4) {
+      bytes.set([0, 1, 255, 10], index);
+    }
+    await fs.outputFile(path.join(bundle, 'z'), Buffer.alloc(0));
+    await fs.outputFile(path.join(bundle, 'a', 'child'), bytes);
+    await fs.ensureDir(path.join(bundle, 'a', 'empty'));
+    for (let index = 11; index >= 0; index--) {
+      await fs.outputFile(path.join(bundle, `f${String(index).padStart(2, '0')}`), Buffer.from([index, 0]));
+    }
+    await fs.symlink('a/child', path.join(bundle, 'link'));
+    // Independently encoded v2 fixture: DFS records, SHA-256 over 64-bit lengths and payloads.
+    await expect(calculatePluginBundleFingerprint(bundle)).resolves.toBe(
+      'sha256:5c7b92b90faf8c675aa51f5de1489b6e7985ec66d05b8218dcc9c5df7fb91e43',
+    );
+  });
+
   it('uses unambiguous structural framing for NUL-containing file contents', async () => {
     const root = getCurrentSourceTestIsolation().layout.fixtureCwd;
     const bundleA = path.join(root, 'bundle-a');

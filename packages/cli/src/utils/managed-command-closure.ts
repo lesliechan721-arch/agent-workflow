@@ -4,6 +4,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import {
   canonicalizeIdentityValue,
+  COMMAND_PRODUCER_RECORD_FILE,
   getCommandPackageInjectedReaders,
   validateCommandEntryFiles,
   validateManagedCommandSources,
@@ -25,7 +26,7 @@ export function commandRouteEntries(routes: CommandRoutes): CommandLaunch[] {
   return routes.fallback === undefined ? routes.subcommands : [...routes.subcommands, routes.fallback];
 }
 
-async function readCommandTree(root: string): Promise<Array<{ path: string; mode: number; digest?: string }>> {
+async function readCommandTree(root: string, excludeInstalledProducer = false): Promise<Array<{ path: string; mode: number; digest?: string }>> {
   const entries: Array<{ path: string; mode: number; digest?: string }> = [];
   async function visit(relative: string): Promise<void> {
     const location = path.join(root, relative);
@@ -35,7 +36,12 @@ async function readCommandTree(root: string): Promise<Array<{ path: string; mode
     }
     if (stat.isDirectory()) {
       if (relative) entries.push({ path: relative, mode: 0 });
-      for (const name of (await fs.readdir(location)).sort()) await visit(path.posix.join(relative, name));
+      for (const name of (await fs.readdir(location)).sort()) {
+        // The normalized producer record is compared separately; it is not
+        // part of the privately staged candidate resource digest.
+        if (excludeInstalledProducer && !relative && name === COMMAND_PRODUCER_RECORD_FILE) continue;
+        await visit(path.posix.join(relative, name));
+      }
     } else {
       entries.push({ path: relative, mode: stat.mode & 0o111, digest: await calculateFileDigest(location) });
     }
@@ -149,10 +155,10 @@ export interface ManagedCommandSource {
   sourceContentDigest: string;
 }
 
-export async function calculateManagedCommandResourceDigest(resourceRoot: string): Promise<string> {
+export async function calculateManagedCommandResourceDigest(resourceRoot: string, options?: { installed?: true }): Promise<string> {
   const root = await fs.lstat(resourceRoot);
   if (!root.isDirectory()) throw new ManagedCommandError('commandResourceInvalid', 'The command source must be a regular directory.');
-  return commandInputDigest(await readCommandTree(resourceRoot));
+  return commandInputDigest(await readCommandTree(resourceRoot, options?.installed === true));
 }
 
 export async function readManagedCommandSource(plugin: PluginMeta): Promise<ManagedCommandSource> {

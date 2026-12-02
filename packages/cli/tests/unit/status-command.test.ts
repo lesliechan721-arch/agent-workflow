@@ -4,7 +4,12 @@ import fs from 'fs-extra';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLATFORM_TARGETS, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { readRecoveryStatus } from '../../src/recovery/status.js';
-import { statusCommandV8 } from '../../src/commands/status-v6.js';
+import { readJointDemand } from '../../src/recovery/joint-demand.js';
+import { CatalogPreparationReadScope } from '../../src/utils/catalog-operation-context.js';
+import { resolveStaticPlatformResourceRoot } from '../../src/utils/component-resources.js';
+import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
+import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
+import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createScopeContext } from '../../src/intent/scope-context.js';
 import { portableRecoveryLayout } from '../../src/portable/recovery-layout.js';
 import { observePortableSkill, portableOwnedTreeDigest, publishPortableSkill } from '../../src/portable/writer.js';
@@ -79,7 +84,7 @@ async function client(platform: PlatformTarget, env: NodeJS.ProcessEnv, version?
       : invocation.args.includes('--help') && platform === 'grok' ? 'plugin install list enable disable uninstall update --json' : platform === 'codex' ? JSON.stringify({ installed: [], available: [] }) : '[]' }));
   return runner;
 }
-async function fixture(platform: PlatformTarget = 'opencode', options: { dynamic?: boolean; artifactScopes?: Array<'user' | 'project'>; mixed?: boolean; version?: string; empty?: boolean; scope?: 'user' | 'project'; available?: boolean; requiredConfig?: boolean; platforms?: PlatformTarget[] } = {}) {
+async function fixture(platform: PlatformTarget = 'opencode', options: { dynamic?: boolean; artifactScopes?: Array<'user' | 'project'>; mixed?: boolean; version?: string; empty?: boolean; scope?: 'user' | 'project'; available?: boolean; requiredConfig?: boolean; platforms?: PlatformTarget[]; sharedStatic?: boolean } = {}) {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = path.join(isolation.layout.fixtureCwd, 'project');
   const source = path.join(isolation.layout.fixtureCwd, 'catalog');
@@ -89,6 +94,10 @@ async function fixture(platform: PlatformTarget = 'opencode', options: { dynamic
   const sentinel = path.join(isolation.layout.fixtureCwd, 'renderer-ran');
   if (!options.empty && !options.dynamic) await fs.outputFile(path.join(source, 'plugins/demo/skills/example/SKILL.md'),
     '---\nname: example\ndescription: Example.\n---\nExample.\n');
+  // Generic binding validates the Portable Skill's whole authoring contract, even when configuration is missing.
+  if (options.requiredConfig && options.platforms?.includes('generic')) {
+    await fs.outputFile(path.join(source, 'plugins/demo/skills/example/README.md'), 'Example.\n');
+  }
   if (options.dynamic) await fs.outputFile(path.join(source, 'plugins/demo/render.mjs'),
     `import fs from 'node:fs';fs.writeFileSync(process.env.AW_RENDER_SENTINEL,'ran');console.log(JSON.stringify({version:3,components:[],omitted:[],unmet:[]}));\n`);
   await createCatalogSnapshotFixture(source, 'demo', [], 'Demo', (manifest) => {
@@ -101,6 +110,19 @@ async function fixture(platform: PlatformTarget = 'opencode', options: { dynamic
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
     }
   });
+  if (options.sharedStatic) {
+    const pluginRoot = path.join(source, 'plugins/demo');
+    const prepared = path.join(isolation.layout.fixtureCwd, 'prepared-plugin');
+    await fs.outputFile(path.join(pluginRoot, 'skills/example/README.md'), '# Example\n');
+    await bundleLocalPlugin(await readPluginManifest(pluginRoot), prepared, { commandEnv: env });
+    await fs.remove(pluginRoot);
+    await fs.move(prepared, pluginRoot);
+    const catalogPath = path.join(source, 'catalog-manifest.json');
+    const catalog = await fs.readJson(catalogPath);
+    await fs.writeJson(catalogPath, { ...catalog,
+      requires: { aw: { capabilities: [...new Set([...(catalog.requires?.aw?.capabilities ?? []), 'aw.catalog-shared-platform-bundle.v1'])].sort() } },
+      entries: [await createCatalogManifestV7Entry(await readPluginManifest(pluginRoot, { mode: 'bundle' }), pluginRoot)] });
+  }
   const configuredSource = { id: 'local', type: 'path' as const, primary: true, path: source };
   await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
     config: { schemaVersion: 2, sources: [configuredSource] } });
@@ -178,6 +200,52 @@ async function materializeStatusSkill(value: Awaited<ReturnType<typeof fixture>>
 }
 
 describe('public status through platform adapters', () => {
+  // Test Value Gate: a bound snapshot's Skill must not be read twice just
+  // because input-currentness and live capability checks consume it separately.
+  it('shares static Skill declarations between input evidence and status', async () => {
+    const value = await fixture('opencode', { available: true });
+    const catalogReadScope = new CatalogPreparationReadScope({ env: value.env });
+    const options = { context: value.scope, cwd: value.cwd, env: value.env, catalogReadScope, nativeCliRunner: value.runner };
+    const demand = await readJointDemand(options);
+    const plugin = demand.user.roots![0]!.plugin!;
+    const staticResourceRoot = await resolveStaticPlatformResourceRoot(plugin.rootDir, 'opencode');
+    const skillPath = await fs.realpath(path.join(staticResourceRoot, 'skills/example/SKILL.md'));
+    const readFile = vi.spyOn(fs, 'readFile');
+    const status = await readRecoveryStatus(options, demand);
+    expect(target(status).content).toBe('absent');
+    // One read for file content, one for frontmatter in the same declaration.
+    expect(readFile.mock.calls.filter(([file]) => file === skillPath).length).toBeLessThanOrEqual(2);
+    expect(readFile.mock.calls.some(([file]) => file === skillPath)).toBe(true);
+    readFile.mockClear();
+    catalogReadScope.invalidateBundleReads();
+    const refreshed = await readRecoveryStatus(options, demand);
+    expect(target(refreshed).content).toBe('absent');
+    expect(readFile.mock.calls.some(([file]) => file === skillPath)).toBe(true);
+  });
+
+  // Test Value Gate: two platforms consuming the same shared bundle layout
+  // should not reread or reparse its static Skill files.
+  it('shares one top-level static Skill across platform-specific status views', async () => {
+    const value = await fixture('opencode', { available: true, platforms: ['opencode', 'pi'], sharedStatic: true });
+    await client('pi', value.env);
+    const runner: NativeCliRunner = (invocation) => path.basename(invocation.command, '.exe') === 'pi'
+      ? Promise.resolve({ exitCode: 0, stderr: '', stdout: invocation.args.includes('--version') ? 'pi-coding-agent 1.5.0' : 'No packages installed.' })
+      : value.runner(invocation);
+    const catalogReadScope = new CatalogPreparationReadScope({ env: value.env });
+    const options = { context: value.scope, cwd: value.cwd, env: value.env, catalogReadScope, nativeCliRunner: runner };
+    const demand = await readJointDemand(options);
+    const plugin = demand.user.roots![0]!.plugin!;
+    const roots = await Promise.all((['opencode', 'pi'] as const).map((platform) => resolveStaticPlatformResourceRoot(plugin.rootDir, platform)));
+    expect(roots).toEqual([plugin.rootDir, plugin.rootDir]);
+    const skillPath = await fs.realpath(path.join(plugin.rootDir, 'skills/example/SKILL.md'));
+    const readFile = vi.spyOn(fs, 'readFile');
+    const status = await readRecoveryStatus(options, demand);
+    expect(status.inventory![0]!.targetResults.map(({ agent, content }) => [agent, content])).toEqual([['opencode', 'absent'], ['pi', 'absent']]);
+    const skillReads = readFile.mock.calls.filter(([file]) => file === skillPath).length;
+    expect(skillReads).toBeGreaterThan(0);
+    expect(skillReads).toBeLessThanOrEqual(2);
+  });
+
   // Test Value Gate: a valid old copied owner must expose actual Antigravity
   // byte drift through public status without asserting unknown model adoption.
   it.each(['current', 'old'] as const)('checks Antigravity actual copy freshness with %s bytes', async (state) => {
@@ -1042,31 +1110,33 @@ describe('status safety and recovery evidence', () => {
     const read = async () => {
       const before = await snapshot(value.isolation.layout.rootDir);
       const recovery = await value.read();
-      const summary = await statusCommandV8({ scope: 'user', cwd: value.cwd, env: value.env, cliVersion: '1.0.0', nativeCliRunner: value.runner });
       expect(await snapshot(value.isolation.layout.rootDir)).toEqual(before);
       expect(recovery.extraObserved).toContainEqual(expect.objectContaining({ pluginId: 'local/demo', agent: platform, scope: 'user' }));
       expect(recovery.ownedTargets).toContainEqual({ pluginId: 'local/demo', agent: platform, scope: 'user' });
-      return { recovery, summary: summary.pluginSummaries.find((entry) => entry.pluginId === 'local/demo') };
+      return recovery;
     };
     const previous = await read();
-    expect(previous.recovery.extraObserved.flatMap((entry) => entry.blockers ?? [])).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
-    expect(previous.summary?.configIssues).toBeUndefined();
-    expect(previous.recovery.existingTargets).not.toContainEqual({ pluginId: 'local/demo', agent: platform, scope: 'user' });
+    expect(previous.extraObserved.flatMap((entry) => entry.blockers ?? [])).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
+    expect(previous.existingTargets).not.toContainEqual({ pluginId: 'local/demo', agent: platform, scope: 'user' });
 
     await installResidue(true);
     const current = await read();
-    expect(current.recovery.extraObserved.flatMap((entry) => entry.blockers ?? [])).toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
-    expect(current.summary?.configIssues).toEqual([expect.objectContaining({ key: 'profile', platform, scope: 'user', type: 'missing-required' })]);
+    expect(current.extraObserved.flatMap((entry) => entry.blockers ?? [])).toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
+    expect(current.extraObserved.filter((entry) => entry.agent === platform).flatMap((entry) => entry.blockers ?? [])).toContainEqual(expect.objectContaining({
+      code: 'requiredConfigMissing', detail: expect.objectContaining({ fieldKeys: ['profile'] }),
+    }));
     if (platform === 'generic') {
-      const previousOutput = current.recovery.extraObserved.find((entry) => (entry.backend as { logicalIdentity?: string })?.logicalIdentity === 'previous-catalog');
+      const previousOutput = current.extraObserved.find((entry) => (entry.backend as { logicalIdentity?: string })?.logicalIdentity === 'previous-catalog');
       expect(previousOutput).toBeDefined();
       expect(previousOutput?.blockers ?? []).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
     }
 
     await addRoot({ cwd: value.cwd, env: value.env, scope: 'user' }, 'local/demo', value.logicalIdentity);
-    const demanded = await statusCommandV8({ scope: 'user', cwd: value.cwd, env: value.env, cliVersion: '1.0.0', nativeCliRunner: value.runner });
-    expect(demanded.pluginSummaries.find((entry) => entry.pluginId === 'local/demo')?.configIssues).toEqual(
-      expect.arrayContaining(platforms.map((platform) => expect.objectContaining({ key: 'profile', platform, scope: 'user', type: 'missing-required' }))));
+    const demanded = await value.read();
+    for (const target of platforms) {
+      expect(demanded.inventory?.[0]?.targetResults.find((entry) => entry.agent === target)?.blockers)
+        .toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing', detail: expect.objectContaining({ fieldKeys: ['profile'] }) }));
+    }
   });
 
   // Test Value Gate: an excluded root contributes no target demand to its dependency, but another valid root still needs it.
@@ -1083,13 +1153,20 @@ describe('status safety and recovery evidence', () => {
     await syncCatalogSourceGeneration({ sourceId: 'local', env: value.env, cliVersion: '1.0.0', impactConfirmed: true });
     await writePreferences({ scope: 'user', cwd: value.cwd, env: value.env }, { schemaVersion: 2, kind: 'aw-deployment-preferences',
       targets: ['cursor'], exclusions: [{ plugin: 'local/demo', target: 'cursor' }] });
-    const read = async () => (await statusCommandV8({ scope: 'user', cwd: value.cwd, env: value.env, cliVersion: '1.0.0', nativeCliRunner: value.runner }))
-      .pluginSummaries.find((entry) => entry.pluginId === 'local/provider');
-    const excluded = await read();
-    expect(excluded).toBeDefined();
-    expect(excluded?.configIssues).toBeUndefined();
+    const excluded = await value.read();
+    expect(excluded.inventory).toContainEqual(expect.objectContaining({ pluginId: 'local/demo', targetResults: [
+      expect.objectContaining({ agent: 'cursor', satisfaction: 'excluded', blockers: [] }),
+    ] }));
+    expect(excluded.observedTargets?.filter((entry) => entry.pluginId === 'local/provider')).toEqual([]);
+    expect(excluded.errors).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
     await addRoot({ cwd: value.cwd, env: value.env, scope: 'user' }, 'local/consumer', value.logicalIdentity);
-    expect((await read())?.configIssues).toContainEqual(expect.objectContaining({ key: 'profile', platform: 'cursor', scope: 'user', type: 'missing-required' }));
+    const demanded = await value.read();
+    expect(demanded.observedTargets).toContainEqual(expect.objectContaining({
+      pluginId: 'local/provider', scope: 'user', agent: 'cursor',
+      blockers: expect.arrayContaining([expect.objectContaining({
+        code: 'requiredConfigMissing', detail: expect.objectContaining({ fieldKeys: ['profile'] }),
+      })]),
+    }));
   });
 
   it('does not invent target demand when preferences have no selected platform', async () => {

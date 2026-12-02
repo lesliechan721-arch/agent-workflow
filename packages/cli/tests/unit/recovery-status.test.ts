@@ -364,6 +364,89 @@ describe('recovery status satisfaction', () => {
     ]);
   });
 
+  // Test Value Gate: ordering the first dispatch must not serialize the two
+  // independent scope observations. A pending User inventory cannot block Project.
+  it.skipIf(availableParallelism() < 2)('starts exact Project inventory while User inventory is pending', async () => {
+    const { cwd, env, demandOverride: user } = await multiPlatformStatusFixture();
+    const projectRoot = await fs.realpath(cwd);
+    await fs.ensureDir(path.join(projectRoot, '.git'));
+    if (user.preferences.state !== 'valid') throw new Error('Expected valid fixture preferences.');
+    const release = Promise.withResolvers<void>();
+    const inventories: Array<boolean> = [];
+    const read = readRecoveryStatus({ cwd, env, targets: ['pi'], nativeCliRunner: async (invocation) => {
+      if (invocation.args[0] === '--version') return { exitCode: 0, stdout: 'pi-coding-agent 1.5.0', stderr: '' };
+      const exact = invocation.cwd === projectRoot;
+      inventories.push(exact);
+      if (!exact) await release.promise;
+      return { exitCode: 0, stdout: 'No packages installed.', stderr: '' };
+    } }, {
+      context: { context: 'project', cwd, projectRoot, scopes: ['user', 'project'] },
+      preferences: user.preferences.value, user, project: { ...user, scope: 'project' },
+    });
+    try { await vi.waitFor(() => expect(inventories).toEqual([false, true])); }
+    finally { release.resolve(); await read; }
+    expect((await read).observedTargets?.map(({ scope }) => scope)).toEqual(['user', 'user', 'project', 'project']);
+  });
+
+  // Test Value Gate: even without User placements, Project-only status must
+  // discover the client outside the project while retaining exact scope reads.
+  it('discovers a project-only client from neutral cwd', async () => {
+    const { cwd, env, demandOverride: project } = await multiPlatformStatusFixture();
+    const projectRoot = await fs.realpath(cwd);
+    await fs.ensureDir(path.join(projectRoot, '.git'));
+    if (project.preferences.state !== 'valid') throw new Error('Expected valid fixture preferences.');
+    const calls: Array<{ args: string[]; cwd: string }> = [];
+    const status = await readRecoveryStatus({ cwd, env, targets: ['pi'], nativeCliRunner: async (invocation) => {
+      calls.push({ args: invocation.args, cwd: invocation.cwd! });
+      return { exitCode: 0, stdout: invocation.args[0] === '--version'
+        ? 'pi-coding-agent 1.5.0' : 'No packages installed.', stderr: '' };
+    } }, {
+      context: { context: 'project', cwd, projectRoot, scopes: ['user', 'project'] },
+      preferences: project.preferences.value,
+      user: { ...project, roots: [], intent: { state: 'absent' } }, project: { ...project, scope: 'project' },
+    });
+    const probes = calls.filter(({ args }) => args[0] === '--version');
+    expect(probes).toHaveLength(1);
+    expect(probes[0]!.cwd).not.toBe(projectRoot);
+    const inventories = calls.filter(({ args }) => args[0] === 'list');
+    expect(inventories.map((query) => query.cwd)).toEqual([projectRoot]);
+    expect(status.observedTargets?.map(({ scope, deploymentObservations }) =>
+      [scope, deploymentObservations?.[0]?.after?.registration])).toEqual([
+      ['project', 'unknown'], ['project', 'unknown'],
+    ]);
+  });
+
+  // Test Value Gate: project status must observe the same consumer for both spellings of the Pi agent directory.
+  it.each(['absolute', 'relative'])('finds project Pi consumers with an %s agent directory', async (spelling) => {
+    const { cwd, env, demandOverride } = await multiPlatformStatusFixture();
+    const projectRoot = await fs.realpath(cwd);
+    const agentRoot = path.join(projectRoot, 'pi-agent');
+    const extensionRoot = path.join(agentRoot, 'extensions', 'pi-subagents');
+    await fs.ensureDir(path.join(projectRoot, '.git'));
+    await fs.outputJson(path.join(extensionRoot, 'package.json'), {
+      name: 'pi-subagents', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+    });
+    await fs.outputFile(path.join(extensionRoot, 'index.ts'), 'export default function () {}');
+    if (demandOverride.preferences.state !== 'valid') throw new Error('Expected valid fixture preferences.');
+    const status = await readRecoveryStatus({ cwd: projectRoot, env: {
+      ...env, PI_CODING_AGENT_DIR: spelling === 'absolute' ? agentRoot : 'pi-agent',
+    }, targets: ['pi'], nativeCliRunner: async ({ args }) => ({ exitCode: 0, stdout: args[0] === '--version'
+        ? 'pi-coding-agent 1.5.0' : 'No packages installed.', stderr: '' }),
+    }, {
+      context: { context: 'project', cwd, projectRoot, scopes: ['user', 'project'] },
+      preferences: demandOverride.preferences.value,
+      user: { ...demandOverride, roots: [], intent: { state: 'absent' } },
+      project: { ...demandOverride, scope: 'project' },
+    });
+    for (const target of status.observedTargets ?? []) {
+      expect(target.deploymentObservations?.[0]?.after?.prerequisites.agentConsumers?.candidates)
+        .toContainEqual(expect.objectContaining({ id: 'pi-subagents', enabled: 'yes' }));
+      expect(target.deploymentObservations?.[0]?.products?.[0]?.entry)
+        .toEqual(expect.objectContaining({ configRoot: agentRoot }));
+    }
+    expect(status.observedTargets).toHaveLength(2);
+  });
+
   it('treats a valid empty demand as satisfied and an unselected demand as unknown', async () => {
     const empty = await statusFromObservations({ scope: 'user', cwd: '/tmp/aw-status', context,
       demand: demand([], []), nativeObservations: [] });

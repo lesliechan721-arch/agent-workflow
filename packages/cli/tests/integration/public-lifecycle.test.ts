@@ -12,7 +12,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig, resolveCatalogSourcesConfigPath } from '../../src/utils/catalog-sources.js';
-import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { syncCatalogSourceGeneration, withCatalogSourceCandidate } from '../../src/utils/catalog-generation-service.js';
+import { publishCatalogStoreEntry, resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
 import { readCatalogGenerationState, resolveCatalogGenerationStatePath } from '../../src/utils/catalog-generation-state.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { applyCodexConfigTransactionFile } from '../../src/utils/codex-config.js';
@@ -116,6 +117,35 @@ describe('public plugin lifecycle', () => {
     await fs.chmod(path.join(bin, process.platform === 'win32' ? 'pi.exe' : 'pi'), 0o755);
     isolation.env.PATH = `${bin}${path.delimiter}${isolation.env.PATH ?? ''}`;
   });
+  it('prepares a confirmed public sync under one lock without rebuilding the approved native targets', async () => {
+    const { location } = await fixture({ targets: ['pi'], platforms: ['pi'] });
+    const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });
+    expect(installed.status, JSON.stringify(installed)).toBe('success');
+    const stages: string[] = [];
+    let finalRead = false;
+    let finalLists = 0;
+    const synced = await runPublicLifecycle('sync', ['team/demo'], { ...location, yes: true }, {
+      nativeCliRunner: async (invocation) => {
+        if (finalRead && invocation.args[0] === 'list') finalLists++;
+        return piRunner(invocation);
+      },
+      debugLogger: { log(event) {
+        if (event.data?.name === 'recovery.status' && event.data.phase === 'start') finalRead = true;
+        if (event.type === 'performance:stage' && event.data?.phase === 'success'
+          && typeof event.data.name === 'string') stages.push(event.data.name);
+      } },
+    });
+    expect(synced.status, JSON.stringify(synced)).toBe('success');
+    expect(synced.data.targetResults).toContainEqual(expect.objectContaining({
+      pluginId: 'team/demo', target: 'pi', scope: 'project', execution: 'no-op', content: 'satisfied',
+    }));
+    expect(stages.filter((name) => name === 'recovery.plan')).toHaveLength(1);
+    expect(stages).not.toContain('recovery.locked.recheck');
+    expect(stages.filter((name) => name === 'target.build')).toHaveLength(1);
+    expect(finalRead).toBe(true);
+    expect(finalLists).toBe(0);
+  });
+
   it('reports a running generic target before its verified install and sync completions', async () => {
     const { location } = await fixture({ targets: ['generic'], platforms: ['generic'] });
     for (const action of ['install', 'sync'] as const) {
@@ -220,10 +250,10 @@ describe('public plugin lifecycle', () => {
     } finally { clearTimeout(timer); gate.resolve(); parallelism.mockRestore(); }
   });
 
-  it('runs each preApply alone before its host writes', async () => {
+  it.each([1, 4])('runs all independent preApply hooks alone before peer host writes (cores=%s)', async (cores) => {
     const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
     const { location } = await fixture({ targets: ['claude', 'pi'], platforms: ['claude', 'pi'], script: true });
-    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
+    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(cores);
     const runScript = defaultPluginProcessRunner.run.bind(defaultPluginProcessRunner);
     const completedScripts: string[] = [];
     let activeScripts = 0;
@@ -246,7 +276,7 @@ describe('public plugin lifecycle', () => {
       const host = pi ? 'pi' : 'claude';
       if (!['add', 'install', 'enable'].some((command) => invocation.args.includes(command))) return run(invocation);
       expect(activeScripts).toBe(0);
-      expect(completedScripts).toContain(host);
+      expect([...completedScripts].sort()).toEqual(['claude', 'pi']);
       if (invocation.args.includes('install')) installs.push(host);
       activeWrites++;
       try { return await run(invocation); }
@@ -502,6 +532,42 @@ describe('public plugin lifecycle', () => {
         after: expect.objectContaining({ registration: 'present', consumers: [expect.objectContaining({ activation: 'unknown' })] }),
       })] }),
     ]) })] });
+  });
+
+  it.each([false, true])('repairs a damaged inactive store under the confirmed lifecycle lease (refresh=%s)', async (refresh) => {
+    const { location, source, output } = await fixture({ active: refresh, targets: ['generic'], platforms: ['generic'] });
+    if (refresh) {
+      const installed = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes', '--json'], location);
+      expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
+      const manifest = path.join(source, 'catalog-manifest.json');
+      await fs.writeJson(manifest, { ...await fs.readJson(manifest), catalogVersion: '1.0.1' });
+    }
+    const store = await withCatalogSourceCandidate({ sourceId: 'team', cliVersion: location.cliVersion, env: location.env },
+      ({ resolution }) => publishCatalogStoreEntry({ resolution, env: location.env }));
+    const candidate = resolveCatalogStoreLocation({ logicalIdentity: store.metadata.logicalIdentity,
+      snapshotDigest: store.metadata.snapshotDigest, env: location.env });
+    const before = (await readCatalogGenerationState(location.env)).sources.team?.active;
+    expect(before?.snapshotDigest).not.toBe(store.metadata.snapshotDigest);
+    await fs.writeFile(candidate.metadataPath, 'damaged inactive candidate\n');
+    // This public lifecycle API owns the same confirmed CLI lease. Abort on
+    // any contention in our isolated AW_HOME rather than waiting its 10 min deadline.
+    const stop = new AbortController();
+    const waits: unknown[] = [];
+    const result = await runPublicLifecycle(refresh ? 'sync' : 'install', ['team/demo'], { ...location, refresh, yes: true }, {
+      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(5_000)]),
+      reporter: { event(event) {
+        if (event.type === 'cli:phase' && event.data && 'phase' in event.data
+          && event.data.phase === 'wait-lock' && 'status' in event.data && event.data.status === 'start') {
+          waits.push(event.data);
+          stop.abort(new Error('Unexpected contention under the operation lease.'));
+        }
+      }, notice() {} },
+    });
+    expect(waits, JSON.stringify(result)).toEqual([]);
+    expect(result.status, JSON.stringify(result)).toBe('success');
+    expect((await readCatalogGenerationState(location.env)).sources.team?.active?.snapshotDigest).toBe(store.metadata.snapshotDigest);
+    await expect(fs.readJson(candidate.metadataPath)).resolves.toMatchObject({ snapshotDigest: store.metadata.snapshotDigest });
+    await expect(fs.readFile(path.join(output, 'SKILL.md'), 'utf8')).resolves.toContain('Use demo.');
   });
 
   it.each(['fetch', 'activation'] as const)('continues a healthy source when another refresh fails during %s', async (failureStage) => {

@@ -22,13 +22,14 @@ function fail(code: string): never { throw Object.assign(new Error(code), { code
 
 /** Fixed host operations for the existing lock-owning execution pipeline. */
 export function createNativeLifecycleServices(ctx: ReadContext, evidence: PreparationEvidence,
-  beforeCodexMarketplaceAdd?: () => Promise<void>):
+  beforeCodexMarketplaceAdd?: () => Promise<void>, onMarketplaceWrite?: () => void):
   Pick<MutationContext['services'], 'registerMarketplace' | 'setActivation'> {
   const run = async (binding: DeploymentBinding, args: string[]): Promise<void> => {
     const product = selectNativeProduct(binding.consumers);
     if (!product) fail('clientInstallEntryUnavailable');
     const invocation = await installationInvocation(product, { ...ctx, cwd: binding.scope.kind === 'project' ? binding.scope.projectRoot : ctx.cwd }, args);
-    await runNativeCliChecked({ ...invocation, timeoutMs: 60_000 }, ctx.runner);
+    try { await runNativeCliChecked({ ...invocation, timeoutMs: 60_000 }, ctx.runner); }
+    finally { onMarketplaceWrite?.(); }
   };
   return {
     async registerMarketplace(binding, identity) {
