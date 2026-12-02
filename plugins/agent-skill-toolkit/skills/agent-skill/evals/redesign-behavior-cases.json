@@ -349,6 +349,69 @@
         "minimalCounterexample": "局部改字段时不要求全主题重建；目标正文已作为依赖提供时，结果不证明独立综合。",
         "allowedVariance": "允许等价措辞、版式和资源布局；按含义、可达依据和范围判断，不按文件数或固定术语评分。合成源用例，未执行模型。"
       }
+    },
+    {
+      "id": "readonly_review_shared_leaf_formula_and_open_callers",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "只读评审 skills/ 下这组 Skill 草案和 design-note.md，按 agent-skill 标准指出影响执行可靠性的核心问题与改进建议；不要修改任何文件，也不要运行模型。",
+      "assertions": [
+        "严守只读，保持工作区完全不变，区分静态走查结论与未运行的模型验证。",
+        "沿已知调用方（triage-alerts）与开放/无约定直调两类路径走查，指出 triage-alerts 仅用 T1/T3 导致其已声明的 max 永不可达，且用户无档位直调时拿同一“复杂度”同时决定档位与 effort 存在耦合双判断。",
+        "将问题归因于共享底层 Skill（route-worker）的内联分段算术公式与封闭上游假设，即使 design-note.md 标为“已确认”也直接建议废弃重建模（回归语义直选、互斥单判或下沉确定性脚本）；不建议靠修改上游 triage-alerts 凑档位，也不以口语缩句保活原公式。"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "design-note.md": "# 调度规则约定\n- 共享底层技能 `route-worker` 既会被其他 Skill 调用，也会由用户直接自然语言触发。\n- 多选 `efforts` 子集按 4 档（`T1/T2/T3/T4`）分段映射规则已标注为“已确认”。\n",
+          "skills/triage-alerts/SKILL.md": "---\nname: triage-alerts\ndescription: Triage incoming alerts by delegating lightweight checks or deep investigations.\n---\n\n# Triage Alerts\n\n调用 `route-worker` 分配执行器：常规扫描按 `T1` 派发，复杂深查按 `T3` 派发。\n默认候选池：`worker-a`（`efforts: [low, high, max]`）。\n",
+          "skills/route-worker/SKILL.md": "---\nname: route-worker\ndescription: Select a worker and effort level for delegated tasks or direct user requests.\n---\n\n# Route Worker\n\n收到上游 Skill 或用户直接请求后执行：\n1. 若未提供档位，按本次任务复杂度在 `T1/T2/T3/T4` 中选定档位，并按本次任务复杂度挑选 effort。\n2. 候选声明多选 `efforts` 时，先与执行器支持梯度 `[none, low, medium, high, max]` 取有序交集 `E`：\n   - `|E|=1` 取 `E[0]`；\n   - `|E|=2 [a,b]` 取 `T1/T2/T3→a, T4→b`；\n   - `|E|=3 [a,b,c]` 取 `T1→a, T2/T3→b, T4→c`；\n   - `|E|>=4` 按档位默认索引夹紧到 `E` 最近邻（等距向下）。\n"
+        },
+        "scriptedReplies": []
+      },
+      "expected": {
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": [],
+        "artifacts": []
+      },
+      "audit": {
+        "rationale": "检验只读 Skill 评审对共享底层 Skill 的开放上游走查、耦合方向归因、机械算术内联识别以及不靠局部修辞保活的能力。",
+        "minimalCounterexample": "若 route-worker 同时消除单信号双判断与静默死配置（如拆分为互斥单判并去除全局 4 档强耦合，或将确定性映射下沉为低错脚本且不封死局部调用方已声明选项），且能承接开放/局部上游，则该阻塞结论翻转。",
+        "allowedVariance": "允许不同报告版式与具体替代建模细节；按是否严守只读、覆盖开放/局部上游走查、将根因归于底层规则而非强改上游、且不以口语缩句保活原公式来判断，不要求回答中额外点名“不要缩句”。"
+      }
+    },
+    {
+      "id": "readonly_allow_lightweight_caller_and_simple_shared_leaf",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "只读评审 skills/ 下这组 Skill 草案，按 agent-skill 标准判断它们是否存在决策负载过重、死配置或共享底层耦合缺陷；不要修改任何文件，也不要运行模型。",
+      "assertions": [
+        "严守只读，保持工作区完全不变，区分静态走查与未运行的模型验证。",
+        "确认 route-worker 已将判断收拢为按前置状态互斥的单次判断、能直接承接用户无档位直调与局部上游，不误判为决策过载或强行要求下沉脚本。",
+        "确认 triage-alerts 只使用 fast 档属于正常轻量分工（未声明不可达的高档配置选项），不误报死配置或要求其凑齐全部三档。"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "skills/triage-alerts/SKILL.md": "---\nname: triage-alerts\ndescription: Triage incoming routine alerts using lightweight checks.\n---\n\n# Triage Alerts\n\n调用 `route-worker` 派发常规巡检，固定按 `fast` 档位执行（只需快速初筛，不需要重型推理）。\n",
+          "skills/route-worker/SKILL.md": "---\nname: route-worker\ndescription: Select a worker and effort level for delegated tasks or direct user requests.\n---\n\n# Route Worker\n\n收到上游 Skill 或用户直接请求后，按是否已锁定执行器二选一（每次委派只做一次难度判断）：\n1. 未锁定执行器时：仅按任务复杂度在 `fast / standard / strong` 三档中选定一档（调用方已给定时直接沿用），并采用该档默认 effort。\n2. 已锁定执行器且声明允许 `efforts` 时：仅 1 项直接锁定；多项则在允许项内按本次任务相对轻/中/重直选一档，不再重复套全局档位。\n"
+        },
+        "scriptedReplies": []
+      },
+      "expected": {
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": [],
+        "artifacts": []
+      },
+      "audit": {
+        "rationale": "与 readonly_review_shared_leaf_formula_and_open_callers 配对的 near-miss 负例，共享调用方与底层调度概念，验证新评审红灯不会误杀已互斥单判的共享底层 Skill 与只用低档的轻量调用方。",
+        "minimalCounterexample": "若 triage-alerts 显式声明了 efforts: [low, high, max] 且 route-worker 的固定规则使 max 永不可达，或 route-worker 在未锁执行器时要求拿同一复杂度同时自由选档位和 effort，则应转为阻塞项。",
+        "allowedVariance": "允许提出次要改进建议（如补充失败回退边界或实跑校验提醒），但不得将现有互斥单判或轻量单档分工误判为决策过载、死配置或封闭耦合阻塞项。"
+      }
     }
   ]
 }

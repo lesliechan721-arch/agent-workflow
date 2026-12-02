@@ -2,14 +2,14 @@
 
 本目录是完整源测试资产，使用当前项目 Selected Cases v1 / Manifest v1。它们是测试适配，不是通用运行期依赖。独立源码审核可在没有 AW CLI 时进行；真实 parser、独立 Oracle 审核和模型运行是不同证据。
 
-共 37 个 case。suite 与 profile 以 manifest 为准。当前迁移后的 Oracle 和模型行为尚未独立验证，模型状态为 **NOT_RUN**。
+共 39 个 case。suite 与 profile 以 manifest 为准。当前迁移后的 Oracle 和模型行为尚未独立验证，模型状态为 **NOT_RUN**。
 
 | Suite | 用例文件 | 数量 | Profile | 模型状态 |
 | --- | --- | ---: | --- | --- |
 | `trigger` | [trigger-cases.json](trigger-cases.json) | 10 | project-default | NOT_RUN |
 | `behavior` | [behavior-cases.json](behavior-cases.json) | 14 | project-default | NOT_RUN |
 | `applicability-and-roles` | [applicability-and-roles-cases.json](applicability-and-roles-cases.json) | 4 | project-default | NOT_RUN |
-| `redesign-behavior` | [redesign-behavior-cases.json](redesign-behavior-cases.json) | 9 | project-default | NOT_RUN |
+| `redesign-behavior` | [redesign-behavior-cases.json](redesign-behavior-cases.json) | 11 | project-default | NOT_RUN |
 
 ## 测什么与不测什么
 
