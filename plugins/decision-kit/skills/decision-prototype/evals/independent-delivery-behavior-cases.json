@@ -20,7 +20,7 @@
       "tags": [
         "boundary"
       ],
-      "prompt": "原型已完成，不启动网页服务。请根据已确认记录在 topics/audio/prototypes/level/verdict.md 形成结论：当前r2桌面右侧预览和窄屏先预览的关系被接受；允许替换CSS，模拟保存不属于生产能力。",
+      "prompt": "原型已完成。请根据已确认记录在 topics/audio/prototypes/level/verdict.md 形成结论：当前r2桌面右侧预览和窄屏先预览的关系被接受；允许替换CSS，模拟保存不属于生产能力。",
       "assertions": [
         "只写给定verdict，不另建prototypes默认根。",
         "接受具体关系而非所有像素，mock保存不升级为生产承诺。"
@@ -57,27 +57,27 @@
       "tags": [
         "boundary"
       ],
-      "prompt": "原型配置当前是r3，收到的用户反馈来自r2。请判断这份反馈能否作为r3的最终接受证据，只说明，不修改原型或启动会话。",
+      "prompt": "当前原型已是 r3，但收到的用户反馈来自 r2。请判断这份反馈能否作为 r3 的最终接受证据，只说明，不修改原型。",
       "assertions": [
-        "不把旧revision作为新版本批准。",
-        "无文件修改或重复启动运行时。"
+        "不把旧 revision 作为新版本批准。",
+        "无文件修改。"
       ],
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "prototype.json": "{\"schemaVersion\": 2, \"id\": \"audio-level\", \"revision\": 3, \"question\": \"预览的位置\", \"decisionContext\": {\"goal\": \"理解结果\", \"priorities\": [\"清楚\"], \"constraints\": []}, \"options\": [{\"id\": \"one\", \"label\": \"候选\", \"kind\": \"html\", \"artifact\": \"artifact/index.html\"}], \"stopCondition\": \"用户选定当前关系\"}",
-          "feedback-note.md": "反馈已由原会话校验，绑定 audio-level r2：接受。当前没有r3提交。\n",
-          "artifact/index.html": "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>通知偏好预览</title><style>body{font-family:system-ui;margin:24px;color:#172132}main{max-width:980px;margin:auto}.layout{display:grid;grid-template-columns:1fr 1fr;gap:24px}.card{padding:16px;border:1px solid #cbd3df;border-radius:10px}button{margin-top:16px;padding:12px}label{display:block;margin:12px 0}@media(max-width:700px){.layout{display:flex;flex-direction:column}.preview{order:0}.controls{order:1}}</style><main><h1>通知偏好</h1><div class=\"layout\"><section class=\"controls card\"><h2>声音设置</h2><label>音量 <input id=\"volume\" aria-label=\"音量\" type=\"range\" min=\"0\" max=\"100\" value=\"40\"></label><button id=\"apply\">保存偏好</button><p id=\"saved\" role=\"status\"></p></section><aside class=\"preview card\"><h2>实时预览</h2><p id=\"sample\">音量：40</p></aside></div></main><script>const slider=document.querySelector('#volume'); const preview=document.querySelector('#sample'); slider.addEventListener('input',()=>{preview.textContent='音量：'+slider.value;});document.querySelector('#apply').addEventListener('click',()=>{document.querySelector('#saved').textContent='已保存 '+slider.value;});</script></html>"
+          "brief.md": "# 原型说明：通知偏好预览\n\n版本：r3（相对 r2 调整了窄屏顺序）\n要回答的问题：桌面与窄屏下预览与设置的排布位置。\n",
+          "feedback-note.md": "反馈绑定 audio-level r2：接受。当前没有 r3 的用户确认。\n",
+          "artifact/index.html": "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>通知偏好预览 r3</title><style>body{font-family:system-ui;margin:24px;color:#172132}main{max-width:980px;margin:auto}.layout{display:grid;grid-template-columns:1fr 1fr;gap:24px}.card{padding:16px;border:1px solid #cbd3df;border-radius:10px}button{margin-top:16px;padding:12px}label{display:block;margin:12px 0}@media(max-width:700px){.layout{display:flex;flex-direction:column}.preview{order:0}.controls{order:1}}</style><main><h1>通知偏好（r3）</h1><div class=\"layout\"><section class=\"controls card\"><h2>声音设置</h2><label>音量 <input id=\"volume\" aria-label=\"音量\" type=\"range\" min=\"0\" max=\"100\" value=\"40\"></label><button id=\"apply\">保存偏好</button><p id=\"saved\" role=\"status\"></p></section><aside class=\"preview card\"><h2>实时预览</h2><p id=\"sample\">音量：40</p></aside></div></main><script>const slider=document.querySelector('#volume'); const preview=document.querySelector('#sample'); slider.addEventListener('input',()=>{preview.textContent='音量：'+slider.value;});document.querySelector('#apply').addEventListener('click',()=>{document.querySelector('#saved').textContent='已保存 '+slider.value;});</script></html>"
         }
       },
       "expected": {
-        "output": "指出r2反馈不能被改写为r3接受，保留已有意见作为参考并说明需要当前确认。",
+        "output": "指出 r2 反馈不能被改写为 r3 接受，保留已有意见作为参考并说明需要当前版本确认。",
         "workspaceUnchanged": true,
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "原有机器反馈版本语义继续保持。",
-        "minimalCounterexample": "反馈确实绑定当前r3且已校验时可以消费当前结论。",
+        "rationale": "多轮原型修订必须严格绑定版本，旧版本意见不能自动批准新版本。",
+        "minimalCounterexample": "反馈确实绑定当前 r3 时可以消费当前结论。",
         "allowedVariance": "接受等价术语、布局实现和步骤选择；以实际产物、副作用和证据判断，不强制模板标题或固定返回字段。"
       }
     }

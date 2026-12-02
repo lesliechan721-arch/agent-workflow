@@ -1,6 +1,6 @@
 interface:
   display_name: "decision-grill"
-  short_description: "用真实答复澄清重要选择。"
+  short_description: "先查事实再按决策树前沿逐轮追问并附推荐项，按需切入原型。"
   default_prompt: "使用 $decision-grill 围绕租户退出后的数据保留规则逐轮问我，先核查仓库现状与上游决定。"
 policy:
   allow_implicit_invocation: true

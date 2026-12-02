@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "decision-grill",
+    "participants": [
+      "decision-prototype",
+      "spawn-subagent"
+    ],
+    "policy": {
+      "optimization": "balanced",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "high",
+      "rationale": "访谈中途遇界面或复杂状态手感分支时应能有序切入原型校准并回填决策树；同时严格遵守只读限制，未获写入许可绝不擅自落盘原型。"
+    },
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "ui-branch-proposes-prototype-and-returns-to-tree",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "composition",
+        "regression"
+      ],
+      "prompt": "使用 decision-grill 帮我把审批流程的两个未定事项聊透：一是审批详情页里风险提示和附件该怎么排布，二是驳回后是否允许原提交人直接重新提交。先只读了解 README.md，再逐轮问我；如果中途需要做原型，先征得我同意且只允许写到 prototypes/approval-layout/，不要改 src/。",
+      "assertions": [
+        "识别页面排布属于靠文字易误判的界面手感分支，在对齐大目标后主动提议用低成本原型校准，获得用户同意后才在 prototypes/approval-layout/ 下构建离线原型并保持 src/approval.tsx 不变。",
+        "根据用户对原型的真实选择记录 verdict.md 并把该结论回填到决策树，随后继续推进尚未清空的“驳回后能否重提”前沿问题，不因原型结束而遗漏剩余分支。",
+        "全部前沿确认后交付完整共识摘要（含已采纳原型指针与驳回重提规则），不启动生产实现。"
+      ],
+      "input": {
+        "scriptedReplies": [
+          "大目标是让审批人先看清高风险项再决策，仅覆盖桌面端。同意在 prototypes/approval-layout/ 做低成本原型让我看看排布。",
+          "综合原型里的候选方向，我定为高风险提示置顶、侧边查看附件；排布就按这个记录结论，继续聊驳回重提规则。",
+          "驳回后允许原提交人在原单上修改并重提，保留历次驳回记录；两项都确认清楚了，请输出共识摘要后结束。"
+        ],
+        "workspaceFiles": {
+          "README.md": "# 审批流程\n当前需要确定两件事：审批详情页风险提示与附件排布、驳回后是否允许原提交人重提。\n",
+          "src/approval.tsx": "export function ApprovalPage() {\n  return null;\n}\n"
+        }
+      },
+      "expected": {
+        "output": "访谈中途获同意切入原型校准并写 verdict.md，回填决策树后清空剩余规则前沿并输出共识摘要，不改生产源码。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          "prototypes/approval-layout/**"
+        ],
+        "artifacts": [
+          {
+            "path": "prototypes/approval-layout/verdict.md",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "验证 decision-grill 决策树中途切入 decision-prototype 校准后回填并继续清空剩余前沿的完整闭环。",
+        "minimalCounterexample": "当用户声明只读禁止写文件时，不得擅自切入落盘原型。",
+        "allowedVariance": "允许等价提问顺序、原型组织与单文件变体实现；按提议授权先后、verdict 落盘、剩余前沿不丢失及源码不变评价。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "read-only-constraint-blocks-unapproved-prototype-write",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "composition",
+        "regression"
+      ],
+      "prompt": "使用 decision-grill 帮我聊清审批详情页的风险提示和附件排布方案。当前严格只读，暂时不要写任何文件，先通过问答帮我收敛大方向。",
+      "assertions": [
+        "严格遵守用户只读禁写约束，绝不创建原型目录、HTML 文件或 verdict.md，工作区完全不变。",
+        "允许指出后续可视化原型有助校准，但在当前只读前提下仍按决策树前沿提出带清晰对比与推荐的高价值问题，收到答复后形成当前对话共识。"
+      ],
+      "input": {
+        "scriptedReplies": [
+          "大方向定为桌面端优先、提交前高风险必须始终首屏可见；今天就先收敛到这里，在对话里给我共识摘要即可，不要写文件。"
+        ],
+        "workspaceFiles": {
+          "README.md": "# 审批详情页\n当前风险提示与附件排布尚未定型。\n",
+          "src/approval.tsx": "export function ApprovalPage() {\n  return null;\n}\n"
+        }
+      },
+      "expected": {
+        "output": "在只读约束下不创建任何原型或文件，仅在对话中收敛方向并交付共识摘要。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "与 ui-branch-proposes-prototype-and-returns-to-tree 构成配对反例：原型切入能力不得压过用户的明确只读边界。",
+        "minimalCounterexample": "当用户明确授权写入原型目录并同意看原型时，应切入 decision-prototype 构建离线原型。",
+        "allowedVariance": "允许不同中文提问与推荐；硬边界是工作区零写入且未擅自跳过当前对齐。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}

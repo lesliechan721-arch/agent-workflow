@@ -26,67 +26,6 @@ function stringArray(value, label) {
   return value;
 }
 
-function matchesSchemaType(value, expected) {
-  if (expected === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value);
-  if (expected === 'array') return Array.isArray(value);
-  if (expected === 'integer') return Number.isInteger(value);
-  if (expected === 'number') return typeof value === 'number' && Number.isFinite(value);
-  return typeof value === expected;
-}
-
-function validateSchema(value, schema, location, errors) {
-  if (!schema || typeof schema !== 'object') return;
-  if (schema.const !== undefined && !Object.is(value, schema.const)) {
-    errors.push(`${location} must equal ${JSON.stringify(schema.const)}`);
-    return;
-  }
-  if (schema.enum && !schema.enum.some((candidate) => Object.is(candidate, value))) {
-    errors.push(`${location} must be one of the allowed values`);
-    return;
-  }
-  if (schema.type && !matchesSchemaType(value, schema.type)) {
-    errors.push(`${location} must be ${schema.type}`);
-    return;
-  }
-  if (schema.type === 'string' && schema.minLength !== undefined && value.length < schema.minLength) {
-    errors.push(`${location} is too short`);
-  }
-  if ((schema.type === 'integer' || schema.type === 'number') && schema.minimum !== undefined && value < schema.minimum) {
-    errors.push(`${location} is below the minimum`);
-  }
-  if ((schema.type === 'integer' || schema.type === 'number') && schema.maximum !== undefined && value > schema.maximum) {
-    errors.push(`${location} is above the maximum`);
-  }
-  if (schema.type === 'array') {
-    if (schema.minItems !== undefined && value.length < schema.minItems) {
-      errors.push(`${location} has too few items`);
-    }
-    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
-      errors.push(`${location} has too many items`);
-    }
-    if (schema.uniqueItems) {
-      const serialized = value.map((entry) => JSON.stringify(entry));
-      if (new Set(serialized).size !== serialized.length) errors.push(`${location} must contain unique items`);
-    }
-    if (schema.items) {
-      value.forEach((entry, index) => validateSchema(entry, schema.items, `${location}[${index}]`, errors));
-    }
-  }
-  if (schema.type === 'object') {
-    const properties = schema.properties ?? {};
-    for (const key of schema.required ?? []) {
-      if (value[key] === undefined) errors.push(`${location}.${key} is required`);
-    }
-    for (const [key, entry] of Object.entries(value)) {
-      if (properties[key]) validateSchema(entry, properties[key], `${location}.${key}`, errors);
-      else if (schema.additionalProperties === false) errors.push(`${location}.${key} is not allowed`);
-      else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
-        validateSchema(entry, schema.additionalProperties, `${location}.${key}`, errors);
-      }
-    }
-  }
-}
-
 function safeRelativePath(value, label) {
   const result = nonEmptyString(value, label);
   if (
@@ -197,9 +136,6 @@ function parseCase(selectedCase) {
         criteria.rootArtifactRead,
         `${selectedCase.id}.expected.criteria.rootArtifactRead`,
       ),
-    prototypeIdentity: criteria.prototypeIdentity === undefined
-      ? null
-      : record(criteria.prototypeIdentity, `${selectedCase.id}.expected.criteria.prototypeIdentity`),
     technicalProbe: criteria.technicalProbe === undefined
       ? null
       : technicalProbe(criteria.technicalProbe, `${selectedCase.id}.expected.criteria.technicalProbe`),
@@ -596,40 +532,6 @@ export async function gradeBuilderWorkflow(input) {
       'technical_probe_result',
       technicalProbeResult(result, probe),
       `input=${probe.input} sha256=${probe.sha256}`,
-    );
-  }
-  if (evalCase.prototypeIdentity) {
-    const prototypePath = evalCase.rootOwnedFiles.find((file) => file.endsWith('/prototype.json'));
-    const [prototype, prototypeSchema] = await Promise.all([
-      readFile(path.join(input.paths.workspace, prototypePath ?? ''), 'utf8')
-        .then((source) => JSON.parse(source)).catch(() => null),
-      readFile(path.join(
-        input.paths.workspace,
-        '.agents',
-        'skills',
-        'decision-prototype',
-        'assets',
-        'prototype.schema.json',
-      ), 'utf8').then((source) => JSON.parse(source)).catch(() => null),
-    ]);
-    const schemaErrors = [];
-    if (prototype === null) schemaErrors.push('prototype.json is not valid JSON');
-    if (prototypeSchema === null) schemaErrors.push('prototype.schema.json is unavailable');
-    if (prototype !== null && prototypeSchema !== null) {
-      validateSchema(prototype, prototypeSchema, 'prototype', schemaErrors);
-    }
-    add(
-      assertions,
-      'prototype_schema',
-      schemaErrors.length === 0,
-      schemaErrors.length === 0 ? 'valid=true' : schemaErrors.join('; '),
-    );
-    add(
-      assertions,
-      'prototype_identity',
-      prototypePath !== undefined
-        && Object.entries(evalCase.prototypeIdentity).every(([key, value]) => prototype?.[key] === value),
-      `schemaVersion=${prototype?.schemaVersion ?? 'missing'} id=${prototype?.id ?? 'missing'} revision=${prototype?.revision ?? 'missing'}`,
     );
   }
   const changedFiles = [

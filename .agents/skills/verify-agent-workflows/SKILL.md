@@ -1,8 +1,8 @@
 ---
 name: verify-agent-workflows
 description: >-
-  在 agent-workflows 仓库的真实运行表面（本地构建 CLI、隔离生命周期、POSIX TUI PTY、作者与打包交付链路，及按需浏览器 Review/真实宿主资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
-compatibility: Node.js >=22、pnpm 10.33.0；TUI PTY 验证需要 POSIX 与 Python 3（macOS 额外使用 sandbox-exec 断网隔离）；浏览器与原生宿主资格按需依赖 Chromium 或对应精确客户端/Windows 主机。
+  在 agent-workflows 仓库的真实运行表面（本地构建 CLI、隔离生命周期、POSIX TUI PTY、作者与打包交付链路，及按需真实宿主资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
+compatibility: Node.js >=22、pnpm 10.33.0；TUI PTY 验证需要 POSIX 与 Python 3（macOS 额外使用 sandbox-exec 断网隔离）；原生宿主资格按需依赖对应精确客户端或 Windows 主机。
 metadata:
   short-description: 在 agent-workflows 真实运行表面执行隔离构建、CLI、TUI 与交付验证并留证
 ---
@@ -40,11 +40,11 @@ metadata:
 | CLI 命令、作者工具、配置门禁、隔离安装/卸载与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md` |
 | 交互式 Ink TUI（首次引导、非仓库清单/范围切换、真实本地目录浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty`（按需加 `--tui-scenario repo-entry-nonrepo` 或 `repo-fixtures` 复用仓库 `scripts/test/tui-pty.py`） | `references/feature-map.md` |
 | 构建/打包 tarball 闭包、外部作者闭环、插件脚本、Catalog 发布/拉取或性能门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | 各门禁范围、耗时与前提见 `references/extended-gates.md` |
-| 浏览器 Review UI（`decision-kit`）或真实宿主原生/Windows 资格 | 按条件先检查环境前提再执行对应命令 | 前提、隔离与反伪证边界见 `references/extended-gates.md` |
+| 真实宿主原生或 Windows Job 资格 | 按条件先检查环境前提再执行对应命令 | 前提、隔离与反伪证边界见 `references/extended-gates.md` |
 
 需要按能力逐项核对通过依据、检查历史实跑基线、运行可撤销负例确认检测敏感性，或判断改动是否导致场景失效时，读取 `references/feature-map.md`。
 
-需要运行打包/发布 smoke 门禁、Playwright Chromium 浏览器 Review，或真实宿主原生/Windows 资格时，读取 `references/extended-gates.md`。
+需要运行打包/发布 smoke 门禁或真实宿主原生/Windows 资格时，读取 `references/extended-gates.md`。
 
 ## 失败归因与收尾标准
 

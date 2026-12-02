@@ -1,6 +1,6 @@
-# 扩展交付门禁、浏览器 Review 与真实宿主资格
+# 扩展交付门禁与真实宿主资格
 
-当改动触及构建/打包交付、插件脚本、Catalog 发布、`decision-kit` 浏览器 Review、第三方宿主原生集成或 Windows Job 时读取。所有重型门禁必须**串行执行**（共享仓库构建锁与 `dist` 产物）。
+当改动触及构建/打包交付、插件脚本、Catalog 发布、第三方宿主原生集成或 Windows Job 时读取。所有重型门禁必须**串行执行**（共享仓库构建锁与 `dist` 产物）。
 
 ## 1. 交付与发布 Smoke 门禁（`verify-aw.mjs delivery`）
 
@@ -15,24 +15,10 @@
 | `plugin-scripts` | `pnpm run test:smoke:plugin-scripts` | 真实插件脚本 staging、隔离 store 依赖闭包与 bundle 布局 | 插件脚本、`buildImports`、bundler |
 | `publish-catalog` | `pnpm run test:smoke:publish:catalog` | 本地裸 Git 远端 Catalog staging、publish、fetch 与 Git provider 消费（不连公网） | Catalog publisher、source fetch/sync |
 | `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理 + 确定性计数/性能预算门禁（串行 1 worker） | 并发/锁/TUI Review 性能、进程树清理 |
-| `browser-review` | `pnpm run test:smoke:decision-kit-browser` | 见下方第 2 节 | `decision-kit` 原型 Review 浏览器交互 |
 
 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`）。
 
-## 2. 条件分支：浏览器 Review（Playwright Chromium）
-
-- **何时运行**：改动 `decision-kit`、`decision-prototype` Review 服务、前端预览/标注/提交协议或公开 Review 契约。
-- **前置检查**：首次运行需先安装与当前 Playwright 版本匹配的浏览器：
-  ```sh
-  pnpm --filter @lesliechan721/aw exec playwright install chromium
-  ```
-- **执行与留证**：
-  ```sh
-  node scripts/verify-aw.mjs delivery --gates browser-review
-  ```
-- **缺失前提处理**：若无 Chromium 或环境禁启无头浏览器，保持 `阻塞/未覆盖`，严禁改用接口单测替代浏览器交互验收。
-
-## 3. 条件分支：真实宿主原生资格与 Windows Job
+## 2. 条件分支：真实宿主原生资格与 Windows Job
 
 以下套件**绝不由默认构建/单测隐式触发**，且存在严格的**反伪证边界**：
 

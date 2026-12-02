@@ -11,7 +11,6 @@
 | 配置门禁、脱敏写入、真实落盘安装与 foreign 保护 | [3. 隔离生命周期、确认门禁与所有权保护](#3-隔离生命周期确认门禁与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵文件 | 已实跑通过 | `HEAD a4de589e`（S11–S20b 全过 + 6 项负例敏感性实测全红） |
 | 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | [4. 真实-cli-posix-tui-pty](#4-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（macOS） | `HEAD a4de589e`（`verify-aw.mjs tui-pty` 真实 CLI 3 会话 + 仓库 `scripts/test/tui-pty.py` `entry-nonrepo` 2 会话与 6 组 fixture 12 会话全过 + 负例实测报红） |
 | Eval runtime-owner 与打包/发布交付 smoke 门禁 | [5. 构建与打包交付链路](#5-构建与打包交付链路) | 串行执行；详细分支见 `references/extended-gates.md` | 部分实跑（`runtime-owner` 已实跑；重型 tarball/发布 smoke 按需执行） | `HEAD a4de589e`（`delivery --gates runtime-owner` 通过） |
-| 浏览器 Review UI（`decision-kit`） | `references/extended-gates.md` | 已安装与 Playwright 匹配的 Chromium | 本基线未运行（条件分支） | — |
 | 真实宿主原生资格与 Windows Job 资格 | `references/extended-gates.md` | 精确外部客户端 binary 或真实 Windows x64/arm64 主机 | 本基线未运行（环境门控） | — |
 
 ---

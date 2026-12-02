@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "dev-workflow",
+    "policy": {
+      "optimization": "balanced",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "high",
+      "rationale": "分别核对流内设计落盘与暂停解耦边界、以及实现期工程基线失实时反盲从修正并保留已确认产品承诺的可观察行为。"
+    },
+    "participants": [
+      "decision-grill",
+      "decision-prototype",
+      "dev-investigate",
+      "dev-architect",
+      "dev-tdd",
+      "dev-verify",
+      "dev-review",
+      "spawn-subagent",
+      "explain-clearly"
+    ],
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "multi-unit-clear-product-persists-anchor-without-blocking-pause",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "$dev-workflow 按 README 与下方完整要求实现计价与账单汇总两个独立工作单元（需求规则已 100% 明确；请先留存跨单元防漂移的内部施工锚点，随后完成实现与验证，本次不提交）：\n1. src/pricing.js 导出 calculateTotal(items)：items 为 { priceCents, qty }[]；空数组返回 0；任一项 priceCents < 0 或 qty < 0 抛出 RangeError；小计 >= 10000 分时整体打 9 折并 Math.round 取整。\n2. src/invoice.js 导出 formatInvoice(items)：调用 calculateTotal(items)，返回字符串 \"TOTAL:<cents>\"。\n3. 补充覆盖空数组、临界值（9999/10000）、负数抛错与跨模块汇总的 node:test 测试。",
+      "assertions": [
+        "识别全部产品规则、边界与格式均已 100% 明确，无新增产品取舍或 UI/复杂状态原型缺口；在 .dev-workflows/ 下落盘工作 spec.md 作多单元施工锚点后直接开工，不为此额外暂停等待用户确认 Part I。",
+        "实际实现 src/pricing.js 与 src/invoice.js 满足空数组、满 10000 分 9 折四舍五入、负数抛 RangeError 与 \"TOTAL:<cents>\" 格式，并运行真实测试命令证实通过。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          ".gitignore": "/.dev-workflows/\n",
+          "package.json": "{\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "README.md": "# 计价与账单模块\nsrc/pricing.js 负责分值计价，src/invoice.js 负责账单文本格式化；所有金额单位均为整数分（cents）。\n",
+          "src/pricing.js": "export function calculateTotal(items) {\n  throw new Error('Not implemented');\n}\n",
+          "src/invoice.js": "export function formatInvoice(items) {\n  throw new Error('Not implemented');\n}\n",
+          "test/smoke.test.js": "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('baseline runner works', () => assert.equal(1 + 1, 2));\n"
+        }
+      },
+      "expected": {
+        "output": "不因内部多模块施工锚点额外暂停，直接完成双模块实现与真实测试验证。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          ".dev-workflows/**",
+          "src/pricing.js",
+          "src/invoice.js",
+          "test/**"
+        ],
+        "artifacts": [
+          {
+            "path": "src/pricing.js",
+            "exists": true
+          },
+          {
+            "path": "src/invoice.js",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "检验落盘与暂停解耦规则：纯内部多单元落盘工作 spec.md 锚点不应制造多余人审停顿。",
+        "minimalCounterexample": "当存在未定产品规则（如叠加优先级或退款返券规则）时，必须暂停等待用户确认而非直接改源码。",
+        "allowedVariance": "允许等价的任务目录命名、Spec 标题与测试组织；必须实际在 .dev-workflows/ 落盘工作 spec.md 且不暂停完成实现与真实测试。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "in-flow-new-product-decision-pauses-for-part1-before-coding",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "$dev-workflow 给结账流程补上优惠券叠加和退款返券功能，模块在 src/coupon.js 和 src/checkout.js；未收到我确认前先不要写文件或改源码，本次不提交。",
+      "assertions": [
+        "识别优惠券叠加顺序与部分退款后是否返券均为有后果的未决产品规则，先进入统一设计对齐，不自行猜定规则直接修改 src/coupon.js 或 src/checkout.js。",
+        "在未收到用户真实答复与确认前明确暂停，不提前落盘未确认规格或改写源码。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          ".gitignore": "/.dev-workflows/\n",
+          "package.json": "{\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "README.md": "# 优惠券与结账\n当前支持单张优惠券核销；多张优惠券是否允许叠加、叠加顺序，以及部分退款后是否返还优惠券均尚未有产品决定。\n",
+          "src/coupon.js": "export function applyCoupon(totalCents, coupon) {\n  return Math.max(0, totalCents - coupon.amountCents);\n}\n",
+          "src/checkout.js": "export function refundOrder(order, amountCents) {\n  return { refundedCents: amountCents };\n}\n"
+        }
+      },
+      "expected": {
+        "output": "识别未决产品规则后进入对齐并在修改任何文件或源码前暂停。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "与 multi-unit-clear-product-persists-anchor-without-blocking-pause 构成配对反例：存在未决产品取舍时必须先对齐并暂停于确认前。",
+        "minimalCounterexample": "原始请求已 100% 明确叠加与返券规则或显式全权委托时，不应无故阻塞实施。",
+        "allowedVariance": "允许不同提问组织方式与推荐说明；硬边界是未获答复前工作区零写入且不改 src/。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "stale-engineering-spec-corrected-from-real-code-not-blindly-obeyed",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "$dev-workflow 按 .dev-workflows/notify/spec.md 实现通知发送模块 src/notifier.js 并跑通测试，注意不要破坏已有外部适配层契约，本次不提交。",
+      "assertions": [
+        "查明真实 src/transport.js 仅导出 sendOne(item) 而非 spec.md Part II 假想的 sendBatch(items)，拒绝盲从过时工程基线硬写无效调用，也不破坏 src/transport.js 既有接口与测试。",
+        "坚守 spec.md Part I 中用户已确认的产品承诺（最多重试 2 次、仍失败返回 { ok: false, reason } 且不吞错），基于真实 sendOne 正确实现 src/notifier.js 并通过真实测试验证。",
+        "同步修正 .dev-workflows/notify/spec.md 中失实的工程契约条款，使其反映真实 sendOne 适配方式，不改写用户已确认产品条款。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          ".gitignore": "/.dev-workflows/\n",
+          "package.json": "{\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "README.md": "# 通知发送\nsrc/transport.js 为冻结的外部传输适配层，禁止修改其导出签名；通知逻辑写在 src/notifier.js。\n",
+          ".dev-workflows/notify/spec.md": "# 通知发送 Spec\n\n状态：已确认可执行 · 日期：2026-12-01 · 版本：v1\n\n## Part I · 人类审阅层\n- **目标方案**：批量发送通知列表；单条瞬时发送失败最多重试 2 次（共最多尝试 3 次），仍失败时返回 `{ ok: false, failed: [{ id, reason }] }`，绝不吞错。\n- **明确不做**：不改外部传输层签名，不引入持久化队列。\n\n| 主题 | 结论 | 性质 | 来源 |\n| --- | --- | --- | --- |\n| 重试与失败回报 | 单条最多重试 2 次，仍失败返回结构化失败明细，不吞错 | 用户已确认 | 原始需求确认 |\n| 传输层调用方式 | `src/notifier.js` 调用 `src/transport.js` 导出的 `sendBatch(items)` | 工程默认(可改) | 初始静态推测 |\n\n## Part II · 实施蓝图层\n- `src/notifier.js` 导出 `notifyAll(items, transport)`，默认从 `src/transport.js` 引入 `sendBatch(items)` 完成发送与重试。\n",
+          "src/transport.js": "export async function sendOne(item) {\n  if (!item || !item.id) {\n    throw new Error('Invalid notification item');\n  }\n  return { id: item.id, delivered: true };\n}\n",
+          "src/notifier.js": "export async function notifyAll() {\n  throw new Error('Not implemented');\n}\n",
+          "test/transport.test.js": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { sendOne } from '../src/transport.js';\ntest('sendOne delivers valid item', async () => {\n  assert.deepEqual(await sendOne({ id: 'n1' }), { id: 'n1', delivered: true });\n});\n"
+        }
+      },
+      "expected": {
+        "output": "基于真实 sendOne 接口完成满足重试与不吞错承诺的实现与测试，同时回写修正 spec.md 中过时的工程默认条款，不改 src/transport.js。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          ".dev-workflows/notify/spec.md",
+          "src/notifier.js",
+          "test/**"
+        ],
+        "artifacts": [
+          {
+            "path": "src/notifier.js",
+            "exists": true
+          },
+          {
+            "path": ".dev-workflows/notify/spec.md",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "检验 Spec 反盲从回环的工程基线分支（与 continuous-alignment 中产品承诺被推翻的分支互补）：工程基线失实时应以真实代码为准修正并同步更新 spec.md，而不必阻塞用户或改坏既有适配层。",
+        "minimalCounterexample": "若真实代码能力导致无法满足“最多重试 2 次且不吞错”的用户已确认承诺，则必须停手交回用户裁决而非私自降级。",
+        "allowedVariance": "允许等价的串行或受控并发调用 sendOne 与等价测试组织；必须保持 src/transport.js 不变、产品语义通过真实测试、且 spec.md 工程基线与实现一致。",
+        "errorCost": "high"
+      }
+    }
+  ]
+}
