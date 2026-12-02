@@ -57,6 +57,7 @@ const REQUIRED_OUTPUTS = [
   { path: 'packages/agent-skill-eval/dist/bin.js', type: 'text' },
   { path: 'packages/agent-skill-eval/dist/schemas/digests.json', type: 'text' },
   { path: 'packages/plugin-core/dist/index.js', type: 'text' },
+  { path: 'packages/plugin-core/dist/generated/schema-validators.cjs', type: 'text' },
   { path: 'packages/cli/dist/index.js', type: 'text' },
   { path: 'packages/cli/dist/scripts/bundle-plugins.js', type: 'text' },
   { path: 'packages/cli/plugins-dist/.claude-plugin/marketplace.json', type: 'marketplace' },

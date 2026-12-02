@@ -273,4 +273,35 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     expect([PLUGIN_CONFIG_ARRAY_MAX_ITEMS, PLUGIN_CONFIG_ARRAY_MAX_BYTES]).toEqual([128, 262144])
     expect(getAwCapabilityRegistry()).toContain('aw.plugin-config-array.v1')
   })
+  it('validates manifests and components from dist using precompiled standalone validators without loading Ajv2020', () => {
+    const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+    const probe = `
+      import { createRequire } from 'node:module';
+      const req = createRequire(import.meta.url);
+      const { assertPluginManifestStructure, assertFeatureRequirement } = await import('@lesliechan721/aw-plugin-core/manifest');
+      const manifest = {
+        schemaVersion: 4, name: 'precompiled-check', version: '1.0.0', description: 'Check',
+        marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      };
+      assertPluginManifestStructure(manifest);
+      let rejectedManifest = false;
+      try { assertPluginManifestStructure({ ...manifest, version: 'not-semver' }); } catch (e) { rejectedManifest = /strict SemVer/u.test(e.message); }
+      assertFeatureRequirement({ feature: 'component.kind.skill' });
+      let rejectedFeature = false;
+      try { assertFeatureRequirement({ feature: 'unknown.feature' }); } catch (e) { rejectedFeature = /Invalid feature requirement/u.test(e.message); }
+      const loadedAjv2020 = Object.keys(req.cache).some((id) => id.includes('ajv') && id.includes('2020'));
+      const loadedStandalone = Object.keys(req.cache).some((id) => id.endsWith('schema-validators.cjs'));
+      console.log(JSON.stringify({ rejectedManifest, rejectedFeature, loadedAjv2020, loadedStandalone }));
+    `
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+      cwd: packageRoot, encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout.trim())).toEqual({
+      rejectedManifest: true,
+      rejectedFeature: true,
+      loadedAjv2020: false,
+      loadedStandalone: true,
+    })
+  })
 })

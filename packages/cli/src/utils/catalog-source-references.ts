@@ -1021,14 +1021,100 @@ function sharedOwnerTokenReferences(
   return output;
 }
 
+interface InventoryCallReadCache {
+  codexConfig: Map<string, Promise<Awaited<ReturnType<typeof readCodexConfigFile>>>>;
+  jsonFile: Map<string, Promise<unknown>>;
+  ownedHeaders: Map<string, Promise<{ references: CatalogSourceReference[]; errors: CatalogSourceInventoryError[] }>>;
+  canonicalRoot: Map<string, Promise<string>>;
+}
+
+function createInventoryCallReadCache(): InventoryCallReadCache {
+  return {
+    codexConfig: new Map(),
+    jsonFile: new Map(),
+    ownedHeaders: new Map(),
+    canonicalRoot: new Map(),
+  };
+}
+
+function readCachedCodexConfig(
+  filePath: string,
+  cache?: InventoryCallReadCache,
+): Promise<Awaited<ReturnType<typeof readCodexConfigFile>>> {
+  if (!cache) return readCodexConfigFile(filePath);
+  let pending = cache.codexConfig.get(filePath);
+  if (!pending) {
+    pending = readCodexConfigFile(filePath);
+    // Keep cached rejections handled so unused callers never trigger unhandledRejection.
+    pending.catch(() => undefined);
+    cache.codexConfig.set(filePath, pending);
+  }
+  return pending;
+}
+
+function readCachedJsonFile<T>(
+  filePath: string,
+  cache?: InventoryCallReadCache,
+): Promise<T | null> {
+  if (!cache) return readJsonFileIfExists<T>(filePath);
+  let pending = cache.jsonFile.get(filePath);
+  if (!pending) {
+    pending = readJsonFileIfExists<T>(filePath);
+    pending.catch(() => undefined);
+    cache.jsonFile.set(filePath, pending);
+  }
+  return pending as Promise<T | null>;
+}
+
+async function readCachedOwnedHeaders(
+  directory: string,
+  extensions: Set<string>,
+  recursive: boolean,
+  errors: CatalogSourceInventoryError[],
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  cache?: InventoryCallReadCache,
+): Promise<CatalogSourceReference[]> {
+  if (!cache) return findOwnedHeadersInDirectory(directory, extensions, recursive, errors, env, cwd);
+  const key = JSON.stringify([directory, [...extensions].sort(), recursive]);
+  let pending = cache.ownedHeaders.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const localErrors: CatalogSourceInventoryError[] = [];
+      const localRefs = await findOwnedHeadersInDirectory(directory, extensions, recursive, localErrors, env, cwd);
+      return { references: localRefs, errors: localErrors };
+    })();
+    pending.catch(() => undefined);
+    cache.ownedHeaders.set(key, pending);
+  }
+  const result = await pending;
+  errors.push(...result.errors);
+  return result.references;
+}
+
+function readCachedCanonicalNamespaceRoot(
+  root: string,
+  cache?: InventoryCallReadCache,
+): Promise<string> {
+  if (!cache) return canonicalNamespaceRoot(root);
+  let pending = cache.canonicalRoot.get(root);
+  if (!pending) {
+    pending = canonicalNamespaceRoot(root);
+    pending.catch(() => undefined);
+    cache.canonicalRoot.set(root, pending);
+  }
+  return pending;
+}
+
 async function codexSharedOwnerReferences(
   filePath: string,
   scope: 'user' | 'project',
   errors: CatalogSourceInventoryError[],
   env: NodeJS.ProcessEnv,
   cwd: string,
+  cache?: InventoryCallReadCache,
 ): Promise<CatalogSourceReference[]> {
-  const config = await readCodexConfigFile(filePath);
+  const config = await readCachedCodexConfig(filePath, cache);
   const ownerValues = [
     ...Object.keys(config.snapshot.developerInstructions.managedBlocks).map((value) => ({
       value,
@@ -1064,8 +1150,9 @@ async function claudeSharedOwnerReferences(
   errors: CatalogSourceInventoryError[],
   env: NodeJS.ProcessEnv,
   cwd: string,
+  cache?: InventoryCallReadCache,
 ): Promise<CatalogSourceReference[]> {
-  const settings = await readJsonFileIfExists<Record<string, unknown>>(filePath);
+  const settings = await readCachedJsonFile<Record<string, unknown>>(filePath, cache);
   const generated = settings && isRecord(settings.awGenerated) ? settings.awGenerated : null;
   const permissions = generated && isRecord(generated.permissions) ? generated.permissions : {};
   const keys = Object.keys(permissions);
@@ -1377,8 +1464,9 @@ async function observedProjectReference(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   errors: CatalogSourceInventoryError[];
+  cache?: InventoryCallReadCache;
 }): Promise<boolean> {
-  const { binding, layout, errors, env, cwd } = options;
+  const { binding, layout, errors, env, cwd, cache } = options;
   if (binding.scope.kind !== 'project') return false;
   const projectRoot = binding.scope.projectRoot;
   const nativeId = layout.nativeIdentity.registrationId ?? layout.nativeIdentity.packageId;
@@ -1388,8 +1476,8 @@ async function observedProjectReference(options: {
   if (settingsPath) {
     const recorded = await inventoryRead({ errors, env, cwd, location: settingsPath, kind: 'nativeProjectActivationRead', absent: false,
       operation: async () => {
-        if (binding.platform === 'codex') return Object.hasOwn((await readCodexConfigFile(settingsPath)).snapshot.plugins, nativeId);
-        const value: unknown = await readJsonFileIfExists(settingsPath);
+        if (binding.platform === 'codex') return Object.hasOwn((await readCachedCodexConfig(settingsPath, cache)).snapshot.plugins, nativeId);
+        const value: unknown = await readCachedJsonFile(settingsPath, cache);
         if (value == null) return false;
         if (!isRecord(value) || value.enabledPlugins !== undefined && !isRecord(value.enabledPlugins)) throw new Error('nativeProjectActivationInvalid');
         return isRecord(value.enabledPlugins) && Object.hasOwn(value.enabledPlugins, nativeId);
@@ -1400,9 +1488,9 @@ async function observedProjectReference(options: {
   const policyKey = await getInvocationPolicyPhysicalKey({ cwd, env }, binding);
   const supplementKeys = new Set([policyKey, ...layout.renderUnits.filter((unit) => unit.output === 'supplement').map((unit) => unit.physicalKey)]);
   const references = binding.platform === 'codex'
-    ? [...await findOwnedHeadersInDirectory(path.join(projectRoot, '.codex/agents'), new Set(['.toml']), false, errors, env, cwd),
-      ...await findOwnedHeadersInDirectory(path.join(projectRoot, '.codex/rules'), new Set(['.rules']), false, errors, env, cwd)]
-    : await claudeSharedOwnerReferences(path.join(projectRoot, '.claude/settings.local.json'), 'project', errors, env, cwd);
+    ? [...await readCachedOwnedHeaders(path.join(projectRoot, '.codex/agents'), new Set(['.toml']), false, errors, env, cwd, cache),
+      ...await readCachedOwnedHeaders(path.join(projectRoot, '.codex/rules'), new Set(['.rules']), false, errors, env, cwd, cache)]
+    : await claudeSharedOwnerReferences(path.join(projectRoot, '.claude/settings.local.json'), 'project', errors, env, cwd, cache);
   if (references.some((reference) => {
     const identity = reference.ownedComponent?.identity;
     return identity?.pluginId === binding.plugin.pluginId && identity.sourceIdentity === binding.plugin.sourceIdentity
@@ -1413,7 +1501,7 @@ async function observedProjectReference(options: {
   const installedPath = path.join(resolvePlatformConfigRoot('claude', { cwd, env }), 'plugins/installed_plugins.json');
   return inventoryRead({ errors, env, cwd, location: installedPath, kind: 'nativeProjectRegistrationRead', absent: false,
     operation: async () => {
-      const value = await readJsonFileIfExists<Record<string, unknown>>(installedPath) ?? null;
+      const value = await readCachedJsonFile<Record<string, unknown>>(installedPath, cache) ?? null;
       return claudeConsumersFromInstalled(value, layout.marketplaceName!, projectRoot).some((consumer) =>
         consumer.scope === 'project' && consumer.pluginName === binding.plugin.pluginId.split('/').at(-1));
     } });
@@ -1424,14 +1512,22 @@ async function observedProjectReference(options: {
 async function verifyOrdinaryPackageTree(root: string): Promise<void> {
   const rootStat = await fs.lstat(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error('offlineCleanupPathUnsafe');
+  const useDirentType = process.platform !== 'win32';
   const walk = async (directory: string): Promise<void> => {
     const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      const location = path.join(directory, entry.name);
-      const node = await fs.lstat(location);
-      if (node.isDirectory()) await walk(location);
-      else if (node.isFile()) await fs.access(location, fs.constants.R_OK);
-      else throw new Error('offlineCleanupPathUnsafe');
+    for (let start = 0; start < entries.length; start += 8) {
+      await Promise.all(entries.slice(start, start + 8).map(async (entry) => {
+        const location = path.join(directory, entry.name);
+        if (useDirentType) {
+          if (entry.isSymbolicLink()) throw new Error('offlineCleanupPathUnsafe');
+          if (entry.isDirectory()) { await walk(location); return; }
+          if (entry.isFile()) { await fs.access(location, fs.constants.R_OK); return; }
+        }
+        const node = await fs.lstat(location);
+        if (node.isDirectory()) await walk(location);
+        else if (node.isFile()) await fs.access(location, fs.constants.R_OK);
+        else throw new Error('offlineCleanupPathUnsafe');
+      }));
     }
   };
   await walk(root);
@@ -1439,7 +1535,7 @@ async function verifyOrdinaryPackageTree(root: string): Promise<void> {
 
 async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.ProcessEnv; scope?: Scope;
   collectPathEvidence?: boolean; nativePathEvidencePlugins?: ReadonlySet<string>; observationPlugins?: ReadonlySet<string> },
-  errors: CatalogSourceInventoryError[]): Promise<CatalogSourceReference[]> {
+  errors: CatalogSourceInventoryError[], cache?: InventoryCallReadCache): Promise<CatalogSourceReference[]> {
   const references: CatalogSourceReference[] = [];
   const ctx = { cwd: options.cwd, env: options.env };
   const projectRoot = canonicalizePathThroughExistingAncestorSync(resolveRepoRootSync(options.cwd));
@@ -1459,7 +1555,7 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
       if (platform === 'grok') add(path.join(projectRoot, '.grok/plugins'), platform, 'project', 'grok-directory', hostRoot);
     }
   }
-  const awRoot = await canonicalNamespaceRoot(resolveAwHome(options.env));
+  const awRoot = await readCachedCanonicalNamespaceRoot(resolveAwHome(options.env), cache);
   const managed = path.join(awRoot, 'platforms');
   for (const platform of NATIVE_PLATFORM_TARGETS) {
     const namespaces = await inventoryCanonicalDirectoryEntries({ location: path.join(managed, platform),
@@ -1478,6 +1574,98 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
       }
     }
   }
+  const inspectPackageEntry = async (
+    root: string,
+    descriptor: { platform: PlatformName; scope: Scope; route: InstallRoute; hostRoot: string; managed: boolean; sourceId?: string },
+    entryName: string,
+  ): Promise<{ refs: CatalogSourceReference[]; errs: CatalogSourceInventoryError[] }> => {
+    const localRefs: CatalogSourceReference[] = [];
+    const localErrs: CatalogSourceInventoryError[] = [];
+    const packageRoot = path.join(root, entryName);
+    const markerPath = path.join(packageRoot, SKILL_OWNER_MARKER);
+    try {
+      const marker = await readSkillOwnerMarker({ skillRoot: packageRoot, allowedRoot: root });
+      if (!marker) return { refs: localRefs, errs: localErrs };
+      if (!marker.sourceId || !marker.sourceIdentity || !marker.physicalKey || !marker.pluginId
+        || marker.platform !== descriptor.platform || marker.scope !== descriptor.scope) return { refs: localRefs, errs: localErrs };
+      const { schemaVersion: _schema, nativeProjection: projection, ...identity } = marker;
+      let configRoot = descriptor.hostRoot;
+      const physical = projection?.physicalIdentity;
+      const antigravityCopy = !descriptor.managed && descriptor.platform === 'antigravity' && descriptor.scope === 'user'
+        && physical?.route === 'antigravity-cli';
+      const route = antigravityCopy ? 'antigravity-cli' : descriptor.route;
+      if (descriptor.managed && physical && physical.platform === descriptor.platform && physical.route === descriptor.route
+        && physical.sourceIdentity === marker.sourceIdentity && physical.pluginId === marker.pluginId
+        && getPhysicalKey(physical) === marker.physicalKey) configRoot = physical.namespaceRoot;
+      const binding: DeploymentBinding = { id: '', plugin: { sourceId: marker.sourceId, sourceIdentity: marker.sourceIdentity,
+        pluginId: marker.pluginId, version: '0.0.0' }, platform: descriptor.platform,
+        scope: descriptor.scope === 'user' ? { kind: 'user' } : { kind: 'project', projectRoot }, route,
+        consumers: [{ id: identityDigest({ platform: descriptor.platform, route, configRoot }),
+          product: 'cli', version: null, availability: 'missing', reasonCodes: ['client-missing'],
+          entry: { kind: 'directory', configRoot } }], physicalKey: marker.physicalKey,
+        activationKey: '', renderUnitIds: [] };
+      const layout = await getDeploymentLayout(ctx, binding);
+      const expectedPackageRoot = antigravityCopy
+        ? path.join(layout.physicalIdentity.namespaceRoot, 'plugins', layout.nativeIdentity.packageId) : layout.packageRoot;
+      if (canonicalizePathThroughExistingAncestorSync(expectedPackageRoot) !== canonicalizePathThroughExistingAncestorSync(packageRoot)
+        || getPhysicalKey(layout.physicalIdentity) !== marker.physicalKey) throw new Error('nativeOwnerPlacementMismatch');
+      const projectComponent = isAntigravityProjectDirectory(binding) ? deploymentPackageComponent(binding, layout) : undefined;
+      if (projectComponent) {
+        const owned = await inspectOwnedComponents({ components: [projectComponent] });
+        if (owned.components[0]?.state !== 'present') {
+          localErrs.push(inventoryError(new Error('The Antigravity project package has unconfirmed content.'), packageRoot,
+            'nativeOwnerContentUnconfirmed', options.env, options.cwd, { global: false, platform: descriptor.platform,
+              scope: descriptor.scope, sourceId: marker.sourceId, pluginName: marker.plugin }));
+          return { refs: localRefs, errs: localErrs };
+        }
+      }
+      const inspectCopy = !options.observationPlugins || options.observationPlugins.has(marker.pluginId)
+        || options.observationPlugins.has(marker.pluginId.slice(marker.pluginId.indexOf('/') + 1));
+      if (antigravityCopy && inspectCopy) {
+        await readSkillOwnerMarker({ skillRoot: packageRoot, allowedRoot: root,
+          expectedIdentity: deploymentPackageComponent(binding, layout).identity });
+        if (!projection || getPhysicalKey(projection.physicalIdentity) !== marker.physicalKey
+          || await readPlatformPackageContentDigest(packageRoot) !== projection.contentDigest) throw new Error('nativeCopyContentUnconfirmed');
+      }
+      const component: OwnedComponent = projectComponent ?? { kind: 'owned-directory', path: packageRoot, allowedRoot: root, identity };
+      const scopes: Scope[] = descriptor.scope === 'user' && options.scope !== 'user'
+        && ['codex', 'claude', 'copilot'].includes(descriptor.platform) ? ['user', 'project'] : [descriptor.scope];
+      let pathEvidence: string | undefined;
+      if (options.collectPathEvidence !== false) {
+        if (!options.nativePathEvidencePlugins || options.nativePathEvidencePlugins.has(marker.pluginId)) {
+          pathEvidence = await offlineOwnedPathEvidence(packageRoot);
+        } else await verifyOrdinaryPackageTree(packageRoot);
+      }
+      for (const scope of scopes) {
+        const scopedBinding = { ...binding, scope: scope === 'user' ? { kind: 'user' as const }
+          : { kind: 'project' as const, projectRoot }, consumers: binding.consumers.map((consumer) => ({ ...consumer })) };
+        const scopedLayout = await getDeploymentLayout(ctx, scopedBinding);
+        if (scope === 'project' && descriptor.scope === 'user'
+          && !await observedProjectReference({ binding: scopedBinding, layout: scopedLayout, cwd: options.cwd, env: options.env, errors: localErrs, cache })) continue;
+        scopedBinding.activationKey = identityDigest({ physicalKey: scopedBinding.physicalKey, scope: scopedBinding.scope,
+          activationPath: scopedLayout.activationPath });
+        scopedBinding.id = identityDigest({ sourceIdentity: marker.sourceIdentity, pluginId: marker.pluginId,
+          platform: scopedBinding.platform, scope: scopedBinding.scope, route: scopedBinding.route, physicalKey: scopedBinding.physicalKey });
+        scopedBinding.renderUnitIds = scopedLayout.renderUnits.map((unit) => unit.id);
+        const recoveryCandidate: RecoveryCandidate = { binding: scopedBinding, physicalIdentity: scopedLayout.physicalIdentity,
+          nativeIdentity: scopedLayout.nativeIdentity, evidence: antigravityCopy && !inspectCopy ? 'unknown' : 'verified' };
+        // A copied marker is a native recovery clue, never direct filesystem
+        // removal authority for the cache or ownership of the AW source path.
+        const currentMarketplaceRoot = scopedLayout.marketplaceRoot && descriptor.managed
+          ? path.join(getManagedPlatformRoot(awRoot, descriptor.platform, descriptor.route,
+            await readCachedCanonicalNamespaceRoot(descriptor.hostRoot, cache)), 'marketplaces', marker.sourceId) : null;
+        localRefs.push({ kind: antigravityCopy ? 'namespacedMarketplace' : 'namespacedOwner', location: markerPath, sourceId: marker.sourceId,
+          sourceIdentity: marker.sourceIdentity, pluginName: marker.plugin, platform: descriptor.platform, scope,
+          ...(!antigravityCopy ? { ownedComponent: component } : {}), recoveryCandidate, pathEvidence,
+          ...(currentMarketplaceRoot && scopedLayout.marketplaceRoot === currentMarketplaceRoot
+            ? { marketplaceRoot: currentMarketplaceRoot } : {}) });
+      }
+    } catch (error) {
+      localErrs.push(inventoryError(error, markerPath, 'nativeOwnerRead', options.env, options.cwd,
+        { global: false, platform: descriptor.platform, scope: descriptor.scope }));
+    }
+    return { refs: localRefs, errs: localErrs };
+  };
   for (const [root, descriptor] of roots) {
     if (canonicalizePathThroughExistingAncestorSync(root) !== path.resolve(root)) {
       errors.push(inventoryError(new Error('Native namespace path contains a symbolic link.'), root, 'nativeNamespaceUnsafe',
@@ -1486,90 +1674,14 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
       continue;
     }
     const entries = await inventoryCanonicalDirectoryEntries({ location: root, kind: 'nativePackageRead', errors, env: options.env, cwd: options.cwd });
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      const packageRoot = path.join(root, entry.name);
-      const markerPath = path.join(packageRoot, SKILL_OWNER_MARKER);
-      try {
-        const marker = await readSkillOwnerMarker({ skillRoot: packageRoot, allowedRoot: root });
-        if (!marker) continue;
-        if (!marker.sourceId || !marker.sourceIdentity || !marker.physicalKey || !marker.pluginId
-          || marker.platform !== descriptor.platform || marker.scope !== descriptor.scope) continue;
-        const { schemaVersion: _schema, nativeProjection: projection, ...identity } = marker;
-        let configRoot = descriptor.hostRoot;
-        const physical = projection?.physicalIdentity;
-        const antigravityCopy = !descriptor.managed && descriptor.platform === 'antigravity' && descriptor.scope === 'user'
-          && physical?.route === 'antigravity-cli';
-        const route = antigravityCopy ? 'antigravity-cli' : descriptor.route;
-        if (descriptor.managed && physical && physical.platform === descriptor.platform && physical.route === descriptor.route
-          && physical.sourceIdentity === marker.sourceIdentity && physical.pluginId === marker.pluginId
-          && getPhysicalKey(physical) === marker.physicalKey) configRoot = physical.namespaceRoot;
-        const binding: DeploymentBinding = { id: '', plugin: { sourceId: marker.sourceId, sourceIdentity: marker.sourceIdentity,
-          pluginId: marker.pluginId, version: '0.0.0' }, platform: descriptor.platform,
-          scope: descriptor.scope === 'user' ? { kind: 'user' } : { kind: 'project', projectRoot }, route,
-          consumers: [{ id: identityDigest({ platform: descriptor.platform, route, configRoot }),
-            product: 'cli', version: null, availability: 'missing', reasonCodes: ['client-missing'],
-            entry: { kind: 'directory', configRoot } }], physicalKey: marker.physicalKey,
-          activationKey: '', renderUnitIds: [] };
-        const layout = await getDeploymentLayout(ctx, binding);
-        const expectedPackageRoot = antigravityCopy
-          ? path.join(layout.physicalIdentity.namespaceRoot, 'plugins', layout.nativeIdentity.packageId) : layout.packageRoot;
-        if (canonicalizePathThroughExistingAncestorSync(expectedPackageRoot) !== canonicalizePathThroughExistingAncestorSync(packageRoot)
-          || getPhysicalKey(layout.physicalIdentity) !== marker.physicalKey) throw new Error('nativeOwnerPlacementMismatch');
-        const projectComponent = isAntigravityProjectDirectory(binding) ? deploymentPackageComponent(binding, layout) : undefined;
-        if (projectComponent) {
-          const owned = await inspectOwnedComponents({ components: [projectComponent] });
-          if (owned.components[0]?.state !== 'present') {
-            errors.push(inventoryError(new Error('The Antigravity project package has unconfirmed content.'), packageRoot,
-              'nativeOwnerContentUnconfirmed', options.env, options.cwd, { global: false, platform: descriptor.platform,
-                scope: descriptor.scope, sourceId: marker.sourceId, pluginName: marker.plugin }));
-            continue;
-          }
-        }
-        const inspectCopy = !options.observationPlugins || options.observationPlugins.has(marker.pluginId)
-          || options.observationPlugins.has(marker.pluginId.slice(marker.pluginId.indexOf('/') + 1));
-        if (antigravityCopy && inspectCopy) {
-          await readSkillOwnerMarker({ skillRoot: packageRoot, allowedRoot: root,
-            expectedIdentity: deploymentPackageComponent(binding, layout).identity });
-          if (!projection || getPhysicalKey(projection.physicalIdentity) !== marker.physicalKey
-            || await readPlatformPackageContentDigest(packageRoot) !== projection.contentDigest) throw new Error('nativeCopyContentUnconfirmed');
-        }
-        const component: OwnedComponent = projectComponent ?? { kind: 'owned-directory', path: packageRoot, allowedRoot: root, identity };
-        const scopes: Scope[] = descriptor.scope === 'user' && options.scope !== 'user'
-          && ['codex', 'claude', 'copilot'].includes(descriptor.platform) ? ['user', 'project'] : [descriptor.scope];
-        let pathEvidence: string | undefined;
-        if (options.collectPathEvidence !== false) {
-          if (!options.nativePathEvidencePlugins || options.nativePathEvidencePlugins.has(marker.pluginId)) {
-            pathEvidence = await offlineOwnedPathEvidence(packageRoot);
-          } else await verifyOrdinaryPackageTree(packageRoot);
-        }
-        for (const scope of scopes) {
-          const scopedBinding = { ...binding, scope: scope === 'user' ? { kind: 'user' as const }
-            : { kind: 'project' as const, projectRoot }, consumers: binding.consumers.map((consumer) => ({ ...consumer })) };
-          const scopedLayout = await getDeploymentLayout(ctx, scopedBinding);
-          if (scope === 'project' && descriptor.scope === 'user'
-            && !await observedProjectReference({ binding: scopedBinding, layout: scopedLayout, cwd: options.cwd, env: options.env, errors })) continue;
-          scopedBinding.activationKey = identityDigest({ physicalKey: scopedBinding.physicalKey, scope: scopedBinding.scope,
-            activationPath: scopedLayout.activationPath });
-          scopedBinding.id = identityDigest({ sourceIdentity: marker.sourceIdentity, pluginId: marker.pluginId,
-            platform: scopedBinding.platform, scope: scopedBinding.scope, route: scopedBinding.route, physicalKey: scopedBinding.physicalKey });
-          scopedBinding.renderUnitIds = scopedLayout.renderUnits.map((unit) => unit.id);
-          const recoveryCandidate: RecoveryCandidate = { binding: scopedBinding, physicalIdentity: scopedLayout.physicalIdentity,
-            nativeIdentity: scopedLayout.nativeIdentity, evidence: antigravityCopy && !inspectCopy ? 'unknown' : 'verified' };
-          // A copied marker is a native recovery clue, never direct filesystem
-          // removal authority for the cache or ownership of the AW source path.
-          const currentMarketplaceRoot = scopedLayout.marketplaceRoot && descriptor.managed
-            ? path.join(getManagedPlatformRoot(awRoot, descriptor.platform, descriptor.route,
-              await canonicalNamespaceRoot(descriptor.hostRoot)), 'marketplaces', marker.sourceId) : null;
-          references.push({ kind: antigravityCopy ? 'namespacedMarketplace' : 'namespacedOwner', location: markerPath, sourceId: marker.sourceId,
-            sourceIdentity: marker.sourceIdentity, pluginName: marker.plugin, platform: descriptor.platform, scope,
-            ...(!antigravityCopy ? { ownedComponent: component } : {}), recoveryCandidate, pathEvidence,
-            ...(currentMarketplaceRoot && scopedLayout.marketplaceRoot === currentMarketplaceRoot
-              ? { marketplaceRoot: currentMarketplaceRoot } : {}) });
-        }
-      } catch (error) {
-        errors.push(inventoryError(error, markerPath, 'nativeOwnerRead', options.env, options.cwd,
-          { global: false, platform: descriptor.platform, scope: descriptor.scope }));
+    const directories = entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink());
+    for (let start = 0; start < directories.length; start += 8) {
+      const batch = await Promise.all(
+        directories.slice(start, start + 8).map((entry) => inspectPackageEntry(root, descriptor, entry.name)),
+      );
+      for (const item of batch) {
+        references.push(...item.refs);
+        errors.push(...item.errs);
       }
     }
   }
@@ -1604,6 +1716,7 @@ export async function inventoryCatalogSourceReferences(options: {
 }): Promise<CatalogSourceReferenceInventory> {
   const env = options.env ?? process.env;
   const awHome = resolveAwHome(env);
+  const callCache = createInventoryCallReadCache();
   const references: CatalogSourceReference[] = [];
   const errors: CatalogSourceInventoryError[] = [];
   const canonicalProjectRoot = await inventoryRead({
@@ -1720,68 +1833,104 @@ export async function inventoryCatalogSourceReferences(options: {
       }
     }
   }
-  references.push(...await nativeOwnedReferences({ ...options, env }, errors));
-  const ownerInventory = await inventoryLegacyOwnerReferences(options);
+  const repoRoot = resolveRepoRootSync(options.cwd);
+  const codexConfigPath = path.join(getCodexHome(env), 'config.toml');
+  const projectCodexConfigPath = path.join(repoRoot, '.codex', 'config.toml');
+  const userClaudeSettingsPath = path.join(getClaudeHome(env), 'settings.json');
+  const projectClaudeSettingsPath = path.join(repoRoot, '.claude', 'settings.json');
+  const projectClaudeLocalSettingsPath = path.join(repoRoot, '.claude', 'settings.local.json');
+  const claudeKnownPath = path.join(getClaudeHome(env), 'plugins', 'known_marketplaces.json');
+  const claudeInstalledPath = path.join(getClaudeHome(env), 'plugins', 'installed_plugins.json');
+  const marketplacesRoot = path.join(awHome, 'marketplaces');
+  const nativeErrors: CatalogSourceInventoryError[] = [];
+  const oldMarketplaceErrors: CatalogSourceInventoryError[] = [];
+  const sharedOwnerErrors: CatalogSourceInventoryError[] = [];
+  const hostStateErrors: CatalogSourceInventoryError[] = [];
+  const [
+    nativeRefs,
+    ownerInventory,
+    sharedOwnerRefs,
+    oldMarketplaceRefs,
+    codexConfig,
+    projectCodexConfig,
+    userClaudeSettings,
+    projectClaudeSettings,
+    claudeKnown,
+    claudeInstalled,
+    marketplaceEntries,
+    canonicalAwRoot,
+    projectClaudeLocalSettings,
+  ] = await Promise.all([
+    nativeOwnedReferences({ ...options, env }, nativeErrors, callCache),
+    inventoryLegacyOwnerReferences(options),
+    Promise.all([
+      inventoryRead({
+        operation: () => codexSharedOwnerReferences(codexConfigPath, 'user', sharedOwnerErrors, env, options.cwd, callCache),
+        absent: [], errors: sharedOwnerErrors, location: codexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      }),
+      inventoryRead({
+        operation: () => claudeSharedOwnerReferences(userClaudeSettingsPath, 'user', sharedOwnerErrors, env, options.cwd, callCache),
+        absent: [], errors: sharedOwnerErrors, location: userClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      }),
+      inventoryRead({
+        operation: () => codexSharedOwnerReferences(projectCodexConfigPath, 'project', sharedOwnerErrors, env, options.cwd, callCache),
+        absent: [], errors: sharedOwnerErrors, location: projectCodexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      }),
+      inventoryRead({
+        operation: () => claudeSharedOwnerReferences(projectClaudeLocalSettingsPath, 'project', sharedOwnerErrors, env, options.cwd, callCache),
+        absent: [], errors: sharedOwnerErrors, location: projectClaudeLocalSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+      }),
+    ]),
+    oldMarketplaceReferences(
+      env,
+      options.cwd,
+      oldMarketplaceErrors,
+      options.includePlatformHistoricalProjects === true,
+    ),
+    inventoryRead({
+      operation: () => readCachedCodexConfig(codexConfigPath, callCache), absent: null, errors: hostStateErrors,
+      location: codexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+    }),
+    inventoryRead({
+      operation: () => readCachedCodexConfig(projectCodexConfigPath, callCache), absent: null, errors: hostStateErrors,
+      location: projectCodexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+    }),
+    inventoryRead({
+      operation: () => readCachedJsonFile<Record<string, unknown>>(userClaudeSettingsPath, callCache), absent: null, errors: hostStateErrors,
+      location: userClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+    }),
+    inventoryRead({
+      operation: () => readCachedJsonFile<Record<string, unknown>>(projectClaudeSettingsPath, callCache), absent: null, errors: hostStateErrors,
+      location: projectClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+    }),
+    inventoryRead({
+      operation: () => readCachedJsonFile<Record<string, unknown>>(claudeKnownPath, callCache), absent: null, errors: hostStateErrors,
+      location: claudeKnownPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+    }),
+    inventoryRead({
+      operation: () => readCachedJsonFile<Record<string, unknown>>(claudeInstalledPath, callCache), absent: null, errors: hostStateErrors,
+      location: claudeInstalledPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+    }),
+    inventoryCanonicalDirectoryEntries({
+      errors: hostStateErrors, location: marketplacesRoot, kind: 'marketplaceDirectoryRead', env, cwd: options.cwd,
+    }),
+    readCachedCanonicalNamespaceRoot(awHome, callCache),
+    inventoryRead({
+      operation: () => readCachedJsonFile<Record<string, unknown>>(projectClaudeLocalSettingsPath, callCache), absent: null, errors: hostStateErrors,
+      location: projectClaudeLocalSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
+    }),
+  ]);
+  references.push(...nativeRefs);
+  errors.push(...nativeErrors);
   references.push(...ownerInventory.references);
   errors.push(...ownerInventory.errors);
-  for (const [location, kind, operation] of [
-    [path.join(getCodexHome(env), 'config.toml'), 'nativeStateRead', () => codexSharedOwnerReferences(path.join(getCodexHome(env), 'config.toml'), 'user', errors, env, options.cwd)],
-    [path.join(getClaudeHome(env), 'settings.json'), 'nativeStateRead', () => claudeSharedOwnerReferences(path.join(getClaudeHome(env), 'settings.json'), 'user', errors, env, options.cwd)],
-    [path.join(resolveRepoRootSync(options.cwd), '.codex', 'config.toml'), 'nativeStateRead', () => codexSharedOwnerReferences(path.join(resolveRepoRootSync(options.cwd), '.codex', 'config.toml'), 'project', errors, env, options.cwd)],
-    [path.join(resolveRepoRootSync(options.cwd), '.claude', 'settings.local.json'), 'nativeStateRead', () => claudeSharedOwnerReferences(path.join(resolveRepoRootSync(options.cwd), '.claude', 'settings.local.json'), 'project', errors, env, options.cwd)],
-  ] as const) {
-    references.push(...await inventoryRead({
-      operation, absent: [], errors, location, kind, env, cwd: options.cwd,
-    }));
-  }
-  references.push(...await oldMarketplaceReferences(
-    env,
-    options.cwd,
-    errors,
-    options.includePlatformHistoricalProjects === true,
-  ));
-  const marketplacesRoot = path.join(awHome, 'marketplaces');
-  const codexConfigPath = path.join(getCodexHome(env), 'config.toml');
-  const codexConfig = await inventoryRead({
-    operation: () => readCodexConfigFile(codexConfigPath), absent: null, errors,
-    location: codexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
-  });
-  const projectCodexConfigPath = path.join(resolveRepoRootSync(options.cwd), '.codex', 'config.toml');
-  const projectCodexConfig = await inventoryRead({
-    operation: () => readCodexConfigFile(projectCodexConfigPath), absent: null, errors,
-    location: projectCodexConfigPath, kind: 'nativeStateRead', env, cwd: options.cwd,
-  });
-  const userClaudeSettingsPath = path.join(getClaudeHome(env), 'settings.json');
-  const userClaudeSettings = await inventoryRead({
-    operation: () => readJsonFileIfExists<Record<string, unknown>>(userClaudeSettingsPath), absent: null, errors,
-    location: userClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
-  });
-  const projectClaudeSettingsPath = path.join(resolveRepoRootSync(options.cwd), '.claude', 'settings.json');
-  const projectClaudeSettings = await inventoryRead({
-    operation: () => readJsonFileIfExists<Record<string, unknown>>(projectClaudeSettingsPath), absent: null, errors,
-    location: projectClaudeSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
-  });
-  const claudeKnownPath = path.join(getClaudeHome(env), 'plugins', 'known_marketplaces.json');
-  const claudeKnown = await inventoryRead({
-    operation: () => readJsonFileIfExists<Record<string, unknown>>(claudeKnownPath), absent: null, errors,
-    location: claudeKnownPath, kind: 'nativeStateRead', env, cwd: options.cwd,
-  });
-  const claudeInstalledPath = path.join(getClaudeHome(env), 'plugins', 'installed_plugins.json');
-  const claudeInstalled = await inventoryRead({
-    operation: () => readJsonFileIfExists<Record<string, unknown>>(claudeInstalledPath), absent: null, errors,
-    location: claudeInstalledPath, kind: 'nativeStateRead', env, cwd: options.cwd,
-  });
-  const marketplaceEntries = await inventoryCanonicalDirectoryEntries({
-    errors, location: marketplacesRoot, kind: 'marketplaceDirectoryRead', env, cwd: options.cwd,
-  });
-  const canonicalAwRoot = await canonicalNamespaceRoot(awHome);
+  for (const chunk of sharedOwnerRefs) references.push(...chunk);
+  errors.push(...sharedOwnerErrors);
+  references.push(...oldMarketplaceRefs);
+  errors.push(...oldMarketplaceErrors);
+  errors.push(...hostStateErrors);
   const managedDirectories = await managedMarketplaceDirectories(canonicalAwRoot, options.cwd, env);
   const canonicalLegacyRoot = path.join(canonicalAwRoot, 'marketplaces');
-  const projectClaudeLocalSettingsPath = path.join(resolveRepoRootSync(options.cwd), '.claude', 'settings.local.json');
-  const projectClaudeLocalSettings = await inventoryRead({
-    operation: () => readJsonFileIfExists<Record<string, unknown>>(projectClaudeLocalSettingsPath), absent: null, errors,
-    location: projectClaudeLocalSettingsPath, kind: 'nativeStateRead', env, cwd: options.cwd,
-  });
   const nativeConsumers: CatalogSourceReference[] = [];
   const addConsumer = (location: string, marketplaceName: string, consumer: NativeMarketplaceConsumer): void => {
     nativeConsumers.push({ kind: 'namespacedMarketplace', location, marketplaceName, ...consumer });

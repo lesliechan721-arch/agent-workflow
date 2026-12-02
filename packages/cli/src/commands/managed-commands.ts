@@ -376,7 +376,16 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
   return exitCode || (receipt.ok ? 0 : 1);
 }
 
-export function registerManagedCommandCli(program: Command, context: (options?: { verbose?: boolean; debug?: boolean; logFile?: string }) => CliExecutionContext, host: { cliEntry: string; cliVersion: string }, setExitCode: (code: number) => void): void {
+export function registerManagedCommandCli(
+  program: Command,
+  context: (options?: { verbose?: boolean; debug?: boolean; logFile?: string }, commandName?: string) => CliExecutionContext,
+  host: {
+    cliEntry: string;
+    cliVersion: string;
+    runAction?: <T>(context: CliExecutionContext, action: () => Promise<T>) => Promise<T>;
+  },
+  setExitCode: (code: number) => void,
+): void {
   const group = program.command('command').description('Install, inspect, and run managed commands');
   const packages = group.command('package').description('Manage plugin command packages');
   const launch = ['--runner <runner>', '--entry <file>', '--args-json <json>', '--env-json <json>', '--env-from-json <json>', '--cwd <mode>'];
@@ -403,8 +412,10 @@ export function registerManagedCommandCli(program: Command, context: (options?: 
         tokens.push(option.long!);
         if (value !== true) tokens.push(String(value));
       }
-      const execution = context(current.opts());
-      setExitCode(await runManagedCommandCli(tokens, execution, { ...host, onResult: execution.io.result }));
+      const commandName = entry.parent === packages ? `command.package.${entry.name}` : `command.${entry.name}`;
+      const execution = context(current.opts(), commandName);
+      const run = () => runManagedCommandCli(tokens, execution, { ...host, onResult: execution.io.result });
+      setExitCode(await (host.runAction ? host.runAction(execution, run) : run()));
     });
   }
   group.command('run').description('Run a managed command with byte and exit-code passthrough')

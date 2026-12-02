@@ -976,10 +976,16 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .command('plugin')
     .description('Manage plugin demand, outputs, configuration, and author sources');
 
-  registerManagedCommandCli(program, (rawOptions = {}) => createActionContext('command', rawOptions), {
-    cliEntry: fileURLToPath(import.meta.url),
-    cliVersion: resolveCliVersion(),
-  }, (code) => { commandExitState.exitCode = code; });
+  registerManagedCommandCli(
+    program,
+    (rawOptions = {}, commandName = 'command') => createActionContext(commandName, rawOptions),
+    {
+      cliEntry: fileURLToPath(import.meta.url),
+      cliVersion: resolveCliVersion(),
+      runAction: runActionWithContext,
+    },
+    (code) => { commandExitState.exitCode = code; },
+  );
 
   const self = program
     .command('self')
@@ -2030,7 +2036,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           throw new Error('catalog source sync --check cannot use --replace-damaged.');
         }
         const context = createActionContext('source.sync', rawOptions);
-        const result = await withCliPhase(context.reporter, rawOptions.check ? 'check-remote-source' : 'sync-source', () => syncCatalogSourceCommand({
+        const result = await runActionWithContext(context, () => withCliPhase(context.reporter, rawOptions.check ? 'check-remote-source' : 'sync-source', () => syncCatalogSourceCommand({
           signal: context.signal,
           sourceId: id,
           cliVersion: resolveCliVersion(),
@@ -2040,7 +2046,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           replaceDamaged: rawOptions.replaceDamaged === true,
           env,
           runtime: { debugLogger: context.debugLogger, onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
-        }), { subject: id });
+        }), { subject: id }));
         if (rawOptions.json) {
           writeJsonReceipt(io.stdout, {
             ...result,
@@ -2310,7 +2316,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .action(async (rawOptions: RawDiagnosticsOptions & { json?: boolean }) => {
       try {
         const context = createActionContext('cache.status', rawOptions);
-        const result = await catalogStoreStatus({ env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) });
+        const result = await runActionWithContext(context, () => catalogStoreStatus({ env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) }));
         if (rawOptions.json) {
           writeJsonReceipt(io.stdout, result);
         } else if (result.entries.length === 0) {
@@ -2355,7 +2361,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           });
         }
         const context = createActionContext('cache.prune', rawOptions);
-        const result = await catalogStorePrune({ dryRun, env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) });
+        const result = await runActionWithContext(context, () => catalogStorePrune({ dryRun, env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) }));
         if (rawOptions.json) {
           writeJsonReceipt(io.stdout, result);
         } else if (dryRun) {
@@ -3022,26 +3028,28 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
   const source = find(program, 'source');
   const sourceUpdate = find(source, 'update');
   sourceUpdate.option('--primary', 'Make this source primary');
+  const context = (name: string, raw: RawDiagnosticsOptions = {}) => createCliExecutionContext({ ...options, io, interactive: false, reporter: options.reporter ?? createNoopReporter(), diagnostics: toCliDiagnosticsOptions(name, raw, options.diagnostics) });
   const sourceStatus = find(source, 'status');
   sourceStatus.option('--remote', 'Check remote candidates without changing stored state');
   sourceStatus.action(async (id: string | undefined, raw: RawDiagnosticsOptions & { remote?: boolean }) => {
     const env = options.env ?? process.env;
     const action = context('source.status', raw);
-    const [observed, configured] = await Promise.all([
-      raw.remote ? catalogSourceRemoteStatusCommand({
-        sourceId: id, cliVersion: resolveCliVersion(), cwd: options.cwd, env,
-        signal: action.signal, runtime: { debugLogger: action.debugLogger },
-        onCheckProgress: ({ sourceId, status, durationMs }) => reportCliPhase(action.reporter, 'check-remote-source', status, { subject: sourceId, durationMs }),
-      }) : catalogSourceStatusCommand({ sourceId: id, env, debugLogger: action.debugLogger }).then((status) => ({ ...status, remote: undefined })),
-      listCatalogSources({ env }),
-    ]);
-    const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) };
-    const remote = observed.remote;
-    if (!remote) { io.result?.(result); return; }
-    io.result?.(projectReceipt('source.status', { ...result, complete: remote.every((entry) => entry.checked) }));
+    await runActionWithContext(action, async () => {
+      const [observed, configured] = await Promise.all([
+        raw.remote ? catalogSourceRemoteStatusCommand({
+          sourceId: id, cliVersion: resolveCliVersion(), cwd: options.cwd, env,
+          signal: action.signal, runtime: { debugLogger: action.debugLogger },
+          onCheckProgress: ({ sourceId, status, durationMs }) => reportCliPhase(action.reporter, 'check-remote-source', status, { subject: sourceId, durationMs }),
+        }) : catalogSourceStatusCommand({ sourceId: id, env, debugLogger: action.debugLogger }).then((status) => ({ ...status, remote: undefined })),
+        listCatalogSources({ env }),
+      ]);
+      const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) };
+      const remote = observed.remote;
+      if (!remote) { io.result?.(result); return; }
+      io.result?.(projectReceipt('source.status', { ...result, complete: remote.every((entry) => entry.checked) }));
+    });
   });
 
-  const context = (name: string, raw: RawDiagnosticsOptions = {}) => createCliExecutionContext({ ...options, io, interactive: false, reporter: options.reporter ?? createNoopReporter(), diagnostics: toCliDiagnosticsOptions(name, raw, options.diagnostics) });
   for (const name of ['install', 'remove', 'sync'] as const) {
     const cmd = plugin.command(name).argument(name === 'sync' ? '[plugins...]' : '<plugins...>');
     if (name !== 'sync') cmd.addOption(strictValueOption('--scope <scope>', 'Requirement or physical scope', ['user', 'project']).makeOptionMandatory());
@@ -3056,19 +3064,29 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
     if (name !== 'remove') cmd.option('--script-timeout <ms>', 'Plugin script timeout');
     if (name === 'sync') cmd.option('--rebuild', 'Rebuild selected owned output').option('--refresh', 'Refresh required Catalog sources');
     cmd.action(async (plugins: string[], raw: Record<string, unknown>) => {
-      io.result?.(await runPublicLifecycle(name, plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, context(`plugin.${name}`, raw)));
+      const action = context(`plugin.${name}`, raw);
+      io.result?.(await runActionWithContext(action, () => runPublicLifecycle(name, plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
   }
   plugin.command('list').description('List available plugins or direct requirements')
     .option('--requested', 'List direct requirement roots')
     .addOption(strictValueOption('--scope <scope>', 'Requirement scope', ['user', 'project']))
-    .action(async (raw: Record<string, unknown>) => { io.result?.(await runPublicPluginList({ ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, context('plugin.list', raw))); });
+    .action(async (raw: Record<string, unknown>) => {
+      const action = context('plugin.list', raw);
+      io.result?.(await runActionWithContext(action, () => runPublicPluginList({ ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
+    });
   plugin.command('show').description('Show one plugin').argument('<plugin>')
-    .action(async (selector: string, raw: RawDiagnosticsOptions) => { io.result?.(await runPublicPluginShow(selector, { cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, context('plugin.show', raw))); });
+    .action(async (selector: string, raw: RawDiagnosticsOptions) => {
+      const action = context('plugin.show', raw);
+      io.result?.(await runActionWithContext(action, () => runPublicPluginShow(selector, { cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
+    });
   plugin.command('status').description('Inspect requirements, outputs, and coverage').argument('[plugins...]')
     .addOption(strictValueOption('--context <context>', 'Observation context', ['user', 'project']))
     .option('--observe-native', 'Start OpenCode when selected to observe plugin loading')
-    .action(async (plugins: string[], raw: Record<string, unknown>) => { io.result?.(await runPublicPluginStatus(plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, context('plugin.status', raw))); });
+    .action(async (plugins: string[], raw: Record<string, unknown>) => {
+      const action = context('plugin.status', raw);
+      io.result?.(await runActionWithContext(action, () => runPublicPluginStatus(plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
+    });
 
   devPlugin.command('remove').description('Delete one owned plugin source tree').argument('<plugin>')
     .option('--workspace-root <path>', 'Catalog Workspace root').option('-y, --yes', 'Confirm source deletion');

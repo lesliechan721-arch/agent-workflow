@@ -446,6 +446,8 @@ export interface ApplyPluginConfigOptions {
   applyTargets?: ReceiptTargetIdentity[];
   applyGenericTargets?: readonly GenericConfigTarget[];
   applyCommandPackages?: readonly string[];
+  allNativeTargetsLive?: boolean;
+  allNativeTargetsLiveToken?: AwHomeMutationToken;
   nativeCliRunner?: NativeCliRunner;
   reinstallCommandImpl?: ReinstallCommand;
   rebuildRuntime?: RebuildCommandRuntime;
@@ -565,10 +567,16 @@ export async function preparePluginConfigApply(
     scope: target.scope,
   }));
   const retainedLegacyTargets: ReceiptTargetIdentity[] = [];
-  if (exactTargets?.length) {
+  const verifiedLiveUnderCurrentLock = options.allNativeTargetsLive === true
+    && options.awHomeMutationToken !== undefined
+    && options.allNativeTargetsLiveToken === options.awHomeMutationToken;
+  if (exactTargets?.length && !verifiedLiveUnderCurrentLock) {
     const { readRecoveryStatus } = await import('../recovery/status.js');
     const observed = await readRecoveryStatus({ context, plugins: [...new Set(exactTargets.map((target) => target.pluginId))],
       targets: [...new Set(exactTargets.map((target) => target.agent))], cwd: options.cwd, env: options.env, cliVersion: version,
+      signal: options.rebuildRuntime?.signal,
+      catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
+      catalogReadScope: options.rebuildRuntime?.catalogReadScope,
       nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner });
     const key = (target: { pluginId: string; agent: PlatformTarget; scope: Scope }): string =>
       `${target.pluginId}\0${target.agent}\0${target.scope}`;

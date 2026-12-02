@@ -203,4 +203,36 @@ describe('managed command plugin lifecycle', () => {
     expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).toBe(resourceRoot);
     await expect(fs.readFile(resource, 'utf8')).resolves.toContain('external change after planning');
   });
+
+  it('keeps an identical empty-route command revision on unchanged sync and updates on drift', async () => {
+    await fs.outputFile(path.join(pluginRoot, 'tools/tool.mjs'), tool);
+    await fs.outputFile(path.join(pluginRoot, 'skills/provider/README.md'), 'Lifecycle fixture.\n');
+    await fs.outputFile(path.join(pluginRoot, 'skills/provider/SKILL.md'), '---\nname: provider\ndescription: Lifecycle fixture.\n---\nProvider.\n');
+    await fs.outputJson(path.join(pluginRoot, '.agents-plugin/plugin.json'), {
+      ...baseManifest, version: '1.0.0', scripts: undefined, skills: './skills',
+      config: { schemaVersion: 5, fields: { mode: { type: 'string', default: 'shared' } } },
+      command: {
+        mode: 'static', sourceDir: './tools', platforms: ['opencode', 'claude'],
+        runtimeConfig: { keys: ['mode'] },
+        routes: { subcommands: [] },
+      },
+    });
+    const plugin = await readFixture();
+    await execute(plugin, 'install');
+    const id = getCommandPackageId(managedCommandProducerIdentity({ plugin }));
+    const before = await readManagedCommandPackageView(id, isolated.env);
+    expect(before.availability).toBe('empty');
+
+    const unchanged = await execute(plugin, 'sync');
+    expect(unchanged.target.operationActions).toContainEqual(
+      expect.objectContaining({ kind: 'syncManagedCommandPackage', keepRevision: true }),
+    );
+    expect(unchanged.context.commandResults).toMatchObject([{ action: 'unchanged', state: 'completed', availability: 'empty' }]);
+    expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).toBe(before.resourceRoot);
+
+    await fs.appendFile(path.join(before.resourceRoot!, 'tool.mjs'), '\n// empty-route drift\n');
+    const restored = await execute(plugin, 'sync');
+    expect(restored.context.commandResults).toMatchObject([{ action: 'updated', state: 'completed', availability: 'empty' }]);
+    expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).not.toBe(before.resourceRoot);
+  });
 });

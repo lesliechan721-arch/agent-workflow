@@ -203,6 +203,7 @@ async function runGit(options: {
   env: NodeJS.ProcessEnv;
   deadline: CatalogGitDeadline;
   local?: boolean;
+  cleanupAudit?: NativeCliCleanupAuditPolicy;
 }): Promise<{ stdout: string; stderr: string }> {
   return runCatalogProcess({
     command: 'git',
@@ -212,7 +213,7 @@ async function runGit(options: {
       ...options.args,
     ],
     env: options.local ? localGitEnvironment(options.env) : gitEnvironment(options.env),
-    cleanupAudit: options.local ? 'on-failure' : 'always',
+    cleanupAudit: options.cleanupAudit ?? (options.local ? 'on-failure' : 'always'),
     signal: options.deadline.signal,
     timeoutMs: options.deadline.remainingMs(),
   });
@@ -266,7 +267,7 @@ function classifyGitDiagnostic(error: unknown, depth = 0): SafeOperationErrorMet
       safeMessage: 'Git is not installed or cannot be found.',
       cause: { code: 'ENOENT', safeMessage: 'The Git executable was not found.' },
     };
-    if (/(?:authentication failed|permission denied \(publickey\)|could not read (?:username|password)|terminal prompts disabled|invalid username or token|requested URL returned error: (?:401|403))/iu
+    if (/(?:authentication failed|permission denied \([^)\r\n]*(?:publickey|password|keyboard-interactive|gssapi-with-mic|gssapi-keyex|hostbased)[^)\r\n]*\)|could not read (?:username|password)|terminal prompts disabled|invalid username or token|requested URL returned error: (?:401|403))/iu
       .test(`${error.stderr}\n${error.stdout}`)) {
       return {
         code: 'catalogGitAuthorizationFailed', stage: 'catalogGit',
@@ -293,6 +294,7 @@ async function resolveEffectiveGitUrl(options: {
       args: ['ls-remote', '--get-url', '--', options.configuredTransport],
       env: options.env,
       deadline: options.deadline,
+      cleanupAudit: 'on-failure',
     })).stdout.trim();
   } catch (error) {
     throw new CatalogGitPolicyError('Cannot verify the effective catalog Git URL.', error);

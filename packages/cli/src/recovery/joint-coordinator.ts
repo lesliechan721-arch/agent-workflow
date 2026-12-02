@@ -1699,9 +1699,17 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           const reusableNativeBatch = receipt.ok && executionEpoch !== undefined
             && runtime.nativeObservationBatch?.writeEpoch === executionEpoch
             ? runtime.nativeObservationBatch : undefined;
+          const configStatusTargets = runtime.configApply
+            ? [...new Set([...(joint.originalOptions.targets ?? []), ...receipt.targetResults.map((target) => target.agent)])]
+            : undefined;
+          const configStatusPlugins = runtime.configApply && receipt.targetResults.length
+            ? [...new Set(receipt.targetResults.map((target) => target.pluginId))]
+            : undefined;
           const status = await measureRecoveryPerformanceStage(runtime, 'recovery.status', () =>
             readRecoveryStatus({ cwd, scope, context, env, cliVersion, expectedProjectRoot: joint.snapshot.context.projectRoot,
               catalogReadScope, signal: runtime.signal, nativeCliRunner: runtime.nativeCliRunner,
+              ...(configStatusTargets?.length ? { targets: configStatusTargets } : {}),
+              ...(configStatusPlugins?.length ? { plugins: configStatusPlugins } : {}),
               ...(reusableNativeBatch ? { nativeObservationBatch: reusableNativeBatch, nativeObservationWindow: 'execution' as const } : {}) }));
           receipt.allSatisfied = status.allSatisfied;
           receipt.inSync = status.inSync;

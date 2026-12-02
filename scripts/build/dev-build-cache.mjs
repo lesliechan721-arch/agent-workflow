@@ -50,10 +50,12 @@ const TARGETS = [
       'packages/native-runtime',
       'packages/plugin-core/schemas',
       'packages/plugin-core/scripts/generate-manifest-types.mjs',
+      'packages/plugin-core/scripts/generate-schema-validators.mjs',
     ],
     outputRoots: ['packages/plugin-core/dist'],
     requiredOutputs: [
       { path: 'packages/plugin-core/dist/index.js', type: 'text' },
+      { path: 'packages/plugin-core/dist/generated/schema-validators.cjs', type: 'text' },
     ],
     tsBuildInfoPath: '.release/cache/dev-build/plugin-core.tsbuildinfo',
     packageName: '@lesliechan721/aw-plugin-core',

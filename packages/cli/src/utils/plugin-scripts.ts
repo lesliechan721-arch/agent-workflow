@@ -70,6 +70,7 @@ class PluginProcessInputError extends Error {
 interface DefaultPluginProcessRunnerDependencies {
   platform?: NodeJS.Platform;
   spawn?: typeof spawn;
+  killProcess?: typeof process.kill;
   observeProcessTree?: typeof observeProcessTree;
   terminateProcessTree?: typeof terminateProcessTree;
   createWindowsJobInvocation?: (
@@ -341,10 +342,14 @@ export function createDefaultPluginProcessRunner(
 ) {
   const platform = dependencies.platform ?? process.platform;
   const spawnImpl = dependencies.spawn ?? spawn;
+  const killProcess = dependencies.killProcess ?? process.kill;
   const observeProcessTreeImpl = dependencies.observeProcessTree ?? observeProcessTree;
   const terminateProcessTreeImpl = dependencies.terminateProcessTree ?? terminateProcessTree;
   const createWindowsJobInvocationImpl = dependencies.createWindowsJobInvocation;
   const usesDefaultWindowsJob = !dependencies.spawn && !createWindowsJobInvocationImpl;
+  const usesPosixProcessGroupCleanup = platform !== 'win32'
+    && !dependencies.terminateProcessTree
+    && (!dependencies.spawn || dependencies.killProcess !== undefined);
   return {
   async run(invocation: PluginScriptInvocation, options: DefaultPluginProcessRunOptions): Promise<PluginProcessResult> {
     options.signal?.throwIfAborted();
@@ -381,6 +386,15 @@ export function createDefaultPluginProcessRunner(
           settleIfComplete();
         });
       }) : undefined;
+      let childClosed = false;
+      const childClosedReady = !waitForStdioClose && usesPosixProcessGroupCleanup
+        ? new Promise<void>((resolve) => {
+            child.once('close', () => {
+              childClosed = true;
+              resolve();
+            });
+          })
+        : undefined;
       let completedExitCode: number | null = null; let completedSignal: NodeJS.Signals | null = null;
       let stdioCloseTimer: NodeJS.Timeout | undefined;
       let windowsJobCloseTimer: NodeJS.Timeout | undefined;
@@ -482,32 +496,95 @@ export function createDefaultPluginProcessRunner(
             termination = Promise.resolve(direct('SIGKILL'));
           } else if (streamsReady) {
             const normalExit = childExited && completedExitCode === 0 && completedSignal === null;
-            termination = terminateNativeCliProcessGroup(child.pid, process.kill, {
+            termination = terminateNativeCliProcessGroup(child.pid, killProcess, {
               platform,
               inspectLinuxGroup: platform === 'linux',
               successfulOutput: normalExit ? { ready: streamsReady, canEndGrace: () => streamsClosed } : undefined,
             }).finally(() => direct('SIGKILL'));
           } else {
+            const childPid = child.pid;
+            let observationError: unknown;
             if (!observation && platform !== 'win32' && marker !== undefined) {
-              observation = observeProcessTreeImpl(child.pid, marker, {
-                // Abort/timeout with a live root retains an immediate identity
-                // observation; exited roots still receive the mandatory fresh scan.
-                deferInitialLookup: childExited,
-                coalescePosixMarkerScans: true,
-              });
+              try {
+                observation = observeProcessTreeImpl(childPid, marker, {
+                  // Abort/timeout with a live root retains an immediate identity
+                  // observation; exited roots still receive the mandatory fresh scan.
+                  deferInitialLookup: childExited,
+                  coalescePosixMarkerScans: true,
+                });
+              } catch (error) {
+                if (!usesPosixProcessGroupCleanup) throw error;
+                observationError = error;
+              }
             }
-            termination = terminateProcessTreeImpl(
-                child.pid,
-                direct,
-                {},
-                {
-                  observation,
-                  requireConfirmedCleanup,
-                  ...(allowUnobservedWindowsProcessOnNormalCompletion
-                    ? { allowUnobservedWindowsProcessOnNormalCompletion: true }
-                    : {}),
-                },
-              );
+            const runProcessTreeCleanup = () => terminateProcessTreeImpl(
+              childPid,
+              direct,
+              {},
+              {
+                observation,
+                requireConfirmedCleanup,
+                ...(allowUnobservedWindowsProcessOnNormalCompletion
+                  ? { allowUnobservedWindowsProcessOnNormalCompletion: true }
+                  : {}),
+              },
+            );
+            if (usesPosixProcessGroupCleanup) {
+              const normalExit = childExited && completedExitCode === 0 && completedSignal === null && !aborted && !timedOut;
+              const allowDarwinDenied = platform === 'darwin' && childExited && completedSignal === null && !aborted && !timedOut;
+              const successfulOutput = childClosedReady && (normalExit || allowDarwinDenied)
+                ? {
+                    ready: childClosedReady,
+                    canEndGrace: () => normalExit && childClosed && !aborted && !timedOut,
+                  }
+                : undefined;
+              termination = (async () => {
+                let processGroupError: Error | undefined;
+                let permissionDeniedGroupSignal: Error | undefined;
+                try {
+                  permissionDeniedGroupSignal = await terminateNativeCliProcessGroup(childPid, killProcess, {
+                    platform,
+                    allowDarwinPermissionDeniedSignal: allowDarwinDenied,
+                    inspectLinuxGroup: platform === 'linux',
+                    successfulOutput,
+                  });
+                } catch (error) {
+                  processGroupError = error instanceof Error
+                    ? error
+                    : new Error('Plugin process cleanup could not be confirmed.', { cause: error });
+                }
+                let auditError: unknown = observationError;
+                if (!auditError) {
+                  try {
+                    await runProcessTreeCleanup();
+                  } catch (error) {
+                    auditError = error;
+                  }
+                }
+                if (processGroupError) throw processGroupError;
+                if (permissionDeniedGroupSignal) {
+                  if (auditError) throw permissionDeniedGroupSignal;
+                  if (childClosed && !aborted && !timedOut) {
+                    try {
+                      killProcess(-childPid, 0);
+                    } catch (error) {
+                      if (
+                        error &&
+                        typeof error === 'object' &&
+                        'code' in error &&
+                        (error as { code?: unknown }).code === 'ESRCH'
+                      ) {
+                        permissionDeniedGroupSignal = undefined;
+                      }
+                    }
+                  }
+                  if (permissionDeniedGroupSignal) throw permissionDeniedGroupSignal;
+                }
+                if (auditError) throw auditError;
+              })();
+            } else {
+              termination = runProcessTreeCleanup();
+            }
           }
         } catch (error) {
           failCleanup(error);

@@ -1452,4 +1452,54 @@ describe('preApply script', () => {
       descendantPids.delete(descendantPid);
     },
   );
+
+  it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable).each([0, 7] as const)(
+    'terminates a same-group clean-env descendant when the preApply parent exits %s',
+    async (exitCode) => {
+      const plugin = await createPlugin();
+      const descendantPidPath = path.join(plugin.rootDir, 'same-group-descendant.pid');
+      const readyPath = path.join(plugin.rootDir, 'same-group-descendant.ready');
+      const descendantSource = [
+        'import { writeFileSync } from "node:fs";',
+        'process.on("SIGTERM", () => {});',
+        `writeFileSync(${JSON.stringify(readyPath)}, String(process.pid));`,
+        `setTimeout(() => process.exit(0), ${SYNTHETIC_DESCENDANT_MAX_LIFETIME_MS});`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n');
+      await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
+        'import { spawn } from "node:child_process";',
+        'import { existsSync, writeFileSync } from "node:fs";',
+        'import { setTimeout as delay } from "node:timers/promises";',
+        `const descendant = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(descendantSource)}], {`,
+        '  detached: false,',
+        '  env: { PATH: process.env.PATH ?? "" },',
+        '  stdio: "ignore",',
+        '});',
+        `writeFileSync(${JSON.stringify(descendantPidPath)}, String(descendant.pid));`,
+        'descendant.unref();',
+        `while (!existsSync(${JSON.stringify(readyPath)})) await delay(10);`,
+        `process.exit(${exitCode});`,
+      ].join('\n'));
+
+      const running = runPreApplyScript({
+        plugin,
+        platform: 'codex',
+        scope: 'user',
+        cwd: plugin.rootDir,
+        context: createCommandExecutionContext({
+          env: { AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH },
+        }),
+      });
+      if (exitCode === 0) {
+        await expect(running).resolves.toBeUndefined();
+      } else {
+        await expect(running).rejects.toThrow(`preApply failed with exit code ${exitCode}`);
+      }
+
+      const descendantPid = Number(await fs.readFile(descendantPidPath, 'utf8'));
+      descendantPids.add(descendantPid);
+      expect(() => process.kill(descendantPid, 0)).toThrow();
+      descendantPids.delete(descendantPid);
+    },
+  );
 });

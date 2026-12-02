@@ -19,6 +19,7 @@ import type {
   Scope,
 } from '../types.js';
 import { ManagedCommandError, managedCommandDiagnostic, readManagedCommandPackage, readManagedCommandPackageView } from './managed-command-store.js';
+import type { AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
 import type { ApplyPluginConfigOptions } from './plugin-config-write.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
@@ -536,6 +537,7 @@ export interface ConfigMutationApplySelection {
   applyCommandPackages: string[];
   commandOnly: boolean;
   allNativeTargetsLive?: boolean;
+  allNativeTargetsLiveToken?: AwHomeMutationToken;
   skipReason?: 'noVisibleTarget' | 'noEffectiveConfigChange';
 }
 
@@ -600,6 +602,7 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
   const status = await readRecoveryStatus({ ...options, scope, context: scope, plugins: consumers.map((entry) => entry.pluginId ?? entry.manifest.name),
     targets: options.platform ? [options.platform] : options.targets, signal: options.rebuildRuntime?.signal,
     catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
+    catalogReadScope: options.rebuildRuntime?.catalogReadScope,
     nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner }).catch((error: unknown) => {
     if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal)) throw error;
     return undefined;
@@ -637,6 +640,7 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
   const allNativeTargetsLive = applyTargets.every((target) => status.existingTargets?.some((existing) =>
     existing.pluginId === target.pluginId && existing.agent === target.platform && existing.scope === target.scope));
   return { ...selection, applyTargets, applyGenericTargets, allNativeTargetsLive,
+    ...(allNativeTargetsLive && options.awHomeMutationToken ? { allNativeTargetsLiveToken: options.awHomeMutationToken } : {}),
     ...(!hasVisible && !commands.packages.length && !commands.errors.length ? { skipReason: 'noVisibleTarget' as const }
       : !applyTargets.length && !applyGenericTargets.length && !applyCommandPackages.length && impact.impactState === 'known'
         ? { skipReason: 'noEffectiveConfigChange' as const } : {}) };

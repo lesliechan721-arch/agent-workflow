@@ -30,7 +30,7 @@ import { identityDigest } from '../platforms/identity.js';
 import { deploymentPackageComponent, inspectStaticSupplements, requiredDeploymentActivation } from '../platforms/inspection.js';
 import { resolveStaticPlatformResourceRoot } from '../utils/component-resources.js';
 import { inspectOwnedComponents, readSkillOwnerMarker } from '../utils/ownership.js';
-import { inventoryCatalogSourceReferences, type CatalogSourceReference } from '../utils/catalog-source-references.js';
+import { inventoryCatalogSourceReferences, type CatalogSourceReference, type CatalogSourceReferenceInventory } from '../utils/catalog-source-references.js';
 import { resolvePartialCatalogOperationContext, CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 import { checkAwCapabilitySupport } from '../utils/manifest.js';
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
@@ -846,6 +846,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
   scope: Scope;
   onDemand?: (demand: DemandSnapshot) => string[] | undefined;
   onNativeStatus?: (status: RecoveryStatus, demand: DemandSnapshot) => void | Promise<void>;
+  ownerInventoryOverride?: CatalogSourceReferenceInventory;
 }): Promise<RecoveryStatus> {
   options.signal?.throwIfAborted();
   options = { ...options, catalogReadScope: options.catalogReadScope ?? new CatalogPreparationReadScope(options) };
@@ -858,7 +859,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
     options.onDemand?.(demand);
     options.signal?.throwIfAborted();
     const ownerInventory = options.nativeObservations ? { references: [], errors: [] }
-      : await measureRecoveryPerformanceStage(options, 'status.inventory', () => inventoryCatalogSourceReferences({ cwd: context.executionCwd, env: context.env, scope: options.scope,
+      : options.ownerInventoryOverride ?? await measureRecoveryPerformanceStage(options, 'status.inventory', () => inventoryCatalogSourceReferences({ cwd: context.executionCwd, env: context.env, scope: options.scope,
         knownPluginNames: demand.plugins.map((plugin) => plugin.manifest.name), collectPathEvidence: false,
         observationPlugins: options.observationPlugins }));
     options.signal?.throwIfAborted();
@@ -1329,6 +1330,25 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   // its own exact inspection context. Merge in original scope order.
   const statusUserDispatch = scopes.length > 1 ? new Map<PlatformName, StatusDispatchGate>(NATIVE_PLATFORM_TARGETS
     .map((platform) => [platform, createStatusDispatchGate()])) : undefined;
+  // A project-scoped inventory already covers both user and project scopes.
+  // Share one filesystem walk across both scopes in the same joint status read.
+  let sharedInventoryPromise: Promise<CatalogSourceReferenceInventory> | undefined;
+  if (scopes.length > 1 && !options.nativeObservations) {
+    const knownPluginNames = [...new Set([
+      ...scopes.flatMap((demand) => demand.plugins.map((plugin) => plugin.manifest.name)),
+      ...plan.placements.map((item) => item.plugin.manifest.name),
+      ...(options.projectSkillProbes ?? []).map((item) => item.plugin.manifest.name),
+    ])];
+    sharedInventoryPromise = measureRecoveryPerformanceStage(options, 'status.inventory', () => inventoryCatalogSourceReferences({
+      cwd: snapshot.context.projectRoot ?? options.cwd,
+      env: options.env ?? process.env,
+      scope: 'project',
+      knownPluginNames,
+      collectPathEvidence: false,
+      observationPlugins,
+    }));
+    sharedInventoryPromise.catch(() => undefined);
+  }
   const observed = await mapInstallReads(scopes, async (demand) => {
     const nodes = [...plan.placements, ...(options.projectSkillProbes ?? [])].filter((item) => selectedPlacement(item) && (item.scope === demand.scope
       || demand.scope === 'project' && ['codex', 'claude', 'copilot'].includes(item.target)
@@ -1348,8 +1368,19 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
       blockers: [], plugin: item.plugin,
     }])).values()] };
     try {
+      const shared = sharedInventoryPromise ? await sharedInventoryPromise : undefined;
+      const ownerInventoryOverride: CatalogSourceReferenceInventory | undefined = shared
+        ? demand.scope === 'user'
+          ? {
+              inventorySchemaVersion: shared.inventorySchemaVersion,
+              references: shared.references.filter((reference) => reference.scope !== 'project'),
+              errors: shared.errors.filter((error) => !('scope' in error.relevance) || error.relevance.scope !== 'project'),
+            }
+          : shared
+        : undefined;
       return await readScopedRecoveryStatus({ ...options, onNativeStatus: undefined, scope: demand.scope, statusUserDispatch,
-        cwd: snapshot.context.projectRoot ?? options.cwd, observationPlugins, targets: options.targets, demandOverride: expanded });
+        cwd: snapshot.context.projectRoot ?? options.cwd, observationPlugins, targets: options.targets, demandOverride: expanded,
+        ownerInventoryOverride });
     } finally {
       if (demand.scope === 'user') for (const dispatch of statusUserDispatch?.values() ?? []) dispatch.resolve();
     }

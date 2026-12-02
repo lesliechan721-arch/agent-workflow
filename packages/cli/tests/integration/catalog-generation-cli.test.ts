@@ -97,6 +97,30 @@ describe('Catalog source sync CLI', () => {
     }
   });
 
+  it('writes explicit diagnostic logs on read-only paths that do not validate an Active catalog', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const env = await configurePathSource(path.join(isolation.layout.fixtureCwd, 'catalog-unsynced-diagnostic-cli'));
+    const location = { cwd: isolation.layout.fixtureCwd, env, interactive: false };
+    const cases: Array<{ args: string[]; expectedExit: number }> = [
+      { args: ['source', 'status', 'local'], expectedExit: 0 },
+      { args: ['plugin', 'list'], expectedExit: 3 },
+      { args: ['plugin', 'list', '--requested', '--scope', 'user'], expectedExit: 0 },
+      { args: ['plugin', 'show', 'local/demo'], expectedExit: 3 },
+      { args: ['command', 'list'], expectedExit: 0 },
+    ];
+    for (const [index, entry] of cases.entries()) {
+      const logFile = path.join(isolation.layout.debugLogsDir, `readonly-${index}.log`);
+      const result = await runCliEntry([...entry.args, '--debug', '--log-file', logFile, '--json'], location);
+      expect(result.exitCode, `${entry.args.join(' ')}: ${result.stdout}${result.stderr}`).toBe(entry.expectedExit);
+      expect(await fs.pathExists(logFile), entry.args.join(' ')).toBe(true);
+      const lines = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+      expect(lines.some(({ event }) => event?.type === 'run:metadata'), entry.args.join(' ')).toBe(true);
+      expect(lines.some(({ event }) => event?.type === 'command:start'), entry.args.join(' ')).toBe(true);
+      expect(lines.some(({ event }) => event?.type === 'performance:stage'
+        && event.data?.name === 'catalog.transport.validate'), entry.args.join(' ')).toBe(false);
+    }
+  });
+
   // An actual closed stderr pipe emits asynchronously; a throwing in-memory
   // CliIo cannot exercise this executable boundary.
   it.each([

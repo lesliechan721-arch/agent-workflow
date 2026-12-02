@@ -179,6 +179,36 @@ const nativePreparationReads = new WeakMap<CatalogPreparationReadScope, {
   inventories: Map<typeof inventoryCatalogSourceReferences, Map<string, Promise<CatalogSourceReferenceInventory>>>;
 }>();
 
+const lockedPreWriteInventories = new WeakMap<
+  AwHomeMutationToken,
+  { epoch: number; admissionGen: number; entries: Map<string, Promise<CatalogSourceReferenceInventory>> }
+>();
+
+function readSharedLockedPreWriteInventory(
+  token: AwHomeMutationToken | undefined,
+  admissionGen: number,
+  key: string,
+  read: () => Promise<CatalogSourceReferenceInventory>,
+): Promise<CatalogSourceReferenceInventory> {
+  if (!token) return read();
+  const epoch = awHomeMutationEpoch(token);
+  let bucket = lockedPreWriteInventories.get(token);
+  if (!bucket || bucket.epoch !== epoch || bucket.admissionGen !== admissionGen) {
+    bucket = { epoch, admissionGen, entries: new Map() };
+    lockedPreWriteInventories.set(token, bucket);
+  }
+  let pending = bucket.entries.get(key);
+  if (!pending) {
+    const activeBucket = bucket;
+    pending = read().catch((error) => {
+      if (activeBucket.entries.get(key) === pending) activeBucket.entries.delete(key);
+      throw error;
+    });
+    bucket.entries.set(key, pending);
+  }
+  return pending;
+}
+
 function preparationReads(runtime?: RebuildCommandRuntime) {
   const scope = runtime?.catalogReadScope;
   if (!scope || !runtime.previewOperationPlan || !runtime.batchInstallPlatform) return;
@@ -3455,8 +3485,35 @@ async function runRebuildCommandInSession(
       const touched = preparedGroup && options.command === 'sync' && options.runtime?.singleLockedSync
         && readInventory === inventoryCatalogSourceReferences
         ? new Set(closureEntries.map((entry) => entry.pluginId)) : undefined;
-      const stateInventory = touched ? await measureCommandPerformanceStage(options.runtime, 'inventory', () =>
-        readCurrentInventory({ ...inventoryRequest, nativePathEvidencePlugins: touched })) : await readOrdinaryInventory();
+      const canShareLockedInventory = !options.runtime?.previewOperationPlan
+        && readInventory === inventoryCatalogSourceReferences
+        && options.runtime?.awHomeMutationToken !== undefined;
+      const stateInventory = touched
+        ? await readSharedLockedPreWriteInventory(
+            options.runtime?.awHomeMutationToken,
+            admission?.exclusiveGeneration ?? 0,
+            JSON.stringify([
+              inventoryRequest.cwd,
+              inventoryRequest.scope,
+              [...touched].sort(),
+              Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b)),
+            ]),
+            () => measureCommandPerformanceStage(options.runtime, 'inventory', () =>
+              readCurrentInventory({ ...inventoryRequest, nativePathEvidencePlugins: touched })),
+          )
+        : canShareLockedInventory
+          ? await readSharedLockedPreWriteInventory(
+              options.runtime?.awHomeMutationToken,
+              admission?.exclusiveGeneration ?? 0,
+              JSON.stringify([
+                inventoryRequest.cwd,
+                inventoryRequest.scope,
+                null,
+                Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b)),
+              ]),
+              () => readOrdinaryInventory(),
+            )
+          : await readOrdinaryInventory();
       const assertWriteInventoryComplete = (
         inventory: Awaited<ReturnType<typeof inventoryCatalogSourceReferences>>,
         exactOwnedTextErrorLocations?: ReadonlySet<string>,

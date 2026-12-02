@@ -61,7 +61,8 @@ async function matchesInstalledPackage(candidate: PreparedManagedCommandPackage,
   installed: ManagedCommandPackageView | undefined): Promise<boolean> {
   // The resource digest includes runtime snapshots and native tool files;
   // the normalized producer record (including routes) is a separate proof.
-  return installed?.availability === 'ready' && installed.resourceRoot !== null
+  return (installed?.availability === 'ready' || installed?.availability === 'empty')
+    && installed.resourceRoot !== null
     && candidate.expectedPackage !== null && candidate.runtimeConfigChanges.length === 0
     && canonicalizeIdentityValue(await readInstalledCommandProducer(installed.resourceRoot)) === canonicalizeIdentityValue(candidate.record)
     && await calculateManagedCommandResourceDigest(installed.resourceRoot, { installed: true }).catch(() => null) === candidate.resourceDigest;

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { constants as fsConstants } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 
 import fs from 'fs-extra';
@@ -25,17 +26,26 @@ async function* walkBundleEntries(rootDir: string, relativeDir = ''): AsyncGener
   entries.sort((left, right) => left.name.localeCompare(right.name));
 
   // Prefetch sibling metadata without interleaving their DFS output.
+  const useDirentType = process.platform !== 'win32';
   for (let start = 0; start < entries.length; start += READ_BATCH) {
     const batch = await Promise.all(entries.slice(start, start + READ_BATCH).map(async (entry) => {
       const relativePath = relativeDir
         ? path.join(relativeDir, entry.name).split(path.sep).join('/')
         : entry.name;
       const absolutePath = path.join(rootDir, ...relativePath.split('/'));
-      const stat = await fs.lstat(absolutePath);
-      return { relativePath, absolutePath, stat };
+      let type: BundleEntry['type'] | undefined;
+      if (useDirentType) {
+        if (entry.isSymbolicLink()) type = 'symlink';
+        else if (entry.isDirectory()) type = 'directory';
+        else if (entry.isFile()) type = 'file';
+      }
+      if (type === undefined) {
+        const stat = await fs.lstat(absolutePath);
+        type = stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : undefined;
+      }
+      return { relativePath, absolutePath, type };
     }));
-    for (const { relativePath, absolutePath, stat } of batch) {
-      const type = stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : undefined;
+    for (const { relativePath, absolutePath, type } of batch) {
       if (!type) throw new Error(`Plugin bundle contains an unsupported entry: ${absolutePath}`);
       yield { type, relativePath, absolutePath };
       if (type === 'directory') yield* walkBundleEntries(rootDir, relativePath);
@@ -71,7 +81,10 @@ async function prefetchEntry(entry: BundleEntry): Promise<PrefetchedEntry> {
     return { entry, bytes, size: bytes.length };
   }
   if (entry.type === 'directory') return { entry, bytes: Buffer.alloc(0), size: 0 };
-  const file = await open(entry.absolutePath, 'r');
+  const openFlags = process.platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+    ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
+    : 'r';
+  const file = await open(entry.absolutePath, openFlags);
   let keepOpen = false;
   try {
     const stat = await file.stat();

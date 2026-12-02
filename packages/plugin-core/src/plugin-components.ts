@@ -5,8 +5,7 @@ import fs from 'fs-extra';
 import YAML from 'yaml';
 
 import manifestSchema from '../schemas/plugin-manifest-v4.json' with { type: 'json' };
-import componentSchema from '../schemas/platform-components.json' with { type: 'json' };
-import { getSchemaAjv } from './schema-validation.js';
+import { formatSchemaErrors, getSchemaValidator, type SchemaValidatorName } from './schema-validation.js';
 import { getHookHandlerContract } from './hook-handlers.js';
 import { assertHookMatcherAllowed, assertNoDuplicateHookHandlers } from './hooks-contract.js';
 import { compilePluginConfigDefinition, getPluginConfigDependencyKeys } from './plugin-config.js';
@@ -120,19 +119,19 @@ export const PLATFORM_FEATURE_REGISTRY: Readonly<Record<string, PlatformFeatureD
 ));
 export function getPlatformFeatureRegistry(): Readonly<Record<string, PlatformFeatureDefinition>> { return PLATFORM_FEATURE_REGISTRY; }
 
-// Compile only the contracts a caller uses, sharing referenced validators.
-function lazyValidator<T>(ref: string): () => ValidateFunction<T> {
+// Resolve only the validators a caller uses, backed by precompiled standalone code in dist.
+function lazyValidator<T>(name: SchemaValidatorName): () => ValidateFunction<T> {
   let validator: ValidateFunction<T> | undefined;
-  return () => validator ??= getSchemaAjv().compile<T>({ $ref: ref });
+  return () => validator ??= getSchemaValidator<T>(name);
 }
-const getComponentValidator = lazyValidator<PluginComponent>(`${componentSchema.$id}#/$defs/pluginComponent`);
-const getPlanValidator = lazyValidator<PlatformComponentPlanV3>(`${componentSchema.$id}#/$defs/platformComponentPlanV3`);
-const getCapabilitiesValidator = lazyValidator<PlatformCapabilitiesV3>(`${componentSchema.$id}#/$defs/platformCapabilitiesV3`);
-const getContextValidator = lazyValidator<PlatformRenderContextV3>(`${componentSchema.$id}#/$defs/platformRenderContextV3`);
-const getRequirementValidator = lazyValidator<FeatureRequirement>(`${manifestSchema.$id}#/$defs/featureRequirement`);
+const getComponentValidator = lazyValidator<PluginComponent>('validatePluginComponent');
+const getPlanValidator = lazyValidator<PlatformComponentPlanV3>('validatePlatformComponentPlanV3');
+const getCapabilitiesValidator = lazyValidator<PlatformCapabilitiesV3>('validatePlatformCapabilitiesV3');
+const getContextValidator = lazyValidator<PlatformRenderContextV3>('validatePlatformRenderContextV3');
+const getRequirementValidator = lazyValidator<FeatureRequirement>('validateFeatureRequirement');
 function assertSchema<T>(getValidator: () => ValidateFunction<T>, value: unknown, field: string): asserts value is T {
   const validator = getValidator();
-  if (!validator(value)) throw new Error(`Invalid ${field}: ${getSchemaAjv().errorsText(validator.errors)}.`);
+  if (!validator(value)) throw new Error(`Invalid ${field}: ${formatSchemaErrors(validator.errors)}.`);
 }
 function assertIdentity(id: string): void {
   if (id.trim() === '' || /[/\\\u0000-\u001f\u007f]/u.test(id) || id === 'command-routes') {

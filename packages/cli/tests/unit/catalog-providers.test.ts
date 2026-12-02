@@ -19,6 +19,7 @@ import {
   setNativeCliRunnerOverrideForTests,
 } from '../../src/utils/native-cli.js';
 import { catalogPathProviderInternal } from '../../src/utils/path-catalog-provider.js';
+import { readSafeOperationError } from '../../src/utils/safe-operation-diagnostic.js';
 import type { GitCatalogSource } from '../../src/types.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -479,10 +480,12 @@ describe('Catalog providers', () => {
   });
 
   it.each([
-    'fatal: Authentication failed',
-    'git@catalog.example.invalid: Permission denied (publickey).',
-    'fatal: could not find remote ref refs/heads/stable',
-  ])('does not probe object format after a definitive fetch rejection: %s', async (stderr) => {
+    ['fatal: Authentication failed', 'catalogGitAuthorizationFailed'],
+    ['git@catalog.example.invalid: Permission denied (publickey).', 'catalogGitAuthorizationFailed'],
+    ['git@catalog.example.invalid: Permission denied (publickey,keyboard-interactive).', 'catalogGitAuthorizationFailed'],
+    ['git@catalog.example.invalid: Permission denied (publickey,password).', 'catalogGitAuthorizationFailed'],
+    ['fatal: could not find remote ref refs/heads/stable', undefined],
+  ] as const)('does not probe object format after a definitive fetch rejection: %s', async (stderr, expectedCode) => {
     const { source: fixture } = await makeBareGitCatalog('git-definitive-rejection');
     const source = { ...fixture, url: 'https://catalog.example.invalid/repo.git' };
     let fetches = 0;
@@ -496,7 +499,10 @@ describe('Catalog providers', () => {
       return execFileNativeCliRunner(invocation);
     });
     try {
-      await expect(catalogGitProviderInternal.prepare(source, { cliVersion: '1.0.0', env: getCurrentSourceTestIsolation().env })).rejects.toThrow();
+      const error = await catalogGitProviderInternal.prepare(source, { cliVersion: '1.0.0', env: getCurrentSourceTestIsolation().env })
+        .catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(Error);
+      expect(readSafeOperationError(error)?.code).toBe(expectedCode);
       expect(fetches).toBe(1);
       expect(probes).toBe(0);
     } finally { setNativeCliRunnerOverrideForTests(null); }
