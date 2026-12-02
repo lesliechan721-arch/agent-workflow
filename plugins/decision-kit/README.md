@@ -17,8 +17,8 @@ aw plugin install decision-kit --scope user
 
 | Skill | 什么时候使用 |
 | --- | --- |
-| [`decision-grill`](skills/decision-grill/README.md) | 围绕计划、业务规则或重要产品选择按决策树前沿逐轮追问并附推荐项，主动暴露分支、假设与后果；中途遇界面或复杂状态手感分支及时切入原型校准 |
-| [`decision-prototype`](skills/decision-prototype/README.md) | 界面布局、信息层级、交互流程或多状态业务规则尚未定型时优先使用，用低成本可丢弃原型直观看清、收集反馈并记录接受边界 |
+| [`decision-grill`](skills/decision-grill/README.md) | 围绕计划、业务规则或重要产品选择按决策树前沿逐轮追问并附推荐项，主动暴露分支、假设与后果；中途遇界面或未定规则手感分支及时切入原型校准 |
+| [`decision-prototype`](skills/decision-prototype/README.md) | 界面布局、信息层级、交互流程或未定业务规则尚未定型时优先使用，用聚焦、低密度的可丢弃原型直观看清、收集反馈并记录接受边界 |
 
 ## 典型用法
 
@@ -36,9 +36,9 @@ aw plugin install decision-kit --scope user
 
 ## 两个 Skill 怎么选
 
-- **想通过问答把目标、业务规则、分支和后果想清** → `decision-grill`（中途若遇界面或复杂状态分支，会提议并在你同意或已授权后切入 `decision-prototype` 校准后再回到决策树）
-- **明确要亲手体验具体布局、操作流或状态机演示再拍板** → `decision-prototype`
-- **只需把已有复杂文档、规格或机制讲清楚（不探索未定新方案）** → `explain-clearly`
+- **想通过问答把目标、业务规则、分支和后果想清** → `decision-grill`（中途若遇界面或未定规则手感分支，会提议并在你同意或已授权后切入 `decision-prototype` 校准后再回到决策树）
+- **明确要亲手体验未定布局、交互式规则/状态演示或最小运行探针再拍板** → `decision-prototype`
+- **规则基本已定、只需把已有复杂文档、规格或耦合机制讲清楚** → `explain-clearly`
 
 ## 边界
 
