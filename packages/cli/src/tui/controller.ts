@@ -48,7 +48,6 @@ import {
 import type { ReconcileOperationPlan } from '../commands/reconcile-operation-plan.js';
 import type { PreApplyAuthorizationTarget, RebuildCommandResult } from '../commands/rebuild-command.js';
 import type { OfflineCleanupTargetEvidence } from '../commands/offline-cleanup-evidence.js';
-import type { CodexReconcilePlan } from '../utils/codex-reconciler.js';
 import type { PluginConfigMutationImpact } from '../utils/plugin-config-impact.js';
 import type { OperationPlan } from '../commands/operation-plan.js';
 import type {
@@ -420,6 +419,8 @@ export type OperationIntent =
       targets?: PlatformTarget[];
       scriptTimeoutMs?: number;
       retryApply?: true;
+      /** Profiles saved by the immediately preceding editor save, not a standalone retry. */
+      savedProfiles?: ConfigProfileKey[];
       editEvidence?: Record<string, import('./model.js').ConfigEditEvidence>;
       updates?: Record<string, unknown>;
       removeKeys?: string[];
@@ -476,6 +477,11 @@ export interface ConfigOperationEvidence {
   noEffectiveChange?: true;
   affectedTargets: Array<{ pluginName?: string; platform: PlatformTarget; scope: Scope }>;
   applyEvidence?: unknown;
+  savedApplySelection?: {
+    applyTargets: import('../types.js').ReceiptTargetIdentity[];
+    applyGenericTargets?: import('../utils/plugin-config-impact.js').GenericConfigTarget[];
+    applyCommandPackages: string[];
+  };
   applyChanges?: string[];
   commandReviewChanges?: OperationReviewChange[];
   hostPermissionEffects?: Confirmation['effects'];
@@ -512,15 +518,8 @@ export interface OperationEvidence {
   offlineCleanupPlans?: OfflineCleanupTargetEvidence[];
   removedPluginCleanupIds?: string[];
   dependencyPlan?: ReconcileOperationPlan;
-  codexReconcilePlans?: CodexReconcilePlan[];
   operationPlan?: OperationPlan;
   preparationWarnings?: string[];
-  codexManager?: {
-    state: 'system';
-    source: 'system' | 'app';
-    version: string;
-    diagnostics?: string[];
-  };
   config?: ConfigOperationEvidence;
   configBatch?: {
     groups: Array<{
@@ -578,7 +577,6 @@ export interface OperationEvidence {
 export interface OperationReviewChange {
   kind: 'add' | 'change' | 'remove' | 'keep' | 'warning';
   group?: 'requested' | 'dependencies' | 'projectIntent' | 'userIntent'
-    | 'sharedCodexNative' | 'userActivation' | 'projectActivation' | 'awExtensions'
     | 'runtime' | 'portableTarget' | 'portableInputs' | 'portableWarnings'
     | 'configChanges' | 'configImpact' | 'preserved';
   pluginId?: string;
@@ -1536,13 +1534,12 @@ export function operationEvidenceFingerprint(evidence: OperationEvidence): strin
       })))
       .digest('hex');
   }
-  const { codexManager: _runtimeSelection, ...staleEvidence } = evidence;
-  const config = staleEvidence.config
-    ? (({ shareability: _shareability, ...identity }) => identity)(staleEvidence.config)
+  const config = evidence.config
+    ? (({ shareability: _shareability, ...identity }) => identity)(evidence.config)
     : undefined;
-  const configBatch = staleEvidence.configBatch
+  const configBatch = evidence.configBatch
     ? {
-        groups: staleEvidence.configBatch.groups.map((group) => ({
+        groups: evidence.configBatch.groups.map((group) => ({
           ...group,
           config: (({ shareability: _shareability, ...identity }) => identity)(group.config),
         })),
@@ -1550,7 +1547,7 @@ export function operationEvidenceFingerprint(evidence: OperationEvidence): strin
     : undefined;
   return crypto.createHash('sha256')
     .update(JSON.stringify(stableValue({
-      ...staleEvidence,
+      ...evidence,
       ...(config ? { config } : {}),
       ...(configBatch ? { configBatch } : {}),
     })))

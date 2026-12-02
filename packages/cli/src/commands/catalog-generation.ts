@@ -33,3 +33,5 @@ export async function catalogSourceStatusCommand(options: {
 } = {}): Promise<Awaited<ReturnType<typeof readCatalogGenerationStatus>>> {
   return readCatalogGenerationStatus(options);
 }
+
+export { readRemoteCatalogGenerationStatus as catalogSourceRemoteStatusCommand } from '../utils/catalog-generation-service.js';

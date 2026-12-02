@@ -19,6 +19,7 @@ import {
   type RuntimeConfigSnapshot,
 } from '@lesliechan721/aw-plugin-core/manifest';
 import type { NormalizedPluginManifest, PluginArtifactRenderScriptEntry, PluginConfigSchema, PluginMeta, Scope } from '../types.js';
+import type { CatalogPreparationReadScope } from './catalog-operation-context.js';
 import { toPlatformCapabilitiesView } from '../platforms/capabilities.js';
 import type { PluginConfigIssue, PluginConfigSource, PluginConfigStore, PluginConfigValue } from './plugin-config.js';
 import { assertReadyPluginConfigStore, readPluginConfigStore, resolveEffectivePluginConfig } from './plugin-config.js';
@@ -54,6 +55,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export async function resolveArtifactRenderConfig(options: {
+  catalogReadScope?: CatalogPreparationReadScope;
   referencePlugins?: readonly PluginMeta[];
   sourceId?: string;
   sourceIdentity?: string;
@@ -99,6 +101,7 @@ export async function resolveArtifactRenderConfig(options: {
     manifest: options.manifest,
     platform: options.platform,
     referencePlugins: options.referencePlugins,
+    catalogReadScope: options.catalogReadScope,
     targetScope: options.scope,
     cwd: options.cwd,
     env: options.env,
@@ -168,14 +171,34 @@ export interface PreparedArtifactRenderEntry {
   signal?: AbortSignal;
   runner?: PluginProcessRunner;
   promise: Promise<PluginProcessResult>;
+  validated?: true;
 }
 export type PreparedArtifactRenderResults = Map<string, PreparedArtifactRenderEntry[]>;
+
+/** A confirmed Review may hand off only settled, validated results to locked
+ * preparation. The request key and runner still have to match, and the new
+ * caller revalidates the surface and resources. Never join a preview child to
+ * a different cancellation lifetime or share mutable entry arrays. */
+export function handoffReviewedArtifactRenderResults(
+  reviewed: PreparedArtifactRenderResults | undefined, signal?: AbortSignal,
+): PreparedArtifactRenderResults {
+  const results: PreparedArtifactRenderResults = new Map();
+  for (const [key, entries] of reviewed ?? []) {
+    const validated = entries.filter((entry) => entry.validated);
+    // If different lifetimes produced distinct candidates for the same
+    // runner/request, do not guess which one was reviewed.
+    const selected = validated.filter((entry) => entry.signal === signal
+      || validated.every((other) => other === entry || other.runner !== entry.runner));
+    if (selected.length) results.set(key, selected.map((entry) => ({ ...entry, signal })));
+  }
+  return results;
+}
 
 /** One process boundary for all surfaces. Surface owners validate their response schema. */
 export async function runPreparedArtifactRenderer(options: {
   plugin: PluginMeta; context: unknown; sensitiveValues: readonly string[]; cwd: string;
   event?: ArtifactRenderEvent; commandEnv?: NodeJS.ProcessEnv; scriptTimeoutMs?: number;
-  signal?: AbortSignal; runner?: PluginProcessRunner; preparedResults?: PreparedArtifactRenderResults;
+  signal?: AbortSignal; runner?: PluginProcessRunner; preparedResults?: PreparedArtifactRenderResults; onScriptExecuted?: () => void;
 }): Promise<PreparedArtifactRendererResult> {
   options.signal?.throwIfAborted();
   if (!isRecord(options.context) || (options.context.scope !== 'user' && options.context.scope !== 'project')) {
@@ -219,8 +242,10 @@ export async function runPreparedArtifactRenderer(options: {
       options.signal?.throwIfAborted();
       const runOptions = { timeoutMs, maxStdoutBytes: ARTIFACT_RENDERER_MAX_STDOUT_BYTES,
         ...(options.signal ? { signal: options.signal } : {}) };
-      return await (options.runner ? options.runner.run(invocation, runOptions)
-        : defaultPluginProcessRunner.run(invocation, { ...runOptions, sensitiveValues: options.sensitiveValues }));
+      try {
+        return await (options.runner ? options.runner.run(invocation, runOptions)
+          : defaultPluginProcessRunner.run(invocation, { ...runOptions, sensitiveValues: options.sensitiveValues }));
+      } finally { options.onScriptExecuted?.(); }
     } finally { await fs.remove(tempDir); }
   };
   let entries = preparationKey ? options.preparedResults!.get(preparationKey) : undefined;
@@ -244,6 +269,9 @@ export async function runPreparedArtifactRenderer(options: {
     catch { throw new Error(`Artifact renderer must write JSON to stdout. stdout: ${stdout}. stderr: ${stderr}`); }
     assertNoSensitiveConfigValues(value, options.sensitiveValues,
       'artifactRendererSensitiveConfigExposed: Artifact renderer output contains sensitive config.');
+    // Only a settled, validated child result can be handed to locked Review
+    // preparation; ordinary sharing still requires equal runner and signal.
+    pending.validated = true;
     // This cache is scoped to one operation. Every consumer still validates its surface and resources.
     return { value, target, exitCode: result.exitCode, signal: result.signal, stdout, stderr, timedOut: result.timedOut };
   } catch (error) {
@@ -287,7 +315,7 @@ export async function preparePlatformComponents(options: {
   staticResourceRoot?: string; previousComponents?: PlatformRenderContextV3['previousComponents'];
   hasInstructionAgentRecipients?: boolean;
   changedConfigKeys?: string[]; commandEnv?: NodeJS.ProcessEnv; scriptTimeoutMs?: number;
-  signal?: AbortSignal; runner?: PluginProcessRunner; preparedResults?: PreparedArtifactRenderResults;
+  signal?: AbortSignal; runner?: PluginProcessRunner; preparedResults?: PreparedArtifactRenderResults; onScriptExecuted?: () => void;
 }): Promise<PreparedPlatformComponents> {
   options.signal?.throwIfAborted();
   if (options.capabilities.platform !== options.platform || options.capabilities.scope !== options.renderScope

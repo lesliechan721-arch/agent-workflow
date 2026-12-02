@@ -9,7 +9,6 @@ import {
   TuiController,
   TuiOperationBlockedError,
   operationEvidenceMatches,
-  operationEvidenceFingerprint,
   pluginWriteBatchTargets,
   pluginWriteBatchFailedRequestedPluginIds,
   pluginWriteBatchFailedRequestedTargets,
@@ -477,7 +476,7 @@ describe('TUI plugin write batches', () => {
     ]);
   });
 
-  it('aggregates all requested roots, dependencies, timeout, and shared confirmation', () => {
+  it('aggregates all requested roots, dependencies, and preApply timeout', () => {
     const dependencyPlan = {
       requestedPluginIds: ['official/root-a', 'official/root-b'],
       resolvedPluginIds: ['official/dependency', 'official/root-a', 'official/root-b'],
@@ -505,22 +504,6 @@ describe('TUI plugin write batches', () => {
           kind: 'runPreApply', pluginId: 'official/dependency', platform: 'codex',
           scope: 'project', script: 'scripts/preApply.mjs',
         }],
-      },
-      codexReconcilePlans: [{
-        sharedNativeActions: [],
-        activationActions: { user: [], project: [] },
-        extensionWrites: [], extensionRemovals: [],
-        review: {
-          requiresConfirmation: true,
-          sharedImpact: { pluginIds: ['shared/native'], warning: '会影响其它项目。' },
-        },
-      }],
-      codexManagerPreview: {
-        state: 'system', manager: {
-          kind: 'app', version: '0.153.0', command: '/private/review-codex/Codex.app/Contents/Resources/codex',
-          argsPrefix: [],
-        },
-        diagnostics: ['A Codex CLI candidate failed its version query or returned an invalid version and was excluded.'],
       },
     } as unknown as PluginWriteBatchEvidence['groups'][number]['preview'];
     const evidence: PluginWriteBatchEvidence = {
@@ -552,8 +535,6 @@ describe('TUI plugin write batches', () => {
       evidence,
     });
 
-    expect(review.requiresConfirmation).toBe(true);
-    expect(review.sharedImpact.pluginIds).toEqual(['shared/native']);
     expect(review.changes).toEqual(expect.arrayContaining([
       expect.objectContaining({ pluginId: 'official/root-a', relation: 'requested', sourceId: 'official' }),
       expect.objectContaining({ pluginId: 'official/root-b', relation: 'requested', sourceId: 'official' }),
@@ -564,9 +545,6 @@ describe('TUI plugin write batches', () => {
         pluginId: 'official/dependency',
         relation: 'direct',
       }),
-      expect.objectContaining({ title: '本机 Codex CLI', description: 'Codex App · 0.153.0' }),
-      expect.objectContaining({ kind: 'warning', title: 'Codex 候选诊断',
-        description: preview.codexManagerPreview!.diagnostics![0] }),
       expect.objectContaining({
         pluginId: 'official/root-a', description: expect.stringContaining('已有安装，版本待确认'),
       }),
@@ -574,8 +552,6 @@ describe('TUI plugin write batches', () => {
         pluginId: 'official/root-b', description: expect.stringContaining('新增当前项目安装'),
       }),
     ]));
-    expect(review.technicalDetails).toContain(`Codex 候选诊断：${preview.codexManagerPreview!.diagnostics![0]}`);
-    expect(JSON.stringify(review)).not.toContain('/private/review-codex');
   });
 
   it('identifies a missing saved user target as an all-project installation in Review', () => {
@@ -4937,35 +4913,6 @@ describe('TUI v4 Review safety', () => {
     expect(intentRows.every((change) => change.kind === expectedKind)).toBe(true);
   });
 
-  it('shows an exact existing shared native as reuse without an ownership ledger', async () => {
-    const codexReconcilePlans = [{
-      sharedNativeActions: [{
-        pluginId: 'official/demo', codexPluginId: 'demo@aw-official', action: 'reuse',
-        desiredVersion: '1.0.0', affectsOtherScopes: false,
-      }],
-      activationActions: { user: [], project: [] },
-      extensionWrites: [],
-      extensionRemovals: [],
-      review: { requiresConfirmation: false, sharedImpact: { pluginIds: [] } },
-    }] as unknown as NonNullable<OperationEvidence['codexReconcilePlans']>;
-    const controller = new TuiController(dependencies({
-      captureEvidence: vi.fn().mockResolvedValue({ ...baseEvidence, codexReconcilePlans }),
-    }));
-    await controller.load();
-
-    const review = await controller.buildOperationReview({
-      kind: 'pluginWrite', action: 'install', pluginId: 'official/demo',
-      platform: 'codex', scope: 'user',
-    });
-
-    expect(review.changes).toContainEqual(expect.objectContaining({
-      group: 'sharedCodexNative',
-      kind: 'keep',
-      description: '复用完全相同的由平台共用内容',
-    }));
-    expect(JSON.stringify(review.changes)).not.toContain('claim');
-  });
-
   it('shows cleanup intent cancellation and safe output totals without local targets', async () => {
     const offlineCleanup: NonNullable<OperationEvidence['offlineCleanup']> = {
       reason: 'sourceMissing',
@@ -5111,44 +5058,6 @@ describe('TUI v4 Review safety', () => {
     ]));
   });
 
-  // Test Value Gate: Review must describe the selected local CLI without requiring installation consent or invalidating Review after a CLI change.
-  it.each(['system', 'app'] as const)('shows the %s Codex CLI without making manager selection stale evidence', async (source) => {
-    const evidence: OperationEvidence = {
-      ...baseEvidence,
-      codexManager: {
-        state: 'system',
-        source,
-        version: '0.153.0',
-        diagnostics: ['A Codex CLI candidate failed its version query or returned an invalid version and was excluded.'],
-      },
-    };
-    const controller = new TuiController(dependencies({
-      captureEvidence: vi.fn().mockResolvedValue(evidence),
-    }));
-    await controller.load();
-
-    const review = await controller.buildOperationReview({
-      kind: 'pluginWrite', action: 'install', pluginId: 'official/demo',
-      platform: 'codex', scope: 'user',
-    });
-
-    expect(review.changes).toContainEqual(expect.objectContaining({
-      kind: 'keep',
-      group: 'runtime',
-      title: '本机 Codex CLI',
-      description: `${source === 'app' ? 'Codex App' : 'PATH'} · 0.153.0`,
-    }));
-    expect(review.changes).toContainEqual(expect.objectContaining({
-      kind: 'warning', title: 'Codex 候选诊断', description: evidence.codexManager!.diagnostics![0],
-    }));
-    expect(review.technicalDetails).toContain(`Codex 候选诊断：${evidence.codexManager!.diagnostics![0]}`);
-    expect(review.equivalentCommand).not.toContain('--allow-managed-codex-install');
-    expect(operationEvidenceFingerprint(evidence)).toBe(operationEvidenceFingerprint({
-      ...baseEvidence,
-      codexManager: { state: 'system', source: source === 'system' ? 'app' : 'system', version: '0.200.0' },
-    }));
-  });
-
   it('keeps reset source evidence asymmetric for offline recovery', () => {
     const offline: OperationEvidence = {
       catalog: { configDigest: 'offline', compositeDigest: 'offline' },
@@ -5187,14 +5096,7 @@ describe('TUI v4 Review safety', () => {
       recovery: '升级或修复本机 Codex CLI 或 Codex App',
     },
   ])('reports $label as a Codex pre-write blocker', async ({ errorCode, recovery }) => {
-    const evidence: OperationEvidence = {
-      ...baseEvidence,
-      codexManager: {
-        state: 'system',
-        source: 'app',
-        version: '0.151.0',
-      },
-    };
+    const evidence: OperationEvidence = { ...baseEvidence };
     const controller = new TuiController(dependencies({
       captureEvidence: vi.fn().mockResolvedValue(evidence),
       executeIntent: vi.fn().mockResolvedValue({
@@ -5247,35 +5149,7 @@ describe('TUI v4 Review safety', () => {
         { pluginId: 'official/root', pluginName: 'root', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'requested' as const, depth: 0, requiredBy: [], state: 'absent' as const, action: 'install' as const, order: 2 },
       ],
     };
-    const codexReconcilePlans = [{
-      sharedNativeActions: [{
-        pluginId: 'official/root', codexPluginId: 'root@aw-official', action: 'replace',
-        desiredVersion: '2.0.0', affectsOtherScopes: true,
-      }],
-      activationActions: {
-        user: [{
-          pluginId: 'official/root', codexPluginId: 'root@aw-official',
-          scope: 'user', action: 'enable', desired: true,
-        }],
-        project: [{
-          pluginId: 'official/root', codexPluginId: 'root@aw-official',
-          scope: 'project', action: 'none', desired: false,
-        }],
-      },
-      extensionWrites: [{
-        pluginId: 'official/root', componentKey: 'extensions.instructions:guide',
-        kind: 'instruction', scope: 'user', action: 'write',
-      }],
-      extensionRemovals: [],
-      review: {
-        requiresConfirmation: true,
-        sharedImpact: {
-          pluginIds: ['root@aw-official'],
-          warning: 'Replacing shared native state can affect other projects.',
-        },
-      },
-    }] as unknown as NonNullable<OperationEvidence['codexReconcilePlans']>;
-    const evidence = { ...baseEvidence, dependencyPlan, codexReconcilePlans };
+    const evidence = { ...baseEvidence, dependencyPlan };
     const controller = new TuiController(dependencies({
       captureEvidence: vi.fn().mockResolvedValue(evidence),
       executeIntent: vi.fn().mockResolvedValue({
@@ -5297,21 +5171,10 @@ describe('TUI v4 Review safety', () => {
     expect(review.changes).toEqual(expect.arrayContaining([
       expect.objectContaining({ pluginId: 'official/root', group: 'requested', relation: 'requested', kind: 'add' }),
       expect.objectContaining({ pluginId: 'official/toolkit', group: 'dependencies', relation: 'direct', kind: 'add' }),
-      expect.objectContaining({ pluginId: 'official/root', group: 'sharedCodexNative', kind: 'change' }),
-      expect.objectContaining({ pluginId: 'official/root', group: 'userActivation', kind: 'change' }),
-      expect.objectContaining({ pluginId: 'official/root', group: 'projectActivation', kind: 'keep' }),
-      expect.objectContaining({ pluginId: 'official/root', group: 'awExtensions', kind: 'change' }),
       expect.objectContaining({ group: 'preserved' }),
     ]));
-    expect(review).toMatchObject({
-      requiresConfirmation: true,
-      sharedImpact: {
-        pluginIds: ['root@aw-official'],
-        warning: expect.stringContaining('other projects'),
-      },
-    });
     expect(review.equivalentCommand).toBe(
-      'aw plugin install official/root --scope user --script-timeout 300000 --yes',
+      'aw plugin install official/root --scope user --script-timeout 300000',
     );
     await expect(controller.executeOperation(review.reviewToken)).resolves.toMatchObject({
       state: 'blocked',

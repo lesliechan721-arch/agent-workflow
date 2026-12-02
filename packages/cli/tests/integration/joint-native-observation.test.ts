@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
+import { addRequirements } from '../../src/commands/intent-command.js';
 import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
 import { prepareRecovery, runRecovery } from '../../src/recovery/coordinator.js';
 import type { DebugLogger } from '../../src/output/model.js';
@@ -91,19 +92,42 @@ it.each(['transient timeout', 'persistent timeout', 'version change'] as const)(
   expect(versionProbes[1]).toEqual(versionProbes[0]);
 });
 
-async function claudeCatalog() {
+async function claudeCatalog(names = ['first'], platforms: Array<'claude' | 'codex'> = ['claude'], dynamic: boolean | readonly string[] = false) {
   const isolation = getCurrentSourceTestIsolation();
   const claude = await createClaudeNativeTestRuntime(isolation);
   const cwd = isolation.layout.fixtureCwd;
   const env = { ...isolation.env, PATH: claude.binRoot };
   const source = path.join(cwd, 'joint-native-source');
-  await createNativeDependencyCatalog(source, [{ name: 'first', configureManifest: (manifest) => { manifest.platforms = ['claude']; } }]);
+  const renders = (name: string) => typeof dynamic === 'boolean' ? dynamic : dynamic.includes(name);
+  for (const name of names.filter(renders)) {
+    await fs.outputFile(path.join(source, 'plugins', name, 'scripts', 'render.mjs'), `
+      import fs from 'node:fs/promises';
+      const context = JSON.parse(await fs.readFile(process.env.AW_PLUGIN_CONTEXT));
+      if (context.surface === 'agent-plugin') {
+        if (${name === 'slow'}) {
+          const firstBuild = ${JSON.stringify(path.join(cwd, 'first-target-built'))};
+          while (!await fs.access(firstBuild).then(() => true, () => false)) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+        }
+        await fs.writeFile(${JSON.stringify(path.join(cwd, 'rendered-' + name))}, '');
+        console.log(JSON.stringify({version: 3, components: [], unmet: [], omitted: []}));
+      }
+    `);
+  }
+  await createNativeDependencyCatalog(source, names.map((name) => ({ name, configureManifest: (manifest) => {
+    manifest.platforms = platforms;
+    if (renders(name)) {
+      manifest.artifacts = { configKeys: [] };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+    }
+  } })));
   const config = await readCatalogSourcesConfigSnapshot(env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
     sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
   await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
   const options = { cwd, env, context: 'user' as const, scope: 'user' as const, cliVersion: '1.0.0', yes: true };
-  await setTargets(options, ['claude']);
+  await setTargets(options, platforms);
   return { claude, options };
 }
 
@@ -206,3 +230,182 @@ it.each([
     await plan.context.dispose();
   }
 }, 30_000);
+
+// A peer renderer can invalidate every inventory. The two checks after rendering belong to the whole group.
+it.each(['steady', 'changed at seal'] as const)('checks its Claude baseline and seal after both real renderers (%s)', async (version) => {
+  const names = ['fast', 'slow'];
+  const { claude, options } = await claudeCatalog(names, ['claude'], true);
+  const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(2);
+  onTestFinished(() => parallelism.mockRestore());
+  const completedAtProbe: number[] = [];
+  const nativeCliRunner: NativeCliRunner = async (request) => {
+    const output = await claude.nativeCliRunner(request);
+    if (!claude.isClaudeInvocation(request) || request.args.at(-1) !== '--version') return output;
+    const markers = await Promise.all(names.map((name) => fs.pathExists(path.join(options.cwd, 'rendered-' + name))));
+    completedAtProbe.push(markers.filter(Boolean).length);
+    return version === 'changed at seal' && completedAtProbe.length >= 3
+      ? { ...output, stdout: '2.1.300 (Claude Code)' } : output;
+  };
+  const debugLogger: DebugLogger = { async log(event) {
+    if (event.type === 'performance:stage' && event.data?.name === 'target.build') {
+      await fs.outputFile(path.join(options.cwd, 'first-target-built'), '');
+    }
+  } };
+  const plan = await prepareRecovery('install', names.map((name) => `team/${name}`), options, { nativeCliRunner, debugLogger });
+  try {
+    const blockers = plan.receipt.targetResults.flatMap((row) => row.blockers.map(({ code }) => code));
+    if (version === 'steady') {
+      expect(blockers).toEqual([]);
+      expect(completedAtProbe).toEqual([0, 2, 2]);
+    } else {
+      expect(blockers).toContain('operationPlanStale');
+      expect(completedAtProbe.slice(0, 3)).toEqual([0, 2, 2]);
+    }
+  } finally { await plan.context.dispose(); }
+}, 30_000);
+
+// A renderer in User must not cause a second ordinary discovery in Project;
+// both scopes still compare independently against post-render live evidence.
+it.each([false, true])('captures ordinary evidence across scopes before rendering (drift=%s)', async (drift) => {
+  const { claude, options } = await claudeCatalog(['user-render', 'project-static'], ['claude'], ['user-render']);
+  await fs.ensureDir(path.join(options.cwd, '.git'));
+  const user = await addRequirements({ ...options, scope: 'user', selectors: ['team/user-render'] });
+  const project = await addRequirements({ ...options, scope: 'project', selectors: ['team/project-static'] });
+  expect(user.errors).toEqual([]);
+  expect(project.errors).toEqual([]);
+  const probes: boolean[] = [];
+  const marker = path.join(options.cwd, 'rendered-user-render');
+  const runner: NativeCliRunner = async (request) => {
+    const output = await claude.nativeCliRunner(request);
+    if (!claude.isClaudeInvocation(request) || request.args.at(-1) !== '--version') return output;
+    const rendered = await fs.pathExists(marker);
+    probes.push(rendered);
+    return rendered && drift ? { ...output, stdout: '2.1.300 (Claude Code)' } : output;
+  };
+  const plan = await prepareRecovery('sync', [], { ...options, scope: 'project', context: 'project', all: true },
+    { nativeCliRunner: runner });
+  try {
+    expect(plan.receipt.targetResults.map(({ pluginId, scope }) => [pluginId, scope]))
+      .toEqual([['team/user-render', 'user'], ['team/project-static', 'project']]);
+    const projectTarget = plan.receipt.targetResults.find((target) => target.pluginId === 'team/project-static')!;
+    if (drift) {
+      expect(projectTarget.blockers.map(({ code }) => code)).toContain('operationPlanStale');
+    } else {
+      expect(plan.receipt.targetResults.flatMap(({ blockers }) => blockers)).toEqual([]);
+      expect(probes).toEqual([false, true, true]);
+    }
+    expect(plan.receipt.outputsMayHaveChanged).toBe(false);
+  } finally { await plan.context.dispose(); }
+}, 30_000);
+
+// Each native inventory describes every selected package. Its cost is per independent read window.
+it('takes ordinary host evidence for the entire renderer group before starting its scripts', async () => {
+  const names = Array.from({ length: 6 }, (_, index) => `render-${index}`);
+  const { claude, options } = await claudeCatalog(names, ['claude'], true);
+  const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(2);
+  onTestFinished(() => parallelism.mockRestore());
+  const renderedAtDiscovery: number[] = [];
+  const nativeCliRunner: NativeCliRunner = async (request) => {
+    if (claude.isClaudeInvocation(request) && request.args.at(-1) === '--version') {
+      const markers = await Promise.all(names.map((name) => fs.pathExists(path.join(options.cwd, 'rendered-' + name))));
+      renderedAtDiscovery.push(markers.filter(Boolean).length);
+    }
+    return claude.nativeCliRunner(request);
+  };
+  const plan = await prepareRecovery('install', names.map((name) => `team/${name}`), options, { nativeCliRunner });
+  try {
+    expect(plan.receipt.targetResults).toHaveLength(names.length);
+    expect(plan.receipt.targetResults.flatMap(({ blockers }) => blockers)).toEqual([]);
+    expect(renderedAtDiscovery).toEqual([0, names.length, names.length]);
+  } finally { await plan.context.dispose(); }
+}, 30_000);
+
+// Each native inventory describes every selected package. Its cost is per independent read window.
+it('shares three read windows for eleven selected plugins on Claude and Codex', async () => {
+  const names = Array.from({ length: 11 }, (_, index) => `plugin-${index}`);
+  const { claude, options } = await claudeCatalog(names, ['claude', 'codex']);
+  const codex = await createCodexNativeTestRuntime({ env: options.env, layout: { fixtureCwd: options.cwd } }, '0.167.0');
+  isolateCodexAppDiscoveryQueries();
+  const nativeCliRunner: NativeCliRunner = (request) => claude.isClaudeInvocation(request)
+    ? claude.nativeCliRunner(request) : codex.nativeCliRunner(request);
+  const plan = await prepareRecovery('install', names.map((name) => `team/${name}`), options, { nativeCliRunner });
+  try {
+    expect(plan.receipt.targetResults).toHaveLength(names.length * 2);
+    expect(plan.receipt.targetResults.flatMap(({ blockers }) => blockers)).toEqual([]);
+    for (const args of ['--version', 'plugin marketplace list --json', 'plugin list --json']) {
+      const reads = claude.nativeCliRunner.mock.calls.filter(([request]) => claude.isClaudeInvocation(request)
+        && request.args.slice(-args.split(' ').length).join(' ') === args);
+      expect(reads.length, args).toBe(3);
+    }
+    expect(codex.nativeCliRunner.mock.calls.filter(([request]) => request.args.includes('--version'))).toHaveLength(3);
+    expect(codex.nativeCliRunner.mock.calls.filter(([request]) => request.args.includes('--marketplace')
+      && request.args.includes('list'))).toHaveLength(3);
+  } finally { await plan.context.dispose(); }
+}, 30_000);
+
+// Test Value Gate: known native plugin writes change inventory, not the client
+// installation. The real adapter still verifies each new inventory and both
+// registered packages, without relaunching the same executable version probe.
+it('shares the execution discovery across confirmed Claude plugin writes', async () => {
+  const names = ['first', 'second', 'third'];
+  const { claude, options } = await claudeCatalog(names);
+  let executing = false;
+  const executionVersions: string[] = [];
+  const nativeCliRunner: NativeCliRunner = async (request) => {
+    if (executing && claude.isClaudeInvocation(request) && request.args.at(-1) === '--version') {
+      executionVersions.push(request.command);
+    }
+    return claude.nativeCliRunner(request);
+  };
+  const receipt = await runRecovery('install', names.map((name) => `team/${name}`), options, {
+    nativeCliRunner, debugLogger: { log(event) {
+      if (event.data?.name === 'recovery.child.execute') executing = event.data.phase === 'start';
+    } },
+  });
+  expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, targetResults: names.map(() => ({
+    execution: 'applied', content: 'satisfied',
+  })) });
+  const registrations = Object.keys((await fs.readJson(claude.installedPath)).plugins);
+  expect(registrations).toHaveLength(names.length);
+  expect(executionVersions).toHaveLength(1);
+}, 30_000);
+
+// The marketplace command may change arbitrary plugins. Only its own registration transition is authorized.
+it('rejects a peer activation that changes while Codex registers the shared marketplace', async () => {
+  const isolation = getCurrentSourceTestIsolation();
+  const cwd = isolation.layout.fixtureCwd;
+  const source = path.join(cwd, 'peer-catalog');
+  const names = ['first', 'second'];
+  await createNativeDependencyCatalog(source, names.map((name) => ({ name })));
+  const config = await readCatalogSourcesConfigSnapshot(isolation.env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
+    sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env: isolation.env });
+  await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', cwd, env: isolation.env });
+  const codex = await createCodexNativeTestRuntime(isolation, '0.167.0');
+  isolateCodexAppDiscoveryQueries();
+  const options = { cwd, env: isolation.env, context: 'user' as const, scope: 'user' as const, targets: ['codex' as const],
+    cliVersion: '1.0.0', yes: true };
+  await setTargets(options, ['codex']);
+  let registered = false;
+  let listedAfterRegistration = false;
+  const addedPlugins: string[] = [];
+  const nativeCliRunner: NativeCliRunner = async (request) => {
+    const args = request.args.slice(request.args.indexOf('plugin'));
+    const result = await codex.nativeCliRunner(request);
+    if (args[1] === 'marketplace' && args[2] === 'add') registered = true;
+    if (args[1] === 'add') addedPlugins.push(args[2]!);
+    if (registered && args[1] === 'list' && args.includes('--marketplace')) {
+      listedAfterRegistration = true;
+      const marketplace = args[args.indexOf('--marketplace') + 1];
+      return { ...result, stdout: JSON.stringify({ installed: names.map((name) => ({
+        pluginId: `${name}@${marketplace}`, enabled: true, installed: true, version: '1.0.0',
+      })), available: [] }) };
+    }
+    return result;
+  };
+  const receipt = await runRecovery('install', names.map((name) => `team/${name}`), options, { nativeCliRunner });
+  expect(registered).toBe(true);
+  expect(listedAfterRegistration).toBe(true);
+  expect(addedPlugins).toEqual([]);
+  expect(receipt.ok).toBe(false);
+});

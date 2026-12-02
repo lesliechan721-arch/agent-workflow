@@ -11,7 +11,7 @@ import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
 import { inspectOwnedComponents, readSkillOwnerMarker } from '../utils/ownership.js';
 import { readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
 import { installationInvocation, selectNativeProduct } from './discovery.js';
-import type { DeploymentBinding, DeploymentConfigurationObservation, DeploymentObservation, ReadContext } from './contracts.js';
+import type { DeploymentBinding, DeploymentConfigurationObservation, DeploymentObservation, ProductInstallation, ReadContext } from './contracts.js';
 import type { DeploymentLayout } from './layout.js';
 import { inspectPiDeployment } from './inspection-pi.js';
 import { inspectGrokDeployment } from './inspection-grok.js';
@@ -227,6 +227,12 @@ async function inspectAntigravityCopy(binding: DeploymentBinding, layout: Deploy
   }
 }
 
+export async function codexProductManager(product: ProductInstallation, ctx: ReadContext) {
+  const invocation = await installationInvocation(product, ctx, []);
+  return { kind: product.product === 'app' ? 'app' as const : 'system' as const,
+    version: product.version ?? 'unknown', command: invocation.command, argsPrefix: invocation.args };
+}
+
 /** Only documented local-directory marketplace sources can establish ownership. */
 export async function inspectClaudeMarketplaceSource(ctx: ReadContext, binding: DeploymentBinding,
   name: string, root: string, pathMatches = nativeSourceMatches): Promise<'absent' | 'canonical' | 'foreign'> {
@@ -317,9 +323,7 @@ export async function inspectNativeDeployment(ctx: ReadContext, binding: Deploym
           subject: { target: binding.platform, pluginId: binding.plugin.pluginId, scope: binding.scope.kind } });
         break;
       }
-      const invocation = await installationInvocation(product, ctx, []);
-      const manager = { kind: product.product === 'app' ? 'app' as const : 'system' as const,
-        version: product.version ?? 'unknown', command: invocation.command, argsPrefix: invocation.args };
+      const manager = await codexProductManager(product, ctx);
       const session = ctx.codexObservationSession ?? await createCodexNativeObservationSession({ exactCwd: binding.scope.kind === 'project' ? binding.scope.projectRoot : ctx.cwd,
         env: ctx.env ?? process.env, manager, runner: ctx.runner, probe: { platform: ctx.platform, signal: ctx.signal } });
       try {

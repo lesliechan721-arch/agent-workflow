@@ -14,16 +14,7 @@ import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-sourc
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const mocks = vi.hoisted(() => ({
-  statusCommandV8: vi.fn(),
   projectPluginContentOverview: vi.fn(),
-}));
-
-vi.mock('../../src/commands/status-v6.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/commands/status-v6.js')>(),
-  statusCommandV8: async (...args: unknown[]) => ({
-    projectIntentObservation: { state: 'absent' as const },
-    ...await mocks.statusCommandV8(...args),
-  }),
 }));
 
 vi.mock('../../src/tui/plugin-content.js', async (importOriginal) => ({
@@ -45,7 +36,7 @@ describe('TUI on-demand plugin content runtime', () => {
       { name: 'second', configureManifest: (manifest) => { manifest.schemaVersion = 4; delete manifest.extensions; } },
     ]);
     const initial = await readCatalogSourcesConfigSnapshot(isolation.env);
-    const configured = await replaceCatalogSourcesConfig({
+    await replaceCatalogSourcesConfig({
       config: {
         schemaVersion: 2,
         sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }],
@@ -55,28 +46,6 @@ describe('TUI on-demand plugin content runtime', () => {
     });
     await syncCatalogSourceGeneration({
       sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
-    });
-    mocks.statusCommandV8.mockResolvedValue({
-      payload: {
-        schemaVersion: 8,
-        catalog: {
-          primarySourceId: 'team',
-          configDigest: configured.digest,
-          compositeDigest: 'sha256:catalog',
-          sources: [{
-            id: 'team', identity: 'fixture', type: 'path', primary: true,
-            requestedRef: 'path', catalogVersion: '1.0.0', freshness: 'active',
-          }],
-        },
-        filters: { plugins: [], platform: 'both', cwd: isolation.layout.fixtureCwd },
-        targets: [],
-        errors: [],
-      },
-      pluginSummaries: [
-        { pluginName: 'first', pluginId: 'team/first', description: 'first', version: '1.0.0' },
-        { pluginName: 'second', pluginId: 'team/second', description: 'second', version: '1.0.0' },
-      ],
-      targetRevisions: [],
     });
     mocks.projectPluginContentOverview.mockImplementation(async (options): Promise<PluginContentOverview> => ({
       pluginId: options.pluginId,

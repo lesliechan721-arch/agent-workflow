@@ -49,7 +49,6 @@ async function replaceCatalogSourcesConfig(
 }
 
 const runtimeMocks = vi.hoisted(() => ({
-  statusCommandV8: vi.fn(),
   preflightCatalogSourceMutation: vi.fn(),
   setPrimaryCatalogSourceCommand: vi.fn(),
   probeCatalogSourceGeneration: vi.fn(),
@@ -83,11 +82,6 @@ vi.mock('../../src/recovery/retirement.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/recovery/retirement.js')>(),
   prepareRetire: runtimeMocks.prepareRetire,
   executeRetire: runtimeMocks.executeRetire,
-}));
-
-vi.mock('../../src/commands/status-v6.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/commands/status-v6.js')>(),
-  statusCommandV8: runtimeMocks.statusCommandV8,
 }));
 
 vi.mock('../../src/commands/catalog-source.js', async (importOriginal) => ({
@@ -244,7 +238,6 @@ describe('TUI scoped recovery runtime', () => {
     const result = await dependencies.loadScopedStatus!('user', signal);
     expect(result).toMatchObject({ scope: 'user', intent: { state: 'absent' }, inventory: [] });
     expect(runtimeMocks.readRecoveryStatus).toHaveBeenCalledOnce();
-    expect(runtimeMocks.statusCommandV8).not.toHaveBeenCalled();
     expect(runtimeMocks.readRecoveryStatus.mock.calls[0]![0].signal).toBe(signal);
     expect(result).not.toHaveProperty('nativeSnapshot');
     expect(result).not.toHaveProperty('payload');
@@ -516,7 +509,6 @@ describe('TUI controller runtime scope conflict validation', () => {
       const overview = value.getPluginOverview('team/demo')!;
       expect(overview).toMatchObject({ configFieldCount: 1, supportedPlatforms: ['grok'] });
       expect(buildPluginDetailActions(overview)).toContainEqual({ id: 'settings' });
-      expect(runtimeMocks.statusCommandV8).not.toHaveBeenCalled();
     } finally { value.dispose(); }
   });
 
@@ -682,7 +674,6 @@ describe('TUI controller runtime scope conflict validation', () => {
     });
 
     expect(runtimeMocks.readRecoveryStatus).toHaveBeenCalledOnce();
-    expect(runtimeMocks.statusCommandV8).not.toHaveBeenCalled();
     expect(stages).toEqual(['config', 'evidence']);
     expect(debugLog.mock.calls.map(([event]) => event)
       .filter((event) => event.type.startsWith('review.prepare.'))).toEqual([
@@ -1040,7 +1031,6 @@ describe('TUI controller runtime scope conflict validation', () => {
     });
 
     expect(runtimeMocks.readRecoveryStatus).toHaveBeenCalledOnce();
-    expect(runtimeMocks.statusCommandV8).not.toHaveBeenCalled();
     await expect(fs.pathExists(storePath)).resolves.toBe(false);
     controller.dispose();
     runtimeMocks.resetPluginConfigWithHelper.mockReset();
@@ -1222,7 +1212,6 @@ describe('TUI controller runtime scope conflict validation', () => {
 
     expect(runtimeMocks.preflightCatalogSourceMutation).toHaveBeenCalledOnce();
     expect(stages).toEqual(['validate', 'evidence']);
-    expect(runtimeMocks.statusCommandV8).not.toHaveBeenCalled();
   });
 
   it('passes reviewed primary impact to execution and surfaces lock-time stale', async () => {
@@ -1457,7 +1446,6 @@ describe('TUI controller runtime scope conflict validation', () => {
 
     expect(runtimeMocks.preparePortableInstall).toHaveBeenCalledOnce();
     expect(stages).toEqual(['portable', 'evidence']);
-    expect(runtimeMocks.statusCommandV8).not.toHaveBeenCalled();
   });
 
 

@@ -4,6 +4,8 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it, vi } from 'vitest';
 
+import * as mutationLock from '../../src/utils/aw-home-mutation-lock.js';
+import type { DebugLogger } from '../../src/output/model.js';
 import type { CatalogGenerationProviderSet } from '../../src/utils/catalog-generation-service.js';
 import { addCatalogSourceCommand } from '../../src/commands/catalog-source.js';
 import {
@@ -30,7 +32,9 @@ import {
 } from '../../src/utils/catalog-generation-store.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { CatalogPreparationReadScope, resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
+import { readPluginManifest } from '../../src/utils/manifest.js';
 import { CatalogProviderCompatibilityError } from '../../src/utils/catalog-public-error.js';
+import { catalogGitProviderInternal } from '../../src/utils/git-catalog-provider.js';
 import { catalogPathProviderInternal } from '../../src/utils/path-catalog-provider.js';
 import {
   calculateCatalogSourceConfigFingerprint,
@@ -50,6 +54,7 @@ import {
 import {
   createCatalogSnapshotFixture,
   createDependencyCatalogSnapshotFixture,
+  git,
 } from '../helpers/catalog-source-fixture.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -67,6 +72,20 @@ async function configurePathSource(sourcePath: string): Promise<void> {
   };
   expect(calculateCatalogSourcesConfigDigest(config)).not.toBe('');
   await replaceCatalogSourcesConfig({ config, expectedDigest: current.digest, env: isolation.env });
+}
+
+async function arrangeGitCatalog() {
+  const env = getCurrentSourceTestIsolation().env;
+  const root = fixturePath('git-catalog');
+  await createCatalogSnapshotFixture(root);
+  await git(root, ['init', '-b', 'catalog/latest'], env);
+  await git(root, ['add', '.'], env);
+  await git(root, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'snapshot'], env);
+  await git(root, ['branch', 'catalog/beta'], env);
+  const source: GitCatalogSource = { id: 'team', type: 'git', primary: true, url: root, refPolicy: { type: 'cliChannel' } };
+  const current = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [source] }, expectedDigest: current.digest, env });
+  return { env, source, options: { sourceId: source.id, cliVersion: '1.0.0', env } };
 }
 
 async function arrangeSharedStoreSources(sharedPath = false) {
@@ -159,6 +178,36 @@ describe('Catalog Active store and state', () => {
       expect(readFile.mock.calls.filter(([file]) => file === marketplaceFile)).toHaveLength(2);
     } finally {
       readFile.mockRestore();
+    }
+  });
+
+  it('memoizes bundle bytes only in the bound preparation and forgets them at the next read window', async () => {
+    const env = getCurrentSourceTestIsolation().env;
+    const root = fixturePath('fingerprint-preparation');
+    await createCatalogSnapshotFixture(root);
+    await configurePathSource(root);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    const readScope = new CatalogPreparationReadScope({ env });
+    const { catalog } = await readScope.resolve({ sourceIds: ['team'] });
+    const source = catalog.sources[0]!.resolution!;
+    const plugin = { ...await readPluginManifest(path.join(source.rootDir, 'plugins', 'demo'), { mode: 'bundle' }),
+      sourceId: source.sourceId, sourceIdentity: source.sourceIdentity, catalogLogicalIdentity: source.logicalIdentity };
+    await CatalogPreparationReadScope.validateEntries(readScope, source, ['demo']);
+    const oldFingerprint = await CatalogPreparationReadScope.bundleFingerprint(readScope, plugin);
+    const file = path.join(plugin.rootDir, 'README.md');
+    const oldBytes = await fs.readFile(file);
+    try {
+      await fs.appendFile(file, 'new bundle bytes');
+      const nextFingerprint = await CatalogPreparationReadScope.bundleFingerprint(undefined, plugin);
+      expect(nextFingerprint).not.toBe(oldFingerprint);
+      expect(await CatalogPreparationReadScope.bundleFingerprint(readScope, plugin)).toBe(oldFingerprint);
+      // An unbound identity or a fresh read window cannot reuse cached bytes.
+      expect(await CatalogPreparationReadScope.bundleFingerprint(readScope, { ...plugin, sourceIdentity: undefined })).toBe(nextFingerprint);
+      expect(await CatalogPreparationReadScope.bundleFingerprint(new CatalogPreparationReadScope({ env }), plugin)).toBe(nextFingerprint);
+      readScope.invalidateBundleReads();
+      expect(await CatalogPreparationReadScope.bundleFingerprint(readScope, plugin)).toBe(nextFingerprint);
+    } finally {
+      await fs.writeFile(file, oldBytes);
     }
   });
 
@@ -587,8 +636,34 @@ describe('Catalog Active store and state', () => {
       snapshotDigest: first.active!.snapshotDigest,
       env: isolation.env,
     });
+    const body = path.join(firstLocation.snapshotRoot, 'plugins', 'demo', 'README.md');
+    const originalBody = await fs.readFile(body);
+    await fs.appendFile(body, 'local damage outside the catalog manifest');
+    unavailable.add('refs/heads/main');
+    requestedRefs.length = 0;
+    await expect(syncCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', env: isolation.env, runtime,
+    })).rejects.toMatchObject({ code: 'catalogGenerationRefreshFailed' });
+    expect(requestedRefs).toEqual([commits.first, 'refs/heads/main']);
+    expect(await fs.readFile(body)).toEqual(originalBody);
+    expect((await readCatalogGenerationState(isolation.env)).sources.team?.active).toEqual(first.active);
+    unavailable.delete('refs/heads/main');
+
     await fs.writeFile(firstLocation.metadataPath, 'damaged\n');
     main = 'second';
+    requestedRefs.length = 0;
+
+    // Repair first, then damage the old key again after the new candidate is
+    // resolved. Both Catalog manifests and the candidate tree remain valid.
+    let armDrift = false;
+    await expect(syncCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
+      runtime: { ...runtime, afterCandidateResolved: async () => {
+        if (armDrift) await fs.appendFile(body, 'late old-key damage');
+        armDrift = true;
+      } },
+    })).rejects.toMatchObject({ code: 'catalogReplaceDamagedRequired' });
+    expect((await readCatalogGenerationState(isolation.env)).sources.team?.active).toEqual(first.active);
     requestedRefs.length = 0;
 
     const continued = await syncCatalogSourceGeneration({
@@ -731,6 +806,12 @@ describe('Catalog Active store and state', () => {
     expect(probeGitRef).toHaveBeenCalledTimes(1);
     expect(fullResolve).not.toHaveBeenCalled();
     expect(await readCatalogGenerationState(isolation.env)).toEqual(stateBeforeCheck);
+    const prepareGit = async () => ({ ...await probeGitRef(), materialize: fullResolve, async cleanup() {} });
+    await expect(syncCatalogSourceGeneration({
+      sourceId: source.id, cliVersion: '1.0.0', check: true, env: isolation.env, runtime: { prepareGit },
+    })).rejects.toMatchObject({ cause: { code: 'awCapabilityUnsupported' } });
+    expect(fullResolve).not.toHaveBeenCalled();
+    expect(await readCatalogGenerationState(isolation.env)).toEqual(stateBeforeCheck);
   });
 
   it('does not run Git for an unsupported fixed-commit Active automatic check', async () => {
@@ -847,18 +928,22 @@ describe('Catalog Active store and state', () => {
     await createCatalogSnapshotFixture(sourceRoot);
     await configurePathSource(sourceRoot);
 
-    const result = await syncCatalogSourceGeneration({
-      sourceId: 'team',
-      cliVersion: '1.0.0',
-      check: true,
-      env: isolation.env,
+    const check = () => syncCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', check: true, env: isolation.env,
     });
-
-    expect(result).toMatchObject({ mode: 'check', outcome: 'checked', activeChanged: false });
-    expect((await readCatalogGenerationState(isolation.env)).sources.team).toEqual({
-      lastSync: expect.objectContaining({ mode: 'check', state: 'succeeded' }),
-    });
-    await expect(fs.pathExists(path.join(isolation.env.AW_HOME!, 'catalog-store'))).resolves.toBe(false);
+    const lock = vi.spyOn(mutationLock, 'withAwHomeMutationLock');
+    try {
+      await expect(check()).resolves.toMatchObject({ mode: 'check', outcome: 'checked', activeChanged: false });
+      await fs.remove(sourceRoot);
+      await expect(check()).rejects.toMatchObject({ code: 'catalogGenerationRefreshFailed' });
+      expect(lock).not.toHaveBeenCalled();
+    } finally {
+      lock.mockRestore();
+    }
+    expect((await readCatalogGenerationState(isolation.env)).sources).toEqual({});
+    for (const name of ['catalog-store', 'catalog-state.json']) {
+      await expect(fs.pathExists(path.join(isolation.env.AW_HOME!, name))).resolves.toBe(false);
+    }
     await expect(readCatalogGenerationStatus({ sourceId: 'team', env: isolation.env }))
       .resolves.toMatchObject({
         catalogGenerationStatusSchemaVersion: 2,
@@ -868,6 +953,160 @@ describe('Catalog Active store and state', () => {
           compatibility: null,
         }],
       });
+  });
+
+  it('reuses only a healthy same-commit Git Active, rechecks impact under lock and repairs late damage', async () => {
+    const { options, env, source } = await arrangeGitCatalog();
+    const stages: string[] = [];
+    const debugLogger: DebugLogger = { log: (event) => {
+      if (event.type === 'performance:stage' && event.data?.phase === 'success') stages.push(String(event.data.name));
+    } };
+    const initial = await syncCatalogSourceGeneration({ ...options, runtime: { debugLogger } });
+    expect(stages.filter((stage) => stage === 'catalog.transport.validate')).toHaveLength(2);
+    expect(stages).toContain('catalog.store.publish');
+    stages.length = 0;
+    const active = initial.active!;
+    const statePath = path.join(env.AW_HOME!, 'catalog-state.json');
+    const stateBefore = await fs.readFile(statePath);
+    const materialize = vi.fn();
+    const prepareGit: typeof catalogGitProviderInternal.prepare = async (...args) => {
+      const prepared = await catalogGitProviderInternal.prepare(...args);
+      return { ...prepared, materialize: async () => { materialize(); return prepared.materialize(); } };
+    };
+    const runtime = { prepareGit, debugLogger };
+    const latest = await syncCatalogSourceGeneration({ ...options, runtime, check: true });
+    expect(latest.resolution).toMatchObject({ resolvedCommit: active.resolvedCommit, requestedRef: active.requestedRef });
+    expect(await fs.readFile(statePath)).toEqual(stateBefore);
+    expect(stages.filter((stage) => stage === 'catalog.transport.validate')).toHaveLength(1);
+    stages.length = 0;
+    const switched = await syncCatalogSourceGeneration({ ...options, cliVersion: '1.0.0-beta.1', runtime });
+    expect(stages.filter((stage) => stage === 'catalog.transport.validate')).toHaveLength(2);
+    expect(stages).not.toContain('catalog.store.publish');
+    expect(switched.active).toMatchObject({ ...active, requestedRef: 'refs/heads/catalog/beta' });
+    expect(materialize).not.toHaveBeenCalled();
+
+    const expectedCandidate = { ...latest.resolution, sourceConfigFingerprint: active.sourceConfigFingerprint };
+    await expect(activateCatalogSourceGeneration({
+      ...options, expectedCandidate: { ...expectedCandidate, channel: 'beta' }, runtime,
+    })).rejects.toMatchObject({ code: 'catalogGenerationReviewStale' });
+    let inspected = 0;
+    const inspectSourceImpact: typeof inspectCatalogSourceImpact = async (input) => {
+      const impact = await inspectCatalogSourceImpact(input);
+      return ++inspected === 2 ? { ...impact, inventoryComplete: false } : impact;
+    };
+    await expect(syncCatalogSourceGeneration({ ...options, runtime: { ...runtime, inspectSourceImpact } }))
+      .rejects.toMatchObject({ code: 'catalogImpactConfirmationRequired' });
+    inspected = 0;
+    await expect(syncCatalogSourceGeneration({
+      ...options, impactConfirmed: true, expectedImpactDigest: calculateCatalogSourceImpactDigest(latest.impact!),
+      runtime: { ...runtime, inspectSourceImpact },
+    })).rejects.toMatchObject({ code: 'catalogGenerationReviewStale' });
+    expect(materialize).not.toHaveBeenCalled();
+
+    const { snapshotRoot } = resolveCatalogStoreLocation({ ...active, env });
+    const marketplace = path.join(snapshotRoot, '.claude-plugin', 'marketplace.json');
+    const original = await fs.readFile(marketplace);
+    const damage = () => fs.writeFile(marketplace, 'corrupt');
+    const repaired = await syncCatalogSourceGeneration({
+      ...options, runtime: { ...runtime, afterCandidateResolved: damage }, expectedCandidate,
+    });
+    expect(repaired.active).toMatchObject(active);
+    expect(await fs.readFile(marketplace)).toEqual(original);
+    expect(materialize).toHaveBeenCalledTimes(1);
+
+    await damage();
+    const repairedState = await fs.readFile(statePath);
+    const check = await syncCatalogSourceGeneration({ ...options, runtime, check: true });
+    expect(check.resolution).toEqual(latest.resolution);
+    expect(check.impact?.inventoryComplete).toBe(false);
+    expect(materialize).toHaveBeenCalledTimes(2);
+    expect(await fs.readFile(marketplace, 'utf8')).toBe('corrupt');
+    expect(await fs.readFile(statePath)).toEqual(repairedState);
+
+    const manifestFile = path.join(source.url, 'catalog-manifest.json');
+    await fs.writeJson(manifestFile, { ...await fs.readJson(manifestFile), catalogVersion: '2.0.0' });
+    await git(source.url, ['add', 'catalog-manifest.json'], env);
+    await git(source.url, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'upgrade'], env);
+    const update = await syncCatalogSourceGeneration({ ...options, runtime, check: true });
+    expect(update.resolution.catalogVersion).toBe('2.0.0');
+    expect(update.resolution.resolvedCommit).not.toBe(active.resolvedCommit);
+    expect(await fs.readFile(statePath)).toEqual(repairedState);
+    expect(await fs.readFile(marketplace, 'utf8')).toBe('corrupt');
+  });
+
+  it('upgrades a healthy Git Active to a new key within the transport budget and preserves late damaged Active', async () => {
+    const { options, env, source } = await arrangeGitCatalog();
+    const stages: string[] = [];
+    const debugLogger: DebugLogger = { log: (event) => {
+      if (event.type === 'performance:stage' && event.data?.phase === 'success') stages.push(String(event.data.name));
+    } };
+    const advanceVersion = async (catalogVersion: string) => {
+      const manifestFile = path.join(source.url, 'catalog-manifest.json');
+      await fs.writeJson(manifestFile, { ...await fs.readJson(manifestFile), catalogVersion });
+      await git(source.url, ['add', 'catalog-manifest.json'], env);
+      await git(source.url, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', catalogVersion], env);
+    };
+    const initial = await syncCatalogSourceGeneration(options);
+    await advanceVersion('2.0.0');
+    const upgraded = await syncCatalogSourceGeneration({ ...options, runtime: { debugLogger } });
+    // Two validations for the new candidate and two health checks of the old
+    // Active across the independent pre-fetch and locked commit windows.
+    expect(stages.filter((stage) => stage === 'catalog.transport.validate')).toHaveLength(4);
+    expect(upgraded).toMatchObject({ outcome: 'activated', activeChanged: true, resolution: { catalogVersion: '2.0.0' } });
+    expect(upgraded.active!.snapshotDigest).not.toBe(initial.active!.snapshotDigest);
+    expect(upgraded.active!.resolvedCommit).not.toBe(initial.active!.resolvedCommit);
+    expect(upgraded.active!.logicalIdentity).toBe(initial.active!.logicalIdentity);
+    expect((await readCatalogGenerationState(env)).sources.team?.active).toEqual(upgraded.active);
+    const store = await readCatalogStoreEntry({ ...upgraded.active!, env });
+    expect(store.manifest.catalogVersion).toBe('2.0.0');
+
+    await advanceVersion('3.0.0');
+    const { snapshotRoot } = resolveCatalogStoreLocation({ ...upgraded.active!, env });
+    const readme = path.join(snapshotRoot, 'plugins', 'demo', 'README.md');
+    const original = await fs.readFile(readme);
+    await expect(syncCatalogSourceGeneration({
+      ...options, runtime: { afterCandidateResolved: () => fs.appendFile(readme, 'late local damage') },
+    })).rejects.toMatchObject({ code: 'catalogReplaceDamagedRequired' });
+    expect((await readCatalogGenerationState(env)).sources.team?.active).toEqual(upgraded.active);
+    expect(await fs.readFile(readme)).not.toEqual(original);
+
+    const recovered = await syncCatalogSourceGeneration(options);
+    expect(recovered).toMatchObject({ outcome: 'activated', activeChanged: true, resolution: { catalogVersion: '3.0.0' } });
+    expect(await fs.readFile(readme)).toEqual(original);
+    expect((await readCatalogGenerationState(env)).sources.team?.active).toEqual(recovered.active);
+  });
+
+  it.each(['same-device', 'cross-device'])('publishes Git staging on %s and repairs a damaged concurrent winner', async (device) => {
+    const { env, source, options } = await arrangeGitCatalog();
+    const resolution = await catalogGitProviderInternal.resolve(source, options);
+    const location = resolveCatalogStoreLocation({ ...resolution, env });
+    const originalRename = fs.rename.bind(fs);
+    let moveAttempted = false;
+    let winnerCreated = false;
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (from === resolution.rootDir) {
+        moveAttempted = true;
+        if (device === 'cross-device') throw Object.assign(new Error('test cross-device move'), { code: 'EXDEV' });
+      }
+      if (to === location.entryDir && String(from).includes('.staging-') && !winnerCreated) {
+        winnerCreated = true;
+        expect(await fs.pathExists(resolution.rootDir)).toBe(device === 'cross-device');
+        await fs.outputFile(location.metadataPath, 'corrupt competitor');
+        throw Object.assign(new Error('test concurrent publication'), { code: 'ENOTEMPTY' });
+      }
+      return originalRename(from, to);
+    });
+    try {
+      await expect(publishCatalogStoreEntry({ resolution, env })).resolves.toMatchObject({
+        metadata: { snapshotDigest: resolution.snapshotDigest },
+      });
+      expect(moveAttempted).toBe(true);
+      expect(winnerCreated).toBe(true);
+      expect((await readCatalogStoreEntry({ ...resolution, env })).metadata.manifestDigest).toBe(resolution.manifestDigest);
+    } finally {
+      rename.mockRestore();
+      await resolution.cleanup();
+    }
   });
 
   it('reports an unsupported healthy Active without classifying it as damaged', async () => {

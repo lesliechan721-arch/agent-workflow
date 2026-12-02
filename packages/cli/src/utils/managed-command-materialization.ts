@@ -81,6 +81,7 @@ export interface ManagedCommandRoutesRenderOptions {
   referencePlugins?: readonly PluginMeta[];
   signal?: AbortSignal;
   scriptTimeoutMs?: number;
+  onScriptExecuted?: () => void;
 }
 
 interface PackageInputs {
@@ -96,6 +97,7 @@ interface PreparedManagedCommandPackageOptions extends PackageInputs {
   renderRoutes?: (options: ManagedCommandRoutesRenderOptions) => Promise<CommandRoutes>;
   signal?: AbortSignal;
   scriptTimeoutMs?: number;
+  onScriptExecuted?: () => void;
 }
 
 interface InstalledPackage {
@@ -151,7 +153,8 @@ export async function nativeToolsForPluginCommand(plugin: PluginMeta): Promise<N
   return (await nativeToolFiles(plugin))?.closure;
 }
 
-async function previousPackage(producer: ProducerIdentity, env: NodeJS.ProcessEnv, requireKnownSnapshots: boolean): Promise<{
+async function previousPackage(producer: ProducerIdentity, env: NodeJS.ProcessEnv, requireKnownSnapshots: boolean,
+  captureRevision = true): Promise<{
   view?: ManagedCommandPackageView;
   previous?: InstalledPackage;
   expectedPackage: ManagedCommandPackageEvidence | null;
@@ -166,7 +169,8 @@ async function previousPackage(producer: ProducerIdentity, env: NodeJS.ProcessEn
     throw new ManagedCommandError('commandRuntimeConfigInvalid',
       `The previously applied platforms cannot be verified. Run aw command package remove ${view.packageId} --force, then sync the package again.`);
   }
-  const expectedPackage = await captureManagedCommandPackageEvidence(view, env);
+  // Inspection chooses an operation. Only a staged candidate can bind the revision for publication.
+  const expectedPackage = captureRevision ? await captureManagedCommandPackageEvidence(view, env) : null;
   if (!view.resourceRoot || view.routes === null) return { view, expectedPackage };
   const previous = await readManagedCommandPackage(producer, env, { validateFiles: false });
   if (previous?.resourceRoot !== view.resourceRoot) {
@@ -362,7 +366,7 @@ export async function inspectManagedCommandConfigApply(options: PackageInputs & 
   activePlatforms: readonly PlatformName[];
 }): Promise<Extract<ManagedCommandPackageOperation, { kind: 'config-apply' }> | undefined> {
   const { plugin, platform } = options;
-  const { previous, view } = await previousPackage(managedCommandProducerIdentity(options), options.env, false);
+  const { previous, view } = await previousPackage(managedCommandProducerIdentity(options), options.env, false, false);
   if (!view) return undefined;
   await verifyCommandConfigApplySource(plugin, previous, view, await nativeToolsForPluginCommand(plugin));
   const record = previous!.record;

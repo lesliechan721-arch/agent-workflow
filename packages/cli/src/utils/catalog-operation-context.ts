@@ -1,3 +1,6 @@
+import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
+import path from 'node:path';
+import { readRawStaticPluginDeclarations, partitionRawStaticPluginDeclarations, RawStaticPluginFileReadScope, type ExpectedComponentSet, type normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
 import {
   resolveCatalogBundleLayoutMode,
   validateCatalogPluginClosureComplete,
@@ -8,7 +11,10 @@ import type {
   CatalogGenerationSet,
   CatalogSourceId,
   CatalogSourceResolution,
+  PluginMeta,
 } from '../types.js';
+import { calculatePluginBundleFingerprint } from './bundle-integrity.js';
+import { readPluginManifest } from './manifest.js';
 import { CatalogGenerationError } from './catalog-generation-error.js';
 import {
   calculateCatalogGenerationSetDigest,
@@ -57,34 +63,49 @@ interface ValidatedClosureBinding {
 /** Bound Active evidence may be used by consumers of a single read-only preparation. */
 export class CatalogPreparationReadScope {
   readonly #options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
-  readonly #validatedStoreEntries = new Map<string, CatalogStoreEntry>();
-  readonly #validatingStoreEntries = new Map<string, Promise<CatalogStoreEntry>>();
-  readonly #bindings = new WeakMap<CatalogSourceResolution,
+  readonly #lease?: { token: AwHomeMutationToken; epoch: number };
+  #validatedStoreEntries = new Map<string, CatalogStoreEntry>();
+  #validatingStoreEntries = new Map<string, Promise<CatalogStoreEntry>>();
+  readonly #manifestReads = new Map<string, Promise<PluginMeta>>();
+  readonly #staticDeclarations = new Map<string, { files: RawStaticPluginFileReadScope; variants: Map<string, Promise<ExpectedComponentSet>> }>();
+  readonly #bundleFingerprints = new Map<string, Promise<string>>();
+  // Keep source object identity as the binding authority, but allow lookup by
+  // exact plugin path within this short-lived read scope.
+  readonly #bindings = new Map<CatalogSourceResolution,
     Pick<CatalogSourceResolution, 'sourceId' | 'sourceIdentity' | 'requestedRef' | 'resolvedCommit'> & {
       key?: string;
       entry?: CatalogStoreEntry;
       closure?: ValidatedClosureBinding;
     }>();
 
-  constructor(options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal }) {
+  constructor(options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; mutationToken?: AwHomeMutationToken }) {
     this.#options = { env: options.env, signal: options.signal };
+    if (options.mutationToken) this.#lease = { token: options.mutationToken, epoch: awHomeMutationEpoch(options.mutationToken) };
+  }
+
+  /** Only a scope created in this still unchanged lease can enter its locked preparation. */
+  belongsToLease(token: AwHomeMutationToken | undefined): boolean {
+    return token !== undefined && this.#lease?.token === token && isActiveAwHomeMutationToken(token)
+      && this.#lease.epoch === awHomeMutationEpoch(token);
   }
 
   async resolve(input: PreparationCatalogOptions, requireAll = false): Promise<CatalogOperationContext> {
     this.#options.signal?.throwIfAborted();
     const resolve = requireAll ? resolveCatalogOperationContext : resolvePartialCatalogOperationContext;
+    const windowEntries = this.#validatedStoreEntries;
     const context = await resolve({
       ...input, ...this.#options,
-      validatedStoreEntries: this.#validatedStoreEntries,
+      validatedStoreEntries: windowEntries,
       validatingStoreEntries: this.#validatingStoreEntries,
       reuseTransport: true,
     });
+    if (windowEntries !== this.#validatedStoreEntries) return context;
     for (const generation of context.generationSet.sources) {
       const resolution = context.catalog.sources.find((source) => source.sourceId === generation.sourceId)?.resolution;
       if (!resolution) continue;
       const { sourceId, sourceIdentity, requestedRef, resolvedCommit } = resolution;
       const key = createCatalogPreparationStoreKey({ ...generation, requestedRef });
-      const entry = this.#validatedStoreEntries.get(key);
+      const entry = windowEntries.get(key);
       if (entry) this.#bindings.set(resolution, { sourceId, sourceIdentity, requestedRef, resolvedCommit, key, entry });
     }
     return context;
@@ -112,13 +133,182 @@ export class CatalogPreparationReadScope {
     const key = createCatalogPreparationStoreKey({ ...active, requestedRef: active.active.requestedRef });
     const entry = entries.get(key)!;
     // The session's physical Store cache must not retain this attempt's transport validator.
-    const { validateEntries: _validateEntries, ...sessionEntry } = entry;
+    const { validateEntries: _validateEntries, invalidateEntryReads: _invalidateEntryReads, ...sessionEntry } = entry;
     return { active, sessionEntry, reused: entry === previous?.entry };
   }
 
-  registerValidatedClosure(source: CatalogSourceResolution, closure: ValidatedClosureBinding): void {
+  async validateClosure(source: CatalogSourceResolution, closure: ValidatedClosureBinding,
+    entries: readonly CatalogManifestV7Entry[]): Promise<void> {
+    const windowEntries = this.#validatedStoreEntries;
+    const plugins = entries.length
+      ? await validateCatalogPluginClosureComplete(source.rootDir, entries, closure.layoutMode)
+      : [];
+    this.#options.signal?.throwIfAborted();
+    if (windowEntries !== this.#validatedStoreEntries) return;
+    for (const entry of entries) closure.validatedPlugins.add(entry.name);
     const { sourceId, sourceIdentity, requestedRef, resolvedCommit } = source;
     this.#bindings.set(source, { sourceId, sourceIdentity, requestedRef, resolvedCommit, closure });
+    this.#rememberValidatedManifests(source, plugins);
+  }
+
+  #manifestReadKey(source: CatalogSourceResolution, name: string): string | undefined {
+    const binding = this.#bindings.get(source);
+    if (!binding || binding.sourceId !== source.sourceId || binding.sourceIdentity !== source.sourceIdentity
+      || binding.requestedRef !== source.requestedRef || binding.resolvedCommit !== source.resolvedCommit) return;
+    if (binding.key && binding.entry && binding.entry.snapshotRoot === source.rootDir
+      && binding.entry.metadata.logicalIdentity === source.logicalIdentity
+      && binding.entry.metadata.snapshotDigest === source.snapshotDigest
+      && binding.entry.metadata.manifestDigest === source.manifestDigest
+      && binding.entry.manifest.entries.some((entry) => entry.name === name)) {
+      return JSON.stringify([binding.key, name]);
+    }
+    if (binding.closure && binding.closure.snapshotRoot === source.rootDir
+      && binding.closure.logicalIdentity === source.logicalIdentity
+      && binding.closure.snapshotDigest === source.snapshotDigest
+      && binding.closure.manifestDigest === source.manifestDigest
+      && binding.closure.validatedPlugins.has(name)) {
+      return JSON.stringify([source.sourceId, source.sourceIdentity, source.logicalIdentity, source.requestedRef,
+        source.resolvedCommit, source.manifestDigest, source.snapshotDigest, source.rootDir, name]);
+    }
+  }
+
+  #rememberValidatedManifests(source: CatalogSourceResolution, plugins: readonly PluginMeta[]): void {
+    for (const plugin of plugins) {
+      const key = this.#manifestReadKey(source, plugin.manifest.name);
+      if (key && plugin.rootDir === path.join(source.rootDir, 'plugins', plugin.manifest.name)) {
+        this.#manifestReads.set(key, Promise.resolve(plugin));
+      }
+    }
+  }
+
+  /** Read the actual bundle manifest; only this bound window owns reusable normalized evidence. */
+  static async readManifest(readScope: CatalogPreparationReadScope | undefined, source: CatalogSourceResolution,
+    pluginName: string): Promise<PluginMeta> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    const key = readScope ? readScope.#manifestReadKey(source, pluginName) : undefined;
+    const read = () => readPluginManifest(path.join(source.rootDir, 'plugins', pluginName), { mode: 'bundle' });
+    if (!readScope || !key) {
+      const plugin = await read();
+      signal?.throwIfAborted();
+      return plugin;
+    }
+    let pending = readScope.#manifestReads.get(key);
+    if (!pending) {
+      pending = read();
+      readScope.#manifestReads.set(key, pending);
+      void pending.catch(() => {
+        if (readScope.#manifestReads.get(key) === pending) readScope.#manifestReads.delete(key);
+      });
+    }
+    const plugin = await pending;
+    signal?.throwIfAborted();
+    // Consumers attach selection metadata and may normalize further; they must
+    // never mutate the cached successful validation or another consumer's view.
+    return structuredClone(plugin);
+  }
+
+  #validatedSnapshotDigest(plugin: PluginMeta): string | undefined {
+    for (const [source, binding] of this.#bindings) {
+      if (plugin.sourceId !== source.sourceId || plugin.sourceIdentity !== source.sourceIdentity
+        || plugin.catalogLogicalIdentity !== source.logicalIdentity
+        || plugin.rootDir !== path.join(source.rootDir, 'plugins', plugin.manifest.name)
+        || !source.manifest.entries.some(({ name, version }) => name === plugin.manifest.name && version === plugin.manifest.version)
+        || binding.sourceId !== source.sourceId || binding.sourceIdentity !== source.sourceIdentity
+        || binding.requestedRef !== source.requestedRef || binding.resolvedCommit !== source.resolvedCommit) continue;
+      if (binding.entry && binding.entry.snapshotRoot === source.rootDir
+        && binding.entry.metadata.logicalIdentity === source.logicalIdentity
+        && binding.entry.metadata.snapshotDigest === source.snapshotDigest
+        && binding.entry.metadata.manifestDigest === source.manifestDigest) return source.snapshotDigest;
+      if (binding.closure && binding.closure.snapshotRoot === source.rootDir
+        && binding.closure.logicalIdentity === source.logicalIdentity
+        && binding.closure.snapshotDigest === source.snapshotDigest
+        && binding.closure.manifestDigest === source.manifestDigest
+        && binding.closure.validatedPlugins.has(plugin.manifest.name)) return source.snapshotDigest;
+    }
+    return undefined;
+  }
+
+  /** A new read window or an opaque script must never reuse previous bundle bytes. */
+  invalidateBundleReads(): void {
+    this.#bundleFingerprints.clear();
+    this.#staticDeclarations.clear();
+    this.#manifestReads.clear();
+    // Retain only the completed transport binding; its entry validator loses
+    // all original byte digests and successful manifests. Later entry checks
+    // re-read actual plugin bytes. Independent commit/final reads still rebind
+    // the controls and the complete store.
+    for (const entry of new Set(this.#validatedStoreEntries.values())) entry.invalidateEntryReads?.();
+    // Detach old in-flight transport and entry readers so a completed script
+    // cannot be followed by a callback reseeding the old cache.
+    this.#validatedStoreEntries = new Map(this.#validatedStoreEntries);
+    this.#validatingStoreEntries = new Map();
+    for (const [source, binding] of this.#bindings) {
+      if (binding.entry && !binding.entry.invalidateEntryReads) {
+        this.#bindings.delete(source);
+        if (binding.key) this.#validatedStoreEntries.delete(binding.key);
+      } else {
+        this.#bindings.set(source, { ...binding,
+          ...(binding.closure ? { closure: { ...binding.closure, validatedPlugins: new Set() } } : {}) });
+      }
+    }
+  }
+
+  static async bundleFingerprint(readScope: CatalogPreparationReadScope | undefined, plugin: PluginMeta): Promise<string> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    const digest = readScope ? readScope.#validatedSnapshotDigest(plugin) : undefined;
+    let result: Promise<string> | undefined;
+    if (readScope && digest) {
+      const key = JSON.stringify([digest, plugin.rootDir]);
+      result = readScope.#bundleFingerprints.get(key);
+      if (!result) {
+        const pending = calculatePluginBundleFingerprint(plugin.rootDir);
+        readScope.#bundleFingerprints.set(key, pending);
+        void pending.catch(() => {
+          if (readScope.#bundleFingerprints.get(key) === pending) readScope.#bundleFingerprints.delete(key);
+        });
+        result = pending;
+      }
+    }
+    const fingerprint = await (result ?? calculatePluginBundleFingerprint(plugin.rootDir));
+    signal?.throwIfAborted();
+    return fingerprint;
+  }
+
+  /** Only declarations are reusable; capability and recipient partitioning stays local to each consumer. */
+  static async normalizeStaticDeclarations(readScope: CatalogPreparationReadScope | undefined,
+    plugin: PluginMeta, view: Omit<Parameters<typeof normalizeStaticPluginComponents>[0], 'pluginRoot' | 'manifest'>): Promise<ExpectedComponentSet> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    const options = { ...view, pluginRoot: plugin.rootDir, manifest: plugin.manifest };
+    if (view.capabilities.platform !== view.platform) throw new Error('Invalid static normalization: capability platform mismatch.');
+    const snapshotDigest = readScope ? readScope.#validatedSnapshotDigest(plugin) : undefined;
+    let result: Promise<ExpectedComponentSet> | undefined;
+    if (readScope && snapshotDigest) {
+      const bundleKey = JSON.stringify([snapshotDigest, plugin.rootDir]);
+      let bundle = readScope.#staticDeclarations.get(bundleKey);
+      if (!bundle) {
+        bundle = { files: new RawStaticPluginFileReadScope(), variants: new Map() };
+        readScope.#staticDeclarations.set(bundleKey, bundle);
+      }
+      // Project layout/overrides/kinds independently; common physical files and
+      // their parsed Skill declarations are shared across platform variants.
+      const variants = bundle.variants;
+      const key = JSON.stringify([view.staticResourceRoot ?? plugin.rootDir, view.platform, view.allowedOutputKinds]);
+      result = variants.get(key);
+      if (!result) {
+        const pending = readRawStaticPluginDeclarations(options, bundle.files);
+        variants.set(key, pending);
+        void pending.catch(() => { if (variants.get(key) === pending) variants.delete(key); });
+        result = pending;
+      }
+    }
+    const declared = await (result ?? readRawStaticPluginDeclarations(options));
+    signal?.throwIfAborted();
+    const expected = await partitionRawStaticPluginDeclarations(declared, options);
+    signal?.throwIfAborted();
+    return expected;
   }
 
   static async validateEntries(readScope: CatalogPreparationReadScope | undefined, source: CatalogSourceResolution,
@@ -136,7 +326,9 @@ export class CatalogPreparationReadScope {
       && binding.entry.metadata.logicalIdentity === source.logicalIdentity
       && binding.entry.metadata.snapshotDigest === source.snapshotDigest
       && binding.entry.metadata.manifestDigest === source.manifestDigest) {
-      await binding.entry.validateEntries(pluginNames);
+      await binding.entry.validateEntries(pluginNames, (plugins) => {
+        if (readScope && readScope.#bindings.get(source) === binding) readScope.#rememberValidatedManifests(source, plugins);
+      });
     } else if (matchesBinding && binding.closure && pluginNames && pluginNames.length > 0
       && binding.closure.snapshotRoot === source.rootDir
       && binding.closure.logicalIdentity === source.logicalIdentity
@@ -151,8 +343,11 @@ export class CatalogPreparationReadScope {
           if (!entry) throw new Error(`Catalog plugin ${JSON.stringify(name)} does not exist.`);
           return entry;
         });
-        await validateCatalogPluginClosureComplete(source.rootDir, closureEntries, binding.closure.layoutMode);
-        for (const name of closureNames) binding.closure.validatedPlugins.add(name);
+        const plugins = await validateCatalogPluginClosureComplete(source.rootDir, closureEntries, binding.closure.layoutMode);
+        if (readScope && readScope.#bindings.get(source) === binding) {
+          for (const name of closureNames) binding.closure.validatedPlugins.add(name);
+          readScope.#rememberValidatedManifests(source, plugins);
+        }
       }
     } else if (pluginNames) await validateCatalogSnapshotPluginEntriesComplete(source.rootDir, pluginNames);
     else await validateCatalogSnapshotComplete(source.rootDir);
@@ -235,25 +430,22 @@ export async function recheckCatalogClosureForCommit(options: {
     return entry ? [entry] : [];
   });
   const layoutMode = resolveCatalogBundleLayoutMode(generation.manifest);
-  if (closureEntries.length > 0) {
-    await validateCatalogPluginClosureComplete(generation.snapshotPath, closureEntries, layoutMode).catch((cause: unknown) => {
-      throw new CatalogGenerationError({
-        code: 'catalogGenerationMetadataInvalid',
-        sourceId: generation.sourceId,
-        message: 'Catalog store snapshot is damaged. Remove the damaged store entry and run aw source sync.',
-        cause,
-      });
-    });
-  }
-  options.signal?.throwIfAborted();
-  readScope.registerValidatedClosure(resolution, {
+  await readScope.validateClosure(resolution, {
     snapshotRoot: resolution.rootDir,
     logicalIdentity: resolution.logicalIdentity,
     snapshotDigest: resolution.snapshotDigest,
     manifestDigest: resolution.manifestDigest,
     layoutMode,
-    validatedPlugins: new Set(closureEntries.map((entry) => entry.name)),
+    validatedPlugins: new Set(),
     entriesByName,
+  }, closureEntries).catch((cause: unknown) => {
+    options.signal?.throwIfAborted();
+    throw new CatalogGenerationError({
+      code: 'catalogGenerationMetadataInvalid',
+      sourceId: generation.sourceId,
+      message: 'Catalog store snapshot is damaged. Remove the damaged store entry and run aw source sync.',
+      cause,
+    });
   });
   return { current, readScope };
 }

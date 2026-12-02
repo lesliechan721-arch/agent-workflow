@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 
+import type { DebugLogger } from '../output/model.js';
 import type {
   CatalogGenerationActiveV1,
   CatalogGenerationSet,
@@ -60,6 +61,7 @@ export function createCatalogPreparationStoreKey(binding: CatalogPreparationStor
 }
 
 export async function readValidatedCatalogGenerationStoreEntry(options: {
+  debugLogger?: DebugLogger;
   logicalIdentity: string;
   snapshotDigest: string;
   env: NodeJS.ProcessEnv;
@@ -79,6 +81,7 @@ export async function readValidatedCatalogGenerationStoreEntry(options: {
       snapshotDigest: options.snapshotDigest,
       env: options.env,
       reuseTransport: options.preparationBinding !== undefined,
+      debugLogger: options.debugLogger,
     });
     options.validatingStoreEntries?.set(key, pending);
   }

@@ -11,7 +11,6 @@ import {
   renderRebuildReceipt,
 } from '../../src/output/command-receipt.js';
 import type { CommandProducerResult, ReceiptTargetResult } from '../../src/types.js';
-import type { CodexReconcilePlan } from '../../src/utils/codex-reconciler.js';
 
 const target = {
   pluginName: 'demo',
@@ -42,32 +41,6 @@ function successfulRebuild(command: RebuildResult['command'] = 'install'): Rebui
     residual: [],
     quarantined: [],
     failures: [],
-  };
-}
-
-function codexReusePlan(): CodexReconcilePlan {
-  return {
-    requirement: {
-      scope: 'project', minimumVersion: '0.0.0',
-    },
-    desiredTargets: [{ pluginId: 'team/demo', scopes: ['project', 'user'] }],
-    sharedNativeActions: [{
-      pluginId: 'team/demo', codexPluginId: 'demo@aw', action: 'reuse',
-      desiredVersion: '1.0.0', affectsOtherScopes: true,
-    }],
-    activationActions: { user: [], project: [] },
-    extensionWrites: [],
-    extensionRemovals: [],
-    staleActivationRemovals: [],
-    managedInventory: {
-      before: [], desired: [], ownershipSuperset: [], converged: [],
-      related: { before: [], desired: [], ownershipSuperset: [], converged: [] },
-    },
-    warnings: [],
-    postcheck: { requirement: {
-      scope: 'project', minimumVersion: '0.0.0',
-    }, support: 'observed', plugins: [] },
-    review: { requiresConfirmation: false, sharedImpact: { pluginIds: [] } },
   };
 }
 
@@ -181,8 +154,8 @@ describe('command receipt v6', () => {
     const operationPlan = createOperationPlan({
       intentChanges: [],
       actions: [{
-        kind: 'ensureNativeRegistration', pluginId: 'team/leaf', platform: 'codex',
-        scope: 'user', registration: 'leaf@aw-team',
+        kind: 'runPreApply', pluginId: 'team/leaf', platform: 'codex',
+        scope: 'user', script: 'scripts/preApply.mjs',
       }],
       changes: ['team/leaf:codex:user:install'],
       warnings: [],
@@ -221,28 +194,6 @@ describe('command receipt v6', () => {
         changes: ['team/leaf:codex:user:install'],
       }],
     });
-  });
-
-  it('projects an exact shared-native reuse result into the matching Codex target', () => {
-    const projectTarget = { ...target, scope: 'project' as const };
-    const receipt = buildRebuildReceiptJson('install', {
-      platforms: ['codex'], plugins: ['team/demo'], warnings: [], overallState: 'succeeded',
-      targetResults: [{ target: projectTarget, action: 'install', state: 'completed' }],
-      rebuildResults: [{ ...successfulRebuild(), target: {
-        ...successfulRebuild().target, scope: 'project',
-      } }],
-      codexReconcilePlans: [codexReusePlan()],
-    });
-
-    expect(receipt.targetResults[0]).toMatchObject({
-      target: { pluginId: 'team/demo', platform: 'codex', scope: 'project' },
-      sharedNative: { codexPluginId: 'demo@aw', action: 'reuse' },
-    });
-    expect(renderRebuildReceipt('install', {
-      platforms: ['codex'], plugins: ['team/demo'], warnings: [], overallState: 'succeeded',
-      targetResults: [{ target: projectTarget, action: 'install', state: 'completed' }],
-      codexReconcilePlans: [codexReusePlan()],
-    }).join('\n')).toContain('shared native demo@aw: reuse');
   });
 
   it.each([

@@ -17,7 +17,7 @@ import { readCatalogGenerationState } from '../utils/catalog-generation-state.js
 import { CatalogPreparationReadScope, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { calculateCatalogGenerationSetDigest } from '../utils/catalog-generation-resolver.js';
 import { activateCatalogSourceGeneration, withCatalogSourceCandidate } from '../utils/catalog-generation-service.js';
-import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
+import { withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { deletePluginConfigStore } from '../utils/plugin-config.js';
 import { parseScriptTimeoutMs } from './options.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
@@ -86,9 +86,6 @@ export function effectsForPlan(plan: RecoveryPlan, pendingSourceIds: readonly st
       for (const deployment of group.preview.operationPlan?.deploymentPlans ?? []) {
         effects.push(...deploymentConfirmationEffects(deployment), ...inactiveCommandPermissionEffects(deployment));
       }
-      for (const native of group.preview.codexReconcilePlans ?? []) if (native.review.requiresConfirmation) for (const pluginId of native.review.sharedImpact.pluginIds) {
-        effects.push({ code: 'replaceSharedOutput', message: 'Replace shared native output used by other projects.', impact: 'shared', subject: { pluginId, target: 'codex', scope: child.options.scope } });
-      }
       for (const action of group.preview.operationPlan?.actions ?? []) {
         if (action.kind === 'removeOwnedArtifact') effects.push(...restorationEffects(action.permissionRemoval?.batch?.restorations),
           ...relatedProjectPermissionEffects(action.permissionRemoval?.batch), ...additionalPermissionEffects(action.permissionRemoval?.batch?.additionalImpacts));
@@ -121,7 +118,7 @@ async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[
   action: (catalog: CatalogOperationContext, candidates: Candidate[], failures: SourceFailure[], catalogReadScope: CatalogPreparationReadScope) => Promise<T>): Promise<T> {
   const config = await readCatalogSourcesConfigSnapshot(options.env);
   const state = await readCatalogGenerationState(options.env);
-  const catalogReadScope = new CatalogPreparationReadScope(options);
+  const catalogReadScope = new CatalogPreparationReadScope({ ...options, mutationToken: runtime.awHomeMutationToken });
   const catalog = await catalogReadScope.resolve({ configSnapshot: config });
   const selected = new Set<string>();
   for (const plugin of plugins) {
@@ -193,6 +190,29 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   let work: Awaited<ReturnType<typeof resolveWorkContext>>;
   try { work = await resolveWorkContext({ cwd: options.cwd, scope: options.scope as Scope | undefined, context: options.context as Scope | undefined }); }
   catch (error) { return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic(codeOf(error))] }); }
+  const execute = (token?: AwHomeMutationToken) =>
+    executePublicLifecycle(command, plugins, options, context, { work, selected, timeout, token });
+  // An explicitly confirmed install/sync has no human wait between prepare
+  // and execute. Hold the existing mutation lease from the first strong-input
+  // read, and let execution consume the sealed handle under that same lease.
+  // Unconfirmed commands and removal keep their existing review paths.
+  if (options.yes !== true || command === 'remove' || options.only) return execute();
+  try {
+    return await withAwHomeMutationLock({ env, signal: context.signal, action: execute });
+  } catch (error) {
+    return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic(codeOf(error))] });
+  }
+}
+
+async function executePublicLifecycle(
+  command: 'install' | 'remove' | 'sync', plugins: string[], options: PublicLifecycleOptions,
+  context: ReturnType<typeof createCommandExecutionContext>,
+  prepared: { work: Awaited<ReturnType<typeof resolveWorkContext>>; selected?: string[]; timeout?: number; token?: AwHomeMutationToken },
+): Promise<CommandResult<LifecycleData>> {
+  const id = `plugin.${command}`;
+  const { work, selected, timeout, token } = prepared;
+  const env = context.env;
+  const argumentsTargets = options.targets ?? options.target;
   const scope = options.scope as Scope | undefined;
   const location = { cwd: work.projectRoot ?? options.cwd, scope: scope ?? work.context, env, signal: context.signal };
   const preferences = await observePreferences(location);
@@ -227,7 +247,8 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
       reason: 'Review the listed effects, then repeat this request from the same directory with --yes to confirm.' }];
     return result;
   };
-  const runtime: RebuildCommandRuntime = { ...context, directCli: true, invocationCwd: options.cwd };
+  const runtime: RebuildCommandRuntime = { ...context, directCli: true, invocationCwd: options.cwd,
+    awHomeMutationToken: token, prepareLockedExecution: token !== undefined };
   const recovery: RecoveryOptions = { ...location, scope, context: work.context, signal: context.signal, cliVersion: options.cliVersion, targets: selected ? targets : undefined, yes: options.yes, force: options.force, keepDependencies: options.keepDependencies, scriptTimeoutMs: timeout, interactive: false };
   try {
     if (command === 'remove' && options.only === 'requirements') {
@@ -416,7 +437,10 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
         if (proposed.errors.length) return receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false }));
         if (!confirm(sourceEffects)) return withSourceFailures(confirmationRequired());
       } else {
-        preview = await prepareRecovery(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), preparedOptions, { ...runtime, catalogReadScope });
+        preview = await prepareRecovery(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), preparedOptions, { ...runtime, catalogReadScope,
+          // A temporary source candidate is not Active yet. Prepare its review first,
+          // then use a new locked preparation after its confirmed activation.
+          prepareLockedExecution: runtime.prepareLockedExecution && candidates.length === 0 });
         reviewedRoots = preview.joint?.demand.roots;
         if (preview.blockExecution) {
           const result = receiptResult(id, data, preview.receipt);
@@ -438,7 +462,7 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
       try {
         for (const candidate of candidates) {
           try {
-            const activated = await activateCatalogSourceGeneration({ ...candidate, expectedCandidate: candidate.candidate, expectedActive: candidate.previousActive, cliVersion: options.cliVersion, cwd: location.cwd, env, signal: context.signal, impactConfirmed: options.yes === true, runtime: runtime.catalogGenerationRuntime });
+            const activated = await activateCatalogSourceGeneration({ ...candidate, expectedCandidate: candidate.candidate, expectedActive: candidate.previousActive, token, cliVersion: options.cliVersion, cwd: location.cwd, env, signal: context.signal, impactConfirmed: options.yes === true, runtime: runtime.catalogGenerationRuntime });
             if (activated.activeChanged) data.changes.sources = 'changed';
           } catch (error) {
             if (command !== 'sync' || !options.refresh || recoveryInterruptionCode(error, context.signal)) throw error;

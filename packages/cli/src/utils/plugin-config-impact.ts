@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 import {
   selectPluginConfigProfile,
+  canonicalizeIdentityValue,
   NATIVE_PLATFORM_TARGETS,
   type PlatformTarget,
   supportsPlatform,
@@ -19,7 +20,9 @@ import type {
 } from '../types.js';
 import { ManagedCommandError, managedCommandDiagnostic, readManagedCommandPackage, readManagedCommandPackageView } from './managed-command-store.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
-import { assertConfigLayerWritable } from './config-platforms.js';
+import type { ApplyPluginConfigOptions } from './plugin-config-write.js';
+import { recoveryInterruptionCode } from '../recovery/interruption.js';
+import { assertConfigLayerWritable, resolveActiveConfigPlatforms } from './config-platforms.js';
 import {
   coercePluginConfigUpdates,
   readPluginConfigStore,
@@ -36,9 +39,11 @@ import {
   collectPluginConfigReferenceEvidence,
   pluginConfigHasExternalReferences,
   resolvePluginConfigReferenceContext,
+  resolvePluginConfigReferencePlugins,
   resolvePluginConfigReferenceConsumers,
   type PluginConfigReferenceBlocker,
 } from './plugin-config-references.js';
+import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
 import { getProfileRenderScopes } from '../platforms/layout.js';
 
 export type PluginConfigImpactMutation =
@@ -76,6 +81,12 @@ export interface ManagedCommandPackageDiscovery {
   errors: Array<ReturnType<typeof managedCommandDiagnostic>>;
 }
 
+export interface GenericConfigTarget {
+  pluginId: string;
+  pluginName: string;
+  scope: Scope;
+}
+
 export interface PluginConfigMutationImpact {
   impactState: 'known' | 'unknown';
   noEffectiveChange: boolean;
@@ -92,6 +103,22 @@ export interface PluginConfigMutationImpact {
   commandDiscoveryErrors: ManagedCommandPackageDiscovery['errors'];
   referenceBlockers?: PluginConfigReferenceBlocker[];
   referenceWarnings?: string[];
+  /** A broken old profile cannot certify a command-only update. */
+  invalidBefore?: boolean;
+  affectedGenericTargets: readonly GenericConfigTarget[];
+}
+
+/** Only scripts in the actual execution closure can require confirmation. */
+export function pluginClosureMayRunPreApply(plugin: PluginMeta, referencePlugins: readonly PluginMeta[]): boolean {
+  if (plugin.manifest.scripts?.preApply) return true;
+  if (!plugin.manifest.dependencies?.length) return false;
+  try {
+    return resolvePluginMetaDependencyClosure(referencePlugins, [plugin.manifest.name])
+      .some((provider) => provider.manifest.scripts?.preApply !== undefined);
+  } catch {
+    // An incomplete dependency graph is not evidence that no provider has a hook.
+    return true;
+  }
 }
 
 /** Config apply can refresh a shared package even without a visible platform deployment. */
@@ -102,11 +129,12 @@ export async function discoverPluginConfigManagedCommandPackages(options: {
   env: NodeJS.ProcessEnv;
   platformTargets?: readonly ReceiptTargetIdentity[];
   referencePlugins?: readonly PluginMeta[];
+  consumers?: readonly PluginMeta[];
 }): Promise<ManagedCommandPackageDiscovery> {
-  let plugins: PluginMeta[];
+  let plugins: readonly PluginMeta[];
   const errors: ManagedCommandPackageDiscovery['errors'] = [];
   try {
-    plugins = await resolvePluginConfigReferenceConsumers({ plugin: options.plugin, env: options.env,
+    plugins = options.consumers ?? await resolvePluginConfigReferenceConsumers({ plugin: options.plugin, env: options.env,
       plugins: options.referencePlugins });
   } catch {
     plugins = [options.plugin];
@@ -255,6 +283,7 @@ function unknownImpact(options: {
   plugin: PluginMeta;
   scope: Scope;
   visibleTargets: readonly ReceiptTargetIdentity[];
+  visibleGenericTargets: readonly GenericConfigTarget[];
   storeChanged: boolean;
   changedKeys: string[];
   updatedKeys: string[];
@@ -283,6 +312,9 @@ function unknownImpact(options: {
     removedKeys: options.removedKeys,
     staleRemovedKeys: options.staleRemovedKeys,
     affectedTargets,
+    affectedGenericTargets: [...new Map(options.visibleGenericTargets.map((target) => [
+      `${target.pluginId}\0${target.scope}`, target,
+    ])).values()],
     sharedNativeRenderUnits: [...sharedNativeRenderUnits.values()],
     commandPackages: options.commands.packages,
     affectedCommandPackages: options.commands.packages,
@@ -292,8 +324,8 @@ function unknownImpact(options: {
 
 export async function analyzePluginConfigMutationImpact(options: {
   plugin: PluginMeta; scope: Scope; context?: Scope; platform?: PlatformTarget; cwd: string; env?: NodeJS.ProcessEnv;
-  visibleTargets: readonly ReceiptTargetIdentity[]; mutation: PluginConfigImpactMutation;
-  commandDiscovery?: ManagedCommandPackageDiscovery; referencePlugins?: readonly PluginMeta[];
+  visibleTargets: readonly ReceiptTargetIdentity[]; visibleGenericTargets?: readonly GenericConfigTarget[]; mutation: PluginConfigImpactMutation;
+  commandDiscovery?: ManagedCommandPackageDiscovery; referencePlugins?: readonly PluginMeta[]; consumers?: readonly PluginMeta[];
 }): Promise<PluginConfigMutationImpact> {
   options = { ...options, scope: options.context ?? options.scope };
   const preferences = await observePreferences(options);
@@ -335,7 +367,7 @@ export async function analyzePluginConfigMutationImpact(options: {
     return { impactState: unconfirmedReset ? 'unknown' : 'known', noEffectiveChange: !unconfirmedReset, storeChanged,
       storeDigest: `sha256:${crypto.createHash('sha256').update(JSON.stringify({ stores: digestStores(stores),
         platform: options.platform ?? null, preferences: preferenceEvidence })).digest('hex')}`,
-      changedKeys, updatedKeys, removedKeys, staleRemovedKeys, affectedTargets: [], sharedNativeRenderUnits: [],
+      changedKeys, updatedKeys, removedKeys, staleRemovedKeys, affectedTargets: [], affectedGenericTargets: [], sharedNativeRenderUnits: [],
       commandPackages: options.commandDiscovery?.packages ?? [], affectedCommandPackages: [], commandDiscoveryErrors: [],
       ...(unconfirmedReset ? { referenceWarnings: ['Deployment preferences are unavailable. Reset will clear the selected layer without checking active configuration references.'] } : {}) };
   }
@@ -346,28 +378,36 @@ export async function analyzePluginConfigMutationImpact(options: {
     && preferences.state === 'valid' && preferences.value.targets.includes(target.platform)
     && !preferences.value.exclusions.some((entry) => entry.target === target.platform
       && entry.plugin === (target.pluginId ?? (options.plugin.sourceId ? `${options.plugin.sourceId}/${target.pluginName}` : target.pluginName))));
+  const visibleGenericTargets = (options.visibleGenericTargets ?? []).filter((target) => (!options.platform || options.platform === 'generic')
+    && (options.scope === 'project' || target.scope === 'user')
+    && preferences.state === 'valid' && preferences.value.targets.includes('generic')
+    && !preferences.value.exclusions.some((entry) => entry.target === 'generic' && entry.plugin === target.pluginId));
   const selectedCommands = { ...commands, packages: commands.packages.filter((target) => !options.platform
     || target.runtimeConfigKeys.length > 0) };
-  let plugins: PluginMeta[];
+  let plugins: readonly PluginMeta[];
   let currentReferences: unknown;
+  let referencePlugins = options.referencePlugins;
+  let referencesUnavailable = false;
   try {
-    plugins = await resolvePluginConfigReferenceConsumers({ plugin: options.plugin, env: options.env, plugins: options.referencePlugins, preferences });
+    referencePlugins ??= await resolvePluginConfigReferencePlugins({ ...identity, env: options.env });
+    plugins = options.consumers ?? await resolvePluginConfigReferenceConsumers({ plugin: options.plugin, env: options.env, plugins: referencePlugins, preferences });
     const profiles = plugins.flatMap((plugin) => configValidationProfiles(plugin, preferences)
       .filter((platform) => !options.platform || platform === options.platform)
       .map((platform) => ({ pluginName: plugin.manifest.name, scope: options.scope, platform })));
-    currentReferences = await collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins,
+    currentReferences = await collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
       profiles, cwd: options.cwd, env: options.env });
   } catch {
     plugins = [options.plugin];
     currentReferences = { sourceUnavailable: true };
+    referencesUnavailable = true;
   }
   const currentStoreDigest = `sha256:${crypto.createHash('sha256').update(JSON.stringify({ stores: digestStores(stores),
     platform: options.platform ?? null, preferences: preferenceEvidence, references: currentReferences })).digest('hex')}`;
   if (!schema || user.state === 'invalid') return { ...unknownImpact({ ...options, commands: selectedCommands, stores,
-    visibleTargets, storeChanged, changedKeys, updatedKeys, removedKeys, staleRemovedKeys, plugins }), storeDigest: currentStoreDigest };
+    visibleTargets, visibleGenericTargets, storeChanged, changedKeys, updatedKeys, removedKeys, staleRemovedKeys, plugins }), storeDigest: currentStoreDigest };
   if (!storeChanged) return { impactState: commands.errors.length ? 'unknown' : 'known', noEffectiveChange: true,
     storeChanged: false, storeDigest: currentStoreDigest, changedKeys: [], updatedKeys: [], removedKeys: [], staleRemovedKeys: [],
-    affectedTargets: [], sharedNativeRenderUnits: [], commandPackages: selectedCommands.packages, affectedCommandPackages: [], commandDiscoveryErrors: commands.errors };
+    affectedTargets: [], affectedGenericTargets: [], sharedNativeRenderUnits: [], commandPackages: selectedCommands.packages, affectedCommandPackages: [], commandDiscoveryErrors: commands.errors };
   const values = options.mutation.kind === 'reset' ? {} : { ...user.values };
   if (options.mutation.kind === 'patch') {
     for (const key of requestedRemoveKeys) delete values[key];
@@ -380,7 +420,8 @@ export async function analyzePluginConfigMutationImpact(options: {
     ...referenceImpact.blockedReferences,
     ...referenceImpact.unreadableConsumers.map((location) => ({ kind: 'unreadable' as const, location })),
   ];
-  const referenceWarnings: string[] = [];
+  const referenceWarnings: string[] = referencesUnavailable ? ['Configuration reference impact is unknown.'] : [];
+  let invalidBefore = false;
   const resolved = new Map<string, { before: ResolvedEffectivePluginConfig; after: ResolvedEffectivePluginConfig }>();
   const resolveProfile = async (platform?: PlatformTarget) => {
     const key = platform ?? 'common';
@@ -393,6 +434,7 @@ export async function analyzePluginConfigMutationImpact(options: {
       platform, targetScope: options.scope, projectRoot: options.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: candidate,
       referenceContext: references?.context });
     const [before, after] = await Promise.all([resolve(stores), resolve(afterStores)]);
+    invalidBefore ||= before.issues.length > 0;
     const pair = { before, after }; resolved.set(key, pair); return pair;
   };
   const consumerPair = (pluginName: string, platform?: PlatformTarget) => pluginName === options.plugin.manifest.name
@@ -408,7 +450,7 @@ export async function analyzePluginConfigMutationImpact(options: {
       if (!configValidationProfiles(plugin, preferences).includes(target.platform)) continue;
       const pair = await consumerPair(target.pluginName, target.platform);
       let affected = !pair?.before || !pair.after;
-      if (pair?.before && pair.after && (plugin.manifest.scripts?.preApply || plugin.manifest.dependencies?.length)) {
+      if (pair?.before && pair.after && pluginClosureMayRunPreApply(plugin, referencePlugins ?? [])) {
         affected ||= !configValuesEqual(pair.before.values, pair.after.values);
       }
       for (const consumer of targetConfigConsumers(plugin, target)) {
@@ -418,6 +460,19 @@ export async function analyzePluginConfigMutationImpact(options: {
         affected = true; addSharedNativeConsumer(sharedNativeRenderUnits, consumer);
       }
       if (affected) affectedTargets.push(target);
+    }
+    const affectedGenericTargets: GenericConfigTarget[] = [];
+    for (const target of visibleGenericTargets) {
+      const plugin = allPlugins.get(target.pluginName);
+      if (!plugin?.manifest.config || !configValidationProfiles(plugin, preferences).includes('generic')) continue;
+      const pair = await consumerPair(target.pluginName, 'generic');
+      const artifacts = plugin.manifest.artifacts;
+      const keys = artifacts && (!artifacts.scopes || artifacts.scopes.includes(target.scope))
+        ? getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, 'generic'), artifacts.configKeys) : [];
+      if (!pair?.before || !pair.after || !rendererProjectionEqual(pair.before, pair.after, keys)
+        || pluginClosureMayRunPreApply(plugin, referencePlugins ?? []) && !configValuesEqual(pair.before.values, pair.after.values)) {
+        affectedGenericTargets.push(target);
+      }
     }
     for (const target of selectedCommands.packages) {
       const plugin = allPlugins.get(target.producer.pluginName);
@@ -450,15 +505,139 @@ export async function analyzePluginConfigMutationImpact(options: {
     }
     const storeDigest = `sha256:${crypto.createHash('sha256').update(JSON.stringify({ stores: digestStores(stores),
       platform: options.platform ?? null, preferences: preferenceEvidence, references: currentReferences, mutationReferences: referenceImpact.evidence })).digest('hex')}`;
-    return { impactState: commands.errors.length || referenceWarnings.length ? 'unknown' : 'known',
-      noEffectiveChange: !affectedTargets.length && !affectedCommandPackages.length && !commands.errors.length,
+    if (commands.errors.length || referenceWarnings.length
+      || referenceImpact.consumers.some(({ before, after }) => !before || !after)) {
+      return { ...unknownImpact({ ...options, visibleTargets, visibleGenericTargets, commands: selectedCommands, stores, storeChanged,
+        changedKeys, updatedKeys, removedKeys, staleRemovedKeys, plugins: [...allPlugins.values()] }),
+        storeDigest, affectedCommandPackages, invalidBefore: invalidBefore || referenceImpact.consumers.some(({ before }) => Boolean(before?.issues.length)),
+        referenceWarnings, referenceBlockers };
+    }
+    return { impactState: 'known',
+      invalidBefore: invalidBefore || referenceImpact.consumers.some(({ before }) => Boolean(before?.issues.length)),
+      affectedGenericTargets, noEffectiveChange: !affectedTargets.length && !affectedGenericTargets.length && !affectedCommandPackages.length && !commands.errors.length && !referenceWarnings.length,
       storeChanged, storeDigest, changedKeys, updatedKeys, removedKeys, staleRemovedKeys, affectedTargets: dedupeTargets(affectedTargets),
       sharedNativeRenderUnits: [...sharedNativeRenderUnits.values()], commandPackages: selectedCommands.packages,
       affectedCommandPackages, commandDiscoveryErrors: commands.errors, referenceWarnings,
       referenceBlockers };
   } catch {
-    return { ...unknownImpact({ ...options, visibleTargets, commands: selectedCommands, stores, storeChanged,
+    return { ...unknownImpact({ ...options, visibleTargets, visibleGenericTargets, commands: selectedCommands, stores, storeChanged,
       changedKeys, updatedKeys, removedKeys, staleRemovedKeys, plugins: [...allPlugins.values()] }), storeDigest: currentStoreDigest, referenceWarnings,
       referenceBlockers };
   }
+}
+
+export interface ConfigMutationApplySelection {
+  candidateDigest: string;
+  referencePlugins: readonly PluginMeta[];
+  consumers: readonly PluginMeta[];
+  impact: PluginConfigMutationImpact;
+  applyTargets?: ReceiptTargetIdentity[];
+  applyGenericTargets?: readonly GenericConfigTarget[];
+  applyCommandPackages: string[];
+  commandOnly: boolean;
+  allNativeTargetsLive?: boolean;
+  skipReason?: 'noVisibleTarget' | 'noEffectiveConfigChange';
+}
+
+/** A candidate may bypass native observation only if every enabled product and config consumer is accounted for. */
+function proveCommandOnlyConfigImpact(impact: PluginConfigMutationImpact, plugin: PluginMeta,
+  consumers: readonly PluginMeta[], referencePlugins: readonly PluginMeta[]): boolean {
+  if (impact.impactState !== 'known' || impact.invalidBefore || impact.referenceBlockers?.length
+    || impact.affectedTargets.length || impact.affectedGenericTargets.length || !impact.affectedCommandPackages.length) return false;
+  // A package whose providers need host checks must stay in the joint dependency execution plan.
+  return consumers.every((entry) => !pluginClosureMayRunPreApply(entry, referencePlugins))
+    && impact.affectedCommandPackages.every((target) => {
+      const owner = consumers.find((entry) => entry.manifest.name === target.producer.pluginName);
+      return owner && !owner.manifest.dependencies?.length && owner.manifest.command?.mode === 'static'
+        && target.declared && target.installed && target.runtimeConfigKeys.length > 0;
+    }) && impact.affectedCommandPackages.some((target) => target.producer.pluginName === plugin.manifest.name
+      && impact.changedKeys.every((key) => target.runtimeConfigKeys.includes(key)));
+}
+
+export async function projectConfigMutation(options: ApplyPluginConfigOptions, mutation: PluginConfigImpactMutation) {
+  const scope = options.context ?? options.scope;
+  const referencePlugins = await resolvePluginConfigReferencePlugins({ sourceId: options.plugin.sourceId,
+    sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity,
+    env: options.env, plugins: options.rebuildRuntime?.referencePlugins, operationContext: options.rebuildRuntime?.catalogOperationContext });
+  const preferences = await observePreferences(options);
+  const consumers = await resolvePluginConfigReferenceConsumers({ ...options, plugins: referencePlugins, preferences });
+  const possible: ReceiptTargetIdentity[] = [];
+  const generic: GenericConfigTarget[] = [];
+  for (const plugin of consumers) {
+    const pluginName = plugin.manifest.name;
+    const pluginId = plugin.pluginId ?? pluginName;
+    for (const platform of resolveActiveConfigPlatforms(pluginId, plugin.manifest, preferences)) {
+      if (options.platform && options.platform !== platform || options.targets && !options.targets.includes(platform)) continue;
+      for (const currentScope of scope === 'user' ? ['user'] as const : ['user', 'project'] as const) {
+        if (platform === 'generic') generic.push({ pluginName, pluginId, scope: currentScope });
+        else possible.push({ pluginName, pluginId, platform, scope: currentScope });
+      }
+    }
+  }
+  const commands = await discoverPluginConfigManagedCommandPackages({ ...options, scope, env: options.env ?? process.env, referencePlugins, consumers });
+  const impact = await analyzePluginConfigMutationImpact({ ...options, scope, mutation, referencePlugins, consumers, commandDiscovery: commands,
+    visibleTargets: possible, visibleGenericTargets: generic });
+  const applyCommandPackages = impact.affectedCommandPackages.filter((item) => !options.applyCommandPackages
+    || options.applyCommandPackages.includes(item.packageId)).map((item) => item.packageId);
+  const candidateDigest = crypto.createHash('sha256').update(canonicalizeIdentityValue({
+    mutation, scope, platform: options.platform, pluginId: options.plugin.pluginId, source: options.plugin.sourceIdentity,
+    store: impact.storeDigest, affected: impact.affectedTargets, generic: impact.affectedGenericTargets,
+    applyCommandPackages, impactState: impact.impactState, invalidBefore: impact.invalidBefore,
+  })).digest('hex');
+  return { selection: { referencePlugins, consumers, impact, applyCommandPackages, candidateDigest, commandOnly: false }, possible, generic, commands };
+}
+
+export async function selectConfigMutationApply(options: ApplyPluginConfigOptions, mutation: PluginConfigImpactMutation,
+  allowCommandOnly = true): Promise<ConfigMutationApplySelection> {
+  const scope = options.context ?? options.scope;
+  const { selection, possible, generic, commands } = await projectConfigMutation(options, mutation);
+  const { referencePlugins, consumers, impact, applyCommandPackages } = selection;
+  if (!impact.storeChanged) return { ...selection, applyTargets: [], applyGenericTargets: [], skipReason: 'noEffectiveConfigChange' };
+  if (allowCommandOnly && proveCommandOnlyConfigImpact(impact, options.plugin, consumers, referencePlugins)) {
+    return { ...selection, commandOnly: true, applyTargets: [], applyGenericTargets: [] };
+  }
+  const { readRecoveryStatus } = await import('../recovery/status.js');
+  const status = await readRecoveryStatus({ ...options, scope, context: scope, plugins: consumers.map((entry) => entry.pluginId ?? entry.manifest.name),
+    targets: options.platform ? [options.platform] : options.targets, signal: options.rebuildRuntime?.signal,
+    catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
+    nativeCliRunner: options.nativeCliRunner ?? options.rebuildRuntime?.nativeCliRunner }).catch((error: unknown) => {
+    if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal)) throw error;
+    return undefined;
+  });
+  if ((!status || status.coverage.requestComplete === false || status.inventory === null)
+    && impact.impactState === 'known' && impact.noEffectiveChange && !impact.referenceBlockers?.length) {
+    // An incomplete host inventory cannot prove absence, but it cannot turn a
+    // mutation with no affected consumer into authorization to refresh unrelated
+    // output. This includes repairing an invalid, unused configuration field.
+    return { ...selection, applyTargets: [], applyGenericTargets: [], skipReason: 'noEffectiveConfigChange' };
+  }
+  if (!status) {
+    if (consumers.some((entry) => pluginClosureMayRunPreApply(entry, referencePlugins))) throw Object.assign(
+      new Error('The preApply authorization scope cannot be resolved for the affected outputs.'), { code: 'sourceUnavailable' });
+    return selection;
+  }
+  if (status.coverage.requestComplete === false || status.inventory === null) return selection;
+  const positions = [...status.existingTargets ?? [], ...status.inventory?.flatMap((row) => row.targetResults) ?? []]
+    .filter((target) => !('satisfaction' in target) || !['unsupported', 'excluded'].includes(target.satisfaction ?? ''));
+  const visible = (id: string | undefined, platform: PlatformTarget, targetScope: Scope) =>
+    positions.some((target) => target.pluginId === id && target.agent === platform && target.scope === targetScope);
+  // A changed standalone package may also have a live host. That host's providers
+  // must finish before the joint executor publishes the package.
+  const packageHosts = possible.filter((target) => impact.affectedCommandPackages.some((entry) =>
+    entry.producer.pluginName === target.pluginName && entry.runtimeConfigPlatforms.includes(target.platform)
+    && consumers.some((owner) => owner.manifest.name === target.pluginName && owner.manifest.dependencies?.length)));
+  const applyTargets = dedupeTargets([...impact.affectedTargets, ...packageHosts])
+    .filter((target) => visible(target.pluginId, target.platform, target.scope)
+      && (!options.applyTargets || options.applyTargets.some((selected) => selected.pluginName === target.pluginName
+        && selected.platform === target.platform && selected.scope === target.scope)));
+  const applyGenericTargets = impact.affectedGenericTargets
+    .filter((target) => visible(target.pluginId, 'generic', target.scope));
+  const hasVisible = possible.some((target) => visible(target.pluginId, target.platform, target.scope))
+    || generic.some((target) => visible(target.pluginId, 'generic', target.scope));
+  const allNativeTargetsLive = applyTargets.every((target) => status.existingTargets?.some((existing) =>
+    existing.pluginId === target.pluginId && existing.agent === target.platform && existing.scope === target.scope));
+  return { ...selection, applyTargets, applyGenericTargets, allNativeTargetsLive,
+    ...(!hasVisible && !commands.packages.length && !commands.errors.length ? { skipReason: 'noVisibleTarget' as const }
+      : !applyTargets.length && !applyGenericTargets.length && !applyCommandPackages.length && impact.impactState === 'known'
+        ? { skipReason: 'noEffectiveConfigChange' as const } : {}) };
 }

@@ -8,6 +8,8 @@ import {
 } from '@lesliechan721/aw-plugin-core';
 
 import { CURRENT_CATALOG_MANIFEST_FILE } from '../constants.js';
+import type { DebugLogger } from '../output/model.js';
+import { measureCatalogPerformanceStage } from './catalog-performance.js';
 import type { CatalogManifestV7 } from '../types.js';
 import { calculateFileDigest } from './bundle-integrity.js';
 
@@ -30,13 +32,15 @@ async function withManifestDigest<T extends Omit<CatalogSnapshotValidation, 'man
 }
 
 export async function readCatalogSnapshotTransport(rootDir: string): Promise<CatalogSnapshotValidation & {
-  validateEntries(pluginNames?: readonly string[]): Promise<void>;
+  validateEntries: Awaited<ReturnType<typeof readCoreCatalogSnapshotTransport>>['validateEntries'];
+  invalidateEntryReads: Awaited<ReturnType<typeof readCoreCatalogSnapshotTransport>>['invalidateEntryReads'];
 }> {
   return withManifestDigest(await readCoreCatalogSnapshotTransport(rootDir));
 }
 
-export async function validateCatalogSnapshotTransport(rootDir: string): Promise<CatalogSnapshotValidation> {
-  return withManifestDigest(await validateCoreCatalogSnapshotTransport(rootDir));
+export async function validateCatalogSnapshotTransport(rootDir: string, debugLogger?: DebugLogger): Promise<CatalogSnapshotValidation> {
+  return measureCatalogPerformanceStage(debugLogger, 'catalog.transport.validate', async () =>
+    withManifestDigest(await validateCoreCatalogSnapshotTransport(rootDir)));
 }
 
 export async function validateCatalogSnapshotComplete(rootDir: string): Promise<CatalogSnapshotValidation> {

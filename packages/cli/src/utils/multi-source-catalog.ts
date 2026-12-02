@@ -15,7 +15,7 @@ import {
   readCatalogSourcesConfigSnapshot,
   type CatalogSourcesConfigSnapshot,
 } from './catalog-sources.js';
-import { checkAwCapabilitySupport, ensurePluginName, readPluginManifest } from './manifest.js';
+import { checkAwCapabilitySupport, ensurePluginName } from './manifest.js';
 import { canonicalizePathThroughExistingAncestor } from './state-paths.js';
 import { validateCatalogSnapshotTransport } from './catalog-snapshot.js';
 import {
@@ -25,7 +25,7 @@ import {
 import {
   resolvePartialCatalogOperationContext,
   type CatalogOperationContext,
-  type CatalogPreparationReadScope,
+  CatalogPreparationReadScope,
 } from './catalog-operation-context.js';
 
 export interface ParsedPluginId {
@@ -439,10 +439,7 @@ export async function withResolvedCatalogPlugin<T>(
         support.missing,
       );
     }
-    const plugin = await readPluginManifest(
-      path.join(source.rootDir, 'plugins', selector.pluginName),
-      { mode: 'bundle' },
-    );
+    const plugin = await CatalogPreparationReadScope.readManifest(options.catalogReadScope, source, selector.pluginName);
     plugin.sourceId = source.sourceId;
     plugin.sourceIdentity = source.sourceIdentity;
     plugin.catalogLogicalIdentity = source.logicalIdentity;

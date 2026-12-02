@@ -11,7 +11,10 @@ import { applyPluginConfig, applyPluginConfigWrite, disposePluginConfigApply, pr
 import { patchPluginConfigStore, readPluginConfigStore, resolveConfigRead,
   resolvePluginConfigStorePath, setAtomicConfigBeforeRenameHookForTests, toCliConfigPromptSchema,
   writePluginConfigStore } from '../../src/utils/plugin-config.js';
-import { analyzePluginConfigMutationImpact } from '../../src/utils/plugin-config-impact.js';
+import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import * as materialization from '../../src/utils/managed-command-materialization.js';
+import { preparePublicConfigConfirmation } from '../../src/commands/public-config-confirmation.js';
+import { analyzePluginConfigMutationImpact, pluginClosureMayRunPreApply } from '../../src/utils/plugin-config-impact.js';
 import { prepareManagedCommandPackage, publishPreparedManagedCommandPackage } from '../../src/utils/managed-command-materialization.js';
 import { readManagedCommandPackage } from '../../src/utils/managed-command-store.js';
 import { readManagedCommandRuntimeConfigSnapshot } from '../../src/utils/managed-command-snapshots.js';
@@ -163,6 +166,34 @@ describe('configuration saves and explicit apply', () => {
     expect(impact.sharedNativeRenderUnits).toEqual([{ pluginName: 'demo', platform, renderScope: 'user',
       configKeys: ['mode'], dynamicComponents: true }]);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  // Test Value Gate: unrelated scripts cannot turn a runtime setting into a native deployment,
+  // but the same change must be authorized when a transitive provider declares preApply.
+  it('limits preApply impact to the actual transitive dependency closure', async () => {
+    const f = fixture();
+    await setTargets(f.store, ['codex']);
+    const dependency = (name: string, dependencies: string[] = []): PluginMeta => ({ ...f.plugin,
+      pluginId: `team/${name}`, manifest: { ...f.plugin.manifest, name, dependencies } });
+    const root = dependency('demo', ['middle']);
+    const leaf = dependency('leaf');
+    const unrelated = dependency('unrelated');
+    unrelated.manifest.scripts = { preApply: { path: './hook.mjs' } };
+    const referencePlugins = [root, dependency('middle', ['leaf']), leaf, unrelated];
+    const target = { pluginName: 'demo', pluginId: 'team/demo', platform: 'codex' as const, scope: 'user' as const };
+    const options = { ...f.options, plugin: root, visibleTargets: [target], referencePlugins,
+      mutation: { kind: 'patch' as const, updates: { mode: 'next' } }, commandDiscovery: { packages: [], errors: [] } };
+    expect((await analyzePluginConfigMutationImpact(options)).affectedTargets).toEqual([]);
+    leaf.manifest.scripts = unrelated.manifest.scripts;
+    expect((await analyzePluginConfigMutationImpact(options)).affectedTargets).toEqual([target]);
+  });
+
+  // Test Value Gate: an unavailable dependency graph cannot prove that an apply is script-free.
+  it('conservatively classifies an incomplete preApply dependency closure', () => {
+    const { plugin } = fixture();
+    plugin.manifest.dependencies = ['provider'];
+    expect(pluginClosureMayRunPreApply(plugin, [])).toBe(true);
+    expect(pluginClosureMayRunPreApply(plugin, [plugin])).toBe(true);
   });
 
   // Test Value Gate: two Native platforms must not be widened into the Codex/Claude shorthand while preparing preApply authorization.
@@ -453,6 +484,55 @@ describe('existing command package apply', () => {
     });
     expect(await f.countRenders()).toBe(renders);
     expect((await f.installed()).record.routes.subcommands[0]?.entry).toBe('safe.mjs');
+  });
+
+  // Test Value Gate: even unchanged package bytes cannot authorize a different proposed value
+  // or a write made against a different configuration document.
+  it('binds a reviewed command-only mutation to its candidate and previous config bytes', async () => {
+    const f = await packageFixture('static');
+    await f.sync();
+    const request = { updates: { runtime: 'reviewed' } };
+    const reviewed = await preparePublicConfigConfirmation({ ...f.options, yes: true, mutation: { kind: 'patch', ...request } });
+    expect(reviewed.selection?.commandOnly).toBe(true);
+    const apply = { ...f.options, apply: true, reviewedSelection: reviewed.selection,
+      expectedCommandPackageEvidence: reviewed.commandPackageEvidence };
+    await expect(applyPluginConfigWrite({ ...apply, request: { updates: { runtime: 'different' } } }))
+      .rejects.toMatchObject({ code: 'operationReviewStale' });
+    expect((await readPluginConfigStore(f.store)).exists).toBe(false);
+    await patchPluginConfigStore({ ...f.store, updates: { unrelated: 'new edit' } });
+    await expect(applyPluginConfigWrite({ ...apply, request })).rejects.toMatchObject({ code: 'operationReviewStale' });
+    expect((await readPluginConfigStore(f.store)).values).toEqual({ unrelated: 'new edit' });
+    expect(await f.values('codex')).toEqual({ runtime: 'default' });
+  });
+
+  // Test Value Gate: same-lock confirmation and publication should stage exactly one package,
+  // while a modified staged file must still fail before any config write.
+  it.each([false, true])('verifies and consumes a single locked package candidate (damaged=%s)', async (damaged) => {
+    const f = await packageFixture('static');
+    await f.sync();
+    const stage = vi.spyOn(materialization, 'prepareManagedCommandPackage');
+    try {
+      await withAwHomeMutationLock({ env: f.env, action: async (token) => {
+        const request = { updates: { runtime: 'reviewed' } };
+        const reviewed = await preparePublicConfigConfirmation({ ...f.options, yes: true, awHomeMutationToken: token,
+          mutation: { kind: 'patch', ...request } });
+        const candidate = reviewed.lockedCommands?.entries[0]?.candidate;
+        expect(candidate).toBeDefined();
+        if (damaged) await fs.appendFile(path.join(candidate!.resourceRoot, 'safe.mjs'), '\n// changed after Review');
+        const write = applyPluginConfigWrite({ ...f.options, request, apply: true, awHomeMutationToken: token,
+          reviewedSelection: reviewed.selection, lockedCommands: reviewed.lockedCommands,
+          expectedCommandPackageEvidence: reviewed.commandPackageEvidence });
+        if (damaged) {
+          await expect(write).rejects.toMatchObject({ code: 'operationReviewStale' });
+          expect((await readPluginConfigStore(f.store)).exists).toBe(false);
+          expect(await f.values('codex')).toEqual({ runtime: 'default' });
+        } else {
+          await expect(write).resolves.toMatchObject({ configWrite: 'succeeded', apply: { state: 'succeeded' } });
+          expect(await f.values('codex')).toEqual({ runtime: 'reviewed' });
+        }
+      } });
+      expect(stage).toHaveBeenCalledTimes(1);
+    } finally { stage.mockRestore(); }
   });
 
   // Test Value Gate: a disappeared reviewed package must block a combined mutation before the Store commit.

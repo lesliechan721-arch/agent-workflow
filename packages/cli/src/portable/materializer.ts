@@ -29,7 +29,6 @@ import { getAuthoringPlatformCapabilities } from '../review/platform-profile.js'
 import { resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js';
 import {
   checkAwCapabilitySupport,
-  readPluginManifest,
 } from '../utils/manifest.js';
 import { parsePluginId, withResolvedCatalogPlugin } from '../utils/multi-source-catalog.js';
 import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
@@ -75,6 +74,7 @@ export interface MaterializePortableSkillsOptions {
   selectedSkills?: readonly string[];
   includeComponentGaps?: boolean;
   preparedResults?: PreparedArtifactRenderResults;
+  onScriptExecuted?: () => void;
 }
 
 export interface MaterializedPortableSkills {
@@ -98,6 +98,7 @@ export interface MaterializedPortableSkills {
 export interface MaterializePortableSkillsFromCatalogOptions {
   includeComponentGaps?: boolean;
   preparedResults?: PreparedArtifactRenderResults;
+  onScriptExecuted?: () => void;
   selector: string;
   platform: PlatformTarget;
   scope: Scope;
@@ -225,6 +226,7 @@ async function materializePluginCandidates(options: {
   selectedSkills?: ReadonlySet<string>;
   includeComponentGaps?: boolean;
   preparedResults?: PreparedArtifactRenderResults;
+  onScriptExecuted?: () => void;
   recordConfigDigest: (pluginId: string, configDigest: string) => void;
   recordPreparation: (preparation: ComponentPreparationBinding[]) => void;
 }): Promise<CandidateTree[]> {
@@ -308,10 +310,8 @@ async function resolvePortableCatalogPlugins(options: {
   const closureNames = resolvePortableCatalogClosureEntries(options.source, options.requestedPlugin.manifest.name)
     .map((entry) => entry.name);
   await CatalogPreparationReadScope.validateEntries(options.catalogReadScope, options.source, closureNames);
-  const plugins = await Promise.all(closureNames.map((name) => readPluginManifest(
-    path.join(options.source.rootDir, 'plugins', name),
-    { mode: 'bundle' },
-  )));
+  const plugins = await Promise.all(closureNames.map((name) =>
+    CatalogPreparationReadScope.readManifest(options.catalogReadScope, options.source, name)));
   return bindPortableCatalogPlugins(options.source, plugins);
 }
 
@@ -452,7 +452,7 @@ export async function materializePortableSkillsFromCatalog(
           signal: options.signal,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps,
-          preparedResults: options.preparedResults,
+          preparedResults: options.preparedResults, onScriptExecuted: options.onScriptExecuted,
         });
         return {
           pluginId: materialized.pluginId,
@@ -549,7 +549,7 @@ export async function materializePortableSkills(
           signal: options.signal,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps,
-          preparedResults: options.preparedResults,
+          preparedResults: options.preparedResults, onScriptExecuted: options.onScriptExecuted,
           profileConfig: profileConfigs.find((entry) => entry.plugin.manifest.name === plugin.manifest.name)!.config,
           ...(selectedSkills ? { selectedSkills } : {}),
           recordConfigDigest: (id, configDigest) => configDigests.push([id, configDigest]),

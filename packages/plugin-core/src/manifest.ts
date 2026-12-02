@@ -1,6 +1,7 @@
-import { Ajv2020, type ErrorObject, type ValidateFunction } from 'ajv/dist/2020.js'
+import type { ErrorObject, ValidateFunction } from 'ajv/dist/2020.js'
 
 import schema from '../schemas/plugin-manifest-v4.json' with { type: 'json' }
+import { getSchemaAjv } from './schema-validation.js'
 import type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
 
 export type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
@@ -12,11 +13,7 @@ export const SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION = 26
 let manifestValidator: ValidateFunction<PluginManifestSourceV4> | undefined
 
 function getManifestValidator(): ValidateFunction<PluginManifestSourceV4> {
-  return manifestValidator ??= new Ajv2020({
-    allErrors: true,
-    strict: true,
-    inlineRefs: false,
-  }).compile<PluginManifestSourceV4>(schema)
+  return manifestValidator ??= getSchemaAjv().getSchema<PluginManifestSourceV4>(schema.$id)!
 }
 
 export class PluginManifestStructureError extends Error {

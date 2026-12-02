@@ -116,6 +116,35 @@ describe('public plugin lifecycle', () => {
     await fs.chmod(path.join(bin, process.platform === 'win32' ? 'pi.exe' : 'pi'), 0o755);
     isolation.env.PATH = `${bin}${path.delimiter}${isolation.env.PATH ?? ''}`;
   });
+  it('prepares a confirmed public sync under one lock without rebuilding the approved native targets', async () => {
+    const { location } = await fixture({ targets: ['pi'], platforms: ['pi'] });
+    const installed = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true });
+    expect(installed.status, JSON.stringify(installed)).toBe('success');
+    const stages: string[] = [];
+    let finalRead = false;
+    let finalLists = 0;
+    const synced = await runPublicLifecycle('sync', ['team/demo'], { ...location, yes: true }, {
+      nativeCliRunner: async (invocation) => {
+        if (finalRead && invocation.args[0] === 'list') finalLists++;
+        return piRunner(invocation);
+      },
+      debugLogger: { log(event) {
+        if (event.data?.name === 'recovery.status' && event.data.phase === 'start') finalRead = true;
+        if (event.type === 'performance:stage' && event.data?.phase === 'success'
+          && typeof event.data.name === 'string') stages.push(event.data.name);
+      } },
+    });
+    expect(synced.status, JSON.stringify(synced)).toBe('success');
+    expect(synced.data.targetResults).toContainEqual(expect.objectContaining({
+      pluginId: 'team/demo', target: 'pi', scope: 'project', execution: 'no-op', content: 'satisfied',
+    }));
+    expect(stages.filter((name) => name === 'recovery.plan')).toHaveLength(1);
+    expect(stages).not.toContain('recovery.locked.recheck');
+    expect(stages.filter((name) => name === 'target.build')).toHaveLength(1);
+    expect(finalRead).toBe(true);
+    expect(finalLists).toBe(0);
+  });
+
   it('publishes a manual Skill and reports the invocation limit in text and the v2 receipt', async () => {
     const { location, output } = await fixture({ targets: ['generic'], platforms: ['generic'], manualSkill: true });
     const installed = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes'], location);
@@ -202,10 +231,10 @@ describe('public plugin lifecycle', () => {
     } finally { clearTimeout(timer); gate.resolve(); parallelism.mockRestore(); }
   });
 
-  it('runs each preApply alone before its host writes', async () => {
+  it.each([1, 4])('runs all independent preApply hooks alone before peer host writes (cores=%s)', async (cores) => {
     const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
     const { location } = await fixture({ targets: ['claude', 'pi'], platforms: ['claude', 'pi'], script: true });
-    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
+    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(cores);
     const runScript = defaultPluginProcessRunner.run.bind(defaultPluginProcessRunner);
     const completedScripts: string[] = [];
     let activeScripts = 0;
@@ -228,7 +257,7 @@ describe('public plugin lifecycle', () => {
       const host = pi ? 'pi' : 'claude';
       if (!['add', 'install', 'enable'].some((command) => invocation.args.includes(command))) return run(invocation);
       expect(activeScripts).toBe(0);
-      expect(completedScripts).toContain(host);
+      expect([...completedScripts].sort()).toEqual(['claude', 'pi']);
       if (invocation.args.includes('install')) installs.push(host);
       activeWrites++;
       try { return await run(invocation); }

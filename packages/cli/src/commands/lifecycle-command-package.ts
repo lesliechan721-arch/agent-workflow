@@ -1,3 +1,4 @@
+import { advanceAwHomeMutationEpoch } from '../utils/aw-home-mutation-lock.js';
 import { canonicalizeIdentityValue, getCommandPackageId, getManagedCommandInvocationSelectors, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { CommandProducerResult, PlatformName, PluginMeta } from '../types.js';
@@ -124,6 +125,10 @@ export async function prepareLifecycleCommandPackage(options: {
   const reused = !!preparation;
   if (!preparation) {
     preparation = prepareManagedCommandPackage({ plugin, cwd, env, referencePlugins: context.referencePlugins,
+      onScriptExecuted: () => {
+        context.nativeObservationBatch?.invalidateAll();
+        context.catalogReadScope?.invalidateBundleReads();
+      },
       operation: { kind: 'platform-sync', platforms: options.platforms }, signal: context.signal, scriptTimeoutMs: context.scriptTimeoutMs });
     cache.set(packageId, preparation);
   }
@@ -155,7 +160,7 @@ export function commandPackageProviderSatisfied(result: CommandProducerResult): 
 }
 
 export async function publishLifecycleCommandPackage(action: PublicationAction, target: { cwd: string; plugin?: PluginMeta },
-  context: Pick<RebuildExecutionContext, 'env'> & Partial<Pick<RebuildExecutionContext, 'reporter' | 'packagePreparationCache' | 'referencePlugins'>>,
+  context: Pick<RebuildExecutionContext, 'env'> & Partial<Pick<RebuildExecutionContext, 'reporter' | 'packagePreparationCache' | 'referencePlugins' | 'awHomeMutationToken'>>,
 ): Promise<CommandProducerResult> {
   const { producer } = action;
   const packageId = getCommandPackageId(producer);
@@ -174,6 +179,7 @@ export async function publishLifecycleCommandPackage(action: PublicationAction, 
       throw new ManagedCommandError('operationReviewStale', 'The reviewed routes or visible permissions changed.');
     }
     if (action.kind === 'removeManagedCommandPackage') {
+      if (context.awHomeMutationToken) advanceAwHomeMutationEpoch(context.awHomeMutationToken);
       await removeManagedCommandPackage(packageId, env, { force: action.force, expectedPackage: action.expectedPackage });
       await event('success');
       return { ...base, state: 'completed', action: 'removed', availability: 'removed', subcommands: [], hasFallback: false, errors: [], recoveryActions: [] };
@@ -182,6 +188,9 @@ export async function publishLifecycleCommandPackage(action: PublicationAction, 
       || canonicalizeIdentityValue(candidate.expectedPackage) !== canonicalizeIdentityValue(action.expectedPackage)) {
       throw new ManagedCommandError('operationReviewStale', 'The reviewed command package changed.');
     }
+    // A published command revision is a known output, not a new config or
+    // Catalog input. Its own expected package and route review are checked above.
+    if (context.awHomeMutationToken) advanceAwHomeMutationEpoch(context.awHomeMutationToken, 'outputs');
     const { errors, recoveryActions } = await publishPreparedManagedCommandPackage({ candidate, plugin, referencePlugins: context.referencePlugins, cwd, env });
     const subcommands = candidate.record.routes.subcommands.map(({ name }) => name);
     const hasFallback = !!candidate.record.routes.fallback;

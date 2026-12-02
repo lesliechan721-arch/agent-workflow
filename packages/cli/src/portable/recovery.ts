@@ -3,7 +3,7 @@ import path from 'node:path';
 import { isPortablePlatformTarget, PORTABLE_PLATFORM_TARGETS, type ComponentUnmet } from '@lesliechan721/aw-plugin-core';
 import { getPlatformFeatureRegistry, isSkillInvocationFeature, type FeatureRequirement } from '@lesliechan721/aw-plugin-core/manifest';
 
-import { withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import {
   catalogOperationBindingsMatch,
   CatalogPreparationReadScope,
@@ -34,6 +34,7 @@ import {
 
 export type { PortableAgent } from './recovery-layout.js';
 export interface PortableRecoveryOptions {
+  onScriptExecuted?: () => void;
   scope: 'user' | 'project';
   context: ScopeContext;
   selector: string;
@@ -509,7 +510,7 @@ export async function executePortableRecovery(options: {
       !selected.some((target) => target.agent === pair.agent && target.skill === pair.skill))) {
     return finish(selected.map(stale), ['operationReviewStale']);
   }
-  return withAwHomeMutationLock({ env: prepared.options.context.env, token: options.token, signal, action: async () => {
+  return withAwHomeMutationLock({ env: prepared.options.context.env, token: options.token, tracksWrites: true, signal, action: async () => {
     const layout = portableRecoveryLayout(prepared.options.context);
     const read = async (): Promise<RecoveryDiagnostic | undefined> => {
       if (options.checkPrewrite) return options.checkPrewrite();
@@ -615,6 +616,7 @@ export async function executePortableRecovery(options: {
           return record(after, 'no-op', []);
         }
         outputsMayHaveChanged = true;
+        advanceAwHomeMutationEpoch(options.token);
         startedWrites.add(target);
         if (removal) {
           await removePortableSkill({ destinationRoot: layout.targetRoot(target.agent), identity: target.ownerIdentity,

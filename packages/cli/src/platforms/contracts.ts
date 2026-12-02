@@ -339,6 +339,8 @@ export type DeploymentEvidenceChangeReason = 'deploymentInputsChanged' | 'client
   | 'deploymentObservationChanged' | 'deploymentReferencesChanged' | 'deploymentPathsChanged'
   | 'marketplaceChanged' | 'deploymentEvidenceReadFailed';
 export interface MutationContext extends ReadContext {
+  /** Notify the current observation owner before reading back a changed or uncertain host. */
+  onMutation?: (scope: 'all' | 'inspect') => void;
   /** Operation-local receipts for native actions on a shared registration. */
   nativeEffects?: Map<string, Promise<MutationOutcome>>;
   services: {

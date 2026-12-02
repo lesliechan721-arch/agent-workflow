@@ -11,10 +11,6 @@ import type {
   ReceiptTargetResult,
   Scope,
 } from '../types.js';
-import type {
-  CodexReconcilePlan,
-  CodexSharedNativeAction,
-} from '../utils/codex-reconciler.js';
 
 export interface CliCommandResult {
   platforms: string[];
@@ -33,7 +29,6 @@ export interface CliCommandResult {
   dependencyPlan?: ReconcileOperationPlan;
   operationPlan?: OperationPlan;
   targetResults?: ReceiptTargetResult[];
-  codexReconcilePlans?: CodexReconcilePlan[];
   commandResults?: CommandProducerResult[];
 }
 
@@ -49,10 +44,6 @@ export interface RebuildReceiptTargetResult extends ReceiptTargetResult {
   residual: string[];
   quarantined: string[];
   failures: RebuildResult['failures'];
-  sharedNative?: {
-    codexPluginId: string;
-    action: Exclude<CodexSharedNativeAction, 'none'>;
-  };
 }
 
 export interface RebuildReceiptJson {
@@ -285,14 +276,6 @@ function receiptTargetResult(
       target,
     ),
   ]);
-  const sharedNative = target.platform === 'codex' && target.pluginId
-    ? result.codexReconcilePlans?.flatMap((plan) =>
-        plan.desiredTargets.some((desired) =>
-          desired.pluginId === target.pluginId && desired.scopes.includes(target.scope))
-          ? plan.sharedNativeActions
-          : [])
-        .find((action) => action.pluginId === target.pluginId && action.action !== 'none')
-    : undefined;
   return {
     target,
     action: targetResult.action,
@@ -310,12 +293,6 @@ function receiptTargetResult(
     residual: rebuild?.residual ?? [],
     quarantined: rebuild?.quarantined ?? [],
     failures: rebuild?.failures ?? [],
-    ...(sharedNative ? {
-      sharedNative: {
-        codexPluginId: sharedNative.codexPluginId,
-        action: sharedNative.action as Exclude<CodexSharedNativeAction, 'none'>,
-      },
-    } : {}),
   };
 }
 
@@ -417,9 +394,6 @@ export function renderRebuildReceipt(
       const pluginId = target.target.pluginId ?? target.target.pluginName;
       return [
         `- ${pluginId} / ${target.target.platform} / ${target.target.scope}: ${target.state}`,
-        ...(target.sharedNative
-          ? [`  shared native ${target.sharedNative.codexPluginId}: ${target.sharedNative.action}`]
-          : []),
         ...(target.message ? [`  ${target.message}`] : []),
         ...target.failures
           .filter((failure) => failure.message !== target.message)

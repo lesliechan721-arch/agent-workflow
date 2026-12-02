@@ -1,5 +1,5 @@
 import {
-  COMPONENT_KINDS, getPlatformFeatureRegistry, getPlatformHookHandlerRegistry, resolvePlatformAgentNamingMode,
+  COMPONENT_KINDS, freezeValidatedPlatformCapabilities, getPlatformFeatureRegistry, getPlatformHookHandlerRegistry, resolvePlatformAgentNamingMode,
   type PlatformCapabilitiesV3, type PlatformId, type Scope,
 } from '@lesliechan721/aw-plugin-core/manifest';
 import type { CapabilityInput, QualifiedPlatformProfile } from './contracts.js';
@@ -86,8 +86,12 @@ export function capabilitiesFromProfile(profile: QualifiedPlatformProfile, scope
   };
 }
 
+// Only the local constructor's validated, frozen, canonical result is reusable.
+const localCapabilityViews = new WeakSet<PlatformCapabilitiesV3>();
+
 /** The renderer and persistent input evidence consume the same capability facts. */
 export function toPlatformCapabilitiesView(input: PlatformCapabilitiesV3): PlatformCapabilitiesV3 {
+  if (localCapabilityViews.has(input)) return input;
   const sorted = <T extends string>(values: readonly T[]): T[] => [...new Set(values)].sort();
   const kinds = Object.fromEntries(COMPONENT_KINDS.map((kind) => {
     const { status, reasonCodes, delivery } = input.kinds[kind];
@@ -118,5 +122,7 @@ export function getPlatformCapabilities(input: CapabilityInput): PlatformCapabil
       if ('values' in fact) fact.values = [];
     }
   }
-  return toPlatformCapabilitiesView(capabilities);
+  const view = freezeValidatedPlatformCapabilities(toPlatformCapabilitiesView(capabilities));
+  localCapabilityViews.add(view);
+  return view;
 }

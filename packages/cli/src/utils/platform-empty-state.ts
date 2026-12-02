@@ -2,11 +2,12 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import {
   applyStaticSkillAgentUnmet, assertFeatureRequirement, COMPONENT_KINDS, getComponentFeatureRequirements,
-  getPlatformCapabilityFact, normalizeStaticPluginComponents, partitionStaticPluginComponents, resolveCanonicalRuntimeSourceIdentity,
+  getPlatformCapabilityFact, partitionStaticPluginComponents, resolveCanonicalRuntimeSourceIdentity,
   resolveInvocationPolicy, resolvePlatformAgentNaming,
   type CommandRoutes, type ComponentUnmet, type PlatformCapabilitiesV3, type PluginComponent,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
+import { CatalogPreparationReadScope } from './catalog-operation-context.js';
 import type { PluginMeta } from '../types.js';
 import type { DeploymentBinding, ProjectionResult, RenderUnit } from '../platforms/contracts.js';
 import { toPlatformCapabilitiesView } from '../platforms/capabilities.js';
@@ -15,7 +16,6 @@ import { isDeliveryCapabilityGap } from './component-gap.js';
 import { artifactValueDigest } from './artifact-plan.js';
 import { resolvePlatformComponentBatches } from './artifact-request.js';
 import type { ResolvedArtifactRenderConfig } from './artifact-renderer.js';
-import { calculatePluginBundleFingerprint } from './bundle-integrity.js';
 import { readStaticComponentResourceInputs, resolvePlatformComponentResources, resolveStaticPlatformResourceRoot } from './component-resources.js';
 import { assertSafeFileMutationPath, atomicReplaceSafeFile } from './safe-fs.js';
 import { resolveAbsoluteAwHome } from './state-paths.js';
@@ -63,6 +63,7 @@ export interface PlatformInputEvidenceOptions {
   plugin: PluginMeta;
   binding: DeploymentBinding;
   commandRoutes?: CommandRoutes;
+  catalogReadScope?: CatalogPreparationReadScope;
   units: Array<{
     renderUnit: RenderUnit;
     capabilities: PlatformCapabilitiesV3;
@@ -108,7 +109,7 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
     const { renderScope, kinds } = renderUnit;
     const capabilityView = toPlatformCapabilitiesView(capabilities);
     const batches = resolvePlatformComponentBatches({ manifest, platform, renderScope: renderScope.kind, kinds, config });
-    const declared = await normalizeStaticPluginComponents({ pluginRoot: plugin.rootDir, staticResourceRoot, manifest, platform,
+    const declared = await CatalogPreparationReadScope.normalizeStaticDeclarations(input.catalogReadScope, plugin, { staticResourceRoot, platform,
       capabilities: capabilityView, allowedOutputKinds: kinds, deferPartition: true });
     const expected = await applyStaticSkillAgentUnmet({
       expected: partitionStaticPluginComponents(declared.components, capabilityView), manifest, platform, capabilities: capabilityView,
@@ -127,7 +128,7 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
       ? resolvePlatformComponentBatches({ manifest, platform, renderScope: renderScope.kind, kinds: ['agent'], config }) : [];
     if ([...batches, ...agentBatches].some((batch) => batch.config.issues.length)) throw new Error('platformEmptyStateConfigInvalid');
     const agentDeclarations = hasSkillInput && !kinds.includes('agent')
-      ? await normalizeStaticPluginComponents({ pluginRoot: plugin.rootDir, staticResourceRoot, manifest, platform,
+      ? await CatalogPreparationReadScope.normalizeStaticDeclarations(input.catalogReadScope, plugin, { staticResourceRoot, platform,
         capabilities: capabilityView, allowedOutputKinds: ['agent'], deferPartition: true }) : declared;
     const agents = agentDeclarations.components.filter((component) => component.kind === 'agent');
     const agentInputs = hasSkillInput ? {
@@ -142,7 +143,7 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
   }));
   // A running renderer can read its bundle via AW_PLUGIN_ROOT, in addition to the declared resource roots.
   const hasDynamicInputs = prepared.some(({ batches, agentBatches }) => batches.length || agentBatches.length);
-  const sourceDigest = hasDynamicInputs ? await calculatePluginBundleFingerprint(plugin.rootDir) : undefined;
+  const sourceDigest = hasDynamicInputs ? await CatalogPreparationReadScope.bundleFingerprint(input.catalogReadScope, plugin) : undefined;
   const resources = hasDynamicInputs
     ? (await resolvePlatformComponentResources(plugin)).map(({ kind, name, digest }) => ({ kind, name, digest })) : undefined;
   const units = await Promise.all(prepared.map(async ({ renderUnit, capabilityView, declared, expected, batches, agentBatches, agentInputs }) => {

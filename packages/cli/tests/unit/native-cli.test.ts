@@ -35,6 +35,7 @@ import {
 import {
   assertProcessTreeInspectionAvailable,
   observeProcessTree,
+  type ProcessTreeDependencies,
 } from '../../src/utils/process-tree.js';
 import { TestNativeCliGuardError } from '../helpers/native-guard.js';
 
@@ -816,6 +817,38 @@ describe('native-cli', () => {
     },
   );
 
+  // Count physical process-table queries, not observeProcessTree calls: the
+  // latter used to launch a second scan before the termination audit.
+  it.skipIf(process.platform === 'win32').each([
+    { name: 'ordinary', invocations: [{ command: 'git' }], scans: 1 },
+    { name: 'concurrent ordinary', invocations: [{ command: 'git' }, { command: 'agy' }], scans: 1 },
+    { name: 'explicit always outranks Agent kind', invocations: [{ command: 'codex', agentKind: 'codex', cleanupAudit: 'always' }] as const, scans: 1 },
+    { name: 'other Agent kind controls only timeout', invocations: [{ command: 'agy', agentKind: 'antigravity' }] as const, scans: 1 },
+    { name: 'JS launcher with Agent kind', invocations: [{ command: process.execPath, agentKind: 'codex', argsPrefix: ['/tmp/codex.js'] }] as const, scans: 1 },
+    { name: 'fixed local tool', invocations: [{ command: '/usr/bin/plutil', cleanupAudit: 'on-failure' }] as const, scans: 0 },
+    { name: 'legacy trusted CLI', invocations: [{ command: 'claude' }], scans: 0 },
+  ] as const)('bounds POSIX marker scans for $name', async ({ invocations, scans }) => {
+    const ps = vi.fn<NonNullable<ProcessTreeDependencies['execFile']>>((_command, _args, _options, callback) => {
+      callback(null, '');
+    });
+    const runner = createExecFileNativeCliRunner({
+      execFile: (_command, _args, _options, callback) => {
+        const child = Object.assign(new EventEmitter(), { pid: 321, exitCode: 0, signalCode: null, kill: vi.fn() });
+        callback(null, 'ok', '');
+        return child;
+      },
+      killProcess: () => { throw Object.assign(new Error('missing process group'), { code: 'ESRCH' }); },
+      observeProcessTree: (pid, marker, dependencies) => observeProcessTree(pid, marker, { ...dependencies, execFile: ps }),
+    });
+    await expect(Promise.all(invocations.map((invocation) => {
+      const { command, ...options } = invocation;
+      const args = 'argsPrefix' in options ? [...options.argsPrefix, '--version'] : ['--version'];
+      return runner({ command, ...options, args });
+    })))
+      .resolves.toEqual(invocations.map(() => result('ok')));
+    expect(ps).toHaveBeenCalledTimes(scans);
+  });
+
   // A real child must own the process group AW signals during cleanup.
   it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable)(
     'starts the real POSIX CLI in its own process group',
@@ -1023,15 +1056,19 @@ describe('native-cli', () => {
 
   it.each([
     { name: 'TERM after the root exited', deniedSignal: 'SIGTERM', abortDuringAudit: false, auditFailure: false },
+    { name: 'normal non-zero exit', deniedSignal: 'SIGTERM', abortDuringAudit: false, auditFailure: false, exitCode: 7 },
+    { name: 'non-zero exit with failed audit', deniedSignal: 'SIGTERM', abortDuringAudit: false, auditFailure: true, exitCode: 7 },
+    { name: 'non-zero exit with cancellation', deniedSignal: 'SIGTERM', abortDuringAudit: true, auditFailure: false, exitCode: 7 },
     { name: 'KILL after the grace period', deniedSignal: 'SIGKILL', abortDuringAudit: false, auditFailure: false },
     { name: 'cancellation during the audit', deniedSignal: 'SIGTERM', abortDuringAudit: true, auditFailure: false },
     { name: 'failed marker audit', deniedSignal: 'SIGTERM', abortDuringAudit: false, auditFailure: true },
-  ] as const)('requires complete Darwin output and an applicable audit after $name', async ({
-    deniedSignal, abortDuringAudit, auditFailure,
-  }) => {
+    { name: 'explicit always overrides the trusted Agent branch', deniedSignal: 'SIGTERM', abortDuringAudit: false, auditFailure: false, explicitAlways: true },
+  ] as const)('requires complete Darwin output and an applicable audit after $name', async (scenario) => {
+    const { deniedSignal, abortDuringAudit, auditFailure } = scenario;
+    const exitCode = 'exitCode' in scenario ? scenario.exitCode : 0;
     vi.useFakeTimers();
     try {
-      const child = Object.assign(new EventEmitter(), { pid: 321, exitCode: 0, signalCode: null, kill: vi.fn() });
+      const child = Object.assign(new EventEmitter(), { pid: 321, exitCode, signalCode: null, kill: vi.fn() });
       const controller = new AbortController();
       const denied = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
       const auditError = new Error('Process tree cleanup unconfirmed: POSIX process marker lookup failed.');
@@ -1052,14 +1089,17 @@ describe('native-cli', () => {
         killProcess,
       });
       const onSettled = vi.fn();
-      const running = runner({ command: 'cursor-agent', args: ['--help'], signal: controller.signal }).then(onSettled, onSettled);
+      const running = runner({
+        command: 'explicitAlways' in scenario ? 'codex' : 'cursor-agent', args: ['--help'], signal: controller.signal,
+        ...('explicitAlways' in scenario ? { agentKind: 'codex' as const, cleanupAudit: 'always' as const } : {}),
+      }).then(onSettled, onSettled);
 
       child.emit('exit');
       await vi.advanceTimersByTimeAsync(35);
       expect(onSettled).not.toHaveBeenCalled();
-      expect(terminateProcessTree).not.toHaveBeenCalled();
+      if (exitCode === 0) expect(terminateProcessTree).not.toHaveBeenCalled();
       callback!(null, 'complete stdout', 'complete stderr');
-      await vi.advanceTimersByTimeAsync(deniedSignal === 'SIGTERM' ? 0 : 65);
+      await vi.advanceTimersByTimeAsync(deniedSignal === 'SIGTERM' && exitCode === 0 ? 0 : 65);
       expect(terminateProcessTree).toHaveBeenCalledTimes(1);
       expect(onSettled).not.toHaveBeenCalled();
       const terminatingSignals = deniedSignal === 'SIGTERM' ? [[-321, 'SIGTERM']] : [[-321, 'SIGTERM'], [-321, 'SIGKILL']];
@@ -1078,7 +1118,10 @@ describe('native-cli', () => {
           stdout: 'complete stdout', stderr: 'complete stderr',
           cleanupError: expect.objectContaining({ cause: denied }),
         })
-        : result('complete stdout', 'complete stderr'));
+        : exitCode === 0
+          ? result('complete stdout', 'complete stderr')
+          : expect.objectContaining({ reason: 'exit', exitCode, stdout: 'complete stdout',
+            stderr: 'complete stderr', cleanupError: undefined }));
       expect(killProcess.mock.calls).toEqual(abortDuringAudit || auditFailure ? terminatingSignals : [...terminatingSignals, [-321, 0]]);
       expect(child.kill).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
@@ -1092,9 +1135,13 @@ describe('native-cli', () => {
     { name: 'signal zero is also denied', platform: 'darwin', exitCode: 0, probe: true, signalZero: 'EPERM' },
     { name: 'signal zero fails otherwise', platform: 'darwin', exitCode: 0, probe: true, signalZero: 'EIO' },
     { name: 'callback reports truncated output', platform: 'darwin', exitCode: 0, probe: false, signalZero: 'ESRCH', overflow: true },
-    { name: 'command exits non-zero', platform: 'darwin', exitCode: 7, probe: false, signalZero: 'ESRCH' },
+    { name: 'non-zero exit and group still present', platform: 'darwin', exitCode: 7, probe: true, signalZero: 'present' },
+    { name: 'non-zero exit and signal zero denied', platform: 'darwin', exitCode: 7, probe: true, signalZero: 'EPERM' },
+    { name: 'non-zero exit with truncated output', platform: 'darwin', exitCode: 7, probe: false, signalZero: 'ESRCH', overflow: true },
+    { name: 'trusted command exits non-zero', platform: 'darwin', exitCode: 7, probe: false, signalZero: 'ESRCH', trusted: true },
     { name: 'command was cancelled', platform: 'darwin', exitCode: null, probe: false, signalZero: 'ESRCH' },
     { name: 'trusted success skips the marker audit', platform: 'darwin', exitCode: 0, probe: false, signalZero: 'ESRCH', trusted: true },
+    { name: 'fixed tool success skips the marker audit', platform: 'darwin', exitCode: 0, probe: false, signalZero: 'ESRCH', fixedTool: true },
     { name: 'a marker audit could not be prepared', platform: 'darwin', exitCode: 0, probe: false, signalZero: 'ESRCH', observationUnavailable: true },
     { name: 'host is Linux', platform: 'linux', exitCode: 0, probe: false, signalZero: 'ESRCH' },
   ] as const)('keeps denied group cleanup unconfirmed when $name', async (scenario) => {
@@ -1123,8 +1170,12 @@ describe('native-cli', () => {
         killProcess,
       });
       const cancelled = scenario.exitCode === null;
-      const trusted = 'trusted' in scenario;
-      const running = runner({ command: trusted ? 'claude' : 'cursor-agent', args: ['--help'], signal: controller.signal })
+      const trusted = 'trusted' in scenario || 'fixedTool' in scenario;
+      const running = runner({
+        command: 'fixedTool' in scenario ? '/usr/bin/plutil' : trusted ? 'claude' : 'cursor-agent',
+        args: ['--help'], signal: controller.signal,
+        ...('fixedTool' in scenario ? { cleanupAudit: 'on-failure' as const } : {}),
+      })
         .catch((error: unknown) => error);
       if (cancelled) controller.abort();
       else child.emit('exit');
@@ -1138,7 +1189,7 @@ describe('native-cli', () => {
         cleanupError: expect.objectContaining({ cause: denied }),
       });
       expect(killProcess.mock.calls).toEqual(scenario.probe ? [[-321, 'SIGTERM'], [-321, 0]] : [[-321, 'SIGTERM']]);
-      expect(observeProcessTree).toHaveBeenCalledTimes(trusted ? 0 : 1);
+      expect(observeProcessTree).toHaveBeenCalledTimes(trusted && scenario.exitCode === 0 ? 0 : 1);
       expect(child.kill).toHaveBeenCalledTimes(cancelled ? 1 : 0);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
@@ -1176,6 +1227,21 @@ describe('native-cli', () => {
         stderr: '',
       });
       expect(groupSignals).toEqual(['SIGTERM', 'SIGKILL', 0]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable)(
+    'skips marker lookup only for a successful real native invocation with on-failure audit',
+    async () => {
+      const observe = vi.fn<typeof observeProcessTree>(observeProcessTree);
+      const runner = createExecFileNativeCliRunner({ observeProcessTree: observe });
+      await expect(runner({ command: '/usr/bin/true', args: [], cleanupAudit: 'on-failure' }))
+        .resolves.toEqual(result());
+      expect(observe).not.toHaveBeenCalled();
+
+      await expect(runner({ command: '/usr/bin/false', args: [], cleanupAudit: 'on-failure' }))
+        .rejects.toMatchObject({ reason: 'exit', exitCode: 1, cleanupError: undefined });
+      expect(observe).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -1472,11 +1538,12 @@ describe('native-cli', () => {
   });
 
   it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable).each([
-    { output: 'inherited', args: [] },
-    { output: 'closed', args: ['--ignore-output'] },
+    { output: 'inherited', args: [], agentKind: undefined, cleanupAudit: undefined },
+    { output: 'closed', args: ['--ignore-output'], agentKind: undefined, cleanupAudit: undefined },
+    { output: 'closed (explicit always Agent JS launcher)', args: ['--ignore-output'], agentKind: 'codex', cleanupAudit: 'always' } as const,
   ])(
     'cleans a detached marked descendant with $output output after a generic POSIX command exits normally',
-    async ({ args }) => {
+    async ({ args, agentKind, cleanupAudit }) => {
       let descendantPid: number | undefined;
       try {
         const result = await execFileNativeCliRunner({
@@ -1485,6 +1552,8 @@ describe('native-cli', () => {
             fileURLToPath(new URL('../fixtures/native-cli-detached-descendant.mjs', import.meta.url)),
             ...args,
           ],
+          agentKind,
+          cleanupAudit,
           timeoutMs: 200,
         });
         expect(result.exitCode).toBe(0);
@@ -1499,6 +1568,34 @@ describe('native-cli', () => {
             // The cleanup under test already terminated the descendant.
           }
         }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable)(
+    'audits an unconfirmed Claude PATH version probe and cleans its detached descendant', async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-native-cli-path-candidate-'));
+      let descendantPid: number | undefined;
+      try {
+        const fixture = fileURLToPath(new URL('../fixtures/native-cli-detached-descendant.mjs', import.meta.url));
+        await fs.writeFile(path.join(root, 'claude'), [
+          '#!/bin/sh',
+          "printf '2.1.292 (Claude Code)\\n'",
+          `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture)} --ignore-output`,
+          '',
+        ].join('\n'), { mode: 0o755 });
+        const probe = await probeAgentVersion('claude', {
+          cache: false, runner: execFileNativeCliRunner, cwd: root, env: { HOME: root, PATH: root },
+        });
+        descendantPid = Number.parseInt(probe.stdout.trim().split('\n').at(-1) ?? '', 10);
+        expect(probe.status).toBe('supported');
+        expect(descendantPid).toBeGreaterThan(0);
+        expect(() => process.kill(descendantPid!, 0)).toThrow();
+      } finally {
+        if (descendantPid !== undefined && Number.isSafeInteger(descendantPid) && descendantPid > 1) {
+          try { process.kill(descendantPid, 'SIGKILL'); } catch { /* Already cleaned. */ }
+        }
+        await fs.remove(root);
       }
     },
   );
@@ -1660,6 +1757,8 @@ describe('native-cli', () => {
   it.each([
     ['abort', 'aborted'],
     ['non-zero exit', 'exit'],
+    ['abort during clean-exit group cleanup', 'aborted'],
+    ['late output overflow during clean-exit group cleanup', 'exit'],
   ] as const)('audits the trusted POSIX process marker after %s', async (mode, reason) => {
     vi.useFakeTimers();
     try {
@@ -1697,9 +1796,15 @@ describe('native-cli', () => {
 
       if (mode === 'abort') {
         controller.abort(new Error('cancelled'));
-      } else {
+      } else if (mode === 'non-zero exit') {
         child.exitCode = 7;
         callback!(Object.assign(new Error('failed'), { code: 7 }), '', 'failed');
+      } else {
+        child.exitCode = 0;
+        child.emit('exit');
+        expect(observe).not.toHaveBeenCalled();
+        if (reason === 'aborted') controller.abort(new Error('cancelled'));
+        else callback!(new RangeError('stdout maxBuffer length exceeded'), '', '');
       }
       await vi.advanceTimersByTimeAsync(100);
 

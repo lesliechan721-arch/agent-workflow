@@ -106,8 +106,10 @@ export type MarkerOutput = string | LinuxMarkerScan;
 export interface ProcessTreeDependencies {
   platform?: NodeJS.Platform;
   markerEnvironmentVariable?: string;
-  /** Coalesce newly requested marker scans for native install cleanup. */
+  /** Coalesce newly requested marker scans for native command cleanup. */
   coalescePosixMarkerScans?: boolean;
+  /** Internal: the POSIX root has exited; take the first marker scan at termination. */
+  deferInitialLookup?: boolean;
   /** Use Linux procfs for the complete lifetime of an explicitly leased observation. */
   linuxProcessInspection?: 'procfs';
   /** Continuously verify markers without requiring all descendants to share a process group. */

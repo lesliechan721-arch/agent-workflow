@@ -205,6 +205,7 @@ async function probeAgentVersionUncached(
           ? { ...env, CODEX_HOME: getCodexHome(env) }
           : options.env,
         agentKind: requirement.platform,
+        cleanupAudit: 'always',
         timeoutMs: options.timeoutMs ?? DEFAULT_AGENT_VERSION_PROBE_TIMEOUT_MS,
       },
       runner,

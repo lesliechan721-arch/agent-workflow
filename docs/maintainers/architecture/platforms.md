@@ -32,7 +32,7 @@ Codex 使用 CODEX_HOME，缺省用户 .codex；Claude 使用 CLAUDE_CONFIG_DIR�
 
 只读版本探测与只读 JSON 清单查询由统一策略表 `packages/cli/src/platforms/read-only-retry-policy.ts`（`resolveReadOnlyProbeBudget`）控制：`--version` 基础时限为 5 秒，Windows 上的 Copilot CLI、Grok Build 和 Antigravity CLI 额外享有跨多 PATH 候选共享的 5 秒余量（首候选最高 10 秒，超时耗尽余量；首个候选超时重试预算为 10 秒），其余受支持客户端及全部 POSIX 宿主首候选预算及重试预算均为 5 秒。在未设置 `AW_NATIVE_CLI_TIMEOUT_MS`（Windows 大小写无关）、未取消且已确认超时进程清理的前提下，仅首个 PATH 候选的 `--version` 允许单次重试（非首个候选不重试）；全部精确白名单只读 JSON 清单查询（Claude/Copilot 的 `plugin list --json` 与 `plugin marketplace list --json`、Codex scoped list、Grok `plugin list --json`/`inspect --json`、Antigravity `plugin list --json`）跨平台与作用域统一允许单次 5 秒重试。显式设置 `AW_NATIVE_CLI_TIMEOUT_MS` 时维持固定只读探针预算并禁用隐式重试。写操作、OpenCode `api GET --standalone` 与非 JSON 的 `pi list` 严禁重试。成功输出仍须通过客户端身份和最低版本核验，需要 `--help` 补证身份时期限为 5 秒；持续失败保留未知。
 
-Pi 的一次只读发现最多并行检查两个独立入口。每个入口先读自身版本，再按上述条件决定是否执行 help。候选与普通失败诊断保持 PATH 顺序。取消或失败时等待本批全部探测结束，优先报告未确认的进程清理错误。
+独立 CLI 候选一次最多并行检查四个入口，Pi 保持最多两个。Windows Copilot/Grok/Antigravity 共享额外时限，必须按 PATH 顺序探测；Windows Codex 先完成首候选的重试与取消判定，再并行检查剩余候选。CLI 和独立 App 发现可并行进行。每个入口先读自身版本，再按上述条件决定是否执行 help。候选与普通失败诊断保持原发现顺序。取消或失败时等待本批全部探测结束，优先报告未确认的进程清理错误。
 
 普通 Skill 的原生管理实测范围见下列独立资格记录。
 
@@ -210,7 +210,7 @@ OpenCode、Antigravity CLI Global 与 Grok Build 使用 `<AW_HOME>/platforms/<pl
 
 AgentPluginAdapter 提供 discover、resolve、inspect、capabilities、project 和 lifecycle.prepare/execute。discover/resolve/inspect 不修改部署或信任；显式 status 原生观察可启动客户端并产生其运行状态。capabilities 与 prepare 是纯函数；capabilities 只使用已解析的 binding、render unit 与确定性 profile，不需要 inspect 结果。project 只写私有 staging。公共管线拥有 renderer、命令闭包、冻结、Review、写锁、owner/共享检查和结果汇总。execute 使用同一冻结字节、route、位置与动作，不重新渲染、换路由或运行未审核的卸载重装。
 
-Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，平台观察在读取前绑定同一产品；重建入口不再提前调用没有有效计划消费者的旧 manager 发现。adapter 发现、版本探测、锁内重新准备、执行前及 preApply 后指纹校验仍重新读取现场，客户端入口、版本或 App 集合变化使旧 Review 失效。此处不引入跨检查边界的发现缓存。普通 status 可在一次只读操作中复用同一入口发现，必要的 scope 清单仍独立查询；下一命令和写入复核重新读取。
+Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，平台观察在读取前绑定同一产品；重建入口不再提前调用没有有效计划消费者的旧 manager 发现。adapter 发现、版本探测、锁内重新准备、执行前及 preApply 后指纹校验仍重新读取现场，客户端入口、版本或 App 集合变化使旧 Review 失效。入口发现不跨三个准备窗口或不透明脚本写点复用；锁内执行窗的已知输出写入只失效原生清单，不重复探测未变的入口。普通 status 可在一次只读操作中复用同一入口发现，必要的 scope 清单仍独立查询；下一命令和写入复核重新读取。
 
 效果分类为 publish-package、register、refresh、activate、deactivate、unregister、write-supplement、remove-owned，用于 Review/回执关联，不是通用 shell 动作语言。每个回执效果对应审核 ID；未执行项显式 skipped。原生命令超时或异常后先有限只读观测，未知写入保留 unknown/possible，不盲目重试。安装成功但激活失败、卸载成功但补足清理失败分别保留事实。
 
@@ -222,7 +222,11 @@ Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，
 
 macOS 和 Linux 上，每条原生命令启动时成为独立进程组的组长，组内后代随该组一并收尾。主进程正常退出且返回 0、对原组的首次 TERM 得到 `ESRCH`、成功回调交齐 stdout 和 stderr 时，可以提前结束原有的 100 毫秒宽限。通常随后发送 KILL，以信号 0 复核进程组，再完成适用的后代检查。
 
-macOS 上，原生程序成功退出时，向正在消失的进程组发送 TERM 或 KILL 有时会返回 `EPERM`。对于已启用后代观察的命令，AW 先完成原有的后代清理和检查。只有检查通过、标准输出和错误输出均完整且收尾期间没有取消，才用信号 0 复核同一组号。系统返回 `ESRCH` 时确认清理完成。原组消失后停止向该组号发送终止信号。该组仍存在、复核被拒或后代检查失败时，回执保留清理故障。
+进程审计与客户端默认超时分别决定。PATH 候选、JavaScript 包装器、远端 Git 传输和作者脚本在成功退出后仍检查脱离进程组的后代。退出审计共用一次进程表快照；若发现存活后代，继续终止并复核。固定本地工具、隔离配置的本地 Git 和经过身份检查的原生客户端可在确认正常退出时省略快照。POSIX Antigravity CLI 仅在真实路径上验明本次原生 Mach-O/ELF 身份且执行入口身份未变时，对精确的 `plugin list --json`、本地绝对路径 install 和 enable 使用此策略；脚本 shim、身份探测、未验明或变化的入口、其它命令仍完整审计。失败、超时、取消或输出溢出仍审计；显式要求完整审计时始终执行。
+
+macOS 上，原生程序自然退出时，向正在消失的进程组发送 TERM 或 KILL 有时会返回 `EPERM`。对于始终完整审计的命令，退出码非零但未超时、被取消或收到信号时也使用完整宽限并完成原有后代清理和检查。只有检查通过、标准输出和错误输出均完整且收尾期间没有取消，才用信号 0 复核同一组号。系统返回 `ESRCH` 时确认清理完成，保留原始退出码。原组消失后停止向该组号发送终止信号。该组仍存在、复核被拒或后代检查失败时，回执保留清理故障。
+
+正常退出时省略快照的调用若在收尾时遇到 `EPERM`，会报告 `cleanupError`。
 
 Linux 容器中，已退出的进程可能仍等 PID 1 回收。若 TERM 和 KILL 均已送达，且完整可见的 `/proc` 确认组内只剩单线程僵尸进程，则清理完成。活体、可见性不足、输出未到齐或命令取消均沿用相应的清理时限。
 

@@ -42,6 +42,42 @@ export async function mapInstallReads<T, R>(items: readonly T[], read: (item: T,
   return results;
 }
 
+/**
+ * A phase rendezvous belongs to one set of already-admitted dependency peers.
+ * A participant that cannot reach the phase retires its ticket in finally.
+ * No participant waits while holding a leaf admission resource.
+ */
+export function createInstallPhaseBarrier(count: number, signal?: AbortSignal) {
+  let remaining = count;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  if (remaining === 0) release();
+  const wait = async (): Promise<void> => {
+    signal?.throwIfAborted();
+    if (!signal || remaining === 0) return ready;
+    return new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      void ready.then(() => {
+        signal.removeEventListener('abort', abort);
+        resolve();
+      });
+    });
+  };
+  return {
+    wait,
+    ticket() {
+      let arrived = false;
+      const arrive = () => {
+        if (arrived) return;
+        arrived = true;
+        if (--remaining === 0) release();
+      };
+      return { arrive, async wait() { arrive(); await wait(); } };
+    },
+  };
+}
+
 export type InstallResource = { kind: 'exclusive' }
   | { kind: 'path' | 'key'; value: string; access?: 'read' | 'write' };
 

@@ -66,15 +66,6 @@ type OperationActionDefinition =
       routeReview: ManagedCommandRouteReview;
     })
   | {
-      kind: 'ensureNativeRegistration';
-      pluginId: string;
-      platform: PlatformName;
-      scope: Scope;
-      registration: string;
-      marketplaceName?: string;
-      marketplaceRoot?: string;
-    }
-  | {
       kind: 'removeNativeRegistration';
       pluginId: string;
       platform: PlatformName;

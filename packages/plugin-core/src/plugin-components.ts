@@ -1,11 +1,12 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
+import type { ValidateFunction } from 'ajv/dist/2020.js';
 import fs from 'fs-extra';
 import YAML from 'yaml';
 
 import manifestSchema from '../schemas/plugin-manifest-v4.json' with { type: 'json' };
 import componentSchema from '../schemas/platform-components.json' with { type: 'json' };
+import { getSchemaAjv } from './schema-validation.js';
 import { getHookHandlerContract } from './hook-handlers.js';
 import { assertHookMatcherAllowed, assertNoDuplicateHookHandlers } from './hooks-contract.js';
 import { compilePluginConfigDefinition, getPluginConfigDependencyKeys } from './plugin-config.js';
@@ -120,19 +121,9 @@ export const PLATFORM_FEATURE_REGISTRY: Readonly<Record<string, PlatformFeatureD
 export function getPlatformFeatureRegistry(): Readonly<Record<string, PlatformFeatureDefinition>> { return PLATFORM_FEATURE_REGISTRY; }
 
 // Compile only the contracts a caller uses, sharing referenced validators.
-let componentAjv: Ajv2020 | undefined;
-function getComponentAjv(): Ajv2020 {
-  if (!componentAjv) {
-    const ajv = new Ajv2020({ allErrors: true, strict: true, inlineRefs: false });
-    ajv.addSchema(manifestSchema);
-    ajv.addSchema(componentSchema);
-    componentAjv = ajv;
-  }
-  return componentAjv;
-}
 function lazyValidator<T>(ref: string): () => ValidateFunction<T> {
   let validator: ValidateFunction<T> | undefined;
-  return () => validator ??= getComponentAjv().compile<T>({ $ref: ref });
+  return () => validator ??= getSchemaAjv().compile<T>({ $ref: ref });
 }
 const getComponentValidator = lazyValidator<PluginComponent>(`${componentSchema.$id}#/$defs/pluginComponent`);
 const getPlanValidator = lazyValidator<PlatformComponentPlanV3>(`${componentSchema.$id}#/$defs/platformComponentPlanV3`);
@@ -141,7 +132,7 @@ const getContextValidator = lazyValidator<PlatformRenderContextV3>(`${componentS
 const getRequirementValidator = lazyValidator<FeatureRequirement>(`${manifestSchema.$id}#/$defs/featureRequirement`);
 function assertSchema<T>(getValidator: () => ValidateFunction<T>, value: unknown, field: string): asserts value is T {
   const validator = getValidator();
-  if (!validator(value)) throw new Error(`Invalid ${field}: ${getComponentAjv().errorsText(validator.errors)}.`);
+  if (!validator(value)) throw new Error(`Invalid ${field}: ${getSchemaAjv().errorsText(validator.errors)}.`);
 }
 function assertIdentity(id: string): void {
   if (id.trim() === '' || /[/\\\u0000-\u001f\u007f]/u.test(id) || id === 'command-routes') {
@@ -154,7 +145,27 @@ function safeRelativePath(value: string, field: string): string {
 export function assertFeatureRequirement(value: unknown): asserts value is FeatureRequirement {
   assertSchema(getRequirementValidator, value, 'feature requirement');
 }
+const trustedCapabilities = new WeakSet<object>();
+
+/** Build an immutable, fully checked capability snapshot; the input itself is never trusted. */
+export function freezeValidatedPlatformCapabilities(input: PlatformCapabilitiesV3): PlatformCapabilitiesV3 {
+  // Own plain data before trusting it: neither mutable aliases nor accessors on
+  // an externally supplied object may change the validated snapshot later.
+  const value = structuredClone(input);
+  assertPlatformCapabilities(value);
+  const freeze = (node: unknown): void => {
+    if (node && typeof node === 'object') {
+      for (const child of Object.values(node)) freeze(child);
+      Object.freeze(node);
+    }
+  };
+  freeze(value);
+  trustedCapabilities.add(value);
+  return value;
+}
+
 export function assertPlatformCapabilities(value: unknown): asserts value is PlatformCapabilitiesV3 {
+  if (value !== null && typeof value === 'object' && trustedCapabilities.has(value)) return;
   assertSchema(getCapabilitiesValidator, value, 'platform capabilities');
   if (value.agentNamingMode !== resolvePlatformAgentNamingMode(value.platform)) throw new Error('Invalid platform capabilities: agentNamingMode mismatch.');
   for (const [feature, fact] of Object.entries(value.features)) {
@@ -578,16 +589,78 @@ export function resolveInvocationPolicy(manifest: NormalizedPluginManifest, plat
     return [entry];
   }) };
 }
-export async function normalizeStaticPluginComponents(options: {
-  pluginRoot: string; staticResourceRoot?: string; manifest: NormalizedPluginManifest; platform: PlatformId;
-  capabilities: PlatformCapabilitiesV3; allowedOutputKinds?: readonly ComponentKind[]; deferPartition?: boolean;
-  hasInstructionAgentRecipients?: boolean;
-}): Promise<ExpectedComponentSet> {
-  const { manifest, platform, pluginRoot } = options;
+interface RawStaticSkillDeclaration {
+  component: Extract<PluginComponent, { kind: 'skill' }>;
+  needsManagedCommand: boolean;
+}
+
+async function readRawStaticSkill(pluginRoot: string, directory: string, name: string,
+  hasCommand: boolean): Promise<RawStaticSkillDeclaration> {
   const readSource = async (source: SourceRef): Promise<string> => {
     const identity = await resolveCanonicalRuntimeSourceIdentity(pluginRoot, source.path, 'static Skill Markdown');
     return fs.readFile(identity.sourceRealPath, 'utf8');
   };
+  const files = await staticSkillFiles(pluginRoot, directory);
+  const component: RawStaticSkillDeclaration['component'] = { id: `skill:${name}`, kind: 'skill', name, content: { files } };
+  const skillIdentity = await resolveCanonicalRuntimeSourceIdentity(pluginRoot, path.posix.join(directory, 'SKILL.md'), 'static Skill frontmatter');
+  const skillText = await fs.readFile(skillIdentity.sourceRealPath, 'utf8');
+  // A missing Agent can withhold the entire Skill before its command needs a host binding.
+  const needsManagedCommand = parseManagedCommandPlaceholders(skillText).length > 0
+    && (!hasCommand || (await readSkillAgentReferenceNames(files, readSource)).size === 0);
+  component.requires = getComponentFeatureRequirements(component, { skillText }).filter((requirement) => requirement.feature !== 'component.kind.skill');
+  if (component.requires.length === 0) delete component.requires;
+  return { component, needsManagedCommand };
+}
+
+async function readRawStaticMcp(pluginRoot: string, file: string): Promise<unknown> {
+  const identity = await resolveCanonicalRuntimeSourceIdentity(pluginRoot, file, 'mcpServers');
+  return fs.readJson(identity.sourceRealPath);
+}
+
+function memoStaticFileRead<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
+  let existing = cache.get(key);
+  if (!existing) {
+    const pending = read();
+    cache.set(key, pending);
+    void pending.catch(() => { if (cache.get(key) === pending) cache.delete(key); });
+    existing = pending;
+  }
+  return existing;
+}
+
+/** File reads and Skill parsing for one caller-bound, unchanged plugin bundle. */
+export class RawStaticPluginFileReadScope {
+  readonly #skills = new Map<string, Promise<RawStaticSkillDeclaration>>();
+  readonly #mcp = new Map<string, Promise<unknown>>();
+
+  readSkill(pluginRoot: string, directory: string, name: string, hasCommand: boolean): Promise<RawStaticSkillDeclaration> {
+    return memoStaticFileRead(this.#skills, JSON.stringify([pluginRoot, directory, name, hasCommand]),
+      () => readRawStaticSkill(pluginRoot, directory, name, hasCommand));
+  }
+
+  readMcp(pluginRoot: string, file: string): Promise<unknown> {
+    return memoStaticFileRead(this.#mcp, JSON.stringify([pluginRoot, file]), () => readRawStaticMcp(pluginRoot, file));
+  }
+}
+
+export interface RawStaticPluginDeclarationOptions {
+  pluginRoot: string;
+  staticResourceRoot?: string;
+  manifest: NormalizedPluginManifest;
+  platform: PlatformId;
+  allowedOutputKinds?: readonly ComponentKind[];
+}
+
+interface NormalizeStaticPluginComponentOptions extends RawStaticPluginDeclarationOptions {
+  capabilities: PlatformCapabilitiesV3;
+  deferPartition?: boolean;
+  hasInstructionAgentRecipients?: boolean;
+}
+
+/** Static filesystem declarations, independent of the live capability or role-recipient view. */
+export async function readRawStaticPluginDeclarations(options: RawStaticPluginDeclarationOptions,
+  fileReads?: RawStaticPluginFileReadScope): Promise<ExpectedComponentSet> {
+  const { manifest, platform, pluginRoot } = options;
   const staticRoot = options.staticResourceRoot ?? pluginRoot;
   const relativeRoot = path.relative(path.resolve(pluginRoot), path.resolve(staticRoot)).split(path.sep).join('/');
   if (relativeRoot === '..' || relativeRoot.startsWith('../') || path.isAbsolute(relativeRoot)) throw new Error('Invalid static resource root: outside bundle.');
@@ -597,7 +670,6 @@ export async function normalizeStaticPluginComponents(options: {
     const stats = await fs.lstat(verifiedRoot);
     if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error('Invalid static resource root.');
   }
-  if (options.capabilities.platform !== platform) throw new Error('Invalid static normalization: capability platform mismatch.');
   if (!supportsPlatform(manifest, platform)) throw new Error(`Plugin does not declare ${platform} support.`);
   const components: PluginComponent[] = [];
   const omitted: ComponentOmission[] = [];
@@ -611,23 +683,16 @@ export async function normalizeStaticPluginComponents(options: {
       if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('Invalid static Skills collection entry.');
       if (await isAuthorOnlySkillDirectory(path.join(root, entry.name))) continue;
       validatePortableSkillName(entry.name);
-      const files = await staticSkillFiles(pluginRoot, path.posix.join(directory, entry.name));
-      const skill: PluginComponent = { id: `skill:${entry.name}`, kind: 'skill', name: entry.name, content: { files } };
-      const skillIdentity = await resolveCanonicalRuntimeSourceIdentity(pluginRoot, path.posix.join(directory, entry.name, 'SKILL.md'), 'static Skill frontmatter');
-      const skillText = await fs.readFile(skillIdentity.sourceRealPath, 'utf8');
-      // A missing Agent can withhold the entire Skill before its command needs a host binding.
-      if (parseManagedCommandPlaceholders(skillText).length > 0
-        && (!manifest.command || (await readSkillAgentReferenceNames(files, readSource)).size === 0)) {
-        assertManagedCommandPlatform(manifest, platform, `Skill ${entry.name} {{aw.command}}`);
-      }
-      skill.requires = getComponentFeatureRequirements(skill, { skillText }).filter((requirement) => requirement.feature !== 'component.kind.skill');
-      if (skill.requires.length === 0) delete skill.requires;
-      components.push(skill);
+      const skillDir = path.posix.join(directory, entry.name);
+      const raw = await (fileReads ? fileReads.readSkill(pluginRoot, skillDir, entry.name, !!manifest.command)
+        : readRawStaticSkill(pluginRoot, skillDir, entry.name, !!manifest.command));
+      if (raw.needsManagedCommand) assertManagedCommandPlatform(manifest, platform, `Skill ${entry.name} {{aw.command}}`);
+      components.push(raw.component);
     }
   }
   if (manifest.mcpServers && allowed('mcp')) {
-    const identity = await resolveCanonicalRuntimeSourceIdentity(pluginRoot, path.posix.join(relativeRoot, manifest.mcpServers), 'mcpServers');
-    const value: unknown = await fs.readJson(identity.sourceRealPath);
+    const file = path.posix.join(relativeRoot, manifest.mcpServers);
+    const value = await (fileReads ? fileReads.readMcp(pluginRoot, file) : readRawStaticMcp(pluginRoot, file));
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => key !== 'mcpServers')) throw new Error('Invalid static MCP document.');
     const servers = (value as { mcpServers?: unknown }).mcpServers;
     if (!servers || typeof servers !== 'object' || Array.isArray(servers)) throw new Error('Invalid static MCP servers.');
@@ -663,20 +728,38 @@ export async function normalizeStaticPluginComponents(options: {
       assertPluginComponent(component, { platform, phase: 'source' }); components.push(component);
     }
   }
-  const result: ExpectedComponentSet = options.deferPartition
-    ? { components, omitted: [], unmet: [], sources: Object.fromEntries(components.map(({ id }) => [id, 'static' as const])) }
-    : partitionStaticPluginComponents(components, options.capabilities, options.hasInstructionAgentRecipients);
+  const result: ExpectedComponentSet = { components, omitted: [], unmet: [], sources: Object.fromEntries(components.map(({ id }) => [id, 'static' as const])) };
+  appendStaticOmissions(result, omitted);
+  return result;
+}
+
+function appendStaticOmissions(result: ExpectedComponentSet, omitted: readonly ComponentOmission[]): void {
   for (const entry of omitted) {
     if (result.sources[entry.id]) throw new Error('Invalid static components: duplicate omitted identity.');
     result.sources[entry.id] = 'static';
     result.omitted.push(entry);
   }
-  if (options.deferPartition) return result;
+}
+
+/** Finish partitioning after the caller has obtained scope-local capabilities and recipient evidence. */
+export async function partitionRawStaticPluginDeclarations(declared: ExpectedComponentSet, options: NormalizeStaticPluginComponentOptions): Promise<ExpectedComponentSet> {
+  if (options.capabilities.platform !== options.platform) throw new Error('Invalid static normalization: capability platform mismatch.');
+  if (options.deferPartition) return declared;
+  const result = partitionStaticPluginComponents(declared.components, options.capabilities, options.hasInstructionAgentRecipients);
+  appendStaticOmissions(result, declared.omitted);
   return applyStaticSkillAgentUnmet({
-    expected: result, manifest, platform, capabilities: options.capabilities,
-    allowDynamicAgentDeferral: manifest.artifacts !== undefined,
-    readSource,
+    expected: result, manifest: options.manifest, platform: options.platform, capabilities: options.capabilities,
+    allowDynamicAgentDeferral: options.manifest.artifacts !== undefined,
+    readSource: async (source) => {
+      const identity = await resolveCanonicalRuntimeSourceIdentity(options.pluginRoot, source.path, 'static Skill Markdown');
+      return fs.readFile(identity.sourceRealPath, 'utf8');
+    },
   });
+}
+
+export async function normalizeStaticPluginComponents(options: NormalizeStaticPluginComponentOptions): Promise<ExpectedComponentSet> {
+  if (options.capabilities.platform !== options.platform) throw new Error('Invalid static normalization: capability platform mismatch.');
+  return partitionRawStaticPluginDeclarations(await readRawStaticPluginDeclarations(options), options);
 }
 export function getRendererConfigKeys(manifest: NormalizedPluginManifest, platform: PlatformId, kind: 'skill' | 'non-skill'): string[] {
   const declared = manifest.artifacts?.configKeys ?? [];

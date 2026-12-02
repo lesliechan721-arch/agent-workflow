@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
 
@@ -13,11 +14,13 @@ import {
   canonicalizeCatalogGitUrl,
 } from './catalog-source-identity.js';
 import { CatalogProviderCompatibilityError } from './catalog-public-error.js';
-import { validateCatalogSnapshotTransport } from './catalog-snapshot.js';
+import { validateCatalogSnapshotTransport, type CatalogSnapshotValidation } from './catalog-snapshot.js';
+import { measureCatalogPerformanceStage } from './catalog-performance.js';
+import type { DebugLogger } from '../output/model.js';
 import { readCatalogSnapshotLogicalIdentity } from './catalog-generation-store.js';
 import { resolveCatalogSourceRef } from './catalog-sources.js';
 import { checkAwCapabilitySupport } from './manifest.js';
-import { NativeCliError, runNativeCli } from './native-cli.js';
+import { NativeCliError, runNativeCli, type NativeCliCleanupAuditPolicy } from './native-cli.js';
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import {
   canonicalizePathThroughExistingAncestorSync,
@@ -149,10 +152,22 @@ function gitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return output;
 }
 
+function localGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const output = gitEnvironment(env);
+  for (const key of Object.keys(output)) {
+    if (/^GIT_(?:CONFIG(?:_|$)|TEMPLATE_DIR$|ATTR_SOURCE$)/iu.test(key)) delete output[key];
+  }
+  output.GIT_CONFIG_NOSYSTEM = '1';
+  output.GIT_CONFIG_GLOBAL = '/dev/null';
+  output.GIT_ATTR_NOSYSTEM = '1';
+  return output;
+}
+
 function tarEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const output = { ...env };
-  delete output.TAR_OPTIONS;
-  delete output.TAPE;
+  for (const key of Object.keys(output)) {
+    if (/^(?:TAR_OPTIONS|TAPE)$/iu.test(key)) delete output[key];
+  }
   return output;
 }
 
@@ -163,6 +178,7 @@ async function runCatalogProcess(options: {
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   timeoutMs?: number;
+  cleanupAudit: NativeCliCleanupAuditPolicy;
 }): Promise<{ stdout: string; stderr: string }> {
   throwIfAborted(options.signal);
   try {
@@ -173,6 +189,7 @@ async function runCatalogProcess(options: {
       env: options.env,
       signal: options.signal,
       timeoutMs: options.timeoutMs,
+      cleanupAudit: options.cleanupAudit,
     });
   } catch (error) {
     throwIfAborted(options.signal);
@@ -185,14 +202,17 @@ async function runGit(options: {
   args: string[];
   env: NodeJS.ProcessEnv;
   deadline: CatalogGitDeadline;
+  local?: boolean;
 }): Promise<{ stdout: string; stderr: string }> {
   return runCatalogProcess({
     command: 'git',
     args: [
       ...(options.gitDir ? [`--git-dir=${options.gitDir}`] : []),
+      ...(options.local ? ['-c', 'core.hooksPath=/dev/null'] : []),
       ...options.args,
     ],
-    env: gitEnvironment(options.env),
+    env: options.local ? localGitEnvironment(options.env) : gitEnvironment(options.env),
+    cleanupAudit: options.local ? 'on-failure' : 'always',
     signal: options.deadline.signal,
     timeoutMs: options.deadline.remainingMs(),
   });
@@ -321,10 +341,56 @@ function resolveAdvertisedRef(requestedRef: string, refs: RemoteRef[]): RemoteRe
     : selected;
 }
 
+type GitObjectFormat = 'sha1' | 'sha256';
+
+/** Advisory format for an already URL-checked local transport. Fetch still
+ * selects the ref and proves that the commit is available from that source. */
+async function readLocalGitObjectFormat(transport: string, env: NodeJS.ProcessEnv,
+  deadline: CatalogGitDeadline): Promise<GitObjectFormat | undefined> {
+  const location = /^file:/iu.test(transport) ? fileURLToPath(transport) : transport;
+  if (!path.isAbsolute(location) || (process.platform === 'win32' && /^[/\\]{2}/u.test(location))) return undefined;
+
+  // Explicit git-dir prevents Git from discovering an unrelated parent when
+  // the configured directory isn't itself a repository. A .git file is valid
+  // for linked worktrees. A bundle is a regular file, and Git can list its
+  // advertised heads without importing objects into a repository.
+  if ((await fs.stat(location).catch(() => undefined))?.isFile()) {
+    try {
+      const result = await runGit({
+        args: ['bundle', 'list-heads', '--', location], local: true, env, deadline,
+      });
+      const sha = /^([0-9a-f]{40}|[0-9a-f]{64}) /mu.exec(result.stdout)?.[1];
+      return sha?.length === 64 ? 'sha256' : sha ? 'sha1' : undefined;
+    } catch (error) {
+      if (error instanceof NativeCliError && error.reason === 'exit' && !error.cleanupError) return undefined;
+      throw error;
+    }
+  }
+  const dotGit = path.join(location, '.git');
+  const dotGitStat = await fs.stat(dotGit).catch(() => undefined);
+  const gitDir = dotGitStat?.isDirectory() || dotGitStat?.isFile() ? dotGit : location;
+  if (gitDir === location && !(await fs.stat(path.join(location, 'HEAD')).catch(() => undefined))?.isFile()) {
+    return undefined;
+  }
+  try {
+    const result = await runGit({
+      gitDir, args: ['rev-parse', '--show-object-format'], local: true, env, deadline,
+    });
+    // Older Git can echo an unrecognized rev-parse option as-is.
+    const format = result.stdout.trim();
+    return format === 'sha1' || format === 'sha256' ? format : undefined;
+  } catch (error) {
+    if (error instanceof NativeCliError && error.reason === 'exit' && !error.cleanupError) return undefined;
+    throw error;
+  }
+}
+
 interface GitFetchTarget {
   fetchSpec: string;
-  objectFormat: 'sha1' | 'sha256';
+  objectFormat: GitObjectFormat;
 }
+
+type GitProviderRuntimeOptions = CatalogProviderRuntimeOptions & { debugLogger?: DebugLogger };
 
 export interface CatalogGitRefProbeResult {
   sourceId: string;
@@ -334,11 +400,36 @@ export interface CatalogGitRefProbeResult {
   fixed: boolean;
 }
 
+export interface CatalogPreparedGitSource extends CatalogGitRefProbeResult {
+  materialize(): Promise<CatalogSourceResolution>;
+  cleanup(): Promise<void>;
+}
+
+// Only resolutions originating from this provider's private, validated staging
+// can skip a repeated transport scan or authorize moving their snapshot tree.
+const gitTransportValidation = new WeakMap<CatalogSourceResolution, Readonly<CatalogSnapshotValidation>>();
+
+export function getGitCatalogTransportValidation(
+  resolution: CatalogSourceResolution,
+): Readonly<CatalogSnapshotValidation> | undefined {
+  return gitTransportValidation.get(resolution);
+}
+
+export function takeGitCatalogTransportValidation(
+  resolution: CatalogSourceResolution,
+): Readonly<CatalogSnapshotValidation> | undefined {
+  const validation = gitTransportValidation.get(resolution);
+  gitTransportValidation.delete(resolution);
+  return validation;
+}
+
 async function resolveFetchTarget(options: {
+  gitDir?: string;
   transport: string;
   requestedRef: string;
   env: NodeJS.ProcessEnv;
   deadline: CatalogGitDeadline;
+  debugLogger?: DebugLogger;
 }): Promise<GitFetchTarget> {
   if (COMMIT_PATTERN.test(options.requestedRef)) {
     return {
@@ -346,13 +437,23 @@ async function resolveFetchTarget(options: {
       objectFormat: options.requestedRef.length === 64 ? 'sha256' : 'sha1',
     };
   }
+  const patterns = options.requestedRef.startsWith('refs/')
+    ? [options.requestedRef, `${options.requestedRef}^{}`]
+    : [
+        `refs/heads/${options.requestedRef}`,
+        `refs/tags/${options.requestedRef}`,
+        `refs/tags/${options.requestedRef}^{}`,
+      ];
   let advertised: RemoteRef[];
   try {
-    advertised = parseLsRemote((await runGit({
-      args: ['ls-remote', '--', options.transport],
-      env: options.env,
-      deadline: options.deadline,
-    })).stdout);
+    advertised = parseLsRemote((await measureCatalogPerformanceStage(
+      options.debugLogger, 'catalog.git.probe', () => runGit({
+        gitDir: options.gitDir,
+        args: ['ls-remote', '--', options.transport, ...patterns],
+        env: options.env,
+        deadline: options.deadline,
+      }),
+    )).stdout);
   } catch (error) {
     throw new CatalogGitRemoteUnavailableError('Catalog Git remote ref listing failed.', error);
   }
@@ -363,63 +464,127 @@ async function resolveFetchTarget(options: {
   };
 }
 
+/** A complete ref is a literal name, never a wildcard, refspec, or revision expression. */
+function assertLiteralFullRef(ref: string): void {
+  if (/[~^:?*\[\\]|\.\.|@\{/u.test(ref)) {
+    throw new CatalogGitPolicyError(`Catalog Git ref "${ref}" does not exist.`);
+  }
+}
+
+async function initializeObjects(options: {
+  objectsDir: string;
+  objectFormat: GitObjectFormat;
+  env: NodeJS.ProcessEnv;
+  deadline: CatalogGitDeadline;
+}): Promise<void> {
+  await runGit({
+    args: [
+      '-c', 'init.defaultRefFormat=files', 'init', '--bare', '--template=',
+      `--object-format=${options.objectFormat}`, options.objectsDir,
+    ],
+    local: true,
+    env: options.env,
+    deadline: options.deadline,
+  });
+}
+
+function isGitFetchRejection(error: unknown, message: RegExp): boolean {
+  return error instanceof NativeCliError && error.reason === 'exit' && !error.cleanupError
+    && message.test(error.stderr);
+}
+
 async function fetchCommit(options: {
   objectsDir: string;
   transport: string;
   fetchSpec: string;
+  objectFormat: GitObjectFormat;
   env: NodeJS.ProcessEnv;
   deadline: CatalogGitDeadline;
+  debugLogger?: DebugLogger;
 }): Promise<string> {
   const temporaryRef = `refs/aw/catalog/${crypto.randomUUID()}`;
-  let cleanupConfirmed = true;
-  try {
-    try {
-      await runGit({
-        gitDir: options.objectsDir,
-        args: [
-          '-c',
-          'fetch.fsckObjects=true',
-          'fetch',
-          '--force',
-          '--no-tags',
-          '--',
-          options.transport,
-          `${options.fetchSpec}:${temporaryRef}`,
-        ],
-        env: options.env,
-        deadline: options.deadline,
-      });
-    } catch (error) {
-      if (error instanceof NativeCliError && error.cleanupError) {
-        cleanupConfirmed = false;
-      }
-      throw new CatalogGitRemoteUnavailableError('Catalog Git fetch failed.', error);
-    }
-    const commit = (await runGit({
+  const fetch = (shallow: boolean) => measureCatalogPerformanceStage(
+    options.debugLogger, 'catalog.git.fetch', () => runGit({
       gitDir: options.objectsDir,
-      args: ['rev-parse', '--verify', `${temporaryRef}^{commit}`],
+      args: [
+        '-c', 'fetch.fsckObjects=true',
+        'fetch', ...(shallow ? ['--depth=1'] : []), '--force', '--no-tags', '--write-fetch-head', '--',
+        options.transport, `${options.fetchSpec}:${temporaryRef}`,
+      ],
       env: options.env,
       deadline: options.deadline,
-    })).stdout.trim();
-    if (!COMMIT_PATTERN.test(commit)) {
-      throw new CatalogGitPolicyError('Catalog Git ref did not resolve to a complete commit SHA.');
+    }),
+  );
+  try {
+    let objectFormat = options.objectFormat;
+    let shallow = true;
+    for (;;) {
+      try {
+        await fetch(shallow);
+        break;
+      } catch (error) {
+        if (options.fetchSpec.startsWith('refs/') && objectFormat === 'sha1'
+            && isGitFetchRejection(error, /(?:mismatched algorithms: client sha1; server sha256|Server does not support this repository's object format|bad revision ['"][0-9a-f]{64}['"])/iu)) {
+          // Smart transports can reject a format explicitly; dumb HTTP can
+          // instead fail to interpret the 64-digit revision. Confirm the
+          // exact advertised ref's format before rebuilding the private repo.
+          const target = await resolveFetchTarget({
+            ...options, gitDir: options.objectsDir, requestedRef: options.fetchSpec,
+          });
+          if (target.objectFormat !== 'sha256') throw error;
+          objectFormat = target.objectFormat;
+          await fs.remove(options.objectsDir);
+          await initializeObjects({ ...options, objectFormat });
+        } else if (shallow && isGitFetchRejection(
+          error, /(?:does not support shallow (?:clients|capabilities)|shallow (?:fetch|requests?) (?:is|are) not (?:supported|allowed)|shallow capabilities? (?:is|are) not supported|shallow SHA (?:fetch|requests?) (?:is|are) not (?:supported|allowed))/iu,
+        )) {
+          // Older servers and dumb HTTP may support the same ref or SHA
+          // without shallow fetch. Each capability may be retried only once;
+          // authentication, missing objects, deadlines, and cleanup failures must not retry.
+          shallow = false;
+        } else {
+          throw error;
+        }
+      }
     }
-    return commit;
   } catch (error) {
-    if (error instanceof NativeCliError && error.cleanupError) cleanupConfirmed = false;
-    throw error;
-  } finally {
-    if (cleanupConfirmed && !options.deadline.signal?.aborted) {
-      await runGit({
-        gitDir: options.objectsDir,
-        args: ['update-ref', '-d', temporaryRef],
-        env: options.env,
-        deadline: options.deadline,
-      }).catch((error: unknown) => {
-        if (error instanceof NativeCliError && error.cleanupError) throw error;
-      });
+    if (error instanceof CatalogGitPolicyError) throw error;
+    if (options.fetchSpec.startsWith('refs/')
+        && isGitFetchRejection(error, /could(?: not|n't) find remote ref/iu)) {
+      throw new CatalogGitPolicyError(`Catalog Git ref "${options.fetchSpec}" does not exist.`, error);
+    }
+    throw new CatalogGitRemoteUnavailableError('Catalog Git fetch failed.', error);
+  }
+  if (options.fetchSpec.startsWith('refs/')) {
+    // Git's non-wildcard refspec matching still does DWIM expansion: a missing
+    // refs/heads/x can fetch refs/heads/refs/heads/x. FETCH_HEAD records the
+    // actual advertised source name, so do not accept that implicit fallback.
+    const prefix = [
+      ['refs/heads/', 'branch '],
+      ['refs/tags/', 'tag '],
+      ['refs/remotes/', 'remote-tracking branch '],
+    ].find(([refPrefix]) => options.fetchSpec.startsWith(refPrefix!));
+    const description = prefix
+      ? `${prefix[1]}'${options.fetchSpec.slice(prefix[0]!.length)}' of `
+      : `'${options.fetchSpec}' of `;
+    const fetchHead = (await fs.readFile(path.join(options.objectsDir, 'FETCH_HEAD'), 'utf8')).trimEnd();
+    const entry = /^([0-9a-f]{40}|[0-9a-f]{64})\t[^\t]*\t([^\r\n]+)$/u.exec(fetchHead);
+    if (!entry?.[2]?.startsWith(description)) {
+      throw new CatalogGitPolicyError(`Catalog Git ref "${options.fetchSpec}" does not exist.`);
     }
   }
+  const commit = (await runGit({
+    gitDir: options.objectsDir,
+    args: ['rev-parse', '--verify', `${temporaryRef}^{commit}`],
+    local: true,
+    env: options.env,
+    deadline: options.deadline,
+  })).stdout.trim();
+  if (!COMMIT_PATTERN.test(commit)) {
+    throw new CatalogGitPolicyError('Catalog Git ref did not resolve to a complete commit SHA.');
+  }
+  // The entire temporary bare repo is removed by cleanup; no update-ref needed.
+  return commit;
 }
 
 async function materializeCommit(options: {
@@ -446,6 +611,7 @@ async function materializeCommit(options: {
         '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
         'archive', '--format=tar', `--output=${archivePath}`, treeish,
       ],
+      local: true,
       env: options.env,
       deadline: options.deadline,
     });
@@ -455,6 +621,7 @@ async function materializeCommit(options: {
       args: ['-xf', path.basename(archivePath), '-C', path.basename(options.destination)],
       cwd: path.dirname(options.destination),
       env: tarEnvironment(options.env),
+      cleanupAudit: 'on-failure',
       signal: options.deadline.signal,
       timeoutMs: options.deadline.remainingMs(),
     });
@@ -471,14 +638,20 @@ async function materializeCommit(options: {
 
 async function resolveGitCatalogSource(
   source: GitCatalogSource,
-  options: CatalogProviderRuntimeOptions,
+  options: GitProviderRuntimeOptions,
 ): Promise<CatalogSourceResolution> {
-  return resolveGitCatalogSourceDirect(source, options);
+  const prepared = await prepareGitCatalogSource(source, options);
+  try {
+    return await prepared.materialize();
+  } catch (error) {
+    await prepared.cleanup().catch(() => undefined);
+    throw error;
+  }
 }
 
 async function probeGitCatalogSourceRef(
   source: GitCatalogSource,
-  options: CatalogProviderRuntimeOptions,
+  options: GitProviderRuntimeOptions,
 ): Promise<CatalogGitRefProbeResult> {
   const env = options.env ?? process.env;
   canonicalizeCatalogGitUrl(source.url);
@@ -507,6 +680,7 @@ async function probeGitCatalogSourceRef(
       requestedRef,
       env,
       deadline,
+      debugLogger: options.debugLogger,
     });
     return {
       sourceId: source.id,
@@ -533,6 +707,7 @@ async function probeGitCatalogSourceRef(
 /** @internal Provider bridge for the multi-source resolver. */
 export const catalogGitProviderInternal = {
   resolve: resolveGitCatalogSource,
+  prepare: prepareGitCatalogSource,
   probeRef: probeGitCatalogSourceRef,
   classifyDiagnostic: classifyGitDiagnostic,
   gitEnvironment,
@@ -540,10 +715,10 @@ export const catalogGitProviderInternal = {
   refProbeTimeout: readRefProbeTimeout,
 };
 
-async function resolveGitCatalogSourceDirect(
+async function prepareGitCatalogSource(
   source: GitCatalogSource,
-  options: CatalogProviderRuntimeOptions,
-): Promise<CatalogSourceResolution> {
+  options: GitProviderRuntimeOptions,
+): Promise<CatalogPreparedGitSource> {
   const env = options.env ?? process.env;
   if (options.signal?.aborted) {
     throw createPublicGitError(
@@ -555,93 +730,120 @@ async function resolveGitCatalogSourceDirect(
   canonicalizeCatalogGitUrl(source.url);
   const sourceIdentity = await calculateCatalogSourceIdentity(source);
   const requestedRef = resolveCatalogSourceRef(source.refPolicy, options.cliVersion);
+  const fixed = COMMIT_PATTERN.test(requestedRef);
+  const fullRef = requestedRef.startsWith('refs/');
   const deadline = createDeadlineSignal(options.signal, readRemoteTimeout(env));
-  const temporaryRoot = path.join(
-    canonicalizePathThroughExistingAncestorSync(resolveAwHome(env)),
-    'tmp',
-  );
-  await ensureRegularDirectoryPath(temporaryRoot, 'Catalog provider temporary directory');
-  const refreshRoot = await fs.mkdtemp(path.join(temporaryRoot, 'catalog-git-'));
-  const objectsDir = path.join(refreshRoot, 'objects.git');
-  const stagingRoot = path.join(refreshRoot, 'snapshot');
-  let returned = false;
+  let refreshRoot: string | undefined;
   let effectiveTransport: string | undefined;
-  try {
-    effectiveTransport = await resolveEffectiveGitUrl({
-      configuredTransport: source.url,
-      env,
-      deadline,
-    });
-    const target = await resolveFetchTarget({
-      transport: source.url,
-      requestedRef,
-      env,
-      deadline,
-    });
-    await runGit({
-      args: ['-c', 'init.defaultRefFormat=files', 'init', '--bare', `--object-format=${target.objectFormat}`, objectsDir],
-      env,
-      deadline,
-    });
-    const commit = await fetchCommit({
-      objectsDir,
-      transport: source.url,
-      fetchSpec: target.fetchSpec,
-      env,
-      deadline,
-    });
-    await materializeCommit({
-      objectsDir,
-      commit,
-      subdir: source.subdir,
-      destination: stagingRoot,
-      env,
-      deadline,
-    });
-    const validation = await validateCatalogSnapshotTransport(stagingRoot);
-    throwIfAborted(deadline.signal);
-    const requiredCapabilities = validation.manifest.requires.aw.capabilities ?? [];
-    const support = checkAwCapabilitySupport(requiredCapabilities, IMPLEMENTED_AW_CAPABILITIES);
-    if (!support.supported) {
-      throw new CatalogProviderCompatibilityError({
-        sourceId: source.id,
-        requiredCapabilities,
-        missingCapabilities: support.missing,
-        availableCapabilities: IMPLEMENTED_AW_CAPABILITIES,
-      });
-    }
-    returned = true;
-    let cleaned = false;
-    return {
-      sourceId: source.id,
-      sourceIdentity,
-      logicalIdentity: await readCatalogSnapshotLogicalIdentity(stagingRoot),
-      requestedRef,
-      resolvedCommit: commit,
-      rootDir: stagingRoot,
-      manifest: validation.manifest,
-      manifestDigest: validation.manifestDigest,
-      snapshotDigest: validation.snapshotDigest,
-      transport: 'git',
-      async cleanup() {
-        if (cleaned) return;
-        cleaned = true;
-        await fs.remove(refreshRoot);
-      },
-    };
-  } catch (error) {
+  let cleaned = false;
+  let resolution: CatalogSourceResolution | undefined;
+  const cleanup = async () => {
+    if (cleaned) return;
+    cleaned = true;
+    deadline.dispose();
+    if (resolution) gitTransportValidation.delete(resolution);
+    if (refreshRoot) await fs.remove(refreshRoot);
+  };
+  const publicFailure = (error: unknown): Error => {
     const failure: unknown = deadline.signal?.aborted && deadline.signal.reason instanceof Error
       ? deadline.signal.reason
       : error;
-    if (failure instanceof CatalogProviderCompatibilityError) throw failure;
-    const sensitiveTransports = [
+    if (failure instanceof CatalogProviderCompatibilityError) return failure;
+    return createPublicGitError(source.id, failure, [
       source.url,
       effectiveTransport ?? '',
       ...(failure instanceof CatalogGitPolicyError ? failure.sensitiveTransports : []),
-    ];
-    throw createPublicGitError(source.id, failure, sensitiveTransports);
-  } finally {
-    deadline.dispose();
-    if (!returned) await fs.remove(refreshRoot).catch(() => undefined);
+    ]);
+  };
+  try {
+    if (fullRef) assertLiteralFullRef(requestedRef);
+    const temporaryRoot = path.join(
+      canonicalizePathThroughExistingAncestorSync(resolveAwHome(env)),
+      'tmp',
+    );
+    await ensureRegularDirectoryPath(temporaryRoot, 'Catalog provider temporary directory');
+    refreshRoot = await fs.mkdtemp(path.join(temporaryRoot, 'catalog-git-'));
+    const objectsDir = path.join(refreshRoot, 'objects.git');
+    const stagingRoot = path.join(refreshRoot, 'snapshot');
+    const initialFormat: GitObjectFormat = fixed && requestedRef.length === 64 ? 'sha256' : 'sha1';
+    await initializeObjects({ objectsDir, objectFormat: initialFormat, env, deadline });
+    // Check URL rewrite in exactly the same isolated repository context used by fetch.
+    effectiveTransport = await resolveEffectiveGitUrl({
+      gitDir: objectsDir,
+      configuredTransport: source.url, env, deadline,
+    });
+    const target = fullRef || fixed
+      ? {
+        fetchSpec: requestedRef,
+        objectFormat: fullRef
+          ? await readLocalGitObjectFormat(effectiveTransport, env, deadline) ?? initialFormat
+          : initialFormat,
+      }
+      : await resolveFetchTarget({
+        gitDir: objectsDir, transport: source.url, requestedRef, env, deadline,
+        debugLogger: options.debugLogger,
+      });
+    if (target.objectFormat !== initialFormat) {
+      await fs.remove(objectsDir);
+      await initializeObjects({ objectsDir, objectFormat: target.objectFormat, env, deadline });
+    }
+    const fetch = () => fetchCommit({
+      objectsDir, transport: source.url, ...target, env, deadline, debugLogger: options.debugLogger,
+    });
+    // Full refs: one shallow fetch, no ref advertisement subprocess. Fixed SHAs
+    // always access the remote. Short refs can defer even the fetch itself.
+    let commit: string | undefined = fullRef || fixed ? await fetch() : undefined;
+    let materializing: Promise<CatalogSourceResolution> | undefined;
+    const materialize = async (): Promise<CatalogSourceResolution> => {
+      try {
+        throwIfAborted(deadline.signal);
+        commit ??= await fetch();
+        await materializeCommit({
+          objectsDir, commit, subdir: source.subdir, destination: stagingRoot, env, deadline,
+        });
+        const validation = await validateCatalogSnapshotTransport(stagingRoot, options.debugLogger);
+        throwIfAborted(deadline.signal);
+        const requiredCapabilities = validation.manifest.requires.aw.capabilities ?? [];
+        const support = checkAwCapabilitySupport(requiredCapabilities, IMPLEMENTED_AW_CAPABILITIES);
+        if (!support.supported) {
+          throw new CatalogProviderCompatibilityError({
+            sourceId: source.id,
+            requiredCapabilities,
+            missingCapabilities: support.missing,
+            availableCapabilities: IMPLEMENTED_AW_CAPABILITIES,
+          });
+        }
+        resolution = {
+          sourceId: source.id, sourceIdentity,
+          logicalIdentity: await readCatalogSnapshotLogicalIdentity(stagingRoot),
+          requestedRef, resolvedCommit: commit, rootDir: stagingRoot,
+          manifest: validation.manifest,
+          manifestDigest: validation.manifestDigest,
+          snapshotDigest: validation.snapshotDigest,
+          transport: 'git',
+          cleanup,
+        };
+        gitTransportValidation.set(resolution, Object.freeze({ ...validation }));
+        return resolution;
+      } catch (error) {
+        throw publicFailure(error);
+      } finally {
+        deadline.dispose();
+      }
+    };
+    return {
+      sourceId: source.id, sourceIdentity, requestedRef,
+      resolvedCommit: commit ?? target.fetchSpec,
+      fixed,
+      materialize() {
+        if (cleaned) throw new Error('Cannot materialize cleaned Catalog Git staging.');
+        return materializing ??= materialize();
+      },
+      cleanup,
+    };
+  } catch (error) {
+    const failure = publicFailure(error);
+    await cleanup().catch(() => undefined);
+    throw failure;
   }
 }

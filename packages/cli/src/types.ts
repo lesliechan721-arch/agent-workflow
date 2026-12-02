@@ -274,7 +274,7 @@ export interface CatalogGenerationSyncResult {
   activeChanged: boolean;
   resolution: CatalogGenerationSyncEvidence;
   active?: CatalogGenerationActiveV1;
-  lastSync: CatalogGenerationLastSyncV1;
+  lastSync?: CatalogGenerationLastSyncV1;
   impact?: CatalogSourceImpact;
 }
 

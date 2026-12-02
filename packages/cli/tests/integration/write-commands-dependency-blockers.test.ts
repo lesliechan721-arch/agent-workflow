@@ -6,10 +6,6 @@ import { readRecoveryStatus } from '../../src/recovery/status.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { type RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
-import {
-  setStatusDependencyInspectionHookForTests,
-  statusCommandV8,
-} from '../../src/commands/status-v6.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
@@ -149,30 +145,6 @@ describe('five namespaced write commands', () => {
     await syncCatalogSourceGeneration({
       sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
     });
-
-    const status = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd,
-      env: isolation.env,
-      cliVersion: '1.0.0',
-      json: true,
-    });
-    expect(status.payload.catalog.sources).toEqual([
-      expect.not.objectContaining({ error: expect.anything() }),
-    ]);
-    expect(status.pluginSummaries.map((entry) => entry.pluginId).sort()).toEqual([
-      'team/future',
-      'team/leaf',
-      'team/root',
-    ]);
-    expect(status.pluginSummaries.find((entry) => entry.pluginId === 'team/future'))
-      .toMatchObject({ missingCapabilities: ['aw.future-feature.v3'] });
-    expect(status.payload.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        pluginId: 'team/future',
-        state: 'blocked',
-        reasons: [expect.objectContaining({ code: 'awCapabilityUnsupported' })],
-      }),
-    ]));
 
     const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
       cwd: isolation.layout.fixtureCwd,
@@ -669,7 +641,7 @@ describe('five namespaced write commands', () => {
     controller.dispose();
   });
 
-  it('deduplicates status inspection for one dependency placement shared by consumers', async () => {
+  it('projects one shared dependency placement with both consuming roots', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'status-dedup-source');
     await createDependencyCatalogSnapshotFixture(sourceRoot, [
@@ -690,17 +662,19 @@ describe('five namespaced write commands', () => {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
     }, runtime);
     expect(installed.overallState, JSON.stringify(installed.rebuildResults)).toBe('succeeded');
-    let dependencyInspections = 0;
-    setStatusDependencyInspectionHookForTests(() => { dependencyInspections += 1; });
-    try {
-      await statusCommandV8({
-        plugins: ['team/first', 'team/second'], cwd: isolation.layout.fixtureCwd,
-        env: isolation.env, cliVersion: '1.0.0', platform: 'codex', scope: 'project', json: true,
-      });
-    } finally {
-      setStatusDependencyInspectionHookForTests(undefined);
-    }
-    expect(dependencyInspections).toBe(1);
+    const status = await readRecoveryStatus({
+      plugins: ['team/first', 'team/second'], cwd: isolation.layout.fixtureCwd,
+      env: isolation.env, cliVersion: '1.0.0', targets: ['codex'], context: 'project',
+      nativeCliRunner: runtime.nativeCliRunner,
+    });
+    const shared = status.observedTargets?.filter((target) => target.pluginId === 'team/leaf' && target.scope === 'project');
+    expect(shared).toEqual([expect.objectContaining({
+      agent: 'codex', contributions: expect.arrayContaining([
+        expect.objectContaining({ root: 'team/first' }),
+        expect.objectContaining({ root: 'team/second' }),
+      ]),
+    })]);
+    expect(status.inventory?.map((entry) => entry.pluginId).sort()).toEqual(['team/first', 'team/second']);
   });
 
   it('uses current manifest edges for status dependency checks', async () => {

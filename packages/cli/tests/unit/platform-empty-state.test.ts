@@ -270,6 +270,8 @@ describe('native intentional empty currentness', () => {
     for (const input of await both()) expect(platformPackageInputDigest(input)).toBe(packageDigest);
     const projectSupplement = allUnits.find(({ renderUnit }) => renderUnit.renderScope.kind === 'project')!;
     projectSupplement.config.values.agentMode = 'changed-project-agent';
+    // A different observation produces a new capability snapshot.
+    projectSupplement.capabilities = structuredClone(projectSupplement.capabilities);
     projectSupplement.capabilities.kinds.agent = { status: 'unsupported', delivery: [], reasonCodes: ['interface-unsupported'] };
     const [jointUser, jointProject] = await both();
     expect(platformPackageInputDigest(jointUser!)).toBe(packageDigest);

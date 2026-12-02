@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { NormalizedPluginManifest, PlatformName, PluginMeta, Scope } from '../types.js';
@@ -8,11 +7,10 @@ import { observeIntent, resolveIntentPath, type IntentObservation } from '../int
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
 import {
   resolvePartialCatalogOperationContext,
-  type CatalogPreparationReadScope,
+  CatalogPreparationReadScope,
   type CatalogOperationContext,
 } from '../utils/catalog-operation-context.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
-import { readPluginManifest } from '../utils/manifest.js';
 import { createEmptyNativeDemandView, type NativeDemandView } from '../utils/native-demand.js';
 import { supportsPlatform } from '../utils/platform-support.js';
 import type { Delivery, Diagnostic } from './types.js';
@@ -48,7 +46,6 @@ export interface ReadDemandOptions {
   catalogReadScope?: CatalogPreparationReadScope;
   /** Shared only by reads within one operation, never carried into execution. */
   resolveCatalog?: () => Promise<{ context: CatalogOperationContext; configured: Set<string> }>;
-  manifestReads?: Map<string, Promise<PluginMeta>>;
 }
 
 /** Manifest delivery choice is independent of tool, trust, and configuration health. */
@@ -85,6 +82,7 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
     catalogOperationContext: options.catalogOperationContext,
   };
   if (!roots?.length) return result;
+  const catalogReadScope = options.catalogReadScope ?? new CatalogPreparationReadScope(options);
   let context = options.catalogOperationContext;
   let configured: Set<string>;
   try {
@@ -98,7 +96,7 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
       context ??= await resolvePartialCatalogOperationContext({
         env: options.env, configSnapshot: snapshot, signal: options.signal,
         sourceIds: [...new Set(roots.map((root) => root.sourceId))].filter((id) => configured.has(id)),
-      }, options.catalogReadScope);
+      }, catalogReadScope);
     }
   } catch (error) {
     options.signal?.throwIfAborted();
@@ -138,13 +136,7 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
       const pluginId = `${root.sourceId}/${entry.name}`;
       if (pluginCache.has(pluginId) || unreadable.has(pluginId)) continue;
       try {
-        const key = JSON.stringify([source.sourceIdentity, source.logicalIdentity, source.snapshotDigest, source.rootDir, pluginId]);
-        let reading = options.manifestReads?.get(key);
-        if (!reading) {
-          reading = readPluginManifest(path.join(source.rootDir, 'plugins', entry.name), { mode: 'bundle' });
-          options.manifestReads?.set(key, reading);
-        }
-        const plugin = structuredClone(await reading);
+        const plugin = await CatalogPreparationReadScope.readManifest(catalogReadScope, source, entry.name);
         Object.assign(plugin, {
           pluginId, sourceId: root.sourceId, sourceIdentity: source.sourceIdentity,
           catalogLogicalIdentity: source.logicalIdentity,

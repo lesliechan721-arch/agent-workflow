@@ -37,7 +37,6 @@ import {
   type CodexNativeObservationSession,
   type CodexNativePluginObservation,
 } from '../utils/codex-native-observation.js';
-import type { CodexReconcilePlan } from '../utils/codex-reconciler.js';
 import {
   inspectCodexSharedNative,
   isCanonicalCodexMarketplaceRegistration,
@@ -57,7 +56,6 @@ import {
 import {
   buildCodexMarketplaceRemoveInvocation,
   buildCodexPluginRemoveInvocation,
-  CodexProjectConfigNotEffectiveError,
   runNativeCliChecked,
   SYSTEM_CODEX_MANAGER,
   type CodexManager,
@@ -107,7 +105,8 @@ import type {
   RebuildTargetIdentity,
 } from './rebuild-operations.js';
 import { hasPermissionOwner, updateHostPermissions } from '../platforms/permission-ownership.js';
-import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
+import { codexProductManager } from '../platforms/inspection-native.js';
+import { resolvePlatformConfigRoot, selectNativeProduct } from '../platforms/discovery.js';
 import { canonicalNamespaceRoot } from '../platforms/identity.js';
 import { getManagedPlatformRoot } from '../platforms/layout.js';
 import type { NativeIdentity } from '../platforms/contracts.js';
@@ -166,14 +165,13 @@ export async function disposePreparedPlatformRebuildSession(results: PreparedArt
 }
 
 export interface RebuildIntegration {
-  resolvePlatformTargets(inputs: readonly Parameters<RebuildIntegration['buildTarget']>[0][]): Promise<void>;
+  resolvePlatformTargets(inputs: readonly Parameters<RebuildIntegration['buildTarget']>[0][], captureOrdinary?: boolean): Promise<void>;
   sealMarketplaceGenerations(targets: readonly DesiredTarget[]): Promise<void>;
   pendingOpenCodeProjectNotices(interrupted: boolean): import('../platforms/contracts.js').Diagnostic[];
   driver: RebuildTargetDriver;
   setNativeMarketplaceEligibleTargets(targets: readonly DesiredTarget[]): void;
-  prepareNativeMarketplaceGroup(target: DesiredTarget): Promise<void>;
   postcheckCodexProvider(target: DesiredTarget): Promise<void>;
-  captureCodexPostMutationSnapshots(marketplaceNames?: readonly string[]): Promise<void>;
+  captureCodexPostMutationSnapshots(): Promise<void>;
   buildTarget(options: {
     sourceId?: string;
     sourceIdentity?: string;
@@ -190,13 +188,9 @@ export interface RebuildIntegration {
     readOnlyInspectionPlan?: boolean;
     /** Fresh read window for peers undergoing the same placement check or plan verification. */
     observationBatch?: import('../platforms/inspection-query.js').NativeObservationBatch;
+    /** The selected group's rendered targets are checked together before any can enter Review. */
+    afterGroupRender?: (verify: () => Promise<void>) => void;
     readOnlyShallowInspectionPlan?: boolean;
-    includeNativeCleanupCandidate?: boolean;
-    codexActivationCleanup?: Array<{
-      codexPluginId: string;
-      scope: Scope;
-      disposition: 'remove' | 'disable';
-    }>;
   }): Promise<DesiredTarget>;
 }
 
@@ -204,20 +198,10 @@ export interface PreparedRebuildTarget {
   target: DesiredTarget;
 }
 
-export class CodexActivationPostcheckError extends Error {
-  readonly code = 'codexActivationPostcheckFailed';
-  readonly codexPluginIds: string[];
-
-  constructor(codexPluginIds: string | readonly string[], detail: string) {
-    super(`codexActivationPostcheckFailed: ${detail}`);
-    this.name = 'CodexActivationPostcheckError';
-    this.codexPluginIds = [...new Set(
-      typeof codexPluginIds === 'string' ? [codexPluginIds] : codexPluginIds,
-    )];
-  }
-}
-
 export interface RebuildExecutionContext {
+  awHomeMutationToken?: import('../utils/aw-home-mutation-lock.js').AwHomeMutationToken;
+  /** Bound bundle reads only for this preparation, never across Review/Execute. */
+  catalogReadScope?: import('../utils/catalog-operation-context.js').CatalogPreparationReadScope;
   confirmedCatalogRetirement?: true;
   removeHostPermissions?: (locator: import('../platforms/permission-ownership.js').PermissionLocator) => Promise<void>;
   invocationCwd?: string;
@@ -242,9 +226,7 @@ export interface RebuildExecutionContext {
   reporter: CommandReporter;
   debugLogger: DebugLogger;
   expectedCatalogConfigDigest?: string;
-  codexUserActivationDesired?: ReadonlySet<string>;
-  codexObservationSession?: CodexNativeObservationSession;
-  /** Borrowed by ordinary native reads in the initial install preview. */
+  /** Owns this operation phase’s ordinary, verification and execution observations. */
   nativeObservationBatch?: import('../platforms/inspection-query.js').NativeObservationBatch;
   codexObservationScopeByMarketplace?: ReadonlyMap<string, 'user' | 'both'>;
   preApplyExecutionCache?: Map<string, Promise<void>>;
@@ -254,6 +236,12 @@ export interface RebuildExecutionContext {
   commandResults?: CommandProducerResult[];
 }
 
+function codexObservation(context: RebuildExecutionContext, cwd: string, manager = context.codexManager) {
+  const batch = context.nativeObservationBatch;
+  return batch?.readContextFor('codex', batch.phase === 'locked-execution' ? 'execution' : 'ordinary',
+    { cwd, env: context.env, codexManager: manager }).codexObservationSession;
+}
+
 function codexObservationScope(
   context: RebuildExecutionContext,
   marketplaceName: string,
@@ -261,10 +249,6 @@ function codexObservationScope(
 ): 'user' | 'both' {
   return context.codexObservationScopeByMarketplace?.get(marketplaceName)
     ?? (fallbackScope === 'user' ? 'user' : 'both');
-}
-
-function codexMarketplaceFromPluginId(pluginId: string): string {
-  return pluginId.slice(pluginId.lastIndexOf('@') + 1);
 }
 
 function requireCodexObservationCoverage(
@@ -285,298 +269,6 @@ function requireCodexManager(manager: CodexManager | undefined): CodexManager {
     throw new Error('codexManagerRequired: Codex native operation has no resolved manager.');
   }
   return manager;
-}
-
-async function runCodexMutationWithInvalidation<T>(options: {
-  marketplaceName: string;
-  observationSession?: CodexNativeObservationSession;
-  mutation: () => Promise<T>;
-}): Promise<T> {
-  try {
-    return await options.mutation();
-  } finally {
-    options.observationSession?.invalidate(options.marketplaceName);
-  }
-}
-
-async function executeCodexReconcileActivationsInSession(options: {
-  plans: readonly CodexReconcilePlan[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  manager?: CodexManager;
-  runner: NativeCliRunner;
-  observationSession: CodexNativeObservationSession;
-  preflightCompleted?: boolean;
-  mutationMarketplaces?: Set<string>;
-  observationScopeByMarketplace?: ReadonlyMap<string, 'user' | 'both'>;
-}): Promise<void> {
-  const byScope: Record<Scope, {
-    upserts: Record<string, boolean>;
-    removals: Set<string>;
-  }> = {
-    user: { upserts: {}, removals: new Set<string>() },
-    project: { upserts: {}, removals: new Set<string>() },
-  };
-  for (const plan of options.plans) {
-    const rewrittenPluginIds = new Set(plan.sharedNativeActions
-      .filter((action) => action.action === 'install'
-        || action.action === 'replace'
-        || action.action === 'repair')
-      .map((action) => action.codexPluginId));
-    for (const scope of ['user', 'project'] as const) {
-      for (const action of plan.activationActions[scope]) {
-        if (action.action === 'enable' || action.action === 'disable') {
-          byScope[scope].upserts[action.codexPluginId] = action.desired;
-          byScope[scope].removals.delete(action.codexPluginId);
-        } else if (action.action === 'remove') {
-          byScope[scope].removals.add(action.codexPluginId);
-        } else if (rewrittenPluginIds.has(action.codexPluginId)
-          && (action.desired || scope === 'user')) {
-          byScope[scope].upserts[action.codexPluginId] = action.desired;
-          byScope[scope].removals.delete(action.codexPluginId);
-        }
-      }
-    }
-    for (const removal of plan.staleActivationRemovals) {
-      if (!Object.hasOwn(byScope[removal.scope].upserts, removal.codexPluginId)) {
-        byScope[removal.scope].removals.add(removal.codexPluginId);
-      }
-    }
-  }
-  const recordActivationMutations = (pluginIds: Iterable<string>): void => {
-    if (!options.mutationMarketplaces) return;
-    for (const pluginId of pluginIds) {
-      options.mutationMarketplaces.add(pluginId.slice(pluginId.lastIndexOf('@') + 1));
-    }
-  };
-
-  const observedActivationPluginIds = [...new Set(options.plans.flatMap((plan) =>
-    plan.postcheck.support === 'observed'
-      ? plan.postcheck.plugins.map((plugin) => plugin.codexPluginId)
-      : []))];
-  if (!options.preflightCompleted && observedActivationPluginIds.length > 0) {
-    const manager = requireCodexManager(options.manager);
-    for (const pluginId of observedActivationPluginIds) {
-      const marketplaceName = codexMarketplaceFromPluginId(pluginId);
-      const observationScope = options.observationScopeByMarketplace?.get(marketplaceName)
-        ?? (options.plans.some((plan) => plan.requirement.scope === 'project')
-          ? 'both'
-          : 'user');
-      const registration = await inspectCodexPluginRegistrationLive({
-        pluginId,
-        cwd: options.cwd,
-        env: options.env,
-        nativeCliRunner: options.runner,
-        manager,
-        scope: observationScope,
-        observationSession: options.observationSession,
-      });
-      const observedState = requireObservedCodexNativeState(
-        registration.observation,
-        'activation precheck',
-      );
-      requireCodexObservationCoverage(registration, observationScope, 'activation precheck');
-      if (observedState !== 'installed') {
-        throw new Error(
-          'codexNativeObservationFailed: activation precheck did not observe the installed Codex plugin.',
-        );
-      }
-    }
-  }
-  for (const scope of ['user', 'project'] as const) {
-    const enables = Object.fromEntries(Object.entries(byScope[scope].upserts)
-      .filter(([, desired]) => desired));
-    if (Object.keys(enables).length === 0) continue;
-    const configPath = resolveCodexPaths(options.cwd, scope, options.env).configTomlPath;
-    const update = await applyCodexConfigTransactionFile(
-      configPath,
-      { upsertPluginActivations: enables },
-    );
-    if (update.wrote) recordActivationMutations(Object.keys(enables));
-    const enabledConfig = await readCodexConfigFile(configPath);
-    const missingEnables = Object.keys(enables).filter((pluginId) =>
-      enabledConfig.snapshot.plugins[pluginId]?.enabled !== true);
-    if (missingEnables.length > 0) {
-      throw new CodexActivationPostcheckError(
-        missingEnables,
-        `${missingEnables.join(', ')} ${scope} activation was not enabled before obsolete activation removal.`,
-      );
-    }
-  }
-  for (const scope of ['user', 'project'] as const) {
-    const transaction = byScope[scope];
-    const disables = Object.fromEntries(Object.entries(transaction.upserts)
-      .filter(([, desired]) => !desired));
-    if (Object.keys(disables).length === 0 && transaction.removals.size === 0) continue;
-    const update = await applyCodexConfigTransactionFile(
-      resolveCodexPaths(options.cwd, scope, options.env).configTomlPath,
-      {
-        ...(transaction.removals.size > 0
-          ? { removePluginActivations: [...transaction.removals].sort() }
-          : {}),
-        ...(Object.keys(disables).length > 0
-          ? { upsertPluginActivations: disables }
-          : {}),
-      },
-    );
-    if (update.wrote) {
-      recordActivationMutations([
-        ...Object.keys(disables),
-        ...transaction.removals,
-      ]);
-    }
-  }
-
-  const [userConfig, projectConfig] = await Promise.all([
-    readCodexConfigFile(resolveCodexPaths(options.cwd, 'user', options.env).configTomlPath),
-    readCodexConfigFile(resolveCodexPaths(options.cwd, 'project', options.env).configTomlPath),
-  ]);
-  const configMismatchIds: string[] = [];
-  const configMismatchDetails: string[] = [];
-  for (const plan of options.plans) {
-    for (const scope of ['user', 'project'] as const) {
-      const snapshot = scope === 'user' ? userConfig.snapshot : projectConfig.snapshot;
-      for (const action of plan.activationActions[scope]) {
-        const actual = snapshot.plugins[action.codexPluginId]?.enabled;
-        const expected = action.desired
-          ? true
-          : action.action === 'disable' || actual === false ? false : undefined;
-        if (actual !== expected) {
-          configMismatchIds.push(action.codexPluginId);
-          configMismatchDetails.push(
-            `${action.codexPluginId} ${scope} activation is ${String(actual)}; expected ${String(expected)}.`,
-          );
-        }
-      }
-      for (const removal of plan.staleActivationRemovals.filter((entry) => entry.scope === scope)) {
-        if (snapshot.plugins[removal.codexPluginId]?.enabled !== undefined) {
-          configMismatchIds.push(removal.codexPluginId);
-          configMismatchDetails.push(`stale ${removal.codexPluginId} ${scope} activation remains.`);
-        }
-      }
-    }
-  }
-  if (configMismatchIds.length > 0) {
-    throw new CodexActivationPostcheckError(
-      configMismatchIds,
-      configMismatchDetails.join(' '),
-    );
-  }
-
-  const observedActivationChecks = options.plans.flatMap((plan) =>
-    plan.postcheck.support === 'observed'
-      ? plan.postcheck.plugins
-      : []);
-  if (observedActivationChecks.length === 0) return;
-  const ineffectivePlugins: string[] = [];
-  const ineffectiveDetails: string[] = [];
-  for (const plugin of observedActivationChecks) {
-    const userActive = userConfig.snapshot.plugins[plugin.codexPluginId]?.enabled === true;
-    const projectActive = projectConfig.snapshot.plugins[plugin.codexPluginId]?.enabled === true;
-    if ((userActive || projectActive) !== (
-      plugin.expectedUserEnabled || plugin.expectedProjectEnabled
-    )
-      || userActive !== plugin.expectedUserEnabled) {
-      ineffectivePlugins.push(plugin.codexPluginId);
-      ineffectiveDetails.push(new CodexProjectConfigNotEffectiveError(plugin.codexPluginId).message);
-    }
-  }
-  if (ineffectivePlugins.length > 0) {
-    throw new CodexActivationPostcheckError(
-      ineffectivePlugins,
-      ineffectiveDetails.join(' '),
-    );
-  }
-}
-
-export async function executeCodexReconcileActivations(options: {
-  plans: readonly CodexReconcilePlan[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  manager?: CodexManager;
-  runner: NativeCliRunner;
-  observationSession?: CodexNativeObservationSession;
-  preflightCompleted?: boolean;
-  mutationMarketplaces?: Set<string>;
-  observationScopeByMarketplace?: ReadonlyMap<string, 'user' | 'both'>;
-}): Promise<void> {
-  const ownedSession = options.observationSession ? undefined
-    : await createCodexNativeObservationSession({
-        exactCwd: options.cwd,
-        env: options.env,
-        runner: options.runner,
-        manager: options.manager,
-      });
-  try {
-    await executeCodexReconcileActivationsInSession({
-      ...options,
-      observationSession: options.observationSession ?? ownedSession!,
-    });
-  } finally {
-    await ownedSession?.dispose();
-  }
-}
-
-export async function postcheckCodexReconcileActivations(options: {
-  plans: readonly CodexReconcilePlan[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  manager?: CodexManager;
-  runner: NativeCliRunner;
-  observationSession?: CodexNativeObservationSession;
-  observationScopeByMarketplace?: ReadonlyMap<string, 'user' | 'both'>;
-}): Promise<void> {
-  const checks = options.plans.flatMap((plan) =>
-    plan.postcheck.support === 'observed' ? plan.postcheck.plugins : []);
-  if (checks.length === 0) return;
-  const ownedSession = options.observationSession ? undefined
-    : await createCodexNativeObservationSession({
-        exactCwd: options.cwd,
-        env: options.env,
-        runner: options.runner,
-        manager: options.manager,
-      });
-  const session = options.observationSession ?? ownedSession!;
-  try {
-    const failedPluginIds: string[] = [];
-    const failureDetails: string[] = [];
-    for (const check of checks) {
-      try {
-        const marketplaceName = codexMarketplaceFromPluginId(check.codexPluginId);
-        const observationScope = options.observationScopeByMarketplace?.get(marketplaceName)
-          ?? (options.plans.some((plan) => plan.requirement.scope === 'project')
-            ? 'both'
-            : 'user');
-        const registration = await inspectCodexPluginRegistrationLive({
-          pluginId: check.codexPluginId,
-          cwd: options.cwd,
-          env: options.env,
-          nativeCliRunner: options.runner,
-          manager: options.manager,
-          scope: observationScope,
-          observationSession: session,
-        });
-        const state = requireObservedCodexNativeState(
-          registration.observation,
-          'activation postcheck',
-        );
-        requireCodexObservationCoverage(registration, observationScope, 'activation postcheck');
-        if (state !== 'installed') {
-          throw new Error(
-            `codexNativeObservationFailed: ${check.codexPluginId} was not observed after Codex activation mutation.`,
-          );
-        }
-      } catch (error) {
-        failedPluginIds.push(check.codexPluginId);
-        failureDetails.push(error instanceof Error ? error.message : String(error));
-      }
-    }
-    if (failedPluginIds.length > 0) {
-      throw new CodexActivationPostcheckError(failedPluginIds, failureDetails.join(' '));
-    }
-  } finally {
-    await ownedSession?.dispose();
-  }
 }
 
 const CODEX_REMOVE_RECOVERY =
@@ -1442,9 +1134,8 @@ function createNativeDriver(options: {
   operationScopedNativePhases?: boolean;
 }): RebuildTargetDriver & {
   setNativeMarketplaceEligibleTargets(targets: readonly DesiredTarget[]): void;
-  prepareNativeMarketplaceGroup(target: DesiredTarget): Promise<void>;
   postcheckCodexProvider(target: DesiredTarget): Promise<void>;
-  captureCodexPostMutationSnapshots(marketplaceNames?: readonly string[]): Promise<void>;
+  captureCodexPostMutationSnapshots(): Promise<void>;
 } {
   const runner = options.context.nativeCliRunner;
   const currentCodexManager = (): CodexManager | undefined => options.context.codexManager;
@@ -1474,7 +1165,7 @@ function createNativeDriver(options: {
       nativeCliRunner: runner,
       manager: currentCodexManager(),
       scope,
-      observationSession: options.context.codexObservationSession,
+      observationSession: codexObservation(options.context, target.identity.cwd),
     });
     const state = requireObservedCodexNativeState(
       registration.observation,
@@ -1519,15 +1210,10 @@ function createNativeDriver(options: {
   };
   const codexStateKey = (target: DesiredTarget, pluginId: string): string =>
     `${nativeGroupKey(target)}\0${pluginId}`;
-  const runObservedCodexMutation = async <T>(options_: {
-    marketplaceName: string;
-    mutation: () => Promise<T>;
-  }): Promise<T> => runCodexMutationWithInvalidation({
-    ...options_,
-    ...(options.operationScopedNativePhases
-      ? {}
-      : { observationSession: options.context.codexObservationSession }),
-  });
+  const runObservedCodexMutation = async <T>(mutation: () => Promise<T>): Promise<T> => {
+    try { return await mutation(); }
+    finally { options.context.nativeObservationBatch?.invalidatePlatform('codex', 'inspect'); }
+  };
   const prepareNativeGroup = async (target: DesiredTarget): Promise<void> => {
     for (const member of groupTargets(target)) {
       if (member.identity.platform !== 'codex') continue;
@@ -1536,7 +1222,7 @@ function createNativeDriver(options: {
         const registration = await inspectCodexPluginRegistrationLive({ pluginId: component.pluginId,
           cwd: member.identity.cwd, env: options.context.env, nativeCliRunner: runner,
           manager: currentCodexManager(), scope: observationScopeFor(member),
-          observationSession: options.context.codexObservationSession });
+          observationSession: codexObservation(options.context, member.identity.cwd) });
         codexNativeStates.set(codexStateKey(member, component.pluginId),
           requireObservedCodexNativeState(registration.observation, 'native cleanup precheck') === 'installed' ? 'present' : 'absent');
       }
@@ -1572,14 +1258,15 @@ function createNativeDriver(options: {
     ].filter((pluginId) => pluginId.endsWith(suffix));
     if (configuredPluginIds.some((pluginId) => pluginId !== currentPluginId)) return 'absent';
 
-    const ownedSession = options.context.codexObservationSession ? undefined
+    const current = codexObservation(options.context, target.identity.cwd);
+    const ownedSession = current ? undefined
       : await createCodexNativeObservationSession({
           exactCwd: target.identity.cwd,
           env: options.context.env,
           runner,
           manager: currentCodexManager() ?? SYSTEM_CODEX_MANAGER,
         });
-    const session = options.context.codexObservationSession ?? ownedSession!;
+    const session = current ?? ownedSession!;
     try {
       const observationScope = observationScopeFor(target);
       const snapshot = await session.snapshot(component.locator.marketplaceName, observationScope);
@@ -1753,9 +1440,7 @@ function createNativeDriver(options: {
           if (codexNativeStates.get(stateKey) === 'present'
             && pendingCodexNativeStates.get(stateKey) !== 'absent') return;
           codexMutationMarketplaces.add(locator.marketplaceName);
-          await runObservedCodexMutation({
-            marketplaceName: locator.marketplaceName,
-            mutation: () => runNativeCliChecked(
+          await runObservedCodexMutation(() => runNativeCliChecked(
               buildCodexMarketplaceRemoveInvocation(
                 currentCodexManager() ?? SYSTEM_CODEX_MANAGER,
                 locator.marketplaceName,
@@ -1763,8 +1448,7 @@ function createNativeDriver(options: {
                 options.context.env,
               ),
               runner,
-            ),
-          });
+            ));
           return;
         }
         case 'claude-marketplace': {
@@ -1820,7 +1504,6 @@ function createNativeDriver(options: {
     setNativeMarketplaceEligibleTargets: (eligibleTargets) => {
       nativeMarketplaceEligibleTargets = new Set(eligibleTargets);
     },
-    prepareNativeMarketplaceGroup: prepareNativeGroup,
     postcheckCodexProvider: async (target) => {
       const pending = deferredPostchecks.filter((entry) => entry.target === target);
       deferredPostchecks = deferredPostchecks.filter((entry) => entry.target !== target);
@@ -1830,7 +1513,7 @@ function createNativeDriver(options: {
         plan.evidence.layout.marketplaceName && plan.projections.some((projection) => projection.bundle)
           ? [plan.evidence.layout.marketplaceName] : []));
       if (target.requiresNative) marketplaces.add(target.identity.marketplaceName ?? MARKETPLACE_NAME);
-      for (const name of marketplaces) options.context.codexObservationSession?.invalidate(name);
+      options.context.nativeObservationBatch?.refreshExecutionInspection('codex');
       if (!pending.length) await target.platformDeployment?.verify();
       for (const entry of pending) await entry.postcheck();
       for (const name of marketplaces) {
@@ -1866,25 +1549,24 @@ function createNativeDriver(options: {
         return failures;
       },
     } : {}),
-    captureCodexPostMutationSnapshots: async (marketplaceNames = []) => {
-      for (const marketplaceName of marketplaceNames) {
-        codexMutationMarketplaces.add(marketplaceName);
-      }
-      const changedMarketplaces = [...codexMutationMarketplaces];
-      const marketplaces = [...new Set([...changedMarketplaces, ...deferredPostchecks.flatMap(({ target }) =>
+    captureCodexPostMutationSnapshots: async () => {
+      const marketplaces = [...new Set([...codexMutationMarketplaces, ...deferredPostchecks.flatMap(({ target }) =>
         (target.platformDeployment?.plans ?? []).flatMap((plan) => plan.evidence.layout.marketplaceName
           && plan.projections.some((projection) => projection.bundle) ? [plan.evidence.layout.marketplaceName] : []))])].sort();
       if (marketplaces.length === 0) return;
-      const session = options.context.codexObservationSession;
-      if (!session) {
-        throw new Error('codexNativeObservationUnavailable: grouped postcheck requires an observation session.');
-      }
       codexMutationMarketplaces.clear();
-      // Platform mutations already invalidated and observed their generation.
-      // Only legacy writes still deferred in the dirty set need invalidation.
-      for (const marketplaceName of changedMarketplaces) session.invalidate(marketplaceName);
-      await Promise.all(marketplaces.map((marketplaceName) =>
-        session.snapshot(
+      await Promise.all(marketplaces.map(async (marketplaceName) => {
+        const target = options.targets.find((target) => target.identity.platform === 'codex'
+          && ((target.identity.marketplaceName ?? MARKETPLACE_NAME) === marketplaceName
+            || target.platformDeployment?.plans.some((plan) => plan.evidence.layout.marketplaceName === marketplaceName)));
+        if (!target) throw new Error('codexNativeObservationUnavailable: grouped postcheck requires a prepared target.');
+        const cwd = target.identity.cwd;
+        const binding = target.platformDeployment?.plans.find((plan) => plan.evidence.layout.marketplaceName === marketplaceName)?.binding;
+        const product = binding && selectNativeProduct(binding.consumers);
+        const manager = options.context.codexManager ?? (product && await codexProductManager(product, { cwd, env: options.context.env }));
+        const session = codexObservation(options.context, cwd, manager);
+        if (!session) throw new Error('codexNativeObservationUnavailable: grouped postcheck requires an observation batch.');
+        await session.snapshot(
           marketplaceName,
           options.context.codexObservationScopeByMarketplace?.get(marketplaceName)
             ?? (options.targets.some((target) =>
@@ -1895,7 +1577,8 @@ function createNativeDriver(options: {
                 : (target.identity.marketplaceName ?? MARKETPLACE_NAME) === marketplaceName && target.identity.scope === 'project'))
               ? 'both'
               : 'user'),
-        )));
+        );
+      }));
     },
     preflightMaterialize: async (target) => {
       if (target.identity.sourceId && options.context.expectedCatalogConfigDigest) {
@@ -1938,7 +1621,7 @@ function createNativeDriver(options: {
           nativeCliRunner: runner,
           manager: currentCodexManager(),
           scope: observationScopeFor(target),
-          observationSession: options.context.codexObservationSession,
+          observationSession: codexObservation(options.context, target.identity.cwd),
         });
         return observedCodexNativeState(registration.observation, 'native probe');
       }
@@ -1969,7 +1652,7 @@ function createNativeDriver(options: {
           nativeCliRunner: runner,
           manager: currentCodexManager(),
           scope: observationScopeFor(target),
-          observationSession: options.context.codexObservationSession,
+          observationSession: codexObservation(options.context, target.identity.cwd),
         });
         const nativeState = observedCodexNativeState(
           registration.observation,
@@ -2005,9 +1688,7 @@ function createNativeDriver(options: {
         if (!removalRequired) return;
         try {
           codexMutationMarketplaces.add(marketplaceName);
-          await runObservedCodexMutation({
-            marketplaceName,
-            mutation: () => runNativeCliChecked(
+          await runObservedCodexMutation(() => runNativeCliChecked(
               buildCodexPluginRemoveInvocation(
                 requireCodexManager(currentCodexManager()),
                 component.pluginId,
@@ -2015,8 +1696,7 @@ function createNativeDriver(options: {
                 options.context.env,
               ),
               runner,
-            ),
-          });
+            ));
         } catch (error) {
           const diagnostic = readSafeOperationError(error);
           throw attachSafeOperationError(
@@ -2040,7 +1720,7 @@ function createNativeDriver(options: {
             nativeCliRunner: runner,
             manager: currentCodexManager(),
             scope: observationScopeFor(target),
-            observationSession: options.context.codexObservationSession,
+            observationSession: codexObservation(options.context, target.identity.cwd),
           });
           const expected = pendingCodexNativeStates.get(stateKey) ?? 'absent';
           const observed = requireObservedCodexNativeState(
@@ -2098,6 +1778,10 @@ function createNativeDriver(options: {
         scope: invocation.target.identity.scope,
         cwd: invocation.target.identity.cwd,
         context: options.context,
+        onScriptExecuted: () => {
+          options.context.nativeObservationBatch?.invalidateAll();
+          options.context.catalogReadScope?.invalidateBundleReads();
+        },
         referencePlugins: options.context.referencePlugins,
         scriptTimeoutMs: options.scriptTimeoutMs,
       });
@@ -2152,6 +1836,8 @@ export function createRebuildIntegration(options: {
   scriptTimeoutMs?: number;
   preparedTargets?: readonly DesiredTarget[];
   operationScopedNativePhases?: boolean;
+  /** Ordinary-only reader; it must not replace any shared mutable session. */
+  isolatedObservation?: true;
 }): RebuildIntegration {
   options.context.scriptTimeoutMs ??= options.scriptTimeoutMs;
   const targets = [...(options.preparedTargets ?? [])];
@@ -2159,21 +1845,22 @@ export function createRebuildIntegration(options: {
   const renderResults = options.context.preparedArtifactRenderResults ??= new Map();
   const packageCache = options.context.packagePreparationCache
     ?? commandPackageCandidates.get(renderResults) ?? new Map<string, Promise<PreparedManagedCommandPackage>>();
-  commandPackageCandidates.set(renderResults, packageCache);
+  if (!options.isolatedObservation) commandPackageCandidates.set(renderResults, packageCache);
   options.context.packagePreparationCache = packageCache;
   const sessions = platformRebuildSessions.get(renderResults) ?? new Map<PlatformName | undefined, PlatformRebuildSession>();
-  platformRebuildSessions.set(renderResults, sessions);
-  const platformSession = options.context.platformRebuildSession
-    ?? sessions.get(options.context.batchInstallPlatform)
-    ?? new PlatformRebuildSession(options.context);
-  sessions.set(options.context.batchInstallPlatform, platformSession);
+  if (!options.isolatedObservation) platformRebuildSessions.set(renderResults, sessions);
+  const platformSession = options.isolatedObservation ? new PlatformRebuildSession(options.context)
+    : options.context.platformRebuildSession
+      ?? sessions.get(options.context.batchInstallPlatform)
+      ?? new PlatformRebuildSession(options.context);
+  if (!options.isolatedObservation) sessions.set(options.context.batchInstallPlatform, platformSession);
   options.context.platformRebuildSession = platformSession;
   platformSession.updateContext(options.context);
   platformSession.setOwnershipExecutor(driver.ownership);
   const targetPlatforms = new Map<string, PlatformName[]>();
   return {
-    resolvePlatformTargets: async (inputs) => {
-      await platformSession.resolveAll(inputs);
+    resolvePlatformTargets: async (inputs, captureOrdinary) => {
+      await platformSession.resolveAll(inputs, captureOrdinary);
       for (const input of inputs) {
         const id = input.pluginId ?? pluginActionId(input.plugin);
         const platforms = targetPlatforms.get(id) ?? [];
@@ -2185,7 +1872,6 @@ export function createRebuildIntegration(options: {
     pendingOpenCodeProjectNotices: (interrupted) => platformSession.pendingOpenCodeProjectNotices(interrupted),
     driver,
     setNativeMarketplaceEligibleTargets: driver.setNativeMarketplaceEligibleTargets,
-    prepareNativeMarketplaceGroup: driver.prepareNativeMarketplaceGroup,
     postcheckCodexProvider: driver.postcheckCodexProvider,
     captureCodexPostMutationSnapshots: driver.captureCodexPostMutationSnapshots,
     buildTarget: async (input) => {
@@ -2228,7 +1914,6 @@ export async function inspectRebuildTarget(options: {
   cwd: string;
   catalog: CatalogResolution;
   context: RebuildExecutionContext;
-  userActivationDesired?: ReadonlySet<string>;
   nativeProbe?: NativeOwnershipProbe;
   shallow?: boolean;
 }): Promise<{
@@ -2237,11 +1922,7 @@ export async function inspectRebuildTarget(options: {
   installedVersion?: string;
 }> {
   const integration = createRebuildIntegration({
-    context: {
-      ...options.context,
-      codexUserActivationDesired: options.userActivationDesired
-        ?? options.context.codexUserActivationDesired,
-    },
+    context: options.context,
   });
   const target = await integration.buildTarget({
     ...(options.sourceId ? {
@@ -2280,7 +1961,7 @@ export async function inspectRebuildTarget(options: {
       nativeCliRunner: options.context.nativeCliRunner,
       manager: options.context.codexManager,
       scope: target.identity.scope,
-      observationSession: options.context.codexObservationSession,
+      observationSession: codexObservation(options.context, target.identity.cwd),
     });
     return registration.observation.state === 'observed'
       && registration.observation.value === 'installed'

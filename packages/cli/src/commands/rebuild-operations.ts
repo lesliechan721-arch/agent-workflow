@@ -60,9 +60,6 @@ export interface DesiredTarget {
   optionalOwnedComponents?: readonly OwnedComponent[];
   requiresNative: boolean;
   writeNativeRequired?: boolean;
-  nativeOverlayDesired?: boolean;
-  codexNativeObservationExpectation?: 'observed' | 'installed';
-  codexNativeSensitivePreflightRequired?: boolean;
   artifacts: readonly GeneratedArtifact[];
   operationActions?: readonly OperationAction[];
   catalog?: CatalogResolution;
@@ -876,7 +873,8 @@ export function hasPlannedPreApply(target: DesiredTarget): boolean {
 }
 
 function canVerifyPlatformAtExecution(command: RebuildCommand, target: DesiredTarget): boolean {
-  return (command === 'install' || command === 'sync') && !hasPlannedPreApply(target)
+  return (command === 'install' || command === 'sync' || command === 'reinstall' && target.identity.platform === 'codex')
+    && !hasPlannedPreApply(target)
     && target.platformDeployment?.canVerifyAtExecution() === true;
 }
 
@@ -908,8 +906,10 @@ export async function executeRebuildOperation(options: {
         await action(accumulator, 'preApply', () => options.driver.runPreApply({ target: options.target, plugin: options.target.preApplySource }), events);
         await options.target.platformDeployment.verify();
       }
-      if (!verifyAtExecution) await options.driver.applyManagedCommands?.(options.target);
-      const receipts = await options.target.platformDeployment.execute(verifyAtExecution ? { verifyBeforeExecution: true } : undefined);
+      const managedCommandsApplied = !verifyAtExecution && options.driver.applyManagedCommands !== undefined;
+      if (managedCommandsApplied) await options.driver.applyManagedCommands!(options.target);
+      const receipts = await options.target.platformDeployment.execute(verifyAtExecution ? { verifyBeforeExecution: true }
+        : managedCommandsApplied ? { managedCommandsApplied: true } : undefined);
       for (const cleanup of options.target.platformDeployment.cleanupResults) {
         accumulator.cleanupAttempted = true;
         mergeCleanup(accumulator, cleanup, 'cleanup.owned');
@@ -1130,7 +1130,6 @@ export async function prepareRebuildOperation(options: {
   command: 'install' | 'sync' | 'reinstall';
   target: DesiredTarget;
   driver: RebuildTargetDriver;
-  deferNativeInspection?: boolean;
   skipPreApply?: boolean;
   onActionEvent?: (event: RebuildActionEvent) => void | Promise<void>;
   now?: () => number;
@@ -1168,9 +1167,7 @@ export async function prepareRebuildOperation(options: {
       async () => {
         await options.driver.preflightMaterialize?.(options.target);
         return inspectOwnedComponents({
-          components: options.deferNativeInspection
-            ? options.target.ownedComponents.filter((component) => component.kind !== 'native-plugin')
-            : options.target.ownedComponents,
+          components: options.target.ownedComponents,
           executor: options.driver.ownership,
           nativeProbe: options.driver.probeNative,
         });

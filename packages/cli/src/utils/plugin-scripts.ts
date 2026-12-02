@@ -598,7 +598,7 @@ export interface PreApplyContextV1 {
 export async function runPreApplyScript(options: {
   referencePlugins?: readonly PluginMeta[];
   plugin: PluginMeta; platform: PlatformTarget; scope: Scope; cwd: string; context: Pick<CommandExecutionContext, 'env' | 'interruption'>;
-  scriptTimeoutMs?: number; runner?: PluginProcessRunner;
+  scriptTimeoutMs?: number; runner?: PluginProcessRunner; onScriptExecuted?: () => void;
 }): Promise<void> {
   const declaration = options.plugin.manifest.scripts?.preApply; if (!declaration) return;
   const awHome = resolveAwHome(options.context.env);
@@ -699,7 +699,7 @@ export async function runPreApplyScript(options: {
           } : {}),
         });
       }
-    }
+    } finally { options.onScriptExecuted?.(); }
     if (!result) return;
     const stdout = summarizePreApplyFailureOutput(
       result.stdout,

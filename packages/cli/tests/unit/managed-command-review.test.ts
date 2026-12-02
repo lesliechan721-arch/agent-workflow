@@ -26,7 +26,8 @@ import { createIsolatedTestEnv } from '../helpers/test-isolation.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { createCodexNativeTestRuntime } from '../helpers/codex-native-fixture.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
-import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import type { OperationIntent } from '../../src/tui/controller.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 
 // Review must use the same frozen routes, Skill substitutions, and host rules as execution.
@@ -143,6 +144,56 @@ describe('prepared managed command Review', () => {
       if (context?.preparedArtifactRenderResults) await disposePreparedPlatformRebuildSession(context.preparedArtifactRenderResults);
       await isolated.cleanup();
     }
+  });
+
+  // Test Value Gate: a runtime-only config mutation must still include the installed
+  // host of a dependency-bearing package when reviewing the later saved-config apply.
+  it('retains the dependency-bearing command package host in saved-config Review', async () => {
+    installNativeTestDiscovery({ platforms: ['codex'] });
+    const isolated = await createIsolatedTestEnv();
+    try {
+      const cwd = isolated.layout.fixtureCwd;
+      const env = isolated.env;
+      const sourceRoot = path.join(cwd, 'catalog');
+      for (const name of ['provider', 'consumer']) {
+        await fs.outputFile(path.join(sourceRoot, 'plugins', name, 'skills', name, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: Config Review fixture.\n---\n${name}.\n`);
+      }
+      await fs.outputFile(path.join(sourceRoot, 'plugins/consumer/commands/tool.mjs'), 'process.exit(0);\n');
+      await createDependencyCatalogSnapshotFixture(sourceRoot, [
+        { name: 'provider', configureManifest(manifest) {
+          manifest.platforms = ['codex'];
+          manifest.skills = './skills';
+        } },
+        { name: 'consumer', dependencies: ['provider'], configureManifest(manifest) {
+          manifest.platforms = ['codex'];
+          manifest.skills = './skills';
+          manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'old' } } };
+          manifest.command = normalizePluginCommand({ sourceDir: './commands', mode: 'static',
+            runtimeConfig: { keys: ['mode'] }, routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'tool.mjs' }] } }, manifest);
+        } },
+      ]);
+      const before = await readCatalogSourcesConfigSnapshot(env);
+      await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }] },
+        expectedDigest: before.digest, env });
+      await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+      const pluginId = 'team/consumer';
+      const options = { cwd, env, scope: 'user' as const, context: 'user' as const, cliVersion: '1.0.0' };
+      const external = await createCodexNativeTestRuntime(isolated);
+      const runtime = createCliExecutionContext({ ...options, interactive: false, nativeCliRunner: external.nativeCliRunner });
+      await writeIntentFixture(options, { roots: [{ pluginId }], targets: ['codex'] });
+      const installed = await executeRecovery(await prepareRecovery('sync', [pluginId], options, runtime), { yes: true });
+      expect(installed.ok, JSON.stringify(installed)).toBe(true);
+      const dependencies = createTuiControllerDependencies(runtime);
+      const save: Extract<OperationIntent, { kind: 'configSave' }> = { kind: 'configSave', pluginId, scope: 'user',
+        context: 'user', apply: false, updates: { mode: 'saved' } };
+      const beforeSave = await dependencies.captureEvidence(save);
+      expect(beforeSave.config?.commandPackages).toContainEqual(expect.objectContaining({ producer: expect.objectContaining({ pluginName: 'consumer' }) }));
+      expect(await dependencies.executeIntent(save, beforeSave)).toMatchObject({ configWrite: 'succeeded' });
+      const reviewed = await dependencies.captureEvidence({ kind: 'configSave', pluginId, scope: 'user', context: 'user',
+        apply: true, retryApply: true, savedProfiles: ['common'], updates: {} });
+      expect(reviewed.config?.affectedTargets).toContainEqual({ pluginName: 'consumer', platform: 'codex', scope: 'user' });
+    } finally { await isolated.cleanup(); }
   });
 
   it('reviews the first saved-config apply through the real controller', async () => {

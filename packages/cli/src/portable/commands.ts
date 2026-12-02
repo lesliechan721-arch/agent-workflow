@@ -386,6 +386,7 @@ export async function materializePortableSkillsToDirectory(options: {
   signal?: AbortSignal;
   catalogOperationContext?: CatalogOperationContext;
   preparedResults?: PreparedArtifactRenderResults;
+  onScriptExecuted?: () => void;
 }, catalogReadScope?: CatalogPreparationReadScope): Promise<PortableMaterializeReceipt> {
   assertPortablePlatform(options.platform);
   assertScope(options.scope);

@@ -9,7 +9,7 @@ import { inventoryCatalogSourceReferences } from '../../src/utils/catalog-source
 import { renderOwnedTextFile } from '../../src/utils/ownership.js';
 import { runRetire } from '../../src/recovery/retirement.js';
 import { removeRoot } from '../../src/intent/intent-store.js';
-import { statusCommandV8 } from '../../src/commands/status-v6.js';
+import { readRecoveryStatus } from '../../src/recovery/status.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
@@ -832,27 +832,25 @@ describe('five namespaced write commands', () => {
       })],
     });
 
-    const partial = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd, env: isolation.env, platform: 'codex', scope: 'project',
+    const partial = await readRecoveryStatus({
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, targets: ['codex'], context: 'project',
+      nativeCliRunner: runtime.nativeCliRunner,
     });
-    expect(partial.payload.targets.find((target) => target.pluginId === 'team/root')).toMatchObject({
-      components: expect.not.arrayContaining([
-        expect.objectContaining({ kind: 'dependency', key: 'team/leaf', state: 'absent' }),
-      ]),
-    });
+    expect(partial.observedTargets).toContainEqual(expect.objectContaining({
+      pluginId: 'team/leaf', scope: 'project', agent: 'codex', content: 'satisfied',
+    }));
 
     const restored = await reinstallWriteCommand(['team/root'], {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
     }, runtime);
     expect(restored.overallState, JSON.stringify(restored.rebuildResults)).toBe('succeeded');
-    const healthy = await statusCommandV8({
-      cwd: isolation.layout.fixtureCwd, env: isolation.env, platform: 'codex', scope: 'project',
+    const healthy = await readRecoveryStatus({
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, targets: ['codex'], context: 'project',
+      nativeCliRunner: runtime.nativeCliRunner,
     });
-    expect(healthy.payload.targets.find((target) => target.pluginId === 'team/root')).toMatchObject({
-      components: expect.not.arrayContaining([
-        expect.objectContaining({ kind: 'dependency', state: 'absent' }),
-      ]),
-    });
+    expect(healthy.inventory?.find((target) => target.pluginId === 'team/root')?.targetResults).toContainEqual(
+      expect.objectContaining({ agent: 'codex', content: 'satisfied', blockers: [] }),
+    );
   });
 
   it('executes a complete batch uninstall in consumer-first reverse topology', async () => {
@@ -1249,19 +1247,14 @@ describe('five namespaced write commands', () => {
     });
     nativeCliRunner.mockClear();
 
-    const missing = await statusCommandV8({
+    const missing = await readRecoveryStatus({
       plugins: ['team/demo'], cwd: isolation.layout.fixtureCwd, env: isolation.env,
-      cliVersion: '1.0.0', platform: 'codex', scope: 'project', json: true,
+      cliVersion: '1.0.0', targets: ['codex'], context: 'project', nativeCliRunner,
     });
-    expect(missing.payload.targets).toEqual([
-      expect.objectContaining({
-        state: 'blocked',
-        reasons: expect.arrayContaining([
-          expect.objectContaining({ code: 'sourceMissing' }),
-          expect.objectContaining({ code: 'codexIntentSourceUnavailable' }),
-        ]),
-      }),
-    ]);
+    expect(missing.inventory).toEqual([expect.objectContaining({
+      pluginId: 'team/demo', sourceState: 'missing',
+      blockers: expect.arrayContaining([expect.objectContaining({ code: 'sourceMissing' })]),
+    })]);
     const dependencies = createTuiControllerDependencies(createCliExecutionContext({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
@@ -1316,12 +1309,12 @@ describe('five namespaced write commands', () => {
     await syncCatalogSourceGeneration({
       sourceId: 'official', cliVersion: '1.0.0', env: isolation.env, impactConfirmed: true,
     });
-    const before = await statusCommandV8({
-      ...options, plugins: ['demo'], env: isolation.env,
+    const before = await readRecoveryStatus({
+      cwd: options.cwd, plugins: ['official/demo'], env: isolation.env, context: 'user',
+      targets: ['codex'], nativeCliRunner: runtime.nativeCliRunner,
     });
-    expect(before.payload.errors).toEqual([]);
-    expect(before.payload.targets).toEqual([expect.objectContaining({
-      state: 'blocked', reasons: expect.arrayContaining([expect.objectContaining({ code: 'bundleUnavailable' })]),
+    expect(before.inventory).toEqual([expect.objectContaining({
+      pluginId: 'official/demo', blockers: expect.arrayContaining([expect.objectContaining({ code: 'pluginUnavailable' })]),
     })]);
     const retired = await runRetire({
       scope: 'user', cwd: options.cwd, env: isolation.env,
@@ -1333,11 +1326,12 @@ describe('five namespaced write commands', () => {
     expect(config.snapshot.plugins[await nativeRegistrationId("demo", "official")]).toBeUndefined();
     expect((await readFixtureRequirements({ scope: 'user', cwd: options.cwd,
       env: isolation.env })).roots).toEqual([]);
-    const after = await statusCommandV8({
-      ...options, plugins: ['demo'], env: isolation.env,
+    const after = await readRecoveryStatus({
+      cwd: options.cwd, plugins: ['official/demo'], env: isolation.env, context: 'user',
+      targets: ['codex'], nativeCliRunner: runtime.nativeCliRunner,
     });
-    expect(after.payload.errors).toContainEqual(expect.objectContaining({ code: 'pluginNotFound' }));
-    expect(after.payload.targets).toEqual([]);
+    expect(after.errors).toContainEqual(expect.objectContaining({ code: 'pluginUnavailable' }));
+    expect(after.inventory).toEqual([]);
     const controller = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,

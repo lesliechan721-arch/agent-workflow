@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 import type { PlatformTarget, Scope } from '../types.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
-import { withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { atomicReplaceConfigFile } from '../utils/plugin-config.js';
 import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
 import {
@@ -144,7 +144,7 @@ async function mutatePreferences(
   update: (current: DeploymentPreferences) => DeploymentPreferences,
   allowInvalid = false,
 ): Promise<PreferencesWriteResult> {
-  return withAwHomeMutationLock({ env: location.env, token: location.token, action: async () => {
+  return withAwHomeMutationLock({ env: location.env, token: location.token, tracksWrites: true, action: async (token) => {
     const observation = await observePreferences(location);
     if (observation.state === 'unreadable') {
       const diagnostic = describeStrongStateProblem({ kind: 'preferences', scope: 'user',
@@ -164,6 +164,7 @@ async function mutatePreferences(
     const allowedRoot = resolveAbsoluteAwHome(location.env);
     const filePath = await resolvePreferencesPath(location);
     assertTestWritablePath(filePath, 'deployment preferences', '用隔离 AW_HOME 登记可写路径。');
+    advanceAwHomeMutationEpoch(token);
     await atomicReplaceConfigFile({ filePath, allowedRoot, content: serializePreferences(next, location.scope) });
     return { value: next, changed: true };
   } });
@@ -205,7 +206,7 @@ export const setTargets = setAgents;
 export async function setExclusions(location: PreferencesLocation, exclusions: readonly DeploymentExclusion[],
   validate: (draft: DeploymentPreferences) => Promise<void>): Promise<PreferencesWriteResult> {
   const normalized = normalizeExclusions(exclusions);
-  return withAwHomeMutationLock({ env: location.env, token: location.token, action: async (token) => {
+  return withAwHomeMutationLock({ env: location.env, token: location.token, tracksWrites: true, action: async (token) => {
     const observed = await observePreferences(location);
     if (observed.state !== 'valid' && observed.state !== 'absent') throw new Error('deploymentPreferencesInvalid');
     const next = { ...(observed.state === 'valid' ? observed.value : createEmptyPreferences()), exclusions: normalized };

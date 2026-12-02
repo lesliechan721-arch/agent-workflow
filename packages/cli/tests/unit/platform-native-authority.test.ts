@@ -138,8 +138,8 @@ describe('native deployment state authority', () => {
       return { exitCode: 0, stdout: '[]', stderr: '' };
     };
     const read = (ctx: ReadContext) => queryNativeDeployment(ctx, item.binding, ['plugin', 'list', '--json']);
-    await expect(withNativeObservationBatch({ runner, signal: controller.signal }, async (batch) => {
-      const ctx = { ...item.ctx, ...batch };
+    await expect(withNativeObservationBatch({ phase: 'read-only-status', runner, signal: controller.signal }, async (batch) => {
+      const ctx = batch.readContextFor('claude', 'ordinary', item.ctx);
       await expect(read(ctx)).rejects.toBe(failure);
       await expect(read(ctx)).rejects.toBe(failure);
       expect(cwds).toHaveLength(2);
@@ -152,8 +152,8 @@ describe('native deployment state authority', () => {
     expect(await fs.pathExists(cwds[0]!)).toBe(false);
 
     recovered = true;
-    await withNativeObservationBatch({ runner }, async (batch) => {
-      await expect(read({ ...item.ctx, ...batch })).resolves.toBe('[]');
+    await withNativeObservationBatch({ phase: 'read-only-status', runner }, async (batch) => {
+      await expect(read(batch.readContextFor('claude', 'ordinary', item.ctx))).resolves.toBe('[]');
     });
     expect(cwds).toHaveLength(3);
     expect(cwds[2]).not.toBe(cwds[0]);
@@ -253,8 +253,8 @@ describe('native deployment state authority', () => {
         queryNativeDeployment(queryContext, item.binding, ['plugin', 'list', '--json']).then(JSON.parse),
       ]);
       const observations = scenario === 'independent' ? [await observe(ctx)]
-        : await withNativeObservationBatch({ runner }, (batch) => {
-          const shared = { ...ctx, ...batch };
+        : await withNativeObservationBatch({ phase: 'read-only-status', runner }, (batch) => {
+          const shared = batch.readContextFor('claude', 'ordinary', ctx);
           return Promise.all([observe(shared), observe(shared)]);
         });
       for (const [source, inventory] of observations) {
@@ -338,8 +338,8 @@ describe('native deployment state authority', () => {
         return item.ctx.runner!(invocation);
       };
       item.native.marketplace = scenario === 'foreign after timeout' ? 'foreign' : 'canonical';
-      await withNativeObservationBatch({ runner, signal: controller.signal }, async (batch) => {
-        const ctx = { ...item.ctx, ...batch, platform: 'win32' as const };
+      await withNativeObservationBatch({ phase: 'read-only-status', runner, signal: controller.signal }, async (batch) => {
+        const ctx = batch.readContextFor('copilot', 'ordinary', { ...item.ctx, platform: 'win32' });
         const read = () => inspectCopilotMarketplaceSource(ctx, binding, item.layout.marketplaceName!, item.layout.marketplaceRoot!);
         const observed = Promise.all([read(), read()]);
         if (scenario === 'foreign after timeout') await expect(observed).resolves.toEqual(['foreign', 'foreign']);

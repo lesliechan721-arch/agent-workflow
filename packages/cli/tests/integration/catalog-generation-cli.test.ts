@@ -40,6 +40,31 @@ async function configurePathSource(root: string): Promise<NodeJS.ProcessEnv> {
 }
 
 describe('Catalog source sync CLI', () => {
+  it('honors explicit diagnostic logs for sync and remote status', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const env = await configurePathSource(path.join(isolation.layout.fixtureCwd, 'catalog-source-diagnostic-cli'));
+    const commands = [
+      ['source', 'status', 'local', '--remote'],
+      ['source', 'sync', 'local'],
+    ];
+    for (const args of commands) {
+      const logFile = path.join(isolation.layout.debugLogsDir, args[1] + '-catalog.log');
+      const result = await runCliEntry([...args, '--debug', '--log-file', logFile, '--json'], {
+        cwd: isolation.layout.fixtureCwd, env, interactive: false,
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.parseJsonStdout().status).toBe('success');
+      if (args[1] === 'status') await expect(fs.pathExists(path.join(env.AW_HOME!, 'catalog-state.json'))).resolves.toBe(false);
+      expect.soft(await fs.pathExists(logFile)).toBe(true);
+      if (await fs.pathExists(logFile)) {
+        const entries = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+        expect(entries.some(({ event }) => event?.type === 'performance:stage'
+          && event.data?.name === 'catalog.transport.validate')).toBe(true);
+      }
+    }
+    await expect(fs.pathExists(path.join(env.AW_HOME!, 'catalog-state.json'))).resolves.toBe(true);
+  });
+
   it('repairs a damaged inactive candidate during ordinary sync without repair flags', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const root = path.join(isolation.layout.fixtureCwd, 'catalog-source-inactive-repair-cli');
@@ -102,11 +127,13 @@ describe('Catalog source sync CLI', () => {
       schemaVersion: 2, command: 'source.status', status: 'success',
       data: {
         sources: [{ sourceId: 'local', activeReady: false }],
-        remote: [{ sourceId: 'local', checked: true, outcome: 'checked' }],
+        remote: [{ sourceId: 'local', checked: true, outcome: 'checked', impact: { inventoryComplete: true } }],
         complete: true,
       },
     });
     await expect(fs.pathExists(path.join(env.AW_HOME!, 'catalog-store'))).resolves.toBe(false);
+
+    await expect(fs.pathExists(path.join(env.AW_HOME!, 'catalog-state.json'))).resolves.toBe(false);
 
     const beforeStatus = await runCliEntry(['source', 'status', 'local', '--json'], {
       cwd: isolation.layout.fixtureCwd, env, interactive: false,
@@ -149,6 +176,19 @@ describe('Catalog source sync CLI', () => {
         }]
       }
     });
+
+    const statePath = path.join(env.AW_HOME!, 'catalog-state.json');
+    const stateBefore = await fs.readFile(statePath);
+    await fs.rename(root, `${root}-offline`);
+    const unavailable = await runCliEntry(['source', 'status', 'local', '--remote', '--json'], {
+      cwd: isolation.layout.fixtureCwd, env, interactive: false,
+    });
+    expect(unavailable.parseJsonStdout()).toMatchObject({
+      command: 'source.status', status: 'partial',
+      data: { complete: false, remote: [{ sourceId: 'local', checked: false }] },
+      diagnostics: [{ code: 'catalogGenerationRefreshFailed', subject: { sourceId: 'local' } }],
+    });
+    expect(await fs.readFile(statePath)).toEqual(stateBefore);
   });
 
   it('reports a healthy incompatible Active without exposing available capabilities', async () => {

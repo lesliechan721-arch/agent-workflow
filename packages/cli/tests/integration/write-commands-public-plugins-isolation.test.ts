@@ -57,8 +57,10 @@ async function guidePackagePointer(env: NodeJS.ProcessEnv): Promise<string> {
 }
 
 describe('five namespaced write commands', () => {
+  let discoveries = 0;
   beforeEach(async () => {
-    installNativeTestDiscovery({ platforms: ['codex', 'claude', 'pi'] });
+    discoveries = 0;
+    installNativeTestDiscovery({ platforms: ['codex', 'claude', 'pi'], onDiscover: () => { discoveries++; } });
     await fs.ensureDir(path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, '.git'));
   });
 
@@ -146,6 +148,17 @@ describe('five namespaced write commands', () => {
     const after = await snapshots(updatedPackage.resourceRoot!);
     expect(after[0]).toEqual(before[0]);
     expect(after[1].effectiveValues.subagentRetentionHours).toBe(72);
+
+    // A runtime-only value must reach the command package even when no host is queried.
+    const beforeRuntimeChange = discoveries;
+    expect(await run(['plugin', 'config', 'set', guideSelector, 'subagentRetentionHours',
+      '--context', 'user', '--platform', 'claude', '--value-json', '96', '--apply', '--yes'], claudeRoot))
+      .toMatchObject({ status: 'success' });
+    const published = await installedGuidePackage(env);
+    const refreshed = await snapshots(published.resourceRoot!);
+    expect(refreshed[0]).toEqual(after[0]);
+    expect(refreshed[1].effectiveValues.subagentRetentionHours).toBe(96);
+    expect(discoveries - beforeRuntimeChange).toBe(0);
   }, 120_000);
 
   it('cleans exploration project outputs even when the Guide command package pointer is missing', async () => {

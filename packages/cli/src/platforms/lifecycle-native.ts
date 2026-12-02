@@ -122,11 +122,23 @@ async function dispatchNativeEffect(ctx: MutationContext,
         throw Object.assign(error, { mutation: confirmed ? 'confirmed' : 'none' });
       }
       throw Object.assign(error instanceof Error ? error : new Error('nativeMutationFailed'), { mutation: 'possible' });
+    } finally { ctx.onMutation?.('inspect'); }
+  };
+  const setActivation = async (enabled: boolean): Promise<MutationOutcome> => {
+    try {
+      const outcome = await ctx.services.setActivation(binding, identity, enabled);
+      if (outcome.mutation !== 'none') ctx.onMutation?.('inspect');
+      return outcome;
+    } catch (error) {
+      if (!(error && typeof error === 'object' && 'mutation' in error && error.mutation === 'none')) {
+        ctx.onMutation?.('inspect');
+      }
+      throw error;
     }
   };
   const activation = async (enabled: boolean): Promise<MutationOutcome> => {
     if (binding.route === 'codex-marketplace' || binding.route === 'copilot-marketplace') {
-      return ctx.services.setActivation(binding, identity, enabled);
+      return setActivation(enabled);
     }
     if (binding.route === 'pi-package') return { mutation: 'none', changed: false };
     if (enabled && binding.route === 'grok-cli' && before.grokScopeAuthorization !== 'granted') {
@@ -164,7 +176,7 @@ async function dispatchNativeEffect(ctx: MutationContext,
         if (effect.kind === 'refresh') await run(['plugin', 'remove', id]);
         await run(['plugin', 'add', id]);
         // Native add enables the user scope. Restore the reviewed activation immediately.
-        const outcome = await ctx.services.setActivation(binding, identity, true);
+        const outcome = await setActivation(true);
         if (outcome.mutation === 'possible') throw Object.assign(new Error('activationUnknown'), { mutation: 'possible' });
       }
       break;
@@ -197,7 +209,7 @@ async function dispatchNativeEffect(ctx: MutationContext,
     case 'copilot-marketplace':
       await run(['plugin', effect.kind === 'unregister' ? 'uninstall' : 'install', id]);
       if (effect.kind !== 'unregister') {
-        const outcome = await ctx.services.setActivation(binding, identity, true);
+        const outcome = await setActivation(true);
         if (outcome.mutation === 'possible') throw Object.assign(new Error('activationUnknown'), { mutation: 'possible' });
       }
       break;

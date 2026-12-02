@@ -1311,9 +1311,13 @@ describe('scoped inventory in Ink', () => {
       blockers: [], errors: [], targetResults: [], remainingTargets: [], recoveryActions: [],
       declarationChanged: false, preferencesChanged: false, configChanged: false,
       outputsMayHaveChanged: false };
-    const sharedNativeGroups = [{ preview: { codexReconcilePlans: [{ review: {
-      requiresConfirmation: true, sharedImpact: { warning: '共享内容可能影响其他项目。' },
-    } }] } }];
+    const sharedNativeGroups = [{ preview: { operationPlan: { planFingerprint: 'sha256:shared-review', actions: [], deploymentPlans: [{
+      binding: { id: 'shared-demo', platform: 'codex', plugin: { pluginId: 'official/demo' },
+        scope: { kind: scope }, consumers: [] },
+      effects: [{ id: 'refresh', physicalKey: 'shared', kind: 'refresh', componentIds: [] }],
+      expected: { components: [], unmet: [], omitted: [] }, projections: [],
+      evidence: { layout: { packageRoot: '/package/demo' }, sharedReferences: 'present', ownership: [] },
+    }] } } }];
     const plan = kind === 'retire' ? { kind: 'retire', scope, plan: {
       receipt, options: { deleteConfig: !!deleteConfig },
       plannedImpact: { declaration: true, preferences: true, config: !!deleteConfig, outputs: true },
@@ -1322,13 +1326,13 @@ describe('scoped inventory in Ink', () => {
         { kind: 'unregister', destination: '/market' },
         { kind: 'remove-owned', destination: '/package/demo' },
       ])] } } : {}),
-    } } : { kind: 'recovery', scope, plan: { receipt,
+    } } : { kind: 'recovery', scope, plan: { receipt, options: { scope },
       plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
       changes: [], warnings: [], context: { dispose: async () => {} },
       nativeGroups: kind === 'shared' ? sharedNativeGroups : [],
       portableGroups: kind === 'portable' ? [{}] : [],
       ...(kind === 'joint-shared' ? { joint: { children: [{
-        receipt: { ...receipt, scope: 'user' },
+        receipt: { ...receipt, scope: 'user' }, options: { scope: 'user' },
         plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
         changes: [], warnings: [], context: { dispose: async () => {} },
         nativeGroups: sharedNativeGroups, portableGroups: [], sourceRefreshes: [],
@@ -1351,7 +1355,7 @@ describe('scoped inventory in Ink', () => {
     if (kind === 'retire') await press(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     if (kind === 'shared' || kind === 'joint-shared') {
-      expect(checkedFrame(instance, size)).toContain('共享内容可能影响其他项目');
+      expect(checkedFrame(instance, size)).toContain('其他共享引用');
     }
     expect(executeScopedTask).not.toHaveBeenCalled();
     await press(instance, '\r');
@@ -1371,7 +1375,7 @@ describe('scoped inventory in Ink', () => {
       expect(riskFrame).toContain('Agent），影响所有项目');
     } else {
       expect(riskFrame).toContain(kind === 'portable' ? '适用于所有项目'
-        : kind === 'shared' || kind === 'joint-shared' ? '共享内容可能影响其他项目'
+        : kind === 'shared' || kind === 'joint-shared' ? '其他共享引用'
           : '可能影响其他项目');
     }
     expect(executeScopedTask).not.toHaveBeenCalled();

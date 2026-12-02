@@ -110,6 +110,7 @@ export async function materializeProfilePluginComponents(options: {
   config?: ResolvedArtifactRenderConfig;
   userConfig?: ResolvedArtifactRenderConfig;
   preparedResults?: PreparedArtifactRenderResults;
+  onScriptExecuted?: () => void;
   commandRecord?: Parameters<typeof finalizePlatformSkillProducers>[0]['commandRecord'];
   signal?: AbortSignal;
   scriptTimeoutMs?: number;

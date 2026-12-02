@@ -37,6 +37,7 @@ import {
 } from './commands/catalog-source.js';
 import {
   catalogSourceStatusCommand,
+  catalogSourceRemoteStatusCommand,
   syncCatalogSourceCommand,
 } from './commands/catalog-generation.js';
 import {
@@ -2005,7 +2006,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
     .option('--replace-damaged', 'replace a damaged Active entry with the current candidate', false)
     .option('-y, --yes', 'confirm affected, unknown, or damaged Active replacement impact', false)
     .option('-j, --json', 'print the source sync result as JSON', false)
-    .action(async (id: string, rawOptions: {
+    .action(async (id: string, rawOptions: RawDiagnosticsOptions & {
       check?: boolean;
       replaceDamaged?: boolean;
       yes?: boolean;
@@ -2015,7 +2016,9 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
         if (rawOptions.check && rawOptions.replaceDamaged) {
           throw new Error('catalog source sync --check cannot use --replace-damaged.');
         }
+        const context = createActionContext('source.sync', rawOptions);
         const result = await syncCatalogSourceCommand({
+          runtime: { debugLogger: context.debugLogger }, signal: context.signal,
           sourceId: id,
           cliVersion: resolveCliVersion(),
           cwd,
@@ -2707,6 +2710,7 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
                 expectedGenerationSetDigest: catalogOperationContext.generationSetDigest,
                 ...(scriptTimeoutMs === undefined ? {} : { scriptTimeoutMs }) },
               awHomeMutationToken, request: command === 'unset' ? { removeKeys: [key!] } : { updates: { [key!]: inputValue } },
+              reviewedSelection: reviewed?.selection, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
               expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
               expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
               apply, sharedNativeApplyConfirmed: rawOptions.yes === true,
@@ -2775,7 +2779,8 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
           const receipt = await resetPluginConfigWithHelper({ ...located, plugin, pluginError, platform, scope: work.context,
             context: work.context, cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
             nativeCliRunner: context.nativeCliRunner, apply,
-            expectedCommandPackageEvidence: reviewed?.commandPackageEvidence, expectedHostPermissionEffects: reviewed?.hostPermissionEffects, rebuildRuntime,
+            reviewedSelection: reviewed?.selection, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
+              expectedCommandPackageEvidence: reviewed?.commandPackageEvidence, expectedHostPermissionEffects: reviewed?.hostPermissionEffects, rebuildRuntime,
             sharedNativeApplyConfirmed: true, preApplyConfirmed: rawOptions.yes === true });
           return { ...receipt, confirmation: reviewed?.confirmation ?? null,
             ...(cleanupApplyError ? {
@@ -2848,8 +2853,8 @@ export function buildProgram(options: CliRuntimeOptions = {}): Command {
             expectedHostPermissionEffects: reviewed.hostPermissionEffects,
             cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
             nativeCliRunner: context.nativeCliRunner, sharedNativeApplyConfirmed: rawOptions.yes === true,
-            preApplyConfirmed: rawOptions.yes === true, rebuildRuntime,
-          }).catch((error: unknown) => {
+            preApplyConfirmed: rawOptions.yes === true, preApplyAuthorizedTargets: reviewed.preApplyAuthorization, rebuildRuntime,
+          }, reviewed.lockedPreparation).catch((error: unknown) => {
             if (!(error instanceof ConfigApplyInterruptedError)) throw error;
             const { code, message } = configMutationFailure(error, context.env, context.cwd);
             return { configWrite: error.configWrite, overallState: 'partial' as const,
@@ -2997,19 +3002,20 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
   sourceUpdate.option('--primary', 'Make this source primary');
   const sourceStatus = find(source, 'status');
   sourceStatus.option('--remote', 'Check remote candidates without changing stored state');
-  sourceStatus.action(async (id: string | undefined, raw: { remote?: boolean }) => {
+  sourceStatus.action(async (id: string | undefined, raw: RawDiagnosticsOptions & { remote?: boolean }) => {
     const env = options.env ?? process.env;
-    const [observed, configured] = await Promise.all([catalogSourceStatusCommand({ sourceId: id, env }), listCatalogSources({ env })]);
+    const action = context('source.status', raw);
+    const [observed, configured] = await Promise.all([
+      raw.remote ? catalogSourceRemoteStatusCommand({
+        sourceId: id, cliVersion: resolveCliVersion(), cwd: options.cwd, env,
+        signal: action.signal, runtime: { debugLogger: action.debugLogger },
+      }) : catalogSourceStatusCommand({ sourceId: id, env }).then((status) => ({ ...status, remote: undefined })),
+      listCatalogSources({ env }),
+    ]);
     const result = { ...observed, primarySourceId: configured.primarySourceId, sources: observed.sources.map((source) => ({ ...source, configuration: configured.sources.find((entry) => entry.id === source.sourceId) ?? null })) };
-    if (!raw.remote) { io.result?.(result); return; }
-    const remote = await Promise.all(result.sources.map(async (source) => {
-      try { const probe = await syncCatalogSourceCommand({ sourceId: source.sourceId, cliVersion: resolveCliVersion(), cwd: options.cwd, check: true, env }); return { sourceId: source.sourceId, checked: true, candidate: probe.resolution, outcome: probe.outcome }; }
-      catch (error) { const safe = sanitizeCatalogSourceError(error, env); return { sourceId: source.sourceId, checked: false, error: { code: catalogGenerationErrorCode(error), message: safe.message } }; }
-    }));
-    const failures = remote.filter((entry) => !entry.checked);
-    const projected = projectReceipt('source.status', { ...result, remote, complete: failures.length === 0 });
-    projected.diagnostics.push(...failures.map((entry) => ({ code: entry.error!.code, severity: 'error' as const, message: safePublicMessage(entry.error!.message), subject: { sourceId: entry.sourceId } })));
-    io.result?.(projected);
+    const remote = observed.remote;
+    if (!remote) { io.result?.(result); return; }
+    io.result?.(projectReceipt('source.status', { ...result, complete: remote.every((entry) => entry.checked) }));
   });
 
   const context = (name: string, raw: RawDiagnosticsOptions = {}) => createCliExecutionContext({ ...options, io, interactive: false, reporter: options.reporter ?? createNoopReporter(), diagnostics: toCliDiagnosticsOptions(name, raw, options.diagnostics) });
@@ -3035,7 +3041,7 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
     .addOption(strictValueOption('--scope <scope>', 'Requirement scope', ['user', 'project']))
     .action(async (raw: Record<string, unknown>) => { io.result?.(await runPublicPluginList({ ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, context('plugin.list', raw))); });
   plugin.command('show').description('Show one plugin').argument('<plugin>')
-    .action(async (selector: string) => { io.result?.(await runPublicPluginShow(selector, { cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, context('plugin.show'))); });
+    .action(async (selector: string, raw: RawDiagnosticsOptions) => { io.result?.(await runPublicPluginShow(selector, { cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, context('plugin.show', raw))); });
   plugin.command('status').description('Inspect requirements, outputs, and coverage').argument('[plugins...]')
     .addOption(strictValueOption('--context <context>', 'Observation context', ['user', 'project']))
     .option('--observe-native', 'Start OpenCode when selected to observe plugin loading')

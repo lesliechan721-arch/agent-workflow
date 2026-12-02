@@ -127,15 +127,22 @@ async function runCodexPluginListProbe(invocation: NativeCliInvocation, runner: 
   return result;
 }
 
-export async function createCodexNativeObservationSession(options: {
+interface SessionOptions {
   exactCwd: string;
   env: NodeJS.ProcessEnv;
   runner?: NativeCliRunner;
   manager?: CodexManager;
   probe?: CodexObservationProbe;
-}): Promise<CodexNativeObservationSession> {
+}
+
+export async function createCodexNativeObservationSession(options: SessionOptions): Promise<CodexNativeObservationSession> {
   const neutral = await createSafeNeutralCwd(options.env);
-  const neutralCwd = neutral.executionCwd;
+  return createCodexObservationWindow(options, () => Promise.resolve(neutral.executionCwd), () => neutral.dispose());
+}
+
+/** A batch can lend the neutral cwd of this exact observation window. */
+export function createCodexObservationWindow(options: SessionOptions,
+  neutralCwd: () => Promise<string>, disposeNeutral?: () => Promise<void>): CodexNativeObservationSession {
   const runner = options.probe
     ? bindNativeCliRunnerSignal(options.runner ?? getDefaultNativeCliRunner(), options.probe.signal)
     : options.runner;
@@ -156,7 +163,7 @@ export async function createCodexNativeObservationSession(options: {
           const invocation = buildCodexPluginListJsonInvocation(
             manager,
             marketplace,
-            scope === 'exact' ? options.exactCwd : neutralCwd,
+            scope === 'exact' ? options.exactCwd : await neutralCwd(),
             options.env,
           );
           const nativeResult = options.probe
@@ -231,7 +238,8 @@ export async function createCodexNativeObservationSession(options: {
       };
     },
     setManager(nextManager) {
-      if (manager?.kind === nextManager?.kind
+      if ((manager?.version === nextManager?.version || manager?.version === 'unknown')
+        && manager?.kind === nextManager?.kind
         && manager?.command === nextManager?.command
         && manager?.argsPrefix.length === nextManager?.argsPrefix.length
         && manager?.argsPrefix.every((value, index) => value === nextManager?.argsPrefix[index])) {
@@ -256,7 +264,7 @@ export async function createCodexNativeObservationSession(options: {
       disposal ??= (async () => {
         await Promise.allSettled([...pendingReads]);
         try {
-          await neutral.dispose();
+          await disposeNeutral?.();
         } finally {
           if (cleanupFailure) throw cleanupFailure;
         }

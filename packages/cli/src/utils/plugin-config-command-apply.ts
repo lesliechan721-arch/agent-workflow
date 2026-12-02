@@ -11,10 +11,12 @@ import {
 } from './managed-command-cli-review.js';
 import {
   inspectManagedCommandConfigApply,
-  prepareManagedCommandPackage,
+  prepareManagedCommandPackage, verifyPreparedManagedCommandPackage,
   type PreparedManagedCommandPackage,
 } from './managed-command-materialization.js';
-import { ManagedCommandError, managedCommandDiagnostic } from './managed-command-store.js';
+import type { AwHomeMutationToken } from './aw-home-mutation-lock.js';
+import { calculateManagedCommandResourceDigest } from './managed-command-closure.js';
+import { ManagedCommandError, managedCommandDiagnostic, captureManagedCommandPackageEvidence, readManagedCommandPackageView } from './managed-command-store.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import {
   coercePluginConfigUpdates,
@@ -23,7 +25,7 @@ import {
   resolveEffectivePluginConfigFromStores,
 } from './plugin-config.js';
 import { pluginConfigHasExternalReferences, resolvePluginConfigReferenceContext } from './plugin-config-references.js';
-import type { ConfigCommandPackage, PluginConfigImpactMutation } from './plugin-config-impact.js';
+import type { ConfigCommandPackage, PluginConfigImpactMutation, ConfigMutationApplySelection } from './plugin-config-impact.js';
 import type { ApplyPluginConfigOptions } from './plugin-config-write.js';
 
 export interface ConfigCommandPackageReview extends ManagedCommandRouteReview {
@@ -45,6 +47,12 @@ export interface ConfigCommandApplyCandidate {
   target: ConfigCommandPackage;
   candidate?: PreparedManagedCommandPackage;
   evidence: ConfigCommandPackageEvidence;
+}
+
+/** A static package staged by the CLI while it holds the same mutation lock as the writer. */
+export interface LockedConfigCommandCandidates {
+  token: AwHomeMutationToken;
+  entries: ConfigCommandApplyCandidate[];
 }
 
 export function describeConfigCommandPackageReviews(reviews: readonly ConfigCommandPackageReview[]): string[] {
@@ -128,7 +136,6 @@ function createMutationConfigReader(options: ApplyPluginConfigOptions & {
 
 export async function prepareConfigCommandPackages(options: ApplyPluginConfigOptions, targets: readonly ConfigCommandPackage[],
   plugins: readonly PluginMeta[], referencePlugins: readonly PluginMeta[],
-  { inspectOnly = false } = {},
 ): Promise<ConfigCommandApplyCandidate[]> {
   const env = options.env ?? process.env;
   const signal = options.rebuildRuntime?.signal;
@@ -154,12 +161,16 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
           .filter((platform): platform is PlatformName => platform !== 'generic'
             && (!options.targets || options.targets.includes(platform)));
         const operation = await inspectManagedCommandConfigApply({ ...input, platform: options.platform, activePlatforms });
-        if (!operation || inspectOnly) continue;
+        if (!operation) continue;
         if (prior?.blocker) { evidence.blocker = prior.blocker; continue; }
         if (reviewed && !prior?.record && operation.refreshRoutes) throw stale();
         const reviewedRoutes = prior?.record?.routes;
         const candidate = await prepareManagedCommandPackage({ ...input, operation, signal,
           scriptTimeoutMs: options.rebuildRuntime?.scriptTimeoutMs,
+          onScriptExecuted: () => {
+            options.rebuildRuntime?.nativeObservationBatch?.invalidateAll();
+            options.rebuildRuntime?.catalogReadScope?.invalidateBundleReads();
+          },
           ...(reviewedRoutes ? { renderRoutes: async () => reviewedRoutes } : {}) });
         entry.candidate = candidate;
         evidence.expectedPackage = candidate.expectedPackage;
@@ -178,10 +189,49 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
       }
     }
     const selected = entries.filter(({ evidence }) => evidence.record || evidence.blocker);
-    if (!inspectOnly && reviewed && canonicalizeIdentityValue(reviewed) !== canonicalizeIdentityValue(selected.map(({ evidence }) => evidence))) throw stale();
+    if (reviewed && canonicalizeIdentityValue(reviewed) !== canonicalizeIdentityValue(selected.map(({ evidence }) => evidence))) throw stale();
     return selected;
   } catch (error) {
     await Promise.all(entries.map(({ candidate }) => candidate?.cleanup()));
     throw error;
+  }
+}
+
+export async function prepareConfigSelectionPackages(options: ApplyPluginConfigOptions, selection: ConfigMutationApplySelection) {
+  return prepareConfigCommandPackages(options, selection.impact.affectedCommandPackages.filter((item) =>
+    selection.applyCommandPackages.includes(item.packageId)), selection.consumers, selection.referencePlugins);
+}
+
+export function commandOnlyCandidatesMatch(selection: ConfigMutationApplySelection, entries: readonly ConfigCommandApplyCandidate[]): boolean {
+  return entries.length === selection.applyCommandPackages.length && entries.every(({ evidence, candidate }) =>
+    candidate?.previous && evidence.record && evidence.resourceDigest && evidence.expectedPackage && evidence.review
+    && !evidence.blocker && !evidence.review.routeChanges.length && !evidence.review.affectedPermissions.length
+    && !evidence.review.permissionReadFailures.length && !evidence.review.existingApprovalsMayMatch
+    && canonicalizeIdentityValue(candidate.previous.record.routes) === canonicalizeIdentityValue(candidate.record.routes)
+    && canonicalizeIdentityValue(candidate.previous.record.runtimeConfigPlatforms) === canonicalizeIdentityValue(candidate.record.runtimeConfigPlatforms));
+}
+
+/** Revalidate a Review's exact files, installed revision, proposed values and permissions before saving. */
+export async function verifyConfigSelectionPackages(options: ApplyPluginConfigOptions & { mutation: PluginConfigImpactMutation },
+  selection: ConfigMutationApplySelection, entries: ConfigCommandApplyCandidate[]): Promise<void> {
+  const env = options.env ?? process.env;
+  const stale = () => new ManagedCommandError('operationReviewStale', 'The reviewed command package changed. Prepare a new Review.');
+  if (!commandOnlyCandidatesMatch(selection, entries) || canonicalizeIdentityValue(entries.map(({ evidence }) => evidence))
+    !== canonicalizeIdentityValue(options.expectedCommandPackageEvidence)) throw stale();
+  const read = createMutationConfigReader(options, selection.referencePlugins);
+  for (const { target, plugin, candidate, evidence } of entries) {
+    if (!candidate) throw stale();
+    try {
+      const view = await readManagedCommandPackageView(target.packageId, env);
+      const [installed, staged, permissions] = await Promise.all([
+        captureManagedCommandPackageEvidence(view, env),
+        calculateManagedCommandResourceDigest(candidate.resourceRoot),
+        inspectConfigCommandPackageReview(options, target, candidate),
+        verifyPreparedManagedCommandPackage({ plugin, cwd: options.cwd, env, referencePlugins: selection.referencePlugins,
+          resolveConfig: read(plugin), candidate }),
+      ]);
+      if (installed.packageDigest !== evidence.expectedPackage?.packageDigest || staged !== evidence.resourceDigest
+        || canonicalizeIdentityValue(permissions) !== canonicalizeIdentityValue(evidence.review)) throw stale();
+    } catch { throw stale(); }
   }
 }

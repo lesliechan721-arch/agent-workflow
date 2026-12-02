@@ -9,7 +9,7 @@ import type { RecoveryStatus } from './status.js';
 import { hasSharedUserPackage } from '../platforms/layout.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
-import { resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
+import { CatalogPreparationReadScope, resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
 
 export interface JointDemandSnapshot {
   context: WorkContext;
@@ -142,6 +142,7 @@ export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' |
     options.intent ?? observeIntent({ ...options, scope: 'user' }),
     context.projectRoot ? options.intent ?? observeIntent({ ...options, scope: 'project', cwd: context.projectRoot }) : undefined,
   ]);
+  const catalogReadScope = options.catalogReadScope ?? new CatalogPreparationReadScope(options);
   let catalog: ReturnType<NonNullable<ReadDemandOptions['resolveCatalog']>> | undefined;
   const resolveCatalog = options.resolveCatalog ?? (() => catalog ??= (async () => {
     const snapshot = await readCatalogSourcesConfigSnapshot(options.env);
@@ -150,10 +151,10 @@ export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' |
       ? intent.value.roots.map((root) => root.pluginId.split('/')[0]!) : []))].filter((id) => configured.has(id));
     const resolved = options.catalogOperationContext ?? await resolvePartialCatalogOperationContext({
       env: options.env, configSnapshot: snapshot, signal: options.signal, sourceIds,
-    }, options.catalogReadScope);
+    }, catalogReadScope);
     return { context: resolved, configured };
   })());
-  const shared = { resolveCatalog, manifestReads: options.manifestReads ?? new Map<string, Promise<PluginMeta>>() };
+  const shared = { resolveCatalog, catalogReadScope };
   const user = await readDemand({ ...readOptions, ...shared, intent: userIntent, scope: 'user' });
   const project = context.projectRoot ? await readDemand({ ...readOptions, ...shared, intent: projectIntent,
     scope: 'project', cwd: context.projectRoot, preferences: user.preferences }) : undefined;

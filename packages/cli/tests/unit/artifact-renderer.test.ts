@@ -13,7 +13,7 @@ import {
 import { getAuthoringPlatformCapabilities } from '../../src/review/platform-profile.js';
 import type { PluginMeta } from '../../src/types.js';
 import {
-  ARTIFACT_RENDERER_MAX_STDOUT_BYTES, preparePlatformComponents, runPreparedArtifactRenderer,
+  ARTIFACT_RENDERER_MAX_STDOUT_BYTES, handoffReviewedArtifactRenderResults, preparePlatformComponents, runPreparedArtifactRenderer,
   type PreparedArtifactRenderResults, type ResolvedArtifactRenderConfig,
 } from '../../src/utils/artifact-renderer.js';
 import { calculateFileDigest, type PluginProcessRunner } from '../../src/utils/plugin-scripts.js';
@@ -620,6 +620,48 @@ console.log(JSON.stringify({ path: process.env.PATH, event: process.env.AW_PLUGI
     controller.abort(new DOMException('cancelled', 'AbortError'));
     await expect(runPreparedArtifactRenderer({ ...options, signal: controller.signal })).rejects.toBe(controller.signal.reason);
     expect(await calls()).toBe(5);
+  });
+
+  it('hands off only a completed Review result, not its child or cancellation lifetime', async () => {
+    const item = await plugin();
+    const preparedResults: PreparedArtifactRenderResults = new Map();
+    const review = new AbortController();
+    const execution = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    const runner: PluginProcessRunner = {
+      run: async () => {
+        const call = ++calls;
+        if (call === 2) { started.resolve(); await release.promise; }
+        return { exitCode: 0, signal: null, stdout: JSON.stringify({ call }), stderr: '', timedOut: false };
+      },
+    };
+    const base = { plugin: item, context: { surface: 'agent-plugin', scope: 'user' },
+      cwd: item.rootDir, sensitiveValues: [], runner };
+    const different = { ...base, context: { ...base.context, otherInput: true } };
+    await runPreparedArtifactRenderer({ ...base, preparedResults, signal: review.signal });
+    const pending = runPreparedArtifactRenderer({ ...different, preparedResults, signal: review.signal })
+      .catch((error: unknown) => error);
+    try {
+      await started.promise;
+      const locked = handoffReviewedArtifactRenderResults(preparedResults, execution.signal);
+      expect(locked.size).toBe(1);
+      review.abort(new DOMException('Review finished', 'AbortError'));
+      expect((await runPreparedArtifactRenderer({ ...base, preparedResults: locked, signal: execution.signal })).value)
+        .toEqual({ call: 1 });
+      // The old unresolved child belongs to the preview. This is a new request.
+      expect((await runPreparedArtifactRenderer({ ...different, preparedResults: locked, signal: execution.signal })).value)
+        .toEqual({ call: 3 });
+      expect(calls).toBe(3);
+      execution.abort(new DOMException('Execution cancelled', 'AbortError'));
+      await expect(runPreparedArtifactRenderer({ ...base, preparedResults: locked, signal: execution.signal }))
+        .rejects.toBe(execution.signal.reason);
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    expect(await pending).toBe(review.signal.reason);
   });
 
   it('caches distinct signal entries on the same key without permanent cache bypass', async () => {

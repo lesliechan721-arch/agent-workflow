@@ -196,6 +196,30 @@ it('merges two OpenCode owners and preserves manual rules through scoped sync an
   expect(await fs.readFile(userConfig)).toEqual(userBytes);
 }, 25_000);
 
+// Test Value Gate: separate source groups must settle the combined permission plan without a stale review.
+it('installs two independent Catalog sources with nonoverlapping OpenCode permissions', async () => {
+  const { env, projectA, userConfig, success } = await fixture();
+  const secondCatalog = path.join(projectA, 'other-catalog');
+  await createDependencyCatalogSnapshotFixture(secondCatalog, [{ name: 'independent', configureManifest(manifest) {
+    manifest.platforms = ['opencode'];
+    manifest.extensions = { permissions: [{ name: 'report', allow: ['aw-other independent'] }] };
+  } }]);
+  const { config, digest } = await readCatalogSourcesConfigSnapshot(env);
+  const next = await addCatalogSource(config, {
+    id: 'other', type: 'path', path: secondCatalog, primary: false, autoCheck: false,
+  }, projectA);
+  await replaceCatalogSourcesConfig({ config: next, expectedDigest: digest, env });
+  await syncCatalogSourceGeneration({ sourceId: 'other', cliVersion: cliPackage.version,
+    cwd: projectA, env, impactConfirmed: true });
+  const manualRule = shellRule('aw-other personal', 'ask');
+  await fs.outputJson(userConfig, { permissions: [manualRule] });
+  await success(projectA, ['plugin', 'install', otherOwner, 'other/independent',
+    '--scope', 'user', '--context', 'user', '--target', 'opencode', '--yes']);
+  expect((await fs.readJson(userConfig)).permissions).toEqual(expect.arrayContaining([
+    sharedAllow, shellRule('aw-other independent *', 'allow'), manualRule,
+  ]));
+}, 25_000);
+
 it('reports a missing final OpenCode restriction even when the same manual rule still exists', async () => {
   const { projectA, userConfig, success } = await fixture('exact');
   const deny = shellRule('aw-other report *', 'deny');

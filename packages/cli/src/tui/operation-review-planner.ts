@@ -32,18 +32,7 @@ import { reviewedInactivePermissions, type ManagedCommandPermissionReview } from
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../utils/managed-command-cli-review.js';
 import type { FrozenDeploymentPlan } from '../platforms/contracts.js';
 import type { RecoveryPlan } from '../recovery/coordinator.js';
-import type { CodexManagerPreview } from '../utils/codex-manager.js';
-import { sanitizeDiagnosticText } from './diagnostics.js';
 import { deploymentExclusionLines, deploymentPlanLines } from './deployment-view.js';
-
-function codexManagerEvidence(preview: CodexManagerPreview | undefined): OperationEvidence['codexManager'] {
-  return preview?.state === 'system' ? {
-    state: 'system',
-    source: preview.manager.kind,
-    version: preview.manager.version,
-    ...(preview.diagnostics?.length ? { diagnostics: preview.diagnostics } : {}),
-  } : undefined;
-}
 
 function plannerError(code: string, message: string): Error {
   return new Error(`${code}: ${message}`);
@@ -648,60 +637,7 @@ function reviewChanges(
         group: 'runtime' as const, title: '未执行的产品面', description })),
       ...managedCommandPlanChanges(evidence?.operationPlan?.actions ?? [], evidence?.operationPlan?.nativeToolChanges, evidence?.operationPlan?.deploymentPlans),
       ...preApplyScopeChanges(operationPreApplyTargets(evidence)),
-      ...(evidence?.codexManager
-      ? [{
-          kind: 'keep',
-          group: 'runtime',
-          title: '本机 Codex CLI',
-          description: `${evidence.codexManager.source === 'app' ? 'Codex App' : 'PATH'} · ${evidence.codexManager.version}`,
-        } satisfies OperationReviewChange]
-      : []),
-      ...(evidence?.codexManager?.diagnostics ?? []).map((diagnostic): OperationReviewChange => ({
-        kind: 'warning', group: 'runtime', title: 'Codex 候选诊断',
-        description: sanitizeDiagnosticText(diagnostic),
-      })),
     ];
-    const codexChanges = (evidence?.codexReconcilePlans ?? []).flatMap((codexPlan) => [
-      ...codexPlan.sharedNativeActions.map((action): OperationReviewChange => ({
-        kind: action.action === 'reuse' || action.action === 'none' ? 'keep'
-          : action.action === 'install' ? 'add' : 'change',
-        group: 'sharedCodexNative',
-        pluginId: action.pluginId,
-        title: action.codexPluginId,
-        description: action.action === 'reuse'
-          ? '复用完全相同的由平台共用内容'
-          : `${({
-              install: '添加',
-              update: '更新',
-              repair: '修复',
-              replace: '替换',
-              remove: '移除',
-              none: '保持不变',
-            } as const)[action.action]}由平台共用的内容${action.affectsOtherScopes ? ' · 可能影响其他项目' : ''}`,
-      })),
-      ...codexPlan.activationActions.user.map((action): OperationReviewChange => ({
-        kind: action.action === 'none' ? 'keep' : action.desired ? 'change' : 'remove',
-        group: 'userActivation',
-        pluginId: action.pluginId,
-        title: action.codexPluginId,
-        description: `${action.desired ? '启用' : '停用'}所有项目位置 · ${action.action === 'none' ? '保持不变' : '将更新'}`,
-      })),
-      ...codexPlan.activationActions.project.map((action): OperationReviewChange => ({
-        kind: action.action === 'none' ? 'keep' : action.desired ? 'change' : 'remove',
-        group: 'projectActivation',
-        pluginId: action.pluginId,
-        title: action.codexPluginId,
-        description: `${action.desired ? '启用' : '停用'}当前项目位置 · ${action.action === 'none' ? '保持不变' : '将更新'}`,
-      })),
-      ...[...codexPlan.extensionWrites, ...codexPlan.extensionRemovals]
-        .map((action): OperationReviewChange => ({
-          kind: action.action === 'write' ? 'change' : 'remove',
-          group: 'awExtensions',
-          pluginId: action.pluginId,
-          title: action.componentKey,
-          description: `${scopeLabel(action.scope)} · ${action.action === 'write' ? '写入' : '移除'}`,
-        })),
-    ]);
     const plan = evidence?.dependencyPlan;
     if (plan && (intent.action === 'install' || intent.action === 'refreshAndSync'
       || intent.action === 'reinstall' || intent.action === 'sync')) {
@@ -722,7 +658,7 @@ function reviewChanges(
         title: '插件设置和已有依赖保持不变',
         description: '移除根插件时不会自动清理依赖。',
       });
-      return [...changes, ...codexChanges, ...runtimeChanges];
+      return [...changes, ...runtimeChanges];
     }
     if (intent.action === 'cleanup' && evidence) {
       const cleanupChanges = offlineCleanupReviewChanges(evidence);
@@ -736,7 +672,7 @@ function reviewChanges(
           title: '跳过依赖保护',
           description: '依赖此插件的插件会变为不完整，需重新安装后恢复。',
         });
-        return [...changes, ...codexChanges, ...runtimeChanges];
+        return [...changes, ...runtimeChanges];
       }
     }
     const platforms: PlatformName[] = intent.platform === 'both'
@@ -783,7 +719,7 @@ function reviewChanges(
         description: '完成此操作后，同步要保留的使用位置。',
       });
     }
-    return [...changes, ...codexChanges, ...runtimeChanges];
+    return [...changes, ...runtimeChanges];
   }
   if (intent.kind === 'configReset') {
     const layerLabel = intent.expectedStoreState === 'invalid' ? '无效用户配置文档'
@@ -1082,16 +1018,13 @@ function batchGroupEvidence(
   evidence: PluginWriteBatchEvidence,
   group: PluginWriteBatchGroupEvidence,
 ): OperationEvidence {
-  const manager = codexManagerEvidence(group.preview.codexManagerPreview);
   return {
     catalog: evidence.catalog,
     ...(group.preview.offlineCleanupPlans
       ? { offlineCleanupPlans: group.preview.offlineCleanupPlans }
       : {}),
     ...(group.preview.dependencyPlan ? { dependencyPlan: group.preview.dependencyPlan } : {}),
-    ...(group.preview.codexReconcilePlans ? { codexReconcilePlans: group.preview.codexReconcilePlans } : {}),
     ...(group.preview.operationPlan ? { operationPlan: group.preview.operationPlan } : {}),
-    ...(manager ? { codexManager: manager } : {}),
   };
 }
 
@@ -1099,14 +1032,10 @@ function taskSourceEvidence(
   evidence: PluginWriteTaskEvidence,
   source: PluginWriteTaskSourceEvidence,
 ): OperationEvidence {
-  const manager = codexManagerEvidence(source.preview.codexManagerPreview);
   return {
     catalog: evidence.catalog,
     ...(source.preview.dependencyPlan ? { dependencyPlan: source.preview.dependencyPlan } : {}),
-    ...(source.preview.codexReconcilePlans
-      ? { codexReconcilePlans: source.preview.codexReconcilePlans } : {}),
     ...(source.preview.operationPlan ? { operationPlan: source.preview.operationPlan } : {}),
-    ...(manager ? { codexManager: manager } : {}),
   };
 }
 
@@ -1313,15 +1242,6 @@ function technicalDetails(evidence: OperationEvidence): string[] {
   }
   if (evidence.targetFingerprint) details.push(`目标状态：${short(evidence.targetFingerprint)}`);
   details.push(...(evidence.preparationWarnings ?? []).map((warning) => `刷新警告：${warning}`));
-  const codexDiagnostics = [
-    ...(evidence.codexManager?.diagnostics ?? []),
-    ...('groups' in evidence ? (evidence as PluginWriteBatchEvidence).groups
-      .flatMap((group) => group.preview.codexManagerPreview?.diagnostics ?? []) : []),
-    ...('taskPlan' in evidence ? (evidence as PluginWriteTaskEvidence).taskPlan.sources
-      .flatMap((source) => source.preview.codexManagerPreview?.diagnostics ?? []) : []),
-  ];
-  details.push(...[...new Set(codexDiagnostics)].map((diagnostic) =>
-    `Codex 候选诊断：${sanitizeDiagnosticText(diagnostic)}`));
   for (const target of offlineCleanupPlans(evidence)) {
     details.push(`离线清理目标：${target.pluginId} · ${target.platform}/${target.scope}`);
     details.push(`离线清理计划：${target.plan.actions.length} 个动作 · ${short(target.planDigest)}`);
@@ -1448,11 +1368,6 @@ export function buildOperationReviewProjection(options: {
   ];
   const requiresConfirmation = sharedNativeConfigApply || relatedProjectConfigApply || permissionImpacts.length > 0
     || intent.kind === 'catalogStorePrune'
-    || Boolean(batchEvidence?.groups.some((group) =>
-      (group.preview.codexReconcilePlans ?? []).some((plan) => plan.review.requiresConfirmation)))
-    || Boolean(taskEvidence?.taskPlan.sources.some((source) =>
-      (source.preview.codexReconcilePlans ?? []).some((plan) => plan.review.requiresConfirmation)))
-    || (evidence.codexReconcilePlans ?? []).some((plan) => plan.review.requiresConfirmation)
     || Boolean(evidence.sourceWrite
       && (!evidence.sourceWrite.inventoryComplete || evidence.sourceWrite.referenceCount > 0))
     || Boolean(evidence.catalogGeneration?.impact
@@ -1461,12 +1376,6 @@ export function buildOperationReviewProjection(options: {
     || Boolean(evidence.catalogGeneration?.primaryImpact
       && (!evidence.catalogGeneration.primaryImpact.inventoryComplete
         || evidence.catalogGeneration.primaryImpact.affectedReferences.length > 0));
-  const warning = (evidence.codexReconcilePlans ?? []).find((plan) =>
-    plan.review.sharedImpact.warning)?.review.sharedImpact.warning
-    ?? batchEvidence?.groups.flatMap((group) => group.preview.codexReconcilePlans ?? [])
-      .find((plan) => plan.review.sharedImpact.warning)?.review.sharedImpact.warning
-    ?? taskEvidence?.taskPlan.sources.flatMap((source) => source.preview.codexReconcilePlans ?? [])
-      .find((plan) => plan.review.sharedImpact.warning)?.review.sharedImpact.warning;
   const preparationWarnings = (evidence.preparationWarnings ?? []).map((): OperationReviewChange => ({
     kind: 'warning',
     group: 'portableWarnings',
@@ -1521,14 +1430,6 @@ export function buildOperationReviewProjection(options: {
     requiresConfirmation,
     sharedImpact: {
       pluginIds: [...new Set([
-        ...(evidence.codexReconcilePlans ?? []).flatMap((plan) =>
-          plan.review.sharedImpact.pluginIds),
-        ...(batchEvidence?.groups.flatMap((group) =>
-          (group.preview.codexReconcilePlans ?? []).flatMap((plan) =>
-            plan.review.sharedImpact.pluginIds)) ?? []),
-        ...(taskEvidence?.taskPlan.sources.flatMap((source) =>
-          (source.preview.codexReconcilePlans ?? []).flatMap((plan) =>
-            plan.review.sharedImpact.pluginIds)) ?? []),
         ...(evidence.sourceWrite?.impact?.affectedReferences ?? []).flatMap((reference) =>
           reference.pluginId ? [reference.pluginId] : []),
         ...(evidence.catalogGeneration?.impact?.affectedReferences ?? []).flatMap((reference) =>
@@ -1538,8 +1439,7 @@ export function buildOperationReviewProjection(options: {
         ...((sharedNativeConfigApply || relatedProjectConfigApply) && 'pluginId' in intent ? [intent.pluginId] : []),
         ...permissionImpacts.flatMap(({ subject }) => subject?.pluginId ? [subject.pluginId] : []),
       ])],
-      ...(warning ? { warning }
-        : relatedProjectConfigApply
+      ...(relatedProjectConfigApply
           ? { warning: '应用设置会更新 Review 中列出的 OpenCode 项目权限。' }
         : permissionImpacts.length
           ? { warning: '本次权限变更可能影响 Review 中列出的其他命令。' }

@@ -1,5 +1,6 @@
+import { createCodexObservationWindow, type CodexNativeObservationSession } from '../utils/codex-native-observation.js';
 import { createSafeNeutralCwd } from '../intent/scope-context.js';
-import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, runNativeCliChecked, type NativeCliRunner } from '../utils/native-cli.js';
+import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, runNativeCliChecked, type CodexManager, type NativeCliRunner } from '../utils/native-cli.js';
 import { installationInvocation, selectNativeProduct } from './discovery.js';
 import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from './read-only-retry-policy.js';
 import type { DeploymentBinding, ReadContext } from './contracts.js';
@@ -10,30 +11,129 @@ export interface NativeQuerySession {
   dispose(): Promise<void>;
 }
 
-export interface NativeObservationBatch {
-  /** The complete joint placement, including its peers, has no executable author scripts. */
-  scriptFreePlacement?: true;
-  /** The unlocked install preview, not the joint recheck before saving state. */
-  initialInstallPreview?: true;
-  discoveryCache: NonNullable<ReadContext['discoveryCache']>;
-  nativeQuerySession: NativeQuerySession;
-  runner: NativeCliRunner;
+export type NativeObservationPhase = 'unlocked-preview' | 'locked-execution' | 'read-only-status';
+export type NativeObservationWindowKind = 'ordinary' | 'baseline' | 'seal' | 'execution';
+type Platform = DeploymentBinding['platform'];
+interface BatchOptions {
+  phase: NativeObservationPhase;
+  runner?: NativeCliRunner;
   signal?: AbortSignal;
+  onInvalidate?: (impact: 'platform' | 'all') => void;
+  /** Canonical project root shared with User observations in a joint command. */
+  codexExactCwd?: string;
 }
 
-/** The phase owner lends the same discovery and inventory caches to ordinary observations. */
-export async function withNativeObservationBatch<T>(options: { runner?: NativeCliRunner; signal?: AbortSignal },
-  action: (batch: NativeObservationBatch) => Promise<T>): Promise<T> {
-  const discoveryCache: NativeObservationBatch['discoveryCache'] = new Map();
-  const nativeQuerySession = createNativeQuerySession();
+export interface NativeObservationBatch {
+  readonly phase: NativeObservationPhase;
+  readonly runner: NativeCliRunner;
+  readonly signal?: AbortSignal;
+  readonly writeEpoch: number;
+  platformWriteEpoch(platform: Platform): number;
+  readContextFor(platform: Platform, kind: NativeObservationWindowKind, base: ReadContext & { codexManager?: CodexManager }): ReadContext;
+  /** Each write entry rereads the host inventory, independently of the preceding target's readback. */
+  refreshExecutionInspection(platform: Platform): void;
+  invalidatePlatform(platform: Platform, scope?: 'inspect' | 'all'): void;
+  invalidateAll(): void;
+  dispose(): Promise<void>;
+}
+
+interface ObservationWindow {
+  discoveryCache: NonNullable<ReadContext['discoveryCache']>;
+  queries: NativeQuerySession;
+  codex: Map<string, CodexNativeObservationSession>;
+}
+
+export function createNativeObservationBatch(options: BatchOptions): NativeObservationBatch {
   const runner = bindNativeCliRunnerSignal(options.runner ?? getDefaultNativeCliRunner(), options.signal);
-  try {
-    return await action({ discoveryCache, nativeQuerySession, runner, signal: options.signal });
-  } finally {
-    await Promise.allSettled([...discoveryCache.values()].flatMap((entries) => entries.map((entry) => entry.result)));
-    discoveryCache.clear();
-    await nativeQuerySession.dispose();
-  }
+  const windows = new Map<Platform, Map<NativeObservationWindowKind, ObservationWindow>>();
+  const owned = new Set<ObservationWindow>();
+  let writeEpoch = 0;
+  let allWriteEpoch = 0;
+  const platformWriteEpochs = new Map<Platform, number>();
+  let disposal: Promise<void> | undefined;
+  const refreshInspection = (byKind: Map<NativeObservationWindowKind, ObservationWindow>, kind: NativeObservationWindowKind) => {
+    const window = byKind.get(kind);
+    if (!window) return;
+    const fresh = { discoveryCache: window.discoveryCache, queries: createNativeQuerySession(), codex: new Map() };
+    byKind.set(kind, fresh);
+    owned.add(fresh);
+  };
+  const reset = (platform: Platform, scope: 'inspect' | 'all') => {
+    const byKind = windows.get(platform);
+    if (!byKind) return;
+    if (scope === 'all') windows.delete(platform);
+    else for (const kind of byKind.keys()) refreshInspection(byKind, kind);
+  };
+  return {
+    phase: options.phase, runner, signal: options.signal,
+    get writeEpoch() { return writeEpoch; },
+    platformWriteEpoch(platform) { return Math.max(allWriteEpoch, platformWriteEpochs.get(platform) ?? 0); },
+    readContextFor(platform, kind, base) {
+      if (disposal) throw new Error('nativeObservationBatchDisposed');
+      let byKind = windows.get(platform);
+      if (!byKind) windows.set(platform, byKind = new Map());
+      let window = byKind.get(kind);
+      if (!window) {
+        window = { discoveryCache: new Map(), queries: createNativeQuerySession(), codex: new Map() };
+        byKind.set(kind, window);
+        owned.add(window);
+      }
+      let codexObservationSession: CodexNativeObservationSession | undefined;
+      if (platform === 'codex') {
+        const env = base.env ?? process.env;
+        const exactCwd = options.codexExactCwd ?? base.cwd;
+        const key = JSON.stringify([exactCwd, base.platform, Object.entries(env).sort(([a], [b]) => a.localeCompare(b))]);
+        codexObservationSession = window.codex.get(key);
+        if (!codexObservationSession) {
+          const queries = window.queries;
+          codexObservationSession = createCodexObservationWindow({ exactCwd, env, runner,
+            probe: { platform: base.platform, signal: options.signal } }, () => queries.userCwd(env));
+          window.codex.set(key, codexObservationSession);
+        }
+        if (base.codexManager) codexObservationSession.setManager(base.codexManager);
+      }
+      return { ...base, runner, signal: options.signal, discoveryCache: window.discoveryCache,
+        nativeQuerySession: window.queries, codexObservationSession };
+    },
+    refreshExecutionInspection(platform) {
+      const byKind = windows.get(platform);
+      if (byKind) refreshInspection(byKind, 'execution');
+    },
+    invalidatePlatform(platform, scope = 'all') {
+      reset(platform, scope);
+      writeEpoch++;
+      platformWriteEpochs.set(platform, writeEpoch);
+      options.onInvalidate?.('platform');
+    },
+    invalidateAll() {
+      for (const platform of windows.keys()) reset(platform, 'all');
+      writeEpoch++;
+      allWriteEpoch = writeEpoch;
+      options.onInvalidate?.('all');
+    },
+    dispose() {
+      disposal ??= (async () => {
+        const releases = await Promise.allSettled([...owned].map(async (window) => {
+          await Promise.allSettled([...window.discoveryCache.values()].flatMap((entries) => entries.map((entry) => entry.result)));
+          const outcomes = await Promise.allSettled([...window.codex.values()].map((session) => session.dispose()));
+          await window.queries.dispose();
+          const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+          if (failed) throw failed.reason;
+        }));
+        windows.clear(); owned.clear();
+        const failed = releases.find((outcome) => outcome.status === 'rejected');
+        if (failed) throw failed.reason;
+      })();
+      return disposal;
+    },
+  };
+}
+
+export async function withNativeObservationBatch<T>(options: BatchOptions,
+  action: (batch: NativeObservationBatch) => Promise<T>): Promise<T> {
+  const batch = createNativeObservationBatch(options);
+  try { return await action(batch); }
+  finally { await batch.dispose(); }
 }
 
 /** One read-only snapshot owns its neutral contexts and completed or failed inventories. */

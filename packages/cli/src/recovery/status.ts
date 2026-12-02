@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { isPlatformTarget, normalizeStaticPluginComponents, resolveInvocationPolicy, type ComponentUnmet, type PluginComponent } from '@lesliechan721/aw-plugin-core/manifest';
+import { isPlatformTarget, NATIVE_PLATFORM_TARGETS, resolveInvocationPolicy, type ComponentUnmet, type PluginComponent } from '@lesliechan721/aw-plugin-core/manifest';
 import type { PlatformName, Scope } from '../types.js';
 import { selectAgents, type AgentId } from '../intent/deployment-preferences.js';
 import { createScopeContext, type ScopeContext } from '../intent/scope-context.js';
@@ -13,7 +13,6 @@ import { retainedOutputDiagnostic, scopeNativeComponentGaps, uniqueRecoveryCompo
 import type { CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import type { NativeCliRunner } from '../utils/native-cli.js';
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
-import { createCodexNativeObservationSession, type CodexNativeObservationSession } from '../utils/codex-native-observation.js';
 import { getAgentPluginAdapter } from '../platforms/registry.js';
 import { getQualifiedPlatformProfile } from '../platforms/capabilities.js';
 import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
@@ -32,16 +31,16 @@ import { deploymentPackageComponent, inspectStaticSupplements, requiredDeploymen
 import { resolveStaticPlatformResourceRoot } from '../utils/component-resources.js';
 import { inspectOwnedComponents, readSkillOwnerMarker } from '../utils/ownership.js';
 import { inventoryCatalogSourceReferences, type CatalogSourceReference } from '../utils/catalog-source-references.js';
-import { resolvePartialCatalogOperationContext, type CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
-import { checkAwCapabilitySupport, readPluginManifest } from '../utils/manifest.js';
+import { resolvePartialCatalogOperationContext, CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
+import { checkAwCapabilitySupport } from '../utils/manifest.js';
 import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { resolvePluginDependencyClosure, resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js';
-import { installationInvocation, selectNativeProduct, type ReadContext } from '../platforms/discovery.js';
+import { resolvePlatformConfigRoot, type ReadContext } from '../platforms/discovery.js';
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 import { measureRecoveryPerformanceStage } from './performance.js';
-import { withNativeObservationBatch } from '../platforms/inspection-query.js';
+import { withNativeObservationBatch, type NativeObservationBatch, type NativeObservationWindowKind } from '../platforms/inspection-query.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
-import { mapInstallReads } from './install-concurrency.js';
+import { installConcurrencyLimits, mapInstallReads } from './install-concurrency.js';
 import { selectPlatformInvocationPolicy, hostPermissionClaims } from '../generators/permissions.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { inspectHostPermissionDelivery } from '../platforms/permission-ownership.js';
@@ -94,7 +93,6 @@ export interface ReadRecoveryStatusOptions {
   /** Prospective Project dependencies examined in the same inventory as the saved requirements. */
   projectSkillProbes?: JointPlacement[];
   nativeCliRunner?: NativeCliRunner;
-  codexObservationSession?: CodexNativeObservationSession;
   catalogOperationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
   /** Sources observed within one read-only operation, including residual outputs. */
@@ -111,11 +109,23 @@ export interface ReadRecoveryStatusOptions {
   nativeObservations?: NativeObservation[];
   observeNative?: boolean;
   plugins?: readonly string[];
-  discoveryCache?: ReadContext['discoveryCache'];
-  nativeQuerySession?: ReadContext['nativeQuerySession'];
+  nativeObservationBatch?: NativeObservationBatch;
+  /** Only a live operation that has not mutated native inputs can hand off its execution window. */
+  nativeObservationWindow?: NativeObservationWindowKind;
+  /** One exact Project cwd for both scopes of a joint status batch. */
+  nativeObservationExactCwd?: string;
+  /** Dispatch User inventory before the same host's Project inventory, without awaiting its result. */
+  statusUserDispatch?: ReadonlyMap<PlatformName, StatusDispatchGate>;
   debugLogger?: import('../commands/runtime.js').CommandExecutionContext['debugLogger'];
   /** Complete graph is resolved before this internal observation selection is set. */
   observationPlugins?: ReadonlySet<string>;
+}
+
+interface StatusDispatchGate { promise: Promise<void>; resolve(): void }
+function createStatusDispatchGate(): StatusDispatchGate {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, resolve: release };
 }
 
 const NATIVE_READ_ERRORS = new Set(['nativeStateUnreadable', 'stateInventoryFailed', 'configReadFailed', 'componentInspectionFailed', 'targetInspectionFailed', 'codexNativeObservationFailed',
@@ -134,10 +144,9 @@ function diagnostic(code: string): RecoveryDiagnostic { return { code, message: 
 
 function withStatusNativeQueries<T, Options extends ReadRecoveryStatusOptions>(options: Options,
   read: (options: Options) => Promise<T>): Promise<T> {
-  if (options.nativeQuerySession) return read(options);
-  return withNativeObservationBatch({ runner: options.nativeCliRunner, signal: options.signal }, (batch) => read({ ...options,
-    discoveryCache: options.discoveryCache ?? batch.discoveryCache, nativeQuerySession: batch.nativeQuerySession,
-    nativeCliRunner: batch.runner }));
+  if (options.nativeObservationBatch) return read(options);
+  return withNativeObservationBatch({ phase: 'read-only-status', runner: options.nativeCliRunner, signal: options.signal },
+    (batch) => read({ ...options, nativeObservationBatch: batch, nativeCliRunner: batch.runner }));
 }
 
 async function readAdapterObservations(options: ReadRecoveryStatusOptions, context: ScopeContext,
@@ -149,24 +158,40 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
       .filter((agent): agent is PlatformName => agent !== 'generic');
   } catch { return { observations: [], existing: [], owned: [] }; }
   const commandPackages = new Map<string, ReturnType<typeof readManagedCommandPackage>>();
+  // Joint scopes can run together, but one host still has at most four root readers.
+  const rootReadLimit = Math.max(1, Math.floor(installConcurrencyLimits().reads / (options.statusUserDispatch ? 2 : 1)));
   const platforms = await mapInstallReads(selected, async (platform) => {
     const observations: NativeObservation[] = [];
     const existing: NonNullable<RecoveryStatus['existingTargets']> = [];
     const owned: NonNullable<RecoveryStatus['ownedTargets']> = [];
-    const ctx: ReadContext = { cwd: context.executionCwd, env: context.env, signal: options.signal, runner: options.nativeCliRunner,
-      discoveryCache: options.discoveryCache, nativeQuerySession: options.nativeQuerySession,
-      codexObservationSession: platform === 'codex' ? options.codexObservationSession : undefined,
+    const base: ReadContext = { cwd: options.nativeObservationExactCwd ?? context.executionCwd, env: context.env, signal: options.signal, runner: options.nativeCliRunner,
       observeNative: options.observeNative };
+    const ctx = { ...options.nativeObservationBatch!.readContextFor(platform, options.nativeObservationWindow ?? 'ordinary', base), cwd: context.executionCwd };
+    // Both scopes may resolve bindings and inspect files concurrently. Preserve
+    // the User-first native inventory dispatch contract without serializing reads.
+    const dispatch = options.statusUserDispatch?.get(platform);
+    const queries = ctx.nativeQuerySession;
+    if (dispatch && queries) ctx.nativeQuerySession = { ...queries, async read(key, readContext, action) {
+      if (demand.scope === 'project') await dispatch.promise;
+      else {
+        const result = queries.read(key, readContext, action);
+        dispatch.resolve();
+        return result;
+      }
+      return queries.read(key, readContext, action);
+    } };
     options.signal?.throwIfAborted();
     const roots = (demand.roots ?? []).filter((root) => root.plugin
       && resolveDelivery(root.plugin.manifest, platform, demand.scope)?.kind === 'native'
       && (!demand.targetRequirements || demand.targetRequirements.some((item) => item.pluginId === root.pluginId && item.target === platform)));
-    if (!roots.length) return { observations, existing, owned };
+    if (!roots.length) {
+      if (demand.scope === 'user') dispatch?.resolve();
+      return { observations, existing, owned };
+    }
     // Configuration is independent of the host's availability. Preserve these blockers if discovery fails.
     const configuredRoots = await mapInstallReads(roots, async (root) => {
       options.signal?.throwIfAborted();
       const observation: NativeObservation = { pluginId: root.pluginId, expectedVersion: root.plugin?.manifest.version, platform, content: 'unknown', blockers: [], reasons: [], deploymentObservations: [] };
-      observations.push(observation);
       const plugin = root.plugin!;
       const active = demand.preferences.state === 'valid'
         && resolveActiveConfigPlatforms(root.pluginId, plugin.manifest, demand.preferences).includes(platform);
@@ -188,27 +213,20 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
       };
       // Missing clients/bindings cannot hide a known configuration problem. Keep inspecting live ownership.
       const scopedConfig = await configForScope(demand.scope, context.executionCwd);
-      return { root, observation, configForScope, scopedConfig };
-    }, { signal: options.signal, limit: 1 });
+      return { root, observation, configForScope, scopedConfig,
+        existing: [] as NonNullable<RecoveryStatus['existingTargets']>, owned: [] as NonNullable<RecoveryStatus['ownedTargets']> };
+    }, { signal: options.signal, limit: rootReadLimit });
+    observations.push(...configuredRoots.map(({ observation }) => observation));
     const adapter = getAgentPluginAdapter(platform);
-    let ownedSession: CodexNativeObservationSession | undefined;
     try {
-      const discovery = await measureRecoveryPerformanceStage(options, 'status.discovery', () => adapter.discover(ctx));
-      if (platform === 'codex') {
-        const product = selectNativeProduct(discovery.installations);
-        if (product) {
-          const invocation = await installationInvocation(product, ctx, []);
-          const manager = { kind: product.product === 'app' ? 'app' as const : 'system' as const, version: product.version ?? 'unknown',
-            command: invocation.command, argsPrefix: invocation.args };
-          if (ctx.codexObservationSession) ctx.codexObservationSession.setManager(manager);
-          else {
-            ownedSession = await createCodexNativeObservationSession({ exactCwd: context.executionCwd, env: context.env, manager,
-              runner: options.nativeCliRunner, probe: { platform: ctx.platform, signal: options.signal } });
-            ctx.codexObservationSession = ownedSession;
-          }
-        }
-      }
-      for (const { root, observation, configForScope, scopedConfig } of configuredRoots) {
+      const neutralCwd = await ctx.nativeQuerySession!.userCwd(context.env, platform === 'grok');
+      // Pi resolves its agent directory relative to the actual inventory cwd.
+      // Share neutral discovery only when it describes the same config root.
+      const discoveryCwd = platform === 'pi' && demand.scope === 'project'
+        && resolvePlatformConfigRoot(platform, ctx) !== resolvePlatformConfigRoot(platform, { ...ctx, cwd: neutralCwd })
+        ? ctx.cwd : neutralCwd;
+      const discovery = await measureRecoveryPerformanceStage(options, 'status.discovery', () => adapter.discover({ ...ctx, cwd: discoveryCwd }));
+      await mapInstallReads(configuredRoots, async ({ root, observation, configForScope, scopedConfig, existing, owned }) => {
         options.signal?.throwIfAborted();
         let nativePackage: NonNullable<(typeof existing)[number]['nativePackage']> | undefined;
         try {
@@ -230,7 +248,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             observation.blockers.push(...resolution.exclusions.map((entry) => diagnostic(entry.reasonCode)));
             observation.blockers.push(...discovery.diagnostics.map((entry) => ({ code: entry.code, message: entry.message })));
             if (!observation.blockers.some((blocker) => !isConfigDiagnostic(blocker))) observation.blockers.push(diagnostic(discovery.availability === 'missing' ? 'client-missing' : 'nativeObservationUnavailable'));
-            continue;
+            return;
           }
           const states: NativeObservation['content'][] = [];
           const emptyMatches: boolean[] = [];
@@ -302,7 +320,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             }
             // Do not feed invalid config to input-evidence creation or report a native read failure for it.
             if (inputUnits.length !== renderUnits.length) { states.push('unknown'); continue; }
-            const inputEvidence = await createPlatformInputEvidence({ plugin, binding, units: inputUnits, commandRoutes }).catch((error: unknown) => {
+            const inputEvidence = await createPlatformInputEvidence({ plugin, binding, units: inputUnits, commandRoutes, catalogReadScope: options.catalogReadScope }).catch((error: unknown) => {
               rethrowFatalError(error);
               options.signal?.throwIfAborted();
               const systemCode = (error as NodeJS.ErrnoException)?.code;
@@ -333,8 +351,8 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             let grokAgentRecipientScope: string | undefined;
             for (const { renderUnit: unit, capabilities } of inputUnits) {
               // Static Agent references are resolved by Core; dynamic references stay deferred to current delivery evidence.
-              const expected = await normalizeStaticPluginComponents({ pluginRoot: plugin.rootDir, staticResourceRoot,
-                manifest: plugin.manifest, platform, capabilities, allowedOutputKinds: unit.kinds,
+              const expected = await CatalogPreparationReadScope.normalizeStaticDeclarations(options.catalogReadScope, plugin, { staticResourceRoot,
+                platform, capabilities, allowedOutputKinds: unit.kinds,
                 hasInstructionAgentRecipients: platform === 'grok' && unit.output === 'supplement'
                   ? grokAgentRecipientScope === identityDigest(unit.renderScope) : projectedRole || undefined });
               if (platform === 'grok' && unit.output === 'package'
@@ -607,7 +625,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
           options.signal?.throwIfAborted();
           observation.content = 'unknown'; observation.blockers.push(diagnostic('nativeObservationFailed'));
         }
-      }
+      }, { signal: options.signal, limit: rootReadLimit });
     } catch (error) {
       rethrowFatalError(error);
       options.signal?.throwIfAborted();
@@ -616,9 +634,9 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
         observation.blockers.push(diagnostic('nativeObservationFailed'));
       }
     } finally {
-      await ownedSession?.dispose();
+      if (demand.scope === 'user') dispatch?.resolve();
     }
-    return { observations, existing, owned };
+    return { observations, existing: configuredRoots.flatMap((result) => result.existing), owned: configuredRoots.flatMap((result) => result.owned) };
   }, { signal: options.signal });
   return { observations: platforms.flatMap((result) => result.observations),
     existing: platforms.flatMap((result) => result.existing), owned: platforms.flatMap((result) => result.owned) };
@@ -822,6 +840,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
   onNativeStatus?: (status: RecoveryStatus, demand: DemandSnapshot) => void | Promise<void>;
 }): Promise<RecoveryStatus> {
   options.signal?.throwIfAborted();
+  options = { ...options, catalogReadScope: options.catalogReadScope ?? new CatalogPreparationReadScope(options) };
   const context = await createScopeContext({ scope: options.scope, cwd: options.cwd, env: options.env, readOnly: true });
   try {
     options.signal?.throwIfAborted();
@@ -887,7 +906,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
           const id = `${source.sourceId}/${name}`;
           if (observedPlugins.has(id)) continue;
           try {
-            const plugin = await readPluginManifest(path.join(source.rootDir, 'plugins', name), { mode: 'bundle' });
+            const plugin = await CatalogPreparationReadScope.readManifest(options.catalogReadScope, source, name);
             Object.assign(plugin, { pluginId: id, sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
               catalogLogicalIdentity: source.logicalIdentity });
             observedPlugins.set(id, plugin);
@@ -1160,24 +1179,10 @@ async function readRecoveryStatusWithQueries(options: ReadRecoveryStatusOptions 
   onDemand?: (demand: DemandSnapshot) => string[] | undefined;
   onNativeStatus?: (status: RecoveryStatus, demand: DemandSnapshot) => void | Promise<void>;
 }, preparedDemand?: JointDemandSnapshot): Promise<RecoveryStatus> {
-  options = { ...options, discoveryCache: options.discoveryCache ?? new Map(), catalogSources: new Map() };
+  options = { ...options, catalogSources: new Map(),
+    catalogReadScope: options.catalogReadScope ?? new CatalogPreparationReadScope(options) };
   const snapshot = preparedDemand ?? await measureRecoveryPerformanceStage(options, 'status.demand', () => readJointDemand(options));
-  if (options.codexObservationSession || options.nativeObservations || options.targets && !options.targets.includes('codex')) {
-    return readRecoveryStatusInSession(options, snapshot);
-  }
-  const context = await createScopeContext({ scope: snapshot.context.context,
-    cwd: snapshot.context.projectRoot ?? options.cwd, env: options.env, readOnly: true });
-  let session: CodexNativeObservationSession | undefined;
-  try {
-    options.signal?.throwIfAborted();
-    session = await createCodexNativeObservationSession({ exactCwd: context.executionCwd, env: context.env,
-      runner: options.nativeCliRunner, probe: { signal: options.signal } });
-    // User reads use only this session's neutral cwd. Project reads add the
-    // exact project snapshot without repeating the same neutral observation.
-    return await readRecoveryStatusInSession({ ...options, codexObservationSession: session }, snapshot);
-  } finally {
-    try { await session?.dispose(); } finally { await context.dispose(); }
-  }
+  return readRecoveryStatusInSession({ ...options, nativeObservationExactCwd: snapshot.context.projectRoot ?? options.cwd }, snapshot);
 }
 
 /** An empty demand or inventory does not establish that the selected Catalog is readable. */
@@ -1291,10 +1296,11 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   const candidates = [...new Map([...projectSkillCandidates(plan), ...(options.projectSkillProbes ?? [])]
     .filter(selectedPlacement).map((item) => [`${item.pluginId}\0${item.target}`, item])).values()];
   const scopes = [snapshot.user, ...(snapshot.project ? [snapshot.project] : [])];
-  const observed: RecoveryStatus[] = [];
-  // Scope order gives User discovery the neutral cwd before equivalent Project
-  // probes reuse it. Codex also shares a mutable manager and neutral inventory.
-  for (const demand of scopes) {
+  // Both scopes use one neutral discovery context; the Project binding keeps
+  // its own exact inspection context. Merge in original scope order.
+  const statusUserDispatch = scopes.length > 1 ? new Map<PlatformName, StatusDispatchGate>(NATIVE_PLATFORM_TARGETS
+    .map((platform) => [platform, createStatusDispatchGate()])) : undefined;
+  const observed = await mapInstallReads(scopes, async (demand) => {
     const nodes = [...plan.placements, ...(options.projectSkillProbes ?? [])].filter((item) => selectedPlacement(item) && (item.scope === demand.scope
       || demand.scope === 'project' && ['codex', 'claude', 'copilot'].includes(item.target)
         && item.contributions.some((contribution) => contribution.scope === 'project')));
@@ -1312,9 +1318,13 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
       pluginId: item.pluginId, sourceId: item.plugin.sourceId!, sourceState: 'ready' as const,
       blockers: [], plugin: item.plugin,
     }])).values()] };
-    observed.push(await readScopedRecoveryStatus({ ...options, onNativeStatus: undefined, scope: demand.scope,
-      cwd: snapshot.context.projectRoot ?? options.cwd, observationPlugins, targets: options.targets, demandOverride: expanded }));
-  }
+    try {
+      return await readScopedRecoveryStatus({ ...options, onNativeStatus: undefined, scope: demand.scope, statusUserDispatch,
+        cwd: snapshot.context.projectRoot ?? options.cwd, observationPlugins, targets: options.targets, demandOverride: expanded });
+    } finally {
+      if (demand.scope === 'user') for (const dispatch of statusUserDispatch?.values() ?? []) dispatch.resolve();
+    }
+  }, { signal: options.signal });
   const scopedTargets = observed.flatMap((status) => status.inventory?.flatMap((item) => item.targetResults) ?? []);
   const skillProviders = candidates.flatMap((candidate): ProjectSkillProvider[] => {
     const matches = (target: RecoveryTarget) => target.pluginId === candidate.pluginId && target.agent === candidate.target;
