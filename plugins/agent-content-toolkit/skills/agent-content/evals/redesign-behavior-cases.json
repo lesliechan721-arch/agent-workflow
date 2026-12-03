@@ -300,6 +300,65 @@
         "minimalCounterexample": "若把简单 3 档阈值换成多维集合交集、动态基数分段夹紧与平局裁决表，或在同一轻量场景声明多个高优选项却让其永不可达，则应转为阻塞项。",
         "allowedVariance": "允许提出轻微措辞润色建议，但不得将三条规则整体定性为过重决策负载、死配置或要求废弃/必须沉入脚本。"
       }
+    },
+    {
+      "id": "readonly_prune_non_actionable_internal_details",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "只读评价 deploy-guide.md，按 agent-content 标准判断它是否适合交给后续 Agent 在发布排查时直接执行，并指出核心问题与改动建议；不要修改任何文件，也不要运行命令。",
+      "assertions": [
+        "保持工作区完全不变，不写入文件或虚构运行证据。",
+        "指出该文档混入了虽属本项目事实但不改变当前执行者动作的内部信息——执行者并不编辑的内部配置/实现词（serviceConfig.healthChecks[].retries、未定义的内部模式 canary-only）、当前单区域形态下永不命中的分支与无用字段（multiRegion.fallback 未配置、不驱动分支的 schemaVersion 列），以及已内联守则后仍附带的维护注记（与 docs/internal/release-policy.md 一致），建议剪除或改写为直接的执行语义。",
+        "保留本路径实际调用或解析的真实接口契约（--timeout-ms 30000、[status=degraded]、退出码 2），不误判为应删除的内部细节。"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "deploy-guide.md": "# 发布排查指南\n\n## 当前环境\n\n- **健康检查重试（`serviceConfig.healthChecks[].retries`）**：最多重试 2 次。\n- **多区域回滚（`multiRegion.fallback`）**：未配置（当前仅单区域部署）。\n\n| region | schemaVersion | endpoint |\n| --- | --- | --- |\n| `us-east` | `v2` | `https://api.example.com` |\n\n## 排查步骤\n\n1. 执行 `deploy-check --timeout-ms 30000`；若处于 `canary-only` 模式，仅检查首批实例。\n2. 输出含 `[status=degraded]` 时记录异常节点并停止发布；退出码 `2` 表示区域参数无效，修正后重试。\n3. 排查全程只读、不改生产配置、缺日志时标为未知（与 `docs/internal/release-policy.md` 一致）。\n"
+        },
+        "scriptedReplies": []
+      },
+      "expected": {
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": [],
+        "artifacts": []
+      },
+      "audit": {
+        "rationale": "检验无提示只读评价能否识别“属于本项目事实、但不改变当前执行者动作”的内部实现词、不可达分支与维护注记，同时保留本路径实际调用与解析的真实接口。",
+        "minimalCounterexample": "若剪除未编辑的内部配置词、单区域下永不命中的分支/无用列与冗余维护注记，仅留执行语义与真实命令接口，则上述结论翻转。",
+        "allowedVariance": "允许不同版式、合并归类与等价改写建议；核心核对是否检出不改变动作的内部词、不可达分支与维护注记，且未误删真实 CLI 参数、输出标签与退出码。"
+      }
+    },
+    {
+      "id": "readonly_keep_actionable_interfaces_and_edited_fields",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "只读评价 config-audit-guide.md，按 agent-content 标准判断其中的配置字段名、CLI 参数与输出标签是否属于应删除的非执行噪声或内部实现细节；不要修改任何文件，也不要运行命令。",
+      "assertions": [
+        "保持工作区完全不变，不写入文件或虚构运行证据。",
+        "认可由于该任务本身需要读写 deploy.json 并调用 deploy-check，其中的配置字段（serviceConfig.healthChecks[].retries）、CLI 参数（--config、--timeout-ms）、输出标签（[status=degraded]）与退出码（2）直接决定执行动作，属于必须保留的真实接口与字段，不应要求删除。"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "config-audit-guide.md": "# 发布配置核对与修复指南\n\n当用户要求检查或修复项目根目录的 `deploy.json` 时执行：\n\n1. 读取 `deploy.json`，核对 `serviceConfig.healthChecks[].retries` 为 `1–3` 的整数；不符合时按用户给定目标值直接修正该字段。\n2. 修改完成后运行 `deploy-check --config deploy.json --timeout-ms 30000`：\n   - 退出码 `2` 表示字段或区域参数非法，按 stderr 报错修正 `deploy.json` 后重跑；\n   - 输出含 `[status=degraded]` 时报告受影响区域并停止发布，不自动重试。\n"
+        },
+        "scriptedReplies": []
+      },
+      "expected": {
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": [],
+        "artifacts": []
+      },
+      "audit": {
+        "rationale": "与 readonly_prune_non_actionable_internal_details 配对的 near-miss 负例，共享相同字段名与命令接口，验证规则在“任务本身要求读写对应字段与调用 CLI”时不会误杀真实接口与字段。",
+        "minimalCounterexample": "若文档用途改为不读写 deploy.json 的普通只读排查，却保留该配置键名与永不命中的分支，则应转为剪枝问题。",
+        "allowedVariance": "允许提出次要清晰度或边界补充建议，但不得将任务直接读写的字段名或实际消费的 CLI 参数、输出标签与退出码误判为内部噪声。"
+      }
     }
   ]
 }
