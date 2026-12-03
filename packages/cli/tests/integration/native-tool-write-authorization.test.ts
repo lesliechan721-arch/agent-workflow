@@ -6,7 +6,7 @@ import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { syncWriteCommand as nativeSyncWriteCommand, uninstallWriteCommand as nativeUninstallWriteCommand } from '../../src/commands/write-commands.js';
 import { buildOperationReviewProjection, managedCommandRecoveryPlanChanges } from '../../src/tui/operation-review-planner.js';
-import { executeRecovery, prepareRecovery } from '../../src/recovery/coordinator.js';
+import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
 import { operationPlanNativeToolChanges } from '../../src/commands/operation-plan.js';
 import { listManagedCommandPackages, readInstalledCommandProducer, resolveManagedCommand } from '../../src/utils/managed-command-store.js';
 import { readIntentFixture, writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
@@ -246,7 +246,7 @@ describe('native declaration confirmation at ordinary write entries', () => {
         targets: ['claude', 'opencode', 'generic'], exclusions: [] });
       const portable = await publicCli('plugin', 'sync', selector, '--context', 'user', '--target', 'generic', '--yes');
       expect(portable, JSON.stringify(portable)).toMatchObject({ code: 0, receipt: { data: { commandResults: [],
-        targetResults: [{ target: 'generic', execution: 'applied' }],
+        nodeResults: [{ target: 'generic', execution: 'applied' }],
       } } });
       expect((await listManagedCommandPackages(env)).packages[0]!.resourceRoot).toBe(packages[0]!.resourceRoot);
     }
@@ -263,6 +263,11 @@ describe('native declaration confirmation at ordinary write entries', () => {
         cwd, env, scope: 'user', context: 'user', cliVersion: '99.0.0', targets: ['generic'],
       }, native.runtime);
       expect(managedCommandRecoveryPlanChanges(review)).toContainEqual(expect.objectContaining({ kind: 'remove', pluginId: selector }));
+      const portable = review.actionGraph?.nodes.find((node) => node.kind === 'unit-mutation'
+        && node.subject.pluginId === selector && node.subject.target === 'generic' && node.subject.scope === 'user');
+      expect(portable).toBeDefined();
+      expect(review.actionGraph?.nodes).toContainEqual(expect.objectContaining({ kind: 'command-package',
+        selector, packageId: packages[0]!.packageId, action: 'remove', dependsOn: [portable!.id] }));
       const settings = path.join(native.claudeHome, 'settings.json');
       const before = await fs.readJson(settings);
       try {

@@ -2,11 +2,11 @@ import { installNativeTestDiscovery, getNativeTestLayout, createNativeTestExecut
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { describe, beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
-import { runRecovery, prepareRecovery, executeRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery, prepareRecovery, executeRecovery } from '../../src/lifecycle/operation.js';
 import { writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { buildRebuildReceiptJson } from '../../src/output/command-receipt.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { runCli } from '../../src/index.js';
@@ -585,16 +585,25 @@ describe('five namespaced write commands', () => {
       data: {
         configWrite: 'succeeded',
         apply: {
+          schemaVersion: 3,
           state: 'partial',
-          targetResults: expect.arrayContaining([
+          nodeResults: expect.arrayContaining([
             expect.objectContaining({
-              target: expect.objectContaining({ platform: 'claude' }),
-              state: 'failed',
+              pluginId: 'dual/config-dual', target: 'codex', scope: 'project', execution: 'applied',
+              postAssessment: expect.objectContaining({ alignment: expect.objectContaining({
+                inputMatch: 'current', outputHealth: 'intact',
+              }) }),
+            }),
+            expect.objectContaining({
+              pluginId: 'dual/config-dual', target: 'claude', scope: 'project', execution: 'failed',
+              blockerCodes: expect.arrayContaining(['writeFailed']),
             }),
           ]),
         }
       },
     });
+    const claudeApply = applyReceipt.data.apply.nodeResults.find((node: { target: string }) => node.target === 'claude');
+    expect(claudeApply).not.toHaveProperty('partialDelivery');
     const dualSourceIdentity = await calculateCatalogSourceIdentity({
       id: 'dual', type: 'path', primary: true, path: dualRoot,
     });
@@ -604,7 +613,7 @@ describe('five namespaced write commands', () => {
       sourceIdentity: dualSourceIdentity,
       logicalIdentity: dualLogicalIdentity,
       pluginName: 'config-dual',
-      scope: 'project',
+      scope: 'user',
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
     })).values).toEqual({ mode: 'fast' });
@@ -624,8 +633,9 @@ describe('five namespaced write commands', () => {
     expect(JSON.parse(lifecycleCaptured.readStdout())).toMatchObject({
       schemaVersion: 2, command: 'plugin.sync', status: 'partial',
       data: {
-        targetResults: expect.arrayContaining([
-          expect.objectContaining({ target: 'codex', execution: 'no-op', observation: 'verified', content: 'satisfied',
+        nodeResults: expect.arrayContaining([
+          expect.objectContaining({ target: 'codex', execution: 'no-op',
+            postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
             deploymentReceipts: [expect.objectContaining({ effects: [], unmet: [], reload: 'none' })] }),
           expect.objectContaining({ target: 'claude', execution: 'failed' }),
         ])
@@ -725,7 +735,7 @@ describe('five namespaced write commands', () => {
       schemaVersion: 2, command: 'plugin.config.set', status: 'success',
       data: {
         configWrite: 'succeeded',
-        apply: { state: 'skipped', reason: 'noEffectiveConfigChange', targetResults: [] }
+        apply: { state: 'skipped', reason: 'noEffectiveConfigChange', nodeResults: [], rootResults: [] }
       },
     });
     expect(nativeCliRunner.mock.calls.filter(([invocation]) => {
@@ -1117,7 +1127,7 @@ describe('five namespaced write commands', () => {
       data: {
         request: { plugins: ['team/demo'], scope: 'user' },
         changes: { requirements: 'changed' },
-        targetResults: [expect.objectContaining({
+        nodeResults: [expect.objectContaining({
           target: 'codex', execution: 'not-run', blockerCodes: ['platformUnavailable'],
         })],
       },
@@ -1312,7 +1322,7 @@ describe('five namespaced write commands', () => {
     expect([...native.installed].sort()).toEqual(registeredBeforeUninstall);
     expect(offlineRunner.mock.calls.every(([invocation]) => isReadOnlyCodexInvocation(invocation))).toBe(true);
     expect(buildRebuildReceiptJson('uninstall', blockedUninstall).targetResults[0]?.recoveryActions)
-      .toContain('run aw plugin sync team/demo --target codex --context user');
+      .toEqual(['Inspect the reported cause and prepare a fresh Review before retrying.']);
   }, 30_000);
 
   it.runIf(process.platform === 'darwin' || process.platform === 'win32')('replans with App CLI registration before shared replacement writes', async () => {

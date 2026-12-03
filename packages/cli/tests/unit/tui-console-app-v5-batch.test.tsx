@@ -1,3 +1,4 @@
+import type { FrozenTargetPlan } from '../../src/lifecycle/action-planner.js';
 import type { ScopedTuiPlan } from '../../src/tui/scoped-flow.js';
 import type { RecoveryTarget } from '../../src/recovery/receipt.js';
 import { type ScopedTaskRequest, scopedPlan, scopedTarget, dependencyPlan, placement } from '../helpers/tui-console-app-fixture.js';
@@ -7,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   StatusV8PluginSummary,
-} from '../../src/commands/status-v6.js';
+} from '../../src/tui/status-projection.js';
 
 import {
   ConsoleAppV4,
@@ -446,11 +447,11 @@ describe('ConsoleAppV4', () => {
     expect(resultFrames).toContain('official/review-gate · Codex [个人] · 原生 · applied · verified');
     expect(resultFrames).toContain('team-tools/review-gate · Codex [个人] · 原生 · failed · missing');
     expect(executeScopedTask).toHaveBeenCalledTimes(1);
-    await focusAction(instance, '重试明确失败项（1）');
+    await focusAction(instance, '重新审阅未完成位置');
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     expect(prepareScopedTask).toHaveBeenLastCalledWith(expect.objectContaining({
-      kind: 'recovery', scope: 'user', command: 'reinstall',
+      kind: 'recovery', scope: 'user', command: 'sync',
       exactTargets: [{ pluginId: roots[1], agent: 'codex', scope: 'user' }],
     }), expect.any(AbortSignal));
     await input(instance, '\r');
@@ -492,28 +493,25 @@ describe('ConsoleAppV4', () => {
     const executeIntent = vi.fn(async (_candidate: OperationIntent, operationEvidence: OperationEvidence) => {
       const execution = pluginWriteTaskExecution(operationEvidence as PluginWriteTaskEvidence);
       const source = execution.sourceResults[0]!;
-      const dependencyPlan = {
+      const dependencyPlan: FrozenTargetPlan = {
         requestedPluginIds: ['official/review-gate'],
         resolvedPluginIds: ['official/review-gate', 'official/skill-toolkit'],
-        dependencyEdges: [{ from: 'official/review-gate', to: 'official/skill-toolkit', platform: 'codex' as const }],
-        scopeOverrides: [],
+        dependencyEdges: [{
+          from: 'official/review-gate', to: 'official/skill-toolkit',
+          platform: 'codex', consumerScope: 'user', providerScope: 'user',
+        }],
         targets: [
           {
-            pluginId: 'official/review-gate', pluginName: 'review-gate', platform: 'codex' as const,
-            relation: 'requested' as const, depth: 0, requiredBy: [], requestedScope: 'user' as const,
-            rootScope: 'user' as const, minimumScope: 'user' as const, resolvedScope: 'user' as const,
-            allowedScopes: ['user' as const, 'project' as const], assignmentSource: 'root' as const,
-            locked: false, affectsOtherProjects: false, state: 'present' as const,
-            action: 'keep' as const, order: 0,
+            pluginId: 'official/review-gate', pluginName: 'review-gate', platform: 'codex',
+            relation: 'requested', requiredBy: [], requiredByTargets: [],
+            requestedScope: 'user', resolvedScope: 'user', state: 'present', action: 'keep', order: 0,
           },
           {
-            pluginId: 'official/skill-toolkit', pluginName: 'skill-toolkit', platform: 'codex' as const,
-            relation: 'dependency' as const, depth: 1, requiredBy: ['official/review-gate'],
-            requiredByTargets: [{ pluginId: 'official/review-gate', platform: 'codex' as const, scope: 'user' as const }],
-            rootScope: 'user' as const, minimumScope: 'user' as const, resolvedScope: 'user' as const,
-            allowedScopes: ['user' as const, 'project' as const], assignmentSource: 'default' as const,
-            locked: false, affectsOtherProjects: false, state: 'error' as const,
-            action: 'block' as const, errorCode: 'preApplyExited', order: 1,
+            pluginId: 'official/skill-toolkit', pluginName: 'skill-toolkit', platform: 'codex',
+            relation: 'dependency', requiredBy: ['official/review-gate'],
+            requiredByTargets: [{ pluginId: 'official/review-gate', platform: 'codex', scope: 'user' }],
+            requestedScope: 'user', resolvedScope: 'user', state: 'error', action: 'block',
+            errorCode: 'preApplyExited', order: 1,
           },
         ],
       };
@@ -1610,11 +1608,12 @@ describe('ConsoleAppV4', () => {
     const prepareScopedTask = vi.fn(async (request: ScopedTaskRequest) => scopedPlan(request));
     const executeScopedTask = vi.fn(async (plan: ScopedTuiPlan) => {
       const first = executeScopedTask.mock.calls.length === 1;
+      const result = { ...scopedTarget(root, 'codex', first ? 'failed' : 'applied',
+        first ? 'missing' : 'verified'), scope: 'project' as const };
       return { kind: 'recovery' as const, receipt: {
         ...(plan as Extract<ScopedTuiPlan, { kind: 'recovery' }>).plan.receipt,
         ok: !first,
-        targetResults: [scopedTarget(root, 'codex', first ? 'failed' : 'applied',
-          first ? 'missing' : 'verified')].map((target) => ({ ...target, scope: 'project' as const })),
+        targetResults: [result], remainingTargets: first ? [result] : [],
       } };
     });
     const value = controller({ loadStatus: vi.fn().mockResolvedValue(loaded),
@@ -1631,8 +1630,8 @@ describe('ConsoleAppV4', () => {
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('确认恢复可执行目标'));
     await input(instance, '\r');
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain('重试明确失败项（1）'));
-    await focusAction(instance, '重试明确失败项（1）');
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain('重新审阅未完成位置'));
+    await focusAction(instance, '重新审阅未完成位置');
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('确认恢复可执行目标'));
     expect(prepareScopedTask).toHaveBeenLastCalledWith(expect.objectContaining({

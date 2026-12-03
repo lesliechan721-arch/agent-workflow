@@ -2,8 +2,10 @@ import { cleanup, render } from 'ink-testing-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import type { FrozenDeploymentPlan, DeploymentReceipt, DeploymentExclusion } from '../../src/platforms/contracts.js';
+import { projectRecoveryActionGraph } from '../../src/lifecycle/action-planner.js';
+import { projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
 import type { RecoveryTarget } from '../../src/recovery/receipt.js';
-import { projectDeploymentReceipt, receiptResult, type LifecycleData, type PublicTargetResult } from '../../src/commands/public-lifecycle-result.js';
+import { createLifecycleData, projectDeploymentReceipt, receiptResult, type LifecycleNodeResult } from '../../src/commands/public-lifecycle-result.js';
 import type { Diagnostic } from '../../src/output/public-result.js';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
 import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
@@ -59,6 +61,19 @@ function target(plan: FrozenDeploymentPlan): RecoveryTarget {
 }
 
 describe('native deployment public and TUI consumers', () => {
+  it('discloses replacement of a partially present shared package', () => {
+    const plan = deployment();
+    const packagePath = plan.evidence.layout.packageRoot;
+    plan.evidence.ownership = [{ state: 'partial', component: {
+      kind: 'owned-directory', path: packagePath, allowedRoot: '/isolated',
+      identity: { owner: 'agent-workflows', plugin: 'agent-lab', artifactKey: 'package', platform: 'codex', scope: 'user' },
+    } }];
+    const graph = projectRecoveryActionGraph(undefined, [target(plan)], { command: 'sync', scope: 'project' });
+    expect(graph.nodes).toContainEqual(expect.objectContaining({
+      id: 'provider:codex:user:official/agent-lab', crossScopeLevel: 'update-shared-package',
+    }));
+  });
+
   it('keeps zero delivery, installed components, and reader advisories distinct in CLI output and the TUI report', async () => {
     const pluginId = 'official/agent-lab';
     const scope = 'user';
@@ -95,14 +110,22 @@ describe('native deployment public and TUI consumers', () => {
       ] };
     const receipt = scopedReceipt({ kind: 'recovery', command: 'install', scope, selectors: [pluginId], targets: ['grok', 'pi', 'antigravity'] });
     receipt.targetResults = [zero, pi, agy];
-    const data: LifecycleData = { request: { plugins: [pluginId], context: scope, scope, targets: ['grok', 'pi', 'antigravity'], targetOrigin: 'argument', mode: 'apply' },
-      confirmation: null, changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' },
-      requirements: receipt.intent, targetResults: [], remainingTargets: [], coverage: { scopes: [scope], currentProject: false, otherProjects: 'unobserved' } };
+    const observeComponent = (entry: RecoveryTarget, id: string) => {
+      const { bindingId, after } = target(deployment()).deploymentReceipts![0]!;
+      entry.deploymentObservations = [{ bindingId, products: [], after: {
+        ...after, physicalKey: entry.agent, packageIntegrity: 'intact', consumers: [],
+        components: [{ id, presence: 'present', reasonCodes: [] }],
+      } }];
+    };
+    observeComponent(pi, 'reviewer');
+    observeComponent(agy, 'commit');
+    const data = createLifecycleData({ plugins: [pluginId], context: scope, scope, targets: ['grok', 'pi', 'antigravity'],
+      targetOrigin: 'argument', mode: 'apply' }, receipt.intent, { scopes: [scope], currentProject: false, otherProjects: 'unobserved' });
     const result = receiptResult('plugin.install', data, receipt);
-    expect(result).toMatchObject({ status: 'success', nextActions: [], data: { remainingTargets: [], targetResults: [
-      { target: 'grok', satisfaction: 'not-applicable', installedComponentCount: 0 },
-      { target: 'pi', installedComponentCount: 1, installedComponentIds: ['reviewer'] },
-      { target: 'antigravity', installedComponentCount: 1, installedComponentIds: ['commit'] },
+    expect(result).toMatchObject({ status: 'success', nextActions: [], data: { remainingTargets: [], nodeResults: [
+      { target: 'grok', postAssessment: { alignment: { capabilityOnlyEmpty: true } } },
+      { target: 'pi', postAssessment: { deployments: [{ installedComponents: [{ id: 'reviewer' }] }] } },
+      { target: 'antigravity', postAssessment: { deployments: [{ installedComponents: [{ id: 'commit' }] }] } },
     ] } });
     expect(result.diagnostics.filter(({ code }) => code === 'invocationPolicyNotApplied')).toEqual([expect.objectContaining({
       detail: { reasonCode: 'delivery-unavailable', skippedPermissionActions: ['allow', 'deny'] },
@@ -151,7 +174,7 @@ describe('native deployment public and TUI consumers', () => {
       expect(instance.lastFrame()).toContain('Antigravity App');
       expect(instance.lastFrame()).toContain('permissions.commit中的动作（allow, deny）');
       expect(instance.lastFrame()).not.toContain('/private/test-user');
-      expect(instance.lastFrame()).not.toContain('重试明确失败项');
+      expect(instance.lastFrame()).not.toContain('重新审阅未完成位置');
       await input(instance, 'd');
       await vi.waitFor(() => expect(instance.lastFrame()).toContain('invocationControlDegraded'));
       expect(instance.lastFrame()).toContain('skill.invocation.model=false');
@@ -183,10 +206,9 @@ describe('native deployment public and TUI consumers', () => {
     receipt.ok = false;
     receipt.targetResults = [failed];
     receipt.remainingTargets = [failed];
-    const result = receiptResult('plugin.sync', { request: { plugins: [], context: failed.scope, scope: failed.scope, targets: ['codex'],
-      targetOrigin: 'argument', mode: 'apply' }, confirmation: null,
-    changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' },
-    requirements: receipt.intent, targetResults: [], remainingTargets: [], coverage: { scopes: [failed.scope], currentProject: false, otherProjects: 'unobserved' } }, receipt);
+    const data = createLifecycleData({ plugins: [], context: failed.scope, scope: failed.scope, targets: ['codex'],
+      targetOrigin: 'argument', mode: 'apply' }, receipt.intent, { scopes: [failed.scope], currentProject: false, otherProjects: 'unobserved' });
+    const result = receiptResult('plugin.sync', data, receipt);
     expect(result.status).toBe('partial');
     expect(result.diagnostics.filter(({ code }) => code === error.code)).toEqual([expect.objectContaining({ severity: 'error' })]);
     expect(renderPublicResult(result)).toContain(`Location: ${location}`);
@@ -237,8 +259,11 @@ describe('native deployment public and TUI consumers', () => {
     const history = new OperationHistoryStore();
     history.record(projectScopedRecoveryHistory(receipt, { recordId: 'permission', epoch: 0, operationId: 'sync', createdAtMs: 0 }));
     const report = history.preview('permission')!.content;
-    expect(report).toContain(`在 TUI 中重新检查 ${rootId} 的 ${agent} ${scope === 'project' ? '项目' : '个人'}位置。`);
-    expect(report).toContain('信任步骤');
+    const scopedRecovery = scope === 'project'
+      ? `review only the Project location for ${rootId} on ${agent}`
+      : `aw plugin sync ${rootId} --context user --target ${agent}`;
+    expect(report.indexOf('--trust')).toBeGreaterThan(-1);
+    expect(report.indexOf(scopedRecovery)).toBeGreaterThan(report.indexOf('--trust'));
     expect(report).not.toContain('/isolated/');
     expect(report).not.toContain(`sync ${providerId}`);
   });
@@ -313,7 +338,7 @@ describe('native deployment public and TUI consumers', () => {
       expect(frame).toContain('执行失败');
       expect(frame).not.toContain('diagnose 已安装');
     } else {
-      expect(frame).not.toContain('重试明确失败项');
+      expect(frame).not.toContain('重新审阅未完成位置');
       expect(frame).toContain('Codex · 当前项目 · diagnose 已安装。该客户端不支持');
       expect(frame).toContain('Manual invocation cannot be disabled.');
       expect(frame).toContain('不支持「隐藏 Skill、禁止用户显式调用」');
@@ -341,8 +366,8 @@ describe('native deployment public and TUI consumers', () => {
     const receipt = scopedReceipt({ kind: 'recovery', scope: 'user', selectors: ['official/agent-lab'] });
     receipt.targetResults = [current];
     const projected = projectReceipt('target.set', receipt);
-    const publicTarget = (projected.data as { targetResults: Array<{ deploymentReceipts: Array<{ after: { configuration: object; consumers: object[] } }> }> }).targetResults[0]!;
-    expect(publicTarget.deploymentReceipts[0]!.after).toMatchObject({
+    const publicTarget = (projected.data as { nodeResults: LifecycleNodeResult[] }).nodeResults[0]!;
+    expect(publicTarget.deploymentReceipts![0]!.after).toMatchObject({
       scopeRegistration: 'absent', configuration: { scope: 'project', activation: 'disabled' }, consumers: [{ activation: 'enabled' }, {}],
     });
     expect(renderPublicResult(projected)).not.toContain('activation=enabled');
@@ -370,9 +395,9 @@ describe('native deployment public and TUI consumers', () => {
       const entries = current.backend.targetResults.map((entry) => ({ residual: [], ...entry }));
       receipt.targetResults = [{ ...current, backend: entries }];
     } else receipt.targetResults = [current];
-    const data: LifecycleData = { request: { plugins: [], context: 'project', scope: 'project', targets: ['codex'], targetOrigin: 'argument', mode: 'outputs-only' },
-      confirmation: null, changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'unknown' },
-      requirements: receipt.intent, targetResults: [], remainingTargets: [], coverage: { scopes: ['project'], currentProject: true, otherProjects: 'unobserved' } };
+    const data = createLifecycleData({ plugins: [], context: 'project', scope: 'project', targets: ['codex'],
+      targetOrigin: 'argument', mode: 'outputs-only' }, receipt.intent, { scopes: ['project'], currentProject: true, otherProjects: 'unobserved' });
+    data.changes.outputs = 'unknown';
     const result = receiptResult('plugin.remove', data, receipt);
     const messages = result.nextActions.filter((action) => action.kind === 'manual').map((action) => action.message).join('\n');
     expect(messages).toContain('/isolated/project/.codex/agents/role.quarantine');
@@ -428,16 +453,16 @@ describe('native deployment public and TUI consumers', () => {
       { id: 'optional-role', kind: 'agent', reason: 'not-offered' });
     receipt.ok = false; receipt.outputsMayHaveChanged = true; receipt.targetResults = [target(plan), genericGapTarget()];
     const result = projectReceipt('target.set', receipt);
-    const projected = (result.data as { targetResults: Array<{ deploymentPlans: unknown[]; deploymentReceipts: unknown[] }> }).targetResults[0]!;
-    expect(projected.deploymentPlans[0]).toMatchObject({ expected: { omitted: plan.expected.omitted, unmet: [
+    const projected = (result.data as { nodeResults: LifecycleNodeResult[] }).nodeResults[0]!;
+    expect(projected.deploymentPlans![0]).toMatchObject({ expected: { omitted: plan.expected.omitted, unmet: [
       { componentId: 'guard', requiredFeatures: [{ feature: 'hook.common.before_tool', values: ['block'] }] },
       { componentId: 'rules', requiredFeatures: [{ feature: 'instruction.coverage', values: ['plugin-agents'] }] },
     ] } });
-    expect(projected.deploymentReceipts[0]).toMatchObject({ products: [{ product: 'cli' }, { product: 'app' }], effects: [
+    expect(projected.deploymentReceipts![0]).toMatchObject({ products: [{ product: 'cli' }, { product: 'app' }], effects: [
       { status: 'applied', mutation: 'confirmed' }, { status: 'unknown', mutation: 'possible' },
     ], after: { consumers: [{ load: 'observed' }, { load: 'not-observed' }] } });
     expect(JSON.stringify(result)).not.toContain('aw-confidential');
-    expect((result.data as { targetResults: object[] }).targetResults[0]).toMatchObject({ deploymentExclusions: [{
+    expect((result.data as { nodeResults: LifecycleNodeResult[] }).nodeResults[0]).toMatchObject({ deploymentExclusions: [{
       execution: 'not-run', reasonCode: 'clientVersionUnsupported', scope: 'user', productId: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
       product: { product: 'app', version: '0.151.0' }, recoveryActions: ['aw target list'],
     }] });
@@ -448,7 +473,7 @@ describe('native deployment public and TUI consumers', () => {
     expect(renderPublicResult(result, true)).toContain('mutation=confirmed');
     expect(renderPublicResult(result, true)).toContain('mutation=possible');
     expect(renderPublicResult(result, true)).toContain('dynamic-skill: featureUnsupported; skill.runtime-config=aw.installed-runtime-config.v2');
-    expect((result.data as { targetResults: object[] }).targetResults[1]).toMatchObject({ componentGaps: [{
+    expect((result.data as { nodeResults: LifecycleNodeResult[] }).nodeResults[1]).toMatchObject({ componentGaps: [{
       providerPluginId: 'official/provider', renderScope: 'user', componentId: 'dynamic-skill',
       requiredFeatures: [{ feature: 'skill.runtime-config', values: ['aw.installed-runtime-config.v2'] }],
     }] });
@@ -460,15 +485,18 @@ describe('native deployment public and TUI consumers', () => {
     receipt.targetResults[0]!.deploymentObservations = [{ bindingId: observed.bindingId, products: observed.products, after: observed.after }];
     delete receipt.targetResults[0]!.deploymentReceipts;
     const status = projectReceipt('target.set', receipt);
-    const observation = (status.data as { targetResults: Array<{ deploymentObservations: object[] }> }).targetResults[0]!.deploymentObservations[0]!;
+    const observation = (status.data as { nodeResults: LifecycleNodeResult[] }).nodeResults[0]!.deploymentObservations![0]!;
     expect(observation).toMatchObject({ products: [{ product: 'cli' }, { product: 'app' }], after: { package: 'present' } });
     expect(observation).not.toHaveProperty('effects');
     expect(JSON.stringify(observation)).not.toContain('private-internal-evidence');
     // The exact same skipped product can affect many declared plugin targets.
     // Keep the separate rows and verbose recovery facts, but summarize once by face.
-    const row = (status.data as { targetResults: PublicTargetResult[] }).targetResults[0]!;
-    const second = { ...row, pluginId: 'official/second', deploymentExclusions: row.deploymentExclusions?.map((entry) => ({ ...entry, pluginId: 'official/second' })) };
-    const inventory = commandResult('plugin.status', { inventory: [{ pluginId: row.pluginId, targetResults: [row] }, { pluginId: second.pluginId, targetResults: [second] }] });
+    const observedRoot = receipt.targetResults[0]!;
+    const row = projectRootTarget(observedRoot);
+    const second = projectRootTarget({ ...observedRoot, pluginId: 'official/second',
+      deploymentExclusions: observedRoot.deploymentExclusions?.map((entry) => ({ ...entry, pluginId: 'official/second' })) });
+    const inventory = commandResult('plugin.status', { schemaVersion: 3,
+      inventory: [{ pluginId: row.pluginId, targetResults: [row] }, { pluginId: second.pluginId, targetResults: [second] }] });
     const compact = renderPublicResult(inventory);
     expect(compact.match(/app 0\.151\.0 — clientVersionUnsupported/gu)).toHaveLength(1);
     expect(compact).toContain("(2 targets; run 'aw target list')");
@@ -484,6 +512,11 @@ describe('native deployment public and TUI consumers', () => {
   // Test Value Gate: real Ink review/progress/result must retain the frozen component gaps and must retry only a precise missing target, never an unknown mutation.
   it('shows frozen product plans, waits for all results, and retries the exact incomplete scope', async () => {
     const frozen = deployment();
+    frozen.evidence.ownership.push({ state: 'present', component: {
+      kind: 'owned-directory', path: frozen.evidence.layout.packageRoot, allowedRoot: '/isolated',
+      identity: { owner: 'agent-workflows', plugin: 'agent-lab', artifactKey: 'package',
+        platform: 'codex', scope: 'user' },
+    } });
     const prepare = vi.fn(async (request: ScopedTaskRequest) => {
       const prepared = scopedPlan(request) as Extract<ScopedTuiPlan, { kind: 'recovery' }>;
       prepared.plan.receipt.targetResults = [{ ...target(frozen), execution: 'not-run', content: 'satisfied', deploymentReceipts: undefined }, genericGapTarget()];
@@ -514,12 +547,13 @@ describe('native deployment public and TUI consumers', () => {
     const receipt = scopedReceipt({ kind: 'recovery', scope: 'user', selectors: ['official/agent-lab'] });
     receipt.ok = false; receipt.outputsMayHaveChanged = true; receipt.targetResults = [target(frozen),
       { pluginId: 'official/agent-lab', agent: 'claude', scope: 'project', delivery: { kind: 'native', platform: 'claude' }, execution: 'failed', observation: 'missing', content: 'absent', blockers: [], requiredBy: [] }, genericGapTarget()];
+    receipt.remainingTargets = receipt.targetResults.filter(({ agent }) => agent === 'claude');
     pending.resolve({ kind: 'recovery', receipt });
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
     expect(instance.lastFrame()).toContain('部分完成');
     expect(instance.lastFrame()).toContain('0.151.0 · 未执行 · clientVersionUnsupported');
     expect(instance.lastFrame()).toContain('可能已变更'); expect(instance.lastFrame()).toContain('尚未观察到加载');
-    await focusAction(instance, '重试明确失败项（1）'); await input(instance, '\r'); await nextTurn(5);
+    await focusAction(instance, '重新审阅未完成位置'); await input(instance, '\r'); await nextTurn(5);
     expect(prepare).toHaveBeenLastCalledWith(expect.objectContaining({ targets: ['claude'],
       exactTargets: [{ pluginId: 'official/agent-lab', agent: 'claude', scope: 'project' }] }), expect.any(AbortSignal));
     value.dispose();

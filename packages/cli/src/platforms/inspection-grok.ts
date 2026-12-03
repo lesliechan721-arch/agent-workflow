@@ -13,6 +13,8 @@ import { resolvePlatformConfigRoot, selectNativeProduct } from './discovery.js';
 import { readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
 import { artifactValueDigest } from '../utils/artifact-plan.js';
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
+import { readSkillOwnerMarker, type OwnerIdentity } from '../utils/ownership.js';
+import { getPhysicalKey } from './identity.js';
 import { tryParseStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -64,6 +66,24 @@ async function grokUserFolderAuthorization(hostRoot: string, workspace: string,
   }
 }
 
+export async function inspectGrokInstalledCopy(copyRoot: string, hostRoot: string, sourceOwner: OwnerIdentity): Promise<{
+  integrity: NonNullable<DeploymentObservation['nativePackageIntegrity']>;
+  contentDigest?: string;
+}> {
+  const marker = await readSkillOwnerMarker({ skillRoot: copyRoot, allowedRoot: hostRoot, expectedCopyOf: sourceOwner });
+  if (!marker) throw new Error('grokCopyOwnerUnconfirmed');
+  const projection = marker.nativeProjection;
+  if (projection?.preparation !== 'complete' || getPhysicalKey(projection.physicalIdentity) !== sourceOwner.physicalKey) {
+    return { integrity: 'unverifiable' };
+  }
+  const contentDigest = await readPlatformPackageContentDigest(copyRoot).catch((error: unknown) => {
+    rethrowFatalError(error);
+    return undefined;
+  });
+  return { contentDigest, integrity: !contentDigest ? 'unverifiable'
+    : contentDigest === projection.contentDigest ? 'intact' : 'corrupted' };
+}
+
 /** 1.0.77's list is an install inventory; inspect.enabled is not load evidence. */
 export async function inspectGrokDeployment(ctx: ReadContext, binding: DeploymentBinding, layout: DeploymentLayout,
   result: DeploymentObservation): Promise<void> {
@@ -97,14 +117,26 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
       }
       if (path.normalize(installed.source as string) !== layout.packageRoot) result.ownership = 'foreign';
       else if (sharedRegistration) result.ownership = 'shared';
-      else if (result.ownership === 'aw') {
-        const [sourceDigest, installedDigest] = await Promise.all([
-          readPlatformPackageContentDigest(layout.packageRoot), readPlatformPackageContentDigest(installed.path as string),
-        ]);
-        result.nativePackageContentDigest = installedDigest;
-        const reason = !sourceDigest || !installedDigest ? 'nativePackageContentUnconfirmed'
-          : sourceDigest !== installedDigest ? 'nativePackageContentDrift' : null;
+      else if (result.nativePackage === 'present') {
+        const copy = await inspectGrokInstalledCopy(installed.path as string, hostRoot, {
+          owner: 'agent-workflows', plugin: name, pluginId: binding.plugin.pluginId, sourceId: binding.plugin.sourceId,
+          sourceIdentity: binding.plugin.sourceIdentity, platform: 'grok', scope: 'user', physicalKey: binding.physicalKey,
+          artifactKey: path.basename(layout.packageRoot),
+        });
+        result.nativePackageIntegrity = copy.integrity;
+        result.nativePackageContentDigest = copy.contentDigest;
+        const sourceOwned = result.ownership === 'aw';
+        if (sourceOwned) {
+          result.packageContentDigest = await readPlatformPackageContentDigest(layout.packageRoot).catch((error: unknown) => {
+            rethrowFatalError(error);
+            return undefined;
+          });
+        }
+        const reason = copy.integrity === 'corrupted' ? 'nativePackageContentDrift'
+          : copy.integrity === 'unverifiable' || sourceOwned && !result.packageContentDigest ? 'nativePackageContentUnconfirmed'
+            : sourceOwned && result.packageContentDigest !== copy.contentDigest ? 'nativePackageContentDrift' : null;
         if (reason) {
+          result.packageComponents = result.components;
           result.components = result.components.map((component) => ({ ...component, presence: 'unknown', reasonCodes: [...component.reasonCodes, reason] }));
           result.diagnostics.push({ code: reason, severity: 'warning',
             message: 'The Grok installation does not confirm the current AW package bytes. Run sync to replace the native copy.',
@@ -113,7 +145,7 @@ export async function inspectGrokDeployment(ctx: ReadContext, binding: Deploymen
       }
     } catch (error) {
       rethrowFatalError(error); ctx.signal?.throwIfAborted();
-      result.ownership = 'unknown';
+      if (result.ownership !== 'foreign' && result.ownership !== 'shared') result.ownership = 'unknown';
       result.diagnostics.push({ code: 'grokInstallationUnconfirmed', severity: 'warning',
         message: 'The Grok installation path or package bytes could not be confirmed for maintenance.', subject: { target: 'grok', scope: binding.scope.kind } });
     }

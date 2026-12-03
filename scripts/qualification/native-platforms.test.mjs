@@ -248,19 +248,21 @@ test('retains bounded public failure facts beyond the stdout preview', () => {
     effects: [{ id: 'register', status: 'unknown', mutation: 'possible', diagnostics: [{ code: 'nativeFailure',
       severity: 'error', message: `Expected ${root}/owned-source` }] }] };
   const stdout = JSON.stringify({ schemaVersion: 2, command: 'plugin.install', status: 'partial',
-    data: { longPlan: 'x'.repeat(5000), targetResults: [{ target: 'codex', scope: 'user',
-      blockerCodes: ['deploymentPostcheckFailed'], deploymentReceipts: [receipt] }] }, diagnostics: [] });
+    data: { longPlan: 'x'.repeat(5000), nodeResults: [{ target: 'codex', scope: 'user',
+      blockerCodes: ['deploymentPostcheckFailed'], deploymentReceipts: [receipt],
+      postAssessment: { alignment: { outputHealth: 'conflict', unexpected: 'must-not-appear' } } }] }, diagnostics: [] });
   const report = redact({ stdout, failureSummary: publicAwFailureSummary(stdout) }, root);
   assert.equal(report.stdout.length, 4000);
+  assert.deepEqual(report.failureSummary.targets[0].alignment, { outputHealth: 'conflict' });
   assert.equal(report.failureSummary.targets[0].receipts[0].after.ownership, 'foreign');
   assert.equal(report.failureSummary.targets[0].receipts[0].after.nativeIdentity.sourceLocation, '<TEMP_ROOT>/native-source');
   assert.equal(report.failureSummary.targets[0].receipts[0].effects[0].diagnostics[0].message, 'Expected <TEMP_ROOT>/owned-source');
   assert(!JSON.stringify(report.failureSummary).includes('must-not-appear'));
   assert.equal(publicAwFailureSummary(stdout.slice(0, 4000)).state, 'invalid-json');
   assert.equal(publicAwFailureSummary('null').state, 'invalid-json');
-  assert.doesNotThrow(() => publicAwFailureSummary(JSON.stringify({ data: { targetResults: [null,
+  assert.doesNotThrow(() => publicAwFailureSummary(JSON.stringify({ data: { nodeResults: [null,
     { deploymentReceipts: [null, { effects: [null], diagnostics: [null] }] }] }, diagnostics: [null] })));
-  const many = publicAwFailureSummary(JSON.stringify({ data: { targetResults: Array(10).fill({
+  const many = publicAwFailureSummary(JSON.stringify({ data: { nodeResults: Array(10).fill({
     deploymentReceipts: Array(10).fill({ effects: Array(10).fill({ diagnostics: Array(10).fill({ code: 'bounded' }) }) }),
   }) } }));
   assert.equal(many.targets.length, 4); assert.equal(many.targets[0].receipts.length, 4);
@@ -393,22 +395,24 @@ test('preserves required failures and unknowns when aggregating client results',
 // either client's target or its actual native registration is absent.
 test('requires an applied native registration for both targets in one public batch', () => {
   const pluginId = 'qualification/aw-qualification';
-  const target = platform => ({ pluginId, target: platform, scope: 'user', execution: 'applied', observation: 'verified', content: 'satisfied',
+  const target = platform => ({ pluginId, target: platform, scope: 'user', execution: 'applied',
+    postAssessment: { deployments: [{ observationStatus: 'observed' }], alignment: { outputHealth: 'intact' } },
     deploymentPlans: [{ bindingId: platform, effects: [{ id: `register-${platform}`, kind: 'register' }] }],
     deploymentReceipts: [{ bindingId: platform, effects: [{ id: `register-${platform}`, status: 'applied', mutation: 'confirmed' }] }] });
   const fixture = () => ({ command: 'plugin.install', status: 'success', data: {
     request: { plugins: [pluginId], targets: ['claude', 'pi'], scope: 'user' },
-    changes: { requirements: 'changed' }, targetResults: [target('claude'), target('pi')],
+    schemaVersion: 3, changes: { requirements: 'changed' }, nodeResults: [target('claude'), target('pi')],
+    rootResults: ['claude', 'pi'].map(target => ({ pluginId, target, requirementScope: 'user', satisfaction: 'satisfied' })),
   } });
   assert.deepEqual(assertMixedInstallReceipt(fixture(), pluginId).map(item => item.platform), ['claude', 'pi']);
   const missing = fixture();
-  missing.data.targetResults.pop();
+  missing.data.nodeResults.pop();
   assert.throws(() => assertMixedInstallReceipt(missing, pluginId));
   const noMutation = fixture();
-  noMutation.data.targetResults[1].deploymentReceipts[0].effects[0].mutation = 'none';
+  noMutation.data.nodeResults[1].deploymentReceipts[0].effects[0].mutation = 'none';
   assert.throws(() => assertMixedInstallReceipt(noMutation, pluginId), /pi must confirm its native mutation/u);
   const wrongBinding = fixture();
-  wrongBinding.data.targetResults[1].deploymentReceipts[0].bindingId = 'claude';
+  wrongBinding.data.nodeResults[1].deploymentReceipts[0].bindingId = 'claude';
   assert.throws(() => assertMixedInstallReceipt(wrongBinding, pluginId), /pi must apply its native registration/u);
 });
 

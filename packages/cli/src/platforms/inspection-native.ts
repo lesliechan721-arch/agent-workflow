@@ -205,6 +205,10 @@ async function inspectAntigravityCopy(binding: DeploymentBinding, layout: Deploy
   }
   const marker = await readSkillOwnerMarker({ skillRoot: directory, allowedRoot: root, expectedIdentity: component.identity });
   const digest = await readPlatformPackageContentDigest(directory);
+  const copyProjection = marker?.nativeProjection;
+  result.nativePackageIntegrity = copyProjection?.preparation === 'complete' && digest
+    && getPhysicalKey(copyProjection.physicalIdentity) === binding.physicalKey
+    ? digest === copyProjection.contentDigest ? 'intact' : 'corrupted' : 'unverifiable';
   if (!marker?.nativeProjection || getPhysicalKey(marker.nativeProjection.physicalIdentity) !== binding.physicalKey
     || !digest || digest !== marker.nativeProjection.contentDigest) {
     result.ownership = 'unknown';
@@ -216,10 +220,13 @@ async function inspectAntigravityCopy(binding: DeploymentBinding, layout: Deploy
   // The copy's own exact owner remains usable for removal if the AW source is missing.
   if (result.ownership === 'absent') result.ownership = 'aw';
   if (result.ownership !== 'aw') return;
+  // The native driver uses this digest to authorize replacing a verified copy.
   result.nativePackageContentDigest = digest;
   const sourceDigest = await readPlatformPackageContentDigest(layout.packageRoot);
+  result.packageContentDigest = sourceDigest;
   const reason = !sourceDigest ? 'nativePackageContentUnconfirmed' : sourceDigest !== digest ? 'nativePackageContentDrift' : null;
   if (reason) {
+    result.packageComponents = result.components;
     result.components = result.components.map((component) => ({ ...component, presence: 'unknown', reasonCodes: [...component.reasonCodes, reason] }));
     result.diagnostics.push({ code: reason, severity: 'warning',
       message: 'The Antigravity copy does not confirm the current AW package bytes. Run sync to refresh the native copy.',

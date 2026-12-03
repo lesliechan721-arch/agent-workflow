@@ -30,8 +30,36 @@ test('leaves public component client preparation inside its qualification unit',
 
 const publicResponse = (command, data) => ({
   exitCode: 0, terminationReason: 'complete', stderr: '',
-  stdout: JSON.stringify({ schemaVersion: 2, command, status: 'success', data, diagnostics: [] }),
+  stdout: JSON.stringify({ schemaVersion: 2, command, status: 'success',
+    data: /^plugin\.(?:install|sync|status|remove)$/u.test(command) ? { schemaVersion: 3, ...data } : data, diagnostics: [] }),
 });
+
+function statusTarget({ pluginId, target, scope, blockerCodes = [], deploymentObservations = [], postAssessment }, summary = 'ready') {
+  return { pluginId, target, requirementScope: scope, requirementState: 'required', summary, blockerCodes, dependencies: [],
+    satisfaction: summary === 'ready' ? 'satisfied' : 'pending',
+    own: postAssessment ?? {
+      alignment: { componentGaps: [] },
+      deployments: deploymentObservations.map(platformObservation => ({
+        ...platformObservation.after, platformObservation, observationStatus: 'observed',
+        installedComponents: platformObservation.after.components ?? [],
+      })),
+    },
+  };
+}
+
+function statusInventory(targets) {
+  return targets.map(target => ({ pluginId: target.pluginId, sourceState: 'ready', blockerCodes: [], targetResults: [target] }));
+}
+
+function statusCounts(unit, counts) {
+  return { unit, ready: 0, updateAvailable: 0, notInstalled: 0, actionRequired: 0, damaged: 0, blocked: 0,
+    unconfirmed: 0, notApplicable: 0, ...counts };
+}
+
+function settledStatus(nodes) {
+  return { schemaVersion: 3, inSync: true, allSatisfied: true, targetCounts: statusCounts('target', { ready: nodes.length }),
+    rootCounts: statusCounts('root', { ready: nodes.length }), inventory: statusInventory(nodes.map(node => statusTarget(node))) };
+}
 
 // Each scenario below changes the external command response. Its many isolated
 // suites can share the same verified build, just as they do in a hosted group.
@@ -142,7 +170,7 @@ test('binds component receipts to the requested command and public status and ex
         if (called === 'source.sync') await fs.writeFile(path.join(env.AW_HOME, 'catalog-state.json'), JSON.stringify({
           sources: { 'qualification-official': { active: { snapshotDigest: 'fixture-snapshot' } } },
         }));
-        const data = called === 'target.set' ? { availability: [{ id: 'generic', installations: [] }] } : { targetResults: [] };
+        const data = called === 'target.set' ? { availability: [{ id: 'generic', installations: [] }] } : { nodeResults: [] };
         const result = publicResponse(called, data);
         if (called !== request) return result;
         return { ...result, exitCode, stdout: JSON.stringify({ schemaVersion: 2, command, status, data, diagnostics }) };
@@ -197,8 +225,7 @@ test('records separate, redacted failures from the public component Catalog repo
       if (command === 'source.sync') await fs.writeFile(path.join(env.AW_HOME, 'catalog-state.json'), JSON.stringify({
         sources: { 'qualification-official': { active: { snapshotDigest: 'fixture-snapshot' } } },
       }));
-      if (command === 'plugin.status') return publicResponse(command, { targetResults: targets, inSync: true,
-        allSatisfied: true, counts: { pending: 0 } });
+      if (command === 'plugin.status') return publicResponse(command, settledStatus(targets));
       if (args[2] === pluginId('agent-subagent')) {
         for (const skill of ['spawn-subagent', 'explore-facts', 'consult-advisor']) {
           const directory = path.join(cwd, '.agents', 'skills', skill);
@@ -206,7 +233,7 @@ test('records separate, redacted failures from the public component Catalog repo
           await fs.writeFile(path.join(directory, 'SKILL.md'), skill);
         }
       }
-      if (args[2] !== pluginId('first-static')) return publicResponse(command, { targetResults: targets });
+      if (args[2] !== pluginId('first-static')) return publicResponse(command, { nodeResults: targets });
       assert.deepEqual(args.slice(2, args.indexOf('--scope')), staticPlugins.map(pluginId));
       if (mode === 'cleanup') {
         throw Object.assign(new Error(privateText), { name: 'ProviderProcessCleanupError', env: { credentials: privateText },
@@ -246,7 +273,7 @@ test('records separate, redacted failures from the public component Catalog repo
           { code: 'nativeTrustRequired', severity: 'error', subject, message: privateText },
           { code: 'nativeCliFailed', severity: 'error', subject: { ...subject, pluginId: pluginId('second-static'), scope: 'user' } },
           { code: 'platformExecutionFailed', severity: 'error', subject: { ...subject, pluginId: pluginId('second-static'), target: 'pi' } },
-        ], data: { targetResults: [
+        ], data: { nodeResults: [
           { pluginId: pluginId('first-static'), target: 'generic', scope: 'project', execution: 'applied', blockerCodes: [] },
           { pluginId: pluginId('third-static'), target: 'generic', scope: 'project', execution: 'not-run',
             blockerCodes: ['requiredConfigMissing', 'unsafeDiagnosticCode'], componentGaps: [{ raw: privateText }] },
@@ -315,7 +342,7 @@ test('keeps lifecycle blockers on their own candidate plugins after a provider f
     ['command-consumer', 'not-run', 'commandPackageProviderNotSatisfied'],
     ['collision', 'not-run', 'artifactCollision', 'crossScopeSkillCollision'],
   ];
-  const targetResults = rows.map(([name, execution, ...blockerCodes]) => ({ ...subject(name), execution, blockerCodes,
+  const nodeResults = rows.map(([name, execution, ...blockerCodes]) => ({ ...subject(name), execution, blockerCodes,
     observation: 'unknown', content: 'unknown', requiredBy: name === 'provider' ? ['team/consumer'] : [] }));
   const diagnostics = rows.flatMap(([name, , ...codes]) => codes.map(code => ({
     code, severity: 'error', subject: subject(name), message: 'private operation output',
@@ -330,9 +357,9 @@ test('keeps lifecycle blockers on their own candidate plugins after a provider f
     ...Array.from({ length: 8 }, (_, index) => ({ code: 'operationReviewStale', severity: 'error',
       detail: { reasonCode: 'sourceChanged', path: '/private/catalog/' + index } })),
     { code: 'commandPackagePreparationFailed', severity: 'error', subject: subject('unplanned') });
-  targetResults[0].blockerCodes.push('unknownPrivateCode');
+  nodeResults[0].blockerCodes.push('unknownPrivateCode');
   const value = { schemaVersion: 2, command: 'plugin.install', status: 'partial',
-    data: { targetResults, remainingTargets: rows.map(([name]) => subject(name)) }, diagnostics };
+    data: { nodeResults, remainingTargets: rows.map(([name]) => subject(name)) }, diagnostics };
   const ctx = { platform: target, scope, root: '/isolated', result: async () => ({ exitCode: 4, value }) };
   const report = { catalog: { plugins: {} } };
   await assert.rejects(qualifyRemainingPlugins(ctx, report, undefined, 'team', entries), /Shipped plugin installation failed/u);
@@ -361,14 +388,14 @@ test('keeps fixed native install blockers and does not guess a batch reason for 
     const entries = ['blocked', 'redacted', 'unplanned-redacted', 'unreported'].map(name => ({ name }));
     const subject = name => ({ pluginId: 'team/' + name, target: platform, scope });
     const privateCode = 'unknownPrivateCode';
-    const targetResults = [
+    const nodeResults = [
       { ...subject('blocked'), execution: 'not-run', blockerCodes: [code] },
       { ...subject('redacted'), execution: 'failed', blockerCodes: [privateCode] },
     ];
     const diagnostic = (name, diagnosticCode) => ({ code: diagnosticCode, severity: 'error',
       subject: subject(name), message: 'private operation output', detail: { path: '/private/catalog' } });
     const value = { schemaVersion: 2, command: 'plugin.install', status: 'partial',
-      data: { targetResults, remainingTargets: entries.map(({ name }) => subject(name)) },
+      data: { nodeResults, remainingTargets: entries.map(({ name }) => subject(name)) },
       diagnostics: [
         diagnostic('blocked', code),
         diagnostic('redacted', privateCode),
@@ -399,7 +426,7 @@ test('retains fixed retirement receipt codes and redacts unknown diagnostics', (
     detail: { reasonCode: privateCode, path: '/private/retirement' } });
   const codes = ['nativeRetireFailed', 'removedPluginNativeOwnershipUnavailable', 'nativeRetirementPostcheckFailed', 'nativeManagedRegistration'];
   const value = { schemaVersion: 2, command: 'plugin.remove', status: 'partial', diagnostics: [...codes, privateCode].map(diagnostic),
-    data: { targetResults: [{ ...subject, execution: 'partial', blockerCodes: [...codes, privateCode],
+    data: { nodeResults: [{ ...subject, execution: 'partial', blockerCodes: [...codes, privateCode],
       deploymentReceipts: [{ diagnostics: [diagnostic(codes[2]), diagnostic(privateCode)] }] }] } };
   const evidence = componentReceiptEvidence(value, { command: value.command, scope, pluginIds: [pluginId] }, target);
   assert.deepEqual(evidence.awReceipt, { status: 'partial',
@@ -431,7 +458,7 @@ test('keeps fixed install and sync blockers when planning produces no targets', 
     ['plugin.sync', 'syncPluginNotDesired'],
   ]) {
     const diagnostic = { code, severity: 'error' };
-    const value = { schemaVersion: 2, command, status: 'blocked', data: { targetResults: [] },
+    const value = { schemaVersion: 2, command, status: 'blocked', data: { nodeResults: [] },
       diagnostics: [{ ...diagnostic, message: 'private operation output', detail: { path: '/private/catalog' } }] };
     const evidence = componentReceiptEvidence(value, { command, scope, pluginIds }, platform);
     assert.deepEqual(evidence.awReceipt, { status: 'blocked', diagnostics: [diagnostic] });
@@ -488,7 +515,7 @@ test('scopes the Codex candidate native trace to the failing Project install', a
         ].map(row => JSON.stringify(row)).join('\n') + '\n');
         return { ...publicResponse(command, {}), exitCode: 3, stderr: sentinel, stdout: JSON.stringify({
           schemaVersion: 2, command, status: 'blocked', diagnostics: [{ code: 'operationPlanStale', message: sentinel }],
-          data: { targetResults: [
+          data: { nodeResults: [
             { pluginId: pluginIds[0], target: 'codex', scope: 'user', execution: 'failed', blockerCodes: ['processCleanupUnconfirmed'],
               deploymentReceipts: [{ diagnostics: [{ code: 'processCleanupUnconfirmed', severity: 'error', message: sentinel }] }] },
             { pluginId: pluginIds[0], target: 'codex', scope: 'project', execution: 'not-run',
@@ -596,17 +623,17 @@ function genericMatrixCommands() {
           await fs.writeFile(path.join(directory, 'SKILL.md'), 'qualification-skill-revision-1' + (name === 'mixed-components' ? ' portable edition' : ''));
           await fs.writeFile(path.join(directory, '.agent-workflows-owner.json'), JSON.stringify({ pluginId, skill, owner: 'agent-workflows', scope }));
         }
-        const target = { pluginId, target: 'generic', scope, blockerCodes: [], installedComponentCount: Number(hasSkill),
-          satisfaction: hasSkill ? 'installed' : 'not-applicable', deploymentReceipts: [],
-          componentGaps: components.filter(kind => kind !== 'skill').map(kind => ({ kind, providerPluginId: pluginId,
-            id: kind + ':sample-' + kind, reasonCode: 'interface-unsupported', requiredFeatures: [kind] })) };
+        const componentGaps = components.filter(kind => kind !== 'skill').map(kind => ({ kind, providerPluginId: pluginId,
+          id: kind + ':sample-' + kind, reasonCode: 'interface-unsupported', requiredFeatures: [kind] }));
+        const target = { pluginId, target: 'generic', scope, blockerCodes: [], deploymentReceipts: [], componentGaps,
+          postAssessment: { alignment: { capabilityOnlyEmpty: !hasSkill, componentGaps }, deployments: [] } };
         targets.set(pluginId, target);
         batchTargets.push(target);
       }
-      return publicResponse(command, { targetResults: batchTargets, remainingTargets: [] });
+      return publicResponse(command, { nodeResults: batchTargets, remainingTargets: [] });
     }
     if (command === 'plugin.status') return publicResponse(command,
-      { targetResults: [...targets.values()], inSync: true, allSatisfied: true, counts: { pending: 0 } });
+      settledStatus([...targets.values()]));
     if (command === 'plugin.sync') return publicResponse(command, { remainingTargets: [], changes: { outputs: 'none' } });
     assert.equal(command, 'source.add');
     return publicResponse(command, {});
@@ -838,7 +865,7 @@ test('keeps Windows Codex Project matrix traces attached to the right installs',
     schemaVersion: 2, command: 'plugin.install', status: 'partial', diagnostics: [
       { code: 'operationPlanStale', message: sentinel, detail: { reasonCode: sentinel } },
       { code: 'platformExecutionFailed', detail: { reasonCode: 'deploymentPathsChanged' } }, { code: sentinel },
-    ], data: { targetResults: [{ pluginId, target: 'codex', scope: 'project', execution: 'not-run',
+    ], data: { nodeResults: [{ pluginId, target: 'codex', scope: 'project', execution: 'not-run',
       blockerCodes: ['operationPlanStale', sentinel], deploymentReceipts: [{ diagnostics: [{
         code: 'operationPlanStale', severity: 'error', message: sentinel,
         detail: { reasonCode: 'deploymentObservationChanged', path: sentinel } }] }],
@@ -929,12 +956,11 @@ test('keeps Windows Codex Project matrix traces attached to the right installs',
         return publicResponse(command, {});
       }
       if (command === 'plugin.status') {
-        return publicResponse(command, { inSync: true, allSatisfied: true, counts: { pending: 0 }, remainingTargets: [],
-          targetResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
+        return publicResponse(command, settledStatus(matrixSpecs.map(spec => mockTarget(cwd, spec))));
       }
       if (command === 'plugin.sync') {
         return publicResponse(command, { remainingTargets: [], changes: { outputs: 'none' },
-          targetResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
+          nodeResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
       }
       if (command === 'plugin.remove') {
         const removeIds = args.slice(2, args.indexOf('--scope'));
@@ -946,7 +972,7 @@ test('keeps Windows Codex Project matrix traces attached to the right installs',
         }
         return publicResponse(command, {
           requirements: { roots: [...remainingRoots] }, remainingTargets: [],
-          targetResults: removeIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'project', execution: 'applied',
+          nodeResults: removeIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'project', execution: 'applied',
             blockerCodes: [], deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }] })),
         });
       }
@@ -962,7 +988,7 @@ test('keeps Windows Codex Project matrix traces attached to the right installs',
       if (adjacentInstalls.length === 1) {
         assert.deepEqual(pluginIds, expectedBatchIds);
         await writeMockCodexFiles(cwd, matrixSpecs, 1);
-        return publicResponse(command, { remainingTargets: [], targetResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
+        return publicResponse(command, { remainingTargets: [], nodeResults: matrixSpecs.map(spec => mockTarget(cwd, spec)) });
       }
       assert.deepEqual(pluginIds, ['matrix/mixed-components']);
       return { ...publicResponse(command, {}), exitCode: 250, stdout: JSON.stringify(partialValue('matrix/mixed-components')) };
@@ -1033,7 +1059,7 @@ test('retains bounded Windows Codex User matrix trace only when single-hook is i
       assert.deepEqual(pluginIds, expectedBatchIds);
       return { ...publicResponse(command, {}), exitCode: 4, stdout: JSON.stringify({
         schemaVersion: 2, command, status: 'partial', diagnostics: [{ code: 'operationPlanStale', message: sentinel }],
-        data: { targetResults: pluginIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'user',
+        data: { nodeResults: pluginIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'user',
           execution: 'not-run', blockerCodes: ['operationPlanStale'] })) },
       }) };
     },
@@ -1091,12 +1117,11 @@ test('retains bounded Windows Codex User matrix trace only when single-hook is i
         return publicResponse(command, {});
       }
       if (command === 'plugin.status') {
-        return publicResponse(command, { inSync: true, allSatisfied: true, counts: { pending: 0 }, remainingTargets: [],
-          targetResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
+        return publicResponse(command, settledStatus(matrixSpecs.map(spec => mockTarget(env, spec))));
       }
       if (command === 'plugin.sync') {
         return publicResponse(command, { remainingTargets: [], changes: { outputs: 'none' },
-          targetResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
+          nodeResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
       }
       if (command === 'plugin.remove') {
         const removeIds = args.slice(2, args.indexOf('--scope'));
@@ -1108,7 +1133,7 @@ test('retains bounded Windows Codex User matrix trace only when single-hook is i
         }
         return publicResponse(command, {
           requirements: { roots: [...remainingRoots] }, remainingTargets: [],
-          targetResults: removeIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'user', execution: 'applied',
+          nodeResults: removeIds.map(pluginId => ({ pluginId, target: 'codex', scope: 'user', execution: 'applied',
             blockerCodes: [], deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }] })),
         });
       }
@@ -1118,14 +1143,14 @@ test('retains bounded Windows Codex User matrix trace only when single-hook is i
       if (installs === 1) {
         assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, 'codex-component-install');
         await writeUserMockFiles(env, matrixSpecs, 1);
-        return publicResponse(command, { remainingTargets: [], targetResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
+        return publicResponse(command, { remainingTargets: [], nodeResults: matrixSpecs.map(spec => mockTarget(env, spec)) });
       }
       assert.deepEqual(pluginIds, ['matrix/mixed-components']);
       assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_MODE, undefined);
       assert.equal(env.AW_NATIVE_QUALIFICATION_MANAGED_TRACE_FILE, undefined);
       return { ...publicResponse(command, {}), exitCode: 4, stdout: JSON.stringify({
         schemaVersion: 2, command, status: 'partial', diagnostics: [{ code: 'operationPlanStale', message: sentinel }],
-        data: { targetResults: [{ pluginId: 'matrix/mixed-components', target: 'codex', scope: 'user',
+        data: { nodeResults: [{ pluginId: 'matrix/mixed-components', target: 'codex', scope: 'user',
           execution: 'not-run', blockerCodes: ['operationPlanStale'] }] },
       }) };
     },
@@ -1324,7 +1349,7 @@ test('scopes removal failure evidence to the requested target and retains comman
   const target = { pluginId, target: 'claude', execution: 'failed' };
   const rows = [{ ...target, scope: 'user', blockerCodes: ['platformExecutionFailed'] },
     { ...target, scope: 'project', blockerCodes: ['processCleanupUnconfirmed'] }];
-  const value = { schemaVersion: 2, command: 'plugin.remove', status: 'failed', diagnostics, data: { targetResults: rows } };
+  const value = { schemaVersion: 2, command: 'plugin.remove', status: 'failed', diagnostics, data: { nodeResults: rows } };
   const request = { command: 'plugin.remove', scope: 'project', pluginIds: [pluginId] };
   const removal = componentReceiptEvidence(value, request, 'claude').awReceipt;
   assert.deepEqual(removal, { status: 'failed', diagnostics, targets: [rows[1]] });
@@ -1348,24 +1373,50 @@ test('requires OpenCode explicit observation to report a scoped runtime outcome'
 
 // Test Value Gate: the grader must fail when a status from the real runner
 // calls an installed but disabled target ready, or omits its installed facts.
-test('grades v2 disabled status separately from native installation facts', () => {
+test('grades disabled status separately from intact native installation facts', () => {
   const ctx = { platform: 'antigravity', scope: 'user', pluginName: 'fixture', skillName: 'fixture' };
   const pluginId = 'qualification/fixture';
-  const target = { pluginId, target: 'antigravity', scope: 'user', delivery: { kind: 'native', platform: 'antigravity' },
-    content: 'drifted', satisfaction: 'pending', blockerCodes: [], deploymentObservations: [{ products: [{ id: 'cli', product: 'cli', version: '1.3.4' }],
+  const target = statusTarget({ pluginId, target: 'antigravity', scope: 'user',
+    deploymentObservations: [{ products: [{ id: 'cli', product: 'cli', version: '1.3.4' }],
       after: { package: 'present', registration: 'present', ownership: 'aw', nativeIdentity: { packageId: 'fixture' },
-        components: [{ id: 'skill:fixture', presence: 'present', reasonCodes: [] }], consumers: [{ productId: 'cli', activation: 'disabled' }] } }] };
+        components: [{ id: 'skill:fixture', presence: 'present', reasonCodes: [] }], consumers: [{ productId: 'cli', activation: 'disabled' }] } }] },
+  'action-required');
   const result = { schemaVersion: 2, command: 'plugin.status', status: 'success', diagnostics: [],
     nextActions: [{ kind: 'command', argv: ['aw', 'plugin', 'sync', pluginId, '--context', 'user', '--target', 'antigravity'] }],
-    data: { context: 'user',
-    coverage: { scopes: ['user'] }, allSatisfied: false, inSync: false, counts: { blocked: 0, pending: 1, unconfirmed: 0, ready: 0 },
-    inventory: [{ pluginId, sourceState: 'ready', blockerCodes: [], targetResults: [target] }] } };
-  const expected = { content: 'drifted', activation: 'disabled' };
+    data: { schemaVersion: 3, context: 'user', coverage: { scopes: ['user'] }, allSatisfied: false, inSync: false,
+      targetCounts: statusCounts('target', { actionRequired: 1 }), rootCounts: statusCounts('root', { actionRequired: 1 }),
+      inventory: statusInventory([target]) } };
+  const expected = { summary: 'action-required', activation: 'disabled' };
   assert.equal(assertPublicStatus(result, ctx, pluginId, expected).deployment.registration, 'present');
-  target.content = 'satisfied';
+  target.summary = 'ready';
   assert.throws(() => assertPublicStatus(result, ctx, pluginId, expected), { code: 'ERR_ASSERTION' });
-  target.content = 'drifted';
-  target.deploymentObservations[0].after.registration = 'unknown';
+  target.summary = 'action-required';
+  target.own.deployments[0].platformObservation.after.registration = 'unknown';
+  assert.throws(() => assertPublicStatus(result, ctx, pluginId, expected), { code: 'ERR_ASSERTION' });
+});
+
+// Test Value Gate: the v3 response aggregates a real target blocker at both
+// levels while still reporting the installed Project package.
+test('grades Grok Project authorization denial at the plugin and scoped target', () => {
+  const ctx = { platform: 'grok', scope: 'project', pluginName: 'fixture', skillName: 'fixture' };
+  const pluginId = 'qualification/fixture';
+  const blocker = 'grokProjectAuthorizationDenied';
+  const target = statusTarget({ pluginId, target: 'grok', scope: 'project', blockerCodes: [blocker],
+    deploymentObservations: [{ products: [{ id: 'cli', product: 'cli', version: '1.0.77' }],
+      after: { package: 'present', registration: 'not-applicable', ownership: 'aw', nativeIdentity: { packageId: 'fixture' },
+        components: [{ id: 'skill:fixture', presence: 'present', reasonCodes: [] }],
+        consumers: [{ productId: 'cli', activation: 'disabled', load: 'not-observed' }] } }] }, 'blocked');
+  const [entry] = statusInventory([target]);
+  entry.blockerCodes = [blocker];
+  const result = { schemaVersion: 2, command: 'plugin.status', status: 'blocked',
+    data: { schemaVersion: 3, context: 'project', coverage: { scopes: ['user', 'project'] }, allSatisfied: false, inSync: false,
+      targetCounts: statusCounts('target', { blocked: 1 }), rootCounts: statusCounts('root', { blocked: 1 }), inventory: [entry] } };
+  const expected = { summary: 'blocked', blockerCodes: [blocker], activation: 'disabled', load: 'not-observed' };
+  assert.equal(assertPublicStatus(result, ctx, pluginId, expected).deployment.package, 'present');
+  entry.blockerCodes = [];
+  assert.throws(() => assertPublicStatus(result, ctx, pluginId, expected), { code: 'ERR_ASSERTION' });
+  entry.blockerCodes = [blocker];
+  target.blockerCodes = [];
   assert.throws(() => assertPublicStatus(result, ctx, pluginId, expected), { code: 'ERR_ASSERTION' });
 });
 
@@ -1489,19 +1540,19 @@ test('Grok only offers trust recovery for a fully explained dependency chain', (
   const parent = row('official/agent-subagent', 'nativeTrustRequired');
   const child = row('official/agent-explore', 'dependencyInstallFailed');
   const grandchild = row('official/consumer', 'dependencyInstallFailed');
-  const value = { data: { targetResults: [grandchild, child, parent] }, diagnostics: [] };
+  const value = { data: { nodeResults: [grandchild, child, parent] }, diagnostics: [] };
   const edges = new Map([[parent.pluginId, []], [child.pluginId, [parent.pluginId]], [grandchild.pluginId, [child.pluginId]]]);
   assert.deepEqual(grokTrustTargets(value, edges, new Set()), [parent]);
   const propagated = { ...child, execution: 'not-run', blockerCodes: ['dependencyInstallFailed', 'nativeTrustRequired'] };
-  const mixed = { ...value, data: { targetResults: [grandchild, propagated, parent] } };
+  const mixed = { ...value, data: { nodeResults: [grandchild, propagated, parent] } };
   assert.deepEqual(grokTrustTargets(mixed, edges, new Set()), [parent]);
   assert.deepEqual(grokTrustTargets(mixed, new Map([...edges, [child.pluginId, []]]), new Set()), []);
-  assert.deepEqual(grokTrustTargets({ ...mixed, data: { targetResults: [{ ...propagated, execution: 'partial' }, parent] } }, edges, new Set()), []);
+  assert.deepEqual(grokTrustTargets({ ...mixed, data: { nodeResults: [{ ...propagated, execution: 'partial' }, parent] } }, edges, new Set()), []);
   assert.deepEqual(grokTrustTargets(value, edges, new Set([parent.pluginId])), []);
   assert.deepEqual(grokTrustTargets(value, new Map([...edges, [child.pluginId, []]]), new Set()), []);
-  value.data.targetResults.push(row('official/unrelated', 'operationPlanStale'));
+  value.data.nodeResults.push(row('official/unrelated', 'operationPlanStale'));
   assert.deepEqual(grokTrustTargets(value, edges, new Set()), []);
-  value.data.targetResults.pop();
+  value.data.nodeResults.pop();
   value.diagnostics.push({ code: 'preApplyFailed', severity: 'error' });
   assert.deepEqual(grokTrustTargets(value, edges, new Set()), []);
 });
@@ -1540,7 +1591,7 @@ function removalFixture(platform = 'codex', scope = 'user', {
     execution: 'applied', observation: 'unknown', content: 'unknown', blockerCodes: [],
     deploymentPlans: [plan], deploymentReceipts: [receipt] };
   const result = { command: 'plugin.remove', status: 'success', data: {
-    request: { plugins: [pluginId], targets: [platform], scope }, targetResults: [target] } };
+    schemaVersion: 3, request: { plugins: [pluginId], targets: [platform], scope }, nodeResults: [target] } };
   return { ctx, pluginId, result, plan, receipt, target, rows, calls };
 }
 
@@ -1566,13 +1617,11 @@ test('requires fresh cleanup and surviving provider evidence for Codex Project d
       nativeIdentity: { packageId: pluginName }, components: [{ id: `skill:${skillName}`, presence: 'present', reasonCodes: [] }],
       consumers: [{ productId: 'codex-cli', activation: 'enabled', activationKey: 'user-provider-activation' }] },
   };
-  const providerTarget = { pluginId, scope: 'user', target: 'codex', delivery: dependent.target.delivery, blockerCodes: [],
-    observation: 'verified', content: 'satisfied', satisfaction: 'installed', deploymentObservations: [structuredClone(userProvider)] };
+  const providerTarget = statusTarget({ pluginId, scope: 'user', target: 'codex', deploymentObservations: [structuredClone(userProvider)] });
   const declarations = [{ scope: 'user', state: 'valid', roots: [pluginId] }, { scope: 'project', state: 'valid', roots: [] }];
   const ctx = { ...dependent.ctx, scope: 'user', pluginName, skillName, async aw(args) {
     assert.deepEqual(args, ['plugin', 'status', '--context', 'project']);
-    return { data: { requirements: { declarations },
-      inventory: [{ pluginId, sourceState: 'ready', blockerCodes: [], targetResults: [providerTarget] }] } };
+    return { command: 'plugin.status', data: { schemaVersion: 3, requirements: { declarations }, inventory: statusInventory([providerTarget]) } };
   } };
   const verify = () => verifyCodexSharedProviderRemoval(ctx,
     { pluginId, dependentId, userProvider, dependentDeployment: dependent.receipt, removal });
@@ -1580,9 +1629,9 @@ test('requires fresh cleanup and surviving provider evidence for Codex Project d
   declarations[1].roots.push(dependentId);
   await assert.rejects(verify, { code: 'ERR_ASSERTION' });
   declarations[1].roots.pop();
-  providerTarget.deploymentObservations[0].after.physicalKey = 'replacement-physical';
+  providerTarget.own.deployments[0].platformObservation.after.physicalKey = 'replacement-physical';
   await assert.rejects(verify, { code: 'ERR_ASSERTION' });
-  providerTarget.deploymentObservations[0].after.physicalKey = userProvider.after.physicalKey;
+  providerTarget.own.deployments[0].platformObservation.after.physicalKey = userProvider.after.physicalKey;
   const config = path.join(ctx.project, '.codex', 'config.toml');
   await fs.mkdir(path.dirname(config), { recursive: true });
   await fs.writeFile(config, `[plugins."${registrationId}"]\nenabled = false\n`);
@@ -1686,7 +1735,8 @@ test('reads retained Copilot components through the isolated client launcher', a
   const env = await prepareEnvironment(root);
   await preparePublicClientPath({ ...ctx, root, env, clientBin, launcher: { executable: process.execPath, prefix: [entry] } });
   const report = { removals: [], updated: { id: 'another-fixture' } };
-  await verifyFixtureRemoval({ ...ctx, root, env, result: async () => ({ exitCode: 0, value: result }) }, report, result,
+  await verifyFixtureRemoval({ ...ctx, root, env, result: async () => ({ exitCode: 0, value: result }) }, report,
+    { command: 'plugin.status', data: settledStatus([target]) },
     { id: pluginId, installed: [{ path: path.relative(root, component), kind: 'agent',
       sha256: createHash('sha256').update(content).digest('hex') }] }, new Set(), []);
   assert.deepEqual(report.removals[0].activeAfter, {
@@ -1722,7 +1772,7 @@ test('verifies exclusive batch removal, foreignControls, and survivor rejection 
     deploymentObservations: [{ after: { physicalKey: `${id}-pk`, package: 'present', ownership: 'aw',
       nativeIdentity: { packageId: id.split('/')[1], sourceLocation: dir } } }],
   });
-  const observed = { data: { targetResults: [priorTarget('matrix/alpha', alphaDir), priorTarget('matrix/beta', betaDir)] } };
+  const observed = { command: 'plugin.status', data: settledStatus([priorTarget('matrix/alpha', alphaDir), priorTarget('matrix/beta', betaDir)]) };
   const fixtures = [
     { id: 'matrix/alpha', installed: [
       { path: path.relative(root, alphaSkill), kind: 'skill', sha256: createHash('sha256').update('alpha-bytes\n').digest('hex') },
@@ -1744,7 +1794,7 @@ test('verifies exclusive batch removal, foreignControls, and survivor rejection 
       status: 'success', diagnostics: [],
       data: {
         requirements: { roots: ['matrix/survivor'] }, remainingTargets: [],
-        targetResults: ['matrix/alpha', 'matrix/beta'].map(pluginId => ({
+        nodeResults: ['matrix/alpha', 'matrix/beta'].map(pluginId => ({
           pluginId, target: 'codex', scope: 'project', execution: 'applied', blockerCodes: [],
           deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }],
         })),
@@ -1771,23 +1821,19 @@ test('verifies exclusive batch removal, foreignControls, and survivor rejection 
       status: 'success', diagnostics: [],
       data: {
         requirements: { roots: ['matrix/survivor'] }, remainingTargets: [],
-        targetResults: ['matrix/alpha', 'matrix/beta'].map(pluginId => ({
+        nodeResults: ['matrix/alpha', 'matrix/beta'].map(pluginId => ({
           pluginId, target: 'codex', scope: 'project', execution: 'applied', blockerCodes: [],
           deploymentPlans: [], deploymentReceipts: [{ after: { package: 'absent', registration: 'absent', ownership: 'none' } }],
         })),
       },
     } };
-  } }, { removals: [], updated: { id: 'another-fixture' } }, { data: { targetResults: [
-    { pluginId: 'matrix/alpha', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
-    { pluginId: 'matrix/beta', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
-  ] } }, fixtures, controls, new Set(['matrix/survivor'])), /unexpected surviving file/u);
+  } }, { removals: [], updated: { id: 'another-fixture' } }, { command: 'plugin.status', data: settledStatus(
+    ['matrix/alpha', 'matrix/beta'].map(pluginId => ({ pluginId, target: 'codex', scope: 'project' }))) }, fixtures, controls, new Set(['matrix/survivor'])), /unexpected surviving file/u);
 
   await fs.writeFile(path.join(root, 'marketplace', 'unmanaged-matrix-control.txt'), 'tampered');
   await assert.rejects(verifyBatchFixtureRemoval(ctx, { removals: [], updated: { id: 'another-fixture' } },
-    { data: { targetResults: [
-      { pluginId: 'matrix/alpha', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
-      { pluginId: 'matrix/beta', target: 'codex', scope: 'project', blockerCodes: [], deploymentObservations: [] },
-    ] } }, fixtures, controls, new Set(['matrix/survivor'])), /Owned independently of AW/u);
+    { command: 'plugin.status', data: settledStatus(
+      ['matrix/alpha', 'matrix/beta'].map(pluginId => ({ pluginId, target: 'codex', scope: 'project' }))) }, fixtures, controls, new Set(['matrix/survivor'])), /Owned independently of AW/u);
 });
 
 // Test Value Gate: verifyBatchFixtureRemoval must also verify confirmedSharedRetention,
@@ -1843,17 +1889,13 @@ test('verifies confirmedSharedRetention, retained file SHA-256, and foreignContr
     command: 'plugin.remove', status: 'success', diagnostics: [],
     data: {
       requirements: { roots: [] }, remainingTargets: [],
-      targetResults: [retained.target, exclusive.target],
+      nodeResults: [retained.target, exclusive.target],
     },
   };
-  const observed = {
-    data: {
-      targetResults: [
-        { ...retained.target, deploymentObservations: [{ after: retained.receipt.after }] },
-        { ...exclusive.target, deploymentObservations: [{ after: { ...retained.receipt.after, ownership: 'aw', package: 'present', registration: 'present' } }] },
-      ],
-    },
-  };
+  const observed = { command: 'plugin.status', data: settledStatus([
+    { ...retained.target, deploymentObservations: [{ after: retained.receipt.after }] },
+    { ...exclusive.target, deploymentObservations: [{ after: { ...retained.receipt.after, ownership: 'aw', package: 'present', registration: 'present' } }] },
+  ]) };
   const fixtures = [
     { id: retained.pluginId, installed: [{ path: path.relative(root, retainedComponent), kind: 'agent', sha256: retainedSha256 }] },
     { id: exclusive.pluginId, installed: [{ path: path.relative(root, exclusiveComponent), kind: 'agent', sha256: createHash('sha256').update(exclusiveContent).digest('hex') }] },
@@ -1905,7 +1947,7 @@ test('rejects retained byte drift inside verifyBatchFixtureRemoval', async t => 
       return { exitCode: 0, value: retained.result };
     },
   }, { removals: [], updated: { id: 'another-fixture' } }, {
-    data: { targetResults: [{ ...retained.target, deploymentObservations: [{ after: retained.receipt.after }] }] },
+    command: 'plugin.status', data: settledStatus([{ ...retained.target, deploymentObservations: [{ after: retained.receipt.after }] }]),
   }, [{
     id: retained.pluginId,
     installed: [{ path: path.relative(root, retainedComponent), kind: 'agent', sha256: createHash('sha256').update(originalContent).digest('hex') }],
@@ -1981,7 +2023,7 @@ test('verifies dynamic non-role Catalog plugins without manifest.skills and fail
         execution: 'applied', blockerCodes: [], deploymentReceipts: [], componentGaps: [],
       }));
       if (command === 'plugin.status') {
-        return publicResponse(command, { targetResults: targets, inSync: true, allSatisfied: true, counts: { pending: 0 } });
+        return publicResponse(command, settledStatus(targets));
       }
       if (command === 'plugin.install' && args[2] === 'qualification-official/agent-subagent') {
         for (const skill of ['spawn-subagent', 'explore-facts', 'consult-advisor']) {
@@ -1997,7 +2039,7 @@ test('verifies dynamic non-role Catalog plugins without manifest.skills and fail
           await fs.writeFile(path.join(dir, 'SKILL.md'), `# ${skill} body\n`);
         }
       }
-      return publicResponse(command, { targetResults: targets });
+      return publicResponse(command, { nodeResults: targets });
     },
   });
 

@@ -3,7 +3,7 @@ import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { readRecoveryStatus, readScopedRecoveryStatus, statusFromObservations, type NativeObservation } from '../../src/recovery/status.js';
+import { readRecoveryStatus, readScopedRecoveryStatus, statusFromObservations, type NativeObservation } from '../../src/lifecycle/world-observer.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import * as inventory from '../../src/utils/catalog-source-references.js';
 import * as registry from '../../src/platforms/registry.js';

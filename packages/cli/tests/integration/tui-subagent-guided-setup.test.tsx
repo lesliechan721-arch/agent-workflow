@@ -7,7 +7,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core';
 
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import type { PublicTargetResult } from '../../src/commands/public-lifecycle-result.js';
+import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { resolvePreferencesPath } from '../../src/intent/deployment-preferences.js';
 import type { CommandResult } from '../../src/output/public-result.js';
@@ -233,7 +233,7 @@ async function fixture(syntheticRequired = false) {
   const status = async () => {
     const result = await invoke(['plugin', 'status', '--context', 'user']);
     const receipt = result.parseJsonStdout<CommandResult<{
-      inventory: Array<{ pluginId: string; targetResults: PublicTargetResult[] }>;
+      inventory: Array<{ pluginId: string; targetResults: RootTargetStatus[] }>;
     }>>();
     expect(result.exitCode).toBe(receipt.status === 'success' ? 0 : 4);
     return receipt;
@@ -503,8 +503,8 @@ it.skipIf(process.platform === 'win32')('skips the synthetic unconfigured depend
   }));
   expect(status.data).toMatchObject({ inventory: expect.arrayContaining([
     expect.objectContaining({ pluginId: explorer, targetResults: expect.arrayContaining([
-      expect.objectContaining({ target: 'codex', content: 'satisfied' }),
-      expect.objectContaining({ target: 'antigravity', execution: 'not-run', blockerCodes: ['requiredConfigMissing'] }),
+      expect.objectContaining({ target: 'codex', summary: 'ready' }),
+      expect.objectContaining({ target: 'antigravity', summary: 'blocked', blockerCodes: ['requiredConfigMissing'] }),
     ]) }),
   ]) });
 }, 120_000);

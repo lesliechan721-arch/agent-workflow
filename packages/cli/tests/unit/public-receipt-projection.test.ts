@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
 import { commandResult, publicExitCode, renderPublicResult } from '../../src/output/public-result.js';
-import { configRecoveryActions, inventoryRecoveryActions, publicDiagnostic } from '../../src/commands/public-lifecycle-result.js';
+import { publicDiagnostic } from '../../src/commands/public-lifecycle-result.js';
+import { configRecoveryActions, deriveReceiptRecoveryFrontier, inventoryRecoveryActions, projectPublicNextAction } from '../../src/lifecycle/recovery-advisor.js';
+import { countStatusRoots, countStatusTargets, projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
+import type { RecoveryReceipt, RecoveryTarget } from '../../src/recovery/receipt.js';
 import type { CatalogPublicationFailureOutcome } from '../../src/commands/catalog-publish.js';
 
 describe('public domain result projection', () => {
@@ -67,6 +70,10 @@ describe('public domain result projection', () => {
 
   it('identifies each plugin and command package on a shared config apply location', () => {
     const target = (pluginName: string) => ({ pluginId: `team/${pluginName}`, pluginName, platform: 'codex', scope: 'user' });
+    const node = (name: string, execution: string, blockerCodes: string[] = []) => ({
+      providerKey: `codex:user:team/${name}`, pluginId: `team/${name}`, target: 'codex', scope: 'user',
+      postAssessment: null, delivery: null, requiredBy: [], execution, blockerCodes,
+    });
     const result = projectReceipt('plugin.config.apply', {
       ok: false, overallState: 'partial', configWrite: 'notStarted',
       apply: {
@@ -76,6 +83,12 @@ describe('public domain result projection', () => {
           { target: target('consumer'), action: 'refresh', state: 'failed', partialDelivery: true, errorCode: 'platformComponentsUnmet' },
           { target: target('later'), action: 'refresh', state: 'skipped', errorCode: 'dependencyFailed' },
         ],
+        nodeResults: [
+          node('provider', 'applied'),
+          { ...node('consumer', 'partial', ['platformComponentsUnmet']), partialDelivery: true },
+          node('later', 'not-run', ['dependencyFailed']),
+        ],
+        rootResults: [],
         commandResults: [{
           producer: { sourceId: 'team', pluginName: 'consumer' }, packageId: `pkg_${'1'.repeat(64)}`,
           selector: 'team/consumer', action: 'unchanged', availability: 'unavailable', subcommands: [], hasFallback: false,
@@ -91,9 +104,9 @@ describe('public domain result projection', () => {
     });
     const text = renderPublicResult(result);
     expect(text.split('\n')).toEqual(expect.arrayContaining([
-      expect.stringMatching(/^team\/provider\s+codex\s+user\s+completed\s+/u),
-      expect.stringMatching(/^team\/consumer\s+codex\s+user\s+failed \(some outputs verified\) \[platformComponentsUnmet\]/u),
-      expect.stringMatching(/^team\/later\s+codex\s+user\s+skipped \[dependencyFailed\]/u),
+      expect.stringMatching(/^team\/provider\s+codex\s+user\s+✓ Applied\s+/u),
+      expect.stringMatching(/^team\/consumer\s+codex\s+user\s+Partial \(some outputs verified\)/u),
+      expect.stringMatching(/^team\/later\s+codex\s+user\s+· not-run/u),
       expect.stringMatching(/^team\/consumer\s+unchanged\s+unavailable\s+failed$/u),
       expect.stringMatching(/^team\/provider\s+updated\s+ready\s+completed$/u),
       '    aw command run team/provider/codex -- publish',
@@ -104,18 +117,38 @@ describe('public domain result projection', () => {
 
   it('shows each nested status target and marks only the scope with a confirmed disablement', () => {
     const pluginId = 'team/demo';
-    const result = commandResult('plugin.status', { inventory: [{ pluginId, targetResults: [
-      { pluginId, target: 'codex', scope: 'user', content: 'satisfied' },
-      { pluginId, target: 'codex', scope: 'project', content: 'drifted' },
-      { pluginId, target: 'claude', scope: 'project', content: 'drifted' },
-    ] }] }, { diagnostics: [{ code: 'nativeActivationDisabled', severity: 'warning', message: 'The plugin is disabled.',
-      subject: { pluginId, target: 'codex', scope: 'project' } }] });
-    const lines = renderPublicResult(result).split('\n');
-    expect(lines).toEqual(expect.arrayContaining([
+    const base = { pluginId, delivery: null, execution: 'not-run', observation: 'verified', blockers: [], requiredBy: [] } satisfies Pick<RecoveryTarget, 'pluginId' | 'delivery' | 'execution' | 'observation' | 'blockers' | 'requiredBy'>;
+    const targetResults = ([
+      { ...base, agent: 'codex', scope: 'user', content: 'satisfied' },
+      { ...base, agent: 'codex', scope: 'project', content: 'satisfied', reasons: [{ code: 'nativeActivationDisabled', message: 'The plugin is disabled.' }] },
+      { ...base, agent: 'claude', scope: 'project', content: 'satisfied', expectedVersion: '2.0.0', installedVersion: '1.0.0' },
+    ] satisfies RecoveryTarget[]).map((target) => projectRootTarget(target));
+    const result = commandResult('plugin.status', { schemaVersion: 3, inventory: [{ pluginId, targetResults }],
+      targetCounts: countStatusTargets(targetResults), rootCounts: countStatusRoots(targetResults),
+      extraObserved: [{ pluginId: 'team/residual', scope: 'user', target: 'codex', content: 'satisfied' }],
+    });
+    const output = renderPublicResult(result);
+    expect(output.split('\n')).toEqual(expect.arrayContaining([
       expect.stringMatching(/team\/demo\s+codex\s+user\s+✓ Ready/u),
       expect.stringMatching(/team\/demo\s+codex\s+project\s+○ Disabled/u),
-      expect.stringMatching(/team\/demo\s+claude\s+project\s+• Needs sync/u),
+      expect.stringMatching(/team\/demo\s+claude\s+project\s+• Update available/u),
+      expect.stringMatching(/Targets\s+1 ready · 1 update available · 0 not installed · 1 action required/u),
+      expect.stringMatching(/Roots\s+1 ready · 0 update available · 0 not installed · 1 action required/u),
     ]));
+    expect(output.split('Extra Observed')[1]).toContain('team/residual');
+  });
+
+  it('prints the reviewed scope, old and new versions, and local consumers of a cross-scope upgrade', () => {
+    const result = commandResult('plugin.sync', { schemaVersion: 3, confirmation: { required: true, provided: false, effects: [{
+      code: 'crossScopeProviderChange', actionLevel: 'upgrade-outdated', impact: 'user-wide',
+      message: 'Upgrade the installed User provider.', subject: { pluginId: 'team/provider', target: 'antigravity', scope: 'user' },
+      versionChange: { from: '1.0.0', to: '2.0.0' }, affectedLocalConsumers: ['team/first', 'team/second'],
+    }] } }, { status: 'blocked' });
+    const output = renderPublicResult(result);
+    expect(output).toContain('[user-wide] team/provider · antigravity/user');
+    expect(output).toContain('Effect upgrade-outdated');
+    expect(output).toContain('Version 1.0.0 → 2.0.0');
+    expect(output).toContain('Affected local consumers · team/first, team/second');
   });
 
   it('shows a checked recovery location and conditional manual steps without exposing raw failure text', () => {
@@ -139,6 +172,88 @@ describe('public domain result projection', () => {
     expect(publicDiagnostic({ code: 'stateInventoryFailed', message: '',
       detail: { reasonCode: 'ownerHeaderPathValidation', path: '/home/token=private-value/file' } }).detail)
       .toEqual({ reasonCode: 'ownerHeaderPathValidation' });
+  });
+
+  function recoveryReceipt(targets: RecoveryTarget[]): RecoveryReceipt {
+    return {
+      schemaVersion: 1, kind: 'aw-recovery', scope: 'project', command: 'sync', ok: false,
+      intent: { state: 'valid', roots: ['team/project'] }, requestedRoots: ['team/project'],
+      requestedTargets: targets.filter((target) => target.relation === 'root'),
+      selection: { agents: ['antigravity'], origin: 'argument', preferences: '' },
+      blockers: [], errors: [], targetResults: targets, remainingTargets: targets, recoveryActions: [],
+      declarationChanged: false, preferencesChanged: false, configChanged: false, outputsMayHaveChanged: false,
+      reviewedUserRoots: ['team/provider'],
+    };
+  }
+
+  const projectTarget = (blockers: RecoveryTarget['blockers'] = []): RecoveryTarget => ({
+    pluginId: 'team/project', agent: 'antigravity', scope: 'project', delivery: null, relation: 'root',
+    execution: 'not-run', observation: 'verified', blockers, requiredBy: [],
+  });
+
+  it('puts an affected User provider before the requested Project retry and omits an unsafe provider write', () => {
+    const provider: RecoveryTarget = {
+      pluginId: 'team/provider', agent: 'antigravity', scope: 'user', delivery: null, relation: 'dependency',
+      execution: 'failed', observation: 'verified', requiredBy: ['team/project'],
+      contributions: [{ root: 'team/project', scope: 'project', path: ['team/project', 'team/provider'] }],
+      blockers: [],
+    };
+    const receipt = recoveryReceipt([projectTarget(), provider]);
+    const actions = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt));
+    expect(actions.map((action) => action.kind === 'command' ? action.argv : action.kind)).toEqual([
+      ['aw', 'plugin', 'sync', 'team/provider', '--context', 'user', '--target', 'antigravity'],
+      ['aw', 'plugin', 'sync', 'team/project', '--context', 'project', '--target', 'antigravity'],
+    ]);
+    expect(Object.keys(actions[0]!)).toEqual(['kind', 'argv', 'reason', 'requiresConfirmation']);
+
+    provider.blockers = [{ code: 'foreignOutput', message: 'Raw foreign owner evidence' }];
+    const foreign = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt));
+    expect(foreign[0]).toEqual({ kind: 'manual', message: expect.stringContaining('team/provider / antigravity / user') });
+    expect(foreign.slice(1)).toEqual([expect.objectContaining({ kind: 'command', argv: expect.arrayContaining(['team/project']) })]);
+  });
+
+  it('requires verified exclusive evidence before proposing exact cleanup and a fresh rebuild', () => {
+    const blocker = { code: 'exclusiveOwnerEvidenceInvalid', message: 'The output owner marker cannot be read.' };
+    const receipt = recoveryReceipt([projectTarget([blocker])]);
+    expect(projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt))).toEqual([
+      { kind: 'manual', message: expect.stringContaining('verify its owner marker') },
+    ]);
+    receipt.targetResults[0]!.blockers.push({ ...blocker, detail: { reasonCode: 'forceExclusive', path: '/fixture/plugin-output' } });
+    const actions = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt));
+    expect(actions.map((action) => action.kind === 'command' ? action.argv : action.kind)).toEqual([
+      ['aw', 'plugin', 'remove', 'team/project', '--only', 'outputs', '--force', '--scope', 'project', '--target', 'antigravity'],
+      ['aw', 'plugin', 'sync', 'team/project', '--context', 'project', '--target', 'antigravity', '--rebuild'],
+    ]);
+  });
+
+  it('reviews a verified exclusive User provider rebuild before retrying its Project consumer', () => {
+    const provider: RecoveryTarget = {
+      pluginId: 'team/provider', agent: 'antigravity', scope: 'user', delivery: null, relation: 'dependency',
+      execution: 'not-run', observation: 'verified', requiredBy: ['team/project'],
+      contributions: [{ root: 'team/project', scope: 'project', path: ['team/project', 'team/provider'] }],
+      blockers: [{ code: 'exclusiveOwnerEvidenceInvalid', message: 'An exclusive output needs a new owner marker.',
+        detail: { reasonCode: 'forceExclusive', path: '/fixture/provider-output' } }],
+    };
+    const recovery = projectPublicNextAction(deriveReceiptRecoveryFrontier(recoveryReceipt([projectTarget(), provider])));
+    expect(recovery.map((action) => action.kind === 'command' ? action.argv : action.kind)).toEqual([
+      ['aw', 'plugin', 'remove', 'team/provider', '--only', 'outputs', '--force', '--scope', 'user', '--target', 'antigravity'],
+      ['aw', 'plugin', 'sync', 'team/provider', '--context', 'user', '--target', 'antigravity', '--rebuild'],
+      ['aw', 'plugin', 'sync', 'team/project', '--context', 'project', '--target', 'antigravity'],
+    ]);
+  });
+
+  it('does not propose an unchanged failed invocation and deduplicates source recovery first', () => {
+    const receipt = recoveryReceipt([projectTarget([{ code: 'providerPostcheckFailed', message: 'Postcheck failed.' }])]);
+    const attemptedArgv = ['plugin', 'sync', '--target', 'antigravity', 'team/project', '--context=project', '--yes', '--json'];
+    expect(projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, { attemptedArgv }))).toEqual([
+      { kind: 'manual', message: expect.stringContaining('prepare a fresh Review') },
+    ]);
+    const issue = { code: 'sourceRefreshFailed', message: 'The source refresh failed.', subject: { sourceId: 'team' } };
+    const recovery = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, { attemptedArgv, diagnostics: [issue, issue] }));
+    expect(recovery.map((action) => action.kind === 'command' ? action.argv : action.kind)).toEqual([
+      ['aw', 'source', 'sync', 'team'],
+      ['aw', 'plugin', 'sync', 'team/project', '--context', 'project', '--target', 'antigravity'],
+    ]);
   });
 
   it('retains self-check observations and requirement derivation facts', () => {
@@ -201,7 +316,7 @@ describe('public domain result projection', () => {
   it('omits nested backend objects while retaining unknown target results and policy schema', () => {
     const result = projectReceipt('target.set', { ok: false, scope: 'user', preferencesChanged: true, outputsMayHaveChanged: true, policy: { schemaVersion: 2, targets: ['codex'], exclusions: [] }, targetResults: [{ pluginId: 'team/demo', agent: 'codex', scope: 'user', delivery: { kind: 'native', platform: 'codex' }, execution: 'failed', observation: 'unknown', requiredBy: ['team/demo'], blockers: [{ code: 'writeFailed', message: 'Write failed.' }], backend: { error: new Error('secret'), context: { awHome: '/private/home' } } }], remainingTargets: [{ pluginId: 'team/demo', agent: 'codex', scope: 'user' }] });
     expect(result.status).toBe('partial');
-    expect(result.data).toMatchObject({ policy: { schemaVersion: 2 }, targetResults: [{ target: 'codex', observation: 'unknown', content: 'unknown' }] });
+    expect(result.data).toMatchObject({ schemaVersion: 3, policy: { schemaVersion: 2 }, nodeResults: [{ target: 'codex', execution: 'failed', postAssessment: null }] });
     expect(JSON.stringify(result)).not.toContain('backend');
     expect(JSON.stringify(result)).not.toContain('/private/home');
   });

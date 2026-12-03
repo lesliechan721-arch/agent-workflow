@@ -1,0 +1,339 @@
+import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
+import { unitActionId } from './action-planner.js';
+import { deriveConfirmation, reviewConfirmationMatches } from './confirmation.js';
+import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import { handoffReviewedArtifactRenderResults } from '../utils/artifact-renderer.js';
+import {
+  disposePreparedPlatformRebuildSession,
+} from '../commands/rebuild-integration.js';
+import { publishLifecycleCommandPackage } from '../commands/lifecycle-command-package.js';
+import { calculateIntentDigest } from '../intent/intent-codec.js';
+import { observeIntent, writeIntent, resolveIntentPath } from '../intent/intent-store.js';
+import { describeStrongStateProblem } from '../intent/diagnostics.js';
+import { observePreferences, writePreferences } from '../intent/deployment-preferences.js';
+import type { AgentId } from '../intent/deployment-preferences.js';
+import { reportCliPhase } from '../output/model.js';
+import { LockedPreparedExecution, executionGraphMatches } from './locked-preparation.js';
+import { isActiveAwHomeMutationToken, withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
+import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
+import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
+import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
+import type { CheckedPortableProgress } from '../portable/recovery.js';
+import { evaluateObservedStatus } from './status-evaluator.js';
+import { readJointDemand } from '../recovery/joint-demand.js';
+import { readRecoveryStatus } from './world-observer.js';
+import { recoveryStatusContext, retriesFromRequestedRoots } from '../recovery/receipt.js';
+import type { RecoveryReceipt, RecoveryDiagnostic } from '../recovery/receipt.js';
+import { limitInstallNativeRunner } from '../recovery/install-concurrency.js';
+import { dispatchTransition, verifyProjectReplacement } from './transition-dispatch.js';
+import { executeJointInstall } from './dag-executor.js';
+import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
+import { measureRecoveryPerformanceStage, recordRecoveryPerformanceStage } from '../recovery/performance.js';
+import type { RecoveryPlan } from './operation-types.js';
+import {
+  errorCode,
+  catalogRecheckDiagnostic,
+  blockScopedRecoveryBeforeExecution,
+} from './scoped-delivery.js';
+import { describeRecoveryPlan } from './operation.js';
+import {
+  diagnostic,
+  intentReceipt,
+  isInstallBatch,
+  observationEvidence,
+  snapshotEvidence,
+  targetKey,
+  mergeReceipts,
+  finalStatusReadFailure,
+  blockedBeforeDeployment,
+  readJointPreparation,
+} from './operation-evidence.js';
+import { prepareJointRecovery, projectExistingOutputDemand } from './prepare-operation.js';
+
+export async function executeJointRecovery(plan: RecoveryPlan,
+  execution: { yes?: boolean; runtime?: RebuildCommandRuntime }): Promise<RecoveryReceipt> {
+  const joint = plan.joint!;
+  const performanceRuntime = { ...plan.runtime, ...execution.runtime };
+  const reviewedToken = plan.runtime.awHomeMutationToken;
+  const expired = reviewedToken !== undefined && !isActiveAwHomeMutationToken(reviewedToken);
+  const tokenForExecution = execution.runtime?.awHomeMutationToken ?? (expired ? undefined : reviewedToken);
+  if (expired) {
+    performanceRuntime.preparedArtifactRenderResults = undefined;
+  }
+  const override = execution.runtime?.nativeCliRunner;
+  const sameNativeRunner = !override || override === joint.originalNativeRunner || override === plan.runtime.nativeCliRunner;
+  if (isInstallBatch(plan.command)) {
+    if (sameNativeRunner) {
+      performanceRuntime.nativeCliRunner = plan.runtime.nativeCliRunner;
+    } else {
+      performanceRuntime.nativeCliRunner = limitInstallNativeRunner(override);
+    }
+  }
+  let lockedPlan: RecoveryPlan | undefined;
+  let completedReceipt: RecoveryReceipt | undefined;
+  let lockWaitStartedAt: number | undefined;
+  try {
+    if (plan.sourceRefreshes.length) {
+      plan.receipt.blockers.push(diagnostic('sourceRefreshConfirmationRequired'));
+      const receipt = mergeReceipts(plan, joint.children.map((child) => child.receipt));
+      if (retriesFromRequestedRoots(receipt)) receipt.recoveryActions = formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt));
+      return receipt;
+    }
+    if ((execution.yes ?? plan.options.yes) !== true && deriveConfirmation({ kind: 'lifecycle', plans: [plan] }).required) {
+      return blockedBeforeDeployment(plan, diagnostic('confirmationRequired'));
+    }
+    lockWaitStartedAt = performance.now();
+    await recordRecoveryPerformanceStage(performanceRuntime, 'recovery.lock.wait', 'start', lockWaitStartedAt);
+    return await withAwHomeMutationLock({ env: plan.options.env, tracksWrites: true, signal: performanceRuntime.signal, token: tokenForExecution,
+      onContention: (status) => {
+        if (performanceRuntime.directCli && performanceRuntime.reporter) reportCliPhase(performanceRuntime.reporter, 'wait-lock', status);
+      },
+      action: async (token) => {
+        const acquiredAt = lockWaitStartedAt!;
+        lockWaitStartedAt = undefined;
+        await recordRecoveryPerformanceStage(performanceRuntime, 'recovery.lock.wait', 'success', acquiredAt);
+        let preparation: Awaited<ReturnType<typeof readJointPreparation>>;
+        try {
+          preparation = await measureRecoveryPerformanceStage(performanceRuntime, 'recovery.locked.demand', () =>
+            readJointPreparation({ ...joint.originalOptions, signal: performanceRuntime.signal }, true));
+        } catch (error) {
+          // A control-file failure during rebind is a known pre-write stop, not
+          // an uncertain execution failure. Keep the original reviewed targets.
+          if (!(error instanceof CatalogGenerationError)) throw error;
+          return blockedBeforeDeployment(plan, catalogRecheckDiagnostic(error, performanceRuntime.signal));
+        }
+        const actual = preparation.snapshot;
+        const currentIntent = (plan.options.scope === 'project' ? actual.project! : actual.user).intent;
+        plan.receipt.intent = intentReceipt(currentIntent);
+        if (currentIntent.state !== 'valid' && currentIntent.state !== 'absent') {
+          plan.receipt.blockers.push(describeStrongStateProblem({ kind: 'intent', scope: plan.options.scope,
+            state: currentIntent.state, filePath: await resolveIntentPath(plan.options) }));
+        }
+        if (snapshotEvidence(actual) !== joint.evidence) return blockedBeforeDeployment(plan);
+        if (plan.blockExecution) return plan.receipt;
+        // Recheck all backend candidates before any strong-state or output write.
+        // A prospective declaration/policy can depend on a live provider that
+        // needed no staged target. Re-derive placement before committing such
+        // strong state; the private handle alone cannot prove that provider.
+        let prepared = !joint.declaration && !joint.originalOptions.preferences
+          && sameNativeRunner && performanceRuntime.signal === plan.runtime.signal
+          ? LockedPreparedExecution.consume(plan, token, describeRecoveryPlan) : undefined;
+        // Keep validated renderer output, while giving locked target drivers, staging
+        // and marketplace generations a separate owner from the unlocked Review.
+        const lockedResults = prepared ? plan.runtime.preparedArtifactRenderResults!
+          : handoffReviewedArtifactRenderResults(performanceRuntime.preparedArtifactRenderResults, performanceRuntime.signal);
+        const checked = prepared ? plan : await measureRecoveryPerformanceStage(performanceRuntime, 'recovery.locked.recheck', () =>
+          prepareJointRecovery(plan.command, joint.selectors, preparation.options,
+            { ...performanceRuntime, awHomeMutationToken: token, prepareLockedExecution: true,
+              preparedArtifactRenderResults: lockedResults, platformRebuildSession: undefined, packagePreparationCache: undefined },
+            preparation)).catch(async (error) => { await disposePreparedPlatformRebuildSession(lockedResults); throw error; });
+        if (checked !== plan) {
+          const disposeContext = checked.context.dispose;
+          checked.context.dispose = async () => {
+            try { await disposeContext(); } finally { await disposePreparedPlatformRebuildSession(lockedResults); }
+          };
+        }
+        prepared ??= LockedPreparedExecution.consume(checked, token, describeRecoveryPlan);
+        const stable = !checked.blockExecution && JSON.stringify(describeRecoveryPlan(plan)) === JSON.stringify(describeRecoveryPlan(checked))
+          && reviewConfirmationMatches(deriveConfirmation({ kind: 'lifecycle', plans: [plan] }),
+            deriveConfirmation({ kind: 'lifecycle', plans: [checked] }));
+        lockedPlan = checked;
+        const cleanups = checked.joint!.children.filter((child) => child.command === 'cleanup');
+        const surplusCleanups = cleanups.filter((child) => child.receipt.requestedTargets.every((target) =>
+          target.scope === 'project' && checked.joint!.providerRetirements.has(targetKey(target))
+          && checked.joint!.providerChecks.some((item) => item.pluginId === target.pluginId && item.target === target.agent)));
+        const specialTransitions = plan.command === 'uninstall' || cleanups.length !== surplusCleanups.length;
+        const children = checked.joint!.children;
+        if (!stable || !checked.actionGraph || !executionGraphMatches(checked.actionGraph, children)) return blockedBeforeDeployment(plan);
+        const removals = new Map(checked.actionGraph.nodes.flatMap((node) => node.kind === 'command-package' && node.action === 'remove'
+          ? [[node.packageId, node] as const] : []));
+        const withdrawals = checked.portableCommandWithdrawals ?? [];
+        if (!withdrawals.every((action) => {
+          const node = removals.get(action.packageId);
+          return node?.pluginId === action.pluginId && node.selector === action.selector
+            && (!node.portableWithdrawal || node.dependsOn.length > 0);
+        })) return blockedBeforeDeployment(plan);
+        performanceRuntime.signal?.throwIfAborted();
+        if (joint.originalOptions.preferences) {
+          const saved = await writePreferences({ ...plan.options, scope: 'user', token }, joint.originalOptions.preferences);
+          plan.receipt.preferencesChanged = saved.changed;
+          const committed = await observePreferences({ ...plan.options, scope: 'user' });
+          plan.receipt.selection.preferences = committed.state;
+          if (committed.state !== 'valid') {
+            return blockedBeforeDeployment(plan, diagnostic(committed.state === 'invalid'
+              ? 'deploymentPreferencesInvalid' : 'deploymentPreferencesUnavailable'), 'preferences');
+          }
+          if (JSON.stringify(committed.value) !== JSON.stringify(saved.value)) {
+            return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'preferences');
+          }
+          for (const child of children) {
+            child.demand.preferences = committed;
+            if (child.options.demandOverride) child.options.demandOverride.preferences = committed;
+            child.preferencesEvidence = observationEvidence(committed);
+          }
+        }
+        if (joint.declaration) {
+          const saved = await writeIntent({ ...plan.options, scope: joint.declaration.scope, token }, joint.declaration.value);
+          plan.receipt.declarationChanged = saved.changed;
+          const committed = await observeIntent({ ...plan.options, scope: joint.declaration.scope });
+          plan.receipt.intent = intentReceipt(committed);
+          if (committed.state !== 'valid') {
+            return blockedBeforeDeployment(plan, committed.state === 'absent'
+              ? diagnostic('pluginIntentStateUnavailable', '保存后未找到插件声明，未执行输出变更。')
+              : describeStrongStateProblem({ kind: 'intent', scope: joint.declaration.scope,
+                state: committed.state, filePath: await resolveIntentPath({ ...plan.options, scope: joint.declaration.scope }) }), 'intent');
+          }
+          for (const child of children.filter((entry) => entry.options.scope === joint.declaration!.scope)) {
+            child.originalIntent = observationEvidence(committed);
+            child.demand.intent = committed;
+          }
+          if (calculateIntentDigest(committed.value) !== calculateIntentDigest(saved.value)) {
+            return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'intent');
+          }
+        }
+        const results: RecoveryReceipt[] = joint.children.filter((child) => child.blockExecution
+          && child.receipt.requestedTargets.length === 0).map((child) => child.receipt);
+        const packageResults: NonNullable<RecoveryReceipt['commandResults']> = [];
+        const runtime: RebuildCommandRuntime = { ...performanceRuntime, awHomeMutationToken: token,
+          nativeObservationBatch: prepared?.batch, preparedArtifactRenderResults: lockedResults,
+          catalogReadScope: preparation.catalogReadScope,
+          platformRebuildSession: checked.runtime.platformRebuildSession, packagePreparationCache: checked.runtime.packagePreparationCache,
+          commandPackagePlatforms: checked.runtime.commandPackagePlatforms,
+          retainCommandPackages: checked.runtime.retainCommandPackages };
+        runtime.preApplyExecutionCache ??= new Map();
+        runtime.managedCommandProducerCache ??= new Map();
+        const executionEpoch = runtime.nativeObservationBatch?.writeEpoch;
+        let interrupted: unknown;
+        const readCurrentProviders = async (plugins: string[], targets: AgentId[]) => {
+          const { cwd, env, cliVersion } = joint.originalOptions;
+          const options = { cwd, env, cliVersion, evidencePhase: 'postcheck' as const, context: joint.snapshot.context.context,
+            expectedProjectRoot: joint.snapshot.context.projectRoot, plugins: [...new Set(plugins)], targets: [...new Set(targets)],
+            nativeCliRunner: runtime.nativeCliRunner, signal: runtime.signal,
+            catalogReadScope: new CatalogPreparationReadScope({ env, signal: runtime.signal }) };
+          const selectedOutputs = checked.joint!.existingOutputTargets;
+          if (!selectedOutputs?.length) return readRecoveryStatus(options);
+          // Reapply the reviewed output selection to freshly read declarations and Active data.
+          const fresh = await readJointDemand(options);
+          if (snapshotEvidence(fresh) !== joint.evidence) throw new Error('operationReviewStale');
+          const projected = await projectExistingOutputDemand(fresh, selectedOutputs, options);
+          return readRecoveryStatus(options, projected);
+        };
+        const portableProgress: CheckedPortableProgress = { completed: [], failed: [] };
+        const installed = await executeJointInstall({ children, runtime, token,
+          actionGraph: checked.actionGraph!, providerChecks: checked.joint!.providerChecks, surplusCleanups,
+          observeProviders: readCurrentProviders,
+          yes: execution.yes ?? plan.options.yes, existingOnly: joint.originalOptions.existingOnly,
+          transitionDispatch: !specialTransitions ? undefined : async (child, targets, runtime) => {
+            if (child.command === 'cleanup' && !await verifyProjectReplacement(checked, child, readCurrentProviders)) {
+              return blockScopedRecoveryBeforeExecution(structuredClone(child.receipt),
+                diagnostic('providerSwitchVerificationFailed', '替代位置尚未确认就绪，保留原输出。'));
+            }
+            return dispatchTransition({ plan: child, graph: checked.actionGraph!, targets, runtime,
+              yes: execution.yes ?? plan.options.yes, portableProgress });
+          },
+        });
+        interrupted = installed.interruption;
+        results.push(...installed.receipts);
+        packageResults.push(...installed.commands);
+        plan.receipt.blockers.push(...installed.blockers);
+        const receipt = mergeReceipts(plan, results);
+        delete receipt.rootResults;
+        completedReceipt = receipt;
+        const commandResults = new Map([...packageResults, ...(receipt.commandResults ?? [])].map((result) => [result.packageId, result]));
+        const verifiedPortable = new Set(receipt.targetResults.filter((target) => target.delivery?.kind === 'agent-skills'
+          && !target.blockers.length && target.observation === 'verified' && ['applied', 'no-op'].includes(target.execution))
+          .map(unitActionId));
+        for (const action of withdrawals) {
+          if (interrupted || runtime.signal?.aborted) break;
+          const node = removals.get(action.packageId)!;
+          if (!node.portableWithdrawal || !node.dependsOn.every((id) => verifiedPortable.has(id))) continue;
+          const result = await runtime.managedCommandProducerCache.get(action.packageId)
+            ?? await publishLifecycleCommandPackage(action, { cwd: joint.snapshot.context.projectRoot ?? plan.context.executionCwd },
+              { env: plan.context.env, reporter: runtime.reporter, awHomeMutationToken: token });
+          commandResults.set(result.packageId, result);
+          receipt.outputsMayHaveChanged ||= result.action === 'removed' || result.state === 'partial';
+        }
+        receipt.commandResults = [...commandResults.values()];
+        receipt.recoveryActions = [...new Set([...receipt.recoveryActions,
+          ...receipt.commandResults.flatMap((result) => result.recoveryActions)])];
+        receipt.ok &&= receipt.commandResults.every((result) => result.state === 'completed');
+        receipt.outputsMayHaveChanged ||= packageResults.some(({ action, state }) => action !== 'unchanged' || state === 'partial');
+        receipt.errors.push(...results.flatMap((result) => result.targetResults.flatMap((target) => target.blockers)));
+        if (interrupted) throw interrupted;
+        runtime.signal?.throwIfAborted();
+        const { cwd, scope, env, cliVersion } = joint.originalOptions;
+        const context = joint.snapshot.context.context;
+        let statusFailure: RecoveryDiagnostic | undefined;
+        let statusFailureMessage = 'Could not read the final plugin status.';
+        try {
+          // The reviewed Catalog may still be readable after Active has moved. Bind the
+          // final read to the current sources, once per binding across both scopes.
+          const catalogReadScope = new CatalogPreparationReadScope({ env, signal: runtime.signal });
+          // A successful execution with no native mutation can reuse the same
+          // live native window, even if an independent AW command package changed.
+          // All strong inputs and package/status projections are still read now;
+          // any host mutation or opaque script invalidates the execution evidence.
+          const reusableNativeBatch = receipt.ok && executionEpoch !== undefined
+            && runtime.nativeObservationBatch?.writeEpoch === executionEpoch
+            ? runtime.nativeObservationBatch : undefined;
+          const configStatusTargets = runtime.configApply
+            ? [...new Set([...(joint.originalOptions.targets ?? []), ...receipt.targetResults.map((target) => target.agent)])]
+            : undefined;
+          const configStatusPlugins = runtime.configApply && receipt.targetResults.length
+            ? [...new Set(receipt.targetResults.map((target) => target.pluginId))]
+            : undefined;
+          const status = await measureRecoveryPerformanceStage(runtime, 'recovery.status', () =>
+            readRecoveryStatus({ cwd, scope, context, env, cliVersion, evidencePhase: 'postcheck', expectedProjectRoot: joint.snapshot.context.projectRoot,
+              catalogReadScope, signal: runtime.signal, nativeCliRunner: runtime.nativeCliRunner,
+              ...(configStatusTargets?.length ? { targets: configStatusTargets } : {}),
+              ...(configStatusPlugins?.length ? { plugins: configStatusPlugins } : {}),
+              ...(reusableNativeBatch ? { nativeObservationBatch: reusableNativeBatch, nativeObservationWindow: 'execution' as const } : {}) }));
+          receipt.finalGraph = status.boundGraph;
+          const assessed = evaluateObservedStatus(status, {
+            plugins: receipt.requestedRoots, targets: receipt.selection.agents,
+            scope: receipt.command === 'install' ? receipt.scope : undefined,
+          });
+          if (assessed.rootResults.length) receipt.rootResults = [...assessed.rootResults];
+          receipt.allSatisfied = assessed.allSatisfied;
+          receipt.inSync = assessed.inSync;
+          statusFailure = finalStatusReadFailure(status, receipt);
+        } catch (error) {
+          const interruption = recoveryInterruptionCode(error, runtime.signal);
+          if (runtime.signal?.aborted || interruption === 'operationInterrupted') throw error;
+          // All writes have settled. A failed final query leaves its own cleanup
+          // uncertain without invalidating the previously verified target receipts.
+          if (interruption === 'processCleanupUnconfirmed') {
+            statusFailureMessage = 'Could not read the final plugin status. The status query process cleanup could not be confirmed.';
+          }
+          receipt.allSatisfied = null;
+          receipt.inSync = null;
+          statusFailure = diagnostic(readSafeOperationError(error)?.code ?? errorCode(error, 'statusUnavailable'));
+        }
+        if (statusFailure) {
+          receipt.ok = false;
+          receipt.errors.push({ code: 'statusUnavailable', message: statusFailureMessage,
+            subject: statusFailure.subject, detail: { reasonCode: statusFailure.code } });
+          if (!retriesFromRequestedRoots(receipt)) receipt.recoveryActions.push(`aw plugin status --context ${recoveryStatusContext(receipt)} --json`);
+        }
+        if (!receipt.ok && retriesFromRequestedRoots(receipt)) receipt.recoveryActions = formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt));
+        return receipt;
+      } });
+  } catch (error) {
+    if (lockWaitStartedAt !== undefined) {
+      await recordRecoveryPerformanceStage(performanceRuntime, 'recovery.lock.wait', 'failure', lockWaitStartedAt);
+    }
+    const code = recoveryInterruptionCode(error, performanceRuntime.signal);
+    if (code) {
+      const receipt = completedReceipt ?? structuredClone(plan.receipt);
+      receipt.ok = false;
+      receipt.allSatisfied = null;
+      receipt.inSync = null;
+      if (!receipt.errors.some((entry) => entry.code === code)) receipt.errors.push(diagnostic(code));
+      receipt.remainingTargets = receipt.targetResults.filter((target) => target.blockers.length || !['applied', 'no-op'].includes(target.execution))
+        .map(({ pluginId, agent, scope, delivery }) => ({ pluginId, agent, scope, delivery }));
+      if (completedReceipt && retriesFromRequestedRoots(receipt)) receipt.recoveryActions = formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt));
+      throw new RecoveryInterruptedError(receipt, error);
+    }
+    throw error;
+  } finally { try { await lockedPlan?.context.dispose(); } finally { await plan.context.dispose(); } }
+}

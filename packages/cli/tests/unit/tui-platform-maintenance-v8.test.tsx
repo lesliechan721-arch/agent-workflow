@@ -6,7 +6,7 @@ import stringWidth from 'string-width';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ConsoleAppV4 } from '../../src/tui/console-app-v4.js';
-import { agentSettings } from '../helpers/tui-console-app-fixture.js';
+import { agentSettings, scopedPlan, scopedReceipt } from '../helpers/tui-console-app-fixture.js';
 import { TuiController, type OperationEvidence, type OperationIntent, type TuiControllerSnapshot,
   type TuiStatusLoadResult } from '../../src/tui/controller.js';
 import type { PluginDetailPlacement, PluginDetailSubject } from '../../src/tui/plugin-detail.js';
@@ -20,23 +20,6 @@ const pluginId = 'official/demo';
 const platform = 'codex' as const;
 
 type ScopedRequest = Parameters<TuiController['prepareScopedTask']>[0];
-function scopedPlan(request: ScopedRequest): ScopedTuiPlan {
-  if (request.kind !== 'recovery') throw new Error('unexpected scoped request');
-  return { kind: 'recovery', scope: request.scope, plan: {
-    changes: [], warnings: [], nativeGroups: [], portableGroups: [],
-    plannedImpact: { declaration: false, preferences: false, config: false, outputs: false },
-    context: { dispose: async () => {} }, receipt: {
-      schemaVersion: 1, kind: 'aw-recovery', scope: request.scope, command: request.command ?? 'sync', ok: true,
-      intent: { state: 'valid', roots: request.selectors }, requestedRoots: request.selectors,
-      requestedTargets: [], selection: { agents: request.targets ?? [],
-        origin: 'argument', preferences: 'valid' },
-      blockers: [], errors: [], targetResults: [], remainingTargets: [], recoveryActions: [],
-      declarationChanged: false, preferencesChanged: false, configChanged: false,
-      outputsMayHaveChanged: false,
-    },
-  } } as ScopedTuiPlan;
-}
-
 function placement(scope: 'project' | 'user', observation: 'known' | 'unknown' = 'known'): PluginDetailPlacement {
   return {
     platform, scope, platformLabel: 'Codex', scopeLabel: scope,
@@ -120,7 +103,7 @@ class PlatformControllerStub {
   get snapshot(): TuiControllerSnapshot {
     return { phase: 'ready', router: { current: { route: this.route, context: this.context },
       currentFrameId: 'platform-frame', depth: 2 }, sourceHealth: [], catalogGenerations: [],
-      catalogFreshness: [], reloadRequiredSourceIds: [], operationHistorySummaries: [],
+      catalogFreshness: [], reloadRequiredSourceIds: [], operationHistorySummaries: [], scopedInventories: {},
       progress: { messages: [] }, progressTargets: [],
       viewModel: { plugins: [this.plugin], dependencyOverviews: [] },
     } as unknown as TuiControllerSnapshot;
@@ -153,8 +136,13 @@ class PlatformControllerStub {
   }
   startReviewPreparation(intent: OperationIntent): void { this.intents.push(intent); }
   async prepareScopedTask(request: ScopedRequest): Promise<ScopedTuiPlan> {
+    if (request.kind !== 'recovery') throw new Error('unexpected scoped request');
     this.scopedRequests.push(request);
-    return scopedPlan(request);
+    const receipt = scopedReceipt(request);
+    receipt.selection.agents = request.targets ?? [];
+    const prepared = scopedPlan(request, receipt);
+    prepared.plan.plannedImpact.outputs = false;
+    return prepared;
   }
   async discardScopedPlan(): Promise<void> {}
   cancelScopedPreparation(): void {}

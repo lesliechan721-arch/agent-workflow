@@ -4,8 +4,11 @@ import type { PlatformName, Scope } from '../types.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import { flattenStatusTargets, statusTargetActivation, statusTargetIntent,
   statusTargetOwnershipState, statusTargetSharedNative, type StatusScopedTarget,
-  type StatusTargetRevision, type StatusV8Payload, type StatusV8PluginSummary } from '../commands/status-v6.js';
+  type StatusTargetRevision, type StatusV8Payload, type StatusV8PluginSummary } from './status-projection.js';
 import type { RecoveryTarget } from '../recovery/receipt.js';
+import { providerKey } from '../lifecycle/bound-graph.js';
+import { assessmentSummary, type ProviderAssessment, type RootSummaryState,
+  type RootTargetStatus, type StatusCounts, type StatusReport } from '../lifecycle/status-evaluator.js';
 import { projectDeploymentNotices } from '../commands/public-lifecycle-result.js';
 import { isDeliveryNoticeCode, projectComponentDelivery, type ComponentDelivery } from '../output/component-delivery.js';
 import type { Diagnostic } from '../output/public-result.js';
@@ -13,13 +16,14 @@ import { hasActualScopeEvidence, isHealthyActiveSource, type PluginDependencyOve
   type SourceHealthViewModel } from './model.js';
 import type { CatalogSourceGenerationViewModel, RetirementSourceChecks } from './catalog-generation.js';
 
-export type InventoryState = 'blocked' | 'unknown' | 'pending' | 'ready';
+export type InventoryState = 'blocked' | 'unknown' | 'pending' | 'ready' | 'notApplicable';
 
 export interface InventoryTarget extends ComponentDelivery {
   platform?: PlatformName;
   scope: Scope;
   location: 'scope' | 'sharedUser';
   state: InventoryState;
+  assessment?: ProviderAssessment;
   expectedVersion?: string;
   installedVersion?: string;
   reasonCodes: string[];
@@ -63,6 +67,9 @@ export interface ScopedInventoryViewModel {
   extraInstalledRoots: InventoryRoot[];
   syncTargets: Array<{ pluginId: string; agent: AgentId; scope: Scope }>;
   counts: Record<InventoryState, number>;
+  targetCounts?: StatusCounts;
+  rootCounts?: StatusCounts;
+  recoveryActions?: string[];
   errors: Array<{ code: string; message: string }>;
   allSatisfied: boolean | null;
   coverage?: { native: boolean; portable: boolean; scopes?: Scope[] };
@@ -71,6 +78,9 @@ export interface ScopedInventoryViewModel {
 export interface RecoveryInventoryInput {
   existingTargets?: Array<{ pluginId: string; agent: AgentId; scope: Scope }>;
   observedTargets?: RecoveryTarget[];
+  scopedObservations?: RecoveryTarget[];
+  statusReport?: StatusReport;
+  recoveryActions?: string[];
   scope: Scope;
   intent: { state: string };
   selection: { agents: AgentId[]; preferences: string };
@@ -105,7 +115,7 @@ export function inventoryPluginIds(status: RecoveryInventoryInput): string[] {
 }
 
 const stateOrder: Record<InventoryState, number> = {
-  blocked: 0, unknown: 1, pending: 2, ready: 3,
+  blocked: 0, unknown: 1, pending: 2, ready: 3, notApplicable: 4,
 };
 
 function agentForPlatform(platform: PlatformName): AgentId {
@@ -122,7 +132,20 @@ export function hasStatusInstallationEvidence(target: StatusScopedTarget): boole
       || reason.code === 'catalogSourceUnavailable' || reason.code === 'bundleUnavailable');
 }
 
-function targetState(target: RecoveryTarget): InventoryState {
+function summaryState(summary: RootSummaryState): InventoryState {
+  switch (summary) {
+    case 'blocked': return 'blocked';
+    case 'unconfirmed': return 'unknown';
+    case 'excluded':
+    case 'unsupported': return 'notApplicable';
+    case 'ready': return 'ready';
+    default: return 'pending';
+  }
+}
+
+function targetState(target: RecoveryTarget, result?: RootTargetStatus): InventoryState {
+  if (result) return summaryState(result.summary);
+  if (target.satisfaction === 'unsupported' || target.satisfaction === 'excluded') return 'notApplicable';
   if (target.blockers.length) return canPreparePortable(target) ? 'pending' : 'blocked';
   if (target.content === 'conflict') return 'blocked';
   if (target.satisfaction === 'not-applicable') return 'ready';
@@ -145,8 +168,8 @@ function canPreparePortable(target: RecoveryTarget): boolean {
 
 function rootState(root: NonNullable<RecoveryInventoryInput['inventory']>[number]): InventoryState {
   if (root.blockers.length) return 'blocked';
-  const states = root.targetResults.map(targetState);
-  return (['blocked', 'unknown', 'pending', 'ready'] as const)
+  const states = root.targetResults.map((target) => targetState(target));
+  return (['blocked', 'unknown', 'pending', 'ready', 'notApplicable'] as const)
     .find((state) => states.includes(state)) ?? 'unknown';
 }
 
@@ -182,6 +205,43 @@ export function buildScopedInventory(options: {
   projectRoot?: string;
 }): ScopedInventoryViewModel {
   const { recovery } = options;
+  const { statusReport } = recovery;
+  const rootResults = new Map(statusReport?.rootResults.map((result) =>
+    [providerKey(result.target, result.requirementScope, result.pluginId), result]));
+  const rootSummaries = new Map(statusReport?.rootSummaries.map((root) => [root.pluginId, root]));
+  const scopedFacts = new Map((recovery.scopedObservations ?? []).map((entry) =>
+    [providerKey(entry.agent, entry.scope, entry.pluginId), entry]));
+  const resultFor = (target: RecoveryTarget) => rootResults.get(providerKey(target.agent, target.scope, target.pluginId));
+  const recoveryTargetView = (target: RecoveryTarget, assessment: ProviderAssessment | undefined,
+    state: InventoryState, blockerCodes: readonly string[]): InventoryTarget[] => {
+    const delivery = target.delivery ?? (assessment?.deployments.length && target.agent !== 'generic'
+      ? { kind: 'native' as const, platform: target.agent } : undefined);
+    if (!delivery) return [];
+    const knownPhysical = assessment?.deployments.some((deployment) =>
+      deployment.package !== 'unknown' || deployment.supplements?.some((unit) => unit.presence !== 'unknown'));
+    const observedVersions = [...new Set((assessment?.deployments ?? []).flatMap(({ installedVersion }) =>
+      installedVersion ? [installedVersion] : []))];
+    const installedVersion = observedVersions.length === 1 ? observedVersions[0] : target.installedVersion;
+    const expectedVersion = assessment?.expectedVersion ?? target.expectedVersion;
+    const actual = assessment?.deployments.some((deployment) =>
+      deployment.ownership === 'aw' && (deployment.package === 'present' || deployment.registration === 'present')
+      || deployment.supplements?.some((unit) => unit.ownership === 'aw' && unit.presence === 'present'));
+    return [{
+      ...(delivery.kind === 'native' ? { platform: delivery.platform } : {}),
+      scope: target.scope, location: target.scope === recovery.scope ? 'scope' : 'sharedUser',
+      state, agent: target.agent, delivery: delivery.kind,
+      reasonCodes: [...new Set([...blockerCodes, ...target.blockers.map(({ code }) => code),
+        ...(target.reasons ?? []).filter(({ code }) => code === 'projectSkillDuplicatePending').map(({ code }) => code)])],
+      ...targetDeliveryFacts(target),
+      ...(assessment ? { assessment } : {}),
+      ...(expectedVersion ? { expectedVersion } : {}),
+      ...(installedVersion ? { installedVersion } : {}),
+      observation: target.observation !== 'unknown' || target.content === 'drifted' || knownPhysical ? 'known' : 'unknown',
+      actual: target.satisfaction !== 'not-applicable' && (actual || recovery.existingTargets?.some((item) => item.pluginId === target.pluginId
+        && item.agent === target.agent && item.scope === target.scope) === true
+        || delivery.kind === 'agent-skills' && (target.content === 'satisfied' || target.content === 'drifted')),
+    }];
+  };
   const statusTargets = flattenStatusTargets(options.status.targets);
   const targetsById = new Map<string, StatusScopedTarget[]>();
   for (const target of statusTargets) targetsById.set(target.pluginId,
@@ -215,27 +275,11 @@ export function buildScopedInventory(options: {
     const nativeTargets = (targetsById.get(root.pluginId) ?? [])
       .filter((target) => target.scope === recovery.scope
         && (statusTargetIntent(target).scopes.includes(recovery.scope) || hasActualScopeEvidence(target)));
-    const recoveryTargets = root.targetResults.flatMap((target): InventoryTarget[] =>
-      target.delivery ? [{
-        ...(target.delivery.kind === 'native' ? { platform: target.delivery.platform } : {}),
-        scope: target.scope, location: 'scope', state: targetState(target),
-        reasonCodes: [...target.blockers.map((blocker) => blocker.code),
-          ...(target.reasons ?? []).filter(({ code }) => code === 'projectSkillDuplicatePending').map(({ code }) => code)],
-        agent: target.agent, delivery: target.delivery.kind,
-        ...targetDeliveryFacts(target),
-        ...(target.expectedVersion ? { expectedVersion: target.expectedVersion } : {}),
-        ...(target.installedVersion ? { installedVersion: target.installedVersion } : {}),
-        ...(target.delivery.kind === 'native' ? {
-          observation: target.observation === 'unknown' ? 'unknown' as const : 'known' as const,
-          actual: recovery.existingTargets?.some((item) => item.pluginId === target.pluginId
-            && item.agent === target.agent && item.scope === target.scope) === true,
-        } : {}),
-        ...(target.delivery.kind === 'agent-skills' ? {
-          observation: target.content === 'drifted' || target.observation === 'verified' || target.observation === 'missing'
-            ? 'known' as const : 'unknown' as const,
-          actual: target.satisfaction !== 'not-applicable' && (target.content === 'satisfied' || target.content === 'drifted'),
-        } : {}),
-      }] : []);
+    const recoveryTargets = root.targetResults.flatMap((target) => {
+      const result = resultFor(target);
+      const physical = scopedFacts.get(providerKey(target.agent, target.scope, target.pluginId)) ?? target;
+      return recoveryTargetView(physical, result?.own ?? undefined, targetState(target, result), result?.blockerCodes ?? []);
+    });
     const observedTargets = nativeTargets.map((target) => targetView(target, 'scope'));
     for (const target of recoveryTargets) {
       const current = observedTargets.find((entry) => targetIdentity(entry) === targetIdentity(target));
@@ -244,80 +288,55 @@ export function buildScopedInventory(options: {
         current.reasonCodes = [...new Set([...current.reasonCodes, ...target.reasonCodes])];
         current.agent = target.agent;
         current.delivery = target.delivery;
+        current.observation = target.observation;
+        current.actual ??= target.actual;
+        current.assessment = target.assessment;
+        current.expectedVersion = target.expectedVersion ?? current.expectedVersion;
+        current.installedVersion = target.installedVersion ?? current.installedVersion;
         Object.assign(current, projectComponentDelivery(target));
         if (target.deliveryNotices?.length) current.deliveryNotices = target.deliveryNotices;
         if (target.satisfaction === 'not-applicable') current.actual = false;
       } else observedTargets.push(target);
     }
     const overview = options.dependencyOverviews?.find((entry) => entry.pluginId === root.pluginId);
-    const dependencies = (overview?.dependencies ?? []).map((dependency): InventoryDependency => {
-      dependencyIds.add(dependency.pluginId);
-      const linkedUser = new Set(nativeTargets.flatMap((consumer) => consumer.components
-        .filter((component) => component.kind === 'dependency' && component.key === dependency.pluginId
-          && component.metadata?.scope === 'user' && component.state === 'ready')
-        .map(() => consumer.platform)));
-      const targets = (targetsById.get(dependency.pluginId) ?? []).filter((target) =>
-        target.scope === recovery.scope
-          && (statusTargetIntent(target).scopes.includes(recovery.scope) || hasActualScopeEvidence(target))
-        || recovery.scope === 'project' && target.scope === 'user'
-          && linkedUser.has(target.platform) && hasActualScopeEvidence(target))
-        .map((target) => targetView(target, target.scope === recovery.scope ? 'scope' : 'sharedUser'));
-      if (recovery.scope === 'project') {
-        for (const consumer of nativeTargets) {
-          for (const component of consumer.components) {
-            if (component.kind !== 'dependency' || component.key !== dependency.pluginId
-              || component.metadata?.scope !== 'user'
-              || targets.some((target) => target.platform === consumer.platform && target.scope === 'user')) continue;
-            targets.push({ platform: consumer.platform, scope: 'user', location: 'sharedUser',
-              state: component.state === 'ready' ? 'ready'
-                : component.state === 'absent' || component.state === 'incomplete' ? 'pending'
-                  : component.state === 'error' ? 'unknown' : 'blocked',
-              reasonCodes: typeof component.metadata.rootIssueCode === 'string'
-                ? [component.metadata.rootIssueCode] : [],
-            });
-          }
-        }
+    const boundDependencies = new Map<string, InventoryTarget[]>();
+    for (const target of root.targetResults) {
+      for (const entry of resultFor(target)?.dependencies ?? []) {
+        dependencyIds.add(entry.pluginId);
+        if (entry.kind === 'unbound') continue;
+        const assessment = entry.assessment;
+        const physical = scopedFacts.get(assessment.key);
+        if (!physical) continue;
+        const targets = boundDependencies.get(entry.pluginId) ?? [];
+        if (targets.some((item) => item.assessment?.key === assessment.key)) continue;
+        const blockerCodes = assessment.alignment.issues.filter(({ severity }) => severity === 'error').map(({ code }) => code);
+        targets.push(...recoveryTargetView(physical, assessment, summaryState(assessmentSummary(assessment)), blockerCodes));
+        boundDependencies.set(entry.pluginId, targets);
       }
-      for (const target of recovery.observedTargets ?? []) {
-        if (target.pluginId !== dependency.pluginId || target.providerScope !== target.scope
-          || !target.contributions?.some((entry) => entry.root === root.pluginId && entry.scope === recovery.scope
-            && entry.path.at(-1) === dependency.pluginId && entry.path.length > 1)
-          || !root.targetResults.some((consumer) => consumer.agent === target.agent)) continue;
-        const facts = targetDeliveryFacts(target);
-        const existing = targets.find((entry) => (entry.agent ?? entry.platform) === target.agent && entry.scope === target.scope);
-        if (existing) {
-          Object.assign(existing, facts);
-          continue;
-        }
-        targets.push({ ...(target.delivery?.kind === 'native' ? { platform: target.delivery.platform } : {}),
-          scope: target.scope, location: target.scope === recovery.scope ? 'scope' : 'sharedUser',
-          state: targetState(target), agent: target.agent,
-          ...facts,
-          ...(target.expectedVersion ? { expectedVersion: target.expectedVersion } : {}),
-          ...(target.installedVersion ? { installedVersion: target.installedVersion } : {}),
-          ...(target.delivery ? { delivery: target.delivery.kind } : {}),
-          observation: target.observation === 'unknown' ? 'unknown' : 'known',
-          actual: recovery.existingTargets?.some((item) => item.pluginId === target.pluginId
-            && item.agent === target.agent && item.scope === target.scope) === true,
-          reasonCodes: target.blockers.map((blocker) => blocker.code),
-        });
-      }
-      return { pluginId: dependency.pluginId, displayName: dependency.displayName, targets };
+    }
+    const knownDependencies = new Map((overview?.dependencies ?? []).map((item) => [item.pluginId, item.displayName]));
+    for (const pluginId of boundDependencies.keys()) if (!knownDependencies.has(pluginId)) knownDependencies.set(pluginId, nameFor(pluginId));
+    const dependencies: InventoryDependency[] = [...knownDependencies].map(([pluginId, displayName]) => {
+      dependencyIds.add(pluginId);
+      return { pluginId, displayName, targets: boundDependencies.get(pluginId) ?? [] };
     });
+    const summary = rootSummaries.get(root.pluginId);
     return {
-    scope: recovery.scope,
-    pluginId: root.pluginId,
-    sourceId: root.source,
-    displayName: nameFor(root.pluginId),
-    section: 'declared',
-    state: rootState(root),
-    targets: observedTargets,
-    dependencies,
-    agentResults: root.targetResults,
-    blockers: root.blockers,
-    sourceState: root.sourceState,
-    ...missingEntryState(root.pluginId, root.source),
-  }; });
+      scope: recovery.scope,
+      pluginId: root.pluginId,
+      sourceId: root.source,
+      displayName: nameFor(root.pluginId),
+      section: 'declared',
+      state: summary ? summaryState(summary.summary) : rootState(root),
+      targets: observedTargets,
+      dependencies,
+      agentResults: root.targetResults,
+      blockers: [...root.blockers, ...summary?.blockerCodes.filter((code) =>
+        !root.blockers.some((blocker) => blocker.code === code)).map((code) => ({ code, message: code })) ?? []],
+      sourceState: root.sourceState,
+      ...missingEntryState(root.pluginId, root.source),
+    };
+  });
   const declaredIds = new Set(declaredRoots.map((root) => root.pluginId));
   const extras = new Map<string, InventoryTarget[]>();
   for (const target of recovery.extraObserved ?? []) {
@@ -364,16 +383,21 @@ export function buildScopedInventory(options: {
   const extraInstalledRoots = [...extras].map(([pluginId, targets]): InventoryRoot => ({
     scope: recovery.scope,
     pluginId, sourceId: pluginId.split('/')[0] ?? pluginId, displayName: nameFor(pluginId),
-    section: 'extraInstalled', state: (['blocked', 'unknown', 'pending', 'ready'] as const)
+    section: 'extraInstalled', state: (['blocked', 'unknown', 'pending', 'ready', 'notApplicable'] as const)
       .find((state) => targets.some((target) => target.state === state)) ?? 'unknown',
     targets, dependencies: [],
     ...missingEntryState(pluginId, pluginId.split('/')[0]!),
   }));
-  const counts = { blocked: 0, unknown: 0, pending: 0, ready: 0 };
-  for (const root of declaredRoots) counts[root.state] += 1;
+  const rootCounts = statusReport?.rootCounts;
+  const counts = rootCounts ? {
+    blocked: rootCounts.blocked, unknown: rootCounts.unconfirmed,
+    pending: rootCounts.damaged + rootCounts.notInstalled + rootCounts.actionRequired + rootCounts.updateAvailable,
+    ready: rootCounts.ready, notApplicable: rootCounts.notApplicable,
+  } : { blocked: 0, unknown: 0, pending: 0, ready: 0, notApplicable: 0 };
+  if (!rootCounts) for (const root of declaredRoots) counts[root.state] += 1;
   const syncTargets = (recovery.intent.state === 'valid' ? recovery.inventory ?? [] : [])
     .flatMap((root) => root.blockers.length ? [] : root.targetResults.filter((target) =>
-    (!target.blockers.length || canPreparePortable(target)) && targetState(target) === 'pending')
+    targetState(target, resultFor(target)) === 'pending')
     .map((target) => ({ pluginId: target.pluginId, agent: target.agent, scope: recovery.scope })));
   return {
     scope: recovery.scope,
@@ -383,7 +407,10 @@ export function buildScopedInventory(options: {
     preferenceState: recovery.selection.preferences,
     selectedAgents: recovery.selection.agents,
     declaredRoots: sortedRoots(declaredRoots), extraInstalledRoots: sortedRoots(extraInstalledRoots),
-    syncTargets, counts, errors: recovery.errors, allSatisfied: recovery.allSatisfied,
+    syncTargets, counts,
+    ...(statusReport ? { targetCounts: statusReport.targetCounts, rootCounts: statusReport.rootCounts } : {}),
+    ...(recovery.recoveryActions?.length ? { recoveryActions: recovery.recoveryActions } : {}),
+    errors: recovery.errors, allSatisfied: recovery.allSatisfied,
     ...(recovery.coverage ? { coverage: recovery.coverage } : {}),
   };
 }

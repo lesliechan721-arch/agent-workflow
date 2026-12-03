@@ -23,13 +23,13 @@
 
 普通 install 若所有实际候选目标（不含已排除、不受支持或预检已确认不适用的目标）均因缺少或无效配置受阻，则在保存需求、启用首次安装的来源候选和部署前返回 `blocked`（退出码 3）。修复配置后重新执行原 install；若来源尚无 Active，先用 `aw source sync` 显式启用来源。`install --only requirements` 不受此部署配置门禁限制。部分目标已就绪时仍保存全局需求并处理独立就绪目标；有已完成部分或业务变更时返回 `partial`（退出码 4）。
 
-普通 remove 完整校验 Active 和联合依赖；插件已下架时，须由健康 Active 证明缺席，进入退役分支。确认下架且同源 AW 归属和原生观测充分时，退役可撤销 Codex、Claude、Copilot 的共享原生登记并删除共享包，其他项目的需求声明保持不动；包已缺席的后续收尾仍须严格 canonical 市场证据。Active 不可验证时保留需求和输出。两个 only 模式分别支持离线取消合法声明中的完整 ID，以及依据现场 ownership 清理输出，不升级为退役。foreign、shared 和未知归属内容保持不动，force 不扩大删除权限。退役未完成时重新 Review 后用普通 `aw plugin remove <selector> --scope <scope>` 重试，不使用 outputs-only 或普通 remove 禁止的 target 参数。完整领域门禁见[生命周期](../maintainers/architecture/lifecycle.md)。
+普通 remove 完整校验 Active 和联合依赖；插件已下架时，须由健康 Active 证明缺席，进入退役分支。确认下架且同源 AW 归属和原生观测充分时，退役可撤销 Codex、Claude、Copilot 的共享原生登记并删除共享包，其他项目的需求声明保持不动；包已缺席的后续收尾仍须严格 canonical 市场证据。Active 不可验证时保留需求和输出。两个 only 模式分别支持离线取消合法声明中的完整 ID，以及依据现场 ownership 清理输出，不升级为退役。foreign、shared 和未知归属内容保持不动，force 不扩大删除权限。退役遇到阻断时，按回执的 [nextActions](#5-机器可用的下一步与可扩展性) 处理剩余项目。完整领域门禁见[生命周期](../maintainers/architecture/lifecycle.md)。
 
-首次 install 只获取所选来源确实缺少的 Active，以及同来源必要依赖；已有 Active 不隐式升级，损坏 Active 不当作首次安装。`sync --refresh` 显式刷新来源。查询不取源、不运行 renderer/preApply、不创建工作区或配置。`source status --remote` 只允许临时获取并清理材料，不写 store、Active、lastSync。作者缺少工作区时使用 `dev catalog create` 显式建立。
+首次 install 只获取所选来源确实缺少的 Active，以及同来源必要依赖；已有 Active 不隐式升级，损坏 Active 不当作首次安装。`sync --refresh` 先准备来源刷新，须激活新来源时确认 `changeSource`，激活后按新 Active 重做部署准备。单个来源刷新失败时，其它健康来源仍可继续。查询不取源、不运行 renderer/preApply、不创建工作区或配置。`source status --remote` 只允许临时获取并清理材料，不写 store、Active、lastSync。作者缺少工作区时使用 `dev catalog create` 显式建立。
 
 `aw plugin status [plugins...] --observe-native` 显式允许对所选的 OpenCode 目标启动一次满足 V2 接口最低条件的私有本地服务，观察插件加载。OpenCode 使用 `--standalone`，缺少加载证据时保留未知。启动可加载插件代码，创建日志、状态和缓存，读取既有认证并按现有配置访问外部服务。进入 OpenCode 原生观察路径时，文本与 JSON 诊断均包含 `nativeObservationSideEffects`。普通 status 和 TUI 保持只读，使用已有证据判断安装状态。精确证据边界见[状态与配置](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
-普通需求、平台策略和配置保存由命令表达写入意图。删除输出、配置重置、共享替换、重要来源变化、作者源码删除、远端发布及安装附带 preApply 要求 `--yes`。显式 run/build/test 与准备/导出所必需的构建渲染不重复要求执行确认。缺少确认不先提交需求或配置；必要来源候选可临时准备，确认前不启用。待确认的 install 或 sync 保留原插件、位置、目标与行为选项。回执的 `requiresConfirmation: true` 提示用户审阅影响后显式加 `--yes`。TUI 保留其 Review 确认。
+普通需求、平台策略和配置保存由命令表达写入意图。删除输出、配置重置、共享替换、重要来源变化、作者源码删除、远端发布及安装附带 preApply，以及跨范围恢复或更新共享依赖包，均要求 `--yes`。显式 run/build/test 与准备/导出所必需的构建渲染不重复要求执行确认。缺少确认不先提交需求或配置；必要来源候选可临时准备，确认前不启用。待确认的 install 或 sync 保留原插件、位置、目标与行为选项。回执的 `data.confirmation.required: true` 提示用户审阅影响后显式加 `--yes`。TUI 保留其 Review 确认。
 
 `--yes` 不绕过 ownership、依赖、scope、stale、发布 digest 或宿主审批。执行开始后出现新影响不得扩大原授权；按真实变化报告 blocked 或 partial。cache prune preview 和 publication plan 分别保持 preview/prepared，不表示已经删除或发布。
 
@@ -99,6 +99,10 @@ type Confirmation = {
     message: string;
     subject?: Diagnostic['subject'];
     impact: 'selected-scope' | 'user-wide' | 'shared' | 'unknown';
+    actionLevel?: 'upgrade-outdated' | 'reenable-disabled' | 'repair-damaged'
+      | 'install-declared-user' | 'update-shared-package';
+    versionChange?: { from?: string; to?: string };
+    affectedLocalConsumers?: string[];
   }>;
 };
 ```
@@ -110,7 +114,7 @@ type Confirmation = {
 - 业务对象自身的 schemaVersion、Manifest schema 和配置定义版本位于相应 data 内，与顶层输出协议版本分别管理。
 - data 使用显式投影，不直接 JSON.stringify 内部 backend、Error、renderer context 或整个服务对象。单次请求内部的锁、进程句柄和授权对象不属于输出协议。
 
-**请求成立前后的边界：**先识别命令，再校验参数和互斥关系，并解析该命令所需的 scope/context/target 选择。这个阶段失败时保留已知的 `command`，`data` 为 `{}`，诊断说明具体缺口；不填入未经解析的 scope、默认 context 或空 targets。语法、取值和互斥错误退出 2；合法参数因环境前提无法解析时按 blocked/failed 的规则分类。任何业务写入都须等待请求归一化。请求已成立后，业务结果使用该命令的 typed data；partial 必须保留已完成、未完成及未知事实，不得退回 `{}`。下方 LifecycleData 的最低固定字段只适用于这一阶段。
+**请求成立前后的边界：**先识别命令，再校验参数和互斥关系，并解析该命令所需的 scope/context/target 选择。这个阶段失败时保留已知的 `command`，`data` 为 `{}`，诊断说明具体缺口；不填入未经解析的 scope、默认 context 或空 targets。语法、取值和互斥错误退出 2；合法参数因环境前提无法解析时按 blocked/failed 的规则分类。任何业务写入都须等待请求归一化。请求已成立后，业务结果使用该命令的 typed data；partial 必须保留已完成、未完成及未知事实，不得退回 `{}`。下方业务字段适用于归一化请求，另有只报告变更的锁等待中断回执。
 
 **待确认影响的公共投影：**所有自管写命令在形成业务 data 后使用 `data.confirmation: Confirmation | null`。生命周期 data 明确包含该字段，其它写命令族复用同一类型；只读命令无须提供它。尚未完成影响准备时为 null，null 不表示无需确认，也不能据此进入写入。准备完成且无重要影响时为 `{ required: false, provided: <本次是否带 --yes>, effects: [] }`。需要确认时 required 为 true；provided 只记录本次是否显式提供 `--yes`，提供后 required 仍为 true，不抹掉动作本身的确认要求。
 
@@ -118,7 +122,7 @@ effects 只描述本次请求拟执行的重要影响，不表示已经发生。
 
 退役的共享影响从冻结的部署动作投影，撤销共享原生登记、删除共享包或市场条目的对应 effects 使用 `impact: 'shared'`，英文 message 说明其他项目可能失去使用能力，而其需求声明继续保留。
 
-重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`runPreApply`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。该视图从现有 `requiresConfirmation`、`sharedImpact` 及领域影响描述投影，不增加持久计划、令牌或可执行动作。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
+重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`runPreApply`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，`config set --apply` 会在保存配置前列出 `removeOwnedOutput` 并要求确认。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
 
 缺少确认时返回 `status: blocked`、`confirmationRequired`，并给出非空 effects；生命周期 `changes` 各项均为 none。传入 `--yes` 后重新按当前证据计算和校验，不能把上次 JSON 当作执行许可。成功或 partial 的 `changes` 继续报告实际结果，不能从 effects 推断已完成的变化。
 
@@ -145,8 +149,8 @@ macOS 和 Linux 上，默认处理 `SIGINT` 或 `SIGTERM` 时，CLI 先清理当
 
 | 命令族 | data 必须保留的业务事实 |
 | --- | --- |
-| plugin install/remove/sync | 请求根、解析 scope/context/targets、需求结果、实际或未知的变化、逐目标执行/观察/内容三轴、依赖提供者、未完成目标与 coverage |
-| plugin status | 需求、目标策略、inventory、额外残留、coverage、counts、allSatisfied；未观察或未知保持 null/unknown，不用空数组假装没有数据 |
+| plugin install/remove/sync | 请求根、需求提交事实、实际变化、执行节点及根状态、未完成目标与 coverage |
+| plugin status | 需求、目标策略、inventory、额外残留、coverage、两套互斥计数及满足情况 |
 | plugin list/show | 来源限定身份、可用版本、插件公开元数据；requested 模式明确只列直接需求 |
 | plugin config | 读取层、字段定义、有效值来源、脱敏后的值状态；写入结果与输出 apply 结果分开 |
 | source/cache | 配置与 Active 的区别、版本/健康/影响、检查是否完整、逐项保留/删除结果；缓存大小未知不写成 0 |
@@ -164,51 +168,45 @@ aw plugin config suggestions official/agent-subagent defaultPool.candidates --pl
 
 `set`、`edit`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
 
-`plugin.status` 和生命周期的 `deploymentObservations`、`deploymentReceipts` 分别保留原生 `registration`、`consumers.activation`、`consumers.load` 以及 AW 包、归属和组件内容。原生接口给出安装 scope 时，`after.scopeRegistration` 报告当前 scope 的独立登记（present/absent/unknown）。Codex 的 `after.scopeActivation` 报告独立 Project 启用，`consumers.activation` 保留原生有效启用。`after.nativePackage` 报告 Grok 或 Antigravity 的客户端消费副本，`after.workspaceOpen` 报告 Cursor 当前 scope 的受管 Hook 入口。可选的 `after.configuration` 补充当前 scope 的显式 activation（enabled/disabled/absent/unknown）、可选 marketplace 和 reasonCodes。项目可复用 User 已登记的包。原生生效状态由原生证据决定。完整定义见[状态与配置](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
+`plugin.status` 的物理事实位于 `inventory[].targetResults[].own.deployments[]`，依赖的同类证据位于绑定条目的 `assessment.deployments[]`。生命周期的 `nodeResults` 保留实际执行及各部署回执，`postAssessment` 表达写后状态。产品面的登记、启用、加载、归属和组件是独立证据。部署的 `platformObservation` 以 `bindingId`、`products` 和 `after` 保存宿主观察，其中 `after` 保留专有字段，例如 Codex 的独立 `scopeActivation`、Cursor 的 `workspaceOpen` 和 Grok 的 `grokScopeAuthorization`。各路由字段的含义见[平台状态证据](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
-八个原生目标的 User 和 Project 安装会交付当前入口可保真表达的组件，并报告其余能力缺口。`generic` 只交付作者提供的通用 Skill 和资源。适用组件全部交付后，仅有能力提示的目标仍正常完成。所有请求项都因能力缺口跳过时，目标为 `satisfaction: "not-applicable"`、`installedComponentCount: 0`。需求仍保留，安装或同步可以返回 `success`、退出码 0。真实依赖缺失、无效声明、写入失败或冲突继续按实际结果报告。
+八个原生目标的 User 和 Project 安装会交付当前入口可保真表达的组件，并报告其余能力缺口。`generic` 只交付作者提供的通用 Skill 和资源。适用组件全部交付后，仅有能力提示的目标仍正常完成。所有请求项都因能力缺口跳过时，目标仍可为 `summary: "ready"`，并在对齐状态中标记 `capabilityOnlyEmpty`。需求仍保留，安装或同步可以返回 `success`、退出码 0。真实依赖缺失、无效声明、写入失败或冲突继续按实际结果报告。
 
 plugin.show 的 components 只报告五类静态声明事实；权限在 invocationPolicy.declarations 计数。dynamicComponents 保留 declared、state（unprepared/not-declared）、configKeys 与 scopes：未准备时 kinds/names/count 为 null；没有动态 renderer 时为 []/[]/0。普通查询不运行脚本，不把 null 当空集合。
 
-生命周期公开 payload 的最低固定字段为：
+### 插件恢复业务数据 v3
 
-```typescript
-type LifecycleData = {
-  request: {
-    plugins: string[];
-    scope: 'user' | 'project' | null;
-    context: 'user' | 'project';
-    targets: string[];
-    targetOrigin: 'argument' | 'preference' | 'none';
-    mode: 'apply' | 'requirements-only' | 'outputs-only';
-  };
-  confirmation: Confirmation | null;
-  changes: {
-    requirements: 'none' | 'changed' | 'unknown';
-    preferences: 'none' | 'changed' | 'unknown';
-    config: 'none' | 'changed' | 'unknown';
-    sources: 'none' | 'changed' | 'unknown';
-    outputs: 'none' | 'changed' | 'unknown';
-  };
-  targetResults: Array<{
-    pluginId: string;
-    target: string;
-    scope: 'user' | 'project';
-    execution: 'not-run' | 'no-op' | 'applied' | 'partial' | 'failed';
-    observation: 'verified' | 'missing' | 'unknown';
-    content: 'absent' | 'satisfied' | 'drifted' | 'conflict' | 'unknown';
-    requiredBy: string[];
-    blockerCodes: string[];
-    // deploymentPlans、deploymentReceipts 按本次准备与执行事实提供。
-    // delivery、relation、requirementScope、providerScope、satisfaction、
-    // installedComponentCount、installedComponentIds、componentGaps
-    // 按适用条件保留，公开类型有固定定义，不能以 backend: unknown 替代。
-  }>;
-  remainingTargets: Array<{ pluginId: string; target: string; scope: 'user' | 'project' }>;
-  coverage: { scopes: Array<'user' | 'project'>; currentProject: boolean; otherProjects: 'unobserved' };
-  // requirements / commandResults / nativeToolChanges 按当前公开领域合同提供。
-};
-```
+通过 `aw self describe --json` 核对 `aw.plugin-recovery.v3`。此能力覆盖 `target {list,set,exclude,include}` 与 `plugin {list,show,install,remove,status,sync}`。状态与生命周期的业务版本位于 `data.schemaVersion: 3`，配置应用的刷新版本位于 `data.apply.schemaVersion: 3`。共同外壳和顶层 `nextActions` 使用第 2 节的 v2 合同。旧 Active 若要求已下线的 `aw.plugin-recovery.v2`，部署以 `awCapabilityUnsupported` 阻断，状态仍报告能独立核验的旧产物。使用 `aw source sync <sourceId>` 激活含当前能力声明的 Catalog，再同步插件。
+
+| 命令 | 字段与事实 |
+| --- | --- |
+| `plugin status` | `context`、`requirements`（`state/declarations`）、`targetPolicy`（`state/targets/exclusions`）、`selection`（`plugins/targets/targetOrigin`）、`inventory`（各插件的 `pluginId/sourceId/sourceState/blockerCodes/targetResults`）、`extraObserved`、`coverage`、`targetCounts`、`rootCounts`、`allSatisfied`、`inSync` |
+| `plugin install/sync/remove` | `request`（`plugins/scope/context/targets/targetOrigin/mode`）、`requirements`、`confirmation`、`changes`、`nodeResults`、`rootResults`、`remainingTargets`、`coverage`。按适用事实提供 `allSatisfied`、`inSync`、`commandResults` 和 `nativeToolChanges`。 |
+| `plugin config set/unset/reset --apply`、`plugin config apply` | `configWrite`、`confirmation`，以及应用已准备时的 `apply`。刷新结果含 `state`、`nodeResults`、`rootResults`，以及适用的 `reason`、`error`、`errors` 和 `commandResults`。跳过刷新时节点与根数组为空；仅刷新命令包快照时，平台节点为空，命令包结果反映实际刷新。 |
+
+`changes` 的 `requirements`、`preferences`、`config`、`sources`、`outputs` 分别使用 `none`、`changed` 或 `unknown`。`nodeResults` 含 `providerKey`、`pluginId`、`target`、`scope`、`delivery`、`execution`、`postAssessment`（无证据时为 `null`）、`requiredBy` 和 `blockerCodes`，以及适用的 `relation`、`crossScopeLevel`、`deploymentPlans`、`deploymentReceipts`、`deploymentObservations`、`deploymentExclusions`、`componentGaps`。`execution` 可为 `not-run`、`no-op`、`applied`、`partial` 或 `failed`。安装和同步回执的 `rootResults[]` 按 `pluginId/requirementScope/target` 定位本次请求的声明根。显式指定 `install --scope` 时，根结果限于该声明范围。跨范围写入仍在 `nodeResults` 和确认项中披露。
+
+每个根结果保留 `requirementState`（`required`、`excluded`、`unsupported`、`unresolved`）、`own`、`dependencies`、适用的 `surplusCopies`、`summary`、`satisfaction`（`satisfied`、`pending`、`not-applicable`、`unknown`）和 `blockerCodes`。绑定依赖为 `kind: "bound"`，有 `pluginId`、`providerScope`、`viaPath` 和 `assessment`。无法绑定的依赖为 `kind: "unbound"`，保留依赖身份、路径、`reasonCode` 和诊断。无法绑定的原因包括 `deliveryUnsupported`、`dependencyExcluded`、`dependencyContractInvalid`、`sourceIdentityMismatch`、`intentUnreadable` 与 `providerUnobserved`。根声明无法解析时仍保留可观察的 `own`，无法取得自身提供者评估时为 `null`。
+
+`own`、绑定依赖的 `assessment` 和 `surplusCopies[]` 使用同一提供者形状，包含 `key`、`pluginId`、`target`、`physicalScope`、可取得的 `expectedVersion`、`deployments`、适用的 `exclusions` 和 `alignment`。每个物理部署保存 `bindingId`、`physicalKey`、`route`、`renderScope`、`observationStatus`、`package`、`ownership`、`integrity`、`registration`、`consumers` 与 `installedComponents`。有证据时报告 `installedVersion`、`installedSourceIdentity`、`scopeRegistration`、`scopeActivation`、`nativeCopy`、`supplements` 和 `observationDiagnostics`。`platformObservation.after` 保留细分宿主证据。
+
+| 物理事实字段 | 取值 |
+| --- | --- |
+| `observationStatus` | `observed`、`partial`、`unobserved` |
+| `package`、`registration` | `present`、`absent`、`not-applicable`、`unknown` |
+| `ownership` | `aw`、`foreign`、`shared`、`absent`、`unknown` |
+| `integrity` | `intact`、`corrupted`、`unverifiable`、`not-applicable` |
+
+| `alignment` 字段 | 取值 |
+| --- | --- |
+| `inputMatch` | `current`、`outdated`、`not-applicable`、`unverifiable` |
+| `outputHealth` | `intact`、`missing`、`damaged`、`conflict`、`unverifiable` |
+| `activationHealth` | `active`、`disabled`、`missing-hook`、`blocked`、`not-applicable`、`unverifiable` |
+| `permissionHealth` | `aligned`、`input-drift`、`output-missing`、`degraded`、`not-applicable` |
+| `capabilityOnlyEmpty`、`intentionallyEmpty` | 布尔值，分别记录仅能力缺口的零交付与已证实的有意空集合 |
+| `componentGaps`、`issues` | 组件能力缺口和诊断数组 |
+
+`summary` 取 `ready`、`update-available`、`dependency-update-needed`、`not-installed`、`action-required`、`damaged`、`blocked`、`unconfirmed`、`excluded` 或 `unsupported`。完好的旧包仍报告 `package: "present"`、`integrity: "intact"`、`installedVersion` 和 `installedComponents`，用 `inputMatch: "outdated"` 表示当前目标要求升级。即使根被阻断，已经观察到的事实仍可读取。状态查询成功表示查询已完成，安装条件是否满足看业务数据。
 
 安装、同步、重建或配置应用交付 Skill 后，`diagnostics` 按实际插件、Skill、平台和范围最多给出一次 `skillInvocationPolicyNotGuaranteed`。`subject.field` 形如 `skill.<name>`。`detail.skillInvocationControls` 列出受影响的显式调用、模型自动调用或可见性控制及声明值、原因和适用产品。只有三类明确情况生成提示：generic 目录无绑定执行器（`noBoundExecutor`）、平台能力不支持所请求的特性或取值（`invocationControlUnsupported`）、现场观测策略实际降级（`invocationControlDegraded`）。Antigravity User/Project、Codex、Cursor、OpenCode 和 Pi 没有原生隐藏 Skill 开关，对 `user-invocable: false` 统一报告不支持。仅 Antigravity 按实际读者在相关控制项携带 `product: 'cli' | 'app'`；同一控制项既不支持又被观测降级时优先报告降级。未登录、未取证或查询失败本身不产生提示。CLI 文本、JSON、TUI、历史和导出表达同一结果。警告不影响成功退出码或重试范围。
 
@@ -249,39 +247,39 @@ type LifecycleData = {
 
 独立运行 `plugin config apply` 时，`configWrite` 为 `notStarted`。中断回执保留当时已解析的请求、已完成的确认以及已有的应用结果。收到 SIGINT 或 SIGTERM 后等待清理并分别退出 130 或 143，清理无法确认时退出 1。如果所有目标已完成并通过核验，收尾时收到信号仍保留成功回执和已交付 Skill 的警告。
 
-配置应用的文本回执按插件、平台和范围列出每个位置的状态和已有错误码，也列出共享命令包的选择器、动作和可用状态。命令包回执字段见[命令管理与 JSON](managed-commands.md#命令管理与-json)。同一目标若有部分输出已读回、其余输出仍失败，`data.apply.targetResults[]` 保留 `state: "failed"` 和失败原因，并附 `partialDelivery: true`。已交付 Skill 的提示保留在对应的 `diagnostics` 中。此时回执引导用户检查未完成的输出。仅需恢复项目位置、公开同步命令会重跑已完成的个人位置时，回执指向 TUI 中的项目选择。
+配置应用的文本回执按插件、平台和范围列出每个位置的状态和已有错误码，也列出共享命令包的选择器、动作和可用状态。命令包回执字段见[命令管理与 JSON](managed-commands.md#命令管理与-json)。同一目标若有部分输出已读回、其余输出仍失败，`data.apply.nodeResults[]` 保留失败原因和 `partialDelivery: true`。已交付 Skill 的提示保留在对应的 `diagnostics` 中。此时回执引导用户检查未完成的输出。仅需恢复项目位置、公开同步命令会重跑已完成的个人位置时，回执指向 TUI 中的项目选择。
 
-生命周期数据中，`target` 表示目标平台，`requirements` 表示需求；state、roots、合法性和空值含义由对应领域定义。`blockerCodes` 关联顶层含同 subject 的完整诊断；适用的 delivery、依赖关系及需求/提供者 scope 不因简短样例而省略。
+生命周期数据中，`target` 表示目标平台，`requirements` 表示需求；state、roots、合法性和空值含义由对应领域定义。`blockerCodes` 关联顶层含同 subject 的完整诊断；节点保留交付类别和依赖关系，根结果保留需求范围和提供范围。
 
 平台准备回执 deploymentPlans 保留 bindingId、physicalKey、products、expected 的组件身份/omitted/unmet、审核 effects 和 sharedReferences。unmet.requiredFeatures 保留具体 values，不能只剩 feature 名。deploymentExclusions 单列已识别但不能执行的产品面、原因及恢复指引；其他可用产品面的执行不会使这些限制消失。执行回执 deploymentReceipts 保留对应 effect ID 的 status/mutation、各产品面及 after 中的 package、registration、ownership、activation、load、组件 presence、nativeIdentity，以及 unmet 和 reload。已取得的 nativeSources 只公开来源分类、版本、scope、生效组件、重叠和配置摘要，省略其内部路径。其余内部 prerequisite 证据及 renderer 正文不公开。物理组件存在不证明宿主已加载。
 
 生命周期、配置应用和 `plugin.status` 在有相应证据时保留实际安装项数、组件身份及 `componentGaps`。`componentGaps` 带有提供插件 `providerPluginId`、平台 `agent`、`renderScope`、组件 kind、ID、原因及具体 feature/value。`renderScope` 对应组件实际准备的范围。例如 Codex 的 Project 目标中，共享包里的 Hook 缺口标为 `user`，独立角色的缺口标为 `project`。部分交付的组件仍可通过 `componentId` 关联已交付身份。Pi 已交付的角色可另有 `piAgentConsumerUnavailable` 提示，说明已证实的执行扩展缺口或实际配置读取失败（`detail.reasonCode: piConfigurationUnconfirmed`，执行可用性仍为未知）。仍可能生效的旧输出可见于 `previousDeploymentRetained` 诊断。状态与恢复依据见[生命周期](../maintainers/architecture/lifecycle.md#平台执行入口与结果)。
 
-`plugin.status` 按每条部署路由所需的包、原生登记、启用和当前组件产物判定安装状态。已明确禁用或需要同步时，目标为 `content: drifted` 并计入 `counts.pending`，正常返回 `success`。已确认缺少必需的包或登记时，目标为 `content: absent`，同样计入 `pending`。已知漂移提供针对具体插件、目标和 scope 的同步指引。仅缺少任选的加载证据时，已确认满足全部安装条件的目标仍为 `content: satisfied` 并计入 `counts.ready`。真实归属冲突及必需门禁拒绝继续报告具体 blocker。 OpenCode、Grok 和 Antigravity CLI Global 也核对当前插件的 AW 权限归属和上次交付的原生规则。规则缺失会提示同步，归属受损或无法可信地读取已交付规则时显示未确认。宿主当前会话的批准仍由宿主决定。
+`targetCounts` 按可见的根×平台计数，`rootCounts` 将每个可见的声明根及其声明范围作为一个计数单位，汇总其各平台结果。两套计数用 `unit` 标明 `target` 或 `root`，各自互斥，均使用 `ready/updateAvailable/notInstalled/actionRequired/damaged/blocked/unconfirmed/notApplicable`。更新根或依赖均计入 `updateAvailable`，排除或不支持计入 `notApplicable`。目标归桶先判排除或不支持，再按阻断、取证不足、损坏、未安装、需处理、待更新、就绪的顺序判定。根跨平台归桶时，阻断优先，损坏先于取证不足，不适用最后；确认没有启用目标的声明根计入 `blocked`（`localTargetsRequired`）。部署偏好损坏或不可读时，声明根报告偏好诊断，`coverage.requestComplete` 为 `false`。已证实的空集合和仅能力缺口的零交付计入 `ready`。直接选择依赖时可查看其提供位置、额外副本和冲突；两套计数仍只统计声明根。被排除的依赖若有可核验的磁盘残留，可在 `extraObserved` 查看。
 
-无法确认安装所需证据时，目标为 `content: unknown` 并计入 `counts.unconfirmed`。显式目标没有可以独立完成的已知结果时返回 `blocked`（3），同时有可独立完成的已知结果时返回 `partial`（4）。各宿主的必需启用、权限和可选加载观察由实际部署路由决定。
-
-plugin.status 的 selection 保留 plugins/targets 数组及 targetOrigin。指定依赖插件时，inventory 返回其真实目标、requiredBy 和提供者关系，不把它加入直接需求。counts 仅统计可见目标。allSatisfied/inSync 描述整个授权读取上下文，明确不满足为 false，未完整观察为 null。对于只有能力缺口的零产物位置，`counts.pending` 不增加。完整观察且没有其他问题时，`allSatisfied` 和 `inSync` 都为 true，表示当前可执行的安装工作已完成。可选 coverage.requestComplete 描述本次选择及必要依赖、共享与碰撞检查是否完整。本次请求可完成而全局汇总仍未知，未选目标未观察不独自使请求失败。
+`selection` 保留插件、目标及目标来源。直接选择依赖时，`inventory[].targetResults[]` 保留其真实提供位置和 `contributions[]`（`root`、`scope`、`path`）。同一 `pluginId/requirementScope/target` 下可能有不同的提供者，按 `own.key` 区分。同一需求范围下指向同一提供者的所有贡献路径都列在同一行。此查询保留原 Intent。`allSatisfied` 与 `inSync` 描述授权读取上下文。只要已观察到明确不满足的条件，即使同一根另有未知依赖，也返回 `false`。只有证据不足以判断时才返回 `null`，完整观察且满足时返回 `true`。核心声明或清单不可取得时 `inventory` 为 `null`，两个布尔值也为 `null`。状态的 `coverage` 包含 `scopes`、布尔值 `currentProject/native/portable/requestComplete`，以及固定为 `unobserved` 的 `otherProjects`。操作回执的 `coverage` 包含 `scopes/currentProject/otherProjects`。选择及必要依赖、共享与碰撞检查存在缺口时，状态按实际覆盖返回 `blocked` 或 `partial`。未选的适用目标缺少观察时，全局汇总可以未知，本次精确查询仍可完成。不支持的目标已确定为不适用，全局需求判定无需观察其物理交付。精确查询只报告所选插件与必要依赖的诊断和恢复建议，并保留影响整个上下文的读取错误。
 
 remainingTargets 只列本次请求选择中未完成的目标，不能把过滤掉的平台或未检查的其它项目加入自动重试。所有长期需求是否满足由已有 allSatisfied 与 coverage 事实表达，不能从本次 status=success 推断整个机器已同步。
 
-安装或同步收到进程中断信号时，回执保留已保存的声明、偏好以及各目标的执行结果。已验证目标继续显示 `applied/verified` 或 `no-op/verified`，尚未派发的目标显示 `not-run`，已启动但效果无法确认的目标保留不确定影响。等待写锁时也可以中断。若直接确认的安装或同步尚未取得写锁、尚未准备计划，回执只确认本次未发生变更，不虚构未观察的需求、目标或待恢复位置；已有计划则保留其未派发目标。`remainingTargets` 和重试命令仅列出本次尚未完成的已知位置。进程树清理无法确认时，诊断包含 `processCleanupUnconfirmed`，退出码为 1。
+安装或同步收到进程中断信号时，回执保留已保存的声明、偏好以及各目标的执行结果。已验证节点保留 `execution` 和可用的 `postAssessment`，尚未派发的目标显示 `not-run`，已启动但效果无法确认的目标保留不确定影响。等待写锁时也可以中断。若直接确认的安装或同步尚未取得写锁、尚未准备计划，回执只提供 `data.schemaVersion: 3` 与各项为 `none` 的 `changes`。已有计划时保留其未派发目标。`remainingTargets` 和重试命令仅列出本次尚未完成的已知位置。进程树清理无法确认时，诊断包含 `processCleanupUnconfirmed`，退出码为 1。
 
-安装或同步在首次写入前发现整批确认依据已改变时，回执按原顺序列出目标和依赖，标记各个待执行位置为 `not-run`。恢复提示要求按原插件、范围、平台和选项重新准备。声明或偏好已保存但读回不符时，回执保留已提交的事实与待观察位置，先提示在原检查范围查看状态。部分执行后，已经核实无需修改的目标也算有效结果。依赖的恢复命令使用当初声明它的根和所需平台。同一根和平台在 User、Project 都待恢复时，一条 Project 同步命令涵盖两处。如果只有 Project 待恢复，且普通同步还会执行 User 声明，回执提示在 TUI 选择该插件的项目位置。
+安装或同步在首次写入前发现整批确认依据已改变时，回执按原顺序列出目标和依赖，标记各个待执行位置为 `not-run`。恢复提示要求按原插件、范围、平台和选项重新准备。声明或偏好已保存但读回不符时，回执保留已提交的事实与待观察位置，先提示在原检查范围查看状态。部分执行后，已经核实无需修改的目标也算有效结果。恢复命令使用入口支持的范围、选择器和目标。依赖修复先于消费者重试。如果只有 Project 待恢复，且普通同步还会执行 User 声明，回执提示在 TUI 选择该插件的项目位置。
 
 联合安装已完成写入，但最终读取本次目标状态失败时，回执返回 `partial` 和 `statusUnavailable`，保留已确认的变更。若全部目标已写完，`remainingTargets` 为空。`nextActions` 提供 `aw plugin status --context <user|project> --json` 供调用方只读复查。
 
-`changes.outputs` 无法证明具体结果时为 unknown，不能从“执行器返回了”推断已改变或未改变。来源准备已经启用、需求已保存但部署受阻时，必须分别列出这些变化。没有物理操作的 requirements-only 返回空 targetResults，不伪造各平台安装成功。
+`changes.outputs` 无法证明具体结果时为 unknown，不能从“执行器返回了”推断已改变或未改变。来源准备已经启用、需求已保存但部署受阻时，必须分别列出这些变化。requirements-only 返回空的 `nodeResults` 与 `rootResults`。
 
 ## 5. 机器可用的下一步与可扩展性
 
-下一步命令提供 argv 数组，不让调用者从 shell 字符串猜测引号。它是建议数据，不是执行授权。由 AW 根据可信业务事实构造，不接受插件 stderr 中嵌入的任意命令。不得自动加入 `--yes`；需要确认时用 requiresConfirmation 表达。不能安全生成命令时返回 manual 说明，不能给假定可安全重试的命令。
+下一步命令提供非空 `argv` 数组、英文 `reason` 和布尔值 `requiresConfirmation`。状态与操作回执按失败原因排序并去重，来源、配置或提供者等前置步骤排在消费者重试之前。它是建议数据，不是执行授权。由 AW 根据可信业务事实构造，不接受插件 stderr 中嵌入的任意命令。不得自动加入 `--yes`；需要确认时用 requiresConfirmation 表达。不能安全生成命令时返回 manual 说明，不能给假定可安全重试的命令。
+
+状态诊断为 `sourceActiveUnavailable` 时，对已确定且缺少可用 Active 的已配置来源建议 `aw source sync <sourceId>`。`sourceMissing` 时先人工添加或恢复原来源。Grok 拒绝项目授权时，先在 Grok 核对并恢复该项目的授信，再从同一上下文复查状态。
 
 清理失败的 manual 说明保留该插件、平台和 scope 的实际隔离文件及残留位置，供用户定位恢复；不得借用其他目标的位置，也不能把隔离或保留写成已恢复、已删除。无法安全认领的旧产物须指出具体原因、备份对象、需核对的精确配置引用、移到宿主扫描目录之外的方法及同范围 status 重查。配置引用不确定时要求人工核对，不断言可以删除；不删除整个宿主目录或共享 store，也不把已失败的同一 force 命令作为唯一下一步。
 
-自动化应忽略未知可选字段。新增命令、新的非必填字段和新的诊断 code 可作为兼容扩展；删除/改义字段、收窄有效值或改变 status 含义须提升输出 schemaVersion。输出协议版本与 CLI 包版本、持久文件格式分别管理。
+退役后保留的 Portable 输出按路径提供人工指引，先备份并核验共享读取和归属，再决定是否将该目录移出宿主扫描范围。还有待处理的原生退役步骤时，处理报告的阻断后重新 Review，使用 `aw plugin remove <selector> --scope <scope>`。
 
-CLI 升级后，使用 v1 的已安装插件脚本须重新部署。先运行 `aw source sync <来源 ID>` 激活包含 v2 插件的 Catalog，再运行 `aw plugin sync <来源 ID>/<插件名>`。旧 Active 仍可提供已独立确认的安装事实，生成或同步需要与当前 CLI 兼容的插件声明和脚本。
+自动化应忽略未知可选字段。新增命令、新的非必填字段和新的诊断 code 可作为兼容扩展；删除/改义字段、收窄有效值或改变 status 含义须提升输出 schemaVersion。输出协议版本与 CLI 包版本、持久文件格式分别管理。
 
 命令帮助和 JSON 帮助都来自实际命令注册。`aw plugin install --help --json` 返回同一外壳，command 为 help，data 指明所查询命令、参数、选项、互斥规则、重要副作用及示例；`aw --version --json` 返回结构化版本结果。help/version 明确请求优先于 TUI 默认入口。
 

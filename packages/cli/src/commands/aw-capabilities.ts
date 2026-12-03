@@ -72,7 +72,7 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.catalog-snapshot.v7',
   'aw.catalog-shared-platform-bundle.v1',
   'aw.self-check.v2',
-  'aw.plugin-recovery.v2',
+  'aw.plugin-recovery.v3',
 ] as const satisfies readonly RegisteredAwCapabilityId[]
 
 export class AwCapabilityUnsupportedError extends Error {

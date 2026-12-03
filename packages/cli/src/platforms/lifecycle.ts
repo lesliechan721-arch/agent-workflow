@@ -435,14 +435,14 @@ export async function executePlatformLifecycle(ctx: MutationContext,
   let nativeReady = true;
   let nativeRemoved = !nativeRoute(binding.route) || state.before.registration === 'absent';
   let activationRemoved = true;
-  let retirementFailed = false;
+  let cannotContinue = false;
   for (const effect of plan.effects) {
     const result: DeploymentReceipt['effects'][number] = { id: effect.id, status: 'skipped', mutation: 'none', diagnostics: [] };
     receipt.effects.push(result);
     const removal = state.removals.find((item) => item.effectId === effect.id);
     const contribution = state.contributions.find((item) => item.effectId === effect.id);
     const packageRemoval = removal && componentPath(removal.component) === plan.evidence.layout.packageRoot;
-    const dependencyFailed = retirementFailed || !packageReady && ['register', 'refresh', 'activate'].includes(effect.kind)
+    const dependencyFailed = cannotContinue || !packageReady && ['register', 'refresh', 'activate'].includes(effect.kind)
       || !nativeReady && (effect.kind === 'activate' || binding.route === 'grok-cli'
         && contribution?.component.kind === 'shared-config' && contribution.component.locator.kind === 'host-permissions')
       || !packageReady && contribution?.contribution.kind === 'config-entry'
@@ -535,7 +535,11 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       const permissionNotice = permissionFailureNotice(code, failurePath, subject);
       const relatedNotices = relatedProjectPermissionNotices(error, subject);
       if (relatedNotices.length) result.diagnostics.push(...relatedNotices);
-      else result.diagnostics.push(permissionNotice ?? lifecycleDiagnostic(binding,
+      else if (ctx.stopAfterFailedDeactivation && code === 'codexProjectActivationUnconfirmed') {
+        result.diagnostics.push({ ...lifecycleDiagnostic(binding, code,
+          'Codex did not confirm the Project activation after disabling User activation. Check the workspace configuration and retry sync.'),
+        subject: { ...subject, scope: 'project' } });
+      } else result.diagnostics.push(permissionNotice ?? lifecycleDiagnostic(binding,
         code === 'operationPlanStale' || definite || retiring && code === 'nativeUnregisterPostcheckFailed' ? code : 'platformMutationFailed',
         definite ? 'A required native identity, client entry, or host trust is unavailable. Complete it in the host and retry.'
           : 'A platform action did not complete. Check status and retry the remaining actions.'));
@@ -558,7 +562,7 @@ export async function executePlatformLifecycle(ctx: MutationContext,
           detail: { reasonCode: 'grokNativeInstallConfigRoot', path: state.product.entry.configRoot } });
       }
       if (effect.kind === 'publish-package') packageReady = false;
-      if (retiring) retirementFailed = true;
+      if (retiring || ctx.stopAfterFailedDeactivation && effect.kind === 'deactivate') cannotContinue = true;
       if (effect.kind === 'register' || effect.kind === 'refresh') nativeReady = false;
       if (effect.kind === 'deactivate') activationRemoved = false;
       if (removal && !('path' in removal.component)) activationRemoved = false;

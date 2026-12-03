@@ -7,8 +7,8 @@ import type { CatalogGenerationStateFileV1 } from '../../src/types.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runCli } from '../../src/index.js';
-import { createCapturedCliIo } from '../helpers/cli-entry.js';
-import { publicExitCode } from '../../src/output/public-result.js';
+import { createCapturedCliIo, runCliEntry } from '../helpers/cli-entry.js';
+import { publicExitCode, type CommandResult } from '../../src/output/public-result.js';
 import { setAtomicConfigAfterRenameHookForTests } from '../../src/utils/plugin-config.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
@@ -25,10 +25,10 @@ import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js
 import { writeIntent, observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { recoveryRetryTargets } from '../../src/recovery/receipt.js';
 import { resolvePreferencesPath, writePreferences, setTargets } from '../../src/intent/deployment-preferences.js';
-import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { snapshotRegularTree } from '../helpers/write-command-fixture.js';
 import { fixture, expectSavedIntent, failDemandManifestRead } from '../helpers/joint-recovery-fixture.js';
 
@@ -99,8 +99,13 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(publicExitCode(result)).toBe(3);
     expect(result).toMatchObject({ status: 'blocked', data: {
       requirements: { roots: ['team/a'] }, changes: { requirements: 'none', preferences: 'none', outputs: 'none' },
-      targetResults: [...positions.map((position) => ({ ...position, execution: 'not-run', observation: 'unknown', content: 'unknown' })),
-        { pluginId: 'team/b', target: 'cursor', execution: 'no-op', observation: 'verified', satisfaction: 'unsupported' }],
+      nodeResults: [
+        ...positions.map((position) => ({ ...position, execution: 'not-run', postAssessment: null })),
+        { pluginId: 'team/b', target: 'cursor', scope: 'user', execution: 'no-op', delivery: null },
+      ],
+      rootResults: expect.arrayContaining([expect.objectContaining({
+        pluginId: 'team/b', target: 'cursor', requirementScope: 'user', requirementState: 'unsupported', summary: 'unsupported',
+      })]),
       remainingTargets: positions,
     }, nextActions: [{ kind: 'manual', message: expect.stringContaining('original plugin install request') }] });
     await expect(fs.readFile(provider, 'utf8')).resolves.toContain('Changed outside AW.');
@@ -142,8 +147,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect((await runPublicLifecycle('install', ['team/a', 'team/b'], user)).status).toBe('success');
     const active = await resolveActiveCatalogGeneration({ ...user, sourceId: 'team' });
     const marker = path.join(active.snapshotPath, 'plugins', 'z', 'README.md');
-    let phase: 'review' | 'recheck' | undefined = 'review';
-    const scans = { review: 0, recheck: 0 };
+    const scans = { review: 0, recheck: 0, postcheck: 0 };
+    let phase: keyof typeof scans | undefined = 'review';
     const readFile = fs.readFile.bind(fs);
     const reads = vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
       if (phase && String(args[0]) === marker) scans[phase]++;
@@ -155,12 +160,14 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         : await runPublicLifecycle(operation === 'remove' ? 'remove' : 'sync', ['team/a', 'team/b'],
           { ...user, rebuild: operation === 'rebuild' }, { debugLogger: { log(event) {
             if (event.data?.name === 'recovery.lock.wait' && event.data.phase === 'start') phase = 'recheck';
-            if (event.data?.name === 'recovery.locked.recheck' && event.data.phase === 'success') phase = undefined;
+            if (event.data?.name === 'recovery.locked.recheck' && event.data.phase === 'success'
+              || event.data?.name === 'recovery.child.execute' && event.data.phase === 'start') phase = undefined;
+            if (event.data?.name === 'recovery.status' && event.data.phase === 'start') phase = 'postcheck';
           } } });
       expect(result.status, JSON.stringify(result.diagnostics)).toBe('success');
-      // Preview and locked Review are separate read windows. Writers must still
-      // perform their own fresh checks (not included in this Review count).
-      expect(scans).toEqual({ review: 1, recheck: operation === 'status' ? 0 : 1 });
+      // Under the same lease a writer can consume its prepared plan directly. The
+      // trailing status still reads current Active after any output changes.
+      expect(scans).toEqual({ review: 1, recheck: operation === 'status' ? 0 : 1, postcheck: operation === 'rebuild' ? 1 : 0 });
       if (operation === 'remove') {
         await expect(fs.pathExists(path.join(value.userRoot, 'a'))).resolves.toBe(false);
         await expect(fs.pathExists(path.join(value.userRoot, 'b'))).resolves.toBe(false);
@@ -251,14 +258,16 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const plan = await prepareRecovery('install', ['team/a', 'team/b'], user);
     expect(plan.receipt.blockers).toEqual([]);
     expect(plan.receipt.requestedTargets.map(({ pluginId, scope }) => `${pluginId}:${scope}`).sort())
-      .toEqual(['team/a:user', 'team/b:project', 'team/b:user', 'team/d:user']);
+      .toEqual(['team/a:user', 'team/b:user', 'team/d:user']);
 
     // Strategy B: tamper with a file inside d's closure (d itself) so between-write closure recheck blocks d before its hook runs.
     const damagedFile = path.join(store.snapshotRoot, 'plugins', 'd', 'skills', 'd', 'README.md');
     let changed = false;
+    let verifiedProvider: string | undefined;
     const receipt = await executeRecovery(plan, { runtime: { debugLogger: { log: async (event) => {
       // d waits for a. Change the source after the completed output and before d checks its scripts and files.
       if (changed || event.data?.name !== 'recovery.child.execute' || event.data.phase !== 'success') return;
+      verifiedProvider = await fs.readFile(path.join(value.userRoot, 'a', 'SKILL.md'), 'utf8');
       if (nextState) await fs.writeFile(statePath, nextState);
       else {
         const times = await fs.stat(damagedFile);
@@ -268,6 +277,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       changed = true;
     } } } });
     expect(changed).toBe(true);
+    expect(verifiedProvider).toContain('Use a.');
     expect(receipt).toMatchObject({ ok: false, declarationChanged: true, outputsMayHaveChanged: true,
       errors: expect.arrayContaining([expect.objectContaining({ code: 'operationReviewStale',
         ...(change === 'same-path damage' ? { subject: { sourceId: 'team' }, detail: { reasonCode: 'catalogGenerationMetadataInvalid' } } : {}) })]),
@@ -276,14 +286,13 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         expect.objectContaining({ pluginId: 'team/d', scope: 'user', execution: 'not-run' }),
         expect.objectContaining({ pluginId: 'team/b', scope: 'user', execution: 'not-run',
           blockers: expect.arrayContaining([expect.objectContaining({ code: 'dependencyApplyFailed' })]) }),
-        expect.objectContaining({ pluginId: 'team/b', scope: 'project', execution: 'not-run',
-          blockers: expect.arrayContaining([expect.objectContaining({ code: 'userProviderNotSatisfied' })]) }),
       ]) });
     expect(receipt.remainingTargets.map(({ pluginId, scope }) => `${pluginId}:${scope}`).sort())
-      .toEqual(['team/b:project', 'team/b:user', 'team/d:user']);
-    expect(receipt.recoveryActions).toEqual(expect.arrayContaining([
-      'aw plugin status --context project --json', 'aw plugin sync team/b --context project --target generic',
-    ]));
+      .toEqual(['team/b:user', 'team/d:user']);
+    const retryArgs = ['aw', 'plugin', 'sync', 'team/b', '--context', 'user', '--target', 'generic'];
+    expect(receipt.recoveryActions).toEqual(change === 'same-path damage'
+      ? ['aw source sync team', 'aw plugin status --context project --json']
+      : expect.arrayContaining([retryArgs.join(' ')]));
     expect(receipt.recoveryActions.join('\n')).not.toContain('aw plugin sync team/d');
     await expectSavedIntent(receipt, user);
     expect(receipt.intent.roots).toEqual(['team/a', 'team/b']);
@@ -293,13 +302,29 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     await expect(fs.pathExists(path.join(value.userRoot, 'b'))).resolves.toBe(false);
     await expect(fs.pathExists(path.join(value.userRoot, 'd'))).resolves.toBe(false);
     await expect(fs.pathExists(value.hookTrace)).resolves.toBe(false);
-    if (change === 'new Active') {
-      const action = receipt.recoveryActions.find((item) => item === 'aw plugin sync team/b --context project --target generic')!;
-      const capture = createCapturedCliIo();
-      expect(await runCli([...action.split(' ').slice(1), '--yes', '--json'], { ...user, interactive: false, io: capture.io })).toBe(0);
-      for (const [root, name] of [[value.userRoot, 'd'], [value.userRoot, 'b'], [value.projectRoot, 'b']] as const) {
-        await expect(fs.readFile(path.join(root, name, 'SKILL.md'), 'utf8')).resolves.toContain(`Use ${name}.`);
+    if (change === 'same-path damage' || change === 'new Active') {
+      let retryAction = receipt.recoveryActions.find((item) => item === retryArgs.join(' '))?.split(' ');
+      if (change === 'same-path damage') {
+        const [repair, inspect] = receipt.recoveryActions;
+        const repaired = await runCliEntry([...repair!.split(' ').slice(1), '--yes', '--json'], { ...user, interactive: false });
+        expect(repaired.exitCode, repaired.stdout + repaired.stderr).toBe(0);
+        await expect(fs.readFile(damagedFile, 'utf8')).resolves.toBe('Use d.\n');
+        const rechecked = await runCliEntry(inspect!.split(' ').slice(1), { ...user, interactive: false });
+        expect(rechecked.exitCode, rechecked.stdout + rechecked.stderr).toBe(0);
+
+        const remainingUser = await runCliEntry(['plugin', 'status', 'team/b', '--context', 'user', '--json'],
+          { ...user, interactive: false });
+        expect(remainingUser.exitCode, remainingUser.stdout + remainingUser.stderr).toBe(0);
+        const next = remainingUser.parseJsonStdout<CommandResult>().nextActions.find((action) => action.kind === 'command');
+        expect(next).toMatchObject({ kind: 'command', argv: retryArgs, requiresConfirmation: true });
+        if (next?.kind === 'command') retryAction = next.argv;
       }
+      const retried = await runCliEntry([...retryAction!.slice(1), '--yes', '--json'], { ...user, interactive: false });
+      expect(retried.exitCode, retried.stdout + retried.stderr).toBe(0);
+      for (const name of ['d', 'b']) {
+        await expect(fs.readFile(path.join(value.userRoot, name, 'SKILL.md'), 'utf8')).resolves.toContain(`Use ${name}.`);
+      }
+      await expect(snapshotRegularTree(value.projectRoot)).resolves.toEqual(protectedFiles);
       expect(JSON.parse(await fs.readFile(value.hookTrace, 'utf8'))).toEqual({ plugin: 'd', platform: 'generic', scope: 'user' });
       await expect(fs.readFile(await resolveIntentPath(project))).resolves.toEqual(projectIntent);
       await expectSavedIntent(receipt, user);
@@ -336,7 +361,6 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         expect.objectContaining({ pluginId: 'team/a', scope: 'user', execution: 'applied', observation: 'verified' }),
         expect.objectContaining({ pluginId: 'team/d', scope: 'user', execution: 'applied', observation: 'verified' }),
         expect.objectContaining({ pluginId: 'team/b', scope: 'user', execution: 'applied', observation: 'verified' }),
-        expect.objectContaining({ pluginId: 'team/b', scope: 'project', execution: 'applied', observation: 'verified' }),
       ]),
       errors: expect.arrayContaining([
         expect.objectContaining({
@@ -347,9 +371,11 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     });
     expect(JSON.parse((await fs.readFile(value.hookTrace, 'utf8')).trim()))
       .toEqual({ plugin: 'd', platform: 'generic', scope: 'user' });
-    for (const [root, name] of [[value.userRoot, 'a'], [value.userRoot, 'd'], [value.userRoot, 'b'], [value.projectRoot, 'b']] as const) {
-      await expect(fs.readFile(path.join(root, name, 'SKILL.md'), 'utf8')).resolves.toContain(`Use ${name}.`);
+    for (const name of ['a', 'd', 'b']) {
+      await expect(fs.readFile(path.join(value.userRoot, name, 'SKILL.md'), 'utf8')).resolves.toContain(`Use ${name}.`);
     }
+    await expect(fs.pathExists(path.join(value.projectRoot, 'b'))).resolves.toBe(false);
+    expect(receipt.recoveryActions).toContain('aw plugin status --context project --json');
 
     const followUpStatus = await runPublicPluginStatus([], user);
     expect(followUpStatus.diagnostics).toEqual(expect.arrayContaining([
@@ -416,11 +442,11 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     ['resolved commit', undefined],
     ['invalid state', 'catalogGenerationStateInvalid'],
     ['invalid config', 'catalogSourcesConfigInvalid'],
-    ['invalid state after child planning', 'catalogGenerationStateInvalid'],
+    ['invalid state during consumer admission', 'catalogGenerationStateInvalid'],
     ['interruption', undefined],
-    ['interruption after child planning', undefined],
-  ] as const)('preserves a sequential rebuild receipt after %s changes between children', async (change, reasonCode) => {
-    const value = await fixture(false, ['generic'], false, { a: [], b: [] });
+    ['interruption during consumer admission', undefined],
+  ] as const)('preserves a dependent rebuild receipt after %s changes between children', async (change, reasonCode) => {
+    const value = await fixture(false, ['generic'], false, { a: [], b: ['a'] });
     const statePath = resolveCatalogGenerationStatePath(value.options.env);
     const configPath = resolveCatalogSourcesConfigPath(value.options.env);
     const state = await fs.readJson(statePath) as CatalogGenerationStateFileV1;
@@ -429,19 +455,22 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     let firstCompleted = false;
     let changed = false;
     let executedChildren = 0;
+    let verifiedProvider: string | undefined;
     const controller = new AbortController();
-    const interruption = change === 'interruption' || change === 'interruption after child planning';
-    const afterPlanning = change === 'interruption after child planning' || change === 'invalid state after child planning';
+    const interruption = change === 'interruption' || change === 'interruption during consumer admission';
+    const duringAdmission = change === 'interruption during consumer admission' || change === 'invalid state during consumer admission';
     const blockerCode = interruption ? 'operationInterrupted' : 'operationReviewStale';
     const result = await runPublicLifecycle('sync', ['team/a', 'team/b'], { ...value.options, context: 'project', rebuild: true },
       { signal: controller.signal, debugLogger: { log: async (event) => {
-        if (event.data?.name === 'recovery.child.execute' && event.data.phase === 'start') executedChildren++;
-        if (event.data?.phase !== 'success' || changed) return;
-        if (event.data.name === 'recovery.child.execute') {
+        if (event.data?.name !== 'recovery.child.execute' || changed) return;
+        if (event.data.phase === 'start') {
+          executedChildren++;
+          if (!duringAdmission || !firstCompleted) return;
+        } else if (event.data.phase === 'success') {
           firstCompleted = true;
-          if (afterPlanning) return;
-        } else if (!(afterPlanning && firstCompleted
-          && event.data.name === 'recovery.child.plan')) return;
+          if (duringAdmission) return;
+        } else return;
+        verifiedProvider = await fs.readFile(path.join(value.userRoot, 'a', 'SKILL.md'), 'utf8');
         if (change === 'requested ref' || change === 'resolved commit') {
           if (change === 'requested ref') state.sources.team!.active!.requestedRef = 'refs/heads/changed';
           else state.sources.team!.active!.resolvedCommit = 'f'.repeat(40);
@@ -451,11 +480,12 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         changed = true;
       } } });
     expect(firstCompleted && changed).toBe(true);
+    expect(verifiedProvider).toContain('Use a.');
     expect(publicExitCode(result), JSON.stringify(result)).toBe(4);
     expect(result).toMatchObject({ status: 'partial', data: {
       changes: { requirements: 'none', preferences: 'none', outputs: 'changed' },
-      targetResults: expect.arrayContaining([
-        expect.objectContaining({ pluginId: 'team/a', target: 'generic', scope: 'user', execution: 'applied', observation: 'verified' }),
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/a', target: 'generic', scope: 'user', execution: 'applied', postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
         expect.objectContaining({ pluginId: 'team/b', target: 'generic', scope: 'project', execution: 'not-run',
           blockerCodes: expect.arrayContaining([blockerCode]) }),
       ]),
@@ -463,9 +493,9 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     }, diagnostics: expect.arrayContaining([expect.objectContaining({ code: blockerCode,
       ...(reasonCode ? { detail: { reasonCode } } : {}) })]) });
     if (interruption) {
-      if (!afterPlanning) expect(executedChildren).toBe(1);
+      if (!duringAdmission) expect(executedChildren).toBe(1);
       expect(result.nextActions.filter((action) => action.kind === 'command').map((action) => action.argv)).toEqual([
-        ['aw', 'plugin', 'sync', 'team/b', '--context', 'project', '--target', 'generic'],
+        ['aw', 'plugin', 'sync', 'team/b', '--context', 'project', '--target', 'generic', '--rebuild'],
       ]);
     }
     await expect(fs.readFile(path.join(value.userRoot, 'a', 'SKILL.md'), 'utf8')).resolves.toContain('Use a.');
@@ -493,8 +523,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(moved).toBe(true);
     expect(publicExitCode(result)).toBe(4);
     expect(result.data).toMatchObject({ changes: { requirements: 'none', preferences: 'none', outputs: 'none' },
-      targetResults: expect.arrayContaining([
-        expect.objectContaining({ pluginId: 'team/a', execution: 'no-op', observation: 'verified' }),
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/a', execution: 'no-op', postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
         expect.objectContaining({ pluginId: 'team/d', execution: 'not-run', blockerCodes: ['operationReviewStale'] }),
       ]) });
     const commands = result.nextActions.filter((action) => action.kind === 'command').map((action) => action.argv);
@@ -529,7 +559,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
           expect(publicExitCode(result)).toBe(4);
           expect(result).toMatchObject({ data: { requirements: { state: state === 'different' ? 'valid' : state,
             roots: state === 'different' ? ['team/a'] : state === 'invalid' ? null : [] }, changes: { requirements: 'changed', outputs: 'none' },
-            targetResults: positions.map((item) => ({ ...item, execution: 'not-run', observation: 'unknown', content: 'unknown' })),
+            nodeResults: positions.map((item) => ({ ...item, execution: 'not-run', postAssessment: null })),
             remainingTargets: positions }, nextActions: [
             { kind: 'command', argv: ['aw', 'plugin', 'status', '--context', 'project', '--json'] }, { kind: 'manual' },
           ] });
@@ -562,21 +592,24 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         : await runPublicLifecycle('install', ['team/b'], project);
       const failed = { pluginId: 'team/b', scope: 'project', execution: 'failed' };
       expect(result).toMatchObject({ status: 'partial', data: {
-        targetResults: userState === 'User verified'
-          ? [{ pluginId: 'team/b', scope: 'user', execution: 'no-op', observation: 'verified' }, failed] : [failed],
+        nodeResults: userState === 'User verified'
+          ? [{ pluginId: 'team/b', scope: 'user', execution: 'no-op',
+            postAssessment: { alignment: { outputHealth: 'intact' } } }, failed] : [failed],
         remainingTargets: [{ pluginId: 'team/b', target: 'generic', scope: 'project' }] } });
       await expect(fs.pathExists(path.join(value.projectRoot, 'b'))).resolves.toBe(false);
       await fs.remove(value.hookFailure);
       await fs.writeFile(value.hookTrace, '');
+      const fix = { kind: 'manual', message: expect.stringMatching(/team\/b \/ generic \/ project.*preApply/u) };
       if (userState === 'User not declared') {
-        expect(result.nextActions).toEqual([expect.objectContaining({ kind: 'command',
+        expect(result.nextActions).toEqual([fix, expect.objectContaining({ kind: 'command', requiresConfirmation: true,
           argv: ['aw', 'plugin', 'sync', 'team/b', '--context', 'project', '--target', 'generic'] })]);
-        const action = result.nextActions[0]!;
+        const action = result.nextActions[1]!;
         if (action.kind !== 'command') throw new Error('Expected a Project sync');
         const capture = createCapturedCliIo();
         expect(await runCli([...action.argv.slice(1), '--yes', '--json'], { ...value.options, interactive: false, io: capture.io })).toBe(0);
       } else {
-        expect(result.nextActions).toEqual([{ kind: 'manual', message: expect.stringContaining('Project location for team/b on generic') }]);
+        expect(result.nextActions).toEqual([fix,
+          { kind: 'manual', message: expect.stringContaining('Project location for team/b on generic') }]);
         const tui = new TuiController(createTuiControllerDependencies(createCliExecutionContext({ ...value.options, interactive: false })));
         onTestFinished(() => tui.dispose());
         const retry = await tui.prepareScopedTask({ kind: 'recovery', command: 'sync', selectors: ['team/b'], scope: 'project',
@@ -601,15 +634,17 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     await fs.writeFile(value.hookFailure, `d/generic/${scope}`);
     const failed = await runPublicLifecycle('sync', [root], { ...value.options, context: scope, targets: ['generic'] });
     expect(failed.data.request.plugins).toEqual([root]);
-    const provider = failed.data.targetResults.find((item) => item.pluginId === 'team/d');
+    const provider = failed.data.nodeResults.find((item) => item.pluginId === 'team/d');
     expect(provider).toMatchObject({ scope, target: 'generic', relation: 'dependency', execution: 'failed' });
     expect([...(provider?.requiredBy ?? [])].sort()).toEqual([root, 'team/d'].sort());
     expect(failed.data.remainingTargets).toHaveLength(2);
     expect(failed.data.remainingTargets).toEqual(expect.arrayContaining([root, 'team/d'].map((pluginId) =>
       ({ pluginId, target: 'generic', scope }))));
-    expect(failed.nextActions).toEqual([expect.objectContaining({ kind: 'command',
+    const repair = { kind: 'manual', message: expect.stringContaining(`team/d / generic / ${scope}: Resolve the reported preApply script failure`) };
+    expect(failed.nextActions).toEqual([repair, expect.objectContaining({ kind: 'command', requiresConfirmation: true,
+      reason: expect.stringContaining('After completing the prerequisite recovery'),
       argv: ['aw', 'plugin', 'sync', root, '--context', scope, '--target', 'generic'] })]);
-    const action = failed.nextActions[0]!;
+    const action = failed.nextActions[1]!;
     if (action.kind !== 'command') throw new Error('Expected a retry command for the original root');
     if (scope === 'user') {
       const rebuild = createCapturedCliIo();
@@ -617,10 +652,11 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         { ...value.options, interactive: false, io: rebuild.io });
       expect([3, 4]).toContain(exit);
       const retried = JSON.parse(rebuild.readStdout()) as typeof failed;
-      expect(retried).toMatchObject({ data: { targetResults: expect.arrayContaining([
+      expect(retried).toMatchObject({ data: { nodeResults: expect.arrayContaining([
         expect.objectContaining({ pluginId: 'team/d', relation: 'dependency', blockerCodes: expect.arrayContaining(['preApplyFailed']) }),
-      ]) }, nextActions: [{ kind: 'command' }] });
-      const next = retried.nextActions[0]!;
+      ]) }, nextActions: [repair, { kind: 'command', requiresConfirmation: true,
+        reason: expect.stringContaining('After completing the prerequisite recovery') }] });
+      const next = retried.nextActions[1]!;
       if (next.kind !== 'command') throw new Error('Expected a root retry after rebuild failed');
       expect(next.argv.filter((value) => value !== '--rebuild')).toEqual(['aw', 'plugin', 'sync', root, '--context', scope, '--target', 'generic']);
       // Explicitly selecting both declarations still makes each failed root independently selectable in the TUI.
@@ -705,8 +741,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(result).toMatchObject({ status: 'partial', data: {
       changes: { requirements: 'changed', outputs: 'changed' }, allSatisfied: current?.allSatisfied ?? null,
       inSync: current?.inSync ?? null, remainingTargets: [],
-      targetResults: expect.arrayContaining([expect.objectContaining({ pluginId: 'team/b', target: 'generic', scope: 'project',
-        execution: 'applied', observation: 'verified' })]) },
+      nodeResults: expect.arrayContaining([expect.objectContaining({ pluginId: 'team/b', target: 'generic', scope: 'project',
+        execution: 'applied', postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) })]) },
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'statusUnavailable',
         detail: { reasonCode: fault === 'damaged Store' ? 'sourceActiveUnavailable' : 'projectRootUnavailable' } })]),
       nextActions: [{ kind: 'command', argv: ['aw', 'plugin', 'status', '--context', 'project', '--json'],
@@ -750,8 +786,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       const current = await readRecoveryStatus(project);
       expect(result.data).toMatchObject({ changes: { requirements: 'changed', outputs: 'changed' },
         allSatisfied: current.allSatisfied, inSync: current.inSync, remainingTargets: [],
-        targetResults: [expect.objectContaining({ pluginId: 'team/b', scope: 'project', target: 'generic',
-          execution: 'applied', observation: 'verified' })] });
+        nodeResults: [expect.objectContaining({ pluginId: 'team/b', scope: 'project', target: 'generic',
+          execution: 'applied', postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) })] });
       if (failure) {
         expect(result).toMatchObject({ status: 'partial',
           diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'statusUnavailable', detail: { reasonCode: failure } })]),
@@ -783,8 +819,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       const result = await runPublicLifecycle('install', ['team/b'], { ...project, targets: ['generic'] }, fault.runtime);
       expect(fault.failed()).toBe(true);
       expect(result.data).toMatchObject({ changes: { requirements: 'changed', outputs: 'changed' }, remainingTargets: [],
-        targetResults: ['d', 'c', 'b'].map((name) => expect.objectContaining({ pluginId: `team/${name}`, scope: 'project',
-          target: 'generic', execution: 'applied', observation: 'verified' })) });
+        nodeResults: ['d', 'c', 'b'].map((name) => expect.objectContaining({ pluginId: `team/${name}`, scope: 'project',
+          target: 'generic', execution: 'applied', postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) })) });
       if (affected === 'requested') {
         expect(result).toMatchObject({ status: 'partial',
           diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'statusUnavailable',
@@ -798,7 +834,12 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         .toMatchObject({ content: 'satisfied', blockers: [] });
       const unavailable = current.inventory?.find((root) => root.pluginId !== independent);
       expect(unavailable?.targetResults.find((target) => target.agent === 'generic')).toMatchObject({
-        content: 'unknown', blockers: [expect.objectContaining({ code: 'pluginManifestUnavailable' })] });
+        content: 'unknown', blockers: expect.arrayContaining([expect.objectContaining({ code: 'providerUnobserved',
+          detail: { reasonCode: 'pluginManifestUnavailable' } })]) });
+      expect(current.scopedObservations?.find((entry) => entry.scope === 'project' && entry.agent === 'generic'
+        && entry.pluginId === unavailable?.pluginId)?.deploymentObservations?.[0]?.after).toMatchObject({
+        package: 'present', ownership: 'aw', packageIntegrity: 'intact',
+      });
       expect(unavailable?.targetResults.find((target) => target.agent === 'cursor')).toMatchObject({
         satisfaction: 'unsupported', observation: 'verified', blockers: [] });
       expect(result.data).toMatchObject({ allSatisfied: current.allSatisfied, inSync: current.inSync });
@@ -825,8 +866,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       const result = await runPublicLifecycle('install', ['team/b'], project, fault.runtime);
       expect(fault.failed()).toBe(true);
       expect(result).toMatchObject({ status: ambiguous ? 'partial' : 'success', data: { changes: { requirements: 'changed', outputs: 'changed' },
-        allSatisfied: null, remainingTargets: [], targetResults: expect.arrayContaining([expect.objectContaining({ pluginId: 'team/b', target,
-          scope: 'project', execution: 'applied', observation: 'verified' })]) } });
+        allSatisfied: null, remainingTargets: [], nodeResults: expect.arrayContaining([expect.objectContaining({ pluginId: 'team/b', target,
+          scope: 'project', execution: 'applied', postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) })]) } });
       if (ambiguous) expect(result).toMatchObject({
         diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'statusUnavailable',
           subject: { pluginId: 'team/b', scope: 'project', target: 'generic' }, detail: { reasonCode: 'jointDemandUnknown' } })]),

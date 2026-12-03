@@ -55,7 +55,8 @@ export async function qualifyShippedGitInstall(ctx) {
   const result = await ctx.aw(['plugin', 'install', gitPluginId, '--scope', scope, '--target', ctx.platform, '--yes'], ctx.project,
     { timeoutMs: 180_000 });
   assert.equal(result.command, 'plugin.install');
-  const targets = result.data.targetResults;
+  assert.equal(result.data.schemaVersion, 3);
+  const targets = result.data.nodeResults;
   assert.equal(targets.length, 1);
   const [target] = targets;
   assert.equal(target.pluginId, gitPluginId);

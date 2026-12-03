@@ -5,6 +5,7 @@ import type { SkillInvocationControl } from '../utils/skill-invocation-warning.j
 import type { PermissionAction } from './component-delivery.js';
 import { redactString } from './redact.js';
 import type { PublicResultCommandId } from './public-command-ids.js';
+import type { CrossScopeActionLevel } from '../lifecycle/action-planner.js';
 
 export { renderPublicResult } from './render/views/index.js';
 export type { RenderOptions } from './render/style.js';
@@ -46,10 +47,19 @@ export function commandPackageRecoveryActions(results: readonly CommandProducerR
   return [...actions.values()];
 }
 
+export interface ConfirmationEffect {
+  readonly code: string;
+  readonly message: string;
+  readonly subject?: Diagnostic['subject'];
+  readonly impact: 'selected-scope' | 'user-wide' | 'shared' | 'unknown';
+  readonly actionLevel?: CrossScopeActionLevel;
+  readonly versionChange?: { readonly from?: string; readonly to?: string };
+  readonly affectedLocalConsumers?: readonly string[];
+}
 export interface Confirmation {
-  required: boolean;
-  provided: boolean;
-  effects: Array<{ code: string; message: string; subject?: Diagnostic['subject']; impact: 'selected-scope' | 'user-wide' | 'shared' | 'unknown' }>;
+  readonly required: boolean;
+  readonly provided: boolean;
+  readonly effects: ConfirmationEffect[];
 }
 
 export function inactiveCommandPermissionEffects(deployment: FrozenDeploymentPlan): Confirmation['effects'] {

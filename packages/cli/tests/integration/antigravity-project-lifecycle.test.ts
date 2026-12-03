@@ -84,7 +84,50 @@ it('migrates old Antigravity Project packages to the short name', async () => {
     expect(await fs.readFile(path.join(installed, skill), 'utf8')).toBe(installedBytes);
   }
   const clean = await status();
-  expect(clean.data?.allSatisfied, JSON.stringify(clean)).toBe(true);
+  expect(clean, JSON.stringify(clean)).toMatchObject({
+    status: 'success',
+    data: {
+      coverage: { requestComplete: true },
+      rootCounts: { ready: 1 },
+      targetCounts: { ready: 1 },
+      allSatisfied: true,
+      inSync: null,
+      inventory: [{ pluginId: 'local/demo', targetResults: [{
+        target: 'antigravity', requirementScope: 'project', summary: 'ready', satisfaction: 'satisfied',
+        own: { deployments: [{
+          package: 'present', ownership: 'aw', integrity: 'intact',
+          platformObservation: { after: { nativeIdentity: { packageId: 'demo', sourceLocation: installed } } },
+        }] },
+      }] }],
+    },
+  });
+}, 30_000);
+
+// Test Value Gate: an unreadable owner must preserve the output and offer one
+// manual inventory step for the affected file without claiming a foreign owner.
+it('reports an unreadable Antigravity Project owner marker without a package conflict', async () => {
+  const { apply, status, installed, skill } = await projectFixture();
+  const installedResult = await apply('install');
+  expect(installedResult.status, JSON.stringify(installedResult)).toBe('success');
+  const marker = path.join(installed, SKILL_OWNER_MARKER);
+  const installedBytes = await fs.readFile(path.join(installed, skill), 'utf8');
+  await fs.writeFile(marker, '{corrupted-owner-json');
+
+  const observed = await status();
+  const synced = await apply('sync');
+  expect(observed.diagnostics).toContainEqual(expect.objectContaining({ code: 'exclusiveOwnerEvidenceInvalid' }));
+  expect(synced.status).toBe('blocked');
+  for (const result of [observed, synced]) {
+    expect.soft(result.diagnostics).not.toContainEqual(expect.objectContaining({ code: 'antigravityProjectPackageConflict' }));
+    const inventoryActions = result.nextActions.filter((action) => action.kind === 'manual'
+      && action.message.includes('nativeOwnerRead') && action.message.includes(JSON.stringify(marker)));
+    expect.soft(inventoryActions, JSON.stringify(result.nextActions)).toHaveLength(1);
+    expect(result.nextActions).not.toContainEqual(expect.objectContaining({
+      kind: 'command', argv: expect.arrayContaining(['remove', '--force']),
+    }));
+  }
+  expect(await fs.readFile(marker, 'utf8')).toBe('{corrupted-owner-json');
+  expect(await fs.readFile(path.join(installed, skill), 'utf8')).toBe(installedBytes);
 }, 30_000);
 
 // Test Value Gate: the source owner inventory must locate the old path when

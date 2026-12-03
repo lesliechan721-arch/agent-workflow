@@ -13,6 +13,7 @@ import type { AgentSettings } from './agent-settings.js';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import path from 'node:path';
 import {
+  isPlatformTarget,
   resolvePluginConfigObjectProperties,
   validatePluginConfigValue,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -139,8 +140,9 @@ import type { Diagnostic } from '../output/public-result.js';
 import { describeSkillInvocationControl, SKILL_INVOCATION_NOTICE,
   type SkillInvocationControl, type SkillInvocationNoticeReason } from '../utils/skill-invocation-warning.js';
 import { deploymentPlanLines, deploymentResultLines, deploymentObservationLines, deploymentExclusionLines,
-  componentDeliveryLines, deliveryNoticeText, sharedNativeRetirementImpact } from './deployment-view.js';
-import { inventoryRecoveryActions, projectDeploymentNotices, projectDeploymentReceipt, projectDeploymentObservation } from '../commands/public-lifecycle-result.js';
+  componentDeliveryLines, deliveryNoticeText } from './deployment-view.js';
+import { projectDeploymentNotices, projectDeploymentReceipt,
+  projectDeploymentObservation, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
 import type { FrozenDeploymentPlan } from '../platforms/contracts.js';
 import { InputDisplay, removeLastGrapheme } from './input-display.js';
 import { QueryHeader, querySearchWidth } from './query-header.js';
@@ -173,10 +175,16 @@ import {
   hasInstalledPlacement,
   configValuesEqual,
 } from './model.js';
-import type { ScopedTuiPlan } from './scoped-flow.js';
+import { scopedTargetExecutionState, statusCountLine, type ScopedTuiPlan } from './scoped-flow.js';
 import { managedCommandRecoveryPlanChanges } from './operation-review-planner.js';
-import { isRecoveryReviewStaleBeforeExecution, recoveryRetryTargets, recoverySummaryErrors,
+import { isRecoveryReviewStaleBeforeExecution, recoverySummaryErrors,
   type RecoveryDiagnostic, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
+import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
+import { countStatusRoots, countStatusTargets } from '../lifecycle/status-evaluator.js';
+import { providerKey } from '../lifecycle/bound-graph.js';
+import type { ActionNode } from '../lifecycle/action-planner.js';
+import { deriveConfirmation } from '../lifecycle/confirmation.js';
+import { confirmationEffectLines } from './operation-review-planner.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { PluginContentItem, PluginContentType } from './plugin-content.js';
 import type { ConfigRouteLayer, PluginInstallFilter, TuiPageContext, TuiRoute } from './router.js';
@@ -257,49 +265,15 @@ function scopedDependencyCleanupLines(plan: ScopedTuiPlan, technical = false): s
   ]);
 }
 
+function scopedConfirmation(plan: ScopedTuiPlan) {
+  return deriveConfirmation({ kind: 'lifecycle', plans: plan.kind === 'retire' || plan.kind === 'recovery' ? [plan.plan] : [] });
+}
+
 function scopedRiskReasons(plan: ScopedTuiPlan): string[] {
-  if (plan.kind === 'targets' || plan.kind === 'intent') return [];
-  if (plan.kind === 'retire') return [
-    ...(plan.plan.options.deleteConfig ? ['本次会删除此插件的全部本机设置（通用与各 Agent），影响所有项目。'] : []),
-    ...new Set(scopedDeploymentPlans(plan).flatMap((deployment) => {
-      const impact = sharedNativeRetirementImpact(deployment);
-      return impact ? [impact] : [];
-    })),
-    ...(plan.scope === 'user' && plan.plan.plannedImpact.outputs
-      ? ['本次会清理个人原生输出，可能影响其他项目。'] : []),
-  ];
-  const reasons: string[] = [];
-  for (const deployment of scopedDeploymentPlans(plan)) {
-    if (deployment.effects.length && (deployment.binding.consumers.length > 1 || deployment.evidence.sharedReferences !== 'none')) {
-      reasons.push(`${agentLabel(deployment.binding.platform)} 的原生包变更会影响所列产品面或其他共享引用，请检查具体动作。`);
-    }
-    if (deployment.effects.some((effect) => effect.destructive)) reasons.push(`${agentLabel(deployment.binding.platform)} 将撤销或移除所列内容。`);
-  }
-  const dependencyCleanup = scopedDependencyCleanupTargets(plan);
-  if (dependencyCleanup.length > 0) {
-    reasons.push(`本次还会清理 ${dependencyCleanup.length} 个不再需要的依赖位置；请确认所列依赖。`);
-  }
-  const visit = (entry: typeof plan.plan): void => {
-    for (const withdrawal of entry.portableCommandWithdrawals ?? []) {
-      reasons.push(`本次会撤销 ${withdrawal.selector} 的共享命令入口，影响所有项目。`);
-    }
-    if (entry.receipt.scope === 'user' && entry.portableGroups.length > 0) {
-      reasons.push('本次可能修改所选工具的个人 Skills 目录，适用于所有项目。');
-    }
-    for (const refresh of entry.sourceRefreshes ?? []) {
-    if (!refresh.impact.inventoryComplete) {
-      reasons.push(`${refresh.sourceId} 的来源影响清单不完整；必须明确确认来源变更。`);
-    } else if (refresh.impact.affectedReferences.length > 0) {
-      reasons.push(`${refresh.sourceId} 的来源变更会影响 ${refresh.impact.affectedReferences.length} 个已知引用。`);
-    }
-    }
-    for (const child of entry.joint?.children ?? []) visit(child);
-  };
-  visit(plan.plan);
-  if (plan.plan.command === 'cleanup' && plan.plan.options.force) {
-    reasons.push('本次受限强制清理只删除已确认的专属目标；依赖此插件的其它目标可能需要恢复。');
-  }
-  return [...new Set(reasons)];
+  const confirmation = scopedConfirmation(plan);
+  const sourceDetails = plan.kind === 'recovery' ? plan.plan.sourceRefreshes?.flatMap(({ sourceId, impact }) =>
+    impact.inventoryComplete ? [] : [`${sourceId} · 来源影响清单不完整`]) ?? [] : [];
+  return [...sourceDetails, ...confirmationEffectLines(confirmation.effects)];
 }
 
 function scopedDeploymentPlans(plan: ScopedTuiPlan): FrozenDeploymentPlan[] {
@@ -319,11 +293,28 @@ function recoveryPluginLabel(id: string): string {
   return name.length ? `${name.join('/')}（${source}）` : id;
 }
 
-function recoveryTargetLines(receipt: RecoveryReceipt, result: boolean): string[] {
+const actionLabels: Record<Extract<ActionNode, { kind: 'unit-mutation' }>['action'], string> = {
+  'keep': '✓ 保留',
+  'no-write-settle': '✓ 无需写入',
+  'install': '+ 新增安装',
+  'upgrade': '↻ 更新',
+  'reenable': '↻ 重新启用',
+  'repair': '↻ 修复',
+  'reinstall': '↻ 重建',
+  'activate': '↻ 启用',
+  'remove': '− 移除',
+  'retire': '− 停用',
+  'cleanup-surplus': '− 清理多余副本',
+  'withdraw-portable-skills': '− 移除不再交付的 Skill',
+};
+
+function recoveryTargetLines(receipt: RecoveryReceipt, result: boolean, nodes?: readonly ActionNode[]): string[] {
+  const planned = new Map(nodes?.flatMap((node) => node.kind === 'unit-mutation' ? [[node.providerKey, node]] : []));
+  const resultNodes = result ? projectLifecycleResults(receipt).nodeResults : [];
   const groups = new Map<string, { label: string; targets: string[] }>();
   const advisories = result ? projectDeploymentNotices(receipt.targetResults) : [];
   let unchanged = 0;
-  for (const target of receipt.targetResults) {
+  for (const [index, target] of receipt.targetResults.entries()) {
     let action: string;
     if (result) {
       const advised = advisories.some(({ code, subject, severity }) => severity === 'warning' && isInstallationAdvisory(code) && subject?.pluginId === target.pluginId
@@ -331,13 +322,17 @@ function recoveryTargetLines(receipt: RecoveryReceipt, result: boolean): string[
       action = target.execution === 'partial' ? '! 部分完成' : target.execution === 'failed' ? '× 执行失败'
         : target.satisfaction === 'not-applicable' ? '✓ 当前平台无适用组件'
           : target.satisfaction === 'unsupported' || target.satisfaction === 'excluded' ? '! 已跳过'
-            : target.execution === 'applied' || target.execution === 'no-op'
-              ? (hasComponentDeliveryNotice(target) || advised) && target.content === 'satisfied' ? '✓ 已安装 · 有提示' : '✓ 完成'
+            : (target.execution === 'applied' || target.execution === 'no-op') && scopedTargetExecutionState(target, resultNodes[index]?.postAssessment) === 'unconfirmed'
+              ? '? 已执行 · 核验未确认'
+              : target.execution === 'applied' || target.execution === 'no-op' ? (hasComponentDeliveryNotice(target) || advised) && target.content === 'satisfied' ? '✓ 已安装 · 有提示' : '✓ 完成'
               : target.blockers.length ? '! 已跳过' : '? 尚未确认';
     } else if (target.blockers.length || target.satisfaction === 'excluded' || target.satisfaction === 'unsupported') {
       action = '! 跳过';
     } else if (target.satisfaction === 'not-applicable') {
       action = '✓ 当前平台无适用组件';
+    } else if (planned.has(providerKey(target.agent, target.providerScope ?? target.scope, target.pluginId))) {
+      const node = planned.get(providerKey(target.agent, target.providerScope ?? target.scope, target.pluginId))!;
+      action = node.blockerCodes.length ? '! 跳过' : actionLabels[node.action];
     } else if (receipt.command === 'cleanup' || receipt.command === 'uninstall' || receipt.command === 'retire') {
       action = '− 移除';
     } else if ((target.content === 'satisfied' || target.observation === 'verified') && receipt.command !== 'reinstall') {
@@ -371,9 +366,9 @@ function scopedPlanSummary(plan: ScopedTuiPlan): string {
   ].join('\n');
   const receipt = plan.plan.receipt;
   const lines = [receipt.coverage?.scopes.length === 2 ? '所有项目 + 当前项目' : scopeLabel(plan.scope),
-    ...recoveryTargetLines(receipt, false), ...deploymentPlanLines(scopedDeploymentPlans(plan)), ...scopedDependencyCleanupLines(plan)];
+    ...recoveryTargetLines(receipt, false, plan.kind === 'recovery' ? plan.plan.actionGraph?.nodes : undefined), ...deploymentPlanLines(scopedDeploymentPlans(plan)), ...scopedDependencyCleanupLines(plan)];
   if (plan.kind === 'recovery' && plan.plan.sourceRefreshes?.length) {
-    lines.unshift(...plan.plan.sourceRefreshes.map((refresh) => `↻ 启用来源 ${refresh.sourceId} 的候选版本`),
+    lines.unshift(...plan.plan.sourceRefreshes.map((refresh) => `↻ 启用来源 ${refresh.sourceId} 的候选版本${refresh.impact.inventoryComplete ? '' : ' · 来源影响清单不完整'}`),
       '来源启用后，将重新准备插件操作汇总；本次不会直接更新插件。');
   }
   if (plan.plan.plannedImpact.declaration) lines.push('插件清单也将保存本次变化。');
@@ -405,6 +400,7 @@ function scopedPlanSummary(plan: ScopedTuiPlan): string {
   }
   lines.push(...scopedRiskReasons(plan).map((reason) => `! ${reason}`));
   for (const diagnostic of [...receipt.errors, ...receipt.blockers]) lines.push(`! ${recoveryReason(diagnostic.code)}`);
+  lines.push(...formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt)).map((line) => `恢复：${line}`));
   return [...new Set(lines)].join('\n');
 }
 
@@ -454,10 +450,15 @@ function deliveryAdvisoryLines(diagnostics: readonly Diagnostic[], technical = f
 
 function scopedResultSummary(receipt: RecoveryReceipt): string {
   const notices = projectDeploymentNotices(receipt.targetResults);
+  const { rootResults } = projectLifecycleResults(receipt);
   return [receipt.coverage?.scopes.length === 2 ? '所有项目 + 当前项目' : scopeLabel(receipt.scope),
     ...skillInvocationResultLines(notices),
     ...deliveryAdvisoryLines(notices),
     ...recoveryTargetLines(receipt, true),
+    ...(rootResults.length ? [
+      `插件需求 · ${statusCountLine(countStatusRoots(rootResults))}`,
+      `Agent 目标 · ${statusCountLine(countStatusTargets(rootResults))}`,
+    ] : []),
     ...(receipt.unconfirmedSavedState === 'intent' ? ['插件清单写入后的内容需要重新检查。']
       : receipt.declarationChanged ? ['插件清单已保存。'] : []),
     ...(receipt.unconfirmedSavedState === 'preferences' ? ['Agent 选择写入后的内容需要重新检查。']
@@ -465,6 +466,7 @@ function scopedResultSummary(receipt: RecoveryReceipt): string {
     ...(receipt.configChanged ? ['插件设置已保存。'] : []),
     ...[...new Set([...recoverySummaryErrors(receipt), ...receipt.blockers].map((entry) => recoveryReason(entry.code)))]
       .map((reason) => `! ${reason}`),
+    ...formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt)).map((line) => `恢复：${line}`),
     ...(receipt.commandResults?.length ? [`命令包：${receipt.commandResults.filter((entry) => entry.errors.length === 0).length} 项完成，${receipt.commandResults.filter((entry) => entry.errors.length > 0).length} 项需处理；详情中可查看恢复方法。`] : []),
   ].join('\n');
 }
@@ -525,9 +527,6 @@ function scopedResultText(receipt: RecoveryReceipt, technical = false): string {
     ...recoverySummaryErrors(receipt).map((entry) => [`${entry.code}:${entry.message}`, `全局错误：${entry.code} · ${entry.message}`] as const),
     ...receipt.blockers.map((entry) => [`${entry.code}:${entry.message}`, `全局受阻：${entry.code} · ${entry.message}`] as const),
   ]).values()];
-  const nativeRecovery = inventoryRecoveryActions(receipt.targetResults.flatMap((target) =>
-    [...target.blockers, ...(target.reasons ?? [])].filter((entry) => entry.code === 'permissionRelatedProjectUpdateIncomplete'
-      || !target.deploymentReceipts?.length && ['nativeSource', 'workspace', 'nativeConfigRoot'].includes(entry.subject?.field ?? ''))), receipt);
   const notices = projectDeploymentNotices(receipt.targetResults);
   return [
     `范围：${receipt.scope === 'user' ? '个人（所有项目）' : '当前项目'}`,
@@ -550,13 +549,10 @@ function scopedResultText(receipt: RecoveryReceipt, technical = false): string {
     ...receipt.targetResults.flatMap((target) => target.deploymentReceipts ? deploymentResultLines(
       target.deploymentReceipts.map((deployment) => projectDeploymentReceipt(deployment, { receipt, target })), true, target.installedComponentIds)
       : target.deploymentObservations ? deploymentObservationLines(target.deploymentObservations.map(projectDeploymentObservation), true) : []),
-    ...receipt.targetResults.flatMap((target) => target.recoveryActions?.map((action) =>
-      `${target.pluginId} · ${target.agent}：${action}`) ?? []),
-    ...nativeRecovery.flatMap((action) => action.kind === 'manual' ? [action.message] : []),
     ...(receipt.commandResults ?? []).flatMap((result) => commandPackageResultLines(result,
       receipt.command === 'cleanup' || receipt.command === 'uninstall')),
     ...receipt.remainingTargets.map((target) => `未完成：${target.pluginId} · ${target.agent} · ${scopeLabel(target.scope)}`),
-    ...receipt.recoveryActions.map((action) => `恢复：${action}`),
+    ...formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt)).map((action) => `恢复：${action}`),
   ].join('\n');
 }
 
@@ -1751,7 +1747,7 @@ function dependencyPlacementLabel(item: PluginDependencyItemViewModel): string {
 function dependentTargetLabel(item: PluginDependencyItemViewModel): string {
   const consumer = item.placementReferences?.[0]?.consumer;
   return consumer
-    ? `${platformLabel(consumer.platform)} · ${scopeLabel(consumer.scope)}`
+    ? `${agentLabel(consumer.platform)} · ${scopeLabel(consumer.scope)}`
     : dependencyPlacementLabel(item);
 }
 
@@ -1771,10 +1767,10 @@ function dependencyEvidenceLines(
       : placement.platform ? platformLabel(placement.platform) : '目标'}${placement.delivery ? ` · ${placement.delivery === 'native' ? '原生' : 'Skills'}` : ''} · ${scopeLabel(placement.scope)} · 实际安装版本 ${placement.installedVersion ?? '未确认'} · 观察 ${placement.observation === 'unknown' ? '未确认' : '已检查'}`) ?? [];
   const referenceLines = (reference: typeof references[number]): string[] => [
     `consumer · ${reference.consumer.pluginId}`,
-    `consumer · platform=${platformLabel(reference.consumer.platform)} · scope=${reference.consumer.scope}`,
+    `consumer · platform=${agentLabel(reference.consumer.platform)} · scope=${reference.consumer.scope}`,
     `consumer · project=${reference.consumer.project ?? 'none'}`,
     `dependency · ${reference.dependency.pluginId}`,
-    `dependency · platform=${platformLabel(reference.dependency.platform)} · scope=${reference.dependency.scope}`,
+    `dependency · platform=${agentLabel(reference.dependency.platform)} · scope=${reference.dependency.scope}`,
     `dependency · project=${reference.dependency.project ?? 'none'}`,
   ];
   const availablePath = row.relationship === 'directAvailable'
@@ -1824,13 +1820,14 @@ function isOperationHistoryRoute(route: TuiRoute): boolean {
 }
 
 function operationTargetStateLabel(
-  state: 'completed' | 'kept' | 'failed' | 'skipped',
+  state: import('./operation-history.js').OperationHistoryTarget['state'],
 ): { label: string; status: ActionItem['status'] } {
   const labels: Record<typeof state, { label: string; status: NonNullable<ActionItem['status']> }> = {
     completed: { label: '已完成', status: 'success' },
     kept: { label: '已保留', status: 'success' },
     failed: { label: '失败', status: 'error' },
-    skipped: { label: '未执行 · 依赖未完成', status: 'warning' },
+    skipped: { label: '未执行', status: 'warning' },
+    unconfirmed: { label: '已执行 · 核验未确认', status: 'warning' },
   };
   return labels[state];
 }
@@ -2028,6 +2025,7 @@ export function ConsoleAppV4(props: {
   const referenceLeafDrafts = useRef(new Map<string, ConfigLeafEditorDraft>());
   const exitSent = useRef(false);
   const operationBusy = useRef(false);
+  const machineTargets = agentSettings?.preferences.targets ?? snapshot.scopedInventories.user?.selectedAgents ?? [];
   const route = snapshot.router.current.route;
   useEffect(() => {
     if (snapshot.phase !== 'ready') return;
@@ -3239,11 +3237,7 @@ export function ConsoleAppV4(props: {
       rows,
       page: Math.floor(offset / Math.max(1, rows)) + 1,
     });
-  const dependencyPlacementStaticRows = (policy.mode === 'compact' ? 3 : 10)
-    + (snapshot.installPlacementDraft?.exactRootTargets?.length ?? 0);
-  const actionViewportStaticRows = route.name === 'dependencyPlacement'
-    ? dependencyPlacementStaticRows
-    : route.name === 'pluginDetail' ? policy.mode === 'compact' ? 6 : 8
+  const actionViewportStaticRows = route.name === 'pluginDetail' ? policy.mode === 'compact' ? 6 : 8
     : route.name === 'operationHistory' ? 4
       : route.name === 'operationReportPreview' ? 5 : 0;
   let currentActionViewportLineBudget = pageActionBudget(actionViewportStaticRows);
@@ -3441,7 +3435,7 @@ export function ConsoleAppV4(props: {
 
   const agentSummaries = (pluginId?: string): Partial<Record<PlatformTarget, { symbol: string; label: string; count: number }>> => {
     const entries = pluginId ? [pluginId] : props.controller.listPlugins({ mode: 'browse' }).map((entry) => entry.pluginId);
-    return Object.fromEntries((agentSettings?.preferences.targets ?? []).map((target) => {
+    return Object.fromEntries(machineTargets.map((target) => {
       const facts = entries.flatMap((id) => props.controller.getPluginDetailSubject(id)?.placements
         .filter((fact) => (fact.agent ?? fact.platform) === target) ?? []);
       const count = new Set(entries.filter((id) => props.controller.getPluginDetailSubject(id)?.placements
@@ -3711,9 +3705,6 @@ export function ConsoleAppV4(props: {
         exactTargets: agents.map((agent) => ({ pluginId: intent.pluginId, agent })),
         ...(intent.action === 'refreshAndSync' ? { refresh: true } : {}),
         ...(intent.force ? { force: true } : {}),
-        ...(intent.dependencyScopeOverrides
-          ? { dependencyScopeOverrides: intent.dependencyScopeOverrides } : {}),
-        ...(intent.saveDependencyScopeOverrides ? { saveDependencyScopeOverrides: true } : {}),
         ...(intent.scriptTimeoutMs !== undefined ? { scriptTimeoutMs: intent.scriptTimeoutMs } : {}),
       });
       return;
@@ -3747,8 +3738,6 @@ export function ConsoleAppV4(props: {
       beginScopedTask({ kind: 'recovery', scope: targets[0]!.scope, command: intent.action,
         selectors: [...new Set(exactTargets.map((target) => target.pluginId))],
         targets: [...new Set(exactTargets.map((target) => target.agent))], exactTargets,
-        ...(intent.dependencyScopeOverrides ? { dependencyScopeOverrides: intent.dependencyScopeOverrides } : {}),
-        ...(intent.saveDependencyScopeOverrides ? { saveDependencyScopeOverrides: true } : {}),
         ...(intent.scriptTimeoutMs !== undefined ? { scriptTimeoutMs: intent.scriptTimeoutMs } : {}) });
       return;
     }
@@ -3959,6 +3948,10 @@ export function ConsoleAppV4(props: {
         `${selected.node.displayName} · ${selected.node.edge.declared ? '已声明' : '当前已验证'}`,
         ...dependencyEvidenceLines(selected.node,
           props.controller.getPluginDetailSubject(selected.node.pluginId)),
+        ...(projection.dependencies.statusCounts ? [
+          `当前插件需求 · ${statusCountLine(projection.dependencies.statusCounts.roots)}`,
+          `当前插件 Agent 目标 · ${statusCountLine(projection.dependencies.statusCounts.targets)}`,
+        ] : []),
       ].join('\n');
       content = <Box flexDirection="column">
         {readingPage(readingText, size.columns - 2, pageActionBudget(2))}
@@ -4182,8 +4175,7 @@ export function ConsoleAppV4(props: {
   ): void => {
     setScope(selectedScope);
     setSelectedTargets([platform]);
-    props.controller.beginInstallFlow(candidate.pluginId, selectedScope);
-    props.controller.setInstallPlatforms([platform]);
+    props.controller.beginInstallFlow(candidate.pluginId);
     go({ name: 'installTargets', pluginId: candidate.pluginId });
   };
   const beginScopeConflictRecovery = (
@@ -5195,7 +5187,7 @@ export function ConsoleAppV4(props: {
         ? go({ name: 'intentInventory', scope: 'project', projectKey: snapshot.projectRoot })
         : go({ name: 'intentInventory', scope: 'user' }) },
       { label: '插件来源', description: sourceState, run: () => go({ name: 'sourceList' }) },
-      { label: 'Agent 管理', description: agentSettingsError ?? (agentSettings?.preferences.targets
+      { label: 'Agent 管理', description: agentSettingsError ?? (machineTargets
         .map((target) => `${agentSummaries()[target]?.symbol ?? '?'} ${agentLabel(target)}`).join(' · ') || '请选择本机使用的 Agent'),
         run: () => openAgentManagement() },
     ];
@@ -5360,9 +5352,11 @@ export function ConsoleAppV4(props: {
       actions = [
         { label: flow.plan.kind === 'targets' ? '确认保存本机工具'
           : flow.plan.kind === 'intent' ? '确认修改需求' : '确认恢复可执行目标',
-          run: () => scopedRiskReasons(flow.plan).length
-            ? setScopedFlow({ stage: 'risk', scope: flow.scope, request: flow.request,
-              plan: flow.plan, focus: 0 }) : executeScopedReview(flow.plan) },
+          run: () => {
+            if (!scopedConfirmation(flow.plan).required) return executeScopedReview(flow.plan);
+            setBatchTargetOffset(0);
+            setScopedFlow({ stage: 'risk', scope: flow.scope, request: flow.request, plan: flow.plan, focus: 0 });
+          } },
         { label: '返回修改', run: closeScopedFlow },
         detailsAction,
         ...(flow.request.kind === 'recovery' && batchDraft?.maintenanceTargets?.length
@@ -5389,7 +5383,11 @@ export function ConsoleAppV4(props: {
     } else if (flow.stage === 'risk') {
       title = '操作汇总';
       description = '确认需求、偏好、配置及输出影响。';
-      readingText = [flow.request.skippedConfigTargets?.length ? guidedSkipWarning(flow.request.skippedConfigTargets) : undefined, scopedPlanText(flow.plan, showTechnical)].filter(Boolean).join('\n');
+      readingText = [...new Set([
+        ...scopedRiskReasons(flow.plan).map((line) => `! ${line}`),
+        ...(flow.request.skippedConfigTargets?.length ? [guidedSkipWarning(flow.request.skippedConfigTargets)] : []),
+        ...scopedPlanText(flow.plan, showTechnical).split('\n'),
+      ])].join('\n');
       actions = [
         { label: '返回检查', run: () => setScopedFlow({ ...flow, stage: 'review', focus: 0 }) },
         { label: '确认并执行', run: () => executeScopedReview(flow.plan) },
@@ -5397,7 +5395,7 @@ export function ConsoleAppV4(props: {
       ];
       content = <ReviewSurface title={showTechnical ? "技术详情" : "本次变化"}>
         {readingPage(readingText, size.columns - 6, Math.max(1, pageActionBudget(actions.length + (showTechnical ? 5 : 4))))}
-        <SemanticRows actions={actions} focus={flow.focus} kind="action" compact />
+        <SemanticRows actions={actions} focus={-1} kind="action" compact />
       </ReviewSurface>;
     } else {
       title = '恢复结果';
@@ -5410,15 +5408,19 @@ export function ConsoleAppV4(props: {
       if (flow.request?.skippedConfigTargets?.length) {
         readingText = [guidedSkipWarning(flow.request.skippedConfigTargets), readingText].filter(Boolean).join('\n');
       }
-      const failedPositions = flow.receipt?.targetResults.filter((target) =>
-        (target.execution === 'failed' || target.execution === 'partial')
-        && (target.observation === 'missing' || target.content === 'absent')) ?? [];
-      const retryTargets = flow.receipt ? recoveryRetryTargets(flow.receipt, failedPositions) : [];
-      const originalCommand = flow.plan?.kind === 'recovery' ? flow.plan.plan.command : undefined;
-      const retryKeys = new Set(failedPositions.map((target) => `${target.pluginId}\0${target.agent}\0${target.scope}`));
-      const unknownTargets = flow.receipt?.targetResults.filter((target) =>
-        target.observation === 'unknown'
-        && !retryKeys.has(`${target.pluginId}\0${target.agent}\0${target.scope}`)) ?? [];
+      const frontier = flow.receipt ? deriveReceiptRecoveryFrontier(flow.receipt) : [];
+      const retries = frontier.flatMap((step) => {
+        const { pluginId, target, scope } = step.subject ?? {};
+        if (!step.retry || step.retry.afterPrerequisite || !pluginId || !target || !isPlatformTarget(target) || !scope) return [];
+        return [{ pluginId, agent: target, scope, mode: step.retry.mode, prerequisite: step.reasonCode === 'userSkillProviderNotReady' }];
+      });
+      const firstRetry = retries[0];
+      const retryTargets = firstRetry && (firstRetry.prerequisite ? [firstRetry] : retries.filter((retry) =>
+        !retry.prerequisite && retry.scope === firstRetry.scope && retry.mode === firstRetry.mode));
+      const retryKeys = new Set(retryTargets?.map(({ pluginId, agent, scope }) => providerKey(agent, scope, pluginId)));
+      const unknownTargets = flow.receipt?.targetResults.filter((target) => target.observation === 'unknown'
+        && target.satisfaction !== 'unsupported' && target.satisfaction !== 'excluded'
+        && !retryKeys.has(providerKey(target.agent, target.scope, target.pluginId))) ?? [];
       const reviewStale = flow.receipt && isRecoveryReviewStaleBeforeExecution(flow.receipt);
       actions = [
         { label: route.name === 'issueDetail' ? '返回问题详情'
@@ -5438,12 +5440,15 @@ export function ConsoleAppV4(props: {
             void props.controller.refreshScopedInventory(scope);
           }
         } }] : []),
-        ...(retryTargets.length ? [{ label: `重试明确失败项（${retryTargets.length}）`, run: () => beginScopedTask({
-          kind: 'recovery', scope: flow.scope, command: originalCommand === 'install' ? 'sync' : originalCommand ?? 'sync',
-          selectors: [...new Set(retryTargets.map((target) => target.pluginId))],
-          targets: [...new Set(retryTargets.map((target) => target.agent))],
-          exactTargets: retryTargets,
-        }) }] : []),
+        ...(firstRetry && retryTargets?.length ? [{
+          label: firstRetry.prerequisite ? '先检查个人依赖的同步操作' : `重新审阅未完成位置（${retryTargets.length}）`,
+          run: () => beginScopedTask({
+            kind: 'recovery', scope: firstRetry.scope, command: firstRetry.mode === 'rebuild' ? 'reinstall' : 'sync',
+            selectors: [...new Set(retryTargets.map(({ pluginId }) => pluginId))],
+            targets: [...new Set(retryTargets.map(({ agent }) => agent))],
+            exactTargets: retryTargets.map(({ pluginId, agent, scope }) => ({ pluginId, agent, scope })),
+          }),
+        }] : []),
       ];
       content = <ResultSurface status={flow.errorCode || flow.receipt && !flow.receipt.ok || flow.request?.skippedConfigTargets?.length ? 'warning' : 'success'}
         title={description}>
@@ -5458,10 +5463,11 @@ export function ConsoleAppV4(props: {
     const allRoots = props.controller.listScopedInventoryRoots(route.scope, section);
     const searchedRoots = allRoots.filter((root) => queryMatches(query, root.displayName, root.pluginId, root.sourceId));
     const roots = searchedRoots.filter((root) => statusFilter === 'all' || root.state === statusFilter);
-    const filters = ['all', 'blocked', 'unknown', 'pending', 'ready'] as const;
-    const filterLabels = { all: '全部', blocked: '受阻', unknown: '未确认', pending: '待同步', ready: '就绪' };
+    const filters = ['all', 'blocked', 'unknown', 'pending', 'ready', 'notApplicable'] as const;
+    const filterLabels = { all: '全部', blocked: '受阻', unknown: '未确认', pending: '待同步', ready: '就绪', notApplicable: '不适用' };
     const counts = Object.fromEntries(filters.map((filter) => [filter,
-      filter === 'all' ? searchedRoots.length : searchedRoots.filter((root) => root.state === filter).length,
+      filter === 'all' ? searchedRoots.length : section === 'declared' && !query.trim() && inventory?.rootCounts
+        ? inventory.counts[filter] : searchedRoots.filter((root) => root.state === filter).length,
     ])) as Record<typeof filters[number], number>;
     toggleProjectStatusFilter = () => {
       const available = filters.filter((filter) => filter === 'all' || filter === statusFilter || counts[filter] > 0);
@@ -5570,6 +5576,8 @@ export function ConsoleAppV4(props: {
         `范围：${route.scope === 'user' ? '个人' : '当前项目'}`,
         `需求清单：${inventory?.declarationState ?? '未检查'}`,
         `本机偏好：${inventory?.preferenceState ?? '未检查'}`,
+        ...(inventory?.rootCounts ? [`插件需求 · ${statusCountLine(inventory.rootCounts)}`] : []),
+        ...(inventory?.targetCounts ? [`Agent 目标 · ${statusCountLine(inventory.targetCounts)}`] : []),
         ...(inventory?.coverage?.portable === false ? ['通用 Skills 覆盖：未完整覆盖'] : []),
         ...(inventory?.errors.map((error) => `原因：${safeDiagnosticCode(error.code, 'inventoryUnavailable')}`) ?? []),
         ...roots.flatMap((root) => [root.pluginId,
@@ -5580,6 +5588,7 @@ export function ConsoleAppV4(props: {
             ...(target.reasons ?? []).map((reason) => `${reason.code} · ${reason.message}`),
           ]),
         ]),
+        ...(inventory?.recoveryActions ?? []).map((line) => `恢复：${line}`),
         ...(snapshot.scopedInventoryRefresh[route.scope]?.state === 'error'
           ? [`上次快照已过期：${safeDiagnosticCode(snapshot.scopedInventoryRefresh[route.scope]?.errorCode, 'inventoryRefreshFailed')}`] : []),
         '重新检查只读取当前范围；不会安装或清理。',
@@ -5713,7 +5722,7 @@ export function ConsoleAppV4(props: {
         : item.description,
       placementSummary: (() => {
         const subject = props.controller.getPluginDetailSubject(item.pluginId);
-        const targets = agentSettings?.preferences.targets ?? [];
+        const targets = machineTargets;
         return targets.filter((target) => !subject?.supportedPlatforms
           || subject.supportedPlatforms.includes(target)
           || subject.placements.some((entry) => (entry.agent ?? entry.platform) === target)).map((target) => {
@@ -6077,7 +6086,7 @@ export function ConsoleAppV4(props: {
           {
             label: '安装到缺失位置',
             description: `${addTargetCount} 个当前工具和范围内的可安装位置`,
-            disabled: !agentSettings?.preferences.targets.length ? '请先选择 Agent' : undefined,
+            disabled: !machineTargets.length ? '请先选择 Agent' : undefined,
             run: () => {
               setBatchDraft((current) => current ? { ...current, action: 'install' } : current);
               props.controller.push({ name: 'batchInstallPlatforms' });
@@ -6085,7 +6094,7 @@ export function ConsoleAppV4(props: {
               setScrollOffset(0);
             },
           },
-          ...(!agentSettings?.preferences.targets.length
+          ...(!machineTargets.length
             ? [{ label: '打开 Agent 管理', run: () => openAgentManagement() }] : []),
           { label: '卸载所选插件', description: `${uninstallTargets.length + portableTargetCount} 个现有位置；选择范围后确认；保留设置`, status: 'error', run: () => startExistingBatch('uninstall') },
           {
@@ -6105,7 +6114,7 @@ export function ConsoleAppV4(props: {
     breadcrumb = '插件 / 批量添加';
     title = '选择使用范围';
     description = `${batchDraft.selectedPluginIds.length} 个插件使用本机已选择的 Agent。`;
-    const configured = Boolean(agentSettings?.preferences.targets.length);
+    const configured = Boolean(machineTargets.length);
     actions = (snapshot.projectRoot ? ['user', 'project'] as const : ['user'] as const).map((selectedScope) => ({
       label: selectedScope === 'user' ? '■ 所有项目' : '■ 当前项目',
       disabled: configured ? undefined : '请先选择 Agent',
@@ -6115,7 +6124,7 @@ export function ConsoleAppV4(props: {
     if (!configured) actions.push({ label: '打开 Agent 管理', run: () => openAgentManagement() });
     content = <Box flexDirection="column">
       <SemanticRows actions={actions} focus={focus} kind="choice" compact />
-      <Text color={tuiTheme.roles.focus} wrap="wrap">将安装到  {agentSettings?.preferences.targets
+      <Text color={tuiTheme.roles.focus} wrap="wrap">将安装到  {machineTargets
         .map((target) => `◆ ${agentLabel(target)}`).join('  ') || '请先选择 Agent'}</Text>
     </Box>;
     help = '↑↓ 移动 · Enter 选择 · Esc 返回';
@@ -6716,7 +6725,7 @@ export function ConsoleAppV4(props: {
     title = '选择使用范围';
     context = undefined;
     description = '插件会使用本机已选择的 Agent。';
-    const configured = Boolean(agentSettings?.preferences.targets.length);
+    const configured = Boolean(machineTargets.length);
     actions = (snapshot.projectRoot ? ['user', 'project'] as const : ['user'] as const).map((selectedScope) => ({
       label: selectedScope === 'user' ? '■ 所有项目' : `■ 当前项目 · ${path.basename(snapshot.projectRoot ?? '')}`,
       description: selectedScope === 'user' ? '在你的每个项目中都能使用' : '记录到当前项目，与团队共享',
@@ -6727,7 +6736,7 @@ export function ConsoleAppV4(props: {
     if (!configured) actions.push({ label: '打开 Agent 管理', run: () => openAgentManagement() });
     content = <Box flexDirection="column">
       <SemanticRows actions={actions} focus={focus} kind="choice" compact />
-      <Text color={tuiTheme.roles.focus} wrap="wrap">将安装到  {agentSettings?.preferences.targets
+      <Text color={tuiTheme.roles.focus} wrap="wrap">将安装到  {machineTargets
         .map((target) => `◆ ${agentLabel(target)}`).join('  ') || '请先选择 Agent'}</Text>
     </Box>;
     help = '↑↓ 移动 · Enter 选择 · Esc 返回';
@@ -6793,119 +6802,6 @@ export function ConsoleAppV4(props: {
       <SemanticRows actions={actions} focus={focus} kind="action" compact={policy.mode === 'compact'} offset={targetActions.length + 1} />
     </Box>;
     help = '↑↓ 移动 · Enter 选择/继续 · Esc 返回';
-  } else if (route.name === 'dependencyPlacement' && plugin) {
-    const draft = snapshot.installPlacementDraft?.pluginId === plugin.pluginId
-      ? snapshot.installPlacementDraft : undefined;
-    const rootScopeSummary = draft?.exactRootTargets ? '按平台设置'
-      : draft ? scopeLabel(draft.rootScope) : '未就绪';
-    const exactRootRows = draft?.exactRootTargets?.map((target) => <StaticRow
-      key={target.platform} title={`${platformLabel(target.platform)} · ${scopeLabel(target.scope)}`} compact />);
-    breadcrumb = `${plugin.displayName} / 添加 / 依赖位置`;
-    context = '依赖位置';
-    title = '选择每个平台的依赖位置';
-    description = '每个直接或间接依赖都可独立设置。所有项目位置更宽，会影响其他项目和你的用户环境。';
-    const dependencyActions: ActionItem[] = (draft?.targets ?? []).map((target) => ({
-      label: `${target.displayName} · ${platformLabel(target.platform)}`,
-      description: `${target.relation === 'direct' ? '直接依赖' : '间接依赖'} · ${target.explanation}`,
-      meta: `${scopeLabel(target.scope)}${target.assignmentSource === 'consumerPromotion' ? ' · 因依赖自动调整' : ''}`,
-      selected: true,
-      disabled: target.locked ? '位置由平台或上游约束固定' : undefined,
-      run: () => go({
-        name: 'dependencyPlacementEditor',
-        pluginId: plugin.pluginId,
-        dependencyPluginId: target.pluginId,
-        platform: target.platform,
-      }),
-    }));
-    actions = [
-      ...dependencyActions,
-      {
-        label: '继续到确认',
-        description: draft?.canContinue ? '使用这些最终位置显示操作汇总' : undefined,
-        disabled: !draft?.canContinue ? draft?.error?.message ?? '依赖位置尚未就绪' : undefined,
-        run: () => beginReview(props.controller.installPlacementIntent()),
-      },
-      {
-        label: '恢复推荐位置',
-        description: '恢复依赖自动安排的建议位置',
-        run: () => props.controller.resetDependencyScopes(),
-      },
-      { role: 'navigation' as const, label: '返回目标平台', run: back },
-    ];
-    const placementViewport = actionViewport(
-      actions,
-      policy.mode === 'compact',
-      focus,
-      scrollOffset,
-      pageActionBudget(dependencyPlacementStaticRows),
-    );
-    const userCount = draft?.targets.filter((target) => target.scope === 'user').length ?? 0;
-    const defaultCount = draft?.targets.filter((target) =>
-      target.assignmentSource === 'default').length ?? 0;
-    const reusedCount = draft?.targets.filter((target) =>
-      target.assignmentSource === 'existingWiderTarget').length ?? 0;
-    const promotedCount = draft?.targets.filter((target) =>
-      target.assignmentSource === 'consumerPromotion').length ?? 0;
-    const reasonSummary = [
-      ...(defaultCount > 0 ? [`默认当前项目 ${defaultCount} 项`] : []),
-      ...(reusedCount > 0 ? [`复用健康的所有项目安装 ${reusedCount} 项`] : []),
-      ...(promotedCount > 0 ? [`因依赖自动调整 ${promotedCount} 项`] : []),
-    ].join('；');
-    content = <Box flexDirection="column">
-      {policy.mode === 'compact'
-        ? <>
-            <StaticRow title={`根插件 · ${plugin.displayName}`} meta={rootScopeSummary} compact />
-            {exactRootRows}
-            <StaticRow title={`位置原因 · ${reasonSummary || '由平台或上游约束固定'}`} status={userCount > 0 ? 'warning' : 'info'} compact />
-            <StaticRow title="范围提示 · 所有项目位置会影响其他项目和用户环境" status={userCount > 0 ? 'warning' : 'muted'} compact />
-          </>
-        : <>
-            <SectionCard title="根插件位置">
-              <StaticRow title={plugin.displayName} meta={rootScopeSummary} compact />
-              {exactRootRows}
-            </SectionCard>
-            <Callout
-              status={userCount > 0 ? 'warning' : 'info'}
-              title={userCount > 0 ? `${userCount} 个依赖平台目标使用所有项目位置` : '位置计算原因'}
-              description={`${reasonSummary || '依赖位置由平台或上游约束固定'}${userCount > 0 ? '；所有项目位置对其他项目也可见，并会改变你的用户环境' : ''}。`}
-            />
-          </>}
-      <SemanticRows actions={actions} focus={focus} kind="action" compact={policy.mode === 'compact'} offset={placementViewport.offset} limit={placementViewport.limit} />
-    </Box>;
-    help = '↑↓ 移动 · Enter 打开/继续 · Esc 返回';
-  } else if (route.name === 'dependencyPlacementEditor' && plugin) {
-    const target = snapshot.installPlacementDraft?.targets.find((entry) =>
-      entry.pluginId === route.dependencyPluginId && entry.platform === route.platform);
-    breadcrumb = `${plugin.displayName} / 依赖位置 / ${target?.displayName ?? route.dependencyPluginId}`;
-    context = platformLabel(route.platform);
-    title = `设置 ${target?.displayName ?? route.dependencyPluginId} 的位置`;
-    description = target?.explanation ?? '依赖位置已变化。请返回重新检查。';
-    actions = (['project', 'user'] as const).map((candidateScope): ActionItem => {
-      const unavailable = !target?.allowedScopes.includes(candidateScope);
-      return {
-        label: scopeLabel(candidateScope),
-        selected: target?.scope === candidateScope,
-        description: candidateScope === 'user'
-          ? '更宽：对其他项目可见，并会改变你的用户环境'
-          : '仅供当前项目使用；适合随项目共享',
-        disabled: unavailable ? '这个依赖或上游约束不允许此位置' : undefined,
-        run: async () => {
-          await props.controller.setDependencyScope(
-            route.dependencyPluginId,
-            route.platform,
-            candidateScope,
-          );
-          back();
-        },
-      };
-    });
-    content = <Box flexDirection="column">
-      {target?.assignmentSource === 'consumerPromotion'
-        ? <Callout status="warning" title="依赖需要更大使用范围" description={`上游依赖需要至少使用${scopeLabel(target.minimumScope)}。`} />
-        : null}
-      <SemanticRows actions={actions} focus={focus} kind="choice" compact={policy.mode === 'compact'} />
-    </Box>;
-    help = '↑↓ 移动 · Enter 选择 · Esc 返回';
   } else if (route.name === 'pluginWriteTask' && plugin) {
     const retainedTargetKeys = route.targetKeys ? new Set(route.targetKeys) : undefined;
     const allTaskCandidates = props.controller.listPluginWriteTaskCandidates(route.goal);
@@ -7298,7 +7194,7 @@ export function ConsoleAppV4(props: {
       setScope(initialScope);
       setSelectedTargets([]);
       setInstallPlatformScopes({});
-      props.controller.beginInstallFlow(plugin.pluginId, initialScope);
+      props.controller.beginInstallFlow(plugin.pluginId);
       go(compatible || plugin.portableSkills
         ? { name: 'installTargets', pluginId: plugin.pluginId }
         : { name: 'installTargets', pluginId: plugin.pluginId, view: 'blocked' });
@@ -7313,8 +7209,8 @@ export function ConsoleAppV4(props: {
           : !hasInstallationOption
             ? '当前工具和插件没有可用的安装方式'
           : '选择工具和使用范围',
-      ...(!agentSettings?.preferences.targets.length || plugin.sourceUnavailable || plugin.capabilityUnsupported || !hasInstallationOption
-        ? { disabled: !agentSettings?.preferences.targets.length ? '请先选择 Agent' : plugin.sourceUnavailable ? '插件来源不可用'
+      ...(!machineTargets.length || plugin.sourceUnavailable || plugin.capabilityUnsupported || !hasInstallationOption
+        ? { disabled: !machineTargets.length ? '请先选择 Agent' : plugin.sourceUnavailable ? '插件来源不可用'
           : plugin.capabilityUnsupported ? '需要升级 AW CLI' : '没有可用的安装方式' }
         : { run: beginInstall }),
     } : undefined;
@@ -7420,7 +7316,7 @@ export function ConsoleAppV4(props: {
           selectors: [plugin.pluginId] }) }] : []),
       ...(updateAction ? [{ ...updateAction, actionId: 'update' }] : []),
       ...(installAction ? [installAction] : []),
-      ...(!agentSettings?.preferences.targets.length ? [{ actionId: 'choose-agents', label: '打开 Agent 管理', run: () => openAgentManagement() }] : []),
+      ...(!machineTargets.length ? [{ actionId: 'choose-agents', label: '打开 Agent 管理', run: () => openAgentManagement() }] : []),
       ...(!plugin.catalogEntryMissing && !plugin.sourceUnavailable ? [{ actionId: 'add-demand',
         label: '加入插件清单（暂不安装）',
         run: () => snapshot.projectRoot
@@ -7550,8 +7446,7 @@ export function ConsoleAppV4(props: {
           : scope;
         setScope(initialScope);
         setSelectedTargets([route.platform]);
-        props.controller.beginInstallFlow(plugin.pluginId, initialScope);
-        props.controller.setInstallPlatforms([route.platform]);
+        props.controller.beginInstallFlow(plugin.pluginId);
         go({ name: 'installTargets', pluginId: plugin.pluginId });
       } };
       if (action.id === 'addScope') return {
@@ -9498,24 +9393,15 @@ export function ConsoleAppV4(props: {
       </Box>;
     } else if (issue.category === 'dependencyTargetUnsupported' && issuePlugin) {
       const issueScope = issue.scope ?? scope;
-      const compatible = props.controller.listInstallTargets(issuePlugin.pluginId, issueScope)
-        .filter((entry) => entry.compatible);
       title = `无法添加到 ${issue.platform ? platformLabel(issue.platform) : '所选目标平台'}`;
       description = issue.dependencyPluginId
         ? `${props.controller.getPluginOverview(issue.dependencyPluginId)?.displayName ?? issue.dependencyPluginId} 不支持所选目标平台，因此完整插件计划不能运行。`
         : '完整插件计划不支持所选目标平台。';
       actions = [
-        ...compatible.map((entry) => ({ label: `只添加到 ${platformLabel(entry.platform)}`, description: '返回目标平台页并使用完整依赖检查', run: () => {
-          setScope(issueScope);
-          setSelectedTargets([entry.platform]);
-          props.controller.beginInstallFlow(issuePlugin.pluginId, issueScope);
-          props.controller.setInstallPlatforms([entry.platform]);
-          go({ name: 'installTargets', pluginId: issuePlugin.pluginId });
-        } })),
-        { label: '返回调整目标平台', run: () => {
+        { label: '返回选择使用范围', run: () => {
           setScope(issueScope);
           setSelectedTargets([]);
-          props.controller.beginInstallFlow(issuePlugin.pluginId, issueScope);
+          props.controller.beginInstallFlow(issuePlugin.pluginId);
           go({ name: 'installTargets', pluginId: issuePlugin.pluginId });
         } },
         { label: '查看依赖关系', run: () => go({ name: 'pluginDependencies', pluginId: issuePlugin.pluginId }) },
@@ -9778,10 +9664,6 @@ export function ConsoleAppV4(props: {
     const portableUserConfirmation = review.operationKind === 'portableInstall'
       && snapshot.portableDraft?.scope === 'user';
     const requiresIndependentConfirmation = review.requiresConfirmation || portableUserConfirmation;
-    const installReviewPluginId = pendingReviewIntent?.kind === 'pluginWrite'
-      && pendingReviewIntent.action === 'install'
-      ? pendingReviewIntent.pluginId
-      : review.pluginAction === 'install' ? snapshot.installPlacementDraft?.pluginId : undefined;
     const batchReview = review.operationKind === 'pluginWriteBatch';
     const taskReview = review.operationKind === 'pluginWriteTask';
     const exactProjectSyncReview = batchReview && review.pluginAction === 'sync'
@@ -9915,19 +9797,6 @@ export function ConsoleAppV4(props: {
           run: () => {
             back();
             props.controller.push({ name: 'batchPlacement' });
-            setFocus(0);
-            setScrollOffset(0);
-          },
-        }] : []),
-      ...(installReviewPluginId
-        && (snapshot.installPlacementDraft?.targets.length ?? 0) > 0 ? [{
-          label: '查看/调整依赖位置',
-          description: '当前已自动安排依赖位置；调整后会重新显示操作汇总',
-          run: () => {
-            props.controller.push({
-              name: 'dependencyPlacement',
-              pluginId: installReviewPluginId,
-            });
             setFocus(0);
             setScrollOffset(0);
           },
@@ -10149,17 +10018,6 @@ export function ConsoleAppV4(props: {
       ? [...new Set(review.rootSummary.flatMap((root) => root.targets.map((target) =>
           `${target.platform === 'both' ? 'Codex/Claude Code' : platformLabel(target.platform)}/${scopeLabel(target.scope)}`)))].join('、')
       : undefined;
-    const installDependencyTargets = installReviewPluginId
-      ? snapshot.installPlacementDraft?.targets ?? [] : [];
-    const installDependencyPluginIds = new Set(installDependencyTargets.map((target) => target.pluginId));
-    const reusedDependencyPluginIds = new Set(installDependencyTargets
-      .filter((target) => target.action === 'keep')
-      .map((target) => target.pluginId));
-    const newDependencyCount = [...installDependencyPluginIds]
-      .filter((pluginId) => !reusedDependencyPluginIds.has(pluginId)).length;
-    const widenedDependencyCount = new Set(installDependencyTargets
-      .filter((target) => target.affectsOtherProjects && target.action !== 'keep')
-      .map((target) => target.pluginId)).size;
     if (reviewPageCount > 1) {
       readerNavigation = {
         page: reviewCurrentPage,
@@ -10169,11 +10027,7 @@ export function ConsoleAppV4(props: {
       };
       help = 'PgUp/PgDn 查看全部确认信息 · ↑↓ 移动 · Enter 选择 · Esc 返回';
     }
-    content = <Box flexDirection="column"><ReviewCard title={reviewRootSummary ? `本次插件 · ${reviewRootSummary}` : review.subject.name} meta={reviewRootSummary ? `版本 ${reviewVersionSummary} · 范围 ${reviewRangeSummary || '未知'}` : `${review.subject.sourceLabel ?? ''} ${review.subject.version ?? ''}`} description={showEquivalentCommand ? review.description : undefined}>{review.operationKind === 'pluginWriteTask' && splitTaskReview ? <StaticRow title={`完整请求 ${splitTaskReview.targets.length} 个位置 · 本次${scopeLabel(splitTaskReview.currentScope)} ${splitTaskReview.targets.filter((target) => target.scope === splitTaskReview.currentScope).length} 个`} description={`其余${scopeLabel(splitTaskReview.currentScope === 'user' ? 'project' : 'user')}位置需另行确认；y 复制完整请求`} status="warning" compact /> : null}{showEquivalentCommand ? <Text>等价命令：{review.equivalentCommand}</Text> : null}{portableReview ? <SemanticRows actions={actions} focus={operationConfirmation ? -1 : focus} kind="action" compact offset={reviewActionViewport.offset} limit={reviewActionViewport.limit} /> : null}{showTechnical && review.catalogBinding ? <><StaticRow title={`Catalog：${review.catalogBinding.sourceId} ${review.catalogBinding.catalogVersion} · 当前使用`} meta={`generation ${review.catalogBinding.generationDigestShort}`} status="success" compact /><StaticRow title="操作期间不检查远端 Catalog" status="success" compact /></> : null}{installDependencyPluginIds.size > 0 ? <><StaticRow
-      title={`需要 ${installDependencyPluginIds.size} 个额外插件；${reusedDependencyPluginIds.size} 个复用、${newDependencyCount} 个新增`}
-      status="info" compact /><StaticRow
-      title={widenedDependencyCount > 0 ? `${widenedDependencyCount} 个依赖会扩大到所有项目` : '没有依赖会扩大到所有项目'}
-      status={widenedDependencyCount > 0 ? 'warning' : 'success'} compact /></> : null}{review.requiresConfirmation ? <StaticRow title={review.operationKind === 'catalogStorePrune' ? '! 需要确认删除本次预览的可回收项目' : projectPreApplyConfirmation ? '! 需要确认当前项目同步脚本' : '! 需要确认会影响其他项目的内容'} meta={review.sharedImpact.pluginIds.length > 0 ? `${review.sharedImpact.pluginIds.length} 个插件` : undefined} description={review.sharedImpact.warning} status="warning" compact /> : null}{showTechnical ? technicalChanges : changeGroups}{showTechnical && visibleTechnicalDetails.length > 0 ? <TechnicalDetails>{visibleTechnicalDetails.map((detail, index) => <StaticRow key={`${technicalDetailPage.offset + index}:${detail}`} title={detail} meta={catalogReferenceDetailOffset >= 0 && technicalDetailPage.offset + index >= catalogReferenceDetailOffset ? undefined : index === visibleTechnicalDetails.length - 1 && hiddenTechnicalDetails > 0 ? `另有 ${hiddenTechnicalDetails} 项` : undefined} compact />)}</TechnicalDetails> : null}{reviewPageCount > 1 ? <Pager page={reviewCurrentPage} pageCount={reviewPageCount} columns={size.columns - 6} /> : null}{portableReview ? null : <SemanticRows actions={actions} focus={operationConfirmation ? -1 : focus} kind="action" compact offset={reviewActionViewport.offset} limit={reviewActionViewport.limit} />}{compressedReview || showTechnical ? null : <StaticRow title="技术详情（d）" status="muted" />}</ReviewCard></Box>;
+    content = <Box flexDirection="column"><ReviewCard title={reviewRootSummary ? `本次插件 · ${reviewRootSummary}` : review.subject.name} meta={reviewRootSummary ? `版本 ${reviewVersionSummary} · 范围 ${reviewRangeSummary || '未知'}` : `${review.subject.sourceLabel ?? ''} ${review.subject.version ?? ''}`} description={showEquivalentCommand ? review.description : undefined}>{review.operationKind === 'pluginWriteTask' && splitTaskReview ? <StaticRow title={`完整请求 ${splitTaskReview.targets.length} 个位置 · 本次${scopeLabel(splitTaskReview.currentScope)} ${splitTaskReview.targets.filter((target) => target.scope === splitTaskReview.currentScope).length} 个`} description={`其余${scopeLabel(splitTaskReview.currentScope === 'user' ? 'project' : 'user')}位置需另行确认；y 复制完整请求`} status="warning" compact /> : null}{showEquivalentCommand ? <Text>等价命令：{review.equivalentCommand}</Text> : null}{portableReview ? <SemanticRows actions={actions} focus={operationConfirmation ? -1 : focus} kind="action" compact offset={reviewActionViewport.offset} limit={reviewActionViewport.limit} /> : null}{showTechnical && review.catalogBinding ? <><StaticRow title={`Catalog：${review.catalogBinding.sourceId} ${review.catalogBinding.catalogVersion} · 当前使用`} meta={`generation ${review.catalogBinding.generationDigestShort}`} status="success" compact /><StaticRow title="操作期间不检查远端 Catalog" status="success" compact /></> : null}{review.requiresConfirmation ? <StaticRow title={review.operationKind === 'catalogStorePrune' ? '! 需要确认删除本次预览的可回收项目' : projectPreApplyConfirmation ? '! 需要确认当前项目同步脚本' : '! 需要确认会影响其他项目的内容'} meta={review.sharedImpact.pluginIds.length > 0 ? `${review.sharedImpact.pluginIds.length} 个插件` : undefined} description={review.sharedImpact.warning} status="warning" compact /> : null}{showTechnical ? technicalChanges : changeGroups}{showTechnical && visibleTechnicalDetails.length > 0 ? <TechnicalDetails>{visibleTechnicalDetails.map((detail, index) => <StaticRow key={`${technicalDetailPage.offset + index}:${detail}`} title={detail} meta={catalogReferenceDetailOffset >= 0 && technicalDetailPage.offset + index >= catalogReferenceDetailOffset ? undefined : index === visibleTechnicalDetails.length - 1 && hiddenTechnicalDetails > 0 ? `另有 ${hiddenTechnicalDetails} 项` : undefined} compact />)}</TechnicalDetails> : null}{reviewPageCount > 1 ? <Pager page={reviewCurrentPage} pageCount={reviewPageCount} columns={size.columns - 6} /> : null}{portableReview ? null : <SemanticRows actions={actions} focus={operationConfirmation ? -1 : focus} kind="action" compact offset={reviewActionViewport.offset} limit={reviewActionViewport.limit} />}{compressedReview || showTechnical ? null : <StaticRow title="技术详情（d）" status="muted" />}</ReviewCard></Box>;
     if (pendingReviewIntent?.kind === 'configSaveBatch' || sourceDraft && (pendingReviewIntent?.kind === 'sourceMutation' || pendingReviewIntent?.kind === 'catalogGeneration') && pendingReviewIntent.sourceId === sourceDraft.sourceId) {
       const changesText = pendingReviewIntent.kind === 'configSaveBatch' ? pendingReviewIntent.groups.map((group) =>
         `${configLayerLabel({ profile: group.platform ?? 'common' })}\n${(group.changes ?? []).flatMap((change) => [
@@ -10868,11 +10722,8 @@ export function ConsoleAppV4(props: {
     }] : []), { role: !partial && !blocked ? 'navigation' : undefined,
       label: '返回首页', run: () => requestSessionNavigation('home') }];
     if (snapshot.canResumeInstallDraft) {
-      actions.unshift({ label: '返回修改', run: async () => {
+      actions.unshift({ label: '返回修改', run: () => {
         props.controller.resumeResultDraft();
-        if (props.controller.snapshot.router.current.route.name === 'dependencyPlacement') {
-          await props.controller.prepareInstallDependencyPlacement();
-        }
         setFocus(0);
         setScrollOffset(0);
       } });
@@ -10908,9 +10759,7 @@ export function ConsoleAppV4(props: {
     const resultTargets: ResultTarget[] = configOperation ? resultSummary?.configTargets ?? resultSummary?.targets ?? []
       : resultSummary?.targets ?? [];
     const configDiagnostics = resultSummary?.configDiagnostics ?? [];
-    const permissionRecovery = inventoryRecoveryActions(configDiagnostics.filter(({ code }) =>
-      code === 'permissionRelatedProjectUpdateIncomplete')).flatMap((action) => action.kind === 'manual' ? [action.message] : []);
-    const configInvocationLines = [...permissionRecovery, ...skillInvocationResultLines(configDiagnostics, showTechnical),
+    const configInvocationLines = [...skillInvocationResultLines(configDiagnostics, showTechnical),
       ...deliveryAdvisoryLines(configDiagnostics, showTechnical)];
     const configInvocationRows = configInvocationLines.flatMap((line) => wrapDisplayText(line, size.columns - 6))
       .map((line, index) => <Text key={`config-skill:${index}`} color={tuiTheme.statusColors.warning}>{line}</Text>);
@@ -11507,7 +11356,12 @@ export function ConsoleAppV4(props: {
       }),
       ...(route.platform && route.scope ? (props.controller.getPluginDetailSubject(plugin.pluginId)?.placements
         .filter((entry) => entry.platform === route.platform && entry.scope === route.scope)
-        .map((entry) => `观察 · ${entry.observation === 'unknown' ? '未确认' : '已检查'} · 安装版本 ${entry.installedVersion ?? '未确认'}`)
+        .flatMap((entry) => [
+          `观察 · ${entry.observation === 'unknown' ? '未确认' : '已检查'} · 安装版本 ${entry.installedVersion ?? '未确认'}`,
+          ...(entry.assessment?.deployments ?? []).map((unit) =>
+            `${unit.route} · 包 ${unit.package} · 完整性 ${unit.integrity} · 登记 ${unit.registration}${unit.scopeActivation ? ` · 启用 ${unit.scopeActivation}` : ''}`),
+          ...(entry.assessment ? [`输入 ${entry.assessment.alignment.inputMatch} · 输出 ${entry.assessment.alignment.outputHealth} · 启用 ${entry.assessment.alignment.activationHealth} · 权限 ${entry.assessment.alignment.permissionHealth}`] : []),
+        ])
         ?? []) : []),
     ];
     readingText = technicalFields.join('\n');
@@ -11527,7 +11381,7 @@ export function ConsoleAppV4(props: {
     let unavailable: 'plugin' | 'issue' | 'config' | 'flow' | undefined;
     switch (route.name) {
       case 'pluginPreview': case 'pluginDependencies': case 'pluginDependencyNode': case 'installPlacement':
-      case 'installTargets': case 'uninstallTargets': case 'dependencyPlacement': case 'dependencyPlacementEditor':
+      case 'installTargets': case 'uninstallTargets':
       case 'pluginWriteTask': case 'pluginDetail': case 'pluginContent': case 'pluginMore': case 'platform': case 'pluginTechnical':
       case 'configLayer':
         unavailable = missingPlugin ? 'plugin' : 'flow';

@@ -11,7 +11,7 @@ import {
 } from '../../src/intent/deployment-preferences.js';
 
 // Root platform lists are fixture shorthand for one machine policy. They never
-// create per-scope preferences or dependency placement overrides.
+// create per-scope preferences.
 export interface FixtureIntentState {
   schemaVersion?: number;
   kind?: string;
@@ -20,7 +20,6 @@ export interface FixtureIntentState {
   targets?: readonly AgentId[];
   exclusions?: readonly DeploymentExclusion[];
   agents?: readonly string[];
-  dependencyScopeOverrides?: readonly unknown[];
   managed?: unknown;
 }
 
@@ -28,9 +27,6 @@ const toAgent = (platform: string): AgentId =>
   normalizeAgents([platform === 'claude-code' ? 'claude' : platform])[0]!;
 
 export async function writeIntentFixture(location: IntentLocation, state: FixtureIntentState) {
-  if (state.dependencyScopeOverrides?.length) {
-    throw new Error('Fixture dependencyScopeOverrides was removed. Declare user and project roots to test automatic placement.');
-  }
   const observed = await observePreferences(location);
   if (observed.state === 'invalid' || observed.state === 'unreadable') {
     throw new Error(`Invalid fixture preferences: ${observed.state}`);
@@ -85,6 +81,5 @@ export async function readIntentFixture(location: IntentLocation): Promise<Fixtu
       platforms: policy.targets.filter((target) => !policy.exclusions.some((entry) =>
         entry.plugin === root.pluginId && entry.target === target)),
     })),
-    dependencyScopeOverrides: [],
   };
 }

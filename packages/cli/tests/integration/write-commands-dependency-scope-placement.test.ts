@@ -3,11 +3,13 @@ import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.
 import { describe, beforeEach, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { runRecovery } from '../../src/recovery/coordinator.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
-import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
+import { providerKey } from '../../src/lifecycle/bound-graph.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
+import { resolvePreferencesPath, writePreferences, createEmptyPreferences, observePreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
+import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -372,13 +374,11 @@ describe('five namespaced write commands', () => {
       scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     })).resolves.toMatchObject({
       roots: [{ pluginId: 'official/user-content-tools', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     await expect(readFixtureRequirements({
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     })).resolves.toMatchObject({
       roots: [{ pluginId: 'official/aw-catalog-development', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
 
     const status = await readRecoveryStatus({ cwd: isolation.layout.fixtureCwd, env: isolation.env,
@@ -485,6 +485,32 @@ describe('five namespaced write commands', () => {
     const agentPath = path.join(isolation.env.CODEX_HOME!, 'agents', "aw-official-leaf-leaf-role.toml");
     await expect(fs.pathExists(agentPath)).resolves.toBe(true);
     await fs.remove(agentPath);
+
+    const location = { cwd: isolation.layout.fixtureCwd, env: isolation.env };
+    const confirmationState = () => Promise.all([
+      observeIntent({ ...location, scope: 'user' }),
+      observeIntent({ ...location, scope: 'project' }),
+      observePreferences({ ...location, scope: 'user' }),
+      readCatalogGenerationState(location.env),
+      snapshotRegularTree(location.env.CODEX_HOME!),
+      snapshotRegularTree(path.join(location.cwd, '.codex')),
+    ]);
+    const beforeConfirmation = await confirmationState();
+    const denied = await runPublicLifecycle('sync', ['official/root'], {
+      ...location, cliVersion: '1.0.0', context: 'project',
+    }, runtime);
+    expect(denied).toMatchObject({
+      status: 'blocked',
+      data: {
+        changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' },
+        confirmation: { required: true, provided: false, effects: expect.arrayContaining([expect.objectContaining({
+          actionLevel: 'repair-damaged', impact: 'user-wide',
+          subject: { pluginId: 'official/leaf', target: 'codex', scope: 'user' },
+        })]) },
+      },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
+    });
+    await expect(confirmationState()).resolves.toEqual(beforeConfirmation);
 
     const repairedReceipt = await runRecovery('sync', ['official/root'], {
       cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', context: 'project', yes: true,
@@ -710,7 +736,7 @@ describe('five namespaced write commands', () => {
     }
   });
 
-  it('preserves project roots and local overrides during local uninstall', async () => {
+  it('preserves project roots and user provider declarations during local uninstall', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'intent-prune-source');
     await createDependencyCatalogSnapshotFixture(sourceRoot, [
@@ -733,35 +759,32 @@ describe('five namespaced write commands', () => {
       env: isolation.env,
       nativeCliRunner: defaultNativeRuntime.nativeCliRunner,
     };
-    await expect(installFixturePlugin(['team/first-root'], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      dependencyScopeOverrides: [
-        { pluginId: 'team/first-leaf', platform: 'codex', scope: 'user' },
-        { pluginId: 'team/shared-leaf', platform: 'codex', scope: 'user' },
-      ],
-    }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
-    await expect(installFixturePlugin(['team/second-root'], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      dependencyScopeOverrides: [
-        { pluginId: 'team/second-leaf', platform: 'codex', scope: 'user' },
-        { pluginId: 'team/shared-leaf', platform: 'codex', scope: 'user' },
-      ],
-    }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
+    const userLocation = { scope: 'user' as const, cwd: isolation.layout.fixtureCwd, env: isolation.env };
+    await writeIntentFixture(userLocation, {
+      roots: ['team/first-leaf', 'team/second-leaf', 'team/shared-leaf']
+        .map((pluginId) => ({ pluginId, platforms: ['codex'] })),
+    });
+    const installed = await runRecovery('install', ['team/first-root', 'team/second-root'], {
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, scope: 'project', context: 'project',
+      cliVersion: '1.0.0', targets: ['codex'], yes: true,
+    }, defaultNativeRuntime);
+    expect(installed.ok, JSON.stringify(installed)).toBe(true);
+    for (const name of ['first', 'second']) {
+      expect(installed.finalGraph?.providers.get(providerKey('codex', 'project', `team/${name}-root`))?.edges).toEqual([
+        { kind: 'bound', dependencyPluginId: `team/${name}-leaf`, provider: providerKey('codex', 'user', `team/${name}-leaf`) },
+        { kind: 'bound', dependencyPluginId: 'team/shared-leaf', provider: providerKey('codex', 'user', 'team/shared-leaf') },
+      ]);
+    }
 
     const requirementsBefore = await readFixtureRequirements({ scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env });
+    const userBefore = await observeIntent(userLocation);
     await expect(uninstallWriteCommand(['team/first-root'], {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
     }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
     await expect(readFixtureRequirements({
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     })).resolves.toEqual(requirementsBefore);
-    await expect(readFixtureRequirements({
-      scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
-    })).resolves.toMatchObject({ roots: [] });
+    await expect(observeIntent(userLocation)).resolves.toEqual(userBefore);
 
     await expect(uninstallWriteCommand(['team/second-root'], {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
@@ -769,6 +792,7 @@ describe('five namespaced write commands', () => {
     await expect(readFixtureRequirements({
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     })).resolves.toEqual(requirementsBefore);
+    await expect(observeIntent(userLocation)).resolves.toEqual(userBefore);
   });
 
   it('reconciles Codex AW extensions from component-specific live evidence', async () => {
@@ -851,10 +875,13 @@ describe('five namespaced write commands', () => {
       await expect(installFixturePlugin(['team/leaf'], {
         cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'user',
       }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
-      await expect(installFixturePlugin(['team/root'], {
-        cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
-        dependencyScopeOverrides: [{ pluginId: 'team/leaf', platform: 'codex', scope: 'user' }],
-      }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
+      const installed = await runRecovery('install', ['team/root'], {
+        cwd: isolation.layout.fixtureCwd, env: isolation.env, scope: 'project', context: 'project',
+        cliVersion: '1.0.0', targets: ['codex'], yes: true,
+      }, defaultNativeRuntime);
+      expect(installed.ok, JSON.stringify(installed)).toBe(true);
+      expect(installed.finalGraph?.providers.get(providerKey('codex', 'project', 'team/root'))?.edges)
+        .toContainEqual({ kind: 'bound', dependencyPluginId: 'team/leaf', provider: providerKey('codex', 'user', 'team/leaf') });
       const projectIntentPath = path.join(isolation.layout.fixtureCwd, '.agent-workflows', 'plugin-intents.json');
       const projectConfigPath = path.join(isolation.layout.fixtureCwd, '.codex', 'config.toml');
       const [projectIntentBefore, projectConfigBefore] = await Promise.all([

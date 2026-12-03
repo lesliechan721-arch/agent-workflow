@@ -63,11 +63,17 @@ afterEach(async () => {
   setTuiControllerRuntimeTestHooksForTests(undefined);
   setCatalogSourcesBackupBeforeOpenHookForTests(undefined);
   cleanup();
-  await Promise.all([...activeControllers].map(async (controller) => {
-    await controller.cancelAndWaitForReads();
-    controller.dispose();
-  }));
+  const controllers = [...activeControllers];
   activeControllers.clear();
+  const drained = await Promise.allSettled(controllers.map(async (controller) => {
+    try {
+      await controller.cancelAndWaitForReads();
+    } finally {
+      controller.dispose();
+    }
+  }));
+  const failed = drained.find((result) => result.status === 'rejected');
+  if (failed?.status === 'rejected') throw failed.reason;
 });
 
 async function nextTurn(count = 1): Promise<void> {

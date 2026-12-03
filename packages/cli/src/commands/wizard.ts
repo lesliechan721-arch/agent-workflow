@@ -1,6 +1,6 @@
 import type { PlatformSelection, PluginConfigSchemaField, Scope } from '../types.js';
 import { createRebuildProgressFeed } from '../output/rebuild-progress.js';
-import type { LiveConsoleItem, StatusScopedTarget } from './status-v6.js';
+import type { LiveConsoleItem, StatusScopedTarget } from '../tui/status-projection.js';
 import {
   type CliExecutionContext,
   type CommandReporter,

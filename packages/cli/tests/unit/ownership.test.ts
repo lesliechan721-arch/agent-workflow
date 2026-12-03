@@ -780,13 +780,13 @@ describe('ownership inspection and cleanup', () => {
   });
 
   it.each([
-    ['missing marker', async (skillRoot: string) => {
+    ['missing marker', false, async (skillRoot: string) => {
       await fs.outputFile(path.join(skillRoot, 'SKILL.md'), '# damaged\n');
     }],
-    ['damaged marker', async (skillRoot: string) => {
+    ['damaged marker', true, async (skillRoot: string) => {
       await fs.outputFile(path.join(skillRoot, SKILL_OWNER_MARKER), '{invalid\n');
     }],
-  ])('force cleans an exact exclusive directory with %s through quarantine', async (_label, arrange) => {
+  ] as const)('requires an identifiable owner record before forced directory cleanup (%s)', async (_label, removable, arrange) => {
     const root = await makeTempRoot();
     const allowedRoot = path.join(root, 'skills');
     const skillRoot = path.join(allowedRoot, 'review');
@@ -802,8 +802,8 @@ describe('ownership inspection and cleanup', () => {
     await expect(cleanupOwnedComponents({
       components: [component],
       forceExclusive: true,
-    })).resolves.toMatchObject({ removed: [skillRoot], residual: [], quarantined: [] });
-    await expect(fs.pathExists(skillRoot)).resolves.toBe(false);
+    })).resolves.toMatchObject({ removed: removable ? [skillRoot] : [], residual: removable ? [] : [skillRoot], quarantined: [] });
+    await expect(fs.pathExists(skillRoot)).resolves.toBe(!removable);
   });
 
   it('force cleanup preserves foreign owners and unsafe exact paths', async () => {

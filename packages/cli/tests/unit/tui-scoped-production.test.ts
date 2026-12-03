@@ -11,8 +11,8 @@ import { SessionHost } from '../../src/tui/session-host.js';
 import { createRebuildProgressFeed } from '../../src/output/rebuild-progress.js';
 import { addRoot, observeIntent, removeRoot } from '../../src/intent/intent-store.js';
 import { observePreferences, writePreferences } from '../../src/intent/deployment-preferences.js';
-import * as recoveryCoordinator from '../../src/recovery/coordinator.js';
-import { executeRecovery, prepareRecovery } from '../../src/recovery/coordinator.js';
+import * as scopedDelivery from '../../src/lifecycle/scoped-delivery.js';
+import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { CatalogPreparationReadScope } from '../../src/utils/catalog-operation-context.js';
 import { syncCatalogSourceGeneration, type CatalogGenerationServiceRuntime } from '../../src/utils/catalog-generation-service.js';
@@ -483,7 +483,6 @@ describe('scoped TUI production reads', () => {
           demand: { plugins: [expect.objectContaining({ manifest: expect.objectContaining({ version: '2.0.0' }) })] },
           receipt: { requestedTargets: [
             expect.objectContaining({ pluginId: 'local/demo', agent: 'generic', scope: 'user' }),
-            expect.objectContaining({ pluginId: 'local/demo', agent: 'generic', scope: 'project' }),
           ] },
         } });
       } finally { await controller.discardScopedPlan(review); }
@@ -799,8 +798,8 @@ describe('scoped TUI production reads', () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     let refresh = false;
-    const refreshPreviews = recoveryCoordinator.refreshRecoveryNativePreviews;
-    vi.spyOn(recoveryCoordinator, 'refreshRecoveryNativePreviews').mockImplementation(async (...args) => {
+    const refreshPreviews = scopedDelivery.refreshRecoveryNativePreviews;
+    vi.spyOn(scopedDelivery, 'refreshRecoveryNativePreviews').mockImplementation(async (...args) => {
       refresh = true;
       // With unchanged evidence a multi-scope seal can now be reprojected
       // without another adapter call. Exercise the required fresh read after

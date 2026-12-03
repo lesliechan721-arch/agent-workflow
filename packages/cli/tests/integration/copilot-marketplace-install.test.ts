@@ -12,8 +12,13 @@ import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 // Test Value Gate: a local marketplace exposes its other live entries before
-// their packages are published. The batch must still register both roots.
-it.each(['user', 'project'] as const)('installs two Copilot %s roots despite the second appearing early in the native list', async (scope) => {
+// their packages are published. Both roots must still be registered. A Project
+// consumer of an inherited package must report its actual User recovery scope.
+it.each([
+  { scope: 'user', inherited: false },
+  { scope: 'project', inherited: false },
+  { scope: 'project', inherited: true },
+] as const)('installs two Copilot roots with live marketplace entries ($scope, inherited: $inherited)', async ({ scope, inherited }) => {
   installNativeTestDiscovery({ platforms: ['copilot'], executable: process.execPath });
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = layout.fixtureCwd;
@@ -38,7 +43,7 @@ it.each(['user', 'project'] as const)('installs two Copilot %s roots despite the
     sources: [{ id: 'team', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
   await setTargets({ cwd, env, scope: 'user' }, ['copilot']);
 
-  let market: { root: string; name: string; entries: { name: string; version: string }[] } | undefined;
+  let market: { root: string; name: string } | undefined;
   const installed: string[] = [];
   let observedUnpublishedSibling = false;
   const readSettings = async (file: string) => await fs.pathExists(file) ? await fs.readJson(file) : {};
@@ -48,7 +53,10 @@ it.each(['user', 'project'] as const)('installs two Copilot %s roots despite the
       value = market ? [{ name: market.name, source: `Local: ${market.root}` }] : [];
     } else if (args.join(' ') === 'plugin list --json') {
       if (market) {
-        const { root, name, entries } = market;
+        const { root, name } = market;
+        const { plugins: entries } = await fs.readJson(path.join(root, '.github', 'plugin', 'marketplace.json')) as {
+          plugins: Array<{ name: string; version: string }>;
+        };
         const user = await readSettings(userSettings);
         const project = observedCwd === cwd ? await readSettings(projectSettings) : {};
         value = await Promise.all(entries.map(async (entry) => {
@@ -62,8 +70,8 @@ it.each(['user', 'project'] as const)('installs two Copilot %s roots despite the
     } else if (args.slice(0, 3).join(' ') === 'plugin marketplace add') {
       expect(market).toBeUndefined();
       const root = args[3]!;
-      const manifest = await fs.readJson(path.join(root, '.github', 'plugin', 'marketplace.json'));
-      market = { root, name: manifest.name, entries: manifest.plugins.map(({ name, version }: { name: string; version: string }) => ({ name, version })) };
+      const { name } = await fs.readJson(path.join(root, '.github', 'plugin', 'marketplace.json'));
+      market = { root, name };
     } else if (args.slice(0, 2).join(' ') === 'plugin install') {
       const [name, marketplace] = args[2]!.split('@');
       expect(marketplace).toBe(market!.name);
@@ -72,26 +80,51 @@ it.each(['user', 'project'] as const)('installs two Copilot %s roots despite the
     } else throw new Error(`Unexpected Copilot request ${args.join(' ')}`);
     return { exitCode: 0, stdout: JSON.stringify(value), stderr: '' };
   };
-  const run = async (...args: string[]) => {
-    const result = await runCliEntry(['plugin', ...args, '--context', scope, '--json'], { cwd, env, nativeCliRunner, interactive: false });
+  const invoke = (context: 'user' | 'project', ...args: string[]) =>
+    runCliEntry(['plugin', ...args, '--context', context, '--json'], { cwd, env, nativeCliRunner, interactive: false });
+  const run = async (context: 'user' | 'project', ...args: string[]) => {
+    const result = await invoke(context, ...args);
     expect(result.exitCode, result.stdout + result.stderr).toBe(0);
     return result.parseJsonStdout();
   };
-  const satisfied = (name: string, roleCount: number) => expect.objectContaining({ pluginId: `team/${name}`, target: 'copilot', scope,
-    content: 'satisfied', satisfaction: 'installed', installedComponentCount: roleCount });
-  await expect(run('install', ...ids, '--scope', scope, '--target', 'copilot', '--yes')).resolves.toMatchObject({ status: 'success', data: {
-    remainingTargets: [], targetResults: plugins.map(({ name, roles }) => satisfied(name, roles.length)),
+  const deployment = (roles: string[]) => expect.objectContaining({
+    installedComponents: roles.map((role) => expect.objectContaining({ id: `agent:${role}`, presence: 'present' })),
+  });
+  const applied = (context: 'user' | 'project', units: typeof plugins) => ({ status: 'success', data: {
+    remainingTargets: [], nodeResults: units.map(({ name, roles }) => ({
+      pluginId: `team/${name}`, target: 'copilot', scope: context, execution: 'applied',
+      postAssessment: { alignment: { outputHealth: 'intact' }, deployments: [deployment(roles)] },
+    })),
   } });
-  expect(observedUnpublishedSibling).toBe(true);
+  const install = (context: 'user' | 'project', selected: string[]) => run(context, 'install', ...selected, '--scope', context, '--target', 'copilot', '--yes');
+  if (inherited) {
+    await expect(install('user', ids.slice(0, 1))).resolves.toMatchObject(applied('user', plugins.slice(0, 1)));
+    await expect(install('project', ids.slice(1))).resolves.toMatchObject(applied('project', plugins.slice(1)));
+  } else await expect(install(scope, ids)).resolves.toMatchObject(applied(scope, plugins));
+  if (!inherited) expect(observedUnpublishedSibling).toBe(true);
   expect(installed).toEqual(plugins.map(({ name }) => name));
   for (const { name, roles } of plugins) for (const role of roles) {
     expect(await fs.readFile(path.join(market!.root, 'plugins', name, 'com.github.copilot', 'agents', `aw-team-${name}-${role}.agent.md`), 'utf8'))
       .toContain(prompt(role));
   }
-  expect(await run('status')).toMatchObject({ status: 'success', data: { allSatisfied: true, inSync: true,
+  expect(await run(scope, 'status')).toMatchObject({ status: 'success', data: { allSatisfied: true, inSync: true,
     inventory: expect.arrayContaining(plugins.map(({ name, roles }) => expect.objectContaining({ pluginId: `team/${name}`,
-      targetResults: [satisfied(name, roles.length)] }))),
+      targetResults: [expect.objectContaining({ target: 'copilot', requirementScope: inherited && name === 'helper' ? 'user' : scope, summary: 'ready',
+        own: expect.objectContaining({ deployments: [deployment(roles)] }),
+      })] }))),
   } });
-  expect(await run('sync', '--yes')).toMatchObject({ status: 'success', data: { changes: { outputs: 'none' }, remainingTargets: [] } });
+  expect(await run(scope, 'sync', '--yes')).toMatchObject({ status: 'success', data: { changes: { outputs: 'none' }, remainingTargets: [] } });
   expect(installed).toEqual(plugins.map(({ name }) => name));
+
+  if (inherited) {
+    await fs.remove(path.join(market!.root, 'plugins', 'helper'));
+    const result = await invoke('project', 'status', 'team/review');
+    expect(result.parseJsonStdout()).toMatchObject({
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'platformPackageMissing',
+        subject: { pluginId: 'team/helper', target: 'copilot', scope: 'user' } })]),
+      data: { inventory: [{ targetResults: [{ dependencies: [{ pluginId: 'team/helper', providerScope: 'user',
+        assessment: { alignment: { outputHealth: 'missing' } },
+      }] }] }] },
+    });
+  }
 });

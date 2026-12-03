@@ -147,6 +147,7 @@ class DependencyControllerStub {
       progress: { messages: [] },
       progressTargets: [],
       viewModel: { plugins: this.plugins, dependencyOverviews: this.dependencies },
+      scopedInventories: {},
     } as unknown as TuiControllerSnapshot;
   }
 

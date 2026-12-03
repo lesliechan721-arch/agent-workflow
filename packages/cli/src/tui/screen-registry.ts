@@ -67,9 +67,8 @@ const plugin = <Name extends TuiRouteName>(route: NamedRoute<Name>, state: Route
     ? route
     : { name: 'pluginList', mode: route.name === 'pluginPreview'
       || route.name === 'pluginDependencies' || route.name === 'installPlacement'
-      || route.name === 'installTargets' || route.name === 'dependencyPlacement'
-      || route.name === 'uninstallTargets'
-      || route.name === 'dependencyPlacementEditor' ? 'browse' : 'installed' };
+      || route.name === 'installTargets'
+      || route.name === 'uninstallTargets' ? 'browse' : 'installed' };
 const pluginDetail = (route: NamedRoute<'pluginPreview'>, state: RouteEntityState): TuiRoute =>
   state.hasPlugin(route.pluginId)
     ? { name: 'pluginDetail', pluginId: route.pluginId }
@@ -204,10 +203,6 @@ export const TUI_ROUTE_DEFINITIONS = {
     route.view === 'blocked' ? 'D16'
       : controller.getPluginOverview(route.pluginId)?.dependencySummary?.totalCount ? 'D04' : 'P06' },
   uninstallTargets: { entity: 'plugin', rendererFamily: 'plugin', keymap: 'menu', normalize: plugin, screenId: fixed('P19') },
-  dependencyPlacement: { entity: 'plugin', rendererFamily: 'dependency', keymap: 'menu', normalize: plugin, screenId: fixed('D03') },
-  dependencyPlacementEditor: { entity: 'plugin', rendererFamily: 'dependency', keymap: 'menu', normalize: (route, state) =>
-    state.hasPlugin(route.pluginId) && state.hasPlugin(route.dependencyPluginId)
-      ? route : { name: 'pluginList', mode: 'browse' }, screenId: fixed('D04') },
   pluginDetail: { entity: 'plugin', rendererFamily: 'plugin', keymap: 'menu', normalize: plugin, screenId: (route, { controller }) =>
     controller.getPluginOverview(route.pluginId)?.dependencySummary?.totalCount ? 'D09' : 'P13' },
   pluginContent: { entity: 'plugin', rendererFamily: 'plugin', keymap: 'menu', normalize: plugin, screenId: fixed('P04') },

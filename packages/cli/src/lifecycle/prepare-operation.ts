@@ -1,0 +1,1168 @@
+import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
+import { indexProviderSteps, projectRecoveryActionGraph } from './action-planner.js';
+import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, providerKey } from './bound-graph.js';
+import { platformPlacementPolicy } from './platform-policy.js';
+import { evaluateObservedStatus } from './status-evaluator.js';
+import { isPermissionHost } from '../platforms/host-permission-policy.js';
+import { resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
+import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
+import type { PlatformName, Scope } from '../types.js';
+import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
+import { finalizePreparedPlatformRebuildSession } from '../commands/rebuild-integration.js';
+import { preparePortableCommandWithdrawal } from '../commands/lifecycle-command-package.js';
+import { addRequirements } from '../commands/intent-command.js';
+import { createEmptyIntent, calculateIntentDigest, removeIntentRoot, type PluginIntent } from '../intent/intent-codec.js';
+import type { IntentObservation } from '../intent/intent-store.js';
+import { normalizeAgents } from '../intent/deployment-preferences.js';
+import type { AgentId } from '../intent/deployment-preferences.js';
+import { createNativeObservationBatch, withNativeObservationBatch } from '../platforms/inspection-query.js';
+import type { NativeObservationBatch } from '../platforms/inspection-query.js';
+import { createScopeContext } from '../intent/scope-context.js';
+import { LockedPreparedExecution, sealExecutionGraph } from './locked-preparation.js';
+import { advanceAwHomeMutationEpoch, isActiveAwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { getDefaultNativeCliRunner } from '../utils/native-cli.js';
+import { analyzeCodexSurface } from '../utils/codex-surface-analysis.js';
+import { CatalogPreparationReadScope, selectCatalogOperationContext } from '../utils/catalog-operation-context.js';
+import { readCatalogGenerationState } from '../utils/catalog-generation-state.js';
+import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
+import { parsePluginId } from '../utils/multi-source-catalog.js';
+import { readDemand } from '../recovery/demand.js';
+import type { DemandSnapshot } from '../recovery/demand.js';
+import { hasSharedUserPackage } from '../platforms/layout.js';
+import { preparePortableRecovery } from '../portable/recovery.js';
+import type { PortablePreparation } from '../portable/recovery.js';
+import {
+  isInstalledSkillProvider,
+  projectJointDemand,
+  deriveSharedReferenceView,
+  indexJointDependencies,
+} from '../recovery/joint-demand.js';
+import type { DemandContribution, JointDemandSnapshot, JointDemandPlan, JointPlacement } from '../recovery/joint-demand.js';
+import { readRecoveryPlanningStatus, readRecoveryStatus } from './world-observer.js';
+import type { RecoveryStatus } from './world-observer.js';
+import { retriesFromRequestedRoots } from '../recovery/receipt.js';
+import type { RecoveryReceipt, RecoveryDiagnostic, RecoveryTarget } from '../recovery/receipt.js';
+import {
+  createInstallPhaseBarrier,
+  installConcurrencyLimits,
+  limitInstallNativeRunner,
+  mapInstallReads,
+} from '../recovery/install-concurrency.js';
+import { recoveryInterruptionCode } from '../recovery/interruption.js';
+import { resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js';
+import { isInstallConfigBlocked } from '../utils/plugin-config-diagnostics.js';
+import type {
+  RecoveryCommand,
+  RecoveryPreparationReads,
+  RecoveryOptions,
+  RecoveryPlan,
+  JointRecoveryState,
+} from './operation-types.js';
+import { errorCode, refreshRecoveryNativePreviews, checkFootprints, prepareScopedRecovery } from './scoped-delivery.js';
+import { describeRecoveryPlan } from './operation.js';
+import {
+  diagnostic,
+  intentReceipt,
+  isInstallBatch,
+  observationEvidence,
+  snapshotEvidence,
+  targetKey,
+  mergeReceipts,
+  readJointPreparation,
+} from './operation-evidence.js';
+
+function usesSharedProvider(target: AgentId): boolean {
+  return platformPlacementPolicy(target).projectInheritance !== 'declared-or-present-static-skills';
+}
+function asObservation(value: PluginIntent): IntentObservation {
+  const rawBytes = Buffer.from(JSON.stringify(value));
+  return { state: 'valid', value, digest: calculateIntentDigest(value), rawDigest: calculateIntentDigest(value), rawBytes };
+}
+/** Include only the existing outputs selected for config apply in its temporary requirement graph. */
+export async function projectExistingOutputDemand(snapshot: JointDemandSnapshot,
+  installed: readonly Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>[],
+  options: Pick<RecoveryOptions, 'cwd' | 'env' | 'signal'> & { catalogReadScope?: CatalogPreparationReadScope }): Promise<JointDemandSnapshot> {
+  if (!installed.length) return snapshot;
+  const generations = await readCatalogGenerationState(options.env);
+  for (const scope of snapshot.context.scopes) {
+    const sourceDemand = scope === 'user' ? snapshot.user : snapshot.project!;
+    if (sourceDemand.intent.state !== 'valid' && sourceDemand.intent.state !== 'absent') continue;
+    const original = sourceDemand.intent.state === 'valid' ? sourceDemand.intent.value : createEmptyIntent();
+    const value = structuredClone(original);
+    for (const item of installed.filter((item) => item.scope === scope)) {
+      if (value.roots.some((root) => root.pluginId === item.pluginId)) continue;
+      const sourceId = parsePluginId(item.pluginId).sourceId!;
+      const identity = original.sources[sourceId]?.logicalIdentity ?? generations.sources[sourceId]?.active?.logicalIdentity;
+      if (!identity) continue;
+      value.sources[sourceId] = { logicalIdentity: identity };
+      value.roots.push({ pluginId: item.pluginId });
+    }
+    if (value.roots.length !== original.roots.length) {
+      snapshot = { ...snapshot, [scope]: await readDemand({ ...options, preferences: undefined, scope, intent: asObservation(value) }) };
+    }
+  }
+  const preferences = snapshot.preferences;
+  const observedAgents = installed.flatMap((item) => item.agent ? [item.agent] : []);
+  if (preferences && observedAgents.some((agent) => !preferences.targets.includes(agent))) {
+    snapshot = { ...snapshot, preferences: { ...preferences, targets: normalizeAgents([...preferences.targets, ...observedAgents]) } };
+  }
+  return snapshot;
+}
+
+function matchesExactContribution(placement: JointPlacement, contribution: DemandContribution,
+  exact: NonNullable<RecoveryOptions['exactTargets']>[number], reaches: ReturnType<typeof indexJointDependencies>['reaches']): boolean {
+  return placement.target === exact.agent && contribution.scope === exact.scope
+    && reaches(contribution.root, exact.pluginId) && reaches(exact.pluginId, placement.pluginId);
+}
+/** Select saved config consumers from the current locked status. The regular
+ * contribution filter still expands every selected consumer's execution providers. */
+function selectPublishedConfigTargets(demand: JointDemandPlan, status: RecoveryStatus, requested: string[], targets: AgentId[],
+  dependencies: ReturnType<typeof indexJointDependencies>): RecoveryOptions['exactTargets'] {
+  if (!demand.complete || !status.ok || !status.coverage.native || !status.inventory) return;
+  const existing = new Set(status.existingTargets?.map(targetKey));
+  const observed = new Map(status.observedTargets?.map((item) => [targetKey(item), item]));
+  const selected = demand.placements.filter((item) => requested.includes(item.pluginId) && targets.includes(item.target));
+  const consumers = new Set(selected);
+  const dirty: Array<NonNullable<RecoveryOptions['exactTargets']>[number]> = [];
+  let clean = false;
+  let inputOrOutputDrift = false;
+  for (const item of selected) {
+    if (item.target === 'generic') return;
+    const scopes = [...new Set(item.contributions.map((entry) => entry.scope))];
+    const positions = scopes.map((scope) => ({ pluginId: item.pluginId, agent: item.target, scope }));
+    const statuses = positions.map((position) => observed.get(targetKey(position)));
+    if (positions.some((position) => !existing.has(targetKey(position))) || statuses.some((target) =>
+      !target || target.delivery?.kind !== 'native' || !target.deploymentObservations?.length || target.blockers.length
+      || target.content !== 'satisfied' && target.content !== 'drifted')) return;
+    // A provider outside the candidate set can still block a seemingly healthy consumer.
+    for (const provider of dependencies.providers(item)) {
+      if (consumers.has(provider)) continue;
+      for (const scope of new Set(provider.contributions.map((entry) => entry.scope))) {
+        const key = targetKey({ pluginId: provider.pluginId, agent: provider.target, scope });
+        const state = observed.get(key);
+        if (!existing.has(key) || state?.observation !== 'verified' || state.content !== 'satisfied' || state.blockers.length) return;
+      }
+    }
+    const policy = resolveInvocationPolicy(item.plugin.manifest, item.target, item.pluginId);
+    const requiresPermissionReview = positions.some((position) => selectPlatformInvocationPolicy(policy,
+      { pluginId: item.pluginId, target: item.target, scope: position.scope }, null).inactivePermissions.length > 0);
+    const drifted = statuses.some((target) => target?.content === 'drifted');
+    inputOrOutputDrift ||= drifted;
+    if (drifted || requiresPermissionReview || statuses.some((target) => target?.observation !== 'verified')) {
+      dirty.push(...positions);
+    } else clean = true;
+  }
+  // Keep the ordinary no-op receipt when there is no work to narrow.
+  return clean && inputOrOutputDrift ? dirty : undefined;
+}
+/** Complete requirements determine placement before execution selectors are applied. */
+export async function prepareJointRecovery(command: RecoveryCommand, selectors: readonly string[],
+  options: RecoveryOptions, runtime: RebuildCommandRuntime,
+  preparation?: Awaited<ReturnType<typeof readJointPreparation>>): Promise<RecoveryPlan> {
+  const originalRunner = runtime.nativeCliRunner ?? getDefaultNativeCliRunner();
+  runtime = { ...runtime, invocationCwd: runtime.invocationCwd ?? options.cwd, ...(isInstallBatch(command) ? { nativeCliRunner: limitInstallNativeRunner(originalRunner) } : {}),
+    preparedArtifactRenderResults: runtime.preparedArtifactRenderResults ?? new Map() };
+  const locked = runtime.prepareLockedExecution === true && runtime.awHomeMutationToken !== undefined && isInstallBatch(command);
+  const reads = preparation ?? await readJointPreparation(options, locked, runtime.catalogReadScope, runtime.awHomeMutationToken);
+  const { snapshot, catalogReadScope } = reads;
+  options = reads.options;
+  const read = (nativeObservationBatch?: NativeObservationBatch) => prepareJointRecoveryInSession(
+    command, selectors, options, runtime, snapshot, { catalogReadScope, nativeObservationBatch });
+  let plan: RecoveryPlan;
+  if (locked) {
+    const token = runtime.awHomeMutationToken!;
+    const batch = createNativeObservationBatch({ phase: 'locked-execution', runner: runtime.nativeCliRunner,
+      codexExactCwd: snapshot.context.projectRoot ?? options.cwd,
+      signal: options.signal, onInvalidate: (impact) => advanceAwHomeMutationEpoch(token, impact === 'all' ? 'inputs' : 'outputs') });
+    const owner = new LockedPreparedExecution(token, batch);
+    try {
+      plan = await read(batch);
+      owner.bind(plan, JSON.stringify(describeRecoveryPlan(plan)));
+    } catch (error) { await batch.dispose(); throw error; }
+  } else {
+    plan = await withNativeObservationBatch({ phase: preparation ? 'locked-execution' : 'unlocked-preview',
+      runner: runtime.nativeCliRunner, codexExactCwd: snapshot.context.projectRoot ?? options.cwd, signal: options.signal }, read);
+  }
+  plan.joint!.originalNativeRunner = originalRunner;
+  return plan;
+}
+
+async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors: readonly string[],
+  { checkInstallCatalog, ...options }: RecoveryOptions, runtime: RebuildCommandRuntime, snapshot: JointDemandSnapshot,
+  { catalogReadScope, nativeObservationBatch }: RecoveryPreparationReads): Promise<RecoveryPlan> {
+  // Status observes saved requirements, before projecting proposed declarations.
+  // Reuse them only within this preparation; execution reads them again under the lock.
+  const savedDemand = snapshot;
+  const savedIntent = (scope: Scope) => (scope === 'project' ? savedDemand.project! : savedDemand.user).intent;
+  const initialNativeReads = { nativeCliRunner: nativeObservationBatch?.runner ?? runtime.nativeCliRunner,
+    nativeObservationBatch, nativeObservationExactCwd: snapshot.context.projectRoot ?? options.cwd };
+  const directSingleSelector = command === 'sync' && selectors.length === 1 && runtime.directCli
+    && runtime.prepareLockedExecution && runtime.awHomeMutationToken && nativeObservationBatch?.phase === 'locked-execution'
+    && !options.all && !options.existingOnly && !options.exactTargets && !options.retireUnselectedTargets && !options.preferences
+    ? selectors[0] : undefined;
+  const readPlanningStatus = (forDemand: JointDemandSnapshot) => {
+    const statusOptions = { ...options, catalogReadScope, ...initialNativeReads, targets: undefined };
+    return directSingleSelector === undefined ? readRecoveryStatus(statusOptions, forDemand)
+      : readRecoveryPlanningStatus(statusOptions, forDemand, directSingleSelector);
+  };
+  let observedStatus: RecoveryStatus | undefined;
+  const evidence = snapshotEvidence(snapshot);
+  const scope = options.scope ?? snapshot.context.context;
+  if (options.exactTargets && command !== 'uninstall') {
+    options = { ...options, exactTargets: options.exactTargets.map((entry) => ({ ...entry, scope: entry.scope ?? scope })) };
+  }
+  const observedIntent = savedIntent(scope);
+  let existingOutputTargets: JointRecoveryState['existingOutputTargets'];
+  if (options.existingOnly) {
+    // Existing owned deployments can be refreshed without converting them into declarations.
+    observedStatus = await readRecoveryStatus({ ...options, catalogReadScope, ...initialNativeReads }, savedDemand);
+    const installed = (observedStatus.existingTargets ?? []).filter((item) => selectors.some((selector) => selector === item.pluginId
+        || !selector.includes('/') && parsePluginId(item.pluginId).pluginName === selector)
+      && (!options.targets || options.targets.includes(item.agent)))
+      .map(({ pluginId, agent, scope }) => ({ pluginId, agent, scope }));
+    const projected = await projectExistingOutputDemand(snapshot, installed, { ...options, catalogReadScope });
+    if (projected !== snapshot) existingOutputTargets = installed;
+    snapshot = projected;
+  }
+  if (command === 'uninstall') observedStatus = await readPlanningStatus(savedDemand);
+  const previous = command === 'uninstall' && observedStatus?.boundGraph
+    ? projectJointDemand(observedStatus.boundGraph) : undefined;
+  const previousPlugins = [...new Map([...(snapshot.user.plugins), ...(snapshot.project?.plugins ?? [])]
+    .map((plugin) => [plugin.pluginId!, plugin])).values()];
+  const pluginById = new Map(previousPlugins.map((plugin) => [plugin.pluginId, plugin]));
+  const dependencyClosures = new Map<string, string[] | null>();
+  const dependencies = (pluginId: string): string[] | null => {
+    if (!dependencyClosures.has(pluginId)) {
+      try {
+        const parsed = parsePluginId(pluginId);
+        const reachable = new Set([pluginId]);
+        for (const id of reachable) {
+          for (const dependency of pluginById.get(id)?.manifest.dependencies ?? []) reachable.add(`${parsed.sourceId}/${dependency}`);
+        }
+        const closure = resolvePluginMetaDependencyClosure(previousPlugins.filter((plugin) => reachable.has(plugin.pluginId!)), [parsed.pluginName]);
+        dependencyClosures.set(pluginId, closure.filter((plugin) => plugin.pluginId !== pluginId).map((plugin) => plugin.pluginId!));
+      } catch { dependencyClosures.set(pluginId, null); }
+    }
+    return dependencyClosures.get(pluginId)!;
+  };
+  const original = scope === 'project' ? snapshot.project! : snapshot.user;
+  const errors: RecoveryDiagnostic[] = [];
+  let declaration: JointRecoveryState['declaration'];
+  let requested = [...selectors];
+  if (command === 'install') {
+    if (!snapshot.preferences?.targets.length) errors.push(diagnostic('targetsNotConfigured', '请先配置本机 Agent，再安装插件。'));
+    else {
+      const proposed = await addRequirements({ ...options, catalogReadScope, scope, selectors, token: runtime.awHomeMutationToken, dryRun: true, installSelectors: true });
+      options.signal?.throwIfAborted();
+      errors.push(...proposed.errors);
+      if (proposed.state && !proposed.errors.length) {
+        requested = proposed.roots;
+        if (proposed.changed) declaration = { scope, value: proposed.state };
+        const demand = await readDemand({ ...options, catalogReadScope, preferences: undefined, scope,
+          intent: proposed.changed ? asObservation(proposed.state) : observedIntent });
+        checkInstallCatalog?.(demand.catalogOperationContext, requested);
+        snapshot = { ...snapshot, [scope]: demand };
+      } else if (checkInstallCatalog && catalogReadScope
+        && proposed.errors.some((error) => ['sourceMissing', 'sourceActiveUnavailable', 'pluginUnavailable', 'sourceIdentityConflict'].includes(error.code))) {
+        // The same error on the accepted generation remains an ordinary planner diagnostic.
+        const configSnapshot = await readCatalogSourcesConfigSnapshot(options.env);
+        const requestedSources = new Set(proposed.roots.map((root) => parsePluginId(root).sourceId));
+        const sourceIds = configSnapshot.config.sources.map((source) => source.id)
+          .filter((id) => requestedSources.has(id) || requestedSources.has(undefined));
+        checkInstallCatalog(await catalogReadScope.resolve({ configSnapshot, sourceIds }), proposed.roots);
+      }
+    }
+  } else if (command === 'uninstall') {
+    const selectable = [...new Set([...(original.roots ?? []).map((root) => root.pluginId),
+      ...previous!.placements.filter((placement) => placement.scope === scope).map((placement) => placement.pluginId)])];
+    requested = selectors.flatMap((selector) => {
+      const parsed = parsePluginId(selector);
+      const matches = selectable.filter((id) => parsed.sourceId ? id === selector : parsePluginId(id).pluginName === parsed.pluginName);
+      if (matches.length !== 1) errors.push(diagnostic('pluginIntentRootMissing'));
+      return matches.length === 1 ? matches : [selector];
+    });
+    try {
+      const sourceIds = new Set(requested.map((id) => parsePluginId(id).sourceId!));
+      for (const sourceId of sourceIds) {
+        const source = original.catalogOperationContext?.catalog.sources.find((entry) => entry.sourceId === sourceId)?.resolution;
+        if (!source) throw new Error('sourceActiveUnavailable');
+        await CatalogPreparationReadScope.validateEntries(catalogReadScope, source);
+      }
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      errors.push(diagnostic('catalogSnapshotInvalid', '来源快照无法完整验证，未修改声明或输出。'));
+    }
+    if (original.intent.state !== 'valid' && original.intent.state !== 'absent') errors.push(diagnostic('pluginIntentStateInvalid'));
+    else {
+      let value = original.intent.state === 'valid' ? original.intent.value : createEmptyIntent();
+      for (const pluginId of requested) {
+        if (value.roots.some((root) => root.pluginId === pluginId)) value = removeIntentRoot(value, pluginId);
+      }
+      if (!errors.length) {
+        if (original.intent.state === 'valid' && value !== original.intent.value) declaration = { scope, value };
+        const demand = await readDemand({ ...options, catalogReadScope, preferences: undefined, scope,
+          intent: declaration ? asObservation(value) : observedIntent });
+        snapshot = { ...snapshot, [scope]: demand };
+      }
+    }
+  }
+  // Removal protects physical consumers observed before dropping the declaration.
+  // Normal work observes the complete proposed topology before binding its first edge.
+  if (!observedStatus || command !== 'uninstall' && snapshot !== savedDemand) observedStatus = await readPlanningStatus(snapshot);
+  const graph = command === 'uninstall' && snapshot !== savedDemand
+    ? freezeBoundProviderGraph(deriveCandidateBindings(snapshot), observedStatus.providerEvidence!, observedStatus.boundGraph!.phase)
+    : observedStatus.boundGraph!;
+  const demand = projectJointDemand(graph);
+  const previousDemand = previous ?? demand;
+  const previousUserProvided = (pluginId: string, target: AgentId) => previousDemand.placements.some((item) =>
+    item.pluginId === pluginId && item.target === target && item.scope === 'user'
+    && item.contributions.some((entry) => entry.scope === 'project'));
+  const rootIds = [...new Set([...(snapshot.user.roots ?? []), ...(snapshot.project?.roots ?? [])]
+    .map((root) => root.pluginId))];
+  if (command !== 'install' && command !== 'uninstall') {
+    requested = selectors.length ? selectors.flatMap((selector) => {
+      const parsed = parsePluginId(selector);
+      const matches = (options.existingOnly || options.allowDependencySelectors ? [...new Set([...rootIds, ...demand.placements.map((item) => item.pluginId)])] : rootIds).filter((id) => parsed.sourceId ? id === selector : parsePluginId(id).pluginName === parsed.pluginName);
+      if (matches.length !== 1 && !options.existingOnly) errors.push(diagnostic('syncPluginNotDesired', `${selector} 未声明或名称不唯一。`));
+      return matches.length === 1 ? matches : [];
+    }) : rootIds;
+  }
+  const targets = options.targets ? normalizeAgents(options.targets) : snapshot.preferences?.targets ?? [];
+  const unplacedRoots = demand.roots.filter((root) => root.state !== 'required'
+    && requested.includes(root.pluginId) && targets.includes(root.target)
+    && (!options.exactTargets || options.exactTargets.some((exact) => exact.pluginId === root.pluginId
+      && exact.agent === root.target && (exact.scope ?? scope) === root.scope))
+    && (command !== 'uninstall' || root.state === 'excluded' || root.state === 'unsupported'));
+  // Global diagnostics gate shared preparation. A blocked install root cannot prevent
+  // an independent selected root from checking its Project activation.
+  const rootErrors = new Set(demand.roots.flatMap((root) => root.blockers));
+  errors.push(...demand.errors.filter((error) => command === 'uninstall' || !rootErrors.has(error)));
+  const explicitlyRemoves = (item: { pluginId: string; agent: string | null; scope: Scope }): boolean =>
+    item.scope === scope && requested.includes(item.pluginId) && (!options.exactTargets
+      || options.exactTargets.some((exact) => exact.pluginId === item.pluginId && exact.agent === item.agent
+        && (!exact.scope || exact.scope === item.scope)));
+  if (command === 'uninstall' && !options.force) {
+    for (const pluginId of requested) {
+      const consumers = demand.placements.filter((placement) => placement.pluginId === pluginId
+        && explicitlyRemoves({ pluginId, agent: placement.target, scope }))
+        .flatMap((placement) => placement.contributions.filter((item) => item.path.length > 1
+          && (placement.scope === scope || item.scope === scope)).map((item) => item.root));
+      if (consumers.length) errors.push(diagnostic('dependencyStillRequired',
+        `${pluginId} 仍被 ${[...new Set(consumers)].join('、')} 依赖。使用 --force 可强制移除所选输出。`));
+    }
+  }
+  const selectionDemand = command === 'uninstall' ? previousDemand : demand;
+  if (options.exactTargets && (!options.exactTargets.length && !options.existingOnly || options.exactTargets.some((exact) =>
+    !targets.includes(exact.agent) || !selectionDemand.roots.some((root) => root.pluginId === exact.pluginId
+      && requested.includes(root.pluginId) && root.target === exact.agent && (!exact.scope || root.scope === exact.scope))
+    && !selectionDemand.placements.some((placement) => placement.pluginId === exact.pluginId && placement.target === exact.agent
+      && (!exact.scope || placement.scope === exact.scope || placement.contributions.some((item) => item.scope === exact.scope))
+      && (requested.includes(placement.pluginId) || placement.contributions.some((item) => requested.includes(item.root))))))) {
+    errors.push(diagnostic('invalidExactTargets', '精确重试目标不属于当前请求，请重新检查并选择。'));
+  }
+  const dependencyGraph = indexJointDependencies(demand);
+  const { reaches } = dependencyGraph;
+  const exactContributions = options.exactTargets ?? (options.comparePublishedConfigOutputs
+    && runtime.awHomeMutationToken && isActiveAwHomeMutationToken(runtime.awHomeMutationToken) && observedStatus
+    ? selectPublishedConfigTargets(demand, observedStatus, requested, targets, dependencyGraph) : undefined);
+  const requestedIds = new Set(requested);
+  const selectedContributions = new Map<JointPlacement, DemandContribution[]>();
+  const selected = demand.placements.filter((placement) => {
+    if (!targets.includes(placement.target)) return false;
+    if (command === 'uninstall') {
+      if (!usesSharedProvider(placement.target) && !previousUserProvided(placement.pluginId, placement.target)
+        || options.force && requestedIds.has(placement.pluginId)) return false;
+      const previous = previousDemand.placements.find((item) => item.pluginId === placement.pluginId
+        && item.target === placement.target && item.scope === placement.scope);
+      // Only a surviving consumer that moves here authorizes a replacement.
+      // Existing independent declarations retain their own scoped outputs.
+      if (previous && placement.contributions.every((contribution) => previous.contributions.some((item) =>
+        item.root === contribution.root && item.scope === contribution.scope))) return false;
+      return previousDemand.placements.some((retiring) => retiring.pluginId === placement.pluginId && retiring.target === placement.target
+        && retiring.scope !== placement.scope && retiring.contributions.some((item) => item.scope === scope && requestedIds.has(item.root))
+        && (!options.exactTargets || options.exactTargets.some((exact) => exact.agent === placement.target
+          && retiring.contributions.some((item) => item.path.includes(exact.pluginId) && (!exact.scope || item.scope === exact.scope)))));
+    }
+    const contributions = placement.contributions.filter((item) => {
+      if (command === 'install' && item.scope !== scope) return false;
+      const selects = (pluginId: string) => !exactContributions || exactContributions.some((exact) =>
+        matchesExactContribution(placement, item, exact, reaches)
+        && (reaches(pluginId, exact.pluginId) || reaches(exact.pluginId, pluginId)));
+      if (requestedIds.has(item.root) || options.existingOnly && requestedIds.has(placement.pluginId)) return selects(item.root);
+      return options.allowDependencySelectors && requested.some((id) => reaches(item.root, id)
+        && reaches(id, placement.pluginId) && selects(id));
+    });
+    if (!contributions.length) return false;
+    selectedContributions.set(placement, contributions);
+    return true;
+  });
+  // Project Skill visibility applies where an edge crosses scopes. A dependency
+  // of that Skill stays in User scope and is checked by its own deployment.
+  const inheritedSkills = new Set<JointPlacement>();
+  for (const consumer of demand.placements) {
+    if (consumer.scope !== 'project' || usesSharedProvider(consumer.target)) continue;
+    for (const provider of dependencyGraph.directProviders(consumer)) {
+      if (provider.scope === 'user' && selectedContributions.get(provider)?.some(({ scope, root }) =>
+        scope === 'project' && consumer.contributions.some((entry) => entry.root === root))) inheritedSkills.add(provider);
+    }
+  }
+  // A previously installed Project copy also needs a checked User replacement before retirement,
+  // even when the final graph reaches it through another User dependency.
+  const projectCopies = new Map((observedStatus.projectSkillProviders ?? [])
+    .filter((entry) => !graph.providers.has(providerKey(entry.target, 'project', entry.pluginId)))
+    .map((entry) => [providerKey(entry.target, 'user', entry.pluginId), entry]));
+  const providerChecks = selected.flatMap((item) => {
+    if (!item.plugin.sourceIdentity) return [];
+    const copy = projectCopies.get(providerKey(item.target, item.scope, item.pluginId));
+    const switchesCopy = copy && copy.projectCopy !== 'absent'
+      && selectedContributions.get(item)?.some((entry) => entry.scope === 'project');
+    return inheritedSkills.has(item) || switchesCopy
+      ? [{ pluginId: item.pluginId, target: item.target, sourceIdentity: item.plugin.sourceIdentity, projectCopy: copy?.projectCopy }] : [];
+  });
+  const activationOnlyTargets: NonNullable<RecoveryOptions['nativeActivationOnlyTargets']> = [];
+  const existingProjectActivations = new Set<string>();
+  if (snapshot.project && !errors.length) {
+    const sharedNative = selected.filter((item) => item.scope === 'user' && hasSharedUserPackage(item.target)
+      && (command === 'uninstall' ? item.contributions : selectedContributions.get(item))?.some((entry) => entry.scope === 'project'));
+    for (const item of sharedNative) {
+      if (item.target === 'generic') continue;
+      const actual = observedStatus.scopedObservations?.find((entry) => entry.pluginId === item.pluginId
+        && entry.agent === item.target && entry.scope === 'project');
+      const disabledActivation = actual?.deploymentObservations?.find(({ after }) =>
+        after.configuration?.scope === 'project' && after.configuration.activation === 'disabled')?.after;
+      if (item.target === 'codex') {
+        const surface = analyzeCodexSurface(item.plugin.manifest);
+        const live = (actual?.backend as { live?: { components?: Array<{ kind: string; key: string; state: string }> } } | undefined)?.live;
+        const userProvidesComponents = surface.components.every((component) => !component.scopes.includes('project') || component.scopes.includes('user'));
+        const retiringProjectComponents = live?.components?.some((component) => component.kind === 'ownership'
+          && component.key !== 'native' && !component.key.startsWith('activation-') && !component.key.startsWith('marketplace-')
+          && ['present', 'partial'].includes(component.state));
+        if (userProvidesComponents) {
+          if (!surface.nativeKinds.length || !disabledActivation && !retiringProjectComponents) continue;
+        } else if (actual?.content === 'satisfied') continue;
+      } else {
+        if (actual?.content === 'satisfied') continue;
+        const user = observedStatus.scopedObservations?.find((entry) => entry.pluginId === item.pluginId
+          && entry.agent === item.target && entry.scope === 'user');
+        // Compare effective activation of the same shared package in both
+        // scopes. A stale or disabled User installation alone needs no local entry.
+        const inherited = user && user.content !== 'satisfied' && actual?.deploymentObservations?.length && !actual.blockers.length
+          && actual.deploymentObservations.every(({ after }) => {
+            const personal = user.deploymentObservations?.find((entry) => entry.after.physicalKey === after.physicalKey)?.after;
+            if (!personal || after.scopeRegistration === 'present' || after.registration !== personal.registration) return false;
+            if (after.configuration?.activation === 'enabled') return after.consumers.every((consumer) => consumer.activation === 'enabled');
+            return after.configuration?.activation === 'absent' && after.consumers.every((consumer) =>
+              personal.consumers.some((other) => other.productId === consumer.productId && other.activation === consumer.activation));
+          });
+        if (inherited) continue;
+      }
+      activationOnlyTargets.push({ pluginId: item.pluginId, platform: item.target, scope: 'project' });
+      const activation = { ...item, scope: 'project' as const };
+      selected.push(activation);
+      selectedContributions.set(activation, selectedContributions.get(item)?.filter((entry) => entry.scope === 'project') ?? []);
+      if (disabledActivation?.package === 'present' && disabledActivation.registration === 'present'
+        && (disabledActivation.ownership === 'aw' || disabledActivation.ownership === 'shared' && disabledActivation.packageOwnership === 'aw')) {
+        existingProjectActivations.add(targetKey({ pluginId: item.pluginId, agent: item.target, scope: 'project' }));
+      }
+    }
+  }
+  const context = await createScopeContext({ ...options, scope });
+  if (command !== 'uninstall') errors.push(...unplacedRoots.flatMap((root) => root.blockers));
+  const baseDemand = scope === 'project' ? snapshot.project! : snapshot.user;
+  const rebuildsRequestedRoots = command === 'reinstall' && !options.allowDependencySelectors && !options.existingOnly;
+  const receipt: RecoveryReceipt = {
+    schemaVersion: 1, kind: 'aw-recovery', command, scope, ok: false,
+    intent: intentReceipt(observedIntent),
+    finalGraph: graph,
+    rootResults: command === 'uninstall' ? undefined : [...evaluateObservedStatus(observedStatus, {
+      plugins: requested, targets, scope: command === 'install' ? scope : undefined,
+    }).rootResults],
+    requestedRoots: requested, requestedTargets: [], remainingTargets: [], targetResults: [],
+    selection: { agents: targets, origin: options.targets ? 'argument' : targets.length ? 'preference' : 'none', preferences: snapshot.user.preferences.state },
+    blockers: errors, errors, recoveryActions: [], declarationChanged: false, preferencesChanged: false,
+    configChanged: false, outputsMayHaveChanged: false,
+    ...(rebuildsRequestedRoots ? { rebuildsRequestedRoots: true } : {}),
+    ...((isInstallBatch(command) || rebuildsRequestedRoots) && snapshot.context.scopes.includes('project') ? {
+      reviewedUserRoots: intentReceipt(options.existingOnly ? savedDemand.user.intent : snapshot.user.intent)
+        .roots?.filter((id) => requested.includes(id)) ?? null,
+    } : {}),
+    coverage: { scopes: snapshot.context.scopes, ...(snapshot.context.projectRoot ? { projectRoot: snapshot.context.projectRoot } : {}) },
+  };
+  const children: RecoveryPlan[] = [];
+  const { signal: _signal, ...executionOptions } = options;
+  const joint: JointRecoveryState = { snapshot, demand, unplacedRoots, selectedContributions, children, originalOptions: executionOptions, providerChecks, providerRetirements: new Set(),
+    selectors: [...selectors], declaration, evidence, existingOutputTargets };
+  const plan: RecoveryPlan = { command, options: { ...executionOptions, scope }, receipt, context, demand: baseDemand,
+    originalIntent: observationEvidence(observedIntent), preferencesEvidence: observationEvidence(snapshot.user.preferences),
+    plannedImpact: { declaration: Boolean(declaration), preferences: false, config: false, outputs: false },
+    changes: declaration ? [`保存 ${scope} 插件需求。`] : [], warnings: [], nativeGroups: [],
+    portableGroups: [], portableProtectionGroups: [],
+    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired'].includes(error.code)
+      || error.code === 'targetsNotConfigured' && !options.retireUnselectedTargets)
+      || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
+  const dispose = context.dispose;
+  let portableUserContext: Awaited<ReturnType<typeof createScopeContext>> | undefined;
+  context.dispose = async () => {
+    await Promise.all([...children.map((child) => child.context.dispose()), portableUserContext?.dispose()]);
+    await dispose();
+  };
+  if (plan.blockExecution) return plan;
+  try {
+    const currentStatus = observedStatus;
+    const sharedReferenceView = deriveSharedReferenceView(snapshot, demand, currentStatus);
+    const ownsOutput = (item: { pluginId: string; agent: string | null; scope: Scope }): boolean =>
+      currentStatus.ownedTargets?.some((owned) => owned.pluginId === item.pluginId
+        && owned.agent === item.agent && owned.scope === item.scope) === true;
+    const liveTargets = currentStatus.existingTargets ?? [];
+    const liveConsumers: Array<(typeof liveTargets)[number] & { dependencies?: string[] | null }> =
+      [...liveTargets, ...(currentStatus.retainedProjectPackages ?? [])];
+    const sameProvider = (consumer: { agent: AgentId; scope: Scope }, provider: { pluginId: string; agent: AgentId | null; scope: Scope }): boolean =>
+      consumer.agent === provider.agent && (consumer.scope === provider.scope
+        || provider.scope === 'user' && (usesSharedProvider(consumer.agent) || previousUserProvided(provider.pluginId, consumer.agent)));
+    const automaticRetirements = command === 'uninstall' && !options.keepDependencies && demand.complete
+      ? previousDemand.placements.filter((placement) => placement.scope === scope && targets.includes(placement.target)
+        && (placement.target !== 'generic' ? currentStatus.coverage.native : currentStatus.coverage.portable)
+        && !requested.includes(placement.pluginId)
+        && !(usesSharedProvider(placement.target) ? rootIds.includes(placement.pluginId)
+          : snapshot[placement.scope]?.roots?.some((root) => root.pluginId === placement.pluginId))
+        && placement.contributions.some((item) => explicitlyRemoves({ pluginId: item.root, agent: placement.target, scope: item.scope }))
+        && !demand.placements.some((item) => item.pluginId === placement.pluginId && item.target === placement.target
+          && (item.scope === placement.scope || usesSharedProvider(placement.target) || previousUserProvided(placement.pluginId, placement.target)))
+        && ownsOutput({ pluginId: placement.pluginId, agent: placement.target, scope: placement.scope })) : [];
+    // A live consumer can outlast its Intent or its Active catalog entry.
+    const retainedConsumerFor = (provider: { pluginId: string; agent: AgentId | null; scope: Scope }) => liveConsumers.find((consumer) => {
+      if (explicitlyRemoves(consumer) && ownsOutput(consumer) || automaticRetirements.some((item) =>
+        item.pluginId === consumer.pluginId && item.target === consumer.agent && item.scope === consumer.scope)) return false;
+      // A reviewed replacement carries this consumer to the other scope before
+      // its old outputs retire. Its own live consumers are checked below as well.
+      if (command === 'uninstall' && ownsOutput(consumer) && selected.some((replacement) =>
+        replacement.pluginId === consumer.pluginId && replacement.target === consumer.agent && replacement.scope !== consumer.scope)
+        && !demand.placements.some((placement) => placement.pluginId === consumer.pluginId
+          && placement.target === consumer.agent && placement.scope === consumer.scope)) return false;
+      const sourceIdentity = consumer.nativePackage?.sourceIdentity;
+      const providerManifest = sourceIdentity && previousPlugins.find((plugin) =>
+        plugin.pluginId === provider.pluginId && plugin.sourceIdentity === sourceIdentity);
+      if (consumer.dependencies !== undefined && !providerManifest) return false;
+      const liveNativeInheritance = provider.scope === 'user' && consumer.scope === 'project' && consumer.agent === provider.agent
+        && providerManifest && !usesSharedProvider(consumer.agent) && hasInheritableSkills(providerManifest)
+        && liveTargets.some((item) => item.pluginId === provider.pluginId && item.agent === provider.agent && item.scope === 'user'
+          && item.nativePackage?.sourceIdentity === sourceIdentity);
+      if (!sameProvider(consumer, provider) && !liveNativeInheritance) return false;
+      const closure = consumer.dependencies === undefined ? dependencies(consumer.pluginId) : consumer.dependencies;
+      if (!closure?.includes(provider.pluginId) && !(closure === null
+        && parsePluginId(consumer.pluginId).sourceId === parsePluginId(provider.pluginId).sourceId)) return false;
+      if (liveNativeInheritance) {
+        const projectCopyReady = liveTargets.some((item) => item.pluginId === provider.pluginId
+          && item.agent === provider.agent && item.scope === 'project' && item.nativePackage?.sourceIdentity === sourceIdentity
+          && item.nativePackage?.skillsReady);
+        const stagedReplacement = selected.some((item) => item.pluginId === provider.pluginId
+          && item.target === provider.agent && item.scope === 'project' && item.plugin.sourceIdentity === sourceIdentity);
+        return !projectCopyReady && !stagedReplacement;
+      }
+      return !demand.placements.some((item) => item.pluginId === provider.pluginId && item.target === provider.agent
+        && item.scope !== provider.scope && sameProvider(consumer, { pluginId: item.pluginId, agent: item.target, scope: item.scope }));
+    });
+    for (let index = automaticRetirements.length - 1; index >= 0; index--) {
+      const candidate = automaticRetirements[index]!;
+      if (retainedConsumerFor({ pluginId: candidate.pluginId, agent: candidate.target, scope: candidate.scope })) {
+        automaticRetirements.splice(index, 1);
+      }
+    }
+    if (command === 'uninstall' && !options.force) {
+      for (const root of demand.roots) {
+        if (root.state !== 'unknown' || !targets.includes(root.target)
+          || root.scope === scope && options.retiringCatalogRoots?.includes(root.pluginId)) continue;
+        for (const pluginId of requested) {
+          const provider = { pluginId, scope, agent: root.target };
+          if (root.pluginId === pluginId || !explicitlyRemoves(provider)
+            || !sameProvider({ scope: root.scope, agent: root.target }, provider)) continue;
+          if (root.dependencies.length ? !root.dependencies.includes(pluginId)
+            : parsePluginId(root.pluginId).sourceId !== parsePluginId(pluginId).sourceId) continue;
+          // Generic Project roots have their own directory. Verify the saved
+          // declaration's complete closure and ownership again under the write lock.
+          if (scope === 'user' && root.scope === 'project' && root.target === 'generic'
+            && ownsOutput({ pluginId, agent: root.target, scope: 'project' })
+            && currentStatus.inventory?.some((item) => item.pluginId === pluginId && item.targetResults.some((target) =>
+              target.agent === root.target && target.scope === 'project' && target.providerScope === 'project'
+              && target.observation === 'verified' && target.content === 'satisfied' && !target.blockers.length))) continue;
+          errors.push(diagnostic('dependencyStillRequired', `${pluginId} 仍被 ${root.pluginId} 依赖。使用 --force 可强制移除所选输出。`));
+        }
+      }
+      for (const pluginId of requested) for (const agent of new Set(liveConsumers.map((consumer) => consumer.agent))) {
+        const provider = { pluginId, agent, scope };
+        const consumer = explicitlyRemoves(provider) ? retainedConsumerFor(provider) : undefined;
+        if (consumer) errors.push(diagnostic('dependencyStillRequired', `${pluginId} 的移除无法保留 ${consumer.pluginId} 的现有依赖。`));
+      }
+      if (errors.some((error) => error.code === 'dependencyStillRequired')) {
+        plan.blockExecution = true;
+        return plan;
+      }
+    }
+    if (command === 'uninstall') for (const replacement of selected) {
+      const old = currentStatus.ownedTargets?.find((item) => item.pluginId === replacement.pluginId
+        && item.agent === replacement.target && item.scope !== replacement.scope && retainedConsumerFor(item));
+      if (!old) continue;
+      errors.push(diagnostic('dependencyStillRequired', `${old.pluginId} 的提供位置切换会破坏现存消费者的依赖。`));
+      plan.blockExecution = true;
+      return plan;
+    }
+    plan.dependencyCleanupTargets = automaticRetirements.map((item) => ({ pluginId: item.pluginId, agent: item.target, scope: item.scope }));
+    const nativeTargets = targets.filter((target) => target !== 'generic');
+    const batch = isInstallBatch(command);
+    const hasSelectedScripts = selected.some((item) => item.plugin.manifest.scripts?.preApply);
+    const portableGenerations = new Map<string, Promise<void>>();
+    const portableRenderResults: PreparedArtifactRenderResults = new Map();
+    const targetGroups: Array<typeof targets> = batch ? [...nativeTargets, ...targets.filter((target) => target === 'generic')].map((target) => [target])
+      : [...(nativeTargets.length ? [nativeTargets] : []), ...targets.filter((target) => target === 'generic').map((target) => [target])];
+    const inheritedScripts = isInstallBatch(command) ? new Set(selected.filter((item) => {
+      if (item.scope !== 'user' || !item.plugin.manifest.scripts?.preApply) return false;
+      const contributions = selectedContributions.get(item)!;
+      return !contributions.some((entry) => entry.scope === 'user')
+        && contributions.some((entry) => entry.scope === 'project' && entry.root !== item.pluginId)
+        && !(requestedIds.has(item.pluginId) && (!options.exactTargets || options.exactTargets.some((exact) =>
+          exact.pluginId === item.pluginId && exact.agent === item.target && contributions.some((entry) => entry.scope === exact.scope))));
+    })) : new Set<JointPlacement>();
+    // Existing personal providers only enter the write batch if their reviewed
+    // output needs work. A selected personal root still receives its normal action.
+    const inheritedUserDependency = (item: JointPlacement) => item.scope === 'user'
+      && selectedContributions.get(item)?.every((entry) => entry.scope === 'project' && entry.root !== item.pluginId);
+    const preparedPlacements = selected.filter((item) => {
+      const inherited = inheritedUserDependency(item);
+      if (!inherited && !options.comparePublishedConfigOutputs) return true;
+      const actual = currentStatus.scopedObservations?.find((entry) => entry.pluginId === item.pluginId
+        && entry.scope === item.scope && entry.agent === item.target);
+      if (!actual || actual.blockers.length || actual.content !== 'satisfied' || actual.observation !== 'verified') return true;
+      // Reapplying saved inputs to a verified empty delivery has no output to refresh.
+      if (options.comparePublishedConfigOutputs && (actual.intentionalEmpty || actual.capabilityOnlyEmpty)) return false;
+      if (!inherited) return true;
+      if (item.target === 'generic') return command === 'sync' && !options.existingOnly;
+      return inheritedSkills.has(item) && !isInstalledSkillProvider(actual);
+    });
+    // Split provider and host groups must publish the same shared revision.
+    const commandPackagePlatforms = new Map<string, PlatformName[]>();
+    for (const { pluginId, plugin, target, scope } of preparedPlacements) {
+      if (target === 'generic' || !plugin.manifest.command?.platforms.includes(target)
+        || activationOnlyTargets.some((entry) => entry.pluginId === pluginId && entry.platform === target && entry.scope === scope)) continue;
+      const platforms = commandPackagePlatforms.get(pluginId) ?? [];
+      if (!platforms.includes(target)) platforms.push(target);
+      commandPackagePlatforms.set(pluginId, platforms);
+    }
+    runtime = { ...runtime, commandPackagePlatforms, retainCommandPackages: command === 'uninstall',
+      singleLockedSync: directSingleSelector === undefined ? undefined : true };
+    plan.runtime = runtime;
+    const rebuildTargets = command === 'reinstall' ? selected.filter((item) => {
+      if (!requestedIds.has(item.pluginId) || inheritedUserDependency(item)) return false;
+      if (options.exactTargets) return options.exactTargets.some((exact) =>
+        exact.pluginId === item.pluginId && exact.agent === item.target && exact.scope === item.scope);
+      return options.allowDependencySelectors || selectedContributions.get(item)?.some((entry) =>
+        entry.root === item.pluginId && entry.scope === item.scope);
+    }).map((item) => ({ pluginId: item.pluginId, agent: item.target, scope: item.scope })) : undefined;
+    // Every scoped child rechecks on-disk Intent. Proposed and synthetic roots only drive planning.
+    const prepareChild: typeof prepareScopedRecovery = async (command, selectors, options, runtime, reads) => {
+      const plan = await prepareScopedRecovery(command, selectors, options, runtime, reads);
+      plan.originalIntent = observationEvidence(savedIntent(options.scope));
+      return plan;
+    };
+    const prepareGroup = async (currentScope: Scope, groupTargets: typeof targets,
+      awaitSharedNativePreparation?: () => Promise<void>, awaitLockedPeerRenderers?: () => Promise<void>) => {
+      const inheritedPortableProviderIds = currentScope === 'user' && groupTargets.includes('generic')
+        ? [...inheritedScripts].filter((item) => item.target === 'generic').map((item) => item.pluginId) : [];
+      const placements = preparedPlacements.filter((item) => item.scope === currentScope && groupTargets.includes(item.target));
+      if (!placements.length) return;
+      const sourceDemand = currentScope === 'project' ? snapshot.project! : snapshot.user;
+      const childPlacements = [
+        ...demand.placements.filter((item) => item.scope === currentScope && groupTargets.includes(item.target)),
+        ...placements,
+      ];
+      const userProviders = demand.placements.filter((item) => item.scope === 'user' && groupTargets.includes(item.target)
+        && !childPlacements.some((project) => project.scope === 'project' && project.pluginId === item.pluginId && project.target === item.target));
+      const childDemand: DemandSnapshot = { ...sourceDemand,
+        targetRequirements: childPlacements.map((item) => ({ pluginId: item.pluginId, target: item.target })),
+        userProviders: Object.fromEntries(groupTargets.map((target) => [target, userProviders
+          .filter((item) => item.target === target).map((item) => item.pluginId)])),
+        roots: [...new Map(childPlacements.map((item) => [item.pluginId, { pluginId: item.pluginId, sourceId: item.plugin.sourceId!,
+            sourceState: 'ready' as const, blockers: [], plugin: item.plugin }])).values()] };
+      const childCommand = rebuildTargets?.some((target) => target.scope === currentScope
+        && placements.some((item) => item.target === target.agent && item.pluginId === target.pluginId)) ? 'reinstall' : 'sync';
+      const child = await prepareChild(childCommand,
+        [...new Set(placements.map((item) => item.pluginId))], { ...options, scope: currentScope, targets: groupTargets, all: false,
+          sharedReferenceView, inheritedPortableProviderIds,
+          cwd: snapshot.context.projectRoot ?? options.cwd, demandOverride: childDemand,
+          exactTargets: placements.map((item) => ({ pluginId: item.pluginId, agent: item.target })),
+          nativeActivationOnlyTargets: activationOnlyTargets.filter((item) => item.scope === currentScope
+            && placements.some((placement) => placement.pluginId === item.pluginId && placement.target === item.platform)),
+          nativePlannedRetirements: command === 'uninstall' && currentScope === 'project'
+            ? placements.filter((item) => item.target === 'codex'
+              && currentStatus.ownedTargets?.some((owned) => owned.pluginId === item.pluginId && owned.agent === item.target && owned.scope === 'user')
+              && !demand.placements.some((provider) => provider.pluginId === item.pluginId && provider.target === item.target && provider.scope === 'user'))
+              .map((item) => ({ pluginId: item.pluginId, platform: 'codex' as const, scope: 'user' as const })) : [],
+          boundGraph: graph, rebuildTargets,
+        }, batch && groupTargets[0] !== 'generic'
+          ? { ...runtime, batchInstallPlatform: groupTargets[0] as import('../types.js').PlatformName,
+              awaitSharedNativePreparation, awaitLockedPeerRenderers } : runtime,
+        { catalogReadScope, portableGenerations, portableRenderResults, nativeObservationBatch });
+      // Track contexts as soon as acquired, including a sibling that finishes after cancellation.
+      children.push(child);
+      delete child.runtime.awaitSharedNativePreparation;
+      delete child.runtime.awaitLockedPeerRenderers;
+      if (options.existingOnly) {
+        for (const item of child.receipt.targetResults) {
+          const boundDependency = placements.some((provider) => provider.pluginId === item.pluginId
+            && provider.target === item.agent && inheritedUserDependency(provider));
+          if (!boundDependency && !existingProjectActivations.has(targetKey(item))
+            && !currentStatus.existingTargets?.some((existing) => existing.pluginId === item.pluginId && existing.agent === item.agent && existing.scope === currentScope)) {
+            item.blockers.push(diagnostic('configApplyRequiresExistingOutput', '输出缺失或不可确认，请先运行 sync。'));
+          }
+        }
+      }
+      return child;
+    };
+
+    const jobs = snapshot.context.scopes.flatMap((currentScope) =>
+      targetGroups.filter((groupTargets) => preparedPlacements.some((item) =>
+        item.scope === currentScope && groupTargets.includes(item.target)))
+        .map((groupTargets) => ({ currentScope, groupTargets })));
+    const nativeJobs = jobs.filter(({ groupTargets }) => !groupTargets.includes('generic'));
+    const sharesPlatform = new Set(nativeJobs.map(({ groupTargets }) => groupTargets[0])).size < nativeJobs.length;
+    const opaquePreparation = preparedPlacements.some(({ plugin }) =>
+      plugin.manifest.scripts?.artifacts?.render || plugin.manifest.command?.mode === 'dynamic');
+    if (batch && sharesPlatform && opaquePreparation) {
+      // All ordinary evidence is captured before any renderer may invalidate
+      // the live windows. The actual shared session still builds User before
+      // Project on each host; only its isolated read-only preparation overlaps.
+      const barrier = createInstallPhaseBarrier(nativeJobs.length, options.signal);
+      const tails = new Map<AgentId, Promise<void>>();
+      const turns = new Map(nativeJobs.map((job) => {
+        const ticket = barrier.ticket();
+        const platform = job.groupTargets[0]!;
+        const previous = tails.get(platform);
+        let done!: () => void;
+        tails.set(platform, new Promise<void>((resolve) => { done = resolve; }));
+        return [job, { async wait() {
+          await ticket.wait();
+          await previous;
+          options.signal?.throwIfAborted();
+        }, finish() { ticket.arrive(); done(); } }] as const;
+      }));
+      const results = new Map<typeof jobs[number], RecoveryPlan | undefined>();
+      // Each participant must be able to reach the barrier; native process
+      // admission remains bounded by the operation runner.
+      await mapInstallReads(nativeJobs, async (job) => {
+        const turn = turns.get(job)!;
+        try { results.set(job, await prepareGroup(job.currentScope, job.groupTargets, turn.wait)); }
+        finally { turn.finish(); }
+      }, { signal: options.signal, limit: nativeJobs.length });
+      for (const job of jobs.filter(({ groupTargets }) => groupTargets.includes('generic'))) {
+        results.set(job, await prepareGroup(job.currentScope, job.groupTargets));
+      }
+      children.splice(0, children.length, ...jobs.flatMap((job) => {
+        const child = results.get(job);
+        return child ? [child] : [];
+      }));
+    } else {
+      for (const currentScope of snapshot.context.scopes) {
+        const scoped = jobs.filter((job) => job.currentScope === currentScope);
+        if (batch) {
+          const start = children.length;
+          // Distinct hosts in one scope can finish their builds at different
+          // times. Seal only after all their renderers (including process-tree
+          // cleanup) have finished, so the last script cannot invalidate a
+          // sibling's just-read seal. No cross-scope or Portable plan opts in.
+          const peers = directSingleSelector !== undefined && opaquePreparation && !sharesPlatform
+            && scoped.length > 1 && scoped.length === jobs.length && nativeJobs.length === jobs.length
+            && scoped.length <= installConcurrencyLimits().reads
+            ? createInstallPhaseBarrier(scoped.length, options.signal) : undefined;
+          const tickets = peers ? new Map(scoped.map((job) => [job, peers.ticket()])) : undefined;
+          const ordered = await mapInstallReads(scoped, async (job) => {
+            const ticket = tickets?.get(job);
+            try { return await prepareGroup(job.currentScope, job.groupTargets, undefined, ticket?.wait); }
+            finally { ticket?.arrive(); }
+          }, { signal: options.signal, ...(peers ? { limit: scoped.length } : {}) });
+          children.splice(start, children.length - start, ...ordered.filter((child): child is RecoveryPlan => child !== undefined));
+        } else for (const job of scoped) await prepareGroup(job.currentScope, job.groupTargets);
+      }
+    }
+    if (hasSelectedScripts && (batch || command === 'reinstall')) {
+      const projectPortable = children.find((child) => child.options.scope === 'project' && child.portableGroups.length);
+      const consumers = (projectPortable?.portableGroups ?? []).map((group) => ({ pluginId: group.options.selector,
+        providers: [...dependencyGraph.providers({ pluginId: group.options.selector, target: 'generic', scope: 'project' })]
+          .filter((item) => item.scope === 'user').map((item) => item.pluginId) }));
+      const required = [...new Set(consumers.flatMap((item) => item.providers))];
+      if (projectPortable && required.length) {
+        const userPortable = children.find((child) => child.options.scope === 'user' && child.options.targets?.includes('generic'));
+        const reviewed = new Map([...(userPortable?.portableProtectionGroups ?? []), ...(userPortable?.portableGroups ?? [])]
+          .map((group) => [group.options.selector, group]));
+        const providerContext = userPortable?.context ?? (portableUserContext = await createScopeContext({ ...options, scope: 'user' }));
+        // First Project install can reuse a healthy User provider without creating a User execution row.
+        await mapInstallReads(required.filter((id) => !reviewed.has(id)), async (selector) => {
+          const provider = await preparePortableRecovery({ scope: 'user', context: providerContext, selector, agents: ['generic'],
+            cliVersion: options.cliVersion, catalogOperationContext: snapshot.user.catalogOperationContext,
+            onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope?.invalidateBundleReads(); },
+            signal: options.signal }, catalogReadScope, portableGenerations, portableRenderResults);
+          delete provider.options.signal;
+          delete provider.options.onScriptExecuted;
+          reviewed.set(selector, provider);
+        }, { signal: options.signal });
+        const checks = new Map<string, PortablePreparation[]>();
+        for (const consumer of consumers) if (consumer.providers.length) {
+          checks.set(consumer.pluginId, consumer.providers.map((id) => reviewed.get(id)!));
+        }
+        projectPortable.options.portableProviderChecks = checks;
+      }
+    }
+    if (batch) for (const currentScope of snapshot.context.scopes) {
+      const scoped = children.filter((child) => child.options.scope === currentScope);
+      if (scoped.length < 2) continue;
+      const first = scoped[0]!;
+      await checkFootprints({ ...first, changes: [],
+        nativeGroups: scoped.flatMap((child) => child.nativeGroups),
+        portableGroups: scoped.flatMap((child) => child.portableGroups),
+        receipt: { ...first.receipt, targetResults: scoped.flatMap((child) => child.receipt.targetResults) },
+      });
+    }
+    const portableCandidates = children.flatMap((child) => child.portableGroups.flatMap((prepared) => prepared.targets
+      .filter((target) => target.disposition !== 'remove')
+      .map((target) => ({ child, prepared, target }))));
+    for (const [index, left] of portableCandidates.entries()) for (const right of portableCandidates.slice(index + 1)) {
+      if (left.child.options.scope === right.child.options.scope || left.target.agent !== right.target.agent
+        || left.target.skill !== right.target.skill) continue;
+      if (left.target.providerPluginId === right.target.providerPluginId
+        && left.prepared.logicalIdentity !== '' && left.prepared.logicalIdentity === right.prepared.logicalIdentity
+        && left.target.physicalPath !== right.target.physicalPath
+        && [left, right].every((item) => item.target.observation === 'absent' || item.target.ownership === 'aw')) continue;
+      const conflict = diagnostic('crossScopeSkillCollision', `${left.target.providerPluginId}@${left.child.options.scope} (${left.target.physicalPath}) 与 ${right.target.providerPluginId}@${right.child.options.scope} (${right.target.physicalPath}) 占用同一 Agent Skill 名。`);
+      for (const item of [left, right]) {
+        item.child.receipt.targetResults.find((target) => target.pluginId === item.prepared.options.selector && target.agent === item.target.agent)?.blockers.push(conflict);
+      }
+      plan.receipt.blockers.push(conflict);
+    }
+    // Retire this removal's orphaned dependencies, explicit exits and provider switches.
+    const requiredNativeActivation = (item: { pluginId: string; agent: string | null; scope: Scope; backend?: unknown }): boolean => {
+      const backend = item.backend as { live?: { components?: Array<{ kind: string; key: string; state: string }> };
+        components?: Array<{ kind: string; key: string; state: string }> } | undefined;
+      const scopedExtensions = (backend?.live?.components ?? backend?.components ?? []).some((component) =>
+        component.kind === 'ownership' && component.key !== 'native'
+        && !component.key.startsWith('activation-') && !component.key.startsWith('marketplace-')
+        && ['present', 'partial'].includes(component.state));
+      if (item.scope !== 'project' || !item.agent || !['codex', 'claude', 'copilot'].includes(item.agent)) return false;
+      return demand.placements.some((placement) => {
+        if (placement.pluginId !== item.pluginId || placement.target !== item.agent) return false;
+        if (item.agent === 'codex' && scopedExtensions) {
+          const surface = analyzeCodexSurface(placement.plugin.manifest);
+          if (surface.extensionKinds.length > 0 && surface.components.every((component) =>
+            !component.scopes.includes('project') || component.scopes.includes('user'))) return false;
+        }
+        return placement.contributions.some((contribution) => contribution.scope === 'project');
+      });
+    };
+    for (const candidate of portableCandidates) for (const installed of currentStatus.extraObserved) {
+      const backend = installed.backend as { skill?: string; logicalIdentity?: string } | undefined;
+      if (installed.scope === candidate.child.options.scope || installed.agent !== candidate.target.agent
+        || backend?.skill !== candidate.target.skill) continue;
+      if (installed.pluginId === candidate.target.providerPluginId && backend.logicalIdentity === candidate.prepared.logicalIdentity) continue;
+      const conflict = diagnostic('crossScopeSkillCollision', `${candidate.target.providerPluginId}@${candidate.child.options.scope} 与 ${installed.pluginId}@${installed.scope} 的 Skill ${candidate.target.skill} 来源不兼容。`);
+      candidate.child.receipt.targetResults.find((target) => target.pluginId === candidate.prepared.options.selector && target.agent === candidate.target.agent)?.blockers.push(conflict);
+      plan.receipt.blockers.push(conflict);
+    }
+    const removedByPolicy = (item: { pluginId: string; agent: AgentId | null }): boolean => item.agent !== null
+      && options.retireUnselectedTargets === true && (!snapshot.preferences!.targets.includes(item.agent)
+        || snapshot.preferences!.exclusions.some((entry) => entry.plugin === item.pluginId && entry.target === item.agent));
+    const retire = currentStatus.extraObserved.filter((item) => item.agent !== null && !requiredNativeActivation(item) && (
+      removedByPolicy(item) || command === 'uninstall' && explicitlyRemoves(item)
+      || selected.some((placement) => usesSharedProvider(placement.target)
+        && placement.pluginId === item.pluginId && placement.target === item.agent && placement.scope !== item.scope
+        && (item.delivery?.kind !== 'agent-skills' || (item.backend as { logicalIdentity?: string } | undefined)?.logicalIdentity === placement.plugin.catalogLogicalIdentity))
+    ));
+    // An excluded declaration retains its observed physical position in the
+    // frozen status graph. Policy cleanup still requires exact AW ownership.
+    for (const item of currentStatus.scopedObservations ?? []) {
+      if (removedByPolicy(item) && ownsOutput(item) && !requiredNativeActivation(item)) retire.push(item);
+    }
+    if (scope === 'project') for (const provider of currentStatus.projectSkillProviders ?? []) {
+      if (provider.projectCopy !== 'owned' || !providerChecks.some((check) => check.pluginId === provider.pluginId
+        && check.target === provider.target && check.sourceIdentity === provider.sourceIdentity)) continue;
+      const position = { pluginId: provider.pluginId, agent: provider.target, scope: 'project' as const };
+      if (ownsOutput(position)) {
+        joint.providerRetirements.add(targetKey(position));
+        retire.push({ ...position, delivery: provider.target === 'generic' ? { kind: 'agent-skills', provider: 'aw', agentId: 'generic' }
+          : { kind: 'native', platform: provider.target }, observation: 'verified' });
+      }
+    }
+    for (const item of currentStatus.observedTargets ?? []) {
+      if (ownsOutput(item) && !requiredNativeActivation(item) && selected.some((placement) => (usesSharedProvider(placement.target)
+        || command === 'uninstall' && item.scope === scope && previousUserProvided(placement.pluginId, placement.target))
+        && placement.pluginId === item.pluginId
+        && placement.target === item.agent && placement.scope !== item.scope)
+        && !demand.placements.some((placement) => placement.pluginId === item.pluginId
+          && placement.target === item.agent && placement.scope === item.scope)) {
+        retire.push(item);
+        if (item.agent && !usesSharedProvider(item.agent)) joint.providerRetirements.add(targetKey(item));
+      }
+    }
+    // A removed declaration is still present in the observed snapshot, so include its exact old outputs.
+    if (command === 'uninstall') for (const item of [
+      ...(currentStatus.observedTargets ?? []), ...currentStatus.extraObserved,
+    ]) {
+      const automatic = automaticRetirements.some((candidate) => candidate.pluginId === item.pluginId
+        && candidate.target === item.agent && candidate.scope === item.scope);
+      if (!automatic && !explicitlyRemoves(item)
+        || !ownsOutput(item) || !targets.includes(item.agent!)
+        || !options.force && requiredNativeActivation(item)
+        || !options.force && demand.placements.some((placement) => placement.pluginId === item.pluginId
+          && placement.target === item.agent && placement.scope === item.scope)) continue;
+      retire.push(item);
+    }
+    const deploymentBlocked = children.some((child) => child.blockExecution
+      || child.receipt.targetResults.some((item) => item.blockers.length));
+    if (!plan.blockExecution && (!deploymentBlocked || (batch && !options.retireUnselectedTargets))) {
+      const cleanups: RecoveryPlan[] = [];
+      const pendingRetirements = [...new Map(retire.map((entry) => [`${entry.pluginId}\0${entry.agent}\0${entry.scope}`, entry])).values()];
+      const orderedRetirements: typeof pendingRetirements = [];
+      while (pendingRetirements.length) {
+        const ready = pendingRetirements.findIndex((candidate) => !pendingRetirements.some((consumer) =>
+          consumer !== candidate && consumer.agent === candidate.agent
+          && dependencies(consumer.pluginId)?.includes(candidate.pluginId)));
+        if (ready < 0) throw new Error('dependencyGraphInvalid');
+        orderedRetirements.push(...pendingRetirements.splice(ready, 1));
+      }
+      // Grok compares the full host inventory while retiring a package. Group
+      // independent User removals before any member can mutate that inventory.
+      const grokBatches = new Map<string, typeof orderedRetirements>();
+      const cleanupBatches: Array<typeof orderedRetirements> = [];
+      for (const item of orderedRetirements) {
+        if (command !== 'uninstall' || item.agent !== 'grok' || item.scope !== 'user'
+          || !explicitlyRemoves(item) || joint.providerRetirements.has(targetKey({ ...item, agent: 'grok' }))
+          || dependencies(item.pluginId)?.length !== 0
+          || orderedRetirements.some((consumer) => consumer !== item && consumer.agent === 'grok'
+            && dependencies(consumer.pluginId)?.includes(item.pluginId))) {
+          cleanupBatches.push([item]);
+          continue;
+        }
+        const source = parsePluginId(item.pluginId).sourceId!;
+        const existing = grokBatches.get(source);
+        if (existing) existing.push(item);
+        else {
+          const batch = [item];
+          grokBatches.set(source, batch);
+          cleanupBatches.push(batch);
+        }
+      }
+      for (const selectedCleanup of cleanupBatches) {
+        const item = selectedCleanup[0]!;
+        if (!item.agent) continue;
+        const cleanupDemand = item.scope === 'project' ? { ...snapshot.project!,
+          userProviders: Object.fromEntries((snapshot.preferences?.targets ?? []).map((target) => [target,
+            demand.placements.filter((placement) => placement.scope === 'user' && placement.target === target)
+              .map((placement) => placement.pluginId)])),
+        } : snapshot.user;
+        const automatic = automaticRetirements.some((candidate) => candidate.pluginId === item.pluginId
+          && candidate.target === item.agent && candidate.scope === item.scope);
+        // The scoped child must remain cleanup: its declaration and dependency ordering
+        // are owned by the joint remove. Only its exact, current Active native target
+        // may use normal removal rather than outputs-only package preservation.
+        const activePlugin = original.plugins.find((plugin) => plugin.pluginId === item.pluginId);
+        const ordinaryNativeRemoval = command === 'uninstall' && item.agent !== 'generic'
+          && hasSharedUserPackage(item.agent) && targets.includes(item.agent) && ownsOutput(item)
+          && (explicitlyRemoves(item) || automatic) && !joint.providerRetirements.has(targetKey({ ...item, agent: item.agent }))
+          && activePlugin && original.catalogOperationContext
+          ? { target: { pluginId: item.pluginId, platform: item.agent, scope: item.scope },
+              catalog: selectCatalogOperationContext(original.catalogOperationContext, [activePlugin.sourceId!]) }
+          : undefined;
+        const cleanup = await prepareChild('cleanup', selectedCleanup.map(({ pluginId }) => pluginId), { ...options,
+          ordinaryNativeRemoval, sharedReferenceView,
+          scope: item.scope, cwd: snapshot.context.projectRoot ?? options.cwd, targets: [item.agent], all: false,
+          // Refresh preserves legacy outputs, but a reviewed retirement must check the complete owned copy.
+          // Ordinary remove's force bypasses dependencies, never ownership checks.
+          existingOnly: false, force: false, exactTargets: undefined, demandOverride: cleanupDemand }, runtime, { catalogReadScope, nativeObservationBatch });
+        if (automatic) {
+          for (const target of cleanup.receipt.targetResults) {
+            target.relation = 'dependency';
+            target.requiredBy = previousDemand.placements.find((candidate) => candidate.pluginId === item.pluginId
+              && candidate.target === item.agent && candidate.scope === item.scope)?.contributions.map((entry) => entry.root) ?? [];
+          }
+        }
+        cleanups.push(cleanup);
+      }
+      children.unshift(...cleanups);
+    }
+    if ((batch || command === 'reinstall' && options.exactTargets) && !children.some((child) => child.command === 'cleanup')) {
+      const order = new Map<string, number>();
+      if (options.exactTargets) {
+        // The caller ordered exact pairs. Insert their actual providers once, before the consuming pair.
+        for (const exact of options.exactTargets) {
+          for (const item of selected.filter((placement) => selectedContributions.get(placement)?.some((contribution) =>
+            matchesExactContribution(placement, contribution, exact, reaches)))) {
+            const key = targetKey({ pluginId: item.pluginId, agent: item.target, scope: item.scope });
+            if (!order.has(key)) order.set(key, order.size);
+          }
+          const key = targetKey({ ...exact, scope: exact.scope ?? scope });
+          if (!order.has(key)) order.set(key, order.size);
+        }
+      } else {
+        // Ordinary batches list each scope's Native roots across clients, then Portable roots.
+        const deliveries: AgentId[][] = [nativeTargets, targets.filter((agent) => agent === 'generic')];
+        for (const scope of snapshot.context.scopes) for (const agents of deliveries) {
+          const roots = new Set(selected.filter((item) => item.scope === scope && agents.includes(item.target)).map((item) => item.pluginId));
+          for (const root of unplacedRoots) if (root.scope === scope && agents.includes(root.target)
+            && (root.state === 'blocked' || root.state === 'unknown')) roots.add(root.pluginId);
+          for (const pluginId of roots) for (const agent of agents) order.set(targetKey({ pluginId, agent, scope }), order.size);
+        }
+      }
+      joint.targetOrder = order;
+    }
+    // Each native group already sealed its targets. Rebuild only when a later group
+    // can change its marketplace descriptor, script authorization or command-package review.
+    const nativeGroups = children.flatMap((child) => child.nativeGroups.map((group) => ({ child, group })));
+    const platforms = [...new Set(nativeGroups.map(({ group }) => group.platform))];
+    const retained = (child: RecoveryPlan) => child.nativeGroups.flatMap(({ preview }) =>
+      preview.operationPlan?.actions.filter((action) => action.kind === 'retainManagedCommandPackage').map((action) => action.pluginId) ?? []);
+    const refresh = async (platform: typeof platforms[number]) => {
+      const peers = nativeGroups.filter(({ group }) => group.platform === platform);
+      for (const { child, group } of peers) {
+        const crossScope = children.filter((sibling) => sibling.options.scope !== child.options.scope);
+        const scripts = group.preview.operationPlan?.actions.filter((action) => action.kind === 'runPreApply') ?? [];
+        const script = crossScope.some((sibling) => sibling.preApplyAuthorization?.some((authorization) =>
+          scripts.some((action) => action.pluginId === authorization.pluginId && action.platform === authorization.platform)));
+        const deployments = group.preview.operationPlan?.deploymentPlans;
+        const sharedPackage = crossScope.some((sibling) => retained(sibling).some((id) => group.pluginIds.includes(id))
+          || retained(child).some((id) => sibling.receipt.requestedRoots.includes(id))
+          || sibling.nativeGroups.some((peer) => peer.preview.operationPlan?.deploymentPlans?.some((other) =>
+            deployments?.some((current) => current.binding.physicalKey === other.binding.physicalKey
+              && (current.evidence.retainPackage || other.evidence.retainPackage)))));
+        const sealedEnsure = deployments?.length && deployments.every((deployment) => deployment.operation === 'ensure')
+          && !child.blockExecution && child.receipt.targetResults.every((target) => target.blockers.length === 0);
+        const sharedMarketplace = (platform === 'both' || platformPlacementPolicy(platform).usesSharedMarketplace)
+          && (peers.length > 1 || !sealedEnsure);
+        const sharedPermissions = isPermissionHost(platform) && peers.length > 1;
+        if (script || sharedPackage || sharedMarketplace || sharedPermissions
+          || group.preview.operationPlan && nativeObservationBatch
+            && group.preview.nativePreviewEpoch !== nativeObservationBatch.writeEpoch) {
+          await refreshRecoveryNativePreviews(child, catalogReadScope, options.signal, [group], nativeObservationBatch, true);
+        }
+      }
+    };
+    if (batch) await mapInstallReads(platforms, refresh, { signal: options.signal });
+    else for (const platform of platforms) await refresh(platform);
+    // Binding chooses a position, never ownership of the bytes there. Attach a
+    // physical conflict only to the provider and consumers that reach it.
+    const safetyBlocks = new Map<string, RecoveryDiagnostic[]>();
+    for (const provider of providerChecks) {
+      const info = currentStatus.projectSkillProviders?.find((entry) =>
+        entry.pluginId === provider.pluginId && entry.target === provider.target && entry.sourceIdentity === provider.sourceIdentity);
+      if (!info) continue;
+      const user = currentStatus.scopedObservations?.find((entry) => entry.pluginId === provider.pluginId
+        && entry.agent === provider.target && entry.scope === 'user');
+      const project = currentStatus.scopedObservations?.find((entry) => entry.pluginId === provider.pluginId
+        && entry.agent === provider.target && entry.scope === 'project');
+      const protect = (issue: RecoveryDiagnostic, scope: Scope) => {
+        const key = targetKey({ pluginId: provider.pluginId, agent: provider.target, scope: 'user' });
+        const existing = safetyBlocks.get(key) ?? [];
+        existing.push({ ...issue, pluginId: provider.pluginId, subject: { ...issue.subject, pluginId: provider.pluginId, target: provider.target, scope } });
+        safetyBlocks.set(key, existing);
+      };
+      const protectedOwnership = (target: RecoveryTarget | undefined) => target?.deploymentObservations?.some(({ after }) =>
+        after.ownership === 'foreign' || after.ownership === 'shared' || after.ownership === 'unknown');
+      if (protectedOwnership(user)) {
+        const issue = user?.blockers.find((entry) => entry.code === 'exclusiveOwnerEvidenceInvalid') ?? user?.blockers[0];
+        protect(issue ?? diagnostic('deploymentOwnershipConflict', '个人依赖输出的归属无法安全确认。'), 'user');
+      }
+      if (info.projectCopy === 'blocked') {
+        protect(project?.blockers[0] ?? diagnostic('projectSkillProviderConflict', '项目副本或宿主观察阻止复用个人依赖。'), 'project');
+      }
+    }
+    if (safetyBlocks.size) for (const child of children.filter((child) => child.command !== 'cleanup')) {
+      for (const target of child.receipt.targetResults) {
+        const own = safetyBlocks.get(targetKey(target)) ?? [];
+        const inherited = [...dependencyGraph.providers({ pluginId: target.pluginId, target: target.agent, scope: target.scope })]
+          .flatMap((provider) => safetyBlocks.get(targetKey({ ...provider, agent: provider.target })) ?? []);
+        for (const issue of [...own, ...inherited]) if (!target.blockers.some((entry) =>
+          entry.code === issue.code && entry.subject?.scope === issue.subject?.scope && entry.pluginId === issue.pluginId)) {
+          target.blockers.push(issue);
+        }
+      }
+    }
+    const preparedNativeTargets = children.flatMap((child) => child.receipt.targetResults)
+      .filter((target) => target.delivery?.kind === 'native');
+    const failedProviders = new Map(preparedNativeTargets.filter((target) => target.blockers.length > 0)
+      .map((target) => [targetKey(target), target]));
+    const prerequisitesFor = indexProviderSteps(graph, activationOnlyTargets);
+    if (failedProviders.size) for (const target of preparedNativeTargets) {
+      const prerequisites = new Set(prerequisitesFor(providerKey(target.agent, target.scope, target.pluginId)));
+      for (const dependency of prerequisites) {
+        for (const step of prerequisitesFor(dependency.key)) prerequisites.add(step);
+        const provider = failedProviders.get(targetKey({ pluginId: dependency.pluginId, agent: dependency.target, scope: dependency.physicalScope }));
+        if (!provider) continue;
+        for (const blocker of provider.blockers) if (!target.blockers.some((entry) =>
+          entry.code === blocker.code && entry.pluginId === provider.pluginId)) {
+          target.blockers.push({ ...blocker, pluginId: provider.pluginId });
+        }
+      }
+    }
+    if ((batch || command === 'reinstall') && !options.existingOnly) {
+      const eligible = children.filter((child) => child.command !== 'cleanup').flatMap((child) =>
+        child.receipt.targetResults.filter((target) => target.agent === 'generic' && target.delivery?.kind === 'agent-skills'
+          && !target.blockers.length));
+      const eligiblePositions = new Set(eligible.map(targetKey));
+      const candidates = [...new Map(preparedPlacements.filter((item) => item.target === 'generic'
+        && !item.plugin.manifest.command && eligiblePositions.has(targetKey({ ...item, agent: item.target })))
+        .map((item) => [item.pluginId, item.plugin])).entries()];
+      const reviewCwd = snapshot.context.projectRoot ?? context.executionCwd;
+      const prepared = await mapInstallReads(candidates, async ([pluginId, plugin]) => {
+        try { return await preparePortableCommandWithdrawal(plugin, reviewCwd, context.env); }
+        catch (error) {
+          if (recoveryInterruptionCode(error, options.signal)) throw error;
+          for (const target of eligible.filter((item) => item.pluginId === pluginId)) {
+            target.blockers.push(diagnostic(errorCode(error, 'commandPackagePreparationFailed')));
+          }
+        }
+      }, { signal: options.signal });
+      plan.portableCommandWithdrawals = prepared.filter((entry) => entry !== undefined);
+    }
+    finalizePreparedPlatformRebuildSession(runtime.preparedArtifactRenderResults!);
+    plan.sourceRefreshes = [...new Map(children.flatMap((child) => child.sourceRefreshes).map((item) => [item.sourceId, item])).values()];
+    plan.sourceRefreshFailures = [...new Map(children.flatMap((child) => child.sourceRefreshFailures).map((item) => [item.sourceId, item])).values()];
+    plan.changes.push(...children.flatMap((child) => child.changes));
+    plan.warnings.push(...children.flatMap((child) => child.warnings));
+    plan.plannedImpact.outputs = children.some((child) => child.plannedImpact.outputs);
+    plan.receipt = mergeReceipts(plan, children.map((child) => child.receipt));
+    plan.actionGraph = projectRecoveryActionGraph(graph, plan.receipt.targetResults, {
+      command, scope, configApply: options.existingOnly, observations: currentStatus.scopedObservations ?? [],
+      operationPlans: children.flatMap((child) => child.nativeGroups.flatMap((group) => group.preview.operationPlan ?? [])),
+      surplusCopies: children.filter((child) => child.command === 'cleanup').flatMap((child) =>
+        child.receipt.requestedTargets.filter((target) => joint.providerRetirements.has(targetKey(target)))),
+      activationOnlyTargets, rebuildTargets, previousGraph: previous?.graph, portableGroups: children.flatMap((child) => child.portableGroups),
+      removalTargets: children.filter((child) => child.command === 'cleanup').flatMap((child) => child.receipt.requestedTargets),
+      preApplyTargets: children.flatMap((child) => (child.preApplyAuthorization ?? []).map((entry) => ({
+        pluginId: entry.pluginId, agent: entry.platform, scope: entry.scope,
+      }))),
+      sourceCandidates: plan.sourceRefreshes.map((source) => ({ ...source, requiresConfirmation: true })),
+      commandPackages: [
+        ...(runtime.configApplyPackages?.targets ?? []).map(({ pluginId, keepRevision, scope, platforms, packageId, dependencies }) => ({
+          selector: pluginId, pluginId, scope, platforms, packageId, dependencies, action: keepRevision ? 'keep-revision' as const : 'sync' as const,
+        })),
+        ...(plan.portableCommandWithdrawals ?? []).map(({ pluginId, selector, packageId }) => ({
+          pluginId, selector, packageId, action: 'remove' as const, portableWithdrawal: true as const,
+        })),
+      ],
+    });
+    plan.actionGraph = sealExecutionGraph(plan.actionGraph, children, runtime.awHomeMutationToken);
+    for (const node of plan.actionGraph.nodes) {
+      if (node.kind !== 'unit-mutation' || !node.crossScopeLevel) continue;
+      const target = plan.receipt.targetResults.find((entry) => entry.pluginId === node.subject.pluginId
+        && entry.agent === node.subject.target && entry.scope === node.subject.scope);
+      if (target) target.crossScopeLevel = node.crossScopeLevel;
+    }
+    if (isInstallConfigBlocked(plan.receipt)) {
+      // Do not commit proposed requirements (or activate a first-install source)
+      // when no selected deployment can proceed until configuration is repaired.
+      plan.blockExecution = true;
+      plan.plannedImpact.declaration = false;
+      plan.plannedImpact.outputs = false;
+      plan.changes = [];
+    }
+    if (retriesFromRequestedRoots(plan.receipt) && plan.receipt.remainingTargets.length) plan.receipt.recoveryActions = formatRecoveryFrontier(deriveReceiptRecoveryFrontier(plan.receipt));
+    return plan;
+  } catch (error) { await context.dispose(); throw error; }
+}

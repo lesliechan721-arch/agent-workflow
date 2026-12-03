@@ -12,20 +12,24 @@ import { deploymentPlanLines } from '../../src/tui/deployment-view.js';
 import type { FrozenDeploymentPlan, PlannedEffect } from '../../src/platforms/contracts.js';
 import type { ScopedTuiPlan } from '../../src/tui/scoped-flow.js';
 import type { RecoveryReceipt } from '../../src/recovery/receipt.js';
-import { prepareRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery } from '../../src/lifecycle/operation.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
 import { createRebuildProgressFeed } from '../../src/output/rebuild-progress.js';
-import { statusFromObservations } from '../../src/recovery/status.js';
+import { planSourceActivation } from '../../src/lifecycle/action-planner.js';
+import { countStatusRoots, countStatusTargets, projectProviderAssessment, projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
+import { statusFromObservations } from '../../src/lifecycle/world-observer.js';
 import { observePreferences } from '../../src/intent/deployment-preferences.js';
 import type { DemandSnapshot } from '../../src/recovery/demand.js';
-import type { ScopeContext } from '../../src/intent/scope-context.js';
+import { createScopeContext } from '../../src/intent/scope-context.js';
 import * as portableRecovery from '../../src/portable/recovery.js';
 import * as clipboard from '../../src/tui/clipboard.js';
 import { escape } from '../helpers/tui-console-app-input.js';
 import { agentSettings } from '../helpers/tui-console-app-fixture.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
+import { useEmptyGitRepositoryFixture } from '../helpers/git-repository-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
+const createEmptyGitRepository = useEmptyGitRepositoryFixture();
 const sizes = [{ columns: 80, rows: 24 }, { columns: 60, rows: 18 }];
 const status: TuiStatusLoadResult = {
   projectRoot: '/tmp/project',
@@ -64,8 +68,8 @@ function retirementDeployment(scope: 'user' | 'project', effects: Array<Pick<Pla
       plugin: { pluginId: 'official/demo' }, consumers: [] },
     effects: effects.map((effect, index) => ({ id: String(index), physicalKey: 'shared',
       componentIds: [], destructive: true, ...effect })),
-    expected: { components: [], unmet: [], omitted: [] },
-    evidence: { layout: { packageRoot: '/package/demo' }, sharedReferences: 'present', confirmedCatalogRetirement: true },
+    expected: { components: [], unmet: [], omitted: [] }, projections: [],
+    evidence: { layout: { packageRoot: '/package/demo' }, sharedReferences: 'present', confirmedCatalogRetirement: true, ownership: [] },
   } as unknown as FrozenDeploymentPlan;
 }
 
@@ -76,6 +80,31 @@ function recovery(scope: 'user' | 'project'): ScopedInventoryLoadResult {
         delivery: { kind: 'native', platform: 'codex' }, execution: 'not-run', observation: 'missing',
         content: 'absent', blockers: [], requiredBy: [] }] }],
     extraObserved: [], errors: [], allSatisfied: false, dependencyOverviews: [] };
+}
+
+function applyProjectObservation(current: ScopedInventoryLoadResult): void {
+  const root = current.inventory![0]!.targetResults[0]!;
+  const provider = current.observedTargets![0]!;
+  current.scopedObservations = [root, provider];
+  const result = projectRootTarget(root, [{ kind: 'bound', pluginId: provider.pluginId, providerScope: 'user',
+    viaPath: [root.pluginId, provider.pluginId], assessment: projectProviderAssessment(provider) }]);
+  current.statusReport = { rootResults: [result],
+    rootSummaries: [{ pluginId: root.pluginId, requirementScope: root.scope, summary: result.summary, blockerCodes: result.blockerCodes }],
+    rootCounts: countStatusRoots([result]), targetCounts: countStatusTargets([result]),
+    allSatisfied: false, inSync: false, requestComplete: true, diagnostics: [] };
+}
+
+function completeScopedFixture(plan: ScopedTuiPlan): ScopedTuiPlan {
+  if (plan.kind === 'recovery') {
+    plan.plan.command ??= plan.plan.receipt.command as typeof plan.plan.command ?? 'sync';
+    plan.plan.options ??= {} as typeof plan.plan.options;
+    plan.plan.sourceRefreshes ??= [];
+    plan.plan.sourceRefreshFailures ??= [];
+    plan.plan.receipt.ok ??= true;
+    plan.plan.receipt.remainingTargets ??= [];
+    plan.plan.receipt.requestedTargets ??= [];
+  }
+  return plan;
 }
 
 async function tick(): Promise<void> {
@@ -564,6 +593,16 @@ describe('scoped inventory in Ink', () => {
     const recoveryStatus = recovery('project');
     const rootId = 'official/demo';
     const dependencyId = 'official/base';
+    recoveryStatus.inventory![0]!.targetResults = [{
+      pluginId: rootId, scope: 'project', agent: 'claude', delivery: { kind: 'native', platform: 'claude' },
+      execution: 'not-run', observation: 'verified', content: 'drifted', blockers: [],
+      expectedVersion: '1.2.0', installedVersion: '1.1.0', requiredBy: [],
+    }];
+    recoveryStatus.observedTargets = [{
+      pluginId: dependencyId, scope: 'user', agent: 'claude', delivery: { kind: 'native', platform: 'claude' },
+      execution: 'not-run', observation: 'verified', content: 'satisfied', blockers: [], requiredBy: [rootId],
+    }];
+    applyProjectObservation(recoveryStatus);
     const projected = buildScopedInventory({
       recovery: recoveryStatus,
       status: { ...status.payload, targets: [
@@ -597,6 +636,25 @@ describe('scoped inventory in Ink', () => {
     expect(projected.extraInstalledRoots).toEqual([]);
   });
 
+  it('shows the evaluated dependency blocker in the project inventory', () => {
+    const current = recovery('project');
+    const provider = { pluginId: 'official/base', scope: 'user' as const, agent: 'codex' as const,
+      delivery: { kind: 'native' as const, platform: 'codex' as const },
+      execution: 'not-run' as const, observation: 'verified' as const, content: 'satisfied' as const,
+      blockers: [], requiredBy: ['official/demo'] };
+    current.observedTargets = [provider];
+    applyProjectObservation(current);
+    const root = current.inventory![0]!.targetResults[0]!;
+    const result = projectRootTarget(root, [{ kind: 'bound', pluginId: provider.pluginId, providerScope: 'user',
+      viaPath: [root.pluginId, provider.pluginId], assessment: projectProviderAssessment({ ...provider,
+        blockers: [{ code: 'nativeActivationBlocked', message: 'Activation blocked for this consumer.' }] }) }]);
+    current.statusReport = { ...current.statusReport!, rootResults: [result] };
+    const inventory = buildScopedInventory({ recovery: current, status: status.payload, pluginSummaries: [] });
+    expect(inventory.declaredRoots[0]?.dependencies[0]?.targets).toMatchObject([
+      { state: 'blocked', reasonCodes: ['nativeActivationBlocked'] },
+    ]);
+  });
+
   it('refreshes shared User dependency evidence while preserving the other inventory', async () => {
     const project = recovery('project');
     project.inventory![0]!.targetResults = [{ pluginId: 'official/demo', agent: 'claude', scope: 'project',
@@ -612,6 +670,7 @@ describe('scoped inventory in Ink', () => {
       summary: { directCount: 1, transitiveCount: 0, totalCount: 1, readyCount: 1, missingCount: 0, issueCount: 0 },
       dependencies: [{ pluginId: 'official/base', displayName: 'Base', relation: 'direct', depth: 1,
         requiredBy: [], placements: [], aggregateStatus: 'ready' }], dependents: [], blockers: [] }];
+    applyProjectObservation(project);
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
       loadScopedStatus: vi.fn(async (scope: 'user' | 'project') => scope === 'project' ? project : recovery('user')) });
     await controller.load();
@@ -621,13 +680,14 @@ describe('scoped inventory in Ink', () => {
     const root = controller.listScopedInventoryRoots('project')[0]!;
     expect(root.targets).toContainEqual(expect.objectContaining({ platform: 'claude',
       installedVersion: '1.0.0', expectedVersion: '2.0.0' }));
-    expect(root.dependencies[0]?.targets).toEqual([{ platform: 'claude', scope: 'user',
-      location: 'sharedUser', state: 'ready', reasonCodes: [], agent: 'claude', delivery: 'native', observation: 'known', actual: true }]);
+    expect(root.dependencies[0]?.targets).toEqual([expect.objectContaining({ platform: 'claude', scope: 'user',
+      location: 'sharedUser', state: 'ready', reasonCodes: [], agent: 'claude', delivery: 'native', observation: 'known', actual: true })]);
     expect(controller.getPluginDetailSubject('official/base')?.placements).toEqual([expect.objectContaining({
       scope: 'user', sharedWithCurrentProject: true, actual: true, observation: 'known', projectState: 'ready',
     })]);
     project.observedTargets![0]!.content = 'unknown';
     project.observedTargets![0]!.observation = 'unknown';
+    applyProjectObservation(project);
     project.existingTargets = project.existingTargets!.filter((entry) => entry.pluginId !== 'official/base');
     await controller.refreshScopedInventory('project');
     expect(controller.listScopedInventoryRoots('project')[0]?.dependencies[0]?.targets[0]?.state).toBe('unknown');
@@ -718,7 +778,7 @@ describe('scoped inventory in Ink', () => {
       changes: [], warnings: [], context: { dispose: async () => {} }, sourceRefreshes: [],
       nativeGroups: [], portableGroups: [],
     } } as unknown as ScopedTuiPlan;
-    const prepareScopedTask = vi.fn().mockResolvedValue(plan);
+    const prepareScopedTask = vi.fn().mockResolvedValue(completeScopedFixture(plan));
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
       loadScopedStatus: vi.fn().mockResolvedValue(current), prepareScopedTask });
     await controller.load();
@@ -848,12 +908,13 @@ describe('scoped inventory in Ink', () => {
           observation: 'missing', blockers: [], requiredBy: ['official/other'] },
       ], remainingTargets: [], recoveryActions: [], declarationChanged: false,
       preferencesChanged: false, configChanged: false, outputsMayHaveChanged: true };
+    receipt.remainingTargets = receipt.targetResults.filter(({ execution }) => execution === 'failed');
     const plan = { kind: 'recovery', scope: 'user', plan: { receipt,
       plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
       changes: [], warnings: [], context: { dispose: async () => {} },
-      nativeGroups: [], portableGroups: [] } } as unknown as ScopedTuiPlan;
+      nativeGroups: [], portableGroups: [], sourceRefreshes: [] } } as unknown as ScopedTuiPlan;
     let retryPlan: Awaited<ReturnType<typeof prepareRecovery>> | undefined;
-    const prepareScopedTask = vi.fn().mockResolvedValueOnce(plan).mockImplementation(async (request) => {
+    const prepareScopedTask = vi.fn().mockResolvedValueOnce(completeScopedFixture(plan)).mockImplementation(async (request) => {
       retryPlan = await prepareRecovery(request.command ?? 'sync', request.selectors, {
         ...location, cliVersion: '0.1.0', targets: request.targets,
         exactTargets: request.exactTargets,
@@ -871,9 +932,9 @@ describe('scoped inventory in Ink', () => {
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     expect(controller.dependencies.executeScopedTask).not.toHaveBeenCalled();
     await press(instance, '\r');
-    await vi.waitFor(() => expect(instance.lastFrame()).toContain('重试明确失败项（2）'));
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain('重新审阅未完成位置（2）'));
     expect(checkedFrame(instance, sizes[0]!)).toContain('检查未确认项（2）');
-    expect(checkedFrame(instance, sizes[0]!)).toContain('重试明确失败项（2）');
+    expect(checkedFrame(instance, sizes[0]!)).toContain('重新审阅未完成位置（2）');
     expect(checkedFrame(instance, sizes[0]!)).not.toContain('重新准备本次操作');
     await press(instance, 'd');
     const details = await readScopedPages(instance, sizes[0]!);
@@ -885,12 +946,12 @@ describe('scoped inventory in Ink', () => {
       await vi.waitFor(() => expect(copy).toHaveBeenCalled());
       const fullText = copy.mock.calls[0]![0];
       expect(fullText).toContain('受阻 operationReviewStale');
-      expect(fullText).toContain('aw plugin sync official/demo --context user --target claude');
+      expect(fullText).toContain('aw plugin sync official/demo --context user --target codex');
       expect(fullText).not.toContain('全局错误：operationReviewStale');
       expect(fullText).not.toContain('本次未执行');
     } finally { copy.mockRestore(); }
     await press(instance, 'd');
-    await focusAction(instance, '重试明确失败项（2）');
+    await focusAction(instance, '重新审阅未完成位置（2）');
     await press(instance, '\r');
     await vi.waitFor(() => expect(prepareScopedTask).toHaveBeenCalledTimes(2));
     expect(prepareScopedTask.mock.calls[1]?.[0]).toMatchObject({ kind: 'recovery', scope: 'user',
@@ -934,11 +995,12 @@ describe('scoped inventory in Ink', () => {
           blockers: [], requiredBy: ['official/demo'] },
       ], remainingTargets: [], recoveryActions: [], declarationChanged: false,
       preferencesChanged: false, configChanged: false, outputsMayHaveChanged: true };
+    receipt.remainingTargets = receipt.targetResults.filter(({ content }) => content === 'absent');
     const plan = { kind: 'recovery', scope: 'user', plan: { receipt,
       plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
       changes: [], warnings: [], context: { dispose: async () => {} },
-      nativeGroups: [], portableGroups: [] } } as unknown as ScopedTuiPlan;
-    const prepareScopedTask = vi.fn(async () => ({ ...plan,
+      nativeGroups: [], portableGroups: [], sourceRefreshes: [] } } as unknown as ScopedTuiPlan;
+    const prepareScopedTask = vi.fn(async () => ({ ...completeScopedFixture(plan),
       plan: { ...plan.plan, context: { dispose: async () => {} } } } as ScopedTuiPlan));
     const loadScopedStatus = vi.fn(async (scope: 'user' | 'project') => recovery(scope));
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
@@ -953,8 +1015,8 @@ describe('scoped inventory in Ink', () => {
     await press(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
     expect(checkedFrame(instance, sizes[0]!)).toContain('检查未确认项（2）');
-    expect(checkedFrame(instance, sizes[0]!)).toContain('重试明确失败项（1）');
-    await focusAction(instance, '重试明确失败项（1）');
+    expect(checkedFrame(instance, sizes[0]!)).toContain('重新审阅未完成位置（1）');
+    await focusAction(instance, '重新审阅未完成位置（1）');
     await press(instance, '\r');
     await vi.waitFor(() => expect(prepareScopedTask).toHaveBeenCalledTimes(2));
     expect(prepareScopedTask.mock.calls[1]?.[0]).toMatchObject({ kind: 'recovery', scope: 'user',
@@ -983,10 +1045,10 @@ describe('scoped inventory in Ink', () => {
     const plan = { kind: 'recovery', scope: 'project', plan: { receipt,
       plannedImpact: { declaration: true, preferences: false, config: false, outputs: true },
       changes: [], warnings: [], context: { dispose: async () => {} },
-      nativeGroups: [], portableGroups: [] } } as unknown as ScopedTuiPlan;
+      nativeGroups: [], portableGroups: [], sourceRefreshes: [] } } as unknown as ScopedTuiPlan;
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
       loadScopedStatus: vi.fn().mockResolvedValue(recovery('project')),
-      prepareScopedTask: vi.fn().mockResolvedValue(plan),
+      prepareScopedTask: vi.fn().mockResolvedValue(completeScopedFixture(plan)),
       executeScopedTask: vi.fn().mockResolvedValue({ kind: 'recovery', receipt }) });
     await controller.load();
     controller.push({ name: 'intentInventory', scope: 'project', projectKey: '/tmp/project' });
@@ -1035,13 +1097,13 @@ describe('scoped inventory in Ink', () => {
     const plan = { kind: 'recovery', scope: 'user', plan: { receipt, command: 'sync',
       plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
       changes: [], warnings: [], context: { dispose: async () => {} },
-      nativeGroups: [], portableGroups: [] } } as unknown as ScopedTuiPlan;
+      nativeGroups: [], portableGroups: [], sourceRefreshes: [] } } as unknown as ScopedTuiPlan;
     const execution = Promise.withResolvers<{ kind: 'recovery'; receipt: RecoveryReceipt }>();
     const executeScopedTask = vi.fn(() => execution.promise);
     const feed = createRebuildProgressFeed();
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
       loadScopedStatus: vi.fn().mockResolvedValue(recovery('user')),
-      prepareScopedTask: vi.fn().mockResolvedValue(plan), executeScopedTask }, feed);
+      prepareScopedTask: vi.fn().mockResolvedValue(completeScopedFixture(plan)), executeScopedTask }, feed);
     await controller.load();
     controller.push({ name: 'intentInventory', scope: 'user' });
     const size = sizes[1]!;
@@ -1113,17 +1175,20 @@ describe('scoped inventory in Ink', () => {
       context: { dispose: async () => {} }, nativeGroups: [], portableGroups: [],
       sourceRefreshes: [{ sourceId: 'official', impact: { inventoryComplete: false, affectedReferences: [] } }],
     } } as unknown as ScopedTuiPlan;
+    if (sourceReview.kind !== 'recovery') throw new Error('Expected source Review.');
+    sourceReview.plan.actionGraph = { nodes: [planSourceActivation(sourceReview.plan.sourceRefreshes.map((ref) =>
+      ({ ...ref, requiresConfirmation: true })))] };
     const recoveryReview = { kind: 'recovery', scope: 'project', plan: { receipt,
       plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
       changes: ['基于新的 Active generation 重新准备恢复。'], warnings: [],
       context: { dispose: async () => {} }, nativeGroups: [], portableGroups: [], sourceRefreshes: [],
     } } as unknown as ScopedTuiPlan;
     const executeScopedTask = vi.fn()
-      .mockResolvedValueOnce({ kind: 'recoveryReview', plan: recoveryReview })
+      .mockResolvedValueOnce({ kind: 'recoveryReview', plan: completeScopedFixture(recoveryReview) })
       .mockResolvedValueOnce({ kind: 'recovery', receipt });
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
       loadScopedStatus: vi.fn().mockResolvedValue(recovery('project')),
-      prepareScopedTask: vi.fn().mockResolvedValue(sourceReview), executeScopedTask });
+      prepareScopedTask: vi.fn().mockResolvedValue(completeScopedFixture(sourceReview)), executeScopedTask });
     await controller.load();
     controller.push({ name: 'intentInventory', scope: 'project', projectKey: '/tmp/project' });
     const instance = render(<ConsoleAppV4 controller={controller} size={sizes[0]!} />);
@@ -1172,8 +1237,8 @@ describe('scoped inventory in Ink', () => {
       reviewReceipt.blockers = [{ code: 'declarationInvalid', message: '声明已变化。' }];
       const reviewPlan = { kind: 'recovery', scope: 'project', plan: { receipt: reviewReceipt,
         plannedImpact: { declaration: false, preferences: false, config: false, outputs: false },
-        changes: [], warnings: [], context: { dispose: async () => {} }, sourceRefreshes: [],
-        nativeGroups: [], portableGroups: [] } } as unknown as ScopedTuiPlan;
+        changes: [], warnings: [], context: { dispose: async () => {} },
+        nativeGroups: [], portableGroups: [], sourceRefreshes: [] } } as unknown as ScopedTuiPlan;
       const staleReceipt = structuredClone(base);
       staleReceipt.blockers = [{ code: 'operationReviewStale', message: '确认依据已改变，请重新检查并确认。' }];
       staleReceipt.errors = [...staleReceipt.blockers];
@@ -1181,7 +1246,7 @@ describe('scoped inventory in Ink', () => {
         delivery: null, execution: 'no-op', observation: 'verified', satisfaction: 'excluded',
         blockers: [], requiredBy: ['official/demo'] }];
       const cleanPlan = { ...reviewPlan, plan: { ...reviewPlan.plan, receipt: base } } as ScopedTuiPlan;
-      const prepareScopedTask = vi.fn().mockResolvedValueOnce(reviewPlan).mockResolvedValue(cleanPlan);
+      const prepareScopedTask = vi.fn().mockResolvedValueOnce(completeScopedFixture(reviewPlan)).mockResolvedValue(completeScopedFixture(cleanPlan));
       const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
         loadScopedStatus: vi.fn().mockResolvedValue(recovery('project')), prepareScopedTask,
         executeScopedTask: vi.fn().mockResolvedValue({ kind: 'recovery', receipt: staleReceipt }) });
@@ -1240,7 +1305,7 @@ describe('scoped inventory in Ink', () => {
       } } as unknown as ScopedTuiPlan;
       const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
         loadScopedStatus: vi.fn().mockResolvedValue(recovery('project')),
-        prepareScopedTask: vi.fn().mockResolvedValue(plan), executeScopedTask: vi.fn() });
+        prepareScopedTask: vi.fn().mockResolvedValue(completeScopedFixture(plan)), executeScopedTask: vi.fn() });
       await controller.load();
       controller.push({ name: 'intentInventory', scope: 'project', projectKey: '/tmp/project' });
       const instance = render(<ConsoleAppV4 controller={controller} size={sizes[1]!} />);
@@ -1295,7 +1360,7 @@ describe('scoped inventory in Ink', () => {
   });
 
   it.each([
-    { name: 'User generic Skills', scope: 'user' as const, kind: 'portable' as const },
+    { name: 'cross-scope dependency upgrade', scope: 'project' as const, kind: 'cross-scope' as const },
     { name: 'shared Native', scope: 'project' as const, kind: 'shared' as const },
     { name: 'joint child shared Native', scope: 'project' as const, kind: 'joint-shared' as const },
     { name: 'retirement config deletion', scope: 'project' as const, kind: 'retire' as const, deleteConfig: true },
@@ -1313,26 +1378,31 @@ describe('scoped inventory in Ink', () => {
       outputsMayHaveChanged: false };
     const sharedNativeGroups = [{ preview: { operationPlan: { planFingerprint: 'sha256:shared-review', actions: [], deploymentPlans: [{
       binding: { id: 'shared-demo', platform: 'codex', plugin: { pluginId: 'official/demo' },
-        scope: { kind: scope }, consumers: [] },
+        scope: { kind: scope }, physicalKey: 'shared', consumers: [] },
       effects: [{ id: 'refresh', physicalKey: 'shared', kind: 'refresh', componentIds: [] }],
       expected: { components: [], unmet: [], omitted: [] }, projections: [],
       evidence: { layout: { packageRoot: '/package/demo' }, sharedReferences: 'present', ownership: [] },
     }] } } }];
     const plan = kind === 'retire' ? { kind: 'retire', scope, plan: {
-      receipt, options: { deleteConfig: !!deleteConfig },
+      receipt, options: { scope, deleteConfig: !!deleteConfig },
       plannedImpact: { declaration: true, preferences: true, config: !!deleteConfig, outputs: true },
       changes: ['删除当前范围声明。'], warnings: [], context: { dispose: async () => {} },
-      ...(sharedRetirement ? { operationPlan: { deploymentPlans: [retirementDeployment(scope, [
+      ...(sharedRetirement ? { operationPlan: { actions: [], deploymentPlans: [retirementDeployment(scope, [
         { kind: 'unregister', destination: '/market' },
         { kind: 'remove-owned', destination: '/package/demo' },
       ])] } } : {}),
-    } } : { kind: 'recovery', scope, plan: { receipt, options: { scope },
+    } } : { kind: 'recovery', scope, plan: { receipt, options: { scope }, command: 'sync', sourceRefreshes: [],
       plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
       changes: [], warnings: [], context: { dispose: async () => {} },
       nativeGroups: kind === 'shared' ? sharedNativeGroups : [],
-      portableGroups: kind === 'portable' ? [{}] : [],
+      portableGroups: [],
+      ...(kind === 'cross-scope' ? { actionGraph: { nodes: [{
+        kind: 'unit-mutation', crossScopeLevel: 'upgrade-outdated',
+        subject: { pluginId: 'official/base', target: 'codex', scope: 'user' },
+        affectedLocalConsumers: ['official/team-a', 'official/team-b'], versionChange: { from: '1.0.0', to: '2.0.0' },
+      }] } } : {}),
       ...(kind === 'joint-shared' ? { joint: { children: [{
-        receipt: { ...receipt, scope: 'user' }, options: { scope: 'user' },
+        receipt: { ...receipt, scope: 'user' }, options: { scope: 'user' }, command: 'sync',
         plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
         changes: [], warnings: [], context: { dispose: async () => {} },
         nativeGroups: sharedNativeGroups, portableGroups: [], sourceRefreshes: [],
@@ -1342,11 +1412,11 @@ describe('scoped inventory in Ink', () => {
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(),
       loadStatus: vi.fn().mockResolvedValue(kind === 'retire' ? retiredStatus() : status),
       loadScopedStatus: vi.fn().mockResolvedValue(current),
-      prepareScopedTask: vi.fn().mockResolvedValue(plan), executeScopedTask });
+      prepareScopedTask: vi.fn().mockResolvedValue(completeScopedFixture(plan)), executeScopedTask });
     await controller.load();
     controller.push({ name: 'intentInventory', scope,
       ...(scope === 'project' ? { projectKey: '/tmp/project' } : {}) });
-    const size = kind === 'portable' ? sizes[1]! : sizes[0]!;
+    const size = sizes[0]!;
     const instance = render(<ConsoleAppV4 controller={controller} size={size} />);
     await tick();
     if (kind === 'retire') await focusAction(instance, deleteConfig
@@ -1364,19 +1434,22 @@ describe('scoped inventory in Ink', () => {
     expect(checkedFrame(instance, size)).toContain('› 返回检查');
     const riskFrame = checkedFrame(instance, size);
     if (sharedRetirement) {
-      expect(riskFrame).toContain('删除共享插件包');
+      expect(await readScopedPages(instance, size)).toContain('删除共享插件包');
       expect(riskFrame).not.toContain('保留其他使用位置');
       const reviewText = deploymentPlanLines(plan.kind === 'retire' ? plan.plan.operationPlan!.deploymentPlans : []).join('\n');
       expect(reviewText).toContain('其他项目的该插件将一并失效');
       expect(reviewText).toContain('其他项目的需求声明保留');
+    } else if (kind === 'cross-scope') {
+      expect(riskFrame).toContain('更新个人依赖');
+      expect(riskFrame).toContain('1.0.0 → 2.0.0');
+      const fullRisk = await readScopedPages(instance, size);
+      expect(fullRisk).toContain('official/team-a');
+      expect(fullRisk).toContain('official/team-b');
     } else if (kind === 'retire' && deleteConfig) {
-      expect(riskFrame).toContain('全部本机设置');
-      expect(riskFrame).toContain('通用与各');
-      expect(riskFrame).toContain('Agent），影响所有项目');
+      expect(await readScopedPages(instance, size)).toContain('删除全部本机设置');
     } else {
-      expect(riskFrame).toContain(kind === 'portable' ? '适用于所有项目'
-        : kind === 'shared' || kind === 'joint-shared' ? '其他共享引用'
-          : '可能影响其他项目');
+      expect(riskFrame).toContain(kind === 'shared' || kind === 'joint-shared'
+        ? 'Replace shared native output' : 'Remove personal native output');
     }
     expect(executeScopedTask).not.toHaveBeenCalled();
     await press(instance, '\r');
@@ -1403,7 +1476,7 @@ describe('scoped inventory in Ink', () => {
     changes: ['首次准备后同步'], warnings: [], context: { dispose: async () => {} },
     nativeGroups: [], portableGroups: [],
     } } as unknown as ScopedTuiPlan;
-    const prepareScopedTask = vi.fn().mockResolvedValue(plan);
+    const prepareScopedTask = vi.fn().mockResolvedValue(completeScopedFixture(plan));
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
       loadScopedStatus: vi.fn().mockResolvedValue(current), prepareScopedTask });
     await controller.load();
@@ -1434,8 +1507,10 @@ describe('scoped inventory in Ink', () => {
       roots: [{ pluginId: 'official/demo', sourceId: 'official', sourceState: 'ready', blockers: [],
         plugin: { manifest: { platforms: ['generic'], skills: './skills' } } }], plugins: [], errors: [],
       } as unknown as DemandSnapshot;
-      const projected = await statusFromObservations({ scope, cwd: '/tmp/project',
-        context: { scope } as ScopeContext, demand, nativeObservations: [] });
+      const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
+      if (scope === 'project') await createEmptyGitRepository(cwd);
+      const context = await createScopeContext({ scope, cwd, env, readOnly: true });
+      const projected = await statusFromObservations({ scope, cwd, context, demand, nativeObservations: [] });
       expect(projected.inventory?.[0]?.targetResults[0]).toMatchObject({ agent: 'generic',
         delivery: { kind: 'agent-skills' }, observation: 'unknown',
         blockers: [{ code: 'needs-preparation' }] });
@@ -1453,7 +1528,7 @@ describe('scoped inventory in Ink', () => {
 
   it.each(['user', 'project'] as const)('keeps explicit generic Skills drifted %s targets pending and syncable in Ink', async (scope) => {
     const inspect = vi.spyOn(portableRecovery, 'inspectPortableRecovery')
-      .mockResolvedValue({ blockers: [], targets: [{ agent: 'generic', observation: 'drifted' }] } as never);
+      .mockResolvedValue({ blockers: [], targets: [{ providerPluginId: 'official/demo', agent: 'generic', observation: 'drifted' }] } as never);
     try {
       const demand = { scope, intent: { state: 'valid', value: { schemaVersion: 3,
         kind: 'aw-plugin-intents', sources: { official: { logicalIdentity: 'official' } },
@@ -1464,8 +1539,10 @@ describe('scoped inventory in Ink', () => {
       roots: [{ pluginId: 'official/demo', sourceId: 'official', sourceState: 'ready', blockers: [],
         plugin: { manifest: { platforms: ['generic'], skills: './skills' } } }], plugins: [], errors: [],
       } as unknown as DemandSnapshot;
-      const projected = await statusFromObservations({ scope, cwd: '/tmp/project',
-        context: { scope } as ScopeContext, demand, nativeObservations: [] });
+      const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
+      if (scope === 'project') await createEmptyGitRepository(cwd);
+      const context = await createScopeContext({ scope, cwd, env, readOnly: true });
+      const projected = await statusFromObservations({ scope, cwd, context, demand, nativeObservations: [] });
       expect(projected.inventory?.[0]?.targetResults[0]).toMatchObject({
         content: 'drifted', observation: 'unknown', blockers: [],
       });
@@ -1543,7 +1620,7 @@ describe('managed commands in scoped Ink recovery', () => {
     const feed = createRebuildProgressFeed();
     const controller = new TuiController({ readAgentSettings: async () => agentSettings(), loadStatus: vi.fn().mockResolvedValue(status),
       loadScopedStatus: vi.fn().mockResolvedValue(recovery('user')),
-      prepareScopedTask: vi.fn().mockResolvedValue(plan), executeScopedTask }, feed);
+      prepareScopedTask: vi.fn().mockResolvedValue(completeScopedFixture(plan)), executeScopedTask }, feed);
     const copied = vi.spyOn(clipboard, 'copyToClipboard').mockResolvedValue({ ok: true });
     await controller.load();
     controller.push({ name: 'intentInventory', scope: 'user' });
@@ -1572,6 +1649,10 @@ describe('managed commands in scoped Ink recovery', () => {
     expect(executeScopedTask).not.toHaveBeenCalled();
     await press(instance, 'd');
     await press(instance, '\r');
+    if ((instance.lastFrame() ?? '').includes('请确认本次风险')) {
+      await focusAction(instance, '确认并执行');
+      await press(instance, '\r');
+    }
     await vi.waitFor(() => expect(executeScopedTask).toHaveBeenCalledOnce());
     feed.addEvent({ type: 'managed-command:producer', source: { plugin: 'provider', scope: 'user' },
       data: { selector, phase: 'start' } });

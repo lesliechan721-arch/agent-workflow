@@ -62,7 +62,7 @@ async function fixture(t, scope) {
   const directory = ctx.openCodePublicObservation.expectedPackageDirectory;
   const source = path.join(root, 'public-source-SKILL.md');
   ctx.publicSkillFile = source;
-  const publication = { command: 'plugin.install', status: 'success', data: { targetResults: [{
+  const publication = { command: 'plugin.install', status: 'success', data: { nodeResults: [{
     pluginId: 'qualification/aw-qualification', target: 'opencode', scope, execution: 'applied', blockerCodes: [],
     deploymentReceipts: [{ after: { package: 'present', ownership: 'aw', nativeIdentity: {
       route: 'opencode-directory', packageId: 'aw-qualification', sourceLocation: directory } } }],
@@ -134,10 +134,10 @@ test('OpenCode public observations reject foreign sources, stale bytes and missi
   const value = await fixture(t, 'project');
   const { ctx } = value;
   await value.writeRevision(2);
-  value.publication.data.targetResults[0].execution = 'no-op';
+  value.publication.data.nodeResults[0].execution = 'no-op';
   await capturePublicOpenCodePublication(ctx, value.publication, 2, '0.1.1');
-  value.publication.data.targetResults[0].execution = 'applied';
-  const after = value.publication.data.targetResults[0].deploymentReceipts[0].after;
+  value.publication.data.nodeResults[0].execution = 'applied';
+  const after = value.publication.data.nodeResults[0].deploymentReceipts[0].after;
   after.nativeIdentity.sourceLocation = path.join(ctx.root, 'staging');
   await assert.rejects(capturePublicOpenCodePublication(ctx, value.publication, 2, '0.1.1'), /source-location-mismatch/);
   after.nativeIdentity.sourceLocation = value.directory;

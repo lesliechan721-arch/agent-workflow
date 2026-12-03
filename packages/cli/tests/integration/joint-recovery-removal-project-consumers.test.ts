@@ -7,7 +7,7 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { writeIntent, observeIntent } from '../../src/intent/intent-store.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { fixture } from '../helpers/joint-recovery-fixture.js';
 
@@ -63,8 +63,9 @@ it.each(['owned consumer', 'foreign consumer', 'removed consumer', 'healthy proj
     if (hasProjectCopy) {
       const intent = await observeIntent(user);
       if (intent.state !== 'valid') throw new Error('fixtureIntentMissing');
-      await writeIntent(user, { ...intent.value, roots: [{ pluginId: userRoot }] });
+      // Materialize the historical Project copy while the personal dependency is still indirect.
       expect((await runRecovery('sync', ['team/b'], project)).ok).toBe(true);
+      await writeIntent(user, { ...intent.value, roots: [{ pluginId: userRoot }] });
     }
     expect((await runRecovery('sync', [userRoot], user)).ok).toBe(true);
     if (!hasProjectCopy) expect((await runRecovery('sync', ['team/b'], project)).ok).toBe(true);

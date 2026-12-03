@@ -4,7 +4,7 @@ import fs from 'fs-extra';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import type { RecoveryStatus } from '../../src/recovery/status.js';
+import type { RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import type { PluginMeta } from '../../src/types.js';
 import {
@@ -31,8 +31,8 @@ const mocks = vi.hoisted(() => ({
   resolveConfigPreApplyAuthorization: vi.fn(),
 }));
 
-vi.mock('../../src/recovery/status.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/recovery/status.js')>(),
+vi.mock('../../src/lifecycle/world-observer.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/lifecycle/world-observer.js')>(),
   readRecoveryStatus: mocks.readRecoveryStatus,
 }));
 
@@ -82,7 +82,13 @@ async function setupBackend() {
       extraObserved: [], coverage: { native: true, portable: true, scopes: ['user', 'project'], projectRoot: isolation.layout.fixtureCwd },
       counts: { blocked: 0, pending: 0, ready: targets.length, unconfirmed: 0 }, allSatisfied: true, inSync: true, errors: [] };
   };
-  mocks.readRecoveryStatus.mockResolvedValue(makeStatus(['project', 'user']));
+  const { readRecoveryStatus } = await vi.importActual<typeof import('../../src/lifecycle/world-observer.js')>(
+    '../../src/lifecycle/world-observer.js',
+  );
+  mocks.readRecoveryStatus.mockImplementation((options: Parameters<typeof readRecoveryStatus>[0],
+    snapshot: Parameters<typeof readRecoveryStatus>[1]) =>
+    snapshot && 'existingOnly' in options && options.existingOnly === true
+      ? readRecoveryStatus(options, snapshot) : Promise.resolve(makeStatus(['project', 'user'])));
   const dependencies = createTuiControllerDependencies(createCliExecutionContext({
     cwd: isolation.layout.fixtureCwd,
     env: isolation.env,
@@ -236,7 +242,9 @@ describe('TUI multi-profile config save backend', () => {
       () => undefined,
     );
     await dependencies.executeIntent(retryIntent, retryEvidence);
-    expect(mocks.applyPluginConfig).toHaveBeenCalledOnce();
+    expect(mocks.applyPluginConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      scope: 'user', platform: 'codex', context: 'project',
+    }));
     expect(mocks.applyPluginConfigWrite).toHaveBeenCalledTimes(2);
   });
 

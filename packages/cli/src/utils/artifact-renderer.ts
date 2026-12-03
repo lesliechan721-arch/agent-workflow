@@ -24,7 +24,7 @@ import { toPlatformCapabilitiesView } from '../platforms/capabilities.js';
 import type { PluginConfigIssue, PluginConfigSource, PluginConfigStore, PluginConfigValue } from './plugin-config.js';
 import { assertReadyPluginConfigStore, readPluginConfigStore, resolveEffectivePluginConfig } from './plugin-config.js';
 import {
-  assertNoSensitiveConfigValues, buildNodeScriptInvocation, buildPluginScriptSpawnEnv,
+  checkReviewedAuthorScript, assertNoSensitiveConfigValues, buildNodeScriptInvocation, buildPluginScriptSpawnEnv,
   calculateFileDigest, collectSensitivePluginConfigValues, defaultPluginProcessRunner,
   preparePluginScriptDirectories, redactPluginScriptOutput, resolveBundledPluginFilePath,
   resolvePluginScriptTimeoutMs, summarizePluginScriptOutput,
@@ -230,6 +230,7 @@ export async function runPreparedArtifactRenderer(options: {
     timeoutMs, sensitiveValues: options.sensitiveValues,
   }) : undefined;
   const run = async (): Promise<PluginProcessResult> => {
+    checkReviewedAuthorScript(options.preparedResults, 'renderer', options.plugin, String(context.platform), scope);
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-artifact-render-'));
     try {
       const { isolatedHomes, invocation } = invocationFor(tempDir);

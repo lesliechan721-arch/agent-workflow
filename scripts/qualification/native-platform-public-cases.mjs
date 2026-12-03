@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { assertPublicTarget, readPiPublicInventory, readPublicNativeState, readPublicRemovedNativeScope, writeGrokFixtureFolderDecisions } from './native-platform-public-state.mjs';
+import { assertPublicTarget, assertStatusCounts, readPiPublicInventory, readPublicNativeState, readPublicRemovedNativeScope, writeGrokFixtureFolderDecisions } from './native-platform-public-state.mjs';
 import { fixedClientVersion, sha256 } from './native-platform-runtime.mjs';
 
 async function codexList(ctx, cwd, { entry, name = ctx.pluginName } = {}) {
@@ -94,25 +94,26 @@ async function qualifyCodexScopes(ctx, { status, ready, pluginId }) {
           const query = await ctx.aw(['plugin', 'status', pluginId, '--context', 'project'], ctx.project,
             { expectedExitCode: 4, expectedStatus: 'partial' });
           const userTarget = assertPublicTarget(query, { ...ctx, scope: 'user' }, pluginId, ready);
-          const projectTarget = assertPublicTarget(query, ctx, pluginId, { ...ready, content: 'unknown', scopeActivation: 'unknown' });
-          assert.deepEqual(query.data.counts, { blocked: 0, pending: 0, unconfirmed: 1, ready: 1 });
+          const projectTarget = assertPublicTarget(query, ctx, pluginId, { ...ready, summary: 'unconfirmed', scopeActivation: 'unknown' });
+          assertStatusCounts(query.data, 'target', { unconfirmed: 1, ready: 1 });
+          assertStatusCounts(query.data, 'root', { unconfirmed: 1, ready: 1 });
           assert.equal(query.data.coverage.requestComplete, false);
           assert.equal(query.data.allSatisfied, null);
           assert.equal(query.data.inSync, null);
           assert(query.diagnostics.some(item => item.code === 'codexProjectActivationUnconfirmed' && item.severity === 'warning'
             && item.subject?.pluginId === pluginId && item.subject.scope === 'project'));
-          return { native, counts: query.data.counts, status: query.status, user: userTarget.target, project: projectTarget.target };
+          return { native, targetCounts: query.data.targetCounts, status: query.status, user: userTarget.target, project: projectTarget.target };
         } finally { await ctx.aw(['plugin', 'remove', pluginId, '--scope', 'user', '--only', 'requirements', '--yes']); }
       });
       await ctx.check('codex-project-layer-refused-by-host', async () => {
         await configure(false, true, false);
         return { ...await readPair(false, false), public: await status({ expected: { ...ready, activation: 'disabled',
-          scopeActivation: 'disabled', content: 'drifted' } }) };
+          scopeActivation: 'disabled', summary: 'action-required' } }) };
       });
     } else {
       await ctx.check('codex-user-native-disability', async () => {
         await configure(false, undefined);
-        return { ...await readPair(false, false), public: await status({ expected: { ...ready, activation: 'disabled', content: 'drifted' } }) };
+        return { ...await readPair(false, false), public: await status({ expected: { ...ready, activation: 'disabled', summary: 'action-required' } }) };
       });
       await configure(true, undefined);
       let installedProjectConfig;
@@ -161,9 +162,9 @@ export async function verifyCodexSharedProviderRemoval(ctx, { pluginId, dependen
   assert(Array.isArray(project?.roots) && !project.roots.includes(dependentId),
     'Fresh status must confirm the Project dependent requirement is gone.');
   assert(user?.roots?.includes(pluginId), 'Fresh status must retain the User provider requirement.');
-  const { target, deployment, consumer } = assertPublicTarget(result, ctx, pluginId, { content: 'satisfied', activation: 'enabled' });
-  assert.equal(target.observation, 'verified');
-  assert.equal(target.satisfaction, 'installed');
+  const { target, unit, deployment, consumer } = assertPublicTarget(result, ctx, pluginId, { summary: 'ready', activation: 'enabled' });
+  assert.equal(unit.observationStatus, 'observed');
+  assert.equal(target.satisfaction, 'satisfied');
   assert.equal(deployment.after.physicalKey, userProvider.after.physicalKey);
   assert.equal(consumer.activationKey, userProvider.after.consumers[0].activationKey);
   return { command: removal.command, requirements: declarations, projectActivation: 'absent', native,
@@ -176,13 +177,16 @@ async function qualifySharedProvider(ctx, pluginId, disableProjectProvider, rest
   const asProject = { ...ctx, scope: 'project' };
   await ctx.check(`${ctx.platform}-project-shared-user-provider`, async () => {
     const initial = await ctx.aw(['plugin', 'status', '--context', 'user']);
-    const { deployment: userProvider } = assertPublicTarget(initial, ctx, pluginId, { content: 'satisfied', activation: 'enabled' });
+    const { deployment: userProvider } = assertPublicTarget(initial, ctx, pluginId, { summary: 'ready', activation: 'enabled' });
     await ctx.aw(['plugin', 'install', dependentId, '--scope', 'project', '--target', ctx.platform, '--yes']);
     const readStatus = () => ctx.aw(['plugin', 'status', pluginId, dependentId, '--context', 'project']);
-    const dependentTarget = (result, content = 'satisfied') => assertPublicTarget(result,
-      { ...asProject, pluginName: dependentName }, dependentId, { content, activation: 'enabled' });
+    const dependentTarget = (result, summary = 'ready') => assertPublicTarget(result,
+      { ...asProject, pluginName: dependentName }, dependentId, { summary, activation: 'enabled' });
     const provider = (target, scopeRegistration) => {
-      const deployments = target.deploymentObservations.filter(item => item.after.nativeIdentity?.packageId === ctx.pluginName);
+      const dependency = target.dependencies.find(item => item.pluginId === pluginId && item.kind === 'bound');
+      assert(dependency, 'The Project dependent must be bound to the observed User provider.');
+      const deployments = dependency.assessment.deployments.map(unit => unit.platformObservation)
+        .filter(item => item.after.nativeIdentity?.packageId === ctx.pluginName);
       assert.equal(deployments.length, 1, 'The Project dependent must observe its actual User package provider.');
       assert.equal(deployments[0].after.physicalKey, userProvider.after.physicalKey);
       assert.equal(deployments[0].after.registration, 'present');
@@ -226,10 +230,10 @@ async function qualifySharedProvider(ctx, pluginId, disableProjectProvider, rest
       if (disableProjectProvider) {
         const disabledNative = await disableProjectProvider();
         const result = await readStatus();
-        const { target: affected } = dependentTarget(result, 'drifted');
+        const { target: affected } = dependentTarget(result, 'action-required');
         const after = provider(affected);
         assert.equal(after.after.consumers[0].activation, 'disabled');
-        const unaffected = assertPublicTarget(result, ctx, pluginId, { content: 'satisfied', activation: 'enabled' });
+        const unaffected = assertPublicTarget(result, ctx, pluginId, { summary: 'ready', activation: 'enabled' });
         Object.assign(evidence, { disabledNative, disabledProvider: after, affected, unaffectedUser: unaffected.target });
       }
       checked = true;
@@ -277,7 +281,7 @@ async function qualifyGrokForeignReplacement(ctx, pluginId) {
     assert.equal(path.relative(before.source, clone), '');
     const target = await ctx.aw(['plugin', 'sync', pluginId, '--context', 'user', '--target', 'grok', '--yes'], ctx.neutral,
       { expectedExitCode: 3, expectedStatus: 'blocked' });
-    const safety = target.data.targetResults.find(item => item.pluginId === pluginId && item.target === 'grok' && item.scope === 'user');
+    const safety = target.data.nodeResults.find(item => item.pluginId === pluginId && item.target === 'grok' && item.scope === 'user');
     assert(safety?.blockerCodes.some(code => ['deploymentOwnershipUnconfirmed', 'nativeIdentityUnconfirmed'].includes(code)),
       'Grok refresh must refuse the registered plugin from another source.');
     assert.deepEqual(await inventory(), before, 'The refused refresh must preserve the registered external source.');
@@ -301,7 +305,7 @@ export async function qualifyPublicPlatformCases(ctx, { pluginId, ready, status 
       await fs.writeFile(file, JSON.stringify({ ...JSON.parse(before), [ctx.project]: false }) + '\n');
       const native = await readPiPublicInventory(ctx, ctx.project);
       assert(!native.scopes.includes('project'), 'The fixed Pi client must omit the hidden Project section.');
-      const query = await status({ expected: { ...ready, content: 'unknown', registration: 'unknown' },
+      const query = await status({ expected: { ...ready, summary: 'unconfirmed', registration: 'unknown' },
         explicit: true, diagnostic: 'piProjectRegistrationNotVisible' });
       return { native, query };
     } finally { await fs.writeFile(file, before); }
@@ -314,7 +318,8 @@ export async function qualifyPublicPlatformCases(ctx, { pluginId, ready, status 
       await fs.writeFile(file, before.replace('trusted = true', 'trusted = false'));
       const native = JSON.parse((await ctx.command(['inspect', '--json'], ctx.project)).stdout);
       assert.equal(native.projectTrusted, false);
-      const publicResult = await status({ expected: { content: 'drifted', blockerCodes: ['grokProjectAuthorizationDenied'] },
+      const publicResult = await status({ expected: { summary: 'blocked', blockerCodes: ['grokProjectAuthorizationDenied'],
+        activation: 'disabled', load: 'not-observed' },
         diagnostic: 'grokProjectAuthorizationDenied' });
       return { projectTrusted: native.projectTrusted, public: publicResult };
     } finally { await fs.writeFile(file, before); }
@@ -338,10 +343,10 @@ export async function qualifyPiAgentPermission(ctx) {
       assert.equal(notices[0].detail.reasonCode, 'piAgentConsumerMissing');
       const result = await ctx.aw(['plugin', 'status', '--context', 'project']);
       const item = result.data.inventory.find(entry => entry.pluginId === id);
-      const target = item.targetResults.find(target => target.target === 'pi' && target.scope === 'project');
-      assert.equal(target.satisfaction, 'installed');
+      const target = item.targetResults.find(target => target.target === 'pi' && target.requirementScope === 'project');
+      assert.equal(target.satisfaction, 'satisfied');
       assert.deepEqual(target.blockerCodes, []);
-      const after = target.deploymentObservations.find(observation => observation.after.ownership === 'aw').after;
+      const after = target.own.deployments.find(unit => unit.ownership === 'aw').platformObservation.after;
       const directory = after.nativeIdentity.sourceLocation;
       const relative = path.relative(path.join(ctx.project, '.pi', 'aw-packages'), directory);
       assert.equal(relative, 'aw-qualification-' + ctx.pluginName + '-agent');

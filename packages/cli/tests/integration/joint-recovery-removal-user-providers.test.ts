@@ -6,8 +6,8 @@ import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { writeIntent, observeIntent } from '../../src/intent/intent-store.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recovery/coordinator.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { snapshotRegularTree } from '../helpers/write-command-fixture.js';
 import { fixture, expectSavedIntent, failDemandManifestRead } from '../helpers/joint-recovery-fixture.js';
@@ -185,10 +185,17 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const value = await fixture();
     expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
     const before = await Promise.all(['user', 'project'].map((scope) => observeIntent({ ...value.options, scope: scope as 'user' | 'project' })));
+    const consumers = [path.join(value.userRoot, 'a', 'SKILL.md'), path.join(value.projectRoot, 'b', 'SKILL.md')];
+    const consumerFiles = () => Promise.all(consumers.map(async (file) => {
+      const { ino, mtimeNs } = await fs.stat(file, { bigint: true });
+      return [ino, mtimeNs];
+    }));
+    const consumersBefore = await consumerFiles();
     const updated = await runRecovery('reinstall', ['team/d'], { ...value.options, scope: 'user', allowDependencySelectors: true,
       exactTargets: [{ pluginId: 'team/d', agent: 'generic' }] });
     expect(updated.ok, JSON.stringify(updated)).toBe(true);
-    expect(updated.targetResults.map((target) => target.pluginId)).toEqual(['team/d']);
+    expect(updated.targetResults).toMatchObject([{ pluginId: 'team/d', agent: 'generic', scope: 'user', execution: 'applied' }]);
+    expect(await consumerFiles()).toEqual(consumersBefore);
     expect(updated.declarationChanged).toBe(false);
     expect(await Promise.all(['user', 'project'].map((scope) => observeIntent({ ...value.options, scope: scope as 'user' | 'project' })))).toEqual(before);
     expect(await fs.pathExists(path.join(value.userRoot, 'd', 'SKILL.md'))).toBe(true);

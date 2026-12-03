@@ -8,7 +8,6 @@ import {
   normalizeInstallCommandOptions,
   normalizeReinstallCommandOptions,
   normalizeUninstallCommandOptions,
-  parseDependencyScopeOverrides,
   parseScriptTimeoutMs,
 } from '../../src/commands/options.js';
 import { runNativeCli } from '../../src/utils/native-cli.js';
@@ -49,28 +48,6 @@ describe('write command options', () => {
     })).toMatchObject({ force: true, platform: 'codex', scope: 'project' });
   });
 
-  it('parses repeatable dependency scopes by plugin and platform', () => {
-    expect(parseDependencyScopeOverrides([
-      'team/policy=user',
-      'team/context#codex=project',
-    ])).toEqual([
-      { pluginId: 'team/context', platform: 'codex', scope: 'project' },
-      { pluginId: 'team/policy', scope: 'user' },
-    ]);
-    expect(normalizeInstallCommandOptions({
-      platform: 'codex',
-      dependencyScope: ['team/policy=user'],
-    }).dependencyScopeOverrides).toEqual([
-      { pluginId: 'team/policy', scope: 'user' },
-    ]);
-    const normalized = normalizeInstallCommandOptions({
-      platform: 'codex',
-      dependencyScope: ['team/policy=user'],
-    });
-    expect(normalizeInstallCommandOptions(normalized).dependencyScopeOverrides)
-      .toEqual(normalized.dependencyScopeOverrides);
-  });
-
   // Test Value Gate: native recovery must reach every registered concrete platform, while generic keeps its own writer.
   it('accepts concrete Agents as rebuild platforms and rejects generic', () => {
     for (const platform of ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']) {
@@ -78,25 +55,6 @@ describe('write command options', () => {
     }
     expect(() => normalizeInstallCommandOptions({ platform: 'generic' })).toThrow('Unsupported platform');
     expect(() => normalizeInstallCommandOptions({ platform: 'unknown' })).toThrow('Unsupported platform');
-  });
-
-  it('fails closed for conflicting or invalid dependency scope selectors', () => {
-    expect(() => parseDependencyScopeOverrides([
-      'team/policy=user',
-      'team/policy=project',
-    ])).toThrow('dependencyScopeOverrideConflict');
-    expect(() => parseDependencyScopeOverrides([
-      'team/policy#codex=user',
-      'team/policy#codex=project',
-    ])).toThrow('dependencyScopeOverrideConflict');
-    for (const invalid of [
-      'policy=user',
-      'team/policy#other=user',
-      'team/policy=global',
-      'team/policy',
-    ]) {
-      expect(() => parseDependencyScopeOverrides([invalid])).toThrow();
-    }
   });
 
   it('accepts the preApply timeout range and ignores it for cleanup and uninstall', () => {

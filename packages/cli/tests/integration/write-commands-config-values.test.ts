@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
 import { writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { runCli } from '../../src/index.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import path from 'node:path';
@@ -113,8 +113,8 @@ describe('five namespaced write commands', () => {
     expect(applied).toMatchObject({ exitCode: 130, payload: { status: 'success',
       data: { plugin: 'demo', pluginId: 'team/demo', sourceId: 'team', context: { context: 'user' },
         configWrite: 'notStarted', confirmation: { required: false, provided: true, effects: [] },
-        apply: { state: 'succeeded', targetResults: [{
-          target: { pluginId: 'team/demo', platform: 'generic', scope: 'user' }, state: 'completed',
+        apply: { state: 'succeeded', nodeResults: [{
+          pluginId: 'team/demo', target: 'generic', scope: 'user', execution: expect.stringMatching(/^(?:applied|no-op)$/u),
         }] } },
       diagnostics: expect.arrayContaining([expect.objectContaining(invocationNotice),
         expect.objectContaining({ code: 'operationInterrupted' })]) } });
@@ -153,9 +153,9 @@ describe('five namespaced write commands', () => {
     const partial = await runJson(['plugin', 'config', 'apply', 'team/demo', '--context', 'user', '--target', 'generic', '--yes']);
     expect(partial).toMatchObject({ exitCode: 4, payload: {
       status: 'partial',
-      data: { configWrite: 'notStarted', apply: { state: 'partial', targetResults: [{
-        target: { pluginId: 'team/demo', platform: 'generic', scope: 'user' },
-        state: 'failed', partialDelivery: true, errorCode: 'previousDeploymentRetained',
+      data: { configWrite: 'notStarted', apply: { state: 'partial', nodeResults: [{
+        pluginId: 'team/demo', target: 'generic', scope: 'user',
+        execution: 'partial', partialDelivery: true, blockerCodes: expect.arrayContaining(['previousDeploymentRetained']),
       }] } },
       diagnostics: expect.arrayContaining([expect.objectContaining({
         code: 'previousDeploymentRetained',
@@ -609,9 +609,9 @@ describe('five namespaced write commands', () => {
         payload: {
           schemaVersion: 2, status: 'partial', data: {
             configWrite: 'succeeded', apply: {
-              state: 'partial', targetResults: [expect.objectContaining({
-                target: expect.objectContaining({ pluginId: 'team/demo', platform: 'codex', scope: 'project' }),
-                state: 'skipped', errorCode: 'configApplyRequiresExistingOutput',
+              state: 'partial', nodeResults: [expect.objectContaining({
+                pluginId: 'team/demo', target: 'codex', scope: 'project',
+                execution: 'not-run', blockerCodes: expect.arrayContaining(['configApplyRequiresExistingOutput']),
               })]
             }
           },
@@ -717,7 +717,7 @@ describe('five namespaced write commands', () => {
       ]);
       expect(staleUnset).toMatchObject({
         exitCode: 0,
-        payload: { schemaVersion: 2, status: 'success', data: { configWrite: 'succeeded', staleRemovedKeys: ['obsolete'], affectedFields: [expect.objectContaining({ key: 'obsolete', stale: true })], apply: { state: 'skipped', reason: 'noEffectiveConfigChange', targetResults: [] } }, },
+        payload: { schemaVersion: 2, status: 'success', data: { configWrite: 'succeeded', staleRemovedKeys: ['obsolete'], affectedFields: [expect.objectContaining({ key: 'obsolete', stale: true })], apply: { state: 'skipped', reason: 'noEffectiveConfigChange', nodeResults: [], rootResults: [] } }, },
       });
       expect(staleUnset.payload).not.toHaveProperty('targetResults');
       expect((await readStore()).values).toEqual({});
@@ -736,7 +736,7 @@ describe('five namespaced write commands', () => {
           schemaVersion: 2, status: 'partial', data: {
             configWrite: 'succeeded', apply: {
               state: 'partial',
-              targetResults: [expect.objectContaining({ state: 'skipped', errorCode: 'invalidConfig' })],
+              nodeResults: [expect.objectContaining({ execution: 'not-run', blockerCodes: expect.arrayContaining(['invalidConfig']) })],
             }, effective: {
               fieldStates: {
                 labels: { invalidOverride: { source: 'platform' } },
@@ -757,7 +757,7 @@ describe('five namespaced write commands', () => {
       ]);
       expect(unavailableHuman).toMatchObject({ exitCode: 4 });
       expect(unavailableHuman.stdout).toMatch(/Config write\s+succeeded/u);
-      expect(unavailableHuman.stdout).toMatch(/codex\s+project\s+skipped/u);
+      expect(unavailableHuman.stdout).toMatch(/codex\s+project\s+·\s+not-run/u);
       expect(unavailableHuman.stdout).toContain('invalidConfig');
       expect(unavailableHuman.stderr).not.toContain('invalidConfig');
       expect(unavailableHuman.stdout).toContain(
@@ -792,7 +792,7 @@ describe('five namespaced write commands', () => {
         'plugin', 'config', 'set', 'team/demo', 'mode', '--value-json', '"fail"', '--context', 'project', '--platform', 'codex', '--apply', '--yes',
       ]);
       expect(failed).toMatchObject({ exitCode: 4 });
-      expect(failed.stdout).toMatch(/codex\s+project\s+failed/u);
+      expect(failed.stdout).toMatch(/codex\s+project\s+×\s+Failed/u);
       expect(failed.stdout).toContain('writeFailed');
       expect(failed.stderr).not.toContain('writeFailed');
       expect(failed.stdout).toContain(

@@ -23,6 +23,7 @@ import {
   evidenceForIntent,
   loadResult,
   objectConfigPage,
+  sharedConfigConfirmation,
   updatePlacement,
 } from '../helpers/tui-console-app-fixture.js';
 
@@ -937,6 +938,7 @@ describe('ConsoleAppV4', () => {
           schemaIdentity: 'sha256:schema',
           storeDigest: 'sha256:store',
           affectedTargets: [{ platform: 'codex', scope: 'user' }],
+          confirmation: sharedConfigConfirmation('official/enhance', 'codex', 'user'),
           sharedNativeRenderUnits: [{
             pluginName: 'enhance', platform: 'codex', renderScope: 'user',
             configKeys: ['exploreWait'], dynamicComponents: true,
@@ -961,7 +963,7 @@ describe('ConsoleAppV4', () => {
     expect(executeIntent).not.toHaveBeenCalled();
     expect(instance.lastFrame()).toContain('返回检查');
     expect(instance.lastFrame()).toContain('确认更新已有插件内容');
-    expect(instance.lastFrame()).not.toContain('独立授权');
+    expect(instance.lastFrame()).toContain('请确认本次风险');
     instance.rerender(<ConsoleAppV4 controller={value} size={{ columns: 60, rows: 18 }} />);
     await nextTurn(2);
     expect(instance.lastFrame()).toContain('返回检查');
@@ -1003,6 +1005,7 @@ describe('ConsoleAppV4', () => {
         config: {
           scope: 'user', schemaIdentity: 'sha256:schema', storeDigest: 'sha256:store',
           affectedTargets: [{ platform: 'codex', scope: 'user' }],
+          confirmation: sharedConfigConfirmation('official/enhance', 'codex', 'user'),
           sharedNativeRenderUnits: [{
             pluginName: 'enhance', platform: 'codex', renderScope: 'user',
             configKeys: ['exploreWait'], dynamicComponents: true,
@@ -1035,13 +1038,16 @@ describe('ConsoleAppV4', () => {
     expect(instance.lastFrame()).toContain('返回检查');
 
     await value.buildOperationReview(intent);
-    await nextTurn(3);
     expect(value.snapshot.activeReview!.reviewToken).not.toBe(firstToken);
-    expect(instance.lastFrame()).not.toContain('独立授权');
+    await vi.waitFor(() => {
+      expect(instance.lastFrame()).toContain('› 更新插件');
+      expect(instance.lastFrame()).not.toContain('请确认本次风险');
+    });
     instance.rerender(<ConsoleAppV4 controller={value} size={standardSize} />);
     await nextTurn(2);
     trace.push(acceptanceTraceStep(instance, standardSize, '新证据撤销旧弹窗并恢复宽屏', ['new review token', 'resize 80x24']));
     await input(instance, '\r');
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain('› 返回检查'));
     expect(executeIntent).not.toHaveBeenCalled();
     trace.push(acceptanceTraceStep(instance, standardSize, '新 Review 需要重新确认', ['Enter']));
     await writeAcceptanceTrace('review/shared-risk/stale', trace);

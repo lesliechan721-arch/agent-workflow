@@ -188,7 +188,7 @@ it.each(['codex', 'claude', 'copilot'] as const)(
     const retired = await run(projectA, ...removeArgs, '--yes');
     expect(retired.result.exitCode, retired.result.stdout + retired.result.stderr).toBe(0);
     expect(retired.receipt).toMatchObject({ status: 'success', data: {
-      remainingTargets: [], targetResults: expect.arrayContaining([expect.objectContaining({
+      remainingTargets: [], nodeResults: expect.arrayContaining([expect.objectContaining({
         pluginId: 'team/demo', target: platform, scope: 'project',
         deploymentReceipts: expect.arrayContaining([expect.objectContaining({ after: expect.objectContaining({
           package: 'absent', registration: 'absent',
@@ -279,7 +279,7 @@ it.each(['codex', 'claude', 'copilot'] as const)(
     expect(status.result.exitCode, status.result.stdout + status.result.stderr).toBe(4);
     expect(status.receipt.data).toMatchObject({
       inventory: expect.arrayContaining([expect.objectContaining({ pluginId: 'team/demo',
-        targetResults: [expect.objectContaining({ scope: 'user', blockerCodes: ['pluginUnavailable'] })],
+        targetResults: [expect.objectContaining({ requirementScope: 'user', blockerCodes: ['pluginUnavailable'] })],
       })]),
       extraObserved: expect.not.arrayContaining([expect.objectContaining({ pluginId: 'team/demo', scope: 'project' })]),
     });

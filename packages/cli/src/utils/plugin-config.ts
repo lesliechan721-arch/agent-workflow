@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { resolveWorkContext } from '../intent/work-context.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
 import * as nodeFs from 'node:fs/promises';
@@ -796,6 +797,18 @@ function namespacedConfigContent(options: {
     binding: { kind: 'source', sourceIdentity: options.sourceIdentity } }, null, 2)}\n`;
 }
 
+const proposedConfigStore = new AsyncLocalStorage<{
+  store: PluginConfigStore;
+  sourceIdentity: string | undefined;
+}>();
+
+/** Give read-only lifecycle preparation the proposed User Store for this plugin. */
+export function withProposedPluginConfigStore<T>(
+  store: PluginConfigStore, sourceIdentity: string | undefined, prepare: () => Promise<T>,
+): Promise<T> {
+  return proposedConfigStore.run({ store, sourceIdentity }, prepare);
+}
+
 export async function readPluginConfigStore(options: {
   platform?: PlatformTarget;
   sourceId?: string;
@@ -811,6 +824,10 @@ export async function readPluginConfigStore(options: {
     ...options,
     ...(options.scope === 'project' ? { access: 'read' as const } : {}),
   });
+  const proposed = proposedConfigStore.getStore();
+  if (options.scope === 'user' && proposed?.store.path === filePath && proposed.sourceIdentity === options.sourceIdentity) {
+    return pluginConfigStoreForProfile(proposed.store, options.platform);
+  }
   const allowedRoot = resolvePluginConfigAllowedRoot(options);
   if (options.sourceId) {
     const legacyPath = resolvePluginConfigStorePath({

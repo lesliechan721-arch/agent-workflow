@@ -82,6 +82,7 @@ const projectStates: Record<ProjectInventoryState, { label: string; status: TuiS
   pending: { label: '待同步', status: 'warning', symbol: '↻' },
   unknown: { label: '未确认', status: 'muted', symbol: '?' },
   ready: { label: '可用', status: 'success', symbol: '✓' },
+  notApplicable: { label: '不适用', status: 'muted', symbol: '⊘' },
 };
 
 export type EntityPlacementFact = Pick<PluginDetailPlacement, 'platform' | 'agent' | 'delivery' | 'scope' | 'observation'
@@ -259,9 +260,9 @@ function projectFacts(root: ProjectInventoryRoot, subject: PluginDetailSubject, 
     for (const target of root.agentResults) {
       const installed = root.targets.find((entry) => entry.agent === target.agent
         || !entry.agent && entry.platform === target.agent);
-      const state: ProjectInventoryState = target.blockers.length > 0 || target.content === 'conflict' ? 'blocked'
+      const state: ProjectInventoryState = installed?.state ?? (target.blockers.length > 0 || target.content === 'conflict' ? 'blocked'
         : target.satisfaction === 'not-applicable' || target.observation === 'verified' ? 'ready'
-          : target.observation === 'missing' || target.content === 'drifted' ? 'pending' : 'unknown';
+          : target.observation === 'missing' || target.content === 'drifted' ? 'pending' : 'unknown');
       const health = target.satisfaction === 'unsupported' || target.reasons?.some((reason) => reason.code === 'deliveryUnsupported')
         ? { label: '不支持', status: 'muted' as const, symbol: '–' }
         : target.satisfaction === 'excluded' ? { label: '已关闭', status: 'muted' as const, symbol: '◇' }

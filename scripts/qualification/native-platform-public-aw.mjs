@@ -182,8 +182,8 @@ export async function grokBootstrapSource(ctx, result, pluginId) {
   assert.deepEqual(result.data.request.plugins, [pluginId]);
   assert.equal(result.data.request.scope, 'user');
   assert.deepEqual(result.data.request.targets, ['grok']);
-  assert.equal(result.data.targetResults.length, 1);
-  const target = result.data.targetResults[0];
+  assert.equal(result.data.nodeResults.length, 1);
+  const target = result.data.nodeResults[0];
   assert.equal(target.pluginId, pluginId);
   assert.equal(target.target, 'grok');
   assert.equal(target.scope, 'user');
@@ -262,9 +262,13 @@ export async function grokBootstrapSource(ctx, result, pluginId) {
     assert.equal(seenLocations.size, locations.size, 'The trust recovery must identify the source, workspace and Grok configuration.');
   }
   const nativeArguments = JSON.stringify(['plugin', 'install', source, '--trust']);
-  assert(result.nextActions.some(item => item.kind === 'manual' && item.message.includes(nativeArguments)
-    && item.message.includes(`aw plugin sync ${pluginId} --context user --target grok`)),
-  'Public install must give the exact source-scoped native consent and AW recovery steps.');
+  const consentIndex = result.nextActions.findIndex(item => item.kind === 'manual' && item.message.includes(nativeArguments));
+  assert(consentIndex >= 0, 'Public install must give the exact source-scoped native consent.');
+  const retries = result.nextActions.filter(item => item.kind === 'command' && item.argv[1] === 'plugin' && item.argv[2] === 'sync');
+  assert.deepEqual(retries.map(item => item.argv), [['aw', 'plugin', 'sync', pluginId, '--context', 'user', '--target', 'grok']],
+    'Public install must give the exact scoped AW retry.');
+  assert.equal(retries[0].requiresConfirmation, true);
+  assert(consentIndex < result.nextActions.indexOf(retries[0]), 'AW retry must follow native consent.');
   const skipped = effectResult(activates[0]);
   assert.equal(skipped.status, 'skipped');
   assert.equal(skipped.mutation, 'none');
@@ -472,12 +476,12 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
     return { level: 'fixture-config', scope: 'project', trusted: true, ...(cwdObservation ? { cwdObservation } : {}) };
   });
   const pluginId = `qualification/${ctx.pluginName}`;
-  const ready = { content: 'satisfied', activation: ['pi', 'opencode'].includes(ctx.platform) ? 'unknown' : 'enabled' };
+  const ready = { summary: 'ready', activation: ['pi', 'opencode'].includes(ctx.platform) ? 'unknown' : 'enabled' };
   const status = async ({ cwd = ctx.project, expected = ready, explicit = false, observeNative = false, diagnostic } = {}) => {
     const before = ctx.platform === 'grok' && ctx.grokInstalledPackage ? await grokStatusFiles(ctx) : undefined;
     const command = ['plugin', 'status', ...(explicit ? [pluginId] : []), '--context', ctx.scope,
       ...(observeNative ? ['--observe-native'] : [])];
-    const options = expected.content === 'unknown' || expected.blockerCodes?.length ? { expectedExitCode: 3, expectedStatus: 'blocked' } : undefined;
+    const options = expected.summary === 'unconfirmed' || expected.blockerCodes?.length ? { expectedExitCode: 3, expectedStatus: 'blocked' } : undefined;
     const result = await ctx.aw(command, cwd, options);
     const runtime = observeNative && ctx.platform === 'opencode' ? expectedOpenCodeObservation(result, ctx, pluginId) : undefined;
     const evidence = assertPublicStatus(result, ctx, pluginId, { ...expected, ...runtime });
@@ -500,7 +504,7 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
     const result = await ctx.aw(['plugin', 'sync', pluginId, '--target', ctx.platform, '--yes']);
     let nativeRefresh;
     if (ctx.platform === 'grok' && ctx.scope === 'user') {
-      const target = result.data.targetResults.find(item => item.pluginId === pluginId && item.target === 'grok' && item.scope === 'user');
+      const target = result.data.nodeResults.find(item => item.pluginId === pluginId && item.target === 'grok' && item.scope === 'user');
       const plan = target.deploymentPlans[0];
       const receipt = target.deploymentReceipts[0];
       assert.equal(plan.sharedReferences, 'none');
@@ -525,7 +529,8 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
         source: ctx.grokPublicSource, sourceRetained: true, nativeTrustRequired: true };
     });
     await ctx.check('public-install-before-native-consent', async () => ({
-      ...await status({ expected: { content: 'absent', registration: 'absent' } }),
+      ...await status({ expected: { summary: 'action-required', package: 'present', registration: 'absent',
+        activation: 'unknown', load: 'not-observed' }, diagnostic: 'nativeRegistrationMissing' }),
       native: await readPublicNativeState(ctx, ctx.project, 1, { active: false, absent: true }),
     }));
     await ctx.check('explicit-host-user-plugin-trust', async () => {
@@ -578,7 +583,7 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
       const oldSkill = await fs.readFile(skill);
       const refused = await ctx.aw(['plugin', 'sync', pluginId, '--context', 'user', '--target', 'grok', '--yes'],
         ctx.project, { expectedExitCode: 4, expectedStatus: 'partial' });
-      const target = refused.data.targetResults.find(row => row.pluginId === pluginId && row.target === 'grok' && row.scope === 'user');
+      const target = refused.data.nodeResults.find(row => row.pluginId === pluginId && row.target === 'grok' && row.scope === 'user');
       assert.deepEqual(target?.blockerCodes, ['nativeTrustRequired']);
       assert(refused.diagnostics.some(item => item.subject?.pluginId === pluginId && item.detail?.reasonCode === 'grokNativeRefreshWorkspaceTrust'));
       assert.deepEqual(await inventory(), registered);
@@ -595,7 +600,7 @@ async function qualifyPublicLifecycle(ctx, preparedEntry) {
   await ctx.observe('public-update-neutral-skill-observation', () => readSkills(ctx, ctx.neutral, 2, ctx.scope === 'user'));
   await ctx.check('public-same-version-status-needs-sync', async () => {
     await publishRevision(3);
-    return status({ expected: { ...ready, content: 'drifted' }, diagnostic: 'platformInputDrift' });
+    return status({ expected: { ...ready, summary: 'update-available' }, diagnostic: 'platformInputDrift' });
   });
   await ctx.check('public-dynamic-same-version-update', async () => {
     return { ...await syncedRevision(3), samePluginVersion: true };

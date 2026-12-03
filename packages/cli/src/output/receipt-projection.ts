@@ -1,8 +1,9 @@
+import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { isProjectedCommandId, type ProjectedCommandId } from './public-command-ids.js';
 import type { AwSelfCheckResult, AwSelfDescribeResult, PluginRequirementsResult } from '../commands/aw-capabilities.js';
 import type { CatalogSourceMutationReceipt } from '../commands/catalog-source.js';
 import type { CatalogGenerationStatusEntry } from '../utils/catalog-generation-service.js';
-import type { CatalogGenerationSyncResult, ConfigApplyResult, ConfigApplyTargetResult, CommandProducerResult, CatalogSourceImpact, PlatformTarget, Scope } from '../types.js';
+import type { CatalogGenerationSyncResult, ConfigApplyResult, CommandProducerResult, CatalogSourceImpact } from '../types.js';
 import type { CatalogStoreStatusResult, CatalogStorePruneResult } from '../commands/catalog-store.js';
 import type { ReviewInspectionReceipt } from '../commands/review-inspection.js';
 import type { ReviewPreparationV1 } from '../commands/review-preparation.js';
@@ -13,13 +14,15 @@ import type { CatalogDevActivateReceipt, CatalogDevStatusReceipt, CatalogDevDeac
 import type { CommandManagementResult } from '../commands/managed-commands.js';
 import type { PluginCapabilitiesResult } from '../commands/plugin-capabilities.js';
 import type { PortableMaterializeReceipt } from '../portable/commands.js';
-import { recoveryRootDisposition, type RecoveryReceipt } from '../recovery/receipt.js';
-import { configRecoveryActions, safeRecoveryDetail, inventoryRecoveryActions, projectDeploymentNotices, projectTarget, recoverySyncAction } from '../commands/public-lifecycle-result.js';
-import { isDeliveryNoticeCode, PREVIOUS_DEPLOYMENT_RETAINED, projectComponentDelivery } from './component-delivery.js';
+import type { RecoveryReceipt } from '../recovery/receipt.js';
+import { projectDeploymentNotices, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
+import { deriveConfirmation } from '../lifecycle/confirmation.js';
+import { deriveConfigRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction, safeRecoveryDetail } from '../lifecycle/recovery-advisor.js';
+import { isDeliveryNoticeCode } from './component-delivery.js';
 import { projectSkillInvocationDiagnostics } from './skill-invocation-notices.js';
 import { SKILL_INVOCATION_NOTICE } from '../utils/skill-invocation-warning.js';
 import { isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
-import { CLI_OUTPUT_SCHEMA_VERSION, commandPackageRecoveryActions, commandResult, safePublicMessage, type CommandResult, type Confirmation, type Diagnostic, type NextAction } from './public-result.js';
+import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, safePublicMessage, type CommandResult, type Confirmation, type Diagnostic, type NextAction } from './public-result.js';
 
 type RecordValue = Record<string, unknown>;
 /** Pick only the declared domain DTO members. Never spread a service result. */
@@ -121,17 +124,14 @@ function commandResults(values: CommandProducerResult[], diagnostics: Diagnostic
   });
 }
 function applyResult(value: ConfigApplyResult, diagnostics: Diagnostic[]): RecordValue {
-  const data: RecordValue = pick(value as ConfigApplyResult & { reason?: string }, ['state', 'reason']);
-  data.targetResults = value.targetResults.map((entry) => {
+  const data: RecordValue = { schemaVersion: 3,
+    ...pick(value as ConfigApplyResult & { reason?: string }, ['state', 'reason']),
+    nodeResults: value.nodeResults ?? [], rootResults: value.rootResults ?? [] };
+  for (const entry of value.targetResults) {
+    if (!entry.errorCode) continue;
     const subject = { pluginId: entry.target.pluginId ?? entry.target.pluginName, target: entry.target.platform, scope: entry.target.scope };
-    if (entry.errorCode) {
-      diagnostics.push(diagnostic({ code: entry.errorCode, message: entry.message }, 'error', subject));
-    }
-    return { ...pick(entry, ['action', 'state', 'relation', 'requiredBy', 'errorCode']), ...projectComponentDelivery(entry),
-      ...(entry.partialDelivery === true ? { partialDelivery: true } : {}),
-      ...(entry.message ? { message: message(entry.message, entry.errorCode ?? 'configApplyFailed') } : {}), target: pick(entry.target, ['pluginName', 'pluginId', 'platform', 'scope']),
-      ...(entry.errorCode ? { blockerCodes: [entry.errorCode] } : {}) };
-  });
+    diagnostics.push(diagnostic({ code: entry.errorCode, message: entry.message }, 'error', subject));
+  }
   if ('error' in value && value.error) { data.error = issue(record(value.error)); diagnostics.push(diagnostic(value.error)); }
   if ('errors' in value && value.errors) { data.errors = value.errors.map((entry) => issue(record(entry))); diagnostics.push(...value.errors.map((entry) => diagnostic(entry))); }
   if (value.commandResults) data.commandResults = commandResults(value.commandResults, diagnostics);
@@ -140,45 +140,6 @@ function applyResult(value: ConfigApplyResult, diagnostics: Diagnostic[]): Recor
   return data;
 }
 
-function configDeploymentRetryActions(apply: ConfigApplyResult | undefined): NextAction[] {
-  if (!apply) return [];
-  const groups = new Map<string, { pluginId: string; agent: PlatformTarget; scopes: Record<Scope, ConfigApplyTargetResult[]> }>();
-  for (const entry of apply.targetResults) {
-    const { pluginId, platform, scope } = entry.target;
-    if (!pluginId) continue;
-    const key = JSON.stringify([pluginId, platform]);
-    let group = groups.get(key);
-    if (!group) {
-      group = { pluginId, agent: platform, scopes: { user: [], project: [] } };
-      groups.set(key, group);
-    }
-    group.scopes[scope].push(entry);
-  }
-  const pending = (entry: ConfigApplyTargetResult): boolean => entry.state === 'failed' || (entry.state === 'skipped' && Boolean(entry.errorCode));
-  const preserved = (entry: ConfigApplyTargetResult): boolean => entry.state === 'completed' || entry.partialDelivery === true;
-  const canSync = (entries: ConfigApplyTargetResult[]): boolean => entries.some(pending)
-    && !entries.some((entry) => preserved(entry) || entry.relation === 'dependency');
-  const actions: NextAction[] = [];
-  for (const { pluginId, agent, scopes } of groups.values()) {
-    const bothPending = canSync(scopes.user) && canSync(scopes.project);
-    const userMayBeVisited = scopes.user.some(preserved) || apply.reviewedUserRoots === null || apply.reviewedUserRoots?.includes(pluginId) === true;
-    for (const scope of ['user', 'project'] as const) {
-      const entries = scopes[scope];
-      if (!entries.some(pending)) continue;
-      if (entries.some((entry) => entry.partialDelivery)) {
-        actions.push({ kind: 'manual', message: `Inspect the verified and unfinished outputs for ${pluginId} (${agent}/${scope}) before preparing a new apply.` });
-      } else if (entries.some((entry) => entry.state === 'completed')) {
-        continue;
-      } else if (entries.some((entry) => entry.relation === 'dependency')) {
-        actions.push({ kind: 'manual', message: `Identify the declared root that requires ${pluginId} (${agent}/${scope}) and review the affected location in the TUI.` });
-      } else if (!bothPending || scope === 'project') {
-        actions.push(recoverySyncAction(recoveryRootDisposition({ pluginId, agent, scope }, bothPending, userMayBeVisited),
-          'Repair the affected deployment target after reviewing its diagnostics.'));
-      }
-    }
-  }
-  return actions;
-}
 function sourceImpact(value: RecordValue): RecordValue {
   const data = pick(value, ['impactSchemaVersion', 'inventorySchemaVersion', 'sourceId', 'inventoryComplete', 'primaryChange', 'references', 'affectedReferences', 'changes', 'errors']);
   mapField(data, 'primaryChange', (entry) => pick(entry, ['fromSourceId', 'toSourceId']));
@@ -289,12 +250,14 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
       }));
       if (r.selection) data.selection = { targets: record(r.selection).agents, ...pick(record(r.selection), ['origin', 'preferences']) };
       if (r.intent) data.requirements = pick(record(r.intent), ['state', 'digest', 'roots']);
-      if (recovery.targetResults) data.targetResults = recovery.targetResults.map((entry) => {
-        diagnostics.push(...entry.blockers.filter(({ code }) => !isDeliveryNoticeCode(code))
-          .map((error) => diagnostic(error, 'error', { pluginId: entry.pluginId, target: entry.agent, scope: entry.scope })));
-        return projectTarget(entry);
-      });
-      if (recovery.targetResults) diagnostics.push(...projectDeploymentNotices(recovery.targetResults));
+      if (recovery.targetResults) {
+        Object.assign(data, { schemaVersion: 3 }, projectLifecycleResults(recovery));
+        for (const entry of recovery.targetResults) {
+          diagnostics.push(...entry.blockers.filter(({ code }) => !isDeliveryNoticeCode(code))
+            .map((error) => diagnostic(error, 'error', { pluginId: entry.pluginId, target: entry.agent, scope: entry.scope })));
+        }
+        diagnostics.push(...projectDeploymentNotices(recovery.targetResults));
+      }
       if (recovery.remainingTargets) data.remainingTargets = recovery.remainingTargets.map((entry) => ({ pluginId: entry.pluginId, target: entry.agent, scope: entry.scope }));
       if (recovery.requestedTargets) data.requestedTargets = recovery.requestedTargets.map((entry) => ({ pluginId: entry.pluginId, target: entry.agent, scope: entry.scope, delivery: entry.delivery }));
       if (recovery.coverage) data.coverage = { scopes: recovery.coverage.scopes, currentProject: recovery.coverage.scopes.includes('project'), otherProjects: 'unobserved' };
@@ -500,7 +463,8 @@ function confirmationFor(command: string, r: RecordValue, yes: boolean, supplied
   }
   if (command === 'cache.prune') return r.dryRun === true ? { required: false, provided: yes, effects: [] }
     : { required: true, provided: yes, effects: [{ code: 'removeOwnedOutput', message: 'Delete the selected reclaimable Catalog cache entries.', impact: 'user-wide' }] };
-  if (command === 'plugin.config.reset') return { required: true, provided: yes, effects: [{ code: 'deletePluginConfig', message: 'Delete the selected plugin configuration overrides.', subject: { pluginId, scope: 'user' }, impact: 'user-wide' }] };
+  if (command === 'plugin.config.reset' && pluginId) return deriveConfirmation({ kind: 'config-reset', pluginId,
+    target: isPlatformTarget(r.platform) ? r.platform : undefined, provided: yes });
   if (missing) {
     const source = command.startsWith('source.') || command.startsWith('dev.source.');
     const preApply = diagnostics.some((entry) => entry.code === 'preApplyConfirmationRequired' || entry.code === 'preApplyAuthorizationRequired');
@@ -566,13 +530,10 @@ export function projectReceipt(command: string, input: unknown, options: { yes?:
       if (action) result.nextActions.push(action);
       else result.nextActions.push({ kind: 'manual', message: `Use the original workspace and remote selection to reconcile publication plan ${r.planDigest}. Review its current state before confirming apply.` });
     }
-    result.nextActions.push(...configRecoveryActions(diagnostics));
-    if (command.startsWith('plugin.config.')) {
-      const apply = r.apply as ConfigApplyResult | undefined;
-      result.nextActions.push(...inventoryRecoveryActions(diagnostics.filter(({ code }) =>
-        code === PREVIOUS_DEPLOYMENT_RETAINED || code === 'permissionRelatedProjectUpdateIncomplete')),
-        ...commandPackageRecoveryActions(apply?.commandResults), ...configDeploymentRetryActions(apply));
-    }
+    const recovery = command.startsWith('plugin.config.')
+      ? deriveConfigRecoveryFrontier(r.apply as ConfigApplyResult | undefined, diagnostics)
+      : deriveRecoveryFrontier({ diagnostics });
+    result.nextActions.push(...projectPublicNextAction(recovery));
     if (command === 'source.status' || command === 'source.sync') for (const entry of diagnostics) if (entry.subject?.sourceId) result.nextActions.push({ kind: 'command', argv: ['aw', 'source', 'status', entry.subject.sourceId], reason: 'Inspect the selected source before retrying a source change.', requiresConfirmation: false });
     if (!result.nextActions.length) result.nextActions.push({ kind: 'manual', message: status === 'partial' ? 'Review completed and incomplete results before retrying the operation.' : 'Resolve the reported diagnostics before retrying the operation.' });
   }

@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'fs-extra';
 import path from 'node:path';
-import { deriveJointDemand, deriveSharedReferenceView, projectSkillCandidates, type JointDemandSnapshot } from '../../src/recovery/joint-demand.js';
-import { aggregateConvergence, readRecoveryStatus, type RecoveryStatus } from '../../src/recovery/status.js';
+import { deriveJointDemand, deriveSharedReferenceView, projectJointDemand, type JointDemandSnapshot } from '../../src/recovery/joint-demand.js';
+import { aggregateConvergence, readRecoveryStatus, type RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { createEmptyPreferences, parsePreferences, type AgentId } from '../../src/intent/deployment-preferences.js';
 import { demandNativeProjection, resolveDelivery, type DemandSnapshot } from '../../src/recovery/demand.js';
 import type { DeploymentObservation } from '../../src/platforms/contracts.js';
 import type { PluginMeta, Scope } from '../../src/types.js';
+import { deriveCandidateBindings, freezeBoundProviderGraph, providerKey, type ProviderBindingEvidence } from '../../src/lifecycle/bound-graph.js';
+import { platformPlacementPolicy } from '../../src/lifecycle/platform-policy.js';
+
 function snapshot(user: string[], project: string[], targets: AgentId[] = ['cursor']): JointDemandSnapshot {
   const plugins = [plugin('a', ['d']), plugin('b', ['d']), plugin('d')];
   const demand = (scope: Scope, roots: string[]): DemandSnapshot => ({ scope,
@@ -116,7 +119,13 @@ describe('joint requirements', () => {
     for (const plugin of input.user.plugins) plugin.manifest.platforms = [...targets];
     const dependency = input.user.plugins.find((item) => item.pluginId === 'local/d')!;
     dependency.manifest.scripts = { node: { build: { runner: 'node', path: './build.mjs' } }, tests: { node: ['./test.mjs'] } };
-    const candidates = () => projectSkillCandidates(deriveJointDemand(input)).map((item) => [item.pluginId, item.target]);
+    const candidates = () => {
+      const result = deriveCandidateBindings(input);
+      return result.inheritanceCandidates.map(({ project }) => {
+        const { pluginId, target } = result.providers.get(project)!;
+        return [pluginId, target];
+      });
+    };
     expect(candidates()).toEqual(targets.map((target) => ['local/d', target]));
     dependency.manifest.extensions = { permissions: [{ name: 'scope-permission' }] };
     expect(candidates()).toEqual([]);
@@ -147,9 +156,102 @@ describe('joint requirements', () => {
       ['local/d', 'project'], ['local/b', 'project'],
     ]);
   });
+  it('keeps descendants of an inherited Skill in User even when the descendant is a Project root', () => {
+    const input = snapshot(['a'], ['b']);
+    const leaf = plugin('e');
+    input.user.plugins.push(leaf);
+    input.user.plugins.find((entry) => entry.pluginId === 'local/d')!.manifest.dependencies = ['e'];
+    input.project!.roots!.push({ pluginId: 'local/e', sourceId: 'local', sourceState: 'ready', blockers: [], plugin: leaf });
+    const graph = freezeBoundProviderGraph(deriveCandidateBindings(input),
+      new Map([[providerKey('cursor', 'user', 'local/d'), { presence: 'present' }]]), 'review');
+    const plan = projectJointDemand(graph);
+    expect(plan.placements.find((item) => item.pluginId === 'local/e' && item.scope === 'project')?.contributions)
+      .toEqual([{ root: 'local/e', scope: 'project', path: ['local/e'] }]);
+    expect(plan.placements.find((item) => item.pluginId === 'local/e' && item.scope === 'user')?.contributions)
+      .toContainEqual({ root: 'local/b', scope: 'project', path: ['local/b', 'local/d', 'local/e'] });
+  });
+  it('places a safely absent Skill in User only when it is directly declared there', () => {
+    const user = providerKey('cursor', 'user', 'local/d');
+    const project = providerKey('cursor', 'project', 'local/d');
+    const projectProvider = (userRoot: string) => {
+      const graph = freezeBoundProviderGraph(deriveCandidateBindings(snapshot([userRoot], ['b'])),
+        new Map([[user, { presence: 'safe-absent' }]]), 'review');
+      return graph.providers.get(providerKey('cursor', 'project', 'local/b'))?.edges[0];
+    };
+    expect(projectProvider('d')).toMatchObject({ kind: 'bound', provider: user });
+    expect(projectProvider('a')).toMatchObject({ kind: 'bound', provider: project });
+  });
+  it('keeps inconclusive static Skill evidence unbound on only the affected platform', () => {
+    const input = snapshot(['a'], ['b'], ['cursor', 'codex']);
+    input.user.plugins.forEach((entry) => { entry.manifest.platforms = ['cursor', 'codex']; });
+    const candidates = deriveCandidateBindings(input);
+    const graph = freezeBoundProviderGraph(candidates, new Map(), 'status');
+    const project = graph.roots.filter((entry) => entry.requirementScope === 'project');
+    expect(project).toEqual([
+      expect.objectContaining({ target: 'cursor', unboundEdges: [expect.objectContaining({
+        kind: 'unbound', dependencyPluginId: 'local/d', reasonCode: 'providerUnobserved',
+      })], transitiveProviders: [] }),
+      expect.objectContaining({ target: 'codex', unboundEdges: [], transitiveProviders: [providerKey('codex', 'user', 'local/d')] }),
+    ]);
+    expect(graph.providers.get(providerKey('cursor', 'project', 'local/b'))?.edges).toEqual(project[0]?.unboundEdges);
+  });
+  it('does not fall back to a Project provider if the User source identity differs', () => {
+    const input = snapshot(['a'], ['b']);
+    input.project!.plugins = structuredClone(input.user.plugins);
+    for (const entry of input.project!.plugins) entry.sourceIdentity = 'path:other';
+    const graph = freezeBoundProviderGraph(deriveCandidateBindings(input), new Map(), 'review');
+    const project = graph.roots.find((entry) => entry.requirementScope === 'project');
+    expect(project?.unboundEdges).toEqual([expect.objectContaining({ dependencyPluginId: 'local/d',
+      reasonCode: 'sourceIdentityMismatch' })]);
+    expect(project?.transitiveProviders).toEqual([]);
+  });
+  it('binds a reachable Skill even when a different User dependency is excluded', () => {
+    const input = snapshot(['a'], ['b']);
+    input.user.plugins.push(plugin('unrelated'));
+    input.user.roots![0]!.plugin!.manifest.dependencies = ['d', 'unrelated'];
+    input.preferences!.exclusions = [{ plugin: 'local/unrelated', target: 'cursor' }];
+    const user = providerKey('cursor', 'user', 'local/d');
+    const graph = freezeBoundProviderGraph(deriveCandidateBindings(input),
+      new Map([[user, { presence: 'present' }]]), 'review');
+    const project = graph.roots.find((entry) => entry.requirementScope === 'project');
+    expect(project?.transitiveProviders).toEqual([user]);
+    expect(project?.unboundEdges).toEqual([]);
+    expect(graph.roots.find((entry) => entry.requirementScope === 'user')?.unboundEdges)
+      .toEqual([expect.objectContaining({ dependencyPluginId: 'local/unrelated', reasonCode: 'dependencyExcluded' })]);
+  });
+  it('preserves shared package and both distinct activation and render bindings', () => {
+    const input = snapshot(['a'], ['b'], ['codex']);
+    input.user.plugins.forEach((entry) => { entry.manifest.platforms = ['codex']; });
+    const registration = (scope: Scope): ProviderBindingEvidence => {
+      const at = scope === 'project' ? { kind: scope, projectRoot: '/project' } as const : { kind: scope } as const;
+      const consumers = [{ id: scope, product: 'cli' as const, availability: 'available' as const,
+        version: null, reasonCodes: [], entry: null }];
+      return { presence: 'present', bindings: [{ id: scope, scope: at, platform: 'codex', route: 'codex-marketplace',
+        plugin: { pluginId: 'local/d', sourceId: 'local', sourceIdentity: 'path:local', version: '1.0.0' },
+        physicalKey: 'shared-package', activationKey: `${scope}-activation`, consumers, renderUnitIds: ['package', `${scope}-agents`] }],
+      renderUnits: [
+        { id: 'package', renderScope: { kind: 'user' }, output: 'package', physicalKey: 'shared-package', kinds: ['skill'], consumers },
+        { id: `${scope}-agents`, renderScope: at, output: 'supplement', physicalKey: `${scope}-agents`, kinds: ['agent'], consumers },
+      ] };
+    };
+    const user = providerKey('codex', 'user', 'local/d');
+    const graph = freezeBoundProviderGraph(deriveCandidateBindings(input), new Map([
+      [user, registration('user')],
+      [providerKey('codex', 'project', 'local/d'), registration('project')],
+    ]), 'review');
+    const node = graph.providers.get(user)!;
+    expect(platformPlacementPolicy('codex').packageLayout).toBe('shared-user-package');
+    expect(node.bindings.map(({ physicalKey, activationKey }) => [physicalKey, activationKey]))
+      .toEqual([['shared-package', 'user-activation'], ['shared-package', 'project-activation']]);
+    expect(node.renderUnits.map((unit) => unit.physicalKey)).toEqual(['shared-package', 'user-agents', 'project-agents']);
+    expect(node.renderUnits.find((unit) => unit.id === 'package')?.consumers.map(({ id }) => id)).toEqual(['user', 'project']);
+    expect(node.declaredConsumers).toEqual([{ rootPluginId: 'local/a', requirementScope: 'user' },
+      { rootPluginId: 'local/b', requirementScope: 'project' }]);
+  });
   it.each(['intent', 'manifest'] as const)('marks only reusable Project providers uncertain when User %s is unreadable', (failure) => {
     const input = snapshot(['a'], ['b'], ['cursor', 'codex']);
     input.user.plugins.forEach((item) => { item.manifest.platforms = ['cursor', 'codex']; });
+    input.user.plugins.find((item) => item.pluginId === 'local/d')!.manifest.artifacts = { configKeys: [] };
     if (failure === 'intent') input.user.roots = null;
     else {
       input.user.roots![0]!.plugin = undefined;
@@ -185,7 +287,7 @@ describe('joint requirements', () => {
     const plan = deriveJointDemand(input);
     expect(plan.roots.map((entry) => entry.state)).toEqual(['blocked', 'blocked']);
     expect(plan.errors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: 'dependencyContractInvalid' }),
+      expect.objectContaining({ code: 'deliveryUnsupported' }),
     ]));
     expect(plan.roots.every((entry) => entry.reasons === undefined)).toBe(true);
     expect(plan.placements).toEqual([]);

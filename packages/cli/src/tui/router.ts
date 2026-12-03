@@ -110,13 +110,6 @@ export type TuiRoute =
       view?: 'selection' | 'blocked';
     }
   | { name: 'uninstallTargets'; pluginId: string }
-  | { name: 'dependencyPlacement'; pluginId: string }
-  | {
-      name: 'dependencyPlacementEditor';
-      pluginId: string;
-      dependencyPluginId: string;
-      platform: PlatformName;
-    }
   | { name: 'pluginDetail'; pluginId: string }
   | { name: 'pluginContent'; pluginId: string }
   | { name: 'pluginMore'; pluginId: string }
@@ -204,7 +197,7 @@ export interface TuiPageContext {
   installFilter?: PluginInstallFilter;
   configGroupId?: string;
   inventorySection?: 'declared' | 'extraInstalled';
-  inventoryStatusFilter?: 'all' | 'blocked' | 'unknown' | 'pending' | 'ready';
+  inventoryStatusFilter?: 'all' | import('./scoped-inventory.js').InventoryState;
   sourceTypeTab?: 'all' | 'git' | 'path';
   contentTypeTab?: 'all' | PluginContentType;
   platformSelectedScope?: Scope;

@@ -2,8 +2,8 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { executeRecovery, prepareRecovery, runRecovery } from '../../src/recovery/coordinator.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { materializePortableSkillsToDirectory, setPortableCommandTestHooksForTests } from '../../src/portable/commands.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -11,10 +11,162 @@ import { readCatalogGenerationState } from '../../src/utils/catalog-generation-s
 import { resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
 import { CatalogPreparationReadScope } from '../../src/utils/catalog-operation-context.js';
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
-import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
+import type { Confirmation } from '../../src/output/public-result.js';
+import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
+
+// Test Value Gate: project Review must distinguish missing or modified owned output from new deployment inputs.
+it.each([
+  ['missing Skill directory', 'repair-damaged'],
+  ['edited installed Skill', 'repair-damaged'],
+  ['changed Catalog Skill at the same version', 'upgrade-outdated'],
+  ['changed renderer config', 'upgrade-outdated'],
+  ['new Catalog version with an additional Skill', 'upgrade-outdated'],
+] as const)('reports %s for a Generic User dependency', async (change, actionLevel) => {
+  const { layout: { fixtureCwd: cwd }, env } = getCurrentSourceTestIsolation();
+  const source = path.join(cwd, 'generic-confirmation-catalog');
+  await git(cwd, ['init', '--quiet']);
+  const skillRoot = path.join(source, 'plugins', 'provider', 'skills');
+  for (const [plugin, skill] of [['provider', 'one'], ['provider', 'two'], ['root', 'root']] as const) {
+    const dir = path.join(source, 'plugins', plugin, 'skills', skill);
+    await fs.outputFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill}\ndescription: Fixture ${skill}.\n---\nOriginal ${skill}.\n`);
+    await fs.outputFile(path.join(dir, 'README.md'), `Fixture ${skill}.\n`);
+  }
+  const configured = change === 'changed renderer config';
+  if (configured) {
+    await fs.outputFile(path.join(source, 'plugins', 'provider', 'render.mjs'), `import fs from 'node:fs';
+const { allowedOutputKinds, config } = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+const components = allowedOutputKinds.includes('skill') ? [{ id: 'configured', name: 'configured', kind: 'skill',
+  content: { files: { 'SKILL.md': { text: '---\\nname: configured\\ndescription: Configured fixture.\\n---\\n' + config.values.mode + '\\n' },
+    'README.md': { text: 'Fixture configured.' } } } }] : [];
+console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
+`);
+  }
+  const sources = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ env, expectedDigest: sources.digest, config: { schemaVersion: 2,
+    sources: [{ id: 'local', type: 'path', primary: true, path: source }] } });
+  async function publish(version = '1.0.0') {
+    await createDependencyCatalogSnapshotFixture(source, [
+      { name: 'provider', configureManifest(manifest) {
+        manifest.version = version;
+        manifest.platforms = ['generic'];
+        delete manifest.extensions;
+        if (configured) {
+          manifest.artifacts = { configKeys: ['mode'] };
+          manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'original' } } };
+          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+        } else manifest.skills = './skills';
+      } },
+      { name: 'root', dependencies: ['provider'], configureManifest(manifest) {
+        manifest.platforms = ['generic'];
+        delete manifest.extensions;
+        manifest.skills = './skills';
+      } },
+    ]);
+    await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', cwd, env, impactConfirmed: true });
+  }
+  await publish();
+  await setTargets({ scope: 'user', cwd, env }, ['generic']);
+  const cli = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env });
+  for (const [plugin, scope] of [['provider', 'user'], ['root', 'project']] as const) {
+    const installed = await cli('install', `local/${plugin}`, '--scope', scope, '--context', scope, '--yes');
+    expect(installed.exitCode, installed.stdout).toBe(0);
+  }
+
+  const installed = path.join(env.HOME!, '.agents', 'skills', configured ? 'configured' : 'two', 'SKILL.md');
+  const original = await fs.readFile(installed, 'utf8');
+  if (change === 'missing Skill directory') await fs.remove(path.dirname(installed));
+  if (change === 'edited installed Skill') await fs.appendFile(installed, '\nEdited locally.\n');
+  if (change === 'changed Catalog Skill at the same version') {
+    await fs.appendFile(path.join(skillRoot, 'two', 'SKILL.md'), '\nUpdated source.\n');
+    await publish();
+  }
+  if (configured) {
+    const saved = await cli('config', 'set', 'local/provider', 'mode', '--context', 'user', '--value-json', '"updated"');
+    expect(saved.exitCode, saved.stdout).toBe(0);
+  }
+
+  if (change === 'new Catalog version with an additional Skill') {
+    await fs.outputFile(path.join(skillRoot, 'three', 'SKILL.md'), '---\nname: three\ndescription: Third skill.\n---\nNew.\n');
+    await fs.outputFile(path.join(skillRoot, 'three', 'README.md'), 'Third skill.\n');
+    await publish('2.0.0');
+    async function checkStatus(damaged: boolean) {
+      const result = await cli('status', 'local/root', '--context', 'project');
+      const status = result.parseJsonStdout<{ data: { inventory: { targetResults: RootTargetStatus[] }[] } }>();
+      expect(status).toMatchObject({ data: { allSatisfied: false, inSync: false, inventory: [{
+        targetResults: [{ summary: damaged ? 'damaged' : 'dependency-update-needed',
+          own: { alignment: { inputMatch: 'current', outputHealth: 'intact' } },
+          dependencies: [{ pluginId: 'local/provider', assessment: {
+            expectedVersion: '2.0.0', alignment: { inputMatch: 'outdated', outputHealth: damaged ? 'damaged' : 'intact' },
+            deployments: [{ package: 'present', integrity: damaged ? 'corrupted' : 'intact', installedVersion: '1.0.0',
+              installedComponents: (damaged ? ['one'] : ['one', 'two']).map((name) => ({ id: `skill:${name}` })),
+              ...(damaged ? { platformObservation: { after: { components: expect.arrayContaining([
+                expect.objectContaining({ id: 'skill:two', presence: 'absent', reasonCodes: ['componentOutputMissing'] }),
+              ]) } } } : {}),
+            }],
+          } }],
+        }],
+      }] } });
+      const dependency = status.data.inventory[0]!.targetResults[0]!.dependencies[0]!;
+      if (dependency.kind !== 'bound') throw new Error('Expected a bound Generic provider.');
+      const components = dependency.assessment!.deployments[0]!.platformObservation.after.components;
+      expect(components.find(({ id }) => id === 'skill:three')?.reasonCodes ?? []).not.toContain('componentOutputMissing');
+    }
+    await checkStatus(false);
+    await fs.remove(path.dirname(installed));
+    await checkStatus(true);
+    const preview = await cli('sync', 'local/root', '--context', 'project');
+    expect(preview.exitCode, preview.stdout).toBe(3);
+    await checkStatus(true);
+
+    // A legacy marker can still establish the physical version and surviving bytes.
+    const ownerFile = path.join(env.HOME!, '.agents/skills/one/.agent-workflows-owner.json');
+    const owner = await fs.readJson(ownerFile);
+    delete owner.deployment;
+    await fs.writeJson(ownerFile, owner);
+    const legacy = await cli('status', 'local/root', '--context', 'project');
+    expect(legacy.parseJsonStdout()).toMatchObject({ data: { inventory: [{ targetResults: [{ dependencies: [{
+      assessment: { alignment: { inputMatch: 'outdated', outputHealth: 'unverifiable' },
+        deployments: [{ installedVersion: '1.0.0', integrity: 'unverifiable', installedComponents: [{ id: 'skill:one' }] }] },
+    }] }] }] } });
+    return;
+  }
+
+  if (change === 'missing Skill directory') {
+    const status = await cli('status', 'local/root', '--context', 'project');
+    expect(status.parseJsonStdout()).toMatchObject({ data: { allSatisfied: false, inSync: false, inventory: [{
+      targetResults: [{ summary: 'damaged', dependencies: [{
+        pluginId: 'local/provider', providerScope: 'user', assessment: {
+          alignment: { outputHealth: 'damaged', issues: expect.arrayContaining([expect.objectContaining({ code: 'componentOutputMissing' })]) },
+          deployments: [{ package: 'present', ownership: 'aw', integrity: 'corrupted', installedComponents: [{ id: 'skill:one' }],
+            platformObservation: { after: { components: expect.arrayContaining([
+              expect.objectContaining({ id: 'skill:two', presence: 'absent', reasonCodes: ['componentOutputMissing'] }),
+            ]) } },
+          }],
+        },
+      }] }],
+    }] } });
+  }
+  const sync = (...args: string[]) => cli('sync', 'local/root', '--context', 'project', ...args);
+  const preview = await sync();
+  expect(preview.exitCode, preview.stdout).toBe(3);
+  const effect = { actionLevel, subject: { pluginId: 'local/provider', target: 'generic', scope: 'user' } };
+  expect(preview.parseJsonStdout()).toMatchObject({ data: { confirmation: { required: true, provided: false,
+    effects: expect.arrayContaining([expect.objectContaining(effect)]) }, changes: { outputs: 'none' } } });
+  if (change === 'missing Skill directory') await expect(fs.pathExists(installed)).resolves.toBe(false);
+  if (actionLevel === 'upgrade-outdated') await expect(fs.readFile(installed, 'utf8')).resolves.toBe(original);
+  const applied = await sync('--yes');
+  expect(applied.exitCode, applied.stdout).toBe(0);
+  const effects = applied.parseJsonStdout<{ data: { confirmation: Confirmation } }>().data.confirmation.effects;
+  expect(effects).toContainEqual(expect.objectContaining(effect));
+  const repaired = await fs.readFile(installed, 'utf8');
+  if (actionLevel === 'repair-damaged') expect(repaired).toBe(original);
+  else expect(repaired).toContain(configured ? 'updated\n' : 'Updated source.');
+}, 45_000);
 
 describe('generic complete component expectations', () => {
   const plans: Awaited<ReturnType<typeof prepareRecovery>>[] = [];

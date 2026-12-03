@@ -101,10 +101,13 @@ function confirmationSection(result: CommandResult<object>, options: RenderOptio
   for (const impact of impacts) for (const effect of confirmation.effects) {
     if (effect.impact !== impact || (effect.code === HOST_PERMISSION_ADDITIONAL_IMPACT && confirmation.provided)) continue;
     const position = subjectText(effect.subject);
+    const sublines = position ? [effect.message] : [];
+    if (effect.actionLevel) sublines.push(`Effect ${effect.actionLevel}`);
+    if (effect.versionChange) sublines.push(`Version ${effect.versionChange.from ?? 'unknown'} → ${effect.versionChange.to ?? 'unknown'}`);
+    if (effect.affectedLocalConsumers?.length) sublines.push(`Affected local consumers · ${effect.affectedLocalConsumers.join(', ')}`);
     items.push({
       marker: { text: '[' + impact + ']', tone: impact === 'selected-scope' ? 'muted' : 'warning' },
-      text: position || effect.message,
-      ...(position ? { sublines: [effect.message] } : {}),
+      text: position || effect.message, sublines,
     });
   }
   const lines = [

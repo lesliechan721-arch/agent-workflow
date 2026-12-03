@@ -180,6 +180,8 @@ export interface ArtifactCollisionEvidence {
   artifactKey: string;
   expectedOwner: string;
   actualOwner?: string;
+  /** The reserved owner record exists but could not be decoded. */
+  invalidOwnerRecord?: true;
 }
 
 export interface OwnershipError {
@@ -470,8 +472,8 @@ async function readMarkerAt(markerPath: string): Promise<SkillOwnerMarker | null
 export async function readSkillOwnerMarker(options: {
   skillRoot: string;
   allowedRoot: string;
-  expectedIdentity?: OwnerIdentity;
-}): Promise<SkillOwnerMarker | null> {
+} & ({ expectedIdentity?: OwnerIdentity; expectedCopyOf?: never }
+  | { expectedIdentity?: never; expectedCopyOf: OwnerIdentity })): Promise<SkillOwnerMarker | null> {
   if (options.expectedIdentity) {
     await assertOwnedSkillPath({
       skillRoot: options.skillRoot,
@@ -486,10 +488,12 @@ export async function readSkillOwnerMarker(options: {
   await assertNoSymlinkInPath(options.allowedRoot, markerPath);
   const marker = await readMarkerAt(markerPath);
   if (!marker) return null;
-  if (marker.artifactKey !== path.basename(options.skillRoot)) {
+  // A host-managed copy keeps the marker from its original directory.
+  if (marker.artifactKey !== (options.expectedCopyOf?.artifactKey ?? path.basename(options.skillRoot))) {
     throw new Error('Skill owner marker artifactKey 与目录名不一致。');
   }
-  if (options.expectedIdentity && !identitiesEqual(marker, options.expectedIdentity)) {
+  const expectedIdentity = options.expectedIdentity ?? options.expectedCopyOf;
+  if (expectedIdentity && !identitiesEqual(marker, expectedIdentity)) {
     throw new Error('Skill owner marker identity 与目标 identity 不匹配。');
   }
   return marker;
@@ -591,7 +595,7 @@ async function inspectPathAt(
       marker = await readMarkerAt(markerPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code) throw error;
-      return foreignProbe(component, 'unownedContent');
+      return foreignProbe(component, 'unownedContent', undefined, true);
     }
     if (!marker) {
       const pristine = component.kind === 'skill-directory' && component.pristineTree && executor?.skillDirectoryMatchesPristineTree
@@ -634,7 +638,7 @@ async function inspectPathAt(
       ? { state: 'present' }
       : foreignProbe(component, 'ownerMismatch', publicOwner(parsed.identity));
   } catch {
-    return foreignProbe(component, 'unownedContent');
+    return foreignProbe(component, 'unownedContent', undefined, true);
   }
 }
 
@@ -692,7 +696,7 @@ async function inspectForceExclusivePathAt(
     }
     try {
       const marker = await readMarkerAt(markerPath);
-      if (!marker) return { state: 'present' };
+      if (!marker) return foreignProbe(component, 'unownedContent');
       return identitiesEqual(marker, component.identity)
         ? { state: 'present' }
         : foreignProbe(component, 'ownerMismatch', publicOwner(marker));
@@ -709,7 +713,7 @@ async function inspectForceExclusivePathAt(
   if (raw === null) return { state: 'absent' };
   try {
     const parsed = parseOwnedTextHeader(raw);
-    if (!parsed) return { state: 'present' };
+    if (!parsed) return foreignProbe(component, 'unownedContent');
     return identitiesEqual(parsed.identity, component.identity)
       ? { state: 'present' }
       : foreignProbe(component, 'ownerMismatch', publicOwner(parsed.identity));
@@ -722,6 +726,7 @@ function foreignProbe(
   component: OwnedComponent,
   reason: ArtifactCollisionEvidence['reason'],
   actualOwner?: string,
+  invalidOwnerRecord?: true,
 ): ComponentProbe {
   return {
     state: 'foreign',
@@ -731,6 +736,7 @@ function foreignProbe(
       artifactKey: component.identity.artifactKey,
       expectedOwner: publicOwner(component.identity),
       ...(actualOwner ? { actualOwner } : {}),
+      ...(invalidOwnerRecord ? { invalidOwnerRecord } : {}),
     },
   };
 }

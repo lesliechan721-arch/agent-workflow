@@ -18,10 +18,10 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { writeIntent, observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { type RecoveryReceipt } from '../../src/recovery/receipt.js';
 import { writePreferences, setTargets, type DeploymentPreferences } from '../../src/intent/deployment-preferences.js';
-import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { fixture, failNextPackagePublication, expectSavedIntent } from '../helpers/joint-recovery-fixture.js';
 
@@ -95,15 +95,17 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const projectNative = path.join(value.nativeSkill('opencode', 'project', 'b'), 'SKILL.md');
     const projectNativeBefore = await fs.readFile(projectNative);
     const oldContents = await Promise.all([fs.readFile(oldProvider, 'utf8'), fs.readFile(oldConsumer, 'utf8')]);
+    const intentPath = await resolveIntentPath({ ...value.options, scope: 'user' });
+    const intentBefore = await fs.readFile(intentPath);
     await fs.writeFile(value.hookTrace, '');
     const denied = await timing.measure('command', 'unauthorized install', async (sequence) => {
       const unauthorized = await prepareRecovery('install', ['team/b'], { ...value.options, scope: 'user', yes: false }, runtime(sequence));
       return executeRecovery(unauthorized, { yes: false });
     });
     expect(denied.ok).toBe(false);
-    expect(denied.declarationChanged).toBe(true);
-    await expectSavedIntent(denied, { ...value.options, scope: 'user' });
-    expect(denied.errors.some((error) => error.code === 'preApplyAuthorizationRequired')).toBe(true);
+    expect(denied.declarationChanged).toBe(false);
+    expect(await fs.readFile(intentPath)).toEqual(intentBefore);
+    expect(denied.errors.some((error) => error.code === 'confirmationRequired')).toBe(true);
     expect(await fs.readFile(value.hookTrace, 'utf8')).toBe('');
     expect(await Promise.all([fs.readFile(oldProvider, 'utf8'), fs.readFile(oldConsumer, 'utf8')])).toEqual(oldContents);
     await fs.writeFile(value.hookFailure, 'd/generic/user');
@@ -111,8 +113,14 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const result = await timing.measure('command', 'install with failing preApply', (sequence) =>
       runRecovery('install', ['team/b'], { ...value.options, scope: 'user' }, runtime(sequence)));
     expect(result.ok).toBe(false);
-    expect(result.errors.some((error) => error.code === 'providerSwitchPreApplyFailed'), JSON.stringify(result)).toBe(true);
-    expect(result.declarationChanged).toBe(false);
+    expect(result.targetResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'team/d', agent: 'generic', scope: 'user', execution: 'failed',
+        blockers: expect.arrayContaining([expect.objectContaining({ code: 'preApplyFailed' })]) }),
+      expect.objectContaining({ pluginId: 'team/b', agent: 'generic', scope: 'user', execution: 'not-run',
+        blockers: expect.arrayContaining([expect.objectContaining({ code: 'dependencyApplyFailed', pluginId: 'team/d' })]) }),
+      expect.objectContaining({ pluginId: 'team/b', agent: 'opencode', scope: 'user', execution: 'applied', observation: 'verified' }),
+    ]));
+    expect(result.declarationChanged).toBe(true);
     await expectSavedIntent(result, { ...value.options, scope: 'user' });
     expect(await Promise.all([fs.readFile(oldProvider, 'utf8'), fs.readFile(oldConsumer, 'utf8')])).toEqual(oldContents);
     expect(await fs.pathExists(path.join(value.userRoot, 'd'))).toBe(false);
@@ -122,13 +130,11 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await fs.pathExists(path.join(userNative('b'), 'SKILL.md'))).toBe(true);
     await expect(fs.readFile(projectNative)).resolves.toEqual(projectNativeBefore);
     const events = (await fs.readFile(value.hookTrace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(events, JSON.stringify(events)).toHaveLength(5);
+    expect(events, JSON.stringify(events)).toHaveLength(3);
     expect(events).toEqual(expect.arrayContaining([
       { plugin: 'd', platform: 'generic', scope: 'user' },
       { plugin: 'd', platform: 'opencode', scope: 'user' },
       { plugin: 'b', platform: 'opencode', scope: 'user' },
-      { plugin: 'd', platform: 'opencode', scope: 'project' },
-      { plugin: 'b', platform: 'opencode', scope: 'project' },
     ]));
   }, process.platform === 'win32' ? 60_000 : 30_000);
   // Test Value Gate: an interrupted replacement hook can have external effects even
@@ -342,10 +348,12 @@ describe('native install with shared registration', () => {
     expect(installedPath(after, 'd', 'user')).toBe(installedPath(before, 'd', 'user'));
     await expect(fs.readFile(skill(installedPath(after, 's', 'local')!, 's'), 'utf8')).resolves.toContain('Use s.');
     expect(result.status, JSON.stringify(result)).toBe('partial');
-    expect(result.data.targetResults.find((target) => target.pluginId === 'team/r' && target.scope === 'project'))
+    expect(result.data.nodeResults.find((target) => target.pluginId === 'team/r' && target.scope === 'project'))
       .toMatchObject({ blockerCodes: expect.arrayContaining(['dependencyInstallFailed']) });
-    expect(result.data.targetResults.find((target) => target.pluginId === 'team/s' && target.scope === 'project'))
-      .toMatchObject({ execution: 'applied', observation: 'verified', blockerCodes: [] });
+    expect(result.data.nodeResults.find((target) => target.pluginId === 'team/s' && target.scope === 'project'))
+      .toMatchObject({ execution: 'applied', blockerCodes: [],
+        postAssessment: { alignment: { outputHealth: 'intact' } },
+      });
   }, 45000);
 
   it('previews a shared Native provider hook only when the User root also runs', async () => {
@@ -434,21 +442,14 @@ describe('native install with shared registration', () => {
       expect(scripts).not.toContain('a');
       const userTarget = (pluginId: string) => receipt.targetResults.find((target) =>
         target.pluginId === pluginId && target.agent === 'claude' && target.scope === 'user')!;
-      expect(userTarget('team/b')).toMatchObject({ execution: 'applied', observation: 'verified', recoveryActions: [] });
+      expect(userTarget('team/b')).toMatchObject({ execution: 'applied', observation: 'verified' });
       expect(Object.keys((await fs.readJson(claude.installedPath)).plugins).some((id) => id.startsWith('b@'))).toBe(true);
       expect(userTarget('team/a').execution).toBe('not-run');
       expect(userTarget('team/d').execution).toBe('partial');
-      const backend = userTarget('team/d').backend as { targetResults: Array<{ target: { pluginId: string }; recoveryActions: string[] }> };
-      const backendRetry = 'run aw plugin sync team/d --target claude --context user';
-      expect(backend.targetResults.find((item) => item.target.pluginId === 'team/d')?.recoveryActions)
-        .toEqual(expect.arrayContaining([backendRetry, `${backendRetry} --rebuild`]));
       const retry = 'aw plugin sync team/a --context user --target claude';
-      const cleanup = (id: string) => `run aw plugin remove --only outputs team/${id} --target claude --scope user`;
-      for (const id of ['d', 'a']) {
-        expect(userTarget(`team/${id}`).recoveryActions).toEqual([retry, `${retry} --rebuild`, cleanup(id)]);
-      }
-      expect(receipt.recoveryActions).toEqual(expect.arrayContaining([retry, `${retry} --rebuild`, cleanup('d'), cleanup('a')]));
+      expect(receipt.recoveryActions).toContain(retry);
       expect(receipt.recoveryActions.join('\n')).not.toContain('aw plugin sync team/d ');
+      expect(receipt.recoveryActions.join('\n')).not.toContain('aw plugin remove');
     } finally { await plan.context.dispose(); }
   });
 });
@@ -468,14 +469,14 @@ it('reports each failed provider in a three-level chain and retries the only dec
     expect(reason).toMatchObject({ pluginId: `team/${provider}`, message: expect.stringContaining(`team/${provider}`) });
     expect(reason?.message).not.toContain('aw plugin');
   }
-  const retry = 'aw plugin sync team/b --context project --target generic --yes';
-  expect(receipt.recoveryActions).toContain(retry);
+  const retry = 'aw plugin sync team/b --context project --target generic';
+  expect(receipt.recoveryActions, JSON.stringify(receipt.recoveryActions)).toContain(retry);
   expect(receipt.recoveryActions.join('\n')).not.toMatch(/aw plugin sync team\/[ad] /u);
   expect((await fs.readFile(value.hookTrace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)))
     .toEqual([{ plugin: 'a', platform: 'generic', scope: 'project' }]);
   await fs.remove(value.hookFailure);
   const capture = createCapturedCliIo();
-  expect(await runCli([...retry.split(' ').slice(1), '--json'], { ...project, interactive: false, io: capture.io })).toBe(0);
+  expect(await runCli([...retry.split(' ').slice(1), '--yes', '--json'], { ...project, interactive: false, io: capture.io })).toBe(0);
   for (const name of ['a', 'd', 'b']) {
     await expect(fs.readFile(path.join(value.projectRoot, name, 'SKILL.md'), 'utf8')).resolves.toContain(`Use ${name}.`);
   }
@@ -498,8 +499,27 @@ it('syncs a Claude project that still uses two shared User dependencies', async 
   const synced = await runPublicLifecycle('sync', ['team/b'], project, claude.runtime);
   expect(synced.status, JSON.stringify(synced.diagnostics)).toBe('success');
   expect(synced.data.remainingTargets).toEqual([]);
-  expect(synced.data.targetResults.find((target) => target.pluginId === 'team/b')).toMatchObject({ execution: 'no-op' });
+  expect(synced.data.nodeResults.find((target) => target.pluginId === 'team/b')).toMatchObject({ execution: 'no-op' });
   expect(claude.nativeCliRunner.mock.calls.some(([invocation]) => invocation.args.includes('uninstall')
     || invocation.args.includes('disable'))).toBe(false);
   await expect(fs.readJson(claude.installedPath)).resolves.toEqual(before);
+}, 30_000);
+
+// An opaque Project preApply can damage a transitive User Skill after the locked Review.
+it('rechecks the inherited native provider closure after a Project script changes its User dependency', async () => {
+  installNativeTestDiscovery();
+  const value = await fixture(false, ['opencode'], ['b'], { a: ['d'], b: ['a'], d: [] }, undefined, 'b');
+  const user = { ...value.options, scope: 'user' as const, context: 'user' as const };
+  const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+  await setTargets(user, ['opencode']);
+  const installed = await runRecovery('sync', ['team/a'], user);
+  expect(installed.ok, JSON.stringify(installed.errors)).toBe(true);
+  const provider = path.join(value.nativeSkill('opencode', 'user', 'd'), 'SKILL.md');
+  await fs.writeFile(value.hookFailure, provider);
+  const result = await runRecovery('sync', ['team/b'], project);
+  expect(await fs.readFile(provider, 'utf8'), JSON.stringify(result.errors)).toContain('External D-only bytes.');
+  expect(result.ok).toBe(false);
+  expect(await fs.pathExists(value.nativeSkill('opencode', 'project', 'b'))).toBe(false);
+  expect(result.targetResults.find((target) => target.pluginId === 'team/b')?.blockers.map((item) => item.code))
+    .toContain('userProviderNotSatisfied');
 }, 30_000);

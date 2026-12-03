@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { nativePackage, readPublicNativeState, targetOf } from './native-platform-public-state.mjs';
+import { nativePackage, readPublicNativeState, targetOf, deploymentEvidence } from './native-platform-public-state.mjs';
 import { clients, sha256 } from './native-platform-runtime.mjs';
 
 const routes = { codex: 'codex-marketplace', claude: 'claude-marketplace', copilot: 'copilot-marketplace' };
@@ -86,7 +86,7 @@ export async function verifyFixtureRemoval(ctx, report, observed, fixture, contr
   let before;
   if (routes[ctx.platform] && directory) {
     assert(beneath(ctx.root, directory));
-    const original = prior.deploymentObservations.map(r => r.after).find(state => state.nativeIdentity?.sourceLocation === directory);
+    const original = deploymentEvidence(prior).map(r => r.after).find(state => state.nativeIdentity?.sourceLocation === directory);
     assert.equal(original.ownership, 'aw');
     const contributions = new Set(fixture.installed.filter(entry => ctx.platform === 'codex' && entry.kind === 'agent')
       .map(entry => path.join(ctx.root, entry.path)).filter(file => !beneath(directory, file)));
@@ -99,7 +99,7 @@ export async function verifyFixtureRemoval(ctx, report, observed, fixture, contr
     }
   }
   const { value: result, exitCode } = await ctx.result(['plugin', 'remove', id, '--scope', ctx.scope, '--yes']);
-  const target = result.data.targetResults?.find(row => row.pluginId === id && row.scope === ctx.scope && row.target === ctx.platform);
+  const target = result.data.nodeResults?.find(row => row.pluginId === id && row.scope === ctx.scope && row.target === ctx.platform);
   const roots = result.data.requirements?.roots;
   const record = { id, exitCode, status: result.status, diagnostics: result.diagnostics.map(item => item.code), rootsAfter: roots, execution: target?.execution, plans: removalEvidence(ctx, target), files: [],
     ...(before ? { packageBefore: { directory: location(ctx, directory), digest: before.digest } } : {}) };
@@ -158,7 +158,7 @@ export async function verifyBatchFixtureRemoval(ctx, report, observed, fixtures,
     let before;
     if (routes[ctx.platform] && directory) {
       assert(beneath(ctx.root, directory));
-      const original = prior.deploymentObservations.map(r => r.after).find(state => state.nativeIdentity?.sourceLocation === directory);
+      const original = deploymentEvidence(prior).map(r => r.after).find(state => state.nativeIdentity?.sourceLocation === directory);
       assert.equal(original.ownership, 'aw');
       const contributions = new Set(fixture.installed.filter(entry => ctx.platform === 'codex' && entry.kind === 'agent')
         .map(entry => path.join(ctx.root, entry.path)).filter(file => !beneath(directory, file)));
@@ -176,7 +176,7 @@ export async function verifyBatchFixtureRemoval(ctx, report, observed, fixtures,
   const { value: result, exitCode } = await ctx.result(['plugin', 'remove', ...batchIds, '--scope', ctx.scope, '--yes']);
   const roots = result.data.requirements?.roots;
   for (const { fixture, id, directory, before } of prepared) {
-    const target = result.data.targetResults?.find(row => row.pluginId === id && row.scope === ctx.scope && row.target === ctx.platform);
+    const target = result.data.nodeResults?.find(row => row.pluginId === id && row.scope === ctx.scope && row.target === ctx.platform);
     const record = { id, exitCode, status: result.status, diagnostics: result.diagnostics.map(item => item.code), rootsAfter: roots, execution: target?.execution, plans: removalEvidence(ctx, target), files: [],
       ...(before ? { packageBefore: { directory: location(ctx, directory), digest: before.digest } } : {}) };
     report.removals.push(record);

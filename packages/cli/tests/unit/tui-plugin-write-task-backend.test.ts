@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
-import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/commands/status-v6.js';
+import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/tui/status-projection.js';
 import {
   operationEvidenceFingerprint,
   TuiController,

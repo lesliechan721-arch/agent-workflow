@@ -21,7 +21,7 @@ export interface OperationArtifactFile {
 
 export interface OperationPlanEvidence {
   /** Bound only to a healthy Active snapshot that proves this plugin is no longer published. */
-  confirmedCatalogRetirement?: { pluginId: string; snapshotDigest: string };
+  confirmedCatalogRetirement?: { pluginId: string; sourceIdentity: string; snapshotDigest: string };
   catalogDigests: Array<{ sourceId: string; digest: string }>;
   intentDigests: Array<{ scope: Scope; digest: string }>;
   configDigests: Array<{ pluginId: string; scope: Scope; platform?: PlatformName; digest: string }>;

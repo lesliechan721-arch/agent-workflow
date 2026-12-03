@@ -665,7 +665,7 @@ describe('public native consumer observation', () => {
 
   // Test Value Gate: a same-version configuration update can change the AW
   // source while Grok's copied marker and discovery still claim current content.
-  it('compares actual Grok copy bytes and observes recovery without relying on a copied owner marker or version', async () => {
+  it('checks Grok copy bytes against its marker even when the host reports the current version', async () => {
     const item = await fixture('grok');
     const name = item.layout.nativeIdentity.packageId;
     const installed = path.join(item.host, 'installed-plugins/local-123');
@@ -682,13 +682,14 @@ describe('public native consumer observation', () => {
         skills: [{ name: 'demo', description: 'new body from configuration', source: { type: 'plugin', plugin_name: name, path: path.join(installed, 'skills/demo/SKILL.md') } }],
         agents: [], mcpServers: [] }) });
     const stale = await inspectDeployment(item.ctx, item.binding);
-    expect(stale).toMatchObject({ ownership: 'aw', registration: 'present', nativePackageContentDigest: oldDigest,
+    expect(stale).toMatchObject({ ownership: 'aw', registration: 'present', nativePackageContentDigest: oldDigest, nativePackageIntegrity: 'corrupted',
       nativeIdentity: { packageId: name, registrationId: 'local-123', sourceLocation: item.layout.packageRoot },
       components: [{ id: 'skill', presence: 'unknown', reasonCodes: ['nativePackageContentDrift'] }] });
     expect(stale.diagnostics).toContainEqual(expect.objectContaining({ code: 'nativePackageContentDrift' }));
     await fs.copy(item.layout.packageRoot, installed);
     const restored = await inspectDeployment(item.ctx, item.binding);
     expect(restored.nativePackageContentDigest).toBe(currentDigest);
+    expect(restored.nativePackageIntegrity).toBe('intact');
     expect(restored.components).toEqual([{ id: 'skill', presence: 'present', reasonCodes: [] }]);
     expect(restored.diagnostics).not.toContainEqual(expect.objectContaining({ code: 'nativePackageContentDrift' }));
   });

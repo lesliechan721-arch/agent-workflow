@@ -18,6 +18,9 @@ import type {
 } from '@lesliechan721/aw-plugin-core/manifest';
 import type { Diagnostic } from './output/public-result.js';
 import type { ComponentDelivery } from './output/component-delivery.js';
+import type { LifecycleNodeResult } from './commands/public-lifecycle-result.js';
+import type { RootTargetStatus } from './lifecycle/status-evaluator.js';
+import type { StructuredNextAction } from './lifecycle/recovery-advisor.js';
 
 export interface CommandProducerResult {
   producer: ProducerIdentity;
@@ -372,6 +375,9 @@ export interface ConfigApplyError {
 }
 
 export type ConfigApplyResult = {
+  recoveryFrontier?: readonly StructuredNextAction[];
+  nodeResults?: LifecycleNodeResult[];
+  rootResults?: RootTargetStatus[];
   diagnostics?: Diagnostic[];
   /** Existing User declarations observed while preparing a Project recovery. */
   reviewedUserRoots?: readonly string[] | null;
@@ -559,21 +565,7 @@ export interface CommandOptions {
   yes?: boolean;
 }
 
-export interface DependencyScopeOverride {
-  pluginId: string;
-  platform: PlatformName;
-  scope: Scope;
-}
-
-export interface DependencyScopeSelector {
-  pluginId: string;
-  platform?: PlatformName;
-  scope: Scope;
-}
-
-export interface InstallCommandOptions extends CommandOptions {
-  dependencyScopeOverrides?: DependencyScopeSelector[];
-}
+export type InstallCommandOptions = CommandOptions;
 
 export interface StatusCommandOptions {
   cwd: string;

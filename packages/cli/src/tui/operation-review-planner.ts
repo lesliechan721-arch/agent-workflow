@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { additionalPermissionEffects, configApplyDeploymentUnavailable, deploymentAdditionalPermissionImpacts,
-  relatedProjectPermissionEffects } from '../commands/deployment-confirmation.js';
+  relatedProjectPermissionEffects, type ConfirmationEffect } from '../lifecycle/confirmation.js';
 import { HOST_PERMISSION_ADDITIONAL_IMPACT } from '../output/component-delivery.js';
 import { describeNativeToolClosure, type NativeToolChange } from '../utils/native-tool-review.js';
 
@@ -18,7 +18,7 @@ import type {
   PluginWriteTaskSourceEvidence,
 } from './controller.js';
 import type { PluginDependencyOverviewViewModel } from './model.js';
-import type { ReconcileOperationPlan } from '../commands/reconcile-operation-plan.js';
+import type { FrozenTargetPlan } from '../lifecycle/action-planner.js';
 import type { OfflineCleanupTargetEvidence } from '../commands/offline-cleanup-evidence.js';
 import { operationPlanNativeToolChanges, type OperationAction } from '../commands/operation-plan.js';
 import { catalogSourceAutoCheckOnlyValue } from './catalog-sources/review.js';
@@ -31,8 +31,30 @@ import { canonicalizeIdentityValue } from '@lesliechan721/aw-plugin-core/manifes
 import { reviewedInactivePermissions, type ManagedCommandPermissionReview } from '../utils/managed-command-review.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../utils/managed-command-cli-review.js';
 import type { FrozenDeploymentPlan } from '../platforms/contracts.js';
-import type { RecoveryPlan } from '../recovery/coordinator.js';
+import type { RecoveryPlan } from '../lifecycle/operation.js';
 import { deploymentExclusionLines, deploymentPlanLines } from './deployment-view.js';
+
+const crossScopeActions = {
+  'upgrade-outdated': '更新个人依赖',
+  'reenable-disabled': '重新启用个人依赖',
+  'repair-damaged': '修复个人依赖',
+  'install-declared-user': '安装个人清单已声明的依赖',
+  'update-shared-package': '更新共用的原生包',
+} satisfies Record<NonNullable<ConfirmationEffect['actionLevel']>, string>;
+
+export function confirmationEffectLines(effects: readonly ConfirmationEffect[]): string[] {
+  return effects.flatMap(({ code, subject, actionLevel, message, versionChange, affectedLocalConsumers, impact }) => {
+    const action = actionLevel ? crossScopeActions[actionLevel] : code === 'deletePluginConfig'
+      ? '删除全部本机设置（通用与各 Agent）' : message;
+    return [
+      [action, subject?.pluginId ?? subject?.sourceId, subject?.target ? agentLabel(subject.target) : undefined,
+        subject?.scope ? scopeLabel(subject.scope) : undefined].filter(Boolean).join(' · '),
+      ...(versionChange ? [`版本 ${versionChange.from ?? (actionLevel === 'install-declared-user' ? '未安装' : '未知')} → ${versionChange.to ?? '未知'}`] : []),
+      ...(affectedLocalConsumers ?? []).map((consumer) => `已知使用者 · ${consumer}`),
+      ...(actionLevel ? ['其他项目未检查'] : impact === 'user-wide' || impact === 'shared' ? ['影响个人或共享位置'] : []),
+    ];
+  });
+}
 
 function plannerError(code: string, message: string): Error {
   return new Error(`${code}: ${message}`);
@@ -554,14 +576,13 @@ function operationLabels(intent: OperationIntent, evidence?: OperationEvidence):
 }
 
 function dependencyRelation(
-  plan: ReconcileOperationPlan,
+  plan: FrozenTargetPlan,
   pluginId: string,
 ): 'requested' | 'direct' | 'transitive' {
-  if (plan.requestedPluginIds.includes(pluginId)) return 'requested';
-  return plan.dependencyEdges.some((edge) =>
-    plan.requestedPluginIds.includes(edge.from) && edge.to === pluginId)
-    ? 'direct'
-    : 'transitive';
+  const targets = plan.targets.filter((target) => target.pluginId === pluginId);
+  if (targets.some((target) => target.relation === 'requested')) return 'requested';
+  return targets.some((target) => target.requiredBy.some((consumer) =>
+    plan.requestedPluginIds.includes(consumer))) ? 'direct' : 'transitive';
 }
 
 function reviewChanges(
@@ -649,7 +670,7 @@ function reviewChanges(
           pluginId: target.pluginId,
           relation,
           title: pluginNameFromId(target.pluginId),
-          description: `${platformLabel(target.platform)} · ${scopeLabel(target.resolvedScope)}${target.action === 'keep' ? ' · 已可用' : ''}${target.assignmentSource === 'existingWiderTarget' ? ' · 复用健康的所有项目安装' : target.assignmentSource === 'consumerPromotion' ? ' · 根据依赖自动扩大范围' : ''}`,
+          description: `${platformLabel(target.platform)} · ${scopeLabel(target.resolvedScope)}${target.action === 'keep' ? ' · 已可用' : ''}`,
         };
       });
       changes.push({
@@ -1312,6 +1333,7 @@ export interface OperationReviewProjection {
   description: string;
   changes: OperationReviewChange[];
   technicalDetails: string[];
+  confirmationDetails?: string[];
   equivalentCommand?: string;
   primaryLabel: string;
   destructive?: true;
@@ -1346,27 +1368,16 @@ export function buildOperationReviewProjection(options: {
           (group.config.preApplyAuthorization?.length ?? 0) > 0) === true
     : operationPreApplyTargets(evidence).length > 0
       || (evidence.config?.preApplyAuthorization?.length ?? 0) > 0;
-  const sharedNativeConfigApply = (intent.kind === 'configSave'
-    && intent.apply
-    && (evidence.config?.sharedNativeRenderUnits?.some((shared) => evidence.config?.affectedTargets
-      .some((target) => sharedUnitMatchesTarget(shared, target, intent.pluginId))) ?? false))
-    || (intent.kind === 'configSaveBatch'
-      && intent.apply
-      && (evidence.configBatch?.groups.some((group) =>
-        group.config.sharedNativeRenderUnits?.some((shared) => group.config.affectedTargets
-          .some((target) => sharedUnitMatchesTarget(shared, target, intent.pluginId)))) ?? false));
-  const configPermissionEffects = [
-    ...(evidence.config?.hostPermissionEffects ?? []),
-    ...(evidence.configBatch?.groups.flatMap(({ config }) => config.hostPermissionEffects ?? []) ?? []),
+  const configReviewEffects = [
+    ...(evidence.config?.confirmation?.effects ?? []),
+    ...(evidence.configBatch?.groups.flatMap(({ config }) => config.confirmation?.effects ?? []) ?? []),
   ];
-  const relatedProjectConfigApply = configPermissionEffects.some(({ code }) => code === 'changeRelatedProjectPermissions');
-  const permissionImpacts = [
-    ...configPermissionEffects.filter(({ code }) => code === HOST_PERMISSION_ADDITIONAL_IMPACT),
-    ...[evidence.operationPlan, ...batchEvidence?.groups.map(({ preview }) => preview.operationPlan) ?? [],
-      ...taskEvidence?.taskPlan.sources.map(({ preview }) => preview.operationPlan) ?? []]
-      .flatMap((plan) => plan ? planAdditionalPermissionImpacts(plan.actions ?? [], plan.deploymentPlans ?? []) : []),
-  ];
-  const requiresConfirmation = sharedNativeConfigApply || relatedProjectConfigApply || permissionImpacts.length > 0
+  const relatedProjectConfigApply = configReviewEffects.some(({ code }) => code === 'changeRelatedProjectPermissions');
+  const sharedNativeConfigApply = configReviewEffects.some(({ code }) => code === 'replaceSharedOutput');
+  const permissionImpacts = configReviewEffects.filter(({ code }) => code === HOST_PERMISSION_ADDITIONAL_IMPACT);
+  const confirmationDetails = confirmationEffectLines(configReviewEffects);
+  const requiresConfirmation = evidence.config?.confirmation?.required === true
+    || evidence.configBatch?.groups.some(({ config }) => config.confirmation?.required) === true
     || intent.kind === 'catalogStorePrune'
     || Boolean(evidence.sourceWrite
       && (!evidence.sourceWrite.inventoryComplete || evidence.sourceWrite.referenceCount > 0))
@@ -1418,6 +1429,7 @@ export function buildOperationReviewProjection(options: {
         : reviewChanges(intent, evidence, options.dependencyOverview)),
     ],
     technicalDetails: technicalDetails(evidence),
+    ...(confirmationDetails.length ? { confirmationDetails } : {}),
     ...(equivalentCommand ? { equivalentCommand } : {}),
     primaryLabel: intent.kind === 'pluginWriteBatch'
       ? `${labels.primaryLabel} ${batchEvidence!.requestedPluginIds.length} 个插件`

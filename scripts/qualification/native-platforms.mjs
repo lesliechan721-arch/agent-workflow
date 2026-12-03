@@ -151,18 +151,23 @@ export function publicAwFailureSummary(stdout) {
   const fields = (item, keys) => Object.fromEntries(keys.filter((key) => typeof item?.[key] === 'string')
     .map((key) => [key, item[key]]));
   const diagnostics = (items) => list(items, 8).map((item) => fields(item, ['code', 'severity', 'message']));
+  const statusQuery = value.command === 'plugin.status';
+  const counts = (unit) => Object.fromEntries(['ready', 'updateAvailable', 'notInstalled', 'actionRequired',
+    'damaged', 'blocked', 'unconfirmed', 'notApplicable']
+    .filter(key => Number.isSafeInteger(unit?.[key])).map(key => [key, unit[key]]));
   return { state: 'parsed', ...fields(value, ['command', 'status']), diagnostics: diagnostics(value.diagnostics),
-    ...(value.command === 'plugin.status' ? { counts: Object.fromEntries(['blocked', 'pending', 'unconfirmed', 'ready']
-      .filter(key => Number.isSafeInteger(value.data?.counts?.[key])).map(key => [key, value.data.counts[key]])),
+    ...(statusQuery ? { targetCounts: counts(value.data?.targetCounts), rootCounts: counts(value.data?.rootCounts),
       allSatisfied: value.data?.allSatisfied === true || value.data?.allSatisfied === false ? value.data.allSatisfied : null,
       inSync: value.data?.inSync === true || value.data?.inSync === false ? value.data.inSync : null } : {}),
-    targets: list(value.data?.targetResults ?? list(value.data?.inventory, 4)
-      .flatMap((entry) => list(entry?.targetResults, 4)), 4).map((target) => ({
-      ...fields(target, ['pluginId', 'target', 'scope', 'execution', 'observation', 'content']),
+    targets: list(statusQuery ? list(value.data?.inventory, 4)
+      .flatMap((entry) => list(entry?.targetResults, 4)) : value.data?.nodeResults, 4).map((target) => ({
+      ...fields(target, ['pluginId', 'target', 'scope', 'requirementScope', 'execution', 'summary']),
       blockerCodes: list(target?.blockerCodes, 8).filter((item) => typeof item === 'string'),
-      ...(value.command === 'plugin.status' ? { deployments: list(target?.deploymentObservations, 4).map((item) => ({
-        ...fields(item?.after, ['package', 'registration', 'ownership']),
-        consumers: list(item?.after?.consumers, 4).map((consumer) => fields(consumer, ['activation', 'load'])),
+      alignment: fields((statusQuery ? target?.own : target?.postAssessment)?.alignment,
+        ['inputMatch', 'outputHealth', 'activationHealth', 'permissionHealth']),
+      ...(statusQuery ? { deployments: list(target?.own?.deployments, 4).map((item) => ({
+        ...fields(item, ['package', 'registration', 'ownership', 'integrity', 'observationStatus']),
+        consumers: list(item?.consumers, 4).map((consumer) => fields(consumer, ['activation', 'load'])),
       })) } : {}),
       receipts: list(target?.deploymentReceipts, 4).map((receipt) => ({
         after: { ...fields(receipt?.after, ['package', 'registration', 'ownership']),

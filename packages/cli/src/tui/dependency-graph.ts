@@ -74,6 +74,7 @@ export interface DependencyGraphProjection {
   defaultExpandedPluginIds: string[];
   focusRowId?: string;
   scopeSummary: DependencyGraphScopeSummary;
+  statusCounts?: PluginDependencyOverviewViewModel['statusCounts'];
   status: DependencyGraphStatus;
 }
 
@@ -138,6 +139,7 @@ function edgeKey(fromPluginId: string, toPluginId: string): string {
 function referenceKey(reference: DependencyPlacementReferenceViewModel): string {
   const { consumer, dependency } = reference;
   return [
+    reference.requirementScope ?? '',
     consumer.pluginId,
     consumer.platform,
     consumer.scope,
@@ -173,8 +175,8 @@ function extendPlacementPaths(
     if (!previous) return [];
     const expected = direction === 'dependencies' ? previous.dependency : previous.consumer;
     return references
-      .filter((reference) => placementKey(direction === 'dependencies'
-        ? reference.consumer : reference.dependency) === placementKey(expected))
+      .filter((reference) => reference.requirementScope === previous.requirementScope
+        && placementKey(direction === 'dependencies' ? reference.consumer : reference.dependency) === placementKey(expected))
       .map((reference) => [...path, reference]);
   });
 }
@@ -198,6 +200,7 @@ function nodeState(node: NodeRecord | undefined): DependencyGraphNodeState {
     case 'notInstalled': return 'missing';
     case 'needsAttention': return 'needsAttention';
     case 'unavailable': return 'unavailable';
+    case 'unknown': return 'unknown';
   }
 }
 
@@ -612,6 +615,7 @@ export function buildDependencyGraphProjection(
     defaultExpandedPluginIds: [...defaults].sort((left, right) => comparePluginIds(left, right, facts.nodes)),
     ...(focusRow ? { focusRowId: focusRow.id } : {}),
     scopeSummary: scopeSummary(options.rootPluginId, overview, facts),
+    ...(overview?.statusCounts ? { statusCounts: overview.statusCounts } : {}),
     status,
   };
 }

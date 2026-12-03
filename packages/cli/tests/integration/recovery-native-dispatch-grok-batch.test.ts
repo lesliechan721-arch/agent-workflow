@@ -1,8 +1,8 @@
 import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
-import { runRecovery } from '../../src/recovery/coordinator.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -168,8 +168,9 @@ describe('Grok native recovery batch evidence', () => {
       const requested = names.map((name) => 'local/' + name);
       if (change === 'same-name User rule') {
         const install = await runPublicLifecycle('install', requested, options, { nativeCliRunner });
-        expect(install.diagnostics.map((item) => item.code)).toContain('artifactCollision');
+        expect(install.diagnostics.map((item) => item.code), JSON.stringify(install)).toContain('artifactCollision');
         expect(await fs.pathExists(rule)).toBe(false);
+        expect(await fs.pathExists(consumer)).toBe(false);
         expect(await fs.readFile(userRule, 'utf8')).toBe('User rule.');
         expect(await fs.readFile(otherRule, 'utf8')).toBe('Other project rule.');
         return;
@@ -189,7 +190,9 @@ describe('Grok native recovery batch evidence', () => {
       }
       const install = await runPublicLifecycle('install', requested, options, { nativeCliRunner });
       expect(install, JSON.stringify(install.diagnostics)).toMatchObject({ status: 'success', data: { remainingTargets: [],
-        targetResults: requested.map((pluginId) => ({ pluginId, execution: 'applied', content: 'satisfied' })) } });
+        nodeResults: requested.map((pluginId) => ({ pluginId, execution: 'applied',
+          postAssessment: { alignment: { outputHealth: 'intact' } },
+        })) } });
       if (baseAgent) expect(await fs.readFile(path.join(provider, 'agents', 'aw-local-base-base-reviewer.md'), 'utf8')).toContain('Check the base output.');
       if (baseRule) expect(await fs.readFile(rule, 'utf8')).toContain('Keep the draft.');
       if (kind === 'hook') expect(await fs.readJson(path.join(provider, 'hooks', 'hooks.json'))).toHaveProperty('hooks');
@@ -204,7 +207,7 @@ describe('Grok native recovery batch evidence', () => {
       for (const { name, text } of before) expect(text).toContain(`Check the ${name} output.`);
       const statusOptions = { cwd, env, cliVersion: options.cliVersion, context: options.context };
       const status = await runPublicPluginStatus([], statusOptions, { nativeCliRunner });
-      expect(status.data).toMatchObject({ counts: { ready: names.length, pending: 0 }, inSync: true, allSatisfied: true });
+      expect(status.data).toMatchObject({ targetCounts: { unit: 'target', ready: names.length, notInstalled: 0, updateAvailable: 0, actionRequired: 0 }, inSync: true, allSatisfied: true });
       // The smaller batches cover standalone no-op syncs. The seven-package case checks the sync that actually upgrades base.
       if (!independentUpgrade) {
         const sync = await runPublicLifecycle('sync', requested, options, { nativeCliRunner });
@@ -217,7 +220,7 @@ describe('Grok native recovery batch evidence', () => {
         const update = await runPublicLifecycle('sync', [], options, { nativeCliRunner });
         if (change === 'unchanged') {
           if (independentUpgrade) expect(delayedUpgradeInspection).toBe(true);
-          expect(update.data.targetResults.map(({ pluginId, execution, blockerCodes }) => ({ pluginId, execution, blockerCodes }))).toEqual(
+          expect(update.data.nodeResults.map(({ pluginId, execution, blockerCodes }) => ({ pluginId, execution, blockerCodes }))).toEqual(
             names.map((name) => ({ pluginId: 'local/' + name, execution: name === 'base' ? 'applied' : 'no-op', blockerCodes: [] })));
           expect(update.status).toBe('success');
           expect(await fs.readFile(path.join(provider, 'skills/base/SKILL.md'), 'utf8')).toContain('Base skill 1.');
@@ -230,14 +233,14 @@ describe('Grok native recovery batch evidence', () => {
           }
           expect(await fs.readFile(rule, 'utf8')).toContain('Keep the final draft.');
           const updatedStatus = await runPublicPluginStatus([], statusOptions, { nativeCliRunner });
-          expect(updatedStatus.data).toMatchObject({ counts: { ready: names.length, pending: 0 }, inSync: true });
+          expect(updatedStatus.data).toMatchObject({ targetCounts: { unit: 'target', ready: names.length, notInstalled: 0, updateAvailable: 0, actionRequired: 0 }, inSync: true });
           if (!independentUpgrade) {
             expect((await runPublicLifecycle('sync', [], options, { nativeCliRunner })).data.changes.outputs).toBe('none');
           }
           expect(await readUnchangedRoles()).toEqual(before);
         } else {
           expect(externalChange).toBe(true);
-          expect(update.data.targetResults.map(({ execution, blockerCodes }) => ({ execution, blockerCodes }))).toEqual([
+          expect(update.data.nodeResults.map(({ execution, blockerCodes }) => ({ execution, blockerCodes }))).toEqual([
             { execution: 'applied', blockerCodes: [] }, { execution: 'applied', blockerCodes: [] },
             { execution: 'failed', blockerCodes: ['operationPlanStale'] },
           ]);
@@ -423,6 +426,13 @@ describe('Grok native recovery batch evidence', () => {
         expect(await fs.readFile(mixedCopy, 'utf8')).toContain('revision 1.');
         expect(mutations).toEqual([]);
         authorized = true;
+        const status = await runPublicPluginStatus(['local/mixed'], options, { nativeCliRunner });
+        expect(status.data).toMatchObject({ inventory: [{ pluginId: 'local/mixed', targetResults: [{
+          summary: 'update-available', own: {
+            alignment: { inputMatch: 'outdated', outputHealth: 'intact' },
+            deployments: [{ installedVersion: '1.0.2', integrity: 'intact', nativeCopy: { presence: 'present', integrity: 'intact' } }],
+          },
+        }] }] });
       }
       if (scenario === 'edited native copy') {
         const update = await runRecovery('sync', [], options, { nativeCliRunner, onInstallProgress: ({ completed }) => {
@@ -433,7 +443,7 @@ describe('Grok native recovery batch evidence', () => {
       } else {
         const update = await sync();
         const foreign = scenario === 'foreign registration';
-        expect(update.data.targetResults.map(({ execution, blockerCodes }) => ({ execution, blockerCodes }))).toEqual([
+        expect(update.data.nodeResults.map(({ execution, blockerCodes }) => ({ execution, blockerCodes }))).toEqual([
           { execution: 'applied', blockerCodes: [] }, { execution: foreign ? 'failed' : 'no-op', blockerCodes: foreign ? ['operationPlanStale'] : [] },
         ]);
         if (!foreign) expect(update.data.remainingTargets).toEqual([]);
@@ -505,7 +515,7 @@ describe('Grok native recovery batch evidence', () => {
     const result = await runPublicLifecycle('install', ['local/demo'], options, { nativeCliRunner });
     if (scope === 'user') {
       expect(result.status, JSON.stringify(result)).toBe('partial');
-      const receipt = (result.data as LifecycleData).targetResults[0]?.deploymentReceipts?.[0];
+      const receipt = (result.data as LifecycleData).nodeResults[0]?.deploymentReceipts?.[0];
       expect(receipt, JSON.stringify(result)).toMatchObject({ after: { registration: 'absent' } });
       userSource = receipt!.after.nativeIdentity!.sourceLocation;
       await fs.copy(userSource, installed);
@@ -768,16 +778,27 @@ describe('Grok native recovery batch evidence', () => {
     if (scenario.startsWith('tamper-')) {
       expect(removed.ok).toBe(false);
       const betaTarget = removed.targetResults.find((t) => t.pluginId === 'local/beta');
-      expect(betaTarget?.execution).toBe('failed');
-      expect(betaTarget?.blockers.map((b) => b.code)).toContain('nativeUnregistrationRequired');
-      const warnings = (betaTarget?.backend as { warnings?: string[] } | undefined)?.warnings ?? [];
-      expect(warnings.some((w) => w.includes('operationPlanStale'))).toBe(true);
+      expect(betaTarget?.execution, JSON.stringify({ target: betaTarget, blockers: removed.blockers, registered: [...registered.keys()] })).toBe('failed');
+      expect(betaTarget?.blockers.map((b) => b.code)).toContain('operationPlanStale');
+      expect(firstUninstalled).toBe(true);
+      if (scenario !== 'tamper-possible-mutation') expect(tampered).toBe(true);
       expect(registered.has('beta')).toBe(true);
       expect(await fs.pathExists(registered.get('beta')!.path)).toBe(true);
+      if (scenario === 'tamper-installed-copy') {
+        await expect(fs.readFile(path.join(registered.get('beta')!.path, 'skills/beta/SKILL.md'), 'utf8'))
+          .resolves.toContain('External tamper.');
+      } else if (scenario === 'tamper-foreign-plugin') {
+        await expect(fs.readJson(path.join(foreignDir, '.grok-plugin/plugin.json')))
+          .resolves.toEqual({ name: 'manual-foreign', version: '1.0.0' });
+      } else if (scenario === 'tamper-config') {
+        await expect(fs.readFile(configPath, 'utf8')).resolves.toContain('# external config edit');
+      } else if (scenario === 'tamper-foreign-rule') {
+        await expect(fs.readFile(foreignRulePath, 'utf8')).resolves.toBe('# Foreign rule\n');
+      }
     } else {
-      expect(removed.ok, JSON.stringify(removed.targetResults.map((t) => ({
+      expect(removed.ok, JSON.stringify({ blockers: removed.blockers, targets: removed.targetResults.map((t) => ({
         id: t.pluginId, exec: t.execution, blockers: t.blockers, warnings: (t.backend as { warnings?: string[] } | undefined)?.warnings,
-      })), null, 2)).toBe(true);
+      })) }, null, 2)).toBe(true);
       if (isPermScenario) {
         expect(registered.size).toBe(0);
         const cfgText = await fs.readFile(configPath, 'utf8');

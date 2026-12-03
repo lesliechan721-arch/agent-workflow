@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { expect, it } from 'vitest';
 
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import type { JointDemandSnapshot } from '../../src/recovery/joint-demand.js';
 import type { PluginMeta } from '../../src/types.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';

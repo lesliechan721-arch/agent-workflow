@@ -22,7 +22,7 @@ vi.mock('../../src/utils/plugin-config.js', async (importOriginal) => ({
   deletePluginConfigStore: backend.resetConfig,
 }));
 
-import { executeRetire, prepareRetire, runRetire } from '../../src/recovery/retirement.js';
+import { executeRetire, prepareRetire, runRetire } from '../../src/lifecycle/retirement.js';
 import { addRoot, observeIntent } from '../../src/intent/intent-store.js';
 import { observePreferences, writePreferences } from '../../src/intent/deployment-preferences.js';
 import { resolvePluginConfigStorePath } from '../../src/utils/plugin-config.js';
@@ -50,7 +50,14 @@ function location() {
 beforeEach(() => {
   backend.inspect.mockReset().mockImplementation(async () => removedEvidence());
   backend.execute.mockReset();
-  backend.preview.mockReset().mockResolvedValue(undefined);
+  backend.preview.mockReset().mockImplementation(async ({ target, selectedTargets }:
+    Parameters<typeof import('../../src/commands/rebuild-command.js')['executeRemovedPluginOutputCleanup']>[0]) => {
+    if (!selectedTargets?.length) return;
+    const { pluginId, sourceIdentity, snapshotDigest } = target;
+    return { operationPlan: createOperationPlan({ intentChanges: [], actions: [], changes: [], warnings: [],
+      evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: [],
+        ...(target.confirmedCatalogRetirement ? { confirmedCatalogRetirement: { pluginId, sourceIdentity, snapshotDigest } } : {}) } }) };
+  });
   backend.portable.mockReset().mockResolvedValue({ state: 'absent', targets: [], blockers: [] });
   backend.resetConfig.mockReset();
 });
@@ -138,7 +145,7 @@ describe('retire strong state and residue', () => {
   });
 
   // Test Value Gate: inferred output targets stay frozen in retries; completed config deletion is not requested again.
-  it.each([true, false])('retries only remaining targets after config deletion completes (deleted=%s)', async (deleted) => {
+  it.each([true, false])('reports only the Portable residue after config deletion completes (deleted=%s)', async (deleted) => {
     const options = location();
     await addRoot(options, 'local/demo', 'sha256:logical');
     const physicalPath = path.join(options.env.HOME!, '.agents', 'skills', 'demo');
@@ -153,10 +160,10 @@ describe('retire strong state and residue', () => {
       inventoryCatalogSourceReferences: async () =>
         ({ inventorySchemaVersion: 1 as const, references: [], errors: [] }),
     });
-    expect(result).toMatchObject({ ok: false, declarationChanged: true, configChanged: deleted });
-    expect(result.recoveryActions).toContain('aw plugin remove local/demo --only outputs --scope user --target generic');
-    expect(result.recoveryActions.some((action) => action.includes(physicalPath) && action.includes('AW 不自动删除')))
-      .toBe(true);
+    expect(result).toMatchObject({ ok: false, declarationChanged: true, configChanged: deleted,
+      outputsMayHaveChanged: false, remainingTargets: [expect.objectContaining({ agent: 'generic' })] });
+    expect(result.recoveryActions).toEqual([expect.stringContaining(JSON.stringify(physicalPath))]);
+    expect(result.recoveryActions[0]).not.toMatch(/^aw /u);
     expect(result.recoveryActions.join('\n')).not.toContain('--delete-config');
   });
 
@@ -446,7 +453,7 @@ describe('retire managed command results', () => {
 
     expect(result).toMatchObject({ ok: true, declarationChanged: true, outputsMayHaveChanged: false,
       commandResults: [commandResult] });
-    expect(result.recoveryActions).toEqual([recoveryAction]);
+    expect(result.recoveryActions).toEqual([`aw command package remove ${installed.id}`]);
     expect(result.remainingTargets).toEqual([]);
     const command = await readManagedCommandPackageView(installed.id, options.env);
     expect(command.availability).toBe('ready');
@@ -459,7 +466,7 @@ describe('retire managed command results', () => {
     { state: 'failed', codexFailed: false },
     { state: 'failed', codexFailed: true },
   ] as const)('keeps an unclassified $state package global (Codex cleanup failed=$codexFailed)', async ({ state, codexFailed }) => {
-    const { options, commandResult, recoveryAction } = await installedPackage();
+    const { options, installed, commandResult } = await installedPackage();
     await addRoot(options, 'local/demo', 'sha256:logical');
     const failed = { ...commandResult, state,
       errors: [{ code: 'commandResourceInvalid', message: 'The shared package is unavailable.' }] };
@@ -483,7 +490,8 @@ describe('retire managed command results', () => {
       ? { execution: 'failed', blockers: [expect.objectContaining({ code: 'nativeRetireFailed' })] }
       : { execution: 'applied', blockers: [] });
     expect(result.errors).toContainEqual(expect.objectContaining({ code: 'commandResourceInvalid', pluginId: 'local/demo' }));
-    expect(result.recoveryActions).toContain(recoveryAction);
+    expect(result.recoveryActions).toContain(`aw command package remove ${installed.id}`);
+    expect(result.recoveryActions.join('\n')).not.toContain('--yes');
   });
 });
 

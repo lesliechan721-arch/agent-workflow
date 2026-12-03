@@ -1,3 +1,4 @@
+import { statusCountLine } from './scoped-flow.js';
 import {
   distinctRecoveryLines,
   type OperationDiagnosticDetail,
@@ -73,6 +74,8 @@ function operationDiagnosticLines(detail: OperationDiagnosticDetail): DetailLine
     { title: '操作代码', meta: detail.summary.code },
     ...effectLines(detail.summary.effects),
   ];
+  if (detail.summary.rootCounts) lines.push({ title: '插件需求', meta: statusCountLine(detail.summary.rootCounts) });
+  if (detail.summary.targetCounts) lines.push({ title: 'Agent 目标', meta: statusCountLine(detail.summary.targetCounts) });
   for (const [index, diagnostic] of detail.diagnostics.entries()) {
     lines.push(
       { title: `诊断 ${index + 1} · ${diagnostic.code}` },
@@ -113,6 +116,10 @@ function operationDiagnosticLines(detail: OperationDiagnosticDetail): DetailLine
         { title: diagnostic.safeMessage },
       ]),
     );
+  }
+  if (detail.recoveryActions?.length) {
+    lines.push({ title: '恢复步骤' }, ...distinctRecoveryLines(detail.recoveryActions, shownActions)
+      .map((title) => ({ title })));
   }
   return lines;
 }

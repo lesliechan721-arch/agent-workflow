@@ -1,4 +1,4 @@
-import type { StatusV8Payload } from '../../commands/status-v6.js';
+import type { StatusV8Payload } from '../status-projection.js';
 import type { SourceHealthViewModel, SourceTabViewModel } from '../model.js';
 import type {
   CatalogSourceFreshnessViewModel,

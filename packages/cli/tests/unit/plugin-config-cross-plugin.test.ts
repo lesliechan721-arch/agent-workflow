@@ -1,12 +1,11 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import fs from 'fs-extra';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { getPluginConfigReferenceChoices, normalizePluginConfigDefinition } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { PluginMeta, ReceiptTargetIdentity } from '../../src/types.js';
-import type { RebuildCommandResult } from '../../src/commands/rebuild-command.js';
-import { applyPluginConfigWrite, replayConfigRuntimeWrites, resetPluginConfigWithHelper } from '../../src/utils/plugin-config-write.js';
+import { applyPluginConfigWrite, resetPluginConfigWithHelper } from '../../src/utils/plugin-config-write.js';
 import { resolveEffectivePluginConfig, resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { analyzePluginConfigMutationImpact } from '../../src/utils/plugin-config-impact.js';
 import { createArtifactRuntimeConfigSnapshots } from '../../src/utils/runtime-config.js';
@@ -65,8 +64,8 @@ describe('same-source configuration references', () => {
     expect(impact.sharedNativeRenderUnits).toEqual([]);
   });
 
-  // Test Value Gate: a project activation can read a shared user artifact; replay must keep its write authorization boundary.
-  it('uses the platform native render profile and gates replay before output writes', async () => {
+  // Test Value Gate: a Project activation can consume the shared User render profile.
+  it('identifies the shared native render unit affected by a config reference', async () => {
     const f = await fixture();
     await writePluginConfigStore({ ...f.store(f.consumer), values: { selected: 'remote' } });
     const targets: ReceiptTargetIdentity[] = [{ pluginName: 'consumer', platform: 'codex', scope: 'project', projectKey: f.cwd }];
@@ -74,17 +73,6 @@ describe('same-source configuration references', () => {
       referencePlugins: f.plugins, visibleTargets: targets, mutation: { kind: 'patch', updates: { registry: [{ key: 'remote', label: 'Remote' }] } } });
     expect(impact.affectedTargets).toEqual(targets);
     expect(impact.sharedNativeRenderUnits).toEqual([expect.objectContaining({ pluginName: 'consumer', platform: 'codex', renderScope: 'user', configKeys: ['selected'], dynamicComponents: true })]);
-    await writePluginConfigStore({ ...f.store(f.provider), values: { registry: [{ key: 'remote', label: 'Remote' }] } });
-    const file = resolvePluginConfigStorePath(f.store(f.provider));
-    const before = await fs.readFile(file);
-    const apply = vi.fn(async (_selectors: string[], _options: unknown, runtime: { resolvePreApplyAuthorization?: boolean }) => {
-      if (!runtime.resolvePreApplyAuthorization) throw new Error('Unexpected runtime write before confirmation');
-      return { overallState: 'succeeded', preApplyAuthorization: [] } as unknown as RebuildCommandResult;
-    });
-    await expect(replayConfigRuntimeWrites({ plugin: f.provider, scope: 'user', cwd: f.cwd, env: f.env,
-      applyTargets: targets, rebuildRuntime: { referencePlugins: f.plugins }, reinstallCommandImpl: apply,
-    })).rejects.toMatchObject({ code: 'sharedNativeConfigApplyConfirmationRequired' });
-    expect(await fs.readFile(file)).toEqual(before);
   });
 
   // Test Value Gate: source and layer confusion can accept a key that the installed provider cannot execute.

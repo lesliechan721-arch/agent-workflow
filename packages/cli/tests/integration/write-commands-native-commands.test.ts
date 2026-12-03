@@ -3,7 +3,7 @@ import { describe, beforeEach, expect, it } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { render } from 'ink-testing-library';
 import { syncWriteCommand as nativeSyncWriteCommand } from '../../src/commands/write-commands.js';
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { createScopeContext } from '../../src/intent/scope-context.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { runCli } from '../../src/index.js';
@@ -118,7 +118,6 @@ describe('five namespaced write commands', () => {
     });
     const requirements = {
       roots: ['first', 'second'].map((name) => ({ pluginId: `team/${name}`, platforms: ['codex' as const] })),
-      dependencyScopeOverrides: [],
     };
     await writePreferences({ scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env },
       { ...createEmptyPreferences(), targets: ['codex'] });

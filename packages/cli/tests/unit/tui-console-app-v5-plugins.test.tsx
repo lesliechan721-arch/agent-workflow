@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   StatusV8CodexTarget,
-} from '../../src/commands/status-v6.js';
+} from '../../src/tui/status-projection.js';
 import {
   CONSOLE_V4_SCREEN_IDS,
   ConsoleAppV4,

@@ -9,8 +9,8 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { writeIntent, observeIntent } from '../../src/intent/intent-store.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recovery/coordinator.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { fixture, failDemandManifestRead } from '../helpers/joint-recovery-fixture.js';
 
@@ -60,7 +60,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       try {
         expect(fault.failed()).toBe(true);
         expect(plan.joint?.demand.roots).toContainEqual(expect.objectContaining({ pluginId: 'team/b', scope: 'project',
-          state: 'unknown', blockers: [expect.objectContaining({ code: 'pluginManifestUnavailable' })] }));
+          state: 'unknown', blockers: [expect.objectContaining({ code: 'providerUnobserved', pluginId: 'team/x' })] }));
         expect(plan.joint?.demand.complete).toBe(false);
         expect(plan.dependencyCleanupTargets).toEqual([]);
         expect(plan.receipt.requestedTargets.map((target) => target.pluginId)).toEqual(['team/a']);

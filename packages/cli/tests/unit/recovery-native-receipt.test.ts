@@ -10,7 +10,10 @@ vi.mock('../../src/commands/rebuild-command.js', async (importOriginal) => ({
   runRebuildCommand: native.run,
 }));
 
-import { executeRecovery, prepareRecovery, prepareScopedRecovery, runRecovery } from '../../src/recovery/coordinator.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
+import { executeScopedRecovery, prepareScopedRecovery } from '../../src/lifecycle/scoped-delivery.js';
+import { deriveReceiptRecoveryFrontier, projectPublicNextAction } from '../../src/lifecycle/recovery-advisor.js';
+import { readDemand } from '../../src/recovery/demand.js';
 import type { RebuildCommandResult } from '../../src/commands/rebuild-command.js';
 import type { CommandProducerResult, PlatformName, Scope } from '../../src/types.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
@@ -93,12 +96,13 @@ describe('scoped Native recovery receipt', () => {
         targetResults: targets.map((target) => ({ target, action: 'cleanup', state: 'completed' })),
         ...(relation === 'dependency' ? { dependencyPlan: {
           requestedPluginIds: ['team/demo'], resolvedPluginIds: ['team/demo', 'team/dependency'],
-          dependencyEdges: selectedPlatforms.map((platform) => ({ from: 'team/demo', to: 'team/dependency', platform })),
-          scopeOverrides: [], targets: selectedPlatforms.map((platform) => ({
+          dependencyEdges: selectedPlatforms.map((platform) => ({
+            from: 'team/demo', to: 'team/dependency', platform, consumerScope: scope, providerScope: 'user' as const,
+          })),
+          targets: selectedPlatforms.map((platform) => ({
             pluginId: 'team/dependency', pluginName: 'dependency', platform, relation: 'dependency' as const,
-            depth: 1, requiredBy: ['team/demo'], rootScope: scope, minimumScope: 'user' as const,
-            resolvedScope: 'user' as const, allowedScopes: ['user' as const], assignmentSource: 'platformRequirement' as const,
-            locked: false, affectsOtherProjects: true, state: 'present' as const, action: 'keep' as const, order: 0,
+            requiredBy: ['team/demo'], requiredByTargets: [{ pluginId: 'team/demo', platform, scope }],
+            requestedScope: scope, resolvedScope: 'user' as const, state: 'present' as const, action: 'keep' as const, order: 0,
           })),
         } } : {}),
         ...(options.runtime.previewOperationPlan ? {} : { commandResults: [producer] }),
@@ -109,16 +113,19 @@ describe('scoped Native recovery receipt', () => {
         evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: [] } }),
       };
     });
+    const location = { scope, cwd: isolation.layout.fixtureCwd, env: isolation.env };
+    const demand = await readDemand(location);
     const plan = await prepareRecovery('cleanup', ['team/demo'], {
-      scope, cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      ...location, demandOverride: { ...demand, plugins: [plugin] },
       cliVersion: '1.0.0', targets: ['codex', 'claude'], yes: true,
     }, { nativeCliRunner: async () => ({ exitCode: 0, stdout: 'fixture 99.0.0', stderr: '' }) });
-    // The receipt unit supplies the already-read manifest; native execution is the mocked boundary.
-    plan.demand.plugins = [plugin];
     const receipt = await executeRecovery(plan);
     expect(receipt.ok).toBe(false);
     expect(receipt.commandResults).toEqual([producer]);
-    expect(receipt.recoveryActions).toContain(producer.recoveryActions[0]);
+    expect(receipt.recoveryActions).toContain(`aw command package sync ${producer.selector}`);
+    expect(projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt))).toContainEqual(expect.objectContaining({
+      kind: 'command', argv: ['aw', 'command', 'package', 'sync', producer.selector], requiresConfirmation: true,
+    }));
     const affected: readonly string[] = mismatch ? [] : platforms;
     expect(receipt.remainingTargets.map((target) => target.agent).sort()).toEqual([...affected].sort());
     for (const target of receipt.targetResults) {
@@ -258,11 +265,15 @@ describe('scoped Native recovery receipt', () => {
       }),
     }));
 
-    const plan = await prepareScopedRecovery(command, ['team/demo'], {
-      scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    const options = {
+      scope: 'user' as const, cwd: isolation.layout.fixtureCwd, env: isolation.env,
       cliVersion: '1.0.0', targets: ['claude'], yes: true,
-    }, { nativeCliRunner: async () => ({ exitCode: 0, stdout: 'claude-cli 99.0.0', stderr: '' }) });
-    const receipt = await executeRecovery(plan);
+    };
+    const runtime = { nativeCliRunner: async () => ({ exitCode: 0, stdout: 'claude-cli 99.0.0', stderr: '' }) };
+    // The joint remove now uses frozen cleanup children. Exercise the scoped
+    // uninstall receipt here directly, including its backend fingerprint check.
+    const receipt = command === 'cleanup' ? await runRecovery(command, ['team/demo'], options, runtime)
+      : await executeScopedRecovery(await prepareScopedRecovery(command, ['team/demo'], options, runtime));
 
     expect(receipt.ok).toBe(true);
     expect(receipt.targetResults).toEqual([expect.objectContaining({
@@ -295,7 +306,7 @@ describe('excluded Native product recovery receipt', () => {
           evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: [] } }) } : {}),
       };
     });
-    const plan = await prepareScopedRecovery('cleanup', ['team/demo'], { scope: 'user', cwd: isolation.layout.fixtureCwd,
+    const plan = await prepareRecovery('cleanup', ['team/demo'], { scope: 'user', cwd: isolation.layout.fixtureCwd,
       env: isolation.env, cliVersion: '1.0.0', targets: ['codex'], yes: true },
     { nativeCliRunner: async () => ({ exitCode: 0, stdout: 'codex-cli 99.0.0', stderr: '' }) });
     try {
@@ -303,6 +314,8 @@ describe('excluded Native product recovery receipt', () => {
       const result = await executeRecovery(plan, { yes: true });
       expect(result.targetResults[0]!.deploymentExclusions).toEqual([excluded]);
       expect(result.targetResults[0]!.execution).toBe(state === 'succeeded' ? 'applied' : 'failed');
+      expect(result.targetResults[0]!.blockers.map(({ code }) => code)).toEqual(state === 'succeeded' ? [] : ['nativeCleanupFailed']);
+      expect(result.remainingTargets.map(({ agent }) => agent)).toEqual(state === 'succeeded' ? [] : ['codex']);
     } finally { await plan.context.dispose(); }
   });
 });

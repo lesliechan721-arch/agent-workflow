@@ -26,7 +26,7 @@ import {
   type RebuildTaskTarget,
 } from './rebuild-command.js';
 import { createOperationPlan } from './operation-plan.js';
-import type { ReconcileOperationPlan } from './reconcile-operation-plan.js';
+import type { FrozenTargetPlan } from '../lifecycle/action-planner.js';
 
 type WriteCommand = 'install' | 'sync' | 'reinstall' | 'uninstall' | 'cleanup';
 
@@ -37,14 +37,13 @@ export function mergeWriteCommandResults(
   const deploymentExclusions = results.flatMap((result) => result.deploymentExclusions
     ?? result.rebuildResults.flatMap((entry) => entry.deploymentExclusions ?? []));
   const dependencyPlans = results.flatMap((result) => result.dependencyPlan ? [result.dependencyPlan] : []);
-  const dependencyPlan: ReconcileOperationPlan | undefined = dependencyPlans.length > 0
+  const dependencyPlan: FrozenTargetPlan | undefined = dependencyPlans.length > 0
     ? {
         requestedPluginIds: [...new Set(dependencyPlans.flatMap((plan) =>
           plan.requestedPluginIds))].sort(),
         resolvedPluginIds: [...new Set(dependencyPlans.flatMap((plan) =>
           plan.resolvedPluginIds))].sort(),
         dependencyEdges: dependencyPlans.flatMap((plan) => plan.dependencyEdges),
-        scopeOverrides: dependencyPlans.flatMap((plan) => plan.scopeOverrides),
         targets: dependencyPlans.flatMap((plan) => plan.targets),
       }
     : undefined;
@@ -224,17 +223,6 @@ export function failedWriteCommandResult(
       state: 'failed',
       message,
       errorCode,
-      ...(errorCode === 'exclusiveOwnerEvidenceInvalid' && result.target.pluginId ? {
-        recoveryActions: [
-          `run aw plugin remove --only outputs ${result.target.pluginId} --target ${result.target.platform} --scope ${result.target.scope} --force`,
-          `then run aw plugin sync ${result.target.pluginId} --target ${result.target.platform} --context ${result.target.scope} --rebuild`,
-        ],
-      } : errorCode === 'forceCleanupPathUnavailable' ? {
-        recoveryActions: [
-          'restore the local Active bundle and retry cleanup --force',
-          'inspect and remove only the exact expected output manually',
-        ],
-      } : {}),
     })),
     overallState: 'failed',
     receiptTargets: rebuildResults.map((result) => result.target),

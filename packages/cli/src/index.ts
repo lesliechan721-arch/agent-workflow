@@ -2,6 +2,7 @@
 import { describeNativeToolClosure } from './utils/native-tool-review.js';
 
 import { preparePublicConfigConfirmation } from './commands/public-config-confirmation.js';
+import { deriveConfirmation } from './lifecycle/confirmation.js';
 import { createPublicCommandInterruption } from './commands/public-interruption.js';
 import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, publicExitCode, renderPublicResult, safePublicMessage, type CommandResult, type Confirmation } from './output/public-result.js';
 import { projectReceipt } from './output/receipt-projection.js';
@@ -634,7 +635,6 @@ interface RawRecoveryOptions extends RawDiagnosticsOptions {
   scriptTimeout?: string;
   json?: boolean;
   force?: boolean;
-  dependencyScope?: string[];
   deleteConfig?: boolean;
   yes?: boolean;
 }
@@ -2738,7 +2738,8 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
                 expectedGenerationSetDigest: catalogOperationContext.generationSetDigest,
                 ...(scriptTimeoutMs === undefined ? {} : { scriptTimeoutMs }) },
               awHomeMutationToken, request: command === 'unset' ? { removeKeys: [key!] } : { updates: { [key!]: inputValue } },
-              reviewedSelection: reviewed?.selection, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
+              reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
+              reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
               expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
               expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
               apply, sharedNativeApplyConfirmed: rawOptions.yes === true,
@@ -2807,7 +2808,8 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           const receipt = await resetPluginConfigWithHelper({ ...located, plugin, pluginError, platform, scope: work.context,
             context: work.context, cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
             nativeCliRunner: context.nativeCliRunner, apply,
-            reviewedSelection: reviewed?.selection, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
+            reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
+              reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
               expectedCommandPackageEvidence: reviewed?.commandPackageEvidence, expectedHostPermissionEffects: reviewed?.hostPermissionEffects, rebuildRuntime,
             sharedNativeApplyConfirmed: true, preApplyConfirmed: rawOptions.yes === true });
           return { ...receipt, confirmation: reviewed?.confirmation ?? null,
@@ -2878,6 +2880,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           confirmed = reviewed.confirmation;
           const applied = await applyPluginConfig({ plugin, scope: work.context, context: work.context, platform, targets,
             expectedEvidence: reviewed.evidence,
+            reviewedConfirmation: reviewed.confirmation,
             expectedHostPermissionEffects: reviewed.hostPermissionEffects,
             cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
             nativeCliRunner: context.nativeCliRunner, sharedNativeApplyConfirmed: rawOptions.yes === true,
@@ -2895,6 +2898,10 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
             return undefined;
           }
           if (error instanceof CatalogLeaseEscapeError) throw error;
+          if (error && typeof error === 'object' && 'confirmation' in error) {
+            writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, rawOptions.json === true, error);
+            return undefined;
+          }
           const sourceError = configActiveAvailabilityError(error);
           if (!resolved && sourceError) {
             return { plugin: selector, confirmation: null, context: work, configWrite: 'notStarted' as const,
@@ -2922,7 +2929,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           for (const error of result.errors ?? []) writeLine(io.stderr, error.message);
         }
       }
-      commandExitState.exitCode = result.ok ? 0 : 1;
+      commandExitState.exitCode = result.ok ? 0 : result.overallState === 'failed' && 'apply' in result ? 3 : 1;
     });
 
   configurePublicCommands(program, options, io, commandExitState, writeLegacyDiagnostic);
@@ -3373,7 +3380,11 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       if (current === 'source.update' && raw.subdir !== undefined && awArgs.includes('--no-subdir') && awArgs.some((arg) => arg === '--subdir' || arg.startsWith('--subdir='))) throw new WriteCommandRequestError('--subdir cannot use --no-subdir.');
       if (current === 'plugin.config.set' && [raw.valueJson !== undefined, raw.valueStdin === true, raw.preset !== undefined].filter(Boolean).length !== 1) throw new WriteCommandRequestError('Choose exactly one of --value-json, --value-stdin, or --preset.');
       let effect: Confirmation['effects'][number] | undefined;
-      if (current === 'plugin.config.reset') effect = { code: 'deletePluginConfig', message: 'Delete the selected local plugin configuration.', subject: { pluginId: command.args[0], scope: 'user' }, impact: 'user-wide' };
+      if (current === 'plugin.config.reset') {
+        confirmation = deriveConfirmation({ kind: 'config-reset', pluginId: command.args[0],
+          target: raw.platform, provided: raw.yes });
+        if (!confirmation.provided) throw Object.assign(new Error('Repeat the command with --yes to confirm the listed effects.'), { code: 'confirmationRequired' });
+      }
       if (current === 'dev.plugin.remove') effect = { code: 'deletePluginSource', message: 'Delete the selected plugin source tree.', subject: { pluginId: command.args[0] }, impact: 'selected-scope' };
       if (current === 'dev.catalog.publish.apply' && !/^sha256:[0-9a-f]{64}$/u.test(raw.expectedPlanDigest ?? '')) throw new WriteCommandRequestError('Use the exact --expected-plan-digest returned by dev catalog publish plan.');
       if (current === 'dev.catalog.publish.apply') effect = { code: 'publishRemote', message: 'Publish the prepared Catalog to the remote.', impact: 'shared' };

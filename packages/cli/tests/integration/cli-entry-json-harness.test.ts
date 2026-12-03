@@ -118,11 +118,13 @@ describe('CLI JSON recovery and independent command harness', () => {
     expect(result.parseJsonStdout()).toMatchObject({
       schemaVersion: 2, command: `plugin.${command}`, status: 'success',
       data: command === 'sync' ? {
+        schemaVersion: 3,
         request: { plugins: [], scope: null, context: 'user', targets: [], mode: 'apply' },
-        requirements: { state: 'absent', roots: [] }, targetResults: [], remainingTargets: [],
+        requirements: { state: 'absent', roots: [] }, nodeResults: [], rootResults: [], remainingTargets: [],
         changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' },
       } : {
-        requirements: { state: 'absent' }, inventory: [], extraObserved: [], allSatisfied: true,
+        schemaVersion: 3, requirements: { state: 'absent' }, inventory: [], extraObserved: [], allSatisfied: true,
+        targetCounts: { unit: 'target', ready: 0, blocked: 0 }, rootCounts: { unit: 'root', ready: 0, blocked: 0 },
       },
       diagnostics: [], nextActions: [],
     });

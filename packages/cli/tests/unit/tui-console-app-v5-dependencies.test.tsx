@@ -1,57 +1,57 @@
 import { execFileSync } from 'node:child_process';
-import type { ScopedTuiPlan } from '../../src/tui/scoped-flow.js';
-import { prepareRecovery, type RecoveryPlan } from '../../src/recovery/coordinator.js';
-import { observeIntent } from '../../src/intent/intent-store.js';
-import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
-import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
-import { type ScopedTaskRequest, scopedPlan, scopedTarget, mixedScopeConflictTarget } from '../helpers/tui-console-app-fixture.js';
-import { cleanup, render } from 'ink-testing-library';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
 
-import type {
-  StatusV8CodexTarget,
-} from '../../src/commands/status-v6.js';
-import {
-  createDependencyPlacementPlan,
-  type DependencyOperationPlan,
-} from '../../src/commands/dependency-operation-plan.js';
-import {
-  ConsoleAppV4,
-  type ConsoleV4ScreenId,
-} from '../../src/tui/console-app-v4.js';
-import { TuiOperationBlockedError, type OperationIntent, type TuiStatusLoadResult } from '../../src/tui/controller.js';
+import fs from 'fs-extra';
+import { cleanup, render } from 'ink-testing-library';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+
+import { createCliExecutionContext } from '../../src/commands/runtime.js';
+import { setTargets } from '../../src/intent/deployment-preferences.js';
+import { observeIntent } from '../../src/intent/intent-store.js';
+import { prepareRecovery, type RecoveryPlan } from '../../src/lifecycle/operation.js';
+import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
+import * as registry from '../../src/platforms/registry.js';
+import { ConsoleAppV4, type ConsoleV4ScreenId } from '../../src/tui/console-app-v4.js';
+import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
+import { TuiController, TuiOperationBlockedError, type TuiStatusLoadResult } from '../../src/tui/controller.js';
 import { buildDependencyGraphProjection } from '../../src/tui/dependency-graph.js';
+import type { ScopedTuiPlan } from '../../src/tui/scoped-flow.js';
+import type { StatusV8CodexTarget } from '../../src/tui/status-projection.js';
+import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
+import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
+import {
+  controller, dependencyLoadResult, dependencyPlan, evidence, loadResult, mixedScopeConflictTarget,
+  placement, scopedPlan, scopedTarget, target, updatePlacement, type ScopedTaskRequest,
+} from '../helpers/tui-console-app-fixture.js';
+import {
+  acceptanceTraceStep, confirmReview, focusAction, input, nextTurn, writeAcceptanceTrace,
+} from '../helpers/tui-console-app-input.js';
+import { createNativeDependencyCatalog, snapshotRegularTree } from '../helpers/write-command-fixture.js';
+import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 vi.mock('../../src/tui/clipboard.js', () => ({ copyToClipboard: vi.fn() }));
 
-import { controller, dependencyLoadResult, dependencyPlan, evidence, loadResult, placement, placementPlanFor, target, updatePlacement } from '../helpers/tui-console-app-fixture.js';
-
-import {
-  acceptanceTraceStep,
-  confirmReview,
-  focusAction,
-  input,
-  nextTurn,
-  writeAcceptanceTrace,
-} from '../helpers/tui-console-app-input.js';
-
 afterEach(() => cleanup());
 
-async function readScopedDetails(instance: ReturnType<typeof render>): Promise<string> {
-  await input(instance, 'd');
+async function readScopedPages(instance: ReturnType<typeof render>): Promise<string> {
   const frames: string[] = [];
   for (let page = 0; page < 20; page += 1) {
     const frame = instance.lastFrame() ?? '';
     frames.push(frame);
     const pager = frame.match(/(\d+)\s*\/\s*(\d+)/u);
-    expect(pager).not.toBeNull();
-    if (pager![1] === pager![2]) {
-      await input(instance, 'd');
-      return frames.join('\n');
-    }
+    if (!pager || pager[1] === pager[2]) return frames.join('\n');
     await input(instance, '\u001B[C');
   }
-  throw new Error('The technical details did not reach the last page.');
+  throw new Error('The scoped review or result did not reach the last page.');
+}
+
+async function readScopedDetails(instance: ReturnType<typeof render>): Promise<string> {
+  await input(instance, 'd');
+  const details = await readScopedPages(instance);
+  await input(instance, 'd');
+  return details;
 }
 
 function forceCleanupLoadResult(): TuiStatusLoadResult {
@@ -77,9 +77,9 @@ function forceCleanupLoadResult(): TuiStatusLoadResult {
 
 describe('ConsoleAppV4', () => {
   it('shows a blocked dependency and opens its recovery page before installation', async () => {
-    const failure = new TuiOperationBlockedError('dependencyScopeConflict', 'Dependency blocked.', [{
-      id: 'dependency-block', code: 'dependencyScopeConflict', stage: 'dependencyPlan',
-      safeMessage: '这个依赖的安装位置存在冲突，需要先选择保留的位置。',
+    const failure = new TuiOperationBlockedError('exclusiveOwnerEvidenceInvalid', 'Dependency blocked.', [{
+      id: 'dependency-block', code: 'exclusiveOwnerEvidenceInvalid', stage: 'dependencyPlan',
+      safeMessage: '无法验证这份依赖的归属，需要先检查现有输出。',
       target: { pluginId: 'official/review-gate', platform: 'codex', scope: 'user' },
       causes: [], detailLines: [],
     }]);
@@ -94,7 +94,7 @@ describe('ConsoleAppV4', () => {
     const instance = render(<ConsoleAppV4 controller={value} size={{ columns: 100, rows: 32 }} />);
     await nextTurn(4);
     expect(instance.lastFrame()).toContain('official/review-gate');
-    expect(instance.lastFrame()).toContain('安装位置存在冲突');
+    expect(instance.lastFrame()).toContain('无法验证这份依赖的归属');
     await focusAction(instance, `处理 ${value.getPluginOverview('official/review-gate')!.displayName}`);
     await input(instance, '\r');
     expect(value.snapshot.router.current.route).toEqual({
@@ -310,7 +310,7 @@ describe('ConsoleAppV4', () => {
     expect(executeScopedTask).not.toHaveBeenCalled();
   });
 
-  it('mounts dependency placement, target platforms, installed detail, and installed relation templates', async () => {
+  it('mounts install scope, selected Agents, installed detail, and installed relations', async () => {
     const available = controller({ loadStatus: vi.fn().mockResolvedValue(dependencyLoadResult()) });
     await available.load();
     const availableScreens = new Set<ConsoleV4ScreenId>();
@@ -356,95 +356,114 @@ describe('ConsoleAppV4', () => {
     expect(relations.lastFrame()).not.toContain('› Agent Skill Toolkit');
   });
 
-  it('runs scope to platform to per-target placement to Review and restores the draft on Back', async () => {
-    const planFor = (intent: OperationIntent): DependencyOperationPlan => {
-      if (intent.kind !== 'pluginWrite') throw new Error('expected plugin write');
-      const plan = placementPlanFor(intent);
-      if (!intent.dependencyScopeOverrides?.length) {
-        const platformRequired = plan.targets.find((target) =>
-          target.pluginId === 'official/content-toolkit' && target.platform === 'codex');
-        if (platformRequired) {
-          platformRequired.minimumScope = 'user';
-          platformRequired.resolvedScope = 'user';
-          platformRequired.assignmentSource = 'platformRequirement';
-          platformRequired.affectsOtherProjects = true;
-          platformRequired.state = 'absent';
-          platformRequired.action = 'install';
-        }
+  it('reviews and confirms the automatically inherited personal dependency before writing project output', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const { env } = isolation;
+    const cwd = await fs.realpath(isolation.layout.fixtureCwd);
+    const catalog = path.join(cwd, 'catalog');
+    execFileSync('git', ['init', '--quiet'], { cwd, env });
+    const adapterFor = registry.getAgentPluginAdapter;
+    const adapter = adapterFor('antigravity');
+    const discovery = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((target) =>
+      target === 'antigravity' ? {
+        ...adapter,
+        async discover(context) {
+          return { platform: 'antigravity', availability: 'available', diagnostics: [], installations: [{
+            id: 'antigravity-app', product: 'app', version: '1.3.4', availability: 'available', reasonCodes: [],
+            entry: { kind: 'directory', configRoot: resolvePlatformConfigRoot('antigravity', context) },
+          }] };
+        },
+      } : adapterFor(target));
+    onTestFinished(() => discovery.mockRestore());
+    const configured = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({ env, expectedDigest: configured.digest,
+      config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] } });
+    async function publish(version: string) {
+      for (const name of ['provider', 'project-root']) {
+        await fs.outputFile(path.join(catalog, 'plugins', name, 'skills', name + '-skill', 'README.md'), name + ' skill.\n');
       }
-      return plan;
-    };
-    const previewDependencyPlacement = vi.fn(async (intent: Extract<OperationIntent, { kind: 'pluginWrite' }>) =>
-      planFor(intent));
-    const prepareScopedTask = vi.fn(async (request: ScopedTaskRequest) => scopedPlan(request));
-    const value = controller({
-      loadStatus: vi.fn().mockResolvedValue(dependencyLoadResult()),
-      previewDependencyPlacement,
-      prepareScopedTask,
-    });
+      await createNativeDependencyCatalog(catalog, [
+        { name: 'provider', configureManifest: (manifest) => {
+          manifest.version = version;
+          manifest.platforms = ['antigravity'];
+        } },
+        { name: 'project-root', dependencies: ['provider'], configureManifest: (manifest) => {
+          manifest.platforms = ['antigravity'];
+        } },
+      ]);
+      await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env, impactConfirmed: true });
+    }
+    const user = { cwd, env, scope: 'user' as const };
+    const project = { cwd, env, scope: 'project' as const };
+    await setTargets(user, ['antigravity']);
+    await publish('1.0.0');
+    const setup = await runCliEntry([
+      'plugin', 'install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes', '--json',
+    ], { cwd, env });
+    expect(setup.exitCode, [setup.stdout, setup.stderr].join('\n')).toBe(0);
+    await publish('2.0.0');
+    const userPackages = path.join(resolvePlatformConfigRoot('antigravity', { cwd, env }), 'plugins');
+    const projectPackages = path.join(cwd, '.agents', 'plugins');
+    const before = await snapshotRegularTree(userPackages);
+    const originalUserIntent = await observeIntent(user);
+    const originalProjectIntent = await observeIntent(project);
+    const value = new TuiController(createTuiControllerDependencies(createCliExecutionContext({
+      cwd, env, interactive: false,
+    })));
+    onTestFinished(() => value.dispose());
     await value.load();
-    value.beginInstallFlow('official/agent-lab', 'project');
-    value.setInstallPlatforms(['codex']);
-    await value.prepareInstallDependencyPlacement();
-    value.push({ name: 'dependencyPlacement', pluginId: 'official/agent-lab' });
-    const instance = render(<ConsoleAppV4 controller={value} size={{ columns: 60, rows: 18 }} />);
+    value.push({ name: 'pluginDetail', pluginId: 'local/project-root' });
+    const size = { columns: 100, rows: 24 };
+    const instance = render(<ConsoleAppV4 controller={value} size={size} />);
+    await vi.waitFor(() => {
+      expect(instance.lastFrame()).toContain('添加插件…');
+      expect(instance.lastFrame()).not.toContain('请先选择 Agent');
+    }, { timeout: 5_000 });
+    await focusAction(instance, '添加插件…');
+    await input(instance, '\r');
+    await focusAction(instance, '■ 当前项目');
+    await input(instance, '\r');
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain('确认恢复可执行目标'), { timeout: 10_000 });
+
+    const review = await readScopedPages(instance);
+    expect(review).toContain('更新个人依赖');
+    expect(review).toContain('local/provider');
+    expect(review).toContain('1.0.0 → 2.0.0');
+    expect(review).toContain('其他项目未检查');
+    expect(await snapshotRegularTree(userPackages)).toEqual(before);
+    expect(await observeIntent(project)).toEqual(originalProjectIntent);
+    expect(await fs.pathExists(projectPackages)).toBe(false);
+
+    await focusAction(instance, '确认恢复可执行目标');
+    await input(instance, '\r');
+    await focusAction(instance, '返回检查');
+    const compact = { columns: 60, rows: 18 };
+    instance.rerender(<ConsoleAppV4 controller={value} size={compact} />);
     await nextTurn(2);
+    acceptanceTraceStep(instance, compact, '跨范围操作等待明确确认');
+    expect(await snapshotRegularTree(userPackages)).toEqual(before);
+    expect(await observeIntent(project)).toEqual(originalProjectIntent);
+    expect(await fs.pathExists(projectPackages)).toBe(false);
 
-    expect(value.snapshot.router.current.route).toEqual({
-      name: 'dependencyPlacement', pluginId: 'official/agent-lab',
+    await input(instance, '\r');
+    await focusAction(instance, '确认恢复可执行目标');
+    await input(instance, '\r');
+    await focusAction(instance, '确认并执行');
+    await input(instance, '\r');
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'), { timeout: 10_000 });
+    instance.rerender(<ConsoleAppV4 controller={value} size={size} />);
+    await nextTurn(2);
+    const details = await readScopedDetails(instance);
+    expect(details).toContain('local/provider · Antigravity [个人] · 原生 · applied · verified');
+    expect(details).toContain('local/project-root · Antigravity [当前项目] · 原生 · applied · verified');
+    expect(await snapshotRegularTree(userPackages)).not.toEqual(before);
+    expect(await fs.pathExists(path.join(projectPackages, 'project-root'))).toBe(true);
+    expect(await fs.pathExists(path.join(projectPackages, 'provider'))).toBe(false);
+    expect(await observeIntent(user)).toEqual(originalUserIntent);
+    expect(await observeIntent(project)).toMatchObject({
+      state: 'valid', value: { roots: [{ pluginId: 'local/project-root' }] },
     });
-    expect(instance.lastFrame()).toContain('选择每个平台的依赖位置');
-    expect(instance.lastFrame()).toContain('Agent Skill Toolkit · Codex');
-    expect(instance.lastFrame()).toContain('Agent Content Toolkit · Codex');
-    expect(instance.lastFrame()).not.toContain('Space');
-    const beforeSpace = value.snapshot.installPlacementDraft;
-    await input(instance, ' ');
-    expect(value.snapshot.installPlacementDraft).toEqual(beforeSpace);
-
-    await input(instance, '\u001B[B', '\r', '\u001B[B', '\r');
-    await nextTurn(3);
-    expect(value.snapshot.router.current.route).toEqual({
-      name: 'dependencyPlacement', pluginId: 'official/agent-lab',
-    });
-    expect(value.snapshot.installPlacementDraft?.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        pluginId: 'official/skill-toolkit', platform: 'codex', scope: 'user',
-        assignmentSource: 'userOverride',
-      }),
-      expect.objectContaining({
-        pluginId: 'official/content-toolkit', platform: 'codex', scope: 'user',
-        assignmentSource: 'consumerPromotion',
-      }),
-    ]));
-    expect(instance.lastFrame()).toContain('因依赖自动调整');
-
-    await input(instance, '\u001B[B', '\r');
-    await nextTurn(4);
-    expect(instance.lastFrame()).toContain('确认恢复可执行目标');
-    expect(prepareScopedTask).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'recovery', command: 'install', scope: 'project', saveDependencyScopeOverrides: true,
-      dependencyScopeOverrides: [expect.objectContaining({
-        pluginId: 'official/skill-toolkit', platform: 'codex', scope: 'user',
-      })],
-    }), expect.any(AbortSignal));
-
-    await input(instance, 'b');
-    expect(value.snapshot.router.current.route).toEqual({
-      name: 'dependencyPlacement', pluginId: 'official/agent-lab',
-    });
-    expect(value.snapshot.installPlacementDraft?.dependencyScopeOverrides).toContainEqual({
-      pluginId: 'official/skill-toolkit', platform: 'codex', scope: 'user',
-    });
-    expect((instance.lastFrame() ?? '').split('\n').length).toBeLessThanOrEqual(18);
-
-    await input(instance, '\u001B[A', '\r');
-    expect(value.snapshot.router.current.route).toEqual({
-      name: 'dependencyPlacementEditor',
-      pluginId: 'official/agent-lab',
-      dependencyPluginId: 'official/skill-toolkit',
-      platform: 'codex',
-    });
-  });
+  }, 45_000);
 
   it('mounts a legal user install when a dependency currently exists only in project scope', async () => {
     const loaded = dependencyLoadResult();
@@ -463,44 +482,13 @@ describe('ConsoleAppV4', () => {
       }];
       installedDependency.aggregateStatus = 'ready';
     }
-    const planFor = (intent: Extract<OperationIntent, { kind: 'pluginWrite' }>) =>
-      createDependencyPlacementPlan({
-        requestedPluginIds: ['official/agent-lab'],
-        operation: 'install',
-        roots: [{ pluginId: 'official/agent-lab', platform: 'codex', scope: intent.scope }],
-        dependencyEdges: [
-          { from: 'official/agent-lab', to: 'official/skill-toolkit', platform: 'codex' },
-          { from: 'official/skill-toolkit', to: 'official/content-toolkit', platform: 'codex' },
-        ],
-        scopeOverrides: intent.dependencyScopeOverrides,
-        nodes: [
-          {
-            pluginId: 'official/agent-lab', pluginName: 'Agent Lab', platform: 'codex',
-            relation: 'requested', depth: 0, allowedScopes: ['project', 'user'],
-            current: { project: 'absent', user: 'absent' },
-          },
-          {
-            pluginId: 'official/skill-toolkit', pluginName: 'Agent Skill Toolkit', platform: 'codex',
-            relation: 'dependency', depth: 1, allowedScopes: ['project', 'user'],
-            current: { project: 'present', user: 'absent' },
-          },
-          {
-            pluginId: 'official/content-toolkit', pluginName: 'Agent Content Toolkit', platform: 'codex',
-            relation: 'dependency', depth: 2, allowedScopes: ['project', 'user'],
-            current: { project: 'absent', user: 'present' },
-          },
-        ],
-      });
-    const previewDependencyPlacement = vi.fn(async (intent: Extract<OperationIntent, { kind: 'pluginWrite' }>) =>
-      planFor(intent));
     const prepareScopedTask = vi.fn(async (request: ScopedTaskRequest) => scopedPlan(request));
     const value = controller({
       loadStatus: vi.fn().mockResolvedValue(loaded),
-      previewDependencyPlacement,
       prepareScopedTask,
     });
     await value.load();
-    value.beginInstallFlow('official/agent-lab', 'user');
+    value.beginInstallFlow('official/agent-lab');
     value.push({ name: 'installTargets', pluginId: 'official/agent-lab' });
     const instance = render(<ConsoleAppV4 controller={value} size={{ columns: 80, rows: 24 }} />);
     await nextTurn(2);
@@ -515,85 +503,11 @@ describe('ConsoleAppV4', () => {
     await nextTurn(3);
 
     expect(instance.lastFrame()).toContain('操作汇总');
-    expect(planFor({
-      kind: 'pluginWrite', action: 'install', pluginId: 'official/agent-lab',
-      platform: 'codex', scope: 'user',
-    }).targets).toContainEqual(expect.objectContaining({
-      pluginId: 'official/skill-toolkit',
-      resolvedScope: 'user',
-      assignmentSource: 'consumerPromotion',
-    }));
     expect(prepareScopedTask).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'recovery', command: 'install', scope: 'user',
       selectors: ['official/agent-lab'],
     }), expect.any(AbortSignal));
   });
-
-  it.each([[60, 18], [80, 24]] as const)(
-    'keeps a long dependency placement list, current focus, actions, and HelpBar visible at %ix%i',
-    async (columns, rows) => {
-      const plan: DependencyOperationPlan = {
-        dependencyPlanSchemaVersion: 2,
-        dependencyPlanDigest: 'sha256:long-placement',
-        requestedPluginIds: ['official/agent-lab'],
-        resolvedPluginIds: [
-          ...Array.from({ length: 12 }, (_, index) => `official/dependency-${index + 1}`),
-          'official/agent-lab',
-        ],
-        dependencyEdges: Array.from({ length: 12 }, (_, index) => ({
-          from: 'official/agent-lab',
-          to: `official/dependency-${index + 1}`,
-          platform: 'codex' as const,
-        })),
-        scopeOverrides: [],
-        claimRoots: [],
-        targets: [
-          ...Array.from({ length: 12 }, (_, index): DependencyOperationPlan['targets'][number] => ({
-            pluginId: `official/dependency-${index + 1}`,
-            pluginName: `Dependency ${index + 1}`,
-            platform: 'codex', relation: 'dependency', depth: 1,
-            requiredBy: ['official/agent-lab'], rootScope: 'project', minimumScope: 'project',
-            resolvedScope: 'project', allowedScopes: ['project', 'user'],
-            assignmentSource: 'default', locked: false, affectsOtherProjects: false,
-            state: 'absent', action: 'install', order: index,
-          })),
-          {
-            pluginId: 'official/agent-lab', pluginName: 'Agent Lab', platform: 'codex',
-            relation: 'requested', depth: 0, requiredBy: [], rootScope: 'project',
-            minimumScope: 'project', resolvedScope: 'project', allowedScopes: ['project'],
-            assignmentSource: 'root', locked: true, affectsOtherProjects: false,
-            state: 'absent', action: 'install', order: 12,
-          },
-        ],
-      };
-      const value = controller({
-        loadStatus: vi.fn().mockResolvedValue(dependencyLoadResult()),
-        previewDependencyPlacement: vi.fn().mockResolvedValue(plan),
-      });
-      await value.load();
-      value.beginInstallFlow('official/agent-lab', 'project');
-      value.setInstallPlatforms(['codex']);
-      await value.prepareInstallDependencyPlacement();
-      value.push({ name: 'dependencyPlacement', pluginId: 'official/agent-lab' });
-      const instance = render(<ConsoleAppV4 controller={value} size={{ columns, rows }} />);
-      await nextTurn(2);
-
-      await input(instance, ...Array.from({ length: 12 }, () => '\u001B[B'));
-      let frame = instance.lastFrame() ?? '';
-      expect(frame).toContain('› 继续到确认');
-      expect(frame).toMatch(/↑↓(?:\s+移动|\/Enter\s+菜单)/u);
-      expect(frame.match(/›/gu)).toHaveLength(1);
-      expect(frame.split('\n').length).toBeLessThanOrEqual(rows);
-
-      await input(instance, '\u001B[A', '\r', 'b');
-      frame = instance.lastFrame() ?? '';
-      expect(value.snapshot.router.current.route.name).toBe('dependencyPlacement');
-      expect(frame).toContain('› Dependency 12 · Codex');
-      expect(frame).toMatch(/↑↓(?:\s+移动|\/Enter\s+菜单)/u);
-      expect(frame.match(/›/gu)).toHaveLength(1);
-      expect(frame.split('\n').length).toBeLessThanOrEqual(rows);
-    },
-  );
 
   it.each([[60, 18], [80, 24]] as const)(
     'does not offer dependency placement adjustment for an installed plugin at %ix%i',
@@ -741,7 +655,7 @@ describe('ConsoleAppV4', () => {
     expect(details).toContain('official/agent-lab');
     expect(details).toContain('not-run · missing');
     expect(executeScopedTask).toHaveBeenCalledTimes(1);
-    await focusAction(instance, '重试明确失败项（1）');
+    await focusAction(instance, '重新审阅未完成位置');
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     expect(prepareScopedTask).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -887,7 +801,8 @@ describe('ConsoleAppV4', () => {
     expect(instance.lastFrame()).toContain('Agent Skill Toolkit');
     expect(instance.lastFrame()).toContain('失败');
     expect(instance.lastFrame()).toContain('Agent Lab');
-    expect(instance.lastFrame()).toContain('未执行 · 依赖未完成');
+    expect(instance.lastFrame()).toContain('依赖目标失败，后续目标未执行');
+    expect(instance.lastFrame()).toMatch(/Agent Lab[^\n]*未执行/u);
     expect(instance.lastFrame()).not.toContain('只完成了一部分');
     expect(instance.lastFrame()).not.toContain('已完成或已保留的目标保持可用');
     expect(instance.lastFrame()).not.toContain('写入可能已完成');
@@ -933,7 +848,7 @@ describe('ConsoleAppV4', () => {
     }), expect.any(AbortSignal));
   });
 
-  it('keeps a target available when refresh requires promoting a dependency to user scope', async () => {
+  it('keeps scope selection available after dependency availability changes', async () => {
     const permissive = dependencyLoadResult();
     const restricted = structuredClone(permissive);
     const restrictedCodex = restricted.payload.targets.find((target) =>
@@ -949,8 +864,7 @@ describe('ConsoleAppV4', () => {
       captureEvidence,
     });
     await value.load();
-    value.beginInstallFlow('official/agent-lab', 'project');
-    value.setInstallPlatforms(['codex']);
+    value.beginInstallFlow('official/agent-lab');
     value.push({ name: 'installTargets', pluginId: 'official/agent-lab' });
     const screens = new Set<ConsoleV4ScreenId>();
     const instance = render(<ConsoleAppV4 controller={value} size={{ columns: 80, rows: 24 }} onScreenChange={(screen) => screens.add(screen)} />);
@@ -1168,8 +1082,17 @@ describe('ConsoleAppV4', () => {
       actionCount: 1,
     };
     const executeIntent = vi.fn();
+    const prepareScopedTask = vi.fn(async (request: ScopedTaskRequest) => {
+      const prepared = scopedPlan(request) as Extract<ScopedTuiPlan, { kind: 'recovery' }>;
+      prepared.plan.receipt.requestedTargets = [{
+        pluginId: candidate.pluginId, agent: candidate.platform, scope: candidate.scope,
+        delivery: { kind: 'native', platform: candidate.platform },
+      }];
+      return prepared;
+    });
     const value = controller({
       loadStatus: vi.fn().mockResolvedValue(forceCleanupLoadResult()),
+      prepareScopedTask,
       executeIntent,
     });
     await value.load();
@@ -1191,12 +1114,13 @@ describe('ConsoleAppV4', () => {
     }), expect.any(AbortSignal));
     expect(instance.lastFrame()).toContain('操作汇总');
     await input(instance, '\r');
-    expect(instance.lastFrame()).toContain('本次受限强制清理');
+    expect(instance.lastFrame()).toContain('请确认本次风险');
+    expect(instance.lastFrame()).toContain('› 返回检查');
     expect(value.dependencies.executeScopedTask).not.toHaveBeenCalled();
     expect(executeIntent).not.toHaveBeenCalled();
   });
 
-  it('renders dependency target incompatibility as D16 and only offers compatible target platforms', async () => {
+  it('keeps the observed dependency incompatibility visible and returns to the install scope chooser', async () => {
     const loaded = dependencyLoadResult();
     const unsupported = loaded.payload.targets.find((entry) =>
       entry.pluginId === 'official/agent-lab' && entry.platform === 'claude' && entry.scope === 'user')!;
@@ -1205,7 +1129,8 @@ describe('ConsoleAppV4', () => {
       message: 'official/skill-toolkit 不支持 Claude Code',
       severity: 'blocking',
     }] });
-    const value = controller({ loadStatus: vi.fn().mockResolvedValue(loaded) });
+    const prepareScopedTask = vi.fn(async (request: ScopedTaskRequest) => scopedPlan(request));
+    const value = controller({ loadStatus: vi.fn().mockResolvedValue(loaded), prepareScopedTask });
     await value.load();
     const issue = value.listUserIssues().find((entry) => entry.category === 'dependencyTargetUnsupported')!;
     value.push({ name: 'issueDetail', issueId: issue.issueId });
@@ -1214,10 +1139,16 @@ describe('ConsoleAppV4', () => {
     await nextTurn(3);
     expect(screens).toContain('D16');
     expect(instance.lastFrame()).toContain('无法添加到 Claude Code');
-    expect(instance.lastFrame()).toContain('只添加到 Codex');
-    await focusAction(instance, '只添加到 Codex');
+    expect(instance.lastFrame()).not.toContain('只添加到');
+    await focusAction(instance, '返回选择使用范围');
     await input(instance, '\r');
     expect(value.snapshot.router.current.route).toEqual({ name: 'installTargets', pluginId: 'official/agent-lab' });
+    await focusAction(instance, '■ 所有项目');
+    await input(instance, '\r');
+    await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
+    expect(prepareScopedTask).toHaveBeenCalledWith({
+      kind: 'recovery', command: 'install', scope: 'user', selectors: ['official/agent-lab'],
+    }, expect.any(AbortSignal));
   });
 
   it('budgets D10 with dependency and dependent rows and projects mixed placement status consistently', async () => {
@@ -1738,7 +1669,7 @@ describe('ConsoleAppV4', () => {
       const frame = instance.lastFrame() ?? '';
       expect(frame).toContain('请求仍有未完成目标。');
       expect(frame).toContain('× 执行失败 skill-toolkit（official）');
-      expect(frame).toContain('重试明确失败项（1）');
+      expect(frame).toContain('重新审阅未完成位置');
       const details = await readScopedDetails(instance);
       expect(details).toContain('official/skill-toolkit');
       expect(details).toContain('failed · missing');
@@ -1749,7 +1680,7 @@ describe('ConsoleAppV4', () => {
         expect(details).toContain('no-op · verified');
       }
 
-      await focusAction(instance, '重试明确失败项（1）');
+      await focusAction(instance, '重新审阅未完成位置');
       await input(instance, '\r');
       await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
       expect(prepareScopedTask).toHaveBeenLastCalledWith(expect.objectContaining({

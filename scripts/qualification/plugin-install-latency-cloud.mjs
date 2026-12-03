@@ -121,8 +121,8 @@ function receiptEvidence(receipt) {
 function sampleEvidence(report) {
   const owner = (value) => value && ({ pluginId: value.pluginId, platform: value.platform, scope: value.scope,
     sourceIdentity: value.sourceIdentity, contentDigest: value.nativeProjection?.contentDigest });
-  const nativeState = report.completeReceipt?.targetResults?.map((target) => ({
-    pluginId: target.pluginId, agent: target.agent,
+  const nativeState = (report.completeReceipt?.targetResults ?? report.completeReceipt?.data?.nodeResults ?? report.completeReceipt?.data?.targetResults)?.map((target) => ({
+    pluginId: target.pluginId, agent: target.agent ?? target.target,
     placements: (target.deploymentReceipts ?? target.backend?.deploymentReceipts ?? []).flatMap(({ after }) => after ? [{
       ownership: after.ownership, registration: after.registration, packageVersion: after.packageVersion,
       activation: after.configuration?.activation, consumerActivation: after.consumers?.map(({ activation }) => activation),

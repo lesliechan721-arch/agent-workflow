@@ -29,7 +29,7 @@ import { assertPortablePath, portableJsonDigest, readHistoricalPortableMateriali
 import { portableRecoveryLayout, type PortableAgent } from './recovery-layout.js';
 import {
   observePortableSkill, publishPortableSkill, removePortableSkill, scanPortableSkills,
-  type PortableOwnerIdentity, type PortableSkillObservation,
+  type PortableDeploymentFootprint, type PortableOwnerIdentity, type PortableSkillObservation,
 } from './writer.js';
 
 export type { PortableAgent } from './recovery-layout.js';
@@ -48,6 +48,8 @@ export interface PortableRecoveryOptions {
 }
 export interface PortableTarget {
   componentId?: string;
+  deployment?: PortableDeploymentFootprint;
+  sourceIdentity?: string;
   skill: string;
   agent: PortableAgent;
   physicalPath: string;
@@ -60,6 +62,8 @@ export interface PortableTarget {
   ownership: 'aw' | 'external' | 'unknown';
   observation: 'absent' | 'satisfied' | 'drifted' | 'conflict' | 'unknown';
   contentState?: 'current' | 'stale' | 'damaged' | 'unknown';
+  inputDrift?: boolean;
+  staticInputConfirmed?: boolean;
   associatedAgents: string[];
   disposition?: 'write' | 'remove' | 'retain';
   blocker?: string;
@@ -175,6 +179,28 @@ function fromObservation(observed: PortableSkillObservation, agent: PortableAgen
     observationEvidence: observed };
 }
 
+/** The surviving markers describe the generation actually written for this provider.
+ * A newer prepared generation may introduce or drop names independently. */
+export async function inspectInstalledPortableFootprint(targets: readonly PortableTarget[]): Promise<{
+  skills: readonly PortableTarget[]; expected?: ReadonlySet<string>;
+}> {
+  const owned = targets.flatMap((target) => target.observationEvidence?.owner ? [target.observationEvidence.owner] : []);
+  const first = owned[0];
+  const footprint = first?.deployment;
+  if (!first || !footprint || !owned.every(({ deployment }) => JSON.stringify(deployment?.skills) === JSON.stringify(footprint.skills))) {
+    return { skills: targets };
+  }
+  const root = path.dirname(targets.find((target) => target.skill === first.skill)!.physicalPath);
+  const skills = [...targets];
+  for (const { name, id } of footprint.skills) {
+    if (targets.some((target) => target.skill === name)) continue;
+    const identity = { pluginId: first.pluginId, logicalIdentity: first.logicalIdentity, scope: first.scope, platform: first.platform, skill: name };
+    const observed = await observePortableSkill({ destinationRoot: root, skill: name, identity });
+    skills.push({ ...fromObservation(observed, first.platform, first.pluginId, ''), componentId: id });
+  }
+  return { skills, expected: new Set(footprint.skills.map(({ name }) => name)) };
+}
+
 function finalizePreparation(base: PortablePreparation): PortablePreparation {
   const blockers = [...new Set([...base.globalBlockers, ...base.targets.flatMap((target) => target.blocker ? [target.blocker] : [])])];
   return { ...base, blockers, evidenceDigest: portableJsonDigest({ mode: base.mode, binding: base.bindingDigest,
@@ -190,6 +216,7 @@ async function observeUnpreparedOwnedTargets(options: {
   scope: 'user' | 'project';
   logicalIdentity: string;
   providerConfigs: ReadonlyArray<readonly [string, string]>;
+  staticProviderInputs?: Readonly<Record<string, string>>;
   excludedPluginIds?: readonly string[];
   signal?: AbortSignal;
 }): Promise<PortableTarget[]> {
@@ -202,11 +229,13 @@ async function observeUnpreparedOwnedTargets(options: {
     if (!owner || !configDigest || owner.logicalIdentity !== options.logicalIdentity
       || options.excludedPluginIds?.includes(owner.pluginId)) return [];
     const stale = observed.owner && observed.owner.configDigest !== configDigest;
+    const staticInput = options.staticProviderInputs?.[owner.pluginId];
+    const verifiedStatic = Boolean(staticInput && observed.owner?.deployment?.staticInputDigest === staticInput && !stale);
     const knownDrift = observed.observation === 'drifted' || observed.observation === 'satisfied' && stale;
     const current: PortableSkillObservation = knownDrift ? { ...observed, observation: 'drifted',
       contentState: observed.contentState === 'damaged' ? 'damaged' : 'stale' }
-      : { ...observed, observation: 'unknown', contentState: 'unknown' };
-    return [{ ...fromObservation(current, options.agent, owner.pluginId, ''), configDigest,
+      : verifiedStatic ? observed : { ...observed, observation: 'unknown', contentState: 'unknown' };
+    return [{ ...fromObservation(current, options.agent, owner.pluginId, ''), configDigest, inputDrift: Boolean(stale), staticInputConfirmed: verifiedStatic,
       disposition: 'write', ownerIdentity: owner }];
   });
 }
@@ -230,7 +259,7 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
     options.signal?.throwIfAborted();
     let stage: PortablePreparationDiagnostic['stage'] = 'catalog-binding';
     try {
-      const { providerConfigs = [], policyNotices = [], ...bindingInput } = await resolvePortableCatalogBindingInput({
+      const { providerConfigs = [], policyNotices = [], staticProviderInputs, ...bindingInput } = await resolvePortableCatalogBindingInput({
         ...options, platform: agent, cwd: layout.cwd, catalogReadScope });
       const generation = path.join(layout.generationRoot, portableJsonDigest(options.selector).slice(7),
         // Previous generations requested only Skills and cannot account for the other component kinds.
@@ -244,7 +273,7 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
           bindings.push([agent, portableJsonDigest(bindingInput)]);
           stage = 'output-observation';
           base.targets.push(...await observeUnpreparedOwnedTargets({ destinationRoot: layout.targetRoot(agent),
-            agent, scope: options.scope, logicalIdentity: base.logicalIdentity, providerConfigs,
+            agent, scope: options.scope, logicalIdentity: base.logicalIdentity, providerConfigs, staticProviderInputs,
             excludedPluginIds: options.excludedPluginIds, signal: options.signal }));
           base.globalBlockers.push('needs-preparation');
           continue;
@@ -312,17 +341,27 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
         await validateRuntimeSkillClosure(source);
       }
       stage = 'output-observation';
+      const footprints = new Map<string, PortableDeploymentFootprint>();
+      for (const { providerPluginId, name } of candidates) {
+        const footprint = footprints.get(providerPluginId) ?? { skills: [] };
+        footprint.skills.push({ name, id: skillIds.get(`${providerPluginId}/${name}`) ?? `skill:${name}` });
+        if (!gaps.some((gap) => gap.providerPluginId === providerPluginId)) footprint.staticInputDigest = staticProviderInputs?.[providerPluginId];
+        footprints.set(providerPluginId, footprint);
+      }
       for (const candidate of candidates) {
         options.signal?.throwIfAborted();
         const identity: PortableOwnerIdentity = { pluginId: candidate.providerPluginId,
           logicalIdentity: base.logicalIdentity, platform: agent, scope: options.scope, skill: candidate.name };
         const configDigest = candidate.configDigest ?? materialized.binding.profile.inputDigest;
         const observed = await observePortableSkill({ destinationRoot: layout.targetRoot(agent),
-          skill: candidate.name, identity, expectedDigest: candidate.filesDigest, configDigest });
+          skill: candidate.name, identity, expectedDigest: candidate.filesDigest, configDigest, deployment: footprints.get(candidate.providerPluginId) });
         base.targets.push({ ...fromObservation(observed, agent, candidate.providerPluginId, candidate.filesDigest),
           ...(invocationWarnings.has(candidate.name) ? { invocationWarning: invocationWarnings.get(candidate.name) } : {}),
+          deployment: footprints.get(candidate.providerPluginId),
           componentId: skillIds.get(`${candidate.providerPluginId}/${candidate.name}`),
-          configDigest, sourcePath: path.join(generation, 'skills', candidate.name), ownerIdentity: identity, disposition: 'write',
+          sourceIdentity: materialized.binding.source.kind === 'catalog-snapshot' ? materialized.binding.source.catalogSourceIdentity : undefined,
+          configDigest, inputDrift: observed.contentState === 'stale' || Boolean(observed.owner && observed.owner.configDigest !== configDigest),
+          sourcePath: path.join(generation, 'skills', candidate.name), ownerIdentity: identity, disposition: 'write',
           // A complete matching identity is sufficient to repair damaged weak metadata.
           ...(observed.blocker === 'portableOwnerDamaged' ? { blocker: undefined } : {}) });
       }
@@ -333,19 +372,22 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
           && providers.has(owner.pluginId) && !candidates.some((candidate) => candidate.name === owner.skill
             && candidate.providerPluginId === owner.pluginId) });
       if (gaps.length && !installed.complete) base.globalBlockers.push('portableObservationFailed');
+      const currentConfigs = new Map(providerConfigs);
       for (const observed of installed.targets) {
         const owner = observed.owner ?? observed.recoverableIdentity;
         if (!owner || !providers.has(owner.pluginId) || owner.logicalIdentity !== base.logicalIdentity
           || candidates.some((candidate) => candidate.name === owner.skill && candidate.providerPluginId === owner.pluginId)) continue;
+        const configDigest = currentConfigs.get(owner.pluginId);
+        const inputDrift = Boolean(configDigest && observed.owner && observed.owner.configDigest !== configDigest);
         const unverifiedPreviousContents = gaps.some((gap) => gap.providerPluginId === owner.pluginId)
           && (!observed.owner || observed.installedDigest !== observed.owner.filesDigest);
         if (incompleteProviders.has(owner.pluginId) || unverifiedPreviousContents) {
           base.targets.push({ ...fromObservation(observed, agent, owner.pluginId, observed.owner?.filesDigest ?? ''),
-            ownerIdentity: owner, disposition: 'retain', blocker: 'previousDeploymentRetained' });
+            ownerIdentity: owner, inputDrift, disposition: 'retain', blocker: 'previousDeploymentRetained' });
           continue;
         }
         base.targets.push({ ...fromObservation(observed, agent, owner.pluginId, observed.owner?.filesDigest ?? ''),
-          disposition: 'remove', observation: observed.observation === 'satisfied' ? 'drifted' : observed.observation,
+          inputDrift, disposition: 'remove', observation: observed.observation === 'satisfied' ? 'drifted' : observed.observation,
           contentState: observed.contentState === 'current' ? 'stale' : observed.contentState });
       }
       // A foreign or damaged marker may be omitted by the owned-output scan.
@@ -595,7 +637,7 @@ export async function executePortableRecovery(options: {
       }
       const removal = cleanup || target.disposition === 'remove';
       const observe = () => observePortableSkill({ destinationRoot: layout.targetRoot(target.agent), skill: target.skill,
-        identity: target.ownerIdentity, ...(!removal ? { expectedDigest: target.expectedDigest, configDigest: target.configDigest } : {}) });
+        identity: target.ownerIdentity, ...(!removal ? { expectedDigest: target.expectedDigest, configDigest: target.configDigest, deployment: target.deployment } : {}) });
       const record = (after: PortableSkillObservation, execution: PortableExecutionTarget['execution'], blockers: string[]) => {
         const outcome = { ...target, ...fromObservation(after, target.agent, target.providerPluginId, target.expectedDigest),
           execution, blockers };
@@ -624,7 +666,7 @@ export async function executePortableRecovery(options: {
         } else {
           await publishPortableSkill({ sourceDir: target.sourcePath!, destinationRoot: layout.targetRoot(target.agent),
             identity: target.ownerIdentity, expectedDigest: target.expectedDigest, configDigest: target.configDigest!,
-            observed: target.observationEvidence });
+            observed: target.observationEvidence, deployment: target.deployment, componentId: target.componentId, sourceIdentity: target.sourceIdentity });
         }
         const after = await observe();
         const satisfied = removal ? after.observation === 'absent' : after.observation === 'satisfied' && after.ownership === 'aw';
@@ -683,7 +725,10 @@ export interface PortableExtraObservation {
   observation: 'verified' | 'unknown';
   content: 'satisfied' | 'drifted' | 'unknown';
   contentState?: 'current' | 'stale' | 'damaged' | 'unknown';
-  logicalIdentity?: string;
+  logicalIdentity: string;
+  installedVersion?: string;
+  componentId?: string;
+  sourceIdentity?: string;
 }
 export interface PortableExtraInspection {
   targets: PortableExtraObservation[];
@@ -714,6 +759,7 @@ export async function inspectPortableExtraInstalled(options: {
           && target.installedDigest === undefined && target.blocker === undefined;
         targets.push({ pluginId: owner.pluginId, skill: target.skill, agent, physicalPath: target.physicalPath,
           logicalIdentity: owner.logicalIdentity, contentState: target.contentState,
+          installedVersion: target.installedVersion, componentId: target.owner?.componentId, sourceIdentity: target.owner?.sourceIdentity,
           observation: target.observation === 'satisfied' ? 'verified' : 'unknown',
           content: shallow ? 'unknown' : target.observation === 'satisfied' ? 'satisfied' : 'drifted' });
       }

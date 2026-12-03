@@ -68,14 +68,17 @@ async function bootstrapFixture(t) {
       expected: { components: [{ id: componentId, kind: 'skill', name: skillName }], omitted: [], unmet: [] },
       effects, sharedReferences: 'none' }], deploymentReceipts: [receipt] };
   const result = { schemaVersion: 2, command: 'plugin.install', status: 'partial', data: {
+    schemaVersion: 3,
     request: { plugins: [pluginId], scope: 'user', context: 'project', targets: ['grok'], targetOrigin: 'argument', mode: 'apply' },
     confirmation: { required: false, provided: true, effects: [] },
     changes: { requirements: 'changed', preferences: 'none', config: 'none', sources: 'changed', outputs: 'unknown' },
     requirements: { state: 'valid', roots: [pluginId], digest: `sha256:${'e'.repeat(64)}` },
-    targetResults: [target], remainingTargets: [{ pluginId, target: 'grok', scope: 'user' }],
+    nodeResults: [target], remainingTargets: [{ pluginId, target: 'grok', scope: 'user' }],
     coverage: { scopes: ['user', 'project'], currentProject: true, otherProjects: 'unobserved' },
-  }, diagnostics: [trustDiagnostic, recovery, ...locations.map((item) => ({ ...structuredClone(item), severity: 'warning' }))], nextActions: [{ kind: 'manual',
-    message: `Run Grok with arguments ${JSON.stringify(['plugin', 'install', source, '--trust'])}. Then run aw plugin sync ${pluginId} --context user --target grok.` }] };
+  }, diagnostics: [trustDiagnostic, recovery, ...locations.map((item) => ({ ...structuredClone(item), severity: 'warning' }))], nextActions: [
+    { kind: 'manual', message: `With configuration ${JSON.stringify(configRoot)} and workspace ${JSON.stringify(workspace)}, approve this source by running Grok with arguments ${JSON.stringify(['plugin', 'install', source, '--trust'])}.` },
+    { kind: 'command', argv: ['aw', 'plugin', 'sync', pluginId, '--context', 'user', '--target', 'grok'], requiresConfirmation: true },
+  ] };
   return { root, ctx, result, pluginId, source, sourceSkillFile, skillText, receipt, blocked, target };
 }
 
@@ -96,6 +99,13 @@ test('does not return a trust source for unsafe or unrelated partial results', a
       fixture.ctx.env.AW_HOME = path.join(fixture.root, 'other-aw');
       await fs.mkdir(fixture.ctx.env.AW_HOME);
     }],
+    ['the consent action references another source', async ({ result, source }) => {
+      result.nextActions[0].message = result.nextActions[0].message.replace(source, `${source}-foreign`);
+    }],
+    ['the retry uses the wrong scope', async ({ result }) => { result.nextActions[1].argv[5] = 'project'; }],
+    ['the retry uses the wrong target', async ({ result }) => { result.nextActions[1].argv[7] = 'codex'; }],
+    ['the retry bypasses confirmation', async ({ result }) => { result.nextActions[1].requiresConfirmation = false; }],
+    ['the retry precedes consent', async ({ result }) => { result.nextActions.reverse(); }],
     ['foreign package ownership', async (fixture) => { fixture.receipt.after.ownership = 'foreign'; }],
     ['old Skill body bytes', async (fixture) => {
       await fs.writeFile(fixture.sourceSkillFile, fixture.skillText.replace('Fixture body revision 1.', 'Fixture body revision 0.'));

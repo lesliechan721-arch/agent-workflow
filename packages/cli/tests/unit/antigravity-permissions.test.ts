@@ -188,9 +188,9 @@ it.each([false, true])('recognizes prior Global rules through status, sync and r
     manual: document.permissions, before: [], after: manualLegacy ? priorRules.slice(0, 1) : priorRules,
     effective: priorRules, verifyChain: async () => {} });
   const oldBytes = await fs.readFile(destination);
-  expect(await inspectHostPermissionDelivery(ctx, binding, claims)).toBeUndefined();
+  expect(await inspectHostPermissionDelivery(ctx, binding, claims)).toEqual({ content: 'satisfied' });
   await fs.writeJson(destination, { permissions: { ask: ['read_file(report)', literal] } });
-  expect(await inspectHostPermissionDelivery(ctx, binding, claims)).toMatchObject({ content: 'drifted', diagnostic: { code: 'componentOutputMissing' } });
+  expect(await inspectHostPermissionDelivery(ctx, binding, claims)).toMatchObject({ content: 'drifted', diagnostic: { code: 'componentOutputMissing', detail: { reasonCode: 'permissionOutputMissing' } } });
   await fs.writeFile(destination, oldBytes);
 
   const review = await previewHostPermissions(ctx, binding, destination, claims);
@@ -199,7 +199,7 @@ it.each([false, true])('recognizes prior Global rules through status, sync and r
   const newRaw = antigravityPermissionResources(claims[0]!, 'darwin')[1];
   expect((await fs.readJson(destination)).permissions.ask).toEqual(manualLegacy ? [...initial, literal] : [...initial, literal, newRaw]);
   if (manualLegacy) expect(await fs.readFile(destination)).toEqual(oldBytes);
-  expect(await inspectHostPermissionDelivery(ctx, binding, claims)).toBeUndefined();
+  expect(await inspectHostPermissionDelivery(ctx, binding, claims)).toEqual({ content: 'satisfied' });
   await updateHostPermissions(ctx, locator);
   expect((await fs.readJson(destination)).permissions.ask).toEqual(initial);
 });

@@ -1,0 +1,722 @@
+import path from 'node:path';
+import { bindReviewedAuthorScripts } from '../utils/plugin-scripts.js';
+import { unitActionId, type ActionGraph, type ActionNode } from './action-planner.js';
+import { consumeExecutionGraph } from './locked-preparation.js';
+import type { AgentId } from '../intent/deployment-preferences.js';
+import { platformPlacementPolicy } from './platform-policy.js';
+import { assessmentSummary, projectProviderAssessment } from './status-evaluator.js';
+import type { RecoveryStatus } from './world-observer.js';
+import type { RebuildReceiptJson } from '../output/command-receipt.js';
+import { recordPreparedGrokProjectRetirement, bindReviewedMarketplaceBatches } from '../commands/rebuild-integration.js';
+import { nativeInstallResources, prepareGrokRetirementProof, type CodexActivationMigration } from '../commands/rebuild-platform-integration.js';
+import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
+import type { CommandProducerResult } from '../types.js';
+import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
+import { executeCheckedScopedInstall, executeScopedRecovery, refreshRecoveryNativePreviews } from './scoped-delivery.js';
+import type { CheckedPortableProgress, JointRecoveryState, RecoveryPlan } from './operation-types.js';
+import { createInstallAdmission, createInstallPhaseBarrier, runInstallTasks, type InstallResource, type InstallTask } from '../recovery/install-concurrency.js';
+import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
+import { resolveCodexPaths } from '../utils/paths.js';
+import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
+import { createOperationPlan, type OperationPlan } from '../commands/operation-plan.js';
+import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
+import type { RecoveryDiagnostic, RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
+
+type Position = Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>;
+const positionKey = ({ pluginId, agent, scope }: Position) => [pluginId, agent, scope].join('\0');
+type PackageTarget = NonNullable<RebuildCommandRuntime['configApplyPackages']>['targets'][number];
+function consumesPackage(target: Position, entry: PackageTarget): boolean {
+  return target.pluginId === entry.pluginId && target.agent !== 'generic' && entry.platforms.includes(target.agent)
+    && (target.scope === entry.scope || entry.scope === 'user');
+}
+
+type ProviderCheck = JointRecoveryState['providerChecks'][number];
+
+function reviewedPredecessors(graph: ActionGraph) {
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  // Script and marketplace nodes run inside the native batch which owns their
+  // frozen evidence. The outer scheduler must still honor incoming provider edges.
+  function providers(position: Position): Set<string> {
+    const node = nodes.get(unitActionId(position));
+    const result = new Set<string>();
+    const visited = new Set<string>();
+    const ancestors = new Set<string>();
+    function visit(id: string): void {
+      if (visited.has(id)) return;
+      visited.add(id);
+      const prior = nodes.get(id);
+      if (!prior) throw new Error('dependencyContractInvalid: missing reviewed action');
+      if (prior.kind === 'unit-mutation') {
+        if (prior.id !== node?.id) result.add(prior.id);
+        prior.dependsOn.forEach((edge) => ancestors.add(edge));
+      } else {
+        prior.dependsOn.forEach(visit);
+        if (prior.kind === 'script-barrier') prior.revalidateProviders.forEach((provider) => ancestors.add(`provider:${provider}`));
+      }
+    }
+    // Attribute a stopped consumer to its immediate failed provider before
+    // considering the rest of the closure needed for script revalidation.
+    node?.dependsOn.forEach(visit);
+    for (const ancestor of ancestors) visit(ancestor);
+    return result;
+  }
+  return { nodes, providers };
+}
+
+interface InstallGroup {
+  id: string;
+  child?: RecoveryPlan;
+  check?: ProviderCheck;
+  targets: RecoveryTarget[];
+  dependencies: Set<string>;
+  providerPositions: Map<RecoveryTarget, Position[]>;
+  packages: PackageTarget[];
+}
+
+function nativeTransitionResources(child: RecoveryPlan): InstallResource[] {
+  const plans = child.nativeGroups.flatMap((group) => group.preview.operationPlan ?? []);
+  const deployments = plans.flatMap((plan) => plan.deploymentPlans ?? []);
+  const resources = deployments.length ? nativeInstallResources(deployments) : [];
+  const { executionCwd: cwd, env } = child.context;
+  for (const { actions } of plans) for (const action of actions) {
+    if (action.kind === 'removeOwnedArtifact') resources.push({ kind: 'path', value: action.path });
+    if ((action.kind === 'setActivation' || action.kind === 'removeActivation') && action.platform === 'codex') {
+      resources.push({ kind: 'path', value: resolveCodexPaths(cwd, action.scope, env).configTomlPath });
+    }
+  }
+  // A Grok rule-only removal also affects the next package's native inventory.
+  if (child.options.scope === 'user' && child.receipt.targetResults.some(({ agent }) => agent === 'grok')) {
+    resources.push({ kind: 'path', value: resolvePlatformConfigRoot('grok', { cwd, env }) });
+  }
+  return resources;
+}
+
+function codexActivationMigrations(graph: ActionGraph, observe: (plugins: string[], targets: AgentId[]) => Promise<RecoveryStatus>):
+ReadonlyMap<string, CodexActivationMigration> {
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const migrations = new Map<string, CodexActivationMigration>();
+  for (const node of graph.nodes) {
+    if (node.kind !== 'unit-mutation' || node.action !== 'remove' || node.subject.target !== 'codex' || node.subject.scope !== 'user') continue;
+    const { pluginId } = node.subject;
+    const userKey = { pluginId, agent: 'codex', scope: 'user' } as const;
+    const projectKey = { ...userKey, scope: 'project' } as const;
+    const replacementId = unitActionId(projectKey);
+    if (!node.dependsOn.includes(replacementId)) continue;
+    const replacement = nodes.get(replacementId);
+    if (replacement?.kind !== 'unit-mutation') continue;
+    const user = node.frozenDeploymentPlans.find((plan) => plan.binding.route === 'codex-marketplace'
+      && plan.operation === 'cleanup' && plan.evidence.userActivationEnabled === true && plan.evidence.sharedReferences === 'present'
+      && plan.effects.some((effect) => effect.kind === 'deactivate'));
+    if (!user) continue;
+    const project = replacement.frozenDeploymentPlans.find((plan) => plan.binding.route === 'codex-marketplace'
+      && plan.binding.physicalKey === user.binding.physicalKey && plan.binding.plugin.sourceIdentity === user.binding.plugin.sourceIdentity
+      && plan.projections.some((projection) => projection.bundle !== null));
+    if (!project) continue;
+    migrations.set(positionKey(projectKey), { kind: 'prepare-project', bindingId: project.binding.id });
+    const replacementPackageDigest = project.effects.some((effect) => effect.kind === 'publish-package'
+      && effect.physicalKey === user.binding.physicalKey)
+      ? project.projections.find((projection) => projection.bundle)?.bundle?.contentDigest : undefined;
+    migrations.set(positionKey(userKey), { kind: 'deactivate-user', bindingId: user.binding.id,
+      replacementPackageDigest, async verifyProjectActivation() {
+      const latest = await observe([pluginId], ['codex']);
+      return latest.scopedObservations?.some((target) => positionKey(target) === positionKey(projectKey)
+        && target.observation === 'verified' && target.content === 'satisfied' && !target.blockers.length
+        && target.deploymentObservations?.some(({ bindingId, after }) => bindingId === project.binding.id
+          && after.physicalKey === project.binding.physicalKey && after.scopeActivation === 'enabled'
+          && after.configuration?.activation === 'enabled')) === true;
+    } });
+  }
+  return migrations;
+}
+
+export async function executeJointInstall(options: {
+  children: RecoveryPlan[];
+  actionGraph: ActionGraph;
+  providerChecks: readonly ProviderCheck[];
+  surplusCleanups: readonly RecoveryPlan[];
+  observeProviders: (plugins: string[], targets: AgentId[]) => Promise<RecoveryStatus>;
+  runtime: RebuildCommandRuntime;
+  token: AwHomeMutationToken;
+  transitionDispatch?: (child: RecoveryPlan, targets: RecoveryTarget[], runtime: RebuildCommandRuntime) => Promise<RecoveryReceipt>;
+  yes?: boolean;
+  existingOnly?: boolean;
+}): Promise<{ receipts: RecoveryReceipt[]; commands: CommandProducerResult[]; blockers: RecoveryDiagnostic[]; interruption?: unknown }> {
+  const { children, token } = options;
+  if (!isActiveAwHomeMutationToken(token) || options.runtime.awHomeMutationToken !== token) {
+    throw new Error('checkedScopedInstallUnavailable');
+  }
+  if (!consumeExecutionGraph(options.actionGraph, children, token)) {
+    return { receipts: [], commands: [], blockers: [{ code: 'operationPlanStale', message: '执行目标或授权动作已变化，请重新检查。' }] };
+  }
+  const reviewed = reviewedPredecessors(options.actionGraph);
+  const codexMigrations = codexActivationMigrations(options.actionGraph, options.observeProviders);
+  if (options.runtime.preparedArtifactRenderResults) {
+    const authorized = new Set<string>();
+    for (const node of options.actionGraph.nodes) if (node.kind === 'script-barrier') {
+      authorized.add(`${node.scriptKind}:${node.providerKey}`);
+      if (node.scriptKind !== 'renderer') continue;
+      const unit = reviewed.nodes.get(`provider:${node.providerKey}`);
+      if (unit?.kind !== 'unit-mutation') continue;
+      for (const plan of unit.frozenDeploymentPlans) for (const render of plan.evidence.renderUnits ?? []) {
+        authorized.add(`renderer:${plan.binding.platform}:${render.renderScope.kind}:${unit.subject.pluginId}`);
+      }
+    }
+    bindReviewedAuthorScripts(options.runtime.preparedArtifactRenderResults, authorized);
+    bindReviewedMarketplaceBatches(options.runtime.preparedArtifactRenderResults, options.actionGraph);
+  }
+  const positions = new Map<string, Position>();
+  for (const node of options.actionGraph.nodes) {
+    if (node.kind !== 'unit-mutation') continue;
+    const { pluginId, target: agent, scope } = node.subject;
+    positions.set(node.id, { pluginId, agent, scope });
+  }
+  const groups: InstallGroup[] = [];
+  const targetGroup = new Map<string, InstallGroup>();
+  const addGroup = (targets: RecoveryTarget[], child?: RecoveryPlan) => {
+    const group: InstallGroup = { id: String(groups.length), targets, child, dependencies: new Set(), providerPositions: new Map(), packages: [] };
+    groups.push(group);
+    for (const target of targets) {
+      targetGroup.set(positionKey(target), group);
+      positions.set(unitActionId(target), target);
+    }
+    return group;
+  };
+  for (const child of children) {
+    if (options.surplusCleanups.includes(child)) continue;
+    const targets = child.receipt.targetResults;
+    if (targets[0]?.agent === 'generic') {
+      for (const target of targets) addGroup([target], child);
+    } else if (targets.length) addGroup(targets, child);
+  }
+
+  const consumerGates = new Map<string, InstallGroup>();
+  const inputEpochAtReview = awHomeMutationEpoch(token, 'inputs');
+  const checkedEpochs = new Map<ProviderCheck, number>();
+  const providerEpochs = new Map<string, number>();
+  for (const check of options.providerChecks) {
+    const provider: Position = { pluginId: check.pluginId, agent: check.target, scope: 'user' };
+    const cleanup = options.surplusCleanups.find((child) => child.receipt.requestedTargets.some((target) =>
+      target.pluginId === check.pluginId && target.agent === check.target && target.scope === 'project'));
+    const gate = addGroup(cleanup?.receipt.targetResults ?? [], cleanup);
+    gate.check = check;
+    consumerGates.set(positionKey(provider), gate);
+    requireGroup(gate, targetGroup.get(positionKey(provider)));
+  }
+  const gatePrerequisites = new Map<ProviderCheck, Position[]>();
+  for (const gate of consumerGates.values()) {
+    const check = gate.check!;
+    const provider = { pluginId: check.pluginId, agent: check.target, scope: 'user' as const };
+    const required = [...reviewed.providers(provider)].flatMap((id) => positions.get(id) ?? []);
+    gatePrerequisites.set(check, required);
+    for (const prior of required) {
+      requireGroup(gate, targetGroup.get(positionKey(prior)));
+      requireGroup(gate, consumerGates.get(positionKey(prior)));
+    }
+  }
+  for (const cleanup of options.surplusCleanups) {
+    if (!groups.some((group) => group.child === cleanup)) throw new Error('dependencyContractInvalid: retirement without a reviewed provider');
+  }
+  const packages = options.runtime.configApplyPackages;
+  const entries = packages?.targets ?? [];
+  const packageNodes = new Map(options.actionGraph.nodes.flatMap((node) => node.kind === 'command-package'
+    ? [[node.packageId ?? node.pluginId, node] as const] : []));
+  const reviewedPackages = new Map(entries.map((entry) =>
+    [entry, packageNodes.get(entry.packageId) ?? packageNodes.get(entry.pluginId)] as const));
+  const packageOwner = new Map<PackageTarget, InstallGroup>();
+  const providerPositions = new Map<PackageTarget, Position[]>();
+  const providerPackages = new Map<PackageTarget, PackageTarget[]>();
+  for (const entry of entries) {
+    const consumers = groups.filter((group) => !group.check && group.targets.some((target) => consumesPackage(target, entry)));
+    const owner = consumers.find((group) => group.targets.some((target) => consumesPackage(target, entry) && target.scope === entry.scope))
+      ?? consumers[0] ?? addGroup([]);
+    owner.packages.push(entry);
+    packageOwner.set(entry, owner);
+  }
+  function requireGroup(group: InstallGroup, provider?: InstallGroup): void {
+    if (provider && provider !== group) group.dependencies.add(provider.id);
+  }
+  for (const group of groups) {
+    if (group.check) continue;
+    for (const target of group.targets) {
+      const providers = [...reviewed.providers(target)].flatMap((id) => positions.get(id) ?? []);
+      for (const provider of providers) {
+        requireGroup(group, targetGroup.get(positionKey(provider)));
+        if (target.scope === 'project' && provider.scope === 'user') requireGroup(group, consumerGates.get(positionKey(provider)));
+      }
+      group.providerPositions.set(target, providers);
+      for (const entry of entries) if (consumesPackage(target, entry)) requireGroup(group, packageOwner.get(entry));
+    }
+    // A host's later scope validates the first scope's exact acknowledged effects.
+    const first = group.targets[0];
+    if (!options.transitionDispatch && first?.scope === 'project' && first.agent !== 'generic') {
+      requireGroup(group, groups.find((other) => other.targets.some((target) => target.agent === first.agent && target.scope === 'user')));
+    }
+    for (const entry of group.packages) {
+      const predecessors = reviewedPackages.get(entry)?.dependsOn ?? [];
+      const required = predecessors.flatMap((id) => positions.get(id) ?? []);
+      for (const provider of required) requireGroup(group, targetGroup.get(positionKey(provider)));
+      const dependencies = entries.filter((item) => predecessors.includes(reviewedPackages.get(item)?.id ?? ''));
+      for (const item of dependencies) requireGroup(group, packageOwner.get(item));
+      providerPackages.set(entry, dependencies);
+      providerPositions.set(entry, required);
+    }
+  }
+
+  const stop = new AbortController();
+  const signal = options.runtime.signal ? AbortSignal.any([options.runtime.signal, stop.signal]) : stop.signal;
+  const admission = createInstallAdmission({ signal });
+  const transitionAdmission = createInstallAdmission({ signal });
+  const portableProgress: CheckedPortableProgress = { completed: [], failed: [] };
+  const failed = new Set<string>();
+  const produced = new Map<PackageTarget, CommandProducerResult[]>();
+  const pending = new Map<PackageTarget, Promise<CommandProducerResult[]>>();
+  const packageFailed = (entry: PackageTarget) => produced.get(entry)?.every(commandPackageProviderSatisfied) === false;
+  const blockers = new Map<string, RecoveryDiagnostic>();
+  const states = new Map<string, { target: RecoveryTarget; group: InstallGroup; value: 'waiting' | 'running' | 'completed' }>();
+  for (const group of groups) for (const target of group.targets) {
+    states.set(positionKey(target), { target, group, value: 'waiting' });
+  }
+  const report = () => {
+    if (!options.runtime.onInstallProgress) return;
+    let running = 0;
+    let completed = 0;
+    let waitingForDependencies = 0;
+    for (const state of states.values()) {
+      if (state.value === 'running') { running++; continue; }
+      if (state.value === 'completed') { completed++; continue; }
+      const { group, target } = state;
+      const waitingForProvider = group.providerPositions.get(target)?.some((position) => {
+        const provider = states.get(positionKey(position));
+        return provider && provider !== state && provider.value !== 'completed';
+      });
+      const waitingForProducer = entries.some((entry) => consumesPackage(target, entry)
+        && packageOwner.get(entry) !== group && !produced.has(entry));
+      if (waitingForProvider || waitingForProducer) waitingForDependencies++;
+    }
+    try { options.runtime.onInstallProgress({ running, completed, waitingForDependencies,
+      waiting: states.size - running - completed - waitingForDependencies }); }
+    catch { /* A progress display cannot change the outcome. */ }
+  };
+  const state = (target: Position, value: 'running' | 'completed') => {
+    const previous = states.get(positionKey(target));
+    if (previous && previous.value !== value) {
+      previous.value = value;
+      report();
+      try {
+        options.runtime.onInstallTargetState?.({ pluginId: target.pluginId, platform: target.agent, scope: target.scope }, value);
+      } catch { /* Progress observers cannot change execution. */ }
+    }
+  };
+  const runtime: RebuildCommandRuntime = { ...options.runtime, signal, installAdmission: admission,
+    onInstallTargetState: (identity, value) => {
+      if (identity.pluginId) state({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }, value);
+    } };
+  function blockPackage(entry: PackageTarget, code: string): CommandProducerResult[] {
+    const previous = produced.get(entry);
+    if (previous) return previous;
+    const records = packages!.blocked(entry.pluginId, entry.scope, code, entry.packageId);
+    produced.set(entry, records);
+    report();
+    return records;
+  }
+  function applyPackage(entry: PackageTarget): Promise<CommandProducerResult[]> {
+    const completed = produced.get(entry);
+    if (completed) return Promise.resolve(completed);
+    const previous = pending.get(entry);
+    if (previous) return previous;
+    const execute = async () => {
+      const node = reviewedPackages.get(entry);
+      if (!node || node.scope !== entry.scope || node.action !== (entry.keepRevision ? 'keep-revision' : 'sync')) {
+        return blockPackage(entry, 'operationPlanStale');
+      }
+      if (providerPositions.get(entry)?.some((item) => failed.has(positionKey(item)))
+        || providerPackages.get(entry)?.some(packageFailed)) return blockPackage(entry, 'dependencyApplyFailed');
+      try {
+        const records = await packages!.execute(entry.pluginId, entry.scope, token, entry.packageId);
+        if (!records.length) return blockPackage(entry, 'commandPackageApplyFailed');
+        produced.set(entry, records);
+        report();
+        return records;
+      } catch (error) {
+        const code = recoveryInterruptionCode(error, signal);
+        const records = blockPackage(entry, code ?? readSafeOperationError(error)?.code ?? 'commandPackageApplyFailed');
+        if (code) {
+          stop.abort(error);
+          throw error;
+        }
+        return records;
+      }
+    };
+    const result = execute();
+    pending.set(entry, result);
+    return result;
+  }
+  async function applyStandalone(entry: PackageTarget): Promise<void> {
+    const awHome = children[0]?.context.awHome;
+    await admission.run(awHome ? [{ kind: 'path', value: path.join(awHome, 'commands') }] : [{ kind: 'exclusive' }],
+      () => applyPackage(entry));
+  }
+  // Only groups with the same predecessors can enter the independent-hook
+  // phase together. A dependent script remains on its existing provider DAG.
+  const cohorts = new Map<string, InstallGroup[]>();
+  for (const group of groups) {
+    const key = JSON.stringify([...group.dependencies].sort());
+    const peers = cohorts.get(key) ?? [];
+    peers.push(group); cohorts.set(key, peers);
+  }
+  const hookPhases = new Map<InstallGroup, { before(): Promise<void>; after(): Promise<void>; retire(): void }>();
+  const waitForHooks = new Map<InstallGroup, () => Promise<void>>();
+  for (const peers of cohorts.values()) {
+    const members = peers.filter((group) => {
+      const child = group.child;
+      if (!child || group.check) return false;
+      const isIndependent = (target: { pluginId: string }) => child.demand.plugins.some((plugin) =>
+        plugin.pluginId === target.pluginId && !plugin.manifest.dependencies?.length)
+        && group.targets.some((position) => position.pluginId === target.pluginId && !position.blockers.length);
+      if (group.targets[0]?.agent === 'generic') {
+        return child.portableGroups.filter((prepared) => prepared.options.selector === group.targets[0]?.pluginId).length === 1
+          && child.preApplyAuthorization?.some(isIndependent);
+      }
+      return child.nativeGroups.length === 1 && child.nativeGroups[0]!.preview.preApplyAuthorization?.some(isIndependent);
+    });
+    if (members.length < 2) continue;
+    const start = createInstallPhaseBarrier(members.length, signal);
+    const done = createInstallPhaseBarrier(members.length, signal);
+    for (const group of peers) {
+      if (!members.includes(group)) { waitForHooks.set(group, done.wait); continue; }
+      const before = start.ticket();
+      const after = done.ticket();
+      hookPhases.set(group, { before: before.wait, after: after.wait,
+        retire() { before.arrive(); after.arrive(); } });
+    }
+  }
+  const receipts = new Map<InstallGroup, RecoveryReceipt>();
+  const confirmedProvider = (status: RecoveryStatus, check: ProviderCheck, copy: 'owned' | 'absent') =>
+    status.projectSkillProviders?.some((entry) => entry.pluginId === check.pluginId && entry.target === check.target
+      && entry.sourceIdentity === check.sourceIdentity && entry.userState === 'ready' && entry.projectCopy === copy);
+  async function recheckAfterScript(position: Position): Promise<void> {
+    if (position.scope !== 'project') return;
+    const epoch = awHomeMutationEpoch(token, 'inputs');
+    const providers = [...reviewed.providers(position)].flatMap((id) => {
+      const provider = positions.get(id);
+      if (!provider || provider.scope !== 'user' || provider.agent === 'generic') return [];
+      const check = consumerGates.get(positionKey(provider))?.check;
+      const checked = check ? checkedEpochs.get(check) : providerEpochs.get(id);
+      return (checked ?? inputEpochAtReview) === epoch ? [] : [{ provider, check, id }];
+    });
+    if (!providers.length) return;
+    const latest = await options.observeProviders(providers.map(({ provider }) => provider.pluginId), [position.agent]);
+    for (const { provider, check, id } of providers) {
+      if (check) {
+        if (!confirmedProvider(latest, check, 'absent')) throw new Error(`userProviderNotSatisfied: ${check.pluginId}`);
+        checkedEpochs.set(check, epoch);
+      } else {
+        const unit = reviewed.nodes.get(id);
+        const after = latest.scopedObservations?.find((item) => positionKey(item) === positionKey(provider));
+        const shared = platformPlacementPolicy(provider.agent).packageLayout === 'shared-user-package';
+        const consumer = shared && latest.scopedObservations?.find((item) => item.pluginId === provider.pluginId
+          && item.agent === provider.agent && item.scope === position.scope);
+        const verifiedDelivery = unit?.kind === 'unit-mutation' && after?.deploymentObservations?.some(({ after: live }) => {
+          if (!unit.physicalKeys.includes(live.physicalKey)) return false;
+          if (live.package === 'present') return live.ownership === 'aw';
+          if (live.package !== 'absent' || live.ownership !== 'absent') return false;
+          const supplements = live.supplements ?? [];
+          if (after.intentionalEmpty || after.capabilityOnlyEmpty) return supplements.every((entry) => entry.presence === 'absent');
+          return supplements.length > 0 && supplements.every((entry) => unit.physicalKeys.includes(entry.physicalKey)
+            && entry.scope === provider.scope && entry.presence === 'present' && entry.ownership === 'aw' && entry.integrity === 'intact');
+        });
+        if (!verifiedDelivery || !after || after.blockers.length || after.observation !== 'verified' || after.content !== 'satisfied'
+          || shared && (!consumer || unit?.kind !== 'unit-mutation' || assessmentSummary(
+            projectProviderAssessment(after, latest.boundGraph?.providers.get(unit.providerKey), consumer)) !== 'ready')) {
+          const code = shared ? 'dependencyInstallFailed' : 'userProviderNotSatisfied';
+          throw new Error(`${code}: ${provider.pluginId} could not be reverified after the script.`);
+        }
+        providerEpochs.set(id, epoch);
+      }
+    }
+  }
+  async function verifyProvider(group: InstallGroup, check: ProviderCheck): Promise<void> {
+    const provider: Position = { pluginId: check.pluginId, agent: check.target, scope: 'user' };
+    const key = positionKey(provider);
+    const cleanup = group.child;
+    const owner = targetGroup.get(key);
+    const outcome = owner && receipts.get(owner)?.targetResults.find((item) => positionKey(item) === key);
+
+    const current = () => options.observeProviders([check.pluginId], [check.target]);
+    const block = (code: string) => {
+      failed.add(key);
+      const diagnostic = { code, pluginId: check.pluginId, message: `无法核验 ${check.pluginId}（${check.target}/project）的个人提供者。`,
+        subject: { pluginId: check.pluginId, target: check.target, scope: 'project' as const } };
+      blockers.set(group.id, diagnostic);
+      if (!cleanup) return;
+      const receipt = receipts.get(group) ?? structuredClone(cleanup.receipt);
+      receipt.ok = false;
+      receipt.blockers.push(diagnostic);
+      for (const target of receipt.targetResults) {
+        failed.add(positionKey(target));
+        target.blockers.push(diagnostic);
+        state(target, 'completed');
+      }
+      receipts.set(group, receipt);
+    };
+    if (failed.has(key) || gatePrerequisites.get(check)?.some((prior) => failed.has(positionKey(prior)))) {
+      block('providerSwitchVerificationFailed');
+      return;
+    }
+    if (check.projectCopy === 'blocked') { block('projectSkillProviderConflict'); return; }
+    if (!cleanup && (!outcome || outcome.execution === 'no-op')) return;
+    try {
+      if (cleanup) {
+        const before = await current();
+        if (!confirmedProvider(before, check, 'owned')) { block('providerSwitchVerificationFailed'); return; }
+        // Grok changes its visible source only when the Project package is removed.
+        // A surviving rule alone already has the personal provider in view.
+        const switchesGrokSource = check.target === 'grok' && before.scopedObservations?.some((target) =>
+          target.pluginId === check.pluginId && target.agent === 'grok' && target.scope === 'project'
+          && target.deploymentObservations?.some(({ after }) => after.package === 'present'));
+        const grok = switchesGrokSource ? reviewedGrokRetirement(cleanup, before, check, runtime) : undefined;
+        if (switchesGrokSource && !grok) { block('providerSwitchVerificationFailed'); return; }
+        const old = cleanup.receipt.requestedTargets[0]!;
+        state(old, 'running');
+        // The reviewed writer rechecks ownership immediately before retirement.
+        const receipt = await admission.run([{ kind: 'key', value: `cleanup:${check.target}` }], () =>
+          executeScopedRecovery(cleanup, { yes: options.yes, runtime: { ...runtime, installAdmission: undefined } }));
+        receipts.set(group, receipt);
+        state(old, 'completed');
+        if (!receipt.ok) { block('providerSwitchCleanupFailed'); return; }
+        if (check.target === 'grok') runtime.nativeObservationBatch?.invalidatePlatform('grok', 'inspect');
+        if (grok && !grok(receipt)) {
+          block('providerSwitchVerificationFailed');
+          return;
+        }
+      }
+      const epoch = awHomeMutationEpoch(token, 'inputs');
+      if (!confirmedProvider(await current(), check, 'absent')) block('userProviderNotSatisfied');
+      else checkedEpochs.set(check, epoch);
+    } catch (error) {
+      if (recoveryInterruptionCode(error, signal)) throw error;
+      block('providerSwitchVerificationFailed');
+    }
+  }
+  const tasks: InstallTask<void>[] = groups.map((group) => ({
+    id: group.id, dependencies: [...group.dependencies], resources: [],
+    run: async () => {
+      const hookPhase = hookPhases.get(group);
+      try {
+        await waitForHooks.get(group)?.();
+        if (group.check) {
+          await verifyProvider(group, group.check);
+          return;
+        }
+        for (const target of group.targets) {
+          const unit = reviewed.nodes.get(unitActionId(target));
+          if (unit?.kind === 'unit-mutation') for (const code of unit.blockerCodes) {
+            if (!target.blockers.some((item) => item.code === code)) target.blockers.push({ code, message: code });
+          }
+          const provider = group.providerPositions.get(target)?.find((item) => failed.has(positionKey(item)));
+          if (provider) target.blockers.push({ code: group.child?.command === 'cleanup' ? 'dependencyStillRequired'
+            : provider.scope === 'user' && target.scope === 'project'
+            ? 'userProviderNotSatisfied' : 'dependencyApplyFailed',
+            pluginId: provider.pluginId, message: `依赖提供者 ${provider.pluginId}（${provider.agent}/${provider.scope}）未完成。` });
+          if (entries.some((entry) => consumesPackage(target, entry) && packageFailed(entry))) {
+            target.blockers.push({ code: 'commandPackageProviderNotSatisfied', message: '所需托管命令包未完成。' });
+          }
+        }
+        const child = group.child;
+        if (!child) {
+          for (const entry of group.packages) {
+            await applyStandalone(entry);
+            if (packageFailed(entry)) {
+              blockers.set(group.id, { code: 'commandPackageProviderNotSatisfied', message: entry.pluginId });
+            }
+          }
+          return;
+        }
+        const platform = group.targets[0]!.agent;
+        const generic = platform === 'generic';
+        const migrations = new Map(group.targets.flatMap((target) => {
+          const migration = codexMigrations.get(positionKey(target));
+          return migration ? [[target.pluginId, migration] as const] : [];
+        }));
+        const childRuntime: RebuildCommandRuntime = { ...runtime,
+          batchInstallPlatform: child.runtime.batchInstallPlatform ?? (child.command === 'cleanup' && platform !== 'generic'
+            ? platform : undefined),
+          rootHookPhase: hookPhase,
+          codexActivationMigrations: migrations,
+          recheckInheritedProviders: (identity) => identity.pluginId
+            ? recheckAfterScript({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }) : Promise.resolve() };
+        const ownedPackages = (identity: { pluginId?: string; platform: Position['agent']; scope: Position['scope'] }) =>
+          group.packages.filter((entry) => consumesPackage({ pluginId: identity.pluginId ?? '', agent: identity.platform, scope: identity.scope }, entry));
+        if (group.packages.length) childRuntime.nativeTargetExecution = {
+          produces: (identity) => ownedPackages(identity).length > 0,
+          async beforeApply(identity) {
+            const results: CommandProducerResult[] = [];
+            for (const entry of ownedPackages(identity)) results.push(...await applyPackage(entry));
+            return results;
+          },
+          blocked: (identity, code) => ownedPackages(identity).flatMap((entry) =>
+            blockPackage(entry, code === 'dependencyInstallFailed' ? 'dependencyApplyFailed' : code)),
+        };
+        const execute = async () => {
+          const checked = await checkSharedPackageEffects(child, receipts.values(), childRuntime, reviewed.nodes);
+          return options.transitionDispatch ? options.transitionDispatch(checked, group.targets, childRuntime) : executeCheckedScopedInstall(checked, { runtime: childRuntime, yes: options.yes, portableProgress,
+            ...(generic ? { pluginIds: group.targets.map((target) => target.pluginId) } : {}) });
+        };
+        const receipt = await measureRecoveryPerformanceStage(runtime, 'recovery.child.execute', () =>
+          options.transitionDispatch && !generic
+            ? transitionAdmission.run(nativeTransitionResources(child), execute)
+            : execute());
+        receipts.set(group, receipt);
+        for (const target of receipt.targetResults) {
+          if (options.existingOnly && target.blockers.some((error) => error.code === 'dependencyInstallFailed')) {
+            for (const error of target.blockers) if (error.code === 'dependencyInstallFailed') error.code = 'dependencyApplyFailed';
+            if (target.execution === 'failed') target.execution = 'not-run';
+          }
+          if (target.blockers.length || !['applied', 'no-op'].includes(target.execution)) failed.add(positionKey(target));
+          state(target, 'completed');
+        }
+        // A child may skip its native callback (preflight failure or a healthy wider provider).
+        for (const entry of group.packages) if (!produced.has(entry)) {
+          const owner = receipt.targetResults.find((target) => consumesPackage(target, entry));
+          const blocker = owner?.blockers[0] ?? receipt.blockers[0];
+          if (owner && !blocker && !failed.has(positionKey(owner))) await applyStandalone(entry);
+          else blockPackage(entry, blocker?.code ?? 'commandPackageProviderNotSatisfied');
+        }
+      } catch (error) {
+        if (error instanceof RecoveryInterruptedError) {
+          const code = recoveryInterruptionCode(error, signal);
+          if (code) for (const target of error.receipt.targetResults) {
+            if (target.execution === 'not-run' && !target.blockers.length) target.blockers.push({ code, message: code });
+          }
+          receipts.set(group, error.receipt);
+        }
+        stop.abort(error);
+        throw error;
+      } finally {
+        hookPhase?.retire();
+      }
+    },
+  }));
+  report();
+  let interruption: unknown;
+  try {
+    await runInstallTasks(tasks, { signal, admission: null });
+  } catch (error) {
+    const code = recoveryInterruptionCode(error, options.runtime.signal);
+    if (!code) throw error;
+    interruption = error;
+    for (const group of groups) {
+      if (!group.child || receipts.has(group)) continue;
+      const receipt = structuredClone(group.child.receipt);
+      receipt.ok = false;
+      receipt.errors = [ { code, message: code } ];
+      receipt.targetResults = structuredClone(group.targets);
+      for (const target of receipt.targetResults) {
+        const running = states.get(positionKey(target))?.value === 'running';
+        target.execution = running ? 'partial' : 'not-run';
+        target.observation = 'unknown';
+        if (running) target.content = 'unknown';
+        target.blockers.push({ code, message: code });
+        receipt.outputsMayHaveChanged ||= running;
+      }
+      receipt.remainingTargets = receipt.targetResults.map(({ pluginId, scope, agent, delivery }) => ({ pluginId, scope, agent, delivery }));
+      receipt.recoveryActions = receipt.remainingTargets.map((item) =>
+        `aw plugin sync ${item.pluginId} --context ${item.scope} --target ${item.agent}`);
+      receipts.set(group, receipt);
+    }
+  }
+  const commands = entries.flatMap((entry) => produced.get(entry)
+    ?? blockPackage(entry, recoveryInterruptionCode(interruption, signal) ?? 'commandPackageProviderNotSatisfied'));
+  return { receipts: groups.flatMap((group) => receipts.get(group) ?? []), commands,
+    blockers: groups.flatMap((group) => blockers.get(group.id) ?? []), interruption };
+}
+
+function reviewedGrokRetirement(cleanup: RecoveryPlan, before: RecoveryStatus, check: ProviderCheck,
+  runtime: RebuildCommandRuntime): ((receipt: RecoveryReceipt) => boolean) | undefined {
+  const projectRoot = cleanup.context.projectRoot;
+  const results = runtime.preparedArtifactRenderResults;
+  if (!projectRoot || !results) return;
+  const deployment = (scope: Position['scope']) => before.scopedObservations?.find((target) =>
+    target.pluginId === check.pluginId && target.agent === 'grok' && target.scope === scope)?.deploymentObservations
+    ?.find(({ after }) => after.nativeIdentity?.route === (scope === 'project' ? 'grok-directory' : 'grok-cli'))?.after;
+  const project = deployment('project');
+  const user = deployment('user');
+  const reviewedRemoval = cleanup.nativeGroups.some(({ preview }) => preview.operationPlan?.actions.some((action) =>
+    action.kind === 'removeOwnedArtifact' && action.pluginId === check.pluginId && action.platform === 'grok'
+    && action.scope === 'project' && action.path === project?.nativeIdentity?.sourceLocation));
+  if (!project || !user || !reviewedRemoval || !prepareGrokRetirementProof(projectRoot, project, user)) return;
+  return (receipt) => {
+    const backend = receipt.targetResults.find((item) => item.pluginId === check.pluginId && item.scope === 'project')?.backend as RebuildReceiptJson | undefined;
+    const removed = backend?.command === 'cleanup' && backend.ok ? backend.targetResults.find(({ target }) =>
+      target.pluginId === check.pluginId && target.platform === 'grok' && target.scope === 'project')?.removed : undefined;
+    return !!removed?.length && recordPreparedGrokProjectRetirement(results, projectRoot, project, user, removed);
+  };
+}
+
+type NativeGroup = RecoveryPlan['nativeGroups'][number];
+
+/** A verified shared User package can change only the reconcile labels of an otherwise identical Project plan. */
+function equivalentAfterUserInstall(group: NativeGroup, next: OperationPlan, providers: RecoveryTarget[],
+  actions: ReadonlyMap<string, ActionNode>): boolean {
+  const previous = group.preview.operationPlan!;
+  const changes = new Map<string, string>();
+  const owners = next.evidence.targetOwnerFingerprints.map((owner) => {
+    const placement = group.preview.dependencyPlan?.targets.find((target) => target.pluginId === owner.pluginId
+      && target.platform === owner.platform && target.resolvedScope === owner.scope);
+    const provider = providers.find((target) => target.pluginId === owner.pluginId && target.agent === owner.platform);
+    if (!placement || !provider || placement.errorCode || placement.action === 'block'
+      || owner.fingerprint !== JSON.stringify({ state: 'present', errorCode: null })) return owner;
+    const reviewedUser = actions.get(unitActionId(provider));
+    if (reviewedUser?.kind !== 'unit-mutation') return owner;
+    const physicalKeys = new Set(provider.deploymentPlans?.filter(({ binding }) => binding.route === 'codex-marketplace'
+      && reviewedUser.physicalKeys.includes(binding.physicalKey) && provider.deploymentReceipts?.some((receipt) =>
+        receipt.bindingId === binding.id && receipt.after.physicalKey === binding.physicalKey && receipt.after.package === 'present'
+        && receipt.after.ownership === 'aw' && receipt.after.registration === 'present')).map(({ binding }) => binding.physicalKey));
+    if (!physicalKeys.size) return owner;
+    if (owner.scope === 'project' && !previous.deploymentPlans?.some((plan) => plan.binding.plugin.pluginId === owner.pluginId
+      && plan.binding.scope.kind === owner.scope && physicalKeys.has(plan.binding.physicalKey))) return owner;
+    const reviewed = previous.evidence.targetOwnerFingerprints.find((item) => item.pluginId === owner.pluginId
+      && item.platform === owner.platform && item.scope === owner.scope);
+    if (!reviewed || !['partial', 'absent'].includes(placement.state)) return owner;
+    const prefix = [owner.pluginId, owner.platform, owner.scope].join(':');
+    const action = placement.relation === 'dependency' ? 'keep' : group.command === 'reinstall' ? 'reinstall' : 'install';
+    changes.set(`${prefix}:${action}`, `${prefix}:${placement.action}`);
+    return reviewed;
+  });
+  return createOperationPlan({ ...next, changes: next.changes.map((change) => changes.get(change) ?? change),
+    evidence: { ...next.evidence, targetOwnerFingerprints: owners } }).planFingerprint === previous.planFingerprint;
+}
+
+async function checkSharedPackageEffects(child: RecoveryPlan, previous: Iterable<RecoveryReceipt>,
+  runtime: RebuildCommandRuntime, actions: ReadonlyMap<string, ActionNode>): Promise<RecoveryPlan> {
+  if (child.options.scope !== 'project' || child.runtime.batchInstallPlatform !== 'codex') return child;
+  const providers = [...previous].flatMap((receipt) => receipt.targetResults).filter((target) => target.agent === 'codex'
+    && target.scope === 'user' && target.execution === 'applied' && target.observation === 'verified'
+    && target.content === 'satisfied' && !target.blockers.length);
+  if (!providers.length) return child;
+  const next = { ...child, nativeGroups: [...child.nativeGroups], receipt: structuredClone(child.receipt) };
+  for (const [index, group] of child.nativeGroups.entries()) {
+    if (!group.preview.operationPlan || !group.preview.dependencyPlan?.targets.some((target) =>
+      providers.some((provider) => provider.pluginId === target.pluginId))) continue;
+    // The write driver already invalidated all Codex windows when it changed the User package.
+    // Rebase against that live locked batch, including when the old preview belongs to another scope.
+    const candidate = { ...child, nativeGroups: [{ ...group }], runtime: { ...child.runtime, ...runtime,
+      nativeObservationBatch: runtime.nativeObservationBatch },
+      receipt: structuredClone(child.receipt) };
+    try {
+      await refreshRecoveryNativePreviews(candidate, runtime.catalogReadScope, runtime.signal);
+      const checked = candidate.nativeGroups[0]!;
+      if (checked.preview.operationPlan && (checked.preview.operationPlan.planFingerprint === group.preview.operationPlan.planFingerprint
+        || equivalentAfterUserInstall(group, checked.preview.operationPlan, providers, actions))) {
+        next.nativeGroups[index] = checked;
+        continue;
+      }
+    } catch (error) { if (recoveryInterruptionCode(error, runtime.signal)) throw error; }
+    for (const target of next.receipt.targetResults) if (group.pluginIds.includes(target.pluginId)) {
+      target.blockers.push({ code: 'operationReviewStale', message: '确认依据已改变，请重新检查并确认。' });
+    }
+  }
+  return next;
+}

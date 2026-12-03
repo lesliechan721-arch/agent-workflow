@@ -2,7 +2,7 @@ import { readIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { runCli } from '../../src/index.js';
@@ -119,7 +119,7 @@ describe('five namespaced write commands', () => {
       data: {
         changes: { requirements: 'none', outputs: 'none' },
         confirmation: { required: true, provided: false, effects: [expect.objectContaining({ code: 'runPreApply' })] },
-        targetResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'claude', scope: 'user', execution: 'not-run' })]
+        nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'claude', scope: 'user', execution: 'not-run' })]
       },
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
     });
@@ -152,7 +152,7 @@ describe('five namespaced write commands', () => {
     expect(receipt).toMatchObject({
       schemaVersion: 2, command: 'plugin.install', status: 'partial',
       data: {
-        changes: { requirements: 'changed' }, targetResults: [expect.objectContaining({
+        changes: { requirements: 'changed' }, nodeResults: [expect.objectContaining({
           pluginId: 'team/demo', target: 'claude', scope: 'user', execution: 'failed', blockerCodes: ['preApplyFailed'],
         })]
       },
@@ -160,7 +160,8 @@ describe('five namespaced write commands', () => {
     });
     const serializedReceipt = JSON.stringify(receipt);
     const serializedFailures = JSON.stringify({ diagnostics: receipt.diagnostics,
-      targetDiagnostics: receipt.data.targetResults.flatMap((target: { diagnostics?: unknown[] }) => target.diagnostics ?? []) });
+      targetDiagnostics: receipt.data.nodeResults.flatMap((target: { deploymentReceipts?: Array<{ diagnostics: unknown[] }> }) =>
+        target.deploymentReceipts?.flatMap(({ diagnostics }) => diagnostics) ?? []) });
     for (const privateValue of [secret, escapedSecret]) {
       expect(serializedReceipt).not.toContain(privateValue);
     }
@@ -247,7 +248,7 @@ describe('five namespaced write commands', () => {
       schemaVersion: 2, command: 'plugin.install', status: 'blocked',
       data: {
         changes: { requirements: 'none', outputs: 'none' },
-        targetResults: [expect.objectContaining({ pluginId: 'team/demo', execution: 'not-run' })]
+        nodeResults: [expect.objectContaining({ pluginId: 'team/demo', execution: 'not-run' })]
       },
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
     });
@@ -258,7 +259,7 @@ describe('five namespaced write commands', () => {
     expect(authorized.exitCode).toBe(0);
     expect(authorized.receipt).toMatchObject({
       schemaVersion: 2, command: 'plugin.install', status: 'success',
-      data: { targetResults: [expect.objectContaining({ pluginId: 'team/demo', execution: 'applied' })] },
+      data: { nodeResults: [expect.objectContaining({ pluginId: 'team/demo', execution: 'applied' })] },
     });
     await expect(fs.readFile(markerPath, 'utf8')).resolves.toBe('ran');
   }, 30_000);
@@ -337,8 +338,8 @@ describe('five namespaced write commands', () => {
       payload: {
         schemaVersion: 2, status: 'partial', data: {
           configWrite: 'succeeded', effective: { values: { token: '[redacted]' } }, apply: {
-            state: 'partial', targetResults: [expect.objectContaining({
-              state: 'failed', errorCode: 'preApplyFailed',
+            state: 'partial', nodeResults: [expect.objectContaining({
+              execution: 'failed', blockerCodes: expect.arrayContaining(['preApplyFailed']),
             })]
           }
         },
@@ -546,16 +547,14 @@ describe('five namespaced write commands', () => {
       schemaVersion: 2, status: 'success', data: {
         configWrite: 'notStarted', apply: {
           state: 'succeeded',
-          targetResults: expect.arrayContaining([
+          nodeResults: expect.arrayContaining([
             expect.objectContaining({
-              target: expect.objectContaining({ pluginId: 'team/root' }),
-              action: 'refresh',
-              state: 'completed',
+              pluginId: 'team/root',
+              execution: expect.stringMatching(/^(?:applied|no-op)$/u),
             }),
             expect.objectContaining({
-              target: expect.objectContaining({ pluginId: 'team/leaf' }),
-              action: 'refresh',
-              state: 'completed',
+              pluginId: 'team/leaf',
+              execution: expect.stringMatching(/^(?:applied|no-op)$/u),
             }),
           ]),
         }
@@ -762,7 +761,7 @@ describe('five namespaced write commands', () => {
         exitCode,
         receipt: JSON.parse(output.readStdout()) as {
           schemaVersion: 2; status: string;
-          data: { configWrite: string; apply: { targetResults: Array<{ target: { pluginId?: string }; errorCode?: string }> } };
+          data: { configWrite: string; apply: { nodeResults: Array<{ pluginId: string; scope: string }> } };
         },
       };
     };
@@ -773,20 +772,20 @@ describe('five namespaced write commands', () => {
       schemaVersion: 2, status: 'success', data: {
         configWrite: 'succeeded', apply: {
           state: 'succeeded',
-          targetResults: expect.arrayContaining([
+          nodeResults: expect.arrayContaining([
             expect.objectContaining({
-              target: expect.objectContaining({ pluginId: 'team/leaf', scope: 'user' }),
-              action: 'refresh', state: 'completed',
+              pluginId: 'team/leaf', scope: 'user',
+              execution: expect.stringMatching(/^(?:applied|no-op)$/u),
             }),
             expect.objectContaining({
-              target: expect.objectContaining({ pluginId: 'team/root', scope: 'user' }),
-              action: 'refresh', state: 'completed',
+              pluginId: 'team/root', scope: 'user',
+              execution: expect.stringMatching(/^(?:applied|no-op)$/u),
             }),
           ]),
         }
       }
     });
-    expect(succeeded.receipt.data.apply.targetResults.map((result) => `${result.target.pluginId}/${(result.target as { scope: string }).scope}`).sort())
+    expect(succeeded.receipt.data.apply.nodeResults.map((result) => `${result.pluginId}/${result.scope}`).sort())
       .toEqual(['team/leaf/project', 'team/leaf/user', 'team/root/project', 'team/root/user']);
     await expect(fs.readFile(counterPath, 'utf8')).resolves.toBe('1');
 
@@ -799,14 +798,14 @@ describe('five namespaced write commands', () => {
     const failed = await applyMode('strict');
     expect(failed.exitCode).toBe(4);
     expect(failed.receipt).toMatchObject({ schemaVersion: 2, status: 'partial', data: { configWrite: 'succeeded' } });
-    expect(failed.receipt.data.apply.targetResults, JSON.stringify(failed.receipt)).toEqual(expect.arrayContaining([
+    expect(failed.receipt.data.apply.nodeResults, JSON.stringify(failed.receipt)).toEqual(expect.arrayContaining([
       expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/leaf', scope: 'user' }),
-        action: 'refresh', state: 'failed', errorCode: 'preApplyFailed',
+        pluginId: 'team/leaf', scope: 'user',
+        execution: 'failed', blockerCodes: expect.arrayContaining(['preApplyFailed']),
       }),
       expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/root', scope: 'user' }),
-        action: 'refresh', state: 'skipped', errorCode: 'dependencyApplyFailed',
+        pluginId: 'team/root', scope: 'user',
+        execution: 'not-run', blockerCodes: expect.arrayContaining(['dependencyApplyFailed']),
       }),
     ]));
     expect(await readOutputs()).toEqual(outputsBeforeFailure);
@@ -990,7 +989,7 @@ describe('five namespaced write commands', () => {
       interactive: false,
       nativeCliRunner,
     })).toBe(0);
-    expect(JSON.parse(configWrite.readStdout())).toMatchObject({ schemaVersion: 2, status: 'success', data: { configWrite: 'succeeded', apply: { state: 'skipped', reason: 'notRequested', targetResults: [] } } });
+    expect(JSON.parse(configWrite.readStdout())).toMatchObject({ schemaVersion: 2, status: 'success', data: { configWrite: 'succeeded', apply: { state: 'skipped', reason: 'notRequested', nodeResults: [], rootResults: [] } } });
     const intentLocation = {
       scope: 'project' as const,
       cwd: isolation.layout.fixtureCwd,

@@ -49,7 +49,8 @@ describe('AW capability contracts', () => {
     expect(new Set(registry).size).toBe(registry.length)
     expect(registry).toContain('aw.review-preparation.v2')
     expect(registry).toContain('aw.review-inspection.v3')
-    expect(registry).toContain('aw.plugin-recovery.v2')
+    expect(registry).toContain('aw.plugin-recovery.v3')
+    expect(registry).not.toContain('aw.plugin-recovery.v2')
     expect(registry).not.toContain('aw.project-recovery.v1')
     expect(registry).not.toContain('aw.review-publication.v1')
     expect(registry).not.toContain('aw.review-inspection.v1')
@@ -340,7 +341,7 @@ describe('AW capability contracts', () => {
     expect(result.detected).toEqual([
       'aw.catalog-dev-source.v2', 'aw.catalog-source.v3', 'aw.cli-output.v2',
       'aw.managed-commands.v2', 'aw.plugin-authoring.v2', 'aw.plugin-config-suggestions.v2', 'aw.plugin-config.v2',
-      'aw.plugin-recovery.v2', 'aw.skill-eval.v3',
+      'aw.plugin-recovery.v3', 'aw.skill-eval.v3',
     ])
     expect(result.observations.filter((entry) => entry.code === 'aw-command-unmapped')
       .map((entry) => entry.command).sort()).toEqual([

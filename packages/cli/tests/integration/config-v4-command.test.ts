@@ -295,6 +295,8 @@ describe('public config command', () => {
           manifest.config = { schemaVersion: 5, fields: { selected: { type: 'string', default: 'local',
             valueRef: { plugin: 'demo', field: 'registry', key: 'key', include: ['local'] },
           } } };
+          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+          manifest.artifacts = { configKeys: ['selected'], scopes: ['user'] };
         } },
       ]);
     };
@@ -305,6 +307,14 @@ describe('public config command', () => {
       return { exitCode, payload: JSON.parse(output.readStdout()), stderr: output.readStderr() };
     };
     const selector = 'team/demo';
+    await fs.outputFile(path.join(catalog, 'plugins/consumer/render.mjs'), [
+      "import fs from 'node:fs';",
+      'const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, "utf8"));',
+      'const files = { "SKILL.md": { text: "---\\nname: consumer\\ndescription: Command dependency fixture.\\n---\\n" },',
+      '  "README.md": { text: `selected=${context.config.values.selected}\\n` } };',
+      'const components = context.allowedOutputKinds.includes("skill") ? [{ id: "consumer", kind: "skill", name: "consumer", content: { files } }] : [];',
+      'console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));',
+    ].join('\n'));
     await writeSnapshot(nativeToolFixture(), '1.0.0', 'process.exitCode = 0;');
     expect(await run(['source', 'add', 'team', '--path', catalog, '--no-auto-check'])).toMatchObject({ exitCode: 0 });
     expect(await run(['source', 'sync', 'team'])).toMatchObject({ exitCode: 0 });
@@ -314,6 +324,13 @@ describe('public config command', () => {
     const packageId = await resolveManagedCommandPackageId(selector, env);
     const before = await readManagedCommandPackageView(packageId, env);
     const oldRecord = await readInstalledCommandProducer(before.resourceRoot!);
+    const commandEntry = path.join(before.resourceRoot!, 'tool.mjs');
+    const oldCommandEntry = await fs.readFile(commandEntry);
+    const consumer = [...nativeCli.packageRoots].find(([id]) => id.startsWith('consumer@'));
+    expect(consumer).toBeDefined();
+    const consumerOutput = path.join(consumer![1], 'skills/consumer/README.md');
+    const oldConsumerOutput = await fs.readFile(consumerOutput, 'utf8');
+    expect(oldConsumerOutput).toBe('selected=local\n');
     await fs.remove(marker);
     await writeSnapshot(nativeToolFixture({ policy: preferred ? 'preferred' : 'required' }), version,
       version === '1.0.0' ? 'process.exitCode = 1;' : 'process.exitCode = 0;');
@@ -326,9 +343,11 @@ describe('public config command', () => {
     expect(applied, JSON.stringify(applied)).toMatchObject({
       exitCode: 4, payload: {
         status: 'partial',
-        data: { configWrite: 'succeeded', apply: { targetResults: expect.arrayContaining([
-          expect.objectContaining({ target: expect.objectContaining({ pluginId: 'team/consumer' }),
-            state: expect.stringMatching(/^(?:failed|skipped)$/u) }),
+        data: { configWrite: 'succeeded', apply: { schemaVersion: 3, state: 'partial', nodeResults: expect.arrayContaining([
+          expect.objectContaining({ pluginId: selector, target: 'claude', scope: 'user', execution: 'not-run',
+            requiredBy: expect.arrayContaining(['team/consumer']), blockerCodes: [code] }),
+          expect.objectContaining({ pluginId: 'team/consumer', target: 'claude', scope: 'user', execution: 'not-run',
+            blockerCodes: [code] }),
         ]), commandResults: [
           { packageId, selector, action: 'unchanged', availability: 'ready', state: 'failed', blockerCodes: [code], errors: [{ code }] },
         ] } },
@@ -340,5 +359,7 @@ describe('public config command', () => {
     expect(await fs.pathExists(marker)).toBe(false);
     expect(await readManagedCommandPackageView(packageId, env)).toEqual(before);
     expect(await readInstalledCommandProducer(before.resourceRoot!)).toEqual(oldRecord);
+    expect(await fs.readFile(commandEntry)).toEqual(oldCommandEntry);
+    expect(await fs.readFile(consumerOutput, 'utf8')).toBe(oldConsumerOutput);
   }, 30_000);
 });

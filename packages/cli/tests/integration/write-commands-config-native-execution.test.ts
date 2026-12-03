@@ -20,7 +20,7 @@ import {
   resolvePluginConfigStorePath,
   writePluginConfigStore,
 } from '../../src/utils/plugin-config.js';
-import { createCapturedCliIo, createTtyRuntimeStreams } from '../helpers/cli-entry.js';
+import { createCapturedCliIo, createTtyRuntimeStreams, runCliEntry } from '../helpers/cli-entry.js';
 import type { PluginMeta } from '../../src/types.js';
 import { SKILL_OWNER_MARKER, writeSkillOwnerMarker } from '../../src/utils/ownership.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -180,7 +180,7 @@ describe('five namespaced write commands', () => {
     expect(await runPublic(['plugin', 'remove', 'team/demo', '--scope', scope, '--only', 'requirements'])).toMatchObject({
       exitCode: 0, payload: {
         schemaVersion: 2, command: 'plugin.remove', status: 'success',
-        data: { changes: { requirements: 'changed', outputs: 'none' }, requirements: { roots: [] }, targetResults: [] }
+        data: { changes: { requirements: 'changed', outputs: 'none' }, requirements: { roots: [] }, nodeResults: [], rootResults: [] }
       },
     });
     const intentAfterRemoval = await fs.readFile(intentPath);
@@ -585,17 +585,29 @@ describe('five namespaced write commands', () => {
       const repaired = await run(true);
       expect(repaired, JSON.stringify(repaired)).toMatchObject({ exitCode: 4, payload: {
         status: 'partial',
-        data: { targetResults: [
-          expect.objectContaining({ scope: 'user', content: 'satisfied', observation: 'verified' }),
-          expect.objectContaining({
-            scope: 'project', content: 'unknown', observation: 'unknown',
+        data: {
+          schemaVersion: 3,
+          nodeResults: [expect.objectContaining({
+            pluginId: `team/${pluginName}`, target: 'codex', scope: 'project', execution: 'partial',
+            postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ activationHealth: 'unverifiable' }) }),
             deploymentReceipts: [expect.objectContaining({ after: expect.objectContaining({
-              package: 'present', registration: 'present', scopeActivation: 'unknown',
+              package: 'present', ownership: 'aw', registration: 'present', scopeActivation: 'unknown',
               consumers: [expect.objectContaining({ activation: 'enabled' })],
             }) })],
-          }),
-        ] },
+          })],
+          rootResults: [
+            expect.objectContaining({ pluginId: `team/${pluginName}`, target: 'codex', requirementScope: 'project', summary: 'unconfirmed' }),
+          ],
+        },
       } });
+      const userStatus = await runCliEntry(['plugin', 'status', `team/${pluginName}`, '--context', 'user', '--json'],
+        { cwd: isolation.layout.fixtureCwd, env: isolation.env, nativeCliRunner: runtime.nativeCliRunner });
+      expect(userStatus.exitCode, userStatus.stdout).toBe(0);
+      expect(userStatus.parseJsonStdout()).toMatchObject({ data: { inventory: [{ pluginId: `team/${pluginName}`, targetResults: [
+        expect.objectContaining({ target: 'codex', requirementScope: 'user', summary: 'ready',
+          own: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
+        }),
+      ] }] } });
       expect(JSON.stringify(repaired)).not.toContain('sensitive-value');
       expect((await fs.readJson(codexManifestPath)).skills).toBe('./skills/');
       expect(await fs.readFile(path.join(packageRoot, 'skills/safe/SKILL.md'), 'utf8')).toContain('name: safe');
@@ -686,7 +698,7 @@ describe('five namespaced write commands', () => {
       const f = await createNativeConfigFixture(test);
       const outputsBefore = await f.snapshotOutputs();
       expect(await f.runPublic(['plugin', 'config', 'set', 'team/native-config', 'mode', '--value-json', '"saved"', '--context', 'project']))
-        .toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { reason: 'notRequested', targetResults: [] } } } });
+        .toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { reason: 'notRequested', nodeResults: [], rootResults: [] } } } });
       expect(await f.snapshotOutputs()).toEqual(outputsBefore);
       expect(await fs.readFile(f.rendererMarker, 'utf8')).toBe('');
       const storeBefore = await fs.readFile(f.configFile);
@@ -699,7 +711,7 @@ describe('five namespaced write commands', () => {
       await f.assertActivation();
       const applied = await f.runPublic(['plugin', 'config', 'set', 'team/native-config', 'mode', '--value-json', '"authorized"', '--context', 'project', '--apply', '--yes']);
       expect(applied, JSON.stringify(applied)).toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: {
-        state: 'succeeded', targetResults: [expect.objectContaining({ target: expect.objectContaining({ platform: 'codex', scope: 'project' }), state: 'completed' })],
+        state: 'succeeded', nodeResults: [expect.objectContaining({ target: 'codex', scope: 'project', execution: expect.stringMatching(/^(?:applied|no-op)$/u) })],
       } } } });
       await f.assertActivation();
       expect((await f.readStore()).values).toEqual({ mode: 'authorized' });

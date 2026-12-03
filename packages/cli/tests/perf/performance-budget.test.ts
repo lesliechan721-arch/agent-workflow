@@ -16,7 +16,7 @@ import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { installWriteCommand } from '../../src/commands/write-commands.js';
 import type { CommandEvent } from '../../src/output/model.js';
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
@@ -276,7 +276,7 @@ describe('multi-source performance budgets', () => {
         cwd: root, env, interactive: false, nativeCliRunner,
       })).loadStatus(new AbortController().signal);
       expect(result).toMatchObject({ status: 'success', data: { inventory: [
-        expect.objectContaining({ pluginId: 'local/demo', targetResults: [expect.objectContaining({ content: 'satisfied' })] }),
+        expect.objectContaining({ pluginId: 'local/demo', targetResults: [expect.objectContaining({ summary: 'ready' })] }),
       ] } });
       expect(consoleResult.payload.catalog.sources[0]?.id).toBe('local');
       expect(consoleResult.pluginSummaries[0]?.pluginId).toBe('local/demo');

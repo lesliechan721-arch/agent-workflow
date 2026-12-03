@@ -1,18 +1,18 @@
-import type { ConfigApplyResult, ConfigApplyTargetResult, ConfigFieldEntry, ConfigMutationReceiptBase, ConfigReceiptFieldEntry, ConfigSchemaEvidence } from '../../../types.js';
+import type { ConfigApplyResult, ConfigFieldEntry, ConfigMutationReceiptBase, ConfigReceiptFieldEntry, ConfigSchemaEvidence } from '../../../types.js';
 import type { ResolvedConfigRead, ResetPluginConfigStoreReceipt, summarizeEffectivePluginConfig } from '../../../utils/plugin-config.js';
 import type { ConfigSuggestionItemV2, ObjectSuggestionChildItemV2, ObjectSuggestionPatch, PreparedConfigSuggestions } from '../../../utils/plugin-config-suggestions.js';
 import type { PublicCommandProducerResult } from '../../public-result.js';
 import { displayValue, type CellValue, type DocumentSection, type KeyValue, type ListItem, type ResultDocument, type ViewProjector } from '../document.js';
 import type { RenderOptions } from '../style.js';
-import { configApplySections } from '../shared.js';
+import type { LifecycleData } from '../../../commands/public-lifecycle-result.js';
+import { commandPackageSections, nodeResultSections, rootResultSections } from '../shared.js';
 
 // Receipt projection and the direct suggestions command are the presentation
 // boundary; no renderer reads configuration files or reconstructs raw values.
 type ConfigDefinition = NonNullable<ResolvedConfigRead['fieldDefinitions']>[string];
 type EffectiveSummary = ReturnType<typeof summarizeEffectivePluginConfig>;
-type Apply = Pick<ConfigApplyResult, 'state'> & {
+type Apply = Pick<ConfigApplyResult, 'state'> & Partial<Pick<LifecycleData, 'nodeResults' | 'rootResults'>> & {
   reason?: string;
-  targetResults?: ConfigApplyTargetResult[];
   commandResults?: PublicCommandProducerResult[];
 };
 interface ConfigData {
@@ -207,7 +207,9 @@ function mutationView(result: Parameters<ViewProjector>[0], data: MutationData, 
     rows: Object.entries(data.effective.values).map(([key, value]) => ({ key, source: data.effective!.sources[key] ?? 'none', effective: displayValue(value) })),
     emptyText: 'No effective values.',
   }] });
-  if (data.apply) sections.push(...configApplySections(result, data.apply, options));
+  if (data.apply) sections.push(...rootResultSections(data.apply.rootResults ?? [], options, 'receipt'),
+    ...nodeResultSections(data.apply.nodeResults ?? [], options, 'Apply Targets'),
+    ...commandPackageSections(data.apply.commandResults ?? [], options));
   if (data.otherProjectsMayRequireSync) sections.push({ blocks: [{ kind: 'note', tone: 'warning', text: 'Other projects may require sync.' }] });
   return { summary, sections };
 }

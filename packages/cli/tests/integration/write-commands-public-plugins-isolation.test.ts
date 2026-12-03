@@ -1,6 +1,6 @@
 import { describe, beforeEach, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -224,7 +224,8 @@ describe('five namespaced write commands', () => {
     }
     expect(await savePool('saved-explore', 'medium')).toMatchObject({ exitCode: 0, payload: { data: { apply: { state: 'skipped' } } } });
     await expect(fs.readFile(exploreFile, 'utf8')).resolves.toBe(initialExplore);
-    expect(await savePool('updated-explore', 'high', true)).toMatchObject({ exitCode: 0 });
+    const applied = await savePool('updated-explore', 'high', true);
+    expect(applied, JSON.stringify(applied)).toMatchObject({ exitCode: 0 });
     await expect(fs.readFile(exploreFile, 'utf8')).resolves.toContain('"updated-explore"');
     await expect(fs.readFile(advisorFile)).resolves.toEqual(initialAdvisor);
     await expect(fs.readFile(guideSkillFile)).resolves.toEqual(initialGuideSkill);
@@ -297,11 +298,8 @@ describe('five namespaced write commands', () => {
     const foreignRole = path.join(cwd, '.codex', 'agents', 'foreign.toml');
     await fs.outputFile(foreignRole, 'developer_instructions = "foreign bytes"\n');
     const userInstall = await runPublic(['plugin', 'install', selector, '--scope', 'user', '--yes']);
-    expect(userInstall, JSON.stringify(userInstall)).toMatchObject({ exitCode: 4, payload: { schemaVersion: 2, status: 'partial',
-      data: { targetResults: expect.arrayContaining([expect.objectContaining({ pluginId: selector, scope: 'user', execution: 'applied' }),
-        expect.objectContaining({ pluginId: selector, scope: 'project', deploymentReceipts: expect.arrayContaining([
-          expect.objectContaining({ after: expect.objectContaining({ scopeActivation: 'unknown', registration: 'present' }) }),
-        ]) })]) } } });
+    expect(userInstall, JSON.stringify(userInstall)).toMatchObject({ exitCode: 0, payload: { schemaVersion: 2, status: 'success',
+      data: { nodeResults: [expect.objectContaining({ pluginId: selector, scope: 'user', execution: 'applied' })] } } });
     for (const file of userRoles) await expect(fs.pathExists(file)).resolves.toBe(true);
     for (const [index, file] of projectRoles.entries()) {
       await expect(fs.readFile(file)).resolves.toEqual(projectRoleBytes[index]);
@@ -326,8 +324,15 @@ describe('five namespaced write commands', () => {
     await fs.remove(userRoles[0]!);
     const drifted = await runPublic(['plugin', 'status', selector, '--context', 'user']);
     expect(drifted).toMatchObject({ exitCode: 0, payload: { status: 'success',
-      data: { counts: { blocked: 0, pending: 1 }, inventory: [expect.objectContaining({
-        targetResults: [expect.objectContaining({ content: 'absent', satisfaction: 'pending', blockerCodes: [] })],
+      data: { targetCounts: { unit: 'target', blocked: 0, damaged: 1, notInstalled: 0 }, inventory: [expect.objectContaining({
+        targetResults: [expect.objectContaining({ summary: 'damaged', satisfaction: 'pending', blockerCodes: [],
+          own: expect.objectContaining({ physicalScope: 'user', alignment: expect.objectContaining({ outputHealth: 'damaged' }),
+            deployments: [expect.objectContaining({ package: 'present', integrity: 'intact',
+              installedComponents: [expect.objectContaining({ id: 'skill:role-skill', presence: 'present' })],
+              supplements: [expect.objectContaining({ kind: 'agent', scope: 'user', presence: 'absent' })],
+            })],
+          }),
+        })],
       })] },
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'componentOutputMissing', severity: 'warning',
         subject: { pluginId: selector, target: 'codex', scope: 'user' } })]),
@@ -350,7 +355,8 @@ describe('five namespaced write commands', () => {
     await fs.writeFile(path.resolve(installedCommand!.resourceRoot!, '..', '..', 'current.json'), '{broken');
     const removed = await runPublic(['plugin', 'remove', selector, '--scope', 'user', '--yes']);
     expect(removed).toMatchObject({ exitCode: 4, payload: {
-      status: 'partial', data: { changes: { requirements: 'changed' } },
+      status: 'partial', data: { changes: { requirements: 'changed' },
+        nodeResults: [expect.objectContaining({ pluginId: selector, scope: 'user', target: 'codex' })] },
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'commandBindingInvalid' })]),
     } });
     await expect(observeIntent(projectLocation)).resolves.toEqual(projectIntentBefore);

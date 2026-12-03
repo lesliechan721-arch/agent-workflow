@@ -16,7 +16,7 @@ import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import { readSafeOperationError, type SafeOperationErrorMetadata } from '../utils/safe-operation-diagnostic.js';
 import type { OperationAction } from './operation-plan.js';
-import type { PreparedPlatformTarget } from './rebuild-platform-integration.js';
+import type { CodexActivationMigration, PreparedPlatformTarget } from './rebuild-platform-integration.js';
 import type { DeploymentReceipt } from '../platforms/contracts.js';
 import {
   cleanupOwnedComponents,
@@ -883,6 +883,7 @@ export async function executeRebuildOperation(options: {
   target: DesiredTarget;
   driver: RebuildTargetDriver;
   preparation?: PreparedRebuildOperation;
+  codexActivationMigration?: CodexActivationMigration;
   onActionEvent?: (event: RebuildActionEvent) => void | Promise<void>;
   now?: () => number;
 }): Promise<RebuildResult> {
@@ -908,8 +909,11 @@ export async function executeRebuildOperation(options: {
       }
       const managedCommandsApplied = !verifyAtExecution && options.driver.applyManagedCommands !== undefined;
       if (managedCommandsApplied) await options.driver.applyManagedCommands!(options.target);
-      const receipts = await options.target.platformDeployment.execute(verifyAtExecution ? { verifyBeforeExecution: true }
-        : managedCommandsApplied ? { managedCommandsApplied: true } : undefined);
+      const codexActivationMigration = options.codexActivationMigration;
+      const receipts = await options.target.platformDeployment.execute({
+        ...(verifyAtExecution ? { verifyBeforeExecution: true } : managedCommandsApplied ? { managedCommandsApplied: true } : {}),
+        codexActivationMigration,
+      });
       for (const cleanup of options.target.platformDeployment.cleanupResults) {
         accumulator.cleanupAttempted = true;
         mergeCleanup(accumulator, cleanup, 'cleanup.owned');
@@ -927,9 +931,11 @@ export async function executeRebuildOperation(options: {
         : succeeded(options.command, options.target, accumulator);
       if (result.status === 'succeeded' && options.command !== 'cleanup' && options.command !== 'uninstall') {
         const deployment = options.target.platformDeployment;
-        if (options.driver.deferPostcheck?.(options.target, () => deployment.postcheck(receipts,
-          deployment.hasCurrentNoWriteSettlement?.() ? undefined : { refresh: true })) !== true) {
-          try { await deployment.postcheck(receipts); }
+        if (options.driver.deferPostcheck?.(options.target, () => deployment.postcheck(receipts, {
+          codexActivationMigration,
+          ...(deployment.hasCurrentNoWriteSettlement?.() ? {} : { refresh: true }),
+        })) !== true) {
+          try { await deployment.postcheck(receipts, { codexActivationMigration }); }
           catch (error) { result = failed(options.command, options.target, accumulator, 'postcheck.inspect', errorMessage(error), rebuildFailureDiagnostic(error)); }
         }
       } else if (result.status !== 'succeeded' && options.command !== 'cleanup' && options.command !== 'uninstall') {

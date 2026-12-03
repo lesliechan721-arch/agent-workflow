@@ -56,8 +56,8 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet }));
     cwd, env, interactive: false, nativeCliRunner: codex.nativeCliRunner,
   });
   expect(await run(['target', 'set', 'codex'])).toMatchObject({ exitCode: 0 });
-  expect(await run(['plugin', 'install', 'team/demo', '--scope', 'user', '--context', 'user', '--target', 'codex', '--yes']))
-    .toMatchObject({ exitCode: 0 });
+  const installed = await run(['plugin', 'install', 'team/demo', '--scope', 'user', '--context', 'user', '--target', 'codex', '--yes']);
+  expect(installed.exitCode, installed.stdout).toBe(0);
   const roleFile = path.join(env.CODEX_HOME!, 'agents', 'aw-team-demo-demo-agent.toml');
   const initialRole = await fs.readFile(roleFile, 'utf8');
   expect(initialRole).toContain('Check with original settings.');
@@ -69,14 +69,14 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet }));
     expect(result.exitCode, result.stdout).toBe(4);
     expect(result.stderr).toContain('platformComponentsUnmet');
     const receipt = result.parseJsonStdout<{
-      data: { apply: { targetResults: Array<{ partialDelivery?: true }> } };
+      data: { apply: { nodeResults: Array<{ partialDelivery?: true }> } };
       diagnostics: Diagnostic[];
       nextActions: NextAction[];
     }>();
     expect(receipt).toMatchObject({ schemaVersion: 2, command: 'plugin.config.apply', status: 'partial',
-      data: { configWrite: 'notStarted', apply: { state: 'partial', targetResults: [{
-        target: { pluginId: 'team/demo', platform: 'codex', scope: 'user' },
-        state: 'failed', errorCode: 'platformComponentsUnmet',
+      data: { configWrite: 'notStarted', apply: { schemaVersion: 3, state: 'partial', nodeResults: [{
+        pluginId: 'team/demo', target: 'codex', scope: 'user',
+        execution: expect.stringMatching(/^(?:failed|partial)$/u), blockerCodes: expect.arrayContaining(['platformComponentsUnmet']),
       }] } } });
     expect(receipt.diagnostics).not.toContainEqual(expect.objectContaining({ code: 'skillInvocationPolicyNotGuaranteed' }));
     return receipt;
@@ -93,7 +93,7 @@ it('reports verified native role delivery during a partial config apply', async 
   const retained = await apply('retain-only');
   expect(await fs.readFile(skillFile)).toEqual(initialSkill);
   expect(await fs.readFile(roleFile, 'utf8')).toBe(initialRole);
-  expect(retained.data.apply.targetResults[0]).not.toHaveProperty('partialDelivery');
+  expect(retained.data.apply.nodeResults[0]).not.toHaveProperty('partialDelivery');
   expect(retained.diagnostics).toContainEqual(expect.objectContaining({
     code: 'previousDeploymentRetained', subject: { pluginId: 'team/demo', target: 'codex', scope: 'user' },
     detail: expect.objectContaining({ path: packageRoot }),
@@ -107,9 +107,9 @@ it('reports verified native role delivery during a partial config apply', async 
   const changed = await apply('update-role');
   expect(await fs.readFile(skillFile)).toEqual(initialSkill);
   expect(await fs.readFile(roleFile, 'utf8')).toContain('Check with new settings.');
-  expect(changed.data.apply.targetResults[0]).toMatchObject({ partialDelivery: true });
+  expect(changed.data.apply.nodeResults[0]).toMatchObject({ partialDelivery: true });
   expect(changed.nextActions).toContainEqual({ kind: 'manual', message: expect.stringContaining(JSON.stringify(packageRoot)) });
-  expect(changed.nextActions).toContainEqual({ kind: 'manual', message: expect.stringContaining('team/demo (codex/user)') });
+  expect(changed.nextActions).toContainEqual({ kind: 'manual', message: expect.stringMatching(/team\/demo.*codex.*user/u) });
   expect(changed.nextActions).not.toContainEqual(expect.objectContaining({ kind: 'command' }));
 }, 30_000);
 
@@ -123,7 +123,7 @@ it('reports newly published native Skill delivery during a partial config apply'
   const [packageRoot] = codex.packageRoots.values();
   expect(await fs.readFile(path.join(packageRoot!, skillPath), 'utf8')).toContain('Check content.');
   expect(await fs.readFile(roleFile, 'utf8')).toBe(initialRole);
-  expect(changed.data.apply.targetResults[0]).toMatchObject({ partialDelivery: true });
-  expect(changed.nextActions).toContainEqual({ kind: 'manual', message: expect.stringContaining('team/demo (codex/user)') });
+  expect(changed.data.apply.nodeResults[0]).toMatchObject({ partialDelivery: true });
+  expect(changed.nextActions).toContainEqual({ kind: 'manual', message: expect.stringMatching(/team\/demo.*codex.*user/u) });
   expect(changed.nextActions).not.toContainEqual(expect.objectContaining({ kind: 'command' }));
 }, 30_000);

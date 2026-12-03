@@ -2,7 +2,8 @@ import { describeNativeToolClosure, type NativeToolChange } from '../utils/nativ
 import type { InitCommandResult } from '../commands/init.js';
 import { operationPlanNativeToolChanges, type OperationPlan } from '../commands/operation-plan.js';
 import type { RebuildResult } from '../commands/rebuild-operations.js';
-import type { ReconcileOperationPlan } from '../commands/reconcile-operation-plan.js';
+import { deriveBackendRecoveryFrontier, formatRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
+import type { FrozenTargetPlan } from '../lifecycle/action-planner.js';
 import type {
   CommandProducerResult,
   PlatformName,
@@ -26,7 +27,7 @@ export interface CliCommandResult {
     scope: Scope;
   }>;
   overallState?: RebuildReceiptOverallState;
-  dependencyPlan?: ReconcileOperationPlan;
+  dependencyPlan?: FrozenTargetPlan;
   operationPlan?: OperationPlan;
   targetResults?: ReceiptTargetResult[];
   commandResults?: CommandProducerResult[];
@@ -54,7 +55,7 @@ export interface RebuildReceiptJson {
   dependencyPlanSchemaVersion?: number;
   requestedPluginIds?: string[];
   resolvedPluginIds?: string[];
-  dependencyEdges?: ReconcileOperationPlan['dependencyEdges'];
+  dependencyEdges?: FrozenTargetPlan['dependencyEdges'];
   overallState: RebuildReceiptOverallState;
   changes: string[];
   targetResults: RebuildReceiptTargetResult[];
@@ -77,30 +78,6 @@ function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
 }
 
-function recoveryForTarget(state: ReceiptTargetResult['state'], errorCode: string | undefined,
-  target: ReceiptTargetIdentity): string[] {
-  if (state === 'completed') return [];
-  if (errorCode === 'exclusiveOwnerEvidenceInvalid'
-    || errorCode === 'forceCleanupPathUnavailable') return [];
-  if (errorCode === 'codexSystemCliUnsupported' || errorCode === 'codexCliNotFound') {
-    return ['install, upgrade, or repair Codex CLI/App and PATH, then retry the original operation'];
-  }
-  const pluginId = target.pluginId ?? target.pluginName;
-  const sync = `aw plugin sync ${pluginId} --target ${target.platform} --context ${target.scope}`;
-  const cleanup = `aw plugin remove --only outputs ${pluginId} --target ${target.platform} --scope ${target.scope}`;
-  if (errorCode === 'sourceMissing' || errorCode === 'catalogSourceUnavailable'
-    || errorCode === 'codexIntentSourceUnavailable') {
-    return ['refresh the Catalog source', `run ${sync}`, `run ${cleanup}`];
-  }
-  if (errorCode === 'codexSharedNativeForeign') {
-    return [
-      'remove or rename the foreign Codex plugin; cleanup preserves foreign content and does not delete this collision',
-      `run ${sync}`,
-    ];
-  }
-  return [`run ${sync}`, `run ${sync} --rebuild`, `run ${cleanup}`];
-}
-
 function rebuildErrorCode(message: string): string {
   for (const code of [
     'legacyStateUnsupported',
@@ -121,19 +98,6 @@ function rebuildErrorCode(message: string): string {
   }
   const prefix = message.split(':', 1)[0];
   return /^[A-Za-z][A-Za-z0-9]*$/u.test(prefix) ? prefix : 'writeFailed';
-}
-
-function earlyFailureRecovery(command: RebuildReceiptJson['command'], errorCode?: string): string[] {
-  if (errorCode === 'codexSystemCliUnsupported' || errorCode === 'codexCliNotFound') {
-    return ['install, upgrade, or repair Codex CLI/App and PATH, then retry the original operation'];
-  }
-  if (errorCode === 'syncSelectorConflict') {
-    return ['remove either plugin selectors or --all, then rerun aw plugin sync'];
-  }
-  if (errorCode === 'syncSelectionRequired') {
-    return ['specify desired plugin selectors or --all, then rerun aw plugin sync'];
-  }
-  return [`correct the ${command} request and retry`];
 }
 
 function sameTarget(
@@ -244,6 +208,7 @@ function observableTargetChanges(
 function receiptTargetResult(
   targetResult: ReceiptTargetResult,
   result: CliCommandResult,
+  command: RebuildReceiptJson['command'],
 ): RebuildReceiptTargetResult {
   const rebuild = findRebuildResult(targetResult.target, result.rebuildResults ?? []);
   const target = rebuild
@@ -268,21 +233,19 @@ function receiptTargetResult(
   const changes = targetResult.action === 'cleanup' && targetResult.state !== 'completed'
     ? unique([...planChanges, ...observableChanges])
     : planChanges.length > 0 ? planChanges : observableChanges;
-  const recoveryActions = unique([
-    ...(targetResult.recoveryActions ?? []),
-    ...recoveryForTarget(
-      targetResult.action === 'skipped' ? 'failed' : targetResult.state,
-      errorCode,
-      target,
-    ),
-  ]);
+  const relation = planned?.relation ?? targetResult.relation ?? 'requested';
+  const position = target.pluginId ? { pluginId: target.pluginId, agent: target.platform, scope: target.scope } : undefined;
+  const cause = planned?.recoveryDiagnostic;
+  const failed = targetResult.state === 'failed' || Boolean(errorCode);
+  const recoveryActions = failed ? formatRecoveryFrontier(deriveBackendRecoveryFrontier(command, errorCode, position,
+    [...(cause ? [cause] : []), ...(rebuild?.cleanupNotices ?? [])], relation, target.sourceId)) : [];
   return {
     target,
     action: targetResult.action,
     state: targetResult.state,
     ...(message ? { message } : {}),
     ...(errorCode ? { errorCode } : {}),
-    relation: planned?.relation ?? targetResult.relation ?? 'requested',
+    relation,
     requiredBy: planned?.requiredBy ?? targetResult.requiredBy ?? [],
     changes,
     recoveryActions,
@@ -332,7 +295,7 @@ export function buildRebuildReceiptJson(
       }]
     : []);
   const targetResults = sourceTargetResults(command, result, errors)
-    .map((target) => receiptTargetResult(target, result));
+    .map((target) => receiptTargetResult(target, result, command));
   const commandResults = [...new Map((result.commandResults ?? [])
     .map((producer) => [producer.packageId, producer])).values()];
   const state = overallState(targetResults, result.overallState, commandResults);
@@ -347,7 +310,7 @@ export function buildRebuildReceiptJson(
     ...commandResults.flatMap((producer) => producer.recoveryActions),
   ]);
   if (state !== 'succeeded' && targetResults.length === 0 && commandResults.length === 0) {
-    recoveryActions.push(...earlyFailureRecovery(command, errors[0]?.code));
+    recoveryActions.push(...formatRecoveryFrontier(deriveBackendRecoveryFrontier(command, errors[0]?.code)));
   }
   const nativeToolChanges = operationPlanNativeToolChanges(result.operationPlan);
   return {

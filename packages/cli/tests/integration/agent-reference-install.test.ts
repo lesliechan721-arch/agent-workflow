@@ -3,7 +3,7 @@ import fs from 'fs-extra';
 import { expect, it } from 'vitest';
 
 import { createEmptyPreferences, writePreferences } from '../../src/intent/deployment-preferences.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { SKILL_OWNER_MARKER, type SkillOwnerMarker } from '../../src/utils/ownership.js';
@@ -78,16 +78,15 @@ it('preserves one Codex User package and bound Skill when Project-only becomes b
   expect(await fs.pathExists(incorrectUserRole)).toBe(false);
 
   const both = await run(['plugin', 'install', selector, '--scope', 'user', '--target', 'codex', '--yes']);
-  // Native Codex's effective list cannot distinguish a separate Project
-  // activation once the same package is enabled for User. Preserve that
-  // existing observation boundary; the actual shared package and roles must
-  // be complete even when the Project's activation is unconfirmed.
-  expect(both, JSON.stringify(both)).toMatchObject({ exitCode: 4, receipt: { status: 'partial', data: {
-    targetResults: expect.arrayContaining([
-      expect.objectContaining({ scope: 'user', satisfaction: 'installed', installedComponentIds: ['skill:review', 'computed-role'] }),
-      expect.objectContaining({ scope: 'project', blockerCodes: ['deploymentPostcheckFailed'],
-        componentGaps: expect.arrayContaining([expect.objectContaining({ reasonCode: 'codexProjectActivationUnconfirmed' })]) }),
-    ]),
+  expect(both, JSON.stringify(both)).toMatchObject({ exitCode: 0, receipt: { status: 'success', data: {
+    nodeResults: [
+      expect.objectContaining({ scope: 'user', postAssessment: expect.objectContaining({
+        alignment: expect.objectContaining({ outputHealth: 'intact' }),
+        deployments: expect.arrayContaining([expect.objectContaining({
+          installedComponents: ['skill:review', 'computed-role'].map((id) => expect.objectContaining({ id, presence: 'present' })),
+        })]),
+      }) }),
+    ],
   } } });
   expect(await fs.pathExists(projectRole)).toBe(true);
   expect(await fs.pathExists(userRole)).toBe(true);
@@ -111,7 +110,9 @@ it('preserves one Codex User package and bound Skill when Project-only becomes b
     .map(({ code }) => code)).not.toContain('platformInputDrift');
 
   const removed = await run(['plugin', 'remove', selector, '--scope', 'project', '--yes']);
-  expect(removed, JSON.stringify(removed)).toMatchObject({ exitCode: 0, receipt: { status: 'success' } });
+  expect(removed, JSON.stringify(removed)).toMatchObject({ exitCode: 0, receipt: { status: 'success', data: {
+    nodeResults: [expect.objectContaining({ pluginId: selector, scope: 'project', target: 'codex' })],
+  } } });
   expect(await fs.pathExists(projectRole)).toBe(false);
   expect(await fs.pathExists(userRole)).toBe(true);
   expect((await marker()).inputDigest).toBe(first.inputDigest);
@@ -165,8 +166,12 @@ it.each(['opencode', 'generic'] as const)('records a mixed plugin Agent gap in t
   const gap = { id: 'skill:consumer', name: 'consumer', kind: 'skill', reasonCode: 'interface-unsupported',
     requiredFeatures: [{ feature: 'component.kind.agent' }], providerPluginId: selector, agent: platform, renderScope: 'project' };
   expect({ exitCode: result.exitCode, receipt }, JSON.stringify(receipt)).toMatchObject({ exitCode: 0, receipt: { status: 'success', data: {
-    targetResults: [expect.objectContaining({ target: platform, satisfaction: 'installed', componentGaps: [gap],
-      installedComponentIds: ['skill:independent'] })],
+    nodeResults: [expect.objectContaining({ target: platform, componentGaps: [gap],
+      postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }),
+        deployments: [expect.objectContaining({
+          installedComponents: [expect.objectContaining({ id: 'skill:independent', presence: 'present' })],
+        })],
+      }) })],
   } } });
   const skills = platform === 'generic' ? path.join(cwd, '.agents', 'skills')
     : path.join(cwd, '.opencode', 'plugins', 'aw-team-binding-fixture', 'skills');

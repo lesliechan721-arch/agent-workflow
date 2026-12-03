@@ -7,7 +7,7 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { addRequirements } from '../../src/commands/intent-command.js';
 import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
-import { prepareRecovery, runRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import type { DebugLogger } from '../../src/output/model.js';
 import { NativeCliError, type NativeCliRunner } from '../../src/utils/native-cli.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
@@ -67,9 +67,9 @@ it.each(['transient timeout', 'persistent timeout', 'version change'] as const)(
   });
   type Diagnostic = { code: string; message: string; detail?: { reasonCode?: string } };
   const receipt = result.parseJsonStdout<{ diagnostics: Diagnostic[];
-    data: { targetResults: Array<{ execution: string; blockerCodes: string[];
+    data: { nodeResults: Array<{ execution: string; blockerCodes: string[];
       deploymentReceipts?: Array<{ diagnostics: Diagnostic[]; effects: Array<{ diagnostics: Diagnostic[] }> }> }> } }>();
-  const targets = receipt.data.targetResults.map(({ execution, blockerCodes }) => ({ execution, blockerCodes }));
+  const targets = receipt.data.nodeResults.map(({ execution, blockerCodes }) => ({ execution, blockerCodes }));
   if (scenario === 'transient timeout') {
     expect(targets).toEqual([{ execution: 'applied', blockerCodes: [] }]);
     expect(result.exitCode).toBe(0);
@@ -78,7 +78,7 @@ it.each(['transient timeout', 'persistent timeout', 'version change'] as const)(
     expect(targets[0]?.blockerCodes).toContain('operationPlanStale');
     const stale = (diagnostics: Diagnostic[]) => diagnostics.filter(({ code }) => code === 'operationPlanStale')
       .map(({ code, message, detail }) => ({ code, message, reason: detail?.reasonCode }));
-    const deployments = receipt.data.targetResults.flatMap(({ deploymentReceipts }) => deploymentReceipts ?? []);
+    const deployments = receipt.data.nodeResults.flatMap(({ deploymentReceipts }) => deploymentReceipts ?? []);
     const reasons = { top: stale(receipt.diagnostics), deployment: stale(deployments.flatMap(({ diagnostics }) => diagnostics)),
       effects: stale(deployments.flatMap(({ effects }) => effects.flatMap(({ diagnostics }) => diagnostics))) };
     for (const [layer, diagnostics] of Object.entries(reasons)) {
@@ -166,7 +166,9 @@ it.each(['command failure', '4097 marketplace records'] as const)('preserves the
   expect(result.exitCode).toBe(4);
   expect(result.parseJsonStdout()).toMatchObject({ status: 'partial', data: { remainingTargets: [],
     changes: { requirements: 'changed', outputs: 'changed' },
-    targetResults: [expect.objectContaining({ pluginId: 'team/first', target: 'claude', scope: 'user', observation: 'verified' })] },
+    nodeResults: [expect.objectContaining({ pluginId: 'team/first', target: 'claude', scope: 'user', execution: 'applied',
+      postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
+    })] },
     diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'statusUnavailable',
       detail: { reasonCode: 'nativeMarketplaceUnconfirmed' } })]),
     nextActions: [expect.objectContaining({ argv: ['aw', 'plugin', 'status', '--context', 'user', '--json'] })] });

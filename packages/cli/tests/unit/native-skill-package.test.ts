@@ -15,7 +15,7 @@ import type { NativeCliRunner } from '../../src/utils/native-cli.js';
 import * as registry from '../../src/platforms/registry.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { materializeProfilePluginComponents } from '../../src/review/skill-materialization.js';
-import { readScopedRecoveryStatus } from '../../src/recovery/status.js';
+import { readScopedRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { observeIntent, writeIntent } from '../../src/intent/intent-store.js';
 import { observePreferences, writePreferences } from '../../src/intent/deployment-preferences.js';
 import { applyCodexConfigTransactionFile, readCodexConfigFile } from '../../src/utils/codex-config.js';
@@ -188,13 +188,13 @@ async function claudeHealthFixture() {
   await writeIntent(location, { schemaVersion: 3, kind: 'aw-plugin-intents',
     sources: { team: { logicalIdentity: 'controlled-team-source' } }, roots: [{ pluginId: plugin.pluginId }] });
   await writePreferences(location, { schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['claude'], exclusions: [] });
-  const inspect = async () => {
+  const inspect = async (inventoryErrorsExpected = false) => {
     const status = await readScopedRecoveryStatus({ ...location, nativeCliRunner, demandOverride: {
       scope: 'project', intent: await observeIntent(location), preferences: await observePreferences(location),
       roots: [{ pluginId: plugin.pluginId, sourceId: 'team', sourceState: 'ready', blockers: [], plugin }],
       plugins: [plugin], errors: [],
     } });
-    expect(status.errors, JSON.stringify(status)).toEqual([]);
+    if (!inventoryErrorsExpected) expect(status.errors, JSON.stringify(status)).toEqual([]);
     return status.inventory![0]!.targetResults[0]!;
   };
   native.nativeCalls.length = 0;
@@ -271,6 +271,49 @@ describe('Native Skill package projection', () => {
     expect(stale.reasons).toContainEqual(expect.objectContaining({ code: 'platformInputDrift' }));
     expect(await fs.readFile(rendererLog, 'utf8')).toBe(rendersBefore);
     expect(nativeCalls.filter((args) => !['plugin list --json', 'plugin marketplace list --json'].includes(args.join(' ')))).toEqual([]);
+  });
+
+  // Test Value Gate: a new generation and a dependency blocker must not hide
+  // the previous intact package from a read-only consumer.
+  it('retains the installed generation and its components under a dependency blocker', async () => {
+    const { inspect, plugin, rendererLog, skillRoot } = await claudeHealthFixture();
+    const rendersBefore = await fs.readFile(rendererLog, 'utf8');
+    plugin.manifest.version = '2.0.0';
+    plugin.manifest.dependencies = ['missing'];
+
+    const observed = await inspect();
+
+    expect(observed.blockers).toContainEqual(expect.objectContaining({ code: 'dependencyContractInvalid' }));
+    expect(observed).toMatchObject({ expectedVersion: '2.0.0', installedVersion: '1.0.0', content: 'drifted',
+      installedComponentIds: ['claude-skill'], deploymentObservations: [{ after: {
+        package: 'present', ownership: 'aw', packageIntegrity: 'intact',
+        components: [{ id: 'claude-skill', presence: 'present' }],
+      } }] });
+    await fs.appendFile(path.join(skillRoot, 'SKILL.md'), '\nchanged after publication\n');
+    expect((await inspect()).deploymentObservations?.[0]?.after).toMatchObject({
+      package: 'present', ownership: 'aw', packageIntegrity: 'corrupted', packageVersion: '1.0.0',
+    });
+    expect(await fs.readFile(rendererLog, 'utf8')).toBe(rendersBefore);
+  });
+
+  // Test Value Gate: an invalid owner marker and an unowned slot both block
+  // maintenance, while keeping the observed physical directory visible.
+  it('distinguishes a broken owner marker from an unowned package directory', async () => {
+    const { inspect, payloadRoot } = await claudeHealthFixture();
+    const marker = path.join(payloadRoot, '.agent-workflows-owner.json');
+    await fs.writeFile(marker, '{broken');
+    const unverifiable = await inspect(true);
+    expect(unverifiable.deploymentObservations?.[0]?.after).toMatchObject({
+      package: 'present', packageOwnership: 'unknown', packageIntegrity: 'unverifiable',
+    });
+    expect(unverifiable.blockers).toContainEqual(expect.objectContaining({ code: 'exclusiveOwnerEvidenceInvalid' }));
+
+    await fs.remove(marker);
+    const foreign = await inspect(true);
+    expect(foreign.deploymentObservations?.[0]?.after).toMatchObject({
+      package: 'present', packageOwnership: 'foreign', packageIntegrity: 'unverifiable',
+    });
+    expect(foreign.blockers).toContainEqual(expect.objectContaining({ code: 'deploymentOwnershipConflict' }));
   });
 
   it.each(['codex', 'claude'] as const)('projects %s dynamic Skills from platform user config', async (platform) => {

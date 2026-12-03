@@ -110,6 +110,7 @@ import { resolvePlatformConfigRoot, selectNativeProduct } from '../platforms/dis
 import { canonicalNamespaceRoot } from '../platforms/identity.js';
 import { getManagedPlatformRoot } from '../platforms/layout.js';
 import type { NativeIdentity } from '../platforms/contracts.js';
+import type { ActionGraph } from '../lifecycle/action-planner.js';
 import { platformOwnership, PlatformRebuildSession } from './rebuild-platform-integration.js';
 
 const MARKETPLACE_NAME = 'aw';
@@ -122,11 +123,31 @@ export function finalizePreparedPlatformRebuildSession(results: PreparedArtifact
   for (const session of platformRebuildSessions.get(results)?.values() ?? []) session.freezeMarketplaceCandidates();
 }
 
+/** The locked DAG owns the candidate set. The first package publication
+ * commits the one sealed descriptor before the native registration runs. */
+export function bindReviewedMarketplaceBatches(results: PreparedArtifactRenderResults, graph: ActionGraph): void {
+  const units = new Map(graph.nodes.flatMap((node) => node.kind === 'unit-mutation' ? [[node.providerKey, node] as const] : []));
+  const members = new Map<string, Map<string, readonly { relativePath: string; contentDigest: string }[]>>();
+  for (const batch of graph.nodes) {
+    if (batch.kind !== 'marketplace-seal-batch') continue;
+    const bindings = new Map<string, readonly { relativePath: string; contentDigest: string }[]>();
+    for (const provider of batch.memberProviderKeys) {
+      for (const plan of units.get(provider)?.frozenDeploymentPlans ?? []) {
+        if (`${plan.binding.platform}:${plan.evidence.layout.marketplaceRoot}` !== batch.marketplaceKey || !plan.evidence.marketplace) continue;
+        bindings.set(plan.binding.id, plan.evidence.marketplace.files);
+      }
+    }
+    members.set(batch.marketplaceKey, bindings);
+  }
+  for (const session of platformRebuildSessions.get(results)?.values() ?? []) session.bindMarketplaceMembers(members);
+}
+
 export function recordPreparedGrokProjectRetirement(results: PreparedArtifactRenderResults,
-  ...retirement: Parameters<PlatformRebuildSession['recordGrokProjectRetirement']>): void {
+  ...retirement: Parameters<PlatformRebuildSession['recordGrokProjectRetirement']>): boolean {
   const sessions = platformRebuildSessions.get(results);
-  sessions?.get('grok')?.recordGrokProjectRetirement(...retirement);
-  sessions?.get(undefined)?.recordGrokProjectRetirement(...retirement);
+  const platform = sessions?.get('grok')?.recordGrokProjectRetirement(...retirement);
+  const combined = sessions?.get(undefined)?.recordGrokProjectRetirement(...retirement);
+  return platform === true || combined === true;
 }
 
 export function recordPreparedGrokOfflineRuleRemoval(results: PreparedArtifactRenderResults,
@@ -201,6 +222,7 @@ export interface PreparedRebuildTarget {
 }
 
 export interface RebuildExecutionContext {
+  boundGraph?: import('../lifecycle/bound-graph.js').BoundProviderGraph;
   awHomeMutationToken?: import('../utils/aw-home-mutation-lock.js').AwHomeMutationToken;
   /** Bound bundle reads only for this preparation, never across Review/Execute. */
   catalogReadScope?: import('../utils/catalog-operation-context.js').CatalogPreparationReadScope;
@@ -1775,6 +1797,7 @@ function createNativeDriver(options: {
     runPreApply: async (invocation: RebuildPreApplyInvocation) => {
       if (isNativeActivationOnlyTarget(options.context, invocation.target.identity)) return;
       const run = () => runPreApplyScript({
+        executionWindow: options.context.preparedArtifactRenderResults,
         plugin: invocation.plugin,
         platform: invocation.target.identity.platform,
         scope: invocation.target.identity.scope,

@@ -86,8 +86,6 @@ describe('TUI route registry', () => {
         { name: 'pluginList', mode: 'installed' }],
       [{ name: 'configSave', pluginId: 'gone', layer: { profile: 'codex' } },
         { name: 'pluginList', mode: 'installed' }],
-      [{ name: 'dependencyPlacementEditor', pluginId: 'gone', dependencyPluginId: 'dep',
-        platform: 'codex' }, { name: 'pluginList', mode: 'browse' }],
       [{ name: 'sourceTechnical', sourceId: 'gone' }, { name: 'sourceList' }],
       [{ name: 'issueDetail', issueId: 'gone' }, { name: 'issueList' }],
       [{ name: 'operationDiagnostic', recordId: 'gone' }, { name: 'operationDiagnostic', recordId: 'gone' }],

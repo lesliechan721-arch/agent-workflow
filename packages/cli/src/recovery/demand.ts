@@ -1,7 +1,7 @@
 import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { NormalizedPluginManifest, PlatformName, PluginMeta, Scope } from '../types.js';
-import { observePreferences, type PreferencesObservation, type AgentId } from '../intent/deployment-preferences.js';
+import { observePreferences, type DeploymentPreferences, type PreferencesObservation, type AgentId } from '../intent/deployment-preferences.js';
 import { resolvePreferencesPath } from '../intent/deployment-preferences.js';
 import { observeIntent, resolveIntentPath, type IntentObservation } from '../intent/intent-store.js';
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
@@ -10,10 +10,11 @@ import {
   CatalogPreparationReadScope,
   type CatalogOperationContext,
 } from '../utils/catalog-operation-context.js';
+import { CatalogProviderCompatibilityError } from '../utils/catalog-public-error.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { createEmptyNativeDemandView, type NativeDemandView } from '../utils/native-demand.js';
 import { supportsPlatform } from '../utils/platform-support.js';
-import type { Delivery, Diagnostic } from './types.js';
+import type { RecoveryDelivery as Delivery, RecoveryDiagnostic as Diagnostic } from './receipt.js';
 
 export type DemandSourceState = 'ready' | 'missing' | 'unavailable' | 'identity-mismatch';
 export interface DemandRoot {
@@ -30,6 +31,8 @@ export interface DemandSnapshot {
   preferences: PreferencesObservation;
   roots: DemandRoot[] | null;
   plugins: PluginMeta[];
+  /** Bundle manifests unavailable in the bound Active source. */
+  unreadableManifestIds?: ReadonlySet<string>;
   targetRequirements?: Array<{ pluginId: string; target: AgentId; inheritsUserNative?: boolean }>;
   userProviders?: Partial<Record<AgentId, string[]>>;
   errors: Diagnostic[];
@@ -115,9 +118,10 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
       root.blockers.push('sourceMissing');
       continue;
     }
-    const source = context.catalog.sources.find((entry) => entry.sourceId === root.sourceId)?.resolution;
+    const active = context.catalog.sources.find((entry) => entry.sourceId === root.sourceId);
+    const source = active?.resolution;
     if (!source) {
-      root.blockers.push('sourceActiveUnavailable');
+      root.blockers.push(active?.error instanceof CatalogProviderCompatibilityError ? active.error.code : 'sourceActiveUnavailable');
       continue;
     }
     if (intent.state === 'valid'
@@ -149,7 +153,8 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
     root.plugin = pluginCache.get(root.pluginId);
   }
   if (unreadable.size) {
-    // Keep the complete readable closures usable when another manifest read fails.
+    result.unreadableManifestIds = new Set(unreadable.keys());
+    // Report the precise failed manifest while retaining independently readable facts.
     const dependents = new Map<string, string[]>();
     for (const [id, plugin] of pluginCache) for (const name of plugin.manifest.dependencies ?? []) {
       const dependency = `${plugin.sourceId}/${name}`;
@@ -162,7 +167,6 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
       for (const consumer of dependents.get(id) ?? []) {
         if (!unreadable.has(consumer)) unreadable.set(consumer, failedManifest);
       }
-      pluginCache.delete(id);
     }
     for (const root of roots) {
       const failed = unreadable.get(root.pluginId);
@@ -176,7 +180,7 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
 }
 
 /** Protect the complete current-scope requirement, including unresolvable roots. */
-export function demandNativeProjection(demand: DemandSnapshot): NativeDemandView {
+export function demandNativeProjection(demand: DemandSnapshot, proposedPreferences?: DeploymentPreferences): NativeDemandView {
   if (demand.intent.state !== 'absent' && demand.intent.state !== 'valid') {
     throw new Error('pluginIntentStateInvalid: declaration cannot be read.');
   }
@@ -184,7 +188,7 @@ export function demandNativeProjection(demand: DemandSnapshot): NativeDemandView
     throw new Error(`${demand.preferences.code}: preferences cannot be read.`);
   }
   const view = createEmptyNativeDemandView();
-  const preferences = demand.preferences.state === 'valid' ? demand.preferences.value : undefined;
+  const preferences = proposedPreferences ?? (demand.preferences.state === 'valid' ? demand.preferences.value : undefined);
   view.roots = (demand.roots ?? []).flatMap((root) => {
     const platforms: PlatformName[] = root.plugin
       ? NATIVE_PLATFORM_TARGETS.filter((platform) => resolveDelivery(
@@ -197,9 +201,6 @@ export function demandNativeProjection(demand: DemandSnapshot): NativeDemandView
       && (!demand.targetRequirements || demand.targetRequirements.some((entry) => entry.pluginId === root.pluginId && entry.target === platform)));
     return selected.length ? [{ pluginId: root.pluginId, platforms: selected }] : [];
   });
-  view.dependencyScopeOverrides = demand.scope === 'project'
-    ? NATIVE_PLATFORM_TARGETS.flatMap((platform) => (demand.userProviders?.[platform] ?? [])
-      .map((pluginId) => ({ pluginId, platform, scope: 'user' as const }))) : [];
   return view;
 }
 

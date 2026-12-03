@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLATFORM_TARGETS, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { readJointDemand } from '../../src/recovery/joint-demand.js';
 import { CatalogPreparationReadScope } from '../../src/utils/catalog-operation-context.js';
 import { resolveStaticPlatformResourceRoot } from '../../src/utils/component-resources.js';
@@ -302,8 +302,8 @@ describe('public status through platform adapters', () => {
     const config = path.join(entry.configRoot, 'config.toml');
     const skill = 'skills/example/SKILL.md';
     await fs.outputJson(path.join(layout.packageRoot, '.grok-plugin/plugin.json'), { name, version: '1.0.0' });
-    await fs.outputFile(path.join(layout.packageRoot, skill), '---\nname: example\ndescription: Example.\n---\nLatest.\n');
-    await fs.copy(layout.packageRoot, nativeRoot);
+    const skillBody = '---\nname: example\ndescription: Example.\n---\n';
+    await fs.outputFile(path.join(layout.packageRoot, skill), skillBody + (state === 'old' ? 'Old installed content.\n' : 'Latest.\n'));
     await fs.outputFile(config, `[plugins]\nenabled=[${JSON.stringify(name)}]\n`);
     const probe = value.runner.getMockImplementation()!;
     value.runner.mockImplementation(async (invocation) => invocation.args[0] === 'inspect'
@@ -321,6 +321,8 @@ describe('public status through platform adapters', () => {
       inputDigest: `sha256:${'0'.repeat(64)}`, contentDigest };
     await writeSkillOwnerMarker({ skillRoot: component.path, allowedRoot: component.allowedRoot, identity: component.identity,
       nativeProjection: projection });
+    await fs.copy(layout.packageRoot, nativeRoot);
+    if (state === 'old') await fs.outputFile(path.join(layout.packageRoot, skill), skillBody + 'Latest.\n');
     const adapter = getAgentPluginAdapter('grok');
     const demand = await readDemand({ scope: value.scope, cwd: value.cwd, env: value.env });
     const plugin = demand.roots![0]!.plugin!;
@@ -332,8 +334,8 @@ describe('public status through platform adapters', () => {
         scope: renderUnit.renderScope.kind, cwd: value.cwd, env: value.env, referencePlugins: demand.plugins }),
     }))) });
     await writeSkillOwnerMarker({ skillRoot: component.path, allowedRoot: component.allowedRoot, identity: component.identity,
-      nativeProjection: { ...projection, inputDigest: platformPackageInputDigest(input) } });
-    if (state === 'old') await fs.outputFile(path.join(nativeRoot, skill), 'Old installed content.\n');
+      nativeProjection: { ...projection, inputDigest: platformPackageInputDigest(input),
+        contentDigest: (await readPlatformPackageContentDigest(layout.packageRoot))! } });
     if (state === 'missing') await fs.remove(nativeRoot);
     if (state === 'inspect failed') {
       const installedProbe = value.runner.getMockImplementation()!;
@@ -382,12 +384,13 @@ describe('public status through platform adapters', () => {
     expect(code, JSON.stringify(result)).toBe(exit);
     expect(result).toMatchObject({ schemaVersion: 2,
       status: exit === 0 ? 'success' : 'blocked',
-      data: { allSatisfied: content === 'unknown' ? null : content === 'satisfied',
+      data: { schemaVersion: 3, allSatisfied: content === 'unknown' ? null : content === 'satisfied',
         inSync: neutral ? false : content === 'unknown' ? null : content === 'satisfied',
-        counts: { blocked: 0, pending: content === 'drifted' ? 1 : 0, unconfirmed: content === 'unknown' ? 1 : 0, ready: content === 'satisfied' ? 1 : 0 } } });
+        targetCounts: { unit: 'target', blocked: 0, actionRequired: content === 'drifted' ? 1 : 0,
+          unconfirmed: content === 'unknown' ? 1 : 0, ready: content === 'satisfied' ? 1 : 0 } } });
     const observed = result.data.inventory[0].targetResults[0];
-    expect(observed.content).toBe(content);
-    const after = observed.deploymentObservations[0].after;
+    expect(observed.summary).toBe(content === 'unknown' ? 'unconfirmed' : content === 'satisfied' ? 'ready' : 'action-required');
+    const after = observed.own.deployments[0].platformObservation.after;
     expect(after).toMatchObject({ package: 'present', registration: 'present', consumers: [{ activation, load: 'unknown' }] });
     if (mode === 'no scoped evidence') expect(after).not.toHaveProperty('scopeActivation');
     else expect(after.scopeActivation).toBe(content === 'unknown' ? 'unknown' : activation);
@@ -477,8 +480,9 @@ describe('public status through platform adapters', () => {
     }), output.readStdout()).toBe(0);
     const result = JSON.parse(output.readStdout());
     expect(result).toMatchObject({ status: 'success', data: { coverage: { requestComplete: true },
-      counts: { pending: 1, blocked: 0, unconfirmed: 0 }, inventory: [{ targetResults: [{ content: 'drifted', blockerCodes: [],
-        deploymentObservations: [{ after: { registration: 'present', consumers: [{ activation: 'enabled' }] } }],
+      targetCounts: { unit: 'target', updateAvailable: 1, blocked: 0, unconfirmed: 0 },
+      inventory: [{ targetResults: [{ summary: 'update-available', blockerCodes: [],
+        own: { deployments: [{ platformObservation: { after: { registration: 'present', consumers: [{ activation: 'enabled' }] } } }] },
       }] }] },
       diagnostics: expect.arrayContaining(['platformInputDrift', 'dynamicExpectationUnconfirmed']
         .map((code) => expect.objectContaining({ code, severity: 'warning' }))),
@@ -524,7 +528,8 @@ describe('public status through platform adapters', () => {
     })).toBe(expected === 'unknown' ? 3 : 0);
     const result = JSON.parse(captured.readStdout());
     expect(result.data.inventory[0].targetResults[0]).toMatchObject({
-      content: expected, blockerCodes: [], deploymentObservations: [{ after: { registration: 'absent', package: 'absent' } }],
+      summary: expected === 'satisfied' ? 'ready' : expected === 'drifted' ? 'update-available' : 'unconfirmed', blockerCodes: [],
+      own: { deployments: [{ platformObservation: { after: { registration: 'absent', package: 'absent' } } }] },
     });
     if (mode === 'old role inputs') {
       expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'platformInputDrift', severity: 'warning' }));
@@ -708,19 +713,19 @@ describe('public status through platform adapters', () => {
       cwd: value.cwd, env: value.env, io: output.io, nativeCliRunner: value.runner,
     });
     const result = JSON.parse(output.readStdout());
-    expect(result).toMatchObject({ schemaVersion: 2, command: 'plugin.status' });
+    expect(result).toMatchObject({ schemaVersion: 2, command: 'plugin.status', data: { schemaVersion: 3 } });
     expect(output.readStderr()).toContain('platformExpectationUnconfirmed:');
     expect(exit, JSON.stringify(result)).toBe(3);
     const observed = result.data.inventory[0].targetResults[0];
-    expect(observed.content).toBe('unknown');
+    expect(observed.summary).toBe('unconfirmed');
     expect(observed.blockerCodes).toEqual([]);
-    expect(observed.componentGaps).toEqual(expect.arrayContaining([
+    expect(observed.own.alignment.componentGaps).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'agent:reviewer', kind: 'agent', name: 'renamed-reviewer', reasonCode: 'interface-unsupported',
         requiredFeatures: expect.arrayContaining([{ feature: 'component.kind.agent' }]) }),
       expect.objectContaining({ id: 'skill:example', kind: 'skill', reasonCode: 'interface-unsupported',
         requiredFeatures: expect.arrayContaining([{ feature: 'component.kind.agent' }]) }),
     ]));
-    expect(observed.componentGaps).toHaveLength(2);
+    expect(observed.own.alignment.componentGaps).toHaveLength(2);
     expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'platformExpectationUnconfirmed' })]));
     expect(result.diagnostics).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 'platformPackageMissing' })]));
     expect(await snapshot(value.isolation.layout.rootDir)).toEqual(before);
@@ -760,10 +765,10 @@ describe('public status through platform adapters', () => {
     };
     const unknown = await read();
     expect(unknown.exit, JSON.stringify(unknown.observed)).toBe(0);
-    expect(unknown.observed).toMatchObject({ content: 'absent', blockerCodes: [] });
+    expect(unknown.observed).toMatchObject({ summary: 'not-installed', blockerCodes: [] });
     expect(unknown.stderr).toContain('platformPackageMissing:');
     expect(unknown.diagnostics).toContainEqual(expect.objectContaining({ code: 'platformPackageMissing' }));
-    expect(unknown.observed.componentGaps ?? []).toEqual([]);
+    expect(unknown.observed.own.alignment.componentGaps).toEqual([]);
 
     const { binding, renderUnits } = await placement(value);
     const adapter = getAgentPluginAdapter('opencode');
@@ -784,9 +789,11 @@ describe('public status through platform adapters', () => {
       gaps: [gap, agentGap], installedComponentIds: [] } });
     const confirmed = await read();
     expect(confirmed.exit, JSON.stringify(confirmed.observed)).toBe(0);
-    expect(confirmed.observed).toMatchObject({ content: 'satisfied', blockerCodes: [],
-      componentGaps: expect.arrayContaining([expect.objectContaining(gap), expect.objectContaining(agentGap)]) });
-    expect(confirmed.observed.componentGaps).toHaveLength(2);
+    expect(confirmed.observed).toMatchObject({ summary: 'ready', blockerCodes: [],
+      own: { alignment: {
+        capabilityOnlyEmpty: true, componentGaps: expect.arrayContaining([expect.objectContaining(gap), expect.objectContaining(agentGap)]),
+      } } });
+    expect(confirmed.observed.own.alignment.componentGaps).toHaveLength(2);
     expect(confirmed.stderr).not.toContain('platformPackageMissing:');
     expect(confirmed.diagnostics).not.toEqual(expect.arrayContaining([expect.objectContaining({ code: 'platformPackageMissing' })]));
   });
@@ -879,8 +886,9 @@ describe('public status through platform adapters', () => {
       cwd: value.cwd, env: value.env, io: io.io, nativeCliRunner: value.runner,
     })).toBe(0);
     expect(JSON.parse(io.readStdout())).toMatchObject({ schemaVersion: 2, status: 'success', data: { allSatisfied: true, inSync: true,
-      counts: { blocked: 0, pending: 0, unconfirmed: 0, ready: 1 }, inventory: [{ targetResults: [{ content: 'satisfied',
-        deploymentObservations: [{ after: { consumers: [{ load: observeNative ? 'not-observed' : 'unknown' }] } }] }] }] },
+      targetCounts: { unit: 'target', blocked: 0, unconfirmed: 0, ready: 1 }, inventory: [{ targetResults: [{ summary: 'ready',
+        own: { deployments: [{ platformObservation: { after: { consumers: [{ load: observeNative ? 'not-observed' : 'unknown' }] } } }] },
+      }] }] },
       diagnostics: expect.arrayContaining((observeNative ? ['nativeObservationSideEffects', 'opencodePluginLoadFailed']
         : ['opencodeNativeObservationRequired']).map((code) => expect.objectContaining({ code, severity: 'warning',
           subject: { pluginId: 'local/demo', target: 'opencode', scope: 'user' } }))) });
@@ -893,7 +901,8 @@ describe('public status through platform adapters', () => {
         cwd: value.cwd, env: value.env, io: residue.io, nativeCliRunner: value.runner,
       })).toBe(0);
       expect(JSON.parse(residue.readStdout())).toMatchObject({ data: { inventory: [], extraObserved: [{
-        pluginId: 'local/demo', target: 'opencode', deploymentObservations: [{ after: { consumers: [{ load: 'not-observed' }] } }],
+        pluginId: 'local/demo', target: 'opencode',
+        assessment: { deployments: [{ platformObservation: { after: { consumers: [{ load: 'not-observed' }] } } }] },
       }] }, diagnostics: expect.arrayContaining(['nativeObservationSideEffects', 'opencodePluginLoadFailed'].map((code) =>
         expect.objectContaining({ code, severity: 'warning', subject: { pluginId: 'local/demo', target: 'opencode', scope: 'user' } }))) });
     }

@@ -7,8 +7,8 @@ import { render } from 'ink-testing-library';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { inventoryCatalogSourceReferences } from '../../src/utils/catalog-source-references.js';
 import * as pluginConfig from '../../src/utils/plugin-config.js';
-import { prepareRetire, executeRetire, runRetire } from '../../src/recovery/retirement.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { prepareRetire, executeRetire, runRetire } from '../../src/lifecycle/retirement.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { observePreferences, resolvePreferencesPath, writePreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { portableJsonDigest } from '../../src/portable/historical-materialization.js';
@@ -46,6 +46,8 @@ import {
   writeDynamicRoleRenderer,
 } from '../helpers/write-command-fixture.js';
 import { nativeFixtureLayout, nativeRegistrationId } from '../helpers/write-command-cleanup-fixture.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
+import type { CommandResult } from '../../src/output/public-result.js';
 
 describe('five namespaced write commands', () => {
   let defaultNativeRuntime: Awaited<ReturnType<typeof createCodexNativeTestRuntime>>;
@@ -53,6 +55,61 @@ describe('five namespaced write commands', () => {
     installNativeTestDiscovery();
     defaultNativeRuntime = await createCodexNativeTestRuntime(getCurrentSourceTestIsolation());
     await fs.ensureDir(path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, '.git'));
+  });
+
+  // Test Value Gate: actionable retirement recovery identifies each retained path and avoids a known no-progress command.
+  it('advises manual recovery for each retained Portable Skill after retirement', async () => {
+    const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
+    const source = path.join(cwd, 'retirement-portable-source');
+    const skills = ['demo-first', 'demo-second'];
+    for (const skill of skills) {
+      const directory = path.join(source, 'plugins', 'demo', 'skills', skill);
+      await fs.outputFile(path.join(directory, 'SKILL.md'), `---\nname: ${skill}\ndescription: Use ${skill}.\n---\n`);
+      await fs.outputFile(path.join(directory, 'README.md'), `Use ${skill}.\n`);
+    }
+    await createDependencyCatalogSnapshotFixture(source, [
+      { name: 'demo', configureManifest(manifest) {
+        manifest.platforms = ['generic'];
+        manifest.skills = './skills';
+        delete manifest.extensions;
+      } },
+      { name: 'other' },
+    ]);
+    const config = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({ env, expectedDigest: config.digest, config: { schemaVersion: 2,
+      sources: [{ id: 'team', type: 'path', primary: true, path: source }] } });
+    const cli = (...args: string[]) => runCliEntry([...args, '--json'], { cwd, env });
+    const activate = () => cli('source', 'sync', 'team', '--yes');
+    const initial = await activate();
+    expect(initial.exitCode, initial.stdout).toBe(0);
+    const targets = await cli('target', 'set', 'generic');
+    expect(targets.exitCode, targets.stdout).toBe(0);
+    const installed = await cli('plugin', 'install', 'team/demo', '--scope', 'user', '--context', 'user', '--yes');
+    expect(installed.exitCode, installed.stdout).toBe(0);
+
+    await fs.remove(path.join(source, 'plugins', 'demo'));
+    await createDependencyCatalogSnapshotFixture(source, [{ name: 'other' }]);
+    const advanced = await activate();
+    expect(advanced.exitCode, advanced.stdout).toBe(0);
+    const args = ['plugin', 'remove', 'team/demo', '--scope', 'user', '--context', 'user', '--yes'];
+    const paths = skills.map((name) => path.join(env.HOME!, '.agents', 'skills', name));
+    for (const exitCode of [4, 3]) {
+      const result = await cli(...args);
+      expect(result.exitCode, result.stdout).toBe(exitCode);
+      const body = result.parseJsonStdout<CommandResult>();
+      expect.soft(body).toMatchObject({
+        schemaVersion: 2,
+        data: { changes: { requirements: exitCode === 4 ? 'changed' : 'none', outputs: 'none' } },
+        diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'backend-action-unsupported' })]),
+        nextActions: expect.arrayContaining(paths.map((directory) => ({ kind: 'manual', message: expect.stringContaining(JSON.stringify(directory)) }))),
+      });
+      expect.soft(body.nextActions).toHaveLength(paths.length);
+      for (const directory of paths) await expect(fs.pathExists(path.join(directory, 'SKILL.md'))).resolves.toBe(true);
+    }
+    for (const directory of paths) await fs.move(directory, path.join(cwd, 'portable-backup', path.basename(directory)));
+    const cleared = await cli(...args);
+    expect(cleared.exitCode, cleared.stdout).toBe(0);
+    expect(cleared.parseJsonStdout()).toMatchObject({ nextActions: [] });
   });
 
   // Test Value Gate: Active can change even when deployment ownership and
@@ -235,7 +292,7 @@ describe('five namespaced write commands', () => {
       cwd, env, cliVersion: '1.0.0', scope, context: 'user', yes: true,
     }, runtime);
     expect(result.status, JSON.stringify(result)).toBe('success');
-    expect(result.data).toMatchObject({ remainingTargets: [], targetResults: expect.arrayContaining(
+    expect(result.data).toMatchObject({ remainingTargets: [], nodeResults: expect.arrayContaining(
       ['team/demo', 'team/second'].map((pluginId) => expect.objectContaining({ pluginId, scope, target: 'codex',
         deploymentReceipts: expect.arrayContaining([expect.objectContaining({ after: expect.objectContaining({
           package: 'absent', registration: 'absent',
@@ -294,7 +351,6 @@ describe('five namespaced write commands', () => {
           { pluginId: 'official/demo', platforms: ['codex', 'claude'] },
           { pluginId: 'official/other', platforms: ['codex'] },
         ],
-        dependencyScopeOverrides: [],
       });
     }
     const preferencesPath = await resolvePreferencesPath({ scope: 'user', cwd, env: isolation.env });
@@ -347,7 +403,6 @@ describe('five namespaced write commands', () => {
     for (const scope of ['user', 'project'] as const) {
       const state = await readFixtureRequirements({ scope, cwd, env: isolation.env });
       expect(state.roots).toEqual([{ pluginId: 'official/other', platforms: ['codex'] }]);
-      expect(state.dependencyScopeOverrides).toEqual([]);
     }
     expect(await fs.pathExists(resolvePluginConfigStorePath({
       sourceId: 'official', pluginName: 'demo', scope: 'user', cwd, env: isolation.env,
@@ -498,7 +553,6 @@ describe('five namespaced write commands', () => {
         { pluginId: 'official/demo', platforms: ['codex'] },
         { pluginId: 'official/other', platforms: ['codex'] },
       ],
-      dependencyScopeOverrides: [],
     });
     await createNativeDependencyCatalog(sourceRoot, [{ name: 'other' }]);
     await fs.remove(path.join(sourceRoot, 'plugins', 'demo'));
@@ -978,7 +1032,7 @@ describe('five namespaced write commands', () => {
     await addProjectFixtureRoots({ cwd, env: isolation.env, selectors: ['team/demo'] });
     await writeIntentFixture({ cwd, env: isolation.env, scope: 'user' }, {
       schemaVersion: 2, kind: 'aw-plugin-intents',
-      roots: [{ pluginId: 'team/demo', platforms: ['codex'] }], dependencyScopeOverrides: [],
+      roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
     });
     const providerRoot = path.join(cwd, '.agent-workflows', '.local', 'portable', portableJsonDigest('team/demo').slice(7));
     const portableSkill = path.join(cwd, '.agents', 'skills', 'unverified-demo', 'SKILL.md');
@@ -1167,7 +1221,6 @@ describe('five namespaced write commands', () => {
         schemaVersion: 2,
         kind: 'aw-plugin-intents',
         roots: [{ pluginId: 'team/other', platforms: ['codex'] }],
-        dependencyScopeOverrides: [],
       });
       await writePluginConfigStore({
         sourceId: 'team', sourceIdentity, pluginName: 'demo', scope: 'user',
@@ -1242,7 +1295,6 @@ describe('five namespaced write commands', () => {
         schemaVersion: 3,
         kind: 'aw-plugin-intents',
         roots: [],
-        dependencyScopeOverrides: [],
       });
       await expect(readFixtureRequirements(userIntentLocation)).resolves.toMatchObject({
         roots: [{ pluginId: 'team/other', platforms: ['codex'] }],

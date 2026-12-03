@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { receiptDiagnostics, targetReceiptBlockers, nativePath, readInstalled, targetOf, nativePackage, checkSettled, writeGrokFixtureFolderDecisions, runGrokCommand, grokUserRegistration } from './native-platform-public-state.mjs';
+import { receiptDiagnostics, targetReceiptBlockers, nativePath, readInstalled, targetOf, assessmentOf, deploymentEvidence, nativePackage, checkSettled, writeGrokFixtureFolderDecisions, runGrokCommand, grokUserRegistration } from './native-platform-public-state.mjs';
 import { qualifyCatalog, qualifyProjectDependencies } from './native-platform-public-catalog.mjs';
 import { executePublicAw, publicAwNodeLauncher } from './native-platform-public-process.mjs';
 import { readPublicAwStages } from './native-platform-stage-evidence.mjs';
@@ -93,7 +93,7 @@ function targetAvailability(value, platform) {
 export function componentReceiptEvidence(value, command, platform) {
   if (!value) return {};
   const requestedScope = ['plugin.install', 'plugin.remove'].includes(command.command) ? command.scope : undefined;
-  const targets = rows(value.data?.targetResults, 64).filter(target => command.pluginIds?.includes(target?.pluginId)
+  const targets = rows(value.data?.nodeResults, 64).filter(target => command.pluginIds?.includes(target?.pluginId)
     && target.target === platform && ['user', 'project'].includes(target.scope)
     && (!requestedScope || target.scope === requestedScope)).slice(0, 16).map(target => {
     return { pluginId: target.pluginId, target: platform, scope: target.scope,
@@ -290,7 +290,7 @@ function componentProcessEvidence(error, response) {
 
 // Recover only the trust requests actually observed in this isolated Catalog.
 export function grokTrustTargets(value, dependencies, alreadyAuthorized) {
-  const blocked = value.data.targetResults.filter(target => target.blockerCodes.length);
+  const blocked = value.data.nodeResults.filter(target => target.blockerCodes.length);
   const trustReasons = ['nativeTrustRequired', 'dependencyInstallFailed'];
   if (!blocked.length || blocked.some(target => target.target !== 'grok' || target.scope !== 'user' ||
       target.blockerCodes.some(code => !trustReasons.includes(code)) ||
@@ -368,13 +368,14 @@ async function verifyFixture(ctx, result, spec, revision) {
   const id = source + '/' + spec.name;
   const target = targetOf(result, ctx, id);
   const expected = expectedKinds(ctx.platform, spec);
-  const gaps = target.componentGaps ?? [];
+  const assessment = assessmentOf(target);
+  const gaps = assessment?.alignment.componentGaps ?? target.componentGaps ?? [];
   assert.deepEqual(gaps.map(item => item.kind).sort(), spec.kinds.filter(kind => !expected.includes(kind)).sort(), id);
   const installed = [];
   for (const kind of expected) {
     const name = kind === 'skill' ? spec.name + '-skill' : names[kind];
     if (ctx.platform !== 'generic') {
-      const observations = target.deploymentObservations ?? target.deploymentReceipts;
+      const observations = deploymentEvidence(target);
       assert(observations.some(({ after }) => after.components.some(row => row.id === kind + ':' + name && row.presence === 'present')),
         'Native observation missing ' + id + '/' + name);
     }
@@ -400,20 +401,20 @@ async function verifyFixture(ctx, result, spec, revision) {
     assert(gap.requiredFeatures.length > 0, 'Missing capability reason for ' + gap.id);
   }
   if (!expected.length) {
-    assert.equal(target.satisfaction, 'not-applicable');
-    assert.equal(target.installedComponentCount, 0);
+    assert.equal(assessment?.alignment.capabilityOnlyEmpty, true);
+    assert.equal(assessment.deployments.flatMap(unit => unit.installedComponents).filter(item => item.presence === 'present').length, 0);
     assert(!nativePackage(target), 'A clean zero-output install published a package');
   }
   const outcome = { id, installed, skipped: gaps.map(({ id, reasonCode, requiredFeatures }) => ({ id, reasonCode, requiredFeatures })) };
   if (ctx.platform === 'claude' && result.command === 'plugin.status'
     && ['single-agent', 'single-skill'].includes(spec.name)) {
-    const state = target.deploymentObservations.find(({ after }) => after.nativeIdentity?.packageId === spec.name)?.after;
+    const state = deploymentEvidence(target).find(({ after }) => after.nativeIdentity?.packageId === spec.name)?.after;
     const registrationId = state?.nativeIdentity?.registrationId;
     assert(registrationId?.startsWith(spec.name + '@'), id + ': missing native registration identity');
     assert.equal(state.registration, 'present');
     assert.equal(state.ownership, 'aw');
     assert.equal(state.scopeRegistration, 'present');
-    assert.equal(target.content, 'satisfied');
+    assert.equal(target.satisfaction, 'satisfied');
     const { runNativeCli } = await import('../../packages/cli/dist/src/utils/native-cli.js');
     const details = await runNativeCli({ command: 'claude', agentKind: 'claude', args: ['plugin', 'details', registrationId],
       cwd: ctx.scope === 'project' ? ctx.project : ctx.root, env: ctx.env });
