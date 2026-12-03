@@ -285,11 +285,11 @@ describe('test command diagnostics', () => {
     ].join('\n');
     await fs.writeFile(path.join(root, 'nested.test.mjs'), [
       "import { it } from 'vitest';",
-      `import { createExecFileNativeCliRunner } from ${JSON.stringify(nativeUrl)};`,
+      `import { execFileNativeCliRunner } from ${JSON.stringify(nativeUrl)};`,
       'it("waits in a native runner without passing the test signal", async () => {',
       '  const watchdog = setTimeout(() => process.exit(124), 20000);',
       '  try {',
-      `    await createExecFileNativeCliRunner()({ command: process.execPath, args: ['-e', ${JSON.stringify(nestedSource)}], cwd: ${JSON.stringify(root)}, env: process.env });`,
+      `    await execFileNativeCliRunner({ command: process.execPath, args: ['-e', ${JSON.stringify(nestedSource)}], cwd: ${JSON.stringify(root)}, env: process.env });`,
       '  } finally { clearTimeout(watchdog); }',
       '}, 10000);',
     ].join('\n'));

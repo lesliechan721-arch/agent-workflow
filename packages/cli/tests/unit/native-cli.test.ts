@@ -20,7 +20,7 @@ import {
   buildCodexPluginListJsonInvocation,
   buildCodexPluginRemoveInvocation,
   buildCodexProjectPluginListInvocations,
-  createExecFileNativeCliRunner,
+  createExecFileNativeCliRunner as createProcessRunner,
   execFileNativeCliRunner,
   isNativeCliExecutableMissingError,
   isNativeCliTimeoutError,
@@ -32,12 +32,12 @@ import {
   type NativeCliInvocation,
   type NativeCliResult,
 } from '../../src/utils/native-cli.js';
-import {
-  assertProcessTreeInspectionAvailable,
-  observeProcessTree,
-  type ProcessTreeDependencies,
-} from '../../src/utils/process-tree.js';
+import * as processOperations from '../../src/utils/process-tree.js';
 import { TestNativeCliGuardError } from '../helpers/native-guard.js';
+
+type ProcessTreeDependencies = processOperations.ProcessTreeDependencies;
+const { assertProcessTreeInspectionAvailable, observeProcessTree } = processOperations;
+const createExecFileNativeCliRunner = createProcessRunner.bind(undefined, processOperations);
 
 let hostProcessInspectionAvailable = false;
 try {

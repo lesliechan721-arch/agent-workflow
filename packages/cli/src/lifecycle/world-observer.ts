@@ -1033,11 +1033,28 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
             cliVersion: options.cliVersion ?? '0.0.0', catalogOperationContext: demand.catalogOperationContext,
             excludedPluginIds: demand.userProviders?.[agent]?.filter((id) => id !== root.pluginId) }, options.catalogReadScope, options.portableReads);
           options.signal?.throwIfAborted();
-          const activeConfig = root.plugin && demand.preferences.state === 'valid'
-            && resolveActiveConfigPlatforms(root.pluginId, root.plugin.manifest, demand.preferences).includes(agent);
-          target.blockers.push(...portable.blockers.filter((code) => code !== 'previousDeploymentRetained'
+          const plugin = root.plugin;
+          const activeConfig = plugin && demand.preferences.state === 'valid'
+            && resolveActiveConfigPlatforms(root.pluginId, plugin.manifest, demand.preferences).includes(agent);
+          const blockers = portable.blockers.filter((code) => code !== 'previousDeploymentRetained'
             && (activeConfig || !isConfigDiagnostic({ code }))).map((code) => portablePreparationDiagnostic(portable, diagnostic(code),
-            agent as import('../portable/recovery-layout.js').PortableAgent)));
+            agent as import('../portable/recovery-layout.js').PortableAgent));
+          const dependencyConfigBlocked = blockers.some((issue) => isConfigDiagnostic(issue) && issue.subject?.pluginId !== root.pluginId);
+          target.blockers.push(...(dependencyConfigBlocked ? blockers.filter((issue) => !isConfigDiagnostic(issue)) : blockers));
+          // A dependency can fail preparation before the root's own configuration is read.
+          if (plugin && dependencyConfigBlocked) {
+            const subject = { pluginId: root.pluginId, target: agent, scope: options.scope };
+            try {
+              const config = await resolveArtifactRenderConfig({ pluginName: plugin.manifest.name, sourceId: plugin.sourceId ?? root.sourceId,
+                sourceIdentity: plugin.sourceIdentity, logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest,
+                platform: agent, scope: options.scope, cwd: options.context.executionCwd, env: options.context.env,
+                referencePlugins: demand.plugins, catalogReadScope: options.catalogReadScope });
+              target.blockers.push(...configStatusDiagnostics(config.issues).map((issue) => ({ ...issue, subject })));
+            } catch (error) {
+              options.signal?.throwIfAborted();
+              target.blockers.push({ ...configReadDiagnostic(error), subject });
+            }
+          }
           target.intentionalEmpty = portable.intentionalEmpty;
           if (portable.policyNotices?.length) target.reasons = [...target.reasons ?? [], ...portable.policyNotices];
           const gaps = (portable.unmet ?? []).filter((gap) => gap.agent === agent);

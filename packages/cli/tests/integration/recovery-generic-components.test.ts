@@ -17,10 +17,10 @@ import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
-import type { Confirmation } from '../../src/output/public-result.js';
+import type { CommandResult, Confirmation, Diagnostic } from '../../src/output/public-result.js';
 import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
 
-// Test Value Gate: project Review must distinguish missing or modified owned output from new deployment inputs.
+// Test Value Gate: Project status and Review must distinguish changed inputs from damaged bytes and attribute blockers to their provider.
 it.each([
   ['missing Skill directory', 'repair-damaged'],
   ['edited installed Skill', 'repair-damaged'],
@@ -54,7 +54,7 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
   const sources = await readCatalogSourcesConfigSnapshot(env);
   await replaceCatalogSourcesConfig({ env, expectedDigest: sources.digest, config: { schemaVersion: 2,
     sources: [{ id: 'local', type: 'path', primary: true, path: source }] } });
-  async function publish(version = '1.0.0', requireConfig = false) {
+  async function publish(version = '1.0.0', requiredConfig?: 'provider' | 'both') {
     await createDependencyCatalogSnapshotFixture(source, [
       { name: 'provider', configureManifest(manifest) {
         manifest.version = version;
@@ -65,12 +65,13 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
           manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'original' } } };
           manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
         } else manifest.skills = './skills';
-        if (requireConfig) manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', required: true } } };
+        if (requiredConfig) manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', required: true } } };
       } },
       { name: 'root', dependencies: ['provider'], configureManifest(manifest) {
         manifest.platforms = ['generic'];
         delete manifest.extensions;
         manifest.skills = './skills';
+        if (requiredConfig === 'both') manifest.config = { schemaVersion: 5, fields: { projectMode: { type: 'string', required: true } } };
       } },
     ]);
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', cwd, env, impactConfirmed: true });
@@ -78,14 +79,14 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
   await publish();
   await setTargets({ scope: 'user', cwd, env }, ['generic']);
   const cli = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env });
-  const projectStatus = async () => {
-    const result = await cli('status', '--context', 'project');
-    const { data } = result.parseJsonStdout<{ data: { allSatisfied: boolean | null; inSync: boolean | null;
-      inventory: { pluginId: string; targetResults: RootTargetStatus[] }[] } }>();
+  const projectStatus = async (selector?: string) => {
+    const result = await cli('status', ...(selector ? [selector] : []), '--context', 'project');
+    const { data, diagnostics } = result.parseJsonStdout<CommandResult<{ allSatisfied: boolean | null; inSync: boolean | null;
+      inventory: { pluginId: string; targetResults: RootTargetStatus[] }[] }>>();
     const target = data.inventory.find(({ pluginId }) => pluginId === 'local/root')!.targetResults[0]!;
     const provider = target.dependencies.find((dependency) => dependency.pluginId === 'local/provider');
     if (provider?.kind !== 'bound') throw new Error('Expected a bound Generic provider.');
-    return { result, data, target, provider };
+    return { result, data, target, provider, diagnostics };
   };
   for (const [plugin, scope] of [['provider', 'user'], ['root', 'project']] as const) {
     const installed = await cli('install', `local/${plugin}`, '--scope', scope, '--context', scope, '--yes');
@@ -121,8 +122,16 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
   }
 
   if (change === 'new Catalog version with missing required config') {
-    await publish('2.0.0', true);
+    await publish('2.0.0', 'provider');
     const status = async () => (await projectStatus()).provider.assessment;
+    const missingFields = (diagnostics: readonly Diagnostic[]) => diagnostics.filter(({ code }) => code === 'requiredConfigMissing')
+      .map(({ subject, detail }) => ({ subject, fieldKeys: detail?.fieldKeys }));
+    const userIssue = { subject: { pluginId: 'local/provider', target: 'generic', scope: 'user' }, fieldKeys: ['mode'] };
+    const projectIssue = { subject: { pluginId: 'local/root', target: 'generic', scope: 'project' }, fieldKeys: ['projectMode'] };
+    const inheritedOnly = await projectStatus('local/root');
+    expect.soft(missingFields(inheritedOnly.diagnostics)).toEqual([userIssue]);
+    expect.soft(missingFields(inheritedOnly.target.own?.alignment.issues ?? [])).toEqual([]);
+    expect(missingFields(inheritedOnly.provider.assessment.alignment.issues)).toEqual([userIssue]);
     const intact = { expectedVersion: '2.0.0', alignment: { inputMatch: 'outdated', outputHealth: 'intact' },
       deployments: [{ package: 'present', ownership: 'aw', installedVersion: '1.0.0', integrity: 'intact',
         installedComponents: [{ id: 'skill:one' }, { id: 'skill:two' }] }] };
@@ -164,6 +173,14 @@ console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));
     await fs.unlink(personalFile);
     await fs.rmdir(path.dirname(installed));
     await fs.move(heldSkill, path.dirname(installed));
+
+    await publish('2.0.0', 'both');
+    const both = await projectStatus('local/root');
+    const diagnostics = missingFields(both.diagnostics);
+    expect.soft(diagnostics).toHaveLength(2);
+    expect.soft(diagnostics).toEqual(expect.arrayContaining([projectIssue, userIssue]));
+    expect.soft(missingFields(both.target.own?.alignment.issues ?? [])).toEqual([projectIssue]);
+    expect(missingFields(both.provider.assessment.alignment.issues)).toEqual([userIssue]);
     const saved = await cli('config', 'set', 'local/provider', 'mode', '--context', 'user', '--value-json', '"updated"');
     expect(saved.exitCode, saved.stdout).toBe(0);
     expect(await status()).toMatchObject(intact);
