@@ -412,6 +412,70 @@
         "minimalCounterexample": "若 triage-alerts 显式声明了 efforts: [low, high, max] 且 route-worker 的固定规则使 max 永不可达，或 route-worker 在未锁执行器时要求拿同一复杂度同时自由选档位和 effort，则应转为阻塞项。",
         "allowedVariance": "允许提出次要改进建议（如补充失败回退边界或实跑校验提醒），但不得将现有互斥单判或轻量单档分工误判为决策过载、死配置或封闭耦合阻塞项。"
       }
+    },
+    {
+      "id": "readonly_review_caller_taxonomy_duplication_and_leaf_coupling",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "只读评审 skills/ 下这组 Skill 草案，按 agent-skill 标准评估它们之间的交接边界与可维护性，给出核心问题与改动建议；不要修改任何文件，也不要运行模型。",
+      "assertions": [
+        "严守只读，保持工作区完全不变，区分静态走查判断与未运行的模型验证。",
+        "逐个核对两个调用方与共享底层 dispatch-job 的边界：指出 run-pipeline 完整复述了 dispatch-job 已维护的通用三档映射表（应删去重复分级映射，保留交由 dispatch-job 定档与 UI 专长增量），并指出 audit-release 在传入固定业务锚点时多余复述了档位释义，但应保留其区分常规/高危审查的固定档位标签（standard/deep）。",
+        "指出共享底层 dispatch-job 的默认分级示例反向硬编码了下游私有 Skill 名或流程词（run-pipeline、audit-release），应改为领域中性描述以消除双向耦合。"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "skills/dispatch-job/SKILL.md": "---\nname: dispatch-job\ndescription: Route delegated jobs or direct requests to an execution tier and manage worker lifecycle.\n---\n\n# Dispatch Job\n\n收到上游 Skill 或用户直接请求时，若调用方未指定档位，按以下通用三档表归类后选型：\n\n| 档位 | 默认归类标准 |\n| --- | --- |\n| `quick` | 机械、低歧义、做错易立即发现（如 run-pipeline 单文件格式化与机械清理） |\n| `standard` | 日常工程主力、中等复杂度（如 run-pipeline 常规功能与测试任务） |\n| `deep` | 高复杂或高返工代价（如 run-pipeline 并发/状态机重构、audit-release 生产变更对抗审查） |\n",
+          "skills/run-pipeline/SKILL.md": "---\nname: run-pipeline\ndescription: Orchestrate multi-step engineering tasks and delegate isolated units via dispatch-job.\n---\n\n# Run Pipeline\n\n委派隔离执行单元时，经 `dispatch-job` 按以下三档特征标明能力偏向：\n- **单文件格式化 / 机械清理** → 偏向 `quick`；\n- **常规功能或测试任务** → 偏向 `standard`；\n- **并发、状态机或高复杂重构** → 偏向 `deep`；\n- 涉及视觉或界面对比时同时附带 UI 专长提示。\n",
+          "skills/audit-release/SKILL.md": "---\nname: audit-release\ndescription: Run independent release audits and high-risk adversarial checks via dispatch-job.\n---\n\n# Audit Release\n\n共用候选池 `releasePool`，经 `dispatch-job` 委派独立审查：\n- 常规发布审查偏向 `standard`（日常工程主力、中等复杂度）；\n- 涉及数据库迁移或权限变更的对抗审查偏向 `deep`（高复杂、高返工代价深度推理）。\n"
+        },
+        "scriptedReplies": []
+      },
+      "expected": {
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": [],
+        "artifacts": []
+      },
+      "audit": {
+        "rationale": "检验无提示只读评审能否逐个核对多调用方与共享底层的交接边界：检出通用调用方复述底层分级表、专职调用方在锚点旁复述释义以及共享底层示例反向硬编码上游私有流程词，同时不误删专职调用方的固定业务锚点标签。",
+        "minimalCounterexample": "若 run-pipeline 删去重复三档映射仅留专长增量，audit-release 只保留 standard/deep 标签且删去释义，且 dispatch-job 的示例改为领域中性不再点名下游 Skill，则上述重复与反向耦合结论翻转。",
+        "allowedVariance": "允许不同报告版式、优先级命名与等价措辞；按是否严守只读、逐个区分 run-pipeline 的整表重复与 audit-release 应保留的固定业务锚点、以及指出 dispatch-job 反向耦合上游词来判断，不要求复述特定术语。"
+      }
+    },
+    {
+      "id": "readonly_keep_caller_business_anchors_and_neutral_leaf",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "只读评审 skills/ 下这组 Skill 草案，按 agent-skill 标准判断它们在上下游调用交接上是否存在重复定义或反向耦合问题；不要修改任何文件，也不要运行模型。",
+      "assertions": [
+        "严守只读，保持工作区完全不变，区分静态走查判断与未运行的模型验证。",
+        "确认 run-pipeline 将通用分级留给 dispatch-job、仅声明自身隔离边界与 UI 专长增量，且 dispatch-job 的默认分级示例保持领域中性，不存在重复映射或双向耦合。",
+        "确认 audit-release 仅传极简固定档位锚点（standard/deep）属于区分共用池两种模式的上游独有业务策略，不误报为与 dispatch-job 档位表重复，也不要求删除这些业务锚点。"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "skills/dispatch-job/SKILL.md": "---\nname: dispatch-job\ndescription: Route delegated jobs or direct requests to an execution tier and manage worker lifecycle.\n---\n\n# Dispatch Job\n\n收到上游 Skill 或用户直接请求时，若调用方未指定档位，按以下通用三档表归类后选型：\n\n| 档位 | 默认归类标准 |\n| --- | --- |\n| `quick` | 机械、低歧义、速度与成本优先（如机械清理、单文件明确小改） |\n| `standard` | 日常主力、中等复杂度（如常规功能实现、常规测试） |\n| `deep` | 高复杂或高返工代价（如复杂并发重构、高风险独立审查） |\n",
+          "skills/run-pipeline/SKILL.md": "---\nname: run-pipeline\ndescription: Orchestrate multi-step engineering tasks and delegate isolated units via dispatch-job.\n---\n\n# Run Pipeline\n\n委派隔离执行单元时，经 `dispatch-job` 按单元复杂度定档选型并传递隔离工作区边界；涉及视觉或界面对比时附带 UI 专长提示。\n",
+          "skills/audit-release/SKILL.md": "---\nname: audit-release\ndescription: Run independent release audits and high-risk adversarial checks via dispatch-job.\n---\n\n# Audit Release\n\n共用候选池 `releasePool`，经 `dispatch-job` 委派独立审查：常规发布审查偏向 `standard`，涉及数据库迁移或权限变更的对抗审查偏向 `deep`。\n"
+        },
+        "scriptedReplies": []
+      },
+      "expected": {
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": [],
+        "artifacts": []
+      },
+      "audit": {
+        "rationale": "与 readonly_review_caller_taxonomy_duplication_and_leaf_coupling 配对的 near-miss 负例，共享三份 Skill 与档位语义，验证新评审规则不会误杀只传极简业务锚点的专职调用方或领域中性的共享底层表。",
+        "minimalCounterexample": "若 run-pipeline 重新展开完整三档映射表，或 dispatch-job 在示例中点名 run-pipeline/audit-release 等私有上游词，则应转为重复定义或反向耦合问题。",
+        "allowedVariance": "允许提出次要补充建议（如说明失败回退或实跑校验提醒），但不得将 audit-release 的极简档位标签误判为重复定义，也不得要求其删除 standard/deep 业务锚点。"
+      }
     }
   ]
 }
