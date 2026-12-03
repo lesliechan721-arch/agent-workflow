@@ -229,11 +229,11 @@ Codex 优化的主要门禁是确定性计数，不是 500ms fake runner 断言�
 pnpm perf:compare --base . --candidate ../candidate --rounds 5 --fail-on-regression --json-out comparison.json
 ```
 
-默认运行 16 项负载，覆盖 Generic 跨作用域依赖图、混合目标及真实 CLI 子进程。用 `pnpm perf:compare --help` 查看名称，或用 `--workloads status-project,cli-cold-start-version` 只运行指定项。默认允许未提交改动，报告会记录两侧的 Git HEAD、变更文件数、构建代次和 CLI 入口 SHA-256。夹具、HOME 和配置目录由每个 worker 的临时沙箱持有，原生客户端由 fake runner 提供。
+默认运行 16 项负载，覆盖 Generic 跨作用域依赖图、混合目标及真实 CLI 子进程。用 `pnpm perf:compare --help` 查看名称，或用 `--workloads status-project,cli-cold-start-version` 只运行指定项。默认允许未提交改动，报告会记录两侧的 Git HEAD、变更文件数、构建代次、构建输出摘要（`buildOutputDigest`）、CLI 入口 SHA-256 以及宿主机负载均值（`loadAvg`）。夹具模板在各臂预热阶段按固定临时路径构建一次并快照，后续每轮与变更型负载间按需原子还原到相同路径以兼顾速度与零状态污染；HOME、配置目录与原生 fake runner 均隔离在临时沙箱内，结束或中断后整体清理。
 
-每侧先预热一次并丢弃结果，随后每轮各测一次，顺序交替为 A/B、B/A。计时包含墙钟和进程 CPU，文件操作、原生调用数及冷启动模块数在计时后单独采集。业务回执或预期落盘检查失败时，命令退出非零并报告失败工作负载。
+每侧先执行一次轻量预热（同时生成该臂快照模板并预热页缓存，结果丢弃），随后每轮各起独立 worker 采样一次，顺序交替为 A/B、B/A。计时包含墙钟和进程 CPU，文件操作、原生调用数及冷启动模块数在计时后单独采集。业务回执或预期落盘检查失败时，命令退出非零并报告失败工作负载。
 
-默认在墙钟中位数变化超过 10% 且绝对变化至少 5 ms 时区分快慢。两侧样本范围重叠时记为 `inconclusive`，未达到双阈值时记为 `same`。可用 `--max-wall-regression-pct` 和 `--min-wall-delta-ms` 调整。启用 `--fail-on-regression` 后，墙钟判为 `slower` 或任一确定性计数上升都会返回 1。JSON 保留原始样本、分项计数和回归原因，便于复核。
+默认在墙钟中位数变化超过 10% 且绝对变化至少 5 ms 时进一步检验分布分离：少于 4 轮要求区间零重叠；4 轮及以上采用精确双尾 Mann-Whitney U 检验（`p <= 0.02`），5 轮及以上同时允许剔除单个超出 Tukey 上围栏（且 `> 1.15×中位数`）的极端上尾毛刺后若其余样本严格分离仍可定性快慢，否则记为 `inconclusive`；未达到双阈值记为 `same`。可用 `--max-wall-regression-pct` 和 `--min-wall-delta-ms` 调整。启用 `--fail-on-regression` 后，墙钟判为 `slower` 或任一确定性计数上升都会返回 1。JSON 保留原始样本、统计量、分项计数和回归原因，便于复核。
 
 ## Test Isolation
 

@@ -1,7 +1,10 @@
 import {
+  FORBIDDEN_STARTUP_SUBSYSTEMS,
   probeCliStartupModules as collectStartupModules,
   withSandboxFsProbe as collectSandboxFsWork,
 } from '../../../../scripts/perf/workload-probe.mjs';
+
+export { FORBIDDEN_STARTUP_SUBSYSTEMS };
 
 export interface ScopedFsWork {
   readonly total: number;

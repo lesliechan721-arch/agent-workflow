@@ -5,7 +5,7 @@ import path from 'node:path';
 const result = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
 
 /** Simulate the client interface while AW builds, registers, and inspects its real outputs. */
-export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot, env, importCli, countCalls }) {
+export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot, env, importCli, countCalls, initialState }) {
   const {
     applyCodexConfigTransactionFile,
     readCodexConfigFile,
@@ -20,6 +20,7 @@ export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot
   };
   const adapters = ['codex', 'opencode'].map(getAgentPluginAdapter);
   const clients = {};
+  await mkdir(binRoot, { recursive: true });
   for (const name of ['codex', 'opencode']) {
     const executable = path.join(binRoot, process.platform === 'win32' ? `${name}.exe` : name);
     await writeFile(executable, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -28,8 +29,8 @@ export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot
 
   const userConfig = path.join(env.CODEX_HOME, 'config.toml');
   const projectConfig = path.join(projectRoot, '.codex', 'config.toml');
-  const marketplaces = new Map();
-  const registered = new Map();
+  const marketplaces = new Map(initialState?.marketplaces ?? []);
+  const registered = new Map(initialState?.registered ?? []);
   let runnerCalls = 0;
   let systemDiscoveryCalls = 0;
   let listCalls = {};
@@ -135,6 +136,10 @@ export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot
       }
       throw new Error('The Codex fixture has no registered marketplace.');
     },
+    exportState: () => ({
+      marketplaces: [...marketplaces.entries()],
+      registered: [...registered.entries()],
+    }),
     reset() {
       runnerCalls = 0;
       systemDiscoveryCalls = 0;

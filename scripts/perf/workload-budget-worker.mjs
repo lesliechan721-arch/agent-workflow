@@ -1,7 +1,12 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { createWorkloadFixture } from './workload-fixture.mjs';
+import {
+  fixtureVariantForWorkload,
+  openRestoredWorkloadFixture,
+  prepareFixtureTemplates,
+  workloadMutatesFixture,
+} from './workload-fixture.mjs';
 import { withSandboxFsProbe } from './workload-probe.mjs';
 
 function projectWork(projectRoot, fs, byPath) {
@@ -16,15 +21,35 @@ function projectWork(projectRoot, fs, byPath) {
 }
 
 const [repoRoot, sandboxRoot, reportPath, ...workloads] = process.argv.slice(2);
+const liveRoot = path.join(sandboxRoot, 'mixed-live');
+const templatesRoot = path.join(sandboxRoot, 'mixed-templates');
+const includeV2 = workloads.some((name) => fixtureVariantForWorkload(name) === 'v2');
+await prepareFixtureTemplates({
+  repoRoot, liveRoot, templatesRoot, mixed: true, includeV2, observeFanout: true,
+});
+
 const cases = {};
+let fixture = null;
+let currentVariant = null;
+let dirty = false;
 for (const name of workloads) {
   try {
-    const workloadRoot = path.join(sandboxRoot, name);
-    const fixture = await createWorkloadFixture({
-      repoRoot, sandboxRoot: workloadRoot, mixed: true, observeFanout: true, countNativeCalls: true,
-    });
+    const neededVariant = fixtureVariantForWorkload(name);
+    if (!fixture || dirty || currentVariant !== neededVariant) {
+      fixture = await openRestoredWorkloadFixture({
+        repoRoot,
+        liveRoot,
+        templatesRoot,
+        variant: neededVariant,
+        mixed: true,
+        observeFanout: true,
+        countNativeCalls: true,
+      });
+      currentVariant = neededVariant;
+      dirty = false;
+    }
     await fixture.prepare(name);
-    const { result, fs, byPath } = await withSandboxFsProbe(workloadRoot, () => fixture.run(name), {
+    const { result, fs, byPath } = await withSandboxFsProbe(fixture.sandboxRoot, () => fixture.run(name), {
       workspaceRoot: repoRoot,
       includePaths: true,
     });
@@ -37,6 +62,7 @@ for (const name of workloads) {
       fanoutProviderInvocations: fixture.getFanoutProviderInvocations(),
     };
     await fixture.verify(name, result);
+    if (workloadMutatesFixture(name)) dirty = true;
   } catch (cause) {
     throw new Error(`Mixed workload ${name} failed.`, { cause });
   }

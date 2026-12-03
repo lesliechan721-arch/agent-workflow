@@ -11,7 +11,12 @@ let fixtureRoot;
 let arm;
 let candidateArm;
 let gitHead;
-const build = { buildFresh: true, buildGenerationId: 'test-build', cliEntrySha256: 'a'.repeat(64) };
+const build = {
+  buildFresh: true,
+  buildGenerationId: 'test-build',
+  buildOutputDigest: 'b'.repeat(64),
+  cliEntrySha256: 'a'.repeat(64),
+};
 const defaultWorkload = 'status-project';
 
 before(async () => {
@@ -52,6 +57,7 @@ function cliArgs(...options) {
 function fixture(runWorker) {
   const invocations = [];
   const sandboxes = new Set();
+  const armRoots = new Map();
   const logs = [];
   const dependencies = {
     env: {
@@ -66,11 +72,21 @@ function fixture(runWorker) {
     log: (line) => logs.push(line),
     runProcessTree: async (invocation) => {
       const input = JSON.parse(invocation.args[1]);
-      assert.equal(input.repoRoot, invocation.label.startsWith('A ') ? arm : candidateArm);
+      const armKey = invocation.label.startsWith('A ') ? 'A' : 'B';
+      assert.equal(input.repoRoot, armKey === 'A' ? arm : candidateArm);
       assert.equal(invocation.cwd, input.sandboxRoot);
       assert.ok(await fs.stat(input.sandboxRoot));
       assert.equal(sandboxes.has(input.sandboxRoot), false);
       sandboxes.add(input.sandboxRoot);
+      assert.equal(typeof input.armRoot, 'string');
+      if (armRoots.has(armKey)) {
+        assert.equal(input.armRoot, armRoots.get(armKey));
+      } else {
+        armRoots.set(armKey, input.armRoot);
+      }
+      if (armRoots.size === 2) {
+        assert.notEqual(armRoots.get('A'), armRoots.get('B'));
+      }
       for (const key of ['HOME', 'AW_HOME', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'TMPDIR']) {
         assert.ok(invocation.env[key].startsWith(`${input.sandboxRoot}${path.sep}`), key);
       }
@@ -85,15 +101,19 @@ function fixture(runWorker) {
         : { exitCode: 0, stdout: JSON.stringify(result) };
     },
   };
-  return { dependencies, invocations, sandboxes, logs };
+  return { dependencies, invocations, sandboxes, armRoots, logs };
 }
 
 function measurements(input, wallMs = 100) {
+  if (input.mode === 'warmup') return { warmed: [input.workloads[0]] };
   return { [defaultWorkload]: input.mode === 'timing' ? { wallMs, cpuMs: wallMs / 2 } : fsTelemetry() };
 }
 
-async function assertRemoved(sandboxes) {
+async function assertRemoved(sandboxes, armRoots) {
   for (const sandbox of sandboxes) await assert.rejects(fs.stat(sandbox), { code: 'ENOENT' });
+  if (armRoots) {
+    for (const root of armRoots.values()) await assert.rejects(fs.stat(root), { code: 'ENOENT' });
+  }
 }
 
 test('rejects an invalid worker result and stops before starting another sample or writing a report', async () => {
@@ -127,17 +147,20 @@ test('drops warmups, alternates arm order, and preserves noisy samples in the re
   assert.deepEqual(run.invocations.map(({ label }) => label.split(' ')[0]),
     ['A', 'B', 'A', 'B', 'B', 'A', 'A', 'B', 'A', 'B']);
   assert.deepEqual(run.invocations.map(({ args }) => JSON.parse(args[1]).mode), [
-    'timing', 'timing', 'timing', 'timing', 'timing', 'timing', 'timing', 'timing', 'telemetry', 'telemetry',
+    'warmup', 'warmup', 'timing', 'timing', 'timing', 'timing', 'timing', 'timing', 'telemetry', 'telemetry',
   ]);
   const raw = await fs.readFile(jsonOut, 'utf8');
   const report = JSON.parse(raw);
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.kind, 'aw-perf-worktree-comparison');
+  assert.equal(Array.isArray(report.environment.loadAvg), true);
+  assert.equal(report.environment.loadAvg.length, 3);
   assert.equal(report.arms.base.gitHead, gitHead);
   assert.equal(report.arms.base.gitDirtyCount, 1);
   assert.equal(report.arms.candidate.gitHead, gitHead);
   assert.equal(report.arms.candidate.gitDirtyCount, 0);
   assert.equal(report.arms.base.buildGenerationId, build.buildGenerationId);
+  assert.equal(report.arms.base.buildOutputDigest, build.buildOutputDigest);
   assert.deepEqual(report.config.schedule, ['A', 'B', 'B', 'A', 'A', 'B']);
   assert.equal(report.overallVerdict, 'inconclusive');
   assert.equal(report.hasRegression, false);
@@ -153,7 +176,8 @@ test('drops warmups, alternates arm order, and preserves noisy samples in the re
   assert.deepEqual(workload.samples.candidate.map(({ wallMs }) => wallMs), [105, 140, 150]);
   assert.equal(raw.includes('ambient-'), false);
   for (const sandbox of run.sandboxes) assert.equal(raw.includes(sandbox), false);
-  await assertRemoved(run.sandboxes);
+  for (const root of run.armRoots.values()) assert.equal(raw.includes(root), false);
+  await assertRemoved(run.sandboxes, run.armRoots);
 });
 
 test('rejects an invalid option before examining build metadata', async () => {
@@ -190,10 +214,13 @@ test('applies the percentage and absolute thresholds to separated timing ranges'
     'sync-single-noop': [20, 25],
     'sync-single-upgrade': [20, 15],
   };
-  const run = fixture(({ workloads, mode }, { label }) => Object.fromEntries(workloads.map((name) => {
-    const wallMs = timings[name][label.startsWith('A ') ? 0 : 1];
-    return [name, mode === 'timing' ? { wallMs, cpuMs: wallMs / 3 } : fsTelemetry()];
-  })));
+  const run = fixture(({ workloads, mode }, { label }) => {
+    if (mode === 'warmup') return { warmed: [workloads[0]] };
+    return Object.fromEntries(workloads.map((name) => {
+      const wallMs = timings[name][label.startsWith('A ') ? 0 : 1];
+      return [name, mode === 'timing' ? { wallMs, cpuMs: wallMs / 3 } : fsTelemetry()];
+    }));
+  });
   const jsonOut = path.join(fixtureRoot, 'thresholds.json');
   assert.equal(await runComparison(cliArgs('--rounds', '1', '--workloads', Object.keys(timings).join(','),
     '--json-out', jsonOut, '--fail-on-regression'), run.dependencies), 1);
@@ -206,7 +233,8 @@ test('applies the percentage and absolute thresholds to separated timing ranges'
 
 test('treats individual FS growth and other deterministic count growth as regressions even with faster timing', async () => {
   const targets = ['native-status-project', 'cli-cold-start-version'];
-  const run = fixture(({ mode }, { label }) => {
+  const run = fixture(({ mode, workloads }, { label }) => {
+    if (mode === 'warmup') return { warmed: [workloads[0]] };
     const base = label.startsWith('A ');
     if (mode === 'timing') {
       return Object.fromEntries(targets.map((name) => [name, { wallMs: base ? 20 : 15, cpuMs: 10 }]));
@@ -237,19 +265,70 @@ test('treats individual FS growth and other deterministic count growth as regres
 });
 
 test('stops at missing FS telemetry instead of comparing the partial workload data', async () => {
-  const run = fixture((input) => input.mode === 'timing' ? measurements(input) : { [defaultWorkload]: {} });
+  const run = fixture((input) => input.mode === 'telemetry' ? { [defaultWorkload]: {} } : measurements(input));
   await assert.rejects(runComparison(cliArgs('--rounds', '1'), run.dependencies), /FS telemetry/u);
   assert.equal(run.invocations.length, 5);
   assert.deepEqual(run.logs, []);
-  await assertRemoved(run.sandboxes);
+  await assertRemoved(run.sandboxes, run.armRoots);
 });
 
-test('passes abort and force signals into the process tree and removes its sandbox after cleanup', async () => {
+test('catches real pure-CPU regressions despite a single base tail spike while keeping noisy overlaps inconclusive', async () => {
+  const workloads = ['config-set-apply', 'status-exact-solo', 'status-project'];
+  const samplesByArm = {
+    A: {
+      // Single extreme upper-tail OS spike (1200 ms) vs +34.6% slower candidate -> slower
+      'config-set-apply': [500, 510, 520, 530, 1200],
+      // Realistic loaded A/A noise with multiple overlapping samples -> inconclusive
+      'status-exact-solo': [34.2, 34.3, 34.6, 36.6, 39.4],
+      // Single minor rank overlap (U = 1, two-sided p = 0.0159 <= 0.02) -> slower
+      'status-project': [100, 101, 102, 103, 120],
+    },
+    B: {
+      'config-set-apply': [680, 690, 700, 710, 720],
+      'status-exact-solo': [35.3, 39.7, 40.8, 83.2, 266.9],
+      'status-project': [118, 121, 122, 123, 125],
+    },
+  };
+  const cursor = { A: 0, B: 0 };
+  const run = fixture(({ mode }, { label }) => {
+    if (mode === 'warmup') return { warmed: [workloads[0]] };
+    if (mode === 'telemetry') {
+      return Object.fromEntries(workloads.map((name) => [name, fsTelemetry()]));
+    }
+    const armKey = label.startsWith('A ') ? 'A' : 'B';
+    const index = cursor[armKey];
+    cursor[armKey] += 1;
+    return Object.fromEntries(workloads.map((name) => {
+      const wallMs = samplesByArm[armKey][name][index];
+      return [name, { wallMs, cpuMs: wallMs * 0.9 }];
+    }));
+  });
+  const jsonOut = path.join(fixtureRoot, 'outlier-verdicts.json');
+  const exitCode = await runComparison(
+    cliArgs('--rounds', '5', '--workloads', workloads.join(','), '--json-out', jsonOut, '--fail-on-regression'),
+    run.dependencies,
+  );
+  assert.equal(exitCode, 1);
+  const report = JSON.parse(await fs.readFile(jsonOut, 'utf8'));
+  const verdicts = Object.fromEntries(report.workloads.map(({ name, verdict }) => [name, verdict]));
+  assert.deepEqual(verdicts, {
+    'config-set-apply': 'slower',
+    'status-exact-solo': 'inconclusive',
+    'status-project': 'slower',
+  });
+  assert.equal(report.workloads[2].stats.mannWhitneyU, 1);
+  assert.ok(report.workloads[2].stats.pValue <= 0.02);
+  await assertRemoved(run.sandboxes, run.armRoots);
+});
+
+test('passes abort and force signals into the process tree and removes its sandbox and arm templates after cleanup', async () => {
   const controller = new AbortController();
   const forceController = new AbortController();
   const interruption = new Error('fixture interruption');
-  const run = fixture(async ({ sandboxRoot }, { signal, forceSignal }) => {
+  const run = fixture(async ({ sandboxRoot, armRoot }, { signal, forceSignal }) => {
     assert.equal(forceSignal, forceController.signal);
+    await fs.mkdir(path.join(armRoot, 'templates'), { recursive: true });
+    await fs.writeFile(path.join(armRoot, 'templates', 'marker'), 'clean me');
     const aborted = new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
     controller.abort(interruption);
     await aborted;
@@ -260,5 +339,5 @@ test('passes abort and force signals into the process tree and removes its sandb
     ...run.dependencies, signal: controller.signal, forceSignal: forceController.signal,
   }), interruption);
   assert.equal(run.invocations.length, 1);
-  await assertRemoved(run.sandboxes);
+  await assertRemoved(run.sandboxes, run.armRoots);
 });

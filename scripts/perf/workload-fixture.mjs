@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -12,6 +12,28 @@ const shortName = (name) => name.replace(/^(?:cli|native)-/u, '');
 const plugins = { leaf: [], util: [], mid: ['leaf'], app: ['mid', 'util'], solo: [], cfg: [] };
 const projectRoots = ['app', 'solo', 'cfg'];
 const userRoots = ['leaf', 'util'];
+const mutatingWorkloads = new Set(['sync-single-noop', 'sync-single-upgrade', 'config-set-apply']);
+
+export function fixtureVariantForWorkload(name) {
+  return shortName(name) === 'sync-single-upgrade' ? 'v2' : 'v1';
+}
+
+export function workloadMutatesFixture(name) {
+  return mutatingWorkloads.has(shortName(name));
+}
+
+async function replaceDirectory(sourceDir, destinationDir) {
+  await rm(destinationDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  await mkdir(path.dirname(destinationDir), { recursive: true });
+  await cp(sourceDir, destinationDir, { recursive: true, verbatimSymlinks: true });
+}
+
+async function canonicalTargetPath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const parent = path.dirname(resolved);
+  await mkdir(parent, { recursive: true });
+  return path.join(await realpath(parent), path.basename(resolved));
+}
 const configRenderer = (name) => `
 import { readFile } from 'node:fs/promises';
 const { config, allowedOutputKinds } = JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
@@ -120,27 +142,21 @@ function assertWorkloadReceipt(name, receipt, mixed) {
   throw new Error(`Unknown performance workload: ${name}`);
 }
 
-export async function createWorkloadFixture({
-  repoRoot, sandboxRoot, mixed, observeFanout = false, countNativeCalls = false,
+async function attachWorkloadFixture({
+  repoRoot,
+  sandboxRoot,
+  mixed,
+  observeFanout = false,
+  countNativeCalls = false,
+  initialNativeState,
+  initialCatalogVersion,
 }) {
-  await mkdir(sandboxRoot, { recursive: true });
-  sandboxRoot = await realpath(sandboxRoot);
   const projectRoot = path.join(sandboxRoot, 'project');
   const binRoot = path.join(sandboxRoot, 'bin');
   const workspaceRoot = path.join(sandboxRoot, 'catalog-workspace');
   const env = fixtureEnvironment(sandboxRoot, binRoot);
   const targets = targetsFor(mixed);
   const importCli = (file) => import(pathToFileURL(path.resolve(repoRoot, 'packages', 'cli', 'dist', 'src', file)).href);
-  await Promise.all([env.HOME, env.TMP, env.AW_HOME, binRoot, workspaceRoot, projectRoot]
-    .map((dir) => mkdir(dir, { recursive: true })));
-  execFileSync('git', ['-c', 'init.templateDir=', 'init', '--quiet', projectRoot], {
-    env: { ...env, PATH: process.env.PATH }, windowsHide: true,
-  });
-  if (process.platform !== 'win32') {
-    // The CLI audits renderer subprocesses with ps. Expose that system tool
-    // without inheriting a PATH that could discover the user's clients.
-    await symlink(process.platform === 'darwin' ? '/bin/ps' : '/usr/bin/ps', path.join(binRoot, 'ps'));
-  }
 
   const [
     { runCatalogInitCommand, runCatalogBuildCommand },
@@ -177,17 +193,17 @@ export async function createWorkloadFixture({
     }
   }
 
-  const native = mixed ? await createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot, env, importCli, countCalls: countNativeCalls }) : null;
+  const native = mixed
+    ? await createPerfNativeRunner({
+      binRoot, sandboxRoot, projectRoot, env, importCli, countCalls: countNativeCalls, initialState: initialNativeState,
+    })
+    : null;
   const commandInput = native ? { nativeCliRunner: native.run } : {};
   const withClientDiscovery = (action) => native ? native.withDiscovery(action) : action();
   const { version: cliVersion } = JSON.parse(await readFile(path.join(repoRoot, 'packages/cli/package.json'), 'utf8'));
   const request = { cwd: projectRoot, env, cliVersion, context: 'project', yes: true };
   const io = { stdout() {}, stderr() {} };
   const workspace = { workspaceRoot, workspaceRootResolvedFrom: 'explicit', io };
-  await runCatalogInitCommand({
-    ...workspace, ownerName: 'AW Performance', ownerUrl: 'https://example.invalid/perf',
-    displayName: 'AW Performance', catalogVersion: '1.0.0',
-  });
 
   async function writeSourcePlugin(name, version) {
     const root = path.join(workspaceRoot, 'plugins', name);
@@ -218,7 +234,8 @@ export async function createWorkloadFixture({
     }
     await writeFile(path.join(root, '.agents-plugin', 'plugin.json'), JSON.stringify(manifest));
   }
-  let catalogVersion;
+
+  let catalogVersion = initialCatalogVersion;
   async function publishSoloVersion(version) {
     await writeSourcePlugin('solo', version);
     const { outputRoot } = await runCatalogBuildCommand({ ...workspace, force: true });
@@ -234,14 +251,7 @@ export async function createWorkloadFixture({
     assert(result.active, 'Performance fixture did not activate its Catalog snapshot.');
     catalogVersion = version;
   }
-  await Promise.all(Object.keys(plugins).filter((name) => name !== 'solo')
-    .map((name) => writeSourcePlugin(name, '1.0.0')));
-  await observeProviders(() => publishSoloVersion('1.0.0'));
-  if (observeFanout) assert(fanoutProviderInvocations > 0, 'The Catalog provider probe did not see the initial source sync.');
 
-  await writePreferences({ scope: 'user', cwd: projectRoot, env }, {
-    schemaVersion: 2, kind: 'aw-deployment-preferences', targets, exclusions: [],
-  });
   async function install(names, scope) {
     const result = await withClientDiscovery(() => runPublicLifecycle('install', names.map(pluginId), {
       ...request, context: scope, scope,
@@ -249,8 +259,6 @@ export async function createWorkloadFixture({
     assertSuccess(`Fixture install ${scope} ${names.join(',')}`, result, 'plugin.install');
     assert(result.data.allSatisfied && result.data.inSync, 'Fixture install did not reach a healthy state.');
   }
-  await install(userRoots, 'user');
-  await install(projectRoots, 'project');
 
   const genericSkill = (name, scope = 'project') =>
     path.join(scope === 'user' ? env.HOME : projectRoot, '.agents', 'skills', name, 'SKILL.md');
@@ -276,14 +284,6 @@ export async function createWorkloadFixture({
     assert((await readFile(file, 'utf8')).includes(`Mode: ${mode}`), `Unexpected applied configuration in ${file}`);
     await checkSkill('cfg', 'Version: 1.0.0');
   }
-  for (const name of userRoots) {
-    await checkSkill(name, 'Version: 1.0.0', 'user');
-    await assert.rejects(readFile(genericSkill(name)), { code: 'ENOENT' });
-  }
-  for (const name of ['app', 'mid', 'solo']) {
-    await checkSkill(name, 'Version: 1.0.0', 'project');
-  }
-  await checkConfigurationOutputs('initial');
 
   let configMode = 'initial';
   let configFile;
@@ -368,10 +368,104 @@ export async function createWorkloadFixture({
   }
 
   return {
-    prepare, run, verify, projectRoot, env,
+    prepare, run, verify, projectRoot, env, sandboxRoot,
+    publishSoloVersion,
+    exportNativeState: () => native?.exportState() ?? null,
     getNativeRunnerCalls: () => native?.getRunnerCalls() ?? 0,
     getNativeSystemDiscoveryCalls: () => native?.getSystemDiscoveryCalls() ?? 0,
     getNativeListCalls: () => native?.getListCalls() ?? {},
     getFanoutProviderInvocations: () => fanoutProviderInvocations,
+    async initializeDisk() {
+      await Promise.all([env.HOME, env.TMP, env.AW_HOME, binRoot, workspaceRoot, projectRoot]
+        .map((dir) => mkdir(dir, { recursive: true })));
+      execFileSync('git', ['-c', 'init.templateDir=', 'init', '--quiet', projectRoot], {
+        env: { ...env, PATH: process.env.PATH }, windowsHide: true,
+      });
+      if (process.platform !== 'win32') {
+        // The CLI audits renderer subprocesses with ps. Expose that system tool
+        // without inheriting a PATH that could discover the user's clients.
+        await symlink(process.platform === 'darwin' ? '/bin/ps' : '/usr/bin/ps', path.join(binRoot, 'ps'));
+      }
+      await runCatalogInitCommand({
+        ...workspace, ownerName: 'AW Performance', ownerUrl: 'https://example.invalid/perf',
+        displayName: 'AW Performance', catalogVersion: '1.0.0',
+      });
+      await Promise.all(Object.keys(plugins).filter((name) => name !== 'solo')
+        .map((name) => writeSourcePlugin(name, '1.0.0')));
+      await observeProviders(() => publishSoloVersion('1.0.0'));
+      if (observeFanout) assert(fanoutProviderInvocations > 0, 'The Catalog provider probe did not see the initial source sync.');
+      await writePreferences({ scope: 'user', cwd: projectRoot, env }, {
+        schemaVersion: 2, kind: 'aw-deployment-preferences', targets, exclusions: [],
+      });
+      await install(userRoots, 'user');
+      await install(projectRoots, 'project');
+      for (const name of userRoots) {
+        await checkSkill(name, 'Version: 1.0.0', 'user');
+        await assert.rejects(readFile(genericSkill(name)), { code: 'ENOENT' });
+      }
+      for (const name of ['app', 'mid', 'solo']) {
+        await checkSkill(name, 'Version: 1.0.0', 'project');
+      }
+      await checkConfigurationOutputs('initial');
+    },
   };
+}
+
+export async function createWorkloadFixture({
+  repoRoot, sandboxRoot, mixed, observeFanout = false, countNativeCalls = false,
+}) {
+  await mkdir(sandboxRoot, { recursive: true });
+  const canonicalSandboxRoot = await realpath(sandboxRoot);
+  const fixture = await attachWorkloadFixture({
+    repoRoot, sandboxRoot: canonicalSandboxRoot, mixed, observeFanout, countNativeCalls,
+  });
+  await fixture.initializeDisk();
+  return fixture;
+}
+
+/**
+ * Build a fixture once at its fixed canonical live path and snapshot v1 (and
+ * optionally v2-ready) trees so subsequent workloads/rounds restore at the exact
+ * same absolute path in ~65-105 ms without rewriting embedded sandbox paths.
+ */
+export async function prepareFixtureTemplates({
+  repoRoot, liveRoot, templatesRoot, mixed, includeV2 = true, observeFanout = false,
+}) {
+  const canonicalLiveRoot = await canonicalTargetPath(liveRoot);
+  await rm(canonicalLiveRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  await mkdir(templatesRoot, { recursive: true });
+  try {
+    const fixture = await createWorkloadFixture({
+      repoRoot, sandboxRoot: canonicalLiveRoot, mixed, observeFanout, countNativeCalls: false,
+    });
+    await replaceDirectory(canonicalLiveRoot, path.join(templatesRoot, 'v1'));
+    if (mixed) {
+      await writeFile(path.join(templatesRoot, 'native-state.json'), JSON.stringify(fixture.exportNativeState()));
+    }
+    if (includeV2) {
+      await fixture.publishSoloVersion('2.0.0');
+      await replaceDirectory(canonicalLiveRoot, path.join(templatesRoot, 'v2'));
+    }
+  } finally {
+    await rm(canonicalLiveRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+export async function openRestoredWorkloadFixture({
+  repoRoot, liveRoot, templatesRoot, variant = 'v1', mixed, observeFanout = false, countNativeCalls = false,
+}) {
+  const canonicalLiveRoot = await canonicalTargetPath(liveRoot);
+  await replaceDirectory(path.join(templatesRoot, variant), canonicalLiveRoot);
+  const initialNativeState = mixed
+    ? JSON.parse(await readFile(path.join(templatesRoot, 'native-state.json'), 'utf8'))
+    : undefined;
+  return attachWorkloadFixture({
+    repoRoot,
+    sandboxRoot: canonicalLiveRoot,
+    mixed,
+    observeFanout,
+    countNativeCalls,
+    initialNativeState,
+    initialCatalogVersion: variant === 'v2' ? '2.0.0' : '1.0.0',
+  });
 }
