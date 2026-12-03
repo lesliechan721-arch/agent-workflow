@@ -35,6 +35,9 @@ export default defineConfig({
           include: [
             'tests/perf/perf-metrics.test.ts',
             'tests/perf/performance-budget.test.ts',
+            'tests/perf/cross-scope-workload-budget.test.ts',
+            'tests/perf/cli-startup-boundary.test.ts',
+            'tests/perf/workload-probe.test.ts',
           ],
           hookTimeout: 120_000,
           testTimeout: 120_000,
