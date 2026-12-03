@@ -22,6 +22,7 @@ import {
   readCatalogSourcesConfigSnapshot,
   replaceCatalogSourcesConfig as replaceCatalogSourcesConfigWithoutActive,
 } from '../../src/utils/catalog-sources.js';
+import { installCodexTestExecutable } from '../helpers/codex-native-fixture.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { createCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
@@ -313,6 +314,7 @@ describe('multi-source read commands', () => {
       ? { exitCode: 1, stdout: '', stderr: 'Fixture Codex version is unavailable.' }
       : { exitCode: 0, stdout: JSON.stringify({ installed: [], available: [] }), stderr: '' });
     const isolation = getCurrentSourceTestIsolation();
+    await installCodexTestExecutable(isolation);
     await ensureProjectRepository();
     const sourceRoot = fixturePath('verbose-components');
     await fs.outputFile(

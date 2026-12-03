@@ -202,17 +202,28 @@ async function qualifySharedProvider(ctx, pluginId, disableProjectProvider, rest
     try {
       let settled = await readStatus();
       if (ctx.platform === 'claude') {
-        // Claude creates a local registration for an installed Project dependency
-        // and keeps its underlying User provider package. Observe both scopes,
-        // then remove only the local registration to exercise actual inheritance.
         const registration = userProvider.after.nativeIdentity.registrationId;
         assert.equal(typeof registration, 'string');
-        const inventory = JSON.parse((await ctx.command(['plugin', 'list', '--json'], ctx.project)).stdout);
+        const projectTarget = dependentTarget(settled);
+        const inherited = provider(projectTarget.target, 'absent');
+        assert.equal(inherited.after.consumers[0].activation, 'enabled');
+        const list = async () => JSON.parse((await ctx.command(['plugin', 'list', '--json'], ctx.project)).stdout);
+        const installed = await list();
+        assert(installed.some(item => item.id === projectTarget.deployment.after.nativeIdentity.registrationId
+          && item.scope === 'local' && item.enabled && path.relative(item.projectPath, ctx.project) === ''));
+        assert(installed.some(item => item.id === registration && item.scope === 'user' && item.enabled));
+        assert(!installed.some(item => item.id === registration && item.scope === 'local'));
+
+        // Create an independent local registration, then remove it to verify inheritance resumes.
+        const add = JSON.parse((await ctx.command(['plugin', 'install', registration, '--scope', 'local', '--json'], ctx.project)).stdout);
+        assert.equal(add.outcome, 'ok');
+        assert.equal(add.pluginId, registration);
+        const inventory = await list();
         const local = inventory.filter(item => item.id === registration && item.scope === 'local');
         assert.equal(local.length, 1);
         assert.equal(path.relative(local[0].projectPath, ctx.project), '');
         assert.equal(local[0].enabled, true);
-        const before = provider(dependentTarget(settled).target, 'present');
+        const before = provider(dependentTarget(await readStatus()).target, 'present');
         assert.equal(before.after.consumers[0].activation, 'enabled');
         const remove = await ctx.command(['plugin', 'uninstall', registration, '--scope', 'local', '--json'], ctx.project);
         const result = JSON.parse(remove.stdout);

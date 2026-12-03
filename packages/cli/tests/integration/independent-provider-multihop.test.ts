@@ -340,8 +340,8 @@ it.each(['ready', 'missing User copy', 'hidden hook after retirement', 'rule onl
         code: 'supplementOwnershipConflict', detail: expect.objectContaining({ path: rule }),
       }));
       const advice = result.nextActions.filter((action) => action.kind === 'manual' && action.message.includes('local/leaf'));
-      expect(advice).toEqual([{ kind: 'manual', message: expect.stringContaining(rule) }]);
-      expect(advice[0]).not.toMatchObject({ message: expect.stringContaining(secondRule) });
+      expect(advice).toEqual([{ kind: 'manual', message: expect.stringContaining(JSON.stringify(rule)) }]);
+      expect(advice[0]).not.toMatchObject({ message: expect.stringContaining(JSON.stringify(secondRule)) });
     }
     if (rules) {
       if (scenario === 'rule only') await fs.remove(projectPackage('leaf'));

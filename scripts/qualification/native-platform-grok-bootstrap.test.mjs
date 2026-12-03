@@ -100,7 +100,9 @@ test('does not return a trust source for unsafe or unrelated partial results', a
       await fs.mkdir(fixture.ctx.env.AW_HOME);
     }],
     ['the consent action references another source', async ({ result, source }) => {
-      result.nextActions[0].message = result.nextActions[0].message.replace(source, `${source}-foreign`);
+      const action = result.nextActions[0];
+      assert.ok(action.message.includes(JSON.stringify(source)));
+      action.message = action.message.replace(JSON.stringify(source), JSON.stringify(`${source}-foreign`));
     }],
     ['the retry uses the wrong scope', async ({ result }) => { result.nextActions[1].argv[5] = 'project'; }],
     ['the retry uses the wrong target', async ({ result }) => { result.nextActions[1].argv[7] = 'codex'; }],
