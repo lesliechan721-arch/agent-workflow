@@ -141,7 +141,7 @@ export function verifySample(report, context) {
   const actual = receipt?.targets ?? [];
   check(compareStable(actual.map((row) => `${row.pluginId}:${row.agent}`).sort()) === compareStable(expectedTargets),
     'Receipt target list differed');
-  const rawTargets = report.completeReceipt?.targetResults ?? report.completeReceipt?.data?.targetResults ?? [];
+  const rawTargets = report.completeReceipt?.targetResults ?? report.completeReceipt?.data?.nodeResults ?? report.completeReceipt?.data?.targetResults ?? [];
   const fixtures = report.skillOutputs?.fixtures ?? [];
   const outputs = report.skillOutputs?.outputs ?? [];
   for (const { pluginId, agent, scope, execution, observation, content } of actual) {

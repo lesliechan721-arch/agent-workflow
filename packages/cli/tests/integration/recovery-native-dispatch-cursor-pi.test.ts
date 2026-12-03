@@ -1,8 +1,8 @@
 import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
-import { executeRecovery, prepareRecovery, runRecovery } from '../../src/recovery/coordinator.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
@@ -159,26 +159,35 @@ describe('Cursor and Pi native recovery', () => {
       expect(result.exitCode, JSON.stringify(value)).toBe(0);
       return value;
     };
-    const targets = ['cursor', 'generic'].map((target) => expect.objectContaining({ target,
-      satisfaction: mixed ? 'installed' : 'not-applicable', installedComponentCount: mixed ? 1 : 0,
-      installedComponentIds: mixed ? ['use-guide'] : [], componentGaps: [expect.objectContaining(gap)] }));
+    const componentGaps = [expect.objectContaining(gap)];
+    const assessment = expect.objectContaining({
+      alignment: expect.objectContaining({ outputHealth: 'intact', capabilityOnlyEmpty: !mixed, componentGaps }),
+      deployments: [expect.objectContaining({
+        installedComponents: mixed ? [expect.objectContaining({ id: 'use-guide', presence: 'present' })] : [],
+      })],
+    });
+    const nodes = ['cursor', 'generic'].map((target) => expect.objectContaining({ target,
+      componentGaps, postAssessment: assessment }));
+    const roots = ['cursor', 'generic'].map((target) => expect.objectContaining({ target,
+      requirementScope: 'project', summary: 'ready', satisfaction: mixed ? 'satisfied' : 'not-applicable', own: assessment }));
     const install = await aw('install', 'local/demo', '--scope', 'project', '--yes');
-    expect(install.data, JSON.stringify(install)).toMatchObject({ remainingTargets: [], targetResults: expect.arrayContaining(targets) });
+    expect(install.data, JSON.stringify(install)).toMatchObject({ remainingTargets: [], nodeResults: expect.arrayContaining(nodes) });
     const status = await aw('status', '--context', 'project');
-    expect(status.data, JSON.stringify(status)).toMatchObject({ counts: { pending: 0 }, inSync: true, allSatisfied: true,
-      inventory: [{ targetResults: expect.arrayContaining(targets) }] });
+    expect(status.data, JSON.stringify(status)).toMatchObject({ targetCounts: { unit: 'target', ready: 2 }, inSync: true, allSatisfied: true,
+      inventory: [{ targetResults: expect.arrayContaining(roots) }] });
     const selected = await runPublicPluginStatus([], { targets: ['cursor'], context: 'project', cwd, env }, { nativeCliRunner });
-    expect(selected.data).toMatchObject({ counts: { pending: 0 }, inSync: null, allSatisfied: null });
+    expect(selected.data).toMatchObject({ targetCounts: { unit: 'target', ready: 1 }, inSync: null, allSatisfied: null });
     const sync = await aw('sync', 'local/demo', '--context', 'project', '--yes');
     expect(sync.data, JSON.stringify(sync)).toMatchObject({ remainingTargets: [], changes: { outputs: 'none' },
-      targetResults: expect.arrayContaining(targets) });
+      nodeResults: expect.arrayContaining(nodes) });
     if (mixed) {
       const packageHome = path.join(cwd, '.cursor', 'aw-plugins');
       const [installed] = await fs.readdir(packageHome);
       await fs.remove(path.join(packageHome, installed!, 'skills', 'guide', 'SKILL.md'));
       await fs.remove(path.join(cwd, '.agents', 'skills', 'guide'));
       const lost = await aw('status', '--context', 'project');
-      expect(lost.data, JSON.stringify(lost)).toMatchObject({ counts: { pending: 2 }, allSatisfied: false, inSync: false });
+      expect(lost.data, JSON.stringify(lost)).toMatchObject({ targetCounts: { unit: 'target', damaged: 1, notInstalled: 1 },
+        allSatisfied: false, inSync: false });
     } else {
       const file = path.join(cwd, '.cursor', 'hooks.json');
       const quote = process.platform === 'win32' ? '"' : "'";
@@ -251,7 +260,7 @@ describe('Cursor and Pi native recovery', () => {
     expect(await fs.readJson(path.join(guide, 'package.json'))).toMatchObject({ pi: { extensions: ['./index.mjs'] } });
     if (foreignRegistration) {
       expect(result.exitCode, JSON.stringify(install)).toBe(4);
-      expect(install.data).toMatchObject({ remainingTargets: [{ pluginId: 'local/roles', target: 'pi', scope }], targetResults: [
+      expect(install.data).toMatchObject({ remainingTargets: [{ pluginId: 'local/roles', target: 'pi', scope }], nodeResults: [
         { pluginId: 'local/guide', execution: 'applied' }, { pluginId: 'local/roles', blockerCodes: ['operationPlanStale'] },
       ] });
       expect(await fs.pathExists(roles)).toBe(false);
@@ -259,9 +268,9 @@ describe('Cursor and Pi native recovery', () => {
       return;
     }
     expect(result.exitCode, JSON.stringify(install)).toBe(0);
-    expect(install.data).toMatchObject({ remainingTargets: [], targetResults: [
-      { pluginId: 'local/guide', execution: 'applied', observation: 'verified' },
-      { pluginId: 'local/roles', execution: 'applied', observation: 'verified' },
+    expect(install.data).toMatchObject({ remainingTargets: [], nodeResults: [
+      { pluginId: 'local/guide', execution: 'applied', postAssessment: { alignment: { outputHealth: 'intact' } } },
+      { pluginId: 'local/roles', execution: 'applied', postAssessment: { alignment: { outputHealth: 'intact' } } },
     ] });
     expect(install.diagnostics).toContainEqual(expect.objectContaining({ code: 'piAgentConsumerUnavailable',
       subject: expect.objectContaining({ pluginId: 'local/roles' }), detail: { reasonCode: 'piAgentConsumerMissing' } }));
@@ -336,12 +345,12 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
       const result = await runCliEntry(['plugin', ...args, '--context', 'user', '--json'], { cwd, env, nativeCliRunner, interactive: false });
       return { exitCode: result.exitCode, value: result.parseJsonStdout<CommandResult>() };
     };
-    const role = { target: 'pi', scope: 'user', satisfaction: 'installed', installedComponentCount: 2,
-      installedComponentIds: expect.arrayContaining(['agent:reviewer', 'review-guide']) };
+    const roleAssessment = { alignment: { outputHealth: 'intact' },
+      deployments: [{ installedComponents: ['agent:reviewer', 'review-guide'].sort().map((id) => expect.objectContaining({ id, presence: 'present' })) }] };
     const notice = (reasonCode: string) => expect.objectContaining({ code: 'piAgentConsumerUnavailable', severity: 'warning', detail: { reasonCode } });
     const install = await aw('install', 'local/roles', '--scope', 'user', '--yes');
     expect(install, JSON.stringify(install)).toMatchObject({ exitCode: 0, value: { diagnostics: expect.arrayContaining([notice('piAgentConsumerMissing')]),
-      data: { remainingTargets: [], targetResults: [role] } } });
+      data: { remainingTargets: [], nodeResults: [{ target: 'pi', scope: 'user', postAssessment: roleAssessment }] } } });
     expect(await fs.readFile(path.join(packageRoot, 'skills/review-guide/SKILL.md'), 'utf8')).toContain('Review the work.');
     const agentRoot = path.join(packageRoot, 'agents');
     const [agentFile] = await fs.readdir(agentRoot);
@@ -351,8 +360,10 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     await fs.utimes(rolePath, untouchedTimestamp, untouchedTimestamp);
     const assertStatus = async () => {
       const status = await aw('status');
-      expect(status, JSON.stringify(status)).toMatchObject({ exitCode: 0, value: { data: { counts: { pending: 0 }, allSatisfied: true,
-        inSync: true, inventory: [{ targetResults: [role] }] } } });
+      expect(status, JSON.stringify(status)).toMatchObject({ exitCode: 0, value: { data: {
+        targetCounts: { unit: 'target', ready: 1 }, allSatisfied: true,
+        inSync: true, inventory: [{ targetResults: [{ target: 'pi', requirementScope: 'user', summary: 'ready', own: roleAssessment }] }],
+      } } });
       expect(status.value.diagnostics.map(({ code }) => code)).not.toContain('platformInputDrift');
       expect(status.value.nextActions).toEqual([]);
       return status.value.diagnostics;
@@ -380,7 +391,8 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
 
     await fs.remove(rolePath);
     const missing = await aw('status');
-    expect(missing.value.data, JSON.stringify(missing)).toMatchObject({ counts: { pending: 1 }, allSatisfied: false, inSync: false });
+    expect(missing.value.data, JSON.stringify(missing)).toMatchObject({ targetCounts: { unit: 'target', damaged: 1 },
+      allSatisfied: false, inSync: false });
     expect(missing.value.diagnostics).toContainEqual(expect.objectContaining({ code: 'componentOutputMissing' }));
   });
 
@@ -415,14 +427,22 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
       const result = await runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner, interactive: false });
       return { exitCode: result.exitCode, value: result.parseJsonStdout<CommandResult>() };
     };
-    const target = { target: 'pi', scope: 'project', satisfaction: 'not-applicable', installedComponentCount: 0,
-      componentGaps: [expect.objectContaining({ kind: 'hook', requiredFeatures: [{ feature: 'hook.common.before_tool', values: ['block'] }] })] };
+    const componentGaps = [expect.objectContaining({ kind: 'hook', requiredFeatures: [{ feature: 'hook.common.before_tool', values: ['block'] }] })];
+    const alignment = { capabilityOnlyEmpty: true, componentGaps };
     const install = await aw('install', 'local/demo', '--scope', 'project', '--yes');
-    expect(install, JSON.stringify(install)).toMatchObject({ exitCode: 0, value: { data: { remainingTargets: [], targetResults: [target] } } });
+    expect(install, JSON.stringify(install)).toMatchObject({ exitCode: 0, value: { data: {
+      remainingTargets: [], nodeResults: [{ target: 'pi', scope: 'project', componentGaps, postAssessment: {
+        alignment, deployments: [{ installedComponents: [] }],
+      } }],
+    } } });
     const status = () => aw('status', '--context', 'project');
     const clean = await status();
-    expect(clean, JSON.stringify(clean)).toMatchObject({ exitCode: 0, value: { data: { counts: { pending: 0 }, allSatisfied: true,
-      inSync: true, inventory: [{ targetResults: [{ ...target, deploymentObservations: [{ after: { registration: 'unknown' } }] }] }] } } });
+    expect(clean, JSON.stringify(clean)).toMatchObject({ exitCode: 0, value: { data: {
+      targetCounts: { unit: 'target', ready: 1 }, allSatisfied: true, inSync: true,
+      inventory: [{ targetResults: [{ target: 'pi', requirementScope: 'project', summary: 'ready', satisfaction: 'not-applicable',
+        own: { alignment, deployments: [{ installedComponents: [], registration: 'unknown' }] },
+      }] }],
+    } } });
     const sync = await aw('sync', 'local/demo', '--context', 'project', '--yes');
     expect(sync, JSON.stringify(sync)).toMatchObject({ exitCode: 0, value: { data: { remainingTargets: [], changes: { outputs: 'none' } } } });
 
@@ -456,8 +476,11 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     expect(damaged.exitCode).not.toBe(0);
     const afterDamage = await status();
     expect(afterDamage.exitCode).not.toBe(0);
-    expect(afterDamage.value.data).toMatchObject({ allSatisfied: null, inSync: null,
-      inventory: [{ targetResults: [{ content: 'unknown', satisfaction: 'unknown', blockerCodes: expect.arrayContaining(['componentResourceMissing']) }] }] });
+    expect(afterDamage.value.data).toMatchObject({ allSatisfied: false, inSync: false,
+      targetCounts: { unit: 'target', blocked: 1, unconfirmed: 0 },
+      inventory: [{ targetResults: [{ summary: 'blocked', blockerCodes: expect.arrayContaining(['componentResourceMissing']),
+        own: { deployments: [{ package: 'absent', registration: 'unknown', installedComponents: [] }] },
+      }] }] });
   });
 
   // Test Value Gate: an executed empty set must remain current through read-only status, until its source inputs change.

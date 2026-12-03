@@ -10,11 +10,9 @@ import {
 } from '../../src/utils/codex-config.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
 
-/** Simulate the public Codex CLI while AW writes the real canonical payload. */
-export async function createCodexNativeTestRuntime(
-  isolation: { env: NodeJS.ProcessEnv; layout: { fixtureCwd: string } },
-  options: { rejectAdd?: (pluginId: string) => boolean; projectRoots?: readonly string[] } = {},
-) {
+type CodexTestIsolation = { env: NodeJS.ProcessEnv; layout: { fixtureCwd: string } };
+
+export async function installCodexTestExecutable(isolation: CodexTestIsolation): Promise<void> {
   const binRoot = path.join(isolation.layout.fixtureCwd, 'codex-native-bin');
   if (process.platform === 'win32') {
     const packageRoot = path.join(binRoot, 'node_modules/@openai/codex');
@@ -29,6 +27,14 @@ export async function createCodexNativeTestRuntime(
   const inheritedPath = Object.entries(isolation.env).find(([key]) => key.toLowerCase() === 'path')?.[1];
   for (const key of Object.keys(isolation.env)) if (key.toLowerCase() === 'path') delete isolation.env[key];
   isolation.env.PATH = [binRoot, inheritedPath].filter(Boolean).join(path.delimiter);
+}
+
+/** Simulate the public Codex CLI while AW writes the real canonical payload. */
+export async function createCodexNativeTestRuntime(
+  isolation: CodexTestIsolation,
+  options: { rejectAdd?: (pluginId: string) => boolean; projectRoots?: readonly string[] } = {},
+) {
+  await installCodexTestExecutable(isolation);
   const installed = new Map<string, string>();
   const marketplaces = new Map<string, string>();
   const packageRoots = new Map<string, string>();

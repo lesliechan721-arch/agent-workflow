@@ -3,13 +3,13 @@ import path from 'node:path';
 import { mapInstallReads, runInstallTasks, type InstallAdmission, type InstallTask, type InstallTaskProgress } from '../recovery/install-concurrency.js';
 export type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import { withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
-import { LockedPreparedExecution, type PreparedRebuildGroup } from '../recovery/locked-prepared-execution.js';
+import { LockedPreparedExecution, type PreparedRebuildGroup } from '../lifecycle/locked-preparation.js';
 import { RebuildInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 
 import fs from 'fs-extra';
 import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
-import { nativeInstallResources } from './rebuild-platform-integration.js';
+import { nativeInstallResources, type CodexActivationMigration } from './rebuild-platform-integration.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import type { RelatedOpenCodeProjectBatch } from '../platforms/opencode-related-permissions.js';
 import { missingPermissionOwnershipWarning, pendingRelatedProjectNotices, relatedProjectPermissionNotices, reviewPermissionRemovals,
@@ -77,7 +77,7 @@ import {
   getNamespacedMarketplaceName,
 } from '../utils/local-marketplace.js';
 import { commandPackageProviderSatisfied, discoverRetainedManagedCommandPackages, retainedManagedCommandPackageResult } from './lifecycle-command-package.js';
-import { assertStrictSemVer, checkAwCapabilitySupport, readPluginManifest } from '../utils/manifest.js';
+import { assertStrictSemVer, checkAwCapabilitySupport } from '../utils/manifest.js';
 import {
   formatPluginId,
   parsePluginId,
@@ -122,10 +122,8 @@ import {
   AwCapabilityUnsupportedError,
   IMPLEMENTED_AW_CAPABILITIES,
 } from './aw-capabilities.js';
-import {
-  createDependencyPlacementPlan,
-  type DependencyPlacementNodeInput,
-} from './dependency-operation-plan.js';
+import { providerKey, type BoundProviderGraph } from '../lifecycle/bound-graph.js';
+import { freezeNativeTargets, indexProviderSteps, type FrozenNativeTarget, type FrozenTargetPlan } from '../lifecycle/action-planner.js';
 import {
   forceOfflineCleanupEvidence,
   intentOnlyOfflineCleanupEvidence,
@@ -143,12 +141,13 @@ import {
   type OperationPlanEvidence,
 } from './operation-plan.js';
 import type { CleanupCommandOptions, UninstallCommandOptions } from './options.js';
-import { deploymentConfirmationEffects } from './deployment-confirmation.js';
+import { deploymentConfirmationEffects } from '../lifecycle/confirmation.js';
 import {
   assertNoClaudeUnboundNativeNameCollision,
   createRebuildIntegration,
   disposePreparedPlatformRebuildSession,
   inspectNativeMarketplaceRegistration,
+  inheritsNativePreApply,
   isNativeActivationOnlyTarget,
   recordPreparedGrokOfflineRuleRemoval,
   recordPreparedOfflinePermissionRemoval,
@@ -170,9 +169,12 @@ import {
   type RebuildTargetIdentity
 } from './rebuild-operations.js';
 import {
-  createReconcileOperationPlan,
-  type ReconcileOperationPlan,
-} from './reconcile-operation-plan.js';
+  hasRebuildMutation,
+  leaseSafeRebuildResult,
+  mergeRebuildCommandResults,
+  reconcileOverallState,
+  toTargetResult,
+} from './rebuild-result.js';
 
 // A read scope belongs to one Review or its independent locked recheck.
 const nativePreparationReads = new WeakMap<CatalogPreparationReadScope, {
@@ -225,6 +227,7 @@ export interface NativeExecutionInput {
   /** Complete demand for context.scope, including targets outside this operation. */
   requirements: NativeDemandView;
   selectedTargets: readonly { pluginId: string; platform: PlatformName; scope: Scope }[];
+  boundGraph?: BoundProviderGraph;
   preserveOtherObservedTargets: true;
 }
 
@@ -243,10 +246,13 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   /** Freeze ordinary evidence across groups before taking the platform's shared build turn. */
   awaitSharedNativePreparation?: () => Promise<void>;
   nativeInstallBlockers?: ReadonlyMap<string, string>;
+  /** Recheck inherited independent-directory providers after opaque author code. */
+  recheckInheritedProviders?: (identity: RebuildTargetIdentity) => Promise<void>;
   onInstallProgress?: (progress: InstallTaskProgress) => void;
   onInstallTargetState?: (identity: Pick<RebuildTargetIdentity, 'pluginId' | 'scope'> & { platform: PlatformTarget },
     state: 'running' | 'completed') => void;
   nativePlannedRetirements?: readonly { pluginId: string; platform: PlatformName; scope: Scope }[];
+  codexActivationMigrations?: ReadonlyMap<string, CodexActivationMigration>;
   /** A joint ordinary remove may authorize its exact Active native output child. */
   ordinaryNativeRemoval?: { target: NativeExecutionInput['selectedTargets'][number]; catalog: CatalogOperationContext };
   nativeTargetExecution?: {
@@ -255,22 +261,13 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
     blocked?(identity: RebuildTargetIdentity, code: string): CommandProducerResult[];
   };
   configApplyPackages?: {
-    targets: Array<{ pluginId: string; scope: Scope; packageId: string; platforms: PlatformName[]; dependencies: string[];
+    targets: Array<{ pluginId: string; scope: Scope; packageId: string; keepRevision?: boolean; platforms: PlatformName[]; dependencies: string[];
       blocker?: { code: string; message: string } }>;
     evidence: unknown;
     execute(pluginId: string, scope: Scope, token: AwHomeMutationToken, packageId?: string): Promise<CommandProducerResult[]>;
     blocked(pluginId: string, scope: Scope, code: string, packageId?: string): CommandProducerResult[];
   };
   executionInput?: NativeExecutionInput;
-  catalogResolution?: CatalogResolution;
-  resolvedCatalogPlugins?: PluginMeta[];
-  namespacedSource?: {
-    sourceId: string;
-    sourceIdentity: string;
-    logicalIdentity: string;
-    marketplaceName: string;
-    marketplaceRoot: string;
-  };
   expectedCatalogConfigDigest?: string;
   expectedGenerationSetDigest?: string;
   catalogOperationContext?: CatalogOperationContext;
@@ -281,10 +278,6 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   expectedPlanFingerprint?: string;
   expectedOfflineCleanupEvidence?: OfflineCleanupTargetEvidence;
   reviewPreflight?: (evidence: RebuildReviewPreflightEvidence) => Promise<void> | void;
-  resolvedReviewEvidenceByPlugin?: Record<
-    string,
-    Omit<RebuildReviewPreflightEvidence, 'command' | 'identity'>
-  >;
   previewOperationPlan?: boolean;
   resolvePreApplyAuthorization?: boolean;
   preApplyConfirmed?: boolean;
@@ -384,7 +377,7 @@ export interface RebuildCommandResult {
     platform: PlatformName;
     scope: Scope;
   }>;
-  dependencyPlan?: ReconcileOperationPlan;
+  dependencyPlan?: FrozenTargetPlan;
   /** Epoch at the start of the final host check, local to this preparation. */
   nativePreviewEpoch?: number;
   /** In-memory physical output paths from the prepared targets; never persisted. */
@@ -505,27 +498,6 @@ function selectedPlatforms(selection: CommandOptions['platform']): PlatformName[
   return selection === 'both' ? ['codex', 'claude'] : [selection];
 }
 
-function effectiveDependencyScopeOverrides(options: {
-  state: NativeDemandView;
-  explicit: NonNullable<InstallCommandOptions['dependencyScopeOverrides']>;
-  nodes: readonly DependencyPlacementNodeInput[];
-  ignoredPersistedRootIds?: ReadonlySet<string>;
-}): NonNullable<InstallCommandOptions['dependencyScopeOverrides']> {
-  const nodeKeys = new Set(options.nodes.map((node) => `${node.pluginId}\0${node.platform}`));
-  const explicitMatches = (pluginId: string, platform: PlatformName): boolean =>
-    options.explicit.some((override) => override.pluginId === pluginId
-      && (override.platform === undefined || override.platform === platform));
-  return [
-    ...(options.state.dependencyScopeOverrides ?? []).filter((override) =>
-      nodeKeys.has(`${override.pluginId}\0${override.platform}`)
-      && !options.ignoredPersistedRootIds?.has(override.pluginId)
-      && !explicitMatches(override.pluginId, override.platform)),
-    ...options.explicit.filter((override) => options.nodes.some((node) =>
-      node.pluginId === override.pluginId
-      && (override.platform === undefined || node.platform === override.platform))),
-  ];
-}
-
 function nativeDemandDigest(demand: NativeDemandView): string {
   return `sha256:${crypto.createHash('sha256').update(JSON.stringify(demand)).digest('hex')}`;
 }
@@ -578,34 +550,6 @@ function failedResult(
   };
 }
 
-function toTargetResult(result: RebuildResult): ReceiptTargetResult {
-  const errorPrefix = result.status === 'failed'
-    ? result.error.message.split(':', 1)[0]
-    : undefined;
-  return {
-    target: {
-      pluginName: result.target.pluginName,
-      ...(result.target.sourceId ? {
-        sourceId: result.target.sourceId,
-        sourceIdentity: result.target.sourceIdentity,
-        pluginId: result.target.pluginId,
-      } : {}),
-      platform: result.target.platform,
-      scope: result.target.scope,
-    },
-    action: result.command,
-    state: result.status === 'succeeded' ? 'completed' : 'failed',
-    ...(result.status === 'failed' ? {
-      message: result.error.message,
-      errorCode: result.error.phase === 'preApply'
-        ? 'preApplyFailed'
-        : errorPrefix && /^[A-Za-z][A-Za-z0-9]*$/u.test(errorPrefix)
-          ? errorPrefix
-          : 'writeFailed',
-    } : {}),
-  };
-}
-
 async function assertClaudeVersion(options: {
   platforms: PlatformName[];
   cwd: string;
@@ -626,275 +570,6 @@ async function assertClaudeVersion(options: {
       `${failure.command} 版本检查失败：${failure.details ?? failure.status}；最低版本 ${failure.requiredMinVersion}。`)
       .join('；'));
   }
-}
-
-async function resolveRequestedNames(options: {
-  command: RebuildCommand;
-  pluginNames: string[];
-  all?: boolean;
-  platforms: PlatformName[];
-  scope: Scope;
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  nativeCliRunner: NativeCliRunner;
-}): Promise<Map<PlatformName, string[]>> {
-  const result = new Map<PlatformName, string[]>();
-  for (const platform of options.platforms) {
-    const names = options.pluginNames;
-    result.set(platform, [...new Set(names)]);
-  }
-  return result;
-}
-
-async function runSingleSourceRebuildCommand(options: {
-  command: RebuildCommand;
-  pluginNames: string[];
-  commandOptions: CommandOptions;
-  runtime?: RebuildCommandRuntime;
-  all?: boolean;
-  execution?: {
-    prepared?: PreparedRebuildTarget;
-    operationPreparation?: PreparedRebuildOperation;
-    integration?: RebuildIntegration;
-    preparationError?: unknown;
-    reviewCompleted?: boolean;
-    targetHookCompleted?: boolean;
-    skipPreApply?: boolean;
-  };
-}): Promise<RebuildCommandResult> {
-  const runtime: RebuildExecutionContext = {
-    awHomeMutationToken: options.runtime?.awHomeMutationToken,
-    catalogReadScope: options.runtime?.catalogReadScope,
-    invocationCwd: options.runtime?.invocationCwd,
-    referencePlugins: options.runtime?.referencePlugins,
-    recoveryCandidates: options.runtime?.recoveryCandidates,
-    sharedReferenceView: options.runtime?.executionInput?.requirements.sharedReferenceView ?? options.runtime?.sharedReferenceView,
-    platformRebuildSession: options.runtime?.platformRebuildSession,
-    commandPackagePlatforms: options.runtime?.commandPackagePlatforms,
-    retainCommandPackages: options.runtime?.retainCommandPackages,
-    configApply: options.runtime?.configApply ?? !!options.runtime?.configApplyPackages,
-    packagePreparationCache: options.runtime?.packagePreparationCache,
-    preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
-    interruption: options.runtime?.interruption,
-    signal: options.runtime?.signal,
-    scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
-    env: options.runtime?.env ?? process.env,
-    nativeCliRunner: options.runtime?.nativeCliRunner ?? getDefaultNativeCliRunner(),
-    reporter: options.runtime?.reporter ?? createNoopReporter(),
-    debugLogger: options.runtime?.debugLogger ?? createNoopDebugLogger(),
-    ...(options.runtime?.codexManager ? { codexManager: options.runtime.codexManager } : {}),
-    expectedCatalogConfigDigest: options.runtime?.expectedCatalogConfigDigest,
-    nativeObservationBatch: options.runtime?.nativeObservationBatch,
-    preApplyExecutionCache: options.runtime?.preApplyExecutionCache,
-    managedCommandProducerCache: options.runtime?.managedCommandProducerCache ?? new Map(),
-    preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
-    nativeActivationOnlyTargets: options.runtime?.nativeActivationOnlyTargets,
-    commandResults: options.runtime?.commandResults ?? [],
-  };
-  const env = runtime.env;
-  const selected = selectedPlatforms(options.commandOptions.platform);
-  const catalog = options.runtime?.catalogResolution;
-  if (!catalog) throw new Error('Internal error: a resolved catalog source is required.');
-  const requestedByPlatform = await resolveRequestedNames({
-    command: options.command,
-    pluginNames: options.pluginNames,
-    all: options.all,
-    platforms: selected,
-    scope: options.commandOptions.scope,
-    cwd: options.commandOptions.cwd,
-    env,
-    nativeCliRunner: runtime.nativeCliRunner,
-  });
-  const exactPluginNames = [...new Set([...requestedByPlatform.values()].flat())];
-  const catalogPlugins = options.runtime?.resolvedCatalogPlugins ?? (await Promise.all(
-    exactPluginNames.map(async (pluginName) => {
-      const pluginRoot = path.join(catalog.rootDir, 'plugins', pluginName);
-      return await fs.pathExists(pluginRoot)
-        ? readPluginManifest(pluginRoot, { mode: 'bundle' })
-        : null;
-    }),
-  )).filter((plugin): plugin is PluginMeta => plugin !== null);
-  const namespaced = options.runtime?.namespacedSource;
-  const catalogByName = new Map(catalogPlugins.map((plugin) => [plugin.manifest.name, namespaced ? {
-    ...plugin, sourceId: namespaced.sourceId, sourceIdentity: namespaced.sourceIdentity,
-    catalogLogicalIdentity: namespaced.logicalIdentity, marketplaceName: namespaced.marketplaceName,
-    pluginId: formatPluginId({ sourceId: namespaced.sourceId, pluginName: plugin.manifest.name }),
-  } : plugin]));
-  if (
-    options.commandOptions.platform === 'both'
-    && options.command !== 'cleanup'
-    && options.command !== 'uninstall'
-  ) {
-    for (const platform of selected) {
-      requestedByPlatform.set(
-        platform,
-        (requestedByPlatform.get(platform) ?? []).filter((pluginName) => {
-          const plugin = catalogByName.get(pluginName);
-          return !plugin || supportsPlatform(plugin.manifest, platform);
-        }),
-      );
-    }
-  }
-  const platforms = selected.filter((platform) =>
-    (requestedByPlatform.get(platform)?.length ?? 0) > 0);
-  const integration = options.execution?.integration ?? createRebuildIntegration({
-    context: runtime,
-    scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
-    ...(options.execution?.prepared
-      ? { preparedTargets: [options.execution.prepared.target] }
-      : {}),
-  });
-  const targets = [];
-  const results: RebuildResult[] = [];
-  const warnings: string[] = [];
-  for (const platform of platforms) {
-    for (const pluginName of requestedByPlatform.get(platform) ?? []) {
-      const currentPlugin = catalogByName.get(pluginName);
-      const identity: RebuildTargetIdentity = {
-        ...(options.runtime?.namespacedSource ?? {}),
-        ...(options.runtime?.namespacedSource ? {
-          pluginId: formatPluginId({
-            sourceId: options.runtime.namespacedSource.sourceId,
-            pluginName,
-          }),
-        } : currentPlugin?.pluginId ? { pluginId: currentPlugin.pluginId } : {}),
-        pluginName,
-        pluginVersion: currentPlugin?.manifest.version ?? '0.0.0',
-        platform,
-        scope: options.commandOptions.scope,
-        cwd: options.commandOptions.cwd,
-      };
-      if (!currentPlugin && options.command !== 'cleanup' && options.command !== 'uninstall') {
-        results.push(failedResult(
-          options.command,
-          identity,
-          `${pluginName} 当前不在 current catalog 中。`,
-        ));
-        continue;
-      }
-      const plugin = currentPlugin ?? createSyntheticPlugin(pluginName, env);
-      if (
-        currentPlugin
-        && options.command !== 'cleanup'
-        && options.command !== 'uninstall'
-        && !supportsPlatform(currentPlugin.manifest, platform)
-      ) {
-        results.push(failedResult(
-          options.command,
-          identity,
-          `${pluginName} 当前 catalog 不支持 ${platform}。`,
-        ));
-        continue;
-      }
-      if (
-        currentPlugin
-        && platform === 'codex'
-        && options.commandOptions.scope === 'project'
-        && options.command !== 'cleanup'
-        && options.command !== 'uninstall'
-        && codexProjectConfigAliasesUserHome(options.commandOptions.cwd, env)
-      ) {
-        results.push(failedResult(
-          options.command,
-          identity,
-          'codexScopePathAlias: Codex project config 与用户配置目录相同。请进入实际项目目录后重试。',
-        ));
-        continue;
-      }
-      let result: RebuildResult;
-      try {
-        if (options.execution?.preparationError) throw options.execution.preparationError;
-        const target = options.execution?.prepared?.target ?? await integration.buildTarget({
-          ...(options.runtime?.namespacedSource ?? {}),
-          ...(options.runtime?.namespacedSource ? {
-            pluginId: formatPluginId({
-              sourceId: options.runtime.namespacedSource.sourceId,
-              pluginName,
-            }),
-          } : plugin.pluginId ? { pluginId: plugin.pluginId } : {}),
-          plugin,
-          platform,
-          scope: options.commandOptions.scope,
-          cwd: options.commandOptions.cwd,
-          command: options.command,
-          catalog,
-        });
-        targets.push(target);
-        if (!options.execution?.targetHookCompleted) {
-          await rebuildCommandTestHooks?.afterTargetBuilt?.({
-            command: options.command,
-            identity,
-          });
-        }
-        if (!options.execution?.reviewCompleted) {
-          await options.runtime?.reviewPreflight?.({
-            command: options.command,
-            identity,
-            ...options.runtime.resolvedReviewEvidenceByPlugin?.[pluginName],
-          });
-        }
-        const driver = integration.driver;
-        let operationPreparation = options.execution?.operationPreparation;
-        if (options.execution?.skipPreApply
-          && !operationPreparation
-          && (options.command === 'install'
-            || options.command === 'sync'
-            || options.command === 'reinstall')) {
-          const prepared = await prepareRebuildOperation({
-            command: options.command,
-            target,
-            driver,
-            skipPreApply: true,
-            onActionEvent: (event) => emitRebuildActionEvent(runtime, event),
-          });
-          if (prepared.status === 'failed') {
-            results.push(prepared.result);
-            continue;
-          }
-          operationPreparation = prepared.preparation;
-        }
-        result = await executeRebuildOperation({
-          command: options.command,
-          target,
-          driver,
-          ...(operationPreparation
-            ? { preparation: operationPreparation }
-            : {}),
-          onActionEvent: (event) => emitRebuildActionEvent(runtime, event),
-        });
-      } catch (error) {
-        result = (error as { result?: RebuildResult }).result ?? failedResult(
-            options.command,
-            identity,
-            error instanceof Error ? error.message : String(error),
-            'preflight',
-            deploymentExclusionsFromError(error),
-          );
-      }
-      results.push(result);
-    }
-  }
-  const successful = results.filter((result) => result.status === 'succeeded');
-  return {
-    platforms,
-    plugins: [...new Set(successful.map((result) => result.target.pluginName))],
-    warnings: [...new Set(warnings)],
-    rebuildResults: results,
-    targetResults: results.map(toTargetResult),
-    ...(runtime.commandResults?.length ? { commandResults: runtime.commandResults } : {}),
-    overallState: successful.length === results.length
-      ? 'succeeded'
-      : successful.length > 0 ? 'partial' : 'failed',
-    receiptTargets: results.map((result) => ({
-      pluginName: result.target.pluginName,
-      ...(result.target.sourceId ? {
-        sourceId: result.target.sourceId,
-        pluginId: result.target.pluginId,
-      } : {}),
-      platform: result.target.platform,
-      scope: result.target.scope,
-    })),
-  };
 }
 
 function resolveRuntimeCliVersion(): string {
@@ -939,73 +614,10 @@ function preparedNativeFootprints(
     }));
 }
 
-function mergeRebuildCommandResults(results: RebuildCommandResult[]): RebuildCommandResult {
-  const rebuildResults = results.flatMap((result) => result.rebuildResults);
-  const platforms = [...new Set(results.flatMap((result) => result.platforms))];
-  return {
-    platforms,
-    plugins: [...new Set(results.flatMap((result) => result.plugins))],
-    warnings: [...new Set(results.flatMap((result) => result.warnings))],
-    rebuildResults,
-    deploymentExclusions: results.flatMap((result) => result.deploymentExclusions
-      ?? result.rebuildResults.flatMap((entry) => entry.deploymentExclusions ?? [])),
-    targetResults: results.flatMap((result) => result.targetResults),
-    ...(results.some((result) => result.commandResults?.length) ? { commandResults: results.flatMap((result) => result.commandResults ?? []) } : {}),
-    overallState: rebuildResults.every((result) => result.status === 'succeeded')
-      ? results.some((result) => result.overallState === 'partial') ? 'partial' : 'succeeded'
-      : rebuildResults.some((result) => result.status === 'succeeded') ? 'partial' : 'failed',
-    receiptTargets: results.flatMap((result) => result.receiptTargets),
-    ...(results.some((result) => result.nativeFootprints !== undefined)
-      ? { nativeFootprints: results.flatMap((result) => result.nativeFootprints ?? []) }
-      : {}),
-    ...(results.find((result) => result.dependencyPlan)?.dependencyPlan
-      ? { dependencyPlan: results.find((result) => result.dependencyPlan)!.dependencyPlan }
-      : {}),
-    ...(results.find((result) => result.operationPlan)?.operationPlan
-      ? { operationPlan: results.find((result) => result.operationPlan)!.operationPlan }
-      : {}),
-    ...(results.some((result) => result.offlineCleanupPlans !== undefined)
-      ? { offlineCleanupPlans: results.flatMap((result) => result.offlineCleanupPlans ?? []) }
-      : {}),
-  };
-}
-
-export function hasRebuildMutation(result: RebuildResult): boolean {
-  return result.removed.length > 0 || result.quarantined.length > 0
-    || result.cleanupMutation !== undefined
-    || (result.deploymentReceipts ?? []).some((receipt) => receipt.effects.some((effect) => effect.mutation !== 'none'))
-    || result.actions.some((action) => action.status === 'succeeded'
-      && (action.name === 'native.write' || action.name === 'artifacts.write'));
-}
-
-function reconcileOverallState(
-  targetResults: readonly ReceiptTargetResult[],
-  plan: ReconcileOperationPlan,
-  rebuildResults: readonly RebuildResult[] = [],
-): RebuildReceiptOverallState {
-  const failed = targetResults.some((result) =>
-    result.state === 'failed' || result.action === 'skipped');
-  if (!failed) return 'succeeded';
-  const requested = new Set(plan.targets
-    .filter((target) => target.relation === 'requested')
-    .map((target) => `${target.pluginId}\0${target.platform}`));
-  const completedRequested = targetResults.some((result) =>
-    result.state === 'completed'
-    && result.action !== 'skipped'
-    && result.target.pluginId !== undefined
-    && requested.has(`${result.target.pluginId}\0${result.target.platform}`));
-  const completedMutation = targetResults.some((result) =>
-    result.state === 'completed'
-    && result.action !== 'keep'
-    && result.action !== 'skipped');
-  const observedMutation = rebuildResults.some(hasRebuildMutation);
-  return completedRequested || completedMutation || observedMutation ? 'partial' : 'failed';
-}
-
 function createRebuildOperationPlan(options: {
   deploymentExclusions?: OperationPlan['deploymentExclusions'];
   deploymentPlans?: OperationPlan['deploymentPlans'];
-  dependencyPlan: ReconcileOperationPlan;
+  dependencyPlan: FrozenTargetPlan;
   targetActions?: readonly OperationAction[];
   catalogSources: readonly CatalogSourceResolution[];
   requirements: NativeDemandView;
@@ -1039,21 +651,6 @@ function createRebuildOperationPlan(options: {
       })),
     },
   });
-}
-
-function leaseSafeRebuildResult(result: RebuildCommandResult): RebuildCommandResult {
-  const projectPath = (value: string): string => path.basename(value);
-  return {
-    ...result,
-    rebuildResults: result.rebuildResults.map((entry) => ({
-      ...entry,
-      target: { ...entry.target, cwd: '.' },
-      removed: entry.removed.map(projectPath),
-      absent: entry.absent.map(projectPath),
-      residual: [...entry.residual],
-      quarantined: [...entry.quarantined],
-    })),
-  };
 }
 
 function namespacedPreflightError(
@@ -1494,7 +1091,11 @@ async function prepareOfflineNativeCleanup(options: {
       }
     }
   }
-  await integration.sealMarketplaceGenerations([...targets.values()]);
+  const migrating = targets.size > 0 && [...targets.values()].every((target) => target.identity.platform === 'codex'
+    && options.runtime?.codexActivationMigrations?.get(target.identity.pluginId!)?.kind === 'deactivate-user');
+  // This cleanup acts on a sealed shared package after the Project member has
+  // executed. Rebuilding the offline cleanup does not add a marketplace member.
+  if (!migrating) await integration.sealMarketplaceGenerations([...targets.values()]);
   const invocationCwd = options.runtime?.invocationCwd ?? options.cwd;
   const permissionRemovals = await reviewPermissionRemovals({ cwd: options.cwd, env: options.env, invocationCwd }, locators);
   return { integration, targets, warnings, deploymentExclusions, permissionRemovals, invocationCwd };
@@ -1510,6 +1111,7 @@ async function cleanupOfflineOwnedComponents(options: {
   nativeCliRunner?: NativeCliRunner;
   codexManager?: RebuildExecutionContext['codexManager'];
   executeCleanupOperation?: typeof executeRebuildOperation;
+  codexActivationMigrations?: RebuildCommandRuntime['codexActivationMigrations'];
   preserveLegacyNativeSkills?: boolean;
   nativePreparation?: OfflineNativeCleanupPreparation;
   retirementNativePlatforms?: readonly PlatformName[];
@@ -1576,6 +1178,13 @@ async function cleanupOfflineOwnedComponents(options: {
         && candidate.platform === target.platform
         && candidate.scope === target.scope);
       const nativeTarget = options.nativePreparation?.targets.get(offlineCleanupKey(target));
+      const migration = target.platform === 'codex' ? options.codexActivationMigrations?.get(target.pluginId) : undefined;
+      if (migration?.kind === 'deactivate-user' && !nativeTarget?.platformDeployment?.plans.some((plan) =>
+        plan.binding.id === migration.bindingId && plan.effects.some((effect) => effect.kind === 'deactivate'))) {
+        results.push(failedResult('cleanup', { ...target, pluginVersion: '0.0.0', cwd: options.cwd },
+          'operationReviewStale: The reviewed Codex User activation could not be verified.', 'preflight'));
+        continue;
+      }
       // Confirmed retirement needs verified native observations, including when
       // the package is already gone. Never downgrade a failed retirement to
       // an offline activation edit with weaker evidence.
@@ -1728,9 +1337,10 @@ async function cleanupOfflineOwnedComponents(options: {
       }
       const nativeResult = nativeTarget ? await (options.executeCleanupOperation ?? executeRebuildOperation)({
         command: 'cleanup', target: nativeTarget, driver: options.nativePreparation!.integration.driver,
+        codexActivationMigration: migration,
       }) : undefined;
       if (nativeResult?.status === 'failed' && (nativeResult.error.phase === 'preflight'
-        || options.retirementNativePlatforms?.includes(target.platform))) {
+        || migration || options.retirementNativePlatforms?.includes(target.platform))) {
         results.push(nativeResult);
         continue;
       }
@@ -1906,7 +1516,7 @@ function createOfflineCleanupOperationPlan(
   warnings: readonly string[] = [],
   retainedPackages: readonly OperationAction[] = [],
   nativePreparation?: OfflineNativeCleanupPreparation,
-  retirement?: Pick<RemovedPluginCleanupTarget, 'pluginId' | 'snapshotDigest'>,
+  retirement?: Pick<RemovedPluginCleanupTarget, 'pluginId' | 'sourceIdentity' | 'snapshotDigest'>,
 ): OperationPlan {
   const reviewedActions = (target: OfflineCleanupTargetEvidence) => target.plan.actions.filter((action) => {
     const prepared = nativePreparation?.targets.get(offlineCleanupKey(target));
@@ -1952,7 +1562,7 @@ function createOfflineCleanupOperationPlan(
     warnings: [...warnings, ...nativePreparation?.warnings ?? []],
     evidence: {
       ...(retirement ? { confirmedCatalogRetirement: {
-        pluginId: retirement.pluginId, snapshotDigest: retirement.snapshotDigest,
+        pluginId: retirement.pluginId, sourceIdentity: retirement.sourceIdentity, snapshotDigest: retirement.snapshotDigest,
       } } : {}),
       catalogDigests: evidence.map((target) => ({
         sourceId: target.sourceId,
@@ -3117,6 +2727,7 @@ async function runRebuildCommandInSession(
       nativeCliRunner: options.runtime?.nativeCliRunner,
       codexManager: options.runtime?.codexManager,
       executeCleanupOperation: options.runtime?.executeCleanupOperation,
+      codexActivationMigrations: options.runtime?.codexActivationMigrations,
       preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
       preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
     });
@@ -3358,7 +2969,24 @@ async function runRebuildCommandInSession(
             : options.commandOptions.platform === 'both'
             ? selected.filter((entry) => supportsPlatform(entry.plugin.manifest, platform))
             : selected;
-          closureEntriesByPlatform.set(platform, resolveClosureEntries(platformRoots));
+          if (executionInput.boundGraph) {
+            const ordered = new Set<typeof platformRoots[number]>();
+            const roots = new Map(platformRoots.map((entry) => [entry.pluginId, entry]));
+            const visit = (entry: typeof platformRoots[number]): void => {
+              if (ordered.has(entry)) return;
+              const position = providerKey(platform, options.commandOptions.scope, entry.pluginId);
+              for (const edge of executionInput.boundGraph!.providers.get(position)?.edges ?? []) {
+                if (edge.kind !== 'bound') continue;
+                const dependency = roots.get(edge.dependencyPluginId);
+                if (dependency && edge.provider === providerKey(platform, options.commandOptions.scope, dependency.pluginId)) visit(dependency);
+              }
+              ordered.add(entry);
+            };
+            platformRoots.forEach(visit);
+            closureEntriesByPlatform.set(platform, [...ordered]);
+          } else {
+            closureEntriesByPlatform.set(platform, resolveClosureEntries(platformRoots));
+          }
         }
       }
       const closureEntries = dependencyEnabled
@@ -3375,15 +3003,15 @@ async function runRebuildCommandInSession(
       }> = executionInput.selectedTargets.flatMap((target) => {
             const root = selected.find((entry) => entry.pluginId === target.pluginId);
             if (!root) return [];
-            return (dependencyEnabled ? resolveClosureEntries([root]) : [root]).map((entry) => ({
+            return (dependencyEnabled && !executionInput.boundGraph ? resolveClosureEntries([root]) : [root]).map((entry) => ({
               entry, platform: target.platform,
               ...(entry.pluginId === root.pluginId ? { requestedScope: target.scope } : {}),
               requestedMethod: options.taskTargets?.find((candidate) =>
                 candidate.pluginId === entry.pluginId
-                && candidate.platform === target.platform)?.method
+                && candidate.platform === target.platform && candidate.scope === target.scope)?.method
                 ?? options.taskRepairTargets?.find((candidate) =>
                   candidate.pluginId === entry.pluginId
-                  && candidate.platform === target.platform)?.method,
+                  && candidate.platform === target.platform && candidate.scope === target.scope)?.method,
             }));
           });
       const normalizedExecutionSelections = [...new Map(rawExecutionSelections.map((selection) => [[
@@ -3420,6 +3048,8 @@ async function runRebuildCommandInSession(
       }
       let executionSelections = normalizedExecutionSelections;
       type ExecutionSelection = (typeof executionSelections)[number];
+      const isSyncTarget = ({ requestedMethod }: ExecutionSelection) =>
+        options.command === 'sync' || requestedMethod === 'sync';
       const targetIdentity = ({ entry, platform }: ExecutionSelection, scope: Scope): RebuildTargetIdentity => ({
         sourceId: entry.source.sourceId,
         sourceIdentity: entry.source.sourceIdentity,
@@ -3429,7 +3059,7 @@ async function runRebuildCommandInSession(
         platform, scope, cwd: options.commandOptions.cwd,
       });
       const planTargetFor = (
-        plan: ReconcileOperationPlan,
+        plan: FrozenTargetPlan,
         selection: ExecutionSelection,
       ) => plan.targets.find((target) =>
         target.pluginId === selection.entry.pluginId
@@ -3438,7 +3068,7 @@ async function runRebuildCommandInSession(
           || target.requestedScope === selection.requestedScope));
       const executionKey = (
         selection: ExecutionSelection,
-        plan: ReconcileOperationPlan,
+        plan: FrozenTargetPlan,
       ): string => {
         const target = planTargetFor(plan, selection);
         return [
@@ -3447,26 +3077,14 @@ async function runRebuildCommandInSession(
           target?.resolvedScope ?? selection.requestedScope ?? options.commandOptions.scope,
         ].join('\0');
       };
-      const planExecutionKey = (target: ReconcileOperationPlan['targets'][number]): string => [
+      const planExecutionKey = (target: FrozenTargetPlan['targets'][number]): string => [
         target.pluginId,
         target.platform,
         options.runtime?.batchInstallPlatform ? target.resolvedScope : target.requestedScope ?? target.resolvedScope,
       ].join('\0');
-      const dependencyTargetFor = (
-        plan: ReconcileOperationPlan,
-        consumer: ReconcileOperationPlan['targets'][number],
-        dependencyPluginId: string,
-      ) => {
-        const candidates = plan.targets.filter((target) =>
-          target.pluginId === dependencyPluginId
-          && target.platform === consumer.platform);
-        const consumerScope = consumer.requestedScope ?? consumer.resolvedScope;
-        return candidates.find((target) => (target.requiredByTargets ?? []).some((requiredBy) =>
-          requiredBy.pluginId === consumer.pluginId
-          && requiredBy.platform === consumer.platform
-          && requiredBy.scope === consumerScope))
-          ?? (candidates.length === 1 ? candidates[0] : undefined);
-      };
+      const localProviders = (plan: FrozenTargetPlan, consumer: FrozenNativeTarget): FrozenNativeTarget[] =>
+        plan.targets.filter((provider) => provider.requiredByTargets.some((reference) =>
+          reference.pluginId === consumer.pluginId && reference.platform === consumer.platform && reference.scope === consumer.resolvedScope));
       const preflightTargets = executionSelections.map(({ entry, platform, requestedScope }) => ({
         pluginId: entry.pluginId,
         pluginName: entry.plugin.manifest.name,
@@ -3641,6 +3259,7 @@ async function runRebuildCommandInSession(
           getNamespacedMarketplaceName(entry.source.sourceId), options.commandOptions.scope === 'project' ? 'both' : 'user');
       }
       const executionContext: RebuildExecutionContext = {
+        boundGraph: executionInput.boundGraph,
         awHomeMutationToken: options.runtime?.awHomeMutationToken,
         catalogReadScope: options.runtime?.catalogReadScope,
         invocationCwd: options.runtime?.invocationCwd,
@@ -3681,7 +3300,7 @@ async function runRebuildCommandInSession(
       });
       let plannedOwnedTextTargets = new Map<string, Set<string>>();
       let plannedSkillMarkerTargets = new Map<string, Set<string>>();
-      const exactOwnedTextTargets = (plan: ReconcileOperationPlan): Set<string> => {
+      const exactOwnedTextTargets = (plan: FrozenTargetPlan): Set<string> => {
         const output = new Set<string>();
         for (const target of plan.targets) {
           for (const location of plannedOwnedTextTargets.get([
@@ -3698,7 +3317,7 @@ async function runRebuildCommandInSession(
         }
         return output;
       };
-      const exactSkillMarkerTargets = (plan: ReconcileOperationPlan): Set<string> => {
+      const exactSkillMarkerTargets = (plan: FrozenTargetPlan): Set<string> => {
         const output = new Set<string>();
         for (const target of plan.targets) {
           for (const location of plannedSkillMarkerTargets.get([
@@ -3715,27 +3334,11 @@ async function runRebuildCommandInSession(
       const createPlan = async (
         inventory: Awaited<ReturnType<typeof inventoryCatalogSourceReferences>>,
         planOptions?: { skipConfigValidation?: boolean },
-      ): Promise<ReconcileOperationPlan> => {
+      ): Promise<FrozenTargetPlan> => {
         plannedOwnedTextTargets = new Map();
         plannedSkillMarkerTargets = new Map();
         assertWriteInventoryComplete(inventory);
-        const targets: Array<{
-          pluginId: string;
-          pluginName: string;
-          platform: PlatformName;
-          requestedScope: Scope;
-          resolvedScope: Scope;
-          relation: 'requested' | 'dependency';
-          requiredBy: string[];
-          state: 'absent' | 'present' | 'partial' | 'error';
-          action: 'install' | 'reinstall' | 'keep' | 'block';
-          order: number;
-          errorCode?: string;
-          configDiagnostic?: RecoveryDiagnostic;
-        }> = [];
-        const placementNodes: DependencyPlacementNodeInput[] = [];
-        const blockingTargets = new Map<string, string>();
-        const actualStates = new Map<string, 'absent' | 'present' | 'partial' | 'error'>();
+        const targets: FrozenNativeTarget[] = [];
         const observations = await readSelections(async (selection, observationBatch) => {
           const { entry, platform } = selection;
           const requestedScope = selection.requestedScope ?? options.commandOptions.scope;
@@ -3758,35 +3361,37 @@ async function runRebuildCommandInSession(
               readOnlyInspectionPlan: true,
               observationBatch,
             });
-            const targetKey = [entry.pluginId, platform, scope].join('\0');
-            const ownedTextTargets = plannedOwnedTextTargets.get(targetKey) ?? new Set<string>();
-            const skillMarkerTargets = plannedSkillMarkerTargets.get(targetKey) ?? new Set<string>();
-            const rawRepoRoot = resolveRepoRootSync(options.commandOptions.cwd);
-            const sensitiveRoots = [
-              canonicalizePathThroughExistingAncestorSync(getCodexHome(runtimeEnv)),
-              canonicalizePathThroughExistingAncestorSync(getClaudeHome(runtimeEnv)),
-              canonicalizePathThroughExistingAncestorSync(rawRepoRoot),
-              getCodexHome(runtimeEnv),
-              getClaudeHome(runtimeEnv),
-              rawRepoRoot,
-            ];
-            for (const component of desired.ownedComponents) {
-              if (component.kind === 'owned-text-file') {
-                ownedTextTargets.add(sanitizeCatalogSourceErrorMessage(
-                  component.path,
-                  runtimeEnv,
-                  sensitiveRoots,
-                ).replaceAll('\\', '/'));
-              } else if (component.kind === 'skill-directory') {
-                skillMarkerTargets.add(sanitizeCatalogSourceErrorMessage(
-                  path.join(component.path, SKILL_OWNER_MARKER),
-                  runtimeEnv,
-                  sensitiveRoots,
-                ).replaceAll('\\', '/'));
+            if (options.command === 'reinstall' && requestedMethod === 'reinstall') {
+              const targetKey = [entry.pluginId, platform, scope].join('\0');
+              const ownedTextTargets = plannedOwnedTextTargets.get(targetKey) ?? new Set<string>();
+              const skillMarkerTargets = plannedSkillMarkerTargets.get(targetKey) ?? new Set<string>();
+              const rawRepoRoot = resolveRepoRootSync(options.commandOptions.cwd);
+              const sensitiveRoots = [
+                canonicalizePathThroughExistingAncestorSync(getCodexHome(runtimeEnv)),
+                canonicalizePathThroughExistingAncestorSync(getClaudeHome(runtimeEnv)),
+                canonicalizePathThroughExistingAncestorSync(rawRepoRoot),
+                getCodexHome(runtimeEnv),
+                getClaudeHome(runtimeEnv),
+                rawRepoRoot,
+              ];
+              for (const component of desired.ownedComponents) {
+                if (component.kind === 'owned-text-file') {
+                  ownedTextTargets.add(sanitizeCatalogSourceErrorMessage(
+                    component.path,
+                    runtimeEnv,
+                    sensitiveRoots,
+                  ).replaceAll('\\', '/'));
+                } else if (component.kind === 'skill-directory') {
+                  skillMarkerTargets.add(sanitizeCatalogSourceErrorMessage(
+                    path.join(component.path, SKILL_OWNER_MARKER),
+                    runtimeEnv,
+                    sensitiveRoots,
+                  ).replaceAll('\\', '/'));
+                }
               }
+              plannedOwnedTextTargets.set(targetKey, ownedTextTargets);
+              plannedSkillMarkerTargets.set(targetKey, skillMarkerTargets);
             }
-            plannedOwnedTextTargets.set(targetKey, ownedTextTargets);
-            plannedSkillMarkerTargets.set(targetKey, skillMarkerTargets);
             const result = await inspectOwnedComponents({
               components: desired.ownedComponents,
               executor: inspection.driver.ownership,
@@ -3820,9 +3425,10 @@ async function runRebuildCommandInSession(
             return { ...result, state, platformObservations: desired.platformObservations ?? [], supplementPhysicalKeys };
           };
           const otherScope = requestedScope === 'user' ? 'project' : 'user';
+          const grokRuleCollisionCheck = platform === 'grok' && entry.plugin.manifest.extensions?.instructions !== undefined;
           const [requestedInspection, otherInspection] = await Promise.all([
             inspectScope(requestedScope),
-            options.commandOptions.scope === 'user'
+            options.commandOptions.scope === 'user' || executionInput.boundGraph && platform !== 'codex' && !grokRuleCollisionCheck
               ? Promise.resolve({ state: 'partial' as const, components: [], errors: [], platformObservations: [], supplementPhysicalKeys: new Set<string>() })
               : platform === 'codex' && codexScopePathsAlias && requestedScope === 'user'
               ? Promise.resolve({ state: 'absent' as const, components: [], errors: [], platformObservations: [], supplementPhysicalKeys: new Set<string>() })
@@ -3844,7 +3450,7 @@ async function runRebuildCommandInSession(
             && options.runtime.nativePlannedRetirements?.some((target) =>
               target.pluginId === entry.pluginId && target.platform === platform
               && target.scope !== requestedScope) === true;
-          let resolvedScope = requestedScope;
+          const resolvedScope = requestedScope;
           const { requestedInspection, otherInspection, otherScope } = observations[order]!;
           const surface = platform === 'codex'
             ? analyzeCodexSurface(entry.plugin.manifest)
@@ -3894,30 +3500,6 @@ async function runRebuildCommandInSession(
             return inspected.state;
           };
           const requestedPlacementState = placementState(requestedInspection);
-          const otherPlacementState = placementState(otherInspection);
-          actualStates.set(
-            `${entry.pluginId}\0${platform}\0${requestedScope}`,
-            requestedPlacementState,
-          );
-          actualStates.set(`${entry.pluginId}\0${platform}\0${otherScope}`, otherPlacementState);
-          const allowedScopes: Scope[] = platform === 'codex'
-            ? [
-                ...(surface?.ok ? ['user' as const] : []),
-                ...(surface?.ok && !codexScopePathsAlias ? ['project' as const] : []),
-              ]
-            : ['project', 'user'];
-          if (allowedScopes.length === 0) allowedScopes.push(requestedScope);
-          if (!placementNodes.some((node) =>
-            node.pluginId === entry.pluginId && node.platform === platform)) {
-            placementNodes.push({
-              pluginId: entry.pluginId,
-              pluginName: entry.plugin.manifest.name,
-              platform,
-              relation,
-              depth: order,
-              allowedScopes,
-            });
-          }
           let state: 'absent' | 'present' | 'partial' | 'error' = requestedPlacementState;
           let action: 'install' | 'reinstall' | 'keep' | 'block' = relation === 'requested'
             ? options.command === 'cleanup' || options.command === 'uninstall'
@@ -3926,6 +3508,7 @@ async function runRebuildCommandInSession(
             : requestedMethod === 'reinstall' ? 'reinstall' : 'install';
           let errorCode: string | undefined;
           let configDiagnostic: RecoveryDiagnostic | undefined;
+          let recoveryDiagnostic: RecoveryDiagnostic | undefined;
           // Grok rules can be complete with an empty native package slot. Let
           // component preparation determine whether the current source needs a package.
           const grokRulesWithoutPackage = platform === 'grok' && requestedMethod === 'sync'
@@ -3955,6 +3538,7 @@ async function runRebuildCommandInSession(
           } else if (dependencyEnabled && relation === 'requested'
             && (requestedInspection.state === 'error'
               || (requestedInspection.state === 'partial'
+                && !executionInput.boundGraph
                 && !activationOnly
                 && !grokRulesWithoutPackage
                 && platform !== 'codex'
@@ -3963,57 +3547,43 @@ async function runRebuildCommandInSession(
             action = 'block';
             errorCode = 'dependencyNotReady';
           }
-          if (relation === 'dependency'
-            && requestedScope === 'user'
-            && otherPlacementState === 'error') {
-            action = 'block';
-            errorCode = 'dependencyNotReady';
-          }
-          const dependencyScopeOverride = relation === 'dependency'
-            ? [
-                ...((options.commandOptions as InstallCommandOptions).dependencyScopeOverrides ?? []),
-                ...(requirements.dependencyScopeOverrides ?? []),
-              ].find((override) => override.pluginId === entry.pluginId
-                && (override.platform === undefined || override.platform === platform))
-            : undefined;
           if (dependencyEnabled && relation === 'dependency' && platform === 'codex'
-            && !activationOnly
-            && !otherScopeRetires
-            && surface?.scopeOverlap === 'aw-owned-conflict'
-            && (dependencyScopeOverride?.scope ?? requestedScope) === requestedScope
-            && !(requestedScope === 'project'
-              && dependencyScopeOverride?.scope === 'project'
-              && otherPlacementState === 'present')
+            && !activationOnly && !otherScopeRetires && surface?.scopeOverlap === 'aw-owned-conflict'
             && conflictingCodexExtension) {
             action = 'block';
             errorCode = 'codexExtensionScopeConflict';
           }
-          const resolvedInspection = resolvedScope === requestedScope
-            ? requestedInspection
-            : otherInspection;
+          const resolvedInspection = requestedInspection;
+          const otherScopeCollisions = executionInput.boundGraph && platform === 'grok'
+            ? otherInspection.components.filter(({ component }) => component.kind === 'owned-text-file')
+            : otherInspection.components;
           const collisionComponents = relation === 'dependency'
             ? resolvedInspection.components
-            : [...requestedInspection.components, ...otherInspection.components];
+            : [...requestedInspection.components, ...otherScopeCollisions];
           const invalidOwnerComponents = relation === 'dependency'
             ? resolvedInspection.components
             : requestedInspection.components;
-          const hasForeignCollision = collisionComponents
-            .some((component) => component.collision !== undefined);
-          const hasInvalidExclusiveOwner = requestedMethod === 'reinstall'
-            && invalidOwnerComponents.some((component) =>
-              (component.component.kind === 'skill-directory'
-                || component.component.kind === 'owned-text-file')
-              && component.collision?.reason === 'unownedContent');
-          state = resolvedScope === requestedScope
-            ? requestedPlacementState
-            : otherPlacementState;
+          const collisions = collisionComponents.filter((component) => component.collision !== undefined);
+          const hasForeignCollision = collisions.length > 0;
+          const invalidExclusive = invalidOwnerComponents.filter(({ component, collision }) =>
+            (component.kind === 'skill-directory' || component.kind === 'owned-text-file')
+            && collision?.reason === 'unownedContent' && (collision.invalidOwnerRecord || requestedMethod === 'reinstall'));
+
           if (dependencyEnabled && hasForeignCollision) {
             action = 'block';
-            errorCode = hasInvalidExclusiveOwner
-              ? 'exclusiveOwnerEvidenceInvalid'
-              : 'artifactCollision';
+            errorCode = invalidExclusive.length ? 'exclusiveOwnerEvidenceInvalid' : 'artifactCollision';
+            const candidate = invalidExclusive.length === 1 && invalidExclusive[0]?.collision?.invalidOwnerRecord && collisions.length === 1
+              ? invalidExclusive[0]!.component : undefined;
+            if (candidate && 'path' in candidate) {
+              const checked = await inspectOwnedComponents({ components: [candidate], forceExclusive: true });
+              if (checked.components[0]?.state === 'present' && !checked.errors.length) {
+                recoveryDiagnostic = { code: errorCode, message: 'An exclusive output is eligible for review as a force cleanup candidate.',
+                  subject: { pluginId: entry.pluginId, target: platform, scope: resolvedScope },
+                  detail: { reasonCode: 'forceExclusive', path: candidate.path } };
+              }
+            }
           }
-          if (!hasForeignCollision && !errorCode && relation === 'dependency') {
+          if (!hasForeignCollision && !errorCode && relation === 'dependency' && selection.requestedMethod !== 'reinstall') {
             action = state === 'present' ? 'keep' : state === 'partial' ? 'reinstall' : 'install';
           }
           if (!hasForeignCollision && relation === 'dependency'
@@ -4070,10 +3640,12 @@ async function runRebuildCommandInSession(
             action = 'block';
             errorCode = configPackageBlocker.code;
           }
-          if (errorCode) blockingTargets.set(
-            `${entry.pluginId}\0${platform}\0${requestedScope}`,
-            errorCode,
-          );
+          const frozenProvider = executionInput.boundGraph?.providers.get(providerKey(platform, resolvedScope, entry.pluginId));
+          const unbound = frozenProvider?.edges.find((edge) => edge.kind === 'unbound');
+          if (dependencyEnabled && unbound) {
+            action = 'block';
+            errorCode = unbound.reasonCode;
+          }
           targets.push({
             pluginId: entry.pluginId,
             pluginName: entry.plugin.manifest.name,
@@ -4081,133 +3653,49 @@ async function runRebuildCommandInSession(
             requestedScope,
             resolvedScope,
             relation,
-            requiredBy: executionSelections.filter((candidate) =>
-              candidate.platform === platform
-              && candidate.entry.source.sourceId === entry.source.sourceId
-              && candidate.entry.plugin.manifest.dependencies?.includes(entry.plugin.manifest.name))
-              .map((candidate) => candidate.entry.pluginId).sort(),
+            requiredBy: [],
+            requiredByTargets: [],
             state,
             action,
             order,
             ...(errorCode ? { errorCode } : {}),
             ...(configDiagnostic?.code === errorCode ? { configDiagnostic } : {}),
+            ...(recoveryDiagnostic?.code === errorCode ? { recoveryDiagnostic } : {}),
           });
         }
-        if (dependencyEnabled) {
-          const placement = createDependencyPlacementPlan({
-            requestedPluginIds: selected.map((entry) => entry.pluginId),
-            nodes: placementNodes,
-            roots: executionInput.selectedTargets.map((target) => ({
-              pluginId: target.pluginId,
-              platform: target.platform,
-              scope: target.scope,
-            })),
-            dependencyEdges: closureEntries.flatMap((entry) =>
-              (entry.plugin.manifest.dependencies ?? []).flatMap((dependency) => {
-                const dependencyId = formatPluginId({
-                  sourceId: entry.source.sourceId,
-                  pluginName: dependency,
-                });
-                return [...closureEntriesByPlatform.keys()].flatMap((platform) =>
-                  placementNodes.some((node) =>
-                    node.pluginId === entry.pluginId && node.platform === platform)
-                  && placementNodes.some((node) =>
-                    node.pluginId === dependencyId && node.platform === platform)
-                    ? [{ from: entry.pluginId, to: dependencyId, platform }]
-                    : []);
-              })),
-            scopeOverrides: effectiveDependencyScopeOverrides({
-              state: requirements,
-              explicit: (options.commandOptions as InstallCommandOptions)
-                .dependencyScopeOverrides ?? [],
-              nodes: placementNodes,
-              ignoredPersistedRootIds: selectedIds,
-            }),
-          });
-          if (options.commandOptions.scope === 'user'
-            && placement.targets.some((target) => target.resolvedScope === 'project')) {
-            throw new Error('nativeUserProjectPlacementUnsupported: User execution cannot use project output.');
+        for (const repair of options.taskRepairTargets ?? []) {
+          if (!targets.some((item) => item.pluginId === repair.pluginId && item.platform === repair.platform
+            && item.resolvedScope === repair.scope)) {
+            throw new Error(`rebuildTaskRepairTargetOutsideClosure: ${repair.pluginId}#${repair.platform}#${repair.scope}`);
           }
-          for (const repairTarget of options.taskRepairTargets ?? []) {
-            if (!placement.targets.some((target) =>
-              target.pluginId === repairTarget.pluginId
-              && target.platform === repairTarget.platform)) {
-              throw new Error(
-                `rebuildTaskRepairTargetOutsideClosure: ${repairTarget.pluginId}`
-                + `#${repairTarget.platform}#${repairTarget.scope}`,
-              );
-            }
-          }
-          return createReconcileOperationPlan({
-            placement,
-            actual: placement.targets.map((target) => {
-              const targetScope = target.requestedScope ?? target.resolvedScope;
-              const inspectedScope = target.requestedScope ?? options.commandOptions.scope;
-              const prior = targets.find((candidate) =>
-                candidate.pluginId === target.pluginId
-                && candidate.platform === target.platform
-                && candidate.requestedScope === inspectedScope)!;
-              const state = actualStates.get(
-                `${target.pluginId}\0${target.platform}\0${target.resolvedScope}`,
-              ) ?? prior.state;
-              const errorCode = blockingTargets.get(
-                `${target.pluginId}\0${target.platform}\0${targetScope}`,
-              )
-                ?? prior.errorCode;
-              const requestedMethod = options.taskTargets?.find((candidate) =>
-                candidate.pluginId === target.pluginId
-                && candidate.platform === target.platform
-                && candidate.scope === targetScope)?.method
-                ?? options.taskRepairTargets?.find((candidate) =>
-                  candidate.pluginId === target.pluginId
-                  && candidate.platform === target.platform)?.method
-                ?? options.command;
-              const action = errorCode
-                ? 'block' as const
-                : options.command === 'cleanup' || options.command === 'uninstall'
-                  ? 'keep' as const
-                  : target.relation === 'dependency' && state === 'present'
-                      ? 'keep' as const
-                      : state === 'partial' || requestedMethod === 'reinstall'
-                        ? 'reinstall' as const
-                        : 'install' as const;
-              return {
-                ...prior,
-                scope: targetScope,
-                state,
-                action,
-                ...(errorCode ? { errorCode } : {}),
-              };
-            }),
-          });
         }
-        const directPlacement = createDependencyPlacementPlan({
-          requestedPluginIds: selected.map((entry) => entry.pluginId),
-          nodes: placementNodes,
-          roots: placementNodes.map((node) => ({
-            pluginId: node.pluginId,
-            platform: node.platform,
-            scope: options.commandOptions.scope,
-          })),
-          dependencyEdges: [],
+        const prerequisitesFor = indexProviderSteps(executionInput.boundGraph, executionContext.nativeActivationOnlyTargets);
+        return freezeNativeTargets(selected.map((entry) => entry.pluginId), targets, (target) => {
+          if (!dependencyEnabled) return [];
+          if (executionInput.boundGraph) {
+            return prerequisitesFor(providerKey(target.platform, target.resolvedScope, target.pluginId)).map((step) => ({
+              pluginId: step.pluginId, scope: step.physicalScope, platform: target.platform,
+            }));
+          }
+          // Single-scope writer invocations have no cross-scope authority.
+          const entry = available.find((entry) => entry.pluginId === target.pluginId)!;
+          return (entry.plugin.manifest.dependencies ?? []).map((pluginName) => ({
+            pluginId: formatPluginId({ sourceId: entry.source.sourceId, pluginName }),
+            scope: target.resolvedScope, platform: target.platform,
+          }));
         });
-        return createReconcileOperationPlan({ placement: directPlacement, actual: targets });
       };
-      const isHealthyWiderDependency = (target: ReconcileOperationPlan['targets'][number]) =>
-        target.relation === 'dependency'
-        && target.resolvedScope !== options.commandOptions.scope
-        && target.action === 'keep';
       const lifecycleCommand = options.command === 'install'
         || options.command === 'sync' || options.command === 'reinstall';
-      const preApplyAuthorizationForPlan = (plan: ReconcileOperationPlan,
+      const preApplyAuthorizationForPlan = (plan: FrozenTargetPlan,
         preparedTargets?: ReadonlyMap<string, { target: DesiredTarget }>): PreApplyAuthorizationTarget[] =>
         lifecycleCommand ? executionSelections.flatMap((selection) => {
           const { entry, platform } = selection;
           const planned = planTargetFor(plan, selection);
-          if (!planned || planned.action === 'block' || isHealthyWiderDependency(planned)
+          if (!planned || planned.action === 'block'
             || !entry.plugin.manifest.scripts?.preApply) return [];
           const identity = { pluginId: entry.pluginId, platform, scope: planned.resolvedScope };
-          if (isNativeActivationOnlyTarget(executionContext, identity)) return [];
+          if (inheritsNativePreApply(executionContext, identity, entry.plugin)) return [];
           if (preparedTargets) {
             const prepared = preparedTargets.get(executionKey(selection, plan));
             if (!prepared || !hasPlannedPreApply(prepared.target)) return [];
@@ -4221,7 +3709,7 @@ async function runRebuildCommandInSession(
               : planned.requiredBy.some((pluginId) => selectedIds.has(pluginId)) ? 'direct' : 'transitive',
           }];
         }) : [];
-      const assertPreApplyAuthorization = (plan: ReconcileOperationPlan) => {
+      const assertPreApplyAuthorization = (plan: FrozenTargetPlan) => {
         if (options.commandOptions.yes === true || options.runtime?.preApplyConfirmed === true
           || !preApplyAuthorizationForPlan(plan).length) return;
         throw namespacedPreflightError(
@@ -4231,7 +3719,7 @@ async function runRebuildCommandInSession(
       };
       const operationNeedsNativeCli = async (
         platform: PlatformName,
-        plan?: ReconcileOperationPlan,
+        plan?: FrozenTargetPlan,
       ): Promise<boolean> => {
         for (const { entry, platform: selectedPlatform } of executionSelections) {
           if (selectedPlatform !== platform) continue;
@@ -4285,7 +3773,7 @@ async function runRebuildCommandInSession(
         }
         return false;
       };
-      const commandForTarget = (selection: ExecutionSelection, plan: ReconcileOperationPlan): RebuildCommand => {
+      const commandForTarget = (selection: ExecutionSelection, plan: FrozenTargetPlan): RebuildCommand => {
         const planned = planTargetFor(plan, selection)!;
         const requested = selection.requestedMethod ?? options.command;
         if (planned.relation === 'dependency' && (planned.action === 'install' || planned.action === 'reinstall')) {
@@ -4296,7 +3784,7 @@ async function runRebuildCommandInSession(
         return requested;
       };
       const prepareRenderedTargets = async (
-        plan: ReconcileOperationPlan,
+        plan: FrozenTargetPlan,
         runTargetHook: boolean,
       ) => {
         const preparedTargets = new Map<string, PreparedRebuildTarget>();
@@ -4305,7 +3793,7 @@ async function runRebuildCommandInSession(
         const groupChecks = new Map<string, () => Promise<void>>();
         const awaitPeerRenderers = options.runtime?.previewOperationPlan ? options.runtime.awaitLockedPeerRenderers : undefined;
         const collectNativeChecks = !!options.runtime?.previewOperationPlan && !!executionContext.nativeObservationBatch
-          && (options.command === 'install' || options.command === 'sync') && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
+          && (options.command === 'install' || executionSelections.some(isSyncTarget)) && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
             planTargetFor(plan, selection)?.action !== 'block' && selection.entry.plugin.manifest.scripts?.artifacts?.render));
         const inputs = executionSelections.flatMap((selection) => {
           const planned = planTargetFor(plan, selection)!;
@@ -4583,10 +4071,10 @@ async function runRebuildCommandInSession(
         }
         return preview;
       }
-      for (const { entry, platform, requestedScope } of executionSelections.filter((selection) =>
+      for (const { entry, platform, requestedScope, requestedMethod } of executionSelections.filter((selection) =>
           selectedIds.has(selection.entry.pluginId))) {
           await options.runtime?.reviewPreflight?.({
-            command: options.command,
+            command: requestedMethod ?? options.command,
             identity: {
               sourceId: entry.source.sourceId,
               sourceIdentity: entry.source.sourceIdentity,
@@ -4611,7 +4099,7 @@ async function runRebuildCommandInSession(
               candidate.name === entry.plugin.manifest.name)?.contentDigest,
           });
       }
-        let lockedPlan = preparedGroup?.dependencyPlan ?? await measureCommandPerformanceStage(
+        const lockedPlan = preparedGroup?.dependencyPlan ?? await measureCommandPerformanceStage(
           options.runtime,
           'dependency.plan',
           () => createPlan(stateInventory),
@@ -4718,7 +4206,9 @@ async function runRebuildCommandInSession(
           const hookPhase = !preparationOptions.skipPreApply && !preparationOptions.eligibleKeys ? options.runtime?.rootHookPhase : undefined;
           const independentHooks = hookPhase ? executionSelections.filter((selection) => {
             const target = lockedPreparation.preparedTargets.get(executionKey(selection, lockedPlan))?.target;
-            return target && !selection.entry.plugin.manifest.dependencies?.length && hasPlannedPreApply(target);
+            const planned = planTargetFor(lockedPlan, selection)!;
+            return target && !lockedPlan.dependencyEdges.some((edge) => edge.from === planned.pluginId
+              && edge.platform === planned.platform && edge.consumerScope === planned.resolvedScope) && hasPlannedPreApply(target);
           }) : [];
           const hooks = new Set(independentHooks);
           const ordered = hookPhase ? [...independentHooks, ...executionSelections.filter((selection) => !hooks.has(selection))] : executionSelections;
@@ -4737,31 +4227,15 @@ async function runRebuildCommandInSession(
             }
             if (preparationOptions.eligibleKeys
               && !preparationOptions.eligibleKeys.has(key)) {
-              states.set(key, isHealthyWiderDependency(planned) ? 'ready' : 'skipped');
-              continue;
-            }
-            const directDependencyFailed = (entry.plugin.manifest.dependencies ?? []).some(
-              (pluginName) => {
-                const dependencyPluginId = formatPluginId({
-                  sourceId: entry.source.sourceId,
-                  pluginName,
-                });
-                const consumer = planTargetFor(lockedPlan, selection)!;
-                const dependency = dependencyTargetFor(
-                  lockedPlan,
-                  consumer,
-                  dependencyPluginId,
-                );
-                const state = dependency ? states.get(planExecutionKey(dependency)) : undefined;
-                return state === 'failed' || state === 'skipped';
-              },
-            );
-            if (directDependencyFailed || planned.action === 'block') {
               states.set(key, 'skipped');
               continue;
             }
-            if (isHealthyWiderDependency(planned)) {
-              states.set(key, 'ready');
+            const directDependencyFailed = localProviders(lockedPlan, planned).some((dependency) => {
+              const state = states.get(planExecutionKey(dependency));
+              return state === 'failed' || state === 'skipped';
+            });
+            if (directDependencyFailed || planned.action === 'block') {
+              states.set(key, 'skipped');
               continue;
             }
             const preparationError = lockedPreparation.preparedTargetErrors.get(key);
@@ -4791,7 +4265,8 @@ async function runRebuildCommandInSession(
             // A consumer's script can change external state. Wait for the provider's
             // actual execution result even when both targets passed native preflight.
             const hasScript = hasPlannedPreApply(prepared.target);
-            if (entry.plugin.manifest.dependencies?.length && hasScript) deferredPreApply.add(key);
+            if (hasScript && lockedPlan.dependencyEdges.some((edge) => edge.from === planned.pluginId
+              && edge.platform === planned.platform && edge.consumerScope === planned.resolvedScope)) deferredPreApply.add(key);
             const skipPreApply = preparationOptions.skipPreApply || deferredPreApply.has(key);
             const prepare = () => prepareOperation({
               command: executionCommand,
@@ -4875,7 +4350,6 @@ async function runRebuildCommandInSession(
           }
           if (refreshCodexNativePlan) {
             if (executionContext.codexManager) {
-              lockedPlan = await createPlan(stateInventory);
               assertWriteInventoryComplete(
                 stateInventory,
                 exactOwnedTextTargets(lockedPlan),
@@ -5057,16 +4531,14 @@ async function runRebuildCommandInSession(
         const preparedTargets = lockedPreparation.preparedTargets;
         const preparedTargetErrors = lockedPreparation.preparedTargetErrors;
         const removalRequiredConsumers = new Map<string, Set<string>>();
-        // A wider dependency that execution keeps cannot withdraw consumer output.
-        const consumerCheckSelections = options.command === 'sync' ? executionSelections.filter((selection) => {
-          const planned = planTargetFor(lockedPlan, selection);
-          return !planned || !isHealthyWiderDependency(planned);
-        }) : executionSelections;
         // Sync checks live references for Codex/Claude providers. Without a possible
         // consumer the second inventory cannot add a dependency to this plan.
-        const syncNeedsConsumerCheck = options.command === 'sync' && consumerCheckSelections.some(({ platform, entry }) =>
-          (platform === 'codex' || platform === 'claude') && availableEntries.some((candidate) =>
-            candidate.source.sourceId === entry.source.sourceId && candidate.entry.dependencies.includes(entry.plugin.manifest.name)));
+        const syncNeedsConsumerCheck = executionSelections.some((selection) => {
+          const { platform, entry } = selection;
+          return isSyncTarget(selection) && (platform === 'codex' || platform === 'claude')
+            && availableEntries.some((candidate) =>
+              candidate.source.sourceId === entry.source.sourceId && candidate.entry.dependencies.includes(entry.plugin.manifest.name));
+        });
         if ((options.command === 'cleanup' && !cleanupForce)
           || (options.command === 'uninstall' && !uninstallForce)
           || syncNeedsConsumerCheck) {
@@ -5076,9 +4548,10 @@ async function runRebuildCommandInSession(
               ? omitSelectedPluginConfigErrors(removalStateInventory, preflightTargets)
               : { inventory: removalStateInventory, omitted: false };
             malformedSelectedConfigPreserved ||= checked.omitted;
-            assertRebuildCatalogSourceInventoryComplete(
+            assertWriteInventoryComplete(
               checked.inventory,
-              options.commandOptions.scope,
+              exactOwnedTextTargets(lockedPlan),
+              exactSkillMarkerTargets(lockedPlan),
             );
           }
           const inspectConsumer = async (options_: {
@@ -5164,7 +4637,8 @@ async function runRebuildCommandInSession(
               projectKey: reference.projectKey ?? null,
             }] as const];
           })).values()];
-          for (const dependencyTarget of consumerCheckSelections) {
+          for (const dependencyTarget of executionSelections) {
+            if (lifecycleCommand && !isSyncTarget(dependencyTarget)) continue;
             const dependencyPluginName = dependencyTarget.entry.plugin.manifest.name;
             for (const consumer of currentConsumerCandidates) {
               if (consumer.entry.source.sourceId
@@ -5238,11 +4712,7 @@ async function runRebuildCommandInSession(
       const dependencyStates = new Map<string, 'completed' | 'kept' | 'failed' | 'skipped'>();
       const directProviders = new Map(executionSelections.map((selection) => {
         const planned = planTargetFor(lockedPlan, selection)!;
-        const dependencies = (selection.entry.plugin.manifest.dependencies ?? []).flatMap((pluginName) => {
-          const pluginId = formatPluginId({ sourceId: selection.entry.source.sourceId, pluginName });
-          const provider = dependencyTargetFor(lockedPlan, planned, pluginId);
-          return provider ? [planExecutionKey(provider)] : [];
-        });
+        const dependencies = localProviders(lockedPlan, planned).map(planExecutionKey);
         return [executionKey(selection, lockedPlan), dependencies] as const;
       }));
       const providerKeys = new Set([...directProviders.values()].flat());
@@ -5270,6 +4740,15 @@ async function runRebuildCommandInSession(
       const verifyProviders = async (selection: ExecutionSelection, key: string) => {
         const generation = currentGeneration();
         const target = preparedTargets.get(key)?.target;
+        if (target && options.runtime?.recheckInheritedProviders && !operationPreparationFailures.has(key)) {
+          try { await options.runtime.recheckInheritedProviders(target.identity); }
+          catch (error) {
+            if (recoveryInterruptionCode(error, executionContext.signal)) throw error;
+            operationPreparationFailures.set(key, failedResult(selection.requestedMethod ?? options.command, target.identity,
+              error instanceof Error ? error.message : 'userProviderNotSatisfied'));
+            return;
+          }
+        }
         if (generation === initialGeneration || !directProviders.get(key)?.length
           || !target || !providersReady(key) || operationPreparationFailures.has(key)) return;
         for (const provider of providerClosure(key)) {
@@ -5334,15 +4813,18 @@ async function runRebuildCommandInSession(
             : failedDependency
             ? `${entry.pluginId} requires failed dependency ${failedDependency}.`
             : code === 'exclusiveOwnerEvidenceInvalid'
-              ? `${entry.pluginId} has damaged or missing exclusive owner evidence. Run aw plugin remove --only outputs ${entry.pluginId} --target ${platform} --scope ${planned.resolvedScope} --force, then run aw plugin sync ${entry.pluginId} --target ${platform} --context ${planned.resolvedScope} --rebuild.`
+              ? `${entry.pluginId} has damaged or missing exclusive owner evidence.`
             : code === 'artifactCollision'
-              ? `${entry.pluginId} has foreign-owned output. Remove or relocate it, then run cleanup and reinstall.`
+              ? `${entry.pluginId} has a conflicting output.`
             : code === 'dependencyNotReady'
-                ? `${entry.pluginId} live state is unreadable. Run cleanup, then reinstall.`
+                ? `${entry.pluginId} live state is unreadable.`
                 : code === 'dependencyStillRequired'
                   ? `${entry.pluginId} remains required by an unselected declared root.`
                 : `${entry.pluginId} dependency preflight is blocked.`}`;
           const result = failedResult(requestedMethod, identity, message);
+          if (planned.recoveryDiagnostic?.code === code) {
+            result.cleanupNotices = [{ ...planned.recoveryDiagnostic, severity: 'error' }];
+          }
           record({
             platforms: [platform], plugins: [], warnings: [], rebuildResults: [result],
             targetResults: [{
@@ -5351,12 +4833,6 @@ async function runRebuildCommandInSession(
               state: 'failed',
               errorCode: code,
               message,
-              ...(code === 'exclusiveOwnerEvidenceInvalid' ? {
-                recoveryActions: [
-                  `run aw plugin remove --only outputs ${entry.pluginId} --target ${platform} --scope ${planned.resolvedScope} --force`,
-                  `then run aw plugin sync ${entry.pluginId} --target ${platform} --context ${planned.resolvedScope} --rebuild`,
-                ],
-              } : {}),
             }],
             overallState: 'failed',
             receiptTargets: [{
@@ -5368,18 +4844,18 @@ async function runRebuildCommandInSession(
             failedDependency || failedConsumer ? 'skipped' : 'failed');
           return;
         }
-        const keptTarget = preparedTargets.get(key)?.target;
-        const keptDeployment = keptTarget?.platformDeployment;
+        const preparedTarget = preparedTargets.get(key)?.target;
+        const preparedDeployment = preparedTarget?.platformDeployment;
         // A healthy dependency retained by Codex placement is outside the
         // requested update. Preserve its package bytes and scope activation.
         const retainedCodexProvider = platform === 'codex' && planned.relation === 'dependency'
-          && planned.state === 'present' && keptTarget?.operationActions?.length === 0;
+          && planned.state === 'present' && preparedTarget?.operationActions?.length === 0;
         // The joint publisher can run before the host driver, including for a healthy wider provider.
         const publishesCommands = nativeTargetExecution && (nativeTargetExecution.produces?.(identity) ?? true);
         const recheckRetained = planned.action === 'keep' && (admission || providerKeys.has(key))
           && currentGeneration() !== initialGeneration;
-        const requiresEarlyExecutionCheck = keptDeployment?.combinedPostRenderSeal
-          && (isHealthyWiderDependency(planned) || planned.action === 'keep' && await keptDeployment.canSettleWithoutWrites?.());
+        const requiresEarlyExecutionCheck = preparedDeployment?.combinedPostRenderSeal
+          && planned.action === 'keep' && await preparedDeployment.canSettleWithoutWrites?.();
         if ((publishesCommands || retainedCodexProvider || recheckRetained || requiresEarlyExecutionCheck) && !operationPreparationFailures.has(key)) {
           try {
             if (publishesCommands || retainedCodexProvider) executionContext.nativeObservationBatch?.refreshExecutionInspection(platform);
@@ -5390,19 +4866,6 @@ async function runRebuildCommandInSession(
             operationPreparationFailures.set(key, failedResult(requestedMethod, identity,
               error instanceof Error ? error.message : String(error)));
           }
-        }
-        if (isHealthyWiderDependency(planned) && !operationPreparationFailures.has(key)) {
-          record({
-            platforms: [platform], plugins: [identity.pluginName], warnings: [], rebuildResults: [],
-            targetResults: [{ target: identity, action: 'keep', state: 'completed' }],
-            overallState: 'succeeded',
-            receiptTargets: [{
-              pluginName: identity.pluginName, pluginId: identity.pluginId,
-              sourceId: identity.sourceId, platform, scope: planned.resolvedScope,
-            }],
-          });
-          dependencyStates.set(key, 'kept');
-          return;
         }
         const operationPreparationFailure = operationPreparationFailures.get(key);
         if (operationPreparationFailure) {
@@ -5462,7 +4925,7 @@ async function runRebuildCommandInSession(
           }
         }
         if (planned.action === 'keep'
-          && (!keptDeployment || retainedCodexProvider || await keptDeployment.canSettleWithoutWrites?.())
+          && (!preparedDeployment || retainedCodexProvider || await preparedDeployment.canSettleWithoutWrites?.())
           && !(preparedTargets.get(key)?.target.writeNativeRequired ?? false)
           && options.command !== 'cleanup'
           && options.command !== 'uninstall') {
@@ -5509,63 +4972,64 @@ async function runRebuildCommandInSession(
           dependencyStates.set(key, 'kept');
           return;
         }
+        const command = executionCommandFor(selection);
         const marketplaceName = getNamespacedMarketplaceName(entry.source.sourceId);
-        const namespacedSource = {
-          sourceId: entry.source.sourceId,
-          sourceIdentity: entry.source.sourceIdentity,
+        entry.plugin.marketplaceName = marketplaceName;
+        const failureIdentity = {
+          ...identity,
           logicalIdentity: entry.source.logicalIdentity,
           marketplaceName,
           marketplaceRoot: path.join(resolveAwHome(runtimeEnv), 'marketplaces', entry.source.sourceId),
         };
-        entry.plugin.marketplaceName = marketplaceName;
-        const executionResult = await runSingleSourceRebuildCommand({
-          ...options,
-          command: isNativeActivationOnlyTarget(executionContext, identity) ? 'install'
-            : commandForTarget(selection, lockedPlan),
-          pluginNames: [entry.plugin.manifest.name],
-          all: false,
-          commandOptions: { ...options.commandOptions, platform, scope: planned.resolvedScope },
-          runtime: {
-            ...options.runtime,
-            env: runtimeEnv,
-            ...(executionContext.codexManager
-              ? { codexManager: executionContext.codexManager }
-              : {}),
-            catalogResolution: toCatalogResolution(entry.source),
-            resolvedCatalogPlugins: available
-              .filter((candidate) => candidate.source.sourceId === entry.source.sourceId)
-              .map((candidate) => candidate.plugin),
-            namespacedSource,
-            expectedCatalogConfigDigest: catalog.configDigest,
-            resolvedReviewEvidenceByPlugin: {
-              [entry.plugin.manifest.name]: {
-                configDigest: catalog.configDigest,
-                ...(catalogOperation
-                  ? { generationSetDigest: catalogOperation.generationSetDigest }
-                  : {}),
-                sourceId: entry.source.sourceId,
-                sourceIdentity: entry.source.sourceIdentity,
-                logicalIdentity: entry.source.logicalIdentity,
-                resolvedCommit: entry.source.resolvedCommit,
-                manifestDigest: entry.source.manifestDigest,
-                snapshotDigest: entry.source.snapshotDigest,
-                contentDigest: entry.source.manifest.entries.find((candidate) =>
-                  candidate.name === entry.plugin.manifest.name)?.contentDigest,
-              },
-            },
-          },
-          execution: {
-            reviewCompleted: true,
-            targetHookCompleted: true,
-            prepared: preparedTargets.get(key),
-            operationPreparation: operationPreparations.get(key),
-            integration: lockedPreparation.integration,
-            preparationError: preparedTargetErrors.get(key),
-          },
+        const appliesOutput = command !== 'cleanup' && command !== 'uninstall';
+        let result: RebuildResult;
+        if (appliesOutput && !supportsPlatform(entry.plugin.manifest, platform)) {
+          result = failedResult(command, failureIdentity, `${identity.pluginName} 当前 catalog 不支持 ${platform}。`);
+        } else if (appliesOutput && platform === 'codex' && planned.resolvedScope === 'project'
+          && codexProjectConfigAliasesUserHome(options.commandOptions.cwd, runtimeEnv)) {
+          result = failedResult(command, failureIdentity,
+            'codexScopePathAlias: Codex project config 与用户配置目录相同。请进入实际项目目录后重试。');
+        } else {
+          try {
+            const preparationError = preparedTargetErrors.get(key);
+            if (preparationError) throw preparationError;
+            if (!preparedTarget) {
+              throw new Error('operationPlanStale: The locked plan does not contain the prepared target.');
+            }
+            result = await executeRebuildOperation({
+              command,
+              target: preparedTarget,
+              driver: lockedPreparation.integration.driver,
+              preparation: operationPreparations.get(key),
+              codexActivationMigration: platform === 'codex' ? options.runtime?.codexActivationMigrations?.get(entry.pluginId) : undefined,
+              onActionEvent: (event) => emitRebuildActionEvent(executionContext, event),
+            });
+          } catch (error) {
+            result = (error as { result?: RebuildResult } | null)?.result ?? failedResult(
+              command,
+              failureIdentity,
+              error instanceof Error ? error.message : String(error),
+              'preflight',
+              deploymentExclusionsFromError(error),
+            );
+          }
+        }
+        const succeeded = result.status === 'succeeded';
+        record({
+          platforms: [platform],
+          plugins: succeeded ? [result.target.pluginName] : [],
+          warnings: [],
+          rebuildResults: [result],
+          targetResults: [toTargetResult(result)],
+          ...(executionContext.commandResults?.length ? { commandResults: executionContext.commandResults } : {}),
+          overallState: succeeded ? 'succeeded' : 'failed',
+          receiptTargets: [{
+            pluginName: result.target.pluginName,
+            ...(result.target.sourceId ? { sourceId: result.target.sourceId, pluginId: result.target.pluginId } : {}),
+            platform: result.target.platform, scope: result.target.scope,
+          }],
         });
-        record(executionResult);
-        dependencyStates.set(key,
-          executionResult.overallState === 'succeeded' ? 'completed' : 'failed');
+        dependencyStates.set(key, succeeded ? 'completed' : 'failed');
       };
       const failCompletedCodexTarget = (options_: {
         identity: RebuildTargetIdentity;
@@ -5726,19 +5190,8 @@ async function runRebuildCommandInSession(
               const planned = planTargetFor(lockedPlan, selection)!;
               const targetScopeKey = `${selection.entry.pluginId}\0${planned.resolvedScope}`;
               if (failedCodexTargetScopes.has(targetScopeKey)) continue;
-              const failedDependency = (selection.entry.plugin.manifest.dependencies ?? [])
-                .map((pluginName) => formatPluginId({
-                  sourceId: selection.entry.source.sourceId,
-                  pluginName,
-                }))
-                .find((pluginId) => {
-                  const dependency = dependencyTargetFor(lockedPlan, planned, pluginId);
-                  return dependency
-                    ? failedCodexTargetScopes.has(
-                        `${pluginId}\0${dependency.requestedScope ?? dependency.resolvedScope}`,
-                      )
-                    : false;
-                });
+              const failedDependency = localProviders(lockedPlan, planned).find((provider) =>
+                failedCodexTargetScopes.has(`${provider.pluginId}\0${provider.resolvedScope}`))?.pluginId;
               if (!failedDependency) continue;
               const identity: RebuildTargetIdentity = {
                 sourceId: selection.entry.source.sourceId,

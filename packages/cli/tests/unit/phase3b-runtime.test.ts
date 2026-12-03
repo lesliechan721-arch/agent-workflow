@@ -15,7 +15,7 @@ import { cursorWorkspaceOpenCommand } from '../../src/platforms/projection.js';
 import { getPhysicalKey } from '../../src/platforms/identity.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import type { DeploymentBinding } from '../../src/platforms/contracts.js';
-import { prepareRetire, executeRetire } from '../../src/recovery/retirement.js';
+import { prepareRetire, executeRetire } from '../../src/lifecycle/retirement.js';
 import { deploymentPackageComponent } from '../../src/platforms/inspection.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
@@ -292,7 +292,6 @@ describe('phase 3B namespaced runtime stores', () => {
     const location = { scope: 'user' as const, cwd: isolation.layout.fixtureCwd, env: isolation.env };
     await writeIntentFixture(location, {
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
 
     const options = {
@@ -381,7 +380,6 @@ describe('phase 3B namespaced runtime stores', () => {
     const location = { scope: 'user' as const, cwd: isolation.layout.fixtureCwd, env: isolation.env };
     await writeIntentFixture(location, {
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     const skillsRoot = path.join(isolation.env.AW_CODEX_HOME!, 'skills');
     const safeRoot = path.join(skillsRoot, 'safe-demo');
@@ -444,7 +442,6 @@ describe('phase 3B namespaced runtime stores', () => {
         { pluginId: 'team/alpha', platforms: ['codex'] },
         { pluginId: 'team/beta', platforms: ['codex'] },
       ],
-      dependencyScopeOverrides: [],
     });
 
     const preview = await runRebuildCommand({
@@ -474,7 +471,6 @@ describe('phase 3B namespaced runtime stores', () => {
     const skillRoot = path.join(isolation.env.AW_CODEX_HOME!, 'skills', 'reviewed-demo');
     await writeIntentFixture(location, {
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     await fs.outputFile(path.join(skillRoot, 'SKILL.md'), 'kept on stale review\n');
     await writeSkillOwnerMarker({
@@ -491,7 +487,7 @@ describe('phase 3B namespaced runtime stores', () => {
       env: isolation.env, previewOperationPlan: true,
     });
     await writeIntentFixture(location, {
-      roots: [], dependencyScopeOverrides: [],
+      roots: [],
     });
 
     const result = await cleanupWriteCommand(['team/demo'], options, {
@@ -507,7 +503,6 @@ describe('phase 3B namespaced runtime stores', () => {
     const location = { scope: 'user' as const, cwd: isolation.layout.fixtureCwd, env: isolation.env };
     await writeIntentFixture(location, {
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     const options = { cwd: isolation.layout.fixtureCwd, platform: 'codex' as const, scope: 'user' as const };
     const preview = await cleanupWriteCommand(['team/demo'], options, {
@@ -544,7 +539,6 @@ describe('phase 3B namespaced runtime stores', () => {
     };
     await writeIntentFixture(location, {
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
 
     await writeOwnedTextFile({
@@ -596,7 +590,6 @@ describe('phase 3B namespaced runtime stores', () => {
     const skillRoot = path.join(skillsRoot, 'aw-team-demo-project-force-output.toml');
     await writeIntentFixture(location, {
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
 
     await writeOwnedTextFile({
@@ -640,7 +633,6 @@ describe('phase 3B namespaced runtime stores', () => {
     const skillRoot = path.join(isolation.env.AW_CODEX_HOME!, 'skills', 'cleanup-failure-demo');
     await writeIntentFixture(location, {
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     await fs.outputFile(path.join(skillRoot, 'SKILL.md'), 'cleanup fails\n');
     await writeSkillOwnerMarker({

@@ -9,8 +9,7 @@ import { preparePluginConfigSuggestions } from '../utils/plugin-config-suggestio
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { managedCommandRecoveryPlanChanges } from './operation-review-planner.js';
-import { recoveryHostPermissionEffects } from '../commands/deployment-confirmation.js';
-import { isPermissionHost } from '../platforms/host-permission-policy.js';
+import { recoveryHostPermissionEffects } from '../lifecycle/confirmation.js';
 
 import type { CliExecutionContext } from '../commands/runtime.js';
 import { resolveWorkContext } from '../intent/work-context.js';
@@ -23,7 +22,7 @@ import {
   type StatusV8Target,
   type StatusV8Payload,
   type StatusV8PluginSummary,
-} from '../commands/status-v6.js';
+} from './status-projection.js';
 import {
   addCatalogSourceCommand,
   listCatalogSources,
@@ -59,7 +58,11 @@ import {
   resolveEffectivePluginConfigFromStores,
   resolvePluginConfigReferenceContext,
 } from '../utils/plugin-config.js';
-import { readRecoveryStatus, type RecoveryStatus } from '../recovery/status.js';
+import { readRecoveryStatus, type RecoveryStatus } from '../lifecycle/world-observer.js';
+import { countStatusRoots, countStatusTargets, evaluateObservedStatus, projectRootTarget, type RootTargetStatus } from '../lifecycle/status-evaluator.js';
+import { deriveStatusRecoveryFrontier, formatRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
+import { providerKey, type BoundProviderNode } from '../lifecycle/bound-graph.js';
+import type { ScopedInventoryLoadResult } from './scoped-inventory.js';
 import { readJointDemand, type JointDemandSnapshot } from '../recovery/joint-demand.js';
 import { RecoveryInterruptedError } from '../recovery/interruption.js';
 import type { RecoveryTarget } from '../recovery/receipt.js';
@@ -69,14 +72,15 @@ import {
   prepareRecovery,
   executeRecovery,
   type RecoveryPlan,
-} from '../recovery/coordinator.js';
-import { prepareRetire, executeRetire } from '../recovery/retirement.js';
+} from '../lifecycle/operation.js';
+import { prepareRetire, executeRetire } from '../lifecycle/retirement.js';
 import { prepareTargetsPlan, executeTargetsPlan, prepareIntentPlan, executeIntentPlan } from './scoped-flow.js';
 import {
   applyPluginConfigWrite,
   applyPluginConfig,
   ConfigApplyInterruptedError,
   preparePluginConfigApply,
+  deriveConfigApplyConfirmation,
   disposePluginConfigApply,
   resolveConfigPreApplyAuthorization,
   resetPluginConfigWithHelper,
@@ -111,6 +115,7 @@ import {
   buildConfigPage,
   type PlatformPlacementSummary,
   type PluginDependencyOverviewViewModel,
+  type DependencyPlacementReferenceViewModel,
   type ConfigProfileKey,
 } from './model.js';
 import { projectCatalogSourceLocation } from '../utils/catalog-source-presentation.js';
@@ -368,7 +373,7 @@ function currentTargetFingerprint(status: RecoveryStatus, targets: readonly Curr
   })) });
 }
 
-function scopedCurrentStatus(status: RecoveryStatus, snapshot: JointDemandSnapshot, scope: Scope): RecoveryStatus {
+function scopedCurrentStatus(status: RecoveryStatus, snapshot: JointDemandSnapshot, scope: Scope): ScopedInventoryLoadResult {
   const demand = scope === 'project' ? snapshot.project! : snapshot.user;
   const inventory = demand.roots === null ? null : demand.roots.map((root) => ({
     pluginId: root.pluginId, source: root.sourceId, sourceState: root.sourceState,
@@ -376,16 +381,17 @@ function scopedCurrentStatus(status: RecoveryStatus, snapshot: JointDemandSnapsh
     targetResults: (status.inventory ?? []).filter((entry) => entry.pluginId === root.pluginId)
       .flatMap((entry) => entry.targetResults.filter((target) => target.scope === scope)),
   }));
-  const targets = inventory?.flatMap((root) => root.targetResults) ?? [];
-  const counts = { blocked: targets.filter((target) => target.blockers.length > 0).length,
-    pending: targets.filter((target) => target.satisfaction !== 'not-applicable' && ['absent', 'drifted'].includes(target.content ?? '')).length,
-    unconfirmed: targets.filter((target) => target.content === 'unknown').length,
-    ready: targets.filter((target) => target.content === 'satisfied').length };
+  const statusReport = evaluateObservedStatus(status, { scope });
+  const userIntent = snapshot.user.intent;
+  const declaredUserRoots = userIntent.state === 'valid' ? userIntent.value.roots.map(({ pluginId }) => pluginId)
+    : userIntent.state === 'absent' ? [] : null;
+  const recoveryActions = formatRecoveryFrontier(deriveStatusRecoveryFrontier({
+    rootResults: statusReport.rootResults, graph: status.boundGraph, diagnostics: statusReport.diagnostics, declaredUserRoots,
+  }));
   return { ...status, scope, intent: { state: demand.intent.state,
-    ...('digest' in demand.intent ? { digest: demand.intent.digest } : {}) }, inventory, counts,
+    ...('digest' in demand.intent ? { digest: demand.intent.digest } : {}) }, inventory,
     extraObserved: status.extraObserved.filter((target) => target.scope === scope),
-    allSatisfied: counts.blocked || counts.pending ? false : counts.unconfirmed || inventory === null
-      || !['valid', 'absent'].includes(demand.intent.state) ? null : true };
+    statusReport, recoveryActions, allSatisfied: statusReport.allSatisfied };
 }
 
 interface CatalogViewSnapshot {
@@ -468,21 +474,24 @@ function configPackageReviewChanges(plan: RecoveryPlan, reviews: readonly Config
 
 async function reviewConfigMutationApply(options: Parameters<typeof preparePluginConfigApply>[0],
   reviewed: ConfigOperationEvidence | undefined, fresh: boolean): Promise<Pick<ConfigOperationEvidence,
-    'commandPackageEvidence' | 'commandReviewChanges' | 'hostPermissionEffects' | 'preApplyAuthorization'>> {
-  const mayChangeHostPermissions = options.applyTargets?.some(({ platform }) => isPermissionHost(platform) || platform === 'claude');
-  // The writer revalidates the frozen command package candidate before saving.
-  const hasPortableTargets = !!options.applyGenericTargets?.length;
-  if (fresh && !mayChangeHostPermissions && !hasPortableTargets) return {
-    commandPackageEvidence: reviewed?.commandPackageEvidence,
-    commandReviewChanges: reviewed?.commandReviewChanges,
+    'commandPackageEvidence' | 'commandReviewChanges' | 'hostPermissionEffects' | 'preApplyAuthorization' | 'confirmation'>> {
+  if (fresh && reviewed) return {
+    commandPackageEvidence: reviewed.commandPackageEvidence,
+    commandReviewChanges: reviewed.commandReviewChanges,
+    hostPermissionEffects: reviewed.hostPermissionEffects,
+    preApplyAuthorization: reviewed.preApplyAuthorization,
+    confirmation: reviewed.confirmation,
   };
-  if (!options.applyCommandPackages?.length && !mayChangeHostPermissions && !hasPortableTargets) return { commandPackageEvidence: [] };
+  if (!options.applyCommandPackages?.length && !options.applyTargets?.length && !options.applyGenericTargets?.length) {
+    return { commandPackageEvidence: [], confirmation: deriveConfigApplyConfirmation(options) };
+  }
   const prepared = await preparePluginConfigApply(options);
   try {
     const hostPermissionEffects = recoveryHostPermissionEffects(prepared.plan);
     return { commandPackageEvidence: prepared.commandPackageEvidence,
       commandReviewChanges: configPackageReviewChanges(prepared.plan, prepared.commandPackageReviews),
       preApplyAuthorization: prepared.preApplyAuthorization,
+      confirmation: deriveConfigApplyConfirmation(options, prepared),
       ...(hostPermissionEffects.length ? { hostPermissionEffects } : {}) };
   } finally { await disposePluginConfigApply(prepared.plan); }
 }
@@ -689,7 +698,6 @@ function reviewedScriptTimeoutMs(intent: OperationIntent): number | undefined {
 
 interface DependencyCatalogNode {
   pluginId: string;
-  sourceIdentity: string;
   displayName: string;
   dependencies: string[];
 }
@@ -716,7 +724,6 @@ async function loadDependencyOverviews(options: {
                 sourceId: item.resolution!.sourceId,
                 pluginName: entry.name,
               }),
-              sourceIdentity: item.resolution!.sourceIdentity,
               displayName: entry.interface?.displayName ?? entry.name,
               dependencies: entry.dependencies.map((pluginName) =>
                 formatPluginId({ sourceId: item.resolution!.sourceId, pluginName })),
@@ -728,7 +735,6 @@ async function loadDependencyOverviews(options: {
       }),
     });
   const nodes = new Map(graph.nodes.map((node) => [node.pluginId, node]));
-  const summaryById = new Map(options.pluginSummaries.map((summary) => [summary.pluginId, summary]));
   const displayName = (pluginId: string): string => nodes.get(pluginId)?.displayName
     ?? parsePluginId(pluginId).pluginName;
   const reverse = new Map<string, string[]>();
@@ -737,61 +743,78 @@ async function loadDependencyOverviews(options: {
       reverse.set(dependency, [...(reverse.get(dependency) ?? []), node.pluginId]);
     }
   }
+  const report = evaluateObservedStatus(options.status);
+  const resultsByPlugin = new Map<string, RootTargetStatus[]>();
+  for (const result of report.rootResults) {
+    resultsByPlugin.set(result.pluginId, [...(resultsByPlugin.get(result.pluginId) ?? []), result]);
+  }
+  const declarationsByPlugin = new Map<string, Array<{ pluginId: string; scope: Scope }>>();
+  for (const root of report.rootSummaries) {
+    declarationsByPlugin.set(root.pluginId, [...(declarationsByPlugin.get(root.pluginId) ?? []),
+      { pluginId: root.pluginId, scope: root.requirementScope }]);
+  }
   const targetsByPlugin = new Map<string, RecoveryTarget[]>();
-  for (const target of options.status.observedTargets ?? []) {
+  for (const target of options.status.scopedObservations ?? []) {
     targetsByPlugin.set(target.pluginId, [...(targetsByPlugin.get(target.pluginId) ?? []), target]);
   }
+  const summaryById = new Map(options.pluginSummaries.map((summary) => [summary.pluginId, summary]));
   const unsupportedPluginIds = new Set(options.pluginSummaries.filter((summary) => (summary.missingCapabilities?.length ?? 0) > 0)
     .map((summary) => summary.pluginId));
-  const availableReferencesFor = (rootId: string, dependencyId: string): PluginDependencyOverviewViewModel['dependencies'][number]['availablePlacementReferences'] => {
-    const references = (targetsByPlugin.get(dependencyId) ?? []).flatMap((dependency) => {
-      if (dependency.agent === 'generic' || dependency.content !== 'satisfied' || dependency.observation !== 'verified'
-        || dependency.providerScope !== dependency.scope
-        || !options.status.existingTargets?.some((item) => item.pluginId === dependencyId
-          && item.agent === dependency.agent && item.scope === dependency.scope)) return [];
-      return (dependency.contributions ?? []).flatMap((contribution) => {
-        if (contribution.root !== rootId || contribution.path.at(-1) !== dependencyId || contribution.path.length < 2) return [];
-        const parentId = contribution.path.at(-2)!;
-        if (!nodes.get(parentId)?.dependencies.includes(dependencyId)
-          || nodes.get(parentId)?.sourceIdentity !== nodes.get(dependencyId)?.sourceIdentity) return [];
-        return (targetsByPlugin.get(parentId) ?? []).filter((consumer) => consumer.agent === dependency.agent
-          && consumer.providerScope === consumer.scope
-          && consumer.contributions?.some((entry) => entry.root === contribution.root && entry.scope === contribution.scope
-            && JSON.stringify(entry.path) === JSON.stringify(contribution.path.slice(0, -1)))
-          && options.status.existingTargets?.some((item) => item.pluginId === parentId && item.agent === consumer.agent && item.scope === consumer.scope))
-          .map((consumer) => ({ requirementScope: contribution.scope,
-            consumer: { pluginId: parentId, platform: dependency.agent as PlatformName, scope: consumer.scope,
-              project: consumer.scope === 'project' ? 'current' as const : null },
-            dependency: { pluginId: dependencyId, platform: dependency.agent as PlatformName, scope: dependency.scope,
-              project: dependency.scope === 'project' ? 'current' as const : null } }));
-      });
-    });
-    return [...new Map(references.map((reference) => [JSON.stringify(reference), reference])).values()];
-  };
+  const graphBindings = options.status.boundGraph;
+  const positionKey = (target: Pick<RecoveryTarget, 'agent' | 'scope' | 'pluginId'>) =>
+    providerKey(target.agent, target.scope, target.pluginId);
+  const observed = new Map((options.status.scopedObservations ?? []).map((entry) => [
+    positionKey(entry), projectRootTarget(entry).summary,
+  ]));
+  const existing = new Set(options.status.existingTargets?.map(positionKey));
+  const referencePosition = (node: BoundProviderNode) => ({
+    pluginId: node.pluginId,
+    platform: node.target,
+    scope: node.physicalScope,
+    project: node.physicalScope === 'project' ? 'current' as const : null,
+  });
+  const referencesByRoot = new Map<string, Map<string, DependencyPlacementReferenceViewModel>>();
+  for (const root of graphBindings?.roots ?? []) {
+    for (const key of [root.ownProvider, ...root.transitiveProviders]) {
+      const consumer = key && graphBindings?.providers.get(key);
+      if (!consumer || !key || (!existing.has(key) && !(consumer.target === 'generic' && observed.get(key) === 'ready'))) continue;
+      for (const edge of consumer.edges) {
+        if (edge.kind !== 'bound' || observed.get(edge.provider) !== 'ready') continue;
+        const dependency = graphBindings?.providers.get(edge.provider);
+        if (!dependency || (!existing.has(edge.provider) && dependency.target !== 'generic')) continue;
+        const reference = { requirementScope: root.requirementScope,
+          consumer: referencePosition(consumer), dependency: referencePosition(dependency) };
+        const lookup = `${root.rootPluginId}\0${dependency.pluginId}`;
+        const references = referencesByRoot.get(lookup) ?? new Map();
+        references.set(`${root.requirementScope}\0${key}\0${edge.provider}`, reference);
+        referencesByRoot.set(lookup, references);
+      }
+    }
+  }
+  const availableReferencesFor = (rootId: string, dependencyId: string) =>
+    [...referencesByRoot.get(`${rootId}\0${dependencyId}`)?.values() ?? []];
   const placementsFor = (pluginId: string): PlatformPlacementSummary[] =>
     (targetsByPlugin.get(pluginId) ?? []).flatMap((target): PlatformPlacementSummary[] => {
       if (target.agent === 'generic') return [];
-      const exists = options.status.existingTargets?.some((item) => item.pluginId === pluginId
-        && item.agent === target.agent && item.scope === target.scope);
-      if (!exists) return [{ platform: target.agent, state: 'notInstalled', supportedScopes: ['user', 'project'] }];
+      const key = positionKey(target);
+      const exists = existing.has(key);
+      const summary = observed.get(key);
+      if (!exists) return summary === 'not-installed'
+        ? [{ platform: target.agent, state: 'notInstalled', supportedScopes: [target.scope] }] : [];
       return [{ platform: target.agent, state: 'installed', scope: target.scope,
-        health: target.content === 'satisfied' && !target.blockers.length ? 'ready'
-          : target.blockers.length || target.content === 'conflict' ? 'error' : 'incomplete',
+        health: summary === 'ready' ? 'ready' : summary === 'blocked' ? 'error' : 'incomplete',
         revision: { state: 'unknown', ...(target.expectedVersion ? { availableVersion: target.expectedVersion } : {}),
-          ...(target.installedVersion ? { installedVersion: target.installedVersion } : {}) }, relation: target.relation === 'dependency' ? 'dependency' : 'root' }];
+          ...(target.installedVersion ? { installedVersion: target.installedVersion } : {}) },
+        relation: target.relation === 'dependency' ? 'dependency' : 'root' }];
     });
-  const aggregateFor = (pluginId: string, placements: PlatformPlacementSummary[]) => {
+  const aggregateFor = (pluginId: string) => {
     const sourceId = parsePluginId(pluginId).sourceId;
-    if (graph.sourceErrors.some((error) => error.sourceId === sourceId)
-      || unsupportedPluginIds.has(pluginId)) return 'unavailable' as const;
-    if (placements.length === 0 || placements.every((placement) => placement.state === 'notInstalled')) {
-      return 'notInstalled' as const;
-    }
-    return placements.some((placement) => placement.state === 'scopeConflict'
-      || (placement.state === 'installed'
-        && (placement.health !== 'ready' || placement.blockingReason !== undefined)))
-      ? 'needsAttention' as const
-      : 'ready' as const;
+    if (graph.sourceErrors.some((error) => error.sourceId === sourceId) || unsupportedPluginIds.has(pluginId)) return 'unavailable' as const;
+    const observedSummaries = (targetsByPlugin.get(pluginId) ?? []).map((target) => observed.get(positionKey(target)))
+      .filter((summary) => summary !== 'excluded' && summary !== 'unsupported');
+    if (observedSummaries.length === 0 || observedSummaries.every((summary) => summary === 'unconfirmed')) return 'unknown' as const;
+    if (observedSummaries.every((summary) => summary === 'not-installed')) return 'notInstalled' as const;
+    return observedSummaries.every((summary) => summary === 'ready') ? 'ready' as const : 'needsAttention' as const;
   };
   const allPluginIds = new Set([
     ...nodes.keys(),
@@ -838,7 +861,7 @@ async function loadDependencyOverviews(options: {
           displayName: displayName(requiredBy),
         })),
         placements,
-        aggregateStatus: aggregateFor(dependency.pluginId, placements),
+        aggregateStatus: aggregateFor(dependency.pluginId),
         placementReferences: [],
         availablePlacementReferences: availableReferencesFor(pluginId, dependency.pluginId),
       };
@@ -853,7 +876,7 @@ async function loadDependencyOverviews(options: {
         depth: 1,
         requiredBy: [],
         placements,
-        aggregateStatus: aggregateFor(dependentId, placements),
+        aggregateStatus: aggregateFor(dependentId),
         placementReferences: [],
         availablePlacementReferences: availableReferencesFor(dependentId, pluginId),
       };
@@ -865,12 +888,18 @@ async function loadDependencyOverviews(options: {
           title: '依赖关系需要处理',
           explanation: '当前目标的依赖证据不能安全通过检查。',
         })));
-    const consumerTargets = summaryById.get(pluginId)?.supportedTargets;
-    const unsupportedDependency = dependencyItems.find((dependency) => {
+    const boundRoots = graphBindings?.roots.filter((root) => root.rootPluginId === pluginId) ?? [];
+    const unboundEdges = boundRoots.flatMap((root) => root.unboundEdges.map((edge) => ({
+      code: edge.reasonCode === 'deliveryUnsupported' ? 'dependencyTargetUnsupported' : edge.reasonCode,
+      title: '依赖关系需要处理',
+      explanation: edge.diagnostic.message,
+    })));
+    // Catalogue-only plugins have no bound locations yet. Report advertised platform incompatibility while browsing.
+    const advertisedTargets = summaryById.get(pluginId)?.supportedTargets;
+    const advertisedMismatch = boundRoots.length || !advertisedTargets ? undefined : dependencyItems.find((dependency) => {
       const dependencyTargets = summaryById.get(dependency.pluginId)?.supportedTargets;
-      if (!consumerTargets || !dependencyTargets) return true;
-      return NATIVE_PLATFORM_TARGETS.some((platform) =>
-        (consumerTargets[platform]?.length ?? 0) > 0 && (dependencyTargets[platform]?.length ?? 0) === 0);
+      return dependencyTargets && NATIVE_PLATFORM_TARGETS.some((platform) =>
+        (advertisedTargets[platform]?.length ?? 0) > 0 && (dependencyTargets[platform]?.length ?? 0) === 0);
     });
     const sourceId = parsePluginId(pluginId).sourceId;
     const blockers = [
@@ -884,19 +913,25 @@ async function loadDependencyOverviews(options: {
         title: '依赖关系无效',
         explanation: '依赖关系形成环。',
       }] : []),
-      ...(unsupportedDependency ? [{
+      ...(advertisedMismatch ? [{
         code: 'dependencyTargetUnsupported',
         title: '依赖目标不兼容',
-        explanation: `${unsupportedDependency.displayName} 不支持根插件所需的平台。`,
+        explanation: `${advertisedMismatch.displayName} 不支持根插件所需的平台。`,
       }] : []),
+      ...unboundEdges,
       ...targetBlockers,
     ];
     const directCount = dependencyItems.filter((item) => item.relation === 'direct').length;
     const readyCount = dependencyItems.filter((item) => item.aggregateStatus === 'ready').length;
     const missingCount = dependencyItems.filter((item) => item.aggregateStatus === 'notInstalled').length;
-    const issueCount = dependencyItems.length - readyCount - missingCount + blockers.length;
+    const issueCount = dependencyItems.length - readyCount - missingCount;
+    const results = resultsByPlugin.get(pluginId) ?? [];
+    const declarations = declarationsByPlugin.get(pluginId) ?? [];
     return {
       pluginId,
+      ...(results.length || declarations.length ? { statusCounts: {
+        roots: countStatusRoots(results, declarations), targets: countStatusTargets(results),
+      } } : {}),
       summary: {
         directCount,
         transitiveCount: dependencyItems.length - directCount,
@@ -1951,7 +1986,7 @@ export function createTuiControllerDependencies(
           const sourceEvidence = sourceEvidenceForPlugin(source, plugin.manifest.name);
           const savedApplySelection = await selectSavedImpact(intent, sourceEvidence,
             selectedCatalogOperation.generationSetDigest, plugin, referencePlugins);
-          const prepared = await preparePluginConfigApply({
+          const applyOptions = {
             plugin, scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
             ...savedApplySelection,
             ...(intent.targets ? { targets: intent.targets } : {}),
@@ -1965,7 +2000,8 @@ export function createTuiControllerDependencies(
                 expectedGenerationSetDigest: selectedCatalogOperation.generationSetDigest } : {}),
               ...(reviewedScriptTimeoutMs(intent) === undefined ? {} : { scriptTimeoutMs: reviewedScriptTimeoutMs(intent) }),
             },
-          });
+          } satisfies Parameters<typeof preparePluginConfigApply>[0];
+          const prepared = await preparePluginConfigApply(applyOptions);
           try {
             signal?.throwIfAborted();
             const targets = prepared.plan.receipt.requestedTargets
@@ -1995,6 +2031,7 @@ export function createTuiControllerDependencies(
                 commandPackageEvidence: prepared.commandPackageEvidence,
                 commandReviewChanges: configPackageReviewChanges(prepared.plan, prepared.commandPackageReviews),
                 hostPermissionEffects: recoveryHostPermissionEffects(prepared.plan),
+                confirmation: deriveConfigApplyConfirmation(applyOptions, prepared),
                 applyWarnings: prepared.plan.warnings,
                 applyBlockers: [...new Map([
                   ...prepared.commandPackageEvidence.flatMap(({ blocker }) => blocker ? [blocker] : []),
@@ -2434,10 +2471,7 @@ export function createTuiControllerDependencies(
         } : {}),
         ...(request.retireUnselectedTargets ? { retireUnselectedTargets: true } : {}),
         ...(request.scriptTimeoutMs !== undefined ? { scriptTimeoutMs: request.scriptTimeoutMs } : {}),
-        ...(request.dependencyScopeOverrides?.length
-          ? { dependencyScopeOverrides: request.dependencyScopeOverrides } : {}),
         ...(request.exactTargets ? { exactTargets: request.exactTargets } : {}),
-        ...(request.saveDependencyScopeOverrides ? { saveDependencyScopeOverrides: true } : {}),
       }, context);
       if (signal.aborted) {
         await plan.context.dispose();
@@ -2528,31 +2562,6 @@ export function createTuiControllerDependencies(
       } finally {
         await reporter.finish();
       }
-    },
-    async previewDependencyPlacement(intent, signal) {
-      const targets = intent.platform === 'both' ? ['codex', 'claude'] as const
-        : [intent.platform === 'claude' ? 'claude' as const : 'codex' as const];
-      const prepared = await dependencies.prepareScopedTask!({
-        kind: 'recovery', command: 'install', scope: intent.scope,
-        selectors: [intent.pluginId], targets: [...targets],
-        dependencyScopeOverrides: intent.dependencyScopeOverrides,
-      }, signal);
-      if (prepared.kind !== 'recovery') throw new Error('dependencyPlacementUnavailable');
-      try {
-        const plans = prepared.plan.nativeGroups.flatMap((group) =>
-          group.preview.dependencyPlan ? [group.preview.dependencyPlan] : []);
-        if (plans.length === 0) {
-          throw new Error(prepared.plan.receipt.blockers[0]?.code
-            ?? prepared.plan.receipt.targetResults[0]?.blockers[0]?.code ?? 'dependencyPlacementUnavailable');
-        }
-        return {
-          requestedPluginIds: [...new Set(plans.flatMap((plan) => plan.requestedPluginIds))],
-          resolvedPluginIds: [...new Set(plans.flatMap((plan) => plan.resolvedPluginIds))],
-          dependencyEdges: plans.flatMap((plan) => plan.dependencyEdges),
-          scopeOverrides: plans.flatMap((plan) => plan.scopeOverrides),
-          targets: plans.flatMap((plan) => plan.targets),
-        };
-      } finally { await prepared.plan.context.dispose(); }
     },
     async validateIntent(intent, signal) {
       if (intent.kind === 'catalogSourcesRecovery') {
@@ -3295,6 +3304,8 @@ export function createTuiControllerDependencies(
                       sharedNativeApplyConfirmed: true,
                       expectedCommandPackageEvidence: reviewedGroup.config.commandPackageEvidence,
                       expectedHostPermissionEffects: reviewedGroup.config.hostPermissionEffects,
+                      reviewedConfirmation: reviewedGroup.config.confirmation
+                        ? { ...reviewedGroup.config.confirmation, provided: true } : undefined,
                       preApplyConfirmed: true,
                       preApplyAuthorizedTargets: approvedPreApplyTargets,
                     });
@@ -3451,6 +3462,8 @@ export function createTuiControllerDependencies(
                         expectedEvidence: expectedEvidence.config?.applyEvidence,
                         expectedCommandPackageEvidence: expectedEvidence.config?.commandPackageEvidence,
                         expectedHostPermissionEffects: expectedEvidence.config?.hostPermissionEffects,
+                      reviewedConfirmation: expectedEvidence.config?.confirmation
+                        ? { ...expectedEvidence.config?.confirmation, provided: true } : undefined,
                         sharedNativeApplyConfirmed: true,
                         preApplyConfirmed: true,
                         preApplyAuthorizedTargets:
@@ -3483,6 +3496,8 @@ export function createTuiControllerDependencies(
                       sharedNativeApplyConfirmed: true,
                       expectedCommandPackageEvidence: expectedEvidence.config?.commandPackageEvidence,
                       expectedHostPermissionEffects: expectedEvidence.config?.hostPermissionEffects,
+                      reviewedConfirmation: expectedEvidence.config?.confirmation
+                        ? { ...expectedEvidence.config?.confirmation, provided: true } : undefined,
                       preApplyConfirmed: true,
                       preApplyAuthorizedTargets:
                         expectedEvidence.config?.preApplyAuthorization ?? [],

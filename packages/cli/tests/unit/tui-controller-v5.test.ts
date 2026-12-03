@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/commands/status-v6.js';
-import { flattenStatusTargets } from '../../src/commands/status-v6.js';
-import { createDependencyPlacementPlan, type DependencyOperationPlan } from '../../src/commands/dependency-operation-plan.js';
+import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/tui/status-projection.js';
+import { flattenStatusTargets } from '../../src/tui/status-projection.js';
+import type { FrozenTargetPlan } from '../../src/lifecycle/action-planner.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
 import { createRebuildProgressFeed, type RebuildProgressFeed } from '../../src/output/rebuild-progress.js';
 import {
@@ -36,6 +36,7 @@ import type { PlatformTarget } from '../../src/types.js';
 import { createCodexNativeObservationSession } from '../../src/utils/codex-native-observation.js';
 import { bindNativeCliRunnerSignal, NativeCliError } from '../../src/utils/native-cli.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
+import { sharedConfigConfirmation } from '../helpers/tui-console-app-fixture.js';
 
 function source(
   id: string,
@@ -168,6 +169,7 @@ describe('TuiController session retirement', () => {
         updates: { mode: 'fast' }, changes: [{ key: 'mode', title: '模式', before: 'safe', after: 'fast' }] },
       evidence: { ...baseEvidence, config: { scope: 'user', storeDigest: 'fixture',
         affectedTargets: [{ platform: 'claude', scope: 'project' }],
+        ...(apply ? { confirmation: sharedConfigConfirmation('official/demo', 'claude', 'project') } : {}),
         sharedNativeRenderUnits: [{ pluginName: 'demo', platform: 'claude', renderScope: 'user',
           configKeys: ['mode'], dynamicComponents: false }] } },
     });
@@ -183,6 +185,7 @@ describe('TuiController session retirement', () => {
       intent: { kind: 'configSave', pluginId: 'official/demo', scope: 'user', apply: true, retryApply: true },
       evidence: { ...baseEvidence, config: { scope: 'user', storeDigest: 'fixture',
         affectedTargets: [{ platform: 'claude', scope: 'project' }],
+        confirmation: sharedConfigConfirmation('official/demo', 'claude', 'project'),
         sharedNativeRenderUnits: [{ pluginName: 'demo', platform: 'claude', renderScope: 'user',
           configKeys: ['mode'], dynamicComponents: false }] } },
     });
@@ -477,24 +480,28 @@ describe('TUI plugin write batches', () => {
   });
 
   it('aggregates all requested roots, dependencies, and preApply timeout', () => {
-    const dependencyPlan = {
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['official/root-a', 'official/root-b'],
       resolvedPluginIds: ['official/dependency', 'official/root-a', 'official/root-b'],
       dependencyEdges: [
-        { from: 'official/root-a', to: 'official/dependency', platform: 'codex' },
-        { from: 'official/root-b', to: 'official/dependency', platform: 'codex' },
+        { from: 'official/root-a', to: 'official/dependency', platform: 'codex', consumerScope: 'project', providerScope: 'project' },
+        { from: 'official/root-b', to: 'official/dependency', platform: 'codex', consumerScope: 'project', providerScope: 'project' },
       ],
-      scopeOverrides: [],
       targets: [
         { pluginId: 'official/root-a', pluginName: 'root-a', platform: 'codex', relation: 'requested',
-          depth: 0, requiredBy: [], resolvedScope: 'project', action: 'install', assignmentSource: 'root' },
+          requiredBy: [], requiredByTargets: [], requestedScope: 'project', resolvedScope: 'project', state: 'absent', action: 'install', order: 2 },
         { pluginId: 'official/root-b', pluginName: 'root-b', platform: 'codex', relation: 'requested',
-          depth: 0, requiredBy: [], resolvedScope: 'project', action: 'install', assignmentSource: 'root' },
+          requiredBy: [], requiredByTargets: [], requestedScope: 'project', resolvedScope: 'project', state: 'absent', action: 'install', order: 2 },
         { pluginId: 'official/dependency', pluginName: 'dependency', platform: 'codex', relation: 'dependency',
-          depth: 1, requiredBy: ['official/root-a', 'official/root-b'], resolvedScope: 'project',
-          action: 'install', assignmentSource: 'default' },
+          requiredBy: ['official/root-a', 'official/root-b'],
+          requiredByTargets: [
+            { pluginId: 'official/root-a', platform: 'codex', scope: 'project' },
+            { pluginId: 'official/root-b', platform: 'codex', scope: 'project' },
+          ],
+          requestedScope: 'project', resolvedScope: 'project',
+          state: 'absent', action: 'install', order: 1 },
       ],
-    } as unknown as NonNullable<OperationEvidence['dependencyPlan']>;
+    };
     const preview = {
       platforms: ['codex'], plugins: [], warnings: [], rebuildResults: [], targetResults: [],
       overallState: 'succeeded', receiptTargets: [], dependencyPlan,
@@ -1339,7 +1346,7 @@ describe('TUI v4 router and ViewModel', () => {
     expect(text).toContain(location);
     expect(text).toContain('agents.demo.config_file');
     expect(text).toContain('ownerHeaderPathValidation');
-    expect(text).toContain('sync only after this inventory error is gone');
+    expect(text).toMatch(/sync only after this inventory error is gone/iu);
     expect(diagnosticDetailLines(issue!.diagnostic, 100).join('\n')).toContain('location:');
     expect(text).toMatch(/back\s?up|backup/iu);
     expect(issue?.actions).toContainEqual(expect.objectContaining({ id: 'viewTechnical' }));
@@ -2167,279 +2174,6 @@ describe('TUI v4 router and ViewModel', () => {
     expect(controller.listPluginInstallBatchTargets(
       ['official/folded-project'], 'codex', 'user',
     )[0]?.state).toBe('add');
-  });
-
-  it('keeps a typed placement draft and asks only when editable platforms disagree', async () => {
-    const previewDependencyPlacement = vi.fn(async (intent: Extract<import('../../src/tui/controller.js').OperationIntent, { kind: 'pluginWrite' }>): Promise<DependencyOperationPlan> => {
-      const platforms = intent.platform === 'both' ? ['codex', 'claude'] as const : [intent.platform];
-      const selected = (pluginId: string, platform: 'codex' | 'claude') =>
-        intent.dependencyScopeOverrides?.find((entry) =>
-          entry.pluginId === pluginId && entry.platform === platform)?.scope;
-      const targets: DependencyOperationPlan['targets'] = platforms.flatMap((platform) => {
-        const directOverride = selected('official/toolkit', platform);
-        const directScope = directOverride ?? intent.scope;
-        const transitiveScope = directScope === 'user' ? 'user' : intent.scope;
-        return [
-          {
-            pluginId: 'official/toolkit', pluginName: 'Toolkit', platform,
-            relation: 'dependency', depth: 1, requiredBy: ['official/demo'],
-            rootScope: intent.scope, minimumScope: intent.scope, resolvedScope: directScope,
-            allowedScopes: ['project', 'user'], assignmentSource: directOverride
-              ? 'userOverride' : 'default', locked: intent.scope === 'user',
-            ...(directOverride ? { lockReason: 'dependencyScopeOverride', locked: true } : {}),
-            affectsOtherProjects: directScope === 'user', state: 'absent', action: 'install', order: 1,
-          },
-          {
-            pluginId: 'official/base', pluginName: 'Base', platform,
-            relation: 'dependency', depth: 2, requiredBy: ['official/toolkit'],
-            rootScope: intent.scope, minimumScope: transitiveScope, resolvedScope: transitiveScope,
-            allowedScopes: ['project', 'user'], assignmentSource: directScope === 'user'
-              ? 'consumerPromotion' : 'default', locked: intent.scope === 'user',
-            affectsOtherProjects: transitiveScope === 'user', state: 'absent', action: 'install', order: 0,
-          },
-          {
-            pluginId: 'official/reused', pluginName: 'Reused', platform,
-            relation: 'dependency', depth: 1, requiredBy: ['official/demo'],
-            rootScope: intent.scope, minimumScope: intent.scope, resolvedScope: 'user',
-            allowedScopes: ['project', 'user'], assignmentSource: 'existingWiderTarget',
-            locked: intent.scope === 'user', affectsOtherProjects: true,
-            state: 'present', action: 'keep', order: 2,
-          },
-          {
-            pluginId: 'official/demo', pluginName: 'Demo', platform,
-            relation: 'requested', depth: 0, requiredBy: [], rootScope: intent.scope,
-            minimumScope: intent.scope, resolvedScope: intent.scope,
-            allowedScopes: [intent.scope], assignmentSource: 'root', locked: true,
-            affectsOtherProjects: intent.scope === 'user', state: 'absent', action: 'install', order: 3,
-          },
-        ];
-      });
-      return {
-        dependencyPlanSchemaVersion: 2,
-        dependencyPlanDigest: `sha256:${JSON.stringify(targets)}`,
-        requestedPluginIds: ['official/demo'],
-        resolvedPluginIds: ['official/base', 'official/toolkit', 'official/reused', 'official/demo'],
-        dependencyEdges: platforms.flatMap((platform) => [
-          { from: 'official/demo', to: 'official/toolkit', platform },
-          { from: 'official/toolkit', to: 'official/base', platform },
-          { from: 'official/demo', to: 'official/reused', platform },
-        ]),
-        scopeOverrides: intent.dependencyScopeOverrides ?? [],
-        targets,
-        claimRoots: [],
-      };
-    });
-    const controller = new TuiController(dependencies({ previewDependencyPlacement }));
-    await controller.load();
-    controller.beginInstallFlow('official/demo', 'project');
-    controller.setInstallPlatforms(['codex', 'claude']);
-
-    await expect(controller.prepareInstallDependencyPlacement()).resolves.toBe(false);
-    expect(controller.snapshot.installPlacementDraft?.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'official/reused', platform: 'codex', scope: 'user', explanation: '复用健康的所有项目安装' }),
-      expect.objectContaining({ pluginId: 'official/toolkit', platform: 'codex', scope: 'project' }),
-      expect.objectContaining({ pluginId: 'official/toolkit', platform: 'claude', scope: 'project' }),
-    ]));
-
-    await controller.setDependencyScope('official/toolkit', 'codex', 'user');
-    await expect(controller.prepareInstallDependencyPlacement()).resolves.toBe(true);
-    expect(controller.snapshot.installPlacementDraft?.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        pluginId: 'official/toolkit', platform: 'codex', scope: 'user',
-        assignmentSource: 'userOverride', locked: false,
-      }),
-      expect.objectContaining({ pluginId: 'official/base', platform: 'codex', scope: 'user', assignmentSource: 'consumerPromotion' }),
-      expect.objectContaining({ pluginId: 'official/toolkit', platform: 'claude', scope: 'project' }),
-    ]));
-
-    await controller.resetDependencyScopes();
-    expect(controller.snapshot.installPlacementDraft?.dependencyScopeOverrides).toEqual([]);
-    expect(controller.snapshot.installPlacementDraft?.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        pluginId: 'official/toolkit', platform: 'codex', scope: 'project', assignmentSource: 'default',
-      }),
-      expect.objectContaining({
-        pluginId: 'official/reused', platform: 'codex', scope: 'user', assignmentSource: 'existingWiderTarget',
-      }),
-    ]));
-
-    await controller.setDependencyScope('official/toolkit', 'codex', 'user');
-
-    controller.setInstallRootScope('user');
-    controller.setInstallPlatforms(['codex', 'claude']);
-    await controller.prepareInstallDependencyPlacement();
-    expect(controller.snapshot.installPlacementDraft?.dependencyScopeOverrides).toContainEqual({
-      pluginId: 'official/toolkit', platform: 'codex', scope: 'user',
-    });
-
-    controller.setInstallRootScope('project');
-    controller.setInstallPlatforms(['codex', 'claude']);
-    await controller.prepareInstallDependencyPlacement();
-    expect(controller.snapshot.installPlacementDraft?.dependencyScopeOverrides).toContainEqual({
-      pluginId: 'official/toolkit', platform: 'codex', scope: 'user',
-    });
-
-    await controller.setDependencyScope('official/toolkit', 'codex', 'project');
-    controller.setInstallRootScope('user');
-    controller.setInstallPlatforms(['codex', 'claude']);
-    await controller.prepareInstallDependencyPlacement();
-    expect(controller.snapshot.installPlacementDraft?.dependencyScopeOverrides).toEqual([]);
-
-    controller.setInstallRootScope('project');
-    controller.setInstallPlatforms(['codex', 'claude']);
-    await controller.prepareInstallDependencyPlacement();
-    await controller.setDependencyScope('official/toolkit', 'codex', 'user');
-
-    controller.setInstallPlatforms(['claude']);
-    await controller.prepareInstallDependencyPlacement();
-    expect(controller.snapshot.installPlacementDraft?.dependencyScopeOverrides).toEqual([]);
-    expect(controller.snapshot.installPlacementDraft?.targets.every((entry) =>
-      entry.platform === 'claude')).toBe(true);
-
-    controller.setInstallRootScope('user');
-    controller.setInstallPlatforms(['claude']);
-    await expect(controller.prepareInstallDependencyPlacement()).resolves.toBe(false);
-    expect(controller.snapshot.installPlacementDraft?.targets.every((entry) => entry.locked)).toBe(true);
-  });
-
-  it('keeps mixed root scopes while editing and pruning dependency choices', async () => {
-    const previewDependencyPlacement = vi.fn(async (intent: Extract<OperationIntent, { kind: 'pluginWrite' }>): Promise<DependencyOperationPlan> => {
-      const platforms = intent.platform === 'both' ? ['claude', 'codex'] as const : [intent.platform];
-      const placement = createDependencyPlacementPlan({
-        requestedPluginIds: [intent.pluginId],
-        roots: platforms.map((platform) => ({ pluginId: intent.pluginId, platform, scope: intent.scope })),
-        nodes: platforms.flatMap((platform) => [
-          { pluginId: intent.pluginId, pluginName: 'Root', platform, relation: 'requested' as const,
-            depth: 0, allowedScopes: ['project', 'user'] as const },
-          { pluginId: 'official/toolkit', pluginName: 'Toolkit', platform, relation: 'dependency' as const,
-            depth: 1, allowedScopes: ['project', 'user'] as const },
-        ]).map((node) => ({ ...node, allowedScopes: [...node.allowedScopes] })),
-        dependencyEdges: platforms.map((platform) => ({ from: intent.pluginId, to: 'official/toolkit', platform })),
-        scopeOverrides: intent.dependencyScopeOverrides,
-      });
-      return { ...placement, dependencyPlanSchemaVersion: 2, dependencyPlanDigest: 'sha256:mixed', claimRoots: [],
-        targets: placement.targets.map((target, order) => ({ ...target, order, state: 'absent', action: 'install' })) };
-    });
-    const captureEvidence = vi.fn(async (intent: OperationIntent): Promise<OperationEvidence> => {
-      if (intent.kind !== 'pluginWriteBatch' || intent.selection.kind !== 'targets') return baseEvidence;
-      const groups = await Promise.all(intent.selection.targets.map(async (root) => {
-        const dependencyPlan = await previewDependencyPlacement({
-          kind: 'pluginWrite', action: 'install', ...root,
-          dependencyScopeOverrides: intent.dependencyScopeOverrides?.filter((override) => override.platform === root.platform),
-        });
-        return {
-          groupId: `official:${root.platform}:${root.scope}`, sourceId: 'official', platform: root.platform,
-          scope: root.scope, requestedPluginIds: [root.pluginId], executable: true,
-          preview: { platforms: [root.platform], plugins: [root.pluginId], warnings: [], rebuildResults: [],
-            targetResults: [], overallState: 'succeeded' as const, receiptTargets: [], dependencyPlan,
-            operationPlan: createOperationPlan({ intentChanges: [], actions: [], changes: [], warnings: [],
-              evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: [] } }),
-          },
-        };
-      }));
-      return { ...baseEvidence, requestedPluginIds: ['official/demo'], groups } as PluginWriteBatchEvidence;
-    });
-    const executeIntent = vi.fn().mockRejectedValue(new Error('writeRejected'));
-    let tokenIndex = 0;
-    const controller = new TuiController(dependencies({ previewDependencyPlacement, captureEvidence,
-      executeIntent, createToken: () => `mixed-${++tokenIndex}` }));
-    await controller.load();
-    controller.beginInstallFlow('official/demo', 'project');
-    const exactRootTargets = [
-      { pluginId: 'official/demo', platform: 'codex' as const, scope: 'project' as const },
-      { pluginId: 'official/demo', platform: 'claude' as const, scope: 'user' as const },
-    ];
-    controller.setInstallRootTargets(exactRootTargets);
-    await expect(controller.prepareInstallDependencyPlacement()).resolves.toBe(true);
-    expect(controller.snapshot.installPlacementDraft?.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'official/toolkit', platform: 'codex', scope: 'project', locked: false }),
-      expect.objectContaining({ pluginId: 'official/toolkit', platform: 'claude', scope: 'user' }),
-    ]));
-    await controller.setDependencyScope('official/toolkit', 'codex', 'user');
-    expect(controller.installPlacementIntent()).toMatchObject({
-      kind: 'pluginWriteBatch', selection: { kind: 'targets', targets: expect.arrayContaining(exactRootTargets) },
-      dependencyScopeOverrides: [{ pluginId: 'official/toolkit', platform: 'codex', scope: 'user' }],
-    });
-    expect(controller.snapshot.installPlacementDraft?.targets).toEqual(expect.arrayContaining([
-      expect.objectContaining({ platform: 'codex', scope: 'user', affectsOtherProjects: true }),
-    ]));
-    expect(previewDependencyPlacement.mock.calls.filter(([intent]) => intent.platform === 'claude')
-      .every(([intent]) => !intent.dependencyScopeOverrides?.length)).toBe(true);
-    controller.push({ name: 'dependencyPlacement', pluginId: 'official/demo' });
-    const flowId = controller.snapshot.router.currentFlowId;
-    const review = await controller.buildOperationReview(controller.installPlacementIntent());
-    expect(controller.snapshot.router.currentFlowId).toBe(flowId);
-    expect(review.changes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'official/toolkit', description: expect.stringContaining('所有项目') }),
-      expect.objectContaining({ pluginId: 'official/demo', description: expect.stringContaining('当前项目') }),
-    ]));
-    controller.back();
-    expect(controller.snapshot.router.current.route.name).toBe('dependencyPlacement');
-    expect(controller.snapshot.installPlacementDraft?.exactRootTargets).toEqual(expect.arrayContaining(exactRootTargets));
-    const blockedReview = await controller.buildOperationReview(controller.installPlacementIntent());
-    await expect(controller.executeOperation(blockedReview.reviewToken)).resolves.toMatchObject({ state: 'blocked' });
-    expect(controller.snapshot.installPlacementDraft).toBeUndefined();
-    expect(controller.snapshot.canResumeInstallDraft).toBe(true);
-    controller.resumeResultDraft();
-    expect(controller.snapshot.router.current.route.name).toBe('dependencyPlacement');
-    expect(controller.snapshot.installPlacementDraft).toMatchObject({
-      exactRootTargets: expect.arrayContaining(exactRootTargets),
-      dependencyScopeOverrides: [{ pluginId: 'official/toolkit', platform: 'codex', scope: 'user' }],
-      state: 'selecting', targets: [], canContinue: false,
-    });
-    expect(controller.snapshot.canResumeInstallDraft).toBeUndefined();
-    previewDependencyPlacement.mockClear();
-    await controller.prepareInstallDependencyPlacement();
-    expect(previewDependencyPlacement).toHaveBeenCalledTimes(2);
-    expect(controller.snapshot.installPlacementDraft?.canContinue).toBe(true);
-    const resumedFlowId = controller.snapshot.router.currentFlowId;
-    const resumedReview = await controller.buildOperationReview(controller.installPlacementIntent());
-    expect(controller.snapshot.router.currentFlowId).toBe(resumedFlowId);
-    expect(resumedReview.reviewToken).not.toBe(blockedReview.reviewToken);
-    expect(executeIntent).toHaveBeenCalledTimes(1);
-    controller.back();
-    await controller.setDependencyScope('official/toolkit', 'codex', 'project');
-    controller.setInstallRootTargets(exactRootTargets.map((target) => ({ ...target, scope: 'user' })));
-    await expect(controller.prepareInstallDependencyPlacement()).resolves.toBe(false);
-    expect(controller.snapshot.installPlacementDraft?.dependencyScopeOverrides).toEqual([]);
-    controller.setInstallRootScope('project');
-    controller.setInstallPlatforms(['codex']);
-    await controller.prepareInstallDependencyPlacement();
-    expect(controller.installPlacementIntent()).toMatchObject({ kind: 'pluginWrite', platform: 'codex', scope: 'project' });
-    expect(controller.snapshot.installPlacementDraft).not.toHaveProperty('exactRootTargets');
-    await controller.setDependencyScope('official/toolkit', 'codex', 'user');
-    controller.setInstallPlatforms(['claude']);
-    expect(controller.snapshot.installPlacementDraft?.dependencyScopeOverrides).toEqual([]);
-    controller.setInstallRootTargets(exactRootTargets);
-    controller.push({ name: 'pluginList', mode: 'browse' });
-    controller.beginPluginWriteBatch();
-    const batchReview = await controller.buildOperationReview(controller.installPlacementIntent());
-    await expect(controller.executeOperation(batchReview.reviewToken)).resolves.toMatchObject({ state: 'blocked' });
-    expect(controller.snapshot.canResumeInstallDraft).toBeUndefined();
-    expect(controller.snapshot.installPlacementDraft).toBeUndefined();
-    const batchResultRoute = controller.snapshot.router.current.route;
-    controller.resumeResultDraft();
-    expect(controller.snapshot.router.current.route).toEqual(batchResultRoute);
-    expect(controller.snapshot.installPlacementDraft).toBeUndefined();
-  });
-
-  it('invalidates a late dependency placement preview when Back cancels it', async () => {
-    const preview = deferred<DependencyOperationPlan | undefined>();
-    const controller = new TuiController(dependencies({
-      previewDependencyPlacement: vi.fn(() => preview.promise),
-    }));
-    await controller.load();
-    controller.beginInstallFlow('official/demo', 'project');
-    controller.setInstallPlatforms(['codex']);
-    const preparation = controller.prepareInstallDependencyPlacement();
-    await nextTurn();
-    expect(controller.snapshot.installPlacementDraft?.state).toBe('loading');
-
-    controller.back();
-    preview.resolve(undefined);
-
-    await expect(preparation).rejects.toMatchObject({ name: 'AbortError' });
-    expect(controller.snapshot.installPlacementDraft).toBeUndefined();
   });
 
   it('projects manifest order, presentation groups, choices, and private values safely', () => {
@@ -4714,7 +4448,7 @@ describe('TUI v4 Review safety', () => {
     const review = buildOperationReviewProjection({
       intent: { kind: 'pluginWrite', action, pluginId: 'official/demo', platform: 'claude', scope: 'project',
         scriptTimeoutMs: 12_000, force: true,
-        dependencyScopeOverrides: [{ pluginId: 'official/toolkit', platform: 'claude', scope: 'user' }] },
+      },
       evidence: baseEvidence,
     });
     expect(review.equivalentCommand).toBe(expected);
@@ -4868,33 +4602,28 @@ describe('TUI v4 Review safety', () => {
   it.each([
     ['install', 'keep', 'add'],
     ['uninstall', 'keep', 'remove'],
-    ['refreshAndSync', 'move', 'keep'],
-    ['reinstall', 'move', 'keep'],
-    ['sync', 'move', 'keep'],
+    ['refreshAndSync', 'reinstall', 'keep'],
+    ['reinstall', 'reinstall', 'keep'],
+    ['sync', 'reinstall', 'keep'],
   ] as const)('uses command desired intent for %s when the planned target action is %s', async (
     action,
     targetAction,
     expectedKind,
   ) => {
-    const dependencyPlan: DependencyOperationPlan = {
-      dependencyPlanSchemaVersion: 2,
-      dependencyPlanDigest: `sha256:${action}`,
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['official/root'],
       resolvedPluginIds: ['official/dependency', 'official/root'],
-      dependencyEdges: [{ from: 'official/root', to: 'official/dependency', platform: 'codex' }],
-      scopeOverrides: [],
-      claimRoots: [],
+      dependencyEdges: [{ from: 'official/root', to: 'official/dependency', platform: 'codex', consumerScope: 'project', providerScope: 'project' }],
       targets: [{
         pluginId: 'official/dependency', pluginName: 'Dependency', platform: 'codex',
-        relation: 'dependency', depth: 1, requiredBy: ['official/root'], rootScope: 'project',
-        minimumScope: 'project', resolvedScope: 'project', allowedScopes: ['project', 'user'],
-        assignmentSource: 'userOverride', locked: false, affectsOtherProjects: false,
+        relation: 'dependency', requiredBy: ['official/root'],
+        requiredByTargets: [{ pluginId: 'official/root', platform: 'codex', scope: 'project' }],
+        requestedScope: 'project', resolvedScope: 'project',
         state: 'present', action: targetAction, order: 0,
       }, {
         pluginId: 'official/root', pluginName: 'Root', platform: 'codex',
-        relation: 'requested', depth: 0, requiredBy: [], rootScope: 'project',
-        minimumScope: 'project', resolvedScope: 'project', allowedScopes: ['project'],
-        assignmentSource: 'root', locked: true, affectsOtherProjects: false,
+        relation: 'requested', requiredBy: [], requiredByTargets: [],
+        requestedScope: 'project', resolvedScope: 'project',
         state: 'present', action: targetAction, order: 1,
       }],
     };
@@ -5135,18 +4864,26 @@ describe('TUI v4 Review safety', () => {
   });
 
   it('groups the frozen plan by intent layer while a skipped requested target keeps the result failed', async () => {
-    const dependencyPlan = {
-      dependencyPlanSchemaVersion: 1 as const,
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['official/root'],
       resolvedPluginIds: ['official/base', 'official/toolkit', 'official/root'],
       dependencyEdges: [
-        { from: 'official/root', to: 'official/toolkit' },
-        { from: 'official/toolkit', to: 'official/base' },
+        { from: 'official/root', to: 'official/toolkit', platform: 'codex', consumerScope: 'user', providerScope: 'user' },
+        { from: 'official/toolkit', to: 'official/base', platform: 'codex', consumerScope: 'user', providerScope: 'user' },
       ],
       targets: [
-        { pluginId: 'official/base', pluginName: 'base', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'dependency' as const, depth: 2, requiredBy: ['official/toolkit'], state: 'absent' as const, action: 'install' as const, order: 0 },
-        { pluginId: 'official/toolkit', pluginName: 'toolkit', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'dependency' as const, depth: 1, requiredBy: ['official/root'], state: 'present' as const, action: 'keep' as const, order: 1 },
-        { pluginId: 'official/root', pluginName: 'root', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'requested' as const, depth: 0, requiredBy: [], state: 'absent' as const, action: 'install' as const, order: 2 },
+        { pluginId: 'official/base', pluginName: 'base', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['official/toolkit'],
+          requiredByTargets: [{ pluginId: 'official/toolkit', platform: 'codex', scope: 'user' }],
+          state: 'absent', action: 'install', order: 0 },
+        { pluginId: 'official/toolkit', pluginName: 'toolkit', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['official/root'],
+          requiredByTargets: [{ pluginId: 'official/root', platform: 'codex', scope: 'user' }],
+          state: 'present', action: 'keep', order: 1 },
+        { pluginId: 'official/root', pluginName: 'root', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'requested', requiredBy: [],
+          requiredByTargets: [],
+          state: 'absent', action: 'install', order: 2 },
       ],
     };
     const evidence = { ...baseEvidence, dependencyPlan };
@@ -5190,14 +4927,19 @@ describe('TUI v4 Review safety', () => {
   });
 
   it('keeps a failed dependency execution failed when no target completed or was kept', async () => {
-    const dependencyPlan = {
-      dependencyPlanSchemaVersion: 1 as const,
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['official/root'],
       resolvedPluginIds: ['official/toolkit', 'official/root'],
-      dependencyEdges: [{ from: 'official/root', to: 'official/toolkit' }],
+      dependencyEdges: [{ from: 'official/root', to: 'official/toolkit', platform: 'codex', consumerScope: 'user', providerScope: 'user' }],
       targets: [
-        { pluginId: 'official/toolkit', pluginName: 'toolkit', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'dependency' as const, requiredBy: ['official/root'], state: 'absent' as const, action: 'install' as const, order: 0 },
-        { pluginId: 'official/root', pluginName: 'root', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'requested' as const, requiredBy: [], state: 'absent' as const, action: 'install' as const, order: 1 },
+        { pluginId: 'official/toolkit', pluginName: 'toolkit', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['official/root'],
+          requiredByTargets: [{ pluginId: 'official/root', platform: 'codex', scope: 'user' }],
+          state: 'absent', action: 'install', order: 0 },
+        { pluginId: 'official/root', pluginName: 'root', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'requested', requiredBy: [],
+          requiredByTargets: [],
+          state: 'absent', action: 'install', order: 1 },
       ],
     };
     const controller = new TuiController(dependencies({
@@ -5232,98 +4974,6 @@ describe('TUI v4 Review safety', () => {
     expect(controller.snapshot.result).toMatchObject({
       state: 'blocked', code: 'operationFailed', summary: { code: 'operationFailed' },
     });
-  });
-
-  it.each([
-    ['user'],
-    ['project'],
-  ] as const)('reviews an install with an explicit dependency scope at %s', async (
-    resolvedScope,
-  ) => {
-    const plan = (intent: Extract<import('../../src/tui/controller.js').OperationIntent, { kind: 'pluginWrite' }>): DependencyOperationPlan => ({
-      dependencyPlanSchemaVersion: 2,
-      dependencyPlanDigest: `sha256:${resolvedScope}`,
-      requestedPluginIds: ['official/demo'],
-      resolvedPluginIds: ['official/toolkit', 'official/demo'],
-      dependencyEdges: [{ from: 'official/demo', to: 'official/toolkit', platform: 'codex' }],
-      scopeOverrides: intent.dependencyScopeOverrides ?? [],
-      claimRoots: [],
-      targets: [
-        {
-          pluginId: 'official/toolkit', pluginName: 'Toolkit', platform: 'codex',
-          relation: 'dependency', depth: 1, requiredBy: ['official/demo'],
-          rootScope: 'project', minimumScope: 'project', resolvedScope,
-          allowedScopes: ['project', 'user'], assignmentSource: 'userOverride', locked: false,
-          affectsOtherProjects: resolvedScope === 'user', state: 'present',
-          action: resolvedScope === 'project' ? 'keep' : 'move', order: 0,
-        },
-        {
-          pluginId: 'official/demo', pluginName: 'Demo', platform: 'codex',
-          relation: 'requested', depth: 0, requiredBy: [], rootScope: 'project',
-          minimumScope: 'project', resolvedScope: 'project', allowedScopes: ['project'],
-          assignmentSource: 'root', locked: true, affectsOtherProjects: false,
-          state: 'present', action: 'keep', order: 1,
-        },
-      ],
-    });
-    const previewDependencyPlacement = vi.fn(async (intent: Extract<import('../../src/tui/controller.js').OperationIntent, { kind: 'pluginWrite' }>) =>
-      plan(intent));
-    const captureEvidence = vi.fn(async (intent: import('../../src/tui/controller.js').OperationIntent) => ({
-      ...baseEvidence,
-      dependencyPlan: plan(intent as Extract<typeof intent, { kind: 'pluginWrite' }>),
-    }));
-    const executeIntent = vi.fn().mockResolvedValue({
-      platforms: ['codex'], plugins: ['official/demo'], warnings: [],
-      targetResults: [], overallState: 'succeeded', rebuildResults: [], receiptTargets: [],
-    });
-    const existingDependencyTarget = target({
-      pluginName: 'toolkit', scope: resolvedScope === 'project' ? 'user' : 'project', state: 'present',
-    });
-    existingDependencyTarget.components.push(
-      {
-        kind: 'intent', key: 'desired', state: 'enabled',
-        metadata: {
-          enabled: true,
-          scopes: [resolvedScope === 'project' ? 'user' : 'project'],
-          relation: 'dependency',
-        },
-      },
-      { kind: 'sharedNative', key: 'toolkit@aw-official', state: 'usable' },
-      { kind: 'activation', key: 'user', state: 'enabled', metadata: { effective: true, evidence: 'observed' } },
-      { kind: 'activation', key: 'project', state: 'enabled', metadata: { effective: true, evidence: 'observed' } },
-    );
-    const controller = new TuiController(dependencies({
-      loadStatus: vi.fn().mockResolvedValue({
-        payload: status({
-          targets: [existingDependencyTarget],
-        }),
-        pluginSummaries: summaries(['official', 'demo'], ['official', 'toolkit']),
-      }),
-      previewDependencyPlacement,
-      captureEvidence,
-      executeIntent,
-    }));
-    await controller.load();
-    controller.beginInstallFlow('official/demo', 'project');
-    controller.setInstallPlatforms(['codex']);
-    await controller.prepareInstallDependencyPlacement();
-    await controller.setDependencyScope('official/toolkit', 'codex', resolvedScope);
-    const intent = controller.installPlacementIntent();
-
-    expect(intent).toMatchObject({
-      action: 'install',
-    });
-    expect(intent).not.toHaveProperty('dependencyPlacementAdjustment');
-    const review = await controller.buildOperationReview(intent);
-    expect(review.title).toBe('添加插件');
-
-    const result = await controller.executeOperation(review.reviewToken);
-    expect(executeIntent).toHaveBeenCalledTimes(1);
-    expect(executeIntent).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'install',
-    }), expect.any(Object));
-    expect(executeIntent).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'cleanup' }), expect.anything());
-    expect(result).toMatchObject({ state: 'succeeded' });
   });
 
   it('single-flights plugin execution without a second pre-dispatch freshness scan', async () => {
@@ -5486,8 +5136,7 @@ describe('TUI v4 Review safety', () => {
     const controller = new TuiController(dependencies(), progressFeed);
     await controller.load();
     controller.push({ name: 'pluginPreview', pluginId: 'official/demo' });
-    controller.beginInstallFlow('official/demo', 'user');
-    controller.setInstallPlatforms(['codex']);
+    controller.beginInstallFlow('official/demo');
     controller.push({ name: 'installPlacement', pluginId: 'official/demo' });
     progressFeed.setCurrent({ target: 'demo · Codex/当前用户', phase: '写入平台插件' }, '正在写入');
     const review = await controller.buildOperationReview({
@@ -5505,7 +5154,7 @@ describe('TUI v4 Review safety', () => {
     expect(controller.snapshot.progress).toEqual({ messages: [] });
     expect(controller.snapshot.progressTargets).toEqual([]);
 
-    controller.beginInstallFlow('official/demo', 'project');
+    controller.beginInstallFlow('official/demo');
     controller.push({ name: 'installPlacement', pluginId: 'official/demo' });
     expect(controller.snapshot.installPlacementDraft).toBeDefined();
     controller.back();
@@ -5519,8 +5168,7 @@ describe('TUI v4 Review safety', () => {
     }));
     await controller.load();
     controller.push({ name: 'pluginPreview', pluginId: 'official/demo' });
-    controller.beginInstallFlow('official/demo', 'user');
-    controller.setInstallPlatforms(['codex']);
+    controller.beginInstallFlow('official/demo');
     controller.push({ name: 'installTargets', pluginId: 'official/demo' });
     const review = await controller.buildOperationReview({
       kind: 'pluginWrite', action: 'install', pluginId: 'official/demo', platform: 'codex', scope: 'user',
@@ -5532,7 +5180,7 @@ describe('TUI v4 Review safety', () => {
     controller.resumeResultDraft();
     expect(controller.snapshot.router.current.route).toEqual({ name: 'installTargets', pluginId: 'official/demo' });
     expect(controller.snapshot.installPlacementDraft).toMatchObject({
-      pluginId: 'official/demo', rootScope: 'user', platforms: ['codex'],
+      pluginId: 'official/demo',
     });
   });
 
@@ -5685,18 +5333,26 @@ describe('TUI v4 Review safety', () => {
   });
 
   it('keeps an issue-origin dependency result failed when the requested target is skipped', async () => {
-    const dependencyPlan = {
-      dependencyPlanSchemaVersion: 1 as const,
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['official/demo'],
       resolvedPluginIds: ['official/base', 'official/toolkit', 'official/demo'],
       dependencyEdges: [
-        { from: 'official/demo', to: 'official/toolkit' },
-        { from: 'official/toolkit', to: 'official/base' },
+        { from: 'official/demo', to: 'official/toolkit', platform: 'codex', consumerScope: 'user', providerScope: 'user' },
+        { from: 'official/toolkit', to: 'official/base', platform: 'codex', consumerScope: 'user', providerScope: 'user' },
       ],
       targets: [
-        { pluginId: 'official/base', pluginName: 'base', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'dependency' as const, requiredBy: ['official/toolkit'], state: 'present' as const, action: 'keep' as const, order: 0 },
-        { pluginId: 'official/toolkit', pluginName: 'toolkit', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'dependency' as const, requiredBy: ['official/demo'], state: 'absent' as const, action: 'install' as const, order: 1 },
-        { pluginId: 'official/demo', pluginName: 'demo', platform: 'codex' as const, requestedScope: 'user' as const, resolvedScope: 'user' as const, relation: 'requested' as const, requiredBy: [], state: 'partial' as const, action: 'install' as const, order: 2 },
+        { pluginId: 'official/base', pluginName: 'base', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['official/toolkit'],
+          requiredByTargets: [{ pluginId: 'official/toolkit', platform: 'codex', scope: 'user' }],
+          state: 'present', action: 'keep', order: 0 },
+        { pluginId: 'official/toolkit', pluginName: 'toolkit', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['official/demo'],
+          requiredByTargets: [{ pluginId: 'official/demo', platform: 'codex', scope: 'user' }],
+          state: 'absent', action: 'install', order: 1 },
+        { pluginId: 'official/demo', pluginName: 'demo', platform: 'codex',
+          requestedScope: 'user', resolvedScope: 'user', relation: 'requested', requiredBy: [],
+          requiredByTargets: [],
+          state: 'partial', action: 'install', order: 2 },
       ],
     };
     const loaded: TuiStatusLoadResult = {
@@ -6724,6 +6380,7 @@ describe('TUI v4 Review safety', () => {
           { platform: 'codex', scope: 'user' },
           { platform: 'codex', scope: 'project' },
         ],
+        ...(apply ? { confirmation: sharedConfigConfirmation('official/enhance', 'codex', 'user') } : {}),
         sharedNativeRenderUnits: [{ pluginName: 'enhance', platform: 'codex', renderScope: 'user',
           configKeys: ['exploreWait', 'subagentWait'], dynamicComponents: true }],
       },

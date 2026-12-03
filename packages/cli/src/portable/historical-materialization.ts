@@ -25,7 +25,8 @@ export function portableJsonDigest(value: unknown): string {
 }
 
 /** Reject aliases before reading either provider paths or materialization evidence. */
-export async function assertPortablePath(root: string, target: string): Promise<boolean> {
+export async function assertPortablePath(root: string, target: string,
+  stat: (file: string) => Promise<fs.Stats> = (file) => fs.lstat(file)): Promise<boolean> {
   const relative = path.relative(root, target);
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     throw new Error('portableOutputConflict');
@@ -33,7 +34,7 @@ export async function assertPortablePath(root: string, target: string): Promise<
   let current = root;
   for (const part of ['', ...relative.split(path.sep).filter(Boolean)]) {
     current = part ? path.join(current, part) : current;
-    const info = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+    const info = await stat(current).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined;
       throw error;
     });

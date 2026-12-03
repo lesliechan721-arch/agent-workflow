@@ -38,7 +38,7 @@ TUI 插件清单按显式 scope 组合当前 Catalog summary、统一恢复 stat
 
 读取插件详情前先按 Catalog 的能力要求判断当前 CLI 是否支持。能力不足或单个 manifest 无效时，保留该插件的缺口或不可读取状态，其他独立插件继续显示；不尝试读取不支持的 manifest 格式。
 
-TUI 按当前 scope 将受阻、未确认、待同步、就绪依次作为互斥根分类；明确 false 与 unknown 同时存在时，底层 `allSatisfied` 仍为 false。声明根和额外现场分别显示，extraObserved 不把另一 scope 的已安装内容当作本 scope 的额外根。问题列表采用当前恢复 inventory 的目标事实：缺包、缺组件或内容漂移显示未完成，foreign 显示冲突，未知事实保留诊断；按实际 provider scope 关联，不猜测其他项目。局部只读重查成功后，用新事实替换该 scope 的问题。来源缺失、依赖、配置、collision 和残留保留具体诊断及下一步动作；诊断不写入新的持久数据库。
+TUI 按当前 scope 消费领域层的 `rootCounts` 和 `targetCounts`。界面标签可以合并计数项，排除或不支持归为不适用。待更新、需处理与未确认分别保留，阻断时仍可查看完好的旧版本和组件证据。明确不满足与未知证据并存时，`allSatisfied` 为 false。声明根和额外现场分别显示，extraObserved 不把另一 scope 的已安装内容当作本 scope 的额外根。问题列表采用当前恢复 inventory 的目标事实：缺包、缺组件或内容漂移显示未完成，foreign 显示冲突，未知事实保留诊断；按实际 provider scope 关联，不猜测其他项目。局部只读重查成功后，用新事实替换该 scope 的问题。来源缺失、依赖、配置、collision 和残留保留具体诊断及下一步动作；诊断不写入新的持久数据库。
 
 位置只剩平台能力缺口时，已交付组件显示“已安装 · 有提示”。若实际交付为 0，则显示“当前平台无适用组件”和跳过原因，声明继续保留。Pi 的角色已交付且确认缺少可用执行扩展时也显示已安装并附提示。这些提示不进入异常列表或重试范围。组件写入失败、确认的残留及产物丢失继续按真实状态呈现。
 
@@ -46,7 +46,7 @@ TUI 必须把 `orphaned` placement 纳入“需要处理”问题列表，并提
 
 TUI placement 在 ownership health 之外投影 collision blocker，但不能把 foreign-only collision 计为 installed。foreign-only placement 使用 `blocked`；`present` 或 `partial` placement 保留 installed ownership health，并同时保留 collision blocker。每个平台 placement 独立判断：混合平台仍可进入添加并只列可用 target；所有平台都阻断时，Preview 和平台菜单先提供“查看输出冲突”，且不显示添加、升级或重新安装。installed collision 仍提供安全移除入口，删除只处理 AW-owned 内容并保留 foreign 内容。
 
-插件清单先选择个人或当前项目，再按所选范围的根聚合。声明区包含该范围全部声明，额外安装区仅含该范围非声明及非声明依赖的可归属根；左右切分区，`f` 按根总体状态筛选，优先级为受阻、未确认、待同步、就绪。位置状态继续独立，“共用个人安装”只采用已有 sharedUser 证据。“同步可执行项”不受查询影响，Review 保留当前范围的完整请求、精确目标与受阻项；多选同步只使用勾选根。受阻问题按已有安全动作分流，不把配置或输出冲突一律送到来源页。局部检查失败保留旧清单并标记过期，成功重查后清除标记；未进入的另一范围不主动读取。
+插件清单先选择个人或当前项目，再按所选范围的根聚合。声明区包含该范围全部声明，额外安装区仅含该范围非声明及非声明依赖的可归属根；左右切分区，`f` 按根总体状态筛选。位置状态继续独立，“共用个人安装”只采用已有 sharedUser 证据。“同步可执行项”不受查询影响，Review 保留当前范围的完整请求、精确目标与受阻项；多选同步只使用勾选根。受阻问题按已有安全动作分流，不把配置或输出冲突一律送到来源页。局部检查失败保留旧清单并标记过期，成功重查后清除标记；未进入的另一范围不主动读取。
 
 清单诊断的安全细分原因、文件位置、配置引用及人工恢复说明通过既有详情和 Reader 完整可读；使用共享状态事实，不增加扫描或持久记录。部分选择完成与整个读取上下文未知分别呈现。
 
@@ -54,7 +54,7 @@ TUI placement 在 ownership health 之外投影 collision blocker，但不能把
 
 ## 安装与批量目标
 
-插件安装使用唯一本机 targets，不临时选择平台或逐依赖位置。用户选择所有项目或当前项目的需求范围，再进入只读准备和操作汇总。完整 User/Project 闭包先确定 provider 与必要 activation，目标过滤不改变声明或依赖保护。空 targets 时安装入口引导至 Agent 管理，保存后重新发起安装。具体 Agent 使用原生包或扩展，generic 使用通用 Skills writer。目录冲突可保存偏好但阻止冲突部署，必需依赖排除不能保存。
+插件安装使用唯一本机 targets，不临时选择平台或逐依赖位置。用户选择所有项目或当前项目的需求范围，再进入只读准备和操作汇总。联合需求、选中目标和观察到的位置共同确定 provider 与必要 activation；执行沿冻结绑定边展开，目标过滤不改变声明和依赖保护。空 targets 时安装入口引导至 Agent 管理，保存后重新发起安装。具体 Agent 使用原生包或扩展，generic 使用通用 Skills writer。目录冲突可保存偏好但阻止冲突部署，必需依赖排除不能保存。
 
 Agent 管理从完整注册表读取九个 target 与共享发现结果，按 available、generic、不可用/无法确认分组，组内稳定排序。显示勾选、可用性和简短原因，详情保留产品面与恢复动作。没有已保存 targets 时只在创建草稿时预选 available，generic 不预选；没有可用项时保留空草稿，不自动回退。保存前不写偏好或安装。
 
@@ -88,9 +88,9 @@ TUI 的部署与来源变更入口在进入 Review 前先进入 `ReviewPreparing
 
 统一恢复的 Review 固定当前 scope 和精确的 root×Agent 目标，并绑定完整声明、部署偏好、来源及后端证据。执行在现有 `AW_HOME` mutation lock 内、首次副作用前重读这些证据；声明、偏好或目标路径变化使 Review stale。普通 sync 不提交声明或偏好。失败重试只选择原请求中可安全重试的精确目标，重新准备并建立 Review，不将不规则目标集合展开为笛卡尔积。清单检查和导航不启用来源、不更新插件，也不执行平台写入。
 
-Review 仍是用户确认边界。插件 Review 按 Project intent、User intent、Shared Codex native、User activation、Project activation 和 AW extensions 分层。直接 CLI `--yes` 与 TUI 使用同一个 `requiresConfirmation` 和 `sharedImpact` descriptor；shared replace 或 reinstall 必须说明它可能影响其它项目。Review evidence 包含 Active snapshot digest。用户确认后才进入 `Progress` 并开始插件或配置写执行；`Progress` 不接受 Esc 取消，只能按现有约定请求在操作完成后退出。`ReviewPreparing` 的可取消准备状态和 `Progress` 的已接受写状态不得共用 busy 或取消语义；除上文明确的“刷新并同步”弱状态刷新外，准备阶段保持只读。锁内底层写入校验见[生命周期写入流程](lifecycle.md#写入流程与确认)。Catalog generation Execute 在同一锁内逐字段匹配 Review 时 Active 的存在性、logical identity、snapshot digest、source fingerprint/identity、commit 和 manifest digest；无 Active Review 不可覆盖并发新建的 Active。repair 匹配后才替换目标 entry，并复用同一锁 token 提交 state。provider resolve 和普通 content-addressed store publication 保持锁外；stale 操作最多留下可删除 orphan，不覆盖 Active。
+Review 仍是用户确认边界。插件 Review 展示请求声明、实际平台与范围动作及关键影响。直接 CLI 的 `--yes` 和 TUI 风险层使用同一冻结计划推导的确认效果。恢复跨范围依赖或更新共享包时，显示动作等级、影响范围、适用的版本变化及已知本地消费者，其他项目未观察。共享替换和重建须说明对其他项目的潜在影响。Review evidence 包含 Active snapshot digest。用户确认后才进入 `Progress` 并开始插件或配置写执行；`Progress` 不接受 Esc 取消，只能按现有约定请求在操作完成后退出。`ReviewPreparing` 的可取消准备状态和 `Progress` 的已接受写状态不得共用 busy 或取消语义；除上文明确的“刷新并同步”弱状态刷新外，准备阶段保持只读。锁内底层写入校验见[生命周期写入流程](lifecycle.md#写入流程与确认)。Catalog generation Execute 在同一锁内逐字段匹配 Review 时 Active 的存在性、logical identity、snapshot digest、source fingerprint/identity、commit 和 manifest digest；无 Active Review 不可覆盖并发新建的 Active。repair 匹配后才替换目标 entry，并复用同一锁 token 提交 state。provider resolve 和普通 content-addressed store publication 保持锁外；stale 操作最多留下可删除 orphan，不覆盖 Active。
 
-操作 Review 先从执行计划分别投影用户汇总和技术详情，再独立分页；数据量不改变默认信息边界。技术分组中的共享、删除和脚本风险仍须在用户汇总中说明。完整汇总保留在页面，只有既有 `requiresConfirmation` 要求额外授权时才打开风险确认层，默认选择返回检查。确认层绑定当前 Review ticket，不建立另一套授权；它独占输入，取消保留页面上下文，失效或过期的 ticket 不可执行。风险内容超出空间时可分页阅读，低于最低终端尺寸不接受写入确认。
+操作 Review 先从执行计划分别投影用户汇总和技术详情，再独立分页；数据量不改变默认信息边界。技术分组中的共享、删除和脚本风险仍须在用户汇总中说明。完整汇总保留在页面，确认汇总要求额外授权时才打开风险确认层，默认选择返回检查。确认层绑定当前 Review ticket，不建立另一套授权；它独占输入，取消保留页面上下文，失效或过期的 ticket 不可执行。风险内容超出空间时可分页阅读，低于最低终端尺寸不接受写入确认。
 
 普通移除计划包含自动依赖清理时，汇总列出每个依赖的插件、Agent 和 scope；执行前必须再进入风险确认层，默认选择返回检查。取消二次确认不执行需求或输出写入。依赖清理位置与原移除计划一起冻结，不能在确认后扩大清理集合。
 
@@ -100,7 +100,7 @@ Review 仍是用户确认边界。插件 Review 按 Project intent、User intent
 
 普通批次按 source 分组，同一 source 的所有根插件通过一次 typed write 解析依赖和构建目标，因此共享依赖和 native projection 只处理一次。不同 source 独立执行；一个分组失败不回滚或阻止其它分组。当前项目的 sync-all 在准备 Review 时读取 Intent roots，并冻结规范化的 requested plugin IDs 和 source/platform 分组。确认后，executor 在现有单一 `AW_HOME` mutation lock 内重新读取 Intent，并用已冻结 ID 作为 selectors、`all:false` 重新解析；完整根集合或分组变化时返回 typed stale，不能把后来新增的 root 自动加入本次写入。
 
-每个可执行分组分别绑定其 `operationPlan.planFingerprint`。锁内首次复核按去除全局 Intent digest 的分组计划语义比较；前序分组完成后，后续分组重新预览，只忽略已完成 target 和对应 Intent digest 的预期变化，再把当前完整 fingerprint 交给 typed writer。没有 operation plan 的预览失败分组也进入同一 Review，但标记为不可执行；确认固定保留已审核的失败结果。即使该来源在确认后恢复，也不能重新求值后开始写入，且不能阻止其它已审核分组继续。部分失败后的 retry 只从能恢复精确 `(pluginId, platform, scope)` 的失败 requested target，或失败 dependency 的 `requiredBy` 根计算新的 selected targets；无法细分到精确 target 的失败分组不提供重试。retry 必须重新读取 status、Intent、Catalog 和依赖，建立新的 preparation、evidence、fingerprint 和 Review ticket，不能复用旧计划。
+每个可执行分组绑定其 `operationPlan.planFingerprint`。预览失败的分组保留在 Review 并标记为不可执行；确认后由已审核的独立分组继续执行。Review、结果和历史沿用[共同恢复建议](lifecycle.md#恢复与性能证据)，先列前置提供者、来源或配置处理，再列消费者重试。可重试项绑定可核验的精确目标与声明根，重新读取状态、Intent、Catalog 和依赖并生成新 Review。
 
 带诊断的未确认目标仍可只读重查；只有可靠缺失且失败或部分完成的精确 plugin/Agent pair 可以重新准备，冲突和未知不会变成重试。版本改变必须明确选择更新，并重新显示操作汇总；无法确认版本时保留重新检查和诊断。可执行子集完成后，剩余目标继续提供处理入口，不自动升级或删除。
 
@@ -128,13 +128,13 @@ TUI 把结构损坏的 store、Catalog/schema 不可用和字段覆盖无效分�
 
 数组编辑器在进入前固定 profile，本地增删改排后以完整 JSON 数组保存，不按索引写盘。完整候选通过 Core 校验；128 项、262144 字节和对象 32 属性限制仍有效。引用候选只来自当前 profile 的有效来源配置；同 profile 已确认草稿可以使用，跨 profile 未保存来源须先保存。无候选、失效原值或来源无效时说明原因并允许返回修复。普通保存保护此前有效的未安装 consumer 引用。
 
-保存菜单与 `s` 先校验并保存，成功后默认询问更新插件；Esc 只保留保存。更新只刷新已有输出，不新增 Intent、targets 或缺失安装。`u` 恢复当前 profile 默认值，只清该 profile 覆盖；聚焦不可编辑的陈旧键时，`u` 只将该键加入待删除草稿，不重置整层。危险动作显示红色。字段 unset 可清陈旧值。旧格式及历史项目值文件不自动迁移或合并，保留文件和恢复诊断；配置存储与数组能力检查在受影响写入前完成。精确配置合同仍见[状态与配置](config-and-status.md)与公开合同[Plugin Manifest 与配置声明合同](../../reference/manifest-and-config.md)。
+保存菜单与 `s` 先校验并保存，成功后默认询问更新插件；Esc 只保留保存。更新只刷新受影响的既有输出。确需个人依赖恢复时，按[跨范围恢复规则](lifecycle.md#依赖与部分成功)进入同一 Review；保存的 Intent 和 targets 维持原样。`u` 恢复当前 profile 默认值，只清该 profile 覆盖；聚焦不可编辑的陈旧键时，`u` 只将该键加入待删除草稿，不重置整层。危险动作显示红色。字段 unset 可清陈旧值。旧格式及历史项目值文件不自动迁移或合并，保留文件和恢复诊断；配置存储与数组能力检查在受影响写入前完成。精确配置合同仍见[状态与配置](config-and-status.md)与公开合同[Plugin Manifest 与配置声明合同](../../reference/manifest-and-config.md)。
 
 ## 依赖关系
 
-TUI 的依赖关系页只解释当前数据，不改变 placement。正向声明边来自当前 source 的 manifest。Controller 从统一恢复状态读取联合需求的真实贡献路径、需求 scope 和实际 provider scope；只有声明边有效、依赖已核验且内容满足，并且路径中的 consumer 与 provider 都匹配本次观察到的实际位置时，才写入内部 `availablePlacementReferences`。项目关系仅覆盖当前项目，纯 Intent 不证明位置存在；它不重新计算 scope 选择。局部刷新按需求 scope 替换对应的已验证关系，保留其他 scope 的证据，不沿用已失效的关系。反向“哪些插件依赖它”同时保留已知声明边和这些可用关系，边分别显示为未验证与已验证；无位置的声明仍可阅读，不能按 `depth` 推断一条边。默认页面把它说明为本次状态检查：只检查当前项目和个人位置，其他项目未检查；它不表示插件已被调用，也不表示历史安装关系已经确认。共享节点明确标记为同一节点；graph blocker 或环显示为无效，不能渲染为正常树。该页不恢复已安装依赖迁移，不提供绕过依赖保护的删除入口，也不改变 `getBlockingDependents`、移除或 cleanup 门禁。
+依赖关系页展示当前 manifest 的声明边，以及统一状态中绑定的实际提供位置。已验证关系需要声明边有效、依赖就绪、消费者和提供者都匹配观察到的位置。未验证边仍可阅读，图上可显示绑定阻断和循环。局部刷新替换该范围的已验证关系，保留其它范围仍有效的证据。图只覆盖本次检查的个人和当前项目位置，其他项目未检查。已验证关系说明当前可用位置，历史安装绑定和宿主实际调用需要各自的证据。
 
-TUI 依赖关系区分三类数据。Catalog declaration 说明插件声明需要什么；`availablePlacementReferences` 说明本次 统一状态 检查中，声明边、依赖 `ready` 状态和 consumer 当前现场位置可以同时匹配；历史 applied binding 则需要证明某次安装已把该边应用到该位置。历史 binding 尚未实现，因此不会填充 `placementReferences`，也不会把可用关系称为实际调用或已确认安装关系。`availablePlacementReferences` 只是 TUI 内部投影，不新增 Status JSON、I/O、持久记录、锁或现场扫描。图的证据分类不放宽锁内写入与依赖删除保护。
+精确依赖升级始终保留三个对象：本次选中的依赖、贡献它的直接声明根及实际执行单元。选中传递依赖时仍沿其声明根取得上下文，Intent 只保留原有直接声明。个人位置升级的 Review 显示已知个人消费者，其他项目未观察。依赖关系和升级选择使用冻结的提供者绑定，写入与删除仍受生命周期的精确范围、归属和引用门禁约束。
 
 依赖入口仅在任一方向存在已知边时显示，未知无边不能声称已确认零关系。双向图的当前节点和直接依赖从左侧起始，不为上游横向汇合右移整图；箭头指向所需插件，实线／虚线表达边证据，节点标签表达健康；共享和循环以引用呈现，完整关系可达，不改变卸载许可。
 

@@ -1,11 +1,10 @@
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
 import { canonicalizeIdentityValue, getManagedCommandInvocationSelectors, selectPluginConfigProfile, type PlatformName } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { CommandProducerResult, PluginMeta } from '../types.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
 import { resolveActiveConfigPlatforms } from './config-platforms.js';
 import {
-  describeManagedCommandRouteReview,
-  describeManagedCommandRuntimeConfigChanges,
   inspectManagedCommandRouteChanges, reviewInvocationPlatforms,
   type ManagedCommandRouteReview,
 } from './managed-command-cli-review.js';
@@ -35,6 +34,7 @@ export interface ConfigCommandPackageReview extends ManagedCommandRouteReview {
 
 export interface ConfigCommandPackageEvidence {
   packageId: string;
+  keepRevision?: true;
   expectedPackage?: PreparedManagedCommandPackage['expectedPackage'];
   record?: PreparedManagedCommandPackage['record'];
   resourceDigest?: string;
@@ -90,10 +90,32 @@ export function configPackageResult(
     record?.runtimeConfigPlatforms ?? target.runtimeConfigPlatforms);
   return { producer, packageId, selector, action: published ? 'updated' : 'unchanged',
     availability: routes ? subcommands.length || hasFallback ? 'ready' : 'empty' : target.availability ?? 'unavailable',
-    subcommands, hasFallback, invocationSelectors, state: published ? published.errors.length ? 'partial' : 'completed' : 'failed',
+    subcommands, hasFallback, invocationSelectors, state: published ? published.errors.length ? 'partial' : 'completed' : errors.length ? 'failed' : 'completed',
     errors: published?.errors ?? errors,
     recoveryActions: published?.recoveryActions
-      ?? [`aw plugin sync ${selector}`, `aw command package sync ${selector}`] };
+      ?? (errors.length ? [`aw plugin sync ${selector}`, `aw command package sync ${selector}`] : []) };
+}
+
+/** Project a single saved User profile for lifecycle and managed-command preparation. */
+export async function proposeConfigMutationStore(options: ApplyPluginConfigOptions & { mutation: PluginConfigImpactMutation }) {
+  const plugin = options.plugin;
+  const user = await readPluginConfigStore({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
+    logicalIdentity: plugin.catalogLogicalIdentity, pluginName: plugin.manifest.name,
+    cwd: options.cwd, env: options.env, scope: 'user', platform: options.platform });
+  if (options.mutation.kind === 'reset') {
+    return replacePluginConfigStoreLayer(user.state === 'invalid'
+      ? { ...user, values: {}, common: {}, platforms: {}, state: 'missing', issues: [] }
+      : user, {}, options.platform);
+  }
+  // A patch cannot replace a damaged document. Keep the live error visible so
+  // Review can still discover the installed outputs and their script scope.
+  if (user.state === 'invalid') return user;
+  const schema = plugin.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, options.platform).fields : undefined;
+  const values = { ...user.values };
+  for (const key of options.mutation.removeKeys ?? []) delete values[key];
+  if (schema) Object.assign(values, await coercePluginConfigUpdates({ schema,
+    updates: options.mutation.updates ?? {}, cwd: options.cwd }));
+  return replacePluginConfigStoreLayer(user, values, options.platform);
 }
 
 /** Read the proposed Store document in memory while preparing a save-and-apply Review. */
@@ -104,23 +126,10 @@ function createMutationConfigReader(options: ApplyPluginConfigOptions & {
   const commonOptions = { cwd: options.cwd, env };
   const identity = (plugin: PluginMeta) => ({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
     logicalIdentity: plugin.catalogLogicalIdentity, pluginName: plugin.manifest.name });
-  const candidateStore = (async () => {
-    const user = await readPluginConfigStore({ ...identity(options.plugin), ...commonOptions, scope: 'user', platform: options.platform });
-    if (options.mutation.kind === 'reset') {
-      return replacePluginConfigStoreLayer(user.state === 'invalid'
-        ? { ...user, values: {}, common: {}, platforms: {}, state: 'missing', issues: [] }
-        : user, {}, options.platform);
-    }
-    const schema = selectPluginConfigProfile(options.plugin.manifest.config!, options.platform).fields;
-    const values = { ...user.values };
-    for (const key of options.mutation.removeKeys ?? []) delete values[key];
-    Object.assign(values, await coercePluginConfigUpdates({ schema,
-      updates: options.mutation.updates ?? {}, cwd: options.cwd }));
-    return replacePluginConfigStoreLayer(user, values, options.platform);
-  })();
+  let candidateStore: ReturnType<typeof proposeConfigMutationStore> | undefined;
 
   return (plugin: PluginMeta) => async (platform?: PlatformName) => {
-    const candidate = await candidateStore;
+    const candidate = await (candidateStore ??= proposeConfigMutationStore(options));
     const { manifest } = plugin;
     const user = plugin.manifest.name === options.plugin.manifest.name ? candidate
       : await readPluginConfigStore({ ...identity(plugin), ...commonOptions, scope: 'user', platform });
@@ -161,7 +170,14 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
           .filter((platform): platform is PlatformName => platform !== 'generic'
             && (!options.targets || options.targets.includes(platform)));
         const operation = await inspectManagedCommandConfigApply({ ...input, platform: options.platform, activePlatforms });
-        if (!operation) continue;
+        if (!operation) {
+          if (!target.installed) continue;
+          const view = await readManagedCommandPackageView(target.packageId, env);
+          evidence.expectedPackage = await captureManagedCommandPackageEvidence(view, env);
+          evidence.keepRevision = true;
+          continue;
+        }
+        if (prior?.keepRevision) throw stale();
         if (prior?.blocker) { evidence.blocker = prior.blocker; continue; }
         if (reviewed && !prior?.record && operation.refreshRoutes) throw stale();
         const reviewedRoutes = prior?.record?.routes;
@@ -188,7 +204,7 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
         delete evidence.resourceDigest;
       }
     }
-    const selected = entries.filter(({ evidence }) => evidence.record || evidence.blocker);
+    const selected = entries.filter(({ evidence }) => evidence.record || evidence.blocker || evidence.keepRevision);
     if (reviewed && canonicalizeIdentityValue(reviewed) !== canonicalizeIdentityValue(selected.map(({ evidence }) => evidence))) throw stale();
     return selected;
   } catch (error) {

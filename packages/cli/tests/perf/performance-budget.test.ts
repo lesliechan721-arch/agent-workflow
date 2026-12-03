@@ -13,10 +13,11 @@ import { writePreferences } from '../../src/intent/deployment-preferences.js';
 import { createEmptyIntent } from '../../src/intent/intent-codec.js';
 import { writeIntent } from '../../src/intent/intent-store.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
+import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { installWriteCommand } from '../../src/commands/write-commands.js';
 import type { CommandEvent } from '../../src/output/model.js';
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
@@ -276,7 +277,7 @@ describe('multi-source performance budgets', () => {
         cwd: root, env, interactive: false, nativeCliRunner,
       })).loadStatus(new AbortController().signal);
       expect(result).toMatchObject({ status: 'success', data: { inventory: [
-        expect.objectContaining({ pluginId: 'local/demo', targetResults: [expect.objectContaining({ content: 'satisfied' })] }),
+        expect.objectContaining({ pluginId: 'local/demo', targetResults: [expect.objectContaining({ summary: 'ready' })] }),
       ] } });
       expect(consoleResult.payload.catalog.sources[0]?.id).toBe('local');
       expect(consoleResult.pluginSummaries[0]?.pluginId).toBe('local/demo');
@@ -501,6 +502,143 @@ describe('multi-source performance budgets', () => {
     );
     printPerfSummary(localSummary);
     expect(localSummary.p95Ms).toBeLessThanOrEqual(BUDGET_MS);
+  });
+
+  it('bounds installed Skill reads for a warm generic graph across scopes', async () => {
+    const catalog = path.join(root, 'generic-dependency-catalog');
+    const sourceId = 'local';
+    const plugins = [
+      { name: 'leaf', dependencies: [] },
+      { name: 'util', dependencies: [] },
+      { name: 'mid', dependencies: ['leaf'] },
+      { name: 'app', dependencies: ['mid', 'util'] },
+      { name: 'solo', dependencies: [] },
+    ];
+    // The supporting file tracks content hashing independently of entrypoint
+    // parsing and runtime closure validation.
+    const payload = path.join('assets', 'payload.txt');
+    await Promise.all(plugins.flatMap(({ name }) => {
+      const skill = path.join(catalog, 'plugins', name, 'skills', name);
+      return [
+        fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nFixture for ${name}.\n`),
+        fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`),
+        fs.outputFile(path.join(skill, payload), `Installed content for ${name}.\n`),
+      ];
+    }));
+    await createDependencyCatalogSnapshotFixture(catalog, plugins.map((plugin) => ({
+      ...plugin,
+      configureManifest: (manifest) => {
+        manifest.platforms = ['generic'];
+        manifest.skills = './skills';
+        delete manifest.extensions;
+      },
+    })));
+    const { env, layout } = await createIsolatedTestEnv({ rootDir: path.join(root, 'generic-dependency-isolation') });
+    const cwd = layout.fixtureCwd;
+    await fs.ensureDir(path.join(cwd, '.git'));
+    await fs.outputJson(path.join(layout.awHomeDir, 'catalog-sources.json'), {
+      schemaVersion: 2,
+      sources: [{ id: sourceId, type: 'path', primary: true, autoCheck: false, path: catalog }],
+    });
+    const { active } = await syncCatalogSourceGeneration({
+      sourceId, cliVersion: '1.0.0', cwd, env, impactConfirmed: true,
+    });
+    expect(active).toBeTruthy();
+    await writePreferences({ scope: 'user', cwd, env }, {
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic'], exclusions: [],
+    });
+    const options = { cwd, env, cliVersion: '1.0.0', yes: true };
+    for (const [scope, names] of [['user', ['leaf', 'util']], ['project', ['app', 'solo']]] as const) {
+      const installed = await runPublicLifecycle('install', names.map((name) => `${sourceId}/${name}`), {
+        ...options, context: scope, scope,
+      });
+      expect(installed, JSON.stringify(installed.diagnostics)).toMatchObject({
+        status: 'success', data: { allSatisfied: true, inSync: true },
+      });
+    }
+    const skillPath = (scope: 'user' | 'project', name: string) =>
+      path.join(scope === 'user' ? layout.homeDir : cwd, '.agents', 'skills', name);
+    const installedFiles = {
+      userLeaf: path.join(skillPath('user', 'leaf'), payload),
+      userUtil: path.join(skillPath('user', 'util'), payload),
+      projectApp: path.join(skillPath('project', 'app'), payload),
+      projectMid: path.join(skillPath('project', 'mid'), payload),
+      projectSolo: path.join(skillPath('project', 'solo'), payload),
+    };
+    for (const file of Object.values(installedFiles)) await expect(fs.pathExists(file)).resolves.toBe(true);
+    const outputRoots = { user: path.dirname(skillPath('user', 'leaf')), project: path.dirname(skillPath('project', 'leaf')) };
+    for (const name of ['leaf', 'util']) await expect(fs.pathExists(skillPath('project', name))).resolves.toBe(false);
+
+    fanoutProviderInvocations = 0;
+    const readFile = vi.spyOn(fs, 'readFile');
+    const readdir = vi.spyOn(fs, 'readdir');
+    const count = (paths: Record<string, string>, calls: ReadonlyArray<readonly [unknown, ...unknown[]]>) =>
+      Object.fromEntries(Object.entries(paths).map(([key, target]) =>
+        [key, calls.filter(([file]) => file === target).length]));
+    const measure = async <T>(run: () => Promise<T>) => {
+      readFile.mockClear();
+      readdir.mockClear();
+      const result = await run();
+      return { result, work: { reads: count(installedFiles, readFile.mock.calls), listings: count(outputRoots, readdir.mock.calls) } };
+    };
+    const request = { ...options, context: 'project' };
+    try {
+      const project = await measure(() => runPublicPluginStatus([], request));
+      const app = await measure(() => runPublicPluginStatus(['local/app'], request));
+      const solo = await measure(() => runPublicPluginStatus(['local/solo'], request));
+      const sync = await measure(() => runPublicLifecycle('sync', ['local/solo'], request));
+      const cases = { projectStatus: project.work, exactAppStatus: app.work, exactSoloStatus: solo.work, exactSoloSync: sync.work };
+      const budget = {
+        projectStatus: { reads: { userLeaf: 1, userUtil: 1, projectApp: 1, projectMid: 1, projectSolo: 1 },
+          listings: { user: 1, project: 1 } },
+        exactAppStatus: { reads: { userLeaf: 1, userUtil: 1, projectApp: 1, projectMid: 1, projectSolo: 0 },
+          listings: { user: 1, project: 1 } },
+        exactSoloStatus: { reads: { userLeaf: 0, userUtil: 0, projectApp: 0, projectMid: 0, projectSolo: 1 },
+          listings: { user: 1, project: 1 } },
+        // Only the final context-wide status reads the other outputs. The
+        // selected Skill also needs preparation and fresh execution evidence.
+        exactSoloSync: { reads: { userLeaf: 1, userUtil: 1, projectApp: 1, projectMid: 1, projectSolo: 5 },
+          listings: { user: 2, project: 4 } },
+      };
+      const summary = { name: 'generic-cross-scope-observation-warm', cases, budget };
+      printPerfSummary(summary);
+      for (const name of Object.keys(budget) as (keyof typeof budget)[]) {
+        const { reads, listings } = cases[name];
+        for (const [position, limit] of Object.entries(budget[name].reads)) {
+          expect.soft(reads[position], `${name} ${position} payload reads`).toBeLessThanOrEqual(limit);
+          if (limit > 0) expect.soft(reads[position], `${name} ${position} payload reads`).toBeGreaterThan(0);
+        }
+        for (const [scope, limit] of Object.entries(budget[name].listings)) {
+          expect.soft(listings[scope], `${name} ${scope} directory listings`).toBeLessThanOrEqual(limit);
+        }
+      }
+      for (const queried of [project.result, app.result, solo.result]) {
+        expect(queried).toMatchObject({ status: 'success', data: {
+          coverage: { requestComplete: true },
+        } });
+      }
+      expect(project.result.data).toMatchObject({ rootCounts: { ready: 4 }, allSatisfied: true, inSync: true });
+      expect(app.result.data.inventory).toMatchObject([{ pluginId: 'local/app', targetResults: [{
+        target: 'generic', requirementScope: 'project', summary: 'ready',
+        dependencies: expect.arrayContaining([
+          expect.objectContaining({ kind: 'bound', pluginId: 'local/mid', providerScope: 'project' }),
+          expect.objectContaining({ kind: 'bound', pluginId: 'local/leaf', providerScope: 'user', viaPath: ['local/app', 'local/mid', 'local/leaf'] }),
+          expect.objectContaining({ kind: 'bound', pluginId: 'local/util', providerScope: 'user' }),
+        ]),
+      }] }]);
+      expect(solo.result.data.inventory).toMatchObject([{ pluginId: 'local/solo', targetResults: [{
+        target: 'generic', requirementScope: 'project', summary: 'ready', dependencies: [],
+      }] }]);
+      expect(sync.result).toMatchObject({ status: 'success', data: {
+        allSatisfied: true, inSync: true, changes: { outputs: 'none' }, remainingTargets: [],
+        nodeResults: [{ pluginId: 'local/solo', target: 'generic', scope: 'project', execution: 'no-op' }],
+        rootResults: [expect.objectContaining({ pluginId: 'local/solo', target: 'generic', requirementScope: 'project', summary: 'ready' })],
+      } });
+      expect(fanoutProviderInvocations).toBe(0);
+    } finally {
+      readdir.mockRestore();
+      readFile.mockRestore();
+    }
   });
 
   it('bounds Active Catalog tree reads in warm generic TUI install preparation', async () => {

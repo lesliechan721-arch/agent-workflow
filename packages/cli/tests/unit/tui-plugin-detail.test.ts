@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { countStatusRoots, countStatusTargets, projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
+import type { RecoveryTarget } from '../../src/recovery/receipt.js';
 
-import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/commands/status-v6.js';
+import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/tui/status-projection.js';
 import { TuiController, type TuiStatusLoadResult } from '../../src/tui/controller.js';
 import { buildPluginDetailSubject } from '../../src/tui/plugin-detail.js';
 import { buildTuiViewModel, type PluginDependencyOverviewViewModel } from '../../src/tui/model.js';
@@ -93,6 +95,45 @@ describe('unified plugin detail subject', () => {
         project: { state: 'declared', sourceState: 'ready', targets: 'selected', agents: ['cursor'] },
       }, placements: [],
     });
+  });
+
+  it('keeps observed installed facts when an unbound dependency blocks the root', () => {
+    const pluginId = 'official/demo';
+    const target: RecoveryTarget = {
+      pluginId, agent: 'claude', scope: 'project', relation: 'root',
+      delivery: { kind: 'native', platform: 'claude' },
+      execution: 'not-run', observation: 'verified', content: 'drifted',
+      installedVersion: '1.0.0', expectedVersion: '2.0.0',
+      blockers: [], requiredBy: [], installedComponentCount: 1, installedComponentIds: ['skill.demo'],
+    };
+    const result = projectRootTarget(target, [{
+      kind: 'unbound', pluginId: 'official/base', viaPath: [pluginId, 'official/base'],
+      reasonCode: 'dependencyExcluded', diagnostic: {
+        code: 'dependencyExcluded', severity: 'error', message: 'The dependency is excluded.',
+      },
+    }]);
+    const recovery: RecoveryInventoryInput = {
+      scope: 'project', intent: { state: 'valid' }, selection: { agents: ['claude'], preferences: 'valid' },
+      inventory: [{ pluginId, source: 'official', sourceState: 'ready', blockers: [], targetResults: [target] }],
+      scopedObservations: [target], existingTargets: [target], errors: [], allSatisfied: false,
+      statusReport: {
+        rootResults: [result], selectedTargets: [result], rootSummaries: [{ pluginId, requirementScope: 'project',
+          summary: result.summary, blockerCodes: result.blockerCodes }],
+        rootCounts: countStatusRoots([result]), targetCounts: countStatusTargets([result]),
+        allSatisfied: false, inSync: false, requestComplete: true, diagnostics: [],
+      },
+    };
+    const status: TuiStatusLoadResult = { payload: payload(),
+      pluginSummaries: [{ pluginId, pluginName: 'demo', displayName: 'Demo', version: '2.0.0' }] };
+    const project = buildScopedInventory({ recovery, status: status.payload, pluginSummaries: status.pluginSummaries });
+    expect(project.rootCounts).toMatchObject({ unit: 'root', blocked: 1, unconfirmed: 0 });
+    expect(project.targetCounts).toMatchObject({ unit: 'target', blocked: 1, unconfirmed: 0 });
+    expect(subject(status, pluginId, { project })?.placements).toEqual([expect.objectContaining({
+      platform: 'claude', scope: 'project', projectState: 'blocked', observation: 'known',
+      actual: true, installedVersion: '1.0.0', expectedVersion: '2.0.0',
+      installedComponentIds: ['skill.demo'],
+      assessment: expect.objectContaining({ alignment: expect.objectContaining({ inputMatch: 'outdated' }) }),
+    })]);
   });
 
   it('distinguishes observed absence from invalid declarations and preferences', () => {

@@ -60,55 +60,60 @@ export function expectedOpenCodeObservation(result, ctx, pluginId) {
 }
 
 export function assertPublicTarget(result, ctx, pluginId, expected) {
-  const inventory = result.data?.inventory?.filter(item => item.pluginId === pluginId
-    && item.targetResults.some(target => target.scope === ctx.scope && target.target === ctx.platform));
-  const item = single(inventory ?? [], 'public-status-fixture-missing');
+  const item = single(result.data.inventory.filter(item => item.pluginId === pluginId), 'public-status-fixture-missing');
   assert.equal(item.sourceState, 'ready');
-  assert.deepEqual(item.blockerCodes, []);
-  const target = single(item.targetResults.filter(item => item.scope === ctx.scope && item.target === ctx.platform),
-    'public-status-target-missing');
-  assert.equal(target.pluginId, pluginId);
-  assert.equal(target.delivery?.kind, 'native');
-  assert.equal(target.delivery.platform, ctx.platform);
-  assert.equal(target.content, expected.content);
+  assert.deepEqual(item.blockerCodes, expected.blockerCodes ?? []);
+  const target = targetOf(result, ctx, pluginId, true);
+  assert.equal(target.summary, expected.summary);
   assert.deepEqual(target.blockerCodes, expected.blockerCodes ?? []);
-  const deployment = single(target.deploymentObservations.filter(item => item.after?.nativeIdentity?.packageId === ctx.pluginName),
-    'public-status-deployment-missing');
+  const unit = single(target.own.deployments.filter(({ platformObservation }) =>
+    platformObservation.after?.nativeIdentity?.packageId === ctx.pluginName), 'public-status-deployment-missing');
+  const deployment = unit.platformObservation;
   const products = deployment.products.filter(item => item.product === 'cli');
   assert(products.length && products.every(item => item.version === fixedClientVersion(ctx.platform)),
     'Public status must identify the fixed CLI product.');
   assert.equal(deployment.after.registration, expected.registration ?? (directoryRegistration(ctx) ? 'not-applicable' : 'present'));
   if (expected.scopeActivation !== undefined) assert.equal(deployment.after.scopeActivation, expected.scopeActivation);
   assert.equal(deployment.after.package, expected.package ?? 'present');
-  if (deployment.after.package === 'present') {
+  assert.equal(unit.package, deployment.after.package);
+  if (unit.package === 'present') {
     assert.equal(deployment.after.ownership, expected.ownership ?? 'aw');
-    if (expected.registration !== 'absent') assert.deepEqual(deployment.after.components.find(item => item.id === `skill:${ctx.skillName}`),
+    if (expected.registration !== 'absent') assert.deepEqual(unit.installedComponents.find(item => item.id === `skill:${ctx.skillName}`),
       { id: `skill:${ctx.skillName}`, presence: 'present', reasonCodes: [] });
   }
   if (ctx.platform === 'claude' && expected.registration !== 'absent') {
     assert.equal(deployment.after.scopeRegistration, expected.scopeRegistration ?? 'present');
   }
-  assert(!Object.hasOwn(deployment.after.configuration ?? {}, 'trust'), 'Public configuration must use the v2 deployment contract.');
+  assert(!Object.hasOwn(deployment.after.configuration ?? {}, 'trust'), 'Public configuration must omit internal trust state.');
   assert(deployment.after.consumers.every(consumer => !Object.hasOwn(consumer, 'trust')),
-    'Public deployment must use the v2 consumer contract.');
+    'Public consumers must omit internal trust state.');
   const consumer = deployment.after.consumers.find(item => item.productId === products[0].id);
   assert(consumer, 'Public status must retain observations for the selected CLI product.');
   if (expected.activation !== undefined) assert.equal(consumer.activation, expected.activation);
   if (expected.load !== undefined) assert.equal(consumer.load, expected.load);
-  return { target, deployment, consumer };
+  return { target, unit, deployment, consumer };
+}
+
+export function assertStatusCounts(data, unit, expected) {
+  const counts = unit === 'target' ? data.targetCounts : data.rootCounts;
+  assert.deepEqual(counts, { unit, ready: 0, updateAvailable: 0, notInstalled: 0, actionRequired: 0,
+    damaged: 0, blocked: 0, unconfirmed: 0, notApplicable: 0, ...expected });
 }
 
 export function assertPublicStatus(result, ctx, pluginId, expected) {
   assert.equal(result.schemaVersion, 2);
   assert.equal(result.command, 'plugin.status');
+  assert.equal(result.data.schemaVersion, 3);
   assert.equal(result.data.context, ctx.scope);
   assert.deepEqual(result.data.coverage.scopes, ctx.scope === 'user' ? ['user'] : ['user', 'project']);
-  const ready = expected.content === 'satisfied';
-  const unknown = expected.content === 'unknown';
-  const blocked = Boolean(expected.blockerCodes?.length);
+  const { summary } = expected;
+  const ready = summary === 'ready';
+  const unknown = summary === 'unconfirmed';
+  const blocked = summary === 'blocked';
+  const bucket = { 'update-available': 'updateAvailable', 'not-installed': 'notInstalled', 'action-required': 'actionRequired' }[summary] ?? summary;
   assert.equal(result.status, unknown || blocked ? 'blocked' : 'success');
-  assert.deepEqual(result.data.counts, { blocked: blocked ? 1 : 0, pending: !ready && !unknown ? 1 : 0,
-    unconfirmed: unknown ? 1 : 0, ready: ready ? 1 : 0 });
+  assertStatusCounts(result.data, 'target', { [bucket]: 1 });
+  assertStatusCounts(result.data, 'root', { [bucket]: 1 });
   assert.equal(result.data.allSatisfied, unknown ? null : ready);
   assert.equal(result.data.inSync, unknown ? null : ready);
   if (unknown) assert.equal(result.data.coverage.requestComplete, false);
@@ -117,11 +122,11 @@ export function assertPublicStatus(result, ctx, pluginId, expected) {
     assert(result.nextActions.some(item => item.kind === 'command' && item.argv.length === sync.length
       && item.argv.every((arg, index) => arg === sync[index])), 'Public status must offer a sync for the affected target and scope.');
   }
-  const { target, deployment, consumer } = assertPublicTarget(result, ctx, pluginId, expected);
-  if (ready) assert.equal(target.observation, 'verified');
-  assert.equal(target.satisfaction, ready ? expected.satisfaction ?? 'installed' : unknown ? 'unknown' : 'pending');
-  return { command: result.command, status: result.status, counts: result.data.counts, allSatisfied: result.data.allSatisfied,
-    inSync: result.data.inSync, coverage: result.data.coverage, diagnostics: result.diagnostics, target,
+  const { target, unit, deployment, consumer } = assertPublicTarget(result, ctx, pluginId, expected);
+  if (ready) assert.equal(unit.observationStatus, 'observed');
+  if (!blocked) assert.equal(target.satisfaction, ready ? 'satisfied' : unknown ? 'unknown' : 'pending');
+  return { command: result.command, status: result.status, targetCounts: result.data.targetCounts, rootCounts: result.data.rootCounts,
+    allSatisfied: result.data.allSatisfied, inSync: result.data.inSync, coverage: result.data.coverage, diagnostics: result.diagnostics, target,
     deployment: { package: deployment.after.package, registration: deployment.after.registration, activation: consumer.activation, load: consumer.load } };
 }
 
@@ -290,7 +295,7 @@ function retainedSharedRegistration(ctx, result, pluginId) {
   const request = result.data?.request;
   if (request?.scope !== ctx.scope || request.plugins?.length !== 1 || request.plugins[0] !== pluginId
     || request.targets?.length !== 1 || request.targets[0] !== ctx.platform) return false;
-  const targets = result.data?.targetResults;
+  const targets = result.data?.nodeResults;
   if (!Array.isArray(targets) || targets.length !== 1) return false;
   const target = targets[0];
   const empty = (items) => Array.isArray(items) && items.length === 0;
@@ -585,7 +590,7 @@ export function installReceiptCodes(value, target, pluginId, platform, scope) {
   }
   // receiptResult emits both target diagnostics and recoverySummaryErrors. The summary
   // can name a provider on its consumer's error or repeat a target's error without a subject.
-  const localized = new Set((value.data?.targetResults ?? []).flatMap(row => Array.isArray(row?.blockerCodes) ? row.blockerCodes : []));
+  const localized = new Set((value.data?.nodeResults ?? []).flatMap(row => Array.isArray(row?.blockerCodes) ? row.blockerCodes : []));
   for (const { item, subject } of matchingReceiptDiagnostics(value.diagnostics, [pluginId], platform, scope, true)) {
     if (subject?.pluginId === pluginId && subject.target === platform && subject.scope === scope) add(exact, item.code);
     else if (subject?.pluginId) add(plugin, item.code);
@@ -642,21 +647,36 @@ export async function readInstalled(ctx, file, expected) {
 }
 
 export function targetOf(result, ctx, id, allowBlockers = false) {
-  const targets = result.data.targetResults ?? result.data.inventory.flatMap(item => item.targetResults);
-  const rows = targets.filter(item => item.pluginId === id && item.scope === ctx.scope && item.target === ctx.platform);
+  assert.equal(result.data.schemaVersion, 3);
+  const status = result.command === 'plugin.status';
+  const targets = status ? result.data.inventory.flatMap(item => item.targetResults) : result.data.nodeResults;
+  const rows = targets.filter(item => item.pluginId === id && (status ? item.requirementScope : item.scope) === ctx.scope
+    && item.target === ctx.platform);
   assert.equal(rows.length, 1, id + ': missing or duplicate target');
   if (!allowBlockers) assert.deepEqual(rows[0].blockerCodes, []);
   return rows[0];
 }
 
+export function assessmentOf(target) {
+  return 'own' in target ? target.own : target.postAssessment;
+}
+
+export function deploymentEvidence(target) {
+  if ('own' in target) return target.own?.deployments.map(unit => unit.platformObservation) ?? [];
+  return target.deploymentObservations ?? target.deploymentReceipts ?? [];
+}
+
 export function nativePackage(target, id = target.pluginId) {
-  const after = (target.deploymentObservations ?? target.deploymentReceipts ?? []).map(record => record.after)
+  const after = deploymentEvidence(target).map(record => record.after)
     .find(state => state?.package === 'present' && state.ownership === 'aw' && state.nativeIdentity?.packageId === id.split('/')[1]);
   return after?.nativeIdentity?.sourceLocation;
 }
 
 export function checkSettled(result) {
+  assert.equal(result.data.schemaVersion, 3);
   assert.equal(result.data.inSync, true);
   assert.equal(result.data.allSatisfied, true);
-  assert.equal(result.data.counts.pending, 0);
+  for (const [unit, counts] of [['target', result.data.targetCounts], ['root', result.data.rootCounts]]) {
+    assertStatusCounts(result.data, unit, { ready: counts.ready, notApplicable: counts.notApplicable });
+  }
 }

@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import type { PluginComponent } from '@lesliechan721/aw-plugin-core/manifest';
 
-import { inspectOwnedComponents, parseOwnedTextHeader, readSkillOwnerMarker, type OwnedComponent } from '../utils/ownership.js';
+import { inspectOwnedComponents, parseOwnedTextHeader, readSkillOwnerMarker, SKILL_OWNER_MARKER, type OwnedComponent, type NativeProjectionEvidence } from '../utils/ownership.js';
 import type { DeploymentBinding, DeploymentObservation, ReadContext } from './contracts.js';
 import { antigravityLegacyProjectSlot, getDeploymentLayout, getNativePackageName, isAntigravityProjectDirectory, type DeploymentLayout } from './layout.js';
 import { inspectNativeDeployment } from './inspection-native.js';
@@ -79,7 +79,7 @@ export async function inspectStaticSupplements(ctx: ReadContext, binding: Deploy
     if (inspected.state === 'absent') {
       result.push({ id: component.id, presence: 'absent', reasonCodes: ['componentOutputMissing'] });
     } else if (inspected.state === 'foreign') {
-      result.push({ id: component.id, presence: 'unknown', reasonCodes: ['supplementOwnershipConflict'] });
+      result.push({ id: component.id, presence: 'unknown', reasonCodes: ['supplementOwnershipConflict'], conflictPath: destination });
     } else if (inspected.state === 'present' || inspected.state === 'partial') {
       owned = true;
       try {
@@ -99,7 +99,12 @@ async function inspectRelativeOutput(root: string, output: string): Promise<'pre
   for (const segment of output.split('/')) {
     current = path.join(current, segment);
     try { if ((await fs.lstat(current)).isSymbolicLink()) return 'unknown'; }
-    catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return 'absent'; throw error; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (['ENOENT', 'ENOTDIR'].includes(code)) return 'absent';
+      if (['EACCES', 'EPERM'].includes(code)) return 'unknown';
+      throw error;
+    }
   }
   return 'present';
 }
@@ -120,6 +125,16 @@ async function inspectPackageVersion(ctx: ReadContext, binding: DeploymentBindin
   } catch (error) { rethrowFatalError(error); ctx.signal?.throwIfAborted(); return undefined; }
 }
 
+async function inspectPackageComponents(packageRoot: string, projection?: NativeProjectionEvidence): Promise<DeploymentObservation['components']> {
+  const components: DeploymentObservation['components'] = [];
+  for (const component of projection?.components ?? []) {
+    const outputs = await Promise.all(component.relativeOutputs.map((output) => inspectRelativeOutput(packageRoot, output)));
+    const presence = !outputs.length || outputs.includes('unknown') ? 'unknown' : outputs.includes('absent') ? 'absent' : 'present';
+    components.push({ id: component.id, presence, reasonCodes: presence === 'present' ? [] : [presence === 'absent' ? 'componentOutputMissing' : 'componentOutputUnconfirmed'] });
+  }
+  return components;
+}
+
 async function inspectCursorWorkspaceOpen(ctx: ReadContext, binding: DeploymentBinding, layout: DeploymentLayout): Promise<'present' | 'absent'> {
   const file = layout.activationPath;
   await assertSafeFileMutationPath({ filePath: file, allowedRoot: layout.physicalIdentity.namespaceRoot, label: 'Cursor workspaceOpen' });
@@ -132,13 +147,19 @@ async function inspectCursorWorkspaceOpen(ctx: ReadContext, binding: DeploymentB
 }
 
 /** Inspection does not render. Explicit OpenCode runtime observation can start a private service. */
-export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBinding): Promise<DeploymentObservation> {
+export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBinding,
+  options: { packageOnly?: boolean } = {}): Promise<DeploymentObservation> {
   let layout: DeploymentLayout;
   try { layout = await getDeploymentLayout(ctx, binding); }
   catch (error) { rethrowFatalError(error); ctx.signal?.throwIfAborted(); return unknownDeployment(binding, 'deploymentLayoutUnconfirmed'); }
   const result = unknownDeployment(binding);
   result.diagnostics = [];
   result.nativeIdentity = layout.nativeIdentity;
+  result.physicalIdentity = layout.physicalIdentity;
+  result.supplementIdentity = layout.supplementIdentity;
+  if (['antigravity-directory', 'opencode-directory', 'cursor-workspace-hook', 'grok-directory'].includes(binding.route)) {
+    result.registration = 'not-applicable';
+  }
   try {
     if (binding.route === 'generic-skills') {
       // Generic owns individual skill directories, never the shared skills root.
@@ -162,13 +183,27 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
     const packageComponent = deploymentPackageComponent(binding, layout);
     const legacyComponent = antigravityLegacyProjectComponent(binding, layout);
     const inspected = await inspectOwnedComponents({ components: legacyComponent ? [packageComponent, legacyComponent] : [packageComponent] });
-    const state = inspected.components[0]!.state;
+    const { state, collision } = inspected.components[0]!;
     const legacy = inspected.components[1];
     // A different AW plugin can legitimately have the old basename as its short name.
     if (legacyComponent && legacy && legacy.state !== 'absent'
       && (!legacy.collision?.actualOwner || legacy.collision.actualOwner === binding.plugin.pluginId)) {
       result.antigravityLegacyProjectPackage = { path: legacyComponent.path,
-        state: legacy.state === 'present' ? 'owned' : 'unconfirmed' };
+        physicalKey: legacyComponent.identity.physicalKey,
+        state: legacy.state === 'present' ? 'owned' : 'unconfirmed',
+        integrity: legacy.state === 'present' ? 'intact' : 'unverifiable' };
+      if (legacy.state === 'present') {
+        try {
+          const evidence = result.antigravityLegacyProjectPackage;
+          const marker = await readSkillOwnerMarker({ skillRoot: legacyComponent.path, allowedRoot: legacyComponent.allowedRoot,
+            expectedIdentity: legacyComponent.identity });
+          evidence.installedVersion = await inspectPackageVersion(ctx, binding, { ...layout, packageRoot: legacyComponent.path });
+          evidence.installedComponents = await inspectPackageComponents(legacyComponent.path, marker?.nativeProjection);
+        } catch (error) {
+          rethrowFatalError(error); ctx.signal?.throwIfAborted();
+          result.antigravityLegacyProjectPackage.integrity = 'unverifiable';
+        }
+      }
       if (legacy.state !== 'present') result.diagnostics.push({
         code: 'antigravityLegacyPackageUnconfirmed', severity: 'error',
         message: 'The previous Antigravity project path contains unconfirmed content. Back it up and move it out of the project plugin directory if it is obsolete.',
@@ -178,7 +213,21 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
     }
     result.package = state === 'absent' ? 'absent' : state === 'error' ? 'unknown' : 'present';
     result.ownership = state === 'foreign' ? 'foreign' : state === 'error' ? 'unknown' : state === 'absent' ? 'absent' : 'aw';
-    if (packageComponent.identity.platform === 'antigravity' && packageComponent.identity.scope === 'project' && state === 'foreign') {
+    if (state === 'foreign' && collision?.reason === 'unownedContent' && !collision.actualOwner) {
+      // An unreadable/invalid marker at the exact slot is evidence of uncertainty,
+      // not evidence that this plugin owns the directory.
+      const markerExists = await fs.lstat(path.join(layout.packageRoot, SKILL_OWNER_MARKER)).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+        throw error;
+      });
+      if (markerExists) {
+        result.ownership = 'unknown';
+        result.diagnostics.push({ code: 'exclusiveOwnerEvidenceInvalid', severity: 'error',
+          message: 'The package owner marker could not be verified.',
+          subject: { target: binding.platform, pluginId: binding.plugin.pluginId, scope: binding.scope.kind } });
+      }
+    }
+    if (packageComponent.identity.platform === 'antigravity' && packageComponent.identity.scope === 'project' && result.ownership === 'foreign') {
       result.diagnostics.push({
         code: 'antigravityProjectPackageConflict', severity: 'error',
         message: 'The Antigravity project plugin path contains different or modified content. Back it up and move it out of the project plugin directory before syncing.',
@@ -190,11 +239,8 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
       result.packageVersion = await inspectPackageVersion(ctx, binding, layout);
       const marker = await readSkillOwnerMarker({ skillRoot: layout.packageRoot, allowedRoot: packageComponent.allowedRoot,
         expectedIdentity: packageComponent.identity });
-      for (const component of marker?.nativeProjection?.components ?? []) {
-        const outputs = await Promise.all(component.relativeOutputs.map((output) => inspectRelativeOutput(layout.packageRoot, output)));
-        const presence = !outputs.length || outputs.includes('unknown') ? 'unknown' : outputs.includes('absent') ? 'absent' : 'present';
-        result.components.push({ id: component.id, presence, reasonCodes: presence === 'present' ? [] : [presence === 'absent' ? 'componentOutputMissing' : 'componentOutputUnconfirmed'] });
-      }
+      if (marker?.sourceIdentity) result.packageSourceIdentity = marker.sourceIdentity;
+      result.components = await inspectPackageComponents(layout.packageRoot, marker?.nativeProjection);
     }
     if (state === 'error') result.diagnostics.push(...unknownDeployment(binding, 'deploymentOwnershipUnreadable').diagnostics);
   } catch (error) {
@@ -203,10 +249,9 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
     result.ownership = 'unknown';
     result.diagnostics.push(...unknownDeployment(binding, 'deploymentOwnershipUnreadable').diagnostics);
   }
+  result.packageOwnership = result.ownership;
+  if (options.packageOnly) return result;
   try {
-    if (['antigravity-directory', 'opencode-directory', 'cursor-workspace-hook', 'grok-directory'].includes(binding.route)) {
-      result.registration = 'not-applicable';
-    }
     await inspectNativeDeployment(ctx, binding, layout, result);
     if (binding.route === 'opencode-directory') await inspectOpenCodeDeployment(ctx, binding, layout, result);
   } catch (error) {

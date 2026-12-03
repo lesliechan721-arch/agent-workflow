@@ -1,6 +1,6 @@
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { describe, beforeEach, expect, it } from 'vitest';
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { execFileNativeCliRunner } from '../../src/utils/native-cli.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
@@ -119,7 +119,6 @@ describe('five namespaced write commands', () => {
       schemaVersion: 3,
       kind: 'aw-plugin-intents',
       roots: [{ pluginId: 'team/a', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     const userRoleRoot = path.join(isolation.env.CODEX_HOME!, 'agents');
     const projectRoleRoot = path.join(isolation.layout.fixtureCwd, '.codex', 'agents');
@@ -153,7 +152,7 @@ describe('five namespaced write commands', () => {
     await expect(observeIntent(userLocation)).resolves.toEqual(userBefore);
     await expect(fs.readFile(preferencesPath)).resolves.toEqual(preferencesBefore);
     await expect(readFixtureRequirements(intentLocation)).resolves.toMatchObject({
-      roots: [{ pluginId: 'team/a', platforms: ['codex'] }], dependencyScopeOverrides: [],
+      roots: [{ pluginId: 'team/a', platforms: ['codex'] }],
     });
 
     // Hosted runners need room for the install and two independent CLI processes under worker load.
@@ -175,7 +174,6 @@ describe('five namespaced write commands', () => {
     const userLocation = { ...projectLocation, scope: 'user' as const };
     await expect(readFixtureRequirements(projectLocation)).resolves.toMatchObject({
       schemaVersion: 3, kind: 'aw-plugin-intents', roots: [{ pluginId: 'team/a', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     const userBefore = await observeIntent(userLocation);
     expect(userBefore).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/b' }] } });
@@ -197,7 +195,7 @@ describe('five namespaced write commands', () => {
       'plugin', 'remove', 'team/a', '--scope', 'project', '--json', '--yes',
     ], isolation.layout.fixtureCwd, childEnv);
     await expect(readFixtureRequirements(projectLocation)).resolves.toMatchObject({
-      schemaVersion: 3, kind: 'aw-plugin-intents', roots: [], dependencyScopeOverrides: [],
+      schemaVersion: 3, kind: 'aw-plugin-intents', roots: [],
     });
     await expect(observeIntent(userLocation)).resolves.toEqual(userBefore);
     await expect(fs.readFile(preferencesPath)).resolves.toEqual(preferencesBefore);

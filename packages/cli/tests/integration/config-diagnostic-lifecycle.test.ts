@@ -5,7 +5,7 @@ import { runCli } from '../../src/index.js';
 import { createEmptyPreferences, writePreferences } from '../../src/intent/deployment-preferences.js';
 import { createEmptyIntent } from '../../src/intent/intent-codec.js';
 import { observeIntent, writeIntent } from '../../src/intent/intent-store.js';
-import { prepareRecovery, executeRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery, executeRecovery } from '../../src/lifecycle/operation.js';
 import { readCatalogGenerationState } from '../../src/utils/catalog-generation-state.js';
 import { patchPluginConfigStore, resetPluginConfigStore } from '../../src/utils/plugin-config.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
@@ -72,7 +72,7 @@ describe('platform configuration diagnostic lifecycle', () => {
     const blocked = await install();
     expect(blocked).toMatchObject({ exitCode: 3, payload: { status: 'blocked', diagnostics: expect.arrayContaining([missingNative, missingPortable]),
       data: { changes: { requirements: 'none', sources: 'none', outputs: 'none' },
-        targetResults: expect.arrayContaining([{ pluginId: 'team/demo', target: 'claude', execution: 'not-run' },
+        nodeResults: expect.arrayContaining([{ pluginId: 'team/demo', target: 'claude', execution: 'not-run' },
         { pluginId: 'team/demo', target: 'generic', execution: 'not-run' }].map((entry) => expect.objectContaining(entry))) } } });
     expect(await observeIntent(location)).toEqual(intentBefore);
     const active = (await readCatalogGenerationState(env)).sources.team!.active!;
@@ -101,8 +101,10 @@ describe('platform configuration diagnostic lifecycle', () => {
     await patchPluginConfigStore({ ...store, platform: 'generic', updates: { portableProfile: 'ready' } });
     const partial = await install();
     expect(partial).toMatchObject({ exitCode: 4, payload: { status: 'partial', diagnostics: expect.arrayContaining([missingNative]),
-      data: { changes: { requirements: 'changed', outputs: 'changed' }, targetResults: expect.arrayContaining([expect.objectContaining({ target: 'claude', execution: 'not-run' }),
-        expect.objectContaining({ target: 'generic', execution: 'applied', observation: 'verified' })]) } } });
+      data: { changes: { requirements: 'changed', outputs: 'changed' }, nodeResults: expect.arrayContaining([expect.objectContaining({ target: 'claude', execution: 'not-run' }),
+        expect.objectContaining({ target: 'generic', execution: 'applied', postAssessment: expect.objectContaining({
+          alignment: expect.objectContaining({ outputHealth: 'intact' }),
+        }) })]) } } });
     expect(await observeIntent(location)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/demo' }] } });
     const portableOutput = path.join(env.HOME!, '.agents/skills/diagnostic/SKILL.md');
     expect(await fs.pathExists(portableOutput)).toBe(true);
@@ -146,7 +148,7 @@ describe('platform configuration diagnostic lifecycle', () => {
 
     const requirementOnly = await run(['install', 'team/demo', '--scope', 'user', '--only', 'requirements']);
     expect(requirementOnly).toMatchObject({ exitCode: 0, payload: { status: 'success',
-      data: { changes: { requirements: 'changed', outputs: 'none', sources: 'none' }, targetResults: [] } } });
+      data: { changes: { requirements: 'changed', outputs: 'none', sources: 'none' }, nodeResults: [], rootResults: [] } } });
     expect(await observeIntent(location)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/demo' }] } });
   }, 30_000);
 });

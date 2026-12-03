@@ -408,8 +408,10 @@ async function runDoctor(ctx) {
     if (describeJson.command !== 'self.describe' || describeJson.status !== 'success') {
       throw new AssertionFailure(`self describe returned unexpected status/command`, describeJson);
     }
-    if (!Array.isArray(describeJson.data?.capabilities) || !describeJson.data.capabilities.includes('aw.cli-output.v2')) {
-      throw new AssertionFailure('self describe missing required capability aw.cli-output.v2');
+    for (const capability of ['aw.cli-output.v2', 'aw.plugin-recovery.v3']) {
+      if (!Array.isArray(describeJson.data?.capabilities) || !describeJson.data.capabilities.includes(capability)) {
+        throw new AssertionFailure(`self describe missing required capability ${capability}`);
+      }
     }
     checks.push({
       name: 'cli.self-describe',
@@ -517,6 +519,10 @@ async function runCliLifecycle(ctx) {
     }
     if (expectedCommand !== undefined && json?.command !== expectedCommand) {
       throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
+    }
+    if (['plugin.install', 'plugin.remove', 'plugin.status'].includes(json?.command) && res.exitCode !== 2
+      && json.data?.schemaVersion !== 3) {
+      throw new AssertionFailure(`${id}: expected plugin payload schemaVersion 3`, record);
     }
     return { res, json };
   };
@@ -634,9 +640,11 @@ async function runCliLifecycle(ctx) {
     const installed = execStep('S14-install-project-generic', [
       'plugin', 'install', 'verify-local/probe-plugin', '--scope', 'project', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
-    const tRes = installed.json.data?.targetResults?.find((t) => t.target === 'generic');
-    if (!tRes || tRes.execution !== 'applied' || tRes.satisfaction !== 'installed' || tRes.delivery?.kind !== 'agent-skills') {
-      throw new AssertionFailure('S14 targetResults did not prove real generic agent-skills deployment', tRes);
+    const node = installed.json.data.nodeResults?.find((item) => item.providerKey === 'generic:project:verify-local/probe-plugin');
+    const installedRoot = installed.json.data.rootResults?.find((item) => item.pluginId === 'verify-local/probe-plugin'
+      && item.target === 'generic' && item.requirementScope === 'project');
+    if (node?.execution !== 'applied' || node.delivery?.kind !== 'agent-skills' || installedRoot?.summary !== 'ready') {
+      throw new AssertionFailure('S14 lifecycle results did not prove real generic agent-skills deployment', { node, installedRoot });
     }
     if (!fs.existsSync(intentsPath) || !fs.existsSync(deployedSkillPath) || !fs.existsSync(ownerMarkerPath)) {
       throw new AssertionFailure('S14 expected intents, deployed SKILL.md, and owner marker on disk', {
@@ -654,8 +662,10 @@ async function runCliLifecycle(ctx) {
       'plugin', 'status', '--context', 'project', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.status' });
     const invItem = statusRes.json.data?.inventory?.find((i) => i.pluginId === 'verify-local/probe-plugin');
-    const invTarget = invItem?.targetResults?.find((t) => t.target === 'generic');
-    if (statusRes.json.data?.allSatisfied !== true || invTarget?.satisfaction !== 'installed') {
+    const invTarget = invItem?.targetResults?.find((t) => t.target === 'generic' && t.requirementScope === 'project');
+    if (statusRes.json.data?.allSatisfied !== true || invTarget?.summary !== 'ready'
+      || !invTarget.own?.deployments.some((unit) => unit.installedComponents.some((component) =>
+        component.id === 'skill:probe-skill' && component.presence === 'present'))) {
       throw new AssertionFailure('S15 plugin status did not confirm installed/satisfied state', {
         allSatisfied: statusRes.json.data?.allSatisfied,
         invTarget,
@@ -679,9 +689,9 @@ async function runCliLifecycle(ctx) {
       'plugin', 'remove', 'verify-local/probe-plugin', '--scope', 'project',
       '--only', 'outputs', '--target', 'generic', '--yes', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
-    const rmTarget = removedOut.json.data?.targetResults?.find((t) => t.target === 'generic');
-    if (!rmTarget || rmTarget.execution !== 'applied' || rmTarget.content !== 'absent') {
-      throw new AssertionFailure('S17 remove outputs did not report execution=applied & content=absent', rmTarget);
+    const removedNode = removedOut.json.data.nodeResults?.find((item) => item.providerKey === 'generic:project:verify-local/probe-plugin');
+    if (removedNode?.execution !== 'applied' || removedNode.postAssessment?.alignment.outputHealth !== 'missing') {
+      throw new AssertionFailure('S17 remove outputs did not report applied cleanup and absent outputs', removedNode);
     }
     if (fs.existsSync(deployedSkillPath) || fs.existsSync(ownerMarkerPath)) {
       throw new AssertionFailure('S17 owned skill files still exist on disk after confirmed output removal');

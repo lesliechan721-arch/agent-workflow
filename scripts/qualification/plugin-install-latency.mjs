@@ -413,11 +413,18 @@ async function sample(input, env, project) {
         finishTiming(phase, cliTiming);
       }
       measuredReceipt = JSON.parse(stdout);
-      report.result = {
-        ok: measuredReceipt.status === 'success',
-        diagnostics: measuredReceipt.diagnostics,
-        targets: (measuredReceipt.data?.targetResults ?? []).map((target) => ({ ...target, agent: target.target })),
-      };
+      const data = measuredReceipt.data;
+      // The benchmark can be pointed at an independently built historical arm.
+      const targets = data.schemaVersion === undefined ? data.targetResults.map(target => ({ ...target, agent: target.target }))
+        : data.nodeResults.map(({ pluginId, target, scope, execution, postAssessment }) => {
+          const root = data.rootResults.find(row => row.pluginId === pluginId && row.target === target && row.requirementScope === scope);
+          return { pluginId, agent: target, scope, execution,
+            observation: postAssessment?.deployments.length && postAssessment.deployments.every(unit => unit.observationStatus === 'observed')
+              ? 'verified' : 'unknown',
+            content: root?.satisfaction === 'satisfied' ? 'satisfied' : 'unknown',
+          };
+        });
+      report.result = { ok: measuredReceipt.status === 'success', diagnostics: measuredReceipt.diagnostics, targets };
     } else {
       controller = createConsoleTuiV4Controller(createCliExecutionContext(runtime));
       await timed('load', () => controller.load());
@@ -463,7 +470,9 @@ async function sample(input, env, project) {
     report.skillOutputs = await readSkillOutputs(catalogs,
       [...new Set([...selectors, ...report.result.targets.map((target) => target.pluginId)])], isolatedRoot);
     if (measuredTargets.includes('codex')) report.installedRoleDigests = await readCodexRoleDigests(env.CODEX_HOME);
-    report.nativePackages = await readNativePackages(measuredReceipt.targetResults ?? measuredReceipt.data?.targetResults ?? [], isolatedRoot);
+    const nativeTargets = input.entry === 'tui' ? measuredReceipt.targetResults
+      : measuredReceipt.data.schemaVersion === undefined ? measuredReceipt.data.targetResults : measuredReceipt.data.nodeResults;
+    report.nativePackages = await readNativePackages(nativeTargets, isolatedRoot);
     if (!stages.review.transportScans) throw new Error('No complete Active transport digest was observed during Review.');
     if ([stages.review, stages.execute].some((stage) => Object.values(stage.providerCalls).some(Boolean))) {
       throw new Error('The warm install called a Catalog provider.');

@@ -165,7 +165,28 @@ export interface DeploymentConfigurationObservation {
   marketplace?: 'absent' | 'canonical' | 'foreign' | 'unknown';
   reasonCodes: string[];
 }
+export type ObservedIntegrity = 'intact' | 'corrupted' | 'unverifiable' | 'not-applicable';
 export interface DeploymentObservation {
+  /** Identity of the resolved path, independent of whether it contains an owned package. */
+  physicalIdentity?: PhysicalIdentity;
+  supplementIdentity?: PhysicalIdentity;
+  /** Integrity of the installed bytes against their own publication evidence. */
+  packageIntegrity?: ObservedIntegrity;
+  packageOwnership?: DeploymentObservation['ownership'];
+  packageSourceIdentity?: string;
+  packageContentDigest?: string;
+  permissionsVerified?: boolean;
+  /** Direct filesystem facts when a distinct consumer copy has independent failures. */
+  packageComponents?: DeploymentObservation['components'];
+  nativePackageIntegrity?: Exclude<ObservedIntegrity, 'not-applicable'>;
+  supplements?: Array<{
+    physicalKey: string;
+    kind: 'agent' | 'instruction';
+    scope: ScopeRef['kind'];
+    presence: Exclude<Presence, 'not-applicable'>;
+    ownership: DeploymentObservation['ownership'];
+    integrity: ObservedIntegrity;
+  }>;
   /** Additional, operation-local evidence for confirmed shared native retirement. */
   retirement?: {
     marketplaceProof: { manifestPath: string; fingerprint: string; entryPresent: boolean } | null;
@@ -181,7 +202,14 @@ export interface DeploymentObservation {
     source: 'canonical' | 'foreign' | 'unknown';
   };
   /** Historical Project copy at the previous Antigravity namespaced path. */
-  antigravityLegacyProjectPackage?: { path: string; state: 'owned' | 'unconfirmed' };
+  antigravityLegacyProjectPackage?: {
+    path: string;
+    physicalKey?: string;
+    state: 'owned' | 'unconfirmed';
+    integrity?: ObservedIntegrity;
+    installedVersion?: string;
+    installedComponents?: DeploymentObservation['components'];
+  };
   /** Version read from the verified owned package descriptor; absence means unknown. */
   packageVersion?: string;
   /** Observed native installation bytes; absence does not confirm the installed content. */
@@ -209,7 +237,7 @@ export interface DeploymentObservation {
   }>;
   /** Exact component and reader facts, when the operation already obtained native policy evidence. */
   skillInvocationPolicies?: Array<{ componentId: string; productId: string; features: FeatureRequirement[] }>;
-  components: Array<{ id: string; presence: Presence; reasonCodes: string[] }>;
+  components: Array<{ id: string; presence: Presence; reasonCodes: string[]; conflictPath?: string }>;
   nativeIdentity: NativeIdentity | null;
   prerequisites: RuntimePrerequisites;
   diagnostics: Diagnostic[];
@@ -339,6 +367,7 @@ export type DeploymentEvidenceChangeReason = 'deploymentInputsChanged' | 'client
   | 'deploymentObservationChanged' | 'deploymentReferencesChanged' | 'deploymentPathsChanged'
   | 'marketplaceChanged' | 'deploymentEvidenceReadFailed';
 export interface MutationContext extends ReadContext {
+  stopAfterFailedDeactivation?: boolean;
   /** Notify the current observation owner before reading back a changed or uncertain host. */
   onMutation?: (scope: 'all' | 'inspect') => void;
   /** Operation-local receipts for native actions on a shared registration. */

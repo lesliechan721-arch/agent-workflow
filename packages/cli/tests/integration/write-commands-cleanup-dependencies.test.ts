@@ -3,13 +3,14 @@ import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { render } from 'ink-testing-library';
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { providerKey } from '../../src/lifecycle/bound-graph.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { inventoryCatalogSourceReferences } from '../../src/utils/catalog-source-references.js';
 import { renderOwnedTextFile } from '../../src/utils/ownership.js';
-import { runRetire } from '../../src/recovery/retirement.js';
+import { runRetire } from '../../src/lifecycle/retirement.js';
 import { removeRoot } from '../../src/intent/intent-store.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
@@ -435,10 +436,13 @@ describe('five namespaced write commands', () => {
     await expect(installFixturePlugin(['team/leaf'], {
       cwd: projectA, platform: 'codex', scope: 'user',
     }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
-    await expect(installFixturePlugin(['team/root'], {
-      cwd: projectA, platform: 'codex', scope: 'project',
-      dependencyScopeOverrides: [{ pluginId: 'team/leaf', platform: 'codex', scope: 'user' }],
-    }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
+    const installed = await runRecovery('install', ['team/root'], {
+      cwd: projectA, env: isolation.env, scope: 'project', context: 'project',
+      cliVersion: '1.0.0', targets: ['codex'], yes: true,
+    }, defaultNativeRuntime);
+    expect(installed.ok, JSON.stringify(installed)).toBe(true);
+    expect(installed.finalGraph?.providers.get(providerKey('codex', 'project', 'team/root'))?.edges)
+      .toContainEqual({ kind: 'bound', dependencyPluginId: 'team/leaf', provider: providerKey('codex', 'user', 'team/leaf') });
     const userIntent = { scope: 'user' as const, cwd: projectA, env: isolation.env };
     await writeIntentFixture(userIntent, {
       ...await readFixtureRequirements(userIntent),

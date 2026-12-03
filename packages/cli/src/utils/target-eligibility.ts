@@ -1,4 +1,4 @@
-import type { StatusScopedTarget } from '../commands/status-v6.js';
+import type { StatusScopedTarget } from '../tui/status-projection.js';
 import type {
   CommandWizardCommand,
   CommandWizardPluginCandidate,

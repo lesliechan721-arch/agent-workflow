@@ -2,7 +2,10 @@ import { writeIntentFixture, readIntentFixture } from '../helpers/plugin-intent-
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { render } from 'ink-testing-library';
-import { readRecoveryStatus, type RecoveryStatus } from '../../src/recovery/status.js';
+import { providerKey } from '../../src/lifecycle/bound-graph.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
+import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
+import { readRecoveryStatus, type RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import * as platformRegistry from '../../src/platforms/registry.js';
 import * as manifests from '../../src/utils/manifest.js';
 import * as catalogContexts from '../../src/utils/catalog-operation-context.js';
@@ -114,9 +117,10 @@ describe('five namespaced write commands', () => {
     expect(await fs.readFile(role('advisor'), 'utf8')).toContain('Check the diff.');
     const observedRoles = roles.map(({ name }) => expect.objectContaining({ id: staticRoles ? `agent:${name}` : name, presence: 'present' }));
     const ready = { schemaVersion: 2, status: 'success', data: { allSatisfied: true, inSync: true,
-      counts: { ready: 1, blocked: 0 }, inventory: [{ pluginId: 'team/roles', targetResults: [{ scope: 'project', content: 'satisfied',
-        installedComponentCount: 2,
-        deploymentObservations: [{ after: { package: 'absent', registration: 'absent', components: expect.arrayContaining(observedRoles) } }],
+      targetCounts: { unit: 'target', ready: 1, blocked: 0 }, inventory: [{ pluginId: 'team/roles', targetResults: [{ requirementScope: 'project', summary: 'ready',
+        own: { deployments: [{ installedComponents: observedRoles,
+          platformObservation: { after: { package: 'absent', registration: 'absent', components: expect.arrayContaining(observedRoles) } },
+        }] },
       }] }] } };
     expect((await aw('status')).parseJsonStdout<CommandResult>()).toMatchObject(ready);
     if (!projectOnly) return;
@@ -134,8 +138,8 @@ describe('five namespaced write commands', () => {
     const unconfirmed = async () => {
       const status = await aw('status');
       expect(status.exitCode, status.stdout).toBe(3);
-      expect(status.parseJsonStdout<CommandResult>().data).toMatchObject({ allSatisfied: null, inSync: null, counts: { unconfirmed: 1 },
-        inventory: [{ targetResults: [{ content: 'unknown' }] }] });
+      expect(status.parseJsonStdout<CommandResult>().data).toMatchObject({ allSatisfied: null, inSync: null, targetCounts: { unit: 'target', unconfirmed: 1 },
+        inventory: [{ targetResults: [{ summary: 'unconfirmed' }] }] });
     };
     await fs.writeJson(supplementPath, { ...legacy, outputs });
     await unconfirmed();
@@ -199,7 +203,10 @@ describe('five namespaced write commands', () => {
     expect(install.stderr).toBe('');
     expect(install.parseJsonStdout<CommandResult<LifecycleData>>()).toMatchObject({
       schemaVersion: 2, status: 'success', data: {
-        targetResults: [{ ...requestedTarget, installedComponentCount: 2,
+        nodeResults: [{ ...requestedTarget, postAssessment: { deployments: [{ installedComponents: [
+          expect.objectContaining({ id: 'instruction:project-guide', presence: 'present' }),
+          expect.objectContaining({ id: 'agent:reviewer', presence: 'present' }),
+        ] }] },
           deploymentReceipts: [{ after: { package: 'present' } }] }],
         remainingTargets: [],
       },
@@ -209,7 +216,9 @@ describe('five namespaced write commands', () => {
     expect(status.stderr).toBe('');
     expect(status.parseJsonStdout<CommandResult>()).toMatchObject({
       schemaVersion: 2, status: 'success', data: { allSatisfied: true, inSync: true,
-        inventory: [{ targetResults: [requestedTarget] }] },
+        inventory: [{ targetResults: [{ pluginId: 'team/mixed', target: 'codex', requirementScope: 'project',
+          own: { alignment: { componentGaps: requestedTarget.componentGaps } },
+        }] }] },
     });
     await expect(fs.readFile(path.join(cwd, '.codex', 'agents', 'aw-team-mixed-reviewer.toml'), 'utf8'))
       .resolves.toContain('Check the diff.');
@@ -676,7 +685,6 @@ describe('five namespaced write commands', () => {
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     })).resolves.toMatchObject({
       roots: [{ pluginId: 'team/alpha', platforms: ['codex'] }, { pluginId: 'team/beta', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
     for (const name of ['alpha', 'beta']) {
       await expect(fs.readFile(path.join(counterRoot, `render-count-${name}.txt`), 'utf8'))
@@ -1096,6 +1104,8 @@ describe('five namespaced write commands', () => {
       platform: 'codex',
       scope: 'user',
     }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
+    await writeIntentFixture({ scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env },
+      { roots: [{ pluginId: 'team/a', platforms: ['codex'] }] });
     const packageRoot = runtime.packageRoots.get(nativeId('a'))!;
     const marketplaceRoot = runtime.marketplaceRoots.get(codexLayout.marketplaceName!)!;
     const packageBefore = await snapshotRegularTree(packageRoot);
@@ -1138,9 +1148,6 @@ describe('five namespaced write commands', () => {
         cwd: isolation.layout.fixtureCwd,
         platform: 'codex',
         scope: 'project',
-        dependencyScopeOverrides: [{
-          pluginId: 'team/a', platform: 'codex', scope: 'project',
-        }],
       }, runtime);
     } finally {
       write.mockRestore();
@@ -1327,14 +1334,12 @@ describe('five namespaced write commands', () => {
         action: 'install',
         state: 'failed',
         errorCode: 'dependencyInstallFailed',
-        recoveryActions: expect.arrayContaining([
-          'run aw plugin sync team/root --target codex --context project',
-        ]),
       }),
     ]));
     const receipt = (await import('../../src/output/command-receipt.js'))
       .buildRebuildReceiptJson('install', result);
     expect(receipt.overallState).toBe('partial');
+    const retry = 'aw plugin sync team/root --context project --target codex';
     expect(receipt.targetResults).toEqual(expect.arrayContaining([
       expect.objectContaining({
         target: expect.objectContaining({ pluginId: 'team/root' }),
@@ -1342,7 +1347,7 @@ describe('five namespaced write commands', () => {
         state: 'failed',
         errorCode: 'dependencyInstallFailed',
         recoveryActions: expect.arrayContaining([
-          'run aw plugin sync team/root --target codex --context project',
+          retry,
         ]),
       }),
     ]));
@@ -1350,10 +1355,10 @@ describe('five namespaced write commands', () => {
       entry.target.pluginId === 'team/leaf' || entry.target.pluginId === 'team/root')) {
       expect(target.actions.map((action) => action.name)).not.toContain('postApply');
     }
-    const recoveryAction = receipt.targetResults.find((entry) => entry.target.pluginId === 'team/root')!
-      .recoveryActions.find((action) => action.startsWith('run aw plugin sync '))!;
     const captured = createCapturedCliIo();
-    expect(await runCli([...recoveryAction.slice('run aw '.length).split(' '), '--json'], {
+    const recoveryAction = receipt.targetResults.find((entry) => entry.target.pluginId === 'team/root')!
+      .recoveryActions.find((action) => action === retry)!;
+    expect(await runCli([...recoveryAction.slice('aw '.length).split(' '), '--json'], {
       cwd: isolation.layout.fixtureCwd, env: isolation.env, io: captured.io, interactive: false,
       nativeCliRunner: runtime.nativeCliRunner, codexManagerResolver: runtime.codexManagerResolver,
     }), captured.readStdout()).toBe(0);
@@ -1363,7 +1368,7 @@ describe('five namespaced write commands', () => {
     });
   }, 30_000);
 
-  it('preserves project output and one-shot placement when the user scope installs separately', async () => {
+  it('preserves project output when a root using a user provider also installs for user', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'protected-project-placement');
     await createDependencyCatalogSnapshotFixture(sourceRoot, [
@@ -1378,11 +1383,16 @@ describe('five namespaced write commands', () => {
       expectedDigest: snapshot.digest, env: isolation.env,
     });
     const runtime = await createCodexNativeTestRuntime(isolation);
-    const installed = await installFixturePlugin(['team/root'], {
-      cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
-      dependencyScopeOverrides: [{ pluginId: 'team/leaf', platform: 'codex', scope: 'user' }],
+    const cwd = isolation.layout.fixtureCwd;
+    const env = isolation.env;
+    await writeIntentFixture({ scope: 'user', cwd, env },
+      { roots: [{ pluginId: 'team/leaf', platforms: ['codex'] }] });
+    const installed = await runRecovery('install', ['team/root'], {
+      cwd, env, scope: 'project', context: 'project', cliVersion: '1.0.0', targets: ['codex'], yes: true,
     }, runtime);
-    expect(installed.overallState, JSON.stringify(installed)).toBe('succeeded');
+    expect(installed.ok, JSON.stringify(installed)).toBe(true);
+    expect(installed.finalGraph?.providers.get(providerKey('codex', 'project', 'team/root'))?.edges)
+      .toContainEqual({ kind: 'bound', dependencyPluginId: 'team/leaf', provider: providerKey('codex', 'user', 'team/leaf') });
     const requirements = await readFixtureRequirements({ scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env });
     const configPath = path.join(isolation.layout.fixtureCwd, '.codex', 'agents', 'aw-team-root-role.toml');
     const config = await fs.readFile(configPath);
@@ -1394,7 +1404,7 @@ describe('five namespaced write commands', () => {
       .resolves.toBe(true);
     expect(await readFixtureRequirements({ scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env })).toEqual(requirements);
     expect(await fs.readFile(configPath)).toEqual(config);
-    expect(requirements.dependencyScopeOverrides).toEqual([]);
+    expect(requirements.roots).toEqual([{ pluginId: 'team/root', platforms: ['codex'] }]);
   });
 
   it('repairs missing project output through public sync without changing desired roots', async () => {
@@ -1488,7 +1498,6 @@ describe('five namespaced write commands', () => {
       schemaVersion: 1 as const,
       kind: 'aw-plugin-intents' as const,
       roots: [{ pluginId: 'team/demo', platforms: ['codex' as const] }],
-      dependencyScopeOverrides: [],
       managed: { codexPluginIds: [nativeId('demo')] },
     };
     await writeIntentFixture({
@@ -1577,7 +1586,6 @@ describe('five namespaced write commands', () => {
         { pluginId: 'official/aw-plugin-development', platforms: ['codex'] },
         { pluginId: 'official/aw-skill-eval-runner', platforms: ['codex'] },
       ],
-      dependencyScopeOverrides: [],
     });
     const intentBytes = await fs.readFile(fixtureIntentPath);
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'self-hosting-intent-source');
@@ -1651,9 +1659,6 @@ describe('five namespaced write commands', () => {
       cwd: isolation.layout.fixtureCwd,
       platform: 'codex',
       scope: 'project',
-      dependencyScopeOverrides: [{
-        pluginId: 'team/leaf', platform: 'codex', scope: 'project',
-      }],
     }, runtime);
     expect(projectInstalled.overallState, JSON.stringify(projectInstalled.rebuildResults))
       .toBe('succeeded');
@@ -1844,10 +1849,11 @@ describe('five namespaced write commands', () => {
     const target = observedTarget(status, 'team/demo', 'project');
     expect(target).toMatchObject({ content: 'unknown', observation: 'unknown' });
     expect(target.deploymentObservations).toContainEqual(expect.objectContaining({ after: expect.objectContaining({
-      registration: 'unknown', consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown' })]),
+      package: 'absent', registration: 'unknown', consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown' })]),
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'nativeObservationFailed' })]),
     }) }));
-    expect(status.allSatisfied).toBeNull();
+    // The required source package is verifiably absent even while registration is unreadable.
+    expect(status.allSatisfied).toBe(false);
 
     const repaired = await syncFixturePlugin(['team/demo'], options, runtime);
     expect(repaired.overallState, JSON.stringify(repaired.targetResults)).toBe('succeeded');
@@ -1999,9 +2005,10 @@ describe('five namespaced write commands', () => {
       env: isolation.env,
     });
     const runtime = await createCodexNativeTestRuntime(isolation);
-    await expect(installFixturePlugin(['team/demo'], {
+    const userInstall = await installFixturePlugin(['team/demo'], {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'user', yes: true,
-    }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
+    }, runtime);
+    expect(userInstall.overallState, JSON.stringify(userInstall.targetResults)).toBe('succeeded');
     const preApplyCounter = path.join(
       isolation.env.AW_HOME!,
       'activation-late-pre-apply-count.txt',
@@ -2067,7 +2074,7 @@ describe('five namespaced write commands', () => {
       overallState: 'partial',
       targetResults: [expect.objectContaining({
         state: 'failed', errorCode: 'nativeMutationPostcheckFailed',
-        recoveryActions: expect.arrayContaining(['run aw plugin sync team/demo --target codex --context project']),
+        recoveryActions: expect.arrayContaining(['aw plugin sync team/demo --context project --target codex']),
       })],
     });
     expect(receipt.targetResults[0]?.actions.map((action) => action.name))
@@ -2413,7 +2420,7 @@ describe('five namespaced write commands', () => {
     })).toBe(0);
     expect(JSON.parse(blockedOutput.readStdout())).toMatchObject({
       schemaVersion: 2, command: 'plugin.sync', status: 'success',
-      data: { request: { context: 'user' }, targetResults: [expect.objectContaining({
+      data: { request: { context: 'user' }, nodeResults: [expect.objectContaining({
         pluginId: 'team/demo', target: 'codex', scope: 'user',
       })] },
       nextActions: [],
@@ -2437,7 +2444,7 @@ describe('five namespaced write commands', () => {
     expect(repairedExit, repairedOutput.readStdout()).toBe(0);
     expect(JSON.parse(repairedOutput.readStdout())).toMatchObject({
       schemaVersion: 2, command: 'plugin.sync', status: 'success',
-      data: { request: { context: 'user' }, targetResults: [expect.objectContaining({
+      data: { request: { context: 'user' }, nodeResults: [expect.objectContaining({
         pluginId: 'team/demo', target: 'codex', scope: 'user',
       })] },
       nextActions: [],
@@ -2492,7 +2499,7 @@ describe('five namespaced write commands', () => {
     })).toBe(0);
     expect(JSON.parse(foreignOutput.readStdout())).toMatchObject({
       schemaVersion: 2, command: 'plugin.sync', status: 'success',
-      data: { request: { context: 'user' }, targetResults: [expect.objectContaining({
+      data: { request: { context: 'user' }, nodeResults: [expect.objectContaining({
         pluginId: 'team/demo', target: 'codex', scope: 'user',
       })] },
     });
@@ -2625,7 +2632,7 @@ describe('five namespaced write commands', () => {
       expect.objectContaining({
         pluginId: 'team/leaf',
         resolvedScope: 'project',
-        assignmentSource: 'default',
+        relation: 'dependency',
         state: 'partial',
         action: 'reinstall',
       }),
@@ -2736,7 +2743,7 @@ describe('five namespaced write commands', () => {
     }));
   }, 30_000);
 
-  it('preserves user actual when a project dependency is reassigned to project scope', async () => {
+  it('preserves user output when a dependency becomes a declared project root', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'dependency-user-to-project-source');
     await createNativeDependencyCatalog(sourceRoot, [
@@ -2766,22 +2773,21 @@ describe('five namespaced write commands', () => {
       env: isolation.env,
     });
     const runtime = await createCodexNativeTestRuntime(isolation);
-    await expect(installFixturePlugin(['team/root'], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      dependencyScopeOverrides: [{
-        pluginId: 'team/leaf', platform: 'codex', scope: 'user',
-      }],
-    }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
-    await expect(installFixturePlugin(['team/other'], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      dependencyScopeOverrides: [{
-        pluginId: 'team/leaf', platform: 'codex', scope: 'user',
-      }],
-    }, runtime)).resolves.toMatchObject({ overallState: 'succeeded' });
+    const cwd = isolation.layout.fixtureCwd;
+    const env = isolation.env;
+    const userLocation = { scope: 'user' as const, cwd, env };
+    await writeIntentFixture(userLocation, { roots: [{ pluginId: 'team/leaf', platforms: ['codex'] }] });
+    const recoveryOptions = {
+      cwd, env, scope: 'project' as const, context: 'project' as const,
+      cliVersion: '1.0.0', targets: ['codex'], yes: true,
+    };
+    const inherited = await runRecovery('install', ['team/root', 'team/other'], recoveryOptions, runtime);
+    expect(inherited.ok, JSON.stringify(inherited)).toBe(true);
+    for (const consumer of ['team/bridge', 'team/other']) {
+      expect(inherited.finalGraph?.providers.get(providerKey('codex', 'project', consumer))?.edges)
+        .toContainEqual({ kind: 'bound', dependencyPluginId: 'team/leaf', provider: providerKey('codex', 'user', 'team/leaf') });
+    }
+    const userBefore = await readFixtureRequirements(userLocation);
     const userAgentPath = path.join(
       isolation.env.CODEX_HOME!,
       'agents',
@@ -2793,25 +2799,24 @@ describe('five namespaced write commands', () => {
     });
     const callsBeforeReassignment = runtime.nativeCliRunner.mock.calls.length;
 
-    const reassigned = await installFixturePlugin(['team/root', 'team/other'], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      dependencyScopeOverrides: [{
-        pluginId: 'team/leaf', platform: 'codex', scope: 'project',
-      }],
-    }, runtime);
-
-    expect(reassigned.overallState, JSON.stringify(reassigned.rebuildResults)).toBe('partial');
-    expect(reassigned.rebuildResults.find((entry) => entry.target.pluginId === 'team/leaf')?.deploymentReceipts).toContainEqual(expect.objectContaining({
-      after: expect.objectContaining({ scopeActivation: 'unknown', registration: 'present' }),
+    const reassigned = await runRecovery('install', ['team/leaf', 'team/root', 'team/other'], recoveryOptions, runtime);
+    expect(reassigned.ok).toBe(false);
+    expect(reassigned.targetResults).toContainEqual(expect.objectContaining({
+      pluginId: 'team/leaf', scope: 'project', execution: 'partial',
+      deploymentReceipts: expect.arrayContaining([expect.objectContaining({
+        after: expect.objectContaining({
+          package: 'present', registration: 'present', scopeActivation: 'unknown',
+          consumers: expect.arrayContaining([expect.objectContaining({ activation: 'enabled' })]),
+        }),
+        diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'codexProjectActivationUnconfirmed' })]),
+      })]),
     }));
-    expect(reassigned.dependencyPlan?.targets).toContainEqual(expect.objectContaining({
-      pluginId: 'team/leaf', resolvedScope: 'project', action: 'reinstall',
-    }));
-    expect(reassigned.rebuildResults).not.toContainEqual(expect.objectContaining({
-      command: 'cleanup',
-      target: expect.objectContaining({ pluginId: 'team/leaf', scope: 'user' }),
+    for (const consumer of ['team/bridge', 'team/other']) {
+      expect(reassigned.finalGraph?.providers.get(providerKey('codex', 'project', consumer))?.edges)
+        .toContainEqual({ kind: 'bound', dependencyPluginId: 'team/leaf', provider: providerKey('codex', 'project', 'team/leaf') });
+    }
+    expect(reassigned.targetResults).not.toContainEqual(expect.objectContaining({
+      pluginId: 'team/leaf', scope: 'user', execution: 'applied',
     }));
     const [userConfig, projectConfig] = await Promise.all([
       readCodexConfigFile(path.join(isolation.env.CODEX_HOME!, 'config.toml')),
@@ -2841,26 +2846,40 @@ describe('five namespaced write commands', () => {
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     })).resolves.toMatchObject({
       roots: [
+        { pluginId: 'team/leaf', platforms: ['codex'] },
         { pluginId: 'team/other', platforms: ['codex'] },
         { pluginId: 'team/root', platforms: ['codex'] },
       ],
-      dependencyScopeOverrides: [],
     });
 
-    setNativeCliRunnerOverrideForTests(runtime.nativeCliRunner);
-    try {
-      const status = await readRecoveryStatus({
-        nativeCliRunner: runtime.nativeCliRunner,
-        scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
-        cliVersion: '1.0.0', targets: ['codex'],
+    const status = await runCliEntry(['plugin', 'status', '--context', 'project', '--json'],
+      { cwd, env, nativeCliRunner: runtime.nativeCliRunner });
+    expect(status.exitCode, status.stdout).toBe(4);
+    const statusData = status.parseJsonStdout<CommandResult<{
+      allSatisfied: boolean | null;
+      inventory: Array<{ pluginId: string; targetResults: RootTargetStatus[] }>;
+    }>>().data;
+    expect(statusData.allSatisfied).toBeNull();
+    const assessedRoots = statusData.inventory.flatMap(({ targetResults }) => targetResults);
+    const leafAssessment = { deployments: [{
+      package: 'present', registration: 'present', scopeActivation: 'unknown',
+      installedComponents: expect.arrayContaining([
+        expect.objectContaining({ id: 'skill:leaf-skill', presence: 'present' }),
+        expect.objectContaining({ id: 'agent:preserved-role', presence: 'present' }),
+      ]),
+    }] };
+    expect(assessedRoots.find(({ pluginId, requirementScope }) => pluginId === 'team/leaf' && requirementScope === 'user'))
+      .toMatchObject({ summary: 'ready' });
+    const projectRoots = assessedRoots.filter(({ requirementScope }) => requirementScope === 'project');
+    expect(projectRoots.find(({ pluginId }) => pluginId === 'team/leaf')).toMatchObject({
+      summary: 'unconfirmed', own: leafAssessment,
+    });
+    for (const pluginId of ['team/root', 'team/other']) {
+      const root = projectRoots.find((entry) => entry.pluginId === pluginId);
+      expect(root).toMatchObject({ summary: 'unconfirmed', own: { alignment: { activationHealth: 'active' } } });
+      expect(root!.dependencies.find((entry) => entry.pluginId === 'team/leaf')).toMatchObject({
+        kind: 'bound', providerScope: 'project', assessment: leafAssessment,
       });
-      const root = status.observedTargets?.find((entry) => entry.pluginId === 'team/root'
-        && entry.scope === 'project' && entry.agent === 'codex');
-      expect(root?.content).toBe('satisfied');
-      expect(observedTarget(status, 'team/leaf', 'project').content).toBe('unknown');
-      expect(observedTarget(status, 'team/bridge', 'project').content).toBe('satisfied');
-    } finally {
-      setNativeCliRunnerOverrideForTests(undefined);
     }
 
     const projectAgentBeforeUserCleanup = await fs.readFile(projectAgentPath, 'utf8');
@@ -2880,14 +2899,12 @@ describe('five namespaced write commands', () => {
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     })).resolves.toMatchObject({
       roots: [
+        { pluginId: 'team/leaf', platforms: ['codex'] },
         { pluginId: 'team/other', platforms: ['codex'] },
         { pluginId: 'team/root', platforms: ['codex'] },
       ],
-      dependencyScopeOverrides: [],
     });
-    await expect(readFixtureRequirements({
-      scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
-    })).resolves.toMatchObject({ roots: [] });
+    await expect(readFixtureRequirements(userLocation)).resolves.toEqual(userBefore);
     setNativeCliRunnerOverrideForTests(runtime.nativeCliRunner);
     try {
       const finalStatus = await readRecoveryStatus({
@@ -3003,7 +3020,6 @@ describe('five namespaced write commands', () => {
       schemaVersion: 1,
       kind: 'aw-plugin-intents',
       roots: [{ pluginId: 'team/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
       managed: { codexPluginIds: [nativeId('demo')] },
     });
     await applyCodexConfigTransactionFile(

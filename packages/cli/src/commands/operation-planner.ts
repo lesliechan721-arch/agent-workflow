@@ -2,7 +2,7 @@ import type {
   StatusTargetRevision,
   StatusV8RecoveryAction,
   StatusV8State,
-} from './status-v6.js';
+} from '../tui/status-projection.js';
 import type { RebuildReceiptJson } from '../output/command-receipt.js';
 import type { PlatformName, Scope } from '../types.js';
 

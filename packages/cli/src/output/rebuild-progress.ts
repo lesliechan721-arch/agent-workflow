@@ -3,7 +3,7 @@ import type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import type { CommandEvent, CommandNotice, RebuildActionEvent } from './model.js';
 import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { TARGET_DISPLAY_NAMES } from '../platforms/discovery.js';
-import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-sources.js';
+import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 
 const ACTION_LABELS: Record<RebuildActionName, string> = {
   'preflight.inspect': '检查当前组件',

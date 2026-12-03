@@ -8,7 +8,7 @@ import type {
   CatalogStorePruneResult,
   CatalogStoreStatusResult,
 } from '../../src/commands/catalog-store.js';
-import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/commands/status-v6.js';
+import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/tui/status-projection.js';
 import { ConsoleAppV4 } from '../../src/tui/console-app-v4.js';
 import { escape } from '../helpers/tui-console-app-input.js';
 import { agentSettings } from '../helpers/tui-console-app-fixture.js';

@@ -3,9 +3,7 @@ import { type ScopedTaskRequest, scopedPlan, scopedTarget, scopedReceipt } from 
 import { cleanup, render } from 'ink-testing-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  type DependencyOperationPlan,
-} from '../../src/commands/dependency-operation-plan.js';
+import type { FrozenTargetPlan } from '../../src/lifecycle/action-planner.js';
 import { createRebuildProgressFeed } from '../../src/output/rebuild-progress.js';
 import {
   ConsoleAppV4,
@@ -17,7 +15,7 @@ import { readerPage } from '../../src/tui/reader.js';
 
 vi.mock('../../src/tui/clipboard.js', () => ({ copyToClipboard: vi.fn() }));
 
-import { controller, deferred, dependencyLoadResult, dependencyPlan, evidence, loadResult, placementPlanFor, platformLoadResult, pluginWriteTaskEvidence, pluginWriteTaskExecution, target, updatePlacement } from '../helpers/tui-console-app-fixture.js';
+import { controller, deferred, dependencyLoadResult, dependencyPlan, evidence, loadResult, platformLoadResult, pluginWriteTaskEvidence, pluginWriteTaskExecution, target, updatePlacement } from '../helpers/tui-console-app-fixture.js';
 
 import {
   acceptanceTraceStep,
@@ -311,11 +309,11 @@ describe('ConsoleAppV4', () => {
       scope: 'user',
       state: 'absent',
     })));
-    const plan: DependencyOperationPlan = {
-      dependencyPlanSchemaVersion: 1,
+    const plan: FrozenTargetPlan = {
       requestedPluginIds: ['official/agent-lab'],
       resolvedPluginIds: targetIds,
-      dependencyEdges: targetIds.slice(0, -1).map((pluginId) => ({ from: 'official/agent-lab', to: pluginId })),
+      dependencyEdges: targetIds.slice(0, -1).map((pluginId) => ({ from: 'official/agent-lab', to: pluginId,
+        platform: 'codex', consumerScope: 'user', providerScope: 'user' })),
       targets: targetIds.map((pluginId, index) => ({
         pluginId,
         pluginName: pluginId.split('/')[1]!,
@@ -324,6 +322,9 @@ describe('ConsoleAppV4', () => {
         resolvedScope: 'user' as const,
         relation: index === targetIds.length - 1 ? 'requested' as const : 'dependency' as const,
         requiredBy: index === targetIds.length - 1 ? [] : ['official/agent-lab'],
+        requiredByTargets: index === targetIds.length - 1 ? [] : [
+          { pluginId: 'official/agent-lab', platform: 'codex', scope: 'user' },
+        ],
         state: 'absent' as const,
         action: 'install' as const,
         order: index + 1,
@@ -545,7 +546,7 @@ describe('ConsoleAppV4', () => {
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
-    await focusAction(instance, '重试明确失败项（1）');
+    await focusAction(instance, '重新审阅未完成位置');
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     expect(prepareScopedTask).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -596,7 +597,7 @@ describe('ConsoleAppV4', () => {
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
     expect(instance.lastFrame()).toContain('禁止用户显式调用');
-    expect(instance.lastFrame()).not.toContain('重试明确失败项');
+    expect(instance.lastFrame()).not.toContain('重新审阅未完成位置');
     expect(await readScopedDetails(instance)).toContain('skill.invocation.manual=false · invocationControlUnsupported');
 
     const history = value.listOperationHistory();
@@ -608,7 +609,7 @@ describe('ConsoleAppV4', () => {
   });
 
   it.each(['install', 'refreshAndSync'] as const)(
-    'retries a reloaded partial target with reinstall after a failed %s',
+    'reopens the exact partial target after a failed %s',
     async (originalAction) => {
       const before = loadResult();
       const after = loadResult();
@@ -666,7 +667,7 @@ describe('ConsoleAppV4', () => {
       await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
       await input(instance, '\r');
       await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
-      await focusAction(instance, '重试明确失败项（1）');
+      await focusAction(instance, '重新审阅未完成位置');
       await input(instance, '\r');
       await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
       expect(prepareScopedTask).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -1057,15 +1058,15 @@ describe('ConsoleAppV4', () => {
   it.each([
     ['install', 'keep', 'add'],
     ['uninstall', 'keep', 'remove'],
-    ['refreshAndSync', 'move', 'keep'],
-    ['reinstall', 'move', 'keep'],
-    ['sync', 'move', 'keep'],
+    ['refreshAndSync', 'reinstall', 'keep'],
+    ['reinstall', 'reinstall', 'keep'],
+    ['sync', 'reinstall', 'keep'],
   ] as const)('mounts %s Review intent rows from the command desired action when targets %s', async (
     action,
     targetAction,
     expectedKind,
   ) => {
-    const plan = placementPlanFor({ platform: 'codex', scope: 'project' });
+    const plan = dependencyPlan();
     plan.targets = plan.targets.map((entry) => ({ ...entry, action: targetAction }));
     const value = controller({
       loadStatus: vi.fn().mockResolvedValue(dependencyLoadResult()),
@@ -1102,7 +1103,7 @@ describe('ConsoleAppV4', () => {
       },
     );
     value.push({ name: 'pluginDetail', pluginId: 'official/agent-lab' });
-    value.beginInstallFlow('official/agent-lab', 'user');
+    value.beginInstallFlow('official/agent-lab');
     value.push({ name: 'installPlacement', pluginId: 'official/agent-lab' });
     value.push({ name: 'installTargets', pluginId: 'official/agent-lab' });
     const review = await value.buildOperationReview({
@@ -1279,8 +1280,7 @@ describe('ConsoleAppV4', () => {
     const prepareScopedTask = vi.fn(() => prepared.promise);
     const executeScopedTask = vi.fn();
     const value = controller({ prepareScopedTask, executeScopedTask });
-    value.beginInstallFlow('official/agent-lab', 'project');
-    value.setInstallPlatforms(['codex']);
+    value.beginInstallFlow('official/agent-lab');
     value.push({ name: 'installPlacement', pluginId: 'official/agent-lab' });
     const instance = render(<ConsoleAppV4 controller={value} size={{ columns: 80, rows: 24 }} />);
     await nextTurn(3);
@@ -1330,7 +1330,7 @@ describe('ConsoleAppV4', () => {
       const prepareScopedTask = vi.fn(async (request: ScopedTaskRequest) => {
         const prepared = scopedPlan(request) as Extract<ScopedTuiPlan, { kind: 'recovery' }>;
         prepared.plan.nativeGroups = [{ preview: { operationPlan: { planFingerprint: 'sha256:shared-review', actions: [], deploymentPlans: [{
-          binding: { id: 'shared-dependency', platform: 'codex', plugin: { pluginId: 'official/skill-toolkit' },
+          binding: { id: 'shared-dependency', platform: 'codex', physicalKey: 'shared', plugin: { pluginId: 'official/skill-toolkit' },
             scope: { kind: 'project' }, consumers: [] },
           effects: [{ id: 'refresh', physicalKey: 'shared', componentIds: [], kind: 'refresh' }],
           expected: { components: [], unmet: [], omitted: [] }, projections: [],
@@ -1444,7 +1444,7 @@ describe('ConsoleAppV4', () => {
     const resultDetails = await readScopedDetails(instance);
     expect(resultDetails).toContain('official/agent-lab · Claude Code [个人] · 原生 · failed · missing');
     expect(executeScopedTask).toHaveBeenCalledTimes(1);
-    await focusAction(instance, '重试明确失败项（1）');
+    await focusAction(instance, '重新审阅未完成位置');
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     expect(prepareScopedTask).toHaveBeenLastCalledWith(expect.objectContaining({

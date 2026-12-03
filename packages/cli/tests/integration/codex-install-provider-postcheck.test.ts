@@ -68,9 +68,14 @@ it.each(['supported', 'hidden Skill', 'mixed Codex readers', 'write failed', 'ha
     expect(receipt.status).toBe(partial ? 'partial' : 'success');
     if (native === 'hard gap') {
       for (const [target, reasonCode] of [['codex', 'interface-unsupported'], ['generic', 'interface-unsupported']] as const) {
-        expect(receipt.data.targetResults).toContainEqual(expect.objectContaining({
-          target, scope: 'user', satisfaction: 'installed', installedComponentCount: 3,
-          installedComponentIds: expect.arrayContaining(names.map((name) => `skill:${name}`)),
+        expect(receipt.data.nodeResults).toContainEqual(expect.objectContaining({
+          target, scope: 'user',
+          postAssessment: expect.objectContaining({
+            alignment: expect.objectContaining({ outputHealth: 'intact' }),
+            deployments: [expect.objectContaining({
+              installedComponents: names.map((name) => expect.objectContaining({ id: `skill:${name}`, presence: 'present' })),
+            })],
+          }),
           componentGaps: [expect.objectContaining({
             id: 'skill:isolated', reasonCode, requiredFeatures: [{ feature: 'skill.execution', values: ['isolated-context'] }],
           })],
@@ -79,8 +84,9 @@ it.each(['supported', 'hidden Skill', 'mixed Codex readers', 'write failed', 'ha
       expect(receipt.nextActions).toEqual([]);
     } else if (native === 'write failed') {
       expect(runtime.installed.size).toBe(0);
-      expect(receipt.data.targetResults).toContainEqual(expect.objectContaining({
-        target: 'generic', scope: 'user', execution: 'applied', content: 'satisfied',
+      expect(receipt.data.nodeResults).toContainEqual(expect.objectContaining({
+        target: 'generic', scope: 'user', execution: 'applied',
+        postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
       }));
     }
     const warnings = receipt.diagnostics.filter((item: { code: string }) => item.code === 'skillInvocationPolicyNotGuaranteed');
@@ -174,16 +180,22 @@ it.each(['wrong version', 'missing registration'] as const)(
     expect(adds.sort(), capture.readStdout()).toEqual(['provider', 'sibling']);
     expect(await fs.pathExists(`${marker}.codex`)).toBe(false);
     expect(await fs.readFile(`${marker}.generic`, 'utf8')).toBe('ran');
+    const marketplace = [...runtime.installed].find((id) => id.startsWith('sibling@'))!.split('@')[1]!;
+    const cache = path.join(env.CODEX_HOME!, 'plugins', 'cache', marketplace);
+    expect(await fs.pathExists(path.join(cache, 'consumer'))).toBe(false);
+    expect(await fs.pathExists(path.join(cache, 'sibling', '1.0.0', 'skills', 'sibling-skill', 'SKILL.md'))).toBe(true);
     const result = JSON.parse(capture.readStdout());
     expect(code).toBe(4);
     expect(result).toMatchObject({ status: 'partial', data: {
-      targetResults: expect.arrayContaining([
-        expect.objectContaining({ pluginId: 'team/provider', execution: 'partial',
+      nodeResults: expect.arrayContaining([
+        expect.objectContaining({ providerKey: 'codex:user:team/provider', execution: 'partial',
           blockerCodes: expect.arrayContaining([fault === 'wrong version' ? 'codexNativeInstallIncomplete' : 'deploymentPostcheckFailed']) }),
-        expect.objectContaining({ pluginId: 'team/consumer', execution: 'not-run',
+        expect.objectContaining({ providerKey: 'codex:user:team/consumer', execution: 'not-run',
           blockerCodes: expect.arrayContaining(['dependencyInstallFailed']) }),
-        expect.objectContaining({ pluginId: 'team/consumer', target: 'generic', observation: 'verified' }),
-        expect.objectContaining({ pluginId: 'team/sibling', target: 'codex', execution: 'applied', observation: 'verified' }),
+        expect.objectContaining({ providerKey: 'generic:user:team/consumer', execution: 'applied',
+          postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
+        expect.objectContaining({ providerKey: 'codex:user:team/sibling', execution: 'applied',
+          postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
       ]),
     }, nextActions: expect.arrayContaining([expect.objectContaining({
       argv: ['aw', 'plugin', 'sync', 'team/consumer', '--context', 'user', '--target', 'codex'],

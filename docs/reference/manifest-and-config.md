@@ -1,6 +1,6 @@
 # Plugin Manifest 与配置声明合同
 
-本文件面向插件作者与自动化消费者，定义 Plugin Manifest v4、Config Definition v5、Config Store v6 的字段、校验、引用和版本语义。动态组件和渲染权限见[插件运行时合同](plugin-runtime.md)，内部存储见[状态与配置](../maintainers/architecture/config-and-status.md#31-命名空间与-envelope-存储)。
+本文件面向插件作者与自动化消费者，定义 Plugin Manifest v4、Config Definition v5、Config Store v6 的字段、校验、引用和版本语义。动态组件和渲染权限见[插件运行时合同](plugin-runtime.md)，内部存储见[状态与配置](../maintainers/architecture/config-and-status.md#41-store-v6-物理持久化-envelope-规范)。
 
 ## 1. 独立版本体系与查询入口
 
@@ -56,7 +56,7 @@ aw dev plugin capabilities --surface config --json
   "requires": {
     "aw": {
       "capabilities": [
-        "aw.plugin-recovery.v2",
+        "aw.plugin-recovery.v3",
         "aw.plugin-config.v5"
       ]
     }
@@ -92,7 +92,7 @@ aw dev plugin capabilities --surface config --json
   - `policy`：包含 `installation` 与 `authentication` 枚举。
 - `skills`：插件相对目录路径字符串，指向 Skill 集合所在的目录，规范目录固定为 `"./skills"`（不是可任选目录）。注意 `skills` 是路径字符串，严禁书写为对象。
 - `requires.aw.capabilities`：声明插件生产行为所必需的 AW 能力标识集合。仅声明实际依赖的能力，不要用 CLI 版本字符串替代：
-  - `aw.plugin-recovery.v2`：插件生产内容实际调用当前 User/Project 生命周期入口时声明。
+  - `aw.plugin-recovery.v3`：插件生产内容依赖当前 `target {list,set,exclude,include}` 或 `plugin {list,show,install,remove,status,sync}` 行为时声明。调用方按[插件恢复业务数据 v3](cli.md#插件恢复业务数据-v3)读取状态与生命周期业务载荷。
   - `aw.cli-output.v2`：脚本读取统一 CLI JSON 外壳时声明。消费者按顶层 `schemaVersion: 2` 读取响应。参见[统一结果结构](cli.md#2-统一结果结构)。
   - `aw.plugin-config.v5`：使用 Config Definition v5 时声明。
   - `aw.plugin-config-unique-by.v1`：使用对象数组唯一键声明时派生要求。
@@ -113,7 +113,7 @@ aw dev plugin capabilities --surface config --json
   - `aw.platform-components.v3`、`aw.platform-render-context.v3`：声明 artifacts 时派生。
   - `aw.skill-agent-placeholder.v1`：静态或构建后 Skill Markdown 引用同包 Agent 时派生；动态 renderer 生成该占位符时显式声明。详见[Skill 引用同包 Agent](#skill-agent-placeholder)。
   - `aw.installed-runtime-config.v2`：使用运行时配置读取时声明。
-- `dependencies`：同 Catalog 来源内的运行时依赖插件名称数组（仅写裸插件名，不得包含来源前缀）。依赖图必须无环，且依赖的平台支持集合必须覆盖当前插件。
+- `dependencies`：同 Catalog 来源内的运行时依赖插件名称数组（仅写裸插件名，不得包含来源前缀）。依赖图必须无环，且依赖的平台支持集合必须覆盖当前插件。运行时按目标平台和已观察到的提供位置逐边绑定，同一提供者的下游依赖在该提供者范围内解析。配置或安装的影响见[依赖与部分成功](../maintainers/architecture/lifecycle.md#依赖与部分成功)。
 
 ### 2.2 路径与节点安全约束
 
@@ -360,7 +360,7 @@ Config v5 的非敏感标量字段或固定对象的标量属性可以声明 `su
 
 ## 4. Config Store v6 持久化合同
 
-用户配置按命名空间独立持久化在 `<AW_HOME>/plugin-config/<sourceId>/<pluginName>/config.json`。Store v6 的底层物理文件 Envelope 结构、顶层白名单校验及并发写锁管道的完整定义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#31-命名空间与-envelope-存储)。本节仅说明作者与用户配置交互所需的值模型与变更行为。
+用户配置按命名空间独立持久化在 `<AW_HOME>/plugin-config/<sourceId>/<pluginName>/config.json`。Store v6 的底层物理文件 Envelope 结构、顶层白名单校验及并发写锁管道的完整定义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#41-store-v6-物理持久化-envelope-规范)。本节仅说明作者与用户配置交互所需的值模型与变更行为。
 
 ### 4.1 值模型与 Profile 层次
 
@@ -377,11 +377,11 @@ Store v6 内部隔离维护两类配置值容器：
 
 在 `Config Mutation Receipt v7` 中，配置保存与实际应用完全解耦：
 1. **保存提交（configWrite）**：进行 schema 预检与依赖闭包校验，验证通过后原子提交用户文档。一旦写入成功，回执标记 `configWrite: "succeeded"`。
-2. **应用刷新（apply）**：刷新已安装现场产物（重新物化受影响的原生平台、generic 或命令包）。
+2. **应用刷新（apply）**：刷新已有的受影响原生、generic 或命令包输出。若必须先在个人范围恢复绑定的依赖，回执和交互 Review 显示相应影响，CLI 需 `--yes`。
 3. **失败保留原则**：若保存成功后应用阶段失败（例如目标平台缺少依赖、preApply 异常或现场被占用），**已保存的强配置绝不回滚**。回执与 CLI 状态将状态报告为部分完成（`status: "partial"`）并附带明确的安全恢复入口（如 `aw plugin sync`），不得判定为“配置未修改”。
 
 ### 4.3 配置变更命令行为
 
 - `aw plugin config set`：基于编译后的字段定义校验输入并原子提交。
 - `aw plugin config unset`：仅移除当前 profile 中已存在的键，清理过期字段，不虚构未变化的生效状态。
-- `aw plugin config reset`：显式恢复通道。清除选定的 common 或指定平台层后，若仍有其它非空值层保留则回执标记 `clearedLayer`；若健康普通文件的最后一个值层被清空，或执行整文档重置与损坏文件恢复，文件被删除并返回 `deletedFile`。其它节点按实际类型处置：不存在为 `absent`、符号链接解除为 `unlinkedSymlink`、仅目录节点执行同父隔离并返回 `quarantinedDirectory`。具体底层物理存储恢复语义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#31-命名空间与-envelope-存储)。
+- `aw plugin config reset`：显式恢复通道。清除选定的 common 或指定平台层后，若仍有其它非空值层保留则回执标记 `clearedLayer`；若健康普通文件的最后一个值层被清空，或执行整文档重置与损坏文件恢复，文件被删除并返回 `deletedFile`。其它节点按实际类型处置：不存在为 `absent`、符号链接解除为 `unlinkedSymlink`、仅目录节点执行同父隔离并返回 `quarantinedDirectory`。具体底层物理存储恢复语义参见[状态与配置架构说明](../maintainers/architecture/config-and-status.md#41-store-v6-物理持久化-envelope-规范)。

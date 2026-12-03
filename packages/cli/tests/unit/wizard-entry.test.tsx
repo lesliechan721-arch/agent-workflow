@@ -21,7 +21,7 @@ describe('scoped write command entry', () => {
     expect(JSON.parse(captured.readStdout())).toMatchObject({
       schemaVersion: 2, command: 'plugin.remove', status: 'success',
       data: { request: { scope: 'user', mode: 'requirements-only' }, requirements: { roots: [] },
-        changes: { requirements: 'changed', outputs: 'none' }, targetResults: [] },
+        changes: { requirements: 'changed', outputs: 'none' }, nodeResults: [], rootResults: [] },
     });
     expect(await observeIntent(location)).toMatchObject({ state: 'valid', value: { roots: [] } });
     expect(launch).not.toHaveBeenCalled();

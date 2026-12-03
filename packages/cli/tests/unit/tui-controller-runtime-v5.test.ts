@@ -2,11 +2,11 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
-import type { RecoveryStatus } from '../../src/recovery/status.js';
+import type { RecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import type { RecoveryTarget } from '../../src/recovery/receipt.js';
 import { observePreferences, setTargets } from '../../src/intent/deployment-preferences.js';
 
-import { flattenStatusTargets, type StatusV8Payload } from '../../src/commands/status-v6.js';
+import { flattenStatusTargets, type StatusV8Payload } from '../../src/tui/status-projection.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import {
   configAffectedStatusTargets,
@@ -67,19 +67,19 @@ const runtimeMocks = vi.hoisted(() => ({
   executeRetire: vi.fn(),
 }));
 
-vi.mock('../../src/recovery/status.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/recovery/status.js')>(),
+vi.mock('../../src/lifecycle/world-observer.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/lifecycle/world-observer.js')>(),
   readRecoveryStatus: runtimeMocks.readRecoveryStatus,
 }));
 
-vi.mock('../../src/recovery/coordinator.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/recovery/coordinator.js')>(),
+vi.mock('../../src/lifecycle/operation.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/lifecycle/operation.js')>(),
   prepareRecovery: runtimeMocks.prepareRecovery,
   executeRecovery: runtimeMocks.executeRecovery,
 }));
 
-vi.mock('../../src/recovery/retirement.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../src/recovery/retirement.js')>(),
+vi.mock('../../src/lifecycle/retirement.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/lifecycle/retirement.js')>(),
   prepareRetire: runtimeMocks.prepareRetire,
   executeRetire: runtimeMocks.executeRetire,
 }));
@@ -102,7 +102,7 @@ vi.mock('../../src/utils/catalog-generation-service.js', async (importOriginal) 
 }));
 
 vi.mock('../../src/utils/plugin-config-write.js', async (importOriginal) => ({
-  ConfigApplyInterruptedError: (await importOriginal<typeof import('../../src/utils/plugin-config-write.js')>()).ConfigApplyInterruptedError,
+  ...await importOriginal<typeof import('../../src/utils/plugin-config-write.js')>(),
   applyPluginConfigWrite: runtimeMocks.applyPluginConfigWrite,
   applyPluginConfig: runtimeMocks.applyPluginConfig,
   preparePluginConfigApply: runtimeMocks.preparePluginConfigApply,
@@ -195,7 +195,7 @@ function mockCurrentTargets(targets: Array<{ pluginId: string; agent: 'codex' | 
 }
 
 beforeEach(async () => {
-  const actual = await vi.importActual<typeof import('../../src/recovery/status.js')>('../../src/recovery/status.js');
+  const actual = await vi.importActual<typeof import('../../src/lifecycle/world-observer.js')>('../../src/lifecycle/world-observer.js');
   runtimeMocks.readRecoveryStatus.mockReset().mockImplementation(actual.readRecoveryStatus);
 });
 
@@ -259,14 +259,12 @@ describe('TUI scoped recovery runtime', () => {
       allowDependencySelectors: true,
       targets: ['codex'], exactTargets: [{ pluginId: 'team/demo', agent: 'codex' }],
       scriptTimeoutMs: 12_000,
-      dependencyScopeOverrides: [{ pluginId: 'team/dependency', platform: 'codex', scope: 'user' }],
     }, new AbortController().signal);
     expect(runtimeMocks.prepareRecovery).toHaveBeenCalledWith('sync', ['team/demo'],
       expect.objectContaining({ scope: 'project', cwd: context.cwd, env: context.env,
         all: false, targets: ['codex'], exactTargets: [{ pluginId: 'team/demo', agent: 'codex' }],
         allowDependencySelectors: true,
         scriptTimeoutMs: 12_000,
-        dependencyScopeOverrides: [{ pluginId: 'team/dependency', platform: 'codex', scope: 'user' }],
       }), context);
     await expect(dependencies.executeScopedTask!(plan)).resolves.toEqual({ kind: 'recovery', receipt });
     expect(runtimeMocks.executeRecovery).toHaveBeenCalledWith(prepared, { yes: true, runtime: context });
@@ -548,6 +546,11 @@ describe('TUI controller runtime scope conflict validation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    runtimeMocks.preparePluginConfigApply.mockReset().mockResolvedValue({
+      plan: { receipt: { requestedTargets: [], targetResults: [] }, runtime: { referencePlugins: [] },
+        nativeGroups: [], portableGroups: [], changes: [], warnings: [] },
+      preApplyAuthorization: [], commandPackageEvidence: [], commandPackageReviews: [],
+    });
     runtimeMocks.resolveConfigPreApplyAuthorization.mockResolvedValue({
       targets: [], availableApplyTargets: [], unavailableTargetResults: [],
     });
@@ -747,7 +750,7 @@ describe('TUI controller runtime scope conflict validation', () => {
       plan: { receipt: { requestedTargets: selected.map((agent) => ({
         pluginId: 'team/demo', agent, scope: 'user', delivery: null,
       })), blockers: [], errors: [], targetResults: [] },
-      nativeGroups: [], changes: [], warnings: [] },
+      runtime: { referencePlugins: [] }, nativeGroups: [], portableGroups: [], changes: [], warnings: [] },
       evidence: planEvidence(), preApplyAuthorization, commandPackages: [], commandDiscoveryErrors: [],
       commandPackageEvidence: [], commandPackageReviews: [],
     }));
@@ -777,6 +780,10 @@ describe('TUI controller runtime scope conflict validation', () => {
     expect(runtimeMocks.disposePluginConfigApply).toHaveBeenCalledOnce();
     await expect(controller.executeOperation(review.reviewToken)).resolves.toMatchObject({ state: 'succeeded' });
     const applyOptions = runtimeMocks.applyPluginConfig.mock.calls[0]![0];
+    expect(applyOptions.reviewedConfirmation).toMatchObject({
+      required: true, provided: true,
+      effects: [{ code: 'runPreApply', subject: { pluginId: 'team/dependency', target: 'codex', scope: 'user' } }],
+    });
     expect({ scope: applyOptions.scope, context: applyOptions.context,
       expectedEvidence: applyOptions.expectedEvidence, scriptTimeoutMs: applyOptions.rebuildRuntime?.scriptTimeoutMs,
       preApplyAuthorizedTargets: applyOptions.preApplyAuthorizedTargets,

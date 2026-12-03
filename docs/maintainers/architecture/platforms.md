@@ -94,6 +94,16 @@ Codex、Claude 和 Copilot 在各自的客户端配置根中使用 `aw-<source-i
 
 activationKey 另含启用位置与需求 scope。身份字符串、路径存在或需求记录本身均不授予删除权；归属和共享检查仍由现有公共管线执行。
 
+提供者图冻结逻辑范围及实际部署单元，两者可以是一对多。平台按同一[布局策略表](../../../packages/cli/src/lifecycle/platform-policy.ts)提供绑定候选。
+
+| 平台 | 包与项目依赖的提供位置 | 独立观察 |
+| --- | --- | --- |
+| Codex、Claude、Copilot | 原生包位于 canonical User 位置，独立登记或启用仍按需求范围判断 | Codex 的 Agent TOML 补足可以独立存在，项目显式禁用可覆盖个人启用。Claude 区分 User、Project local 与 managed 登记。Copilot 的原生登记可在 AW 包缺席时继续存在。 |
+| Antigravity、Cursor、OpenCode、Pi、Grok | 包分 User 与 Project，可继承同源个人静态 Skill | Antigravity 的用户 CLI 消费副本和项目旧前缀目录、Cursor 的 workspaceOpen、OpenCode 可选原生观察、Pi 隐藏项目段、Grok 原生消费副本、规则补足与项目信任分别观察。 |
+| generic | 受管目录分 User 与 Project，依赖可复用个人 Skill，显式项目根保留项目输出 | 核对归属与内容摘要，无原生登记、启用或宿主权限。 |
+
+个人提供者的选择与恢复门禁见[生命周期](lifecycle.md#依赖与部分成功)。
+
 ### 1.3 固定 render scope
 
 | 路由/输出 | render scope |
@@ -210,7 +220,7 @@ OpenCode、Antigravity CLI Global 与 Grok Build 使用 `<AW_HOME>/platforms/<pl
 
 AgentPluginAdapter 提供 discover、resolve、inspect、capabilities、project 和 lifecycle.prepare/execute。discover/resolve/inspect 不修改部署或信任；显式 status 原生观察可启动客户端并产生其运行状态。capabilities 与 prepare 是纯函数；capabilities 只使用已解析的 binding、render unit 与确定性 profile，不需要 inspect 结果。project 只写私有 staging。公共管线拥有 renderer、命令闭包、冻结、Review、写锁、owner/共享检查和结果汇总。execute 使用同一冻结字节、route、位置与动作，不重新渲染、换路由或运行未审核的卸载重装。
 
-Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，平台观察在读取前绑定同一产品；重建入口不再提前调用没有有效计划消费者的旧 manager 发现。adapter 发现、版本探测、锁内重新准备、执行前及 preApply 后指纹校验仍重新读取现场，客户端入口、版本或 App 集合变化使旧 Review 失效。入口发现不跨三个准备窗口或不透明脚本写点复用；锁内执行窗的已知输出写入只失效原生清单，不重复探测未变的入口。普通 status 可在一次只读操作中复用同一入口发现，必要的 scope 清单仍独立查询；下一命令和写入复核重新读取。
+Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，平台观察在读取前绑定同一产品；重建入口不再提前调用没有有效计划消费者的旧 manager 发现。adapter 发现、版本探测、锁内重新准备、执行前及 preApply 后指纹校验仍重新读取现场，客户端入口、版本或 App 集合变化使旧 Review 失效。入口发现在普通观察、构建基线、收口和执行窗口之间独立取证。作者 renderer 或 preApply 退出后使所有平台的发现和原生清单失效。锁内执行窗的已知输出写入只失效原生清单，不重复探测未变的入口。普通 status 可在一次只读操作中复用同一入口发现，必要的 scope 清单仍独立查询；下一命令和写入复核重新读取。
 
 效果分类为 publish-package、register、refresh、activate、deactivate、unregister、write-supplement、remove-owned，用于 Review/回执关联，不是通用 shell 动作语言。每个回执效果对应审核 ID；未执行项显式 skipped。原生命令超时或异常后先有限只读观测，未知写入保留 unknown/possible，不盲目重试。安装成功但激活失败、卸载成功但补足清理失败分别保留事实。
 

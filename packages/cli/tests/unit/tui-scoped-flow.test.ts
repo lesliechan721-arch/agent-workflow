@@ -75,7 +75,7 @@ it('distinguishes stale before execution from a stale target after a sibling was
   expect(afterSave.summary).toMatchObject({ state: 'partial', effects: {
     awWrite: 'notStarted', preApplyExternalEffect: 'notStarted', finalVerification: 'notStarted',
   } });
-  expect(afterSave.diagnostics[0]?.detailLines).toEqual(['aw plugin status --context project --json']);
+  expect(afterSave.recoveryActions).toContain('aw plugin status --context project --json');
 
   receipt.blockers = [];
   receipt.errors = [stale];
@@ -93,10 +93,28 @@ it('distinguishes stale before execution from a stale target after a sibling was
   const retry = 'aw plugin sync team/demo --context user --target generic';
   expect(record.diagnostics).toMatchObject([{ code: 'operationReviewStale',
     target: { pluginId: 'team/demo', platform: 'generic', scope: 'user' },
-    detailLines: ['aw plugin status --context user --json', retry] }]);
+    detailLines: [] }]);
+  expect(record.recoveryActions).toContain(retry);
   expect(record.targets[0]).toMatchObject({ state: 'completed', diagnosticIds: [] });
   expect(history.preview(identity.recordId)?.content).toContain(retry);
   expect(history.preview(identity.recordId)?.content).not.toContain('untrusted-backend-detail');
+});
+
+it('keeps applied writes with an unconfirmed postcheck separate from failed execution', () => {
+  const position = { pluginId: 'team/demo', agent: 'generic' as const, scope: 'user' as const,
+    delivery: { kind: 'agent-skills' as const, provider: 'aw' as const, agentId: 'generic' as const } };
+  const receipt: RecoveryReceipt = {
+    schemaVersion: 1, kind: 'aw-recovery', scope: 'user', command: 'sync', ok: false,
+    intent: { state: 'valid', roots: ['team/demo'] }, requestedRoots: ['team/demo'], requestedTargets: [position],
+    selection: { agents: ['generic'], origin: 'argument', preferences: 'valid' },
+    blockers: [], errors: [], remainingTargets: [position], recoveryActions: [],
+    declarationChanged: false, preferencesChanged: false, configChanged: false, outputsMayHaveChanged: true,
+    targetResults: [{ ...position, relation: 'root', execution: 'applied', observation: 'unknown',
+      blockers: [{ code: 'providerUnobserved', message: 'A final observation is unavailable.' }], requiredBy: [] }],
+  };
+  const history = projectScopedRecoveryHistory(receipt, { recordId: 'applied-unknown', epoch: 0, operationId: 'sync', createdAtMs: 0 });
+  expect(history.targets).toEqual([expect.objectContaining({ state: 'unconfirmed' })]);
+  expect(history.summary).toMatchObject({ state: 'partial', effects: { awWrite: 'possible' } });
 });
 
 it('keeps the declared User repair ahead of its dependent Project in history', () => {
@@ -112,8 +130,9 @@ it('keeps the declared User repair ahead of its dependent Project in history', (
     targetResults: [{ ...project, relation: 'root', execution: 'not-run', observation: 'unknown', blockers: [issue], requiredBy: ['team/b'] }],
   };
   const history = projectScopedRecoveryHistory(receipt, { recordId: 'provider', epoch: 0, operationId: 'sync', createdAtMs: 0 });
-  expect(history.diagnostics[0]?.detailLines).toEqual(['aw plugin status --context project --json',
-    'aw plugin sync team/a --context user --target opencode', 'aw plugin sync team/b --context project --target opencode']);
+  expect(history.recoveryActions).toEqual([
+    'aw plugin sync team/a --context user --target opencode', 'aw plugin sync team/b --context project --target opencode',
+  ]);
 });
 
 // A single dependency can supply the same declared root at both User and Project.
@@ -141,23 +160,19 @@ it('exports one recovery command for both unfinished scopes and keeps the succes
   const store = new OperationHistoryStore();
   store.record(projectScopedRecoveryHistory(receipt, { recordId: 'joint-scopes', epoch: 0, operationId: 'install', createdAtMs: 0 }));
   const record = store.get('joint-scopes')!;
-  expect(record.diagnostics.find((diagnostic) => diagnostic.target?.pluginId === provider.pluginId)?.detailLines)
-    .toEqual(['aw plugin status --context project --json', 'aw plugin sync team/b --context project --target generic']);
   expect(record.targets.find((target) => target.pluginId === kept.pluginId)).toMatchObject({ state: 'kept', diagnosticIds: [] });
   const status = 'aw plugin status --context project --json';
   const sync = 'aw plugin sync team/b --context project --target generic';
-  expect(record.diagnostics.filter((entry) => entry.code === stale.code).map((entry) => entry.detailLines))
-    .toEqual([[status, sync], [status, sync], [status, sync]]);
+  expect(record.recoveryActions).toContain(sync);
   for (const text of [store.preview('joint-scopes')!.content, operationDiagnosticText(record)]) {
     expect(text.match(/aw plugin sync [^\n]+/g)).toEqual([sync]);
-    expect(text.split(status)).toHaveLength(2);
   }
 
   const ended: RecoveryReceipt = { ...receipt, errors: [{ code: 'statusUnavailable', message: 'Final inventory read failed.' }],
     remainingTargets: [], targetResults: [{ ...kept, execution: 'applied', observation: 'verified', requiredBy: [], blockers: [] }],
     outputsMayHaveChanged: true, recoveryActions: [status] };
   store.record(projectScopedRecoveryHistory(ended, { recordId: 'final-read', epoch: 0, operationId: 'install', createdAtMs: 1 }));
-  expect(store.get('final-read')?.diagnostics).toMatchObject([{ code: 'statusUnavailable', detailLines: [status] }]);
+  expect(store.get('final-read')?.recoveryActions).toContain(status);
   expect(store.preview('final-read')?.content).toContain(status);
   expect(store.preview('final-read')?.content).not.toContain('aw plugin sync');
 });

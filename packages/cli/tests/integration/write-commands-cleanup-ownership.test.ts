@@ -3,9 +3,9 @@ import { createNativeTestExecution, installNativeTestDiscovery } from '../helper
 import { describe, beforeEach, expect, it, vi } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { render } from 'ink-testing-library';
-import { runRecovery } from '../../src/recovery/coordinator.js';
-import { prepareRetire, runRetire } from '../../src/recovery/retirement.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
+import { prepareRetire, runRetire } from '../../src/lifecycle/retirement.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createEmptyPreferences, resolvePreferencesPath, writePreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { portableJsonDigest } from '../../src/portable/historical-materialization.js';
@@ -1296,17 +1296,13 @@ describe('five namespaced write commands', () => {
     expect(blockedReinstall.targetResults).toEqual([
       expect.objectContaining({
         errorCode: 'exclusiveOwnerEvidenceInvalid',
-        recoveryActions: [
-          'run aw plugin remove --only outputs local/demo --target codex --scope project --force',
-          'then run aw plugin sync local/demo --target codex --context project --rebuild',
-        ],
       }),
     ]);
     const blockedReceipt = (await import('../../src/output/command-receipt.js'))
       .buildRebuildReceiptJson('reinstall', blockedReinstall);
     expect(blockedReceipt.recoveryActions).toEqual([
-      'run aw plugin remove --only outputs local/demo --target codex --scope project --force',
-      'then run aw plugin sync local/demo --target codex --context project --rebuild',
+      'aw plugin remove local/demo --only outputs --force --scope project --target codex',
+      'aw plugin sync local/demo --context project --target codex --rebuild',
     ]);
     await expect(fs.pathExists(rolePath)).resolves.toBe(true);
 
@@ -1357,7 +1353,6 @@ describe('five namespaced write commands', () => {
       schemaVersion: 2,
       kind: 'aw-plugin-intents',
       roots: [{ pluginId: 'local/demo', platforms: ['codex'] }],
-      dependencyScopeOverrides: [],
     });
 
     const removeObsoleteInstallationContracts = vi.fn(async () => undefined);
@@ -1505,10 +1500,6 @@ describe('five namespaced write commands', () => {
     expect(blocked.targetResults).toEqual([
       expect.objectContaining({
         errorCode: 'exclusiveOwnerEvidenceInvalid',
-        recoveryActions: [
-          'run aw plugin remove --only outputs team/demo --target codex --scope project --force',
-          'then run aw plugin sync team/demo --target codex --context project --rebuild',
-        ],
       }),
     ]);
     await expect(fs.pathExists(rolePath)).resolves.toBe(true);
@@ -1751,17 +1742,16 @@ describe('five namespaced write commands', () => {
           pluginId: 'team/leaf', platform: 'codex', scope: 'project',
         }),
         errorCode: 'exclusiveOwnerEvidenceInvalid',
-        recoveryActions: [
-          'run aw plugin remove --only outputs team/leaf --target codex --scope project --force',
-          'then run aw plugin sync team/leaf --target codex --context project --rebuild',
-        ],
       }),
       expect.objectContaining({
         target: expect.objectContaining({ pluginId: 'team/root' }),
         errorCode: 'dependencyInstallFailed',
       }),
     ]));
-    expect(result.targetResults.filter((target) => target.recoveryActions)).toHaveLength(1);
+    const { buildRebuildReceiptJson } = await import('../../src/output/command-receipt.js');
+    const receipt = buildRebuildReceiptJson('reinstall', result);
+    expect(receipt.recoveryActions).toContain('aw plugin remove team/leaf --only outputs --force --scope project --target codex');
+    expect(receipt.recoveryActions.join(' ')).not.toContain('aw plugin sync team/leaf');
     for (const distractor of distractors) {
       await expect(fs.pathExists(distractor.root)).resolves.toBe(true);
     }

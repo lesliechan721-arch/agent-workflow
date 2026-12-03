@@ -1,3 +1,4 @@
+import { providerKey } from '../lifecycle/bound-graph.js';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,7 @@ import { getPhysicalKey, identityDigest } from '../platforms/identity.js';
 import { antigravityLegacyProjectComponent, deploymentPackageComponent, inspectStaticSupplements, requiredDeploymentActivation } from '../platforms/inspection.js';
 import { hasCompleteDeliveryDeclaration, type PlatformDriverState } from '../platforms/lifecycle.js';
 import { piAgentConsumerDiagnostic, piProjectListContainsOnly } from '../platforms/inspection-pi.js';
+import { inspectGrokInstalledCopy } from '../platforms/inspection-grok.js';
 import { grokRegistrationOwned, piProjectEmptyDeliveryObserved, piProjectRegistrationHidden, piProjectRemovalConfirmed } from '../platforms/lifecycle-native.js';
 import { createNativeLifecycleServices } from '../platforms/lifecycle-native-services.js';
 import { cursorWorkspaceOpenCommand } from '../platforms/projection.js';
@@ -45,7 +47,7 @@ import { atomicReplaceSafeFile, assertSafeFileMutationPath } from '../utils/safe
 import { captureManagedCommandReviewEvidence } from '../utils/managed-command-review.js';
 import { readClaudeSettings } from '../adapters/helpers.js';
 import { skillInvocationWarning } from '../utils/skill-invocation-warning.js';
-import { readCodexConfigFile } from '../utils/codex-config.js';
+import { applyConditionalCodexConfigTransactionFile, readCodexConfigFile } from '../utils/codex-config.js';
 import { parseOwnedTextHeader, readSkillOwnerMarker } from '../utils/ownership.js';
 import type { RebuildExecutionContext, RebuildIntegration } from './rebuild-integration.js';
 import { applyPlannedOperationAction, isNativeActivationOnlyTarget } from './rebuild-integration.js';
@@ -54,6 +56,11 @@ import type { InstallResource } from '../recovery/install-concurrency.js';
 import { hasPlannedPreApply, type DesiredTarget } from './rebuild-operations.js';
 
 type TargetInput = Parameters<RebuildIntegration['buildTarget']>[0];
+export type CodexActivationMigration =
+  | { kind: 'prepare-project'; bindingId: string }
+  | { kind: 'deactivate-user'; bindingId: string; verifyProjectActivation: () => Promise<boolean>;
+      replacementPackageDigest?: string };
+
 export interface PreparedPlatformTarget {
   deployments: PreparedDeployment<PlatformDriverState>[];
   plans: FrozenDeploymentPlan[];
@@ -65,8 +72,10 @@ export interface PreparedPlatformTarget {
   canSettleWithoutWrites?(): Promise<boolean>;
   readonly combinedPostRenderSeal?: boolean;
   hasCurrentNoWriteSettlement?(): boolean;
-  execute(options?: { verifyBeforeExecution: true } | { managedCommandsApplied: true }): Promise<DeploymentReceipt[]>;
-  postcheck(receipts: readonly DeploymentReceipt[], options?: { refresh?: true; deliveredSkillsOnly?: true }): Promise<void>;
+  execute(options?: { verifyBeforeExecution?: true; managedCommandsApplied?: true;
+    codexActivationMigration?: CodexActivationMigration }): Promise<DeploymentReceipt[]>;
+  postcheck(receipts: readonly DeploymentReceipt[], options?: { refresh?: true; deliveredSkillsOnly?: true;
+    codexActivationMigration?: CodexActivationMigration }): Promise<void>;
 }
 /** Resources touched by the frozen adapter plans, including host-managed writes. */
 export function nativeInstallResources(plans: readonly FrozenDeploymentPlan[]): InstallResource[] {
@@ -237,15 +246,38 @@ function grokSourceDigest(sources: NativeSources, root: string, name: string, sc
     return sources.grokScopeEvidence?.sourceDigests[index];
   }
 }
+export function prepareGrokRetirementProof(projectRoot: string, project: DeploymentObservation,
+  user: DeploymentObservation): GrokProjectRetirement | undefined {
+  const old = project.nativeIdentity;
+  const replacement = user.nativeIdentity;
+  if (old?.route !== 'grok-directory' || project.ownership !== 'aw' || project.package !== 'present'
+    || replacement?.route !== 'grok-cli' || replacement.packageId !== old.packageId || !replacement.registrationId
+    || user.ownership !== 'aw' || user.registration !== 'present' || user.nativePackage !== 'present' || !user.nativePackageContentDigest
+    || user.nativePackageIntegrity !== 'intact' || user.packageContentDigest !== user.nativePackageContentDigest
+    || path.dirname(old.sourceLocation) !== path.join(projectRoot, '.grok', 'plugins')) return;
+  const before = project.prerequisites.nativeSources;
+  const personal = user.prerequisites.nativeSources;
+  if (project.grokScopeAuthorization !== 'granted' || before?.observation !== 'complete' || personal?.observation !== 'complete') return;
+  const source = personal.sources.find(({ name, path: location }) => name === old.packageId
+    && path.basename(location) === replacement.registrationId && path.basename(path.dirname(location)) === 'installed-plugins');
+  const projectDigest = grokSourceDigest(before, old.sourceLocation, old.packageId, 'project');
+  const userDigest = source && grokSourceDigest(personal, source.path, old.packageId, 'user');
+  if (!projectDigest || !source || !userDigest) return;
+  return { projectRoot, name: old.packageId, projectPackage: old.sourceLocation,
+    projectDigest, userPackage: source.path, userDigest, userSource: replacement.sourceLocation,
+    userContentDigest: user.nativePackageContentDigest, userPhysicalKey: user.physicalKey };
+}
 async function grokUserContentDigest({ installedRoot, owner, hasPackageHook }: Omit<GrokShadowedUser, 'contentDigest'>): Promise<string | undefined> {
   try {
     await assertSafeFileMutationPath({ filePath: path.join(installedRoot, '.grok-plugin', 'plugin.json'),
       allowedRoot: path.dirname(path.dirname(installedRoot)), label: 'Grok installed package' });
     const marker = await readSkillOwnerMarker({ skillRoot: owner.path, allowedRoot: owner.allowedRoot, expectedIdentity: owner.identity });
     const projection = marker?.nativeProjection;
-    if (hasPackageHook && !projection?.components.some((component) => component.relativeOutputs.includes('hooks/hooks.json'))) return;
-    const digest = projection?.contentDigest;
-    if (digest && (await Promise.all([owner.path, installedRoot].map(readPlatformPackageContentDigest))).every((value) => value === digest)) return digest;
+    if (projection?.preparation !== 'complete' || getPhysicalKey(projection.physicalIdentity) !== owner.identity.physicalKey
+      || hasPackageHook && !projection.components.some((component) => component.relativeOutputs.includes('hooks/hooks.json'))) return;
+    const [source, copy] = await Promise.all([readPlatformPackageContentDigest(owner.path),
+      inspectGrokInstalledCopy(installedRoot, path.dirname(path.dirname(installedRoot)), owner.identity)]);
+    if (source === projection.contentDigest && copy.integrity === 'intact' && copy.contentDigest === source) return source;
   } catch { /* Unverified bytes cannot explain the change of visible source. */ }
 }
 async function grokUserBehindProject(ctx: ReadContext, binding: DeploymentBinding,
@@ -673,6 +705,10 @@ export class PlatformRebuildSession {
   private readonly requestedOperations = new Map<string, TargetInput>();
   private readonly marketplaceTargets = new Set<DesiredTarget>();
   private marketplaceCandidatesFrozen = false;
+  private reviewedMarketplaceMembers?: ReadonlyMap<string, ReadonlyMap<string, readonly { relativePath: string; contentDigest: string }[]>>;
+  bindMarketplaceMembers(members: NonNullable<PlatformRebuildSession['reviewedMarketplaceMembers']>): void {
+    this.reviewedMarketplaceMembers = members;
+  }
   private ownership: OwnedComponentExecutor = platformOwnership;
   private readonly marketplaces = new Map<string, {
     evidence: NonNullable<PreparationEvidence['marketplace']>;
@@ -823,26 +859,11 @@ export class PlatformRebuildSession {
     }
   }
   recordGrokProjectRetirement(projectRoot: string, project: DeploymentObservation, user: DeploymentObservation,
-    removed: readonly string[]): void {
-    const old = project.nativeIdentity;
-    const replacement = user.nativeIdentity;
-    if (old?.route !== 'grok-directory' || project.ownership !== 'aw' || project.package !== 'present'
-      || replacement?.route !== 'grok-cli' || replacement.packageId !== old.packageId || !replacement.registrationId
-      || user.ownership !== 'aw' || user.registration !== 'present' || user.nativePackage !== 'present' || !user.nativePackageContentDigest
-      || path.dirname(old.sourceLocation) !== path.join(projectRoot, '.grok', 'plugins') || !removed.includes(path.basename(old.sourceLocation))) return;
-    const before = project.prerequisites.nativeSources;
-    const personal = user.prerequisites.nativeSources;
-    if (before?.observation !== 'complete' || personal?.observation !== 'complete') return;
-    const source = personal.sources.find(({ name, path: location }) => name === old.packageId
-      && path.basename(location) === replacement.registrationId && path.basename(path.dirname(location)) === 'installed-plugins');
-    const projectDigest = grokSourceDigest(before, old.sourceLocation, old.packageId, 'project');
-    const userDigest = source && grokSourceDigest(personal, source.path, old.packageId, 'user');
-    if (!projectDigest || !source || !userDigest) return;
-    // Retirement can reveal an inherited static Skill provider only.
-    if (personal.grokScopeEvidence?.hookOrder.some((row) => row.sourceRoot === source.path)) return;
-    this.grokProjectRetirements.set(old.sourceLocation, { projectRoot, name: old.packageId, projectPackage: old.sourceLocation,
-      projectDigest, userPackage: source.path, userDigest, userSource: replacement.sourceLocation,
-      userContentDigest: user.nativePackageContentDigest, userPhysicalKey: user.physicalKey });
+    removed: readonly string[]): boolean {
+    const proof = prepareGrokRetirementProof(projectRoot, project, user);
+    if (!proof || !removed.includes(path.basename(proof.projectPackage))) return false;
+    this.grokProjectRetirements.set(proof.projectPackage, proof);
+    return true;
   }
   async dispose(): Promise<void> {
     await Promise.allSettled([...this.rawUnits.values(), ...this.units.values()]);
@@ -881,6 +902,26 @@ export class PlatformRebuildSession {
         const scope = input.scope === 'project' ? { kind: 'project' as const, projectRoot: input.cwd } : { kind: 'user' as const };
         const discovery = await adapter.discover(ctx);
         const resolution = await adapter.resolve(ctx, { plugin, scope, operation: operation(input), discovery, recoveryCandidates });
+        // Discovery is checked in its own ordinary/baseline/seal windows. The
+        // bound graph controls which resolved physical units may receive a write.
+        const graph = this.context.boundGraph;
+        const exact = graph?.providers.get(providerKey(input.platform, input.scope, plugin.pluginId));
+        const inherited = input.scope === 'project' && hasSharedUserPackage(input.platform)
+          ? graph?.providers.get(providerKey(input.platform, 'user', plugin.pluginId)) : undefined;
+        const provider = exact ?? inherited;
+        const bindings = provider?.bindings.filter((binding) => binding.scope.kind === input.scope);
+        if (bindings?.length && ['ensure', 'reinstall'].includes(operation(input))) {
+          const addresses = (entries: typeof resolution.bindings) => entries.map((binding) => [
+            binding.id, binding.physicalKey, binding.activationKey, binding.plugin.sourceIdentity,
+            [...binding.renderUnitIds].sort(), binding.consumers.map((product) => product.id).sort(),
+          ]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+          if (artifactValueDigest(addresses(bindings)) !== artifactValueDigest(addresses(resolution.bindings))) {
+            throw new Error('operationPlanStale: The physical deployment bindings changed since observation.');
+          }
+          resolution.bindings = bindings;
+          const selected = new Set(bindings.flatMap((binding) => binding.renderUnitIds));
+          resolution.renderUnits = provider!.renderUnits.filter((unit) => selected.has(unit.id));
+        }
         this.exclusions.set(key, resolution.exclusions.flatMap((exclusion): DeploymentExclusion[] => {
           if (!exclusion.productId) return [];
           const product = discovery.installations.find((item) => item.id === exclusion.productId) ?? null;
@@ -1073,6 +1114,13 @@ export class PlatformRebuildSession {
     if (!root) return;
     const generation = this.marketplaces.get(root);
     if (!generation || !plan.evidence.marketplace) throw new Error('marketplaceGenerationNotPrepared');
+    if (this.reviewedMarketplaceMembers) {
+      const member = this.reviewedMarketplaceMembers.get(`${plan.binding.platform}:${root}`)?.get(plan.binding.id);
+      if (!member || member.length !== generation.evidence.files.length || !member.every((entry) => generation.evidence.files
+        .some((file) => file.relativePath === entry.relativePath && file.contentDigest === entry.contentDigest))) {
+        throw new Error('operationPlanStale: marketplace batch membership or descriptor changed.');
+      }
+    }
     if (!generation.publication) generation.publication = (async () => {
       if (!await this.verifyMarketplace(plan)) throw new Error('operationPlanStale: the marketplace source changed.');
       for (const file of generation.evidence.files) {
@@ -1439,7 +1487,7 @@ export class PlatformRebuildSession {
           : binding.route === 'grok-directory' && binding.scope.kind === 'project' ? binding.scope.projectRoot : null;
         const publications = scopeRoot && operation(input) === 'ensure' ? [...this.grokPublications.values()].filter(
           (item) => item.scope === binding.scope.kind && item.scopeRoot === scopeRoot && item.owner.identity.pluginId !== binding.plugin.pluginId) : [];
-        const retirements = binding.route === 'grok-directory' && operation(input) === 'ensure'
+        const retirements = binding.route === 'grok-directory' && ['ensure', 'reinstall'].includes(operation(input))
           ? [...this.grokProjectRetirements.values()].filter((item) => item.projectRoot === scopeRoot) : [];
         const removals = scopeRoot && ['remove', 'cleanup'].includes(operation(input))
           ? [...this.grokRemovals.values()].filter(
@@ -1508,9 +1556,13 @@ export class PlatformRebuildSession {
             || await pathEvidence(projectPackage) !== null) return false;
           await assertSafeFileMutationPath({ filePath: path.join(userPackage, '.grok-plugin', 'plugin.json'),
             allowedRoot: path.dirname(path.dirname(userPackage)), label: 'Grok installed package' });
-          const [installed, source, marker] = await Promise.all([readPlatformPackageContentDigest(userPackage), readPlatformPackageContentDigest(userSource),
+          const [source, marker] = await Promise.all([readPlatformPackageContentDigest(userSource),
             readSkillOwnerMarker({ skillRoot: userSource, allowedRoot: path.dirname(userSource) })]);
-          if (installed !== userContentDigest || source !== userContentDigest || marker?.physicalKey !== userPhysicalKey) return false;
+          if (source !== userContentDigest || marker?.physicalKey !== userPhysicalKey || marker.nativeProjection?.preparation !== 'complete'
+            || getPhysicalKey(marker.nativeProjection.physicalIdentity) !== userPhysicalKey
+            || marker.nativeProjection.contentDigest !== source) return false;
+          const copy = await inspectGrokInstalledCopy(userPackage, path.dirname(path.dirname(userPackage)), marker);
+          if (copy.integrity !== 'intact' || copy.contentDigest !== source) return false;
           // The Project copy hid this exact User copy. Both may leave their
           // old positions, and the remaining sources and components keep theirs.
           retiredSources.add(projectPackage);
@@ -1772,11 +1824,12 @@ export class PlatformRebuildSession {
             installedComponentIds: expected.components.map(({ id }) => id), ...noticeFields });
           if (expected.components.length === 0 && expected.unmet.length === 0) {
             emptyStates.set(entry.binding.id, { ...inputEvidence, kind: 'aw-platform-empty-state', result: 'intentional-empty', ...noticeFields });
-          } else if (entry.layout.supplementRoot && input.plugin.manifest.artifacts) {
+          } else if (entry.layout.supplementRoot && (input.plugin.manifest.artifacts || entry.binding.platform === 'codex'
+            && projections.some(({ supplements }) => supplements.some(({ kind }) => kind === 'owned-file')))) {
             const supplement = inputEvidence.units.find((unit) => unit.output === 'supplement');
             if (supplement) {
               supplementInputDigests.set(entry.binding.id, supplement.inputDigest);
-              if (!expected.unmet.length && !projections.some((projection) => projection.bundle)) {
+              if (input.plugin.manifest.artifacts && !expected.unmet.length && !projections.some((projection) => projection.bundle)) {
                 emptyStates.set(entry.binding.id, { ...inputEvidence, kind: 'aw-platform-empty-state',
                   result: 'intentional-empty-package', installedComponentIds: expected.components.map(({ id }) => id).sort(), ...noticeFields });
               }
@@ -1936,14 +1989,20 @@ export class PlatformRebuildSession {
           const packageIds = new Set(plan.projections.filter((projection) => projection.bundle)
             .flatMap((projection) => projection.components.map((component) => component.id)));
           const bundle = plan.projections.find((projection) => projection.bundle)?.bundle;
-          const requiredActivation = requiredDeploymentActivation(plan.binding, after, requireIndependentActivation);
-          if (!options?.deliveredSkillsOnly && !requireIndependentActivation && requiredActivation === 'enabled') {
+          const migration = options?.codexActivationMigration;
+          // An explicit Project entry and effective delivery prepare the move.
+          // The reviewed User cleanup verifies independence after deactivation.
+          const stagedCodexActivation = migration?.kind === 'prepare-project' && migration.bindingId === plan.binding.id
+            && after.configuration?.activation === 'enabled';
+          const checkIndependentActivation = requireIndependentActivation && !stagedCodexActivation;
+          const requiredActivation = requiredDeploymentActivation(plan.binding, after, checkIndependentActivation);
+          if (!options?.deliveredSkillsOnly && !checkIndependentActivation && requiredActivation === 'enabled') {
             receipt.diagnostics = receipt.diagnostics.filter((entry) => entry.code !== 'codexProjectActivationUnconfirmed');
           }
           const nativeContentIncomplete = bundle && nativeCopyIncomplete(plan.binding, after, bundle.contentDigest);
           // Partial execution already verified the frozen plan and recorded each package publication.
           const publication = options?.deliveredSkillsOnly && plan.effects.find((effect) => effect.kind === 'publish-package');
-          const packageIncomplete = bundle && (!packageDeliveryConfirmed(plan.binding, after, bundle.contentDigest, requireIndependentActivation)
+          const packageIncomplete = bundle && (!packageDeliveryConfirmed(plan.binding, after, bundle.contentDigest, checkIndependentActivation)
             || (options?.deliveredSkillsOnly
               ? !plan.evidence.contentMatches && !receipt.effects.some((effect) => publication && effect.id === publication.id
                 && effect.status === 'applied' && effect.mutation === 'confirmed')
@@ -2013,7 +2072,7 @@ export class PlatformRebuildSession {
           }
           incomplete = true;
           const code = plan.binding.route === 'grok-directory' && requiredActivation === 'blocked' ? 'grokProjectAuthorizationDenied'
-            : plan.binding.route === 'codex-marketplace' && requireIndependentActivation && after.scopeActivation === 'unknown'
+            : plan.binding.route === 'codex-marketplace' && checkIndependentActivation && after.scopeActivation === 'unknown'
               ? 'codexProjectActivationUnconfirmed'
               : nativeContentIncomplete ? 'nativeInstallContentPostcheckFailed' : 'deploymentPostcheckFailed';
           receipt.diagnostics.push({ code, severity: 'error',
@@ -2034,7 +2093,7 @@ export class PlatformRebuildSession {
       execute: async (options) => {
         noWriteSettlement = undefined;
         let verifiedPlan: FrozenDeploymentPlan | undefined;
-        if (options && 'verifyBeforeExecution' in options) {
+        if (options?.verifyBeforeExecution) {
           if (!canVerifyAtExecution()) throw new Error('deploymentExecutionVerificationUnsupported');
           // Keep failures outside the lifecycle catch so the caller retains its
           // preflight error classification. Only this call can consume success.
@@ -2048,7 +2107,7 @@ export class PlatformRebuildSession {
         // executeRebuildOperation publishes the reviewed managed command
         // package before invoking this host driver. The outer keep shortcut
         // cannot accept those actions; only this host-only settlement can.
-        const managedCommandsApplied = options !== undefined && 'managedCommandsApplied' in options;
+        const managedCommandsApplied = options?.managedCommandsApplied === true;
         if (await canSettleWithoutWrites(managedCommandsApplied)) {
           // Only a User command-package action may bridge these reads. It
           // changes AW_HOME, not the host. Project settlement still has to
@@ -2095,8 +2154,28 @@ export class PlatformRebuildSession {
             : undefined;
           const grokDisableConfigBefore = grokDisableConfigPath ? await readOptionalUtf8(grokDisableConfigPath) : undefined;
           let grokDisableConfigRecorded = false;
-          try { receipt = await adapter.lifecycle.execute({ ...ctx, onMutation, nativeEffects: this.nativeEffects, inspect: (binding) => adapter.inspect(executionRead(), binding), services: {
-            setActivation: (binding, identity, enabled) => nativeServices().setActivation(binding, identity, enabled),
+          const migration = options?.codexActivationMigration;
+          const deactivatingForMigration = migration?.kind === 'deactivate-user' && migration.bindingId === prepared.plan.binding.id;
+          try { receipt = await adapter.lifecycle.execute({ ...ctx, onMutation, nativeEffects: this.nativeEffects,
+            stopAfterFailedDeactivation: deactivatingForMigration,
+            inspect: (binding) => adapter.inspect(executionRead(), binding), services: {
+            setActivation: async (binding, identity, enabled) => {
+              const outcome = await nativeServices().setActivation(binding, identity, enabled);
+              if (enabled || !deactivatingForMigration) return outcome;
+              try {
+                if (await migration.verifyProjectActivation()) return outcome;
+                throw Object.assign(new Error('The Codex Project activation could not be confirmed independently.'),
+                  { code: 'codexProjectActivationUnconfirmed' });
+              } catch (error) {
+                if (outcome.changed) {
+                  const configFile = path.join(prepared.plan.evidence.layout.activationPath, 'config.toml');
+                  const id = identity.registrationId!;
+                  await applyConditionalCodexConfigTransactionFile(configFile, (snapshot) =>
+                    snapshot.plugins[id]?.enabled === false ? { upsertPluginActivations: { [id]: true } } : null);
+                }
+                throw Object.assign(error instanceof Error ? error : new Error(String(error)), { mutation: outcome.mutation });
+              }
+            },
             registerMarketplace: async (binding, identity) => {
               const outcome = await nativeServices().registerMarketplace(binding, identity);
               if (outcome.mutation === 'confirmed') {

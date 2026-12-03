@@ -10,7 +10,7 @@ import type {
   CatalogSourceGenerationStateV1,
 } from '../types.js';
 import { CatalogGenerationError } from './catalog-generation-error.js';
-import { CATALOG_SOURCE_ID_PATTERN } from './catalog-sources.js';
+import { CATALOG_SOURCE_ID_PATTERN } from './catalog-source-id.js';
 import { atomicReplaceConfigFile } from './plugin-config.js';
 import { resolveAwHome } from './state-paths.js';
 

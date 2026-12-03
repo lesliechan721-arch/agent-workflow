@@ -85,7 +85,7 @@ export async function capturePublicOpenCodePublication(ctx, result, revision, ve
   const state = stateFor(ctx);
   assert.equal(result.status, 'success', 'opencode-public-publication-unverified');
   assert(['plugin.install', 'plugin.sync'].includes(result.command), 'opencode-public-publication-unverified');
-  const matches = result.data?.targetResults?.filter(item => item.pluginId === `qualification/${ctx.pluginName}`
+  const matches = result.data?.nodeResults?.filter(item => item.pluginId === `qualification/${ctx.pluginName}`
     && item.target === 'opencode' && item.scope === ctx.scope);
   assert.equal(matches?.length, 1, 'opencode-public-publication-unverified');
   const target = matches[0];

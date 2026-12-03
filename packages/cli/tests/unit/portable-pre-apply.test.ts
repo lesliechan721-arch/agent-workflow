@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/index.js';
 import { createEmptyPreferences, setTargets, writePreferences } from '../../src/intent/deployment-preferences.js';
-import { executeRecovery, executeRecoveryPreApply, prepareRecovery } from '../../src/recovery/coordinator.js';
+import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
+import { executeRecoveryPreApply } from '../../src/lifecycle/scoped-delivery.js';
 import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
@@ -23,7 +24,7 @@ import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
 import { getDeploymentLayout } from '../../src/platforms/layout.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
-import { effectsForPlan } from '../../src/commands/public-lifecycle.js';
+import { deriveConfirmation } from '../../src/lifecycle/confirmation.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 
@@ -346,7 +347,7 @@ describe('Native and generic preApply execution', () => {
     const plan = await prepareRecovery('install', ['team/demo'], {
       scope: 'project', cwd: f.cwd, env: f.env, context: 'project', cliVersion: '1.0.0', targets: [platform],
     }, preparedRuntime);
-    expect(effectsForPlan(plan)).toContainEqual(expect.objectContaining({ code: 'runPreApply',
+    expect(deriveConfirmation({ kind: 'lifecycle', plans: [plan] }).effects).toContainEqual(expect.objectContaining({ code: 'runPreApply',
       subject: { pluginId: 'team/demo', target: platform, scope: 'project' } }));
     expect(await f.events()).toEqual([]);
     const applied = await withAwHomeMutationLock({ env: f.env, action: async (token) => {
@@ -369,32 +370,38 @@ describe('Native and generic preApply execution', () => {
     } else {
       expect(status.exitCode, JSON.stringify(status.value)).toBe(0);
       expect(status.value).toMatchObject({ command: 'plugin.status', status: 'success', data: {
-        context: 'project', counts: { ready: 1, blocked: 0, unconfirmed: 0, pending: 0 },
+        context: 'project', targetCounts: { unit: 'target', ready: 1, blocked: 0, unconfirmed: 0 },
         allSatisfied: true, inSync: true,
       } });
       expect(status.value.data.inventory).toContainEqual(expect.objectContaining({ pluginId: 'team/demo',
-        targetResults: expect.arrayContaining([expect.objectContaining({ target: platform, scope: 'project',
-          execution: 'not-run', deploymentObservations: expect.arrayContaining([expect.objectContaining({ after: expect.objectContaining({
+        targetResults: expect.arrayContaining([expect.objectContaining({ target: platform, requirementScope: 'project', summary: 'ready',
+          own: expect.objectContaining({ deployments: expect.arrayContaining([expect.objectContaining({
+            platformObservation: expect.objectContaining({ after: expect.objectContaining({
             package: 'present', components: expect.arrayContaining([expect.objectContaining({ id: 'skill:demo', presence: 'present' })]),
             consumers: expect.arrayContaining([expect.objectContaining({ load: expect.stringMatching(/^(?:unknown|not-observed)$/u) })]),
-          }) })]) })]) }));
+          }) }) })]) }) })]) }));
       if (platform === 'antigravity') {
         expect(status.value.data.inventory).toContainEqual(expect.objectContaining({
-          targetResults: expect.arrayContaining([expect.objectContaining({ target: 'antigravity', scope: 'project',
-            observation: 'verified', content: 'satisfied', installedComponentIds: ['skill:demo'],
-            deploymentObservations: expect.arrayContaining([expect.objectContaining({ after: expect.objectContaining({
-              registration: 'not-applicable', nativeIdentity: expect.objectContaining({ route: 'antigravity-directory' }),
-              consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown', load: 'unknown' })]),
-            }) })]),
+          targetResults: expect.arrayContaining([expect.objectContaining({ target: 'antigravity', requirementScope: 'project', summary: 'ready',
+            own: expect.objectContaining({ deployments: [expect.objectContaining({
+              observationStatus: 'observed',
+              installedComponents: [expect.objectContaining({ id: 'skill:demo', presence: 'present' })],
+              platformObservation: expect.objectContaining({ after: expect.objectContaining({
+                registration: 'not-applicable', nativeIdentity: expect.objectContaining({ route: 'antigravity-directory' }),
+                consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown', load: 'unknown' })]),
+              }) }),
+            })] }),
           })]),
         }));
       } else if (platform === 'pi') {
         expect(status.value.data.inventory).toContainEqual(expect.objectContaining({
           targetResults: expect.arrayContaining([expect.objectContaining({ target: 'pi',
-            deploymentObservations: expect.arrayContaining([expect.objectContaining({ after: expect.objectContaining({
-              registration: 'present', configuration: expect.objectContaining({ activation: 'enabled' }),
-              consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown', load: 'not-observed' })]),
-            }) })]),
+            own: expect.objectContaining({ deployments: expect.arrayContaining([expect.objectContaining({
+              platformObservation: expect.objectContaining({ after: expect.objectContaining({
+                registration: 'present', configuration: expect.objectContaining({ activation: 'enabled' }),
+                consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown', load: 'not-observed' })]),
+              }) }),
+            })]) }),
           })]),
         }));
       } else if (platform === 'opencode') {
@@ -412,7 +419,7 @@ describe('Native and generic preApply execution', () => {
     const f = await fixture(['pi'], false, { trustedPi: false });
     const installed = await f.run(['install', 'team/demo', '--scope', 'project', '--yes']);
     expect(installed.exitCode, JSON.stringify(installed.value)).toBe(4);
-    expect(installed.value.data.targetResults).toContainEqual(expect.objectContaining({ target: 'pi', execution: 'partial',
+    expect(installed.value.data.nodeResults).toContainEqual(expect.objectContaining({ target: 'pi', execution: 'partial',
       deploymentReceipts: expect.arrayContaining([expect.objectContaining({
         effects: expect.arrayContaining([expect.objectContaining({ status: 'applied', mutation: 'confirmed' })]),
         after: expect.objectContaining({ package: 'present', registration: 'unknown',
@@ -428,13 +435,15 @@ describe('Native and generic preApply execution', () => {
     const status = await f.run(['status', '--context', 'project']);
     expect([3, 4], JSON.stringify(status.value)).toContain(status.exitCode);
     expect([false, null]).toContain(status.value.data.allSatisfied);
-    expect(status.value.data.counts.ready).toBe(0);
+    expect(status.value.data.targetCounts.ready).toBe(0);
     expect(status.value.data.inventory).toContainEqual(expect.objectContaining({
       targetResults: expect.arrayContaining([expect.objectContaining({ target: 'pi',
-        deploymentObservations: expect.arrayContaining([expect.objectContaining({ after: expect.objectContaining({
-          registration: 'unknown', configuration: expect.objectContaining({ activation: 'absent' }),
-          consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown' })]),
-        }) })]),
+        own: expect.objectContaining({ deployments: expect.arrayContaining([expect.objectContaining({
+          platformObservation: expect.objectContaining({ after: expect.objectContaining({
+            registration: 'unknown', configuration: expect.objectContaining({ activation: 'absent' }),
+            consumers: expect.arrayContaining([expect.objectContaining({ activation: 'unknown' })]),
+          }) }),
+        })]) }),
       })]),
     }));
     expect(await fs.readFile(path.join(f.output('pi'), 'SKILL.md'))).toEqual(skill);
@@ -450,7 +459,7 @@ describe('Native and generic preApply execution', () => {
     expect(result.exitCode).toBe(4);
     expect(result.value.data.allSatisfied).not.toBe(true);
     // The Native result wraps the script exit and blocks the dependent install.
-    expect(result.value.data.targetResults).toEqual(expect.arrayContaining([
+    expect(result.value.data.nodeResults).toEqual(expect.arrayContaining([
       expect.objectContaining({ pluginId: 'team/provider', target: 'cursor', execution: 'failed',
         blockerCodes: expect.arrayContaining(['preApplyFailed']) }),
       expect.objectContaining({ pluginId: 'team/consumer', target: 'cursor', execution: 'not-run',

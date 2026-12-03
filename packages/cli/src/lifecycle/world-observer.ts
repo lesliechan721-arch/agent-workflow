@@ -5,11 +5,11 @@ import { selectAgents, type AgentId } from '../intent/deployment-preferences.js'
 import { createScopeContext, type ScopeContext } from '../intent/scope-context.js';
 import { resolveIntentPath } from '../intent/intent-store.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
-import type { StatusScopedTarget } from '../commands/status-v6.js';
-import { inspectPortableExtraInstalled, inspectPortableRecovery, portablePreparationDiagnostic, type PortableExtraObservation } from '../portable/recovery.js';
-import { readJointDemand, deriveJointDemand, projectSkillCandidates, isInstalledSkillProvider, hasReadyProviderSkills, type JointPlacement, type ProjectSkillProvider, type JointDemandSnapshot } from './joint-demand.js';
-import { readDemand, resolveDelivery, type DemandSnapshot } from './demand.js';
-import { retainedOutputDiagnostic, scopeNativeComponentGaps, uniqueRecoveryComponentGaps, type RecoveryDiagnostic, type RecoveryReceipt, type RecoveryTarget } from './receipt.js';
+import { inspectInstalledPortableFootprint, inspectPortableExtraInstalled, inspectPortableRecovery, inspectStaticPortableCopy, portablePreparationDiagnostic, type PortableExtraObservation, type PortableTarget } from '../portable/recovery.js';
+import { PortableObservationReads } from '../portable/writer.js';
+import { readJointDemand, isInstalledSkillProvider, hasReadyProviderSkills, projectCopyOwnership, type JointPlacement, type ProjectSkillProvider, type JointDemandSnapshot } from '../recovery/joint-demand.js';
+import { readDemand, resolveDelivery, type DemandRoot, type DemandSnapshot } from '../recovery/demand.js';
+import { retainedOutputDiagnostic, scopeNativeComponentGaps, uniqueRecoveryComponentGaps, type RecoveryDiagnostic, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
 import type { CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import type { NativeCliRunner } from '../utils/native-cli.js';
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
@@ -17,7 +17,7 @@ import { getAgentPluginAdapter } from '../platforms/registry.js';
 import { getQualifiedPlatformProfile } from '../platforms/capabilities.js';
 import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
 import { piAgentConsumerDiagnostic, piProjectListsUserSkills } from '../platforms/inspection-pi.js';
-import { gapSupplementFiles } from '../platforms/supplement-layout.js';
+import { gapSupplementFiles, ownedSupplementFile } from '../platforms/supplement-layout.js';
 import { inspectPlatformSupplementState } from '../platforms/supplement-state.js';
 import { resolveArtifactRenderConfig } from '../utils/artifact-renderer.js';
 import { resolveActiveConfigPlatforms } from '../utils/config-platforms.js';
@@ -25,11 +25,11 @@ import { configStatusDiagnostics, configReadDiagnostic, isConfigDiagnostic } fro
 import { createPlatformInputEvidence, matchesPlatformEmptyState, readPlatformDeliveryState, platformPackageInputDigest, readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
 import { deliveryNoticeMessage, INVOCATION_POLICY_NOT_APPLIED } from '../output/component-delivery.js';
 import { piProjectEmptyDeliveryObserved } from '../platforms/lifecycle-native.js';
-import { getDeploymentLayout, hasSharedUserPackage } from '../platforms/layout.js';
-import { identityDigest } from '../platforms/identity.js';
-import { deploymentPackageComponent, inspectStaticSupplements, requiredDeploymentActivation } from '../platforms/inspection.js';
+import { getDeploymentLayout, getDeploymentResourceKey } from '../platforms/layout.js';
+import { getPhysicalKey, identityDigest } from '../platforms/identity.js';
+import { deploymentPackageComponent, inspectDeployment, inspectStaticSupplements, requiredDeploymentActivation, unknownDeployment } from '../platforms/inspection.js';
 import { resolveStaticPlatformResourceRoot } from '../utils/component-resources.js';
-import { inspectOwnedComponents, readSkillOwnerMarker } from '../utils/ownership.js';
+import { inspectOwnedComponents, readSkillOwnerMarker, type NativeProjectionEvidence } from '../utils/ownership.js';
 import { inventoryCatalogSourceReferences, type CatalogSourceReference, type CatalogSourceReferenceInventory } from '../utils/catalog-source-references.js';
 import { resolvePartialCatalogOperationContext, CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 import { checkAwCapabilitySupport } from '../utils/manifest.js';
@@ -37,14 +37,24 @@ import { IMPLEMENTED_AW_CAPABILITIES } from '../commands/aw-capabilities.js';
 import { resolvePluginDependencyClosure, resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js';
 import { resolvePlatformConfigRoot, type ReadContext } from '../platforms/discovery.js';
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
-import { measureRecoveryPerformanceStage } from './performance.js';
+import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
 import { withNativeObservationBatch, type NativeObservationBatch, type NativeObservationWindowKind } from '../platforms/inspection-query.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
-import { installConcurrencyLimits, mapInstallReads } from './install-concurrency.js';
+import { installConcurrencyLimits, mapInstallReads } from '../recovery/install-concurrency.js';
 import { selectPlatformInvocationPolicy, hostPermissionClaims } from '../generators/permissions.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { inspectHostPermissionDelivery } from '../platforms/permission-ownership.js';
 import { readManagedCommandPackage } from '../utils/managed-command-store.js';
+import { canonicalizePathThroughExistingAncestorSync, getCodexHome } from '../utils/state-paths.js';
+import { artifactValueDigest } from '../utils/artifact-plan.js';
+import type { DeploymentBinding, DeploymentObservation, PluginIdentity, RenderUnit } from '../platforms/contracts.js';
+import { evaluateObservedStatus } from './status-evaluator.js';
+import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, projectCopyCandidates, providerKey, type BoundProviderGraph, type CandidateBindings, type ProviderBindingEvidence, type ProviderKey } from './bound-graph.js';
+import { platformPlacementPolicy } from './platform-policy.js';
+
+type ObservedDeployment = NonNullable<RecoveryTarget['deploymentObservations']>[number] & {
+  grokUserSource?: { digest: string; registration: string };
+};
 
 export interface NativeObservation {
   pluginId: string;
@@ -52,16 +62,26 @@ export interface NativeObservation {
   installedVersion?: string;
   platform: PlatformName;
   content: NonNullable<RecoveryTarget['content']>;
+  materializedContent?: NonNullable<RecoveryTarget['content']>;
   blockers: RecoveryDiagnostic[];
   reasons?: RecoveryDiagnostic[];
-  assumedActivation?: boolean;
-  backend?: unknown;
-  deploymentObservations?: RecoveryTarget['deploymentObservations'];
+  bindings?: DeploymentBinding[];
+  renderUnits?: RenderUnit[];
+  deploymentObservations?: ObservedDeployment[];
   deploymentExclusions?: RecoveryTarget['deploymentExclusions'];
   componentGaps?: RecoveryTarget['componentGaps'];
   installedComponentIds?: string[];
   intentionalEmpty?: boolean;
+  capabilityOnlyEmpty?: boolean;
   expectationConfirmed?: boolean;
+}
+export interface ScopedObservation extends RecoveryTarget {
+  deploymentObservations?: ObservedDeployment[];
+  materializedContent?: NativeObservation['content'];
+  bindings?: readonly DeploymentBinding[];
+  renderUnits?: readonly RenderUnit[];
+  intentionalEmpty?: boolean;
+  capabilityOnlyEmpty?: boolean;
 }
 type ExistingTarget = Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'> & {
   nativePackage?: { sourceIdentity: string; skillsReady: boolean };
@@ -76,6 +96,15 @@ export interface RecoveryStatus {
   inventory: Array<{ pluginId: string; source: string; sourceState: string;
     blockers: RecoveryDiagnostic[]; targetResults: RecoveryTarget[] }> | null;
   observedTargets?: RecoveryTarget[];
+  /** Exact scope evidence, including candidates which were not selected as providers. */
+  scopedObservations?: ScopedObservation[];
+  boundGraph?: BoundProviderGraph;
+  declaredRoots?: readonly { pluginId: string; scope: Scope }[];
+  requirementDeclarations?: readonly { scope: Scope; state: DemandSnapshot['intent']['state']; roots: string[] | null }[];
+  preferences?: DemandSnapshot['preferences'];
+  providerEvidence?: ReadonlyMap<ProviderKey, ProviderBindingEvidence>;
+  /** Required positions may all be observed even when a filtered query omits the full residue scan. */
+  requirementsObserved?: boolean;
   projectSkillProviders?: ProjectSkillProvider[];
   existingTargets?: ExistingTarget[];
   /** Exact Project directories available only as consumer evidence for removal. */
@@ -112,6 +141,7 @@ export interface ReadRecoveryStatusOptions {
   nativeObservationBatch?: NativeObservationBatch;
   /** Only a live operation that has not mutated native inputs can hand off its execution window. */
   nativeObservationWindow?: NativeObservationWindowKind;
+  evidencePhase?: BoundProviderGraph['phase'];
   /** One exact Project cwd for both scopes of a joint status batch. */
   nativeObservationExactCwd?: string;
   /** Dispatch User inventory before the same host's Project inventory, without awaiting its result. */
@@ -121,6 +151,10 @@ export interface ReadRecoveryStatusOptions {
   observationPlugins?: ReadonlySet<string>;
   /** Internal: retain full live reference evidence, project detailed content only for these plugins. */
   planningDetails?: ReadonlySet<string>;
+  /** Internal selector for the direct single-root planning read. */
+  planningSelector?: string;
+  /** Project slots of static Skills bound to a directly declared User provider. */
+  portableProjectCopies?: ReadonlySet<string>;
 }
 
 interface StatusDispatchGate { promise: Promise<void>; resolve(): void }
@@ -149,6 +183,216 @@ function withStatusNativeQueries<T, Options extends ReadRecoveryStatusOptions>(o
   if (options.nativeObservationBatch) return read(options);
   return withNativeObservationBatch({ phase: 'read-only-status', runner: options.nativeCliRunner, signal: options.signal },
     (batch) => read({ ...options, nativeObservationBatch: batch, nativeCliRunner: batch.runner }));
+}
+
+async function inspectInstalledPackage(ctx: ReadContext, binding: DeploymentBinding, live: DeploymentObservation) {
+  const layout = await getDeploymentLayout(ctx, binding);
+  const component = deploymentPackageComponent(binding, layout);
+  const marker = await readSkillOwnerMarker({ skillRoot: layout.packageRoot, allowedRoot: component.allowedRoot,
+    expectedIdentity: component.identity });
+  const projection = marker?.nativeProjection;
+  const contentDigest = projection ? live.packageContentDigest ?? await readPlatformPackageContentDigest(layout.packageRoot) : undefined;
+  live.packageIntegrity = projection?.preparation === 'complete' && contentDigest
+    && identityDigest(projection.physicalIdentity) === identityDigest(layout.physicalIdentity)
+    ? projection.contentDigest === contentDigest ? 'intact' : 'corrupted'
+    : 'unverifiable';
+  return { layout, projection, contentDigest };
+}
+
+async function retainedCodexSupplement(ctx: ReadContext, scope: DeploymentBinding['scope'], entry: CatalogSourceReference) {
+  const { sourceId, pluginName, sourceIdentity, ownedComponent } = entry;
+  if (entry.platform !== 'codex' || entry.scope !== scope.kind || !sourceId || !pluginName || !sourceIdentity
+    || ownedComponent?.kind !== 'owned-text-file') return undefined;
+  const configRoot = getCodexHome(ctx.env);
+  const root = path.join(scope.kind === 'project' ? path.join(scope.projectRoot, '.codex') : configRoot, 'agents');
+  const fileName = path.basename(ownedComponent.path);
+  const plugin = { sourceId, sourceIdentity, pluginId: `${sourceId}/${pluginName}`, version: '0.0.0' };
+  const prefix = `${getDeploymentResourceKey(plugin)}-`;
+  if (ownedComponent.path !== path.join(root, fileName) || path.extname(fileName) !== '.toml'
+    || !fileName.startsWith(prefix) || canonicalizePathThroughExistingAncestorSync(ownedComponent.path) !== path.resolve(ownedComponent.path)) return undefined;
+  const binding: DeploymentBinding = { id: '', plugin, platform: 'codex', scope, route: 'codex-marketplace',
+    consumers: [{ id: identityDigest({ platform: 'codex', route: 'codex-marketplace', configRoot }),
+      product: 'cli', version: null, availability: 'missing', reasonCodes: ['client-missing'],
+      entry: { kind: 'directory', configRoot } }], physicalKey: '', activationKey: '', renderUnitIds: [] };
+  const layout = await getDeploymentLayout(ctx, binding);
+  const unit = layout.renderUnits.find(({ output }) => output === 'supplement')!;
+  if (layout.supplementRoot !== root || (scope.kind === 'project' && layout.activationPath === layout.physicalIdentity.namespaceRoot)) return undefined;
+  const component = ownedSupplementFile(binding, unit.physicalKey, ownedComponent.path);
+  if (identityDigest(ownedComponent.identity) !== identityDigest(component.identity)) return undefined;
+  binding.physicalKey = getPhysicalKey(layout.physicalIdentity);
+  binding.activationKey = identityDigest({ physicalKey: binding.physicalKey, scope, activationPath: layout.activationPath });
+  binding.id = identityDigest({ sourceIdentity, pluginId: plugin.pluginId, platform: binding.platform, scope,
+    route: binding.route, physicalKey: binding.physicalKey });
+  binding.renderUnitIds = layout.renderUnits.map(({ id }) => id);
+  return { binding, unit, fileName };
+}
+
+async function observeRetainedNativePackages(options: ReadRecoveryStatusOptions, context: ScopeContext,
+  inventory: readonly CatalogSourceReference[], observedBindings: ReadonlySet<string>): Promise<ScopedObservation[]> {
+  const bindings = new Map<string, DeploymentBinding>();
+  for (const { recoveryCandidate } of inventory) {
+    if (recoveryCandidate?.evidence !== 'verified' || observedBindings.has(recoveryCandidate.binding.id)) continue;
+    const { binding } = recoveryCandidate;
+    bindings.set(binding.id, binding);
+  }
+  const ctx = { cwd: context.executionCwd, env: context.env, signal: options.signal };
+  const scope = context.scope === 'project' ? { kind: 'project' as const, projectRoot: context.projectRoot! } : { kind: 'user' as const };
+  const supplements = new Map<string, { unit: RenderUnit; fileNames: Set<string> }>();
+  for (const entry of inventory) {
+    if (options.planningDetails && !options.planningDetails.has(`${entry.sourceId}/${entry.pluginName}`)) continue;
+    const retained = await retainedCodexSupplement(ctx, scope, entry).catch((error: unknown) => {
+      rethrowFatalError(error);
+      options.signal?.throwIfAborted();
+      return undefined;
+    });
+    if (!retained || observedBindings.has(retained.binding.id)) continue;
+    const { binding, unit, fileName } = retained;
+    if (!bindings.has(binding.id)) bindings.set(binding.id, binding);
+    const known = supplements.get(binding.id);
+    if (known) known.fileNames.add(fileName);
+    else supplements.set(binding.id, { unit, fileNames: new Set([fileName]) });
+  }
+  const observed = new Map<ProviderKey, ScopedObservation>();
+  const results = await mapInstallReads([...bindings.values()], async (binding) => {
+    const live = await inspectDeployment(ctx, binding, { packageOnly: true });
+    const detailed = !options.planningDetails || options.planningDetails.has(binding.plugin.pluginId);
+    if (detailed && live.package === 'present' && live.ownership === 'aw') {
+      await inspectInstalledPackage(ctx, binding, live).catch((error: unknown) => {
+        rethrowFatalError(error);
+        options.signal?.throwIfAborted();
+        live.packageIntegrity = 'unverifiable';
+      });
+    }
+    const supplement = supplements.get(binding.id);
+    if (supplement) {
+      const recorded = await inspectPlatformSupplementState(ctx, binding);
+      if (recorded) live.components.push(...recorded.components);
+      const complete = recorded && [...supplement.fileNames].every((fileName) => recorded.fileNames.includes(fileName));
+      const supplementEvidence = observedSupplement(supplement.unit, recorded?.components ?? [],
+        new Set(recorded?.components.map(({ id }) => id)));
+      live.supplements = [{ ...supplementEvidence, presence: 'present',
+        ownership: supplementEvidence.ownership === 'foreign' || supplementEvidence.ownership === 'shared' ? 'shared' : 'aw',
+        integrity: supplementEvidence.integrity === 'corrupted' ? 'corrupted'
+          : complete && supplementEvidence.integrity === 'intact' ? 'intact' : 'unverifiable' }];
+    }
+    return { binding, live };
+  }, { signal: options.signal, limit: Math.max(1, Math.floor(installConcurrencyLimits().reads / (options.statusUserDispatch ? 2 : 1))) });
+  for (const { binding, live } of results) {
+    if (binding.platform === 'generic') continue;
+    const { pluginId } = binding.plugin;
+    const key = providerKey(binding.platform, binding.scope.kind, pluginId);
+    let target = observed.get(key);
+    if (!target) {
+      target = { pluginId, agent: binding.platform, scope: binding.scope.kind, execution: 'not-run',
+        delivery: { kind: 'native', platform: binding.platform }, observation: 'unknown', content: 'unknown',
+        blockers: [], requiredBy: [], deploymentObservations: [] };
+      observed.set(key, target);
+    }
+    target.bindings = [...(target.bindings ?? []), binding];
+    target.deploymentObservations!.push({ bindingId: binding.id, products: binding.consumers, after: live });
+    if (live.packageIntegrity === 'intact' || live.supplements?.some(({ integrity }) => integrity === 'intact')) {
+      const installed = live.components.filter((component) => component.presence === 'present' && !component.reasonCodes.length);
+      target.installedComponentIds = [...new Set([...(target.installedComponentIds ?? []), ...installed.map(({ id }) => id)])];
+      target.installedComponentCount = target.installedComponentIds.length;
+    }
+    if (live.packageVersion && target.deploymentObservations!.every(({ after }) => after.packageVersion === live.packageVersion)) {
+      target.installedVersion = live.packageVersion;
+    } else delete target.installedVersion;
+  }
+  return [...observed.values()];
+}
+
+function observedSupplement(unit: RenderUnit, components: DeploymentObservation['components'], recordedIds: ReadonlySet<string>):
+NonNullable<DeploymentObservation['supplements']>[number] {
+  const conflict = components.some(({ reasonCodes }) => reasonCodes.includes('supplementOwnershipConflict'));
+  const owned = components.some(({ presence }) => presence === 'present');
+  const unknown = components.some(({ presence }) => presence === 'unknown');
+  const damaged = components.some(({ id, reasonCodes }) => recordedIds.has(id) && reasonCodes.includes('componentContentDrift'));
+  const verified = components.every(({ presence, reasonCodes }) => presence === 'present' && !reasonCodes.length);
+  return { physicalKey: unit.physicalKey, kind: unit.kinds.includes('agent') ? 'agent' : 'instruction', scope: unit.renderScope.kind,
+    presence: conflict || owned ? 'present' : unknown ? 'unknown' : 'absent',
+    ownership: conflict ? owned ? 'shared' : 'foreign' : unknown ? 'unknown' : owned ? 'aw' : 'absent',
+    integrity: damaged ? 'corrupted' : owned && verified ? 'intact' : owned || unknown ? 'unverifiable' : 'not-applicable' };
+}
+
+async function recordPortableEvidence(ctx: ReadContext, scope: DeploymentBinding['scope'], plugin: Omit<PluginIdentity, 'sourceIdentity'>,
+  target: ScopedObservation, observedSkills: readonly PortableTarget[], retained: readonly PortableExtraObservation[],
+  logicalIdentity: string, knownSourceIdentity?: string, reads?: PortableObservationReads): Promise<void> {
+  const { skills, expected } = await inspectInstalledPortableFootprint(observedSkills, retained, reads);
+  const present = skills.filter((entry) => entry.observation !== 'absent'
+    && (entry.ownership !== 'unknown' || entry.observation === 'conflict'));
+  const ownSkills = present.filter((entry) => entry.ownership === 'aw');
+  const owned = ownSkills.length > 0;
+  const versions = new Set(ownSkills.map(({ observationEvidence }) => observationEvidence?.installedVersion));
+  const installedVersion = versions.size === 1 ? [...versions][0] : undefined;
+  const recordedSources = new Set(ownSkills.map(({ observationEvidence }) => observationEvidence?.owner?.sourceIdentity)
+    .filter((identity): identity is string => identity !== undefined));
+  const sourceIdentity = recordedSources.size === 1 ? [...recordedSources][0] : recordedSources.size ? undefined : knownSourceIdentity;
+  // A legacy marker can still prove the old workspace identity and directory,
+  // even when the Catalog can't supply its transport identity to the adapter.
+  const placementIdentity = sourceIdentity ?? identityDigest({ logicalIdentity });
+  const adapter = getAgentPluginAdapter('generic');
+  const discovery = await adapter.discover(ctx);
+  const { bindings, renderUnits } = await adapter.resolve(ctx, { plugin: { ...plugin, sourceIdentity: placementIdentity }, scope, discovery,
+    operation: 'ensure', recoveryCandidates: [] });
+  if (sourceIdentity) {
+    target.bindings = bindings;
+    target.renderUnits = renderUnits;
+  }
+  const componentId = (skill: PortableTarget) => skill.observationEvidence?.owner?.componentId ?? skill.componentId ?? `skill:${skill.skill}`;
+  const intactComponentIds = ownSkills.filter((entry) => entry.observationEvidence?.owner
+    && entry.installedDigest === entry.observationEvidence.owner.filesDigest && entry.contentState !== 'damaged').map(componentId);
+  if (owned) {
+    target.installedComponentIds = [...new Set(intactComponentIds)];
+    target.installedComponentCount = target.installedComponentIds.length;
+  }
+  if (installedVersion) target.installedVersion = installedVersion;
+  const oldVersion = target.expectedVersion && [...versions].some((version) => version && version !== target.expectedVersion);
+  if (oldVersion) {
+    if (target.content === 'unknown' && target.blockers.every(({ code }) => code === 'needs-preparation')) target.content = 'drifted';
+    if (!target.reasons?.some(({ code }) => code === 'platformInputDrift')) {
+      (target.reasons ??= []).push({ ...diagnostic('platformInputDrift'),
+        subject: { pluginId: target.pluginId, target: target.agent, scope: target.scope } });
+    }
+  }
+  const foreign = present.some((entry) => entry.ownership === 'external');
+  const unknown = skills.some((entry) => entry.observation === 'unknown' && entry.ownership === 'unknown');
+  if (unknown && target.content === 'satisfied') target.content = 'unknown';
+  const absent = !present.length && !unknown && (skills.length > 0 || target.content === 'absent');
+  const whollyEmpty = Boolean(target.intentionalEmpty || target.capabilityOnlyEmpty);
+  const drift = target.reasons?.some(({ code }) => code === 'platformInputDrift');
+  const missingSkills = new Set(skills.filter((skill) => skill.observation === 'absent'
+    && (expected ? expected.has(skill.skill) : skill.disposition === 'write' && !drift)));
+  const partialOutput = owned && missingSkills.size > 0;
+  const damaged = partialOutput || ownSkills.some((entry) => entry.contentState === 'damaged');
+  if (partialOutput) {
+    (target.reasons ??= []).push({ ...diagnostic('componentOutputMissing'),
+      subject: { pluginId: target.pluginId, target: target.agent, scope: target.scope } });
+  }
+  target.deploymentObservations = await Promise.all(bindings.map(async (binding) => {
+    const after = unknownDeployment(binding);
+    const layout = await getDeploymentLayout(ctx, binding);
+    if (sourceIdentity) after.physicalIdentity = layout.physicalIdentity;
+    after.nativeIdentity = layout.nativeIdentity;
+    after.diagnostics = [];
+    after.package = present.length ? 'present' : absent ? 'absent' : whollyEmpty ? 'not-applicable' : 'unknown';
+    after.ownership = owned && foreign ? 'shared' : foreign ? 'foreign' : unknown ? 'unknown'
+      : owned ? 'aw' : absent || whollyEmpty ? 'absent' : 'unknown';
+    after.packageIntegrity = after.package === 'absent' || after.package === 'not-applicable' ? 'not-applicable'
+      : owned && damaged ? 'corrupted'
+        : owned && (!oldVersion || expected) && !foreign && !unknown && present.every((entry) => entry.observationEvidence?.owner
+          && entry.installedDigest === entry.observationEvidence.owner.filesDigest) ? 'intact' : 'unverifiable';
+    if (owned && !foreign && !unknown) {
+      if (sourceIdentity) after.packageSourceIdentity = sourceIdentity;
+      if (installedVersion) after.packageVersion = installedVersion;
+    }
+    after.components = skills.map((skill) => ({ id: componentId(skill),
+      presence: skill.observation === 'absent' ? 'absent'
+        : skill.ownership === 'aw' ? 'present' : 'unknown', reasonCodes: skill.blocker ? [skill.blocker]
+        : partialOutput && missingSkills.has(skill) ? ['componentOutputMissing']
+          : skill.contentState === 'damaged' ? ['componentContentDrift'] : [] }));
+    return { bindingId: binding.id, products: binding.consumers, after };
+  }));
 }
 
 async function readAdapterObservations(options: ReadRecoveryStatusOptions, context: ScopeContext,
@@ -183,9 +427,9 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
       return queries.read(key, readContext, action);
     } };
     options.signal?.throwIfAborted();
-    const roots = (demand.roots ?? []).filter((root) => root.plugin
-      && resolveDelivery(root.plugin.manifest, platform, demand.scope)?.kind === 'native'
-      && (!demand.targetRequirements || demand.targetRequirements.some((item) => item.pluginId === root.pluginId && item.target === platform)));
+    const roots = (demand.roots ?? []).filter((root) => root.plugin && (demand.targetRequirements
+      ? demand.targetRequirements.some((item) => item.pluginId === root.pluginId && item.target === platform)
+      : resolveDelivery(root.plugin.manifest, platform, demand.scope)?.kind === 'native'));
     if (!roots.length) {
       if (demand.scope === 'user') dispatch?.resolve();
       return { observations, existing, owned };
@@ -239,6 +483,8 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             pluginId: root.pluginId, version: plugin.manifest.version,
           }, scope: demand.scope === 'project' ? { kind: 'project', projectRoot: context.projectRoot! } : { kind: 'user' },
           operation: 'ensure', discovery, recoveryCandidates: [] });
+          observation.bindings = resolution.bindings;
+          observation.renderUnits = resolution.renderUnits;
           observation.deploymentExclusions = resolution.exclusions.flatMap((entry) => entry.productId ? [{
             platform, pluginId: root.pluginId,
             scope: demand.scope === 'project' ? { kind: 'project' as const, projectRoot: context.projectRoot! } : { kind: 'user' as const },
@@ -254,7 +500,9 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             return;
           }
           const states: NativeObservation['content'][] = [];
+          const permissionStates: NativeObservation['content'][] = [];
           const emptyMatches: boolean[] = [];
+          const capabilityEmptyMatches: boolean[] = [];
           const currentMatches: boolean[] = [];
           const versions: Array<string | undefined> = [];
           const deliveredIds = new Set<string>();
@@ -276,7 +524,30 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             const live = await measureRecoveryPerformanceStage(options, 'status.adapter.inspect', () => adapter.inspect(ctx, binding));
             versions.push(live.packageVersion);
             options.signal?.throwIfAborted();
-            observation.deploymentObservations!.push({ bindingId: binding.id, products: binding.consumers, after: live });
+            const deployment: ObservedDeployment = { bindingId: binding.id, products: binding.consumers, after: live };
+            observation.deploymentObservations!.push(deployment);
+            if (versions[0] && versions.every((version) => version === versions[0])) observation.installedVersion = versions[0];
+            else delete observation.installedVersion;
+            const packageProjection = detailed && live.package === 'present' && (live.packageOwnership ?? live.ownership) === 'aw'
+              ? await inspectInstalledPackage(ctx, binding, live) : undefined;
+            if (binding.route === 'grok-cli' && packageProjection?.projection) {
+              deployment.grokUserSource = verifiedGrokUserSource(live, packageProjection.projection);
+            }
+            if (live.package === 'absent') live.packageIntegrity = 'not-applicable';
+            else if (live.packageIntegrity === undefined) live.packageIntegrity = 'unverifiable';
+            for (const unit of resolution.renderUnits.filter((candidate) => binding.renderUnitIds.includes(candidate.id) && candidate.output === 'supplement')) {
+              const retained = inventory.some(({ ownedComponent }) => ownedComponent?.kind === 'owned-text-file'
+                && ownedComponent.identity.physicalKey === unit.physicalKey && ownedComponent.identity.pluginId === root.pluginId
+                && ownedComponent.identity.sourceIdentity === binding.plugin.sourceIdentity);
+              if (retained) (live.supplements ??= []).push({ ...observedSupplement(unit, [], new Set()), presence: 'present',
+                ownership: 'aw', integrity: 'unverifiable' });
+            }
+            if (live.packageIntegrity === 'intact') {
+              for (const component of live.packageComponents ?? live.components) {
+                if (component.presence === 'present' && !component.reasonCodes.length) deliveredIds.add(component.id);
+              }
+              observation.installedComponentIds = [...deliveredIds];
+            }
             if (detailed && isPermissionHost(platform)) {
               const { policy } = selectPlatformInvocationPolicy(resolveInvocationPolicy(plugin.manifest, platform, root.pluginId), subject, commandRoutes ?? null);
               const claims = hostPermissionClaims(policy.permissions, policy.invocationSelector);
@@ -286,13 +557,14 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
                 && ownedComponent.identity.scope === binding.scope.kind);
               if (claims.length || previous) {
                 const permissions = await inspectHostPermissionDelivery(ctx, binding, claims, live.grokScopeAuthorization);
-                if (permissions) {
-                  states.push(permissions.content);
+                if (permissions?.content === 'satisfied') live.permissionsVerified = true;
+                else if (permissions) {
+                  permissionStates.push(permissions.content);
                   observation.reasons!.push(permissions.diagnostic);
                 }
               }
             }
-            const shared = ['codex-marketplace', 'claude-marketplace', 'copilot-marketplace'].includes(binding.route);
+            const shared = platformPlacementPolicy(platform).packageLayout === 'shared-user-package';
             const scopedNativeConsumer = shared ? live.registration === 'present'
               && live.consumers.some((consumer) => consumer.activation === 'enabled')
               : live.package === 'present' && live.ownership === 'aw';
@@ -303,11 +575,14 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
                 ...(nativePackage ? { nativePackage } : {}) });
             }
             if (!detailed) {
-              observation.blockers.push(...live.diagnostics.filter((entry) => isNativeReadError(entry)));
+              observation.blockers.push(...live.diagnostics.filter((entry) => entry.severity === 'error' || isNativeReadError(entry)));
               states.push('unknown');
               continue;
             }
-            if (!scopedConfig) { states.push('unknown'); continue; }
+            if (!scopedConfig) {
+              observation.blockers.push(...live.diagnostics.filter((entry) => entry.severity === 'error'));
+              states.push('unknown'); continue;
+            }
             const unmet: ComponentUnmet[] = [];
             const staticPackageIds = new Set<string>();
             const staticSupplements: PluginComponent[] = [];
@@ -338,16 +613,10 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
               return undefined;
             });
             if (!inputEvidence) { states.push('unknown'); continue; }
-            const readPackageProjection = async () => {
-              const layout = await getDeploymentLayout(ctx, binding);
-              const marker = await readSkillOwnerMarker({ skillRoot: layout.packageRoot, allowedRoot: path.dirname(layout.packageRoot),
-                expectedIdentity: deploymentPackageComponent(binding, layout).identity });
-              return { layout, projection: marker?.nativeProjection };
-            };
             const packageUnit = renderUnits.find((unit) => unit.output === 'package');
             const rolePackage = (platform === 'copilot' || platform === 'grok') && packageUnit?.kinds.includes('agent')
               && dynamicUnits.has('package') && plugin.manifest.extensions?.instructions?.length
-              && live.package === 'present' && live.ownership === 'aw' ? await readPackageProjection() : undefined;
+              ? packageProjection : undefined;
             // The current package projection identifies renderer-produced roles. File presence and bytes are checked below.
             const roleProjection = rolePackage?.projection;
             const projectedRole = rolePackage && roleProjection?.preparation === 'complete'
@@ -401,13 +670,21 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             }
             const supplementInput = inputEvidence.units.find((unit) => unit.output === 'supplement');
             const emptyPackageIds = recordedDelivery?.result === 'intentional-empty-package' ? recordedDelivery.installedComponentIds : undefined;
-            const recordedSupplements = dynamicUnits.has('supplement') && supplementInput
+            const recordedSupplements = supplementInput && (dynamicUnits.has('supplement') || platform === 'codex' && expectedSupplements.length > 0)
               ? await inspectPlatformSupplementState(ctx, binding, supplementInput.inputDigest, emptyPackageIds) : null;
             if (recordedSupplements) {
-              const staticIds = new Set(supplements.components.map((component) => component.id));
-              const dynamicComponents = recordedSupplements.components.filter((component) => !staticIds.has(component.id));
-              supplements.components.push(...dynamicComponents);
-              expectedCount += dynamicComponents.length;
+              // The installed digest checks the bytes that were actually delivered, even after the desired prompt changes.
+              const physical = new Map(supplements.components.map((component) => [component.id, component]));
+              for (const component of recordedSupplements.components) {
+                if (!physical.has(component.id)) expectedCount++;
+                physical.set(component.id, component);
+              }
+              supplements.components = [...physical.values()];
+            }
+            const supplementUnit = renderUnits.find((unit) => unit.output === 'supplement');
+            if (supplementUnit && (expectedSupplements.length || recordedSupplements)) {
+              live.supplements = [observedSupplement(supplementUnit, supplements.components,
+                new Set(recordedSupplements?.components.map(({ id }) => id)))];
             }
             const supplementIds = new Set(supplements.components.map(({ id }) => id));
             if (currentIds) {
@@ -416,13 +693,15 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             }
             const supplementSetUnconfirmed = emptyPackageIds
               && (emptyPackageIds.length !== supplementIds.size || emptyPackageIds.some((id) => !supplementIds.has(id)));
-            const supplementConflict = supplements.components.some((component) => component.reasonCodes.includes('supplementOwnershipConflict'));
+            const conflicts = supplements.components.filter((component) => component.reasonCodes.includes('supplementOwnershipConflict'));
+            const supplementConflict = conflicts.length > 0;
             const supplementMissing = supplements.components.some((component) => component.presence === 'absent');
             const supplementDrift = supplements.components.some((component) => component.reasonCodes.includes('componentContentDrift'));
             const supplementUnknown = supplements.components.some((component) => component.presence === 'unknown');
             const supplementInputDrift = Boolean(recordedSupplements && !recordedSupplements.inputMatches
               && recordedSupplements.components.every((component) => component.presence === 'present'));
-            if (supplementConflict) block('supplementOwnershipConflict');
+            for (const component of conflicts) observation.blockers.push({ ...diagnostic('supplementOwnershipConflict'), subject,
+              detail: { reasonCode: 'supplementOwnershipConflict', path: component.conflictPath } });
             if (supplementDrift) warn('platformContentDrift');
             if (supplementInputDrift) warn('platformInputDrift');
             if (supplementMissing) warn('componentOutputMissing');
@@ -482,14 +761,18 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             let nativeContentDrift = false;
             let nativeContentUnconfirmed = false;
             if (hasPackageExpectation && live.package === 'present' && live.ownership === 'aw' && !missing) {
-              const { layout, projection } = rolePackage ?? await readPackageProjection();
-              const contentDigest = projection ? await readPlatformPackageContentDigest(layout.packageRoot) : undefined;
-              if (['grok-cli', 'antigravity-cli'].includes(binding.route) && live.registration === 'present') {
-                nativeContentUnconfirmed = !contentDigest || !live.nativePackageContentDigest;
-                nativeContentDrift = Boolean(contentDigest && live.nativePackageContentDigest
+              const { projection, contentDigest } = packageProjection ?? {};
+              if (platformPlacementPolicy(platform).nativeInstallCopyRoute === binding.route && live.registration === 'present') {
+                nativeContentUnconfirmed = live.nativePackageIntegrity !== 'corrupted' && (!contentDigest
+                  || !live.nativePackageContentDigest || live.nativePackageIntegrity === 'unverifiable');
+                nativeContentDrift = live.nativePackageIntegrity === 'corrupted' || Boolean(contentDigest && live.nativePackageContentDigest
                   && contentDigest !== live.nativePackageContentDigest);
-                if (nativeContentUnconfirmed) warn('nativePackageContentUnconfirmed');
-                if (nativeContentDrift) warn('nativePackageContentDrift');
+                if (nativeContentUnconfirmed && !live.diagnostics.some(({ code }) => code === 'nativePackageContentUnconfirmed')) {
+                  warn('nativePackageContentUnconfirmed');
+                }
+                if (nativeContentDrift && !live.diagnostics.some(({ code }) => code === 'nativePackageContentDrift')) {
+                  warn('nativePackageContentDrift');
+                }
               }
               projectionUnconfirmed = !projection || projection.preparation !== 'complete' || !contentDigest;
               const packageInputDigest = platformPackageInputDigest(inputEvidence, projection?.components);
@@ -529,6 +812,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             currentMatches.push(Boolean(currentIds) || !dynamicUnits.size || confirmedEmpty || packageExpectationConfirmed || missing
               || !dynamicSupplementsUnconfirmed && confirmedEmptyPackage || recordedSupplements !== null && !hasPackageExpectation);
             emptyMatches.push(confirmedEmpty && !capabilityEmpty);
+            capabilityEmptyMatches.push(capabilityEmpty);
             for (const entry of blockingGaps) block(entry.reasonCode);
             if (legacyAntigravityPackage?.state === 'owned' && !ownershipConflict
               && live.ownership !== 'unknown' && !blockingGaps.length) {
@@ -620,10 +904,11 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             else states.push('satisfied');
           }
           observation.intentionalEmpty = emptyMatches.length === resolution.bindings.length && emptyMatches.every(Boolean);
+          observation.capabilityOnlyEmpty = capabilityEmptyMatches.length === resolution.bindings.length && capabilityEmptyMatches.every(Boolean);
           observation.expectationConfirmed = currentMatches.length === resolution.bindings.length && currentMatches.every(Boolean);
-          if (versions.length && versions[0] && versions.every((version) => version === versions[0])) observation.installedVersion = versions[0];
-          observation.content = (['conflict', 'drifted', 'absent', 'unknown'] as const)
-            .find((state) => states.includes(state)) ?? 'satisfied';
+          const priority = ['conflict', 'drifted', 'absent', 'unknown'] as const;
+          observation.materializedContent = priority.find((state) => states.includes(state)) ?? 'satisfied';
+          observation.content = priority.find((state) => state === observation.materializedContent || permissionStates.includes(state)) ?? 'satisfied';
           if (observation.content === 'satisfied' || observation.content === 'absent' || deliveredIds.size) {
             observation.installedComponentIds = [...deliveredIds];
           }
@@ -649,28 +934,25 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
   return { observations: platforms.flatMap((result) => result.observations),
     existing: platforms.flatMap((result) => result.existing), owned: platforms.flatMap((result) => result.owned) };
 }
-function safeNativePlacement(target: StatusScopedTarget): unknown {
-  const component = ({ kind, key, state, metadata }: StatusScopedTarget['components'][number]) => ({
-    kind, key, state,
-    ...(metadata ? { metadata: Object.fromEntries(Object.entries(metadata).filter(([name]) =>
-      ['enabled', 'scopes', 'relation', 'errorCode', 'shared', 'version', 'desiredVersion',
-        'staleCacheObserved', 'effective', 'requiredMinVersion', 'detectedVersion', 'code',
-        'kinds', 'platform', 'scope', 'project', 'rootIssueId', 'rootIssueCode'].includes(name)
-        || (kind === 'systemConsumer' && name === 'diagnostics'))) } : {}),
-  });
-  const reason = ({ code, severity, dependencyPluginId, dependencyPlatform, dependencyScope,
-    dependencyProject, rootIssueId, rootIssueCode }: StatusScopedTarget['reasons'][number]) => ({
-    code, severity, dependencyPluginId, dependencyPlatform, dependencyScope, dependencyProject,
-    rootIssueId, rootIssueCode,
-  });
-  return {
-    pluginId: target.pluginId, platform: target.platform, scope: target.scope,
-    state: target.state,
-    components: target.components.map(component), reasons: target.reasons.map(reason),
-    recoveryActions: target.recoveryActions.map(({ command, scope }) => ({ command, scope })),
-    ...(target.sharedComponents ? { sharedComponents: target.sharedComponents.map(component) } : {}),
-    ...(target.sharedReasons ? { sharedReasons: target.sharedReasons.map(reason) } : {}),
-  };
+function applyNativeObservation(target: ScopedObservation, native: NativeObservation): void {
+  target.content = native.content;
+  target.materializedContent = native.materializedContent;
+  target.observation = native.content === 'satisfied' ? 'verified' : native.content === 'absent' ? 'missing' : 'unknown';
+  if (native.expectedVersion) target.expectedVersion = native.expectedVersion;
+  if (native.componentGaps?.length) target.componentGaps = native.componentGaps;
+  if (native.installedComponentIds) {
+    target.installedComponentIds = native.installedComponentIds;
+    target.installedComponentCount = native.installedComponentIds.length;
+  }
+  if (native.installedVersion) target.installedVersion = native.installedVersion;
+  if (native.deploymentObservations) target.deploymentObservations = native.deploymentObservations;
+  if (native.deploymentExclusions) target.deploymentExclusions = native.deploymentExclusions;
+  target.blockers.push(...native.blockers);
+  if (native.reasons?.length) target.reasons = [...native.reasons];
+  target.bindings = native.bindings;
+  target.renderUnits = native.renderUnits;
+  target.intentionalEmpty = native.intentionalEmpty;
+  target.capabilityOnlyEmpty = native.capabilityOnlyEmpty;
 }
 
 export async function statusFromObservations(options: Omit<ReadRecoveryStatusOptions, 'context'> & {
@@ -678,7 +960,8 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
   extraObserved?: RecoveryStatus['extraObserved'];
   nativeReadErrors?: RecoveryDiagnostic[];
   portableCoverage?: boolean;
-  portableInstalled?: Array<{ pluginId: string; agent: AgentId }>;
+  portableInstalled?: PortableExtraObservation[];
+  portableReads?: PortableObservationReads;
 }): Promise<RecoveryStatus> {
   options.signal?.throwIfAborted();
   const { demand } = options;
@@ -695,71 +978,101 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
     const blockers = root.blockers.map(diagnostic);
     if (root.plugin) {
       try {
-        const closure = root.plugin.manifest.dependencies?.length
+        const closure = !demand.targetRequirements && root.plugin.manifest.dependencies?.length
           ? resolvePluginMetaDependencyClosure(demand.plugins.filter((plugin) => plugin.sourceId === root.sourceId), [root.plugin.manifest.name])
           : [root.plugin];
         for (const plugin of closure) {
           const support = checkAwCapabilitySupport(plugin.manifest.requires?.aw.capabilities ?? [], IMPLEMENTED_AW_CAPABILITIES);
-          if (!support.supported) blockers.push({ ...diagnostic('awCapabilityUnsupported'), pluginId: plugin.pluginId });
+          if (!support.supported) blockers.push({ ...diagnostic('awCapabilityUnsupported'), pluginId: plugin.pluginId,
+            subject: { pluginId: plugin.pluginId, sourceId: plugin.sourceId ?? root.sourceId, scope: options.scope },
+            ...(support.missing.length === 1 && support.missing[0] === 'aw.plugin-recovery.v2'
+              ? { detail: { reasonCode: 'legacyPluginRecoveryCapability' } } : {}) });
         }
       } catch { blockers.push(diagnostic('dependencyContractInvalid')); }
     }
     if (!selection.agents.length) blockers.push(diagnostic('localTargetsRequired'));
-    const targetResults: RecoveryTarget[] = [];
+    const targetResults: ScopedObservation[] = [];
     for (const agent of selection.agents) {
       if (demand.targetRequirements && !demand.targetRequirements.some((item) => item.pluginId === root.pluginId && item.target === agent)) continue;
       options.signal?.throwIfAborted();
       const delivery = root.plugin ? resolveDelivery(root.plugin.manifest, agent, options.scope) ?? null : null;
-      const target: RecoveryTarget = { pluginId: root.pluginId, agent, scope: options.scope, delivery,
-        execution: 'not-run', observation: 'unknown', content: 'unknown', blockers: [...blockers],
+      const target: ScopedObservation = { pluginId: root.pluginId, agent, scope: options.scope, delivery,
+        execution: 'not-run', observation: 'unknown', content: 'unknown', blockers: blockers.map((blocker) =>
+          blocker.subject ? { ...blocker, subject: { ...blocker.subject, target: agent } } : blocker),
         requiredBy: [root.pluginId], relation: 'root',
         ...(root.plugin?.manifest.version ? { expectedVersion: root.plugin.manifest.version } : {}) };
-      if (blockers.length) { targetResults.push(target); continue; }
-      if (!delivery) target.blockers.push(diagnostic('deliveryUnsupported'));
-      else if (delivery.kind === 'native') {
-        const native = options.nativeObservations.find((entry) => entry.pluginId === root.pluginId
-          && entry.platform === delivery.platform);
+      const native = options.nativeObservations.find((entry) => entry.pluginId === root.pluginId && entry.platform === agent);
+      let portableSkills: PortableTarget[] | undefined;
+      if (options.portableProjectCopies?.has(root.pluginId) && delivery?.kind === 'agent-skills' && root.plugin?.catalogLogicalIdentity
+        && options.portableReads && options.portableCoverage && !blockers.length
+        && (!options.planningDetails || options.planningDetails.has(root.pluginId))
+        && !options.portableInstalled?.some((item) => item.pluginId === root.pluginId && item.agent === agent)) {
+        const source = demand.catalogOperationContext?.catalog.sources.find((entry) => entry.sourceId === root.sourceId)?.resolution;
+        portableSkills = await inspectStaticPortableCopy(root.plugin, options.context, options.portableReads, source,
+          options.catalogReadScope).catch(() => undefined);
+        options.signal?.throwIfAborted();
+      }
+      if (!delivery && root.plugin && !blockers.length) target.blockers.push(diagnostic('deliveryUnsupported'));
+      if (native || delivery?.kind === 'native') {
         if (native) {
-          target.content = native.content;
-          if (native.componentGaps?.length) target.componentGaps = native.componentGaps;
-          if (native.installedComponentIds) {
-            target.installedComponentIds = native.installedComponentIds;
-            target.installedComponentCount = native.installedComponentIds.length;
-          }
-          if (native.installedVersion) target.installedVersion = native.installedVersion;
-          if (native.deploymentObservations) target.deploymentObservations = native.deploymentObservations;
-          if (native.deploymentExclusions) target.deploymentExclusions = native.deploymentExclusions;
-          target.blockers.push(...native.blockers);
-          if (native.reasons?.length) target.reasons = [...native.reasons];
+          applyNativeObservation(target, native);
           errors.push(...native.blockers.filter((entry) => isNativeReadError(entry))
             .map((entry) => ({ ...entry, pluginId: root.pluginId })));
-          target.backend = { ...(native.assumedActivation ? { assumedActivation: true } : {}),
-            ...(native.backend ? { live: safeNativePlacement(native.backend as StatusScopedTarget) } : {}) };
         } else {
           target.blockers.push(diagnostic('nativeObservationUnavailable'));
           errors.push({ ...diagnostic('nativeObservationUnavailable'), pluginId: root.pluginId });
         }
-      } else if (!options.planningDetails || options.planningDetails.has(root.pluginId)) {
+      } else if (portableSkills) {
+        const conflicts = portableSkills.filter((skill) => skill.blocker);
+        target.blockers.push(...conflicts.map((skill) => diagnostic(skill.blocker!)));
+        target.content = conflicts.length ? 'conflict' : 'absent';
+      } else if (delivery?.kind === 'agent-skills' && (!options.planningDetails || options.planningDetails.has(root.pluginId))) {
         try {
           const portable = await inspectPortableRecovery({ scope: options.scope, context: options.context,
             selector: root.pluginId, agents: [agent as import('../portable/recovery-layout.js').PortableAgent], env: options.env, signal: options.signal,
             cliVersion: options.cliVersion ?? '0.0.0', catalogOperationContext: demand.catalogOperationContext,
-            excludedPluginIds: demand.userProviders?.[agent] }, options.catalogReadScope);
+            excludedPluginIds: demand.userProviders?.[agent]?.filter((id) => id !== root.pluginId) }, options.catalogReadScope, options.portableReads);
           options.signal?.throwIfAborted();
-          const activeConfig = root.plugin && demand.preferences.state === 'valid'
-            && resolveActiveConfigPlatforms(root.pluginId, root.plugin.manifest, demand.preferences).includes(agent);
-          target.blockers.push(...portable.blockers.filter((code) => code !== 'previousDeploymentRetained'
+          const plugin = root.plugin;
+          const activeConfig = plugin && demand.preferences.state === 'valid'
+            && resolveActiveConfigPlatforms(root.pluginId, plugin.manifest, demand.preferences).includes(agent);
+          const blockers = portable.blockers.filter((code) => code !== 'previousDeploymentRetained'
             && (activeConfig || !isConfigDiagnostic({ code }))).map((code) => portablePreparationDiagnostic(portable, diagnostic(code),
-            agent as import('../portable/recovery-layout.js').PortableAgent)));
+            agent as import('../portable/recovery-layout.js').PortableAgent));
+          const dependencyConfigBlocked = blockers.some((issue) => isConfigDiagnostic(issue) && issue.subject?.pluginId !== root.pluginId);
+          target.blockers.push(...(dependencyConfigBlocked ? blockers.filter((issue) => !isConfigDiagnostic(issue)) : blockers));
+          // A dependency can fail preparation before the root's own configuration is read.
+          if (plugin && dependencyConfigBlocked) {
+            const subject = { pluginId: root.pluginId, target: agent, scope: options.scope };
+            try {
+              const config = await resolveArtifactRenderConfig({ pluginName: plugin.manifest.name, sourceId: plugin.sourceId ?? root.sourceId,
+                sourceIdentity: plugin.sourceIdentity, logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest,
+                platform: agent, scope: options.scope, cwd: options.context.executionCwd, env: options.context.env,
+                referencePlugins: demand.plugins, catalogReadScope: options.catalogReadScope });
+              target.blockers.push(...configStatusDiagnostics(config.issues).map((issue) => ({ ...issue, subject })));
+            } catch (error) {
+              options.signal?.throwIfAborted();
+              target.blockers.push({ ...configReadDiagnostic(error), subject });
+            }
+          }
+          target.intentionalEmpty = portable.intentionalEmpty;
           if (portable.policyNotices?.length) target.reasons = [...target.reasons ?? [], ...portable.policyNotices];
           const gaps = (portable.unmet ?? []).filter((gap) => gap.agent === agent);
           const blockingGap = gaps.some((gap) => !isDeliveryCapabilityGap(gap));
           if (gaps.length) target.componentGaps = gaps;
           if (blockingGap && !target.blockers.some((entry) => entry.code === 'portableComponentsUnmet')) target.blockers.push(diagnostic('portableComponentsUnmet'));
-          const observed = portable.targets.filter((entry) => entry.agent === agent);
+          const observed = portable.targets.filter((entry) => entry.agent === agent && entry.providerPluginId === root.pluginId);
+          if (observed.length && observed.every((entry) => entry.staticInputConfirmed)) {
+            target.blockers = target.blockers.filter((entry) => entry.code !== 'needs-preparation');
+          }
+          if (observed.some((entry) => entry.ownership === 'aw' && (entry.inputDrift
+            || entry.disposition === 'write' && entry.observation === 'drifted' && entry.contentState === 'stale'))) {
+            (target.reasons ??= []).push({ ...diagnostic('platformInputDrift'),
+              subject: { pluginId: root.pluginId, target: agent, scope: options.scope } });
+          }
           if (!portable.globalBlockers?.length) {
-            const installed = observed.filter((entry) => entry.providerPluginId === root.pluginId
-              && entry.disposition === 'write' && entry.observation === 'satisfied' && !entry.blocker);
+            const installed = observed.filter((entry) => entry.ownership === 'aw' && !entry.blocker
+              && ['satisfied', 'drifted'].includes(entry.observation) && entry.contentState !== 'damaged');
             if (installed.length || observed.every((entry) => entry.disposition === 'retain'
               || entry.observation === 'satisfied' || entry.observation === 'absent')) {
               target.installedComponentCount = installed.length;
@@ -777,6 +1090,7 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
             target.content = 'absent'; target.blockers = target.blockers.filter((item) => item.code !== 'needs-preparation');
           }
           if ((blockingGap || observed.some((entry) => entry.disposition === 'retain')) && target.content !== 'conflict') target.content = 'unknown';
+          portableSkills = observed;
           target.backend = observed.map((entry) => ({ skill: entry.skill, agent: entry.agent,
             ownership: entry.ownership, observation: entry.observation, associatedAgents: entry.associatedAgents }));
           if (target.blockers.some((entry) => !isConfigDiagnostic(entry) && isTargetObservationReadError(entry))) {
@@ -789,6 +1103,20 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
           errors.push({ ...diagnostic('portableObservationFailed'), pluginId: root.pluginId });
         }
       }
+      if (agent === 'generic') {
+        const logicalIdentity = root.plugin?.catalogLogicalIdentity
+          ?? (demand.intent.state === 'valid' ? demand.intent.value.sources[root.sourceId]?.logicalIdentity : undefined);
+        const retained = (options.portableInstalled ?? []).filter((item) => item.pluginId === root.pluginId
+          && item.agent === agent && item.logicalIdentity === logicalIdentity);
+        const sourceIdentity = root.plugin?.sourceIdentity;
+        if (logicalIdentity && (portableSkills || retained.length)) {
+          const scope = options.scope === 'project' ? { kind: 'project' as const, projectRoot: options.context.projectRoot! } : { kind: 'user' as const };
+          await recordPortableEvidence({ cwd: options.context.executionCwd, env: options.context.env, signal: options.signal }, scope,
+            { pluginId: root.pluginId, sourceId: root.sourceId, version: root.plugin?.manifest.version ?? '0.0.0' },
+            target, portableSkills ?? [], retained, logicalIdentity, sourceIdentity, options.portableReads);
+        }
+      }
+      if (agent === 'generic' && demand.targetRequirements && !delivery && !target.deploymentObservations?.length) continue;
       const dynamicExpectationConfirmed = delivery?.kind === 'native' && options.nativeObservations.some((entry) =>
         entry.pluginId === root.pluginId && entry.platform === delivery.platform && (entry.intentionalEmpty === true || entry.expectationConfirmed === true));
       if (delivery?.kind === 'native' && root.plugin?.manifest.artifacts && !dynamicExpectationConfirmed) {
@@ -800,6 +1128,7 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
       if (target.content === 'satisfied' && !target.blockers.length && target.installedComponentCount === 0
         && target.componentGaps?.some((gap) => gap.providerPluginId === target.pluginId) && target.componentGaps.every(isDeliveryCapabilityGap)) {
         target.satisfaction = 'not-applicable';
+        target.capabilityOnlyEmpty = true;
       }
       target.observation = target.content === 'satisfied' ? 'verified'
         : target.content === 'absent' ? 'missing' : 'unknown';
@@ -837,7 +1166,7 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
   options.signal?.throwIfAborted();
   return { schemaVersion: 1, kind: 'aw-recovery-status', scope: options.scope, ok: errors.length === 0,
     intent: { state: demand.intent.state, ...('digest' in demand.intent ? { digest: demand.intent.digest } : {}) },
-    selection, inventory, extraObserved: options.extraObserved ?? [],
+    selection, inventory, scopedObservations: inventory?.flatMap((root) => root.targetResults) ?? [], extraObserved: options.extraObserved ?? [],
     coverage: { native: (options.nativeReadErrors?.length ?? 0) === 0, portable: options.portableCoverage ?? true },
     counts, allSatisfied, inSync: aggregateConvergence(allSatisfied, (options.extraObserved?.length ?? 0) > 0 ? 'present' : options.portableCoverage === false ? 'unknown' : 'absent'), errors };
 }
@@ -868,9 +1197,10 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       && (!options.observationPlugins || options.observationPlugins.has(`${entry.sourceId}/${entry.pluginName}`)
         || options.observationPlugins.has(entry.pluginName))
       && (!options.targets || options.targets.includes(entry.platform)));
+    const portableReads = new PortableObservationReads();
     const portableExtra = options.targets && !options.targets.includes('generic') ? { targets: [], complete: true }
       : await inspectPortableExtraInstalled({
-        scope: options.scope, context, env: context.env, signal: options.signal, plugins: options.observationPlugins ?? options.planningDetails,
+        scope: options.scope, context, env: context.env, signal: options.signal, reads: portableReads, plugins: options.observationPlugins ?? options.planningDetails,
       });
     options.signal?.throwIfAborted();
     const sourceCandidates = [...candidates, ...portableExtra.targets.flatMap((target) => {
@@ -947,6 +1277,8 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
     const adapters = options.nativeObservations ? { observations: [], existing: [], owned: [] }
       : await withStatusNativeQueries({ ...options, targets: [...new Set([...selectedAgents, ...candidates.map((entry) => entry.platform!)])] },
         (nativeOptions) => readAdapterObservations(nativeOptions, context, observationDemand, candidates));
+    const retainedObservations = await observeRetainedNativePackages(options, context, candidates,
+      new Set(adapters.observations.flatMap((observation) => observation.deploymentObservations?.map(({ bindingId }) => bindingId) ?? [])));
     const roots = new Set(demand.roots?.map((root) => root.pluginId) ?? []);
     const queue = [...(demand.roots ?? []).map((root) => root.plugin).filter((plugin) => plugin !== undefined)];
     const byId = new Map(demand.plugins.map((plugin) => [plugin.pluginId, plugin]));
@@ -960,9 +1292,13 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
         if (dependency) queue.push(dependency);
       }
     }
-    const expected = (pluginId: string, agent: AgentId | null): boolean => demand.targetRequirements
-      ? demand.targetRequirements.some((item) => item.pluginId === pluginId && item.target === agent)
-      : roots.has(pluginId) && agent !== null && demand.preferences.state === 'valid' && demand.preferences.value.targets.includes(agent);
+    const expected = (pluginId: string, agent: AgentId | null): boolean => {
+      if (demand.preferences.state === 'valid' && demand.preferences.value.exclusions.some(({ plugin, target }) =>
+        plugin === pluginId && target === agent)) return false;
+      return demand.targetRequirements
+        ? demand.targetRequirements.some((item) => item.pluginId === pluginId && item.target === agent)
+        : roots.has(pluginId) && agent !== null && demand.preferences.state === 'valid' && demand.preferences.value.targets.includes(agent);
+    };
     const nativeExtraObserved: RecoveryStatus['extraObserved'] = adapters.owned
       .filter((entry) => !expected(entry.pluginId, entry.agent))
       .map((entry) => ({ ...entry,
@@ -980,7 +1316,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       const nativeCopy = entry.platform === 'antigravity' && entry.scope === 'user'
         && entry.kind === 'namespacedMarketplace' && entry.recoveryCandidate?.evidence === 'verified'
         && entry.recoveryCandidate.binding.route === 'antigravity-cli';
-      const shared = ['codex', 'claude', 'copilot'].includes(entry.platform!);
+      const shared = platformPlacementPolicy(entry.platform as PlatformName).packageLayout === 'shared-user-package';
       const pluginId = `${entry.sourceId}/${entry.pluginName}`;
       const source = catalogSources.get(entry.sourceId!)?.resolution;
       // With no usable Catalog entry, native observation cannot resolve a normal
@@ -1001,6 +1337,13 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
           ...(current ? { blockers: adapters.observations.find((observation) => observation.pluginId === entry.pluginId && observation.platform === entry.agent)?.blockers.filter(isConfigDiagnostic) } : {}) });
       }
     }
+    for (const retained of retainedObservations) {
+      const residue = nativeExtraObserved.find(({ pluginId, agent }) => pluginId === retained.pluginId && agent === retained.agent);
+      if (residue) {
+        residue.deploymentObservations = retained.deploymentObservations;
+        residue.installedVersion = retained.installedVersion;
+      }
+    }
     const retainedProjectPackages: NonNullable<RecoveryStatus['retainedProjectPackages']> = [];
     for (const entry of candidates) {
       const component = entry.ownedComponent;
@@ -1012,7 +1355,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       const pluginId = component.identity.pluginId!;
       const agent = entry.platform as PlatformName;
       const sourceIdentity = recovery.binding.plugin.sourceIdentity;
-      if (!hasSharedUserPackage(agent)) {
+      if (platformPlacementPolicy(agent).packageLayout !== 'shared-user-package') {
         const location = recovery.binding.scope;
         if (location.kind !== 'project' || location.projectRoot !== context.projectRoot
           || adapters.existing.some((target) => target.pluginId === pluginId && target.agent === agent
@@ -1034,18 +1377,28 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
         delivery: { kind: 'native', platform: agent }, observation: 'unknown', content: 'unknown',
         backend: { retainedPackage: true, ownedComponents: [{ ...component, state: 'present' }] } });
     }
-    const portableConfigBlockers = new Map<string, RecoveryDiagnostic[]>();
     const portableObserved: RecoveryStatus['extraObserved'] = [];
-    for (const entry of portableExtra.targets.filter((item) => !expected(item.pluginId, item.agent))) {
+    const portableResidue = new Map<string, PortableExtraObservation[]>();
+    for (const item of portableExtra.targets) {
+      const sourceId = parsePluginId(item.pluginId).sourceId!;
+      const expectedIdentity = observedPlugins.get(item.pluginId)?.catalogLogicalIdentity
+        ?? (demand.intent.state === 'valid' ? demand.intent.value.sources[sourceId]?.logicalIdentity : undefined);
+      if (expected(item.pluginId, item.agent) && item.logicalIdentity === expectedIdentity) continue;
+      const key = JSON.stringify([item.pluginId, item.agent, item.logicalIdentity]);
+      const group = portableResidue.get(key);
+      if (group) group.push(item);
+      else portableResidue.set(key, [item]);
+    }
+    for (const installed of portableResidue.values()) {
+      const entry = installed[0]!;
       const plugin = observedPlugins.get(entry.pluginId);
-      const key = `${entry.pluginId}\0${entry.agent}`;
       const current = plugin?.catalogLogicalIdentity !== undefined && plugin.catalogLogicalIdentity === entry.logicalIdentity;
+      let blockers: RecoveryDiagnostic[] = [];
       if (current && (!options.planningDetails || options.planningDetails.has(entry.pluginId))
-        && !portableConfigBlockers.has(key) && demand.preferences.state === 'valid'
+        && demand.preferences.state === 'valid'
         && (!options.observationPlugins || options.observationPlugins.has(entry.pluginId)
           || options.observationPlugins.has(parsePluginId(entry.pluginId).pluginName))
         && resolveActiveConfigPlatforms(entry.pluginId, plugin.manifest, demand.preferences).includes(entry.agent)) {
-        let blockers: RecoveryDiagnostic[];
         try {
           const config = await resolveArtifactRenderConfig({ pluginName: plugin.manifest.name, sourceId: plugin.sourceId,
             sourceIdentity: plugin.sourceIdentity, logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest,
@@ -1055,13 +1408,20 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
           options.signal?.throwIfAborted();
           blockers = [configReadDiagnostic(error)];
         }
-        portableConfigBlockers.set(key, blockers.map((blocker) => ({ ...blocker, subject: { pluginId: entry.pluginId, target: entry.agent, scope: options.scope } })));
+        blockers = blockers.map((blocker) => ({ ...blocker, subject: { pluginId: entry.pluginId, target: entry.agent, scope: options.scope } }));
       }
-      const blockers = current ? portableConfigBlockers.get(key) : undefined;
-      portableObserved.push({ pluginId: entry.pluginId, agent: entry.agent, scope: options.scope,
-        delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' },
-        observation: entry.observation, content: entry.content, ...(blockers?.length ? { blockers } : {}),
-        backend: { skill: entry.skill, logicalIdentity: entry.logicalIdentity } });
+      const observation = installed.every((skill) => skill.observation === 'verified') ? 'verified' : 'unknown';
+      const content = installed.some((skill) => skill.content === 'drifted') ? 'drifted'
+        : observation === 'verified' ? 'satisfied' : 'unknown';
+      const target: ScopedObservation = { pluginId: entry.pluginId, agent: entry.agent, scope: options.scope,
+        delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' }, observation, content,
+        blockers, requiredBy: [], execution: 'not-run', backend: { logicalIdentity: entry.logicalIdentity } };
+      const scope = options.scope === 'project' ? { kind: 'project' as const, projectRoot: context.projectRoot! } : { kind: 'user' as const };
+      const sourceIdentity = current ? plugin.sourceIdentity : undefined;
+      await recordPortableEvidence({ cwd: context.executionCwd, env: context.env, signal: options.signal }, scope,
+        { pluginId: entry.pluginId, sourceId: parsePluginId(entry.pluginId).sourceId!, version: current ? plugin.manifest.version : '0.0.0' },
+        target, [], installed, entry.logicalIdentity, sourceIdentity, portableReads);
+      portableObserved.push(target);
     }
     const extraObserved = [...nativeExtraObserved, ...portableObserved];
     const relevantErrors = ownerInventory.errors.filter((error) => {
@@ -1080,11 +1440,36 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
     });
     const result = await statusFromObservations({ ...options, context, demand,
       nativeObservations: options.nativeObservations ?? adapters.observations, extraObserved,
-      portableCoverage: portableExtra.complete, portableInstalled: portableExtra.targets,
+      portableCoverage: portableExtra.complete, portableInstalled: portableExtra.targets, portableReads,
       nativeReadErrors: [
         ...relevantErrors.map(inventoryRecoveryDiagnostic),
         ...adapters.observations.flatMap((entry) => entry.blockers.filter((error) => isNativeReadError(error))),
       ] });
+    const scoped = result.scopedObservations!;
+    const covered = new Set(scoped.map((target) => providerKey(target.agent, target.scope, target.pluginId)));
+    for (const native of adapters.observations) {
+      const id = providerKey(native.platform, options.scope, native.pluginId);
+      if (covered.has(id)) continue;
+      const target: ScopedObservation = { pluginId: native.pluginId, agent: native.platform, scope: options.scope,
+        delivery: { kind: 'native', platform: native.platform }, execution: 'not-run', observation: 'unknown', blockers: [], requiredBy: [] };
+      applyNativeObservation(target, native);
+      scoped.push(target);
+      covered.add(id);
+    }
+    for (const retained of retainedObservations) {
+      const sameSource = !observedPlugins.has(retained.pluginId) || retained.bindings?.every(({ plugin }) =>
+        plugin.sourceIdentity === observedPlugins.get(retained.pluginId)?.sourceIdentity);
+      if (!sameSource) continue;
+      const existing = scoped.find((target) => target.pluginId === retained.pluginId && target.agent === retained.agent);
+      if (!existing) scoped.push(retained);
+      else if (!existing.deploymentObservations?.length) {
+        existing.bindings = retained.bindings;
+        existing.deploymentObservations = retained.deploymentObservations;
+        existing.installedVersion = retained.installedVersion;
+        existing.installedComponentIds = retained.installedComponentIds;
+        existing.installedComponentCount = retained.installedComponentCount;
+      }
+    }
     result.coverage.requestComplete = result.coverage.native && result.coverage.portable;
     result.coverage.native &&= ownerInventory.errors.length === 0;
     // The project scan includes User Intent. Demand accounts for its effect on
@@ -1093,14 +1478,14 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       ? await resolveIntentPath({ ...options, scope: 'user' }) : undefined;
     const targetErrors = relevantErrors.filter((error) => !(userIntentPath && error.kind === 'lifecycleIntentRead'
       && error.recoveryPath === userIntentPath));
-    for (const target of result.inventory?.flatMap((entry) => entry.targetResults) ?? []) {
+    for (const target of scoped) {
       for (const error of targetErrors) {
         const relevance = error.relevance;
         const identity = parsePluginId(target.pluginId);
         if (!relevance.global && (relevance.platform && relevance.platform !== target.agent
           || relevance.sourceId && relevance.sourceId !== identity.sourceId
           || relevance.scope && relevance.scope !== target.scope
-            && !(relevance.scope === 'user' && target.scope === 'project' && ['codex', 'claude', 'copilot'].includes(target.agent))
+            && !(relevance.scope === 'user' && target.scope === 'project' && platformPlacementPolicy(target.agent).packageLayout === 'shared-user-package')
           || relevance.projectLocationKey && relevance.projectLocationKey !== context.projectKey
           || relevance.pluginName && relevance.pluginName !== identity.pluginName
             && !(relevance.componentName && observedPlugins.get(target.pluginId)?.manifest.extensions?.agents?.some((agent) => agent.name === relevance.componentName)))) continue;
@@ -1189,12 +1574,7 @@ export async function readRecoveryStatus(options: ReadRecoveryStatusOptions & {
  * full content report for unrelated roots. Public/final status stays full. */
 export function readRecoveryPlanningStatus(options: ReadRecoveryStatusOptions, snapshot: JointDemandSnapshot,
   selector: string): Promise<RecoveryStatus> {
-  const plan = deriveJointDemand(snapshot);
-  const details = expandStatusPluginSelection(snapshot, plan, [selector]);
-  // Other candidates can move a provider between scopes and therefore still
-  // contribute to the same global desired/actual shared-reference fingerprint.
-  for (const candidate of [...projectSkillCandidates(plan), ...(options.projectSkillProbes ?? [])]) details.add(candidate.pluginId);
-  return readRecoveryStatus({ ...options, planningDetails: details }, snapshot);
+  return readRecoveryStatus({ ...options, planningSelector: selector }, snapshot);
 }
 
 async function readRecoveryStatusWithQueries(options: ReadRecoveryStatusOptions & {
@@ -1231,13 +1611,20 @@ async function checkUndeclaredSelection(options: ReadRecoveryStatusOptions, snap
     }
     for (const selector of selectors) {
       const { sourceId, pluginName } = parsePluginId(selector);
+      const message = 'The selected plugin or its Catalog source could not be confirmed.';
+      const plugin = sourceId ? { pluginId: selector } : {};
+      if (sourceId && !configured.has(sourceId)) {
+        errors.push({ code: 'sourceMissing', message, ...plugin, subject: { ...plugin, sourceId } });
+        continue;
+      }
       const candidates = sourceId ? [sourceId] : [...configured];
-      const code = sourceId && !configured.has(sourceId) ? 'sourceMissing'
-        : candidates.some((id) => !sources.get(id)?.resolution) ? 'sourceActiveUnavailable'
-          : !candidates.some((id) => sources.get(id)?.resolution?.manifest.entries.some((entry) => entry.name === pluginName))
-            ? 'pluginUnavailable' : undefined;
-      if (code) errors.push({ code, message: 'The selected plugin or its Catalog source could not be confirmed.',
-        ...(sourceId ? { pluginId: selector, subject: { pluginId: selector, sourceId } } : {}) });
+      const inactive = candidates.filter((id) => !sources.get(id)?.resolution);
+      if (inactive.length) {
+        errors.push(...inactive.map((id) => ({ code: 'sourceActiveUnavailable', message, ...plugin,
+          subject: { ...plugin, sourceId: id } })));
+      } else if (!candidates.some((id) => sources.get(id)?.resolution?.manifest.entries.some((entry) => entry.name === pluginName))) {
+        errors.push({ code: 'pluginUnavailable', message, ...plugin, ...(sourceId ? { subject: { ...plugin, sourceId } } : {}) });
+      }
     }
   } catch (error) {
     rethrowFatalError(error);
@@ -1247,17 +1634,50 @@ async function checkUndeclaredSelection(options: ReadRecoveryStatusOptions, snap
   return errors;
 }
 
-/** Decide whether a project location can consume the exact User Skills observed this round. */
-function projectSkillCopy(user: RecoveryTarget, project: RecoveryTarget, userAbsent: boolean): ProjectSkillProvider['projectCopy'] {
+/** Bind the exact effective Grok source to the component names and files in its owned publication. */
+function verifiedGrokUserSource(user: DeploymentObservation, projection: NativeProjectionEvidence): ObservedDeployment['grokUserSource'] {
+  const native = user.prerequisites.nativeSources;
+  const scope = native?.grokScopeEvidence;
+  const identity = user.nativeIdentity;
+  if (user.ownership !== 'aw' || user.registration !== 'present' || !user.packageVersion
+    || user.packageIntegrity !== 'intact' || user.nativePackageIntegrity !== 'intact'
+    || !user.packageContentDigest || user.packageContentDigest !== user.nativePackageContentDigest
+    || !identity?.registrationId || native?.observation !== 'complete' || !scope || native.overlaps.includes(identity.packageId)) return;
+  const index = native.sources.findIndex((source) => source.name === identity.packageId && source.scope === 'user'
+    && source.origin === 'native' && source.enabled && source.version === user.packageVersion
+    && path.basename(source.path) === identity.registrationId && path.basename(path.dirname(source.path)) === 'installed-plugins');
+  const source = native.sources[index];
+  if (!source) return;
+  const effective = new Set(source.effectiveComponents);
+  const hasHook = scope.hookOrder.some((row) => row.sourceRoot === source.path);
+  const ownsHook = projection.components.some((component) => component.relativeOutputs.includes('hooks/hooks.json'));
+  if (hasHook !== ownsHook) return;
+  for (const { nativeName, relativeOutputs } of projection.components) {
+    for (const file of relativeOutputs) {
+      if (file.startsWith('skills/') && file.endsWith('/SKILL.md') && !effective.has('skills:' + nativeName)
+        || file.startsWith('agents/') && file.endsWith('.md') && !effective.has('agents:' + path.basename(file, '.md'))
+        || file === '.mcp.json' && !effective.has('mcpServers:' + nativeName)) return;
+    }
+  }
+  const digest = scope.sourceDigests[index];
+  return digest ? { digest, registration: artifactValueDigest([source.path, identity.sourceLocation]) } : undefined;
+}
+
+/** Check the Project slot and, after a User write, its effective provider. */
+function projectSkillCopy(user: ScopedObservation, project: RecoveryTarget, beforeUserRecovery: boolean): ProjectSkillProvider['projectCopy'] {
   const deployments = project.deploymentObservations;
   if (!deployments?.length || project.blockers.length) return 'blocked';
   const userDeployments = user.deploymentObservations ?? [];
+  let copy: ProjectSkillProvider['projectCopy'] = 'absent';
   for (const { after, products } of deployments) {
+    const ownership = projectCopyOwnership(after);
+    if (ownership === 'blocked') return 'blocked';
+    if (ownership === 'owned') copy = 'owned';
     if (!products.every((product) => userDeployments.some((deployment) => deployment.products.some((item) => item.id === product.id)))) return 'blocked';
-    if (!userAbsent && project.agent === 'pi' && !userDeployments.some((deployment) => deployment.after.nativeIdentity
+    if (!beforeUserRecovery && project.agent === 'pi' && !userDeployments.some((deployment) => deployment.after.nativeIdentity
       && piProjectListsUserSkills(after, deployment.after.nativeIdentity.sourceLocation))) return 'blocked';
     if (after.configuration?.activation === 'disabled' || after.configuration?.activation === 'unknown'
-      || after.antigravityLegacyProjectPackage?.state === 'unconfirmed' || after.grokScopeAuthorization === 'denied') return 'blocked';
+      || platformPlacementPolicy(project.agent).projectCopyShadowsUser && after.grokScopeAuthorization !== 'granted') return 'blocked';
     if (after.package === 'present' && after.ownership === 'aw') {
       // A previous input generation can retire if its own published bytes are still intact.
       const staleInput = project.content === 'drifted' && project.reasons?.some((reason) =>
@@ -1266,46 +1686,112 @@ function projectSkillCopy(user: RecoveryTarget, project: RecoveryTarget, userAbs
           'opencodeNativeObservationRequired', INVOCATION_POLICY_NOT_APPLIED].includes(reason.code));
       if (project.content === 'satisfied' || staleInput) continue;
     }
-    if (after.package !== 'absent' || after.ownership !== 'absent') return 'blocked';
+    if (after.package !== 'absent' || (after.packageOwnership ?? after.ownership) !== 'absent') return 'blocked';
     if (project.agent === 'pi') {
       const hiddenSection = after.registration === 'unknown' && after.diagnostics.some((entry) => entry.code === 'piProjectRegistrationNotVisible');
       if ((!hiddenSection && after.registration !== 'absent') || after.configuration?.activation !== 'absent') return 'blocked';
     }
-    if (!userAbsent && project.agent === 'grok') {
+    if (!beforeUserRecovery && platformPlacementPolicy(project.agent).projectCopyShadowsUser) {
       const name = after.nativeIdentity?.packageId;
       const native = after.prerequisites.nativeSources;
-      const sources = native?.sources.filter((source) => source.name === name);
-      const personal = user.deploymentObservations?.flatMap(({ after }) => after.prerequisites.nativeSources?.sources ?? [])
-        .find((source) => source.name === name && source.scope === 'user' && source.enabled && source.origin === 'native');
-      if (after.grokScopeAuthorization !== 'granted' || native?.observation !== 'complete' || !personal || sources?.length !== 1
-        || sources[0]!.scope !== 'user' || !sources[0]!.enabled || sources[0]!.path !== personal.path
-        || !user.installedComponentIds?.every((id) => sources[0]!.effectiveComponents.includes(id.replace(/^skill:/u, 'skills:')))) return 'blocked';
+      const scope = native?.grokScopeEvidence;
+      const index = native?.sources.findIndex((source) => source.name === name && source.scope === 'user'
+        && source.origin === 'native' && source.enabled) ?? -1;
+      if (native?.observation !== 'complete' || !scope || !name || native.overlaps.includes(name) || index < 0
+        || !products.every((product) => userDeployments.some(({ products, grokUserSource }) =>
+          products.some(({ id }) => id === product.id) && grokUserSource
+          && grokUserSource.registration === scope.userRegistrationDigest && grokUserSource.digest === scope.sourceDigests[index]))) return 'blocked';
     }
   }
-  return deployments.some(({ after }) => after.package === 'present' || after.antigravityLegacyProjectPackage?.state === 'owned') ? 'owned' : 'absent';
+  return copy;
 }
 
-function expandStatusPluginSelection(snapshot: JointDemandSnapshot, plan: ReturnType<typeof deriveJointDemand>,
+function expandStatusPluginSelection(snapshot: JointDemandSnapshot, candidates: CandidateBindings,
   selectors: readonly string[]): Set<string> {
   const matches = (id: string) => selectors.some((selector) => selector === id
     || !selector.includes('/') && parsePluginId(id).pluginName === selector);
-  const pluginsForObservation = new Set(plan.placements.filter((item) => matches(item.pluginId)
-    || item.contributions.some((contribution) => matches(contribution.root))).map((item) => item.pluginId));
-  {
-    const plugins = [...new Map([snapshot.user, ...(snapshot.project ? [snapshot.project] : [])]
-      .flatMap((demand) => demand.plugins).map((plugin) => [plugin.pluginId!, plugin])).values()];
-    for (const id of pluginsForObservation) {
-      const plugin = plugins.find((entry) => entry.pluginId === id);
-      if (!plugin) continue;
-      for (const dependency of plugin.manifest.dependencies ?? []) pluginsForObservation.add(`${plugin.sourceId}/${dependency}`);
-      const slots = new Set(plugin.manifest.extensions?.agents?.map((agent) => agent.name) ?? []);
-      for (const candidate of plugins) if (candidate.manifest.extensions?.agents?.some((agent) => slots.has(agent.name))) {
-        pluginsForObservation.add(candidate.pluginId!);
+  const selection = new Set(selectors);
+  const selectedProviders = [...candidates.providers.values()].filter(({ pluginId }) => matches(pluginId)).map(({ key }) => key);
+  const visited = new Set<ProviderKey>();
+  const queue = [...selectedProviders];
+  for (const key of queue) {
+    if (visited.has(key)) continue;
+    visited.add(key);
+    selection.add(candidates.providers.get(key)!.pluginId);
+    for (const edge of candidates.edges.get(key) ?? []) {
+      if (edge.kind === 'bound') queue.push(edge.provider);
+      if (edge.kind === 'inherit-static') queue.push(edge.user, edge.project);
+    }
+  }
+  if (candidates.inheritanceCandidates.length) {
+    // Selecting a dependency still needs evidence for any inheritance choice on a path to it.
+    const incoming = new Map<ProviderKey, Array<{ consumer: ProviderKey; inheritancePluginId?: string }>>();
+    for (const [consumer, edges] of candidates.edges) {
+      for (const edge of edges) {
+        if (edge.kind === 'unbound') continue;
+        const providers = edge.kind === 'bound' ? [edge.provider] : [edge.user, edge.project];
+        const parent = edge.kind === 'bound' ? { consumer } : { consumer, inheritancePluginId: edge.dependencyPluginId };
+        for (const provider of providers) {
+          const parents = incoming.get(provider);
+          if (parents) parents.push(parent);
+          else incoming.set(provider, [parent]);
+        }
+      }
+    }
+    const ancestors = [...selectedProviders];
+    const seen = new Set(ancestors);
+    for (const provider of ancestors) {
+      for (const { consumer, inheritancePluginId } of incoming.get(provider) ?? []) {
+        if (inheritancePluginId) selection.add(inheritancePluginId);
+        if (seen.has(consumer)) continue;
+        seen.add(consumer);
+        ancestors.push(consumer);
       }
     }
   }
-  for (const selector of selectors) pluginsForObservation.add(selector);
-  return pluginsForObservation;
+  const plugins = [...new Map([snapshot.user, ...(snapshot.project ? [snapshot.project] : [])]
+    .flatMap((demand) => demand.plugins).map((plugin) => [plugin.pluginId!, plugin])).values()];
+  const agentNames = new Set(plugins.filter((plugin) => selection.has(plugin.pluginId!))
+    .flatMap((plugin) => (plugin.manifest.extensions?.agents ?? []).map(({ name }) => name)));
+  for (const plugin of plugins) {
+    if (plugin.manifest.extensions?.agents?.some(({ name }) => agentNames.has(name))) selection.add(plugin.pluginId!);
+  }
+  return selection;
+}
+
+function bindingEvidence(target: ScopedObservation): ProviderBindingEvidence {
+  const units = target.deploymentObservations ?? [];
+  const present = units.some(({ after }) => after.package === 'present' || after.nativePackage === 'present'
+    || after.antigravityLegacyProjectPackage !== undefined);
+  const safelyAbsent = units.length > 0 && units.every(({ after }) => after.package === 'absent' && after.ownership === 'absent'
+    && (after.registration === 'absent' || after.registration === 'not-applicable'));
+  return { presence: present ? 'present' : safelyAbsent ? 'safe-absent' : 'unknown',
+    bindings: target.bindings, renderUnits: target.renderUnits,
+    physicalIdentities: units.flatMap(({ after }) => [after.physicalIdentity, after.supplementIdentity]
+      .filter((identity) => identity !== undefined)) };
+}
+
+function observationContributions(graph: BoundProviderGraph) {
+  const contributions = new Map<ProviderKey, NonNullable<RecoveryTarget['contributions']>>();
+  for (const root of graph.roots) {
+    if (!root.ownProvider) continue;
+    const seen = new Set<ProviderKey>();
+    const reachable = new Set([root.ownProvider, ...root.transitiveProviders]);
+    const stack = [{ key: root.ownProvider, path: [root.rootPluginId] }];
+    while (stack.length) {
+      const { key, path } = stack.pop()!;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const entry = { root: root.rootPluginId, scope: root.requirementScope, path };
+      const previous = contributions.get(key);
+      if (previous) previous.push(entry);
+      else contributions.set(key, [entry]);
+      for (const edge of graph.providers.get(key)?.edges ?? []) {
+        if (edge.kind === 'bound' && reachable.has(edge.provider)) stack.push({ key: edge.provider, path: [...path, edge.dependencyPluginId] });
+      }
+    }
+  }
+  return contributions;
 }
 
 async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & {
@@ -1315,16 +1801,28 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   const selectionErrors = await checkUndeclaredSelection(options, snapshot);
   const requestedDemand = options.targets ? { ...snapshot, preferences: snapshot.preferences
     ? { ...snapshot.preferences, targets: [...new Set([...snapshot.preferences.targets, ...options.targets as AgentId[]])] } : null } : snapshot;
-  let globalPlan = deriveJointDemand(snapshot);
-  let plan = requestedDemand === snapshot ? globalPlan : deriveJointDemand(requestedDemand);
+  const candidateBindings = deriveCandidateBindings(requestedDemand);
+  const portableProjectCopies = new Set(candidateBindings.inheritanceCandidates.flatMap(({ directlyDeclared, project }) => {
+    const node = candidateBindings.providers.get(project)!;
+    return directlyDeclared && node.target === 'generic' && node.plugin && hasInheritableSkills(node.plugin)
+      ? [node.pluginId] : [];
+  }));
+  if (options.planningSelector) {
+    const details = expandStatusPluginSelection(requestedDemand, candidateBindings, [options.planningSelector]);
+    for (const candidate of options.projectSkillProbes ?? []) details.add(candidate.pluginId);
+    options = { ...options, planningDetails: details };
+  }
   const matchesPlugin = (id: string): boolean => !options.plugins?.length || options.plugins.some((selector) =>
     selector === id || !selector.includes('/') && parsePluginId(id).pluginName === selector);
   const selected = Boolean(options.plugins?.length || options.targets);
-  const observationPlugins = options.plugins?.length ? expandStatusPluginSelection(snapshot, plan, options.plugins) : undefined;
-  const selectedPlacement = (item: (typeof plan.placements)[number]): boolean =>
+  const observationPlugins = options.plugins?.length ? expandStatusPluginSelection(requestedDemand, candidateBindings, options.plugins) : undefined;
+  const selectedPlacement = (item: { pluginId: string; target: AgentId }): boolean =>
     (!options.targets || options.targets.includes(item.target)) && (!observationPlugins || observationPlugins.has(item.pluginId));
-  const candidates = [...new Map([...projectSkillCandidates(plan), ...(options.projectSkillProbes ?? [])]
-    .filter(selectedPlacement).map((item) => [`${item.pluginId}\0${item.target}`, item])).values()];
+  const observationNodes = [
+    ...[...candidateBindings.providers.values()].map(({ pluginId, target, physicalScope, plugin }) =>
+      ({ pluginId, target, scope: physicalScope, plugin })),
+    ...(options.projectSkillProbes ?? []),
+  ];
   const scopes = [snapshot.user, ...(snapshot.project ? [snapshot.project] : [])];
   // Both scopes use one neutral discovery context; the Project binding keeps
   // its own exact inspection context. Merge in original scope order.
@@ -1336,8 +1834,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   if (scopes.length > 1 && !options.nativeObservations) {
     const knownPluginNames = [...new Set([
       ...scopes.flatMap((demand) => demand.plugins.map((plugin) => plugin.manifest.name)),
-      ...plan.placements.map((item) => item.plugin.manifest.name),
-      ...(options.projectSkillProbes ?? []).map((item) => item.plugin.manifest.name),
+      ...observationNodes.flatMap(({ plugin }) => plugin ? [plugin.manifest.name] : []),
     ])];
     sharedInventoryPromise = measureRecoveryPerformanceStage(options, 'status.inventory', () => inventoryCatalogSourceReferences({
       cwd: snapshot.context.projectRoot ?? options.cwd,
@@ -1350,23 +1847,31 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
     sharedInventoryPromise.catch(() => undefined);
   }
   const observed = await mapInstallReads(scopes, async (demand) => {
-    const nodes = [...plan.placements, ...(options.projectSkillProbes ?? [])].filter((item) => selectedPlacement(item) && (item.scope === demand.scope
-      || demand.scope === 'project' && ['codex', 'claude', 'copilot'].includes(item.target)
-        && item.contributions.some((contribution) => contribution.scope === 'project')));
+    const nodes = observationNodes.filter((item) => selectedPlacement(item) && item.scope === demand.scope && item.plugin
+      && resolveDelivery(item.plugin.manifest, item.target, demand.scope));
+    const preparedGeneric = new Set(nodes.filter(({ target }) => target === 'generic').map(({ pluginId }) => pluginId));
+    const unpreparedGeneric = (demand.roots ?? []).filter(({ pluginId }) =>
+      !preparedGeneric.has(pluginId) && selectedPlacement({ pluginId, target: 'generic' })
+      && candidateBindings.providers.has(providerKey('generic', demand.scope, pluginId)));
     const expanded: DemandSnapshot = { ...demand,
-      plugins: [...new Map([...demand.plugins, ...nodes.map((item) => item.plugin)]
+      plugins: [...new Map([...demand.plugins, ...nodes.map((item) => item.plugin!)]
         .map((plugin) => [plugin.pluginId, plugin])).values()],
       catalogOperationContext: demand.catalogOperationContext ?? snapshot.user.catalogOperationContext
         ?? snapshot.project?.catalogOperationContext,
       userProviders: demand.scope === 'project' ? Object.fromEntries((snapshot.preferences?.targets ?? []).map((target) => [target,
-        plan.placements.filter((item) => item.scope === 'user' && item.target === target
-          && !nodes.some((project) => project.scope === 'project' && project.pluginId === item.pluginId && project.target === item.target)).map((item) => item.pluginId)])) : {},
-      targetRequirements: nodes.map((item) => ({ pluginId: item.pluginId, target: item.target,
-        ...(item.scope === 'user' && demand.scope === 'project' ? { inheritsUserNative: true } : {}) })),
-      roots: demand.roots === null ? null : [...new Map(nodes.map((item) => [item.pluginId, {
-      pluginId: item.pluginId, sourceId: item.plugin.sourceId!, sourceState: 'ready' as const,
-      blockers: [], plugin: item.plugin,
-    }])).values()] };
+        observationNodes.filter((item) => item.scope === 'user' && item.target === target
+          && !(demand.roots ?? []).some((project) => project.pluginId === item.pluginId)).map((item) => item.pluginId)])) : {},
+      targetRequirements: [...nodes.map((item) => ({ pluginId: item.pluginId, target: item.target,
+        ...(demand.scope === 'project' && platformPlacementPolicy(item.target).packageLayout === 'shared-user-package'
+          && !(demand.roots ?? []).some((root) => root.pluginId === item.pluginId)
+          && candidateBindings.providers.has(providerKey(item.target, 'user', item.pluginId)) ? { inheritsUserNative: true } : {}) })),
+        ...unpreparedGeneric.map(({ pluginId }) => ({ pluginId, target: 'generic' as const }))],
+      roots: demand.roots === null ? null : [...new Map<string, DemandRoot>([
+        ...nodes.map((item): [string, DemandRoot] => [item.pluginId, {
+          pluginId: item.pluginId, sourceId: item.plugin!.sourceId!, sourceState: 'ready', blockers: [], plugin: item.plugin!,
+        }]),
+        ...unpreparedGeneric.map((root): [string, DemandRoot] => [root.pluginId, { ...root, blockers: [] }]),
+      ]).values()] };
     try {
       const shared = sharedInventoryPromise ? await sharedInventoryPromise : undefined;
       const ownerInventoryOverride: CatalogSourceReferenceInventory | undefined = shared
@@ -1380,43 +1885,48 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
         : undefined;
       return await readScopedRecoveryStatus({ ...options, onNativeStatus: undefined, scope: demand.scope, statusUserDispatch,
         cwd: snapshot.context.projectRoot ?? options.cwd, observationPlugins, targets: options.targets, demandOverride: expanded,
-        ownerInventoryOverride });
+        ownerInventoryOverride, portableProjectCopies: demand.scope === 'project' ? portableProjectCopies : undefined });
     } finally {
       if (demand.scope === 'user') for (const dispatch of statusUserDispatch?.values() ?? []) dispatch.resolve();
     }
   }, { signal: options.signal });
-  const scopedTargets = observed.flatMap((status) => status.inventory?.flatMap((item) => item.targetResults) ?? []);
-  const skillProviders = candidates.flatMap((candidate): ProjectSkillProvider[] => {
-    const matches = (target: RecoveryTarget) => target.pluginId === candidate.pluginId && target.agent === candidate.target;
-    const user = scopedTargets.find((target) => matches(target) && target.scope === 'user');
-    const project = scopedTargets.find((target) => matches(target) && target.scope === 'project');
-    if (!user || !project) return [];
-    const absent = user.deploymentObservations?.length && user.deploymentObservations.every(({ after }) =>
-      after.package === 'absent' && after.ownership === 'absent' && (after.registration === 'absent' || after.registration === 'not-applicable'));
-    return [{ pluginId: candidate.pluginId, target: candidate.target, sourceIdentity: candidate.plugin.sourceIdentity!,
-      projectCopy: projectSkillCopy(user, project, !!absent), userAbsent: !!absent, userNeedsRepair: !absent && !isInstalledSkillProvider(user) }];
+  const scopedTargets = observed.flatMap((status) => status.scopedObservations ?? []);
+  const byPosition = new Map(scopedTargets.map((target) => [providerKey(target.agent, target.scope, target.pluginId), target]));
+  const providerEvidence = new Map([...byPosition].map(([key, target]) => [key, bindingEvidence(target)]));
+  const phase = options.evidencePhase ?? (options.nativeObservationBatch?.phase === 'unlocked-preview' ? 'review'
+    : options.nativeObservationBatch?.phase === 'locked-execution' ? 'locked-execution' : 'status');
+  const boundGraph = freezeBoundProviderGraph(candidateBindings, providerEvidence, phase);
+  const skillProviders = projectCopyCandidates(candidateBindings).flatMap((candidate): ProjectSkillProvider[] => {
+    const user = byPosition.get(candidate.key);
+    const project = byPosition.get(providerKey(candidate.target, 'project', candidate.pluginId));
+    const sourceIdentity = candidate.plugin?.sourceIdentity;
+    if (!user || !project || !sourceIdentity) return [];
+    // The binding is frozen above. An empty delivery can satisfy that edge,
+    // while the physical absence still rules out implicit static Skill inheritance.
+    const verifiedEmpty = user.content === 'satisfied' && user.observation === 'verified'
+      && !user.blockers.length && (user.capabilityOnlyEmpty || user.intentionalEmpty);
+    const ready = verifiedEmpty || isInstalledSkillProvider(user)
+      && (user.agent !== 'grok' || user.deploymentObservations?.every((unit) => unit.grokUserSource));
+    const userState = ready ? 'ready' : providerEvidence.get(candidate.key)?.presence === 'safe-absent' ? 'absent' : 'needs-repair';
+    return [{ pluginId: user.pluginId, target: user.agent, sourceIdentity,
+      projectCopy: projectSkillCopy(user, project, userState !== 'ready'), userState }];
   });
-  if (skillProviders.length) {
-    globalPlan = deriveJointDemand(snapshot, skillProviders);
-    plan = requestedDemand === snapshot ? globalPlan : deriveJointDemand(requestedDemand, skillProviders);
-  }
-  const allTargets = scopedTargets.flatMap((target) => {
-    const providers = plan.placements.filter((placement) => placement.pluginId === target.pluginId && placement.target === target.agent
-      && (placement.scope === target.scope || target.scope === 'project'
-        && ['codex', 'claude', 'copilot'].includes(target.agent) && placement.scope === 'user'
-        && placement.contributions.some((entry) => entry.scope === 'project')));
-    if (!providers.length) return [];
-    const contributions = providers.flatMap((provider) => provider.contributions
-      .filter((entry) => provider.scope === target.scope || entry.scope === target.scope));
-    return { ...target, contributions: contributions.map((entry) => ({ root: entry.root, scope: entry.scope, path: [...entry.path] })),
-      requiredBy: [...new Set(contributions.map((entry) => entry.root))], providerScope: providers[0]?.scope,
-      relation: contributions.some((entry) => entry.path.length === 1 && entry.scope === target.scope) ? 'root' as const : 'dependency' as const };
+  const contributions = observationContributions(boundGraph);
+  const allTargets = scopedTargets.flatMap((target): RecoveryTarget[] => {
+    const own = providerKey(target.agent, target.scope, target.pluginId);
+    const inherited = providerKey(target.agent, 'user', target.pluginId);
+    const hasScopeSharedPackage = target.scope === 'project' && platformPlacementPolicy(target.agent).packageLayout === 'shared-user-package';
+    const entries = [...(contributions.get(own) ?? []), ...(hasScopeSharedPackage
+      ? (contributions.get(inherited) ?? []).filter((entry) => entry.scope === 'project') : [])];
+    if (!entries.length) return [];
+    return [{ ...target, contributions: entries, requiredBy: [...new Set(entries.map(({ root }) => root))],
+      providerScope: contributions.has(own) ? target.scope : 'user',
+      relation: entries.some(({ path, scope }) => path.length === 1 && scope === target.scope) ? 'root' : 'dependency' }];
   });
   const inventory: RecoveryStatus['inventory'] = scopes.some((demand) => demand.roots !== null) ? [] : null;
-  const expected = new Set(plan.placements.map((item) => `${item.pluginId}\0${item.target}\0${item.scope}`));
   const surplusSkills = scopedTargets.filter((target) => target.scope === 'project'
-    && !expected.has(`${target.pluginId}\0${target.agent}\0project`)
-    && skillProviders.some((provider) => provider.projectCopy === 'owned' && !provider.userAbsent && !provider.userNeedsRepair
+    && !boundGraph.providers.has(providerKey(target.agent, 'project', target.pluginId))
+    && skillProviders.some((provider) => provider.projectCopy === 'owned' && provider.userState !== 'absent'
       && provider.pluginId === target.pluginId && provider.target === target.agent))
     .map((target) => ({ ...target, reasons: [{ code: 'projectSkillDuplicatePending', pluginId: target.pluginId,
       subject: { pluginId: target.pluginId, target: target.agent, scope: target.scope },
@@ -1424,35 +1934,30 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   const visibleInventory: NonNullable<RecoveryStatus['inventory']> = [];
   for (const demand of scopes) for (const root of demand.roots ?? []) {
     const targetResults: RecoveryTarget[] = [];
-    for (const requirement of plan.roots.filter((entry) => entry.scope === demand.scope && entry.pluginId === root.pluginId)) {
-      const placement = plan.placements.find((item) => item.pluginId === root.pluginId && item.target === requirement.target
-        && item.contributions.some((contribution) => contribution.scope === demand.scope && contribution.root === root.pluginId));
-      const target: RecoveryTarget = { pluginId: root.pluginId, agent: requirement.target, scope: demand.scope,
-        requirementScope: demand.scope, providerScope: placement?.scope,
+    for (const requirement of boundGraph.roots.filter((entry) => entry.requirementScope === demand.scope && entry.rootPluginId === root.pluginId)) {
+      const observedOwn = requirement.ownProvider ? byPosition.get(requirement.ownProvider) : undefined;
+      const target: RecoveryTarget = { ...(observedOwn ?? {}), pluginId: root.pluginId, agent: requirement.target, scope: demand.scope,
+        requirementScope: demand.scope, providerScope: requirement.ownProvider ? boundGraph.providers.get(requirement.ownProvider)?.physicalScope : undefined,
         delivery: root.plugin ? resolveDelivery(root.plugin.manifest, requirement.target, demand.scope) ?? null : null,
-        execution: 'not-run', observation: 'unknown', content: 'unknown', requiredBy: [root.pluginId], relation: 'root',
+        execution: 'not-run', observation: observedOwn?.observation ?? 'unknown', content: observedOwn?.content ?? 'unknown',
+        requiredBy: [root.pluginId], relation: 'root',
         ...(root.plugin?.manifest.version ? { expectedVersion: root.plugin.manifest.version } : {}), blockers: [...requirement.blockers] };
       if (requirement.state === 'excluded' || requirement.state === 'unsupported') {
-        target.satisfaction = requirement.state; target.content = 'satisfied'; target.observation = 'verified';
-        if (requirement.reasons?.length) target.reasons = requirement.reasons;
+        target.satisfaction = requirement.state;
+        if (!observedOwn) { target.content = 'satisfied'; target.observation = 'verified'; }
       } else if (requirement.state === 'required') {
-        const providers = requirement.dependencies.map((id) => {
-          const provider = plan.placements.find((item) => item.pluginId === id && item.target === requirement.target
-            && item.contributions.some((contribution) => contribution.scope === demand.scope && contribution.root === root.pluginId));
+        const providers = [...(requirement.ownProvider ? [requirement.ownProvider] : []), ...requirement.transitiveProviders].map((key) => {
+          const provider = boundGraph.providers.get(key);
           if (!provider) return undefined;
-          // These observations check the same physical package and the demand's own effective scope.
-          const scope = hasSharedUserPackage(requirement.target) ? demand.scope : provider.scope;
-          return allTargets.find((item) => item.pluginId === id && item.agent === requirement.target && item.scope === scope);
+          const scope = platformPlacementPolicy(requirement.target).packageLayout === 'shared-user-package' ? demand.scope : provider.physicalScope;
+          return byPosition.get(providerKey(provider.target, scope, provider.pluginId));
         });
         const ownProvider = providers.find((provider) => provider?.pluginId === root.pluginId);
-        if (ownProvider?.installedComponentIds) target.installedComponentIds = ownProvider.installedComponentIds;
-        if (ownProvider?.installedComponentCount !== undefined) target.installedComponentCount = ownProvider.installedComponentCount;
-        if (ownProvider?.installedVersion) target.installedVersion = ownProvider.installedVersion;
         target.blockers.push(...providers.flatMap((item) => item?.blockers ?? []));
         const reasons = providers.flatMap((item) => item?.reasons ?? []);
         if (demand.scope === 'project') {
           for (const copy of surplusSkills) {
-            if (copy.agent !== requirement.target || !requirement.dependencies.includes(copy.pluginId)) continue;
+            if (copy.agent !== requirement.target || !requirement.transitiveProviders.includes(providerKey(copy.agent, 'user', copy.pluginId))) continue;
             reasons.push(...copy.reasons);
           }
         }
@@ -1466,28 +1971,38 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
         if (deployments.length) target.deploymentObservations = [...new Map(deployments.map((item) => [item.bindingId, item])).values()];
         target.content = (['conflict', 'drifted', 'absent', 'unknown'] as const).find((state) => providers.some((item) => (item?.content ?? 'unknown') === state)) ?? 'satisfied';
         target.observation = target.content === 'satisfied' ? 'verified' : target.content === 'absent' ? 'missing' : 'unknown';
-        target.satisfaction = observedSatisfaction(target.content, ownProvider, demand.scope === 'project' && placement?.scope === 'user');
+        target.satisfaction = observedSatisfaction(target.content, ownProvider, demand.scope === 'project' && target.providerScope === 'user');
         target.backend = providers.map((provider) => ({ pluginId: provider?.pluginId, scope: provider?.scope, content: provider?.content, live: provider?.backend }));
-      }
+      } else if (observedOwn) target.blockers.push(...observedOwn.blockers);
       targetResults.push(target);
     }
     visibleInventory.push({ pluginId: root.pluginId, source: root.sourceId, sourceState: root.sourceState,
       blockers: root.blockers.map(diagnostic), targetResults });
   }
-  const extraObserved = [...observed.flatMap((status) => status.extraObserved), ...surplusSkills]
-    .filter((item) => !expected.has(`${item.pluginId}\0${item.agent}\0${item.scope}`));
+  const extraObserved = [...observed.flatMap((status) => status.extraObserved), ...surplusSkills].filter((item) => {
+    const provider = item.agent && boundGraph.providers.get(providerKey(item.agent, item.scope, item.pluginId));
+    if (!provider) return true;
+    if (item.agent !== 'generic') return false;
+    // A shallow Skill scan can find an unselected provider or a previous Catalog's output.
+    const intent = (item.scope === 'user' ? snapshot.user : snapshot.project)?.intent;
+    const sourceId = parsePluginId(item.pluginId).sourceId!;
+    const expectedIdentity = provider.plugin?.catalogLogicalIdentity
+      ?? (intent?.state === 'valid' ? intent.value.sources[sourceId]?.logicalIdentity : undefined);
+    const identity = item.backend && typeof item.backend === 'object' && 'logicalIdentity' in item.backend
+      ? item.backend.logicalIdentity : undefined;
+    return identity === undefined || identity !== expectedIdentity;
+  });
   const targets = visibleInventory.flatMap((item) => item.targetResults);
-  const globalTargets = targets.filter((target) => globalPlan.roots.some((root) => root.pluginId === target.pluginId && root.target === target.agent && root.scope === target.scope));
-  const fullObservation = !selected || globalPlan.placements.every(selectedPlacement);
-  const knownFailure = globalPlan.errors.some((error) => ['targetsNotConfigured', 'dependencyExcluded', 'dependencyContractInvalid', 'targetPlacementConflict', 'projectSkillProviderConflict', 'userSkillProviderNotReady'].includes(error.code))
-    || globalTargets.some((target) => ['absent', 'drifted', 'conflict'].includes(target.content ?? 'unknown')
-      || target.blockers.some((entry) => entry.code === 'awCapabilityUnsupported'));
-  const uncertain = !fullObservation || !globalPlan.complete || globalTargets.some((target) => target.content === 'unknown' || target.blockers.length > 0);
-  const allSatisfied = knownFailure ? false : uncertain ? null : true;
   const nativeCoverage = !selected && observed.every((status) => status.coverage.native);
   const portableCoverage = !selected && observed.every((status) => status.coverage.portable);
-  const errors = [...new Map([...selectionErrors, ...plan.errors.filter((error) => !selected || !error.pluginId
-    || !observationPlugins || observationPlugins.has(error.pluginId)), ...observed.flatMap((status) => status.errors)]
+  // Unsupported root positions stay in the graph for status but have no physical delivery to observe.
+  const unsupportedProviders = new Set(boundGraph.roots.flatMap(({ state, ownProvider }) =>
+    state === 'unsupported' && ownProvider ? [ownProvider] : []));
+  const rootDiagnostics = new Set(boundGraph.roots.flatMap(({ blockers }) => blockers));
+  const requestedRootDiagnostics = new Set(boundGraph.roots.filter(({ rootPluginId, target }) =>
+    matchesPlugin(rootPluginId) && (!options.targets || options.targets.includes(target))).flatMap(({ blockers }) => blockers));
+  const errors = [...new Map([...selectionErrors, ...boundGraph.errors.filter((error) =>
+    !selected || !rootDiagnostics.has(error) || requestedRootDiagnostics.has(error)), ...observed.flatMap((status) => status.errors)]
     .map((error) => [JSON.stringify(error), error])).values()];
   const result: RecoveryStatus = { schemaVersion: 1, kind: 'aw-recovery-status', scope: snapshot.context.context, ok: errors.length === 0,
     intent: { state: scopes.some((demand) => demand.intent.state === 'invalid') ? 'invalid'
@@ -1495,7 +2010,18 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
       : scopes.some((demand) => demand.intent.state === 'unsupported-version') ? 'unsupported-version'
       : scopes.some((demand) => demand.intent.state === 'valid') ? 'valid' : 'absent' },
     selection: { agents: snapshot.preferences?.targets ?? [], origin: snapshot.preferences?.targets.length ? 'preference' : 'none', preferences: snapshot.user.preferences.state },
-    inventory: inventory === null ? null : visibleInventory, extraObserved, observedTargets: allTargets, projectSkillProviders: skillProviders,
+    inventory: inventory === null ? null : visibleInventory, extraObserved, observedTargets: allTargets,
+    scopedObservations: scopedTargets, boundGraph, providerEvidence,
+    requirementsObserved: selected ? [...boundGraph.providers.values()].every((provider) =>
+      unsupportedProviders.has(provider.key) || selectedPlacement(provider) && byPosition.has(provider.key)
+      && (platformPlacementPolicy(provider.target).packageLayout !== 'shared-user-package'
+        || provider.declaredConsumers.every((consumer) => byPosition.has(providerKey(provider.target, consumer.requirementScope, provider.pluginId)))))
+      : nativeCoverage && portableCoverage,
+    declaredRoots: scopes.flatMap((demand) => (demand.roots ?? []).map(({ pluginId }) => ({ pluginId, scope: demand.scope }))),
+    requirementDeclarations: scopes.map(({ scope, intent, roots }) => ({ scope, state: intent.state,
+      roots: roots?.map(({ pluginId }) => pluginId) ?? null })),
+    preferences: snapshot.user.preferences,
+    projectSkillProviders: skillProviders,
     existingTargets: observed.flatMap((status) => status.existingTargets ?? []), ownedTargets: observed.flatMap((status) => status.ownedTargets ?? []),
     retainedProjectPackages: observed.flatMap((status) => status.retainedProjectPackages ?? []),
     coverage: { native: nativeCoverage, portable: portableCoverage, scopes: snapshot.context.scopes,
@@ -1504,7 +2030,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
       pending: targets.filter((target) => target.satisfaction === 'pending').length,
       unconfirmed: targets.filter((target) => target.content === 'unknown').length,
       ready: targets.filter((target) => target.content === 'satisfied').length },
-    allSatisfied, inSync: aggregateConvergence(allSatisfied, extraObserved.length ? 'present' : nativeCoverage && portableCoverage ? 'absent' : 'unknown'), errors };
+    allSatisfied: null, inSync: null, errors };
   if (options.plugins?.length) {
     for (const target of allTargets.filter((target) => matchesPlugin(target.pluginId))) {
       if (visibleInventory.some((entry) => entry.pluginId === target.pluginId)) continue;
@@ -1512,7 +2038,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
         targetResults: allTargets.filter((entry) => entry.pluginId === target.pluginId).map((entry) => ({ ...entry,
           requirementScope: entry.contributions?.[0]?.scope,
           satisfaction: observedSatisfaction(entry.content, entry,
-            entry.scope === 'user' && entry.contributions.some((contribution) => contribution.scope === 'project')) })) });
+            entry.scope === 'user' && entry.contributions?.some((contribution) => contribution.scope === 'project') === true) })) });
     }
   }
   if (selected) {
@@ -1521,15 +2047,16 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
     const requested = result.inventory?.flatMap((entry) => entry.targetResults) ?? [];
     result.coverage.requestComplete = observed.every((status) => status.coverage.requestComplete ?? (status.coverage.native && status.coverage.portable))
       && result.errors.length === 0 && result.inventory !== null
-      && result.inventory.every((entry) => entry.sourceState === 'ready' && entry.blockers.length === 0)
-      && allTargets.every((target) => target.content !== 'unknown'
-        && target.blockers.every((blocker) => blocker.code === 'needs-preparation' && ['absent', 'drifted'].includes(target.content ?? '')))
-      && requested.every((target) => target.content !== 'unknown');
+      && result.inventory.every((entry) => entry.sourceState === 'ready' && entry.blockers.length === 0);
     result.counts = { blocked: requested.filter((target) => target.blockers.length).length,
       pending: requested.filter((target) => target.satisfaction === 'pending').length,
       unconfirmed: requested.filter((target) => target.content === 'unknown').length,
       ready: requested.filter((target) => target.content === 'satisfied').length };
   }
+  const assessed = evaluateObservedStatus(result, { plugins: options.plugins, targets: options.targets as readonly AgentId[] | undefined });
+  if (selected) result.coverage.requestComplete = assessed.requestComplete;
+  result.allSatisfied = assessed.allSatisfied;
+  result.inSync = assessed.inSync;
   await options.onNativeStatus?.(result, snapshot.context.context === 'project' ? snapshot.project! : snapshot.user);
   options.signal?.throwIfAborted();
   return result;

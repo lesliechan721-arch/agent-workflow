@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { describe, expect, it } from 'vitest';
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -18,6 +18,7 @@ import type { CommandResult } from '../../src/output/public-result.js';
 import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
 import { useEmptyGitRepositoryFixture } from '../helpers/git-repository-fixture.js';
 import { createCommandTestTiming } from '../helpers/command-timing.js';
+import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
 
 const createEmptyGitRepository = useEmptyGitRepositoryFixture();
 
@@ -96,13 +97,15 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
       && action.message.includes(JSON.stringify(['plugin', 'install', source, '--trust'])));
     if (manual?.kind !== 'manual') throw new Error('Missing manual Grok install for ' + plugin);
     const retryText = 'aw plugin sync local/' + expectedRoot + ' --context user --target grok';
-    expect(manual.message).toContain(retryText);
-    const provider = result.data.targetResults.find((target) => target.pluginId === 'local/' + plugin && target.target === 'grok');
+    expect(manual.message).not.toContain(retryText);
+    const provider = result.data.nodeResults.find((target) => target.pluginId === 'local/' + plugin && target.target === 'grok');
     const effects = provider?.deploymentReceipts?.flatMap((receipt) => receipt.effects.flatMap((effect) => effect.diagnostics));
     expect(effects).toContainEqual(expect.objectContaining({ code: 'grokNativeInstallRecovery', message: expect.stringContaining(retryText) }));
     if (plugin !== expectedRoot) expect(JSON.stringify(result)).not.toContain('aw plugin sync local/' + plugin + ' ');
     const retries = result.nextActions.flatMap((action) => action.kind === 'command' && action.argv[2] === 'sync' ? [action.argv] : []);
-    expect(retries).toEqual([['aw', 'plugin', 'sync', 'local/' + expectedRoot, '--context', 'user', '--target', 'grok']]);
+    expect(retries, JSON.stringify({ nextActions: result.nextActions,
+      blockers: result.data.rootResults.map(({ summary, blockerCodes, own }) => ({ summary, blockerCodes, alignment: own?.alignment })) }))
+      .toEqual([['aw', 'plugin', 'sync', 'local/' + expectedRoot, '--context', 'user', '--target', 'grok']]);
     expect(result.nextActions.indexOf(manual)).toBeLessThan(result.nextActions.findIndex((action) => action.kind === 'command' && action.argv[2] === 'sync'));
 
     const argv = JSON.parse(manual.message.match(/\["plugin","install",.+?,"--trust"\]/u)![0]) as string[];
@@ -119,6 +122,102 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
 }
 
 describe('Grok native recovery and trust', () => {
+  // Test Value Gate: trust revoked in the host must be resolved in Grok before a Project command can make progress.
+  it('advises restoring Grok Project authorization without a blind sync retry', async () => {
+    const { cwd, env, runner } = await grokTrustFixture({ grokOnly: true });
+    let projectTrusted = true;
+    const root = path.join(cwd, '.grok', 'plugins', 'aw-local-base');
+    const nativeCliRunner = async (invocation: NativeCliInvocation) => {
+      const result = await runner(invocation);
+      if (invocation.args[0] !== 'inspect' || !invocation.cwd || await fs.realpath(invocation.cwd) !== await fs.realpath(cwd)) return result;
+      const inspect = JSON.parse(result.stdout);
+      inspect.projectTrusted = projectTrusted;
+      if (await fs.pathExists(path.join(root, '.grok-plugin', 'plugin.json'))) {
+        inspect.plugins = [{ name: 'base', scope: 'project', path: root, enabled: projectTrusted }];
+        inspect.skills = [{ name: 'base', source: { type: 'plugin', plugin_name: 'base', path: path.join(root, 'skills', 'base', 'SKILL.md') } }];
+      }
+      return { ...result, stdout: JSON.stringify(inspect) };
+    };
+    const cli = (...args: string[]) => runCliEntry(['plugin', ...args, '--context', 'project', '--json'], { cwd, env, nativeCliRunner });
+    const installed = await cli('install', 'local/base', '--scope', 'project', '--target', 'grok', '--yes');
+    expect(installed.exitCode, installed.stdout).toBe(0);
+
+    projectTrusted = false;
+    const denied = await cli('status', 'local/base');
+    expect(denied.exitCode, denied.stdout).toBe(3);
+    expect(denied.parseJsonStdout()).toMatchObject({
+      schemaVersion: 2,
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'grokProjectAuthorizationDenied',
+        subject: { pluginId: 'local/base', target: 'grok', scope: 'project' } })]),
+      nextActions: [{ kind: 'manual', message: expect.stringMatching(/trust|authoriz/iu) }],
+    });
+    projectTrusted = true;
+    const restored = await cli('status', 'local/base');
+    expect(restored.exitCode, restored.stdout).toBe(0);
+    expect(restored.parseJsonStdout()).toMatchObject({
+      data: { inventory: [{ targetResults: [{ summary: 'ready' }] }] }, nextActions: [],
+    });
+  });
+
+  // Test Value Gate: the published AW package and Grok's installed copy can fail independently.
+  it.each(['modified Grok copy', 'missing AW package', 'foreign registration'] as const)('checks the Grok copy with a %s', async (scenario) => {
+    const { cwd, env, aw, trustAndRetry, registered, runner } = await grokTrustFixture({ grokOnly: true });
+    const installed = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
+    expect((await trustAndRetry(installed, 'base', 'base')).status).toBe('success');
+    const registration = registered.get('base')!;
+    const { source, path: copy } = registration;
+    const query = async () => {
+      const result = await runCliEntry(['plugin', 'status', 'local/base', '--context', 'user', '--json'],
+        { cwd, env, nativeCliRunner: runner, interactive: false });
+      const { data, diagnostics } = result.parseJsonStdout<CommandResult<{ inventory: [{ targetResults: [RootTargetStatus] }] }>>();
+      expect(data.inventory, result.stdout).toHaveLength(1);
+      return { target: data.inventory[0].targetResults[0], diagnostics };
+    };
+    const initial = (await query()).target;
+    expect(initial.summary).toBe('ready');
+    const digest = initial.own!.deployments[0]!.nativeCopy!.contentDigest;
+    expect(digest).toMatch(/^sha256:[a-f0-9]{64}$/u);
+
+    if (scenario === 'modified Grok copy') {
+      await fs.appendFile(path.join(copy, 'skills', 'base', 'SKILL.md'), 'Edited in Grok.\n');
+      const { target, diagnostics } = await query();
+      expect(target).toMatchObject({ summary: 'damaged', own: {
+        alignment: { outputHealth: 'damaged' },
+        deployments: [{ package: 'present', integrity: 'intact', nativeCopy: {
+          presence: 'present', integrity: 'corrupted', contentDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
+        } }],
+      } });
+      expect(target.own!.deployments[0]!.nativeCopy!.contentDigest).not.toBe(digest);
+      expect(diagnostics.filter(({ code }) => code === 'nativePackageContentDrift')).toHaveLength(1);
+      expect(target.own!.alignment.issues.filter(({ code }) => code === 'nativePackageContentDrift')).toHaveLength(1);
+    } else if (scenario === 'missing AW package') {
+      await fs.remove(source);
+      const { target } = await query();
+      expect(target).toMatchObject({ own: {
+        alignment: { outputHealth: 'missing' },
+        deployments: [{ package: 'absent', registration: 'present', nativeCopy: {
+          presence: 'present', integrity: 'intact', contentDigest: digest,
+        } }],
+      } });
+    } else {
+      registration.source = path.join(cwd, 'manual-source');
+      const skill = path.join(copy, 'skills', 'base', 'SKILL.md');
+      const content = await fs.readFile(skill);
+      const { target } = await query();
+      expect(target).toMatchObject({ summary: 'blocked', own: { alignment: { outputHealth: 'conflict' } } });
+      const mutations: string[][] = [];
+      const removed = await runCliEntry(['plugin', 'remove', 'local/base', '--scope', 'user', '--context', 'user', '--target', 'grok',
+        '--only', 'outputs', '--force', '--yes', '--json'], { cwd, env, interactive: false, nativeCliRunner: async (invocation) => {
+        const { args } = invocation;
+        if (args[0] === 'plugin' && args[1] !== 'list') mutations.push([...args]);
+        return runner(invocation);
+      } });
+      expect(removed.parseJsonStdout()).toMatchObject({ command: 'plugin.remove', data: { schemaVersion: 3 } });
+      expect(mutations).toEqual([]);
+      expect(await fs.readFile(skill)).toEqual(content);
+    }
+  });
+
   it('writes both permission-only Grok dependencies in one User plan and preserves an untrusted Project', async () => {
     const { cwd, env, aw, runner } = await grokTrustFixture({ permissionOnly: true });
     const host = resolvePlatformConfigRoot('grok', { cwd, env });
@@ -140,30 +239,34 @@ describe('Grok native recovery and trust', () => {
     expect(await readRules()).toEqual(expect.arrayContaining([deny('report shared'), deny('report base')]));
     expect(await readRules()).not.toContainEqual(deny('report bundle'));
     const status = () => runPublicPluginStatus(['local/base'], { cwd, env, context: 'user' }, { nativeCliRunner: runner });
-    const target = (content: string) => expect.objectContaining({ inventory: expect.arrayContaining([expect.objectContaining({
-      pluginId: 'local/base', targetResults: expect.arrayContaining([expect.objectContaining({ pluginId: 'local/base', target: 'grok', scope: 'user', content })]),
-    })]) });
+    const target = (summary: 'ready' | 'action-required' | 'unconfirmed', permissionHealth: 'aligned' | 'output-missing' | 'degraded') =>
+      expect.objectContaining({ inventory: expect.arrayContaining([expect.objectContaining({
+        pluginId: 'local/base', targetResults: expect.arrayContaining([expect.objectContaining({ pluginId: 'local/base', target: 'grok',
+          requirementScope: 'user', summary, own: expect.objectContaining({ alignment: expect.objectContaining({
+            inputMatch: 'current', outputHealth: 'intact', activationHealth: 'not-applicable', permissionHealth,
+          }) }) })]),
+      })]) });
     const config = await fs.readFile(user, 'utf8');
     await fs.writeFile(user, '# User note\n' + config);
-    expect((await status()).data).toEqual(target('satisfied'));
+    expect((await status()).data).toEqual(target('ready', 'aligned'));
     const removedRule = config.replace('"report base"', '"personal rule"');
     await fs.writeFile(user, removedRule);
     const drift = await status();
-    expect(drift.data).toEqual(target('drifted'));
+    expect(drift.data).toEqual(target('action-required', 'output-missing'));
     expect(drift.diagnostics).toContainEqual(expect.objectContaining({ code: 'componentOutputMissing',
       detail: expect.objectContaining({ path: user }) }));
     expect(drift.nextActions).toContainEqual(expect.objectContaining({ kind: 'command',
       argv: ['aw', 'plugin', 'sync', 'local/base', '--context', 'user', '--target', 'grok'] }));
     expect(await fs.readFile(user, 'utf8')).toBe(removedRule);
     await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'user', '--target', 'grok']);
-    expect((await status()).data).toEqual(target('satisfied'));
+    expect((await status()).data).toEqual(target('ready', 'aligned'));
     expect(await readRules()).toEqual(expect.arrayContaining([deny('report base'), deny('personal rule')]));
     const ownershipDir = path.join(env.AW_HOME!, 'platforms/grok/permission-ownership');
     const record = path.join(ownershipDir, (await fs.readdir(ownershipDir))[0]!);
     const saved = await fs.readFile(record);
     await fs.writeFile(record, '{');
     const unconfirmed = await status();
-    expect(unconfirmed.data).toEqual(target('unknown'));
+    expect(unconfirmed.data).toEqual(target('unconfirmed', 'degraded'));
     expect(unconfirmed.diagnostics).toContainEqual(expect.objectContaining({ code: 'permissionOwnershipDegraded' }));
     expect(await fs.readFile(record, 'utf8')).toBe('{');
     await fs.writeFile(record, saved);
@@ -262,7 +365,7 @@ describe('Grok native recovery and trust', () => {
   // Grok reports just the winning package of each name in the project. The
   // first publication can hide its exact User provider while other writes stay observable.
   it.for(['unchanged', 'owned hook', 'foreign hook', 'reordered hooks', 'unmapped User hook', 'foreign registration',
-    'edited User source', 'edited User copy', 'edited Project copy', 'reordered sources'] as const)(
+    'edited User source', 'edited User copy', 'edited User copy owner marker', 'edited Project copy', 'reordered sources'] as const)(
     'rechecks a hidden Grok User provider with %s', async (change, test) => {
       // Keep the original deadline. Hosted slow runners need phase evidence
       // to distinguish fixture/trust setup from the guarded Project writes.
@@ -281,8 +384,8 @@ describe('Grok native recovery and trust', () => {
       const secondProject = path.join(projectRoot, 'aw-local-bundle');
       const original = await fs.readFile(path.join(base.path, 'skills/base/SKILL.md'), 'utf8');
       if (change === 'foreign registration') base.source = path.join(cwd, 'third-party-source');
-      const editedRoot = change === 'edited User source' ? base.source : change === 'edited User copy' ? base.path : firstProject;
-      const edited = path.join(editedRoot, 'skills/base/SKILL.md');
+      const editedRoot = change === 'edited User source' ? base.source : change.startsWith('edited User copy') ? base.path : firstProject;
+      const edited = path.join(editedRoot, change === 'edited User copy owner marker' ? '.agent-workflows-owner.json' : 'skills/base/SKILL.md');
       let firstCompleted = false;
       let injected = false;
       const nativeCliRunner = async (invocation: NativeCliInvocation) => {
@@ -338,8 +441,9 @@ describe('Grok native recovery and trust', () => {
     const { aw, env, trustAndRetry } = await grokTrustFixture();
     const first = await aw(['aw', 'plugin', 'install', 'local/bundle', '--scope', 'user']);
     expect(first.status, JSON.stringify(first.diagnostics)).toBe('partial');
-    expect(first.data).toMatchObject({ requirements: { roots: ['local/bundle'] }, targetResults: expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'local/bundle', target: 'generic', execution: 'applied', content: 'satisfied' }),
+    expect(first.data).toMatchObject({ requirements: { roots: ['local/bundle'] }, nodeResults: expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'local/bundle', target: 'generic', execution: 'applied',
+        postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
       expect.objectContaining({ pluginId: 'local/base', target: 'grok', blockerCodes: expect.arrayContaining(['nativeTrustRequired']) }),
     ]) });
     const sibling = path.join(env.HOME!, '.agents', 'skills', 'bundle', 'SKILL.md');
@@ -351,8 +455,10 @@ describe('Grok native recovery and trust', () => {
     expect(root.status, JSON.stringify(root.diagnostics)).toBe('partial');
     const completed = await trustAndRetry(root, 'bundle', 'bundle');
     expect(completed.status, JSON.stringify(completed.diagnostics)).toBe('success');
-    expect(completed.data).toMatchObject({ remainingTargets: [], targetResults: expect.arrayContaining(['base', 'bundle'].map((name) =>
-      expect.objectContaining({ pluginId: 'local/' + name, target: 'grok', observation: 'verified', content: 'satisfied' }))) });
+    expect(completed.data).toMatchObject({ remainingTargets: [], nodeResults: expect.arrayContaining(['base', 'bundle'].map((name) =>
+      expect.objectContaining({ pluginId: 'local/' + name, target: 'grok',
+        postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
+      }))) });
     expect(await fs.readFile(sibling)).toEqual(before);
     expect((await fs.stat(sibling)).mtimeMs).toBe(stamp);
   });
@@ -364,7 +470,7 @@ describe('Grok native recovery and trust', () => {
     const result = await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'project', '--target', 'grok']);
     expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
     expect(await fs.readFile(projectScript, 'utf8')).toBe('attempted');
-    expect(result.data.targetResults.find((target) => target.scope === 'project')).toMatchObject({
+    expect(result.data.nodeResults.find((target) => target.scope === 'project')).toMatchObject({
       pluginId: 'local/base', target: 'grok', execution: 'failed', blockerCodes: expect.arrayContaining(['preApplyFailed']),
     });
     expect(result.data.remainingTargets).toEqual(expect.arrayContaining(['user', 'project'].map((scope) =>
@@ -374,9 +480,60 @@ describe('Grok native recovery and trust', () => {
     expect(source).toBeTruthy();
     const trust = result.nextActions.find((action) => action.kind === 'manual'
       && action.message.includes(JSON.stringify(['plugin', 'install', source, '--trust'])));
-    expect(trust).toMatchObject({ message: expect.stringContaining('aw plugin sync local/base --context project --target grok') });
+    expect(trust).toBeDefined();
+    expect(trust && trust.kind === 'manual' && trust.message).not.toContain('aw plugin sync local/base --context project --target grok');
     expect(result.nextActions.flatMap((action) => action.kind === 'command' && action.argv[2] === 'sync' ? [action.argv] : []))
       .toEqual([['aw', 'plugin', 'sync', 'local/base', '--context', 'project', '--target', 'grok']]);
   });
 
 });
+
+// Project Grok inspect exposes exactly one copy per name. Read back the visible
+// source after retiring the reviewed Project copy, before releasing its consumer.
+it.each([true, false])('verifies the newly visible User Skill after Grok Project retirement (trusted=%s)', async (trusted) => {
+  const { cwd, env, runner, registered, aw, trustAndRetry } = await grokTrustFixture({ grokOnly: true });
+  const root = path.join(cwd, '.grok', 'plugins');
+  const old = path.join(root, 'aw-local-base');
+  let replacing = false;
+  let postchecks = 0;
+  const nativeCliRunner = async (invocation: NativeCliInvocation) => {
+    const response = await runner(invocation);
+    if (invocation.args[0] !== 'inspect') return response;
+    const snapshot = JSON.parse(response.stdout);
+    const project = invocation.cwd === cwd;
+    const sources = new Map(snapshot.plugins.map((entry: { name: string; scope: string; path: string; enabled: boolean }) =>
+      [entry.name, entry] as const)) as Map<string, { name: string; scope: string; path: string; enabled: boolean }>;
+    if (project) for (const name of ['base', 'bundle']) {
+      const directory = path.join(root, 'aw-local-' + name);
+      if (await fs.pathExists(path.join(directory, '.grok-plugin', 'plugin.json'))) {
+        sources.set(name, { name, scope: 'project', path: directory, enabled: true });
+      }
+    }
+    if (project && replacing && sources.get('base')?.scope === 'user') {
+      postchecks++;
+      snapshot.projectTrusted = trusted;
+    }
+    snapshot.plugins = [...sources.values()];
+    snapshot.skills = snapshot.plugins.map((entry: { name: string; path: string }) => ({ name: entry.name,
+      source: { type: 'plugin', plugin_name: entry.name, path: path.join(entry.path, 'skills', entry.name, 'SKILL.md') } }));
+    return { ...response, stdout: JSON.stringify(snapshot) };
+  };
+  const project = { cwd, env, cliVersion: '1.0.0', scope: 'project' as const, context: 'project' as const, targets: ['grok'], yes: true };
+  const initial = await runRecovery('install', ['local/bundle'], project, { nativeCliRunner });
+  expect(initial.ok, JSON.stringify(initial.errors)).toBe(true);
+  expect(await fs.pathExists(old)).toBe(true);
+  const awaitingTrust = await aw(['aw', 'plugin', 'install', 'local/base', '--scope', 'user', '--target', 'grok']);
+  await trustAndRetry(awaitingTrust, 'base', 'base');
+  replacing = true;
+  const refreshed = await runRecovery('reinstall', ['local/bundle'], project, { nativeCliRunner });
+  expect(await fs.pathExists(old), JSON.stringify(refreshed.errors)).toBe(false);
+  expect(postchecks).toBeGreaterThan(0);
+  expect(await fs.pathExists(path.join(registered.get('base')!.path, 'skills', 'base', 'SKILL.md'))).toBe(true);
+  const consumer = refreshed.targetResults.find((target) => target.pluginId === 'local/bundle' && target.scope === 'project');
+  if (trusted) expect(refreshed.ok, JSON.stringify(refreshed.errors)).toBe(true);
+  else {
+    expect(refreshed.ok).toBe(false);
+    expect(consumer?.blockers.length).toBeGreaterThan(0);
+    expect(consumer?.execution).toBe('not-run');
+  }
+}, 30_000);

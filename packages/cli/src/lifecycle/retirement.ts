@@ -1,11 +1,13 @@
+import { planCatalogRetirement, type ActionGraph } from './action-planner.js';
 import { describeNativeToolClosure } from '../utils/native-tool-review.js';
 import type { Scope } from '../types.js';
 import type { CliPrompt } from '../commands/runtime.js';
 import { operationPlanNativeToolChanges, type OperationPlan } from '../commands/operation-plan.js';
 import {
-  executeRemovedPluginOutputCleanup, hasRebuildMutation, inspectRemovedPluginCleanup,
+  executeRemovedPluginOutputCleanup, inspectRemovedPluginCleanup,
   type RebuildCommandRuntime, type RemovedPluginCleanupTarget, type RemovedPluginCleanupPreparation,
 } from '../commands/rebuild-command.js';
+import { hasRebuildMutation } from '../commands/rebuild-result.js';
 import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner } from '../utils/native-cli.js';
 import { inventoryCatalogSourceReferences, type CatalogSourceReferenceInventory } from '../utils/catalog-source-references.js';
 import { hasSharedUserPackage } from '../platforms/layout.js';
@@ -17,10 +19,11 @@ import { observeIntent, removeRoot } from '../intent/intent-store.js';
 import { observePreferences, writePreferences, selectAgents } from '../intent/deployment-preferences.js';
 import { assertNeutralAncestorChain, createScopeContext, type ScopeContext } from '../intent/scope-context.js';
 import { inspectPortableResidue, type PortableResidue } from '../portable/recovery.js';
-import type { RecoveryReceipt, RecoveryTarget } from './receipt.js';
+import type { RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
 import { disposePreparedPlatformRebuildSession } from '../commands/rebuild-integration.js';
 import { piProjectRemovalConfirmed } from '../platforms/lifecycle-native.js';
 import { hasSharedNativeRetirementEffect } from '../platforms/lifecycle.js';
+import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 
 export interface RetireOptions {
   signal?: AbortSignal;
@@ -48,6 +51,7 @@ export interface RetirePlan {
   preferenceEvidence: string;
   changes: string[];
   warnings: string[];
+  actionGraph: ActionGraph;
   operationPlan?: OperationPlan;
   runtime: RebuildCommandRuntime;
 }
@@ -111,7 +115,7 @@ function retainUnobservedNativeTargets(receipt: RecoveryReceipt, inventory: Cata
     }
   }
 }
-function finish(receipt: RecoveryReceipt, options: RetireOptions, portable: PortableResidue,
+function finish(receipt: RecoveryReceipt, options: RetireOptions,
   configDeletionCompleted = false): RecoveryReceipt {
   receipt.requestedTargets = receipt.targetResults.map(({ pluginId, agent, scope, delivery }) =>
     ({ pluginId, agent, scope, delivery }));
@@ -124,24 +128,9 @@ function finish(receipt: RecoveryReceipt, options: RetireOptions, portable: Port
       pluginId: `${result.producer.sourceId}/${result.producer.pluginName}` }))
       : [diagnostic('managedCommandRecoveryFailed')])];
   receipt.ok = !receipt.blockers.length && !receipt.remainingTargets.length && !commandFailures.length;
-  const agents = [...new Set(receipt.remainingTargets.map((target) => target.agent))];
-  const activeUnavailable = receipt.blockers.some(({ code }) => code === 'removedPluginActiveUnavailable');
-  const retireRetry = !activeUnavailable && agents.some((agent) => agent !== 'generic')
-    ? `aw plugin remove ${options.selector} --scope ${options.scope}` : undefined;
-  const offlineAgents = activeUnavailable ? agents : agents.filter((agent) => agent === 'generic');
-  const offlineRetry = offlineAgents.length ? `aw plugin remove ${options.selector} --only outputs --scope ${options.scope}`
-    + offlineAgents.map((agent) => ` --target ${agent}`).join('') : undefined;
   if (!receipt.ok && options.deleteConfig && !configDeletionCompleted) receipt.retirementConfigDeletionPending = true;
   else delete receipt.retirementConfigDeletionPending;
-  receipt.recoveryActions = [...new Set([
-    ...(receipt.commandResults ?? []).flatMap((result) => result.recoveryActions),
-    ...(!receipt.ok ? [...portable.targets.map((entry) =>
-      `请检查并备份 Portable 目录 ${entry.physicalPath}；核验共享读取和归属后自行移开，AW 不自动删除。`),
-    ...(retireRetry ? [retireRetry] : []),
-    ...(offlineRetry ? [offlineRetry] : []),
-    ...(receipt.retirementConfigDeletionPending
-      ? ['Review the remaining user-wide plugin configuration before requesting a new removal with --delete-config.'] : [])] : []),
-  ])];
+  receipt.recoveryActions = formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt));
   return receipt;
 }
 
@@ -204,15 +193,21 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
       const delivery = agent === 'generic' ? { kind: 'agent-skills' as const, provider: 'aw' as const, agentId: 'generic' as const }
         : { kind: 'native' as const, platform: agent };
       const portableUnknown = portable.unknownAgents?.some((item) => item === agent) ?? portable.state === 'unknown';
-      const hasPortable = agent === 'generic' && (portableUnknown || portable.targets.some((target) => target.agent === agent));
+      const portableTargets = portable.targets.filter((entry) => entry.agent === agent);
+      const hasPortable = agent === 'generic' && (portableUnknown || portableTargets.length > 0);
       const hasNative = delivery.kind === 'native' && removed?.evidence.some((entry) => entry.platform === delivery.platform);
       return { pluginId: options.selector, agent, scope: options.scope, delivery,
         execution: 'not-run', observation: 'unknown', content: hasPortable || hasNative ? 'unknown' : 'absent',
         blockers: hasPortable ? [diagnostic(portableUnknown
           ? 'portableObservationFailed' : 'backend-action-unsupported')] : [], requiredBy: [options.selector],
+        reasons: portableTargets.map(({ physicalPath }) => ({
+          code: 'portableRetirementOutputRetained',
+          message: 'Inspect the retained Portable output and verify its ownership.',
+          detail: { reasonCode: 'portableRetirementOutputRetained', path: physicalPath },
+        })),
         relation: 'residue', backend: { native: safeRemovedEvidence(removed?.evidence.find((entry) =>
           entry.platform === (delivery.kind === 'native' ? delivery.platform : undefined))),
-          portable: portable.targets.filter((entry) => entry.agent === agent) } };
+          portable: portableTargets } };
     });
     const roots = intent.state === 'valid' ? intent.value.roots.map((root) => root.pluginId)
       : intent.state === 'absent' ? [] : null;
@@ -265,7 +260,8 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
         ...action.recoveryActions);
     }
     const { signal: _signal, ...executionOptions } = options;
-    return { options: executionOptions, context, evidence: removed, portable, receipt: finish(receipt, options, portable),
+    return { options: executionOptions, context, evidence: removed, portable, receipt: finish(receipt, options),
+      actionGraph: planCatalogRetirement(preview?.operationPlan, receipt.targetResults),
       intentEvidence: evidence(intent), preferenceEvidence: evidence(preferences), plannedImpact, changes,
       ...(preview?.operationPlan ? { operationPlan: preview.operationPlan } : {}),
       warnings: [...(preview?.operationPlan?.warnings ?? []),
@@ -286,10 +282,10 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
       }
     }
     if (plan.changes.length === 0 && plan.portable.state === 'absent'
-      && plan.receipt.blockers.length === 0) return finish(receipt, plan.options, plan.portable);
+      && plan.receipt.blockers.length === 0) return finish(receipt, plan.options);
     if (execution.yes !== true && plan.options.yes !== true) {
       receipt.blockers.push(diagnostic('operationReviewRequired'));
-      return finish(receipt, plan.options, plan.portable);
+      return finish(receipt, plan.options);
     }
     const freshContext = await createScopeContext({ scope: plan.options.scope,
       cwd: plan.context.callerCwd, env: plan.context.env });
@@ -303,7 +299,7 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
         .then((value) => value === plan.context.executionCwd, () => false);
     if (!environmentStable || !executionCwdStable) {
       receipt.blockers.push(diagnostic('operationReviewStale'));
-      return finish(receipt, plan.options, plan.portable);
+      return finish(receipt, plan.options);
     }
     return await withAwHomeMutationLock({ env: plan.context.env, token: runtime.awHomeMutationToken,
     onContention: (status) => {
@@ -311,13 +307,13 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
     },
       action: async (token) => {
         if (receipt.blockers.some((entry) => blocksStrongRetirement(entry.code, plan.options.deleteConfig === true))) {
-          return finish(receipt, plan.options, plan.portable);
+          return finish(receipt, plan.options);
         }
         const location = { scope: plan.options.scope, cwd: plan.context.executionCwd, env: plan.context.env, token };
         const [intent, preferences] = await Promise.all([observeIntent(location), observePreferences(location)]);
         if (evidence(intent) !== plan.intentEvidence || evidence(preferences) !== plan.preferenceEvidence) {
           receipt.blockers.push(diagnostic('operationReviewStale'));
-          return finish(receipt, plan.options, plan.portable);
+          return finish(receipt, plan.options);
         }
         const inventory = await (runtime.inventoryCatalogSourceReferences ?? inventoryCatalogSourceReferences)({
           cwd: plan.context.executionCwd, env: plan.context.env, scope: plan.options.scope,
@@ -335,26 +331,28 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
           || JSON.stringify(current.configTargets) !== JSON.stringify(plan.evidence.configTargets)
           || JSON.stringify(current.evidence) !== JSON.stringify(plan.evidence.evidence)) {
           receipt.blockers.push(diagnostic('operationReviewStale'));
-          return finish(receipt, plan.options, plan.portable);
+          return finish(receipt, plan.options);
         }
         const portable = await inspectPortableResidue({ scope: plan.options.scope, context: plan.context,
           selector: plan.options.selector, env: plan.context.env, agents: plan.options.targets === undefined
             ? undefined : plan.receipt.selection.agents.filter((agent): agent is 'generic' => agent === 'generic') }).catch(() => undefined);
         if (!portable || JSON.stringify(portable) !== JSON.stringify(plan.portable)) {
           receipt.blockers.push(diagnostic('operationReviewStale'));
-          return finish(receipt, plan.options, plan.portable);
+          return finish(receipt, plan.options);
         }
+        const selectedTargets = plan.actionGraph.nodes.flatMap((node) =>
+          node.kind === 'unit-mutation' && node.action === 'retire' && node.subject.target !== 'generic'
+            ? [{ pluginId: node.subject.pluginId, platform: node.subject.target, scope: node.subject.scope }] : []);
         if (plan.operationPlan) {
           try {
             await executeRemovedPluginOutputCleanup({ target: current,
-              selectedTargets: receipt.targetResults.flatMap((target) => target.delivery?.kind === 'native' && !target.blockers.length
-                ? [{ pluginId: target.pluginId, platform: target.delivery.platform, scope: target.scope }] : []),
+              selectedTargets,
               context: plan.context, runtime: { ...runtime, awHomeMutationToken: token,
                 previewOperationPlan: true, expectedPlanFingerprint: plan.operationPlan.planFingerprint } });
           } catch (error) {
             const code = codeOf(error, 'nativeRetireFailed');
             receipt.blockers.push(diagnostic(code === 'operationPlanStale' ? 'operationReviewStale' : code));
-            return finish(receipt, plan.options, plan.portable);
+            return finish(receipt, plan.options);
           }
         }
         const refreshIntent = async () => {
@@ -385,12 +383,10 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
         } catch (error) {
           receipt.blockers.push(diagnostic(codeOf(error, 'retireConfigurationFailed')));
           await refreshIntent();
-          return finish(receipt, plan.options, plan.portable);
+          return finish(receipt, plan.options);
         }
         await refreshIntent();
         if (plan.evidence) {
-          const selectedTargets = receipt.targetResults.flatMap((target) => target.delivery?.kind === 'native' && !target.blockers.length
-            ? [{ pluginId: target.pluginId, platform: target.delivery.platform, scope: target.scope }] : []);
           if (selectedTargets.length || plan.operationPlan?.actions.some((action) =>
             action.kind === 'retainManagedCommandPackage')) {
             try {
@@ -494,7 +490,7 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
           target.blockers.some((entry) => entry.code === 'portableObservationFailed'))) {
           receipt.blockers.push(diagnostic('portableObservationFailed'));
         }
-        return finish(receipt, plan.options, plan.portable, configDeletionCompleted);
+        return finish(receipt, plan.options, configDeletionCompleted);
       } });
   } finally { await plan.context.dispose(); }
 }
@@ -507,7 +503,7 @@ export async function runRetire(options: RetireOptions, runtime: RebuildCommandR
     if (response.cancelled || response.value !== true) {
       plan.receipt.blockers.push(diagnostic('operationCancelled'));
       await plan.context.dispose();
-      return finish(plan.receipt, plan.options, plan.portable);
+      return finish(plan.receipt, plan.options);
     }
     return executeRetire(plan, { yes: true });
   }

@@ -82,8 +82,14 @@ export async function qualifyProjectDependencies(ctx, report) {
   const project = await install(root, 'project');
   const rootTarget = targetOf(project, ctx, root);
   assert.equal(rootTarget.execution, 'applied');
-  const providerRows = project.data.targetResults.filter(row => [content, skills].includes(row.pluginId));
-  for (const row of providerRows) assert.equal(row.providerScope, 'user', `${row.pluginId}: redundant Project dependency`);
+  const projectRoot = project.data.rootResults.find(row => row.pluginId === root && row.target === ctx.platform && row.requirementScope === 'project');
+  const providersById = new Map(projectRoot.dependencies.map(row => [row.pluginId, row]));
+  const providerRows = [content, skills].map(id => {
+    const row = providersById.get(id);
+    assert.equal(row?.kind, 'bound', id + ': missing bound dependency');
+    assert.equal(row.providerScope, 'user', id + ': redundant Project dependency');
+    return row;
+  });
   const expectedNames = ['develop-aw', 'publish-aw-catalog'];
   if (ctx.platform === 'antigravity') assert.equal(nativePackage(rootTarget), path.join(ctx.project, '.agents/plugins/aw-development-toolkit'));
   const rootFiles = [];
@@ -103,15 +109,15 @@ export async function qualifyProjectDependencies(ctx, report) {
 
   const status = await ctx.aw(['plugin', 'status', '--context', 'project']);
   checkSettled(status);
-  assert.equal(targetOf(status, ctx, root).content, 'satisfied');
+  assert.equal(targetOf(status, ctx, root).summary, 'ready');
   const sync = await ctx.aw(['plugin', 'sync', root, '--context', 'project', '--target', ctx.platform, '--yes']);
   assert.deepEqual(sync.data.remainingTargets, []);
   assert.equal(targetOf(sync, ctx, root).execution, 'no-op');
-  assert(sync.data.targetResults.every(row => row.execution === 'no-op'), 'A second sync must leave the installation in place.');
+  assert(sync.data.nodeResults.every(row => row.execution === 'no-op'), 'A second sync must leave the installation in place.');
   for (const file of personalFiles) assert.equal(sha256(await fs.readFile(path.join(ctx.root, file.path))), file.sha256);
   report.inheritance = { userRoot: skills, projectRoot: root, personalFiles, projectFiles, rootFiles,
     providers: providerRows.map(({ pluginId, providerScope }) => ({ pluginId, providerScope })),
-    inSync: status.data.inSync, sync: sync.data.targetResults.map(({ pluginId, execution }) => ({ pluginId, execution })) };
+    inSync: status.data.inSync, sync: sync.data.nodeResults.map(({ pluginId, execution }) => ({ pluginId, execution })) };
   if (grokPersonal) {
     // A Project publication hides the matching User source. Retirement reveals it again.
     const explicit = await ctx.aw(['plugin', 'install', content, skills, '--scope', 'project', '--context', 'project', '--target', 'grok', '--yes']);
@@ -182,7 +188,7 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
     assert.equal(rejected.exitCode, 3);
     assert.equal(rejected.value.status, 'blocked');
     assert.deepEqual(rejected.value.data.requirements, { state: 'absent', roots: [] });
-    assert.deepEqual(rejected.value.data.targetResults, []);
+    assert.deepEqual(rejected.value.data.nodeResults, []);
     const diagnostics = rejected.value.diagnostics.map(item => item.code);
     assert(diagnostics.includes('sourceUnavailable'));
     const historical = resolveFrozenPublicAwPackage(process.env.AW_QUALIFICATION_FROZEN_CLI_ROOT);
@@ -191,9 +197,11 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
     report.catalog.candidateInstall = { status: rejected.value.status, exitCode: rejected.exitCode, diagnostics };
   }
   const installation = await baseline(request);
+  // This baseline explicitly executes a released CLI against the frozen catalog.
+  const installNodes = frozen ? installation.value.data.targetResults : installation.value.data.nodeResults;
   const expectsFrozenFailure = frozen && ctx.platform !== 'codex';
   report.install = { exitCode: installation.exitCode, ...(installation.failure && !expectsFrozenFailure ? installation.failure.awReceipt : {
-    status: installation.value.status, targets: installation.value.data.targetResults?.map(target => ({ pluginId: target.pluginId,
+    status: installation.value.status, targets: installNodes?.map(target => ({ pluginId: target.pluginId,
       execution: target.execution, blockerCodes: target.blockerCodes, gaps: target.componentGaps,
       plans: (target.deploymentPlans ?? []).map(plan => ({
         expected: plan.expected, actual: target.deploymentReceipts?.find(r => r.bindingId === plan.bindingId)?.after.components })) })),
@@ -202,7 +210,11 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
   if (!expectsFrozenFailure) {
     assert.equal(installation.exitCode, 0, 'Shipped role plugin installation failed.');
     assert.equal(observation.exitCode, 0, 'Shipped role plugin status failed.');
-    checkSettled(observation.value);
+    if (frozen) {
+      assert.equal(observation.value.data.inSync, true);
+      assert.equal(observation.value.data.allSatisfied, true);
+      assert.equal(observation.value.data.counts.pending, 0);
+    } else checkSettled(observation.value);
   } else {
     assert.equal(metadata.release.state, 'published');
     assert.equal(installation.exitCode, 4, 'The frozen scheduling Skill reports a genuine unmet dependency.');
@@ -210,14 +222,16 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
     assert(installation.value.diagnostics.some(item => item.code === 'platformComponentsUnmet' && item.severity === 'error'));
     assert(installation.value.data.remainingTargets.length > 0);
   }
-  report.readOnlyStatus = { exitCode: observation.exitCode, status: observation.value.status, counts: observation.value.data.counts,
+  report.readOnlyStatus = { exitCode: observation.exitCode, status: observation.value.status, ...(frozen ? { counts: observation.value.data.counts } : { targetCounts: observation.value.data.targetCounts, rootCounts: observation.value.data.rootCounts }),
     inSync: observation.value.data.inSync, allSatisfied: observation.value.data.allSatisfied };
   const status = observation.value;
   for (const [plugin, roles] of Object.entries(roleSkills)) {
     const entry = metadata.entries.find(entry => entry.name === plugin);
     const id = catalogId + '/' + plugin;
-    const target = targetOf(status, ctx, id, frozen);
-    const installedTarget = targetOf(installation.value, ctx, id, frozen);
+    const matchesScope = row => row.pluginId === id && row.target === ctx.platform && row.scope === ctx.scope;
+    const target = frozen ? status.data.inventory.flatMap(item => item.targetResults).find(matchesScope) : targetOf(status, ctx, id);
+    const installedTarget = frozen ? installNodes.find(matchesScope) : targetOf(installation.value, ctx, id);
+    assert(target && installedTarget, id + ': missing status or lifecycle target');
     const gaps = installedTarget.componentGaps ?? [];
     if (frozen && ctx.platform !== 'codex' && (plugin === 'codex-enhance' || ctx.platform !== 'claude')) {
       const missingSkills = gaps.filter(gap => gap.providerPluginId === id && gap.kind === 'skill');
@@ -240,7 +254,10 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
         installed.push({ name, ...await readInstalled(ctx, file, prompt.trim().split(/\r?\n/u)[0]) });
       } else {
         assert(gap?.reasonCode && gap.requiredFeatures.length, id + '/' + name + ' must retain its skipped reason');
-        assert(!(installedTarget.installedComponentIds ?? []).includes(gap.id));
+        const installedIds = frozen ? installedTarget.installedComponentIds ?? []
+          : installedTarget.postAssessment?.deployments.flatMap(unit => unit.installedComponents
+            .filter(component => component.presence === 'present').map(component => component.id)) ?? [];
+        assert(!installedIds.includes(gap.id));
         if (ctx.platform === 'pi') {
           const dir = ctx.scope === 'project' ? path.join(ctx.project, '.pi') : ctx.env.PI_CODING_AGENT_DIR;
           const file = path.join(dir, 'aw-packages', 'aw-' + catalogId + '-' + plugin, 'agents', 'aw-' + catalogId + '-' + plugin + '-' + name + '.md');
@@ -388,7 +405,7 @@ export async function qualifyRemainingPlugins(ctx, report, catalog, catalogId, e
       try {
         if (processError) throw new Error(processError);
         const { value } = outcome;
-        const targets = (value.data?.targetResults ?? []).filter(item => item.pluginId === id && item.target === ctx.platform && item.scope === ctx.scope);
+        const targets = (value.data?.nodeResults ?? []).filter(item => item.pluginId === id && item.target === ctx.platform && item.scope === ctx.scope);
         const codes = installReceiptCodes(value, targets.length === 1 ? targets[0] : undefined, id, ctx.platform, ctx.scope);
         const reason = [value.status, ...codes].join(', ');
         assert(targets.length === 1, id + ': missing or duplicate target (' + reason + ')');

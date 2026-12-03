@@ -109,6 +109,7 @@ describe('real ConsoleAppV4 progress chain', () => {
         requiresConfirmation: false, sharedImpact: { pluginIds: [] },
       },
       viewModel: { plugins: [], dependencyOverviews: [] },
+      scopedInventories: {},
     } as unknown as TuiControllerSnapshot;
     const controller = new ProgressControllerStub(snapshot);
     const instance = render(<ConsoleAppV4

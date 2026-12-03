@@ -5,9 +5,9 @@ import type {
   StatusTargetRevision,
   StatusV8Payload,
   StatusV8PluginSummary,
-} from '../../src/commands/status-v6.js';
+} from '../../src/tui/status-projection.js';
 import { ConsoleAppV4 } from '../../src/tui/console-app-v4.js';
-import type { ScopedTuiPlan } from '../../src/tui/scoped-flow.js';
+import { scopedPlan } from '../helpers/tui-console-app-fixture.js';
 import {
   TuiController,
   type TuiControllerDependencies,
@@ -265,19 +265,8 @@ describe('TUI plugin update evidence', () => {
   });
 
   it('shows the canonical update count, scope capsules, detail CTA, and update filter', async () => {
-    const prepareScopedTask = vi.fn(async (request: Parameters<NonNullable<TuiControllerDependencies['prepareScopedTask']>>[0]): Promise<ScopedTuiPlan> => ({
-      kind: 'recovery', scope: request.scope,
-      plan: { changes: ['更新 official/demo'], warnings: [], nativeGroups: [], portableGroups: [],
-        plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
-        context: { dispose: async () => {} }, receipt: {
-        schemaVersion: 1, kind: 'aw-recovery', scope: request.scope, command: 'reinstall', ok: true,
-        intent: { state: 'valid', roots: ['official/demo'] }, requestedRoots: ['official/demo'],
-        requestedTargets: [], selection: { agents: ['codex'], origin: 'argument', preferences: 'valid' },
-        blockers: [], errors: [], targetResults: [], remainingTargets: [], recoveryActions: [],
-        declarationChanged: false, preferencesChanged: false, configChanged: false,
-        outputsMayHaveChanged: false,
-      } },
-    } as ScopedTuiPlan));
+    const prepareScopedTask = vi.fn(async (request: Parameters<NonNullable<TuiControllerDependencies['prepareScopedTask']>>[0]) =>
+      scopedPlan(request));
     const controllerDependencies = dependencies({ prepareScopedTask });
     const controller = new TuiController(controllerDependencies);
     const home = render(<ConsoleAppV4 controller={controller} size={{ columns: 80, rows: 24 }} />);

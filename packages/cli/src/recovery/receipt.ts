@@ -1,8 +1,7 @@
 import type { NativeToolChange } from '../utils/native-tool-review.js';
-import type { CommandProducerResult, Scope } from '../types.js';
+import type { CommandProducerResult, PlatformName, Scope } from '../types.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { IntentObservation } from '../intent/intent-store.js';
-import type { Delivery } from './types.js';
 import type { DeploymentObservation, DeploymentReceipt, DeploymentExclusion, FrozenDeploymentPlan, ProductInstallation, RenderUnit } from '../platforms/contracts.js';
 
 import type { ComponentUnmet } from '@lesliechan721/aw-plugin-core/manifest';
@@ -36,7 +35,9 @@ export function retainedOutputDiagnostic(pluginId: string, agent: AgentId, scope
   return { code: 'previousDeploymentRetained', message: 'Previous output was retained and may still be active.',
     subject: { pluginId, target: agent, scope, ...(field ? { field } : {}) }, detail: { reasonCode: 'previousDeploymentRetained', path } };
 }
-export type RecoveryDelivery = Delivery;
+export type RecoveryDelivery =
+  | { kind: 'native'; platform: PlatformName }
+  | { kind: 'agent-skills'; provider: 'aw'; agentId: 'generic' };
 export interface RecoveryTarget {
   pluginId: string;
   agent: AgentId;
@@ -52,6 +53,7 @@ export interface RecoveryTarget {
   contributions?: Array<{ root: string; scope: Scope; path: string[] }>;
   expectedVersion?: string;
   installedVersion?: string;
+  crossScopeLevel?: import('../lifecycle/action-planner.js').CrossScopeActionLevel;
   relation?: 'root' | 'dependency' | 'residue';
   requirementScope?: Scope;
   providerScope?: Scope;
@@ -82,6 +84,8 @@ export interface RecoveryReceipt {
   blockers: RecoveryDiagnostic[];
   errors: RecoveryDiagnostic[];
   targetResults: RecoveryTarget[];
+  rootResults?: readonly import('../lifecycle/status-evaluator.js').RootTargetStatus[];
+  finalGraph?: import('../lifecycle/bound-graph.js').BoundProviderGraph;
   commandResults?: CommandProducerResult[];
   nativeToolChanges?: NativeToolChange[];
   remainingTargets: Array<{ pluginId: string; agent: AgentId; scope: Scope; delivery: RecoveryDelivery | null }>;
@@ -131,14 +135,6 @@ export function recoveryRetryTargets(receipt: RecoveryReceipt, targets: readonly
 }
 
 export type RecoveryRetryDisposition = RecoveryPosition & { kind: 'cli' | 'exact-project' };
-
-export function userSkillProviderRepairs(target: RecoveryTarget): RecoveryRetryDisposition[] {
-  const roots = new Set<string>();
-  for (const { code, subject } of target.blockers) {
-    if (code === 'userSkillProviderNotReady' && subject?.scope === 'user' && subject.target === target.agent && subject.pluginId) roots.add(subject.pluginId);
-  }
-  return [...roots].map((pluginId) => ({ pluginId, scope: 'user', agent: target.agent, kind: 'cli' }));
-}
 
 export function recoveryRootDisposition(root: RecoveryPosition, bothPending: boolean, userMayBeVisited: boolean): RecoveryRetryDisposition {
   const scope = bothPending ? 'project' : root.scope;

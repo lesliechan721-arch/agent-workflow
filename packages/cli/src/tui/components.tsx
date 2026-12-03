@@ -1,7 +1,8 @@
 import { Box, Text, useWindowSize } from 'ink';
 import type { ReactNode } from 'react';
 import stringWidth from 'string-width';
-import { inventoryRecoveryActions, publicDiagnostic } from '../commands/public-lifecycle-result.js';
+import { publicDiagnostic } from '../commands/public-lifecycle-result.js';
+import { deriveRecoveryFrontier, formatRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
 
 import {
   safeDiagnosticCode,
@@ -348,8 +349,8 @@ function diagnosticDetailRows(diagnostic: DiagnosticSummaryViewModel): Diagnosti
       ...(detail.configKey ? [{ label: 'config key', value: detail.configKey }] : []),
       ...(detail.fieldKeys?.length ? [{ label: 'config fields', value: detail.fieldKeys.join(', ') }] : []),
     ] : []),
-    ...inventoryRecoveryActions(recovery).flatMap((action) => action.kind === 'manual'
-      ? [{ label: 'manual', value: action.message }] : []),
+    ...formatRecoveryFrontier(deriveRecoveryFrontier({ diagnostics: recovery }))
+      .map((value) => ({ label: '恢复', value })),
     ...(technical.checks ?? []).map((check, index) => ({
       label: `建议 ${index + 1}`,
       value: sanitizeDiagnosticText(check),

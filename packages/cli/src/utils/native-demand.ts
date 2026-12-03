@@ -1,4 +1,4 @@
-import type { DependencyScopeOverride, PlatformName, Scope } from '../types.js';
+import type { PlatformName, Scope } from '../types.js';
 
 export interface NativeSharedReference {
   pluginId: string;
@@ -20,10 +20,9 @@ export interface NativeSharedReferenceView {
 /** In-memory protection input for Native execution; never a persisted declaration. */
 export interface NativeDemandView {
   roots: Array<{ pluginId: string; platforms: PlatformName[] }>;
-  dependencyScopeOverrides: DependencyScopeOverride[];
   sharedReferenceView?: NativeSharedReferenceView;
 }
 
 export function createEmptyNativeDemandView(): NativeDemandView {
-  return { roots: [], dependencyScopeOverrides: [] };
+  return { roots: [] };
 }

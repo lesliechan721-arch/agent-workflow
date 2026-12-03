@@ -48,7 +48,7 @@ export const AW_CAPABILITY_IDS = [
   'aw.catalog-snapshot.v7',
   CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
   'aw.self-check.v2',
-  'aw.plugin-recovery.v2',
+  'aw.plugin-recovery.v3',
 ] as const
 
 export type RegisteredAwCapabilityId = typeof AW_CAPABILITY_IDS[number]

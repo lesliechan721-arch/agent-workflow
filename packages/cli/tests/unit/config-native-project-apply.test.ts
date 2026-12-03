@@ -11,7 +11,8 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import { executeRecovery, executeRecoveryPreApply, prepareRecovery, runRecovery } from '../../src/recovery/coordinator.js';
+import { executeRecoveryPreApply } from '../../src/lifecycle/scoped-delivery.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';

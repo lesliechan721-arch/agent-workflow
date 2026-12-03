@@ -622,6 +622,18 @@ export async function resolvePortablePluginProfileConfig(options: PortablePlugin
   return { config: selected.config, userConfig: user.config, digest: digestCanonical({ project: selected.digest, user: user.digest }) }
 }
 
+const emptyPortableConfigDigests = new WeakMap<ReturnType<typeof getAuthoringPlatformCapabilities>, string>()
+
+function portableConfigDigest(platform: PlatformTarget, scope: Scope, config: ResolvedArtifactRenderConfig): string {
+  const capabilities = getAuthoringPlatformCapabilities(platform, scope, { portable: true })
+  const empty = !Object.keys(config.values).length && !Object.keys(config.sources).length
+  const known = empty && emptyPortableConfigDigests.get(capabilities)
+  if (known) return known
+  const digest = digestCanonical({ platform, capabilities, values: config.values, sources: config.sources })
+  if (empty) emptyPortableConfigDigests.set(capabilities, digest)
+  return digest
+}
+
 async function resolvePortableScopeConfig(options: PortablePluginConfigOptions): Promise<PortablePluginProfileConfig> {
   if (!isPlatformTarget(options.platform)) throw new Error('Portable profile requires an explicit canonical platform.')
   if (!resolveSupportedPlatforms(options.plugin.manifest).has(options.platform)) {
@@ -637,7 +649,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
         ...resolved.sources,
       }, issues: [], stores: {},
     }
-    return { config, digest: digestCanonical({ platform: options.platform, capabilities: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true }), values: config.values, sources: config.sources }) }
+    return { config, digest: portableConfigDigest(options.platform, options.scope, config) }
   }
   const sourceId = options.sourceId ?? options.plugin.sourceId
   const subject = { pluginId: options.plugin.pluginId ?? (sourceId ? `${sourceId}/${options.plugin.manifest.name}` : options.plugin.manifest.name), target: options.platform, scope: options.scope }
@@ -658,7 +670,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
     configStatusDiagnostics(config.issues).map((diagnostic) => ({ ...diagnostic, subject })))
   return {
     config,
-    digest: digestCanonical({ platform: options.platform, capabilities: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true }), values: config.values, sources: config.sources }),
+    digest: portableConfigDigest(options.platform, options.scope, config),
   }
 }
 

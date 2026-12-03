@@ -1,3 +1,5 @@
+import { runCli } from '../../src/index.js';
+import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { installNativeTestDiscovery, getNativeTestLayout } from '../helpers/native-execution-fixture.js';
 import { describe, beforeEach, expect, it } from 'vitest';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
@@ -9,7 +11,9 @@ import {
 } from '../../src/intent/deployment-preferences.js';
 import { observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { setRebuildCommandTestHooksForTests } from '../../src/commands/rebuild-command.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { deriveReceiptRecoveryFrontier } from '../../src/lifecycle/recovery-advisor.js';
+import { projectLifecycleResults } from '../../src/commands/public-lifecycle-result.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
@@ -131,9 +135,19 @@ describe('five namespaced write commands', () => {
     ]));
     expect(nativeCliRunner.mock.calls.every(([invocation]) => !invocation.args.includes('plugin')
       || invocation.args.includes('list'))).toBe(true);
+    expect(deriveReceiptRecoveryFrontier(plan.plan.receipt).every((step) =>
+      step.kind !== 'command' || !step.argv.includes('--force'))).toBe(true);
+    expect(await fs.readFile(foreignPath, 'utf8')).toBe('developer_instructions = "foreign"\n');
     await controller.discardScopedPlan(plan);
     controller.dispose();
+    const force = () => runCli(['plugin', 'remove', 'team/leaf', '--only', 'outputs', '--scope', 'project', '--target', 'codex',
+      '--force', '--yes', '--json'], { cwd: isolation.layout.fixtureCwd, env: isolation.env, nativeCliRunner,
+      interactive: false, io: createCapturedCliIo().io });
+    await force();
     await expect(fs.readFile(foreignPath, 'utf8')).resolves.toBe('developer_instructions = "foreign"\n');
+    await fs.outputFile(foreignPath, '# agent-workflows-owner: {damaged\ndeveloper_instructions = "recoverable"\n');
+    expect(await force()).toBe(0);
+    await expect(fs.pathExists(foreignPath)).resolves.toBe(false);
   });
 
   it.each([['user', ['codex']], ['project', ['codex']], ['project', ['codex', 'claude']]] as const)('previews the complete dependency closure for saved machine targets in %s %s', async (scope, platforms) => {
@@ -271,16 +285,14 @@ describe('five namespaced write commands', () => {
     const result = await dependencies.executeScopedTask(plan);
     expect(result).toMatchObject({ kind: 'recovery', receipt: { ok: true } });
     if (result.kind !== 'recovery') throw new Error('Expected recovery receipt.');
-    expect(result.receipt.targetResults).toEqual([expect.objectContaining({
-      pluginId: 'team/leaf', agent: 'codex', scope: 'project', execution: 'applied',
-      requiredBy: ['team/root'], blockers: [],
-    }), expect.objectContaining({
-      pluginId: 'team/root', execution: 'applied',
-      backend: expect.objectContaining({
-        resolvedPluginIds: ['team/leaf', 'team/root'],
-        dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex' }],
-      }),
-    })]);
+    const { nodeResults, rootResults } = projectLifecycleResults(result.receipt);
+    expect(nodeResults).toEqual([expect.objectContaining({
+      pluginId: 'team/leaf', target: 'codex', scope: 'project', execution: 'applied',
+      requiredBy: ['team/root'], blockerCodes: [],
+    }), expect.objectContaining({ pluginId: 'team/root', execution: 'applied' })]);
+    expect(rootResults.find((root) => root.pluginId === 'team/root')?.dependencies).toEqual([
+      expect.objectContaining({ kind: 'bound', pluginId: 'team/leaf', providerScope: 'project' }),
+    ]);
   });
 
   it('fails closed before a dependency write when the operation plan no longer matches', async () => {

@@ -1,5 +1,5 @@
 import type { PlatformName, Scope } from '../types.js';
-import type { StatusSharedNativeProjection } from '../commands/status-v6.js';
+import type { StatusSharedNativeProjection } from './status-projection.js';
 import { TARGET_DISPLAY_NAMES } from '../platforms/discovery.js';
 import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 

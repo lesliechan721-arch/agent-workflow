@@ -38,8 +38,7 @@ import {
   assertSafeFileMutationPath,
 } from './safe-fs.js';
 import { resolveAwHome } from './state-paths.js';
-
-export const CATALOG_SOURCE_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+import { CATALOG_SOURCE_ID_PATTERN } from './catalog-source-id.js';
 
 export type {
   CatalogGitRefPolicy,

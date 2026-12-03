@@ -102,8 +102,10 @@ describe('public Copilot discovery budget', () => {
     expect(result.parseJsonStdout()).toMatchObject({ status: failure ? 'partial' : 'success', data: {
       changes: { requirements: 'changed', outputs: 'changed' }, remainingTargets: [],
       allSatisfied: scenario === 'healthy' ? true : null,
-      targetResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'copilot', scope: 'project',
-        execution: 'applied', observation: 'verified' })] },
+      nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'copilot', scope: 'project',
+        execution: 'applied', postAssessment: expect.objectContaining({
+          alignment: expect.objectContaining({ outputHealth: 'intact' }),
+        }) })] },
       ...(failure ? { diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'statusUnavailable',
         ...(scenario === 'timeout with unconfirmed cleanup'
           ? { message: expect.stringContaining('process cleanup could not be confirmed') }

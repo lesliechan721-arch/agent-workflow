@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
-import type { ReconcileOperationPlan } from '../../src/commands/reconcile-operation-plan.js';
+import type { FrozenTargetPlan } from '../../src/lifecycle/action-planner.js';
 import type { RebuildResult } from '../../src/commands/rebuild-operations.js';
 import {
   buildInitReceiptJson,
@@ -138,17 +138,14 @@ describe('command receipt v6', () => {
   });
 
   it('projects plan changes, fingerprint, and dependency relation into target results', () => {
-    const dependencyPlan: ReconcileOperationPlan = {
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['team/root'],
       resolvedPluginIds: ['team/leaf', 'team/root'],
-      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex' }],
-      scopeOverrides: [],
+      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex', consumerScope: 'user', providerScope: 'user' }],
       targets: [{
         pluginId: 'team/leaf', pluginName: 'leaf', platform: 'codex',
-        resolvedScope: 'user', relation: 'dependency', requiredBy: ['team/root'], state: 'absent',
-        action: 'install', order: 0, depth: 1, rootScope: 'project', minimumScope: 'project',
-        allowedScopes: ['project', 'user'], assignmentSource: 'default',
-        locked: false, affectsOtherProjects: true,
+        requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['team/root'], state: 'absent',
+        action: 'install', order: 0, requiredByTargets: [],
       }],
     };
     const operationPlan = createOperationPlan({
@@ -185,7 +182,7 @@ describe('command receipt v6', () => {
       receiptSchemaVersion: 6,
       requestedPluginIds: ['team/root'],
       resolvedPluginIds: ['team/leaf', 'team/root'],
-      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex' }],
+      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex', consumerScope: 'user', providerScope: 'user' }],
       changes: ['team/leaf:codex:user:install'],
       planFingerprint: operationPlan.planFingerprint,
       targetResults: [{
@@ -232,23 +229,20 @@ describe('command receipt v6', () => {
   });
 
   it('reports failed when a completed dependency is followed by a failed requested root', () => {
-    const dependencyPlan: ReconcileOperationPlan = {
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['team/root'],
       resolvedPluginIds: ['team/leaf', 'team/root'],
-      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex' }],
-      scopeOverrides: [],
+      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex', consumerScope: 'user', providerScope: 'user' }],
       targets: [
         {
           pluginId: 'team/leaf', pluginName: 'leaf', platform: 'codex',
-          resolvedScope: 'user', relation: 'dependency', requiredBy: ['team/root'], state: 'absent',
-          action: 'install', order: 0, depth: 1, rootScope: 'user', minimumScope: 'user',
-          allowedScopes: ['user'], assignmentSource: 'default', locked: false, affectsOtherProjects: false,
+          requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['team/root'], state: 'absent',
+          action: 'install', order: 0, requiredByTargets: [],
         },
         {
           pluginId: 'team/root', pluginName: 'root', platform: 'codex',
-          resolvedScope: 'user', relation: 'requested', requiredBy: [], state: 'absent',
-          action: 'install', order: 1, depth: 0, rootScope: 'user', minimumScope: 'user',
-          allowedScopes: ['user'], assignmentSource: 'default', locked: false, affectsOtherProjects: false,
+          requestedScope: 'user', resolvedScope: 'user', relation: 'requested', requiredBy: [], state: 'absent',
+          action: 'install', order: 1, requiredByTargets: [],
         },
       ],
     };
@@ -277,25 +271,20 @@ describe('command receipt v6', () => {
   });
 
   it('keeps dependency relation for a failed cleanup of the previous migration scope', () => {
-    const dependencyPlan: ReconcileOperationPlan = {
+    const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['team/root'],
       resolvedPluginIds: ['team/leaf', 'team/root'],
-      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex' }],
-      scopeOverrides: [],
+      dependencyEdges: [{ from: 'team/root', to: 'team/leaf', platform: 'codex', consumerScope: 'user', providerScope: 'user' }],
       targets: [
         {
           pluginId: 'team/leaf', pluginName: 'leaf', platform: 'codex',
-          resolvedScope: 'user', relation: 'dependency', requiredBy: ['team/root'], state: 'absent',
-          action: 'move', order: 0, depth: 1, rootScope: 'user', minimumScope: 'user',
-          allowedScopes: ['project', 'user'], assignmentSource: 'consumerPromotion',
-          locked: false, affectsOtherProjects: true,
+          requestedScope: 'user', resolvedScope: 'user', relation: 'dependency', requiredBy: ['team/root'], state: 'absent',
+          action: 'install', order: 0, requiredByTargets: [],
         },
         {
           pluginId: 'team/root', pluginName: 'root', platform: 'codex',
-          resolvedScope: 'user', relation: 'requested', requiredBy: [], state: 'absent',
-          action: 'install', order: 1, depth: 0, rootScope: 'user', minimumScope: 'user',
-          allowedScopes: ['project', 'user'], assignmentSource: 'root',
-          locked: true, lockReason: 'requestedRootScope', affectsOtherProjects: true,
+          requestedScope: 'user', resolvedScope: 'user', relation: 'requested', requiredBy: [], state: 'absent',
+          action: 'install', order: 1, requiredByTargets: [],
         },
       ],
     };
@@ -336,7 +325,7 @@ describe('command receipt v6', () => {
     });
 
     const recovery = [
-      'install, upgrade, or repair Codex CLI/App and PATH, then retry the original operation',
+      'Install, upgrade, or repair Codex CLI/App and PATH, then retry the original operation.',
     ];
     expect(receipt).toMatchObject({
       ok: false,
@@ -424,9 +413,9 @@ describe('command receipt v6', () => {
     expect(human).toContain('sync 部分完成：2 个目标。');
     expect(human).toContain(`警告：${warning}`);
     expect(human).toContain('- team/root / claude / project: failed');
-    expect(human).toContain('恢复：run aw plugin sync team/root --target claude --context project');
-    expect(human).toContain('恢复：run aw plugin sync team/root --target claude --context project --rebuild');
-    expect(human).toContain('恢复：run aw plugin remove --only outputs team/root --target claude --scope project');
+    expect(human).toContain('恢复：Inspect the reported cause and prepare a fresh Review');
+    expect(human).not.toContain('恢复：aw plugin sync team/root');
+    expect(human).not.toContain('恢复：aw plugin remove');
     expect(human).not.toContain('Project intent');
     expect(human).not.toContain('AW extensions');
   });

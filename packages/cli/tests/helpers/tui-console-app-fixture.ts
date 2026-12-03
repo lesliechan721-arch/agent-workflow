@@ -10,10 +10,9 @@ import type {
   StatusV8Placement,
   StatusV8PluginSummary,
   StatusV8Target,
-} from '../../src/commands/status-v6.js';
-import {
-  type DependencyOperationPlan,
-} from '../../src/commands/dependency-operation-plan.js';
+} from '../../src/tui/status-projection.js';
+import type { FrozenTargetPlan } from '../../src/lifecycle/action-planner.js';
+import { deriveConfirmation, type ConfirmationSummary } from '../../src/lifecycle/confirmation.js';
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
 import {
   TuiController,
@@ -50,6 +49,15 @@ export const evidence: OperationEvidence = {
   },
   targetFingerprint: 'sha256:target',
 };
+
+export function sharedConfigConfirmation(
+  pluginId: string,
+  target: 'codex' | 'claude',
+  scope: 'user' | 'project',
+): ConfirmationSummary {
+  return deriveConfirmation({ kind: 'config-apply', sharedTargets: [{ pluginId, target, scope }],
+    commandPackageEvidence: [], preApplyAuthorization: [] });
+}
 
 export function evidenceForIntent(intent: OperationIntent): OperationEvidence {
   if (intent.kind === 'configSaveBatch') {
@@ -387,88 +395,28 @@ export function loadResult(): TuiStatusLoadResult {
   };
 }
 
-export function dependencyPlan(): DependencyOperationPlan {
+export function dependencyPlan(): FrozenTargetPlan {
+  const root = { pluginId: 'official/agent-lab', platform: 'codex', scope: 'project' } as const;
+  const skill = { pluginId: 'official/skill-toolkit', platform: 'codex', scope: 'project' } as const;
+  const content = { pluginId: 'official/content-toolkit', platform: 'codex', scope: 'user' } as const;
   return {
-    dependencyPlanSchemaVersion: 1,
-    requestedPluginIds: ['official/agent-lab'],
-    resolvedPluginIds: ['official/content-toolkit', 'official/skill-toolkit', 'official/agent-lab'],
+    requestedPluginIds: [root.pluginId],
+    resolvedPluginIds: [content.pluginId, skill.pluginId, root.pluginId],
     dependencyEdges: [
-      { from: 'official/agent-lab', to: 'official/skill-toolkit' },
-      { from: 'official/skill-toolkit', to: 'official/content-toolkit' },
+      { from: root.pluginId, to: skill.pluginId, platform: 'codex', consumerScope: root.scope, providerScope: skill.scope },
+      { from: skill.pluginId, to: content.pluginId, platform: 'codex', consumerScope: skill.scope, providerScope: content.scope },
     ],
     targets: [
-      { pluginId: 'official/content-toolkit', pluginName: 'content-toolkit', platform: 'codex', requestedScope: 'project', resolvedScope: 'user', relation: 'dependency', requiredBy: ['official/skill-toolkit'], state: 'present', action: 'keep', order: 1 },
-      { pluginId: 'official/skill-toolkit', pluginName: 'skill-toolkit', platform: 'codex', requestedScope: 'project', resolvedScope: 'project', relation: 'dependency', requiredBy: ['official/agent-lab'], state: 'absent', action: 'install', order: 2 },
-      { pluginId: 'official/agent-lab', pluginName: 'agent-lab', platform: 'codex', requestedScope: 'project', resolvedScope: 'project', relation: 'requested', requiredBy: [], state: 'absent', action: 'install', order: 3 },
+      { pluginId: content.pluginId, pluginName: 'Agent Content Toolkit', platform: 'codex',
+        relation: 'dependency', requiredBy: [skill.pluginId], requiredByTargets: [skill],
+        requestedScope: content.scope, resolvedScope: content.scope, state: 'present', action: 'keep', order: 1 },
+      { pluginId: skill.pluginId, pluginName: 'Agent Skill Toolkit', platform: 'codex',
+        relation: 'dependency', requiredBy: [root.pluginId], requiredByTargets: [root],
+        requestedScope: skill.scope, resolvedScope: skill.scope, state: 'absent', action: 'install', order: 2 },
+      { pluginId: root.pluginId, pluginName: 'Agent Lab', platform: 'codex',
+        relation: 'requested', requiredBy: [], requiredByTargets: [],
+        requestedScope: root.scope, resolvedScope: root.scope, state: 'absent', action: 'install', order: 3 },
     ],
-  };
-}
-
-export function placementPlanFor(intent: {
-  platform: 'codex' | 'claude' | 'both';
-  scope: 'user' | 'project';
-  dependencyScopeOverrides?: Array<{
-    pluginId: string;
-    platform: 'codex' | 'claude';
-    scope: 'user' | 'project';
-  }>;
-}): DependencyOperationPlan;
-
-export function placementPlanFor(intent: {
-  platform: 'codex' | 'claude' | 'both';
-  scope: 'user' | 'project';
-  dependencyScopeOverrides?: Array<{
-    pluginId: string;
-    platform: 'codex' | 'claude';
-    scope: 'user' | 'project';
-  }>;
-}): DependencyOperationPlan {
-  const platforms = intent.platform === 'both' ? ['codex', 'claude'] as const : [intent.platform];
-  const overrideScope = (pluginId: string, platform: 'codex' | 'claude') =>
-    intent.dependencyScopeOverrides?.find((entry) =>
-      entry.pluginId === pluginId && entry.platform === platform)?.scope;
-  const targets: DependencyOperationPlan['targets'] = platforms.flatMap((platform) => {
-    const directOverride = overrideScope('official/skill-toolkit', platform);
-    const directScope = directOverride ?? intent.scope;
-    return [
-      {
-        pluginId: 'official/content-toolkit', pluginName: 'Agent Content Toolkit', platform,
-        relation: 'dependency', depth: 2, requiredBy: ['official/skill-toolkit'],
-        rootScope: intent.scope, minimumScope: directScope, resolvedScope: directScope,
-        allowedScopes: ['project', 'user'], assignmentSource: directScope === 'user'
-          ? 'consumerPromotion' : 'default', locked: false,
-        affectsOtherProjects: directScope === 'user', state: 'present', action: 'keep', order: 0,
-      },
-      {
-        pluginId: 'official/skill-toolkit', pluginName: 'Agent Skill Toolkit', platform,
-        relation: 'dependency', depth: 1, requiredBy: ['official/agent-lab'],
-        rootScope: intent.scope, minimumScope: intent.scope, resolvedScope: directScope,
-        allowedScopes: ['project', 'user'], assignmentSource: directOverride
-          ? 'userOverride' : 'default', locked: directOverride !== undefined,
-        ...(directOverride ? { lockReason: 'dependencyScopeOverride' } : {}),
-        affectsOtherProjects: directScope === 'user', state: 'absent', action: 'install', order: 1,
-      },
-      {
-        pluginId: 'official/agent-lab', pluginName: 'Agent Lab', platform,
-        relation: 'requested', depth: 0, requiredBy: [], rootScope: intent.scope,
-        minimumScope: intent.scope, resolvedScope: intent.scope,
-        allowedScopes: [intent.scope], assignmentSource: 'root', locked: true,
-        affectsOtherProjects: intent.scope === 'user', state: 'absent', action: 'install', order: 2,
-      },
-    ];
-  });
-  return {
-    dependencyPlanSchemaVersion: 2,
-    dependencyPlanDigest: `sha256:${JSON.stringify(targets)}`,
-    requestedPluginIds: ['official/agent-lab'],
-    resolvedPluginIds: ['official/content-toolkit', 'official/skill-toolkit', 'official/agent-lab'],
-    dependencyEdges: platforms.flatMap((platform) => [
-      { from: 'official/agent-lab', to: 'official/skill-toolkit', platform },
-      { from: 'official/skill-toolkit', to: 'official/content-toolkit', platform },
-    ]),
-    scopeOverrides: intent.dependencyScopeOverrides ?? [],
-    targets,
-    claimRoots: [],
   };
 }
 
@@ -920,10 +868,10 @@ export function mixedScopeConflictTarget(
   return value;
 }
 
-export function scopedPlan(request: ScopedTaskRequest, receipt = scopedReceipt(request)): ScopedTuiPlan {
+export function scopedPlan(request: ScopedTaskRequest, receipt = scopedReceipt(request)): Extract<ScopedTuiPlan, { kind: 'recovery' }> {
   return { kind: 'recovery', scope: request.scope, plan: {
     command: request.kind === 'recovery' ? request.command ?? 'sync' : 'sync', options: request,
-    receipt, changes: [], warnings: [], nativeGroups: [], portableGroups: [],
+    receipt, changes: [], warnings: [], nativeGroups: [], portableGroups: [], sourceRefreshes: [], sourceRefreshFailures: [],
     context: { dispose: vi.fn() },
     plannedImpact: {
       declaration: receipt.declarationChanged,
@@ -931,7 +879,7 @@ export function scopedPlan(request: ScopedTaskRequest, receipt = scopedReceipt(r
       config: receipt.configChanged,
       outputs: request.kind === 'recovery',
     },
-  } } as ScopedTuiPlan;
+  } } as Extract<ScopedTuiPlan, { kind: 'recovery' }>;
 }
 
 export function scopedReceipt(request: ScopedTaskRequest): RecoveryReceipt {

@@ -115,7 +115,6 @@ export async function createNativeTestExecution(options: {
       context,
       requirements: {
         roots,
-        dependencyScopeOverrides: [],
       },
       selectedTargets: options.selectedTargets.map((target) => ({ ...target, scope: options.scope })),
       preserveOtherObservedTargets: true,

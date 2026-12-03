@@ -7,7 +7,7 @@ import { getDeploymentLayout } from '../../src/platforms/layout.js';
 import { deploymentPackageComponent, inspectDeployment } from '../../src/platforms/inspection.js';
 import { identityDigest } from '../../src/platforms/identity.js';
 import { executePlatformLifecycle, hasSharedNativeRetirementEffect, preparePlatformLifecycle, type PlatformDriverState } from '../../src/platforms/lifecycle.js';
-import { deploymentConfirmationEffects } from '../../src/commands/deployment-confirmation.js';
+import { deploymentConfirmationEffects } from '../../src/lifecycle/confirmation.js';
 import { createNativeLifecycleServices } from '../../src/platforms/lifecycle-native-services.js';
 import { cleanupOwnedComponents, createSkillOwnerMarkerContent, SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { readCodexConfigFile, upsertCodexMarketplaceFile, applyCodexConfigTransactionFile } from '../../src/utils/codex-config.js';

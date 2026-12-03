@@ -146,7 +146,7 @@ it.each([false, true])('writes CLI Global command rules while preserving manual 
   expect(await fs.readdir(ownership)).toHaveLength(1);
   const status = await success(['plugin', 'status', 'local/probe', '--context', 'user']);
   expect(status.data).toMatchObject({ inventory: expect.arrayContaining([expect.objectContaining({ pluginId: 'local/probe',
-    targetResults: expect.arrayContaining([expect.objectContaining({ target: 'antigravity', scope: 'user', content: 'satisfied' })]) })]) });
+    targetResults: expect.arrayContaining([expect.objectContaining({ target: 'antigravity', requirementScope: 'user', summary: 'ready' })]) })]) });
   const syncedBytes = await fs.readFile(global);
   await success(['plugin', 'sync', 'local/probe', '--context', 'user', '--target', 'antigravity', '--yes'], projectB);
   expect(await fs.readFile(global)).toEqual(syncedBytes);
@@ -247,6 +247,23 @@ it.each(['missing', 'corrupt'] as const)('retains Antigravity settings during cl
   }));
   expect(await fs.readFile(global)).toEqual(original);
   expect(await fs.pathExists(path.join(nativeCopies, installedPackage!))).toBe(false);
+});
+
+// Test Value Gate: permission read failures require permission-specific recovery
+// advice in public status, while preserving the existing host settings.
+it('advises manual permission ownership review when Antigravity settings cannot be read', async () => {
+  const { global, cli, success } = await fixture();
+  await success(['plugin', 'install', 'local/probe', ...user, '--yes']);
+  await fs.writeFile(global, '{');
+
+  const { result } = await cli(['plugin', 'status', 'local/probe', '--context', 'user']);
+  expect(result.nextActions, JSON.stringify(result.diagnostics)).toContainEqual(expect.objectContaining({
+    kind: 'manual', message: expect.stringContaining('Inspect the host permission rules and their ownership'),
+  }));
+  expect(result.nextActions).not.toContainEqual(expect.objectContaining({
+    kind: 'manual', message: expect.stringContaining('Restore access to the host output and recheck the provider'),
+  }));
+  expect(await fs.readFile(global, 'utf8')).toBe('{');
 });
 
 it('keeps malformed settings and rejects concurrent edits until a safe retry', async () => {

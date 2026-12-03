@@ -57,7 +57,9 @@ export async function writePlatformSupplementState(ctx: ReadContext, binding: De
 }
 
 export async function inspectPlatformSupplementState(ctx: ReadContext, binding: DeploymentBinding,
-  inputDigest: string, verifiedOutputIds?: readonly string[]): Promise<{ inputMatches: boolean; components: DeploymentObservation['components'] } | null> {
+  inputDigest?: string, verifiedOutputIds?: readonly string[]): Promise<{
+    inputMatches: boolean; components: DeploymentObservation['components']; fileNames: string[];
+  } | null> {
   try {
     const { root, filePath } = statePath(binding, ctx.env);
     await assertSafeFileMutationPath({ filePath, allowedRoot: root, label: 'Platform supplement state' });
@@ -83,14 +85,15 @@ export async function inspectPlatformSupplementState(ctx: ReadContext, binding: 
       const output = outputs[index]!;
       const { id } = output;
       if (state === 'absent') return { id, presence: 'absent', reasonCodes: ['componentOutputMissing'] };
-      if (state === 'foreign') return { id, presence: 'unknown', reasonCodes: ['supplementOwnershipConflict'] };
+      if (state === 'foreign') return { id, presence: 'unknown', reasonCodes: ['supplementOwnershipConflict'],
+        conflictPath: components[index]!.path };
       if (state !== 'present' || component.kind !== 'owned-text-file') return { id, presence: 'unknown', reasonCodes: ['componentOutputUnconfirmed'] };
       const parsed = parseOwnedTextHeader(await fs.readFile(component.path, 'utf8'), component.identity);
       if (!parsed) return { id, presence: 'unknown', reasonCodes: ['componentOutputUnconfirmed'] };
       const digest = `sha256:${createHash('sha256').update(parsed.content).digest('hex')}`;
       return { id, presence: 'present', reasonCodes: digest === output.contentDigest ? [] : ['componentContentDrift'] };
     }));
-    return { inputMatches: record.inputDigest === inputDigest, components: observed };
+    return { inputMatches: record.inputDigest === inputDigest, components: observed, fileNames: outputs.map(({ fileName }) => fileName) };
   } catch {
     ctx.signal?.throwIfAborted();
     return null;

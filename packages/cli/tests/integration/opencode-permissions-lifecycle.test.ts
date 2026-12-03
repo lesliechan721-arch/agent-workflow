@@ -221,7 +221,7 @@ it('installs two independent Catalog sources with nonoverlapping OpenCode permis
 }, 25_000);
 
 it('reports a missing final OpenCode restriction even when the same manual rule still exists', async () => {
-  const { projectA, userConfig, success } = await fixture('exact');
+  const { projectA, userConfig, cli, success } = await fixture('exact');
   const deny = shellRule('aw-other report *', 'deny');
   const weak = shellRule('*', 'allow');
   await fs.outputJson(userConfig, { permissions: [deny, weak] });
@@ -231,7 +231,11 @@ it('reports a missing final OpenCode restriction even when the same manual rule 
   const inspect = () => success(projectA, args);
   expect((await inspect()).diagnostics).not.toContainEqual(expect.objectContaining({ code: 'componentOutputMissing' }));
   await fs.writeJson(userConfig, { permissions: [deny, weak] });
-  const drift = await inspect();
+  const { exitCode, result: drift } = await cli(projectA, args);
+  expect(exitCode, JSON.stringify(drift)).toBe(0);
+  expect(drift.data).toMatchObject({ inventory: [{ targetResults: [{
+    summary: 'action-required', own: { alignment: { permissionHealth: 'output-missing' } },
+  }] }] });
   expect(drift.diagnostics).toContainEqual(expect.objectContaining({ code: 'componentOutputMissing', detail: expect.objectContaining({ path: userConfig }) }));
   await fs.writeJson(userConfig, { permissions: [weak, deny, shellRule('unrelated *', 'allow')] });
   expect((await inspect()).diagnostics).not.toContainEqual(expect.objectContaining({ code: 'componentOutputMissing' }));

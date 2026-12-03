@@ -349,10 +349,14 @@ describe('five namespaced write commands', () => {
     expect(status, JSON.stringify(status)).toMatchObject({ exitCode: 0, payload: {
       command: 'plugin.status', status: 'success', diagnostics: [], data: { allSatisfied: true, inSync: true,
         inventory: expect.arrayContaining([expect.objectContaining({ pluginId: 'official/demo',
-          targetResults: expect.arrayContaining([expect.objectContaining({ target: 'codex', scope: 'project',
-            content: 'satisfied', blockerCodes: [], deploymentObservations: [expect.objectContaining({
-              after: expect.objectContaining({ package: 'present', registration: 'present', ownership: 'aw', scopeActivation: 'enabled' }),
-            })] })]),
+          targetResults: expect.arrayContaining([expect.objectContaining({ target: 'codex', requirementScope: 'project',
+            summary: 'ready', blockerCodes: [],
+            own: expect.objectContaining({ deployments: [expect.objectContaining({
+              platformObservation: expect.objectContaining({
+                after: expect.objectContaining({ package: 'present', registration: 'present', ownership: 'aw', scopeActivation: 'enabled' }),
+              }),
+            })] }),
+          })]),
         })]),
       },
     } });
@@ -368,7 +372,7 @@ describe('five namespaced write commands', () => {
     })).resolves.toBe(0);
     expect(JSON.parse(captured.readStdout())).toMatchObject({
       schemaVersion: 2, command: 'plugin.config.set', status: 'success',
-      data: { configWrite: 'succeeded', apply: { state: 'skipped', reason: 'notRequested', targetResults: [] } },
+      data: { configWrite: 'succeeded', apply: { state: 'skipped', reason: 'notRequested', nodeResults: [], rootResults: [] } },
       diagnostics: expect.any(Array), nextActions: expect.any(Array),
     });
     await expect(readPluginConfigStore({
@@ -651,7 +655,7 @@ describe('five namespaced write commands', () => {
     expect(status, JSON.stringify(status)).toMatchObject({ exitCode: 0, payload: {
       command: 'plugin.status', status: 'success', data: { context: 'user', allSatisfied: true,
         inventory: expect.arrayContaining([expect.objectContaining({ pluginId: 'team/demo',
-          targetResults: expect.arrayContaining([expect.objectContaining({ target: 'codex', scope: 'user', content: 'satisfied' })]),
+          targetResults: expect.arrayContaining([expect.objectContaining({ target: 'codex', requirementScope: 'user', summary: 'ready' })]),
         })]),
       },
     } });

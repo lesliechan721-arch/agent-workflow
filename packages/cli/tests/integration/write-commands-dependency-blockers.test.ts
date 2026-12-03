@@ -1,8 +1,9 @@
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { describe, beforeEach, expect, it, vi } from 'vitest';
-import { runRecovery } from '../../src/recovery/coordinator.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { providerKey } from '../../src/lifecycle/bound-graph.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { type RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
@@ -331,13 +332,14 @@ describe('five namespaced write commands', () => {
       return nativeRunner(invocation);
     };
 
-    const first = await installFixturePlugin(['team/a', 'team/independent'], {
+    const first = await runRecovery('install', ['team/a', 'team/independent'], {
       cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
+      env: isolation.env,
       scope: 'project',
-      dependencyScopeOverrides: [{
-        pluginId: 'team/b', platform: 'codex', scope: 'user',
-      }],
+      context: 'project',
+      cliVersion: '1.0.0',
+      targets: ['codex'],
+      yes: true,
     }, {
       ...runtime,
       nativeCliRunner: failingNativeRunner,
@@ -348,41 +350,25 @@ describe('five namespaced write commands', () => {
       const args = pluginIndex >= 0 ? invocation.args.slice(pluginIndex) : invocation.args;
       return args[1] === 'list' && args.includes('--json');
     }), JSON.stringify(first, null, 2)).toBe(true);
-    expect(first.overallState).toBe('partial');
+    expect(first.ok).toBe(false);
+    expect(first.requestedRoots).toEqual(['team/a', 'team/independent']);
+    expect(first.finalGraph?.providers.get(providerKey('codex', 'project', 'team/a'))?.edges)
+      .toEqual([{ kind: 'bound', dependencyPluginId: 'team/b', provider: providerKey('codex', 'user', 'team/b') }]);
     expect(first.targetResults).toEqual(expect.arrayContaining([
       expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/b', scope: 'user' }),
-        state: 'failed',
-        errorCode: 'platformMutationFailed',
-        message: expect.stringContaining('platformMutationFailed'),
+        pluginId: 'team/b', scope: 'user', agent: 'codex', execution: 'partial',
+        blockers: expect.arrayContaining([expect.objectContaining({ code: 'platformMutationFailed' })]),
       }),
       expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/a', scope: 'project' }),
-        action: 'skipped', state: 'failed', errorCode: 'dependencyInstallFailed',
+        pluginId: 'team/a', scope: 'project', agent: 'codex', execution: 'failed',
+        blockers: expect.arrayContaining([expect.objectContaining({ code: 'userProviderNotSatisfied' })]),
       }),
       expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/independent', scope: 'project' }),
-        state: 'completed',
+        pluginId: 'team/independent', scope: 'project', agent: 'codex', execution: 'applied',
+        observation: 'verified',
       }),
     ]));
-    const receipt = (await import('../../src/output/command-receipt.js'))
-      .buildRebuildReceiptJson('install', first);
-    expect(receipt).toMatchObject({
-      overallState: 'partial',
-      requestedPluginIds: ['team/a', 'team/independent'],
-      resolvedPluginIds: ['team/a', 'team/b', 'team/independent'],
-      dependencyEdges: [{ from: 'team/a', to: 'team/b', platform: 'codex' }],
-    });
-    expect(receipt.targetResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/a' }),
-        action: 'skipped', errorCode: 'dependencyInstallFailed',
-      }),
-      expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/independent' }),
-        state: 'completed',
-      }),
-    ]));
+    expect(runtime.installed.has(await nativeRegistrationId('a'))).toBe(false);
     const intentLocation = {
       scope: 'project' as const,
       cwd: isolation.layout.fixtureCwd,
@@ -395,7 +381,6 @@ describe('five namespaced write commands', () => {
         { pluginId: 'team/a', platforms: ['codex'] },
         { pluginId: 'team/independent', platforms: ['codex'] },
       ],
-      dependencyScopeOverrides: [],
     });
     await writePreferences(intentLocation, {
       ...createEmptyPreferences(),
@@ -427,10 +412,14 @@ describe('five namespaced write commands', () => {
     expect(syncReceipt).toMatchObject({
       schemaVersion: 2, command: 'plugin.sync', status: 'success',
       data: {
-        targetResults: expect.arrayContaining([
-          expect.objectContaining({ pluginId: 'team/b', target: 'codex', scope: 'user', execution: 'applied', content: 'satisfied', blockerCodes: [] }),
-          expect.objectContaining({ pluginId: 'team/a', target: 'codex', scope: 'project', execution: 'applied', content: 'satisfied', blockerCodes: [] }),
-          expect.objectContaining({ pluginId: 'team/independent', target: 'codex', scope: 'project', execution: 'applied', content: 'satisfied' }),
+        schemaVersion: 3,
+        nodeResults: expect.arrayContaining([
+          expect.objectContaining({ pluginId: 'team/b', target: 'codex', scope: 'user', execution: 'applied', blockerCodes: [],
+            postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
+          expect.objectContaining({ pluginId: 'team/a', target: 'codex', scope: 'project', execution: 'applied', blockerCodes: [],
+            postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
+          expect.objectContaining({ pluginId: 'team/independent', target: 'codex', scope: 'project', execution: 'applied',
+            postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }),
         ]), remainingTargets: [], allSatisfied: true
       },
     });
@@ -441,11 +430,10 @@ describe('five namespaced write commands', () => {
         { pluginId: 'team/a', platforms: ['codex'] },
         { pluginId: 'team/independent', platforms: ['codex'] },
       ],
-      dependencyScopeOverrides: [],
     });
 
     await expect(readFixtureRequirements({ scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env }))
-      .resolves.toMatchObject({ roots: [{ pluginId: 'team/b', platforms: ['codex'] }], dependencyScopeOverrides: [] });
+      .resolves.toMatchObject({ roots: [{ pluginId: 'team/b', platforms: ['codex'] }] });
     const projectBeforeOverlap = await readFixtureRequirements({
       scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
     });
@@ -696,8 +684,8 @@ describe('five namespaced write commands', () => {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project',
     }, runtime);
     expect(installed.overallState, JSON.stringify(installed.rebuildResults)).toBe('succeeded');
-    const status = () => readRecoveryStatus({ cwd: isolation.layout.fixtureCwd, env: isolation.env,
-      cliVersion: '1.0.0', targets: ['codex'], nativeCliRunner: runtime.nativeCliRunner });
+    const status = (targets?: string[]) => readRecoveryStatus({ cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      cliVersion: '1.0.0', targets, nativeCliRunner: runtime.nativeCliRunner });
     const before = await status();
     expect(before.inventory?.find((entry) => entry.pluginId === 'team/root')?.targetResults)
       .toContainEqual(expect.objectContaining({ content: 'satisfied', observation: 'verified', blockers: [] }));
@@ -720,11 +708,12 @@ describe('five namespaced write commands', () => {
       { name: 'leaf' }, { name: 'root', dependencies: [] },
     ]);
     await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env: isolation.env, impactConfirmed: true });
-    const after = await status();
+    const after = await status(['codex']);
     expect(after.observedTargets?.find((target) => target.pluginId === 'team/leaf')).toBeUndefined();
     const currentRoot = after.inventory?.find((entry) => entry.pluginId === 'team/root')?.targetResults[0];
     expect(currentRoot).toMatchObject({ pluginId: 'team/root', content: 'satisfied', observation: 'verified', blockers: [] });
     expect(after.allSatisfied).toBe(true);
+    expect(await status()).toMatchObject({ allSatisfied: true, inSync: false });
     expect(after.extraObserved).toContainEqual(expect.objectContaining({ pluginId: 'team/leaf', scope: 'project' }));
     expect(after.inSync).toBe(false);
     expect(currentRoot?.backend).not.toContainEqual(expect.objectContaining({ pluginId: 'team/leaf' }));

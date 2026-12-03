@@ -8,7 +8,7 @@ import {
   listCatalogSources,
   updateCatalogSourceCommand,
 } from '../../src/commands/catalog-source.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { runCli } from '../../src/index.js';
@@ -22,6 +22,7 @@ import {
   readCatalogSourcesConfigSnapshot,
   replaceCatalogSourcesConfig as replaceCatalogSourcesConfigWithoutActive,
 } from '../../src/utils/catalog-sources.js';
+import { installCodexTestExecutable } from '../helpers/codex-native-fixture.js';
 import { createCapturedCliIo } from '../helpers/cli-entry.js';
 import { createCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
@@ -216,9 +217,9 @@ describe('multi-source read commands', () => {
       interactive: false,
     })).toBe(3);
     expect(JSON.parse(statusOutput.readStdout())).toMatchObject({
-      schemaVersion: 2, command: 'plugin.status', status: 'blocked', data: { context: 'user',
+      schemaVersion: 2, command: 'plugin.status', status: 'blocked', data: { schemaVersion: 3, context: 'user',
         inventory: [expect.objectContaining({ pluginId: 'local/demo', targetResults: [expect.objectContaining({
-          delivery: { kind: 'native', platform: 'codex' }, content: 'unknown',
+          target: 'codex', requirementScope: 'user', summary: 'blocked',
         })] })],
       },
     });
@@ -313,6 +314,7 @@ describe('multi-source read commands', () => {
       ? { exitCode: 1, stdout: '', stderr: 'Fixture Codex version is unavailable.' }
       : { exitCode: 0, stdout: JSON.stringify({ installed: [], available: [] }), stderr: '' });
     const isolation = getCurrentSourceTestIsolation();
+    await installCodexTestExecutable(isolation);
     await ensureProjectRepository();
     const sourceRoot = fixturePath('verbose-components');
     await fs.outputFile(
@@ -366,7 +368,7 @@ describe('multi-source read commands', () => {
     expect(JSON.parse(ordinary.readStdout()).data).toMatchObject({
       inventory: [expect.objectContaining({
         pluginId: 'team/demo',
-        targetResults: [expect.objectContaining({ content: 'unknown' })],
+        targetResults: [expect.objectContaining({ summary: 'unconfirmed' })],
       })],
     });
     expect(ordinaryExit).toBe(3);
@@ -410,11 +412,9 @@ describe('multi-source read commands', () => {
     })).toBe(3);
     const brokenResult = JSON.parse(broken.readStdout());
     expect(brokenResult).toMatchObject({ command: 'plugin.status', status: 'blocked' });
-    const brokenPayload = brokenResult.data as {
-      inventory: Array<{ targetResults: Array<{ backend?: unknown }> }>;
-    };
+    const brokenPayload = brokenResult.data;
     expect(brokenPayload).toMatchObject({
-      inventory: [expect.objectContaining({ targetResults: [expect.objectContaining({ content: 'unknown' })] })],
+      inventory: [expect.objectContaining({ targetResults: [expect.objectContaining({ summary: 'unconfirmed' })] })],
     });
     expect(JSON.stringify(brokenPayload.inventory[0]!.targetResults)).not.toContain('"key":"review"');
     const brokenDashboard = await loadDashboard();
@@ -880,8 +880,10 @@ describe('multi-source read commands', () => {
       inventory: expect.arrayContaining([expect.objectContaining({
         pluginId: 'local/demo',
         targetResults: expect.arrayContaining([expect.objectContaining({
-          delivery: null,
-          satisfaction: 'unsupported',
+          own: null,
+          requirementState: 'unsupported',
+          summary: 'unsupported',
+          satisfaction: 'not-applicable',
           blockerCodes: [],
         })]),
       })]),
@@ -1018,8 +1020,8 @@ describe('multi-source read commands', () => {
     expect(JSON.parse(captured.readStdout())).toMatchObject({
       schemaVersion: 2, command: 'plugin.install', status: 'success', data: {
         requirements: { roots: ['good/demo'] }, changes: { requirements: 'changed', outputs: 'none' },
-        targetResults: [expect.objectContaining({ pluginId: 'good/demo', target: 'codex', scope: 'user',
-          delivery: null, execution: 'no-op', satisfaction: 'unsupported', blockerCodes: [] })],
+        rootResults: [expect.objectContaining({ pluginId: 'good/demo', target: 'codex', requirementScope: 'user',
+          own: null, requirementState: 'unsupported', summary: 'unsupported', blockerCodes: [] })],
       }, diagnostics: [expect.objectContaining({ code: 'deliveryUnsupported', severity: 'warning' })],
     });
 

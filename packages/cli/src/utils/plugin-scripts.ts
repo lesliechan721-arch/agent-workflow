@@ -685,12 +685,31 @@ export interface PreApplyContextV1 {
   config: { values: Record<string, PluginConfigValue> };
 }
 
+const reviewedAuthorScripts = new WeakMap<object, ReadonlySet<string>>();
+
+export function bindReviewedAuthorScripts(window: object, scriptIds: ReadonlySet<string>): void {
+  reviewedAuthorScripts.set(window, scriptIds);
+}
+
+/** Called at the process boundary, after the validated renderer/preApply cache
+ * lookup. The ordinary Review window remains free to prepare the candidate. */
+export function checkReviewedAuthorScript(window: object | undefined, kind: 'renderer' | 'preApply',
+  plugin: PluginMeta, platform: string, scope: Scope): void {
+  const authorized = window && reviewedAuthorScripts.get(window);
+  const pluginId = plugin.pluginId ?? (plugin.sourceId && `${plugin.sourceId}/${plugin.manifest.name}`);
+  if (authorized && !authorized.has(`${kind}:${platform}:${scope}:${pluginId}`)) {
+    throw new Error('operationPlanStale: the author script was not reviewed for this provider.');
+  }
+}
+
 export async function runPreApplyScript(options: {
+  executionWindow?: object;
   referencePlugins?: readonly PluginMeta[];
   plugin: PluginMeta; platform: PlatformTarget; scope: Scope; cwd: string; context: Pick<CommandExecutionContext, 'env' | 'interruption'>;
   scriptTimeoutMs?: number; runner?: PluginProcessRunner; onScriptExecuted?: () => void;
 }): Promise<void> {
   const declaration = options.plugin.manifest.scripts?.preApply; if (!declaration) return;
+  checkReviewedAuthorScript(options.executionWindow, 'preApply', options.plugin, options.platform, options.scope);
   const awHome = resolveAwHome(options.context.env);
   let tempDir: string | undefined;
   let interruptSignal: 'SIGINT' | 'SIGTERM' | undefined;

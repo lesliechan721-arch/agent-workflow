@@ -13,8 +13,8 @@ import {
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { resolveWorkContext } from '../intent/work-context.js';
-import { executeRecovery, prepareRecovery, runRecovery } from '../recovery/coordinator.js';
-import { effectsForPlan } from './public-lifecycle.js';
+import { executeRecovery, prepareRecovery, runRecovery } from '../lifecycle/operation.js';
+import { deriveConfirmation } from '../lifecycle/confirmation.js';
 import type { Confirmation } from '../output/public-result.js';
 import { validateExclusions } from '../recovery/joint-demand.js';
 import { intentReceipt } from './intent-command.js';
@@ -99,9 +99,8 @@ async function applyCandidatePolicy(
       return { ...plan.receipt, command, ok: false, blockers: [...plan.receipt.blockers, issue],
         errors: [...plan.receipt.errors, issue] };
     }
-    const effects = effectsForPlan(plan);
-    const confirmation: Confirmation = { required: effects.length > 0, provided: options.yes === true, effects };
-    if (effects.length > 0 && options.yes !== true) {
+    const confirmation = deriveConfirmation({ kind: 'lifecycle', plans: [plan], provided: options.yes });
+    if (confirmation.required && !confirmation.provided) {
       const issue = { code: 'confirmationRequired', message: 'Repeat the command with --yes to confirm the listed effects.' };
       return { ...plan.receipt, command, ok: false, preferencesChanged: false, outputsMayHaveChanged: false,
         blockers: [...plan.receipt.blockers, issue], errors: [...plan.receipt.errors, issue], confirmation,

@@ -54,7 +54,7 @@ describe('scoped CLI declaration and preference boundaries', () => {
       schemaVersion: 2, command: 'plugin.remove', status: 'success', data: {
         request: { scope: 'project', mode: 'requirements-only' },
         changes: { requirements: 'changed', preferences: 'none', outputs: 'none' },
-        requirements: { roots: ['team/other'] }, targetResults: [],
+        schemaVersion: 3, requirements: { roots: ['team/other'] }, nodeResults: [], rootResults: [],
       },
     } });
     expect((await observeIntent(location))).toMatchObject({ state: 'valid', value: {
@@ -97,7 +97,8 @@ describe('scoped CLI declaration and preference boundaries', () => {
     const output = await jsonCommand(['install', '--only', 'requirements', 'team/demo', '--scope', 'project'], location);
     expect(output).toMatchObject({ exit: 0, stdout: {
       command: 'plugin.install', status: 'success', data: {
-        changes: { requirements: 'changed' }, requirements: { roots: ['team/demo'] }, targetResults: [],
+        schemaVersion: 3, changes: { requirements: 'changed' }, requirements: { roots: ['team/demo'] },
+        nodeResults: [], rootResults: [],
       },
     } });
     const stored = await fs.readJson(await resolveIntentPath(location));

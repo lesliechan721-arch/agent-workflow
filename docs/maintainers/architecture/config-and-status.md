@@ -22,61 +22,42 @@
 
 命令 `aw plugin status [--context user|project]` 组合授权上下文中的两份 Intent、单一本机策略、Active Catalog、各原生平台与 generic 现场，输出统一的联合恢复状态。只读操作不创建持久状态、不运行 renderer/preApply、不取得工具或修改信任。未知需求保持 `unknown`；基础现场观察复用，不能递归调用 status。
 
-状态模型在架构上严格区分为**公开恢复状态合同**与**内部状态事实模型**两层：
+一次独立证据阶段先从声明、偏好与 Active 计算候选位置，再按真实部署绑定观察现场，最后冻结该阶段使用的提供者图。状态判定消费冻结图和现场事实；上游阻断仍保留根自身、提供者、候选与已知残留的独立观察。窗口时效见[写入流程](lifecycle.md#写入流程与确认)。
 
 ```mermaid
-flowchart TD
-    subgraph S1["固定 adapter 与 generic writer 的只读现场"]
-        F1["包、注册、归属及组件 presence"]
-        F2["产品面 activation、load"]
-        F3["具体能力缺口、冲突证据与恢复动作"]
-    end
-
-    subgraph S2["CLI data 与 TUI 共享状态事实"]
-        R1["联合目标计数 counts: blocked, unconfirmed, pending, ready"]
-        R2["插件级清单聚合 inventory: pluginId, source, blockers, targetResults"]
-        R3["现场覆盖与观测 coverage / observation / content"]
-    end
-
-    S1 --> S2
+flowchart LR
+    C["声明、偏好、Active → 候选位置"] --> O["只读宿主与目录观察"]
+    C --> G["冻结绑定边及真实物理单元"]
+    O --> G
+    G --> S["按物理事实、目标匹配和根摘要判定"]
+    O --> S
+    S --> P["CLI 与 TUI 消费同一状态"]
 ```
 
 ### 2.1 公开恢复状态合同（Public Recovery Status Contract）
 
-领域事实由 `packages/cli/src/recovery/status.ts` 产生，TUI 直接使用共享服务。CLI 按[统一输出合同](../../reference/cli.md)显式投影，不直接输出内部回执或 backend。
+物理事实、目标匹配和根状态各有自己的证据。完整字段、互斥计数优先级、退出状态和空值见[CLI 恢复业务数据](../../reference/cli.md#插件恢复业务数据-v3)。
 
-- 顶层 `schemaVersion: 2`、`command: "plugin.status"`、`status` 与诊断描述本次查询是否完成。完整取得但仍需同步可以 success/0；来源读取失败、blocker 或覆盖缺口按实际返回 blocked/failed/partial。
-- `data` 保留 scope/context、requirements、target selection、inventory、extraObserved、coverage、counts、inSync 与 allSatisfied 等业务事实。内部 intent/agent 对应公共 requirements/target；未知保持 null/unknown。
-- **联合目标计数（counts）**：在本次可见 inventory 的 targetResults 上分别统计。它们不是需求根的互斥分类，不能相加推算插件数量：
-  - `blocked`：有 blocker 的目标数。
-  - `unconfirmed`：内容为 unknown 的目标数；可能与 blocked 重叠。
-  - `pending`：satisfaction 为 pending 的目标数。
-  - `ready`：内容为 satisfied 的目标数。
-  - 同一个需求根可在一个平台 ready、另一个平台 pending。额外残留独立保存在 extraObserved，不混入 unconfirmed。
-- **插件级清单（inventory）**：数组形式，汇总各插件在当前 scope 的来源信息、来源状态、阻断诊断（`blockers`）以及各平台 target 的执行结果（`targetResults: RecoveryTarget[]`）。
-- **观测与内容事实状态（RecoveryTarget）**：
-  - `observation`：为现场观测事实枚举（`'verified' | 'missing' | 'unknown'`）；
-  - `content`：为现场内容匹配事实枚举（`'absent' | 'satisfied' | 'drifted' | 'conflict' | 'unknown'`）。两者均为**机器状态事实，绝非内容签名或哈希摘要**。
-  - `satisfaction: 'not-applicable'` 表示只有能力缺口且实际安装数为 0 的目标已收敛。可以同时有 `content: 'satisfied'`，因此按目前可执行的工作计为 ready。实际安装和继承关系仍由独立的 `installed`、`inherited-user` 表达。
-- **独立额外残留（extraObserved）**：磁盘上观测到的额外未管理残留记录在 `data.extraObserved` 列表中，**绝不混入 `counts.unconfirmed`**。已下架或来源不可用的共享包、市场本地投影、原生消费记录与专属输出按实际可见范围保留。Claude 单独的 `enabledPlugins[id] = false` 只是停用偏好，不作为原生安装记录；仍有登记、包、市场投影、其他输出或取证失败时继续保留实际残留和诊断。
-- **错误与覆盖**：完整诊断进入顶层 `diagnostics`；data 保留实际 coverage，明确其它项目未观察。清单错误保留稳定细分原因、安全位置和相关 scope；坏 header 只提供诊断线索，不授予 owner 权限。已证明独立的错误不传播到无关目标，不能证明无关时保留对应覆盖缺口；共享位置和真实依赖的影响仍传播。重复用户文件错误合并，不能丢失作用范围。
-- **精确选择**：先解析完整必要依赖、provider、共享位置和碰撞关系，再对所选插件/target 观察。显式选择依赖时 inventory 包含该依赖及 requiredBy、需求和提供者 scope，不把它提升为 Intent root。无过滤查询仍按直接根聚合。
-- **已有现场**：没有 Intent 的短名称与来源限定查询都保留匹配的 Native 残留。显式 Native-only target 不读取独立 generic 目录；按插件选择时，无关 Portable 输出仅检查安全路径和身份，内容保持 unknown。选中输出仍完整检查，无法确认范围的损坏保留覆盖缺口，浅观察不提供删除授权。
-- **全局与本次完成**：selection 保留 plugins/targets 数组及 targetOrigin。allSatisfied/inSync 继续总结授权读取上下文；明确不满足优先为 false，尚未观察的需求或残留使结论为 null，完整满足才为 true。可选 coverage.requestComplete 表示本次选择及必要依赖/共享/碰撞证据是否完整；未选目标未观察不单独使精确请求失败。
+- **物理现场**按真实 `DeploymentBinding` 与补足单元保存。包、归属、完整性、版本、组件、宿主登记及启用有各自的观察结果。缺 manifest、能力不支持、依赖被排除或被阻断时，仍保留已取得的物理证据。
+- **目标匹配**分别判断输入代际、输出完整性、启用和权限。完好旧包同时是 `integrity: intact`、`inputMatch: outdated`，仍有旧版本和组件证据。旧包也可以同时停用或损坏。规则输入变更、已交付规则丢失与归属不可验证有各自的原因。
+- **根状态**汇总自身和真实绑定的依赖，区分根待更新、依赖待更新、需启用或清理、未安装、损坏、阻断和未确认。根被排除或目标不支持时保留相应需求状态。已证实的空产物和仅能力缺口的零交付属于就绪。
+- **计数与覆盖**由同一领域判定提供。一套按根×平台计数，另一套按声明根计数，额外现场独立记录。额外现场保留已下架或来源不可用的共享包、市场投影、原生消费记录与专属输出。Claude 单独的 `enabledPlugins[id] = false` 是停用偏好；有登记、包、市场投影、其他输出或取证失败时仍保留相应事实。
+- **选择与诊断**涵盖所选根或依赖、必要提供位置、共享位置及碰撞。其他项目保持未观察；未知需求、来源与安全位置使用稳定原因和适用范围表达。已证明相互独立的错误分别报告；有关联的共享位置和依赖保留真实影响范围。坏 header 可用于定位问题，删除需按独立归属证据授权。
+- **已有现场**支持按短名称和完整 ID 查看无 Intent 的匹配原生残留。显式仅选 Native 目标时不读取独立 generic 目录。按插件选择时，无关 Portable 输出只检查安全路径和身份，内容保持未知；所选输出完整检查，无法确认范围的损坏保留覆盖缺口。
 
-对有实际 Intent 需求或已观察到安装现场的插件，在对应的活跃平台与 scope 校验有效配置；没有需求的残留安装不会触发其他平台的配置校验。缺失必填字段报告 `requiredConfigMissing` 及该平台的 `detail.fieldKeys`；已有值无效或 Store 损坏按配置问题呈现。额外现场和 generic 准备保留这些诊断，仅在 Catalog 中列出的插件不会因未初始化而产生状态问题。
+对有 Intent 需求或已观察到安装现场的插件，在对应活跃平台和范围校验有效配置。缺失必填字段报告 `requiredConfigMissing` 及该平台的 `detail.fieldKeys`；无效值或 Store 损坏保留配置诊断。额外现场和 generic 准备保留这些诊断。只在 Catalog 列出的插件未初始化时无需配置诊断。
 
 ### 2.2 平台、产品面与组件事实
 
-recovery/status 复用固定 adapter 的 discover/resolve/inspect；generic 复用受管 Skills writer 的现场证据。既有浅检查 helper 可以提供归属和配置事实，但不代替九个平台的部署观测。
+观察器复用固定 adapter 的 discover/resolve/inspect；generic 复用受管 Skills writer 的现场证据。既有浅检查 helper 可以提供归属和配置事实，但不代替九个平台的部署观测。
 
-DeploymentObservation 分开保存包、登记、归属、组件和各产品面的有效启用及加载。目录路由的登记为 `not-applicable`。需要核对消费副本的路由另报告 `nativePackage`，Cursor 报告当前范围的 `workspaceOpen`。启用事实来自对应范围的原生清单或 API。加载需要独立运行证据。已观察到的包、登记和启用事实在待同步、部分失败及安全拒绝时仍可见。
+每个部署的 `platformObservation` 保留 adapter 的公开部署证据，包括 `bindingId`、`products` 与 `after`。包、登记、归属、组件和各产品面的有效启用及加载分别记录。目录路由的登记为 `not-applicable`。Copilot 的包可缺席而宿主登记仍存在；可证实未登记的 `source: live` 候选与真实登记残留分别报告。需要核对消费副本的路由另报告 `nativePackage`，Cursor 报告当前范围的 `workspaceOpen`。启用事实来自对应范围的原生清单或 API。加载需要独立运行证据。已观察到的包、登记和启用事实在待同步、部分失败及安全拒绝时仍可见。
 
 可选 `configuration` 包含所读范围、显式 activation、可选 marketplace 和 reasonCodes。配置声明补充原生结果。归属、实际字节和共享引用分别控制更新与删除。原生已登记与 AW 无法安全维护可以同时成立。
 
 原生清单明确提供安装范围时，`scopeRegistration` 保存当前范围的独立登记。Claude 的 User 记录属于 User，精确 projectPath 的 local 记录属于当前 Project。继承的 User 或 managed 记录可确认 Project 有效登记和启用。独立范围要求核对自己的登记。
 
-Codex 的 neutral 清单提供 User 状态，精确工作目录的清单提供 Project 有效启用状态。Project 可以独立于禁用的 User 启用。显式 Project 启用在精确和 neutral 清单均为启用时，`scopeActivation` 保留未知，该范围的有效启用仍如实显示。无独立需求的继承只检查有效状态。精确清单明确禁用时，保留禁用事实。共享包使用一个物理位置，每个需求根据对应范围的启用、补足与共用包内容判断。
+Codex 的 neutral 清单提供 User 状态，精确工作目录的清单提供 Project 有效启用状态。Project 可以独立于禁用的 User 启用。显式 Project 启用在精确和 neutral 清单均为启用时，`scopeActivation` 保留未知，该范围的有效启用仍如实显示。无独立需求的继承只检查有效状态。精确清单明确禁用时，保留禁用事实。共享包使用一个物理位置，每个需求根据对应范围的启用、补足与共用包内容判断。当 Project 依赖复用 Codex User 包且 renderer 适用于 Project 时，按项目目录的交付记录核对 Agent 补足。项目角色缺失或被改写时，共用包仍可显示完整，项目依赖显示损坏。
 
 安装就绪只要求该路由需要的包、登记、启用和组件产物。已确认的输入或内容漂移作为 warning 且目标待同步，附精确插件、目标和范围的同步操作。明确禁用或缺少必要输出也待处理。必要事实无法观察时保持未知，实际归属冲突和安全门禁继续阻断。加载诊断可见，OpenCode 的可选加载及其诊断对目录交付和汇总无影响。
 
@@ -86,7 +67,7 @@ Codex 的 neutral 清单提供 User 状态，精确工作目录的清单提供 P
 
 OpenCode、Grok 和 Antigravity CLI Global 的 `status` 对照当前 scope 下该插件的权限声明、AW 归属记录，以及上次交付实际采用的原生规则。已交付规则被删时显示待修复；归属受损、配置不可读或 Grok 项目信任无法核验时显示未确认。保留其他插件和用户的独立规则；有意跳过的动作不计为丢失。检查只反映已配置的规则，宿主的会话批准另行决定。
 
-Codex 与 Grok 完整动态准备成功且后置复核通过时，记录该绑定完整的角色或规则补足集合，包括有意为空的集合。补足记录的摘要覆盖绑定、输入和每个产物的组件 ID、文件名及内容摘要。有包和仅有补足文件的交付都用这份记录。只生成补足文件时，交付记录另外绑定本次完整输入、已核实的包缺席、实际交付的补足组件 ID 和权限提示。Grok 的个人规则与项目规则均适用。独立 `status` 复查包与登记，并对完整的补足集合逐个查归属和文件字节。缺失显示待修复，外来文件显示冲突。清单漏项或受损时保留未确认。旧版补足清单须与同一绑定的完整空包交付记录中的全部补足 ID 一致才可复用。旧包缺席证据仍可与完整补足记录一起使用。普通 `sync` 可重新准备、核验并写入完整补足记录。输入摘要过期且已确认旧产物时显示待同步。
+Codex 与 Grok 完整动态准备成功且后置复核通过时，记录该绑定完整的角色或规则补足集合，包括有意为空的集合。Codex 成功交付静态 Agent 角色后也记录其补足文件。当插件声明无法解析时，状态仍按原范围核对已安装的补足。旧安装若只有文件头归属证据，可报告存在，完整性保留为 `unverifiable`。补足记录的摘要覆盖绑定、输入和每个产物的组件 ID、文件名及内容摘要。有包和仅有补足文件的交付都用这份记录。只生成补足文件时，交付记录另外绑定本次完整输入、已核实的包缺席、实际交付的补足组件 ID 和权限提示。Grok 的个人规则与项目规则均适用。独立 `status` 复查包与登记，并对完整的补足集合逐个查归属和文件字节。缺失显示待修复，外来文件显示冲突。清单漏项或受损时保留未确认。旧版补足清单须与同一绑定的完整空包交付记录中的全部补足 ID 一致才可复用。旧包缺席证据仍可与完整补足记录一起使用。普通 `sync` 可重新准备、核验并写入完整补足记录。输入摘要过期且已确认旧产物时显示待同步。
 
 成功有意为空的原生集合，以及经确认只包含能力缺口的零产物结果，使用既有 platforms 命名空间内可重建的证据。零产物 receipt 绑定精确 binding/scope、全部 render units 和可只读复算的来源、资源、配置、派生能力。交付证据保留本次能力缺口及实际交付组件。缺失、损坏或过期时仍需重新准备。匹配证据后继续检查实际包、登记、激活与补足，按实际情况报告撤销失败或 foreign 残留。删除权限由独立的现场归属证据决定。
 
@@ -94,7 +75,9 @@ Codex 与 Grok 完整动态准备成功且后置复核通过时，记录该绑�
 
 空结果的写入与状态读取都接受已确认的原生登记缺失、目录包缺失且登记不适用，或当前 scope 独立引用已撤销。接口未报告 activation 时不伪造 disabled，也不因该字段 unknown 拒绝这些缺席事实；Project 继承的 enabled 不代表独立项目引用。User 原生 enabled 不能因本地条目缺项而被认作空结果，foreign/unknown 归属与残留补足继续阻止确认。
 
-generic 的准备 generation 同样保留来源绑定中的完整 `unmet`。匹配当前证据、现场没有未处理的输出且缺口仅来自平台能力时，可以确认零产物就绪。混合集合按已确认的 Skill 成品和能力缺口显示交付结果。受影响的旧 Skill 按声明和归属保护处理，仍有旧残留或其他未满足项时按实际结果待处理。候选列表为空本身不授予删除权限。
+generic 的受管 Skill 从安装证据读取组件和版本。仍在场的归属标记保存同一提供者上次实际交付的组件清单。新版本增减组件或缺少必填配置时，仍按旧清单逐项核对已安装目录。缺少部分组件时，保留完好组件并报告损坏。无法核实清单中的组件时，完整性保留为 `unverifiable`。跨版本的旧标记缺少交付清单时，可保留已确认的版本与组件，完整性同样为 `unverifiable`。旧版归属标记若未记录版本，只有整个目录仍匹配原摘要时，安装回执才能证明版本。上游下架或取消需求后，仍可查看能核验归属的输出。
+
+静态插件自身的输入凭证仍匹配时，同一 Catalog 中其他插件的更新不会触发它重新准备。同版本来源内容改变（例如 Skill 重命名）时，可用已记录的静态输入摘要识别输入过期。旧安装完整时，确认动作显示升级。generic 的准备 generation 保留来源绑定中的完整 `unmet`。匹配当前证据、现场没有未处理的输出且缺口仅来自平台能力时，可以确认零产物就绪。混合集合按已确认的 Skill 成品和能力缺口显示交付结果。受影响的旧 Skill 按声明和归属保护处理，仍有旧残留或其他未满足项时按实际结果待处理。候选列表为空本身不授予删除权限。
 
 ## 3. 现场证据、共享引用与 scope
 
@@ -120,7 +103,7 @@ Grok inspect.projectTrusted 仅表示当前目录与运行时信任，不是新�
 
 Copilot 与 Pi 在同一次证据检查内可并行读取独立的不可变输入与可变现场，两项都结束后再比较，常规检查逐次重新读取，并保留不可变输入失败与 stale 的优先级。新建单个 Pi ensure 目标时，若同 session 仅有该目标、单 binding/plan 且无阻断或缺项，紧邻返回前的检查可复用同 build 渲染后取得的 discovery；原生事实与完整本地副本、配置、owner 等 observation 仍重新读取。此复用只交给首次创建者，缓存命中、执行和写后检查保持 fresh；并入其他可写目标时回退完整检查。首次返回检查失败不污染已构建目标的缓存，恢复输入后同 key 再准备仍执行完整检查。
 
-已按平台核对的非 Codex 联合安装组，以及单独的 Copilot、Pi 原生路由，可以在紧邻执行时完成一次完整入口核验。它适用于一个已冻结的非空 ensure 部署，组件齐全、现有包和归属可确定，动作只涉及发布、登记、刷新或启用。带脚本、托管命令写入、阻断或补足删除的目标分别检查。Codex 使用自己的登记和启用复核。Pi 有效清单仅缺 Project 段时，还要求包及归属均为 absent、无共享引用、全部 owner 槽位为空，动作仅为发布与登记。此时 registration 保持 unknown，原生客户端仍可拒绝未信任项目。入口核验失败沿用 preflight 错误路径。成功结果仅供这次调用的首个生命周期检查使用，写后观察、rebase 和最终状态都重新取证。
+已按平台核对的非 Codex 联合安装组，以及单独的 Copilot、Pi 原生路由，可以在紧邻执行时完成一次完整入口核验。它适用于一个已冻结的非空 ensure 部署，组件齐全、现有包和归属可确定，动作只涉及发布、登记、刷新或启用。带脚本、托管命令写入、阻断或补足删除的目标分别检查。Codex 使用自己的登记和启用复核。Pi 有效清单仅缺 Project 段时，还要求包及归属均为 absent、无共享引用、全部 owner 槽位为空，动作仅为发布与登记。此时 registration 保持 unknown，原生客户端仍可拒绝未信任项目。入口核验失败沿用 preflight 错误路径。成功结果仅供这次调用的首个生命周期检查使用，写后观察和最终状态都重新取证。
 
 Pi 的首包登记可能使原生清单显示此前不可见的 Project 段。同批后续 ensure 对原先没有目标包、归属和本地登记的目标，可以接受其登记由段不可见变成已确认缺席。新清单的全部 Project 来源必须精确匹配本批在同一项目配置和客户端中确认的登记，其他冻结证据继续逐项核对。
 
@@ -128,7 +111,9 @@ Pi 的首包登记可能使原生清单显示此前不可见的 Project 段。�
 
 ### 3.2 scope 与共享物理包
 
-逻辑需求和物理输出分别判断。Codex、Claude、Copilot 共享包按 canonical user scope 渲染，需求 scope 与原生查询上下文分别保留；项目继承已有的同源个人依赖时，`providerScope` 指向 `user`。独立范围的依赖须核对实际安装，项目直接声明的根保留自己的部署。同 physicalKey 只算一个物理实例，但保留所有实际产品面与需求引用。
+逻辑提供者以 target、提供范围和 pluginId 定位，并可挂载多个物理部署。Codex、Claude、Copilot 共享包按 canonical user scope 渲染，需求 scope 与原生查询上下文分别保留；项目继承同源个人依赖时，`providerScope` 指向 `user`。各平台如何绑定见[依赖与部分成功](lifecycle.md#依赖与部分成功)。同一 `physicalKey` 代表一个物理实例，其实际产品面和需求引用都保留。
+
+继承的共享包以 User 观察报告包缺失、输入漂移、归属及该位置的产品排除。当前项目的生效状态来自项目观察。项目独有的激活和取证问题保留 Project 作用域，继承的 User 停用保留 User 作用域。
 
 个人 Skill 依赖已经可用、当前项目还留有经核实的旧副本时，需求可以满足，同时全量状态显示 `inSync: false`。项目根的 `projectSkillDuplicatePending` 提示标出具体依赖，按根查询也能取得清理副本的同步命令。TUI 将对应项目根列为待同步。只同步项目却遇到损坏的个人依赖时，回执先给出提供依赖的个人根，再给出项目根的恢复动作。
 
@@ -224,12 +209,12 @@ sequenceDiagram
   - Config Review 与锁内 writer 使用同一用户文档、profile、context 和有效输入证据。
   - `common` 变化检查公共及该插件当前活跃平台，平台变化只检查该平台；same-platform `valueRef` 的 provider 使用相同编译配置。
   - 普通保存保护授权来源中原先有效的引用，包括尚未安装的消费者。
-  - apply 通过联合恢复计划刷新既有受影响的原生平台、generic 与共享命令包。缺失输出提示同步。命令包发布前复核 Active 版本、现有归属、安装证据、资源与可见权限影响。证据变动时重新准备 Review。失败阻断相关消费者，独立目标继续。apply 沿用现有 Intent 与目标。
+  - apply 通过同一动作图刷新已有的受影响原生、generic 与共享命令包输出。只有刷新确需的提供者才进入恢复闭包；若绑定个人提供者需要跨范围写入，使用[生命周期规定的确认和归属门禁](lifecycle.md#依赖与部分成功)。其他缺失输出提示同步。命令包发布前复核 Active 版本、现有归属、安装证据、资源与可见权限影响。证据变动时重新准备 Review。失败阻断相关消费者，独立目标继续。apply 沿用现有 Intent 与目标。
   - 平台共享影响以实际渲染单元和组件为依据。命令包单独记录路由变化和按平台的配置快照差异。带 `--platform` 的应用只可能更新该平台快照。公共配置改变时可刷新动态路由和已受影响的快照。完整条件见[命令包维护与配置应用](../../reference/managed-commands.md#包维护与配置应用)。
 
 配置变化先定位受影响的消费者，再为实际执行的目标展开依赖。已知没有任何受影响消费者时，即使现场清单不完整也只保存配置；清单不完整不能证明未安装，但不能扩大到无关产物的刷新。需要 `preApply` 确认时检查传递闭包中的脚本声明；闭包不完整时不能证明不存在脚本。旧配置缺失必填值、字段无效或读取错误时，允许为修复后的 Portable 目标收集必要脚本授权，但不跳过新值、来源、依赖或现场的实际执行核验。只有变更键全部用于已安装命令包的运行时配置、平台与 Portable 输出均无影响、路由与权限证据也相符时，才能直接刷新命令快照。发布仍检查经过 Review 的候选与现场权限。 旧 Store 损坏或影响无法确定时，保守把当前上下文的可见且有效策略下的原生和 generic 消费位置纳入影响范围；只有已知影响为空才可缩小到不刷新。TUI 保存、批保存及重置 Review 共用该影响结果，重置仅保存不授权脚本。
 
-单独运行 CLI `plugin config apply` 时，若锁内状态已核实全部候选 Native 位置，且只有部分产物与已保存配置或现场内容不符，就为这些位置及其提供者准备刷新。需要复核的权限仍进入 Review。命令包变更、Portable、闭包中的脚本或现场证据不足时沿用完整准备。
+单独运行 CLI `plugin config apply` 时，若锁内状态已核实全部候选 Native 位置，且只有部分产物与已保存配置或现场内容不符，就为这些位置及其提供者准备刷新。需要复核的权限仍进入 Review。当前输入对应的空交付已经核实时，重复应用直接完成。命令包变更、Portable 输出或现场证据不足时沿用完整准备；闭包中的 preApply 仍单独核验。
 
 TUI 保存前记录各 profile 的影响范围，与成功写入的配置摘要和 Catalog 代际一起交给随后执行的更新操作。独立重试、配置被外部改动、代际变化，或无法证明受影响命令包的生产者无依赖时，重新准备现有输出及其提供者。TUI 操作结果后的页面刷新独立重新读取需求、部署偏好、配置、Portable、宿主与来源状态，不复用操作回执的最终状态。
 
@@ -240,7 +225,7 @@ TUI 保存前记录各 profile 的影响范围，与成功写入的配置摘要�
 - **`aw plugin config set`**：使用编译后的字段定义校验输入，通过 schema 与引用预检后原子提交。
 - **`aw plugin config unset`**：可删除用户文档当前 profile 中存在的 stale key，并在回执中标记，不伪造 effective 配置变化，也不触发无关 apply。
 - **`aw plugin config reset`（显式恢复语义）**：
-  - 清除当前 common 或指定平台覆盖，并报告可能失效的引用。
+  - 清除当前 common 或指定平台覆盖，并报告可能失效的引用。CLI 带 `--apply` 时由同一份确认计划披露配置删除和刷新影响。配置删除前，在当前写锁内核验候选配置与命令包证据。
   - 损坏用户文档仍可通过 schema-independent 恢复处理：
     - 普通文件或最终 symlink 只 unlink 自身；
     - 目录隔离为同父 quarantine 目录（仅显示 basename）；

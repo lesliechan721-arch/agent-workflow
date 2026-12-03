@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { isPortablePlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { parseAwPluginRequirementsReceipt } from '@lesliechan721/aw-plugin-core/manifest';
+import { tryParseStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import fs from 'fs-extra';
 
 import type { Scope } from '../types.js';
 import {
-  validatePortableSkillDirectory, validatePortableSkillFrontmatter, validatePortableSkillName,
+  AW_PLUGIN_REQUIREMENTS_RECEIPT_PATH, validatePortableSkillDirectory, validatePortableSkillFrontmatter, validatePortableSkillName,
 } from '../utils/dynamic-skill-tree.js';
 import { assertSafeOwnershipSegment, SKILL_OWNER_MARKER } from '../utils/ownership.js';
 import { atomicReplaceSafeFile } from '../utils/safe-fs.js';
@@ -23,12 +25,21 @@ export interface PortableOwnerIdentity {
   skill: string;
 }
 
+export interface PortableDeploymentFootprint {
+  skills: { name: string; id: string }[];
+  staticInputDigest?: string;
+}
+
 export interface PortableSkillOwner extends PortableOwnerIdentity {
   schemaVersion: 1;
   owner: 'agent-workflows';
   kind: 'portable-skill';
   filesDigest: string;
   configDigest: string;
+  pluginVersion?: string;
+  componentId?: string;
+  sourceIdentity?: string;
+  deployment?: PortableDeploymentFootprint;
 }
 
 export interface PortableSkillObservation {
@@ -38,6 +49,7 @@ export interface PortableSkillObservation {
   observation: 'absent' | 'satisfied' | 'drifted' | 'conflict' | 'unknown';
   contentState: 'current' | 'stale' | 'damaged' | 'unknown';
   installedDigest?: string;
+  installedVersion?: string;
   owner?: PortableSkillOwner;
   recoverableIdentity?: PortableOwnerIdentity;
   evidenceDigest: string;
@@ -52,7 +64,7 @@ function parseIdentity(value: unknown): PortableOwnerIdentity | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const row = value as Record<string, unknown>;
   if (Object.keys(row).some((key) => !['schemaVersion', 'owner', 'kind', 'pluginId',
-    'logicalIdentity', 'platform', 'scope', 'skill', 'filesDigest', 'configDigest'].includes(key))) return undefined;
+    'logicalIdentity', 'platform', 'scope', 'skill', 'filesDigest', 'configDigest', 'pluginVersion', 'componentId', 'sourceIdentity', 'deployment'].includes(key))) return undefined;
   if (row.schemaVersion !== 1 || row.owner !== 'agent-workflows' || row.kind !== 'portable-skill'
     || typeof row.pluginId !== 'string' || typeof row.logicalIdentity !== 'string'
     || !row.logicalIdentity || !isPortablePlatformTarget(row.platform)
@@ -72,19 +84,32 @@ function sameIdentity(left: PortableOwnerIdentity, right: PortableOwnerIdentity)
     && left.platform === right.platform && left.scope === right.scope && left.skill === right.skill;
 }
 
+function readDeploymentFootprint(value: unknown, skill: string): PortableDeploymentFootprint | undefined {
+  if (!value || typeof value !== 'object' || !('skills' in value) || !Array.isArray(value.skills)) return;
+  const skills: PortableDeploymentFootprint['skills'] = [];
+  for (const entry of value.skills) {
+    if (!entry || typeof entry.name !== 'string' || typeof entry.id !== 'string' || !entry.id) return;
+    try { validatePortableSkillName(entry.name); } catch { return; }
+    skills.push({ name: entry.name, id: entry.id });
+  }
+  if (!skills.some((entry) => entry.name === skill) || new Set(skills.map((entry) => entry.name)).size !== skills.length) return;
+  return { skills, ...('staticInputDigest' in value && isDigest(value.staticInputDigest) ? { staticInputDigest: value.staticInputDigest } : {}) };
+}
+
 function parseOwner(value: unknown): PortableSkillOwner | undefined {
   const identity = parseIdentity(value);
   if (!identity) return undefined;
   const row = value as Record<string, unknown>;
-  if (!isDigest(row.filesDigest) || !isDigest(row.configDigest)
-    || Object.keys(row).some((key) => !['schemaVersion', 'owner', 'kind', 'pluginId',
-      'logicalIdentity', 'platform', 'scope', 'skill', 'filesDigest', 'configDigest'].includes(key))) return undefined;
+  if (!isDigest(row.filesDigest) || !isDigest(row.configDigest)) return undefined;
+  const pluginVersion = typeof row.pluginVersion === 'string' && tryParseStrictSemVer(row.pluginVersion) ? row.pluginVersion : undefined;
+  const componentId = typeof row.componentId === 'string' && row.componentId ? row.componentId : undefined;
   return { schemaVersion: 1, owner: 'agent-workflows', kind: 'portable-skill', ...identity,
-    filesDigest: row.filesDigest, configDigest: row.configDigest };
+    filesDigest: row.filesDigest, configDigest: row.configDigest, pluginVersion, componentId, deployment: readDeploymentFootprint(row.deployment, identity.skill),
+    sourceIdentity: isDigest(row.sourceIdentity) ? row.sourceIdentity : undefined };
 }
 
 /** Includes every regular content file; the weak owner evidence is not Skill content. */
-export async function portableOwnedTreeDigest(root: string): Promise<string> {
+async function capturePortableOwnedTree(root: string): Promise<{ digest: string; receipt?: Buffer }> {
   const files: Array<[string, Buffer]> = [];
   const visit = async (directory: string, prefix: string): Promise<void> => {
     const info = await fs.lstat(directory);
@@ -105,16 +130,61 @@ export async function portableOwnedTreeDigest(root: string): Promise<string> {
   for (const [name, bytes] of files.sort(([left], [right]) => left.localeCompare(right))) {
     hash.update(name).update('\0').update(bytes).update('\0');
   }
-  return `sha256:${hash.digest('hex')}`;
+  return { digest: `sha256:${hash.digest('hex')}`,
+    receipt: files.find(([name]) => name === AW_PLUGIN_REQUIREMENTS_RECEIPT_PATH)?.[1] };
+}
+
+export async function portableOwnedTreeDigest(root: string): Promise<string> {
+  return (await capturePortableOwnedTree(root)).digest;
+}
+
+function portableReceiptVersion(receipt: Buffer | undefined, pluginId: string): string | undefined {
+  if (!receipt) return undefined;
+  try {
+    const { plugin } = parseAwPluginRequirementsReceipt(JSON.parse(receipt.toString('utf8')));
+    return plugin.name === pluginId.split('/')[1] ? plugin.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readOnce<T>(read: (file: string) => Promise<T>): (file: string) => Promise<T> {
+  const reads = new Map<string, Promise<T>>();
+  return (file) => {
+    let result = reads.get(file);
+    if (!result) {
+      result = read(file);
+      reads.set(file, result);
+    }
+    return result;
+  };
+}
+
+async function validateInstalledSkill(root: string): Promise<void> {
+  validatePortableSkillFrontmatter(await fs.readFile(path.join(root, 'SKILL.md'), 'utf8'), path.basename(root));
+  if (!(await fs.readFile(path.join(root, 'README.md'), 'utf8')).trim()) throw new Error('missing-readme');
+  await validateRuntimeSkillClosure(root);
+}
+
+/** Physical facts shared by the inventory and all provider comparisons in one read-only scope.
+ * Owner identity, expected inputs and the decision to read contents belong to each caller. */
+export class PortableObservationReads {
+  readonly stat = readOnce((file) => fs.lstat(file));
+  readonly entries = readOnce((root) => fs.readdir(root));
+  readonly marker = readOnce((file) => fs.readFile(file, 'utf8'));
+  readonly tree = readOnce(capturePortableOwnedTree);
+  readonly validate = readOnce(validateInstalledSkill);
 }
 
 /** A marker only proves the bounded AW resource, never current installation health. */
 export async function observePortableSkill(options: {
   destinationRoot: string;
+  reads?: PortableObservationReads;
   skill: string;
   identity?: PortableOwnerIdentity;
   expectedDigest?: string;
   configDigest?: string;
+  deployment?: PortableDeploymentFootprint;
   physicalPath?: string;
   /** Read-only inventory may skip bytes only after the complete identity and path are known. */
   checkContent?: (identity: PortableOwnerIdentity) => boolean;
@@ -133,15 +203,15 @@ export async function observePortableSkill(options: {
     if (!path.isAbsolute(options.destinationRoot) || path.dirname(physicalPath) !== path.resolve(options.destinationRoot)) {
       return finish({ observation: 'conflict', blocker: 'portableOutputConflict' }, 'boundary');
     }
-    if (!await assertPortablePath(path.parse(physicalPath).root, physicalPath)) {
+    if (!await assertPortablePath(path.parse(physicalPath).root, physicalPath, options.reads?.stat)) {
       return finish({ observation: 'absent' }, 'absent');
     }
-    const stat = await fs.lstat(physicalPath);
+    const stat = await (options.reads?.stat ?? fs.lstat)(physicalPath);
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       return finish({ ownership: 'external', observation: 'conflict', blocker: 'portableOutputConflict' }, 'type');
     }
     const markerPath = path.join(physicalPath, SKILL_OWNER_MARKER);
-    const markerStat = await fs.lstat(markerPath).catch((error: NodeJS.ErrnoException) => {
+    const markerStat = await (options.reads?.stat ?? fs.lstat)(markerPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined;
       throw error;
     });
@@ -150,7 +220,7 @@ export async function observePortableSkill(options: {
     if (!markerStat.isFile() || markerStat.isSymbolicLink()) {
       return finish({ ownership: options.checkContent ? 'unknown' : 'external', observation: 'conflict', blocker: 'portableOutputConflict' }, 'marker-type');
     }
-    const raw = await fs.readFile(markerPath, 'utf8');
+    const raw = await (options.reads?.marker(markerPath) ?? fs.readFile(markerPath, 'utf8'));
     const evidence = { dev: stat.dev, ino: stat.ino, marker: portableJsonDigest(raw) };
     let parsed: unknown;
     try { parsed = JSON.parse(raw); }
@@ -172,21 +242,22 @@ export async function observePortableSkill(options: {
     if (options.checkContent && !options.checkContent(identity)) {
       return finish({ ownership: 'aw', owner, recoverableIdentity: identity }, { ...evidence, content: 'not-requested' });
     }
-    const installedDigest = await portableOwnedTreeDigest(physicalPath);
+    const { digest: installedDigest, receipt } = await (options.reads?.tree ?? capturePortableOwnedTree)(physicalPath);
     if (!owner) return finish({ ownership: 'aw', observation: 'drifted', contentState: 'damaged',
       installedDigest, recoverableIdentity: identity, blocker: 'portableOwnerDamaged' }, evidence);
-    const observed = { owner, recoverableIdentity: identity, installedDigest, ownership: 'aw' as const };
+    const installedVersion = installedDigest === owner.filesDigest
+      ? portableReceiptVersion(receipt, owner.pluginId) ?? owner.pluginVersion : owner.pluginVersion;
+    const observed = { owner, recoverableIdentity: identity, installedDigest, installedVersion, ownership: 'aw' as const };
     if (installedDigest !== owner.filesDigest) {
       return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, evidence);
     }
     try {
-      validatePortableSkillFrontmatter(await fs.readFile(path.join(physicalPath, 'SKILL.md'), 'utf8'), options.skill);
-      if (!(await fs.readFile(path.join(physicalPath, 'README.md'), 'utf8')).trim()) throw new Error('missing-readme');
-      await validateRuntimeSkillClosure(physicalPath);
+      await (options.reads?.validate ?? validateInstalledSkill)(physicalPath);
     } catch {
       return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, evidence);
     }
-    const stale = options.expectedDigest !== undefined && installedDigest !== options.expectedDigest
+    const stale = options.deployment && owner.deployment && JSON.stringify(options.deployment.skills) !== JSON.stringify(owner.deployment.skills)
+      || options.expectedDigest !== undefined && installedDigest !== options.expectedDigest
       || options.configDigest !== undefined && owner.configDigest !== options.configDigest;
     return finish({ ...observed, observation: stale ? 'drifted' : 'satisfied',
       contentState: stale ? 'stale' : 'current' }, evidence);
@@ -200,6 +271,7 @@ export async function observePortableSkill(options: {
 
 export async function scanPortableSkills(options: {
   destinationRoot: string;
+  reads?: PortableObservationReads;
   platform: PortableAgent;
   scope: Scope;
   signal?: AbortSignal;
@@ -208,16 +280,16 @@ export async function scanPortableSkills(options: {
   const targets: PortableSkillObservation[] = [];
   try {
     options.signal?.throwIfAborted();
-    if (!await assertPortablePath(path.parse(options.destinationRoot).root, options.destinationRoot)) {
+    if (!await assertPortablePath(path.parse(options.destinationRoot).root, options.destinationRoot, options.reads?.stat)) {
       return { targets, complete: true };
     }
-    const rootStat = await fs.lstat(options.destinationRoot);
+    const rootStat = await (options.reads?.stat ?? fs.lstat)(options.destinationRoot);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { targets, complete: false };
     let complete = true;
-    for (const entry of await fs.readdir(options.destinationRoot, { withFileTypes: true })) {
+    for (const name of await (options.reads?.entries ?? fs.readdir)(options.destinationRoot)) {
       options.signal?.throwIfAborted();
-      try { validatePortableSkillName(entry.name); } catch { continue; }
-      const target = await observePortableSkill({ destinationRoot: options.destinationRoot, skill: entry.name, checkContent: options.checkContent });
+      try { validatePortableSkillName(name); } catch { continue; }
+      const target = await observePortableSkill({ destinationRoot: options.destinationRoot, skill: name, reads: options.reads, checkContent: options.checkContent });
       const identity = target.owner ?? target.recoverableIdentity;
       if (identity && (identity.platform !== options.platform || identity.scope !== options.scope)) continue;
       // Markerless and foreign resources are not AW inventory or adoption candidates.
@@ -246,7 +318,10 @@ export async function publishPortableSkill(options: {
   identity: PortableOwnerIdentity;
   expectedDigest: string;
   configDigest: string;
+  componentId?: string;
+  sourceIdentity?: string;
   observed: PortableSkillObservation;
+  deployment?: PortableDeploymentFootprint;
 }): Promise<void> {
   const owner: PortableSkillOwner = { schemaVersion: 1, owner: 'agent-workflows', kind: 'portable-skill',
     ...options.identity, filesDigest: options.expectedDigest, configDigest: options.configDigest };
@@ -260,7 +335,12 @@ export async function publishPortableSkill(options: {
   await assertPortablePath(path.parse(options.sourceDir).root, options.sourceDir);
   await validatePortableSkillDirectory(options.sourceDir);
   await validateRuntimeSkillClosure(options.sourceDir);
-  if (await portableOwnedTreeDigest(options.sourceDir) !== options.expectedDigest) throw new Error('operationReviewStale');
+  const { digest, receipt } = await capturePortableOwnedTree(options.sourceDir);
+  if (digest !== options.expectedDigest) throw new Error('operationReviewStale');
+  owner.pluginVersion = portableReceiptVersion(receipt, owner.pluginId);
+  owner.componentId = options.componentId;
+  owner.deployment = options.deployment;
+  owner.sourceIdentity = options.sourceIdentity;
   await ensureRegularDirectoryPath(options.destinationRoot, 'Portable destination');
   const staging = await fs.mkdtemp(path.join(path.dirname(options.destinationRoot), '.aw-portable-stage-'));
   const stagingStat = await fs.lstat(staging);

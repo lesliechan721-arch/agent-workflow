@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
-import { prepareRecovery, executeRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery, executeRecovery } from '../../src/lifecycle/operation.js';
 import { writePreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { TuiController } from '../../src/tui/controller.js';

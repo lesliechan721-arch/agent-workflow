@@ -4,15 +4,7 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 
 import { currentNativeCliInterruption } from './native-cli-interruption.js';
-import {
-  createWindowsJobInvocation,
-  hasOnlyZombieLinuxProcessGroupMembers,
-  observeProcessTree,
-  prepareWindowsJobHelper,
-  terminateProcessTree,
-  type ProcessTreeObservation,
-  type WindowsJobInvocation,
-} from './process-tree.js';
+import type { ProcessTreeObservation, WindowsJobInvocation, observeProcessTree, terminateProcessTree } from './process-tree.js';
 import type { SafeOperationErrorMetadata } from './safe-operation-diagnostic.js';
 import { getCodexHome } from './state-paths.js';
 import { resolveWindowsClaudeCommand } from './windows-claude-shim.js';
@@ -230,6 +222,7 @@ export async function prepareNativeCliExecution(options: {
 } = {}): Promise<void> {
   if (process.platform !== 'win32'
     || !usesDefaultNativeCliBackend(options.runner ?? getDefaultNativeCliRunner())) return;
+  const { prepareWindowsJobHelper } = await import('./process-tree.js');
   await prepareWindowsJobHelper();
 }
 
@@ -466,6 +459,7 @@ export async function terminateNativeCliProcessGroup(
     }
     // Linux signal 0 can still see zombies awaiting reaping by PID 1.
     if (options.inspectLinuxGroup && termSent && killSent && now >= nextInspection) {
+      const { hasOnlyZombieLinuxProcessGroupMembers } = await import('./process-tree.js');
       if (await hasOnlyZombieLinuxProcessGroupMembers(pid, deadline - now)) return;
       nextInspection = performance.now() + NATIVE_CLI_LINUX_GROUP_INSPECTION_INTERVAL_MS;
     }
@@ -638,8 +632,9 @@ function createAbortedNativeCliError(invocation: NativeCliInvocation): NativeCli
   });
 }
 
-/** @internal Test-only factory. Production uses execFileNativeCliRunner below. */
+/** @internal The injected process operations are ready before a child can spawn. */
 export function createExecFileNativeCliRunner(
+  { createWindowsJobInvocation, observeProcessTree, prepareWindowsJobHelper, terminateProcessTree }: typeof import('./process-tree.js'),
   dependencies: ExecFileNativeCliRunnerDependencies = {},
 ): NativeCliRunner {
   const execFileImpl = dependencies.execFile ?? defaultNativeCliExecFile;
@@ -1092,7 +1087,12 @@ export function createExecFileNativeCliRunner(
   };
 }
 
-const runDefaultNativeCli = createExecFileNativeCliRunner();
+let defaultProcessRunner: Promise<NativeCliRunner> | undefined;
+
+function runDefaultNativeCli(invocation: NativeCliInvocation): Promise<NativeCliResult> {
+  defaultProcessRunner ??= import('./process-tree.js').then((operations) => createExecFileNativeCliRunner(operations));
+  return defaultProcessRunner.then((run) => run(invocation));
+}
 
 export const execFileNativeCliRunner: NativeCliRunner = async (invocation) => {
   const interruption = currentNativeCliInterruption();

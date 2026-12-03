@@ -8,8 +8,8 @@ import {
   executeRecovery,
   prepareRecovery,
   runRecovery,
-} from '../../src/recovery/coordinator.js';
-import { checkRecovery } from '../../src/recovery/status.js';
+} from '../../src/lifecycle/operation.js';
+import { checkRecovery } from '../../src/lifecycle/world-observer.js';
 import { addRoot, observeIntent } from '../../src/intent/intent-store.js';
 import { observePreferences, setTargets } from '../../src/intent/deployment-preferences.js';
 import { resolvePluginConfigStorePath } from '../../src/utils/plugin-config.js';

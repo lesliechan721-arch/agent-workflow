@@ -1,6 +1,6 @@
 import { describe, beforeEach, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { resolvePreferencesPath, writePreferences, createEmptyPreferences } from '../../src/intent/deployment-preferences.js';
 import { observeIntent } from '../../src/intent/intent-store.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -104,9 +104,9 @@ describe('five namespaced write commands', () => {
     await fs.outputFile(foreign, '# Existing project rules\n');
     const install = await run<LifecycleData>(['plugin', 'install', toolkit, guide, '--scope', 'project', '--target', 'codex', '--yes']);
     expect(install.remainingTargets).toEqual([]);
-    expect(install.targetResults).toEqual(expect.arrayContaining([content, skills, toolkit, guide].map((pluginId) =>
+    expect(install.nodeResults).toEqual(expect.arrayContaining([content, skills, toolkit, guide].map((pluginId) =>
       expect.objectContaining({ pluginId, target: 'codex', scope: 'project', execution: 'applied' }))));
-    expect(install.targetResults).toHaveLength(4);
+    expect(install.nodeResults).toHaveLength(4);
     const toolkitSkills = Object.entries({
       'agent-content-toolkit': ['agent-content'],
       'agent-skill-toolkit': ['agent-skill', 'audit-agent-skill-evals'],

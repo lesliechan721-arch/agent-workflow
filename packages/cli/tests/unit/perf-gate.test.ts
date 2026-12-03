@@ -18,6 +18,9 @@ describe('performance gate summaries', () => {
     expect(() => assertExpectedPerfSummaries(
       EXPECTED_PERF_SUMMARY_NAMES.slice(1).map(summary).join('\n'),
     )).toThrow(/path-source-resolution-warm/u);
+    expect(() => assertExpectedPerfSummaries(
+      EXPECTED_PERF_SUMMARY_NAMES.filter((name) => name !== 'generic-cross-scope-observation-warm').map(summary).join('\n'),
+    )).toThrow(/missing=generic-cross-scope-observation-warm/u);
     expect(() => assertExpectedPerfSummaries(`${output}\n${summary('unknown-budget')}`))
       .toThrow(/unexpected=unknown-budget/u);
     expect(() => assertExpectedPerfSummaries(`${output}\n${summary(EXPECTED_PERF_SUMMARY_NAMES[0]!)}`))

@@ -1,6 +1,6 @@
 import { isPlatformTarget, resolvePluginConfigObjectProperties, validatePluginConfigValue, type PluginConfigValue } from '@lesliechan721/aw-plugin-core';
 import { publicDiagnostic } from '../commands/public-lifecycle-result.js';
-import type { RecoveryPlan } from '../recovery/coordinator.js';
+import type { RecoveryPlan } from '../lifecycle/operation.js';
 import type { RecoveryDiagnostic, RecoveryTarget } from '../recovery/receipt.js';
 import type { ConfigSuggestionsResponseV2 } from '../utils/plugin-config-suggestions.js';
 import { mergeObjectSuggestionPatches } from '../utils/plugin-config-suggestion-runner.js';

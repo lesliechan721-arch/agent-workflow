@@ -4,13 +4,13 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { prepareRecovery, executeRecovery, runRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import { targetsSet, targetsChangeExclusion } from '../../src/commands/targets-command.js';
 import { createEmptyPreferences, resolvePreferencesPath, setTargets, type AgentId } from '../../src/intent/deployment-preferences.js';
 import { resolveIntentPath } from '../../src/intent/intent-store.js';
 import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
-import { checkRecovery, readRecoveryStatus } from '../../src/recovery/status.js';
+import { checkRecovery, readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { readDemand } from '../../src/recovery/demand.js';
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
@@ -522,6 +522,7 @@ describe('scoped recovery integration', () => {
     const providerFile = native ? path.join(packageRoot!, 'skills', 'shared', 'SKILL.md') : path.join(userSkill, 'README.md');
     await fs.writeFile(changeFile, providerFile);
     expect(await fs.pathExists(providerFile)).toBe(true);
+    const providerBefore = await fs.readFile(providerFile);
     const failed = await runRecovery('install', ['team/beta'], project, runtime);
     expect(failed).toMatchObject({ ok: false, declarationChanged: true,
       remainingTargets: [expect.objectContaining({ pluginId: 'team/beta', agent, scope: 'project' })] });
@@ -558,8 +559,15 @@ describe('scoped recovery integration', () => {
       if (scenario === 'missing provider') {
         expect(await fs.readFile(providerFile, 'utf8')).toContain('shared');
       } else if (native) {
-        expect(consumer?.backend).toMatchObject({ targetResults: expect.arrayContaining([
-          expect.objectContaining({ action: 'keep', relation: 'dependency', target: expect.objectContaining({ pluginId: 'team/shared', scope: 'user' }) })]) });
+        const root = result.rootResults?.find((entry) => entry.pluginId === 'team/beta'
+          && entry.target === agent && entry.requirementScope === 'project');
+        expect(root?.dependencies).toEqual(expect.arrayContaining([expect.objectContaining({
+          kind: 'bound', pluginId: 'team/shared', providerScope: 'user',
+          assessment: expect.objectContaining({ deployments: expect.arrayContaining([expect.objectContaining({
+            package: 'present', ownership: 'aw', integrity: 'intact',
+          })]) }),
+        })]));
+        expect(await fs.readFile(providerFile)).toEqual(providerBefore);
       } else {
         expect(result.targetResults.find((target) => target.pluginId === 'team/shared')).toMatchObject({
           scope: 'user', relation: 'dependency', execution: 'no-op', observation: 'verified' });

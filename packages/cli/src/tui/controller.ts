@@ -15,7 +15,6 @@ import type {
   CatalogSourceImpact,
   CommandProducerResult,
   ConfigApplyResult,
-  DependencyScopeOverride,
   PlatformName,
   PlatformTarget,
   Scope,
@@ -37,15 +36,15 @@ import type {
   StatusV8PluginSummary,
   StatusScopedTarget,
   StatusTargetRevision,
-} from '../commands/status-v6.js';
+} from './status-projection.js';
 import {
   flattenStatusTargets,
   statusTargetActivation,
   statusTargetIntent,
   statusTargetOwnershipState,
   statusTargetSharedNative,
-} from '../commands/status-v6.js';
-import type { ReconcileOperationPlan } from '../commands/reconcile-operation-plan.js';
+} from './status-projection.js';
+import type { FrozenTargetPlan } from '../lifecycle/action-planner.js';
 import type { PreApplyAuthorizationTarget, RebuildCommandResult } from '../commands/rebuild-command.js';
 import type { OfflineCleanupTargetEvidence } from '../commands/offline-cleanup-evidence.js';
 import type { PluginConfigMutationImpact } from '../utils/plugin-config-impact.js';
@@ -66,7 +65,6 @@ import {
   type ConfigProfileKey,
   type ConfigGroupViewModel,
   buildTuiViewModel,
-  dependencyPlacementTargets,
   hasScopedExtensionOwnership,
   type InstallPlacementDraftViewModel,
   type PluginListItemViewModel,
@@ -101,8 +99,9 @@ import { buildScopedInventory, inventoryPluginIds,
   type ScopedInventoryViewModel, type ScopedInventoryLoadResult, type InventoryRoot } from './scoped-inventory.js';
 import { guidedSkipWarning } from './guided-setup.js';
 import { projectScopedRecoveryHistory, type ScopedTuiPlan } from './scoped-flow.js';
+import { deriveConfigRecoveryFrontier, formatRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
 import type { RecoveryReceipt } from '../recovery/receipt.js';
-import type { RecoveryCommand } from '../recovery/coordinator.js';
+import type { RecoveryCommand } from '../lifecycle/operation.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import {
   TuiRouter,
@@ -235,8 +234,6 @@ export function pluginWriteBatchTargets(
 
 export interface PluginWriteBatchIntent {
   kind: 'pluginWriteBatch';
-  dependencyScopeOverrides?: DependencyScopeOverride[];
-  saveDependencyScopeOverrides?: boolean;
   action: BatchPluginWriteAction;
   selection: PluginWriteBatchSelection;
   platform: PlatformName | 'both';
@@ -383,8 +380,6 @@ export type OperationIntent =
       pluginId: string;
       platform: PlatformName | 'both';
       scope: Scope;
-      dependencyScopeOverrides?: DependencyScopeOverride[];
-      saveDependencyScopeOverrides?: boolean;
       expectedUpdate?: {
         installedVersion: string;
         activeVersion: string;
@@ -485,6 +480,7 @@ export interface ConfigOperationEvidence {
   applyChanges?: string[];
   commandReviewChanges?: OperationReviewChange[];
   hostPermissionEffects?: Confirmation['effects'];
+  confirmation?: Confirmation;
   commandPackageEvidence?: readonly import('../utils/plugin-config-command-apply.js').ConfigCommandPackageEvidence[];
   applyWarnings?: string[];
   applyBlockers?: Array<{ code: string; message: string }>;
@@ -517,7 +513,7 @@ export interface OperationEvidence {
   offlineCleanup?: OfflineCleanupTargetEvidence;
   offlineCleanupPlans?: OfflineCleanupTargetEvidence[];
   removedPluginCleanupIds?: string[];
-  dependencyPlan?: ReconcileOperationPlan;
+  dependencyPlan?: FrozenTargetPlan;
   operationPlan?: OperationPlan;
   preparationWarnings?: string[];
   config?: ConfigOperationEvidence;
@@ -930,9 +926,7 @@ export interface TuiControllerDependencies {
     kind: 'recovery'; command?: RecoveryCommand; selectors: string[];
     allowDependencySelectors?: boolean;
     exactTargets?: Array<{ pluginId: string; agent: AgentId; scope?: Scope }>;
-    targets?: AgentId[]; force?: boolean; refresh?: boolean; retireUnselectedTargets?: boolean;
-    dependencyScopeOverrides?: DependencyScopeOverride[];
-    saveDependencyScopeOverrides?: boolean; scriptTimeoutMs?: number;
+    targets?: AgentId[]; force?: boolean; refresh?: boolean; retireUnselectedTargets?: boolean; scriptTimeoutMs?: number;
   } | { scope: Scope; kind: 'targets'; action: 'set' | 'reset'; agents: string[] }
   | { scope: Scope; kind: 'retire'; selector: string; targets?: AgentId[]; deleteConfig?: boolean }
   | { scope: Scope; kind: 'intent'; action: 'add' | 'remove'; selector: string },
@@ -962,10 +956,6 @@ export interface TuiControllerDependencies {
     onStage: (stage: ReviewPreparationStageId) => void | Promise<void>,
     reusableCandidate?: CatalogSessionReusableCandidate,
   ) => Promise<OperationEvidence>;
-  previewDependencyPlacement?: (
-    intent: Extract<OperationIntent, { kind: 'pluginWrite' }>,
-    signal: AbortSignal,
-  ) => Promise<ReconcileOperationPlan | undefined>;
   executeIntent: (
     intent: OperationIntent,
     expectedEvidence: OperationEvidence,
@@ -1746,8 +1736,6 @@ export class TuiController {
   #portablePending?: { key: string; promise: Promise<unknown> };
   #installPlacementDraft?: InstallPlacementDraftViewModel;
   #recoverableInstallPlacementDraft?: InstallPlacementDraftViewModel;
-  #installPlacementRequestToken = 0;
-  #installPlacementRequestAbort?: AbortController;
   #generation = 0;
   #disposed = false;
   #retiring = false;
@@ -1846,22 +1834,7 @@ export class TuiController {
       ...(this.#portableResultSkills ? { portableResultSkills: this.#portableResultSkills } : {}),
       ...(this.#loadError ? { loadError: this.#loadError } : {}),
       ...(this.#portableDraft ? { portableDraft: this.#portableDraft } : {}),
-      ...(this.#installPlacementDraft
-        ? { installPlacementDraft: {
-            pluginId: this.#installPlacementDraft.pluginId,
-            rootScope: this.#installPlacementDraft.rootScope,
-            ...(this.#installPlacementDraft.exactRootTargets
-              ? { exactRootTargets: this.#installPlacementDraft.exactRootTargets } : {}),
-            platforms: this.#installPlacementDraft.platforms,
-            dependencyScopeOverrides: this.#installPlacementDraft.dependencyScopeOverrides,
-            state: this.#installPlacementDraft.state,
-            targets: this.#installPlacementDraft.targets,
-            canContinue: this.#installPlacementDraft.canContinue,
-            ...(this.#installPlacementDraft.error
-              ? { error: this.#installPlacementDraft.error }
-              : {}),
-          } }
-        : {}),
+      ...(this.#installPlacementDraft ? { installPlacementDraft: this.#installPlacementDraft } : {}),
       ...(this.#completionNotice ? { completionNotice: this.#completionNotice } : {}),
       ...(this.#status?.projectRoot ? { projectRoot: this.#status.projectRoot } : {}),
       scopedInventories: this.#scopedInventories,
@@ -1994,7 +1967,6 @@ export class TuiController {
     this.#generation += 1;
     this.#cancelReviewPreparation();
     this.#cancelPortableRequest();
-    this.#cancelInstallPlacementRequest();
     this.#abort.abort();
     const catalogDrain = this.#catalogSourcesSession.cancelAndWait();
     while (this.#pendingReads.size > 0) {
@@ -2016,7 +1988,6 @@ export class TuiController {
     this.#invalidatePortableResultRecheck();
     this.#cancelReviewPreparation();
     this.#cancelPortableRequest();
-    this.#cancelInstallPlacementRequest();
     this.#tickets.clear();
     this.#activeReview = undefined;
     this.#portableDraft = undefined;
@@ -2109,6 +2080,7 @@ export class TuiController {
         effects: projected.effects,
       },
       diagnostics,
+      recoveryActions: summary?.recoveryActions,
       targets: targets.map((target) => {
         const delivery = configDelivery.find((entry) => entry.target === target);
         return { ...target, diagnosticIds: target.diagnosticIds ?? [],
@@ -2283,7 +2255,7 @@ export class TuiController {
       pluginSummaries: this.#status.pluginSummaries,
       targetRevisions: this.#status.targetRevisions,
       recoveryDiagnostics: Object.values(this.#status.scopedRecovery ?? {}).flatMap((status) => [
-        ...status.errors,
+        ...status.errors, ...(status.statusReport?.diagnostics ?? []),
         ...(status.extraObserved ?? []).flatMap((target) => !target.agent ? [] :
           (target.blockers ?? []).filter(({ code }) => ['requiredConfigMissing', 'configInvalid', 'invalidConfig'].includes(code))
             .map((entry) => ({ ...entry, subject: { pluginId: target.pluginId, target: target.agent!, scope: target.scope, ...entry.subject } }))),
@@ -2510,9 +2482,8 @@ export class TuiController {
       && intent.action === 'install' && installDraft.pluginId === intent.pluginId
       || intent.kind === 'pluginWriteBatch' && intent.action === 'install'
         && this.#router.activeFlow()?.kind === 'pluginInstall'
-        && intent.selection.kind === 'targets' && installDraft.exactRootTargets
-        && JSON.stringify(canonicalBatchTargets(intent.selection.targets))
-          === JSON.stringify(installDraft.exactRootTargets));
+        && intent.selection.kind === 'targets'
+        && intent.selection.targets.every((target) => target.pluginId === installDraft.pluginId));
     this.#recoverableInstallPlacementDraft = result.state === 'blocked'
       && 'returnRoute' in result && result.returnRoute && ownsInstallDraft
       ? structuredClone(installDraft)
@@ -2852,7 +2823,6 @@ export class TuiController {
     }
     this.#cancelReviewPreparation();
     this.#cancelPortableRequest();
-    this.#cancelInstallPlacementRequest();
     this.#discardPortableDraftForRoute(route);
     if ((route.name === 'sourceAdd' || route.name === 'sourceEdit' || route.name === 'sourceSave')
       && this.#router.activeFlow()?.kind !== 'sourceEdit') {
@@ -3197,7 +3167,6 @@ export class TuiController {
     }
     this.#cancelReviewPreparation();
     this.#cancelPortableRequest();
-    this.#cancelInstallPlacementRequest();
     const current = this.#router.snapshot.current.route;
     if (current.name === 'portableBlocker' && current.code === 'requiredConfigMissing'
       && route.name === 'configFields' && route.pluginId === current.pluginId) {
@@ -3384,7 +3353,6 @@ export class TuiController {
     const activeFlow = this.#router.activeFlow();
     this.#cancelReviewPreparation();
     this.#cancelPortableRequest();
-    this.#cancelInstallPlacementRequest();
     if (route.name === 'review' && this.#activeReview?.operationId === route.operationId) {
       this.#tickets.delete(this.#activeReview.reviewToken);
       this.#activeReview = undefined;
@@ -3494,12 +3462,6 @@ export class TuiController {
     this.#router.beginFlow(kind, this.#router.snapshot.current.route);
     if (this.#recoverableInstallPlacementDraft) {
       this.#installPlacementDraft = this.#recoverableInstallPlacementDraft;
-      if (this.#installPlacementDraft.exactRootTargets) {
-        this.#installPlacementDraft.state = 'selecting';
-        this.#installPlacementDraft.targets = [];
-        this.#installPlacementDraft.canContinue = false;
-        this.#installPlacementDraft.error = undefined;
-      }
     }
     if (result.operationKind === 'portableInstall') {
       this.#portableDraft = this.#recoverablePortableDraft;
@@ -3607,217 +3569,11 @@ export class TuiController {
     }
   }
 
-  beginInstallFlow(
-    pluginId: string,
-    rootScope: Scope,
-  ): void {
-    this.#cancelInstallPlacementRequest();
+  beginInstallFlow(pluginId: string): void {
     const active = this.#router.activeFlow();
     if (active?.kind !== 'pluginInstall') this.#router.beginPluginFlow('pluginInstall', pluginId);
-    this.#installPlacementDraft = {
-      pluginId,
-      rootScope,
-      platforms: [],
-      dependencyScopeOverrides: [],
-      state: 'selecting',
-      targets: [],
-      canContinue: false,
-    };
+    this.#installPlacementDraft = { pluginId };
     this.#publish();
-  }
-
-  setInstallRootScope(rootScope: Scope): void {
-    const draft = this.#installPlacementDraft;
-    if (!draft) return;
-    this.#cancelInstallPlacementRequest();
-    draft.rootScope = rootScope;
-    draft.exactRootTargets = undefined;
-    draft.dependencyScopeOverrides = draft.dependencyScopeOverrides.filter((override) =>
-      rootScope !== 'user' || override.scope === 'user');
-    draft.platforms = [];
-    draft.targets = [];
-    draft.state = 'selecting';
-    draft.canContinue = false;
-    draft.error = undefined;
-    this.#publish();
-  }
-
-  setInstallPlatforms(platforms: PlatformName[]): void {
-    const draft = this.#installPlacementDraft;
-    if (!draft) return;
-    this.#cancelInstallPlacementRequest();
-    const selected = [...new Set(platforms)].sort();
-    draft.platforms = selected;
-    draft.exactRootTargets = undefined;
-    draft.dependencyScopeOverrides = draft.dependencyScopeOverrides.filter((override) =>
-      selected.includes(override.platform));
-    draft.targets = [];
-    draft.state = 'selecting';
-    draft.canContinue = selected.length > 0;
-    draft.error = undefined;
-    this.#publish();
-  }
-
-  setInstallRootTargets(targets: PluginWriteBatchTarget[]): void {
-    const draft = this.#installPlacementDraft;
-    if (!draft) return;
-    const selected = canonicalBatchTargets(structuredClone(targets));
-    if (selected.length === 0 || selected.some((target) => target.pluginId !== draft.pluginId)
-      || new Set(selected.map((target) => target.platform)).size !== selected.length) {
-      throw new TuiOperationBlockedError('installPlacementIncomplete', '请为每个所选平台确定一个根插件位置。');
-    }
-    this.#cancelInstallPlacementRequest();
-    draft.exactRootTargets = selected;
-    draft.rootScope = selected[0]!.scope;
-    draft.platforms = selected.map((target) => target.platform);
-    draft.dependencyScopeOverrides = draft.dependencyScopeOverrides.filter((override) =>
-      selected.some((target) => target.platform === override.platform
-        && (target.scope === 'project' || override.scope === 'user')));
-    draft.targets = [];
-    draft.state = 'selecting';
-    draft.canContinue = true;
-    draft.error = undefined;
-    this.#publish();
-  }
-
-  #cancelInstallPlacementRequest(): void {
-    const cancelled = this.#installPlacementRequestAbort !== undefined;
-    this.#installPlacementRequestToken += 1;
-    this.#installPlacementRequestAbort?.abort();
-    this.#installPlacementRequestAbort = undefined;
-    if (cancelled && this.#installPlacementDraft?.state === 'loading') {
-      this.#installPlacementDraft.targets = [];
-      this.#installPlacementDraft.state = 'selecting';
-      this.#installPlacementDraft.canContinue = false;
-      this.#installPlacementDraft.error = undefined;
-    }
-  }
-
-  #installPlacementIntent(): Extract<OperationIntent, { kind: 'pluginWrite' | 'pluginWriteBatch' }> {
-    const draft = this.#installPlacementDraft;
-    if (!draft || draft.platforms.length === 0) {
-      throw new TuiOperationBlockedError('installPlacementIncomplete', '请先明确选择目标平台。');
-    }
-    if (draft.exactRootTargets) return {
-      kind: 'pluginWriteBatch',
-      action: 'install',
-      selection: { kind: 'targets', targets: structuredClone(draft.exactRootTargets) },
-      platform: draft.platforms.length === 2 ? 'both' : draft.platforms[0]!,
-      scope: draft.rootScope,
-      ...(draft.dependencyScopeOverrides.length > 0
-        ? { dependencyScopeOverrides: structuredClone(draft.dependencyScopeOverrides), saveDependencyScopeOverrides: true } : {}),
-    };
-    return {
-      kind: 'pluginWrite',
-      action: 'install',
-      pluginId: draft.pluginId,
-      platform: draft.platforms.length === 2 ? 'both' : draft.platforms[0]!,
-      scope: draft.rootScope,
-      ...(draft.dependencyScopeOverrides.length > 0
-        ? { dependencyScopeOverrides: draft.dependencyScopeOverrides, saveDependencyScopeOverrides: true }
-        : {}),
-    };
-  }
-
-  async prepareInstallDependencyPlacement(): Promise<boolean> {
-    this.#assertAcceptingActions();
-    const draft = this.#installPlacementDraft;
-    if (!draft) throw new TuiOperationBlockedError('installPlacementMissing', '安装位置草稿不存在。');
-    this.#cancelInstallPlacementRequest();
-    const abort = new AbortController();
-    this.#installPlacementRequestAbort = abort;
-    const token = this.#installPlacementRequestToken;
-    draft.state = 'loading';
-    draft.canContinue = false;
-    draft.error = undefined;
-    this.#publish();
-    try {
-      const signal = AbortSignal.any([this.#abort.signal, abort.signal]);
-      const preview = async (
-        intent: Extract<OperationIntent, { kind: 'pluginWrite' }>,
-      ): Promise<ReconcileOperationPlan | undefined> => this.dependencies.previewDependencyPlacement
-        ? this.dependencies.previewDependencyPlacement(structuredClone(intent), signal)
-        : (await this.dependencies.captureEvidence(structuredClone(intent), signal)).dependencyPlan;
-      const throwIfCancelled = (): void => {
-        if (this.#disposed || token !== this.#installPlacementRequestToken || abort.signal.aborted) {
-          throw new DOMException('Dependency placement preview was cancelled.', 'AbortError');
-        }
-      };
-      const placementIntent = this.#installPlacementIntent();
-      const intents: Array<Extract<OperationIntent, { kind: 'pluginWrite' }>> = placementIntent.kind === 'pluginWrite'
-        ? [placementIntent]
-        : (draft.exactRootTargets ?? []).map((target) => ({
-            kind: 'pluginWrite', action: 'install', ...target,
-            dependencyScopeOverrides: draft.dependencyScopeOverrides.filter((override) =>
-              override.platform === target.platform),
-          }));
-      const plans: ReconcileOperationPlan[] = [];
-      for (const intent of intents) {
-        const plan = await this.#trackRead(preview(intent));
-        throwIfCancelled();
-        if (plan) plans.push(plan);
-      }
-      draft.targets = plans.flatMap(dependencyPlacementTargets);
-      const blocker = plans.flatMap((plan) => plan.targets).find((target) => target.action === 'block');
-      draft.state = blocker ? 'blocked' : 'ready';
-      draft.canContinue = !blocker;
-      draft.error = blocker
-        ? {
-            code: blocker.errorCode ?? 'dependencyPlacementBlocked',
-            message: '依赖位置不能满足所选根插件和目标平台。',
-          }
-        : undefined;
-      this.#publish();
-      const editableDependencies = draft.targets.filter((target) => !target.locked);
-      return editableDependencies.some((target) =>
-        draft.targets.some((candidate) =>
-          candidate.pluginId === target.pluginId
-          && candidate.platform !== target.platform
-          && candidate.scope !== target.scope));
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') throw error;
-      const code = issueCode(error);
-      draft.state = 'blocked';
-      draft.canContinue = false;
-      draft.error = { code, message: '无法计算可信的依赖位置。请返回检查选择。' };
-      this.#publish();
-      throw error;
-    } finally {
-      if (token === this.#installPlacementRequestToken) {
-        this.#installPlacementRequestAbort = undefined;
-      }
-    }
-  }
-
-  async setDependencyScope(
-    pluginId: string,
-    platform: PlatformName,
-    scope: Scope,
-  ): Promise<void> {
-    const draft = this.#installPlacementDraft;
-    const target = draft?.targets.find((entry) =>
-      entry.pluginId === pluginId && entry.platform === platform);
-    if (!draft || !target) {
-      throw new TuiOperationBlockedError('dependencyScopeOverrideInvalid', '这个依赖不支持所选位置。');
-    }
-    draft.dependencyScopeOverrides = [
-      ...draft.dependencyScopeOverrides.filter((override) =>
-        override.pluginId !== pluginId || override.platform !== platform),
-      { pluginId, platform, scope },
-    ].sort((left, right) => `${left.pluginId}\0${left.platform}`
-      .localeCompare(`${right.pluginId}\0${right.platform}`, 'en'));
-    await this.prepareInstallDependencyPlacement();
-  }
-
-  async resetDependencyScopes(): Promise<void> {
-    const draft = this.#installPlacementDraft;
-    if (!draft) return;
-    draft.dependencyScopeOverrides = [];
-    await this.prepareInstallDependencyPlacement();
-  }
-
-  installPlacementIntent(): Extract<OperationIntent, { kind: 'pluginWrite' | 'pluginWriteBatch' }> {
-    return this.#installPlacementIntent();
   }
 
   listPlugins(options: {
@@ -4083,6 +3839,16 @@ export class TuiController {
   }
 
   pluginHasInstallableTarget(pluginId: string): boolean {
+    const inventory = this.#status?.scopedRecovery?.user;
+    if (inventory?.statusReport) {
+      const selected = inventory.selection.agents;
+      const scopes: Scope[] = this.#status?.projectRoot ? ['user', 'project'] : ['user'];
+      const placements = this.getPluginDetailSubject(pluginId)?.placements ?? [];
+      return scopes.some((scope) => this.listInstallTargets(pluginId, scope).some(({ platform, compatible }) =>
+        compatible && (!selected.length || selected.includes(platform))
+        && !placements.some((placement) => placement.platform === platform && placement.scope === scope
+          && (placement.actual || placement.projectState === 'blocked'))));
+    }
     return (['project', 'user'] as const).some((scope) =>
       this.listPluginInstallBatchTargets([pluginId], 'both', scope)
         .some((target) => target.state === 'add'));
@@ -4094,7 +3860,23 @@ export class TuiController {
   }
 
   listPluginDependencyOverviews(): PluginDependencyOverviewViewModel[] {
-    return cloneFrozen(this.#viewModel?.dependencyOverviews ?? []);
+    const overviews = this.#viewModel?.dependencyOverviews ?? [];
+    const current = (['user', 'project'] as const).flatMap((scope) => {
+      const evidence = this.#status?.scopedRecovery?.[scope]?.dependencyOverviews;
+      return evidence ? [{ scope, overviews: new Map(evidence.map((entry) => [entry.pluginId, entry])) }] : [];
+    });
+    const currentScopes = new Set<Scope>(current.map(({ scope }) => scope));
+    return cloneFrozen(overviews.map((overview) => {
+      const refreshRelations = (key: 'dependencies' | 'dependents') => overview[key].map((item) => ({
+        ...item,
+        availablePlacementReferences: [
+          ...(item.availablePlacementReferences ?? []).filter((ref) => !currentScopes.has(ref.requirementScope ?? ref.consumer.scope)),
+          ...current.flatMap(({ scope, overviews }) => (overviews.get(overview.pluginId)?.[key].find(({ pluginId }) => pluginId === item.pluginId)
+            ?.availablePlacementReferences ?? []).filter((ref) => (ref.requirementScope ?? ref.consumer.scope) === scope)),
+        ],
+      }));
+      return { ...overview, dependencies: refreshRelations('dependencies'), dependents: refreshRelations('dependents') };
+    }));
   }
 
   getBlockingDependents(
@@ -4156,40 +3938,6 @@ export class TuiController {
         ?? (platform === 'codex' ? platformTargets[0] : undefined);
       if (statusTarget && targetHasArtifactCollision(statusTarget)) {
         return { platform, compatible: false, disabled: '存在输出冲突；请先移除或迁移占用内容' };
-      }
-      const overview = this.#viewModel?.dependencyOverviews.find((entry) => entry.pluginId === pluginId);
-      for (const dependency of overview?.dependencies ?? []) {
-        const dependencySummary = this.#status?.pluginSummaries.find((summary) =>
-          summary.pluginId === dependency.pluginId);
-        const allowedScopes = dependencySummary?.supportedTargets?.[platform]
-          ?? (allStatusTargets.filter((target) =>
-            target.pluginId === dependency.pluginId
-            && target.platform === platform
-            && !target.reasons.some((error) => error.code === 'unsupportedTarget'))
-            .map((target) => target.scope) ?? []);
-        const viableScopes = allowedScopes.filter((candidateScope) =>
-          scope === 'project' || candidateScope === 'user');
-        if (viableScopes.length === 0) {
-          return {
-            platform,
-            compatible: false,
-            disabled: `${dependency.displayName} 不支持${platform === 'codex' ? 'Codex' : 'Claude Code'}或所选位置`,
-          };
-        }
-        const collisionAtEveryViableScope = viableScopes.every((candidateScope) => {
-          const target = allStatusTargets.find((entry) =>
-            entry.pluginId === dependency.pluginId
-            && entry.platform === platform
-            && entry.scope === candidateScope);
-          return Boolean(target && targetHasArtifactCollision(target));
-        });
-        if (collisionAtEveryViableScope) {
-          return {
-            platform,
-            compatible: false,
-            disabled: `${dependency.displayName} 存在输出冲突`,
-          };
-        }
       }
       return { platform, compatible: true };
     });
@@ -5173,7 +4921,9 @@ export class TuiController {
       scope: target.resolvedScope,
       relation: target.relation === 'requested'
         ? 'requested'
-        : target.depth === 1 ? 'direct' : 'transitive',
+        : target.requiredByTargets?.some((parent) => dependencyTargets.some((entry) =>
+          entry.relation === 'requested' && entry.pluginId === parent.pluginId && entry.platform === parent.platform
+          && entry.resolvedScope === parent.scope)) ? 'direct' : 'transitive',
       requiredBy: target.requiredBy,
       state: target.action === 'keep' ? 'kept' as const : 'pending' as const,
     }));
@@ -5899,7 +5649,6 @@ export class TuiController {
     this.#invalidatePortableResultRecheck();
     this.#cancelReviewPreparation();
     this.#cancelPortableRequest();
-    this.#cancelInstallPlacementRequest();
     this.#catalogSourcesSession.dispose();
     this.#abort.abort();
     this.#configSuggestions.clear();
@@ -6085,9 +5834,7 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
     const failedTargets = pluginWriteTaskFailedRequestedTargets(taskExecution);
     const failedKeys = new Set(failedTargets.map(pluginWriteTaskTargetKey));
     const technicalTargets = taskExecution.targetResults.map((entry) => {
-      const placement = taskExecution.dependencyPlan?.targets.find((target) =>
-        target.pluginId === entry.target.pluginId && target.platform === entry.target.platform
-        && (target.requestedScope ?? target.resolvedScope) === entry.target.scope);
+
       return {
         pluginId: entry.target.pluginId,
         platform: entry.target.platform,
@@ -6096,7 +5843,8 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
           : entry.state === 'failed' ? 'failed' as const
             : entry.action === 'keep' ? 'kept' as const : 'completed' as const,
         relation: entry.relation === 'requested' ? 'requested' as const
-          : placement?.depth === 1 ? 'direct' as const : 'transitive' as const,
+          : entry.requiredBy?.some((id) => taskExecution.taskPlan.requestedTargets.some((root) => root.pluginId === id))
+            ? 'direct' as const : 'transitive' as const,
         requiredBy: entry.requiredBy,
         ...(entry.errorCode ? { errorCode: safeDiagnosticCode(entry.errorCode, 'writeFailed') } : {}),
       };
@@ -6127,10 +5875,7 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
           pluginWriteTaskTargetKey(consumer) === key) ?? false;
       }) ?? [];
       const targetResults: PluginWriteTaskRootResult['targets'] = related.map((entry) => {
-        const placement = source?.result.dependencyPlan?.targets.find((candidate) =>
-          candidate.pluginId === entry.target.pluginId
-          && candidate.platform === entry.target.platform
-          && (candidate.requestedScope ?? candidate.resolvedScope) === entry.target.scope);
+
         return {
           pluginId: entry.target.pluginId,
           platform: entry.target.platform,
@@ -6139,7 +5884,7 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
             : entry.state === 'failed' ? 'failed' as const
               : entry.action === 'keep' ? 'kept' as const : 'completed' as const,
           relation: entry.relation === 'requested' ? 'requested' as const
-            : placement?.depth === 1 ? 'direct' as const : 'transitive' as const,
+            : entry.requiredBy?.includes(target.pluginId) ? 'direct' as const : 'transitive' as const,
           ...(entry.errorCode ? { errorCode: safeDiagnosticCode(entry.errorCode, 'writeFailed') } : {}),
         };
       });
@@ -6360,6 +6105,8 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
     const batch = execution as ConfigSaveBatchExecutionResult;
     const applies = batch.groups.map((group) => configApplyResult(group.execution));
     const configDiagnostics = applies.flatMap((apply) => apply?.diagnostics ?? []);
+    const recoveryActions = [...new Set(applies.flatMap((apply) =>
+      formatRecoveryFrontier(deriveConfigRecoveryFrontier(apply, apply?.diagnostics ?? []))))];
     const commandResults = applies.flatMap((apply) => apply?.commandResults ?? []);
     const targets = [...new Map(applies.flatMap(configApplyTargets)
       .map((target) => [[target.pluginId ?? '', target.platform, target.scope].join('\0'), target] as const)).values()];
@@ -6413,7 +6160,7 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
       ...(targets.length > 0 ? { configTargets: targets } : {}),
       ...(configDiagnostics.length ? { configDiagnostics } : {}),
       commandResults,
-      ...(commandResults.length ? { recoveryActions: [...new Set(commandResults.flatMap((result) => result.recoveryActions))] } : {}),
+      ...(recoveryActions.length ? { recoveryActions } : {}),
       messages: [
         ...configGroups.map((group) => {
           const label = group.platform ? `${group.platform} 平台配置` : '公共配置';
@@ -6439,6 +6186,7 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
   if (intent.kind === 'configSave' || intent.kind === 'configReset') {
     const apply = configApplyResult(execution);
     const configDiagnostics = apply?.diagnostics ?? [];
+    const recoveryActions = formatRecoveryFrontier(deriveConfigRecoveryFrontier(apply, configDiagnostics));
     const commandResults = apply?.commandResults ?? [];
     const targets = configApplyTargets(apply);
     const overallState = typeof execution === 'object' && execution !== null
@@ -6518,8 +6266,8 @@ function operationResultSummaryUnsafe(intent: OperationIntent, execution: unknow
         : {}),
       ...(targets.length > 0 ? { configTargets: targets } : {}),
       ...(configDiagnostics.length ? { configDiagnostics } : {}),
-      ...(commandResults.length > 0 ? { commandResults,
-        recoveryActions: [...new Set(commandResults.flatMap((result) => result.recoveryActions))] } : {}),
+      ...(commandResults.length > 0 ? { commandResults } : {}),
+      ...(recoveryActions.length > 0 ? { recoveryActions } : {}),
     };
   }
   const sourceWarnings = intent.kind === 'sourceMutation'

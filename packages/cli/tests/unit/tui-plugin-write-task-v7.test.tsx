@@ -3,15 +3,15 @@ import fs from 'fs-extra';
 import stringWidth from 'string-width';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/commands/status-v6.js';
+import type { StatusV8Payload, StatusV8PluginSummary } from '../../src/tui/status-projection.js';
 import type { RecoveryReceipt } from '../../src/recovery/receipt.js';
-import { prepareRecovery } from '../../src/recovery/coordinator.js';
+import { prepareRecovery } from '../../src/lifecycle/operation.js';
 import { observePreferences, resolvePreferencesPath } from '../../src/intent/deployment-preferences.js';
 import { ConsoleAppV4 } from '../../src/tui/console-app-v4.js';
 import { TuiController, type TuiControllerDependencies, type TuiStatusLoadResult } from '../../src/tui/controller.js';
 import type { ConfigPageViewModel, UserIssueViewModel } from '../../src/tui/model.js';
 import type { ScopedTuiPlan } from '../../src/tui/scoped-flow.js';
-import { agentSettings } from '../helpers/tui-console-app-fixture.js';
+import { agentSettings, scopedPlan } from '../helpers/tui-console-app-fixture.js';
 import { escape } from '../helpers/tui-console-app-input.js';
 import { writeIntentFixture } from '../helpers/plugin-intent-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -72,7 +72,7 @@ function receipt(request: Extract<ScopedRequest, { kind: 'recovery' }>, failed =
         platform: target.agent === 'claude' ? 'claude' as const : 'codex' as const },
       execution: failed && index === 0 ? 'failed' as const : 'applied' as const,
       observation: failed && index === 0 ? 'missing' as const : 'verified' as const,
-      blockers: [], requiredBy: [target.pluginId],
+      blockers: [], relation: 'root', requiredBy: [],
     })),
     remainingTargets: failed ? exactTargets.slice(0, 1).map((target) => ({ ...target,
       scope: request.scope, delivery: { kind: 'native' as const,
@@ -80,6 +80,22 @@ function receipt(request: Extract<ScopedRequest, { kind: 'recovery' }>, failed =
     recoveryActions: [], declarationChanged: false, preferencesChanged: false,
     configChanged: false, outputsMayHaveChanged: true,
   };
+}
+
+function dependencyCleanupPlan(
+  request: Extract<ScopedRequest, { kind: 'recovery' }>,
+  dispose: () => Promise<void>,
+  dependencies: NonNullable<Extract<ScopedTuiPlan, { kind: 'recovery' }>['plan']['dependencyCleanupTargets']>,
+): ScopedTuiPlan {
+  const reviewed = receipt(request);
+  reviewed.declarationChanged = true;
+  reviewed.requestedTargets = [{
+    pluginId, agent: 'codex', scope: request.scope, delivery: { kind: 'native', platform: 'codex' },
+  }];
+  const prepared = scopedPlan(request, reviewed);
+  prepared.plan.context.dispose = dispose;
+  prepared.plan.dependencyCleanupTargets = dependencies;
+  return prepared;
 }
 
 function fixture(failed = false, extra: Partial<TuiControllerDependencies> = {}) {
@@ -91,11 +107,8 @@ function fixture(failed = false, extra: Partial<TuiControllerDependencies> = {})
     requests.push(request);
     const dispose = vi.fn(async () => {});
     disposals.push(dispose);
-    const plan = { kind: 'recovery', scope: request.scope, plan: {
-      changes: [], warnings: [], nativeGroups: [], portableGroups: [],
-      context: { dispose }, receipt: receipt(request, failed),
-      plannedImpact: { declaration: false, preferences: false, config: false, outputs: true },
-    } } as ScopedTuiPlan;
+    const plan = scopedPlan(request, receipt(request, failed));
+    plan.plan.context.dispose = dispose;
     plans.push(plan);
     return plan;
   });
@@ -120,7 +133,14 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
   throw new Error(`Action was not reachable: ${label}\n${instance.lastFrame()}`);
 }
 
- describe('TUI plugin write task uses scoped recovery', () => {
+async function confirmScopedUpdate(instance: ReturnType<typeof render>): Promise<void> {
+  await write(instance, '\r');
+  await vi.waitFor(() => expect(instance.lastFrame()).toContain('请确认本次风险'));
+  await focusAction(instance, '确认并执行');
+  await write(instance, '\r');
+}
+
+describe('TUI plugin write task uses scoped recovery', () => {
   it.each([
     { name: 'empty preferences', savedAgents: [] as const, corrupt: false },
     { name: 'different saved Agent', savedAgents: ['cursor'] as const, corrupt: false },
@@ -266,7 +286,7 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
     expect(executeScopedTask).not.toHaveBeenCalled();
     await write(instance, 'd');
     expect(executeScopedTask).not.toHaveBeenCalled();
-    await write(instance, '\r');
+    await confirmScopedUpdate(instance);
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
     expect(executeScopedTask).toHaveBeenCalledOnce();
     expect(value.snapshot.router.current.route).toEqual({ name: 'pluginList', mode: 'installed' });
@@ -279,16 +299,10 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
       const dispose = vi.fn(async () => {});
       const prepareScopedTask = vi.fn(async (request: ScopedRequest): Promise<ScopedTuiPlan> => {
         if (request.kind !== 'recovery') throw new Error('Expected a recovery request.');
-        return { kind: 'recovery', scope: request.scope, plan: {
-          command: 'uninstall', options: { scope: request.scope },
-          changes: [], warnings: [], nativeGroups: [], portableGroups: [],
-          context: { dispose }, receipt: receipt(request),
-          dependencyCleanupTargets: [
-            { pluginId: 'official/agent-subagent', agent: 'codex', scope: 'user' },
-            { pluginId: 'official/decision-kit', agent: 'claude', scope: 'user' },
-          ],
-          plannedImpact: { declaration: true, preferences: false, config: false, outputs: true },
-        } } as ScopedTuiPlan;
+        return dependencyCleanupPlan(request, dispose, [
+          { pluginId: 'official/agent-subagent', agent: 'codex', scope: 'user' },
+          { pluginId: 'official/decision-kit', agent: 'claude', scope: 'user' },
+        ]);
       });
       const { value, executeScopedTask } = fixture(false, { prepareScopedTask });
       try {
@@ -337,12 +351,9 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
       if (request.kind !== 'recovery') throw new Error('Expected a recovery request.');
       const dispose = vi.fn(async () => {});
       disposals.push(dispose);
-      return { kind: 'recovery', scope: request.scope, plan: { command: 'uninstall',
-        options: { scope: request.scope }, changes: [], warnings: [], nativeGroups: [], portableGroups: [],
-        context: { dispose }, receipt: receipt(request),
-        dependencyCleanupTargets: [{ pluginId: 'official/dependency', agent: 'codex', scope: 'user' }],
-        plannedImpact: { declaration: true, preferences: false, config: false, outputs: true },
-      } } as ScopedTuiPlan;
+      return dependencyCleanupPlan(request, dispose, [
+        { pluginId: 'official/dependency', agent: 'codex', scope: 'user' },
+      ]);
     });
     try {
       await value.load();
@@ -504,7 +515,7 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
     ] });
     await write(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
-    await focusAction(instance, '重试明确失败项（1）');
+    await focusAction(instance, '重新审阅未完成位置');
     await write(instance, '\r');
     await vi.waitFor(() => expect(prepareScopedTask).toHaveBeenCalledTimes(2));
     expect(requests[1]).toMatchObject({ kind: 'recovery', command: 'sync', scope: 'user',
@@ -525,7 +536,7 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     expect(requests).toEqual([expect.objectContaining({ command: 'reinstall', scope: 'user',
       exactTargets: [{ pluginId, agent: 'codex' }] })]);
-    await write(instance, '\r');
+    await confirmScopedUpdate(instance);
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
     expect(value.snapshot.router.current.route).toMatchObject(route);
     await focusAction(instance, '返回插件任务');
@@ -558,7 +569,7 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
     expect(requests).toEqual([expect.objectContaining({ command: 'reinstall', scope: 'user',
       exactTargets: [{ pluginId, agent: 'codex' }] })]);
-    await write(instance, '\r');
+    await confirmScopedUpdate(instance);
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
     await focusAction(instance, '返回插件任务');
     await write(instance, '\r');
@@ -595,7 +606,7 @@ async function focusAction(instance: ReturnType<typeof render>, label: string): 
       goal: 'update', batchOrigin: (parent as Extract<typeof parent,
       { name: 'pluginWriteTask' }>).batchOrigin });
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));
-    await write(instance, '\r');
+    await confirmScopedUpdate(instance);
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('恢复结果'));
     updated = true;
     await focusAction(instance, '返回插件任务');

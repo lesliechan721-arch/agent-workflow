@@ -27,7 +27,7 @@ describe('TUI diagnostic projection', () => {
     const text = diagnosticDetailText(diagnostic);
     expect(text).toContain('/fixture/agents/aw-demo.toml');
     expect(text).toContain('agents.demo.config_file');
-    expect(text).toContain('sync only after this inventory error is gone');
+    expect(text).toMatch(/sync only after this inventory error is gone/iu);
     expect(text).not.toContain('hidden-secret');
     expect(text).not.toContain('\u001b');
   });

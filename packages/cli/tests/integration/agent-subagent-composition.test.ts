@@ -67,9 +67,10 @@ it('installs the four routing plugins without initialization, uses their shared 
     'plugin', 'install', guide, explorer, advisor, workflow, '--scope', 'user', '--target', 'codex', '--yes',
   ]);
   expect(installation.remainingTargets).toEqual([]);
-  expect(installation.targetResults).toEqual(expect.arrayContaining(names.map((name) =>
+  expect(installation.schemaVersion).toBe(3);
+  expect(installation.nodeResults).toEqual(expect.arrayContaining(names.map((name) =>
     expect.objectContaining({ pluginId: `staged/${name}`, target: 'codex', scope: 'user', execution: 'applied' }))));
-  expect(installation.targetResults).toHaveLength(names.length);
+  expect(installation.nodeResults).toHaveLength(names.length);
   for (const [plugin, skills] of [
     ['agent-explore', ['explore-facts']],
     ['agent-advisor', ['consult-advisor']],

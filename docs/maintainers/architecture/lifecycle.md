@@ -6,24 +6,24 @@
 
 两份 Intent 使用 schema 3：`sources` 绑定 Catalog logical identity，`roots` 只保存 source-qualified plugin ID。用户声明位于 `<AW_HOME>/plugin-intents.json`，项目声明位于当前项目 `.agent-workflows/plugin-intents.json`。本机只有一个 `<AW_HOME>/deployment-preferences.json`：schema 2、`targets` 和 `exclusions: [{plugin, target}]`；没有项目偏好或依赖位置 override。初始 targets 为空；排除记录在关闭、重新启用本机 target 后保留。
 
-普通 sync/status 在项目内读取用户与当前项目，在项目外只读用户；显式 `--context user` 不解析调用项目。每个 target 独立展开两份完整依赖闭包，再过滤本次 root/target。相同插件的用户和项目需求按固定平台布局解析。共享原生包合并物理产物，activation 保持各自 scope。项目直接声明的插件仍有项目部署。项目引用的依赖按下文规则选择提供位置。共享提供者缺失或损坏时修该提供者，失败不改用另一条路由。source-qualified 身份不同不按短名称合并。未知 Intent 或来源不当空需求，不能据此删除、去重或复用。
+普通 sync/status 在项目内读取用户与当前项目，在项目外只读用户；显式 `--context user` 不解析调用项目。每个 target 从选中根和已授权的联合需求计算候选位置，按真实部署观察后逐边冻结绑定。相同插件的用户和项目需求按固定平台布局解析。共享原生包合并物理产物，activation 保持各自 scope。项目直接声明的插件仍有项目部署。项目引用的依赖按下文规则选择提供位置。共享提供者缺失或损坏时修该提供者，失败不改用另一条路由。source-qualified 身份不同不按短名称合并。未知 Intent 或来源不当空需求，不能据此删除、去重或复用。
 
 固定布局由 adapter resolve 按真实产品入口、物理 namespace、scope 和原生身份确定。冲突按真实物理位置判断，不从 target 名称组合推断。共享单元固定 render scope，同一位置的 scope、来源、类别或集合不一致时阻断该组，不按执行顺序覆盖。结构合法的偏好可保存，Review 保留冲突原因和旧输出。
 
 日常命令位于 `aw plugin`：`list`、`show`、`install`、`remove`、`sync`（可加 `--rebuild`）、`status`、`config`。平台偏好由 `aw target` 管理。install/remove 必须显式提供非空插件列表和 `--scope`；`--scope project --context user` 写前拒绝。sync/status 使用 context；remove 的 outputs-only 模式使用物理清理 scope 和显式 target。`--target` 只过滤当前执行，不修改偏好。普通 install 在保存需求前检查平台，空 targets 返回 `noTargetsEnabled`；仅保存需求使用 `--only requirements`。
 
-公开命令、模式组合、确认和输出字段的完整合同见 [CLI 参考](../../reference/cli.md)。CLI 始终非交互；TUI 保留 Review。公共结果通过 `status/data/diagnostics/nextActions` 输出，生命周期将内部 intent/agent 投影为 requirements/target，保留执行、观察、内容三轴与实际变化。内部回执和业务存储格式保持独立。
+公开命令、模式组合、确认和输出字段的完整合同见 [CLI 参考](../../reference/cli.md)。CLI 始终非交互；TUI 保留 Review。公共结果通过 `status/data/diagnostics/nextActions` 输出，生命周期将内部 intent/agent 投影为 requirements/target，保留节点执行、根状态与实际变化。内部回执和业务存储格式保持独立。
 所有强配置在现有 AW_HOME mutation lock 下原子提交。Review 冻结两份声明、偏好、来源、配置与输出证据，执行锁内重读；stale 不写。依赖提供者失败阻止相关消费者，独立目标继续。共享 Native 包体及 activation 分别观察和报告，不扫描历史项目，不把共享刷新说成更新了其它项目的独立包。
 
 平台 adapter 在执行第一个写入动作前复核部署证据。如果在此处发现变化，部署回执的 `operationPlanStale.detail.reasonCode` 标出证据类别，包括客户端发现、部署观察、共享引用、路径、市场或其它安装输入。读取失败时记录 `deploymentEvidenceReadFailed`。子进程清理无法确认时优先记录 `processCleanupUnconfirmed`。
 
-恢复回执继续逐目标报告 execution、observation、content，以及声明、偏好、配置、输出四类变化。部分完成、unknown、blocked 和 failed 不报全部成功。status 严格只读，不运行 renderer、preApply 或来源刷新；coverage 明确用户与当前项目范围，未选 targets 时有需求不等于已满足。cleanup、reinstall、source sync 或新版本始终保留至少一个可用恢复路径。
+恢复回执分别报告执行节点、根状态，以及声明、偏好、配置、来源与输出的变化。部分完成、unknown、blocked 和 failed 不报全部成功。status 严格只读，不运行 renderer、preApply 或来源刷新；coverage 明确用户与当前项目范围，未选 targets 时有需求不等于已满足。cleanup、reinstall、source sync 或新版本始终保留至少一个可用恢复路径。
 
 ## Ownership 与删除权限
 
 live ownership 和实际平台组件是输出清理和 status 的现场证据；Intent 表示需求，不是 installed ledger。原生安装、启用和加载状态采用原生命令/API，配置只补充声明与 scope 信息；完整状态规则见[状态与配置](config-and-status.md#22-平台产品面与组件事实)。补充证据可阻止危险写入或删除，不能将原生已安装改为未安装。普通恢复和清理不改声明、偏好或插件配置。不得新增安装合同存储、第二套安装状态或持久依赖图。
 
-generic writer 的可重建 owner marker 绑定 source/plugin、target、scope、Skill 与内容清单。原生目录包及补足复用 owner-aware writer，并绑定 sourceIdentity、physicalKey 与 scope；包内可重建物化证据保留冻结组件 ID 到原生输出的映射。观察区分 absent、satisfied、drifted、conflict、unknown。只替换和清理由精确证据证明归属的输出；foreign、共享和未知内容保留。离线 cleanup 不要求来源仍在线；force 不能认领第三方内容。失败保留成功部分和精确恢复入口，不承诺补偿。
+generic writer 的可重建 owner marker 绑定 source/plugin、target、scope、Skill 与内容清单。原生目录包及补足复用 owner-aware writer，并绑定 sourceIdentity、physicalKey 与 scope；包内可重建物化证据保留冻结组件 ID 到原生输出的映射。包是否存在、现场完整性和目标匹配度分别记录。只替换和清理由精确证据证明归属的输出；foreign、共享和未知内容保留。离线 cleanup 不要求来源仍在线；force 不能认领第三方内容。失败保留成功部分和精确恢复入口，不承诺补偿。
 
 cleanup 从本次精确部署的 owner/native observation 与恢复候选取得位置，不扫描旧 Agent Portable 残留或其他项目。客户端缺失不能阻止证据充分的独占补足清理；原生卸载确需客户端时保留来源与重试证据，不能猜注册已不存在。
 
@@ -31,16 +31,16 @@ cleanup 从本次精确部署的 owner/native observation 与恢复候选取得�
 
 ## 写入流程与确认
 
-需要 Catalog 的公开写命令和 `config ... --apply` 使用同一条 rebuild 流程：
+需要 Catalog 的公开写命令和 `config ... --apply` 将各自授权的动作交给同一依赖有向图调度。
 
 ~~~text
 解析合法请求、共同配置与依赖
-  → 并行读取独立平台的 discover/resolve/inspect，按原目标顺序收集结果
+  → 计算候选位置，并行观察独立平台，逐边冻结提供者图
   → 按真实 RenderUnit 取得完整静态/动态集合与命令闭包
-  → project 到私有 staging，冻结字节、位置、缺口和删除影响
+  → project 到私有 staging，冻结动作、字节、位置、缺口和影响
   → Review 或直接 CLI 现有确认
   → 单一 AW_HOME 写锁内重查全部输入与现场证据
-  → preflight 通过后每逻辑 target 至多一次 preApply
+  → 按依赖顺序执行已就绪节点，preflight 后每逻辑 target 至多一次 preApply
   → adapter 执行冻结 route/effects，不重新渲染
   → 逐部署后置观测，保留 applied/failed/unknown 与恢复入口
   → 汇总保存事实、平台、产品面与组件结果
@@ -52,19 +52,21 @@ cleanup 从本次精确部署的 owner/native observation 与恢复候选取得�
 
 安装或同步准备中，含 renderer 的目标组在运行脚本前采集整组普通宿主证据。联合 User/Project 批次若含不透明 renderer，先隔离采集相关原生组的普通证据；实际共享平台会话仍按 User、Project 顺序构建和收口。各目标在构建时记录自己的文件与暂存产物证据。待这组构建结束后，再依次采集宿主基线和最终复查。组内后续构建使用已经冻结的普通观测，而不是在脚本执行期间重复采集；最后一个 renderer 也能改变宿主状态，两次独立观测会检查这之后发生的漂移。仅直接确认、同一锁内的单根同步可在一个已冻结普通证据且没有跨 scope renderer 屏障的目标组里合并相邻的基线和收口读取。此时最终收口仍独立比对普通宿主及完整的可变证据，执行窗口也保持独立。符合这一条件的同 scope 独立宿主，在既有并发上限内等同批 renderer 全部退出并清理后再收口，避免其它宿主的脚本让刚读到的证据失效。跨 scope 或 Review 继续分别取基线和收口。
 
-锁内实际写驱动使用独立的执行观察窗口（`execution`）；Codex 与其它宿主一样由批次拥有各窗口的会话；当前执行窗口绑定本次选定的管理入口及 exact/neutral 清单，写后快照与延迟复查都取得当前窗口。各使用到的准备窗口和执行窗口独立，不存在另一个操作级 Codex 缓存。确认后的锁内准备只接收本次 Review 已经完成且通过通用校验的相同请求 renderer 结果；不接管尚未退出的子进程或旧取消信号，锁内仍重新验证资源、现场及最终计划。提供者交付后、允许消费者继续前仍额外独立核验清单，不能用写后回执代替。每个目标写前读取当期原生清单，写点立即使对应平台的清单失效，再通知同批目标接受登记或重查 Project 计划。已知插件登记、启用与文件写入不改变客户端入口的发现证据，因此保留相同窗口的 discovery。作者 renderer 或 `preApply` 一旦执行，无论成功还是失败，全部平台的入口与清单均失效，下一次宿主读取重新取证。权限写入继续按实际文件的前后摘要核对，多组共享权限宿主在收口后投影最终 Review。宿主输出无需改动时，仍须补齐当前输入对应的有意空集合、能力缺口和交付记录，供后续 status 读取。只需更新托管命令包的目标也必须在包发布前独立核对执行期宿主与归属；随后可使用完整无宿主写入证据结算，不得跳过包动作或依赖检查。共享命令包若记录、资源及运行快照完全相同，重查其输入和安装证据后保留现有 revision；任何变化不准将已确认的无写动作升级成发布。只有无宿主写入的 User 命令包动作可用同一有效执行窗口结算；Project 启用必须独立确认，写入、脚本或会话失效后也必须重查。
+锁内实际写驱动使用独立的执行观察窗口（`execution`）；Codex 与其它宿主一样由批次拥有各窗口的会话；当前执行窗口绑定本次选定的管理入口及 exact/neutral 清单，写后快照与延迟复查都取得当前窗口。各使用到的准备窗口和执行窗口独立，不存在另一个操作级 Codex 缓存。确认后的锁内准备只接收本次 Review 已经完成且通过通用校验的相同请求 renderer 结果；不接管尚未退出的子进程或旧取消信号，锁内仍重新验证资源、现场及最终计划。提供者交付后、允许消费者继续前仍额外独立核验清单，不能用写后回执代替。每个目标写前读取当期原生清单，写点立即使对应平台的清单失效，再核对同批共享消费者，接受同一 physicalKey 下已审核的预期变化。已知插件登记、启用与文件写入不改变客户端入口的发现证据，因此保留相同窗口的 discovery。作者 renderer 或 `preApply` 一旦执行，无论成功还是失败，全部平台的入口与清单均失效，下一次宿主读取重新取证。权限写入继续按实际文件的前后摘要核对，多组共享权限宿主在收口后投影最终 Review。宿主输出无需改动时，仍须补齐当前输入对应的有意空集合、能力缺口和交付记录，供后续 status 读取。只需更新托管命令包的目标也必须在包发布前独立核对执行期宿主与归属；随后可使用完整无宿主写入证据结算，不得跳过包动作或依赖检查。共享命令包若记录、资源及运行快照完全相同，重查其输入和安装证据后保留现有 revision；任何变化不准将已确认的无写动作升级成发布。只有无宿主写入的 User 命令包动作可用同一有效执行窗口结算；Project 启用必须独立确认，写入、脚本或会话失效后也必须重查。
+
+同次同步涉及 Codex、Claude 或 Copilot 的共享包时，后续 Project 计划可以接纳已确认 User 动作造成的提供者状态变化。执行器按已审核的共享物理位置和实际写入回执匹配变化，并重新读取包归属和完整内容摘要。除该提供者的状态与相应同步动作标签外，计划仍须匹配原指纹。Project 激活继续按自己的冻结动作执行和复核。
 
 历史 Portable 物化的两种摘要使用同一次真实目录读取，分别保留全树内容与生产文件范围、执行权限的原有规则；紧接的 Skill 内容检查使用这次捕获的文件和目录信息。运行时引用闭包、当前目标的 ownership 和独立写前检查仍分别核验实际现场，不把历史结果当成后续窗口的证明。
 
-`OperationPlan` 用于 Review、stale fingerprint 比较和回执。联合安装与同步在同一把 `AW_HOME` 写锁内调度准备好的原生目标、Portable 输出和托管命令包。读取和写入并发上限分别为 4 和 2，按进程可用核心数下调，各至少为 1。每项工作沿用对应的 rebuild、adapter 或 writer。命中声明平台的部署共用一个命令包候选及其冻结路由。最终回执按计划顺序归并，各目标保留实际执行和读回结果。命令包撤销和显式维护见[包维护与配置应用](../../reference/managed-commands.md#包维护与配置应用)。
+`OperationPlan` 用于 Review、stale fingerprint 比较和回执。在同一把 `AW_HOME` 写锁内按依赖顺序调度各动作节点，包括原生目标、Portable 输出、共享市场封口、脚本屏障与托管命令包。读取和写入并发上限分别为 4 和 2，按进程可用核心数下调，各至少为 1。每项工作沿用对应的 rebuild、adapter 或 writer。命中声明平台的部署共用一个命令包候选及其冻结路由。最终回执按计划顺序归并，各目标保留实际执行和读回结果。命令包撤销和显式维护见[包维护与配置应用](../../reference/managed-commands.md#包维护与配置应用)。
 
 独立宿主的登记、独占的包目录和位于不同目的地的 Portable Skill 可以同时写入。每个写入步骤一起领取实际涉及的目录、文件和宿主登记库。路径别名、父目录替换及同一设置文件的读改写共用相应资源。需要扫描多个宿主的现有登记时，读取会等这些位置的写入结束，以免把正在更新的清单当作损坏。一个位置被占用时，可以先执行已经就绪的其它位置。无法限定副作用的 `preApply` 在本次操作内独占执行。同一批已就绪、无依赖的脚本优先完成各自真实 preflight 和脚本，再进入该批普通写入；每个独占脚本之后仍重新核对下一目标，依赖脚本必须等待实际 provider 就绪。调度状态随命令结束而释放。
 
 收到中断时停止派发，收拢已经开始的操作，再释放本次持有的资源。回执保留已保存的声明、已验证的目标和待恢复的精确位置。已经发出但无法确认结果的写入保留未知影响，未开始的目标记为 `not-run`。进程退出取决于子进程清理结果，见 [CLI 退出码](../../reference/cli.md#3-状态与进程退出码)。
 
-Review 冻结 Active snapshot、两份声明、部署偏好、配置、目标和输出证据。联合准备阶段复用本轮已读取的需求；仅刷新现有输出时，安装现场观察也在本轮复用。直接确认的单根同步只为选中插件、实际依赖和相关项目 Skill 提供者计算详细内容状态；仍检查全局宿主登记、归属、激活和冲突证据。公开及最终状态仍进行完整观察。这些内存数据不跨执行检查边界复用。直接 CLI 普通 `install/sync --yes` 在同一写锁内准备，不重复锁外准备。只同步且无新的声明/偏好提交时消费有效私有句柄；新增需求或偏好可能依赖未暂存的现场提供者，提交强状态前重新核对完整计划；新来源确需激活时，在实际激活后重新绑定 Active 并准备。未直接确认的命令及 TUI 保留各自 Review 和执行复核。直接 CLI 与 TUI 使用同一个 `requiresConfirmation` 和 `sharedImpact` descriptor；共享替换或重建必须说明可能影响其它项目。Execute 在同一 `AW_HOME` mutation lock 内重读 Active metadata 与 Review digest；source config 或 Active digest 改变时，在 plugin、config 或 native 写入前返回 typed `operationReviewStale` 或要求新 Review。这项检查不访问远端 branch。
+Review 冻结 Active snapshot、两份声明、部署偏好、配置、目标和输出证据。联合准备阶段复用本轮已读取的需求；仅刷新现有输出时，安装现场观察也在本轮复用。配置 apply 可以为选中的既有输出临时补足需求，用于规划与提供者复核。执行仍比较声明文件的实际字节证据，并重新观察 Active 和提供位置。直接确认的单根同步只为选中插件、实际依赖和相关项目 Skill 提供者计算详细内容状态；仍检查全局宿主登记、归属、激活和冲突证据。公开及最终状态仍进行完整观察。这些内存数据不跨执行检查边界复用。直接 CLI 普通 `install/sync --yes` 在同一写锁内准备，不重复锁外准备。只同步且无新的声明/偏好提交时消费有效私有句柄；新增需求或偏好可能依赖未暂存的现场提供者，提交强状态前重新核对完整计划；新来源确需激活时，在实际激活后重新绑定 Active 并准备。未直接确认的命令及 TUI 保留各自 Review 和执行复核。CLI 生命周期、配置应用和 TUI 从同一份冻结计划推导确认。共享替换或重建须说明其他项目的潜在影响。跨范围写入须说明动作等级、影响范围、适用的版本变化和已知本地消费者。确认范围扩大时要求重新 Review。Execute 在同一 `AW_HOME` mutation lock 内重读 Active metadata 与 Review digest；source config 或 Active digest 改变时，在 plugin、config 或 native 写入前返回 typed `operationReviewStale` 或要求新 Review。这项检查不访问远端 branch。
 
-同源共享 marketplace 在联合准备结束前汇总各 scope 中准备成功的候选，再统一冻结各子计划的 descriptor 与 Review 证据。准备期间也必须保持现场指纹不变；冻结后或发布开始后，不能加入新候选或扩大已确认的集合。
+同源共享 marketplace 在联合准备结束前汇总各 scope 中准备成功的候选，再统一冻结各子计划的 descriptor 与 Review 证据。每个共享市场批次按冻结集合原子更新市场清单。准备期间也必须保持现场指纹不变；冻结后或发布开始后，不能加入新候选或扩大已确认的集合。
 
 联合安装与同步在锁内复查成功后，可将已准备的目标和 staging 交给同一计划的执行者消费一次。整个私有计划句柄绑定当前写锁、计划描述和全部写入序号。执行期间，每个子组另外绑定强输入与相应平台的变更序号：强状态变化、不透明脚本或本平台相关写入导致该组重新准备，已知无关宿主的写入与经过单独核验的命令包发布不废弃其它子组的暂存产物。每组仍在执行入口复检本次所需来源绑定与实际依赖闭包，逐目标写前检查现场；句柄不授权跳过这些检查。直接确认的单根同步成功消费子组后，仍独立枚举全局 owner、来源、共享及 foreign 路径并检查安全性；只对实际触及的原生包重做完整字节摘要。释放计划或写锁时一并清理资源。公开 Review 和回执只携带描述与指纹。
 
@@ -72,13 +74,19 @@ Review 冻结 Active snapshot、两份声明、部署偏好、配置、目标和
 
 ## 依赖与部分成功
 
-插件依赖来自 manifest `dependencies`，在同一 source 内解析。依赖图拒绝缺失节点、环和超出既定上限的图。安装按目标及其实际 provider scope 建立依赖。提供者完成写入并通过所需的现场校验后，对应消费者才可以执行。独立部署可以先完成，命令按稳定的依赖优先顺序报告结果。
+插件依赖来自 manifest `dependencies`，在同一来源内解析。依赖图拒绝缺失节点、环和超出既定上限的图。每个证据阶段冻结一份逻辑提供者图。逻辑键由平台、实际提供范围和插件 ID 组成，可挂载多个物理部署和补足。绑定在提供范围内继续展开。例如 Project 根绑定 `C@user` 后，C 的依赖从 User 解析。同名的直接项目根仍有自己的部署。执行闭包只涵盖从所选根可达的提供者。不可绑定的依赖保留诊断，包括平台不支持、本机排除、合同无效、来源身份不符、Intent 不可读或必要现场未观察。
 
-dependency placement 由 User/Project 完整需求闭包自动决定，不提供 scope override 或手动选择。Codex、Claude、Copilot 和 generic 沿用共享提供者规则。Antigravity、Cursor、Grok、OpenCode 和 Pi 的项目可以继承已安装且健康的同源个人静态 Skill 依赖。仅有个人声明时，只安装项目根仍可将缺少的依赖安装到项目。显式项目根、需要按范围渲染、运行安装脚本或生成专属配置的包保留各自的部署。项目即使看到损坏的 User provider 也不自动复制一份 fallback。provider 切换先验证替代目标及 preApply，再清理可证明专属的旧输出；失败保留旧输出并阻止相关 consumer，独立目标继续。Native 的共享包、实际 activation 与专属组件分别核验；合法继承不伪装为项目缺失。安装准备被依赖阻断时，保留依赖、Agent、位置、安全原因和对应恢复入口。
+项目依赖按[平台布局](platforms.md#12-身份与物理实例)解析。Antigravity、Cursor、Grok、OpenCode 和 Pi 可继承同源个人静态 Skill。User Intent 直接声明且可继承的依赖，已安装或已证实包和归属均安全缺席时均绑定 User。首次个人安装须确认。只有传递需求时，已有个人安装可继承，安全缺席的个人位置使用项目副本。实际存在但属于他人或归属未确认的个人位置保留为阻断证据。需要按范围渲染、运行脚本或生成独占配置的包保留各自的部署。generic 保持跨范围 Skill 复用规则，显式项目根保留项目输出。
 
-只同步项目根时，如果它复用的个人依赖已核验健康，重试会跳过该依赖的安装脚本。同时选择个人根且它也需要这项依赖时，该依赖的个人安装脚本执行一次。generic 核对 AW 所有权、内容摘要，以及升级时已确认移除的旧 Skill。共享个人包的原生平台核对依赖文件与宿主登记，项目仍执行自己的启用步骤。安装脚本可能改变依赖。首次安装、同步和重建都会在脚本之后、消费者写入之前重新核对它实际使用的直接和间接依赖，包括经多条路径复用的个人依赖。核对失败只阻断依赖它的写入，独立目标可以完成。显式选择该个人插件时仍按普通同步处理。
+项目的 `install`、`sync`、`sync --rebuild` 与 `config apply` 可能绑定个人提供者。AW 所有、完整、当前且启用时，复用现有输出和脚本结果。过期、停用、归属可证实且可重建的损坏，以及前述直接声明的安全缺席，纳入同批恢复。任何跨范围写入或共享依赖包更新均需 CLI `--yes` 或 TUI 风险确认。Review 报告已知本地消费者，其他项目保持未观察。没有确认时不写强配置或受管输出。仅重建所选项目根时，健康的跨范围依赖继续复用。
 
-依赖执行顺序只在本次命令内存在。内部后端结果保留 relation、requiredBy、安全后端状态和恢复建议；统一 CLI 生命周期 data 保留请求的所有目标、阻断与未完成项，不公开持久计划、锁或来源内部证据。精确匹配的现有 shared native 可复用，不建立 ownership ledger。
+提供者写入后先在相应范围复核，再从消费者视角核验，相关消费者才能执行。共享包若需要修复已有的项目激活，项目消费者也须等待这一步成功。项目仅继承个人激活时，在个人范围恢复即可。Codex 依赖绑定到 User 时，双范围或未指定范围的 renderer 在 User 运行，项目继承其角色。若 renderer 仅声明 Project，则单独准备和修复项目角色，需要运行的项目 preApply 按 Project 授权。显式 Project 根始终按项目范围准备角色。项目脚本运行后，只交付补足文件的提供者按已确认的物理位置、归属与文件完整性复核。已绑定的个人依赖交付了宿主支持的组件，或已确认本次为空交付时，平台能力缺口允许该依赖就绪。静态 Skill 的隐式继承仍要求已安装的个人包。
+
+清理旧项目副本前，先验证个人提供者就绪，并逐项核对旧包、generic Skill 目录及独立补足的归属。项目包已缺席时，仍可确认并清理完整的 AW-owned Grok 规则。混有外来、共享或归属未知的输出时，保留该副本并阻断依赖它的消费者。Grok 项目包会遮蔽个人包。清理后使 `inspect` 失效，再从项目视角核验项目信任、显现的个人来源、组件、内容摘要及规则。其他平台同样在清理后从消费者视角复核。没有待清理的项目副本时，个人提供者失败按依赖阻断报告。
+
+Codex 项目安装或同步需要接替无声明的 AW User 激活时，先核验共享包和项目输出，再执行已审核的 User 停用。停用后从项目视角确认独立激活。复核失败时恢复 User 激活并保留原输出，修复后可用同一个项目同步命令重试。
+
+归属为 foreign、共享冲突、专属 owner 证据不可验证、宿主缺少授信、配置缺失或无效、不可绑定依赖、写后复核失败都会阻断相关消费者。独立节点继续执行，结果可以部分成功。作者脚本完成后重验实际依赖闭包，包括经多条边复用的个人提供者。专属 owner 证据损坏时，满足受限清理条件才可提示先清理，再重新 Review 重建。条件不足时保留现场并给出人工核验入口。
 
 精确插件升级可以选择完整需求闭包中的依赖项，不要求把依赖提升为 Intent root；选择仍绑定原有 root、target 与 provider scope。闭包之外的插件不能借此成为同步目标。
 
@@ -92,11 +100,11 @@ dependency placement 由 User/Project 完整需求闭包自动决定，不提供
 
 公开重建命令是 `aw plugin sync --rebuild`，移除命令是 `aw plugin remove`；内部 action 分别为 `reinstall` 和 `uninstall`。公开 remove 取消所选需求并安全清理，底层 uninstall 只描述输出删除。普通 remove 在任何需求或输出写入前完整校验 Active；Active 不可验证时返回 blocked，两个独立 `--only` 模式提供恢复。移除需求不自动等于可以清理共享或外部输出。
 
-- `install`：按当前 Catalog 安装请求插件和缺失依赖；已存在且完整的依赖使用 `keep`，不重复安装。
-- `reinstall`：先准备并冻结完整新包，再按平台固定路由重建 AW-owned 组件。expected exclusive path 的 owner marker/header 缺失或损坏时，它不自动 force，也不覆盖该路径；返回 `exclusiveOwnerEvidenceInvalid`，恢复顺序固定为先运行同 target 的 `cleanup --force`，再运行 reinstall。
+- `install`：按当前 Catalog 安装请求插件和缺失依赖；已核验健康的依赖使用 `keep`。
+- `reinstall`：先准备并冻结完整新包，再按平台固定路由重建 AW-owned 组件。公开重建只强制重建所选根，依赖沿用同步动作。原生同源、同平台、同作用域的根和依赖由同一批执行，依赖完成交付和核验后才运行消费者的 preApply 和写入。依赖失败只阻断其下游消费者。专属路径上缺失或损坏的 owner marker/header 会阻断覆盖。保留了 AW 标记且符合浅层清理条件时，先在同一 target 上执行 `cleanup --force`，再重新准备 reinstall。文件或目录完全没有 AW 标记时，先人工核验并移出冲突内容。
 - `uninstall`：删除可由 live owner marker/token 证明属于 AW 的组件。它不重放历史脚本。
 - `cleanup`：不运行 preApply，也不读取依赖图、安装门槛或 Active。两种 scope 均只清理可由 live owner marker/token 或已绑定 offline evidence 证明属于 AW 的所选输出；保留 Intent、偏好、plugin config、foreign 内容和 shared/native payload。
-- `cleanup --force`：用于恢复专属且已损坏的 AW-owned 输出，仍保留两份 Intent、偏好和配置。只接受 shallow plan 中精确的 `skill-directory` 与 exclusive `owned-text-file`，不运行 renderer 或读取其源码来推测动态名称；候选必须位于合法 Agent/scope root，路径链和目标不能是 symlink，节点类型、basename 和 artifactKey 必须一致，不能是 shared config、native plugin store 或 marketplace root。合法 foreign owner 在 normal 和 force 中都保留。
+- `cleanup --force`：用于恢复专属且已损坏的 AW-owned 输出，仍保留两份 Intent、偏好和配置。只接受 shallow plan 中精确的 `skill-directory` 与 exclusive `owned-text-file`，不运行 renderer 或读取其源码来推测动态名称；候选必须位于合法 Agent/scope root，路径链和目标不能是 symlink，节点类型、basename 和 artifactKey 必须一致，不能是 shared config、native plugin store 或 marketplace root。有效的其它 owner，以及完全没有 AW owner header/marker 的文件或目录，在普通清理和 force 清理中均保留。
 
 用户直接请求的 `remove --only outputs` 与 `remove --only outputs --force` 分别使用内部 `cleanup` 与 `cleanup --force` 的专用流程，不进入恢复写入 pipeline。普通联合 remove 也可拆成保持声明与依赖顺序的 scoped cleanup 子步骤；仅当该子步骤属于本次所选根或自动孤儿依赖、完整验证并绑定当前 Active source、精确目标及 live ownership 时，才按普通 native remove 语义计划无剩余引用的 AW-owned 原生包移除。此授权不传给 outputs-only、离线、提供位置迁移或未知来源的清理，原共享及外部归属保护不变。两种 scope 都只清理所选 Agent 中可证明归属的现场，不改 Intent、部署偏好或插件配置。无 Active 时仍可凭 live 或已绑定离线证据恢复，未知路径、foreign 与 shared 内容保持不动。`--force` 仅处理现有合同允许的专属损坏输出。两者都不运行 renderer 或 preApply。
 
@@ -118,7 +126,7 @@ force cleanup 是专属损坏输出的恢复动作，不是删除权限升级。
 
 共享包已缺席时，只有当前平台的 canonical marketplace 配置证明了 Active source identity，且宿主市场登记指向同一 canonical 根，才允许清理当前 scope 的失效激活或原生登记；缺少、损坏或冲突的证据不能授权解绑。现场只有可证明归属的独占补足、没有共享原生包、登记或激活线索时，仍按独占 owner 证据清理，不要求本来就没有生成的市场。逐平台动作与后置观测顺序见[原生路由](platforms.md#2-原生包正文与-lifecycle-路由)。Review 说明共享包退役导致其他项目使用失效，但其声明保留，进入对应项目后再收尾；不隐藏任何实际残留。共享原生目标只有真实观察到包和登记均缺席（无登记路由可为不适用）且清理动作完成时才算完成。
 
-已确认下架但退役未完成时，重新审阅并运行 `aw plugin remove <selector> --scope <scope>`；不能用保留共享包的 outputs-only 清理代替退役。仅在需要离线清理所选独占输出时，使用 `--only outputs` 和明确的 target。未完成的配置删除保留显式 `--delete-config` 的重新 Review 指引，已完成时不再请求。独立目录残留提供精确人工检查指引，重试不自动携带 `--yes`。
+原生退役仍有可重试的操作时，重新审阅并运行 `aw plugin remove <selector> --scope <scope>`；不能用保留共享包的 outputs-only 清理代替退役。仅在需要离线清理所选独占输出时，使用 `--only outputs` 和明确的 target。未完成的配置删除保留显式 `--delete-config` 的重新 Review 指引，已完成时不再请求。独立目录残留按路径提供人工检查指引。恢复动作通过同一建议入口投影到 [CLI 回执](../../reference/cli.md#5-机器可用的下一步与可扩展性)与 TUI 历史，建议命令不自动携带 `--yes`。
 
 ## 平台执行入口与结果
 
@@ -156,7 +164,7 @@ CLI 在 preApply 执行期间收到 `SIGINT` 或 `SIGTERM` 时，先清理脚本
 
 ## 恢复与性能证据
 
-每条失败链必须可用 `cleanup`、`cleanup --force`、`reinstall`、来源刷新或新版本发布恢复。无法证明 ownership 时宁可保留内容，也不能删除用户或共享内容。
+状态查询、写入回执及 TUI Review、结果和历史使用同一因果恢复建议。按绑定边定位需要先处理的来源、配置、提供者或命令包，再列消费者的精确重试。依赖输出碰撞的诊断指向发生冲突的提供者位置。同一插件、平台和物理范围的归属冲突只给一条人工核验建议。命令按规范键去重，使用入口接受的范围和选择器，并通过 v2 `nextActions` 公开。同一位置、同一原因的盘点失败只给一条人工核验建议。宿主权限归属降级时，建议明确指出待核验的权限证据。同一失败动作需要先改变前置条件才可重试。每条失败链保留清理、重建、来源刷新、人工核验或新版本发布入口。归属不可证明时保留内容。
 
 ### 宿主权限恢复
 
@@ -176,7 +184,7 @@ OpenCode User 批次按已提交的 owner 推进经确认的 Project 改动。�
 
 ## 实现与验证入口
 
-写入口是 [`write-commands.ts`](../../../packages/cli/src/commands/write-commands.ts)，联合恢复在 [`recovery/`](../../../packages/cli/src/recovery/) 与 [`intent/`](../../../packages/cli/src/intent/)。[`rebuild-command.ts`](../../../packages/cli/src/commands/rebuild-command.ts) 准备目标，[`rebuild-operations.ts`](../../../packages/cli/src/commands/rebuild-operations.ts) 执行 preApply、清理、平台写入与复核。[`operation-plan.ts`](../../../packages/cli/src/commands/operation-plan.ts) 只管理 Review fingerprint 与回执描述。
+写入口是 [`write-commands.ts`](../../../packages/cli/src/commands/write-commands.ts)，提供者绑定、观察、确认、动作编排及恢复建议位于 [`lifecycle/`](../../../packages/cli/src/lifecycle/)，Intent 读取在 [`intent/`](../../../packages/cli/src/intent/)。[`rebuild-command.ts`](../../../packages/cli/src/commands/rebuild-command.ts) 准备目标，[`rebuild-operations.ts`](../../../packages/cli/src/commands/rebuild-operations.ts) 执行 preApply、清理、平台写入与复核。[`operation-plan.ts`](../../../packages/cli/src/commands/operation-plan.ts) 只管理 Review fingerprint 与回执描述。
 
 归属规则在 [`ownership.ts`](../../../packages/cli/src/utils/ownership.ts)，离线计划与精确证据在 [`offline-cleanup-evidence.ts`](../../../packages/cli/src/commands/offline-cleanup-evidence.ts)。
 

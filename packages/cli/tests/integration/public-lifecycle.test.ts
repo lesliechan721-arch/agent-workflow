@@ -28,10 +28,13 @@ import { syncManagedCommandPackage, resolveManagedCommand } from '../../src/util
 import { normalizeCommandRoutes } from '@lesliechan721/aw-plugin-core/manifest';
 import { NativeCliError, type NativeCliRunner } from '../../src/utils/native-cli.js';
 import { publicExitCode, type CommandResult } from '../../src/output/public-result.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import type { RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 
 // The real adapter publishes and inspects the package. The Pi command boundary
 // reports registration only; it does not report activation, trust or loading.
+const intact = expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) });
+
 const piRunner: NativeCliRunner = async (invocation) => {
   if (!['pi', 'pi.exe'].includes(path.basename(invocation.command).toLowerCase()) || !invocation.cwd) throw new Error('Unexpected Native test command.');
   const cwd = invocation.cwd;
@@ -136,8 +139,8 @@ describe('public plugin lifecycle', () => {
       } },
     });
     expect(synced.status, JSON.stringify(synced)).toBe('success');
-    expect(synced.data.targetResults).toContainEqual(expect.objectContaining({
-      pluginId: 'team/demo', target: 'pi', scope: 'project', execution: 'no-op', content: 'satisfied',
+    expect(synced.data.nodeResults).toContainEqual(expect.objectContaining({
+      pluginId: 'team/demo', target: 'pi', scope: 'project', execution: 'no-op', postAssessment: intact,
     }));
     expect(stages.filter((name) => name === 'recovery.plan')).toHaveLength(1);
     expect(stages).not.toContain('recovery.locked.recheck');
@@ -164,7 +167,7 @@ describe('public plugin lifecycle', () => {
     }
   });
 
-  it('publishes a manual Skill and reports the invocation limit in text and the v2 receipt', async () => {
+  it('publishes a manual Skill and reports the invocation limit in text and the v3 receipt', async () => {
     const { location, output } = await fixture({ targets: ['generic'], platforms: ['generic'], manualSkill: true });
     const installed = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes'], location);
     expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
@@ -178,9 +181,11 @@ describe('public plugin lifecycle', () => {
     const synced = await runCliEntry(['plugin', 'sync', 'team/demo', '--context', 'project', '--rebuild', '--yes', '--json'], location);
     expect(synced.exitCode, synced.stdout + synced.stderr).toBe(0);
     const receipt = synced.parseJsonStdout<CommandResult<LifecycleData>>();
-    expect(receipt).toMatchObject({ schemaVersion: 2, status: 'success', data: { remainingTargets: [],
-      targetResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'generic', scope: 'project', blockerCodes: [] })] },
+    expect(receipt).toMatchObject({ schemaVersion: 2, status: 'success', data: { schemaVersion: 3, remainingTargets: [],
+      nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'generic', scope: 'project', blockerCodes: [], postAssessment: intact })],
+      rootResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'generic', requirementScope: 'project', summary: 'ready' })] },
       nextActions: [] });
+    expect(receipt.data).not.toHaveProperty('targetResults');
     expect(receipt.diagnostics.filter(({ code }) => code === 'skillInvocationPolicyNotGuaranteed')).toEqual([
       expect.objectContaining({ severity: 'warning', subject: { pluginId: 'team/demo', target: 'generic', scope: 'project', field: 'skill.demo' },
         detail: { reasonCode: 'noBoundExecutor', skillInvocationControls: expect.arrayContaining([
@@ -243,9 +248,9 @@ describe('public plugin lifecycle', () => {
       expect(Math.min(claudeStart, piStart, claudeEnd, piEnd), events.join(', ')).toBeGreaterThanOrEqual(0);
       expect(Math.max(claudeStart, piStart) < Math.min(claudeEnd, piEnd), events.join(', ')).toBe(overlap);
       expect(events.includes('install-gate-expired'), events.join(', ')).toBe(!overlap);
-      expect(result.data).toMatchObject({ targetResults: expect.arrayContaining([
-        expect.objectContaining({ target: 'claude', execution: 'applied', content: 'satisfied' }),
-        expect.objectContaining({ target: 'pi', execution: 'applied', content: 'satisfied' }),
+      expect(result.data).toMatchObject({ nodeResults: expect.arrayContaining([
+        expect.objectContaining({ target: 'claude', execution: 'applied', postAssessment: intact }),
+        expect.objectContaining({ target: 'pi', execution: 'applied', postAssessment: intact }),
       ]) });
     } finally { clearTimeout(timer); gate.resolve(); parallelism.mockRestore(); }
   });
@@ -289,7 +294,7 @@ describe('public plugin lifecycle', () => {
       expect(installs.sort()).toEqual(['claude', 'pi']);
       const status = await runPublicPluginStatus(['team/demo'], location, { nativeCliRunner: runner });
       expect(status.data).toMatchObject({ inventory: [expect.objectContaining({ targetResults: expect.arrayContaining([
-        expect.objectContaining({ target: 'claude', content: 'satisfied' }), expect.objectContaining({ target: 'pi', content: 'satisfied' }),
+        expect.objectContaining({ target: 'claude', summary: 'ready' }), expect.objectContaining({ target: 'pi', summary: 'ready' }),
       ]) })] });
     } finally { parallelism.mockRestore(); script.mockRestore(); }
   });
@@ -310,9 +315,9 @@ describe('public plugin lifecycle', () => {
       ? piRunner(invocation) : claude.nativeCliRunner(invocation);
     const result = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true }, { nativeCliRunner: runner });
     expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
-    expect(result.data).toMatchObject({ targetResults: expect.arrayContaining([
+    expect(result.data).toMatchObject({ nodeResults: expect.arrayContaining([
       expect.objectContaining({ target: 'pi', execution: 'failed' }),
-      expect.objectContaining({ target: 'claude', execution: 'applied', observation: 'verified', content: 'satisfied' }),
+      expect.objectContaining({ target: 'claude', execution: 'applied', postAssessment: intact }),
     ]) });
     expect(await fs.readFile(foreignFile, 'utf8')).toBe('from preApply');
     expect(await fs.readdir(pi.packageRoot)).toEqual(['foreign.txt']);
@@ -343,8 +348,8 @@ describe('public plugin lifecycle', () => {
       expect(scripts).toHaveLength(1);
       expect(writes).toEqual([]);
       expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'processCleanupUnconfirmed' }));
-      expect(result.data).toMatchObject({ changes: { outputs: 'unknown' }, targetResults: expect.arrayContaining([
-        expect.objectContaining({ target: scripts[0], execution: 'partial', content: 'unknown' }),
+      expect(result.data).toMatchObject({ changes: { outputs: 'unknown' }, nodeResults: expect.arrayContaining([
+        expect.objectContaining({ target: scripts[0], execution: 'partial', postAssessment: null }),
         expect.objectContaining({ target: scripts[0] === 'pi' ? 'claude' : 'pi', execution: 'not-run' }),
       ]) });
     } finally { script.mockRestore(); }
@@ -394,9 +399,9 @@ describe('public plugin lifecycle', () => {
     };
     try {
       const result = await runCliEntry(['plugin', 'status', 'team/demo', '--context', 'project', '--json'], { ...location, nativeCliRunner });
-      const parsed = result.parseJsonStdout<{ data: { inventory?: Array<{ targetResults: Array<{ scope: string;
-        deploymentObservations: Array<{ after: { registration: string; consumers: Array<{ activation: string }> } }> }> }> } }>();
-      const after = parsed.data.inventory?.[0]?.targetResults.find(({ scope }) => scope === 'project')?.deploymentObservations[0]?.after;
+      const parsed = result.parseJsonStdout<{ data: { inventory?: Array<{ targetResults: RootTargetStatus[] }> } }>();
+      const after = parsed.data.inventory?.[0]?.targetResults.find(({ requirementScope }) => requirementScope === 'project')
+        ?.own?.deployments[0]?.platformObservation.after;
       expect(after?.registration).toBe('present');
       expect(after?.consumers.map(({ activation }) => activation)).toEqual(['disabled']);
       const project = reads.filter((read) => read.cwd === cwd);
@@ -523,15 +528,13 @@ describe('public plugin lifecycle', () => {
     const status = await runPublicPluginStatus([], location, { nativeCliRunner: piRunner });
     // The exact Pi package registration supplies an independent verified target.
     expect(status.status).toBe(targets.includes('pi') ? 'partial' : 'blocked');
-    expect(status.data).toMatchObject({ inventory: [expect.objectContaining({ targetResults: expect.arrayContaining([
-      expect.objectContaining({ target: 'generic', content: 'conflict', blockerCodes: ['portableOutputConflict'] }),
-    ]) })] });
+    const rows = (status.data as { inventory?: Array<{ targetResults: RootTargetStatus[] }> }).inventory?.flatMap(({ targetResults }) => targetResults);
+    expect(rows?.find(({ target }) => target === 'generic')).toMatchObject({ summary: 'blocked', own: { alignment: { outputHealth: 'conflict' } },
+      blockerCodes: expect.arrayContaining(['portableOutputConflict']) });
     expect(status.diagnostics).toContainEqual(expect.objectContaining({ code: 'portableOutputConflict', subject: { pluginId: 'team/demo', target: 'generic', scope: 'project' } }));
-    if (targets.includes('pi')) expect(status.data).toMatchObject({ inventory: [expect.objectContaining({ targetResults: expect.arrayContaining([
-      expect.objectContaining({ target: 'pi', observation: 'verified', content: 'satisfied', deploymentObservations: [expect.objectContaining({
-        after: expect.objectContaining({ registration: 'present', consumers: [expect.objectContaining({ activation: 'unknown' })] }),
-      })] }),
-    ]) })] });
+    if (targets.includes('pi')) expect(rows?.find(({ target }) => target === 'pi')).toMatchObject({ summary: 'ready', own: { deployments: [
+      { platformObservation: { after: { registration: 'present', consumers: [expect.objectContaining({ activation: 'unknown' })] } } },
+    ] } });
   });
 
   it.each([false, true])('repairs a damaged inactive store under the confirmed lifecycle lease (refresh=%s)', async (refresh) => {
@@ -594,25 +597,25 @@ describe('public plugin lifecycle', () => {
         status: 'blocked', data: { changes: { sources: 'none', outputs: 'none' },
           confirmation: { required: true, provided: false, effects: [expect.objectContaining({ code: 'changeSource' })] } },
         nextActions: [
-          expect.objectContaining({ kind: 'command', argv: ['aw', ...args], requiresConfirmation: true }),
           expect.objectContaining({ kind: 'command', argv: ['aw', 'source', 'sync', 'beta'] }),
+          expect.objectContaining({ kind: 'command', argv: ['aw', ...args], requiresConfirmation: true }),
         ],
       });
     }
     let interrupted = false;
     const result = await runPublicLifecycle('sync', plugins, { ...location, refresh: true, yes: true }, {
-      debugLogger: { log: async (event) => {
-        if (failureStage === 'activation' && !interrupted && event.type === 'performance:stage'
-          && event.data?.name === 'recovery.plan' && event.data?.phase === 'success') {
+      reporter: { event(event) {
+        if (failureStage === 'activation' && !interrupted && event.type === 'cli:phase'
+          && event.data?.phase === 'activate-source' && event.data.status === 'start' && event.data.subject === 'beta') {
           interrupted = true;
-          await fs.remove(second.source);
+          fs.removeSync(second.source);
         }
-      } },
+      }, notice() {} },
     });
     expect(result.status, JSON.stringify(result)).toBe('partial');
-    expect(result.data).toMatchObject({ changes: { outputs: 'changed' }, targetResults: expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'alpha/first', execution: 'applied', observation: 'verified' }),
-      expect.objectContaining({ pluginId: 'beta/second', execution: 'not-run', content: 'unknown' }),
+    expect(result.data).toMatchObject({ changes: { outputs: 'changed' }, nodeResults: expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'alpha/first', execution: 'applied', postAssessment: intact }),
+      expect.objectContaining({ pluginId: 'beta/second', execution: 'not-run', postAssessment: null }),
     ]), remainingTargets: [{ pluginId: 'beta/second', target: 'generic', scope: 'project' }] });
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ subject: { sourceId: 'beta' } }));
     expect(await fs.pathExists(first.output)).toBe(true);
@@ -624,8 +627,8 @@ describe('public plugin lifecycle', () => {
     const result = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true, scriptTimeout: '1000' });
     expect(result.status, JSON.stringify(result)).toBe('partial');
     expect(result.data).toMatchObject({ changes: { requirements: 'changed', outputs: 'changed' },
-      targetResults: [expect.objectContaining({ target: 'pi', execution: 'failed' }),
-        expect.objectContaining({ target: 'generic', execution: 'applied', observation: 'verified' })],
+      nodeResults: [expect.objectContaining({ target: 'pi', execution: 'failed' }),
+        expect.objectContaining({ target: 'generic', execution: 'applied', postAssessment: intact })],
       remainingTargets: [{ pluginId: 'team/demo', target: 'pi', scope: 'project' }] });
     expect(await fs.pathExists(output)).toBe(true);
   });
@@ -669,10 +672,12 @@ describe('public plugin lifecycle', () => {
     const result: Awaited<ReturnType<typeof runPublicLifecycle>> = JSON.parse(capture.readStdout());
     expect(result).toMatchObject({ status: 'partial', data: {
       changes: { requirements: 'changed', outputs: 'changed' },
-      targetResults: expect.arrayContaining([expect.objectContaining({ target: 'pi', execution: 'partial', observation: 'unknown' }),
-        expect.objectContaining({ target: 'generic', execution: 'applied', observation: 'verified' })]),
       remainingTargets: [{ pluginId: 'team/demo', target: 'pi', scope: 'project' }],
     } });
+    expect(result.data.nodeResults?.find(({ target }) => target === 'pi')).toMatchObject({ execution: 'partial', postAssessment: {
+      alignment: { outputHealth: 'unverifiable' }, deployments: [{ observationStatus: 'partial', package: 'unknown', registration: 'unknown' }],
+    } });
+    expect(result.data.nodeResults?.find(({ target }) => target === 'generic')).toMatchObject({ execution: 'applied', postAssessment: intact });
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: cleanupFailed ? 'processCleanupUnconfirmed' : 'operationInterrupted' }));
     expect(result.nextActions.filter((action) => action.kind === 'command').map((action) => action.argv)).toEqual([
       ['aw', 'plugin', 'sync', 'team/demo', '--context', 'project', '--target', 'pi'],
@@ -705,7 +710,7 @@ describe('public plugin lifecycle', () => {
     expect(publicExitCode(result), JSON.stringify(result)).toBe(3);
     expect(result).toMatchObject({ status: 'blocked', data: {
       changes: { requirements: 'none', preferences: 'none', config: 'none', sources: 'none', outputs: 'none' },
-      targetResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'generic', scope: 'project',
+      nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'generic', scope: 'project',
         execution: 'not-run', blockerCodes: expect.arrayContaining(['operationReviewStale']) })],
       remainingTargets: [{ pluginId: 'team/demo', target: 'generic', scope: 'project' }],
     }, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'operationReviewStale', detail: { reasonCode } })]) });
@@ -721,7 +726,7 @@ describe('public plugin lifecycle', () => {
     const result = await runPublicLifecycle('remove', ['team/demo'], location);
     expect(result.status, JSON.stringify(result)).toBe('blocked');
     expect(result.data).toMatchObject({ confirmation: { required: true, provided: false, effects: [expect.objectContaining({ code: 'removeOwnedOutput' })] },
-      changes: { requirements: 'none', outputs: 'none' }, targetResults: [expect.objectContaining({ pluginId: 'team/demo', execution: 'not-run' })] });
+      changes: { requirements: 'none', outputs: 'none' }, nodeResults: [expect.objectContaining({ pluginId: 'team/demo', execution: 'not-run' })] });
     expect(await observeIntent(location)).toEqual(before);
     expect(await fs.pathExists(output)).toBe(true);
     const removed = await runPublicLifecycle('remove', ['team/demo'], { ...location, yes: true });
@@ -731,7 +736,8 @@ describe('public plugin lifecycle', () => {
   it('rejects malformed requests before scope normalization or writes', async () => {
     const { location }=await fixture();
     const result=await runPublicLifecycle('install', ['team/demo'], { ...location, context: 'invalid' });
-    expect(result).toMatchObject({ command: 'plugin.install', status: 'failed', data: {} });
+    expect(result).toMatchObject({ schemaVersion: 2, command: 'plugin.install', status: 'failed' });
+    expect(result.data).toEqual({});
     expect(await observeIntent(location)).toEqual({ state: 'absent' });
   });
 
@@ -768,7 +774,7 @@ describe('public plugin lifecycle', () => {
     expect(confirmed.exitCode, confirmed.stdout).toBe(0);
     expect(confirmed.parseJsonStdout()).toMatchObject({ status: 'success', data: {
       changes: { sources: 'changed', requirements: 'changed', outputs: 'changed' },
-      targetResults: [expect.objectContaining({ target: 'generic', execution: 'applied', observation: 'verified' })] } });
+      nodeResults: [expect.objectContaining({ target: 'generic', execution: 'applied', postAssessment: intact })] } });
     expect(await observeIntent(location)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/demo' }] } });
     expect(await fs.readFile(path.join(output, 'SKILL.md'), 'utf8')).toContain('Use demo.');
   });
@@ -777,13 +783,13 @@ describe('public plugin lifecycle', () => {
     const { location, output }=await fixture({ targets: ['generic', 'pi'] });
     const result=await runPublicLifecycle('install', ['team/demo'], { ...location, target: ['generic'] });
     expect(result.status, JSON.stringify(result)).toBe('success');
-    expect((result.data as LifecycleData).targetResults.map((target) => target.target)).toEqual(['generic']);
+    expect((result.data as LifecycleData).nodeResults.map((target) => target.target)).toEqual(['generic']);
     expect(await fs.pathExists(output)).toBe(true);
     expect(await fs.pathExists(path.join(location.cwd, '.pi', 'skills', 'demo'))).toBe(false);
     const status=await runPublicPluginStatus([], location, { nativeCliRunner: piRunner });
     expect(status.status, JSON.stringify(status)).toBe('partial');
     expect(status.data).toMatchObject({ allSatisfied: null, targetPolicy: { targets: ['generic', 'pi'] }, inventory: [expect.objectContaining({
-      targetResults: expect.arrayContaining([expect.objectContaining({ target: 'pi', content: 'unknown', observation: 'unknown' })]),
+      targetResults: expect.arrayContaining([expect.objectContaining({ target: 'pi', summary: 'unconfirmed' })]),
     })] });
   });
 
@@ -808,7 +814,7 @@ describe('public plugin lifecycle', () => {
   it('lists direct requirements offline and shows public metadata without private paths', async () => {
     const { location, source }=await fixture();
     const saved=await runPublicLifecycle('install', ['team/demo'], { ...location, only: 'requirements' });
-    expect(saved.status).toBe('success'); expect((saved.data as LifecycleData).targetResults).toEqual([]);
+    expect(saved).toMatchObject({ status: 'success', data: { schemaVersion: 3, nodeResults: [], rootResults: [] } });
     const shown=await runPublicPluginShow('team/demo', location);
     expect(shown.status).toBe('success'); expect(shown.data).toMatchObject({ pluginId: 'team/demo', version: '1.0.0' });
     expect(JSON.stringify(shown)).not.toContain(location.env.AW_HOME!);

@@ -3,6 +3,8 @@ import fs from 'fs-extra';
 import { expect, it } from 'vitest';
 
 import { setTargets } from '../../src/intent/deployment-preferences.js';
+import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
+import type { ProviderAssessment, RootTargetStatus } from '../../src/lifecycle/status-evaluator.js';
 import type { CommandResult } from '../../src/output/public-result.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { artifactValueDigest } from '../../src/utils/artifact-plan.js';
@@ -113,15 +115,26 @@ it.each([
     return value;
   };
   const componentIds = [...components.map(({ id }) => id), ...(mixed ? ['agent:reviewer'] : !dynamicRules ? ['instruction:preserve'] : [])];
-  const expected = {
-    target, scope, content: 'satisfied', satisfaction: 'installed', installedComponentCount: componentIds.length,
-    installedComponentIds: expect.arrayContaining(componentIds),
-    ...(runsRenderer ? {} : { componentGaps: [expect.objectContaining({ componentId: 'instruction:preserve', kind: 'instruction',
-      requiredFeatures: [{ feature: 'instruction.coverage', values: ['plugin-agents'] }] })] }),
+  const expectComponents = (assessment: ProviderAssessment) => {
+    const installedIds = assessment.deployments.flatMap(({ installedComponents }) => installedComponents.map(({ id }) => id));
+    expect([...new Set(installedIds)].sort()).toEqual([...componentIds].sort());
+  };
+  const componentGaps = runsRenderer ? [] : [expect.objectContaining({ componentId: 'instruction:preserve', kind: 'instruction',
+    requiredFeatures: [{ feature: 'instruction.coverage', values: ['plugin-agents'] }] })];
+  const expectedRoot = { target, requirementScope: scope, summary: 'ready', satisfaction: 'satisfied',
+    own: { alignment: { componentGaps } } };
+  const expectedNode = { target, scope, postAssessment: { alignment: { outputHealth: 'intact', componentGaps } } };
+  const checkNode = (data: LifecycleData) => {
+    expect(data).toMatchObject({ remainingTargets: [], nodeResults: [expectedNode] });
+    expectComponents(data.nodeResults[0]!.postAssessment!);
+  };
+  const checkStatus = (data: { inventory: Array<{ targetResults: RootTargetStatus[] }> }) => {
+    expect(data).toMatchObject({ inSync: true, allSatisfied: true, inventory: [{ targetResults: [expectedRoot] }] });
+    expectComponents(data.inventory[0]!.targetResults[0]!.own!);
   };
   const install = await aw('install', 'local/demo', '--scope', scope, '--yes');
   expect(install.status).toBe('success');
-  expect(install.data, JSON.stringify(install)).toMatchObject({ remainingTargets: [], targetResults: [expected] });
+  checkNode(install.data as LifecycleData);
   const packageRoot = target === 'copilot' ? path.join(marketplaceRoot!, 'plugins', 'demo') : grokPackage;
   const roleFile = target === 'copilot' ? path.join(packageRoot, 'com.github.copilot', 'agents', 'aw-local-demo-reviewer.agent.md')
     : path.join(packageRoot, 'agents', 'aw-local-demo-reviewer.md');
@@ -148,16 +161,16 @@ it.each([
   const supplementTimes = () => Promise.all(records.map(async (name) => (await fs.stat(path.join(supplementDir, name))).mtimeMs));
   const previousEvidenceTimes = await supplementTimes();
   const status = await aw('status');
-  expect(status.data, JSON.stringify(status)).toMatchObject({ counts: { pending: 0, unconfirmed: 0 }, inSync: true, allSatisfied: true,
-    inventory: [{ targetResults: [expected] }] });
+  expect(status.data.targetCounts).toMatchObject({ unit: 'target', ready: 1, unconfirmed: 0 });
+  checkStatus(status.data as Parameters<typeof checkStatus>[0]);
   if (runsRenderer) {
-    expect(status.data).not.toMatchObject({ inventory: [{ targetResults: [{ componentGaps: expect.any(Array) }] }] });
     expect(await fs.readFile(trace, 'utf8')).toBe(rendered);
   } else expect(await fs.pathExists(trace)).toBe(false);
 
   const sync = await aw('sync', 'local/demo', '--yes');
   expect(sync.status).toBe('success');
-  expect(sync.data, JSON.stringify(sync)).toMatchObject({ remainingTargets: [], changes: { outputs: 'none' }, targetResults: [expected] });
+  expect(sync.data).toMatchObject({ changes: { outputs: 'none' } });
+  checkNode(sync.data as LifecycleData);
   expect(nativeWrites).toBe(writes);
   expect(await readFiles()).toEqual(projected);
   expect(await supplementTimes()).toEqual(previousEvidenceTimes);
@@ -172,8 +185,8 @@ it.each([
     await fs.remove(record);
     const unconfirmed = await invoke('status');
     expect(unconfirmed.exitCode).toBe(3);
-    expect(unconfirmed.parseJsonStdout<CommandResult>().data).toMatchObject({ counts: { unconfirmed: 1 }, inSync: null, allSatisfied: null,
-      inventory: [{ targetResults: [{ content: 'unknown' }] }] });
+    expect(unconfirmed.parseJsonStdout<CommandResult>().data).toMatchObject({ targetCounts: { unit: 'target', unconfirmed: 1 },
+      inSync: null, allSatisfied: null, inventory: [{ targetResults: [{ summary: 'unconfirmed' }] }] });
     if (scope === 'user') {
       const recovered = await aw('sync', 'local/demo', '--yes');
       expect(recovered.data).toMatchObject({ remainingTargets: [], changes: { outputs: 'none' } });
@@ -182,14 +195,20 @@ it.each([
       expect(nativeWrites).toBe(writes);
       grokInventory = 'unreadable';
       const unreadable = (await invoke('status')).parseJsonStdout<CommandResult>();
-      expect(unreadable.data).toMatchObject({ inSync: null, allSatisfied: null, inventory: [{ targetResults: [{ content: 'unknown',
-        blockerCodes: ['nativeObservationFailed'], deploymentObservations: [{ after: { registration: 'unknown' } }] }] }] });
+      expect(unreadable.data).toMatchObject({ inSync: null, allSatisfied: null, inventory: [{ targetResults: [{
+        own: { deployments: [{ registration: 'unknown' }], alignment: { issues: expect.arrayContaining([
+          expect.objectContaining({ code: 'nativeObservationFailed' }),
+        ]) } },
+      }] }] });
       grokInventory = 'foreign';
       const foreignFile = path.join(foreignRoot, 'foreign.txt');
       await fs.outputFile(foreignFile, 'Foreign installation.\n');
       const foreign = (await invoke('status')).parseJsonStdout<CommandResult>();
-      expect(foreign.data).toMatchObject({ inSync: false, allSatisfied: false, inventory: [{ targetResults: [{ content: 'conflict',
-        blockerCodes: ['deploymentOwnershipConflict'], deploymentObservations: [{ after: { registration: 'present', ownership: 'foreign' } }] }] }] });
+      expect(foreign.data).toMatchObject({ inSync: false, allSatisfied: false, inventory: [{ targetResults: [{
+        summary: 'blocked', blockerCodes: ['deploymentOwnershipConflict'],
+        own: { deployments: [{ package: 'absent', ownership: 'absent', registration: 'present',
+          platformObservation: { after: { ownership: 'foreign' } } }], alignment: { outputHealth: 'conflict' } },
+      }] }] });
       expect(await fs.readFile(foreignFile, 'utf8')).toBe('Foreign installation.\n');
       expect(await readFiles()).toEqual(projected);
       grokInventory = 'empty';
@@ -199,24 +218,27 @@ it.each([
       const complete = await fs.readJson(supplementRecord);
       const { bindingId, inputDigest, outputs: legacyOutputs } = complete;
       await fs.writeJson(supplementRecord, { schemaVersion: 1, bindingId, inputDigest, outputs: legacyOutputs });
-      expect((await aw('status')).data).toMatchObject({ inSync: true, allSatisfied: true, inventory: [{ targetResults: [expected] }] });
+      checkStatus((await aw('status')).data as Parameters<typeof checkStatus>[0]);
       for (const outputs of [[], complete.outputs.filter(({ id }: { id: string }) => id === 'renderer-read-only')]) {
         await fs.writeJson(supplementRecord, { ...complete, outputs });
         const damaged = await invoke('status');
         expect(damaged.exitCode).toBe(3);
         expect(damaged.parseJsonStdout<CommandResult>().data).toMatchObject({ inSync: null, allSatisfied: null,
-          inventory: [{ targetResults: [{ content: 'unknown' }] }] });
+          inventory: [{ targetResults: [{ summary: 'unconfirmed' }] }] });
       }
       const repaired = await aw('sync', 'local/demo', '--yes');
-      expect(repaired.data).toMatchObject({ changes: { outputs: 'none' }, remainingTargets: [], targetResults: [expected] });
-      expect((await aw('status')).data).toMatchObject({ inSync: true, allSatisfied: true, inventory: [{ targetResults: [expected] }] });
+      expect(repaired.data).toMatchObject({ changes: { outputs: 'none' } });
+      checkNode(repaired.data as LifecycleData);
+      checkStatus((await aw('status')).data as Parameters<typeof checkStatus>[0]);
       const oldProof = JSON.parse(evidence.toString('utf8'));
       delete oldProof.deliveryDigest;
       delete oldProof.installedComponentIds;
       await fs.writeJson(record, { ...oldProof, deliveryDigest: artifactValueDigest(oldProof) });
       const oldStatus = (await invoke('status')).parseJsonStdout<CommandResult>();
-      expect(oldStatus.data).toMatchObject({ inSync: null, allSatisfied: null, inventory: [{ targetResults: [{ content: 'unknown' }] }] });
-      expect((await aw('sync', 'local/demo', '--yes')).data).toMatchObject({ changes: { outputs: 'none' }, remainingTargets: [], targetResults: [expected] });
+      expect(oldStatus.data).toMatchObject({ inSync: null, allSatisfied: null, inventory: [{ targetResults: [{ summary: 'unconfirmed' }] }] });
+      const refreshed = await aw('sync', 'local/demo', '--yes');
+      expect(refreshed.data).toMatchObject({ changes: { outputs: 'none' } });
+      checkNode(refreshed.data as LifecycleData);
       expect((await aw('status')).data).toMatchObject({ inSync: true, allSatisfied: true });
       expect(await readFiles()).toEqual(projected);
     }
@@ -230,28 +252,37 @@ it.each([
     await fs.remove(mainFile);
     const beforeStatus = await fs.readFile(trace, 'utf8');
     const damaged = await invoke('status');
-    expect(damaged.exitCode).toBe(3);
-    expect(damaged.parseJsonStdout<CommandResult>().data).toMatchObject({ counts: { unconfirmed: 1 }, inSync: null, allSatisfied: null,
-      inventory: [{ targetResults: [{ content: 'unknown', installedComponentIds: ['agent:reviewer'],
-        deploymentObservations: [{ after: { package: 'present' } }] }] }] });
+    expect(damaged.exitCode, damaged.stdout).toBe(3);
+    expect(damaged.parseJsonStdout<CommandResult>().data).toMatchObject({ targetCounts: { unit: 'target', unconfirmed: 1 },
+      inSync: null, allSatisfied: null, inventory: [{ targetResults: [{ summary: 'unconfirmed',
+        own: { alignment: { inputMatch: 'unverifiable' }, deployments: [{ package: 'present', integrity: 'intact',
+          installedComponents: [expect.objectContaining({ id: 'agent:reviewer', presence: 'present' })],
+          supplements: [{ kind: 'instruction', integrity: 'unverifiable' }],
+        }] },
+      }] }] });
     expect(await fs.readFile(trace, 'utf8')).toBe(beforeStatus);
     const repaired = await aw('sync', 'local/demo', '--yes');
-    expect(repaired.data).toMatchObject({ changes: { outputs: 'changed' }, remainingTargets: [], targetResults: [expected] });
+    expect(repaired.data).toMatchObject({ changes: { outputs: 'changed' } });
+    checkNode(repaired.data as LifecycleData);
     expect(await fs.readFile(mainFile, 'utf8')).toContain(instruction);
-    expect((await aw('status')).data).toMatchObject({ inSync: true, allSatisfied: true, inventory: [{ targetResults: [expected] }] });
+    checkStatus((await aw('status')).data as Parameters<typeof checkStatus>[0]);
   }
   if (runsRenderer) {
     const lostFile = dynamicRules ? mainFile : roleFile;
     await fs.remove(lostFile);
     const afterLoss = await aw('status');
-    expect(afterLoss.data, JSON.stringify(afterLoss)).toMatchObject({ counts: { pending: 1 }, inSync: false, allSatisfied: false,
-      inventory: [{ targetResults: [{ content: 'absent' }] }] });
-    expect(afterLoss.data).not.toMatchObject({ inventory: [{ targetResults: [{ componentGaps: expect.any(Array) }] }] });
+    expect(afterLoss.data, JSON.stringify(afterLoss)).toMatchObject({
+      targetCounts: { unit: 'target', ...(hasRole ? { damaged: 1 } : { notInstalled: 1 }) },
+      inSync: false, allSatisfied: false, inventory: [{ targetResults: [{ summary: hasRole ? 'damaged' : 'not-installed',
+        own: { alignment: { outputHealth: hasRole ? 'damaged' : 'missing', componentGaps: [] } },
+      }] }] });
     if (dynamicRules) {
       await fs.outputFile(lostFile, 'Foreign rule.\n');
       const foreign = await invoke('status');
-      expect(foreign.parseJsonStdout<CommandResult>().data).toMatchObject({ counts: { blocked: 1 }, inSync: false, allSatisfied: false,
-        inventory: [{ targetResults: [{ content: 'conflict' }] }] });
+      expect(foreign.parseJsonStdout<CommandResult>().data).toMatchObject({ targetCounts: { unit: 'target', blocked: 1 },
+        inSync: false, allSatisfied: false, inventory: [{ targetResults: [{ summary: 'blocked',
+          own: { alignment: { outputHealth: 'conflict' } },
+        }] }] });
       if (supplementRecord) {
         const complete = await fs.readJson(supplementRecord);
         await fs.writeJson(supplementRecord, { ...complete, outputs: [] });

@@ -377,6 +377,34 @@ describe('platform configuration CLI', () => {
     expect(await fs.readJson(f.rendererMarker)).toMatchObject({
       event: 'refresh', values: { mode: 'next-refresh' }, changedConfigKeys: ['mode'],
     });
+
+    const reset = ['plugin', 'config', 'reset', selector, '--context', 'user', '--apply'];
+    const savedBytes = await fs.readFile(f.file);
+    const currentCommand = await f.run(['command', 'show', selector]);
+    const currentProducerFile = path.join(currentCommand.value.data.commands[0].resourceRoot, COMMAND_PRODUCER_RECORD_FILE);
+    const packageBytes = await fs.readFile(currentProducerFile);
+    const preview = await f.run(reset);
+    expect(preview, preview.stdout).toMatchObject({ exitCode: 3, value: { status: 'blocked', data: {
+      configWrite: 'notStarted',
+      confirmation: { required: true, provided: false, effects: expect.arrayContaining([
+        expect.objectContaining({ code: 'deletePluginConfig' }),
+        expect.objectContaining({ code: 'replaceSharedOutput' }),
+        expect.objectContaining({ code: 'reviewCommandPackage' }),
+      ]) },
+    } } });
+    expect(await fs.readFile(f.file)).toEqual(savedBytes);
+    expect(await fs.readFile(currentProducerFile)).toEqual(packageBytes);
+    expect((await f.run(['command', 'show', selector])).value.data.commands).toEqual(currentCommand.value.data.commands);
+    const appliedReset = await f.run([...reset, '--yes']);
+    expect(appliedReset, appliedReset.stdout).toMatchObject({ exitCode: 0, value: { data: {
+      configWrite: 'succeeded',
+      confirmation: { ...preview.value.data.confirmation, provided: true },
+      apply: { state: 'succeeded', nodeResults: [], commandResults: [expect.objectContaining({ state: 'completed' })] },
+    } } });
+    expect(await fs.readJson(f.file)).toMatchObject({ common: {}, platforms: { cursor: { mode: 'cursor-only' } } });
+    expect(await f.run(['command', 'show', selector])).toMatchObject({ exitCode: 0, value: { data: {
+      commands: [{ routes: { fallback: { args: ['common-default'] } } }],
+    } } });
   });
 
   it('uses common by default, compiles platform presets, and keeps project context in the user store', async () => {
@@ -456,7 +484,7 @@ describe('platform configuration CLI', () => {
           data: {
             confirmation: {
               required: true, provided: false, effects: [expect.objectContaining({
-                code: 'deletePluginConfig', impact: 'user-wide', subject: { pluginId: 'team/demo', scope: 'user' },
+                code: 'deletePluginConfig', impact: 'user-wide', subject: { pluginId: 'team/demo', scope: 'user', target: 'cursor' },
               })]
             }
           },
@@ -634,13 +662,22 @@ describe('platform configuration CLI', () => {
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
-          data: { targetResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'cursor', scope: 'project', execution: 'applied' })] }
+          data: { nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'cursor', scope: 'project', execution: 'applied' })] }
         }
       });
     const packageRoot = path.join(f.cwd, '.cursor', 'aw-plugins', (await fs.readdir(path.join(f.cwd, '.cursor', 'aw-plugins')))[0]!);
     const output = path.join(packageRoot, 'skills', 'config-demo');
     await fs.remove(path.join(packageRoot, SKILL_OWNER_MARKER));
     const existing = await fs.readFile(path.join(output, 'SKILL.md'));
+    expect(await fs.pathExists(f.file)).toBe(false);
+    const blockedApply = {
+      schemaVersion: 3,
+      state: 'partial',
+      nodeResults: [expect.objectContaining({
+        pluginId: 'team/demo', target: 'cursor', scope: 'project', execution: 'not-run',
+        blockerCodes: expect.arrayContaining(['artifactCollision', 'configApplyRequiresExistingOutput']),
+      })],
+    };
     const result = await f.run(['plugin', 'config', 'set', 'team/demo', 'enabled', '--context', 'project', '--value-json', 'false', '--apply', '--yes']);
     expect(result, JSON.stringify(result)).toMatchObject({
       exitCode: 4, value: {
@@ -648,20 +685,22 @@ describe('platform configuration CLI', () => {
         status: 'partial',
         data: {
           configWrite: 'succeeded',
-          context: { context: 'project', projectRoot: f.cwd }
+          context: { context: 'project', projectRoot: f.cwd },
+          apply: blockedApply,
         }
       }
     });
-    expect(result.value.data.apply.state).not.toBe('succeeded');
-    expect((await fs.readJson(f.file)).common.enabled).toBe(false);
+    const saved = await fs.readFile(f.file);
+    expect(JSON.parse(saved.toString()).common.enabled).toBe(false);
     expect(await fs.readFile(path.join(output, 'SKILL.md'))).toEqual(existing);
     expect(await fs.pathExists(path.join(packageRoot, SKILL_OWNER_MARKER))).toBe(false);
     const applied = await f.run(['plugin', 'config', 'apply', 'team/demo', '--context', 'project', '--target', 'cursor', '--yes']);
-    expect(applied.value).toMatchObject({
-      schemaVersion: 2,
-      command: 'plugin.config.apply',
-      data: { configWrite: 'notStarted' }
-    });
-    expect((await fs.readJson(f.file)).common.enabled).toBe(false);
+    expect(applied, applied.stdout).toMatchObject({ exitCode: 3, value: {
+      schemaVersion: 2, command: 'plugin.config.apply', status: 'blocked',
+      data: { configWrite: 'notStarted', apply: blockedApply },
+    } });
+    expect(await fs.readFile(f.file)).toEqual(saved);
+    expect(await fs.readFile(path.join(output, 'SKILL.md'))).toEqual(existing);
+    expect(await fs.pathExists(path.join(packageRoot, SKILL_OWNER_MARKER))).toBe(false);
   });
 });

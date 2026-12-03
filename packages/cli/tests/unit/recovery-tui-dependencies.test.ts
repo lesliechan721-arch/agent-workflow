@@ -3,7 +3,8 @@ import fs from 'fs-extra';
 import { describe, expect, it } from 'vitest';
 import type { PluginMeta, Scope } from '../../src/types.js';
 import type { JointDemandSnapshot } from '../../src/recovery/joint-demand.js';
-import { readRecoveryStatus } from '../../src/recovery/status.js';
+import { evaluateObservedStatus } from '../../src/lifecycle/status-evaluator.js';
+import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { buildScopedInventory } from '../../src/tui/scoped-inventory.js';
 import { buildPluginDetailSubject } from '../../src/tui/plugin-detail.js';
 import { TuiController } from '../../src/tui/controller.js';
@@ -58,7 +59,7 @@ describe('current recovery dependency contributions', () => {
       dependencies: ['middle', 'leaf'].map((name) => ({ pluginId: `team/${name}`, displayName: name,
         relation: name === 'middle' ? 'direct' as const : 'transitive' as const, depth: name === 'middle' ? 1 : 2,
         requiredBy: [], placements: [], aggregateStatus: 'ready' as const })), dependents: [], blockers: [] };
-    const inventory = buildScopedInventory({ recovery: { ...status, scope, inventory: [{ ...root, targetResults: root.targetResults.filter((target) => target.scope === scope) }] },
+    const inventory = buildScopedInventory({ recovery: { ...status, scope, statusReport: evaluateObservedStatus(status, { scope }), inventory: [{ ...root, targetResults: root.targetResults.filter((target) => target.scope === scope) }] },
       status: sourceView, pluginSummaries: [], dependencyOverviews: [overview] });
     const middle = inventory.declaredRoots[0]!.dependencies.find((item) => item.pluginId === 'team/middle')!;
     expect(middle.targets).toEqual([expect.objectContaining({ platform, scope,

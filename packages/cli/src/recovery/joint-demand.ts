@@ -1,12 +1,16 @@
 import type { PluginMeta, Scope } from '../types.js';
 import { resolveWorkContext, type WorkContext } from '../intent/work-context.js';
 import { createEmptyPreferences, type AgentId, type DeploymentPreferences } from '../intent/deployment-preferences.js';
-import { resolvePluginDependencyClosure, resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js';
-import { readDemand, resolveDelivery, type DemandRoot, type DemandSnapshot, type ReadDemandOptions } from './demand.js';
+import { readDemand, type DemandSnapshot, type ReadDemandOptions } from './demand.js';
 import type { RecoveryDiagnostic, RecoveryTarget } from './receipt.js';
+import { isDeliveryCapabilityGap } from '../utils/component-gap.js';
+import type { DeploymentObservation } from '../platforms/contracts.js';
 import type { NativeSharedReference, NativeSharedReferenceView } from '../utils/native-demand.js';
-import type { RecoveryStatus } from './status.js';
-import { hasSharedUserPackage } from '../platforms/layout.js';
+import type { RecoveryStatus } from '../lifecycle/world-observer.js';
+import {
+  deriveCandidateBindings, freezeBoundProviderGraph, providerKey,
+  type BoundProviderGraph, type CandidateBindings, type ProviderKey,
+} from '../lifecycle/bound-graph.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import { CatalogPreparationReadScope, resolvePartialCatalogOperationContext } from '../utils/catalog-operation-context.js';
@@ -43,15 +47,7 @@ export interface JointDemandPlan {
   placements: JointPlacement[];
   errors: RecoveryDiagnostic[];
   complete: boolean;
-}
-
-export const canReuseProviderAcrossScopes = (target: AgentId): boolean => target === 'generic' || hasSharedUserPackage(target);
-
-// Independently installed native packages can provide static Skills to a project.
-export function hasInheritableSkills({ manifest }: PluginMeta): boolean {
-  return Boolean(manifest.skills) && !manifest.extensions && !manifest.mcpServers && !manifest.artifacts
-    && !manifest.config && !manifest.command && !manifest.nativeTools
-    && !manifest.scripts?.artifacts?.render && !manifest.scripts?.preApply;
+  graph: BoundProviderGraph;
 }
 
 export function isInstalledSkillProvider(target: RecoveryTarget): boolean {
@@ -60,7 +56,7 @@ export function isInstalledSkillProvider(target: RecoveryTarget): boolean {
 
 export function hasReadyProviderSkills(target: Pick<RecoveryTarget, 'content' | 'blockers' | 'componentGaps' | 'installedComponentCount' | 'reasons'>): boolean {
   return target.content === 'satisfied'
-    && !target.blockers.length && !target.componentGaps?.length && (target.installedComponentCount ?? 0) > 0
+    && !target.blockers.length && !target.componentGaps?.some((gap) => !isDeliveryCapabilityGap(gap)) && (target.installedComponentCount ?? 0) > 0
     && !target.reasons?.some((entry) => entry.code === 'opencodePluginLoadFailed');
 }
 
@@ -69,49 +65,37 @@ export interface ProjectSkillProvider {
   target: AgentId;
   sourceIdentity: string;
   projectCopy: 'absent' | 'owned' | 'blocked';
-  userNeedsRepair: boolean;
-  userAbsent: boolean;
+  userState: 'ready' | 'absent' | 'needs-repair';
 }
 
-export function projectSkillCandidates(plan: JointDemandPlan): JointPlacement[] {
-  return plan.placements.filter((project) => project.scope === 'project' && !canReuseProviderAcrossScopes(project.target)
-    && project.plugin.sourceIdentity && hasInheritableSkills(project.plugin)
-    && project.contributions.every((entry) => entry.path.length > 1)
-    && plan.placements.some((user) => user.scope === 'user' && user.target === project.target && user.pluginId === project.pluginId
-      && user.plugin.sourceIdentity === project.plugin.sourceIdentity && user.plugin.catalogLogicalIdentity === project.plugin.catalogLogicalIdentity));
+/** Account for the package and every independently installed part before offering retirement. */
+export function projectCopyOwnership(after: DeploymentObservation): ProjectSkillProvider['projectCopy'] {
+  const ownership = after.packageOwnership ?? after.ownership;
+  if (after.package === 'unknown' || after.packageIntegrity === 'corrupted'
+    || ['foreign', 'shared', 'unknown'].includes(ownership) || ['foreign', 'shared', 'unknown'].includes(after.ownership)
+    || after.antigravityLegacyProjectPackage?.state === 'unconfirmed'
+    || after.supplements?.some((unit) => unit.presence === 'unknown'
+      || unit.presence === 'present' && (unit.ownership !== 'aw' || unit.integrity !== 'intact'))) return 'blocked';
+  if (after.package === 'present' && ownership !== 'aw') return 'blocked';
+  if (after.package === 'present' || after.antigravityLegacyProjectPackage?.state === 'owned'
+    || after.supplements?.some((unit) => unit.presence === 'present')) return 'owned';
+  return 'absent';
 }
 
 type PlacementPosition = Pick<JointPlacement, 'pluginId' | 'target' | 'scope'>;
-const placementKey = ({ pluginId, target, scope }: PlacementPosition): string => [pluginId, target, scope].join('\0');
+const placementKey = ({ pluginId, target, scope }: PlacementPosition): ProviderKey => providerKey(target, scope, pluginId);
 
-/** Contribution paths explain a demand. Follow manifest edges to find all its providers. */
 export function indexJointDependencies(demand: JointDemandPlan) {
   const placements = new Map(demand.placements.map((item) => [placementKey(item), item]));
-  const manifests = new Map(demand.placements.map((item) => [item.pluginId, item.plugin]));
-  const dependencies = new Map<string, Set<string>>();
-  function dependencyIds(pluginId: string): string[] {
-    const plugin = manifests.get(pluginId);
-    return plugin?.manifest.dependencies?.map((name) => `${plugin.sourceId}/${name}`) ?? [];
-  }
-  function reaches(root: string, dependency: string): boolean {
-    if (root === dependency) return true;
-    const known = dependencies.get(root);
-    if (known) return known.has(dependency);
-    const closure = new Set<string>();
-    const visit = (pluginId: string) => {
-      if (closure.has(pluginId)) return;
-      closure.add(pluginId);
-      for (const id of dependencyIds(pluginId)) visit(id);
-    };
-    visit(root);
-    dependencies.set(root, closure);
-    return closure.has(dependency);
+  const byPlugin = new Map<string, ProviderKey[]>();
+  for (const node of demand.graph.providers.values()) {
+    const keys = byPlugin.get(node.pluginId) ?? [];
+    keys.push(node.key);
+    byPlugin.set(node.pluginId, keys);
   }
   function directProviders(consumer: PlacementPosition): JointPlacement[] {
-    return dependencyIds(consumer.pluginId).flatMap((pluginId) => {
-      const user = consumer.scope === 'project' ? placements.get(placementKey({ ...consumer, pluginId, scope: 'user' })) : undefined;
-      const provider = placements.get(placementKey({ ...consumer, pluginId }))
-        ?? (user?.contributions.some((entry) => entry.scope === 'project') ? user : undefined);
+    return (demand.graph.providers.get(placementKey(consumer))?.edges ?? []).flatMap((edge) => {
+      const provider = edge.kind === 'bound' ? placements.get(edge.provider) : undefined;
       return provider ? [provider] : [];
     });
   }
@@ -126,6 +110,25 @@ export function indexJointDependencies(demand: JointDemandPlan) {
     };
     visit(consumer);
     return closure;
+  }
+  const dependencies = new Map<string, Set<string>>();
+  function reaches(root: string, dependency: string): boolean {
+    if (root === dependency) return true;
+    const known = dependencies.get(root);
+    if (known) return known.has(dependency);
+    const ids = new Set<string>();
+    const keys = new Set<ProviderKey>();
+    const visit = (key: ProviderKey): void => {
+      if (keys.has(key)) return;
+      keys.add(key);
+      const provider = demand.graph.providers.get(key);
+      if (!provider) return;
+      ids.add(provider.pluginId);
+      for (const edge of provider.edges) if (edge.kind === 'bound') visit(edge.provider);
+    };
+    for (const key of byPlugin.get(root) ?? []) visit(key);
+    dependencies.set(root, ids);
+    return ids.has(dependency);
   }
   return { reaches, directProviders, providers };
 }
@@ -163,151 +166,58 @@ export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' |
   return { context, user, project, preferences };
 }
 
-/** An Active index can bound the references to protect when the bundle manifest cannot be read. */
-function protectedCatalogDependencies(demand: DemandSnapshot, root: DemandRoot): string[] {
-  if (root.sourceState !== 'ready' || !(root.unreadableDependency || root.blockers.includes('pluginManifestUnavailable'))) return [];
-  const source = demand.catalogOperationContext?.catalog.sources.find((entry) => entry.sourceId === root.sourceId)?.resolution;
-  if (!source) return [];
-  try {
-    return resolvePluginDependencyClosure(source.manifest.entries, [root.pluginId.split('/')[1]!])
-      .map((entry) => `${root.sourceId}/${entry.name}`);
-  } catch { return []; }
+/** Project the frozen provider graph for lifecycle callers still using placement contributions. */
+export function projectJointDemand(graph: BoundProviderGraph): JointDemandPlan {
+  const placements = new Map<ProviderKey, JointPlacement>();
+  const placementGroups = new Map<string, number>();
+  const placementGroup = (item: JointPlacement): string => `${item.target}:${item.pluginId}`;
+  const roots = graph.roots.map((root): JointRootTarget => {
+    const blockers = root.blockers;
+    const unobserved = blockers.some((entry) => entry.code === 'providerUnobserved' || entry.code === 'intentUnreadable');
+    const state = root.state === 'unresolved' || unobserved ? 'unknown'
+      : blockers.length ? 'blocked' : root.state;
+    const dependencies = new Set(root.protectedDependencies);
+    const seen = new Set<ProviderKey>();
+    function walk(key: ProviderKey, priorPath: string[]): void {
+      if (seen.has(key)) return;
+      seen.add(key);
+      const node = graph.providers.get(key);
+      if (!node) return;
+      const path = [...priorPath, node.pluginId];
+      for (const edge of node.edges) {
+        if (edge.kind === 'bound') walk(edge.provider, path);
+        else dependencies.add(edge.dependencyPluginId);
+      }
+      dependencies.add(node.pluginId);
+      if (state !== 'required' || !node.plugin) return;
+      const contribution = { root: root.rootPluginId, scope: root.requirementScope, path };
+      const existing = placements.get(key);
+      if (existing) { existing.contributions.push(contribution); return; }
+      const placement = { pluginId: node.pluginId, target: node.target, scope: node.physicalScope,
+        plugin: node.plugin, contributions: [contribution] };
+      placements.set(key, placement);
+      const group = placementGroup(placement);
+      if (!placementGroups.has(group)) placementGroups.set(group, placementGroups.size);
+    }
+    if (root.ownProvider && root.state === 'required') walk(root.ownProvider, []);
+    return { pluginId: root.rootPluginId, scope: root.requirementScope, target: root.target, state,
+      dependencies: [...dependencies], blockers: [...blockers] };
+  });
+  return { graph, roots, complete: graph.complete,
+    errors: [...graph.errors],
+    placements: [...placements.values()].sort((left, right) =>
+      placementGroups.get(placementGroup(left))! - placementGroups.get(placementGroup(right))!
+      || (left.scope === right.scope ? 0 : left.scope === 'user' ? -1 : 1)),
+  };
 }
 
-export function deriveJointDemand(snapshot: JointDemandSnapshot, skillProviders: readonly ProjectSkillProvider[] = []): JointDemandPlan {
-  const result: JointDemandPlan = { roots: [], placements: [], errors: [], complete: true };
-  const preferences = snapshot.preferences;
-  const demands = [snapshot.user, ...(snapshot.project ? [snapshot.project] : [])];
-  result.errors.push(...demands.flatMap((demand) => demand.errors));
-  if (!preferences || demands.some((demand) => demand.roots === null)) result.complete = false;
-  if (!preferences) return result;
-  if (!preferences.targets.length && demands.some((demand) => demand.roots?.length)) {
-    result.errors.push({ code: 'targetsNotConfigured', message: '请先配置本机 Agent。' });
-  }
-  const excluded = new Set(preferences.exclusions.map((entry) => `${entry.plugin}\0${entry.target}`));
-  const placements = new Map<string, JointPlacement>();
-  for (const demand of demands) {
-    for (const root of demand.roots ?? []) {
-      const protectedDependencies = protectedCatalogDependencies(demand, root);
-      for (const target of preferences.targets) {
-        const entry: JointRootTarget = { pluginId: root.pluginId, scope: demand.scope, target,
-          state: 'required', dependencies: [], blockers: [] };
-        result.roots.push(entry);
-        if (excluded.has(`${root.pluginId}\0${target}`)) { entry.state = 'excluded'; continue; }
-        if (!root.plugin || root.blockers.length) {
-          entry.state = 'unknown'; result.complete = false;
-          entry.dependencies = protectedDependencies;
-          entry.blockers = root.blockers.map((code) => ({ code, pluginId: root.pluginId, message: `${root.pluginId}: ${code}` }));
-          continue;
-        }
-        if (root.unreadableDependency && resolveDelivery(root.plugin.manifest, target, demand.scope)) {
-          entry.state = 'unknown';
-          result.complete = false;
-          entry.dependencies = protectedDependencies;
-          entry.blockers.push({ code: 'pluginManifestUnavailable', pluginId: root.pluginId,
-            message: `无法读取 ${root.pluginId} 所需的 ${root.unreadableDependency} 清单。` });
-          continue;
-        }
-        let closure: PluginMeta[];
-        try { closure = root.unreadableDependency ? [root.plugin]
-          : resolvePluginMetaDependencyClosure(demand.plugins.filter((plugin) => plugin.sourceId === root.sourceId), [root.plugin.manifest.name]); }
-        catch (error) {
-          entry.state = 'blocked'; entry.blockers.push({ code: 'dependencyContractInvalid', pluginId: root.pluginId,
-            message: error instanceof Error ? error.message : '依赖合同无效。' }); continue;
-        }
-        const byId = new Map(closure.map((plugin) => [plugin.pluginId!, plugin]));
-        const paths = new Map<string, string[]>();
-        const visit = (id: string, path: string[]): void => {
-          if (paths.has(id)) return;
-          paths.set(id, [...path, id]);
-          for (const dependency of byId.get(id)?.manifest.dependencies ?? []) visit(`${root.sourceId}/${dependency}`, [...path, id]);
-        };
-        visit(root.pluginId, []);
-        entry.dependencies = closure.map((plugin) => plugin.pluginId!);
-        for (const plugin of closure) {
-          const id = plugin.pluginId!;
-          if (id !== root.pluginId && excluded.has(`${id}\0${target}`)) {
-            entry.state = 'blocked'; entry.blockers.push({ code: 'dependencyExcluded', pluginId: id,
-              message: `${demand.scope}: ${paths.get(id)!.join(' → ')} @ ${target} 被本机排除。` });
-          }
-          if (!resolveDelivery(plugin.manifest, target, demand.scope)) {
-            (entry.reasons ??= []).push({ code: 'deliveryUnsupported', pluginId: id,
-              message: `${demand.scope}: ${paths.get(id)!.join(' → ')} @ ${target} 不支持所需目标或范围。` });
-            if (entry.state === 'required') entry.state = 'unsupported';
-          }
-        }
-        if (entry.state !== 'required') continue;
-        for (const plugin of closure) {
-          const pluginId = plugin.pluginId!;
-          const identity = plugin.catalogLogicalIdentity ?? plugin.sourceIdentity ?? plugin.sourceId;
-          const nativeSource = canReuseProviderAcrossScopes(target) ? '' : plugin.sourceIdentity;
-          const key = [identity, nativeSource, pluginId, target].join('\0');
-          const existing = placements.get(key);
-          const contribution = { root: root.pluginId, scope: demand.scope, path: paths.get(pluginId)! };
-          if (existing) existing.contributions.push(contribution);
-          else placements.set(key, { pluginId, target, scope: demand.scope, plugin, contributions: [contribution] });
-        }
-      }
-    }
-  }
-  // When the indexed closure is also unavailable, protect the whole matching source.
-  if (!result.complete) {
-    const sourceIdentity = (demand: DemandSnapshot, pluginId: string): string => {
-      const sourceId = pluginId.split('/')[0]!;
-      return demand.intent.state === 'valid'
-        ? demand.intent.value.sources[sourceId]?.logicalIdentity ?? sourceId : sourceId;
-    };
-    const uncertainUser = result.roots.filter((entry) => entry.scope === 'user' && entry.state === 'unknown');
-    const projectRoots = result.roots.filter((entry) => entry.scope === 'project' && entry.state === 'required');
-    for (const entry of projectRoots) {
-      if (!canReuseProviderAcrossScopes(entry.target)) continue;
-      // An explicit Project root always gets a scoped placement. Only the remaining
-      // dependencies can change provider when the missing User evidence is restored.
-      const reusable = entry.dependencies.filter((id) => !projectRoots.some((root) =>
-        root.pluginId === id && root.target === entry.target));
-      if (!reusable.length || snapshot.user.roots !== null && !uncertainUser.some((user) => user.target === entry.target
-        && sourceIdentity(snapshot.user, user.pluginId) === sourceIdentity(snapshot.project!, entry.pluginId)
-        && (!user.dependencies.length || user.pluginId.split('/')[0] !== entry.pluginId.split('/')[0]
-          || user.dependencies.some((id) => reusable.includes(id))))) continue;
-      entry.state = 'unknown'; entry.blockers.push({ code: 'jointDemandUnknown', message: '完整需求未知，不能确定项目提供位置。' });
-    }
-  }
-  for (const placement of placements.values()) {
-    const problem = skillProviders.find((item) => !item.userAbsent && (item.projectCopy === 'blocked' || item.userNeedsRepair) && item.pluginId === placement.pluginId
-      && item.target === placement.target && item.sourceIdentity === placement.plugin.sourceIdentity);
-    if (!problem || !placement.contributions.some((entry) => entry.scope === 'user')) continue;
-    if (placement.contributions.some((entry) => entry.scope === 'project' && entry.path.length === 1)) continue;
-    for (const contribution of placement.contributions.filter((entry) => entry.scope === 'project')) {
-      const root = result.roots.find((item) => item.scope === 'project' && item.target === placement.target && item.pluginId === contribution.root);
-      if (!root || root.state !== 'required') continue;
-      root.state = 'blocked';
-      if (problem.userNeedsRepair) {
-        const userRoot = placement.contributions.find((entry) => entry.scope === 'user')!.root;
-        root.blockers.push({ code: 'userSkillProviderNotReady', pluginId: placement.pluginId,
-          subject: { pluginId: userRoot, scope: 'user', target: placement.target },
-          message: `个人 Skill ${placement.pluginId} 尚未就绪。请先同步个人根 ${userRoot}，再重试项目安装。` });
-      } else root.blockers.push({ code: 'projectSkillProviderConflict', pluginId: placement.pluginId,
-        message: `无法确认个人 Skill ${placement.pluginId} 在项目中的可用性。请检查项目的包、权限和启用设置。` });
-    }
-  }
-  result.placements = [...placements.values()].flatMap((placement) => {
-    const contributions = placement.contributions.filter((contribution) => result.roots.some((entry) =>
-      entry.pluginId === contribution.root && entry.scope === contribution.scope
-      && entry.target === placement.target && entry.state === 'required'));
-    const inheritedSkills = placement.scope === 'user' && skillProviders.some((item) => !item.userAbsent && item.projectCopy !== 'blocked'
-      && item.pluginId === placement.pluginId && item.target === placement.target && item.sourceIdentity === placement.plugin.sourceIdentity);
-    // Explicit roots keep each scope's package, activation or generic output.
-    if ((!canReuseProviderAcrossScopes(placement.target) && !inheritedSkills)
-      || contributions.some((item) => item.scope === 'project' && item.path.length === 1)) {
-      return (['user', 'project'] as const).flatMap((scope) => {
-        const scoped = contributions.filter((item) => item.scope === scope);
-        return scoped.length ? [{ ...placement, scope, contributions: scoped }] : [];
-      });
-    }
-    return contributions.length ? [{ ...placement, contributions }] : [];
-  });
-  result.errors.push(...result.roots.flatMap((root) => root.blockers));
-  return result;
+/** Declaration-only consumers need the scoped candidate preview before any physical observation. */
+export function deriveJointDemand(snapshot: JointDemandSnapshot): JointDemandPlan {
+  const candidates = deriveCandidateBindings(snapshot);
+  const edges: CandidateBindings['edges'] = new Map([...candidates.edges].map(([key, outgoing]) => [key, outgoing.map((edge) =>
+    edge.kind === 'inherit-static' ? { kind: 'bound' as const, dependencyPluginId: edge.dependencyPluginId, provider: edge.project } : edge)]));
+  const graph = freezeBoundProviderGraph({ ...candidates, edges }, new Map(), 'review');
+  return projectJointDemand(graph);
 }
 
 /** These facts cover only the authorized User and current-project observations. */

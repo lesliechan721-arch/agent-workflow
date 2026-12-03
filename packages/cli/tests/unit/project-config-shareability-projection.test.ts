@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildOperationReviewProjection } from '../../src/tui/operation-review-planner.js';
+import { sharedConfigConfirmation } from '../helpers/tui-console-app-fixture.js';
 
 describe('user config sharing projection in a project context', () => {
   it('shows shared native impact and hides private values in the config Review projection', () => {
@@ -28,6 +29,7 @@ describe('user config sharing projection in a project context', () => {
           platform: 'codex',
           context: 'project',
           storeDigest: 'store',
+          confirmation: sharedConfigConfirmation('team/demo', 'codex', 'user'),
           affectedTargets: [
             { platform: 'codex', scope: 'user' },
             { platform: 'codex', scope: 'project' },

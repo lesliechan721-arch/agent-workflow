@@ -69,7 +69,7 @@ function labEnvironment(workspace) {
 }
 async function awAvailable(env, cwd) {
   const describe = await jsonCommand('aw', ['self', 'describe', '--json'], { env, cwd });
-  const required = ['aw.cli-output.v2', 'aw.self-check.v2', 'aw.plugin-authoring.v2', 'aw.catalog-authoring.v2', 'aw.catalog-source.v3', 'aw.plugin-recovery.v2', 'aw.plugin-manifest.v4', 'aw.platform-components.v3', 'aw.plugin-config.v5', 'aw.managed-commands.v2', 'aw.native-tools.v3'];
+  const required = ['aw.cli-output.v2', 'aw.self-check.v2', 'aw.plugin-authoring.v2', 'aw.catalog-authoring.v2', 'aw.catalog-source.v3', 'aw.plugin-recovery.v3', 'aw.plugin-manifest.v4', 'aw.platform-components.v3', 'aw.plugin-config.v5', 'aw.managed-commands.v2', 'aw.native-tools.v3'];
   const missing = required.filter((item) => !describe.capabilities?.includes(item));
   if (missing.length) throw new Error(`fixtureEnvironmentUnsupported: PATH aw lacks ${missing.join(', ')}`);
   return describe;
@@ -364,7 +364,11 @@ async function applyChange(workspace, instructions = false) {
   await jsonCommand('aw', ['plugin', 'config', 'set', state.pluginId, 'subagentCommands', '--context', 'project', '--platform', 'codex', '--value-json', JSON.stringify(commands), '--yes', '--json'], { env, cwd: state.project });
   const saved = await readInstalled(state.project, state.pluginId, env);
   if (!isDeepStrictEqual(saved.effectiveValues, before.effectiveValues)) throw new Error('fixtureSaveUnexpectedlyApplied');
-  await jsonCommand('aw', ['plugin', 'config', 'apply', state.pluginId, '--context', 'project', '--platform', 'codex', '--yes', '--json'], { env, cwd: state.project });
+  const applied = await jsonCommand('aw', ['plugin', 'config', 'apply', state.pluginId, '--context', 'project', '--platform', 'codex', '--yes', '--json'], { env, cwd: state.project });
+  if (applied?.apply?.schemaVersion !== 3 || !Array.isArray(applied.apply.nodeResults)
+    || applied.apply.nodeResults.length !== 0 || !Array.isArray(applied.apply.commandResults) || applied.apply.commandResults.length === 0) {
+    throw new Error('fixtureCommandOnlyApplyReceiptInvalid');
+  }
   const after = await readInstalled(state.project, state.pluginId, env);
   if (!isDeepStrictEqual(after.effectiveValues.subagentCommands, commands)) throw new Error('fixtureApplyDidNotUpdateValues');
   if (instructions) {

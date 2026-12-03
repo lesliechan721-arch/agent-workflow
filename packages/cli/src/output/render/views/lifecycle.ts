@@ -1,6 +1,7 @@
 import type { Scope } from '../../../types.js';
-import type { LifecycleData, PublicTargetResult } from '../../../commands/public-lifecycle-result.js';
-import { targetSections, targetDetailsTip, commandPackageSections, nativeToolSections, remainingTargetSections } from '../shared.js';
+import type { LifecycleData } from '../../../commands/public-lifecycle-result.js';
+import type { ProviderAssessment, RootTargetStatus, StatusCounts } from '../../../lifecycle/status-evaluator.js';
+import { assessmentDetails, rootResultSections, nodeResultSections, targetDetailsTip, commandPackageSections, nativeToolSections, remainingTargetSections } from '../shared.js';
 import { renderShellCommand } from '../../equivalent-command.js';
 import type { DocumentSection, KeyValue, ViewProjector } from '../document.js';
 
@@ -86,8 +87,9 @@ export const lifecycleView: ViewProjector = (result, options) => {
     summary.push({ label: 'Changes', value: detail.join(', ') || 'none' });
   }
   if (data.allSatisfied === false || data.allSatisfied === null) summary.push({ label: 'All satisfied', value: data.allSatisfied === null ? 'unknown' : 'no' });
-  const rows = data.targetResults ?? [];
-  sections.push(...targetSections(result, rows, options, 'lifecycle'), ...targetDetailsTip(rows, options),
+  const nodes = data.nodeResults ?? [];
+  sections.push(...rootResultSections(data.rootResults ?? [], options, 'receipt'), ...nodeResultSections(nodes, options),
+    ...targetDetailsTip(nodes.some((row) => Boolean(row.postAssessment || row.deploymentPlans?.length)), options),
     ...commandPackageSections(data.commandResults ?? [], options), ...nativeToolSections(data.nativeToolChanges ?? []),
     ...remainingTargetSections(data.remainingTargets ?? []));
   return { summary, sections };
@@ -99,44 +101,48 @@ interface InventoryItem {
   sourceId?: string;
   sourceState?: string;
   blockerCodes?: string[];
-  targetResults: PublicTargetResult[];
+  targetResults: RootTargetStatus[];
 }
-interface ExtraObservation extends Pick<PublicTargetResult, 'pluginId' | 'scope' | 'content' | 'observation' | 'deploymentObservations' | 'delivery'> {
+interface ExtraObservation {
+  pluginId: string;
+  scope: Scope;
   target: string | null;
+  content: string;
+  assessment?: ProviderAssessment;
+}
+
+function countsLabel(counts: StatusCounts): string {
+  return `${counts.ready} ready · ${counts.updateAvailable} update available · ${counts.notInstalled} not installed · ${counts.actionRequired} action required · ${counts.damaged} damaged · ${counts.blocked} blocked · ${counts.unconfirmed} unconfirmed · ${counts.notApplicable} not applicable`;
 }
 
 export const pluginStatusView: ViewProjector = (result, options) => {
   const data = result.data as { context?: Scope; coverage?: Coverage; inventory?: InventoryItem[] | null;
-    extraObserved?: ExtraObservation[]; allSatisfied?: boolean | null; inSync?: boolean | null; };
+    extraObserved?: ExtraObservation[]; allSatisfied?: boolean | null; inSync?: boolean | null;
+    targetCounts?: StatusCounts; rootCounts?: StatusCounts };
   const summary: KeyValue[] = [];
   const sections: DocumentSection[] = [];
-  const rows = Array.isArray(data.inventory) ? data.inventory.flatMap((item) => item.targetResults ?? []) : [];
-  // Extra observations have no execution, requirement, or component-delivery claim.
-  const extraRows = (data.extraObserved ?? []).map((item): PublicTargetResult => ({ ...item, target: item.target ?? '-',
-    execution: 'not-run', requiredBy: [], blockerCodes: [] }));
   if (data.context) summary.push({ label: 'Context', value: contextLabel(data.context, data.coverage) });
   if (data.coverage?.requestComplete === false) summary.push({ label: 'Requested selection', value: 'incomplete' });
+  if (data.targetCounts) summary.push({ label: 'Targets', value: countsLabel(data.targetCounts) });
+  if (data.rootCounts) summary.push({ label: 'Roots', value: countsLabel(data.rootCounts) });
+  if (data.allSatisfied === false || data.allSatisfied === null) summary.push({ label: 'All satisfied', value: data.allSatisfied === null ? 'unknown' : 'no' });
+  if (data.inSync === false || data.inSync === null) summary.push({ label: 'In sync', value: data.inSync === null ? 'unknown' : 'no' });
+  const rows = data.inventory?.flatMap((item) => item.targetResults) ?? [];
   if (Array.isArray(data.inventory)) {
-    const ready = rows.filter((row) => row.content === 'satisfied').length;
-    const pending = rows.filter((row) => row.content === 'drifted' || row.content === 'absent').length;
-    const conflict = rows.filter((row) => row.content === 'conflict').length;
-    const unconfirmed = rows.filter((row) => row.content === 'unknown').length;
-    summary.push({ label: 'Summary', value: `${ready} ready · ${pending} pending · ${conflict} conflict · ${unconfirmed} unconfirmed` });
-    if (rows.length) sections.push(...targetSections(result, rows, options, 'status'));
-    const unplaced = data.inventory.filter((item) => !item.targetResults?.length);
+    sections.push(...rootResultSections(rows, options, 'status'));
+    const unplaced = data.inventory.filter((item) => !item.targetResults.length);
     if (unplaced.length) sections.push({ title: 'Requirements without Targets', blocks: [{ kind: 'list', items: unplaced.map((item) => ({
       marker: '•', text: `${item.pluginId}${item.sourceState ? ` · source ${item.sourceState}` : ''}`,
       ...(options.verbose && item.blockerCodes?.length ? { sublines: [`Blockers: ${item.blockerCodes.join(', ')}`] } : {}),
     })) }] });
     if (!data.inventory.length) sections.push({ blocks: [{ kind: 'note', tone: 'muted', text: 'No requested plugins.' }] });
   } else if (data.inventory === null) summary.push({ label: 'Inventory', value: 'unconfirmed' });
-  if (data.allSatisfied === false || data.allSatisfied === null) summary.push({ label: 'All satisfied', value: data.allSatisfied === null ? 'unknown' : 'no' });
-  if (extraRows.length) {
-    const observed = targetSections(result, extraRows, options, 'status');
-    if (observed[0]) observed[0].title = 'Extra Observed';
-    sections.push(...observed);
-  }
-  sections.push(...targetDetailsTip([...rows, ...extraRows], options));
+  if (data.extraObserved?.length) sections.push({ title: 'Extra Observed', blocks: [{ kind: 'list', items: data.extraObserved.map(({ pluginId, target, scope, content, assessment }) => ({
+    marker: '•', text: `${pluginId} · ${target ? `${target}/${scope}` : scope} · ${assessment?.alignment.outputHealth ?? content}`,
+    ...(options.verbose && assessment ? { sublines: assessmentDetails(assessment) } : {}),
+  })) }] });
+  sections.push(...targetDetailsTip(rows.some(({ own, dependencies, surplusCopies }) => Boolean(own || dependencies.length || surplusCopies?.length))
+    || Boolean(data.extraObserved?.some(({ assessment }) => assessment?.deployments.length)), options));
   return { summary, sections };
 };
 

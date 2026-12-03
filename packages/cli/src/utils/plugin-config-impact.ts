@@ -598,7 +598,7 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
   if (allowCommandOnly && proveCommandOnlyConfigImpact(impact, options.plugin, consumers, referencePlugins)) {
     return { ...selection, commandOnly: true, applyTargets: [], applyGenericTargets: [] };
   }
-  const { readRecoveryStatus } = await import('../recovery/status.js');
+  const { readRecoveryStatus } = await import('../lifecycle/world-observer.js');
   const status = await readRecoveryStatus({ ...options, scope, context: scope, plugins: consumers.map((entry) => entry.pluginId ?? entry.manifest.name),
     targets: options.platform ? [options.platform] : options.targets, signal: options.rebuildRuntime?.signal,
     catalogOperationContext: options.rebuildRuntime?.catalogOperationContext,
@@ -614,27 +614,27 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
     // output. This includes repairing an invalid, unused configuration field.
     return { ...selection, applyTargets: [], applyGenericTargets: [], skipReason: 'noEffectiveConfigChange' };
   }
-  if (!status) {
-    if (consumers.some((entry) => pluginClosureMayRunPreApply(entry, referencePlugins))) throw Object.assign(
-      new Error('The preApply authorization scope cannot be resolved for the affected outputs.'), { code: 'sourceUnavailable' });
-    return selection;
-  }
-  if (status.coverage.requestComplete === false || status.inventory === null) return selection;
-  const positions = [...status.existingTargets ?? [], ...status.inventory?.flatMap((row) => row.targetResults) ?? []]
-    .filter((target) => !('satisfaction' in target) || !['unsupported', 'excluded'].includes(target.satisfaction ?? ''));
-  const visible = (id: string | undefined, platform: PlatformTarget, targetScope: Scope) =>
-    positions.some((target) => target.pluginId === id && target.agent === platform && target.scope === targetScope);
-  // A changed standalone package may also have a live host. That host's providers
-  // must finish before the joint executor publishes the package.
+  // A live command producer's providers finish before the joint executor can publish its package.
   const packageHosts = possible.filter((target) => impact.affectedCommandPackages.some((entry) =>
     entry.producer.pluginName === target.pluginName && entry.runtimeConfigPlatforms.includes(target.platform)
     && consumers.some((owner) => owner.manifest.name === target.pluginName && owner.manifest.dependencies?.length)));
-  const applyTargets = dedupeTargets([...impact.affectedTargets, ...packageHosts])
-    .filter((target) => visible(target.pluginId, target.platform, target.scope)
-      && (!options.applyTargets || options.applyTargets.some((selected) => selected.pluginName === target.pluginName
-        && selected.platform === target.platform && selected.scope === target.scope)));
-  const applyGenericTargets = impact.affectedGenericTargets
-    .filter((target) => visible(target.pluginId, 'generic', target.scope));
+  const selectedNative = dedupeTargets([...impact.affectedTargets, ...packageHosts])
+    .filter((target) => !options.applyTargets || options.applyTargets.some((selected) => selected.pluginName === target.pluginName
+      && selected.platform === target.platform && selected.scope === target.scope));
+  const selectedGeneric = impact.affectedGenericTargets.filter((target) => !options.applyGenericTargets
+    || options.applyGenericTargets.some((selected) => selected.pluginId === target.pluginId && selected.scope === target.scope));
+  const graph = status?.boundGraph;
+  if (!status || status.inventory === null || (status.coverage.requestComplete === false && !graph?.complete)) {
+    // The lifecycle planner still requires live output evidence for each selected consumer.
+    return { ...selection, applyTargets: selectedNative, applyGenericTargets: selectedGeneric };
+  }
+  // Invalid config can obscure output health while the bound positions remain known.
+  const positions = [...status.existingTargets ?? [], ...status.inventory.flatMap((row) => row.targetResults)]
+    .filter((target) => !('satisfaction' in target) || !['unsupported', 'excluded'].includes(target.satisfaction ?? ''));
+  const visible = (id: string | undefined, platform: PlatformTarget, targetScope: Scope) =>
+    positions.some((target) => target.pluginId === id && target.agent === platform && target.scope === targetScope);
+  const applyTargets = selectedNative.filter((target) => visible(target.pluginId, target.platform, target.scope));
+  const applyGenericTargets = selectedGeneric.filter((target) => visible(target.pluginId, 'generic', target.scope));
   const hasVisible = possible.some((target) => visible(target.pluginId, target.platform, target.scope))
     || generic.some((target) => visible(target.pluginId, 'generic', target.scope));
   const allNativeTargetsLive = applyTargets.every((target) => status.existingTargets?.some((existing) =>

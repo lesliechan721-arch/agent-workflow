@@ -1,11 +1,10 @@
 import path from 'node:path';
 import type { Scope, CatalogManifestV7Entry } from '../types.js';
 import { withCliPhase } from '../output/model.js';
+import type { AgentId, PreferencesObservation } from '../intent/deployment-preferences.js';
 import type { PublicResultCommandId } from '../output/public-command-ids.js';
-import { commandResult, type CommandResult, type NextAction } from '../output/public-result.js';
-import { configRecoveryActions, inventoryRecoveryActions, publicDiagnostic, projectDeploymentNotices, projectDeploymentObservation, projectTarget, recoverySyncAction } from './public-lifecycle-result.js';
-import { isDeliveryNoticeCode } from '../output/component-delivery.js';
-import { SKILL_INVOCATION_NOTICE } from '../utils/skill-invocation-warning.js';
+import { commandResult, type CommandResult } from '../output/public-result.js';
+import { publicDiagnostic, projectDeploymentNotices } from './public-lifecycle-result.js';
 import { createCommandExecutionContext, type CommandExecutionContextInput } from './runtime.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { observePreferences, normalizeAgents } from '../intent/deployment-preferences.js';
@@ -14,10 +13,11 @@ import { CatalogPreparationReadScope, resolvePartialCatalogOperationContext } fr
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { readPluginManifest } from '../utils/manifest.js';
 import { resolveSupportedPlatforms } from '../utils/platform-support.js';
-import { readRecoveryStatus } from '../recovery/status.js';
+import { readRecoveryStatus, type RecoveryStatus } from '../lifecycle/world-observer.js';
+import { countStatusRoots, countStatusTargets, evaluateObservedStatus, matchesStatusPlugin, projectProviderAssessment, type RootTargetStatus } from '../lifecycle/status-evaluator.js';
+import { deriveStatusRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
 import { isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
 
-import { recoveryRootDisposition, userSkillProviderRepairs, type RecoveryTarget } from '../recovery/receipt.js';
 
 export interface PublicPluginQueryOptions {
   cwd: string; env?: NodeJS.ProcessEnv; cliVersion?: string; scope?: string; context?: string;
@@ -98,120 +98,146 @@ export async function runPublicPluginShow(pluginId: string, options: PublicPlugi
   } catch { return queryFailure(command, 'pluginManifestUnavailable'); }
 }
 
+interface StatusInventoryEntry {
+  pluginId: string;
+  sourceId: string;
+  sourceState: string;
+  blockerCodes: string[];
+  targetResults: RootTargetStatus[];
+}
+
+function statusInventory(status: RecoveryStatus, report: ReturnType<typeof evaluateObservedStatus>): StatusInventoryEntry[] {
+  const inventory = new Map<string, StatusInventoryEntry>();
+  for (const root of report.rootSummaries) {
+    const sources = status.inventory?.filter(({ pluginId }) => pluginId === root.pluginId) ?? [];
+    const source = sources.find(({ sourceState }) => sourceState !== 'ready') ?? sources[0];
+    const previous = inventory.get(root.pluginId);
+    const blockerCodes = [...new Set([
+      ...previous?.blockerCodes ?? [], ...sources.flatMap((entry) => entry.blockers.map(({ code }) => code)),
+      ...root.blockerCodes,
+    ])];
+    inventory.set(root.pluginId, { pluginId: root.pluginId, sourceId: source?.source ?? parsePluginId(root.pluginId).sourceId!,
+      sourceState: source?.sourceState ?? 'ready', blockerCodes, targetResults: [] });
+  }
+  for (const target of report.selectedTargets) {
+    const { pluginId } = target;
+    const entry = inventory.get(pluginId);
+    if (entry) {
+      entry.targetResults.push(target);
+      entry.blockerCodes = [...new Set([...entry.blockerCodes, ...target.blockerCodes])];
+    } else {
+      inventory.set(pluginId, { pluginId, sourceId: parsePluginId(pluginId).sourceId!, sourceState: 'ready',
+        blockerCodes: [...target.blockerCodes], targetResults: [target] });
+    }
+  }
+  return [...inventory.values()];
+}
+
+function projectStatusPolicy(preferences: PreferencesObservation) {
+  return { state: preferences.state, targets: preferences.state === 'valid' ? preferences.value.targets : preferences.state === 'absent' ? [] : null,
+    exclusions: preferences.state === 'valid' ? preferences.value.exclusions.map(({ plugin, target }) => ({ pluginId: plugin, target }))
+      : preferences.state === 'absent' ? [] : null };
+}
+
+async function readStatusDeclarations(location: { cwd: string; env: NodeJS.ProcessEnv }, scopes: readonly Scope[]) {
+  return Promise.all(scopes.map(async (scope) => {
+    const observation = await observeIntent({ ...location, scope });
+    return { scope, state: observation.state,
+      roots: observation.state === 'valid' ? observation.value.roots.map((root) => root.pluginId) : observation.state === 'absent' ? [] : null };
+  }));
+}
+
 export async function runPublicPluginStatus(plugins: string[], options: PublicPluginQueryOptions, input: CommandExecutionContextInput = {}): Promise<CommandResult> {
   const command = 'plugin.status';
   if (options.context !== undefined && !['user', 'project'].includes(options.context)) return invalid(command, 'context', 'Expected user or project.');
-  let filters: string[] | undefined;
-  try { if (options.targets ?? options.target) filters = normalizeAgents((options.targets ?? options.target)!); for (const plugin of plugins) parsePluginId(plugin); }
-  catch { return invalid(command, 'target', 'Invalid plugin selector or target.'); }
+  let filters: AgentId[] | undefined;
+  try {
+    if (options.targets ?? options.target) filters = normalizeAgents((options.targets ?? options.target)!);
+    for (const plugin of plugins) parsePluginId(plugin);
+  } catch { return invalid(command, 'target', 'Invalid plugin selector or target.'); }
+
   const context = createCommandExecutionContext({ ...input, env: options.env ?? input.env, interactive: false });
   try {
     const work = await resolveWorkContext({ cwd: options.cwd, context: options.context as Scope | undefined });
     const location = { cwd: work.projectRoot ?? options.cwd, env: context.env };
-    const readPreferences = observePreferences({ ...location, scope: 'user' });
-    const [status, preferences, declarations] = await Promise.all([
-      readPreferences.then((preferences) => withCliPhase(context.reporter, options.observeNative
-        && (filters ?? (preferences.state === 'valid' ? preferences.value.targets : [])).includes('opencode')
-        ? 'observe-opencode' : 'inspect-plugins', () => readRecoveryStatus({ ...location, context: work.context, cliVersion: options.cliVersion, nativeCliRunner: context.nativeCliRunner,
+    const readPreferences = () => observePreferences({ ...location, scope: 'user' });
+    const phaseTargets = options.observeNative ? filters ?? projectStatusPolicy(await readPreferences()).targets ?? [] : [];
+    const scopeCoverage = { scopes: work.scopes, currentProject: work.context === 'project', otherProjects: 'unobserved' as const };
+    const selectionFor = (targets: readonly AgentId[]) => ({ plugins, targets: filters ?? targets,
+      targetOrigin: filters ? 'argument' : targets.length ? 'preference' : 'none' });
+    let status: RecoveryStatus;
+    try {
+      status = await withCliPhase(context.reporter, phaseTargets.includes('opencode')
+        ? 'observe-opencode' : 'inspect-plugins', () => readRecoveryStatus({
+        ...location, context: work.context, cliVersion: options.cliVersion, nativeCliRunner: context.nativeCliRunner,
         observeNative: options.observeNative, plugins, targets: filters, debugLogger: context.debugLogger, signal: context.signal,
-        catalogReadScope: new CatalogPreparationReadScope({ env: context.env, signal: context.signal }) }), { failed: (result) => !result.ok })),
-      readPreferences,
-      Promise.all(work.scopes.map(async (scope) => { const observation = await observeIntent({ ...location, scope }); return { scope, state: observation.state,
-        roots: observation.state === 'valid' ? observation.value.roots.map((root) => root.pluginId) : observation.state === 'absent' ? [] : null }; })),
-    ]);
-    const selectedPlugin = (pluginId: string) => !plugins.length || plugins.some((selector) => selector === pluginId || !selector.includes('/') && parsePluginId(pluginId).pluginName === selector);
-    const selectedTarget = (target: string | null) => !filters || target !== null && filters.includes(target);
-    const extraObserved = status.extraObserved.filter((target) => selectedPlugin(target.pluginId) && selectedTarget(target.agent));
-    const inventory = status.inventory?.filter((entry) => selectedPlugin(entry.pluginId)).map((entry) => ({ pluginId: entry.pluginId, sourceId: entry.source, sourceState: entry.sourceState,
-      blockerCodes: entry.blockers.map((blocker) => blocker.code), targetResults: entry.targetResults.filter((target) => selectedTarget(target.agent)).map((target) => projectTarget(target)) })) ?? null;
-    const diagnostics = status.errors.map((error) => publicDiagnostic(error));
-    const selectedTargets = (status.inventory ?? []).filter((entry) => selectedPlugin(entry.pluginId))
-      .flatMap((entry) => entry.targetResults.filter((target) => selectedTarget(target.agent)));
-    diagnostics.push(...projectDeploymentNotices(selectedTargets));
-    const pending = new Map<string, { root: Pick<RecoveryTarget, 'pluginId' | 'scope' | 'agent'>; reason: string }>();
-    const syncActions = new Map<string, NextAction>();
-    const positionKey = (pluginId: string, scope: Scope, agent: string) => JSON.stringify([pluginId, scope, agent]);
-    const declared = (pluginId: string, scope: Scope) => declarations.find((item) => item.scope === scope)?.roots?.includes(pluginId);
-    for (const entry of status.inventory ?? []) if (selectedPlugin(entry.pluginId)) {
-      diagnostics.push(...entry.blockers.map((error) => publicDiagnostic(error, { pluginId: entry.pluginId })));
-      for (const target of entry.targetResults.filter((target) => selectedTarget(target.agent))) {
-        const subject = { pluginId: target.pluginId, target: target.agent, scope: target.scope };
-        diagnostics.push(...target.blockers.filter(({ code }) => !isDeliveryNoticeCode(code)).map((error) => publicDiagnostic(error, error.subject ?? subject,
-          error.code === 'needs-preparation' && ['absent', 'drifted'].includes(target.content ?? '') ? 'warning' : 'error')));
-        for (const root of userSkillProviderRepairs(target)) {
-          if (!declared(root.pluginId, root.scope)) continue;
-          const reason = publicDiagnostic('userSkillProviderNotReady').message;
-          syncActions.set(positionKey(root.pluginId, root.scope, root.agent), recoverySyncAction(root, reason));
-          if (target.relation === 'root' && declared(target.pluginId, target.scope)) {
-            pending.set(positionKey(target.pluginId, target.scope, target.agent), { root: target, reason });
-          }
-        }
-        for (const reason of target.reasons ?? []) {
-          if (isDeliveryNoticeCode(reason.code) || reason.code === SKILL_INVOCATION_NOTICE) continue;
-          const diagnostic = publicDiagnostic(reason, reason.subject ?? subject, 'warning');
-          diagnostics.push(diagnostic);
-          if (!['platformInputDrift', 'platformContentDrift', 'nativePackageContentDrift',
-            'cursorWorkspaceOpenMissing', 'nativeActivationDisabled', 'platformPackageMissing', 'nativeRegistrationMissing',
-            'nativePackageMissing', 'componentOutputMissing', 'antigravityProjectPackageMigrationPending', 'projectSkillDuplicatePending'].includes(reason.code)) continue;
-          // Inventory rows aggregate the physical providers' diagnostics under their declared root.
-          // A direct query for a dependency carries its actual contributing declarations instead.
-          const roots = target.relation === 'dependency' ? (target.contributions ?? []).map((item) => ({
-            pluginId: item.root, scope: item.scope, agent: target.agent,
-          })) : [target];
-          const selected = roots.filter((root) => selectedPlugin(root.pluginId));
-          for (const { pluginId, scope, agent } of selected.length ? selected : roots) {
-            if (!declared(pluginId, scope)) continue;
-            const key = positionKey(pluginId, scope, agent);
-            if (!pending.has(key)) pending.set(key, { root: { pluginId, scope, agent }, reason: diagnostic.message });
-          }
-        }
-      }
+        catalogReadScope: new CatalogPreparationReadScope({ env: context.env, signal: context.signal }),
+      }), { failed: (result) => !result.ok });
+    } catch (error) {
+      const [preferences, declarations] = await Promise.all([readPreferences(), readStatusDeclarations(location, work.scopes)]);
+      const targetPolicy = projectStatusPolicy(preferences);
+      const selection = selectionFor(targetPolicy.targets ?? []);
+      const state = declarations.find(({ roots }) => roots === null)?.state ?? (declarations.some((item) => item.state === 'valid') ? 'valid' : 'absent');
+      const diagnostics = [publicDiagnostic(failureCode(error, 'statusUnavailable'))];
+      return commandResult(command, { schemaVersion: 3, context: work.context, requirements: { state, declarations }, targetPolicy, selection,
+        inventory: null, extraObserved: [], coverage: { ...scopeCoverage, native: false, portable: false, requestComplete: false },
+        targetCounts: countStatusTargets([]), rootCounts: countStatusRoots([]), allSatisfied: null, inSync: null },
+      { status: 'blocked', diagnostics, nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: [], diagnostics })) });
     }
-    for (const { root, reason } of pending.values()) {
-      const otherScope = root.scope === 'project' ? 'user' : 'project';
-      const both = pending.has(positionKey(root.pluginId, otherScope, root.agent));
-      const disposition = recoveryRootDisposition(root, both, declared(root.pluginId, 'user') !== false);
-      syncActions.set(positionKey(root.pluginId, disposition.scope, root.agent), recoverySyncAction(disposition, reason));
-    }
-    for (const target of extraObserved) {
-      diagnostics.push(...(target.blockers ?? []).filter(isConfigDiagnostic).map((entry) => publicDiagnostic(entry,
-        entry.subject ?? { pluginId: target.pluginId, target: target.agent ?? undefined, scope: target.scope })));
-    }
-    for (const target of extraObserved.filter((entry) => entry.agent === 'opencode')) {
-      for (const observation of target.deploymentObservations ?? []) {
-        diagnostics.push(...observation.after.diagnostics.filter((entry) =>
-          entry.code.startsWith('opencode') || entry.code === 'nativeObservationSideEffects')
-          .map((entry) => publicDiagnostic(entry, entry.subject, entry.severity)));
-      }
-    }
-    const targets = inventory?.flatMap((entry) => entry.targetResults) ?? [];
-    const incomplete = !(status.coverage.requestComplete ?? (status.coverage.native && status.coverage.portable)) || inventory === null || declarations.some((entry) => entry.roots === null)
-      || inventory.some((entry) => entry.sourceState !== 'ready')
-      || targets.some((target) => target.content === 'unknown');
-    const configurationBlocked = status.errors.some((error) => ['targetsNotConfigured', 'deploymentPreferencesInvalid', 'deploymentPreferencesUnavailable'].includes(error.code));
-    const hasSafetyBlocker = (target: (typeof targets)[number]) => target.blockerCodes.some((code) => code !== 'needs-preparation'
-      || !['absent', 'drifted'].includes(target.content));
-    const hasBlockers = diagnostics.some((entry) => entry.severity === 'error')
-      || targets.some((target) => target.content === 'conflict' || hasSafetyBlocker(target));
-    const validPartialResults = targets.some((target) => !hasSafetyBlocker(target)
-      && target.content !== 'unknown' && target.content !== 'conflict')
-      || extraObserved.some((target) => target.observation !== 'unknown' && target.content !== 'conflict');
-    return commandResult(command, { context: work.context, requirements: { state: status.intent.state, declarations },
-      targetPolicy: { state: preferences.state, targets: preferences.state === 'valid' ? preferences.value.targets : preferences.state === 'absent' ? [] : null,
-        exclusions: preferences.state === 'valid' ? preferences.value.exclusions.map(({ plugin, target }) => ({ pluginId: plugin, target })) : preferences.state === 'absent' ? [] : null },
-      selection: { plugins, targets: filters ?? status.selection.agents, targetOrigin: filters ? 'argument' : status.selection.origin }, inventory,
-      extraObserved: extraObserved.map(({ pluginId, agent, scope, delivery, observation, content, deploymentObservations }) => ({
-        pluginId, target: agent, scope, delivery, observation, content: content ?? 'unknown',
-        ...(deploymentObservations?.length ? { deploymentObservations: deploymentObservations.map(projectDeploymentObservation) } : {}),
-      })),
-      coverage: { scopes: work.scopes, currentProject: work.context === 'project', otherProjects: 'unobserved', native: status.coverage.native, portable: status.coverage.portable,
-        ...(status.coverage.requestComplete !== undefined ? { requestComplete: status.coverage.requestComplete } : {}) },
-      counts: { blocked: targets.filter((target) => target.blockerCodes.length).length, pending: targets.filter((target) => target.satisfaction === 'pending').length,
-        unconfirmed: targets.filter((target) => target.content === 'unknown').length, ready: targets.filter((target) => target.content === 'satisfied').length },
-      allSatisfied: status.allSatisfied, inSync: status.inSync },
-    { status: configurationBlocked ? 'blocked' : incomplete || hasBlockers ? validPartialResults ? 'partial' : 'blocked' : 'success',
+
+    const declarations = status.requirementDeclarations ?? await readStatusDeclarations(location, work.scopes);
+    const targetPolicy = projectStatusPolicy(status.preferences ?? await readPreferences());
+    const selection = selectionFor(status.selection.agents);
+    const report = evaluateObservedStatus(status, { plugins, targets: filters });
+    const inventory = declarations.some(({ roots }) => roots === null) || status.inventory === null || !status.boundGraph
+      ? null : statusInventory(status, report);
+    const selectedExtra = status.extraObserved.filter(({ pluginId, agent }) =>
+      matchesStatusPlugin(pluginId, plugins) && (!filters || agent !== null && filters.includes(agent)));
+    const extraObserved = selectedExtra.map(({ pluginId, agent, scope, delivery, observation, content, blockers, ...evidence }) => ({
+      pluginId, target: agent, scope, delivery, observation, content: content ?? 'unknown',
+      ...(agent ? { assessment: projectProviderAssessment({ ...evidence, pluginId, agent, scope, delivery, observation, content,
+        blockers: blockers ?? [], execution: 'not-run', requiredBy: [] }) } : {}),
+    }));
+    const selectedObservations = new Set(report.selectedTargets.flatMap(({ pluginId, target, requirementScope, own, dependencies, surplusCopies }) => [
+      JSON.stringify([target, requirementScope, pluginId]), ...(own ? [JSON.stringify([target, own.physicalScope, pluginId])] : []),
+      ...dependencies.flatMap((entry) => entry.kind === 'bound' ? [
+        JSON.stringify([target, entry.providerScope, entry.pluginId]), JSON.stringify([target, requirementScope, entry.pluginId]),
+      ] : []),
+      ...(surplusCopies ?? []).map((copy) => JSON.stringify([target, copy.physicalScope, copy.pluginId])),
+    ]));
+    const diagnostics = [
+      ...status.errors.map((error) => publicDiagnostic(error)),
+      ...report.diagnostics.map((issue) => publicDiagnostic(issue, issue.subject, issue.severity)),
+      ...projectDeploymentNotices((status.scopedObservations ?? []).filter(({ agent, scope, pluginId }) =>
+        selectedObservations.has(JSON.stringify([agent, scope, pluginId])))),
+      ...selectedExtra.flatMap(({ blockers, pluginId, agent, scope, deploymentObservations }) => [
+        ...(blockers ?? []).filter(isConfigDiagnostic).map((entry) => publicDiagnostic(entry,
+          entry.subject ?? { pluginId, target: agent ?? undefined, scope })),
+        ...(agent === 'opencode' ? (deploymentObservations ?? []).flatMap(({ after }) => after.diagnostics.filter(({ code }) =>
+          code.startsWith('opencode') || code === 'nativeObservationSideEffects'
+        ).map((entry) => publicDiagnostic(entry, entry.subject, entry.severity))) : []),
+      ]),
+    ];
+    const configurationBlocked = status.errors.some(({ code }) =>
+      ['targetsNotConfigured', 'deploymentPreferencesInvalid', 'deploymentPreferencesUnavailable'].includes(code));
+    const requestComplete = inventory !== null && report.requestComplete;
+    const incomplete = !requestComplete || inventory.some(({ sourceState }) => sourceState !== 'ready');
+    const blocked = report.rootSummaries.some(({ summary }) => summary === 'blocked')
+      || report.selectedTargets.some(({ summary }) => summary === 'blocked') || diagnostics.some(({ severity }) => severity === 'error');
+    // An excluded or unsupported target still has a conclusive answer when another target is blocked.
+    const usable = inventory !== null && report.selectedTargets.some(({ summary }) => summary !== 'blocked' && summary !== 'unconfirmed')
+      || extraObserved.some(({ observation, content }) => observation !== 'unknown' && content !== 'conflict');
+    return commandResult(command, { schemaVersion: 3, context: work.context, requirements: { state: status.intent.state, declarations },
+      targetPolicy, selection, inventory, extraObserved,
+      coverage: { ...scopeCoverage, native: status.coverage.native, portable: status.coverage.portable, requestComplete },
+      targetCounts: inventory === null ? countStatusTargets([]) : report.targetCounts,
+      rootCounts: inventory === null ? countStatusRoots([]) : report.rootCounts,
+      allSatisfied: inventory === null ? null : report.allSatisfied, inSync: inventory === null ? null : report.inSync }, {
+      status: configurationBlocked ? 'blocked' : incomplete || blocked ? usable ? 'partial' : 'blocked' : 'success',
       diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()],
-      nextActions: [...inventoryRecoveryActions(diagnostics), ...configRecoveryActions(diagnostics), ...syncActions.values()] });
+      nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: report.rootResults, selectedTargets: report.selectedTargets, graph: status.boundGraph,
+        diagnostics, declaredUserRoots: declarations.find(({ scope }) => scope === 'user')?.roots })),
+    });
   } catch (error) {
     return queryFailure(command, failureCode(error, 'statusUnavailable'));
   }

@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { runRecovery } from '../../src/recovery/coordinator.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { applyCodexConfigTransactionFile, readCodexConfigFile } from '../../src/utils/codex-config.js';
 import { observeIntent, resolveIntentPath, writeIntent } from '../../src/intent/intent-store.js';
 import { resolvePreferencesPath, writePreferences } from '../../src/intent/deployment-preferences.js';

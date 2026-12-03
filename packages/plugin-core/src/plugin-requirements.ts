@@ -169,7 +169,7 @@ function commandCapabilities(group: string, command: string | undefined, tail: s
     capability = 'aw.catalog-source.v3'
   } else if (group === 'target' && ['list', 'set', 'exclude', 'include'].includes(command)
     || group === 'plugin' && ['list', 'show', 'install', 'remove', 'status', 'sync'].includes(command)) {
-    capability = 'aw.plugin-recovery.v2'
+    capability = 'aw.plugin-recovery.v3'
   } else if (group === 'plugin' && command === 'config'
     && ['get', 'schema', 'set', 'unset', 'reset', 'apply'].includes(subcommand)) {
     capability = 'aw.plugin-config.v2'

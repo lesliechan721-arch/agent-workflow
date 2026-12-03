@@ -504,11 +504,12 @@ describe('preApply script', () => {
         if (stage === 'wait-lock') {
           // No plan has been prepared under the contested lock yet.
           expect(result.data.requirements).toBeUndefined();
-          expect(result.data.targetResults).toBeUndefined();
+          expect(result.data.nodeResults).toBeUndefined();
+          expect(result.data.rootResults).toBeUndefined();
           expect(result.data.remainingTargets).toBeUndefined();
         }
         if (stage === 'prepared-before-write') expect(result.data).toMatchObject({
-          targetResults: [expect.objectContaining({ target: 'generic', execution: 'not-run' })],
+          nodeResults: [expect.objectContaining({ target: 'generic', execution: 'not-run' })],
           remainingTargets: [{ pluginId: 'local/demo', scope: 'project', target: 'generic' }],
         });
         expect(await fs.pathExists(continuedPath)).toBe(true);

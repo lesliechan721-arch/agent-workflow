@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 
+import type { StatusCounts } from '../lifecycle/status-evaluator.js';
 import type { OperationKind } from './controller.js';
 import type { PlatformTarget, Scope } from '../types.js';
 import { safeComponentIdentity } from '../output/component-delivery.js';
@@ -54,6 +55,8 @@ export interface OperationHistorySummary {
   operationKind?: OperationKind;
   pluginId?: string;
   diagnosticCount: number;
+  targetCounts?: StatusCounts;
+  rootCounts?: StatusCounts;
   effects: OperationEffectFacts;
 }
 
@@ -61,13 +64,14 @@ export interface OperationDiagnosticDetail {
   summary: OperationHistorySummary;
   diagnostics: SafeOperationDiagnostic[];
   targets: OperationHistoryTarget[];
+  recoveryActions?: string[];
 }
 
 export interface OperationHistoryTarget {
   pluginId?: string;
   platform: PlatformTarget;
   scope: Scope;
-  state: 'completed' | 'kept' | 'failed' | 'skipped';
+  state: 'completed' | 'kept' | 'failed' | 'skipped' | 'unconfirmed';
   partialDelivery?: true;
   componentDelivery?: { notApplicable?: true; withNotices?: true; installedComponentCount?: number; installedComponentIds?: string[] };
   errorCode?: string;
@@ -88,6 +92,7 @@ export interface OperationHistoryRecord {
   summary: OperationHistorySummary;
   diagnostics: SafeOperationDiagnostic[];
   targets: OperationHistoryTarget[];
+  recoveryActions?: string[];
 }
 
 const MAX_RECORDS = 20;
@@ -192,6 +197,9 @@ function reportContent(record: OperationHistoryRecord): string {
       lines.push(`[omitted: ${diagnostic.omitted.reason}${diagnostic.omitted.count === undefined ? '' : `, ${diagnostic.omitted.count} line(s)`}]`);
     }
   }
+  if (record.recoveryActions?.length) {
+    lines.push('', '## Recovery', ...distinctRecoveryLines(record.recoveryActions, shownActions));
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -207,6 +215,8 @@ export class OperationHistoryStore {
         message: sanitizeDiagnosticText(record.summary.message, [], sensitiveValues),
       },
       diagnostics: boundDiagnostics(record.diagnostics, sensitiveValues),
+      ...(record.recoveryActions?.length ? { recoveryActions: record.recoveryActions.map((line) =>
+        sanitizeDiagnosticDetailText(line, [], sensitiveValues)) } : {}),
       targets: record.targets.map((target) => {
         const { componentDelivery } = target;
         return {
@@ -244,6 +254,7 @@ export class OperationHistoryStore {
       summary: record.summary,
       diagnostics: record.diagnostics,
       targets: record.targets,
+      recoveryActions: record.recoveryActions,
     }) : undefined;
   }
 

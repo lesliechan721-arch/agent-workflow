@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertPublicClientDiscovery, preparePublicClientPaths, requireProductionSkillProfile,
   writePublicFixtureRevision } from './native-platform-public-aw.mjs';
-import { assertPublicTarget, readDynamicConsumerContent, readPublicNativeState } from './native-platform-public-state.mjs';
+import { assertPublicTarget, assertStatusCounts, readDynamicConsumerContent, readPublicNativeState } from './native-platform-public-state.mjs';
 
 export const mixedNativePlatforms = ['claude', 'pi'];
 
@@ -28,18 +28,22 @@ export function mixedNativeInstallIntervals(trace) {
 
 export function assertMixedInstallReceipt(result, pluginId) {
   assert.equal(result.command, 'plugin.install');
+  assert.equal(result.data.schemaVersion, 3);
   assert.equal(result.status, 'success');
   assert.deepEqual(result.data.request.plugins, [pluginId]);
   assert.deepEqual([...result.data.request.targets].sort(), mixedNativePlatforms);
   assert.equal(result.data.request.scope, 'user');
   assert.equal(result.data.changes.requirements, 'changed');
-  const targets = result.data.targetResults;
+  const targets = result.data.nodeResults;
   assert.equal(targets.length, mixedNativePlatforms.length);
   return mixedNativePlatforms.map((platform) => {
     const target = targets.find((item) => item.pluginId === pluginId && item.target === platform && item.scope === 'user');
     assert.equal(target?.execution, 'applied', `${platform} must apply an actual change in this batch.`);
-    assert.equal(target.observation, 'verified', `${platform} must have a verified installation.`);
-    assert.equal(target.content, 'satisfied', `${platform} must have satisfied content.`);
+    assert(target.postAssessment.deployments.length && target.postAssessment.deployments.every(unit => unit.observationStatus === 'observed'),
+      `${platform} must have a verified installation.`);
+    assert.equal(target.postAssessment.alignment.outputHealth, 'intact', `${platform} must have intact outputs.`);
+    const root = result.data.rootResults.find(item => item.pluginId === pluginId && item.target === platform && item.requirementScope === 'user');
+    assert.equal(root?.satisfaction, 'satisfied', `${platform} must satisfy the requested root.`);
     const registrations = target.deploymentPlans.flatMap((plan) => plan.effects
       .filter((effect) => effect.kind === 'register').map((effect) => ({ binding: plan.bindingId, effect: effect.id })));
     assert.equal(registrations.length, 1, `${platform} must plan one native registration.`);
@@ -48,7 +52,7 @@ export function assertMixedInstallReceipt(result, pluginId) {
     const applied = receipt?.effects.find((effect) => effect.id === registration.effect);
     assert.equal(applied?.status, 'applied', `${platform} must apply its native registration.`);
     assert.equal(applied.mutation, 'confirmed', `${platform} must confirm its native mutation.`);
-    return { platform, scope: target.scope, content: target.content,
+    return { platform, scope: target.scope, summary: root.summary,
       registration: { status: applied.status, mutation: applied.mutation } };
   });
 }
@@ -91,16 +95,18 @@ export async function qualifyMixedPublicAw(ctx, acquiredClients) {
   await ctx.check('mixed-public-status', async () => {
     const result = await ctx.aw(['plugin', 'status', pluginId, '--context', 'user']);
     assert.equal(result.command, 'plugin.status');
+    assert.equal(result.data.schemaVersion, 3);
     assert.equal(result.data.context, 'user');
     assert.deepEqual(result.data.coverage.scopes, ['user']);
     assert.equal(result.data.allSatisfied, true);
-    assert.deepEqual(result.data.counts, { ready: clients.length, pending: 0, blocked: 0, unconfirmed: 0 });
+    assertStatusCounts(result.data, 'target', { ready: clients.length });
+    assertStatusCounts(result.data, 'root', { ready: 1 });
     const targets = clients.map((client) => {
-      const { target, consumer } = assertPublicTarget(result, client, pluginId,
-        { content: 'satisfied', activation: client.platform === 'claude' ? 'enabled' : 'unknown' });
-      assert.equal(target.observation, 'verified', `${client.platform} must verify its target in fresh public status.`);
-      assert.equal(target.satisfaction, 'installed');
-      return { platform: client.platform, observation: target.observation, content: target.content, activation: consumer.activation };
+      const { target, unit, consumer } = assertPublicTarget(result, client, pluginId,
+        { summary: 'ready', activation: client.platform === 'claude' ? 'enabled' : 'unknown' });
+      assert.equal(unit.observationStatus, 'observed', `${client.platform} must verify its target in fresh public status.`);
+      assert.equal(target.satisfaction, 'satisfied');
+      return { platform: client.platform, observation: unit.observationStatus, summary: target.summary, activation: consumer.activation };
     });
     return { command: result.command, coverage: result.data.coverage, targets };
   });

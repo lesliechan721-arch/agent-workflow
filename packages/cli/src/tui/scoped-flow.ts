@@ -1,6 +1,6 @@
 import type { Scope } from '../types.js';
 import { addRequirements, intentAdd, intentRemove } from '../commands/intent-command.js';
-import { calculateIntentDigest, canonicalPluginId } from '../intent/intent-codec.js';
+import { calculateIntentDigest } from '../intent/intent-codec.js';
 import { observeIntent, resolveIntentPath,
   type IntentLocation, type IntentObservation } from '../intent/intent-store.js';
 import { normalizeAgents, observePreferences, resetTargets, setAgents,
@@ -8,13 +8,15 @@ import { normalizeAgents, observePreferences, resetTargets, setAgents,
   type PreferencesObservation } from '../intent/deployment-preferences.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
-import type { RecoveryPlan } from '../recovery/coordinator.js';
+import type { RecoveryPlan } from '../lifecycle/operation.js';
 import type { GuidedConfigTarget } from './guided-setup.js';
-import type { RetirePlan } from '../recovery/retirement.js';
-import { isRecoveryReviewStaleBeforeExecution, recoveryRetryDispositions, recoveryStatusContext,
-  recoverySummaryErrors, userSkillProviderRepairs, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
+import type { RetirePlan } from '../lifecycle/retirement.js';
+import { isRecoveryReviewStaleBeforeExecution,
+  recoverySummaryErrors, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
+import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
 import { projectComponentDeliveryHistory, projectDeliveryNoticeHistory, projectSkillInvocationHistory } from './diagnostic-projection.js';
-import { projectDeploymentNotices } from '../commands/public-lifecycle-result.js';
+import { countStatusRoots, countStatusTargets, type ProviderAssessment, type StatusCounts } from '../lifecycle/status-evaluator.js';
+import { projectDeploymentNotices, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
 import { safeDiagnosticCode } from './diagnostics.js';
 import { recoveryReason } from './glossary.js';
 import type { OperationHistoryRecord, OperationHistoryTarget, SafeOperationDiagnostic } from './operation-history.js';
@@ -41,12 +43,23 @@ export interface IntentPlan {
 export type ScopedTuiPlan = { kind: 'recovery'; scope: Scope; plan: RecoveryPlan; skippedConfigTargets?: GuidedConfigTarget[] }
   | { kind: 'retire'; scope: Scope; plan: RetirePlan } | TargetsPlan | IntentPlan;
 
-function nativePermissionCodes(target: RecoveryTarget): string[] {
-  if (target.agent !== 'grok') return [];
-  const diagnostics = [...target.blockers, ...target.reasons ?? [], ...(target.deploymentReceipts ?? []).flatMap((item) =>
-    [...item.diagnostics, ...item.effects.flatMap((effect) => effect.diagnostics)])];
-  return diagnostics.filter(({ subject }) => subject?.field === 'nativeSource' && subject.pluginId === target.pluginId
-    && subject.target === target.agent && subject.scope === target.scope).map(({ code }) => code);
+export function scopedTargetExecutionState(target: RecoveryTarget,
+  assessment: ProviderAssessment | null | undefined): OperationHistoryTarget['state'] {
+  if (target.execution === 'failed' || target.execution === 'partial') return 'failed';
+  if (target.execution === 'not-run' || target.satisfaction === 'unsupported'
+    || target.satisfaction === 'excluded' || target.satisfaction === 'not-applicable') return 'skipped';
+  if (target.observation === 'unknown' && (!assessment || assessment.alignment.outputHealth === 'unverifiable')) {
+    return 'unconfirmed';
+  }
+  return target.execution === 'applied' ? 'completed' : 'kept';
+}
+
+export function statusCountLine(counts: StatusCounts): string {
+  return [
+    [counts.ready, '就绪'], [counts.updateAvailable, '可更新'], [counts.notInstalled, '未安装'],
+    [counts.actionRequired, '待处理'], [counts.damaged, '损坏'], [counts.blocked, '受阻'],
+    [counts.unconfirmed, '未确认'], [counts.notApplicable, '不适用'],
+  ].filter(([count]) => count !== 0).map(([count, label]) => `${count} ${label}`).join(' · ') || '0';
 }
 
 export function projectScopedRecoveryHistory(receipt: RecoveryReceipt,
@@ -54,6 +67,7 @@ export function projectScopedRecoveryHistory(receipt: RecoveryReceipt,
 ): OperationHistoryRecord {
   const diagnostics: SafeOperationDiagnostic[] = [];
   const componentDiagnostics: SafeOperationDiagnostic[] = [];
+  const { nodeResults, rootResults } = projectLifecycleResults(receipt);
   const notices = projectDeploymentNotices(receipt.targetResults);
   const advisoryDiagnostics = [...projectSkillInvocationHistory(notices, identity.recordId, 'execute'),
     ...projectDeliveryNoticeHistory(notices, identity.recordId, 'execute')];
@@ -66,57 +80,22 @@ export function projectScopedRecoveryHistory(receipt: RecoveryReceipt,
   };
   const staleBeforeExecution = isRecoveryReviewStaleBeforeExecution(receipt);
   const targetWorkNotStarted = staleBeforeExecution || Boolean(receipt.unconfirmedSavedState);
-  const checkStatus = `aw plugin status --context ${recoveryStatusContext(receipt)} --json`;
   const globalIds = new Map<string, string>();
   for (const code of new Set([...receipt.blockers, ...recoverySummaryErrors(receipt)].map((entry) => entry.code))) {
-    const details = receipt.unconfirmedSavedState || code === 'statusUnavailable' ? [checkStatus] : [];
-    globalIds.set(code, addDiagnostic(code, undefined, details));
+    globalIds.set(code, addDiagnostic(code));
   }
+  const actions = deriveReceiptRecoveryFrontier(receipt);
+  const recoveryActions = formatRecoveryFrontier(actions);
   for (const result of receipt.commandResults ?? []) {
     for (const error of result.errors) addDiagnostic(error.code);
   }
   const targets = receipt.targetResults.map((entry, index): OperationHistoryTarget => {
     const target = { pluginId: entry.pluginId, platform: entry.agent, scope: entry.scope };
-    const state = entry.execution === 'failed' || entry.execution === 'partial' ? 'failed'
-      : entry.satisfaction === 'unsupported' || entry.satisfaction === 'excluded' || entry.satisfaction === 'not-applicable' ? 'skipped'
-      : entry.execution === 'not-run' ? 'skipped'
-        : entry.blockers.length > 0 || entry.observation !== 'verified' ? 'failed'
-          : entry.execution === 'applied' ? 'completed' : entry.execution === 'no-op' ? 'kept' : 'failed';
-    const remaining = !targetWorkNotStarted && receipt.remainingTargets.some((position) => position.pluginId === entry.pluginId
-      && position.agent === entry.agent && position.scope === entry.scope);
-    const permissionCodes = remaining ? nativePermissionCodes(entry) : [];
-    const diagnosticIds = [...new Set([...entry.blockers.map((blocker) => blocker.code), ...permissionCodes])]
-      .map((code) => {
-        const globalId = targetWorkNotStarted && globalIds.get(code);
-        if (globalId) return globalId;
-        const details: string[] = [];
-        const permission = permissionCodes.includes(code);
-        const stale = code === 'operationReviewStale' && (receipt.command === 'install' || receipt.command === 'sync');
-        const retry = remaining && entry.execution === 'failed' && (entry.observation === 'missing' || entry.content === 'absent');
-        const providers = remaining && code === 'userSkillProviderNotReady' ? userSkillProviderRepairs(entry) : [];
-        if (remaining || stale) details.push(checkStatus);
-        if (code === 'providerSwitchVerificationFailed' && receipt.command === 'uninstall' && entry.scope === 'user') {
-          details.push('先同步项目插件并核实项目依赖。确认个人副本可以清理后，在个人安装位置审阅仅移除输出。');
-        }
-        if (permission || stale || retry || providers.length) {
-          if (permission) details.push('从插件详情重新审阅安装位置。打开结果详情，在同一 Grok 客户端核对来源并完成信任步骤。');
-          // Store reviewable commands from structured positions only. Backend prose may contain private data.
-          for (const position of [...providers, ...recoveryRetryDispositions(receipt, [entry])]) {
-            try {
-              const root = canonicalPluginId(position.pluginId);
-              if (permission) {
-                const alsoUser = position.scope === 'project' && position.kind === 'cli' && receipt.remainingTargets.some((item) =>
-                  item.pluginId === root && item.agent === position.agent && item.scope === 'user');
-                const scope = alsoUser ? '个人和项目' : position.scope === 'user' ? '个人' : '项目';
-                details.push(`在 TUI 中重新检查 ${root} 的 ${position.agent} ${scope}位置。`);
-              } else details.push(position.kind === 'cli'
-                ? `aw plugin sync ${root} --context ${position.scope} --target ${position.agent}`
-                : `在 TUI 中重新检查 ${root} 的 ${position.agent} 项目位置。`);
-            } catch { /* An invalid identity cannot be offered as a command. */ }
-          }
-        }
-        return addDiagnostic(code, target, details);
-      });
+    const state = scopedTargetExecutionState(entry, nodeResults[index]?.postAssessment);
+    const diagnosticIds = [...new Set(entry.blockers.map((blocker) => blocker.code))].map((code) => {
+      const globalId = targetWorkNotStarted && globalIds.get(code);
+      return globalId || addDiagnostic(code, target);
+    });
     const advisories = advisoryDiagnostics.filter((diagnostic) => diagnostic.target?.pluginId === target.pluginId
       && diagnostic.target.platform === target.platform && diagnostic.target.scope === target.scope);
     const delivery = projectComponentDeliveryHistory(entry, advisories, `${identity.recordId}:${index}`, 'execute',
@@ -135,6 +114,7 @@ export function projectScopedRecoveryHistory(receipt: RecoveryReceipt,
     summary: {
       ...identity,
       state, operationKind: 'pluginWriteBatch',
+      ...(rootResults.length ? { targetCounts: countStatusTargets(rootResults), rootCounts: countStatusRoots(rootResults) } : {}),
       code: receipt.ok ? 'operationSucceeded' : diagnostics[0]?.code ?? 'recoveryFailed',
       message: receipt.ok ? '批量恢复已完成。' : staleBeforeExecution ? recoveryReason('operationReviewStale')
         : receipt.unconfirmedSavedState ? '保存后的内容需要重新检查，平台目标尚未执行。' : '批量恢复仍有目标未完成。',
@@ -148,6 +128,7 @@ export function projectScopedRecoveryHistory(receipt: RecoveryReceipt,
     },
     diagnostics: [...diagnostics, ...componentDiagnostics, ...advisoryDiagnostics],
     targets,
+    recoveryActions,
   };
 }
 

@@ -156,7 +156,7 @@ describe('cross-plugin public config apply', () => {
     });
     const applied = await run([...mutation, '--yes']);
     expect(applied, JSON.stringify(applied)).toMatchObject({
-      exitCode: 0, payload: { data: { apply: { targetResults: [], commandResults: [
+      exitCode: 0, payload: { data: { apply: { nodeResults: [], rootResults: [], commandResults: [
         { selector: 'team/consumer', action: 'updated', hasFallback: true, state: 'completed', blockerCodes: [] },
       ] } } },
     });
@@ -182,7 +182,7 @@ describe('cross-plugin public config apply', () => {
     const claudeWriting = Promise.withResolvers<void>();
     const codexRequestedInventory = Promise.withResolvers<void>();
     const { inventoryCatalogSourceReferences: scan } = await import('../../src/utils/catalog-source-references.js');
-    const scoped = await import('../../src/recovery/coordinator.js');
+    const scoped = await import('../../src/lifecycle/scoped-delivery.js');
     const execute = scoped.executeCheckedScopedInstall;
     const scopedSpy = vi.spyOn(scoped, 'executeCheckedScopedInstall').mockImplementation(async (plan, execution) => {
       if (hooks || !failProvider || execution.runtime.batchInstallPlatform !== 'codex') return execute(plan, execution);
@@ -313,12 +313,12 @@ describe('cross-plugin public config apply', () => {
         }
       }
     });
-    expect(saved.payload.data.apply.targetResults.map((entry: { target: { pluginName: string; platform: string } }) =>
-      `${entry.target.pluginName}/${entry.target.platform}`).sort()).toEqual(['consumer/codex', 'provider/claude', 'provider/codex']);
-    expect(saved.payload.data.apply.targetResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({ target: expect.objectContaining({ pluginName: 'provider', platform: 'codex' }), state: 'failed' }),
-      expect.objectContaining({ target: expect.objectContaining({ pluginName: 'provider', platform: 'claude' }), state: 'completed' }),
-      expect.objectContaining({ target: expect.objectContaining({ pluginName: 'consumer', platform: 'codex' }), state: 'skipped', errorCode: 'dependencyApplyFailed' }),
+    expect(saved.payload.data.apply.nodeResults.map((entry: { pluginId: string; target: string }) =>
+      `${entry.pluginId}/${entry.target}`).sort()).toEqual(['team/consumer/codex', 'team/provider/claude', 'team/provider/codex']);
+    expect(saved.payload.data.apply.nodeResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'team/provider', target: 'codex', execution: expect.stringMatching(/^(?:failed|partial)$/u) }),
+      expect.objectContaining({ pluginId: 'team/provider', target: 'claude', execution: expect.stringMatching(/^(?:applied|no-op)$/u) }),
+      expect.objectContaining({ pluginId: 'team/consumer', target: 'codex', execution: 'not-run', blockerCodes: expect.arrayContaining(['dependencyApplyFailed']) }),
     ]));
     expect(await fs.readFile(renderedRegistry, 'utf8')).toContain('"remote"');
     const codexAdds = runner.mock.calls.slice(applyCalls).map(([invocation]) => invocation)
@@ -425,19 +425,18 @@ describe('cross-plugin public config apply', () => {
     await fs.writeFile(renderTrace, '');
     const applied = await run(['plugin', 'config', 'apply', 'team/provider', '--context', 'project', '--yes']);
     expect(applied.exitCode, JSON.stringify(applied.payload)).toBe(0);
-    expect(applied.payload.data.apply.targetResults).toEqual([expect.objectContaining({
-      target: expect.objectContaining({ pluginId: 'team/provider', platform: 'codex', scope: 'project' }), state: 'completed',
+    expect(applied.payload.data.apply.nodeResults).toEqual([expect.objectContaining({
+      pluginId: 'team/provider', target: 'codex', scope: 'project', execution: expect.stringMatching(/^(?:applied|no-op)$/u),
     })]);
     expect([...new Set((await fs.readFile(renderTrace, 'utf8')).trim().split('\n'))]).toEqual(['provider']);
     expect((await fs.readJson(providerBinding)).effectiveValues.label).toBe('saved-provider');
     expect(await fs.readFile(binding)).toEqual(before);
   }, 30_000);
 
-  // Test Value Gate: a script-free Codex projection must retain the exact shared-output
-  // confirmation while building only the plan that can deliver the saved configuration.
-  it('reviews a shared Codex config edit and prepares its single execution after save', async () => {
+  // A dynamic renderer can withdraw output. Check both preparation phases individually.
+  it('reviews the proposed Codex output before saving and prepares execution once against the saved config', async () => {
     const { run, store, providerBinding, binding } = await createNativeReferenceFixture();
-    const plan = vi.spyOn(await import('../../src/recovery/coordinator.js'), 'prepareRecovery');
+    const plan = vi.spyOn(await import('../../src/lifecycle/operation.js'), 'prepareRecovery');
     try {
       const args = ['plugin', 'config', 'set', 'team/provider', 'label', '--context', 'project', '--platform', 'codex',
         '--value-json', '"codex-only"', '--apply'];
@@ -449,12 +448,14 @@ describe('cross-plugin public config apply', () => {
       expect(denied.exitCode, JSON.stringify(denied.payload)).toBe(3);
       expect(denied.payload.data.confirmation.effects).toContainEqual(expect.objectContaining({ code: 'replaceSharedOutput',
         subject: { pluginId: 'team/provider', target: 'codex', scope: 'project' } }));
-      expect(plan).not.toHaveBeenCalled();
+      expect(plan.mock.calls.map(([, , , runtime]) => runtime?.prepareLockedExecution)).toEqual([false]);
       expect(await fs.readFile(resolvePluginConfigStorePath(configStore))).toEqual(oldConfig);
+      expect(await fs.readFile(binding)).toEqual(before);
+      plan.mockClear();
       const accepted = await run([...args, '--yes']);
       expect(accepted.exitCode, JSON.stringify(accepted.payload)).toBe(0);
       expect(accepted.payload.data.confirmation.effects).toEqual(denied.payload.data.confirmation.effects);
-      expect(plan).toHaveBeenCalledTimes(1);
+      expect(plan.mock.calls.map(([, , , runtime]) => runtime?.prepareLockedExecution)).toEqual([false, true]);
       expect((await fs.readJson(providerBinding)).effectiveValues.label).toBe('codex-only');
       expect(await fs.readFile(binding)).toEqual(before);
     } finally { plan.mockRestore(); }

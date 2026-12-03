@@ -68,14 +68,18 @@ describe('human result document', () => {
       bindingId: 'binding', products: [],
       after: { physicalKey: 'fixture', package: 'present', registration: 'present', ownership: 'managed', consumers: [], components: [] },
     };
-    const target = { target: 'codex', scope: 'user', delivery: 'native', observation: 'verified', content: 'satisfied' };
+    const assessment = { deployments: [{ installedComponents: [], platformObservation: observation }],
+      alignment: { outputHealth: 'intact', componentGaps: [] } };
     const result = commandResult('plugin.status', {
+      schemaVersion: 3,
       inventory: [{ pluginId: 'official/demo', targetResults: [{
-        ...target, pluginId: 'official/demo', execution: 'not-run', requiredBy: [], blockerCodes: [],
-        deploymentObservations: inventoryDetails ? [observation] : [],
+        pluginId: 'official/demo', target: 'codex', requirementScope: 'user', requirementState: 'required',
+        summary: 'ready', satisfaction: 'satisfied', blockerCodes: [], dependencies: [],
+        own: inventoryDetails ? assessment : null,
       }] }],
       extraObserved: [{
-        ...target, pluginId: 'official/extra', deploymentObservations: extraDetails ? [observation] : [],
+        pluginId: 'official/extra', target: 'codex', scope: 'user', observation: 'verified', content: 'satisfied',
+        ...(extraDetails ? { assessment } : {}),
       }],
     });
     const text = renderPublicResult(result);

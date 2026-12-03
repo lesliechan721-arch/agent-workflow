@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 import { readNativeTool } from '@lesliechan721/aw-native-runtime/reader';
 
 import { createExecFileNativeCliRunner, NativeCliError } from '../../src/utils/native-cli.js';
-import { createWindowsJobInvocation, observeProcessTree } from '../../src/utils/process-tree.js';
+import * as processOperations from '../../src/utils/process-tree.js';
 
 interface CommandOptions {
   cwd?: string;
@@ -179,13 +179,13 @@ export class TestCommandDiagnostics {
           this.active.set(label, pid);
           void this.save();
         };
-        const runner = createExecFileNativeCliRunner({
+        const runner = createExecFileNativeCliRunner(processOperations, {
           createWindowsJobInvocation: (executable, argv) => {
             const helper = readNativeTool('windows-job', 'aw.windows-job.v1', options.env ?? process.env);
             if (helper.state !== 'ready') throw new Error(`Windows test helper is unavailable (${helper.code}).`);
-            return createWindowsJobInvocation(executable, argv, { helperPath: helper.executable });
+            return processOperations.createWindowsJobInvocation(executable, argv, { helperPath: helper.executable });
           },
-          observeProcessTree: (pid) => observeProcessTree(pid, marker, {
+          observeProcessTree: (pid) => processOperations.observeProcessTree(pid, marker, {
             markerEnvironmentVariable: markerVariable,
           }),
           execFile(executable, argv, spawnOptions, callback) {

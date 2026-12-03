@@ -1,6 +1,9 @@
 import { agentLabel } from './glossary.js';
+import type { AgentId } from '../intent/deployment-preferences.js';
+import type { StatusCounts } from '../lifecycle/status-evaluator.js';
 import type { RecoveryDiagnostic, RecoveryTarget } from '../recovery/receipt.js';
-import { inventoryRecoveryActions, publicDiagnostic } from '../commands/public-lifecycle-result.js';
+import { publicDiagnostic } from '../commands/public-lifecycle-result.js';
+import { deriveRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
 import { configObjectHasSensitiveChild, presentConfigValue, safeConfigText } from './config-value-presentation.js';
 export { configObjectHasSensitiveChild } from './config-value-presentation.js';
 import {
@@ -34,7 +37,7 @@ import type {
   StatusV8Component,
   StatusTargetRevision,
   TargetRevisionState,
-} from '../commands/status-v6.js';
+} from './status-projection.js';
 import type { PluginContentOverview } from './plugin-content.js';
 import {
   flattenStatusTargets,
@@ -43,13 +46,7 @@ import {
   statusTargetIntent,
   statusTargetOwnershipState,
   statusTargetSharedNative,
-} from '../commands/status-v6.js';
-import type {
-  DependencyAssignmentSource,
-  DependencyPlacementRootInput,
-} from '../commands/dependency-operation-plan.js';
-import type { ReconcileOperationPlan } from '../commands/reconcile-operation-plan.js';
-import type { DependencyScopeOverride } from '../types.js';
+} from './status-projection.js';
 import { buildAllowedLifecycleActions } from '../commands/operation-planner.js';
 import type { ResolvedConfigRead } from '../utils/plugin-config.js';
 import {
@@ -353,7 +350,7 @@ export interface PluginDependencySummaryViewModel {
 }
 
 export interface DependencyPlacementDescriptorViewModel {
-  platform: PlatformName;
+  platform: AgentId;
   scope: Scope;
   project: 'current' | 'other' | null;
 }
@@ -372,7 +369,7 @@ export interface PluginDependencyItemViewModel {
   depth: number;
   requiredBy: Array<{ pluginId: string; displayName: string }>;
   placements: PlatformPlacementSummary[];
-  aggregateStatus: 'ready' | 'notInstalled' | 'needsAttention' | 'unavailable';
+  aggregateStatus: 'ready' | 'notInstalled' | 'needsAttention' | 'unavailable' | 'unknown';
   placementReferences?: DependencyPlacementReferenceViewModel[];
   availablePlacementReferences?: DependencyPlacementReferenceViewModel[];
 }
@@ -386,38 +383,14 @@ export interface PluginDependencyBlockerViewModel {
 export interface PluginDependencyOverviewViewModel {
   pluginId: string;
   summary: PluginDependencySummaryViewModel;
+  statusCounts?: { roots: StatusCounts; targets: StatusCounts };
   dependencies: PluginDependencyItemViewModel[];
   dependents: PluginDependencyItemViewModel[];
   blockers: PluginDependencyBlockerViewModel[];
 }
 
-export interface DependencyPlacementTargetViewModel {
-  key: string;
-  pluginId: string;
-  displayName: string;
-  platform: PlatformName;
-  relation: 'direct' | 'transitive';
-  scope: Scope;
-  minimumScope: Scope;
-  allowedScopes: Scope[];
-  locked: boolean;
-  requiredBy: string[];
-  assignmentSource: DependencyAssignmentSource;
-  explanation: string;
-  affectsOtherProjects: boolean;
-  action: ReconcileOperationPlan['targets'][number]['action'];
-}
-
 export interface InstallPlacementDraftViewModel {
   pluginId: string;
-  rootScope: Scope;
-  exactRootTargets?: DependencyPlacementRootInput[];
-  platforms: PlatformName[];
-  dependencyScopeOverrides: DependencyScopeOverride[];
-  state: 'selecting' | 'loading' | 'ready' | 'blocked';
-  targets: DependencyPlacementTargetViewModel[];
-  canContinue: boolean;
-  error?: { code: string; message: string };
 }
 
 export interface SourceTabViewModel {
@@ -844,44 +817,6 @@ export function hasActualScopeEvidence(target: StatusScopedTarget): boolean {
     || extensions?.state === 'ready'
     || extensions?.state === 'drifted'
     || extensions?.state === 'conflict';
-}
-
-function dependencyAssignmentExplanation(
-  assignmentSource: DependencyAssignmentSource,
-  requiredBy: string[],
-): string {
-  const consumer = requiredBy[0];
-  return {
-    root: '当前插件位置',
-    default: '推荐使用当前项目',
-    existingWiderTarget: '复用健康的所有项目安装',
-    userOverride: '你选择的位置',
-    consumerPromotion: consumer
-      ? `因 ${consumer} 的位置而一并调整`
-      : '因上游依赖位置而一并调整',
-    platformRequirement: '平台只支持这个位置',
-  }[assignmentSource];
-}
-
-export function dependencyPlacementTargets(
-  plan: ReconcileOperationPlan,
-): DependencyPlacementTargetViewModel[] {
-  return plan.targets.filter((target) => target.relation === 'dependency').map((target) => ({
-    key: `${target.pluginId}\0${target.platform}`,
-    pluginId: target.pluginId,
-    displayName: target.pluginName,
-    platform: target.platform,
-    relation: target.depth === 1 ? 'direct' : 'transitive',
-    scope: target.resolvedScope,
-    minimumScope: target.minimumScope,
-    allowedScopes: [...target.allowedScopes],
-    locked: target.locked && target.lockReason !== 'dependencyScopeOverride',
-    requiredBy: [...target.requiredBy],
-    assignmentSource: target.assignmentSource,
-    explanation: dependencyAssignmentExplanation(target.assignmentSource, target.requiredBy),
-    affectsOtherProjects: target.affectsOtherProjects,
-    action: target.action,
-  }));
 }
 
 function dependencyPluginIdFromMessage(message: string): string | undefined {
@@ -1768,7 +1703,7 @@ function recoveryDiagnosticDetail(reason: RecoveryDiagnostic): { code: string; m
     ...(detail?.path ? [`Location: ${detail.path}`] : []),
     ...(detail?.configKey ? [`Config key: ${detail.configKey}`] : []),
     ...(detail?.fieldKeys?.length ? [`Config fields: ${detail.fieldKeys.join(', ')}`] : []),
-    ...inventoryRecoveryActions([reason]).flatMap((action) => action.kind === 'manual' ? [action.message] : []),
+    ...deriveRecoveryFrontier({ diagnostics: [reason] }).flatMap((action) => action.kind === 'manual' ? [action.message] : []),
   ].join('\n') };
 }
 

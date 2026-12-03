@@ -136,20 +136,19 @@ async function assertScopedPermissionPath(ctx: ReadContext, locator: PermissionL
 
 /** Check only this owner's declarations and the rules actually delivered at the last write. */
 export async function inspectHostPermissionDelivery(ctx: ReadContext, binding: DeploymentBinding, claims: PermissionClaim[],
-  grokAuthorization?: 'granted' | 'denied' | 'unknown'): Promise<{
-    content: 'unknown' | 'drifted'; diagnostic: Diagnostic;
-  } | undefined> {
+  grokAuthorization?: 'granted' | 'denied' | 'unknown'): Promise<
+    { content: 'satisfied' } | { content: 'unknown' | 'drifted'; diagnostic: Diagnostic } | undefined> {
   const { platform, scope } = binding;
   if (!isPermissionHost(platform) || platform === 'antigravity' && !supportsAntigravityGlobalPermissions(binding)) return;
   let destination: string | undefined;
   const finding = (content: 'unknown' | 'drifted', code: string, message: string, reasonCode = code) => ({ content,
-    diagnostic: { code, severity: 'warning' as const, message, subject: { pluginId: binding.plugin.pluginId, target: platform, scope: scope.kind },
+    diagnostic: { code, severity: 'warning' as const, message, subject: { pluginId: binding.plugin.pluginId, target: platform, scope: scope.kind, field: 'permissions' },
       detail: { reasonCode, ...(destination ? { path: destination } : {}) } } });
   try {
     const entry = binding.consumers[0]?.entry;
     const hostRoot = entry && entry.kind !== 'generic' ? entry.configRoot : undefined;
     destination = await scopedPermissionPath(ctx, platform, scope, hostRoot);
-    if (!destination) return finding('unknown', 'componentOutputUnconfirmed', 'The host permission configuration path could not be verified.');
+    if (!destination) return finding('unknown', 'componentOutputUnconfirmed', 'The host permission configuration path could not be verified.', 'permissionOwnershipDegraded');
     const { locator } = permissionComponent(binding, destination, await getInvocationPolicyPhysicalKey(ctx, binding));
     // Never open project configuration when the native client or saved trust disallows inspection.
     if (platform === 'grok' && scope.kind === 'project' && (grokAuthorization === 'denied' || grokAuthorization === 'unknown'
@@ -167,7 +166,7 @@ export async function inspectHostPermissionDelivery(ctx: ReadContext, binding: D
       return finding('unknown', 'permissionOwnershipDegraded', 'Host permission ownership could not be verified. Review the host configuration and sync again.');
     }
     if (identityDigest(claims) !== identityDigest(priorClaims ?? [])) {
-      return finding('drifted', 'platformContentDrift', 'The recorded host permission declarations differ from this plugin. Sync to apply them.');
+      return finding('drifted', 'platformContentDrift', 'The recorded host permission declarations differ from this plugin. Sync to apply them.', 'permissionInputDrift');
     }
     if (!snapshot.state || !priorClaims) return;
     const key = (resource: string) => platform === 'opencode' ? openCodePermissionResourceKey(resource, ctx.platform) : resource;
@@ -176,11 +175,12 @@ export async function inspectHostPermissionDelivery(ctx: ReadContext, binding: D
     const present = new Set(document.permissions.map(identityDigest));
     if (expected.some((rule) => platform === 'opencode' ? !openCodePermissionConfigured(rule, document.permissions, ctx.platform)
       : !present.has(identityDigest(rule)))) {
-      return finding('drifted', 'componentOutputMissing', 'A previously delivered host permission rule is missing or has been overridden. Sync to restore the rule.');
+      return finding('drifted', 'componentOutputMissing', 'A previously delivered host permission rule is missing or has been overridden. Sync to restore the rule.', 'permissionOutputMissing');
     }
+    return { content: 'satisfied' };
   } catch {
     ctx.signal?.throwIfAborted();
-    return finding('unknown', 'componentOutputUnconfirmed', 'The host permission configuration could not be verified.');
+    return finding('unknown', 'componentOutputUnconfirmed', 'The host permission configuration could not be verified.', 'permissionOwnershipDegraded');
   }
 }
 

@@ -91,7 +91,7 @@ describe('scoped demand and execution context', () => {
     expect(demand.preferences.state).toBe('absent');
     expect(await readIntentReferences(location)).toEqual(['team/demo']);
     const native = demandNativeProjection(demand);
-    expect(native).toEqual({ roots: [], dependencyScopeOverrides: [] });
+    expect(native).toEqual({ roots: [] });
     expect(native).not.toHaveProperty('schemaVersion');
     expect(native).not.toHaveProperty('kind');
   });
@@ -101,7 +101,7 @@ describe('scoped demand and execution context', () => {
     const location = { scope: 'user' as const, cwd: isolation.layout.fixtureCwd, env: isolation.env };
     const file = await resolveIntentPath(location);
     const bytes = JSON.stringify({ schemaVersion: 2, kind: 'aw-plugin-intents',
-      roots: [{ pluginId: 'team/demo', platforms: ['codex'] }], dependencyScopeOverrides: [] });
+      roots: [{ pluginId: 'team/demo', platforms: ['codex'] }] });
     await fs.outputFile(file, bytes);
     const demand = await readDemand(location);
     expect(demand.roots).toBeNull();

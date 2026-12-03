@@ -351,13 +351,13 @@ async function packageFixture(mode: 'static' | 'dynamic' = 'dynamic') {
     catalogLogicalIdentity: source.logicalIdentity, pluginId: 'team/demo' };
   const producer = { sourceId: source.sourceId, sourceIdentity: source.sourceIdentity, pluginName: 'demo' };
   const store = { ...producer, logicalIdentity: source.logicalIdentity, scope: 'user' as const, cwd, env };
-  const options = { plugin, scope: 'user' as const, cwd, env, cliVersion: '1.0.0' };
+  const options = { plugin, scope: 'user' as const, cwd, env, cliVersion: '1.0.0', sharedNativeApplyConfirmed: true };
   const sync = async () => {
     const candidate = await prepareManagedCommandPackage({ ...options, operation: { kind: 'explicit-sync' } });
     try { return await publishPreparedManagedCommandPackage({ ...options, candidate }); }
     finally { await candidate.cleanup(); }
   };
-  const installed = async () => (await readManagedCommandPackage(producer, env))!;
+  const installed = async (validateFiles = true) => (await readManagedCommandPackage(producer, env, { validateFiles }))!;
   const values = async (platform: 'codex' | 'claude') => {
     const current = await installed();
     return (await readManagedCommandRuntimeConfigSnapshot(current.resourceRoot, current.record, platform)).effectiveValues;
@@ -445,6 +445,22 @@ describe('existing command package apply', () => {
     expect((await applyPluginConfig({ ...f.options, expectedEvidence: reviewed.evidence })).apply.state).toBe('succeeded');
     expect(await f.values('claude')).toEqual({ runtime: 'claude-pending' });
     expect(await f.values('codex')).toEqual({ runtime: 'common-now' });
+  });
+
+  it('rejects revision drift when a reviewed command package needs no snapshot refresh', async () => {
+    const f = await packageFixture('static');
+    await f.sync();
+    const reviewed = await preparePluginConfigApply(f.options);
+    await disposePluginConfigApply(reviewed.plan);
+    const { resourceRoot } = await f.installed();
+    await fs.outputFile(path.join(resourceRoot, 'safe.mjs'), '// Changed after Review.\n');
+
+    const applied = await applyPluginConfig({ ...f.options, expectedEvidence: reviewed.evidence });
+    expect(applied).toMatchObject({ configWrite: 'notStarted',
+      apply: { state: 'unavailable', error: { code: 'operationReviewStale' } } });
+    expect((await f.installed(false)).resourceRoot).toBe(resourceRoot);
+    expect(await fs.readFile(path.join(resourceRoot, 'safe.mjs'), 'utf8')).toBe('// Changed after Review.\n');
+    expect((await readPluginConfigStore(f.store)).exists).toBe(false);
   });
 
   // Test Value Gate: Review binds approved config and route inputs. A stale review cannot rerender, publish or rewrite the Store.

@@ -4,6 +4,8 @@ import { cleanup, render } from 'ink-testing-library';
 import stringWidth from 'string-width';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { RecoveryTarget } from '../../src/recovery/receipt.js';
+import { countStatusRoots, countStatusTargets, projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
 import { ConsoleAppV4 } from '../../src/tui/console-app-v4.js';
 import { agentSettings } from '../helpers/tui-console-app-fixture.js';
 import { TuiController, type TuiStatusLoadResult } from '../../src/tui/controller.js';
@@ -134,16 +136,28 @@ describe('v8.4 page contracts', () => {
     expect(frame(instance, size)).toBe(before);
   });
 
-  it('shows all plugin facts when the remaining space fits its only action', async () => {
+  it('keeps the only action focused while revealing all narrow plugin facts', async () => {
     const loaded = data();
     const pluginId = `source${'x'.repeat(60)}/demo`;
     // A dependency observed only in the current scope can have just a diagnostic action.
     // A residual declared root now also needs a source/retirement and declaration action.
     const consumerId = 'official/consumer';
     const project = scopedProjectRoots([consumerId]);
-    project.observedTargets = [{ ...project.inventory![0]!.targetResults[0]!, pluginId,
-      providerScope: 'project', relation: 'dependency',
-      contributions: [{ root: consumerId, scope: 'project', path: [consumerId, pluginId] }] }];
+    const consumer = project.inventory![0]!.targetResults[0]!;
+    const dependency: RecoveryTarget = { ...consumer, pluginId, providerScope: 'project', relation: 'dependency',
+      contributions: [{ root: consumerId, scope: 'project', path: [consumerId, pluginId] }],
+    };
+    project.observedTargets = [dependency];
+    project.scopedObservations = [dependency];
+    const rootResult = projectRootTarget(consumer, [{
+      kind: 'bound', pluginId, providerScope: 'project', viaPath: [consumerId, pluginId],
+      assessment: projectRootTarget(dependency).own!,
+    }]);
+    project.statusReport = {
+      rootResults: [rootResult], rootSummaries: [], targetCounts: countStatusTargets([rootResult]),
+      rootCounts: countStatusRoots([rootResult]), allSatisfied: null, inSync: null,
+      requestComplete: false, diagnostics: [],
+    };
     loaded.scopedRecovery = { project: { ...project, dependencyOverviews: [{ pluginId: consumerId,
       summary: { directCount: 1, transitiveCount: 0, totalCount: 1, readyCount: 0, missingCount: 0, issueCount: 0 },
       dependencies: [{ pluginId, displayName: 'demo', relation: 'direct', depth: 1,
@@ -158,12 +172,20 @@ describe('v8.4 page contracts', () => {
     await tick();
     const initial = frame(instance, size);
     expect(initial).toContain('› 查看处理建议');
-    expect(initial).toContain('Claude Code');
-    expect(initial).toContain('未确认');
     expect(initial).not.toContain('上一页');
     expect(initial).not.toContain('翻信息');
     await input(instance, '\u001b[C');
     expect(frame(instance, size)).toBe(initial);
+    let seen = initial;
+    for (let index = 0; index < 12 && (!seen.includes('Claude Code') || !seen.includes('未确认')); index += 1) {
+      await input(instance, '\u001b[B');
+      const current = frame(instance, size);
+      expect(current).toContain('› 查看处理建议');
+      expect(current).not.toContain('上一页');
+      seen += current;
+    }
+    expect(seen).toContain('Claude Code');
+    expect(seen).toContain('未确认');
   });
 
   it.each([{ columns: 80, rows: 24 }, { columns: 60, rows: 18 }])(

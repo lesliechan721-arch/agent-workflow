@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it, vi } from 'vitest';
 
-import { executeRecovery, prepareRecovery } from '../../src/recovery/coordinator.js';
+import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { createScopeContext } from '../../src/intent/scope-context.js';
 import { runCli } from '../../src/index.js';
@@ -121,6 +121,9 @@ describe('Portable writer through real Catalog and renderer', () => {
     const input = { scope: 'user' as const, context: 'user' as const, cwd: context.callerCwd, env, cliVersion: '1.0.0', yes: true };
     await writeIntentFixture(input, { roots: [], targets: ['opencode', 'generic'] });
     await fs.ensureDir(path.dirname(context.generationRoot));
+    // Placement first observes the cold generation read-only. Rendezvous only the
+    // preparation readers that can publish this generation.
+    const preparations = vi.spyOn(await import('../../src/portable/recovery.js'), 'preparePortableRecovery');
     const lstat = fs.lstat.bind(fs);
     let coldReaders = 0;
     let release!: () => void;
@@ -130,7 +133,7 @@ describe('Portable writer through real Catalog and renderer', () => {
     const observe = vi.spyOn(fs, 'lstat').mockImplementation(async (candidate) => {
       try { return await lstat(candidate); }
       catch (error) {
-        if (String(candidate) === context.generationRoot && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (preparations.mock.calls.length && String(candidate) === context.generationRoot && (error as NodeJS.ErrnoException).code === 'ENOENT') {
           coldReaders++;
           if (coldReaders === 2) { clearTimeout(timeout); release(); }
           await rendezvous;
@@ -150,7 +153,7 @@ describe('Portable writer through real Catalog and renderer', () => {
         .toEqual(['generic:non-skill', 'generic:skill']);
       expect(await fs.readFile(path.join(context.targetHomes.home, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf8'))
         .toContain('Platform: generic Scope: user');
-    } finally { clearTimeout(timeout); release(); observe.mockRestore(); parallelism.mockRestore(); await context.dispose(); }
+    } finally { clearTimeout(timeout); release(); observe.mockRestore(); preparations.mockRestore(); parallelism.mockRestore(); await context.dispose(); }
   }, 30000);
 
   // Test Value Gate: generic overrides common config, while User and Project keep separate render contexts and output.
@@ -214,20 +217,27 @@ describe('Portable writer through real Catalog and renderer', () => {
     expect(baseline.value.data.allSatisfied, JSON.stringify(baseline.value)).toBe(true);
     await fs.remove(value.options.context.generationRoot);
     const unavailable = await status();
-    expect(unavailable.value.data.inventory[0].targetResults[0].content).toBe('unknown');
-    expect(unavailable.value.data.allSatisfied).toBeNull();
+    expect(unavailable.value).toMatchObject({ status: 'blocked', data: { allSatisfied: null, inSync: null,
+      targetCounts: { unit: 'target', unconfirmed: 1, blocked: 0 },
+      inventory: [{ targetResults: [{ summary: 'unconfirmed', own: {
+        alignment: { inputMatch: 'unverifiable', outputHealth: 'intact' },
+        deployments: [{ package: 'present', ownership: 'aw', integrity: 'intact' }],
+      } }] }],
+    } });
     const saved = await invoke(['plugin', 'config', 'set', value.options.selector, 'tone',
       '--value-json', '"second"', '--json']);
     expect(saved.exitCode).toBe(0);
     const stale = await status();
-    expect(stale.value.data.inventory[0].targetResults[0].content).toBe('drifted');
+    expect(stale.value.data.inventory[0].targetResults[0]).toMatchObject({
+      summary: 'update-available', own: { alignment: { inputMatch: 'outdated', outputHealth: 'intact' } },
+    });
     expect(stale.value.data.allSatisfied).toBe(false);
     expect(stale.value).toMatchObject({ status: 'success', diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'needs-preparation', subject: expect.objectContaining({ pluginId: 'local/portable', target: 'generic' }) })]) });
     expect(await fs.readFile(skill, 'utf8')).toBe(content);
     expect((await fs.stat(skill)).mtimeMs).toBe(before.mtimeMs);
     await fs.writeFile(path.join(output, '.agent-workflows-owner.json'), '{invalid owner');
     const unknown = await status();
-    expect(unknown.value.data.inventory[0].targetResults[0].content).toBe('unknown');
+    expect(unknown.value.data.inventory[0].targetResults[0].own.alignment.outputHealth).toBe('unverifiable');
     expect(unknown.value.data.allSatisfied).toBeNull();
     expect(await fs.readFile(value.renderLog, 'utf8')).toBe(rendered);
     expect(await fs.pathExists(value.options.context.generationRoot)).toBe(false);

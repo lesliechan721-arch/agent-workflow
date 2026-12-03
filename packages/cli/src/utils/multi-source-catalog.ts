@@ -1,3 +1,4 @@
+import { CATALOG_SOURCE_ID_PATTERN } from './catalog-source-id.js';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,6 @@ import type {
   PluginMeta,
 } from '../types.js';
 import {
-  CATALOG_SOURCE_ID_PATTERN,
   readCatalogSourcesConfigSnapshot,
   type CatalogSourcesConfigSnapshot,
 } from './catalog-sources.js';

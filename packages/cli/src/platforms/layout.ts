@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { platformPlacementPolicy } from '../lifecycle/platform-policy.js';
 import { getGrokPermissionConfigPath } from './grok-permission-config.js';
 import { getAntigravityGlobalPermissionPath } from './antigravity-permissions.js';
 import { isPermissionHost, type PermissionHost } from './host-permission-policy.js';
@@ -11,9 +12,8 @@ import { resolvePlatformConfigRoot, selectNativeProduct } from './discovery.js';
 import type { ComponentKind, DeploymentBinding, InstallRoute, NativeIdentity, PhysicalIdentity, PluginIdentity, ReadContext, RenderUnit, Resolution, ResolveRequest, ScopeRef } from './contracts.js';
 
 const ALL_KINDS: ComponentKind[] = ['skill', 'mcp', 'agent', 'hook', 'instruction'];
-const SHARED_USER_PACKAGES = new Set<DeploymentBinding['platform']>(['codex', 'claude', 'copilot']);
 export function hasSharedUserPackage(platform: DeploymentBinding['platform']): boolean {
-  return SHARED_USER_PACKAGES.has(platform);
+  return platformPlacementPolicy(platform).packageLayout === 'shared-user-package';
 }
 export function getNativePackageName(plugin: PluginIdentity): string {
   const name = plugin.pluginId.split('/').at(-1)!;
@@ -28,6 +28,7 @@ export function isAntigravityProjectDirectory(binding: DeploymentBinding): boole
 }
 export interface DeploymentLayout {
   physicalIdentity: PhysicalIdentity;
+  supplementIdentity?: PhysicalIdentity;
   packageRoot: string;
   activationPath: string;
   supplementRoot: string | null;
@@ -167,7 +168,11 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
   }
   // Keep the declared Project path. A symlink introduced in the plugin slot
   // is a collision for the directory owner reader.
-  if (!isAntigravityProjectDirectory(binding)) {
+  if (binding.route === 'generic-skills') {
+    // All three fields identify the very same Skill directory.
+    namespaceRoot = scope.kind === 'user' ? hostRoot : await canonicalNamespaceRoot(namespaceRoot);
+    packageRoot = activationPath = namespaceRoot;
+  } else if (!isAntigravityProjectDirectory(binding)) {
     namespaceRoot = await canonicalNamespaceRoot(namespaceRoot);
     packageRoot = await canonicalizePathThroughExistingAncestor(packageRoot);
     activationPath = await canonicalizePathThroughExistingAncestor(activationPath);
@@ -177,14 +182,16 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
   const physicalKey = getPhysicalKey(physicalIdentity);
   const renderUnits: RenderUnit[] = [{ id: identityDigest({ physicalKey, output: binding.platform === 'generic' ? 'generic' : 'package' }), physicalKey,
     renderScope, output: binding.platform === 'generic' ? 'generic' : 'package', kinds, consumers: binding.consumers }];
+  let supplementIdentity: PhysicalIdentity | undefined;
   if (supplementRoot) {
     supplementRoot = await canonicalNamespaceRoot(supplementRoot);
     const supplementKinds: ComponentKind[] = binding.platform === 'codex' ? ['agent'] : ['instruction'];
-    const supplementKey = getPhysicalKey({ ...physicalIdentity, namespaceRoot: supplementRoot, resourceKey: `${resourceKey}:${supplementKinds[0]}` });
+    supplementIdentity = { ...physicalIdentity, namespaceRoot: supplementRoot, resourceKey: `${resourceKey}:${supplementKinds[0]}` };
+    const supplementKey = getPhysicalKey(supplementIdentity);
     renderUnits.push({ id: identityDigest({ physicalKey: supplementKey, output: 'supplement' }), physicalKey: supplementKey,
       renderScope: scope, output: 'supplement', kinds: supplementKinds, consumers: binding.consumers });
   }
-  return { physicalIdentity, packageRoot, activationPath, supplementRoot, renderUnits, marketplaceRoot, marketplaceName,
+  return { physicalIdentity, supplementIdentity, packageRoot, activationPath, supplementRoot, renderUnits, marketplaceRoot, marketplaceName,
     nativeIdentity: { route: binding.route, packageId: pluginName, ...(marketplaceName ? { registrationId: `${pluginName}@${marketplaceName}` } : {}), sourceLocation: packageRoot } };
 }
 export async function resolveDeployments(ctx: ReadContext, request: ResolveRequest): Promise<Resolution> {

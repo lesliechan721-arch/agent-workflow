@@ -870,7 +870,7 @@ describe('pack smoke', () => {
     const capabilities = await execAw(['self', 'describe', '--json'], {
       cwd: tempRoot, env: externalAuthoringEnv,
     });
-    expect(readCommandResult(capabilities.stdout, 'self.describe').data.capabilities).toContain('aw.plugin-recovery.v2');
+    expect(readCommandResult(capabilities.stdout, 'self.describe').data.capabilities).toContain('aw.plugin-recovery.v3');
     for (const recoveryCommand of [
       ['plugin', 'install', '--help'], ['plugin', 'status', '--help'], ['target', 'set', '--help'],
     ]) {
@@ -1017,18 +1017,25 @@ describe('pack smoke', () => {
     expect(projectInstallBeforeTrust.receipt, projectInstallBeforeTrust.diagnostic).toMatchObject({
       status: 'partial',
       data: {
+        schemaVersion: 3,
         request: { scope: 'project', targets: ['codex'], targetOrigin: 'preference' },
         requirements: { state: 'valid', roots: [`${developmentSourceId}/packed-build`] },
         changes: { requirements: 'changed' },
-        targetResults: expect.arrayContaining([expect.objectContaining({
+        nodeResults: expect.arrayContaining([expect.objectContaining({
           pluginId: `${developmentSourceId}/packed-build`,
           target: 'codex',
           delivery: { kind: 'native', platform: 'codex' },
-          observation: 'unknown',
+        })]),
+        rootResults: expect.arrayContaining([expect.objectContaining({
+          pluginId: `${developmentSourceId}/packed-build`, target: 'codex', requirementScope: 'project',
+          summary: 'action-required', satisfaction: 'pending',
+          own: expect.objectContaining({ alignment: expect.objectContaining({
+            outputHealth: 'intact', activationHealth: 'disabled',
+          }) }),
         })]),
       },
     });
-    const codexBeforeTrust = projectInstallBeforeTrust.receipt.data.targetResults.find((target: { target: string }) => target.target === 'codex');
+    const codexBeforeTrust = projectInstallBeforeTrust.receipt.data.nodeResults.find((target: { target: string }) => target.target === 'codex');
     const nativeBeforeTrust = await readNativeState();
     const installedNativeEntry = Object.entries(nativeBeforeTrust.plugins);
     expect(installedNativeEntry, projectInstallBeforeTrust.diagnostic).toHaveLength(1);
@@ -1072,19 +1079,23 @@ describe('pack smoke', () => {
     expect(externalInstall.receipt, externalInstall.diagnostic).toMatchObject({
       status: 'partial',
       data: {
+        schemaVersion: 3,
         request: { scope: 'project', targets: expect.arrayContaining(['codex', 'claude']), targetOrigin: 'preference' },
         requirements: { state: 'valid', roots: [`${developmentSourceId}/packed-build`] },
         changes: { requirements: 'none' },
-        targetResults: expect.arrayContaining([
+        nodeResults: expect.arrayContaining([
           expect.objectContaining({
             pluginId: `${developmentSourceId}/packed-build`, target: 'codex',
-            delivery: { kind: 'native', platform: 'codex' }, observation: 'verified',
+            delivery: { kind: 'native', platform: 'codex' },
+            postAssessment: expect.objectContaining({ alignment: expect.objectContaining({
+              outputHealth: 'intact', activationHealth: 'active',
+            }) }),
           }),
           expect.objectContaining({
             pluginId: `${developmentSourceId}/packed-build`, target: 'claude',
-            delivery: { kind: 'native', platform: 'claude' }, observation: 'unknown',
+            delivery: { kind: 'native', platform: 'claude' },
             // The fixture meets the interface minimum, but cannot supply the marketplace inventory protocol.
-            execution: 'not-run', blockerCodes: ['deploymentOwnershipUnconfirmed'],
+            execution: 'not-run', postAssessment: null, blockerCodes: ['deploymentOwnershipUnconfirmed'],
             deploymentPlans: expect.arrayContaining([expect.objectContaining({ effects: [],
               expected: expect.objectContaining({
                 components: expect.arrayContaining([expect.objectContaining({ id: 'skill:packed-native', kind: 'skill' })]), unmet: [],
@@ -1094,7 +1105,7 @@ describe('pack smoke', () => {
         ]),
       },
     });
-    expect(externalInstall.receipt.data.targetResults.find((target: { target: string }) => target.target === 'claude'))
+    expect(externalInstall.receipt.data.nodeResults.find((target: { target: string }) => target.target === 'claude'))
       .not.toHaveProperty('deploymentReceipts');
     const projectCodexConfig = await fs.readFile(path.join(standaloneWorkspace, '.codex', 'config.toml'), 'utf8');
     expect(projectCodexConfig).toContain(`[plugins.${JSON.stringify(nativePluginId)}]`);
@@ -1257,7 +1268,8 @@ describe('pack smoke', () => {
     ], { cwd: tempRoot, env: packedConsumerEnv });
     expect(readCommandResult(consumedIntent.stdout, 'plugin.install')).toMatchObject({
       status: 'success',
-      data: { request: { scope: 'user', mode: 'requirements-only' }, requirements: { roots: ['packed/packed-build'] }, targetResults: [] },
+      data: { schemaVersion: 3, request: { scope: 'user', mode: 'requirements-only' },
+        requirements: { roots: ['packed/packed-build'] }, nodeResults: [], rootResults: [] },
     });
     expect(await fs.readFile(projectIntentPath, 'utf8')).toBe(projectIntentBeforeUserRecovery);
     let consumedStatusStdout = '';
@@ -1279,11 +1291,15 @@ describe('pack smoke', () => {
     expect(consumedStatusReceipt).toMatchObject({
       status: 'success',
       data: {
-        context: 'user', requirements: { state: 'valid' },
+        schemaVersion: 3, context: 'user', requirements: { state: 'valid' },
         inventory: expect.arrayContaining([expect.objectContaining({ pluginId: 'packed/packed-build' })]),
       },
     });
-    expect(consumedStatusReceipt.data).toMatchObject({ counts: { blocked: 0, pending: 1, unconfirmed: 0, ready: 0 } });
+    const missingCounts = { blocked: 0, notInstalled: 1, unconfirmed: 0, ready: 0, updateAvailable: 0,
+      actionRequired: 0, damaged: 0, notApplicable: 0 };
+    expect(consumedStatusReceipt.data).toMatchObject({
+      targetCounts: { unit: 'target', ...missingCounts }, rootCounts: { unit: 'root', ...missingCounts },
+    });
     expect(consumedStatusReceipt.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: 'platformPackageMissing', severity: 'warning' }),
       expect.objectContaining({ code: 'nativeRegistrationMissing', severity: 'warning' }),
@@ -1450,12 +1466,18 @@ describe('pack smoke', () => {
     expect(readCommandResult(portableInstall.stdout, 'plugin.install')).toMatchObject({
       status: 'success',
       data: {
+        schemaVersion: 3,
         request: { scope: 'project', targets: ['generic'], targetOrigin: 'preference' },
         requirements: { state: 'valid', roots: ['local/portable-pack'] },
-        targetResults: expect.arrayContaining([expect.objectContaining({
+        nodeResults: expect.arrayContaining([expect.objectContaining({
           pluginId: 'local/portable-pack', target: 'generic', scope: 'project',
           delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' },
-          observation: 'verified',
+        })]),
+        rootResults: expect.arrayContaining([expect.objectContaining({
+          pluginId: 'local/portable-pack', target: 'generic', requirementScope: 'project', summary: 'ready',
+          own: expect.objectContaining({ deployments: expect.arrayContaining([expect.objectContaining({
+            installedComponents: expect.arrayContaining([expect.objectContaining({ id: 'skill:packed-portable', presence: 'present' })]),
+          })]) }),
         })]),
       },
     });

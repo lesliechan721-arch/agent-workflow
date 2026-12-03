@@ -1,69 +1,44 @@
-import type { PublicTargetResult, PublicDeploymentObservation, PublicDeploymentResult } from '../../commands/public-lifecycle-result.js';
-import type { ConfigApplyTargetResult } from '../../types.js';
-import type { CommandResult, PublicCommandProducerResult } from '../public-result.js';
+import type { LifecycleNodeResult, PublicDeploymentExclusion, PublicDeploymentObservation, PublicDeploymentResult } from '../../commands/public-lifecycle-result.js';
+import type { ProviderAssessment, RootTargetStatus } from '../../lifecycle/status-evaluator.js';
+import type { Scope } from '../../types.js';
+import type { PublicCommandProducerResult } from '../public-result.js';
 import type { ComponentUnmet } from '@lesliechan721/aw-plugin-core/manifest';
-import { componentGapFeatures, componentGapOutcome, hasComponentDeliveryNotice, isInstallationAdvisory,
-  safeComponentIdentity, type ComponentDelivery } from '../component-delivery.js';
+import { componentGapFeatures, componentGapOutcome, safeComponentIdentity } from '../component-delivery.js';
 import { describeNativeToolClosure, type NativeToolChange } from '../../utils/native-tool-review.js';
 import { renderShellCommand } from '../equivalent-command.js';
 import type { CellValue, DocumentSection, ListItem } from './document.js';
 import type { RenderOptions } from './style.js';
 
-const targetContentLabels: Record<PublicTargetResult['content'], CellValue> = {
-  absent: { text: '• Missing', tone: 'warning' },
-  satisfied: { text: '✓ Ready', tone: 'success' },
-  drifted: { text: '• Needs sync', tone: 'warning' },
-  conflict: { text: '× Conflict', tone: 'error' },
-  unknown: { text: '? Unconfirmed', tone: 'warning' },
+const rootSummaryLabels: Record<RootTargetStatus['summary'], CellValue> = {
+  ready: { text: '✓ Ready', tone: 'success' },
+  'update-available': { text: '• Update available', tone: 'warning' },
+  'dependency-update-needed': { text: '• Dependency update needed', tone: 'warning' },
+  'not-installed': { text: '• Not installed', tone: 'warning' },
+  'action-required': { text: '• Action required', tone: 'warning' },
+  damaged: { text: '× Damaged', tone: 'error' },
+  blocked: { text: '× Blocked', tone: 'error' },
+  unconfirmed: { text: '? Unconfirmed', tone: 'warning' },
+  excluded: { text: '· Excluded', tone: 'muted' },
+  unsupported: { text: '· Unsupported', tone: 'muted' },
 };
 
-function matchesTarget(result: CommandResult<object>, row: Pick<PublicTargetResult, 'pluginId' | 'target' | 'scope'>, predicate: (code: string) => boolean): boolean {
-  return result.diagnostics.some(({ code, subject, severity }) => severity === 'warning' && predicate(code)
-    && subject?.pluginId === row.pluginId && subject.target === row.target && subject.scope === row.scope);
+const executionLabels: Record<LifecycleNodeResult['execution'], CellValue> = {
+  'not-run': { text: '· not-run', tone: 'muted' },
+  'no-op': { text: '· no-op', tone: 'muted' },
+  applied: { text: '✓ Applied', tone: 'success' },
+  partial: { text: '! Partial', tone: 'warning' },
+  failed: { text: '× Failed', tone: 'error' },
+};
+
+function installedIds(assessment?: ProviderAssessment | null): string[] {
+  return [...new Set(assessment?.deployments.flatMap(({ installedComponents }) => installedComponents.map(({ id }) => id)))];
 }
 
-function contentLabel(result: CommandResult<object>, row: PublicTargetResult): CellValue {
-  if (row.content === 'drifted' && matchesTarget(result, row, (code) => code === 'nativeActivationDisabled')) return { text: '○ Disabled', tone: 'warning' };
-  if (row.satisfaction === 'not-applicable' && !['failed', 'partial'].includes(row.execution) && !row.blockerCodes?.length) return targetContentLabels.satisfied;
-  if (row.content === 'satisfied' && (hasComponentDeliveryNotice(row) || matchesTarget(result, row, isInstallationAdvisory))
-      && !['failed', 'partial'].includes(row.execution) && !row.blockerCodes?.length && row.satisfaction !== 'not-applicable') {
-    return { text: '! Installed with notices', tone: 'warning' };
-  }
-  if (row.content !== 'conflict' && row.satisfaction === 'excluded') return { text: '· Excluded', tone: 'muted' };
-  if (row.content !== 'conflict' && row.satisfaction === 'unsupported') return { text: '· Unsupported', tone: 'muted' };
-  return targetContentLabels[row.content];
-}
-
-function executionLabel(result: CommandResult<object>, row: PublicTargetResult): CellValue {
-  const content = contentLabel(result, row);
-  switch (row.execution) {
-    case 'failed': return { text: '× Failed', tone: 'error', suffix: { text: ' (' + (typeof content === 'string' ? content : content.text.replace(/^[^ ]+ /u, '')) + ')' } };
-    case 'partial': return { text: '! Partial', tone: 'warning', suffix: { text: ' (' + (typeof content === 'string' ? content : content.text.replace(/^[^ ]+ /u, '')) + ')' } };
-    case 'not-run': return { text: '· not-run', tone: 'muted', suffix: { text: ' (' + (typeof content === 'string' ? content : content.text.replace(/^[^ ]+ /u, '')) + ')' } };
-    case 'no-op': return { text: '· no-op', tone: 'muted', suffix: { text: ' (' + (typeof content === 'string' ? content : content.text.replace(/^[^ ]+ /u, '')) + ')' } };
-    case 'applied': return (actionLabel(result, row) === 'remove' && row.content === 'absent') ? { text: '✓ Removed', tone: 'success' } : content;
-    default: return content;
-  }
-}
-
-function componentsLabel(delivery: ComponentDelivery): string {
-  if (delivery.satisfaction === 'not-applicable') return 'No applicable components';
-  if (delivery.satisfaction === 'inherited-user') return 'Inherited User components';
-  const count = delivery.installedComponentCount;
-  const gaps = new Map<string, ReturnType<typeof componentGapOutcome>>();
-  for (const gap of delivery.componentGaps ?? []) {
-    const key = JSON.stringify([gap.providerPluginId, gap.agent, gap.renderScope, gap.componentId ?? gap.id]);
-    const outcome = componentGapOutcome(gap, delivery.installedComponentIds);
-    if (!gaps.has(key) || outcome === 'unmet') gaps.set(key, outcome);
-  }
-  const outcomes = [...gaps.values()];
-  return [
-    ...(count === undefined ? [] : [`${count} installed`]),
-    ...(['skipped', 'limited', 'unmet'] as const).flatMap((outcome) => {
-      const total = outcomes.filter((value) => value === outcome).length;
-      return total ? [`${total} ${outcome}`] : [];
-    }),
-  ].join(', ') || '-';
+function componentsLabel(assessment?: ProviderAssessment | null): string {
+  if (!assessment) return '-';
+  if (assessment.alignment.intentionallyEmpty || assessment.alignment.capabilityOnlyEmpty) return 'No applicable components';
+  const count = installedIds(assessment).length;
+  return count ? `${count} installed` : '-';
 }
 
 function gapText(gap: ComponentUnmet, installedIds?: readonly string[], position?: string): string {
@@ -72,25 +47,21 @@ function gapText(gap: ComponentUnmet, installedIds?: readonly string[], position
   return `${label}${position ? ` (${position}):` : ''} ${safeComponentIdentity(gap.componentId ?? gap.id)}: ${details}`;
 }
 
-function componentDetails(delivery: ComponentDelivery): string[] {
-  return [
-    ...(delivery.installedComponentCount !== undefined ? [`Installed components: ${delivery.installedComponentCount}`] : []),
-    ...(delivery.installedComponentIds?.length ? [`Installed: ${delivery.installedComponentIds.map(safeComponentIdentity).join(', ')}`] : []),
-    ...(delivery.componentGaps ?? []).map((gap) => gapText(gap, delivery.installedComponentIds, `${gap.providerPluginId} / ${gap.agent} / ${gap.renderScope}`)),
-  ];
-}
-
-function componentGapSections(rows: readonly ComponentDelivery[]): DocumentSection[] {
+function componentGapSections(rows: readonly { gaps?: ProviderAssessment['alignment']['componentGaps']; ids: readonly string[] }[]): DocumentSection[] {
   const gaps = new Map<string, ListItem>();
-  for (const row of rows) for (const gap of row.componentGaps ?? []) {
-    const outcome = componentGapOutcome(gap, row.installedComponentIds);
-    const text = `${gap.providerPluginId} · ${gap.agent}/${gap.renderScope}: ${safeComponentIdentity(gap.componentId ?? gap.id)} (${outcome}: ${safeComponentIdentity(gap.reasonCode)})`;
+  for (const row of rows) for (const gap of row.gaps ?? []) {
+    const outcome = componentGapOutcome(gap, row.ids);
+    const identity = `${gap.providerPluginId} · ${gap.agent}/${gap.renderScope}`;
+    const text = `${identity}: ${safeComponentIdentity(gap.componentId ?? gap.id)} (${outcome}: ${safeComponentIdentity(gap.reasonCode)})`;
     gaps.set(text, { marker: { text: '!', tone: 'warning' }, text });
   }
   return gaps.size ? [{ title: 'Component Gaps', blocks: [{ kind: 'list', items: [...gaps.values()] }] }] : [];
 }
 
-function exclusionSections(rows: readonly PublicTargetResult[]): DocumentSection[] {
+type DeploymentExclusionRow = { pluginId: string; target: string; scope: Scope;
+  deploymentExclusions?: readonly PublicDeploymentExclusion[] };
+
+function exclusionSections(rows: readonly DeploymentExclusionRow[]): DocumentSection[] {
   const groups = new Map<string, { targets: Set<string>; recovery: Set<string> }>();
   for (const row of rows) for (const excluded of row.deploymentExclusions ?? []) {
     const key = `${excluded.platform} ${excluded.product?.product ?? 'product'} ${excluded.product?.version ?? 'unknown'} — ${excluded.reasonCode}`;
@@ -123,6 +94,10 @@ function observationDetails(deployment: PublicDeploymentObservation | PublicDepl
   if (after.scopeRegistration) lines.push(`Native registration in requested scope: ${after.scopeRegistration}`);
   if (after.scopeActivation) lines.push(`Native activation in requested scope: ${after.scopeActivation}`);
   if (after.workspaceOpen) lines.push(`Workspace open: ${after.workspaceOpen}`);
+  if (after.grokScopeAuthorization) lines.push(`Grok scope authorization: ${after.grokScopeAuthorization}`);
+  if (after.copilotRegistration) lines.push(`Copilot registration · marketplace ${after.copilotRegistration.marketplace} · source ${after.copilotRegistration.source}`);
+  if (after.antigravityLegacyProjectPackage) lines.push(`Antigravity legacy Project package: ${after.antigravityLegacyProjectPackage.state}`);
+  if (after.claudeRegistrations?.managed) lines.push('Claude registration: managed');
   if (after.configuration) {
     lines.push(`Local configuration supplement: scope=${after.configuration.scope}; activation-entry=${after.configuration.activation}; not native effective state`);
     if (after.configuration.marketplace) lines.push(`  Marketplace: ${after.configuration.marketplace}`);
@@ -135,57 +110,121 @@ function observationDetails(deployment: PublicDeploymentObservation | PublicDepl
   return lines;
 }
 
-function targetDetails(row: PublicTargetResult): string[] {
-  const lines: string[] = [];
-  for (const excluded of row.deploymentExclusions ?? []) lines.push(
-    `${excluded.product?.product ?? 'product'}: version ${excluded.product?.version ?? 'unknown'}; not-run; ${excluded.reasonCode}`,
-    ...excluded.recoveryActions.map((action) => `  Recovery: ${action}`),
-  );
-  lines.push(...componentDetails(row));
-  if (!row.deploymentReceipts?.length) for (const observation of row.deploymentObservations ?? []) lines.push(...observationDetails(observation));
-  for (const plan of row.deploymentPlans ?? []) {
-    lines.push(...plan.products.map((product) => `${product.product}: version ${product.version ?? 'unknown'}; ${product.availability}`),
-      ...plan.expected.components.map((component) => `  Planned component ${safeComponentIdentity(component.id)}: ${component.kind}`),
-      ...plan.expected.unmet.map((gap) => `  ${gapText(gap, plan.expected.components.map(({ id }) => id))}`),
-      ...plan.expected.omitted.map((component) => `  Omitted component ${safeComponentIdentity(component.id)}: ${component.reason}`),
-      ...plan.effects.map((effect) => `Planned effect ${effect.kind}: ${effect.componentIds.map(safeComponentIdentity).join(', ')}${effect.destructive ? '; destructive' : ''}`),
-    );
-    if (plan.sharedReferences !== 'none' || plan.products.length > 1) lines.push(`Shared impact: ${plan.sharedReferences}; ${plan.products.length} product faces`);
+function assessmentLabel(assessment: ProviderAssessment): string {
+  const { inputMatch, outputHealth, activationHealth, permissionHealth } = assessment.alignment;
+  return [
+    inputMatch === 'outdated' ? 'outdated inputs' : undefined,
+    outputHealth,
+    activationHealth !== 'not-applicable' && activationHealth !== 'unverifiable' ? activationHealth : undefined,
+    permissionHealth !== 'not-applicable' && permissionHealth !== 'aligned' ? `permissions ${permissionHealth}` : undefined,
+  ].filter(Boolean).join(', ');
+}
+
+export function assessmentDetails(assessment: ProviderAssessment): string[] {
+  const { alignment, deployments, expectedVersion } = assessment;
+  const lines = [`Alignment · input ${alignment.inputMatch}, output ${alignment.outputHealth}, activation ${alignment.activationHealth}, permissions ${alignment.permissionHealth}`];
+  if (expectedVersion) lines.push(`Expected version ${expectedVersion}`);
+  lines.push(...exclusionDetails(assessment.exclusions));
+  if (alignment.intentionallyEmpty || alignment.capabilityOnlyEmpty) lines.push('No applicable components');
+  const ids = installedIds(assessment);
+  if (ids.length || alignment.intentionallyEmpty || alignment.capabilityOnlyEmpty) lines.push(`Installed components: ${ids.length}`);
+  if (ids.length) lines.push(`Installed: ${ids.map(safeComponentIdentity).join(', ')}`);
+  for (const gap of alignment.componentGaps) lines.push(gapText(gap, ids, `${gap.providerPluginId} / ${gap.agent} / ${gap.renderScope}`));
+  for (const deployment of deployments) {
+    lines.push(`Deployment ${deployment.renderScope} · ${deployment.route} · ${deployment.observationStatus} · ownership ${deployment.ownership} · integrity ${deployment.integrity}`);
+    if (deployment.installedVersion) lines.push(`Installed version ${deployment.installedVersion}`);
+    if (deployment.nativeCopy) lines.push(`Native copy · ${deployment.nativeCopy.presence} · ${deployment.nativeCopy.integrity}`);
+    for (const supplement of deployment.supplements ?? []) lines.push(`${supplement.kind} supplement in ${supplement.scope} · ${supplement.presence} · ${supplement.integrity}`);
+    lines.push(...observationDetails(deployment.platformObservation));
   }
-  for (const receipt of row.deploymentReceipts ?? []) lines.push(...observationDetails(receipt, row.installedComponentIds));
-  if (row.blockerCodes?.length) lines.push(`Blockers: ${row.blockerCodes.join(', ')}`);
   return lines;
 }
 
-function actionLabel(result: CommandResult<object>, row: PublicTargetResult): string {
-  const effects = (row.deploymentPlans ?? []).flatMap(({ effects }) => effects);
-  if (effects.length && effects.every(({ kind }) => ['deactivate', 'unregister', 'remove-owned', 'remove-marketplace-entry'].includes(kind))) return 'remove';
-  return result.command === 'plugin.remove' ? 'remove' : result.command === 'plugin.install' ? 'install' : 'sync';
+function exclusionDetails(exclusions: readonly PublicDeploymentExclusion[] = []): string[] {
+  return exclusions.flatMap((excluded) => [`${excluded.product?.product ?? 'product'}: version ${excluded.product?.version ?? 'unknown'}; not-run; ${excluded.reasonCode}`,
+    ...excluded.recoveryActions.map((action) => `  Recovery: ${action}`)]);
 }
 
-export function targetSections(result: CommandResult<object>, rows: readonly PublicTargetResult[], options: RenderOptions, kind: 'status' | 'lifecycle'): DocumentSection[] {
+function planDetails(plan: NonNullable<LifecycleNodeResult['deploymentPlans']>[number]): string[] {
+  const listed = plan.expected.components.map(({ id }) => id);
+  return [
+    ...plan.products.map((product) => `${product.product}: version ${product.version ?? 'unknown'}; ${product.availability}`),
+    ...plan.expected.components.map((component) => `  Planned component ${safeComponentIdentity(component.id)}: ${component.kind}`),
+    ...plan.expected.unmet.map((gap) => `  ${gapText(gap, listed)}`),
+    ...plan.expected.omitted.map((component) => `  Omitted component ${safeComponentIdentity(component.id)}: ${component.reason}`),
+    ...plan.effects.map((effect) => `Planned effect ${effect.kind}: ${effect.componentIds.map(safeComponentIdentity).join(', ')}${effect.destructive ? '; destructive' : ''}`),
+    ...(plan.sharedReferences !== 'none' || plan.products.length > 1 ? [`Shared impact: ${plan.sharedReferences}; ${plan.products.length} product faces`] : []),
+  ];
+}
+
+export function rootResultSections(rows: readonly RootTargetStatus[], options: RenderOptions, kind: 'status' | 'receipt'): DocumentSection[] {
   if (!rows.length) return [];
-  const columns = [{ key: 'plugin' }, { key: 'target' }, { key: 'scope' },
-    ...(kind === 'lifecycle' ? [{ key: 'action' }, { key: 'result' }] : [{ key: 'status' }]), { key: 'components' }];
-  const sections: DocumentSection[] = [{ blocks: [{ kind: 'table', columns, rows: rows.map((row) => ({
-    plugin: row.pluginId, target: row.target ?? '-', scope: row.scope,
-    ...(kind === 'lifecycle' ? { action: actionLabel(result, row), result: executionLabel(result, row) } : { status: contentLabel(result, row) }),
-    components: componentsLabel(row),
-  })) }] }];
-  sections.push(...exclusionSections(rows), ...componentGapSections(rows));
+  const sections: DocumentSection[] = [{ title: 'Requirements', blocks: [{ kind: 'table',
+    columns: [{ key: 'plugin' }, { key: 'target' }, { key: 'scope' }, { key: 'status' }, { key: 'components' }],
+    rows: rows.map(({ pluginId, target, requirementScope, summary, own }) => ({ plugin: pluginId, target,
+      scope: kind === 'status' && own && own.physicalScope !== requirementScope
+        ? `${requirementScope} (provider ${own.physicalScope})` : requirementScope,
+      status: summary === 'action-required' && own?.alignment.activationHealth === 'disabled'
+        ? { text: '○ Disabled', tone: 'warning' } : rootSummaryLabels[summary], components: componentsLabel(own) })),
+  }] }];
+  if (kind === 'status') {
+    const assessments = new Map(rows.flatMap(({ own, dependencies, surplusCopies }) => [...(own ? [own] : []),
+      ...dependencies.flatMap((dependency) => dependency.kind === 'bound' ? [dependency.assessment] : []),
+      ...(surplusCopies ?? []),
+    ]).map((assessment) => [assessment.key, assessment]));
+    sections.push(...exclusionSections([...assessments.values()].map((assessment) => ({ pluginId: assessment.pluginId,
+      target: assessment.target, scope: assessment.physicalScope, deploymentExclusions: assessment.exclusions }))),
+    ...componentGapSections([...assessments.values()].map((assessment) => ({ gaps: assessment.alignment.componentGaps, ids: installedIds(assessment) }))));
+  }
   if (options.verbose) {
-    const items = rows.flatMap((row) => {
-      const sublines = targetDetails(row);
-      return sublines.length ? [{ marker: '•', text: `${row.pluginId} · ${row.target}/${row.scope}`, sublines }] : [];
-    });
-    if (items.length) sections.push({ title: 'Target Details', blocks: [{ kind: 'list', items }] });
+    const items = rows.map((row) => ({ marker: '•', text: `${row.pluginId} · ${row.target}/${row.requirementScope}`,
+      sublines: [...(row.blockerCodes.length ? [`Blockers: ${row.blockerCodes.join(', ')}`] : []),
+        ...(row.own ? assessmentDetails(row.own) : []),
+        ...(kind === 'status' ? row.contributions?.map(({ scope, path }) => `Required in ${scope} via ${path.join(' → ')}`) ?? [] : []),
+        ...row.dependencies.flatMap((dependency) => dependency.kind === 'bound'
+          ? [`Dependency ${dependency.pluginId} in ${dependency.providerScope} via ${dependency.viaPath.join(' → ')} · ${assessmentLabel(dependency.assessment)}`,
+            ...assessmentDetails(dependency.assessment).map((line) => `  ${line}`)]
+          : [`Dependency ${dependency.pluginId} via ${dependency.viaPath.join(' → ')} · ${dependency.reasonCode}`]),
+        ...(row.surplusCopies ?? []).flatMap((assessment) => [`Surplus ${assessment.pluginId} in ${assessment.physicalScope}`, ...assessmentDetails(assessment)]),
+      ],
+    }));
+    if (items.some(({ sublines }) => sublines.length)) sections.push({ title: 'Target Details', blocks: [{ kind: 'list', items }] });
   }
   return sections;
 }
 
-// The hint belongs to the result document, not each target table.
-export function targetDetailsTip(rows: readonly PublicTargetResult[], options: RenderOptions): DocumentSection[] {
-  return !options.verbose && rows.some((row) => row.deploymentReceipts?.length || row.deploymentObservations?.length || row.deploymentPlans?.length || row.deploymentExclusions?.length || row.installedComponentIds?.length)
+export function nodeResultSections(rows: readonly LifecycleNodeResult[], options: RenderOptions,
+  title = 'Execution Results'): DocumentSection[] {
+  if (!rows.length) return [];
+  const sections: DocumentSection[] = [{ title, blocks: [{ kind: 'table',
+    columns: [{ key: 'plugin' }, { key: 'target' }, { key: 'scope' }, { key: 'result' }, { key: 'observed state', flexWrap: true }],
+    rows: rows.map((row) => ({ plugin: row.pluginId, target: row.target, scope: row.scope,
+      result: row.partialDelivery ? { text: 'Partial (some outputs verified)', tone: 'warning' } : executionLabels[row.execution],
+      'observed state': row.postAssessment ? assessmentLabel(row.postAssessment) : '-',
+    })),
+  }] }];
+  sections.push(...exclusionSections(rows), ...componentGapSections(rows.map((row) => ({
+    gaps: row.componentGaps ?? row.postAssessment?.alignment.componentGaps, ids: installedIds(row.postAssessment),
+  }))));
+  if (options.verbose) {
+    const items = rows.flatMap((row) => {
+      const sublines = [
+        ...(row.crossScopeLevel ? [`Cross-scope effect ${row.crossScopeLevel}`] : []),
+        ...(row.blockerCodes.length ? [`Blockers: ${row.blockerCodes.join(', ')}`] : []),
+        ...exclusionDetails(row.postAssessment?.exclusions ? [] : row.deploymentExclusions),
+        ...(row.postAssessment ? assessmentDetails(row.postAssessment) : (row.componentGaps ?? []).map((gap) => gapText(gap))),
+        ...(row.deploymentPlans ?? []).flatMap(planDetails),
+        ...(row.deploymentReceipts ?? []).flatMap((receipt) => observationDetails(receipt, installedIds(row.postAssessment))),
+      ];
+      return sublines.length ? [{ marker: '•', text: `${row.pluginId} · ${row.target}/${row.scope}`, sublines }] : [];
+    });
+    if (items.length) sections.push({ title: 'Execution Details', blocks: [{ kind: 'list', items }] });
+  }
+  return sections;
+}
+
+export function targetDetailsTip(hasDetails: boolean, options: RenderOptions): DocumentSection[] {
+  return !options.verbose && hasDetails
     ? [{ blocks: [{ kind: 'note', tone: 'muted', text: 'Tip: Run with --verbose for per-product activation, component presence, and native sources.' }] }]
     : [];
 }
@@ -222,29 +261,6 @@ export function nativeToolSections(changes: readonly NativeToolChange[]): Docume
   })) }] }] : [];
 }
 
-export function remainingTargetSections(rows: readonly Pick<PublicTargetResult, 'pluginId' | 'target' | 'scope'>[]): DocumentSection[] {
+export function remainingTargetSections(rows: readonly (Pick<LifecycleNodeResult, 'pluginId' | 'scope'> & { target: string })[]): DocumentSection[] {
   return rows.length ? [{ title: 'Remaining Targets', blocks: [{ kind: 'list', items: rows.map((row) => ({ marker: '•', text: `${row.pluginId} · ${row.target}/${row.scope}` })) }] }] : [];
-}
-
-type ConfigTarget = Pick<ConfigApplyTargetResult, 'target' | 'state' | 'partialDelivery' | 'errorCode'> & ComponentDelivery;
-export function configApplySections(result: CommandResult<object>, apply: { targetResults?: ConfigTarget[]; commandResults?: PublicCommandProducerResult[] }, options: RenderOptions): DocumentSection[] {
-  const rows = apply.targetResults ?? [];
-  const sections: DocumentSection[] = [];
-  if (rows.length) {
-    sections.push({ title: 'Apply Targets', blocks: [{ kind: 'table', columns: [{ key: 'plugin' }, { key: 'target' }, { key: 'scope' }, { key: 'result' }, { key: 'components' }],
-      rows: rows.map((row) => {
-        const position = { pluginId: row.target.pluginId ?? row.target.pluginName, target: row.target.platform, scope: row.target.scope };
-        const text = row.state === 'completed' && row.satisfaction === 'not-applicable' ? 'No applicable components'
-          : row.state === 'completed' && (hasComponentDeliveryNotice(row) || matchesTarget(result, position, isInstallationAdvisory)) ? 'Installed with notices' : row.state;
-        return { plugin: position.pluginId, target: position.target, scope: position.scope,
-          result: text + (row.partialDelivery ? ' (some outputs verified)' : '') + (row.errorCode ? ` [${row.errorCode}]` : ''), components: componentsLabel(row) };
-      }),
-    }] });
-    sections.push(...componentGapSections(rows));
-    if (options.verbose) sections.push({ title: 'Apply Details', blocks: [{ kind: 'list', items: rows.flatMap((row) => {
-      const sublines = componentDetails(row);
-      return sublines.length ? [{ marker: '•', text: `${row.target.pluginId ?? row.target.pluginName} · ${row.target.platform}/${row.target.scope}`, sublines }] : [];
-    }) }] });
-  }
-  return [...sections, ...commandPackageSections(apply.commandResults ?? [], options)];
 }
