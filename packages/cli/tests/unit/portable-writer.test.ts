@@ -110,9 +110,9 @@ describe('AW Portable writer', () => {
         targets: [{ pluginId: 'team/plugin', observation: 'unknown', content: 'unknown' }] });
       await fs.appendFile(path.join(destination, 'alpha', 'README.md'), 'Damaged selected content.\n');
       expect(await inspectPortableExtraInstalled({ ...options, plugins: new Set(['plugin']) })).toMatchObject({ complete: true,
-        targets: [{ pluginId: 'team/plugin', observation: 'unknown', content: 'drifted', contentState: 'damaged' }] });
+        targets: [{ pluginId: 'team/plugin', observation: 'unknown', content: 'drifted', evidence: { contentState: 'damaged' } }] });
       expect(await inspectPortableExtraInstalled(options)).toMatchObject({ complete: true,
-        targets: [{ pluginId: 'team/plugin', content: 'drifted', contentState: 'damaged' }] });
+        targets: [{ pluginId: 'team/plugin', content: 'drifted', evidence: { contentState: 'damaged' } }] });
     } finally { await context.dispose(); }
   });
 

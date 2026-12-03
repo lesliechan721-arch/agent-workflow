@@ -377,6 +377,34 @@ describe('platform configuration CLI', () => {
     expect(await fs.readJson(f.rendererMarker)).toMatchObject({
       event: 'refresh', values: { mode: 'next-refresh' }, changedConfigKeys: ['mode'],
     });
+
+    const reset = ['plugin', 'config', 'reset', selector, '--context', 'user', '--apply'];
+    const savedBytes = await fs.readFile(f.file);
+    const currentCommand = await f.run(['command', 'show', selector]);
+    const currentProducerFile = path.join(currentCommand.value.data.commands[0].resourceRoot, COMMAND_PRODUCER_RECORD_FILE);
+    const packageBytes = await fs.readFile(currentProducerFile);
+    const preview = await f.run(reset);
+    expect(preview, preview.stdout).toMatchObject({ exitCode: 3, value: { status: 'blocked', data: {
+      configWrite: 'notStarted',
+      confirmation: { required: true, provided: false, effects: expect.arrayContaining([
+        expect.objectContaining({ code: 'deletePluginConfig' }),
+        expect.objectContaining({ code: 'replaceSharedOutput' }),
+        expect.objectContaining({ code: 'reviewCommandPackage' }),
+      ]) },
+    } } });
+    expect(await fs.readFile(f.file)).toEqual(savedBytes);
+    expect(await fs.readFile(currentProducerFile)).toEqual(packageBytes);
+    expect((await f.run(['command', 'show', selector])).value.data.commands).toEqual(currentCommand.value.data.commands);
+    const appliedReset = await f.run([...reset, '--yes']);
+    expect(appliedReset, appliedReset.stdout).toMatchObject({ exitCode: 0, value: { data: {
+      configWrite: 'succeeded',
+      confirmation: { ...preview.value.data.confirmation, provided: true },
+      apply: { state: 'succeeded', nodeResults: [], commandResults: [expect.objectContaining({ state: 'completed' })] },
+    } } });
+    expect(await fs.readJson(f.file)).toMatchObject({ common: {}, platforms: { cursor: { mode: 'cursor-only' } } });
+    expect(await f.run(['command', 'show', selector])).toMatchObject({ exitCode: 0, value: { data: {
+      commands: [{ routes: { fallback: { args: ['common-default'] } } }],
+    } } });
   });
 
   it('uses common by default, compiles platform presets, and keeps project context in the user store', async () => {

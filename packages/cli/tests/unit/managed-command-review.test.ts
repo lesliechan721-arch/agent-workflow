@@ -9,7 +9,7 @@ import { createCliExecutionContext, createCommandExecutionContext } from '../../
 import { createOperationPlan } from '../../src/commands/operation-plan.js';
 import { bundleLocalPlugin } from '../../src/generators/local-plugin.js';
 import { executeRecovery, prepareRecovery } from '../../src/lifecycle/operation.js';
-import { inactiveCommandPermissionEffects } from '../../src/output/public-result.js';
+import { inactiveCommandPermissionEffects } from '../../src/lifecycle/confirmation.js';
 import type { DeploymentBinding } from '../../src/platforms/contracts.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { getInvocationPolicyPath, getInvocationPolicyPhysicalKey } from '../../src/platforms/layout.js';

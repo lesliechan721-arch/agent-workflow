@@ -117,7 +117,6 @@ type Position = Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>;
 type Postcheck = {
   readonly consumerScopes: readonly Scope[];
   readonly invalidatePlatformInspectBeforeConsumerCheck?: AgentId;
-  readonly verifySharedPhysicalKeyEquivalence?: boolean;
 };
 type GraphNode = { readonly id: string; readonly dependsOn: readonly string[] };
 type UnitNode = GraphNode & {
@@ -412,7 +411,6 @@ function assembleActions(graph: BoundProviderGraph | undefined,
       blockerCodes: unique([...(item?.blockers ?? []).map((b) => b.code), ...provider?.edges.flatMap((edge) =>
         edge.kind === 'unbound' ? [edge.reasonCode] : []) ?? []]),
       frozenDeploymentPlans: plans, postcheck: { consumerScopes: unique([scope, ...consumers.map((c) => c.requirementScope)]),
-        ...(platformPlacementPolicy(agent).packageLayout === 'shared-user-package' ? { verifySharedPhysicalKeyEquivalence: true } : {}),
         ...(action === 'cleanup-surplus' && platformPlacementPolicy(agent).projectCopyShadowsUser
           ? { invalidatePlatformInspectBeforeConsumerCheck: agent } : {}) }, dependsOn });
     for (const plan of plans) {

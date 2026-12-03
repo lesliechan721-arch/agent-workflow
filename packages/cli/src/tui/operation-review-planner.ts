@@ -29,7 +29,7 @@ import {
 import { agentLabel, platformLabel, scopeLabel } from './glossary.js';
 import { canonicalizeIdentityValue } from '@lesliechan721/aw-plugin-core/manifest';
 import { reviewedInactivePermissions, type ManagedCommandPermissionReview } from '../utils/managed-command-review.js';
-import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../utils/managed-command-cli-review.js';
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
 import type { FrozenDeploymentPlan } from '../platforms/contracts.js';
 import type { RecoveryPlan } from '../lifecycle/operation.js';
 import { deploymentExclusionLines, deploymentPlanLines } from './deployment-view.js';

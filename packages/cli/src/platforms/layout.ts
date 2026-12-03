@@ -168,7 +168,11 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
   }
   // Keep the declared Project path. A symlink introduced in the plugin slot
   // is a collision for the directory owner reader.
-  if (!isAntigravityProjectDirectory(binding)) {
+  if (binding.route === 'generic-skills') {
+    // All three fields identify the very same Skill directory.
+    namespaceRoot = scope.kind === 'user' ? hostRoot : await canonicalNamespaceRoot(namespaceRoot);
+    packageRoot = activationPath = namespaceRoot;
+  } else if (!isAntigravityProjectDirectory(binding)) {
     namespaceRoot = await canonicalNamespaceRoot(namespaceRoot);
     packageRoot = await canonicalizePathThroughExistingAncestor(packageRoot);
     activationPath = await canonicalizePathThroughExistingAncestor(activationPath);

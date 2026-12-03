@@ -1,11 +1,10 @@
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
 import { canonicalizeIdentityValue, getManagedCommandInvocationSelectors, selectPluginConfigProfile, type PlatformName } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { CommandProducerResult, PluginMeta } from '../types.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
 import { resolveActiveConfigPlatforms } from './config-platforms.js';
 import {
-  describeManagedCommandRouteReview,
-  describeManagedCommandRuntimeConfigChanges,
   inspectManagedCommandRouteChanges, reviewInvocationPlatforms,
   type ManagedCommandRouteReview,
 } from './managed-command-cli-review.js';

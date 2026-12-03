@@ -10,7 +10,7 @@ import { projectCopyOwnership } from '../recovery/joint-demand.js';
 import type { Scope } from '../types.js';
 import { providerKey, type BoundProviderGraph, type BoundProviderNode, type BoundRootBinding, type EdgeBinding, type ProviderKey } from './bound-graph.js';
 import type { RecoveryStatus, ScopedObservation } from './world-observer.js';
-import { platformPlacementPolicy } from './platform-policy.js';
+import { hasProjectSupplementRenderer, platformPlacementPolicy } from './platform-policy.js';
 
 export interface PhysicalUnitPresence {
   readonly bindingId: string;
@@ -206,7 +206,8 @@ function physicalUnit(target: ScopedObservation, raw: { bindingId: string; produ
       diagnostic(issue, issue.severity, issue.subject)) } : {}) };
 }
 
-function observedDeployments(target: ScopedObservation, node?: BoundProviderNode, consumer?: ScopedObservation): PhysicalUnitPresence[] {
+function observedDeployments(target: ScopedObservation, node: BoundProviderNode | undefined, consumer: ScopedObservation | undefined,
+  projectRoles: boolean): PhysicalUnitPresence[] {
   const bindings = target.bindings ?? node?.bindings.filter((binding) => binding.scope.kind === target.scope) ?? [];
   const observed = new Map((target.deploymentReceipts ?? []).map((entry) => [entry.bindingId, entry]));
   const deployments = new Map<string, { bindingId: string; products: DeploymentBinding['consumers']; after: DeploymentObservation }>(observed);
@@ -233,12 +234,15 @@ function observedDeployments(target: ScopedObservation, node?: BoundProviderNode
     const view = consumer?.deploymentObservations?.find(({ after }) => after.physicalKey === entry.after.physicalKey);
     if (!view) return physicalUnit(target, entry, binding, node);
 
-    // Activation and configuration follow the consuming scope. Supplement bytes follow the provider.
+    // The package is shared. A Project renderer supplies its own roles alongside the User outputs.
+    const supplements = projectRoles ? [...entry.after.supplements ?? [], ...view.after.supplements ?? []] : entry.after.supplements;
+    const components = projectRoles ? [...new Map([...entry.after.components, ...view.after.components]
+      .map((component) => [component.id, component])).values()] : entry.after.components;
     const { configuration, scopeRegistration, scopeActivation, consumers } = view.after;
     const providerCodes = new Set(entry.after.diagnostics.map(({ code }) => code));
-    const diagnostics = [...entry.after.diagnostics, ...view.after.diagnostics.filter(({ code }) => consumerIssue(code, providerCodes))];
-    return physicalUnit(target, { ...entry, after: { ...entry.after, configuration, scopeRegistration, scopeActivation, consumers, diagnostics } },
-      binding, node);
+    const diagnostics = [...entry.after.diagnostics, ...view.after.diagnostics.filter(({ code }) => consumerIssue(code, providerCodes, projectRoles))];
+    return physicalUnit(target, { ...entry, after: { ...entry.after, configuration, scopeRegistration, scopeActivation,
+      consumers, components, supplements, diagnostics } }, binding, node);
   });
 }
 
@@ -249,9 +253,12 @@ const effectiveActivationCodes = new Set(['nativeActivationBlocked', 'nativeActi
 const consumerObservationCodes = new Set(['nativeRegistrationMissing', 'nativeRegistrationUnconfirmed', 'nativeObservationFailed',
   'nativeObservationUnavailable', 'nativeMarketplaceUnconfirmed', 'deploymentLayoutUnconfirmed', 'deploymentOwnershipConflict']);
 
-function consumerIssue(code: string, providerCodes: ReadonlySet<string>): boolean {
+const supplementIssueCodes = new Set(['supplementOwnershipConflict', 'componentOutputMissing', 'componentOutputUnconfirmed',
+  'platformContentDrift', 'platformInputDrift', 'dynamicExpectationUnconfirmed']);
+
+function consumerIssue(code: string, providerCodes: ReadonlySet<string>, projectRoles: boolean): boolean {
   return effectiveActivationCodes.has(code) || code === 'nativeConfigurationUnreadable' || code === 'nativeTrustRequired'
-    || consumerObservationCodes.has(code) && !providerCodes.has(code);
+    || consumerObservationCodes.has(code) && !providerCodes.has(code) || projectRoles && supplementIssueCodes.has(code);
 }
 
 function assessmentIssues(observation: ScopedObservation, keep: (issue: RecoveryDiagnostic) => boolean): Diagnostic[] {
@@ -266,7 +273,8 @@ function assessmentIssues(observation: ScopedObservation, keep: (issue: Recovery
 }
 
 export function projectProviderAssessment(target: ScopedObservation, node?: BoundProviderNode, consumer?: ScopedObservation): ProviderAssessment {
-  const deployments = observedDeployments(target, node, consumer);
+  const projectRoles = target.scope === 'user' && consumer?.scope === 'project' && hasProjectSupplementRenderer(target.agent, node?.plugin?.manifest);
+  const deployments = observedDeployments(target, node, consumer, projectRoles);
   const subject = { pluginId: target.pluginId, target: target.agent, scope: target.scope };
   const providerCodes = new Set([...target.blockers, ...target.reasons ?? []].map(({ code }) => code));
   // The Project view can report an inherited User disable as effective in the Project.
@@ -276,7 +284,7 @@ export function projectProviderAssessment(target: ScopedObservation, node?: Boun
   const issues = [
     ...assessmentIssues(target, ({ code }) => !consumer || !effectiveActivationCodes.has(code)
       || code === 'nativeActivationDisabled' && inheritedDisable === true),
-    ...consumer ? assessmentIssues(consumer, ({ code }) => consumerIssue(code, providerCodes)
+    ...consumer ? assessmentIssues(consumer, ({ code }) => consumerIssue(code, providerCodes, projectRoles)
       && (code !== 'nativeActivationDisabled' || !inheritedDisable)) : [],
   ];
   if (target.content === 'conflict' && !issues.some(({ severity }) => severity === 'error')) {
@@ -288,8 +296,9 @@ export function projectProviderAssessment(target: ScopedObservation, node?: Boun
   const installedVersions = [target.installedVersion, ...deployments.map((unit) => unit.installedVersion)].filter(Boolean);
   const versionDrift = expectedVersion !== undefined && installedVersions.some((version) => version !== expectedVersion);
   const excluded = target.satisfaction === 'excluded' || target.satisfaction === 'unsupported';
-  const capabilityOnlyEmpty = target.capabilityOnlyEmpty ?? target.satisfaction === 'not-applicable';
-  const intentionallyEmpty = Boolean(target.intentionalEmpty && !capabilityOnlyEmpty);
+  const emptyConsumer = !projectRoles || consumer.capabilityOnlyEmpty || consumer.intentionalEmpty;
+  const capabilityOnlyEmpty = Boolean((target.capabilityOnlyEmpty ?? target.satisfaction === 'not-applicable') && emptyConsumer);
+  const intentionallyEmpty = Boolean(target.intentionalEmpty && !capabilityOnlyEmpty && emptyConsumer);
   const empty = capabilityOnlyEmpty || intentionallyEmpty;
   const versionKnownCurrent = expectedVersion !== undefined && installedVersions.includes(expectedVersion);
   const permissionIssues = issues.filter((entry) => entry.subject?.field === 'permissions');
@@ -320,16 +329,18 @@ export function projectProviderAssessment(target: ScopedObservation, node?: Boun
   const hasMissingComponent = packageIssues.has('componentOutputMissing');
   const missingComponentDamage = hasMissingComponent && !hasMissingPackage
     && deployments.some((unit) => unit.package === 'present')
-    && (!knownIntact || materializedContent === 'absent' && inputMatch === 'current');
+    && (!knownIntact || materializedContent === 'absent' && inputMatch === 'current'
+      || projectRoles && consumer.materializedContent === 'absent');
   const retainedOutput = empty && codes.has('previousDeploymentRetained');
   const knownEmpty = empty && target.content === 'satisfied';
   const outputHealth: TargetAlignment['outputHealth'] =
-    target.content === 'conflict' || deployments.some(({ platformObservation: { after } }) =>
+    target.content === 'conflict' || projectRoles && consumer.content === 'conflict' || deployments.some(({ platformObservation: { after } }) =>
       after.ownership === 'foreign' || after.ownership === 'shared') ? 'conflict'
       : registrationUnknown ? 'unverifiable'
       : hasPackageDamage || packageIssues.has('platformContentDrift') || missingComponentDamage ? 'damaged'
         : materializedContent === 'absent' && (!knownIntact || hasMissingComponent && inputMatch !== 'outdated') || hasMissingPackage ? 'missing'
-          : knownEmpty || retainedOutput || materializedContent === 'satisfied' || knownIntact ? 'intact' : 'unverifiable';
+          : projectRoles && (codes.has('componentOutputUnconfirmed') || codes.has('dynamicExpectationUnconfirmed')) ? 'unverifiable'
+            : knownEmpty || retainedOutput || materializedContent === 'satisfied' || knownIntact ? 'intact' : 'unverifiable';
 
   const activationDeployments = consumer ? consumer.deploymentObservations?.map(({ after }) => after) ?? [] : deployments;
   const hasEvidenceOfActiveConsumption = activationDeployments.length > 0 && activationDeployments.every((unit) =>
@@ -359,7 +370,8 @@ export function projectProviderAssessment(target: ScopedObservation, node?: Boun
     physicalScope: node?.physicalScope ?? target.scope, expectedVersion, deployments,
     ...(target.deploymentExclusions?.length ? { exclusions: target.deploymentExclusions.map(projectDeploymentExclusion) } : {}),
     alignment: { inputMatch, outputHealth, activationHealth, permissionHealth, capabilityOnlyEmpty, intentionallyEmpty,
-      componentGaps: projectComponentDelivery(target).componentGaps ?? [], issues } };
+      componentGaps: [...projectComponentDelivery(target).componentGaps ?? [],
+        ...projectRoles ? projectComponentDelivery(consumer).componentGaps?.filter((gap) => gap.renderScope === 'project') ?? [] : []], issues } };
 }
 
 export function assessmentSummary(own: ProviderAssessment | null): RootSummaryState {

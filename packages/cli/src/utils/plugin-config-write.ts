@@ -467,8 +467,13 @@ export function deriveConfigApplyConfirmation(
   const sharedTargets = requested.flatMap(({ pluginId, agent, scope }) =>
     sharedUnits.some((entry) => entry.pluginName === pluginId.split('/').at(-1) && entry.platform === agent)
       ? [{ pluginId, target: agent, scope }] : []);
+  const { plugin, mutation, platform } = options;
+  const reset = mutation?.kind === 'reset' ? {
+    pluginId: plugin.pluginId ?? (plugin.sourceId ? `${plugin.sourceId}/${plugin.manifest.name}` : plugin.manifest.name),
+    target: platform,
+  } : undefined;
   return deriveConfirmation({ kind: 'config-apply', plan: prepared?.plan, commandPackageEvidence,
-    preApplyAuthorization: prepared?.preApplyAuthorization ?? [], sharedTargets, provided: options.yes });
+    preApplyAuthorization: prepared?.preApplyAuthorization ?? [], sharedTargets, reset, provided: options.yes });
 }
 
 function checkConfigConfirmation(options: ApplyPluginConfigOptions, current: Confirmation): void {

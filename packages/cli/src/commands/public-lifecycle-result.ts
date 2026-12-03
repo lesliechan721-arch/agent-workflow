@@ -1,7 +1,7 @@
 import type { Scope } from '../types.js';
 import { providerKey, type ProviderKey } from '../lifecycle/bound-graph.js';
 import type { CrossScopeActionLevel } from '../lifecycle/action-planner.js';
-import { deriveReceiptRecoveryFrontier, nativeSourceRecovery, projectPublicNextAction,
+import { deriveReceiptRecoveryFrontier, nativeSourceRecovery, preferLocatedOwnershipConflicts, projectPublicNextAction,
   type DeploymentRecoveryContext } from '../lifecycle/recovery-advisor.js';
 import { evaluateStatus, projectProviderAssessment, projectRootTarget, type DependencyStatusEntry,
   type ProviderAssessment, type RootTargetStatus } from '../lifecycle/status-evaluator.js';
@@ -258,7 +258,8 @@ export function receiptResult(command: PublicResultCommandId, data: LifecycleDat
     && target.observation === 'verified' && !target.blockers.length && target.satisfaction !== 'excluded' && target.satisfaction !== 'unsupported'
     && target.satisfaction !== 'not-applicable');
   const status = receipt.ok ? 'success' : changed || completedOutput ? 'partial' : 'blocked';
-  const result = commandResult(command, data, { status, diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()] });
+  const result = commandResult(command, data, { status,
+    diagnostics: [...new Map(preferLocatedOwnershipConflicts(diagnostics).map((entry) => [JSON.stringify(entry), entry])).values()] });
   if (data.request.mode === 'outputs-only') result.diagnostics.push(publicDiagnostic('outputsRetainedRequirements', undefined, 'info'));
   result.nextActions = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, { diagnostics: result.diagnostics }));
   for (const { requirementState, pluginId, target, requirementScope } of data.rootResults) {

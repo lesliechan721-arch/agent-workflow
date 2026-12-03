@@ -1,3 +1,4 @@
+import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 
@@ -28,7 +29,6 @@ import {
 } from '../utils/catalog-source-impact.js';
 import { CLI_RESERVED_IMPORTS } from '../utils/manifest.js';
 import {
-  CATALOG_SOURCE_ID_PATTERN,
   addCatalogSource,
   calculateCatalogSourcesConfigDigest,
   CatalogSourcesConfigConflictError,

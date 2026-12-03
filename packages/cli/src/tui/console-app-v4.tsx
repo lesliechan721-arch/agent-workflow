@@ -35,7 +35,7 @@ import {
   OFFICIAL_CATALOG_SOURCE_SSH_URL,
   OFFICIAL_CATALOG_SOURCE_URL,
 } from '../constants.js';
-import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-sources.js';
+import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { canonicalizeCatalogGitUrl } from '../utils/catalog-source-identity.js';
 import {
   normalizePortableAgents,

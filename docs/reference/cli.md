@@ -122,7 +122,7 @@ effects 只描述本次请求拟执行的重要影响，不表示已经发生。
 
 退役的共享影响从冻结的部署动作投影，撤销共享原生登记、删除共享包或市场条目的对应 effects 使用 `impact: 'shared'`，英文 message 说明其他项目可能失去使用能力，而其需求声明继续保留。
 
-重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`runPreApply`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，`config set --apply` 会在保存配置前列出 `removeOwnedOutput` 并要求确认。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
+重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`runPreApply`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，带 `--apply` 的配置写命令会在保存配置前列出 `removeOwnedOutput` 并要求确认。`config reset --apply` 在同一份确认中列出配置删除和候选刷新影响。准备候选可运行隔离的 renderer，带 `--yes` 的调用在写锁内重新准备和核验。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
 
 缺少确认时返回 `status: blocked`、`confirmationRequired`，并给出非空 effects；生命周期 `changes` 各项均为 none。传入 `--yes` 后重新按当前证据计算和校验，不能把上次 JSON 当作执行许可。成功或 partial 的 `changes` 继续报告实际结果，不能从 effects 推断已完成的变化。
 
@@ -257,7 +257,7 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 
 `targetCounts` 按可见的根×平台计数，`rootCounts` 将每个可见的声明根及其声明范围作为一个计数单位，汇总其各平台结果。两套计数用 `unit` 标明 `target` 或 `root`，各自互斥，均使用 `ready/updateAvailable/notInstalled/actionRequired/damaged/blocked/unconfirmed/notApplicable`。更新根或依赖均计入 `updateAvailable`，排除或不支持计入 `notApplicable`。目标归桶先判排除或不支持，再按阻断、取证不足、损坏、未安装、需处理、待更新、就绪的顺序判定。根跨平台归桶时，阻断优先，损坏先于取证不足，不适用最后；确认没有启用目标的声明根计入 `blocked`（`localTargetsRequired`）。部署偏好损坏或不可读时，声明根报告偏好诊断，`coverage.requestComplete` 为 `false`。已证实的空集合和仅能力缺口的零交付计入 `ready`。直接选择依赖时可查看其提供位置、额外副本和冲突；两套计数仍只统计声明根。被排除的依赖若有可核验的磁盘残留，可在 `extraObserved` 查看。
 
-`selection` 保留插件、目标及目标来源。直接选择依赖时，`inventory[].targetResults[]` 保留其真实提供位置和 `contributions[]`（`root`、`scope`、`path`）。同一 `pluginId/requirementScope/target` 下可能有不同的提供者，按 `own.key` 区分。同一需求范围下指向同一提供者的所有贡献路径都列在同一行。此查询保留原 Intent。`allSatisfied` 与 `inSync` 描述授权读取上下文。只要已观察到明确不满足的条件，即使同一根另有未知依赖，也返回 `false`。只有证据不足以判断时才返回 `null`，完整观察且满足时返回 `true`。核心声明或清单不可取得时 `inventory` 为 `null`，两个布尔值也为 `null`。状态的 `coverage` 包含 `scopes`、布尔值 `currentProject/native/portable/requestComplete`，以及固定为 `unobserved` 的 `otherProjects`。操作回执的 `coverage` 包含 `scopes/currentProject/otherProjects`。选择及必要依赖、共享与碰撞检查存在缺口时，状态按实际覆盖返回 `blocked` 或 `partial`。未选的适用目标缺少观察时，全局汇总可以未知，本次精确查询仍可完成。不支持的目标已确定为不适用，全局需求判定无需观察其物理交付。精确查询只报告所选插件与必要依赖的诊断和恢复建议，并保留影响整个上下文的读取错误。
+`selection` 保留插件、目标及目标来源。直接选择依赖时，`inventory[].targetResults[]` 保留其真实提供位置和 `contributions[]`（`root`、`scope`、`path`）。同一 `pluginId/requirementScope/target` 下可能有不同的提供者，按 `own.key` 区分。同一需求范围下指向同一提供者的所有贡献路径都列在同一行。此查询保留原 Intent。`allSatisfied` 与 `inSync` 描述授权读取上下文。只要已观察到明确不满足的条件，即使同一根另有未知依赖，也返回 `false`。只有证据不足以判断时才返回 `null`，完整观察且满足时返回 `true`。核心声明或清单不可取得时 `inventory` 为 `null`，两个布尔值也为 `null`。状态的 `coverage` 包含 `scopes`、布尔值 `currentProject/native/portable/requestComplete`，以及固定为 `unobserved` 的 `otherProjects`。操作回执的 `coverage` 包含 `scopes/currentProject/otherProjects`。选择及必要依赖、共享与碰撞检查存在缺口时，状态按实际覆盖返回 `blocked` 或 `partial`。所选目标或依赖已核实需要更新时，查询仍可完整。未选的声明来源不可用或适用目标缺少观察时，本次精确查询仍可完成。不支持的目标已确定为不适用，全局需求判定无需观察其物理交付。精确查询只报告所选插件与必要依赖的诊断和恢复建议，并保留影响整个上下文的读取错误。
 
 remainingTargets 只列本次请求选择中未完成的目标，不能把过滤掉的平台或未检查的其它项目加入自动重试。所有长期需求是否满足由已有 allSatisfied 与 coverage 事实表达，不能从本次 status=success 推断整个机器已同步。
 
@@ -271,7 +271,7 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 
 ## 5. 机器可用的下一步与可扩展性
 
-下一步命令提供非空 `argv` 数组、英文 `reason` 和布尔值 `requiresConfirmation`。状态与操作回执按失败原因排序并去重，来源、配置或提供者等前置步骤排在消费者重试之前。它是建议数据，不是执行授权。由 AW 根据可信业务事实构造，不接受插件 stderr 中嵌入的任意命令。不得自动加入 `--yes`；需要确认时用 requiresConfirmation 表达。不能安全生成命令时返回 manual 说明，不能给假定可安全重试的命令。
+下一步命令提供非空 `argv` 数组、英文 `reason` 和布尔值 `requiresConfirmation`。状态与操作回执按失败原因排序并去重，来源、配置或提供者等前置步骤排在消费者重试之前。独立 `plugin config apply` 仅缺少确认时，重试命令保留已解析的插件、上下文、平台、目标和脚本超时。它是建议数据，不是执行授权。由 AW 根据可信业务事实构造，不接受插件 stderr 中嵌入的任意命令。不得自动加入 `--yes`；需要确认时用 requiresConfirmation 表达。不能安全生成命令时返回 manual 说明，不能给假定可安全重试的命令。
 
 状态诊断为 `sourceActiveUnavailable` 时，对已确定且缺少可用 Active 的已配置来源建议 `aw source sync <sourceId>`。`sourceMissing` 时先人工添加或恢复原来源。Grok 拒绝项目授权时，先在 Grok 核对并恢复该项目的授信，再从同一上下文复查状态。
 

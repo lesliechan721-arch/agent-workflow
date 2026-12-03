@@ -336,11 +336,6 @@ describe('public domain result projection', () => {
     expect(JSON.stringify(result)).not.toContain('backend');
   });
 
-  it('combines reset and apply effects without clearing the requirement after confirmation', () => {
-    const result = projectReceipt('plugin.config.reset', { ok: true, configWrite: 'succeeded', confirmation: { required: true, provided: true, effects: [{ code: 'runPreApply', message: 'Run the selected preApply script.', impact: 'selected-scope', subject: { pluginId: 'team/demo', scope: 'user' } }] } }, { yes: true, confirmation: { required: true, provided: true, effects: [{ code: 'deletePluginConfig', message: 'Delete the selected configuration.', impact: 'user-wide', subject: { pluginId: 'team/demo', scope: 'user' } }] } });
-    expect(result.data).toMatchObject({ confirmation: { required: true, provided: true, effects: [expect.objectContaining({ code: 'deletePluginConfig' }), expect.objectContaining({ code: 'runPreApply' })] } });
-  });
-
   it('keeps an explicit author correction path but hides unrelated execution paths', () => {
     const result = projectReceipt('dev.plugin.validate', { ok: false, workspaceRoot: '/workspace', errors: ['Plugin root must use the canonical workspace path: /workspace/plugins/demo', 'Could not read /private/aw/execution/context.'] });
     expect(result.diagnostics[0]?.message).toContain('/workspace/plugins/demo');

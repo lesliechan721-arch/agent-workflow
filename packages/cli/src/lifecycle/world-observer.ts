@@ -5,7 +5,8 @@ import { selectAgents, type AgentId } from '../intent/deployment-preferences.js'
 import { createScopeContext, type ScopeContext } from '../intent/scope-context.js';
 import { resolveIntentPath } from '../intent/intent-store.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
-import { inspectInstalledPortableFootprint, inspectPortableExtraInstalled, inspectPortableRecovery, portablePreparationDiagnostic, type PortableExtraObservation, type PortableTarget } from '../portable/recovery.js';
+import { inspectInstalledPortableFootprint, inspectPortableExtraInstalled, inspectPortableRecovery, inspectStaticPortableCopy, portablePreparationDiagnostic, type PortableExtraObservation, type PortableTarget } from '../portable/recovery.js';
+import { PortableObservationReads } from '../portable/writer.js';
 import { readJointDemand, isInstalledSkillProvider, hasReadyProviderSkills, projectCopyOwnership, type JointPlacement, type ProjectSkillProvider, type JointDemandSnapshot } from '../recovery/joint-demand.js';
 import { readDemand, resolveDelivery, type DemandRoot, type DemandSnapshot } from '../recovery/demand.js';
 import { retainedOutputDiagnostic, scopeNativeComponentGaps, uniqueRecoveryComponentGaps, type RecoveryDiagnostic, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
@@ -48,7 +49,7 @@ import { canonicalizePathThroughExistingAncestorSync, getCodexHome } from '../ut
 import { artifactValueDigest } from '../utils/artifact-plan.js';
 import type { DeploymentBinding, DeploymentObservation, PluginIdentity, RenderUnit } from '../platforms/contracts.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
-import { deriveCandidateBindings, freezeBoundProviderGraph, projectCopyCandidates, providerKey, type BoundProviderGraph, type CandidateBindings, type ProviderBindingEvidence, type ProviderKey } from './bound-graph.js';
+import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, projectCopyCandidates, providerKey, type BoundProviderGraph, type CandidateBindings, type ProviderBindingEvidence, type ProviderKey } from './bound-graph.js';
 import { platformPlacementPolicy } from './platform-policy.js';
 
 type ObservedDeployment = NonNullable<RecoveryTarget['deploymentObservations']>[number] & {
@@ -152,6 +153,8 @@ export interface ReadRecoveryStatusOptions {
   planningDetails?: ReadonlySet<string>;
   /** Internal selector for the direct single-root planning read. */
   planningSelector?: string;
+  /** Project slots of static Skills bound to a directly declared User provider. */
+  portableProjectCopies?: ReadonlySet<string>;
 }
 
 interface StatusDispatchGate { promise: Promise<void>; resolve(): void }
@@ -314,22 +317,16 @@ NonNullable<DeploymentObservation['supplements']>[number] {
 
 async function recordPortableEvidence(ctx: ReadContext, scope: DeploymentBinding['scope'], plugin: Omit<PluginIdentity, 'sourceIdentity'>,
   target: ScopedObservation, observedSkills: readonly PortableTarget[], retained: readonly PortableExtraObservation[],
-  logicalIdentity: string, knownSourceIdentity?: string): Promise<void> {
-  const { skills, expected } = await inspectInstalledPortableFootprint(observedSkills);
+  logicalIdentity: string, knownSourceIdentity?: string, reads?: PortableObservationReads): Promise<void> {
+  const { skills, expected } = await inspectInstalledPortableFootprint(observedSkills, retained, reads);
   const present = skills.filter((entry) => entry.observation !== 'absent'
     && (entry.ownership !== 'unknown' || entry.observation === 'conflict'));
-  const installed = retained.filter((entry) => !skills.some((skill) => skill.skill === entry.skill));
   const ownSkills = present.filter((entry) => entry.ownership === 'aw');
-  const owned = ownSkills.length > 0 || installed.length > 0;
-  const versions = new Set([
-    ...ownSkills.map(({ observationEvidence }) => observationEvidence?.installedVersion),
-    ...installed.map(({ installedVersion }) => installedVersion),
-  ]);
+  const owned = ownSkills.length > 0;
+  const versions = new Set(ownSkills.map(({ observationEvidence }) => observationEvidence?.installedVersion));
   const installedVersion = versions.size === 1 ? [...versions][0] : undefined;
-  const recordedSources = new Set([
-    ...ownSkills.map(({ observationEvidence }) => observationEvidence?.owner?.sourceIdentity),
-    ...installed.map(({ sourceIdentity }) => sourceIdentity),
-  ].filter((identity): identity is string => identity !== undefined));
+  const recordedSources = new Set(ownSkills.map(({ observationEvidence }) => observationEvidence?.owner?.sourceIdentity)
+    .filter((identity): identity is string => identity !== undefined));
   const sourceIdentity = recordedSources.size === 1 ? [...recordedSources][0] : recordedSources.size ? undefined : knownSourceIdentity;
   // A legacy marker can still prove the old workspace identity and directory,
   // even when the Catalog can't supply its transport identity to the adapter.
@@ -345,8 +342,6 @@ async function recordPortableEvidence(ctx: ReadContext, scope: DeploymentBinding
   const componentId = (skill: PortableTarget) => skill.observationEvidence?.owner?.componentId ?? skill.componentId ?? `skill:${skill.skill}`;
   const intactComponentIds = ownSkills.filter((entry) => entry.observationEvidence?.owner
     && entry.installedDigest === entry.observationEvidence.owner.filesDigest && entry.contentState !== 'damaged').map(componentId);
-  intactComponentIds.push(...installed.filter(({ observation }) => observation === 'verified')
-    .map((entry) => entry.componentId ?? `skill:${entry.skill}`));
   if (owned) {
     target.installedComponentIds = [...new Set(intactComponentIds)];
     target.installedComponentCount = target.installedComponentIds.length;
@@ -362,13 +357,14 @@ async function recordPortableEvidence(ctx: ReadContext, scope: DeploymentBinding
   }
   const foreign = present.some((entry) => entry.ownership === 'external');
   const unknown = skills.some((entry) => entry.observation === 'unknown' && entry.ownership === 'unknown');
-  const absent = !present.length && !installed.length && !unknown && (skills.length > 0 || target.content === 'absent');
+  if (unknown && target.content === 'satisfied') target.content = 'unknown';
+  const absent = !present.length && !unknown && (skills.length > 0 || target.content === 'absent');
   const whollyEmpty = Boolean(target.intentionalEmpty || target.capabilityOnlyEmpty);
   const drift = target.reasons?.some(({ code }) => code === 'platformInputDrift');
   const missingSkills = new Set(skills.filter((skill) => skill.observation === 'absent'
     && (expected ? expected.has(skill.skill) : skill.disposition === 'write' && !drift)));
   const partialOutput = owned && missingSkills.size > 0;
-  const damaged = partialOutput || [...present, ...installed].some((entry) => entry.contentState === 'damaged');
+  const damaged = partialOutput || ownSkills.some((entry) => entry.contentState === 'damaged');
   if (partialOutput) {
     (target.reasons ??= []).push({ ...diagnostic('componentOutputMissing'),
       subject: { pluginId: target.pluginId, target: target.agent, scope: target.scope } });
@@ -379,24 +375,22 @@ async function recordPortableEvidence(ctx: ReadContext, scope: DeploymentBinding
     if (sourceIdentity) after.physicalIdentity = layout.physicalIdentity;
     after.nativeIdentity = layout.nativeIdentity;
     after.diagnostics = [];
-    after.package = present.length || installed.length ? 'present' : absent ? 'absent' : whollyEmpty ? 'not-applicable' : 'unknown';
+    after.package = present.length ? 'present' : absent ? 'absent' : whollyEmpty ? 'not-applicable' : 'unknown';
     after.ownership = owned && foreign ? 'shared' : foreign ? 'foreign' : unknown ? 'unknown'
       : owned ? 'aw' : absent || whollyEmpty ? 'absent' : 'unknown';
     after.packageIntegrity = after.package === 'absent' || after.package === 'not-applicable' ? 'not-applicable'
       : owned && damaged ? 'corrupted'
         : owned && (!oldVersion || expected) && !foreign && !unknown && present.every((entry) => entry.observationEvidence?.owner
-          && entry.installedDigest === entry.observationEvidence.owner.filesDigest)
-          && installed.every((entry) => entry.observation === 'verified') ? 'intact' : 'unverifiable';
+          && entry.installedDigest === entry.observationEvidence.owner.filesDigest) ? 'intact' : 'unverifiable';
     if (owned && !foreign && !unknown) {
       if (sourceIdentity) after.packageSourceIdentity = sourceIdentity;
       if (installedVersion) after.packageVersion = installedVersion;
     }
     after.components = skills.map((skill) => ({ id: componentId(skill),
       presence: skill.observation === 'absent' ? 'absent'
-        : skill.ownership !== 'unknown' ? 'present' : 'unknown', reasonCodes: skill.blocker ? [skill.blocker]
-        : partialOutput && missingSkills.has(skill) ? ['componentOutputMissing'] : [] }));
-    after.components.push(...installed.map((entry) => ({ id: entry.componentId ?? `skill:${entry.skill}`, presence: 'present' as const,
-      reasonCodes: entry.contentState === 'damaged' ? ['componentContentDrift'] : [] })));
+        : skill.ownership === 'aw' ? 'present' : 'unknown', reasonCodes: skill.blocker ? [skill.blocker]
+        : partialOutput && missingSkills.has(skill) ? ['componentOutputMissing']
+          : skill.contentState === 'damaged' ? ['componentContentDrift'] : [] }));
     return { bindingId: binding.id, products: binding.consumers, after };
   }));
 }
@@ -967,6 +961,7 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
   nativeReadErrors?: RecoveryDiagnostic[];
   portableCoverage?: boolean;
   portableInstalled?: PortableExtraObservation[];
+  portableReads?: PortableObservationReads;
 }): Promise<RecoveryStatus> {
   options.signal?.throwIfAborted();
   const { demand } = options;
@@ -1008,6 +1003,15 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
         ...(root.plugin?.manifest.version ? { expectedVersion: root.plugin.manifest.version } : {}) };
       const native = options.nativeObservations.find((entry) => entry.pluginId === root.pluginId && entry.platform === agent);
       let portableSkills: PortableTarget[] | undefined;
+      if (options.portableProjectCopies?.has(root.pluginId) && delivery?.kind === 'agent-skills' && root.plugin?.catalogLogicalIdentity
+        && options.portableReads && options.portableCoverage && !blockers.length
+        && (!options.planningDetails || options.planningDetails.has(root.pluginId))
+        && !options.portableInstalled?.some((item) => item.pluginId === root.pluginId && item.agent === agent)) {
+        const source = demand.catalogOperationContext?.catalog.sources.find((entry) => entry.sourceId === root.sourceId)?.resolution;
+        portableSkills = await inspectStaticPortableCopy(root.plugin, options.context, options.portableReads, source,
+          options.catalogReadScope).catch(() => undefined);
+        options.signal?.throwIfAborted();
+      }
       if (!delivery && root.plugin && !blockers.length) target.blockers.push(diagnostic('deliveryUnsupported'));
       if (native || delivery?.kind === 'native') {
         if (native) {
@@ -1018,12 +1022,16 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
           target.blockers.push(diagnostic('nativeObservationUnavailable'));
           errors.push({ ...diagnostic('nativeObservationUnavailable'), pluginId: root.pluginId });
         }
+      } else if (portableSkills) {
+        const conflicts = portableSkills.filter((skill) => skill.blocker);
+        target.blockers.push(...conflicts.map((skill) => diagnostic(skill.blocker!)));
+        target.content = conflicts.length ? 'conflict' : 'absent';
       } else if (delivery?.kind === 'agent-skills' && (!options.planningDetails || options.planningDetails.has(root.pluginId))) {
         try {
           const portable = await inspectPortableRecovery({ scope: options.scope, context: options.context,
             selector: root.pluginId, agents: [agent as import('../portable/recovery-layout.js').PortableAgent], env: options.env, signal: options.signal,
             cliVersion: options.cliVersion ?? '0.0.0', catalogOperationContext: demand.catalogOperationContext,
-            excludedPluginIds: demand.userProviders?.[agent]?.filter((id) => id !== root.pluginId) }, options.catalogReadScope);
+            excludedPluginIds: demand.userProviders?.[agent]?.filter((id) => id !== root.pluginId) }, options.catalogReadScope, options.portableReads);
           options.signal?.throwIfAborted();
           const activeConfig = root.plugin && demand.preferences.state === 'valid'
             && resolveActiveConfigPlatforms(root.pluginId, root.plugin.manifest, demand.preferences).includes(agent);
@@ -1088,7 +1096,7 @@ export async function statusFromObservations(options: Omit<ReadRecoveryStatusOpt
           const scope = options.scope === 'project' ? { kind: 'project' as const, projectRoot: options.context.projectRoot! } : { kind: 'user' as const };
           await recordPortableEvidence({ cwd: options.context.executionCwd, env: options.context.env, signal: options.signal }, scope,
             { pluginId: root.pluginId, sourceId: root.sourceId, version: root.plugin?.manifest.version ?? '0.0.0' },
-            target, portableSkills ?? [], retained, logicalIdentity, sourceIdentity);
+            target, portableSkills ?? [], retained, logicalIdentity, sourceIdentity, options.portableReads);
         }
       }
       if (agent === 'generic' && demand.targetRequirements && !delivery && !target.deploymentObservations?.length) continue;
@@ -1172,9 +1180,10 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       && (!options.observationPlugins || options.observationPlugins.has(`${entry.sourceId}/${entry.pluginName}`)
         || options.observationPlugins.has(entry.pluginName))
       && (!options.targets || options.targets.includes(entry.platform)));
+    const portableReads = new PortableObservationReads();
     const portableExtra = options.targets && !options.targets.includes('generic') ? { targets: [], complete: true }
       : await inspectPortableExtraInstalled({
-        scope: options.scope, context, env: context.env, signal: options.signal, plugins: options.observationPlugins ?? options.planningDetails,
+        scope: options.scope, context, env: context.env, signal: options.signal, reads: portableReads, plugins: options.observationPlugins ?? options.planningDetails,
       });
     options.signal?.throwIfAborted();
     const sourceCandidates = [...candidates, ...portableExtra.targets.flatMap((target) => {
@@ -1394,7 +1403,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
       const sourceIdentity = current ? plugin.sourceIdentity : undefined;
       await recordPortableEvidence({ cwd: context.executionCwd, env: context.env, signal: options.signal }, scope,
         { pluginId: entry.pluginId, sourceId: parsePluginId(entry.pluginId).sourceId!, version: current ? plugin.manifest.version : '0.0.0' },
-        target, [], installed, entry.logicalIdentity, sourceIdentity);
+        target, [], installed, entry.logicalIdentity, sourceIdentity, portableReads);
       portableObserved.push(target);
     }
     const extraObserved = [...nativeExtraObserved, ...portableObserved];
@@ -1414,7 +1423,7 @@ export async function readScopedRecoveryStatus(options: ReadRecoveryStatusOption
     });
     const result = await statusFromObservations({ ...options, context, demand,
       nativeObservations: options.nativeObservations ?? adapters.observations, extraObserved,
-      portableCoverage: portableExtra.complete, portableInstalled: portableExtra.targets,
+      portableCoverage: portableExtra.complete, portableInstalled: portableExtra.targets, portableReads,
       nativeReadErrors: [
         ...relevantErrors.map(inventoryRecoveryDiagnostic),
         ...adapters.observations.flatMap((entry) => entry.blockers.filter((error) => isNativeReadError(error))),
@@ -1776,10 +1785,13 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   const requestedDemand = options.targets ? { ...snapshot, preferences: snapshot.preferences
     ? { ...snapshot.preferences, targets: [...new Set([...snapshot.preferences.targets, ...options.targets as AgentId[]])] } : null } : snapshot;
   const candidateBindings = deriveCandidateBindings(requestedDemand);
+  const portableProjectCopies = new Set(candidateBindings.inheritanceCandidates.flatMap(({ directlyDeclared, project }) => {
+    const node = candidateBindings.providers.get(project)!;
+    return directlyDeclared && node.target === 'generic' && node.plugin && hasInheritableSkills(node.plugin)
+      ? [node.pluginId] : [];
+  }));
   if (options.planningSelector) {
     const details = expandStatusPluginSelection(requestedDemand, candidateBindings, [options.planningSelector]);
-    // Candidate positions still contribute the global reference fingerprint.
-    for (const candidate of candidateBindings.inheritanceCandidates) details.add(candidateBindings.providers.get(candidate.user)!.pluginId);
     for (const candidate of options.projectSkillProbes ?? []) details.add(candidate.pluginId);
     options = { ...options, planningDetails: details };
   }
@@ -1856,7 +1868,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
         : undefined;
       return await readScopedRecoveryStatus({ ...options, onNativeStatus: undefined, scope: demand.scope, statusUserDispatch,
         cwd: snapshot.context.projectRoot ?? options.cwd, observationPlugins, targets: options.targets, demandOverride: expanded,
-        ownerInventoryOverride });
+        ownerInventoryOverride, portableProjectCopies: demand.scope === 'project' ? portableProjectCopies : undefined });
     } finally {
       if (demand.scope === 'user') for (const dispatch of statusUserDispatch?.values() ?? []) dispatch.resolve();
     }
@@ -2018,16 +2030,14 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
     const requested = result.inventory?.flatMap((entry) => entry.targetResults) ?? [];
     result.coverage.requestComplete = observed.every((status) => status.coverage.requestComplete ?? (status.coverage.native && status.coverage.portable))
       && result.errors.length === 0 && result.inventory !== null
-      && result.inventory.every((entry) => entry.sourceState === 'ready' && entry.blockers.length === 0)
-      && allTargets.every((target) => target.content !== 'unknown'
-        && target.blockers.every((blocker) => blocker.code === 'needs-preparation' && ['absent', 'drifted'].includes(target.content ?? '')))
-      && requested.every((target) => target.content !== 'unknown');
+      && result.inventory.every((entry) => entry.sourceState === 'ready' && entry.blockers.length === 0);
     result.counts = { blocked: requested.filter((target) => target.blockers.length).length,
       pending: requested.filter((target) => target.satisfaction === 'pending').length,
       unconfirmed: requested.filter((target) => target.content === 'unknown').length,
       ready: requested.filter((target) => target.content === 'satisfied').length };
   }
-  const assessed = evaluateObservedStatus(result);
+  const assessed = evaluateObservedStatus(result, { plugins: options.plugins, targets: options.targets as readonly AgentId[] | undefined });
+  if (selected) result.coverage.requestComplete = assessed.requestComplete;
   result.allSatisfied = assessed.allSatisfied;
   result.inSync = assessed.inSync;
   await options.onNativeStatus?.(result, snapshot.context.context === 'project' ? snapshot.project! : snapshot.user);

@@ -148,9 +148,38 @@ function portableReceiptVersion(receipt: Buffer | undefined, pluginId: string): 
   }
 }
 
+function readOnce<T>(read: (file: string) => Promise<T>): (file: string) => Promise<T> {
+  const reads = new Map<string, Promise<T>>();
+  return (file) => {
+    let result = reads.get(file);
+    if (!result) {
+      result = read(file);
+      reads.set(file, result);
+    }
+    return result;
+  };
+}
+
+async function validateInstalledSkill(root: string): Promise<void> {
+  validatePortableSkillFrontmatter(await fs.readFile(path.join(root, 'SKILL.md'), 'utf8'), path.basename(root));
+  if (!(await fs.readFile(path.join(root, 'README.md'), 'utf8')).trim()) throw new Error('missing-readme');
+  await validateRuntimeSkillClosure(root);
+}
+
+/** Physical facts shared by the inventory and all provider comparisons in one read-only scope.
+ * Owner identity, expected inputs and the decision to read contents belong to each caller. */
+export class PortableObservationReads {
+  readonly stat = readOnce((file) => fs.lstat(file));
+  readonly entries = readOnce((root) => fs.readdir(root));
+  readonly marker = readOnce((file) => fs.readFile(file, 'utf8'));
+  readonly tree = readOnce(capturePortableOwnedTree);
+  readonly validate = readOnce(validateInstalledSkill);
+}
+
 /** A marker only proves the bounded AW resource, never current installation health. */
 export async function observePortableSkill(options: {
   destinationRoot: string;
+  reads?: PortableObservationReads;
   skill: string;
   identity?: PortableOwnerIdentity;
   expectedDigest?: string;
@@ -174,15 +203,15 @@ export async function observePortableSkill(options: {
     if (!path.isAbsolute(options.destinationRoot) || path.dirname(physicalPath) !== path.resolve(options.destinationRoot)) {
       return finish({ observation: 'conflict', blocker: 'portableOutputConflict' }, 'boundary');
     }
-    if (!await assertPortablePath(path.parse(physicalPath).root, physicalPath)) {
+    if (!await assertPortablePath(path.parse(physicalPath).root, physicalPath, options.reads?.stat)) {
       return finish({ observation: 'absent' }, 'absent');
     }
-    const stat = await fs.lstat(physicalPath);
+    const stat = await (options.reads?.stat ?? fs.lstat)(physicalPath);
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       return finish({ ownership: 'external', observation: 'conflict', blocker: 'portableOutputConflict' }, 'type');
     }
     const markerPath = path.join(physicalPath, SKILL_OWNER_MARKER);
-    const markerStat = await fs.lstat(markerPath).catch((error: NodeJS.ErrnoException) => {
+    const markerStat = await (options.reads?.stat ?? fs.lstat)(markerPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined;
       throw error;
     });
@@ -191,7 +220,7 @@ export async function observePortableSkill(options: {
     if (!markerStat.isFile() || markerStat.isSymbolicLink()) {
       return finish({ ownership: options.checkContent ? 'unknown' : 'external', observation: 'conflict', blocker: 'portableOutputConflict' }, 'marker-type');
     }
-    const raw = await fs.readFile(markerPath, 'utf8');
+    const raw = await (options.reads?.marker(markerPath) ?? fs.readFile(markerPath, 'utf8'));
     const evidence = { dev: stat.dev, ino: stat.ino, marker: portableJsonDigest(raw) };
     let parsed: unknown;
     try { parsed = JSON.parse(raw); }
@@ -213,7 +242,7 @@ export async function observePortableSkill(options: {
     if (options.checkContent && !options.checkContent(identity)) {
       return finish({ ownership: 'aw', owner, recoverableIdentity: identity }, { ...evidence, content: 'not-requested' });
     }
-    const { digest: installedDigest, receipt } = await capturePortableOwnedTree(physicalPath);
+    const { digest: installedDigest, receipt } = await (options.reads?.tree ?? capturePortableOwnedTree)(physicalPath);
     if (!owner) return finish({ ownership: 'aw', observation: 'drifted', contentState: 'damaged',
       installedDigest, recoverableIdentity: identity, blocker: 'portableOwnerDamaged' }, evidence);
     const installedVersion = installedDigest === owner.filesDigest
@@ -223,9 +252,7 @@ export async function observePortableSkill(options: {
       return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, evidence);
     }
     try {
-      validatePortableSkillFrontmatter(await fs.readFile(path.join(physicalPath, 'SKILL.md'), 'utf8'), options.skill);
-      if (!(await fs.readFile(path.join(physicalPath, 'README.md'), 'utf8')).trim()) throw new Error('missing-readme');
-      await validateRuntimeSkillClosure(physicalPath);
+      await (options.reads?.validate ?? validateInstalledSkill)(physicalPath);
     } catch {
       return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, evidence);
     }
@@ -244,6 +271,7 @@ export async function observePortableSkill(options: {
 
 export async function scanPortableSkills(options: {
   destinationRoot: string;
+  reads?: PortableObservationReads;
   platform: PortableAgent;
   scope: Scope;
   signal?: AbortSignal;
@@ -252,16 +280,16 @@ export async function scanPortableSkills(options: {
   const targets: PortableSkillObservation[] = [];
   try {
     options.signal?.throwIfAborted();
-    if (!await assertPortablePath(path.parse(options.destinationRoot).root, options.destinationRoot)) {
+    if (!await assertPortablePath(path.parse(options.destinationRoot).root, options.destinationRoot, options.reads?.stat)) {
       return { targets, complete: true };
     }
-    const rootStat = await fs.lstat(options.destinationRoot);
+    const rootStat = await (options.reads?.stat ?? fs.lstat)(options.destinationRoot);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { targets, complete: false };
     let complete = true;
-    for (const entry of await fs.readdir(options.destinationRoot, { withFileTypes: true })) {
+    for (const name of await (options.reads?.entries ?? fs.readdir)(options.destinationRoot)) {
       options.signal?.throwIfAborted();
-      try { validatePortableSkillName(entry.name); } catch { continue; }
-      const target = await observePortableSkill({ destinationRoot: options.destinationRoot, skill: entry.name, checkContent: options.checkContent });
+      try { validatePortableSkillName(name); } catch { continue; }
+      const target = await observePortableSkill({ destinationRoot: options.destinationRoot, skill: name, reads: options.reads, checkContent: options.checkContent });
       const identity = target.owner ?? target.recoverableIdentity;
       if (identity && (identity.platform !== options.platform || identity.scope !== options.scope)) continue;
       // Markerless and foreign resources are not AW inventory or adoption candidates.

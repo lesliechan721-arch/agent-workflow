@@ -1,4 +1,3 @@
-import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 import { isProjectedCommandId, type ProjectedCommandId } from './public-command-ids.js';
 import type { AwSelfCheckResult, AwSelfDescribeResult, PluginRequirementsResult } from '../commands/aw-capabilities.js';
 import type { CatalogSourceMutationReceipt } from '../commands/catalog-source.js';
@@ -16,13 +15,12 @@ import type { PluginCapabilitiesResult } from '../commands/plugin-capabilities.j
 import type { PortableMaterializeReceipt } from '../portable/commands.js';
 import type { RecoveryReceipt } from '../recovery/receipt.js';
 import { projectDeploymentNotices, projectLifecycleResults } from '../commands/public-lifecycle-result.js';
-import { deriveConfirmation } from '../lifecycle/confirmation.js';
 import { deriveConfigRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction, safeRecoveryDetail } from '../lifecycle/recovery-advisor.js';
 import { isDeliveryNoticeCode } from './component-delivery.js';
 import { projectSkillInvocationDiagnostics } from './skill-invocation-notices.js';
 import { SKILL_INVOCATION_NOTICE } from '../utils/skill-invocation-warning.js';
 import { isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
-import { CLI_OUTPUT_SCHEMA_VERSION, commandResult, safePublicMessage, type CommandResult, type Confirmation, type Diagnostic, type NextAction } from './public-result.js';
+import { commandResult, isCommandResult, safePublicMessage, type CommandResult, type Confirmation, type Diagnostic, type NextAction } from './public-result.js';
 
 type RecordValue = Record<string, unknown>;
 /** Pick only the declared domain DTO members. Never spread a service result. */
@@ -463,8 +461,6 @@ function confirmationFor(command: string, r: RecordValue, yes: boolean, supplied
   }
   if (command === 'cache.prune') return r.dryRun === true ? { required: false, provided: yes, effects: [] }
     : { required: true, provided: yes, effects: [{ code: 'removeOwnedOutput', message: 'Delete the selected reclaimable Catalog cache entries.', impact: 'user-wide' }] };
-  if (command === 'plugin.config.reset' && pluginId) return deriveConfirmation({ kind: 'config-reset', pluginId,
-    target: isPlatformTarget(r.platform) ? r.platform : undefined, provided: yes });
   if (missing) {
     const source = command.startsWith('source.') || command.startsWith('dev.source.');
     const preApply = diagnostics.some((entry) => entry.code === 'preApplyConfirmationRequired' || entry.code === 'preApplyAuthorizationRequired');
@@ -487,8 +483,8 @@ function publicationApplyAction(receipt: RecordValue, reason: string): NextActio
 
 export function projectReceipt(command: string, input: unknown, options: { yes?: boolean; exitCode?: number; confirmation?: Confirmation | null } = {}): CommandResult {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('The command returned an invalid result.');
+  if (isCommandResult(input)) return input;
   const r = record(input);
-  if (r.schemaVersion === CLI_OUTPUT_SCHEMA_VERSION && ['success', 'partial', 'blocked', 'failed'].includes(String(r.status)) && r.data && Array.isArray(r.diagnostics) && Array.isArray(r.nextActions)) return input as CommandResult;
   if (!isProjectedCommandId(command)) throw new Error(`No public result projection is defined for ${command}.`);
   const authorRoots = command.startsWith('dev.') && typeof r.workspaceRoot === 'string' ? [r.workspaceRoot] : [];
   const subject: Diagnostic['subject'] = {
@@ -529,6 +525,11 @@ export function projectReceipt(command: string, input: unknown, options: { yes?:
       const action = publicationApplyAction(r, 'Reconcile the same publication plan before attempting any different publication.');
       if (action) result.nextActions.push(action);
       else result.nextActions.push({ kind: 'manual', message: `Use the original workspace and remote selection to reconcile publication plan ${r.planDigest}. Review its current state before confirming apply.` });
+    }
+    if (command === 'plugin.config.apply' && status === 'blocked' && diagnostics.length === 1
+      && diagnostics[0]?.code === 'confirmationRequired' && Array.isArray(r.confirmationRetry)) {
+      result.nextActions.push({ kind: 'command', argv: r.confirmationRetry as string[], requiresConfirmation: true,
+        reason: 'Review the listed effects, then repeat this request from the same directory with --yes to confirm.' });
     }
     const recovery = command.startsWith('plugin.config.')
       ? deriveConfigRecoveryFrontier(r.apply as ConfigApplyResult | undefined, diagnostics)

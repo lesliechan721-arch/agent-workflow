@@ -1,6 +1,4 @@
-import { reviewedInactivePermissions } from '../utils/managed-command-review.js';
 import type { CommandProducerResult } from '../types.js';
-import type { FrozenDeploymentPlan } from '../platforms/contracts.js';
 import type { SkillInvocationControl } from '../utils/skill-invocation-warning.js';
 import type { PermissionAction } from './component-delivery.js';
 import { redactString } from './redact.js';
@@ -62,15 +60,6 @@ export interface Confirmation {
   readonly effects: ConfirmationEffect[];
 }
 
-export function inactiveCommandPermissionEffects(deployment: FrozenDeploymentPlan): Confirmation['effects'] {
-  const { plugin, platform, scope } = deployment.binding;
-  return reviewedInactivePermissions(deployment.binding, deployment.evidence.managedCommandReview).map(({ action, invocationSelector, argsPrefix }) => ({
-    code: 'retainInactiveCommandRestriction',
-    message: `Keep the ${action} rule for ${['aw', 'command', 'run', invocationSelector, '--', ...argsPrefix].join(' ')}. No handler is currently reachable for this prefix.`,
-    impact: 'selected-scope',
-    subject: { pluginId: plugin.pluginId, target: platform, scope: scope.kind },
-  }));
-}
 export interface CommandResult<T extends object = Record<string, unknown>> {
   schemaVersion: typeof CLI_OUTPUT_SCHEMA_VERSION;
   command: string | null;
@@ -81,6 +70,13 @@ export interface CommandResult<T extends object = Record<string, unknown>> {
 }
 export function commandResult<T extends object>(command: PublicResultCommandId | null, data: T | Record<string, never>, options: Partial<Pick<CommandResult<T>, 'status' | 'diagnostics' | 'nextActions'>> = {}): CommandResult<T> {
   return { schemaVersion: CLI_OUTPUT_SCHEMA_VERSION, command, status: options.status ?? 'success', data, diagnostics: options.diagnostics ?? [], nextActions: options.nextActions ?? [] };
+}
+export function isCommandResult(value: unknown): value is CommandResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value instanceof Error) return false;
+  const result = value as Partial<CommandResult>;
+  return result.schemaVersion === CLI_OUTPUT_SCHEMA_VERSION
+    && ['success', 'partial', 'blocked', 'failed'].includes(String(result.status))
+    && Boolean(result.data) && Array.isArray(result.diagnostics) && Array.isArray(result.nextActions);
 }
 export function publicExitCode(result: CommandResult<object>, argumentError = false): number {
   return result.status === 'success' ? 0 : result.status === 'partial' ? 4 : result.status === 'blocked' ? 3 : argumentError ? 2 : 1;

@@ -1,16 +1,12 @@
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { relatedOpenCodeProjectChanges } from '../platforms/opencode-related-permissions.js';
 import { GROK_ADDITIONAL_RULES_UNVERIFIED, HOST_PERMISSION_ADDITIONAL_IMPACT } from '../output/component-delivery.js';
-import {
-  inactiveCommandPermissionEffects,
-  type Confirmation,
-  type ConfirmationEffect,
-} from '../output/public-result.js';
+import type { Confirmation, ConfirmationEffect } from '../output/public-result.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { Scope } from '../types.js';
 import type { OperationAction } from '../commands/operation-plan.js';
 import type { PreApplyAuthorizationTarget } from '../commands/rebuild-command.js';
-import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../utils/managed-command-cli-review.js';
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
 import {
   describeConfigCommandPackageReviews,
   type ConfigCommandPackageEvidence,
@@ -19,9 +15,20 @@ import type { Diagnostic, FrozenDeploymentPlan } from '../platforms/contracts.js
 import { hasSharedNativeRetirementEffect } from '../platforms/lifecycle.js';
 import type { RecoveryPlan } from './operation.js';
 import type { RetirePlan } from './retirement.js';
+import { reviewedInactivePermissions } from '../utils/managed-command-review.js';
 import type { SourceActivationNode } from './action-planner.js';
 
 export type { Confirmation as ConfirmationSummary, ConfirmationEffect } from '../output/public-result.js';
+
+export function inactiveCommandPermissionEffects(deployment: FrozenDeploymentPlan): Confirmation['effects'] {
+  const { plugin, platform, scope } = deployment.binding;
+  return reviewedInactivePermissions(deployment.binding, deployment.evidence.managedCommandReview).map(({ action, invocationSelector, argsPrefix }) => ({
+    code: 'retainInactiveCommandRestriction',
+    message: `Keep the ${action} rule for ${['aw', 'command', 'run', invocationSelector, '--', ...argsPrefix].join(' ')}. No handler is currently reachable for this prefix.`,
+    impact: 'selected-scope',
+    subject: { pluginId: plugin.pluginId, target: platform, scope: scope.kind },
+  }));
+}
 
 export function relatedProjectPermissionEffects(batch: FrozenDeploymentPlan['evidence']['permissionBatch']): Confirmation['effects'] {
   return (batch?.relatedProjects ?? []).map((project) => {
@@ -213,6 +220,8 @@ function recoveryEffects(plan: RecoveryPlan, pendingSourceIds: readonly string[]
 }
 
 type ConfirmationTarget = { readonly pluginId: string; readonly target: AgentId; readonly scope: Scope };
+type ConfigResetTarget = { readonly pluginId: string; readonly target?: AgentId };
+
 export type ConfirmationPlan =
   | {
       readonly kind: 'lifecycle';
@@ -228,14 +237,13 @@ export type ConfirmationPlan =
       readonly commandPackageEvidence: readonly ConfigCommandPackageEvidence[];
       readonly preApplyAuthorization: readonly PreApplyAuthorizationTarget[];
       readonly sharedTargets: readonly ConfirmationTarget[];
+      readonly reset?: ConfigResetTarget;
       readonly provided?: boolean;
     }
-  | {
+  | (ConfigResetTarget & {
       readonly kind: 'config-reset';
-      readonly pluginId: string;
-      readonly target?: AgentId;
       readonly provided?: boolean;
-    };
+    });
 
 const crossScopeMessages = {
   'upgrade-outdated': 'Upgrade this personal dependency.',
@@ -288,8 +296,9 @@ function retireEffects(plan: RetirePlan): ConfirmationEffect[] {
 }
 
 function configApplyEffects(review: Extract<ConfirmationPlan, { kind: 'config-apply' }>): ConfirmationEffect[] {
-  const { plan, preApplyAuthorization, sharedTargets, commandPackageEvidence } = review;
-  const effects = plan ? [...frozenOutputEffects(plan, 'config-apply'), ...recoveryHostPermissionEffects(plan), ...crossScopeEffects(plan)] : [];
+  const { plan, preApplyAuthorization, sharedTargets, commandPackageEvidence, reset } = review;
+  const effects = reset ? [resetConfigEffect(reset)] : [];
+  if (plan) effects.push(...frozenOutputEffects(plan, 'config-apply'), ...recoveryHostPermissionEffects(plan), ...crossScopeEffects(plan));
   for (const target of preApplyAuthorization) effects.push({
     code: 'runPreApply', message: 'Run the plugin preApply script before applying configuration.',
     subject: { pluginId: target.pluginId, target: target.platform, scope: target.scope }, impact: 'unknown',
@@ -345,12 +354,16 @@ function effectKey(effect: ConfirmationEffect): string {
     effect.affectedLocalConsumers ? [...new Set(effect.affectedLocalConsumers)].sort() : null, effect.message]);
 }
 
+function resetConfigEffect({ pluginId, target }: ConfigResetTarget): ConfirmationEffect {
+  return {
+    code: 'deletePluginConfig', message: 'Delete the selected plugin configuration overrides.',
+    subject: { pluginId, scope: 'user', ...(target ? { target } : {}) }, impact: 'user-wide',
+  };
+}
+
 export function deriveConfirmation(plan: ConfirmationPlan): Confirmation {
-  const effects: ConfirmationEffect[] = plan.kind === 'lifecycle' ? lifecycleEffects(plan)
-    : plan.kind === 'config-apply' ? configApplyEffects(plan) : [{
-      code: 'deletePluginConfig', message: 'Delete the selected plugin configuration overrides.',
-      subject: { pluginId: plan.pluginId, scope: 'user', ...(plan.target ? { target: plan.target } : {}) }, impact: 'user-wide',
-    }];
+  const effects = plan.kind === 'lifecycle' ? lifecycleEffects(plan)
+    : plan.kind === 'config-apply' ? configApplyEffects(plan) : [resetConfigEffect(plan)];
   // A frozen deployment and its provider node can describe the same package write.
   // Keep the node's version and affected consumers when both descriptions exist.
   const packageKey = ({ subject }: ConfirmationEffect) => JSON.stringify([subject?.pluginId, subject?.target, subject?.scope]);

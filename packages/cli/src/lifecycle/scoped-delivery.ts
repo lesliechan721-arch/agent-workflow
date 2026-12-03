@@ -253,8 +253,14 @@ async function nativeOperation(plan: RecoveryPlan, pluginIds: string[], platform
       expectedGenerationSetDigest = catalogOperationContext.generationSetDigest;
     }
   }
+  const scopedTargets = (selectedTargets ?? nativeGroupTargets({ pluginIds, platform }))
+    .map((target) => ({ ...target, scope: plan.options.scope }));
   const result = await runRebuildCommand({
     command: rebuildCommand,
+    ...(command === 'reinstall' && plan.options.rebuildTargets ? {
+      taskTargets: scopedTargets.map((target) => ({ ...target,
+        method: selectedAction(plan, target.pluginId, target.platform) === 'reinstall' ? 'reinstall' : 'sync' })),
+    } : {}),
     pluginNames: pluginIds,
     commandOptions: {
       cwd: plan.context.executionCwd, scope: plan.options.scope, platform,
@@ -279,8 +285,7 @@ async function nativeOperation(plan: RecoveryPlan, pluginIds: string[], platform
         context: plan.context,
         requirements,
         boundGraph: plan.options.boundGraph,
-        selectedTargets: (selectedTargets ?? nativeGroupTargets({ pluginIds, platform }))
-          .map((target) => ({ ...target, scope: plan.options.scope })),
+        selectedTargets: scopedTargets,
         preserveOtherObservedTargets: true,
       },
     },
@@ -365,13 +370,16 @@ function nativeResults(plan: RecoveryPlan, group: NativeGroup,
       if (!destination.some((previous) => JSON.stringify(previous) === JSON.stringify(detail))) destination.push(detail);
     }
     for (const dependency of dependencies.filter((entry) => entry.action === 'block')) {
-      block(target, dependency.errorCode ?? 'dependencyNotReady');
+      const code = dependency.errorCode ?? 'dependencyNotReady';
+      block(target, code, { ...diagnostic(code), pluginId: dependency.pluginId,
+        subject: { pluginId: dependency.pluginId, target: dependency.platform, scope: dependency.resolvedScope } });
     }
     for (const dependency of dependencies.filter((entry) => entry.pluginId !== pluginId)) {
       for (const failure of result.targetResults.filter((entry) => entry.target.pluginId === dependency.pluginId
         && entry.target.platform === dependency.platform && entry.target.scope === dependency.resolvedScope && entry.state === 'failed')) {
         const code = failure.errorCode ?? 'dependencyNotReady';
-        block(target, code, { ...diagnostic(code), pluginId: dependency.pluginId });
+        block(target, code, { ...diagnostic(code), pluginId: dependency.pluginId,
+          subject: { pluginId: dependency.pluginId, target: dependency.platform, scope: dependency.resolvedScope } });
       }
     }
     if (executed) {
@@ -963,8 +971,11 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
   for (const target of receipt.targetResults) {
     if (target.blockers.length || target.delivery?.kind !== 'native') continue;
     const command = selectedAction(plan, target.pluginId, target.agent);
-    const key = `${parsePluginId(target.pluginId).sourceId}\0${target.delivery.platform}\0${command}`;
+    // Manifest dependencies share source, platform and scope with their local consumers.
+    // Keep sync dependencies and forced roots in one native scheduler.
+    const key = `${parsePluginId(target.pluginId).sourceId}\0${target.delivery.platform}`;
     const group = groups.get(key) ?? { command, targets: [] };
+    if (command === 'reinstall') group.command = command;
     group.targets.push({ pluginId: target.pluginId, platform: target.delivery.platform });
     groups.set(key, group);
   }
@@ -1036,7 +1047,12 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
   }
   for (const prepared of plan.portableGroups) portableResults(plan, prepared);
   preparePortablePreApplyAuthorization(plan);
-  if (command !== 'cleanup' && command !== 'uninstall') {
+  // A confirmed Portable no-op has no output to share, replace or retire. Its own
+  // generation, owner and bytes are still rechecked before execution and after it.
+  const portableNoOp = command === 'sync' && !plan.nativeGroups.length && !plan.preApplyAuthorization?.length
+    && plan.portableGroups.length > 0 && plan.portableGroups.every((group) => isHealthyPortableProvider(group)
+      && group.options.agents.every((agent) => selectedAction(plan, group.options.selector, agent) === 'sync'));
+  if (command !== 'cleanup' && command !== 'uninstall' && !portableNoOp) {
     // Complete scope demand protects copies contributed by unselected roots and their dependencies.
     const desiredAgents = new Set([...receipt.selection.agents,
       ...(demand.preferences.state === 'valid' ? demand.preferences.value.targets : [])]);

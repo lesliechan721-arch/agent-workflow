@@ -21,10 +21,7 @@ import {
 import fs from 'fs-extra'
 
 import { CLI_RESERVED_IMPORTS, readPluginManifest } from '../utils/manifest.js'
-import {
-  resolveCatalogWorkspaceRoot,
-  type CatalogWorkspaceResolvedFrom,
-} from './catalog-workspace-resolution.js'
+import type { CatalogWorkspaceResolvedFrom } from './catalog-workspace-resolution.js'
 
 export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.cli-output.v2',
@@ -264,6 +261,7 @@ async function resolveCanonicalPluginRequirementsTarget(options: {
   workspaceRootResolvedFrom: CatalogWorkspaceResolvedFrom
 }> {
   const requestedPluginRoot = path.resolve(options.cwd, options.pluginDirectory)
+  const { resolveCatalogWorkspaceRoot } = await import('./catalog-workspace-resolution.js')
   const workspaceResolution = await resolveCatalogWorkspaceRoot({
     cwd: requestedPluginRoot,
     ...(options.workspaceRoot === undefined

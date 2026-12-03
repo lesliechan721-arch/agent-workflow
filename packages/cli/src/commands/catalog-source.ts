@@ -1,3 +1,4 @@
+import type { Confirmation } from '../output/public-result.js';
 import type {
   CatalogGitRefPolicy,
   CatalogSource,
@@ -101,8 +102,19 @@ export class CatalogSourceImpactConfirmationRequiredError extends Error {
   }
 }
 
-export function describeSourceCommandRebinding(sourceId: string): string {
+function describeSourceCommandRebinding(sourceId: string): string {
   return `After installing a same-named plugin from the new source, existing approvals for aw command run ${sourceId}/<plugin>[/<platform>] -- can authorize the new code. This review covers the current user and project. Other projects may have matching rules.`;
+}
+
+export function sourceMutationConfirmation(
+  sourceId: string,
+  yes: boolean | undefined,
+  preview?: Awaited<ReturnType<typeof preflightCatalogSourceMutation>>,
+): Confirmation {
+  const required = preview !== undefined && (preview.identityChanged || !preview.references.inventoryComplete || preview.references.references.length > 0);
+  const message = preview?.identityChanged ? describeSourceCommandRebinding(sourceId)
+    : 'Change the source used by the affected or unobserved plugin references.';
+  return { required, provided: yes === true, effects: required ? [{ code: 'changeSource', message, subject: { sourceId }, impact: preview?.references.inventoryComplete ? 'shared' : 'unknown' }] : [] };
 }
 
 export class CatalogSourceIdentityChangeConfirmationRequiredError extends Error {

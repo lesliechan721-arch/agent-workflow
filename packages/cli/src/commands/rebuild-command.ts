@@ -147,6 +147,7 @@ import {
   createRebuildIntegration,
   disposePreparedPlatformRebuildSession,
   inspectNativeMarketplaceRegistration,
+  inheritsNativePreApply,
   isNativeActivationOnlyTarget,
   recordPreparedGrokOfflineRuleRemoval,
   recordPreparedOfflinePermissionRemoval,
@@ -3047,6 +3048,8 @@ async function runRebuildCommandInSession(
       }
       let executionSelections = normalizedExecutionSelections;
       type ExecutionSelection = (typeof executionSelections)[number];
+      const isSyncTarget = ({ requestedMethod }: ExecutionSelection) =>
+        options.command === 'sync' || requestedMethod === 'sync';
       const targetIdentity = ({ entry, platform }: ExecutionSelection, scope: Scope): RebuildTargetIdentity => ({
         sourceId: entry.source.sourceId,
         sourceIdentity: entry.source.sourceIdentity,
@@ -3358,35 +3361,37 @@ async function runRebuildCommandInSession(
               readOnlyInspectionPlan: true,
               observationBatch,
             });
-            const targetKey = [entry.pluginId, platform, scope].join('\0');
-            const ownedTextTargets = plannedOwnedTextTargets.get(targetKey) ?? new Set<string>();
-            const skillMarkerTargets = plannedSkillMarkerTargets.get(targetKey) ?? new Set<string>();
-            const rawRepoRoot = resolveRepoRootSync(options.commandOptions.cwd);
-            const sensitiveRoots = [
-              canonicalizePathThroughExistingAncestorSync(getCodexHome(runtimeEnv)),
-              canonicalizePathThroughExistingAncestorSync(getClaudeHome(runtimeEnv)),
-              canonicalizePathThroughExistingAncestorSync(rawRepoRoot),
-              getCodexHome(runtimeEnv),
-              getClaudeHome(runtimeEnv),
-              rawRepoRoot,
-            ];
-            for (const component of desired.ownedComponents) {
-              if (component.kind === 'owned-text-file') {
-                ownedTextTargets.add(sanitizeCatalogSourceErrorMessage(
-                  component.path,
-                  runtimeEnv,
-                  sensitiveRoots,
-                ).replaceAll('\\', '/'));
-              } else if (component.kind === 'skill-directory') {
-                skillMarkerTargets.add(sanitizeCatalogSourceErrorMessage(
-                  path.join(component.path, SKILL_OWNER_MARKER),
-                  runtimeEnv,
-                  sensitiveRoots,
-                ).replaceAll('\\', '/'));
+            if (options.command === 'reinstall' && requestedMethod === 'reinstall') {
+              const targetKey = [entry.pluginId, platform, scope].join('\0');
+              const ownedTextTargets = plannedOwnedTextTargets.get(targetKey) ?? new Set<string>();
+              const skillMarkerTargets = plannedSkillMarkerTargets.get(targetKey) ?? new Set<string>();
+              const rawRepoRoot = resolveRepoRootSync(options.commandOptions.cwd);
+              const sensitiveRoots = [
+                canonicalizePathThroughExistingAncestorSync(getCodexHome(runtimeEnv)),
+                canonicalizePathThroughExistingAncestorSync(getClaudeHome(runtimeEnv)),
+                canonicalizePathThroughExistingAncestorSync(rawRepoRoot),
+                getCodexHome(runtimeEnv),
+                getClaudeHome(runtimeEnv),
+                rawRepoRoot,
+              ];
+              for (const component of desired.ownedComponents) {
+                if (component.kind === 'owned-text-file') {
+                  ownedTextTargets.add(sanitizeCatalogSourceErrorMessage(
+                    component.path,
+                    runtimeEnv,
+                    sensitiveRoots,
+                  ).replaceAll('\\', '/'));
+                } else if (component.kind === 'skill-directory') {
+                  skillMarkerTargets.add(sanitizeCatalogSourceErrorMessage(
+                    path.join(component.path, SKILL_OWNER_MARKER),
+                    runtimeEnv,
+                    sensitiveRoots,
+                  ).replaceAll('\\', '/'));
+                }
               }
+              plannedOwnedTextTargets.set(targetKey, ownedTextTargets);
+              plannedSkillMarkerTargets.set(targetKey, skillMarkerTargets);
             }
-            plannedOwnedTextTargets.set(targetKey, ownedTextTargets);
-            plannedSkillMarkerTargets.set(targetKey, skillMarkerTargets);
             const result = await inspectOwnedComponents({
               components: desired.ownedComponents,
               executor: inspection.driver.ownership,
@@ -3690,7 +3695,7 @@ async function runRebuildCommandInSession(
           if (!planned || planned.action === 'block'
             || !entry.plugin.manifest.scripts?.preApply) return [];
           const identity = { pluginId: entry.pluginId, platform, scope: planned.resolvedScope };
-          if (isNativeActivationOnlyTarget(executionContext, identity)) return [];
+          if (inheritsNativePreApply(executionContext, identity, entry.plugin)) return [];
           if (preparedTargets) {
             const prepared = preparedTargets.get(executionKey(selection, plan));
             if (!prepared || !hasPlannedPreApply(prepared.target)) return [];
@@ -3788,7 +3793,7 @@ async function runRebuildCommandInSession(
         const groupChecks = new Map<string, () => Promise<void>>();
         const awaitPeerRenderers = options.runtime?.previewOperationPlan ? options.runtime.awaitLockedPeerRenderers : undefined;
         const collectNativeChecks = !!options.runtime?.previewOperationPlan && !!executionContext.nativeObservationBatch
-          && (options.command === 'install' || options.command === 'sync') && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
+          && (options.command === 'install' || executionSelections.some(isSyncTarget)) && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
             planTargetFor(plan, selection)?.action !== 'block' && selection.entry.plugin.manifest.scripts?.artifacts?.render));
         const inputs = executionSelections.flatMap((selection) => {
           const planned = planTargetFor(plan, selection)!;
@@ -4066,10 +4071,10 @@ async function runRebuildCommandInSession(
         }
         return preview;
       }
-      for (const { entry, platform, requestedScope } of executionSelections.filter((selection) =>
+      for (const { entry, platform, requestedScope, requestedMethod } of executionSelections.filter((selection) =>
           selectedIds.has(selection.entry.pluginId))) {
           await options.runtime?.reviewPreflight?.({
-            command: options.command,
+            command: requestedMethod ?? options.command,
             identity: {
               sourceId: entry.source.sourceId,
               sourceIdentity: entry.source.sourceIdentity,
@@ -4528,9 +4533,12 @@ async function runRebuildCommandInSession(
         const removalRequiredConsumers = new Map<string, Set<string>>();
         // Sync checks live references for Codex/Claude providers. Without a possible
         // consumer the second inventory cannot add a dependency to this plan.
-        const syncNeedsConsumerCheck = options.command === 'sync' && executionSelections.some(({ platform, entry }) =>
-          (platform === 'codex' || platform === 'claude') && availableEntries.some((candidate) =>
-            candidate.source.sourceId === entry.source.sourceId && candidate.entry.dependencies.includes(entry.plugin.manifest.name)));
+        const syncNeedsConsumerCheck = executionSelections.some((selection) => {
+          const { platform, entry } = selection;
+          return isSyncTarget(selection) && (platform === 'codex' || platform === 'claude')
+            && availableEntries.some((candidate) =>
+              candidate.source.sourceId === entry.source.sourceId && candidate.entry.dependencies.includes(entry.plugin.manifest.name));
+        });
         if ((options.command === 'cleanup' && !cleanupForce)
           || (options.command === 'uninstall' && !uninstallForce)
           || syncNeedsConsumerCheck) {
@@ -4540,9 +4548,10 @@ async function runRebuildCommandInSession(
               ? omitSelectedPluginConfigErrors(removalStateInventory, preflightTargets)
               : { inventory: removalStateInventory, omitted: false };
             malformedSelectedConfigPreserved ||= checked.omitted;
-            assertRebuildCatalogSourceInventoryComplete(
+            assertWriteInventoryComplete(
               checked.inventory,
-              options.commandOptions.scope,
+              exactOwnedTextTargets(lockedPlan),
+              exactSkillMarkerTargets(lockedPlan),
             );
           }
           const inspectConsumer = async (options_: {
@@ -4629,6 +4638,7 @@ async function runRebuildCommandInSession(
             }] as const];
           })).values()];
           for (const dependencyTarget of executionSelections) {
+            if (lifecycleCommand && !isSyncTarget(dependencyTarget)) continue;
             const dependencyPluginName = dependencyTarget.entry.plugin.manifest.name;
             for (const consumer of currentConsumerCandidates) {
               if (consumer.entry.source.sourceId

@@ -530,9 +530,26 @@ describe('five namespaced write commands', () => {
     })).resolves.toMatchObject({ values: { mode: 7 } });
     await saveMode('fast');
 
+    const applyArgs = ['plugin', 'config', 'apply', 'team/root', '--context', 'project',
+      '--platform', 'codex', '--target', 'codex', '--script-timeout', '5000'];
+    const applyPreview = createCapturedCliIo();
+    const savedConfig = await fs.readFile(configFile);
+    expect(await runCli([...applyArgs, '--json'], {
+      cwd: isolation.layout.fixtureCwd, env: isolation.env, io: applyPreview.io, interactive: false, nativeCliRunner,
+    })).toBe(3);
+    const blocked = JSON.parse(applyPreview.readStdout());
+    expect(blocked).toMatchObject({
+      status: 'blocked', data: { configWrite: 'notStarted', confirmation: { required: true, provided: false } },
+      diagnostics: [expect.objectContaining({ code: 'confirmationRequired' })],
+      nextActions: [{ kind: 'command', argv: ['aw', ...applyArgs], requiresConfirmation: true }],
+    });
+    expect(await fs.readFile(configFile)).toEqual(savedConfig);
+    expect(await readOutputs()).toEqual(outputsBeforeUnauthorized);
+    await expect(fs.pathExists(path.join(isolation.env.AW_HOME!, 'config-pre-apply-count.txt'))).resolves.toBe(false);
+
     const captured = createCapturedCliIo();
     const exitCode = await timing.measure('command', 'plugin config apply', () => runCli([
-      'plugin', 'config', 'apply', 'team/root', '--context', 'project', '--target', 'codex', '--yes', '--json',
+      ...blocked.nextActions[0].argv.slice(1), '--yes', '--json',
     ], {
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,
@@ -650,6 +667,42 @@ describe('five namespaced write commands', () => {
     await expect(fs.pathExists(
       path.join(isolation.env.AW_HOME!, 'root-config-pre-apply.txt'),
     )).resolves.toBe(false);
+    const resetArgs = ['plugin', 'config', 'reset', 'team/root', '--context', 'project', '--platform', 'codex', '--apply'];
+    const reset = async (...flags: string[]) => {
+      const output = createCapturedCliIo();
+      const exitCode = await runCli([...resetArgs, ...flags, '--json'], {
+        cwd: isolation.layout.fixtureCwd, env: isolation.env, io: output.io, interactive: false, nativeCliRunner,
+      });
+      return { exitCode, receipt: JSON.parse(output.readStdout()) };
+    };
+    const preview = await reset();
+    expect(preview).toMatchObject({ exitCode: 3, receipt: { status: 'blocked', data: {
+      configWrite: 'notStarted',
+      confirmation: { required: true, provided: false, effects: expect.arrayContaining([
+        expect.objectContaining({ code: 'deletePluginConfig', subject: { pluginId: 'team/root', scope: 'user', target: 'codex' } }),
+        expect.objectContaining({ code: 'runPreApply', subject: { pluginId: 'team/root', scope: 'project', target: 'codex' } }),
+        expect.objectContaining({ code: 'runPreApply', subject: { pluginId: 'team/leaf', scope: 'project', target: 'codex' } }),
+      ]) },
+    } } });
+    expect(await fs.readFile(configFile)).toEqual(configBeforeRootUnauthorized);
+    expect(await readOutputs()).toEqual(outputsBeforeRootUnauthorized);
+    await expect(fs.pathExists(path.join(isolation.env.AW_HOME!, 'root-config-pre-apply.txt'))).resolves.toBe(false);
+    await expect(fs.readFile(path.join(isolation.env.AW_HOME!, 'config-pre-apply-count.txt'), 'utf8')).resolves.toBe('1');
+
+    const resetApproved = await reset('--yes');
+    expect(resetApproved, JSON.stringify(resetApproved)).toMatchObject({ exitCode: 0, receipt: { status: 'success', data: {
+      configWrite: 'succeeded', apply: { state: 'succeeded' },
+      confirmation: { ...preview.receipt.data.confirmation, provided: true },
+    } } });
+    await expect(readPluginConfigStore({
+      sourceId: 'team', sourceIdentity: await calculateCatalogSourceIdentity(source),
+      logicalIdentity, pluginName: 'root', scope: 'user', platform: 'codex',
+      cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    })).resolves.toMatchObject({ values: {} });
+    await expect(fs.readFile(path.join(isolation.env.AW_HOME!, 'root-config-pre-apply.txt'), 'utf8')).resolves.toBe('ran');
+    await expect(fs.readFile(path.join(isolation.env.AW_HOME!, 'config-pre-apply-count.txt'), 'utf8')).resolves.toBe('2');
+
+    await fs.unlink(path.join(isolation.env.AW_HOME!, 'root-config-pre-apply.txt'));
     await saveMode('strict');
     const rootAuthorized = createCapturedCliIo();
     expect(await timing.measure('command', 'plugin config apply', () => runCli([

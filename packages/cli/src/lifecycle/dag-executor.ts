@@ -23,6 +23,9 @@ import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/
 import { createOperationPlan, type OperationPlan } from '../commands/operation-plan.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
 import type { RecoveryDiagnostic, RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
+import type { FrozenDeploymentPlan } from '../platforms/contracts.js';
+import { readSkillOwnerMarker } from '../utils/ownership.js';
+import { readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
 
 type Position = Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>;
 const positionKey = ({ pluginId, agent, scope }: Position) => [pluginId, agent, scope].join('\0');
@@ -427,13 +430,16 @@ export async function executeJointInstall(options: {
           return supplements.length > 0 && supplements.every((entry) => unit.physicalKeys.includes(entry.physicalKey)
             && entry.scope === provider.scope && entry.presence === 'present' && entry.ownership === 'aw' && entry.integrity === 'intact');
         });
+        // The supplemental step verifies its shared package before it writes its own Project outputs.
+        // A downstream consumer needs both scopes after those outputs have been written.
+        const preparesConsumer = shared && provider.pluginId === position.pluginId;
         if (!verifiedDelivery || !after || after.blockers.length || after.observation !== 'verified' || after.content !== 'satisfied'
-          || shared && (!consumer || unit?.kind !== 'unit-mutation' || assessmentSummary(
+          || shared && !preparesConsumer && (!consumer || unit?.kind !== 'unit-mutation' || assessmentSummary(
             projectProviderAssessment(after, latest.boundGraph?.providers.get(unit.providerKey), consumer)) !== 'ready')) {
           const code = shared ? 'dependencyInstallFailed' : 'userProviderNotSatisfied';
           throw new Error(`${code}: ${provider.pluginId} could not be reverified after the script.`);
         }
-        providerEpochs.set(id, epoch);
+        if (!preparesConsumer) providerEpochs.set(id, epoch);
       }
     }
   }
@@ -462,7 +468,8 @@ export async function executeJointInstall(options: {
       receipts.set(group, receipt);
     };
     if (failed.has(key) || gatePrerequisites.get(check)?.some((prior) => failed.has(positionKey(prior)))) {
-      block('providerSwitchVerificationFailed');
+      if (cleanup) block('providerSwitchVerificationFailed');
+      else failed.add(key);
       return;
     }
     if (check.projectCopy === 'blocked') { block('projectSkillProviderConflict'); return; }
@@ -497,7 +504,7 @@ export async function executeJointInstall(options: {
       else checkedEpochs.set(check, epoch);
     } catch (error) {
       if (recoveryInterruptionCode(error, signal)) throw error;
-      block('providerSwitchVerificationFailed');
+      block(cleanup ? 'providerSwitchVerificationFailed' : 'userProviderNotSatisfied');
     }
   }
   const tasks: InstallTask<void>[] = groups.map((group) => ({
@@ -656,51 +663,85 @@ function reviewedGrokRetirement(cleanup: RecoveryPlan, before: RecoveryStatus, c
 }
 
 type NativeGroup = RecoveryPlan['nativeGroups'][number];
+type SharedPackageChange = { plan: FrozenDeploymentPlan; contentDigest: string };
 
-/** A verified shared User package can change only the reconcile labels of an otherwise identical Project plan. */
-function equivalentAfterUserInstall(group: NativeGroup, next: OperationPlan, providers: RecoveryTarget[],
-  actions: ReadonlyMap<string, ActionNode>): boolean {
+function acknowledgedSharedPackageChanges(receipts: Iterable<RecoveryReceipt>, platform: AgentId,
+  actions: ReadonlyMap<string, ActionNode>): Map<string, SharedPackageChange[]> {
+  const changes = new Map<string, SharedPackageChange[]>();
+  for (const receipt of receipts) for (const target of receipt.targetResults) {
+    if (target.agent !== platform || target.scope !== 'user' || target.execution !== 'applied'
+      || target.observation !== 'verified' || target.content !== 'satisfied' || target.blockers.length) continue;
+    const reviewed = actions.get(unitActionId(target));
+    if (reviewed?.kind !== 'unit-mutation') continue;
+    for (const plan of reviewed.frozenDeploymentPlans) {
+      const { binding } = plan;
+      const contentDigest = plan.projections.find(({ bundle }) => bundle)?.bundle?.contentDigest;
+      const executed = target.deploymentReceipts?.find(({ bindingId }) => bindingId === binding.id);
+      if (!contentDigest || !executed || executed.after.physicalKey !== binding.physicalKey
+        || executed.after.package !== 'present' || executed.after.ownership !== 'aw' || executed.after.registration !== 'present'
+        || executed.after.packageSourceIdentity !== binding.plugin.sourceIdentity) continue;
+      if (!plan.effects.some((effect) => effect.physicalKey === binding.physicalKey
+        && ['publish-package', 'register', 'refresh', 'activate'].includes(effect.kind)
+        && executed.effects.some((actual) => actual.id === effect.id && actual.status === 'applied' && actual.mutation === 'confirmed'))) continue;
+      changes.set(binding.plugin.pluginId, [...changes.get(binding.plugin.pluginId) ?? [], { plan, contentDigest }]);
+    }
+  }
+  return changes;
+}
+
+async function verifySharedPackageBytes({ plan, contentDigest }: SharedPackageChange): Promise<boolean> {
+  const { binding, evidence } = plan;
+  const owner = evidence.ownership.find(({ component, physicalKey }) => component.kind === 'owned-directory'
+    && component.path === evidence.layout.packageRoot && physicalKey === binding.physicalKey)?.component;
+  if (owner?.kind !== 'owned-directory') return false;
+  const [marker, actual] = await Promise.all([
+    readSkillOwnerMarker({ skillRoot: owner.path, allowedRoot: owner.allowedRoot, expectedIdentity: owner.identity }),
+    readPlatformPackageContentDigest(owner.path),
+  ]);
+  return marker?.physicalKey === binding.physicalKey && marker.sourceIdentity === binding.plugin.sourceIdentity
+    && actual === contentDigest;
+}
+
+/** Normalize only the reconcile labels explained by a verified earlier scope write. */
+async function equivalentAfterUserInstall(group: NativeGroup, next: OperationPlan,
+  providers: ReadonlyMap<string, SharedPackageChange[]>): Promise<boolean> {
   const previous = group.preview.operationPlan!;
   const changes = new Map<string, string>();
-  const owners = next.evidence.targetOwnerFingerprints.map((owner) => {
+  const owners = [...next.evidence.targetOwnerFingerprints];
+  for (const [index, owner] of owners.entries()) {
+    if (owner.platform !== group.platform || owner.fingerprint !== JSON.stringify({ state: 'present', errorCode: null })) continue;
     const placement = group.preview.dependencyPlan?.targets.find((target) => target.pluginId === owner.pluginId
       && target.platform === owner.platform && target.resolvedScope === owner.scope);
-    const provider = providers.find((target) => target.pluginId === owner.pluginId && target.agent === owner.platform);
-    if (!placement || !provider || placement.errorCode || placement.action === 'block'
-      || owner.fingerprint !== JSON.stringify({ state: 'present', errorCode: null })) return owner;
-    const reviewedUser = actions.get(unitActionId(provider));
-    if (reviewedUser?.kind !== 'unit-mutation') return owner;
-    const physicalKeys = new Set(provider.deploymentPlans?.filter(({ binding }) => binding.route === 'codex-marketplace'
-      && reviewedUser.physicalKeys.includes(binding.physicalKey) && provider.deploymentReceipts?.some((receipt) =>
-        receipt.bindingId === binding.id && receipt.after.physicalKey === binding.physicalKey && receipt.after.package === 'present'
-        && receipt.after.ownership === 'aw' && receipt.after.registration === 'present')).map(({ binding }) => binding.physicalKey));
-    if (!physicalKeys.size) return owner;
-    if (owner.scope === 'project' && !previous.deploymentPlans?.some((plan) => plan.binding.plugin.pluginId === owner.pluginId
-      && plan.binding.scope.kind === owner.scope && physicalKeys.has(plan.binding.physicalKey))) return owner;
+    if (!placement || placement.errorCode || placement.action === 'block' || !['partial', 'absent'].includes(placement.state)) continue;
+    const provider = providers.get(owner.pluginId)?.find(({ plan }) => owner.scope === 'user'
+      || previous.deploymentPlans?.some((peer) => peer.binding.scope.kind === owner.scope
+        && peer.binding.physicalKey === plan.binding.physicalKey && peer.binding.route === plan.binding.route
+        && peer.binding.plugin.version === plan.binding.plugin.version
+        && peer.evidence.layout.packageRoot === plan.evidence.layout.packageRoot));
+    if (!provider) continue;
     const reviewed = previous.evidence.targetOwnerFingerprints.find((item) => item.pluginId === owner.pluginId
       && item.platform === owner.platform && item.scope === owner.scope);
-    if (!reviewed || !['partial', 'absent'].includes(placement.state)) return owner;
+    if (!reviewed || !await verifySharedPackageBytes(provider)) continue;
     const prefix = [owner.pluginId, owner.platform, owner.scope].join(':');
     const action = placement.relation === 'dependency' ? 'keep' : group.command === 'reinstall' ? 'reinstall' : 'install';
     changes.set(`${prefix}:${action}`, `${prefix}:${placement.action}`);
-    return reviewed;
-  });
-  return createOperationPlan({ ...next, changes: next.changes.map((change) => changes.get(change) ?? change),
+    owners[index] = reviewed;
+  }
+  return changes.size > 0 && createOperationPlan({ ...next, changes: next.changes.map((change) => changes.get(change) ?? change),
     evidence: { ...next.evidence, targetOwnerFingerprints: owners } }).planFingerprint === previous.planFingerprint;
 }
 
 async function checkSharedPackageEffects(child: RecoveryPlan, previous: Iterable<RecoveryReceipt>,
   runtime: RebuildCommandRuntime, actions: ReadonlyMap<string, ActionNode>): Promise<RecoveryPlan> {
-  if (child.options.scope !== 'project' || child.runtime.batchInstallPlatform !== 'codex') return child;
-  const providers = [...previous].flatMap((receipt) => receipt.targetResults).filter((target) => target.agent === 'codex'
-    && target.scope === 'user' && target.execution === 'applied' && target.observation === 'verified'
-    && target.content === 'satisfied' && !target.blockers.length);
-  if (!providers.length) return child;
+  const platform = child.runtime.batchInstallPlatform;
+  if (child.options.scope !== 'project' || !platform || platformPlacementPolicy(platform).packageLayout !== 'shared-user-package') return child;
+  const providers = acknowledgedSharedPackageChanges(previous, platform, actions);
+  if (!providers.size) return child;
   const next = { ...child, nativeGroups: [...child.nativeGroups], receipt: structuredClone(child.receipt) };
   for (const [index, group] of child.nativeGroups.entries()) {
     if (!group.preview.operationPlan || !group.preview.dependencyPlan?.targets.some((target) =>
-      providers.some((provider) => provider.pluginId === target.pluginId))) continue;
-    // The write driver already invalidated all Codex windows when it changed the User package.
+      providers.has(target.pluginId))) continue;
+    // The write driver already invalidated inspection when it changed the User package.
     // Rebase against that live locked batch, including when the old preview belongs to another scope.
     const candidate = { ...child, nativeGroups: [{ ...group }], runtime: { ...child.runtime, ...runtime,
       nativeObservationBatch: runtime.nativeObservationBatch },
@@ -709,7 +750,7 @@ async function checkSharedPackageEffects(child: RecoveryPlan, previous: Iterable
       await refreshRecoveryNativePreviews(candidate, runtime.catalogReadScope, runtime.signal);
       const checked = candidate.nativeGroups[0]!;
       if (checked.preview.operationPlan && (checked.preview.operationPlan.planFingerprint === group.preview.operationPlan.planFingerprint
-        || equivalentAfterUserInstall(group, checked.preview.operationPlan, providers, actions))) {
+        || await equivalentAfterUserInstall(group, checked.preview.operationPlan, providers))) {
         next.nativeGroups[index] = checked;
         continue;
       }

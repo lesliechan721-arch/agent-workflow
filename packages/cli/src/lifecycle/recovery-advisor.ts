@@ -277,7 +277,9 @@ function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue
     return described ? [] : [manual(`${id}: Open the host and verify trust for this exact workspace or retained plugin source. Approve it only if you trust it, then verify the host reports it as trusted before retrying.`, code, subject)];
   }
   if (ownershipConflict.has(code)) {
-    return [manual(`${id}: Inspect the conflicting output in the host. If it is yours and should no longer be loaded, back it up and move it out of the scan location. Keep shared or foreign output until its owner confirms how to resolve the conflict. Recheck this location before syncing.`, code, subject)];
+    const action = manual(`${id}: Inspect the conflicting output in the host. If it is yours and should no longer be loaded, back it up and move it out of the scan location. Keep shared or foreign output until its owner confirms how to resolve the conflict. Recheck this location before syncing.`, code, subject);
+    return [position ? { ...action, canonicalKey: JSON.stringify(['manual', 'ownershipConflict',
+      position.pluginId, position.agent, position.scope]) } : action];
   }
   if (code === 'sourceMissing') {
     const source = subject?.sourceId ? `Catalog source ${subject.sourceId}` : 'the Catalog source for the requested plugin';
@@ -332,6 +334,22 @@ function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue
 const ownershipConflict = new Set(['foreign', 'shared', 'artifactCollision', 'foreignOutput', 'foreignPackage', 'sharedOwnershipConflict',
   'deploymentOwnershipConflict', 'packageOwnershipConflict', 'supplementOwnershipConflict', 'projectSurplusCopyForeign', 'codexSharedNativeForeign']);
 
+/** A backend may also roll up a collision as a summary with no target position. */
+export function preferLocatedOwnershipConflicts<T extends RecoveryIssue>(issues: readonly T[]): T[] {
+  const locatedIssues = issues.filter((issue) => ownershipConflict.has(issue.code) && issuePosition(issue));
+  return issues.filter((issue) => {
+    if (!ownershipConflict.has(issue.code) || issue.detail || issuePosition(issue)) return true;
+    const { code, subject } = issue;
+    const pluginId = subject?.pluginId ?? issue.pluginId;
+    return !locatedIssues.some((peer) => peer.code === code
+      && (!pluginId || pluginId === (peer.subject?.pluginId ?? peer.pluginId))
+      && (!subject?.target || subject.target === peer.subject?.target)
+      && (!subject?.scope || subject.scope === peer.subject?.scope)
+      && (!subject?.field || subject.field === peer.subject?.field)
+      && (!subject?.sourceId || subject.sourceId === peer.subject?.sourceId));
+  });
+}
+
 function trustIssue({ code, detail }: RecoveryIssue): boolean {
   return code === 'grokProjectAuthorizationDenied'
     || [code, detail?.reasonCode].some((reason) => reason && /trust[-_ ]?required|trustMissing|TrustRequired|workspaceNotTrusted/u.test(reason));
@@ -382,7 +400,7 @@ function commandPackageCandidates(results: readonly CommandProducerResult[] | un
 export function deriveRecoveryFrontier(input: RecoveryEvidence): StructuredNextAction[] {
   const diagnostics = input.diagnostics ?? [];
   const roots = input.roots ?? [];
-  const all = preferDetailedIssues([...roots.flatMap(({ causes }) => causes), ...diagnostics]);
+  const all = preferLocatedOwnershipConflicts(preferDetailedIssues([...roots.flatMap(({ causes }) => causes), ...diagnostics]));
   const forIssue = (issue: RecoveryIssue) => recoveryCandidates(issue, all);
   const attempted = input.attemptedArgv?.length ? invocationKey(input.attemptedArgv) : undefined;
   const repeats = (action: RecoveryCandidate) => action.kind === 'command' && attempted === invocationKey(action.argv);

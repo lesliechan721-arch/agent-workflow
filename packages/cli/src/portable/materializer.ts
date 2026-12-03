@@ -397,6 +397,25 @@ export async function recheckPortableCatalogBindingInput(
   return bindingInput;
 }
 
+// A read scope can see overlapping closures and Active generations. Content and
+// the fixed target profile completely determine this marker field across them.
+const staticInputDigests = new WeakMap<CatalogPreparationReadScope, Map<string, string>>();
+
+function staticProviderInputs(options: MaterializePortableSkillsFromCatalogOptions,
+  source: CatalogSourceResolution, plugins: PluginMeta[]): Record<string, string> {
+  const digests = options.catalogReadScope && (staticInputDigests.get(options.catalogReadScope) ?? new Map<string, string>());
+  if (options.catalogReadScope && digests) staticInputDigests.set(options.catalogReadScope, digests);
+  const contents = new Map(source.manifest.entries.map((entry) => [entry.name, entry.contentDigest]));
+  const profile = getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true });
+  return Object.fromEntries(plugins.filter(hasInheritableSkills).map((plugin) => {
+    const content = contents.get(plugin.manifest.name)!;
+    const key = `${options.platform}:${options.scope}:${content}`;
+    const digest = digests?.get(key) ?? portableJsonDigest({ content, profile });
+    digests?.set(key, digest);
+    return [pluginId(plugin), digest];
+  }));
+}
+
 export async function resolvePortableCatalogBindingInput(
   options: MaterializePortableSkillsFromCatalogOptions,
 ): Promise<PortableCatalogBindingInput> {
@@ -416,9 +435,7 @@ export async function resolvePortableCatalogBindingInput(
       const bindingInput = await resolvePortableCatalogProfileInput(options, source, requestedPlugin.manifest.name, plugins);
       return {
         ...bindingInput,
-        staticProviderInputs: Object.fromEntries(plugins.filter(hasInheritableSkills).map((plugin) => [pluginId(plugin),
-          portableJsonDigest({ content: source.manifest.entries.find((entry) => entry.name === plugin.manifest.name)!.contentDigest,
-            profile: getAuthoringPlatformCapabilities(options.platform, options.scope, { portable: true }) })])),
+        staticProviderInputs: staticProviderInputs(options, source, plugins),
         ...(options.platform === 'generic' ? { policyNotices: plugins.flatMap((plugin) =>
           selectPlatformInvocationPolicy(resolveInvocationPolicy(plugin.manifest, options.platform), {
             pluginId: pluginId(plugin), target: options.platform, scope: options.scope,

@@ -1,7 +1,7 @@
 import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
 import type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import type { RebuildActionName, RebuildCommand } from '../types.js';
-import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-sources.js';
+import { CATALOG_SOURCE_ID_PATTERN } from '../utils/catalog-source-id.js';
 import { CLI_PHASES, type CliPhase, type CommandEvent, type CommandReporter } from './model.js';
 import { redactString } from './redact.js';
 import { paint, truncateWidth, type TerminalCapabilities } from './render/style.js';

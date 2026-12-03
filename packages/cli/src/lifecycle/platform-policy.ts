@@ -1,4 +1,5 @@
 import type { AgentId } from '../intent/deployment-preferences.js';
+import type { NormalizedPluginManifest } from '../types.js';
 import type { InstallRoute } from '../platforms/contracts.js';
 
 export interface PlatformPlacementPolicy {
@@ -52,4 +53,11 @@ export const PLATFORM_PLACEMENT_POLICIES: Readonly<Record<AgentId, PlatformPlace
 
 export function platformPlacementPolicy(target: AgentId): PlatformPlacementPolicy {
   return PLATFORM_PLACEMENT_POLICIES[target];
+}
+
+/** A dependency bound to User still needs a separate unit for a Project-only Codex renderer. */
+export function hasProjectSupplementRenderer(target: AgentId, manifest?: NormalizedPluginManifest): boolean {
+  const scopes = manifest?.artifacts?.scopes;
+  return platformPlacementPolicy(target).hasScopedSupplements === 'codex-agent'
+    && scopes?.includes('project') === true && !scopes.includes('user');
 }

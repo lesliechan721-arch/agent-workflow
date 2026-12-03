@@ -22,6 +22,7 @@ import type {
   PluginMeta,
   Scope
 } from '../types.js';
+import { hasProjectSupplementRenderer } from '../lifecycle/platform-policy.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import {
   applyCodexConfigTransactionFile,
@@ -1795,7 +1796,7 @@ function createNativeDriver(options: {
       return [];
     },
     runPreApply: async (invocation: RebuildPreApplyInvocation) => {
-      if (isNativeActivationOnlyTarget(options.context, invocation.target.identity)) return;
+      if (inheritsNativePreApply(options.context, invocation.target.identity, invocation.plugin)) return;
       const run = () => runPreApplyScript({
         executionWindow: options.context.preparedArtifactRenderResults,
         plugin: invocation.plugin,
@@ -1854,6 +1855,14 @@ export function isNativeActivationOnlyTarget(
     target.pluginId === identity.pluginId
     && target.platform === identity.platform
     && target.scope === identity.scope) === true;
+}
+
+export function inheritsNativePreApply(
+  context: Pick<RebuildExecutionContext, 'nativeActivationOnlyTargets'>,
+  identity: Pick<RebuildTargetIdentity, 'pluginId' | 'platform' | 'scope'>,
+  plugin: PluginMeta,
+): boolean {
+  return isNativeActivationOnlyTarget(context, identity) && !hasProjectSupplementRenderer(identity.platform, plugin.manifest);
 }
 
 export function createRebuildIntegration(options: {
@@ -1915,7 +1924,7 @@ export function createRebuildIntegration(options: {
       if (commands) {
         const operationActions = commands.actions;
         const preApply = input.plugin.manifest.scripts?.preApply;
-        if (preApply && !removed && !isNativeActivationOnlyTarget(options.context, target.identity)) operationActions.push({ kind: 'runPreApply',
+        if (preApply && !removed && !inheritsNativePreApply(options.context, target.identity, input.plugin)) operationActions.push({ kind: 'runPreApply',
           pluginId: input.pluginId ?? pluginActionId(input.plugin), platform: input.platform, scope: input.scope,
           script: preApply.path, scriptDigest: `sha256:${crypto.createHash('sha256')
             .update(await fs.readFile(path.resolve(input.plugin.rootDir, preApply.path.replace(/^\.\//u, '')))).digest('hex')}` });

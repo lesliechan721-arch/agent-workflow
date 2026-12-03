@@ -1,7 +1,7 @@
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { indexProviderSteps, projectRecoveryActionGraph } from './action-planner.js';
 import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, providerKey } from './bound-graph.js';
-import { platformPlacementPolicy } from './platform-policy.js';
+import { hasProjectSupplementRenderer, platformPlacementPolicy } from './platform-policy.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
@@ -435,7 +435,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       if (item.target === 'codex') {
         const surface = analyzeCodexSurface(item.plugin.manifest);
         const live = (actual?.backend as { live?: { components?: Array<{ kind: string; key: string; state: string }> } } | undefined)?.live;
-        const userProvidesComponents = surface.components.every((component) => !component.scopes.includes('project') || component.scopes.includes('user'));
+        const userProvidesComponents = !hasProjectSupplementRenderer(item.target, item.plugin.manifest)
+          && surface.components.every((component) => !component.scopes.includes('project') || component.scopes.includes('user'));
         const retiringProjectComponents = live?.components?.some((component) => component.kind === 'ownership'
           && component.key !== 'native' && !component.key.startsWith('activation-') && !component.key.startsWith('marketplace-')
           && ['present', 'partial'].includes(component.state));
@@ -851,7 +852,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         if (placement.pluginId !== item.pluginId || placement.target !== item.agent) return false;
         if (item.agent === 'codex' && scopedExtensions) {
           const surface = analyzeCodexSurface(placement.plugin.manifest);
-          if (surface.extensionKinds.length > 0 && surface.components.every((component) =>
+          if (!hasProjectSupplementRenderer(placement.target, placement.plugin.manifest)
+            && surface.extensionKinds.length > 0 && surface.components.every((component) =>
             !component.scopes.includes('project') || component.scopes.includes('user'))) return false;
         }
         return placement.contributions.some((contribution) => contribution.scope === 'project');
@@ -1094,9 +1096,13 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         for (const step of prerequisitesFor(dependency.key)) prerequisites.add(step);
         const provider = failedProviders.get(targetKey({ pluginId: dependency.pluginId, agent: dependency.target, scope: dependency.physicalScope }));
         if (!provider) continue;
-        for (const blocker of provider.blockers) if (!target.blockers.some((entry) =>
-          entry.code === blocker.code && entry.pluginId === provider.pluginId)) {
-          target.blockers.push({ ...blocker, pluginId: provider.pluginId });
+        for (const blocker of provider.blockers) {
+          const subject = { pluginId: blocker.pluginId ?? provider.pluginId, target: provider.agent, scope: provider.scope, ...blocker.subject };
+          if (!target.blockers.some((entry) => entry.code === blocker.code
+            && entry.subject?.pluginId === subject.pluginId && entry.subject.target === subject.target && entry.subject.scope === subject.scope
+            && entry.subject.field === subject.field && entry.detail?.path === blocker.detail?.path)) {
+            target.blockers.push({ ...blocker, pluginId: subject.pluginId, subject });
+          }
         }
       }
     }

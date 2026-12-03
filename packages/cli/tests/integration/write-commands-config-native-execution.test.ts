@@ -833,10 +833,17 @@ describe('five namespaced write commands', () => {
       const renderBefore = await fs.readFile(f.rendererMarker);
       const callsBefore = f.runtime.nativeCliRunner.mock.calls.length;
       const cancelled = await f.runPublic(['plugin', 'config', 'reset', 'team/native-config', '--context', 'project', '--apply'], true);
-      expect(cancelled).toMatchObject({ exitCode: 3 });
+      expect(cancelled).toMatchObject({ exitCode: 3, payload: { data: { configWrite: 'notStarted',
+        confirmation: { required: true, provided: false, effects: expect.arrayContaining([
+          expect.objectContaining({ code: 'deletePluginConfig' }),
+          expect.objectContaining({ code: 'replaceSharedOutput', impact: 'shared' }),
+        ]) },
+      } } });
       expect(await fs.readFile(f.configFile)).toEqual(configBefore);
       expect(await f.snapshotOutputs()).toEqual(disabledOutput);
-      expect(await fs.readFile(f.rendererMarker)).toEqual(renderBefore);
+      const previewModes = (await fs.readFile(f.rendererMarker)).subarray(renderBefore.length)
+        .toString('utf8').trim().split('\n').map((line) => JSON.parse(line).context.config.values.mode);
+      expect(previewModes).toContain('safe');
       const mutations = f.runtime.nativeCliRunner.mock.calls.slice(callsBefore).filter(([invocation]) => {
         const index = invocation.args.indexOf('plugin');
         return ['add', 'remove'].includes(invocation.args[index + 1] ?? '');

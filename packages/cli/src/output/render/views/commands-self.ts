@@ -2,7 +2,7 @@ import stringWidth from 'string-width';
 import type { AwSelfCheckResult, AwSelfDescribeResult } from '../../../commands/aw-capabilities.js';
 import type { CommandManagementResult } from '../../../commands/managed-commands.js';
 import type { ManagedCommandPackageView, UserCommandView } from '../../../utils/managed-command-store.js';
-import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../../../utils/managed-command-cli-review.js';
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../../managed-command-review-text.js';
 import { describeNativeToolClosure } from '../../../utils/native-tool-review.js';
 import { renderShellCommand } from '../../equivalent-command.js';
 import type { CellValue, DocumentSection, KeyValue, ViewProjector } from '../document.js';
