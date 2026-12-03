@@ -67,7 +67,7 @@ interface WorkloadObservation {
 it('bounds warm mixed lifecycle work across user and project scopes', async () => {
   const baseEnv = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => /^(?:systemroot|windir|comspec|pathext|processor_architecture|AW_TEST_RUN_ID|AW_TEST_PROCESS_TREE_ID)$/iu.test(name)));
-  if (process.platform !== 'win32') baseEnv.PATH = '/usr/bin:/bin';
+  baseEnv.PATH = process.platform === 'win32' ? process.env.PATH : '/usr/bin:/bin';
   const isolation = await createIsolatedTestEnv({ baseEnv });
   try {
     const sandboxRoot = isolation.layout.fixtureCwd;

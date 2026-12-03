@@ -65,16 +65,16 @@ async function probeCli(cliEntry, args, options, isColdStart) {
 async function measureWorkload(fixture, name) {
   const cpuStart = process.cpuUsage();
   const wallStart = performance.now();
-  await fixture.run(name);
+  const receipt = await fixture.run(name);
   const wallMs = performance.now() - wallStart;
   const { user, system } = process.cpuUsage(cpuStart);
-  return { wallMs, cpuMs: (user + system) / 1000 };
+  return { receipt, metrics: { wallMs, cpuMs: (user + system) / 1000 } };
 }
 
 async function probeWorkload(fixture, name, fixtureRoot, repoRoot, mixed) {
   const { withSandboxFsProbe } = await import('./workload-probe.mjs');
-  const { fs } = await withSandboxFsProbe(fixtureRoot, () => fixture.run(name), { workspaceRoot: repoRoot });
-  return { fs, ...(mixed ? { nativeRunnerCalls: fixture.getNativeRunnerCalls() } : {}) };
+  const { result: receipt, fs } = await withSandboxFsProbe(fixtureRoot, () => fixture.run(name), { workspaceRoot: repoRoot });
+  return { receipt, metrics: { fs, ...(mixed ? { nativeRunnerCalls: fixture.getNativeRunnerCalls() } : {}) } };
 }
 
 function assertVersionReceipt(receipt) {
@@ -95,26 +95,31 @@ async function runArm({ repoRoot, sandboxRoot, workloads, mode }) {
   const fixtures = new Map();
   const results = {};
 
+  const groupFor = (name) => cliArgs[name] ? 'cli' : name.startsWith('native-') ? 'mixed' : 'generic';
+  const groups = new Set(workloads.filter((name) => name !== COLD_START_WORKLOAD).map(groupFor));
+  async function prepareGroup(group) {
+    const { createWorkloadFixture } = await import('./workload-fixture.mjs');
+    fixtures.set(group, await createWorkloadFixture({
+      repoRoot, sandboxRoot: path.join(sandboxRoot, group), mixed: group === 'mixed', countNativeCalls: !timing,
+    }));
+  }
+  // Generic API and CLI setups own different homes. Complete both before any
+  // timing or mixed setup, which temporarily configures native discovery.
+  const prepared = await Promise.allSettled([...groups].filter((group) => group !== 'mixed').map(prepareGroup));
+  for (const result of prepared) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+  if (groups.has('mixed')) await prepareGroup('mixed');
+
   for (const name of workloads) {
     try {
       const isColdStart = name === COLD_START_WORKLOAD;
       const args = cliArgs[name];
       const mixed = name.startsWith('native-');
-      const group = args ? 'cli' : mixed ? 'mixed' : 'generic';
+      const group = groupFor(name);
       const fixtureRoot = path.join(sandboxRoot, group);
-      let fixture;
-      let assertWorkloadReceipt;
-      if (!isColdStart) {
-        const fixtureModule = await import('./workload-fixture.mjs');
-        assertWorkloadReceipt = fixtureModule.assertWorkloadReceipt;
-        if (!fixtures.has(group)) {
-          fixtures.set(group, await fixtureModule.createWorkloadFixture({
-            repoRoot, sandboxRoot: fixtureRoot, mixed, observeFanout: false,
-          }));
-        }
-        fixture = fixtures.get(group);
-        await fixture.prepare(name);
-      }
+      const fixture = isColdStart ? undefined : fixtures.get(group);
+      await fixture?.prepare(name);
 
       if (args) {
         const options = { cwd: fixture?.projectRoot ?? sandboxRoot, env: fixture?.env ?? process.env };
@@ -124,13 +129,14 @@ async function runArm({ repoRoot, sandboxRoot, workloads, mode }) {
           }, isColdStart);
         const receipt = JSON.parse(stdout);
         if (isColdStart) assertVersionReceipt(receipt);
-        else assertWorkloadReceipt(name, receipt);
+        else await fixture.verify(name, receipt);
         results[name] = metrics;
       } else {
-        results[name] = timing ? await measureWorkload(fixture, name)
+        const { receipt, metrics } = timing ? await measureWorkload(fixture, name)
           : await probeWorkload(fixture, name, fixtureRoot, repoRoot, mixed);
+        await fixture.verify(name, receipt);
+        results[name] = metrics;
       }
-      await fixture?.verify(name);
     } catch (error) {
       throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }

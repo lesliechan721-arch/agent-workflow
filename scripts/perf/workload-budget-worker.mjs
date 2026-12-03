@@ -21,10 +21,10 @@ for (const name of workloads) {
   try {
     const workloadRoot = path.join(sandboxRoot, name);
     const fixture = await createWorkloadFixture({
-      repoRoot, sandboxRoot: workloadRoot, mixed: true, observeFanout: true,
+      repoRoot, sandboxRoot: workloadRoot, mixed: true, observeFanout: true, countNativeCalls: true,
     });
     await fixture.prepare(name);
-    const { fs, byPath } = await withSandboxFsProbe(workloadRoot, () => fixture.run(name), {
+    const { result, fs, byPath } = await withSandboxFsProbe(workloadRoot, () => fixture.run(name), {
       workspaceRoot: repoRoot,
       includePaths: true,
     });
@@ -36,7 +36,7 @@ for (const name of workloads) {
       nativeListCalls: fixture.getNativeListCalls(),
       fanoutProviderInvocations: fixture.getFanoutProviderInvocations(),
     };
-    await fixture.verify(name);
+    await fixture.verify(name, result);
   } catch (cause) {
     throw new Error(`Mixed workload ${name} failed.`, { cause });
   }

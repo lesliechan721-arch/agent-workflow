@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -60,7 +61,7 @@ function assertReadyTargets(name, results, targets) {
   `${name} did not report ready targets for ${targets.join(', ')}: ${JSON.stringify(results?.map(({ target, summary }) => ({ target, summary })))}`);
 }
 
-export function assertWorkloadReceipt(name, receipt, { mixed = false } = {}) {
+function assertWorkloadReceipt(name, receipt, mixed) {
   const workload = shortName(name);
   const targets = targetsFor(mixed);
   const { data } = receipt ?? {};
@@ -116,15 +117,11 @@ export function assertWorkloadReceipt(name, receipt, { mixed = false } = {}) {
     }
     return;
   }
-  if (workload === 'cold-start-version') {
-    assertSuccess(name, receipt, 'version');
-    return;
-  }
   throw new Error(`Unknown performance workload: ${name}`);
 }
 
 export async function createWorkloadFixture({
-  repoRoot, sandboxRoot, mixed, observeFanout = false,
+  repoRoot, sandboxRoot, mixed, observeFanout = false, countNativeCalls = false,
 }) {
   await mkdir(sandboxRoot, { recursive: true });
   sandboxRoot = await realpath(sandboxRoot);
@@ -134,8 +131,11 @@ export async function createWorkloadFixture({
   const env = fixtureEnvironment(sandboxRoot, binRoot);
   const targets = targetsFor(mixed);
   const importCli = (file) => import(pathToFileURL(path.resolve(repoRoot, 'packages', 'cli', 'dist', 'src', file)).href);
-  await Promise.all([env.HOME, env.TMP, env.AW_HOME, binRoot, workspaceRoot, path.join(projectRoot, '.git')]
+  await Promise.all([env.HOME, env.TMP, env.AW_HOME, binRoot, workspaceRoot, projectRoot]
     .map((dir) => mkdir(dir, { recursive: true })));
+  execFileSync('git', ['-c', 'init.templateDir=', 'init', '--quiet', projectRoot], {
+    env: { ...env, PATH: process.env.PATH }, windowsHide: true,
+  });
   if (process.platform !== 'win32') {
     // The CLI audits renderer subprocesses with ps. Expose that system tool
     // without inheriting a PATH that could discover the user's clients.
@@ -177,7 +177,7 @@ export async function createWorkloadFixture({
     }
   }
 
-  const native = mixed ? await createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot, env, importCli }) : null;
+  const native = mixed ? await createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot, env, importCli, countCalls: countNativeCalls }) : null;
   const commandInput = native ? { nativeCliRunner: native.run } : {};
   const withClientDiscovery = (action) => native ? native.withDiscovery(action) : action();
   const { version: cliVersion } = JSON.parse(await readFile(path.join(repoRoot, 'packages/cli/package.json'), 'utf8'));
@@ -352,12 +352,11 @@ export async function createWorkloadFixture({
       if (workload === 'config-set-apply') return writeAndApplyConfig();
       throw new Error(`Unknown in-process workload: ${name}`);
     };
-    const result = await withClientDiscovery(() => observeFanout ? observeProviders(execute) : execute());
-    assertWorkloadReceipt(name, result, { mixed });
-    return result;
+    return withClientDiscovery(() => observeFanout ? observeProviders(execute) : execute());
   }
 
-  async function verify(name) {
+  async function verify(name, receipt) {
+    assertWorkloadReceipt(name, receipt, mixed);
     const workload = shortName(name);
     if (workload === 'sync-single-noop' || workload === 'sync-single-upgrade') {
       await checkSkill('solo', workload === 'sync-single-upgrade' ? 'Version: 2.0.0' : 'Version: 1.0.0');

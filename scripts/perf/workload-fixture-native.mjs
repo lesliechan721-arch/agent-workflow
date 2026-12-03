@@ -5,7 +5,7 @@ import path from 'node:path';
 const result = (stdout = '') => ({ exitCode: 0, stdout, stderr: '' });
 
 /** Simulate the client interface while AW builds, registers, and inspects its real outputs. */
-export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot, env, importCli }) {
+export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot, env, importCli, countCalls }) {
   const {
     applyCodexConfigTransactionFile,
     readCodexConfigFile,
@@ -41,16 +41,16 @@ export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot
   }
 
   async function run({ command, args, cwd }) {
-    runnerCalls += 1;
+    if (countCalls) runnerCalls += 1;
     assertSandboxPath(cwd);
     // Discovery can query the system for App registrations. Emulate an empty
     // result so the mounted apps and user account never run in this fixture.
     if (command === '/usr/bin/plutil') {
-      systemDiscoveryCalls += 1;
+      if (countCalls) systemDiscoveryCalls += 1;
       return result();
     }
     if (process.platform === 'win32' && path.basename(command).toLowerCase() === 'powershell.exe') {
-      systemDiscoveryCalls += 1;
+      if (countCalls) systemDiscoveryCalls += 1;
       return result('[]');
     }
 
@@ -62,8 +62,10 @@ export async function createPerfNativeRunner({ binRoot, sandboxRoot, projectRoot
     if (args[1] === 'list' && args.includes('--json')) {
       const marketplace = args[args.indexOf('--marketplace') + 1];
       const scope = cwd === projectRoot ? 'project' : 'user';
-      const bucket = `${scope}/${marketplace}`;
-      listCalls[bucket] = (listCalls[bucket] ?? 0) + 1;
+      if (countCalls) {
+        const bucket = `${scope}/${marketplace}`;
+        listCalls[bucket] = (listCalls[bucket] ?? 0) + 1;
+      }
       const [user, project] = await Promise.all([
         readCodexConfigFile(userConfig),
         scope === 'project' ? readCodexConfigFile(projectConfig) : null,
