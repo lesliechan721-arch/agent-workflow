@@ -228,7 +228,10 @@ export async function stopOwnedTree(rootPid, known, token) {
     if (root && liveByKey.has(processKey(root)) && await ownsProcess(root, token)) await stopWindowsProcess(root);
     table = await processTable(tracked.map((row) => row.pid));
     const finalLive = new Set(table.map(processKey));
-    return { stopped: !tracked.some((identity) => finalLive.has(processKey(identity))), tracked };
+    return {
+      stopped: !tracked.some((identity) => finalLive.has(processKey(identity))),
+      tracked: tracked.filter((identity) => identity.pid === rootPid || finalLive.has(processKey(identity))),
+    };
   }
   const validToken = /^[a-f0-9]{48}$/.test(token ?? '');
   for (const signal of ['SIGTERM', 'SIGKILL']) {

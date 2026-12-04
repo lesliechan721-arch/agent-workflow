@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { createChildBridge } from '../../commands/scripts/runtime/adapter-channel.mjs';
-import { protectPrivatePath } from '../../commands/scripts/runtime/platform.mjs';
+import { protectPrivatePaths } from '../../commands/scripts/runtime/platform.mjs';
 import { guideRuntimeScripts } from './guide-runtime-resources.mjs';
 
 const require = createRequire(import.meta.url);
@@ -72,7 +72,7 @@ async function fixture(t, backend = 'codex', scenario = 'success') {
   const runtime = path.join(directory, 'adapter');
   const bin = path.join(directory, 'bin');
   for (const target of [workspace, home, runtime, bin]) await fs.mkdir(target, { mode: 0o700 });
-  await protectPrivatePath(runtime, 'directory');
+  await protectPrivatePaths([{ target: directory, kind: 'directory' }, { target: runtime, kind: 'directory' }]);
   const capture = path.join(directory, 'capture.jsonl');
   const packageName = backend === 'codex' ? '@openai/codex' : '@anthropic-ai/claude-code';
   const fakePackage = path.join(bin, 'node_modules', packageName);

@@ -8,7 +8,7 @@ import { commandResult, type CommandResult } from '../output/public-result.js';
 import { createLifecycleData, emptyLifecycleChanges, type LifecycleData, publicDiagnostic, receiptResult, mergeProducerResults, projectLifecycleNode } from './public-lifecycle-result.js';
 import { projectRootTarget } from '../lifecycle/status-evaluator.js';
 import { deriveRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
-import { addRequirements, assertProjectCommandScope, intentRemove, intentReceipt, selectsCatalogPluginKind } from './intent-command.js';
+import { addRequirements, intentRemove, intentReceipt, selectsCatalogPluginKind } from './intent-command.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { normalizeAgents, observePreferences } from '../intent/deployment-preferences.js';
 import { resolveWorkContext } from '../intent/work-context.js';
@@ -59,11 +59,15 @@ interface SourceFailure { sourceId: string; code: string }
 
 /** Temporary candidates are read and disposed without publishing store entries or Active. */
 async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[], refresh: boolean, fetchMissing: boolean, runtime: RebuildCommandRuntime & { reporter: CommandReporter },
-  action: (catalog: CatalogOperationContext, candidates: Candidate[], failures: SourceFailure[], catalogReadScope: CatalogPreparationReadScope) => Promise<T>): Promise<T> {
+  action: (catalog: CatalogOperationContext, candidates: Candidate[], failures: SourceFailure[], catalogReadScope: CatalogPreparationReadScope) => Promise<T>,
+  projectIntentRoots: readonly string[] = []): Promise<T> {
   const config = await readCatalogSourcesConfigSnapshot(options.env);
   const state = await readCatalogGenerationState(options.env);
   const catalogReadScope = new CatalogPreparationReadScope({ ...options, mutationToken: runtime.awHomeMutationToken });
   const catalog = await catalogReadScope.resolve({ configSnapshot: config });
+  if (projectIntentRoots.length && selectsCatalogPluginKind(catalog, projectIntentRoots, 'command')) {
+    throw new Error('commandPluginUserScopeOnly');
+  }
   const selected = new Set<string>();
   for (const plugin of plugins) {
     const parsed = parsePluginId(plugin);
@@ -153,14 +157,6 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   let work: Awaited<ReturnType<typeof resolveWorkContext>>;
   try { work = await resolveWorkContext({ cwd: options.cwd, scope: options.scope as Scope | undefined, context: options.context as Scope | undefined }); }
   catch (error) { return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic(codeOf(error))] }); }
-  if (work.projectRoot) {
-    try {
-      await assertProjectCommandScope({ cwd: work.projectRoot, env, selectors: options.scope === 'project' ? plugins : [] });
-    } catch (error) {
-      if (codeOf(error) === 'commandPluginUserScopeOnly') return commandResult(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic(codeOf(error))] });
-      // Let the ordinary planner report source and declaration read failures.
-    }
-  }
   const execute = (token?: AwHomeMutationToken) =>
     executePublicLifecycle(command, plugins, options, context, { work, selected, timeout, token });
   // Source activation and its successor plan share one lease. Explicit
@@ -496,9 +492,13 @@ async function executePublicLifecycle(
       } finally { await Promise.all(plans.map((plan) => plan.context.dispose())); }
     }
     let selectedPlugins = plugins;
+    let projectIntentRoots: string[] = location.scope === 'project' && observation.state === 'valid'
+      ? observation.value.roots.map((root) => root.pluginId) : [];
     if (command === 'sync' && !plugins.length) {
       const intents = await Promise.all(work.scopes.map((scope) => observeIntent({ ...location, scope })));
       selectedPlugins = [...new Set(intents.flatMap((intent) => intent.state === 'valid' ? intent.value.roots.map((root) => root.pluginId) : []))];
+      const projectIntent = intents[work.scopes.indexOf('project')];
+      if (projectIntent?.state === 'valid') projectIntentRoots = projectIntent.value.roots.map((root) => root.pluginId);
     }
     return await withPreparedSources(recovery, selectedPlugins, command === 'sync' && options.refresh === true, command === 'install', runtime, async (catalog, candidates, failures, catalogReadScope) => {
       const belongsToFailedSource = (selector: string) => {
@@ -605,7 +605,7 @@ async function executePublicLifecycle(
         if (!healthySelectors().length) return withSourceFailures(commandResult(id, data));
         return withSourceFailures(await applyPlan(await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), recovery, { ...runtime, catalogReadScope: new CatalogPreparationReadScope(recovery) }), sourceActivation));
       } finally { await preview?.context.dispose(); }
-    });
+    }, projectIntentRoots);
   } catch (error) {
     const code = codeOf(error);
     return blocked(command === 'install' && !options.only && !targets.length && code === 'sourceMissing'

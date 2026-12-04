@@ -679,6 +679,9 @@ export async function listManagedCommandPackages(env: NodeJS.ProcessEnv = proces
   packages: ManagedCommandPackageView[]; orphanedPackages: ManagedCommandPackageView[]; errors: ManagedCommandDiagnostic[];
 }> {
   const contract = parseManagedCommandContractOption(options.contract);
+  if (!await lstatIfExists(path.join(resolveAwHome(env), 'commands'))) {
+    return { packages: [], orphanedPackages: [], errors: [] };
+  }
   const root = await managedCommandRoot(env);
   const packages: ManagedCommandPackageView[] = [];
   const orphanedPackages: ManagedCommandPackageView[] = [];

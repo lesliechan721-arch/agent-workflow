@@ -1063,7 +1063,7 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(status.data).toMatchObject({ commandPlugins: [{ state: 'retired' }] });
     const review = await executePublicLifecycle('remove', ['team/executor'], { ...user, yes: false }, { nativeCliRunner });
     expect(review.data.confirmation).toMatchObject({ required: true, effects: expect.arrayContaining([
-      expect.objectContaining({ message: expect.stringContaining(`commands/packages/${installed.view.packageId}`) }),
+      expect.objectContaining({ message: expect.stringContaining(path.join('commands', 'packages', installed.view.packageId)) }),
     ]) });
     expect((await executePublicLifecycle('remove', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
     expect(await fs.pathExists(path.join(user.env.AW_HOME!, 'commands', 'packages', installed.view.packageId))).toBe(false);
