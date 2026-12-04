@@ -138,14 +138,26 @@ function publishOptions(fixture: Awaited<ReturnType<typeof publicationFixture>>)
 }
 
 describe('local prepared release', () => {
-  it('allows ignored .DS_Store files but still rejects other ignored release inputs', async () => {
+  it('allows ignored cross-OS regular metadata files but still rejects symlinks and other ignored release inputs', async () => {
     const root = await temporaryRoot();
     await fs.mkdir(path.join(root, 'packages', 'cli', 'src'), { recursive: true });
     await captureCommand('git', ['init', '--quiet'], { cwd: root });
-    await fs.writeFile(path.join(root, '.git', 'info', 'exclude'), '.DS_Store\nignored.ts\n');
+    await fs.writeFile(
+      path.join(root, '.git', 'info', 'exclude'),
+      '.DS_Store\nThumbs.db\ndesktop.ini\n._*\n.directory\nignored.ts\n',
+    );
     await fs.writeFile(path.join(root, 'packages', 'cli', 'src', '.DS_Store'), 'finder metadata\n');
+    await fs.writeFile(path.join(root, 'packages', 'cli', 'src', 'Thumbs.db'), 'windows thumbs\n');
+    await fs.writeFile(path.join(root, 'packages', 'cli', 'src', 'desktop.ini'), '[.ShellClassInfo]\n');
+    await fs.writeFile(path.join(root, 'packages', 'cli', 'src', '._index.ts'), 'appledouble\n');
+    await fs.writeFile(path.join(root, 'packages', 'cli', 'src', '.directory'), '[Desktop Entry]\n');
 
     await expect(assertTrackedHeadClean(root)).resolves.toEqual([]);
+
+    await fs.rm(path.join(root, 'packages', 'cli', 'src', '.DS_Store'));
+    await fs.symlink('Thumbs.db', path.join(root, 'packages', 'cli', 'src', '.DS_Store'));
+    await expect(assertTrackedHeadClean(root)).rejects.toThrow('packages/cli/src/.DS_Store');
+    await fs.rm(path.join(root, 'packages', 'cli', 'src', '.DS_Store'));
 
     await fs.writeFile(path.join(root, 'packages', 'cli', 'src', 'ignored.ts'), 'ignored source\n');
     await expect(assertTrackedHeadClean(root)).rejects.toThrow('packages/cli/src/ignored.ts');

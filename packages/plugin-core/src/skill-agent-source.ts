@@ -4,6 +4,7 @@ import fs from 'fs-extra';
 
 import { isSkillAgentReferenceMarkdown, scanSkillAgentReferences } from './agent-placeholders.js';
 import { tryNativeComponentName } from './platform-agent-naming.js';
+import { readDirectoryEntries } from './fs-entries.js';
 import { isAuthorOnlySkillDirectory, isSkillAuthorOnlyPath } from './skill-authoring.js';
 import type { NormalizedPluginManifest, PlatformId } from './types.js';
 
@@ -23,7 +24,7 @@ export async function scanSkillCollectionAgentReferences(root: string,
   if (!collectionStat.isDirectory()) throw new Error('Invalid Skills collection: expected an ordinary directory.');
 
   async function visit(skillRoot: string, relative: string): Promise<void> {
-    for (const entry of await fs.readdir(path.join(skillRoot, relative), { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(path.join(skillRoot, relative))) {
       const file = path.posix.join(relative, entry.name);
       if (isSkillAuthorOnlyPath(file)) continue;
       if (entry.isDirectory()) await visit(skillRoot, file);
@@ -39,7 +40,7 @@ export async function scanSkillCollectionAgentReferences(root: string,
     }
   }
 
-  for (const skill of await fs.readdir(skillsRoot, { withFileTypes: true })) {
+  for (const skill of await readDirectoryEntries(skillsRoot)) {
     if (!skill.isDirectory()) {
       if (skill.isFile()) continue;
       throw new Error('Invalid Skills collection: expected ordinary entries at ' + skill.name);

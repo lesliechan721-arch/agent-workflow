@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   canonicalizeIdentityValue,
   readPluginManifest,
@@ -324,7 +325,7 @@ async function collectBundleScriptFiles(rootDir: string): Promise<{
   const filePaths: string[] = [];
   const digests = new Map<string, string>();
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    const entries = await fs.readdir(dir, { withFileTypes: true });
+    const entries = await readDirectoryEntries(dir);
     for (const entry of entries.sort((left, right) => compareText(left.name, right.name))) {
       if (entry.name === '.git' || entry.name === 'node_modules') continue;
       const fullPath = path.join(dir, entry.name);

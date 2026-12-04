@@ -2,6 +2,8 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 
+import { readDirectoryEntries } from './fs-entries.js';
+
 export const CATALOG_EXECUTABLE_FILES_PATH = '.agents-plugin/aw-executable-files.json';
 
 export async function listCatalogBundleFiles(root: string, relative = ''): Promise<string[]> {
@@ -12,7 +14,7 @@ export async function listCatalogBundleFiles(root: string, relative = ''): Promi
     const batch = directories.slice(offset, offset + batchWidth);
     offset += batch.length;
     const listings = await Promise.allSettled(batch.map((directory) =>
-      fs.readdir(path.join(root, directory), { withFileTypes: true })));
+      readDirectoryEntries(path.join(root, directory))));
     for (const [index, listing] of listings.entries()) {
       if (listing.status === 'rejected') throw listing.reason;
       const directory = batch[index]!;

@@ -1,0 +1,16 @@
+{
+  "exactNames": [
+    ".directory",
+    "Icon\r"
+  ],
+  "caseInsensitiveNames": [
+    ".ds_store",
+    "thumbs.db",
+    "ehthumbs.db",
+    "ehthumbs_vista.db",
+    "desktop.ini"
+  ],
+  "prefixes": [
+    "._"
+  ]
+}

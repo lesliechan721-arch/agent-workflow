@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { CATALOG_STORE_DIRECTORY } from '../constants.js';
 import { CLI_PHASES, type CliPhaseEventData } from '../output/model.js';
@@ -181,7 +182,7 @@ async function inspectTree(root: string, nowMs: number): Promise<TreeEvidence> {
       if (!stat.isDirectory()) {
         return { ageMs: null, bytes: null, safe: false, reason: 'unsafeNode', rootIdentity };
       }
-      const children = await fs.readdir(current);
+      const children = await readDirectoryNames(current, { osMetadata: 'include' });
       for (const child of children) pending.push(path.join(current, child));
     }
     return {
@@ -491,7 +492,7 @@ async function inspectCatalogStore(options: {
   // Take the entry names before inspecting their trees, so progress counts the
   // actual items inspected (not identity directories or descendants).
   const pending: Array<() => Promise<InternalInspectionEntry>> = [];
-  const identityNames = await fs.readdir(storeRoot).then((names) => names.sort());
+  const identityNames = await readDirectoryNames(storeRoot).then((names) => names.sort());
   for (const identityName of identityNames) {
     const identityDir = path.join(storeRoot, identityName);
     const identityStat = await fs.lstat(identityDir).catch(() => null);
@@ -502,7 +503,7 @@ async function inspectCatalogStore(options: {
       }));
       continue;
     }
-    const childNames = await fs.readdir(identityDir).then((names) => names.sort()).catch(() => null);
+    const childNames = await readDirectoryNames(identityDir).then((names) => names.sort()).catch(() => null);
     if (!childNames) {
       pending.push(async () => retainedEntry({
         storeKey: `${identityName}/<unreadable>`, category: 'foreign', absolutePath: identityDir,

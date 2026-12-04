@@ -8,6 +8,7 @@ import { RebuildInterruptedError, recoveryInterruptionCode } from '../recovery/i
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { hasConfigDrivenRendering, NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import { nativeInstallResources, type CodexActivationMigration } from './rebuild-platform-integration.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
@@ -1292,7 +1293,7 @@ async function cleanupOfflineOwnedComponents(options: {
       for (const component of [...desired.ownedComponents]) {
         if (component.kind !== 'owned-text-file' || inspectedRoots.has(component.allowedRoot)) continue;
         inspectedRoots.add(component.allowedRoot);
-        for (const entry of await fs.readdir(component.allowedRoot, { withFileTypes: true })) {
+        for (const entry of await readDirectoryEntries(component.allowedRoot)) {
           if (!entry.isFile() || entry.isSymbolicLink()) continue;
           const candidate = path.join(component.allowedRoot, entry.name);
           if (components.some((item) => 'path' in item && item.path === candidate)) continue;

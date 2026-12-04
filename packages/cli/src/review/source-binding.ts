@@ -22,6 +22,7 @@ import {
   readCatalogWorkspace,
   type CatalogWorkspace,
 } from '@lesliechan721/aw-plugin-core'
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import type { AwSkillEvalMaterializationProfile } from '../../scripts/aw-skill-eval-materializer.js'
@@ -976,7 +977,7 @@ async function currentPortableArtifactOwners(options: {
     const root = path.join(plugin.rootDir, plugin.manifest.skills.replace(/^\.\//u, ''))
     const rootInfo = await fs.lstat(root).catch(() => null)
     if (!rootInfo?.isDirectory() || rootInfo.isSymbolicLink()) continue
-    for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(root)) {
       const info = await fs.lstat(path.join(root, entry.name)).catch(() => null)
       if (entry.isDirectory() && info?.isDirectory() && !info.isSymbolicLink()
         && !await isAuthorOnlySkillDirectory(path.join(root, entry.name))) {

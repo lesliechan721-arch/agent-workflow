@@ -296,13 +296,26 @@ describe('bundle layout validation', () => {
     })).rejects.toMatchObject({ code: 'awCapabilityStrictRequirements' });
   });
 
-  it('omits .DS_Store path segments from the plugin bundle but keeps other hidden files', async () => {
+  it('omits cross-OS regular metadata files from the plugin bundle while preserving hidden files, directories, and symlink rejection', async () => {
     const repoRoot = await makeTempRepo();
     const pluginRoot = path.join(repoRoot, 'plugins', 'git-commit');
     await fs.outputFile(path.join(pluginRoot, '.DS_Store'), 'finder metadata\n');
+    await fs.outputFile(path.join(pluginRoot, 'Thumbs.db'), 'windows thumbnail cache\n');
     await fs.outputFile(
-      path.join(pluginRoot, 'skills', 'commit', 'references', '.DS_Store', 'metadata'),
-      'nested finder metadata\n',
+      path.join(pluginRoot, 'skills', 'commit', 'references', '._guide.md'),
+      'appledouble metadata\n',
+    );
+    await fs.outputFile(
+      path.join(pluginRoot, 'skills', 'commit', 'references', 'desktop.ini'),
+      '[.ShellClassInfo]\n',
+    );
+    await fs.outputFile(
+      path.join(pluginRoot, 'skills', 'commit', 'references', '.directory'),
+      '[Desktop Entry]\n',
+    );
+    await fs.outputFile(
+      path.join(pluginRoot, 'skills', 'commit', 'references', 'guide.md'),
+      '# Guide\n',
     );
     await fs.outputFile(
       path.join(pluginRoot, 'skills', 'commit', '.runtime-hidden'),
@@ -314,22 +327,54 @@ describe('bundle layout validation', () => {
     const bundledPluginRoot = path.join(embeddedRoot, 'plugins', 'git-commit');
     const bundledFiles = await fs.readdir(bundledPluginRoot);
     expect(bundledFiles).not.toContain('.DS_Store');
+    expect(bundledFiles).not.toContain('Thumbs.db');
     for (const platform of ['claude', 'codex']) {
       await expect(fs.pathExists(path.join(bundledPluginRoot, platform))).resolves.toBe(false);
     }
-    await expect(fs.pathExists(path.join(
-      bundledPluginRoot,
-      'skills',
-      'commit',
-      'references',
-      '.DS_Store',
-    ))).resolves.toBe(false);
+    for (const metadataFile of ['._guide.md', 'desktop.ini', '.directory']) {
+      await expect(fs.pathExists(path.join(
+        bundledPluginRoot,
+        'skills',
+        'commit',
+        'references',
+        metadataFile,
+      ))).resolves.toBe(false);
+    }
     await expect(fs.readFile(path.join(
       bundledPluginRoot,
       'skills',
       'commit',
       '.runtime-hidden',
     ), 'utf8')).resolves.toBe('hidden production file\n');
+
+    // A directory named .DS_Store is not an OS metadata file and must not be silently dropped.
+    const dirRepoRoot = await makeTempRepo();
+    const dirPluginRoot = path.join(dirRepoRoot, 'plugins', 'git-commit');
+    await fs.outputFile(
+      path.join(dirPluginRoot, 'skills', 'commit', 'references', '.DS_Store', 'metadata'),
+      'directory content\n',
+    );
+    const dirEmbeddedRoot = await createSyntheticEmbeddedRoot(dirRepoRoot);
+    tempDirs.push(dirEmbeddedRoot);
+    await expect(fs.readFile(path.join(
+      dirEmbeddedRoot,
+      'plugins',
+      'git-commit',
+      'skills',
+      'commit',
+      'references',
+      '.DS_Store',
+      'metadata',
+    ), 'utf8')).resolves.toBe('directory content\n');
+
+    // A symlink named .DS_Store must still be rejected during bundling.
+    const linkRepoRoot = await makeTempRepo();
+    const linkPluginRoot = path.join(linkRepoRoot, 'plugins', 'git-commit');
+    await fs.symlink(
+      path.join(linkPluginRoot, 'skills', 'commit', 'SKILL.md'),
+      path.join(linkPluginRoot, 'skills', 'commit', '.DS_Store'),
+    );
+    await expect(createSyntheticEmbeddedRoot(linkRepoRoot)).rejects.toThrow();
   });
 
   it('accepts platform-filtered marketplaces that match supported plugin sets', async () => {

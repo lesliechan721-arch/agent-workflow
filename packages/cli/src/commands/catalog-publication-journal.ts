@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import fs from 'fs-extra';
 
 export interface CatalogPublicationDescriptor {
@@ -293,7 +294,7 @@ export async function discoverCatalogPublicationJournals(
   const publishRoot = path.join(workspaceRoot, '.aw', 'publish');
   let entries;
   try {
-    entries = await fs.readdir(publishRoot, { withFileTypes: true });
+    entries = await readDirectoryEntries(publishRoot);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
@@ -315,7 +316,7 @@ export async function findCatalogPublicationJournalByPlanDigest(
   const publishRoot = path.join(workspaceRoot, '.aw', 'publish');
   let entries;
   try {
-    entries = await fs.readdir(publishRoot, { withFileTypes: true });
+    entries = await readDirectoryEntries(publishRoot);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new Error(

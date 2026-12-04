@@ -6,6 +6,11 @@ import { isDeepStrictEqual } from 'node:util';
 import fs from 'fs-extra';
 
 import {
+  copyFilterExcludingOsMetadata,
+  readDirectoryEntries,
+  readDirectoryNames,
+} from './fs-entries.js';
+import {
   catalogFileMode,
   listCatalogBundleFiles as listBundleFiles,
   readCatalogExecutableFiles,
@@ -308,7 +313,7 @@ export async function initializeCatalogWorkspace(
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
       throw new Error(`Catalog Workspace plugins path must be a regular directory: ${pluginsRoot}`);
     }
-    const entries = (await fs.readdir(pluginsRoot)).filter((entry) => entry !== path.basename(metadataPath));
+    const entries = (await readDirectoryNames(pluginsRoot)).filter((entry) => entry !== path.basename(metadataPath));
     if (entries.length > 0 && !existingMarker) {
       throw new Error(`Refusing to initialize over a non-managed plugins directory: ${pluginsRoot}`);
     }
@@ -354,7 +359,7 @@ export async function initializeCatalogWorkspace(
     if (!existingMarker) await fs.remove(markerPath);
     if (previousGitignore === null) await fs.remove(gitignorePath);
     else await writeTextAtomic(gitignorePath, previousGitignore);
-    if ((await fs.readdir(pluginsRoot)).length === 0) await fs.remove(pluginsRoot);
+    if ((await readDirectoryNames(pluginsRoot, { osMetadata: 'include' })).length === 0) await fs.remove(pluginsRoot);
     throw error;
   }
   return { workspaceRoot, markerPath, workspaceIdentity, metadataPath, metadata };
@@ -380,7 +385,7 @@ export async function readCatalogWorkspace(
   }
   const rawEntries: RawWorkspacePluginEntry[] = [];
   const externalConfigSources: Record<string, ExternalConfigDefinitionSource> = {};
-  for (const entry of (await fs.readdir(pluginsRoot, { withFileTypes: true })).sort((left, right) => left.name.localeCompare(right.name))) {
+  for (const entry of (await readDirectoryEntries(pluginsRoot)).sort((left, right) => left.name.localeCompare(right.name))) {
     if (entry.name === path.basename(metadataPath) || !entry.isDirectory()) {
       if (entry.isSymbolicLink()) throw new Error(`Catalog Workspace plugin source must not be a symbolic link: ${entry.name}`);
       continue;
@@ -599,12 +604,12 @@ const SOURCE_IDENTITY_EXCLUDED_DIRECTORIES = new Set([
   '.git', '.aw', 'node_modules', 'evals', 'reports',
 ]);
 const SOURCE_IDENTITY_EXCLUDED_FILES = new Set([
-  '.DS_Store', 'AGENTS.md', 'CLAUDE.md',
+  'AGENTS.md', 'CLAUDE.md',
 ]);
 
 async function sourceIdentityRecords(root: string, relative = ''): Promise<string[]> {
   const records: string[] = [];
-  for (const entry of (await fs.readdir(path.join(root, relative), { withFileTypes: true }))
+  for (const entry of (await readDirectoryEntries(path.join(root, relative)))
     .sort((left, right) => left.name.localeCompare(right.name))) {
     if (SOURCE_IDENTITY_EXCLUDED_DIRECTORIES.has(entry.name) || SOURCE_IDENTITY_EXCLUDED_FILES.has(entry.name)) {
       continue;
@@ -1205,7 +1210,10 @@ export async function preparePublishedCatalogWorkspace(options: {
     await replaceGeneratedOutput({
       outputRoot: resolved.outputRoot,
       force: true,
-      build: (stagingRoot) => fs.copy(temporaryRoot, stagingRoot, { dereference: false }),
+      build: (stagingRoot) => fs.copy(temporaryRoot, stagingRoot, {
+        dereference: false,
+        filter: copyFilterExcludingOsMetadata,
+      }),
       validate: async (stagingRoot) => { await validatePublishedCatalogSnapshot(stagingRoot); },
       assertReplaceable: async (existingRoot) => {
         await validatePublishedCatalogSnapshot(existingRoot);
@@ -1397,7 +1405,7 @@ async function digestDirectory(
 
   type DigestTree = Array<Extract<Awaited<ReturnType<typeof inspect>>, { kind: 'file' }> | DigestTree>;
   const walk = async (directory: string): Promise<DigestTree> => {
-    const names = (await bounded(() => fs.readdir(directory))).sort();
+    const names = (await bounded(() => readDirectoryNames(directory))).sort();
     const children: DigestTree = [];
     for (let offset = 0; offset < names.length; offset += batchWidth) {
       const batch = names.slice(offset, offset + batchWidth).flatMap((name) => {
@@ -1449,7 +1457,7 @@ async function validateCatalogSnapshotTransportInternal(
     '.claude-plugin',
     'plugins',
   ]);
-  const entries = await fs.readdir(rootDir);
+  const entries = await readDirectoryNames(rootDir);
   const unexpected = entries.filter((entry) => !allowed.has(entry));
   const required = [CATALOG_MANIFEST_FILENAME, '.agents', '.claude-plugin', 'plugins'];
   const missing = required.filter((entry) => !entries.includes(entry));
@@ -1465,7 +1473,7 @@ async function validateCatalogSnapshotTransportInternal(
   const assertLayout = async (directory: string, expected: readonly string[]): Promise<void> => {
     const real = await assertDirectoryWithoutSymlinks(directory, 'Catalog snapshot directory');
     if (!isInside(rootDir, real)) throw new Error(`Catalog snapshot directory resolves outside the snapshot: ${directory}`);
-    const actual = (await fs.readdir(directory)).sort();
+    const actual = (await readDirectoryNames(directory)).sort();
     const wanted = [...expected].sort();
     if (!isDeepStrictEqual(actual, wanted)) {
       throw new Error(`Invalid catalog snapshot directory layout at ${directory}.`);
@@ -1487,7 +1495,7 @@ async function validateCatalogSnapshotTransportInternal(
   const normalizedEntries = manifest.entries;
   const marketplaceIdentity = manifest.marketplace;
   const pluginNames = normalizedEntries.map((entry) => entry.name);
-  const diskNames = (await fs.readdir(path.join(rootDir, 'plugins'))).sort();
+  const diskNames = (await readDirectoryNames(path.join(rootDir, 'plugins'))).sort();
   if (diskNames.join('\0') !== [...pluginNames].sort().join('\0')) throw new Error('Invalid catalog snapshot plugin inventory.');
   const platformEntries: Record<'claude' | 'codex', typeof normalizedEntries> = {
     claude: [],
@@ -1746,7 +1754,7 @@ async function validateCatalogPluginEntryComplete(
     }
   }
   if (layoutMode === 'shared-platform') {
-    const rootEntries = await fs.readdir(pluginRoot, { withFileTypes: true });
+    const rootEntries = await readDirectoryEntries(pluginRoot);
     for (const child of rootEntries) {
       if (isPlatformTarget(child.name) && !supportedPlatforms.has(child.name)) {
         throw new Error(`Catalog plugin ${JSON.stringify(entry.name)} contains unsupported platform override directory ${JSON.stringify(child.name)}.`);

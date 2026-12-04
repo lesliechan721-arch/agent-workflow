@@ -3,7 +3,7 @@ import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { canonicalJson, computeSkillDigest } from '@lesliechan721/agent-skill-eval';
+import { canonicalJson, computeSkillDigest, computeSkillDigestFromTree } from '@lesliechan721/agent-skill-eval';
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { materializePortableSkills } from '../../src/portable/materializer.js';
@@ -43,7 +43,7 @@ async function fixture(scope: 'project' | 'user' = 'project', completeTree = fal
   try {
     await fs.copy(path.join(exported.rootDir, 'skills'), path.join(rootDir, 'skills'));
     if (completeTree) {
-      for (const file of ['evals/cases.json', 'reports/report.json', '.git/config', 'nested/node_modules/example.txt', 'nested/.DS_Store', 'nested/reports/keep.md']) {
+      for (const file of ['evals/cases.json', 'reports/report.json', '.git/config', 'nested/node_modules/example.txt', 'nested/reports/keep.md']) {
         await fs.outputFile(path.join(skill, file), file);
       }
     }
@@ -129,7 +129,7 @@ describe('historical portable generation integrity', () => {
   it('rejects modified author-only and ignored files even when production digest is unchanged', async () => {
     const options = await fixture('project', true);
     const production = await computeSkillDigest(options.skill);
-    for (const relativePath of ['evals/cases.json', 'reports/report.json', '.git/config', 'nested/node_modules/example.txt', 'nested/.DS_Store']) {
+    for (const relativePath of ['evals/cases.json', 'reports/report.json', '.git/config', 'nested/node_modules/example.txt']) {
       const file = path.join(options.skill, relativePath);
       await fs.writeFile(file, 'modified');
       expect(await computeSkillDigest(options.skill)).toBe(production);
@@ -137,6 +137,127 @@ describe('historical portable generation integrity', () => {
       await fs.writeFile(file, relativePath);
     }
     expect(await readHistoricalPortableMaterialization(options)).toMatchObject({ marker: { scope: 'project' } });
+  });
+  it('ignores newly dropped cross-OS metadata files while still rejecting OS-metadata-named symlinks', async () => {
+    const options = await fixture('project', true);
+    await fs.outputFile(path.join(options.rootDir, '.DS_Store'), 'root finder metadata');
+    await fs.outputFile(path.join(options.rootDir, 'skills', 'Thumbs.db'), 'skills root thumbs');
+    await fs.outputFile(path.join(options.skill, 'nested', '.DS_Store'), 'nested finder metadata');
+    await fs.outputFile(path.join(options.skill, 'nested', '._keep.md'), 'appledouble metadata');
+    await fs.outputFile(path.join(options.skill, 'desktop.ini'), '[.ShellClassInfo]\n');
+    await fs.outputFile(path.join(options.skill, '.directory'), '[Desktop Entry]\n');
+
+    const historical = await readHistoricalPortableMaterialization(options);
+    const tree = historical.validateSkillDirectory('alpha');
+    expect(tree.files['nested/.DS_Store']).toBeUndefined();
+    expect(tree.files['nested/._keep.md']).toBeUndefined();
+    expect(tree.files['desktop.ini']).toBeUndefined();
+    expect(tree.files['.directory']).toBeUndefined();
+    expect(tree.files['SKILL.md']).toBeDefined();
+
+    await fs.remove(path.join(options.skill, 'nested', '.DS_Store'));
+    await fs.symlink(path.join(options.skill, 'SKILL.md'), path.join(options.skill, 'nested', '.DS_Store'));
+    await expect(readHistoricalPortableMaterialization(options)).rejects.toThrow('portableOutputConflict');
+  });
+  it('lazily verifies legacy pre-bound receipts that included OS metadata bytes and rejects tampering', async () => {
+    const options = await fixture('project', false);
+    const legacyMetadata = path.join(options.skill, 'nested', '.DS_Store');
+    await fs.outputFile(legacyMetadata, 'original legacy bytes');
+
+    const readAllFiles = async (directory: string, prefix = ''): Promise<Array<[string, Buffer]>> => {
+      const files: Array<[string, Buffer]> = [];
+      for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+        const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const absolutePath = path.join(directory, entry.name);
+        if (entry.isDirectory()) files.push(...await readAllFiles(absolutePath, relativePath));
+        else files.push([relativePath, await fs.readFile(absolutePath)]);
+      }
+      return files;
+    };
+    const hash = createHash('sha256');
+    for (const [relativePath, bytes] of (await readAllFiles(options.skill)).sort(([left], [right]) => left.localeCompare(right))) {
+      hash.update(relativePath).update('\0').update(bytes).update('\0');
+    }
+    const legacyFilesDigest = `sha256:${hash.digest('hex')}`;
+    const markerPath = path.join(options.rootDir, '.aw-materialization.json');
+    const marker = await fs.readJson(markerPath);
+    marker.selectedSkills[0].filesDigest = legacyFilesDigest;
+    marker.outputDigest = portableJsonDigest(marker.selectedSkills.map((entry: { name: string; filesDigest: string }) => [entry.name, entry.filesDigest]));
+    marker.materializationDigest = portableJsonDigest({
+      platform: 'generic',
+      scope: options.scope,
+      skills: marker.selectedSkills.map((entry: { name: string; filesDigest: string }) => [entry.name, entry.filesDigest]),
+    });
+    await fs.writeJson(markerPath, marker);
+
+    const legacyHistorical = await readHistoricalPortableMaterialization(options);
+    expect(legacyHistorical.marker.selectedSkills[0]?.filesDigest).toBe(legacyFilesDigest);
+    expect(legacyHistorical.logicalSkillDigest('alpha')).toBe(await portableSkillTreeDigest(options.skill));
+
+    // Adding another OS metadata file afterward must still allow reading the unmodified legacy receipt.
+    const newlyDropped = path.join(options.skill, 'desktop.ini');
+    await fs.outputFile(newlyDropped, '[.ShellClassInfo]\n');
+    expect((await readHistoricalPortableMaterialization(options)).marker.selectedSkills[0]?.filesDigest).toBe(legacyFilesDigest);
+    await fs.remove(newlyDropped);
+
+    await fs.writeFile(legacyMetadata, 'tampered legacy bytes');
+    await expect(readHistoricalPortableMaterialization(options)).rejects.toThrow('portableOutputConflict');
+
+    await fs.remove(legacyMetadata);
+    await expect(readHistoricalPortableMaterialization(options)).rejects.toThrow('portableOutputConflict');
+  });
+  it('lazily verifies legacy pre-bound receipts that included non-.DS_Store OS metadata (e.g. Thumbs.db) in both digests', async () => {
+    const options = await fixture('project', false);
+    const legacyThumb = path.join(options.skill, 'Thumbs.db');
+    await fs.outputFile(legacyThumb, 'legacy windows thumbs');
+
+    const readAllFiles = async (directory: string, prefix = ''): Promise<Array<{ relativePath: string; mode: number; bytes: Buffer }>> => {
+      const files: Array<{ relativePath: string; mode: number; bytes: Buffer }> = [];
+      for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+        const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const absolutePath = path.join(directory, entry.name);
+        if (entry.isDirectory()) files.push(...await readAllFiles(absolutePath, relativePath));
+        else {
+          const stat = await fs.lstat(absolutePath);
+          files.push({ relativePath, mode: stat.mode, bytes: await fs.readFile(absolutePath) });
+        }
+      }
+      return files;
+    };
+    const allFiles = await readAllFiles(options.skill);
+    const hash = createHash('sha256');
+    for (const file of [...allFiles].sort((left, right) => left.relativePath.localeCompare(right.relativePath))) {
+      hash.update(file.relativePath).update('\0').update(file.bytes).update('\0');
+    }
+    const legacyFilesDigest = `sha256:${hash.digest('hex')}`;
+    // Pre-change Eval production digest included Thumbs.db alongside regular files.
+    const legacyArtifactDigest = computeSkillDigestFromTree(allFiles, { includeOsMetadata: true });
+
+    const bindingPath = path.join(options.rootDir, 'aw-source-binding.json');
+    const { finalDigest: _finalDigest, ...bindingBody } = await fs.readJson(bindingPath);
+    bindingBody.artifacts[0].digest = legacyArtifactDigest;
+    await fs.writeJson(bindingPath, {
+      ...bindingBody,
+      finalDigest: `sha256:${createHash('sha256').update(canonicalJson(bindingBody)).digest('hex')}`,
+    });
+
+    const markerPath = path.join(options.rootDir, '.aw-materialization.json');
+    const marker = await fs.readJson(markerPath);
+    marker.selectedSkills[0].filesDigest = legacyFilesDigest;
+    marker.outputDigest = portableJsonDigest(marker.selectedSkills.map((entry: { name: string; filesDigest: string }) => [entry.name, entry.filesDigest]));
+    marker.materializationDigest = portableJsonDigest({
+      platform: 'generic',
+      scope: options.scope,
+      skills: marker.selectedSkills.map((entry: { name: string; filesDigest: string }) => [entry.name, entry.filesDigest]),
+    });
+    await fs.writeJson(markerPath, marker);
+
+    const historical = await readHistoricalPortableMaterialization(options);
+    expect(historical.marker.selectedSkills[0]?.filesDigest).toBe(legacyFilesDigest);
+    expect(historical.logicalSkillDigest('alpha')).toBe(await portableSkillTreeDigest(options.skill));
+
+    await fs.writeFile(legacyThumb, 'tampered thumbs');
+    await expect(readHistoricalPortableMaterialization(options)).rejects.toThrow('portableOutputConflict');
   });
   it('binds historical content to its own platform, source, scope and generation root', async () => {
     const user = await fixture('user');

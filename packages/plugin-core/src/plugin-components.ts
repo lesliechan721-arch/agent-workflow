@@ -13,6 +13,7 @@ import { applyPlatformOverride } from './platform-entries.js';
 import { supportsPlatform } from './platform-support.js';
 import { assertManagedCommandPlatform, normalizeCommandSelector, normalizeCommandRelativeFile, parseManagedCommandPlaceholders, type PermissionCommand, type ManagedCommandPermission } from './managed-commands.js';
 import { resolveCanonicalRuntimeSourceIdentity } from './runtime-export-source.js';
+import { readDirectoryEntries } from './fs-entries.js';
 import { isSkillAuthorOnlyPath, isAuthorOnlySkillDirectory } from './skill-authoring.js';
 import { scanSkillAgentReferences, parseAgentNamePlaceholders, assertSkillAgentReferencesInFrontmatter, SKILL_AGENT_PLACEHOLDER_CAPABILITY } from './agent-placeholders.js';
 import { applyStaticSkillAgentUnmet, readSkillAgentReferenceNames } from './skill-agent-registry.js';
@@ -548,7 +549,7 @@ export function partitionStaticPluginComponents(components: readonly PluginCompo
 async function staticSkillFiles(root: string, directory: string): Promise<Record<string, ResourceFile>> {
   const files: Record<string, ResourceFile> = {};
   const walk = async (relative: string): Promise<void> => {
-    for (const entry of await fs.readdir(path.join(root, directory, relative), { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(path.join(root, directory, relative))) {
       const file = path.posix.join(relative, entry.name);
       if (isSkillAuthorOnlyPath(file)) continue;
       if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) throw new Error('Invalid static Skill: only ordinary files/directories are allowed.');
@@ -678,7 +679,7 @@ export async function readRawStaticPluginDeclarations(options: RawStaticPluginDe
     const root = path.join(pluginRoot, directory);
     const stat = await fs.lstat(root);
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Invalid static Skills root.');
-    for (const entry of (await fs.readdir(root, { withFileTypes: true })).sort((left, right) => left.name.localeCompare(right.name))) {
+    for (const entry of (await readDirectoryEntries(root)).sort((left, right) => left.name.localeCompare(right.name))) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('Invalid static Skills collection entry.');
       if (await isAuthorOnlySkillDirectory(path.join(root, entry.name))) continue;
       validatePortableSkillName(entry.name);

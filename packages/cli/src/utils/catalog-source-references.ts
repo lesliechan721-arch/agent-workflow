@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/agent-skill-eval';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { NATIVE_PLATFORM_TARGETS, isPlatformTarget, resolveBundlePlatformRoot } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { readClaudeSettings } from '../adapters/helpers.js';
@@ -505,7 +506,7 @@ async function inventoryCanonicalDirectoryEntries(options: {
 }): Promise<Dirent[]> {
   if (!await inventoryCanonicalDirectory(options)) return [];
   return inventoryRead({
-    operation: () => fs.readdir(options.location, { withFileTypes: true }),
+    operation: () => readDirectoryEntries(options.location),
     absent: [],
     errors: options.errors,
     location: options.location,
@@ -605,7 +606,7 @@ export async function inventoryLegacyOwnerReferences(options: {
   ]);
   const legacyPluginsRoot = path.join(awHome, 'plugins');
   const legacyPlugins = await inventoryRead({
-    operation: () => fs.readdir(legacyPluginsRoot, { withFileTypes: true }),
+    operation: () => readDirectoryEntries(legacyPluginsRoot),
     absent: [], errors, location: legacyPluginsRoot, kind: 'pluginDirectoryRead', env, cwd: options.cwd,
   });
   for (const plugin of legacyPlugins) {
@@ -674,7 +675,7 @@ export async function inventoryLegacyConfigReferences(options: {
     scope: options.scope })) {
     const directory = configRoot.root;
     const entries = await inventoryRead({
-      operation: () => fs.readdir(directory, { withFileTypes: true }),
+      operation: () => readDirectoryEntries(directory),
       absent: [], errors, location: directory, kind: 'configDirectoryRead', env, cwd: options.cwd,
     });
     for (const entry of entries) {
@@ -852,7 +853,7 @@ async function findOwnedHeadersInDirectory(
 ): Promise<CatalogSourceReference[]> {
   const output: CatalogSourceReference[] = [];
   const entries = await inventoryRead({
-    operation: () => fs.readdir(directory, { withFileTypes: true }),
+    operation: () => readDirectoryEntries(directory),
     absent: [],
     errors,
     location: directory,
@@ -937,7 +938,7 @@ async function findDirectSkillOwnerMarkers(
 ): Promise<CatalogSourceReference[]> {
   const output: CatalogSourceReference[] = [];
   const entries = await inventoryRead({
-    operation: () => fs.readdir(root, { withFileTypes: true }),
+    operation: () => readDirectoryEntries(root),
     absent: [],
     errors,
     location: root,
@@ -1514,7 +1515,7 @@ async function verifyOrdinaryPackageTree(root: string): Promise<void> {
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error('offlineCleanupPathUnsafe');
   const useDirentType = process.platform !== 'win32';
   const walk = async (directory: string): Promise<void> => {
-    const entries = (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = (await readDirectoryEntries(directory, { osMetadata: 'include' })).sort((a, b) => a.name.localeCompare(b.name));
     for (let start = 0; start < entries.length; start += 8) {
       await Promise.all(entries.slice(start, start + 8).map(async (entry) => {
         const location = path.join(directory, entry.name);
@@ -1767,7 +1768,7 @@ export async function inventoryCatalogSourceReferences(options: {
     scope: options.scope })) {
     const configRoot = configInventory.root;
     const sourceEntries = await inventoryRead({
-      operation: () => fs.readdir(configRoot, { withFileTypes: true }),
+      operation: () => readDirectoryEntries(configRoot),
       absent: [], errors, location: configRoot, kind: 'configDirectoryRead', env, cwd: options.cwd,
     });
     for (const sourceEntry of sourceEntries) {

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import type { PluginComponent } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { inspectOwnedComponents, parseOwnedTextHeader, readSkillOwnerMarker, SKILL_OWNER_MARKER, type OwnedComponent, type NativeProjectionEvidence } from '../utils/ownership.js';
@@ -164,7 +165,7 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
     if (binding.route === 'generic-skills') {
       // Generic owns individual skill directories, never the shared skills root.
       result.registration = 'not-applicable';
-      const entries = await fs.readdir(layout.packageRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      const entries = await readDirectoryEntries(layout.packageRoot).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
         throw error;
       });

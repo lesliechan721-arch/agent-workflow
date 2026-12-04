@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { catalogFileMode } from '@lesliechan721/aw-plugin-core';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import type { InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 import fs from 'fs-extra';
 import { ManagedCommandError } from '../utils/managed-command-store.js';
@@ -655,7 +656,7 @@ export async function removeNamespacedMarketplacePluginProjection(options: {
   }
   if (pluginStats) {
     const inspectTree = async (directory: string): Promise<void> => {
-      for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      for (const entry of await readDirectoryEntries(directory, { osMetadata: 'include' })) {
         if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) {
           throw new Error('marketplaceProjectionUnsafe: plugin projection contains an unsafe node.');
         }
@@ -1503,7 +1504,7 @@ function createNativeDriver(options: {
       const pending = [{ absolutePath: actualPath, relativePath: '' }];
       while (pending.length > 0) {
         const current = pending.pop()!;
-        for (const entry of await fs.readdir(current.absolutePath, { withFileTypes: true })) {
+        for (const entry of await readDirectoryEntries(current.absolutePath)) {
           const relativePath = current.relativePath ? `${current.relativePath}/${entry.name}` : entry.name;
           if (entry.isSymbolicLink()) return false;
           const absolutePath = path.join(current.absolutePath, entry.name);
@@ -2030,7 +2031,7 @@ async function discoverOwnerNamesInTextRoot(
   const pending = [root];
   while (pending.length > 0) {
     const current = pending.pop()!;
-    for (const entry of await fs.readdir(current, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(current)) {
       const entryPath = path.join(current, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
@@ -2058,7 +2059,7 @@ async function discoverOwnerNamesInSkillRoot(
 ): Promise<string[]> {
   if (!await fs.pathExists(root)) return [];
   const names = new Set<string>();
-  for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+  for (const entry of await readDirectoryEntries(root)) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const marker = await readSkillOwnerMarker({
       skillRoot: path.join(root, entry.name),
@@ -2104,7 +2105,7 @@ export async function discoverRebuildTargetNames(options: {
   if (options.platform === 'codex' && options.scope === 'user') {
     const pluginsRoot = skillRoots[0]!;
     if (await fs.pathExists(pluginsRoot)) {
-      for (const pluginEntry of await fs.readdir(pluginsRoot, { withFileTypes: true })) {
+      for (const pluginEntry of await readDirectoryEntries(pluginsRoot)) {
         if (!pluginEntry.isDirectory()) continue;
         const pluginRoot = path.join(pluginsRoot, pluginEntry.name);
         const relativeSkillsRoot = await resolveCodexSkillsRelativeRoot({

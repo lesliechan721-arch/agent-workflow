@@ -7,6 +7,11 @@ import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
 import {
+  copyFilterExcludingOsMetadata,
+  readDirectoryEntries,
+  readDirectoryNames,
+} from '@lesliechan721/aw-plugin-core/fs-entries';
+import {
   preparePluginNativeTools, PLATFORM_TARGETS, type PlatformTarget, resolveBundlePlatformRoot,
   SKILL_AGENT_PLACEHOLDER_CAPABILITY, scanSkillCollectionAgentReferences, validateStaticSkillAgentReferences,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -292,16 +297,11 @@ function isTextFile(filePath: string): boolean {
   return /\.(md|markdown|txt|json|yaml|yml|toml|rules)$/i.test(filePath);
 }
 
-function isMacOsMetadataName(name: string): boolean {
-  return name === '.DS_Store';
-}
-
 async function listFilesRecursively(rootDir: string): Promise<string[]> {
-  const entries = await fs.readdir(rootDir, { withFileTypes: true });
+  const entries = await readDirectoryEntries(rootDir);
   const files: string[] = [];
 
   for (const entry of entries) {
-    if (isMacOsMetadataName(entry.name)) continue;
     if (isIgnoredPluginInputDirectory(entry.name)) continue;
     if (entry.name === '.agents-plugin' || entry.name === '.claude-plugin' || entry.name === '.codex-plugin') {
       continue;
@@ -323,11 +323,11 @@ async function listFilesRecursively(rootDir: string): Promise<string[]> {
 }
 
 async function listFilesRecursivelyIncludingManaged(rootDir: string): Promise<string[]> {
-  const entries = await fs.readdir(rootDir, { withFileTypes: true }).catch(() => []);
+  const entries = await readDirectoryEntries(rootDir).catch(() => []);
   const files: string[] = [];
 
   for (const entry of entries) {
-    if (isIgnoredPluginInputDirectory(entry.name) || isMacOsMetadataName(entry.name)) {
+    if (isIgnoredPluginInputDirectory(entry.name)) {
       continue;
     }
 
@@ -411,13 +411,12 @@ async function assertArtifactSourceTreePortable(
   if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
     throw new Error(`Invalid ${fieldName}: source root must be a regular directory.`);
   }
-  const entries = await fs.readdir(rootDir, { withFileTypes: true });
+  const entries = await readDirectoryEntries(rootDir);
   for (const entry of entries) {
     const relativePath = relativeRoot
       ? path.posix.join(relativeRoot, entry.name)
       : entry.name;
     if (isSkillAuthorOnlyPath(relativePath)) continue;
-    if (isMacOsMetadataName(entry.name)) continue;
     if (relativePath === AW_PLUGIN_REQUIREMENTS_RECEIPT_PATH) {
       throw new Error(`Invalid ${fieldName}: source root cannot declare reserved file ${AW_PLUGIN_REQUIREMENTS_RECEIPT_PATH}.`);
     }
@@ -461,6 +460,7 @@ async function copyManagedCommandPackage(plugin: PluginMeta, outputRoot: string)
   await fs.copy(path.join(plugin.rootDir, relativePath), path.join(outputRoot, relativePath), {
     overwrite: true,
     dereference: false,
+    filter: copyFilterExcludingOsMetadata,
   });
   await validateManagedCommandSourceClosure(outputRoot, plugin.manifest);
 }
@@ -548,7 +548,7 @@ async function injectRequirementsReceipts(options: {
   for (const relativeRoot of ['skills', ...PLATFORM_TARGETS.map((platform) => `${platform}/skills`)]) {
     const skillsRoot = path.join(options.outputRoot, relativeRoot);
     if (!(await fs.pathExists(skillsRoot))) continue;
-    for (const entry of await fs.readdir(skillsRoot, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(skillsRoot)) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       const skillRoot = path.join(skillsRoot, entry.name);
       if (!(await fs.pathExists(path.join(skillRoot, 'SKILL.md')))) continue;
@@ -971,9 +971,9 @@ async function copyProductionDependencyClosure(
     ancestorResolutions: readonly ReadonlyMap<string, string>[],
   ): Promise<void> {
     await fs.copy(dependency.packageDir, targetPackageDir, {
-      filter(source) {
+      async filter(source) {
         return path.basename(source) !== 'node_modules'
-          && !isMacOsMetadataName(path.basename(source));
+          && await copyFilterExcludingOsMetadata(source);
       },
     });
 
@@ -1370,9 +1370,9 @@ async function createStagedPlugin(
 
   try {
     await fs.copy(plugin.rootDir, stagingPluginRoot, {
-      filter(source) {
+      async filter(source) {
         return !isIgnoredPluginInputDirectory(path.basename(source))
-          && !isMacOsMetadataName(path.basename(source));
+          && await copyFilterExcludingOsMetadata(source);
       },
     });
 
@@ -1681,7 +1681,10 @@ async function deduplicateBundlePlatforms(options: {
     const sourceSkillsRoot = path.join(canonicalRoot, 'skills');
     await fs.remove(targetSkillsRoot);
     if (await fs.pathExists(sourceSkillsRoot)) {
-      await fs.copy(sourceSkillsRoot, targetSkillsRoot, { dereference: false });
+      await fs.copy(sourceSkillsRoot, targetSkillsRoot, {
+        dereference: false,
+        filter: copyFilterExcludingOsMetadata,
+      });
     }
   }
   if (plugin.manifest.mcpServers) {
@@ -1935,7 +1938,7 @@ export async function bundleLocalPlugin(
         const rootKey = `${root}:${requiresPortable ? 'portable' : 'native'}`;
         if (validatedSkillRoots.has(rootKey)) continue;
         validatedSkillRoots.add(rootKey);
-        for (const entry of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
+        for (const entry of await readDirectoryEntries(root).catch(() => [])) {
           const skillRoot = path.join(root, entry.name);
           if (requiresPortable) {
             await validatePortableSkillDirectory(skillRoot, { frontmatterProfile: 'claude-current' });
@@ -1953,7 +1956,7 @@ export async function bundleLocalPlugin(
       const manifest = platformManifests[platform];
       if (!manifest?.skills) continue;
       const skillsRoot = path.join(outputRoot, stripDotSlash(manifest.skills));
-      if ((await fs.readdir(skillsRoot)).length === 0) {
+      if ((await readDirectoryNames(skillsRoot)).length === 0) {
         await fs.writeFile(path.join(skillsRoot, '.gitkeep'), '');
       }
     }

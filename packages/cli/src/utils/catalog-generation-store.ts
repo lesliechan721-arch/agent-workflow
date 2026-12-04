@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import {
+  copyFilterExcludingOsMetadata,
+  isIgnoredOsMetadataStat,
+  isOsMetadataFileName,
+  readDirectoryEntries,
+} from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import { CATALOG_STORE_DIRECTORY, CATALOG_STORE_METADATA_FILE } from '../constants.js';
 import type { DebugLogger } from '../output/model.js';
@@ -243,6 +249,30 @@ async function validateEntry(options: {
   }
 }
 
+async function stripRegularOsMetadataFiles(rootDir: string, signal?: AbortSignal): Promise<void> {
+  const walk = async (directory: string): Promise<void> => {
+    signal?.throwIfAborted();
+    for (const entry of await readDirectoryEntries(directory, { osMetadata: 'include' })) {
+      signal?.throwIfAborted();
+      const target = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        await walk(target);
+        continue;
+      }
+      if (!isOsMetadataFileName(entry.name)) continue;
+      const stat = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (stat && isIgnoredOsMetadataStat(entry.name, stat)) {
+        await fs.unlink(target);
+      }
+    }
+  };
+  await walk(rootDir);
+}
+
 export async function publishCatalogStoreEntry(options: {
   resolution: CatalogSourceResolution;
   env?: NodeJS.ProcessEnv;
@@ -289,6 +319,7 @@ export async function publishCatalogStoreEntry(options: {
       try {
         await fs.rename(liveSourceRoot, snapshotRoot);
         liveSourceRoot = snapshotRoot;
+        await stripRegularOsMetadataFiles(snapshotRoot, options.signal);
         validation = gitValidation;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
@@ -298,9 +329,9 @@ export async function publishCatalogStoreEntry(options: {
       await fs.copy(liveSourceRoot, snapshotRoot, {
         dereference: false,
         preserveTimestamps: true,
-        filter: () => {
+        filter: async (sourcePath) => {
           options.signal?.throwIfAborted();
-          return true;
+          return copyFilterExcludingOsMetadata(sourcePath);
         },
       });
       validation = await validateCatalogSnapshotTransport(snapshotRoot);
@@ -444,9 +475,9 @@ export async function prepareCatalogStoreEntryRepair(options: {
     await fs.copy(options.resolution.rootDir, snapshotRoot, {
       dereference: false,
       preserveTimestamps: true,
-      filter: () => {
+      filter: async (sourcePath) => {
         options.signal?.throwIfAborted();
-        return true;
+        return copyFilterExcludingOsMetadata(sourcePath);
       },
     });
     const validation = await validateCatalogSnapshotTransport(snapshotRoot);

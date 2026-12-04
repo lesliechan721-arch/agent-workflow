@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { canonicalizeIdentityValue, type CommandLaunch, type CommandRoutes, type PlatformName } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { managedCommandRouteIsReachable } from '../generators/permissions.js';
@@ -304,7 +305,7 @@ export async function inspectManagedCommandRouteChanges(options: {
   const codexEvidence = createHash('sha256');
   let hasCodexEvidence = false;
   for (const directory of new Set(codexDirectories)) {
-    const files = await fs.readdir(directory, { withFileTypes: true }).catch((error) => { readFailure(error, directory); return []; });
+    const files = await readDirectoryEntries(directory).catch((error) => { readFailure(error, directory); return []; });
     for (const entry of files.sort((left, right) => left.name.localeCompare(right.name))) {
       if (!entry.name.endsWith('.rules')) continue;
       const file = path.join(directory, entry.name);

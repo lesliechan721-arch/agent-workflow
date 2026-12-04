@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { ParseError, parseTOML, type AST } from 'toml-eslint-parser';
 
 import {
@@ -141,7 +142,7 @@ async function listCodexRoleTomlFiles(root: string): Promise<string[]> {
 
   const discovered: string[] = [];
   const visit = async (dir: string): Promise<void> => {
-    const entries = await fs.readdir(dir, { withFileTypes: true });
+    const entries = await readDirectoryEntries(dir);
     for (const entry of [...entries].sort((left, right) => left.name.localeCompare(right.name))) {
       const entryPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {

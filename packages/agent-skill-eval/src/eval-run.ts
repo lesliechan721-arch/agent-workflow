@@ -4,6 +4,7 @@ import path from 'node:path'
 import process from 'node:process'
 import fs from 'fs-extra'
 import { sha256, toPosixRelative } from './common.js'
+import { copyFilterExcludingOsMetadata } from './os-metadata.js'
 import { credentialValues, redactSecrets } from './credentials.js'
 import {
   CODEX_PROVIDER_ENVIRONMENT_ALLOWLIST,
@@ -332,6 +333,7 @@ async function prepareAttempt(options: {
         dereference: false,
         overwrite: false,
         errorOnExist: true,
+        filter: copyFilterExcludingOsMetadata,
       })
     } catch (error) {
       await fs.remove(attemptRoot)
@@ -371,6 +373,7 @@ async function createRunInputSnapshot(
       dereference: false,
       overwrite: false,
       errorOnExist: true,
+      filter: copyFilterExcludingOsMetadata,
     })
     await writeFile(cases, casesBytes, { flag: 'wx', mode: 0o600 })
     if (calculated.paths.previousTarget && previousTarget) {
@@ -378,6 +381,7 @@ async function createRunInputSnapshot(
         dereference: false,
         overwrite: false,
         errorOnExist: true,
+        filter: copyFilterExcludingOsMetadata,
       })
     }
     const snapshotDigests: BoundInputDigests = {

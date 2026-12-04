@@ -4,6 +4,10 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 import { isPortablePlatformTarget, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
+import {
+  copyFilterExcludingOsMetadata,
+  readDirectoryEntries,
+} from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type { CliPromptResult } from '../commands/runtime.js';
 import type { PortableSkillCandidate, Scope } from '../types.js';
@@ -269,7 +273,7 @@ async function assertNoSymlinks(root: string): Promise<void> {
   if (stats.isSymbolicLink() || !stats.isDirectory()) {
     throw new PortableCommandError('portableOutputConflict', '输出目标必须是普通目录，不能是符号链接。');
   }
-  for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+  for (const entry of await readDirectoryEntries(root, { osMetadata: 'include' })) {
     if (entry.isSymbolicLink()) {
       throw new PortableCommandError('portableOutputConflict', '已有输出含符号链接。');
     }
@@ -444,7 +448,7 @@ export async function materializePortableSkillsToDirectory(options: {
         await fs.copy(
           path.join(materialized.rootDir, 'skills', candidate.name),
           path.join(staging, 'skills', candidate.name),
-          { dereference: false, errorOnExist: true },
+          { dereference: false, errorOnExist: true, filter: copyFilterExcludingOsMetadata },
         );
       }
       await assertNoSymlinks(staging);

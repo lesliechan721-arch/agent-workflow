@@ -6,6 +6,11 @@ import fs from 'fs-extra';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { sealPermissionBatches } from './permission-batch.js';
 import { COMMAND_ROUTE_UNREACHABLE, HOST_PERMISSION_ADDITIONAL_IMPACT, publicHostPermissionResource } from '../output/component-delivery.js';
+import {
+  copyFilterExcludingOsMetadata,
+  readDirectoryEntries,
+  readDirectoryNames,
+} from '@lesliechan721/aw-plugin-core/fs-entries';
 import { createMarketplaceManifestEntry, getComponentFeatureRequirements, hasConfigDrivenRendering, normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
 import type { DeploymentBinding, DeploymentEvidenceChangeReason, DeploymentExclusion, DeploymentObservation, DeploymentReceipt, DiscoveryResult, FrozenDeploymentPlan, HostContribution, MutationOutcome, PreparedDeployment,
   GrokOrderEntry, PreparationEvidence, ProjectionResult, ReadContext, RenderUnit, Resolution } from '../platforms/contracts.js';
@@ -416,7 +421,7 @@ async function pathEvidence(location: string): Promise<unknown> {
   });
   if (!stat) return null;
   if (stat.isSymbolicLink()) return { link: await fs.readlink(location) };
-  if (stat.isDirectory()) return Promise.all((await fs.readdir(location)).sort().map(async (name) =>
+  if (stat.isDirectory()) return Promise.all((await readDirectoryNames(location)).sort().map(async (name) =>
     [name, await pathEvidence(path.join(location, name))]));
   if (!stat.isFile()) throw new Error('deploymentEvidenceInvalid: a deployment resource is not a regular file.');
   return { mode: stat.mode & 0o777, digest: crypto.createHash('sha256').update(await fs.readFile(location)).digest('hex') };
@@ -445,7 +450,7 @@ async function ownedContentDigest(component: OwnedComponent, ctx: ReadContext): 
 }
 async function ownedSupplements(binding: DeploymentBinding, root: string | null, physicalKey: string | undefined): Promise<OwnedComponent[]> {
   if (!root || !physicalKey) return [];
-  const entries = await fs.readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+  const entries = await readDirectoryEntries(root).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
     throw error;
   });
@@ -561,9 +566,9 @@ async function publishDirectory(source: string, component: OwnedComponent, nativ
       try { await fs.rename(staged, candidate); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-        await fs.copy(staged, candidate, { dereference: false });
+        await fs.copy(staged, candidate, { dereference: false, filter: copyFilterExcludingOsMetadata });
       }
-    } else await fs.copy(source, candidate, { dereference: false });
+    } else await fs.copy(source, candidate, { dereference: false, filter: copyFilterExcludingOsMetadata });
     await writeSkillOwnerMarker({ skillRoot: candidate, allowedRoot: staging, identity: component.identity, nativeProjection });
     const state = await requireWritable(component);
     if (verifiesContents ? state === 'present' : await fs.pathExists(component.path)) {
@@ -1961,7 +1966,7 @@ export class PlatformRebuildSession {
         prepare: async () => {
           privateStaging = await fs.mkdtemp(path.join(await this.root(), 'private-package-'));
           stagedPackage = path.join(privateStaging, input.plugin.manifest.name);
-          await fs.copy(bundle.stagingRoot, stagedPackage, { dereference: false });
+          await fs.copy(bundle.stagingRoot, stagedPackage, { dereference: false, filter: copyFilterExcludingOsMetadata });
         },
         dispose: async () => {
           if (privateStaging) await fs.remove(privateStaging);
