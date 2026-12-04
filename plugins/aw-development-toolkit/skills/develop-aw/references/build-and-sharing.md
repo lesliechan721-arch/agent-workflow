@@ -11,6 +11,8 @@
 | 给静态 Skill 增加已有文件 | `buildConfig.skillRuntimeFiles` | 从本插件 source 或声明的 import 复制到 Skill 目标 |
 | 声明 build 必须生成的 Skill 文件 | `buildConfig.generatedSkillRuntimeFiles` | build 自己生成文件，声明用于输入和 final 验证 |
 | renderer 读取共享文件 | artifact 的 `runtimeImports` | 从本次 context 选择 bundle-local 文件，再生成所请求 artifact |
+| 跨插件复用配置 schema 或摘要定义 | `<pluginName>#/config/definitions/<Name>` 或 `.../summaries/<Name>` | Catalog 构建期按拓扑序展开为自包含 bundle manifest（要求直接安装依赖与 `aw.plugin-config-cross-plugin-ref.v1`） |
+| 跨插件复用按配置/平台生成的文本片段 | 提供方 `fragmentProviders` + `scripts.fragments.render`，消费方 `fragments` | 物化阶段按需调用提供方脚本替换正文片段，消费方可保持零 JS（要求直接安装依赖与 `aw.artifact-fragments.v1`） |
 
 跨插件构建复用与安装依赖分别声明。只有消费者实际需要 provider 一同安装时才形成 manifest `dependencies`；import 本身不推断这项依赖。
 
@@ -38,6 +40,6 @@ Artifact runtime import 按当前 target 的 artifactId 和声明 name 从 conte
 
 ## 能力要求与验证
 
-只有 `skillRuntimeFiles.import` 和 artifact `runtimeImports` 将 provider export 的运行能力要求传播给 consumer。纯 `buildImports`、本地 `skillRuntimeFiles.source` 和 generated 文件不做这项传播；consumer 自己的运行要求由其声明负责。
+只有 `skillRuntimeFiles.import`、artifact `runtimeImports` 与跨插件配置 `$ref` 展开会把提供方所需运行能力并入 consumer bundle。纯 `buildImports`、本地 `skillRuntimeFiles.source` 和 generated 文件不做这项传播；运行时 `fragments` 的能力要求由消费方与提供方分别声明 `aw.artifact-fragments.v1`，并通过 `providerConfigKeys` 精确边界控制配置级联影响。
 
 能力计算的 declared、derived、detected 与 effective 含义见 平台投影（`references/platform-projection.md`）。Provider/consumer 改动后，核对依赖顺序、实际构建结果、资源闭包及所选 surface 的 final。共享文件的源码位置、每个受影响消费者和最终路径分别记录；生成物由正常构建更新。

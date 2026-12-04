@@ -28,7 +28,7 @@ node scripts/decision-log.mjs append <logfile> --phase hillclimb --decision "<�
 ## 4. 假设循环与平台期破局
 
 1. 每个假设必须基于架构机理写具体（如“把 X 移出启动热路径”而非“试着缓存一下”）；性能类按 `playbooks/perf.md` 的 7 条口诀由廉价到昂贵排序。
-2. 独立假设可按 `SKILL.md` 委派规范（算法或并发假设偏向 `strong`/`deep`）经 `spawn-subagent` 采用 `assets/implementation-task-template.md` 在各自隔离工作区尝试；执行后用冻结 harness 测量并跑回归门禁。
+2. 独立假设可按 `SKILL.md` 委派规范经 `spawn-subagent` 采用 `assets/implementation-task-template.md` 在各自隔离工作区尝试；执行后用冻结 harness 测量并跑回归门禁。
 3. **保留条件**：收益明确超出波动区间 **且** 回归门禁全绿 → 保留并记 `kept`；否则**完整回滚自有改动**并记 `reverted`（不留“可能有点用”的微调）。
 4. **撞平台期破局**：**连续 3 次被拒**时禁止继续同类微调——必须切换假设大类、组合两个接近成功的方案、重读源码找被忽略的瓶颈，或尝试**指标持平但删减复杂度的简化**（持平简化直接保留）。正确性与简洁度始终高于微小数字波动。
 

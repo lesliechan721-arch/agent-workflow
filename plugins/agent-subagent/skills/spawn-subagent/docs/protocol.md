@@ -323,7 +323,7 @@ cancelled 要求本次存在停止意图、本地执行已停止；已经提交�
 
 外部通讯 prose 的唯一来源为 `commands/assets/communication-instructions.md`。模板按公共、MCP/command、被动输入和主动收件片段组合，不在 common 中维护另一份文案。只在 enabled 时生成；模板或安装资源缺失按 runtime resource 错误失败，不退回旧固定文案。native 不注入这些外部桥指令。
 
-MCP 片段使用实际注册工具名；command 片段使用 bridge.script.command/args 生成完整 send/receive 调用；内建 agy 先以受保护启动上下文将入口绑定到同一 AW 中当前平台的 Guide `message` 子命令，私有 bridge 参数保持当前实例，v6 帧及 custom toolkit 字段不变：@@SEND@@ 使用 send --text MESSAGE_TEXT，@@SENDFILE@@ 使用 send --text-file MESSAGE_FILE；移除 @@SENDSTDIN@@，保留私有 binding，不要求模型填 run ID 或路径。按实际命令工具 shell 正确引用；未知 shell 不使用伪通用引用。in-turn 明确当前上下文自动输入，turn-boundary 明确等当前轮结束，none 不承诺自动输入。通信启用时始终包含 active-receive 方法片段，提供默认 600000、最高 1800000 ms 的响应式等待；移除 no-active-receive 分支。需要父回复才能继续时保持任务开放，没有待处理输入及必要答复时正常关闭，不增加 idle 保活或周期拉取。
+MCP 片段使用实际注册工具名；command 片段使用 bridge.script.command/args 生成完整 send/receive 调用；内建 agy 先以受保护启动上下文将入口绑定到同一 AW 中当前平台的 `agent-subagent` `message` 子命令，私有 bridge 参数保持当前实例，v6 帧及 custom toolkit 字段不变：@@SEND@@ 使用 send --text MESSAGE_TEXT，@@SENDFILE@@ 使用 send --text-file MESSAGE_FILE；移除 @@SENDSTDIN@@，保留私有 binding，不要求模型填 run ID 或路径。按实际命令工具 shell 正确引用；未知 shell 不使用伪通用引用。in-turn 明确当前上下文自动输入，turn-boundary 明确等当前轮结束，none 不承诺自动输入。通信启用时按实际载体分别选用 `active-receive-mcp` 或 `active-receive-command` 主动收件片段（避免 MCP 与命令行写法跨载体混入），提供默认 600000、最高 1800000 ms 的响应式等待；移除 no-active-receive 分支。需要父回复才能继续时保持任务开放，没有待处理输入及必要答复时正常关闭，不增加 idle 保活或周期拉取。
 
 公共片段保留 24 KiB（24,576 UTF-8 字节）单条上限、无累计额度、不自动拆分/截断/重发不明消息、自动输入不由 receive 重放、父消息不扩张授权，以及最终结果不能由过程消息替代。角色只含角色内容，初始任务组合一次；后续输入保留协作标识，不重复整份角色与说明。
 

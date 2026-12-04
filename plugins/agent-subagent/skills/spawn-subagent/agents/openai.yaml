@@ -1,6 +1,6 @@
 interface:
   display_name: "Spawn Subagent"
-  short_description: "按任务需求与可用目录选定 1..N 个执行方案、组织隔离上下文并管理子代理生命周期"
+  short_description: "按任务复杂度/档位与可用目录选定 1..N 个执行方案、组织隔离上下文并管理子代理生命周期"
   default_prompt: "使用 $spawn-subagent 完成当前委派，沿用已确定的目标、角色、范围和限制。"
 policy:
   allow_implicit_invocation: true
