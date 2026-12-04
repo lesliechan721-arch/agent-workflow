@@ -122,7 +122,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/unavailable-directory.txt": "executor eval-unavailable adapter=custom source=unavailable environment=available\ndescription: 目录探针返回空列表（source=unavailable），供保留锁模型测试。\n<models>\n</models>\n<diagnostic code=\"introspectionNoModels\">You may omit --model and --reasoning-effort to use backend defaults.</diagnostic>\n"
+          "provided/unavailable-directory.txt": "executor eval-unavailable adapter=plugin source=unavailable environment=available\ndescription: 目录探针返回空列表（source=unavailable），供保留锁模型测试。\n<models>\n</models>\n<diagnostic code=\"introspectionNoModels\">You may omit --model and --reasoning-effort to use backend defaults.</diagnostic>\n"
         }
       },
       "expected": {

@@ -19,7 +19,7 @@
 | remove --only outputs | 保留 | 清理所选物理 scope/target | 保留 |
 | remove --delete-config | 取消直接根 | 安全移除 | 删除全部本机 common/平台覆盖 |
 
-`--only` 只接受一个值。install 不支持 outputs-only。requirements-only 不接受 `--target` 或 `--script-timeout`。普通 remove 不接受 `--target`；outputs-only 必须提供至少一个 target，可清理已从本机策略关闭的平台。`--delete-config` 不能与 `--only` 组合。普通 remove 默认清理本次请求释放、没有独立声明或其他消费者且归属可确认的依赖；`--keep-dependencies` 保留它们，不能与 `--only` 组合。普通 remove 的 `--force` 绕过仍被其他插件依赖的阻断，但保留消费者并继续执行所有删除安全检查；outputs-only 的 `--force` 仅用于受限损坏输出恢复，requirements-only 不接受它。保留需求时，后续 sync 可重新部署。普通 install 在保存需求前检查有效平台集合，空集合返回 `noTargetsEnabled`。
+`--only` 只接受一个值。install 不支持 outputs-only。requirements-only 不接受 `--target` 或 `--script-timeout`。普通 remove 不接受 `--target`；宿主插件的 outputs-only 必须提供至少一个 target，可清理已从本机策略关闭的平台。独立命令插件（`kind: "command"`）仅限 `--scope user`（传 `--scope project` 加锁前报 `commandPluginUserScopeOnly`），不依赖本机 `targets`（空 targets 仍可安装，`remove --only outputs` 无需 `--target`；混合批次含宿主插件时仍按原规则校验宿主部分）。`--delete-config` 不能与 `--only` 组合。普通 remove 默认清理本次请求释放、没有独立声明或其他消费者且归属可确认的依赖；`--keep-dependencies` 保留它们，不能与 `--only` 组合。普通 remove 的 `--force` 绕过仍被其他插件依赖的阻断，但保留消费者并继续执行所有删除安全检查；outputs-only 的 `--force` 仅用于受限损坏输出恢复，requirements-only 不接受它。保留需求时，后续 sync 可重新部署。普通 install 对宿主插件在保存需求前检查有效平台集合，空集合返回 `noTargetsEnabled`。
 
 普通 install 若所有实际候选目标（不含已排除、不受支持或预检已确认不适用的目标）均因缺少或无效配置受阻，则在保存需求、启用首次安装的来源候选和部署前返回 `blocked`（退出码 3）。修复配置后重新执行原 install；若来源尚无 Active，先用 `aw source sync` 显式启用来源。`install --only requirements` 不受此部署配置门禁限制。部分目标已就绪时仍保存全局需求并处理独立就绪目标；有已完成部分或业务变更时返回 `partial`（退出码 4）。
 

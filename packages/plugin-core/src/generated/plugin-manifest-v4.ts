@@ -304,17 +304,13 @@ capabilitySetDigest: string
 export type PluginCommand = ({
 sourceDir: PluginPath
 platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok")[]
-runtimeConfig?: {
-keys: string[]
-}
+runtimeConfig?: CommandRuntimeConfig
 mode: "static"
 routes: CommandRoutes
 } | {
 sourceDir: PluginPath
 platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok")[]
-runtimeConfig?: {
-keys: string[]
-}
+runtimeConfig?: CommandRuntimeConfig
 mode: "dynamic"
 refreshKeys: string[]
 })
@@ -515,6 +511,7 @@ export type ConfigV5ArrayItem = (ConfigV4ScalarDynamicField | ConfigV5ArrayFixed
 
 export interface PluginManifestSourceV4 {
 schemaVersion: 4
+kind?: ("host" | "command")
 name: string
 version: Semver
 description: string
@@ -1022,6 +1019,14 @@ params?: {
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "commandRuntimeConfig".
+ */
+export interface CommandRuntimeConfig {
+scope?: ("platform" | "common")
+keys: string[]
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "commandRoutes".
  */
 export interface CommandRoutes {
@@ -1040,6 +1045,7 @@ args?: string[]
 env?: CommandEnvironment
 envFrom?: CommandEnvironmentSource
 cwd?: ("caller" | "resource")
+contracts?: CommandRouteContract[]
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -1057,6 +1063,16 @@ export interface CommandEnvironmentSource {
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "commandRouteContract".
+ */
+export interface CommandRouteContract {
+id: string
+title?: string
+description?: string
+defaultKey?: string
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "commandLaunch".
  */
 export interface CommandLaunch {
@@ -1066,6 +1082,7 @@ args?: string[]
 env?: CommandEnvironment
 envFrom?: CommandEnvironmentSource
 cwd?: ("caller" | "resource")
+contracts?: CommandRouteContract[]
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema

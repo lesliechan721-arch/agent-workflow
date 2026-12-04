@@ -35,6 +35,28 @@ function errorCode(error: unknown, fallback: string): string {
   return /^[A-Za-z][A-Za-z0-9-]*$/u.test(prefix) ? prefix : fallback;
 }
 
+export function selectsCatalogPluginKind(catalog: CatalogOperationContext, selectors: readonly string[], kind: 'host' | 'command'): boolean {
+  const named = selectors.map(parsePluginId);
+  return catalog.catalog.sources.some(({ sourceId, resolution }) => resolution?.manifest.entries.some((entry) =>
+    (entry.kind ?? 'host') === kind && named.some(({ sourceId: selectedSource, pluginName }) =>
+      (!selectedSource || selectedSource === sourceId) && pluginName === entry.name)));
+}
+
+export async function assertProjectCommandScope(options: { cwd: string; env?: NodeJS.ProcessEnv; selectors?: readonly string[];
+  catalogOperationContext?: CatalogOperationContext; catalogReadScope?: CatalogPreparationReadScope }): Promise<void> {
+  const intent = await observeIntent({ ...options, scope: 'project' });
+  const ids = [...options.selectors ?? [], ...(intent.state === 'valid' ? intent.value.roots.map(({ pluginId }) => pluginId) : [])];
+  if (!ids.length) return;
+  let catalog = options.catalogOperationContext;
+  if (!catalog) {
+    const configSnapshot = await readCatalogSourcesConfigSnapshot(options.env);
+    const sourceIds = ids.some((id) => !id.includes('/')) ? undefined : configSnapshot.config.sources
+      .map(({ id }) => id).filter((sourceId) => ids.some((id) => id.startsWith(`${sourceId}/`)));
+    catalog = await resolvePartialCatalogOperationContext({ env: options.env, sourceIds, configSnapshot }, options.catalogReadScope);
+  }
+  if (selectsCatalogPluginKind(catalog, ids, 'command')) throw new Error('commandPluginUserScopeOnly');
+}
+
 export async function addRequirements(options: IntentCommandOptions & {
   selectors: readonly string[]; dryRun?: boolean; installSelectors?: boolean; catalogOperationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
@@ -48,7 +70,8 @@ export async function addRequirements(options: IntentCommandOptions & {
     return { changed: false, roots, errors: [diagnostic('invalidArguments')] };
   }
   try {
-    return await withAwHomeMutationLock({ env: options.env, token: options.token, signal: options.signal, onContention: options.onContention, action: async (token) => {
+    if (options.scope === 'project') await assertProjectCommandScope(options);
+    const action = async (token?: AwHomeMutationToken) => {
       const current = await observeIntent(options);
       if (current.state !== 'valid' && current.state !== 'absent') {
         return { changed: false, roots, errors: [diagnostic('pluginIntentStateInvalid')] };
@@ -86,7 +109,9 @@ export async function addRequirements(options: IntentCommandOptions & {
         const [sourceId, pluginName] = root.split('/');
         const source = context.catalog.sources.find((entry) => entry.sourceId === sourceId)?.resolution;
         if (!source) return { changed: false, roots, errors: [diagnostic('sourceActiveUnavailable')] };
-        if (!source.manifest.entries.some((entry) => entry.name === pluginName)) {
+        const entry = source.manifest.entries.find((entry) => entry.name === pluginName);
+        if (entry?.kind === 'command' && options.scope === 'project') return { changed: false, roots, errors: [diagnostic('commandPluginUserScopeOnly')] };
+        if (!entry) {
           return { changed: false, roots, errors: [diagnostic('pluginUnavailable')] };
         }
         next = addIntentRoot(next, root, source.logicalIdentity);
@@ -97,7 +122,8 @@ export async function addRequirements(options: IntentCommandOptions & {
       options.signal?.throwIfAborted();
       const saved = await writeIntent({ ...options, token }, next);
       return { changed: saved.changed, roots, errors: [], state: saved.value };
-    } });
+    };
+    return options.dryRun ? await action(options.token) : await withAwHomeMutationLock({ ...options, action });
   } catch (error) {
     options.signal?.throwIfAborted();
     return { changed: false, roots, errors: [diagnostic(errorCode(error, 'sourceUnavailable'))] };

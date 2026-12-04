@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { prepareRun, prepareResume, executionConfiguration } from '../commands/scripts/runtime/runner.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
-import { communicationCommand, managedCommandInvocation, managedLaunch } from '../commands/scripts/runtime/managed-host.mjs';
+import { communicationCommand } from '../commands/scripts/runtime/managed-host.mjs';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 
 const resourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
@@ -35,13 +35,13 @@ process.exitCode=partial?4:0;`);
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: directory };
   const environment = { AW_HOME: directory, AW_COMMAND_HOST: JSON.stringify(host), SOURCE_HOME: '/foreign' };
   const snapshot = { installedIdentity, platform, resourceRoot, values: { subagentCommands: [{ key: 'agy', adapter: 'antigravity',
-    env: { AW_HOME: '/foreign', AW_COMMAND_HOST: '{}' }, envFrom: { ORDINARY: 'SOURCE_HOME' } }] } };
+    envFrom: { ORDINARY: 'SOURCE_HOME' } }] } };
   const selected = () => selectExecution(snapshot, { executor: 'agy' });
   const save = (commands = [target], schemaVersion = 2) => fs.writeFile(stateFile, JSON.stringify({ commands, schemaVersion }));
   await save();
   return { directory, target, route, host, environment, snapshot, selected, save,
     calls: async () => (await fs.readFile(capture, 'utf8')).trim().split('\n').map(JSON.parse),
-    prepare: () => prepareRun(selected(), { prompt: 'task', workspace: directory }, { environment }) };
+    prepare: () => prepareRun(selected(), { prompt: 'task', instructionsFile: '', workspace: directory }, { environment }) };
 }
 
 // Test Value Gate: public command show evidence and exact AW argv protect the
@@ -75,24 +75,6 @@ test('communication rejects an otherwise valid v1 AW result', async (t) => {
   await assert.rejects(f.prepare(), { code: 'managedCommandUnavailable' });
 });
 
-// Test Value Gate: a verified platform-bound command needs an actionable
-// selector diagnostic without suggesting that unrelated failures share its fix.
-test('managed execution suggests a platform suffix only when the verified package requires it', async (t) => {
-  const f = await fixture(t, 'pi');
-  const launch = (commandId) => managedLaunch(f.host, commandId, f.environment, f.directory, 'message');
-  const suffix = /\/<platform>/;
-  await assert.rejects(launch(selector), { code: 'executorInvalid', message: suffix });
-  const corrected = await launch(`${selector}/pi`);
-  assert.deepEqual(managedCommandInvocation(f.host, corrected).args,
-    [f.host.cliEntry, 'command', 'run', `${selector}/pi`, '--no-fallback', '--', 'message']);
-  await assert.rejects(launch(`${selector}/grok`), (error) => error.code === 'executorInvalid' && !suffix.test(error.message));
-  await f.save([{ ...f.target, requiresPlatformContext: null }]);
-  await assert.rejects(launch(selector), { code: 'managedCommandUnavailable' });
-  await f.save([{ ...f.target, requiresPlatformContext: false, routes: { subcommands: [] } }]);
-  await assert.rejects(launch(selector), (error) => error.code === 'executorInvalid' && !suffix.test(error.message));
-  assert.ok((await f.calls()).every(({ args }) => args[2] === selector));
-});
-
 test('communication requires the verified owner, code, revision and exact named message route', async (t) => {
   const f = await fixture(t);
   const { target, route } = f;
@@ -116,8 +98,8 @@ test('communication requires the verified owner, code, revision and exact named 
     await f.save(commands);
     await assert.rejects(f.prepare(), { code: 'managedCommandUnavailable' }, name);
   }
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: {} }), { code: 'managedCommandHostMissing' });
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: { ...f.environment, AW_HOME: '/other-home' } }), { code: 'managedCommandHostInvalid' });
+  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', instructionsFile: '', workspace: f.directory }, { environment: {} }), { code: 'managedCommandHostMissing' });
+  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', instructionsFile: '', workspace: f.directory }, { environment: { ...f.environment, AW_HOME: '/other-home' } }), { code: 'managedCommandHostInvalid' });
 });
 
 test('communication resume follows a snapshot-only revision switch and rejects changed execution evidence', async (t) => {
@@ -125,7 +107,7 @@ test('communication resume follows a snapshot-only revision switch and rejects c
   const revision = async (name) => {
     const root = path.join(f.directory, name);
     await fs.mkdir(path.join(root, 'scripts', 'adapters'), { recursive: true });
-    for (const file of ['worker.mjs', 'adapters/antigravity-v6.mjs']) {
+    for (const file of ['worker.mjs', 'adapters/antigravity-v7.mjs']) {
       await fs.copyFile(path.join(resourceRoot, 'scripts', file), path.join(root, 'scripts', file));
     }
     await fs.mkdir(path.join(root, 'assets'), { recursive: true });
@@ -144,7 +126,7 @@ test('communication resume follows a snapshot-only revision switch and rejects c
   const resumed = await prepareResume(configuration, 'next task', 'same-session', options);
   assert.equal(resumed.request.sessionId, 'same-session');
   assert.equal(resumed.request.prompt, 'next task');
-  assert.equal(resumed.executable.entrypoint, path.join(nextRoot, 'scripts/adapters/antigravity-v6.mjs'));
+  assert.equal(resumed.executable.entrypoint, path.join(nextRoot, 'scripts/adapters/antigravity-v7.mjs'));
   assert.deepEqual(resumed.communicationLaunch, prepared.communicationLaunch);
   assert.deepEqual(await communicationCommand(resumed.environment), await communicationCommand(prepared.environment));
   for (const replacement of [{ sourceIdentity: digest('c') }, { pluginVersion: '2.0.0' }, { sourceContentDigest: digest('d') }]) {
@@ -161,7 +143,7 @@ test('communication resume follows a snapshot-only revision switch and rejects c
 test('communication=false does not require a host or inspect managed commands', async (t) => {
   const f = await fixture(t);
   f.snapshot.values.subagentCommands[0].communication = false;
-  const prepared = await prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: { SOURCE_HOME: '' } });
+  const prepared = await prepareRun(f.selected(), { prompt: 'task', instructionsFile: '', workspace: f.directory }, { environment: { SOURCE_HOME: '' } });
   assert.equal(prepared.communicationLaunch, undefined);
   assert.equal(prepared.commandHost, undefined);
   assert.equal(prepared.environment.AW_SUBAGENT_COMMUNICATION_COMMAND, undefined);
@@ -177,7 +159,7 @@ test('communication rejects unrelated plugin identities and unsupported Guide pl
   ]) {
     const changed = { ...f.snapshot, installedIdentity: { ...f.snapshot.installedIdentity, ...replacement } };
     const selected = selectExecution(changed, { executor: 'agy' });
-    await assert.rejects(prepareRun(selected, { prompt: 'task', workspace: f.directory },
+    await assert.rejects(prepareRun(selected, { prompt: 'task', instructionsFile: '', workspace: f.directory },
       { environment: f.environment }), { code: 'managedCommandUnavailable' });
   }
   await assert.rejects(f.calls(), { code: 'ENOENT' });

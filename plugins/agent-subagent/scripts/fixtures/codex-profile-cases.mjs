@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseProfile, convertProfile, tomlValue, parseConfigArgument, mergeConfiguration, splitConfiguration, buildCodexLaunchArgs } from '../../commands/scripts/adapters/codex-profile.mjs';
-import { codexConfiguration } from '../../commands/scripts/adapters/codex-v6.mjs';
+import { codexConfiguration } from '../../commands/scripts/adapters/codex-v7.mjs';
 import { mapHookState, sessionHookSource } from '../../commands/scripts/adapters/codex-hooks.mjs';
 import { safeError } from '../../commands/scripts/runtime/contracts.mjs';
 import { windowsJobExecutable, windowsNativeOperation } from '../../commands/scripts/runtime/windows-native.mjs';

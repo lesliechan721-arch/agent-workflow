@@ -1927,3 +1927,54 @@ describe('TUI v4 real catalog source boundary', () => {
     controller.dispose();
   });
 });
+
+it('reviews and executes a User command plugin from Ink with zero Agent targets', async () => {
+  const { layout, env } = getCurrentSourceTestIsolation();
+  const cwd = layout.fixtureCwd;
+  const source = path.join(cwd, 'command-source');
+  await fs.outputFile(path.join(source, 'plugins', 'executor', 'commands', 'run.mjs'), 'console.log("ready");');
+  await createCatalogSnapshotFixture(source, 'executor', [], 'Command plugin for Ink', (manifest) => {
+    manifest.kind = 'command';
+    manifest.command = { sourceDir: './commands', mode: 'static', routes: {
+      subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }],
+    } };
+    manifest.config = { schemaVersion: 5, fields: { token: { type: 'string', default: 'default' } } };
+  });
+  await writePreferences({ scope: 'user', cwd, env }, {
+    schemaVersion: 2, kind: 'aw-deployment-preferences', targets: [], exclusions: [],
+  });
+  const snapshot = await readCatalogSourcesConfigSnapshot(env);
+  await replaceCatalogSourcesConfig({ env, expectedDigest: snapshot.digest, config: {
+    schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: source }],
+  } });
+  await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
+  const nativeCliRunner = vi.fn(async () => { throw new Error('Unexpected host probe'); });
+  const context = createCliExecutionContext({ cwd, env, interactive: false, nativeCliRunner });
+  const controller = trackController(new TuiController(createTuiControllerDependencies(context)));
+  const instance = render(<ConsoleAppV4 controller={controller} size={{ columns: 110, rows: 32 }} />);
+  const frame = () => instance.lastFrame() ?? '';
+  await waitFor(() => controller.snapshot.phase === 'ready', 'command Catalog load');
+  controller.push({ name: 'pluginList', mode: 'browse' });
+  await waitFor(() => frame().includes('executor · Command'), 'Command badge', frame);
+  controller.push({ name: 'pluginDetail', pluginId: 'local/executor' });
+  await waitFor(() => frame().includes('aw.fixture.v1'), 'command route contract', frame);
+  expect(frame()).toContain('uninstalled');
+  await focusAction(instance, '添加插件');
+  await input(instance, '\r');
+  await waitFor(() => frame().includes('创建命令包 local/executor'), 'direct command install review', frame);
+  expect(frame()).not.toContain('选择工具');
+  await input(instance, '\r');
+  await waitFor(() => frame().includes('确认并执行'), 'command install risk confirmation', frame);
+  await input(instance, '\u001b[B', '\r');
+  await waitFor(() => frame().includes('请求已完成'), 'command install result', frame);
+  await input(instance, '\u001b');
+  await waitFor(() => frame().includes('installed') && frame().includes('同步并修复'), 'installed command details', frame);
+  await focusAction(instance, '卸载');
+  await input(instance, '\r');
+  await waitFor(() => frame().includes('移除命令包 commands/packages/'), 'command removal review', frame);
+  await input(instance, '\r');
+  await waitFor(() => frame().includes('确认并执行'), 'command removal risk confirmation', frame);
+  await input(instance, '\u001b[B', '\r');
+  await waitFor(() => frame().includes('请求已完成'), 'command removal result', frame);
+  expect(nativeCliRunner).not.toHaveBeenCalled();
+}, 30_000);

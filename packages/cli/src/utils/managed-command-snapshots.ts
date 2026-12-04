@@ -9,6 +9,7 @@ import {
   type ProducerIdentity,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
+import { commandInputDigest } from './managed-command-closure.js';
 import { ManagedCommandError } from './managed-command-errors.js';
 import { resolveCliPackageRoot } from './paths.js';
 
@@ -16,26 +17,28 @@ export { COMMAND_RUNTIME_CONFIG_READER } from '@lesliechan721/aw-plugin-core/man
 export const COMMAND_RUNTIME_CONFIG_DIRECTORY = '.aw/runtime-config';
 const SNAPSHOT_KIND = 'aw-command-runtime-config';
 
-export interface CommandRuntimeConfigContext {
+type RuntimeConfigTarget =
+  | { scope: 'platform'; platform: PlatformName }
+  | { scope: 'common'; platform: null };
+
+export type CommandRuntimeConfigContext = RuntimeConfigTarget & {
   schemaVersion: 1;
-  platform: PlatformName;
   packageId: string;
   revision: string;
-}
+};
 
-export interface CommandRuntimeConfigSnapshot {
+export type CommandRuntimeConfigSnapshot = RuntimeConfigTarget & {
   schemaVersion: 1;
   kind: typeof SNAPSHOT_KIND;
   producer: ProducerIdentity;
   pluginVersion: string;
   sourceContentDigest: string;
-  platform: PlatformName;
   allowedKeys: string[];
   effectiveValues: Record<string, PluginConfigValue>;
-}
+};
 
-export function commandRuntimeConfigSnapshotPath(platform: PlatformName): string {
-  return `${COMMAND_RUNTIME_CONFIG_DIRECTORY}/${platform}.json`;
+export function commandRuntimeConfigSnapshotPath(platform: PlatformName | null): string {
+  return `${COMMAND_RUNTIME_CONFIG_DIRECTORY}/${platform ?? 'common'}.json`;
 }
 
 export async function readCommandRuntimeConfigReaderSource(): Promise<Buffer> {
@@ -81,36 +84,41 @@ async function readRegularConfigFile(root: string, relative: string): Promise<Bu
 }
 
 export async function readManagedCommandRuntimeConfigSnapshot(
-  resourceRoot: string, record: InstalledCommandProducer, platform: PlatformName,
+  resourceRoot: string, record: InstalledCommandProducer, platform: PlatformName | null,
 ): Promise<CommandRuntimeConfigSnapshot> {
   const keys = record.runtimeConfigKeys;
-  if (!keys || !record.runtimeConfigPlatforms.includes(platform)) snapshotMissing();
+  const scope = platform === null ? 'common' : 'platform';
+  if (!keys || record.runtimeConfigScope !== scope || (platform !== null && !record.runtimeConfigPlatforms.includes(platform))) snapshotMissing();
   const bytes = await readRegularConfigFile(resourceRoot, commandRuntimeConfigSnapshotPath(platform));
   let value: unknown;
   try { value = JSON.parse(bytes.toString('utf8')); }
   catch { snapshotInvalid(); }
   if (!isRecord(value)
-    || Object.keys(value).length !== 8
+    || Object.keys(value).length !== 9
     || value.schemaVersion !== 1
     || value.kind !== SNAPSHOT_KIND
     || value.pluginVersion !== record.pluginVersion
     || value.sourceContentDigest !== record.sourceContentDigest
+    || value.scope !== scope
     || value.platform !== platform
     || canonicalizeIdentityValue(value.producer) !== canonicalizeIdentityValue(record.producer)
     || !Array.isArray(value.allowedKeys)
     || canonicalizeIdentityValue(value.allowedKeys) !== canonicalizeIdentityValue(keys)
     || !isRecord(value.effectiveValues)
-    || Object.entries(value.effectiveValues).some(([key, entry]) => !keys.includes(key) || !isConfigValue(entry))) {
+    || Object.entries(value.effectiveValues).some(([key, entry]) => !keys.includes(key) || !isConfigValue(entry))
+    || (scope === 'common' && commandInputDigest(value.effectiveValues) !== record.runtimeConfigCommonDigest)) {
     snapshotInvalid();
   }
   return value as unknown as CommandRuntimeConfigSnapshot;
 }
 
 export async function validateManagedCommandRuntimeConfigFiles(
-  resourceRoot: string, record: InstalledCommandProducer, platform?: PlatformName,
+  resourceRoot: string, record: InstalledCommandProducer, platform?: PlatformName | null,
 ): Promise<void> {
   if (!record.runtimeConfigKeys) return;
-  const platforms = platform === undefined ? record.runtimeConfigPlatforms : [platform];
+  const platforms = platform === undefined
+    ? record.runtimeConfigScope === 'common' ? [null] : record.runtimeConfigPlatforms
+    : [platform];
   for (const platform of platforms) {
     await readManagedCommandRuntimeConfigSnapshot(resourceRoot, record, platform);
   }

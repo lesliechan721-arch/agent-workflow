@@ -172,7 +172,7 @@ function reviewSkills(value: RecordValue): RecordValue {
 function requirementsObservations(value: RecordValue): RecordValue { return { ...pick(value, ['code', 'blocking', 'path', 'provenance', 'command', 'capability']), message: message(value.message, String(value.code)) }; }
 
 const writeCommands = new Set(['source.add', 'source.update', 'source.remove', 'source.sync', 'cache.prune', 'target.set', 'target.exclude', 'target.include',
-  'plugin.config.set', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.install', 'command.update', 'command.remove', 'command.package.sync', 'command.package.remove',
+  'plugin.config.set', 'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply', 'command.package.sync', 'command.package.remove',
   'dev.source.activate', 'dev.source.deactivate', 'dev.plugin.create', 'dev.plugin.remove', 'dev.plugin.build', 'dev.skill.create', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version',
   'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.catalog.publish.apply', 'dev.review.prepare', 'dev.eval.prepare', 'dev.plugin.requirements']);
 export function isPublicWrite(command: string): boolean { return writeCommands.has(command); }
@@ -343,42 +343,44 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
       mapField(data, 'issues', issue); mapField(data, 'impact', sourceImpact);
       return data;
     }
-    case 'command.install': case 'command.update': case 'command.remove': case 'command.list': case 'command.show': case 'command.package.sync': case 'command.package.remove': {
-      const data: RecordValue = pick(r as unknown as CommandManagementResult, ['commands', 'packages', 'orphanedPackages', 'changes', 'nativeToolChanges', 'packageReview', 'recoveryActions']);
-      const launch = (value: RecordValue) => pick(value, ['runner', 'entry', 'args', 'env', 'envFrom', 'cwd']);
-      const withStatus = (entry: RecordValue) => {
-        diagnostics.push(...list(entry.errors).map((error) => diagnostic(error)));
-        return { blockerCodes: list(entry.errors).map((error) => error.code), errors: list(entry.errors).map(issue), recoveryActions: entry.recoveryActions };
+    case 'command.list': case 'command.show': case 'command.package.sync': case 'command.package.remove': {
+      const receipt = r as unknown as CommandManagementResult;
+      const data: RecordValue = command === 'command.list' ? pick(receipt, ['packages', 'orphanedPackages'])
+        : command === 'command.show' ? pick(receipt, ['commands', 'recoveryActions'])
+          : pick(receipt, ['packages', 'orphanedPackages', 'changes', 'nativeToolChanges', 'packageReview', 'recoveryActions']);
+      const contract = (value: RecordValue) => pick(value, ['id', 'title', 'description', 'defaultKey']);
+      const launch = (value: RecordValue) => {
+        const projected: RecordValue = pick(value, ['runner', 'entry', 'args', 'env', 'envFrom', 'cwd', 'contracts']);
+        mapField(projected, 'contracts', contract);
+        return projected;
       };
-      mapField(data, 'commands', (entry) => {
-        const owner = record(entry.owner);
-        if (owner.kind === 'plugin') {
-          const result: RecordValue = {
-            ...pick(entry, ['selector', 'packageId', 'pluginVersion', 'sourceContentDigest', 'availability', 'resourceRoot', 'routes', 'runtimeConfigPlatforms', 'requiresPlatformContext', 'nativeTools']),
-            ...withStatus(entry),
-            owner: { kind: 'plugin', producer: producer(record(owner.producer)) },
+      const commandPackage = (entry: RecordValue) => {
+        diagnostics.push(...list(entry.errors).map((error) => diagnostic(error)));
+        const projected: RecordValue = {
+          ...pick(entry, ['selector', 'packageId', 'revision', 'pluginKind', 'pluginVersion', 'sourceContentDigest', 'availability',
+            'resourceRoot', 'routes', 'subcommands', 'hasFallback', 'contracts', 'runtimeConfigScope', 'runtimeConfigPlatforms',
+            'requiresPlatformContext', 'nativeTools', 'recoveryActions']),
+          owner: { kind: 'plugin', producer: producer(record(record(entry.owner).producer)) },
+          errors: list(entry.errors).map(issue),
+        };
+        mapField(projected, 'routes', (routes) => {
+          const projected: RecordValue = {
+            subcommands: list(routes.subcommands).map((entry) => ({ name: entry.name, ...launch(entry) })),
+            ...pick(routes, ['fallback']),
           };
-          mapField(result, 'routes', (routes) => {
-            const projected: RecordValue = {
-              subcommands: list(routes.subcommands).map((entry) => ({ name: entry.name, ...launch(entry) })),
-              ...pick(routes, ['fallback']),
-            };
-            mapField(projected, 'fallback', launch);
-            return projected;
-          });
-          mapField(result, 'nativeTools', nativeClosure);
-          return result;
-        }
-        const result: RecordValue = { ...pick(entry, ['id', 'name', 'availability', 'resourceRoot', 'launch']), ...withStatus(entry), owner: { kind: 'user' } };
-        mapField(result, 'launch', launch);
-        return result;
-      });
-      const packageSummary = (entry: RecordValue) => ({
-        ...pick(entry, ['selector', 'packageId', 'availability', 'subcommands', 'hasFallback', 'requiresPlatformContext']),
-        ...withStatus(entry),
-      });
-      mapField(data, 'packages', packageSummary);
-      mapField(data, 'orphanedPackages', packageSummary);
+          mapField(projected, 'fallback', launch);
+          return projected;
+        });
+        mapField(projected, 'contracts', (entry) => ({
+          route: pick(record(entry.route), ['kind', 'name']),
+          contract: contract(record(entry.contract)),
+        }));
+        mapField(projected, 'nativeTools', nativeClosure);
+        return projected;
+      };
+      mapField(data, 'commands', commandPackage);
+      mapField(data, 'packages', commandPackage);
+      mapField(data, 'orphanedPackages', commandPackage);
       mapField(data, 'changes', (entry) => pick(entry, ['kind', 'id', 'action']));
       mapField(data, 'nativeToolChanges', nativeChange);
       return data;

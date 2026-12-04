@@ -6,22 +6,21 @@ import path from 'node:path';
 import {
   getCommandPackageId,
   isCommandPackageId as isCoreCommandPackageId,
-  isUserCommandId as isCoreUserCommandId,
+  normalizeCommandContractId,
   normalizeCommandSelector,
   parseCommandInvocationSelector,
-  normalizeCommandLaunch,
   normalizeInstalledCommandProducer as normalizeCoreProducer,
-  normalizeUserCommandDefinition,
   normalizeProducerIdentity,
   COMMAND_PRODUCER_RECORD_FILE,
   validateNativeToolClosureFiles,
   type NativeToolClosure,
   type CommandRoutes,
+  type CommandRouteContract,
+  type PluginKind,
   type PlatformName,
   type CommandLaunch,
   type ProducerIdentity,
   type InstalledCommandProducer,
-  type UserCommandDefinition,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { calculateFileDigest } from './bundle-integrity.js';
@@ -44,37 +43,34 @@ import {
 
 export const COMMAND_PRODUCER_RECORD = COMMAND_PRODUCER_RECORD_FILE;
 export { ManagedCommandError };
-export type { InstalledCommandProducer, UserCommandDefinition };
+export type { InstalledCommandProducer };
 const REVISION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 export interface ManagedCommandDiagnostic { code: string; message: string; subject?: string }
-interface ManagedCommandViewBase {
+export interface ManagedCommandPackageView {
   availability: 'ready' | 'empty' | 'unavailable';
   resourceRoot: string | null;
   errors: ManagedCommandDiagnostic[];
   recoveryActions: string[];
-}
-export interface UserCommandView extends ManagedCommandViewBase {
-  id: string;
-  name: string;
-  owner: { kind: 'user' };
-  availability: 'ready' | 'unavailable';
-  launch: CommandLaunch | null;
-}
-export interface ManagedCommandPackageView extends ManagedCommandViewBase {
   selector: string;
   packageId: string;
+  revision: string | null;
+  pluginKind: PluginKind | null;
   owner: { kind: 'plugin'; producer: ProducerIdentity };
   pluginVersion: string | null;
   sourceContentDigest: string | null;
   routes: CommandRoutes | null;
   subcommands: string[];
   hasFallback: boolean;
+  contracts: Array<{
+    route: { kind: 'subcommand'; name: string } | { kind: 'fallback' };
+    contract: CommandRouteContract;
+  }>;
+  runtimeConfigScope: 'platform' | 'common' | null;
   runtimeConfigPlatforms: PlatformName[];
   requiresPlatformContext: boolean | null;
   nativeTools: NativeToolClosure | null;
 }
-export type ManagedCommandView = UserCommandView | ManagedCommandPackageView;
 
 function fail(code: string, message: string): never { throw new ManagedCommandError(code, message); }
 function object(value: unknown, keys: string[], code: string): Record<string, unknown> {
@@ -128,55 +124,11 @@ async function writeJson(root: string, target: string, value: unknown): Promise<
   await ensureRegularDirectoryPath(root, 'Managed commands root');
   await atomicReplaceSafeFile({ allowedRoot: root, filePath: target, content: `${JSON.stringify(value, null, 2)}\n`, label: 'Managed command record' });
 }
-export function isUserCommandId(selector: string): boolean { return isCoreUserCommandId(selector); }
 export function isManagedCommandPackageId(selector: string): boolean { return isCoreCommandPackageId(selector); }
 export function parsePluginCommandSelector(selector: string): Pick<ProducerIdentity, 'sourceId' | 'pluginName'> {
   try { return normalizeCommandSelector(selector); }
   catch { throw new ManagedCommandError('invalidArguments', 'A canonical source/plugin selector is required.', true); }
 }
-export function assertUserCommandId(id: string): void {
-  if (id.includes('/')) {
-    parsePluginCommandSelector(id);
-    fail('commandOwnerMismatch', 'Plugin commands must be maintained with plugin sync or command package sync/remove.');
-  }
-  if (!isUserCommandId(id)) throw new ManagedCommandError('invalidArguments', 'A canonical user command ID is required.', true);
-}
-export function validateManagedCommandName(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || [...value].length > 128
-    || /[\u0000-\u001f\u007f-\u009f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)) {
-    throw new ManagedCommandError('invalidArguments', 'The command name must contain 1–128 characters and no control characters.', true);
-  }
-  return value;
-}
-export function parseManagedCommandLaunch(value: unknown): CommandLaunch {
-  try { return normalizeCommandLaunch(value); }
-  catch { fail('commandDefinitionInvalid', 'The managed command launch definition is invalid.'); }
-}
-async function assertUserOwner(root: string, id: string): Promise<string> {
-  assertUserCommandId(id);
-  const userRoot = path.join(root, 'users', id);
-  await safePath(root, userRoot);
-  if (!(await fs.lstat(userRoot).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  }))) fail('commandNotFound', 'The user command ID is not installed.');
-  const owner = object(await readJson(root, path.join(userRoot, 'owner.json'), 'commandOwnerMismatch'), ['schemaVersion', 'owner', 'kind', 'id'], 'commandOwnerMismatch');
-  if (owner.schemaVersion !== 1 || owner.owner !== 'agent-workflows' || owner.kind !== 'user-command' || owner.id !== id) {
-    fail('commandOwnerMismatch', 'The user command owner marker does not match this directory.');
-  }
-  return userRoot;
-}
-export async function readUserCommandDefinition(id: string, env: NodeJS.ProcessEnv = process.env): Promise<UserCommandDefinition> {
-  const root = await managedCommandRoot(env);
-  const userRoot = await assertUserOwner(root, id);
-  const value = await readJson(root, path.join(userRoot, 'definition.json'), 'commandDefinitionInvalid');
-  try {
-    const definition = normalizeUserCommandDefinition(value);
-    if (definition.id !== id || !equal(value, definition)) fail('commandDefinitionInvalid', 'The stored user command definition is not complete or does not match its directory.');
-    return definition;
-  } catch { fail('commandDefinitionInvalid', 'The stored user command definition is invalid.'); }
-}
-
 function contains(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
@@ -228,14 +180,14 @@ async function validateCommandLaunchFile(root: string, launch: CommandLaunch): P
     } else if ((stat.mode & 0o111) === 0) fail('commandRunnerUnsupported', 'The command executable has no execute permission.');
   }
 }
-export async function copyManagedCommandDirectory(sourceDirectory: string, destination: string, env: NodeJS.ProcessEnv = process.env, options: { trustedPluginSource?: boolean } = {}): Promise<void> {
+export async function copyManagedCommandDirectory(sourceDirectory: string, destination: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const source = path.resolve(sourceDirectory);
   const stat = await fs.lstat(source).catch(() => null);
   if (!stat?.isDirectory() || stat.isSymbolicLink()) fail('commandResourceInvalid', 'The command source must be a regular directory.');
   const canonicalSource = await fs.realpath(source);
   const awHome = await canonicalizePathThroughExistingAncestor(resolveAwHome(env));
   const canonicalDestination = await canonicalizePathThroughExistingAncestor(destination);
-  if (contains(canonicalSource, awHome) || (!options.trustedPluginSource && contains(awHome, canonicalSource))
+  if (contains(canonicalSource, awHome)
     || contains(canonicalSource, canonicalDestination) || contains(canonicalDestination, canonicalSource)) {
     fail('commandResourceInvalid', 'The command source overlaps AW_HOME or the installation target.');
   }
@@ -258,66 +210,6 @@ export async function copyManagedCommandDirectory(sourceDirectory: string, desti
   }
   await copy(canonicalSource, destination);
   await validateManagedCommandResource(destination);
-}
-
-export async function installUserCommand(options: {
-  sourceDirectory: string; name: string; launch: CommandLaunch; env?: NodeJS.ProcessEnv;
-}): Promise<string> {
-  const root = await managedCommandRoot(options.env);
-  const id = `cmdu_${crypto.randomUUID()}`;
-  const userRoot = path.join(root, 'users', id);
-  const revision = crypto.randomUUID();
-  const name = validateManagedCommandName(options.name);
-  const launch = parseManagedCommandLaunch(options.launch);
-  await ensureRegularDirectoryPath(userRoot, 'User command root');
-  await writeJson(root, path.join(userRoot, 'owner.json'), { schemaVersion: 1, owner: 'agent-workflows', kind: 'user-command', id });
-  try {
-    const resourceRoot = path.join(userRoot, 'packages', revision);
-    await copyManagedCommandDirectory(options.sourceDirectory, resourceRoot, options.env);
-    await validateManagedCommandResource(resourceRoot, launch);
-    await writeJson(root, path.join(userRoot, 'definition.json'), { schemaVersion: 1, id, name, packageRevision: revision, launch });
-    return id;
-  } catch (error) {
-    await safePath(root, userRoot);
-    await fs.rm(userRoot, { recursive: true, force: true });
-    throw error;
-  }
-}
-export async function updateUserCommand(options: {
-  id: string; sourceDirectory: string; name?: string; launch?: Partial<CommandLaunch>; env?: NodeJS.ProcessEnv;
-}): Promise<{ errors: ManagedCommandDiagnostic[]; recoveryActions: string[] }> {
-  const old = await readUserCommandDefinition(options.id, options.env);
-  const root = await managedCommandRoot(options.env);
-  const userRoot = await assertUserOwner(root, options.id);
-  const revision = crypto.randomUUID();
-  const resourceRoot = path.join(userRoot, 'packages', revision);
-  const launch = parseManagedCommandLaunch({ ...old.launch, ...options.launch });
-  const name = options.name === undefined ? old.name : validateManagedCommandName(options.name);
-  try {
-    await copyManagedCommandDirectory(options.sourceDirectory, resourceRoot, options.env);
-    await validateManagedCommandResource(resourceRoot, launch);
-    await writeJson(root, path.join(userRoot, 'definition.json'), { ...old, name, launch, packageRevision: revision });
-  } catch (error) {
-    await safePath(root, resourceRoot);
-    await fs.rm(resourceRoot, { recursive: true, force: true });
-    throw error;
-  }
-  const oldRoot = path.join(userRoot, 'packages', old.packageRevision);
-  try {
-    await safePath(root, oldRoot);
-    await fs.rm(oldRoot, { recursive: true, force: true });
-    return { errors: [], recoveryActions: [] };
-  } catch {
-    return {
-      errors: [{ code: 'commandResourceInvalid', message: 'The new command revision is active, but the old revision could not be removed.' }],
-      recoveryActions: [`aw command remove ${options.id} --force --yes`],
-    };
-  }
-}
-export async function removeUserCommand(id: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const root = await managedCommandRoot(env);
-  const userRoot = await assertUserOwner(root, id);
-  await fs.rm(userRoot, { recursive: true, force: true });
 }
 
 async function lstatIfExists(target: string): Promise<Stats | null> {
@@ -373,6 +265,7 @@ export async function readInstalledCommandProducer(resourceRoot: string): Promis
 interface PackageOwner {
   producer: ProducerIdentity;
   packageRoot: string;
+  pluginKind?: PluginKind;
 }
 
 async function readPackageOwner(root: string, id: string): Promise<PackageOwner> {
@@ -382,14 +275,22 @@ async function readPackageOwner(root: string, id: string): Promise<PackageOwner>
   const stat = await lstatIfExists(packageRoot);
   if (!stat) fail('commandNotFound', 'The command package is not installed. Run aw command package sync.');
   if (!stat.isDirectory()) fail('commandOwnerMismatch', 'The command package root must be a regular directory.');
-  const owner = object(await readJson(root, path.join(packageRoot, 'owner.json'), 'commandOwnerMismatch'), ['schemaVersion', 'owner', 'kind', 'producer'], 'commandOwnerMismatch');
+  const rawOwner = await readJson(root, path.join(packageRoot, 'owner.json'), 'commandOwnerMismatch');
+  if (!rawOwner || typeof rawOwner !== 'object' || Array.isArray(rawOwner)) fail('commandOwnerMismatch', 'The managed command record has an invalid shape.');
+  const allowedKeys = Object.hasOwn(rawOwner, 'pluginKind')
+    ? ['schemaVersion', 'owner', 'kind', 'producer', 'pluginKind']
+    : ['schemaVersion', 'owner', 'kind', 'producer'];
+  const owner = object(rawOwner, allowedKeys, 'commandOwnerMismatch');
+  const pluginKind = owner.pluginKind === undefined ? undefined
+    : owner.pluginKind === 'host' || owner.pluginKind === 'command' ? owner.pluginKind
+      : fail('commandOwnerMismatch', 'The command package owner plugin kind is invalid.');
   let producer: ProducerIdentity;
   try { producer = normalizeProducerIdentity(owner.producer); } catch { fail('commandOwnerMismatch', 'The package owner identity is invalid.'); }
   if (owner.schemaVersion !== 2 || owner.owner !== 'agent-workflows' || owner.kind !== 'plugin-command-package'
     || !equal(owner.producer, producer) || getCommandPackageId(producer) !== id) {
     fail('commandOwnerMismatch', 'The command package owner marker does not match its directory.');
   }
-  return { producer, packageRoot };
+  return { producer, packageRoot, ...(pluginKind ? { pluginKind } : {}) };
 }
 
 export async function readManagedCommandPackageOwner(id: string, env: NodeJS.ProcessEnv = process.env): Promise<PackageOwner> {
@@ -457,7 +358,9 @@ function packageView(owner: PackageOwner, packageId: string, record?: InstalledC
   const selector = `${owner.producer.sourceId}/${owner.producer.pluginName}`;
   const routes = record?.routes ?? null;
   return {
-    selector, packageId, owner: { kind: 'plugin', producer: owner.producer },
+    selector, packageId, revision: resourceRoot === null ? null : path.basename(resourceRoot),
+    pluginKind: record?.pluginKind ?? owner.pluginKind ?? null,
+    owner: { kind: 'plugin', producer: owner.producer },
     pluginVersion: record?.pluginVersion ?? null,
     sourceContentDigest: record?.sourceContentDigest ?? null,
     availability: routes ? (routes.subcommands.length || routes.fallback ? 'ready' : 'empty') : 'unavailable',
@@ -465,8 +368,15 @@ function packageView(owner: PackageOwner, packageId: string, record?: InstalledC
     routes,
     subcommands: routes?.subcommands.map((entry) => entry.name) ?? [],
     hasFallback: routes?.fallback !== undefined,
+    contracts: [
+      ...routes?.subcommands.flatMap(({ name, contracts }) => contracts?.map((contract) => ({
+        route: { kind: 'subcommand' as const, name }, contract,
+      })) ?? []) ?? [],
+      ...routes?.fallback?.contracts?.map((contract) => ({ route: { kind: 'fallback' as const }, contract })) ?? [],
+    ],
+    runtimeConfigScope: record?.runtimeConfigScope ?? null,
     runtimeConfigPlatforms: record?.runtimeConfigPlatforms ?? [],
-    requiresPlatformContext: record ? Boolean(record.runtimeConfigKeys?.length) : null,
+    requiresPlatformContext: record ? record.runtimeConfigScope === 'platform' : null,
     nativeTools: record?.nativeTools ?? null,
     errors: [],
     recoveryActions: [],
@@ -609,7 +519,7 @@ export async function syncManagedCommandPackage(options: {
   const resourceRoot = path.join(packageRoot, 'revisions', revision);
   let unpublishedRevision: string | undefined;
   try {
-    await copyManagedCommandDirectory(options.sourceDirectory, stagedRevision, env, { trustedPluginSource: true });
+    await copyManagedCommandDirectory(options.sourceDirectory, stagedRevision, env);
     if (options.expectedResourceDigest !== undefined
       && await calculateManagedCommandResourceDigest(stagedRevision) !== options.expectedResourceDigest) {
       fail('operationReviewStale', 'The prepared command package files changed after review. Run the operation again.');
@@ -619,6 +529,9 @@ export async function syncManagedCommandPackage(options: {
     const pointer = { schemaVersion: 2, revision };
     const owner = await assertExpectedPackage(root, id, producer, options.expectedPackage);
     if (owner) {
+      if (owner.pluginKind && owner.pluginKind !== record.pluginKind) {
+        fail('pluginKindConflict', 'Remove or retire the previously installed plugin kind before installing the new kind.');
+      }
       await ensureRegularDirectoryPath(path.dirname(resourceRoot), 'Managed command revisions');
       await fs.rename(stagedRevision, resourceRoot);
       unpublishedRevision = resourceRoot;
@@ -626,7 +539,9 @@ export async function syncManagedCommandPackage(options: {
       await writeJson(packageRoot, path.join(packageRoot, 'current.json'), pointer);
       unpublishedRevision = undefined;
     } else {
-      await writeJson(staging, path.join(staging, 'owner.json'), { schemaVersion: 2, owner: 'agent-workflows', kind: 'plugin-command-package', producer });
+      await writeJson(staging, path.join(staging, 'owner.json'), {
+        schemaVersion: 2, owner: 'agent-workflows', kind: 'plugin-command-package', producer, pluginKind: record.pluginKind,
+      });
       await writeJson(staging, path.join(staging, 'current.json'), pointer);
       if (await lstatIfExists(packageRoot)) fail('operationReviewStale', 'The command package directory appeared before publication. Run the operation again.');
       await fs.rename(staging, packageRoot);
@@ -658,34 +573,6 @@ export async function syncManagedCommandPackage(options: {
   return { id, resourceRoot, errors, recoveryActions: errors.length ? [`aw command package sync ${producer.sourceId}/${producer.pluginName}`] : [] };
 }
 
-async function resolveUserCommand(id: string, env: NodeJS.ProcessEnv): Promise<{ view: UserCommandView; resourceRoot: string; launch: CommandLaunch }> {
-  const root = await managedCommandRoot(env);
-  const definition = await readUserCommandDefinition(id, env);
-  const resourceRoot = path.join(root, 'users', id, 'packages', definition.packageRevision);
-  await safePath(root, resourceRoot);
-  await validateManagedCommandResource(resourceRoot, definition.launch);
-  return { resourceRoot, launch: definition.launch, view: { id, name: definition.name, owner: { kind: 'user' }, availability: 'ready', resourceRoot, launch: definition.launch, errors: [], recoveryActions: [] } };
-}
-
-async function inspectUserCommand(id: string, env: NodeJS.ProcessEnv): Promise<UserCommandView> {
-  try { return (await resolveUserCommand(id, env)).view; }
-  catch (error) {
-    if (error instanceof ManagedCommandError && (error.code === 'commandNotFound' || error.argumentError)) throw error;
-    const root = await managedCommandRoot(env);
-    const userRoot = await assertUserOwner(root, id);
-    let name = id;
-    let resourceRoot: string | null = null;
-    let launch: CommandLaunch | null = null;
-    try {
-      const definition = await readUserCommandDefinition(id, env);
-      name = definition.name;
-      launch = definition.launch;
-      resourceRoot = path.join(userRoot, 'packages', definition.packageRevision);
-    } catch { /* Owner evidence still permits a diagnostic view and safe removal. */ }
-    return { id, name, owner: { kind: 'user' }, availability: 'unavailable', resourceRoot, launch, errors: [managedCommandDiagnostic(error)], recoveryActions: [`aw command remove ${id} --force --yes`] };
-  }
-}
-
 async function lookupNamedPackage(selector: string, env: NodeJS.ProcessEnv): Promise<{ packageId: string; owner: PackageOwner }> {
   const producer = await resolvePluginCommandProducer(selector, env);
   const packageId = getCommandPackageId(producer);
@@ -695,18 +582,18 @@ async function lookupNamedPackage(selector: string, env: NodeJS.ProcessEnv): Pro
 }
 
 export async function resolveManagedCommand(
-  selector: string, env: NodeJS.ProcessEnv = process.env, options: { args: string[]; noFallback?: boolean } = { args: [] },
+  selector: string, env: NodeJS.ProcessEnv = process.env, options: { args: string[]; noFallback?: boolean; contract?: string; revision?: string } = { args: [] },
 ): Promise<{
-  view: ManagedCommandView;
+  view: ManagedCommandPackageView;
   launch: CommandLaunch;
   resourceRoot: string;
-  producer?: InstalledCommandProducer;
+  producer: InstalledCommandProducer;
   runtimeConfigContext?: CommandRuntimeConfigContext;
   args: string[];
 }> {
-  if (isUserCommandId(selector)) {
-    if (options.noFallback) throw new ManagedCommandError('invalidArguments', '--no-fallback requires a plugin command and a subcommand argument.', true);
-    return { ...await resolveUserCommand(selector, env), args: options.args };
+  const contract = parseManagedCommandContractOption(options.contract);
+  if (options.revision !== undefined && !REVISION_ID.test(options.revision)) {
+    throw new ManagedCommandError('invalidArguments', '--revision must be a valid command revision UUID.', true);
   }
   if (options.noFallback && options.args.length === 0) {
     throw new ManagedCommandError('invalidArguments', '--no-fallback requires a subcommand argument.', true);
@@ -717,13 +604,19 @@ export async function resolveManagedCommand(
   const { packageSelector, platform } = invocation;
   const { packageId, owner } = await lookupNamedPackage(packageSelector, env);
   let pinned: PinnedPackage;
-  try { pinned = await readPinnedPackage(owner, await currentResourceRoot(owner)); }
-  catch (error) {
-    if (error instanceof ManagedCommandError && error.code === 'commandIdentityConflict') throw error;
+  try {
+    const resourceRoot = await currentResourceRoot(owner);
+    if (options.revision !== undefined && path.basename(resourceRoot) !== options.revision) {
+      throw new ManagedCommandError('commandRevisionMismatch', 'The active command revision differs from the requested revision.', true);
+    }
+    pinned = await readPinnedPackage(owner, resourceRoot);
+  } catch (error) {
+    if (error instanceof ManagedCommandError && (error.argumentError || error.code === 'commandIdentityConflict')) throw error;
     fail('commandUnavailable', 'The installed command package revision is missing or invalid. Run aw command package sync or aw plugin sync.');
   }
   const { resourceRoot, record } = pinned;
-  if (record.runtimeConfigKeys?.length) {
+  const { runtimeConfigScope } = record;
+  if (runtimeConfigScope === 'platform') {
     if (!platform) {
       const published = record.runtimeConfigPlatforms.join(', ') || '(none)';
       throw new ManagedCommandError('commandPlatformRequired',
@@ -745,25 +638,39 @@ export async function resolveManagedCommand(
     const hint = names.length ? `Available subcommands: ${names.join(', ')}.` : 'There are no enabled subcommands.';
     throw new ManagedCommandError('commandRouteNotFound', `No command route matched ${selector}. ${hint}`, true);
   }
-  if (platform) await validateManagedCommandRuntimeConfigFiles(resourceRoot, record, platform);
-  await validateManagedCommandResource(resourceRoot, launch, { skipRuntimeConfigSnapshots: platform !== undefined });
+  if (contract && !launch.contracts?.some(({ id }) => id === contract)) {
+    throw new ManagedCommandError('commandContractMismatch', 'The selected command route does not declare the requested contract.', true);
+  }
+  if (runtimeConfigScope) await validateManagedCommandRuntimeConfigFiles(resourceRoot, record, platform ?? null);
+  await validateManagedCommandResource(resourceRoot, launch, { skipRuntimeConfigSnapshots: runtimeConfigScope !== undefined });
   await validateInstalledNativeTools(pinned);
   return {
     view: packageView(owner, packageId, record, resourceRoot), launch, resourceRoot, producer: record,
-    ...(platform ? { runtimeConfigContext: { schemaVersion: 1, platform, packageId, revision: path.basename(resourceRoot) } } : {}),
+    ...(runtimeConfigScope ? {
+      runtimeConfigContext: {
+        schemaVersion: 1, packageId, revision: path.basename(resourceRoot),
+        ...(platform ? { scope: 'platform' as const, platform } : { scope: 'common' as const, platform: null }),
+      },
+    } : {}),
     args: subcommand ? options.args.slice(1) : options.args,
   };
 }
 
-export async function inspectManagedCommand(selector: string, env: NodeJS.ProcessEnv = process.env): Promise<ManagedCommandView> {
-  if (isUserCommandId(selector)) return inspectUserCommand(selector, env);
+export async function inspectManagedCommand(selector: string, env: NodeJS.ProcessEnv = process.env): Promise<ManagedCommandPackageView> {
   const { packageId, owner } = await lookupNamedPackage(selector, env);
   return inspectOwnedPackage(owner, packageId);
 }
 
-export async function listManagedCommandPackages(env: NodeJS.ProcessEnv = process.env): Promise<{
+function parseManagedCommandContractOption(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  try { return normalizeCommandContractId(value, '--contract'); }
+  catch { throw new ManagedCommandError('invalidArguments', '--contract must be a canonical versioned command contract ID.', true); }
+}
+
+export async function listManagedCommandPackages(env: NodeJS.ProcessEnv = process.env, options: { contract?: string } = {}): Promise<{
   packages: ManagedCommandPackageView[]; orphanedPackages: ManagedCommandPackageView[]; errors: ManagedCommandDiagnostic[];
 }> {
+  const contract = parseManagedCommandContractOption(options.contract);
   const root = await managedCommandRoot(env);
   const packages: ManagedCommandPackageView[] = [];
   const orphanedPackages: ManagedCommandPackageView[] = [];
@@ -784,8 +691,21 @@ export async function listManagedCommandPackages(env: NodeJS.ProcessEnv = proces
     }
     try {
       const owner = await readPackageOwner(root, id);
+      const configured = sources?.get(owner.producer.sourceId) === owner.producer.sourceIdentity;
+      if (contract && !configured) continue;
       const view = await inspectOwnedPackage(owner, id);
-      if (sources?.get(owner.producer.sourceId) === owner.producer.sourceIdentity) {
+      if (contract) {
+        if (view.availability !== 'ready' || !view.routes) continue;
+        const matches = (route: CommandLaunch) => route.contracts?.some(({ id }) => id === contract);
+        const subcommands = view.routes.subcommands.filter(matches);
+        const fallback = view.routes.fallback && matches(view.routes.fallback) ? view.routes.fallback : undefined;
+        if (!subcommands.length && !fallback) continue;
+        view.routes = { subcommands, ...(fallback ? { fallback } : {}) };
+        view.subcommands = subcommands.map(({ name }) => name);
+        view.hasFallback = fallback !== undefined;
+        view.contracts = view.contracts.filter((entry) => entry.contract.id === contract);
+      }
+      if (configured) {
         packages.push(view);
       } else {
         const wasDamaged = view.availability === 'unavailable';
@@ -798,24 +718,4 @@ export async function listManagedCommandPackages(env: NodeJS.ProcessEnv = proces
     } catch (error) { errors.push(managedCommandDiagnostic(error, `commands/packages/${id}`)); }
   }
   return { packages, orphanedPackages, errors };
-}
-
-export async function listManagedCommands(env: NodeJS.ProcessEnv = process.env): Promise<{
-  commands: UserCommandView[]; packages: ManagedCommandPackageView[]; orphanedPackages: ManagedCommandPackageView[]; errors: ManagedCommandDiagnostic[];
-}> {
-  const root = await managedCommandRoot(env);
-  const commands: UserCommandView[] = [];
-  const errors: ManagedCommandDiagnostic[] = [];
-  const usersRoot = path.join(root, 'users');
-  await safePath(root, usersRoot);
-  for (const id of (await entriesAt(usersRoot)).sort()) {
-    if (!isUserCommandId(id)) {
-      errors.push({ code: 'commandBindingInvalid', message: 'An unrecognized command record was retained.', subject: `commands/users/${id}` });
-      continue;
-    }
-    try { commands.push(await inspectUserCommand(id, env)); }
-    catch (error) { errors.push(managedCommandDiagnostic(error, `commands/users/${id}`)); }
-  }
-  const packages = await listManagedCommandPackages(env);
-  return { ...packages, commands, errors: [...errors, ...packages.errors] };
 }

@@ -44,7 +44,7 @@ async function macApp(environment, cwd, source, { resolveCommand, signal, contai
       let identifier;
       try {
         const result = await runProbeProcess({ command: '/usr/bin/plutil', args: ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist] }, {
-          env: environment, cwd, signal: timed(signal, 5000), containment, maximumBytes: 4096,
+          env: environment, cwd, signal: timed(signal, 5000), containment, maxOutputBytes: 4096,
         });
         if (result.code !== 0) continue;
         identifier = result.stdout.trim();
@@ -100,7 +100,7 @@ async function queryWindowsPackages(signal, containment) {
   ].join('\n');
   const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
   const result = await runProbeProcess({ command, args }, {
-    env: windowsPowerShellEnvironment(process.env), signal, containment, maximumBytes: 1024 * 1024,
+    env: windowsPowerShellEnvironment(process.env), signal, containment, maxOutputBytes: 1024 * 1024,
   });
   if (result.code !== 0) throw new Error();
   return JSON.parse(result.stdout.trim());
@@ -157,7 +157,7 @@ async function selected(invocation, selectedSource, source, environment, cwd, si
   let version;
   try {
     const { stdout, code } = await runProbeProcess({ ...invocation, args: [...invocation.args, '--version'] }, {
-      env: environment, cwd, signal: timed(signal, 3000), maximumBytes: 4096,
+      env: environment, cwd, signal: timed(signal, 3000), maxOutputBytes: 4096,
     });
     // Do not publish arbitrary backend stdout or configuration values.
     if (code === 0) version = stdout.trim().match(/^codex-cli ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?)$/)?.[1];

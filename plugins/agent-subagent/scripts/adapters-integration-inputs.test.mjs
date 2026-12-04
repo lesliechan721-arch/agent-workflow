@@ -6,11 +6,11 @@ import os from 'node:os';
 import { PassThrough } from 'node:stream';
 import { protectPrivatePath } from '../commands/scripts/runtime/platform.mjs';
 import { createChildBridge, invokeChildTool } from '../commands/scripts/runtime/adapter-channel.mjs';
-import { executeClaude, negotiateClaudeCommunication, claudeArguments } from '../commands/scripts/adapters/claude-code-v6.mjs';
+import { executeClaude, negotiateClaudeCommunication, claudeArguments } from '../commands/scripts/adapters/claude-code-v7.mjs';
 import { deferred } from '../commands/scripts/adapters/common.mjs';
-import { fixture, supported, testTimeoutMs, answer, scripts, sourceEntries } from './fixtures/adapter-v6.mjs';
+import { fixture, supported, testTimeoutMs, answer, scripts, sourceEntries } from './fixtures/adapter-v7.mjs';
 
-for (const backend of ['codex', 'claude']) test(`${backend}: installed v6 preserves input, configuration and real exit`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+for (const backend of ['codex', 'claude']) test(`${backend}: installed v7 preserves input, configuration and real exit`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, backend);
   f.request.execution = { ...f.request.execution, model: 'chosen-model', reasoningEffort: 'high' };
   f.request.args = backend === 'codex' ? ['-c', 'shell_environment_policy.inherit="all"', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request'] : ['--permission-mode', 'default', '--settings', '{"env":{"SETTING":"value"}}'];
@@ -98,20 +98,39 @@ for (const order of ['parent first', 'receive first']) test(`Claude: ${order} re
     },
     async end() { this.exited = true; stdout.end(); done.resolve(); },
   };
+  let adapterIdle = false;
+  let pendingInputs = 0;
   const context = {
     executable: { command: 'claude', args: [] },
     prompt: 'Ask the parent for a value.',
     request: { args: [], execution: {}, prompt: 'Ask the parent for a value.', run: { id: 'e'.repeat(11) } },
     signal: controller.signal, stopped,
+    hasPendingInput: () => pendingInputs > 0,
     abort(code) { this.errorCode = code; controller.abort(); stopped.resolve(); },
     async ready() {},
     async bindSession() {},
     async beginClosing(reason) { await this.bridge.close(reason); },
-    async prepareCommunication({ submitInput, canSubmitInput }) {
+    async requestDrain(reason) {
+      adapterIdle = true;
+      this.bridge.schedule();
+      if (!this.bridge.hasPendingInput() && pendingInputs === 0) {
+        await this.beginClosing(reason);
+        return true;
+      }
+      return false;
+    },
+    async prepareCommunication({ submitInput }) {
       this.bridge = await createChildBridge({
         directory: path.join(root, 'communication'), deadlineAt: null,
-        toolkit: { module: path.join(scripts, 'runtime/adapter-channel.mjs'), command: process.execPath, messageScript: sourceEntries.message, mcpScript: sourceEntries.mcp },
-        emitParentMessage: async () => {}, submitInput, canSubmitInput,
+        executables: { command: process.execPath, messageScript: sourceEntries.message, mcpScript: sourceEntries.mcp },
+        emitParentMessage: async () => {},
+        canSubmitInput: () => adapterIdle,
+        submitInput: async (message, options) => {
+          adapterIdle = false;
+          pendingInputs++;
+          try { return await submitInput(message, options); }
+          finally { pendingInputs--; this.onInputSettled?.(); }
+        },
       });
       return this.bridge;
     },

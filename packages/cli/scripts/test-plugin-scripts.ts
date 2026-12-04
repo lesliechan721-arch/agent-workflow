@@ -383,7 +383,7 @@ function resolveSelectedPlatforms(
   const supportedPlatforms = resolveSupportedPlatforms(manifest);
   if (selection === 'both') {
     const platforms = TEST_PLATFORM_ORDER.filter((platform) => supportedPlatforms.has(platform));
-    if (platforms.length === 0) {
+    if (platforms.length === 0 && manifest.kind !== 'command') {
       throw platformSelectionError({ pluginName, selection, manifest });
     }
     return platforms;
@@ -916,12 +916,16 @@ async function runPreparedPluginSelection(options: {
         print(options.stdout, `${prepared.pluginName}: passed (test shard ${parsed.testShard})`);
         return 0;
       }
-      const targetEntries = selected.filter((entry) => !independent.has(entry));
-      const independentEntries = selected.filter((entry) => independent.has(entry));
       const batches: Array<{ platform?: PlatformTarget; entries: string[] }> = [];
-      if (independentEntries.length > 0) batches.push({ entries: independentEntries });
-      if (targetEntries.length > 0 || selected.length === 0) {
-        for (const platform of options.selection.platforms) batches.push({ platform, entries: targetEntries });
+      if (prepared.manifest.kind === 'command') {
+        batches.push({ entries: selected });
+      } else {
+        const targetEntries = selected.filter((entry) => !independent.has(entry));
+        const independentEntries = selected.filter((entry) => independent.has(entry));
+        if (independentEntries.length > 0) batches.push({ entries: independentEntries });
+        if (targetEntries.length > 0 || selected.length === 0) {
+          for (const platform of options.selection.platforms) batches.push({ platform, entries: targetEntries });
+        }
       }
       let exitCode = 0;
       for (const batch of batches) {

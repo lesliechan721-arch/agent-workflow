@@ -1,16 +1,17 @@
+import { disposeCommandCandidates, kindConflict, listCommandPluginPackages, prepareCommandPlugins } from './command-plugins.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { indexProviderSteps, projectRecoveryActionGraph } from './action-planner.js';
 import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills, providerKey } from './bound-graph.js';
 import { hasProjectSupplementRenderer, platformPlacementPolicy } from './platform-policy.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
-import { hasConfigDrivenRendering, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
+import { getCommandPackageId, hasConfigDrivenRendering, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
 import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
 import type { PlatformName, Scope } from '../types.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import { finalizePreparedPlatformRebuildSession } from '../commands/rebuild-integration.js';
-import { preparePortableCommandWithdrawal } from '../commands/lifecycle-command-package.js';
+import { commandPackagePath, preparePortableCommandWithdrawal } from '../commands/lifecycle-command-package.js';
 import { addRequirements } from '../commands/intent-command.js';
 import { createEmptyIntent, calculateIntentDigest, removeIntentRoot, type PluginIntent } from '../intent/intent-codec.js';
 import type { IntentObservation } from '../intent/intent-store.js';
@@ -201,8 +202,25 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     && runtime.prepareLockedExecution && runtime.awHomeMutationToken && nativeObservationBatch?.phase === 'locked-execution'
     && !options.all && !options.existingOnly && !options.exactTargets && !options.retireUnselectedTargets && !options.preferences
     ? selectors[0] : undefined;
-  const readPlanningStatus = (forDemand: JointDemandSnapshot) => {
-    const statusOptions = { ...options, catalogReadScope, ...initialNativeReads, targets: undefined };
+  const readPlanningStatus = async (forDemand: JointDemandSnapshot) => {
+    const roots = [...forDemand.user.roots ?? [], ...forDemand.project?.roots ?? []];
+    const selected = selectors.length ? selectors : roots.map(({ pluginId }) => pluginId);
+    const matches = (selector: string, pluginId: string) => selector === pluginId
+      || !selector.includes('/') && parsePluginId(pluginId).pluginName === selector;
+    const available = [...forDemand.user.plugins, ...forDemand.project?.plugins ?? []];
+    const knownKinds = new Map(available.map((plugin) => [plugin.pluginId!, plugin.manifest.kind ?? 'host']));
+    const standalone = (ids: ReadonlyMap<string, 'host' | 'command'>) => selected.length > 0
+      && selected.every((selector) => {
+        const matchesForSelector = [...ids].filter(([pluginId]) => matches(selector, pluginId));
+        return matchesForSelector.length === 1 && matchesForSelector[0]![1] === 'command';
+      });
+    if (command === 'uninstall' && !standalone(knownKinds)) {
+      for (const view of await listCommandPluginPackages(options.env)) {
+        if (!knownKinds.has(view.selector) && view.pluginKind === 'command') knownKinds.set(view.selector, 'command');
+      }
+    }
+    const statusOptions = { ...options, catalogReadScope, ...initialNativeReads, targets: undefined,
+      ...(standalone(knownKinds) ? { plugins: selected, observeNative: false } : {}) };
     return directSingleSelector === undefined ? readRecoveryStatus(statusOptions, forDemand)
       : readRecoveryPlanningStatus(statusOptions, forDemand, directSingleSelector);
   };
@@ -251,8 +269,6 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   let declaration: JointRecoveryState['declaration'];
   let requested = [...selectors];
   if (command === 'install') {
-    if (!snapshot.preferences?.targets.length) errors.push(diagnostic('targetsNotConfigured', '请先配置本机 Agent，再安装插件。'));
-    else {
       const proposed = await addRequirements({ ...options, catalogReadScope, scope, selectors, token: runtime.awHomeMutationToken, dryRun: true, installSelectors: true });
       options.signal?.throwIfAborted();
       errors.push(...proposed.errors);
@@ -263,6 +279,10 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           intent: proposed.changed ? asObservation(proposed.state) : observedIntent });
         checkInstallCatalog?.(demand.catalogOperationContext, requested);
         snapshot = { ...snapshot, [scope]: demand };
+        if (!(options.targets ?? snapshot.preferences?.targets)?.length
+          && requested.some((id) => demand.roots?.find((root) => root.pluginId === id)?.kind !== 'command')) {
+          errors.push(diagnostic('noTargetsEnabled'));
+        }
       } else if (checkInstallCatalog && catalogReadScope
         && proposed.errors.some((error) => ['sourceMissing', 'sourceActiveUnavailable', 'pluginUnavailable', 'sourceIdentityConflict'].includes(error.code))) {
         // The same error on the accepted generation remains an ordinary planner diagnostic.
@@ -272,30 +292,39 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           .filter((id) => requestedSources.has(id) || requestedSources.has(undefined));
         checkInstallCatalog(await catalogReadScope.resolve({ configSnapshot, sourceIds }), proposed.roots);
       }
-    }
   } else if (command === 'uninstall') {
     const selectable = [...new Set([...(original.roots ?? []).map((root) => root.pluginId),
-      ...previous!.placements.filter((placement) => placement.scope === scope).map((placement) => placement.pluginId)])];
+      ...previous!.placements.filter((placement) => placement.scope === scope).map((placement) => placement.pluginId),
+      ...(scope === 'user' ? [
+        ...[...previous!.graph.providers.values()].filter((node) => node.kind === 'command').map(({ pluginId }) => pluginId),
+        ...(observedStatus?.commandPlugins ?? []).filter((item) => item.package).map(({ pluginId }) => pluginId),
+      ] : [])])];
     requested = selectors.flatMap((selector) => {
       const parsed = parsePluginId(selector);
       const matches = selectable.filter((id) => parsed.sourceId ? id === selector : parsePluginId(id).pluginName === parsed.pluginName);
       if (matches.length !== 1) errors.push(diagnostic('pluginIntentRootMissing'));
       return matches.length === 1 ? matches : [selector];
     });
-    try {
-      const sourceIds = new Set(requested.map((id) => parsePluginId(id).sourceId!));
-      for (const sourceId of sourceIds) {
-        const source = original.catalogOperationContext?.catalog.sources.find((entry) => entry.sourceId === sourceId)?.resolution;
-        if (!source) throw new Error('sourceActiveUnavailable');
-        await CatalogPreparationReadScope.validateEntries(catalogReadScope, source);
+    if (!options.commandOutputsOnly) {
+      try {
+        const sourceIds = new Set(requested.map((id) => parsePluginId(id).sourceId!));
+        const catalog = original.catalogOperationContext ?? snapshot.user.catalogOperationContext
+          ?? snapshot.project?.catalogOperationContext;
+        const resolved = catalog?.catalog.sources.some((entry) => sourceIds.has(entry.sourceId))
+          ? catalog : await catalogReadScope?.resolve({ sourceIds: [...sourceIds] });
+        for (const sourceId of sourceIds) {
+          const source = resolved?.catalog.sources.find((entry) => entry.sourceId === sourceId)?.resolution;
+          if (!source) throw new Error('sourceActiveUnavailable');
+          await CatalogPreparationReadScope.validateEntries(catalogReadScope, source);
+        }
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        if (error instanceof Error && error.name === 'AbortError') throw error;
+        errors.push(diagnostic('catalogSnapshotInvalid', '来源快照无法完整验证，未修改声明或输出。'));
       }
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      if (error instanceof Error && error.name === 'AbortError') throw error;
-      errors.push(diagnostic('catalogSnapshotInvalid', '来源快照无法完整验证，未修改声明或输出。'));
     }
     if (original.intent.state !== 'valid' && original.intent.state !== 'absent') errors.push(diagnostic('pluginIntentStateInvalid'));
-    else {
+    else if (!options.commandOutputsOnly) {
       let value = original.intent.state === 'valid' ? original.intent.value : createEmptyIntent();
       for (const pluginId of requested) {
         if (value.roots.some((root) => root.pluginId === pluginId)) value = removeIntentRoot(value, pluginId);
@@ -311,6 +340,9 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   // Removal protects physical consumers observed before dropping the declaration.
   // Normal work observes the complete proposed topology before binding its first edge.
   if (!observedStatus || command !== 'uninstall' && snapshot !== savedDemand) observedStatus = await readPlanningStatus(snapshot);
+  for (const root of snapshot.project?.roots ?? []) {
+    if (root.kind === 'command') errors.push(diagnostic('commandPluginUserScopeOnly'));
+  }
   const graph = command === 'uninstall' && snapshot !== savedDemand
     ? freezeBoundProviderGraph(deriveCandidateBindings(snapshot), observedStatus.providerEvidence!, observedStatus.boundGraph!.phase)
     : observedStatus.boundGraph!;
@@ -337,8 +369,14 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     && (command !== 'uninstall' || root.state === 'excluded' || root.state === 'unsupported'));
   // Global diagnostics gate shared preparation. A blocked install root cannot prevent
   // an independent selected root from checking its Project activation.
-  const rootErrors = new Set(demand.roots.flatMap((root) => root.blockers));
-  errors.push(...demand.errors.filter((error) => command === 'uninstall' || !rootErrors.has(error)));
+  const rootErrors = new Set<RecoveryDiagnostic>(graph.roots.flatMap((root) => root.blockers));
+  const commandOnly = requested.length > 0 && requested.every((id) =>
+    graph.providers.has(providerKey(null, 'user', id)) || observedStatus.commandPlugins?.some((item) => item.pluginId === id));
+  errors.push(...demand.errors.filter((error) => (command === 'uninstall' || !rootErrors.has(error))
+    && (!commandOnly || error.code !== 'targetsNotConfigured')
+    && (!options.commandOutputsOnly || error.code !== 'pluginUnavailable')));
+  if (command !== 'uninstall') errors.push(...graph.roots.filter((root) => root.target === null && requested.includes(root.rootPluginId))
+    .flatMap((root) => root.blockers));
   const explicitlyRemoves = (item: { pluginId: string; agent: string | null; scope: Scope }): boolean =>
     item.scope === scope && requested.includes(item.pluginId) && (!options.exactTargets
       || options.exactTargets.some((exact) => exact.pluginId === item.pluginId && exact.agent === item.agent
@@ -500,18 +538,42 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plannedImpact: { declaration: Boolean(declaration), preferences: false, config: false, outputs: false },
     changes: declaration ? [`保存 ${scope} 插件需求。`] : [], warnings: [], nativeGroups: [],
     portableGroups: [], portableProtectionGroups: [],
-    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired'].includes(error.code)
+    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired'].includes(error.code)
       || error.code === 'targetsNotConfigured' && !options.retireUnselectedTargets)
       || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
   const dispose = context.dispose;
   let portableUserContext: Awaited<ReturnType<typeof createScopeContext>> | undefined;
   context.dispose = async () => {
-    await Promise.all([...children.map((child) => child.context.dispose()), portableUserContext?.dispose()]);
+    await Promise.all([...children.map((child) => child.context.dispose()), portableUserContext?.dispose(),
+      plan.standaloneCommands && disposeCommandCandidates(plan.standaloneCommands.candidates)]);
     await dispose();
   };
   if (plan.blockExecution) return plan;
   try {
     const currentStatus = observedStatus;
+    try {
+      if (command !== 'uninstall' && !options.existingOnly && selected.some(({ pluginId }) =>
+        currentStatus.commandPlugins?.some((item) => item.package?.pluginKind === 'command' && item.pluginId === pluginId))) throw kindConflict();
+      if (!options.existingOnly) {
+        plan.standaloneCommands = await prepareCommandPlugins({
+          operation: command === 'uninstall' ? 'remove' : 'sync',
+          graph, previousGraph: previousDemand.graph, ids: requested, scope, targetFilter: options.targets,
+          keepDependencies: options.keepDependencies, outputsOnly: options.commandOutputsOnly, observations: currentStatus.commandPlugins ?? [],
+          context: options, runtime,
+        });
+        for (const { action } of plan.standaloneCommands.entries) {
+          if (action.kind === 'removeManagedCommandPackage') plan.changes.push(`Remove command package ${commandPackagePath(action.packageId, options.env)}.`);
+          else if (!action.keepRevision) plan.changes.push(`${action.expectedPackage ? 'Update' : 'Create'} command package ${commandPackagePath(
+            getCommandPackageId(action.producer), options.env)}.`);
+        }
+      }
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      plan.blockExecution = true;
+      const blocked = diagnostic(errorCode(error, 'commandPackagePreparationFailed'));
+      plan.receipt.errors = plan.receipt.blockers = [...plan.receipt.blockers, { ...blocked, message: error instanceof Error ? error.message : blocked.message }];
+      return plan;
+    }
     const sharedReferenceView = deriveSharedReferenceView(snapshot, demand, currentStatus);
     const ownsOutput = (item: { pluginId: string; agent: string | null; scope: Scope }): boolean =>
       currentStatus.ownedTargets?.some((owned) => owned.pluginId === item.pluginId
@@ -522,7 +584,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     const sameProvider = (consumer: { agent: AgentId; scope: Scope }, provider: { pluginId: string; agent: AgentId | null; scope: Scope }): boolean =>
       consumer.agent === provider.agent && (consumer.scope === provider.scope
         || provider.scope === 'user' && (usesSharedProvider(consumer.agent) || previousUserProvided(provider.pluginId, consumer.agent)));
-    const automaticRetirements = command === 'uninstall' && !options.keepDependencies && demand.complete
+    const automaticRetirements = command === 'uninstall' && !options.commandOutputsOnly && !options.keepDependencies && demand.complete
       ? previousDemand.placements.filter((placement) => placement.scope === scope && targets.includes(placement.target)
         && (placement.target !== 'generic' ? currentStatus.coverage.native : currentStatus.coverage.portable)
         && !requested.includes(placement.pluginId)
@@ -1131,7 +1193,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plan.sourceRefreshFailures = [...new Map(children.flatMap((child) => child.sourceRefreshFailures).map((item) => [item.sourceId, item])).values()];
     plan.changes.push(...children.flatMap((child) => child.changes));
     plan.warnings.push(...children.flatMap((child) => child.warnings));
-    plan.plannedImpact.outputs = children.some((child) => child.plannedImpact.outputs);
+    plan.plannedImpact.outputs = children.some((child) => child.plannedImpact.outputs)
+      || plan.standaloneCommands?.entries.some(({ action }) => action.kind === 'removeManagedCommandPackage' || !action.keepRevision) === true;
     plan.receipt = mergeReceipts(plan, children.map((child) => child.receipt));
     plan.actionGraph = projectRecoveryActionGraph(graph, plan.receipt.targetResults, {
       command, scope, configApply: options.existingOnly, observations: currentStatus.scopedObservations ?? [],
@@ -1145,6 +1208,10 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       }))),
       sourceCandidates: plan.sourceRefreshes.map((source) => ({ ...source, requiresConfirmation: true })),
       commandPackages: [
+        ...(plan.standaloneCommands?.entries ?? []).map(({ action, dependencies }) => ({
+          pluginId: action.pluginId, selector: action.pluginId, packageId: getCommandPackageId(action.producer), dependencies,
+          action: action.kind === 'removeManagedCommandPackage' ? 'remove' as const : action.keepRevision ? 'keep-revision' as const : 'sync' as const,
+        })),
         ...(runtime.configApplyPackages?.targets ?? []).map(({ pluginId, keepRevision, scope, platforms, packageId, dependencies }) => ({
           selector: pluginId, pluginId, scope, platforms, packageId, dependencies, action: keepRevision ? 'keep-revision' as const : 'sync' as const,
         })),

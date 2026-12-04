@@ -421,7 +421,7 @@ describe('retire managed command results', () => {
     const sourceDirectory = path.join(options.cwd, 'retained-command-source');
     await fs.outputFile(path.join(sourceDirectory, 'run.mjs'), 'process.exit(0);\n');
     const installed = await syncManagedCommandPackage({ producer, sourceDirectory, env: options.env,
-      record: { schemaVersion: 2, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'b'.repeat(64)}`,
+      record: { schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'b'.repeat(64)}`,
         runtimeConfigPlatforms: [], routes: normalizeCommandRoutes({ subcommands: [{ name: 'run',
           runner: 'node', entry: 'run.mjs', args: ['--fixed'] }] }) } });
     const recoveryAction = `aw command package remove ${installed.id} --yes`;

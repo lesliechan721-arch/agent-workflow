@@ -1,7 +1,7 @@
 import stringWidth from 'string-width';
 import type { AwSelfCheckResult, AwSelfDescribeResult } from '../../../commands/aw-capabilities.js';
 import type { CommandManagementResult } from '../../../commands/managed-commands.js';
-import type { ManagedCommandPackageView, UserCommandView } from '../../../utils/managed-command-store.js';
+import type { ManagedCommandPackageView } from '../../../utils/managed-command-store.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../../managed-command-review-text.js';
 import { describeNativeToolClosure } from '../../../utils/native-tool-review.js';
 import { renderShellCommand } from '../../equivalent-command.js';
@@ -10,11 +10,9 @@ import type { RenderOptions } from '../style.js';
 import { nativeToolSections } from '../shared.js';
 
 type PublicPackageSummary = Pick<ManagedCommandPackageView,
-  'selector' | 'packageId' | 'availability' | 'subcommands' | 'hasFallback' | 'requiresPlatformContext'>;
-type PublicPackageDetail = Omit<ManagedCommandPackageView, 'subcommands' | 'hasFallback'>;
-type PublicCommand = UserCommandView | PublicPackageDetail;
+  'selector' | 'packageId' | 'availability' | 'subcommands' | 'hasFallback' | 'requiresPlatformContext' | 'recoveryActions'>;
 type ManagementData = Pick<CommandManagementResult, 'changes' | 'packageReview' | 'nativeToolChanges' | 'recoveryActions'> & {
-  commands: PublicCommand[];
+  commands: ManagedCommandPackageView[];
   packages: PublicPackageSummary[];
   orphanedPackages: PublicPackageSummary[];
 };
@@ -43,45 +41,37 @@ function packageList(title: string, packages: PublicPackageSummary[], options: R
   };
 }
 
-function commandDetail(entry: PublicCommand, options: RenderOptions): DocumentSection[] {
+function commandDetail(entry: ManagedCommandPackageView, options: RenderOptions): DocumentSection[] {
   const metadata: KeyValue[] = [{ label: 'Status', value: availability(entry.availability) }];
   const blocks: DocumentSection[] = [];
-  if ('id' in entry) {
-    metadata.unshift({ label: 'Name', value: entry.name }, { label: 'ID', value: entry.id }, { label: 'Owner', value: 'User' });
-    if (entry.launch) {
-      metadata.push({ label: 'Runner', value: entry.launch.runner }, { label: 'Entry', value: entry.launch.entry },
-        { label: 'Working directory', value: entry.launch.cwd });
-      if (options.verbose) metadata.push({ label: 'Launch arguments', value: JSON.stringify(entry.launch.args) });
-    }
-  } else {
-    metadata.unshift({ label: 'Selector', value: entry.selector }, { label: 'Owner', value: 'Plugin' },
-      { label: 'Plugin version', value: entry.pluginVersion ?? 'unknown' });
-    metadata.push({ label: 'Platform context', value: entry.requiresPlatformContext === null ? 'unknown' : entry.requiresPlatformContext ? 'required' : 'not required' },
-      { label: 'Runtime config platforms', value: entry.runtimeConfigPlatforms.join(', ') || 'none' });
-    if (options.verbose) {
-      metadata.push({ label: 'Package ID', value: entry.packageId });
-      if (entry.sourceContentDigest) metadata.push({ label: 'Source digest', value: entry.sourceContentDigest });
-    }
-    const routes = entry.routes;
-    if (routes) {
-      const launches = [
-        ...routes.subcommands.map((route) => ({ name: route.name, launch: route })),
-        ...(routes.fallback ? [{ name: '(fallback)', launch: routes.fallback }] : []),
-      ];
-      blocks.push({ title: 'Routes', blocks: [{
-        kind: 'table',
-        columns: [{ key: 'name', label: 'Route' }, { key: 'runner' }, { key: 'entry' }, { key: 'cwd', label: 'Working directory' }],
-        rows: launches.map(({ name, launch }) => ({ name, runner: launch.runner, entry: launch.entry, cwd: launch.cwd })),
-        emptyText: 'No routes.',
-      }] });
-      if (options.verbose && launches.length) blocks.push({ title: 'Launch arguments', blocks: [{
-        kind: 'list', items: launches.map(({ name, launch }) => ({ marker: '•', text: name, sublines: [JSON.stringify(launch.args)] })),
-      }] });
-    }
-    if (entry.nativeTools) blocks.push({ title: 'Native Tools', blocks: [{
-      kind: 'list', items: describeNativeToolClosure(entry.nativeTools).map((description) => ({ marker: '•', text: description })),
+  metadata.unshift({ label: 'Selector', value: entry.selector }, { label: 'Owner', value: 'Plugin' },
+    { label: 'Plugin version', value: entry.pluginVersion ?? 'unknown' });
+  metadata.push({ label: 'Platform context', value: entry.requiresPlatformContext === null ? 'unknown' : entry.requiresPlatformContext ? 'required' : 'not required' },
+    { label: 'Runtime config scope', value: entry.runtimeConfigScope ?? 'none' },
+    { label: 'Runtime config platforms', value: entry.runtimeConfigPlatforms.join(', ') || 'none' });
+  if (options.verbose) {
+    metadata.push({ label: 'Package ID', value: entry.packageId }, { label: 'Revision', value: entry.revision ?? 'unknown' });
+    if (entry.sourceContentDigest) metadata.push({ label: 'Source digest', value: entry.sourceContentDigest });
+  }
+  const routes = entry.routes;
+  if (routes) {
+    const launches = [
+      ...routes.subcommands.map((route) => ({ name: route.name, launch: route })),
+      ...(routes.fallback ? [{ name: '(fallback)', launch: routes.fallback }] : []),
+    ];
+    blocks.push({ title: 'Routes', blocks: [{
+      kind: 'table',
+      columns: [{ key: 'name', label: 'Route' }, { key: 'runner' }, { key: 'entry' }, { key: 'cwd', label: 'Working directory' }],
+      rows: launches.map(({ name, launch }) => ({ name, runner: launch.runner, entry: launch.entry, cwd: launch.cwd })),
+      emptyText: 'No routes.',
+    }] });
+    if (options.verbose && launches.length) blocks.push({ title: 'Launch arguments', blocks: [{
+      kind: 'list', items: launches.map(({ name, launch }) => ({ marker: '•', text: name, sublines: [JSON.stringify(launch.args)] })),
     }] });
   }
+  if (entry.nativeTools) blocks.push({ title: 'Native Tools', blocks: [{
+    kind: 'list', items: describeNativeToolClosure(entry.nativeTools).map((description) => ({ marker: '•', text: description })),
+  }] });
   if (options.verbose) metadata.push({ label: 'Resource root', value: entry.resourceRoot ?? 'unknown' });
   return [{ blocks: [{ kind: 'kv', pairs: metadata }] }, ...blocks];
 }
@@ -93,13 +83,8 @@ export const commandsView: ViewProjector = (result, options) => {
   const packages = data.packages ?? [];
   const orphaned = data.orphanedPackages ?? [];
   if (result.command === 'command.list') {
-    const users = commands.filter((entry): entry is UserCommandView => 'id' in entry);
-    if (users.length) sections.push({ title: 'User Commands', blocks: [{
-      kind: 'table', columns: [{ key: 'id' }, { key: 'name', flexWrap: true }, { key: 'status' }],
-      rows: users.map((entry) => ({ id: entry.id, name: entry.name, status: availability(entry.availability) })),
-    }] });
-    if (result.status === 'success' && data.commands && !commands.length && !packages.length && !orphaned.length)
-      sections.push({ blocks: [{ kind: 'note', tone: 'muted', text: 'No managed commands or plugin command packages.' }] });
+    if (result.status === 'success' && !packages.length && !orphaned.length)
+      sections.push({ blocks: [{ kind: 'note', tone: 'muted', text: 'No plugin command packages.' }] });
   } else {
     for (const entry of commands) sections.push(...commandDetail(entry, options));
   }
@@ -117,8 +102,10 @@ export const commandsView: ViewProjector = (result, options) => {
     ].map((line) => ({ marker: '•', text: line })),
   }] });
   sections.push(...nativeToolSections(data.nativeToolChanges ?? []));
-  if (data.recoveryActions?.length) sections.push({ title: 'Recovery', blocks: [{
-    kind: 'list', items: [...new Set(data.recoveryActions)].map((text) => ({ marker: '•', text })),
+  const recoveryActions = [...new Set([...data.recoveryActions ?? [], ...packages.flatMap((entry) => entry.recoveryActions),
+    ...orphaned.flatMap((entry) => entry.recoveryActions)])];
+  if (recoveryActions.length) sections.push({ title: 'Recovery', blocks: [{
+    kind: 'list', items: recoveryActions.map((text) => ({ marker: '•', text })),
   }] });
   return { sections };
 };

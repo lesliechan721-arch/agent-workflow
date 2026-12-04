@@ -1,13 +1,13 @@
-import { PLATFORM_TARGETS, resolveSupportedPlatforms, selectPluginConfigProfile } from '@lesliechan721/aw-plugin-core/manifest';
+import { PLATFORM_TARGETS, resolveSupportedPlatforms, resolvePluginKind, selectPluginConfigProfile } from '@lesliechan721/aw-plugin-core/manifest';
 import type { PreferencesObservation } from '../intent/deployment-preferences.js';
 import type { NextAction } from '../output/public-result.js';
 import type { PlatformTarget, PluginMeta } from '../types.js';
 import type { PluginConfigStore } from './plugin-config.js';
 
 export type ConfigLayer = 'common' | PlatformTarget;
-type ConfigManifest = Pick<PluginMeta['manifest'], 'platforms' | 'config'>;
+type ConfigManifest = Pick<PluginMeta['manifest'], 'kind' | 'platforms' | 'config'>;
 type ConfigLayerErrorCode = 'deploymentPreferencesInvalid' | 'deploymentPreferencesUnavailable'
-  | 'configPlatformNotEnabled' | 'configCommonLayerUnavailable';
+  | 'commandPluginPlatformUnsupported' | 'configPlatformNotEnabled' | 'configCommonLayerUnavailable';
 
 export class ConfigLayerError extends Error {
   constructor(readonly code: ConfigLayerErrorCode, message: string, readonly nextActions: NextAction[], readonly target?: PlatformTarget) {
@@ -15,8 +15,9 @@ export class ConfigLayerError extends Error {
   }
 }
 
-export function resolveActiveConfigPlatforms(pluginId: string, manifest: Pick<ConfigManifest, 'platforms'>,
+export function resolveActiveConfigPlatforms(pluginId: string, manifest: Pick<ConfigManifest, 'platforms' | 'kind'>,
   preferences: PreferencesObservation): PlatformTarget[] {
+  if (resolvePluginKind(manifest) === 'command') return [];
   if (preferences.state === 'absent') return [];
   if (preferences.state !== 'valid') {
     throw new ConfigLayerError(preferences.code, 'Deployment preferences could not be read as a valid target selection.',
@@ -47,8 +48,15 @@ export function classifyResidualConfigLayers(store: Pick<PluginConfigStore, 'com
   });
 }
 
+export function assertPluginConfigPlatform(manifest: ConfigManifest, platform?: PlatformTarget): void {
+  if (platform && resolvePluginKind(manifest) === 'command') {
+    throw new ConfigLayerError('commandPluginPlatformUnsupported', 'Command plugins only support common configuration.', [], platform);
+  }
+}
+
 export function assertConfigLayerWritable(pluginId: string, manifest: ConfigManifest,
   preferences: PreferencesObservation, platform?: PlatformTarget): void {
+  assertPluginConfigPlatform(manifest, platform);
   if (resolveConfigurableLayers(pluginId, manifest, preferences).includes(platform ?? 'common')) return;
   if (!platform) throw new ConfigLayerError('configCommonLayerUnavailable', 'This plugin has no common configuration fields.',
     [{ kind: 'manual', message: 'Select an enabled platform with --platform.' }]);

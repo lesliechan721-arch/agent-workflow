@@ -280,7 +280,7 @@ AW 严格区分**公开恢复状态回执**与**底层放置事实**两层模型
 
 ## 6. 托管命令执行失败或沙箱拦截
 
-先核对已安装包与路由，再检查宿主审批。插件命令以 `来源/插件` 调用，手动注册命令使用 `cmdu_` ID。两种调用都需要字面分隔符 `--`。
+先核对已安装包与路由，再检查宿主审批。托管命令均以 `来源/插件`（或平台快照包 `来源/插件/平台`）调用，且必须提供字面分隔符 `--`（原 `cmdu_` 手动注册命令入口已移除；若有遗留 `<AW_HOME>/commands/users/` 目录可人工核对清理或由旧版 CLI 移除）。
 
 插件同步会重新生成已安装 Skill 的调用和该部署的归属权限。手写脚本和自定义宿主审批需按新的命令前缀更新。
 
@@ -293,7 +293,9 @@ aw command run office/plugin-a -- export report.csv
 - **`commandNotFound`**。检查来源是否仍以同一身份配置，以及命令包是否已安装。若 `list` 将旧包列为孤立包，可用输出中的 `pkg-id` 精确移除。恢复共享包使用 `aw command package sync office/plugin-a`。需要同时修复 Skill 和权限时，使用该平台的插件同步。
 - **`commandRouteNotFound`**。用 `show` 核对区分大小写的子命令名和可用通用入口。如果调用带有 `--no-fallback`，只匹配已声明的命名路由。包内没有启用路由时，检查作者声明和已应用配置。
 - **配置未生效**。仅保存配置不刷新命令包。检查 `config apply` 回执。显示 `configApplyVersionMismatch` 或 `nativeToolSyncRequired` 时，先同步插件或共享包，再重试应用。
-- **Claude Code 审批或沙箱拦截**。先查看 `invocationPolicyNotApplied` 是否列出 `allow` 或 `sandbox`。作者应核对宿主规则匹配的调用文字与 `argsPrefix`。沙箱排除使用 `agentOverrides.claude.sandbox.excludedCommands`，每项写为 `{ "argsPrefix": ["export"] }`。Manifest 需声明 `aw.managed-commands.v2` 和 `aw.claude.sandbox-exclusions.v1`。按需分别声明 Bash 审批和沙箱排除，然后同步该宿主部署。[Skill 引用与宿主权限](../reference/managed-commands.md#skill-引用与宿主权限)
+- **`commandContractMismatch` / `commandRevisionMismatch`**。所选路由未声明请求契约，或包已更新/刷新配置产生新 `revision`。用 `aw command list --contract <id>` 与 `aw command show <来源/插件>` 核对当前路由契约和 `revision` 后再发起新调用。
+- **`commandPluginUserScopeOnly` / `pluginKindConflict`**。独立命令插件（`kind: "command"`）仅支持 `--scope user`；同一插件跨版本切换 `kind`（`host` ↔ `command`）时须先移除旧形态再重新安装。
+- **Claude Code 审批或沙箱拦截**。先查看 `invocationPolicyNotApplied` 是否列出 `allow` 或 `sandbox`。作者应核对宿主规则匹配的调用文字与 `argsPrefix`。沙箱排除使用 `agentOverrides.claude.sandbox.excludedCommands`，每项写为 `{ "argsPrefix": ["export"] }`。Manifest 需声明 `aw.managed-commands.v3` 和 `aw.claude.sandbox-exclusions.v1`。按需分别声明 Bash 审批和沙箱排除，然后同步该宿主部署。[Skill 引用与宿主权限](../reference/managed-commands.md#skill-引用与宿主权限)
 - **OpenCode 命令规则未生效或卸载后仍存在**。检查命令是在 User 还是所选 Project 下审批，查看 `invocationPolicyNotApplied` 的动作和原因。配置目录无法确认时，设置客户端实际使用的绝对 `OPENCODE_CONFIG_DIR`。归属缺失或保存失败时先检查宿主文件，再使用同一目标及范围同步。保留的规则仍可能生效。[宿主权限恢复](../maintainers/architecture/lifecycle.md#宿主权限恢复)
 
 ---

@@ -89,9 +89,9 @@ async function fixture(t, options = {}) {
   t.after(async () => { try { await bridge?.close('completed'); } finally { await fs.rm(root, { recursive: true, force: true }); } });
   const installed = path.join(root, "moved ' install", 'scripts');
   await fs.cp(scripts, installed, { recursive: true });
-  const toolkit = { module: path.join(installed, 'runtime/adapter-channel.mjs'), command: process.execPath, messageScript: path.join(installed, 'message.mjs'), mcpScript: path.join(installed, 'message-mcp.mjs') };
+  const executables = { command: process.execPath, messageScript: path.join(installed, 'message.mjs'), mcpScript: path.join(installed, 'message-mcp.mjs') };
   const messages = [];
-  bridge = await createChildBridge({ directory: path.join(root, 'bridge'), deadlineAt: null, toolkit, emitParentMessage: async (text) => { messages.push(text); }, ...options });
+  bridge = await createChildBridge({ directory: path.join(root, 'bridge'), deadlineAt: null, executables, emitParentMessage: async (text) => { messages.push(text); }, ...options });
   const bindingFile = bridge.script.args[2];
   const invoke = (operation, values = {}) => invokeChildTool({ bindingFile, operation, ...values });
   const env = { ...process.env, HOME: root, AW_HOME: root, AW_CODEX_HOME: root, AW_CLAUDE_HOME: root };
@@ -212,9 +212,9 @@ test('child send reads explicit files and rejects invalid files before submittin
   assert.deepEqual(await fs.readdir(path.dirname(f.bindingFile)), ['binding.json']);
 });
 
-test('missing installed toolkit fails bridge setup before communication can be declared ready', async (t) => {
-  await assert.rejects(fixture(t, { toolkit: {
-    module: path.join(scripts, 'runtime/adapter-channel.mjs'), command: process.execPath,
+test('missing installed executables fails bridge setup before communication can be declared ready', async (t) => {
+  await assert.rejects(fixture(t, { executables: {
+    command: process.execPath,
     messageScript: path.join(scripts, 'does-not-exist.mjs'), mcpScript,
   } }), { code: 'pathMissing' });
 });
@@ -436,7 +436,13 @@ test('generated MCP process supports concurrent receive/send and rejects extra t
   request(1, 'initialize', { protocolVersion: '2025-03-26' }); request(2, 'tools/list', {});
   await until(() => responses.has(1) && responses.has(2), responseWindow);
   assert.equal(responses.get(1).result.protocolVersion, '2025-03-26');
-  assert.deepEqual(responses.get(2).result.tools.map((tool) => tool.name), ['send_parent', 'receive_parent']);
+  assert.equal(responses.get(1).result.serverInfo.version, '7.0.0');
+  const [sendTool, receiveTool] = responses.get(2).result.tools;
+  assert.deepEqual([sendTool.name, receiveTool.name], ['send_parent', 'receive_parent']);
+  assert.deepEqual(sendTool.inputSchema.required, ['text']);
+  // Static contract exception: the tool description carries the send boundary seen by the model; behavior test is not suitable because the bridge transports text without interpreting its intent.
+  assert.match(sendTool.description, /only when blocked.*failed premise/);
+  assert.match(sendTool.description, /Do not send progress updates, partial findings, intermediate results, or previews/);
   request(3, 'tools/call', { name: 'receive_parent', arguments: {} });
   request(4, 'tools/call', { name: 'send_parent', arguments: { text: messageBodies[0] } });
   try { await until(() => responses.has(4), responseWindow); }

@@ -531,8 +531,7 @@ describe('preApply script', () => {
 
     await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       runner: { async run() {
@@ -839,8 +838,7 @@ describe('preApply script', () => {
     const plugin = await createPlugin();
     const preApplyFailure = await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       runner: { async run() { throw inputFailure; } },
@@ -981,8 +979,7 @@ describe('preApply script', () => {
 
     const error = await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       ...(mode === 'timeout' ? { scriptTimeoutMs: 1_000 } : {}),
@@ -1015,8 +1012,7 @@ describe('preApply script', () => {
 
     const error = await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({
         env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') },
@@ -1043,8 +1039,7 @@ describe('preApply script', () => {
 
     const error = await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
     }).catch((failure: unknown) => failure as Error);
@@ -1095,8 +1090,7 @@ describe('preApply script', () => {
     let invocation: PluginScriptInvocation | undefined;
     await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd,
       context: createCommandExecutionContext({ env }),
       runner: { async run(value) {
@@ -1121,8 +1115,7 @@ describe('preApply script', () => {
     let timeoutMs: number | undefined;
     await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'project',
+      target: { kind: 'host', platform: 'codex', scope: 'project', projectRoot: cwd },
       cwd,
       context: createCommandExecutionContext({ env: {
         AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH,
@@ -1149,7 +1142,7 @@ describe('preApply script', () => {
     expect(JSON.parse(invocation?.stdin ?? '{}')).toEqual({
       schemaVersion: 1,
       plugin: { pluginId: 'local/demo', name: 'demo', version: '1.0.0', rootDir: plugin.rootDir },
-      target: { platform: 'codex', scope: 'project', projectRoot: cwd },
+      target: { kind: 'host', platform: 'codex', scope: 'project', projectRoot: cwd },
       config: { values: {} },
     });
     expect(timeoutMs).toBe(2_000);
@@ -1166,8 +1159,7 @@ describe('preApply script', () => {
     };
     await expect(runPreApplyScript({
       plugin,
-      platform: 'claude',
-      scope: 'user',
+      target: { kind: 'host', platform: 'claude', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       runner,
@@ -1180,8 +1172,7 @@ describe('preApply script', () => {
     const plugin = await createPlugin({ sensitiveValue: secret });
     await expect(runPreApplyScript({
       plugin,
-      platform: 'claude',
-      scope: 'user',
+      target: { kind: 'host', platform: 'claude', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       runner: { async run() {
@@ -1202,8 +1193,7 @@ describe('preApply script', () => {
     const plugin = await createPlugin({ sensitiveValue: 'secret-value' });
     const error = await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       runner: { async run() {
@@ -1231,8 +1221,7 @@ describe('preApply script', () => {
     });
     const error = await runPreApplyScript({
       plugin,
-      platform: 'claude',
-      scope: 'project',
+      target: { kind: 'host', platform: 'claude', scope: 'project' },
       cwd,
       context: createCommandExecutionContext({ env: { AW_HOME: awHome } }),
       runner: { async run(invocation) {
@@ -1292,8 +1281,7 @@ describe('preApply script', () => {
 
       const error = await runPreApplyScript({
         plugin,
-        platform: 'codex',
-        scope: 'user',
+        target: { kind: 'host', platform: 'codex', scope: 'user' },
         cwd: plugin.rootDir,
         context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       }).catch((failure: unknown) => failure as Error);
@@ -1319,8 +1307,7 @@ describe('preApply script', () => {
     });
     const error = await runPreApplyScript({
       plugin,
-      platform: 'claude',
-      scope: 'user',
+      target: { kind: 'host', platform: 'claude', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({
         env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') },
@@ -1345,8 +1332,7 @@ describe('preApply script', () => {
     const plugin = await createPlugin({ sensitiveValue: 'secret-value' });
     const error = await runPreApplyScript({
       plugin,
-      platform: 'claude',
-      scope: 'user',
+      target: { kind: 'host', platform: 'claude', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
       runner: { async run() { throw new Error(`spawn ${plugin.rootDir} secret-value`); } },
@@ -1389,8 +1375,7 @@ describe('preApply script', () => {
 
     const error = await runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env }),
       runner,
@@ -1410,8 +1395,7 @@ describe('preApply script', () => {
     };
     await expect(runPreApplyScript({
       plugin,
-      platform: 'codex',
-      scope: 'user',
+      target: { kind: 'host', platform: 'codex', scope: 'user' },
       cwd: plugin.rootDir,
       context: createCommandExecutionContext({ env: { AW_HOME: awHome } }),
       runner,
@@ -1439,8 +1423,7 @@ describe('preApply script', () => {
 
       await expect(runPreApplyScript({
         plugin,
-        platform: 'codex',
-        scope: 'user',
+        target: { kind: 'host', platform: 'codex', scope: 'user' },
         cwd: plugin.rootDir,
         context: createCommandExecutionContext({
           env: { AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH },
@@ -1484,8 +1467,7 @@ describe('preApply script', () => {
 
       const running = runPreApplyScript({
         plugin,
-        platform: 'codex',
-        scope: 'user',
+        target: { kind: 'host', platform: 'codex', scope: 'user' },
         cwd: plugin.rootDir,
         context: createCommandExecutionContext({
           env: { AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH },

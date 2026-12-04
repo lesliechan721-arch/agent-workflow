@@ -5,11 +5,18 @@ import fs from 'fs-extra';
 
 import { applyPlatformOverride } from './platform-entries.js';
 import { getPluginConfigDependencyKeys, selectPluginConfigProfile } from './plugin-config.js';
-import { NATIVE_PLATFORM_TARGETS, resolveSupportedNativePlatforms, resolveSupportedPlatforms } from './platform-support.js';
+import { NATIVE_PLATFORM_TARGETS, resolvePluginKind, resolveSupportedNativePlatforms, resolveSupportedPlatforms } from './platform-support.js';
 import { isSkillAuthorOnlyPath } from './skill-authoring.js';
 import { DEFAULT_NATIVE_TOOL_READER, normalizeNativeToolClosure, type NativeToolClosure } from './native-tools.js';
 import { assertStrictSemVer } from './strict-semver.js';
-import type { NormalizedPluginManifest, PlatformName, PlatformTarget } from './types.js';
+import type { NormalizedPluginManifest, PlatformName, PlatformTarget, PluginKind, PluginManifestSource } from './types.js';
+
+export interface CommandRouteContract {
+  id: string;
+  title?: string;
+  description?: string;
+  defaultKey?: string;
+}
 
 export interface CommandLaunch {
   runner: 'node' | 'executable';
@@ -18,6 +25,7 @@ export interface CommandLaunch {
   env: Record<string, string>;
   envFrom: Record<string, string>;
   cwd: 'caller' | 'resource';
+  contracts?: CommandRouteContract[];
 }
 
 export interface CommandSubcommand extends CommandLaunch { name: string }
@@ -25,10 +33,15 @@ export interface CommandRoutes { subcommands: CommandSubcommand[]; fallback?: Co
 export interface ManagedCommandPermission { argsPrefix: string[] }
 export type PermissionCommand = string | ManagedCommandPermission;
 
+export interface CommandRuntimeConfig {
+  scope?: 'platform' | 'common';
+  keys: string[];
+}
+
 interface PluginCommandBase {
   sourceDir: string;
   platforms: PlatformName[];
-  runtimeConfig?: { keys: string[] };
+  runtimeConfig?: Required<CommandRuntimeConfig>;
 }
 
 export type PluginCommand = PluginCommandBase & (
@@ -41,7 +54,8 @@ export interface ProducerIdentity {
 }
 
 export interface InstalledCommandProducer {
-  schemaVersion: 2;
+  schemaVersion: 3;
+  pluginKind: PluginKind;
   producer: ProducerIdentity;
   pluginVersion: string;
   sourceContentDigest: string;
@@ -50,13 +64,11 @@ export interface InstalledCommandProducer {
   routeConfigDigest?: string;
   routeConfigKeyDigests?: Record<string, string>;
   nativeTools?: NativeToolClosure;
+  runtimeConfigScope?: NonNullable<CommandRuntimeConfig['scope']>;
   runtimeConfigPlatforms: PlatformName[];
   runtimeConfigKeys?: string[];
+  runtimeConfigCommonDigest?: string;
   runtimeConfigCommonDigests?: Partial<Record<PlatformName, string>>;
-}
-
-export interface UserCommandDefinition {
-  schemaVersion: 1; id: string; name: string; packageRevision: string; launch: CommandLaunch;
 }
 
 export interface CommandRoutesArtifact {
@@ -81,7 +93,8 @@ export const COMMAND_RUNTIME_CONFIG_READER = '.aw/command-runtime-config.mjs';
 export const MANAGED_COMMAND_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u;
 export const SAFE_PERMISSION_TOKEN = /^[A-Za-z0-9_./:@%+=,-]+$/u;
 const ENVIRONMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-const USER_COMMAND_ID = /^cmdu_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const ROUTE_CONTRACT_ID = /^[a-z][a-z0-9._-]{1,63}(?:\.v[1-9][0-9]*)$/u;
+const ROUTE_CONTRACT_DEFAULT_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const PACKAGE_ID = /^pkg_[0-9a-f]{64}$/u;
 const PACKAGE_PROTECTED_NAMES = new Set(['.git', 'node_modules', '.agents-plugin', '.codex-plugin', '.claude-plugin', '.release', '.tmp', 'evals', 'reports', COMMAND_PRODUCER_RECORD_FILE, '.agent-workflows-owner.json', '.aw-runtime-config.json', 'aw-plugin-requirements.json']);
 const PACKAGE_OUTPUT_ROOTS = new Set(['codex', 'claude', 'agent-skills']);
@@ -89,7 +102,7 @@ const PACKAGE_OUTPUT_ROOTS = new Set(['codex', 'claude', 'agent-skills']);
 const SOURCE_ID = /^[a-z][a-z0-9-]{0,31}$/u;
 const PLUGIN_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
-const LAUNCH_FIELDS = ['runner', 'entry', 'args', 'env', 'envFrom', 'cwd'] as const;
+const LAUNCH_FIELDS = ['runner', 'entry', 'args', 'env', 'envFrom', 'cwd', 'contracts'] as const;
 
 export function getCommandPackageInjectedReaders(
   manifest: Pick<NormalizedPluginManifest, 'command' | 'nativeTools'>,
@@ -182,6 +195,42 @@ export function validateCommandEnvironment(
   const targetKeys = [...Object.keys(literal), ...Object.keys(inherited)].map((key) => platform === 'win32' ? key.toUpperCase() : key);
   if (new Set(targetKeys).size !== targetKeys.length) throw new Error('Invalid command environment: duplicate target name.');
 }
+
+export function normalizeCommandContractId(value: unknown, field = 'command contract ID'): string {
+  const id = text(value, field);
+  if (!ROUTE_CONTRACT_ID.test(id)) throw new Error(`Invalid ${field}: expected a versioned command contract ID.`);
+  return id;
+}
+
+function contractLabel(value: unknown, field: string, maxLength: number): string {
+  const label = text(value, field, maxLength);
+  if (label.trim().length === 0 || /\p{Cc}/u.test(label)) {
+    throw new Error(`Invalid ${field}: expected non-blank text without control characters.`);
+  }
+  return label;
+}
+
+function normalizeCommandRouteContracts(value: unknown, field: string): CommandRouteContract[] {
+  if (!Array.isArray(value) || value.length > 8) throw new Error(`Invalid ${field}: expected an array of at most 8 contracts.`);
+  const ids = new Set<string>();
+  return value.map((entry, index) => {
+    const label = `${field}[${index}]`;
+    const input = object(entry, label, ['id', 'title', 'description', 'defaultKey']);
+    const id = normalizeCommandContractId(input.id, `${label}.id`);
+    if (ids.has(id)) throw new Error(`Invalid ${label}.id: duplicate command contract "${id}".`);
+    ids.add(id);
+    const contract: CommandRouteContract = { id };
+    if (input.title !== undefined) contract.title = contractLabel(input.title, `${label}.title`, 128);
+    if (input.description !== undefined) contract.description = contractLabel(input.description, `${label}.description`, 256);
+    if (input.defaultKey !== undefined) {
+      const defaultKey = text(input.defaultKey, `${label}.defaultKey`);
+      if (!ROUTE_CONTRACT_DEFAULT_KEY.test(defaultKey)) throw new Error(`Invalid ${label}.defaultKey: expected a command contract key.`);
+      contract.defaultKey = defaultKey;
+    }
+    return contract;
+  });
+}
+
 export function normalizeCommandLaunch(value: unknown, field = 'command launch'): CommandLaunch {
   const input = object(value, field, LAUNCH_FIELDS);
   const args = input.args === undefined ? [] : strings(input.args, `${field}.args`);
@@ -193,6 +242,7 @@ export function normalizeCommandLaunch(value: unknown, field = 'command launch')
     runner: enumeration(input.runner, `${field}.runner`, ['node', 'executable']),
     entry: normalizeCommandRelativeFile(input.entry, `${field}.entry`), args, env, envFrom,
     cwd: input.cwd === undefined ? 'caller' : enumeration(input.cwd, `${field}.cwd`, ['caller', 'resource']),
+    ...(input.contracts === undefined ? {} : { contracts: normalizeCommandRouteContracts(input.contracts, `${field}.contracts`) }),
   };
 }
 export function normalizeCommandRoutes(value: unknown, field = 'command.routes'): CommandRoutes {
@@ -256,7 +306,7 @@ function isProtectedCommandPath(segment: string): boolean {
   return segment.toLowerCase() === '.aw' || PACKAGE_PROTECTED_NAMES.has(segment);
 }
 
-export function normalizePluginCommand(value: unknown, manifest: Pick<NormalizedPluginManifest, 'platforms'>): PluginCommand {
+export function normalizePluginCommand(value: unknown, manifest: Pick<PluginManifestSource, 'kind' | 'platforms'>): PluginCommand {
   const baseFields = ['sourceDir', 'platforms', 'mode', 'runtimeConfig'];
   const input = object(value, 'command', [...baseFields, 'routes', 'refreshKeys']);
   const mode = enumeration(input.mode, 'command.mode', ['static', 'dynamic']);
@@ -268,14 +318,27 @@ export function normalizePluginCommand(value: unknown, manifest: Pick<Normalized
   if (PACKAGE_OUTPUT_ROOTS.has(parts[0]!) || parts.some(isProtectedCommandPath) || isSkillAuthorOnlyPath(relativePath)) {
     throw new Error('Invalid command.sourceDir: protected or author-only directory.');
   }
-  const supported = resolveSupportedNativePlatforms(manifest);
-  const platforms = input.platforms === undefined ? [...supported] : nativePlatforms(input.platforms, 'command.platforms');
-  if (platforms.length === 0 || platforms.some((platform) => !supported.has(platform))) {
-    throw new Error('Invalid command.platforms: expected a non-empty subset of supported Native platforms.');
+  const pluginKind = resolvePluginKind(manifest);
+  let platforms: PlatformName[] = [];
+  if (pluginKind === 'command') {
+    if (input.platforms !== undefined) throw new Error('Invalid command.platforms: forbidden for command plugins.');
+  } else {
+    const supported = resolveSupportedNativePlatforms(manifest);
+    platforms = input.platforms === undefined ? [...supported] : nativePlatforms(input.platforms, 'command.platforms');
+    if (platforms.length === 0 || platforms.some((platform) => !supported.has(platform))) {
+      throw new Error('Invalid command.platforms: expected a non-empty subset of supported Native platforms.');
+    }
   }
-  const runtimeConfig = input.runtimeConfig === undefined ? undefined : {
-    keys: configKeys(object(input.runtimeConfig, 'command.runtimeConfig', ['keys']).keys, 'command.runtimeConfig.keys', true),
-  };
+  let runtimeConfig: PluginCommand['runtimeConfig'];
+  if (input.runtimeConfig !== undefined) {
+    const config = object(input.runtimeConfig, 'command.runtimeConfig', ['scope', 'keys']);
+    const scope = config.scope === undefined ? (pluginKind === 'command' ? 'common' : 'platform')
+      : enumeration(config.scope, 'command.runtimeConfig.scope', ['platform', 'common']);
+    if (pluginKind === 'command' && scope !== 'common') {
+      throw new Error('Invalid command.runtimeConfig.scope: command plugins require common.');
+    }
+    runtimeConfig = { scope, keys: configKeys(config.keys, 'command.runtimeConfig.keys', true) };
+  }
   const base = { sourceDir, platforms, ...(runtimeConfig ? { runtimeConfig } : {}) };
   return mode === 'static'
     ? { ...base, mode, routes: normalizeCommandRoutes(input.routes) }
@@ -344,31 +407,45 @@ export function canonicalizeIdentityValue(value: unknown): string {
 }
 
 export function getCommandPackageId(producer: ProducerIdentity): string {
+  // The package address is stable across producer record versions.
   const identity = canonicalizeIdentityValue({ schemaVersion: 2, ...normalizeProducerIdentity(producer) });
   return `pkg_${createHash('sha256').update(identity, 'utf8').digest('hex')}`;
 }
 
-export function isUserCommandId(value: unknown): value is string { return typeof value === 'string' && USER_COMMAND_ID.test(value); }
 export function isCommandPackageId(value: unknown): value is string { return typeof value === 'string' && PACKAGE_ID.test(value); }
 
 export function normalizeInstalledCommandProducer(value: unknown): InstalledCommandProducer {
   const field = 'command producer record';
   const input = object(value, field, [
-    'schemaVersion', 'producer', 'pluginVersion', 'sourceContentDigest', 'routes',
+    'schemaVersion', 'pluginKind', 'producer', 'pluginVersion', 'sourceContentDigest', 'routes',
     'dynamicRefreshKeys', 'routeConfigDigest', 'routeConfigKeyDigests', 'nativeTools',
-    'runtimeConfigPlatforms', 'runtimeConfigKeys', 'runtimeConfigCommonDigests',
+    'runtimeConfigScope', 'runtimeConfigPlatforms', 'runtimeConfigKeys', 'runtimeConfigCommonDigest', 'runtimeConfigCommonDigests',
   ]);
-  if (input.schemaVersion !== 2) throw new Error(`Invalid ${field}.schemaVersion: expected 2.`);
+  if (input.schemaVersion !== 3) throw new Error(`Invalid ${field}.schemaVersion: expected 3.`);
+  const pluginKind = enumeration(input.pluginKind, `${field}.pluginKind`, ['host', 'command']);
   const nativeTools = input.nativeTools === undefined ? undefined : normalizeNativeToolClosure(input.nativeTools);
   if (nativeTools?.consumers.some((consumer) => consumer.kind !== 'plugin-command')) {
     throw new Error(`Invalid ${field}: native closure must contain only the plugin command consumer.`);
   }
   const runtimeConfigPlatforms = nativePlatforms(input.runtimeConfigPlatforms, `${field}.runtimeConfigPlatforms`);
+  const runtimeConfigScope = input.runtimeConfigScope === undefined
+    ? undefined : enumeration(input.runtimeConfigScope, `${field}.runtimeConfigScope`, ['platform', 'common']);
   const runtimeConfigKeys = input.runtimeConfigKeys === undefined
     ? undefined : configKeys(input.runtimeConfigKeys, `${field}.runtimeConfigKeys`, true);
-  if (runtimeConfigPlatforms.length && runtimeConfigKeys === undefined) {
-    throw new Error(`Invalid ${field}: runtime config platforms require allowed keys.`);
+  if ((runtimeConfigScope === undefined) !== (runtimeConfigKeys === undefined)) {
+    throw new Error(`Invalid ${field}: runtimeConfigScope and runtimeConfigKeys must be declared together.`);
   }
+  if (runtimeConfigScope === 'platform' && pluginKind === 'command') {
+    throw new Error(`Invalid ${field}.runtimeConfigScope: command plugins require common.`);
+  }
+  if (runtimeConfigScope !== 'platform' && (runtimeConfigPlatforms.length > 0 || input.runtimeConfigCommonDigests !== undefined)) {
+    throw new Error(`Invalid ${field}: runtimeConfigPlatforms and runtimeConfigCommonDigests require platform scope.`);
+  }
+  if (runtimeConfigScope !== 'common' && input.runtimeConfigCommonDigest !== undefined) {
+    throw new Error(`Invalid ${field}.runtimeConfigCommonDigest: requires common scope.`);
+  }
+  const runtimeConfigCommonDigest = runtimeConfigScope === 'common'
+    ? normalizeDigest(input.runtimeConfigCommonDigest, `${field}.runtimeConfigCommonDigest`) : undefined;
   if (input.routeConfigDigest !== undefined && input.dynamicRefreshKeys === undefined) {
     throw new Error(`Invalid ${field}: a route config digest requires dynamic routes.`);
   }
@@ -387,13 +464,16 @@ export function normalizeInstalledCommandProducer(value: unknown): InstalledComm
       .map(([platform, digest]) => [platform, normalizeDigest(digest, `${field}.runtimeConfigCommonDigests.${platform}`)]),
   );
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
+    pluginKind,
     producer: normalizeProducerIdentity(input.producer),
     pluginVersion: assertStrictSemVer(input.pluginVersion, `${field}.pluginVersion`),
     sourceContentDigest: normalizeDigest(input.sourceContentDigest, `${field}.sourceContentDigest`),
     routes: normalizeRoutes(input.routes, `${field}.routes`, true),
     runtimeConfigPlatforms,
+    ...(runtimeConfigScope === undefined ? {} : { runtimeConfigScope }),
     ...(runtimeConfigKeys === undefined ? {} : { runtimeConfigKeys }),
+    ...(runtimeConfigCommonDigest === undefined ? {} : { runtimeConfigCommonDigest }),
     ...(input.dynamicRefreshKeys === undefined ? {} : {
       dynamicRefreshKeys: configKeys(input.dynamicRefreshKeys, `${field}.dynamicRefreshKeys`),
     }),
@@ -404,18 +484,6 @@ export function normalizeInstalledCommandProducer(value: unknown): InstalledComm
     ...(commonDigests === undefined ? {} : { runtimeConfigCommonDigests: commonDigests }),
     ...(nativeTools ? { nativeTools } : {}),
   };
-}
-
-export function normalizeUserCommandDefinition(value: unknown): UserCommandDefinition {
-  const input = object(value, 'user command definition', ['schemaVersion', 'id', 'name', 'packageRevision', 'launch']);
-  if (input.schemaVersion !== 1 || !isUserCommandId(input.id)) throw new Error('Invalid user command definition identity.');
-  const displayName = text(input.name, 'user command definition.name', 128);
-  if (displayName.trim().length === 0 || /[\u0000-\u001f\u007f-\u009f]/u.test(displayName)) throw new Error('Invalid user command definition.name.');
-  const packageRevision = text(input.packageRevision, 'user command definition.packageRevision');
-  if (!USER_COMMAND_ID.test(`cmdu_${packageRevision}`)) throw new Error('Invalid user command definition.packageRevision.');
-  const launch = object(input.launch, 'user command definition.launch', LAUNCH_FIELDS);
-  requireLaunchDefaults(launch, 'user command definition.launch');
-  return { schemaVersion: 1, id: input.id, name: displayName, packageRevision, launch: normalizeCommandLaunch(input.launch) };
 }
 
 export interface ManagedCommandPlaceholder { start: number; end: number }
@@ -481,7 +549,9 @@ export function validateManagedCommandManifest(manifest: NormalizedPluginManifes
     validateKeys(command.refreshKeys, 'command.refreshKeys');
   }
   if (command?.runtimeConfig) {
-    for (const platform of command.platforms) validateKeys(command.runtimeConfig.keys, 'command.runtimeConfig.keys', platform);
+    const { scope, keys } = command.runtimeConfig;
+    if (scope === 'common') validateKeys(keys, 'command.runtimeConfig.keys');
+    else for (const platform of command.platforms) validateKeys(keys, 'command.runtimeConfig.keys', platform);
   }
   for (const [index, permission] of (manifest.extensions?.permissions ?? []).entries()) {
     for (const platform of resolveSupportedPlatforms(manifest)) {
@@ -513,6 +583,7 @@ export async function validateCommandEntryFiles(resourceRoot: string, entries: r
   for (const entry of entries) {
     const { entry: relativePath } = normalizeCommandLaunch({
       runner: entry.runner, entry: entry.entry, args: entry.args, env: entry.env, envFrom: entry.envFrom, cwd: entry.cwd,
+      contracts: entry.contracts,
     });
     let current = resourceRoot;
     const segments = relativePath.split('/');

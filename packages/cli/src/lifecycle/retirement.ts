@@ -1,3 +1,6 @@
+import { commandPackagePath, prepareWithdrawal, publishLifecycleCommandPackage, type ManagedCommandWithdrawal } from '../commands/lifecycle-command-package.js';
+import { commandConsumers, listCommandPluginPackages } from './command-plugins.js';
+import { deriveJointDemand, readJointDemand } from '../recovery/joint-demand.js';
 import { planCatalogRetirement, type ActionGraph } from './action-planner.js';
 import { describeNativeToolClosure } from '../utils/native-tool-review.js';
 import type { Scope } from '../types.js';
@@ -33,6 +36,7 @@ export interface RetireOptions {
   selector: string;
   targets?: readonly string[];
   deleteConfig?: boolean;
+  force?: boolean;
   /** Public remove retains the local target policy. */
   preservePreferences?: boolean;
   yes?: boolean;
@@ -53,6 +57,7 @@ export interface RetirePlan {
   warnings: string[];
   actionGraph: ActionGraph;
   operationPlan?: OperationPlan;
+  commandWithdrawal?: ManagedCommandWithdrawal;
   runtime: RebuildCommandRuntime;
 }
 
@@ -177,6 +182,17 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
       && intent.value.sources[parsed.sourceId]?.logicalIdentity !== removed.logicalIdentity) {
       blockers.push(diagnostic('removedPluginIntentSourceMismatch'));
     }
+    const view = (await listCommandPluginPackages(context.env)).find((pkg) => pkg.pluginKind === 'command'
+      && pkg.selector === options.selector && pkg.owner.producer.sourceIdentity === removed?.sourceIdentity);
+    let commandWithdrawal: ManagedCommandWithdrawal | undefined;
+    if (view && removed) {
+      if (options.scope === 'project') blockers.push(diagnostic('commandPluginUserScopeOnly'));
+      else {
+        const demand = deriveJointDemand(await readJointDemand(options));
+        if (!options.force && commandConsumers(demand.graph, options.selector).length) blockers.push(diagnostic('dependencyStillRequired'));
+        commandWithdrawal = await prepareWithdrawal(view, options.cwd, context.env);
+      }
+    }
     const requestedAgents = options.targets === undefined ? undefined : selectAgents({ preferences, targets: options.targets }).agents;
     const portable = await inspectPortableResidue({ scope: options.scope, context, selector: options.selector,
       env: context.env, agents: requestedAgents?.filter((agent): agent is 'generic' => agent === 'generic'), signal: options.signal });
@@ -226,10 +242,11 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
         entry.plugin === options.selector),
       config: options.deleteConfig === true && removed?.configTargets.some((entry) =>
         entry.scope === options.scope && entry.kind !== 'absent') === true,
-      outputs: removed?.evidence.some((entry) => entry.plan.actions.length > 0
+      outputs: Boolean(commandWithdrawal) || removed?.evidence.some((entry) => entry.plan.actions.length > 0
         && agents.includes(entry.platform)) === true,
     };
     const changes = [
+      ...(commandWithdrawal ? [`Remove command package ${commandPackagePath(commandWithdrawal.packageId, context.env)}.`] : []),
       ...(plannedImpact.declaration ? [`删除 ${options.scope} 声明 ${options.selector}。`] : []),
       ...(plannedImpact.preferences ? [`删除此插件的本机平台排除。`] : []),
       ...(plannedImpact.config ? [`删除 ${options.scope} 已保存配置。`] : []),
@@ -262,7 +279,7 @@ export async function prepareRetire(options: RetireOptions, runtime: RebuildComm
     const { signal: _signal, ...executionOptions } = options;
     return { options: executionOptions, context, evidence: removed, portable, receipt: finish(receipt, options),
       actionGraph: planCatalogRetirement(preview?.operationPlan, receipt.targetResults),
-      intentEvidence: evidence(intent), preferenceEvidence: evidence(preferences), plannedImpact, changes,
+      intentEvidence: evidence(intent), preferenceEvidence: evidence(preferences), plannedImpact, changes, commandWithdrawal,
       ...(preview?.operationPlan ? { operationPlan: preview.operationPlan } : {}),
       warnings: [...(preview?.operationPlan?.warnings ?? []),
         ...(portable.state === 'present' ? ['Portable 输出需人工核验，AW 不自动删除。'] : [])], runtime };
@@ -306,7 +323,8 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
       if (runtime?.directCli && runtime.reporter) reportCliPhase(runtime.reporter, 'wait-lock', status);
     },
       action: async (token) => {
-        if (receipt.blockers.some((entry) => blocksStrongRetirement(entry.code, plan.options.deleteConfig === true))) {
+        if (receipt.blockers.some((entry) => ['dependencyStillRequired', 'commandPluginUserScopeOnly'].includes(entry.code)
+          || blocksStrongRetirement(entry.code, plan.options.deleteConfig === true))) {
           return finish(receipt, plan.options);
         }
         const location = { scope: plan.options.scope, cwd: plan.context.executionCwd, env: plan.context.env, token };
@@ -355,6 +373,13 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
             return finish(receipt, plan.options);
           }
         }
+        if (plan.commandWithdrawal && !plan.options.force) {
+          const demand = deriveJointDemand(await readJointDemand(plan.options));
+          if (commandConsumers(demand.graph, plan.options.selector).length) {
+            receipt.blockers.push(diagnostic('dependencyStillRequired'));
+            return finish(receipt, plan.options);
+          }
+        }
         const refreshIntent = async () => {
           const refreshed = await observeIntent(location);
           receipt.intent = { state: refreshed.state, ...('digest' in refreshed ? { digest: refreshed.digest } : {}),
@@ -386,6 +411,12 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
           return finish(receipt, plan.options);
         }
         await refreshIntent();
+        if (plan.commandWithdrawal) {
+          const result = await publishLifecycleCommandPackage(plan.commandWithdrawal, { cwd: plan.options.cwd },
+            { env: plan.context.env, awHomeMutationToken: token, reporter: runtime.reporter });
+          receipt.commandResults = [result];
+          receipt.outputsMayHaveChanged ||= result.action === 'removed' || result.state === 'partial';
+        }
         if (plan.evidence) {
           if (selectedTargets.length || plan.operationPlan?.actions.some((action) =>
             action.kind === 'retainManagedCommandPackage')) {
@@ -393,8 +424,9 @@ export async function executeRetire(plan: RetirePlan, execution: { yes?: boolean
               const result = await executeRemovedPluginOutputCleanup({ target: plan.evidence, selectedTargets,
                 context: plan.context, runtime: { ...runtime, awHomeMutationToken: token,
                   expectedPlanFingerprint: plan.operationPlan?.planFingerprint } });
-              if (result.commandResults?.length) receipt.commandResults = result.commandResults;
-              receipt.outputsMayHaveChanged = result.rebuildResults.some((entry) => entry.actions.length > 0 || hasRebuildMutation(entry));
+              if (result.commandResults?.length) receipt.commandResults = [...receipt.commandResults ?? [],
+                ...result.commandResults.filter((entry) => entry.packageId !== plan.commandWithdrawal?.packageId)];
+              receipt.outputsMayHaveChanged ||= result.rebuildResults.some((entry) => entry.actions.length > 0 || hasRebuildMutation(entry));
               let partialAttributed = result.commandResults?.some((entry) => entry.state !== 'completed') === true;
               for (const target of receipt.targetResults.filter((entry) => entry.delivery?.kind === 'native' && !entry.blockers.length)) {
                 const platform = target.delivery?.kind === 'native' ? target.delivery.platform : undefined;

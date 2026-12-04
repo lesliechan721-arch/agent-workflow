@@ -14,6 +14,10 @@ AW 支持的宿主及所选执行器；外部执行与自省需要支持托管�
 description: 需要实际委派、沟通、等待或续接子代理时使用，包括其它技能要求委派，或需按任务复杂度/档位、专长偏好或指定模型确定原生执行方案、组织隔离上下文并管理等待与验收的情况。已有完整调度与生命周期约定、仅讨论是否委派，或自身只需完成已分配任务时不使用。
 <!-- /aw:generic-description -->
 
+<!-- aw:antigravity-description -->
+description: 需要实际委派、沟通、等待或续接子代理时使用，包括其它技能要求委派，或需按任务复杂度/档位、专长偏好、指定模型/厂商、多席位并行或异构对比选择原生或外部执行器并准备隔离上下文的情况；Antigravity 顶层交互会话原生委派须按本技能优先经 swarm 调度（而非 invoke_subagent）。已有完整调度与生命周期约定、仅讨论是否委派，或自身只需完成已分配任务时不使用。
+<!-- /aw:antigravity-description -->
+
 <!-- aw:generic-short-description -->
 short-description: 按任务复杂度/档位确定原生执行方案、组织隔离上下文并管理子代理生命周期
 <!-- /aw:generic-short-description -->

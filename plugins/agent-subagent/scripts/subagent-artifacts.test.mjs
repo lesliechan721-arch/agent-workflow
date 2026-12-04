@@ -13,7 +13,7 @@ const nativePlatforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode',
 const externalCommands = [
   { key: 'codex-local', adapter: 'codex', description: '复杂重构与排查' },
   { key: 'agy-local', adapter: 'antigravity', routingScope: 'explicit-only', modelsPolicy: 'override', models: [{ id: 'fixture-model' }] },
-  { key: 'local-custom', adapter: 'custom', command: '/private/adapter', envFrom: { TOKEN: 'PRIVATE_TOKEN' } },
+  { key: 'local-custom', adapter: 'plugin', plugin: 'fixture/adapter', subcommand: 'execute', options: { command: '/private/adapter' }, envFrom: { TOKEN: 'PRIVATE_TOKEN' } },
 ];
 const externalConfig = { subagentCommands: externalCommands };
 const customConfig = {
@@ -164,7 +164,10 @@ test('declares v5.2 candidate pool, native rules, fragment provider and shared c
   const { sourceDir, platforms, mode, runtimeConfig, routes } = manifest.command;
   assert.equal(mode, 'static');
   assert.deepEqual(platforms ?? manifest.platforms.filter((platform) => platform !== 'generic'), nativePlatforms);
-  assert.deepEqual(runtimeConfig, { keys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'] });
+  assert.deepEqual(
+    { scope: runtimeConfig.scope ?? 'platform', keys: runtimeConfig.keys },
+    { scope: 'platform', keys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'] },
+  );
   assert.equal(routes.fallback, undefined);
   const publicRoutes = ['start', 'send', 'wait', 'result', 'stop', 'inspect'];
   assert.deepEqual(routes.subcommands.map(({ name }) => name), [...publicRoutes, 'message']);
@@ -248,12 +251,14 @@ for (const { id, platform, basis, config, selection = false, external = false, c
     assert.equal(readme.includes('references/external-execution.md'), external);
 
     if (platform === 'antigravity') {
+      assert.match(skillText.split('---')[1], /description:[^\n]*Antigravity[^\n]*swarm[^\n]*invoke_subagent/u);
       assert.match(skillText, /显式授权[^\n]*优先通过 `swarm`/u);
       for (const fragment of ['`brief`', '`kill`', 'no swarm yet; only the coordinator can start one', 'TypeName', 'invoke_subagent', 'Model: "inherit"']) {
         assert.ok(skillText.includes(fragment), fragment);
       }
       assert.doesNotMatch(skillText, /\bswarm_wait\b|\bread_board\b|workspace: "inherit"/u);
     } else {
+      assert.doesNotMatch(skillText.split('---')[1], /\bswarm\b|\binvoke_subagent\b/u);
       for (const [name, body] of Object.entries(output)) {
         if (!name.startsWith('docs/') && !(external && (name === selectionPath || name === executionPath))) {
           assert.doesNotMatch(body, /\bswarm(?:_wait)?\b|\binvoke_subagent\b|@coordinator/u, name);
@@ -302,7 +307,7 @@ for (const { id, platform, basis, config, selection = false, external = false, c
 // Safe tokens render as bare backticks; special characters fall back to JSON-quoted backticks.
 test('preserves candidate order, safe vs escaped code formatting, and dynamic column pruning', async () => {
   const command = {
-    key: 'lab|local', adapter: 'custom', description: 'A\\|B\r<C> & D',
+    key: 'lab|local', adapter: 'plugin', description: 'A\\|B\r<C> & D',
     models: [{ id: 'm`v2|a', routingScope: 'auto' }],
   };
   const { components: [skill] } = await renderArtifactPlan(context('codex', {
@@ -322,7 +327,7 @@ test('preserves candidate order, safe vs escaped code formatting, and dynamic co
     '| 1 | `"lab\\u007clocal"` | `"m\\u0060v2\\u007ca"` | `strong`, `frontier` | — | A&#124;B &lt;C&gt; |',
     '| 2 | `native` | — | — | `high` | — |',
   ]);
-  assert.ok(lines.includes('| `"lab\\u007clocal"` | `custom` | `auto` | A&#92;&#124;B &lt;C&gt; &amp; D |'));
+  assert.ok(lines.includes('| `"lab\\u007clocal"` | `plugin` | `auto` | A&#92;&#124;B &lt;C&gt; &amp; D |'));
 });
 
 test('keeps bare native rows beside specific rows and downgrades strict pool to prefer when external entries are stripped', async () => {

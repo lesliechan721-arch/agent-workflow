@@ -37,7 +37,7 @@ function failureCode(error: unknown, fallback: string): string {
   return prefix && /^[A-Za-z][A-Za-z0-9-]*$/u.test(prefix) ? prefix : fallback;
 }
 function item(sourceId: string, entry: CatalogManifestV7Entry) {
-  return { pluginId: `${sourceId}/${entry.name}`, sourceId, name: entry.name, version: entry.version,
+  return { pluginId: `${sourceId}/${entry.name}`, sourceId, name: entry.name, kind: entry.kind, version: entry.version,
     description: entry.description, category: entry.category, ...(entry.interface ? { interface: entry.interface } : {}),
     tags: entry.tags ?? [], dependencies: entry.dependencies.map((name) => `${sourceId}/${name}`), requires: entry.requires };
 }
@@ -94,6 +94,8 @@ export async function runPublicPluginShow(pluginId: string, options: PublicPlugi
         kinds: manifest.artifacts ? null : [], names: manifest.artifacts ? null : [], count: manifest.artifacts ? null : 0,
         configKeys: manifest.artifacts?.configKeys ?? [], scopes: manifest.artifacts ? manifest.artifacts.scopes ?? ['user', 'project'] : [] },
       invocationPolicy: { declarations: manifest.extensions?.permissions?.length ?? 0 },
+      ...(manifest.command ? { command: { mode: manifest.command.mode, runtimeConfigScope: manifest.command.runtimeConfig?.scope ?? null,
+        ...(manifest.command.mode === 'static' ? { routes: manifest.command.routes } : { refreshKeys: manifest.command.refreshKeys }) } } : {}),
       config: { available: Boolean(manifest.config), schemaCommand: ['aw', 'plugin', 'config', 'schema', pluginId] } });
   } catch { return queryFailure(command, 'pluginManifestUnavailable'); }
 }
@@ -191,6 +193,14 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
     const report = evaluateObservedStatus(status, { plugins, targets: filters });
     const inventory = declarations.some(({ roots }) => roots === null) || status.inventory === null || !status.boundGraph
       ? null : statusInventory(status, report);
+    const commandPlugins = (status.commandPlugins ?? []).filter(({ pluginId }) => matchesStatusPlugin(pluginId, plugins))
+      .map(({ pluginId, state, required, package: view, expectedVersion }) => ({
+        pluginId, kind: 'command' as const, state, scope: 'user' as const, required, expectedVersion,
+        ...(view ? { packageId: view.packageId, revision: view.revision, installedVersion: view.pluginVersion,
+          subcommands: view.subcommands, hasFallback: view.hasFallback, contracts: view.contracts,
+          runtimeConfigScope: view.runtimeConfigScope, availability: view.availability } : {}),
+        retained: Boolean(view && !required),
+      }));
     const selectedExtra = status.extraObserved.filter(({ pluginId, agent }) =>
       matchesStatusPlugin(pluginId, plugins) && (!filters || agent !== null && filters.includes(agent)));
     const extraObserved = selectedExtra.map(({ pluginId, agent, scope, delivery, observation, content, blockers, ...evidence }) => ({
@@ -228,7 +238,7 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
     const usable = inventory !== null && report.selectedTargets.some(({ summary }) => summary !== 'blocked' && summary !== 'unconfirmed')
       || extraObserved.some(({ observation, content }) => observation !== 'unknown' && content !== 'conflict');
     return commandResult(command, { schemaVersion: 3, context: work.context, requirements: { state: status.intent.state, declarations },
-      targetPolicy, selection, inventory, extraObserved,
+      targetPolicy, selection, inventory, extraObserved, ...(commandPlugins.length ? { commandPlugins } : {}),
       coverage: { ...scopeCoverage, native: status.coverage.native, portable: status.coverage.portable, requestComplete },
       targetCounts: inventory === null ? countStatusTargets([]) : report.targetCounts,
       rootCounts: inventory === null ? countStatusRoots([]) : report.rootCounts,
@@ -236,7 +246,12 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       status: configurationBlocked ? 'blocked' : incomplete || blocked ? usable ? 'partial' : 'blocked' : 'success',
       diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()],
       nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: report.rootResults, selectedTargets: report.selectedTargets, graph: status.boundGraph,
-        diagnostics, declaredUserRoots: declarations.find(({ scope }) => scope === 'user')?.roots })),
+        diagnostics, declaredUserRoots: declarations.find(({ scope }) => scope === 'user')?.roots })).concat(
+        commandPlugins.flatMap((item) => item.retained && 'packageId' in item && item.packageId ? [{
+          kind: 'command' as const,
+          argv: ['aw', 'command', 'package', 'remove', item.packageId, ...(item.availability === 'unavailable' ? ['--force'] : [])],
+          requiresConfirmation: true, reason: 'Remove the retained command package.',
+        }] : [])),
     });
   } catch (error) {
     return queryFailure(command, failureCode(error, 'statusUnavailable'));

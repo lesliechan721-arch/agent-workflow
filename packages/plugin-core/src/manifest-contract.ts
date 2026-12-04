@@ -21,6 +21,7 @@ import {
 import { selectPluginConfigProfile, getPluginConfigDependencyKeys, getPluginConfigSuggestions, normalizePluginConfigDefinition } from './plugin-config.js';
 
 import type {
+  BundleSourceManifest,
   CatalogMarketplaceIdentity,
   BuildConfig,
   BuildConfigFileRuleSet,
@@ -90,6 +91,7 @@ import {
   formatManifestPlatformsForError,
   normalizePlatformTargets,
   resolveSupportedPlatforms,
+  resolvePluginKind,
   PLATFORM_TARGETS,
   NATIVE_PLATFORM_TARGETS,
   resolveSupportedNativePlatforms,
@@ -122,7 +124,7 @@ function assertObject(value: unknown, fieldName: string): Record<string, unknown
 }
 
 function assertAllowedKeys(
-  value: Record<string, unknown>,
+  value: object,
   fieldName: string,
   allowedKeys: string[],
 ): void {
@@ -1577,17 +1579,32 @@ export async function discoverWorkspaceExternalConfigSources(
   return Object.keys(sources).length > 0 ? sources : undefined;
 }
 
+function assertNoPlatformOnlyConfig(value: unknown, field: string): void {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return;
+  const node = value as Record<string, unknown>;
+  if (node.platformOnly === true) {
+    throw new Error(`Invalid ${field}.platformOnly: command plugins require common config.`);
+  }
+  // These positions contain schema nodes. Defaults, presets and choices contain values.
+  for (const key of ['fields', 'definitions', 'properties', 'cases']) {
+    const children = node[key];
+    if (typeof children !== 'object' || children === null || Array.isArray(children)) continue;
+    for (const [name, child] of Object.entries(children)) assertNoPlatformOnlyConfig(child, `${field}.${key}.${name}`);
+  }
+  for (const key of ['items', 'additionalProperties', 'variants', 'otherwise']) {
+    assertNoPlatformOnlyConfig(node[key], `${field}.${key}`);
+  }
+}
+
 export function validatePluginManifest(
   pluginRoot: string,
   rawManifest: unknown,
   options: ValidatePluginManifestOptions = {},
 ): NormalizedPluginManifest {
-  const input = assertObject(
-    normalizePluginManifestSchemaVersion(rawManifest),
-    'plugin manifest',
-  );
+  const input = normalizePluginManifestSchemaVersion(rawManifest);
   assertAllowedKeys(input, 'plugin manifest', [
     'schemaVersion',
+    'kind',
     'name',
     'version',
     'description',
@@ -1611,6 +1628,7 @@ export function validatePluginManifest(
 
   const manifest: NormalizedPluginManifest = {
     schemaVersion: PLUGIN_MANIFEST_SCHEMA_VERSION,
+    kind: resolvePluginKind(input),
     name: ensureString(input.name, 'name'),
     version: assertStrictSemVer(input.version, 'plugin manifest.version'),
     description: ensureString(input.description, 'description'),
@@ -1680,6 +1698,9 @@ export function validatePluginManifest(
   }
 
   if (input.scripts !== undefined) {
+    if (manifest.kind === 'command' && input.scripts.artifacts?.render !== undefined && input.command?.mode !== 'dynamic') {
+      throw new Error('Invalid scripts.artifacts.render: command plugins require dynamic command routes to use a renderer.');
+    }
     manifest.scripts = normalizePluginScripts(pluginRoot, input.scripts, 'scripts');
   }
 
@@ -1688,6 +1709,7 @@ export function validatePluginManifest(
   }
 
   if (input.config !== undefined) {
+    if (manifest.kind === 'command') assertNoPlatformOnlyConfig(input.config, 'config');
     manifest.config = normalizePluginConfigDefinition(input.config, 'config', {
       plugin: manifest.name, dependencies: manifest.dependencies ?? [],
       hasSuggestionsScript: manifest.scripts?.config?.suggestions !== undefined,
@@ -1695,6 +1717,7 @@ export function validatePluginManifest(
       mode: options.mode ?? 'source',
       externalConfigSources: options.externalConfigSources,
     });
+    if (manifest.kind === 'command') assertNoPlatformOnlyConfig(manifest.config, 'config');
   }
 
   const supportedPlatformsList = [...resolveSupportedPlatforms(manifest)];
@@ -1742,6 +1765,13 @@ export function validatePluginManifest(
   }
   validateManagedCommandManifest(manifest);
   if (input.nativeTools !== undefined) {
+    if (manifest.kind === 'command') {
+      for (const [index, consumer] of input.nativeTools.consumers.entries()) {
+        if (consumer.kind !== 'plugin-command') {
+          throw new Error(`Invalid nativeTools.consumers[${index}].kind: command plugins only support plugin-command consumers.`);
+        }
+      }
+    }
     manifest.nativeTools = normalizeNativeTools(input.nativeTools);
     validateNativeToolsManifest(manifest);
   }
@@ -2144,7 +2174,7 @@ export function createMarketplaceManifest(
 }
 
 export function normalizeManifestDigestInput(
-  value: PluginManifestSource | NormalizedPluginManifest | CatalogManifestEntry,
+  value: PluginManifestSource | NormalizedPluginManifest | BundleSourceManifest | CatalogManifestEntry,
 ): string {
   return stableStringify(value);
 }
@@ -2187,6 +2217,7 @@ function normalizeCatalogManifestEntry(
   const input = assertObject(value, fieldName);
   assertAllowedKeys(input, fieldName, [
     'name',
+    'kind',
     'version',
     'description',
     'interface',
@@ -2201,8 +2232,13 @@ function normalizeCatalogManifestEntry(
     'manifestDigest',
   ]);
 
+  const kind = input.kind === undefined ? 'host' : input.kind;
+  if (kind !== 'host' && kind !== 'command') {
+    throw new Error(`Invalid ${fieldName}.kind: expected host or command.`);
+  }
   const entry: CatalogManifestEntry = {
     name: ensurePluginName(input.name, `${fieldName}.name`),
+    kind,
     version: assertStrictSemVer(input.version, `${fieldName}.version`),
     description: ensureString(input.description, `${fieldName}.description`),
     category: ensureString(input.category, `${fieldName}.category`),
@@ -2287,7 +2323,10 @@ export function normalizeCatalogManifestEntries(
 export function createBundleSourceManifest(
   plugin: PluginMeta,
   requiredCapabilities?: readonly string[],
-): NormalizedPluginManifest {
+): BundleSourceManifest {
+  const { command, ...manifest } = plugin.manifest;
+  const bundleCommand: BundleSourceManifest['command'] = command && { ...command };
+  if (bundleCommand && manifest.kind === 'command') delete bundleCommand.platforms;
   const scripts = plugin.manifest.scripts
     ? structuredClone(plugin.manifest.scripts)
     : undefined;
@@ -2312,7 +2351,8 @@ export function createBundleSourceManifest(
   }
 
   return {
-    ...plugin.manifest,
+    ...manifest,
+    ...(bundleCommand === undefined ? {} : { command: bundleCommand }),
     buildConfig,
     requires: requiredCapabilities === undefined
       ? structuredClone(plugin.manifest.requires)

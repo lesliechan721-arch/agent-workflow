@@ -47,6 +47,7 @@ import {
   getCommandPackageId,
   getManagedCommandArtifactTargets,
   validatePluginManifest,
+  resolvePluginKind,
   resolveSupportedPlatforms,
   compilePluginConfigDefinition,
   selectPluginConfigProfile as selectManifestConfigProfile,
@@ -159,14 +160,26 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
   })
 
   it('ships managed command normalization, target projection and identity through the published package', () => {
-    const manifest = validatePluginManifest('/plugin', {
+    const input = {
       schemaVersion: 4, name: 'managed-tools', version: '1.0.0', description: 'Managed tools',
       marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
-      command: { sourceDir: './tools', platforms: ['codex'], mode: 'static', routes: {} },
-    });
-    expect(manifest.command).toMatchObject({ routes: { subcommands: [] } });
+      kind: 'command',
+      command: { sourceDir: './tools', mode: 'static', routes: {
+        fallback: { runner: 'node', entry: 'main.mjs', contracts: [{ id: 'aw.subagent-adapter.v7' }] },
+      } },
+    };
+    const manifest = validatePluginManifest('/plugin', input);
+    expect(resolvePluginKind(manifest)).toBe('command');
+    expect(manifest.command).toMatchObject({ platforms: [], routes: {
+      subcommands: [], fallback: { contracts: [{ id: 'aw.subagent-adapter.v7' }] },
+    } });
+    expect(() => assertPluginManifestStructure({
+      ...input, command: { ...input.command, platforms: ['codex'] },
+    })).toThrow('/command/platforms');
     expect(getManagedCommandArtifactTargets(manifest)).toEqual([]);
-    expect(getAwCapabilityRegistry()).toEqual(expect.arrayContaining(['aw.managed-commands.v2', 'aw.claude.sandbox-exclusions.v1']));
+    expect(getAwCapabilityRegistry()).toEqual(expect.arrayContaining([
+      'aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.claude.sandbox-exclusions.v1',
+    ]));
     expect(getPluginAuthoringCapabilitySurface('managed-commands').surface).toBe('managed-commands');
     expect(getCommandPackageId({
       sourceId: 'official', sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginName: 'example-plugin',

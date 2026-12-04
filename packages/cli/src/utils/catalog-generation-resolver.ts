@@ -29,7 +29,7 @@ import {
   type CatalogStoreEntry,
 } from './catalog-generation-store.js';
 import { calculateCatalogSourceConfigFingerprint } from './catalog-source-identity.js';
-import { normalizeAwCapabilities, validatePluginManifest } from './manifest.js';
+import { normalizeAwCapabilities, resolvePluginKind, validatePluginManifest } from './manifest.js';
 import { validateCatalogManifestV7 } from './catalog-manifest-v7.js';
 import { calculateFileDigest } from './bundle-integrity.js';
 import {
@@ -353,7 +353,8 @@ export async function resolveActiveCatalogPluginShallow(options: {
     manifestPath: pluginManifestPath,
     manifest: normalizedPluginManifest,
   };
-  if (plugin.manifest.name !== options.pluginName || plugin.manifest.version !== entry.version) {
+  if (plugin.manifest.name !== options.pluginName || plugin.manifest.version !== entry.version
+    || resolvePluginKind(plugin.manifest) !== resolvePluginKind(entry)) {
     throw new Error('Selected plugin bundle identity does not match its Catalog entry.');
   }
   const artifactDigest = await calculateCatalogEntryArtifactDigest(pluginRoot);

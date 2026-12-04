@@ -152,9 +152,12 @@ export function managedCommandPlanChanges(actions: readonly OperationAction[], n
         description: [action.packageId, '所有项目共用', action.availability, ...action.recoveryActions].join(' · ') });
     } else if (action.kind === 'syncManagedCommandPackage' || action.kind === 'removeManagedCommandPackage') {
       const removes = action.kind === 'removeManagedCommandPackage';
+      const standalone = !removes && action.record.pluginKind === 'command';
+      const verb = removes ? '移除' : standalone ? action.keepRevision ? '保留' : action.expectedPackage ? '更新' : '创建' : '刷新';
       changes.push({ kind: removes ? 'remove' : 'change', group: 'runtime', pluginId: action.pluginId,
-        title: `${removes ? '撤销' : '刷新'}命令包 ${action.pluginId}`,
-        description: removes ? '共享命令入口将失效，影响所有使用该命令包的项目。' : '命令包更新会影响所有引用者。' });
+        title: removes ? `移除命令包 commands/packages/${action.packageId}/` : `${verb}命令包 ${action.pluginId}`,
+        description: removes ? `${action.pluginId} · 影响所有使用该命令包的项目`
+          : standalone ? undefined : '命令包更新会影响所有引用者。' });
       for (const description of describeManagedCommandRouteReview(action.routeReview)) {
         changes.push({ kind: 'change', group: 'runtime', pluginId: action.pluginId, title: '命令路由与审批', description });
       }
@@ -196,7 +199,7 @@ export function managedCommandRecoveryPlanChanges(plan: RecoveryPlan): Operation
   const plans = new Map<string, NonNullable<OperationEvidence['operationPlan']>>();
   const actions: OperationAction[] = [];
   const visit = (current: RecoveryPlan): void => {
-    actions.push(...current.portableCommandWithdrawals ?? []);
+    actions.push(...current.portableCommandWithdrawals ?? [], ...current.standaloneCommands?.entries.map(({ action }) => action) ?? []);
     for (const group of current.nativeGroups) {
       const prepared = group.preview.operationPlan;
       if (prepared) plans.set(prepared.planFingerprint, { ...prepared,

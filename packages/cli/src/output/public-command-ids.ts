@@ -7,7 +7,7 @@ export const PROJECTED_COMMAND_IDS = [
   'target.list', 'target.set', 'target.exclude', 'target.include',
   'plugin.config.schema', 'plugin.config.get', 'plugin.config.set',
   'plugin.config.unset', 'plugin.config.reset', 'plugin.config.apply',
-  'command.install', 'command.update', 'command.remove', 'command.list', 'command.show',
+  'command.list', 'command.show',
   'command.package.sync', 'command.package.remove',
   'dev.plugin.capabilities', 'dev.plugin.requirements', 'dev.plugin.create',
   'dev.plugin.validate', 'dev.plugin.test', 'dev.plugin.build',

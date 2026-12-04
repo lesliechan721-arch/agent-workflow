@@ -1249,13 +1249,53 @@ describe('authoring tools (validation)', () => {
     });
   });
 
+  it('validates a standalone dynamic command on its single platform-independent surface', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-author-standalone-'));
+    tempDirs.push(root);
+    const trace = path.join(root, 'renders.txt');
+    const manifest = createBaseManifest('standalone-author', {
+      kind: 'command',
+      platforms: undefined,
+      scripts: { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } },
+      command: { sourceDir: './tools', mode: 'dynamic', refreshKeys: [] },
+    });
+    const artifact = {
+      id: 'command-routes', target: 'aw.command-routes', kind: 'commandRoutes', refreshKeys: [],
+      routes: { subcommands: [{ name: 'check', runner: 'node', entry: 'check.mjs', contracts: [{ id: 'fixture.check.v1' }] }] },
+    };
+    const renderer = (contract = 'fixture.check.v1') => [
+      'import assert from "node:assert/strict";',
+      'import fs from "node:fs";',
+      'const context = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, "utf8"));',
+      'assert.deepEqual(context.surface, { kind: "aw", name: "managed-commands" });',
+      'assert.equal(context.platform, undefined);',
+      'assert.equal(context.scope, "user");',
+      `fs.appendFileSync(${JSON.stringify(trace)}, "rendered\\n");`,
+      `console.log(JSON.stringify({ version: 2, artifacts: ${JSON.stringify([{
+        ...artifact, routes: { subcommands: [{ ...artifact.routes.subcommands[0], contracts: [{ id: contract }] }] },
+      }])} }));`,
+    ].join('\n');
+    const { pluginDir } = await writeSourcePlugin(root, 'standalone-author', manifest, {
+      'scripts/render.mjs': renderer(),
+      'tools/check.mjs': '',
+    });
+    const bundle = path.join(root, 'bundle');
+    await expect(runValidatePlugin(pluginDir, ['--json'])).resolves.toMatchObject({ stdout: expect.stringContaining('"ok": true') });
+    expect(await fs.readFile(trace, 'utf8')).toBe('rendered\n');
+    await bundleLocalPlugin(await readPluginManifest(pluginDir), bundle);
+    await expect(runValidatePlugin(pluginDir, ['--built-bundle', bundle, '--json'])).resolves.toMatchObject({ stdout: expect.stringContaining('"ok": true') });
+    expect(await fs.readFile(trace, 'utf8')).toBe('rendered\nrendered\n');
+    await fs.writeFile(path.join(pluginDir, 'scripts/render.mjs'), renderer('unversioned'));
+    await expect(runValidatePlugin(pluginDir, ['--json'])).rejects.toMatchObject({ stdout: expect.stringMatching(/contracts\[0\]\.id/u) });
+  });
+
   it('validates a shared command route renderer once per source or bundled candidate', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-author-managed-'));
     tempDirs.push(root);
     const trace = path.join(root, 'requests.jsonl');
     const manifest = createBaseManifest('managed-author', {
       skills: './skills',
-      requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+      requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
       config: { fields: { mode: { type: 'string', default: 'fast' }, unrelated: { type: 'string', default: 'unused' } } },
       scripts: { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } },
       command: { sourceDir: './tools', mode: 'dynamic', refreshKeys: ['mode'] },
@@ -1348,7 +1388,7 @@ describe('authoring tools (validation)', () => {
     const { closure } = nativeToolFixture();
     const manifest = createBaseManifest('native-reader-author', {
       platforms: ['claude', 'generic'],
-      requires: { aw: { capabilities: ['aw.managed-commands.v2', 'aw.native-tools.v3'] } },
+      requires: { aw: { capabilities: ['aw.managed-commands.v3', 'aw.native-tools.v3'] } },
       nativeTools: closure,
       scripts: { tests: { node: ['./tests/command.test.mjs'] } },
       config: { fields: { mode: { type: 'string', required: true } } },
@@ -1390,7 +1430,7 @@ describe('authoring tools (validation)', () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-author-claude-shared-'));
     tempDirs.push(root);
     const manifest = createBaseManifest('claude-shared-author', {
-      platforms: ['claude'], skills: './skills', requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+      platforms: ['claude'], skills: './skills', requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
       artifacts: { configKeys: [] }, scripts: { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } },
       command: {
         sourceDir: './tools', mode: 'static', platforms: ['claude'],

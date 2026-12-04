@@ -517,10 +517,12 @@ export interface ArtifactFragmentRenderResponseV1 {
 export interface PluginRequirements { aw: { capabilities?: string[] } }
 
 export type PluginManifestSource = PluginManifestSourceV4;
+export type PluginKind = NonNullable<PluginManifestSource['kind']>;
 export type NormalizedPluginManifest = Omit<
   PluginManifestSourceV4,
-  'requires' | 'extensions' | 'artifacts' | 'fragmentProviders' | 'fragments' | 'buildConfig' | 'scripts' | 'config' | 'command' | 'nativeTools'
+  'kind' | 'requires' | 'extensions' | 'artifacts' | 'fragmentProviders' | 'fragments' | 'buildConfig' | 'scripts' | 'config' | 'command' | 'nativeTools'
 > & {
+  kind: PluginKind;
   requires?: PluginRequirements;
   extensions?: PluginExtensions;
   artifacts?: PluginArtifactsConfig;
@@ -532,6 +534,7 @@ export type NormalizedPluginManifest = Omit<
   command?: PluginCommand;
   nativeTools?: import('./native-tools.js').NativeTools;
 };
+export type BundleSourceManifest = Omit<NormalizedPluginManifest, 'command'> & Pick<PluginManifestSource, 'command'>;
 export interface PluginMeta {
   sourceId?: CatalogSourceId;
   sourceIdentity?: SourceIdentity;
@@ -555,6 +558,7 @@ export interface CatalogManifestEntry {
   category: string; tags?: string[]; strict: boolean; policy: MarketplacePolicy;
   dependencies: PluginId[]; requires: PluginRequirements;
   source: string; artifactDigest: string; manifestDigest: string;
+  kind?: PluginKind;
 }
 export interface CatalogManifestV7Entry extends CatalogManifestEntry {
   name: PluginId;

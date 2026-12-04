@@ -66,8 +66,8 @@ async function installCli(bin, name, packageName, body) {
 }
 
 async function runAdapter(fixture, adapter, overrides, { scripts = sourceScripts, raw } = {}) {
-  const invocation = { command: process.execPath, args: [path.join(scripts, 'adapters', `${adapter}-v6.mjs`)] };
-  const request = { protocolVersion: 6, type: 'introspect', executor: 'fixture', workspace: fixture.root, args: [], ...overrides };
+  const invocation = { command: process.execPath, args: [path.join(scripts, 'adapters', `${adapter}-v7.mjs`)] };
+  const request = { protocolVersion: 7, type: 'introspect', executor: 'fixture', workspace: fixture.root, args: [], ...overrides };
   const input = raw?.(request) ?? JSON.stringify(request) + '\n';
   return runProbeProcess(invocation, { cwd: fixture.root, env: fixture.env, input });
 }
@@ -81,7 +81,7 @@ function startClaudeAdapter(t, state, { injectStreamFaults = false, collectOutpu
     process.on('message', (stream) => process[stream].emit('error', new Error('fixture stream failure')));
   `;
   const args = injectStreamFaults ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : [];
-  const child = spawn(process.execPath, [...args, path.join(sourceScripts, 'adapters/claude-code-v6.mjs')], {
+  const child = spawn(process.execPath, [...args, path.join(sourceScripts, 'adapters/claude-code-v7.mjs')], {
     cwd: state.root, env: state.env, stdio: ['pipe', 'pipe', 'pipe', ...(injectStreamFaults ? ['ipc'] : [])],
   });
   let stdout = '', stderr = '';
@@ -89,7 +89,7 @@ function startClaudeAdapter(t, state, { injectStreamFaults = false, collectOutpu
   child.stderr.setEncoding('utf8').on('data', (data) => { stderr += data; });
   const exit = once(child, 'close').then(([code, signal]) => ({ code, signal, stdout, stderr }));
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await exit; });
-  const request = { protocolVersion: 6, type: 'introspect', executor: 'fixture', workspace: state.root, args: [] };
+  const request = { protocolVersion: 7, type: 'introspect', executor: 'fixture', workspace: state.root, args: [] };
   return { child, exit, request };
 }
 
@@ -154,7 +154,7 @@ test('introspection response counts LF in its wire size and preserves the overfl
   const description = '[redacted]'.repeat(51);
   for (const bodyBytes of [cap - 1, cap]) {
     const models = Array.from({ length: 128 }, (_, i) => ({ id: `model-${i}`, displayName: 'x', description, efforts }));
-    const expected = { protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' }, models };
+    const expected = { protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' }, models };
     let remaining = bodyBytes - Buffer.byteLength(JSON.stringify(expected));
     for (const model of models) {
       const padding = Math.min(remaining, 255);
@@ -258,7 +258,7 @@ test('Codex lists all model pages with effective launch settings and closes its 
   const result = await runAdapter(state, 'codex', { codex, args }, { scripts });
   assert.equal(result.code, 0);
   assert.deepEqual(JSON.parse(result.stdout), {
-    protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models: [
       { id: 'visible', displayName: 'Visible', description: 'Model', efforts: ['low', 'high'], defaultEffort: 'high', isDefault: true },
       { id: 'fallback' },
@@ -356,7 +356,7 @@ test('Antigravity checks agy and parses only model rows', async (t) => {
   const result = await runAdapter(state, 'antigravity', { args: ['--model', 'must-not-pass'] });
   assert.equal(result.code, 0);
   assert.deepEqual(JSON.parse(result.stdout), {
-    protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models,
   });
   state.env.FIXTURE_EMPTY = '1';
@@ -502,3 +502,234 @@ for (const timeout of [false, true]) {
     }
   });
 }
+
+const inspectNative = (platform, state, config = {}) => introspectNativeExecutor(nativeExecutor(platform, config), {
+  platform, workspace: state.root, env: state.env, timeoutMs: 5000,
+});
+
+test('OpenCode probes one offline model directory up to 8 MiB and keeps a late default', async (t) => {
+  const state = await fixture(t);
+  await installCli(state.bin, 'opencode', 'opencode-ai', `
+const assert = require('node:assert/strict');
+assert.deepEqual(process.argv.slice(2), ['api', 'GET', '/api/model', '--standalone']);
+assert.equal(process.env.OPENCODE_DISABLE_MODELS_FETCH, '1');
+assert.equal(process.env.OPENCODE_DISABLE_AUTOUPDATE, '1');
+const models = [
+  ...Array.from({ length: 140 }, (_, index) => ({ providerID: 'fixture', modelID: 'model-' + index, variants: [{ id: 'low' }, { id: 'high' }] })),
+  { providerID: 'fixture', id: 'disabled', enabled: false },
+  { providerID: 'fixture', id: 'inactive', status: 'inactive' },
+  { providerID: 'fixture', id: 'embedding', type: 'embedding' },
+  { providerID: 'fixture', id: 'fixture/late', name: 'Late default', isDefault: true, variants: [{ id: 'high' }] },
+];
+console.log(JSON.stringify({ models, padding: 'x'.repeat(process.env.FIXTURE_LARGE ? 8 * 1024 * 1024 : 7 * 1024 * 1024) }));
+`);
+  const directory = await inspectNative('opencode', state);
+  assert.equal(directory.environment, 'available');
+  assert.equal(directory.models.length, 128);
+  assert.equal(directory.defaultModel, 'fixture/late');
+  assert.equal(directory.models.find(({ id }) => id === 'fixture/late').displayName, 'Late default');
+  assert.deepEqual(directory.models.find(({ id }) => id === 'fixture/model-0').efforts, ['low', 'high']);
+  assert.ok(directory.models.every(({ id }) => !/disabled|inactive|embedding/.test(id)));
+  state.env.FIXTURE_LARGE = '1';
+  const rejected = await inspectNative('opencode', state);
+  assert.equal(rejected.environment, 'unavailable');
+  assert.equal(rejected.diagnostics[0].code, 'introspectionOutputTooLarge');
+});
+
+test('Pi uses two offline RPC requests, retains a late default and maps available thinking strengths', async (t) => {
+  const state = await fixture(t);
+  await installCli(state.bin, 'pi', '@earendil-works/pi-coding-agent', `
+const assert = require('node:assert/strict');
+const readline = require('node:readline');
+assert.deepEqual(process.argv.slice(2), ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-context-files', '--no-mcp', '--offline']);
+const current = { provider: 'probe', id: 'default', name: 'Current', reasoning: true, thinkingLevelMap: { off: 'off', low: 'low', medium: null, high: 0 } };
+const lines = readline.createInterface({ input: process.stdin });
+let stateRequest;
+lines.on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'get_state') { stateRequest = frame; return; }
+  assert.equal(frame.type, 'get_available_models');
+  const answer = ({ id, type }, data) => console.log(JSON.stringify({ id, type: 'response', command: type, success: true, data }));
+  answer(frame, { models: [
+    { provider: 'probe', id: 'capable', reasoning: true },
+    { id: 'no-reasoning', reasoning: false, thinkingLevelMap: { high: 1 } },
+    ...Array.from({ length: 130 }, (_, index) => ({ id: 'model-' + index })),
+    current,
+  ], padding: 'x'.repeat(2 * 1024 * 1024) });
+  answer(stateRequest, { model: current, thinkingLevel: 'high' });
+});
+`);
+  const directory = await inspectNative('pi', state);
+  assert.equal(directory.defaultModel, 'probe/default');
+  assert.equal(directory.defaultEffort, 'high');
+  assert.equal(directory.models.length, 128);
+  const model = (id) => directory.models.find((model) => model.id === id);
+  assert.deepEqual(model('probe/default').efforts, ['low', 'high']);
+  assert.deepEqual(model('probe/capable').efforts, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(model('no-reasoning').efforts, []);
+});
+
+test('Grok inspects ACP initialize only and maps reasoning metadata', async (t) => {
+  const state = await fixture(t);
+  await installCli(state.bin, 'grok', '@xai-official/grok', `
+const assert = require('node:assert/strict');
+const readline = require('node:readline');
+const fs = require('node:fs');
+const path = require('node:path');
+assert.deepEqual(process.argv.slice(2), ['agent', '--no-leader', 'stdio']);
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line);
+  fs.appendFileSync(path.join(process.cwd(), 'grok-requests'), frame.method + '\\n');
+  assert.equal(frame.method, 'initialize');
+  assert.equal(frame.params.protocolVersion, 1);
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { _meta: { modelState: { currentModelId: 'grok-main', availableModels: [
+    { modelId: 'no-effort', name: 'No effort', _meta: { supportsReasoningEffort: false, reasoningEfforts: [{ value: 'high' }] } },
+    { modelId: 'grok-main', name: 'Grok', description: 'Probe model', _meta: { reasoningEfforts: [{ id: 'low' }, { value: 'high', default: true }] } },
+  ] } } } }));
+});
+`);
+  const directory = await inspectNative('grok', state);
+  assert.equal(directory.defaultModel, 'grok-main');
+  assert.equal(directory.defaultEffort, 'high');
+  assert.deepEqual(directory.models.map(({ id, efforts }) => [id, efforts]), [['no-effort', []], ['grok-main', ['low', 'high']]]);
+  assert.equal(await fs.readFile(path.join(state.root, 'grok-requests'), 'utf8'), 'initialize\n');
+});
+
+test('Copilot merges ACP model menus and cleans only its verified empty session skeleton after close', async (t) => {
+  const state = await fixture(t);
+  const home = path.join(state.root, 'copilot-home');
+  const sessions = path.join(home, 'session-state');
+  await fs.mkdir(sessions, { recursive: true });
+  const id = (n) => `0a000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  state.env.COPILOT_HOME = home;
+  await fs.mkdir(path.join(sessions, id(1)));
+  const foreign = path.join(state.root, 'foreign');
+  await fs.mkdir(foreign);
+  await fs.writeFile(path.join(foreign, 'keep'), 'foreign content');
+  await installCli(state.bin, 'copilot', '@github/copilot', `
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+assert.deepEqual(process.argv.slice(2), ['--acp', '--no-auto-update', '--disable-builtin-mcps', '--no-custom-instructions', '--disable-client-telemetry', '--sync-session=off']);
+assert.equal(process.env.COPILOT_AUTO_UPDATE, 'false');
+assert.equal(process.env.COPILOT_TELEMETRY_DISABLED, 'true');
+const id = process.env.FIXTURE_SESSION_ID;
+const session = path.join(process.env.COPILOT_HOME, 'session-state', id);
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line);
+  const answer = (result) => console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+  fs.appendFileSync(path.join(process.cwd(), 'copilot-requests'), frame.method + '\\n');
+  if (frame.method === 'initialize') {
+    assert.equal(frame.params.protocolVersion, 1);
+    answer({ agentCapabilities: { sessionCapabilities: { close: {} } } });
+  } else if (frame.method === 'session/new') {
+    assert.deepEqual(frame.params, { cwd: process.cwd(), mcpServers: [] });
+    if (process.env.FIXTURE_SESSION_KIND === 'directory-link') {
+      fs.symlinkSync(path.join(process.cwd(), 'foreign'), session, 'junction');
+    } else {
+      fs.mkdirSync(session, { recursive: true });
+      if (process.env.FIXTURE_SESSION_KIND === 'acp-skeleton') {
+        for (const sub of ['checkpoints', 'files', 'research']) fs.mkdirSync(path.join(session, sub));
+        fs.writeFileSync(path.join(session, 'checkpoints', 'index.md'), '# Checkpoint History\\n\\n| # | Title | File |\\n|---|---|---|\\n');
+        fs.writeFileSync(path.join(session, '.workspace-fork.lock'), '');
+        fs.writeFileSync(path.join(session, 'workspace.yaml'), [
+          'id: ' + id,
+          'cwd: ' + process.cwd(),
+          'client_name: github/acp',
+          'last_client_name: github/acp',
+          'user_named: false',
+          'summary_count: 0',
+          'fork_count: 0',
+        ].join('\\n') + '\\n');
+      } else if (process.env.FIXTURE_SESSION_KIND === 'nonempty-subdir') {
+        fs.mkdirSync(path.join(session, 'checkpoints'));
+        fs.writeFileSync(path.join(session, 'checkpoints', 'index.md'), '# Checkpoint History\\n\\n| # | Title | File |\\n|---|---|---|\\n| 1 | Real checkpoint | 001.md |\\n');
+        fs.writeFileSync(path.join(session, 'workspace.yaml'), 'id: ' + id + '\\nsummary_count: 0\\n');
+      } else if (process.env.FIXTURE_SESSION_KIND === 'preamble-notes') {
+        fs.mkdirSync(path.join(session, 'checkpoints'));
+        fs.writeFileSync(path.join(session, 'checkpoints', 'index.md'), '# User Notes\\nKeep this note!\\n| # | Title | File |\\n|---|---|---|\\n');
+        fs.writeFileSync(path.join(session, 'workspace.yaml'), 'id: ' + id + '\\nsummary_count: 0\\nclient_name: github/acp\\n');
+      } else if (process.env.FIXTURE_SESSION_KIND === 'used-workspace') {
+        fs.writeFileSync(path.join(session, 'workspace.yaml'), 'id: ' + id + '\\nsummary_count: 1\\nclient_name: github/acp\\n');
+      } else {
+        fs.writeFileSync(path.join(session, 'workspace.yaml'), '');
+        if (process.env.FIXTURE_SESSION_KIND === 'events-link') {
+          fs.symlinkSync(path.join(process.cwd(), 'foreign', 'keep'), path.join(session, 'events.jsonl'), 'file');
+        } else {
+          fs.writeFileSync(path.join(session, 'events.jsonl'), process.env.FIXTURE_SESSION_KIND === 'events' ? '{"type":"user.message"}\\n' : '');
+        }
+      }
+    }
+    answer({ sessionId: id, models: { currentModelId: 'primary', availableModels: [{ modelId: 'primary', name: 'Primary' }, { modelId: 'legacy-only' }] },
+      configOptions: [
+        { category: 'model', currentValue: 'menu-only', options: [{ value: 'primary' }, { value: 'menu-only', name: 'Menu only' }] },
+        { category: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'high' }] },
+      ],
+    });
+  } else {
+    assert.equal(frame.method, 'session/close');
+    assert.equal(frame.params.sessionId, id);
+    assert.ok(fs.existsSync(session));
+    if (process.env.FIXTURE_SESSION_KIND === 'close-error') {
+      console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: -32000, message: 'busy' } }));
+    } else {
+      answer({});
+    }
+  }
+});
+`);
+  const cases = [[id(0), 'empty', false], [id(1), 'empty', true], [id(2), 'events', true],
+    [id(3), 'directory-link', true], [id(4), 'events-link', true], [id(5) + '-extra', 'empty', true],
+    [id(6), 'acp-skeleton', false], [id(7), 'nonempty-subdir', true], [id(8), 'used-workspace', true],
+    [id(9), 'preamble-notes', true], [id(10), 'close-error', true]];
+  if (process.platform === 'win32') {
+    const trial = path.join(state.root, 'test-file-link');
+    try { await fs.symlink(path.join(foreign, 'keep'), trial, 'file'); }
+    catch (error) {
+      if (error.code !== 'EPERM') throw error;
+      cases.splice(4, 1);
+      t.diagnostic('Windows did not grant permission to create a file symlink. Directory junction coverage remains active.');
+    }
+  }
+  for (const [sessionId, kind, keep] of cases) {
+    Object.assign(state.env, { FIXTURE_SESSION_ID: sessionId, FIXTURE_SESSION_KIND: kind });
+    const directory = await inspectNative('copilot', state);
+    assert.equal(directory.defaultModel, 'primary', JSON.stringify(directory.diagnostics));
+    assert.deepEqual(new Set(directory.models.map(({ id }) => id)), new Set(['primary', 'legacy-only', 'menu-only']));
+    assert.deepEqual(directory.supportedEfforts, ['low', 'high']);
+    assert.equal(directory.defaultEffort, 'high');
+    const exists = await fs.lstat(path.join(sessions, sessionId)).then(() => true, () => false);
+    assert.equal(exists, keep, kind);
+  }
+  assert.equal(await fs.readFile(path.join(state.root, 'copilot-requests'), 'utf8'), 'initialize\nsession/new\nsession/close\n'.repeat(cases.length));
+  assert.equal(await fs.readFile(path.join(foreign, 'keep'), 'utf8'), 'foreign content');
+  assert.equal(await fs.readFile(path.join(sessions, id(2), 'events.jsonl'), 'utf8'), '{"type":"user.message"}\n');
+
+  // When COPILOT_HOME is unset, cleanup resolves env.HOME/.copilot rather than process os.homedir().
+  const customHome = path.join(state.root, 'custom-home');
+  const customSessions = path.join(customHome, '.copilot', 'session-state');
+  await fs.mkdir(customSessions, { recursive: true });
+  await installCli(state.bin, 'copilot', '@github/copilot', `
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const id = process.env.FIXTURE_SESSION_ID;
+const session = path.join(process.env.HOME || process.env.USERPROFILE, '.copilot', 'session-state', id);
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const frame = JSON.parse(line);
+  const answer = (result) => console.log(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }));
+  if (frame.method === 'initialize') answer({ agentCapabilities: { sessionCapabilities: { close: {} } } });
+  else if (frame.method === 'session/new') {
+    fs.mkdirSync(session, { recursive: true });
+    fs.writeFileSync(path.join(session, 'workspace.yaml'), 'id: ' + id + '\\nsummary_count: 0\\nclient_name: github/acp\\n');
+    answer({ sessionId: id, models: { currentModelId: 'primary', availableModels: [{ modelId: 'primary' }] } });
+  } else answer({});
+});
+`);
+  const envWithoutCopilotHome = { ...state.env, HOME: customHome, USERPROFILE: customHome, FIXTURE_SESSION_ID: id(11) };
+  delete envWithoutCopilotHome.COPILOT_HOME;
+  const fromEnvHome = await inspectNative('copilot', { ...state, env: envWithoutCopilotHome });
+  assert.equal(fromEnvHome.defaultModel, 'primary');
+  assert.equal(await fs.lstat(path.join(customSessions, id(11))).then(() => true, () => false), false);
+});

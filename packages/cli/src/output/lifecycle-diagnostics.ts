@@ -9,6 +9,9 @@ import { safePublicMessage, type Diagnostic } from './public-result.js';
 const messages: Record<string, string> = {
   dependencyExcluded: 'A required plugin is excluded from this target by the local deployment policy.',
   confirmationRequired: 'Repeat this request with --yes to confirm the listed effects.',
+  commandPluginUserScopeOnly: 'Command plugins can only be installed or removed in User scope.',
+  commandPackageManagedByPlugin: 'Manage this command package with the plugin lifecycle commands.',
+  pluginKindConflict: 'Remove or retire the installed plugin before installing its new kind.',
   noTargetsEnabled: 'No effective deployment targets are enabled. Set targets or choose --only requirements.',
   projectRootUnavailable: 'A valid project root is required for this request.',
   sourceMissing: 'The selected Catalog source is not configured.',

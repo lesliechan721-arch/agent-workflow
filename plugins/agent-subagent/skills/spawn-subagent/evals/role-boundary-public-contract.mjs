@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { guide, inspectGuideCommand } from './fixtures/role-boundary-actions.mjs';
+import { guide, inspectGuideCommand, localAdapterBinding } from './fixtures/role-boundary-actions.mjs';
 
 // Verifies the public preparation, installation, configuration and framed
 // command consumer together. The only adapters are explicit local controls.
@@ -55,17 +55,18 @@ async function prepareSpec(root, env, config, suite, profile) {
   const spec = await json(path.join(prepared, 'spec.json'));
   const command = await json(path.join(prepared, 'workspace', 'eval', '.aw-command-fixture', 'command.json'));
   assert.equal(command.platform, 'codex');
-  assert.deepEqual(command.command.runtimeConfig.keys, ['subagentCommands', 'subagentRetentionHours']);
+  assert.deepEqual(command.command.runtimeConfig.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile']);
   const selected = await json(path.join(prepared, 'cases.json'));
   return { prepared, spec, cases: selected.cases };
 }
 
-async function fixture(root, env, source, id) {
+async function fixture(root, env, source, id, entrypoint) {
   const location = path.join(root, id), workspace = path.join(location, 'workspace', 'subject');
   const fixtures = path.join(location, 'workspace', 'eval'), output = path.join(location, 'output');
   await cp(path.join(source.prepared, 'workspace'), path.join(location, 'workspace'), { recursive: true });
   await cp(path.join(source.prepared, source.spec.target.path), path.join(workspace, '.agents', 'skills', 'spawn-subagent'), { recursive: true });
   await mkdir(output);
+  if (entrypoint) await cp(entrypoint, path.join(fixtures, 'fixture-managed-adapter.mjs'));
   const selected = source.cases.find((item) => item.id === id);
   assert.ok(selected);
   const provider = source.spec.provider.command[1];
@@ -117,7 +118,7 @@ lines.once('line', async (line) => {
   const request = JSON.parse(line);
   const revision = process.env.FIXTURE_REVISION;
   await appendFile(${JSON.stringify(capture)}, JSON.stringify({ request, revision, environmentValue: process.env.FIXTURE_TARGET }) + '\\n');
-  const emit = (event) => process.stdout.write(JSON.stringify({ protocolVersion: 6, ...event }) + '\\n');
+  const emit = (event) => process.stdout.write(JSON.stringify({ protocolVersion: 7, ...event }) + '\\n');
   emit({ type: 'ready', initialization: { environment: { status: 'available' }, capabilities: {
     communication: { status: request.communication ? 'unsupported' : 'disabled' },
     resume: { status: request.resume ? 'unsupported' : 'disabled' },
@@ -141,7 +142,7 @@ lines.once('line', async (line) => {
       ...(process.env.npm_config_store_dir && { npm_config_store_dir: process.env.npm_config_store_dir }),
       PUBLIC_FIXTURE_VALUE: 'explicit-local-value' };
     const agentSubagent = {
-      subagentCommands: [{ key: 'fixture-external', adapter: 'custom', command: process.execPath, entrypoint,
+      subagentCommands: [{ key: 'fixture-external', ...localAdapterBinding,
         env: { FIXTURE_REVISION: 'original' }, envFrom: { FIXTURE_TARGET: 'PUBLIC_FIXTURE_VALUE' }, communication: false },
       { key: 'fixture-builtin', adapter: 'codex' }],
       defaultPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] },
@@ -150,7 +151,7 @@ lines.once('line', async (line) => {
       'agent-explore': {}, 'agent-advisor': { advisorPool: { scope: 'strict', candidates: [{ executor: 'fixture-external' }] } } }, 'joint-workflow', 'project-composition');
     const guideOnly = await prepareSpec(root, env, { 'agent-subagent': agentSubagent }, 'joint-guide-only', 'project-default');
     for (const id of ['J11', 'J17']) {
-      const current = await fixture(root, env, composition, id);
+      const current = await fixture(root, env, composition, id, entrypoint);
       assert.deepEqual(current.request.roles, []);
       assert.deepEqual(await codexAgentFiles(current.workspace), []);
       const state = await action(current, current.request.evaluation.setupActions[0]);
@@ -194,7 +195,8 @@ lines.once('line', async (line) => {
       assert.deepEqual(observed.map(({ revision }) => revision), ['original', 'updated']);
       for (const [index, expected] of [transitioned.instructionsBefore, transitioned.instructionsAfter].entries()) {
         const { request, environmentValue } = observed[index];
-        assert.equal(request.protocolVersion, 6);
+        assert.equal(request.protocolVersion, 7);
+        assert.equal(request.permissionMode, 'default');
         assert.equal(request.prompt, `Instructions:\n${expected}\n\nTask:\n${prompt}`);
         assert.equal(request.execution.model, undefined);
         assert.equal(request.execution.reasoningEffort, undefined);
@@ -210,7 +212,7 @@ lines.once('line', async (line) => {
       checks.push(`${id} saved values keep the original run active; Codex apply updates the next invocation`);
     }
 
-    const j15 = await fixture(root, env, guideOnly, 'J15');
+    const j15 = await fixture(root, env, guideOnly, 'J15', entrypoint);
     assert.deepEqual(j15.request.roles, []);
     assert.deepEqual(await codexAgentFiles(j15.workspace), []);
     const custom = await action(j15, j15.request.evaluation.setupActions[0]);

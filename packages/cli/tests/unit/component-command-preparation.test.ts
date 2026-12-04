@@ -22,7 +22,7 @@ describe('component command preparation', () => {
         schemaVersion: 4, name: 'command-profile', version: '1.0.0', description: 'Command fixture.',
         platforms: ['claude'], skills: './skills',
         marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
-        requires: { aw: { capabilities: ['aw.managed-commands.v2', 'aw.claude.sandbox-exclusions.v1'] } },
+        requires: { aw: { capabilities: ['aw.managed-commands.v3', 'aw.claude.sandbox-exclusions.v1'] } },
         scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } },
         command: { sourceDir: './commands', mode: 'dynamic', refreshKeys: [] },
         extensions: { permissions: [{ name: 'run', allow: [{ argsPrefix: [] }, { argsPrefix: ['check-all'] }],
@@ -43,7 +43,7 @@ describe('component command preparation', () => {
       const prepared = await preparePlatformComponents({ plugin, platform: 'claude', renderScope: 'user', kinds: ['skill'],
         capabilities, config, cwd, commandEnv: isolated.env });
       const commandRecord = normalizeInstalledCommandProducer({
-        schemaVersion: 2, producer: { sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity, pluginName: plugin.manifest.name },
+        schemaVersion: 3, pluginKind: 'host', producer: { sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity, pluginName: plugin.manifest.name },
         pluginVersion: manifest.version, sourceContentDigest: `sha256:${'c'.repeat(64)}`, runtimeConfigPlatforms: [], dynamicRefreshKeys: [],
         routes: { subcommands: active ? [{ name: 'check', runner: 'node', entry: 'check.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' }] : [] },
       });

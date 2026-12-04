@@ -1,3 +1,4 @@
+import type { CommandPluginObservation } from './command-plugins.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import { projectComponentDelivery, isDeliveryNoticeCode } from '../output/component-delivery.js';
 import { projectDeploymentExclusion, projectDeploymentObservation, type PublicDeploymentExclusion,
@@ -52,10 +53,11 @@ export interface TargetAlignment {
 export interface ProviderAssessment {
   readonly key: ProviderKey;
   readonly pluginId: string;
-  readonly target: AgentId;
+  readonly target: AgentId | null;
   readonly physicalScope: Scope;
   readonly expectedVersion?: string;
   readonly deployments: readonly PhysicalUnitPresence[];
+  readonly commandState?: CommandPluginObservation['state'];
   readonly exclusions?: readonly PublicDeploymentExclusion[];
   readonly alignment: TargetAlignment;
 }
@@ -72,7 +74,7 @@ export type DependencyStatusEntry =
 export interface RootTargetStatus {
   readonly pluginId: string;
   readonly requirementScope: Scope;
-  readonly target: AgentId;
+  readonly target: AgentId | null;
   readonly requirementState: BoundRootBinding['state'];
   readonly own: ProviderAssessment | null;
   readonly dependencies: readonly DependencyStatusEntry[];
@@ -115,6 +117,7 @@ export interface StatusSelection {
 
 export interface WorldObservation {
   readonly targets: readonly ScopedObservation[];
+  readonly commandPlugins?: readonly CommandPluginObservation[];
   readonly declarations?: readonly Declaration[];
   readonly declarationsReadable?: boolean;
   readonly enabledTargets?: readonly AgentId[];
@@ -515,11 +518,26 @@ function pathsToProvider(graph: BoundProviderGraph, root: ProviderKey, provider:
   return result;
 }
 
+function assessCommandProvider(node: BoundProviderNode, observation?: CommandPluginObservation): ProviderAssessment {
+  const state = observation?.state ?? 'uninstalled';
+  return { key: node.key, pluginId: node.pluginId, target: null, physicalScope: 'user', commandState: state,
+    expectedVersion: observation?.expectedVersion, deployments: [],
+    alignment: {
+      inputMatch: state === 'outdated' || state === 'configDrifted' ? 'outdated' : state === 'installed' ? 'current' : 'unverifiable',
+      outputHealth: observation?.issue?.code === 'pluginKindConflict' ? 'conflict' : state === 'damaged' ? 'damaged'
+        : state === 'uninstalled' ? 'missing' : observation?.package ? 'intact' : 'missing',
+      activationHealth: 'not-applicable', permissionHealth: 'not-applicable',
+      capabilityOnlyEmpty: false, intentionallyEmpty: false, componentGaps: [],
+      issues: observation?.issue ? [diagnostic({ code: observation.issue.code, message: observation.issue.message }, 'error', { pluginId: node.pluginId, scope: 'user' })] : [],
+    } };
+}
+
 export function evaluateStatus(graph: BoundProviderGraph, world: WorldObservation, selection: StatusSelection = {}): StatusReport {
   const observed = new Map(world.targets.map((target) => [providerKey(target.agent, target.scope, target.pluginId), target]));
   const assessments = new Map<string, ProviderAssessment>();
+  const commandPlugins = new Map(world.commandPlugins?.map((item) => [item.pluginId, item]));
   const allowedScope = (scope: Scope) => !selection.scope || scope === selection.scope;
-  const allowedTarget = (target: AgentId) => !selection.targets || selection.targets.includes(target);
+  const allowedTarget = (target: AgentId | null) => target === null || !selection.targets || selection.targets.includes(target);
   const selectedRoots = (root: BoundRootBinding) => allowedScope(root.requirementScope) && allowedTarget(root.target)
     && matchesStatusPlugin(root.rootPluginId, selection.plugins);
   const requiredProviders = new Set(graph.roots.filter(({ state }) => state === 'required')
@@ -528,6 +546,7 @@ export function evaluateStatus(graph: BoundProviderGraph, world: WorldObservatio
   function assessment(key: ProviderKey, requirementScope: Scope): ProviderAssessment | null {
     const node = graph.providers.get(key);
     if (!node) return null;
+    if (node.kind === 'command') return assessCommandProvider(node, commandPlugins.get(node.pluginId));
     const shared = platformPlacementPolicy(node.target).packageLayout === 'shared-user-package';
     const consumerView = shared && requirementScope !== node.physicalScope
       ? observed.get(providerKey(node.target, requirementScope, node.pluginId)) : undefined;
@@ -574,7 +593,7 @@ export function evaluateStatus(graph: BoundProviderGraph, world: WorldObservatio
   }
 
   function surplusCopies(root: BoundRootBinding, dependencies: readonly DependencyStatusEntry[]): ProviderAssessment[] {
-    if (root.requirementScope !== 'project' || platformPlacementPolicy(root.target).packageLayout === 'shared-user-package') return [];
+    if (root.target === null || root.requirementScope !== 'project' || platformPlacementPolicy(root.target).packageLayout === 'shared-user-package') return [];
     return dependencies.flatMap((edge) => {
       if (edge.kind !== 'bound' || edge.providerScope !== 'user') return [];
       const key = providerKey(root.target, 'project', edge.pluginId);
@@ -599,7 +618,7 @@ export function evaluateStatus(graph: BoundProviderGraph, world: WorldObservatio
     const path = [root.rootPluginId];
     const dependencies = root.ownProvider ? dependenciesOf(root.ownProvider, path, root) : [];
     const observedOwn = root.ownProvider ? assessment(root.ownProvider, root.requirementScope) : null;
-    const own = root.state === 'required' || observedOwn?.deployments.some((unit) => unit.observationStatus !== 'unobserved') ? observedOwn : null;
+    const own = root.state === 'required' || observedOwn?.commandState || observedOwn?.deployments.some((unit) => unit.observationStatus !== 'unobserved') ? observedOwn : null;
     const surplus = surplusCopies(root, dependencies);
     return { root, target: summarizeTarget({ pluginId: root.rootPluginId, target: root.target, requirementScope: root.requirementScope,
       requirementState: root.state, own, dependencies, ...(surplus.length ? { surplusCopies: surplus } : {}) }, root.blockers) };
@@ -608,7 +627,7 @@ export function evaluateStatus(graph: BoundProviderGraph, world: WorldObservatio
   const rootResults = selectedBindings.map(({ target }) => target);
   let selectedTargets = rootResults;
   if (selection.plugins?.length) {
-    const selectionKey = (pluginId: string, target: AgentId, requirementScope: Scope, physicalProvider?: ProviderKey) =>
+    const selectionKey = (pluginId: string, target: AgentId | null, requirementScope: Scope, physicalProvider?: ProviderKey) =>
       JSON.stringify([pluginId, target, requirementScope, physicalProvider]);
     const rows = new Map(rootResults.map((result) => {
       const { pluginId, target, requirementScope, own } = result;
@@ -647,7 +666,7 @@ export function evaluateStatus(graph: BoundProviderGraph, world: WorldObservatio
   const policyError = graph.errors.find(({ code }) => code === 'deploymentPreferencesInvalid' || code === 'deploymentPreferencesUnavailable');
   const rootSummaries = summarizeRoots(rootResults, selectedDeclarations, policyError?.code);
   const enabledTargets = globalTargets.filter(({ root }) => !world.enabledTargets
-    || world.enabledTargets.includes(root.target)).map(({ target }) => target);
+    || root.target === null || world.enabledTargets.includes(root.target)).map(({ target }) => target);
   const globalSummaries = summarizeRoots(enabledTargets, declarations, policyError?.code);
   const knownFailure = graph.complete && globalSummaries.some(({ blockerCodes }) => blockerCodes.includes('localTargetsRequired'))
     || enabledTargets.some(({ requirementState, blockerCodes, own, dependencies, surplusCopies }) => {
@@ -686,10 +705,10 @@ export function evaluateObservedStatus(status: RecoveryStatus, selection: Status
   const graph = status.boundGraph ?? { phase: 'status', roots: [], providers: new Map(), complete: false, errors: [] };
   const declarationsReadable = status.inventory !== null && (status.intent.state === 'valid' || status.intent.state === 'absent');
   const complete = status.coverage.native && status.coverage.portable;
-  return evaluateStatus(graph, { targets: status.scopedObservations ?? [],
+  return evaluateStatus(graph, { targets: status.scopedObservations ?? [], commandPlugins: status.commandPlugins,
     declarations: status.declaredRoots, declarationsReadable: declarationsReadable && status.boundGraph !== undefined,
     complete: status.requirementsObserved ?? complete, enabledTargets: status.selection.agents, requestComplete: status.coverage.requestComplete ?? complete,
-    residue: status.extraObserved.some(({ content, observation, deploymentObservations }) => observation === 'verified'
+    residue: status.commandPlugins?.some(({ package: view, required }) => view && !required) || status.extraObserved.some(({ content, observation, deploymentObservations }) => observation === 'verified'
       || content === 'conflict' || content === 'drifted' || deploymentObservations?.some(({ after }) =>
         after.package === 'present' || after.registration === 'present' || after.nativePackage === 'present'
         || after.antigravityLegacyProjectPackage?.state === 'owned' || after.supplements?.some(({ presence }) => presence === 'present'))) ? 'present'

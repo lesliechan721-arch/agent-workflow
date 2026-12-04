@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -37,19 +38,13 @@ describe('managed command CLI', () => {
   }
   const invoke = (args: string[], extraEnvironment?: NodeJS.ProcessEnv) => invokeCli(['command', ...args], extraEnvironment);
 
-  function installedUserId(receipt: ManagedResult): string {
-    const command = receipt.data.commands[0];
-    if (!command || !('id' in command)) throw new Error('Expected a user command in the receipt.');
-    return command.id;
-  }
-
   async function installPackage({ producer, routes, nativeTools }: {
     producer: ProducerIdentity;
     routes: unknown;
     nativeTools?: ReturnType<typeof nativeToolFixture>['closure'];
   }) {
     return syncManagedCommandPackage({ producer, sourceDirectory: source,
-      record: { schemaVersion: 2, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,
+      record: { schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,
         routes: normalizeCommandRoutes(routes), runtimeConfigPlatforms: [], ...(nativeTools ? { nativeTools } : {}) },
       env: isolated.env });
   }
@@ -143,7 +138,10 @@ describe('managed command CLI', () => {
     ['official/routing', '--unknown', '--'], ['official/routing', '--no-color', '--'], ['official/routing', '--no-progress', '--'], ['official/routing', '-xh', '--'], ['official/route/extra', '--'],
     ['OFFICIAL/routing', '--'], ['official/Routing', '--'], ['official/routing', '--no-fallback=true', '--', 'export'],
     ['official/routing/generic', '--'], ['official/routing/codex/extra', '--'], ['official/routing/', '--'],
-    ['cmdu_12345678-1234-4234-8234-123456789abc', '--no-fallback', '--', 'export'],
+    ['official/routing', '--contract', 'unversioned', '--'], ['official/routing', '--contract=', '--'],
+    ['official/routing', '--revision', 'invalid', '--'], ['official/routing', '--revision=', '--'],
+    ['official/routing', '--contract', '--'], ['official/routing', '--revision', '--'],
+    ['official/routing', '--contract', 'fixture.route.v1', '--contract', 'fixture.route.v2', '--'],
   ].map((args) => ({ args })))('rejects invalid run arguments $args before looking up a package', async ({ args }) => {
     expect(await invoke(['run', ...args])).toMatchObject({ exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: invalidArguments:') });
   });
@@ -154,8 +152,8 @@ describe('managed command CLI', () => {
     const report = path.join(isolated.layout.fixtureCwd, 'runtime.json');
     const runtimeConfigPlatforms = ['codex', 'claude'] as const;
     const record = {
-      schemaVersion: 2 as const, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,
-      runtimeConfigPlatforms: [...runtimeConfigPlatforms], runtimeConfigKeys: ['mode'],
+      schemaVersion: 3 as const, pluginKind: 'host' as const, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,
+      runtimeConfigScope: 'platform' as const, runtimeConfigPlatforms: [...runtimeConfigPlatforms], runtimeConfigKeys: ['mode'],
       routes: normalizeCommandRoutes({ subcommands: [{ name: 'read', runner: 'node', entry: 'entry.mjs', env: { REPORT: report } }] }),
     };
     await fs.writeFile(path.join(source, 'entry.mjs'), `
@@ -168,7 +166,7 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
     await fs.copyFile(new URL('../../authoring/assets/command-runtime-config.mjs', import.meta.url), path.join(source, '.aw', 'command-runtime-config.mjs'));
     for (const platform of runtimeConfigPlatforms) {
       await fs.writeFile(path.join(source, '.aw', 'runtime-config', `${platform}.json`), JSON.stringify({
-        schemaVersion: 1, kind: 'aw-command-runtime-config', producer, pluginVersion: record.pluginVersion,
+        schemaVersion: 1, kind: 'aw-command-runtime-config', scope: 'platform', producer, pluginVersion: record.pluginVersion,
         sourceContentDigest: record.sourceContentDigest, platform, allowedKeys: ['mode'], effectiveValues: { mode: platform },
       }));
     }
@@ -205,7 +203,7 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
     expect(JSON.parse(await fs.readFile(report, 'utf8'))).toMatchObject({
       result: { values: { mode: 'claude' }, platform: 'claude', resourceRoot: installed.resourceRoot,
         installedIdentity: { ...producer, pluginId: selector, platform: 'claude', pluginVersion: record.pluginVersion } },
-      context: { schemaVersion: 1, platform: 'claude', packageId: installed.id, revision: path.basename(installed.resourceRoot) },
+      context: { schemaVersion: 1, scope: 'platform', platform: 'claude', packageId: installed.id, revision: path.basename(installed.resourceRoot) },
     });
     await fs.rm(path.join(installed.resourceRoot, '.aw', 'command-runtime-config.mjs'));
     expect(await invoke(['run', `${selector}/claude`, '--', 'read']))
@@ -214,6 +212,116 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
     await fs.writeFile(path.join(installed.resourceRoot, '.aw-command-producer.json'), '{broken');
     expect(await invoke(['run', selector, '--', 'unknown']))
       .toMatchObject({ exitCode: 1, stdout: '', stderr: expect.stringContaining('aw: commandUnavailable:') });
+  });
+
+  it('runs a standalone command with its common snapshot using a two-part selector', async () => {
+    const producer = await officialProducer('common-config');
+    const selector = 'official/common-config';
+    const report = path.join(isolated.layout.fixtureCwd, 'common.json');
+    const values = { mode: 'shared' };
+    const record = {
+      schemaVersion: 3 as const, pluginKind: 'command' as const, producer, pluginVersion: '1.0.0',
+      sourceContentDigest: `sha256:${'a'.repeat(64)}`, runtimeConfigScope: 'common' as const,
+      runtimeConfigPlatforms: [], runtimeConfigKeys: ['mode'],
+      runtimeConfigCommonDigest: `sha256:${createHash('sha256').update(JSON.stringify(values)).digest('hex')}`,
+      routes: normalizeCommandRoutes({ subcommands: [{ name: 'read', runner: 'node', entry: 'entry.mjs', env: { REPORT: report } }] }),
+    };
+    await fs.writeFile(path.join(source, 'entry.mjs'), [
+      'import fs from "node:fs";',
+      'import { readCommandRuntimeConfig } from "./.aw/command-runtime-config.mjs";',
+      'const result = await readCommandRuntimeConfig({ from: import.meta.url, keys: ["mode"] });',
+      'fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.parse(process.env.AW_COMMAND_RUNTIME_CONFIG) }));',
+    ].join('\n'));
+    const snapshotPath = path.join(source, '.aw', 'runtime-config', 'common.json');
+    await fs.mkdir(path.dirname(snapshotPath), { recursive: true });
+    await fs.copyFile(new URL('../../authoring/assets/command-runtime-config.mjs', import.meta.url), path.join(source, '.aw', 'command-runtime-config.mjs'));
+    await fs.writeFile(snapshotPath, JSON.stringify({
+      schemaVersion: 1, kind: 'aw-command-runtime-config', scope: 'common', platform: null,
+      producer, pluginVersion: record.pluginVersion, sourceContentDigest: record.sourceContentDigest,
+      allowedKeys: ['mode'], effectiveValues: values,
+    }));
+    const installed = await syncManagedCommandPackage({ producer, record, sourceDirectory: source, env: isolated.env });
+    const revision = path.basename(installed.resourceRoot);
+    expect((await invoke(['show', selector, '--json'])).receipt.data.commands[0]).toMatchObject({
+      revision, pluginKind: 'command', runtimeConfigScope: 'common', runtimeConfigPlatforms: [], requiresPlatformContext: false,
+    });
+    expect(await invoke(['run', `${selector}/codex`, '--', 'read'])).toMatchObject({
+      exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: commandPlatformUnexpected:'),
+    });
+    await expect(fs.lstat(report)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await invoke(['run', selector, '--revision', revision, '--', 'read'])).toMatchObject({ exitCode: 0, stdout: '', stderr: '' });
+    expect(JSON.parse(await fs.readFile(report, 'utf8'))).toMatchObject({
+      result: { values, scope: 'common', platform: null, installedIdentity: { ...producer, pluginId: selector, platform: null },
+        resourceRoot: installed.resourceRoot },
+      context: { schemaVersion: 1, scope: 'common', platform: null, packageId: installed.id, revision },
+    });
+  });
+
+  it('discovers matching ready routes and binds both contract and revision before spawn', async () => {
+    const report = path.join(isolated.layout.fixtureCwd, 'contract.json');
+    const routes = await writeRoutingFixture(source, report);
+    const [exportRoute, messageRoute] = routes.subcommands;
+    const contract = { id: 'fixture.adapter.v1', title: 'Example', description: 'Exports data', defaultKey: 'example' };
+    const other = { id: 'fixture.other.v1' };
+    const producer = await officialProducer('contract');
+    const selector = 'official/contract';
+    const live = { ...routes, subcommands: [{ ...exportRoute, contracts: [contract, other] }, messageRoute] };
+    const installed = await installPackage({ producer, routes: live });
+    const orphan = { ...producer, sourceIdentity: `sha256:${'f'.repeat(64)}`, pluginName: 'orphan' };
+    await installPackage({ producer: orphan, routes: live });
+    const damaged = await installPackage({ producer: await officialProducer('damaged'), routes: live });
+    await fs.rm(path.join(damaged.resourceRoot, 'export.mjs'));
+    await installPackage({ producer: await officialProducer('empty'), routes: {} });
+    await installPackage({ producer: await officialProducer('fallback-contract'), routes: {
+      subcommands: [messageRoute], fallback: { ...routes.fallback, contracts: [contract] },
+    } });
+
+    const revision = path.basename(installed.resourceRoot);
+    const filtered = await invoke(['list', '--contract', contract.id, '--json']);
+    expect(filtered).toMatchObject({ exitCode: 0, stderr: '', receipt: {
+      schemaVersion: 2, status: 'success', data: { orphanedPackages: [], packages: [
+        expect.objectContaining({ selector: expect.any(String) }),
+        expect.objectContaining({ selector: expect.any(String) }),
+      ] },
+    } });
+    const { packages } = filtered.receipt.data;
+    expect(packages.map((entry) => entry.selector).sort()).toEqual([selector, 'official/fallback-contract']);
+    expect(packages.find((entry) => entry.selector === selector)).toMatchObject({
+      packageId: installed.id, revision, pluginKind: 'host', runtimeConfigScope: null, requiresPlatformContext: false,
+      subcommands: ['export'], hasFallback: false, contracts: [{ route: { kind: 'subcommand', name: 'export' }, contract }],
+      routes: { subcommands: [{ name: 'export', contracts: [contract, other] }] },
+    });
+    expect(packages.find((entry) => entry.selector === selector)?.routes?.fallback).toBeUndefined();
+    expect(packages.find((entry) => entry.selector === 'official/fallback-contract')).toMatchObject({
+      subcommands: [], hasFallback: true, contracts: [{ route: { kind: 'fallback' }, contract }],
+      routes: { subcommands: [], fallback: { contracts: [contract] } },
+    });
+    const shown = (await invoke(['show', selector, '--json'])).receipt.data.commands[0];
+    expect(shown).toMatchObject({ revision, pluginKind: 'host', runtimeConfigScope: null, subcommands: ['export', 'message'],
+      contracts: [{ route: { kind: 'subcommand', name: 'export' }, contract }, { route: { kind: 'subcommand', name: 'export' }, contract: other }],
+    });
+    expect(await invoke(['list', '--contract', 'INVALID', '--json'])).toMatchObject({
+      exitCode: 2, receipt: { diagnostics: [{ code: 'invalidArguments' }] },
+    });
+
+    const flags = ['--contract', contract.id, '--revision', revision];
+    const run = (...argv: string[]) => invoke(['run', selector, ...argv]);
+    expect(await run(...flags, '--', 'export')).toMatchObject({ exitCode: 0, stdout: '', stderr: '' });
+    expect(JSON.parse(await fs.readFile(report, 'utf8'))).toEqual(['export', 'fixed']);
+    await fs.rm(report);
+    for (const route of ['message', 'unknown']) {
+      expect(await run(...flags, '--', route)).toMatchObject({
+        exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: commandContractMismatch:'),
+      });
+    }
+    const replacement = await installPackage({ producer, routes });
+    expect(await run(...flags, '--', 'export')).toMatchObject({
+      exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: commandRevisionMismatch:'),
+    });
+    expect(await run('--contract', contract.id, '--revision', path.basename(replacement.resourceRoot), '--', 'export')).toMatchObject({
+      exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: commandContractMismatch:'),
+    });
+    await expect(fs.lstat(report)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   // Test Value Gate: a route update can change what an existing host approval runs.
@@ -305,7 +413,7 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
   });
 
   // Test Value Gate: a saved config and an unconfirmed apply must leave the executed route intact.
-  it('switches the executed dynamic route only after confirming config apply, without a platform deployment', async () => {
+  it('switches the executed dynamic route and common snapshot only after confirming config apply', async () => {
     const root = path.join(isolated.layout.fixtureCwd, 'dynamic-catalog');
     const pluginRoot = path.join(root, 'plugins', 'dynamic');
     const commands = path.join(pluginRoot, 'commands');
@@ -324,7 +432,9 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     await createCatalogSnapshotFixture(root, 'dynamic', [], 'Dynamic route fixture\n', (manifest) => {
       manifest.platforms = ['codex'];
       manifest.config = { schemaVersion: 5, fields: { dedicated: { type: 'boolean', default: true } } };
-      manifest.command = normalizePluginCommand({ sourceDir: './commands', mode: 'dynamic', refreshKeys: ['dedicated'] }, manifest);
+      manifest.command = normalizePluginCommand({
+        sourceDir: './commands', mode: 'dynamic', refreshKeys: ['dedicated'], runtimeConfig: { scope: 'common', keys: ['dedicated'] },
+      }, manifest);
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
     });
     expect(await invokeCli(['source', 'add', 'team', '--path', root, '--no-auto-check', '--json'])).toMatchObject({ exitCode: 0 });
@@ -335,6 +445,11 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
       packages: [{ selector, availability: 'ready', subcommands: ['export', 'message'], hasFallback: true }],
     } } });
     await expectRouteDispatch(selector, report);
+    const inspect = async () => (await invoke(['show', selector, '--json'])).receipt.data.commands[0]!;
+    const readSnapshot = (resourceRoot: string) => fs.readFile(path.join(resourceRoot, '.aw/runtime-config/common.json'), 'utf8').then(JSON.parse);
+    let applied = await inspect();
+    expect(applied).toMatchObject({ revision: expect.any(String), pluginKind: 'host', runtimeConfigScope: 'common', requiresPlatformContext: false });
+    expect(await readSnapshot(applied.resourceRoot!)).toMatchObject({ scope: 'common', platform: null, effectiveValues: { dedicated: true } });
 
     const named = { entry: '["export.mjs","fixed"]', argv: ['export', 'fixed'] };
     const fallback = { entry: '["fallback.mjs"]', argv: ['fallback', 'export'] };
@@ -356,64 +471,50 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
       const [from, to] = transition?.message.split('→') ?? [];
       expect(from).toContain(before.entry);
       expect(to).toContain(after.entry);
+      expect((await inspect()).revision).toBe(applied.revision);
+      expect(await readSnapshot(applied.resourceRoot!)).toMatchObject({ effectiveValues: { dedicated: !dedicated } });
       await expectExportInvocation(selector, report, before.argv);
       expect(await invokeCli([...apply, '--yes'])).toMatchObject({ exitCode: 0, receipt: { data: { apply: {
-        commandResults: [{ selector, action: 'updated', subcommands, hasFallback: true }],
+        commandResults: [{ selector, action: 'updated', subcommands, hasFallback: true, invocationSelectors: [selector] }],
       } } } });
+      const next = await inspect();
+      expect(next.revision).not.toBe(applied.revision);
+      expect(await readSnapshot(next.resourceRoot!)).toMatchObject({ scope: 'common', platform: null, effectiveValues: { dedicated } });
+      applied = next;
       await expectExportInvocation(selector, report, after.argv);
     }
   });
 
   // Protects one-object JSON receipts, pre-write argument rejection, and the full public management path.
-  it('validates before writes and requires confirmation for removal', async () => {
-    const invalid = await invoke(['install', source, '--name', 'tool', '--runner', 'shell', '--entry', 'entry.mjs', '--yes', '--json']);
-    expect(invalid.exitCode).toBe(2);
-    expect(invalid.receipt).toMatchObject({ schemaVersion: 2, command: 'command.install', status: 'failed', data: {}, diagnostics: [{ code: 'invalidArguments' }] });
-    await expect(fs.lstat(path.join(isolated.layout.awHomeDir, 'commands'))).rejects.toMatchObject({ code: 'ENOENT' });
-    const installed = await invoke(['install', source, '--name', '工具', '--runner', 'node', '--entry', 'entry.mjs', '--json']);
-    expect(installed.exitCode).toBe(0);
-    expect(installed.stderr).toBe('');
-    expect(installed.stdout.endsWith('\n')).toBe(true);
-    const id = installedUserId(installed.receipt);
-    expect(installed.receipt.data.changes).toEqual([{ kind: 'command', id, action: 'created' }]);
-    expect((await invoke(['list', '--json'])).receipt.data.commands).toEqual([expect.objectContaining({ id })]);
-    expect((await invoke(['show', id, '--json'])).receipt.data.commands[0]).toMatchObject({ id, name: '工具', availability: 'ready', owner: { kind: 'user' } });
-    // Presentation flags belong to management, never to child invocation or forwarded default options.
-    const shown = await invoke(['show', id, '--no-color'], { FORCE_COLOR: '1' });
-    expect(shown.exitCode, shown.stdout + shown.stderr).toBe(0);
-    expect(shown.stdout).toContain(id);
-    expect(shown.stdout).toContain('工具');
-    expect(shown.stdout).not.toContain('\x1b[');
-    const updated = await invoke(['update', id, '--from', source, '--name', 'updated-tool', '--yes', '--json']);
-    expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
-    expect(updated.receipt.data.changes).toEqual([{ kind: 'command', id, action: 'updated' }]);
-    expect((await invoke(['show', id, '--json'])).receipt.data.commands[0]).toMatchObject({ id, name: 'updated-tool' });
-    const refused = await invoke(['remove', id, '--json']);
-    expect(refused.exitCode).toBe(3);
-    expect(refused.receipt).toMatchObject({ status: 'blocked', data: { changes: [], confirmation: { required: true, provided: false } }, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]) });
-    expect((await invoke(['show', id, '--json'])).receipt.data.commands[0]).toMatchObject({ id, availability: 'ready' });
-    const removed = await invoke(['remove', id, '--yes', '--json']);
-    expect(removed.exitCode).toBe(0);
-    expect(removed.receipt.data.commands).toEqual([]);
-    expect(removed.receipt.data.changes).toEqual([{ kind: 'command', id, action: 'removed' }]);
-    expect((await invoke(['list', '--json'])).receipt).toMatchObject({
-      schemaVersion: 2,
-      status: 'success',
-      data: {
-        commands: [],
-        packages: []
-      }
+  it('rejects legacy selectors and management commands without changing the legacy data', async () => {
+    const id = `cmdu_${randomUUID()}`;
+    const root = path.join(isolated.layout.awHomeDir, 'commands', 'users', id);
+    await fs.mkdir(root, { recursive: true });
+    const marker = path.join(root, 'owner.json');
+    const owner = JSON.stringify({ schemaVersion: 1, owner: 'agent-workflows', kind: 'user-command', id });
+    await fs.writeFile(marker, owner);
+    expect(await invoke(['list', '--json'])).toMatchObject({ exitCode: 0, stderr: '', receipt: {
+      schemaVersion: 2, status: 'success', data: { packages: [], orphanedPackages: [] },
+    } });
+    expect((await invoke(['list', '--json'])).receipt.data).toEqual({ packages: [], orphanedPackages: [] });
+    const shown = await invoke(['show', id, '--json']);
+    expect(shown).toMatchObject({ exitCode: 2, receipt: { diagnostics: [{ code: 'invalidArguments' }] } });
+    expect(await invoke(['run', id, '--'])).toMatchObject({
+      exitCode: 2, stdout: '', stderr: expect.stringContaining('aw: invalidArguments:'),
     });
-    const missing = await invoke(['show', id, '--json']);
-    expect(missing.exitCode).toBe(3);
-    expect(missing.receipt.diagnostics[0]!.code).toBe('commandNotFound');
+    for (const args of [['install', source], ['update', id], ['remove', id]]) {
+      expect((await invoke([...args, '--json'])).exitCode).toBe(2);
+    }
+    expect(await fs.readFile(marker, 'utf8')).toBe(owner);
   });
 
   // Protects child argv/exit/environment through the real CLI bridge, without invoking any model or native host.
   it('requires the literal separator and forwards every following argument to a real short Node child', async () => {
     const report = path.join(isolated.layout.fixtureCwd, 'report.json');
-    const installed = await invoke(['install', source, '--name', 'tool', '--runner', 'node', '--entry', 'entry.mjs', '--args-json', '[""]', '--env-json', JSON.stringify({ REPORT: report }), '--env-from-json', '{"COPY":"INPUT"}', '--cwd', 'resource', '--yes', '--json']);
-    const id = installedUserId(installed.receipt);
+    await installPackage({ producer: await officialProducer('tool'), routes: {
+      fallback: { runner: 'node', entry: 'entry.mjs', args: [''], env: { REPORT: report }, envFrom: { COPY: 'INPUT' }, cwd: 'resource' },
+    } });
+    const id = 'official/tool';
     const invalid = await invoke(['run', id]);
     expect(invalid.exitCode).toBe(2);
     expect(invalid.stdout).toBe('');
@@ -435,25 +536,6 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(observed).toMatchObject({ args: ['', '--json', '-h', '--no-color', '--no-progress', '', '换行\n参数'], cwd: (await resolveManagedCommand(id, isolated.env)).resourceRoot, source: '', worker: 'preserved', host: { schemaVersion: 1, nodeExecutable: process.execPath, awHome: await fs.realpath(isolated.layout.awHomeDir) } });
     expect(observed.author).toBeUndefined();
     expect(observed.runtimeConfig).toBeUndefined();
-  });
-
-  // Protects producer lifecycle ownership and visible unavailability instead of silently accepting damaged definitions.
-  it('reports damaged user definitions as partial and keeps plugin IDs outside manual mutation', async () => {
-    const installed = await invoke(['install', source, '--name', 'tool', '--runner', 'node', '--entry', 'entry.mjs', '--yes', '--json']);
-    const id = installedUserId(installed.receipt);
-    await fs.writeFile(path.join(isolated.layout.awHomeDir, 'commands', 'users', id, 'definition.json'), '{broken');
-    const listed = await invoke(['list', '--json']);
-    expect(listed.exitCode).toBe(4);
-    expect(listed.receipt).toMatchObject({
-      schemaVersion: 2,
-      status: 'partial',
-      data: { commands: [{ id, availability: 'unavailable' }] }
-    });
-    const pluginId = 'official/routing';
-    const refused = await invoke(['remove', pluginId, '--yes', '--json']);
-    expect(refused.exitCode).toBe(3);
-    expect(refused.receipt.diagnostics[0]!.code).toBe('commandOwnerMismatch');
-    expect((await invoke(['remove', id, '--force', '--yes', '--json'])).exitCode).toBe(0);
   });
 
   // Protects the public offline recovery selector after a project or source is no longer available.
@@ -485,8 +567,8 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
   // Protects the distributed CLI boundary: stdin/stdout/stderr bytes belong to the target.
   it('passes binary stdio through the built CLI without a receipt or progress envelope', async () => {
     await fs.writeFile(path.join(source, 'stdio.mjs'), 'const chunks=[]; for await (const chunk of process.stdin) chunks.push(chunk); process.stdout.write(Buffer.concat(chunks)); process.stderr.write(Buffer.from([101,114,114,0,255])); process.exitCode=19;\n');
-    const installed = await invoke(['install', source, '--name', 'stdio', '--runner', 'node', '--entry', 'stdio.mjs', '--yes', '--json']);
-    const child = spawn(process.execPath, [fileURLToPath(new URL('../../dist/index.js', import.meta.url)), 'command', 'run', installedUserId(installed.receipt), '--'], { cwd: isolated.layout.fixtureCwd, env: isolated.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    await installPackage({ producer: await officialProducer('stdio'), routes: { fallback: { runner: 'node', entry: 'stdio.mjs' } } });
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../../dist/index.js', import.meta.url)), 'command', 'run', 'official/stdio', '--'], { cwd: isolated.layout.fixtureCwd, env: isolated.env, stdio: ['pipe', 'pipe', 'pipe'] });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
@@ -503,8 +585,10 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
   it.skipIf(process.platform === 'win32')('forwards SIGTERM and exits with the same child signal', async () => {
     const marker = path.join(isolated.layout.fixtureCwd, 'forwarded');
     await fs.writeFile(path.join(source, 'signal.mjs'), 'import fs from "node:fs"; process.once("SIGTERM",()=>{fs.writeFileSync(process.env.SIGNAL_MARKER,"forwarded"); process.kill(process.pid,"SIGTERM");}); const expiry=setTimeout(()=>process.exit(98),5000); process.stdout.write("ready\\n");\n');
-    const installed = await invoke(['install', source, '--name', 'signal', '--runner', 'node', '--entry', 'signal.mjs', '--env-json', JSON.stringify({ SIGNAL_MARKER: marker }), '--yes', '--json']);
-    const child = spawn(process.execPath, [fileURLToPath(new URL('../../dist/index.js', import.meta.url)), 'command', 'run', installedUserId(installed.receipt), '--'], { cwd: isolated.layout.fixtureCwd, env: isolated.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    await installPackage({ producer: await officialProducer('signal'), routes: {
+      fallback: { runner: 'node', entry: 'signal.mjs', env: { SIGNAL_MARKER: marker } },
+    } });
+    const child = spawn(process.execPath, [fileURLToPath(new URL('../../dist/index.js', import.meta.url)), 'command', 'run', 'official/signal', '--'], { cwd: isolated.layout.fixtureCwd, env: isolated.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     let errors = '';
     const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => { child.once('error', reject); child.once('close', (code, signal) => resolve({ code, signal })); });

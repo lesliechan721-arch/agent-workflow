@@ -203,7 +203,7 @@ describe('Native project activation and user configuration', () => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
     const events = (await fs.readFile(f.trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
     expect(events).toEqual([expect.objectContaining({
-      target: { platform: 'claude', scope: 'project', projectRoot: f.cwd },
+      target: { kind: 'host', platform: 'claude', scope: 'project', projectRoot: f.cwd },
       config: { values: { mode: 'native-next' } },
     })]);
     const published = await fs.readFile(f.skill);
@@ -243,7 +243,7 @@ describe('Native project activation and user configuration', () => {
     expect(await fs.readFile(f.native.installedPath)).toEqual(before.native);
     expect(await fs.readFile(f.skill)).toEqual(before.skill);
     const failedEvents = (await fs.readFile(f.trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(failedEvents).toEqual([expect.objectContaining({ target: { platform, scope: 'user' } })]);
+    expect(failedEvents).toEqual([expect.objectContaining({ target: { kind: 'host', platform, scope: 'user' } })]);
     expect(blocked.targetResults).toContainEqual(expect.objectContaining({ agent: platform, scope: 'user', execution: 'failed',
       blockers: expect.arrayContaining([expect.objectContaining({ code: 'preApplyFailed' })]),
       backend: expect.objectContaining({ targetResults: expect.arrayContaining([expect.objectContaining({
@@ -258,7 +258,7 @@ describe('Native project activation and user configuration', () => {
     const retried = await runRecovery('sync', ['team/demo'], { ...options, targets: [platform] }, f.native.runtime());
     expect(retried.ok, JSON.stringify(retried)).toBe(platform === 'claude');
     const events = (await fs.readFile(f.trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(events).toEqual([expect.objectContaining({ target: { platform, scope: 'user' } })]);
+    expect(events).toEqual([expect.objectContaining({ target: { kind: 'host', platform, scope: 'user' } })]);
     if (platform === 'codex') {
       const user = await readCodexConfigFile(f.native.installedPath);
       expect(Object.values(user.snapshot.plugins).some((plugin) => plugin.enabled)).toBe(true);

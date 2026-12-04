@@ -37,9 +37,10 @@ aw plugin install agent-subagent --scope user
     - `common` 层允许为外部执行器锁定模型与强度，`native` 仅占位；需精确锁某宿主原生模型或强度时在对应平台层配置。
   - `native`（可选，仅按平台配置，`platformOnly: true`）：原生模型策略对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，支持精确模型 ID 与 `*` 通配的三态 `routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers` 档位画像、`efforts`、`defaultEffort`、`default` 与专长说明；Antigravity 平台默认预置 `claude-*`（`explicit-only`）与 `gemini-pro-orchestrator*`（`disabled`）。
 - **外部执行器注册表（`subagentCommands[]`）**：
-  - 内建 `codex`、`claude-code`、`antigravity` 及自定义 `custom`、`custom-managed` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（`auto` | `explicit-only`）、`modelsPolicy`（`merge` | `override`）、`models[]`（同 `modelCatalogRule` 规则合同，支持通配与三态 `routingScope`）、`communication`、`resume`、`permissionMode` 等。
+  - 内建 `codex`、`claude-code`、`antigravity` 及已安装的 `plugin` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（`auto` | `explicit-only`）、`modelsPolicy`（`merge` | `override`）、`models[]`（同 `modelCatalogRule` 规则合同，支持通配与三态 `routingScope`）、`communication`、`resume`、`permissionMode` 等。
+  - 在配置界面选择已安装的 Adapter v7 插件子命令即可填充绑定。例如安装 `official/subagent-acp` 后选择 `grok`。可通过本地开发 Catalog 分发自己的独立命令插件。
 - **外部执行器懒加载定向自省（`inspect`）**：
-  - 绝不为 `prefer` 池预先扫描池外执行器；仅对进入本轮范围且省略模型/强度或含家族通配的外部执行器去重后定向并发查询（单次最多 16 个不同 key，支持 `inspect --all`、多 `--executor` 与 `--include-explicit`；自动输出 `[tier_efforts]` 或 Antigravity 聚合家族 `[tier_variants]`；原生模型直接依赖宿主原生枚举与静态 `native` 规则）。
+  - 绝不为 `prefer` 池预先扫描池外执行器；仅对进入本轮范围且省略模型/强度或含家族通配的外部执行器去重后定向并发查询（单次最多 16 个不同 key，支持 `inspect --all`、多 `--executor` 与 `--include-explicit`；自动输出 `[tier_efforts]` 或 Antigravity 聚合家族 `[tier_variants]`；配置期原生建议结合宿主模型探针与静态 `native` 规则）。
 - **跨插件配置与片段共享**：导出候选池 schema 定义、摘要模板及运行时 `candidate-pool` 片段提供方，供 `agent-explore`、`agent-advisor`、`dev-workflow` 等下游插件直接复用，无需各插件复制渲染脚本。
 - **运行留存**：运行记录存于 `~/.aw-subagent`，保留期由 `subagentRetentionHours` 控制（默认 24 小时，`0` 表示永不过期）。
 

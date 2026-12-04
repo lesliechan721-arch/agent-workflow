@@ -75,7 +75,7 @@ describe('scoped Native recovery receipt', () => {
     await fs.outputFile(path.join(pluginRoot, 'tools', 'run.mjs'), 'process.exit(0);\n');
     await fs.outputJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'), {
       schemaVersion: 4, name: pluginName, version: '1.0.0', description: 'Package receipt fixture.',
-      platforms: ['codex', 'claude'], requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+      platforms: ['codex', 'claude'], requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
       marketplace: { category: 'test', strict: true,
         policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
       command: { sourceDir: './tools', platforms, mode: 'static',

@@ -1,3 +1,4 @@
+import { runPreApplyScript } from './plugin-scripts.js';
 import { catalogGenerationErrorCode } from './catalog-generation-error.js';
 import { CatalogPluginNotFoundError } from './multi-source-catalog.js';
 import { resolveWorkContext } from '../intent/work-context.js';
@@ -509,7 +510,7 @@ function configApplyPackageHook(
   return { targets, evidence: entries.map(({ evidence }) => evidence),
     blocked: (pluginId, _scope, code, packageId) => selected(pluginId, packageId).map(({ target, candidate, evidence }) =>
       configPackageResult(target, [evidence.blocker ?? { code, message: 'The command package refresh did not complete.' }], candidate)),
-    execute: async (pluginId, _scope, token, packageId) => {
+    execute: async (pluginId, _scope, token, packageId, preApplyConfirmed) => {
       const results: CommandProducerResult[] = [];
       for (const { target, plugin, candidate, evidence } of selected(pluginId, packageId)) {
         if (evidence.keepRevision) {
@@ -538,12 +539,28 @@ function configApplyPackageHook(
           if (canonicalizeIdentityValue(evidence.review) !== canonicalizeIdentityValue(await inspectConfigCommandPackageReview(options, target, candidate))) {
             throw new ManagedCommandError('operationReviewStale', 'Permissions affecting the reviewed routes changed. Prepare a new Review.');
           }
+          if (evidence.preApply) {
+            if (preApplyConfirmed !== true) {
+              throw new ManagedCommandError('confirmationRequired', 'Confirm the User command plugin preApply script before applying configuration.');
+            }
+            await runPreApplyScript({ plugin, target: { kind: 'command', scope: 'user' }, cwd: options.cwd,
+              context: { env, interruption: options.rebuildRuntime?.interruption }, referencePlugins,
+              scriptTimeoutMs: options.rebuildRuntime?.scriptTimeoutMs,
+              onScriptExecuted: () => {
+                advanceAwHomeMutationEpoch(token);
+                options.rebuildRuntime?.nativeObservationBatch?.invalidateAll();
+                options.rebuildRuntime?.catalogReadScope?.invalidateBundleReads();
+              } });
+          }
           const published = await publishPreparedManagedCommandPackage({ plugin, candidate, cwd: options.cwd, env, referencePlugins });
           advanceAwHomeMutationEpoch(token);
           results.push(configPackageResult(target, [], candidate, published));
         } catch (error) {
-          if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal) || readSafeOperationError(error)) throw error;
-          results.push(configPackageResult(target, [managedCommandDiagnostic(error)], candidate));
+          if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal)) throw error;
+          const diagnostic = readSafeOperationError(error);
+          if (diagnostic && !evidence.preApply) throw error;
+          results.push(configPackageResult(target, [diagnostic ? { code: diagnostic.code, message: diagnostic.safeMessage }
+            : managedCommandDiagnostic(error)], candidate));
         }
       }
       return results;
@@ -626,10 +643,12 @@ export async function preparePluginConfigApply(
   let selectedPackages = commands.packages.filter((target) => {
     if (options.applyCommandPackages && !options.applyCommandPackages.includes(target.packageId)) return false;
     const plugin = plugins.find((entry) => entry.manifest.name === target.producer.pluginName);
-    const platforms = plugin?.manifest.command?.platforms ?? target.runtimeConfigPlatforms;
-    if (options.platform) return options.platform !== 'generic' && platforms.includes(options.platform) && target.runtimeConfigKeys.length > 0;
+    const command = plugin?.manifest.command;
+    const platforms = command?.platforms ?? target.runtimeConfigPlatforms;
+    if (options.platform) return options.platform !== 'generic' && command?.runtimeConfig?.scope !== 'common'
+      && platforms.includes(options.platform) && target.runtimeConfigKeys.length > 0;
     return (target.refreshKeys.length > 0 || target.runtimeConfigKeys.length > 0)
-      && (!options.targets || platforms.some((platform) => options.targets!.includes(platform)));
+      && (!options.targets || plugin?.manifest.kind === 'command' || platforms.some((platform) => options.targets!.includes(platform)));
   });
   if (options.mutation && options.applyCommandPackages === undefined) {
     const { selection: { applyCommandPackages } } = await projectConfigMutation(options, options.mutation);
@@ -678,7 +697,7 @@ export async function preparePluginConfigApply(
     }));
     for (const { target, candidate } of entries) {
       for (const platform of candidate?.runtimeConfigEvidence.keys() ?? []) {
-        profiles.push({ pluginName: target.producer.pluginName, scope: 'user', platform });
+        profiles.push({ pluginName: target.producer.pluginName, scope: 'user', platform: platform ?? undefined });
       }
       if (candidate?.routeConfigEvidence) profiles.push({ pluginName: target.producer.pluginName, scope: 'user' });
     }
@@ -1041,7 +1060,7 @@ async function withConfigMutationSelection<T>(options: ApplyPluginConfigWriteOpt
         return await consume(selection, async () => {
           const results: CommandProducerResult[] = [];
           for (const target of hook.targets) {
-            results.push(...await hook.execute(target.pluginId, target.scope, options.awHomeMutationToken!, target.packageId));
+            results.push(...await hook.execute(target.pluginId, target.scope, options.awHomeMutationToken!, target.packageId, applyOptions.preApplyConfirmed));
           }
           return { state: results.every((result) => result.state === 'completed') ? 'succeeded' : 'partial',
             targetResults: [], commandResults: results };

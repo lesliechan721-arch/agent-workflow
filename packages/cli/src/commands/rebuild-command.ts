@@ -264,7 +264,7 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
     targets: Array<{ pluginId: string; scope: Scope; packageId: string; keepRevision?: boolean; platforms: PlatformName[]; dependencies: string[];
       blocker?: { code: string; message: string } }>;
     evidence: unknown;
-    execute(pluginId: string, scope: Scope, token: AwHomeMutationToken, packageId?: string): Promise<CommandProducerResult[]>;
+    execute(pluginId: string, scope: Scope, token: AwHomeMutationToken, packageId?: string, preApplyConfirmed?: boolean): Promise<CommandProducerResult[]>;
     blocked(pluginId: string, scope: Scope, code: string, packageId?: string): CommandProducerResult[];
   };
   executionInput?: NativeExecutionInput;
@@ -509,6 +509,7 @@ function createSyntheticPlugin(pluginName: string, env: NodeJS.ProcessEnv): Plug
     manifestPath: path.join(rootDir, '.agents-plugin', 'plugin.json'),
     manifest: {
       schemaVersion: 4,
+      kind: 'host',
       name: pluginName,
       version: '0.0.0',
       description: 'Cleanup-only target for a plugin missing from the current catalog.',

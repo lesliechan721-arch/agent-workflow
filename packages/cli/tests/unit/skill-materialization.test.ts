@@ -82,7 +82,7 @@ describe('Skill materialization', () => {
     const manifest: PluginManifestSource = {
       schemaVersion: 4, name: 'review-commands', version: '0.1.0',
       description: 'Review command candidate fixture.', platforms: ['codex'],
-      requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+      requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
       marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
       ...(skillMode === 'static' ? { skills: './skills' } : { artifacts: { configKeys: [] } }),
       ...(skillMode === 'dynamic' || commandMode === 'dynamic' ? {
@@ -146,7 +146,7 @@ describe('Skill materialization', () => {
       const manifest: PluginManifestSource = {
         schemaVersion: 4, name: 'unavailable-review', version: '0.1.0',
         description: 'Unavailable command fixture.', platforms: ['codex', 'claude'], skills: './skills',
-        requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+        requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
         marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
         ...(scenario !== 'undeclared' ? {
           command: { sourceDir: './tools', platforms: [scenario === 'other-platform' ? 'claude' : 'codex'],
@@ -189,7 +189,7 @@ describe('Skill materialization', () => {
           );
         } else {
           await expect(result).rejects.toThrow(scenario === 'missing-capability'
-            ? 'require aw.managed-commands.v2' : 'codex is outside command.platforms');
+            ? 'require aw.managed-commands.v3' : 'codex is outside command.platforms');
         }
         expect(await fs.pathExists(path.join(env.AW_HOME!, 'commands'))).toBe(false);
       } finally {

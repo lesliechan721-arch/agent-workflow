@@ -420,7 +420,7 @@ async function loadCatalogView(options: { context: CliExecutionContext; cliVersi
       pluginSummaries: (await Promise.all(catalog.sources.flatMap((item) => item.resolution
         ? item.resolution.manifest.entries.map(async (entry): Promise<StatusV8PluginSummary> => {
           const support = checkAwCapabilitySupport(entry.requires.aw.capabilities ?? [], IMPLEMENTED_AW_CAPABILITIES);
-          const metadata: StatusV8PluginSummary = { pluginName: entry.name,
+          const metadata: StatusV8PluginSummary = { pluginName: entry.name, kind: entry.kind,
             pluginId: formatPluginId({ sourceId: item.sourceId, pluginName: entry.name }),
             displayName: entry.interface?.displayName ?? entry.name, description: entry.description, version: entry.version };
           // Future definitions may use a schema this CLI cannot parse. The source
@@ -430,7 +430,11 @@ async function loadCatalogView(options: { context: CliExecutionContext; cliVersi
             const manifest = await readPluginManifest(path.join(item.resolution!.rootDir, 'plugins', entry.name), { mode: 'bundle' });
             options.signal.throwIfAborted();
             const platforms = [...resolveSupportedPlatforms(manifest.manifest)];
-            return { ...metadata, platforms, supportedTargets: Object.fromEntries(platforms.filter((platform) => platform !== 'generic')
+            const routes = manifest.manifest.command?.mode === 'static' ? manifest.manifest.command.routes : undefined;
+            return { ...metadata, ...(routes ? { commandRoutes: [
+              ...routes.subcommands.map(({ name, contracts }) => ({ name, contracts: contracts?.map(({ id }) => id) ?? [] })),
+              ...(routes.fallback ? [{ name: 'fallback', contracts: routes.fallback.contracts?.map(({ id }) => id) ?? [] }] : []),
+            ] } : {}), platforms, supportedTargets: Object.fromEntries(platforms.filter((platform) => platform !== 'generic')
               .map((platform) => [platform, ['user', 'project']])),
               configFieldCount: new Set(manifest.manifest.config ? [undefined, ...PLATFORM_TARGETS]
                 .flatMap((platform) => Object.keys(selectPluginConfigProfile(manifest.manifest.config!, platform).fields)) : []).size,
@@ -2450,7 +2454,8 @@ export function createTuiControllerDependencies(
       const packageInfo = await readCliPackageInfo();
       signal.throwIfAborted();
       const pinned = sessionCatalogOperationContext;
-      const plan = await prepareRecovery(request.command ?? 'sync', request.selectors, {
+      const plan = await prepareRecovery(request.commandOutputsOnly ? 'uninstall' : request.command ?? 'sync', request.selectors, {
+        commandOutputsOnly: request.commandOutputsOnly,
         signal,
         scope: request.scope, cwd: context.cwd, env: context.env,
         cliVersion: packageInfo.version,
@@ -2673,7 +2678,8 @@ export function createTuiControllerDependencies(
           const userStore = stores.user;
           const preferences = await observePreferences({ scope: 'user', cwd: context.cwd, env: context.env });
           const configurableLayers = resolveConfigurableLayers(pluginId, plugin.manifest, preferences);
-          const residualLayers = classifyResidualConfigLayers(userStore, configurableLayers).map(({ layer }) => {
+          const residualLayers = classifyResidualConfigLayers(userStore, configurableLayers)
+            .filter(({ layer }) => plugin.manifest.kind !== 'command' || layer === 'common').map(({ layer }) => {
             const fields = selectPluginConfigProfile(plugin.manifest.config!, layer === 'common' ? undefined : layer).fields;
             const stored = layer === 'common' ? userStore.common : userStore.platforms?.[layer];
             return { profile: layer, keys: Object.keys(stored ?? {}).sort().map((key) => {

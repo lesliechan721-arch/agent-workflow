@@ -211,7 +211,7 @@ SessionHost 持有最多 20 条安全内存记录并跨会话重载复用，记�
 | 状态、诊断、操作记录和报告 | `plugin status`、安全诊断 | 问题详情、更多操作或帮助 → 操作记录 → 详情、报告预览与显式保存；见[诊断与脱敏](#诊断与脱敏)。 |
 | 安装前脚本超时 | `--script-timeout` | 会运行脚本的单插件、批量或 apply 操作汇总 → 高级选项；改值重新准备，执行只用确认值，见 [preApply](lifecycle.md#preapply)。 |
 | 受限 ownership 修复 | `plugin remove --only outputs --force` | 单目标受限清理检查 → 新确认；见[受限 force cleanup](lifecycle.md#受限-force-cleanup)。 |
-| 插件托管命令及包变化 | 插件写入、`config … --apply` | 设置编辑保留 custom-managed 分支；见[确认与结果](#确认与结果)。 |
+| 独立命令插件（`kind: "command"`）与托管命令包变化 | `plugin install/sync/remove`、`config … --apply` | 列表/详情展示 `Command` 徽章，安装/移除跳过平台与 scope 选择（固定 User，零 target 可操作），配置仅展示 `common` 层；`agent-subagent` 通过对象复合建议自动发现已装插件执行器并绑定为 `adapter: "plugin"` 实例；见[确认与结果](#确认与结果)。 |
 
 ### 明确保留的 CLI 范围
 
@@ -222,7 +222,7 @@ SessionHost 持有最多 20 条安全内存记录并跨会话重载复用，记�
 | `dev review inspect` 和 `dev review prepare` | 作者审核工具，由 CLI 和 Review Skill 编排；不复用 TUI 安装的准备、确认或进度流程。 |
 | `dev plugin create/validate/test/build/requirements` 和 `dev skill create` | 单插件作者工作区由开发技能调用 CLI。 |
 | Catalog Workspace、开发来源、Catalog 发布、单插件作者流程和 CLI npm 发布 | 作者及发布流程继续由开发技能和 CLI 承担。 |
-| `command install/update/remove/list/show/run` 与 `command package sync/remove` | 工具目录托管、透明进程调用和独立包维护通过 CLI 提供；插件安装及 apply 中的命令变化仍在现有 Review、Progress、Result 展示。 |
+| `command list/show/run` 与 `command package sync/remove` | 契约发现、透明进程调用（含 `--contract`/`--revision` 防 TOCTOU）和独立包维护通过 CLI 提供；独立命令插件及宿主伴生包的安装/移除/apply 变化仍在现有 Review、Progress、Result 展示。 |
 | 自描述和任意文件维护 | TUI 不复制机器输出或任意文件操作接口。 |
 
 ## 实现与验证入口

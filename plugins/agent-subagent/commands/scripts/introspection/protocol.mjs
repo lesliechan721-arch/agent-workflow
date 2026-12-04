@@ -1,4 +1,4 @@
-import { ADAPTER_PROTOCOL_VERSION, absolutePath, code, fail, fields, identifier, object, text } from '../runtime/contracts.mjs';
+import { ADAPTER_PROTOCOL_VERSION, absolutePath, code, fail, fields, identifier, object, text, validAdapterOptions } from '../runtime/contracts.mjs';
 
 export const INTROSPECTION_MAX_BYTES = 1024 * 1024;
 export const validEfforts = (value) => Array.isArray(value) && value.length <= 128 && value.every(identifier)
@@ -6,11 +6,12 @@ export const validEfforts = (value) => Array.isArray(value) && value.length <= 1
 export const boundedText = (value, maximum) => typeof value === 'string' && value.isWellFormed() && [...value].length <= maximum;
 
 export function validateIntrospectionRequest(frame) {
-  if (!fields(frame, ['protocolVersion', 'type', 'executor', 'workspace', 'args', 'codex']) ||
+  if (!fields(frame, ['protocolVersion', 'type', 'executor', 'workspace', 'args', 'codex', 'options']) ||
       frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || frame.type !== 'introspect' ||
       !identifier(frame.executor) || !absolutePath(frame.workspace) ||
+      Object.hasOwn(frame, 'options') && (!validAdapterOptions(frame.options) || Object.hasOwn(frame, 'codex')) ||
       !Array.isArray(frame.args) || frame.args.some((arg) => !text(arg))) {
-    fail('protocolInvalid', 'Use an Adapter v6 introspect frame with an executor, workspace, and args.');
+    fail('protocolInvalid', 'Use an Adapter v7 introspect frame with an executor, workspace, and args.');
   }
   if (Object.hasOwn(frame, 'codex')) {
     const codex = frame.codex;

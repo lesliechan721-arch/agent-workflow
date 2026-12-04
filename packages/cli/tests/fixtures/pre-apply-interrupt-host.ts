@@ -47,8 +47,7 @@ async function main(): Promise<void> {
   } : undefined;
   await runPreApplyScript({
     plugin,
-    platform: 'codex',
-    scope: 'user',
+    target: { kind: 'host', platform: 'codex', scope: 'user' },
     cwd: pluginRoot,
     context: {
       env: {

@@ -6,9 +6,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   assertManagedCommandPlatform, assertPluginManifestStructure, deriveAwCapabilitiesFromManifest, getAwCapabilityRegistry,
-  getCommandPackageId, getManagedCommandArtifactTargets, isUserCommandId,
+  getCommandPackageId, getCommandPackageInjectedReaders, getManagedCommandArtifactTargets,
   normalizeCommandInvocationSelector, normalizeCommandLaunch, normalizeCommandRoutesArtifact, normalizeCommandSelector,
-  normalizeInstalledCommandProducer, normalizeUserCommandDefinition,
+  normalizeInstalledCommandProducer,
   parseCommandInvocationSelector, parseManagedCommandPlaceholders, replaceManagedCommandPlaceholders, resolveInvocationPolicy,
   validateCommandEntryFiles, validateCommandEnvironment, validatePluginManifest, validateSourcePluginManifest,
   type ProducerIdentity,
@@ -21,7 +21,7 @@ const staticCommand = { sourceDir: './tools', mode: 'static', routes: {} };
 const dynamicCommand = { sourceDir: './tools', mode: 'dynamic', refreshKeys: [] };
 const scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
 const launch = { runner: 'node', entry: 'bin/check.mjs' };
-const userCommandId = 'cmdu_4ba70354-0867-4ecb-a927-120c1933f514';
+const adapterContract = { id: 'aw.subagent-adapter.v7', title: 'ACP', description: 'Adapter', defaultKey: 'acp-1' };
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     schemaVersion: 4, name: 'example-plugin', version: '1.0.0', description: 'Test',
@@ -31,6 +31,136 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
 }
 
 describe('shared plugin command author contract', () => {
+  it('normalizes a standalone command with a common runtime snapshot and public route contracts', () => {
+    const input = manifest({
+      kind: 'command',
+      config: { schemaVersion: 5, fields: { mode: { type: 'string' } } },
+      command: {
+        ...staticCommand,
+        runtimeConfig: { keys: ['mode'] },
+        routes: { subcommands: [{ name: 'acp', ...launch, contracts: [adapterContract] }] },
+      },
+    });
+    const normalized = validatePluginManifest('/plugin', input);
+    expect(normalized.kind).toBe('command');
+    expect(normalized.command).toMatchObject({
+      platforms: [],
+      runtimeConfig: { scope: 'common', keys: ['mode'] },
+      routes: { subcommands: [{ name: 'acp', contracts: [adapterContract] }] },
+    });
+    expect(deriveAwCapabilitiesFromManifest(normalized)).toEqual([
+      'aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-config.v2',
+      'aw.plugin-config.v3', 'aw.plugin-config.v4', 'aw.plugin-config.v5', 'aw.plugin-manifest.v4',
+    ]);
+    expect(getCommandPackageInjectedReaders(normalized)).toEqual({
+      sourceDir: 'tools', paths: ['.aw/command-runtime-config.mjs'],
+    });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['command', { command: undefined }],
+    ['/platforms', { platforms: [] }],
+    ['/command/platforms', { command: { ...staticCommand, platforms: ['claude'] } }],
+    ['/skills', { skills: './skills' }],
+    ['/mcpServers', { mcpServers: './.mcp.json' }],
+    ['/extensions', { extensions: {} }],
+    ['/artifacts', { artifacts: { configKeys: [] } }],
+    ['/fragmentProviders', { fragmentProviders: {} }],
+    ['/fragments', { fragments: {} }],
+    ['/config/platforms', { config: { schemaVersion: 5, fields: {}, platforms: {} } }],
+    ['config.fields.mode.platformOnly', { config: {
+      schemaVersion: 5, fields: { mode: { type: 'string', platformOnly: true } },
+    } }],
+    ['config.fields.settings.properties.mode.platformOnly', { config: {
+      schemaVersion: 5, fields: { settings: { type: 'object', properties: { mode: { type: 'string', platformOnly: true } } } },
+    } }],
+    ['/config/platformOnly', { config: { schemaVersion: 5, fields: {}, platformOnly: true } }],
+    ['/command/runtimeConfig/scope', { command: { ...staticCommand, runtimeConfig: { scope: 'platform', keys: ['mode'] } } }],
+    ['/buildConfig/skillRuntimeFiles', { buildConfig: { skillRuntimeFiles: [] } }],
+    ['/buildConfig/generatedSkillRuntimeFiles', { buildConfig: { generatedSkillRuntimeFiles: [] } }],
+    ['/scripts/fragments', { scripts: { fragments: {} } }],
+    ['scripts.artifacts.render', { scripts }],
+    ['nativeTools.consumers[0].kind', { nativeTools: {
+      definitions: [{ key: 'job', protocol: 'aw.windows-job.v1' }],
+      consumers: [{ kind: 'plugin-test', key: 'node', tools: [{ key: 'job', platforms: ['win32'], policy: 'required' }] }],
+    } }],
+  ])('reports the exact invalid field %s on standalone commands', (field, overrides) => {
+    expect(() => validatePluginManifest('/plugin', manifest({
+      kind: 'command', command: staticCommand, ...overrides,
+    }))).toThrow(field);
+  });
+
+  it('uses two selector segments for a host command with common snapshots', () => {
+    const config = { schemaVersion: 5, fields: {
+      mode: { type: 'string' },
+      perPlatform: { type: 'string', platformOnly: true },
+      secret: { type: 'string', sensitive: true },
+    }, platforms: {
+      claude: { fields: { mode: { type: 'string', sensitive: true } } },
+    } };
+    const normalized = validatePluginManifest('/plugin', manifest({
+      config, command: { ...staticCommand, runtimeConfig: { scope: 'common', keys: ['mode'] } },
+    }));
+    expect(normalized.kind).toBe('host');
+    expect(resolveInvocationPolicy(normalized, 'claude', 'official/example-plugin').invocationSelector)
+      .toBe('official/example-plugin');
+    expect(() => validatePluginManifest('/plugin', manifest({
+      config, command: { ...staticCommand, runtimeConfig: { scope: 'common', keys: ['perPlatform'] } },
+    }))).toThrow(/runtimeConfig.keys.*perPlatform/u);
+    expect(() => validatePluginManifest('/plugin', manifest({
+      config, command: { ...staticCommand, runtimeConfig: { scope: 'common', keys: ['secret'] } },
+    }))).toThrow(/runtimeConfig.keys.*sensitive.*secret/u);
+    const platform = validatePluginManifest('/plugin', manifest({
+      config, command: { ...staticCommand, runtimeConfig: { keys: ['perPlatform'] } },
+    }));
+    expect(platform.command?.runtimeConfig?.scope).toBe('platform');
+    expect(resolveInvocationPolicy(platform, 'claude', 'official/example-plugin').invocationSelector)
+      .toBe('official/example-plugin/claude');
+  });
+
+  it('keeps declared contracts on dynamically rendered fallback routes', () => {
+    const response = {
+      id: 'command-routes', target: 'aw.command-routes', kind: 'commandRoutes', refreshKeys: [],
+      routes: { fallback: { ...launch, contracts: [adapterContract] } },
+    };
+    expect(normalizeCommandRoutesArtifact(response).routes.fallback?.contracts).toEqual([adapterContract]);
+    const allowedScripts = {
+      ...scripts, preApply: { path: './pre.mjs' },
+      config: { suggestions: { runner: 'node', path: './suggest.mjs' } },
+      node: { build: { runner: 'node', path: './build.mjs' } },
+      tests: { node: ['./test.mjs'] }, helpers: { config: './config.mjs' },
+    };
+    const normalized = validatePluginManifest('/plugin', manifest({
+      kind: 'command', command: dynamicCommand, scripts: allowedScripts, buildConfig: { cacheable: true },
+      nativeTools: {
+        definitions: [{ key: 'job', protocol: 'aw.windows-job.v1' }],
+        consumers: [{ kind: 'plugin-command', tools: [{ key: 'job', platforms: ['win32'], policy: 'required' }] }],
+      },
+    }));
+    expect(normalized.scripts).toMatchObject(allowedScripts);
+    expect(getCommandPackageInjectedReaders(normalized)?.paths).toEqual(['.aw/native-tool-reader.mjs']);
+    expect(getManagedCommandArtifactTargets(normalized)).toEqual([{
+      id: 'command-routes', target: 'aw.command-routes', kind: 'commandRoutes',
+      surface: { kind: 'aw', name: 'managed-commands' }, scopes: ['user'], refreshKeys: [],
+    }]);
+  });
+
+  it.each([
+    [Array.from({ length: 9 }, (_, i) => ({ id: `aw.adapter.v${i + 1}` })), /contracts/u],
+    [[adapterContract, { id: adapterContract.id, title: 'Other' }], /duplicate.*contract/u],
+    [[{ id: 'aw.adapter.v0' }], /contracts.*id/u],
+    [[{ ...adapterContract, defaultKey: '_acp' }], /contracts.*defaultKey/u],
+    [[{ ...adapterContract, title: '　' }], /contracts.*title/u],
+    [[{ ...adapterContract, description: 'text\ntext' }], /contracts.*description/u],
+    [[{ ...adapterContract, title: '𠀀'.repeat(129) }], /contracts.*title/u],
+    [[{ ...adapterContract, description: '𠀀'.repeat(257) }], /contracts.*description/u],
+  ] as const)('rejects invalid contracts on static and dynamic routes %#', (contracts, error) => {
+    const routes = { fallback: { ...launch, contracts } };
+    expect(() => validatePluginManifest('/plugin', manifest({ command: { ...staticCommand, routes } }))).toThrow(error);
+    expect(() => normalizeCommandRoutesArtifact({
+      id: 'command-routes', target: 'aw.command-routes', kind: 'commandRoutes', refreshKeys: [], routes,
+    })).toThrow(error);
+  });
   it('normalizes static routes with case-sensitive names and preserves launch values', () => {
     const routes = { subcommands: [
       { name: 'check', ...launch, args: ['', ' 中\n文 '], env: { TOKEN: '' }, envFrom: { OTHER: 'HOST_TOKEN' } },
@@ -47,7 +177,7 @@ describe('shared plugin command author contract', () => {
       fallback: { ...launch, args: [], env: {}, envFrom: {}, cwd: 'resource' },
     } });
     expect(getManagedCommandArtifactTargets(normalized)).toEqual([]);
-    expect(deriveAwCapabilitiesFromManifest(normalized)).toContain('aw.managed-commands.v2');
+    expect(deriveAwCapabilitiesFromManifest(normalized)).toContain('aw.managed-commands.v3');
     expect(() => validatePluginManifest('/plugin', manifest({
       command: { ...staticCommand, routes: { subcommands: [routes.subcommands[0], routes.subcommands[0]] } },
     }))).toThrow(/duplicate command name/u);
@@ -146,7 +276,7 @@ describe('shared plugin command author contract', () => {
     }));
     expect(normalized.extensions?.permissions?.[0]?.agentOverrides?.claude).toEqual(extensions.permissions[0]?.agentOverrides.claude);
     expect(deriveAwCapabilitiesFromManifest(normalized)).toEqual(expect.arrayContaining([
-      'aw.managed-commands.v2', 'aw.claude.sandbox-exclusions.v1',
+      'aw.managed-commands.v3', 'aw.claude.sandbox-exclusions.v1',
     ]));
     expect(() => validatePluginManifest('/plugin', manifest(platformManifest))).toThrow(/requires a command declaration/u);
     expect(() => validatePluginManifest('/plugin', manifest({
@@ -279,24 +409,33 @@ describe('command launches and installed records', () => {
 
   it('requires normalized installed launch records and the snapshot allowlist when snapshots exist', () => {
     const record = {
-      schemaVersion: 2, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'b'.repeat(64)}`,
+      schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'b'.repeat(64)}`,
       routes: { subcommands: [], fallback: normalizeCommandLaunch(launch) }, runtimeConfigPlatforms: ['claude'],
-      runtimeConfigKeys: ['mode'],
+      runtimeConfigScope: 'platform', runtimeConfigKeys: ['mode'],
+      runtimeConfigCommonDigests: { claude: `sha256:${'c'.repeat(64)}` },
     };
     expect(normalizeInstalledCommandProducer(record)).toEqual(record);
-    expect(() => normalizeInstalledCommandProducer({ ...record, schemaVersion: 1 })).toThrow(/expected 2/u);
-    expect(() => normalizeInstalledCommandProducer({ ...record, runtimeConfigKeys: undefined })).toThrow(/allowed keys/u);
+    expect(() => normalizeInstalledCommandProducer({ ...record, schemaVersion: 2 })).toThrow(/expected 3/u);
+    expect(() => normalizeInstalledCommandProducer({ ...record, runtimeConfigKeys: undefined })).toThrow(/runtimeConfigKeys/u);
+    expect(() => normalizeInstalledCommandProducer({ ...record, runtimeConfigCommonDigest: record.sourceContentDigest }))
+      .toThrow(/runtimeConfigCommonDigest/u);
     expect(() => normalizeInstalledCommandProducer({ ...record, routes: { subcommands: [], fallback: launch } })).toThrow(/defaults/u);
   });
 
-  it('preserves the v1 installed user command format and its UUID', () => {
-    const userDefinition = {
-      schemaVersion: 1, id: userCommandId, name: 'Check', packageRevision: userCommandId.slice(5),
-      launch: normalizeCommandLaunch(launch),
+  it('round-trips a standalone producer v3 with a common digest and rejects inconsistent snapshot metadata', () => {
+    const digest = `sha256:${'b'.repeat(64)}`;
+    const record = {
+      schemaVersion: 3, pluginKind: 'command', producer, pluginVersion: '1.0.0', sourceContentDigest: digest,
+      routes: { subcommands: [], fallback: { ...normalizeCommandLaunch(launch), contracts: [adapterContract] } },
+      runtimeConfigScope: 'common', runtimeConfigPlatforms: [], runtimeConfigKeys: ['mode'],
+      runtimeConfigCommonDigest: digest,
     };
-    expect(isUserCommandId(userCommandId)).toBe(true);
-    expect(isUserCommandId('cmdp_fef82b56d2543a37')).toBe(false);
-    expect(normalizeUserCommandDefinition(userDefinition)).toEqual(userDefinition);
-    expect(() => normalizeUserCommandDefinition({ ...userDefinition, launch })).toThrow(/defaults/u);
+    expect(normalizeInstalledCommandProducer(record)).toEqual(record);
+    for (const invalid of [
+      { schemaVersion: 2 }, { pluginKind: undefined }, { runtimeConfigPlatforms: ['claude'] },
+      { runtimeConfigCommonDigest: undefined }, { runtimeConfigCommonDigests: {} },
+      { runtimeConfigKeys: undefined }, { runtimeConfigScope: undefined },
+      { runtimeConfigScope: 'platform', runtimeConfigPlatforms: ['claude'], runtimeConfigCommonDigest: undefined },
+    ]) expect(() => normalizeInstalledCommandProducer({ ...record, ...invalid })).toThrow();
   });
 });

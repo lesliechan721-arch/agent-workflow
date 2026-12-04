@@ -413,12 +413,14 @@ export async function saveObservation(run, { terminalConsumed = run.observed.ter
 
 export async function removeScratch(run) {
   if (!run.meta.localTreeStopped) return false;
-  const directory = path.join(run.directory, 'adapter');
-  const entry = await fs.lstat(directory).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
-  if (!entry) return true;
-  await verifyPrivatePath(directory, 'directory', run.meta.owner);
-  await assertNoReparseTree(directory);
-  await fs.rm(directory, { recursive: true });
+  for (const part of ['adapter', 'bridge']) {
+    const directory = path.join(run.directory, part);
+    const entry = await fs.lstat(directory).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
+    if (!entry) continue;
+    await verifyPrivatePath(directory, 'directory', run.meta.owner);
+    await assertNoReparseTree(directory);
+    await fs.rm(directory, { recursive: true });
+  }
   return true;
 }
 

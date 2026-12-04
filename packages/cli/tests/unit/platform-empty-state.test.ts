@@ -294,7 +294,7 @@ describe('native intentional empty currentness', () => {
       manifest: { schemaVersion: 4, name: 'static', version: '1.0.0', description: 'Static', platforms: ['codex'], skills: './skills',
         command: { sourceDir: './commands', platforms: ['codex'], mode: 'static', routes: commandRoutes },
         config: { schemaVersion: 5, fields: { mode: { type: 'string' } }, platforms: {} },
-        requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+        requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
         marketplace: { category: 'development', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } } } };
     await fs.outputJson(manifestPath, plugin.manifest);
     const skill = path.join(rootDir, 'skills/demo/SKILL.md');
@@ -318,7 +318,7 @@ describe('native intentional empty currentness', () => {
       units: units.map((unit) => ({ ...unit, capabilities: adapter.capabilities({ binding, renderUnit: unit.renderUnit, profile }) })) }));
     const before = await digest();
     // Runtime configuration changes the command in the delivered Skill even at the same version.
-    plugin.manifest.command!.runtimeConfig = { keys: ['mode'] };
+    plugin.manifest.command!.runtimeConfig = { scope: 'platform', keys: ['mode'] };
     expect(await digest()).not.toBe(before);
     delete plugin.manifest.command!.runtimeConfig;
     await fs.outputFile(path.join(rootDir, 'unrelated.txt'), 'surplus bundle data');

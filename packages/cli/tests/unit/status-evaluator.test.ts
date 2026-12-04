@@ -10,9 +10,12 @@ function statusRoot(rootPluginId: string, target: BoundRootBinding['target'], re
     blockers: [], unboundEdges: [], transitiveProviders: [] };
 }
 
+type HostProvider = Extract<BoundProviderNode, { kind: 'host' }>;
+
 function statusProvider({ rootPluginId, target, requirementScope, ownProvider }: BoundRootBinding,
-  edges: BoundProviderNode['edges'] = []): BoundProviderNode {
-  return { key: ownProvider!, pluginId: rootPluginId, target, physicalScope: requirementScope, edges,
+  edges: BoundProviderNode['edges'] = []): HostProvider {
+  if (target === null) throw new Error('This fixture requires a host provider.');
+  return { kind: 'host', key: ownProvider!, pluginId: rootPluginId, target, physicalScope: requirementScope, edges,
     bindings: [], renderUnits: [], physicalIdentities: [], declaredConsumers: [{ rootPluginId, requirementScope }] };
 }
 
@@ -20,7 +23,7 @@ function graphFor(roots: readonly BoundRootBinding[], providers: readonly BoundP
   return { phase: 'status', roots, providers: new Map(providers.map((node) => [node.key, node])), complete: true, errors: [] };
 }
 
-function observation(node: BoundProviderNode, observed: Partial<ScopedObservation> = {},
+function observation(node: HostProvider, observed: Partial<ScopedObservation> = {},
   after: Partial<DeploymentObservation> = {}): ScopedObservation {
   return { pluginId: node.pluginId, agent: node.target, scope: node.physicalScope, delivery: null,
     execution: 'not-run', observation: 'verified', content: 'satisfied', blockers: [], requiredBy: [],

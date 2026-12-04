@@ -801,6 +801,7 @@ export async function resolvePortableProfileBindingInputs(options: {
   const closure = resolvePluginMetaDependencyClosure(options.plugins, [options.pluginName])
   const configDigests: Array<[string, string]> = []
   for (const plugin of closure) {
+    if (plugin.manifest.kind === 'command') continue
     const resolved = await resolvePortablePluginProfileConfig({ ...options, plugin })
     const sourceId = options.sourceId ?? plugin.sourceId
     const id = sourceId ? `${sourceId}/${plugin.manifest.name}` : plugin.pluginId ?? plugin.manifest.name

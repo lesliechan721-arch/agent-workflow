@@ -6,7 +6,7 @@ import type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
 export type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
 
 export const PLUGIN_MANIFEST_SCHEMA_VERSION = 4 as const
-export const SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION = 27
+export const SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION = 28
 
 // Metadata-only imports must not pay for schema loading or compilation.
 let manifestValidator: ValidateFunction<PluginManifestSourceV4> | undefined
@@ -27,6 +27,10 @@ export class PluginManifestStructureError extends Error {
 
 function formatIssue(issue: ErrorObject): string {
   const location = issue.instancePath || '/'
+  if (issue.keyword === 'additionalProperties') {
+    const field = String(issue.params.additionalProperty).replace(/~/g, '~0').replace(/\//g, '~1')
+    return `${location} ${issue.message} (field ${issue.instancePath}/${field})`
+  }
   if (
     issue.keyword === 'pattern'
     && location === '/version'

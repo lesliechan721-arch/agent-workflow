@@ -2,18 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
 
 describe('command and self human results', () => {
-  it('keeps a short user command name compact before its status', () => {
+  it('keeps a short plugin command package selector compact before its status', () => {
     const result = commandResult('command.list', {
-      commands: [{ id: 'cmdu-demo', name: 'demo', availability: 'ready', owner: { kind: 'user' } }],
-      packages: [], orphanedPackages: [],
+      packages: [{ selector: 'local/demo', packageId: 'pkg_demo', availability: 'ready', subcommands: ['check'],
+        hasFallback: false, requiresPlatformContext: false, recoveryActions: [] }],
+      orphanedPackages: [],
     });
-    expect(renderPublicResult(result)).toContain('ID         NAME  STATUS\ncmdu-demo  demo  ✓ ready\n');
+    expect(renderPublicResult(result)).toMatch(/^local\/demo +✓ ready +check +no$/mu);
   });
 
-  it('lists plugin packages independently of empty user commands', () => {
+  it('shows routes, fallback and recovery for installed command packages', () => {
     const result = commandResult('command.list', {
-      commands: [], packages: [{ selector: 'local/tool', packageId: 'pkg_example', availability: 'ready',
-        subcommands: ['check'], hasFallback: true, requiresPlatformContext: true }],
+      packages: [{ selector: 'local/tool', packageId: 'pkg_example', availability: 'ready',
+        subcommands: ['check'], hasFallback: true, requiresPlatformContext: true,
+        recoveryActions: ['aw command package sync local/tool --yes'] }],
       orphanedPackages: [],
     });
     const output = renderPublicResult(result);
@@ -21,6 +23,7 @@ describe('command and self human results', () => {
     expect(output).toContain('local/tool');
     expect(output).toContain('check');
     expect(output).toMatch(/fallback/iu);
+    expect(output).toContain('aw command package sync local/tool --yes');
     expect(output).not.toMatch(/commands:\s*none/iu);
     expect(renderPublicResult(result, true)).toContain('pkg_example');
   });

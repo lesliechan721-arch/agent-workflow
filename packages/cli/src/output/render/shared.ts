@@ -161,7 +161,7 @@ export function rootResultSections(rows: readonly RootTargetStatus[], options: R
   if (!rows.length) return [];
   const sections: DocumentSection[] = [{ title: 'Requirements', blocks: [{ kind: 'table',
     columns: [{ key: 'plugin' }, { key: 'target' }, { key: 'scope' }, { key: 'status' }, { key: 'components' }],
-    rows: rows.map(({ pluginId, target, requirementScope, summary, own }) => ({ plugin: pluginId, target,
+    rows: rows.map(({ pluginId, target, requirementScope, summary, own }) => ({ plugin: pluginId, target: target ?? 'Command',
       scope: kind === 'status' && own && own.physicalScope !== requirementScope
         ? `${requirementScope} (provider ${own.physicalScope})` : requirementScope,
       status: summary === 'action-required' && own?.alignment.activationHealth === 'disabled'
@@ -173,7 +173,7 @@ export function rootResultSections(rows: readonly RootTargetStatus[], options: R
       ...(surplusCopies ?? []),
     ]).map((assessment) => [assessment.key, assessment]));
     sections.push(...exclusionSections([...assessments.values()].map((assessment) => ({ pluginId: assessment.pluginId,
-      target: assessment.target, scope: assessment.physicalScope, deploymentExclusions: assessment.exclusions }))),
+      target: assessment.target ?? 'Command', scope: assessment.physicalScope, deploymentExclusions: assessment.exclusions }))),
     ...componentGapSections([...assessments.values()].map((assessment) => ({ gaps: assessment.alignment.componentGaps, ids: installedIds(assessment) }))));
   }
   if (options.verbose) {

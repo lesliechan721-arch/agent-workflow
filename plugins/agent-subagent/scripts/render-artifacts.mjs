@@ -53,6 +53,7 @@ const SKILL_SECTION_NAMES = [
   'compatibility-native-only',
   'compatibility-with-external',
   'generic-description',
+  'antigravity-description',
   'generic-short-description',
   'tier-quick-table',
   'routing-inline',
@@ -535,6 +536,13 @@ export async function renderArtifactPlan(context) {
     let skillTemplate = await readFile(path.join(sourceRoot, 'SKILL.md'), 'utf8');
     if (isGeneric) {
       skillTemplate = renderGenericSkillFrontmatter(sections, skillTemplate);
+    } else if (platform === 'antigravity') {
+      skillTemplate = replaceExact(
+        skillTemplate,
+        NATIVE_SKILL_DESCRIPTION,
+        renderSection(sections, 'antigravity-description'),
+        'description',
+      );
     }
     const compatibility = renderSection(
       sections,

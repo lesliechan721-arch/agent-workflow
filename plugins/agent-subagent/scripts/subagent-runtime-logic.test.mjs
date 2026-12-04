@@ -82,7 +82,7 @@ async function fixture(t, sharedContext) {
       run.meta.terminalAt = Date.now(); run.meta.localTreeStopped = true;
       run.snapshot = { ...run.snapshot, state: 'completed', sequence: 3 };
       await files.atomicJson(path.join(run.directory, 'owner.json'), run.meta);
-      await files.atomicJson(path.join(run.directory, 'final.json'), { protocolVersion: 6, type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text });
+      await files.atomicJson(path.join(run.directory, 'final.json'), { protocolVersion: 7, type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text });
       await files.atomicJson(path.join(run.directory, 'snapshot.json'), run.snapshot);
     },
   };
@@ -409,7 +409,7 @@ test('result display filters routine diagnostics and retains new warnings', asyn
   const late = { code: 'backendActionDenied', message: 'A tool action was denied.' };
   await f.complete();
   await files.atomicJson(path.join(f.run.directory, 'snapshot.json'), { ...f.run.snapshot, diagnostics: [...normal, warning] });
-  await files.atomicJson(path.join(f.run.directory, 'final.json'), { protocolVersion: 6, type: 'result', state: 'completed',
+  await files.atomicJson(path.join(f.run.directory, 'final.json'), { protocolVersion: 7, type: 'result', state: 'completed',
     generationStarted: true, backendExitCode: 0, text: 'Retained answer.', diagnostics: [late, late] });
   const result = await commands.readResult(f.context, f.request);
   assert.deepEqual(blocks(result.text, 'DIAGNOSTIC'), [late.message]);

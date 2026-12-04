@@ -3,9 +3,11 @@ import { projectRecoveryActionGraph, type SourceActivationEvidence } from '../..
 import { providerKey, type BoundProviderGraph, type BoundProviderNode, type ProviderKey } from '../../src/lifecycle/bound-graph.js';
 import type { RecoveryTarget } from '../../src/recovery/receipt.js';
 
-function provider(name: string, scope: 'user' | 'project', dependencies: BoundProviderNode[] = []): BoundProviderNode {
+type HostProvider = Extract<BoundProviderNode, { kind: 'host' }>;
+
+function provider(name: string, scope: 'user' | 'project', dependencies: BoundProviderNode[] = []): HostProvider {
   const pluginId = `team/${name}`;
-  return { key: providerKey('grok', scope, pluginId), pluginId, physicalScope: scope, target: 'grok',
+  return { kind: 'host', key: providerKey('grok', scope, pluginId), pluginId, physicalScope: scope, target: 'grok',
     bindings: [], renderUnits: [], physicalIdentities: [], declaredConsumers: [],
     edges: dependencies.map((dependency) => ({ kind: 'bound', dependencyPluginId: dependency.pluginId, provider: dependency.key })) };
 }
@@ -14,7 +16,7 @@ function graph(...nodes: BoundProviderNode[]): BoundProviderGraph {
   return { phase: 'review', providers: new Map(nodes.map((node) => [node.key, node])), roots: [], errors: [], complete: true };
 }
 
-function target(node: BoundProviderNode): RecoveryTarget {
+function target(node: HostProvider): RecoveryTarget {
   return { pluginId: node.pluginId, agent: node.target, scope: node.physicalScope,
     delivery: { kind: 'native', platform: 'grok' }, execution: 'not-run', observation: 'verified', blockers: [], requiredBy: [] };
 }
@@ -70,7 +72,7 @@ describe('frozen action graph', () => {
 
   it('adds a renderer script-barrier carrying fragmentProviderPluginIds for mutating fragment consumers even without artifacts.render', () => {
     const prov = provider('frag-provider', 'user');
-    const cons: BoundProviderNode = {
+    const cons: HostProvider = {
       ...provider('frag-consumer', 'user', [prov]),
       plugin: {
         rootDir: '/tmp/frag-consumer',

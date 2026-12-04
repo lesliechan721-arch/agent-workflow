@@ -12,19 +12,25 @@ import { textBlock } from '../commands/scripts/runtime/output.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState, validateFrame } from '../commands/scripts/runtime/protocol.mjs';
 import { LIMITS, validateRequest } from '../commands/scripts/runtime/contracts.mjs';
 
+const communicationChannel = () => ({
+  serverName: 'aw_parent_' + '1'.repeat(11),
+  tools: ['send_parent', 'receive_parent'],
+  mcpServer: { command: process.execPath, args: [import.meta.filename, '--bridge', import.meta.filename] },
+  script: { command: process.execPath, args: [import.meta.filename, '--bridge', import.meta.filename] },
+});
 const start = () => ({
-  protocolVersion: 6, type: 'start', run: { id: '1'.repeat(11), name: 'agent-test', deadlineAt: null },
+  protocolVersion: 7, type: 'start', permissionMode: 'default', run: { id: '1'.repeat(11), name: 'agent-test', deadlineAt: null },
   execution: { executor: 'fixture' }, workspace: process.cwd(), prompt: '原始任务\r\n😀', args: [], communication: true, resume: true,
-  runtime: { directory: process.cwd(), toolkit: { module: import.meta.filename, command: process.execPath, messageScript: import.meta.filename, mcpScript: import.meta.filename } },
+  runtime: { directory: process.cwd(), communication: communicationChannel() },
 });
 const initialization = (communication, resume = { status: 'enabled' }) => ({ environment: { status: 'available' }, capabilities: { communication, resume } });
-const ready = (enabled = true) => ({ protocolVersion: 6, type: 'ready', initialization: initialization(enabled ? { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' } : { status: 'unsupported' }) });
-const input = (id = '2'.repeat(32), text = '父消息😀') => ({ protocolVersion: 6, type: 'message', id, text });
-const result = () => ({ protocolVersion: 6, type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text: '最终结果。' });
+const ready = (enabled = true) => ({ protocolVersion: 7, type: 'ready', initialization: initialization(enabled ? { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' } : { status: 'unsupported' }) });
+const input = (id = '2'.repeat(32), text = '父消息😀') => ({ protocolVersion: 7, type: 'message', id, text });
+const result = () => ({ protocolVersion: 7, type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text: '最终结果。' });
 
 // Test Value Gate: execute the qualification's adapter on every OS so its actual
 // ready/result frames cannot drift from the production protocol unnoticed.
-test('Windows qualification adapter emits valid v6 initialization and stops its backend', { timeout: 10000 }, async (t) => {
+test('Windows qualification adapter emits valid v7 initialization and stops its backend', { timeout: 10000 }, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-qualification-protocol-'));
   const child = spawn(process.execPath, ['--input-type=module', '-e', qualificationAdapter], {
     env: { ...process.env, FIXTURE_OBSERVED: path.join(directory, 'observed.json'), FIXTURE_FINISH: path.join(directory, 'finish') },
@@ -38,7 +44,7 @@ test('Windows qualification adapter emits valid v6 initialization and stops its 
   for await (const line of readline.createInterface({ input: child.stdout })) {
     const frame = validateFrame(JSON.parse(line), 'adapter');
     frames.push(frame);
-    if (frame.type === 'ready') child.stdin.write('{"protocolVersion":6,"type":"stop","reason":"requested"}\n');
+    if (frame.type === 'ready') child.stdin.write('{"protocolVersion":7,"type":"stop","reason":"requested"}\n');
   }
   assert.deepEqual(await closed, [0, null]);
   assert.deepEqual(frames.map((frame) => frame.type), ['ready', 'closing', 'result']);
@@ -119,9 +125,9 @@ test('qualification export checks distinguish command, consumption, file, and te
   });
 });
 
-// Test Value Gate: public wire helpers protect exact Unicode bytes, strict v6
+// Test Value Gate: public wire helpers protect exact Unicode bytes, strict v7
 // fields, ordered lifecycle, message identity, and cancellation under backpressure.
-test('v6 decoder preserves byte fragments, CRLF, multiple frames, and original text', () => {
+test('v7 decoder preserves byte fragments, CRLF, multiple frames, and original text', () => {
   const frames = [start(), input()]; const received = [];
   const decoder = createFrameDecoder({ direction: 'worker', onFrame: (frame) => received.push(frame) });
   const wire = Buffer.from(frames.map((frame) => JSON.stringify(frame)).join('\r\n') + '\r\n');
@@ -132,7 +138,7 @@ test('v6 decoder preserves byte fragments, CRLF, multiple frames, and original t
   assert.equal(Object.hasOwn(LIMITS, 'deadlineMs'), false);
 });
 
-test('v6 decoder rejects malformed bytes, records, partial EOF, and encoded frame overflow', () => {
+test('v7 decoder rejects malformed bytes, records, partial EOF, and encoded frame overflow', () => {
   for (const bytes of [Buffer.from('\ufeff{}\n'), Buffer.from('\n'), Buffer.from('null\n'), Buffer.from('[]\n'), Buffer.from('{}\n'), Buffer.from([0xc0, 0x80, 0x0a])]) {
     const decoder = createFrameDecoder({ direction: 'adapter', onFrame() {} });
     assert.throws(() => decoder.push(bytes));
@@ -144,9 +150,9 @@ test('v6 decoder rejects malformed bytes, records, partial EOF, and encoded fram
   assert.throws(() => oversized.push(Buffer.from(`${JSON.stringify(ready())}${' '.repeat(4096)}\n`)), { code: 'protocolTooLarge' });
 });
 
-test('v6 shape validation rejects unknown fields, old requests, unsafe IDs, names, and result evidence', () => {
-  assert.throws(() => validateRequest({ ...start(), protocolVersion: 5 }), { code: 'protocolInvalid' });
-  assert.throws(() => validateFrame({ ...result(), protocolVersion: 5 }, 'adapter'), { code: 'protocolInvalid' });
+test('v7 shape validation rejects unknown fields, old requests, unsafe IDs, names, and result evidence', () => {
+  assert.throws(() => validateRequest({ ...start(), protocolVersion: 6 }), { code: 'protocolInvalid' });
+  assert.throws(() => validateFrame({ ...result(), protocolVersion: 6 }, 'adapter'), { code: 'protocolInvalid' });
   for (const mutate of [
     (value) => { value.preview = true; },
     (value) => { value.run.id = 'A'.repeat(32); },
@@ -158,7 +164,14 @@ test('v6 shape validation rejects unknown fields, old requests, unsafe IDs, name
     (value) => { value.execution.extra = true; },
     (value) => { value.execution.profile = 'generalTaskProfile'; },
     (value) => { delete value.execution.executor; },
-    (value) => { value.runtime.toolkit.extra = '/tmp/example'; },
+    (value) => { value.runtime.toolkit = { module: import.meta.filename, command: process.execPath, messageScript: import.meta.filename, mcpScript: import.meta.filename }; },
+    (value) => { delete value.runtime.communication; },
+    (value) => { value.communication = false; },
+    (value) => { value.runtime.communication.extra = '/tmp/example'; },
+    (value) => { value.runtime.communication.serverName = 'invalid server'; },
+    (value) => { value.runtime.communication.tools = ['send_parent']; },
+    (value) => { value.runtime.communication.mcpServer.command = 'relative'; },
+    (value) => { value.runtime.communication.script.args = []; },
     (value) => { value.mode = 'workspace'; },
     (value) => { value.fileSelectors = []; },
     (value) => { value.fileResolver = { command: process.execPath, args: [import.meta.filename] }; },
@@ -186,7 +199,7 @@ test('v6 shape validation rejects unknown fields, old requests, unsafe IDs, name
     const frame = result(); mutate(frame); assert.throws(() => validateFrame(frame, 'adapter'));
   }
   assert.throws(() => validateFrame({ ...ready(), unexpected: true }, 'adapter'));
-  assert.throws(() => validateFrame({ protocolVersion: 6, type: 'poll' }, 'worker'));
+  assert.throws(() => validateFrame({ protocolVersion: 7, type: 'poll' }, 'worker'));
 });
 
 // Test Value Gate: initialization is a strict public contract. Partial failures
@@ -199,8 +212,8 @@ test('initialization validates environment, named capabilities, and immutable re
     { environment: { status: 'available' }, capabilities: { extra: {} } },
     { environment: { status: 'available' }, capabilities: {} },
     { environment: { status: 'unavailable', code: 'executableNotFound' }, capabilities: { communication: { status: 'unsupported' } } },
-  ]) assert.throws(() => validateFrame({ protocolVersion: 6, type: 'ready', initialization: invalid }, 'adapter'), { code: 'protocolInvalid' });
-  assert.throws(() => validateFrame({ protocolVersion: 6, type: 'ready', communication: { status: 'unsupported' } }, 'adapter'));
+  ]) assert.throws(() => validateFrame({ protocolVersion: 7, type: 'ready', initialization: invalid }, 'adapter'), { code: 'protocolInvalid' });
+  assert.throws(() => validateFrame({ protocolVersion: 7, type: 'ready', communication: { status: 'unsupported' } }, 'adapter'));
   for (const environment of [{ status: 'available' }, { status: 'unavailable', code: 'executableNotFound' }]) {
     const failed = { ...result(), state: 'failed', generationStarted: false, backendExitCode: null, text: '', code: 'initializationFailed', initialization: { environment, capabilities: {} } };
     const state = createProtocolState(); state.acceptWorker(start()); state.acceptAdapter(failed);
@@ -211,7 +224,7 @@ test('initialization validates environment, named capabilities, and immutable re
   assert.throws(() => validateFrame({ ...result(), state: 'failed', generationStarted: false, text: '', code: 'initializationFailed',
     initialization: { environment: { status: 'unavailable', code: 'executableNotFound' }, capabilities: ready().initialization.capabilities } }, 'adapter'), { code: 'protocolInvalid' });
   const state = createProtocolState(); state.acceptWorker(start()); state.acceptAdapter(ready());
-  state.acceptAdapter({ protocolVersion: 6, type: 'closing', reason: 'completed' });
+  state.acceptAdapter({ protocolVersion: 7, type: 'closing', reason: 'completed' });
   assert.throws(() => state.acceptAdapter({ ...result(), initialization: initialization({ status: 'unsupported' }) }), { code: 'protocolInvalid' });
   assert.throws(() => state.acceptAdapter({ ...result(), initialization: { environment: { status: 'available' }, capabilities: {} } }), { code: 'protocolInvalid' });
   state.acceptAdapter({ ...result(), initialization: ready().initialization });
@@ -229,13 +242,14 @@ test('ready describes exact capabilities and rejects disabled mismatches and inv
     { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn', activeReceive: true },
     { status: 'enabled', transport: 'command' },
   ]) assert.throws(() => validateFrame({ ...ready(), initialization: initialization(communication) }, 'adapter'), { code: 'protocolInvalid' });
-  assert.throws(() => validateFrame({ protocolVersion: 6, type: 'ready', communicationSupported: true }, 'adapter'));
+  assert.throws(() => validateFrame({ protocolVersion: 7, type: 'ready', communicationSupported: true }, 'adapter'));
   for (const diagnostics of [[{ code: 'warning', message: 'Safe reason.', value: 'private' }], [{ code: 'unsafe-code', message: 'Reason.' }], [{ code: 'warning', field: 'bad\nfield', message: 'Reason.' }]]) {
     assert.throws(() => validateFrame({ ...ready(), diagnostics }, 'adapter'));
   }
   const diagnostics = [{ code: 'profileFieldIgnored', field: 'features.unknown', message: 'This field is not supported.' }];
   assert.deepEqual(validateFrame({ ...ready(), diagnostics }, 'adapter').diagnostics, diagnostics);
-  const disabled = createProtocolState(); disabled.acceptWorker({ ...start(), communication: false });
+  const disabledStart = start(); disabledStart.communication = false; delete disabledStart.runtime.communication;
+  const disabled = createProtocolState(); disabled.acceptWorker(disabledStart);
   assert.throws(() => disabled.acceptAdapter(ready()));
   assert.throws(() => disabled.acceptAdapter(ready(false)));
   disabled.acceptAdapter({ ...ready(), initialization: initialization({ status: 'disabled' }) });
@@ -245,10 +259,10 @@ test('ready describes exact capabilities and rejects disabled mismatches and inv
 test('both message directions enforce 24576 UTF-8 bytes without truncating or normalizing', () => {
   const text = '😀'.repeat(6144);
   assert.equal(validateFrame(input(undefined, text), 'worker').text, text);
-  assert.equal(validateFrame({ protocolVersion: 6, type: 'message', text }, 'adapter').text, text);
+  assert.equal(validateFrame({ protocolVersion: 7, type: 'message', text }, 'adapter').text, text);
   for (const invalid of [`${text}x`, ' \r\n', 'contains\0nul', '\ud800']) {
     assert.throws(() => validateFrame(input(undefined, invalid), 'worker'));
-    assert.throws(() => validateFrame({ protocolVersion: 6, type: 'message', text: invalid }, 'adapter'));
+    assert.throws(() => validateFrame({ protocolVersion: 7, type: 'message', text: invalid }, 'adapter'));
   }
 });
 
@@ -256,30 +270,30 @@ test('connection state enforces ready, delivery association, closing, and unique
   const state = createProtocolState();
   assert.throws(() => state.acceptWorker(input()));
   state.acceptWorker(start());
-  assert.throws(() => state.acceptAdapter({ protocolVersion: 6, type: 'message', text: 'early' }));
+  assert.throws(() => state.acceptAdapter({ protocolVersion: 7, type: 'message', text: 'early' }));
   state.acceptAdapter(ready());
   assert.throws(() => state.acceptAdapter(ready()));
   for (let index = 0; index < 100; index++) {
     const id = index.toString(16).padStart(32, '0'); state.acceptWorker(input(id, 'same text'));
-    state.acceptAdapter({ protocolVersion: 6, type: 'delivery', id, status: 'submitted' });
+    state.acceptAdapter({ protocolVersion: 7, type: 'delivery', id, status: 'submitted' });
   }
   assert.throws(() => state.acceptWorker(input('0'.repeat(32))));
-  assert.throws(() => state.acceptAdapter({ protocolVersion: 6, type: 'delivery', id: '0'.repeat(32), status: 'submitted' }));
-  assert.throws(() => state.acceptAdapter({ protocolVersion: 6, type: 'delivery', id: 'f'.repeat(32), status: 'submitted' }));
+  assert.throws(() => state.acceptAdapter({ protocolVersion: 7, type: 'delivery', id: '0'.repeat(32), status: 'submitted' }));
+  assert.throws(() => state.acceptAdapter({ protocolVersion: 7, type: 'delivery', id: 'f'.repeat(32), status: 'submitted' }));
   assert.throws(() => state.acceptAdapter(result()));
-  state.acceptAdapter({ protocolVersion: 6, type: 'closing', reason: 'completed' });
-  assert.throws(() => state.acceptAdapter({ protocolVersion: 6, type: 'message', text: 'late' }));
+  state.acceptAdapter({ protocolVersion: 7, type: 'closing', reason: 'completed' });
+  assert.throws(() => state.acceptAdapter({ protocolVersion: 7, type: 'message', text: 'late' }));
   state.acceptWorker(input('e'.repeat(32)));
-  state.acceptAdapter({ protocolVersion: 6, type: 'delivery', id: 'e'.repeat(32), status: 'notSubmitted', code: 'runClosed' });
+  state.acceptAdapter({ protocolVersion: 7, type: 'delivery', id: 'e'.repeat(32), status: 'notSubmitted', code: 'runClosed' });
   state.acceptAdapter(result());
   assert.throws(() => state.acceptAdapter(result()));
-  assert.throws(() => state.acceptWorker({ protocolVersion: 6, type: 'stop', reason: 'requested' }));
+  assert.throws(() => state.acceptWorker({ protocolVersion: 7, type: 'stop', reason: 'requested' }));
 });
 
 test('false capability and initialization exceptions preserve actual evidence', () => {
   const state = createProtocolState(); state.acceptWorker(start()); state.acceptAdapter(ready(false));
   assert.throws(() => state.acceptWorker(input()));
-  assert.throws(() => state.acceptAdapter({ protocolVersion: 6, type: 'message', text: 'unexpected' }));
+  assert.throws(() => state.acceptAdapter({ protocolVersion: 7, type: 'message', text: 'unexpected' }));
   for (const frame of [
     { ...result(), state: 'failed', generationStarted: false, backendExitCode: null, text: '', code: 'initializationFailed' },
     { ...result(), state: 'unknown', generationStarted: null, backendExitCode: null, text: '', code: 'protocolInvalid' },
@@ -297,7 +311,7 @@ test('independent read loop accepts stop while serial output is blocked', async 
   await Promise.resolve();
   let stop;
   const decoder = createFrameDecoder({ direction: 'worker', onFrame: (frame) => { stop = frame; } });
-  decoder.push(Buffer.from('{"protocolVersion":6,"type":"stop","reason":"requested"}\n'));
+  decoder.push(Buffer.from('{"protocolVersion":7,"type":"stop","reason":"requested"}\n'));
   assert.equal(stop.reason, 'requested');
   release(); await sending;
   assert.deepEqual(JSON.parse(Buffer.concat(output).toString()), ready());
@@ -308,7 +322,7 @@ test('serial writer preserves line order and rejects all pending writes on close
   let blocked;
   const destination = new Writable({ write(bytes, encoding, callback) { blocked = callback; } });
   const writer = createFrameWriter(destination, { direction: 'adapter' });
-  const writes = [writer.write(ready()), writer.write({ protocolVersion: 6, type: 'closing', reason: 'completed' })];
+  const writes = [writer.write(ready()), writer.write({ protocolVersion: 7, type: 'closing', reason: 'completed' })];
   await Promise.resolve();
   const settled = Promise.allSettled(writes); writer.close();
   assert.deepEqual((await settled).map((value) => value.status), ['rejected', 'rejected']);
@@ -321,7 +335,7 @@ test('asynchronous frame handlers report failure without blocking later control 
     observed.push(frame.type);
     if (frame.type === 'start') return new Promise((_resolve, reject) => { rejectHandler = reject; });
   } });
-  decoder.push(Buffer.from(`${JSON.stringify(start())}\n{"protocolVersion":6,"type":"stop","reason":"requested"}\n`));
+  decoder.push(Buffer.from(`${JSON.stringify(start())}\n{"protocolVersion":7,"type":"stop","reason":"requested"}\n`));
   assert.deepEqual(observed, ['start', 'stop']);
   const failure = new Error('The fake task failed.'); rejectHandler(failure);
   await Promise.resolve(); assert.deepEqual(failures, [failure]);
@@ -330,7 +344,7 @@ test('asynchronous frame handlers report failure without blocking later control 
 // Test Value Gate: a session event is durable resume evidence before readiness.
 // Wrong-session binding must fail before a worker can persist a replacement.
 test('session binds one requested session before ready and retains resume evidence on early failure', () => {
-  const session = (sessionId = 'original-session') => ({ protocolVersion: 6, type: 'session', sessionId });
+  const session = (sessionId = 'original-session') => ({ protocolVersion: 7, type: 'session', sessionId });
   const state = createProtocolState();
   assert.throws(() => state.acceptAdapter(session()), { code: 'protocolInvalid' });
   state.acceptWorker({ ...start(), sessionId: 'original-session' });
@@ -347,7 +361,7 @@ test('session binds one requested session before ready and retains resume eviden
 });
 
 test('resume requires explicit capability evidence and session publication stops at closing', () => {
-  const session = { protocolVersion: 6, type: 'session', sessionId: 'session' };
+  const session = { protocolVersion: 7, type: 'session', sessionId: 'session' };
   const disabled = createProtocolState(); disabled.acceptWorker({ ...start(), resume: false });
   assert.throws(() => disabled.acceptAdapter(session), { code: 'protocolInvalid' });
   assert.throws(() => disabled.acceptAdapter(ready()), { code: 'protocolInvalid' });
@@ -356,7 +370,7 @@ test('resume requires explicit capability evidence and session publication stops
   unsupported.acceptAdapter({ ...ready(), initialization: initialization({ status: 'unsupported' }, { status: 'unsupported' }) });
   assert.throws(() => unsupported.acceptAdapter(session), { code: 'protocolInvalid' });
   const closing = createProtocolState(); closing.acceptWorker(start()); closing.acceptAdapter(ready());
-  closing.acceptAdapter({ protocolVersion: 6, type: 'closing', reason: 'completed' });
+  closing.acceptAdapter({ protocolVersion: 7, type: 'closing', reason: 'completed' });
   assert.throws(() => closing.acceptAdapter(session), { code: 'protocolInvalid' });
   closing.acceptAdapter({ ...result(), sessionId: 'session' });
   assert.equal(closing.sessionId, null);
@@ -378,4 +392,54 @@ test('message frame budget carries the full body even with JSON control-characte
   const decoder = createFrameDecoder({ direction: 'worker', onFrame: (value) => frames.push(value) });
   decoder.push(Buffer.from(JSON.stringify(frame) + '\n')); decoder.end();
   assert.deepEqual(frames, [frame]);
+});
+
+test('start requires an explicit permission mode and validates non-sensitive adapter options', () => {
+  const missingMode = start();
+  delete missingMode.permissionMode;
+  assert.throws(() => validateRequest(missingMode), { code: 'protocolInvalid' });
+  const frame = { ...start(), permissionMode: 'default', options: { inspectMode: 'static' } };
+  assert.deepEqual(validateRequest(frame).options, { inspectMode: 'static' });
+  for (const options of [[], { 'bad key': 'x' }, { mode: 'a\0b' }, { mode: '\ud800' },
+    { mode: '😀'.repeat(4097) }, Object.fromEntries(Array.from({ length: 33 }, (_, i) => ['k' + i, 'v']))]) {
+    assert.throws(() => validateRequest({ ...frame, options }), { code: 'protocolInvalid' });
+  }
+});
+
+test('idle and drain frames validate direction, passive capability, single drain, and post-drain message ban', () => {
+  const idle = { protocolVersion: 7, type: 'idle' };
+  const drain = { protocolVersion: 7, type: 'drain' };
+  assert.deepEqual(validateFrame(idle, 'adapter'), idle);
+  assert.deepEqual(validateFrame(drain, 'worker'), drain);
+  assert.throws(() => validateFrame(idle, 'worker'), { code: 'protocolInvalid' });
+  assert.throws(() => validateFrame(drain, 'adapter'), { code: 'protocolInvalid' });
+  assert.throws(() => validateFrame({ ...idle, extra: true }, 'adapter'), { code: 'protocolInvalid' });
+  assert.throws(() => validateFrame({ ...drain, extra: true }, 'worker'), { code: 'protocolInvalid' });
+
+  const state = createProtocolState();
+  state.acceptWorker(start());
+  assert.throws(() => state.acceptAdapter(idle), { code: 'protocolInvalid' });
+  assert.throws(() => state.acceptWorker(drain), { code: 'protocolInvalid' });
+  state.acceptAdapter({ ...ready(), initialization: initialization({ status: 'enabled', transport: 'mcp', passiveDelivery: 'turn-boundary' }) });
+  state.acceptAdapter(idle);
+  state.acceptWorker(input('a'.repeat(32), 'turn 2'));
+  state.acceptAdapter({ protocolVersion: 7, type: 'delivery', id: 'a'.repeat(32), status: 'submitted' });
+  state.acceptAdapter(idle);
+  state.acceptWorker(drain);
+  assert.throws(() => state.acceptWorker(drain), { code: 'protocolInvalid' });
+  assert.throws(() => state.acceptWorker(input('b'.repeat(32), 'after drain')), { code: 'protocolInvalid' });
+  state.acceptAdapter({ protocolVersion: 7, type: 'closing', reason: 'completed' });
+  assert.throws(() => state.acceptAdapter(idle), { code: 'protocolInvalid' });
+  state.acceptAdapter(result());
+
+  for (const capability of [
+    { status: 'unsupported' },
+    { status: 'enabled', transport: 'mcp', passiveDelivery: 'none' },
+  ]) {
+    const noPassive = createProtocolState();
+    noPassive.acceptWorker(start());
+    noPassive.acceptAdapter({ ...ready(), initialization: initialization(capability) });
+    assert.throws(() => noPassive.acceptAdapter(idle), { code: 'protocolInvalid' });
+    assert.throws(() => noPassive.acceptWorker(drain), { code: 'protocolInvalid' });
+  }
 });

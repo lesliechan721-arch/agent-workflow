@@ -5,13 +5,14 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fixtureCommandHost, pluginBinding, contractId } from './fixtures/managed-adapter.mjs';
 import { suggest } from './config-suggestions.mjs';
 
 const request = { schemaVersion: 2, kind: 'scalar', provider: 'executor-models', profile: 'generic', platform: 'generic',
   dependencyValues: {}, providerConfigValues: {}, cwd: process.cwd() };
 const effortRequest = { ...request, kind: 'set', provider: 'executor-efforts' };
 const objectRequest = { ...request, kind: 'object', provider: 'executor-model-profile', targets: ['model', 'efforts'] };
-const frame = (models, extra) => ({ protocolVersion: 6, type: 'introspection', status: 'supported',
+const frame = (models, extra) => ({ protocolVersion: 7, type: 'introspection', status: 'supported',
   environment: { status: 'available' }, models, ...extra });
 const native = (platform, overrides = {}) => ({ ...objectRequest, profile: platform, platform, ...overrides });
 
@@ -31,14 +32,15 @@ function recommendations(response) {
   return result;
 }
 
-test('native directory probes are limited to the three supported host profiles', async () => {
-  for (const profile of ['common', 'generic', 'opencode', 'cursor', 'pi', 'copilot', 'grok']) {
+test('native directory probes are limited to supported host profiles', async () => {
+  for (const profile of ['common', 'generic', 'cursor']) {
     assert.equal((await suggest({ ...request, profile, platform: profile }, { probe: assert.fail })).status, 'no-probe');
   }
-  for (const [platform, adapter] of [['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity']]) {
+  for (const [platform, adapter] of [['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity'],
+    ...['opencode', 'pi', 'copilot', 'grok'].map((platform) => [platform, platform])]) {
     const result = await suggest({ ...request, profile: platform, platform }, { env: {}, probe: (e) => {
       assert.equal(e.adapter, adapter);
-      return { protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: [{ id: 'sample' }] };
+      return { protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: [{ id: 'sample' }] };
     } });
     assert.deepEqual(result.items.map((m) => m.value), ['sample']);
   }
@@ -67,7 +69,7 @@ test('native model suggestions keep valid overlay rows but do not let incomplete
 });
 
 test('native suggestions on hosts without probes use the static directory for model, set efforts and profile choices', async () => {
-  for (const platform of ['cursor', 'opencode', 'pi', 'copilot', 'grok']) {
+  for (const platform of ['cursor']) {
     const nativeConfig = { models: [{}, { id: 'manual', efforts: ['low', 'high'], default: true, defaultEffort: 'high' }, { id: 'unknown' }] };
     const input = { ...request, profile: platform, platform, providerConfigValues: { native: nativeConfig } };
     const opts = { env: {}, probe: assert.fail };
@@ -90,7 +92,7 @@ test('native suggestions on hosts without probes use the static directory for mo
 
 test('model and set-effort suggestions use the same unsaved executor and its static override', async () => {
   const draft = { ...request, dependencyValues: { executor: 'draft', model: 'm' }, providerConfigValues: { subagentCommands: [
-    { key: 'draft', adapter: 'custom', modelsPolicy: 'override', models: [{ id: 'm', default: true, description: 'Local', efforts: ['high'] }] },
+    { key: 'draft', ...pluginBinding, modelsPolicy: 'override', models: [{ id: 'm', default: true, description: 'Local', efforts: ['high'] }] },
   ] } };
   const opts = { env: {}, probe: assert.fail };
   assert.deepEqual((await suggest(draft, opts)).items, [{ value: 'm', title: 'm', description: 'Local Reasoning efforts: high.',
@@ -103,7 +105,7 @@ test('model and set-effort suggestions use the same unsaved executor and its sta
 
 test('saveable multiple defaults warn while structurally invalid catalogs fail all suggestion providers', async () => {
   const warnedDraft = { ...request, dependencyValues: { executor: 'draft' }, providerConfigValues: { subagentCommands: [
-    { key: 'draft', adapter: 'custom', modelsPolicy: 'override', models: [
+    { key: 'draft', ...pluginBinding, modelsPolicy: 'override', models: [
       { id: 'first', default: true, efforts: ['high'] }, { id: 'second', default: true },
     ] },
   ] } };
@@ -118,7 +120,7 @@ test('saveable multiple defaults warn while structurally invalid catalogs fail a
     assert.deepEqual(result.diagnostics.map(({ code }) => code), ['introspectionMultipleDefaultModels']);
   }
   const invalidDraft = { ...request, dependencyValues: { executor: 'draft' }, providerConfigValues: { subagentCommands: [
-    { key: 'draft', adapter: 'custom', modelsPolicy: 'override', models: [
+    { key: 'draft', ...pluginBinding, modelsPolicy: 'override', models: [
       { id: 'dup' }, { id: 'dup' },
     ] },
   ] } };
@@ -138,7 +140,7 @@ test('the script honors longer AW deadlines and reserves time for its response',
   t.mock.method(Date, 'now', () => 1000);
   const timeout = t.mock.method(AbortSignal, 'timeout');
   const probe = () => ({
-    protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models: [{ id: 'sample' }],
   });
   const nativeReq = { ...request, platform: 'codex', profile: 'codex' };
@@ -156,7 +158,7 @@ test('the script honors longer AW deadlines and reserves time for its response',
 // verify which effort levels a manually entered model supports.
 test('effort suggestions use the general menu when the model catalog is empty', async () => {
   const options = { env: {}, probe: () => ({
-    protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models: [], supportedEfforts: ['low', 'high'], defaultEffort: 'high',
   }) };
   const nativeReq = { ...request, profile: 'codex', platform: 'codex', dependencyValues: { model: 'manual' } };
@@ -169,7 +171,7 @@ test('effort suggestions use the general menu when the model catalog is empty', 
 
 // Test Value Gate: a real adapter can hold stdout open past the provider's
 // budget. The selected static options must return while AW can still receive them.
-test('a hanging custom probe returns static suggestions before the outer deadline', { timeout: 5000 }, async (t) => {
+test('a hanging plugin probe returns static suggestions before the outer deadline', { timeout: 5000 }, async (t) => {
   const cwd = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-suggestion-deadline-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const entrypoint = path.join(cwd, 'adapter.mjs');
@@ -178,10 +180,11 @@ test('a hanging custom probe returns static suggestions before the outer deadlin
     writeFileSync('started', 'ready');
     setInterval(() => {}, 1000);
   `);
+  const { host } = await fixtureCommandHost(cwd, { entrypoint });
   const deadlineAt = Date.now() + 1200;
   const result = await suggest({
-    ...request, cwd, deadlineAt, dependencyValues: { executor: 'local' }, providerConfigValues: { subagentCommands: [
-      { key: 'local', adapter: 'custom', command: process.execPath, entrypoint, models: [{ id: 'manual' }] },
+    ...request, cwd, deadlineAt, commandHost: host, dependencyValues: { executor: 'local' }, providerConfigValues: { subagentCommands: [
+      { key: 'local', ...pluginBinding, models: [{ id: 'manual' }] },
     ] },
   }, { env: process.env });
   assert.ok(Date.now() < deadlineAt);
@@ -197,6 +200,7 @@ test('the suggestions entrypoint returns JSON after spawn fails without close', 
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const command = path.join(cwd, 'broken.exe');
   await writeFile(command, '#!/aw-missing-interpreter\n', { mode: 0o755 });
+  const { host } = await fixtureCommandHost(cwd);
   const bootstrap = path.join(cwd, 'omit-close.mjs');
   // Exercise the real launch error at the boundary without relying on Node
   // and libuv always closing the pipes after a failed launch.
@@ -204,8 +208,9 @@ test('the suggestions entrypoint returns JSON after spawn fails without close', 
     import { syncBuiltinESMExports } from 'node:module';
     const { spawn } = childProcess;
     childProcess.spawn = (command, ...args) => {
-      const child = spawn(command, ...args);
-      if (command === ${JSON.stringify(command)}) {
+      const probing = args[0]?.[1] === 'command' && args[0]?.[2] === 'run';
+      const child = spawn(probing ? ${JSON.stringify(command)} : command, ...args);
+      if (probing) {
         const { emit } = child;
         child.emit = (event, ...payload) => event === 'close' ? false : emit.call(child, event, ...payload);
       }
@@ -220,8 +225,8 @@ test('the suggestions entrypoint returns JSON after spawn fails without close', 
       else resolve(output);
     });
     child.stdin.end(JSON.stringify({
-      ...request, cwd, dependencyValues: { executor: 'local' }, providerConfigValues: { subagentCommands: [
-        { key: 'local', adapter: 'custom', command, models: [{ id: 'manual' }] },
+      ...request, cwd, commandHost: host, dependencyValues: { executor: 'local' }, providerConfigValues: { subagentCommands: [
+        { key: 'local', ...pluginBinding, models: [{ id: 'manual' }] },
       ] },
     }));
   });
@@ -388,7 +393,7 @@ test('a Claude override limits model, effort and profile suggestions to its conf
 
 test('custom profiles recommend a static default and preserve unknown effort while clearing explicitly unsupported effort', async () => {
   const req = { ...objectRequest, dependencyValues: { executor: 'custom' }, providerConfigValues: { subagentCommands: [
-    { key: 'custom', adapter: 'custom', modelsPolicy: 'override', models: [
+    { key: 'custom', ...pluginBinding, modelsPolicy: 'override', models: [
       { id: 'unknown' }, { id: 'none', efforts: [] }, { id: 'preferred', efforts: ['high'], default: true, defaultEffort: 'high' },
     ] },
   ] } };
@@ -460,7 +465,7 @@ test('large directories remain within the item limits without discarding an elig
   const model = result.items.find((item) => item.set?.model === 'last');
   assert.equal(model.children.items.length, 32);
   assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['last', ['effort-63']]));
-  // An executor-wide menu is compact in Adapter v6, but each object-profile
+  // An executor-wide menu is compact in Adapter v7, but each object-profile
   // model expands that same menu, potentially exceeding AW's byte limit.
   const menu = Array.from({ length: 128 }, (_, i) => `effort-${i}-${'x'.repeat(230)}`);
   const expanded = await suggest(native('codex'), { env: {}, probe: () => frame(
@@ -529,4 +534,60 @@ test('offline Claude built-in alias fallback respects disabled and explicit-only
     strong: ['haiku', undefined],
     frontier: ['haiku', undefined],
   });
+});
+
+test('plugin discovery uses only contract metadata and fills a complete noncolliding binding', async (t) => {
+  const cwd = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-plugin-adapter-suggestions-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const cliEntry = path.join(cwd, 'host.mjs');
+  const commandHost = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: cwd };
+  const calls = path.join(cwd, 'calls');
+  const entry = (name, extra) => ({ route: { kind: 'subcommand', name }, contract: { id: contractId, ...extra } });
+  const pkg = (selector, contracts, extra) => ({ selector, availability: 'ready', requiresPlatformContext: false, contracts, ...extra });
+  const packages = [
+    pkg('official/subagent-acp', [entry('grok', { defaultKey: 'grok', title: 'Grok ACP', description: 'Grok preset' }), entry('copilot')]),
+    pkg('local/adapter', [entry('execute', { defaultKey: 'chosen', title: 'Local executor' })]),
+    pkg('local/fallback', [{ route: { kind: 'fallback' }, contract: { id: contractId } }]),
+    pkg('local/scoped', [entry('run')], { requiresPlatformContext: true }),
+    pkg('local/unknown', [entry('run')], { requiresPlatformContext: null }),
+    pkg('local/other-contract', [entry('run', { id: 'other.adapter.v1' })]),
+    pkg('local/unavailable', [entry('run')], { availability: 'unavailable' }),
+  ];
+  await writeFile(cliEntry, `import assert from 'node:assert/strict';
+    import { appendFileSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+    assert.deepEqual(process.argv.slice(2), ['command', 'list', '--contract', ${JSON.stringify(contractId)}, '--json']);
+    assert.equal(process.env.AW_HOME, ${JSON.stringify(cwd)});
+    console.log(JSON.stringify(${JSON.stringify({ schemaVersion: 2, command: 'command.list', status: 'success', data: { packages } })}));
+  `);
+  const presets = { ...request, cwd, commandHost, kind: 'object', provider: 'plugin-adapter-presets',
+    fieldPath: ['subagentCommands', 1], targets: ['plugin', 'subcommand', 'key', 'description'],
+    providerConfigValues: { subagentCommands: [{ key: 'grok' }, { key: 'chosen' }, { key: 'subagent-acp-grok' }] } };
+  assert.deepEqual(await suggest({ ...presets, dependencyValues: { adapter: 'codex' } }), { schemaVersion: 2, status: 'not-applicable', items: [] });
+  await assert.rejects(readFile(calls), { code: 'ENOENT' });
+  const result = await suggest({ ...presets, dependencyValues: { adapter: 'plugin' } });
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.items.map(({ set }) => set), [
+    { plugin: 'official/subagent-acp', subcommand: 'grok', key: 'grok-2', description: 'Grok preset' },
+    { plugin: 'official/subagent-acp', subcommand: 'copilot', key: 'subagent-acp-copilot', description: 'official/subagent-acp / copilot' },
+    { plugin: 'local/adapter', subcommand: 'execute', key: 'chosen', description: 'Local executor' },
+  ]);
+  const scalar = { ...request, cwd, commandHost };
+  assert.deepEqual((await suggest({ ...scalar, provider: 'plugin-adapter-plugins' })).items.map(({ value }) => value),
+    ['official/subagent-acp', 'local/adapter']);
+  for (const [plugin, expected] of [['official/subagent-acp', ['grok', 'copilot']], ['local/scoped', []]]) {
+    assert.deepEqual((await suggest({ ...scalar, provider: 'plugin-adapter-subcommands', dependencyValues: { plugin } }))
+      .items.map(({ value }) => value), expected);
+  }
+  assert.equal((await readFile(calls, 'utf8')).trim().split('\n').length, 4);
+});
+
+test('new native platforms recommend the available budget strength for each tier', async () => {
+  for (const platform of ['opencode', 'pi', 'grok', 'copilot']) {
+    const model = { id: 'example', isDefault: true, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'low' };
+    const result = await suggest(native(platform), { env: {}, probe: () => frame([model]) });
+    assert.deepEqual(recommendations(result), {
+      fast: ['example', ['low']], standard: ['example', ['medium']], strong: ['example', ['high']], frontier: ['example', ['xhigh']],
+    });
+  }
 });

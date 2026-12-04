@@ -1593,7 +1593,9 @@ async function prepareSourceComponentFixture(root, pluginDir, manifest, runtimeI
     }
   }
   const manifestPath = path.join(root, '.agents-plugin', 'plugin.json');
-  fs.writeFileSync(manifestPath, JSON.stringify(fixtureManifest));
+  const serialized = structuredClone(fixtureManifest);
+  if (serialized.kind === 'command') delete serialized.command.platforms;
+  fs.writeFileSync(manifestPath, JSON.stringify(serialized));
   return { rootDir: root, manifestPath, manifest: fixtureManifest };
 }
 
@@ -1626,6 +1628,7 @@ async function validateAuthorComponentFixtures(pluginDir, sourceManifest, runtim
       commandPackage = await tools.prepareManagedCommandPackage({ plugin, referencePlugins: plugins,
         operation: { kind: 'materialize' }, cwd: pluginDir, env });
     }
+    if (manifest.kind === 'command') return;
     for (const platform of resolveSupportedPlatforms(manifest)) {
       for (const scope of ['user', 'project']) {
         const definition = compilePluginConfigDefinition(manifest.config ?? { fields: {} }, platform);

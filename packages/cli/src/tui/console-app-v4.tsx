@@ -384,7 +384,15 @@ function scopedPlanSummary(plan: ScopedTuiPlan): string {
       }
     }
   }
-  if (plan.kind === 'recovery') lines.push(...scopedCommandPlanText(plan));
+  if (plan.kind === 'recovery') {
+    lines.push(...scopedCommandPlanText(plan));
+    for (const { action, preApply } of plan.plan.standaloneCommands?.entries ?? []) {
+      if (preApply) lines.push(`运行 ${action.pluginId} preApply · Command · 个人`);
+    }
+  }
+  if (plan.kind === 'retire' && plan.plan.commandWithdrawal) {
+    lines.push(`移除命令包 commands/packages/${plan.plan.commandWithdrawal.packageId}/`);
+  }
   else if (plan.kind === 'retire') for (const action of plan.plan.operationPlan?.actions ?? []) {
     if (action.kind === 'retainManagedCommandPackage') lines.push(`保留命令包 ${action.selector} · 所有项目共用`, ...action.recoveryActions);
   }
@@ -468,6 +476,8 @@ function scopedResultSummary(receipt: RecoveryReceipt): string {
     ...[...new Set([...recoverySummaryErrors(receipt), ...receipt.blockers].map((entry) => recoveryReason(entry.code)))]
       .map((reason) => `! ${reason}`),
     ...formatRecoveryFrontier(deriveReceiptRecoveryFrontier(receipt)).map((line) => `恢复：${line}`),
+    ...(receipt.commandResults ?? []).flatMap((result) => commandPackageResultLines(result,
+      receipt.command === 'uninstall' || receipt.command === 'intent:retire')),
     ...(receipt.commandResults?.length ? [`命令包：${receipt.commandResults.filter((entry) => entry.errors.length === 0).length} 项完成，${receipt.commandResults.filter((entry) => entry.errors.length > 0).length} 项需处理；详情中可查看恢复方法。`] : []),
   ].join('\n');
 }
@@ -2035,7 +2045,8 @@ export function ConsoleAppV4(props: {
       if (!active) return;
       setAgentSettings(settings); setAgentSettingsError(undefined);
       if (!agentWelcomeSeen.current && settings.preferences.targets.length === 0
-        && !props.controller.snapshot.router.current.route.name.startsWith('config')) {
+        && !props.controller.snapshot.router.current.route.name.startsWith('config')
+        && !props.controller.listPlugins({ mode: 'browse' }).some((plugin) => plugin.kind === 'command')) {
         agentWelcomeSeen.current = true; setAgentWelcome(true);
       }
     }).catch(() => { if (active) setAgentSettingsError('无法读取 Agent 设置'); });
@@ -5729,13 +5740,14 @@ export function ConsoleAppV4(props: {
     const pluginRowsById = new Map<string, PluginListRowViewModel>([
       ...items.map((item): [string, PluginListRowViewModel] => [item.pluginId, {
       pluginId: item.pluginId,
-      name: item.displayName,
+      name: item.kind === 'command' ? `${item.displayName} · Command` : item.displayName,
       sourceLabel: item.sourceLabel,
       description: item.configOnly
         ? item.retirementCandidate ? '插件已下架；可以查看或显式清理已保存设置。'
           : '来源当前没有这个插件；可以查看已保存设置或定点重置设置层。'
         : item.description,
       placementSummary: (() => {
+        if (item.kind === 'command') return item.commandState ?? 'uninstalled';
         const subject = props.controller.getPluginDetailSubject(item.pluginId);
         const targets = machineTargets;
         return targets.filter((target) => !subject?.supportedPlatforms
@@ -6019,6 +6031,9 @@ export function ConsoleAppV4(props: {
       </Box>;
     } else {
       const selectedIds = batchDraft.selectedPluginIds;
+      const commandIds = new Set(props.controller.listPlugins({ mode: 'browse' })
+        .filter((item) => item.kind === 'command').map(({ pluginId }) => pluginId));
+      const commandOnly = selectedIds.length > 0 && selectedIds.every((id) => commandIds.has(id));
       const taskCandidates = (goal: PluginWriteTaskGoal): PluginWriteTaskCandidate[] => {
         const selected = new Set(selectedIds);
         return props.controller.listPluginWriteTaskCandidates(goal)
@@ -6027,6 +6042,11 @@ export function ConsoleAppV4(props: {
       const startExistingBatch = (action: 'sync' | 'reinstall' | 'uninstall' | 'cleanup'): void => {
         if (invalidBatchSelection(batchDraft).length > 0) {
           setActionError('已选插件状态已变化。请返回选择页检查并取消失效项。');
+          return;
+        }
+        if (commandOnly) {
+          beginScopedTask({ kind: 'recovery', command: action === 'cleanup' ? 'uninstall' : action, scope: 'user',
+            selectors: selectedIds, commandOutputsOnly: action === 'cleanup' });
           return;
         }
         const subjects = selectedIds.flatMap((id) => props.controller.getPluginDetailSubject(id) ?? []);
@@ -6101,8 +6121,12 @@ export function ConsoleAppV4(props: {
           {
             label: '安装到缺失位置',
             description: `${addTargetCount} 个当前工具和范围内的可安装位置`,
-            disabled: !machineTargets.length ? '请先选择 Agent' : undefined,
+            disabled: !commandOnly && !machineTargets.length ? '请先选择 Agent' : undefined,
             run: () => {
+              if (commandOnly) {
+                beginScopedTask({ kind: 'recovery', command: 'install', scope: 'user', selectors: selectedIds });
+                return;
+              }
               setBatchDraft((current) => current ? { ...current, action: 'install' } : current);
               props.controller.push({ name: 'batchInstallPlatforms' });
               setFocus(0);
@@ -7115,6 +7139,34 @@ export function ConsoleAppV4(props: {
         label: '查看插件来源', run: () => go({ name: 'sourceDetail', sourceId: detailSubject.sourceId }) }] : []),
     ];
     content = detailCardContent(detailSubject);
+  } else if (route.name === 'pluginDetail' && plugin?.kind === 'command') {
+    breadcrumb = `插件 / ${plugin.displayName}`;
+    title = `${plugin.displayName} · Command`;
+    context = [plugin.sourceLabel, plugin.version, '个人'].filter(Boolean).join(' · ');
+    description = plugin.description;
+    const start = (command: 'install' | 'sync' | 'uninstall', commandOutputsOnly = false) => beginScopedTask({
+      kind: 'recovery', command, selectors: [plugin.pluginId], scope: 'user', commandOutputsOnly,
+    });
+    actions = [
+      ...(plugin.commandState === 'retired' ? [{
+        label: '清理已删除插件', run: () => beginScopedTask({ kind: 'retire', selector: plugin.pluginId, scope: 'user' }),
+      }] : [
+        ...(!plugin.catalogEntryMissing && !plugin.commandRequired ? [{ actionId: 'install', label: '添加插件…', run: () => start('install') }] : []),
+        ...(plugin.commandRequired ? [{ actionId: 'sync', label: '同步并修复…', run: () => start('sync') }] : []),
+        ...(plugin.commandRequired || plugin.commandInstalled ? [{ actionId: 'uninstall', label: '卸载', run: () => start('uninstall') }] : []),
+        ...(plugin.commandInstalled ? [{ actionId: 'cleanup', label: '仅移除命令包', run: () => start('uninstall', true) }] : []),
+      ]),
+      ...(plugin.configFieldCount > 0 ? [{ actionId: 'settings', label: '插件设置', run: () => beginConfigFlow(plugin.pluginId) }] : []),
+      ...(detailSubject?.relations.hasKnownRelations ? [{ actionId: 'dependencies', label: '依赖关系',
+        run: () => go({ name: 'pluginDependencies', pluginId: plugin.pluginId }) }] : []),
+    ];
+    content = <Box flexDirection="column">
+      <StaticRow title={plugin.commandState ?? 'uninstalled'} />
+      {plugin.commandRoutes?.map(({ name, contracts }) => (
+        <StaticRow key={name} title={name} meta={contracts.join(' · ') || undefined} compact />
+      ))}
+      <SemanticRows actions={actions} focus={focus} kind="action" compact />
+    </Box>;
   } else if (route.name === 'pluginDetail' && plugin && detailSubject) {
     breadcrumb = `插件 / ${plugin.displayName}`;
     context = `${plugin.sourceLabel}${plugin.version ? ` · ${plugin.version}` : ''}`;

@@ -171,7 +171,8 @@ export function projectJointDemand(graph: BoundProviderGraph): JointDemandPlan {
   const placements = new Map<ProviderKey, JointPlacement>();
   const placementGroups = new Map<string, number>();
   const placementGroup = (item: JointPlacement): string => `${item.target}:${item.pluginId}`;
-  const roots = graph.roots.map((root): JointRootTarget => {
+  const roots = graph.roots.flatMap((root): JointRootTarget[] => {
+    if (root.target === null) return [];
     const blockers = root.blockers;
     const unobserved = blockers.some((entry) => entry.code === 'providerUnobserved' || entry.code === 'intentUnreadable');
     const state = root.state === 'unresolved' || unobserved ? 'unknown'
@@ -189,7 +190,7 @@ export function projectJointDemand(graph: BoundProviderGraph): JointDemandPlan {
         else dependencies.add(edge.dependencyPluginId);
       }
       dependencies.add(node.pluginId);
-      if (state !== 'required' || !node.plugin) return;
+      if (state !== 'required' || !node.plugin || node.kind === 'command') return;
       const contribution = { root: root.rootPluginId, scope: root.requirementScope, path };
       const existing = placements.get(key);
       if (existing) { existing.contributions.push(contribution); return; }
@@ -200,8 +201,8 @@ export function projectJointDemand(graph: BoundProviderGraph): JointDemandPlan {
       if (!placementGroups.has(group)) placementGroups.set(group, placementGroups.size);
     }
     if (root.ownProvider && root.state === 'required') walk(root.ownProvider, []);
-    return { pluginId: root.rootPluginId, scope: root.requirementScope, target: root.target, state,
-      dependencies: [...dependencies], blockers: [...blockers] };
+    return [{ pluginId: root.rootPluginId, scope: root.requirementScope, target: root.target, state,
+      dependencies: [...dependencies], blockers: [...blockers] }];
   });
   return { graph, roots, complete: graph.complete,
     errors: [...graph.errors],

@@ -1,13 +1,16 @@
+import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
+import { runPreApplyScript } from '../utils/plugin-scripts.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { unitActionId } from './action-planner.js';
+import { providerKey, type ProviderKey } from './bound-graph.js';
 import { deriveConfirmation, reviewConfirmationMatches } from './confirmation.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { handoffReviewedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import {
   disposePreparedPlatformRebuildSession,
 } from '../commands/rebuild-integration.js';
-import { publishLifecycleCommandPackage } from '../commands/lifecycle-command-package.js';
-import { calculateIntentDigest } from '../intent/intent-codec.js';
+import { commandPackageProviderSatisfied, publishLifecycleCommandPackage } from '../commands/lifecycle-command-package.js';
+import { calculateIntentDigest, removeIntentRoot } from '../intent/intent-codec.js';
 import { observeIntent, writeIntent, resolveIntentPath } from '../intent/intent-store.js';
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
 import { observePreferences, writePreferences } from '../intent/deployment-preferences.js';
@@ -154,6 +157,92 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             && (!node.portableWithdrawal || node.dependsOn.length > 0);
         })) return blockedBeforeDeployment(plan);
         performanceRuntime.signal?.throwIfAborted();
+        const packageResults: NonNullable<RecoveryReceipt['commandResults']> = [];
+        const commandEntries = checked.standaloneCommands?.entries ?? [];
+        const commandReferences = [...checked.joint!.snapshot.user.plugins, ...(checked.joint!.snapshot.project?.plugins ?? [])];
+        const commandCatalogs = [checked.joint!.snapshot.user, checked.joint!.snapshot.project].flatMap((snapshot) =>
+          snapshot?.catalogOperationContext?.generationSet.sources ?? []);
+        async function assertCommandActive(plugin: NonNullable<typeof commandEntries[number]['plugin']>): Promise<void> {
+          const expected = commandCatalogs.find(({ sourceId }) => sourceId === plugin.sourceId);
+          if (!expected) throw new Error('operationReviewStale');
+          const reads = new CatalogPreparationReadScope({ env: plan.options.env, signal: performanceRuntime.signal });
+          const fresh = await reads.resolve({ sourceIds: [expected.sourceId] });
+          const source = fresh.generationSet.sources.find(({ sourceId }) => sourceId === expected.sourceId);
+          if (source?.snapshotDigest !== expected.snapshotDigest || source.logicalIdentity !== expected.logicalIdentity) {
+            throw new Error('operationReviewStale');
+          }
+        }
+        const executeCommand = async ({ action, preApply, plugin }: typeof commandEntries[number], dependencyFailed = false) => {
+          const env = plan.context.env;
+          const cwd = plan.options.cwd;
+          try {
+            if (dependencyFailed) throw new Error('commandPackageProviderNotSatisfied');
+            if (plugin) await assertCommandActive(plugin);
+            if (preApply && plugin) {
+              await runPreApplyScript({ plugin, target: { kind: 'command', scope: 'user' }, cwd,
+                context: { env, interruption: performanceRuntime.interruption }, referencePlugins: commandReferences,
+                scriptTimeoutMs: plan.options.scriptTimeoutMs,
+                onScriptExecuted: () => {
+                  plan.receipt.outputsMayHaveChanged = true;
+                  prepared?.batch.invalidateAll();
+                  preparation.catalogReadScope.invalidateBundleReads();
+                } });
+              const after = await readJointPreparation({ ...joint.originalOptions, signal: performanceRuntime.signal }, true);
+              if (snapshotEvidence(after.snapshot) !== joint.evidence) throw new Error('operationReviewStale');
+              await assertCommandActive(plugin);
+            }
+            const result = await publishLifecycleCommandPackage(action, { cwd, plugin }, {
+              env, reporter: performanceRuntime.reporter, awHomeMutationToken: token,
+              packagePreparationCache: checked.standaloneCommands?.candidates, referencePlugins: commandReferences,
+            });
+            packageResults.push(result);
+            return commandPackageProviderSatisfied(result);
+          } catch (error) {
+            if (recoveryInterruptionCode(error, performanceRuntime.signal)) throw error;
+            const safe = readSafeOperationError(error);
+            const { code, message } = diagnostic(safe?.code ?? errorCode(error, 'preApplyFailed'), safe?.safeMessage);
+            packageResults.push({ packageId: getCommandPackageId(action.producer), producer: action.producer, selector: action.pluginId,
+              state: 'failed', action: 'unchanged', availability: 'unavailable', subcommands: [], hasFallback: false,
+              errors: [{ code, message }], recoveryActions: [`aw plugin sync ${action.pluginId} --context user --yes`] });
+            return false;
+          }
+        };
+        const failedCommands = new Set<string>();
+        for (const entry of commandEntries) {
+          if (entry.action.kind !== 'syncManagedCommandPackage') continue;
+          if (!await executeCommand(entry, entry.dependencies.some((id) => failedCommands.has(id)))) {
+            failedCommands.add(entry.action.pluginId);
+          }
+        }
+        const graph = checked.joint!.demand.graph;
+        const blockedProviders = new Map<ProviderKey, boolean>();
+        function requiresFailedCommand(key: ProviderKey): boolean {
+          const known = blockedProviders.get(key);
+          if (known !== undefined) return known;
+          const node = graph.providers.get(key);
+          blockedProviders.set(key, false);
+          const blocked = Boolean(node && (node.kind === 'command' && failedCommands.has(node.pluginId)
+            || node.edges.some((edge) => edge.kind === 'bound' && requiresFailedCommand(edge.provider))));
+          blockedProviders.set(key, blocked);
+          return blocked;
+        }
+        let declaration = joint.declaration;
+        if (failedCommands.size) {
+          const prevent = diagnostic('commandPackageProviderNotSatisfied', 'A required User command package could not be published.');
+          for (const child of children) for (const target of child.receipt.targetResults) {
+            if (requiresFailedCommand(providerKey(target.agent, target.scope, target.pluginId))) target.blockers.push(prevent);
+          }
+          if (declaration && plan.command === 'install' && declaration.scope === 'user') {
+            const oldRoots = new Set(currentIntent.state === 'valid' ? currentIntent.value.roots.map(({ pluginId }) => pluginId) : []);
+            let value = declaration.value;
+            for (const id of failedCommands) {
+              if (!oldRoots.has(id) && value.roots.some((root) => root.pluginId === id)) value = removeIntentRoot(value, id);
+            }
+            const previousDigest = currentIntent.state === 'valid' ? calculateIntentDigest(currentIntent.value) : undefined;
+            declaration = currentIntent.state === 'absent' && !value.roots.length || previousDigest === calculateIntentDigest(value)
+              ? undefined : { ...declaration, value };
+          }
+        }
         if (joint.originalOptions.preferences) {
           const saved = await writePreferences({ ...plan.options, scope: 'user', token }, joint.originalOptions.preferences);
           plan.receipt.preferencesChanged = saved.changed;
@@ -172,18 +261,18 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             child.preferencesEvidence = observationEvidence(committed);
           }
         }
-        if (joint.declaration) {
-          const saved = await writeIntent({ ...plan.options, scope: joint.declaration.scope, token }, joint.declaration.value);
+        if (declaration) {
+          const saved = await writeIntent({ ...plan.options, scope: declaration.scope, token }, declaration.value);
           plan.receipt.declarationChanged = saved.changed;
-          const committed = await observeIntent({ ...plan.options, scope: joint.declaration.scope });
+          const committed = await observeIntent({ ...plan.options, scope: declaration.scope });
           plan.receipt.intent = intentReceipt(committed);
           if (committed.state !== 'valid') {
             return blockedBeforeDeployment(plan, committed.state === 'absent'
               ? diagnostic('pluginIntentStateUnavailable', '保存后未找到插件声明，未执行输出变更。')
-              : describeStrongStateProblem({ kind: 'intent', scope: joint.declaration.scope,
-                state: committed.state, filePath: await resolveIntentPath({ ...plan.options, scope: joint.declaration.scope }) }), 'intent');
+              : describeStrongStateProblem({ kind: 'intent', scope: declaration.scope,
+                state: committed.state, filePath: await resolveIntentPath({ ...plan.options, scope: declaration.scope }) }), 'intent');
           }
-          for (const child of children.filter((entry) => entry.options.scope === joint.declaration!.scope)) {
+          for (const child of children.filter((entry) => entry.options.scope === declaration.scope)) {
             child.originalIntent = observationEvidence(committed);
             child.demand.intent = committed;
           }
@@ -193,7 +282,6 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         }
         const results: RecoveryReceipt[] = joint.children.filter((child) => child.blockExecution
           && child.receipt.requestedTargets.length === 0).map((child) => child.receipt);
-        const packageResults: NonNullable<RecoveryReceipt['commandResults']> = [];
         const runtime: RebuildCommandRuntime = { ...performanceRuntime, awHomeMutationToken: token,
           nativeObservationBatch: prepared?.batch, preparedArtifactRenderResults: lockedResults,
           catalogReadScope: preparation.catalogReadScope,
@@ -235,6 +323,9 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         interrupted = installed.interruption;
         results.push(...installed.receipts);
         packageResults.push(...installed.commands);
+        if (!interrupted && installed.receipts.every((receipt) => receipt.ok)) {
+          for (const entry of commandEntries) if (entry.action.kind === 'removeManagedCommandPackage') await executeCommand(entry);
+        }
         plan.receipt.blockers.push(...installed.blockers);
         const receipt = mergeReceipts(plan, results);
         delete receipt.rootResults;
@@ -257,7 +348,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         receipt.recoveryActions = [...new Set([...receipt.recoveryActions,
           ...receipt.commandResults.flatMap((result) => result.recoveryActions)])];
         receipt.ok &&= receipt.commandResults.every((result) => result.state === 'completed');
-        receipt.outputsMayHaveChanged ||= packageResults.some(({ action, state }) => action !== 'unchanged' || state === 'partial');
+        receipt.outputsMayHaveChanged ||= plan.receipt.outputsMayHaveChanged || packageResults.some(({ action, state }) => action !== 'unchanged' || state === 'partial');
         receipt.errors.push(...results.flatMap((result) => result.targetResults.flatMap((target) => target.blockers)));
         if (interrupted) throw interrupted;
         runtime.signal?.throwIfAborted();
@@ -281,7 +372,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             : undefined;
           const configStatusPlugins = runtime.configApply && receipt.targetResults.length
             ? [...new Set(receipt.targetResults.map((target) => target.pluginId))]
-            : undefined;
+            : !receipt.targetResults.length && commandEntries.length ? receipt.requestedRoots : undefined;
           const status = await measureRecoveryPerformanceStage(runtime, 'recovery.status', () =>
             readRecoveryStatus({ cwd, scope, context, env, cliVersion, evidencePhase: 'postcheck', expectedProjectRoot: joint.snapshot.context.projectRoot,
               catalogReadScope, signal: runtime.signal, nativeCliRunner: runtime.nativeCliRunner,

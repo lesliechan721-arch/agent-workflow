@@ -1,11 +1,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail, redact, safeError, fields, text, absolutePath, validateCommunication, validateInitialization, identifier } from '../runtime/contracts.mjs';
+import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail, redact, safeError, fields, text, absolutePath, validateCommunication, validateDelivery, validateInitialization, identifier } from '../runtime/contracts.mjs';
 import { summarizeDiagnostics } from '../runtime/diagnostics.mjs';
 import { safePath, readLimited, textFromBytes } from '../runtime/files.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from '../runtime/protocol.mjs';
 import { safeSpawn, resolveSafeCommand } from '../runtime/platform.mjs';
-import { createChildBridge } from '../runtime/adapter-channel.mjs';
 import { observeTree, stopOwnedTree } from '../runtime/processes.mjs';
 import { INTROSPECTION_MAX_BYTES } from '../introspection/protocol.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../introspection/process.mjs';
@@ -170,6 +169,7 @@ async function launchBackend(context, command, args) {
   };
   const observer = setInterval(observe, 200);
   let writeQueue = Promise.resolve();
+  let cleanupPromise = null;
   const backend = {
     child,
     done: done.promise,
@@ -185,22 +185,27 @@ async function launchBackend(context, command, args) {
       return write;
     },
     async end() { await writeQueue; if (!child.stdin.destroyed) child.stdin.end(); },
-    async cleanup(force = false) {
-      clearInterval(observer);
-      await observed;
-      try {
-        known = await observeTree(child.pid, known, token);
-        const result = await stopOwnedTree(child.pid, known, token);
-        stopped = result.stopped;
-      } catch { stopped = false; }
+    cleanup(force = false) {
       if (force && !exited) child.kill('SIGTERM');
-      if (!isClosed) {
-        let timer;
-        await Promise.race([closed.promise, new Promise((resolve) => { timer = setTimeout(resolve, 1000); })]);
-        clearTimeout(timer);
-      }
-      if (!isClosed) { child.stdout.destroy(); child.stderr.destroy(); child.stdin.destroy(); stopped = false; }
-      return stopped;
+      if (cleanupPromise) return cleanupPromise;
+      cleanupPromise = (async () => {
+        clearInterval(observer);
+        await observed;
+        try {
+          known = await observeTree(child.pid, known, token);
+          const result = await stopOwnedTree(child.pid, known, token);
+          stopped = result.stopped;
+        } catch { stopped = false; }
+        if (force && !exited) child.kill('SIGTERM');
+        if (!isClosed) {
+          let timer;
+          await Promise.race([closed.promise, new Promise((resolve) => { timer = setTimeout(resolve, 1000); })]);
+          clearTimeout(timer);
+        }
+        if (!isClosed) { child.stdout.destroy(); child.stderr.destroy(); child.stdin.destroy(); stopped = false; }
+        return stopped;
+      })();
+      return cleanupPromise;
     },
   };
   context.backend = backend;
@@ -216,23 +221,31 @@ export function adapterMain(moduleUrl, descriptor, help) {
   if (!process.argv[1] || fileURLToPath(moduleUrl) !== path.resolve(process.argv[1])) return;
   process.umask(0o077);
   if (process.argv.length === 3 && ['--help', '-h'].includes(process.argv[2])) { process.stdout.write(help); return; }
-  if (process.argv.length !== 2) { process.stderr.write('adapterArgumentsInvalid: This adapter accepts v6 JSONL on stdin or --help.\n'); process.exitCode = 1; return; }
+  if (process.argv.length !== 2) { process.stderr.write('adapterArgumentsInvalid: This adapter accepts v7 JSONL on stdin or --help.\n'); process.exitCode = 1; return; }
   const state = createProtocolState();
   const writer = createFrameWriter(process.stdout, { direction: 'adapter' });
   const deliveries = new Set();
   const probeController = new AbortController();
-  let context, task, closingTask, protocolFailed = false, finished = false, ready = false, closing = false, deadlineTimer, stopTimer;
+  let context, task, closingTask, closingTimedOut = deferred(), protocolFailed = false, finished = false, ready = false, closing = false, deadlineTimer, stopTimer;
+  let submitInputHandler = null, inputQueue = Promise.resolve(), pendingInputs = 0, idleWait = null, drained = false;
   let introspection, writingIntrospection = false;
   const emit = async (value) => {
     const frame = { protocolVersion: ADAPTER_PROTOCOL_VERSION, ...value };
     state.acceptAdapter(frame);
     await writer.write(frame);
   };
+  const cancelIdle = (value = false) => {
+    if (!idleWait) return;
+    const waiter = idleWait;
+    idleWait = null;
+    waiter.resolve(value);
+  };
   const shutdown = (reason, code) => {
     if (!context || finished || context.signal.aborted) return;
     context.stopReason = reason;
     context.errorCode = code ?? (reason === 'deadline' ? 'adapterDeadlineExceeded' : reason === 'requested' ? 'remoteStopUnconfirmed' : 'channelClosed');
     context.controller.abort();
+    cancelIdle(false);
     if (ready) void context.beginClosing(reason === 'requested' || reason === 'deadline' ? 'cancelled' : 'error').catch(() => {});
     void Promise.resolve().then(() => context.onStop?.()).catch(() => {});
     armClosingTimer();
@@ -254,6 +267,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
       context.stopReason ??= 'channelError';
       context.controller.abort();
       void context.backend?.cleanup(true);
+      closingTimedOut.resolve(false);
       context.stopped.resolve();
     }, 25000);
   };
@@ -261,9 +275,10 @@ export function adapterMain(moduleUrl, descriptor, help) {
     const controller = new AbortController();
     context = {
       request, environment: process.env, controller, signal: controller.signal, generationStarted: false,
-      stopReason: null, errorCode: null, backend: null, bridge: null, stopped: deferred(),
+      stopReason: null, errorCode: null, backend: null, channel: null, stopped: deferred(),
       communication: null, resume: null, sessionId: null, initialization: null, executable: null, communicationCandidate: null, prompt: request.prompt, diagnostics: [],
       emit, abort: (code) => shutdown('channelError', code),
+      hasPendingInput: () => pendingInputs > 0,
       async bindSession(sessionId) {
         if (!identifier(sessionId) || request.sessionId && request.sessionId !== sessionId || context.sessionId && context.sessionId !== sessionId) fail('backendSessionMismatch', 'The backend must preserve the requested session.');
         if (context.sessionId === sessionId) return;
@@ -280,46 +295,60 @@ export function adapterMain(moduleUrl, descriptor, help) {
         await emit({ type: 'ready', initialization: context.initialization, ...(safe.length ? { diagnostics: safe } : {}) });
         ready = true;
       },
-      async prepareCommunication({ submitInput, canSubmitInput, instructionBindings, commandBinding } = {}) {
+      async prepareCommunication({ submitInput, instructionBindings, commandBinding } = {}) {
         if (context.communication) fail('communicationAlreadyPrepared', 'Communication must be prepared once.');
         if (!request.communication) {
           context.communication = { status: 'disabled' };
           context.initialization.capabilities.communication = context.communication;
-          return;
+          return null;
         }
         const capability = context.communicationCandidate;
         if (!capability) fail('initializationMissing', 'Negotiate the environment and capabilities before preparing communication.');
         if (!capability.supported) {
           context.communication = { status: 'unsupported' };
           context.initialization.capabilities.communication = context.communication;
-          return;
+          return null;
         }
         const { supported: _supported, ...details } = capability;
         const communication = validateCommunication({ status: 'enabled', ...details });
         if (communication.passiveDelivery !== 'none' && typeof submitInput !== 'function') fail('bridgeInvalid', 'Passive communication requires an input submission method.');
-        context.bridge = await createChildBridge({
-          directory: path.join(request.runtime.directory, 'communication'), deadlineAt: request.run.deadlineAt,
-          toolkit: request.runtime.toolkit,
-          emitParentMessage: async (text) => {
-            try { await emit({ type: 'message', text }); }
-            catch (error) { context.abort('channelWriteFailed'); throw error; }
-          }, submitInput: communication.passiveDelivery === 'none' ? undefined : submitInput, canSubmitInput,
-        });
-        try {
-          if (commandBinding) context.bridge.script = { command: commandBinding.command, args: [...commandBinding.args, ...context.bridge.script.args.slice(1)] };
-          const instructions = await renderCommunicationInstructions(communication, context.bridge, instructionBindings);
-          context.prompt = `${request.prompt}\n\n${instructions}`;
-          context.communication = communication;
-        } catch (error) { await context.bridge.close('error'); throw error; }
-        return context.bridge;
+        const channel = structuredClone(request.runtime.communication);
+        if (commandBinding) channel.script = { command: commandBinding.command, args: [...commandBinding.args, ...channel.script.args.slice(1)] };
+        const instructions = await renderCommunicationInstructions(communication, channel, instructionBindings);
+        submitInputHandler = communication.passiveDelivery === 'none' ? null : submitInput;
+        context.channel = channel;
+        context.prompt = `${request.prompt}\n\n${instructions}`;
+        context.communication = communication;
+        return channel;
+      },
+      async requestDrain(reason) {
+        if (context.signal.aborted || closing) return false;
+        if (context.communication?.status !== 'enabled' || context.communication.passiveDelivery === 'none' || drained) {
+          await context.beginClosing(reason);
+          return true;
+        }
+        if (pendingInputs > 0) return false;
+        if (idleWait) return idleWait.promise;
+        const waiter = deferred();
+        idleWait = waiter;
+        try { await emit({ type: 'idle' }); }
+        catch {
+          if (idleWait === waiter) idleWait = null;
+          waiter.resolve(false);
+          return false;
+        }
+        const shouldClose = await waiter.promise;
+        if (!shouldClose || context.signal.aborted || closing) return false;
+        await context.beginClosing(reason);
+        return true;
       },
       async beginClosing(reason) {
         if (!ready) return;
         if (closing) return closingTask;
         closing = true;
+        cancelIdle(false);
         armClosingTimer();
         closingTask = (async () => {
-          await context.bridge?.close(reason);
           await Promise.allSettled([...deliveries]);
           await emit({ type: 'closing', reason });
         })();
@@ -339,7 +368,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
     let result;
     try {
       if (!/^[a-f0-9]{48}$/.test(process.env.AW_SUBAGENT_PROCESS_TOKEN ?? '')) fail('processMarkerMissing', 'Run this adapter through the agent-subagent runner.');
-      if (descriptor.permissionMode === true ? !Object.hasOwn(request, 'permissionMode') : Object.hasOwn(request, 'permissionMode')) fail('protocolInvalid', 'The permission mode must match the selected adapter.');
+      if (Object.hasOwn(request, 'options')) fail('protocolInvalid', 'Plugin options are unavailable for built-in adapters.');
       if (descriptor.codex === true ? !Object.hasOwn(request, 'codex') : Object.hasOwn(request, 'codex')) fail('protocolInvalid', 'The Codex configuration must match the selected adapter.');
       await safePath(request.workspace, 'directory');
       await safePath(request.runtime.directory, 'directory');
@@ -353,21 +382,34 @@ export function adapterMain(moduleUrl, descriptor, help) {
       result = { state: context.generationStarted === false ? 'failed' : 'unknown', code: safe.code, message: redact(safe.message, process.env).slice(0, 2048), text: '' };
     }
     try {
+      let treeStopped = true;
       if (context.backend) {
-        const stopped = await context.backend.cleanup();
+        const outcome = await Promise.race([
+          context.backend.cleanup().then((stopped) => (stopped ? 'stopped' : 'unconfirmed')),
+          closingTimedOut.promise.then(() => 'timedOut'),
+        ]);
         result.backendExitCode = context.backend.exitCode;
-        if (!stopped) Object.assign(result, { state: 'unknown', code: 'localTreeStopUnconfirmed' });
+        if (outcome !== 'stopped') {
+          treeStopped = false;
+          Object.assign(result, {
+            state: 'unknown',
+            code: outcome === 'timedOut' ? (context.errorCode ?? 'backendShutdownUnconfirmed') : 'localTreeStopUnconfirmed',
+          });
+        }
       }
       if (context.signal.aborted) {
         const beforeSubmission = context.generationStarted === false;
-        Object.assign(result, {
-          state: beforeSubmission ? ['requested', 'deadline'].includes(context.stopReason) ? 'cancelled' : 'failed' : 'unknown',
-          code: context.errorCode, ...(beforeSubmission ? {} : { remoteStopConfirmed: false }),
-        });
+        if (treeStopped) {
+          Object.assign(result, {
+            state: beforeSubmission ? ['requested', 'deadline'].includes(context.stopReason) ? 'cancelled' : 'failed' : 'unknown',
+            code: context.errorCode, ...(beforeSubmission ? {} : { remoteStopConfirmed: false }),
+          });
+        } else if (!beforeSubmission) {
+          result.remoteStopConfirmed = false;
+        }
       }
       if (result.state === 'completed' && (result.backendExitCode !== 0 || context.generationStarted !== true || !result.text?.trim())) Object.assign(result, { state: 'unknown', code: 'serviceTerminalConflict' });
       await context.beginClosing(result.state === 'completed' ? 'completed' : result.state === 'cancelled' ? 'cancelled' : 'failed');
-      await context.bridge?.close('error');
       await Promise.allSettled([...deliveries]);
       if (!ready && result.state === 'unknown' && context.generationStarted === false) result.state = 'failed';
       const final = { type: 'result', generationStarted: context.generationStarted, backendExitCode: context.backend?.exitCode ?? null, ...result };
@@ -390,7 +432,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
     const code = oversized ? 'protocolTooLarge' : 'protocolInvalid';
     if (context) shutdown('channelError', code);
     else {
-      const message = oversized ? 'The Adapter v6 frame exceeds its byte limit.' : 'Invalid Adapter v6 frame.';
+      const message = oversized ? 'The Adapter v7 frame exceeds its byte limit.' : 'Invalid Adapter v7 frame.';
       process.stderr.write(`${code}: ${message}\n`);
       cancelConnection(1);
     }
@@ -411,11 +453,30 @@ export function adapterMain(moduleUrl, descriptor, help) {
         task = run(frame);
         task.catch((error) => { const safe = safeError(error); process.stderr.write(`${safe.code}: ${redact(safe.message, process.env)}\n`); process.exitCode = 1; process.stdin.destroy(); });
       } else if (frame.type === 'stop') shutdown(frame.reason);
-      else if (frame.type === 'message') {
-        const delivery = closing ? Promise.resolve({ status: 'notSubmitted', code: 'runClosed' }) : context.bridge.acceptInput({ id: frame.id, text: frame.text });
-        const pending = delivery.then((value) => emit({ type: 'delivery', id: frame.id, ...value })).catch(() => shutdown('channelError', 'deliveryFailed'));
+      else if (frame.type === 'drain') {
+        drained = true;
+        cancelIdle(true);
+      } else if (frame.type === 'message') {
+        cancelIdle(false);
+        pendingInputs++;
+        const submission = inputQueue.then(async () => {
+          if (closing || context.signal.aborted || !submitInputHandler) return { status: 'notSubmitted', code: 'runClosed' };
+          try {
+            return validateDelivery(await submitInputHandler({ id: frame.id, text: frame.text }, { signal: context.signal }));
+          } catch {
+            return { status: 'unknown', code: 'inputDeliveryUnknown' };
+          }
+        });
+        inputQueue = submission.catch(() => {});
+        const pending = submission
+          .then((value) => emit({ type: 'delivery', id: frame.id, ...value }))
+          .catch(() => shutdown('channelError', 'deliveryFailed'))
+          .finally(() => {
+            pendingInputs--;
+            deliveries.delete(pending);
+            if (!pendingInputs) context.onInputSettled?.();
+          });
         deliveries.add(pending);
-        pending.finally(() => deliveries.delete(pending));
       }
     } catch (error) { protocolError(error); }
   } });

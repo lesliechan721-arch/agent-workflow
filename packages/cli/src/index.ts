@@ -457,6 +457,8 @@ async function resolveMultiSourceConfigRead(options: {
     cliVersion: resolveCliVersion(),
     env: options.context.env,
     consume: async ({ pluginId, source, plugin }) => {
+      const { assertPluginConfigPlatform } = await import('./utils/config-platforms.js');
+      assertPluginConfigPlatform(plugin.manifest, options.rawOptions.platform as PlatformTarget | undefined);
       const result = await resolveConfigRead({
         schemaOnly: options.schemaOnly,
         pluginName: plugin.manifest.name,
@@ -2610,7 +2612,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       const { preparePublicConfigConfirmation } = await import('./commands/public-config-confirmation.js');
       const { projectReceipt } = await import('./output/receipt-projection.js');
       const { observePreferences } = await import('./intent/deployment-preferences.js');
-      const { assertConfigLayerWritable, ConfigLayerError } = await import('./utils/config-platforms.js');
+      const { assertConfigLayerWritable, assertPluginConfigPlatform, ConfigLayerError } = await import('./utils/config-platforms.js');
       const {
         coercePluginConfigUpdates,
         assertPluginConfigMutationCandidate,
@@ -2644,6 +2646,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
         const receipt = await runActionWithContext(context, () => withResolvedConfigMutationPlugin(
           context, selector, async ({ pluginId, source, plugin }, awHomeMutationToken, catalogOperationContext) => {
             resolvedPluginId = pluginId;
+            assertPluginConfigPlatform(plugin.manifest, platform);
             const preferences = await observePreferences({ scope: 'user', cwd: context.cwd, env: context.env });
             if (command !== 'unset' || rawOptions.apply) {
               try { assertConfigLayerWritable(pluginId, plugin.manifest, preferences, platform); }
@@ -2780,7 +2783,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       const { deriveConfirmation } = await import('./lifecycle/confirmation.js');
       const { projectReceipt } = await import('./output/receipt-projection.js');
       const { observePreferences } = await import('./intent/deployment-preferences.js');
-      const { assertConfigLayerWritable, ConfigLayerError } = await import('./utils/config-platforms.js');
+      const { assertConfigLayerWritable, assertPluginConfigPlatform, ConfigLayerError } = await import('./utils/config-platforms.js');
       const {
         buildConfigMutationReceipt,
         configApplyLayerFailure,
@@ -2812,6 +2815,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
             const deletionReview = rawOptions.apply ? undefined : confirmDeletion();
             const resetStore = async (plugin: ResolvedCatalogPlugin['plugin'] | null, pluginError: Error | null,
               catalogOperationContext?: CatalogOperationContext) => {
+              if (plugin) assertPluginConfigPlatform(plugin.manifest, platform);
               if (plugin && rawOptions.apply) {
                 try { assertConfigLayerWritable(located.pluginId, plugin.manifest, await observePreferences({
                   scope: 'user', cwd: context.cwd, env: context.env,

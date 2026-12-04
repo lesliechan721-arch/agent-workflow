@@ -41,17 +41,18 @@ export interface FrozenTargetPlan {
   targets: FrozenNativeTarget[];
 }
 
-type ProviderStep = Pick<BoundProviderNode, 'key' | 'pluginId' | 'target' | 'physicalScope'>;
+type HostProvider = Extract<BoundProviderNode, { kind: 'host' }>;
+type ProviderStep = Pick<HostProvider, 'key' | 'pluginId' | 'target' | 'physicalScope'>;
 
 /** Project activation gates onto the frozen bindings. A User provider (and its
  * dependencies) stays usable by other User consumers without waiting for Project. */
 export function indexProviderSteps(graph: BoundProviderGraph | undefined, activationTargets: readonly NativePosition[] = []):
 (key: ProviderKey) => readonly ProviderStep[] {
   const activations = new Map<ProviderKey, ProviderStep>();
-  const bodies = new Map<ProviderKey, BoundProviderNode>();
+  const bodies = new Map<ProviderKey, HostProvider>();
   for (const { platform, pluginId, scope } of activationTargets) {
     const body = graph?.providers.get(providerKey(platform, 'user', pluginId));
-    if (!body) continue;
+    if (body?.kind !== 'host') continue;
     const key = providerKey(platform, scope, pluginId);
     activations.set(body.key, { key, pluginId, target: platform, physicalScope: scope });
     bodies.set(key, body);
@@ -64,10 +65,10 @@ export function indexProviderSteps(graph: BoundProviderGraph | undefined, activa
     const provider = body ?? graph?.providers.get(key);
     const steps = new Map<ProviderKey, ProviderStep>();
     if (body) steps.set(body.key, body);
-    const visit = new Set<BoundProviderNode>();
+    const visit = new Set<HostProvider>();
     for (const edge of provider?.edges ?? []) {
       const dependency = edge.kind === 'bound' && graph?.providers.get(edge.provider);
-      if (!dependency) continue;
+      if (!dependency || dependency.kind !== 'host') continue;
       if (!body) steps.set(dependency.key, dependency);
       if (activations.size && (body || provider?.physicalScope === 'project') && dependency.physicalScope === 'user') visit.add(dependency);
     }
@@ -77,8 +78,8 @@ export function indexProviderSteps(graph: BoundProviderGraph | undefined, activa
       const activation = activations.get(dependency.key);
       if (activation) steps.set(activation.key, activation);
       else for (const edge of dependency.edges) {
-        const next = edge.kind === 'bound' && graph?.providers.get(edge.provider);
-        if (next) visit.add(next);
+        const next = edge.kind === 'bound' ? graph?.providers.get(edge.provider) : undefined;
+        if (next?.kind === 'host') visit.add(next);
       }
     }
     const result = [...steps.values()];
@@ -324,7 +325,7 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     }
     for (const key of needed) {
       const consumer = graph?.providers.get(key);
-      if (consumer?.pluginId !== pkg.pluginId || consumer.target === 'generic'
+      if (consumer?.kind !== 'host' || consumer.pluginId !== pkg.pluginId || consumer.target === 'generic'
         || (pkg.platforms && !pkg.platforms.includes(consumer.target))) continue;
       for (const step of prerequisitesFor(key)) prerequisites.add(`provider:${step.key}`);
     }
@@ -387,6 +388,11 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     for (const pkg of packages.values()) {
       if (pkg.pluginId === pluginId && !pkg.portableWithdrawal && pkg.action !== 'retain'
         && (!pkg.platforms || agent !== 'generic' && pkg.platforms.includes(agent))) dependsOn.push(pkg.id);
+    }
+    for (const edge of provider?.edges ?? []) {
+      if (edge.kind !== 'bound' || graph?.providers.get(edge.provider)?.kind !== 'command') continue;
+      const pkg = [...packages.values()].find((entry) => entry.pluginId === edge.dependencyPluginId && entry.action !== 'remove');
+      if (pkg) dependsOn.push(pkg.id);
     }
     const fragmentProviderPluginIds = provider?.plugin && hasDeclaredFragments(provider.plugin.manifest)
       ? unique(Object.values(provider.plugin.manifest.fragments!).map((binding) =>

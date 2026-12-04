@@ -5,7 +5,7 @@ export const MAX_DIRECT_PLUGIN_DEPENDENCIES = 64;
 export const MAX_PLUGIN_DEPENDENCY_CLOSURE = 256;
 export const MAX_PLUGIN_DEPENDENCY_DEPTH = 32;
 
-type PluginDependencyNode = Pick<PluginManifestSource, 'name' | 'dependencies' | 'platforms'>;
+type PluginDependencyNode = Pick<PluginManifestSource, 'name' | 'kind' | 'dependencies' | 'platforms'>;
 
 function comparePluginNames(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -81,6 +81,10 @@ function assertMarketplaceProductCoverage<T extends PluginDependencyNode>(
     const requiredPlatforms = resolveSupportedPlatforms(plugin);
     for (const dependencyName of sortedDependencies(plugin)) {
       const dependency = pluginsByName.get(dependencyName)!;
+      if (dependency.kind === 'command') continue;
+      if (plugin.kind === 'command') {
+        throw new Error(`Invalid plugin dependency graph: command plugin "${plugin.name}" requires host plugin "${dependencyName}".`);
+      }
       const dependencyPlatforms = resolveSupportedPlatforms(dependency);
       const missingPlatforms = [...requiredPlatforms]
         .filter((platform) => !dependencyPlatforms.has(platform))

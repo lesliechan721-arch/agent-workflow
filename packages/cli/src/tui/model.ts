@@ -140,6 +140,11 @@ export type PluginMenuAction =
   | { id: 'sync' | 'reinstall' | 'remove' | 'cleanup'; platform: PlatformName; scope: Scope };
 
 export interface PluginListItemViewModel {
+  kind?: 'host' | 'command';
+  commandState?: import('../lifecycle/command-plugins.js').CommandPluginObservation['state'];
+  commandInstalled?: boolean;
+  commandRequired?: boolean;
+  commandRoutes?: StatusV8PluginSummary['commandRoutes'];
   pluginId: string;
   sourceId: string;
   displayName: string;
@@ -974,7 +979,7 @@ export function projectPlatformPlacement(
 }
 
 function hasIncompletePlacement(plugin: PluginListItemViewModel): boolean {
-  return plugin.installedPlacements.some((placement) =>
+  return plugin.commandInstalled === true || plugin.installedPlacements.some((placement) =>
     placement.state === 'scopeConflict'
     || placement.state === 'installed'
       && placement.scopedPlacements?.some((entry) => entry.health !== 'ready'
@@ -1165,7 +1170,7 @@ export function buildPlatformActions(
 }
 
 export function hasInstalledPlacement(plugin: PluginListItemViewModel): boolean {
-  return plugin.installedPlacements.some((placement) =>
+  return plugin.commandInstalled === true || plugin.installedPlacements.some((placement) =>
     placement.state === 'installed' || placement.state === 'scopeConflict');
 }
 
@@ -2210,6 +2215,7 @@ export function isHealthyActiveSource(source: StatusV8Payload['catalog']['source
 export function buildTuiViewModel(options: {
   status: StatusV8Payload;
   pluginSummaries: StatusV8PluginSummary[];
+  commandPlugins?: readonly import('../lifecycle/command-plugins.js').CommandPluginObservation[];
   targetRevisions?: StatusTargetRevision[];
   recoveryTargets?: readonly RecoveryTarget[];
   recoveryDiagnostics?: readonly RecoveryDiagnostic[];
@@ -2232,6 +2238,7 @@ export function buildTuiViewModel(options: {
 }): TuiViewModel {
   const dependencyById = new Map((options.dependencyOverviews ?? [])
     .map((overview) => [overview.pluginId, overview]));
+  const commandsById = new Map(options.commandPlugins?.map((item) => [item.pluginId, item]));
   const summaryById = new Map(options.pluginSummaries.map((summary) => [summary.pluginId, summary]));
   const sourceById = new Map(options.status.catalog.sources.map((source) => [source.id, source]));
   const targetsByPlugin = new Map<string, StatusScopedTarget[]>();
@@ -2245,7 +2252,7 @@ export function buildTuiViewModel(options: {
     configScopesByPlugin.set(store.pluginId, scopes);
   }
   const retainedNativeIds = new Set(options.retainedNativePluginIds ?? []);
-  const residualIds = new Set(options.residualPluginIds ?? []);
+  const residualIds = new Set([...options.residualPluginIds ?? [], ...commandsById.keys()]);
   const retainedStatusIds = new Set([...targetsByPlugin].flatMap(([pluginId, targets]) =>
     targets.some((target) => target.state !== 'absent'
       || statusTargetIntent(target).enabled
@@ -2309,6 +2316,9 @@ export function buildTuiViewModel(options: {
       || capabilityTargets.length > 0;
     const capabilityRecovery = capabilityTargets.flatMap((target) => target.recoveryActions)
       .find((action) => action.command === 'manual')?.description;
+    const command = commandsById.get(pluginId);
+    const commandKind = summary?.kind === 'command' || command !== undefined;
+    const commandRoutes = command?.package?.routes;
     const unavailable = sourceUnavailable || capabilityUnsupported || configOnly && !retirementCandidate;
     const update = buildPluginUpdateSummary({
       pluginId,
@@ -2322,6 +2332,11 @@ export function buildTuiViewModel(options: {
     return {
       pluginId,
       sourceId,
+      ...(commandKind ? { kind: 'command' as const, commandState: command?.state ?? 'uninstalled', commandRequired: command?.required,
+        commandInstalled: Boolean(command?.package), commandRoutes: commandRoutes ? [
+          ...commandRoutes.subcommands.map(({ name, contracts }) => ({ name, contracts: contracts?.map(({ id }) => id) ?? [] })),
+          ...(commandRoutes.fallback ? [{ name: 'fallback', contracts: commandRoutes.fallback.contracts?.map(({ id }) => id) ?? [] }] : []),
+        ] : summary?.commandRoutes } : {}),
       displayName: summary?.displayName ?? summary?.pluginName ?? targets[0]?.pluginName ?? pluginId,
       description: summary?.description ?? '',
       ...(summary?.version ?? targets[0]?.version
@@ -2338,7 +2353,9 @@ export function buildTuiViewModel(options: {
         NATIVE_PLATFORM_TARGETS.map((platform) => [platform, [...(summary.supportedTargets![platform] ?? [])]]),
       ) } : {}),
       installedPlacements: placements,
-      aggregateStatus: unavailable ? 'unavailable' : attention || retirementCandidate ? 'needsAttention' : installed ? 'installed' : 'available',
+      aggregateStatus: command?.state === 'installed' ? 'installed'
+        : command && command.state !== 'uninstalled' ? 'needsAttention'
+          : unavailable ? 'unavailable' : attention || retirementCandidate ? 'needsAttention' : installed ? 'installed' : 'available',
       portableSkills: options.portablePluginIds?.includes(pluginId) ?? false,
       ...(summary?.missingCapabilities
         ? { missingCapabilities: summary.missingCapabilities }

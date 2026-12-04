@@ -25,7 +25,7 @@ import {
   validatePublishedCatalogSnapshotMetadata,
   validatePublishedCatalogSnapshotTransport,
 } from '../../src/workspace.js'
-import { validateMarketplaceSourceMeta, validatePluginManifest } from '../../src/manifest-contract.js'
+import { createBundleSourceManifest, createMarketplaceManifest, validateMarketplaceSourceMeta, validatePluginManifest } from '../../src/manifest-contract.js'
 import { deriveAwCapabilitiesFromManifest } from '../../src/plugin-requirements.js'
 import { validatePortableSkillDirectory } from '../../src/portable-skill-validation.js'
 import { CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY, createAwPluginRequirementsReceipt } from '../../src/aw-capabilities.js'
@@ -157,6 +157,45 @@ afterEach(async () => {
 })
 
 describe('AW Catalog Workspace v1', () => {
+  it('round-trips a standalone command dependency in Catalog v7 and keeps it out of host marketplaces', async () => {
+    const root = await createWorkspace()
+    const { metadata } = await initializeCatalogWorkspace({ workspaceRoot: root })
+    const host = { ...await writeSourcePlugin(root), dependencies: ['commands'] }
+    await fs.writeJson(path.join(root, 'plugins/atomic-plugin/.agents-plugin/plugin.json'), host)
+    const { mcpServers: _, ...base } = await writeSourcePlugin(root, 'commands')
+    const command = { sourceDir: './commands', mode: 'static', routes: {
+      fallback: { runner: 'node', entry: 'main.mjs', contracts: [{ id: 'aw.adapter.v1' }] },
+    } }
+    const commandRoot = path.join(root, 'plugins/commands')
+    await fs.remove(path.join(commandRoot, '.mcp.json'))
+    await fs.writeJson(path.join(commandRoot, '.agents-plugin/plugin.json'), { ...base, kind: 'command', command })
+    await fs.outputFile(path.join(commandRoot, 'commands/main.mjs'), '')
+    const source = await readCatalogWorkspace(root)
+    expect(createMarketplaceManifest(metadata, source.plugins, 'copilot').plugins.map((plugin) => plugin.name))
+      .toEqual(['atomic-plugin'])
+    const built = await buildCatalogWorkspace({ workspaceRoot: root, adapter: {
+      async build({ plugin, outputRoot }) {
+        if (plugin.manifest.name === 'atomic-plugin') {
+          await writeBundle(outputRoot, host)
+          return
+        }
+        const bundle = createBundleSourceManifest(plugin, deriveAwCapabilitiesFromManifest(plugin.manifest))
+        expect(bundle.kind).toBe('command')
+        expect(bundle.command).not.toHaveProperty('platforms')
+        await fs.outputJson(path.join(outputRoot, '.agents-plugin/plugin.json'), bundle)
+        await fs.copy(path.join(plugin.rootDir, 'commands'), path.join(outputRoot, 'commands'))
+      },
+    } })
+    const { manifest } = await validateCatalogSnapshotComplete(built.outputRoot)
+    expect(manifest.entries.map(({ name, kind }) => [name, kind])).toEqual([
+      ['atomic-plugin', 'host'], ['commands', 'command'],
+    ])
+    for (const relative of ['.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json']) {
+      const { plugins } = await fs.readJson(path.join(built.outputRoot, relative))
+      expect(plugins.map((entry: { name: string }) => entry.name)).toEqual(['atomic-plugin'])
+    }
+  })
+
   it('rejects incomplete platform coverage across a transitive dependency before running a build adapter', async () => {
     const root = await createWorkspace()
     await initializeCatalogWorkspace({ workspaceRoot: root })

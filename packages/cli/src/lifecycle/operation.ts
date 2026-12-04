@@ -207,6 +207,9 @@ export function describeRecoveryPlan(plan: RecoveryPlan): unknown {
     providerRetirements: plan.joint ? [...plan.joint.providerRetirements] : undefined,
     command: plan.command, dependencyCleanupTargets: plan.dependencyCleanupTargets,
     declaration: plan.joint?.declaration, packages: plan.runtime.configApplyPackages ? { targets: plan.runtime.configApplyPackages.targets, evidence: plan.runtime.configApplyPackages.evidence } : undefined,
+    standaloneCommands: plan.standaloneCommands?.entries.map(({ plugin, ...entry }) => ({
+      ...entry, plugin: plugin?.catalogLogicalIdentity,
+    })),
     portableCommandWithdrawals: plan.portableCommandWithdrawals, blockers: plan.receipt.blockers,
     children: (plan.joint?.children ?? [plan]).map(describe) };
 }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import fs from 'fs-extra';
@@ -7,7 +7,9 @@ import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 // Load the actual installed asset so import.meta.url identifies the revision under test.
-async function fixture() {
+async function fixture(scope: 'platform' | 'common' = 'platform') {
+  const platform = scope === 'platform' ? 'codex' : null;
+  const effectiveValues = { target: 'applied' };
   const root = await fs.realpath(getCurrentSourceTestIsolation().layout.fixtureCwd);
   const producer = { sourceId: 'team', pluginName: 'example', sourceIdentity: `sha256:${'b'.repeat(64)}` };
   const packageId = getCommandPackageId(producer);
@@ -15,18 +17,19 @@ async function fixture() {
   const revision = path.join(pkg, 'revisions', randomUUID());
   const reader = path.join(revision, '.aw', 'command-runtime-config.mjs');
   const caller = path.join(revision, 'scripts', 'main.mjs');
-  const receipt = { schemaVersion: 2, producer, pluginVersion: '1.2.3', sourceContentDigest: `sha256:${'c'.repeat(64)}`,
-    runtimeConfigKeys: ['target', 'optional'], runtimeConfigPlatforms: ['codex'] };
+  const receipt = { schemaVersion: 3, pluginKind: scope === 'common' ? 'command' : 'host', producer, pluginVersion: '1.2.3', sourceContentDigest: `sha256:${'c'.repeat(64)}`,
+    runtimeConfigScope: scope, runtimeConfigKeys: ['target', 'optional'], runtimeConfigPlatforms: platform ? [platform] : [],
+    ...(scope === 'common' ? { runtimeConfigCommonDigest: `sha256:${createHash('sha256').update(JSON.stringify(effectiveValues)).digest('hex')}` } : {}) };
   const snapshot = { schemaVersion: 1, kind: 'aw-command-runtime-config', producer, pluginVersion: receipt.pluginVersion,
-    sourceContentDigest: receipt.sourceContentDigest, platform: 'codex', allowedKeys: receipt.runtimeConfigKeys, effectiveValues: { target: 'applied' } };
-  const snapshotPath = path.join(revision, '.aw/runtime-config/codex.json');
+    sourceContentDigest: receipt.sourceContentDigest, scope, platform, allowedKeys: receipt.runtimeConfigKeys, effectiveValues };
+  const snapshotPath = path.join(revision, `.aw/runtime-config/${platform ?? 'common'}.json`);
   await fs.copy(fileURLToPath(new URL('../../authoring/assets/command-runtime-config.mjs', import.meta.url)), reader);
   await fs.outputFile(caller, '');
   await fs.outputJson(path.join(pkg, 'owner.json'), { schemaVersion: 2, owner: 'agent-workflows', kind: 'plugin-command-package', producer });
   await fs.outputJson(path.join(revision, '.aw-command-producer.json'), receipt);
   await fs.outputJson(snapshotPath, snapshot);
   const setContext = (changes = {}) => vi.stubEnv('AW_COMMAND_RUNTIME_CONFIG', JSON.stringify({
-    schemaVersion: 1, platform: 'codex', packageId, revision: path.basename(revision), ...changes,
+    schemaVersion: 1, scope, platform, packageId, revision: path.basename(revision), ...changes,
   }));
   setContext();
   const { readCommandRuntimeConfig } = await import(/* @vite-ignore */ pathToFileURL(reader).href);
@@ -39,7 +42,7 @@ describe('installed command runtime configuration', () => {
 
   it('uses the calling revision and requires a published platform and permitted keys', async () => {
     const { read, setContext, revision, producer, snapshot } = await fixture();
-    expect(await read()).toEqual({ platform: 'codex', resourceRoot: revision, values: { target: 'applied' },
+    expect(await read()).toEqual({ scope: 'platform', platform: 'codex', resourceRoot: revision, values: { target: 'applied' },
       installedIdentity: { ...producer, platform: 'codex', pluginId: 'team/example',
         pluginVersion: snapshot.pluginVersion, sourceContentDigest: snapshot.sourceContentDigest } });
     await expect(read({ keys: ['unknown'] })).rejects.toHaveProperty('code', 'commandRuntimeConfigKeyDenied');
@@ -49,6 +52,18 @@ describe('installed command runtime configuration', () => {
     await expect(read({ from: import.meta.url })).rejects.toHaveProperty('code', 'commandRuntimeConfigInvalid');
     setContext({ platform: 'claude' });
     await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigMissing');
+  });
+
+  it('reads common configuration and rejects altered values or a platform context', async () => {
+    const { read, setContext, snapshotPath, snapshot, revision } = await fixture('common');
+    await expect(read()).resolves.toMatchObject({ scope: 'common', platform: null, values: { target: 'applied' },
+      installedIdentity: { platform: null, pluginId: 'team/example' }, resourceRoot: revision });
+    await expect(read({ keys: ['unknown'] })).rejects.toHaveProperty('code', 'commandRuntimeConfigKeyDenied');
+    setContext({ scope: 'platform', platform: 'codex' });
+    await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigInvalid');
+    setContext();
+    await fs.writeJson(snapshotPath, { ...snapshot, effectiveValues: { target: 'changed' } });
+    await expect(read()).rejects.toHaveProperty('code', 'commandRuntimeConfigInvalid');
   });
 
   it('requires a runtime context that identifies this physical revision', async () => {

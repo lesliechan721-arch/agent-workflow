@@ -678,10 +678,14 @@ export function createDefaultPluginProcessRunner(
 
 export const defaultPluginProcessRunner = createDefaultPluginProcessRunner();
 
+export type PreApplyTarget =
+  | { kind: 'host'; platform: PlatformTarget; scope: Scope; projectRoot?: string }
+  | { kind: 'command'; scope: 'user' };
+
 export interface PreApplyContextV1 {
   schemaVersion: 1;
   plugin: { pluginId: string; name: string; version: string; rootDir: string };
-  target: { platform: PlatformTarget; scope: Scope; projectRoot?: string };
+  target: PreApplyTarget;
   config: { values: Record<string, PluginConfigValue> };
 }
 
@@ -705,11 +709,13 @@ export function checkReviewedAuthorScript(window: object | undefined, kind: 'ren
 export async function runPreApplyScript(options: {
   executionWindow?: object;
   referencePlugins?: readonly PluginMeta[];
-  plugin: PluginMeta; platform: PlatformTarget; scope: Scope; cwd: string; context: Pick<CommandExecutionContext, 'env' | 'interruption'>;
+  plugin: PluginMeta; target: PreApplyTarget; cwd: string; context: Pick<CommandExecutionContext, 'env' | 'interruption'>;
   scriptTimeoutMs?: number; runner?: PluginProcessRunner; onScriptExecuted?: () => void;
 }): Promise<void> {
   const declaration = options.plugin.manifest.scripts?.preApply; if (!declaration) return;
-  checkReviewedAuthorScript(options.executionWindow, 'preApply', options.plugin, options.platform, options.scope);
+  const { target } = options;
+  const platform = target.kind === 'host' ? target.platform : undefined;
+  checkReviewedAuthorScript(options.executionWindow, 'preApply', options.plugin, platform ?? 'command', target.scope);
   const awHome = resolveAwHome(options.context.env);
   let tempDir: string | undefined;
   let interruptSignal: 'SIGINT' | 'SIGTERM' | undefined;
@@ -732,20 +738,20 @@ export async function runPreApplyScript(options: {
   try {
     const entryPath = await resolveBundledPluginFilePath({ bundleRoot: options.plugin.rootDir, pluginRelativePath: declaration.path, fieldName: 'preApply script' });
     const effective = options.plugin.manifest.config
-      ? await resolveEffectivePluginConfig({ sourceId: options.plugin.sourceId, sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity, pluginName: options.plugin.manifest.name, manifest: options.plugin.manifest, platform: options.platform, targetScope: options.scope, cwd: options.cwd, env: options.context.env, referencePlugins: options.referencePlugins })
+      ? await resolveEffectivePluginConfig({ sourceId: options.plugin.sourceId, sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity, pluginName: options.plugin.manifest.name, manifest: options.plugin.manifest, platform: platform, targetScope: target.scope, cwd: options.cwd, env: options.context.env, referencePlugins: options.referencePlugins })
       : { values: {}, issues: [] };
     if (effective.issues.length > 0) throw new Error(`preApply config is invalid for ${options.plugin.manifest.name}.`);
     const payload: PreApplyContextV1 = {
       schemaVersion: 1,
       plugin: { pluginId: options.plugin.pluginId ?? `${options.plugin.sourceId}/${options.plugin.manifest.name}`, name: options.plugin.manifest.name, version: options.plugin.manifest.version, rootDir: options.plugin.rootDir },
-      target: { platform: options.platform, scope: options.scope, ...(options.scope === 'project' ? { projectRoot: options.cwd } : {}) },
+      target,
       config: { values: effective.values },
     };
     const tempRoot = assertTestWritablePath(path.join(awHome, 'tmp'), 'preApply temp root'); await fs.ensureDir(tempRoot);
     tempDir = await fs.mkdtemp(path.join(tempRoot, 'plugin-pre-apply-'));
     await preparePluginScriptDirectories(tempDir);
-    const env = buildPluginScriptSpawnEnv({ commandEnv: options.context.env, contextPath: '', tempDir, plugin: payload.plugin, event: 'preApply', platform: options.platform, scope: options.scope, bundleRoot: options.plugin.rootDir }); delete env.AW_PLUGIN_CONTEXT;
-    sensitiveValues = collectSensitivePluginConfigValues(options.plugin.manifest, effective.values, options.platform);
+    const env = buildPluginScriptSpawnEnv({ commandEnv: options.context.env, contextPath: '', tempDir, plugin: payload.plugin, event: 'preApply', platform: platform, scope: target.scope, bundleRoot: options.plugin.rootDir }); delete env.AW_PLUGIN_CONTEXT;
+    sensitiveValues = collectSensitivePluginConfigValues(options.plugin.manifest, effective.values, platform);
     const invocation = buildNodeScriptInvocation({ entryPath, cwd: options.plugin.rootDir, env, stdin: `${JSON.stringify(payload)}\n` });
     const runOptions = { timeoutMs: resolvePluginScriptTimeoutMs({ cliTimeoutMs: options.scriptTimeoutMs, manifestTimeoutMs: declaration.timeoutMs }) };
     const interruptController = new AbortController();

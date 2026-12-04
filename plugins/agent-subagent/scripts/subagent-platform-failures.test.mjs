@@ -247,8 +247,8 @@ test('bridge close during native ACL verification returns closed', async (t) => 
       });
       await api.protectPrivatePath(root);
       const tool = path.join(root, 'tool.mjs'); await fs.writeFile(tool, '');
-      const toolkit = { module: tool, command: tool, messageScript: tool, mcpScript: tool };
-      bridge = await createChildBridge({ directory, deadlineAt: null, toolkit, emitParentMessage: async () => assert.fail('Receive cannot send a message.') });
+      const executables = { command: tool, messageScript: tool, mcpScript: tool };
+      bridge = await createChildBridge({ directory, deadlineAt: null, executables, emitParentMessage: async () => assert.fail('Receive cannot send a message.') });
       armed = true;
       assert.deepEqual(await invokeChildTool({ bindingFile, operation: 'receive', timeoutMs: 0 }), { outcome: 'closed' });
       assert.equal(raced, true);
@@ -765,7 +765,7 @@ test('Windows initialization observes the launched worker without rescanning pro
   const context = await storeContext({ homeRoot, sourceIdentity });
   const response = await startRun(context, { configuration: {}, environment: {},
     request: { workspace: homeRoot },
-    selected: { resourceRoot: homeRoot, installedIdentity: sourceIdentity, executor: { adapter: 'custom' } },
+    selected: { resourceRoot: homeRoot, installedIdentity: sourceIdentity, executor: { adapter: 'plugin' } },
   }, { name: 'fixture' });
 
   assert.equal(response.exitCode, 1);
@@ -783,7 +783,7 @@ test('stop waits for worker exit after a final result', async (t) => {
       const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-stop-process-'));
       t.after(() => fs.rm(root, { recursive: true, force: true }));
       const worker = { pid: 424242, ppid: process.pid, pgid: null, started: '10' };
-      const final = { protocolVersion: 6, type: 'result', state: 'cancelled', generationStarted: true, backendExitCode: 0,
+      const final = { protocolVersion: 7, type: 'result', state: 'cancelled', generationStarted: true, backendExitCode: 0,
         text: '', code: 'fixtureStopped', remoteStopConfirmed: true };
       let workerAlive = true;
       const api = windowsHostFixture(t, async (_command, _args, _options, request) => {

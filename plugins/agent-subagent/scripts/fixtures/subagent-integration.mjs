@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { fixtureCommandHost, pluginBinding } from './managed-adapter.mjs';
 import { parseHandle } from '../../commands/scripts/runtime/store.mjs';
 import { guideRuntimeScripts } from './guide-runtime-resources.mjs';
 
@@ -24,7 +25,7 @@ const batchObservationMs = windows ? 120000 : 5000;
 const testTimeoutMs = windows ? 180000 : 35000;
 const cleanupTimeoutMs = windows ? 45000 : 10000;
 
-// This external v6 adapter owns a separate, bounded local backend process. Every
+// This external v7 adapter owns a separate, bounded local backend process. Every
 // completion uses the observed backend exit code. No model runs in these tests.
 const fakeAdapter = String.raw`
 import fs from 'node:fs/promises';
@@ -51,7 +52,7 @@ const signal = (name) => new Promise((resolve, reject) => {
   void check();
 });
 const emit = (event) => new Promise((resolve, reject) => {
-  process.stdout.write(JSON.stringify({ protocolVersion: 6, ...event }) + '\n', (error) => error ? reject(error) : resolve());
+  process.stdout.write(JSON.stringify({ protocolVersion: 7, ...event }) + '\n', (error) => error ? reject(error) : resolve());
 });
 async function finish(stopped = false) {
   if (finishing) return;
@@ -204,6 +205,7 @@ async function fixture(t, { diagnostics = false } = {}) {
   await fs.access(path.join(installed, 'scripts', path.relative(sourceScripts, sourceWorker)));
   const adapter = path.join(directory, 'fake-adapter.mjs');
   await fs.writeFile(adapter, fakeAdapter);
+  const { env: commandHost } = await fixtureCommandHost(directory, { entrypoint: adapter });
   const clockPreload = path.join(directory, 'fixture-clock.mjs');
   await fs.copyFile(registeredClock, clockPreload);
   const diagnosticsPreload = path.join(directory, 'fixture-platform-diagnostics.mjs');
@@ -214,7 +216,7 @@ async function fixture(t, { diagnostics = false } = {}) {
     pluginName: 'agent-subagent', pluginVersion: '0.0.0', sourceContentDigest: 'sha256:' + 'b'.repeat(64), platform: 'codex' };
   const snapshot = { installedIdentity, resourceRoot: installed, platform: 'codex', values: {
     subagentRetentionHours: 0,
-    subagentCommands: [{ key: 'fixture', adapter: 'custom', command: await fs.realpath(process.execPath), entrypoint: adapter }] } };
+    subagentCommands: [{ key: 'fixture', ...pluginBinding }] } };
   const snapshots = { codex: snapshot };
   for (const platform of ['claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']) {
     const value = structuredClone(snapshot);
@@ -250,7 +252,7 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
   const nativeEnvironment = process.platform === 'win32'
     ? Object.fromEntries(Object.entries(process.env).map(([key, value]) => [key.toUpperCase(), value])) : {};
   const environment = { ...nativeEnvironment, PATH: process.env.PATH, HOME: directory, USERPROFILE: directory, CODEX_HOME: directory,
-    AW_HOME: directory, AW_CODEX_HOME: directory, AW_CLAUDE_HOME: directory,
+    ...commandHost, AW_CODEX_HOME: directory, AW_CLAUDE_HOME: directory,
     TMPDIR: temporaryRoot, TMP: temporaryRoot, TEMP: temporaryRoot };
   const handles = new Set();
   let nextScenario = 0, nextClock = 0, nextExport = 0;

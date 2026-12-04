@@ -1,4 +1,4 @@
-import { hasDeclaredFragments } from '@lesliechan721/aw-plugin-core/manifest';
+import { hasDeclaredFragments, resolvePluginKind } from '@lesliechan721/aw-plugin-core/manifest';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { DeploymentBinding, PhysicalIdentity, ProductInstallation, RenderUnit } from '../platforms/contracts.js';
 import { identityDigest } from '../platforms/identity.js';
@@ -15,7 +15,7 @@ import { CatalogProviderCompatibilityError } from '../utils/catalog-public-error
 import { platformPlacementPolicy } from './platform-policy.js';
 
 type Diagnostic = RecoveryDiagnostic & Pick<PublicDiagnostic, 'severity'>;
-export type ProviderKey = `${AgentId}:${Scope}:${string}`;
+export type ProviderKey = `${AgentId}:${Scope}:${string}` | `command:user:${string}`;
 type UnboundReason = 'deliveryUnsupported' | 'dependencyExcluded' | 'dependencyContractInvalid'
   | 'sourceIdentityMismatch' | 'intentUnreadable' | 'providerUnobserved';
 export type EdgeBinding =
@@ -27,14 +27,16 @@ interface Consumer {
   readonly rootPluginId: string;
   readonly requirementScope: Scope;
 }
-export interface CandidateProviderNode {
+interface ProviderIdentity {
   readonly key: ProviderKey;
   readonly pluginId: string;
-  readonly target: AgentId;
-  readonly physicalScope: Scope;
   readonly plugin?: PluginMeta;
 }
-export interface BoundProviderNode extends CandidateProviderNode {
+export type CandidateProviderNode = ProviderIdentity & (
+  | { readonly kind: 'host'; readonly target: AgentId; readonly physicalScope: Scope }
+  | { readonly kind: 'command'; readonly target: null; readonly physicalScope: 'user' }
+);
+export type BoundProviderNode = CandidateProviderNode & {
   readonly bindings: readonly DeploymentBinding[];
   readonly renderUnits: readonly RenderUnit[];
   readonly physicalIdentities: readonly PhysicalIdentity[];
@@ -43,7 +45,7 @@ export interface BoundProviderNode extends CandidateProviderNode {
 }
 
 export interface BoundRootBinding extends Consumer {
-  readonly target: AgentId;
+  readonly target: AgentId | null;
   readonly state: 'required' | 'excluded' | 'unsupported' | 'unresolved';
   readonly ownProvider?: ProviderKey;
   readonly transitiveProviders: readonly ProviderKey[];
@@ -85,8 +87,8 @@ export interface CandidateBindings {
   readonly complete: boolean;
 }
 
-export function providerKey(target: AgentId, scope: Scope, pluginId: string): ProviderKey {
-  return `${target}:${scope}:${pluginId}`;
+export function providerKey(target: AgentId | null, scope: Scope, pluginId: string): ProviderKey {
+  return target === null ? `command:user:${pluginId}` : `${target}:${scope}:${pluginId}`;
 }
 
 /** Independently installed native packages can provide static Skills to a project. */
@@ -113,8 +115,8 @@ function unbound(consumer: CandidateProviderNode, dependencyPluginId: string, re
   readFailure?: 'pluginManifestUnavailable' | 'jointDemandUnknown'): UnboundEdge {
   return { kind: 'unbound', dependencyPluginId, reasonCode, diagnostic: {
     code: reasonCode, severity: 'error', pluginId: dependencyPluginId,
-    subject: { pluginId: dependencyPluginId, scope: consumer.physicalScope, target: consumer.target },
-    message: `${consumer.pluginId} → ${dependencyPluginId} @ ${consumer.target}: ${edgeReason[reasonCode]}.`,
+    subject: { pluginId: dependencyPluginId, scope: consumer.physicalScope, target: consumer.target ?? undefined },
+    message: `${consumer.pluginId} → ${dependencyPluginId} @ ${consumer.target ?? 'User commands'}: ${edgeReason[reasonCode]}.`,
     ...(readFailure ? { detail: { reasonCode: readFailure } } : {}),
   } };
 }
@@ -172,7 +174,7 @@ export function deriveCandidateBindings(snapshot: JointDemandSnapshot): Candidat
   const preferences = snapshot.preferences;
   const complete = Boolean(preferences && demands.every((demand) => demand.roots !== null));
   if (!preferences) return { roots, providers, edges, inheritanceCandidates: [], errors, complete };
-  if (!preferences.targets.length && demands.some((demand) => demand.roots?.length)) {
+  if (!preferences.targets.length && demands.some((demand) => demand.roots?.some((root) => root.kind !== 'command'))) {
     errors.push({ code: 'targetsNotConfigured', severity: 'error', message: 'No local Agent targets are configured.' });
   }
   const excluded = new Set(preferences.exclusions.map(({ plugin, target }) => `${target}:${plugin}`));
@@ -183,17 +185,21 @@ export function deriveCandidateBindings(snapshot: JointDemandSnapshot): Candidat
     if (root.plugin && !plugins.get(demand.scope)?.has(root.pluginId)) plugins.get(demand.scope)?.set(root.pluginId, root.plugin);
   }
   const getPlugin = (scope: Scope, id: string) => plugins.get(scope)?.get(id);
-  function addProvider(target: AgentId, scope: Scope, pluginId: string, plugin = getPlugin(scope, pluginId)): ProviderKey {
+  function addProvider(target: AgentId | null, scope: Scope, pluginId: string, plugin = getPlugin(scope, pluginId)): ProviderKey {
     const key = providerKey(target, scope, pluginId);
-    if (!providers.has(key)) providers.set(key, { key, target, physicalScope: scope, pluginId, plugin });
+    if (!providers.has(key)) {
+      const identity = { key, pluginId, plugin };
+      providers.set(key, target === null ? { ...identity, kind: 'command', target, physicalScope: 'user' }
+        : { ...identity, kind: 'host', target, physicalScope: scope });
+    }
     return key;
   }
-  for (const demand of demands) for (const root of demand.roots ?? []) for (const target of preferences.targets) {
+  for (const demand of demands) for (const root of demand.roots ?? []) for (const target of root.kind === 'command' ? [null] : preferences.targets) {
     const ownProvider = addProvider(target, demand.scope, root.pluginId);
     const node = providers.get(ownProvider)!;
-    const state = isExcluded(root.pluginId, target) ? 'excluded'
+    const state = target !== null && isExcluded(root.pluginId, target) ? 'excluded'
       : !node.plugin || root.blockers.length ? 'unresolved'
-        : !resolveDelivery(node.plugin.manifest, target, demand.scope) ? 'unsupported' : 'required';
+        : target !== null && !resolveDelivery(node.plugin.manifest, target, demand.scope) ? 'unsupported' : 'required';
     const sourceError = demand.catalogOperationContext?.catalog.sources.find(({ sourceId }) => sourceId === root.sourceId)?.error;
     const unsupportedCapability = sourceError instanceof CatalogProviderCompatibilityError;
     const legacyRecoveryCapability = unsupportedCapability && sourceError.missingCapabilities.length === 1
@@ -201,7 +207,7 @@ export function deriveCandidateBindings(snapshot: JointDemandSnapshot): Candidat
     const blockers: Diagnostic[] = state === 'unresolved' ? root.blockers.map((code) => ({
       code, severity: 'error', pluginId: root.pluginId,
       message: code === 'awCapabilityUnsupported' && unsupportedCapability ? sourceError.message : `${root.pluginId}: ${code}.`,
-      subject: { pluginId: root.pluginId, sourceId: root.sourceId, scope: demand.scope, target },
+      subject: { pluginId: root.pluginId, sourceId: root.sourceId, scope: demand.scope, target: target ?? undefined },
       ...(code === 'awCapabilityUnsupported' && legacyRecoveryCapability ? { detail: { reasonCode: 'legacyPluginRecoveryCapability' } } : {}),
     })) : [];
     const protectedDependencies = state === 'unresolved' || root.unreadableDependency
@@ -236,12 +242,21 @@ export function deriveCandidateBindings(snapshot: JointDemandSnapshot): Candidat
     const derived = deps.map((name): CandidateEdge => {
       const id = `${sourceId}/${name}`;
       if (deps.length > MAX_DIRECT_PLUGIN_DEPENDENCIES) return unbound(node, id, 'dependencyContractInvalid');
-      const dependency = getPlugin(node.physicalScope, id);
-      const scopedKey = addProvider(node.target, node.physicalScope, id, dependency);
-      if (isExcluded(id, node.target)) return unbound(node, id, 'dependencyExcluded');
+      const dependency = getPlugin(node.physicalScope, id) ?? (node.kind === 'command' ? getPlugin('project', id) : undefined);
       if (!dependency) return unreadableManifests.get(node.physicalScope)?.has(id)
         ? unbound(node, id, 'providerUnobserved', 'pluginManifestUnavailable')
         : unbound(node, id, 'dependencyContractInvalid');
+      if (resolvePluginKind(dependency.manifest) === 'command') {
+        if (!sameSource(node.plugin!, dependency)) return unbound(node, id, 'sourceIdentityMismatch');
+        const commandKey = addProvider(null, 'user', id, dependency);
+        const command = providers.get(commandKey)!;
+        if (!command.plugin || !sameSource(command.plugin, dependency)) return unbound(node, id, 'sourceIdentityMismatch');
+        enqueue(commandKey);
+        return bound(id, commandKey);
+      }
+      if (node.kind === 'command') return unbound(node, id, 'dependencyContractInvalid');
+      const scopedKey = addProvider(node.target, node.physicalScope, id, dependency);
+      if (isExcluded(id, node.target)) return unbound(node, id, 'dependencyExcluded');
       if (!resolveDelivery(dependency.manifest, node.target, node.physicalScope)) return unbound(node, id, 'deliveryUnsupported');
       enqueue(scopedKey);
       if (node.physicalScope === 'user' || explicitProject.has(scopedKey)) return bound(id, scopedKey);
@@ -288,14 +303,15 @@ export function deriveCandidateBindings(snapshot: JointDemandSnapshot): Candidat
 }
 
 /** Physical Project copies can predate a switch to User, including dependencies below the inherited Skill. */
-export function projectCopyCandidates(candidates: CandidateBindings): CandidateProviderNode[] {
+export function projectCopyCandidates(candidates: CandidateBindings): Extract<CandidateProviderNode, { kind: 'host' }>[] {
   const possible = new Set(candidates.inheritanceCandidates.map((candidate) => candidate.user));
-  const personal: CandidateProviderNode[] = [];
+  const personal: Extract<CandidateProviderNode, { kind: 'host' }>[] = [];
   for (const key of possible) {
     for (const edge of candidates.edges.get(key) ?? []) {
       if (edge.kind === 'bound') possible.add(edge.provider);
     }
     const user = candidates.providers.get(key)!;
+    if (user.kind === 'command') continue;
     const project = candidates.providers.get(providerKey(user.target, 'project', user.pluginId));
     if (user.plugin && project?.plugin && sameSource(user.plugin, project.plugin)) personal.push(user);
   }
@@ -360,7 +376,7 @@ export function freezeBoundProviderGraph(candidates: CandidateBindings, evidence
   for (const [key, declaredConsumers] of consumers) {
     const node = candidates.providers.get(key)!;
     const own = evidence.get(key);
-    const project = node.physicalScope === 'user' && platformPlacementPolicy(node.target).packageLayout === 'shared-user-package'
+    const project = node.kind === 'host' && node.physicalScope === 'user' && platformPlacementPolicy(node.target).packageLayout === 'shared-user-package'
       && declaredConsumers.some((entry) => entry.requirementScope === 'project')
       ? evidence.get(providerKey(node.target, 'project', node.pluginId)) : undefined;
     providers.set(key, {

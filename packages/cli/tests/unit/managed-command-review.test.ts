@@ -40,7 +40,7 @@ describe('prepared managed command Review', () => {
       const cwd = isolated.layout.fixtureCwd;
       const pluginRoot = path.join(cwd, 'plugin');
       const reference = { argsPrefix: ['check'] };
-      const capabilities = ['aw.managed-commands.v2', 'aw.plugin-config.v2', ...(platform === 'claude' ? ['aw.claude.sandbox-exclusions.v1'] : [])];
+      const capabilities = ['aw.managed-commands.v3', 'aw.plugin-config.v2', ...(platform === 'claude' ? ['aw.claude.sandbox-exclusions.v1'] : [])];
       const invocationSelector = `fixture/review-commands/${platform}`;
       await fs.outputJson(path.join(pluginRoot, '.agents-plugin/plugin.json'), {
         schemaVersion: 4, platforms: [platform], name: 'review-commands', version: '1.0.0', description: 'Prepared Review fixture.',

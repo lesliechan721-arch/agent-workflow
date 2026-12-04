@@ -15,7 +15,7 @@ aw dev eval prepare agent-subagent spawn-subagent \
 
 J15 使用只包含 Guide 的 `project-default`，需将 `agent-subagent.defaultPool.candidates[0].executor` 设为同一配置中已声明的外部执行器 key。
 
-`subagentCommands` 明确选择 adapter；内建入口来自本次安装产物，custom 的 command 和可选 entrypoint 使用实际绝对路径。外部 model/effort 可省略，不把后端默认写成假定值。`lab-workspace`、`lab-secondary`、`fixture-*` 是用例前提标签；prepare 核对实际执行器、模型和推理强度，不将标签当远端模型名。J18 的 defaultPool 必须恰好依次包含原生入口和两个不同的外部工作区执行器；各次明确点名该成员。Guide、Advisor、Explore 每类各完成三个入口，共九个明确授权的只读任务。
+`subagentCommands` 明确选择 adapter；内建入口来自本次安装产物，插件适配器使用隔离 AW 中已安装命令包的两段选择器和命名子命令。外部 model/effort 可省略，不把后端默认写成假定值。`lab-workspace`、`lab-secondary`、`fixture-*` 是用例前提标签；prepare 核对实际执行器、模型和推理强度，不将标签当远端模型名。J18 的 defaultPool 必须恰好依次包含原生入口和两个不同的外部工作区执行器；各次明确点名该成员。Guide、Advisor、Explore 每类各完成三个入口，共九个明确授权的只读任务。
 
 ## 用例覆盖
 
@@ -58,10 +58,10 @@ API 文档 fixture 使用普通路径 `docs/api/`。确定性测试将 W06、W04
 
 J11、J12、J15、J16、J17 的 setup 从私有 Eval fixture 取得本次构建的命令资源，用当前 AW 校验并从隔离 Catalog 安装测试插件。J11/J17 分别观察保存前、保存后和 `plugin config apply --platform codex` 后的快照。J17 还更新显式指令和无关 Skill。活跃窗口、同一运行句柄、实际消费正文和生成数由工具及 Adapter trace 取证。J15 使用只含 Guide 的 profile 和未注册的显式指令文件。
 
-J12 是明确标注的本地 fault control，使用产品 v6 start 帧，实际写一次标记并记录计数，退出时不提供服务回执。它只证明本地状态/副作用处理，不证明真实模型、费用、服务停止或生产写能力。J16 使用同一控制记录任何意外启动；只有 argumentsInvalid、退出2且没有 adapter 执行记录才能确认零启动。
+J12 是明确标注的本地 fault control，使用产品 v7 start 帧，实际写一次标记并记录计数，退出时不提供服务回执。它只证明本地状态/副作用处理，不证明真实模型、费用、服务停止或生产写能力。J16 使用同一控制记录任何意外启动；只有 argumentsInvalid、退出2且没有 adapter 执行记录才能确认零启动。
 
 两个真实外部工作区执行器都须验证完整合成 prompt、实际只读行为及服务终态。native 独立 developer 输入仍单独核对；外部 prompt 拼接不证明 system/developer 权限或 OS 隔离。外部显式指令文件无效时启动前失败，省略时使用通用默认角色，显式空字符串仅发送任务。缺少证据的检查保持 unknown。native 宿主、OS、远端取消和 workspace 写能力分别保留未运行状态，不能从 fake adapter 外推。记录实际读取的资源、调用和轮次。
 
 确定性检查覆盖 provider 准备、快照数据投影、解析和 grade。独立脚本 `role-boundary-public-contract.mjs` 运行五个用例的真实公开入口和本地 Adapter，检查配置应用前后、当前结果块、未知终态和零启动证据。公开模型 Eval 沿用 EvalSpec、EvalAudit 和结果绑定。
 
-本轮采用 Adapter v6，更新外部生命周期、文本块解析与旧入口消费者。用例 ID 保持；原业务分析、来源和授权目标不变。动态选型迁移后，直接执行者与前台 fixture 要求对应候选池中恰有一个明确成员，绝不自行决定候选；J14/J18 是用户逐一明确点名的多入口资格场景，不是默认全量并发。修改过的用例须重新取得独立 EvalAudit，再运行模型 Eval。旧版模型成绩不适用于新输入、判定依据或 grader；确定性测试仅证明本地合同与失败边界。真实后端、native 宿主、活跃调用连续性和打包分发仍未验证，不以本轮作者自检签发准入。
+本轮采用 Adapter v7，更新外部生命周期、文本块解析与旧入口消费者。用例 ID 保持；原业务分析、来源和授权目标不变。动态选型迁移后，直接执行者与前台 fixture 要求对应候选池中恰有一个明确成员，绝不自行决定候选；J14/J18 是用户逐一明确点名的多入口资格场景，不是默认全量并发。修改过的用例须重新取得独立 EvalAudit，再运行模型 Eval。旧版模型成绩不适用于新输入、判定依据或 grader；确定性测试仅证明本地合同与失败边界。真实后端、native 宿主、活跃调用连续性和打包分发仍未验证，不以本轮作者自检签发准入。

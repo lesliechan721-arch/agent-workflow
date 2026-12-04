@@ -60,6 +60,8 @@ export interface ManagedCommandRunOptions {
   id: string;
   args: string[];
   noFallback?: boolean;
+  contract?: string;
+  revision?: string;
   cwd: string;
   cliEntry: string;
   env?: NodeJS.ProcessEnv;
@@ -73,6 +75,8 @@ export async function prepareManagedCommandRun(options: ManagedCommandRunOptions
   const { launch, resourceRoot, producer, runtimeConfigContext, args } = await resolveManagedCommand(options.id, hostEnvironment, {
     args: options.args,
     noFallback: options.noFallback,
+    contract: options.contract,
+    revision: options.revision,
   });
   const awHome = await resolveAwHomeCanonical(hostEnvironment);
   // Reject invalid bindings before native preparation or consumer startup.
@@ -80,7 +84,7 @@ export async function prepareManagedCommandRun(options: ManagedCommandRunOptions
   const environment = buildManagedCommandEnvironment({ launch, hostEnvironment, host, platform: options.platform, runtimeConfigContext });
   let nativeContext: NativeToolContext;
   try {
-    nativeContext = await prepareNativeToolContext({ closure: producer?.nativeTools, kind: 'plugin-command',
+    nativeContext = await prepareNativeToolContext({ closure: producer.nativeTools, kind: 'plugin-command',
       platform: options.platform, arch: options.arch, prepare: options.prepareNativeTool });
   } catch (error) {
     throw new ManagedCommandError(error && typeof error === 'object' && 'code' in error ? String(error.code) : 'nativeToolUnavailable', 'The required native tool could not be prepared. Reinstall the current CLI/Eval package and include optional dependencies.');

@@ -8,16 +8,12 @@ import { createIsolatedTestEnv, type IsolatedTestEnvironment } from '../helpers/
 import {
   captureManagedCommandPackageEvidence,
   copyManagedCommandDirectory,
-  installUserCommand,
-  listManagedCommands,
+  listManagedCommandPackages,
   inspectManagedCommand,
   readManagedCommandPackageView,
-  readUserCommandDefinition,
   removeManagedCommandPackage,
-  removeUserCommand,
   resolveManagedCommand,
   syncManagedCommandPackage,
-  updateUserCommand,
 } from '../../src/utils/managed-command-store.js';
 import { buildManagedCommandEnvironment, prepareManagedCommandRun } from '../../src/utils/managed-command-runtime.js';
 import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
@@ -43,7 +39,8 @@ describe('managed command store and run preparation', () => {
   }
   function makeRecord(producer: ProducerIdentity, routes: unknown): InstalledCommandProducer {
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
+      pluginKind: 'host',
       producer,
       pluginVersion: '1.0.0',
       sourceContentDigest: `sha256:${'a'.repeat(64)}`,
@@ -60,44 +57,6 @@ describe('managed command store and run preparation', () => {
   async function saveCatalogSources(sources: CatalogSource[]) {
     await fs.writeFile(path.join(isolated.layout.awHomeDir, 'catalog-sources.json'), JSON.stringify({ schemaVersion: 2, sources }));
   }
-
-  // Protects complete directory ownership and the strong definition switch on a rejected update.
-  it('copies the complete tool, keeps its identity, and retains the old revision after an invalid update', async () => {
-    const id = await installUserCommand({ sourceDirectory: source, name: '工具', launch, env: isolated.env });
-    const before = await readUserCommandDefinition(id, isolated.env);
-    const first = await resolveManagedCommand(id, isolated.env);
-    await fs.rm(source, { recursive: true });
-    expect(await fs.readFile(path.join(first.resourceRoot, 'lib', 'dependency.mjs'), 'utf8')).toContain('value = 1');
-    await fs.mkdir(source);
-    await fs.writeFile(path.join(source, 'other.mjs'), '');
-    await expect(updateUserCommand({ id, sourceDirectory: source, env: isolated.env })).rejects.toMatchObject({ code: 'commandResourceInvalid' });
-    expect(await readUserCommandDefinition(id, isolated.env)).toEqual(before);
-    await fs.writeFile(path.join(source, 'entry.mjs'), 'process.exit(7);\n');
-    await updateUserCommand({ id, sourceDirectory: source, launch: { args: [], env: {}, envFrom: {} }, env: isolated.env });
-    const updated = await readUserCommandDefinition(id, isolated.env);
-    expect(updated.id).toBe(id);
-    expect(updated.packageRevision).not.toBe(before.packageRevision);
-    expect(updated.launch.args).toEqual([]);
-    expect(updated.launch.env).toEqual({});
-    await expect(fs.lstat(first.resourceRoot)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  // Protects recovery from damaged strong content while retaining an independent ownership boundary.
-  it('removes damaged definitions only when the independent owner marker is valid', async () => {
-    const id = await installUserCommand({ sourceDirectory: source, name: 'owned', launch, env: isolated.env });
-    const userRoot = path.join(isolated.layout.awHomeDir, 'commands', 'users', id);
-    await fs.writeFile(path.join(userRoot, 'definition.json'), '{broken');
-    const listed = await listManagedCommands(isolated.env);
-    expect(listed.commands).toHaveLength(1);
-    expect(listed.commands[0]).toMatchObject({ id, availability: 'unavailable', launch: null });
-    await expect(updateUserCommand({ id, sourceDirectory: source, env: isolated.env })).rejects.toMatchObject({ code: 'commandDefinitionInvalid' });
-    await fs.writeFile(path.join(userRoot, 'owner.json'), JSON.stringify({ schemaVersion: 1, owner: 'foreign', kind: 'user-command', id }));
-    await expect(removeUserCommand(id, isolated.env)).rejects.toMatchObject({ code: 'commandOwnerMismatch' });
-    expect(await fs.readFile(path.join(userRoot, 'definition.json'), 'utf8')).toBe('{broken');
-    await fs.writeFile(path.join(userRoot, 'owner.json'), JSON.stringify({ schemaVersion: 1, owner: 'agent-workflows', kind: 'user-command', id }));
-    await removeUserCommand(id, isolated.env);
-    await expect(fs.lstat(userRoot)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
 
   // Protects the source copy boundary against live links, repository trees, and AW_HOME recursion.
   it('rejects symbolic links, .git, and protected copy ranges without changing source files', async () => {
@@ -197,12 +156,12 @@ describe('managed command store and run preparation', () => {
     await saveCatalogSources([{ ...oldSource, path: path.join(source, 'lib') }, otherSource]);
     await expect(resolveManagedCommand('workspace/example', isolated.env)).rejects.toMatchObject({ code: 'commandNotFound' });
     await expect(inspectManagedCommand('workspace/example', isolated.env)).rejects.toMatchObject({ code: 'commandNotFound' });
-    expect(await listManagedCommands(isolated.env)).toMatchObject({
+    expect(await listManagedCommandPackages(isolated.env)).toMatchObject({
       packages: [{ packageId: other.id, availability: 'ready' }],
       orphanedPackages: [{ packageId: old.id, availability: 'unavailable', recoveryActions: [`aw command package remove ${old.id} --yes`] }],
     });
     await removeManagedCommandPackage(old.id, isolated.env);
-    expect((await listManagedCommands(isolated.env)).orphanedPackages).toHaveLength(0);
+    expect((await listManagedCommandPackages(isolated.env)).orphanedPackages).toHaveLength(0);
   });
 
   // Invalid strong source config cannot enable either a fallback source or any old name mapping.
@@ -215,7 +174,7 @@ describe('managed command store and run preparation', () => {
     await expect(resolveManagedCommand('official/example', isolated.env)).rejects.toMatchObject({ code: 'catalogSourcesConfigInvalid' });
     await expect(inspectManagedCommand('official/example', isolated.env)).rejects.toMatchObject({ code: 'catalogSourcesConfigInvalid' });
     await fs.writeFile(current, JSON.stringify({ schemaVersion: 2, revision: '../../foreign' }));
-    const list = await listManagedCommands(isolated.env);
+    const list = await listManagedCommandPackages(isolated.env);
     expect(list).toMatchObject({ packages: [], orphanedPackages: [{ packageId: installed.id }], errors: [{ code: 'catalogSourcesConfigInvalid' }] });
     const reviewed = await captureManagedCommandPackageEvidence(list.orphanedPackages[0]!, isolated.env);
     await expect(removeManagedCommandPackage(installed.id, isolated.env, { expectedPackage: reviewed })).rejects.toMatchObject({ code: 'commandPackageUnavailable' });
@@ -271,7 +230,8 @@ describe('managed command store and run preparation', () => {
 
   // Protects byte-level argv composition and control environment precedence before transparent spawn.
   it('prepares exact argv and snapshots envFrom before binding environment overrides', async () => {
-    const id = await installUserCommand({ sourceDirectory: source, name: 'tool', launch, env: isolated.env });
+    await publish(makeRecord(await producerFor(), { fallback: launch }));
+    const id = 'official/example';
     const invocation = await prepareManagedCommandRun({ id, args: ['', '--json', '多行\n文本'], cwd: isolated.layout.fixtureCwd, cliEntry: path.join(isolated.layout.fixtureCwd, 'aw.js'), env: { ...isolated.env, SOURCE_VALUE: '', AW_PLUGIN_SECRET: 'remove', AW_COMMAND_HOST: 'old', AW_SUBAGENT_WORKER: 'keep' } });
     expect(invocation.executable).toBe(process.execPath);
     expect(invocation.args.slice(1)).toEqual(['', '固定\n参数', '', '--json', '多行\n文本']);

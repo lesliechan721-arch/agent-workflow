@@ -517,8 +517,9 @@ export async function materializePortableSkills(
   if (!resolveSupportedPlatforms(requested.manifest).has(options.platform)) {
     throw new Error(`Plugin "${pluginId(requested)}" does not support platform "${options.platform}".`);
   }
-  const closure = resolvePluginMetaDependencyClosure(options.plugins, [requested.manifest.name]);
-  assertSameSource(requested, closure);
+  const dependencies = resolvePluginMetaDependencyClosure(options.plugins, [requested.manifest.name]);
+  assertSameSource(requested, dependencies);
+  const closure = dependencies.filter(({ manifest }) => manifest.kind !== 'command');
   for (const plugin of closure) {
     if (!resolveSupportedPlatforms(plugin.manifest).has(options.platform)) {
       throw new Error(`Portable dependency "${pluginId(plugin)}" does not support platform "${options.platform}".`);

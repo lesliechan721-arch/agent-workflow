@@ -254,8 +254,8 @@ async function testQualificationCandidateBindings() {
     const table = [
       '', '| key | adapter | routingScope | 说明 |', '| --- | --- | --- | --- |',
       '| `native` | 宿主原生 | `auto` | 原生 |',
-      '| `external-one` | `custom` | `auto` | Fixture |',
-      '| `external-two` | `custom` | `auto` | Fixture |', '',
+      '| `external-one` | `plugin` | `auto` | Fixture |',
+      '| `external-two` | `plugin` | `auto` | Fixture |', '',
     ].join('\n');
     const writePools = async (pools) => {
       for (const [relative, content] of Object.entries(fixtureProfileSources(pools))) {

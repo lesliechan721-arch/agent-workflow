@@ -12,7 +12,7 @@ import { storeContext, launchExpiryScan } from './runtime/store.mjs';
 import { startRun, sendInput, waitRuns, readResult, stopRun } from './runtime/commands.mjs';
 import { writeChunk, diagnostic } from './runtime/output.mjs';
 
-export const HELP = `AW external subagent runtime (Adapter v6)
+export const HELP = `AW external subagent runtime (Adapter v7)
 Usage: <command> [options]
   inspect List configured executors or inspect a model directory.
   start   Start an external task.

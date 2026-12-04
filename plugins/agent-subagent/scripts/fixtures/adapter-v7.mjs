@@ -7,13 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
+import { createChildBridge } from '../../commands/scripts/runtime/adapter-channel.mjs';
 import { protectPrivatePath } from '../../commands/scripts/runtime/platform.mjs';
 import { guideRuntimeScripts } from './guide-runtime-resources.mjs';
 
 const require = createRequire(import.meta.url);
 const registeredEntries = {
-  codex: require.resolve('../../commands/scripts/adapters/codex-v6.mjs'),
-  claude: require.resolve('../../commands/scripts/adapters/claude-code-v6.mjs'),
+  codex: require.resolve('../../commands/scripts/adapters/codex-v7.mjs'),
+  claude: require.resolve('../../commands/scripts/adapters/claude-code-v7.mjs'),
   message: require.resolve('../../commands/scripts/message.mjs'),
   mcp: require.resolve('../../commands/scripts/message-mcp.mjs'),
 };
@@ -51,8 +52,12 @@ async function waitForCaptured(capture, predicate) {
 // Test Value Gate: real adapter and backend processes protect actual JSONL,
 // input acceptance, configuration, exit evidence, cancellation and install closure.
 async function fixture(t, backend = 'codex', scenario = 'success') {
-  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-adapter-v6-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-adapter-v7-'));
+  const bridges = [];
+  t.after(async () => {
+    try { for (const bridge of bridges) await bridge.close('cancelled').catch(() => {}); }
+    finally { await fs.rm(directory, { recursive: true, force: true }); }
+  });
   const installed = path.join(directory, 'installed', 'scripts');
   await fs.cp(scripts, installed, { recursive: true });
   await fs.cp(path.join(scripts, '../assets'), path.join(installed, '../assets'), { recursive: true });
@@ -190,11 +195,39 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
     OPENAI_API_KEY: 'synthetic-test-key', NORMAL_SETTING: 'preserved setting', AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex'),
     FIXTURE_CASE: scenario, FIXTURE_BACKEND: backend, FIXTURE_CAPTURE: capture, FIXTURE_RUNTIME: runtime,
   };
+  const runId = randomBytes(8).toString('base64url');
+  let activeRun = null;
+  const bridgesByBinding = new Map();
+  const createCommunication = async (bridgeDirectory, id = runId) => {
+    const bridge = await createChildBridge({
+      directory: bridgeDirectory,
+      deadlineAt: null,
+      executables: {
+        command: process.execPath,
+        messageScript: installedEntry(sourceEntries.message),
+        mcpScript: installedEntry(sourceEntries.mcp),
+      },
+      emitParentMessage: async (text) => { activeRun?.onChildMessage(text); },
+      canSubmitInput: () => activeRun ? activeRun.canSubmitInput() : false,
+      submitInput: (message, { signal }) => activeRun
+        ? activeRun.dispatchInput(message, signal)
+        : Promise.resolve({ status: 'notSubmitted', code: 'runClosed' }),
+    });
+    bridges.push(bridge);
+    bridgesByBinding.set(bridge.mcpServer.args[2], bridge);
+    return {
+      serverName: `aw_parent_${id}`,
+      tools: ['send_parent', 'receive_parent'],
+      mcpServer: bridge.mcpServer,
+      script: bridge.script,
+    };
+  };
+  const initialCommunication = await createCommunication(path.join(directory, 'bridge'), runId);
   const request = {
-    protocolVersion: 6, type: 'start', communication: true, resume: true, permissionMode: 'default', ...(backend === 'codex' ? { codex: { cliSource: 'auto', bypassHookTrust: false } } : {}), run: { id: randomBytes(8).toString('base64url'), name: 'agent-fixture', deadlineAt: null },
+    protocolVersion: 7, type: 'start', communication: true, resume: true, permissionMode: 'default', ...(backend === 'codex' ? { codex: { cliSource: 'auto', bypassHookTrust: false } } : {}), run: { id: runId, name: 'agent-fixture', deadlineAt: null },
     execution: { executor: 'fixture' },
     workspace, prompt: ' 原始任务\nQuotes: " ` $() \\n\n', args: [],
-    runtime: { directory: runtime, toolkit: { command: process.execPath, module: path.join(installed, 'runtime/adapter-channel.mjs'), messageScript: installedEntry(sourceEntries.message), mcpScript: installedEntry(sourceEntries.mcp) } },
+    runtime: { directory: runtime, communication: initialCommunication },
   };
   const entry = installedEntry(sourceEntries[backend]);
   const start = () => {
@@ -204,13 +237,98 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
     const frameWaiters = new Set();
     let closed = false;
     let diagnostic = '';
+    let bridge = null;
+    let communicationCap = null;
+    let adapterIdle = false;
+    let drained = false;
+    const pendingDeliveries = new Map();
+    const notifyWaiters = () => { for (const notify of frameWaiters) notify(); };
+    const writeRaw = (value) => child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...value })}\n`);
+    const maybeDrain = () => {
+      if (closed || !adapterIdle || drained || !bridge || bridge.hasPendingInput() || pendingDeliveries.size > 0) return;
+      drained = true;
+      writeRaw({ type: 'drain' });
+      void bridge.close('completed').catch(() => {});
+    };
+    const runController = {
+      onChildMessage(text) {
+        frames.push({ protocolVersion: 7, type: 'message', text });
+        notifyWaiters();
+      },
+      canSubmitInput() {
+        if (communicationCap?.status !== 'enabled') return false;
+        if (communicationCap.passiveDelivery === 'in-turn') return true;
+        if (communicationCap.passiveDelivery === 'turn-boundary') return adapterIdle;
+        return false;
+      },
+      dispatchInput(message, signal) {
+        return new Promise((resolve) => {
+          if (signal.aborted || closed) { resolve({ status: 'notSubmitted', code: 'runClosed' }); return; }
+          adapterIdle = false;
+          pendingDeliveries.set(message.id, resolve);
+          signal.addEventListener('abort', () => {
+            if (pendingDeliveries.delete(message.id)) resolve({ status: 'unknown', code: 'runClosed' });
+          }, { once: true });
+          writeRaw({ type: 'message', id: message.id, text: message.text });
+        });
+      },
+    };
+    activeRun = runController;
     child.stderr.setEncoding('utf8'); child.stderr.on('data', (chunk) => { diagnostic += chunk; });
     const lines = createInterface({ input: child.stdout });
-    lines.on('line', (line) => { frames.push(JSON.parse(line)); for (const notify of frameWaiters) notify(); });
+    lines.on('line', (line) => {
+      const frame = JSON.parse(line);
+      frames.push(frame);
+      if (frame.type === 'ready') {
+        communicationCap = frame.initialization?.capabilities?.communication ?? null;
+        if (communicationCap?.status !== 'enabled') void bridge?.close('completed').catch(() => {});
+        else bridge?.schedule();
+      } else if (frame.type === 'delivery') {
+        const resolve = pendingDeliveries.get(frame.id);
+        if (resolve) {
+          pendingDeliveries.delete(frame.id);
+          resolve({ status: frame.status, ...(frame.code ? { code: frame.code } : {}) });
+        }
+        bridge?.schedule();
+        setImmediate(maybeDrain);
+      } else if (frame.type === 'idle') {
+        adapterIdle = true;
+        bridge?.schedule();
+        setImmediate(maybeDrain);
+      } else if (frame.type === 'closing' || frame.type === 'result') {
+        void bridge?.close(frame.reason === 'completed' ? 'completed' : 'cancelled').catch(() => {});
+      }
+      notifyWaiters();
+    });
     const exit = new Promise((resolve) => child.once('close', (code) => {
-      closed = true; for (const notify of frameWaiters) notify(); resolve({ code, frames, diagnostic });
+      closed = true;
+      for (const [id, resolveDelivery] of pendingDeliveries) {
+        pendingDeliveries.delete(id);
+        resolveDelivery({ status: 'unknown', code: 'channelClosed' });
+      }
+      void bridge?.close('cancelled').catch(() => {});
+      notifyWaiters();
+      resolve({ code, frames, diagnostic });
     }));
-    const send = (value) => child.stdin.write(`${JSON.stringify({ protocolVersion: 6, ...value })}\n`);
+    const send = (value) => {
+      if (value.type === 'start' && (value.protocolVersion ?? 7) === 7) {
+        const wire = structuredClone(value);
+        if (wire.communication === false) {
+          if (wire.runtime) delete wire.runtime.communication;
+          bridge = null;
+        } else {
+          const bindingPath = wire.runtime?.communication?.mcpServer?.args?.[2];
+          bridge = bindingPath ? bridgesByBinding.get(bindingPath) ?? null : null;
+        }
+        writeRaw(wire);
+        return;
+      }
+      if (value.type === 'message' && bridge) {
+        void bridge.acceptInput({ id: value.id, text: value.text });
+        return;
+      }
+      writeRaw(value);
+    };
     const waitFor = (type, count = 1) => new Promise((resolve, reject) => {
       let timer;
       const finish = (error, frame) => {
@@ -230,7 +348,7 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
     return { child, send, waitFor, frames, exit };
   };
   const captured = async () => (await fs.readFile(capture, 'utf8')).trim().split('\n').map(JSON.parse);
-  return { request, start, captured, environment, waitForCaptured: (predicate) => waitForCaptured(capture, predicate), capture, workspace, home };
+  return { request, createCommunication, start, captured, environment, waitForCaptured: (predicate) => waitForCaptured(capture, predicate), capture, workspace, home };
 }
 
 

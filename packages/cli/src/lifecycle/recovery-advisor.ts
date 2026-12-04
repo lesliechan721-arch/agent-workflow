@@ -444,6 +444,7 @@ interface StatusRecoveryEvidence {
 }
 
 function assessmentCauses(value: ProviderAssessment): RecoveryIssue[] {
+  if (value.target === null) return [...value.alignment.issues];
   const position = { pluginId: value.pluginId, agent: value.target, scope: value.physicalScope };
   const known = value.alignment.issues.map((issue) => located(issue, position));
   const physical = value.deployments.flatMap(({ ownership, integrity, supplements = [] }) => [
@@ -469,6 +470,7 @@ function preferDetailedIssues(issues: readonly RecoveryIssue[]): RecoveryIssue[]
 }
 
 function rootCauses(root: RootTargetStatus, graph: BoundProviderGraph | undefined, unconfirmedFallback = true): RecoveryIssue[] {
+  if (root.target === null) return [...root.own?.alignment.issues ?? []];
   const position = { pluginId: root.pluginId, agent: root.target, scope: root.requirementScope };
   const graphRoot = graph?.roots.find(({ rootPluginId, requirementScope, target, ownProvider }) =>
     rootPluginId === root.pluginId && requirementScope === root.requirementScope && target === root.target
@@ -511,14 +513,23 @@ function recoveryPositionKey({ pluginId, agent, scope }: RecoveryPosition): stri
 
 export function deriveStatusRecoveryFrontier(input: StatusRecoveryEvidence): StructuredNextAction[] {
   const pending = new Map<string, { position: RecoveryPosition; causes: RecoveryIssue[] }>();
+  const commands: RecoveryCandidate[] = [];
   const contributed = input.selectedTargets?.filter(({ contributions }) => contributions?.length) ?? [];
   for (const root of [...input.rootResults, ...contributed]) {
     if (root.summary === 'ready' || root.summary === 'excluded' || root.summary === 'unsupported') continue;
+    if (root.target === null) {
+      if (root.own?.commandState !== 'retired' && !root.blockerCodes.includes('pluginKindConflict')) {
+        commands.push(command(['aw', 'plugin', 'sync', root.pluginId, '--context', 'user'],
+          'Synchronize the User command plugin.', 'commandPluginSyncRequired', true, { pluginId: root.pluginId, scope: 'user' }));
+      }
+      continue;
+    }
+    const agent = root.target;
     const causes = rootCauses(root, input.graph);
     // An explicit dependency status may have multiple declared consumers for its physical location.
     const positions = root.contributions?.length
-      ? root.contributions.map(({ root: pluginId, scope }) => ({ pluginId, agent: root.target, scope }))
-      : [{ pluginId: root.pluginId, scope: root.requirementScope, agent: root.target }];
+      ? root.contributions.map(({ root: pluginId, scope }) => ({ pluginId, agent, scope }))
+      : [{ pluginId: root.pluginId, scope: root.requirementScope, agent }];
     for (const position of positions) {
       const key = recoveryPositionKey(position);
       const prior = pending.get(key);
@@ -532,7 +543,7 @@ export function deriveStatusRecoveryFrontier(input: StatusRecoveryEvidence): Str
     const userMayBeVisited = input.declaredUserRoots?.includes(position.pluginId) !== false;
     return { position: recoveryRootDisposition(position, bothScopes, userMayBeVisited), causes };
   });
-  return deriveRecoveryFrontier({ diagnostics: input.diagnostics, attemptedArgv: input.attemptedArgv, roots });
+  return orderedActions([...deriveRecoveryFrontier({ diagnostics: input.diagnostics, attemptedArgv: input.attemptedArgv, roots }), ...commands]);
 }
 
 interface ReceiptRecoveryOptions {

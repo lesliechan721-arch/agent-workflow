@@ -11,14 +11,10 @@ export function registerManagedCommandCli(
   },
   setExitCode: (code: number) => void,
 ): void {
-  const group = program.command('command').description('Install, inspect, and run managed commands');
+  const group = program.command('command').description('Discover, inspect, and run managed commands');
   const packages = group.command('package').description('Manage plugin command packages');
-  const launch = ['--runner <runner>', '--entry <file>', '--args-json <json>', '--env-json <json>', '--env-from-json <json>', '--cwd <mode>'];
   const entries: Array<{ parent: Command; name: string; args: string; flags: string[] }> = [
-    { parent: group, name: 'install', args: '<directory>', flags: ['--name <name>', ...launch, '--yes'] },
-    { parent: group, name: 'update', args: '<id>', flags: ['--from <directory>', '--name <name>', ...launch, '--yes'] },
-    { parent: group, name: 'remove', args: '<id>', flags: ['--force', '--yes'] },
-    { parent: group, name: 'list', args: '', flags: [] },
+    { parent: group, name: 'list', args: '', flags: ['--contract <id>'] },
     { parent: group, name: 'show', args: '<selector>', flags: [] },
     { parent: packages, name: 'sync', args: '<source/plugin>', flags: ['--yes'] },
     { parent: packages, name: 'remove', args: '<selector>', flags: ['--force', '--yes'] },
@@ -45,8 +41,10 @@ export function registerManagedCommandCli(
     });
   }
   group.command('run').description('Run a managed command with byte and exit-code passthrough')
-    .argument('<selector>', 'source/plugin, source/plugin/platform when runtime config is required, or a user command ID')
+    .argument('<selector>', 'source/plugin or source/plugin/platform for platform-scoped configuration')
     .option('--no-fallback', 'Require a named plugin subcommand')
+    .option('--contract <id>', 'Require the selected route to declare this contract')
+    .option('--revision <uuid>', 'Require this active package revision')
     .argument('[args...]', 'Target arguments after the required -- separator').allowUnknownOption(true)
     .action(async (_id: string, _args: string[], cmd: Command) => {
       const { runManagedCommandCli } = await import('./managed-commands.js');

@@ -35,6 +35,7 @@ function createManifestFixture() {
     },
     release: { state: 'development' as const },
     entries: [{
+      kind: 'host' as const,
       name: 'demo',
       version: '1.2.0',
       description: 'demo plugin',

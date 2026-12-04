@@ -132,21 +132,47 @@ async function taggedProcesses(token) {
   return result;
 }
 
-export async function observeTree(rootPid, known, token) {
+function processKey(row) {
+  return `${row.pid}:${row.started}`;
+}
+
+async function observeTreeWithTable(rootPid, known, token) {
   const launch = launchedProcess(rootPid);
   if (launch?.token === token) await launch.ready;
   const table = await processTable([rootPid, ...known.map((row) => row.pid), ...(launch?.identity ? [launch.identity.pid] : [])]);
-  const result = [...known];
-  if (launch?.identity && launch.token === token && !result.some((item) => item.pid === rootPid && item.started === launch.identity.started)) result.push(launch.identity);
+  const liveByKey = new Map(table.map((row) => [processKey(row), row]));
+  const roots = [];
+  const addRoot = (entry) => {
+    if (!entry) return;
+    const index = roots.findIndex((item) => item.pid === entry.pid && item.started === entry.started);
+    if (index < 0) roots.push(entry);
+    else roots[index] = {
+      ...entry,
+      ...roots[index],
+      scope: roots[index].scope ?? entry.scope,
+      ownership: roots[index].ownership ?? entry.ownership,
+      owner: roots[index].owner ?? entry.owner,
+    };
+  };
+  if (launch?.identity && launch.token === token) addRoot(launch.identity);
+  for (const item of known) if (item.pid === rootPid) addRoot(item);
   if (process.platform === 'win32' && rootPid === process.pid && /^[a-f0-9]{48}$/.test(token ?? '') && process.env.AW_SUBAGENT_PROCESS_TOKEN === token) {
     const root = table.find((row) => row.pid === rootPid);
-    if (!result.some((item) => item.pid === rootPid && item.started === root.started)) result.push({ ...root, ownership: token, owner: await currentUserIdentity() });
+    if (root && !roots.some((item) => item.pid === rootPid && item.started === root.started)) {
+      addRoot({ ...root, ownership: token, owner: await currentUserIdentity() });
+    }
   }
   const owned = (identity) => process.platform !== 'win32' || (identity.ownership === token && identity.owner?.sid);
+  const seeds = [...roots, ...known.filter((item) => item.pid !== rootPid)];
   // Only an unchanged, observed parent can establish a new ancestry edge.
   // Stale PIDs never become roots for a newly reused process tree.
-  const candidates = new Map(result.filter((item) => owned(item) && table.some((row) => row.pid === item.pid && row.started === item.started)).map((row) => [row.pid, row]));
-  if (process.platform !== 'win32' && !result.some((row) => row.pid === rootPid)) {
+  const candidates = new Map();
+  for (const item of seeds) {
+    if (owned(item) && liveByKey.has(processKey(item)) && !candidates.has(item.pid)) {
+      candidates.set(item.pid, item);
+    }
+  }
+  if (process.platform !== 'win32' && !roots.length) {
     const root = table.find((row) => row.pid === rootPid);
     if (root) candidates.set(root.pid, root);
   }
@@ -161,16 +187,29 @@ export async function observeTree(rootPid, known, token) {
       changed = true;
     }
   } while (changed);
-  const scope = rootScope(rootPid, result, token);
+  const scope = rootScope(rootPid, roots, token);
   if (scope?.kind === 'posix-group') {
-    for (const row of table) if (row.pgid === scope.pgid && !scope.excluded.some((ancestor) => ancestor.pid === row.pid && ancestor.started === row.started)) candidates.set(row.pid, { ...row, scope });
+    for (const row of table) {
+      if (row.pgid === scope.pgid && !scope.excluded.some((ancestor) => ancestor.pid === row.pid && ancestor.started === row.started)) {
+        const existing = candidates.get(row.pid);
+        candidates.set(row.pid, existing ? { ...existing, ...row, scope } : { ...row, scope });
+      }
+    }
   }
+  // Retain root records (which hold process scope metadata) plus currently live
+  // descendants/group members. Exited non-root processes cannot restart with the
+  // same (pid, started) identity and are pruned so tracking stays bounded.
+  const tracked = [...roots];
   for (const row of candidates.values()) {
     // A missing or unreadable marker removes permission to signal the process.
     // It does not prove that this related process has stopped.
-    if (!result.some((item) => item.pid === row.pid && item.started === row.started)) result.push(row);
+    if (!tracked.some((item) => item.pid === row.pid && item.started === row.started)) tracked.push(row);
   }
-  return result;
+  return { tracked, table, liveByKey };
+}
+
+export async function observeTree(rootPid, known, token) {
+  return (await observeTreeWithTable(rootPid, known, token)).tracked;
 }
 
 async function stopWindowsProcess(identity) {
@@ -178,19 +217,33 @@ async function stopWindowsProcess(identity) {
 }
 
 export async function stopOwnedTree(rootPid, known, token) {
-  let tracked = await observeTree(rootPid, known, token);
+  let observed = await observeTreeWithTable(rootPid, known, token);
+  let { tracked, table, liveByKey } = observed;
   const scope = rootScope(rootPid, tracked, token);
   if (scope?.kind === 'windows-job') {
     // Job accounting, rather than sampled ancestry, is the authoritative scope.
     // Terminate + wait-for-empty also covers children whose parents have exited.
     await windowsJobMembers(scope, true);
     const root = tracked.find((row) => row.pid === rootPid && row.scope?.name === scope.name);
-    if (root && await ownsProcess(root, token)) await stopWindowsProcess(root);
-    const table = await processTable(tracked.map((row) => row.pid));
-    return { stopped: !tracked.some((identity) => table.some((row) => row.pid === identity.pid && row.started === identity.started)), tracked };
+    if (root && liveByKey.has(processKey(root)) && await ownsProcess(root, token)) await stopWindowsProcess(root);
+    table = await processTable(tracked.map((row) => row.pid));
+    const finalLive = new Set(table.map(processKey));
+    return { stopped: !tracked.some((identity) => finalLive.has(processKey(identity))), tracked };
   }
+  const validToken = /^[a-f0-9]{48}$/.test(token ?? '');
   for (const signal of ['SIGTERM', 'SIGKILL']) {
-    for (const identity of [...tracked].reverse()) if (await ownsProcess(identity, token)) {
+    const live = tracked.filter((identity) => liveByKey.has(processKey(identity)));
+    if (live.length === 0) break;
+    let ownedLiveKeys = null;
+    if (process.platform !== 'win32') {
+      // One batched POSIX marker scan replaces per-PID ps forks during shutdown.
+      ownedLiveKeys = validToken ? new Set((await taggedProcesses(token)).map(processKey)) : new Set();
+    }
+    for (const identity of [...live].reverse()) {
+      const owned = process.platform === 'win32'
+        ? await ownsProcess(identity, token)
+        : ownedLiveKeys.has(processKey(identity));
+      if (!owned) continue;
       if (process.platform === 'win32') {
         await stopWindowsProcess(identity);
         continue;
@@ -198,10 +251,10 @@ export async function stopOwnedTree(rootPid, known, token) {
       try { process.kill(identity.pid, signal); } catch (error) { if (error.code !== 'ESRCH') fail('processStopFailed', 'An owned process could not be stopped.'); }
     }
     await new Promise((resolve) => setTimeout(resolve, signal === 'SIGTERM' ? 250 : 100));
-    tracked = await observeTree(rootPid, tracked, token);
+    observed = await observeTreeWithTable(rootPid, tracked, token);
+    ({ tracked, table, liveByKey } = observed);
   }
-  const table = await processTable(tracked.map((row) => row.pid));
-  let stopped = Boolean(scope) && !tracked.some((identity) => table.some((row) => row.pid === identity.pid && row.started === identity.started));
+  let stopped = Boolean(scope) && !tracked.some((identity) => liveByKey.has(processKey(identity)));
   if (scope?.kind === 'posix-group') {
     const isAncestor = (row) => scope.excluded.some((ancestor) => ancestor.pid === row.pid && ancestor.started === row.started);
     if (table.some((row) => row.pgid === scope.pgid && !isAncestor(row))) stopped = false;

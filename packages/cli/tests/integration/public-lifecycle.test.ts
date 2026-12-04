@@ -18,7 +18,7 @@ import { readCatalogGenerationState, resolveCatalogGenerationStatePath } from '.
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { applyCodexConfigTransactionFile } from '../../src/utils/codex-config.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import { observeIntent } from '../../src/intent/intent-store.js';
+import { observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { runPublicLifecycle as executePublicLifecycle, type LifecycleData } from '../../src/commands/public-lifecycle.js';
@@ -496,7 +496,7 @@ describe('public plugin lifecycle', () => {
       await fs.outputFile(path.join(sourceDirectory, 'run.mjs'), 'process.exit(0);\n');
       const producer = { sourceId: 'team', sourceIdentity, pluginName };
       const installed = await syncManagedCommandPackage({ producer, sourceDirectory, env: isolation.env,
-        record: { schemaVersion: 2, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'b'.repeat(64)}`,
+        record: { schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'b'.repeat(64)}`,
           runtimeConfigPlatforms: [], routes: normalizeCommandRoutes({ subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs' }] }) } });
       packages.push({ packageId: installed.id, selector: `team/${pluginName}` });
     }
@@ -822,4 +822,392 @@ describe('public plugin lifecycle', () => {
     const listed=await runPublicPluginList({ ...location, requested: true });
     expect(listed.status).toBe('success'); expect(listed.data).toMatchObject({ items: [{ pluginId: 'team/demo', direct: true }] });
   });
+});
+
+type CatalogFixtureDefinition = Parameters<typeof createDependencyCatalogSnapshotFixture>[1][number];
+
+function commandDefinition(name: string, options: { dependencies?: string[]; preApply?: boolean; dynamic?: boolean; version?: string } = {}): CatalogFixtureDefinition {
+  return { name, configureManifest(manifest) {
+    manifest.kind = 'command';
+    delete manifest.extensions;
+    delete manifest.platforms;
+    delete manifest.skills;
+    manifest.version = options.version ?? '1.0.0';
+    manifest.dependencies = options.dependencies;
+    if (options.preApply) manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
+    if (options.dynamic) {
+      manifest.config = { schemaVersion: 5, fields: { route: { type: 'string', default: 'run' } } };
+      manifest.scripts = { ...manifest.scripts, artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+      manifest.command = { sourceDir: './commands', mode: 'dynamic', refreshKeys: ['route'],
+        runtimeConfig: { scope: 'common', keys: ['route'] } };
+    } else manifest.command = { sourceDir: './commands', mode: 'static', routes: {
+      subcommands: [{ name: 'run', runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }],
+    } };
+  } };
+}
+
+async function commandFixture(options: { targets?: string[]; plugins?: CatalogFixtureDefinition[] } = {}) {
+  const { location, source } = await fixture({ targets: options.targets ?? [], active: false });
+  await fs.remove(path.join(source, 'plugins', 'demo'));
+  const publish = async (definitions: CatalogFixtureDefinition[]) => {
+    for (const { name } of definitions) {
+      await fs.outputFile(path.join(source, 'plugins', name, 'commands', 'run.mjs'), 'console.log("ready");');
+    }
+    await createDependencyCatalogSnapshotFixture(source, definitions);
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: location.cliVersion, env: location.env, impactConfirmed: true });
+  };
+  await publish(options.plugins ?? [commandDefinition('executor')]);
+  const user = { ...location, scope: 'user' as const, context: 'user' as const, yes: true };
+  const nativeCliRunner = vi.fn(async () => { throw new Error('Unexpected host probe'); });
+  const entry = (args: string[]) => runCliEntry([...args, '--json'], { cwd: location.cwd, env: location.env, nativeCliRunner });
+  const inspect = (selector = 'team/executor', route = 'run') => resolveManagedCommand(selector, user.env, { args: [route] });
+  return { user, project: { ...location, yes: true }, source, nativeCliRunner, entry, inspect, publish };
+}
+
+describe('standalone command plugins', () => {
+  it('installs without targets and removes only the package without selecting a target', async () => {
+    const { user, inspect, nativeCliRunner } = await commandFixture();
+    const install = await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner });
+    expect(install.status, JSON.stringify(install.diagnostics)).toBe('success');
+    const installed = await inspect();
+    expect(installed.view).toMatchObject({ selector: 'team/executor', pluginKind: 'command' });
+    const installedStatus = await runPublicPluginStatus(['team/executor'], user, { nativeCliRunner });
+    expect(installedStatus.data).toMatchObject({ commandPlugins: [{ state: 'installed', required: true }] });
+    const cleanup = await executePublicLifecycle('remove', ['team/executor'], { ...user, only: 'outputs' }, { nativeCliRunner });
+    expect(cleanup.status, JSON.stringify(cleanup.diagnostics)).toBe('success');
+    expect(cleanup.data.commandResults).toMatchObject([{ action: 'removed' }]);
+    expect(await fs.pathExists(path.join(user.env.AW_HOME!, 'commands', 'packages', installed.view.packageId))).toBe(false);
+    expect(await observeIntent(user)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/executor' }] } });
+    const status = await runPublicPluginStatus(['team/executor'], user, { nativeCliRunner });
+    expect(status.data).toMatchObject({ commandPlugins: [{ pluginId: 'team/executor', state: 'uninstalled', required: true }] });
+    expect(nativeCliRunner).not.toHaveBeenCalled();
+  });
+
+  it('removes a standalone package without probing an unrelated Native requirement', async () => {
+    installNativeTestDiscovery();
+    const { user, source, publish, nativeCliRunner } = await commandFixture({ targets: ['pi'] });
+    const nativeBin = path.join(user.cwd, 'pi-controlled-bin');
+    const pi = path.join(nativeBin, process.platform === 'win32' ? 'pi.exe' : 'pi');
+    await fs.outputFile(pi, 'controlled client entry', { mode: 0o755 });
+    user.env.PATH = `${nativeBin}${path.delimiter}${user.env.PATH ?? ''}`;
+    await fs.outputJson(path.join(resolvePlatformConfigRoot('pi', user), 'settings.json'), { packages: [] });
+    const host: CatalogFixtureDefinition = { name: 'host', configureManifest(manifest) {
+      delete manifest.extensions;
+      manifest.platforms = ['pi'];
+      manifest.skills = './skills';
+    } };
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'SKILL.md'), '---\nname: host\ndescription: Host fixture\n---\nUse Pi.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'README.md'), 'Use Pi.');
+    await publish([host, commandDefinition('executor')]);
+    expect((await executePublicLifecycle('install', ['team/host'], { ...user, only: 'requirements' }, { nativeCliRunner })).status).toBe('success');
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    const removed = await executePublicLifecycle('remove', ['team/executor'], user, { nativeCliRunner });
+    expect(removed.status, JSON.stringify(removed.diagnostics)).toBe('success');
+    expect(removed.data.commandResults).toMatchObject([{ action: 'removed' }]);
+    expect(await observeIntent(user)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/host' }] } });
+    expect(nativeCliRunner).not.toHaveBeenCalled();
+  });
+
+  it('protects User requirements from explicit package writes and exposes requirements-only residue', async () => {
+    const { user, project, entry, inspect, nativeCliRunner } = await commandFixture();
+    for (const action of ['install', 'remove'] as const) {
+      const invalid = await executePublicLifecycle(action, ['team/executor'], project, { nativeCliRunner });
+      expect(invalid.diagnostics).toContainEqual(expect.objectContaining({ code: 'commandPluginUserScopeOnly' }));
+    }
+    expect(await observeIntent(project)).toEqual({ state: 'absent' });
+    const projectFile = await resolveIntentPath(project);
+    await fs.outputJson(projectFile, {
+      kind: 'aw-plugin-intents', schemaVersion: 3,
+      sources: { team: { logicalIdentity: 'local:test' }, missing: { logicalIdentity: 'local:missing' } },
+      roots: [{ pluginId: 'team/executor' }, { pluginId: 'missing/other' }],
+    });
+    const sync = await executePublicLifecycle('sync', [], { ...project, scope: undefined }, { nativeCliRunner });
+    expect(sync.diagnostics).toContainEqual(expect.objectContaining({ code: 'commandPluginUserScopeOnly' }));
+    await fs.remove(projectFile);
+    expect(JSON.parse((await entry(['command', 'package', 'sync', 'team/executor', '--yes'])).stdout).diagnostics)
+      .toContainEqual(expect.objectContaining({ code: 'commandPackageManagedByPlugin' }));
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    const installed = await inspect();
+    expect(JSON.parse((await entry(['command', 'package', 'remove', installed.view.packageId, '--yes'])).stdout).diagnostics)
+      .toContainEqual(expect.objectContaining({ code: 'commandPackageManagedByPlugin' }));
+    expect((await executePublicLifecycle('remove', ['team/executor'], { ...user, only: 'requirements' }, { nativeCliRunner })).status).toBe('success');
+    const status = await runPublicPluginStatus(['team/executor'], user, { nativeCliRunner });
+    expect(status.data).toMatchObject({ commandPlugins: [{ pluginId: 'team/executor', retained: true, packageId: installed.view.packageId }] });
+    expect(status.nextActions).toContainEqual(expect.objectContaining({ argv: ['aw', 'command', 'package', 'remove', installed.view.packageId] }));
+    expect((await entry(['command', 'package', 'remove', installed.view.packageId, '--yes'])).exitCode).toBe(0);
+    expect(nativeCliRunner).not.toHaveBeenCalled();
+  });
+
+  it('binds Project host requirements to a single User command dependency chain and protects removal', async () => {
+    const host: CatalogFixtureDefinition = { name: 'host', configureManifest(manifest) {
+      delete manifest.extensions;
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+      manifest.dependencies = ['executor'];
+    } };
+    const { project, user, publish, source, inspect, nativeCliRunner, entry } = await commandFixture({ targets: ['generic'] });
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'SKILL.md'), '---\nname: host\ndescription: Host fixture\n---\nUse the command plugin.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'README.md'), 'Use the command plugin.');
+    await publish([host, commandDefinition('executor', { dependencies: ['leaf'] }), commandDefinition('leaf')]);
+    const installed = await executePublicLifecycle('install', ['team/host'], project, { nativeCliRunner });
+    expect(installed.status, JSON.stringify(installed)).toBe('success');
+    expect(installed.data.commandResults).toMatchObject([{ selector: 'team/leaf', action: 'created' }, { selector: 'team/executor', action: 'created' }]);
+    expect(await observeIntent(user)).toEqual({ state: 'absent' });
+    const blocked = await executePublicLifecycle('remove', ['team/leaf'], { ...user, context: 'project' }, { nativeCliRunner });
+    expect(blocked.diagnostics).toContainEqual(expect.objectContaining({ code: 'dependencyStillRequired' }));
+    const leaf = await inspect('team/leaf');
+    expect(JSON.parse((await entry(['command', 'package', 'remove', leaf.view.packageId, '--yes'])).stdout).diagnostics)
+      .toContainEqual(expect.objectContaining({ code: 'dependencyStillRequired' }));
+    await publish([host, commandDefinition('executor', { dependencies: ['leaf'] }), commandDefinition('leaf', { version: '1.1.0' })]);
+    const outdated = await runPublicPluginStatus(['team/leaf'], user, { nativeCliRunner });
+    expect(outdated.data).toMatchObject({ commandPlugins: [{ state: 'outdated' }] });
+    const synced = await executePublicLifecycle('sync', [], { ...project, scope: undefined }, { nativeCliRunner });
+    expect(synced.status, JSON.stringify(synced.diagnostics)).toBe('success');
+    expect((await inspect('team/leaf')).view).toMatchObject({ pluginVersion: '1.1.0' });
+    expect(nativeCliRunner).not.toHaveBeenCalled();
+  });
+  it('confirms and runs a platformless preApply before publishing, and applies common dynamic routes', async () => {
+    const { user, source, entry, publish, inspect, nativeCliRunner } = await commandFixture();
+    const root = path.join(source, 'plugins', 'executor');
+    const calls = path.join(user.cwd, 'command-hook.jsonl');
+    const hook = (exit: number) => `import fs from 'node:fs';
+const request = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ target: request.target, config: request.config,
+  platform: process.env.AW_PLUGIN_PLATFORM }) + '\\n');
+process.exit(${exit});
+`;
+    await fs.outputFile(path.join(root, 'pre-apply.mjs'), hook(9));
+    await fs.outputFile(path.join(root, 'render.mjs'), `import fs from 'node:fs';
+const { config, surface, scope } = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
+if (surface.name !== 'managed-commands' || scope !== 'user' || process.env.AW_PLUGIN_PLATFORM) process.exit(9);
+console.log(JSON.stringify({ version: 2, artifacts: [{
+  id: 'command-routes', target: 'aw.command-routes', kind: 'commandRoutes', refreshKeys: ['route'],
+  routes: { subcommands: [{ name: config.values.route, runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
+}] }));
+`);
+    const definition = commandDefinition('executor', { preApply: true, dynamic: true });
+    await publish([definition]);
+    const review = await executePublicLifecycle('install', ['team/executor'], { ...user, yes: false }, { nativeCliRunner });
+    expect(review.data.confirmation).toMatchObject({ required: true, effects: expect.arrayContaining([
+      expect.objectContaining({ code: 'runPreApply', subject: { pluginId: 'team/executor', scope: 'user' } }),
+    ]) });
+    expect(await fs.pathExists(calls)).toBe(false);
+    const failed = await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner });
+    expect(failed.status).toBe('partial');
+    await expect(inspect()).rejects.toMatchObject({ code: 'commandNotFound' });
+    expect(await observeIntent(user)).toEqual({ state: 'absent' });
+    await fs.outputFile(path.join(root, 'pre-apply.mjs'), hook(0));
+    await publish([definition]);
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    expect((await fs.readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+      { target: { kind: 'command', scope: 'user' }, config: { values: { route: 'run' } } },
+      { target: { kind: 'command', scope: 'user' }, config: { values: { route: 'run' } } },
+    ]);
+    const first = await inspect();
+    for (const args of [
+      ['set', 'team/executor', 'route', '--value-json', '"bad"'],
+      ['unset', 'team/executor', 'route'], ['reset', 'team/executor'], ['get', 'team/executor', 'route'], ['apply', 'team/executor'],
+    ]) {
+      const rejected = await entry(['plugin', 'config', ...args, '--platform', 'codex', ...(args[0] === 'reset' || args[0] === 'apply' ? ['--yes'] : [])]);
+      expect(rejected.exitCode, rejected.stdout || rejected.stderr).not.toBe(0);
+      expect(rejected.stdout + rejected.stderr).toMatch(/commandPluginPlatformUnsupported|only support common configuration/u);
+    }
+    const saved = await entry(['plugin', 'config', 'set', 'team/executor', 'route', '--value-json', '"next"']);
+    expect(saved.exitCode, saved.stdout).toBe(0);
+    const drifted = await runPublicPluginStatus(['team/executor'], user, { nativeCliRunner });
+    expect(drifted.data).toMatchObject({ commandPlugins: [{ state: 'configDrifted' }] });
+    expect(JSON.parse((await entry(['command', 'package', 'sync', 'team/executor', '--yes'])).stdout).diagnostics)
+      .toContainEqual(expect.objectContaining({ code: 'commandPackageManagedByPlugin' }));
+    const applied = await entry(['plugin', 'config', 'apply', 'team/executor', '--yes']);
+    expect(applied.exitCode, applied.stdout).toBe(0);
+    const next = await inspect('team/executor', 'next');
+    expect(next.view.revision).not.toBe(first.view.revision);
+    expect(next.view.runtimeConfigScope).toBe('common');
+    const hookCalls = (await fs.readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    expect(hookCalls).toHaveLength(3);
+    expect(hookCalls[2]).toEqual({ target: { kind: 'command', scope: 'user' }, config: { values: { route: 'next' } } });
+    const removed = await executePublicLifecycle('remove', ['team/executor'], { ...user, deleteConfig: true }, { nativeCliRunner });
+    expect(removed.status, JSON.stringify(removed)).toBe('success');
+    expect(removed.data.changes).toMatchObject({ requirements: 'changed', outputs: 'changed', config: 'changed' });
+    expect(await fs.pathExists(path.join(user.env.AW_HOME!, 'commands', 'packages', next.view.packageId))).toBe(false);
+    expect(nativeCliRunner).not.toHaveBeenCalled();
+  });
+
+  it('installs an independent command when a sibling preApply fails', async () => {
+    const { user, source, publish, inspect, nativeCliRunner } = await commandFixture();
+    await fs.outputFile(path.join(source, 'plugins', 'executor', 'pre-apply.mjs'), 'process.exit(9);');
+    await publish([commandDefinition('executor', { preApply: true }), commandDefinition('survivor')]);
+    const result = await executePublicLifecycle('install', ['team/executor', 'team/survivor'], user, { nativeCliRunner });
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
+    expect(result.data.commandResults).toMatchObject([
+      { selector: 'team/executor', state: 'failed', action: 'unchanged' },
+      { selector: 'team/survivor', state: 'completed', action: 'created' },
+    ]);
+    expect(await observeIntent(user)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/survivor' }] } });
+    await expect(inspect()).rejects.toMatchObject({ code: 'commandNotFound' });
+    expect((await inspect('team/survivor')).view.availability).toBe('ready');
+    expect(nativeCliRunner).not.toHaveBeenCalled();
+  });
+
+  it('blocks a change from command to host and removes a downlisted package after Review', async () => {
+    const { user, source, publish, inspect, nativeCliRunner } = await commandFixture({ targets: ['generic'] });
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    const installed = await inspect();
+    await publish([{ name: 'executor', configureManifest(manifest) { manifest.platforms = ['generic']; } }]);
+    const conflict = await executePublicLifecycle('sync', ['team/executor'], user, { nativeCliRunner });
+    expect(conflict.diagnostics).toContainEqual(expect.objectContaining({ code: 'pluginKindConflict' }));
+    expect((await inspect()).view.revision).toBe(installed.view.revision);
+    await fs.remove(path.join(source, 'plugins', 'executor'));
+    await publish([commandDefinition('unrelated')]);
+    const status = await runPublicPluginStatus(['team/executor'], user, { nativeCliRunner });
+    expect(status.data).toMatchObject({ commandPlugins: [{ state: 'retired' }] });
+    const review = await executePublicLifecycle('remove', ['team/executor'], { ...user, yes: false }, { nativeCliRunner });
+    expect(review.data.confirmation).toMatchObject({ required: true, effects: expect.arrayContaining([
+      expect.objectContaining({ message: expect.stringContaining(`commands/packages/${installed.view.packageId}`) }),
+    ]) });
+    expect((await executePublicLifecycle('remove', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    expect(await fs.pathExists(path.join(user.env.AW_HOME!, 'commands', 'packages', installed.view.packageId))).toBe(false);
+    expect(nativeCliRunner).not.toHaveBeenCalled();
+  });
+
+  it('preserves shared User command dependencies when removing a Project host in another project', async () => {
+    const host: CatalogFixtureDefinition = { name: 'host', configureManifest(manifest) {
+      delete manifest.extensions;
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+      manifest.dependencies = ['executor'];
+    } };
+    const { project, user, publish, source, inspect, nativeCliRunner } = await commandFixture({ targets: ['generic'] });
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'SKILL.md'), '---\nname: host\ndescription: Host fixture\n---\nUse the command plugin.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'README.md'), 'Use the command plugin.');
+    await publish([host, commandDefinition('executor', { dependencies: ['leaf'] }), commandDefinition('leaf')]);
+    const projectBDir = path.join(path.dirname(project.cwd), 'project-b');
+    await fs.ensureDir(path.join(projectBDir, '.git'));
+    const projectB = { ...project, cwd: projectBDir };
+    expect((await executePublicLifecycle('install', ['team/host'], project, { nativeCliRunner })).status).toBe('success');
+    expect((await executePublicLifecycle('install', ['team/host'], projectB, { nativeCliRunner })).status).toBe('success');
+    const removedA = await executePublicLifecycle('remove', ['team/host'], project, { nativeCliRunner });
+    expect(removedA.status, JSON.stringify(removedA.diagnostics)).toBe('success');
+    expect((await inspect('team/executor')).view.availability).toBe('ready');
+    expect((await inspect('team/leaf')).view.availability).toBe('ready');
+    expect(await observeIntent(projectB)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/host' }] } });
+  });
+
+  it('blocks command package sync from bypassing initial dependency installation or upgrading unmanaged residue', async () => {
+    const { user, publish, entry, inspect, nativeCliRunner } = await commandFixture();
+    await publish([commandDefinition('executor', { dependencies: ['leaf'] }), commandDefinition('leaf')]);
+    expect((await executePublicLifecycle('install', ['team/executor'], { ...user, only: 'requirements' }, { nativeCliRunner })).status).toBe('success');
+    const syncUninstalled = JSON.parse((await entry(['command', 'package', 'sync', 'team/executor', '--yes'])).stdout);
+    expect(syncUninstalled.diagnostics).toContainEqual(expect.objectContaining({ code: 'commandPackageManagedByPlugin' }));
+    await expect(inspect('team/executor')).rejects.toMatchObject({ code: 'commandNotFound' });
+
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    expect((await executePublicLifecycle('remove', ['team/executor'], { ...user, only: 'requirements' }, { nativeCliRunner })).status).toBe('success');
+    await publish([commandDefinition('executor', { version: '2.0.0', dependencies: ['leaf'] }), commandDefinition('leaf')]);
+    const syncResidue = JSON.parse((await entry(['command', 'package', 'sync', 'team/executor', '--yes'])).stdout);
+    expect(syncResidue.diagnostics).toContainEqual(expect.objectContaining({ code: 'commandPackageManagedByPlugin' }));
+    expect((await inspect('team/executor')).view.pluginVersion).toBe('1.0.0');
+  });
+
+  it('keeps Intent protection for offline damaged packages while allowing --force cleanup under corrupt weak state', async () => {
+    const { user, entry, inspect, nativeCliRunner } = await commandFixture();
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    const installed = await inspect();
+    const pkgDir = path.join(user.env.AW_HOME!, 'commands', 'packages', installed.view.packageId);
+    await fs.remove(path.join(pkgDir, 'current.json'));
+    const catalogStatePath = path.join(user.env.AW_HOME!, 'catalog-state.json');
+    const savedCatalogState = await fs.readFile(catalogStatePath, 'utf8');
+    await fs.writeFile(catalogStatePath, '{broken');
+    // Without --force, active User Intent still protects the damaged command package even offline.
+    const normalRemove = JSON.parse((await entry(['command', 'package', 'remove', installed.view.packageId])).stdout);
+    expect(normalRemove.diagnostics).toContainEqual(expect.objectContaining({ code: 'commandPackageManagedByPlugin' }));
+    // With --force, corrupted catalog-state.json must not deadlock cleanup of a damaged package.
+    const forceRemoveCatalog = await entry(['command', 'package', 'remove', installed.view.packageId, '--force', '--yes']);
+    expect(forceRemoveCatalog.exitCode, forceRemoveCatalog.stdout).toBe(0);
+    expect(await fs.pathExists(pkgDir)).toBe(false);
+
+    // Restore catalog state, reinstall, corrupt both current.json and plugin-intents.json, then verify --force succeeds.
+    await fs.writeFile(catalogStatePath, savedCatalogState);
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    await fs.writeFile(path.join(pkgDir, 'current.json'), '{broken');
+    const intentFile = await resolveIntentPath(user);
+    await fs.writeFile(intentFile, '{broken');
+    const forceRemoveIntent = await entry(['command', 'package', 'remove', installed.view.packageId, '--force', '--yes']);
+    expect(forceRemoveIntent.exitCode, forceRemoveIntent.stdout).toBe(0);
+    expect(await fs.pathExists(pkgDir)).toBe(false);
+  });
+
+  it('cleans both command and host outputs in mixed --only outputs batches and resolves retired bare command names', async () => {
+    const host: CatalogFixtureDefinition = { name: 'host', configureManifest(manifest) {
+      delete manifest.extensions;
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+    } };
+    const { user, source, publish, inspect, nativeCliRunner } = await commandFixture({ targets: ['generic'] });
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'SKILL.md'), '---\nname: host\ndescription: Host fixture\n---\nHost skill.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'host', 'skills', 'host', 'README.md'), 'Host skill.');
+    await publish([host, commandDefinition('executor')]);
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    expect((await executePublicLifecycle('install', ['team/host'], { ...user, targets: ['generic'] }, { nativeCliRunner })).status).toBe('success');
+    const hostSkill = path.join(user.env.HOME!, '.agents', 'skills', 'host');
+    const installed = await inspect();
+    expect(await fs.pathExists(hostSkill)).toBe(true);
+    const mixed = await executePublicLifecycle('remove', ['team/executor', 'team/host'],
+      { ...user, only: 'outputs', targets: ['generic'] }, { nativeCliRunner });
+    expect(mixed.status, JSON.stringify(mixed.diagnostics)).toBe('success');
+    expect(await fs.pathExists(hostSkill)).toBe(false);
+    expect(await fs.pathExists(path.join(user.env.AW_HOME!, 'commands', 'packages', installed.view.packageId))).toBe(false);
+
+    // Reinstall executor, retire it from Active, and verify bare name works with --only outputs without --target.
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    await fs.remove(path.join(source, 'plugins', 'executor'));
+    await publish([host, commandDefinition('other')]);
+    const retiredBare = await executePublicLifecycle('remove', ['executor'], { ...user, only: 'outputs' }, { nativeCliRunner });
+    expect(retiredBare.status, JSON.stringify(retiredBare.diagnostics)).toBe('success');
+    expect(await fs.pathExists(path.join(user.env.AW_HOME!, 'commands', 'packages', installed.view.packageId))).toBe(false);
+  });
+
+  it('blocks kind transitions over Portable generic host outputs and over damaged command packages', async () => {
+    const { user, project, source, publish, inspect, nativeCliRunner } = await commandFixture({ targets: ['generic'] });
+    const hostMorph: CatalogFixtureDefinition = { name: 'morph', configureManifest(manifest) {
+      delete manifest.extensions;
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+    } };
+    const hostProjectMorph: CatalogFixtureDefinition = { name: 'proj-morph', configureManifest(manifest) {
+      delete manifest.extensions;
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+    } };
+    await fs.outputFile(path.join(source, 'plugins', 'morph', 'skills', 'morph', 'SKILL.md'), '---\nname: morph\ndescription: Morph fixture\n---\nMorph skill.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'morph', 'skills', 'morph', 'README.md'), 'Morph skill.');
+    await fs.outputFile(path.join(source, 'plugins', 'proj-morph', 'skills', 'proj-morph', 'SKILL.md'), '---\nname: proj-morph\ndescription: Project morph fixture\n---\nProject morph skill.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'proj-morph', 'skills', 'proj-morph', 'README.md'), 'Project morph skill.');
+    await publish([hostMorph, hostProjectMorph, commandDefinition('executor')]);
+    expect((await executePublicLifecycle('install', ['team/morph'], { ...user, targets: ['generic'] }, { nativeCliRunner })).status).toBe('success');
+    expect((await executePublicLifecycle('install', ['team/proj-morph'], { ...project, targets: ['generic'] }, { nativeCliRunner })).status).toBe('success');
+    await fs.remove(path.join(source, 'plugins', 'morph'));
+    await fs.remove(path.join(source, 'plugins', 'proj-morph'));
+    await publish([commandDefinition('morph', { version: '2.0.0' }), commandDefinition('proj-morph', { version: '2.0.0' }), commandDefinition('executor')]);
+    const hostToCmd = await executePublicLifecycle('install', ['team/morph'], user, { nativeCliRunner });
+    expect(hostToCmd.diagnostics).toContainEqual(expect.objectContaining({ code: 'pluginKindConflict' }));
+    const projHostToCmd = await executePublicLifecycle('install', ['team/proj-morph'], user, { nativeCliRunner });
+    expect(projHostToCmd.diagnostics).toContainEqual(expect.objectContaining({ code: 'pluginKindConflict' }));
+
+    // Damaged command package still blocks installing a host plugin of the same ID.
+    expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
+    const installed = await inspect();
+    await fs.writeFile(path.join(user.env.AW_HOME!, 'commands', 'packages', installed.view.packageId, 'current.json'), '{broken');
+    await fs.remove(path.join(source, 'plugins', 'executor'));
+    await fs.outputFile(path.join(source, 'plugins', 'executor', 'skills', 'executor', 'SKILL.md'), '---\nname: executor\ndescription: Host morph\n---\nHost.\n');
+    await fs.outputFile(path.join(source, 'plugins', 'executor', 'skills', 'executor', 'README.md'), 'Host.');
+    await publish([commandDefinition('morph', { version: '2.0.0' }), commandDefinition('proj-morph', { version: '2.0.0' }), { name: 'executor', configureManifest(manifest) {
+      delete manifest.extensions;
+      manifest.platforms = ['generic'];
+      manifest.skills = './skills';
+    } }]);
+    const damagedCmdToHost = await executePublicLifecycle('install', ['team/executor'], { ...user, targets: ['generic'] }, { nativeCliRunner });
+    expect(damagedCmdToHost.diagnostics).toContainEqual(expect.objectContaining({ code: 'pluginKindConflict' }));
+  });
+
 });

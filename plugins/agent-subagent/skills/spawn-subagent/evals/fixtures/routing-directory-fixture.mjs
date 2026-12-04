@@ -1,4 +1,4 @@
-// Deterministic Adapter v6 responses for plan-only routing-selection and v5.2 routing suites.
+// Deterministic Adapter v7 responses for plan-only routing-selection and v5.2 routing suites.
 // These synthetic model IDs do not claim any installed backend supports them.
 const directories = {
   'eval-context': [
@@ -33,7 +33,7 @@ const directories = {
 export function routingDirectoryProbe({ key }) {
   if (key === 'eval-unavailable') {
     return {
-      protocolVersion: 6,
+      protocolVersion: 7,
       type: 'introspection',
       status: 'supported',
       environment: { status: 'available' },
@@ -43,7 +43,7 @@ export function routingDirectoryProbe({ key }) {
   if (!Object.hasOwn(directories, key)) throw new Error('Unexpected synthetic routing fixture target.');
   const models = structuredClone(directories[key]);
   return {
-    protocolVersion: 6,
+    protocolVersion: 7,
     type: 'introspection',
     status: 'supported',
     environment: { status: 'available' },

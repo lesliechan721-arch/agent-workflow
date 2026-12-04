@@ -2,6 +2,7 @@ import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
 import { fixture, eventually, testTimeoutMs, blocks, field, bounded, successful } from './fixtures/subagent-integration.mjs';
 import { messageBodies } from './fixtures/message-bodies.mjs';
@@ -58,6 +59,7 @@ test('publication is the boundary between preserving old results and retaining a
   // instead fail identity capture on Windows, which is a different boundary.
   await fs.writeFile(worker, `import fs from 'node:fs/promises';
 import path from 'node:path';
+import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 const directory = process.argv[process.argv.indexOf('--directory') + 1];
 const until = Date.now() + 30000;
 for (;;) {
@@ -119,33 +121,47 @@ test('managed resume retains its original command host and rejects execution cha
   const cliEntry = path.join(f.directory, 'managed-host.mjs');
   const launchFile = path.join(f.directory, 'managed-launch.json');
   const invoked = path.join(f.directory, 'managed-invocations.jsonl');
-  const commandId = 'fixture/managed-adapter';
-  const fixed = { runner: 'node', entry: 'fake-adapter.mjs', args: ['fixed'], env: { FIXED: 'yes' }, envFrom: {}, cwd: 'caller' };
-  const command = { selector: commandId, owner: { kind: 'plugin', producer: { sourceId: 'fixture', pluginName: 'managed-adapter', sourceIdentity: 'sha256:' + 'a'.repeat(64) } },
-    pluginVersion: '1.0.0', sourceContentDigest: 'sha256:' + 'b'.repeat(64), availability: 'ready', resourceRoot: f.directory, requiresPlatformContext: false, runtimeConfigPlatforms: [],
-    routes: { subcommands: [{ name: 'execute', ...fixed }], fallback: { ...fixed, args: ['fallback'] } } };
+  const command = adapterDescriptor(f.directory);
+  const raceMarker = path.join(f.directory, 'change-on-run');
   await fs.writeFile(launchFile, JSON.stringify(command));
   await fs.writeFile(cliEntry, `import fs from 'node:fs/promises';
 if(process.argv[3]==='show') console.log(JSON.stringify({schemaVersion:2,command:'command.show',status:'success',data:{commands:[JSON.parse(await fs.readFile(${JSON.stringify(launchFile)},'utf8'))],packages:[],changes:[]},diagnostics:[],nextActions:[]}));
-else {await fs.appendFile(${JSON.stringify(invoked)},JSON.stringify({argv:process.argv.slice(2),awHome:process.env.AW_HOME})+'\\n');await import(${JSON.stringify(pathToFileURL(path.join(f.directory, 'fake-adapter.mjs')).href)});}
+else {
+  if (await fs.stat(${JSON.stringify(raceMarker)}).then(() => true, () => false)) {
+    process.stderr.write('aw: commandRevision');
+    await new Promise((resolve) => setImmediate(resolve));
+    process.stderr.write('Mismatch: command changed after show.\\n');
+    process.exitCode = 2;
+  } else { await fs.appendFile(${JSON.stringify(invoked)},JSON.stringify({argv:process.argv.slice(2),awHome:process.env.AW_HOME})+'\\n');await import(${JSON.stringify(pathToFileURL(path.join(f.directory, 'fake-adapter.mjs')).href)}); }
+}
 `);
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
-  f.snapshot.values.subagentCommands = [{ key: 'fixture', adapter: 'custom-managed', commandId, subcommand: 'execute' }]; await f.save();
+  f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }]; await f.save();
   const first = await f.start({ resume: true, finishImmediately: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) } });
   await f.stopped(first.run);
   command.resourceRoot = f.workspace; await fs.writeFile(launchFile, JSON.stringify(command));
   const resumed = await f.resume(first, 'Keep the original managed execution.', { resume: true });
   await f.initialized(resumed); await resumed.finish();
   const before = await f.stopped(first.run);
-  command.routes.subcommands = []; await fs.writeFile(launchFile, JSON.stringify(command));
+  command.revision = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb'; await fs.writeFile(launchFile, JSON.stringify(command));
   const changed = await f.resume(first, 'Do not submit.', { resume: true });
   assert.equal(field(changed.stderr, 'code'), 'resumeExecutionChanged');
   assert.equal((await f.evidence(first.run)).directory, before.directory);
+  const fresh = await f.start({ resume: true, finishImmediately: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) } });
+  await f.stopped(fresh.run);
+  await fs.writeFile(raceMarker, '');
+  const race = await f.resume(fresh, 'Revision changes immediately before launch.', { resume: true });
+  const failed = await f.waitTerminal(race.run);
+  assert.equal(field(race.stderr, 'code') ?? field(failed.stdout, 'code'), 'resumeExecutionChanged');
+  const failure = await f.command(['result', '--run', race.run]);
+  assert.equal(field(failure.stdout, 'code'), 'resumeExecutionChanged');
+  assert.equal(field(failure.stdout, 'state'), 'failed');
+  command.routes.subcommands[0].contracts = []; await fs.writeFile(launchFile, JSON.stringify(command));
   const unavailable = await f.start({}, { env: { AW_COMMAND_HOST: JSON.stringify(host) } });
-  assert.equal(field(unavailable.stderr, 'code'), 'executorInvalid');
+  assert.equal(field(unavailable.stderr, 'code'), 'managedCommandUnavailable');
   const launches = (await fs.readFile(invoked, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-  assert.deepEqual(launches, Array.from({ length: 2 }, () => ({ argv: ['command', 'run', commandId, '--no-fallback', '--', 'execute'], awHome: f.directory })));
-  assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\ngeneration\n');
+  assert.deepEqual(launches, [revision, revision, command.revision].map((id) => ({ argv: ['command', 'run', pluginBinding.plugin, '--no-fallback', '--contract', contractId, '--revision', id, '--', 'execute'], awHome: f.directory })));
+  assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\ngeneration\ngeneration\n');
 });
 
 // Test Value Gate: first and repeated session frames after ready must not
