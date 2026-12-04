@@ -8,6 +8,7 @@ import {
   findRegisteredSymlink,
   validateRequiredOutputs,
 } from './build-cache.mjs';
+import { isOsMetadataFileName } from './os-metadata.mjs';
 
 const DEV_CACHE_SCHEMA_VERSION = 2;
 const DEPENDENCY_INPUT_PATHS = [
@@ -27,6 +28,7 @@ const TARGETS = [
       'packages/agent-skill-eval/src',
       'packages/agent-skill-eval/schemas',
       'packages/agent-skill-eval/scripts/embed-schemas.mjs',
+      'packages/plugin-core/schemas/os-metadata-files.json',
     ],
     outputRoots: ['packages/agent-skill-eval/dist'],
     requiredOutputs: [
@@ -124,8 +126,7 @@ function isExcludedDevInput(relativePath) {
   ))
     || /(?:^|\.)(?:test|spec)\.[^.]+$/u.test(name)
     || /^vitest(?:\.[^.]+)*\.config\.[^.]+$/u.test(name)
-    || name === 'clean-dist.mjs'
-    || name === '.DS_Store';
+    || name === 'clean-dist.mjs';
 }
 
 function cachePath(repoRoot, target) {
@@ -149,6 +150,9 @@ async function listInputFiles(repoRoot, roots) {
       throw error;
     }
     if (!stats.isDirectory() || stats.isSymbolicLink()) {
+      if (!stats.isSymbolicLink() && stats.isFile() && isOsMetadataFileName(path.basename(relativePath))) {
+        return;
+      }
       files.push(normalizeRelativePath(relativePath));
       return;
     }

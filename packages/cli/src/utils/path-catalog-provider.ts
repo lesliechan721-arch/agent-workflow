@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   CatalogProviderRuntimeOptions,
@@ -39,9 +40,9 @@ async function resolvePathCatalogSource(
     await fs.copy(sourceRoot, stagingDir, {
       dereference: false,
       preserveTimestamps: true,
-      filter: () => {
+      filter: async (sourcePath) => {
         options.signal?.throwIfAborted();
-        return true;
+        return copyFilterExcludingOsMetadata(sourcePath);
       },
     });
     const copied = await validateCatalogSnapshotTransport(stagingDir);

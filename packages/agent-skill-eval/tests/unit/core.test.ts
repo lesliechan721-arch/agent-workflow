@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -86,8 +86,13 @@ describe('public Eval execution contracts', () => {
       await writeFile(path.join(source, 'SKILL.md'), 'runtime\n')
       await writeFile(path.join(source, 'references', 'guide.md'), 'guide\n')
       await writeFile(path.join(source, '.DS_Store'), 'finder metadata\n')
-      await mkdir(path.join(source, 'references', '.DS_Store'))
-      await writeFile(path.join(source, 'references', '.DS_Store', 'nested'), 'finder metadata\n')
+      await writeFile(path.join(source, '._SKILL.md'), 'appledouble metadata\n')
+      await writeFile(path.join(source, 'Thumbs.db'), 'windows thumbnail cache\n')
+      await writeFile(path.join(source, 'desktop.ini'), 'windows folder config\n')
+      await writeFile(path.join(source, '.directory'), 'kde folder config\n')
+      await writeFile(path.join(source, 'references', '.DS_Store'), 'nested finder metadata\n')
+      await mkdir(path.join(source, 'references', '.DS_Store-dir'))
+      await writeFile(path.join(source, 'references', '.DS_Store-dir', 'nested'), 'kept\n')
       await writeFile(path.join(source, '.runtime-hidden'), 'production hidden file\n')
       await writeFile(path.join(source, 'evals', 'case.json'), '{}\n')
       const before = await computeSkillDigest(source)
@@ -105,13 +110,36 @@ describe('public Eval execution contracts', () => {
       await expect(readFile(path.join(destination, '.runtime-hidden'), 'utf8')).resolves.toBe(
         'production hidden file\n',
       )
-      await expect(readFile(path.join(destination, '.DS_Store'), 'utf8')).rejects.toThrow()
-      await expect(readFile(path.join(destination, 'references', '.DS_Store', 'nested'), 'utf8'))
-        .rejects.toThrow()
+      await expect(readFile(path.join(destination, 'references', '.DS_Store-dir', 'nested'), 'utf8')).resolves.toBe(
+        'kept\n',
+      )
+      for (const excluded of ['.DS_Store', '._SKILL.md', 'Thumbs.db', 'desktop.ini', '.directory', path.join('references', '.DS_Store')]) {
+        await expect(readFile(path.join(destination, excluded), 'utf8')).rejects.toThrow()
+      }
       await expect(readFile(path.join(destination, 'evals', 'case.json'), 'utf8')).rejects.toThrow()
       expect(await computeSkillDigest(source)).toBe(sourceDigest)
       if (process.platform !== 'win32') {
         expect((await stat(path.join(destination, 'references', 'guide.md'))).mode & 0o777).toBe(0o755)
+      }
+
+      // A directory named .DS_Store is NOT OS metadata: its real regular files remain visible.
+      const dirNamedMetadata = path.join(source, 'references', '.DS_Store-check')
+      await mkdir(path.join(dirNamedMetadata, '.DS_Store'), { recursive: true })
+      await writeFile(path.join(dirNamedMetadata, '.DS_Store', 'real.txt'), 'real\n')
+      expect(await computeSkillDigest(source)).not.toBe(sourceDigest)
+
+      // A symlink named .DS_Store MUST still be rejected.
+      await rm(path.join(source, '.DS_Store'))
+      await symlink(path.join(source, 'SKILL.md'), path.join(source, '.DS_Store'))
+      await expect(computeSkillDigest(source)).rejects.toThrow('symlinks')
+      await rm(path.join(source, '.DS_Store'))
+
+      // A FIFO named Thumbs.db MUST still be rejected on POSIX.
+      if (process.platform !== 'win32') {
+        const execFileAsync = promisify(execFile)
+        await rm(path.join(source, 'Thumbs.db'))
+        await execFileAsync('mkfifo', [path.join(source, 'Thumbs.db')])
+        await expect(computeSkillDigest(source)).rejects.toThrow('unsupported node')
       }
     } finally {
       await rm(root, { recursive: true, force: true })

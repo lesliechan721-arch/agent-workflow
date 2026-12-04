@@ -13,6 +13,7 @@ import {
   type SelectedCasesDocument,
 } from '@lesliechan721/agent-skill-eval'
 import { readCatalogWorkspace, type PlatformTarget } from '@lesliechan721/aw-plugin-core'
+import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import {
@@ -288,9 +289,11 @@ async function copyEvalWorkspace(
     dereference: false,
     overwrite: false,
     errorOnExist: true,
-    filter: (source) => {
+    filter: async (source) => {
       const relative = path.relative(selection.evalRoot, source).split(path.sep).join('/')
-      return relative === '' || !excluded.has(relative)
+      if (relative === '') return true
+      if (excluded.has(relative)) return false
+      return copyFilterExcludingOsMetadata(source)
     },
   })
   await fs.ensureDir(destination)
@@ -368,13 +371,13 @@ export async function prepareSkillEval(options: PrepareSkillEvalOptions): Promis
     const targetRoot = path.join(staging, 'targets', 'current')
     const target = await createRuntimeSkillSnapshot(runtimeTarget, targetRoot)
     const subjectRoot = path.join(staging, 'workspace', 'subject')
-    await fs.copy(subjectSource, subjectRoot, { dereference: false, errorOnExist: true })
+    await fs.copy(subjectSource, subjectRoot, { dereference: false, errorOnExist: true, filter: copyFilterExcludingOsMetadata })
     await fs.remove(path.join(subjectRoot, '.agents', 'skills', options.skillName))
     await computeCanonicalDirectoryDigest(subjectRoot)
     const evalWorkspace = path.join(staging, 'workspace', 'eval')
     await copyEvalWorkspace(selection, evalWorkspace)
     if (await fs.pathExists(commandFixtureRoot)) {
-      await fs.copy(commandFixtureRoot, path.join(evalWorkspace, EVAL_COMMAND_FIXTURE), { dereference: false, overwrite: false, errorOnExist: true })
+      await fs.copy(commandFixtureRoot, path.join(evalWorkspace, EVAL_COMMAND_FIXTURE), { dereference: false, overwrite: false, errorOnExist: true, filter: copyFilterExcludingOsMetadata })
     }
     const workspaceDigest = await computeCanonicalDirectoryDigest(path.join(staging, 'workspace'))
     let baseline: EvalSpec['baseline'] = options.baseline

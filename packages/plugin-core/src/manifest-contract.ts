@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import fs from 'fs-extra';
+import { isOsMetadataFileName, readDirectoryEntries, readDirectoryNames } from './fs-entries.js';
 import {
   computeAwCapabilitySetDigest,
   normalizeAwCapabilities,
@@ -670,6 +671,11 @@ function normalizeSkillRuntimeTarget(value: unknown, fieldName: string): string 
   ) {
     throw new Error(
       `Invalid ${fieldName}: expected a canonical file path below references/, assets/, or scripts/.`,
+    );
+  }
+  if (isOsMetadataFileName(path.posix.basename(target))) {
+    throw new Error(
+      `Invalid ${fieldName}: target basename "${path.posix.basename(target)}" is a reserved OS metadata filename.`,
     );
   }
   return target;
@@ -1554,7 +1560,7 @@ export async function discoverWorkspaceExternalConfigSources(
   const hasWorkspaceMarker = await fs.pathExists(path.join(workspaceRoot, '.aw-workspace.json'))
     || await fs.pathExists(path.join(workspaceRoot, MARKETPLACE_SOURCE_PATH));
   if (!hasWorkspaceMarker) return undefined;
-  const entries = await fs.readdir(pluginsDir, { withFileTypes: true }).catch(() => []);
+  const entries = await readDirectoryEntries(pluginsDir).catch(() => []);
   const sources: Record<string, ExternalConfigDefinitionSource> = {};
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
@@ -1844,7 +1850,7 @@ async function skillTreeIsDeclaredDynamicInput(pluginRoot: string, sourceDirs: r
     if (roots.some((root) => relative === root || relative.startsWith(`${root}/`))) return true;
     if (!stat.isDirectory()) return false;
     if (relative !== 'skills' && await isAuthorOnlySkillDirectory(absolute)) return true;
-    const entries = await fs.readdir(absolute);
+    const entries = await readDirectoryNames(absolute);
     if (entries.length === 0) return false;
     for (const entry of entries) {
       if (!await visit(path.posix.join(relative, entry))) return false;
@@ -1870,7 +1876,7 @@ async function validateDeclaredAssetPathsExist(pluginRoot: string, manifest: Plu
 
 async function validateSourceSkillInventory(pluginRoot: string, manifest: NormalizedPluginManifest): Promise<void> {
   const skillsRoot = manifest.skills && path.join(pluginRoot, stripDotSlash(manifest.skills));
-  const entries = skillsRoot ? await fs.readdir(skillsRoot, { withFileTypes: true }) : [];
+  const entries = skillsRoot ? await readDirectoryEntries(skillsRoot) : [];
   if (skillsRoot) {
     const fragmentReferences: Array<{ file: string; id: string }> = [];
     const references = await scanSkillCollectionAgentReferences(
@@ -2029,7 +2035,7 @@ export async function discoverPluginsInDirectory(
     return [];
   }
 
-  const entries = await fs.readdir(pluginsDir);
+  const entries = await readDirectoryNames(pluginsDir);
   const pluginRoots: string[] = [];
   for (const entry of entries) {
     const pluginRoot = path.join(pluginsDir, entry);

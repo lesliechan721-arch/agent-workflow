@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto'
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { pathsOverlap } from './common.js'
+import { isOsMetadataFileName, readLogicalDirectoryEntries } from './os-metadata.js'
 import type { Digest, RuntimeSkillSnapshot } from './types.js'
 
-const alwaysIgnored = new Set(['.git', 'node_modules', '.DS_Store'])
+const alwaysIgnoredDirectories = new Set(['.git', 'node_modules'])
 const authorOnlyRoots = new Set(['evals', 'reports'])
 const productionDigestDomain = 'aw-production-records-v1'
 const evalWorkspaceDigestDomain = 'aw-eval-workspace-records-v1'
@@ -40,8 +41,8 @@ function normalizedRegularFileMode(mode: number, platform: NodeJS.Platform): '10
   return platform !== 'win32' && (mode & 0o111) !== 0 ? '100755' : '100644'
 }
 
-function isProductionEntry(name: string, atSkillRoot: boolean): boolean {
-  return !alwaysIgnored.has(name) && !(atSkillRoot && authorOnlyRoots.has(name))
+function isProductionDirectorySegment(name: string, atSkillRoot: boolean): boolean {
+  return !alwaysIgnoredDirectories.has(name) && !(atSkillRoot && authorOnlyRoots.has(name))
 }
 
 function comparePosixPaths(left: string, right: string): number {
@@ -108,10 +109,12 @@ async function runtimeSkillFiles(
 
   const files: RuntimeSkillFile[] = []
   async function walk(directory: string, relativeDirectory = ''): Promise<void> {
-    const entries = await readdir(directory, { withFileTypes: true })
+    const entries = filterSkillOnly
+      ? await readLogicalDirectoryEntries(directory)
+      : await readdir(directory, { withFileTypes: true })
     entries.sort((left, right) => left.name.localeCompare(right.name))
     for (const entry of entries) {
-      if (filterSkillOnly && !isProductionEntry(entry.name, relativeDirectory === '')) continue
+      if (filterSkillOnly && !isProductionDirectorySegment(entry.name, relativeDirectory === '')) continue
       const absolutePath = path.join(directory, entry.name)
       const relativePath = path.join(relativeDirectory, entry.name)
       if (entry.isSymbolicLink()) throw new Error(`Skill target cannot contain symlinks: ${relativePath}`)
@@ -123,6 +126,19 @@ async function runtimeSkillFiles(
           relativePath: relativePath.split(path.sep).join('/'),
           mode: normalizedRegularFileMode(fileStat.mode, platform),
         })
+      } else {
+        const entryStat = await lstat(absolutePath)
+        if (entryStat.isSymbolicLink()) throw new Error(`Skill target cannot contain symlinks: ${relativePath}`)
+        if (entryStat.isDirectory()) await walk(absolutePath, relativePath)
+        else if (entryStat.isFile()) {
+          files.push({
+            absolutePath,
+            relativePath: relativePath.split(path.sep).join('/'),
+            mode: normalizedRegularFileMode(entryStat.mode, platform),
+          })
+        } else {
+          throw new Error(`Skill target contains an unsupported node: ${relativePath}`)
+        }
       }
     }
   }
@@ -155,11 +171,16 @@ export async function computeSkillDigest(
  */
 export function computeSkillDigestFromTree(
   files: ReadonlyArray<{ relativePath: string; mode: number; bytes: Buffer }>,
-  options: RuntimeSkillDigestOptions = {},
+  options: RuntimeSkillDigestOptions & { includeOsMetadata?: boolean } = {},
 ): Digest {
   const platform = options.platform ?? process.platform
   return digestProductionRecords(files
-    .filter((file) => file.relativePath.split('/').every((name, index) => isProductionEntry(name, index === 0)))
+    .filter((file) => {
+      const segments = file.relativePath.split('/')
+      const basename = segments[segments.length - 1] ?? ''
+      if (!options.includeOsMetadata && isOsMetadataFileName(basename)) return false
+      return segments.every((name, index) => isProductionDirectorySegment(name, index === 0))
+    })
     .map((file) => ({ ...file, mode: normalizedRegularFileMode(file.mode, platform) })))
 }
 

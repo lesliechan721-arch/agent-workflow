@@ -14,6 +14,7 @@ import {
   computeCliPackageDigest,
   withBuildSnapshot,
 } from '../build/build-cache.mjs';
+import { isIgnoredOsMetadataStat, isOsMetadataFileName } from '../build/os-metadata.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const semverPattern =
@@ -746,7 +747,6 @@ const RELEASE_INPUT_PATHS = [
 ];
 
 function isAllowedIgnoredReleaseInput(relativePath) {
-  if (relativePath.split('/').at(-1) === '.DS_Store') return true;
   if (relativePath.split('/').includes('node_modules')) return true;
   return (
     /^packages\/cli\/(?:dist|plugins-dist)(?:\/|$)/.test(relativePath)
@@ -760,6 +760,7 @@ function isAllowedIgnoredReleaseInput(relativePath) {
 }
 
 async function resolveIgnoredReleaseInputs(options = {}) {
+  const cwd = options.cwd ?? repoRoot;
   const { stdout } = await runReleaseGit([
     'ls-files',
     '--others',
@@ -769,11 +770,21 @@ async function resolveIgnoredReleaseInputs(options = {}) {
     '--',
     ...RELEASE_INPUT_PATHS,
   ], options);
-  return stdout
+  const candidates = stdout
     .split('\0')
     .filter(Boolean)
     .map((entry) => entry.replaceAll('\\', '/'))
     .filter((entry) => !isAllowedIgnoredReleaseInput(entry));
+  const disallowed = [];
+  for (const relativePath of candidates) {
+    const basename = relativePath.split('/').at(-1) ?? '';
+    if (isOsMetadataFileName(basename)) {
+      const stat = await fs.lstat(path.join(cwd, ...relativePath.split('/'))).catch(() => null);
+      if (stat && isIgnoredOsMetadataStat(basename, stat)) continue;
+    }
+    disallowed.push(relativePath);
+  }
+  return disallowed;
 }
 
 function parseTaggedReleaseInputs(stdout, flagName) {
@@ -1006,7 +1017,7 @@ export async function listTarballs(directoryPath = tarballDir) {
   const entries = await fs.readdir(directoryPath, { withFileTypes: true });
   const tarballs = await Promise.all(
     entries
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.tgz'))
+      .filter((entry) => !entry.isSymbolicLink() && entry.isFile() && entry.name.endsWith('.tgz') && !isOsMetadataFileName(entry.name))
       .map(async (entry) => {
         const fullPath = path.join(directoryPath, entry.name);
         const stats = await fs.stat(fullPath);

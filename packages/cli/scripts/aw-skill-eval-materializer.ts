@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { createRuntimeSkillSnapshot } from '@lesliechan721/agent-skill-eval';
 import fs from 'fs-extra';
 import { PLATFORM_TARGETS, resolveBundlePlatformRoot, type PlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { copyFilterExcludingOsMetadata, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import {
   createIsolatedSkillEnv,
@@ -56,7 +57,7 @@ async function snapshotRuntimeSkills(sourceRoot: string, targetRoot: string, pla
     await validatePortableSkillDirectoriesRoot(sourceRoot);
   }
   await fs.ensureDir(targetRoot);
-  const entries = await fs.readdir(sourceRoot, { withFileTypes: true });
+  const entries = await readDirectoryEntries(sourceRoot);
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const source = path.join(sourceRoot, entry.name);
@@ -163,11 +164,14 @@ async function copyUserMaterializedArtifacts(options: {
     await fs.copy(codexHome, path.join(materializedRoot, options.platform === 'claude' ? '.claude' : '.codex'), {
       overwrite: true,
       dereference: false,
-      filter: (source) => {
+      filter: async (source) => {
         const relative = path.relative(codexHome, source);
-        return (relative !== 'skills' && !relative.startsWith(`skills${path.sep}`))
-          && path.basename(source) !== 'auth.json'
-          && path.basename(source) !== '.credentials.json';
+        if (relative === 'skills' || relative.startsWith(`skills${path.sep}`)
+          || path.basename(source) === 'auth.json'
+          || path.basename(source) === '.credentials.json') {
+          return false;
+        }
+        return copyFilterExcludingOsMetadata(source);
       },
     });
   }
@@ -275,7 +279,12 @@ async function materializeProfile(options: {
       const { sourceRoot } = await readManagedCommandSource(plugin);
       const { outputRoot } = options.commandFixture;
       const nativeTools = plugin.manifest.nativeTools;
-      await fs.copy(sourceRoot, path.join(outputRoot, 'command'), { dereference: false, overwrite: false, errorOnExist: true });
+      await fs.copy(sourceRoot, path.join(outputRoot, 'command'), {
+        dereference: false,
+        overwrite: false,
+        errorOnExist: true,
+        filter: copyFilterExcludingOsMetadata,
+      });
       await fs.writeJson(path.join(outputRoot, 'command.json'), {
         schemaVersion: 1, platform, command, effectiveValues, fields,
         ...(nativeTools && { nativeTools: { ...nativeTools, consumers: nativeTools.consumers.filter(({ kind }) => kind === 'plugin-command') } }),
@@ -293,7 +302,7 @@ async function materializeProfile(options: {
       });
   const skillsRoot = path.join(subjectRoot, '.agents', 'skills');
   const materializedSkills = new Set(
-    (await fs.readdir(skillsRoot, { withFileTypes: true }).catch(() => []))
+    (await readDirectoryEntries(skillsRoot).catch(() => []))
       .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink())
       .map((entry) => entry.name),
   );
@@ -377,7 +386,7 @@ export async function materializeAwSkillEvalSubject(
       );
       const staticSkillsRoot = resolvedPlatform.skillsRoot!;
       const staticSkills = await fs.pathExists(staticSkillsRoot)
-        ? await fs.readdir(staticSkillsRoot, { withFileTypes: true })
+        ? await readDirectoryEntries(staticSkillsRoot)
         : [];
       const declaredSkills = [
         ...staticSkills.filter((entry) => entry.isDirectory()).map((entry) => entry.name),

@@ -148,7 +148,7 @@ Core compile/select profile 借用对象修改前复制，不跨命令缓存；�
 <AW_HOME>/plugin-config/<sourceId>/<pluginName>/config.json
 ```
 
-- **路径解析与展示分离**：由 `packages/cli/src/utils/plugin-config.ts` 的 `resolvePluginConfigStorePath` 函数确定，由 `sourceId` 和 `pluginName` 构成目录层级，配置文件统一命名为 `config.json`。展示用的 `pluginId`（如 `<sourceId>/<pluginName>`）仅用于运行时解析与界面投影，**绝对不作为文件路径或持久字段保存在 Envelope 中**。
+- **路径解析与展示分离**：由 `packages/cli/src/utils/plugin-config.ts` 的 `resolvePluginConfigStorePath` 函数确定，由 `sourceId` 和 `pluginName` 构成目录层级，配置文件统一命名为 `config.json`。展示用的 `pluginId`（如 `<sourceId>/<pluginName>`）仅用于运行时解析与界面投影，**绝对不作为文件路径或持久字段保存在 Envelope 中**。`plugin-config/` 与 `plugin-config/<sourceId>/` 目录枚举忽略非符号链接的跨 OS 元数据普通文件，同名符号链接与非预期目录/文件仍触发严格校验失败。
 - **顶层键严格白名单化**：遵循 Store v6 Envelope 规范，顶层键严格限定为以下六个，出现任何未知多余字段直接拒绝解析（返回 `null` / `invalidJson`）：
   - `schemaVersion: 6`（固定整数 6）
   - `sourceId: string`

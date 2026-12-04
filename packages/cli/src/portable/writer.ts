@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { isPortablePlatformTarget } from '@lesliechan721/aw-plugin-core';
+import {
+  copyFilterExcludingOsMetadata,
+  isOsMetadataFileName,
+  readDirectoryEntries,
+  readDirectoryNames,
+} from '@lesliechan721/aw-plugin-core/fs-entries';
 import { parseAwPluginRequirementsReceipt } from '@lesliechan721/aw-plugin-core/manifest';
 import { tryParseStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import fs from 'fs-extra';
@@ -49,6 +55,7 @@ export interface PortableSkillObservation {
   observation: 'absent' | 'satisfied' | 'drifted' | 'conflict' | 'unknown';
   contentState: 'current' | 'stale' | 'damaged' | 'unknown';
   installedDigest?: string;
+  physicalDigest?: string;
   installedVersion?: string;
   owner?: PortableSkillOwner;
   recoverableIdentity?: PortableOwnerIdentity;
@@ -109,29 +116,41 @@ function parseOwner(value: unknown): PortableSkillOwner | undefined {
 }
 
 /** Includes every regular content file; the weak owner evidence is not Skill content. */
-async function capturePortableOwnedTree(root: string): Promise<{ digest: string; receipt?: Buffer }> {
+async function capturePortableOwnedTree(root: string): Promise<{ digest: string; physicalDigest: string; receipt?: Buffer }> {
   const files: Array<[string, Buffer]> = [];
+  const physicalFiles: Array<[string, Buffer]> = [];
   const visit = async (directory: string, prefix: string): Promise<void> => {
     const info = await fs.lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('portableOutputConflict');
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(directory, { osMetadata: 'include' })) {
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const absolute = path.join(directory, entry.name);
       const stat = await fs.lstat(absolute);
       if (stat.isSymbolicLink()) throw new Error('portableOutputConflict');
       if (stat.isDirectory()) await visit(absolute, relative);
       else if (stat.isFile()) {
-        if (relative !== SKILL_OWNER_MARKER) files.push([relative, await fs.readFile(absolute)]);
+        if (relative === SKILL_OWNER_MARKER) continue;
+        const bytes = await fs.readFile(absolute);
+        physicalFiles.push([relative, bytes]);
+        if (!isOsMetadataFileName(entry.name)) {
+          files.push([relative, bytes]);
+        }
       } else throw new Error('portableOutputConflict');
     }
   };
   await visit(root, '');
-  const hash = crypto.createHash('sha256');
-  for (const [name, bytes] of files.sort(([left], [right]) => left.localeCompare(right))) {
-    hash.update(name).update('\0').update(bytes).update('\0');
-  }
-  return { digest: `sha256:${hash.digest('hex')}`,
-    receipt: files.find(([name]) => name === AW_PLUGIN_REQUIREMENTS_RECEIPT_PATH)?.[1] };
+  const hashEntries = (entries: Array<[string, Buffer]>): string => {
+    const hash = crypto.createHash('sha256');
+    for (const [name, bytes] of entries.sort(([left], [right]) => left.localeCompare(right))) {
+      hash.update(name).update('\0').update(bytes).update('\0');
+    }
+    return `sha256:${hash.digest('hex')}`;
+  };
+  return {
+    digest: hashEntries(files),
+    physicalDigest: hashEntries(physicalFiles),
+    receipt: files.find(([name]) => name === AW_PLUGIN_REQUIREMENTS_RECEIPT_PATH)?.[1],
+  };
 }
 
 export async function portableOwnedTreeDigest(root: string): Promise<string> {
@@ -170,7 +189,7 @@ async function validateInstalledSkill(root: string): Promise<void> {
  * Owner identity, expected inputs and the decision to read contents belong to each caller. */
 export class PortableObservationReads {
   readonly stat = readOnce((file) => fs.lstat(file));
-  readonly entries = readOnce((root) => fs.readdir(root));
+  readonly entries = readOnce((root) => readDirectoryNames(root));
   readonly marker = readOnce((file) => fs.readFile(file, 'utf8'));
   readonly tree = readOnce(capturePortableOwnedTree);
   readonly validate = readOnce(validateInstalledSkill);
@@ -242,25 +261,26 @@ export async function observePortableSkill(options: {
     if (options.checkContent && !options.checkContent(identity)) {
       return finish({ ownership: 'aw', owner, recoverableIdentity: identity }, { ...evidence, content: 'not-requested' });
     }
-    const { digest: installedDigest, receipt } = await (options.reads?.tree ?? capturePortableOwnedTree)(physicalPath);
+    const { digest: installedDigest, physicalDigest, receipt } = await (options.reads?.tree ?? capturePortableOwnedTree)(physicalPath);
+    const physicalEvidence = { ...evidence, physicalDigest };
     if (!owner) return finish({ ownership: 'aw', observation: 'drifted', contentState: 'damaged',
-      installedDigest, recoverableIdentity: identity, blocker: 'portableOwnerDamaged' }, evidence);
+      installedDigest, physicalDigest, recoverableIdentity: identity, blocker: 'portableOwnerDamaged' }, physicalEvidence);
     const installedVersion = installedDigest === owner.filesDigest
       ? portableReceiptVersion(receipt, owner.pluginId) ?? owner.pluginVersion : owner.pluginVersion;
-    const observed = { owner, recoverableIdentity: identity, installedDigest, installedVersion, ownership: 'aw' as const };
+    const observed = { owner, recoverableIdentity: identity, installedDigest, physicalDigest, installedVersion, ownership: 'aw' as const };
     if (installedDigest !== owner.filesDigest) {
-      return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, evidence);
+      return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, physicalEvidence);
     }
     try {
       await (options.reads?.validate ?? validateInstalledSkill)(physicalPath);
     } catch {
-      return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, evidence);
+      return finish({ ...observed, observation: 'drifted', contentState: 'damaged' }, physicalEvidence);
     }
     const stale = options.deployment && owner.deployment && JSON.stringify(options.deployment.skills) !== JSON.stringify(owner.deployment.skills)
       || options.expectedDigest !== undefined && installedDigest !== options.expectedDigest
       || options.configDigest !== undefined && owner.configDigest !== options.configDigest;
     return finish({ ...observed, observation: stale ? 'drifted' : 'satisfied',
-      contentState: stale ? 'stale' : 'current' }, evidence);
+      contentState: stale ? 'stale' : 'current' }, physicalEvidence);
   } catch (error) {
     if (error instanceof Error && error.message === 'portableOutputConflict') {
       return finish({ observation: 'conflict', blocker: 'portableOutputConflict' }, 'unsafe-path');
@@ -286,7 +306,7 @@ export async function scanPortableSkills(options: {
     const rootStat = await (options.reads?.stat ?? fs.lstat)(options.destinationRoot);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return { targets, complete: false };
     let complete = true;
-    for (const name of await (options.reads?.entries ?? fs.readdir)(options.destinationRoot)) {
+    for (const name of await (options.reads?.entries ?? readDirectoryNames)(options.destinationRoot)) {
       options.signal?.throwIfAborted();
       try { validatePortableSkillName(name); } catch { continue; }
       const target = await observePortableSkill({ destinationRoot: options.destinationRoot, skill: name, reads: options.reads, checkContent: options.checkContent });
@@ -348,7 +368,11 @@ export async function publishPortableSkill(options: {
   const old = path.join(staging, 'previous');
   let moved = false;
   try {
-    await fs.copy(options.sourceDir, stagedSkill, { dereference: false, errorOnExist: true });
+    await fs.copy(options.sourceDir, stagedSkill, {
+      dereference: false,
+      errorOnExist: true,
+      filter: copyFilterExcludingOsMetadata,
+    });
     await validatePortableSkillDirectory(stagedSkill);
     await validateRuntimeSkillClosure(stagedSkill);
     if (await portableOwnedTreeDigest(stagedSkill) !== options.expectedDigest) throw new Error('operationReviewStale');
@@ -363,9 +387,11 @@ export async function publishPortableSkill(options: {
       const oldStat = await fs.lstat(old);
       const oldMarker = await fs.readJson(path.join(old, SKILL_OWNER_MARKER));
       const oldIdentity = parseIdentity(oldMarker);
+      const oldCaptured = await capturePortableOwnedTree(old);
       if (!oldStat.isDirectory() || oldStat.isSymbolicLink() || !oldIdentity
         || !sameIdentity(oldIdentity, owner)
-        || await portableOwnedTreeDigest(old) !== current.installedDigest) throw new Error('portableOutputConflict');
+        || oldCaptured.digest !== current.installedDigest
+        || oldCaptured.physicalDigest !== current.physicalDigest) throw new Error('portableOutputConflict');
     }
     await assertPortablePath(path.parse(options.destinationRoot).root, options.destinationRoot);
     await fs.rename(stagedSkill, target);
@@ -410,8 +436,10 @@ export async function removePortableSkill(options: {
     await assertPortablePath(path.parse(quarantine).root, quarantine);
     const marker = await fs.readJson(path.join(quarantine, SKILL_OWNER_MARKER));
     const identity = parseIdentity(marker);
+    const quarantined = await capturePortableOwnedTree(quarantine);
     if (!identity || !sameIdentity(identity, options.identity)
-      || await portableOwnedTreeDigest(quarantine) !== current.installedDigest) throw new Error('portableOutputConflict');
+      || quarantined.digest !== current.installedDigest
+      || quarantined.physicalDigest !== current.physicalDigest) throw new Error('portableOutputConflict');
     await fs.remove(quarantine);
   } catch (error) {
     if (!await fs.lstat(current.physicalPath).catch(() => undefined)) {

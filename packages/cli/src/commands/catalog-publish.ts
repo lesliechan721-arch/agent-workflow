@@ -7,6 +7,12 @@ import {
   validatePublishedCatalogSnapshot,
   type CatalogManifestV7Entry,
 } from '@lesliechan721/aw-plugin-core';
+import {
+  copyFilterExcludingOsMetadata,
+  isOsMetadataFileName,
+  readDirectoryEntries,
+  readDirectoryNames,
+} from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import {
   disposeCatalogPublicationInspection,
@@ -190,18 +196,30 @@ function sameDescriptor(left: CatalogPublicationDescriptor, right: CatalogPublic
 }
 
 async function clearWorktree(repositoryRoot: string): Promise<void> {
-  for (const name of await fs.readdir(repositoryRoot)) {
+  for (const name of await readDirectoryNames(repositoryRoot, { osMetadata: 'include' })) {
     if (name !== '.git') await fs.remove(path.join(repositoryRoot, name));
   }
 }
 
 async function assertNoGitAttributes(root: string, relative = ''): Promise<void> {
-  for (const entry of await fs.readdir(path.join(root, relative), { withFileTypes: true })) {
+  for (const entry of await readDirectoryEntries(path.join(root, relative))) {
     const child = relative ? path.posix.join(relative, entry.name) : entry.name;
     if (entry.name === '.gitattributes') {
       throw new Error(`Catalog publication snapshot must not contain .gitattributes (${child}).`);
     }
     if (entry.isDirectory()) await assertNoGitAttributes(root, child);
+  }
+}
+
+async function assertNoPublishedOsMetadataFiles(root: string, relative = ''): Promise<void> {
+  for (const entry of await readDirectoryEntries(path.join(root, relative), { osMetadata: 'include' })) {
+    const child = relative ? path.posix.join(relative, entry.name) : entry.name;
+    if (!entry.isSymbolicLink() && entry.isFile() && isOsMetadataFileName(entry.name)) {
+      throw new Error(`Catalog publication commit must not contain OS metadata file (${child}).`);
+    }
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      await assertNoPublishedOsMetadataFiles(root, child);
+    }
   }
 }
 
@@ -297,7 +315,10 @@ async function createPublicationCommit(
     ], env, 'publicationCommitFailed', 'Could not create the initial Catalog publication.');
   }
   await clearWorktree(repositoryRoot);
-  await fs.copy(snapshotRoot, repositoryRoot, { dereference: false });
+  await fs.copy(snapshotRoot, repositoryRoot, {
+    dereference: false,
+    filter: copyFilterExcludingOsMetadata,
+  });
   await publicationGit(repositoryRoot, [
     '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
     'add', '--force', '--all',
@@ -325,6 +346,7 @@ async function createPublicationCommit(
     '--work-tree', verificationRoot, 'checkout', '--quiet', commit, '--', '.',
   ], env, 'publicationCommitFailed', 'Could not verify the Catalog publication commit tree.');
   await assertSnapshotBinding(verificationRoot, descriptor, display);
+  await assertNoPublishedOsMetadataFiles(verificationRoot);
   await publicationGit(repositoryRoot, [
     '-c', 'user.name=AW Catalog Publisher',
     '-c', 'user.email=catalog-publisher@agent-workflows.invalid',
@@ -403,7 +425,7 @@ async function assertRegularGitFile(filePath: string): Promise<void> {
 }
 
 async function assertGitTreeContainsOnlyLocalFiles(root: string): Promise<void> {
-  for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+  for (const entry of await readDirectoryEntries(root, { osMetadata: 'include' })) {
     const child = path.join(root, entry.name);
     const stats = await fs.lstat(child);
     if (stats.isSymbolicLink()) {
@@ -512,6 +534,7 @@ async function validatePersistentRepository(
         '--work-tree', verificationRoot, 'checkout', '--quiet', journal.expectedCommit, '--', '.',
       ], env, 'pendingRepositoryInvalid', 'Pending Catalog publication commit tree is damaged.');
       await assertSnapshotBinding(verificationRoot, journal.descriptor, journal.display);
+      await assertNoPublishedOsMetadataFiles(verificationRoot);
     } finally {
       await fs.remove(verificationRoot);
     }

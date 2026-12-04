@@ -56,6 +56,10 @@ export default defineConfig({
         replacement: fileURLToPath(new URL('../plugin-core/src/manifest.ts', import.meta.url)),
       },
       {
+        find: /^@lesliechan721\/aw-plugin-core\/fs-entries$/u,
+        replacement: fileURLToPath(new URL('../plugin-core/src/fs-entries.ts', import.meta.url)),
+      },
+      {
         find: /^@lesliechan721\/aw-plugin-core$/u,
         replacement: fileURLToPath(new URL('../plugin-core/src/index.ts', import.meta.url)),
       },

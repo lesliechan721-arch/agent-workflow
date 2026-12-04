@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 import { computeCanonicalDirectoryDigest } from '@lesliechan721/agent-skill-eval';
+import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   COMPONENT_KINDS,
   resolveBundlePlatformRoot,
@@ -16,6 +17,7 @@ import { resolveDeployments } from '../platforms/layout.js';
 import { getQualifiedPlatformProfile } from '../platforms/capabilities.js';
 import { projectPlatform, projectSkillDocument } from '../platforms/projection.js';
 import { artifactValueDigest, mergeExpectedComponentSets } from '../utils/artifact-plan.js';
+import { calculatePluginBundleFingerprint } from '../utils/bundle-integrity.js';
 import { preparePlatformComponents, resolveArtifactRenderConfig, type ResolvedArtifactRenderConfig, type PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import { createCatalogRuntimeImportResolver } from '../utils/catalog-runtime-projection.js';
 import { skillAgentBinding, type RawPlatformUnit } from '../utils/component-agent-binding.js';
@@ -121,7 +123,7 @@ export async function materializeProfilePluginComponents(options: {
 }> {
   const sourceId = options.plugin.sourceId ?? 'authoring';
   const pluginId = options.plugin.pluginId ?? `${sourceId}/${options.plugin.manifest.name}`;
-  const sourceIdentity = options.plugin.sourceIdentity ?? await computeCanonicalDirectoryDigest(options.plugin.rootDir);
+  const sourceIdentity = options.plugin.sourceIdentity ?? await calculatePluginBundleFingerprint(options.plugin.rootDir);
   options = { ...options, plugin: { ...options.plugin, sourceId, sourceIdentity, pluginId } };
   const productRoot = profileHostRoot(options.env.HOME!, options.platform);
   await fs.ensureDir(productRoot);
@@ -223,7 +225,12 @@ export async function materializeProfilePluginComponents(options: {
         const portableDocument = options.platform === 'generic' || options.portable && options.platform !== 'codex' && options.platform !== 'opencode';
         const source = !portableDocument && projection?.bundle
           ? path.join(projection.bundle.stagingRoot, 'skills', component.name) : skill.resourceRoot;
-        await fs.copy(source, destination, { overwrite: false, errorOnExist: true, dereference: false });
+        await fs.copy(source, destination, {
+          overwrite: false,
+          errorOnExist: true,
+          dereference: false,
+          filter: copyFilterExcludingOsMetadata,
+        });
         if (portableDocument) {
           const original = skill.tree.files['SKILL.md']!;
           const portable = projectSkillDocument('generic', component, component.name, original);

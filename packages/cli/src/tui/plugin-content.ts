@@ -7,6 +7,7 @@ import fs from 'fs-extra';
 
 import type { PluginMeta, PlatformTarget } from '../types.js';
 import { isPlatformTarget } from '@lesliechan721/aw-plugin-core';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { TARGET_DISPLAY_NAMES } from '../platforms/discovery.js';
 import { parseSkillFrontmatter } from '../utils/skill-validation.js';
 import { resolveSupportedPlatforms } from '../utils/platform-support.js';
@@ -187,7 +188,7 @@ async function addSkills(root: string, relativePath: string, tools: PluginConten
     issues.push({ code: await unconfirmedPathCode(root, requested), message: '静态 Skill 清单无法安全确认。请检查来源目录。' });
     return;
   }
-  const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
+  const entries = await readDirectoryEntries(directory).catch(() => undefined);
   if (!entries) { issues.push({ code: 'unreadable', message: '静态 Skill 清单无法读取。' }); return; }
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (entry.isSymbolicLink()) {

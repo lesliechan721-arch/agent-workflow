@@ -2,6 +2,7 @@ import path from 'node:path'
 
 import fs from 'fs-extra'
 
+import { readDirectoryEntries } from './fs-entries.js'
 import { getPluginConfigSuggestions, normalizePluginConfigDefinition } from './plugin-config.js'
 import { getConfigSourceFacts } from './plugin-config-source-facts.js'
 import {
@@ -282,7 +283,7 @@ function skillCollectionRoot(pluginRoot: string, value: string): string | null {
 async function actualSkillMainFiles(pluginRoot: string, value: string): Promise<string[]> {
   const collectionRoot = skillCollectionRoot(pluginRoot, value)
   if (!collectionRoot) return []
-  const entries = await fs.readdir(collectionRoot, { withFileTypes: true }).catch(() => [])
+  const entries = await readDirectoryEntries(collectionRoot).catch(() => [])
   const files: string[] = []
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue

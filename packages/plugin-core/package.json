@@ -28,6 +28,10 @@
       "types": "./dist/manifest.d.ts",
       "import": "./dist/manifest.js"
     },
+    "./fs-entries": {
+      "types": "./dist/fs-entries.d.ts",
+      "import": "./dist/fs-entries.js"
+    },
     "./schemas/plugin-manifest-v4.json": "./schemas/plugin-manifest-v4.json",
     "./schemas/platform-components.json": "./schemas/platform-components.json",
     "./schemas/platform-component-plan-v3.json": "./schemas/platform-component-plan-v3.json",

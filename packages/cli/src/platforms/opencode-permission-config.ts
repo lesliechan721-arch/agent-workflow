@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { applyEdits, createScanner, findNodeAtLocation, getNodeValue, modify, parseTree, SyntaxKind,
   type Node as JsonNode, type ParseError } from 'jsonc-parser';
 import { canonicalizePathThroughExistingAncestor, readEnvironmentValue } from '../utils/state-paths.js';
@@ -125,7 +126,7 @@ async function readRules(file: string, parse: (bytes: string) => unknown[]): Pro
 
 async function agentFiles(root: string): Promise<string[]> {
   try {
-    const entries = await fs.readdir(root, { withFileTypes: true });
+    const entries = await readDirectoryEntries(root);
     const groups = await Promise.all(entries.map(async (entry): Promise<string[]> => {
       const file = path.join(root, entry.name);
       if (entry.isSymbolicLink()) return [file]; // Unresolved directory aliases are opaque.

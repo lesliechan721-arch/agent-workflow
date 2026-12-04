@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { catalogFileMode } from '@lesliechan721/aw-plugin-core';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 export function compareSkillPaths(left: string, right: string): number {
   const byteOrder = Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8'));
@@ -47,7 +48,7 @@ export async function readPackageContentDigest(root: string, ownerMarker: string
   const files: Record<string, Buffer> = Object.create(null);
   const fileModes: Record<string, 0o755> = Object.create(null);
   async function visit(directory: string, prefix: string): Promise<void> {
-    const entries = await fs.readdir(directory, { withFileTypes: true });
+    const entries = await readDirectoryEntries(directory);
     // Published bundles only create directories needed by their files.
     if (verifyDirectories && prefix && !entries.length) throw new Error('platformContentInvalid');
     for (const entry of entries) {

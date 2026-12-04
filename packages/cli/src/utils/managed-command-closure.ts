@@ -13,6 +13,7 @@ import {
   type NormalizedPluginManifest,
 } from '@lesliechan721/aw-plugin-core/manifest';
 import { listCatalogBundleFiles } from '@lesliechan721/aw-plugin-core';
+import { readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type { PluginMeta } from '../types.js';
 import { resolveCommandSourceDirectory } from './artifact-sources.js';
@@ -36,7 +37,7 @@ async function readCommandTree(root: string, excludeInstalledProducer = false): 
     }
     if (stat.isDirectory()) {
       if (relative) entries.push({ path: relative, mode: 0 });
-      for (const name of (await fs.readdir(location)).sort()) {
+      for (const name of (await readDirectoryNames(location)).sort()) {
         // The normalized producer record is compared separately; it is not
         // part of the privately staged candidate resource digest.
         if (excludeInstalledProducer && !relative && name === COMMAND_PRODUCER_RECORD_FILE) continue;

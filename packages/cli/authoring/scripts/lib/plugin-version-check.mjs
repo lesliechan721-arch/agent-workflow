@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { compareStrictSemVer, parseStrictSemVer } from './semver.mjs';
 import {
   assertAuthoringPluginPathFence,
@@ -405,7 +406,11 @@ async function materializeBaseAuthoringSourceSet(repoRoot, baseCommit, outputRoo
     ['ls-tree', '-r', '-z', baseCommit, '--', ...sourcePaths],
     { buffer: true, label: 'Git authoring source tree' },
   );
-  const records = output.toString('utf8').split('\0').filter(Boolean).map(parseTreeRecord);
+  const records = output.toString('utf8')
+    .split('\0')
+    .filter(Boolean)
+    .map(parseTreeRecord)
+    .filter((record) => record.mode === '120000' || !isOsMetadataFileName(path.posix.basename(record.filePath)));
 
   for (const record of records) {
     if (record.type !== 'blob') {
@@ -469,7 +474,7 @@ export async function readManifestDocument(pluginRoot) {
 async function hashBundleEntries(rootDir) {
   const entries = new Map();
   async function visit(currentDir, prefix = '') {
-    const children = await fs.readdir(currentDir, { withFileTypes: true });
+    const children = await readDirectoryEntries(currentDir);
     for (const child of children.sort((left, right) => left.name.localeCompare(right.name))) {
       const relativePath = prefix ? `${prefix}/${child.name}` : child.name;
       const absolutePath = path.join(currentDir, child.name);

@@ -6,6 +6,7 @@ import {
   type EvalProvider,
   type SelectedCasesDocument,
 } from '@lesliechan721/agent-skill-eval'
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import {
@@ -216,7 +217,7 @@ async function collectFixtureRecords(
   const directories: string[] = []
   const files: EvalFixtureFile[] = []
   const walk = async (directory: string, relativeDirectory = ''): Promise<void> => {
-    const entries = await fs.readdir(directory, { withFileTypes: true })
+    const entries = await readDirectoryEntries(directory)
     entries.sort((left, right) => compareText(left.name, right.name))
     for (const entry of entries) {
       const absolutePath = path.join(directory, entry.name)
