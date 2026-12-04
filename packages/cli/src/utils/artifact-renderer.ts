@@ -34,6 +34,7 @@ import { resolvePlatformComponentBatches, selectPlatformRenderConfigKeys } from 
 import { artifactValueDigest, mergeExpectedComponentSets, validatePlatformComponentPlan } from './artifact-plan.js';
 import { resolvePlatformComponentResources, retainComponentResources, verifyPlatformComponentResources, type VerifiedResourceClosure } from './component-resources.js';
 import { createArtifactRuntimeConfigSnapshots } from './runtime-config.js';
+import { bindPlatformFragments } from './component-fragment-binding.js';
 import { prepareWindowsJobHelper } from './process-tree.js';
 import { attachSafeOperationError, readSafeOperationError } from './safe-operation-diagnostic.js';
 
@@ -315,6 +316,7 @@ export async function preparePlatformComponents(options: {
   capabilities: PlatformCapabilitiesV3; config: ResolvedArtifactRenderConfig; cwd: string;
   staticResourceRoot?: string; previousComponents?: PlatformRenderContextV3['previousComponents'];
   hasInstructionAgentRecipients?: boolean;
+  referencePlugins?: readonly PluginMeta[]; catalogReadScope?: CatalogPreparationReadScope;
   changedConfigKeys?: string[]; commandEnv?: NodeJS.ProcessEnv; scriptTimeoutMs?: number;
   signal?: AbortSignal; runner?: PluginProcessRunner; preparedResults?: PreparedArtifactRenderResults; onScriptExecuted?: () => void;
 }): Promise<PreparedPlatformComponents> {
@@ -323,6 +325,7 @@ export async function preparePlatformComponents(options: {
     || options.config.targetScope !== options.renderScope) throw new Error('componentRenderUnitMismatch: Config and capability scope must match the render unit.');
   const target = await resolveArtifactRendererTarget(options.plugin);
   const sensitiveValues = collectSensitivePluginConfigValues(options.plugin.manifest, options.config.values, options.platform);
+  let allSensitiveValues = sensitiveValues;
   try {
     const capabilities = toPlatformCapabilitiesView(options.capabilities);
     const resources = await resolvePlatformComponentResources(options.plugin);
@@ -361,25 +364,66 @@ export async function preparePlatformComponents(options: {
     }
     const declared = mergeExpectedComponentSets(sets);
     assertNoDuplicateHookHandlers(declared.components, options.platform);
-    const closure = await verifyPlatformComponentResources({ plugin: options.plugin, expected: declared, resources,
+    const rawClosure = await verifyPlatformComponentResources({ plugin: options.plugin, expected: declared, resources,
       capabilities, sensitiveValues, staticResourceRoot: options.staticResourceRoot });
+    const boundFragments = await bindPlatformFragments({
+      plugin: options.plugin,
+      platform: options.platform,
+      renderScope: options.renderScope,
+      capabilities,
+      config: options.config,
+      declared,
+      closure: rawClosure,
+      consumerSensitiveValues: sensitiveValues,
+      referencePlugins: options.referencePlugins,
+      catalogReadScope: options.catalogReadScope,
+      cwd: options.cwd,
+      commandEnv: options.commandEnv,
+      scriptTimeoutMs: options.scriptTimeoutMs,
+      signal: options.signal,
+      runner: options.runner,
+      preparedResults: options.preparedResults,
+      onScriptExecuted: options.onScriptExecuted,
+    });
+    const boundDeclared = boundFragments.declared;
+    const closure = boundFragments.closure;
+    allSensitiveValues = boundFragments.providerSensitiveValues.length
+      ? [...new Set([...sensitiveValues, ...boundFragments.providerSensitiveValues])]
+      : sensitiveValues;
     // Only the exact static receipt, already matched to the verified manifest above, is metadata rather than plugin text.
-    const scannedComponents = declared.components.map((component) => component.kind === 'skill' && declared.sources[component.id] === 'static'
+    const scannedComponents = boundDeclared.components.map((component) => component.kind === 'skill' && boundDeclared.sources[component.id] === 'static'
       ? { ...component, content: { files: Object.fromEntries(Object.entries(component.content.files).filter(([file]) => file !== 'aw-plugin-requirements.json')) } }
       : component);
-    assertNoSensitiveConfigValues({ ...declared, components: scannedComponents }, sensitiveValues,
+    assertNoSensitiveConfigValues({ ...boundDeclared, components: scannedComponents }, allSensitiveValues,
       'componentSensitiveConfigExposed: Components contain sensitive config.');
+    if (boundFragments.providerSensitiveValues.length > 0) {
+      for (const file of closure.files) {
+        if (boundDeclared.sources[file.componentId] === 'static' && file.path === 'aw-plugin-requirements.json') continue;
+        assertNoSensitiveConfigValues(
+          file.bytes.toString('utf8'),
+          allSensitiveValues,
+          'componentSensitiveConfigExposed: Component resources contain sensitive config.',
+        );
+      }
+      for (const bundleFile of closure.bundleFiles) {
+        assertNoSensitiveConfigValues(
+          bundleFile.bytes.toString('utf8'),
+          allSensitiveValues,
+          'componentSensitiveConfigExposed: Command resources contain sensitive config.',
+        );
+      }
+    }
     const skillTexts = new Map(closure.files.filter(({ path }) => path === 'SKILL.md')
       .map(({ componentId, bytes }) => [componentId, bytes.toString('utf8')]));
-    const partition = partitionPluginComponents(declared.components, capabilities, declared.sources, skillTexts, options.hasInstructionAgentRecipients);
+    const partition = partitionPluginComponents(boundDeclared.components, capabilities, boundDeclared.sources, skillTexts, options.hasInstructionAgentRecipients);
     const delivered = new Set(partition.components.map(({ id }) => id));
-    const rendererGaps = declared.unmet.map((gap) => {
+    const rendererGaps = boundDeclared.unmet.map((gap) => {
       if (!gap.componentId || delivered.has(gap.componentId)) return gap;
       // A renderer can split Instruction audiences before AW finds that its remaining body also cannot be delivered.
       const { componentId: _, ...unlinked } = gap;
       return unlinked;
     });
-    const expected = mergeExpectedComponentSets([{ ...declared, components: [], unmet: rendererGaps }, partition]);
+    const expected = mergeExpectedComponentSets([{ ...boundDeclared, components: [], unmet: rendererGaps }, partition]);
     // Verify every declared file first. Publish command resources only for their remaining owners.
     const retained = retainComponentResources(closure, delivered);
     const runtimeConfigSnapshots = createArtifactRuntimeConfigSnapshots({
@@ -387,18 +431,24 @@ export async function preparePlatformComponents(options: {
       logicalIdentity: options.plugin.catalogLogicalIdentity, manifest: options.plugin.manifest,
       platform: options.platform, scope: options.renderScope, config: options.config, components: expected.components,
     });
+    const contextConfigs = contexts.map(({ allowedOutputKinds, config }) => ({ allowedOutputKinds, config }));
     const evidence: PlatformComponentPreparationEvidence = {
       manifestDigest: target.manifestDigest!, ...(target.rendererDigest ? { rendererDigest: target.rendererDigest } : {}),
-      configDigest: artifactValueDigest(contexts.map(({ allowedOutputKinds, config }) => ({ allowedOutputKinds, config }))),
+      configDigest: boundFragments.fragmentEvidence.length
+        ? artifactValueDigest({ contexts: contextConfigs, fragments: boundFragments.fragmentEvidence })
+        : artifactValueDigest(contextConfigs),
       capabilitiesDigest: artifactValueDigest(capabilities), resourceDigest: closure.digest,
-      renderInputDigest: artifactValueDigest({ contexts, static: sets[0], manifestDigest: target.manifestDigest,
-        rendererDigest: target.rendererDigest, resources: closure.digest }),
+      renderInputDigest: artifactValueDigest({
+        contexts, static: sets[0], manifestDigest: target.manifestDigest,
+        rendererDigest: target.rendererDigest, resources: closure.digest,
+        ...(boundFragments.fragmentEvidence.length ? { fragments: boundFragments.fragmentEvidence } : {}),
+      }),
     };
     return { expected, resources: retained, evidence, runtimeConfigSnapshots,
       empty: expected.components.length ? null : expected.unmet.length ? 'unmet' : 'intentional' };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const redacted = redactPluginScriptOutput(message, sensitiveValues);
+    const redacted = redactPluginScriptOutput(message, allSensitiveValues);
     if (message === redacted) throw error;
     const failure = new Error(redacted);
     const diagnostic = readSafeOperationError(error);

@@ -12,7 +12,7 @@
 | 访问工具服务 | MCP；按合同声明 command、env、auth、网络和权限，验证实际启动、健康与清理 |
 | 脚本需要稳定调用入口或独立资源生命周期 | 采用 托管命令（`references/managed-commands.md`），声明共享包、路由和权限 |
 | 改变工具或 Agent 的可执行范围 | 权限声明；范围与所需动作匹配，核对目标平台的实际支持 |
-| 根据配置、scope 或状态生成内容 | 按 平台投影（`references/platform-projection.md`） 选择投影机制；选定 renderer 后采用其 请求与输出方法（`references/aw-artifact-renderer.md`） |
+| 根据配置、scope 或状态生成内容 | 按 平台投影（`references/platform-projection.md`） 选择投影机制；只需复用上游文本片段时声明 `fragments`（零 JS），需要完整组件投影时再采用 renderer（`references/aw-artifact-renderer.md`） |
 
 Skill 显式调用的参数与副作用在用户说明中前置；宿主可将它显示为 slash 入口，作者不声明独立 command 资源。安装和生成结果须保留相应平台的调用语义；不能只看 source frontmatter 就确认两端均生效。
 
@@ -32,15 +32,17 @@ MCP 的凭据值不进入 Skill、日志或分发包。生命周期由实际 run
 
 配置 helper 只完成合同允许的辅助任务；输出应确定、可测试。不要用 helper 重建另一套配置状态或隐式安装依赖。
 
-固定对象的属性可声明一层对象数组，例如 `defaultPool.candidates[]` 或 `executors[].models[]`。内层 `items` 可复用本地定义，展开后需为固定叶级对象；可声明 `variants`（派生 `aw.plugin-config-nested-object-variants.v1`），公共及分支属性均不得再含对象数组。每层数组均可用 `validation.uniqueBy` 约束标识。
+固定对象的属性可声明一层对象数组，例如 `defaultPool.candidates[]` 或 `executors[].models[]`。内层 `items` 可复用本地或跨插件定义，展开后需为固定叶级对象；可声明 `variants`（派生 `aw.plugin-config-nested-object-variants.v1`），公共及分支属性可含标量、`type: "set"`（有限标量去重集合，派生 `aw.plugin-config-set.v1`）、标量数组与标量字典，不得再含对象数组。每层数组均可用 `validation.uniqueBy` 约束标识。跨插件复用同源直接依赖的公共 `config.definitions` 或 `config.presentation.summaries` 时使用 `<pluginName>#/config/definitions/<Name>` 或 `<pluginName>#/config/presentation/summaries/<Name>`（派生 `aw.plugin-config-cross-plugin-ref.v1`），构建期按拓扑序展开。
 
 需要从另一插件的对象数组选择标量 key 时，使用 `valueRef.plugin`，并显式声明同 source 的直接安装依赖和 `aw.plugin-config-cross-plugin-value-ref.v1`。省略 plugin 仍是本地引用。provider 必须满足原有字段、uniqueBy、类型及非敏感约束；consumer/provider 采用同一平台，候选使用已保存配置，不读取另一插件的未保存草稿。字段与关联校验以当前 capability registry 和完整作者验证为准，不在 renderer 自建跨插件配置读取。
 
-同一字段需要在每个平台单独设置时，在 v5 顶层字段声明 `platformOnly: true`。若同一共享对象只需按平台设置部分属性，在固定对象或对象数组项的标量属性（含变体分支）上声明 `platformOnly: true`。顶层对象属性派生 `aw.plugin-config-platform-only.v2`，内层对象数组项的属性声明 `platformOnly` 时派生 `aw.plugin-config-platform-only.v3`；可同时需要两者。公共视图递归隐藏平台专属属性。`clearsOnChange` 写在固定对象的标量属性上，列出修改它时需要确认清除的同级属性。用 `aw dev plugin requirements` 检查源码派生的 platform-only、ref-override 和 clears-on-change 能力。
+同一字段需要在每个平台单独设置时，在 v5 顶层字段声明 `platformOnly: true`。若同一共享对象只需按平台设置部分属性，在固定对象或对象数组项的标量、`set` 或标量数组属性（含变体分支）上声明 `platformOnly: true`。顶层对象标量属性派生 `aw.plugin-config-platform-only.v2`，内层对象数组项的标量属性派生 `aw.plugin-config-platform-only.v3`，叶级 `set` 或标量数组属性派生 `aw.plugin-config-platform-only.v4`；可同时需要多项。公共视图递归隐藏平台专属属性。`clearsOnChange` 写在固定对象的标量属性上，列出修改它时需要确认清除的同级属性。用 `aw dev plugin requirements` 检查源码派生的 platform-only、ref-override、cross-plugin-ref 与 clears-on-change 能力。
 
-摘要只影响展示：`join.omitMissing: true` 跳过缺失或隐藏属性，派生 `aw.plugin-config-summary.v2`；`parts[].format: "count"` 展示数组项数，`fieldViews.<field>.propertyViews.<property>.itemSummary` 为内层固定对象数组指定元素摘要，两种新声明均派生 `aw.plugin-config-summary.v3`。按 `aw dev plugin capabilities --surface config --json` 检查合法路径和组合。
+摘要只影响展示：`join.omitMissing: true` 跳过缺失或隐藏属性，派生 `aw.plugin-config-summary.v2`；`parts[].format: "count"` 展示数组或 `set` 项数，`fieldViews.<field>.propertyViews.<property>.itemSummary` 为内层固定对象数组指定元素摘要，两者均派生 `aw.plugin-config-summary.v3`；`parts[].format: "list"` 按规范序以 `, ` 拼接 `set` 或标量数组元素，派生 `aw.plugin-config-summary.v4`。按 `aw dev plugin capabilities --surface config --json` 检查合法路径和组合。
 
-实时建议使用 `aw.plugin-config-suggestions.v2`。标量声明 `suggestions: { provider, dependsOn?, hint? }`；固定对象及两层对象数组项再声明可同时修改的 `targets`（内层另派生 `aw.plugin-config-nested-object-suggestions.v1`）。复用模型组合时可在 `items.$ref` 上覆写整份 `suggestions` 声明，不只覆写 `hint`。提供方在 `scripts.config.suggestions` 注册 Node 入口，跨插件时填写同源直接依赖的 `plugin` 裸名。按 stdin 的 `kind` 返回标量值或两级对象的 `set`、`unset` 候选，叶项可用 `recommendedHints` 标出适用档位。响应带 `schemaVersion: 2`，按实际情况返回 `ok`、`not-applicable`、`no-probe` 或 `unavailable`。在已启用平台用 `aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json` 验证对象和属性路径（如 `defaultPool.candidates.0.model`）；公共层仍声明对象建议但当前分支无可编辑目标时，AW 不调用提供方。POSIX 探针及其后代须留在 AW 进程组内。
+实时建议使用 `aw.plugin-config-suggestions.v2`。标量与 `set` 字段/属性可声明 `suggestions: { provider, dependsOn?, hint? }`（`set` 建议及含 `set` 目标的复合对象建议额外派生 `aw.plugin-config-set-suggestions.v1`）；固定对象及两层对象数组项再声明可同时修改的 `targets`（内层另派生 `aw.plugin-config-nested-object-suggestions.v1`）。复用模型组合时可在对象 `$ref`（含 `items.$ref`）上完整替换 `suggestions`，或做部分补丁覆写 `{ hint?, title?, description? }`。提供方在 `scripts.config.suggestions` 注册 Node 入口，跨插件时填写同源直接依赖的 `plugin` 裸名。按 stdin 的 `kind`（`scalar` / `set` / `object`）返回单元素值或两级对象的 `set`、`unset` 候选（`set` 目标属性在 `set` 补丁中传入规范化数组），叶项可用 `recommendedHints` 标出适用档位。响应带 `schemaVersion: 2`，按实际情况返回 `ok`、`not-applicable`、`no-probe` 或 `unavailable`。在已启用平台用 `aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json` 验证对象、标量与集合路径（如 `defaultPool.candidates.0.efforts`）；公共层仍声明对象建议但当前分支无可编辑目标时，AW 不调用提供方。POSIX 探针及其后代须留在 AW 进程组内。
+
+跨插件复用按配置/平台渲染的文本片段时，使用 `aw.artifact-fragments.v1`：提供方在 Manifest 声明 `fragmentProviders.<name>`（可选 `providerConfigKeys`）和 `scripts.fragments.render`，消费方在 Manifest 声明 `fragments.<slot>: { plugin, provider, configKeys?, params? }`，并在非 author-only Skill Markdown 正文（不含 frontmatter）或 `InstructionContent.content` 中以双花括号包裹 `aw.fragment:<slot>` 引用。消费方无需自带 JS renderer，同时仍自动纳入配置影响分析、只读漂移检测与便携导出。
 
 ## 读取本次安装生效的配置
 

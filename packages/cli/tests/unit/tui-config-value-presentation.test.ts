@@ -202,4 +202,64 @@ describe('Config v5 join presentation', () => {
     expect(presentConfigValue({ definition: commonDefinition, summary: { ...summary, omitMissing: false }, value: { executor: 'native' } }).text)
       .toBe('native/自动自省/自动自省');
   });
+
+  it('presents set fields and summary list/count formats with preset titles, explicit empty, and truncation', () => {
+    const tiers: PluginConfigSchemaField = {
+      type: 'set',
+      items: {
+        type: 'string',
+        choices: {
+          allowCustom: true,
+          presets: [
+            { id: 'fast', title: '快', value: 'fast' },
+            { id: 'strong', title: '强', value: 'strong' },
+          ],
+        },
+      },
+    };
+    const tags: PluginConfigSchemaField = { type: 'array', items: { type: 'string' } };
+    const candidate: PluginConfigSchemaField = {
+      type: 'object',
+      additionalProperties: false,
+      properties: { model: { type: 'string' }, tiers, tags },
+    };
+    const listSummary = {
+      kind: 'join' as const,
+      parts: [
+        { path: '/model' },
+        { path: '/tiers', format: 'list' as const },
+        { path: '/tiers', format: 'count' as const },
+        { path: '/tags', format: 'list' as const },
+      ],
+      separator: ' · ',
+      missing: '默认',
+      omitMissing: true,
+    };
+
+    expect(presentConfigValue({ definition: tiers, value: ['zeta', 'strong', 'alpha', 'fast'] })).toEqual({
+      text: '快, 强, alpha, zeta', state: 'value', complete: true,
+    });
+    expect(presentConfigValue({ definition: tiers, value: [] })).toEqual({
+      text: '空', state: 'value', complete: true,
+    });
+    expect(presentConfigValue({ definition: candidate, summary: listSummary, value: { model: 'm1', tiers: ['strong', 'fast'], tags: ['x', 'y'] } }))
+      .toMatchObject({ text: 'm1 · 快, 强 · 2 项 · x, y', state: 'value', complete: false });
+    // Explicit empty set/array renders 空 and does NOT trigger omitMissing.
+    expect(presentConfigValue({ definition: candidate, summary: listSummary, value: { model: 'm1', tiers: [] } }).text)
+      .toBe('m1 · 空 · 0 项');
+    // Missing property omits when omitMissing: true, or shows summary.missing when false.
+    expect(presentConfigValue({ definition: candidate, summary: listSummary, value: { model: 'm1' } }).text)
+      .toBe('m1');
+    expect(presentConfigValue({ definition: candidate, summary: { ...listSummary, omitMissing: false }, value: { model: 'm1' } }).text)
+      .toBe('m1 · 默认 · 默认 · 默认');
+    // Truncates at 256 Unicode code points and marks complete: false.
+    const longPresentation = presentConfigValue({
+      definition: candidate,
+      summary: { kind: 'join', parts: [{ path: '/tags', format: 'list' }], separator: '/', missing: '-', omitMissing: true },
+      value: { tags: ['😀'.repeat(150), '🚀'.repeat(150)] },
+    });
+    expect([...longPresentation.text]).toHaveLength(256);
+    expect(longPresentation.text.endsWith('…')).toBe(true);
+    expect(longPresentation.complete).toBe(false);
+  });
 });

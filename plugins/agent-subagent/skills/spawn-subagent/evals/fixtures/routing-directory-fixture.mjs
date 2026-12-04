@@ -1,4 +1,4 @@
-// Deterministic Adapter v6 responses for plan-only routing-selection cases.
+// Deterministic Adapter v6 responses for plan-only routing-selection and v5.2 routing suites.
 // These synthetic model IDs do not claim any installed backend supports them.
 const directories = {
   'eval-context': [
@@ -14,11 +14,40 @@ const directories = {
   'eval-premium': [
     { id: 'fixture-premium', description: '独立强推理，预算昂贵。', efforts: ['high', 'xhigh'], isDefault: true },
   ],
+  'eval-effort-borrow': [
+    { id: 'fixture-standard-base', description: '常规主力模型。', efforts: ['low', 'medium', 'high'], isDefault: true },
+    { id: 'fixture-frontier-top', description: '高难核心推理旗舰模型。', efforts: ['medium', 'high', 'xhigh', 'max'] },
+  ],
+  'eval-agy': [
+    { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator', efforts: [] },
+    { id: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low)', efforts: [] },
+    { id: 'gemini-4-carbon-medium', displayName: 'Gemini 4 Carbon (Medium)', efforts: [] },
+    { id: 'gemini-4-carbon-high', displayName: 'Gemini 4 Carbon (High)', efforts: [] },
+    { id: 'claude-opus-thinking', displayName: 'Claude Opus (Thinking)', efforts: [] },
+  ],
+  'eval-codex': [
+    { id: 'fixture-codex-main', description: '通用代码实现与排障。', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+  ],
 };
 
 export function routingDirectoryProbe({ key }) {
+  if (key === 'eval-unavailable') {
+    return {
+      protocolVersion: 6,
+      type: 'introspection',
+      status: 'supported',
+      environment: { status: 'available' },
+      models: [],
+    };
+  }
   if (!Object.hasOwn(directories, key)) throw new Error('Unexpected synthetic routing fixture target.');
   const models = structuredClone(directories[key]);
-  return { protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
-    models, defaultModel: models.find(({ isDefault }) => isDefault)?.id };
+  return {
+    protocolVersion: 6,
+    type: 'introspection',
+    status: 'supported',
+    environment: { status: 'available' },
+    models,
+    defaultModel: models.find(({ isDefault }) => isDefault)?.id,
+  };
 }

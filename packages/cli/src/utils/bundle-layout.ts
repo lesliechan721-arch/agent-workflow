@@ -438,6 +438,19 @@ async function validateAwRuntimeLayout(
     nodeEntries.add(filePath);
   }
 
+  const fragmentRenderer = manifest.scripts?.fragments?.render;
+  if (fragmentRenderer) {
+    await assertBundlePathExists(
+      pluginRoot,
+      fragmentRenderer.path,
+      'scripts.fragments.render.path',
+      './',
+    );
+    const filePath = stripDotSlash(fragmentRenderer.path);
+    runtimeFiles.add(filePath);
+    nodeEntries.add(filePath);
+  }
+
   for (const [index, sourceDir] of (manifest.artifacts?.sourceDirs ?? []).entries()) {
     await resolveExistingBundlePath(pluginRoot, sourceDir, `artifacts.sourceDirs[${index}]`, './');
     const stats = await fs.lstat(path.resolve(pluginRoot, sourceDir));
@@ -621,6 +634,7 @@ export async function validateBundleLayout(
     const sourceManifest = validatePluginManifest(
       pluginRoot,
       await readJsonFile<unknown>(sourceManifestPath),
+      { mode: 'bundle' },
     );
     pluginMetas.push({
       rootDir: pluginRoot,

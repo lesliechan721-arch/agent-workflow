@@ -2695,6 +2695,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
                 try { inputValue = JSON.parse(rawOptions.valueJson) as unknown; }
                 catch { throw new WriteCommandRequestError('--value-json must contain valid JSON.'); }
               } else {
+                if (field!.type === 'set') {
+                  throw new WriteCommandRequestError('Set fields do not support --preset; use --value-json with a JSON array.');
+                }
                 const preset = field!.choices?.presets.find((candidate) => candidate.id === rawOptions.preset);
                 if (!preset) throw new WriteCommandRequestError(`Unknown preset "${rawOptions.preset}".`);
                 inputValue = structuredClone(preset.value);

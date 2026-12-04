@@ -4,7 +4,8 @@ import { arrayDraftChanged, arrayDraftValue, createConfigArrayDraft, editConfigA
 import { formatPluginConfigIssue, PLATFORM_TARGETS, PLUGIN_CONFIG_ARRAY_MAX_ITEMS, type PlatformTarget, type PluginConfigScalarField } from '@lesliechan721/aw-plugin-core';
 import { configPropertyItemSummary, presentConfigValue, safeConfigText } from './config-value-presentation.js';
 import { ConfigLeafEditor, type ConfigLeafEditorDraft } from './config-leaf-editor.js';
-import { configSuggestionScalar, useConfigSuggestions, useConfigSuggestionsResponse, type ConfigSuggestionLookup } from './config-suggestions.js';
+import { ConfigSetEditor } from './config-set-editor.js';
+import { configSuggestionScalar, configSuggestionSet, useConfigSuggestions, useConfigSuggestionsResponse, type ConfigSuggestionLookup } from './config-suggestions.js';
 import { objectSuggestionContext, objectSuggestionFallback, objectSuggestionGroupKey, applyObjectSuggestionPatch } from './config-object-suggestions.js';
 import { mergeObjectSuggestionPatches, type ObjectSuggestionPatch, type ObjectSuggestionItemV2 } from '../utils/plugin-config-suggestion-runner.js';
 import { Box, Text, useInput, useWindowSize } from 'ink';
@@ -2892,8 +2893,10 @@ export function ConsoleAppV4(props: {
         : activeField.definition.additionalProperties)
     : undefined;
   const activeVariantPreview = objectVariantPreview?.routeKey === routeKey ? objectVariantPreview : undefined;
-  const nestedPropertyEditor = route.name === 'configObjectPropertyEditor' && route.stage === 'custom'
-    && !activeVariantPreview && (activePropertyDefinition?.type === 'array' || activePropertyDefinition?.type === 'object');
+  const setFieldEditor = route.name === 'configFieldEditor' && route.editor === 'set' && activeField?.definition.type === 'set';
+  const nestedPropertyEditor = (route.name === 'configObjectPropertyEditor' && route.stage === 'custom'
+    && !activeVariantPreview && (activePropertyDefinition?.type === 'array' || activePropertyDefinition?.type === 'object' || activePropertyDefinition?.type === 'set'))
+    || setFieldEditor;
   useEffect(() => { setObjectVariantPreview(undefined); }, [routeKey]);
   const activePropertySensitive = activeField?.sensitive === true
     || activePropertyDefinition?.sensitive === true;
@@ -2904,6 +2907,11 @@ export function ConsoleAppV4(props: {
       : route.name === 'configObjectPropertyEditor' && (route.stage === 'custom' || route.stage === 'choices')
         ? activePropertyDefinition : undefined,
   );
+  const suggestedSet = configSuggestionSet(
+    route.name === 'configFieldEditor' && route.editor === 'set' ? activeField?.definition
+      : route.name === 'configObjectPropertyEditor' && route.stage === 'custom'
+        ? activePropertyDefinition : undefined,
+  );
   const suggestionMenu = Boolean(suggestedScalar && (route.name === 'configFieldEditor' && route.mode !== 'custom'
     || route.name === 'configObjectPropertyEditor' && route.stage === 'choices'));
   const objectSuggestionDefinition = activeField?.definition.type === 'object'
@@ -2912,7 +2920,7 @@ export function ConsoleAppV4(props: {
     ? objectSuggestionContext(objectSuggestionDefinition, activeObjectDraft) : undefined;
   const objectSuggestionMenu = route.name === 'configFieldEditor' && route.mode === 'suggestions' && Boolean(objectSuggestions);
   const suggestionLookup = (() => {
-    if ((!suggestedScalar && !objectSuggestionMenu) || !editorRoute || !activeTopField || !configFieldCanSet(activeTopField)) return undefined;
+    if ((!suggestedScalar && !suggestedSet && !objectSuggestionMenu) || !editorRoute || !activeTopField || !configFieldCanSet(activeTopField)) return undefined;
     const property = editorRoute.name === 'configObjectPropertyEditor' ? editorRoute.propertyKey : undefined;
     const selectedDraft = editorRoute.layer.profile === 'common' ? undefined : configDrafts[editorRoute.layer.profile];
     const commonDraft = configDrafts.common;
@@ -2940,7 +2948,7 @@ export function ConsoleAppV4(props: {
     return lookup;
   })();
   const suggestions = useConfigSuggestions(props.controller, snapshot.router.currentFrameId,
-    objectSuggestionMenu ? undefined : suggestionLookup, suggestedScalar);
+    objectSuggestionMenu ? undefined : suggestionLookup, suggestedScalar ?? suggestedSet);
   const compositeSuggestions = useConfigSuggestionsResponse(props.controller, snapshot.router.currentFrameId,
     objectSuggestionMenu ? suggestionLookup : undefined);
   useLayoutEffect(() => {
@@ -4499,7 +4507,7 @@ export function ConsoleAppV4(props: {
       return;
     }
     if (activeField?.definition.type === 'array' && activeArrayKey && activeArrayDraft
-      && activeArrayDraft.initial !== undefined && configValuesEqual(activeArrayDraft.initial, value)) {
+      && activeArrayDraft.initial !== undefined && configValuesEqual(activeArrayDraft.initial, value, activeField.definition)) {
       setArrayDrafts((current) => Object.fromEntries(Object.entries(current).filter(([owner]) => owner !== activeArrayKey)));
       back();
       return;
@@ -4576,7 +4584,7 @@ export function ConsoleAppV4(props: {
   };
   const writeObjectDraft = (key: string, initial: PluginConfigObject | undefined, value: PluginConfigObject): void => {
     setObjectDrafts((current) => ({ ...current, [key]: value }));
-    setChangedObjectDraftKeys((current) => configValuesEqual(initial ?? {}, value)
+    setChangedObjectDraftKeys((current) => configValuesEqual(initial ?? {}, value, activeField?.definition)
       ? current.filter((currentKey) => currentKey !== key)
       : [...new Set([...current, key])]);
     setObjectError(undefined);
@@ -4674,7 +4682,7 @@ export function ConsoleAppV4(props: {
       delete candidate[property];
     };
     const changed = activeObjectDraft[propertyKey] !== value
-      && !configValuesEqual(activeObjectDraft[propertyKey], value);
+      && !configValuesEqual(activeObjectDraft[propertyKey], value, definition === false ? undefined : definition);
     if (changed && definition && 'clearsOnChange' in definition) {
       for (const property of definition.clearsOnChange ?? []) removeProperty(property);
     }
@@ -4785,7 +4793,7 @@ export function ConsoleAppV4(props: {
       else delete editEvidence[key];
       if (mutation.kind === 'set') {
         removes.delete(key);
-        if (field.configured && configValuesEqual(field.draftValue ?? field.value, mutation.value)) {
+        if (field.configured && configValuesEqual(field.draftValue ?? field.value, mutation.value, field.definition)) {
           delete updates[key];
           delete editEvidence[key];
         } else updates[key] = mutation.value;
@@ -4867,7 +4875,14 @@ export function ConsoleAppV4(props: {
                 }
                 return left.localeCompare(right, 'en');
               })
-              .filter((property) => !configValuesEqual(beforeObject[property], afterObject[property]))
+              .filter((property) => {
+                const definition = field.definition.type === 'object'
+                  ? resolvePluginConfigObjectProperties(field.definition, afterObject).properties[property]
+                    ?? resolvePluginConfigObjectProperties(field.definition, beforeObject).properties[property]
+                    ?? (field.definition.additionalProperties === false ? undefined : field.definition.additionalProperties)
+                  : undefined;
+                return !configValuesEqual(beforeObject[property], afterObject[property], definition);
+              })
               .map((property) => {
                 const definition = field.definition.type === 'object'
                   ? field.definition.properties?.[property]
@@ -7986,7 +8001,7 @@ export function ConsoleAppV4(props: {
           description: preset.description,
           selected: !activeField.sensitive
             && !configObjectHasSensitiveChild(activeField.definition)
-            && configValuesEqual(current, preset.value),
+            && configValuesEqual(current, preset.value, activeField.definition),
           run: () => updateDraft(activeField.key, preset.value),
         })),
         ...booleanCustomValues.map((value) => ({
@@ -8005,6 +8020,29 @@ export function ConsoleAppV4(props: {
         }] : []),
       ];
       content = <SemanticRows actions={[...actions]} focus={focus} kind="choice" compact={policy.mode === 'compact'} />;
+    } else if (route.editor === 'set' && activeField.definition.type === 'set') {
+      const currentSetValue = activeCandidateMutation?.kind === 'set'
+        ? activeCandidateMutation.value
+        : (arrayItem ? itemValue : draftUpdates[activeField.key]) ?? activeField.draftValue ?? activeField.value;
+      title = activeField.title;
+      description = activeField.description ?? '多选集合；空格勾选，回车确认。';
+      help = `↑↓ 移动 · Space 勾选 · Enter 确认${suggestedSet ? ' · r 刷新建议' : ''} · Esc 取消`;
+      content = <ConfigSetEditor
+        key={`${snapshot.router.currentFrameId}:${activeField.key}`}
+        definition={activeField.definition}
+        value={currentSetValue}
+        columns={size.columns}
+        rowBudget={pageActionBudget(2)}
+        active={!overlay && !tooSmall && !busy}
+        error={inputError}
+        suggestions={suggestedSet ? suggestions : undefined}
+        referenceContext={referenceContext}
+        referenceNotice={referenceNotice}
+        onOpenReferenceSource={(scalar) => openReferenceSource(scalar)}
+        onDraftChange={setNestedPropertyRevision}
+        onCancel={() => { setConfigCandidate(undefined); back(); }}
+        onConfirm={(value) => { updateDraft(activeField.key, value); return true; }}
+      />;
     } else if (route.editor === 'array' && activeField.definition.type === 'array') {
       title = activeField.title;
       description = objectError ?? `${activeArrayDraft?.rows.length ?? 0} 项 · ${nestedArray
@@ -8072,7 +8110,7 @@ export function ConsoleAppV4(props: {
         if (![...Object.keys(patch.set ?? {}), ...patch.unset ?? []].every((key) => objectSuggestions.targets.includes(key))) {
           setObjectError('建议已不适用于当前属性。请刷新建议。'); return;
         }
-        const next = applyObjectSuggestionPatch(objectSuggestions.draft, patch);
+        const next = applyObjectSuggestionPatch(objectSuggestions.draft, patch, objectSuggestions.properties);
         const issues = validatePluginConfigValue(objectSuggestionDefinition, next, activeField.key)
           .filter((issue) => issue.path.property !== undefined && objectSuggestions.targets.includes(issue.path.property));
         if (issues.length) { setObjectError(issues.slice(0, 2).map(objectIssueText).join('；')); return; }
@@ -8242,7 +8280,7 @@ export function ConsoleAppV4(props: {
     }
     if (canUnset && !objectSuggestionMenu) {
       const unset: ActionItem = { label: '恢复继承', description: '选择要删除覆盖值的位置', run: () => removeDraft(activeField.key) };
-      const inputEditor = canSet && !suggestionMenu && !showChoices && (route.editor === 'number' || route.editor === 'string');
+      const inputEditor = canSet && !suggestionMenu && !showChoices && (route.editor === 'number' || route.editor === 'string' || route.editor === 'set');
       help += ' · Ctrl-R 恢复继承';
       if (!inputEditor) {
         const offset = actions.length;
@@ -8378,7 +8416,7 @@ export function ConsoleAppV4(props: {
             ...(definition.choices?.presets ?? []).map((preset) => ({
               label: `${preset.title}${preset.recommended ? '（推荐）' : ''}`,
               description: preset.description,
-              selected: !activePropertySensitive && configValuesEqual(current, preset.value),
+              selected: !activePropertySensitive && configValuesEqual(current, preset.value, definition),
               run: () => { if (updateObjectProperty(property, preset.value)) back(); },
             })),
             ...(definition.choices?.allowCustom ? [{
@@ -8390,6 +8428,28 @@ export function ConsoleAppV4(props: {
             }] : []),
           ];
       content = <SemanticRows actions={[...actions]} focus={focus} kind="choice" compact={policy.mode === 'compact'} />;
+    } else if (property !== undefined && definition && definition.type === 'set') {
+      title = `编辑${propertyTitle}`;
+      description = definition.description ?? '多选集合；确认后更新当前对象草稿。';
+      help = `↑↓ 移动 · Space 勾选 · Enter 确认${suggestedSet ? ' · r 刷新建议' : ''} · Esc 取消`;
+      content = <ConfigSetEditor
+        key={`${snapshot.router.currentFrameId}:${property}`}
+        definition={definition}
+        value={activeObjectDraft[property]}
+        columns={size.columns}
+        rowBudget={pageActionBudget(2)}
+        active={!overlay && !tooSmall && !busy}
+        error={inputError}
+        suggestions={suggestedSet ? suggestions : undefined}
+        referenceContext={referenceContext}
+        referenceNotice={referenceNotice}
+        formatIssue={nestedArray ? (issue, item) => formatNestedIssue(issue,
+          [...activeFieldPath, property, ...(item === undefined ? [] : [item])]) : undefined}
+        onOpenReferenceSource={(scalar) => openReferenceSource(scalar)}
+        onDraftChange={setNestedPropertyRevision}
+        onCancel={() => { back(); }}
+        onConfirm={(value) => { if (!updateObjectProperty(property, value)) return false; back(); return true; }}
+      />;
     } else if (property !== undefined && definition && (definition.type === 'array' || definition.type === 'object')) {
       title = `编辑${propertyTitle}`;
       description = '确认后更新当前对象草稿；Esc 取消此属性的全部修改。';
@@ -11892,6 +11952,12 @@ export function ConsoleAppV4(props: {
     }
     if (nestedPropertyEditor && !overlay) {
       if (key.ctrl && input.toLowerCase() === 'c') requestConfirmedExit();
+      if (setFieldEditor && !arrayItem && !nestedArray && activeField && key.ctrl && input.toLowerCase() === 'r') {
+        const canUnset = [route.layer.profile].some((profile) =>
+          configLayerPages[profile]?.groups.flatMap((group) => group.fields)
+            .some((field) => field.key === activeField.key && configFieldCanUnset(field)));
+        if (canUnset) removeDraft(activeField.key);
+      }
       return;
     }
     if (arrayToolsOpen && activeArrayDraft) {

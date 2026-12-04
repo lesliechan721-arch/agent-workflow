@@ -10,7 +10,7 @@
 
 ## 依赖与共享输入
 
-沿实际消费者区分安装 dependency、build import、Skill runtime file import 和 artifact runtime import。按 构建与共享（`references/build-and-sharing.md`） 核对每条边的 provider、消费者、消费阶段及 capability 传播；构建复用不自动证明安装依赖成立。
+沿实际消费者区分安装 dependency、build import、Skill runtime file import、artifact runtime import、跨插件配置 `$ref` 与运行时 `fragments`/`fragmentProviders`。按 构建与共享（`references/build-and-sharing.md`） 核对每条边的 provider、消费者、消费阶段及 capability 传播；构建复用不自动证明安装依赖成立，跨插件配置 `$ref` 与 `fragments` 均要求同源显式直接安装依赖，且片段占位符仅限非 frontmatter 正文。
 
 检查共享文件是否进入所选平台组件与导出内容，以及运行依赖是否在目标环境可用。导出声明采用 Portable 分发（`references/portable-skills.md`）；原生组件的宿主能力不能直接外推到 Portable。
 

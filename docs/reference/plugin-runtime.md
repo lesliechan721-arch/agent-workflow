@@ -112,14 +112,14 @@ reader 同时核对来源证据与 binding；原生产物所在包具有当前 n
 
 在 `scripts.config.suggestions` 声明 `{ "runner": "node", "path": "./scripts/config-suggestions.mjs", "timeoutMs": 10000 }`。入口及其依赖必须位于可分发的插件文件闭包内。AW 从 Active Catalog 取得提供方，插件安装前即可查询。在插件根目录以当前 Node 启动脚本，stdin 收一个 UTF-8 JSON 对象后关闭，stdout 只写一个响应对象，最多 1 MiB。
 
-请求带 `schemaVersion: 2`、`kind`（`scalar` 或 `object`）、可选 `hint`、`provider`、`profile`、按名称和数字索引分段的 `fieldPath`、调用者 `cwd`、`consumer` 和 `providerPlugin`。两个插件身份均含 `pluginId`、`name`、`version`，提供方另含 `rootDir`。平台层请求带 `platform`，公共层省略。对象建议还带当前配置层及变体可编辑的 `targets`，包括两层固定对象数组项。若该配置层保留对象建议声明，但当前分支没有可编辑目标，AW 直接返回 `not-applicable`，跳过脚本启动。公共视图已移除整项建议声明时该路径不提供动态建议。已填的依赖属性位于 `dependencyValues`，提供方的非敏感有效配置位于 `providerConfigValues`。同插件查询叠加当前草稿，正在编辑的对象可包含部分有效属性，数组保留行的位置；嵌套对象建议带当前行补齐依赖后的草稿。跨插件查询使用提供方已保存的有效值。Store 损坏或无法读取时以空对象为基础，同插件仍叠加当前草稿。
+请求带 `schemaVersion: 2`、`kind`（`scalar`、`set` 或 `object`）、可选 `hint`、`provider`、`profile`、按名称和数字索引分段的 `fieldPath`、调用者 `cwd`、`consumer` 和 `providerPlugin`。两个插件身份均含 `pluginId`、`name`、`version`，提供方另含 `rootDir`。平台层请求带 `platform`，公共层省略。对象建议还带当前配置层及变体可编辑的 `targets`（可混合标量与 `set` 属性），包括两层固定对象数组项。若该配置层保留对象建议声明，但当前分支没有可编辑目标，AW 直接返回 `not-applicable`，跳过脚本启动。公共视图已移除整项建议声明时该路径不提供动态建议。已填的依赖属性位于 `dependencyValues`，提供方的非敏感有效配置位于 `providerConfigValues`。同插件查询叠加当前草稿，正在编辑的对象可包含部分有效属性，数组保留行的位置；嵌套对象建议带当前行补齐依赖后的草稿。跨插件查询使用提供方已保存的有效值。Store 损坏或无法读取时以空对象为基础，同插件仍叠加当前草稿。
 
 `deadlineAt` 给出本次执行时限的 Unix 毫秒时间戳，供探针预留返回静态候选的时间。AW 还可在请求中提供 `commandHost: { schemaVersion: 1, nodeExecutable, cliEntry, awHome }`。这三个绝对路径指向当前 Node、当前 AW 的公开 CLI 入口和本次 AW home，供兼容的提供方查询已注册命令。此对象只提供路径。命令仍须通过公开 `command show` 和 `command run` 接口进行验证和调用。
 
 响应为 `{ schemaVersion: 2, status, items, message?, diagnostics? }`。`ok` 返回可选项，`not-applicable` 表示已确认不支持，`no-probe` 表示没有探针，`unavailable` 表示运行失败。后三态的 `items` 为空。成功也可以带 `message`，例如说明正在使用离线预设。消息最多 256 个字符，诊断最多 8 条，各含 `code` 和 `message`。
 
-- 标量项提供 `value` 和 `title`。候选标题长 1–128 个字符，可选 `description` 最多 256 个字符。`source` 可取 `dynamic`、`configured`、`merged` 或 `builtin`。顶层最多 128 项，标量按值去重。
-- 对象项用 `set` 与 `unset` 原子更新目标属性。可直接选择叶项，也可用 `children: { title?, items }` 提供第二层选择，每组最多 32 项。同一项的设置键和清除键互斥，子项可覆盖父项的操作。合并后至少改变一个目标键，值须符合当前分支，且不能清除必填属性。仅含 `unset` 的叶项有效。无有效子项的容器会被移除。同级叶项按合并后的操作去重。
+- 标量与集合项（`kind: "scalar" | "set"`）提供单元素 `value` 和 `title`。候选标题长 1–128 个字符，可选 `description` 最多 256 个字符。`source` 可取 `dynamic`、`configured`、`merged` 或 `builtin`。顶层最多 128 项，按值去重。`kind: "set"` 项逐元素按目标 `set.items` schema 校验。
+- 对象项用 `set` 与 `unset` 原子更新目标属性（目标为 `type: "set"` 时 `set.<target>` 为合法规范化标量数组）。可直接选择叶项，也可用 `children: { title?, items }` 提供第二层选择，每组最多 32 项。同一项的设置键和清除键互斥，子项可覆盖父项的操作。合并后至少改变一个目标键，值须符合当前分支，且不能清除必填属性。仅含 `unset` 的叶项有效。无有效子项的容器会被移除。同级叶项按合并后的操作去重。
 - 对象叶项可声明 `recommendedHints`。AW 保留最多八个格式有效、互异且通过脱敏检查的标识。字段投影优先匹配当前 `hint`，省略时匹配 `balanced`。有有效标识但无命中时无推荐；完全没有有效标识时采用静态 `recommended`。命中子项时也高亮父项。标量和容器上的 `recommendedHints` 会被忽略。会话可按来源、提供方版本、平台、目标属性、依赖和提供方配置复用带推荐标识的成功响应，逐字段重新校验。
 
 脚本可用宿主 PATH 和工具登录环境，AW 清除内部控制环境变量，过滤敏感配置并清理输出。默认超时 10 秒，可指定 1000–30000 毫秒。在 macOS 和 Linux 上，脚本及其所有后代必须留在 AW 创建的进程组内。启动探针请使用默认的 `detached: false`，避免调用 `setsid` 或另建进程组。AW 在脚本结束、取消或超时时清理该组，主动离组的后代超出清理范围。Windows 使用外层 Job 收尾。输出超限、无效或执行失败时，编辑器仍允许手工填写。
@@ -334,6 +334,17 @@ Grok User 和 Project 的包投影从同一 binding、同一 render scope 的完
 Review 冻结实际组件、资源字节、输出位置、删除候选、能力及输入证据。Execute 在唯一写锁内重查来源、配置、能力、入口和现场归属，变化返回 stale，重新准备和确认，不在确认后生成另一集合。status/list/inspect 不运行 renderer；有匹配的可重建物化证据时才显示当前配置不产生组件，否则显示动态期望待确认。物化证据和 previousComponents 均不授予删除权。
 
 安装记录按实际生成范围保存输入摘要。动态生成绑定 V3 能力视图、该批声明的配置、生成器和资源。静态投影跟踪实际组件、使用的能力和资源。含 Skill 的单元还纳入 Agent 命名及对应 Agent 交付输入。Codex 共享包的摘要始终基于其 user 渲染视图，详见[固定 render scope](../maintainers/architecture/platforms.md#13-固定-render-scope)。客户端现场观察只有造成实际能力变化才进入持久摘要。
+
+<a id="artifact-fragments-contract"></a>
+### 3.6 跨插件片段提供方与渲染合同
+
+当多个同源下游插件需要共享同一套按配置/平台生成的文本片段（例如统一候选池路由块），可使用 `aw.artifact-fragments.v1` 由提供方统一渲染，消费方无需自带 JS renderer：
+
+- **提供方声明**：在 Manifest 顶层声明 `fragmentProviders.<providerName>`（可选 `providerConfigKeys` 非敏感键列表）和 `scripts.fragments.render: { runner: "node", path, args?, timeoutMs? }`（默认超时 10 秒，1000–30000 ms，位于 bundle 可分发脚本闭包内）。`providerConfigKeys` 声明为空数组或省略时，修改提供方自身配置不会级联触发消费方重建。
+- **消费方声明**：在 Manifest 顶层声明 `fragments.<slotName>: { plugin, provider, configKeys?, params? }`，其中 `plugin` 必须是 `dependencies` 中显式声明的同源直接依赖裸名，`configKeys` 仅引用消费方自身非敏感配置键，`params` 由提供方脚本在运行时校验（上限 16 KiB）。消费方可以是纯静态插件（仅声明 `skills` 与可选静态 `extensions`），无需声明 `artifacts` 或 `scripts.artifacts.render`。
+- **占位符语法与扫描边界**：在非 author-only Skill Markdown 正文（不含 `SKILL.md` YAML frontmatter 及 `name`）和 `InstructionContent.content` 中，以双花括号包裹 `aw.fragment:<slotName>` 引用已声明槽位；槽位名须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。任何以双花括号包裹 `aw.fragment` 开头的残缺语法、未声明槽位、frontmatter 内占位符或提供方缺失/未返回对应槽位均 fail-closed 拒绝物化（`fragmentReferenceInvalid` / `artifactFragment*`），绝不发布残留占位符。教学文档应将 `aw.fragment:<slot>` 与花括号分开书写。
+- **请求与响应协议**：AW 在隔离临时环境启动提供方 `scripts.fragments.render`（`AW_PLUGIN_SURFACE=artifact-fragments`），通过 stdin 传入 `ArtifactFragmentRenderRequestV1`（`schemaVersion: 1`, `platform`, `scope`, `platformCapabilities`, `consumer`, `providerPlugin`, `providerConfig`, `requests: [{ id, provider, params?, configValues }]`），stdout 只写单个 `ArtifactFragmentRenderResponseV1` JSON（`{ schemaVersion: 1, fragments: Record<string, { text: string }> }`，单槽位上限 256 KiB、总输出上限 4 MiB，且受嵌套占位符与消费方/提供方联合敏感文本扫描门禁约束）。
+- **物化与状态统一判定**：AW 通过 `hasConfigDrivenRendering(manifest)` 统一识别动态 renderer 与声明 `fragments` 的消费方，使纯静态片段消费方同样进入完整的配置影响分析、只读输入摘要漂移判定、便携导出与 Review/Eval 物化链路。
 
 ---
 

@@ -61,12 +61,13 @@ else console.log(JSON.stringify({ protocolVersion: 6, type: 'introspection', sta
         { key: 'stalled', adapter: 'custom-managed', commandId, models: [{ id: 'fixture-static' }] },
       ] },
       profile: { type: 'object', additionalProperties: false, suggestions: {
-        provider: 'executor-model-profile', dependsOn: ['executor'], targets: ['model', 'reasoningEffort'], hint: 'strong',
+        provider: 'executor-model-profile', dependsOn: ['executor'], targets: ['model', 'efforts'], hint: 'strong',
       }, properties: {
         executor: { type: 'string' }, model: { type: 'string', suggestions: { provider: 'executor-models', dependsOn: ['executor'] } },
-        reasoningEffort: { type: 'string', suggestions: { provider: 'executor-efforts', dependsOn: ['executor', 'model'] } },
+        efforts: { type: 'set', items: { type: 'string' }, suggestions: { provider: 'executor-efforts', dependsOn: ['executor', 'model'] } },
       } },
     } };
+    manifest.requires = { aw: { capabilities: ['aw.plugin-config.v5', 'aw.plugin-config-set.v1', 'aw.plugin-config-suggestions.v1'] } };
   });
   const previous = await readCatalogSourcesConfigSnapshot(testEnv);
   await replaceCatalogSourcesConfig({ env: testEnv, expectedDigest: previous.digest, config: {
@@ -85,12 +86,12 @@ else console.log(JSON.stringify({ protocolVersion: 6, type: 'introspection', sta
   ], diagnostics: [{ code: 'introspectionTimeout' }] } });
   expect(await run(['plugin', 'config', 'suggestions', 'fixture/agent-subagent', 'profile', '--dep', 'executor=managed']))
     .toMatchObject({ status: 'success', data: { kind: 'object', status: 'ok', items: [
-      { title: '自动自省/默认', unset: ['model', 'reasoningEffort'] },
+      { title: '自动自省/默认', unset: ['model', 'efforts'] },
       { title: 'Fixture Live', set: { model: 'fixture-live' }, source: 'dynamic', recommended: true, children: { items: [
-        { title: '沿用模型默认', unset: ['reasoningEffort'] },
-        { title: 'medium', set: { reasoningEffort: 'medium' } },
-        { title: 'high', set: { reasoningEffort: 'high' }, recommended: true,
-          recommendedHints: ['fast', 'balanced', 'strong', 'deep', 'max'] },
+        { title: '沿用档位预算基线', unset: ['efforts'] },
+        { title: 'medium', set: { efforts: ['medium'] } },
+        { title: 'high', set: { efforts: ['high'] }, recommended: true,
+          recommendedHints: ['fast', 'standard', 'strong', 'frontier'] },
       ] } },
     ] } });
   const observed = (await fs.readFile(adapterObserved, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));

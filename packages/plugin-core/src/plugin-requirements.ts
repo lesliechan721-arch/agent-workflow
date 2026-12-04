@@ -14,8 +14,15 @@ import { resolvePlatformHookDefinitions } from './hooks-contract.js'
 import { scanSkillCollectionAgentReferences } from './skill-agent-source.js'
 import { SKILL_AGENT_PLACEHOLDER_CAPABILITY } from './agent-placeholders.js'
 import { parseManagedCommandPlaceholders } from './managed-commands.js'
+import { ARTIFACT_FRAGMENTS_CAPABILITY, hasDeclaredFragmentProviders, hasDeclaredFragments } from './fragment-placeholders.js'
+import { discoverWorkspaceExternalConfigSources } from './manifest-contract.js'
 import { resolveSupportedNativePlatforms, resolveSupportedPlatforms, isPortablePlatformTarget } from './platform-support.js'
-import type { NormalizedPluginManifest, PluginConfigSchemaField, PluginManifestSource } from './types.js'
+import type {
+  ExternalConfigDefinitionSource,
+  NormalizedPluginManifest,
+  PluginConfigSchemaField,
+  PluginManifestSource,
+} from './types.js'
 
 export interface PluginRequirementObservation {
   code: 'aw-command-detected' | 'aw-command-unmapped' | 'aw-command-dynamic'
@@ -47,6 +54,9 @@ function hasRuntimeImports(manifest: PluginManifestSource | NormalizedPluginMani
 
 export function deriveAwCapabilitiesFromManifest(
   manifest: PluginManifestSource | NormalizedPluginManifest,
+  options?: {
+    externalConfigSources?: Readonly<Record<string, ExternalConfigDefinitionSource>>
+  },
 ): AwCapabilityId[] {
   const capabilities: RegisteredAwCapabilityId[] = []
   if ((manifest as { schemaVersion?: number }).schemaVersion === 4) capabilities.push('aw.plugin-manifest.v4')
@@ -60,7 +70,13 @@ export function deriveAwCapabilitiesFromManifest(
     if (manifest.config.schemaVersion === 4 || manifest.config.schemaVersion === 5) capabilities.push('aw.plugin-config.v4')
     if (manifest.config.schemaVersion === 5) capabilities.push('aw.plugin-config.v5')
     const definition = normalizePluginConfigDefinition(manifest.config, 'config', {
+      plugin: manifest.name,
+      ...(options?.externalConfigSources !== undefined
+        ? { dependencies: manifest.dependencies ?? [] }
+        : manifest.dependencies === undefined ? {} : { dependencies: manifest.dependencies }),
+      ...(manifest.scripts?.config?.suggestions !== undefined ? { hasSuggestionsScript: true } : {}),
       platforms: [...resolveSupportedPlatforms(manifest)],
+      externalConfigSources: options?.externalConfigSources,
     })
     if (getPluginConfigSuggestions(definition, manifest.config).length > 0) capabilities.push('aw.plugin-config-suggestions.v2')
     const profiles = definition.schemaVersion === 5 ? Object.values(definition.platforms ?? {}) : []
@@ -69,10 +85,14 @@ export function deriveAwCapabilitiesFromManifest(
     const sourceFacts = getConfigSourceFacts(definition)
     if (sourceFacts?.hasPropertyPlatformOnly) capabilities.push('aw.plugin-config-platform-only.v2')
     if (sourceFacts?.hasNestedPropertyPlatformOnly) capabilities.push('aw.plugin-config-platform-only.v3')
+    if (sourceFacts?.hasLeafCollectionPlatformOnly) capabilities.push('aw.plugin-config-platform-only.v4')
     if (sourceFacts?.hasNestedObjectSuggestions) capabilities.push('aw.plugin-config-nested-object-suggestions.v1')
     if (sourceFacts?.hasNestedObjectVariants) capabilities.push('aw.plugin-config-nested-object-variants.v1')
     if (sourceFacts?.hasRefOverride) capabilities.push('aw.plugin-config-ref-override.v1')
+    if (sourceFacts?.hasCrossPluginRef) capabilities.push('aw.plugin-config-cross-plugin-ref.v1')
     if (sourceFacts?.hasClearsOnChange) capabilities.push('aw.plugin-config-clears-on-change.v1')
+    if (sourceFacts?.hasSet) capabilities.push('aw.plugin-config-set.v1')
+    if (sourceFacts?.hasSetSuggestions) capabilities.push('aw.plugin-config-set-suggestions.v1')
     const hasArray = (field: PluginConfigSchemaField, uniqueBy = false): boolean => {
       if (field.type === 'array') {
         return !uniqueBy || field.validation?.uniqueBy !== undefined || hasArray(field.items, uniqueBy)
@@ -90,6 +110,7 @@ export function deriveAwCapabilitiesFromManifest(
     }
     const hasValueRef = (field: typeof configFields[number], crossPlugin = false): boolean => {
       if (field.type === 'array') return hasValueRef(field.items as typeof configFields[number], crossPlugin)
+      if (field.type === 'set') return field.items !== undefined && hasValueRef(field.items as typeof configFields[number], crossPlugin)
       if (field.type !== 'object') return 'valueRef' in field && field.valueRef !== undefined && (!crossPlugin || field.valueRef.plugin !== undefined)
       return field.properties === undefined
         ? hasValueRef(field.additionalProperties as typeof configFields[number], crossPlugin)
@@ -115,6 +136,11 @@ export function deriveAwCapabilitiesFromManifest(
         summary.kind === 'join' && summary.parts.some((part) => part.format === 'count'))))) {
       capabilities.push('aw.plugin-config-summary.v3')
     }
+    if (definition.schemaVersion === 5 && presentations.some((presentation) =>
+      'summaries' in presentation && Object.values(presentation.summaries ?? {}).some((summary) =>
+        summary.kind === 'join' && summary.parts.some((part) => part.format === 'list')))) {
+      capabilities.push('aw.plugin-config-summary.v4')
+    }
   }
   const permissions = manifest.extensions?.permissions ?? []
   if (manifest.command !== undefined || permissions.some((entry) =>
@@ -128,6 +154,9 @@ export function deriveAwCapabilitiesFromManifest(
   if (manifest.scripts?.preApply) capabilities.push('aw.plugin-pre-apply.v1')
   if (manifest.scripts?.config?.suggestions) capabilities.push('aw.plugin-config-suggestions.v2')
   if (manifest.artifacts) capabilities.push('aw.platform-components.v3', 'aw.platform-render-context.v3')
+  if (hasDeclaredFragmentProviders(manifest) || hasDeclaredFragments(manifest) || manifest.scripts?.fragments?.render !== undefined) {
+    capabilities.push(ARTIFACT_FRAGMENTS_CAPABILITY)
+  }
   if ([...resolveSupportedPlatforms(manifest)].some(isPortablePlatformTarget)) capabilities.push('aw.portable-skills.v1')
   if (hasRuntimeImports(manifest)) capabilities.push('aw.runtime-imports.v1')
   return normalizeAwCapabilities(capabilities)
@@ -385,6 +414,7 @@ export async function resolvePluginRequirements(options: {
   pluginRoot: string
   manifest: PluginManifestSource | NormalizedPluginManifest
   implementedCapabilities: readonly string[]
+  externalConfigSources?: Readonly<Record<string, ExternalConfigDefinitionSource>>
 }): Promise<PluginRequirementsResolution> {
   const declared = normalizeAwCapabilities(
     options.manifest.requires?.aw.capabilities ?? [],
@@ -395,8 +425,10 @@ export async function resolvePluginRequirements(options: {
   const skillMains = new Map<string, string>()
   const agentReferences = options.manifest.skills ? await scanSkillCollectionAgentReferences(options.pluginRoot,
     (file, text) => skillMains.set(file, text)) : undefined
+  const externalConfigSources = options.externalConfigSources
+    ?? await discoverWorkspaceExternalConfigSources(options.pluginRoot)
   const derived = normalizeAwCapabilities([
-    ...deriveAwCapabilitiesFromManifest(options.manifest),
+    ...deriveAwCapabilitiesFromManifest(options.manifest, { externalConfigSources }),
     ...(agentReferences?.size ? [SKILL_AGENT_PLACEHOLDER_CAPABILITY] : []),
   ])
   const scan = await scanPluginAwCliRequirementsWithMainFiles(options, skillMains)

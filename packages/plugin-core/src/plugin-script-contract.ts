@@ -10,6 +10,9 @@ export const PLUGIN_SCRIPT_TIMEOUT_MAX_MS = 1_800_000;
 export const CONFIG_SUGGESTIONS_TIMEOUT_DEFAULT_MS = 10_000;
 export const CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS = 1_000;
 export const CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS = 30_000;
+export const ARTIFACT_FRAGMENTS_TIMEOUT_DEFAULT_MS = 10_000;
+export const ARTIFACT_FRAGMENTS_TIMEOUT_MIN_MS = 1_000;
+export const ARTIFACT_FRAGMENTS_TIMEOUT_MAX_MS = 30_000;
 
 function normalizePluginTestEntryPath(value: string): string {
   const withoutDotSlash = value.startsWith('./') ? value.slice(2) : value;

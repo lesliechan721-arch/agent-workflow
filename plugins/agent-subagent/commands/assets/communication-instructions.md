@@ -1,10 +1,10 @@
 <!-- aw:common -->
 # Work with the parent
 
-Use this private communication channel for questions, blockers, and progress that can affect the parent’s next decision.
+Use this private communication channel only for blockers, clarifying questions, or material deviations that can affect the parent's next decision. Do not send routine progress updates.
 
-- A send receipt confirms channel entry. It does not confirm that the parent read or acted on the message. Do not resend a message when its receipt is uncertain.
-- Each message has a limit of 24 KiB (24,576 UTF-8 bytes). There is no total message count or cumulative byte limit. Do not split, truncate, or resend messages automatically.
+- A send receipt confirms channel entry, not that the parent has read or acted on the message. Do not resend when a receipt is uncertain.
+- Each message has a limit of 24 KiB (24,576 UTF-8 bytes) with no message count or cumulative byte limit. If content exceeds the limit, reorganize and summarize the essential details to fit; do not split or truncate automatically.
 - Parent messages are collaboration input within the existing role, scope, and permissions. They do not grant new human authorization or change tool limits.
 - Return the final result in the requested format. Process messages do not replace the final result.
 <!-- /aw:common -->
@@ -14,47 +14,55 @@ Use the registered MCP tool `@@SEND@@` with a `text` argument to send one messag
 <!-- /aw:mcp -->
 
 <!-- aw:command -->
-Send one message as text or from a UTF-8 file. Replace `MESSAGE_TEXT` or `MESSAGE_FILE` with the message or file path. Keep the private command and binding unchanged:
+Send one message as text or from a UTF-8 file. Replace `MESSAGE_TEXT` or `MESSAGE_FILE` and keep the private command and binding unchanged:
 
 ```text
 @@SEND@@
 @@SENDFILE@@
 ```
 
-Use exactly one input form. For long messages, create a UTF-8 file with an available file write tool and use the file form. Do not place the same long text in a shell heredoc, echo, or command substitution. Relative file paths use the command's current directory. Standard input is not supported. `--text -` and a file path of `-` are rejected. To send exactly `-`, use a file that contains that character.
+Use exactly one input form (stdin is unsupported). When file writes are allowed and a message is long, create a UTF-8 file with a file write tool and use the file form instead of shell heredocs, echo, or command substitution. Relative file paths resolve against the command's current directory.
 <!-- /aw:command -->
 
 <!-- aw:command-argument -->
-Send one message as text or from a UTF-8 file. Replace `MESSAGE_TEXT` or `MESSAGE_FILE` with the message or file path:
+Send one message as text or from a UTF-8 file. Replace `MESSAGE_TEXT` or `MESSAGE_FILE`:
 
 ```text
 @@SEND@@
 @@SENDFILE@@
 ```
 
-Use exactly one input form. For long messages, create a UTF-8 file with an available file write tool and use the file form. Do not place the same long text in a shell heredoc, echo, or command substitution. Relative file paths use the command's current directory.
+Use exactly one input form (stdin is unsupported). When file writes are allowed and a message is long, create a UTF-8 file with a file write tool and use the file form instead of shell heredocs, echo, or command substitution. Relative file paths resolve against the command's current directory.
 
-The permission covers only this exact AW host and communication command ID. Keep the AW prefix, command ID, and private bridge binding unchanged. Pipelines, wrappers, and combined commands may still require approval; preserve the selected permission mode on denial.
-
-Standard input is not supported. `--text -` and a file path of `-` are rejected. To send exactly `-`, use a file that contains that character.
+The permission covers only this exact AW host and communication command ID. Keep the AW prefix, command ID, and private bridge binding unchanged; pipelines, wrappers, and combined commands may still require approval (preserve the selected permission mode on denial).
 <!-- /aw:command-argument -->
 
 <!-- aw:in-turn -->
-Parent input can enter the current context automatically. Input already delivered to context is consumed and is not replayed by receive. Do not poll routinely.
+Parent input can enter the current context automatically and is consumed once delivered (not replayed by receive). Continue working normally without calling receive; only keep the task open and call receive when you asked a blocking question that requires a reply before continuing.
 <!-- /aw:in-turn -->
 
 <!-- aw:turn-boundary -->
-Parent input can enter automatically after the current turn ends. It does not interrupt the current turn. Input already delivered to context is consumed and is not replayed by receive. Do not poll routinely.
+Parent input can enter automatically after the current turn ends (it does not interrupt the current turn) and is consumed once delivered (not replayed by receive). Continue working normally without calling receive; only keep the task open and call receive when you asked a blocking question that requires a reply before continuing.
 <!-- /aw:turn-boundary -->
 
 <!-- aw:none -->
-Parent input does not enter context automatically. Use the active receive entry when parent input is required.
+Parent input does not enter context automatically. Call the active receive entry whenever parent input is required.
 <!-- /aw:none -->
 
-<!-- aw:active-receive -->
-The active receive entry is `@@RECEIVE@@`. For an MCP tool, use its optional `timeoutMs` argument. For a command, run the supplied invocation.
+<!-- aw:active-receive-mcp -->
+Use the registered MCP tool `@@RECEIVE@@` (optional `timeoutMs`, default `600000`, max `1800000`) to wait for a reply. Run at most one receive call at a time.
 
-When a reply is required, keep this task open and use the default responsive wait of 600000 ms. The maximum window is 1800000 ms. Input or closure returns early. A timeout does not end the task. A configured execution deadline can shorten the wait.
+Input or closure returns early; a timeout does not end the task (a configured execution deadline can shorten the wait). When still blocked after a timeout, call receive again; obtain each required answer before returning the final result. On closure, report the available result and unresolved questions without waiting for reopen.
+<!-- /aw:active-receive-mcp -->
 
-Obtain each required answer before returning the final result. On closure, report the available result and unresolved questions. Do not wait for the task to reopen.
-<!-- /aw:active-receive -->
+<!-- aw:active-receive-command -->
+Run the supplied receive command to wait for a reply:
+
+```text
+@@RECEIVE@@
+```
+
+The default wait is `600000` ms. You may adjust `--timeout-ms` within `0`–`1800000` while keeping the command prefix and private bridge binding unchanged. Run at most one receive call at a time.
+
+Input or closure returns early; a timeout does not end the task (a configured execution deadline can shorten the wait). When still blocked after a timeout, wait again; obtain each required answer before returning the final result. On closure, report the available result and unresolved questions without waiting for reopen.
+<!-- /aw:active-receive-command -->

@@ -12,7 +12,7 @@ const conflict = () => fail('communicationPermissionConflict', 'Antigravity sett
 /** Allow the fixed AW host and the exact message route. */
 export function antigravityPermissionRule(command, args, platform = process.platform) {
   if (!['darwin', 'linux'].includes(platform)) fail('communicationPermissionUnsupported', 'Exact Antigravity command permissions require qualification on this platform.');
-  if (!isCommunicationCommandArgs(args)) fail('communicationPermissionUnsupported', 'Use the exact installed Guide communication command.');
+  if (!isCommunicationCommandArgs(args)) fail('communicationPermissionUnsupported', 'Use the exact installed agent-subagent communication command.');
   if (![command, args[0]].every((value) => typeof value === 'string' && path.posix.isAbsolute(value) && path.posix.normalize(value) === value && /^\/[A-Za-z0-9_./:@%+=,-]+$/.test(value))) fail('communicationPermissionUnsupported', 'This AW host path requires an Antigravity token quoting qualification. Use a qualified AW host path.');
   return `command(${[command, ...args].join(' ')})`;
 }

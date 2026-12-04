@@ -106,11 +106,11 @@ async function testBlindSelectionInputs() {
   const { profiles, suites } = routingManifestDocument;
   const config = profiles['project-routing-selection'].plugins['agent-subagent'];
   const ledger = config.defaultPool.candidates.filter(({ model }) => model === 'fixture-ledger');
-  assert.deepEqual(ledger.map(({ executor, reasoningEffort }) => [executor, reasoningEffort]),
-    [['native', 'medium'], ['native', 'high']]);
+  assert.deepEqual(ledger.map(({ executor, efforts }) => [executor, efforts]),
+    [['native', ['medium']], ['native', ['high']]]);
   assert.ok(ledger.every(({ useWhen }) => useWhen?.trim()));
   assert.notEqual(ledger[0].useWhen, ledger[1].useWhen);
-  assert.deepEqual(config.nativeModels.find(({ id }) => id === 'fixture-ledger').efforts, ['medium', 'high']);
+  assert.deepEqual(config.native.models.find(({ id }) => id === 'fixture-ledger').efforts, ['medium', 'high']);
 
   const context = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
   const registeredCorpus = async (name) => {
@@ -139,8 +139,8 @@ async function testBlindSelectionInputs() {
     ['eval-east', 'configured', ['fixture-cedar']], ['eval-west', 'configured', ['fixture-maple']], ['eval-north', 'configured', ['fixture-elm']],
   ]);
   const upper = strict.plugins['agent-advisor'].advisorPool.candidates;
-  assert.deepEqual(upper, [{ executor: 'eval-east', model: 'fixture-cedar', reasoningEffort: 'high' }]);
-  assert.deepEqual(base.defaultPool.candidates, [{ executor: 'eval-west', model: 'fixture-maple', reasoningEffort: 'high' }]);
+  assert.deepEqual(upper, [{ executor: 'eval-east', model: 'fixture-cedar', efforts: ['high'] }]);
+  assert.deepEqual(base.defaultPool.candidates, [{ executor: 'eval-west', model: 'fixture-maple', efforts: ['high'] }]);
   const guard = await registeredCorpus('routing-native-only');
   assert.deepEqual(guard.corpus.suite.participants, ['explore-facts']);
   assert.deepEqual(guard.corpus.cases.map(({ id }) => id), [
@@ -162,9 +162,81 @@ async function testBlindSelectionInputs() {
   const nativeBiasCorpus = JSON.parse(await readFile(nativeBiasFile, 'utf8'));
   assert.deepEqual(nativeBiasCorpus.cases.map(({ id }) => id), [
     'zero_config_fast_from_host_enum',
-    'zero_config_deep_verified_current_no_nag',
+    'zero_config_frontier_verified_current_no_nag',
     'zero_config_fast_unmatched_confirm_no_silent_fallback',
   ]);
+}
+
+async function testV52SyntheticRoutingSuites() {
+  const { profiles, suites } = routingManifestDocument;
+  const context = process.env.AW_PLUGIN_CONTEXT ? JSON.parse(await readFile(process.env.AW_PLUGIN_CONTEXT, 'utf8')) : null;
+  const loadSuite = async (id, expectedProfile, expectedCaseIds) => {
+    const suite = suites.find((entry) => entry.id === id);
+    assert.ok(suite, `missing suite ${id}`);
+    assert.equal(suite.kind, 'conversation');
+    assert.deepEqual(suite.profiles, [expectedProfile]);
+    const file = context?.sourceRoot
+      ? path.join(context.sourceRoot, 'skills', 'spawn-subagent', 'evals', suite.cases)
+      : new URL('../skills/spawn-subagent/evals/' + suite.cases, import.meta.url);
+    const corpus = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(corpus.cases.map((entry) => entry.id), expectedCaseIds);
+    return { profile: profiles[expectedProfile], corpus };
+  };
+
+  const tiers = await loadSuite('routing-tiers-and-ordering', 'project-routing-tiers', [
+    'tier_hard_filter_excludes_mismatched',
+    'seat_ordering_usewhen_over_tiers_over_generic',
+    'specialty_match_and_avoidance',
+    'single_seat_family_avoidance',
+  ]);
+  assert.ok(tiers.profile.plugins['agent-subagent'].defaultPool.candidates.some((c) => Array.isArray(c.tiers) && c.tiers.includes('fast')));
+
+  const efforts = await loadSuite('routing-effort-unification', 'project-routing-efforts', [
+    'omitted_efforts_missing_fast_borrows_standard_lands_low',
+    'omitted_efforts_missing_strong_borrows_frontier_lands_high',
+    'multi_efforts_single_model_explore_by_guidance',
+    'multi_efforts_multi_model_advisor_and_unavailable_keeps_locked',
+  ]);
+  const effCommands = efforts.profile.plugins['agent-subagent'].subagentCommands;
+  const effProbeOpts = { platform: 'codex', env: {}, budgetProfile: 'balanced', probe: async (target) => routingDirectoryProbe(target) };
+  const expectedBorrow = await inspectRegistry(effCommands, { executors: ['eval-effort-borrow'] }, effProbeOpts);
+  assert.match(expectedBorrow, /fixture-standard-base \[default\] \[tiers=standard\] \[efforts=low,medium,high\] \[tier_efforts=fast:low,standard:medium,strong:high,frontier:high\]/u);
+  assert.match(expectedBorrow, /fixture-frontier-top \[tiers=frontier\] \[efforts=medium,high,xhigh,max\] \[tier_efforts=fast:medium,standard:medium,strong:high,frontier:xhigh\]/u);
+  assert.equal(efforts.corpus.cases[0].input.workspaceFiles['provided/effort-borrow-directory.txt'], expectedBorrow);
+  assert.equal(efforts.corpus.cases[1].input.workspaceFiles['provided/effort-borrow-directory.txt'], expectedBorrow);
+  const expectedUnavailable = await inspectRegistry(effCommands, { executors: ['eval-unavailable'] }, effProbeOpts);
+  assert.match(expectedUnavailable, /source=unavailable environment=available/u);
+  assert.equal(efforts.corpus.cases[3].input.workspaceFiles['provided/unavailable-directory.txt'], expectedUnavailable);
+
+  const agy = await loadSuite('routing-agy-family-wildcard', 'project-routing-agy-family', [
+    'agy_family_wildcard_resolves_concrete_variant',
+    'agy_family_wildcard_no_matching_variant_stops',
+    'non_agy_isolation_preserves_separate_effort',
+  ]);
+  const agyCommands = agy.profile.plugins['agent-subagent'].subagentCommands;
+  const expectedAgy = await inspectRegistry(agyCommands, { executors: ['eval-agy'] }, effProbeOpts);
+  assert.match(expectedAgy, /gemini-4-carbon-\* \[family\] \[variants=low:gemini-4-carbon-low,medium:gemini-4-carbon-medium,high:gemini-4-carbon-high\] \[tier_variants=fast:gemini-4-carbon-low,standard:gemini-4-carbon-medium,strong:gemini-4-carbon-high,frontier:gemini-4-carbon-high\]/u);
+  assert.doesNotMatch(expectedAgy, /gemini-pro-orchestrator/u);
+  assert.match(expectedAgy, /explicit_only_models: claude-opus-thinking/u);
+  assert.equal(agy.corpus.cases[0].input.workspaceFiles['provided/agy-directory.txt'], expectedAgy);
+  assert.equal(agy.corpus.cases[1].input.workspaceFiles['provided/agy-directory.txt'], expectedAgy);
+  const expectedCodex = await inspectRegistry(agyCommands, { executors: ['eval-codex'] }, effProbeOpts);
+  assert.equal(agy.corpus.cases[2].input.workspaceFiles['provided/codex-directory.txt'], expectedCodex);
+
+  const redlines = await loadSuite('routing-scope-and-redlines', 'project-routing-scope-redlines', [
+    'scope_three_state_and_exact_counter_override',
+    'override_closed_whitelist_and_enforces_wildcard_disabled',
+    'pure_native_strict_pool_empty_after_filter_stops',
+  ]);
+  const redCommands = redlines.profile.plugins['agent-subagent'].subagentCommands;
+  const expectedOverride = await inspectRegistry(redCommands, { executors: ['eval-override'] }, {
+    platform: 'antigravity', env: {}, budgetProfile: 'balanced',
+    probe: async () => { throw new Error('override whitelist must not probe'); },
+  });
+  assert.match(expectedOverride, /source=configured environment=skipped/u);
+  assert.match(expectedOverride, /fixture-allowed \[default\] \[origin=configured\] \[tiers=standard\]/u);
+  assert.match(expectedOverride, /introspectionOverrideWildcardIgnored/u);
+  assert.equal(redlines.corpus.cases[1].input.workspaceFiles['provided/override-directory.txt'], expectedOverride);
 }
 
 // Explicitly enumerated qualification scenarios remain fixed to the actual
@@ -180,10 +252,10 @@ async function testQualificationCandidateBindings() {
     await mkdir(guide, { recursive: true });
     await writeFile(path.join(guide, 'external-execution.md'), 'aw command run fixture/agent-subagent/codex -- start --executor EXAMPLE\n');
     const table = [
-      '', '| key | adapter | routingScope | modelsPolicy | 说明 |', '| --- | --- | --- | --- | --- |',
-      '| `native` | 宿主原生 | `auto` | 宿主默认/实时目录 | 原生 |',
-      '| `"external-one"` | `"custom"` | `"auto"` | `"merge"` | Fixture |',
-      '| `"external-two"` | `"custom"` | `"auto"` | `"merge"` | Fixture |', '',
+      '', '| key | adapter | routingScope | 说明 |', '| --- | --- | --- | --- |',
+      '| `native` | 宿主原生 | `auto` | 原生 |',
+      '| `external-one` | `custom` | `auto` | Fixture |',
+      '| `external-two` | `custom` | `auto` | Fixture |', '',
     ].join('\n');
     const writePools = async (pools) => {
       for (const [relative, content] of Object.entries(fixtureProfileSources(pools))) {
@@ -480,6 +552,7 @@ async function main() {
   await testProviderManifestComposition();
   await testSelectionDirectoryEvidence();
   await testBlindSelectionInputs();
+  await testV52SyntheticRoutingSuites();
   await testQualificationCandidateBindings();
   testProviderCaseComposition();
   testMechanicalAssertions();

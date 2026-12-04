@@ -1,4 +1,4 @@
-import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
+import { getCommandPackageId, hasDeclaredFragments } from '@lesliechan721/aw-plugin-core/manifest';
 import type { OperationPlan } from '../commands/operation-plan.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { FrozenDeploymentPlan } from '../platforms/contracts.js';
@@ -153,6 +153,7 @@ export type SourceActivationNode = GraphNode & {
 export type ActionNode = UnitNode | PackageNode
   | GraphNode & { readonly kind: 'marketplace-seal-batch'; readonly marketplaceKey: string; readonly memberProviderKeys: readonly ProviderKey[] }
   | GraphNode & { readonly kind: 'script-barrier'; readonly scriptKind: 'renderer' | 'preApply'; readonly providerKey: ProviderKey;
+      readonly fragmentProviderPluginIds?: readonly string[];
       readonly invalidateAllPlatformObservations: true; readonly revalidateProviders: readonly ProviderKey[] }
   | SourceActivationNode;
 export interface ActionGraph { readonly nodes: readonly ActionNode[] }
@@ -387,16 +388,22 @@ function assembleActions(graph: BoundProviderGraph | undefined,
       if (pkg.pluginId === pluginId && !pkg.portableWithdrawal && pkg.action !== 'retain'
         && (!pkg.platforms || agent !== 'generic' && pkg.platforms.includes(agent))) dependsOn.push(pkg.id);
     }
+    const fragmentProviderPluginIds = provider?.plugin && hasDeclaredFragments(provider.plugin.manifest)
+      ? unique(Object.values(provider.plugin.manifest.fragments!).map((binding) =>
+        provider.plugin!.sourceId ? `${provider.plugin!.sourceId}/${binding.plugin}` : binding.plugin))
+      : [];
     const scripts: Array<'renderer' | 'preApply'> = [];
     if (item && action !== 'keep' && !['remove', 'retire', 'cleanup-surplus'].includes(action)) {
-      if (provider?.plugin?.manifest.scripts?.artifacts?.render) scripts.push('renderer');
+      if (provider?.plugin?.manifest.scripts?.artifacts?.render || fragmentProviderPluginIds.length > 0) scripts.push('renderer');
       if (options.preApplyTargets?.some((target) => positionKey(target) === key)
         || options.operationPlans?.some((plan) => plan.actions.some((a) => a.kind === 'runPreApply'
         && a.pluginId === pluginId && a.platform === agent && a.scope === scope))) scripts.push('preApply');
     }
     for (const scriptKind of scripts) {
       const id = `${scriptKind}:${key}`;
-      nodes.push({ id, kind: 'script-barrier', scriptKind, providerKey: key, invalidateAllPlatformObservations: true,
+      nodes.push({ id, kind: 'script-barrier', scriptKind, providerKey: key,
+        ...(scriptKind === 'renderer' && fragmentProviderPluginIds.length > 0 ? { fragmentProviderPluginIds } : {}),
+        invalidateAllPlatformObservations: true,
         revalidateProviders: unique([...dependencyClosure(predecessors)]), dependsOn });
       dependsOn = [id];
     }

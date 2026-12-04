@@ -74,7 +74,8 @@ aw dev plugin capabilities --surface config --json
 - `mcpServers`：插件相对 JSON 文件，顶层为 `{ "mcpServers": { "名称": 定义 } }`。
 - `extensions`：下文的静态 Agents、Hooks、Instructions 和调用权限。
 - `artifacts`：动态 renderer 的配置、资源和 scope 权限，完整字段见[运行时](plugin-runtime.md#3-动态-renderer-与-platformcomponentplan-合同)。
-- `scripts`：声明 `artifacts.render`、`preApply`、`config.suggestions`、`helpers`、`node`、`tests` 的 Node 脚本入口。
+- `fragmentProviders`、`fragments`：跨插件文本片段提供方声明与消费方槽位绑定（要求 `aw.artifact-fragments.v1`），完整字段与运行边界见[运行时](plugin-runtime.md#36-跨插件片段提供方与渲染合同)。
+- `scripts`：声明 `artifacts.render`、`fragments.render`、`preApply`、`config.suggestions`、`helpers`、`node`、`tests` 的 Node 脚本入口。
 - `buildConfig`：保留 `cacheable`、`templates`、`fileRules`、`runtimeExports`、`buildImports`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`；资源合同见[运行时](plugin-runtime.md#1-资源声明与构建引入)。
 - `interface`：展示元数据；`config`：本文件的 Config Definition v5。
 - `command`：按来源和插件发布的共享命令包，支持静态或动态路由和按平台的运行配置快照，见[托管命令](managed-commands.md)。
@@ -95,6 +96,8 @@ aw dev plugin capabilities --surface config --json
   - `aw.plugin-recovery.v3`：插件生产内容依赖当前 `target {list,set,exclude,include}` 或 `plugin {list,show,install,remove,status,sync}` 行为时声明。调用方按[插件恢复业务数据 v3](cli.md#插件恢复业务数据-v3)读取状态与生命周期业务载荷。
   - `aw.cli-output.v2`：脚本读取统一 CLI JSON 外壳时声明。消费者按顶层 `schemaVersion: 2` 读取响应。参见[统一结果结构](cli.md#2-统一结果结构)。
   - `aw.plugin-config.v5`：使用 Config Definition v5 时声明。
+  - `aw.plugin-config-set.v1`：使用有序规范化的有限标量集合字段（`type: "set"`）时派生要求。
+  - `aw.plugin-config-set-suggestions.v1`：在 `type: "set"` 字段/属性上声明 `suggestions`，或复合对象 `suggestions.targets` 包含 `set` 属性时派生要求。
   - `aw.plugin-config-unique-by.v1`：使用对象数组唯一键声明时派生要求。
   - `aw.plugin-config-value-ref.v1`：使用本地值引用时派生要求。
   - `aw.plugin-config-cross-plugin-value-ref.v1`：使用跨插件值引用时派生要求。
@@ -102,15 +105,19 @@ aw dev plugin capabilities --surface config --json
   - `aw.plugin-config-platform-only.v1`：顶层字段要求按平台配置时派生。
   - `aw.plugin-config-platform-only.v2`：固定对象或顶层对象数组项内的标量属性声明 `platformOnly: true` 时派生，含变体属性与属性位引用覆写。
   - `aw.plugin-config-platform-only.v3`：内层固定对象数组项的标量属性声明 `platformOnly`（包括 `true` 与 `false`）时派生，含变体属性与属性位引用覆写。
+  - `aw.plugin-config-platform-only.v4`：对象属性或内层对象数组项的 `type: "set"` / 标量 `array` 属性声明 `platformOnly` 时派生，含变体属性与属性位引用覆写。
   - `aw.plugin-config-nested-object-variants.v1`：内层固定对象数组项声明 `variants` 时派生。
   - `aw.plugin-config-nested-object-suggestions.v1`：内层固定对象数组项声明复合 `suggestions` 时派生，含 `items.$ref` 覆写。
   - `aw.plugin-config-clears-on-change.v1`：标量属性或可复用定义声明关联清理时派生。
-  - `aw.plugin-config-ref-override.v1`：本地引用覆写 `platformOnly` 或 `suggestions` 时派生。
+  - `aw.plugin-config-ref-override.v1`：引用位覆写 `platformOnly` 或 `suggestions`（含对象级部分 `{ hint?, title?, description? }` 补丁）时派生。
+  - `aw.plugin-config-cross-plugin-ref.v1`：使用跨插件配置定义或摘要 `$ref`（`<pluginName>#/config/definitions/<Name>` 或 `<pluginName>#/config/presentation/summaries/<Name>`）时派生。
   - `aw.plugin-config-summary.v1`：使用配置摘要展示时派生要求。
   - `aw.plugin-config-summary.v2`：v5 的 `join` 摘要启用 `omitMissing: true` 时与 v1 一并派生。
-  - `aw.plugin-config-summary.v3`：v5 的 `fieldViews.<field>.propertyViews` 或 `join` 摘要的 `format: "count"` 与 v1（及所需 v2）一并派生。
+  - `aw.plugin-config-summary.v3`：v5 的 `fieldViews.<field>.propertyViews` 或 `join` 摘要的 `format: "count"`（可用于 `array` 与 `set`）与 v1（及所需 v2）一并派生。
+  - `aw.plugin-config-summary.v4`：v5 的 `join` 摘要使用 `format: "list"`（可用于 `set` 与标量 `array`）时派生。
   - `aw.plugin-config-array.v1`：使用数组配置字段时派生要求。
   - `aw.platform-components.v3`、`aw.platform-render-context.v3`：声明 artifacts 时派生。
+  - `aw.artifact-fragments.v1`：声明 `fragmentProviders`、`scripts.fragments.render` 或 `fragments` 跨插件文本片段绑定时派生。
   - `aw.skill-agent-placeholder.v1`：静态或构建后 Skill Markdown 引用同包 Agent 时派生；动态 renderer 生成该占位符时显式声明。详见[Skill 引用同包 Agent](#skill-agent-placeholder)。
   - `aw.installed-runtime-config.v2`：使用运行时配置读取时声明。
 - `dependencies`：同 Catalog 来源内的运行时依赖插件名称数组（仅写裸插件名，不得包含来源前缀）。依赖图必须无环，且依赖的平台支持集合必须覆盖当前插件。运行时按目标平台和已观察到的提供位置逐边绑定，同一提供者的下游依赖在该提供者范围内解析。配置或安装的影响见[依赖与部分成功](../maintainers/architecture/lifecycle.md#依赖与部分成功)。
@@ -236,19 +243,20 @@ MCP 定义必须明确 `type`：`stdio` 使用 `command`、可选 `args/env`；`
 - **有效值解析顺序（Effective Value Resolution）**：
   - 共享字段的生效配置解析顺序为 `defaults(compileSchema(P)) < common < platforms[P]`，严格按顶层键的存在性整体覆盖。
   - 顶层字段可声明 `platformOnly: true`。各平台继承其字段定义，公共配置页隐藏该字段及空分组。它与仅在平台分支声明的字段都只读取该平台的覆盖和默认值。旧 `common` 值不能满足平台必填要求。平台分支须保留基线的 `platformOnly: true`，共享命令的 `refreshKeys` 只可引用公共字段。
-  - v5 的固定对象与两层固定对象数组项都可以在标量属性上声明 `platformOnly: true`，包括变体分支和属性位 `$ref` 覆写。判别属性、`uniqueBy` 键位及数组项本身不能设为平台专属，字典值也不支持该声明。公共视图递归移除各对象当前分支的平台专属属性，写入这些属性返回 `platformOnlyProperty`。公共字段的默认值和 presets 也须符合公共视图，包括内层对象数组的元素。
+  - v5 的固定对象与两层固定对象数组项可以在标量属性、有限标量集合（`type: "set"`）或标量数组属性上声明 `platformOnly: true`，包括变体分支和属性位 `$ref` 覆写（叶级 `set`/标量数组派生 `aw.plugin-config-platform-only.v4`）。判别属性、`uniqueBy` 键位及对象数组项本身不能设为平台专属，字典值也不支持该声明。公共视图递归移除各对象当前分支的平台专属属性，写入这些属性返回 `platformOnlyProperty`。公共字段的默认值和 presets 也须符合公共视图，包括内层对象数组的元素。
   - `false`、`0`、空字符串 `""` 以及空数组 `[]` 是**实际有效值**，不能视为空或未设置。
   - 项目目录仅提供读取与 apply 的上下文，AW 不存在项目级配置持久化层（所有配置均持久化在用户 Store v6 中）。
   - 无效的高层覆盖不能降级运行；若删除或 unset 平台覆盖后暴露了无效的公共 `common` 配置，系统判定为配置无效（`invalidConfig`），**严禁用 schema 默认值静默替代**。
   - 结构损坏的 Store 必须进行整层 reset。
 
-### 3.2 定义复用与本地 `$ref`
+### 3.2 定义复用、本地与跨插件 `$ref`
 
 - `definitions`：用于复用对象或字段形状。
-- `$ref` 语法：仅允许使用指向本地定义的 JSON Pointer，格式固定为 `#/config/definitions/<Name>`。
+- 本地 `$ref` 语法：指向本地定义的 JSON Pointer，格式固定为 `#/config/definitions/<Name>`。
+- 跨插件 `$ref` 语法（要求 `aw.plugin-config-cross-plugin-ref.v1`）：仅 v5 支持，格式为 `<pluginName>#/config/definitions/<Name>`（用于字段、属性或数组项）与 `<pluginName>#/config/presentation/summaries/<Name>`（用于 `presentation.summaries` 条目）。`<pluginName>` 必须是当前插件 `dependencies` 中显式声明的同源直接依赖裸名，严禁自引用、路径形式或传递跨插件 `$ref`；仅可引用提供方顶层公共 `config.definitions` / `config.presentation.summaries`，并在 Catalog 构建时按依赖拓扑序展开为自包含 bundle manifest（同时把提供方内部本地 `valueRef`/`suggestions` 自动补齐为显式 `plugin: <provider>`）。
 - 安全命名：定义名称必须符合合法标识符规范，严格拒绝 `__proto__`、`constructor`、`prototype`。
-- 引用覆盖规则：v3/v4 允许覆盖 `title`、`description`、`default`、`required`。v5 另允许覆盖 `platformOnly`、`suggestions`；对象数组的 `items.$ref` 可替换完整的复合 `suggestions` 声明，不能只覆写 `hint`。展开后仍按所在位置校验。打包时把源码引用所需的能力固化到 `requires.aw.capabilities`，包括展开后看不到的覆写和未使用定义中的新增能力或关联清理。
-- 子属性约束：子属性可引用非敏感标量定义，但不能声明 `default`；动态 KV 子属性不能声明 `required`。
+- 引用覆盖规则：v3/v4 允许覆盖 `title`、`description`、`default`、`required`。v5 另允许覆盖 `platformOnly`、`suggestions`；对象级 `$ref`（含对象数组 `items.$ref`）除完整替换 `suggestions` 外，还支持部分补丁覆盖 `{ hint?, title?, description? }`（至少包含其一，其余键继承被引用对象的 `suggestions`）。展开后仍按所在位置校验。打包时把源码引用与被展开外部定义所需的能力一并固化到 `requires.aw.capabilities`。
+- 子属性约束：子属性可引用非敏感标量、集合（`set`）或标量数组定义，但不能声明 `default`；动态 KV 子属性不能声明 `required`。
 - 限制指标：
   - 最多声明 64 个 definitions。
   - 最多声明 256 个顶层 fields。
@@ -258,7 +266,15 @@ MCP 定义必须明确 `type`：`stdio` 使用 `command`、可选 `args/env`；`
 
 ### 3.3 支持的字段类型与约束
 
-支持以下基础类型：`string`、`number`、`boolean`、固定结构 `object`、动态 `KV object`（带 `additionalProperties`）、以及受约束的 `array`。
+支持以下基础类型：`string`、`number`、`boolean`、有限标量集合 `set`、固定结构 `object`、动态 `KV object`（带 `additionalProperties`）、以及受约束的 `array`。
+
+#### 有限标量集合（`type: "set"`）规范
+
+Config v5 支持 `type: "set"`（派生 `aw.plugin-config-set.v1`）表达无序、去重的有限标量值集合（如多选能力档位 `tiers` 或推理强度子集 `efforts`），底层 JSON 存储仍为数组：
+- `items` 可选（省略时默认为 `{ "type": "string", "validation": { "minLength": 1 } }`），限非敏感标量（`string`、`number`、`boolean`），可声明元素级 `choices`（含 `allowCustom` 与 `presets`）与 `validation`；字段自身不声明 `choices` 或 `uniqueItems`（去重由类型语义保证）。
+- `validation` 支持 `minItems` 与 `maxItems`（上限 128 项，序列化容量上限 256 KiB）。
+- **确定性规范化**：读取、保存、预设匹配、dirty 比较与 Review diff 前统一通过 `canonicalizePluginConfigValueForSchema` 去重并排序（先按 `items.choices.presets` 声明序，自定义值其后按规范类型序）；JSON 写入重复元素（如 `["high", "high"]`）在校验时直接拒绝，绝不静默丢弃。
+- **CLI 限制**：`aw plugin config set` 在 `type: "set"` 字段上拒绝 `--preset`，须通过 `--value-json`（或 `--value-stdin`）提交数组值。
 
 #### 对象类型（Object）规范
 
@@ -271,7 +287,7 @@ MCP 定义必须明确 `type`：`stdio` 使用 `command`、可选 `args/env`；`
 
 - `type: "array"` 必须给出单一 `items` schema，元素类型允许为 `string`、`number`、`boolean`、固定结构 `object` 或 `KV object`。
 - `items` 可以引用本地 definitions，展开后遵守容器边界。`items` 自身严禁声明 `default`、`required`、`sensitive`。固定结构对象元素内的属性允许声明 `required`。
-- 顶层固定对象及顶层对象数组元素可以用一个属性保存固定对象数组，例如 `defaultPool.candidates[]` 或 `executors[].models[]`。内层的 `items` 支持本地 `$ref`，必须展开为固定对象，可声明 `variants`、复合 `suggestions`；公共及变体属性限非敏感标量、标量数组和标量字典，可声明 `required`。内层数组支持 `uniqueBy`，不允许再嵌套固定对象数组。
+- 顶层固定对象及顶层对象数组元素可以用一个属性保存固定对象数组，例如 `defaultPool.candidates[]` 或 `executors[].models[]`。内层的 `items` 支持本地或跨插件 `$ref`，必须展开为固定对象，可声明 `variants`、复合 `suggestions`；公共及变体属性限非敏感标量、`set`、标量数组和标量字典，可声明 `required`。内层数组支持 `uniqueBy`，不允许再嵌套固定对象数组。
 - **数组校验与容量限制**：`validation.minItems` 与 `maxItems` 是非负整数，数组最多包含 128 项（未显式声明 max 也受此硬限制）。每个数组完整值的规范化紧凑 JSON UTF-8 编码最多为 262144 字节（256 KiB）。对象元素仍最多 32 个属性。
 - **唯一性**：`uniqueItems` 默认为 `false`；设为 `true` 时发现重复值报错，绝不静默去重。
 
@@ -288,11 +304,11 @@ MCP 定义必须明确 `type`：`stdio` 使用 `command`、可选 `args/env`；`
 
 #### 动态建议（`suggestions`）
 
-Config v5 的非敏感标量字段或固定对象的标量属性可以声明 `suggestions`，包括数组项内的属性。示例为 `"suggestions": { "provider": "executor-models", "dependsOn": ["executor"] }`。字段允许自由输入，可同时保留 `choices.allowCustom: true` 的静态预设。含 `const`、`valueRef` 或封闭预设的字段不能声明建议。
+Config v5 的非敏感标量字段、`type: "set"` 字段及固定对象的标量/`set` 属性可以声明 `suggestions`，包括数组项内的属性（`set` 建议额外派生 `aw.plugin-config-set-suggestions.v1`）。示例为 `"suggestions": { "provider": "executor-models", "dependsOn": ["executor"] }`。标量字段与 `set` 字段均须允许自由输入（可保留 `choices.allowCustom: true` / `items.choices.allowCustom: true` 的静态预设）。含 `const`、`valueRef` 或封闭预设（`choices.allowCustom: false` / `items.choices.allowCustom: false`）的字段不能声明建议。
 
 - `provider` 匹配 `^[a-z][a-z0-9-]{0,63}$`。省略 `plugin` 时由本插件的 `scripts.config.suggestions` 处理。跨插件时填写同源直接依赖的插件裸名，Catalog 会核对提供方脚本。
-- `dependsOn` 最多列出 8 个互不重复的同级非敏感属性，包括当前变体的属性。顶层标量字段省略此项或填空数组。可选 `hint` 匹配 `^[a-z0-9][a-z0-9-]{0,31}$`，用于同一提供方的不同推荐档位。
-- 顶层固定对象及两层数组的固定对象项可声明复合建议。对象须有非空 `properties` 和显式 `additionalProperties: false`，并允许自由输入。除 `provider`、`plugin`、`dependsOn`、`hint` 外，复合声明要求 `targets`，可选 `title`（1–64 个字符）和 `description`（1–256 个字符）。`targets` 包含 1–8 个不同的可编辑标量属性，可来自公共或变体分支，不能含敏感值、常量、值引用、封闭预设、分支判别属性或依赖属性。请求只含当前配置层与变体分支可用的目标；仍声明复合建议但当前分支没有可用目标时不启动建议脚本。所有目标均被公共视图剥离时，公共视图也移除该建议声明。
+- `dependsOn` 最多列出 8 个互不重复的同级非敏感标量属性，包括当前变体的属性。顶层字段省略此项或填空数组。可选 `hint` 匹配 `^[a-z0-9][a-z0-9-]{0,31}$`，用于同一提供方的不同推荐档位。
+- 顶层固定对象及两层数组的固定对象项可声明复合建议。对象须有非空 `properties` 和显式 `additionalProperties: false`，并允许自由输入。除 `provider`、`plugin`、`dependsOn`、`hint` 外，复合声明要求 `targets`，可选 `title`（1–64 个字符）和 `description`（1–256 个字符）。`targets` 包含 1–8 个不同的可编辑标量或 `set` 属性（含 `set` 时额外派生 `aw.plugin-config-set-suggestions.v1`），可来自公共或变体分支，不能含敏感值、常量、值引用、封闭预设（含 `items.choices.allowCustom: false`）、分支判别属性或依赖属性。请求只含当前配置层与变体分支可用的目标；仍声明复合建议但当前分支没有可用目标时不启动建议脚本。所有目标均被公共视图剥离时，公共视图也移除该建议声明。
 - 固定对象的标量属性可用 `clearsOnChange` 指定 1–8 个不同的同级属性。在 TUI 草稿中修改或删除该属性，会请求确认并清理这些已设置的兄弟值。目标可来自变体，不能是自身、常量或分支判别属性。可复用的标量定义可以携带此声明，直接用作顶层字段时会被拒绝。CLI 提交完整值时按原值校验。
 - 建议仅供选择，自由输入、值校验、保存和应用沿用字段 schema。脚本声明、输入输出及限额见[配置建议脚本](plugin-runtime.md#配置建议脚本)。
 
@@ -345,10 +361,10 @@ Config v5 的非敏感标量字段或固定对象的标量属性可以声明 `su
 ### 3.4 摘要展示（`presentation.summaries` 与 `presentation.fieldViews`）
 
 用于在 TUI 清单和紧凑视图中展示配置摘要：
-- `presentation.summaries.<name>` 结构：`{ kind: "join", parts: [{ path, format? }], separator, missing, omitMissing? }`。
+- `presentation.summaries.<name>` 结构：`{ kind: "join", parts: [{ path, format? }], separator, missing, omitMissing? }`，或在 v5 中通过跨插件引用 `{ "$ref": "<pluginName>#/config/presentation/summaries/<Name>" }` 复用直接依赖的摘要定义（构建期展开）。
 - 字段关联：固定对象字段使用 `fieldViews.<field>.summary` 关联本地摘要；固定对象数组元素使用 `fieldViews.<field>.itemSummary` 关联元素摘要。Config v5 可另用 `fieldViews.<field>.propertyViews.<property>.itemSummary` 指向内层固定对象数组项的本地摘要，最多 32 个属性视图，可单独声明或与所属字段的 `summary`/`itemSummary` 共存。该属性必须展开为固定对象数组（含变体分支中的属性），摘要路径针对其元素校验。
 - `path`：已声明属性的单个 JSON Pointer token，支持 `~0` 和 `~1` 转义，不遍历原型、其他字段或外部引用。
-- `format`：默认为 `raw`；可选 `choiceTitle`（优先显示预设 title，无匹配显示原标量值），两者均要求路径指向已声明的非敏感标量属性。Config v5 还支持 `count`（仅对应非敏感数组属性，显示 `N 项`，包括 `0 项`）；可对公共属性或变体分支属性计数。
+- `format`：默认为 `raw`；可选 `choiceTitle`（优先显示预设 title，无匹配显示原标量值），两者均要求路径指向已声明的非敏感标量属性。Config v5 还支持 `count`（对应非敏感 `array` 或 `set` 属性，显示 `N 项`，包括 `0 项`，派生 `aw.plugin-config-summary.v3`）与 `list`（对应非敏感 `set` 或标量 `array` 属性，按规范序以 `, ` 拼接元素文本，空集合显示 `空` 且不因 `omitMissing` 省略，派生 `aw.plugin-config-summary.v4`）；均可用于公共属性或变体分支属性。
 - **空标量与缺失处理**：可选属性缺失时显示 `missing`；空字符串 `""`、`0` 与 `false` 保留明确文本显示；必填属性缺失或属性值无效时统一显示“需修正”。
 - Config v5 可设 `omitMissing: true`，拼接时跳过缺失或公共视图已隐藏的部分。全部缺失时只显示一次 `missing`。
 - **适用边界**：摘要不适用于 KV 字典对象或敏感字段。过长或未选中的属性将使 `ValuePresentation.complete` 标记为 `false`，界面回退至完整读取入口。

@@ -15,8 +15,10 @@ import {
 import {
   assertCatalogVersion,
   assertPluginConfigSuggestionProviders,
+  assertPluginFragmentBindings,
   assertStrictSemVer,
   compareStrictSemVer,
+  extractExternalConfigDefinitionSource,
   parseStrictSemVer,
   MARKETPLACE_SOURCE_PATH,
   SOURCE_MANIFEST_PATH,
@@ -50,6 +52,7 @@ import type {
   CatalogChannel,
   CatalogManifestV7,
   CatalogManifestV7Entry,
+  ExternalConfigDefinitionSource,
   MarketplaceSourceMeta,
   MarketplaceManifest,
   PlatformTarget,
@@ -369,7 +372,14 @@ export async function readCatalogWorkspace(
   const metadata = await readMarketplaceSourceMeta(root);
   const pluginsRoot = await assertDirectoryWithoutSymlinks(path.join(root, 'plugins'), 'Catalog Workspace plugins directory');
   if (!isInside(root, pluginsRoot)) throw new Error('Catalog Workspace plugins directory resolves outside the workspace.');
-  const plugins: PluginMeta[] = [];
+  interface RawWorkspacePluginEntry {
+    entryName: string;
+    pluginRoot: string;
+    manifestPath: string;
+    rawDependencies: string[];
+  }
+  const rawEntries: RawWorkspacePluginEntry[] = [];
+  const externalConfigSources: Record<string, ExternalConfigDefinitionSource> = {};
   for (const entry of (await fs.readdir(pluginsRoot, { withFileTypes: true })).sort((left, right) => left.name.localeCompare(right.name))) {
     if (entry.name === path.basename(metadataPath) || !entry.isDirectory()) {
       if (entry.isSymbolicLink()) throw new Error(`Catalog Workspace plugin source must not be a symbolic link: ${entry.name}`);
@@ -383,14 +393,49 @@ export async function readCatalogWorkspace(
     const manifestDir = path.join(pluginRoot, path.dirname(SOURCE_MANIFEST_PATH));
     const manifestPath = path.join(pluginRoot, SOURCE_MANIFEST_PATH);
     await assertDirectoryWithoutSymlinks(manifestDir, 'Plugin manifest directory');
-    await readRegularJson(manifestPath, 'Plugin manifest');
+    const rawManifest = await readRegularJson(manifestPath, 'Plugin manifest');
     if (!isInside(root, await fs.realpath(manifestPath))) throw new Error(`Plugin manifest resolves outside the Catalog Workspace: ${manifestPath}`);
-    const plugin = await readPluginManifest(pluginRoot, { mode: 'source', reservedImports: options.reservedImports });
-    if (plugin.manifest.name !== entry.name) {
-      throw new Error(`Plugin directory name ${JSON.stringify(entry.name)} must match manifest name ${JSON.stringify(plugin.manifest.name)}.`);
+    const rawRecord = typeof rawManifest === 'object' && rawManifest !== null && !Array.isArray(rawManifest)
+      ? rawManifest as Record<string, unknown>
+      : undefined;
+    const rawName = typeof rawRecord?.name === 'string' ? rawRecord.name : entry.name;
+    const configSource = extractExternalConfigDefinitionSource(rawName, rawManifest);
+    if (configSource) externalConfigSources[rawName] = configSource;
+    const rawDependencies = Array.isArray(rawRecord?.dependencies)
+      ? rawRecord.dependencies.filter((dep): dep is string => typeof dep === 'string')
+      : [];
+    rawEntries.push({ entryName: entry.name, pluginRoot, manifestPath, rawDependencies });
+  }
+  // Validate dependencies before dependents so provider errors surface before consumer cross-plugin $ref errors.
+  const entryByName = new Map(rawEntries.map((entry) => [entry.entryName, entry]));
+  const orderedEntries: RawWorkspacePluginEntry[] = [];
+  const visitingEntries = new Set<string>();
+  const visitedEntries = new Set<string>();
+  const visitRawEntry = (entry: RawWorkspacePluginEntry): void => {
+    if (visitedEntries.has(entry.entryName) || visitingEntries.has(entry.entryName)) return;
+    visitingEntries.add(entry.entryName);
+    for (const depName of [...entry.rawDependencies].sort()) {
+      const dep = entryByName.get(depName);
+      if (dep) visitRawEntry(dep);
+    }
+    visitingEntries.delete(entry.entryName);
+    visitedEntries.add(entry.entryName);
+    orderedEntries.push(entry);
+  };
+  for (const entry of rawEntries) visitRawEntry(entry);
+  const plugins: PluginMeta[] = [];
+  for (const entry of orderedEntries) {
+    const plugin = await readPluginManifest(entry.pluginRoot, {
+      mode: 'source',
+      reservedImports: options.reservedImports,
+      externalConfigSources,
+    });
+    if (plugin.manifest.name !== entry.entryName) {
+      throw new Error(`Plugin directory name ${JSON.stringify(entry.entryName)} must match manifest name ${JSON.stringify(plugin.manifest.name)}.`);
     }
     plugins.push(plugin);
   }
+  plugins.sort((left, right) => left.manifest.name.localeCompare(right.manifest.name));
   return {
     workspaceRoot: root,
     markerPath: marker.markerPath,
@@ -527,6 +572,7 @@ async function assertSourceConfigReferences(plugins: readonly PluginMeta[]): Pro
       definition: plugin.manifest.config!, dependencies: plugin.manifest.dependencies ?? [],
     }]));
   for (const plugin of plugins) {
+    assertPluginFragmentBindings(plugin.manifest, plugins);
     if (plugin.manifest.config === undefined) continue;
     const raw = await readRegularJson(plugin.manifestPath, 'Plugin manifest') as { config?: unknown };
     assertPluginConfigSuggestionProviders(plugin.manifest, plugins, raw.config);

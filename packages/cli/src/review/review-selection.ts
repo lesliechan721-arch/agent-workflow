@@ -195,6 +195,7 @@ async function resolveTarget(options: {
     const owners = options.workspace.plugins.filter((plugin) => [
       ...(plugin.manifest.artifacts?.sourceDirs ?? []),
       ...(plugin.manifest.scripts?.artifacts?.render ? [plugin.manifest.scripts.artifacts.render.path] : []),
+      ...(plugin.manifest.scripts?.fragments?.render ? [plugin.manifest.scripts.fragments.render.path] : []),
     ].some((entry) => path.resolve(plugin.rootDir, stripDotSlash(entry)) === options.candidate))
     if (owners.length === 1) {
       if (options.skills.length > 1) throw new ReviewSelectionError('sourceSkillAmbiguous', 'Select one dynamic Skill for this source path.')
@@ -338,6 +339,8 @@ function profileSources(options: {
     sources.add(plugin.manifestPath)
     const build = plugin.manifest.scripts?.node?.build?.path
     if (build) sources.add(path.join(plugin.rootDir, stripDotSlash(build)))
+    const fragmentsRender = plugin.manifest.scripts?.fragments?.render?.path
+    if (fragmentsRender) sources.add(path.join(plugin.rootDir, stripDotSlash(fragmentsRender)))
     for (const entry of plugin.manifest.buildConfig?.buildImports ?? []) {
       const source = runtimeExportSource(options.workspace, entry.plugin, entry.export)
       if (source) sources.add(source)
@@ -385,6 +388,17 @@ function buildProfile(options: {
   const configKeys = new Map<string, Set<string>>()
   for (const plugin of options.plugins ?? [...new Set(options.skills.map((skill) => skill.plugin))]) {
     const keys = new Set(plugin.manifest.artifacts?.configKeys ?? [])
+    for (const binding of Object.values(plugin.manifest.fragments ?? {})) {
+      for (const key of binding.configKeys ?? []) keys.add(key)
+      const provider = options.workspace.plugins.find((entry) => entry.manifest.name === binding.plugin)
+      const providerKeys = provider?.manifest.fragmentProviders?.[binding.provider]?.providerConfigKeys ?? []
+      if (provider && providerKeys.length > 0) {
+        for (const scope of getProfileRenderScopes(options.platform, options.scope)) {
+          const providerScopeKey = `${provider.manifest.name}\0${scope}`
+          configKeys.set(providerScopeKey, new Set([...configKeys.get(providerScopeKey) ?? [], ...providerKeys]))
+        }
+      }
+    }
     const command = plugin.manifest.command
     if (command && command.platforms.some((platform) => platform === options.platform)) {
       const sharedKeys = new Set(configKeys.get(`${plugin.manifest.name}\0user`))

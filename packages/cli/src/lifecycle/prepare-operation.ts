@@ -4,7 +4,7 @@ import { deriveCandidateBindings, freezeBoundProviderGraph, hasInheritableSkills
 import { hasProjectSupplementRenderer, platformPlacementPolicy } from './platform-policy.js';
 import { evaluateObservedStatus } from './status-evaluator.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
-import { resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
+import { hasConfigDrivenRendering, resolveInvocationPolicy } from '@lesliechan721/aw-plugin-core/manifest';
 import { selectPlatformInvocationPolicy } from '../generators/permissions.js';
 import type { PlatformName, Scope } from '../types.js';
 import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
@@ -728,7 +728,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     const nativeJobs = jobs.filter(({ groupTargets }) => !groupTargets.includes('generic'));
     const sharesPlatform = new Set(nativeJobs.map(({ groupTargets }) => groupTargets[0])).size < nativeJobs.length;
     const opaquePreparation = preparedPlacements.some(({ plugin }) =>
-      plugin.manifest.scripts?.artifacts?.render || plugin.manifest.command?.mode === 'dynamic');
+      hasConfigDrivenRendering(plugin.manifest) || plugin.manifest.command?.mode === 'dynamic');
     if (batch && sharesPlatform && opaquePreparation) {
       // All ordinary evidence is captured before any renderer may invalidate
       // the live windows. The actual shared session still builds User before

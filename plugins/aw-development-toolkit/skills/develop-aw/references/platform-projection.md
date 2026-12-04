@@ -10,6 +10,7 @@
 | 平台文件集合不同 | fileRules include/exclude；核对最终引用闭包 |
 | 同一角色、指令或 Hook 的平台字段差异 | 对应 agentOverrides；数组整体替换，null 明确不提供 |
 | Skill 需要调用同包 Agent | 用受控占位符绑定实际调用名（见下）；动态 renderer 也可用 agentNaming |
+| 复用同源上游按配置/平台生成的文本块 | 声明 `fragments`（`aw.artifact-fragments.v1`）并在正文使用双花括号包裹的 `aw.fragment:<slot>`，纯静态消费方无需自带 JS renderer |
 | 配置或平台能力决定类别、名称、数量 | renderer 返回完整组件集合，采用 Artifact renderer（references/aw-artifact-renderer.md） |
 | Skill 需要稳定脚本或权限入口 | 托管命令（references/managed-commands.md）；正文和权限按同一份共享路由表校验 |
 
@@ -29,7 +30,9 @@ PlatformCapabilitiesV3 用 `kinds[*].status`、`kinds[*].delivery` 和 `features
 
 核对安装态时，从公开原生命令/API 取得对应状态；本地配置只补充显式条目、scope、归属和内容，不能覆盖原生结果。共享包的当前项目 enabled 不证明独立项目安装；查询未提供的事实保留 unknown。字段和观察副作用通过 aw plugin status --json 查看原生事实与 configuration 补充；显式 --observe-native 可启动原生观察服务并加载插件代码。
 
-Config v5 先按平台替换原始 definitions/fields，再展开引用，值按 defaults < common < platforms[P] 解析；项目 scope 不新增配置存储层。平台专属顶层字段及固定对象数组内的平台专属标量属性不进入 common 视图；对象仍整体覆盖，不按子属性深合并。新增内层 variants、suggestions 或 propertyViews 时先用 组件与配置（`references/plugin-components.md`）核对能力与公共/平台视图。
+Config v5 先按平台替换原始 definitions/fields，再展开引用（跨插件 `$ref` 已在构建期展开），值按 defaults < common < platforms[P] 解析；项目 scope 不新增配置存储层。平台专属顶层字段及固定对象数组内的平台专属标量、`set` 或标量数组属性不进入 common 视图；对象仍整体覆盖，不按子属性深合并。新增 `type: "set"`、内层 variants、suggestions、propertyViews 或 `fragments` 时先用 组件与配置（`references/plugin-components.md`）核对能力与公共/平台视图。
+
+纯静态或动态插件声明 `fragments` 时，仅允许在 Skill Markdown 正文（禁止 `SKILL.md` YAML frontmatter 及 `name`）和 `InstructionContent.content` 中使用双花括号包裹的 `aw.fragment:<slot>`；未声明槽位、残缺语法或提供方缺失均 fail-closed 拒绝，绝不发布残留占位符。讲解语法时同样分开写标识和双花括号。
 
 ## 同包 Agent 的实际调用名
 

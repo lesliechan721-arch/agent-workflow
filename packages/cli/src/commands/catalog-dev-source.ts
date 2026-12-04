@@ -442,6 +442,7 @@ export async function preflightCatalogDevSourceActivation(options: {
     sourcePrimary: intendedSource.primary,
     mode: 'generation',
     candidateManifest: probe.manifest,
+    ...(probe.fragmentSnapshot ? { candidateFragmentSnapshot: probe.fragmentSnapshot } : {}),
   });
   impacts.push(generationImpact);
   const active = (await readCatalogGenerationState(options.env)).sources[sourceId]?.active ?? null;

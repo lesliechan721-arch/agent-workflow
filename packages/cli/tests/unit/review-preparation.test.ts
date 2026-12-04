@@ -857,4 +857,84 @@ describe('Review preparation', () => {
     const parentEntries = await fs.readdir(path.dirname(output))
     expect(parentEntries.some((entry) => entry.startsWith('.aw-review-renderer-failure-'))).toBe(false)
   })
+
+  it('prepares and runs bound fragment providers from their distributed bundle root rather than raw workspace source', async () => {
+    const fixture = await createWorkspace('aw-review-fragment-bundle-')
+    const providerRoot = path.join(fixture.root, 'plugins', 'frag-prov')
+    const consumerRoot = path.join(fixture.root, 'plugins', 'frag-cons')
+    await fs.outputJson(path.join(providerRoot, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      name: 'frag-prov',
+      version: '1.0.0',
+      description: 'Fragment provider with source-only definitions',
+      platforms: ['generic'],
+      marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      config: {
+        schemaVersion: 5,
+        definitions: {
+          sharedLabel: { type: 'string', title: 'Label' },
+        },
+        fields: {
+          label: { $ref: '#/config/definitions/sharedLabel', default: 'hi' },
+        },
+      },
+      fragmentProviders: {
+        banner: {},
+      },
+      scripts: {
+        fragments: {
+          render: { runner: 'node', path: './scripts/render-fragments.mjs' },
+        },
+      },
+      requires: { aw: { capabilities: ['aw.plugin-config.v5', 'aw.artifact-fragments.v1'] } },
+    })
+    await fs.outputFile(
+      path.join(providerRoot, 'scripts', 'render-fragments.mjs'),
+      `import fs from 'node:fs/promises';
+import path from 'node:path';
+const chunks = [];
+for await (const c of process.stdin) chunks.push(c);
+const req = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+const manifest = JSON.parse(await fs.readFile(path.join(process.env.AW_PLUGIN_ROOT, '.agents-plugin', 'plugin.json'), 'utf8'));
+const mode = manifest.config?.definitions ? 'SOURCE-MANIFEST' : 'BUNDLE-MANIFEST';
+const fragments = Object.fromEntries(req.requests.map((r) => [r.id, { text: mode }]));
+process.stdout.write(JSON.stringify({ schemaVersion: 1, fragments }));
+`,
+    )
+    await fs.outputJson(path.join(consumerRoot, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      name: 'frag-cons',
+      version: '1.0.0',
+      description: 'Fragment consumer',
+      platforms: ['generic'],
+      dependencies: ['frag-prov'],
+      skills: './skills',
+      marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      fragments: {
+        top: { plugin: 'frag-prov', provider: 'banner' },
+      },
+      requires: { aw: { capabilities: ['aw.artifact-fragments.v1'] } },
+    })
+    await fs.outputFile(path.join(providerRoot, 'README.md'), '# Frag Prov\n\nProvider docs.\n')
+    await fs.outputFile(path.join(consumerRoot, 'README.md'), '# Frag Cons\n\nConsumer docs.\n')
+    await fs.outputFile(path.join(consumerRoot, 'skills', 'demo', 'README.md'), '# Demo\n\nDemo skill docs.\n')
+    await fs.outputFile(
+      path.join(consumerRoot, 'skills', 'demo', 'SKILL.md'),
+      '---\nname: demo\ndescription: Fragment review bundle test.\n---\n\n# Demo\n\n{{aw.fragment:top}}\n',
+    )
+    const output = path.join(fixture.root, '_review-output', 'fragment-bundle')
+    const result = await prepareReviewTarget({
+      cwd: fixture.root,
+      target: consumerRoot,
+      skills: ['demo'],
+      platform: 'generic',
+      scope: 'user',
+      out: output,
+      env: fixture.env,
+    })
+    expect(result.exitCode, JSON.stringify(result.receipt)).toBe(0)
+    const skillText = await fs.readFile(path.join(output, 'skills', 'demo', 'SKILL.md'), 'utf8')
+    expect(skillText).toContain('BUNDLE-MANIFEST')
+    expect(skillText).not.toContain('SOURCE-MANIFEST')
+  })
 })

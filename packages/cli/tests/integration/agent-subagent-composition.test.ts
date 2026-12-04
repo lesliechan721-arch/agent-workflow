@@ -5,6 +5,8 @@ import fs from 'fs-extra';
 import { expect, it } from 'vitest';
 
 import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
+import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
+import { readPluginManifest } from '../../src/utils/manifest.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { createCodexNativeTestRuntime } from '../helpers/write-command-fixture.js';
@@ -81,7 +83,14 @@ it('installs the four routing plugins without initialization, uses their shared 
     expect(packages).toHaveLength(1);
     const [, packageRoot] = packages[0]!;
     if (plugin !== 'dev-workflow') expect(await fs.readdir(path.join(packageRoot, 'skills'))).toEqual(skills);
-    for (const skill of skills) expect(await fs.pathExists(path.join(packageRoot, 'skills', skill, 'SKILL.md'))).toBe(true);
+    for (const skill of skills) {
+      const skillText = await fs.readFile(path.join(packageRoot, 'skills', skill, 'SKILL.md'), 'utf8');
+      expect(skillText).not.toContain('{{aw.fragment:');
+    }
+    if (plugin === 'dev-workflow') {
+      const adversarial = await fs.readFile(path.join(packageRoot, 'skills', 'dev-review', 'references', 'adversarial-interrogate.md'), 'utf8');
+      expect(adversarial).not.toContain('{{aw.fragment:');
+    }
   }
   const commandList = await run<{ packages: Array<{ selector: string; availability: string }> }>(['command', 'list']);
   expect(commandList.packages).toEqual([expect.objectContaining({ selector: guide, availability: 'ready' })]);
@@ -89,11 +98,11 @@ it('installs the four routing plugins without initialization, uses their shared 
   // A static override makes this a deterministic test of the actual provider
   // and its protocol, while never invoking a model or probing a real backend.
   const pools = [
-    [guide, 'defaultPool', 'balanced'],
+    [guide, 'defaultPool', 'standard'],
     [explorer, 'explorePool', 'fast'],
-    [advisor, 'advisorPool', 'strong'],
+    [advisor, 'advisorPool', 'frontier'],
     [workflow, 'arenaPool', 'strong'],
-    [workflow, 'arenaJudgePool', 'deep'],
+    [workflow, 'arenaJudgePool', 'frontier'],
     [workflow, 'reviewPool', 'strong'],
   ] as const;
   const registry = [...pools.map(([, field]) => field), 'historical-fixture'].map((field) => ({
@@ -102,10 +111,10 @@ it('installs the four routing plugins without initialization, uses their shared 
   }));
   await run(set(guide, 'subagentCommands', registry));
   const external = (field: string) => ({
-    executor: `external-${field.toLowerCase()}`, model: 'fixture-model', reasoningEffort: 'high',
+    executor: `external-${field.toLowerCase()}`, model: 'fixture-model', efforts: ['high'],
   });
   const native = { executor: 'native' };
-  const nativeOverride = { ...native, model: 'host-model', reasoningEffort: 'medium' };
+  const nativeOverride = { ...native, model: 'host-model', efforts: ['medium'] };
   const get = (pluginId: string, field: string, platform?: string) => run([
     ...config, 'get', pluginId, field, '--context', 'user', ...(platform ? ['--platform', platform] : []),
   ]);
@@ -120,13 +129,13 @@ it('installs the four routing plugins without initialization, uses their shared 
       fields: [expect.objectContaining({ key: field, effectiveValue: pool, sourceLayer: 'common' })],
     });
     // The actual Guide suggestions provider serves the nested array item
-    // query and the selected stored row's scalar query across plugin boundaries.
+    // query, scalar model query, and set efforts query across plugin boundaries.
     const object = await run([...config, 'suggestions', pluginId, `${field}.candidates`, '--platform', 'codex', '--dep', `executor=${selected.executor}`]);
     expect(object).toMatchObject({
       kind: 'object', provider: 'executor-model-profile', providerPluginId: guide, status: 'ok',
       items: expect.arrayContaining([expect.objectContaining({
         set: { model: 'fixture-model' }, children: expect.objectContaining({ items: expect.arrayContaining([expect.objectContaining({
-          set: { reasoningEffort: 'high' }, recommendedHints: expect.arrayContaining([hint]), recommended: true,
+          set: { efforts: ['high'] }, recommendedHints: expect.arrayContaining([hint]), recommended: true,
         })]) }),
       })]),
     });
@@ -135,7 +144,27 @@ it('installs the four routing plugins without initialization, uses their shared 
       kind: 'scalar', provider: 'executor-models', providerPluginId: guide, status: 'ok',
       items: [expect.objectContaining({ value: 'fixture-model', source: 'configured' })],
     });
+    const effortSet = await run([...config, 'suggestions', pluginId, `${field}.candidates.0.efforts`, '--platform', 'codex']);
+    expect(effortSet).toMatchObject({
+      kind: 'set', provider: 'executor-efforts', providerPluginId: guide, status: 'ok',
+      items: [expect.objectContaining({ value: 'high', source: 'configured' })],
+    });
   }
+  // Applying explorePool rematerializes explore-facts via cross-plugin fragments,
+  // whereas updating agent-subagent.budgetProfile does not cascade to downstream plugins.
+  const [, exploreRoot] = [...runtime.packageRoots].find(([id]) => id.startsWith('agent-explore@'))!;
+  const exploreSkillPath = path.join(exploreRoot, 'skills', 'explore-facts', 'SKILL.md');
+  await run([...config, 'apply', explorer, '--context', 'user', '--platform', 'codex', '--yes']);
+  const materializedExplore = await fs.readFile(exploreSkillPath, 'utf8');
+  expect(materializedExplore).toContain('`external-explorepool`');
+  expect(materializedExplore).toContain('`fixture-model`');
+  expect(materializedExplore).not.toContain('{{aw.fragment:');
+  const budgetApply = await run<{ apply?: { state?: string; nodeResults?: Array<{ pluginId: string }> } }>([
+    ...set(guide, 'budgetProfile', 'economy', 'codex'), '--apply', '--yes',
+  ]);
+  expect(budgetApply.apply?.state).toBe('succeeded');
+  expect(budgetApply.apply?.nodeResults?.map((node) => node.pluginId)).toEqual([guide]);
+  expect(await fs.readFile(exploreSkillPath, 'utf8')).toBe(materializedExplore);
   // The common layer exposes the same provider for external rows, while a
   // native row has no editable targets until the platform is specified.
   const commonExternal = await run([...config, 'suggestions', advisor, 'advisorPool.candidates.0']);
@@ -193,4 +222,35 @@ it('installs the four routing plugins without initialization, uses their shared 
   expect(historical).toMatchObject({
     fields: [expect.objectContaining({ key: 'advisorPool', storedValue: historicalSelection })],
   });
+
+  // Upgrading agent-subagent's fragment renderer must be surfaced as outdated on
+  // Codex native shared payload by read-only `plugin status`, then refreshed by `sync`.
+  const fragRendererPath = path.join(catalog, 'plugins', 'agent-subagent', 'scripts', 'render-fragments.mjs');
+  const marker = '<!-- codex-fragment-upgrade-marker -->';
+  const origRenderer = await fs.readFile(fragRendererPath, 'utf8');
+  await fs.writeFile(
+    fragRendererPath,
+    origRenderer.replace('fragments[item.id] = { text };', `fragments[item.id] = { text: text + "\\n\\n${marker}" };`),
+  );
+  const upgradedEntry = await createCatalogManifestV7Entry(
+    await readPluginManifest(path.join(catalog, 'plugins', 'agent-subagent'), { mode: 'bundle' }),
+    path.join(catalog, 'plugins', 'agent-subagent'),
+  );
+  await fs.outputJson(path.join(catalog, 'catalog-manifest.json'), {
+    ...manifest,
+    catalogVersion: '0.1.0-beta.99',
+    entries: entries.map((entry: { name: string }) => (entry.name === 'agent-subagent' ? upgradedEntry : entry)),
+  });
+  await run(['source', 'sync', 'staged', '--yes']);
+  const statusAfterUpgrade = await run<{
+    inventory: Array<{ pluginId: string; targetResults: Array<{ target: string; own?: { alignment?: { inputMatch?: string } } }> }>;
+  }>(['plugin', 'status', '--context', 'user']);
+  const exploreStatus = statusAfterUpgrade.inventory
+    .find((item) => item.pluginId === explorer)
+    ?.targetResults.find((item) => item.target === 'codex');
+  expect(exploreStatus?.own?.alignment?.inputMatch).toBe('outdated');
+  await run(['plugin', 'sync', explorer, '--context', 'user', '--target', 'codex', '--yes']);
+  const updatedExplorePackages = [...runtime.packageRoots].filter(([id]) => id.startsWith('agent-explore@'));
+  expect(updatedExplorePackages).toHaveLength(1);
+  expect(await fs.readFile(path.join(updatedExplorePackages[0]![1], 'skills', 'explore-facts', 'SKILL.md'), 'utf8')).toContain(marker);
 }, 180_000);

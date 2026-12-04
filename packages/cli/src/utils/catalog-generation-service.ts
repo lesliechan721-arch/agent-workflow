@@ -52,6 +52,8 @@ import {
   calculateCatalogSourceImpactDigest,
   catalogSourceImpactRequiresConfirmation,
   inspectCatalogSourceImpact,
+  readCatalogFragmentGraphSnapshot,
+  type CatalogFragmentGraphSnapshot,
 } from './catalog-source-impact.js';
 
 export interface CatalogGenerationProviderSet {
@@ -78,6 +80,7 @@ export interface CatalogGenerationProbeResult {
   sourceId: string;
   candidate: CatalogGenerationCandidateEvidence;
   manifest: CatalogManifestV7;
+  fragmentSnapshot?: CatalogFragmentGraphSnapshot;
 }
 
 export type CatalogGenerationFreshnessState =
@@ -581,7 +584,9 @@ async function inspectActivationImpact(options: {
   env: NodeJS.ProcessEnv;
   mode: 'generation' | 'identityChange';
   candidateManifest: CatalogManifestV7;
+  candidateSnapshotRoot?: string;
   currentManifest?: CatalogManifestV7 | null;
+  currentSnapshotRoot?: string;
   runtime?: CatalogGenerationServiceRuntime;
 }): Promise<CatalogSourceImpact> {
   const inspect = options.runtime?.inspectSourceImpact ?? inspectCatalogSourceImpact;
@@ -592,7 +597,13 @@ async function inspectActivationImpact(options: {
     sourcePrimary: options.source.primary,
     mode: options.mode,
     ...(options.mode === 'generation'
-      ? { candidateManifest: options.candidateManifest, currentManifest: options.currentManifest } : {}),
+      ? {
+          candidateManifest: options.candidateManifest,
+          ...(options.candidateSnapshotRoot ? { candidateSnapshotRoot: options.candidateSnapshotRoot } : {}),
+          currentManifest: options.currentManifest,
+          ...(options.currentSnapshotRoot ? { currentSnapshotRoot: options.currentSnapshotRoot } : {}),
+        }
+      : {}),
   }));
 }
 
@@ -689,10 +700,15 @@ export async function probeCatalogSourceGeneration(options: {
   let resolved: ResolvedCandidate | undefined;
   try {
     resolved = await resolveCandidate({ ...options, env });
+    const fragmentSnapshot = await readCatalogFragmentGraphSnapshot(
+      resolved.resolution.rootDir,
+      resolved.resolution.manifest,
+    ).catch(() => undefined);
     return {
       sourceId: options.sourceId,
       candidate: resolved.candidate,
       manifest: resolved.resolution.manifest,
+      ...(fragmentSnapshot ? { fragmentSnapshot } : {}),
     };
   } finally {
     if (resolved) await resolved.resolution.cleanup().catch(() => warnCleanupFailure(options.sourceId));
@@ -1114,6 +1130,7 @@ export async function recoverCatalogGenerationStateAndActivate(options: {
       sourcePrimary: resolved.source.primary,
       mode: 'generation',
       candidateManifest: resolved.resolution.manifest,
+      candidateSnapshotRoot: resolved.resolution.rootDir,
     });
     assertExpectedImpact({
       sourceId: options.sourceId,
@@ -1159,6 +1176,7 @@ export async function recoverCatalogGenerationStateAndActivate(options: {
           env,
           mode: 'generation',
           candidateManifest: resolved!.resolution.manifest,
+          candidateSnapshotRoot: resolved!.resolution.rootDir,
           runtime: options.runtime,
         });
         assertExpectedImpact({
@@ -1404,6 +1422,7 @@ export async function replaceDamagedCatalogSourceGeneration(options: {
       sourcePrimary: resolved.source.primary,
       mode: 'generation',
       candidateManifest: resolved.resolution.manifest,
+      candidateSnapshotRoot: resolved.resolution.rootDir,
     });
     assertExpectedImpact({
       sourceId: options.sourceId,
@@ -1457,6 +1476,7 @@ export async function replaceDamagedCatalogSourceGeneration(options: {
                 env,
                 mode: 'generation',
                 candidateManifest: resolved!.resolution.manifest,
+                candidateSnapshotRoot: resolved!.resolution.rootDir,
                 runtime: options.runtime,
               });
               assertExpectedImpact({
@@ -1636,7 +1656,10 @@ async function checkCatalogSourceGeneration(options: CheckCatalogSourceOptions,
     const impact = await inspectActivationImpact({
       sourceId: options.sourceId, source: resolved.source, cwd: options.cwd ?? process.cwd(), env,
       mode: 'generation', candidateManifest: resolved.resolution.manifest,
-      currentManifest: reviewedStore === null ? null : reviewedStore?.manifest, runtime: options.runtime,
+      candidateSnapshotRoot: resolved.resolution.rootDir,
+      currentManifest: reviewedStore === null ? null : reviewedStore?.manifest,
+      currentSnapshotRoot: reviewedStore?.snapshotRoot,
+      runtime: options.runtime,
     });
     await assertCurrentSource({ ...options, env, candidate: resolved.candidate });
     return {

@@ -40,7 +40,7 @@ export type ConfigResumeRoute =
       pluginId: string;
       layer: ConfigRouteLayer;
       fieldKey: string;
-      editor: 'boolean' | 'number' | 'string' | 'object' | 'array';
+      editor: 'boolean' | 'number' | 'string' | 'object' | 'array' | 'set';
       mode?: 'choices' | 'custom' | 'suggestions';
       suggestionParent?: string;
     })
@@ -134,7 +134,7 @@ export type TuiRoute =
       pluginId: string;
       layer: ConfigRouteLayer;
       fieldKey: string;
-      editor: 'boolean' | 'number' | 'string' | 'object' | 'array';
+      editor: 'boolean' | 'number' | 'string' | 'object' | 'array' | 'set';
       mode?: 'choices' | 'custom' | 'suggestions';
       suggestionParent?: string;
     })

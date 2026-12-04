@@ -10,8 +10,8 @@ Antigravity 外部适配器使用 PATH 中的 `agy --input-format stream-json --
 
 `builtin.mjs` 通过 `agy models` 获取真实模型目录，不注入硬编码顶层 `supportedEfforts`。已编码强度后缀的变体模型与专用 `orchestrator` 模型均输出显式 `efforts: []`（`effortSupport: "none"`）并保留 `displayName`：
 
-- 调度期 `inspect` 文本标注 `[efforts=none]`（JSON 输出 `effortSupport: "none"`），提示调用方勿传 `--reasoning-effort`；
-- 配置期 `config-suggestions.mjs` 按模型家族将变体聚合为 2 级复合选型（选中后原子 `set: { model: "<完整ID>" }` 并 `unset: ["reasoningEffort"]`），孤立项与 `orchestrator` 作为 1 步叶项；标量 `executor-efforts` 返回 `status: "not-applicable"`。
+- 调度期 `inspect` 通过共享 `groupAntigravityFamilies` 将多变体模型家族聚合为 `<base>-* [family] [variants=...] [tier_variants=...]`，默认过滤 `gemini-pro-orchestrator*`，孤立项标注 `[efforts=none]`（JSON 输出 `effortSupport: "none"`），提示调用方解析精确变体 ID 并省略 `--reasoning-effort`；
+- 配置期 `config-suggestions.mjs` 按模型家族将变体聚合为 2 级复合选型：首子项“整个家族（按需自适应）”原子 `set: { model: "<base>-*", efforts: [...] }`，其余固定变体子项原子 `set: { model: "<完整ID>" }` 并 `unset: ["efforts"]`；集合型 `executor-efforts` 在 `model` 为家族通配 `<base>-*` 时返回变体强度集合，未选家族通配时返回 `status: "not-applicable"`。
 
 ## 通信、启动版本检查与精确权限
 

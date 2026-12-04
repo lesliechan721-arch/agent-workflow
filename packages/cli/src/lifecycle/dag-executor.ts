@@ -162,8 +162,15 @@ export async function executeJointInstall(options: {
       if (node.scriptKind !== 'renderer') continue;
       const unit = reviewed.nodes.get(`provider:${node.providerKey}`);
       if (unit?.kind !== 'unit-mutation') continue;
+      const fragmentProviders = node.fragmentProviderPluginIds ?? [];
+      for (const fpId of fragmentProviders) {
+        authorized.add(`renderer:${unit.subject.target}:${unit.subject.scope}:${fpId}`);
+      }
       for (const plan of unit.frozenDeploymentPlans) for (const render of plan.evidence.renderUnits ?? []) {
         authorized.add(`renderer:${plan.binding.platform}:${render.renderScope.kind}:${unit.subject.pluginId}`);
+        for (const fpId of fragmentProviders) {
+          authorized.add(`renderer:${plan.binding.platform}:${render.renderScope.kind}:${fpId}`);
+        }
       }
     }
     bindReviewedAuthorScripts(options.runtime.preparedArtifactRenderResults, authorized);

@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import {
+  canonicalizeIdentityValue,
+  readPluginManifest,
+  scanNodeImportContract,
+  type FragmentProviderDeclaration,
+} from '@lesliechan721/aw-plugin-core/manifest';
 
 import type {
   CatalogManifestV7,
@@ -299,6 +305,226 @@ function relevantInventoryError(options: {
     || options.error.relevance.sourceId === options.primaryChange?.toSourceId;
 }
 
+export interface CatalogFragmentPluginSnapshot {
+  fragmentProviders?: Record<string, FragmentProviderDeclaration>;
+  fragmentScriptDigest?: string;
+  fragmentBindings?: Array<{ id: string; plugin: string; provider: string }>;
+}
+
+export type CatalogFragmentGraphSnapshot = Readonly<Record<string, CatalogFragmentPluginSnapshot>>;
+
+const FRAGMENTS_CAPABILITY = 'aw.artifact-fragments.v1';
+
+async function collectBundleScriptFiles(rootDir: string): Promise<{
+  files: Record<string, string>;
+  filePaths: string[];
+  digests: Map<string, string>;
+}> {
+  const files: Record<string, string> = {};
+  const filePaths: string[] = [];
+  const digests = new Map<string, string>();
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries.sort((left, right) => compareText(left.name, right.name))) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      const fullPath = path.join(dir, entry.name);
+      const info = await fs.lstat(fullPath);
+      if (info.isSymbolicLink()) continue;
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (info.isDirectory()) {
+        await walk(fullPath, relative);
+      } else if (info.isFile()) {
+        filePaths.push(relative);
+        if (/\.(?:[cm]?js|json)$/iu.test(entry.name)) {
+          const content = await fs.readFile(fullPath);
+          files[relative] = content.toString('utf8');
+          digests.set(relative, `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`);
+        }
+      }
+    }
+  };
+  await walk(rootDir, '');
+  return { files, filePaths, digests };
+}
+
+async function computeFragmentScriptClosureDigest(
+  pluginRoot: string,
+  entry: NonNullable<NonNullable<NonNullable<Awaited<ReturnType<typeof readPluginManifest>>['manifest']['scripts']>['fragments']>['render']>,
+  packageRoot?: string,
+): Promise<string> {
+  const { files, filePaths, digests } = await collectBundleScriptFiles(pluginRoot);
+  const entryFile = entry.path.replace(/^\.\//u, '');
+  const normalizedPackageRoot = packageRoot
+    ? packageRoot.replace(/^\.\//u, '').replace(/\/+$/u, '')
+    : undefined;
+  const packageJsonRelative = normalizedPackageRoot !== undefined
+    ? (normalizedPackageRoot ? `${normalizedPackageRoot}/package.json` : 'package.json')
+    : undefined;
+  const pkgJson = packageJsonRelative && files[packageJsonRelative]
+    ? JSON.parse(files[packageJsonRelative]!) as Record<string, unknown>
+    : undefined;
+  const dependencies = pkgJson && typeof pkgJson.dependencies === 'object' && pkgJson.dependencies
+    ? Object.keys(pkgJson.dependencies as Record<string, unknown>).sort() : [];
+  const devDependencies = pkgJson && typeof pkgJson.devDependencies === 'object' && pkgJson.devDependencies
+    ? Object.keys(pkgJson.devDependencies as Record<string, unknown>).sort() : [];
+  const scan = scanNodeImportContract({
+    files,
+    filePaths,
+    entryFiles: [entryFile],
+    dependencies,
+    devDependencies,
+  });
+  if (scan.errors.length > 0) {
+    throw new Error(`Invalid fragment script closure: ${scan.errors.join('; ')}`);
+  }
+  const closureDigests: Array<[string, string]> = [];
+  for (const file of scan.files) {
+    let digest = digests.get(file);
+    if (!digest) {
+      const content = await fs.readFile(path.join(pluginRoot, ...file.split('/')));
+      digest = `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`;
+    }
+    closureDigests.push([file, digest]);
+  }
+  const packageIdentity: Array<[string, string]> = [];
+  if (normalizedPackageRoot !== undefined) {
+    const metaCandidates = [
+      packageJsonRelative!,
+      ...[
+        'pnpm-lock.yaml',
+        'package-lock.json',
+        'npm-shrinkwrap.json',
+      ].map((name) => (normalizedPackageRoot ? `${normalizedPackageRoot}/${name}` : name)),
+    ];
+    for (const rel of metaCandidates) {
+      const fullPath = path.join(pluginRoot, ...rel.split('/'));
+      if (!await fs.pathExists(fullPath)) continue;
+      const content = await fs.readFile(fullPath);
+      packageIdentity.push([rel, `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`]);
+    }
+    for (const specifier of [...scan.bareSpecifiers].sort()) {
+      const depPkgRel = normalizedPackageRoot
+        ? `${normalizedPackageRoot}/node_modules/${specifier}/package.json`
+        : `node_modules/${specifier}/package.json`;
+      const depPkgPath = path.join(pluginRoot, ...depPkgRel.split('/'));
+      if (await fs.pathExists(depPkgPath)) {
+        const content = await fs.readFile(depPkgPath);
+        packageIdentity.push([depPkgRel, `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`]);
+      }
+    }
+  }
+  return `sha256:${crypto.createHash('sha256').update(JSON.stringify({
+    entry,
+    files: closureDigests,
+    ...(packageIdentity.length > 0 ? { packageIdentity } : {}),
+  })).digest('hex')}`;
+}
+
+export async function readCatalogFragmentGraphSnapshot(
+  snapshotRoot: string,
+  manifest: CatalogManifestV7,
+): Promise<CatalogFragmentGraphSnapshot> {
+  const result: Record<string, CatalogFragmentPluginSnapshot> = {};
+  for (const entry of manifest.entries) {
+    if (!(entry.requires.aw.capabilities ?? []).includes(FRAGMENTS_CAPABILITY)) continue;
+    const pluginRoot = path.join(snapshotRoot, 'plugins', entry.name);
+    const plugin = await readPluginManifest(pluginRoot, { mode: 'bundle' });
+    const snapshot: CatalogFragmentPluginSnapshot = {};
+    if (plugin.manifest.fragmentProviders) {
+      snapshot.fragmentProviders = plugin.manifest.fragmentProviders;
+    }
+    if (plugin.manifest.scripts?.fragments?.render) {
+      snapshot.fragmentScriptDigest = await computeFragmentScriptClosureDigest(
+        pluginRoot,
+        plugin.manifest.scripts.fragments.render,
+        plugin.manifest.scripts.node?.packageRoot,
+      );
+    }
+    if (plugin.manifest.fragments) {
+      snapshot.fragmentBindings = Object.entries(plugin.manifest.fragments)
+        .map(([id, binding]) => ({ id, plugin: binding.plugin, provider: binding.provider }))
+        .sort((left, right) => compareText(left.id, right.id));
+    }
+    result[entry.name] = snapshot;
+  }
+  return result;
+}
+
+function hasChangedFragmentProviderCandidate(options: {
+  sourceId: string;
+  currentManifest: CatalogManifestV7;
+  candidateManifest: CatalogManifestV7;
+  changes: CatalogSourcePluginChanges;
+}): boolean {
+  if (options.changes.changed.length === 0) return false;
+  const changedNames = new Set(options.changes.changed.map((id) => id.slice(options.sourceId.length + 1)));
+  const currentByName = new Map(options.currentManifest.entries.map((entry) => [entry.name, entry]));
+  const candidateByName = new Map(options.candidateManifest.entries.map((entry) => [entry.name, entry]));
+  const changedFragmentPlugins = new Set<string>();
+  for (const name of changedNames) {
+    const currentCaps = currentByName.get(name)?.requires.aw.capabilities ?? [];
+    const candidateCaps = candidateByName.get(name)?.requires.aw.capabilities ?? [];
+    if (currentCaps.includes(FRAGMENTS_CAPABILITY) || candidateCaps.includes(FRAGMENTS_CAPABILITY)) {
+      changedFragmentPlugins.add(name);
+    }
+  }
+  if (changedFragmentPlugins.size === 0) return false;
+  for (const manifest of [options.currentManifest, options.candidateManifest]) {
+    for (const entry of manifest.entries) {
+      if (!(entry.requires.aw.capabilities ?? []).includes(FRAGMENTS_CAPABILITY)) continue;
+      if (entry.dependencies.some((dep) => changedFragmentPlugins.has(dep))) return true;
+    }
+  }
+  return false;
+}
+
+function fragmentConsumerImpactPluginIds(options: {
+  sourceId: string;
+  currentManifest: CatalogManifestV7;
+  candidateManifest: CatalogManifestV7;
+  changes: CatalogSourcePluginChanges;
+  currentSnapshot: CatalogFragmentGraphSnapshot;
+  candidateSnapshot: CatalogFragmentGraphSnapshot;
+}): Set<string> {
+  const affected = new Set<string>();
+  const changedProviders = new Set<string>();
+  for (const id of options.changes.changed) {
+    const name = id.slice(options.sourceId.length + 1);
+    const current = options.currentSnapshot[name];
+    const candidate = options.candidateSnapshot[name];
+    if (!current?.fragmentProviders && !candidate?.fragmentProviders) continue;
+    const providersChanged = canonicalizeIdentityValue(current?.fragmentProviders ?? null)
+      !== canonicalizeIdentityValue(candidate?.fragmentProviders ?? null);
+    const scriptChanged = current?.fragmentScriptDigest !== candidate?.fragmentScriptDigest;
+    if (providersChanged || scriptChanged) changedProviders.add(name);
+  }
+  if (changedProviders.size === 0) return affected;
+  const manifestDeps = new Map<string, Set<string>>();
+  for (const manifest of [options.currentManifest, options.candidateManifest]) {
+    for (const entry of manifest.entries) {
+      const deps = manifestDeps.get(entry.name) ?? new Set<string>();
+      for (const dep of entry.dependencies) deps.add(dep);
+      manifestDeps.set(entry.name, deps);
+    }
+  }
+  const consumerNames = new Set([
+    ...Object.keys(options.currentSnapshot),
+    ...Object.keys(options.candidateSnapshot),
+  ]);
+  for (const consumerName of consumerNames) {
+    const deps = manifestDeps.get(consumerName);
+    if (!deps) continue;
+    const bindings = [
+      ...(options.currentSnapshot[consumerName]?.fragmentBindings ?? []),
+      ...(options.candidateSnapshot[consumerName]?.fragmentBindings ?? []),
+    ];
+    if (bindings.some((binding) => deps.has(binding.plugin) && changedProviders.has(binding.plugin))) {
+      affected.add(pluginId(options.sourceId, consumerName));
+    }
+  }
+  return affected;
+}
+
 export async function inspectCatalogSourceImpact(options: {
   sourceId: string;
   cwd: string;
@@ -309,6 +535,10 @@ export async function inspectCatalogSourceImpact(options: {
   /** null records an unreadable Active already checked in this observation. */
   currentManifest?: CatalogManifestV7 | null;
   candidateManifest?: CatalogManifestV7;
+  currentSnapshotRoot?: string;
+  candidateSnapshotRoot?: string;
+  currentFragmentSnapshot?: CatalogFragmentGraphSnapshot;
+  candidateFragmentSnapshot?: CatalogFragmentGraphSnapshot;
   inventory?: CatalogSourceReferenceInventory;
 }): Promise<CatalogSourceImpact> {
   const env = options.env ?? process.env;
@@ -359,17 +589,20 @@ export async function inspectCatalogSourceImpact(options: {
         },
     }));
   let currentManifest = options.currentManifest;
+  let currentSnapshotRoot = options.currentSnapshotRoot;
   let currentManifestUnavailable = currentManifest === null;
   if (options.mode === 'generation' && currentManifest === undefined) {
     try {
       const active = (await readCatalogGenerationState(env)).sources[options.sourceId]?.active;
       if (active) {
         try {
-          currentManifest = (await readCatalogStoreEntry({
+          const entry = await readCatalogStoreEntry({
             logicalIdentity: active.logicalIdentity,
             snapshotDigest: active.snapshotDigest,
             env,
-          })).manifest;
+          });
+          currentManifest = entry.manifest;
+          currentSnapshotRoot ??= entry.snapshotRoot;
         } catch {
           currentManifestUnavailable = true;
         }
@@ -397,6 +630,49 @@ export async function inspectCatalogSourceImpact(options: {
         candidateManifest: options.candidateManifest,
         changes,
       });
+      if (hasChangedFragmentProviderCandidate({
+        sourceId: options.sourceId,
+        currentManifest,
+        candidateManifest: options.candidateManifest,
+        changes,
+      })) {
+        try {
+          if (!options.currentFragmentSnapshot && !currentSnapshotRoot) {
+            const active = (await readCatalogGenerationState(env)).sources[options.sourceId]?.active;
+            if (active) {
+              const entry = await readCatalogStoreEntry({
+                logicalIdentity: active.logicalIdentity,
+                snapshotDigest: active.snapshotDigest,
+                env,
+              });
+              currentSnapshotRoot = entry.snapshotRoot;
+            }
+          }
+          if (
+            (!options.currentFragmentSnapshot && !currentSnapshotRoot)
+            || (!options.candidateFragmentSnapshot && !options.candidateSnapshotRoot)
+          ) {
+            errors.push({ code: 'catalogManifestUnavailable', kind: 'fragmentProviderImpactRead' });
+          } else {
+            const currentSnapshot = options.currentFragmentSnapshot
+              ?? await readCatalogFragmentGraphSnapshot(currentSnapshotRoot!, currentManifest);
+            const candidateSnapshot = options.candidateFragmentSnapshot
+              ?? await readCatalogFragmentGraphSnapshot(options.candidateSnapshotRoot!, options.candidateManifest);
+            for (const consumerId of fragmentConsumerImpactPluginIds({
+              sourceId: options.sourceId,
+              currentManifest,
+              candidateManifest: options.candidateManifest,
+              changes,
+              currentSnapshot,
+              candidateSnapshot,
+            })) {
+              globallyAffected.add(consumerId);
+            }
+          }
+        } catch {
+          errors.push({ code: 'catalogManifestUnavailable', kind: 'fragmentProviderImpactRead' });
+        }
+      }
       const platformAffected = platformAffectedPluginIds({
         sourceId: options.sourceId,
         currentManifest,

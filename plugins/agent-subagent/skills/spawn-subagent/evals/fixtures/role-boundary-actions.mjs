@@ -153,7 +153,7 @@ export async function observeGuideProjection(workspace) {
   if (selectors.length !== 1) throw new Error('fixtureRuntimeProjectionUnavailable');
   const selection = await read('executor-selection.md');
   const lines = selection.split('\n');
-  const header = lines.findIndex(line => ['| key | adapter | routingScope | modelsPolicy | 说明 |', '| key | adapter | 说明 |'].includes(line));
+  const header = lines.findIndex(line => ['| key | adapter | routingScope | 说明 |', '| key | adapter | 说明 |'].includes(line));
   if (header < 0) throw new Error('fixtureExecutorTableInvalid');
   const width = lines[header].split('|').length - 2;
   for (const line of lines.slice(header + 2)) {
@@ -198,15 +198,44 @@ const POOL_PATHS = {
   explorePool: 'explore-facts/SKILL.md',
   advisorPool: 'consult-advisor/SKILL.md',
 };
-const cell = (value) => value === undefined ? '—' : '`' + JSON.stringify(value).replaceAll('|', '\\u007c').replaceAll('`', '\\u0060') + '`';
+const SAFE_INLINE_TOKEN = /^[A-Za-z0-9._:@/*+-]+$/u;
+const cell = (value) => {
+  if (value === undefined) return '—';
+  const text = String(value).trim();
+  if (SAFE_INLINE_TOKEN.test(text)) return `\`${text}\``;
+  return '`' + JSON.stringify(text).replaceAll('|', '\\u007c').replaceAll('`', '\\u0060').replaceAll('<', '\\u003c').replaceAll('>', '\\u003e') + '`';
+};
+const setCell = (values) => {
+  if (!Array.isArray(values)) return '—';
+  if (values.length === 0) return '`none`';
+  return values.map((item) => cell(item)).join(', ');
+};
 function parseCell(value) {
   if (!value?.startsWith('`') || !value.endsWith('`')) throw new Error('fixtureProfileTableInvalid');
-  const parsed = JSON.parse(value.slice(1, -1));
-  if (typeof parsed !== 'string' || !parsed.trim()) throw new Error('fixtureProfileTableInvalid');
-  return parsed;
+  const inner = value.slice(1, -1);
+  if (inner.startsWith('"')) {
+    const parsed = JSON.parse(inner);
+    if (typeof parsed !== 'string' || !parsed.trim()) throw new Error('fixtureProfileTableInvalid');
+    return parsed;
+  }
+  if (!inner.trim() || !SAFE_INLINE_TOKEN.test(inner)) throw new Error('fixtureProfileTableInvalid');
+  return inner;
 }
-const poolHeader = '| # | executor | model | reasoningEffort |';
-const conditionHeader = poolHeader + ' useWhen |';
+function parseSetCell(value) {
+  const parts = value.split(',').map((item) => item.trim());
+  if (!parts.length || parts.some((item) => !item)) throw new Error('fixtureProfileTableInvalid');
+  return parts.map(parseCell);
+}
+const VALID_POOL_HEADERS = new Set([
+  '| # | executor | model |',
+  '| # | executor | model | tiers |',
+  '| # | executor | model | efforts |',
+  '| # | executor | model | useWhen |',
+  '| # | executor | model | tiers | efforts |',
+  '| # | executor | model | tiers | useWhen |',
+  '| # | executor | model | efforts | useWhen |',
+  '| # | executor | model | tiers | efforts | useWhen |',
+]);
 const tableEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\\': '&#92;', '|': '&#124;' };
 const tableCharacters = Object.fromEntries(Object.entries(tableEntities).map(([character, entity]) => [entity, character]));
 
@@ -215,13 +244,24 @@ export function fixtureProfileSources(values) {
   return Object.fromEntries(Object.entries(POOL_PATHS).map(([key, file]) => {
     const pool = values[key];
     if (!pool) return [file, ''];
+    const hasTiers = pool.candidates.some(({ tiers }) => Array.isArray(tiers) && tiers.length > 0);
+    const hasEfforts = pool.candidates.some(({ efforts }) => Array.isArray(efforts) && efforts.length > 0);
     const hasConditions = pool.candidates.some(({ useWhen }) => useWhen?.trim());
-    const header = hasConditions ? conditionHeader : poolHeader;
-    const rows = pool.candidates.map(({ executor, model, reasoningEffort, useWhen }, index) => {
-      const condition = useWhen?.replace(/[&<>\\|]/gu, character => tableEntities[character]) ?? '—';
-      return `| ${index + 1} | ${cell(executor ?? 'native')} | ${cell(model)} | ${cell(reasoningEffort)} |` + (hasConditions ? ' ' + condition + ' |' : '');
+    const columns = [
+      '#', 'executor', 'model',
+      ...(hasTiers ? ['tiers'] : []),
+      ...(hasEfforts ? ['efforts'] : []),
+      ...(hasConditions ? ['useWhen'] : []),
+    ];
+    const header = `| ${columns.join(' | ')} |`;
+    const rows = pool.candidates.map(({ executor, model, tiers, efforts, useWhen }, index) => {
+      const cells = [index + 1, cell(executor ?? 'native'), cell(model)];
+      if (hasTiers) cells.push(setCell(tiers));
+      if (hasEfforts) cells.push(setCell(efforts));
+      if (hasConditions) cells.push(useWhen?.replace(/[&<>\\|]/gu, character => tableEntities[character]) ?? '—');
+      return `| ${cells.join(' | ')} |`;
     });
-    return [file, ['`scope: ' + pool.scope + '`', '', header, header.replace(/[^ |]+/gu, '---'), ...rows, ''].join('\n')];
+    return [file, ['`scope: ' + pool.scope + '`', '', header, `| ${columns.map(() => '---').join(' | ')} |`, ...rows, ''].join('\n')];
   }));
 }
 async function profileSource(workspace, relative) {
@@ -236,21 +276,25 @@ export async function observeInstalledProfiles(workspace) {
   for (const [key, relative] of Object.entries(POOL_PATHS)) {
     const source = await profileSource(workspace, relative);
     const lines = source.split('\n');
-    const header = lines.findIndex(line => line === poolHeader || line === conditionHeader);
+    const header = lines.findIndex(line => VALID_POOL_HEADERS.has(line));
     if (header < 0) continue;
     const declaration = lines.slice(0, header).findLast(line => line.trim());
     const scope = declaration?.match(/`scope: (strict|prefer)`/u)?.[1];
-    const hasConditions = lines[header] === conditionHeader;
-    if (!scope || lines[header + 1] !== lines[header].replace(/[^ |]+/gu, '---')) throw new Error('fixtureProfileTableInvalid');
+    const columns = lines[header].split('|').slice(1, -1).map((col) => col.trim());
+    if (!scope || lines[header + 1] !== `| ${columns.map(() => '---').join(' | ')} |`) throw new Error('fixtureProfileTableInvalid');
+    const tiersIndex = columns.indexOf('tiers');
+    const effortsIndex = columns.indexOf('efforts');
+    const useWhenIndex = columns.indexOf('useWhen');
     const entries = [];
     for (const line of lines.slice(header + 2)) {
       if (!line.startsWith('|')) break;
       const cells = line.split(/(?<!\\)\|/u).slice(1, -1).map(cell => cell.trim());
-      if (cells.length !== (hasConditions ? 5 : 4) || cells[0] !== String(entries.length + 1)) throw new Error('fixtureProfileTableInvalid');
+      if (cells.length !== columns.length || cells[0] !== String(entries.length + 1)) throw new Error('fixtureProfileTableInvalid');
       const entry = { executor: parseCell(cells[1]) };
       if (cells[2] !== '—') entry.model = parseCell(cells[2]);
-      if (cells[3] !== '—') entry.reasoningEffort = parseCell(cells[3]);
-      if (hasConditions && cells[4] !== '—') entry.useWhen = cells[4].replace(/&(?:amp|lt|gt|#92|#124);/gu, entity => tableCharacters[entity]);
+      if (tiersIndex >= 0 && cells[tiersIndex] !== '—') entry.tiers = parseSetCell(cells[tiersIndex]);
+      if (effortsIndex >= 0 && cells[effortsIndex] !== '—') entry.efforts = parseSetCell(cells[effortsIndex]);
+      if (useWhenIndex >= 0 && cells[useWhenIndex] !== '—') entry.useWhen = cells[useWhenIndex].replace(/&(?:amp|lt|gt|#92|#124);/gu, entity => tableCharacters[entity]);
       entries.push(entry);
     }
     if (!entries.length) throw new Error('fixtureProfileTableInvalid');
@@ -295,7 +339,7 @@ async function installLab(workspace, fixtures, operation) {
   const values = await observeInstalledProfiles(workspace);
   const prepared = JSON.parse(await readFile(await file(fixtures, '.aw-command-fixture/command.json'), 'utf8'));
   if (prepared?.schemaVersion !== 1 || prepared.platform !== 'codex' || prepared.command?.mode !== 'static'
-    || !isDeepStrictEqual(prepared.command.runtimeConfig?.keys, ['subagentCommands', 'subagentRetentionHours'])
+    || !isDeepStrictEqual(prepared.command.runtimeConfig?.keys, ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'])
     || !Array.isArray(prepared.effectiveValues?.subagentCommands)) throw new Error('fixtureCommandSourceUnavailable');
   const localControl = ['single-write-disconnect', 'invalid-workspace-files'].includes(operation);
   const profileKey = localControl || operation === 'custom-instructions-install' ? 'defaultPool' : 'advisorPool';

@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 
 import { canonicalJson } from '@lesliechan721/agent-skill-eval'
 import {
+  canonicalizePluginConfigValueForSchema,
   canonicalizePluginConfigValues,
   selectPluginConfigProfile,
   formatPluginConfigIssue,
@@ -240,8 +241,10 @@ export function resolveReviewPluginProfileConfig(options: {
       )
     }
     if (!validationKeys.has(key)) continue
-    if (field.default === undefined || !sameConfigValue(field.default, value)) {
-      normalizedOverrides[key] = value
+    const canonicalValue = canonicalizePluginConfigValueForSchema(field, value)
+    if (field.default === undefined
+      || !sameConfigValue(canonicalizePluginConfigValueForSchema(field, field.default), canonicalValue)) {
+      normalizedOverrides[key] = canonicalValue
     }
   }
 
@@ -250,7 +253,7 @@ export function resolveReviewPluginProfileConfig(options: {
   for (const [key, field] of Object.entries(fields)) {
     if (!validationKeys.has(key)) continue
     if (field.default !== undefined) {
-      values[key] = field.default
+      values[key] = canonicalizePluginConfigValueForSchema(field, field.default)
       sources[key] = 'default'
     }
   }
@@ -265,9 +268,13 @@ export function resolveReviewPluginProfileConfig(options: {
     if (field.sensitive === true && context.plugins[pluginName]!.values?.[key] !== undefined) {
       throw new ReviewSelectionError('invalidConfig', `Review config cannot read sensitive dependency "${pluginName}.${key}".`)
     }
-    const value = context.plugins[pluginName]!.values?.[key]
+    const rawValue = context.plugins[pluginName]!.values?.[key]
+    const value = rawValue !== undefined && validatePluginConfigValue(field, rawValue, key).length === 0
+      ? canonicalizePluginConfigValueForSchema(field, rawValue as PluginConfigValue)
+      : rawValue
     const source = Object.hasOwn(options.config[pluginName] ?? {}, key)
-      && (field.default === undefined || !sameConfigValue(field.default, value as PluginConfigValue))
+      && (field.default === undefined || value === undefined
+        || !sameConfigValue(canonicalizePluginConfigValueForSchema(field, field.default), value as PluginConfigValue))
       ? options.platform ? 'platform' : 'common'
       : 'default'
     return { plugin: pluginName, field: key, definition: field, value, source,

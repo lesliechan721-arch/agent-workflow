@@ -28,6 +28,7 @@ import {
   createAwPluginRequirementsReceipt,
   createBundleSourceManifest,
   createPlatformManifestBase,
+  discoverWorkspaceExternalConfigSources,
   isIgnoredPluginInputDirectory,
   normalizeAwCapabilities,
   readPluginManifest,
@@ -754,6 +755,12 @@ async function collectAwRuntimeFiles(plugin: PluginMeta): Promise<string[]> {
     rootFiles.add(filePath);
     nodeEntries.add(filePath);
   }
+  const fragmentRenderer = plugin.manifest.scripts?.fragments?.render;
+  if (fragmentRenderer) {
+    const filePath = stripDotSlash(fragmentRenderer.path);
+    rootFiles.add(filePath);
+    nodeEntries.add(filePath);
+  }
   if (plugin.manifest.nativeTools) {
     rootFiles.add(stripDotSlash(plugin.manifest.nativeTools.reader));
   }
@@ -1433,7 +1440,11 @@ async function createStagedPlugin(
       await validateBuildImportProjectionSources(buildImportProjections);
     }
 
-    const stagedPlugin = await readPluginManifest(stagingPluginRoot);
+    const externalConfigSources = await discoverWorkspaceExternalConfigSources(plugin.rootDir);
+    const stagedPlugin = await readPluginManifest(stagingPluginRoot, {
+      mode: 'source',
+      ...(externalConfigSources ? { externalConfigSources } : {}),
+    });
     if (stagedPlugin.manifest.name !== plugin.manifest.name) {
       throw new Error(
         `Invalid scripts.node.build: build changed plugin name from "${plugin.manifest.name}" to "${stagedPlugin.manifest.name}".`,
@@ -1706,7 +1717,15 @@ export async function bundleLocalPlugin(
   options: BundleLocalPluginOptions = {},
 ): Promise<LocalPluginBundleResult> {
   const historicalComparison = options.runtimeSkillClosureValidation === 'historical';
-  plugin = { ...plugin, manifest: validatePluginManifest(plugin.rootDir, plugin.manifest) };
+  const originalPluginRoot = plugin.rootDir;
+  const externalConfigSources = await discoverWorkspaceExternalConfigSources(originalPluginRoot);
+  plugin = {
+    ...plugin,
+    manifest: validatePluginManifest(plugin.rootDir, plugin.manifest, {
+      mode: 'source',
+      ...(externalConfigSources ? { externalConfigSources } : {}),
+    }),
+  };
   const buildOptions = {
     buildMode: options.buildMode ?? 'build-free',
     stagingRunner: options.stagingRunner
@@ -1720,6 +1739,7 @@ export async function bundleLocalPlugin(
     pluginRoot: plugin.rootDir,
     manifest: plugin.manifest,
     implementedCapabilities: IMPLEMENTED_AW_CAPABILITIES,
+    ...(externalConfigSources ? { externalConfigSources } : {}),
   });
   if (!historicalComparison) {
     assertPluginRequirementsSupported(
@@ -1739,6 +1759,7 @@ export async function bundleLocalPlugin(
           pluginRoot: plugin.rootDir,
           manifest: plugin.manifest,
           implementedCapabilities: IMPLEMENTED_AW_CAPABILITIES,
+          ...(externalConfigSources ? { externalConfigSources } : {}),
         });
     if (!historicalComparison) {
       assertPluginRequirementsSupported(

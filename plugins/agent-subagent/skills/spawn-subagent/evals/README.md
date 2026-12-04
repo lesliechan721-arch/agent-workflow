@@ -49,7 +49,7 @@ aw dev eval prepare agent-subagent spawn-subagent --suite trigger-dev-workflow -
 
 ## Routing 参数评估
 
-`provider-evals.json` 的 42 个独立 case 验证默认原生参数、明确指定的 `model` / `reasoning_effort` / `agent_type`、多子任务之间 override 隔离，以及 V1/V2 的干净、部分、完整历史上下文与参数冲突。其中常规均衡单席与显式声明“固定沿用宿主原生默认”的简单/复杂用例继续核对默认参数，不把缺省参数作为动态能力分配的证据；零配置下按 `fast`/`deep` 偏向主动选型与无法匹配时请用户确认由独立的 `routing-native-bias` suite 覆盖。Engine 每次只把一个 case、variant 和 attempt 交给 adapter。prepare 只生成 `CodexWorkflowRequest v1`；grade 只使用 Engine normalized evidence。显式 `$skill` 从 case 机械重建；隐式加载只接受 `skillLoads` evidence。spawn 路由只用 normalized evidence 中保留的原始 `spawn_agent` arguments、output 和 status 评分，不根据 query、最终说明或调用摘要猜测证据。零 spawn 仍是阻断用例的硬门禁；解释只检查非空，并用单行 `ROUTING_BLOCK_REASON=<枚举>` 记录结构化原因。Engine 或 grade 失败会停止 batch，不重试。
+`provider-evals.json` 的 42 个独立 case 验证默认原生参数、明确指定的 `model` / `reasoning_effort` / `agent_type`、多子任务之间 override 隔离，以及 V1/V2 的干净、部分、完整历史上下文与参数冲突。其中常规均衡单席与显式声明“固定沿用宿主原生默认”的简单/复杂用例继续核对默认参数，不把缺省参数作为动态能力分配的证据；零配置下按 `fast`/`frontier` 档位主动选型与缺档借位由独立的 `routing-native-bias` suite 覆盖。Engine 每次只把一个 case、variant 和 attempt 交给 adapter。prepare 只生成 `CodexWorkflowRequest v1`；grade 只使用 Engine normalized evidence。显式 `$skill` 从 case 机械重建；隐式加载只接受 `skillLoads` evidence。spawn 路由只用 normalized evidence 中保留的原始 `spawn_agent` arguments、output 和 status 评分，不根据 query、最终说明或调用摘要猜测证据。零 spawn 仍是阻断用例的硬门禁；解释只检查非空，并用单行 `ROUTING_BLOCK_REASON=<枚举>` 记录结构化原因。Engine 或 grade 失败会停止 batch，不重试。
 
 Codex 默认原生角色不传 `agent_type`，按需在提示中纳入 `assets/task-instructions.md` 的核心边界。普通 V1/V2 调用在沿用宿主默认时省略 model/effort；本次指定的值按字段传递。V2 全历史继承省略 model/effort，硬参数与全历史冲突时继续阻断。同等能力、费用与条件下的数组顺序、无匹配时的默认回落和调用方已锁方案另由 `execution-configuration` 直接检查。
 
@@ -96,11 +96,17 @@ aw dev eval prepare agent-subagent spawn-subagent --suite routing-native-only --
 
 每个 suite 绑定自己的 profile。同一迁移任务在 strict 与 prefer 两个 suite 中采用相同输入，分别绑定对应的评分要求。准备单个护栏用例时，最后一条命令可加 `--case ticket_ids`、`--case ticket_ids_named`、`--case ticket_ids_private` 或 `--case explore_strict_external_stripped`。正式执行前按每份 Spec 完成独立 EvalAudit。
 
-零配置原生偏向选型与缺口确认由 `routing-native-bias`（3 个 `validation` 用例，绑定 `project-default` 零配置 Codex profile）独立验证：覆盖宿主部分枚举命中 `fast` 主动降配、核对旗舰主模型匹配 `deep` 配强度不误弹窗，以及部分枚举无 `fast` 匹配项时禁止静默回退并请用户确认（三例均要求零 `inspect --executor native` 与零外部探测）：
+零配置原生档位选型与缺档借位由 `routing-native-bias`（3 个 `validation` 用例，绑定 `project-default` 零配置 Codex profile）独立验证：覆盖宿主部分枚举命中 `fast` 主动降配、核对旗舰主模型匹配 `frontier` 配强度不误弹窗，以及部分枚举无 `fast` 匹配项时按单调轴透明借位且落 `low` 强度（三例均要求零 `inspect --executor native` 与零外部探测）：
 
 ```bash
 aw dev eval prepare agent-subagent spawn-subagent --suite routing-native-bias --profile project-default --runs 1 --output /tmp/aw-eval-specs/spawn-subagent-routing-native-bias --json
 ```
+
+另有 4 组 v5.2 合成目录路由 suite 覆盖新模型政策与自适应强度合同（所有合成目录均由 `routing-evals.test.mjs` 通过真实 `inspectRegistry` 逐字校验）：
+- `routing-tiers-and-ordering`（`project-routing-tiers`）：4 档 `tiers` 硬过滤、`useWhen > tiers > 通用项` 排座、领域专长匹配与单席同级家族避让；
+- `routing-effort-unification`（`project-routing-efforts`）：按 `efforts` 形态统一强度（省略 `efforts` 缺 `fast`/`strong` 借位仍按原始档位取基线 vs 多选 `efforts` 按 `effortGuidance` 全档可达，以及 `source=unavailable` 保留锁模型）；
+- `routing-agy-family-wildcard`（`project-routing-agy-family`）：Antigravity 家族通配解析为精确变体 ID（不传 `--reasoning-effort`）、无匹配变体停报与非 AGY 隔离；
+- `routing-scope-and-redlines`（`project-routing-scope-redlines`）：`routingScope` 三态、`override` 白名单封闭并保留通配 `disabled`、精确反覆盖，以及纯原生 `strict` 池全过滤停报。
 
 ## 等待与清理评估
 

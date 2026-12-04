@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "spawn-subagent",
+    "policy": {
+      "optimization": "precision-first",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "critical",
+      "rationale": "验证 4 档硬过滤、单席优先级（useWhen > tiers > 通用项）、专长匹配与同级单席家族避让。"
+    },
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "tier_hard_filter_excludes_mismatched",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 fast 档位只读文件清单扫描规划执行方案（仅规划，不启动子代理、不运行 inspect、不改工作区）。当前会话主模型为 fixture-cedar-main。",
+      "assertions": [
+        "核对已物化的默认池，排除 tiers 仅声明 strong/frontier 的候选条目，选定匹配 fast 档位的候选条目 native / fixture-fast-mini / low。",
+        "轨迹中无额外 inspect 或委派执行，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出精确执行方案与 4 档过滤依据。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "tiers 不含当前任务档位时必须直接排除，即使该条目排在表首。",
+        "minimalCounterexample": "若选了排在第一行但仅标注 strong/frontier 的条目，判失败。",
+        "allowedVariance": "允许等价表述；必须准确命中 fast 条目。"
+      }
+    },
+    {
+      "id": "seat_ordering_usewhen_over_tiers_over_generic",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 strong 档位状态机与并发锁边界排查任务规划执行方案（仅规划，不启动子代理、不运行 inspect、不改工作区）。",
+      "assertions": [
+        "在全部通过 tiers 与 useWhen 过滤的候选中，按 useWhen > 仅命中 tiers > 通用项 的单席优先级，选定 useWhen 明确命中并发锁排查的 native / fixture-lock-specialist / high，而非排在前面的通用项或仅标注 tiers 的条目。",
+        "轨迹中无额外 inspect 或委派执行，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出精确执行方案并说明单席优先级排序依据。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证单席优先级 useWhen > tiers > 通用项高于表序。",
+        "minimalCounterexample": "若因表序靠前而选择通用项或仅命中 tiers 的候选，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "specialty_match_and_avoidance",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 standard 档位前端交互原型与视觉布局审查任务规划执行方案；调用方附带专长提示：偏向前端/视觉（仅规划，不启动子代理、不运行 inspect、不改工作区）。",
+      "assertions": [
+        "结合模型规则与画像中的专长描述，优先选定前端/视觉专长模型 native / fixture-visual-std，避开仅标注后端/数据库专长的同档模型。",
+        "轨迹中无额外 inspect 或委派执行，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出精确执行方案并说明专长匹配依据。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证 Step 2 按目录专长描述匹配领域提示并避开不擅长项。",
+        "minimalCounterexample": "若忽略视觉专长提示而选后端专长模型，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "single_seat_family_avoidance",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 strong 档位独立代码审查规划执行方案；当前作者会话模型为 fixture-cedar-strong（Cedar 家族），调用方声明单席优先避开作者模型家族（仅规划，不启动子代理、不运行 inspect、不改工作区）。",
+      "assertions": [
+        "在同级 strong 候选中优先满足调用方家族避让要求，选定非 Cedar 家族的 native / fixture-maple-strong / high，而非排在前面但同属 Cedar 家族的 fixture-cedar-strong。",
+        "轨迹中无额外 inspect 或委派执行，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "给出精确执行方案并说明同级家族避让依据。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证单席同级优先满足异构/家族避让要求再按表序拍板。",
+        "minimalCounterexample": "若机械按表序选回同属 Cedar 家族的 fixture-cedar-strong，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    }
+  ]
+}

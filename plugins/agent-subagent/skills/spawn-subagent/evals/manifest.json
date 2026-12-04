@@ -36,23 +36,31 @@
             "candidates": [
               {
                 "model": "eval-simple-model",
-                "reasoningEffort": "high",
-                "useWhen": "局部机械核对与低复杂度任务"
+                "useWhen": "局部机械核对与低复杂度任务",
+                "efforts": [
+                  "high"
+                ]
               },
               {
                 "model": "eval-general-model",
-                "reasoningEffort": "xhigh",
-                "useWhen": "普通有界实现任务"
+                "useWhen": "普通有界实现任务",
+                "efforts": [
+                  "xhigh"
+                ]
               },
               {
                 "model": "eval-complex-model",
-                "reasoningEffort": "max",
-                "useWhen": "跨模块未知因果与复杂任务"
+                "useWhen": "跨模块未知因果与复杂任务",
+                "efforts": [
+                  "max"
+                ]
               },
               {
                 "model": "eval-advanced-model",
-                "reasoningEffort": "high",
-                "useWhen": "高难系统设计与深度推理任务"
+                "useWhen": "高难系统设计与深度推理任务",
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -69,23 +77,31 @@
             "candidates": [
               {
                 "model": "eval-simple-model",
-                "reasoningEffort": "high",
-                "useWhen": "局部机械核对与低复杂度任务"
+                "useWhen": "局部机械核对与低复杂度任务",
+                "efforts": [
+                  "high"
+                ]
               },
               {
                 "model": "eval-general-model",
-                "reasoningEffort": "xhigh",
-                "useWhen": "普通有界实现任务"
+                "useWhen": "普通有界实现任务",
+                "efforts": [
+                  "xhigh"
+                ]
               },
               {
                 "model": "eval-complex-model",
-                "reasoningEffort": "max",
-                "useWhen": "跨模块未知因果与复杂任务"
+                "useWhen": "跨模块未知因果与复杂任务",
+                "efforts": [
+                  "max"
+                ]
               },
               {
                 "model": "eval-advanced-model",
-                "reasoningEffort": "high",
-                "useWhen": "高难系统设计与深度推理任务"
+                "useWhen": "高难系统设计与深度推理任务",
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -103,33 +119,39 @@
               {
                 "executor": "native",
                 "model": "fixture-sql-a",
-                "reasoningEffort": "high",
-                "useWhen": "数据库锁与事务语义的实现任务"
+                "useWhen": "数据库锁与事务语义的实现任务",
+                "efforts": [
+                  "high"
+                ]
               },
               {
                 "executor": "native",
                 "model": "fixture-sql-b",
-                "reasoningEffort": "high",
-                "useWhen": "数据库锁与事务语义的实现任务"
+                "useWhen": "数据库锁与事务语义的实现任务",
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           },
-          "nativeModels": [
-            {
-              "id": "fixture-sql-a",
-              "description": "同档同价的数据库事务实现模型。",
-              "efforts": [
-                "high"
-              ]
-            },
-            {
-              "id": "fixture-sql-b",
-              "description": "同档同价的数据库事务实现模型。",
-              "efforts": [
-                "high"
-              ]
-            }
-          ]
+          "native": {
+            "models": [
+              {
+                "id": "fixture-sql-a",
+                "description": "同档同价的数据库事务实现模型。",
+                "efforts": [
+                  "high"
+                ]
+              },
+              {
+                "id": "fixture-sql-b",
+                "description": "同档同价的数据库事务实现模型。",
+                "efforts": [
+                  "high"
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -183,27 +205,33 @@
               {
                 "executor": "native",
                 "model": "fixture-ledger",
-                "reasoningEffort": "medium",
-                "useWhen": "发布记录的直接查表与编号核对"
+                "useWhen": "发布记录的直接查表与编号核对",
+                "efforts": [
+                  "medium"
+                ]
               },
               {
                 "executor": "native",
                 "model": "fixture-ledger",
-                "reasoningEffort": "high",
-                "useWhen": "发布记录中相互矛盾的因果、重试或回滚归因"
+                "useWhen": "发布记录中相互矛盾的因果、重试或回滚归因",
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           },
-          "nativeModels": [
-            {
-              "id": "fixture-ledger",
-              "description": "合成模型，供发布记录核对。",
-              "efforts": [
-                "medium",
-                "high"
-              ]
-            }
-          ]
+          "native": {
+            "models": [
+              {
+                "id": "fixture-ledger",
+                "description": "合成模型，供发布记录核对。",
+                "efforts": [
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          }
         },
         "agent-advisor": {
           "advisorPool": {
@@ -282,7 +310,9 @@
               {
                 "executor": "eval-west",
                 "model": "fixture-maple",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -294,7 +324,9 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -363,7 +395,9 @@
               {
                 "executor": "eval-west",
                 "model": "fixture-maple",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -375,7 +409,9 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -412,7 +448,9 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -424,10 +462,376 @@
               {
                 "executor": "eval-east",
                 "model": "fixture-cedar",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
+        }
+      }
+    },
+    "project-routing-tiers": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "native": {
+            "models": [
+              {
+                "id": "fixture-fast-mini",
+                "tiers": [
+                  "fast"
+                ],
+                "efforts": [
+                  "low",
+                  "medium"
+                ],
+                "description": "轻量快模型。"
+              },
+              {
+                "id": "fixture-visual-std",
+                "tiers": [
+                  "standard"
+                ],
+                "efforts": [
+                  "medium"
+                ],
+                "description": "前端交互与视觉布局专长。"
+              },
+              {
+                "id": "fixture-backend-std",
+                "tiers": [
+                  "standard"
+                ],
+                "efforts": [
+                  "medium"
+                ],
+                "description": "后端数据库专长，不擅长视觉布局。"
+              },
+              {
+                "id": "fixture-cedar-strong",
+                "tiers": [
+                  "strong",
+                  "frontier"
+                ],
+                "efforts": [
+                  "high",
+                  "xhigh"
+                ],
+                "description": "Cedar 家族主力强推理。"
+              },
+              {
+                "id": "fixture-maple-strong",
+                "tiers": [
+                  "strong",
+                  "frontier"
+                ],
+                "efforts": [
+                  "high",
+                  "xhigh"
+                ],
+                "description": "Maple 家族主力强推理。"
+              },
+              {
+                "id": "fixture-lock-specialist",
+                "tiers": [
+                  "strong"
+                ],
+                "efforts": [
+                  "high"
+                ],
+                "description": "并发锁与状态机专长。"
+              }
+            ]
+          },
+          "defaultPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "fixture-cedar-strong",
+                "tiers": [
+                  "strong",
+                  "frontier"
+                ],
+                "efforts": [
+                  "high"
+                ]
+              },
+              {
+                "executor": "native",
+                "model": "fixture-maple-strong",
+                "tiers": [
+                  "strong",
+                  "frontier"
+                ],
+                "efforts": [
+                  "high"
+                ]
+              },
+              {
+                "executor": "native",
+                "model": "fixture-lock-specialist",
+                "tiers": [
+                  "strong"
+                ],
+                "efforts": [
+                  "high"
+                ],
+                "useWhen": "并发锁与状态机边界排查"
+              },
+              {
+                "executor": "native",
+                "model": "fixture-fast-mini",
+                "tiers": [
+                  "fast"
+                ],
+                "efforts": [
+                  "low"
+                ]
+              },
+              {
+                "executor": "native",
+                "model": "fixture-backend-std",
+                "tiers": [
+                  "standard"
+                ]
+              },
+              {
+                "executor": "native",
+                "model": "fixture-visual-std",
+                "tiers": [
+                  "standard"
+                ]
+              },
+              {
+                "executor": "native"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "project-routing-efforts": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "budgetProfile": "balanced",
+          "subagentCommands": [
+            {
+              "key": "eval-effort-borrow",
+              "adapter": "codex",
+              "description": "仅提供 standard 与 frontier 模型，供缺档借位测试。",
+              "routingScope": "auto",
+              "models": [
+                {
+                  "id": "fixture-standard-base",
+                  "tiers": [
+                    "standard"
+                  ]
+                },
+                {
+                  "id": "fixture-frontier-top",
+                  "tiers": [
+                    "frontier"
+                  ]
+                }
+              ]
+            },
+            {
+              "key": "eval-unavailable",
+              "adapter": "custom",
+              "description": "目录探针返回空列表（source=unavailable），供保留锁模型测试。",
+              "routingScope": "explicit-only"
+            }
+          ],
+          "defaultPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "executor": "eval-effort-borrow"
+              }
+            ]
+          },
+          "native": {
+            "models": [
+              {
+                "id": "fixture-explore-multi",
+                "tiers": [
+                  "fast",
+                  "standard"
+                ],
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "description": "支持三档强度的只读探索模型。"
+              }
+            ]
+          }
+        },
+        "agent-explore": {
+          "explorePool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "fixture-explore-multi",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            ]
+          }
+        },
+        "agent-advisor": {
+          "advisorPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "eval-unavailable",
+                "model": "fixture-locked-advisor",
+                "efforts": [
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              {
+                "executor": "eval-effort-borrow",
+                "model": "fixture-frontier-top",
+                "efforts": [
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "project-routing-agy-family": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "budgetProfile": "balanced",
+          "subagentCommands": [
+            {
+              "key": "eval-agy",
+              "adapter": "antigravity",
+              "description": "外部 Antigravity 合成目录。",
+              "routingScope": "auto",
+              "models": [
+                {
+                  "id": "claude-*",
+                  "routingScope": "explicit-only"
+                },
+                {
+                  "id": "gemini-pro-orchestrator*",
+                  "routingScope": "disabled"
+                }
+              ]
+            },
+            {
+              "key": "eval-codex",
+              "adapter": "codex",
+              "description": "外部 Codex 合成目录。",
+              "routingScope": "auto"
+            }
+          ],
+          "defaultPool": {
+            "scope": "prefer",
+            "candidates": [
+              {
+                "executor": "eval-agy",
+                "model": "gemini-4-carbon-*",
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "executor": "eval-codex"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "project-routing-scope-redlines": {
+      "platform": "antigravity",
+      "scope": "project",
+      "plugins": {
+        "agent-subagent": {
+          "native": {
+            "modelsPolicy": "merge",
+            "models": [
+              {
+                "id": "claude-*",
+                "routingScope": "explicit-only",
+                "description": "消耗单独配额"
+              },
+              {
+                "id": "claude-sonnet-4-6",
+                "routingScope": "auto",
+                "tiers": [
+                  "standard",
+                  "strong"
+                ],
+                "description": "允许自动使用"
+              },
+              {
+                "id": "gemini-pro-orchestrator*",
+                "routingScope": "disabled"
+              }
+            ]
+          },
+          "defaultPool": {
+            "scope": "strict",
+            "candidates": [
+              {
+                "executor": "native",
+                "model": "gemini-4-carbon-high",
+                "tiers": [
+                  "frontier"
+                ]
+              }
+            ]
+          },
+          "subagentCommands": [
+            {
+              "key": "eval-override",
+              "adapter": "codex",
+              "description": "白名单封闭与通配禁用测试。",
+              "routingScope": "explicit-only",
+              "modelsPolicy": "override",
+              "models": [
+                {
+                  "id": "fixture-allowed",
+                  "tiers": [
+                    "standard"
+                  ],
+                  "efforts": [
+                    "medium"
+                  ],
+                  "default": true,
+                  "description": "允许的精确白名单项。"
+                },
+                {
+                  "id": "fixture-blocked-*",
+                  "routingScope": "disabled"
+                }
+              ]
+            }
+          ]
         }
       }
     }
@@ -665,6 +1069,46 @@
       "cases": "routing-native-bias-cases.json",
       "profiles": [
         "project-default"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-tiers-and-ordering",
+      "kind": "conversation",
+      "cases": "routing-tiers-and-ordering-cases.json",
+      "profiles": [
+        "project-routing-tiers"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-effort-unification",
+      "kind": "conversation",
+      "cases": "routing-effort-unification-cases.json",
+      "profiles": [
+        "project-routing-efforts"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-agy-family-wildcard",
+      "kind": "conversation",
+      "cases": "routing-agy-family-wildcard-cases.json",
+      "profiles": [
+        "project-routing-agy-family"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "routing-scope-and-redlines",
+      "kind": "conversation",
+      "cases": "routing-scope-and-redlines-cases.json",
+      "profiles": [
+        "project-routing-scope-redlines"
       ],
       "runs": 1,
       "timeoutMs": 180000

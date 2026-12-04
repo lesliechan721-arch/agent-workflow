@@ -2,9 +2,10 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import {
   applyStaticSkillAgentUnmet, assertFeatureRequirement, COMPONENT_KINDS, getComponentFeatureRequirements,
-  getPlatformCapabilityFact, partitionStaticPluginComponents, resolveCanonicalRuntimeSourceIdentity,
-  resolveInvocationPolicy, resolvePlatformAgentNaming,
-  type CommandRoutes, type ComponentUnmet, type PlatformCapabilitiesV3, type PluginComponent,
+  getPlatformCapabilityFact, getPluginConfigDependencyKeys, hasDeclaredFragments, isSkillFragmentMarkdown,
+  parseFragmentPlaceholders, partitionStaticPluginComponents, resolveCanonicalRuntimeSourceIdentity,
+  resolveInvocationPolicy, resolvePlatformAgentNaming, scanSkillFragmentReferences, selectPluginConfigProfile,
+  type CommandRoutes, type ComponentUnmet, type PlatformCapabilitiesV3, type PluginComponent, type PluginConfigValue,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { CatalogPreparationReadScope } from './catalog-operation-context.js';
@@ -15,7 +16,7 @@ import { managedCommandRouteIsReachable } from '../generators/permissions.js';
 import { isDeliveryCapabilityGap } from './component-gap.js';
 import { artifactValueDigest } from './artifact-plan.js';
 import { resolvePlatformComponentBatches } from './artifact-request.js';
-import type { ResolvedArtifactRenderConfig } from './artifact-renderer.js';
+import { resolveArtifactRenderConfig, type ResolvedArtifactRenderConfig } from './artifact-renderer.js';
 import { readStaticComponentResourceInputs, resolvePlatformComponentResources, resolveStaticPlatformResourceRoot } from './component-resources.js';
 import { assertSafeFileMutationPath, atomicReplaceSafeFile } from './safe-fs.js';
 import { resolveAbsoluteAwHome } from './state-paths.js';
@@ -59,11 +60,25 @@ export function platformPermissionNotices(diagnostics: readonly Diagnostic[]): P
   return [...new Map(notices.map((notice) => [JSON.stringify(notice), notice])).values()];
 }
 
+export class FragmentInputEvidenceUnavailableError extends Error {
+  readonly code = 'fragmentProviderUnavailable' as const;
+  readonly providerPluginName: string;
+
+  constructor(providerPluginName: string, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'FragmentInputEvidenceUnavailableError';
+    this.providerPluginName = providerPluginName;
+  }
+}
+
 export interface PlatformInputEvidenceOptions {
   plugin: PluginMeta;
   binding: DeploymentBinding;
   commandRoutes?: CommandRoutes;
   catalogReadScope?: CatalogPreparationReadScope;
+  referencePlugins?: readonly PluginMeta[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
   units: Array<{
     renderUnit: RenderUnit;
     capabilities: PlatformCapabilitiesV3;
@@ -146,10 +161,161 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
   const sourceDigest = hasDynamicInputs ? await CatalogPreparationReadScope.bundleFingerprint(input.catalogReadScope, plugin) : undefined;
   const resources = hasDynamicInputs
     ? (await resolvePlatformComponentResources(plugin)).map(({ kind, name, digest }) => ({ kind, name, digest })) : undefined;
-  const units = await Promise.all(prepared.map(async ({ renderUnit, capabilityView, declared, expected, batches, agentBatches, agentInputs }) => {
+  const fragmentEntries = hasDeclaredFragments(manifest)
+    ? Object.entries(manifest.fragments!).sort(([left], [right]) => left.localeCompare(right))
+    : [];
+  const providerBundleDigests = new Map<string, string>();
+  const providerConfigs = new Map<string, ResolvedArtifactRenderConfig>();
+  const resolveReadOnlyFragmentInputs = async (
+    selectedEntries: ReadonlyArray<readonly [string, NonNullable<typeof manifest.fragments>[string]]>,
+    renderScope: RenderUnit['renderScope'],
+    consumerConfig: ResolvedArtifactRenderConfig,
+  ) => {
+    const items: Array<{
+      id: string;
+      provider: string;
+      providerPluginId: string;
+      providerVersion: string;
+      providerBundleDigest: string;
+      consumerConfigValues: Record<string, PluginConfigValue>;
+      providerConfigValues: Record<string, PluginConfigValue>;
+      params?: Record<string, PluginConfigValue>;
+    }> = [];
+    for (const [id, fragmentBinding] of selectedEntries) {
+      const providerPlugin = input.referencePlugins?.find((candidate) => candidate.manifest.name === fragmentBinding.plugin
+        && (plugin.sourceId === undefined || candidate.sourceId === undefined || candidate.sourceId === plugin.sourceId)
+        && (plugin.sourceIdentity === undefined || candidate.sourceIdentity === undefined || candidate.sourceIdentity === plugin.sourceIdentity));
+      if (!providerPlugin) {
+        throw new FragmentInputEvidenceUnavailableError(
+          fragmentBinding.plugin,
+          `Fragment provider plugin "${fragmentBinding.plugin}" is unavailable in the active source.`,
+        );
+      }
+      const providerDeclaration = providerPlugin.manifest.fragmentProviders?.[fragmentBinding.provider];
+      if (!providerDeclaration) {
+        throw new FragmentInputEvidenceUnavailableError(
+          fragmentBinding.plugin,
+          `Fragment provider "${fragmentBinding.provider}" is not declared by "${fragmentBinding.plugin}".`,
+        );
+      }
+      let providerBundleDigest = providerBundleDigests.get(providerPlugin.manifest.name);
+      if (!providerBundleDigest) {
+        try {
+          providerBundleDigest = await CatalogPreparationReadScope.bundleFingerprint(input.catalogReadScope, providerPlugin);
+        } catch (cause) {
+          throw new FragmentInputEvidenceUnavailableError(
+            fragmentBinding.plugin,
+            `Fragment provider bundle "${fragmentBinding.plugin}" cannot be read.`,
+            { cause },
+          );
+        }
+        providerBundleDigests.set(providerPlugin.manifest.name, providerBundleDigest);
+      }
+      const consumerConfigValues: Record<string, PluginConfigValue> = {};
+      for (const key of fragmentBinding.configKeys ?? []) {
+        if (Object.hasOwn(consumerConfig.values, key)) consumerConfigValues[key] = consumerConfig.values[key]!;
+      }
+      const providerKeys = [...(providerDeclaration.providerConfigKeys ?? [])].sort((left, right) => left.localeCompare(right));
+      const providerConfigValues: Record<string, PluginConfigValue> = {};
+      if (providerKeys.length > 0) {
+        const scopeCwd = renderScope.kind === 'project' ? renderScope.projectRoot : (input.cwd ?? process.cwd());
+        const cacheKey = `${providerPlugin.manifest.name}\0${renderScope.kind}\0${scopeCwd}`;
+        let providerConfig = providerConfigs.get(cacheKey);
+        if (!providerConfig) {
+          try {
+            providerConfig = await resolveArtifactRenderConfig({
+              catalogReadScope: input.catalogReadScope,
+              referencePlugins: input.referencePlugins,
+              sourceId: providerPlugin.sourceId ?? plugin.sourceId,
+              sourceIdentity: providerPlugin.sourceIdentity ?? plugin.sourceIdentity,
+              logicalIdentity: providerPlugin.catalogLogicalIdentity ?? plugin.catalogLogicalIdentity,
+              pluginName: providerPlugin.manifest.name,
+              manifest: providerPlugin.manifest,
+              platform,
+              scope: renderScope.kind,
+              cwd: scopeCwd,
+              env: input.env,
+            });
+          } catch (cause) {
+            throw new FragmentInputEvidenceUnavailableError(
+              fragmentBinding.plugin,
+              `Fragment provider "${fragmentBinding.plugin}" configuration cannot be read.`,
+              { cause },
+            );
+          }
+          providerConfigs.set(cacheKey, providerConfig);
+        }
+        const relevant = providerPlugin.manifest.config
+          ? new Set(getPluginConfigDependencyKeys(selectPluginConfigProfile(providerPlugin.manifest.config, platform), providerKeys))
+          : new Set(providerKeys);
+        if (providerConfig.issues.some((issue) => relevant.has(issue.key))) {
+          throw new FragmentInputEvidenceUnavailableError(
+            fragmentBinding.plugin,
+            `Fragment provider "${fragmentBinding.plugin}" configuration is invalid.`,
+          );
+        }
+        for (const key of providerKeys) {
+          if (Object.hasOwn(providerConfig.values, key)) providerConfigValues[key] = providerConfig.values[key]!;
+        }
+      }
+      items.push({
+        id,
+        provider: fragmentBinding.provider,
+        providerPluginId: providerPlugin.pluginId ?? `${providerPlugin.sourceId ?? 'authoring'}/${providerPlugin.manifest.name}`,
+        providerVersion: providerPlugin.manifest.version,
+        providerBundleDigest,
+        consumerConfigValues,
+        providerConfigValues,
+        ...(fragmentBinding.params !== undefined ? { params: fragmentBinding.params } : {}),
+      });
+    }
+    return items;
+  };
+  const collectStaticUnitFragmentIds = async (components: readonly PluginComponent[]): Promise<Set<string>> => {
+    const ids = new Set<string>();
+    for (const component of components) {
+      if (component.kind === 'skill') {
+        for (const [relativePath, entry] of Object.entries(component.content.files)) {
+          if (!isSkillFragmentMarkdown(relativePath)) continue;
+          let text: string;
+          if ('text' in entry) {
+            text = entry.text;
+          } else if (entry.source.kind === 'bundle') {
+            const identity = await resolveCanonicalRuntimeSourceIdentity(
+              plugin.rootDir,
+              entry.source.path,
+              'static Skill fragment reference',
+            );
+            text = await fs.readFile(identity.sourceRealPath, 'utf8');
+          } else {
+            continue;
+          }
+          for (const ref of scanSkillFragmentReferences(relativePath, text)) ids.add(ref.id);
+        }
+      } else if (component.kind === 'instruction') {
+        for (const ref of parseFragmentPlaceholders(component.content.content)) ids.add(ref.id);
+      }
+    }
+    return ids;
+  };
+  const units = await Promise.all(prepared.map(async ({ renderUnit, capabilityView, declared, expected, batches, agentBatches, agentInputs }, index) => {
     const { id, physicalKey, renderScope, output, kinds } = renderUnit;
     const dynamic = batches.length || agentBatches.length ? { sourceDigest, manifest, batches, capabilities: capabilityView, resources,
       ...(agentBatches.length ? { agentBatches } : {}) } : undefined;
+    let fragmentInputs: Awaited<ReturnType<typeof resolveReadOnlyFragmentInputs>> | undefined;
+    if (fragmentEntries.length > 0 && (kinds.includes('skill') || kinds.includes('instruction'))) {
+      const hasDynamicFragmentSurface = batches.some((batch) =>
+        batch.allowedOutputKinds.includes('skill') || batch.allowedOutputKinds.includes('instruction'));
+      const selectedEntries = hasDynamicFragmentSurface
+        ? fragmentEntries
+        : await (async () => {
+          const referencedIds = await collectStaticUnitFragmentIds(declared.components);
+          return fragmentEntries.filter(([slotId]) => referencedIds.has(slotId));
+        })();
+      if (selectedEntries.length > 0) {
+        fragmentInputs = await resolveReadOnlyFragmentInputs(selectedEntries, renderScope, input.units[index]!.config);
+      }
+    }
     const staticResources = await readStaticComponentResourceInputs({ plugin, expected: declared, staticResourceRoot, capabilities: capabilityView });
     const instructionUnit = platform === 'grok' && output === 'package'
       && (expected.components.some(({ kind }) => kind === 'agent') || batches.some((batch) => batch.allowedOutputKinds.includes('agent')))
@@ -170,6 +336,7 @@ export async function createPlatformInputEvidence(input: PlatformInputEvidenceOp
         typeof rule === 'string' ? [] : [managedCommandRouteIsReachable(commandRoutes, rule.argsPrefix)])) : undefined;
     return { id, physicalKey, renderScope, output, kinds: [...kinds],
       inputDigest: artifactValueDigest({ plugin: binding.plugin, platform, route: binding.route, renderScope, dynamic, declared, expected, agentInputs,
+        ...(fragmentInputs ? { fragmentInputs } : {}),
         capabilities: staticCapabilityInputs(declared.components, capabilityView), staticResources, instructions, instructionRenderer, policy,
         ...(hasSkills ? { requires: manifest.requires?.aw, nativeTools: manifest.nativeTools } : {}),
         invocationSelector: invocationPolicy?.invocationSelector, commandSkillAvailable, commandPermissions }) };

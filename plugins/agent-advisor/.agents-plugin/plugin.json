@@ -14,6 +14,7 @@
     "grok",
     "generic"
   ],
+  "skills": "./skills",
   "marketplace": {
     "category": "workflow",
     "tags": [
@@ -39,204 +40,54 @@
       "Instructions"
     ]
   },
-  "scripts": {
-    "artifacts": {
-      "render": {
-        "runner": "node",
-        "path": "./scripts/render-artifacts.mjs"
+  "extensions": {
+    "instructions": [
+      {
+        "name": "consult-advisor-trigger",
+        "title": "Agent Advisor 主动触发指引",
+        "coverage": [
+          "main"
+        ],
+        "content": "推进任务中途遇到以下卡点时，立即加载并遵循 `consult-advisor` 取得独立只读第二意见：① 同一前提下连续两次尝试仍未收拢，或存在互相冲突的假设/方案且无法靠一次廉价实测证伪；② 即将拍板不可逆或高返工代价的结构、策略或核心结论且存在盲区或实质分歧；③ 用户或上游明确要求第二意见。\n跑一次命令、测试或直查一手材料即可定案的事实问题先直接实测；机械小改、环境/凭据报错、应由用户本人拍板的需求取舍，以及需要直接产出完整实现或做全面交付验收的工作不要触发。\n若当前会话本身是受委派执行咨询或子任务的执行者，忽略本规则，直接完成分配工作。",
+        "agentOverrides": {
+          "generic": null
+        }
       }
-    },
-    "tests": {
-      "node": [
-        "./scripts/advisor-artifacts.test.mjs"
-      ]
+    ]
+  },
+  "buildConfig": {
+    "fileRules": {
+      "generic": {
+        "include": [],
+        "exclude": [
+          "skills/*/agents/**"
+        ]
+      }
     }
   },
   "config": {
     "schemaVersion": 5,
-    "definitions": {
-      "agentExecutor": {
-        "type": "string",
-        "title": "执行器",
-        "description": "native 或 agent-subagent 已注册的 subagentCommands key；省略时按 native 解释。",
-        "valueRef": {
-          "plugin": "agent-subagent",
-          "field": "subagentCommands",
-          "key": "key",
-          "include": [
-            "native"
-          ]
-        },
-        "clearsOnChange": [
-          "model",
-          "reasoningEffort"
-        ],
-        "validation": {
-          "minLength": 1
-        }
-      },
-      "agentModel": {
-        "type": "string",
-        "title": "模型",
-        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）。",
-        "suggestions": {
-          "plugin": "agent-subagent",
-          "provider": "executor-models",
-          "dependsOn": [
-            "executor"
-          ]
-        },
-        "validation": {
-          "minLength": 1
-        }
-      },
-      "agentReasoningEffort": {
-        "type": "string",
-        "title": "推理强度",
-        "description": "留空交由调度期自省或沿用后端默认，实际支持范围由所选执行器与模型决定。",
-        "choices": {
-          "allowCustom": true,
-          "presets": [
-            {
-              "id": "low",
-              "title": "low",
-              "value": "low"
-            },
-            {
-              "id": "medium",
-              "title": "medium",
-              "value": "medium"
-            },
-            {
-              "id": "high",
-              "title": "high",
-              "value": "high"
-            },
-            {
-              "id": "xhigh",
-              "title": "xhigh",
-              "value": "xhigh"
-            },
-            {
-              "id": "max",
-              "title": "max",
-              "value": "max"
-            }
-          ]
-        },
-        "suggestions": {
-          "plugin": "agent-subagent",
-          "provider": "executor-efforts",
-          "dependsOn": [
-            "executor",
-            "model"
-          ]
-        },
-        "validation": {
-          "minLength": 1
-        }
-      },
-      "candidateEntry": {
-        "type": "object",
-        "properties": {
-          "executor": {
-            "$ref": "#/config/definitions/agentExecutor"
-          },
-          "useWhen": {
-            "type": "string",
-            "title": "适用条件",
-            "description": "可选。填写触发条件或适用场景（如“后端架构首选（较慢）”“外部不可用时兜底”）；非匹配场景将直接排除此项。若条目需参与 2 席异构对比补位或全场景通用，请留空（或覆盖更宽场景）。",
-            "validation": {
-              "minLength": 1,
-              "maxLength": 256
-            }
-          }
-        },
-        "additionalProperties": false,
-        "variants": {
-          "discriminator": "executor",
-          "missing": "native",
-          "cases": {
-            "native": {
-              "properties": {
-                "model": {
-                  "$ref": "#/config/definitions/agentModel",
-                  "platformOnly": true
-                },
-                "reasoningEffort": {
-                  "$ref": "#/config/definitions/agentReasoningEffort",
-                  "platformOnly": true
-                }
-              }
-            }
-          },
-          "otherwise": {
-            "properties": {
-              "model": {
-                "$ref": "#/config/definitions/agentModel"
-              },
-              "reasoningEffort": {
-                "$ref": "#/config/definitions/agentReasoningEffort"
-              }
-            }
-          }
-        },
-        "suggestions": {
-          "plugin": "agent-subagent",
-          "provider": "executor-model-profile",
-          "hint": "strong",
-          "title": "选择推荐顾问模型组合",
-          "description": "按当前执行器实时目录原子选择高判断力模型与推理强度，或留空交由调度期自省。",
-          "dependsOn": [
-            "executor"
-          ],
-          "targets": [
-            "model",
-            "reasoningEffort"
-          ]
-        }
-      },
-      "poolScope": {
-        "type": "string",
-        "title": "候选池边界",
-        "description": "决定是否允许选择本池以外的模型或执行器。",
-        "required": true,
-        "choices": {
-          "allowCustom": false,
-          "presets": [
-            {
-              "id": "prefer",
-              "title": "优先池内（允许池外补位）",
-              "description": "优先按本池适用说明匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
-              "value": "prefer",
-              "recommended": true
-            },
-            {
-              "id": "strict",
-              "title": "仅限池内（完全封闭）",
-              "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用时停报缺口（需兜底宿主请显式在池内添加 native）。",
-              "value": "strict"
-            }
-          ]
-        }
-      }
-    },
     "fields": {
       "advisorPool": {
         "type": "object",
         "title": "顾问候选池",
-        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "description": "可选。留空沿用 agent-subagent 基座策略与自省选型（默认偏向 frontier 档位，按决策代价自适应推理强度）；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
         "properties": {
           "scope": {
-            "$ref": "#/config/definitions/poolScope"
+            "$ref": "agent-subagent#/config/definitions/poolScope"
           },
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型。",
+            "description": "优先按 tiers 与适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
-              "$ref": "#/config/definitions/candidateEntry"
+              "$ref": "agent-subagent#/config/definitions/candidateEntry",
+              "suggestions": {
+                "hint": "frontier",
+                "title": "选择推荐顾问模型组合",
+                "description": "优先推荐高判断力与深度审辩模型组合，或留空交由调度期自省。"
+              }
             },
             "validation": {
               "minItems": 1,
@@ -259,40 +110,10 @@
       ],
       "summaries": {
         "poolSummary": {
-          "kind": "join",
-          "parts": [
-            {
-              "path": "/scope",
-              "format": "choiceTitle"
-            },
-            {
-              "path": "/candidates",
-              "format": "count"
-            }
-          ],
-          "separator": " · ",
-          "omitMissing": true,
-          "missing": "未配置"
+          "$ref": "agent-subagent#/config/presentation/summaries/poolSummary"
         },
         "candidateSummary": {
-          "kind": "join",
-          "parts": [
-            {
-              "path": "/executor"
-            },
-            {
-              "path": "/model"
-            },
-            {
-              "path": "/reasoningEffort"
-            },
-            {
-              "path": "/useWhen"
-            }
-          ],
-          "separator": " / ",
-          "omitMissing": true,
-          "missing": "native(自动自省)"
+          "$ref": "agent-subagent#/config/presentation/summaries/candidateSummary"
         }
       },
       "fieldViews": {
@@ -307,32 +128,45 @@
       }
     }
   },
-  "artifacts": {
-    "configKeys": [
-      "advisorPool"
-    ],
-    "sourceDirs": [
-      "./shared",
-      "./skills/consult-advisor"
-    ]
+  "fragments": {
+    "advisor-routing": {
+      "plugin": "agent-subagent",
+      "provider": "candidate-pool",
+      "configKeys": [
+        "advisorPool"
+      ],
+      "params": {
+        "poolKey": "advisorPool",
+        "lead": "选定独立顾问方案",
+        "defaultGuidance": "偏向 `frontier`",
+        "effortGuidance": "局部可逆或单点复核偏轻，不可逆或高返工核心拍板偏重",
+        "noneEnding": "，席位与边界如下："
+      }
+    }
   },
   "requires": {
     "aw": {
       "capabilities": [
         "aw.plugin-config.v5",
         "aw.plugin-config-array.v1",
+        "aw.plugin-config-set.v1",
+        "aw.plugin-config-set-suggestions.v1",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-cross-plugin-value-ref.v1",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
         "aw.plugin-config-summary.v3",
+        "aw.plugin-config-summary.v4",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-nested-object-suggestions.v1",
         "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-platform-only.v3",
+        "aw.plugin-config-platform-only.v4",
         "aw.plugin-config-clears-on-change.v1",
-        "aw.plugin-config-ref-override.v1"
+        "aw.plugin-config-ref-override.v1",
+        "aw.plugin-config-cross-plugin-ref.v1",
+        "aw.artifact-fragments.v1"
       ]
     }
   },

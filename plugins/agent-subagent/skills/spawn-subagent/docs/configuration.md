@@ -17,8 +17,9 @@
 | `commands/scripts/message.mjs` / `commands/scripts/message-mcp.mjs` | 脚本与 MCP 工具包装，不拥有另一份队列。 |
 | `commands/scripts/runtime/processes.mjs` / `commands/scripts/runtime/platform.mjs` | 本机安全启动、私有资源、进程归属和停止；Windows 使用同产物的 `commands/scripts/runtime/windows-native.mjs` 和当前架构的 `aw-windows-job.exe` 持有本次 Job。 |
 | `commands/scripts/runtime/contracts.mjs` / `commands/scripts/runtime/files.mjs` | 限值、最小权限运行时键表、路径、原子文件及安全诊断。 |
-| `commands/scripts/introspection/*.mjs` | 外部执行器三态 `effortSupport` 模型目录自省、`inspect` 渲染（含批量 `executor.description` 透出）与内建探针（兼供配置期建议复用）。 |
-| `scripts/config-suggestions.mjs` | Config Suggestions v2（`executor-model-profile` / `executor-models` / `executor-efforts`）、嵌套草稿清洗（跳过 `nativeModels` 未填完草稿行）、三平台确定性 `hint` 规则与配置期 Claude 逻辑别名 `builtin` 兜底。 |
+| `commands/scripts/introspection/*.mjs` | 外部执行器模型目录自省（`model-policy.mjs` / `effort-policy.mjs` / `models.mjs` / `inspect.mjs`），含三态 `routingScope`、Antigravity 家族聚合与 4 档预算预计算 `[tier_efforts]`/`[tier_variants]`（兼供配置期建议复用）。 |
+| `scripts/config-suggestions.mjs` | Config Suggestions v2（`executor-model-profile` / `executor-models` / `executor-efforts` `kind: "set"`）、嵌套草稿清洗（跳过 `native.models` 未填完草稿行）、4 档 `hint`（`fast`/`standard`/`strong`/`frontier`）、Antigravity 家族自适应首子项与配置期 Claude 逻辑别名 `builtin` 兜底。 |
+| `scripts/render-fragments.mjs` / `scripts/lib/candidate-pool-render.mjs` | 运行时跨插件片段渲染器（`fragmentProviders["candidate-pool"]`，`providerConfigKeys: []`）与共享候选池表格/短句渲染库。 |
 | 内建 `adapters/*-v6.mjs` | Codex、Claude Code、Antigravity 后端映射；真实支持范围分别验证。 |
 
 `agent-subagent` 保留调用方角色和任务约束。调用方先选定 `executor`/`model`/`reasoningEffort`，运行层只消费传入值；省略指令文件时使用命令包内的中性默认角色，传入 `--instructions-file <path>` 时由父侧读取一次并前置拼入外部 prompt。
@@ -27,9 +28,10 @@
 
 配置声明由 [plugin manifest](https://github.com/lesliechan721-arch/agent-workflow/blob/main/plugins/agent-subagent/.agents-plugin/plugin.json) 拥有：
 
-- **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`。
-- **统一默认候选池（`defaultPool`）**：可选对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`。每条候选支持 `{ executor?, model?, reasoningEffort?, useWhen? }`，`executor` 省略时按 `native` 解释；`useWhen` 用于声明触发条件或适用场景（非匹配场景直接排除且不放行 `explicit-only`，留空为全场景通用项，故障兜底项仅首选不可用后启用）。要给原生候选指定模型或强度，请写入具体平台层；外部候选可在公共层锁定模型与强度。
-- **平台级原生模型说明（`nativeModels[]`）**：顶层 `platformOnly: true` 数组，条目字段与 `subagentCommands[].models[]` 一致（`id` 挂接配置期原生模型补全建议）。用于补充宿主部分枚举未列全的模型及专长/成本说明，将全部已配置条目（含模型 ID、支持强度、默认项与可选说明）直接渲染到选型表中并参与配置期补全，无需在平台层复制 `common.defaultPool`（运行时不通过 `inspect` 探测宿主）。
+- **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`，同时驱动运行时 `inspect` 预计算 `[tier_efforts]`/`[tier_variants]` 与原生档位预算锚点。
+- **统一默认候选池（`defaultPool`）**：可选对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`。每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，`executor` 省略时按 `native` 解释；`tiers` 与 `efforts` 为 `type: "set"` 集合（`tiers` 为 4 档能力标签 `fast`/`standard`/`strong`/`frontier`，`efforts` 为允许的推理强度子集或 Antigravity 家族自适应集合）；`useWhen` 用于声明触发条件或适用场景（与 `tiers` 做 AND 硬过滤，留空表示不限）。要给原生候选指定模型或强度，请写入具体平台层；外部候选可在公共层锁定模型与强度。
+- **平台级原生模型规则（`native`）**：顶层 `platformOnly: true` 对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，条目复用 `modelCatalogRule`（支持精确模型 ID 或 `*` 通配，含 `routingScope` 三态 `auto`/`explicit-only`/`disabled`、`tiers`、`efforts`、`defaultEffort`、`default` 与 `description`；Antigravity 平台默认预置 `claude-*` 为 `explicit-only`、`gemini-pro-orchestrator*` 为 `disabled`）。用于声明原生模型红线、白名单与专长画像并参与配置期补全（运行时不通过 `inspect` 探测宿主）。
+- **跨插件配置引用与片段提供方**：本插件导出 `agentExecutor`、`agentModel`、`agentTiers`、`agentEfforts`、`candidateEntry`、`poolScope`、`poolScopeStrict` 及 `poolSummary`/`candidateSummary` 供下游消费方经跨插件 `$ref` 复用；同时声明 `fragmentProviders["candidate-pool"]`（`providerConfigKeys: []`）与 `scripts.fragments.render`，由 AW 在物化下游 Skill 时按消费方候选池配置实时替换双花括号包裹的 `aw.fragment:<slot>` 占位符。
 - **跨平台共享外部执行器注册表**：`subagentCommands` 与 `subagentRetentionHours` 保持非 `platformOnly`，支持在 `common` 共享配置并按平台覆盖。`subagentCommands` 每项具有 `key`、`adapter`；`key` 大小写敏感、唯一，`native` 为保留值。配置中的 `executor` 精确引用 `key`；`routingScope` 默认为 `auto`，设为 `explicit-only` 可将该项排除在自动发现范围之外；运行入口必须显式传入 `executor`；`key` 只在 `agent-subagent` 自身的安装配置中查找，其他插件（如 `agent-explore`、`agent-advisor`、`dev-workflow`）经跨插件 `valueRef` 引用该注册表但不扩大来源。
 
 | adapter | 用户配置入口 |
@@ -72,13 +74,13 @@ Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypass
 }
 ```
 
-上例展示 `common` 层生效字段值（`nativeModels` 在目标平台层独立配置）。候选可以省略 `model` 或 `reasoningEffort`。调用方按需定向自省，选好参数再传给命令；命令只接收显式的运行参数。
+上例展示 `common` 层生效字段值（`native` 在目标平台层独立配置）。候选可以省略 `model`、`tiers` 或 `efforts`。调用方按需定向自省，选好参数再传给命令；命令只接收显式的运行参数，并在 `start` 前强制校验未解析的 `*` 通配模式（`modelPatternNotResolved`，退出 2）及命中 `disabled` 规则（`modelDisabled`，退出 1，含 `override` 模式下保留的通配禁用规则）。
 
-Config Definition v5 的有限对象分支（含二层嵌套对象数组 `variants` / `suggestions` / 叶级 `platformOnly`）、`presentation.fieldViews.<key>.propertyViews`、数组 `format: "count"`、标量 `const`、`clearsOnChange` 与叶级数组/KV 由 Core 统一实现，CLI、TUI、生效值与物化共用。正式字段合同见 [Plugin Manifest 与配置声明合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/manifest-and-config.md)。
+Config Definition v5 的有限对象分支（含二层嵌套对象数组 `variants` / `suggestions` / 叶级 `platformOnly` v4 / `type: "set"` 集合及其建议补全）、跨插件 `definitions`/`presentation.summaries` `$ref`、运行时跨插件片段 `fragmentProviders`/`fragments`、`presentation.fieldViews.<key>.propertyViews`、`format: "list"`/`"count"`、标量 `const`、`clearsOnChange` 与叶级数组/KV 由 Core 统一实现，CLI、TUI、生效值与物化共用。正式字段合同见 [Plugin Manifest 与配置声明合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/manifest-and-config.md) 与 [Plugin Runtime 合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/plugin-runtime.md)。
 
-当前平台没有外部执行器且没有有效自定义 `defaultPool` 或已标注 `nativeModels` 时，渲染器把委派步骤直接写入 `SKILL.md`。存在外部执行器、有效自定义 `defaultPool` 或带说明的 `nativeModels` 时，按需读取 `references/executor-selection.md`。
+当前平台没有外部执行器、没有有效自定义 `defaultPool`、且 `native` 仅为空或纯 `explicit-only`/`disabled` 红线时，渲染器把委派步骤直接写入 `SKILL.md`（并在正文中内联原生模型红线）。存在外部执行器、有效自定义 `defaultPool`、`native.modelsPolicy: "override"` 或带 `auto`/画像详情的 `native.models` 时，按需读取 `references/executor-selection.md`。
 
-八个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`nativeModels`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
+八个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（`start` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
 
 本插件为共享包声明 Windows 下必需的 Job 工具。AW 在命令启动前校验当前 Node 架构的工具，后台 worker、adapter 和扫描器继承准备好的上下文。缓存有效时可离线运行。工具取得失败时，命令在业务副作用前停止，可通过 AW 的离线导入或显式预取恢复。`generic` 通用目标仅交付 Skill。更新、重装或删除命令包前，先结束活跃任务。
 
@@ -130,13 +132,13 @@ CLI 必填 `--executor`，且必须只提供 `--prompt TEXT` 或 `--prompt-file 
 
 工作区仅提供执行目录，关注的文件或目录写入任务提示。未知参数会在创建运行或启动适配器之前报错。
 
-## 自省和模型建议（Suggestions v2、`nativeModels` 与三态 `effortSupport`）
+## 自省和模型建议（Suggestions v2、`native` 规则与 4 档预算预计算）
 
-`aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、模型、三态推理强度（`separate` / `none` / `unknown`）和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `nativeModels`）。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；批量文本输出同步透出非空 `executor.description`（单行截断 160 字符）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。模型目录超过 32 KiB 时，输出会省略部分条目，保留主要诊断并标示截断。批量结果若仅保留执行器标识、默认模型和主诊断仍超限，会返回 `introspectionOutputTooLarge`。此时可用 `--executor` 分批查询。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
+`aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、有效模型目录、三态推理强度（`separate` / `none` / `unknown`）、按当前 `budgetProfile` 预计算的 `[tier_efforts=...]`（或 Antigravity 聚合家族 `[family] [variants=...] [tier_variants=...]`）和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `native` 规则）。默认跳过 `explicit-only` 与 `disabled` 模型，并在底部通过 `explicit_only_models: ...` 提示；使用 `--include-explicit`（仅可配合 `--executor`，与 `--all` 互斥）可在本次探针结果中展开 `explicit-only` 条目。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；单目标与批量文本输出共享对称的模型/家族/预算映射与截断保护（超 32 KiB 时均优先保留默认模型与主诊断）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
 
-外部执行器与宿主原生模型分别通过 `subagentCommands[].models[]` 与 `nativeModels[]` 配置静态条目，包含 `id`，可提供 `description`、`efforts`、`defaultEffort` 与 `default`。显式配置 `efforts: []` 表示该模型不支持独立推理强度（`effortSupport: "none"`），在 `merge` 模式下覆盖动态结果；省略 `efforts` 才继承动态值或标记 `unknown`。同一执行器（或配置期 `nativeModels` 补全）若有多项标为 `default: true`，查询保留首个声明的默认模型并返回 `introspectionMultipleDefaultModels` 警告；若 `defaultEffort` 不在有效 `efforts` 列表中，忽略该默认值并返回 `introspectionDefaultEffortUnsupported` 警告；结构损坏或重复 `id` 仅在查询对应目标时返回 `executorInvalid`。外部执行器默认 `merge` 将静态配置与探针合并；`override` 使用静态模型清单作为白名单。
+外部执行器与宿主原生模型分别通过 `subagentCommands[].models[]` 与 `native.models[]` 配置规则（`modelCatalogRule`），支持精确 ID 或 `*` 通配，字段包含 `id`、`routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers`、`description`、`efforts`、`defaultEffort` 与 `default`。规则按具体度（`精确 ID > 更具体通配 > 宽通配 > 靠前优先`）叠加；`override` 模式仅枚举未禁用的精确条目作为封闭白名单，但通配 `disabled` 规则仍在 `start` 与枚举过滤阶段强制生效。显式配置 `efforts: []` 表示该模型不支持独立推理强度（`effortSupport: "none"`），在 `merge` 模式下覆盖动态结果；省略 `efforts` 才继承动态值或标记 `unknown`。同一执行器若有多项标为 `default: true`，保留首个精确默认项并返回 `introspectionMultipleDefaultModels` 警告（通配规则设 `default: true` 忽略并返回 `introspectionWildcardDefaultUnsupported` 警告）；若 `defaultEffort` 不在有效 `efforts` 列表中，忽略该默认值并返回 `introspectionDefaultEffortUnsupported` 警告；结构损坏或重复 `id` 仅在查询对应目标时返回 `executorInvalid`。
 
-配置编辑器通过 Suggestions v2（`schemaVersion: 2`）提供三类建议提供方：对象级两级复合 `executor-model-profile`（支持嵌套对象数组 `candidates[]`、可选 `hint` 与 `recommendedHints` 单次探针多档复用）、标量 `executor-models`（含 `nativeModels[].id` 的原生模型补全，自动过滤未填完的空白草稿行）与标量 `executor-efforts`（按三态返回 `ok` / `not-applicable` / `no-probe` / `unavailable`），并在配置期为 Claude 逻辑别名（`haiku`/`sonnet`/`opus`/`fable`）提供 `source: "builtin"` 离线兜底（在线探针成功时不追加在线目录缺失的内置别名）。探针使用 AW 为该次查询提供的时限，并预留时间返回已配置或内置候选项。自定义值仍可按字段合同填写。
+配置编辑器通过 Suggestions v2（`schemaVersion: 2`）提供三类建议提供方：对象级两级复合 `executor-model-profile`（支持嵌套对象数组 `candidates[]`、混合标量+集合 `targets: ["model", "efforts"]`、4 档 `hint` `fast`/`standard`/`strong`/`frontier`、Antigravity 家族首子项“整个家族（按需自适应）”原子写入 `model: "<base>-*"` + `efforts`、`recommendedHints` 单次探针多档复用）、标量 `executor-models`（含 `native.models[].id` 与 `subagentCommands[].models[].id` 的通配与精确补全，自动过滤 `disabled` 并将 `explicit-only` 排除出自动推荐）与集合型 `executor-efforts`（`kind: "set"`，支持常规强度多选与 Antigravity 家族通配变体集合），并在配置期为 Claude 逻辑别名（`haiku`/`sonnet`/`opus`/`fable`）提供 `source: "builtin"` 离线兜底（在线探针成功时不追加在线目录缺失的内置别名）。探针使用 AW 为该次查询提供的时限，并预留时间返回已配置或内置候选项。自定义值仍可按字段合同填写。
 
 ## 参数和环境
 

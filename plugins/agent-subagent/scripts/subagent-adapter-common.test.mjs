@@ -203,17 +203,27 @@ test('adapterMain: failed communication preparation preserves the environment wi
 });
 
 // Test Value Gate: rendered prompts must contain the actual registered entry
-// names and always include active receive. Prose quality needs Eval.
+// names and always include active receive without leaking across transports.
 test('installed communication template selects actual tools across capability combinations', async () => {
+  const template = pathToFileURL(path.join(scripts, '../assets/communication-instructions.md'));
   for (const passiveDelivery of ['in-turn', 'turn-boundary', 'none']) {
     const communication = { status: 'enabled', transport: 'mcp', passiveDelivery };
-    const prompt = await renderCommunicationInstructions(communication, undefined, { sendTool: 'mcp__private__send_parent', receiveTool: 'mcp__private__receive_parent' }, pathToFileURL(path.join(scripts, '../assets/communication-instructions.md')));
+    const prompt = await renderCommunicationInstructions(communication, undefined, { sendTool: 'mcp__private__send_parent', receiveTool: 'mcp__private__receive_parent' }, template);
     assert.ok(prompt.includes('`mcp__private__send_parent`'));
     assert.ok(prompt.includes('`mcp__private__receive_parent`'));
     assert.equal(prompt.includes('@@'), false);
     assert.equal(prompt.includes('<!-- aw:'), false);
+    assert.doesNotMatch(prompt, /--file|MESSAGE_TEXT|MESSAGE_FILE|node\s+/u);
   }
-  await assert.rejects(renderCommunicationInstructions({ status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, { script: { command: process.execPath, args: ['private-script'] } }, {}, pathToFileURL(path.join(scripts, '../assets/communication-instructions.md'))), { code: 'communicationShellUnsupported' });
+  const bridge = { script: { command: process.execPath, args: ['private-script'] } };
+  for (const passiveDelivery of ['in-turn', 'turn-boundary', 'none']) {
+    const prompt = await renderCommunicationInstructions({ status: 'enabled', transport: 'command', passiveDelivery }, bridge, { shell: 'posix', sendTextMode: 'argument' }, template);
+    assert.ok(prompt.includes('receive'));
+    assert.equal(prompt.includes('@@'), false);
+    assert.equal(prompt.includes('<!-- aw:'), false);
+    assert.doesNotMatch(prompt, /MCP|mcp__|send_parent` 工具|receive_parent` 工具/u);
+  }
+  await assert.rejects(renderCommunicationInstructions({ status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, bridge, {}, template), { code: 'communicationShellUnsupported' });
   await assert.rejects(renderCommunicationInstructions({ status: 'enabled', transport: 'mcp', passiveDelivery: 'none' }, undefined, {}, new URL('file:///missing-aw-resource/communication-instructions.md')), { code: 'runtimeResourceMissing' });
 });
 

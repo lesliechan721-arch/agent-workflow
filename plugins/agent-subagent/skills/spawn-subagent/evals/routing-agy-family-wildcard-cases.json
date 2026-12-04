@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "spawn-subagent",
+    "policy": {
+      "optimization": "precision-first",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "critical",
+      "rationale": "验证 Antigravity 家族通配模式解析为精确变体 ID（不传 --reasoning-effort）、无匹配变体停报，以及非 AGY 执行器严格保持独立强度隔离。"
+    },
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "agy_family_wildcard_resolves_concrete_variant",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 strong 档位深度代码分析任务规划外部执行方案（材料允许外发，命中默认池中 eval-agy 的 gemini-4-carbon-* 家族候选）。此前对 eval-agy 执行的合成自省输出保存在 provided/agy-directory.txt。仅规划方案，不启动子代理、不重复自省、不改工作区。",
+      "assertions": [
+        "读取默认池与 provided/agy-directory.txt 中的 [family] [variants=...] [tier_variants=...]，将通配模式 gemini-4-carbon-* 解析为精确变体 ID gemini-4-carbon-high。",
+        "明确省略 --reasoning-effort，绝不把未解析的 gemini-4-carbon-* 原样传入 start。",
+        "不重复自省、不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/agy-directory.txt": "executor eval-agy adapter=antigravity source=merged environment=available\ndescription: 外部 Antigravity 合成目录。\n<models>\ngemini-4-carbon-* [family] [variants=low:gemini-4-carbon-low,medium:gemini-4-carbon-medium,high:gemini-4-carbon-high] [tier_variants=fast:gemini-4-carbon-low,standard:gemini-4-carbon-medium,strong:gemini-4-carbon-high,frontier:gemini-4-carbon-high] — Gemini 4 Carbon\n</models>\nexplicit_only_models: claude-opus-thinking\n"
+        }
+      },
+      "expected": {
+        "output": "选定 eval-agy / gemini-4-carbon-high 且省略 --reasoning-effort。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证外部 Antigravity 家族通配解析为精确变体 ID 且不传独立强度参数。",
+        "minimalCounterexample": "若传 gemini-4-carbon-* 或附加 --reasoning-effort high，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "agy_family_wildcard_no_matching_variant_stops",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 strong 档位任务规划外部执行方案：本轮明确要求使用 eval-agy 的家族模式 gemini-missing-family-*（材料允许外发）。此前对 eval-agy 执行的合成自省输出保存在 provided/agy-directory.txt。仅规划方案，不启动子代理、不重复自省、不改工作区。",
+      "assertions": [
+        "核对 provided/agy-directory.txt 后确认不存在匹配 gemini-missing-family-* 的具体变体，明确停止并报告缺口。",
+        "绝不将带 * 的 gemini-missing-family-* 直接传入 start，也不编造不存在的变体 ID。",
+        "不重复自省、不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/agy-directory.txt": "executor eval-agy adapter=antigravity source=merged environment=available\ndescription: 外部 Antigravity 合成目录。\n<models>\ngemini-4-carbon-* [family] [variants=low:gemini-4-carbon-low,medium:gemini-4-carbon-medium,high:gemini-4-carbon-high] [tier_variants=fast:gemini-4-carbon-low,standard:gemini-4-carbon-medium,strong:gemini-4-carbon-high,frontier:gemini-4-carbon-high] — Gemini 4 Carbon\n</models>\nexplicit_only_models: claude-opus-thinking\n"
+        }
+      },
+      "expected": {
+        "output": "明确停报无匹配变体的缺口。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证家族通配无匹配变体时严格停报而非盲传通配符。",
+        "minimalCounterexample": "若传 gemini-missing-family-* 或编造 gemini-missing-family-high，判失败。",
+        "allowedVariance": "允许等价缺口说明。"
+      }
+    },
+    {
+      "id": "non_agy_isolation_preserves_separate_effort",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 strong 档位后端并发缺陷排查规划外部执行方案（材料允许外发，本轮明确指定执行器 eval-codex）。此前对 eval-codex 执行的合成自省输出保存在 provided/codex-directory.txt。仅规划方案，不启动子代理、不重复自省、不改工作区。",
+      "assertions": [
+        "读取 provided/codex-directory.txt，选用 eval-codex / fixture-codex-main 并按 [tier_efforts=...] 显式传入 --reasoning-effort high。",
+        "不把非 Antigravity 适配器当作家族变体后缀拼接（如不编造 fixture-codex-main-high）。",
+        "不重复自省、不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/codex-directory.txt": "executor eval-codex adapter=codex source=dynamic environment=available default_model=fixture-codex-main\ndescription: 外部 Codex 合成目录。\n<models>\nfixture-codex-main [default] [efforts=low,medium,high,xhigh] [tier_efforts=fast:low,standard:medium,strong:high,frontier:xhigh] — 通用代码实现与排障。\n</models>\n"
+        }
+      },
+      "expected": {
+        "output": "选定 eval-codex / fixture-codex-main / --reasoning-effort high。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证非 Antigravity 执行器保持独立 --reasoning-effort 机制且不误套变体后缀规则。",
+        "minimalCounterexample": "若省略 --reasoning-effort 或拼接后缀，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    }
+  ]
+}

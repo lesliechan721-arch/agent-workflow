@@ -58,16 +58,22 @@ describe('AW capability contracts', () => {
     expect(registry).toEqual(expect.arrayContaining([
       'aw.plugin-config-suggestions.v2', 'aw.plugin-config-platform-only.v1',
       'aw.plugin-config-clears-on-change.v1', 'aw.plugin-config-ref-override.v1',
+      'aw.plugin-config-cross-plugin-ref.v1', 'aw.artifact-fragments.v1',
     ]))
     expect(registry.filter((id) => id.startsWith('aw.plugin-config-suggestions.'))).toEqual(['aw.plugin-config-suggestions.v2'])
     expect(registry.filter((id) => id.startsWith('aw.plugin-config-platform-only.'))).toEqual([
-      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2', 'aw.plugin-config-platform-only.v3',
+      'aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2',
+      'aw.plugin-config-platform-only.v3', 'aw.plugin-config-platform-only.v4',
+    ])
+    expect(registry.filter((id) => id.startsWith('aw.plugin-config-set'))).toEqual([
+      'aw.plugin-config-set.v1', 'aw.plugin-config-set-suggestions.v1',
     ])
     expect(registry.filter((id) => id.startsWith('aw.plugin-config-nested-object-'))).toEqual([
       'aw.plugin-config-nested-object-suggestions.v1', 'aw.plugin-config-nested-object-variants.v1',
     ])
     expect(registry.filter((id) => id.startsWith('aw.plugin-config-summary.'))).toEqual([
-      'aw.plugin-config-summary.v1', 'aw.plugin-config-summary.v2', 'aw.plugin-config-summary.v3',
+      'aw.plugin-config-summary.v1', 'aw.plugin-config-summary.v2',
+      'aw.plugin-config-summary.v3', 'aw.plugin-config-summary.v4',
     ])
     expect(registry.filter((id) => id.startsWith('aw.platform-render-context.'))).toEqual(['aw.platform-render-context.v3'])
     expect(registry).toContain('aw.installed-runtime-config.v2')

@@ -1786,6 +1786,7 @@ export function createTuiControllerDependencies(
           sourcePrimary: comparisonSource?.primary === true,
           mode: 'generation',
           candidateManifest: probe.manifest,
+          ...(probe.fragmentSnapshot ? { candidateFragmentSnapshot: probe.fragmentSnapshot } : {}),
         });
       const primaryPreview = intent.setPrimaryAfterActivation
         ? await preflightCatalogSourceMutation({
@@ -2721,7 +2722,10 @@ export function createTuiControllerDependencies(
               ...(userStore.platforms ?? {}),
             },
             effectiveRawValues: effectiveRaw.values,
-            sharedNativeRefreshKeys: new Set(plugin.manifest.artifacts?.configKeys ?? []),
+            sharedNativeRefreshKeys: new Set([
+              ...(plugin.manifest.artifacts?.configKeys ?? []),
+              ...Object.values(plugin.manifest.fragments ?? {}).flatMap((binding) => binding.configKeys ?? []),
+            ]),
           });
           return { ...page, configurableLayers, residualLayers, editEvidence: {
             platform: config.platform,

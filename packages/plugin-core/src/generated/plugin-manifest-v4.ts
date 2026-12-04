@@ -466,7 +466,7 @@ clearsOnChange?: never
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5Field".
  */
-export type ConfigV5Field = (ConfigV5ScalarField | ConfigV5FixedObjectField | ConfigV5KeyValueObjectField | ConfigV5ArrayField | ConfigV5Reference)
+export type ConfigV5Field = (ConfigV5ScalarField | ConfigV5FixedObjectField | ConfigV5KeyValueObjectField | ConfigV5ArrayField | ConfigV5SetField | ConfigV5Reference)
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5ScalarField".
@@ -481,7 +481,7 @@ export type ConfigSiblingKeys = string[]
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5PropertyField".
  */
-export type ConfigV5PropertyField = (ConfigV5ScalarChildField | ConfigV4LeafArrayField | ConfigV4LeafObjectField | ConfigV5ChildReference | ConfigV5NestedObjectArrayField)
+export type ConfigV5PropertyField = (ConfigV5ScalarChildField | ConfigV5LeafArrayField | ConfigV5SetPropertyField | ConfigV4LeafObjectField | ConfigV5ChildReference | ConfigV5NestedObjectArrayField)
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5ScalarChildField".
@@ -489,9 +489,14 @@ export type ConfigV5PropertyField = (ConfigV5ScalarChildField | ConfigV4LeafArra
 export type ConfigV5ScalarChildField = (ConfigV5StringChildField | ConfigV5NumberChildField | ConfigV5BooleanChildField)
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5SetItem".
+ */
+export type ConfigV5SetItem = (ConfigV4ScalarDynamicField | ConfigV5DynamicReference)
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5LeafPropertyField".
  */
-export type ConfigV5LeafPropertyField = (ConfigV5NestedScalarChildField | ConfigV4LeafArrayField | ConfigV4LeafObjectField | ConfigV5NestedChildReference)
+export type ConfigV5LeafPropertyField = (ConfigV5NestedScalarChildField | ConfigV5LeafArrayField | ConfigV5SetPropertyField | ConfigV4LeafObjectField | ConfigV5NestedChildReference)
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5NestedScalarChildField".
@@ -522,6 +527,8 @@ marketplace: Marketplace
 interface?: Interface
 extensions?: Extensions
 artifacts?: Artifacts
+fragmentProviders?: FragmentProviders
+fragments?: Fragments
 command?: PluginCommand
 nativeTools?: NativeTools
 buildConfig?: BuildConfig
@@ -982,6 +989,39 @@ scopes?: ("user" | "project")[]
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "fragmentProviders".
+ */
+export interface FragmentProviders {
+[k: string]: FragmentProviderDeclaration
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "fragmentProviderDeclaration".
+ */
+export interface FragmentProviderDeclaration {
+providerConfigKeys?: string[]
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "fragments".
+ */
+export interface Fragments {
+[k: string]: FragmentBindingDeclaration
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "fragmentBindingDeclaration".
+ */
+export interface FragmentBindingDeclaration {
+plugin: string
+provider: string
+configKeys?: string[]
+params?: {
+[k: string]: unknown
+}
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "commandRoutes".
  */
 export interface CommandRoutes {
@@ -1141,6 +1181,9 @@ build?: ScriptEntry
 artifacts?: {
 render?: ScriptEntry
 }
+fragments?: {
+render?: FragmentRenderScript
+}
 tests?: {
 node?: StringArray
 }
@@ -1164,6 +1207,16 @@ export interface ScriptEntry {
 runner: "node"
 path: string
 args?: StringArray
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "fragmentRenderScript".
+ */
+export interface FragmentRenderScript {
+runner: "node"
+path: PluginPath
+args?: StringArray
+timeoutMs?: number
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2276,6 +2329,60 @@ platformOnly?: boolean
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5LeafArrayField".
+ */
+export interface ConfigV5LeafArrayField {
+type: "array"
+title?: string
+description?: string
+required?: boolean
+sensitive?: never
+platformOnly?: boolean
+items: (ConfigV4ScalarDynamicField | ConfigV5DynamicReference)
+choices?: ConfigScalarArrayChoices
+validation?: {
+minItems?: number
+maxItems?: number
+uniqueItems?: boolean
+}
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5DynamicReference".
+ */
+export interface ConfigV5DynamicReference {
+$ref: string
+title?: string
+description?: string
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5SetPropertyField".
+ */
+export interface ConfigV5SetPropertyField {
+type: "set"
+title?: string
+description?: string
+required?: boolean
+sensitive?: never
+choices?: never
+const?: never
+items?: ConfigV5SetItem
+suggestions?: ConfigSuggestionsDeclaration
+validation?: ConfigSetValidation
+platformOnly?: boolean
+clearsOnChange?: ConfigSiblingKeys
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configSetValidation".
+ */
+export interface ConfigSetValidation {
+minItems?: number
+maxItems?: number
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5ChildReference".
  */
 export interface ConfigV5ChildReference {
@@ -2283,8 +2390,15 @@ $ref: string
 title?: string
 description?: string
 required?: boolean
-suggestions?: ConfigSuggestionsDeclaration
+suggestions?: (ConfigSuggestionsDeclaration | ConfigSuggestionsPatch)
 platformOnly?: boolean
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configSuggestionsPatch".
+ */
+export interface ConfigSuggestionsPatch {
+hint?: string
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2378,7 +2492,7 @@ $ref: string
 title?: string
 description?: string
 required?: boolean
-suggestions?: ConfigSuggestionsDeclaration
+suggestions?: (ConfigSuggestionsDeclaration | ConfigSuggestionsPatch)
 platformOnly?: boolean
 }
 /**
@@ -2423,7 +2537,16 @@ export interface ConfigV5ArrayItemReference {
 $ref: string
 title?: string
 description?: string
-suggestions?: ConfigObjectSuggestionsDeclaration
+suggestions?: (ConfigObjectSuggestionsDeclaration | ConfigObjectSuggestionsPatch)
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configObjectSuggestionsPatch".
+ */
+export interface ConfigObjectSuggestionsPatch {
+hint?: string
+title?: string
+description?: string
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2460,7 +2583,7 @@ default?: {
 required?: boolean
 sensitive?: never
 choices?: ConfigObjectChoices
-additionalProperties: (ConfigV4ScalarDynamicField | ConfigDynamicReference)
+additionalProperties: (ConfigV4ScalarDynamicField | ConfigV5DynamicReference)
 validation?: ConfigObjectValidation
 platformOnly?: boolean
 }
@@ -2519,6 +2642,25 @@ recommended?: true
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5SetField".
+ */
+export interface ConfigV5SetField {
+type: "set"
+title?: string
+description?: string
+default?: ConfigScalarArrayValue
+required?: boolean
+sensitive?: never
+choices?: never
+const?: never
+items?: ConfigV5SetItem
+suggestions?: ConfigSuggestionsDeclaration
+validation?: ConfigSetValidation
+platformOnly?: boolean
+clearsOnChange?: ConfigSiblingKeys
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
  * via the `definition` "configV5Reference".
  */
 export interface ConfigV5Reference {
@@ -2528,7 +2670,7 @@ description?: string
 default?: (ConfigScalar | ConfigV5ArrayValue | ConfigV5ObjectValue)
 required?: boolean
 platformOnly?: boolean
-suggestions?: (ConfigSuggestionsDeclaration | ConfigObjectSuggestionsDeclaration)
+suggestions?: (ConfigSuggestionsDeclaration | ConfigObjectSuggestionsDeclaration | ConfigObjectSuggestionsPatch)
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -2543,7 +2685,7 @@ fields: StringArray
 advanced?: boolean
 }[]
 summaries?: {
-[k: string]: ConfigV5JoinSummary
+[k: string]: (ConfigV5JoinSummary | ConfigV5SummaryReference)
 }
 fieldViews?: {
 [k: string]: ({
@@ -2574,7 +2716,14 @@ omitMissing?: boolean
  */
 export interface ConfigV5SummaryPart {
 path: string
-format?: ("raw" | "choiceTitle" | "count")
+format?: ("raw" | "choiceTitle" | "count" | "list")
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "configV5SummaryReference".
+ */
+export interface ConfigV5SummaryReference {
+$ref: string
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema

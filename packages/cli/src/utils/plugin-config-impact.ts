@@ -10,6 +10,8 @@ import {
   type ProducerIdentity,
   getPluginConfigDependencyKeys,
   stablePluginConfigStringify,
+  stablePluginConfigStringifyForSchema,
+  type PluginConfigSchemaField,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type {
@@ -38,6 +40,7 @@ import {
   analyzePluginConfigReferenceMutation,
   configValidationProfiles,
   collectPluginConfigReferenceEvidence,
+  fragmentProviderKeysForConsumer,
   pluginConfigHasExternalReferences,
   resolvePluginConfigReferenceContext,
   resolvePluginConfigReferencePlugins,
@@ -190,12 +193,16 @@ function configValuesEqual(
   left: Record<string, PluginConfigValue>,
   right: Record<string, PluginConfigValue>,
   keys: readonly string[] = [...new Set([...Object.keys(left), ...Object.keys(right)])],
+  schema?: Readonly<Record<string, PluginConfigSchemaField>>,
 ): boolean {
   return keys.every((key) => {
     const leftHas = Object.hasOwn(left, key);
     const rightHas = Object.hasOwn(right, key);
+    const field = schema?.[key];
     return leftHas === rightHas
-      && (!leftHas || stablePluginConfigStringify(left[key]!) === stablePluginConfigStringify(right[key]!));
+      && (!leftHas || (field
+        ? stablePluginConfigStringifyForSchema(field, left[key]!) === stablePluginConfigStringifyForSchema(field, right[key]!)
+        : stablePluginConfigStringify(left[key]!) === stablePluginConfigStringify(right[key]!)));
   });
 }
 
@@ -229,14 +236,37 @@ interface ConfigRenderConsumer {
   dynamicComponents: boolean;
 }
 
+function collectFragmentConsumerConfigKeys(plugin: PluginMeta): string[] {
+  if (!plugin.manifest.fragments) return [];
+  const keys = new Set<string>();
+  for (const binding of Object.values(plugin.manifest.fragments)) {
+    for (const key of binding.configKeys ?? []) keys.add(key);
+  }
+  return [...keys].sort((left, right) => left.localeCompare(right));
+}
+
 function targetConfigConsumers(plugin: PluginMeta, target: ReceiptTargetIdentity): ConfigRenderConsumer[] {
   if (!supportsPlatform(plugin.manifest, target.platform)) return [];
   const scopes = getProfileRenderScopes(target.platform, target.scope);
   const artifacts = plugin.manifest.artifacts;
-  return artifacts ? scopes
-    .filter((scope) => !artifacts.scopes || artifacts.scopes.includes(scope))
-    .map((scope) => ({ pluginName: plugin.manifest.name, platform: target.platform, scope,
-      configKeys: artifacts.configKeys, dynamicComponents: true })) : [];
+  const fragmentKeys = collectFragmentConsumerConfigKeys(plugin);
+  const consumers: ConfigRenderConsumer[] = [];
+  for (const scope of scopes) {
+    const dynamicScope = Boolean(artifacts && (!artifacts.scopes || artifacts.scopes.includes(scope)));
+    const configKeys = [...new Set([
+      ...(dynamicScope ? artifacts!.configKeys : []),
+      ...fragmentKeys,
+    ])];
+    if (!dynamicScope && configKeys.length === 0) continue;
+    consumers.push({
+      pluginName: plugin.manifest.name,
+      platform: target.platform,
+      scope,
+      configKeys,
+      dynamicComponents: dynamicScope,
+    });
+  }
+  return consumers;
 }
 
 /** Render scopes come from the fixed platform layout, independently of the previous component set. */
@@ -270,7 +300,7 @@ function rendererProjectionEqual(
   refreshKeys: readonly string[],
 ): boolean {
   const keys = new Set(refreshKeys);
-  if (!configValuesEqual(before.values, after.values, refreshKeys)) return false;
+  if (!configValuesEqual(before.values, after.values, refreshKeys, before.schema)) return false;
   if ([...keys].some((key) => before.sources[key] !== after.sources[key])) return false;
   const issueProjection = (config: ResolvedEffectivePluginConfig) => config.issues
     .filter((issue) => keys.has(issue.key))
@@ -350,7 +380,9 @@ export async function analyzePluginConfigMutationImpact(options: {
   const removedKeys = options.mutation.kind === 'reset' ? Object.keys(user.values)
     : requestedRemoveKeys.filter((key) => Object.hasOwn(user.values, key));
   const updatedKeys = Object.entries(updates).filter(([key, value]) => !Object.hasOwn(user.values, key)
-    || stablePluginConfigStringify(user.values[key]!) !== stablePluginConfigStringify(value)).map(([key]) => key);
+    || (schema?.[key]
+      ? stablePluginConfigStringifyForSchema(schema[key]!, user.values[key]!) !== stablePluginConfigStringifyForSchema(schema[key]!, value)
+      : stablePluginConfigStringify(user.values[key]!) !== stablePluginConfigStringify(value))).map(([key]) => key);
   const staleRemovedKeys = removedKeys.filter((key) => !schema?.[key]);
   const changedKeys = [...updatedKeys, ...removedKeys];
   const storeChanged = user.state === 'invalid' ? options.mutation.kind === 'reset' && user.exists || options.mutation.kind === 'patch'
@@ -440,40 +472,84 @@ export async function analyzePluginConfigMutationImpact(options: {
   };
   const consumerPair = (pluginName: string, platform?: PlatformTarget) => pluginName === options.plugin.manifest.name
     ? resolveProfile(platform) : Promise.resolve(referenceImpact.consumers.find((consumer) => consumer.plugin.manifest.name === pluginName && consumer.platform === platform));
-  const allPlugins = new Map([options.plugin, ...referenceImpact.consumers.map((entry) => entry.plugin)].map((plugin) => [plugin.manifest.name, plugin]));
+  const allPlugins = new Map([options.plugin, ...plugins, ...referenceImpact.consumers.map((entry) => entry.plugin)].map((plugin) => [plugin.manifest.name, plugin]));
   const affectedTargets: ReceiptTargetIdentity[] = [];
   const affectedCommandPackages: ManagedCommandPackageDiscovery['packages'] = [];
   const sharedNativeRenderUnits = new Map<string, PluginConfigImpactSharedNativeRenderUnit>();
   try {
     for (const target of dedupeTargets(visibleTargets)) {
       const plugin = allPlugins.get(target.pluginName);
-      if (!plugin?.manifest.config) continue;
-      if (!configValidationProfiles(plugin, preferences).includes(target.platform)) continue;
-      const pair = await consumerPair(target.pluginName, target.platform);
-      let affected = !pair?.before || !pair.after;
-      if (pair?.before && pair.after && pluginClosureMayRunPreApply(plugin, referencePlugins ?? [])) {
-        affected ||= !configValuesEqual(pair.before.values, pair.after.values);
+      if (!plugin) continue;
+      const providerFragmentKeys = plugin.manifest.name === options.plugin.manifest.name
+        ? [] : fragmentProviderKeysForConsumer(plugin, options.plugin);
+      if (!plugin.manifest.config && providerFragmentKeys.length === 0) continue;
+      if (plugin.manifest.config && !configValidationProfiles(plugin, preferences).includes(target.platform)
+        && providerFragmentKeys.length === 0) continue;
+      let affected = false;
+      if (plugin.manifest.config && configValidationProfiles(plugin, preferences).includes(target.platform)) {
+        const pair = await consumerPair(target.pluginName, target.platform);
+        if (pair || target.pluginName === options.plugin.manifest.name) {
+          affected = !pair?.before || !pair.after;
+          if (pair?.before && pair.after && pluginClosureMayRunPreApply(plugin, referencePlugins ?? [])) {
+            affected ||= !configValuesEqual(pair.before.values, pair.after.values);
+          }
+          for (const consumer of targetConfigConsumers(plugin, target)) {
+            if (!consumer.configKeys.length) continue;
+            const keys = getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, target.platform), consumer.configKeys);
+            if (pair?.before && pair.after && rendererProjectionEqual(pair.before, pair.after, keys)) continue;
+            affected = true; addSharedNativeConsumer(sharedNativeRenderUnits, consumer);
+          }
+        }
       }
-      for (const consumer of targetConfigConsumers(plugin, target)) {
-        if (!consumer.configKeys.length) continue;
-        const keys = getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, target.platform), consumer.configKeys);
-        if (pair?.before && pair.after && rendererProjectionEqual(pair.before, pair.after, keys)) continue;
-        affected = true; addSharedNativeConsumer(sharedNativeRenderUnits, consumer);
+      if (providerFragmentKeys.length > 0 && supportsPlatform(plugin.manifest, target.platform)) {
+        const providerPair = await resolveProfile(target.platform);
+        const providerKeys = getPluginConfigDependencyKeys(selectPluginConfigProfile(options.plugin.manifest.config!, target.platform), providerFragmentKeys);
+        if (!providerPair.before || !providerPair.after || !rendererProjectionEqual(providerPair.before, providerPair.after, providerKeys)) {
+          affected = true;
+          for (const scope of getProfileRenderScopes(target.platform, target.scope)) {
+            addSharedNativeConsumer(sharedNativeRenderUnits, {
+              pluginName: plugin.manifest.name,
+              platform: target.platform,
+              scope,
+              configKeys: providerFragmentKeys,
+              dynamicComponents: Boolean(plugin.manifest.artifacts && (!plugin.manifest.artifacts.scopes || plugin.manifest.artifacts.scopes.includes(scope))),
+            });
+          }
+        }
       }
       if (affected) affectedTargets.push(target);
     }
     const affectedGenericTargets: GenericConfigTarget[] = [];
     for (const target of visibleGenericTargets) {
       const plugin = allPlugins.get(target.pluginName);
-      if (!plugin?.manifest.config || !configValidationProfiles(plugin, preferences).includes('generic')) continue;
-      const pair = await consumerPair(target.pluginName, 'generic');
-      const artifacts = plugin.manifest.artifacts;
-      const keys = artifacts && (!artifacts.scopes || artifacts.scopes.includes(target.scope))
-        ? getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, 'generic'), artifacts.configKeys) : [];
-      if (!pair?.before || !pair.after || !rendererProjectionEqual(pair.before, pair.after, keys)
-        || pluginClosureMayRunPreApply(plugin, referencePlugins ?? []) && !configValuesEqual(pair.before.values, pair.after.values)) {
-        affectedGenericTargets.push(target);
+      if (!plugin) continue;
+      const providerFragmentKeys = plugin.manifest.name === options.plugin.manifest.name
+        ? [] : fragmentProviderKeysForConsumer(plugin, options.plugin);
+      let affected = false;
+      if (plugin.manifest.config && configValidationProfiles(plugin, preferences).includes('generic')) {
+        const pair = await consumerPair(target.pluginName, 'generic');
+        if (pair || target.pluginName === options.plugin.manifest.name) {
+          const artifacts = plugin.manifest.artifacts;
+          const consumerKeys = [...new Set([
+            ...(artifacts && (!artifacts.scopes || artifacts.scopes.includes(target.scope)) ? artifacts.configKeys : []),
+            ...collectFragmentConsumerConfigKeys(plugin),
+          ])];
+          const keys = consumerKeys.length
+            ? getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, 'generic'), consumerKeys) : [];
+          if (!pair?.before || !pair.after || !rendererProjectionEqual(pair.before, pair.after, keys)
+            || pluginClosureMayRunPreApply(plugin, referencePlugins ?? []) && !configValuesEqual(pair.before.values, pair.after.values)) {
+            affected = true;
+          }
+        }
       }
+      if (providerFragmentKeys.length > 0 && supportsPlatform(plugin.manifest, 'generic')) {
+        const providerPair = await resolveProfile('generic');
+        const providerKeys = getPluginConfigDependencyKeys(selectPluginConfigProfile(options.plugin.manifest.config!, 'generic'), providerFragmentKeys);
+        if (!providerPair.before || !providerPair.after || !rendererProjectionEqual(providerPair.before, providerPair.after, providerKeys)) {
+          affected = true;
+        }
+      }
+      if (affected) affectedGenericTargets.push(target);
     }
     for (const target of selectedCommands.packages) {
       const plugin = allPlugins.get(target.producer.pluginName);

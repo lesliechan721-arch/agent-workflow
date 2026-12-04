@@ -344,7 +344,10 @@ async function inspectNavigationBindings(options: {
             plugin, pluginName: identity.plugin, name: identity.skill, sourcePath: plugin.manifestPath,
             sourcePaths: [plugin.manifestPath], sourceKind: 'artifact-source', targetId: actual.id,
             dynamic: true, delivery: requestedProfile.platform === 'generic' ? 'agent-skills' : 'native',
-            configScope: actualUnit.renderScope, configScopes: {}, refreshKeys: plugin.manifest.artifacts?.configKeys ?? [],
+            configScope: actualUnit.renderScope, configScopes: {}, refreshKeys: [...new Set([
+              ...(plugin.manifest.artifacts?.configKeys ?? []),
+              ...Object.values(plugin.manifest.fragments ?? {}).flatMap((binding) => binding.configKeys ?? []),
+            ])],
           })
         }
         const skill = requestedProfile.skills.find((entry) =>

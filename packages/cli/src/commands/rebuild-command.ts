@@ -8,7 +8,7 @@ import { RebuildInterruptedError, recoveryInterruptionCode } from '../recovery/i
 import { inventoryRecoveryDiagnostic } from '../utils/inventory-recovery-diagnostic.js';
 
 import fs from 'fs-extra';
-import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
+import { hasConfigDrivenRendering, NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 import { nativeInstallResources, type CodexActivationMigration } from './rebuild-platform-integration.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import type { RelatedOpenCodeProjectBatch } from '../platforms/opencode-related-permissions.js';
@@ -3258,6 +3258,8 @@ async function runRebuildCommandInSession(
         if (platform === 'codex') codexObservationScopeByMarketplace.set(
           getNamespacedMarketplaceName(entry.source.sourceId), options.commandOptions.scope === 'project' ? 'both' : 'user');
       }
+      const effectiveReferencePlugins = options.runtime?.referencePlugins
+        ?? available.map((entry) => entry.plugin);
       const executionContext: RebuildExecutionContext = {
         boundGraph: executionInput.boundGraph,
         awHomeMutationToken: options.runtime?.awHomeMutationToken,
@@ -3274,7 +3276,7 @@ async function runRebuildCommandInSession(
         preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
         interruption: options.runtime?.interruption,
         signal: options.runtime?.signal,
-        referencePlugins: options.runtime?.referencePlugins,
+        referencePlugins: effectiveReferencePlugins,
         scriptTimeoutMs: options.commandOptions.scriptTimeoutMs,
         env: runtimeEnv,
         nativeCliRunner: options.runtime?.nativeCliRunner ?? getDefaultNativeCliRunner(),
@@ -3607,7 +3609,7 @@ async function runRebuildCommandInSession(
                 logicalIdentity: entry.source.logicalIdentity,
                 pluginName: entry.plugin.manifest.name,
                 manifest: entry.plugin.manifest,
-                referencePlugins: options.runtime?.referencePlugins,
+                referencePlugins: effectiveReferencePlugins,
                 catalogReadScope: executionContext.catalogReadScope,
                 scope,
                 platform,
@@ -3794,7 +3796,7 @@ async function runRebuildCommandInSession(
         const awaitPeerRenderers = options.runtime?.previewOperationPlan ? options.runtime.awaitLockedPeerRenderers : undefined;
         const collectNativeChecks = !!options.runtime?.previewOperationPlan && !!executionContext.nativeObservationBatch
           && (options.command === 'install' || executionSelections.some(isSyncTarget)) && (awaitPeerRenderers !== undefined || awaitSharedNativePreparation !== undefined || executionSelections.some((selection) =>
-            planTargetFor(plan, selection)?.action !== 'block' && selection.entry.plugin.manifest.scripts?.artifacts?.render));
+            planTargetFor(plan, selection)?.action !== 'block' && hasConfigDrivenRendering(selection.entry.plugin.manifest)));
         const inputs = executionSelections.flatMap((selection) => {
           const planned = planTargetFor(plan, selection)!;
           if (planned.action === 'block') return [];
@@ -3944,7 +3946,7 @@ async function runRebuildCommandInSession(
             logicalIdentity: entry.source.logicalIdentity,
             pluginName: entry.plugin.manifest.name,
             manifest: entry.plugin.manifest,
-            referencePlugins: options.runtime?.referencePlugins,
+            referencePlugins: effectiveReferencePlugins,
             catalogReadScope: executionContext.catalogReadScope,
             targetScope: scope,
             platform,

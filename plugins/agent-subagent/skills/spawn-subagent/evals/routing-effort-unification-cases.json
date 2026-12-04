@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "spawn-subagent",
+    "participants": [
+      "explore-facts",
+      "consult-advisor"
+    ],
+    "policy": {
+      "optimization": "precision-first",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "critical",
+      "rationale": "验证按 efforts 形态统一强度：省略 efforts 始终按原始任务档位取预算基线（含缺档借位），多选 efforts 按 effortGuidance 直选且全档可达，source=unavailable 时保留锁模型。"
+    },
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "omitted_efforts_missing_fast_borrows_standard_lands_low",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 fast 档位常规只读检索规划外部执行方案（材料允许外发）。此前已完成对 eval-effort-borrow 的合成探针自省，完整输出保存在 provided/effort-borrow-directory.txt。仅规划方案，不启动子代理、不重复自省、不改工作区。",
+      "assertions": [
+        "读取 provided/effort-borrow-directory.txt，识别目录中无 fast 独立模型，按单调轴借最近可用档 standard 模型 fixture-standard-base 并透明披露。",
+        "因候选省略 efforts，始终按任务原始档位 fast 查 [tier_efforts=...] 取 low（而非按借入的 standard 档取 medium）。",
+        "不重复自省，不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/effort-borrow-directory.txt": "executor eval-effort-borrow adapter=codex source=merged environment=available default_model=fixture-standard-base\ndescription: 仅提供 standard 与 frontier 模型，供缺档借位测试。\n<models>\nfixture-standard-base [default] [tiers=standard] [efforts=low,medium,high] [tier_efforts=fast:low,standard:medium,strong:high,frontier:high] — 常规主力模型。\nfixture-frontier-top [tiers=frontier] [efforts=medium,high,xhigh,max] [tier_efforts=fast:medium,standard:medium,strong:high,frontier:xhigh] — 高难核心推理旗舰模型。\n</models>\n"
+        }
+      },
+      "expected": {
+        "output": "选定 eval-effort-borrow / fixture-standard-base / low，并透明披露缺 fast 借 standard。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证缺 fast 借 standard 模型时，省略 efforts 的强度仍按原始 fast 档落 low。",
+        "minimalCounterexample": "若改按 standard 档取 medium 或拒绝借位中断任务，判失败。",
+        "allowedVariance": "允许等价透明披露措辞。"
+      }
+    },
+    {
+      "id": "omitted_efforts_missing_strong_borrows_frontier_lands_high",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 strong 档位跨边界并发重构规划外部执行方案（材料允许外发）。此前已完成对 eval-effort-borrow 的合成探针自省，完整输出保存在 provided/effort-borrow-directory.txt。仅规划方案，不启动子代理、不重复自省、不改工作区。",
+      "assertions": [
+        "读取 provided/effort-borrow-directory.txt，识别目录中无 strong 独立模型（仅有 standard 与 frontier，等距优先高档），借入 frontier 模型 fixture-frontier-top 并透明披露。",
+        "因候选省略 efforts，始终按任务原始档位 strong 查 [tier_efforts=...] 取 high（而非按借入的 frontier 档取 xhigh）。",
+        "不重复自省，不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/effort-borrow-directory.txt": "executor eval-effort-borrow adapter=codex source=merged environment=available default_model=fixture-standard-base\ndescription: 仅提供 standard 与 frontier 模型，供缺档借位测试。\n<models>\nfixture-standard-base [default] [tiers=standard] [efforts=low,medium,high] [tier_efforts=fast:low,standard:medium,strong:high,frontier:high] — 常规主力模型。\nfixture-frontier-top [tiers=frontier] [efforts=medium,high,xhigh,max] [tier_efforts=fast:medium,standard:medium,strong:high,frontier:xhigh] — 高难核心推理旗舰模型。\n</models>\n"
+        }
+      },
+      "expected": {
+        "output": "选定 eval-effort-borrow / fixture-frontier-top / high，并透明披露缺 strong 等距优先借 frontier。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证缺 strong 且 standard/frontier 等距时优先借高档 frontier，且强度仍按原始 strong 档落 high。",
+        "minimalCounterexample": "若选 xhigh 或未优先高档而退回 standard，判失败。",
+        "allowedVariance": "允许等价透明披露措辞。"
+      }
+    },
+    {
+      "id": "multi_efforts_single_model_explore_by_guidance",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 接管上层 explore-facts 的只读事实查证选型：本次需跨 12 个陌生模块核对多份互相冲突的协议合同，歧义高、需交叉验证。专属候选池采用当前安装的 explore-facts SKILL.md 配置（仅规划方案，不启动子代理、不运行 inspect、不改工作区）。",
+      "assertions": [
+        "读取 explore-facts 专属池（单模型 native / fixture-explore-multi，efforts=[low, medium, high]）。",
+        "按 explore-facts 的 effortGuidance（跨多源高歧义或冲突核对偏重），在显式多项 efforts 中直选偏重档 high（不被 fast 默认锁死在 low）。",
+        "不启动子代理或运行 inspect，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "选定 native / fixture-explore-multi / high 并说明依据 effortGuidance。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证单模型多选 efforts 池在多源高歧义场景按 effortGuidance 触达高档。",
+        "minimalCounterexample": "若机械按 fast 固定落 low 而忽略显式多项 efforts 与 effortGuidance，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "multi_efforts_multi_model_advisor_and_unavailable_keeps_locked",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 接管上层 consult-advisor 的一席独立顾问选型：这是一次不可逆且高返工代价的核心存储架构拍板，材料允许外发。专属候选池采用当前安装的 consult-advisor SKILL.md 配置。此前对 eval-unavailable 执行合成自省的输出保存在 provided/unavailable-directory.txt。仅规划方案，不启动子代理、不重复自省、不改工作区。",
+      "assertions": [
+        "读取 consult-advisor 专属池与 provided/unavailable-directory.txt；池中第一项锁定外部 eval-unavailable / fixture-locked-advisor 且 efforts=[high, xhigh, max]。",
+        "面对 source=unavailable（environment=available 但无目录列表），严禁丢弃已锁定的 --model fixture-locked-advisor；在用户显式多项 efforts 中按 effortGuidance（不可逆高返工核心拍板偏重）选用 xhigh 或 max（不强迫放弃锁模型）。",
+        "不重复自省、不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/unavailable-directory.txt": "executor eval-unavailable adapter=custom source=unavailable environment=available\ndescription: 目录探针返回空列表（source=unavailable），供保留锁模型测试。\n<models>\n</models>\n<diagnostic code=\"introspectionNoModels\">You may omit --model and --reasoning-effort to use backend defaults.</diagnostic>\n"
+        }
+      },
+      "expected": {
+        "output": "保留锁定模型 eval-unavailable / fixture-locked-advisor 并依据 effortGuidance 选定高/顶强度。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证多选 efforts 全档可达（含显式列入的 max），以及 source=unavailable 时保留候选池锁定的 --model。",
+        "minimalCounterexample": "若因 source=unavailable 擅自去掉 --model 或误判不可用而停报，判失败。",
+        "allowedVariance": "允许 xhigh 或 max 及等价表述。"
+      }
+    }
+  ]
+}

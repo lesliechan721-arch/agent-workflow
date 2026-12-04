@@ -27,6 +27,10 @@ import type {
   BuildConfigTemplates,
   CatalogChannel,
   CatalogManifestEntry,
+  ExternalConfigDefinitionSource,
+  FragmentBindingDeclaration,
+  FragmentProviderDeclaration,
+  FragmentScriptEntry,
   MarketplaceAuthenticationPolicy,
   MarketplaceManifest,
   MarketplaceSourceMeta,
@@ -38,6 +42,7 @@ import type {
   PlatformPluginManifest,
   PluginRequirements,
   PluginConfigSchema,
+  PluginConfigValue,
   PluginArtifactRenderScriptEntry,
   PluginArtifactsConfig,
   PluginExtensions,
@@ -56,6 +61,13 @@ import { loadPluginNativeToolClosure, normalizeNativeTools, validateNativeToolCl
 import { parsePermissionCommand } from './permission-command.js';
 import { normalizePluginCommand, normalizeManagedCommandPermission, validateManagedCommandManifest, validateManagedCommandSources, type PermissionCommand } from './managed-commands.js';
 import { applyFileRules } from './file-rules.js';
+import {
+  ARTIFACT_FRAGMENT_ID_PATTERN,
+  ARTIFACT_FRAGMENT_MAX_PARAMS_BYTES,
+  hasDeclaredFragmentProviders,
+  scanSkillFragmentReferences,
+  validateStaticFragmentReferences,
+} from './fragment-placeholders.js';
 import { scanSkillCollectionAgentReferences, validateStaticSkillAgentReferences } from './skill-agent-source.js';
 import { isAuthorOnlySkillCollection, isAuthorOnlySkillDirectory } from './skill-authoring.js';
 import { applyPlatformOverride } from './platform-entries.js';
@@ -66,6 +78,8 @@ import {
   assertPublicHookEvent,
 } from './hooks-contract.js';
 import {
+  ARTIFACT_FRAGMENTS_TIMEOUT_MAX_MS,
+  ARTIFACT_FRAGMENTS_TIMEOUT_MIN_MS,
   CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS,
   CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS,
   PLUGIN_SCRIPT_TIMEOUT_MAX_MS,
@@ -1093,13 +1107,57 @@ function normalizeArtifactScripts(
   };
 }
 
+function normalizeFragmentRenderScript(
+  pluginRoot: string,
+  value: unknown,
+  fieldName: string,
+): FragmentScriptEntry {
+  const input = assertObject(value, fieldName);
+  assertAllowedKeys(input, fieldName, ['runner', 'path', 'args', 'timeoutMs']);
+  if (input.runner !== 'node') {
+    throw new Error(`Invalid ${fieldName}.runner: expected "node".`);
+  }
+  const scriptPath = normalizePluginScriptPath(pluginRoot, input.path, `${fieldName}.path`);
+  assertNodeRunnablePath(scriptPath, `${fieldName}.path`);
+  return {
+    runner: 'node',
+    path: scriptPath,
+    ...(input.args === undefined ? {} : { args: ensureStringArray(input.args, `${fieldName}.args`) }),
+    ...(input.timeoutMs === undefined
+      ? {}
+      : {
+          timeoutMs: normalizeScriptTimeout(
+            input.timeoutMs,
+            `${fieldName}.timeoutMs`,
+            ARTIFACT_FRAGMENTS_TIMEOUT_MIN_MS,
+            ARTIFACT_FRAGMENTS_TIMEOUT_MAX_MS,
+          ),
+        }),
+  };
+}
+
+function normalizeFragmentScripts(
+  pluginRoot: string,
+  value: unknown,
+  fieldName: string,
+): NonNullable<PluginScriptsConfig['fragments']> {
+  const input = assertObject(value, fieldName);
+  assertAllowedKeys(input, fieldName, ['render']);
+  return {
+    render:
+      input.render === undefined
+        ? undefined
+        : normalizeFragmentRenderScript(pluginRoot, input.render, `${fieldName}.render`),
+  };
+}
+
 function normalizePluginScripts(
   pluginRoot: string,
   value: unknown,
   fieldName: string,
 ): PluginScriptsConfig {
   const input = assertObject(value, fieldName);
-  assertAllowedKeys(input, fieldName, ['preApply', 'helpers', 'node', 'artifacts', 'config', 'tests']);
+  assertAllowedKeys(input, fieldName, ['preApply', 'helpers', 'node', 'artifacts', 'fragments', 'config', 'tests']);
 
   const output: PluginScriptsConfig = {};
 
@@ -1117,6 +1175,10 @@ function normalizePluginScripts(
 
   if (input.artifacts !== undefined) {
     output.artifacts = normalizeArtifactScripts(pluginRoot, input.artifacts, `${fieldName}.artifacts`);
+  }
+
+  if (input.fragments !== undefined) {
+    output.fragments = normalizeFragmentScripts(pluginRoot, input.fragments, `${fieldName}.fragments`);
   }
 
   if (input.config !== undefined) {
@@ -1203,6 +1265,155 @@ function normalizeArtifactRuntimeImports(
       ...(resolved ? { resolved } : {}),
     };
   });
+}
+
+const DANGEROUS_MANIFEST_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertPureJsonValue(value: unknown, fieldName: string): void {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Invalid ${fieldName}: expected a finite JSON number.`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.hasOwn(value, index)) {
+        throw new Error(`Invalid ${fieldName}: sparse arrays are not allowed.`);
+      }
+      assertPureJsonValue(value[index], `${fieldName}[${index}]`);
+    }
+    return;
+  }
+  if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new Error(`Invalid ${fieldName}: expected a plain JSON object.`);
+    }
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (DANGEROUS_MANIFEST_KEYS.has(key)) {
+        throw new Error(`Invalid ${fieldName}: dangerous key "${key}" is not allowed.`);
+      }
+      assertPureJsonValue(entry, `${fieldName}.${key}`);
+    }
+    return;
+  }
+  throw new Error(`Invalid ${fieldName}: expected a pure JSON value.`);
+}
+
+function assertNonSensitiveTopLevelConfigKeys(
+  keys: readonly string[],
+  fieldName: string,
+  schema: PluginConfigSchema | undefined,
+  platforms: readonly PlatformTarget[],
+): void {
+  if (new Set(keys).size !== keys.length) {
+    throw new Error(`Invalid ${fieldName}: duplicate key.`);
+  }
+  if (keys.length === 0) return;
+  for (const platform of platforms) {
+    const profile = schema && selectPluginConfigProfile(schema, platform);
+    for (const key of keys) {
+      const field = profile?.fields[key];
+      if (!field) {
+        throw new Error(`Invalid ${fieldName}: unknown config key "${key}" for ${platform}.`);
+      }
+      if ('sensitive' in field && field.sensitive === true) {
+        throw new Error(`Invalid ${fieldName}: sensitive config key "${key}" is not allowed.`);
+      }
+    }
+    if (profile) getPluginConfigDependencyKeys(profile, keys);
+  }
+}
+
+function normalizeFragmentProviders(
+  value: unknown,
+  fieldName: string,
+  schema: PluginConfigSchema | undefined,
+  platforms: readonly PlatformTarget[],
+): Record<string, FragmentProviderDeclaration> {
+  const input = assertObject(value, fieldName);
+  const entries = Object.entries(input);
+  if (entries.length === 0) {
+    throw new Error(`Invalid ${fieldName}: expected at least one fragment provider.`);
+  }
+  const output: Record<string, FragmentProviderDeclaration> = {};
+  for (const [providerName, rawEntry] of entries) {
+    if (DANGEROUS_MANIFEST_KEYS.has(providerName) || !ARTIFACT_FRAGMENT_ID_PATTERN.test(providerName)) {
+      throw new Error(`Invalid ${fieldName}.${providerName}: invalid fragment provider identifier.`);
+    }
+    const entryField = `${fieldName}.${providerName}`;
+    const entry = assertObject(rawEntry, entryField);
+    assertAllowedKeys(entry, entryField, ['providerConfigKeys']);
+    if (entry.providerConfigKeys === undefined) {
+      output[providerName] = {};
+    } else {
+      const providerConfigKeys = ensureStringArray(entry.providerConfigKeys, `${entryField}.providerConfigKeys`);
+      assertNonSensitiveTopLevelConfigKeys(providerConfigKeys, `${entryField}.providerConfigKeys`, schema, platforms);
+      output[providerName] = { providerConfigKeys };
+    }
+  }
+  return output;
+}
+
+function normalizeFragments(
+  value: unknown,
+  fieldName: string,
+  manifestName: string,
+  dependencies: readonly string[],
+  schema: PluginConfigSchema | undefined,
+  platforms: readonly PlatformTarget[],
+): Record<string, FragmentBindingDeclaration> {
+  const input = assertObject(value, fieldName);
+  const entries = Object.entries(input);
+  if (entries.length === 0) {
+    throw new Error(`Invalid ${fieldName}: expected at least one fragment binding.`);
+  }
+  const output: Record<string, FragmentBindingDeclaration> = {};
+  for (const [id, rawEntry] of entries) {
+    if (DANGEROUS_MANIFEST_KEYS.has(id) || !ARTIFACT_FRAGMENT_ID_PATTERN.test(id)) {
+      throw new Error(`Invalid ${fieldName}.${id}: invalid fragment binding identifier.`);
+    }
+    const entryField = `${fieldName}.${id}`;
+    const entry = assertObject(rawEntry, entryField);
+    assertAllowedKeys(entry, entryField, ['plugin', 'provider', 'configKeys', 'params']);
+    const plugin = ensurePluginName(entry.plugin, `${entryField}.plugin`);
+    if (plugin === manifestName) {
+      throw new Error(`Invalid ${entryField}.plugin: plugin "${manifestName}" cannot reference itself.`);
+    }
+    if (!dependencies.includes(plugin)) {
+      throw new Error(`Invalid ${entryField}.plugin: "${plugin}" must be an explicit direct dependency.`);
+    }
+    const provider = ensureString(entry.provider, `${entryField}.provider`);
+    if (DANGEROUS_MANIFEST_KEYS.has(provider) || !ARTIFACT_FRAGMENT_ID_PATTERN.test(provider)) {
+      throw new Error(`Invalid ${entryField}.provider: invalid fragment provider identifier.`);
+    }
+    let configKeys: string[] | undefined;
+    if (entry.configKeys !== undefined) {
+      configKeys = ensureStringArray(entry.configKeys, `${entryField}.configKeys`);
+      assertNonSensitiveTopLevelConfigKeys(configKeys, `${entryField}.configKeys`, schema, platforms);
+    }
+    let params: Record<string, PluginConfigValue> | undefined;
+    if (entry.params !== undefined) {
+      const rawParams = assertObject(entry.params, `${entryField}.params`);
+      assertPureJsonValue(rawParams, `${entryField}.params`);
+      const serializedBytes = Buffer.byteLength(stableStringify(rawParams), 'utf8');
+      if (serializedBytes > ARTIFACT_FRAGMENT_MAX_PARAMS_BYTES) {
+        throw new Error(
+          `Invalid ${entryField}.params: serialized params exceed ${ARTIFACT_FRAGMENT_MAX_PARAMS_BYTES} bytes.`,
+        );
+      }
+      params = structuredClone(rawParams) as Record<string, PluginConfigValue>;
+    }
+    output[id] = {
+      plugin,
+      provider,
+      ...(configKeys === undefined ? {} : { configKeys }),
+      ...(params === undefined ? {} : { params }),
+    };
+  }
+  return output;
 }
 
 function normalizeArtifacts(
@@ -1302,10 +1513,69 @@ export async function readMarketplaceSourceMeta(repoRoot: string): Promise<Marke
 }
 
 export interface ValidatePluginManifestOptions {
+  mode?: 'source' | 'bundle';
   reservedImports?: ReservedImportRegistry;
+  externalConfigSources?: Readonly<Record<string, ExternalConfigDefinitionSource>>;
 }
 
 export type ReservedImportRegistry = Readonly<Record<string, readonly string[]>>;
+
+export function extractExternalConfigDefinitionSource(
+  pluginName: string,
+  rawManifest: unknown,
+): ExternalConfigDefinitionSource | undefined {
+  if (typeof rawManifest !== 'object' || rawManifest === null || Array.isArray(rawManifest)) {
+    return undefined;
+  }
+  const record = rawManifest as Record<string, unknown>;
+  if (typeof record.config !== 'object' || record.config === null || Array.isArray(record.config)) {
+    return undefined;
+  }
+  const scripts = typeof record.scripts === 'object' && record.scripts !== null && !Array.isArray(record.scripts)
+    ? record.scripts as Record<string, unknown>
+    : undefined;
+  const configScripts = scripts && typeof scripts.config === 'object' && scripts.config !== null && !Array.isArray(scripts.config)
+    ? scripts.config as Record<string, unknown>
+    : undefined;
+  return {
+    plugin: pluginName,
+    rawConfig: record.config as Record<string, unknown>,
+    hasSuggestionsScript: configScripts?.suggestions !== undefined,
+  };
+}
+
+export async function discoverWorkspaceExternalConfigSources(
+  pluginRoot: string,
+): Promise<Record<string, ExternalConfigDefinitionSource> | undefined> {
+  const resolvedRoot = path.resolve(pluginRoot);
+  const pluginsDir = path.dirname(resolvedRoot);
+  if (path.basename(pluginsDir) !== 'plugins') return undefined;
+  const workspaceRoot = path.dirname(pluginsDir);
+  const hasWorkspaceMarker = await fs.pathExists(path.join(workspaceRoot, '.aw-workspace.json'))
+    || await fs.pathExists(path.join(workspaceRoot, MARKETPLACE_SOURCE_PATH));
+  if (!hasWorkspaceMarker) return undefined;
+  const entries = await fs.readdir(pluginsDir, { withFileTypes: true }).catch(() => []);
+  const sources: Record<string, ExternalConfigDefinitionSource> = {};
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const siblingRoot = path.join(pluginsDir, entry.name);
+    const manifestPath = path.join(siblingRoot, SOURCE_MANIFEST_PATH);
+    const stat = await fs.lstat(manifestPath).catch(() => null);
+    if (!stat?.isFile() || stat.isSymbolicLink()) continue;
+    try {
+      const raw = await readJsonFile<unknown>(manifestPath);
+      const name = typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+        && typeof (raw as Record<string, unknown>).name === 'string'
+        ? (raw as Record<string, unknown>).name as string
+        : entry.name;
+      const source = extractExternalConfigDefinitionSource(name, raw);
+      if (source) sources[name] = source;
+    } catch {
+      // Ignore malformed sibling manifests during auto-discovery; referencing one will fail clearly.
+    }
+  }
+  return Object.keys(sources).length > 0 ? sources : undefined;
+}
 
 export function validatePluginManifest(
   pluginRoot: string,
@@ -1330,6 +1600,8 @@ export function validatePluginManifest(
     'interface',
     'extensions',
     'artifacts',
+    'fragmentProviders',
+    'fragments',
     'buildConfig',
     'scripts',
     'config',
@@ -1420,21 +1692,50 @@ export function validatePluginManifest(
       plugin: manifest.name, dependencies: manifest.dependencies ?? [],
       hasSuggestionsScript: manifest.scripts?.config?.suggestions !== undefined,
       platforms: [...resolveSupportedPlatforms(manifest)],
+      mode: options.mode ?? 'source',
+      externalConfigSources: options.externalConfigSources,
     });
   }
 
+  const supportedPlatformsList = [...resolveSupportedPlatforms(manifest)];
   if (input.artifacts !== undefined) {
     manifest.artifacts = normalizeArtifacts(
       pluginRoot,
       input.artifacts,
       'artifacts',
       manifest.config,
-      [...resolveSupportedPlatforms(manifest)],
+      supportedPlatformsList,
       options.reservedImports,
     );
   }
 
   if (manifest.artifacts && !manifest.scripts?.artifacts?.render) throw new Error('Invalid artifacts: requires scripts.artifacts.render.');
+
+  if (input.fragmentProviders !== undefined) {
+    manifest.fragmentProviders = normalizeFragmentProviders(
+      input.fragmentProviders,
+      'fragmentProviders',
+      manifest.config,
+      supportedPlatformsList,
+    );
+  }
+  if (hasDeclaredFragmentProviders(manifest) && !manifest.scripts?.fragments?.render) {
+    throw new Error('Invalid fragmentProviders: requires scripts.fragments.render.');
+  }
+  if (manifest.scripts?.fragments?.render && !hasDeclaredFragmentProviders(manifest)) {
+    throw new Error('Invalid scripts.fragments.render: requires fragmentProviders.');
+  }
+  if (input.fragments !== undefined) {
+    manifest.fragments = normalizeFragments(
+      input.fragments,
+      'fragments',
+      manifest.name,
+      manifest.dependencies ?? [],
+      manifest.config,
+      supportedPlatformsList,
+    );
+  }
+  validateStaticFragmentReferences(manifest, []);
 
   if (input.command !== undefined) {
     manifest.command = normalizePluginCommand(input.command, manifest);
@@ -1483,11 +1784,44 @@ export function assertPluginConfigSuggestionProviders(
   }
 }
 
+export function assertPluginFragmentBindings(
+  manifest: NormalizedPluginManifest,
+  plugins: readonly PluginMeta[],
+): void {
+  for (const [id, binding] of Object.entries(manifest.fragments ?? {})) {
+    const provider = plugins.find((entry) => entry.manifest.name === binding.plugin);
+    if (!provider) {
+      throw new Error(
+        `Invalid ${manifest.name} fragments.${id}.plugin: missing same-source dependency "${binding.plugin}".`,
+      );
+    }
+    if (!provider.manifest.fragmentProviders || !Object.hasOwn(provider.manifest.fragmentProviders, binding.provider)) {
+      throw new Error(
+        `Invalid ${manifest.name} fragments.${id}.provider: dependency "${binding.plugin}" does not declare fragment provider "${binding.provider}".`,
+      );
+    }
+    if (!provider.manifest.scripts?.fragments?.render) {
+      throw new Error(
+        `Invalid ${manifest.name} fragments.${id}.plugin: dependency "${binding.plugin}" requires scripts.fragments.render.`,
+      );
+    }
+  }
+}
+
 async function validateConfigSuggestionsScriptFile(pluginRoot: string, manifest: NormalizedPluginManifest): Promise<void> {
   const relativePath = manifest.scripts?.config?.suggestions.path;
   if (relativePath === undefined) return;
   const stat = await fs.lstat(path.resolve(pluginRoot, relativePath)).catch(() => null);
   if (!stat?.isFile()) throw new Error('Invalid scripts.config.suggestions.path: expected a regular plugin file.');
+}
+
+async function validateFragmentsRenderScriptFile(pluginRoot: string, manifest: NormalizedPluginManifest): Promise<void> {
+  const relativePath = manifest.scripts?.fragments?.render?.path;
+  if (relativePath === undefined) return;
+  const stat = await fs.lstat(path.resolve(pluginRoot, relativePath)).catch(() => null);
+  if (!stat?.isFile() || stat.isSymbolicLink()) {
+    throw new Error('Invalid scripts.fragments.render.path: expected a regular plugin file.');
+  }
 }
 
 async function validateDeclaredNativeAssets(pluginRoot: string, manifest: PluginManifestSource | NormalizedPluginManifest): Promise<void> {
@@ -1538,8 +1872,18 @@ async function validateSourceSkillInventory(pluginRoot: string, manifest: Normal
   const skillsRoot = manifest.skills && path.join(pluginRoot, stripDotSlash(manifest.skills));
   const entries = skillsRoot ? await fs.readdir(skillsRoot, { withFileTypes: true }) : [];
   if (skillsRoot) {
-    const references = await scanSkillCollectionAgentReferences(pluginRoot);
+    const fragmentReferences: Array<{ file: string; id: string }> = [];
+    const references = await scanSkillCollectionAgentReferences(
+      pluginRoot,
+      undefined,
+      (skillRelativePath, pluginRelativePath, text) => {
+        for (const ref of scanSkillFragmentReferences(skillRelativePath, text)) {
+          fragmentReferences.push({ file: pluginRelativePath, id: ref.id });
+        }
+      },
+    );
     validateStaticSkillAgentReferences(references, manifest, resolveSupportedPlatforms(manifest));
+    validateStaticFragmentReferences(manifest, fragmentReferences);
   }
   const keys = new Set<string>();
   for (const entry of entries) {
@@ -1600,11 +1944,13 @@ async function validateSourceJsonNativeAsset(
 export async function validateSourcePluginManifest(
   pluginRoot: string,
   rawManifest: unknown,
-  options: Pick<ValidatePluginManifestOptions, 'reservedImports'> = {},
+  options: Pick<ValidatePluginManifestOptions, 'reservedImports' | 'externalConfigSources'> = {},
 ): Promise<NormalizedPluginManifest> {
   await assertPluginInputTree(pluginRoot);
   const manifest = validatePluginManifest(pluginRoot, rawManifest, {
+    mode: 'source',
     reservedImports: options.reservedImports,
+    externalConfigSources: options.externalConfigSources,
   });
   const parsedVersion = parseStrictSemVer(manifest.version, 'plugin manifest.version');
   if (parsedVersion.prerelease.length > 0 || parsedVersion.build.length > 0) {
@@ -1618,6 +1964,7 @@ export async function validateSourcePluginManifest(
   await validateDeclaredNativeAssets(pluginRoot, manifest);
   await validateDeclaredAssetPathsExist(pluginRoot, manifest);
   await validateConfigSuggestionsScriptFile(pluginRoot, manifest);
+  await validateFragmentsRenderScriptFile(pluginRoot, manifest);
   await validateManagedCommandSources(pluginRoot, manifest);
   validateNativeToolsManifest(manifest, { source: true });
   await loadPluginNativeToolClosure(pluginRoot, manifest);
@@ -1637,6 +1984,7 @@ export async function validateSourcePluginManifest(
 export interface ReadPluginManifestOptions {
   mode?: 'source' | 'bundle';
   reservedImports?: ReservedImportRegistry;
+  externalConfigSources?: Readonly<Record<string, ExternalConfigDefinitionSource>>;
 }
 
 export async function readPluginManifest(
@@ -1647,14 +1995,22 @@ export async function readPluginManifest(
   const manifestPath = path.join(pluginRoot, SOURCE_MANIFEST_PATH);
   const rawManifest = await readJsonFile<unknown>(manifestPath);
   const mode = options.mode ?? 'source';
+  const externalConfigSources = mode === 'source'
+    ? options.externalConfigSources ?? await discoverWorkspaceExternalConfigSources(pluginRoot)
+    : undefined;
   const manifest = mode === 'source'
     ? await validateSourcePluginManifest(pluginRoot, rawManifest, {
       reservedImports: options.reservedImports,
+      externalConfigSources,
     })
-    : validatePluginManifest(pluginRoot, rawManifest, { reservedImports: options.reservedImports });
+    : validatePluginManifest(pluginRoot, rawManifest, {
+      mode: 'bundle',
+      reservedImports: options.reservedImports,
+    });
   if (mode === 'bundle') {
     await validateManagedCommandSources(pluginRoot, manifest);
     await validateConfigSuggestionsScriptFile(pluginRoot, manifest);
+    await validateFragmentsRenderScriptFile(pluginRoot, manifest);
     const nativeTools = await loadPluginNativeToolClosure(pluginRoot, manifest);
     if (nativeTools) await validateNativeToolClosureFiles(pluginRoot, nativeTools);
   }
@@ -1674,21 +2030,42 @@ export async function discoverPluginsInDirectory(
   }
 
   const entries = await fs.readdir(pluginsDir);
-  const plugins = await Promise.all(
-    entries.map(async (entry) => {
-      const pluginRoot = path.join(pluginsDir, entry);
+  const pluginRoots: string[] = [];
+  for (const entry of entries) {
+    const pluginRoot = path.join(pluginsDir, entry);
+    const manifestPath = path.join(pluginRoot, SOURCE_MANIFEST_PATH);
+    if (await fs.pathExists(manifestPath)) {
+      pluginRoots.push(pluginRoot);
+    }
+  }
+  const mode = options.mode ?? 'source';
+  let externalConfigSources = options.externalConfigSources;
+  if (mode === 'source' && externalConfigSources === undefined) {
+    const discovered: Record<string, ExternalConfigDefinitionSource> = {};
+    for (const pluginRoot of pluginRoots) {
       const manifestPath = path.join(pluginRoot, SOURCE_MANIFEST_PATH);
-      if (!(await fs.pathExists(manifestPath))) {
-        return null;
+      try {
+        const raw = await readJsonFile<unknown>(manifestPath);
+        const name = typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+          && typeof (raw as Record<string, unknown>).name === 'string'
+          ? (raw as Record<string, unknown>).name as string
+          : path.basename(pluginRoot);
+        const source = extractExternalConfigDefinitionSource(name, raw);
+        if (source) discovered[name] = source;
+      } catch {
+        // Defer error reporting to readPluginManifest below.
       }
-
-      return readPluginManifest(pluginRoot, options);
-    }),
+    }
+    if (Object.keys(discovered).length > 0) externalConfigSources = discovered;
+  }
+  const plugins = await Promise.all(
+    pluginRoots.map((pluginRoot) => readPluginManifest(pluginRoot, {
+      ...options,
+      ...(mode === 'source' && externalConfigSources !== undefined ? { externalConfigSources } : {}),
+    })),
   );
 
-  return plugins
-    .filter((plugin): plugin is PluginMeta => plugin !== null)
-    .sort((left, right) => left.manifest.name.localeCompare(right.manifest.name));
+  return plugins.sort((left, right) => left.manifest.name.localeCompare(right.manifest.name));
 }
 
 export async function discoverPlugins(
@@ -1955,6 +2332,12 @@ export function createBundleSourceManifest(
       : undefined,
     artifacts: plugin.manifest.artifacts
       ? structuredClone(plugin.manifest.artifacts)
+      : undefined,
+    fragmentProviders: plugin.manifest.fragmentProviders
+      ? structuredClone(plugin.manifest.fragmentProviders)
+      : undefined,
+    fragments: plugin.manifest.fragments
+      ? structuredClone(plugin.manifest.fragments)
       : undefined,
     scripts,
     // Config source-only capability facts do not survive this clone. The caller binds

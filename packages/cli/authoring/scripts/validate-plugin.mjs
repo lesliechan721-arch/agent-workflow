@@ -11,10 +11,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   assertPluginConfigReferenceSchemas,
   assertPluginConfigSuggestionProviders,
+  assertPluginFragmentBindings,
   AW_RUNTIME_CONFIG_READER_PATH,
   createNativeToolReaderSource,
   getCommandPackageInjectedReaders,
   getPluginConfigSuggestions,
+  hasDeclaredFragments,
   isInjectedCommandReaderImport,
   getPluginAuthoringAcceptedValues as getCorePluginAuthoringAcceptedValues,
   getSkillFrontmatterCapabilityRegistry,
@@ -1597,7 +1599,7 @@ async function prepareSourceComponentFixture(root, pluginDir, manifest, runtimeI
 
 async function validateAuthorComponentFixtures(pluginDir, sourceManifest, runtimeImports, tools, referenceContext, referencePlugins, skillValidationTools, validationOptions) {
   const builtBundle = validationOptions.builtBundle;
-  if (!builtBundle && !sourceManifest.skills && !sourceManifest.artifacts && !sourceManifest.command) return;
+  if (!builtBundle && !sourceManifest.skills && !sourceManifest.artifacts && !sourceManifest.command && !hasDeclaredFragments(sourceManifest)) return;
   if (runtimeImports === null) return;
   const tempRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'aw-author-components-'));
   let commandPackage;
@@ -1683,7 +1685,7 @@ function validateScriptsLightweight(pluginDir, manifest) {
 
   const scripts = expectRecord(manifest.scripts, 'scripts');
   if (!scripts) return null;
-  validateAllowedKeys(scripts, 'scripts', ['preApply', 'helpers', 'node', 'artifacts', 'config', 'tests']);
+  validateAllowedKeys(scripts, 'scripts', ['preApply', 'helpers', 'node', 'artifacts', 'fragments', 'config', 'tests']);
 
   const runtimeNodeEntries = [];
   let artifactRenderEntry = null;
@@ -1727,6 +1729,14 @@ function validateScriptsLightweight(pluginDir, manifest) {
     const fieldName = 'scripts.config.suggestions.path';
     validateDeclaredScriptFile(pluginDir, configSuggestions.path, fieldName);
     runtimeNodeEntries.push({ path: configSuggestions.path, fieldName });
+  }
+
+  const fragmentsRender = scripts.fragments?.render;
+  if (fragmentsRender) {
+    // Core owns the shape, timeout and path contract for this normalized declaration.
+    const fieldName = 'scripts.fragments.render.path';
+    validateDeclaredScriptFile(pluginDir, fragmentsRender.path, fieldName);
+    runtimeNodeEntries.push({ path: fragmentsRender.path, fieldName });
   }
 
   if (scripts.node !== undefined) {
@@ -2095,22 +2105,36 @@ async function validatePluginDir(pluginDir, options) {
     manifest = normalizedManifest;
     // The Workspace is the sole source of dependency definitions and defaults.
     // No installed plugin or user config can complete an author fixture.
-    if (manifest.config) {
-      let plugins = [{ manifest, rootDir: pluginDir }];
-      const hasCrossPluginSuggestions = getPluginConfigSuggestions(manifest.config, sourceConfig)
-        .some((declaration) => declaration.plugin !== undefined);
-      if (hasCrossPluginValueRef(sourceConfig) || hasCrossPluginSuggestions) {
-        if (!options.repoRoot) throw new Error('Cross-plugin config validation requires the canonical same-source Workspace.');
-        const workspace = await readCatalogWorkspace(options.repoRoot, {
-          reservedImports: cliManifestTools.reservedImports,
-        });
-        if (!workspace.plugins.some((plugin) => plugin.manifest.name === manifest.name
-          && plugin.rootDir === fs.realpathSync(pluginDir))) {
-          throw new Error('Cross-plugin config validation requires the canonical same-source Workspace plugin.');
-        }
-        plugins = workspace.plugins;
+    const needsFragments = hasDeclaredFragments(manifest);
+    const hasCrossPluginSuggestions = manifest.config
+      ? getPluginConfigSuggestions(manifest.config, sourceConfig)
+          .some((declaration) => declaration.plugin !== undefined)
+      : false;
+    const needsWorkspaceContext = needsFragments
+      || (manifest.config !== undefined && (
+        hasCrossPluginValueRef(manifest.config)
+        || hasCrossPluginValueRef(sourceConfig)
+        || hasCrossPluginSuggestions
+      ));
+    let plugins = [{ manifest, rootDir: pluginDir }];
+    if (needsWorkspaceContext) {
+      if (!options.repoRoot) throw new Error('Cross-plugin config or fragment validation requires the canonical same-source Workspace.');
+      const workspace = await readCatalogWorkspace(options.repoRoot, {
+        reservedImports: cliManifestTools.reservedImports,
+      });
+      if (!workspace.plugins.some((plugin) => plugin.manifest.name === manifest.name
+        && plugin.rootDir === fs.realpathSync(pluginDir))) {
+        throw new Error('Cross-plugin config or fragment validation requires the canonical same-source Workspace plugin.');
       }
+      plugins = workspace.plugins;
+    }
+    if (needsWorkspaceContext || manifest.config) {
       referencePlugins = plugins;
+    }
+    if (needsFragments) {
+      assertPluginFragmentBindings(manifest, plugins);
+    }
+    if (manifest.config) {
       if (hasCrossPluginSuggestions) assertPluginConfigSuggestionProviders(manifest, plugins, sourceConfig);
       referenceContext = {
         plugin: manifest.name,

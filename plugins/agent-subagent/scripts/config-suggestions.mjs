@@ -1,66 +1,107 @@
 import { fileURLToPath } from 'node:url';
-import { hasModelOverride, introspectExecutor, introspectNativeExecutor, nativeExecutor, validModelCatalogItem,
-  MAXIMUM_INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/models.mjs';
+import {
+  hasModelOverride,
+  introspectExecutor,
+  introspectNativeExecutor,
+  nativeExecutor,
+  validModelCatalogItem,
+  MAXIMUM_INTROSPECTION_TIMEOUT_MS,
+} from '../commands/scripts/introspection/models.mjs';
+import {
+  CAPABILITY_TIERS,
+  groupAntigravityFamilies,
+  isWildcardPattern,
+  resolveModelPolicy,
+} from '../commands/scripts/introspection/model-policy.mjs';
 import { effectiveModelEfforts } from '../commands/scripts/introspection/presentation.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/process.mjs';
 import { NATIVE_PLATFORMS, RuntimeError } from '../commands/scripts/runtime/contracts.mjs';
 
-const response = (status, items = [], message, diagnostics) => ({ schemaVersion: 2, status, items,
-  ...(message && { message }), ...(diagnostics && { diagnostics }) });
+const response = (status, items = [], message, diagnostics) => ({
+  schemaVersion: 2,
+  status,
+  items,
+  ...(message && { message }),
+  ...(diagnostics && { diagnostics }),
+});
 const shorten = (text, limit) => [...text].slice(0, limit).join('');
 const responseReserveMs = 300;
 // Leave room for the eight bounded diagnostics, status, and JSON framing.
 const modelProfileByteBudget = 1024 * 1024 - 16 * 1024;
-const hints = ['fast', 'balanced', 'strong', 'deep', 'max'];
+const hints = [...CAPABILITY_TIERS];
 const effortOrder = ['low', 'medium', 'high', 'xhigh', 'max'];
 const builtinClaudeModels = ['haiku', 'sonnet', 'opus', 'fable'].map((id) => ({
-  id, displayName: id[0].toUpperCase() + id.slice(1), source: 'builtin',
+  id,
+  displayName: id[0].toUpperCase() + id.slice(1),
+  source: 'builtin',
   ...(id === 'haiku' ? { effortSupport: 'unknown' } : { effortSupport: 'separate', efforts: effortOrder }),
 }));
 
 const modelTitle = (model) => shorten(model.displayName || model.id, 128);
 function modelDescription(model) {
-  const effortNote = model.effortSupport === 'none' ? 'No separate reasoning effort.' : model.effortSupport === 'unknown'
-    ? 'Reasoning effort support unknown.' : `Reasoning efforts: ${model.efforts.join(', ')}.`;
-  const note = shorten(effortNote, 256);
-  return model.description && note.length < 253
-    ? `${shorten(model.description, 255 - [...note].length)} ${note}` : note;
+  const scopeNote = model.routingScope === 'explicit-only' ? '[explicit-only] ' : '';
+  const effortNote = model.effortSupport === 'none'
+    ? 'No separate reasoning effort.'
+    : model.effortSupport === 'unknown'
+      ? 'Reasoning effort support unknown.'
+      : `Reasoning efforts: ${model.efforts.join(', ')}.`;
+  const note = shorten(`${scopeNote}${effortNote}`, 256);
+  return model.description && [...note].length < 253
+    ? `${shorten(model.description, 255 - [...note].length)} ${note}`
+    : note;
 }
 
 function modelDirectory(executor, result) {
-  const models = result.models.map((model) => ({ ...model,
-    efforts: effectiveModelEfforts(model, result.supportedEfforts), source: model.origin ?? result.source }));
+  const normalizeModel = (model) => ({
+    ...model,
+    efforts: effectiveModelEfforts(model, result.supportedEfforts),
+    source: model.origin ?? result.source,
+  });
+  const autoModels = result.models.map(normalizeModel);
+  const explicitOnlyModels = (result.explicitOnlyModels ?? []).map(normalizeModel);
+  const models = [...autoModels, ...explicitOnlyModels];
   const online = result.environment === 'available' && ['dynamic', 'merged'].includes(result.source);
   let message;
   if (!online && executor.adapter === 'claude-code' && !hasModelOverride(executor)) {
     const configuredIds = new Set(models.map((model) => model.id.toLowerCase()));
-    const fallback = builtinClaudeModels.filter((model) => !configuredIds.has(model.id));
-    if (fallback.length) {
-      models.push(...fallback);
+    const fallbackAuto = [];
+    const fallbackAll = [];
+    for (const model of builtinClaudeModels) {
+      if (configuredIds.has(model.id)) continue;
+      const policy = resolveModelPolicy(model.id, executor);
+      if (policy.routingScope === 'disabled') continue;
+      const efforts = policy.efforts !== undefined
+        ? policy.efforts
+        : model.efforts;
+      const effortSupport = policy.efforts !== undefined
+        ? (policy.efforts.length === 0 ? 'none' : 'separate')
+        : model.effortSupport;
+      const entry = {
+        ...model,
+        routingScope: policy.routingScope,
+        ...(policy.description !== undefined ? { description: policy.description } : {}),
+        ...(policy.defaultEffort !== undefined ? { defaultEffort: policy.defaultEffort } : {}),
+        ...(policy.tiers !== undefined ? { tiers: policy.tiers } : {}),
+        effortSupport,
+        ...(efforts !== undefined ? { efforts } : {}),
+      };
+      fallbackAll.push(entry);
+      if (policy.routingScope !== 'explicit-only') {
+        fallbackAuto.push(entry);
+      }
+    }
+    if (fallbackAll.length) {
+      autoModels.push(...fallbackAuto);
+      models.push(...fallbackAll);
       message = 'The dynamic probe is unavailable; built-in Claude model aliases are shown.';
     }
   }
-  return { models, message, missingStatus: result.environment === 'unavailable' ? 'unavailable' : 'no-probe' };
-}
-
-// Keep the first occurrence of each family in the real directory's order.
-// Both the ID suffix and the display label must indicate a family variant.
-function antigravityFamilies(models) {
-  const groups = new Map();
-  return models.flatMap((model) => {
-    const id = /^(?<base>.+)-(?<effort>low|medium|high|xhigh|max)$/.exec(model.id)?.groups;
-    const label = /^(?<family>.+?)\s*\((Low|Medium|High|XHigh|Max)\)$/.exec(model.displayName ?? '')?.groups;
-    const family = id && label && !/orchestrator/i.test(`${id.base} ${label.family}`);
-    if (!family) return [{ id: model.id, title: model.displayName || model.id, variants: [{ model }] }];
-    const variant = { model, effort: id.effort };
-    if (groups.has(id.base)) {
-      groups.get(id.base).variants.push(variant);
-      return [];
-    }
-    const group = { id: id.base, title: label.family, variants: [variant] };
-    groups.set(id.base, group);
-    return [group];
-  }).map((group) => ({ ...group, variants: group.variants.sort((a, b) => effortOrder.indexOf(a.effort) - effortOrder.indexOf(b.effort)) }));
+  return {
+    models,
+    autoModels,
+    message,
+    missingStatus: result.environment === 'unavailable' ? 'unavailable' : 'no-probe',
+  };
 }
 
 const defaultModel = (models) => models.find((model) => model.isDefault) ?? models[0];
@@ -75,68 +116,82 @@ const isUltra = (effort) => /^ultra$/i.test(effort);
 
 function codexChoice(models, hint) {
   const pool = codexActivePool(models);
-  const balanced = defaultModel(pool);
+  const standard = defaultModel(pool);
   const fast = pool.find((model) => /(?:^|[-_.])(?:mini|nano|spark|flash|luna|lite|fast)(?:$|[-_.])/i.test(model.id)
-    || /\b(?:affordable|easier tasks|simpler tasks|lightweight)\b/i.test(model.description ?? '')) ?? balanced;
+    || /\b(?:affordable|easier tasks|simpler tasks|lightweight)\b/i.test(model.description ?? '')) ?? standard;
   const strong = pool.find((model) => !codexSpecialist(model)
     && (/\b(?:most capable|complex coding|flagship)\b/i.test(model.description ?? '')
-      || /(?:^|[-_.])(?:astra|pro|opus|max)(?:$|[-_.])/i.test(model.id))) ?? balanced;
-  const model = hint === 'fast' ? fast : hint === 'balanced' ? balanced : strong;
+      || /(?:^|[-_.])(?:astra|pro|opus|max)(?:$|[-_.])/i.test(model.id))) ?? standard;
+  const model = hint === 'fast' ? fast : hint === 'standard' ? standard : strong;
   const options = {
-    fast: ['low', 'medium'], balanced: ['medium'], strong: ['high', 'xhigh', 'medium'],
-    deep: ['xhigh', 'max', 'high'], max: ['max', 'xhigh', 'high'],
+    fast: ['low', 'medium'],
+    standard: ['medium'],
+    strong: ['high', 'xhigh', 'medium'],
+    frontier: ['xhigh', 'max', 'high'],
   }[hint];
   // ultra remains a manual option, even when it is the model's default.
   const efforts = model.efforts?.filter((effort) => !isUltra(effort)) ?? [];
-  const fallback = hint === 'deep' || hint === 'max' ? efforts.at(-1) : efforts[0];
+  const fallback = hint === 'frontier' ? efforts.at(-1) : efforts[0];
   return { model, effort: firstSupported([...options, model.defaultEffort, fallback], efforts) };
 }
 
 function claudeChoice(models, hint) {
   const aliases = {
-    fast: ['haiku', 'sonnet'], balanced: ['sonnet', 'opus'], strong: ['opus', 'sonnet'],
-    deep: ['fable', 'opus', 'sonnet'], max: ['fable', 'opus', 'sonnet'],
+    fast: ['haiku', 'sonnet'],
+    standard: ['sonnet', 'opus'],
+    strong: ['opus', 'sonnet'],
+    frontier: ['fable', 'opus', 'sonnet'],
   }[hint];
-  const model = aliases.map((alias) => models.find((model) => model.id.toLowerCase() === alias)).find(Boolean) ?? models[0];
-  const options = { fast: [], balanced: ['medium', model.defaultEffort], strong: ['high', 'xhigh', 'medium'],
-    deep: ['xhigh', 'max', 'high'], max: ['xhigh', 'max', 'high'] }[hint];
+  const model = aliases.map((alias) => models.find((entry) => entry.id.toLowerCase() === alias)).find(Boolean) ?? models[0];
+  const options = {
+    fast: [],
+    standard: ['medium', model.defaultEffort],
+    strong: ['high', 'xhigh', 'medium'],
+    frontier: ['xhigh', 'max', 'high'],
+  }[hint];
   return { model, effort: firstSupported(options, model.efforts ?? []) };
 }
 
-function antigravityChoice(families, hint) {
-  const pool = nonEmptyFilter(families, (group) => !/orchestrator/i.test(`${group.id} ${group.title}`));
+function antigravityChoice(entries, hint) {
+  const groups = entries.map((entry) =>
+    entry.kind === 'family'
+      ? entry.family
+      : { id: entry.model.id, title: entry.model.displayName || entry.model.id, variants: [{ model: entry.model }] },
+  );
+  const pool = nonEmptyFilter(groups, (group) => !/orchestrator/i.test(`${group.id} ${group.title}`));
   const isLight = (group) => /(?:^|[-_.\s])(?:flash|mini|nano|haiku|lite)(?:$|[-_.\s])/i.test(`${group.id} ${group.title}`);
   const main = pool.find((group) => !isLight(group) && group.variants.length >= 2) ?? pool[0];
   const fast = pool.find(isLight) ?? main;
   const group = hint === 'fast' ? fast : main;
   const options = {
-    fast: ['low', 'medium', 'high'], balanced: ['medium', 'low', 'high'], strong: ['high', 'xhigh', 'medium'],
-    deep: ['xhigh', 'max', 'high'], max: ['xhigh', 'max', 'high'],
+    fast: ['low', 'medium', 'high'],
+    standard: ['medium', 'low', 'high'],
+    strong: ['high', 'xhigh', 'medium'],
+    frontier: ['xhigh', 'max', 'high'],
   }[hint];
-  const fallback = hint === 'fast' || hint === 'balanced' ? group.variants[0] : group.variants.at(-1);
+  const fallback = hint === 'fast' || hint === 'standard' ? group.variants[0] : group.variants.at(-1);
   return { model: (options.map((effort) => group.variants.find((variant) => variant.effort === effort)).find(Boolean) ?? fallback).model };
 }
 
-function recommendedChoices(executor, models, families) {
-  const staticOnly = models.every((model) => model.source === 'configured');
+function recommendedChoices(executor, autoModels, agyEntries) {
+  if (!autoModels.length) return new Map();
+  const staticOnly = autoModels.every((model) => model.source === 'configured');
   return new Map(hints.map((hint) => {
     if (!staticOnly) {
-      if (executor.adapter === 'codex') return [hint, codexChoice(models, hint)];
-      if (executor.adapter === 'claude-code') return [hint, claudeChoice(models, hint)];
-      if (families) return [hint, antigravityChoice(families, hint)];
+      if (executor.adapter === 'codex') return [hint, codexChoice(autoModels, hint)];
+      if (executor.adapter === 'claude-code') return [hint, claudeChoice(autoModels, hint)];
+      if (agyEntries) return [hint, antigravityChoice(agyEntries, hint)];
     }
-    // Static directories prefer their explicit defaults, but known vendor
-    // exclusions still apply when there is another usable model.
-    let pool = models;
+    let pool = autoModels;
     if (executor.adapter === 'codex') {
-      pool = codexActivePool(models);
-      if (['strong', 'deep', 'max'].includes(hint)) pool = nonEmptyFilter(pool, (model) => !codexSpecialist(model));
-    } else if (families) {
-      pool = nonEmptyFilter(models, (model) => !/orchestrator/i.test(`${model.id} ${model.displayName ?? ''}`));
+      pool = codexActivePool(autoModels);
+      if (['strong', 'frontier'].includes(hint)) pool = nonEmptyFilter(pool, (model) => !codexSpecialist(model));
+    } else if (agyEntries) {
+      pool = nonEmptyFilter(autoModels, (model) => !/orchestrator/i.test(`${model.id} ${model.displayName ?? ''}`));
     }
     const model = defaultModel(pool);
     const efforts = (model.efforts ?? []).filter((effort) => executor.adapter !== 'codex' || !isUltra(effort));
-    return [hint, { model, effort: families ? undefined : firstSupported([model.defaultEffort], efforts) }];
+    return [hint, { model, effort: agyEntries ? undefined : firstSupported([model.defaultEffort], efforts) }];
   }));
 }
 
@@ -155,57 +210,167 @@ function boundedItems(items, limit, needed, byteBudget = Infinity) {
   return items.filter((item) => kept.has(item));
 }
 
-function modelProfiles(executor, models, request) {
+function isModelsCatalogIdField(fieldPath) {
+  return Array.isArray(fieldPath)
+    && fieldPath.length >= 3
+    && fieldPath.at(-1) === 'id'
+    && fieldPath.at(-3) === 'models';
+}
+
+function buildWildcardModelSuggestions(executor, models) {
+  const patterns = new Map();
+  const addPattern = (pattern, title, description, source) => {
+    const key = pattern.toLowerCase();
+    if (patterns.has(key)) return;
+    patterns.set(key, { value: pattern, title: shorten(title, 128), description: shorten(description, 256), source });
+  };
+
+  if (executor.adapter === 'antigravity') {
+    const { families } = groupAntigravityFamilies(models);
+    for (const family of families) {
+      const variants = family.variants.map((v) => v.effort).join(', ');
+      const source = family.variants.every((v) => v.model.source === family.variants[0].model.source)
+        ? family.variants[0].model.source
+        : 'merged';
+      addPattern(
+        family.pattern,
+        `${family.title}（家族通配）`,
+        `Match Antigravity family variants (${variants}).`,
+        source,
+      );
+    }
+  }
+
+  // Multi-generation / vendor prefix wildcards shared by >= 2 concrete models.
+  const prefixCounts = new Map();
+  for (const model of models) {
+    if (isWildcardPattern(model.id)) continue;
+    const parts = model.id.split('-').filter(Boolean);
+    const prefixes = new Set();
+    if (parts.length >= 2) prefixes.add(parts[0]);
+    if (parts.length >= 3) prefixes.add(`${parts[0]}-${parts[1]}`);
+    for (const prefix of prefixes) {
+      const key = prefix.toLowerCase();
+      const entry = prefixCounts.get(key) ?? { prefix, count: 0, source: model.source };
+      entry.count += 1;
+      if (entry.source !== model.source) entry.source = 'merged';
+      prefixCounts.set(key, entry);
+    }
+  }
+  for (const { prefix, count, source } of prefixCounts.values()) {
+    if (count < 2) continue;
+    const pattern = `${prefix}-*`;
+    addPattern(pattern, `${pattern}（前缀通配）`, `Match ${count} models sharing the "${prefix}-" prefix.`, source);
+  }
+  return [...patterns.values()];
+}
+
+function modelProfiles(executor, models, autoModels, request) {
   const targets = new Set(request.targets);
-  const canSetEffort = targets.has('reasoningEffort');
-  const unsetEffort = canSetEffort ? { unset: ['reasoningEffort'] } : {};
-  const families = executor.adapter === 'antigravity' ? antigravityFamilies(models) : undefined;
-  const recommendations = recommendedChoices(executor, models, families);
-  const hint = hints.includes(request.hint) ? request.hint : 'balanced';
+  const canSetEfforts = targets.has('efforts');
+  const unsetEfforts = canSetEfforts ? { unset: ['efforts'] } : {};
+  const agyAll = executor.adapter === 'antigravity' ? groupAntigravityFamilies(models) : undefined;
+  const agyAuto = executor.adapter === 'antigravity' ? groupAntigravityFamilies(autoModels) : undefined;
+  const recommendations = recommendedChoices(executor, autoModels, agyAuto?.entries);
+  const hint = hints.includes(request.hint) ? request.hint : 'standard';
+
   const mark = (model, effort) => {
+    if (model.routingScope === 'explicit-only') return {};
     const recommendedHints = hints.filter((name) => {
       const choice = recommendations.get(name);
-      return choice.model === model && (!canSetEffort || choice.effort === effort);
+      return choice && choice.model === model && (!canSetEfforts || choice.effort === effort);
     });
-    return recommendedHints.length ? { recommendedHints, ...(recommendedHints.includes(hint) && { recommended: true }) } : {};
+    return recommendedHints.length
+      ? { recommendedHints, ...(recommendedHints.includes(hint) && { recommended: true }) }
+      : {};
   };
-  const items = [{ title: executor.key === 'native' ? '沿用宿主默认' : '自动自省/默认',
-    unset: canSetEffort ? ['model', 'reasoningEffort'] : ['model'] }];
+
+  const items = [{
+    title: executor.key === 'native' ? '沿用宿主默认' : '自动自省/默认',
+    unset: canSetEfforts ? ['model', 'efforts'] : ['model'],
+  }];
   const modelPatch = (model) => ({ set: { model: model.id } });
   const base = (model) => ({ title: modelTitle(model), description: modelDescription(model), source: model.source });
-  if (families) {
-    for (const group of families) {
-      const itemsInGroup = group.variants.map(({ model, effort }) => ({ ...base(model),
-        ...(group.variants.length > 1 && { title: effort }), ...modelPatch(model), ...unsetEffort, ...mark(model) }));
-      items.push(itemsInGroup.length === 1 ? itemsInGroup[0] : { title: shorten(group.title, 128),
-        source: itemsInGroup.every((item) => item.source === itemsInGroup[0].source) ? itemsInGroup[0].source : 'merged',
-        children: { title: '选择推理强度', items: itemsInGroup } });
+
+  if (agyAll) {
+    for (const entry of agyAll.entries) {
+      if (entry.kind === 'standalone') {
+        const { model } = entry;
+        items.push({ ...base(model), ...modelPatch(model), ...unsetEfforts, ...mark(model) });
+        continue;
+      }
+      const group = entry.family;
+      const variantItems = group.variants.map(({ model, effort }) => ({
+        ...base(model),
+        title: effort,
+        ...modelPatch(model),
+        ...unsetEfforts,
+        ...mark(model),
+      }));
+      const source = variantItems.every((item) => item.source === variantItems[0].source)
+        ? variantItems[0].source
+        : 'merged';
+      const variantLevels = group.variants.map((variant) => variant.effort);
+      const nonUltraLevels = variantLevels.filter((level) => !isUltra(level));
+      const adaptiveEfforts = nonUltraLevels.length > 0 ? nonUltraLevels : variantLevels;
+      const adaptiveItem = {
+        title: '整个家族（按需自适应）',
+        description: shorten(`按任务轻重在 ${adaptiveEfforts.join('/')} 变体间自动解析精确模型 ID。`, 256),
+        source,
+        set: {
+          model: group.pattern,
+          ...(canSetEfforts ? { efforts: adaptiveEfforts } : {}),
+        },
+      };
+      items.push({
+        title: shorten(group.title, 128),
+        source,
+        children: {
+          title: '选择家族自适应或固定变体',
+          items: [adaptiveItem, ...variantItems],
+        },
+      });
     }
   } else {
     for (const model of models) {
       const item = { ...base(model), ...modelPatch(model) };
-      if (canSetEffort && model.effortSupport === 'separate') {
+      if (canSetEfforts && model.effortSupport === 'separate') {
         const efforts = boundedItems(model.efforts, 31, (effort) => [...recommendations.values()]
           .some((choice) => choice.model === model && choice.effort === effort));
-        items.push({ ...item, children: { title: '选择推理强度', items: [
-          { title: '沿用模型默认', source: model.source, ...unsetEffort, ...mark(model) },
-          ...efforts.map((effort) => ({ title: shorten(effort, 128), source: model.source,
-            set: { reasoningEffort: effort }, ...mark(model, effort) })),
-        ] } });
+        items.push({
+          ...item,
+          children: {
+            title: '选择允许推理强度',
+            items: [
+              { title: '沿用档位预算基线', source: model.source, ...unsetEfforts, ...mark(model, undefined) },
+              ...efforts.map((effort) => ({
+                title: shorten(effort, 128),
+                source: model.source,
+                set: { efforts: [effort] },
+                ...mark(model, effort),
+              })),
+            ],
+          },
+        });
       } else {
-        items.push({ ...item, ...(model.effortSupport === 'none' && unsetEffort), ...mark(model) });
+        items.push({ ...item, ...(model.effortSupport === 'none' && unsetEfforts), ...mark(model) });
       }
     }
   }
-  return boundedItems(items, 128, (item) => item === items[0] || item.recommendedHints
-    || item.children?.items.some((child) => child.recommendedHints), modelProfileByteBudget);
+
+  return boundedItems(
+    items,
+    128,
+    (item) => item === items[0] || item.recommendedHints || item.children?.items.some((child) => child.recommendedHints),
+    modelProfileByteBudget,
+  );
 }
 
 // The editor can request the first model ID while its object is still empty.
 // Only structurally incomplete or duplicate-ID draft rows are skipped here;
 // saveable relationship warnings (multiple defaults / unsupported defaultEffort)
 // surface through introspection diagnostics.
-function nativeModelDraft(value) {
+function sanitizeModelDraft(value) {
   const models = [];
   const seen = new Set();
   for (const model of Array.isArray(value) ? value : []) {
@@ -217,60 +382,136 @@ function nativeModelDraft(value) {
   return models;
 }
 
+function resolveTargetExecutor(request) {
+  if (Array.isArray(request.fieldPath) && request.fieldPath[0] === 'subagentCommands' && typeof request.fieldPath[1] === 'number') {
+    const entry = request.providerConfigValues?.subagentCommands?.[request.fieldPath[1]];
+    if (entry && typeof entry === 'object') {
+      return { key: entry.key ?? 'external', executor: entry };
+    }
+  }
+  const key = request.dependencyValues?.executor ?? 'native';
+  if (key === 'native') return { key: 'native', executor: null };
+  const executor = request.providerConfigValues?.subagentCommands?.find((entry) => entry.key === key);
+  return { key, executor };
+}
+
 export async function suggest(request, options = {}) {
   const objectProvider = request.provider === 'executor-model-profile';
-  if (request.schemaVersion !== 2 || !(objectProvider ? request.kind === 'object' : request.kind === 'scalar'
-    && ['executor-models', 'executor-efforts'].includes(request.provider))) {
+  const effortProvider = request.provider === 'executor-efforts';
+  const modelProvider = request.provider === 'executor-models';
+  const validKind = objectProvider
+    ? request.kind === 'object'
+    : effortProvider
+      ? request.kind === 'set'
+      : modelProvider && request.kind === 'scalar';
+  if (request.schemaVersion !== 2 || !validKind) {
     return response('no-probe', [], 'Unknown suggestion provider.');
   }
-  if (objectProvider && !request.targets?.includes('model')) return response('no-probe', [], 'The current profile has no model target.');
-  const key = request.dependencyValues?.executor ?? 'native';
+  if (objectProvider && !request.targets?.includes('model')) {
+    return response('no-probe', [], 'The current profile has no model target.');
+  }
+
+  const { key, executor: externalExecutor } = resolveTargetExecutor(request);
   const modelId = request.dependencyValues?.model;
   let executor;
   if (key === 'native') {
     if (['common', 'generic'].includes(request.profile) || !NATIVE_PLATFORMS.includes(request.platform)) {
       return response('no-probe', [], 'This profile has no native model probe.');
     }
-    executor = nativeExecutor(request.platform, nativeModelDraft(request.providerConfigValues?.nativeModels));
-    if (executor.adapter === 'antigravity' && request.provider === 'executor-efforts' && modelId === undefined) {
-      return response('not-applicable', [], 'Antigravity selects reasoning effort as part of the model ID. Leave this field empty.');
+    const rawNative = request.providerConfigValues?.native;
+    const nativeConfig = rawNative && typeof rawNative === 'object' && !Array.isArray(rawNative)
+      ? {
+        modelsPolicy: ['merge', 'override'].includes(rawNative.modelsPolicy) ? rawNative.modelsPolicy : 'merge',
+        models: sanitizeModelDraft(rawNative.models),
+      }
+      : { modelsPolicy: 'merge', models: [] };
+    executor = nativeExecutor(request.platform, nativeConfig);
+    if (executor.adapter === 'antigravity' && effortProvider && modelId === undefined) {
+      return response('not-applicable', [], 'Antigravity selects reasoning effort as part of the model ID. Leave this field empty or choose a family pattern.');
     }
   } else {
-    executor = request.providerConfigValues?.subagentCommands?.find((entry) => entry.key === key);
+    const editingExternalModels = Array.isArray(request.fieldPath)
+      && request.fieldPath[0] === 'subagentCommands'
+      && typeof request.fieldPath[1] === 'number'
+      && request.fieldPath[2] === 'models';
+    executor = editingExternalModels && externalExecutor && externalExecutor.models !== undefined
+      ? { ...externalExecutor, models: sanitizeModelDraft(externalExecutor.models) }
+      : externalExecutor;
     if (!executor) return response('unavailable', [], 'The selected executor is not configured.');
   }
+
   const budget = Number.isSafeInteger(request.deadlineAt) ? request.deadlineAt - Date.now() : INTROSPECTION_TIMEOUT_MS;
   const timeoutMs = Math.min(budget, MAXIMUM_INTROSPECTION_TIMEOUT_MS) - responseReserveMs;
   let result;
   try {
     const introspect = key === 'native' ? introspectNativeExecutor : introspectExecutor;
     result = await introspect(executor, {
-      workspace: request.cwd, commandHost: request.commandHost, timeoutMs, ...options, platform: request.platform,
+      workspace: request.cwd,
+      commandHost: request.commandHost,
+      timeoutMs,
+      ...options,
+      platform: request.platform,
     });
   } catch (error) {
     if (!(error instanceof RuntimeError) || error.code !== 'executorInvalid') throw error;
     return response('unavailable', [], undefined, [{ code: error.code, message: error.message }]);
   }
+
   const diagnostics = result.diagnostics.slice(0, 8).map(({ code, message }) => ({ code, message: shorten(message, 256) }));
-  const { models, message, missingStatus } = modelDirectory(executor, result);
-  if (request.provider !== 'executor-efforts') {
+  const { models, autoModels, message, missingStatus } = modelDirectory(executor, result);
+
+  if (!effortProvider) {
     if (!models.length) return response(missingStatus, [], 'The executor lists no models.', diagnostics);
-    const items = objectProvider ? modelProfiles(executor, models, request) : models.slice(0, 128).map((model) => ({
-      value: model.id, title: modelTitle(model), source: model.source, description: modelDescription(model),
-      ...(model.isDefault && { recommended: true }),
+    if (objectProvider) {
+      return response('ok', modelProfiles(executor, models, autoModels, request), message, diagnostics);
+    }
+    const exactItems = models.map((model) => ({
+      value: model.id,
+      title: modelTitle(model),
+      source: model.source,
+      description: modelDescription(model),
+      ...(model.isDefault && model.routingScope !== 'explicit-only' && { recommended: true }),
     }));
-    return response('ok', items, message, diagnostics);
+    const wildcardItems = isModelsCatalogIdField(request.fieldPath)
+      ? buildWildcardModelSuggestions(executor, models)
+      : [];
+    const combined = [...exactItems, ...wildcardItems].slice(0, 128);
+    return response('ok', combined, message, diagnostics);
   }
+
+  // executor-efforts (kind: "set")
+  if (executor.adapter === 'antigravity' && typeof modelId === 'string' && isWildcardPattern(modelId)) {
+    const { families } = groupAntigravityFamilies(models);
+    const matchedFamily = families.find((family) => family.pattern.toLowerCase() === modelId.toLowerCase());
+    if (matchedFamily) {
+      const source = matchedFamily.variants.every((v) => v.model.source === matchedFamily.variants[0].model.source)
+        ? matchedFamily.variants[0].model.source
+        : 'merged';
+      const items = matchedFamily.variants.map(({ effort }) => ({
+        value: effort,
+        title: shorten(effort, 128),
+        source,
+        ...(!isUltra(effort) ? { recommended: true } : {}),
+      }));
+      return response('ok', items, undefined, diagnostics);
+    }
+  }
+
   const model = models.find((entry) => entry.id === (modelId ?? result.defaultModel));
   if (model?.effortSupport === 'none') {
     return response('not-applicable', [], 'The selected model does not support a separate reasoning effort. Leave this field empty.', diagnostics);
   }
   const efforts = model ? model.efforts : effectiveModelEfforts(undefined, result.supportedEfforts);
   if (!efforts?.length) return response(missingStatus, [], 'The executor lists no reasoning efforts for this model.', diagnostics);
-  const defaultEffort = model?.defaultEffort ?? (!model && (modelId === undefined || result.defaultModel === undefined) ? result.defaultEffort : undefined);
+  const defaultEffort = model?.defaultEffort
+    ?? (!model && (modelId === undefined || result.defaultModel === undefined) ? result.defaultEffort : undefined);
   const source = model?.source ?? 'dynamic';
-  const items = efforts.map((effort) => ({ value: effort, title: shorten(effort, 128), source,
-    ...(effort === defaultEffort && !(executor.adapter === 'codex' && isUltra(effort)) ? { recommended: true } : {}) }));
+  const items = efforts.map((effort) => ({
+    value: effort,
+    title: shorten(effort, 128),
+    source,
+    ...(effort === defaultEffort && !(executor.adapter === 'codex' && isUltra(effort)) ? { recommended: true } : {}),
+  }));
   return response('ok', items, model?.source === 'builtin' ? message : undefined, diagnostics);
 }
 

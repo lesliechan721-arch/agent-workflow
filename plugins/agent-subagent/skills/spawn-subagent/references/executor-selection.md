@@ -4,7 +4,9 @@
 
 <!-- intent-routing -->
 
-## 当前配置与可用执行器
+---
+
+## 当前策略与模型目录
 
 <!-- routing-policy -->
 

@@ -706,7 +706,8 @@ export async function prepareCatalogPublicationInspection(options: {
       throw inspectionError('catalogPreparationFailed', error);
     }
     for (const plugin of catalogWorkspace.plugins) {
-      if (plugin.manifest.scripts?.node?.build && plugin.manifest.scripts?.artifacts?.render) {
+      if (plugin.manifest.scripts?.node?.build
+        && (plugin.manifest.scripts?.artifacts?.render || plugin.manifest.scripts?.fragments?.render)) {
         const builtBundle = path.join(prepared.outputRoot, 'plugins', plugin.manifest.name);
         await validateCatalogPublicationPlugin(plugin, catalogWorkspace.workspaceRoot, env, builtBundle);
       }

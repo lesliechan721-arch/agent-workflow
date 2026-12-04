@@ -67,4 +67,43 @@ describe('frozen action graph', () => {
       command: 'sync', sourceCandidates: [source],
     }).nodes).toEqual([{ id: 'activate-sources', kind: 'source-activation', sourceIds: ['team'], candidates: [source], dependsOn: [] }]);
   });
+
+  it('adds a renderer script-barrier carrying fragmentProviderPluginIds for mutating fragment consumers even without artifacts.render', () => {
+    const prov = provider('frag-provider', 'user');
+    const cons: BoundProviderNode = {
+      ...provider('frag-consumer', 'user', [prov]),
+      plugin: {
+        rootDir: '/tmp/frag-consumer',
+        sourceId: 'team',
+        pluginId: 'team/frag-consumer',
+        manifest: {
+          schemaVersion: 4,
+          name: 'frag-consumer',
+          version: '1.0.0',
+          description: 'Fragment consumer',
+          platforms: ['grok'],
+          dependencies: ['frag-provider'],
+          skills: './skills',
+          marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+          fragments: {
+            slot: { plugin: 'frag-provider', provider: 'pool' },
+          },
+          requires: { aw: { capabilities: ['aw.artifact-fragments.v1'] } },
+        },
+      },
+    };
+    const actions = projectRecoveryActionGraph(graph(prov, cons), [target(cons)], {
+      command: 'sync',
+    }).nodes;
+    const barrier = actions.find((node) => node.kind === 'script-barrier' && node.id === `renderer:${cons.key}`);
+    expect(barrier).toMatchObject({
+      kind: 'script-barrier',
+      scriptKind: 'renderer',
+      providerKey: cons.key,
+      fragmentProviderPluginIds: ['team/frag-provider'],
+      invalidateAllPlatformObservations: true,
+    });
+    const consNode = actions.find((node) => node.id === `provider:${cons.key}`);
+    expect(consNode?.dependsOn).toContain(`renderer:${cons.key}`);
+  });
 });

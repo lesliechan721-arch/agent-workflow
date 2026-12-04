@@ -6,7 +6,7 @@ import fs from 'fs-extra';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
 import { sealPermissionBatches } from './permission-batch.js';
 import { COMMAND_ROUTE_UNREACHABLE, HOST_PERMISSION_ADDITIONAL_IMPACT, publicHostPermissionResource } from '../output/component-delivery.js';
-import { createMarketplaceManifestEntry, getComponentFeatureRequirements, normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
+import { createMarketplaceManifestEntry, getComponentFeatureRequirements, hasConfigDrivenRendering, normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
 import type { DeploymentBinding, DeploymentEvidenceChangeReason, DeploymentExclusion, DeploymentObservation, DeploymentReceipt, DiscoveryResult, FrozenDeploymentPlan, HostContribution, MutationOutcome, PreparedDeployment,
   GrokOrderEntry, PreparationEvidence, ProjectionResult, ReadContext, RenderUnit, Resolution } from '../platforms/contracts.js';
 import { selectNativeProduct } from '../platforms/discovery.js';
@@ -1281,6 +1281,7 @@ export class PlatformRebuildSession {
               && artifactValueDigest(candidate.renderScope) === artifactValueDigest(unit.renderScope)) : undefined;
           return { plugin: input.plugin, platform: input.platform, staticResourceRoot,
             renderScope: unit.renderScope.kind, kinds: unit.kinds, capabilities, config, cwd: input.cwd,
+            referencePlugins: this.context.referencePlugins, catalogReadScope: this.context.catalogReadScope,
             hasInstructionAgentRecipients: grokRoleUnit && rawUnits.get(grokRoleUnit.id)?.prepared.expected.components.some(({ kind }) => kind === 'agent'),
             commandEnv: this.context.env, signal: this.context.signal, scriptTimeoutMs: this.context.scriptTimeoutMs,
             preparedResults: this.context.preparedArtifactRenderResults,
@@ -1812,7 +1813,8 @@ export class PlatformRebuildSession {
       }
       if (!removing) {
         const inputEvidence = await createPlatformInputEvidence({ plugin: input.plugin, commandRoutes: input.commandRecord?.routes, binding: entry.binding,
-          units: units.map((unit) => unit.evidenceInput), catalogReadScope: this.context.catalogReadScope });
+          units: units.map((unit) => unit.evidenceInput), catalogReadScope: this.context.catalogReadScope,
+          referencePlugins: this.context.referencePlugins, cwd: input.cwd, env: this.context.env });
         const packageComponents = projections.find((projection) => projection.bundle)?.components;
         inputDigests.set(entry.binding.id, platformPackageInputDigest(inputEvidence, packageComponents));
         if (expected.unmet.every(isDeliveryCapabilityGap)) {
@@ -1824,7 +1826,7 @@ export class PlatformRebuildSession {
             installedComponentIds: expected.components.map(({ id }) => id), ...noticeFields });
           if (expected.components.length === 0 && expected.unmet.length === 0) {
             emptyStates.set(entry.binding.id, { ...inputEvidence, kind: 'aw-platform-empty-state', result: 'intentional-empty', ...noticeFields });
-          } else if (entry.layout.supplementRoot && (input.plugin.manifest.artifacts || entry.binding.platform === 'codex'
+          } else if (entry.layout.supplementRoot && (hasConfigDrivenRendering(input.plugin.manifest) || entry.binding.platform === 'codex'
             && projections.some(({ supplements }) => supplements.some(({ kind }) => kind === 'owned-file')))) {
             const supplement = inputEvidence.units.find((unit) => unit.output === 'supplement');
             if (supplement) {
