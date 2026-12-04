@@ -159,7 +159,10 @@ export async function runWorker(directory) {
           if (!exited && !candidate) writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'stop', reason: stopReason }).catch(() => markFault('adapterInputClosed'));
         }
         if (!stopReason && snapshot.state === 'running' && snapshot.initialization?.capabilities.communication?.status === 'enabled') {
+          // A delivery can remove a pending record while the directory is being read.
+          const pendingAtScan = new Set(pendingNames.values());
           for (const name of await recordFiles(run, 'outbox')) {
+            if (pendingAtScan.has(name)) continue;
             const input = await readRecord(run, 'outbox', name);
             if (input.phase !== 'queued' || pendingNames.has(input.id)) continue;
             // Persist the uncertain write stage before touching the connection. Never replay it.
