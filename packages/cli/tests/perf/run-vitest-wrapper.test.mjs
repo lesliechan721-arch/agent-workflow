@@ -163,6 +163,39 @@ afterEach(async () => {
 });
 
 describe('Vitest process-tree wrapper', () => {
+  it.each([0, 7])('removes this run\'s temporary files after exit %s and preserves siblings', async (exitCode) => {
+    const fixture = await createFixture([
+      "import fs from 'node:fs';",
+      "import os from 'node:os';",
+      "import path from 'node:path';",
+      "const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-test-isolation-'));",
+      "fs.writeFileSync(path.join(root, 'client-cache'), 'cache');",
+      "fs.writeFileSync(process.env.TEMP_INFO_FILE, JSON.stringify({ root, tmpDir: os.tmpdir(), env: [process.env.TMPDIR, process.env.TEMP, process.env.TMP] }));",
+      `process.exit(${exitCode});`,
+    ].join('\n'));
+    const tempBase = path.join(fixture, 'temp');
+    await fs.mkdir(tempBase);
+    const sibling = path.join(tempBase, 'foreign-cache');
+    await fs.writeFile(sibling, 'preserved');
+    const tempInfoFile = path.join(fixture, 'temp-info.json');
+    const binDir = await createEmptyPsShim(fixture);
+    const result = await spawnWrapper(fixture, ['run'], {
+      PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      TMPDIR: tempBase,
+      TEMP: tempBase,
+      TMP: tempBase,
+      TEMP_INFO_FILE: tempInfoFile,
+    }).closed;
+    const info = JSON.parse(await fs.readFile(tempInfoFile, 'utf8'));
+
+    expect(result.code).toBe(exitCode);
+    await expect(fs.stat(info.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(info.tmpDir).not.toBe(tempBase);
+    expect(info.env).toEqual([info.tmpDir, info.tmpDir, info.tmpDir]);
+    await expect(fs.stat(info.tmpDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.readFile(sibling, 'utf8')).resolves.toBe('preserved');
+  });
+
   it('sets a unique run ID and writes opt-in machine-readable metrics', async () => {
     const fixture = await createFixture([
       "import fs from 'node:fs';",
@@ -291,7 +324,11 @@ describe('Vitest process-tree wrapper', () => {
   ])('returns %s convention for an interrupted Vitest process', async (signal, expectedCode) => {
     const fixture = await createFixture([
       "import fs from 'node:fs';",
-      "fs.writeFileSync(process.env.PID_FILE, JSON.stringify({ root: process.pid }));",
+      "import os from 'node:os';",
+      "import path from 'node:path';",
+      "const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-test-isolation-'));",
+      "fs.writeFileSync(path.join(tempRoot, 'client-cache'), 'cache');",
+      "fs.writeFileSync(process.env.PID_FILE, JSON.stringify({ root: process.pid, tempRoot }));",
       "process.on('SIGTERM', () => {});",
       "process.on('SIGINT', () => {});",
       'setTimeout(() => process.exit(124), 30_000);',
@@ -305,10 +342,12 @@ describe('Vitest process-tree wrapper', () => {
     });
     const pids = await readJsonEventually(pidFile);
     observedPids.push(pids.root);
+    roots.push(pids.tempRoot);
     await new Promise((resolve) => setTimeout(resolve, 300));
     run.child.kill(signal);
 
     await expect(run.closed).resolves.toMatchObject({ code: expectedCode, signal: null });
+    await expect(fs.stat(pids.tempRoot)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   itWithPosixInspection('forwards arguments, output, and exit code while cleaning inherited-output descendants', async () => {
@@ -415,8 +454,9 @@ describe('Vitest process-tree wrapper', () => {
     const fixture = await createFixture([
       "import { spawn } from 'node:child_process';",
       "import fs from 'node:fs';",
+      "import os from 'node:os';",
       `const descendant = spawn(process.execPath, [${JSON.stringify(syntheticProcessPath)}], { detached: true, stdio: 'ignore' });`,
-      "fs.writeFileSync(process.env.PID_FILE, JSON.stringify({ root: process.pid, descendant: descendant.pid }));",
+      "fs.writeFileSync(process.env.PID_FILE, JSON.stringify({ root: process.pid, descendant: descendant.pid, tempRoot: os.tmpdir() }));",
       "process.on('SIGINT', () => {});",
       'setTimeout(() => process.exit(124), 30_000);',
       'setInterval(() => {}, 1000);',
@@ -434,6 +474,7 @@ describe('Vitest process-tree wrapper', () => {
     });
     const pids = await readJsonEventually(pidFile);
     observedPids.push(pids.root, pids.descendant);
+    roots.push(pids.tempRoot);
     await new Promise((resolve) => setTimeout(resolve, 300));
     await fs.writeFile(failFile, '1');
     run.child.kill('SIGINT');
@@ -441,6 +482,8 @@ describe('Vitest process-tree wrapper', () => {
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('cleanup could not verify process-tree ownership');
+    expect(result.stderr).toContain(pids.tempRoot);
+    await expect(fs.stat(pids.tempRoot)).resolves.toBeDefined();
     const [metricsFileName] = await fs.readdir(metricsDir);
     const metrics = await readJsonEventually(path.join(metricsDir, metricsFileName));
     expect(metrics).toMatchObject({

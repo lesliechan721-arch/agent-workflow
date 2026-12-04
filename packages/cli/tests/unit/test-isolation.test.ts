@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import fs from 'fs-extra';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   assertIsolatedTestEnv,
@@ -15,6 +15,7 @@ import {
   withSafeTestCwd,
 } from '../helpers/test-isolation.js';
 import { normalizeAbsolutePath } from '../helpers/path-fence.js';
+import { createTestNativeCliGuard, TestNativeCliGuardError } from '../helpers/native-guard.js';
 import {
   createPureTestIsolationContext,
   PURE_TEST_ENV_KEYS,
@@ -41,6 +42,37 @@ afterEach(async () => {
 });
 
 describe('test isolation helpers', () => {
+  it.each([
+    { command: 'cursor-agent', args: ['--version'] },
+    { command: 'copilot', args: ['--version'] },
+    { command: 'opencode', args: ['--help'] },
+    { command: 'pi', args: ['--version'] },
+    { command: 'grok', args: ['--version'] },
+    { command: 'agy', args: ['--version'] },
+    { command: 'future-agent', args: ['--version'] },
+    { command: process.execPath, args: ['/host/client/cli.js', '--version'] },
+  ])('blocks unconfigured external probes: $command $args', async (invocation) => {
+    const fallbackRunner = vi.fn(async () => ({ exitCode: 0, stdout: 'real client started', stderr: '' }));
+    const guard = createTestNativeCliGuard({ fallbackRunner });
+
+    await expect(guard(invocation)).rejects.toBeInstanceOf(TestNativeCliGuardError);
+    expect(fallbackRunner).not.toHaveBeenCalled();
+  });
+
+  it.each(['git', 'tar'])('keeps %s fixture commands available without launching agent version probes', async (command) => {
+    const fallbackRunner = vi.fn(async () => ({ exitCode: 0, stdout: 'git fixture', stderr: '' }));
+    const guard = createTestNativeCliGuard({ fallbackRunner });
+    const invocation = { command: path.join('tools', command), args: ['--version'] };
+
+    await expect(guard(invocation)).resolves.toMatchObject({ stdout: 'git fixture' });
+    expect(fallbackRunner).toHaveBeenCalledExactlyOnceWith(invocation);
+    await expect(guard({ command: 'codex', args: ['--version'] })).resolves.toMatchObject({
+      exitCode: 0,
+      stdout: expect.stringMatching(/^codex-cli \d+\.\d+\.\d+$/u),
+    });
+    expect(fallbackRunner).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps non-pure tests on the full filesystem isolation', async () => {
     expect(process.env.HOME).toContain('aw-test-isolation-');
     expect(process.env.HOME).not.toContain('aw-pure-test-home-');

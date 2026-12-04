@@ -542,7 +542,10 @@ async function publishDirectory(source: string, component: OwnedComponent, nativ
   await requireWritable(component);
   await assertSafeFileMutationPath({ filePath: path.join(component.allowedRoot, '.aw-publication-probe'),
     allowedRoot: component.allowedRoot, label: 'Native package', createParent: true });
-  const staging = await fs.mkdtemp(path.join(component.allowedRoot, '.aw-package-'));
+  // mkdtemp does not add the Windows extended-length prefix itself. Keep the
+  // resulting paths ordinary for ownership checks and publication comparisons.
+  const createdStaging = await fs.mkdtemp(path.toNamespacedPath(path.join(component.allowedRoot, '.aw-package-')));
+  const staging = path.join(component.allowedRoot, path.basename(createdStaging));
   const candidate = path.join(staging, component.identity.artifactKey);
   const verifiesContents = component.identity.platform === 'antigravity' && component.identity.scope === 'project';
   const backupRoot = `${staging}.previous`;
