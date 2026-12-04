@@ -278,7 +278,7 @@ describe('plugin scripts staging smoke', () => {
       const installedConfig = await execFileAsync(process.execPath, ['--input-type=module', '--eval',
         `import { readCommandRuntimeConfig } from ${JSON.stringify(readerUrl)}; console.log(JSON.stringify(await readCommandRuntimeConfig(${JSON.stringify(options)})));`,
       ], { env: { ...env, AW_COMMAND_RUNTIME_CONFIG: JSON.stringify({
-        schemaVersion: 1, packageId: command.packageId, revision: path.basename(resourceRoot), platform: 'codex',
+        schemaVersion: 1, packageId: command.packageId, revision: path.basename(resourceRoot), scope: 'platform', platform: 'codex',
       }) } });
       expect(JSON.parse(installedConfig.stdout)).toMatchObject({ platform: 'codex', values: { subagentCommands, subagentRetentionHours: 24 } });
       async function assertNoPe(directory: string): Promise<void> {
