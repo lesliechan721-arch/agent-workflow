@@ -14,6 +14,7 @@ Receive waits for one input, a timeout, or closure. The default is 600000 ms.
 N must be an integer from 0 to 1800000. Text must contain 1 to 24576 UTF-8 bytes.
 Use --text-file for long messages to avoid host command-line limits.
 Inputs already submitted to model context are not replayed by receive.
+Exit: 0 completed, 1 operation failed, 2 invalid input.
 `;
 
 export async function runMessage(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {

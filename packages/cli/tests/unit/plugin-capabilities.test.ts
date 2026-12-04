@@ -55,6 +55,16 @@ describe('plugin capabilities command', () => {
     expect(result.capabilities.manifest.map((entry: { field: string }) => entry.field)).not.toEqual(expect.arrayContaining([
       'distributions.agentSkills', 'distributions.agentSkills.skills', 'marketplace.policy.products',
     ]));
+    expect(result.capabilities.manifest).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        field: 'fragmentProviders',
+        requires: expect.stringContaining('aw.artifact-fragments.v1'),
+      }),
+      expect.objectContaining({
+        field: 'fragments',
+        requires: expect.stringContaining('aw.artifact-fragments.v1'),
+      }),
+    ]));
     expect(output.stderr()).toBe('');
   });
 
@@ -104,6 +114,7 @@ describe('plugin capabilities command', () => {
     const result = JSON.parse(output.stdout()).data;
     expect(result.capabilities.artifacts).toEqual(expect.arrayContaining([
       expect.objectContaining({ field: 'artifacts.configKeys', required: true }),
+      expect.objectContaining({ field: 'scripts.fragments.render', requires: expect.stringContaining('aw.artifact-fragments.v1') }),
       expect.objectContaining({ field: 'rendererContext.allowedOutputKinds', required: true,
         acceptedValues: ['skill', 'mcp', 'agent', 'hook', 'instruction'] }),
       expect.objectContaining({ field: 'rendererContext.platformCapabilities', required: true }),
@@ -136,7 +147,7 @@ describe('plugin capabilities command', () => {
       expect(entries).toContainEqual(expect.objectContaining({ field, requires: expect.stringContaining(capability) }));
     }
     expect(entries).toContainEqual(expect.objectContaining({
-      field: 'config.presentation.summaries.<name>.parts[].format', acceptedValues: ['raw', 'choiceTitle', 'count'],
+      field: 'config.presentation.summaries.<name>.parts[].format', acceptedValues: ['raw', 'choiceTitle', 'count', 'list'],
     }));
     expect(output.stderr()).toBe('');
     expect(entries).toContainEqual(expect.objectContaining({

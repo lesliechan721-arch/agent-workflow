@@ -32,20 +32,20 @@ const guide = 'staged/agent-subagent';
 const explorer = 'staged/agent-explore';
 const advisor = 'staged/agent-advisor';
 
-const codexBaseline = { executor: 'native', model: 'fixture-main', reasoningEffort: 'medium' };
+const codexBaseline = { executor: 'native', model: 'fixture-main', efforts: ['medium'] };
 const antigravityBaseline = { executor: 'native', model: 'gemini-4-neon-medium' };
 const expectedProfiles = {
   codex: {
     setupBaseline: codexBaseline,
-    setupFast: { executor: 'native', model: 'fixture-mini', reasoningEffort: 'low' },
-    setupStrong: { executor: 'native', model: 'fixture-pro', reasoningEffort: 'high' },
-    setupDeep: { executor: 'native', model: 'fixture-pro', reasoningEffort: 'xhigh' },
+    setupFast: { executor: 'native', model: 'fixture-mini', efforts: ['low'] },
+    setupStrong: { executor: 'native', model: 'fixture-pro', efforts: ['high'] },
+    setupFrontier: { executor: 'native', model: 'fixture-pro', efforts: ['xhigh'] },
   },
   antigravity: {
     setupBaseline: antigravityBaseline,
     setupFast: { executor: 'native', model: 'gemini-3.8-flash-low' },
     setupStrong: { executor: 'native', model: 'gemini-4-neon-high' },
-    setupDeep: { executor: 'native', model: 'gemini-4-neon-xhigh' },
+    setupFrontier: { executor: 'native', model: 'gemini-4-neon-xhigh' },
   },
 };
 type GuidedPlatform = keyof typeof expectedProfiles;
@@ -157,8 +157,8 @@ async function fixture(syntheticRequired = false) {
     const manifestPath = path.join(root, '.agents-plugin/plugin.json');
     const synthetic = await fs.readJson(manifestPath);
     const fields = [
-      ['setupBaseline', 'balanced'], ['setupFast', 'fast'],
-      ['setupStrong', 'strong'], ['setupDeep', 'deep'],
+      ['setupBaseline', 'standard'], ['setupFast', 'fast'],
+      ['setupStrong', 'strong'], ['setupFrontier', 'frontier'],
     ] as const;
     for (const [key, hint] of fields) {
       synthetic.config.fields[key] = {
@@ -166,12 +166,12 @@ async function fixture(syntheticRequired = false) {
         ...(key === 'setupBaseline' ? { required: true } : {}),
         properties: {
           executor: { type: 'string', valueRef: { field: 'subagentCommands', key: 'key', include: ['native'] },
-            clearsOnChange: ['model', 'reasoningEffort'] },
+            clearsOnChange: ['model', 'efforts'] },
           model: { type: 'string', suggestions: { provider: 'executor-models', dependsOn: ['executor'] } },
-          reasoningEffort: { type: 'string', suggestions: { provider: 'executor-efforts', dependsOn: ['executor', 'model'] } },
+          efforts: { type: 'set', items: { type: 'string' }, suggestions: { provider: 'executor-efforts', dependsOn: ['executor', 'model'] } },
         },
         additionalProperties: false,
-        suggestions: { provider: 'executor-model-profile', hint, dependsOn: ['executor'], targets: ['model', 'reasoningEffort'] },
+        suggestions: { provider: 'executor-model-profile', hint, dependsOn: ['executor'], targets: ['model', 'efforts'] },
       };
     }
     synthetic.config.presentation.groups.unshift({
@@ -366,7 +366,7 @@ it.skipIf(process.platform === 'win32')('installs the real zero-required Guide w
   await f.run(['target', 'set', 'codex', '--context', 'user']);
   await f.set(guide, 'subagentCommands', []);
   const activeOverride = {
-    scope: 'prefer', candidates: [{ executor: 'native', model: 'fixture-main', reasoningEffort: 'low' }],
+    scope: 'prefer', candidates: [{ executor: 'native', model: 'fixture-main', efforts: ['low'] }],
   };
   await f.set(guide, 'defaultPool', activeOverride, 'codex');
   const inactiveStatus = await f.status();
@@ -436,7 +436,7 @@ it.skipIf(process.platform === 'win32')('applies a nested Explore pool chosen fr
   await choose('适用条件');
   const useWhen = '核对调用顺序';
   await input(screen, useWhen, '\r', 'c');
-  const rowSummary = `pool-codex / fixture-pro / high / ${useWhen}`;
+  const rowSummary = 'pool-codex / fixture-pro / high';
   await waitFrame(screen, `01  ${rowSummary}`);
   await input(screen, 'c');
   await waitFrame(screen, rowSummary);
@@ -455,7 +455,7 @@ it.skipIf(process.platform === 'win32')('applies a nested Explore pool chosen fr
     expect(screen.lastFrame()).toContain('已保存，是否更新插件？');
   }, { timeout: 25_000 });
   const expected = {
-    scope: 'strict', candidates: [{ executor: 'pool-codex', model: 'fixture-pro', reasoningEffort: 'high', useWhen }],
+    scope: 'strict', candidates: [{ executor: 'pool-codex', model: 'fixture-pro', efforts: ['high'], useWhen }],
   };
   expect(await f.get(explorer, 'explorePool', 'antigravity')).toMatchObject({
     fields: [{ key: 'explorePool', storedValue: expected }],

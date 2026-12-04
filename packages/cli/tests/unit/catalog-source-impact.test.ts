@@ -443,4 +443,66 @@ describe('Catalog source impact inspection', () => {
       expect.objectContaining({ marketplaceName: 'aw-team' }),
     ]));
   });
+
+  it('ignores JSON key order changes in fragmentProviders when computing generation impact', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const digestA = `sha256:${'a'.repeat(64)}`;
+    const digestB = `sha256:${'b'.repeat(64)}`;
+    const digestC = `sha256:${'d'.repeat(64)}`;
+    const scriptDigest = `sha256:${'c'.repeat(64)}`;
+    const consumerEntry = {
+      name: 'consumer',
+      contentDigest: digestC,
+      dependencies: ['provider'],
+      capabilities: ['aw.artifact-fragments.v1'],
+    };
+    const impact = await inspectCatalogSourceImpact({
+      sourceId: 'team',
+      cwd: isolation.layout.fixtureCwd,
+      env: isolation.env,
+      mode: 'generation',
+      currentManifest: manifest([
+        { name: 'provider', contentDigest: digestA, capabilities: ['aw.artifact-fragments.v1'] },
+        consumerEntry,
+      ]),
+      candidateManifest: manifest([
+        { name: 'provider', contentDigest: digestB, capabilities: ['aw.artifact-fragments.v1'] },
+        consumerEntry,
+      ]),
+      currentFragmentSnapshot: {
+        provider: {
+          fragmentProviders: { body: { providerConfigKeys: [] }, caption: { providerConfigKeys: [] } },
+          fragmentScriptDigest: scriptDigest,
+          fragmentBindings: [],
+        },
+        consumer: {
+          fragmentBindings: [{ id: 'slot', plugin: 'provider', provider: 'body' }],
+        },
+      },
+      candidateFragmentSnapshot: {
+        provider: {
+          fragmentProviders: { caption: { providerConfigKeys: [] }, body: { providerConfigKeys: [] } },
+          fragmentScriptDigest: scriptDigest,
+          fragmentBindings: [],
+        },
+        consumer: {
+          fragmentBindings: [{ id: 'slot', plugin: 'provider', provider: 'body' }],
+        },
+      },
+      inventory: {
+        inventorySchemaVersion: 1,
+        references: [{
+          kind: 'namespacedLifecycle',
+          location: 'lifecycle',
+          sourceId: 'team',
+          pluginName: 'consumer',
+          platform: 'codex',
+          scope: 'user',
+        }],
+        errors: [],
+      },
+    });
+    expect(impact.inventoryComplete).toBe(true);
+    expect(impact.affectedReferences).toEqual([]);
+  });
 });

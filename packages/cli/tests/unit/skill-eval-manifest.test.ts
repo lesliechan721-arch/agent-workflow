@@ -9,7 +9,7 @@ import {
   assertNoSensitiveProfileConfig,
   validateAwSkillEvalManifest,
 } from '../../src/eval/manifest-v1.js'
-import { validatePluginManifest } from '../../src/utils/manifest.js'
+import { validateSourcePluginManifest } from '../../src/utils/manifest.js'
 import type { PluginMeta } from '../../src/types.js'
 
 const roots: string[] = []
@@ -75,7 +75,7 @@ describe('AwSkillEvalManifest v1 reader', () => {
       const rootDir = path.join(pluginsRoot, pluginName)
       const manifestPath = path.join(rootDir, '.agents-plugin', 'plugin.json')
       if (!await fs.pathExists(manifestPath)) continue
-      const manifest = validatePluginManifest(rootDir, await fs.readJson(manifestPath))
+      const manifest = await validateSourcePluginManifest(rootDir, await fs.readJson(manifestPath))
       const skillsRoot = path.join(rootDir, 'skills')
       if (!await fs.pathExists(skillsRoot)) continue
       for (const skill of await fs.readdir(skillsRoot)) {

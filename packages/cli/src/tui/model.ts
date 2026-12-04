@@ -12,6 +12,7 @@ import {
   PLATFORM_TARGETS,
   resolvePluginConfigObjectProperties,
   stablePluginConfigStringify,
+  stablePluginConfigStringifyForSchema,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type {
@@ -2559,7 +2560,11 @@ function configObjectChildChanges(
       }
       return left.localeCompare(right, 'en');
     })
-    .filter((property) => !configValuesEqual(before[property], after?.[property]))
+    .filter((property) => {
+      const definition = properties[property]
+        ?? (field.additionalProperties === false ? undefined : field.additionalProperties);
+      return !configValuesEqual(before[property], after?.[property], definition);
+    })
     .map((property) => {
       const definition = properties[property]
         ?? (field.additionalProperties === false ? undefined : field.additionalProperties);
@@ -2752,7 +2757,7 @@ export function buildConfigGroups(options: {
         : {}),
       ...(!privateValue && (effectivePage
         ? options.effectiveRawValues?.[key]
-        : selectedRawValue ?? ((schema.type === 'object' || schema.type === 'array') && !configured
+        : selectedRawValue ?? ((schema.type === 'object' || schema.type === 'array' || schema.type === 'set') && !configured
           ? options.effectiveRawValues?.[key]
           : undefined)) !== undefined
         ? { draftValue: (effectivePage
@@ -2871,7 +2876,10 @@ export function buildConfigPage(options: {
 export function configValuesEqual(
   left: PluginConfigValue | undefined,
   right: PluginConfigValue | undefined,
+  schema?: PluginConfigSchemaField,
 ): boolean {
   return left !== undefined && right !== undefined
-    && stablePluginConfigStringify(left) === stablePluginConfigStringify(right);
+    && (schema
+      ? stablePluginConfigStringifyForSchema(schema, left) === stablePluginConfigStringifyForSchema(schema, right)
+      : stablePluginConfigStringify(left) === stablePluginConfigStringify(right));
 }

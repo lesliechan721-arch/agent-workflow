@@ -75,7 +75,7 @@ describe('Config Definition v4 CLI boundaries', () => {
   it('saves Agent Subagent backend options and keeps routing values out of installed runtime', async () => {
     const { store, plugin, save, runtimeValues } = await guideConfigFixture();
     const defaults = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user' });
-    for (const key of ['defaultPool', 'nativeModels']) {
+    for (const key of ['defaultPool', 'native']) {
       expect(defaults.values).not.toHaveProperty(key);
     }
     expect(defaults.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced' });
@@ -104,22 +104,22 @@ describe('Config Definition v4 CLI boundaries', () => {
           key: `${adapter}-${permissionMode}-permission`, adapter, permissionMode, communication: false,
         }))),
     ];
-    const external = { executor: 'claude-catalog', model: 'fixture-review', reasoningEffort: 'high' };
+    const external = { executor: 'claude-catalog', model: 'fixture-review', efforts: ['high'] };
     const sharedPool = { scope: 'prefer', candidates: [{ executor: 'native' }, { ...external, useWhen: 'review changes' }] };
-    const defaultPool = { scope: 'strict', candidates: [{ executor: 'native', model: 'host-model', reasoningEffort: 'medium' }, external] };
-    const nativeModels = [{ id: 'host-model', description: 'Complex changes', efforts: ['medium'], defaultEffort: 'medium' }];
-    const claudeNativeModels = [{ id: 'claude-host', description: 'Fast review' }];
+    const defaultPool = { scope: 'strict', candidates: [{ executor: 'native', model: 'host-model', efforts: ['medium'] }, external] };
+    const native = { models: [{ id: 'host-model', description: 'Complex changes', efforts: ['medium'], defaultEffort: 'medium' }] };
+    const claudeNative = { models: [{ id: 'claude-host', description: 'Fast review' }] };
     await save({ subagentCommands: commands, defaultPool: sharedPool });
     await expect(save({ defaultPool })).rejects.toThrow();
-    await expect(save({ nativeModels })).rejects.toThrow();
-    await save({ defaultPool, nativeModels }, 'codex');
+    await expect(save({ native })).rejects.toThrow();
+    await save({ defaultPool, native }, 'codex');
     await setTargets(store, ['codex', 'claude']);
-    await save({ nativeModels: claudeNativeModels }, 'claude');
+    await save({ native: claudeNative }, 'claude');
     const config = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'codex' });
-    expect(config.values).toMatchObject({ subagentCommands: commands, defaultPool, nativeModels });
+    expect(config.values).toMatchObject({ subagentCommands: commands, defaultPool, native });
     const inherited = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'claude' });
-    expect(inherited.values).toMatchObject({ defaultPool: sharedPool, nativeModels: claudeNativeModels });
-    expect(await runtimeValues()).toEqual({ subagentCommands: commands, subagentRetentionHours: 24 });
+    expect(inherited.values).toMatchObject({ defaultPool: sharedPool, native: claudeNative });
+    expect(await runtimeValues()).toEqual({ subagentCommands: commands, subagentRetentionHours: 24, budgetProfile: 'balanced' });
     const file = resolvePluginConfigStorePath(store);
     const before = await fs.readFile(file);
     for (const invalid of [
@@ -163,7 +163,7 @@ describe('Config Definition v4 CLI boundaries', () => {
       await save({ subagentRetentionHours });
       const config = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user' });
       expect(config.values.subagentRetentionHours).toBe(subagentRetentionHours);
-      expect(await runtimeValues()).toEqual({ subagentCommands: [], subagentRetentionHours });
+      expect(await runtimeValues()).toEqual({ subagentCommands: [], subagentRetentionHours, budgetProfile: 'balanced' });
     }
     const file = resolvePluginConfigStorePath(store);
     const before = await fs.readFile(file);

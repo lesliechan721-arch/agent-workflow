@@ -195,7 +195,7 @@ describe('five namespaced write commands', () => {
     const id = 'team/agent-explore';
     const savePool = (model: string, effort: string, apply = false) => runPublic([
       'plugin', 'config', 'set', id, 'explorePool', '--context', 'project', '--platform', 'codex',
-      '--value-json', JSON.stringify({ scope: 'strict', candidates: [{ executor: 'native', model, reasoningEffort: effort }] }), ...(apply ? ['--apply', '--yes'] : []),
+      '--value-json', JSON.stringify({ scope: 'strict', candidates: [{ executor: 'native', model, efforts: [effort] }] }), ...(apply ? ['--apply', '--yes'] : []),
     ]);
     expect(await savePool('initial-explore', 'high')).toMatchObject({ exitCode: 0 });
     expect(await runPublic(['plugin', 'install', id, 'team/agent-advisor', '--scope', 'project', '--yes']))
@@ -213,9 +213,10 @@ describe('five namespaced write commands', () => {
     const initialGuideSkill = await fs.readFile(guideSkillFile);
     const initialSnapshot = await installedGuidePackage(isolation.env).then(pack =>
       fs.readJson(path.join(pack.resourceRoot!, commandRuntimeConfigSnapshotPath('codex'))));
-    expect(initialExplore).toContain('"initial-explore"');
-    expect(initialSnapshot).toMatchObject({ allowedKeys: ['subagentCommands', 'subagentRetentionHours'],
-      effectiveValues: { subagentCommands: [], subagentRetentionHours: 24 } });
+    expect(initialExplore).toContain('`initial-explore`');
+    expect(initialExplore).not.toContain('{{aw.fragment:');
+    expect(initialSnapshot).toMatchObject({ allowedKeys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'],
+      effectiveValues: { subagentCommands: [], subagentRetentionHours: 24, budgetProfile: 'balanced' } });
     for (const [root, name] of [[explore.root, 'explore-facts'], [advisor.root, 'consult-advisor']]) {
       const receipt = await fs.readJson(path.join(root!, SKILL_OWNER_MARKER)) as SkillOwnerMarker;
       expect(receipt.nativeProjection?.components.filter(component => component.relativeOutputs.some(file => file.endsWith('/SKILL.md')))
@@ -226,7 +227,7 @@ describe('five namespaced write commands', () => {
     await expect(fs.readFile(exploreFile, 'utf8')).resolves.toBe(initialExplore);
     const applied = await savePool('updated-explore', 'high', true);
     expect(applied, JSON.stringify(applied)).toMatchObject({ exitCode: 0 });
-    await expect(fs.readFile(exploreFile, 'utf8')).resolves.toContain('"updated-explore"');
+    await expect(fs.readFile(exploreFile, 'utf8')).resolves.toContain('`updated-explore`');
     await expect(fs.readFile(advisorFile)).resolves.toEqual(initialAdvisor);
     await expect(fs.readFile(guideSkillFile)).resolves.toEqual(initialGuideSkill);
     await expect(fs.pathExists(guideRole)).resolves.toBe(false);

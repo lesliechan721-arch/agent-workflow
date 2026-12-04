@@ -398,7 +398,7 @@ test('config-time native probe maps each supported platform while runtime inspec
       inspectRegistry([], { executors: ['native'], json: true }, { platform, workspace: state.root, env: state.env }),
       { code: 'nativeUnsupported' },
     );
-    const result = await introspectNativeExecutor(nativeExecutor(platform, []), {
+    const result = await introspectNativeExecutor(nativeExecutor(platform, {}), {
       platform, workspace: state.root, env: state.env,
     });
     assert.equal(result.executor, 'native');

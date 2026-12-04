@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { isPlatformTarget, NATIVE_PLATFORM_TARGETS, resolveInvocationPolicy, type ComponentUnmet, type PluginComponent } from '@lesliechan721/aw-plugin-core/manifest';
+import { hasDeclaredFragments, isPlatformTarget, NATIVE_PLATFORM_TARGETS, resolveInvocationPolicy, type ComponentUnmet, type PluginComponent } from '@lesliechan721/aw-plugin-core/manifest';
 import type { PlatformName, Scope } from '../types.js';
 import { selectAgents, type AgentId } from '../intent/deployment-preferences.js';
 import { createScopeContext, type ScopeContext } from '../intent/scope-context.js';
@@ -22,7 +22,7 @@ import { inspectPlatformSupplementState } from '../platforms/supplement-state.js
 import { resolveArtifactRenderConfig } from '../utils/artifact-renderer.js';
 import { resolveActiveConfigPlatforms } from '../utils/config-platforms.js';
 import { configStatusDiagnostics, configReadDiagnostic, isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
-import { createPlatformInputEvidence, matchesPlatformEmptyState, readPlatformDeliveryState, platformPackageInputDigest, readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
+import { createPlatformInputEvidence, FragmentInputEvidenceUnavailableError, matchesPlatformEmptyState, readPlatformDeliveryState, platformPackageInputDigest, readPlatformPackageContentDigest } from '../utils/platform-empty-state.js';
 import { deliveryNoticeMessage, INVOCATION_POLICY_NOT_APPLIED } from '../output/component-delivery.js';
 import { piProjectEmptyDeliveryObserved } from '../platforms/lifecycle-native.js';
 import { getDeploymentLayout, getDeploymentResourceKey } from '../platforms/layout.js';
@@ -603,9 +603,21 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             }
             // Do not feed invalid config to input-evidence creation or report a native read failure for it.
             if (inputUnits.length !== renderUnits.length) { states.push('unknown'); continue; }
-            const inputEvidence = await createPlatformInputEvidence({ plugin, binding, units: inputUnits, commandRoutes, catalogReadScope: options.catalogReadScope }).catch((error: unknown) => {
+            const inputEvidence = await createPlatformInputEvidence({
+              plugin, binding, units: inputUnits, commandRoutes, catalogReadScope: options.catalogReadScope,
+              referencePlugins: demand.plugins, cwd: context.executionCwd, env: context.env,
+            }).catch((error: unknown) => {
               rethrowFatalError(error);
               options.signal?.throwIfAborted();
+              if (error instanceof FragmentInputEvidenceUnavailableError) {
+                observation.reasons!.push({
+                  code: error.code,
+                  message: error.message,
+                  subject,
+                  detail: { reasonCode: error.code },
+                });
+                return undefined;
+              }
               const systemCode = (error as NodeJS.ErrnoException)?.code;
               if (systemCode !== 'ENOENT' && systemCode !== 'ENOTDIR') throw error;
               observation.blockers.push({ code: 'componentResourceMissing', message: 'A required plugin source file or directory is missing.',
@@ -670,7 +682,9 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             }
             const supplementInput = inputEvidence.units.find((unit) => unit.output === 'supplement');
             const emptyPackageIds = recordedDelivery?.result === 'intentional-empty-package' ? recordedDelivery.installedComponentIds : undefined;
-            const recordedSupplements = supplementInput && (dynamicUnits.has('supplement') || platform === 'codex' && expectedSupplements.length > 0)
+            const recordedSupplements = supplementInput && (dynamicUnits.has('supplement')
+              || (hasDeclaredFragments(plugin.manifest) && expectedSupplements.length > 0)
+              || platform === 'codex' && expectedSupplements.length > 0)
               ? await inspectPlatformSupplementState(ctx, binding, supplementInput.inputDigest, emptyPackageIds) : null;
             if (recordedSupplements) {
               // The installed digest checks the bytes that were actually delivered, even after the desired prompt changes.

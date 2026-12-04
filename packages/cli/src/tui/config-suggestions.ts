@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getEffectivePluginConfigSetItems,
   validatePluginConfigValue,
   type PluginConfigScalarField,
   type PluginConfigSchemaField,
+  type PluginConfigSetField,
+  type PluginConfigSetPropertyField,
   type PluginConfigValue,
 } from '@lesliechan721/aw-plugin-core';
 
@@ -24,8 +27,15 @@ export interface ConfigSuggestionLookup {
 export function configSuggestionScalar(
   definition: PluginConfigSchemaField | undefined,
 ): PluginConfigScalarField | undefined {
-  if (!definition || definition.type === 'array' || definition.type === 'object') return undefined;
+  if (!definition || definition.type === 'array' || definition.type === 'object' || definition.type === 'set') return undefined;
   return 'suggestions' in definition && definition.suggestions ? definition : undefined;
+}
+
+export function configSuggestionSet(
+  definition: PluginConfigSchemaField | undefined,
+): PluginConfigSetField | PluginConfigSetPropertyField | undefined {
+  if (!definition || definition.type !== 'set') return undefined;
+  return definition.suggestions ? definition : undefined;
 }
 
 export function useConfigSuggestionsResponse(
@@ -69,7 +79,7 @@ const EMPTY_SUGGESTIONS: ScalarSuggestionItemV2[] = [];
 
 export function useConfigSuggestions(
   controller: TuiController, frameId: string, lookup: ConfigSuggestionLookup | undefined,
-  definition: PluginConfigScalarField | undefined,
+  definition: PluginConfigScalarField | PluginConfigSetField | PluginConfigSetPropertyField | undefined,
 ): {
   items: ScalarSuggestionItemV2[];
   status?: ConfigSuggestionsResponseV2['status'];
@@ -80,8 +90,9 @@ export function useConfigSuggestions(
   // A provider cache entry may be shared by fields with different scalar constraints.
   const items = useMemo(() => {
     if (response?.status !== 'ok' || !definition) return EMPTY_SUGGESTIONS;
+    const itemDefinition = definition.type === 'set' ? getEffectivePluginConfigSetItems(definition) : definition;
     const validItems = response.items.filter((item): item is ScalarSuggestionItemV2 =>
-      'value' in item && validatePluginConfigValue(definition, item.value).length === 0);
+      'value' in item && validatePluginConfigValue(itemDefinition, item.value).length === 0);
     return validItems.length ? validItems : EMPTY_SUGGESTIONS;
   }, [response, definition]);
   return {

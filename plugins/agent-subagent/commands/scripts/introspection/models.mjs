@@ -1,7 +1,6 @@
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { cleanString, code, fail, fields, identifier, object, RuntimeError } from '../runtime/contracts.mjs';
 import { resolveAdapterEnvironment } from '../runtime/adapter-environment.mjs';
 import { safePath } from '../runtime/safe-path.mjs';
@@ -9,8 +8,8 @@ import { managedCommandInvocation, managedLaunch, validateCommandHost, validateC
 import { runBuiltinIntrospection } from './builtin.mjs';
 import { INTROSPECTION_TIMEOUT_MS, resolveProbeExecutable, runProbeProcess } from './process.mjs';
 import { boundedText, isIntrospectionResponse, validEfforts } from './protocol.mjs';
-import { presentIntrospectionFrame, presentModel, executorPresentation, supportedDefaultEffort,
-  effectiveModelEfforts, effortSupport } from './presentation.mjs';
+import { presentIntrospectionFrame, presentModel, executorPresentation } from './presentation.mjs';
+import { buildEffectiveCatalog, CAPABILITY_TIERS, MODEL_ROUTING_SCOPES } from './model-policy.mjs';
 
 const builtinAdapters = new Set(['codex', 'claude-code', 'antigravity']);
 const nativeAdapters = new Map([['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity']]);
@@ -18,11 +17,23 @@ const diagnostic = (code, message) => ({ code, message });
 const fallback = 'You may omit --model and --reasoning-effort to use backend defaults.';
 export const MAXIMUM_INTROSPECTION_TIMEOUT_MS = 30_000;
 
+function validTiers(tiers) {
+  return Array.isArray(tiers)
+    && tiers.length >= 1
+    && tiers.length <= CAPABILITY_TIERS.length
+    && tiers.every((tier) => CAPABILITY_TIERS.includes(tier))
+    && new Set(tiers).size === tiers.length;
+}
+
 export function validModelCatalogItem(m) {
-  return fields(m, ['id', 'description', 'efforts', 'default', 'defaultEffort']) && identifier(m.id)
+  return fields(m, ['id', 'routingScope', 'tiers', 'description', 'efforts', 'default', 'defaultEffort'])
+    && identifier(m.id)
+    && (m.routingScope === undefined || MODEL_ROUTING_SCOPES.includes(m.routingScope))
+    && (m.tiers === undefined || validTiers(m.tiers))
     && (m.description === undefined || boundedText(m.description, 512))
-    && (m.efforts === undefined || validEfforts(m.efforts)) && (m.default === undefined || typeof m.default === 'boolean')
-    && (m.defaultEffort === undefined || identifier(m.defaultEffort) && boundedText(m.defaultEffort, 64));
+    && (m.efforts === undefined || validEfforts(m.efforts))
+    && (m.default === undefined || typeof m.default === 'boolean')
+    && (m.defaultEffort === undefined || (identifier(m.defaultEffort) && boundedText(m.defaultEffort, 64)));
 }
 
 export function validateModelCatalogItems(models) {
@@ -33,7 +44,7 @@ export function validateModelCatalogItems(models) {
 }
 
 export function validateConfiguredModels(executor) {
-  if (!object(executor) || !builtinAdapters.has(executor.adapter) && !['custom', 'custom-managed'].includes(executor.adapter)) {
+  if (!object(executor) || (!builtinAdapters.has(executor.adapter) && !['custom', 'custom-managed'].includes(executor.adapter))) {
     fail('executorInvalid', 'Update the executor to the current adapter configuration and sync.', ['config', 'sync']);
   }
   const { models = [], modelsPolicy = 'merge', routingScope = 'auto' } = executor;
@@ -47,22 +58,41 @@ export function validateConfiguredModels(executor) {
 }
 
 // Config-time TUI suggestion helpers only; runtime inspect targets external executors.
-export function nativeExecutor(platform, models) {
-  return { key: 'native', adapter: nativeAdapters.get(platform) ?? platform, modelsPolicy: 'merge', models };
+export function nativeExecutor(platform, nativeConfig = {}) {
+  if (nativeConfig !== undefined && (!object(nativeConfig) || !fields(nativeConfig, ['modelsPolicy', 'models']))) {
+    return { key: 'native', adapter: nativeAdapters.get(platform) ?? platform, modelsPolicy: null, models: null };
+  }
+  const modelsPolicy = nativeConfig?.modelsPolicy ?? 'merge';
+  const models = nativeConfig?.models ?? [];
+  return { key: 'native', adapter: nativeAdapters.get(platform) ?? platform, modelsPolicy, models };
 }
 
 export async function introspectNativeExecutor(executor, options) {
   if (nativeAdapters.has(options.platform)) return introspectExecutor(executor, options);
-  validateModelCatalogItems(executor.models);
-  const result = presentDirectory(executor, options.env ?? process.env, undefined, undefined, 'skipped');
-  return { ...result, diagnostics: [diagnostic('nativeIntrospectionUnsupported', 'No read-only native model probe is implemented for this platform.'),
-    ...result.diagnostics.filter(({ code }) => code !== 'introspectionNoModels')] };
+  const { models = [], modelsPolicy = 'merge' } = executor ?? {};
+  if (!['override', 'merge'].includes(modelsPolicy)) {
+    fail('executorInvalid', 'Configure modelsPolicy as override or merge.');
+  }
+  validateModelCatalogItems(models);
+  const result = presentDirectory(executor, options.env ?? process.env, undefined, undefined, 'skipped', options.budgetProfile);
+  return {
+    ...result,
+    diagnostics: [
+      diagnostic('nativeIntrospectionUnsupported', 'No read-only native model probe is implemented for this platform.'),
+      ...result.diagnostics.filter(({ code }) => code !== 'introspectionNoModels'),
+    ],
+  };
 }
 
 async function probeExecutor(executor, workspace, environment, hostEnvironment, options) {
   const request = { protocolVersion: 6, type: 'introspect', executor: executor.key, workspace, args: executor.args ?? [] };
-  if (executor.adapter === 'codex') request.codex = { cliSource: executor.codexCliSource ?? 'auto',
-    bypassHookTrust: executor.codexBypassHookTrust ?? false, ...(executor.codexProfile ? { profile: executor.codexProfile } : {}) };
+  if (executor.adapter === 'codex') {
+    request.codex = {
+      cliSource: executor.codexCliSource ?? 'auto',
+      bypassHookTrust: executor.codexBypassHookTrust ?? false,
+      ...(executor.codexProfile ? { profile: executor.codexProfile } : {}),
+    };
+  }
   if (builtinAdapters.has(executor.adapter)) return runBuiltinIntrospection(executor.adapter, request, environment, options);
 
   let invocation;
@@ -73,7 +103,7 @@ async function probeExecutor(executor, workspace, environment, hostEnvironment, 
     invocation = managedCommandInvocation(host, binding);
     environment = { ...environment, AW_HOME: host.awHome };
   } else if (executor.adapter === 'custom' && cleanString(executor.command) && path.isAbsolute(executor.command)
-    && (executor.entrypoint === undefined || cleanString(executor.entrypoint) && path.isAbsolute(executor.entrypoint))) {
+    && (executor.entrypoint === undefined || (cleanString(executor.entrypoint) && path.isAbsolute(executor.entrypoint)))) {
     const entrypoint = executor.entrypoint === undefined ? undefined : path.normalize(executor.entrypoint);
     if (entrypoint !== undefined) {
       await safePath(entrypoint);
@@ -81,30 +111,34 @@ async function probeExecutor(executor, workspace, environment, hostEnvironment, 
     }
     invocation = await resolveProbeExecutable(executor.command, entrypoint === undefined ? [] : [entrypoint], { cwd: workspace, env: environment });
   } else fail('executorInvalid', 'Select a supported adapter and configure its executable.');
-  const result = await runProbeProcess(invocation, { cwd: workspace, env: environment,
-    ...options, input: JSON.stringify(request) + '\n' });
+  const result = await runProbeProcess(invocation, {
+    cwd: workspace, env: environment, ...options, input: JSON.stringify(request) + '\n',
+  });
   if (result.code !== 0) return undefined;
   return JSON.parse(result.stdout);
 }
 
 export function hasModelOverride(executor) {
-  return executor.modelsPolicy === 'override' && executor.models?.length > 0;
+  return executor.modelsPolicy === 'override';
 }
 
 export async function introspectExecutor(executor, {
   workspace = process.cwd(), env = process.env, probe = probeExecutor, containment, signal, commandHost,
-  timeoutMs = INTROSPECTION_TIMEOUT_MS,
+  timeoutMs = INTROSPECTION_TIMEOUT_MS, budgetProfile = 'balanced',
 } = {}) {
   validateConfiguredModels(executor);
-  let frame, failure, environment = 'skipped';
+  let frame;
+  let failure;
+  let environment = 'skipped';
   if (!hasModelOverride(executor)) {
     try {
       const prepared = resolveAdapterEnvironment(env, executor);
       const childEnv = Object.fromEntries(Object.entries(prepared.environment).filter(([key]) => !/^AW_(NATIVE|COMMAND|PLUGIN|SUBAGENT)_/i.test(key)));
       if (timeoutMs <= 0) fail('introspectionTimeout', 'The read-only probe deadline has already been reached.');
       const deadline = AbortSignal.timeout(Math.min(timeoutMs, MAXIMUM_INTROSPECTION_TIMEOUT_MS));
-      frame = await probe(executor, workspace, childEnv, env, { containment,
-        signal: signal ? AbortSignal.any([signal, deadline]) : deadline, commandHost });
+      frame = await probe(executor, workspace, childEnv, env, {
+        containment, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, commandHost,
+      });
       if (!isIntrospectionResponse(frame)) {
         frame = undefined;
         failure = diagnostic('introspectionUnsupported', 'The adapter did not return a supported model directory.');
@@ -127,60 +161,32 @@ export async function introspectExecutor(executor, {
       }
     }
   }
-  return presentDirectory(executor, env, frame, failure, environment);
+  return presentDirectory(executor, env, frame, failure, environment, budgetProfile);
 }
 
-function presentDirectory(executor, env, frame, failure, environment) {
+function presentDirectory(executor, env, frame, failure, environment, budgetProfile = 'balanced') {
   const configured = executor.models ?? [];
   const presentation = executorPresentation(executor, env);
   const safeFrame = frame && presentIntrospectionFrame(frame, presentation);
   const dynamic = environment === 'available' ? safeFrame : undefined;
-  const models = new Map((dynamic?.models ?? []).map((model) => [model.id, model]));
   const supportedEfforts = dynamic?.supportedEfforts;
-  const configuredDiagnostics = [];
-  let defaultModel = dynamic?.defaultModel;
-  let configuredDefault = false;
-  let multipleDefaultsWarned = false;
-  let merged = false;
-  for (const configuredModel of configured) {
-    const model = presentModel(configuredModel, presentation);
-    if (!model) continue;
-    const { id, description, efforts, defaultEffort } = model;
-    const existing = models.get(id);
-    const allowedEfforts = effectiveModelEfforts(Array.isArray(efforts) ? model : existing, supportedEfforts);
-    if (defaultEffort && !supportedDefaultEffort(defaultEffort, allowedEfforts)) {
-      delete model.defaultEffort;
-      configuredDiagnostics.push({ ...diagnostic('introspectionDefaultEffortUnsupported',
-        'A configured defaultEffort is not in the effective model efforts and was ignored.'), severity: 'warning' });
-    }
-    if (!existing) {
-      models.set(id, { ...model, origin: 'configured' });
-      merged = true;
-    } else {
-      const overlaid = { ...existing, ...(description && { description }), ...(Array.isArray(efforts) && { efforts }),
-        ...(model.defaultEffort && { defaultEffort: model.defaultEffort }) };
-      merged ||= !isDeepStrictEqual(existing, overlaid);
-      models.set(id, overlaid);
-    }
-    if (configuredModel.default === true) {
-      if (!configuredDefault) {
-        configuredDefault = true;
-        merged ||= defaultModel !== id;
-        defaultModel = id;
-      } else if (!multipleDefaultsWarned) {
-        multipleDefaultsWarned = true;
-        configuredDiagnostics.push({ ...diagnostic('introspectionMultipleDefaultModels',
-          'Multiple configured models are marked default; keeping the first configured default model.'), severity: 'warning' });
-      }
-    }
-  }
-  for (const model of models.values()) {
-    if (model.id === defaultModel) model.isDefault = true;
-    else delete model.isDefault;
-    const effectiveEfforts = effectiveModelEfforts(model, supportedEfforts);
-    model.effortSupport = effortSupport(effectiveEfforts);
-    if (!supportedDefaultEffort(model.defaultEffort, effectiveEfforts)) delete model.defaultEffort;
-  }
+
+  const sanitizedConfigured = configured
+    .map((configuredModel) => presentModel(configuredModel, presentation))
+    .filter(Boolean);
+
+  const catalog = buildEffectiveCatalog({
+    adapter: executor.adapter,
+    modelsPolicy: executor.modelsPolicy ?? 'merge',
+    configuredModels: sanitizedConfigured,
+    dynamicModels: dynamic?.models ?? [],
+    supportedEfforts,
+    budgetProfile,
+  });
+
+  const hasAnyModel = catalog.autoModels.length > 0 || catalog.explicitOnlyModels.length > 0;
+  const isOverrideWhitelistEmpty = catalog.diagnostics.some((entry) => entry.code === 'introspectionOverrideWhitelistEmpty');
+
   let diagnostics = safeFrame?.diagnostics ?? [];
   if (failure) {
     const failureCode = presentation.diagnosticCode(failure.code);
@@ -188,14 +194,37 @@ function presentDirectory(executor, env, frame, failure, environment) {
     const cause = diagnostics[causeIndex] ?? diagnostic(failureCode, failure.message);
     diagnostics = [cause, ...diagnostics.filter(({ code }) => code !== failureCode)];
   }
-  if (!models.size && environment !== 'unavailable') {
+  if (!hasAnyModel && environment !== 'unavailable' && !isOverrideWhitelistEmpty) {
     diagnostics.splice(failure ? 1 : 0, 0, diagnostic('introspectionNoModels', fallback));
   }
-  diagnostics.push(...configuredDiagnostics);
-  const defaultEffort = models.get(defaultModel)?.defaultEffort ?? (defaultModel === undefined ? dynamic?.defaultEffort : undefined);
-  return { executor: presentation.display(executor.key), adapter: executor.adapter,
-    source: !models.size ? 'unavailable' : !dynamic?.models?.length ? 'configured' : merged ? 'merged' : 'dynamic',
-    environment, ...(executor.description ? { description: presentation.display(executor.description) } : {}),
-    ...(defaultModel && { defaultModel }), ...(defaultEffort && { defaultEffort }),
-    ...(supportedEfforts && { supportedEfforts }), models: [...models.values()], diagnostics };
+  diagnostics.push(...catalog.diagnostics);
+
+  const defaultModel = catalog.defaultModel;
+  const defaultEntry = catalog.autoModels.find((model) => model.id === defaultModel);
+  const defaultEffort = defaultEntry?.defaultEffort
+    ?? (defaultModel === undefined ? dynamic?.defaultEffort : undefined);
+
+  const source = !hasAnyModel
+    ? 'unavailable'
+    : !dynamic?.models?.length
+      ? 'configured'
+      : catalog.merged
+        ? 'merged'
+        : 'dynamic';
+
+  return {
+    executor: presentation.display(executor.key),
+    adapter: executor.adapter,
+    source,
+    environment,
+    ...(executor.description ? { description: presentation.display(executor.description) } : {}),
+    ...(defaultModel && { defaultModel }),
+    ...(defaultEffort && { defaultEffort }),
+    ...(supportedEfforts && { supportedEfforts }),
+    models: catalog.autoModels,
+    ...(catalog.explicitOnlyModels.length > 0 ? { explicitOnlyModels: catalog.explicitOnlyModels } : {}),
+    ...(catalog.explicitOnlyRules.length > 0 ? { explicitOnlyRules: catalog.explicitOnlyRules } : {}),
+    ...(catalog.families.length > 0 ? { families: catalog.families } : {}),
+    diagnostics,
+  };
 }

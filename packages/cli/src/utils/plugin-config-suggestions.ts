@@ -6,10 +6,14 @@ import {
   PLUGIN_CONFIG_ARRAY_MAX_BYTES,
   PLUGIN_CONFIG_ARRAY_MAX_ITEMS,
   canonicalizeIdentityValue,
+  canonicalizePluginConfigValueForSchema,
+  getEffectivePluginConfigSetItems,
   resolvePluginConfigObjectProperties,
   selectPluginConfigProfile,
   validatePluginConfigValue,
   type PluginConfigObject,
+  type PluginConfigScalar,
+  type PluginConfigScalarArray,
   type PluginConfigSchemaField,
   type PluginConfigSuggestionsDeclaration,
 } from '@lesliechan721/aw-plugin-core/manifest';
@@ -190,6 +194,14 @@ function parseDependencyValue(field: PluginConfigSchemaField, raw: string): Plug
   if (field.type === 'string') return raw;
   if (field.type === 'boolean' && (raw === 'true' || raw === 'false')) return raw === 'true';
   if (field.type === 'number' && raw.trim() !== '' && Number.isFinite(Number(raw))) return Number(raw);
+  if (field.type === 'set') {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (validatePluginConfigValue(field, parsed).length === 0) {
+        return canonicalizePluginConfigValueForSchema(field, parsed as PluginConfigValue);
+      }
+    } catch { /* fall through */ }
+  }
   throw new ConfigSuggestionArgumentError('A --dep value does not match the dependency field type.');
 }
 
@@ -296,6 +308,17 @@ export interface PreparedConfigSuggestions {
   run(signal?: AbortSignal): Promise<ConfigSuggestionsResponseV2>;
 }
 
+function suggestionCacheFieldScope(
+  fieldPath: FieldPath,
+  kind: ConfigSuggestionsRequestV2['kind'],
+): FieldPath | undefined {
+  if (kind === 'object') {
+    const container = typeof fieldPath.at(-1) === 'number' ? fieldPath.slice(0, -1) : fieldPath;
+    return container.some((segment) => typeof segment === 'number') ? container : undefined;
+  }
+  return fieldPath.length > 1 ? fieldPath : undefined;
+}
+
 /** Prepare inside the Active Catalog lease that supplied the consumer bundle. */
 export async function preparePluginConfigSuggestions(options: ConfigReadOptions & Draft & {
   plugin: PluginMeta;
@@ -343,7 +366,11 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
   signal?.throwIfAborted();
   const request: ConfigSuggestionsRequestV2 = {
     schemaVersion: 2, provider: declaration.provider,
-    ...(targets === undefined ? { kind: 'scalar' as const } : { kind: 'object' as const, targets }),
+    ...(targets !== undefined
+      ? { kind: 'object' as const, targets }
+      : field.type === 'set'
+        ? { kind: 'set' as const }
+        : { kind: 'scalar' as const }),
     ...(declaration.hint === undefined ? {} : { hint: declaration.hint }),
     ...(platform === undefined ? {} : { platform }), profile: platform ?? 'common',
     consumer: { pluginId, name: plugin.manifest.name, version: plugin.manifest.version },
@@ -351,9 +378,13 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
     fieldPath, dependencyValues, providerConfigValues: providerConfig.providerValues, cwd,
   };
   const providerConfigDigest = createHash('sha256').update(canonicalizeIdentityValue(request.providerConfigValues)).digest('hex');
+  const fieldScope = suggestionCacheFieldScope(fieldPath, request.kind);
   const cacheIdentity = {
     sourceIdentity: plugin.sourceIdentity, providerPluginId, providerVersion: provider.manifest.version,
-    provider: request.provider, platform: request.profile, kind: request.kind, ...(targets === undefined ? {} : { targets }), dependencyValues, providerConfigDigest,
+    provider: request.provider, platform: request.profile, kind: request.kind,
+    ...(targets === undefined ? {} : { targets }),
+    ...(fieldScope === undefined ? {} : { fieldPath: fieldScope }),
+    dependencyValues, providerConfigDigest,
   };
   const sharedCacheKey = canonicalizeIdentityValue(cacheIdentity);
   const hintCacheKey = canonicalizeIdentityValue({ ...cacheIdentity, hint: request.hint ?? null });
@@ -364,10 +395,24 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
     project: (response, target = 'field') => projectConfigSuggestionsResponse(response, sensitiveValues, {
       kind: request.kind, targets, hint: request.hint, mode: target,
       ...(target === 'field' ? {
-        isValidValue: (value) => validatePluginConfigValue(field, value).length === 0,
+        isValidValue: (value) => validatePluginConfigValue(
+          field.type === 'set' ? getEffectivePluginConfigSetItems(field) : field,
+          value,
+        ).length === 0,
         isValidPatch: (patch: ObjectSuggestionPatch) => Object.entries(patch.set ?? {}).every(([key, value]) =>
           !!ownValue(properties, key) && validatePluginConfigValue(properties[key]!, value).length === 0)
           && (patch.unset ?? []).every((key) => !!ownValue(properties, key) && properties[key]!.required !== true),
+        normalizePatch: (patch: ObjectSuggestionPatch): ObjectSuggestionPatch => ({
+          ...(patch.set === undefined ? {} : {
+            set: Object.fromEntries(Object.entries(patch.set).map(([key, value]) => {
+              const targetSchema = ownValue(properties, key);
+              return [key, targetSchema
+                ? canonicalizePluginConfigValueForSchema(targetSchema, value) as PluginConfigScalar | PluginConfigScalarArray
+                : value];
+            })),
+          }),
+          ...(patch.unset === undefined ? {} : { unset: patch.unset }),
+        }),
       } : {}),
     }),
     run: async (runSignal = signal) => {

@@ -1,6 +1,7 @@
 import {
   discoverPlugins as discoverCorePlugins,
   discoverPluginsInDirectory as discoverCorePluginsInDirectory,
+  discoverWorkspaceExternalConfigSources,
   readPluginManifest as readCorePluginManifest,
   resolvePlugins as resolveCorePlugins,
   resolvePluginsFromCatalog as resolveCorePluginsFromCatalog,
@@ -35,12 +36,16 @@ export function validatePluginManifest(
   return validateCorePluginManifest(pluginRoot, rawManifest, withCliReservedImports(options));
 }
 
-export function validateSourcePluginManifest(
+export async function validateSourcePluginManifest(
   pluginRoot: string,
   rawManifest: unknown,
+  options: Pick<ValidatePluginManifestOptions, 'externalConfigSources'> = {},
 ): Promise<NormalizedPluginManifest> {
+  const externalConfigSources = options.externalConfigSources
+    ?? await discoverWorkspaceExternalConfigSources(pluginRoot);
   return validateCoreSourcePluginManifest(pluginRoot, rawManifest, {
     reservedImports: CLI_RESERVED_IMPORTS,
+    externalConfigSources,
   });
 }
 

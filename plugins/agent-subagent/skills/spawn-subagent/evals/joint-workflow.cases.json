@@ -37,7 +37,9 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-advisor",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -90,7 +92,9 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -143,7 +147,9 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           },
@@ -153,7 +159,9 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-advisor",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -207,7 +215,9 @@
               {
                 "executor": "native",
                 "model": "fixture-explore-native",
-                "reasoningEffort": "medium"
+                "efforts": [
+                  "medium"
+                ]
               }
             ]
           },
@@ -217,7 +227,9 @@
               {
                 "executor": "native",
                 "model": "fixture-advisor-native",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -271,7 +283,9 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -323,7 +337,9 @@
               {
                 "executor": "native",
                 "model": "fixture-native",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -374,7 +390,9 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-explore",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -594,7 +612,9 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-task",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -655,7 +675,9 @@
               {
                 "executor": "lab-secondary",
                 "model": "fixture-advisor",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }
@@ -707,22 +729,30 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-1",
-                "reasoningEffort": "medium"
+                "efforts": [
+                  "medium"
+                ]
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-2",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-3",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-default-4",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           },
@@ -732,12 +762,16 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-advisor-1",
-                "reasoningEffort": "medium"
+                "efforts": [
+                  "medium"
+                ]
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-advisor-2",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           },
@@ -747,12 +781,16 @@
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore-1",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               },
               {
                 "executor": "lab-workspace",
                 "model": "fixture-explore-2",
-                "reasoningEffort": "high"
+                "efforts": [
+                  "high"
+                ]
               }
             ]
           }

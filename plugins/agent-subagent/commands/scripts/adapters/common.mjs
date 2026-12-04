@@ -54,7 +54,7 @@ function validateNegotiation(value, context) {
   context.communicationCandidate = structuredClone(capability);
 }
 
-const instructionSections = ['common', 'mcp', 'command', 'command-argument', 'in-turn', 'turn-boundary', 'none', 'active-receive'];
+const instructionSections = ['common', 'mcp', 'command', 'command-argument', 'in-turn', 'turn-boundary', 'none', 'active-receive-mcp', 'active-receive-command'];
 
 function quoteCommand(parts, shell, preferBare = false) {
   // agy treats a quoted executable as requiring a full-line permission match.
@@ -93,7 +93,7 @@ export async function renderCommunicationInstructions(communication, bridge, bin
     values.SENDFILE = quoteCommand([...invocation, 'send', '--text-file', 'MESSAGE_FILE'], bindings.shell, argumentMode);
     values.RECEIVE = quoteCommand([...invocation, 'receive', '--timeout-ms', '600000'], bindings.shell, argumentMode);
   }
-  const selected = ['common', bindings.sendTextMode === 'argument' ? 'command-argument' : communication.transport, communication.passiveDelivery, 'active-receive'];
+  const selected = ['common', bindings.sendTextMode === 'argument' ? 'command-argument' : communication.transport, communication.passiveDelivery, communication.transport === 'mcp' ? 'active-receive-mcp' : 'active-receive-command'];
   const result = selected.map((name) => sections.get(name)).join('\n\n').replace(/@@([A-Z]+)@@/g, (_match, key) => values[key] ?? fail('runtimeResourceInvalid', 'The communication template has an undefined binding.'));
   if (/@@[A-Z]+@@/.test(result)) fail('runtimeResourceInvalid', 'The communication template contains an invalid binding.');
   return result;
@@ -338,7 +338,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
     }
     let result;
     try {
-      if (!/^[a-f0-9]{48}$/.test(process.env.AW_SUBAGENT_PROCESS_TOKEN ?? '')) fail('processMarkerMissing', 'Run this adapter through the Guide runner.');
+      if (!/^[a-f0-9]{48}$/.test(process.env.AW_SUBAGENT_PROCESS_TOKEN ?? '')) fail('processMarkerMissing', 'Run this adapter through the agent-subagent runner.');
       if (descriptor.permissionMode === true ? !Object.hasOwn(request, 'permissionMode') : Object.hasOwn(request, 'permissionMode')) fail('protocolInvalid', 'The permission mode must match the selected adapter.');
       if (descriptor.codex === true ? !Object.hasOwn(request, 'codex') : Object.hasOwn(request, 'codex')) fail('protocolInvalid', 'The Codex configuration must match the selected adapter.');
       await safePath(request.workspace, 'directory');

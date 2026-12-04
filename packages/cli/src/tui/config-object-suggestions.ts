@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
 import { canonicalizeIdentityValue } from '@lesliechan721/aw-plugin-core/manifest';
 import {
+  canonicalizePluginConfigValueForSchema,
   resolvePluginConfigObjectProperties,
   validatePluginConfigValue,
   type PluginConfigObjectField,
   type PluginConfigObject,
+  type PluginConfigObjectPropertyField,
+  type PluginConfigScalar,
+  type PluginConfigScalarArray,
 } from '@lesliechan721/aw-plugin-core';
 import type {
   ObjectSuggestionItemV2,
@@ -33,8 +37,18 @@ export function objectSuggestionContext(definition: PluginConfigObjectField, dra
   return targets.length ? { declaration, draft: initialized, properties, targets } : undefined;
 }
 
-export function applyObjectSuggestionPatch(draft: PluginConfigObject, patch: ObjectSuggestionPatch): PluginConfigObject {
-  const next = { ...draft, ...patch.set };
+export function applyObjectSuggestionPatch(
+  draft: PluginConfigObject,
+  patch: ObjectSuggestionPatch,
+  properties?: Readonly<Record<string, PluginConfigObjectPropertyField>>,
+): PluginConfigObject {
+  const next: PluginConfigObject = { ...draft };
+  for (const [key, value] of Object.entries(patch.set ?? {})) {
+    const schema = properties?.[key];
+    next[key] = (schema
+      ? canonicalizePluginConfigValueForSchema(schema, value)
+      : value) as PluginConfigScalar | PluginConfigScalarArray;
+  }
   for (const key of patch.unset ?? []) delete next[key];
   return next;
 }
@@ -46,15 +60,18 @@ export function objectSuggestionFallback(
   const { draft, declaration, targets, properties } = context;
   return (definition.choices?.presets ?? []).flatMap((preset) => {
     if (!(declaration.dependsOn ?? []).every((key) => Object.hasOwn(draft, key)
-      ? configValuesEqual(draft[key], preset.value[key])
+      ? configValuesEqual(draft[key], preset.value[key], properties[key])
       : !Object.hasOwn(preset.value, key))) return [];
     const set: NonNullable<ObjectSuggestionPatch['set']> = {};
     const unset: string[] = [];
     for (const key of targets) {
       const value = preset.value[key];
-      if (value !== undefined && typeof value !== 'object' && !validatePluginConfigValue(properties[key]!, value).length) {
-        set[key] = value;
-      } else if (value === undefined && !properties[key]!.required) unset.push(key);
+      const prop = properties[key]!;
+      if (value !== undefined
+        && (typeof value !== 'object' || (prop.type === 'set' && Array.isArray(value)))
+        && !validatePluginConfigValue(prop, value).length) {
+        set[key] = canonicalizePluginConfigValueForSchema(prop, value) as PluginConfigScalar | PluginConfigScalarArray;
+      } else if (value === undefined && !prop.required) unset.push(key);
     }
     if (!Object.keys(set).length && !unset.length) return [];
     return [{ title: preset.title, description: preset.description, recommended: preset.recommended,

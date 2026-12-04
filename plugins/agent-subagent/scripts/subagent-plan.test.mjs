@@ -7,6 +7,7 @@ import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 
 import { prepareRun, prepareResume, executionConfiguration, validateCommandHost } from '../commands/scripts/runtime/runner.mjs';
 import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
+import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 
 const resourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
 
@@ -263,4 +264,47 @@ console.log(JSON.stringify(${JSON.stringify({ schemaVersion: 2, command: 'comman
     await save();
     await assert.rejects(prepareRun(select(scoped), request, options), { code: 'managedCommandUnavailable' });
   }
+});
+
+// Test Value Gate: unresolved family wildcards fail as exit-2 invalid input,
+// disabled rules block in both merge and override while exact counter-overrides
+// and explicit-only models remain launchable, and --help leaks no legacy Guide text.
+test('start hard-guards unresolved wildcards and disabled rules, while allowing explicit-only and exact overrides', async () => {
+  assert.throws(
+    () => select({ adapter: 'antigravity' }, { model: 'gemini-4-carbon-*' }),
+    { code: 'modelPatternNotResolved' },
+  );
+  const wildcardCli = await executeCommand(parseCommand(['start', '--executor', 'agy', '--model', 'gemini-4-carbon-*', '--prompt', 'hi']), {
+    readCommandRuntimeConfig: () => ({
+      platform: 'codex',
+      installedIdentity: { platform: 'codex', pluginName: 'agent-subagent' },
+      resourceRoot,
+      values: { subagentCommands: [{ key: 'agy', adapter: 'antigravity' }], subagentRetentionHours: 24 },
+    }),
+  }).catch((error) => error);
+  assert.equal(wildcardCli.code, 'modelPatternNotResolved');
+
+  for (const modelsPolicy of ['merge', 'override']) {
+    const rules = [
+      { id: 'gemini-pro-orchestrator*', routingScope: 'disabled' },
+      { id: 'gemini-pro-orchestrator-safe', routingScope: 'explicit-only' },
+      { id: 'claude-*', routingScope: 'explicit-only' },
+    ];
+    assert.throws(
+      () => select({ adapter: 'antigravity', modelsPolicy, models: rules }, { model: 'gemini-pro-orchestrator' }),
+      { code: 'modelDisabled' },
+    );
+    const exactAllowed = select({ adapter: 'antigravity', modelsPolicy, models: rules }, { model: 'gemini-pro-orchestrator-safe' });
+    assert.equal(exactAllowed.execution.model, 'gemini-pro-orchestrator-safe');
+    const explicitAllowed = select({ adapter: 'antigravity', modelsPolicy, models: rules }, { model: 'claude-opus-thinking' });
+    assert.equal(explicitAllowed.execution.model, 'claude-opus-thinking');
+  }
+
+  for (const argv of [['--help'], ['start', '--help'], ['inspect', '--help'], ['wait', '--help'], ['send', '--help']]) {
+    const out = await executeCommand(parseCommand(argv));
+    assert.equal(out.exitCode, 0);
+    assert.doesNotMatch(out.text, /\bGuide\b|subagentCommands|routingMode/u, argv.join(' '));
+  }
+  assert.throws(() => parseCommand(['start', '--executor', 'agy', '--prompt-file', '-']), (error) =>
+    error.code === 'argumentsInvalid' && error.message.includes('"-"'));
 });

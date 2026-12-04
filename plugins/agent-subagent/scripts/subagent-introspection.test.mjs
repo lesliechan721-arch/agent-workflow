@@ -83,10 +83,10 @@ test('inspect prevalidates requested keys and runs distinct probes concurrently'
   assert.doesNotMatch(JSON.stringify(payload), /private-api-key/u);
 });
 
-test('runtime inspect rejects native probing and only reads subagentCommands', async () => {
+test('runtime inspect rejects native probing and reads subagentCommands and budgetProfile', async () => {
   for (const platform of ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']) {
     const calls = [];
-    const snapshot = { platform, installedIdentity: { platform }, values: { subagentCommands: [configured] } };
+    const snapshot = { platform, installedIdentity: { platform }, values: { subagentCommands: [configured], budgetProfile: 'balanced' } };
     const run = (args) => executeCommand(parseCommand(['inspect', ...args]), {
       readCommandRuntimeConfig: ({ keys }) => {
         calls.push(keys);
@@ -100,7 +100,11 @@ test('runtime inspect rejects native probing and only reads subagentCommands', a
     const listed = await run([]);
     assert.equal(listed.exitCode, 0);
     assert.match(listed.text, /offline\tcustom\tauto\toverride\t1/u);
-    assert.deepEqual(calls, [['subagentCommands'], ['subagentCommands'], ['subagentCommands']]);
+    assert.deepEqual(calls, [
+      ['subagentCommands', 'budgetProfile'],
+      ['subagentCommands', 'budgetProfile'],
+      ['subagentCommands', 'budgetProfile'],
+    ]);
   }
 });
 
@@ -108,14 +112,14 @@ test('runtime inspect rejects native probing and only reads subagentCommands', a
 // user's terminal; runtime inspect does not invoke it.
 test('config-time native helper merges static notes, handles unsupported hosts, and warns on saveable conflicts', async () => {
   for (const platform of ['cursor', 'opencode', 'pi', 'copilot', 'grok']) {
-    const empty = await introspectNativeExecutor(nativeExecutor(platform, []), { env: {}, platform, probe: assert.fail });
+    const empty = await introspectNativeExecutor(nativeExecutor(platform, {}), { env: {}, platform, probe: assert.fail });
     assert.deepEqual({ ...empty, diagnostics: empty.diagnostics.map(({ code }) => code) }, {
       executor: 'native', adapter: platform, source: 'unavailable', environment: 'skipped',
       models: [], diagnostics: ['nativeIntrospectionUnsupported'],
     });
     const nativeModels = [{ id: 'native-local', description: 'local notes', efforts: ['high'], defaultEffort: 'high', default: true },
       { id: 'no-effort', efforts: [] }, { id: 'unknown' }];
-    const staticOnly = await introspectNativeExecutor(nativeExecutor(platform, nativeModels), { env: {}, platform, probe: assert.fail });
+    const staticOnly = await introspectNativeExecutor(nativeExecutor(platform, { models: nativeModels }), { env: {}, platform, probe: assert.fail });
     assert.deepEqual([staticOnly.source, staticOnly.environment, staticOnly.defaultModel, staticOnly.defaultEffort],
       ['configured', 'skipped', 'native-local', 'high']);
     assert.deepEqual(staticOnly.models.map(({ id, effortSupport }) => [id, effortSupport]),
@@ -123,25 +127,26 @@ test('config-time native helper merges static notes, handles unsupported hosts, 
   }
   for (const platform of ['codex', 'claude', 'antigravity']) {
     const unchanged = await introspectNativeExecutor(
-      nativeExecutor(platform, [{ id: 'first', description: 'from probe', efforts: ['low'], default: true }]),
+      nativeExecutor(platform, { models: [{ id: 'first', description: 'from probe', efforts: ['low'], default: true }] }),
       { env: {}, platform, probe: () => dynamic },
     );
     assert.equal(unchanged.source, 'dynamic');
     const nativeModels = [{ id: 'first', description: 'local specialty' }, { id: 'manual', efforts: ['high'], defaultEffort: 'high', default: true }];
-    const merged = await introspectNativeExecutor(nativeExecutor(platform, nativeModels), { env: {}, platform, probe: () => dynamic });
+    const merged = await introspectNativeExecutor(nativeExecutor(platform, { models: nativeModels }), { env: {}, platform, probe: () => dynamic });
     assert.deepEqual([merged.source, merged.environment, merged.defaultModel, merged.defaultEffort],
       ['merged', 'available', 'manual', 'high']);
-    const offline = await introspectNativeExecutor(nativeExecutor(platform, nativeModels),
+    const offline = await introspectNativeExecutor(nativeExecutor(platform, { models: nativeModels }),
       { env: {}, platform, probe: () => { throw new Error('probe failed'); } });
     assert.deepEqual([offline.source, offline.environment, offline.defaultModel, offline.defaultEffort],
       ['configured', 'unavailable', 'manual', 'high']);
     assert.equal(offline.diagnostics[0].code, 'introspectionFailed');
   }
   for (const malformed of [
-    {}, [{}], [{ id: ' ' }], [{ id: 'm', unexpected: true }], [{ id: 'm' }, { id: 'm' }],
-    [{ id: 'm', default: 'true' }], [{ id: 'm', efforts: ['high', 'high'] }],
-    [{ id: 'm', defaultEffort: '' }], [{ id: 'm', defaultEffort: 'x'.repeat(65) }],
-    [{ id: 'm', description: 'x'.repeat(513) }], Array.from({ length: 65 }, (_, i) => ({ id: `model-${i}` })),
+    [], null, { unexpected: true }, { modelsPolicy: 'invalid' }, { models: {} },
+    { models: [{}] }, { models: [{ id: ' ' }] }, { models: [{ id: 'm', unexpected: true }] }, { models: [{ id: 'm' }, { id: 'm' }] },
+    { models: [{ id: 'm', default: 'true' }] }, { models: [{ id: 'm', efforts: ['high', 'high'] }] },
+    { models: [{ id: 'm', defaultEffort: '' }] }, { models: [{ id: 'm', defaultEffort: 'x'.repeat(65) }] },
+    { models: [{ id: 'm', description: 'x'.repeat(513) }] }, { models: Array.from({ length: 65 }, (_, i) => ({ id: `model-${i}` })) },
   ]) {
     await assert.rejects(introspectNativeExecutor(nativeExecutor('cursor', malformed), { env: {}, platform: 'cursor', probe: assert.fail }),
       { code: 'executorInvalid' });
@@ -467,8 +472,14 @@ test('inspect strips controls before redaction and omits changed IDs and efforts
       assert.equal(result.defaultModel, undefined);
       assert.equal(result.defaultEffort, undefined);
       assert.deepEqual(result.supportedEfforts, ['high']);
-      assert.deepEqual(result.models, [{ id: 'safe-model', displayName: 'Before [redacted] after', description: '[redacted]', efforts: ['high'],
-        effortSupport: 'separate' }]);
+      assert.deepEqual(result.models, [{
+        id: 'safe-model',
+        displayName: 'Before [redacted] after',
+        description: '[redacted]',
+        efforts: ['high'],
+        effortSupport: 'separate',
+        tierEfforts: { fast: 'high', standard: 'high', strong: 'high', frontier: 'high' },
+      }]);
       assert.deepEqual(result.diagnostics, [{ code: 'introspectionDiagnostic', message: '[redacted]', field: '[redacted]' }]);
     }
   }
@@ -527,7 +538,7 @@ test('inspect distinguishes effort support, validates configured defaults, and d
   assert.equal(output.defaultEffort, 'high');
   const text = await inspectRegistry([config], { executors: ['local'] }, options);
   assert.match(text, /first \[efforts=none\]/);
-  assert.match(text, /second \[default\] \[efforts=high\] \[default_effort=high\]/);
+  assert.match(text, /second \[default\] \[efforts=high\] \[tier_efforts=fast:high,standard:high,strong:high,frontier:high\] \[default_effort=high\]/);
   assert.match(text, /severity="warning"/);
   for (const model of [
     { id: 'manual', efforts: ['high'], defaultEffort: 'low' },
@@ -547,7 +558,7 @@ test('inspect distinguishes effort support, validates configured defaults, and d
   assert.deepEqual(offline.models, []);
 });
 
-test('inspect keeps text and parseable JSON under the receipt budget', async () => {
+test('inspect keeps text and parseable JSON under the receipt budget and preserves the default model', async () => {
   const models = Array.from({ length: 64 }, (_, i) => ({ id: String(i), description: '猫'.repeat(512), ...(i === 63 && { default: true }) }));
   for (const json of [false, true]) {
     const result = await inspectRegistry([{ ...configured, models }], { executors: [configured.key], json }, { env });
@@ -556,8 +567,12 @@ test('inspect keeps text and parseable JSON under the receipt budget', async () 
     if (json) {
       const payload = JSON.parse(result);
       assert.ok(payload.models.length < models.length);
-      assert.equal(payload.defaultModel, undefined);
-    } else assert.ok(!result.includes('default_model=63'));
+      assert.equal(payload.defaultModel, '63');
+      assert.ok(payload.models.some((model) => model.id === '63' && model.isDefault));
+    } else {
+      assert.ok(result.includes('default_model=63'));
+      assert.match(result, /\n63 \[default\]/u);
+    }
   }
 });
 
@@ -678,4 +693,108 @@ test('inspect escapes model directory text in headers and descriptions', async (
   assert.equal([...description.replace('description: ', '').replaceAll('&lt;', '<').replaceAll('&gt;', '>')].length, 160);
   assert.doesNotMatch(batch, /private-api-key|last/u);
   assert.equal(batch.match(/<\/executor_directory>/gu)?.length, 1);
+});
+
+// Test Value Gate: single-target and batch inspect must expose symmetric
+// tier_efforts / tier_variants / explicit_only_models and reject --all --include-explicit.
+test('inspect filters routingScope, honors --include-explicit, and computes symmetric tier maps', async () => {
+  const codexExecutor = {
+    key: 'codex-ext',
+    adapter: 'codex',
+    models: [
+      { id: 'gpt-5-mini', tiers: ['fast'] },
+      { id: 'claude-*', routingScope: 'explicit-only' },
+      { id: 'legacy-*', routingScope: 'disabled' },
+    ],
+  };
+  const agyExecutor = {
+    key: 'agy-ext',
+    adapter: 'antigravity',
+    models: [
+      { id: 'gemini-pro-orchestrator*', routingScope: 'disabled' },
+      { id: 'claude-*', routingScope: 'explicit-only' },
+    ],
+  };
+  const probes = {
+    'codex-ext': {
+      protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+      models: [
+        { id: 'gpt-5-mini', efforts: ['low', 'medium'], description: 'fast helper' },
+        { id: 'gpt-5.4', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+        { id: 'claude-sonnet', efforts: ['medium', 'high'] },
+        { id: 'legacy-1', efforts: ['low'] },
+      ],
+    },
+    'agy-ext': {
+      protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+      models: [
+        { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator', efforts: [] },
+        { id: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low)', efforts: [] },
+        { id: 'gemini-4-carbon-medium', displayName: 'Gemini 4 Carbon (Medium)', efforts: [] },
+        { id: 'gemini-4-carbon-high', displayName: 'Gemini 4 Carbon (High)', efforts: [] },
+        { id: 'claude-opus-thinking', displayName: 'Claude Opus', efforts: [] },
+      ],
+    },
+  };
+  const options = { env: {}, platform: 'codex', budgetProfile: 'balanced', probe: (target) => probes[target.key] };
+
+  assert.throws(() => parseCommand(['inspect', '--all', '--include-explicit']), { code: 'argumentsInvalid' });
+  assert.throws(() => parseCommand(['inspect', '--include-explicit']), { code: 'argumentsInvalid' });
+
+  const codexSingle = await inspectRegistry([codexExecutor, agyExecutor], parseCommand(['inspect', '--executor', 'codex-ext']), options);
+  assert.match(codexSingle, /gpt-5-mini \[tiers=fast\] \[efforts=low,medium\] \[tier_efforts=fast:low,standard:medium,strong:medium,frontier:medium\]/u);
+  assert.match(codexSingle, /gpt-5\.4 \[default\] \[efforts=low,medium,high,xhigh\] \[tier_efforts=fast:low,standard:medium,strong:high,frontier:xhigh\]/u);
+  assert.doesNotMatch(codexSingle, /legacy-1/u);
+  assert.match(codexSingle, /\nexplicit_only_models: claude-sonnet\n?$/u);
+
+  const codexWithExplicit = await inspectRegistry([codexExecutor, agyExecutor], parseCommand(['inspect', '--executor', 'codex-ext', '--include-explicit']), options);
+  assert.match(codexWithExplicit, /claude-sonnet \[scope=explicit-only\] \[efforts=medium,high\]/u);
+  assert.doesNotMatch(codexWithExplicit, /explicit_only_models:/u);
+
+  const agySingle = await inspectRegistry([codexExecutor, agyExecutor], parseCommand(['inspect', '--executor', 'agy-ext']), options);
+  assert.doesNotMatch(agySingle, /gemini-pro-orchestrator/u);
+  assert.match(agySingle, /gemini-4-carbon-\* \[family\] \[variants=low:gemini-4-carbon-low,medium:gemini-4-carbon-medium,high:gemini-4-carbon-high\] \[tier_variants=fast:gemini-4-carbon-low,standard:gemini-4-carbon-medium,strong:gemini-4-carbon-high,frontier:gemini-4-carbon-high\]/u);
+  assert.match(agySingle, /\nexplicit_only_models: claude-opus-thinking\n?$/u);
+
+  const batch = await inspectRegistry([codexExecutor, agyExecutor], parseCommand(['inspect', '--all']), options);
+  assert.match(batch, /gpt-5\.4 \[default\] \[efforts=low,medium,high,xhigh\] \[tier_efforts=fast:low,standard:medium,strong:high,frontier:xhigh\]/u);
+  assert.match(batch, /gemini-4-carbon-\* \[family\] \[variants=low:gemini-4-carbon-low,medium:gemini-4-carbon-medium,high:gemini-4-carbon-high\] \[tier_variants=fast:gemini-4-carbon-low,standard:gemini-4-carbon-medium,strong:gemini-4-carbon-high,frontier:gemini-4-carbon-high\]/u);
+  assert.match(batch, /explicit_only_models: claude-sonnet/u);
+  assert.match(batch, /explicit_only_models: claude-opus-thinking/u);
+
+  const economySingle = await inspectRegistry([codexExecutor], parseCommand(['inspect', '--executor', 'codex-ext']), { ...options, budgetProfile: 'economy' });
+  assert.match(economySingle, /gpt-5\.4 \[default\] \[efforts=low,medium,high,xhigh\] \[tier_efforts=fast:low,standard:low,strong:medium,frontier:high\]/u);
+
+  const emptyOverride = await introspectExecutor({ key: 'empty-ov', adapter: 'codex', modelsPolicy: 'override', models: [] }, { env: {}, probe: assert.fail });
+  assert.equal(emptyOverride.source, 'unavailable');
+  assert.ok(emptyOverride.diagnostics.some((d) => d.code === 'introspectionOverrideWhitelistEmpty' && d.severity === 'warning'));
+
+  const wildcardDefault = await introspectExecutor({
+    key: 'wild-def', adapter: 'codex', models: [{ id: 'gpt-*', default: true }],
+  }, { env: {}, probe: () => probes['codex-ext'] });
+  assert.ok(wildcardDefault.diagnostics.some((d) => d.code === 'introspectionWildcardDefaultUnsupported' && d.severity === 'warning'));
+
+  // AGY --json truncation prunes families in lockstep with surviving models (zero orphan variants, no collapse to 1 model).
+  const manyAgyModels = [];
+  for (let i = 0; i < 60; i += 1) {
+    manyAgyModels.push(
+      { id: `gemini-4-fam${i}-low`, displayName: `Gemini 4 Fam${i} (Low)`, description: 'x'.repeat(120), efforts: [], isDefault: i === 0 },
+      { id: `gemini-4-fam${i}-high`, displayName: `Gemini 4 Fam${i} (High)`, description: 'x'.repeat(120), efforts: [] },
+    );
+  }
+  const bigAgy = { key: 'big-agy', adapter: 'antigravity', routingScope: 'auto' };
+  const agyJsonOut = await inspectRegistry([bigAgy], parseCommand(['inspect', '--executor', 'big-agy', '--json']), {
+    env: {}, platform: 'antigravity', budgetProfile: 'balanced',
+    probe: () => ({ protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: manyAgyModels }),
+  });
+  assert.ok(Buffer.byteLength(agyJsonOut) <= 32 * 1024);
+  const parsedAgy = JSON.parse(agyJsonOut);
+  assert.ok(parsedAgy.models.length > 5, `expected >5 surviving models, got ${parsedAgy.models.length}`);
+  const survivingIds = new Set(parsedAgy.models.map((m) => m.id));
+  for (const family of parsedAgy.families ?? []) {
+    assert.ok(family.variants.length >= 2);
+    for (const variant of family.variants) {
+      assert.ok(survivingIds.has(variant.model?.id ?? variant.modelId), `orphan variant in families: ${JSON.stringify(variant)}`);
+    }
+  }
 });

@@ -40,7 +40,7 @@ export async function runMessageMcp(argv, { stdin = process.stdin, stdout = proc
     let result;
     if (request.method === 'initialize') {
       const requested = request.params?.protocolVersion;
-      result = { protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(requested) ? requested : '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'aw-child-communication', version: '5.0.0' } };
+      result = { protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(requested) ? requested : '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'aw-child-communication', version: '6.0.0' } };
     } else if (request.method === 'ping') result = {};
     else if (request.method === 'tools/list') result = { tools };
     else if (request.method === 'tools/call') {

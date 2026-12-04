@@ -505,20 +505,34 @@ describe('build smoke', () => {
     await expect(
       fs.pathExists(path.join(outputRoot, 'plugins', 'decision-kit', 'codex', 'skills', 'decision-kit')),
     ).resolves.toBe(false);
-    for (const [plugin, skill, keys] of [
-      ['agent-explore', 'explore-facts', ['explorePool']],
-      ['agent-advisor', 'consult-advisor', ['advisorPool']],
+    for (const [plugin, skill, slotName, poolKey] of [
+      ['agent-explore', 'explore-facts', 'explore-routing', 'explorePool'],
+      ['agent-advisor', 'consult-advisor', 'advisor-routing', 'advisorPool'],
     ] as const) {
       const pluginRoot = path.join(outputRoot, 'plugins', plugin);
       for (const relative of ['.codex-plugin/plugin.json', '.claude-plugin/plugin.json',
-        `skills/${skill}/SKILL.md`, `skills/${skill}/agents/openai.yaml`, 'scripts/render-artifacts.mjs', 'shared/trigger-instruction.md']) {
+        `skills/${skill}/SKILL.md`, `skills/${skill}/agents/openai.yaml`, `generic/skills/${skill}/SKILL.md`]) {
         await expect(fs.pathExists(path.join(pluginRoot, relative))).resolves.toBe(true);
       }
-      await expect(fs.readJson(path.join(pluginRoot, '.agents-plugin/plugin.json'))).resolves.toMatchObject({
-        name: plugin, interface: { capabilities: ['Skills', 'Instructions'] },
-        scripts: { artifacts: { render: { runner: 'node', path: './scripts/render-artifacts.mjs' } } },
-        artifacts: { configKeys: [...keys], sourceDirs: ['./shared', `./skills/${skill}`] },
+      for (const absent of ['scripts/render-artifacts.mjs', 'shared/trigger-instruction.md', `generic/skills/${skill}/agents/openai.yaml`]) {
+        await expect(fs.pathExists(path.join(pluginRoot, absent))).resolves.toBe(false);
+      }
+      const bundleManifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin/plugin.json'));
+      expect(bundleManifest).toMatchObject({
+        name: plugin,
+        skills: './skills',
+        interface: { capabilities: ['Skills', 'Instructions'] },
+        fragments: {
+          [slotName]: expect.objectContaining({
+            plugin: 'agent-subagent',
+            provider: 'candidate-pool',
+            configKeys: [poolKey],
+          }),
+        },
       });
+      expect(bundleManifest.scripts).toBeUndefined();
+      expect(bundleManifest.artifacts).toBeUndefined();
+      expect(bundleManifest.extensions?.instructions).toHaveLength(1);
       await expect(fs.readJson(path.join(pluginRoot, '.codex-plugin/plugin.json'))).resolves.toMatchObject({ name: plugin });
       await expect(fs.pathExists(path.join(pluginRoot, 'claude'))).resolves.toBe(false);
     }
@@ -548,30 +562,51 @@ describe('build smoke', () => {
     for (const plugin of ['agent-explore', 'agent-advisor']) {
       expect(catalogManifest.entries.find(entry => entry.name === plugin)).toMatchObject({
         dependencies: ['agent-subagent'],
-        requires: { aw: { capabilities: expect.arrayContaining(['aw.plugin-config-cross-plugin-value-ref.v1']) } },
+        requires: {
+          aw: {
+            capabilities: expect.arrayContaining([
+              'aw.plugin-config-cross-plugin-value-ref.v1',
+              'aw.plugin-config-cross-plugin-ref.v1',
+              'aw.artifact-fragments.v1',
+            ]),
+          },
+        },
       });
     }
     for (const plugin of ['agent-subagent', 'agent-explore', 'agent-advisor', 'dev-workflow']) {
       expect(catalogManifest.entries.find(entry => entry.name === plugin)?.requires.aw.capabilities).toEqual(expect.arrayContaining([
+        'aw.plugin-config-set.v1',
+        'aw.plugin-config-set-suggestions.v1',
         'aw.plugin-config-nested-object-variants.v1',
         'aw.plugin-config-nested-object-suggestions.v1',
         'aw.plugin-config-platform-only.v3',
+        'aw.plugin-config-platform-only.v4',
         'aw.plugin-config-summary.v3',
+        'aw.plugin-config-summary.v4',
+        'aw.artifact-fragments.v1',
       ]));
     }
     await expect(fs.readJson(path.join(outputRoot, 'plugins/dev-workflow/.agents-plugin/plugin.json'))).resolves.toMatchObject({
-      artifacts: { configKeys: ['arenaPool', 'arenaJudgePool', 'reviewPool'] },
+      artifacts: { configKeys: [] },
+      fragments: {
+        'arena-candidates': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaPool'] }),
+        'arena-judge': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaJudgePool'] }),
+        'review-independent': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['reviewPool'] }),
+        'review-adversarial': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['reviewPool'] }),
+      },
     });
     const subagentRoot = path.join(outputRoot, 'plugins', 'agent-subagent');
     const subagentBundle = await fs.readJson(path.join(subagentRoot, '.agents-plugin', 'plugin.json'));
     // Dynamic components are determined at preparation; the published bundle must carry their declared inputs and renderer.
     expect(subagentBundle.artifacts).not.toHaveProperty('targets');
     expect(subagentBundle).toMatchObject({
-      artifacts: { configKeys: ['routingMode', 'budgetProfile', 'defaultPool', 'nativeModels', 'subagentCommands'] },
-      command: { runtimeConfig: { keys: ['subagentCommands', 'subagentRetentionHours'] } },
+      artifacts: { configKeys: ['routingMode', 'budgetProfile', 'defaultPool', 'native', 'subagentCommands'] },
+      command: { runtimeConfig: { keys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'] } },
+      fragmentProviders: { 'candidate-pool': expect.any(Object) },
     });
     expect(subagentBundle.artifacts.sourceDirs).toContain('./skills/spawn-subagent');
     expect((await fs.stat(path.join(subagentRoot, subagentBundle.scripts.artifacts.render.path))).isFile()).toBe(true);
+    expect((await fs.stat(path.join(subagentRoot, subagentBundle.scripts.fragments.render.path))).isFile()).toBe(true);
     for (const sourceDir of subagentBundle.artifacts.sourceDirs) {
       expect((await fs.stat(path.join(subagentRoot, sourceDir))).isDirectory()).toBe(true);
     }

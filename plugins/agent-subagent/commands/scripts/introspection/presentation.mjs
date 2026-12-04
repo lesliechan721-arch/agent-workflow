@@ -44,14 +44,30 @@ export function effortSupport(efforts) {
   return !Array.isArray(efforts) ? 'unknown' : efforts.length ? 'separate' : 'none';
 }
 
+const validCapabilityTiers = new Set(['fast', 'standard', 'strong', 'frontier']);
+const validModelScopes = new Set(['auto', 'explicit-only', 'disabled']);
+
 export function presentModel(model, { display, action }) {
   if (!action(model.id)) return undefined;
   const displayName = model.displayName && bounded(display(model.displayName), 256);
   const description = model.description && bounded(display(model.description), 512);
   const efforts = model.efforts?.filter(action);
   const defaultEffort = action(model.defaultEffort);
-  return { id: model.id, ...(displayName && { displayName }), ...(description && { description }),
-    ...(efforts && { efforts }), ...(defaultEffort && { defaultEffort }), ...(model.isDefault && { isDefault: true }) };
+  const tiers = Array.isArray(model.tiers)
+    ? model.tiers.filter((tier) => validCapabilityTiers.has(tier))
+    : undefined;
+  const routingScope = validModelScopes.has(model.routingScope) ? model.routingScope : undefined;
+  return {
+    id: model.id,
+    ...(displayName && { displayName }),
+    ...(description && { description }),
+    ...(tiers?.length && { tiers }),
+    ...(routingScope && { routingScope }),
+    ...(efforts && { efforts }),
+    ...(defaultEffort && { defaultEffort }),
+    ...(model.isDefault && { isDefault: true }),
+    ...(model.default === true && { default: true }),
+  };
 }
 
 export function presentIntrospectionFrame(frame, presentation) {

@@ -73,7 +73,7 @@ describe('Config v5 platform-only properties', () => {
     expect(profile).toMatchObject({
       properties: { executor: { clearsOnChange: ['model', 'effort'] } },
       variants: { cases: { native: { properties: {} } }, otherwise: { properties: { model: scalar, effort: scalar } } },
-      suggestions: expect.objectContaining({ targets: ['model', 'effort', 'host'] }),
+      suggestions: expect.objectContaining({ targets: ['model', 'effort'] }),
     })
     expect(profile.type === 'object' && profile.properties).not.toHaveProperty('host')
     if (profile.type !== 'object' || profiles.type !== 'array' || profiles.items.type !== 'object') throw new Error('Expected object views.')
@@ -172,12 +172,13 @@ describe('Config v5 platform-only properties', () => {
       registry: { type: 'array', validation: { uniqueBy: 'key' }, items: fixed({ key: platformScalar, label: scalar }) },
     }))).toThrow(/uniqueBy/u)
     for (const schema of [
-      fixed({ leaf: { type: 'array', items: scalar, platformOnly: true } }),
       fixed({ leaf: { type: 'object', additionalProperties: scalar, platformOnly: true } }),
       fixed({ leaf: { type: 'array', items: fixed({ key: scalar }), platformOnly: true } }),
       fixed({ nested: { type: 'array', items: fixed({ values: { type: 'array', items: platformScalar } }) } }),
+      fixed({ nested: { type: 'array', items: fixed({ values: { type: 'set', items: platformScalar } }) } }),
       fixed({ nested: { type: 'array', items: fixed({ labels: { type: 'object', additionalProperties: platformScalar } }) } }),
       { type: 'array', items: platformScalar },
+      { type: 'set', items: platformScalar },
       { type: 'array', items: { ...fixed({ model: scalar }), platformOnly: true } },
       { type: 'object', additionalProperties: platformScalar },
       fixed({ model: { ...scalar, platformOnly: 'true' } }),

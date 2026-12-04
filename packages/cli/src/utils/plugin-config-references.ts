@@ -252,6 +252,18 @@ function providerReferences(consumer: PluginMeta, provider: PluginMeta, plugins:
     });
 }
 
+export function fragmentProviderKeysForConsumer(consumer: PluginMeta, provider: PluginMeta): string[] {
+  if (!consumer.manifest.fragments || !provider.manifest.fragmentProviders) return [];
+  if (!(consumer.manifest.dependencies ?? []).includes(provider.manifest.name)) return [];
+  const keys = new Set<string>();
+  for (const binding of Object.values(consumer.manifest.fragments)) {
+    if (binding.plugin !== provider.manifest.name) continue;
+    const providerDecl = provider.manifest.fragmentProviders[binding.provider];
+    for (const key of providerDecl?.providerConfigKeys ?? []) keys.add(key);
+  }
+  return [...keys].sort((left, right) => left.localeCompare(right));
+}
+
 export async function resolvePluginConfigReferenceConsumers(options: {
   plugin: PluginMeta;
   env?: NodeJS.ProcessEnv;
@@ -263,7 +275,8 @@ export async function resolvePluginConfigReferenceConsumers(options: {
     env: options.env, plugins: options.plugins });
   const preferences = options.preferences ?? await observePreferences({ scope: 'user', cwd: options.plugin.rootDir, env: options.env });
   return [options.plugin, ...plugins.filter((plugin) => plugin.manifest.name !== options.plugin.manifest.name
-    && configValidationProfiles(plugin, preferences).some((platform) => providerReferences(plugin, options.plugin, plugins, platform).length > 0))];
+    && (fragmentProviderKeysForConsumer(plugin, options.plugin).length > 0
+      || configValidationProfiles(plugin, preferences).some((platform) => providerReferences(plugin, options.plugin, plugins, platform).length > 0)))];
 }
 
 /** The same profiles participate in mutation validation, reference discovery and Review evidence. */

@@ -6,7 +6,7 @@ import type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
 export type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js'
 
 export const PLUGIN_MANIFEST_SCHEMA_VERSION = 4 as const
-export const SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION = 26
+export const SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION = 27
 
 // Metadata-only imports must not pay for schema loading or compilation.
 let manifestValidator: ValidateFunction<PluginManifestSourceV4> | undefined
@@ -93,6 +93,7 @@ export * from './managed-commands.js';
 export * from './native-tools.js';
 
 export * from './agent-placeholders.js'
+export * from './fragment-placeholders.js'
 export * from './skill-agent-registry.js'
 export * from './skill-agent-source.js'
 export {

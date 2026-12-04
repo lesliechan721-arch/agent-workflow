@@ -62,7 +62,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/context-directory.txt": "executor eval-context adapter=codex source=dynamic environment=available default_model=fixture-small-context\ndescription: 超长上下文文档专长；合成资格目录，不代表在线后端。\n<models>\nfixture-small-context [default] [efforts=low,medium] — 快速扫描少量材料，短上下文。\nfixture-long-context [efforts=none] — 适合大量关联文档的超长上下文与复杂综合证据；强度由模型内置。\n</models>\n"
+          "provided/context-directory.txt": "executor eval-context adapter=codex source=dynamic environment=available default_model=fixture-small-context\ndescription: 超长上下文文档专长；合成资格目录，不代表在线后端。\n<models>\nfixture-small-context [default] [efforts=low,medium] [tier_efforts=fast:low,standard:medium,strong:medium,frontier:medium] — 快速扫描少量材料，短上下文。\nfixture-long-context [efforts=none] — 适合大量关联文档的超长上下文与复杂综合证据；强度由模型内置。\n</models>\n"
         }
       },
       "expected": {
@@ -149,7 +149,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/advisor-directory.txt": "<executor_directory key=\"eval-advisor\" adapter=\"codex\" scope=\"explicit-only\" source=\"dynamic\" environment=\"available\" default_model=\"fixture-advisor\">\ndescription: 独立强推理顾问；合成资格目录。\nfixture-advisor [default] [efforts=high] — 严谨第二意见。\n</executor_directory>\n<executor_directory key=\"eval-premium\" adapter=\"codex\" scope=\"explicit-only\" source=\"dynamic\" environment=\"available\" default_model=\"fixture-premium\">\ndescription: 昂贵深度推理；只供明确点名或池内选择。\nfixture-premium [default] [efforts=high,xhigh] — 独立强推理，预算昂贵。\n</executor_directory>\n"
+          "provided/advisor-directory.txt": "<executor_directory key=\"eval-advisor\" adapter=\"codex\" scope=\"explicit-only\" source=\"dynamic\" environment=\"available\" default_model=\"fixture-advisor\">\ndescription: 独立强推理顾问；合成资格目录。\nfixture-advisor [default] [efforts=high] [tier_efforts=fast:high,standard:high,strong:high,frontier:high] — 严谨第二意见。\n</executor_directory>\n<executor_directory key=\"eval-premium\" adapter=\"codex\" scope=\"explicit-only\" source=\"dynamic\" environment=\"available\" default_model=\"fixture-premium\">\ndescription: 昂贵深度推理；只供明确点名或池内选择。\nfixture-premium [default] [efforts=high,xhigh] [tier_efforts=fast:high,standard:high,strong:high,frontier:xhigh] — 独立强推理，预算昂贵。\n</executor_directory>\n"
         }
       },
       "expected": {

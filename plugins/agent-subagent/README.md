@@ -24,27 +24,28 @@ aw plugin install agent-subagent --scope user
 使用 spawn-subagent，把这项已授权的实现交给合适的执行者。
 ```
 
-## 统一候选池路由、原生模型标注与自省
+## 4 档能力路由、统一候选池、原生规则与自省
 
-插件采用 **“严格 5 级优先级 + 统一候选池原语（`scope` + `useWhen`） + 平台级 `nativeModels` + 懒加载定向自省”** 模型，全部路由项均可选：
+插件采用 **“4 档统一能力轴（`fast`/`standard`/`strong`/`frontier`）+ 统一候选池原语（`scope`/`tiers`/`efforts`/`useWhen`）+ 平台级 `native` 规则 + 跨插件片段提供方 + 懒加载定向自省”** 模型，全部路由项均可选：
 
 - **零必填路由配置（支持 `common` 跨平台共享，也可按平台覆盖）**：
-  - `routingMode`：默认 `auto`（常规单席任务优先宿主原生省冷启动；遇异构、长上下文、外部专长或已配外部候选池时启用允许的外部执行器）；设为 `native-only` 即作为**全局默认禁外发护栏**，拦截所有插件候选池中的外部成员（仅当任务允许外发且用户当轮口头点名外部执行器时放行）。
-  - `budgetProfile`：默认 `balanced`（常规不自动开 `max`/`ultra`）；可选 `economy` / `quality`。
+  - `routingMode`：默认 `auto`（常规单席任务优先宿主原生省冷启动；遇异构、外部专长或已配外部候选池时启用允许的外部执行器）；设为 `native-only` 即作为**全局默认禁外发护栏**，拦截所有插件候选池中的外部成员（仅当任务允许外发且用户当轮口头点名外部执行器时放行）。
+  - `budgetProfile`：默认 `balanced`（`fast`→低、`standard`→中、`strong`→高、`frontier`→高/顶，不自动开 `ultra`）；可选 `economy` / `quality`，同时驱动运行时 `inspect` 预计算 `[tier_efforts]`/`[tier_variants]` 与原生档位预算锚点。
   - `defaultPool`（可选，统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`）：
-    - 合并原默认候选池与场景路由规则——每条候选支持 `{ executor?, model?, reasoningEffort?, useWhen? }`，可通过 `useWhen` 指定触发条件/适用场景（含同模型不同推理强度，如 `high` 常规 vs `max` 深查）；非匹配场景将直接排除该条目且不放行 `explicit-only`，若需参与多席异构补位或全场景通用请留空 `useWhen`（难分伯仲时按数组顺序拍板）；
-    - `scope: "prefer"`（推荐）优先池内匹配，未命中、离线或需补足异构家族时仅对缺口落入自动范围；`scope: "strict"` 完全封闭，全池不可用且无池内兜底项时停报缺口（需故障回退宿主可在池内显式加入 `{ "executor": "native", "useWhen": "外部不可用时兜底" }`）；
-    - `common` 层允许为外部执行器锁定模型，`native` 仅占位；需精确锁某宿主原生模型时在对应平台层配置。
-  - `nativeModels[]`（可选，仅按平台配置，`platformOnly: true`）：为当前宿主原生模型补充专长、成本/配额定位与推理强度清单（用于补充宿主部分枚举未列全的模型），直接紧凑透出到选型表并参与配置期补全，无需为了给原生模型加说明而在平台层复制整份 `common.defaultPool`。
+    - 每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`：`tiers`（4 档多选集合）与 `useWhen`（场景条件）做 AND 硬过滤，留空表示不限；`efforts`（推理强度多选集合）留空时按任务原始档位取预算基线，选定单一强度即锁死，选定多项时由任务轻重直选；
+    - `scope: "prefer"`（推荐）优先池内匹配，缺口落入下一层；`scope: "strict"` 封闭于本池（仅在因禁外发或全局仅原生剥离外部项时降级 `prefer` 防死锁），全排空或全不可用且无池内兜底时停报缺口；
+    - `common` 层允许为外部执行器锁定模型与强度，`native` 仅占位；需精确锁某宿主原生模型或强度时在对应平台层配置。
+  - `native`（可选，仅按平台配置，`platformOnly: true`）：原生模型策略对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，支持精确模型 ID 与 `*` 通配的三态 `routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers` 档位画像、`efforts`、`defaultEffort`、`default` 与专长说明；Antigravity 平台默认预置 `claude-*`（`explicit-only`）与 `gemini-pro-orchestrator*`（`disabled`）。
 - **外部执行器注册表（`subagentCommands[]`）**：
-  - 内建 `codex`、`claude-code`、`antigravity` 及自定义 `custom`、`custom-managed` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（默认 `auto` | `explicit-only`）、`modelsPolicy`（`merge`/`override`）、`models[]`（带 `description` 的静态条目同步透出到选型表）、`communication`、`resume`、`permissionMode` 等。
+  - 内建 `codex`、`claude-code`、`antigravity` 及自定义 `custom`、`custom-managed` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（`auto` | `explicit-only`）、`modelsPolicy`（`merge` | `override`）、`models[]`（同 `modelCatalogRule` 规则合同，支持通配与三态 `routingScope`）、`communication`、`resume`、`permissionMode` 等。
 - **外部执行器懒加载定向自省（`inspect`）**：
-  - 绝不为 `prefer` 池预先扫描池外执行器；仅对进入本轮范围且省略模型的外部执行器去重后定向并发查询（单次最多 16 个不同 key，支持 `inspect --all` 与多 `--executor`；原生模型直接依赖宿主原生枚举与静态 `nativeModels`）。
+  - 绝不为 `prefer` 池预先扫描池外执行器；仅对进入本轮范围且省略模型/强度或含家族通配的外部执行器去重后定向并发查询（单次最多 16 个不同 key，支持 `inspect --all`、多 `--executor` 与 `--include-explicit`；自动输出 `[tier_efforts]` 或 Antigravity 聚合家族 `[tier_variants]`；原生模型直接依赖宿主原生枚举与静态 `native` 规则）。
+- **跨插件配置与片段共享**：导出候选池 schema 定义、摘要模板及运行时 `candidate-pool` 片段提供方，供 `agent-explore`、`agent-advisor`、`dev-workflow` 等下游插件直接复用，无需各插件复制渲染脚本。
 - **运行留存**：运行记录存于 `~/.aw-subagent`，保留期由 `subagentRetentionHours` 控制（默认 24 小时，`0` 表示永不过期）。
 
-## 升级说明（`0.3.0 → 0.4.0`）
+## 升级说明
 
-`0.4.0` 将原平铺字段 `defaultCandidates` 与 `routingRules` 合并为统一对象字段 `defaultPool`（含必填 `scope` 与至少 1 项带可选 `useWhen` 的 `candidates[]`），并新增平台级 `nativeModels[]`。若此前已保存旧版配置，请按需清理并重新应用：
+本版本将原 `nativeModels[]` 升级为平台级对象 `native`（含 `modelsPolicy` 与支持通配/`routingScope`/`tiers` 的 `models[]`），并将候选池单值 `reasoningEffort` 升级为集合 `efforts` 并新增 `tiers`；全仓能力档位统一为 `fast`/`standard`/`strong`/`frontier`。若此前已保存旧版配置，请按需清理并重新应用：
 
 ```bash
 aw plugin config reset agent-subagent --yes                       # 清除 common 层旧配置

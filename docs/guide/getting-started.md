@@ -135,7 +135,7 @@ aw plugin config get agent-subagent defaultPool --platform codex
 aw plugin config set agent-subagent defaultPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'
 
 # 修改特定平台的覆盖配置（例如仅针对 Codex 平台覆盖模型与推理级别）
-aw plugin config set agent-explore explorePool --platform codex --value-json '{"scope":"strict","candidates":[{"executor":"native","model":"gpt-6-luna","reasoningEffort":"high"}]}'
+aw plugin config set agent-explore explorePool --platform codex --value-json '{"scope":"strict","candidates":[{"executor":"native","model":"gpt-6-luna","efforts":["high"]}]}'
 
 # 也可为独立第二意见设置可选覆盖
 aw plugin config set agent-advisor advisorPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'
@@ -144,7 +144,7 @@ aw plugin config set agent-advisor advisorPool --platform codex --value-json '{"
 aw
 ```
 
-候选池的 `scope: "prefer"` 允许缺少适用候选时向池外补位，`scope: "strict"` 只允许池内候选。公共层可设置跨平台池，但原生模型与推理强度须在具体平台层锁定；`nativeModels` 也是平台专属配置。
+候选池的 `scope: "prefer"` 允许缺少适用候选时向池外补位，`scope: "strict"` 只允许池内候选。公共层可设置跨平台池，但原生模型与推理强度须在具体平台层锁定；`native` 也是平台专属配置。
 
 ### 核心解耦：保存成功不等于应用生效
 

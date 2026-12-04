@@ -1,3 +1,4 @@
+import { hasDeclaredFragments } from '@lesliechan721/aw-plugin-core/manifest';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { DeploymentBinding, PhysicalIdentity, ProductInstallation, RenderUnit } from '../platforms/contracts.js';
 import { identityDigest } from '../platforms/identity.js';
@@ -91,7 +92,7 @@ export function providerKey(target: AgentId, scope: Scope, pluginId: string): Pr
 /** Independently installed native packages can provide static Skills to a project. */
 export function hasInheritableSkills({ manifest }: PluginMeta): boolean {
   return Boolean(manifest.skills) && !manifest.extensions && !manifest.mcpServers && !manifest.artifacts
-    && !manifest.config && !manifest.command && !manifest.nativeTools
+    && !manifest.config && !manifest.command && !manifest.nativeTools && !hasDeclaredFragments(manifest)
     && !manifest.scripts?.artifacts?.render && !manifest.scripts?.preApply;
 }
 

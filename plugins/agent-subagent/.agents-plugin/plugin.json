@@ -43,6 +43,12 @@
         "path": "./scripts/render-artifacts.mjs"
       }
     },
+    "fragments": {
+      "render": {
+        "runner": "node",
+        "path": "./scripts/render-fragments.mjs"
+      }
+    },
     "tests": {
       "node": [
         "./scripts/subagent-artifacts.test.mjs",
@@ -69,6 +75,8 @@
         "./scripts/subagent-introspection.test.mjs",
         "./scripts/builtin-introspection.test.mjs",
         "./scripts/config-suggestions.test.mjs",
+        "./scripts/model-policy.test.mjs",
+        "./scripts/render-fragments.test.mjs",
         "./scripts/subagent-platform.test.mjs",
         "./scripts/subagent-platform-failures.test.mjs",
         "./scripts/subagent-storage.test.mjs",
@@ -97,6 +105,11 @@
       }
     }
   },
+  "fragmentProviders": {
+    "candidate-pool": {
+      "providerConfigKeys": []
+    }
+  },
   "config": {
     "schemaVersion": 5,
     "definitions": {
@@ -113,7 +126,7 @@
         },
         "clearsOnChange": [
           "model",
-          "reasoningEffort"
+          "efforts"
         ],
         "validation": {
           "minLength": 1
@@ -122,7 +135,7 @@
       "agentModel": {
         "type": "string",
         "title": "模型",
-        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）。",
+        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
         "suggestions": {
           "provider": "executor-models",
           "dependsOn": [
@@ -133,39 +146,88 @@
           "minLength": 1
         }
       },
-      "agentReasoningEffort": {
-        "type": "string",
-        "title": "推理强度",
-        "description": "留空交由调度期自省或沿用后端默认，实际支持范围由所选执行器与模型决定。",
-        "choices": {
-          "allowCustom": true,
-          "presets": [
-            {
-              "id": "low",
-              "title": "low",
-              "value": "low"
-            },
-            {
-              "id": "medium",
-              "title": "medium",
-              "value": "medium"
-            },
-            {
-              "id": "high",
-              "title": "high",
-              "value": "high"
-            },
-            {
-              "id": "xhigh",
-              "title": "xhigh",
-              "value": "xhigh"
-            },
-            {
-              "id": "max",
-              "title": "max",
-              "value": "max"
-            }
-          ]
+      "agentTiers": {
+        "type": "set",
+        "title": "能力档位",
+        "description": "可选（留空表示不限档位）。候选池中声明后，仅匹配命中对应档位的任务；模型目录中声明后用于按 4 档选模型。",
+        "items": {
+          "type": "string",
+          "choices": {
+            "allowCustom": false,
+            "presets": [
+              {
+                "id": "fast",
+                "title": "fast（轻量快查）",
+                "value": "fast"
+              },
+              {
+                "id": "standard",
+                "title": "standard（日常主力）",
+                "value": "standard"
+              },
+              {
+                "id": "strong",
+                "title": "strong（高难工程/把关）",
+                "value": "strong"
+              },
+              {
+                "id": "frontier",
+                "title": "frontier（终极裁决/破局）",
+                "value": "frontier"
+              }
+            ]
+          }
+        },
+        "validation": {
+          "minItems": 1,
+          "maxItems": 4
+        }
+      },
+      "agentEfforts": {
+        "type": "set",
+        "title": "允许推理强度",
+        "description": "可选（留空按任务原始档位与预算基线自选）。选 1 项锁定固定强度；选多项限定调度期按任务轻重自适应的子集。",
+        "items": {
+          "type": "string",
+          "choices": {
+            "allowCustom": true,
+            "presets": [
+              {
+                "id": "low",
+                "title": "low",
+                "value": "low"
+              },
+              {
+                "id": "medium",
+                "title": "medium",
+                "value": "medium"
+              },
+              {
+                "id": "high",
+                "title": "high",
+                "value": "high"
+              },
+              {
+                "id": "xhigh",
+                "title": "xhigh",
+                "value": "xhigh"
+              },
+              {
+                "id": "max",
+                "title": "max",
+                "value": "max"
+              },
+              {
+                "id": "ultra",
+                "title": "ultra",
+                "value": "ultra"
+              }
+            ]
+          },
+          "validation": {
+            "minLength": 1,
+            "maxLength": 64
+          }
         },
         "suggestions": {
           "provider": "executor-efforts",
@@ -175,7 +237,8 @@
           ]
         },
         "validation": {
-          "minLength": 1
+          "minItems": 1,
+          "maxItems": 16
         }
       },
       "candidateEntry": {
@@ -184,10 +247,13 @@
           "executor": {
             "$ref": "#/config/definitions/agentExecutor"
           },
+          "tiers": {
+            "$ref": "#/config/definitions/agentTiers"
+          },
           "useWhen": {
             "type": "string",
             "title": "适用条件",
-            "description": "可选。填写触发条件或适用场景（如“后端复杂算法与并发”“常规大范围扫描”“外部不可用时兜底”）；非匹配场景将直接排除此项且不放行 explicit-only。若条目需参与多席异构补位或全场景兜底，请留空（或覆盖更宽场景）。",
+            "description": "可选。填写触发条件或适用场景（如“后端复杂算法与并发”“外部不可用时兜底”）；非匹配场景将直接排除此项且不放行 explicit-only。若条目需参与多席异构补位或全场景通用，请留空。",
             "validation": {
               "minLength": 1,
               "maxLength": 256
@@ -205,8 +271,8 @@
                   "$ref": "#/config/definitions/agentModel",
                   "platformOnly": true
                 },
-                "reasoningEffort": {
-                  "$ref": "#/config/definitions/agentReasoningEffort",
+                "efforts": {
+                  "$ref": "#/config/definitions/agentEfforts",
                   "platformOnly": true
                 }
               }
@@ -217,23 +283,23 @@
               "model": {
                 "$ref": "#/config/definitions/agentModel"
               },
-              "reasoningEffort": {
-                "$ref": "#/config/definitions/agentReasoningEffort"
+              "efforts": {
+                "$ref": "#/config/definitions/agentEfforts"
               }
             }
           }
         },
         "suggestions": {
           "provider": "executor-model-profile",
-          "hint": "balanced",
+          "hint": "standard",
           "title": "选择推荐模型组合",
-          "description": "按当前执行器实时目录原子选择模型与推理强度，或留空交由调度期自省。",
+          "description": "按当前执行器实时目录原子选择模型与允许推理强度集合，或留空交由调度期自省。",
           "dependsOn": [
             "executor"
           ],
           "targets": [
             "model",
-            "reasoningEffort"
+            "efforts"
           ]
         }
       },
@@ -248,15 +314,60 @@
             {
               "id": "prefer",
               "title": "优先池内（允许池外补位）",
-              "description": "优先按本池适用说明匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
+              "description": "优先按本池 tiers 与适用说明匹配；无适用项、候选离线或需补足异构模型家族时，仅对缺口落入下一层路由与自省。",
               "value": "prefer",
               "recommended": true
             },
             {
               "id": "strict",
               "title": "仅限池内（完全封闭）",
-              "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用时停报缺口（需兜底宿主请显式在池内添加 native）。",
+              "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用或全排除时停报缺口（需兜底宿主请显式在池内添加 native）。",
               "value": "strict"
+            }
+          ]
+        }
+      },
+      "poolScopeStrict": {
+        "type": "string",
+        "title": "候选池边界",
+        "description": "决定是否允许选择本池以外的模型或执行器。",
+        "required": true,
+        "choices": {
+          "allowCustom": false,
+          "presets": [
+            {
+              "id": "strict",
+              "title": "仅限池内（完全封闭）",
+              "description": "仅从本池候选中选席，绝不向池外溢出；全池不可用或全排除时停报缺口（需兜底宿主请显式在池内添加 native）。",
+              "value": "strict",
+              "recommended": true
+            },
+            {
+              "id": "prefer",
+              "title": "优先池内（允许池外补位）",
+              "description": "优先按本池 tiers 与适用说明匹配；无适用项、候选离线或需避开既有家族时，仅对缺口落入下一层路由与自省。",
+              "value": "prefer"
+            }
+          ]
+        }
+      },
+      "modelsPolicy": {
+        "type": "string",
+        "title": "模型目录策略",
+        "description": "省略时为 merge（动态自省与静态规则合并叠加）；设为 override 时跳过动态探针、仅以精确静态条目作为白名单（通配 disabled 规则在运行时仍强制生效）。",
+        "choices": {
+          "allowCustom": false,
+          "presets": [
+            {
+              "id": "merge",
+              "title": "合并补充（默认）",
+              "value": "merge",
+              "recommended": true
+            },
+            {
+              "id": "override",
+              "title": "静态白名单覆盖",
+              "value": "override"
             }
           ]
         }
@@ -287,64 +398,13 @@
           ]
         }
       },
-      "executorModelItem": {
+      "modelCatalogRule": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "title": "模型 ID",
-            "required": true,
-            "validation": {
-              "minLength": 1,
-              "maxLength": 256
-            }
-          },
-          "description": {
-            "type": "string",
-            "title": "适用说明",
-            "validation": {
-              "minLength": 1,
-              "maxLength": 512
-            }
-          },
-          "efforts": {
-            "type": "array",
-            "title": "支持的推理强度",
-            "description": "省略时继承动态探针结果或标记为未知；显式设为空数组 [] 表示该模型不支持独立推理强度（effortSupport: none）。",
-            "items": {
-              "type": "string",
-              "validation": {
-                "minLength": 1,
-                "maxLength": 64
-              }
-            },
-            "validation": {
-              "maxItems": 16,
-              "uniqueItems": true
-            }
-          },
-          "defaultEffort": {
-            "type": "string",
-            "title": "默认推理强度",
-            "description": "可选；须包含在有效 efforts 列表中。",
-            "validation": {
-              "minLength": 1,
-              "maxLength": 64
-            }
-          },
-          "default": {
-            "type": "boolean",
-            "title": "默认模型"
-          }
-        },
-        "additionalProperties": false
-      },
-      "nativeModelItem": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "模型 ID",
+            "title": "模型 ID 或通配模式",
+            "description": "具体模型 ID（如 gpt-6.2-sol）或大小写不敏感 * 通配模式（如 claude-*、gemini-4-carbon-*）。",
             "required": true,
             "suggestions": {
               "provider": "executor-models"
@@ -354,34 +414,95 @@
               "maxLength": 256
             }
           },
-          "description": {
+          "routingScope": {
             "type": "string",
-            "title": "适用说明",
-            "validation": {
-              "minLength": 1,
-              "maxLength": 512
+            "title": "模型调度范围",
+            "description": "省略时在无更宽红线规则时为 auto；explicit-only 仅当轮点名或池内显式锁具体 ID 时放行；disabled 彻底禁止调用。",
+            "choices": {
+              "allowCustom": false,
+              "presets": [
+                {
+                  "id": "auto",
+                  "title": "允许自动选用（默认）",
+                  "value": "auto",
+                  "recommended": true
+                },
+                {
+                  "id": "explicit-only",
+                  "title": "仅显式指定",
+                  "value": "explicit-only"
+                },
+                {
+                  "id": "disabled",
+                  "title": "禁止调用",
+                  "value": "disabled"
+                }
+              ]
             }
           },
+          "tiers": {
+            "$ref": "#/config/definitions/agentTiers"
+          },
           "efforts": {
-            "type": "array",
+            "type": "set",
             "title": "支持的推理强度",
-            "description": "省略时继承动态探针结果或标记为未知；显式设为空数组 [] 表示该模型不支持独立推理强度（effortSupport: none）。",
+            "description": "省略时继承动态探针结果或标记为未知；显式设为空集合 [] 表示该模型不支持独立推理强度（effortSupport: none）。",
             "items": {
               "type": "string",
+              "choices": {
+                "allowCustom": true,
+                "presets": [
+                  {
+                    "id": "minimal",
+                    "title": "minimal",
+                    "value": "minimal"
+                  },
+                  {
+                    "id": "low",
+                    "title": "low",
+                    "value": "low"
+                  },
+                  {
+                    "id": "medium",
+                    "title": "medium",
+                    "value": "medium"
+                  },
+                  {
+                    "id": "high",
+                    "title": "high",
+                    "value": "high"
+                  },
+                  {
+                    "id": "xhigh",
+                    "title": "xhigh",
+                    "value": "xhigh"
+                  },
+                  {
+                    "id": "max",
+                    "title": "max",
+                    "value": "max"
+                  },
+                  {
+                    "id": "ultra",
+                    "title": "ultra",
+                    "value": "ultra"
+                  }
+                ]
+              },
               "validation": {
                 "minLength": 1,
                 "maxLength": 64
               }
             },
             "validation": {
-              "maxItems": 16,
-              "uniqueItems": true
+              "minItems": 0,
+              "maxItems": 16
             }
           },
           "defaultEffort": {
             "type": "string",
             "title": "默认推理强度",
-            "description": "可选；须包含在有效 efforts 列表中。",
+            "description": "可选；须包含在有效 efforts 集合中。",
             "validation": {
               "minLength": 1,
               "maxLength": 64
@@ -389,7 +510,16 @@
           },
           "default": {
             "type": "boolean",
-            "title": "默认模型"
+            "title": "默认模型",
+            "description": "仅对具体非通配模型 ID 生效；通配模式声明 default 时会被忽略并告警。"
+          },
+          "description": {
+            "type": "string",
+            "title": "适用说明",
+            "validation": {
+              "minLength": 1,
+              "maxLength": 512
+            }
           }
         },
         "additionalProperties": false
@@ -407,7 +537,7 @@
             {
               "id": "auto",
               "title": "允许自动使用外部（默认）",
-              "description": "常规单席任务优先宿主原生省冷启动；遇异构、长上下文、外部专长或已配置外部候选池时启用允许的外部执行器。",
+              "description": "常规单席任务优先宿主原生省冷启动；遇异构、领域专长或已配置外部候选池时启用允许的外部执行器。",
               "value": "auto",
               "recommended": true
             },
@@ -423,7 +553,7 @@
       "budgetProfile": {
         "type": "string",
         "title": "费用与推理护栏",
-        "description": "指导调度期自省选型时的成本与推理强度倾向，防止常规任务无节制使用最高强度或最昂贵模型。",
+        "description": "指导调度期按 4 档（fast/standard/strong/frontier）确定默认推理强度梯次，防止常规任务无节制使用最高强度或最昂贵模型。",
         "default": "balanced",
         "choices": {
           "allowCustom": false,
@@ -431,20 +561,20 @@
             {
               "id": "economy",
               "title": "省费优先",
-              "description": "优先轻量低成本模型与低/中推理强度，仅明确复杂任务才升配。",
+              "description": "fast→低、standard→低、strong→中、frontier→高（不自动开 ultra）。",
               "value": "economy"
             },
             {
               "id": "balanced",
               "title": "均衡（默认）",
-              "description": "按任务复杂度与遗漏代价匹配足够档位，常规不自动使用 max/ultra 强度。",
+              "description": "fast→低、standard→中、strong→高、frontier→高/顶（不自动开 ultra）。",
               "value": "balanced",
               "recommended": true
             },
             {
               "id": "quality",
               "title": "质量优先",
-              "description": "优先强推理主力模型与较高强度，仍避免在简单扫描任务上浪费。",
+              "description": "fast→低（保持轻快）、standard→中/高、strong→高/次顶、frontier→顶（允许 ultra）。",
               "value": "quality"
             }
           ]
@@ -453,7 +583,7 @@
       "defaultPool": {
         "type": "object",
         "title": "默认候选池",
-        "description": "可选。留空自动纳入 native 与所有 routingScope=auto 的外部执行器；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选，同时可通过每条目的适用条件（useWhen）按场景分流。",
+        "description": "可选。留空自动纳入 native 与所有 routingScope=auto 的外部执行器；配置后须明确边界（prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选，可通过 tiers、efforts 与 useWhen 按档位和场景分流。",
         "properties": {
           "scope": {
             "$ref": "#/config/definitions/poolScope"
@@ -461,7 +591,7 @@
           "candidates": {
             "type": "array",
             "title": "候选列表",
-            "description": "优先按适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型。",
+            "description": "优先按 tiers 与适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
             "required": true,
             "items": {
               "$ref": "#/config/definitions/candidateEntry"
@@ -474,18 +604,29 @@
         },
         "additionalProperties": false
       },
-      "nativeModels": {
-        "type": "array",
-        "title": "宿主原生模型说明",
-        "description": "可选（仅按平台配置）。为当前宿主原生模型补充专长、成本/配额定位或推理强度清单（用于补充宿主部分枚举未列全的模型），直接渲染到选型表并参与配置期补全；不污染 common 跨平台路由池。",
+      "native": {
+        "type": "object",
+        "title": "宿主原生模型目录与规则",
+        "description": "可选（仅按平台配置）。控制当前宿主原生模型的自动/显式点名/禁用范围、4 档能力画像、支持强度清单与静态白名单策略，不污染 common 跨平台路由池。",
         "platformOnly": true,
-        "items": {
-          "$ref": "#/config/definitions/nativeModelItem"
+        "properties": {
+          "modelsPolicy": {
+            "$ref": "#/config/definitions/modelsPolicy"
+          },
+          "models": {
+            "type": "array",
+            "title": "原生模型规则与画像",
+            "description": "支持具体模型 ID 或 * 通配模式（大小写不敏感，按具体度覆盖）；设置 routingScope 可控制自动选用（auto）、仅显式点名（explicit-only）或禁用（disabled）。",
+            "items": {
+              "$ref": "#/config/definitions/modelCatalogRule"
+            },
+            "validation": {
+              "uniqueBy": "id",
+              "maxItems": 64
+            }
+          }
         },
-        "validation": {
-          "uniqueBy": "id",
-          "maxItems": 64
-        }
+        "additionalProperties": false
       },
       "subagentCommands": {
         "type": "array",
@@ -566,32 +707,14 @@
               }
             },
             "modelsPolicy": {
-              "type": "string",
-              "title": "模型目录策略",
-              "description": "省略时为 merge（动态自省与静态 models 合并补充）；设为 override 且 models 非空时，直接以静态 models 为生效目录并跳过动态探测。",
-              "choices": {
-                "allowCustom": false,
-                "presets": [
-                  {
-                    "id": "merge",
-                    "title": "合并补充（默认）",
-                    "value": "merge",
-                    "recommended": true
-                  },
-                  {
-                    "id": "override",
-                    "title": "静态白名单覆盖",
-                    "value": "override"
-                  }
-                ]
-              }
+              "$ref": "#/config/definitions/modelsPolicy"
             },
             "models": {
               "type": "array",
-              "title": "静态模型声明",
-              "description": "可选。内建执行器可留空由动态自省获取；填写后在 merge 模式下补充/覆盖说明并作为离线兜底，在 override 模式下作为生效白名单，带适用说明的条目还会透出到选型表中。",
+              "title": "静态模型规则与画像",
+              "description": "可选。支持具体模型 ID 或 * 通配模式（大小写不敏感，按具体度覆盖）；merge 模式下与动态自省合并叠加并作为离线兜底，override 模式下仅精确条目作为生效白名单（通配 disabled 规则仍在运行时拦截）。",
               "items": {
-                "$ref": "#/config/definitions/executorModelItem"
+                "$ref": "#/config/definitions/modelCatalogRule"
               },
               "validation": {
                 "uniqueBy": "id",
@@ -786,6 +909,50 @@
         "required": true
       }
     },
+    "platforms": {
+      "antigravity": {
+        "fields": {
+          "native": {
+            "type": "object",
+            "title": "宿主原生模型目录与规则",
+            "description": "可选（仅按平台配置）。控制当前宿主原生模型的自动/显式点名/禁用范围、4 档能力画像与白名单策略；Antigravity 默认将 claude-* 设为 explicit-only、将 gemini-pro-orchestrator* 设为 disabled（显式保存空数组时不会回退默认值）。",
+            "platformOnly": true,
+            "default": {
+              "models": [
+                {
+                  "id": "claude-*",
+                  "routingScope": "explicit-only",
+                  "description": "AGY 平台低配额，避免自动调度"
+                },
+                {
+                  "id": "gemini-pro-orchestrator*",
+                  "routingScope": "disabled",
+                  "description": "非普通子代理工作模型"
+                }
+              ]
+            },
+            "properties": {
+              "modelsPolicy": {
+                "$ref": "#/config/definitions/modelsPolicy"
+              },
+              "models": {
+                "type": "array",
+                "title": "原生模型规则与画像",
+                "description": "支持具体模型 ID 或 * 通配模式（大小写不敏感，按具体度覆盖）；设置 routingScope 可控制自动选用（auto）、仅显式点名（explicit-only）或禁用（disabled）。",
+                "items": {
+                  "$ref": "#/config/definitions/modelCatalogRule"
+                },
+                "validation": {
+                  "uniqueBy": "id",
+                  "maxItems": 64
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
     "presentation": {
       "groups": [
         {
@@ -799,9 +966,9 @@
         },
         {
           "id": "executors",
-          "title": "执行器与模型说明",
+          "title": "执行器与模型目录",
           "fields": [
-            "nativeModels",
+            "native",
             "subagentCommands",
             "subagentRetentionHours"
           ],
@@ -835,21 +1002,47 @@
               "path": "/model"
             },
             {
-              "path": "/reasoningEffort"
+              "path": "/tiers",
+              "format": "list"
             },
             {
-              "path": "/useWhen"
+              "path": "/efforts",
+              "format": "list"
             }
           ],
           "separator": " / ",
           "omitMissing": true,
           "missing": "native(自动自省)"
         },
-        "nativeModelSummary": {
+        "nativeSummary": {
+          "kind": "join",
+          "parts": [
+            {
+              "path": "/modelsPolicy",
+              "format": "choiceTitle"
+            },
+            {
+              "path": "/models",
+              "format": "count"
+            }
+          ],
+          "separator": " · ",
+          "omitMissing": true,
+          "missing": "宿主默认"
+        },
+        "modelCatalogRuleSummary": {
           "kind": "join",
           "parts": [
             {
               "path": "/id"
+            },
+            {
+              "path": "/routingScope",
+              "format": "choiceTitle"
+            },
+            {
+              "path": "/tiers",
+              "format": "list"
             },
             {
               "path": "/description"
@@ -857,7 +1050,7 @@
           ],
           "separator": " / ",
           "omitMissing": true,
-          "missing": "未命名模型"
+          "missing": "未命名规则"
         },
         "executorSummary": {
           "kind": "join",
@@ -887,8 +1080,13 @@
             }
           }
         },
-        "nativeModels": {
-          "itemSummary": "nativeModelSummary"
+        "native": {
+          "summary": "nativeSummary",
+          "propertyViews": {
+            "models": {
+              "itemSummary": "modelCatalogRuleSummary"
+            }
+          }
         },
         "subagentCommands": {
           "itemSummary": "executorSummary"
@@ -901,7 +1099,7 @@
       "routingMode",
       "budgetProfile",
       "defaultPool",
-      "nativeModels",
+      "native",
       "subagentCommands"
     ],
     "sourceDirs": [
@@ -914,19 +1112,24 @@
       "capabilities": [
         "aw.plugin-config.v5",
         "aw.plugin-config-array.v1",
+        "aw.plugin-config-set.v1",
+        "aw.plugin-config-set-suggestions.v1",
         "aw.plugin-config-unique-by.v1",
         "aw.plugin-config-value-ref.v1",
         "aw.plugin-config-summary.v1",
         "aw.plugin-config-summary.v2",
         "aw.plugin-config-summary.v3",
+        "aw.plugin-config-summary.v4",
         "aw.plugin-config-suggestions.v2",
         "aw.plugin-config-nested-object-variants.v1",
         "aw.plugin-config-nested-object-suggestions.v1",
         "aw.plugin-config-platform-only.v1",
         "aw.plugin-config-platform-only.v2",
         "aw.plugin-config-platform-only.v3",
+        "aw.plugin-config-platform-only.v4",
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
+        "aw.artifact-fragments.v1",
         "aw.managed-commands.v2",
         "aw.cli-output.v2",
         "aw.native-tools.v3"
@@ -950,7 +1153,8 @@
     "runtimeConfig": {
       "keys": [
         "subagentCommands",
-        "subagentRetentionHours"
+        "subagentRetentionHours",
+        "budgetProfile"
       ]
     },
     "routes": {

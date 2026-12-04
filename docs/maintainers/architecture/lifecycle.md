@@ -36,7 +36,7 @@ cleanup 从本次精确部署的 owner/native observation 与恢复候选取得�
 ~~~text
 解析合法请求、共同配置与依赖
   → 计算候选位置，并行观察独立平台，逐边冻结提供者图
-  → 按真实 RenderUnit 取得完整静态/动态集合与命令闭包
+  → 按真实 RenderUnit 取得完整静态/动态集合、跨插件片段绑定与命令闭包
   → project 到私有 staging，冻结动作、字节、位置、缺口和影响
   → Review 或直接 CLI 现有确认
   → 单一 AW_HOME 写锁内重查全部输入与现场证据
@@ -45,6 +45,8 @@ cleanup 从本次精确部署的 owner/native observation 与恢复候选取得�
   → 逐部署后置观测，保留 applied/failed/unknown 与恢复入口
   → 汇总保存事实、平台、产品面与组件结果
 ~~~
+
+声明了 `fragments` 的纯静态插件通过 `hasConfigDrivenRendering` 纳入与动态 renderer 相同的配置准备、输入摘要漂移检测（含提供方 `fragmentProviders` 与 bundle 摘要变化）、便携导出及 Catalog 来源影响评估链路，而不要求新增持久反向账本或让消费方自带 JS renderer。提供方在 Active Catalog 升级片段渲染脚本或 `fragmentProviders` 声明后，只读 `status` 与 `catalog-source-impact` 直接标出消费方输入漂移，经普通 `sync` 刷新。
 
 同一只读阶段按实际来源、平台、scope 和项目共享等价的 inventory 读取。Active snapshot、marketplace 选择和依赖计划可以使用这次结果。Review、锁内重查与写入现场分别取证；最终状态重新读取当前强输入，无宿主写入及不透明脚本的成功执行可在同一锁内复用当期执行窗口。writer 在写入前检查目标的 live ownership、native registration、有效配置和冻结的输出。普通 inventory 只覆盖当前上下文，移除只检查本次请求释放的依赖。
 

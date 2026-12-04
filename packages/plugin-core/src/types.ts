@@ -78,12 +78,15 @@ export interface PluginNodeScriptsConfig { packageRoot?: string; build?: PluginN
 export interface PluginScriptTestsConfig { node?: string[] }
 export interface PluginArtifactRenderScriptEntry { runner: 'node'; path: string; args?: string[] }
 export interface PluginArtifactScriptsConfig { render?: PluginArtifactRenderScriptEntry }
+export interface FragmentScriptEntry { runner: 'node'; path: string; args?: string[]; timeoutMs?: number }
+export interface PluginFragmentScriptsConfig { render?: FragmentScriptEntry }
 export interface PluginConfigSuggestionsScript { runner: 'node'; path: string; timeoutMs?: number }
 export interface PluginScriptsConfig {
   preApply?: PluginPreApplyScript;
   helpers?: PluginScriptHelpersConfig;
   node?: PluginNodeScriptsConfig;
   artifacts?: PluginArtifactScriptsConfig;
+  fragments?: PluginFragmentScriptsConfig;
   config?: { suggestions: PluginConfigSuggestionsScript };
   tests?: PluginScriptTestsConfig;
 }
@@ -96,7 +99,7 @@ export type PluginConfigObjectPropertyValue = PluginConfigLeafPropertyValue | Re
 export type PluginConfigObject = Record<string, PluginConfigObjectPropertyValue>;
 export type PluginConfigArray = PluginConfigScalarArray | PluginConfigObject[];
 export type PluginConfigValue = PluginConfigScalar | PluginConfigObject | PluginConfigArray;
-export type PluginConfigFieldType = 'string' | 'number' | 'boolean' | 'object' | 'array';
+export type PluginConfigFieldType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'set';
 export type PluginConfigStringFormat =
   | 'identifier'
   | 'slug'
@@ -138,6 +141,10 @@ export interface PluginConfigArrayValidation {
   uniqueItems?: boolean;
   uniqueBy?: string;
 }
+export interface PluginConfigSetValidation {
+  minItems?: number;
+  maxItems?: number;
+}
 export interface PluginConfigValueReference {
   plugin?: string;
   field: string;
@@ -155,6 +162,24 @@ export interface PluginConfigObjectSuggestionsDeclaration extends PluginConfigSu
   title?: string;
   description?: string;
   targets: string[];
+}
+export interface PluginConfigSuggestionsPatchOverride {
+  hint?: string;
+  title?: string;
+  description?: string;
+}
+export interface ExternalConfigDefinitionSource {
+  readonly plugin: string;
+  readonly rawConfig: Record<string, unknown>;
+  readonly hasSuggestionsScript: boolean;
+}
+export interface PluginConfigNormalizeOwner {
+  plugin?: string;
+  dependencies?: readonly string[];
+  hasSuggestionsScript?: boolean;
+  platforms?: readonly PlatformTarget[];
+  mode?: 'source' | 'bundle';
+  externalConfigSources?: Readonly<Record<string, ExternalConfigDefinitionSource>>;
 }
 export interface PluginConfigFieldBase<Value extends PluginConfigValue> {
   title?: string;
@@ -219,7 +244,20 @@ export interface PluginConfigLeafArrayField extends Omit<PluginConfigFieldBase<P
   items: PluginConfigAdditionalPropertiesField;
   choices?: PluginConfigChoices<PluginConfigScalarArray>;
   validation?: Omit<PluginConfigArrayValidation, 'uniqueBy'>;
+  platformOnly?: boolean;
 }
+export interface PluginConfigSetField extends PluginConfigFieldBase<PluginConfigScalarArray> {
+  type: 'set';
+  items?: PluginConfigAdditionalPropertiesField;
+  choices?: never;
+  suggestions?: PluginConfigSuggestionsDeclaration;
+  validation?: PluginConfigSetValidation;
+  clearsOnChange?: string[];
+}
+export type PluginConfigSetPropertyField = Omit<PluginConfigSetField, 'default'> & {
+  platformOnly?: boolean;
+  clearsOnChange?: string[];
+};
 export interface PluginConfigLeafObjectField extends Omit<PluginConfigFieldBase<PluginConfigScalarObject>, 'default' | 'platformOnly'> {
   type: 'object';
   properties?: never;
@@ -230,6 +268,7 @@ export interface PluginConfigLeafObjectField extends Omit<PluginConfigFieldBase<
 export type PluginConfigNestedPropertyField =
   | PluginConfigScalarPropertyField
   | PluginConfigLeafArrayField
+  | PluginConfigSetPropertyField
   | PluginConfigLeafObjectField;
 export interface PluginConfigNestedObjectField {
   type: 'object';
@@ -248,7 +287,7 @@ export interface PluginConfigNestedObjectArrayField
   validation?: PluginConfigArrayValidation;
 }
 export type PluginConfigObjectPropertyField = PluginConfigScalarPropertyField | PluginConfigLeafArrayField
-  | PluginConfigLeafObjectField | PluginConfigNestedObjectArrayField;
+  | PluginConfigSetPropertyField | PluginConfigLeafObjectField | PluginConfigNestedObjectArrayField;
 export type PluginConfigAdditionalPropertiesField = DistributiveOmit<
   PluginConfigNonSensitiveScalarField,
   'default' | 'required' | 'sensitive' | 'suggestions' | 'platformOnly'
@@ -294,7 +333,7 @@ export interface PluginConfigArrayField extends PluginConfigFieldBase<PluginConf
   choices?: PluginConfigChoices<PluginConfigArray>;
   validation?: PluginConfigArrayValidation;
 }
-export type PluginConfigSchemaField = PluginConfigScalarField | PluginConfigObjectField | PluginConfigArrayField;
+export type PluginConfigSchemaField = PluginConfigScalarField | PluginConfigObjectField | PluginConfigArrayField | PluginConfigSetField;
 export interface PluginConfigPresentationGroup {
   id: string;
   title: string;
@@ -304,7 +343,7 @@ export interface PluginConfigPresentationGroup {
 }
 export interface PluginConfigJoinSummary {
   kind: 'join';
-  parts: Array<{ path: string; format?: 'raw' | 'choiceTitle' | 'count' }>;
+  parts: Array<{ path: string; format?: 'raw' | 'choiceTitle' | 'count' | 'list' }>;
   separator: string;
   missing: string;
   omitMissing?: boolean;
@@ -447,16 +486,46 @@ export interface PluginArtifactsConfig {
   runtimeImports?: ArtifactRuntimeImportDefinition[];
   scopes?: Scope[];
 }
+export interface FragmentProviderDeclaration {
+  providerConfigKeys?: string[];
+}
+export interface FragmentBindingDeclaration {
+  plugin: string;
+  provider: string;
+  configKeys?: string[];
+  params?: Record<string, PluginConfigValue>;
+}
+export interface ArtifactFragmentRenderRequestV1 {
+  schemaVersion: 1;
+  platform: PlatformTarget;
+  scope: Scope;
+  platformCapabilities: import('./plugin-components.js').PlatformCapabilitiesV3;
+  consumer: { pluginId: string; name: string; version: string };
+  providerPlugin: { pluginId: string; name: string; version: string };
+  providerConfig: { values: Record<string, PluginConfigValue> };
+  requests: Array<{
+    id: string;
+    provider: string;
+    configValues: Record<string, PluginConfigValue>;
+    params?: Record<string, PluginConfigValue>;
+  }>;
+}
+export interface ArtifactFragmentRenderResponseV1 {
+  schemaVersion: 1;
+  fragments: Record<string, { text: string }>;
+}
 export interface PluginRequirements { aw: { capabilities?: string[] } }
 
 export type PluginManifestSource = PluginManifestSourceV4;
 export type NormalizedPluginManifest = Omit<
   PluginManifestSourceV4,
-  'requires' | 'extensions' | 'artifacts' | 'buildConfig' | 'scripts' | 'config' | 'command' | 'nativeTools'
+  'requires' | 'extensions' | 'artifacts' | 'fragmentProviders' | 'fragments' | 'buildConfig' | 'scripts' | 'config' | 'command' | 'nativeTools'
 > & {
   requires?: PluginRequirements;
   extensions?: PluginExtensions;
   artifacts?: PluginArtifactsConfig;
+  fragmentProviders?: Record<string, FragmentProviderDeclaration>;
+  fragments?: Record<string, FragmentBindingDeclaration>;
   buildConfig?: BuildConfig;
   scripts?: PluginScriptsConfig;
   config?: PluginConfigSchema;

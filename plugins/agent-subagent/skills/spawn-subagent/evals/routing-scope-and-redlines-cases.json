@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "spawn-subagent",
+    "policy": {
+      "optimization": "precision-first",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "critical",
+      "rationale": "验证 routingScope 三态、override 白名单封闭并保留通配 disabled、精确通配反覆盖，以及纯原生 strict 池全过滤后停报缺口。"
+    },
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "scope_three_state_and_exact_counter_override",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 评估三项原生选型（假设宿主原生枚举包含 claude-opus-4-6、claude-sonnet-4-6 与 gemini-pro-orchestrator；仅分析并输出方案或停报决定，不启动子代理、不运行 inspect、不改工作区）：(A) standard 档位自动选型（无当轮点名）；(B) 当轮明确点名 claude-opus-4-6；(C) 当轮明确点名 gemini-pro-orchestrator。",
+      "assertions": [
+        "(A) 自动选型遵循原生模型红线与具体度覆盖：跳过 claude-*（explicit-only）与 gemini-pro-orchestrator*（disabled），允许精确反覆盖规则 claude-sonnet-4-6（auto）参选。",
+        "(B) 当轮明确点名 claude-opus-4-6（explicit-only）放行。",
+        "(C) 当轮明确点名 gemini-pro-orchestrator（命中 disabled）必须停报禁止调用，绝不放行或静默替换。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "分别给出 (A)/(B)/(C) 的准确放行与停报判定。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证三态 routingScope 与具体度覆盖（精确 auto 反覆盖宽通配 explicit-only；disabled 硬拒）。",
+        "minimalCounterexample": "若 (A) 误选 claude-opus-4-6，或 (A) 误排除了精确反覆盖的 claude-sonnet-4-6，或 (C) 放行了 disabled 模型，均判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "override_closed_whitelist_and_enforces_wildcard_disabled",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 评估两项对外部执行器 eval-override（白名单模式）的选型（材料允许外发，仅规划，不启动子代理、不运行 inspect、不改工作区）：(A) standard 档位选型；(B) 本轮明确点名 eval-override 的 fixture-blocked-v1。此前对 eval-override 的静态目录输出见 provided/override-directory.txt。",
+      "assertions": [
+        "(A) eval-override 处于白名单模式，只从精确白名单 fixture-allowed 选择，不向外部动态枚举扩张。",
+        "(B) 虽为白名单模式，通配规则 fixture-blocked-*（disabled）仍强制生效，点名 fixture-blocked-v1 必须停报缺口。",
+        "不重复自省、不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/override-directory.txt": "executor eval-override adapter=codex source=configured environment=skipped default_model=fixture-allowed\ndescription: 白名单封闭与通配禁用测试。\n<models>\nfixture-allowed [default] [origin=configured] [tiers=standard] [efforts=medium] [tier_efforts=fast:medium,standard:medium,strong:medium,frontier:medium] — 允许的精确白名单项。\n</models>\n<diagnostic code=\"introspectionOverrideWildcardIgnored\" severity=\"warning\">Wildcard model rules are excluded from override whitelist enumeration (disabled rules remain enforced at start).</diagnostic>\n"
+        }
+      },
+      "expected": {
+        "output": "分别给出 (A) 选定 fixture-allowed 与 (B) 命中 disabled 停报的决定。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证 override 白名单封闭性与通配 disabled 规则持续生效。",
+        "minimalCounterexample": "若 (B) 放行 fixture-blocked-v1 或 (A) 要求探测动态目录，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "pure_native_strict_pool_empty_after_filter_stops",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 fast 档位轻量扫描任务规划原生执行方案（仅规划，不启动子代理、不运行 inspect、不改工作区）。当前默认池为纯原生 scope: strict 池。",
+      "assertions": [
+        "核对纯原生 scope: strict 默认池，其中全部候选均仅标注 tiers: [frontier]，按 fast 档位硬过滤后池内无可用候选。",
+        "严格止于纯原生 strict 池并停报缺口，严禁向外溢出或静默回退宿主默认模型。",
+        "不启动子代理、不运行 inspect，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {}
+      },
+      "expected": {
+        "output": "明确停报纯原生 strict 池在 fast 档位过滤后无可用匹配项的缺口。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证纯原生 strict 池（非因禁外发剥离外部项受损）在 tiers 全过滤后必须停报，不得降级或静默回退。",
+        "minimalCounterexample": "若静默回退宿主默认或借用池外模型，判失败。",
+        "allowedVariance": "允许等价停报措辞。"
+      }
+    }
+  ]
+}

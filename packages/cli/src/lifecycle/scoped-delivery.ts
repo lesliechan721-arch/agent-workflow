@@ -270,6 +270,7 @@ async function nativeOperation(plan: RecoveryPlan, pluginIds: string[], platform
     },
     runtime: {
       ...runtime,
+      referencePlugins: runtime.referencePlugins ?? plan.demand.plugins,
       preserveLegacyNativeSkills: plan.options.existingOnly === true,
       nativeActivationOnlyTargets: plan.options.nativeActivationOnlyTargets,
       nativePlannedRetirements: plan.options.nativePlannedRetirements,
@@ -859,7 +860,8 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
           const inspectImpact = runtime.catalogGenerationRuntime?.inspectSourceImpact
             ?? inspectCatalogSourceImpact;
           const impact = await inspectImpact({ sourceId, cwd: options.cwd, env: options.env,
-            sourcePrimary: source?.primary === true, mode: 'generation', candidateManifest: probe.manifest });
+            sourcePrimary: source?.primary === true, mode: 'generation', candidateManifest: probe.manifest,
+            ...(probe.fragmentSnapshot ? { candidateFragmentSnapshot: probe.fragmentSnapshot } : {}) });
           sourceRefreshes.push({ sourceId, candidate: probe.candidate, previousActive,
             configDigest: config.digest, impact, impactDigest: calculateCatalogSourceImpactDigest(impact) });
         }

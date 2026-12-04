@@ -1,6 +1,8 @@
 import { stripVTControlCharacters } from 'node:util';
 
 import {
+  canonicalizePluginConfigValueForSchema,
+  getEffectivePluginConfigSetItems,
   validatePluginConfigValue,
   decodePluginConfigSummaryPath,
   matchPluginConfigPreset,
@@ -9,8 +11,10 @@ import {
   type PluginConfigJoinSummary,
   type PluginConfigArray,
   type PluginConfigObject,
+  type PluginConfigScalarArray,
   type PluginConfigSchemaField,
   type PluginConfigScalar,
+  type PluginConfigValue,
 } from '@lesliechan721/aw-plugin-core';
 
 import { isNestedConfigObjectArray } from './config-array-draft.js';
@@ -84,10 +88,23 @@ export function presentConfigValue(options: {
     return { text: '需修正', state: 'invalid', complete: true };
   }
   if (options.full) return {
-    text: definition.type === 'object' || definition.type === 'array'
-      ? safeConfigText(JSON.stringify(value)) : scalarText(value as PluginConfigScalar),
+    text: definition.type === 'set'
+      ? safeConfigText(JSON.stringify(canonicalizePluginConfigValueForSchema(definition, value as PluginConfigValue)))
+      : definition.type === 'object' || definition.type === 'array'
+        ? safeConfigText(JSON.stringify(value))
+        : scalarText(value as PluginConfigScalar),
     state: 'value', complete: true,
   };
+  if (definition.type === 'set') {
+    const items = canonicalizePluginConfigValueForSchema(definition, value as PluginConfigScalarArray) as PluginConfigScalarArray;
+    if (items.length === 0) return boundedValue('空');
+    const itemSchema = getEffectivePluginConfigSetItems(definition);
+    const labels = items.map((item) => {
+      const title = matchPluginConfigPreset(itemSchema, item)?.title;
+      return title !== undefined ? safeConfigText(title) : scalarText(item);
+    });
+    return boundedValue(labels.join(', '));
+  }
   if (definition.type === 'array') {
     const items = value as PluginConfigArray;
     if (options.nestedArray) {
@@ -148,6 +165,23 @@ export function presentConfigValue(options: {
         if (!Array.isArray(value)) return missing;
         if (value.length > 0) complete = false;
         return [`${value.length} 项`];
+      }
+      if (part.format === 'list') {
+        if (!Array.isArray(value)) return missing;
+        if (value.length === 0) return ['空'];
+        const itemSchema = child.type === 'set'
+          ? getEffectivePluginConfigSetItems(child)
+          : child.type === 'array' && child.items.type !== 'object'
+            ? child.items
+            : undefined;
+        const items = child.type === 'set'
+          ? canonicalizePluginConfigValueForSchema(child, value as PluginConfigScalarArray) as PluginConfigScalarArray
+          : value as PluginConfigScalarArray;
+        const labels = items.map((item) => {
+          const presetTitle = itemSchema ? matchPluginConfigPreset(itemSchema, item)?.title : undefined;
+          return presetTitle !== undefined ? safeConfigText(presetTitle) : scalarText(item);
+        });
+        return [labels.join(', ')];
       }
       const title = part.format === 'choiceTitle' ? matchPluginConfigPreset(child, value)?.title : undefined;
       return [title === undefined ? presentConfigValue({ definition: child, value }).text : safeConfigText(title)];

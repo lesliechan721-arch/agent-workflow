@@ -67,6 +67,11 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
 } else if (request.provider === 'scalar-hints') {
   const value = request.hint ?? 'no-hint';
   console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ value, title: value }] }));
+} else if (request.provider === 'row-models') {
+  const row = typeof request.fieldPath[1] === 'number'
+    ? request.providerConfigValues.executors?.[request.fieldPath[1]]?.key ?? 'unknown-row'
+    : 'native';
+  console.log(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ value: row + '-model', title: row + '-model' }] }));
 } else if (request.provider === 'for-cache') {
   const token = ${JSON.stringify(futureSecret)};
   console.log(JSON.stringify({ schemaVersion: 2, status: 'ok',
@@ -131,6 +136,17 @@ if (request.provider === 'not-applicable' || request.provider === 'no-probe' || 
         }, default: [{ id: 'fixture-model' }] },
         self: { type: 'string', suggestions: { provider: 'same' } },
         narrow: { type: 'string', validation: { pattern: '^accept-only-this$', maxLength: 256 }, suggestions: { provider: 'same' } },
+        native: { type: 'object', properties: {
+          models: { type: 'array', items: { type: 'object', properties: {
+            id: { type: 'string', required: true, suggestions: { provider: 'row-models' } },
+          } } },
+        } },
+        executors: { type: 'array', items: { type: 'object', properties: {
+          key: { type: 'string', required: true },
+          models: { type: 'array', items: { type: 'object', properties: {
+            id: { type: 'string', required: true, suggestions: { provider: 'row-models' } },
+          } } },
+        } } },
         cache: { type: 'string', suggestions: { provider: 'for-cache' } },
         profile: { type: 'object', properties: {
           mode: { type: 'string', required: true }, requiredLabel: { type: 'string', required: true },
@@ -570,6 +586,34 @@ describe('plugin config suggestions', () => {
         status: 'ok', items: [{ value: 'visible' }],
       } } });
       expect(fresh.stdout).not.toContain(futureSecret);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it('isolates TUI suggestion cache entries across distinct nested array rows and containers using the same provider', async () => {
+    const { cwd, env } = await fixture();
+    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false }));
+    const controller = new TuiController(dependencies);
+    const draftValues = {
+      executors: [
+        { key: 'alpha', models: [{ id: 'a' }] },
+        { key: 'bravo', models: [{ id: 'b' }] },
+      ],
+    };
+    const query = (fieldPath: Array<string | number>) => controller.getConfigSuggestions({
+      pluginId: providerId,
+      options: {},
+      fieldPath,
+      draftValues,
+    }, false, new AbortController().signal);
+    try {
+      const row0 = await query(['executors', 0, 'models', 0, 'id']);
+      const row1 = await query(['executors', 1, 'models', 0, 'id']);
+      const nativeRow = await query(['native', 'models', 0, 'id']);
+      expect(row0.items.map((item) => 'value' in item ? item.value : undefined)).toEqual(['alpha-model']);
+      expect(row1.items.map((item) => 'value' in item ? item.value : undefined)).toEqual(['bravo-model']);
+      expect(nativeRow.items.map((item) => 'value' in item ? item.value : undefined)).toEqual(['native-model']);
     } finally {
       controller.dispose();
     }

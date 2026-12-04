@@ -2,13 +2,24 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import {
+  escapeTableText,
+  formatCodeValue,
+  formatSetCell,
+  renderCandidateTable,
+} from './lib/candidate-pool-render.mjs';
+import {
+  findRedlineExceptions,
+  isWildcardPattern,
+  resolveModelPolicy,
+} from '../commands/scripts/introspection/model-policy.mjs';
 
 export const SKILL_CONFIG_KEYS = {
   'spawn-subagent': [
     'routingMode',
     'budgetProfile',
     'defaultPool',
-    'nativeModels',
+    'native',
     'subagentCommands',
   ],
 };
@@ -25,15 +36,16 @@ const PLATFORMS = [
   'grok',
   'generic',
 ];
+
 const NATIVE_SKILL_DESCRIPTION =
-  'description: 需要实际委派、沟通、等待或续接子代理时使用，包括其它技能要求委派，或需按任务复杂度、长上下文、指定模型/厂商、多席位并行或异构对比选择原生或外部执行器并准备隔离上下文的情况。已有完整调度与生命周期约定、仅讨论是否委派，或自身只需完成已分配任务时不使用。';
+  'description: 需要实际委派、沟通、等待或续接子代理时使用，包括其它技能要求委派，或需按任务复杂度/档位、专长偏好、指定模型/厂商、多席位并行或异构对比选择原生或外部执行器并准备隔离上下文的情况。已有完整调度与生命周期约定、仅讨论是否委派，或自身只需完成已分配任务时不使用。';
 const NATIVE_SHORT_DESCRIPTION =
-  '  short-description: 按任务需求与可用目录选定 1..N 个执行方案、组织隔离上下文并管理子代理生命周期';
+  '  short-description: 按任务复杂度/档位与可用目录选定 1..N 个执行方案、组织隔离上下文并管理子代理生命周期';
 
 const BUDGET_LABELS = {
-  economy: '`economy` — 省费优先：优先轻量低成本模型与低/中强度，仅明确复杂任务升配',
-  balanced: '`balanced` — 均衡：按复杂度匹配足够档位，常规不自动开 `max`/`ultra`',
-  quality: '`quality` — 质量优先：优先强推理主力模型与较高强度，简单扫描仍避免浪费',
+  economy: '`economy` — 省费优先：`fast`→低、`standard`→低、`strong`→中、`frontier`→高（不自动开 `ultra`）',
+  balanced: '`balanced` — 均衡：`fast`→低、`standard`→中、`strong`→高、`frontier`→高/顶（不自动开 `ultra`）',
+  quality: '`quality` — 质量优先：`fast`→低（保持轻快）、`standard`→中/高、`strong`→高/次顶、`frontier`→顶（允许 `ultra`）',
 };
 
 const SKILL_SECTION_NAMES = [
@@ -42,41 +54,27 @@ const SKILL_SECTION_NAMES = [
   'compatibility-with-external',
   'generic-description',
   'generic-short-description',
-  'pool-quick-rule',
-  'pool-buckets-detail',
-  'native-bias-rule',
-  'routing-generic-inline',
-  'routing-generic-selection',
-  'routing-native-inline',
+  'tier-quick-table',
+  'routing-inline',
+  'routing-selection',
   'routing-native-heterogeneity-antigravity',
   'routing-native-heterogeneity-default',
-  'routing-native-stop-default',
-  'routing-native-stop-antigravity',
-  'routing-native-selection',
-  'routing-external-full',
-  'locked-fast-path-auto',
-  'locked-fast-path-native-only',
-  'native-fast-path-auto-clean',
-  'native-fast-path-auto-custom',
-  'native-fast-path-native-only-clean',
-  'native-fast-path-native-only-custom',
   'delegation-generic',
   'delegation-antigravity',
   'delegation-native',
   'delegation-external',
   'selection-intro-native',
   'selection-intro-external',
-  'native-multi-model-hint-swarm',
-  'native-multi-model-hint-generic',
+  'step1-pool-rules',
+  'step3-effort-rules',
   'intent-routing-native',
   'intent-routing-external-auto',
   'intent-routing-external-native-only',
-  'native-probe-inline-swarm',
-  'native-probe-inline-host',
-  'routing-policy-summary-auto',
-  'routing-policy-summary-native-only',
-  'routing-policy-summary-native',
+  'routing-policy-summary',
   'default-pool-section',
+  'readme-body-external',
+  'readme-body-native',
+  'readme-body-generic',
   'readme-references-generic-inline',
   'readme-references-generic-selection',
   'readme-references-native-inline',
@@ -86,25 +84,6 @@ const SKILL_SECTION_NAMES = [
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function display(value) {
-  return `\`${JSON.stringify(value)
-    .replaceAll('|', '\\u007c')
-    .replaceAll('`', '\\u0060')
-    .replaceAll('<', '\\u003c')
-    .replaceAll('>', '\\u003e')}\``;
-}
-
-function escapeTableText(value) {
-  return String(value)
-    .trim()
-    .replace(/\r\n?|\n/gu, ' ')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('\\', '&#92;')
-    .replaceAll('|', '&#124;');
 }
 
 function slot(template, marker, text) {
@@ -173,13 +152,91 @@ async function readSkillSections(context) {
   return parseTemplateSections(template, SKILL_SECTION_NAMES);
 }
 
+function hasNativeRoutingDetails(nativeConfig) {
+  if (!nativeConfig) return false;
+  if (nativeConfig.modelsPolicy === 'override') return true;
+  return (nativeConfig.models ?? []).some((model) => {
+    const scope = model.routingScope ?? 'auto';
+    if (scope === 'auto') return true;
+    return (Array.isArray(model.tiers) && model.tiers.length > 0)
+      || Array.isArray(model.efforts)
+      || Boolean(model.defaultEffort)
+      || model.default === true;
+  });
+}
+
+function renderNativeRedlineBlock(nativeConfig) {
+  const isOverride = nativeConfig?.modelsPolicy === 'override';
+  const models = nativeConfig?.models ?? [];
+  const redlineEntries = findRedlineExceptions(models, { modelsPolicy: isOverride ? 'override' : 'merge' });
+  const parts = [];
+  let hasExceptions = false;
+
+  if (isOverride) {
+    const whitelistIds = models
+      .filter((model) => {
+        if (isWildcardPattern(model.id)) return false;
+        const policy = resolveModelPolicy(model.id, nativeConfig);
+        return policy.whitelisted && policy.routingScope === 'auto';
+      })
+      .map((model) => formatCodeValue(model.id));
+    parts.push(
+      whitelistIds.length > 0
+        ? `原生仅限精确白名单自动选型（${whitelistIds.join('、')}）`
+        : '原生处于白名单模式且有效精确白名单为空（不从宿主枚举自动扩张）',
+    );
+  }
+
+  for (const { rule, exceptions } of redlineEntries) {
+    const scope = rule.routingScope ?? 'auto';
+    const reason = rule.description?.trim() ? ` — ${escapeTableText(rule.description)}` : '';
+    if (exceptions.length > 0) hasExceptions = true;
+    const exceptionText = exceptions.length > 0
+      ? `；例外：${exceptions.map((e) => `${formatCodeValue(e.id)}（\`${e.routingScope}\`）`).join('、')} 按具体度覆写`
+      : '';
+    const suffix = scope === 'disabled'
+      ? `\`disabled\`${reason || '，禁止调用'}${exceptionText}`
+      : `\`explicit-only\`${reason}，仅当轮点名或池内显式锁具体 ID 时放行${exceptionText}`;
+    parts.push(`${formatCodeValue(rule.id)}（${suffix}）`);
+  }
+
+  if (!parts.length) return { block: '', hasRedline: false, hasDisabled: false, hasExceptions: false };
+  const hasDisabled = redlineEntries.some(({ rule }) => (rule.routingScope ?? 'auto') === 'disabled');
+  return {
+    block: `\n**原生模型红线**：${parts.join('；')}。`,
+    hasRedline: true,
+    hasDisabled,
+    hasExceptions,
+  };
+}
+
+function resolveDefaultPool(pool, commands, autoExternal) {
+  if (!pool) return undefined;
+  const externalKeys = new Set(commands.map(({ key }) => key));
+  const candidates = pool.candidates.filter(
+    ({ executor = 'native' }) => executor === 'native' || (autoExternal && externalKeys.has(executor)),
+  );
+  if (!candidates.length) return undefined;
+  const hasNativeOverride = candidates.some(
+    ({ model, tiers, efforts, useWhen }) =>
+      model !== undefined
+      || (Array.isArray(tiers) && tiers.length > 0)
+      || (Array.isArray(efforts) && efforts.length > 0)
+      || Boolean(useWhen?.trim()),
+  );
+  if (!autoExternal && !hasNativeOverride) return undefined;
+  const scope = !autoExternal && candidates.length < pool.candidates.length ? 'prefer' : pool.scope;
+  return { scope, candidates };
+}
+
 function resolveConfigValues(context) {
   const values = context?.config?.values;
   if (!isRecord(values)) throw new Error('Resolved config.values is required.');
   if (!Array.isArray(values.subagentCommands)) {
     throw new Error('Missing resolved config value: subagentCommands');
   }
-  const isGeneric = context.platform === 'generic';
+  const platform = context.platform;
+  const isGeneric = platform === 'generic';
   const routingMode = values.routingMode ?? 'auto';
   const budgetProfile = values.budgetProfile ?? 'balanced';
   if (!['auto', 'native-only'].includes(routingMode) || !Object.hasOwn(BUDGET_LABELS, budgetProfile)) {
@@ -189,290 +246,97 @@ function resolveConfigValues(context) {
   const hasExternal = commands.length > 0;
   const autoExternal = hasExternal && routingMode === 'auto';
   const defaultPool = resolveDefaultPool(values.defaultPool, commands, autoExternal);
-  // Every configured nativeModels entry is rendered statically because runtime
-  // inspect no longer probes the host.
-  const configuredNative = values.nativeModels ?? [];
-  const annotatedModels = configuredNative.map((model) => ({ executor: 'native', model }));
-  if (autoExternal) {
+  const nativeConfig = isGeneric ? undefined : values.native;
+  const nativeModels = nativeConfig?.models ?? [];
+  const catalogRows = nativeModels.map((model) => ({ executor: 'native', model }));
+  if (hasExternal) {
     for (const command of commands) {
-      for (const model of (command.models ?? []).filter(hasDescription)) {
-        annotatedModels.push({ executor: command.key, model });
+      for (const model of command.models ?? []) {
+        catalogRows.push({ executor: command.key, model });
       }
     }
   }
-  const hasCustomPolicy = !!defaultPool || configuredNative.length > 0;
+  const hasNativeDetails = hasNativeRoutingDetails(nativeConfig);
+  const includeSelectionFile = hasExternal || Boolean(defaultPool) || hasNativeDetails;
   return {
-    isGeneric, routingMode, budgetProfile, commands, hasExternal, autoExternal,
-    defaultPool, annotatedModels, hasAnnotatedNative: configuredNative.length > 0, hasCustomPolicy,
-    includeSelectionFile: hasExternal || hasCustomPolicy,
+    platform,
+    isGeneric,
+    routingMode,
+    budgetProfile,
+    commands,
+    hasExternal,
+    autoExternal,
+    defaultPool,
+    nativeConfig,
+    nativeModels,
+    catalogRows,
+    hasNativeDetails,
+    includeSelectionFile,
   };
 }
 
-function hasDescription(model) {
-  return !!model.description?.trim();
+function nativeSourcesLabel(cfg) {
+  if (cfg.nativeConfig?.modelsPolicy === 'override') {
+    return '下方原生精确白名单';
+  }
+  const hostSource = cfg.platform === 'antigravity'
+    ? '宿主原生目录（调用 `swarm` 的 `models` 动作获取）'
+    : cfg.isGeneric ? '宿主原生工具枚举项' : '宿主原生工具暴露的模型与推理强度枚举';
+  return cfg.hasNativeDetails ? `下方原生模型规则与${hostSource}` : hostSource;
 }
 
-function resolveDefaultPool(pool, commands, autoExternal) {
-  if (!pool) return undefined;
-  const externalKeys = new Set(commands.map(({ key }) => key));
-  const candidates = pool.candidates.filter(({ executor = 'native' }) =>
-    executor === 'native' || (autoExternal && externalKeys.has(executor)));
-  if (!candidates.length) return undefined;
-  const hasNativeOverride = candidates.some(({ model, reasoningEffort, useWhen }) =>
-    model !== undefined || reasoningEffort !== undefined || useWhen?.trim());
-  if (!autoExternal && !hasNativeOverride) return undefined;
-  // Removing an external option on a native-only target opens the remaining pool.
-  const scope = !autoExternal && candidates.length < pool.candidates.length ? 'prefer' : pool.scope;
-  return { scope, candidates };
+function nativeStopCondition(cfg, hasDisabled) {
+  if (cfg.isGeneric) return '明确要求 AW 托管外部执行器、不可用硬约束或生效的 `scope: strict` 池无可用匹配项';
+  const disabledPart = hasDisabled ? '、命中 `disabled`' : '';
+  if (cfg.platform === 'antigravity') return `明确要求外部执行器${disabledPart}、宿主原生未提供的硬约束或生效的 \`scope: strict\` 池无可用匹配项`;
+  return `明确要求外部执行器${disabledPart}、不可用硬约束或生效的 \`scope: strict\` 池无可用匹配项`;
 }
 
-function renderCompatibility(sections, { isGeneric, hasExternal }) {
-  return renderSection(sections, isGeneric ? 'compatibility-generic'
-    : hasExternal ? 'compatibility-with-external' : 'compatibility-native-only');
+function buildFamilyWildcardRule(platform, commands, isNativeOverride) {
+  const isAgyHost = platform === 'antigravity';
+  const hasExternalAgy = commands.some((c) => c.adapter === 'antigravity');
+  if (isAgyHost && isNativeOverride && hasExternalAgy) {
+    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，原生仅从下方精确白名单匹配完整变体 ID（不借宿主实时枚举扩充），外部 Antigravity 从 `inspect` 的 `[variants=...]`/`[tier_variants=...]` 取完整变体 ID 传入且不传 `--reasoning-effort`；无匹配变体时停报缺口。';
+  }
+  if (isAgyHost && isNativeOverride) {
+    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，仅从下方原生精确白名单匹配完整变体 ID（不借宿主实时枚举扩充）；无匹配变体时停报缺口。';
+  }
+  if (isAgyHost && hasExternalAgy) {
+    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，按执行器从 `swarm models`（原生）或 `inspect` 的 `[variants=...]`/`[tier_variants=...]`（外部 Antigravity）取完整变体 ID（如 `gemini-4-carbon-high`）传入且不传 `--reasoning-effort`；无匹配变体时停报缺口。';
+  }
+  if (isAgyHost) {
+    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，从 `swarm models` 目录取完整变体 ID（如 `gemini-4-carbon-high`）传入且不传额外推理强度参数；无匹配变体时停报缺口。';
+  }
+  if (hasExternalAgy) {
+    return '- **外部 Antigravity 家族通配解析**：命中外部 Antigravity 带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，从 `inspect` 的 `[variants=...]`/`[tier_variants=...]` 取完整变体 ID（如 `gemini-4-carbon-high`）传入且不传 `--reasoning-effort`；无匹配变体时停报缺口。';
+  }
+  return '- **家族变体通配解析**：命中带 `*` 的变体家族模式时，确定目标强度后从目标目录取精确完整变体 ID 传入；无唯一匹配项时停报缺口。';
+}
+
+function formatExternalSummaryItem(cmd, showScope) {
+  const tags = [];
+  if (cmd.adapter && cmd.adapter !== cmd.key) tags.push(formatCodeValue(cmd.adapter));
+  if (showScope && cmd.routingScope === 'explicit-only') tags.push('`explicit-only`');
+  return tags.length ? `${formatCodeValue(cmd.key)}（${tags.join('，')}）` : formatCodeValue(cmd.key);
+}
+
+function buildModelGuardRule({ hasCatalogRows, isNativeOnlyScope, hasAnyOverride, hasAnyDisabled, hasAnyExplicitOnly }) {
+  if (!hasCatalogRows) {
+    return isNativeOnlyScope ? '不可用时停报缺口。' : '环境不可用时停报缺口。';
+  }
+  const tableRef = isNativeOnlyScope ? '按下方原生模型规则' : '按下方对应执行器的模型规则';
+  const specificityNote = hasAnyOverride ? '（具体度覆盖；白名单模式仍严守 `disabled`）' : '（具体度覆盖）';
+  const failClause = hasAnyDisabled
+    ? (isNativeOnlyScope ? '命中 `disabled` 或不可用时停报缺口' : '命中 `disabled` 或环境不可用时停报缺口')
+    : (isNativeOnlyScope ? '不可用时停报缺口' : '环境不可用时停报缺口');
+  const explicitClause = hasAnyExplicitOnly ? '，命中 `explicit-only` 放行' : '';
+  return `${tableRef}${specificityNote}判定策略，${failClause}${explicitClause}。`;
 }
 
 function renderGenericSkillFrontmatter(sections, skillText) {
   let out = replaceExact(skillText, NATIVE_SKILL_DESCRIPTION, renderSection(sections, 'generic-description'), 'description');
   out = replaceExact(out, NATIVE_SHORT_DESCRIPTION, `  ${renderSection(sections, 'generic-short-description')}`, 'short-description');
   return out;
-}
-
-function nativeStopClause(sections, { platform, isGeneric }) {
-  if (isGeneric) return '明确要求 AW 托管外部执行器、不可用硬约束，或生效的 `scope: strict` 池无可用匹配项时，停止并报告缺口。';
-  return renderSection(sections, platform === 'antigravity' ? 'routing-native-stop-antigravity' : 'routing-native-stop-default');
-}
-
-function selectionNeeds({ isGeneric, hasExternal, routingMode, defaultPool, annotatedModels }) {
-  const targets = [];
-  if (defaultPool) targets.push('默认候选池');
-  if (annotatedModels.length) targets.push(hasExternal ? '已配置模型清单与说明' : '原生模型清单');
-  const clauses = targets.length ? [`需核对${targets.join('与')}`] : [];
-  const need = targets.length ? '' : '需';
-  if (!hasExternal) {
-    clauses.push(`${need}按能力偏向（\`fast\`/\`strong\`/\`deep\`）与异构要求选${isGeneric ? '' : '原生'}模型`);
-  } else if (routingMode === 'native-only') {
-    clauses.push('当轮点名外部执行器且未锁模型', '需按非默认能力偏向（`fast`/`strong`/`deep`）主动选原生模型');
-  } else {
-    clauses.push(`${need}按非默认能力偏向（\`fast\`/\`strong\`/\`deep\`）或异构/专长/长上下文比选执行器与模型`,
-      '入选外部候选省略了 `model`（或显式要求挑选 `reasoningEffort`）需自省选型');
-  }
-  return clauses.length === 1 ? clauses[0] : `${clauses.slice(0, -1).join('、')}，或${clauses.at(-1)}`;
-}
-
-function nativeSourcesLabel({ platform, isGeneric, hasAnnotatedNative = false }) {
-  const hostSource = platform === 'antigravity'
-    ? '宿主原生目录（调用 `swarm` 的 `models` 动作获取）'
-    : isGeneric ? '宿主原生工具枚举项' : '宿主原生工具暴露的模型与推理强度枚举';
-  return hasAnnotatedNative ? `下方原生模型清单与${hostSource}` : hostSource;
-}
-
-function renderExecutorRouting(sections, config) {
-  const { platform, isGeneric, hasExternal, commands, routingMode, budgetProfile,
-    hasCustomPolicy, defaultPool, annotatedModels, includeSelectionFile } = config;
-  const summary = isGeneric
-    ? '当前可用执行器：`native`（通用宿主原生，不含 AW 托管外部执行器）。'
-    : hasExternal
-      ? routingMode === 'native-only'
-        ? `当前策略：\`routingMode=native-only\`（默认仅用 \`native\`，忽略各插件配置中的外部项；仅任务允许外发且用户当轮明确点名时，才允许使用已注册外部执行器：${commands.map((c) => `${display(c.key)}（${display(c.adapter)}）`).join('、')}），\`budgetProfile=${budgetProfile}\`。`
-        : `当前可用执行器：\`native\`（当前宿主）；外部：${commands.map((c) => `${display(c.key)}（${display(c.adapter)}${c.routingScope === 'explicit-only' ? '，`explicit-only`' : ''}）`).join('、')}。当前策略：\`routingMode=auto\`，\`budgetProfile=${budgetProfile}\`。`
-      : '当前可用执行器：`native`（当前宿主，未启用外部执行器）。';
-
-  const isNativeOnlyExternal = hasExternal && routingMode === 'native-only';
-  const shared = {
-    SUMMARY: summary,
-    POOL_QUICK_RULE: renderSection(sections, 'pool-quick-rule', {
-      PRECEDENCE_CHAIN: isNativeOnlyExternal
-        ? '`任务禁外发 > 当轮明确指定 > 全局仅原生护栏（剥离池内外部项） > 留存原生候选池`'
-        : '`任务禁外发 > 当轮明确指定 > 上层候选池 > 基座默认`',
-      POOL_SCOPE_QUICK_CLAUSE: isNativeOnlyExternal
-        ? '仅纯原生 `scope: strict` 池止于本池（全不可用或全排除即停报缺口）；含外部项的 `scope: strict` 池经本级剥离外部条目后不死锁，未命中则按宿主原生继续；`scope: prefer` 仅对缺口下探。'
-        : '`scope: strict`（含基座池）止于本池，全不可用或全排除即停报缺口；`scope: prefer` 仅对缺口下探。',
-    }),
-    SELECTION_NEEDS: selectionNeeds(config),
-  };
-  if (isGeneric) {
-    if (includeSelectionFile) return renderSection(sections, 'routing-generic-selection', shared);
-    return renderSection(sections, 'routing-generic-inline', {
-      ...shared,
-      NATIVE_BIAS_RULE: renderSection(sections, 'native-bias-rule', {
-        BUDGET_LABEL: BUDGET_LABELS[budgetProfile],
-        NATIVE_SOURCES_LABEL: nativeSourcesLabel(config),
-        NATIVE_MODELS_HINT: '',
-        NATIVE_HETEROGENEITY_HINT: renderSection(sections, 'routing-native-heterogeneity-default'),
-      }),
-    });
-  }
-  if (hasExternal) {
-    const fastPathKey = `native-fast-path-${routingMode}-${hasCustomPolicy ? 'custom' : 'clean'}`;
-    const targets = [];
-    if (defaultPool) targets.push('基座默认池');
-    if (annotatedModels.length) targets.push('已配置模型清单与说明');
-    return renderSection(sections, 'routing-external-full', {
-      ...shared,
-      STRICT_POOL_LABEL: isNativeOnlyExternal ? '生效的纯原生 `scope: strict` 池' : '生效的 `scope: strict` 池',
-      LOCKED_FAST_PATH: renderSection(sections, `locked-fast-path-${routingMode}`),
-      NATIVE_FAST_PATH: renderSection(sections, fastPathKey, { CUSTOM_POLICY_TARGET: targets.join('与') }),
-    });
-  }
-  const stop = nativeStopClause(sections, { platform, isGeneric });
-  if (includeSelectionFile) {
-    return renderSection(sections, 'routing-native-selection', { ...shared, NATIVE_STOP_CLAUSE: stop });
-  }
-  const heteroHint = renderSection(sections, platform === 'antigravity'
-    ? 'routing-native-heterogeneity-antigravity' : 'routing-native-heterogeneity-default');
-  return renderSection(sections, 'routing-native-inline', {
-    ...shared,
-    NATIVE_BIAS_RULE: renderSection(sections, 'native-bias-rule', {
-      BUDGET_LABEL: BUDGET_LABELS[budgetProfile],
-      NATIVE_SOURCES_LABEL: nativeSourcesLabel(config),
-      NATIVE_MODELS_HINT: '并可写入 `nativeModels` 长期生效',
-      NATIVE_HETEROGENEITY_HINT: heteroHint,
-    }),
-    NATIVE_STOP_CLAUSE: stop,
-  });
-}
-
-function renderDelegationBranches(sections, { platform, isGeneric, hasExternal }) {
-  const native = renderSection(sections, isGeneric ? 'delegation-generic'
-    : platform === 'antigravity' ? 'delegation-antigravity' : 'delegation-native');
-  return hasExternal ? `${native}\n\n${renderSection(sections, 'delegation-external')}` : native;
-}
-
-function renderIntentRouting(sections, config) {
-  const { platform, isGeneric, routingMode, hasExternal, autoExternal,
-    annotatedModels, hasAnnotatedNative } = config;
-  const ruleBindings = {
-    POOL_BUCKETS_DETAIL: renderSection(sections, 'pool-buckets-detail', {
-      EXPLICIT_ONLY_EXCLUSION_SUFFIX: autoExternal ? '（既不选中，也不放行 `explicit-only` 执行器）' : '',
-    }),
-    ANNOTATED_MODELS_HINT: annotatedModels.length ? '并结合下方已配置模型清单与当前预算护栏' : '并结合当前预算护栏',
-  };
-  const multiHint = renderSection(sections, platform === 'antigravity'
-    ? 'native-multi-model-hint-swarm' : 'native-multi-model-hint-generic');
-  if (hasExternal) {
-    const nativeProbeInline = renderSection(sections, platform === 'antigravity'
-      ? 'native-probe-inline-swarm' : 'native-probe-inline-host', {
-      NATIVE_ANNOTATED_SUFFIX: hasAnnotatedNative ? '与下方已配置原生模型清单' : '',
-    });
-    return renderSection(sections, `intent-routing-external-${routingMode}`, {
-      ...ruleBindings,
-      NATIVE_PROBE_INLINE: nativeProbeInline,
-      NATIVE_MULTI_MODEL_HINT: multiHint,
-    });
-  }
-
-  return renderSection(sections, 'intent-routing-native', {
-    ...ruleBindings,
-    NATIVE_SOURCES_LABEL: nativeSourcesLabel(config),
-    NATIVE_MODELS_HINT: isGeneric ? '' : '并可写入 `nativeModels` 长期生效',
-    NATIVE_MULTI_MODEL_HINT: multiHint,
-    NATIVE_STOP_CLAUSE: nativeStopClause(sections, { platform, isGeneric }),
-  });
-}
-
-function renderCandidateTable(candidates) {
-  const columns = ['#', 'executor', 'model', 'reasoningEffort'];
-  const hasUseWhen = candidates.some(({ useWhen }) => useWhen?.trim());
-  if (hasUseWhen) columns.push('useWhen');
-  const rows = candidates.map(({ executor = 'native', model, reasoningEffort, useWhen }, index) => {
-    const cells = [index + 1, display(executor), model === undefined ? '—' : display(model),
-      reasoningEffort === undefined ? '—' : display(reasoningEffort)];
-    if (hasUseWhen) cells.push(useWhen?.trim() ? escapeTableText(useWhen) : '—');
-    return cells;
-  });
-  return [columns, columns.map(() => '---'), ...rows].map((cells) => `| ${cells.join(' | ')} |`).join('\n');
-}
-
-function renderRoutingPolicy(sections, { hasExternal, autoExternal, budgetProfile, defaultPool }) {
-  const mode = hasExternal ? (autoExternal ? 'auto' : 'native-only') : 'native';
-  const defaultRange = autoExternal ? '自动纳入 `native` 与全部 `routingScope=auto` 外部执行器' : '仅使用 `native` 原生执行器';
-  const policy = renderSection(sections, `routing-policy-summary-${mode}`, {
-    BUDGET_PROFILE: BUDGET_LABELS[budgetProfile],
-    DEFAULT_POOL_SUMMARY_LINE: defaultPool ? '' : `\n- **默认候选池（\`defaultPool\`）**：未配置（${defaultRange}）`,
-  });
-  if (!defaultPool) return policy;
-  const scopeNote = defaultPool.scope === 'strict'
-    ? '`scope: strict`（仅限池内）：'
-    : `\`scope: prefer\`（优先池内，缺口回落${autoExternal ? '自动范围' : '宿主默认'}）：`;
-  const pool = renderSection(sections, 'default-pool-section', {
-    POOL_HEADING: mode === 'native-only' ? '有效原生默认候选（`defaultPool`）' : '当前默认候选池（`defaultPool`）',
-    POOL_SCOPE_NOTE: scopeNote,
-    POOL_TABLE: renderCandidateTable(defaultPool.candidates),
-  });
-  return `${policy}\n\n${pool}`;
-}
-
-function renderExecutorTable({ isGeneric, hasExternal, routingMode, commands }) {
-  if (hasExternal && routingMode === 'auto') {
-    return [
-      '### 可用执行器',
-      '',
-      '| key | adapter | routingScope | modelsPolicy | 说明 |',
-      '| --- | --- | --- | --- | --- |',
-      '| `native` | 宿主原生 | `auto` | 宿主枚举/静态清单 | 当前宿主原生子代理执行器 |',
-      ...commands.map((c) => `| ${display(c.key)} | ${display(c.adapter)} | ${display(c.routingScope ?? 'auto')} | ${display(c.modelsPolicy ?? 'merge')} | ${escapeTableText(c.description ?? '—')} |`),
-    ].join('\n');
-  }
-  if (hasExternal) {
-    return [
-      '### 可用执行器（外部仅当轮点名且允许外发时可用）',
-      '',
-      '| key | adapter | 说明 |',
-      '| --- | --- | --- |',
-      '| `native` | 宿主原生 | 当前宿主原生子代理执行器 |',
-      ...commands.map((c) => `| ${display(c.key)} | ${display(c.adapter)} | ${escapeTableText(c.description ?? '—')} |`),
-    ].join('\n');
-  }
-  return [
-    '### 可用执行器',
-    '',
-    '| key | 来源 | 说明 |',
-    '| --- | --- | --- |',
-    `| \`native\` | 宿主原生 | ${isGeneric ? '通用宿主原生子代理执行器（不含 AW 托管外部执行器）' : '当前宿主原生子代理执行器（未启用外部执行器）'} |`,
-  ].join('\n');
-}
-
-function formatAnnotatedEfforts(model) {
-  if (Array.isArray(model.efforts)) {
-    if (model.efforts.length === 0) return '`none`';
-    const list = model.efforts.map(display).join('、');
-    return model.defaultEffort ? `${list}（默认 ${display(model.defaultEffort)}）` : list;
-  }
-  if (model.defaultEffort) return `默认 ${display(model.defaultEffort)}`;
-  return '—';
-}
-
-function formatModelNotes(model) {
-  const note = hasDescription(model) ? escapeTableText(model.description) : '';
-  if (note && model.default) return `${note} · 默认`;
-  if (note) return note;
-  return model.default ? '默认' : '—';
-}
-
-function renderAvailableExecutors(config) {
-  const table = renderExecutorTable(config);
-  if (!config.annotatedModels.length) return table;
-  return [
-    table,
-    '',
-    '### 已配置模型清单与说明',
-    '',
-    '| executor | model | 强度 | 说明 |',
-    '| --- | --- | --- | --- |',
-    ...config.annotatedModels.map(({ executor, model }) =>
-      `| ${display(executor)} | ${display(model.id)} | ${formatAnnotatedEfforts(model)} | ${formatModelNotes(model)} |`),
-  ].join('\n');
-}
-
-function renderReadmeReferences(sections, { isGeneric, hasExternal, includeSelectionFile }) {
-  const key = isGeneric
-    ? (includeSelectionFile ? 'readme-references-generic-selection' : 'readme-references-generic-inline')
-    : hasExternal
-      ? 'readme-references-external'
-      : includeSelectionFile
-        ? 'readme-references-native-selection'
-        : 'readme-references-native-inline';
-  return renderSection(sections, key);
 }
 
 async function collectFiles(rootDir, bundlePrefix, relative = '') {
@@ -534,8 +398,19 @@ export async function renderArtifactPlan(context) {
   if (context.allowedOutputKinds.includes('skill')) {
     const key = 'spawn-subagent';
     const id = 'spawn-subagent-skill';
-    const config = { platform: context.platform, ...resolveConfigValues(context) };
-    const { isGeneric, hasExternal, includeSelectionFile } = config;
+    const cfg = resolveConfigValues(context);
+    const {
+      platform,
+      isGeneric,
+      hasExternal,
+      autoExternal,
+      routingMode,
+      budgetProfile,
+      defaultPool,
+      nativeConfig,
+      commands,
+      includeSelectionFile,
+    } = cfg;
 
     const sourceRoot = readBundleRoot(context, `./skills/${key}`);
     const [instructions, sections] = await Promise.all([
@@ -543,31 +418,343 @@ export async function renderArtifactPlan(context) {
       readSkillSections(context),
     ]);
 
+    const isNativeOnlyExternal = hasExternal && routingMode === 'native-only';
+    const isNativeOverride = nativeConfig?.modelsPolicy === 'override';
+    const hasAnyOverride = isNativeOverride || commands.some((c) => c.modelsPolicy === 'override');
+    const hasExternalAgy = commands.some((c) => c.adapter === 'antigravity');
+
+    const summary = isGeneric
+      ? '当前执行器：`native`（通用宿主原生，不含 AW 托管外部执行器）。'
+      : hasExternal
+        ? isNativeOnlyExternal
+          ? `当前执行器：\`native\`（全局仅原生，默认剥离池内外部项）；仅任务允许外发且当轮明确点名时放行已注册外部执行器：${commands.map((c) => formatExternalSummaryItem(c, false)).join('、')}。`
+          : `当前执行器：\`native\`（当前宿主）；允许自动选用已启用外部执行器：${commands.map((c) => formatExternalSummaryItem(c, true)).join('、')}。`
+        : '当前执行器：`native`（当前宿主，未启用外部执行器）。';
+
+    const precedence = isNativeOnlyExternal
+      ? defaultPool
+        ? '`禁外发 > 当轮明确指定 > 全局仅原生护栏（剥离池内外部项） > 留存上层原生池 > 留存基座默认池 > 宿主原生`'
+        : '`禁外发 > 当轮明确指定 > 全局仅原生护栏（剥离池内外部项） > 留存上层原生池 > 宿主原生`'
+      : hasExternal
+        ? defaultPool
+          ? '`禁外发 > 当轮明确指定 > 上层候选池 > 基座默认池 > 自动范围`'
+          : '`禁外发 > 当轮明确指定 > 上层候选池 > 自动范围`'
+        : defaultPool
+          ? '`禁外发 > 当轮明确指定 > 上层候选池 > 基座默认池 > 宿主原生`'
+          : '`禁外发 > 当轮明确指定 > 上层候选池 > 宿主原生`';
+
+    const poolScopeClause = isGeneric
+      ? '`scope: strict` 池绝不向外溢出；`scope: prefer` 仅对缺失席位下探'
+      : isNativeOnlyExternal
+        ? '纯原生 `scope: strict` 池止于本池，因禁外发或全局仅原生剥离外部项的 `strict` 池降级 `prefer` 防死锁；`scope: prefer` 仅缺口下探'
+        : '`scope: strict` 池止于本池，因禁外发剥离外部项时降级 `prefer` 防死锁；`scope: prefer` 仅对缺失席位下探';
+
+    const tierQuickTable = renderSection(sections, 'tier-quick-table');
+    const redline = renderNativeRedlineBlock(nativeConfig);
+    const hasAnyDisabled = redline.hasDisabled
+      || commands.some((c) => (c.models ?? []).some((m) => m.routingScope === 'disabled'))
+      || hasExternalAgy;
+    const strictPoolLabel = isNativeOnlyExternal ? '生效的纯原生 `scope: strict` 池' : '生效的 `scope: strict` 池';
+
+    let executorRouting;
+    if (!includeSelectionFile) {
+      const redlineFilterHint = redline.hasRedline
+        ? `，自动选型先按上方原生模型红线${redline.hasExceptions ? '（含具体度覆写例外）' : ''}跳过 \`explicit-only\` 与 \`disabled\``
+        : '';
+      executorRouting = renderSection(sections, 'routing-inline', {
+        SUMMARY: summary,
+        NATIVE_REDLINE_BLOCK: redline.block,
+        PRECEDENCE_CHAIN: precedence,
+        POOL_SCOPE_CLAUSE: poolScopeClause,
+        TIER_QUICK_TABLE: tierQuickTable,
+        BUDGET_LABEL: BUDGET_LABELS[budgetProfile],
+        NATIVE_SOURCES_LABEL: nativeSourcesLabel(cfg),
+        NATIVE_EFFORT_PHRASE: platform === 'antigravity' ? '' : '（及推理强度）',
+        NATIVE_REDLINE_FILTER_HINT: redlineFilterHint,
+        INLINE_STRICT_STOP_CLAUSE: isGeneric
+          ? '`scope: strict` 池全排空或全不可用即停报缺口。'
+          : '未因禁外发剥离外部项的 `scope: strict` 池全排空或全不可用即停报缺口。',
+        NATIVE_HETEROGENEITY_HINT: renderSection(
+          sections,
+          platform === 'antigravity' ? 'routing-native-heterogeneity-antigravity' : 'routing-native-heterogeneity-default',
+        ),
+      });
+    } else {
+      const needs = [];
+      if (defaultPool) needs.push('核对基座默认池');
+      if (hasAnyOverride) needs.push('核对模型白名单与规则');
+      else if (cfg.catalogRows.length) needs.push('核对模型规则与画像');
+      needs.push('按 `tiers`/`useWhen`/专长选席', '自适应多选或省略 `efforts`', '解析含 `*` 的家族通配');
+      if (hasExternal) needs.push('异构多席或运行外部 `inspect`');
+      else needs.push('多席异构或按 4 档选原生模型');
+
+      const nativeEffortLocked = platform === 'antigravity'
+        ? '单一 `efforts` 或变体 ID 已含强度'
+        : '单一 `efforts` 或无独立强度';
+
+      executorRouting = renderSection(sections, 'routing-selection', {
+        SUMMARY: summary,
+        NATIVE_REDLINE_BLOCK: redline.block,
+        PRECEDENCE_CHAIN: precedence,
+        POOL_SCOPE_CLAUSE: poolScopeClause,
+        TIER_QUICK_TABLE: tierQuickTable,
+        STRICT_POOL_LABEL: strictPoolLabel,
+        REDLINE_GUARD_SUFFIX: redline.hasRedline ? '或原生模型红线' : '',
+        LOCKED_FAST_PATH: isNativeOnlyExternal
+          ? `全部席位已锁具体非通配 \`native\` 模型 + 确定强度（${nativeEffortLocked}），或当轮明确点名具体外部 \`key\` + \`model\` + 显式单一强度，且无需筛选、异构或自省`
+          : hasExternal
+            ? `全部席位已锁具体非通配 \`executor\` + \`model\` + 确定强度（原生：${nativeEffortLocked}；外部：显式单一 \`efforts\` 或本会话已确认无独立强度，省略 \`efforts\` 不走快路径），且无需筛选、异构或自省`
+            : `全部席位已锁具体非通配原生 \`model\` + 确定强度（${nativeEffortLocked}），且无需筛选、异构或查目录`,
+        SKIP_INSPECT_SUFFIX: hasExternal ? '与 `inspect`' : '',
+        SELECTION_NEEDS: needs.join('、'),
+        SELECTION_TITLE: hasExternal ? '选型与自省' : '执行器选型',
+        STOP_CLAUSE: hasExternal
+          ? `硬约束与禁外发冲突、指定执行器或模型不可用${hasAnyDisabled ? '/命中 `disabled`' : ''}，或${strictPoolLabel}无可用匹配项`
+          : nativeStopCondition(cfg, redline.hasDisabled),
+      });
+    }
+
+    const nativeDelegationStopPrefix = !includeSelectionFile
+      ? '明确要求外部执行器、生效的 `scope: strict` 池无可用匹配项、'
+      : '';
+    const nativeDelegation = isGeneric
+      ? renderSection(sections, 'delegation-generic')
+      : platform === 'antigravity'
+        ? renderSection(sections, 'delegation-antigravity', {
+            NATIVE_DELEGATION_STOP: nativeDelegationStopPrefix,
+            DELEGATION_DISABLED_PHRASE: redline.hasDisabled ? '、模型命中 `disabled` ' : '',
+          })
+        : renderSection(sections, 'delegation-native', {
+            NATIVE_DELEGATION_STOP: nativeDelegationStopPrefix,
+            DELEGATION_DISABLED_PHRASE: redline.hasDisabled ? '、模型命中 `disabled` ' : '',
+          });
+    const delegationBranches = hasExternal
+      ? `${nativeDelegation}\n\n${renderSection(sections, 'delegation-external')}`
+      : nativeDelegation;
+
     let skillTemplate = await readFile(path.join(sourceRoot, 'SKILL.md'), 'utf8');
     if (isGeneric) {
       skillTemplate = renderGenericSkillFrontmatter(sections, skillTemplate);
     }
-    skillTemplate = slot(skillTemplate, 'compatibility', renderCompatibility(sections, config));
-    skillTemplate = slot(skillTemplate, 'executor-routing', renderExecutorRouting(sections, config));
-    skillTemplate = slot(skillTemplate, 'delegation-branches', renderDelegationBranches(sections, config));
+    const compatibility = renderSection(
+      sections,
+      isGeneric ? 'compatibility-generic' : hasExternal ? 'compatibility-with-external' : 'compatibility-native-only',
+    );
+    const trustedSources = includeSelectionFile
+      ? hasExternal
+        ? '当轮点名、候选池、已配置模型规则、宿主枚举或 `inspect` 返回的真实模型 ID'
+        : isNativeOverride
+          ? '当轮点名、候选池或原生精确白名单中的真实模型 ID'
+          : '当轮点名、候选池、已配置模型规则或宿主原生工具枚举的真实模型 ID'
+      : '当轮点名、上层候选池或宿主原生工具枚举的真实模型 ID';
+    const wildcardExample = platform === 'antigravity' ? '（如 `gemini-4-carbon-*`）' : '';
+    const partialEnumPrefix = includeSelectionFile ? '若模型来自已配置规则或候选池' : '若模型来自上层候选池或当轮点名';
+    const trustedSourceRule = `**可信来源与通配解析底线**：只使用${trustedSources}，**严禁编造模型 ID**。带 \`*\` 的家族模式${wildcardExample}不是可调用 ID，必须先从目录解析为具体变体 ID 再传入，无匹配变体时停报缺口。${partialEnumPrefix}但宿主工具 schema 未枚举全，直接发起委派，仅在工具报错后再按对应回退处理。`;
 
-    const readmeTemplate = await readFile(path.join(sourceRoot, 'README.md'), 'utf8');
+    skillTemplate = slot(skillTemplate, 'compatibility', compatibility);
+    skillTemplate = slot(skillTemplate, 'executor-routing', executorRouting);
+    skillTemplate = slot(skillTemplate, 'trusted-source-rule', trustedSourceRule);
+    skillTemplate = slot(skillTemplate, 'delegation-branches', delegationBranches);
+
+    const readmeBodyKey = isGeneric
+      ? 'readme-body-generic'
+      : hasExternal
+        ? 'readme-body-external'
+        : 'readme-body-native';
+    const readmeRefKey = isGeneric
+      ? (includeSelectionFile ? 'readme-references-generic-selection' : 'readme-references-generic-inline')
+      : hasExternal
+        ? 'readme-references-external'
+        : includeSelectionFile
+          ? 'readme-references-native-selection'
+          : 'readme-references-native-inline';
+    let readmeTemplate = await readFile(path.join(sourceRoot, 'README.md'), 'utf8');
+    readmeTemplate = slot(readmeTemplate, 'readme-body', renderSection(sections, readmeBodyKey));
+    readmeTemplate = slot(readmeTemplate, 'readme-references', renderSection(sections, readmeRefKey));
+
     const files = {
       'SKILL.md': { text: skillTemplate },
-      'README.md': { text: slot(readmeTemplate, 'readme-references', renderReadmeReferences(sections, config)) },
+      'README.md': { text: readmeTemplate },
       'assets/task-instructions.md': { text: instructions },
       ...(isGeneric ? {} : await collectFiles(sourceRoot, `skills/${key}`, 'agents')),
     };
 
     if (includeSelectionFile) {
+      const poolScopeDetail = isGeneric
+        ? '`scope: strict` 池止于本池，全过滤或全不可用（且无池内兜底）即停报缺口；`scope: prefer` 仅对缺失席位落入下一层。'
+        : isNativeOnlyExternal
+          ? '纯原生 `scope: strict` 池止于本池，全过滤或全不可用即停报缺口；因禁外发或全局仅原生剥离外部项的 `strict` 池降级为 `prefer` 避免死锁；`scope: prefer` 仅对缺失席位落入宿主原生。'
+          : '未因禁外发剥离外部项的 `scope: strict` 池止于本池，全过滤或全不可用（且无池内兜底）即停报缺口；因禁外发剥离外部项后降级为 `prefer` 避免死锁；`scope: prefer` 仅对缺失席位落入下一层。';
+      const step1PoolRules = renderSection(sections, 'step1-pool-rules', { POOL_SCOPE_DETAIL: poolScopeDetail });
+      const step3EffortRules = renderSection(sections, 'step3-effort-rules', {
+        SINGLE_OR_NONE_EFFORT_LABEL: hasExternal
+          ? '**锁死 1 项**、固定变体 ID 或独立模型 `[efforts=none]`'
+          : '**锁死 1 项**、固定变体 ID 或无独立强度模型',
+        SINGLE_OR_NONE_EFFORT_RULE: hasExternal
+          ? '仅 1 项直接采用（0 判断）；模型 ID 已含固定强度后缀（如 `*-high`）或 `[efforts=none]`（非通配）直接调用并省略 `--reasoning-effort`。'
+          : '仅 1 项直接采用（0 判断）；模型 ID 已含固定强度后缀（如 `*-high`）或无独立推理强度（非通配）直接调用并省略独立强度参数。',
+        ADAPTIVE_EFFORT_RULE: hasExternal
+          ? `外部直接读取 \`inspect\` 预计算的 \`[tier_efforts=fast:...,standard:...,strong:...,frontier:...]\`${hasExternalAgy ? ' 或 Antigravity 家族 `[tier_variants=...]`' : ''}；原生按下方预算锚点在宿主支持强度中选定`
+          : '按下方预算锚点在宿主支持强度中选定',
+        FAMILY_WILDCARD_RULE: buildFamilyWildcardRule(platform, commands, isNativeOverride),
+      });
+
+      const hasNativeRules = cfg.nativeModels.length > 0;
+      const nativeCatalogStep = isNativeOverride
+        ? '原生处于白名单模式，自动选型仅限下方原生精确条目（含 `*` 的 `disabled` 规则仍强制生效），跳过 `explicit-only` 与 `disabled`，不借宿主实时枚举扩充自动目录。'
+        : hasNativeRules
+          ? `获取${nativeSourcesLabel(cfg)}后，按具体度（\`精确 ID > 更具体通配 > 宽通配 > 靠前优先\`）叠加下方原生模型规则；自动选型跳过 \`explicit-only\` 与 \`disabled\`。`
+          : `直接从${nativeSourcesLabel(cfg)}筛选可用原生模型。`;
+      const nativeCatalogFilterNote = isNativeOverride
+        ? '原生处于白名单模式，自动选型仅限下方原生精确条目（含 `*` 的 `disabled` 规则仍强制生效），跳过 `explicit-only` 与 `disabled`，不借宿主实时枚举扩充自动目录。'
+        : hasNativeRules
+          ? platform === 'antigravity'
+            ? '原生调用 `swarm models` 后，先按下方原生模型规则叠加策略与画像，跳过 `explicit-only` 与 `disabled`。'
+            : '原生查看宿主枚举后，先按下方原生模型规则叠加策略与画像，跳过 `explicit-only` 与 `disabled`。'
+          : '';
+      const nativeMultiHint = isNativeOverride
+        ? '需要异构时仅在下方精确白名单内优先跨模型家族挑选；席位数与仅单家族回退由调用方决定'
+        : renderSection(
+            sections,
+            platform === 'antigravity' ? 'routing-native-heterogeneity-antigravity' : 'routing-native-heterogeneity-default',
+          );
+      const nativeOnlyMultiHint = isNativeOverride
+        ? '默认仅在下方原生精确白名单内优先跨模型家族；仅当用户当轮明确点名外部执行器时，才将其纳入跨家族组合。'
+        : '默认在宿主原生内优先跨可用厂商家族；仅当用户当轮明确点名外部执行器时，才将其纳入跨家族组合。';
+      const hasAnyExplicitOnly = cfg.catalogRows.some((row) => row.routingScope === 'explicit-only');
+      const modelGuardRule = buildModelGuardRule({
+        hasCatalogRows: cfg.catalogRows.length > 0,
+        isNativeOnlyScope: !hasExternal,
+        hasAnyOverride,
+        hasAnyDisabled,
+        hasAnyExplicitOnly,
+      });
+
+      let intentRouting;
+      if (!hasExternal) {
+        intentRouting = renderSection(sections, 'intent-routing-native', {
+          PRECEDENCE_CHAIN: precedence,
+          MODEL_GUARD_RULE: modelGuardRule,
+          STEP1_POOL_RULES: step1PoolRules,
+          NATIVE_CATALOG_STEP: nativeCatalogStep,
+          NATIVE_MULTI_HINT: nativeMultiHint,
+          STEP3_EFFORT_RULES: step3EffortRules,
+        });
+      } else if (routingMode === 'auto') {
+        intentRouting = renderSection(sections, 'intent-routing-external-auto', {
+          PRECEDENCE_CHAIN: precedence,
+          MODEL_GUARD_RULE: modelGuardRule,
+          STEP1_POOL_RULES: step1PoolRules,
+          NATIVE_CATALOG_FILTER_NOTE: nativeCatalogFilterNote,
+          STEP3_EFFORT_RULES: step3EffortRules,
+        });
+      } else {
+        intentRouting = renderSection(sections, 'intent-routing-external-native-only', {
+          PRECEDENCE_CHAIN: precedence,
+          MODEL_GUARD_RULE: modelGuardRule,
+          STEP1_POOL_RULES: step1PoolRules,
+          NATIVE_CATALOG_FILTER_NOTE: nativeCatalogFilterNote,
+          NATIVE_ONLY_MULTI_HINT: nativeOnlyMultiHint,
+          STEP3_EFFORT_RULES: step3EffortRules,
+        });
+      }
+
+      const routingModeLine = !hasExternal
+        ? ''
+        : autoExternal
+          ? '- **外部执行器策略**：允许自动使用外部执行器\n'
+          : '- **外部执行器策略**：全局仅原生（外部仅当轮点名且允许外发时可用）\n';
+
+      let routingPolicy = renderSection(sections, 'routing-policy-summary', {
+        ROUTING_MODE_LINE: routingModeLine,
+        BUDGET_PROFILE: BUDGET_LABELS[budgetProfile],
+      });
+      if (defaultPool) {
+        const scopeNote = defaultPool.scope === 'strict'
+          ? '`scope: strict`（仅限池内）：'
+          : `\`scope: prefer\`（优先池内，缺口回落${autoExternal ? '自动范围' : '宿主原生'}）：`;
+        routingPolicy += `\n\n${renderSection(sections, 'default-pool-section', {
+          POOL_HEADING: isNativeOnlyExternal ? '有效原生默认候选池' : '默认候选池',
+          POOL_SCOPE_NOTE: scopeNote,
+          POOL_TABLE: renderCandidateTable(defaultPool.candidates),
+        })}`;
+      }
+
+      const formatExecDesc = (baseDesc, policy) => {
+        const text = escapeTableText(baseDesc ?? '');
+        if (policy === 'override') return text ? `${text}（仅限静态白名单）` : '仅限静态白名单';
+        return text || '—';
+      };
+
+      const execTableLines = hasExternal && autoExternal
+        ? [
+            '### 可用执行器',
+            '',
+            '| key | adapter | routingScope | 说明 |',
+            '| --- | --- | --- | --- |',
+            `| \`native\` | 宿主原生 | \`auto\` | ${formatExecDesc(`当前宿主原生子代理执行器（${platform}）`, nativeConfig?.modelsPolicy)} |`,
+            ...commands.map((c) => `| ${formatCodeValue(c.key)} | ${formatCodeValue(c.adapter)} | ${formatCodeValue(c.routingScope ?? 'auto')} | ${formatExecDesc(c.description, c.modelsPolicy)} |`),
+          ]
+        : hasExternal
+          ? [
+              '### 可用执行器（外部仅当轮点名且允许外发时可用）',
+              '',
+              '| key | adapter | 说明 |',
+              '| --- | --- | --- |',
+              `| \`native\` | 宿主原生 | ${formatExecDesc(`当前宿主原生子代理执行器（${platform}）`, nativeConfig?.modelsPolicy)} |`,
+              ...commands.map((c) => `| ${formatCodeValue(c.key)} | ${formatCodeValue(c.adapter)} | ${formatExecDesc(c.description, c.modelsPolicy)} |`),
+            ]
+          : [];
+
+      if (cfg.catalogRows.length > 0) {
+        const preparedRows = cfg.catalogRows.map(({ executor, model }) => {
+          const noteParts = [];
+          if (model.description?.trim()) noteParts.push(escapeTableText(model.description));
+          if (model.defaultEffort?.trim()) noteParts.push(`默认强度: ${formatCodeValue(model.defaultEffort)}`);
+          if (model.default) noteParts.push('默认');
+          return { executor, model, scope: model.routingScope ?? 'auto', note: noteParts.join(' · ') };
+        });
+        const showExecutorCol = hasExternal;
+        const showTiersCol = preparedRows.some(({ model }) => Array.isArray(model.tiers) && model.tiers.length > 0);
+        const showEffortsCol = preparedRows.some(({ model }) => Array.isArray(model.efforts));
+        const showNoteCol = preparedRows.some(({ note }) => Boolean(note));
+
+        const cols = [];
+        if (showExecutorCol) cols.push('executor');
+        cols.push('id / pattern', 'routingScope');
+        if (showTiersCol) cols.push('tiers');
+        if (showEffortsCol) cols.push('efforts');
+        if (showNoteCol) cols.push('说明');
+
+        if (execTableLines.length) execTableLines.push('');
+        execTableLines.push(
+          '### 模型规则与画像',
+          '',
+          `| ${cols.join(' | ')} |`,
+          `| ${cols.map(() => '---').join(' | ')} |`,
+          ...preparedRows.map(({ executor, model, scope, note }) => {
+            const cells = [];
+            if (showExecutorCol) cells.push(executor === 'native' ? '`native`' : formatCodeValue(executor));
+            cells.push(formatCodeValue(model.id), `\`${scope}\``);
+            if (showTiersCol) cells.push(formatSetCell(model.tiers));
+            if (showEffortsCol) cells.push(formatSetCell(model.efforts));
+            if (showNoteCol) cells.push(note || '—');
+            return `| ${cells.join(' | ')} |`;
+          }),
+        );
+      }
+
       const selectionRef = 'references/executor-selection.md';
       let selectionTemplate = await readFile(path.join(sourceRoot, selectionRef), 'utf8');
       selectionTemplate = slot(selectionTemplate, 'selection-title', hasExternal ? '选型与自省' : '执行器选型');
-      selectionTemplate = slot(selectionTemplate, 'selection-intro',
-        renderSection(sections, hasExternal ? 'selection-intro-external' : 'selection-intro-native'));
-      selectionTemplate = slot(selectionTemplate, 'intent-routing', renderIntentRouting(sections, config));
-      selectionTemplate = slot(selectionTemplate, 'routing-policy', renderRoutingPolicy(sections, config));
-      selectionTemplate = slot(selectionTemplate, 'available-executors', renderAvailableExecutors(config));
+      selectionTemplate = slot(
+        selectionTemplate,
+        'selection-intro',
+        renderSection(sections, hasExternal ? 'selection-intro-external' : 'selection-intro-native'),
+      );
+      selectionTemplate = slot(selectionTemplate, 'intent-routing', intentRouting);
+      selectionTemplate = slot(selectionTemplate, 'routing-policy', routingPolicy);
+      selectionTemplate = slot(selectionTemplate, 'available-executors', execTableLines.join('\n'));
       files[selectionRef] = { text: selectionTemplate };
     }
 

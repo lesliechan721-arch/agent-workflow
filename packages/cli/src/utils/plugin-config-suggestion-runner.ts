@@ -7,6 +7,8 @@ import {
   CONFIG_SUGGESTIONS_TIMEOUT_DEFAULT_MS,
   CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS,
   CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS,
+  PLUGIN_CONFIG_ARRAY_MAX_ITEMS,
+  type PluginConfigScalarArray,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { PlatformTarget, PluginConfigScalar, PluginConfigValue } from '../types.js';
@@ -52,7 +54,9 @@ interface ConfigSuggestionsRequestBase {
 }
 
 export type ConfigSuggestionsRequestV2 = ConfigSuggestionsRequestBase & (
-  { kind: 'scalar' } | { kind: 'object'; targets: string[] }
+  | { kind: 'scalar' }
+  | { kind: 'set' }
+  | { kind: 'object'; targets: string[] }
 );
 
 interface SuggestionPresentation {
@@ -67,7 +71,7 @@ export interface ScalarSuggestionItemV2 extends SuggestionPresentation {
 }
 
 export interface ObjectSuggestionPatch {
-  set?: Record<string, PluginConfigScalar>;
+  set?: Record<string, PluginConfigScalar | PluginConfigScalarArray>;
   unset?: string[];
 }
 
@@ -90,12 +94,13 @@ export interface ConfigSuggestionsResponseV2 {
 }
 
 type ProjectionOptions = {
-  kind: 'scalar' | 'object';
+  kind: 'scalar' | 'set' | 'object';
   hint?: string;
   mode: 'cache' | 'field';
   targets?: readonly string[];
   isValidValue?: (value: PluginConfigScalar) => boolean;
   isValidPatch?: (patch: ObjectSuggestionPatch) => boolean;
+  normalizePatch?: (patch: ObjectSuggestionPatch) => ObjectSuggestionPatch;
 };
 
 export function hasRecommendedHints(response: ConfigSuggestionsResponseV2): boolean {
@@ -167,6 +172,15 @@ export function projectConfigSuggestionsResponse(
   // Reject a candidate instead of changing what applying it would save.
   const safeScalar = (value: unknown): value is PluginConfigScalar => isScalar(value)
     && (typeof value === 'string' ? sanitize(value) === value : !tokens.includes(String(value)));
+  const safePatchValue = (value: unknown): value is PluginConfigScalar | PluginConfigScalarArray => {
+    if (safeScalar(value)) return true;
+    if (!Array.isArray(value) || value.length > PLUGIN_CONFIG_ARRAY_MAX_ITEMS) return false;
+    if (Object.getPrototypeOf(value) !== Array.prototype || Reflect.ownKeys(value).length !== value.length + 1) return false;
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.hasOwn(value, index) || !safeScalar(value[index])) return false;
+    }
+    return true;
+  };
   const presentation = (item: Record<string, unknown>): SuggestionPresentation | undefined => {
     if (!isBoundedText(item.title, 128) ||
       (item.description !== undefined && !isBoundedText(item.description, 256)) ||
@@ -184,7 +198,7 @@ export function projectConfigSuggestionsResponse(
   };
   const items: ConfigSuggestionItemV2[] = [];
   const candidates = raw.status === 'ok' ? raw.items : [];
-  if (options.kind === 'scalar') {
+  if (options.kind === 'scalar' || options.kind === 'set') {
     const seen = new Set<PluginConfigScalar>();
     for (const item of candidates) {
       if (!isRecord(item) || !safeScalar(item.value) || seen.has(item.value) ||
@@ -200,7 +214,7 @@ export function projectConfigSuggestionsResponse(
       && allowedTargets.has(key) && sanitize(key) === key;
     const patch = (item: Record<string, unknown>): ObjectSuggestionPatch | undefined => {
       if ((item.set !== undefined && (!isRecord(item.set)
-          || Object.entries(item.set).some(([key, value]) => !safeKey(key) || !safeScalar(value))))
+          || Object.entries(item.set).some(([key, value]) => !safeKey(key) || !safePatchValue(value))))
         || (item.unset !== undefined && (!Array.isArray(item.unset) || item.unset.some((key) => !safeKey(key))))) return undefined;
       const set = item.set as ObjectSuggestionPatch['set'];
       const unset = item.unset === undefined ? undefined : [...new Set(item.unset as string[])];
@@ -210,6 +224,8 @@ export function projectConfigSuggestionsResponse(
     const validPatch = (entry: ObjectSuggestionPatch): boolean =>
       (Object.keys(entry.set ?? {}).length > 0 || (entry.unset?.length ?? 0) > 0)
       && (options.isValidPatch?.(entry) ?? true);
+    const normalizePatch = (entry: ObjectSuggestionPatch): ObjectSuggestionPatch =>
+      options.normalizePatch ? options.normalizePatch(entry) : entry;
     // The shared cache does not bind a field schema. Only enforce tree-wide
     // uniqueness after field validation so an invalid leaf cannot claim a hint.
     const seenHints = new Set<string>();
@@ -231,11 +247,13 @@ export function projectConfigSuggestionsResponse(
       seen: Set<string>, effective: ObjectSuggestionPatch = ownPatch,
     ): ObjectSuggestionChildItemV2 | undefined => {
       if (!validPatch(effective)) return undefined;
-      const key = patchKey(effective);
+      const normalizedEffective = normalizePatch(effective);
+      const normalizedOwn = effective === ownPatch ? normalizedEffective : normalizePatch(ownPatch);
+      const key = patchKey(normalizedEffective);
       if (seen.has(key)) return undefined;
       seen.add(key);
       const hints = cleanHints(source.recommendedHints);
-      return { ...display, ...ownPatch, ...(hints ? { recommendedHints: hints } : {}) };
+      return { ...display, ...normalizedOwn, ...(hints ? { recommendedHints: hints } : {}) };
     };
     const seen = new Set<string>();
     for (const item of candidates) {
@@ -261,7 +279,7 @@ export function projectConfigSuggestionsResponse(
         const entry = leaf(child, childPatch, childDisplay, seenChildren, mergeObjectSuggestionPatches(ownPatch, childPatch));
         if (entry) childItems.push(entry);
       }
-      if (childItems.length) items.push({ ...display, ...ownPatch, children: {
+      if (childItems.length) items.push({ ...display, ...normalizePatch(ownPatch), children: {
         ...(children.title === undefined ? {} : { title: boundedText(sanitize(children.title), 128) }),
         items: childItems,
       } });

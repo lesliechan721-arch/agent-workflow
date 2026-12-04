@@ -334,23 +334,35 @@ async function prepareSelectedSkills(options: {
     plugin.manifest.name === pluginName)
   if (!sourcePlugin) throw new Error(`Selected plugin "${pluginName}" is unresolved.`)
 
-  let prepared: PreparedSkillPluginBundle | undefined
+  const preparedBundles = new Map<string, PreparedSkillPluginBundle>()
+  const neededFragmentProviders = new Set(
+    Object.values(sourcePlugin.manifest.fragments ?? {}).map((binding) => binding.plugin),
+  )
   try {
-    prepared = await prepareSkillPluginBundle({
-      plugin: sourcePlugin,
-      plugins: options.selection.workspace.plugins,
-      workRoot: path.join(options.workRoot, 'bundle'),
-      env: options.env,
-    })
+    const bundleTargets = [
+      sourcePlugin,
+      ...options.selection.workspace.plugins.filter(
+        (plugin) => plugin.manifest.name !== pluginName && neededFragmentProviders.has(plugin.manifest.name),
+      ),
+    ]
+    for (const target of bundleTargets) {
+      const prepared = await prepareSkillPluginBundle({
+        plugin: target,
+        plugins: options.selection.workspace.plugins,
+        workRoot: path.join(options.workRoot, 'bundle', target.manifest.name),
+        env: options.env,
+      })
+      preparedBundles.set(target.manifest.name, prepared)
+    }
     const bundlePlugin = preparedPluginIdentity({
-      plugin: prepared.bundlePlugin,
+      plugin: preparedBundles.get(pluginName)!.bundlePlugin,
       sourceIdentity: options.selection.sourceIdentity,
       workspaceIdentity: options.selection.workspace.workspaceIdentity,
     })
     const plugins = new Map(options.selection.workspace.plugins.map((plugin) => [
       plugin.manifest.name,
       preparedPluginIdentity({
-        plugin,
+        plugin: preparedBundles.get(plugin.manifest.name)?.bundlePlugin ?? plugin,
         sourceIdentity: options.selection.sourceIdentity,
         workspaceIdentity: options.selection.workspace.workspaceIdentity,
       }),
@@ -375,7 +387,9 @@ async function prepareSelectedSkills(options: {
       scriptTimeoutMs: options.scriptTimeoutMs,
     })
   } finally {
-    await prepared?.cleanup()
+    for (const prepared of preparedBundles.values()) {
+      await prepared.cleanup().catch(() => undefined)
+    }
   }
 }
 

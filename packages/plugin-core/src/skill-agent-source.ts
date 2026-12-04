@@ -9,7 +9,8 @@ import type { NormalizedPluginManifest, PlatformId } from './types.js';
 
 /** Read runtime Markdown from the ordinary skills/ directory of a source or materialized platform. */
 export async function scanSkillCollectionAgentReferences(root: string,
-  onSkillMain?: (relativePath: string, text: string) => void): Promise<Set<string>> {
+  onSkillMain?: (relativePath: string, text: string) => void,
+  onMarkdownFile?: (skillRelativePath: string, pluginRelativePath: string, text: string) => void): Promise<Set<string>> {
   const references = new Set<string>();
   const skillsRoot = path.join(root, 'skills');
   const rootStat = await fs.lstat(root);
@@ -30,8 +31,10 @@ export async function scanSkillCollectionAgentReferences(root: string,
       else if (isSkillAgentReferenceMarkdown(file)) {
         const absoluteFile = path.join(skillRoot, file);
         const text = await fs.readFile(absoluteFile, 'utf8');
+        const pluginRelative = path.relative(root, absoluteFile).split(path.sep).join('/');
         for (const reference of scanSkillAgentReferences(file, text)) references.add(reference.normalizedName);
-        if (file === 'SKILL.md') onSkillMain?.(path.relative(root, absoluteFile).split(path.sep).join('/'), text);
+        onMarkdownFile?.(file, pluginRelative, text);
+        if (file === 'SKILL.md') onSkillMain?.(pluginRelative, text);
       }
     }
   }

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { validateConfiguredModels } from '../introspection/models.mjs';
+import { resolveModelPolicy } from '../introspection/model-policy.mjs';
 import { cleanString, fail } from './contracts.mjs';
 import { isPluginCommandSelector, isUserCommandId, isCommandSubcommand } from './managed-host.mjs';
 import { checkCodexArguments } from '../adapters/codex-v6.mjs';
@@ -15,7 +16,7 @@ const plainObject = (value) => value && typeof value === 'object' && !Array.isAr
 
 /** Select the caller's exact key. No role classification or fallback occurs here. */
 export function selectExecution(snapshot, request) {
-  if (!snapshot?.installedIdentity || !path.isAbsolute(snapshot.resourceRoot ?? '')) fail('runtimeSnapshotInvalid', 'The installed runtime is incomplete. Sync or reinstall the Guide.', ['sync', 'reinstall']);
+  if (!snapshot?.installedIdentity || !path.isAbsolute(snapshot.resourceRoot ?? '')) fail('runtimeSnapshotInvalid', 'The installed runtime is incomplete. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
   const executorKey = request.executor;
   if (!cleanString(executorKey)) fail('executorInvalid', 'The executor key must be a nonempty string.');
   if (executorKey === 'native') fail('nativeUnsupported', 'Use the native host tools directly for native execution.');
@@ -30,6 +31,15 @@ export function selectExecution(snapshot, request) {
   const executor = commands.find((entry) => entry.key === executorKey);
   if (!executor) fail('executorUnknown', 'The selected executor is missing. Correct the registry and sync.', ['config', 'sync']);
   validateConfiguredModels(executor);
+  if (execution.model !== undefined) {
+    const policy = resolveModelPolicy(execution.model, executor);
+    if (policy.invalidWildcard) {
+      fail('modelPatternNotResolved', 'Model wildcards ("*") must be resolved to a concrete model ID before calling start.');
+    }
+    if (policy.routingScope === 'disabled') {
+      fail('modelDisabled', 'The requested model is disabled by the executor model policy.');
+    }
+  }
   const allowed = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'routingScope', 'command', 'entrypoint', 'commandId', 'subcommand', 'args', 'env', 'envFrom', 'communication', 'resume', 'codexProfile', 'codexCliSource', 'codexBypassHookTrust', 'permissionMode'];
   if (Object.keys(executor).some((key) => !allowed.includes(key))) fail('executorInvalid', 'Update the executor to the current adapter configuration and sync.', ['config', 'sync']);
   for (const field of ['communication', 'resume']) {

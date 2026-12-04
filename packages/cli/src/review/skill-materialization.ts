@@ -147,6 +147,7 @@ export async function materializeProfilePluginComponents(options: {
   const skills: Array<{ id: string; name: string; path: string; dynamic: boolean }> = [];
   const codexRoleFiles: string[] = [];
   const rawUnits: RawPlatformUnit[] = [];
+  const preparedResults: PreparedArtifactRenderResults = options.preparedResults ?? new Map();
   const preparedUnits: Array<{ unit: RenderUnit; capabilities: PlatformCapabilitiesV3;
     finalized: Awaited<ReturnType<typeof finalizePlatformSkillProducers>> }> = [];
   try {
@@ -173,7 +174,8 @@ export async function materializeProfilePluginComponents(options: {
       const grokRoleUnit = options.platform === 'grok' && unit.output === 'supplement' ? rawUnits.find((entry) =>
         entry.unit.output === 'package' && artifactValueDigest(entry.unit.renderScope) === artifactValueDigest(unit.renderScope)) : undefined;
       const request: RawPlatformUnit['request'] = {
-        ...options, renderScope: unit.renderScope.kind, kinds, capabilities, config,
+        ...options, preparedResults, renderScope: unit.renderScope.kind, kinds, capabilities, config,
+        referencePlugins: options.plugins,
         staticResourceRoot, hasInstructionAgentRecipients: grokRoleUnit?.prepared.expected.components.some(({ kind }) => kind === 'agent'),
         commandEnv: options.env,
       };

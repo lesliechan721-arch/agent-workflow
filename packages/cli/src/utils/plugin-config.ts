@@ -7,7 +7,9 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 import {
+  canonicalizePluginConfigValueForSchema,
   canonicalizePluginConfigValues,
+  getEffectivePluginConfigSetItems,
   selectPluginConfigProfile,
   PLATFORM_TARGETS,
   type PlatformTarget,
@@ -257,7 +259,7 @@ export interface RequiredPluginConfigPreflightResult {
 
 export interface PluginConfigFormFieldModel {
   key: string;
-  type: Exclude<PluginConfigSchemaField['type'], 'object' | 'array'>;
+  type: Exclude<PluginConfigSchemaField['type'], 'object' | 'array' | 'set'>;
   label: string;
   description?: string;
   required: boolean;
@@ -1106,7 +1108,10 @@ export async function patchPluginConfigStore(options: {
   }
   const next = Object.assign(Object.create(null) as Record<string, PluginConfigValue>, current.values);
   for (const key of removedKeys) delete next[key];
-  for (const [key, value] of Object.entries(options.updates)) next[key] = value;
+  for (const [key, value] of Object.entries(options.updates)) {
+    const field = options.schema?.[key];
+    next[key] = field ? canonicalizePluginConfigValueForSchema(field, value) : value;
+  }
   const validated = validateStoreValues({ filePath: current.path, values: next });
   assertReadyPluginConfigStore(validated);
   return { ...await commitPluginConfigLayer(options, current, validated.values), updatedKeys: Object.keys(options.updates), removedKeys };
@@ -1354,8 +1359,8 @@ function configValueIssuePublicMessage(
   let value = input;
   // User-supplied object keys may contain private text. Only report declared properties and row positions.
   for (const [index, segment] of segments.slice(1).entries()) {
-    if (typeof segment === 'number' && field.type === 'array' && Array.isArray(value)) {
-      field = field.items;
+    if (typeof segment === 'number' && (field.type === 'array' || field.type === 'set') && Array.isArray(value)) {
+      field = field.type === 'set' ? getEffectivePluginConfigSetItems(field) : field.items;
       value = value[segment];
     } else if (typeof segment === 'string' && field.type === 'object' && isRecord(value)) {
       if (!/^[A-Za-z0-9_-]+$/u.test(segment)) return undefined;
@@ -1389,7 +1394,7 @@ function coerceConfigValue(
     const issue = issues[0]!;
     throw new PluginConfigValueValidationError(issue, configValueIssuePublicMessage(field, coerced, issue));
   }
-  return coerced as PluginConfigValue;
+  return canonicalizePluginConfigValueForSchema(field, coerced as PluginConfigValue);
 }
 
 export async function coercePluginConfigValue(options: {
@@ -1427,12 +1432,13 @@ async function applyConfigLayer(options: {
     const commonIssues = commonField ? validateCorePluginConfigValue(commonField, value, key) : [];
     const validationIssues = commonIssues.length > 0 ? commonIssues : validateCorePluginConfigValue(field, value, key);
     if (validationIssues.length === 0) {
-      const redactedValue = redactValue(field, value);
-      options.values[key] = value;
+      const canonicalValue = canonicalizePluginConfigValueForSchema(field, value);
+      const redactedValue = redactValue(field, canonicalValue);
+      options.values[key] = canonicalValue;
       options.redactedValues[key] = redactedValue;
       options.sources[key] = options.source;
       options.fieldStates[key] = {
-        effective: { value, redactedValue, source: options.source },
+        effective: { value: canonicalValue, redactedValue, source: options.source },
       };
     } else {
       const fallback = options.fieldStates[key]?.effective;
@@ -1888,7 +1894,7 @@ async function buildManifestFieldEntries(options: {
       effectiveValue: effective.redactedValues[key] ?? null,
       sourceLayer: toConfigSourceLayer(source),
       ...(hasStored ? { storedSourceLayer, ...(validateCorePluginConfigValue(field, stored[key], key).length
-        ? {} : { storedValue: redactValue(field, stored[key]!) }) } : {}),
+        ? {} : { storedValue: redactValue(field, canonicalizePluginConfigValueForSchema(field, stored[key]!)) }) } : {}),
       ...(state?.invalidOverride ? { invalidOverride: { sourceLayer: state.invalidOverride.source, issues: state.invalidOverride.issues } } : {}),
       ...(fallback ? { fallback } : {}),
       ...configFieldProjection({ field, value: effective.values[key], source, issues }),
@@ -2064,7 +2070,7 @@ export function createPluginConfigSchemaIdentity(
 }
 
 function cliConfigPromptEnumValues(
-  field: Exclude<PluginConfigSchemaField, { type: 'object' | 'array' }>,
+  field: Exclude<PluginConfigSchemaField, { type: 'object' | 'array' | 'set' }>,
 ): Array<string | number | boolean> | undefined {
   if (!field.choices) return undefined;
   const values: Array<string | number | boolean> = field.choices.presets
@@ -2083,7 +2089,7 @@ function cliConfigPromptEnumValues(
 export function toCliConfigPromptSchema(schema: PluginConfigSchema['fields']): CliConfigPromptSchema {
   const promptSchema: CliConfigPromptSchema = {};
   for (const [key, field] of Object.entries(schema)) {
-    if (field.type === 'object' || field.type === 'array') continue;
+    if (field.type === 'object' || field.type === 'array' || field.type === 'set') continue;
     promptSchema[key] = {
       type: field.type,
       label: field.title ?? key,
@@ -2117,7 +2123,7 @@ export function createPluginConfigFormModel(options: {
       .map((issue) => issue.key),
   )];
   const fields: PluginConfigFormFieldModel[] = Object.entries(schema).flatMap(([key, field]) => {
-    if (field.type === 'object' || field.type === 'array') return [];
+    if (field.type === 'object' || field.type === 'array' || field.type === 'set') return [];
     return [{
       key,
       type: field.type,

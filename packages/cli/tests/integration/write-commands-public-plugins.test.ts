@@ -269,7 +269,7 @@ describe('five namespaced write commands', () => {
       expect(schema.exitCode, schema.stderr).toBe(0);
       expect(JSON.parse(schema.stdout)).toMatchObject({ data: { fields: {
         defaultPool: { properties: { candidates: { items: {
-          suggestions: { provider: 'executor-model-profile', hint: 'balanced' },
+          suggestions: { provider: 'executor-model-profile', hint: 'standard' },
           variants: { otherwise: { properties: { model: { suggestions: { provider: 'executor-models', dependsOn: ['executor'] } } } } },
         } } } },
       } } });

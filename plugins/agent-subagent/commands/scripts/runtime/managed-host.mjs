@@ -171,6 +171,6 @@ export async function communicationCommand(environment) {
   try { binding = JSON.parse(environment.AW_SUBAGENT_COMMUNICATION_COMMAND); } catch {}
   if (!object(binding) || Object.keys(binding).length !== 2 || binding.command !== host.nodeExecutable ||
     !isCommunicationCommandArgs(binding.args) || binding.args[0] !== host.cliEntry)
-    fail('managedCommandUnavailable', 'The Guide communication command context is missing or invalid. Start through the generated AW command; sync or reinstall if needed.');
+    fail('managedCommandUnavailable', 'The agent-subagent communication command context is missing or invalid. Start through the generated AW command; sync or reinstall if needed.');
   return binding;
 }

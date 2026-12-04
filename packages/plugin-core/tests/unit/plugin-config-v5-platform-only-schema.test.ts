@@ -53,6 +53,10 @@ describe('Config v5 public platform-only property schema', () => {
     ['a nested array scalar property', fixed({ models: array(fixed({ model: platformScalar })) })],
     ['a nested array child reference override', array(fixed({ models: array(fixed({ model: propertyRef })) }))],
     ['a nested array scalar property with false', fixed({ models: array(fixed({ model: { ...scalar, platformOnly: false } })) })],
+    ['a leaf scalar array property', fixed({ models: { ...array(scalar), platformOnly: true } })],
+    ['a leaf set property', fixed({ efforts: { type: 'set', platformOnly: true } })],
+    ['a nested array leaf set property', fixed({ models: array(fixed({ efforts: { type: 'set', platformOnly: true } })) })],
+    ['a nested array leaf scalar array property', fixed({ models: array(fixed({ tags: { ...array(scalar), platformOnly: true } })) })],
     ['child reference override', fixed({ model: propertyRef })],
   ])('accepts %s in the public schema', (_, field) => {
     expect(() => assertPluginManifestStructure(manifest(config({ profile: field }, { definitions: { Text: scalar } })))).not.toThrow()
@@ -60,8 +64,8 @@ describe('Config v5 public platform-only property schema', () => {
 
   it.each([
     ['a scalar array item', array(platformScalar)],
+    ['a set item', { type: 'set', items: platformScalar }],
     ['a key-value object value', { type: 'object', additionalProperties: platformScalar }],
-    ['a leaf scalar array property', fixed({ models: { ...array(scalar), platformOnly: true } })],
     ['a leaf key-value object property', fixed({ models: { type: 'object', additionalProperties: scalar, platformOnly: true } })],
     ['a nested array property', fixed({ models: { ...array(fixed({ model: scalar })), platformOnly: true } })],
     ['a scalar child default', fixed({ model: { ...platformScalar, default: 'value' } })],
@@ -93,6 +97,9 @@ describe('Config platform-only capability derivation', () => {
     ['unused object definition property reference inheritance', config({}, { definitions: { Text: platformScalar, Profile: fixed({ model: ref }) } }), ['aw.plugin-config-platform-only.v2']],
     ['shared source node at root and property', config({ profile: fixed({ model: platformScalar }), model: platformScalar }), ['aw.plugin-config-platform-only.v1', 'aw.plugin-config-platform-only.v2']],
     ['platform profile field', config({}, { platforms: { claude: { fields: { profile: fixed({ model: platformScalar }) } } } }), ['aw.plugin-config-platform-only.v2']],
+    ['leaf set property', config({ profile: fixed({ efforts: { type: 'set', platformOnly: true } }) }), ['aw.plugin-config-platform-only.v4']],
+    ['leaf scalar array property', config({ profile: fixed({ tags: { ...array(scalar), platformOnly: true } }) }), ['aw.plugin-config-platform-only.v4']],
+    ['nested array leaf set property', config({ profile: fixed({ items: array(fixed({ efforts: { type: 'set', platformOnly: true } })) }) }), ['aw.plugin-config-platform-only.v4']],
     ['false flag', config({ profile: fixed({ model: { ...scalar, platformOnly: false } }) }), []],
     ['ordinary default data', config({ profile: { type: 'object', additionalProperties: { type: 'boolean' }, default: { platformOnly: true } } }), []],
   ])('derives exact v1/v2 capabilities for %s', (_, definition, expected) => {

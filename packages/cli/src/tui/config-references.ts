@@ -1,4 +1,5 @@
 import {
+  getEffectivePluginConfigSetItems,
   resolvePluginConfigObjectProperties,
   type PluginConfigSchemaField,
   type PluginConfigScalarField,
@@ -30,6 +31,7 @@ export interface ConfigReferenceDraft {
 /** Inspect all schema branches before the editor chooses its target layer. */
 export function configReferenceScalars(field: PluginConfigSchemaField): ConfigReferenceScalar[] {
   if (field.type === 'array') return configReferenceScalars(field.items as PluginConfigSchemaField);
+  if (field.type === 'set') return configReferenceScalars(getEffectivePluginConfigSetItems(field));
   if (field.type !== 'object') return 'valueRef' in field && field.valueRef ? [field as ConfigReferenceScalar] : [];
   if (!field.properties) return field.additionalProperties ? configReferenceScalars(field.additionalProperties) : [];
   return [field.properties, ...Object.values(field.variants?.cases ?? {}).map((entry) => entry.properties),
@@ -66,6 +68,7 @@ export function configReferenceMessage(scalar: PluginConfigScalarField, selectio
 /** Only active leaves with actual values create a cross-layer dependency. */
 export function configReferenceValues(field: PluginConfigSchemaField, value: unknown): Array<{ scalar: ConfigReferenceScalar; value: PluginConfigScalar }> {
   if (field.type === 'array') return Array.isArray(value) ? value.flatMap((item) => configReferenceValues(field.items as PluginConfigSchemaField, item)) : [];
+  if (field.type === 'set') return Array.isArray(value) ? value.flatMap((item) => configReferenceValues(getEffectivePluginConfigSetItems(field), item)) : [];
   if (field.type === 'object') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
     const properties = resolvePluginConfigObjectProperties(field, value).properties;

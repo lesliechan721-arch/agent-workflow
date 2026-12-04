@@ -130,7 +130,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
     assert.deepEqual([...plugin.manifest.platforms].sort(), [...authors.get(entry.name).manifest.platforms].sort(), entry.name);
     plugins.push({ ...plugin, sourceId: 'official', pluginId: `official/${entry.name}`, sourceIdentity });
   }
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-shipped-catalog-user-'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-shipped-catalog-user-')));
   const report = { level: staticOnly ? 'static-preparation-with-simulated-darwin-arm64-cli-discovery' : 'candidate-projection-with-simulated-darwin-arm64-cli-discovery', scopes: ['user', 'project'], plugins: {}, projectPlugins: {}, gitToolkit: {} };
   try {
     const ctx = { env: await prepareEnvironment(root), cwd: root };
@@ -163,12 +163,13 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
           const subagent = manifest.name === 'agent-subagent';
           const claudeSubagent = subagent && platform === 'claude';
           let prepared = { expected };
-          if (!staticOnly && (manifest.scripts?.artifacts?.render || manifest.name === 'git-toolkit')) {
+          const hasFragments = Object.keys(manifest.fragments ?? {}).length > 0;
+          if (!staticOnly && (manifest.scripts?.artifacts?.render || hasFragments || manifest.name === 'git-toolkit')) {
             const config = await resolveArtifactRenderConfig({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
               pluginName: manifest.name, manifest, platform, ...ctx, referencePlugins: plugins, scope: unit.renderScope.kind });
             if (claudeSubagent) config.values.subagentCommands = [{ key: 'qualification', adapter: 'codex' }];
             prepared = await preparePlatformComponents({ plugin, platform, ...ctx, config, capabilities, renderScope: unit.renderScope.kind,
-              kinds: COMPONENT_KINDS, staticResourceRoot, staticExpected: expected, commandEnv: ctx.env });
+              kinds: COMPONENT_KINDS, referencePlugins: plugins, staticResourceRoot, staticExpected: expected, commandEnv: ctx.env });
           }
           const { components, unmet, omitted } = prepared.expected;
           const label = `${manifest.name}/${platform}/${scope}`;
@@ -224,7 +225,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
                 pluginName: manifest.name, manifest, platform, ...ctx, referencePlugins: plugins, scope: 'project' });
               const roleCapabilities = adapter.capabilities({ binding, renderUnit: roleUnit, profile: getQualifiedPlatformProfile(platform) });
               roleSet = (await preparePlatformComponents({ plugin, platform, ...ctx, config: roleConfig, capabilities: roleCapabilities,
-                renderScope: 'project', kinds: roleUnit.kinds, staticResourceRoot, commandEnv: ctx.env })).expected;
+                renderScope: 'project', kinds: roleUnit.kinds, referencePlugins: plugins, staticResourceRoot, commandEnv: ctx.env })).expected;
               inventory.platforms[platform].projectSupplement = roleSet.components.map(component => component.id);
             }
             assert.deepEqual(roleSet.components.filter(c => c.kind === 'agent').map(c => c.name).sort(),

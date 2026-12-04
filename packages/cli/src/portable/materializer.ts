@@ -76,6 +76,7 @@ export interface MaterializePortableSkillsOptions {
   selectedSkills?: readonly string[];
   includeComponentGaps?: boolean;
   preparedResults?: PreparedArtifactRenderResults;
+  catalogReadScope?: CatalogPreparationReadScope;
   onScriptExecuted?: () => void;
 }
 
@@ -228,6 +229,7 @@ async function materializePluginCandidates(options: {
   profileConfig?: PortablePluginProfileConfig;
   selectedSkills?: ReadonlySet<string>;
   includeComponentGaps?: boolean;
+  catalogReadScope?: CatalogPreparationReadScope;
   preparedResults?: PreparedArtifactRenderResults;
   onScriptExecuted?: () => void;
   recordConfigDigest: (pluginId: string, configDigest: string) => void;
@@ -318,7 +320,7 @@ async function resolvePortableCatalogPlugins(options: {
   return bindPortableCatalogPlugins(options.source, plugins);
 }
 
-type PortableBindingOptions = Pick<MaterializePortableSkillsFromCatalogOptions, 'platform' | 'scope' | 'cwd' | 'env'>;
+type PortableBindingOptions = Pick<MaterializePortableSkillsFromCatalogOptions, 'platform' | 'scope' | 'cwd' | 'env' | 'catalogReadScope'>;
 type PortableBindingSource = Pick<CatalogSourceResolution, 'sourceId' | 'sourceIdentity' | 'logicalIdentity' | 'snapshotDigest' | 'rootDir'>;
 
 async function resolvePortableCatalogProfileInput(
@@ -337,6 +339,7 @@ async function resolvePortableCatalogProfileInput(
     sourceId: source.sourceId,
     catalogSourceIdentity: source.sourceIdentity,
     logicalIdentity: source.logicalIdentity,
+    catalogReadScope: options.catalogReadScope,
   });
   return {
     source: await resolveCatalogSnapshotBindingSource(source),
@@ -475,6 +478,7 @@ export async function materializePortableSkillsFromCatalog(
           signal: options.signal,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps,
+          catalogReadScope: options.catalogReadScope,
           preparedResults: options.preparedResults, onScriptExecuted: options.onScriptExecuted,
         });
         return {
@@ -553,16 +557,24 @@ export async function materializePortableSkills(
     if (selectedSkills?.size !== options.selectedSkills?.length) {
       throw new Error('Portable Skill selection contains duplicate names.');
     }
-    for (const plugin of closure) {
-      options.signal?.throwIfAborted();
-      if (selectedSkills && plugin.manifest.name !== requested.manifest.name) continue;
-      const prepared = options.inputMode === 'bundle' ? undefined : await prepareSkillPluginBundle({
-        plugin, plugins: options.plugins, workRoot: path.join(rootDir, '.prepare'), env,
-      });
-      try {
+    const preparedBundles = new Map<string, Awaited<ReturnType<typeof prepareSkillPluginBundle>>>();
+    const neededFragmentProviders = new Set(
+      Object.values(requested.manifest.fragments ?? {}).map((binding) => binding.plugin),
+    );
+    try {
+      for (const plugin of closure) {
+        options.signal?.throwIfAborted();
+        const skipCandidates = Boolean(selectedSkills && plugin.manifest.name !== requested.manifest.name);
+        if (skipCandidates && !neededFragmentProviders.has(plugin.manifest.name)) continue;
+        const prepared = options.inputMode === 'bundle' ? undefined : await prepareSkillPluginBundle({
+          plugin, plugins: options.plugins, workRoot: path.join(rootDir, '.prepare'), env,
+        });
+        if (prepared) preparedBundles.set(plugin.manifest.name, prepared);
+        if (skipCandidates) continue;
         const candidatePlugin = prepared?.bundlePlugin ?? plugin;
+        const effectivePlugins = options.plugins.map((entry) => preparedBundles.get(entry.manifest.name)?.bundlePlugin ?? entry);
         trees.push(...await materializePluginCandidates({
-          plugins: options.plugins.map((entry) => entry === plugin ? candidatePlugin : entry),
+          plugins: effectivePlugins,
           plugin: candidatePlugin,
           relation: relationFor(requested, plugin),
           platform: options.platform,
@@ -572,14 +584,17 @@ export async function materializePortableSkills(
           signal: options.signal,
           inputMode: 'bundle',
           includeComponentGaps: options.includeComponentGaps,
+          catalogReadScope: options.catalogReadScope,
           preparedResults: options.preparedResults, onScriptExecuted: options.onScriptExecuted,
           profileConfig: profileConfigs.find((entry) => entry.plugin.manifest.name === plugin.manifest.name)!.config,
           ...(selectedSkills ? { selectedSkills } : {}),
           recordConfigDigest: (id, configDigest) => configDigests.push([id, configDigest]),
           recordPreparation: (entries) => preparation.push(...entries),
         }));
-      } finally {
-        await prepared?.cleanup();
+      }
+    } finally {
+      for (const prepared of preparedBundles.values()) {
+        await prepared.cleanup().catch(() => undefined);
       }
     }
     await fs.remove(path.join(rootDir, '.prepare'));

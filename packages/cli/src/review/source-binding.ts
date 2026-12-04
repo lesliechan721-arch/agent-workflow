@@ -11,6 +11,7 @@ import {
 import {
   calculateCatalogWorkspaceSourceIdentity,
   assertFeatureRequirement,
+  getPluginConfigDependencyKeys,
   isAuthorOnlySkillDirectory,
   selectPluginConfigProfile,
   PLATFORM_TARGETS,
@@ -30,6 +31,7 @@ import {
   type AwSkillEvalManifestV1Profile,
 } from '../eval/manifest-v1.js'
 import type { CatalogSourceResolution, PluginMeta, Scope } from '../types.js'
+import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js'
 import { resolveArtifactRenderConfig, type ResolvedArtifactRenderConfig } from '../utils/artifact-renderer.js'
 import { configIssueDiagnostic, configStatusDiagnostics, configReadDiagnostic, PluginConfigDiagnosticError } from '../utils/plugin-config-diagnostics.js'
 import { getProfileRenderScopes } from '../platforms/layout.js'
@@ -613,6 +615,7 @@ interface PortablePluginConfigOptions {
   sourceId?: string
   catalogSourceIdentity?: string
   logicalIdentity?: string
+  catalogReadScope?: CatalogPreparationReadScope
 }
 
 export async function resolvePortablePluginProfileConfig(options: PortablePluginConfigOptions): Promise<PortablePluginProfileConfig> {
@@ -624,14 +627,117 @@ export async function resolvePortablePluginProfileConfig(options: PortablePlugin
 
 const emptyPortableConfigDigests = new WeakMap<ReturnType<typeof getAuthoringPlatformCapabilities>, string>()
 
-function portableConfigDigest(platform: PlatformTarget, scope: Scope, config: ResolvedArtifactRenderConfig): string {
+function portableConfigDigest(
+  platform: PlatformTarget,
+  scope: Scope,
+  config: ResolvedArtifactRenderConfig,
+  fragmentInputs: ReadonlyArray<Record<string, unknown>> = [],
+): string {
   const capabilities = getAuthoringPlatformCapabilities(platform, scope, { portable: true })
-  const empty = !Object.keys(config.values).length && !Object.keys(config.sources).length
+  const empty = !Object.keys(config.values).length && !Object.keys(config.sources).length && fragmentInputs.length === 0
   const known = empty && emptyPortableConfigDigests.get(capabilities)
   if (known) return known
-  const digest = digestCanonical({ platform, capabilities, values: config.values, sources: config.sources })
+  const digest = digestCanonical({
+    platform,
+    capabilities,
+    values: config.values,
+    sources: config.sources,
+    ...(fragmentInputs.length ? { fragments: fragmentInputs } : {}),
+  })
   if (empty) emptyPortableConfigDigests.set(capabilities, digest)
   return digest
+}
+
+async function resolvePortableFragmentDigestInputs(
+  options: PortablePluginConfigOptions,
+): Promise<Array<Record<string, unknown>>> {
+  const fragments = options.plugin.manifest.fragments
+  if (!fragments || Object.keys(fragments).length === 0) return []
+  const items: Array<Record<string, unknown>> = []
+  const providerDigests = new Map<string, string>()
+  const providerResolved = new Map<string, ResolvedArtifactRenderConfig>()
+  for (const [id, binding] of Object.entries(fragments).sort(([left], [right]) => left.localeCompare(right))) {
+    const providerPlugin = options.plugins?.find((candidate) => candidate.manifest.name === binding.plugin
+      && (options.plugin.sourceId === undefined || candidate.sourceId === undefined || candidate.sourceId === options.plugin.sourceId)
+      && (options.plugin.sourceIdentity === undefined || candidate.sourceIdentity === undefined || candidate.sourceIdentity === options.plugin.sourceIdentity))
+    if (!providerPlugin) {
+      throw new Error(`Fragment provider plugin "${binding.plugin}" is unavailable for "${options.plugin.manifest.name}".`)
+    }
+    const providerDecl = providerPlugin.manifest.fragmentProviders?.[binding.provider]
+    if (!providerDecl) {
+      throw new Error(`Fragment provider "${binding.provider}" is not declared by "${binding.plugin}".`)
+    }
+    let providerBundleDigest = providerDigests.get(providerPlugin.manifest.name)
+    if (!providerBundleDigest) {
+      providerBundleDigest = await CatalogPreparationReadScope.bundleFingerprint(options.catalogReadScope, providerPlugin)
+      providerDigests.set(providerPlugin.manifest.name, providerBundleDigest)
+    }
+    const providerKeys = [...(providerDecl.providerConfigKeys ?? [])].sort((left, right) => left.localeCompare(right))
+    const providerConfigValues: Record<string, unknown> = {}
+    const providerConfigSources: Record<string, unknown> = {}
+    if (providerKeys.length > 0) {
+      let providerConfig = providerResolved.get(providerPlugin.manifest.name)
+      if (!providerConfig) {
+        if (options.offlineConfig !== undefined) {
+          const resolved = resolveReviewPluginProfileConfig({
+            plugin: providerPlugin, plugins: options.plugins,
+            platform: options.platform, scope: options.scope, config: options.offlineConfig,
+          })
+          const schemaFields = selectPluginConfigProfile(providerPlugin.manifest.config ?? { schemaVersion: 5, fields: {} }, options.platform).fields
+          providerConfig = {
+            mode: 'artifact-render', targetScope: options.scope, schema: schemaFields,
+            values: resolved.values, sources: {
+              ...Object.fromEntries(Object.keys(schemaFields).map((key) => [key, 'missing' as const])),
+              ...resolved.sources,
+            }, issues: [], stores: {},
+          }
+        } else {
+          const sourceId = options.sourceId ?? providerPlugin.sourceId
+          const subject = {
+            pluginId: providerPlugin.pluginId ?? (sourceId ? `${sourceId}/${providerPlugin.manifest.name}` : providerPlugin.manifest.name),
+            target: options.platform, scope: options.scope,
+          }
+          providerConfig = await resolveArtifactRenderConfig({
+            catalogReadScope: options.catalogReadScope,
+            referencePlugins: options.plugins,
+            sourceId: options.sourceId ?? providerPlugin.sourceId,
+            sourceIdentity: options.catalogSourceIdentity ?? providerPlugin.sourceIdentity,
+            logicalIdentity: options.logicalIdentity ?? providerPlugin.catalogLogicalIdentity,
+            pluginName: providerPlugin.manifest.name,
+            manifest: providerPlugin.manifest,
+            platform: options.platform,
+            scope: options.scope,
+            cwd: options.cwd,
+            env: options.env,
+          }).catch((error: unknown) => { throw new PluginConfigDiagnosticError({ ...configReadDiagnostic(error), subject }) })
+          const relevant = providerPlugin.manifest.config
+            ? new Set(getPluginConfigDependencyKeys(selectPluginConfigProfile(providerPlugin.manifest.config, options.platform), providerKeys))
+            : new Set(providerKeys)
+          const relevantIssues = providerConfig.issues.filter((issue) => relevant.has(issue.key))
+          const blocker = configIssueDiagnostic(relevantIssues)
+          if (blocker) {
+            throw new PluginConfigDiagnosticError({ ...blocker, subject },
+              configStatusDiagnostics(relevantIssues).map((diagnostic) => ({ ...diagnostic, subject })))
+          }
+        }
+        providerResolved.set(providerPlugin.manifest.name, providerConfig)
+      }
+      for (const key of providerKeys) {
+        if (Object.hasOwn(providerConfig.values, key)) providerConfigValues[key] = providerConfig.values[key]
+        if (Object.hasOwn(providerConfig.sources, key)) providerConfigSources[key] = providerConfig.sources[key]
+      }
+    }
+    items.push({
+      id,
+      plugin: binding.plugin,
+      provider: binding.provider,
+      providerVersion: providerPlugin.manifest.version,
+      providerBundleDigest,
+      ...(providerKeys.length ? { providerConfigValues, providerConfigSources } : {}),
+      ...(binding.params ? { params: binding.params } : {}),
+    })
+  }
+  return items
 }
 
 async function resolvePortableScopeConfig(options: PortablePluginConfigOptions): Promise<PortablePluginProfileConfig> {
@@ -639,6 +745,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
   if (!resolveSupportedPlatforms(options.plugin.manifest).has(options.platform)) {
     throw new Error(`Plugin "${options.plugin.manifest.name}" does not support platform "${options.platform}".`)
   }
+  const fragmentInputs = await resolvePortableFragmentDigestInputs(options)
   if (options.offlineConfig !== undefined) {
     const resolved = resolveReviewPluginProfileConfig({ plugin: options.plugin, plugins: options.plugins,
       platform: options.platform, scope: options.scope, config: options.offlineConfig })
@@ -649,11 +756,12 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
         ...resolved.sources,
       }, issues: [], stores: {},
     }
-    return { config, digest: portableConfigDigest(options.platform, options.scope, config) }
+    return { config, digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs) }
   }
   const sourceId = options.sourceId ?? options.plugin.sourceId
   const subject = { pluginId: options.plugin.pluginId ?? (sourceId ? `${sourceId}/${options.plugin.manifest.name}` : options.plugin.manifest.name), target: options.platform, scope: options.scope }
   const config = await resolveArtifactRenderConfig({
+    catalogReadScope: options.catalogReadScope,
     referencePlugins: options.plugins,
     sourceId: options.sourceId ?? options.plugin.sourceId,
     sourceIdentity: options.catalogSourceIdentity ?? options.plugin.sourceIdentity,
@@ -670,7 +778,7 @@ async function resolvePortableScopeConfig(options: PortablePluginConfigOptions):
     configStatusDiagnostics(config.issues).map((diagnostic) => ({ ...diagnostic, subject })))
   return {
     config,
-    digest: portableConfigDigest(options.platform, options.scope, config),
+    digest: portableConfigDigest(options.platform, options.scope, config, fragmentInputs),
   }
 }
 
@@ -685,6 +793,7 @@ export async function resolvePortableProfileBindingInputs(options: {
   sourceId?: string
   catalogSourceIdentity?: string
   logicalIdentity?: string
+  catalogReadScope?: CatalogPreparationReadScope
 }): Promise<{
   profile: AwSourceBindingProfile & { kind: 'portable' }
   providerConfigs: ReadonlyArray<readonly [string, string]>

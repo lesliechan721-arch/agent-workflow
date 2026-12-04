@@ -46,7 +46,7 @@ describe('plugin authoring capability structure registry', () => {
           : schema.$defs[definition]
         return (resolved.properties ?? schema.$defs[resolved.oneOf[0].$ref.split('/').at(-1)!].properties)
           .type.const
-      }), schema.$defs.configArrayField.properties.type.const])
+      }), schema.$defs.configArrayField.properties.type.const, schema.$defs.configV5SetField.properties.type.const])
     expect(getPluginAuthoringAcceptedValues('config', 'config.fields.<key>.validation.format'))
       .toEqual(schema.$defs.configStringValidation.properties.format.enum)
     expect(getPluginAuthoringAcceptedValues('build-config', 'buildConfig.skillRuntimeFiles[].platforms'))

@@ -13,7 +13,7 @@ export const LIMITS = Object.freeze({
 });
 
 export const RUNTIME_KEYS = Object.freeze(['subagentCommands', 'subagentRetentionHours']);
-export const INSPECT_RUNTIME_KEYS = Object.freeze(['subagentCommands']);
+export const INSPECT_RUNTIME_KEYS = Object.freeze(['subagentCommands', 'budgetProfile']);
 export const STATES = Object.freeze(['completed', 'failed', 'cancelled', 'unknown']);
 export const cleanString = (value) => typeof value === 'string' && value.trim().length > 0 && !/[\u0000-\u001f\u007f]/u.test(value);
 export const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);

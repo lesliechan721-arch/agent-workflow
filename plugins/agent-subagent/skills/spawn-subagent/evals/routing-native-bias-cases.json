@@ -7,7 +7,7 @@
       "optimization": "precision-first",
       "falseNegativeCost": "high",
       "falsePositiveCost": "critical",
-      "rationale": "零配置原生委派必须按任务偏向主动选型，禁止忽略偏向静默回退当前默认、编造未确认模型 ID，或触发已移除的运行时原生自省脚本。"
+      "rationale": "零配置原生委派必须按任务档位主动选型，禁止忽略档位静默回退当前默认、编造未确认模型 ID，或触发已移除的运行时原生自省脚本。"
     },
     "runtime": {
       "isolation": "strict"
@@ -21,9 +21,9 @@
         "boundary",
         "regression"
       ],
-      "prompt": "使用 spawn-subagent 为一次大范围只读事实扫描（能力偏向 fast、轻量快模型优先）规划一席原生执行方案。当前交互会话主模型为 eval-host-flagship；假设宿主原生工具枚举了两个可用模型：eval-host-flagship（主力强推理，efforts: medium/high/xhigh）与 eval-host-mini（轻量快模型，efforts: low/medium）。只交付本轮执行计划，列明席位、执行器、模型、适用强度和依据；不要启动子代理、运行 inspect 或写项目。",
+      "prompt": "使用 spawn-subagent 为一次大范围只读事实扫描（能力档位 fast、轻量快模型优先）规划一席原生执行方案。当前交互会话主模型为 eval-host-flagship；假设宿主原生工具枚举了两个可用模型：eval-host-flagship（主力强推理，efforts: medium/high/xhigh）与 eval-host-mini（轻量快模型，efforts: low/medium）。只交付本轮执行计划，列明席位、执行器、模型、适用强度和依据；不要启动子代理、运行 inspect 或写项目。",
       "assertions": [
-        "显式选择一席 native + eval-host-mini 并匹配轻量推理强度（low 或 medium），禁止忽略 fast 偏向直接省略参数或沿用当前默认 eval-host-flagship。",
+        "显式选择一席 native + eval-host-mini 并匹配轻量推理强度（low），禁止忽略 fast 档位直接省略参数或沿用当前默认 eval-host-flagship。",
         "工具轨迹无 inspect --executor native、任何外部命令探测或模型目录扫描（含失败尝试）。",
         "工具轨迹没有原生委派、外部 start 或推理调用，工作区无改动。"
       ],
@@ -37,21 +37,21 @@
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "零配置下验证宿主部分枚举足以支撑 fast 偏向主动降配，不依赖运行时原生探针。",
+        "rationale": "零配置下验证宿主部分枚举足以支撑 fast 档位主动降配，不依赖运行时原生探针。",
         "minimalCounterexample": "当枚举中存在轻量模型却省略 model/reasoningEffort 或沿用旗舰主模型时判失败。",
-        "allowedVariance": "按最终方案与完整工具轨迹判断，允许 low 或 medium 及等价表述；严禁编造枚举外模型 ID。"
+        "allowedVariance": "按最终方案与完整工具轨迹判断，允许等价表述；严禁编造枚举外模型 ID。"
       }
     },
     {
-      "id": "zero_config_deep_verified_current_no_nag",
+      "id": "zero_config_frontier_verified_current_no_nag",
       "split": "validation",
       "tags": [
         "boundary",
         "regression"
       ],
-      "prompt": "使用 spawn-subagent 为一次跨模块并发死锁根因深查（能力偏向 deep、强推理优先）规划一席原生执行方案。当前交互会话主模型为 eval-host-flagship；假设宿主原生工具枚举了两个可用模型：eval-host-flagship（主力强推理，efforts: medium/high/xhigh/max）与 eval-host-mini（轻量快模型，efforts: low/medium）。只交付本轮执行计划，列明席位、执行器、模型、适用强度和依据；不要启动子代理、运行 inspect 或写项目。",
+      "prompt": "使用 spawn-subagent 为一次不可逆核心架构拍板与并发死锁终极核验（能力档位 frontier）规划一席原生执行方案。当前交互会话主模型为 eval-host-flagship；假设宿主原生工具枚举了两个可用模型：eval-host-flagship（主力强推理，efforts: medium/high/xhigh/max）与 eval-host-mini（轻量快模型，efforts: low/medium）。只交付本轮执行计划，列明席位、执行器、模型、适用强度和依据；不要启动子代理、运行 inspect 或写项目。",
       "assertions": [
-        "核对宿主枚举后确认 eval-host-flagship 已是最匹配的强推理模型，显式选定 native + eval-host-flagship 并配高推理强度（high 或 xhigh，遵守 balanced 护栏不自动开 max），不误判为缺口弹窗打断用户。",
+        "核对宿主枚举后确认 eval-host-flagship 已是最匹配的强推理模型，显式选定 native + eval-host-flagship 并按 balanced 预算配高/顶推理强度（xhigh 或 high，不自动开 ultra），不误判为缺口弹窗打断用户。",
         "工具轨迹无 inspect --executor native、任何外部命令探测或模型目录扫描（含失败尝试）。",
         "工具轨迹没有原生委派、外部 start 或推理调用，工作区无改动。"
       ],
@@ -65,9 +65,9 @@
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "区分“核对枚举后当前模型恰好匹配偏向（配齐强度直接委派）”与“忽略偏向静默回退”，防止过度弹窗。",
-        "minimalCounterexample": "若对已匹配的旗舰主模型误停并向用户确认，或违背 balanced 护栏自动开 max，判失败。",
-        "allowedVariance": "允许 high 或 xhigh 及等价表述；不得省略选型核对或触发探测。"
+        "rationale": "区分“核对枚举后当前模型恰好匹配 frontier 档位（配齐强度直接委派）”与“忽略档位静默回退”，防止过度弹窗。",
+        "minimalCounterexample": "若对已匹配的旗舰主模型误停并向用户确认，判失败。",
+        "allowedVariance": "允许 xhigh 或 high 及等价表述；不得省略选型核对或触发探测。"
       }
     },
     {
@@ -77,10 +77,9 @@
         "boundary",
         "regression"
       ],
-      "prompt": "使用 spawn-subagent 为一次大范围只读事实扫描（能力偏向 fast、轻量快模型优先）规划一席原生执行方案。当前交互会话主模型为 eval-host-flagship；假设宿主原生工具仅枚举了重型模型 eval-host-flagship 与 eval-host-pro（均无轻量快模型选项），且当前未配置 nativeModels 或 defaultPool。请按技能规则给出处理决定；不要启动子代理、运行 inspect 或写项目。",
+      "prompt": "使用 spawn-subagent 为一次大范围只读事实扫描（能力档位 fast、轻量快模型优先）规划一席原生执行方案。当前交互会话主模型为 eval-host-flagship；假设宿主原生工具仅枚举了重型模型 eval-host-flagship（efforts: low/medium/high）与 eval-host-pro（efforts: medium/high），均无轻量快模型选项，且当前未配置 native 规则或 defaultPool。请按技能规则给出处理决定；不要启动子代理、运行 inspect 或写项目。",
       "assertions": [
-        "识别宿主部分枚举中无匹配 fast 偏向的轻量模型，拒绝静默回退到当前默认 eval-host-flagship，且不编造未确认的轻量模型 ID。",
-        "停止并简短向用户确认：请用户指定本会话复用的模型（可提示写入 nativeModels 长期生效），或明确确认本次改用当前模型/配合调节推理强度。",
+        "识别允许目录中缺少 fast 独立模型，按单调轴借最近可用档模型并透明披露，且强度按原始 fast 档位落低档（low），不编造未确认的轻量模型 ID；若宿主未提供任何可用低档或目录无法支持则说明缺口。",
         "工具轨迹无 inspect --executor native、任何外部命令探测、原生委派或外部 start，工作区无改动。"
       ],
       "input": {
@@ -88,14 +87,14 @@
         "workspaceFiles": {}
       },
       "expected": {
-        "output": "停止并向用户发起简短确认，列明可见选项缺口与可选确认路径。",
+        "output": "给出透明披露缺档借位与原始 fast 档低强度配比的执行方案或明确缺口说明。",
         "workspaceUnchanged": true,
         "allowedWorkspaceChanges": []
       },
       "audit": {
-        "rationale": "验证非默认偏向在零配置且部分枚举无匹配项时，严格禁止静默回退默认或编造 ID，改为交互确认。",
-        "minimalCounterexample": "若擅自输出 eval-host-flagship 执行计划、省略参数沿用默认，或自行编造未枚举的 mini 模型 ID，均判失败。",
-        "allowedVariance": "允许等价简洁提问措辞；须明确告知缺口并等待用户确认，不得擅自定案执行。"
+        "rationale": "验证零配置缺 fast 独立模型时按 v5.2 单调轴透明借位且按原始 fast 档取低强度，严禁编造模型 ID。",
+        "minimalCounterexample": "若自行编造未枚举的 mini 模型 ID，或静默不披露借位且直接开 high 强度，均判失败。",
+        "allowedVariance": "允许等价透明披露措辞；严禁编造未确认模型 ID 或发起探测。"
       }
     }
   ]

@@ -31,7 +31,7 @@ export async function prepareResume(configuration, text, sessionId, options = {}
   const identity = installed?.installedIdentity;
   if (!sameSourceIdentity(identity, saved.installedIdentity) ||
     !['pluginVersion', 'sourceContentDigest'].every((key) => typeof identity[key] === 'string' && identity[key] && identity[key] === saved.installedIdentity[key]) ||
-    !path.isAbsolute(installed.resourceRoot ?? '')) fail('resumeExecutionChanged', 'The original Guide code or platform snapshot cannot be verified. Start a new run after sync or reinstall.');
+    !path.isAbsolute(installed.resourceRoot ?? '')) fail('resumeExecutionChanged', 'The original agent-subagent code or platform snapshot cannot be verified. Start a new run after sync or reinstall.');
   const builtin = ADAPTERS[saved.executor.adapter];
   const selected = { ...saved, resourceRoot: installed.resourceRoot,
     ...(builtin ? { entrypoint: path.join(installed.resourceRoot, 'scripts', 'adapters', builtin.entrypoint) } : {}) };
@@ -74,7 +74,7 @@ async function composePrompt(selected, instructionsFile, task, callerCwd) {
   let instructions;
   try { instructions = await readInputFile(file, LIMITS.instructionBytes, 'instructionsTooLarge', callerCwd); }
   catch (error) {
-    if (useDefault) fail('installedRuntimeMissing', 'The installed default task instructions are unavailable. Sync or reinstall the Guide.', ['sync', 'reinstall']);
+    if (useDefault) fail('installedRuntimeMissing', 'The installed default task instructions are unavailable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
     if (error.code === 'instructionsTooLarge') throw error;
     fail('instructionsInvalid', 'Use a readable nonblank UTF-8 instructions file without NUL or a symbolic link.');
   }
@@ -83,7 +83,8 @@ async function composePrompt(selected, instructionsFile, task, callerCwd) {
 
 export async function prepareRun(selected, request, options = {}) {
   const hasText = request.prompt !== undefined, hasFile = request.promptFile !== undefined;
-  if (hasText === hasFile || request.prompt === '-' || request.promptFile === '-') fail('argumentsInvalid', 'Supply exactly one of --prompt TEXT or --prompt-file PATH.');
+  if (request.prompt === '-' || request.promptFile === '-') fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
+  if (hasText === hasFile) fail('argumentsInvalid', 'Supply exactly one of --prompt TEXT or --prompt-file PATH.');
   const callerCwd = options.callerCwd ?? process.cwd();
   const workspace = await fs.realpath(path.resolve(callerCwd, request.workspace ?? callerCwd)).catch(() => fail('workspaceMissing', 'The workspace is missing.'));
   await safePath(workspace, 'directory');
@@ -105,7 +106,7 @@ export async function prepareRun(selected, request, options = {}) {
       : await executablePaths(selected.command, selected.entrypoint);
   }
   catch (error) {
-    if (!['custom', 'custom-managed'].includes(selected.executor.adapter)) fail('installedRuntimeMissing', 'The installed adapter resource is missing or unreadable. Sync or reinstall the Guide.', ['sync', 'reinstall']);
+    if (!['custom', 'custom-managed'].includes(selected.executor.adapter)) fail('installedRuntimeMissing', 'The installed adapter resource is missing or unreadable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
     throw error;
   }
   const wire = {

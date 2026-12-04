@@ -125,4 +125,29 @@ describe('Review profile reference validation', () => {
     expect(() => resolveReviewPluginProfileConfig({ plugin, scope: 'user', keys: ['selected'],
       config: { 'review-profile': { ...config['review-profile'], sources: [{ id: 'remote', location: '/first' }, { id: 'other' }] } } })).toThrow(/location/u)
   })
+
+  it('canonicalizes type: set overrides before comparing defaults and computing digest', () => {
+    const setPlugin: PluginMeta = {
+      ...plugin,
+      manifest: {
+        ...plugin.manifest,
+        config: normalizePluginConfigDefinition({
+          schemaVersion: 5,
+          fields: {
+            tags: { type: 'set', items: { type: 'string' }, default: ['a', 'b'] },
+          },
+        }),
+      },
+    }
+    const ordered = resolveReviewPluginProfileConfig({
+      plugin: setPlugin, scope: 'user', platform: 'codex', config: { 'review-profile': { tags: ['a', 'b'] } },
+    })
+    const reversed = resolveReviewPluginProfileConfig({
+      plugin: setPlugin, scope: 'user', platform: 'codex', config: { 'review-profile': { tags: ['b', 'a'] } },
+    })
+    expect(reversed.values).toEqual({ tags: ['a', 'b'] })
+    expect(reversed.sources).toEqual({ tags: 'default' })
+    expect(reversed.overrides).toEqual({})
+    expect(reversed.digest).toBe(ordered.digest)
+  })
 })

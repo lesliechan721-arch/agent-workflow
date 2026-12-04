@@ -37,6 +37,15 @@ const adapterFacts: Readonly<Partial<Record<
       requires: 'Each final Skill has a production README.md and valid target metadata and resource closure.',
       provenance: ['CLI target projection and Skill validators'],
     },
+    fragmentProviders: {
+      requires: 'aw.artifact-fragments.v1 and scripts.fragments.render. providerConfigKeys must be non-sensitive top-level keys.',
+      provenance: ['CLI fragment runner and bundle layout validator'],
+    },
+    fragments: {
+      requires: 'aw.artifact-fragments.v1 and a same-source direct provider dependency declaring fragmentProviders and scripts.fragments.render. Allowed in Skill Markdown body and InstructionContent.content only.',
+      conflicts: 'SKILL.md YAML frontmatter, self-references, sensitive configKeys, and params exceeding 16 KiB.',
+      provenance: ['CLI fragment binder and source/bundle validators'],
+    },
   },
   'build-config': {
     'buildConfig.cacheable': { requires: 'A deterministic scripts.node.build.' },
@@ -80,17 +89,17 @@ const adapterFacts: Readonly<Partial<Record<
     'config.presentation': { conflicts: 'Schema mutation and sensitive or path values in presets.' },
     'config.fields.<key>.platformOnly': { requires: 'Config v5 and aw.plugin-config-platform-only.v1. Set the value on each selected platform.' },
     'config.fields.<key>.properties.<property>.platformOnly': {
-      requires: 'Config v5 and aw.plugin-config-platform-only.v2 when true. Set the property on each selected platform. Also applies to top-level object array items and variants.cases/otherwise properties.',
-      conflicts: 'Variant discriminator or uniqueBy properties marked true, non-scalar properties, and common defaults or presets containing a stripped property.',
+      requires: 'Config v5 and aw.plugin-config-platform-only.v2 when true for scalar properties, or aw.plugin-config-platform-only.v4 for leaf set and scalar array properties. Set the property on each selected platform. Also applies to top-level object array items and variants.cases/otherwise properties.',
+      conflicts: 'Variant discriminator or uniqueBy properties marked true, nested object array or key-value object properties, and common defaults or presets containing a stripped property.',
     },
     'config.fields.<key>.properties.<property>.items.properties.<leaf>.platformOnly': {
-      requires: 'Config v5 and aw.plugin-config-platform-only.v3 for both true and false. Also applies to nested object arrays in top-level object array items and variant branches, including nested item variant properties and $ref overrides.',
-      conflicts: 'Variant discriminator or uniqueBy properties marked true, non-scalar properties, array item roots, key-value object values, and common defaults or presets containing a stripped property.',
+      requires: 'Config v5 and aw.plugin-config-platform-only.v3 for leaf scalar properties or aw.plugin-config-platform-only.v4 for leaf set and scalar array properties. Also applies to nested object arrays in top-level object array items and variant branches, including nested item variant properties and $ref overrides.',
+      conflicts: 'Variant discriminator or uniqueBy properties marked true, nested object array or key-value object properties, array item roots, key-value object values, and common defaults or presets containing a stripped property.',
     },
     'config.fields.<key>.properties.<property>.clearsOnChange': { requires: 'Config v5 and aw.plugin-config-clears-on-change.v1. Targets must be writable siblings.' },
-    'config.fields.<key>.$ref': { requires: 'Overriding platformOnly or suggestions requires Config v5 and aw.plugin-config-ref-override.v1.' },
+    'config.fields.<key>.$ref': { requires: 'Overriding platformOnly or suggestions requires Config v5 and aw.plugin-config-ref-override.v1. Cross-plugin $ref (definitions or presentation.summaries) requires Config v5, aw.plugin-config-cross-plugin-ref.v1, and a same-source direct dependency; expanded and frozen at build time.' },
     'config.fields.<key>.suggestions': {
-      requires: 'aw.plugin-config-suggestions.v2 and a local suggestion script or a same-source direct provider dependency. Fixed objects require 1..8 editable scalar targets.',
+      requires: 'aw.plugin-config-suggestions.v2 and a local suggestion script or a same-source direct provider dependency. Set fields also require aw.plugin-config-set-suggestions.v1. Fixed objects require 1..8 editable scalar or set targets.',
       conflicts: 'Sensitive, constant, value reference and preset-only fields.',
     },
     'config.fields.<key>.properties.<property>.items.variants': {
@@ -98,12 +107,12 @@ const adapterFacts: Readonly<Partial<Record<
       conflicts: 'Further nested object arrays; variant properties are leaf-only.',
     },
     'config.fields.<key>.properties.<property>.items.suggestions': {
-      requires: 'Config v5, aw.plugin-config-nested-object-suggestions.v1 and aw.plugin-config-suggestions.v2. A local suggestion script or same-source direct provider dependency; 1..8 editable scalar targets.',
+      requires: 'Config v5, aw.plugin-config-nested-object-suggestions.v1 and aw.plugin-config-suggestions.v2 (plus aw.plugin-config-set-suggestions.v1 when targeting set properties). A local suggestion script or same-source direct provider dependency; 1..8 editable scalar or set targets.',
       conflicts: 'Sensitive, constant, value reference, preset-only, discriminator and dependency properties as targets.',
     },
     'config.presentation.summaries.<name>.parts[].format': {
-      requires: 'For count, Config v5 and aw.plugin-config-summary.v3 (in addition to aw.plugin-config-summary.v1); path must identify a non-sensitive array property.',
-      conflicts: 'count with non-array paths; raw or choiceTitle with non-scalar paths.',
+      requires: 'For count, Config v5 and aw.plugin-config-summary.v3 (in addition to aw.plugin-config-summary.v1) on a non-sensitive array or set property; for list, Config v5 and aw.plugin-config-summary.v4 (in addition to aw.plugin-config-summary.v1) on a non-sensitive scalar array or set property.',
+      conflicts: 'count with non-collection paths; list with non-scalar-array/non-set paths; raw or choiceTitle with non-scalar paths.',
     },
     'config.presentation.summaries.<name>.omitMissing': { requires: 'Config v5 and aw.plugin-config-summary.v2 (in addition to aw.plugin-config-summary.v1) when true.' },
     'config.presentation.fieldViews.<key>.propertyViews': {
@@ -119,6 +128,10 @@ const adapterFacts: Readonly<Partial<Record<
   artifacts: {
     'scripts.artifacts.render': {
       requires: 'A matching artifact renderer target or a dynamic command declaration.',
+    },
+    'scripts.fragments.render': {
+      requires: 'aw.artifact-fragments.v1 and at least one declared fragmentProviders entry.',
+      provenance: ['CLI fragment runner and runtime closure collector'],
     },
     'artifacts.configKeys': {
       requires: 'Fields exist in the selected platform Config v5 profile; Skill batches contain only the non-sensitive dependency closure.',
