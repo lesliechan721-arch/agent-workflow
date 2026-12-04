@@ -27,6 +27,27 @@ describe('performance gate summaries', () => {
       .toThrow(/duplicates=path-source-resolution-warm/u);
   });
 
+  it.each(['cross-scope-mixed-workload-warm', 'cli-startup-module-boundary'])(
+    'detects a missing %s budget',
+    (name) => {
+      const output = EXPECTED_PERF_SUMMARY_NAMES.filter((entry) => entry !== name).map(summary).join('\n');
+      expect(() => assertExpectedPerfSummaries(output)).toThrow(`missing=${name}`);
+    },
+  );
+
+  it('rejects a stale build before starting either suite', async () => {
+    const calls: string[] = [];
+    await expect(runPerfGate({
+      checkBuild: async () => { throw new Error('stale build: run pnpm build'); },
+      runChild: async (label: string) => {
+        calls.push(label);
+        return { stdout: EXPECTED_PERF_SUMMARY_NAMES.map(summary).join('\n') };
+      },
+      log: () => {},
+    })).rejects.toThrow(/pnpm build/u);
+    expect(calls).toEqual([]);
+  });
+
   it('reads summaries after Vitest color resets and rejects decorated duplicate or malformed records', () => {
     const decoratedSummary = (name: string): string =>
       `\u001B[90mstdout\u001B[2m | performance budget\n\u001B[22m\u001B[39m${summary(name)}`;
@@ -45,6 +66,7 @@ describe('performance gate summaries', () => {
     const times = [100, 125];
     const logs: string[] = [];
     await runPerfGate({
+      checkBuild: async () => {},
       env: { AW_TEST_WORKERS: 'invalid' },
       runChild: async (label: string, args: string[], timeoutMs: number, env: NodeJS.ProcessEnv) => {
         calls.push({ label, args, timeoutMs, env });

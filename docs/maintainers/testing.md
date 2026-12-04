@@ -27,7 +27,8 @@
 | Unit | `pnpm test:unit` | 纯函数、validator、renderer、source state、ownership、status、config 和编排逻辑 |
 | Integration | `pnpm test:integration` | CLI 入口、作者工具、写命令和平台 adapter 组合 |
 | Performance | `pnpm test:perf` | 独立性能预算；不进入普通 unit |
-| Performance gate | `pnpm test:perf:gate` | 预算结果和 fast unit wall-time 门禁 |
+| Performance gate | `pnpm test:perf:gate` | 核验正式构建、确定性工作量、冷启动模块边界和 fast unit wall-time |
+| 离线 A/B | `pnpm perf:compare --base <A> --candidate <B>` | 在本机交错运行两份正式构建并报告退坡 |
 | Smoke | 见下方命令表 | 真实 build、stage、pack、fetch 和插件脚本产物 |
 | Native qualification | `pnpm qualification:codex-project-native` | 显式验证精确 Codex CLI 的 shared native 与 project activation 行为；不进入普通测试或构建 |
 | Native performance qualification | `pnpm qualification:codex-native-performance` | 显式验证精确 Codex CLI 的 scoped list、隔离本地安装和中位数预算；不进入普通测试或构建 |
@@ -194,6 +195,12 @@ Catalog publisher 测试必须覆盖 plan 的授权身份、`apply --expected-pl
 
 ## Performance Tests
 
+先在工作树根目录运行 `pnpm build`，再运行 `pnpm test:perf:gate`。门禁只读校验正式构建的输入与输出摘要。缺少构建或摘要失配时会提示重建。性能 suite 串行运行，fast unit lane 固定两个 worker。
+
+`cross-scope-mixed-workload-warm` 在同一张 User / Project 依赖图上启用 Codex、OpenCode 和 Generic，检查全量与精确 status、零依赖 no-op 与升级、配置保存并应用及 TUI 状态加载。每项先核对业务结果，再比较沙箱内的文件操作、原生 runner 调用与 Catalog provider 调用。既有 `generic-cross-scope-observation-warm` 单独锁定 Generic 交付内容的读取范围。
+
+`cli-startup-module-boundary` 在 Node 子进程执行构建后的 `aw --version --json` 和 `aw --help`，用 ESM loader 记录实际加载的文件 URL。两条命令均须成功，并满足包内及总模块数上界。TUI、Eval、lifecycle、recovery、platforms、portable、review、authoring 任一子系统被加载都会使门禁失败，错误会列出命令和模块 URL。
+
 TUI 安装的离线性能门禁经过真实的 Review 和确认入口。对同一来源，比较一个与三个 Project 根，并保留 User 共用的依赖。预热物化后，Review 和锁内复查各只扫描一次整树。冷物化在每次发布前独立扫描。门禁还核对实际写出的 Skill 和 provider 调用次数。
 
 真实客户端复测使用 `node scripts/qualification/plugin-install-latency.mjs --build-root <已构建仓库> --catalog <固定的本地快照目录> --target <平台> --plugin <插件名>`。同一条命令可以重复 `--target` 和 `--plugin`，例如 `--target claude --target pi --plugin human-content --plugin frontend-design`。默认使用 TUI 和已有 User/Project 声明，`--entry cli` 走公开命令，`--declarations empty` 从空声明开始。`--source <id=快照目录>` 可加入另一个来源，并以 `id/name` 选择插件。
@@ -213,6 +220,20 @@ Performance gate 必须校验摘要名称集合。缺少、重复或未知名称
 状态查询的性能门禁首先核对实际调用次数与检查范围：同一只读操作内，相同客户端入口的版本与 App 身份发现至多一次，相同 Active snapshot 校验与 manifest 读取不因 User/Project 重复；不同 scope/cwd 的必要清单仍分别执行。指定插件时，无关插件不得扩大 adapter inspect、原生清单和内容字节检查集合；完整依赖、共享和碰撞关系不因选择而省略。跨命令、写入复核及写后检查必须重新取证。真实耗时用相同机器与现场的预热、交错前后样本记录，不把 fake runner 预算当第三方 CLI 保证。非交互命令的启动测量单独记录，TUI 加载只在实际交互时发生。
 
 Codex 优化的主要门禁是确定性计数，不是 500ms fake runner 断言。最低层测试分别验证：成功 native CLI 的 process-table observation/scan 为 0；20 个同 marketplace target 的 project/all-scope list 不超过 2；user-only generation 不超过 1；所有 Codex list 都是 `plugin list --marketplace <name> --json`；锁内 no-op 不超过 2，真实 mutation 的 pre/post 合计不超过 4，含 Preview 的完整 TUI project mutation 不超过 6；root 和五个同源依赖只建立并提交一个 marketplace generation；plugin validate 使用一个 `cat-file --batch`，Git 总进程不超过 5。已有 timeout、abort 和进程树清理测试负责失败路径，不在 performance suite 重复。wall-clock 只保留线性时间回退、宽松 runner deadline 和显式真实 qualification 证据。
+
+### 本地对照两份构建
+
+在 A、B 两个工作树中分别安装依赖并运行 `pnpm build`，然后从含有对照脚本的工作树运行以下命令。
+
+```sh
+pnpm perf:compare --base . --candidate ../candidate --rounds 5 --fail-on-regression --json-out comparison.json
+```
+
+默认运行 16 项负载，覆盖 Generic 跨作用域依赖图、混合目标及真实 CLI 子进程。用 `pnpm perf:compare --help` 查看名称，或用 `--workloads status-project,cli-cold-start-version` 只运行指定项。默认允许未提交改动，报告会记录两侧的 Git HEAD、变更文件数、构建代次、构建输出摘要（`buildOutputDigest`）、CLI 入口 SHA-256 以及宿主机负载均值（`loadAvg`）。夹具模板在各臂预热阶段按固定临时路径构建一次并快照，后续每轮与变更型负载间按需原子还原到相同路径以兼顾速度与零状态污染；HOME、配置目录与原生 fake runner 均隔离在临时沙箱内，结束或中断后整体清理。
+
+每侧先执行一次轻量预热（同时生成该臂快照模板并预热页缓存，结果丢弃），随后每轮各起独立 worker 采样一次，顺序交替为 A/B、B/A。计时包含墙钟和进程 CPU，文件操作、原生调用数及冷启动模块数在计时后单独采集。业务回执或预期落盘检查失败时，命令退出非零并报告失败工作负载。
+
+默认在墙钟中位数变化超过 10% 且绝对变化至少 5 ms 时进一步检验分布分离：少于 4 轮要求区间零重叠；4 轮及以上采用精确双尾 Mann-Whitney U 检验（`p <= 0.02`），5 轮及以上同时允许剔除单个超出 Tukey 上围栏（且 `> 1.15×中位数`）的极端上尾毛刺后若其余样本严格分离仍可定性快慢，否则记为 `inconclusive`；未达到双阈值记为 `same`。可用 `--max-wall-regression-pct` 和 `--min-wall-delta-ms` 调整。启用 `--fail-on-regression` 后，墙钟判为 `slower` 或任一确定性计数上升都会返回 1。JSON 保留原始样本、统计量、分项计数和回归原因，便于复核。
 
 ## Test Isolation
 

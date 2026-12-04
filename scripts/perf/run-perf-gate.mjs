@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 
+import { requireFreshBuild } from './fresh-build.mjs';
 import { runProcessTree } from './process-tree.mjs';
 
 const FAST_UNIT_BUDGET_MS = 30_000;
@@ -22,6 +23,8 @@ export const EXPECTED_PERF_SUMMARY_NAMES = [
   'install-write-command-warm',
   'install-local-stages-warm',
   'generic-cross-scope-observation-warm',
+  'cross-scope-mixed-workload-warm',
+  'cli-startup-module-boundary',
   'tui-install-active-tree-reads-warm',
   'git-source-remote-deadline-cleanup',
 ];
@@ -90,6 +93,7 @@ export function assertExpectedPerfSummaries(output) {
 }
 
 export async function runPerfGate(dependencies = {}) {
+  await (dependencies.checkBuild ?? requireFreshBuild)(repositoryRoot);
   const executeChild = dependencies.runChild ?? runChild;
   const now = dependencies.now ?? (() => performance.now());
   const log = dependencies.log ?? ((text) => console.log(text));

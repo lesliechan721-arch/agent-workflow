@@ -134,6 +134,7 @@ test('performance gate keeps real serial and fast-lane baselines despite invalid
   const root = await fixture();
   const observed = [];
   await runPerfGate({
+    checkBuild: async () => {},
     env: { ...process.env, AW_TEST_WORKERS: 'invalid' },
     runChild: async (label, args, _timeout, env) => {
       const expected = label === 'fast unit lane' ? 2 : 1;
