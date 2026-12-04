@@ -26,6 +26,8 @@ export async function runVitest(args = process.argv.slice(2)) {
   const workers = vitestWorkerInvocation(args);
   process.stderr.write(formatTestWorkers('vitest', workers));
   const nativeEnvironment = await prepareNativeTestEnvironment();
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-test-run-'));
+  let processTreeCleaned = false;
   const startedAt = performance.now();
   const correlationRunId = process.env[TEST_RUN_ID_ENV] || undefined;
   const runId = randomUUID();
@@ -55,6 +57,9 @@ export async function runVitest(args = process.argv.slice(2)) {
       cwd: process.cwd(),
       env: {
         ...nativeEnvironment,
+        TMPDIR: tempRoot,
+        TEMP: tempRoot,
+        TMP: tempRoot,
         [TEST_RUNNER_PROCESS_TREE_ENV]: '1',
         [TEST_RUN_ID_ENV]: runId,
       },
@@ -67,18 +72,25 @@ export async function runVitest(args = process.argv.slice(2)) {
       onStdout: (text) => process.stdout.write(text),
       onStderr: (text) => process.stderr.write(text),
     });
+    processTreeCleaned = true;
     if (receivedSignal) {
       return SIGNAL_EXIT_CODES.get(receivedSignal);
     }
     return result.exitCode ?? 1;
   } catch (error) {
     if (receivedSignal && error === controller.signal.reason) {
+      processTreeCleaned = true;
       return SIGNAL_EXIT_CODES.get(receivedSignal);
     }
     throw error;
   } finally {
     for (const [signal, handler] of signalHandlers) {
       process.removeListener(signal, handler);
+    }
+    if (processTreeCleaned) {
+      await fs.rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } else {
+      process.stderr.write(`Vitest temporary files retained because process-tree cleanup was not confirmed: ${tempRoot}\n`);
     }
     const metricsDir = process.env[TEST_METRICS_DIR_ENV];
     if (metricsDir) {

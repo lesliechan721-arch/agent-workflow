@@ -8,7 +8,6 @@ import {
   setNativeCliRunnerOverrideForTests,
 } from '../../src/utils/native-cli.js';
 
-const DEFAULT_GUARDED_NATIVE_COMMANDS = ['codex', 'claude'] as const;
 const DEFAULT_VERSION_OUTPUTS: Record<string, string> = {
   codex: 'codex-cli 0.155.0',
   claude: '2.1.292 (Claude Code)',
@@ -47,17 +46,6 @@ function renderArgs(args: string[]): string {
   return JSON.stringify(args);
 }
 
-function isGuardedNativeCliInvocation(
-  invocation: NativeCliInvocation,
-  guardedCommands: readonly string[],
-): boolean {
-  if (invocation.agentKind !== undefined) {
-    return true;
-  }
-  const commandName = normalizeCommandName(invocation.command);
-  return guardedCommands.some((guardedCommand) => guardedCommand === commandName);
-}
-
 function isVersionProbeInvocation(invocation: NativeCliInvocation): boolean {
   return invocation.args.length === 1 && invocation.args[0] === '--version';
 }
@@ -93,31 +81,25 @@ export function createTestNativeCliGuard(options: {
   cwdSource?: string;
   envSource?: string;
   fallbackRunner?: NativeCliRunner;
-  guardedCommands?: readonly string[];
 } = {}): NativeCliRunner {
   const fallbackRunner = options.fallbackRunner ?? execFileNativeCliRunner;
-  const guardedCommands = options.guardedCommands ?? DEFAULT_GUARDED_NATIVE_COMMANDS;
   const cwdSource = options.cwdSource ?? 'nativeCli invocation.cwd';
   const envSource = options.envSource ?? 'nativeCli invocation.env';
 
   return async (invocation) => {
-    if (isGuardedNativeCliInvocation(invocation, guardedCommands)) {
-      if (isVersionProbeInvocation(invocation)) {
-        const commandName = normalizeCommandName(invocation.command);
-        return {
-          exitCode: 0,
-          stdout: DEFAULT_VERSION_OUTPUTS[commandName] ?? '0.0.0',
-          stderr: '',
-        };
-      }
-      throw new TestNativeCliGuardError({
-        invocation,
-        cwdSource,
-        envSource,
-      });
+    const commandName = normalizeCommandName(invocation.command);
+    const versionOutput = DEFAULT_VERSION_OUTPUTS[invocation.agentKind ?? commandName];
+    if (isVersionProbeInvocation(invocation) && typeof versionOutput === 'string') {
+      return { exitCode: 0, stdout: versionOutput, stderr: '' };
     }
 
-    return fallbackRunner(invocation);
+    // Catalog fixtures need Git and tar. A client may resolve to
+    // an arbitrary binary or `node cli.js`, so a client-name denylist leaks.
+    if (invocation.agentKind === undefined && ['git', 'tar'].includes(commandName)) {
+      return fallbackRunner(invocation);
+    }
+
+    throw new TestNativeCliGuardError({ invocation, cwdSource, envSource });
   };
 }
 
