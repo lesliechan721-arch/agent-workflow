@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { identityDigest } from './identity.js';
 import { assertSafeFileMutationPath, atomicReplaceSafeFile } from '../utils/safe-fs.js';
 import { canonicalizePathThroughExistingAncestor, resolveAwHomeCanonical } from '../utils/state-paths.js';
@@ -88,7 +89,7 @@ export async function listPermissionSidecarStates(env: NodeJS.ProcessEnv | undef
     throw error;
   }
   const states: PermissionOwnership[] = [];
-  for (const entry of (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const entry of (await readDirectoryEntries(directory)).sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/u.test(entry.name)) continue;
     const file = path.join(directory, entry.name);
     await assertSafeFileMutationPath({ allowedRoot: root, filePath: file, label: 'Permission ownership' });

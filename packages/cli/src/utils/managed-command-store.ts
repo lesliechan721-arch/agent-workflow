@@ -4,6 +4,11 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  isOsMetadataFileName,
+  readDirectoryEntries,
+  readDirectoryNames,
+} from '@lesliechan721/aw-plugin-core/fs-entries';
+import {
   getCommandPackageId,
   isCommandPackageId as isCoreCommandPackageId,
   isUserCommandId as isCoreUserCommandId,
@@ -190,7 +195,7 @@ export async function validateManagedCommandResource(
   async function visit(directory: string): Promise<void> {
     const stat = await fs.lstat(directory).catch(() => null);
     if (!stat?.isDirectory() || stat.isSymbolicLink()) fail('commandResourceInvalid', 'The command resource root must be a regular directory.');
-    const entries = await fs.readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    const entries = await readDirectoryEntries(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') fail('commandResourceInvalid', 'The command resource changed before it could be read.');
       throw error;
     });
@@ -211,6 +216,9 @@ export async function validateManagedCommandResource(
 async function validateCommandLaunchFile(root: string, launch: CommandLaunch): Promise<void> {
   const entry = path.resolve(root, launch.entry);
   if (!contains(root, entry) || entry === root) fail('commandResourceInvalid', 'The command entry escapes its resource root.');
+  if (isOsMetadataFileName(path.basename(entry))) {
+    fail('commandResourceInvalid', 'The command entry cannot be an OS metadata file.');
+  }
   await safePath(root, entry);
   const stat = await fs.lstat(entry).catch(() => null);
   if (!stat?.isFile()) fail('commandResourceInvalid', 'The command entry is missing or is not a regular file.');
@@ -242,7 +250,7 @@ export async function copyManagedCommandDirectory(sourceDirectory: string, desti
   await validateManagedCommandResource(canonicalSource);
   await fs.mkdir(destination, { recursive: true });
   async function copy(sourceRoot: string, targetRoot: string): Promise<void> {
-    for (const entry of await fs.readdir(sourceRoot, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(sourceRoot)) {
       const sourcePath = path.join(sourceRoot, entry.name);
       const targetPath = path.join(targetRoot, entry.name);
       const sourceStat = await fs.lstat(sourcePath);
@@ -326,7 +334,7 @@ async function lstatIfExists(target: string): Promise<Stats | null> {
 }
 
 async function entriesAt(directory: string): Promise<string[]> {
-  try { return await fs.readdir(directory); }
+  try { return await readDirectoryNames(directory); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 }
 
@@ -526,7 +534,7 @@ async function capturePackageEvidence(owner: PackageOwner, options: { reviewedRo
     else if (stat.isSymbolicLink()) add(['symlink', relative, await fs.readlink(file)]);
     else if (stat.isDirectory()) {
       add(['directory', relative, stat.mode & modeMask, ...(descend ? [] : [stat.dev, stat.ino])]);
-      if (descend) for (const name of (await fs.readdir(file)).sort()) await visit(path.join(file, name), true);
+      if (descend) for (const name of (await readDirectoryNames(file, { osMetadata: 'include' })).sort()) await visit(path.join(file, name), true);
     } else if (stat.isFile()) {
       try { add(['file', relative, stat.mode & modeMask, await calculateFileDigest(file)]); }
       catch (error) {
@@ -575,7 +583,7 @@ export async function removeManagedCommandPackage(
   }
   // Keep independent ownership evidence until all potentially busy revisions are gone.
   try {
-    for (const name of await fs.readdir(verified.packageRoot)) {
+    for (const name of await readDirectoryNames(verified.packageRoot, { osMetadata: 'include' })) {
       if (name !== 'owner.json') await fs.rm(path.join(verified.packageRoot, name), { recursive: true, force: true });
     }
     await fs.unlink(path.join(verified.packageRoot, 'owner.json'));

@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import YAML from 'yaml';
 import { catalogFileMode } from '@lesliechan721/aw-plugin-core';
+import { isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   validatePortableSkillDirectoriesRoot as validateCorePortableSkillDirectoriesRoot,
   validatePortableSkillDirectory as validateCorePortableSkillDirectory,
@@ -192,7 +193,7 @@ async function collectDirectoryFiles(
   const files: Record<string, Buffer> = {};
 
   const visit = async (currentDir: string, parentPath: string): Promise<void> => {
-    const entries = await fs.readdir(currentDir, { withFileTypes: true });
+    const entries = await readDirectoryEntries(currentDir);
     for (const entry of entries.sort((left, right) => compareSkillPaths(left.name, right.name))) {
       const relativePath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
       if (isSkillAuthorOnlyPath(relativePath)) continue;
@@ -290,7 +291,7 @@ export async function validateSkillDirectoriesRoot(
   if (!rootStats || rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
     throw new Error(`Skills 根路径必须是真实目录：${rootDir}`);
   }
-  const entries = await fs.readdir(rootDir, { withFileTypes: true });
+  const entries = await readDirectoryEntries(rootDir);
   const trees: DynamicSkillTree[] = [];
   for (const entry of entries.sort((left, right) => compareSkillPaths(left.name, right.name))) {
     if (entry.isSymbolicLink()) {
@@ -336,6 +337,11 @@ export async function createDynamicSkillExpectedTree(options: {
     if (isSkillAuthorOnlyPath(relativePath)) {
       throw new Error(
         `Skill renderer 不能声明作者专用目录中的文件：${relativePath}`,
+      );
+    }
+    if (isOsMetadataFileName(path.posix.basename(relativePath))) {
+      throw new Error(
+        `Skill renderer 不能声明操作系统元数据保留文件名：${relativePath}`,
       );
     }
     if (relativePath === SKILL_OWNER_MARKER) {
@@ -405,7 +411,7 @@ export async function skillDirectoryMatchesExpectedTree(
   const pending = [{ absolutePath: rootDir, relativePath: '' }];
   while (pending.length > 0) {
     const current = pending.pop()!;
-    const entries = await fs.readdir(current.absolutePath, { withFileTypes: true });
+    const entries = await readDirectoryEntries(current.absolutePath);
     for (const entry of entries) {
       const relativePath = current.relativePath
         ? `${current.relativePath}/${entry.name}`

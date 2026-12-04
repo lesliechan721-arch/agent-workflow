@@ -20,6 +20,11 @@ import {
   assertNoDuplicateHookHandlers,
   getAwCapabilityRegistry,
   PLATFORM_TARGETS,
+  isOsMetadataFileName as isCoreOsMetadataFileName,
+  readDirectoryEntries as readCoreDirectoryEntries,
+  readDirectoryEntriesSync as readCoreDirectoryEntriesSync,
+  readDirectoryNames as readCoreDirectoryNames,
+  copyFilterExcludingOsMetadata as coreCopyFilterExcludingOsMetadata,
   resolvePluginConfigObjectProperties,
   selectPluginConfigProfile,
   getStrippedPlatformOnlyProperties,
@@ -60,6 +65,13 @@ import {
   parseStrictSemVer,
   tryParseStrictSemVer,
 } from '@lesliechan721/aw-plugin-core/semver'
+import {
+  copyFilterExcludingOsMetadata,
+  isOsMetadataFileName,
+  readDirectoryEntries,
+  readDirectoryEntriesSync,
+  readDirectoryNames,
+} from '@lesliechan721/aw-plugin-core/fs-entries'
 
 const require = createRequire(import.meta.url)
 
@@ -73,6 +85,19 @@ describe('public package exports', () => {
     expect(compareStrictSemVer('1.2.3+first', '1.2.3+second')).toBe(0)
     expect(tryParseStrictSemVer('01.2.3')).toBeNull()
     expect(() => parseStrictSemVer('latest', 'client.version')).toThrow(StrictSemVerValidationError)
+  })
+  it('shares cross-OS metadata directory helpers through the lightweight fs-entries entry', () => {
+    expect(isOsMetadataFileName).toBe(isCoreOsMetadataFileName)
+    expect(readDirectoryEntries).toBe(readCoreDirectoryEntries)
+    expect(readDirectoryEntriesSync).toBe(readCoreDirectoryEntriesSync)
+    expect(readDirectoryNames).toBe(readCoreDirectoryNames)
+    expect(copyFilterExcludingOsMetadata).toBe(coreCopyFilterExcludingOsMetadata)
+    expect(isOsMetadataFileName('.DS_Store')).toBe(true)
+    expect(isOsMetadataFileName('Thumbs.db')).toBe(true)
+    expect(isOsMetadataFileName('desktop.ini')).toBe(true)
+    expect(isOsMetadataFileName('._SKILL.md')).toBe(true)
+    expect(isOsMetadataFileName('.directory')).toBe(true)
+    expect(isOsMetadataFileName('.runtime-hidden')).toBe(false)
   })
   it('exposes the same complete-collection Hook identity check from both entries', () => {
     expect(assertNoDuplicateHookHandlers).toBe(assertManifestHookHandlers)

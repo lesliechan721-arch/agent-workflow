@@ -6,6 +6,7 @@ import fs from 'fs-extra';
 import { applyPlatformOverride } from './platform-entries.js';
 import { getPluginConfigDependencyKeys, selectPluginConfigProfile } from './plugin-config.js';
 import { NATIVE_PLATFORM_TARGETS, resolveSupportedNativePlatforms, resolveSupportedPlatforms } from './platform-support.js';
+import { isOsMetadataFileName, readDirectoryEntries } from './fs-entries.js';
 import { isSkillAuthorOnlyPath } from './skill-authoring.js';
 import { DEFAULT_NATIVE_TOOL_READER, normalizeNativeToolClosure, type NativeToolClosure } from './native-tools.js';
 import { assertStrictSemVer } from './strict-semver.js';
@@ -516,6 +517,9 @@ export async function validateCommandEntryFiles(resourceRoot: string, entries: r
     });
     let current = resourceRoot;
     const segments = relativePath.split('/');
+    if (isOsMetadataFileName(segments[segments.length - 1]!)) {
+      throw new Error(`Invalid command entry: reserved OS metadata file name is not allowed ("${relativePath}"); rename the file.`);
+    }
     for (const [index, segment] of segments.entries()) {
       current = path.join(current, segment);
       const stat = await fs.lstat(current).catch(() => undefined);
@@ -537,7 +541,7 @@ export async function validateManagedCommandSources(pluginRoot: string, manifest
     }
   }
   const walk = async (directory: string, relative = ''): Promise<void> => {
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(directory)) {
       const relativePath = relative ? `${relative}/${entry.name}` : entry.name;
       if (isProtectedCommandPath(entry.name) || isSkillAuthorOnlyPath(relativePath)) {
         throw new Error(`Invalid command.sourceDir: protected or author-only content "${relativePath}".`);

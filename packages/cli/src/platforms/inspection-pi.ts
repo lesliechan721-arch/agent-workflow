@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Stats } from 'node:fs';
 import path from 'node:path';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import fs from 'fs-extra';
 import { minimatch } from 'minimatch';
 import type { AgentConsumerObservation, DeploymentBinding, DeploymentObservation, Diagnostic, ReadContext, ScopeRef } from './contracts.js';
@@ -421,7 +422,7 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
         undefined, undefined, 'direct');
     }
     const autoRoot = path.join(entry.root, 'extensions');
-    const entries = await fs.readdir(autoRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    const entries = await readDirectoryEntries(autoRoot).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return []; throw error;
     });
     if (entries.length > 256) throw new Error('piDiscoveryLimit');

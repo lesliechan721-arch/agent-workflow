@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
+import { isOsMetadataFileName, readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   getComponentFeatureRequirements,
   isSkillAgentReferenceMarkdown,
@@ -124,7 +125,7 @@ async function regularPath(root: string, relative: string, directory?: boolean):
 async function directoryDigest(root: string): Promise<string> {
   const entries: Array<[string, string, number]> = [];
   async function visit(directory: string, parent: string): Promise<void> {
-    for (const entry of (await fs.readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of (await readDirectoryEntries(directory)).sort((a, b) => a.name.localeCompare(b.name))) {
       const relative = parent ? `${parent}/${entry.name}` : entry.name;
       relativePath(relative, 'resource');
       const location = path.join(directory, entry.name);
@@ -199,7 +200,7 @@ export async function verifyPlatformComponentResources(options: {
       for (const [file, resource] of Object.entries(component.content.files)) {
         const outputPath = relativePath(file, 'output');
         const staticReceipt = outputPath === 'aw-plugin-requirements.json' && options.expected.sources[component.id] === 'static';
-        if ((!staticReceipt && RESERVED_FILES.has(outputPath)) || outputPath.split('/').some((part) => ['.agents-plugin', '.codex-plugin', '.claude-plugin'].includes(part))) {
+        if ((!staticReceipt && RESERVED_FILES.has(outputPath)) || isOsMetadataFileName(path.posix.basename(outputPath)) || outputPath.split('/').some((part) => ['.agents-plugin', '.codex-plugin', '.claude-plugin'].includes(part))) {
           throw new Error(`componentResourceReserved: "${file}" is reserved for AW.`);
         }
         let bytes: Buffer;
@@ -320,7 +321,7 @@ async function collectBundleResources(options: {
   const filePaths: string[] = [];
   const textFiles: Record<string, string> = Object.create(null);
   async function visit(directory: string, prefix: string): Promise<void> {
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(directory)) {
       if (['.git', 'node_modules'].includes(entry.name)) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const location = await regularPath(root, relative);

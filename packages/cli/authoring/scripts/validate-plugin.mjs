@@ -30,6 +30,7 @@ import {
   isAuthorOnlySkillDirectory,
   SOURCE_PLUGIN_MANIFEST_CONTRACT_VERSION,
 } from '@lesliechan721/aw-plugin-core/manifest';
+import { isIgnoredOsMetadataStat, isOsMetadataFileName, readDirectoryEntriesSync } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { readCatalogWorkspace } from '@lesliechan721/aw-plugin-core';
 
 import { checkPluginVersions } from './lib/plugin-version-check.mjs';
@@ -556,7 +557,7 @@ async function validatePluginEvalManifest(pluginDir, pluginManifest) {
     );
   }
   const sourceSkills = path.join(pluginDir, 'skills');
-  const skillRoots = fs.existsSync(sourceSkills) ? fs.readdirSync(sourceSkills, { withFileTypes: true })
+  const skillRoots = fs.existsSync(sourceSkills) ? readDirectoryEntriesSync(sourceSkills)
     .filter((entry) => entry.isDirectory()).map((entry) => ({ skill: entry.name, root: path.join(sourceSkills, entry.name) })) : [];
   const seenSkills = new Set();
   let manifestTools = null;
@@ -984,7 +985,7 @@ function validateDeclaredNativeAssets(pluginDir, manifest) {
     if (!fs.existsSync(fullPath) || manifest[field]) continue;
     if (field === 'skills') {
       const sources = (manifest.artifacts?.sourceDirs ?? []).map(normalizeRelativePath);
-      const entries = fs.readdirSync(fullPath, { withFileTypes: true });
+      const entries = readDirectoryEntriesSync(fullPath);
       if (entries.length && entries.every((entry) => entry.isDirectory() && sources.some((source) =>
         source === 'skills' || source === `skills/${entry.name}`))) continue;
     }
@@ -996,7 +997,7 @@ async function collectDeclaredSkillNames(pluginDir, manifest) {
   const root = manifest.skills && path.join(pluginDir, manifest.skills);
   const names = [];
   if (root && fs.existsSync(root)) {
-    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    for (const entry of readDirectoryEntriesSync(root)) {
       if (entry.isDirectory() && !await isAuthorOnlySkillDirectory(path.join(root, entry.name))) names.push(entry.name);
     }
   }
@@ -1276,7 +1277,7 @@ function listFilesRecursive(rootDir) {
   const output = [];
   if (!fs.existsSync(rootDir)) return output;
   const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of readDirectoryEntriesSync(dir)) {
       const absolutePath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(absolutePath);
@@ -1362,7 +1363,7 @@ function collectArtifactSourceFiles(rootDir, fieldName, files, transform = (_rel
   if (!rootStats?.isDirectory() || rootStats.isSymbolicLink()) return;
 
   const visit = (currentDir, parentPath) => {
-    const entries = fs.readdirSync(currentDir, { withFileTypes: true })
+    const entries = readDirectoryEntriesSync(currentDir)
       .sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
       const relativePath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
@@ -1562,7 +1563,7 @@ async function prepareSourceComponentFixture(root, pluginDir, manifest, runtimeI
     }
     const sourceRoot = manifest.skills && path.join(pluginDir, manifest.skills);
     if (!sourceRoot || !fs.existsSync(sourceRoot)) continue;
-    for (const entry of fs.readdirSync(sourceRoot, { withFileTypes: true })) {
+    for (const entry of readDirectoryEntriesSync(sourceRoot)) {
       if (!entry.isDirectory() || await isAuthorOnlySkillDirectory(path.join(sourceRoot, entry.name))) continue;
       const files = new Map();
       collectArtifactSourceFiles(path.join(sourceRoot, entry.name), `static Skill ${entry.name}`, files,
@@ -1584,7 +1585,7 @@ async function prepareSourceComponentFixture(root, pluginDir, manifest, runtimeI
   for (const platform of resolveSupportedPlatforms(manifest)) {
     const skillsRoot = path.join(root, platform, 'skills');
     if (!fs.existsSync(skillsRoot)) continue;
-    for (const entry of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
+    for (const entry of readDirectoryEntriesSync(skillsRoot)) {
       if (!entry.isDirectory()) continue;
       const generated = (manifest.buildConfig?.generatedSkillRuntimeFiles ?? [])
         .filter((file) => file.skill === entry.name && (!file.platforms?.length || file.platforms.includes(platform)))
@@ -1605,12 +1606,19 @@ async function validateAuthorComponentFixtures(pluginDir, sourceManifest, runtim
   let commandPackage;
   try {
     const root = path.join(tempRoot, 'plugin');
+    const keepAuthorFixtureSource = (source) => {
+      const name = path.basename(source);
+      if (!isOsMetadataFileName(name)) return true;
+      const stats = fs.lstatSync(source, { throwIfNoEntry: false });
+      return !stats || !isIgnoredOsMetadataStat(name, stats);
+    };
     if (builtBundle) {
       // Preserve the renderer's shipped dependencies without exposing the publication snapshot to writes.
-      fs.cpSync(builtBundle, root, { recursive: true });
+      fs.cpSync(builtBundle, root, { recursive: true, filter: keepAuthorFixtureSource });
     } else {
       fs.cpSync(pluginDir, root, {
-        recursive: true, filter: (source) => !['.git', 'node_modules'].includes(path.basename(source)),
+        recursive: true,
+        filter: (source) => !['.git', 'node_modules'].includes(path.basename(source)) && keepAuthorFixtureSource(source),
       });
     }
     const fixture = builtBundle
@@ -1925,8 +1933,7 @@ async function validateSkills(pluginDir, manifest, options, skillValidationTools
   const skillsDir = path.join(pluginDir, manifest.skills);
   if (!fs.existsSync(skillsDir)) return;
 
-  const skillDirs = fs
-    .readdirSync(skillsDir, { withFileTypes: true })
+  const skillDirs = readDirectoryEntriesSync(skillsDir)
     .filter((d) => d.isDirectory());
 
   if (skillDirs.length === 0) {

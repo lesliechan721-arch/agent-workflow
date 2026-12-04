@@ -1,3 +1,4 @@
+import { readDirectoryEntries, readDirectoryNames } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { resolveBundlePlatformRoot, type PlatformTarget } from '@lesliechan721/aw-plugin-core/manifest';
 import path from 'node:path';
 
@@ -935,7 +936,7 @@ export async function validateRuntimeSkillClosure(
   }
   const pending = ['SKILL.md'];
   const visited = new Set<string>();
-  const rootEntries = new Set(await fs.readdir(skillRoot));
+  const rootEntries = new Set(await readDirectoryNames(skillRoot));
   for (const target of options.declaredGeneratedFiles ?? []) {
     rootEntries.add(target.split('/')[0]!);
   }
@@ -1013,7 +1014,7 @@ export async function validateRuntimeSkillClosuresRoot(skillsRoot: string): Prom
   if (!rootStats?.isDirectory() || rootStats.isSymbolicLink()) {
     throw new Error('Invalid runtime Skill closure: skills root must be a regular directory.');
   }
-  const entries = await fs.readdir(skillsRoot, { withFileTypes: true });
+  const entries = await readDirectoryEntries(skillsRoot);
   for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
     if (entry.isSymbolicLink()) {
       throw new Error(`Invalid runtime Skill closure: skill ${JSON.stringify(entry.name)} root contains a symbolic link.`);

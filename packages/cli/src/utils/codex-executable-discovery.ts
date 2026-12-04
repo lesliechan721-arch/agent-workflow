@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
 
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import { tryParseStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import { NativeCliError, type CodexManager, type NativeCliRunner } from './native-cli.js';
 import { readEnvironmentValue, resolveUserHome } from './state-paths.js';
@@ -405,7 +406,7 @@ async function discoverWindowsApps(
       while (pending.length > 0) {
         options.signal?.throwIfAborted();
         const { directory, depth } = pending.pop()!;
-        const entries = (await fs.readdir(directory, { withFileTypes: true }))
+        const entries = (await readDirectoryEntries(directory))
           .sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
         for (const entry of entries) {
           if (++inspected > MAX_WINDOWS_SEARCH_ENTRIES) {

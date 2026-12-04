@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import {
   assertCatalogSourceInventoryComplete,
@@ -47,7 +48,7 @@ async function cleanupPriorQuarantines(options: {
   sourceIdentity: string;
   marketplaceName?: string;
 }): Promise<void> {
-  for (const entry of await fs.readdir(options.quarantineRoot, { withFileTypes: true })) {
+  for (const entry of await readDirectoryEntries(options.quarantineRoot)) {
     if (entry.name === QUARANTINE_MARKER || !entry.isDirectory() || entry.isSymbolicLink()) continue;
     const container = path.join(options.quarantineRoot, entry.name);
     if (!await ensureOwnedQuarantineDirectory(container)) continue;

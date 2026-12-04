@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import fs from 'fs-extra';
+import { copyFilterExcludingOsMetadata } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   CatalogSourceId,
@@ -252,6 +253,7 @@ async function materializeCallbackGeneration(
       await fs.copy(item.resolution.rootDir, rootDir, {
         dereference: false,
         preserveTimestamps: true,
+        filter: copyFilterExcludingOsMetadata,
       });
       const validation = await validateCatalogSnapshotTransport(rootDir);
       if (

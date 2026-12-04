@@ -2,6 +2,8 @@ import path from 'node:path';
 
 import fs from 'fs-extra';
 
+import { isOsMetadataFileName, readDirectoryEntries } from './fs-entries.js';
+
 const FORBIDDEN_EXPORT_ROOTS = new Set([
   '.release', '.tmp', 'build', 'dist', 'evals', 'node_modules', 'reports', 'skills', 'tmp',
 ]);
@@ -19,7 +21,7 @@ export async function assertPluginInputTree(rootDir: string): Promise<string> {
   }
   const rootRealPath = await fs.realpath(rootPath);
   const walk = async (directory: string, relativeRoot = ''): Promise<void> => {
-    for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(directory)) {
       const relativePath = relativeRoot
         ? path.posix.join(relativeRoot, entry.name)
         : entry.name;
@@ -57,6 +59,9 @@ export async function resolveCanonicalRuntimeSourceIdentity(
   }
   const rootRealPath = await fs.realpath(rootPath);
   const segments = relativePath.replace(/^\.\//u, '').split('/');
+  if (isOsMetadataFileName(segments[segments.length - 1]!)) {
+    throw new Error(`Invalid ${fieldName}: reserved OS metadata file name is not allowed ("${relativePath}"); rename the file.`);
+  }
   let current = rootRealPath;
   for (const [index, segment] of segments.entries()) {
     current = path.join(current, segment);

@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import YAML from 'yaml';
 
+import { isOsMetadataFileName, readDirectoryEntries } from './fs-entries.js';
 import { isSkillAuthorOnlyPath } from './skill-authoring.js';
 import { validateSkillFrontmatterCapabilities, type SkillFrontmatterProfile } from './skill-frontmatter-capabilities.js';
 
@@ -46,7 +47,7 @@ function parseFrontmatter(rawContent: string): Record<string, unknown> {
 async function collectFiles(rootDir: string): Promise<Record<string, Buffer>> {
   const files: Record<string, Buffer> = {};
   const visit = async (currentDir: string, parentPath: string): Promise<void> => {
-    const entries = await fs.readdir(currentDir, { withFileTypes: true });
+    const entries = await readDirectoryEntries(currentDir);
     for (const entry of entries.sort((left, right) => comparePaths(left.name, right.name))) {
       const relativePath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
       if (isSkillAuthorOnlyPath(relativePath)) continue;
@@ -98,7 +99,9 @@ export function validateCapturedPortableSkillDirectory(
   }
   const files: Record<string, Buffer> = {};
   for (const { relativePath, bytes } of captured.files) {
-    if (!isSkillAuthorOnlyPath(relativePath)) files[relativePath] = bytes;
+    if (!isSkillAuthorOnlyPath(relativePath) && !isOsMetadataFileName(path.posix.basename(relativePath))) {
+      files[relativePath] = bytes;
+    }
   }
   return validatePortableSkillFiles(skillKey, files, options);
 }
@@ -140,7 +143,7 @@ export async function validatePortableSkillDirectoriesRoot(
   if (!rootStats || rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
     throw new Error(`Skills 根路径必须是真实目录：${rootDir}`);
   }
-  const entries = await fs.readdir(rootDir, { withFileTypes: true });
+  const entries = await readDirectoryEntries(rootDir);
   const trees: PortableSkillTree[] = [];
   for (const entry of entries.sort((left, right) => comparePaths(left.name, right.name))) {
     if (entry.isSymbolicLink() || !entry.isDirectory()) {

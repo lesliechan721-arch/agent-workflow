@@ -12,8 +12,10 @@ const names = [
 ]
 const canonicalRoot = new URL('../schemas/', import.meta.url)
 const outputRoot = new URL('../dist/schemas/', import.meta.url)
+const osMetadataSource = new URL('../../plugin-core/schemas/os-metadata-files.json', import.meta.url)
 
 await mkdir(outputRoot, { recursive: true })
+await copyFile(osMetadataSource, new URL('os-metadata-files.json', outputRoot))
 const digests = {}
 for (const name of names) {
   const fileName = `${name}.schema.json`

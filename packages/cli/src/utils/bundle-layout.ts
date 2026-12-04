@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 import type {
   MarketplaceManifest,
@@ -185,17 +186,36 @@ async function validatePlatformManifest(
 }
 
 async function listSkillDirectories(rootDir: string): Promise<string[]> {
-  const entries = await fs.readdir(rootDir, { withFileTypes: true });
-  const symbolicLink = entries.find((entry) => entry.isSymbolicLink());
-  if (symbolicLink) {
-    throw new Error(
-      `Invalid skills root: symbolic links are not supported: "${symbolicLink.name}".`,
-    );
+  const entries = await readDirectoryEntries(rootDir);
+  const directories: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) {
+      throw new Error(
+        `Invalid skills root: symbolic links are not supported: "${entry.name}".`,
+      );
+    }
+    if (entry.isDirectory()) {
+      directories.push(entry.name);
+      continue;
+    }
+    if (entry.isFile()) continue;
+    const stats = await fs.lstat(path.join(rootDir, entry.name));
+    if (stats.isSymbolicLink()) {
+      throw new Error(
+        `Invalid skills root: symbolic links are not supported: "${entry.name}".`,
+      );
+    }
+    if (stats.isDirectory()) {
+      directories.push(entry.name);
+      continue;
+    }
+    if (!stats.isFile()) {
+      throw new Error(
+        `Invalid skills root: unsupported entry type: "${entry.name}".`,
+      );
+    }
   }
-  return entries
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort();
+  return directories.sort();
 }
 
 async function resolveSkillsCollectionRoot(
@@ -289,7 +309,7 @@ async function validateCodexSkillsTree(
 }
 
 async function listFilesRecursively(rootDir: string): Promise<string[]> {
-  const entries = await fs.readdir(rootDir, { withFileTypes: true }).catch(() => []);
+  const entries = await readDirectoryEntries(rootDir).catch(() => []);
   const files: string[] = [];
 
   for (const entry of entries) {
@@ -391,7 +411,7 @@ async function validateAwRuntimeLayout(
     const resolvedRoot = await resolveSkillsCollectionRoot(pluginRoot, relativeRoot, `${platform}/skills`, expectedPrefix);
     if (validatedPortableSkillRoots.has(resolvedRoot)) continue;
     validatedPortableSkillRoots.add(resolvedRoot);
-    for (const entry of await fs.readdir(resolvedRoot, { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(resolvedRoot)) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error(`Invalid ${platform}/skills: direct children must be regular Skill directories (${entry.name}).`);
       const skillRoot = path.join(resolvedRoot, entry.name);
       await validatePortableSkillDirectory(skillRoot, { frontmatterProfile: 'claude-current' });
@@ -551,7 +571,7 @@ async function readMarketplaceManifestFromBundle(
 
 async function listBundledPluginNames(rootDir: string): Promise<string[]> {
   const pluginsRoot = path.join(rootDir, 'plugins');
-  const entries = await fs.readdir(pluginsRoot, { withFileTypes: true });
+  const entries = await readDirectoryEntries(pluginsRoot);
   return entries
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)

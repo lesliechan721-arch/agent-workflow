@@ -394,9 +394,10 @@ async function collectPreparation(rawOptions: PortableRecoveryOptions, allowMate
         const identity: PortableOwnerIdentity = { pluginId: candidate.providerPluginId,
           logicalIdentity: base.logicalIdentity, platform: agent, scope: options.scope, skill: candidate.name };
         const configDigest = candidate.configDigest ?? materialized.binding.profile.inputDigest;
+        const expectedDigest = materialized.logicalSkillDigest(candidate.name);
         const observed = await observePortableSkill({ reads, destinationRoot: layout.targetRoot(agent),
-          skill: candidate.name, identity, expectedDigest: candidate.filesDigest, configDigest, deployment: footprints.get(candidate.providerPluginId) });
-        base.targets.push({ ...fromObservation(observed, agent, candidate.providerPluginId, candidate.filesDigest),
+          skill: candidate.name, identity, expectedDigest, configDigest, deployment: footprints.get(candidate.providerPluginId) });
+        base.targets.push({ ...fromObservation(observed, agent, candidate.providerPluginId, expectedDigest),
           ...(invocationWarnings.has(candidate.name) ? { invocationWarning: invocationWarnings.get(candidate.name) } : {}),
           deployment: footprints.get(candidate.providerPluginId),
           componentId: skillIds.get(`${candidate.providerPluginId}/${candidate.name}`),

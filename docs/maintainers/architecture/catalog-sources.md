@@ -233,7 +233,7 @@ Store Item 状态与保留期限：
    - 严格命名的 `.staging-*` 与 `.replacement-*` 在超过 24 小时后可回收。
    - 严格命名的 `.quarantine-*` 目录：除超过 24 小时外，必须能够从自身 metadata 确定其 canonical key，且对应正式 entry 必须存在并通过完整验证，方准许删除。
 5. **残留与未知节点绝对保留**：
-   任何符号链接（symlink）、unsafe 节点、未识别节点、严格布局规范之外的文件、读取失败或校验失败项，一律 fail closed 保留。
+   任何符号链接（symlink）、unsafe 节点、未识别节点、严格布局规范之外的文件、读取失败或校验失败项，一律 fail closed 保留。外层 `catalog-store/` 与 `<logicalIdentity>/` 目录扫描忽略非符号链接的跨 OS 元数据普通文件（既不误报为 foreign，也不在 prune 中删除），而同名符号链接、目录以及删除前物理树安全核验（`inspectTree`）仍按 fail closed 规则处理。
 6. **可回收字节核算**：
    可回收 bytes 仅累计安全的普通文件；inspection 不完整时计算为 `unknown`，严禁当零处理。
 

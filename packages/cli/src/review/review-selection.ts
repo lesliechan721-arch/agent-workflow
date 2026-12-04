@@ -12,6 +12,7 @@ import {
   type PluginMeta,
   type Scope,
 } from '@lesliechan721/aw-plugin-core'
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import {
@@ -61,7 +62,7 @@ async function directSkillDirectories(
   collection: string,
 ): Promise<Array<{ name: string; path: string }>> {
   const root = path.join(plugin.rootDir, stripDotSlash(collection))
-  const entries = await fs.readdir(root, { withFileTypes: true })
+  const entries = await readDirectoryEntries(root)
   const skills: Array<{ name: string; path: string }> = []
   for (const entry of entries.sort((left, right) => compareText(left.name, right.name))) {
     const candidate = path.join(root, entry.name)

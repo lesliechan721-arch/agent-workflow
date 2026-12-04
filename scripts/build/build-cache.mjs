@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
+import { copyFilterExcludingOsMetadata, isOsMetadataFileName } from './os-metadata.mjs';
+
 const STAMP_SCHEMA_VERSION = 10;
 const DEFAULT_LOCK_TIMEOUT_MS = 20 * 60 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 100;
@@ -146,7 +148,7 @@ async function computeSymlinkReferentDigest(
     relativePath,
     entries,
     exclude,
-    { absolutePath: referentPath, ancestorRealPaths },
+    { absolutePath: referentPath, ancestorRealPaths, isSymlinkReferent: true },
   );
   return digestEntries(entries);
 }
@@ -211,6 +213,7 @@ async function collectEntries(
     return;
   }
   if (stats.isFile()) {
+    if (!traversal.isSymlinkReferent && isOsMetadataFileName(path.basename(relativePath))) return;
     entries.push({
       absolutePath,
       kind: 'file',
@@ -1221,27 +1224,27 @@ async function createSnapshotUnderLock(repoRoot, settings) {
     await copyPath(
       path.join(repoRoot, 'packages', 'agent-skill-eval', 'dist'),
       path.join(evalPackageRoot, 'dist'),
-      { recursive: true, verbatimSymlinks: true },
+      { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
     );
     await copyPath(
       path.join(repoRoot, 'packages', 'plugin-core', 'dist'),
       path.join(corePackageRoot, 'dist'),
-      { recursive: true, verbatimSymlinks: true },
+      { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
     );
     await copyPath(
       path.join(repoRoot, 'packages', 'plugin-core', 'schemas'),
       path.join(corePackageRoot, 'schemas'),
-      { recursive: true, verbatimSymlinks: true },
+      { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
     );
     await copyPath(
       path.join(repoRoot, 'packages', 'cli', 'dist'),
       path.join(cliPackageRoot, 'dist'),
-      { recursive: true, verbatimSymlinks: true },
+      { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
     );
     await copyPath(
       path.join(repoRoot, 'packages', 'cli', 'plugins-dist'),
       path.join(cliPackageRoot, 'plugins-dist'),
-      { recursive: true, verbatimSymlinks: true },
+      { recursive: true, verbatimSymlinks: true, filter: copyFilterExcludingOsMetadata },
     );
     await createDependencyLink(
       canonicalNodeModules,

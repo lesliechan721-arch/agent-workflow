@@ -78,6 +78,7 @@ aw dev catalog validate "$workspace/.aw/catalog" --json
 ### 2.3 确定性摘要与跨平台可执行文件清单
 
 - **插件条目摘要绑定**：插件条目的 artifact/content digest 严格绑定相对路径、节点类型、canonical Git 执行模式与文件内容。
+- **跨平台 OS 元数据文件排除**：Catalog 快照校验、文件列表、artifact/snapshot digest 与发布暂存统一忽略跨 OS 元数据普通文件（`.DS_Store`、`._*`、`Icon\r`、`Thumbs.db`、`ehthumbs.db`、`ehthumbs_vista.db`、`desktop.ini`、`.directory`），并在构建、拷贝与 Git 发布时同步剥离；同名的符号链接、目录与特殊节点不忽略，仍按严格校验拒绝。
 - **跨平台可执行清单（`aw-executable-files.json`）**：
   包含可执行文件的插件 bundle 会生成 `.agents-plugin/aw-executable-files.json`，供 Windows 在 Unix 执行位丢失后验证同一 Catalog 摘要。该清单按 codepoint 排序无重复记录相对路径，受摘要保护，不手工维护。旧 Catalog 缺少清单且在 Windows 校验失败时，使用更新后的 CLI build 并发布新 Catalog 版本。
 

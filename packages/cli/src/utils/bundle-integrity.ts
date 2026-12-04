@@ -4,6 +4,7 @@ import { constants as fsConstants } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 
 export async function calculateFileDigest(filePath: string): Promise<string> {
   const hash = crypto.createHash('sha256');
@@ -22,7 +23,7 @@ interface BundleEntry {
 
 async function* walkBundleEntries(rootDir: string, relativeDir = ''): AsyncGenerator<BundleEntry> {
   const absoluteDir = relativeDir ? path.join(rootDir, relativeDir) : rootDir;
-  const entries = await fs.readdir(absoluteDir, { withFileTypes: true });
+  const entries = await readDirectoryEntries(absoluteDir);
   entries.sort((left, right) => left.name.localeCompare(right.name));
 
   // Prefetch sibling metadata without interleaving their DFS output.

@@ -6,6 +6,7 @@ import * as nodeFs from 'node:fs/promises';
 import path from 'node:path';
 
 import fs from 'fs-extra';
+import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
   canonicalizePluginConfigValueForSchema,
   canonicalizePluginConfigValues,
@@ -905,7 +906,7 @@ async function listConfigStoreDirectoryPluginNames(storeRoot: string): Promise<s
     return [];
   }
 
-  const entries = await fs.readdir(storeRoot, { withFileTypes: true });
+  const entries = await readDirectoryEntries(storeRoot);
   const pluginNames: string[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) {
@@ -971,7 +972,7 @@ export async function listNamespacedPluginConfigStoreIdentities(options: {
   );
   if (!await inspectConfigInventoryStoreRoot(boundaryRoot, storeRoot)) return [];
   const output: NamespacedPluginConfigStoreIdentity[] = [];
-  for (const sourceEntry of await fs.readdir(storeRoot, { withFileTypes: true })) {
+  for (const sourceEntry of await readDirectoryEntries(storeRoot)) {
     if (!sourceEntry.isDirectory() || sourceEntry.isSymbolicLink()) continue;
     let sourceId: string;
     try {
@@ -983,7 +984,7 @@ export async function listNamespacedPluginConfigStoreIdentities(options: {
     let pluginEntries: fs.Dirent[];
     try {
       await assertNoConfigSymlink(boundaryRoot, sourceRoot);
-      pluginEntries = await fs.readdir(sourceRoot, { withFileTypes: true });
+      pluginEntries = await readDirectoryEntries(sourceRoot);
     } catch {
       continue;
     }
@@ -1026,7 +1027,7 @@ export async function listNamespacedPluginConfigStores(options: {
   );
   const output: NamespacedPluginConfigStoreInventoryEntry[] = [];
   if (!await inspectConfigInventoryStoreRoot(boundaryRoot, storeRoot)) return output;
-  for (const sourceEntry of await fs.readdir(storeRoot, { withFileTypes: true })) {
+  for (const sourceEntry of await readDirectoryEntries(storeRoot)) {
     if (!sourceEntry.isDirectory()) {
       throw new PluginConfigStoreInventoryError(sourceEntry.isSymbolicLink()
         ? `Config path cannot contain a symbolic link: ${path.join(storeRoot, sourceEntry.name)}`
@@ -1034,7 +1035,7 @@ export async function listNamespacedPluginConfigStores(options: {
     }
     const sourceId = assertSafePluginConfigSegment(sourceEntry.name);
     const sourceRoot = path.join(storeRoot, sourceId);
-    for (const pluginEntry of await fs.readdir(sourceRoot, { withFileTypes: true })) {
+    for (const pluginEntry of await readDirectoryEntries(sourceRoot)) {
       if (!pluginEntry.isDirectory()) {
         throw new PluginConfigStoreInventoryError(pluginEntry.isSymbolicLink()
           ? `Config path cannot contain a symbolic link: ${path.join(sourceRoot, pluginEntry.name)}`

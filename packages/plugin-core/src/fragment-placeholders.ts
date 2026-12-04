@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import YAML from 'yaml';
 
+import { readDirectoryEntries } from './fs-entries.js';
 import { isAuthorOnlySkillDirectory, isSkillAuthorOnlyPath } from './skill-authoring.js';
 import type { NormalizedPluginManifest, PluginManifestSource } from './types.js';
 
@@ -135,7 +136,7 @@ export async function scanSkillCollectionFragmentReferences(
   }
 
   async function visit(skillRoot: string, relative: string): Promise<void> {
-    for (const entry of await fs.readdir(path.join(skillRoot, relative), { withFileTypes: true })) {
+    for (const entry of await readDirectoryEntries(path.join(skillRoot, relative))) {
       const file = path.posix.join(relative, entry.name);
       if (isSkillAuthorOnlyPath(file)) continue;
       if (entry.isDirectory()) await visit(skillRoot, file);
@@ -152,7 +153,7 @@ export async function scanSkillCollectionFragmentReferences(
     }
   }
 
-  for (const skill of await fs.readdir(skillsRoot, { withFileTypes: true })) {
+  for (const skill of await readDirectoryEntries(skillsRoot)) {
     if (!skill.isDirectory()) {
       if (skill.isFile()) continue;
       throw new Error(`Invalid Skills collection: expected ordinary entries at ${skill.name}`);
