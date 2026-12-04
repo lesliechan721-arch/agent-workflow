@@ -277,7 +277,14 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
         assert.deepEqual(instructionGaps, [], `${id}: native instruction cannot be unmet`);
         // Generic deliberately omits its trigger. Other platforms publish it through the native package or supplement.
         if (ctx.platform !== 'generic') {
-          const text = await fs.readFile(path.join(catalog, entry.source, 'shared/trigger-instruction.md'), 'utf8');
+          const manifestText = await fs.readFile(path.join(catalog, entry.source, manifestFile), 'utf8').catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+            return null;
+          });
+          const inlineInstruction = manifestText
+            ? JSON.parse(manifestText).extensions?.instructions?.find(item => item.name === trigger)?.content
+            : undefined;
+          const text = inlineInstruction ?? await fs.readFile(path.join(catalog, entry.source, 'shared/trigger-instruction.md'), 'utf8');
           skills.push(await readInstalled(ctx, nativePath(ctx, { id }, 'instruction', packageRoot, trigger), text.trim().split(/\r?\n/u)[0]));
         }
       }
