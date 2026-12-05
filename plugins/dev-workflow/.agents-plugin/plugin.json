@@ -1,8 +1,8 @@
 {
   "schemaVersion": 4,
   "name": "dev-workflow",
-  "version": "0.3.0",
-  "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台统一候选池与按需定向自省路由。",
+  "version": "0.4.0",
+  "description": "统一开发工作流与工程验证插件：整合开发设计、切片多代理实现、故障定位、重构简化、性能优化、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台审查候选池。",
   "platforms": [
     "codex",
     "claude",
@@ -14,12 +14,14 @@
     "grok",
     "generic"
   ],
+  "skills": "./skills",
   "marketplace": {
     "category": "workflow",
     "tags": [
       "development",
       "workflow",
       "design",
+      "implementation",
       "debugging",
       "review",
       "verification",
@@ -34,85 +36,197 @@
   },
   "interface": {
     "displayName": "Dev Workflow",
-    "shortDescription": "统一开发工作流、核心工程能力、真实验证与跨平台统一候选池路由。",
+    "shortDescription": "统一开发工作流、设计/实现双入口、真实验证与跨平台审查候选池路由。",
     "capabilities": [
       "Skills"
     ]
   },
   "scripts": {
-    "artifacts": {
-      "render": {
-        "runner": "node",
-        "path": "./scripts/render-artifacts.mjs"
-      }
-    },
     "tests": {
       "node": [
         "./scripts/dev-workflow-artifacts.test.mjs"
       ]
     }
   },
+  "buildConfig": {
+    "fileRules": {
+      "generic": {
+        "include": [],
+        "exclude": [
+          "skills/*/agents/**"
+        ]
+      }
+    },
+    "skillIncludes": {
+      "core-rules": {
+        "source": "./shared/core-rules.md"
+      },
+      "principles-design": {
+        "source": "./shared/principles-design.md"
+      },
+      "principles-execution": {
+        "source": "./shared/principles-execution.md"
+      },
+      "design-playbook": {
+        "source": "./shared/design/playbooks/design.md",
+        "stripLeadingHeading": true
+      },
+      "implement-playbook": {
+        "source": "./shared/implement/playbooks/implement.md",
+        "stripLeadingHeading": true
+      }
+    },
+    "skillRuntimeFiles": [
+      {
+        "skill": "dev-workflow",
+        "target": "principles",
+        "sourceDir": "./shared/principles/design"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "principles",
+        "sourceDir": "./shared/principles/execution"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "references/workspace.md",
+        "source": "./shared/references/workspace.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "references/recovery.md",
+        "source": "./shared/references/recovery.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "references/parallel-worktree.md",
+        "source": "./shared/implement/references/parallel-worktree.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "scripts/decision-log.mjs",
+        "source": "./shared/scripts/decision-log.mjs"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "playbooks/design.md",
+        "source": "./shared/design/playbooks/design.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "playbooks/implement.md",
+        "source": "./shared/implement/playbooks/implement.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "assets/spec-template.md",
+        "source": "./shared/design/assets/spec-template.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "assets/plan-template.md",
+        "source": "./shared/implement/assets/plan-template.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "assets/task-template.md",
+        "source": "./shared/implement/assets/task-template.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "assets/resume-template.md",
+        "source": "./shared/implement/assets/resume-template.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "assets/implementation-task-template.md",
+        "source": "./shared/implement/assets/implementation-task-template.md"
+      },
+      {
+        "skill": "dev-design",
+        "target": "principles",
+        "sourceDir": "./shared/principles/design"
+      },
+      {
+        "skill": "dev-design",
+        "target": "references/workspace.md",
+        "source": "./shared/design/references/workspace.md"
+      },
+      {
+        "skill": "dev-design",
+        "target": "references/recovery.md",
+        "source": "./shared/design/references/recovery.md"
+      },
+      {
+        "skill": "dev-design",
+        "target": "assets/spec-template.md",
+        "source": "./shared/design/assets/spec-template.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "principles",
+        "sourceDir": "./shared/principles/design"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "principles",
+        "sourceDir": "./shared/principles/execution"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "references/workspace.md",
+        "source": "./shared/references/workspace.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "references/recovery.md",
+        "source": "./shared/references/recovery.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "references/parallel-worktree.md",
+        "source": "./shared/implement/references/parallel-worktree.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "scripts/decision-log.mjs",
+        "source": "./shared/scripts/decision-log.mjs"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "assets/plan-template.md",
+        "source": "./shared/implement/assets/plan-template.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "assets/task-template.md",
+        "source": "./shared/implement/assets/task-template.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "assets/resume-template.md",
+        "source": "./shared/implement/assets/resume-template.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "assets/implementation-task-template.md",
+        "source": "./shared/implement/assets/implementation-task-template.md"
+      },
+      {
+        "skill": "dev-verify",
+        "target": "references/formal-check.md",
+        "source": "./shared/formal-check.md"
+      },
+      {
+        "skill": "dev-verify-author",
+        "target": "references/formal-check.md",
+        "source": "./shared/formal-check.md"
+      }
+    ]
+  },
   "config": {
     "schemaVersion": 5,
     "fields": {
-      "arenaPool": {
-        "type": "object",
-        "title": "Arena 竞争候选池",
-        "description": "可选。dev-arena Phase B 的候选成员池；留空按 agent-subagent 允许范围经自省组建 2–3 席优先异构候选（偏向 strong）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
-        "properties": {
-          "scope": {
-            "$ref": "agent-subagent#/config/definitions/poolScope"
-          },
-          "candidates": {
-            "type": "array",
-            "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配并尽量组合不同模型家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
-            "required": true,
-            "items": {
-              "$ref": "agent-subagent#/config/definitions/candidateEntry",
-              "suggestions": {
-                "hint": "strong",
-                "title": "选择推荐竞争候选组合",
-                "description": "优先推荐强推理、架构设计与算法实现主力组合，或留空交由调度期自省。"
-              }
-            },
-            "validation": {
-              "minItems": 1,
-              "maxItems": 16
-            }
-          }
-        },
-        "additionalProperties": false
-      },
-      "arenaJudgePool": {
-        "type": "object",
-        "title": "Arena 独立裁判候选池",
-        "description": "可选。dev-arena Phase C 独立只读裁判候选池；留空经自省选 1 席深度推理裁判（偏向 frontier）并优先避开 Phase B 参赛家族；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
-        "properties": {
-          "scope": {
-            "$ref": "agent-subagent#/config/definitions/poolScopeStrict"
-          },
-          "candidates": {
-            "type": "array",
-            "title": "候选列表",
-            "description": "优先按 tiers 与适用条件匹配并避开 Phase B 参赛家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
-            "required": true,
-            "items": {
-              "$ref": "agent-subagent#/config/definitions/candidateEntry",
-              "suggestions": {
-                "hint": "frontier",
-                "title": "选择推荐独立裁判组合",
-                "description": "优先推荐最高深度推理与审辩能力组合，或留空交由调度期自省。"
-              }
-            },
-            "validation": {
-              "minItems": 1,
-              "maxItems": 8
-            }
-          }
-        },
-        "additionalProperties": false
-      },
       "reviewPool": {
         "type": "object",
         "title": "Review 审查与对抗候选池",
@@ -147,10 +261,8 @@
       "groups": [
         {
           "id": "panels",
-          "title": "异构竞赛与审查候选池",
+          "title": "审查与对抗候选池",
           "fields": [
-            "arenaPool",
-            "arenaJudgePool",
             "reviewPool"
           ]
         }
@@ -164,22 +276,6 @@
         }
       },
       "fieldViews": {
-        "arenaPool": {
-          "summary": "poolSummary",
-          "propertyViews": {
-            "candidates": {
-              "itemSummary": "candidateSummary"
-            }
-          }
-        },
-        "arenaJudgePool": {
-          "summary": "poolSummary",
-          "propertyViews": {
-            "candidates": {
-              "itemSummary": "candidateSummary"
-            }
-          }
-        },
         "reviewPool": {
           "summary": "poolSummary",
           "propertyViews": {
@@ -191,24 +287,6 @@
       }
     }
   },
-  "artifacts": {
-    "configKeys": [],
-    "sourceDirs": [
-      "./shared",
-      "./skills/dev-workflow",
-      "./skills/dev-design",
-      "./skills/dev-investigate",
-      "./skills/dev-debug",
-      "./skills/dev-architect",
-      "./skills/dev-arena",
-      "./skills/dev-tdd",
-      "./skills/dev-review",
-      "./skills/dev-correct",
-      "./skills/dev-verify",
-      "./skills/dev-benchmark",
-      "./skills/dev-verify-author"
-    ]
-  },
   "fragments": {
     "review-independent": {
       "plugin": "agent-subagent",
@@ -218,7 +296,7 @@
       ],
       "params": {
         "poolKey": "reviewPool",
-        "listPrefix": "**常规审查独立视角**：仅在常规审查中、且被审对象由当前会话刚编写并需要正式独立审查时，",
+        "listPrefix": "**常规审查独立视角**：仅在常规审查中、且被审对象由当前会话刚编写或由本轮多代理实现合入、需要正式独立审查时，",
         "lead": "启动 **1 席**干净上下文独立审查者",
         "defaultGuidance": "偏向 `strong`",
         "effortGuidance": "局部单模块改动偏轻，跨边界、并发或核心契约改动偏重",
@@ -240,35 +318,6 @@
         "roleSuffix": "默认中性执行角色",
         "indent": 3,
         "noneEnding": "。"
-      }
-    },
-    "arena-candidates": {
-      "plugin": "agent-subagent",
-      "provider": "candidate-pool",
-      "configKeys": [
-        "arenaPool"
-      ],
-      "params": {
-        "poolKey": "arenaPool",
-        "lead": "选定 **2–3 席**隔离竞争候选并一次并行启动全新干净上下文子代理",
-        "defaultGuidance": "偏向 `strong`",
-        "effortGuidance": "接口或局部结构比选偏轻，核心算法、状态机或跨模块架构竞争偏重",
-        "roleSuffix": "默认中性执行角色"
-      }
-    },
-    "arena-judge": {
-      "plugin": "agent-subagent",
-      "provider": "candidate-pool",
-      "configKeys": [
-        "arenaJudgePool"
-      ],
-      "params": {
-        "poolKey": "arenaJudgePool",
-        "listPrefix": "全部候选完成后，",
-        "lead": "启动 **1 名**全新干净上下文独立只读裁判",
-        "defaultGuidance": "偏向 `frontier`",
-        "effortGuidance": "候选收敛清晰偏轻，候选分歧大或高返工架构裁决偏重",
-        "roleSuffix": "默认中性执行角色"
       }
     }
   },
@@ -294,13 +343,16 @@
         "aw.plugin-config-clears-on-change.v1",
         "aw.plugin-config-ref-override.v1",
         "aw.plugin-config-cross-plugin-ref.v1",
-        "aw.artifact-fragments.v1"
+        "aw.artifact-fragments.v1",
+        "aw.plugin-build-config.v1",
+        "aw.skill-static-assembly.v1"
       ]
     }
   },
   "dependencies": [
     "decision-kit",
     "human-content",
-    "agent-subagent"
+    "agent-subagent",
+    "agent-orchestrate"
   ]
 }

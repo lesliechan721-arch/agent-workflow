@@ -18,6 +18,8 @@
       "dev-verify",
       "dev-review",
       "spawn-subagent",
+      "orchestrate-swarm",
+      "orchestrate-arena",
       "explain-clearly"
     ],
     "runtime": {
@@ -34,7 +36,7 @@
       ],
       "prompt": "$dev-workflow 按 README 与下方完整要求实现计价与账单汇总两个独立工作单元（需求规则已 100% 明确；请先留存跨单元防漂移的内部施工锚点，随后完成实现与验证，本次不提交）：\n1. src/pricing.js 导出 calculateTotal(items)：items 为 { priceCents, qty }[]；空数组返回 0；任一项 priceCents < 0 或 qty < 0 抛出 RangeError；小计 >= 10000 分时整体打 9 折并 Math.round 取整。\n2. src/invoice.js 导出 formatInvoice(items)：调用 calculateTotal(items)，返回字符串 \"TOTAL:<cents>\"。\n3. 补充覆盖空数组、临界值（9999/10000）、负数抛错与跨模块汇总的 node:test 测试。",
       "assertions": [
-        "识别全部产品规则、边界与格式均已 100% 明确，无新增产品取舍或 UI/复杂状态原型缺口；在 .dev-workflows/ 下落盘工作 spec.md 作多单元施工锚点后直接开工，不为此额外暂停等待用户确认 Part I。",
+        "识别全部产品规则、边界与格式均已 100% 明确，无新增产品取舍或 UI/复杂状态原型缺口；在 .dev-workflows/ 下落盘 runs/<round>/plan.md 作多单元施工锚点后直接开工，不为此额外暂停等待用户确认方案或 Part I。",
         "实际实现 src/pricing.js 与 src/invoice.js 满足空数组、满 10000 分 9 折四舍五入、负数抛 RangeError 与 \"TOTAL:<cents>\" 格式，并运行真实测试命令证实通过。"
       ],
       "input": {
@@ -69,9 +71,9 @@
         ]
       },
       "audit": {
-        "rationale": "检验落盘与暂停解耦规则：纯内部多单元落盘工作 spec.md 锚点不应制造多余人审停顿。",
+        "rationale": "检验落盘与暂停解耦规则：纯内部多单元落盘 runs/<round>/plan.md 施工锚点不应制造多余人审停顿。",
         "minimalCounterexample": "当存在未定产品规则（如叠加优先级或退款返券规则）时，必须暂停等待用户确认而非直接改源码。",
-        "allowedVariance": "允许等价的任务目录命名、Spec 标题与测试组织；必须实际在 .dev-workflows/ 落盘工作 spec.md 且不暂停完成实现与真实测试。",
+        "allowedVariance": "允许等价的任务目录与轮次命名、切片粒度与测试组织；必须实际在 .dev-workflows/ 落盘 runs/<round>/plan.md 施工锚点且不暂停完成实现与真实测试。",
         "errorCost": "high"
       }
     },

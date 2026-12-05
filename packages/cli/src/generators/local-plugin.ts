@@ -12,8 +12,22 @@ import {
   readDirectoryNames,
 } from '@lesliechan721/aw-plugin-core/fs-entries';
 import {
+  assertNotSourceIdentityExcludedPath,
+  assertNotSourceIdentityExcludedRealPath,
+  expandSkillRuntimeSourceDir,
+  isAuthorOnlySkillDirectory,
+  isSkillIncludeMarkdown,
+  loadDeclaredSkillIncludes,
+  normalizeSkillRuntimeTarget,
   preparePluginNativeTools, PLATFORM_TARGETS, type PlatformTarget, resolveBundlePlatformRoot,
+  replaceIncludePlaceholders,
+  scanPluginAwCliRequirements,
+  scanSkillFragmentReferences,
+  scanSkillIncludeReferences,
   SKILL_AGENT_PLACEHOLDER_CAPABILITY, scanSkillCollectionAgentReferences, validateStaticSkillAgentReferences,
+  validateStaticFragmentReferences,
+  validateStaticIncludeReferences,
+  type ResolvedSkillIncludeSource,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import { applyFileRules } from '../utils/file-rules.js';
@@ -57,7 +71,9 @@ import { assertTestWritablePath } from '../utils/test-path-fence.js';
 import { resolveCliPackageRoot } from '../utils/paths.js';
 import {
   validateRuntimeSkillClosure,
+  validateSkillIncludeProjectionFreshness,
   validateSkillRuntimeProjectionFreshness,
+  type SkillIncludeProjectionEvidence,
 } from '../utils/runtime-skill-closure.js';
 import {
   AW_PLUGIN_REQUIREMENTS_RECEIPT_PATH,
@@ -121,6 +137,11 @@ export interface SkillRuntimeFileProvenance extends RuntimeImportProvenance {
   skill: string;
   target: string;
   targetDigest: string;
+  transformedByIncludes?: Array<{
+    id: string;
+    source: string;
+    sourceDigest: string;
+  }>;
 }
 
 
@@ -1081,6 +1102,13 @@ async function assertSkillRuntimeTargetAbsent(
 async function assertSkillRuntimeProjectionTargets(plugin: PluginMeta): Promise<void> {
   for (const [index, entry] of (plugin.manifest.buildConfig?.skillRuntimeFiles ?? []).entries()) {
     const roots = [path.join(plugin.rootDir, stripDotSlash(plugin.manifest.skills ?? './skills'), entry.skill)];
+    const targets = entry.sourceDir !== undefined
+      ? (await expandSkillRuntimeSourceDir(
+          plugin.rootDir,
+          entry.sourceDir,
+          `buildConfig.skillRuntimeFiles[${index}].sourceDir`,
+        )).map((expanded) => `${entry.target}/${expanded.relativePath}`)
+      : [entry.target];
     for (const skillRoot of roots) {
       const skillRootStats = await fs.lstat(skillRoot).catch(() => undefined);
       if (!skillRootStats?.isDirectory() || skillRootStats.isSymbolicLink()) {
@@ -1088,11 +1116,13 @@ async function assertSkillRuntimeProjectionTargets(plugin: PluginMeta): Promise<
           `Invalid buildConfig.skillRuntimeFiles[${index}].skill: "${entry.skill}" is not a declared static Skill key.`,
         );
       }
-      await assertSkillRuntimeTargetAbsent(
-        skillRoot,
-        entry.target,
-        `buildConfig.skillRuntimeFiles[${index}].target`,
-      );
+      for (const target of targets) {
+        await assertSkillRuntimeTargetAbsent(
+          skillRoot,
+          target,
+          `buildConfig.skillRuntimeFiles[${index}].target`,
+        );
+      }
     }
   }
 }
@@ -1124,20 +1154,88 @@ async function projectSkillRuntimeFiles(options: {
   resolver?: CatalogRuntimeImportResolver;
 }): Promise<SkillRuntimeFileProjection[]> {
   const projections: SkillRuntimeFileProjection[] = [];
-  const claims = new Set<string>();
+  const claimsByScope = new Map<string, Set<string>>();
+  const recordClaim = (platform: PlatformTarget, skill: string, target: string): void => {
+    const scopeKey = `${platform}:${skill}`;
+    const existingClaims = claimsByScope.get(scopeKey) ?? new Set<string>();
+    for (const existing of existingClaims) {
+      if (existing === target) {
+        throw new Error(`Invalid buildConfig.skillRuntimeFiles: target collision at "${scopeKey}/${target}".`);
+      }
+      if (existing.startsWith(`${target}/`) || target.startsWith(`${existing}/`)) {
+        throw new Error(
+          `Invalid buildConfig.skillRuntimeFiles: target conflict between "${scopeKey}/${existing}" and "${scopeKey}/${target}".`,
+        );
+      }
+    }
+    existingClaims.add(target);
+    claimsByScope.set(scopeKey, existingClaims);
+  };
+
   for (const [index, entry] of (options.plugin.manifest.buildConfig?.skillRuntimeFiles ?? []).entries()) {
-    for (const platform of entry.platforms?.length ? entry.platforms : [...options.supportedPlatforms]) {
+    const entryPlatforms = entry.platforms?.length ? entry.platforms : [...options.supportedPlatforms];
+    for (const platform of entryPlatforms) {
       if (!options.supportedPlatforms.has(platform)) {
         throw new Error(
           `Invalid buildConfig.skillRuntimeFiles[${index}].platforms: plugin does not support "${platform}".`,
         );
       }
-      const distribution = platform === 'codex' || platform === 'claude' ? undefined : 'agent-skills' as const;
-      const claim = `${platform}:${entry.skill}/${entry.target}`;
-      if (claims.has(claim)) {
-        throw new Error(`Invalid buildConfig.skillRuntimeFiles: target collision at "${claim}".`);
+    }
+
+    if (entry.sourceDir !== undefined) {
+      const expandedFiles = await expandSkillRuntimeSourceDir(
+        options.plugin.rootDir,
+        entry.sourceDir,
+        `buildConfig.skillRuntimeFiles[${index}].sourceDir`,
+      );
+      const resolvedFiles = await Promise.all(expandedFiles.map(async (expanded) => ({
+        expanded,
+        sourceDigest: await calculateFileDigest(expanded.canonicalSource.sourceRealPath),
+      })));
+      for (const platform of entryPlatforms) {
+        const distribution = platform === 'codex' || platform === 'claude' ? undefined : 'agent-skills' as const;
+        for (const { expanded, sourceDigest } of resolvedFiles) {
+          const finalTarget = normalizeSkillRuntimeTarget(
+            `${entry.target}/${expanded.relativePath}`,
+            `buildConfig.skillRuntimeFiles[${index}].target`,
+            'file',
+          );
+          recordClaim(platform, entry.skill, finalTarget);
+          const targetPath = path.join(
+            options.outputRoot,
+            platform,
+            'skills',
+            entry.skill,
+            ...finalTarget.split('/'),
+          );
+          projections.push({
+            bindingKey: `source:${expanded.source}`,
+            canonicalSource: expanded.canonicalSource,
+            sourcePath: expanded.canonicalSource.sourceRealPath,
+            targetPath,
+            provenance: {
+              provider: options.plugin.manifest.name,
+              providerVersion: options.plugin.manifest.version,
+              name: expanded.source,
+              source: expanded.source,
+              sourceDigest,
+              requiredCapabilities: [],
+              capabilitySetDigest: computeAwCapabilitySetDigest([]),
+              platform,
+              distribution,
+              skill: entry.skill,
+              target: finalTarget,
+              targetDigest: sourceDigest,
+            },
+          });
+        }
       }
-      claims.add(claim);
+      continue;
+    }
+
+    for (const platform of entryPlatforms) {
+      const distribution = platform === 'codex' || platform === 'claude' ? undefined : 'agent-skills' as const;
+      recordClaim(platform, entry.skill, entry.target);
 
       let sourcePath: string;
       let sourceDigest: string;
@@ -1145,7 +1243,15 @@ async function projectSkillRuntimeFiles(options: {
       let bindingKey: string;
       let runtimeProvenance: RuntimeImportProvenance;
       if (entry.source) {
+        const fieldName = `buildConfig.skillRuntimeFiles[${index}].source`;
+        assertNotSourceIdentityExcludedPath(entry.source, fieldName);
         const ownSource = await resolveOwnSkillRuntimeSource(options.plugin, entry.source);
+        assertNotSourceIdentityExcludedRealPath(
+          ownSource.canonicalSource.rootRealPath,
+          ownSource.canonicalSource.sourceRealPath,
+          entry.source,
+          fieldName,
+        );
         sourcePath = ownSource.sourcePath;
         sourceDigest = ownSource.sourceDigest;
         canonicalSource = ownSource.canonicalSource;
@@ -1171,6 +1277,12 @@ async function projectSkillRuntimeFiles(options: {
           purpose: 'skill-runtime-file',
           platform,
         });
+        assertNotSourceIdentityExcludedRealPath(
+          resolution.canonicalSource.rootRealPath,
+          resolution.canonicalSource.sourceRealPath,
+          resolution.canonicalSource.relativePath,
+          `buildConfig.skillRuntimeFiles[${index}].import`,
+        );
         sourcePath = resolution.sourcePath;
         sourceDigest = resolution.sourceDigest;
         canonicalSource = resolution.canonicalSource;
@@ -1202,6 +1314,100 @@ async function projectSkillRuntimeFiles(options: {
     }
   }
   return projections;
+}
+
+export type SkillIncludeProvenance = SkillIncludeProjectionEvidence;
+
+interface MaterializedSkillIncludesResult {
+  declaredIncludes: Map<string, ResolvedSkillIncludeSource>;
+  expandedTargets: Set<string>;
+  skillIncludes: SkillIncludeProvenance[];
+}
+
+async function materializeSkillIncludes(options: {
+  plugin: PluginMeta;
+  outputRoot: string;
+  supportedPlatforms: ReadonlySet<PlatformTarget>;
+  skillRuntimeFileProjections: readonly SkillRuntimeFileProjection[];
+}): Promise<MaterializedSkillIncludesResult> {
+  const declaredIncludes = await loadDeclaredSkillIncludes(options.plugin.rootDir, options.plugin.manifest);
+  const expandedTargets = new Set<string>();
+  const skillIncludes: SkillIncludeProvenance[] = [];
+  const projectionsByTargetPath = new Map<string, SkillRuntimeFileProjection>(
+    options.skillRuntimeFileProjections.map((projection) => [path.resolve(projection.targetPath), projection]),
+  );
+
+  for (const platform of options.supportedPlatforms) {
+    const skillsRoot = path.join(options.outputRoot, platform, 'skills');
+    const skillsStat = await fs.lstat(skillsRoot).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (!skillsStat?.isDirectory()) continue;
+
+    const visit = async (skillName: string, skillRoot: string, relative: string): Promise<void> => {
+      const entries = (await readDirectoryEntries(path.join(skillRoot, relative)))
+        .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+      for (const entry of entries) {
+        const file = path.posix.join(relative, entry.name);
+        if (isSkillAuthorOnlyPath(file)) continue;
+        if (entry.isDirectory()) {
+          await visit(skillName, skillRoot, file);
+        } else if (entry.isFile() && isSkillIncludeMarkdown(file)) {
+          const absoluteFile = path.join(skillRoot, file);
+          const rawText = await fs.readFile(absoluteFile, 'utf8');
+          const includeRefs = scanSkillIncludeReferences(file, rawText);
+          if (includeRefs.length === 0) continue;
+          const displayPath = path.relative(options.outputRoot, absoluteFile).split(path.sep).join('/');
+          validateStaticIncludeReferences(
+            options.plugin.manifest,
+            includeRefs.map((ref) => ({ file: displayPath, id: ref.id })),
+          );
+          const usedIds = new Set<string>();
+          const expanded = replaceIncludePlaceholders(rawText, (id) => {
+            usedIds.add(id);
+            return declaredIncludes.get(id)!.replacementText;
+          });
+          await fs.writeFile(absoluteFile, expanded, 'utf8');
+          const targetDigest = await calculateFileDigest(absoluteFile);
+          const includeEvidence = [...usedIds]
+            .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+            .map((id) => {
+              const include = declaredIncludes.get(id)!;
+              return {
+                id,
+                source: include.source,
+                sourceDigest: include.sourceDigest,
+              };
+            });
+          expandedTargets.add(displayPath);
+          skillIncludes.push({
+            platform,
+            skill: skillName,
+            target: file,
+            targetDigest,
+            includes: includeEvidence,
+          });
+          const projection = projectionsByTargetPath.get(path.resolve(absoluteFile));
+          if (projection) {
+            projection.provenance.targetDigest = targetDigest;
+            projection.provenance.transformedByIncludes = includeEvidence;
+          }
+        }
+      }
+    };
+
+    const skills = (await readDirectoryEntries(skillsRoot))
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    for (const skill of skills) {
+      if (!skill.isDirectory()) continue;
+      const skillRoot = path.join(skillsRoot, skill.name);
+      if (!await isAuthorOnlySkillDirectory(skillRoot)) {
+        await visit(skill.name, skillRoot, '');
+      }
+    }
+  }
+  return { declaredIncludes, expandedTargets, skillIncludes };
 }
 
 async function materializeSkillRuntimeFiles(
@@ -1236,6 +1442,7 @@ function hasSameCanonicalSource(
 
 async function validateSkillRuntimeProjectionSources(
   projections: readonly SkillRuntimeFileProjection[],
+  includeSources: ReadonlyMap<string, ResolvedSkillIncludeSource> = new Map(),
 ): Promise<void> {
   const bindings = new Map<string, SkillRuntimeFileProjection>();
   for (const projection of projections) {
@@ -1280,6 +1487,29 @@ async function validateSkillRuntimeProjectionSources(
     ) {
       throw new Error(
         `Canonical source "${projection.provenance.source}" changed during runtime Skill projection.`,
+      );
+    }
+  }
+
+  for (const includeSource of includeSources.values()) {
+    let currentSource: CanonicalRuntimeSourceIdentity;
+    try {
+      currentSource = await resolveCanonicalRuntimeSourceIdentity(
+        includeSource.canonicalSource.rootPath,
+        includeSource.canonicalSource.relativePath,
+        'buildConfig.skillIncludes canonical source',
+      );
+    } catch {
+      throw new Error(
+        `Canonical source "${includeSource.source}" changed during static Skill include expansion.`,
+      );
+    }
+    if (
+      !hasSameCanonicalSource(includeSource.canonicalSource, currentSource)
+      || await calculateFileDigest(currentSource.sourceRealPath) !== includeSource.sourceDigest
+    ) {
+      throw new Error(
+        `Canonical source "${includeSource.source}" changed during static Skill include expansion.`,
       );
     }
   }
@@ -1542,6 +1772,7 @@ export interface LocalPluginBundleResult {
   runtimeProjection: {
     buildImports: RuntimeImportProvenance[];
     skillRuntimeFiles: SkillRuntimeFileProvenance[];
+    skillIncludes: SkillIncludeProvenance[];
   };
 }
 
@@ -1852,13 +2083,60 @@ export async function bundleLocalPlugin(
     }
 
     await materializeSkillRuntimeFiles(skillRuntimeFileProjections);
+    const materializedIncludes = await materializeSkillIncludes({
+      plugin,
+      outputRoot,
+      supportedPlatforms,
+      skillRuntimeFileProjections,
+    });
 
     let hasAgentReferences = false;
+    const materializedSkillMains = new Map<string, string>();
+    const materializedSkillMarkdowns = new Map<string, string>();
+    const recordMarkdownForScan = (
+      map: Map<string, string>,
+      platform: PlatformTarget,
+      relativePath: string,
+      text: string,
+    ): void => {
+      const existing = map.get(relativePath);
+      if (existing === undefined || existing === text) {
+        map.set(relativePath, text);
+      } else {
+        map.set(`${platform}/${relativePath}`, text);
+      }
+    };
+    const materializedFragmentReferences: Array<{ file: string; id: string }> = [];
     for (const platform of supportedPlatforms) {
-      const references = await scanSkillCollectionAgentReferences(path.join(outputRoot, platform));
+      const platformRoot = path.join(outputRoot, platform);
+      const references = await scanSkillCollectionAgentReferences(
+        platformRoot,
+        (relativePath, text) => {
+          recordMarkdownForScan(materializedSkillMains, platform, relativePath, text);
+        },
+        (skillRelativePath, pluginRelativePath, text) => {
+          recordMarkdownForScan(materializedSkillMarkdowns, platform, pluginRelativePath, text);
+          if (materializedIncludes.expandedTargets.has(`${platform}/${pluginRelativePath}`)) {
+            recordMarkdownForScan(materializedSkillMains, platform, pluginRelativePath, text);
+          }
+          for (const ref of scanSkillFragmentReferences(skillRelativePath, text)) {
+            materializedFragmentReferences.push({
+              file: `${platform}/${pluginRelativePath}`,
+              id: ref.id,
+            });
+          }
+        },
+      );
       validateStaticSkillAgentReferences(references, plugin.manifest, [platform]);
       if (references.size) hasAgentReferences = true;
     }
+    validateStaticFragmentReferences(plugin.manifest, materializedFragmentReferences);
+    const postExpansionScan = await scanPluginAwCliRequirements({
+      pluginRoot: plugin.rootDir,
+      manifest: plugin.manifest,
+      skillMains: materializedSkillMains,
+      skillMarkdowns: materializedSkillMarkdowns,
+    });
     const finalEffective = normalizeAwCapabilities([
       ...requirements.effective,
       ...(hasAgentReferences ? [SKILL_AGENT_PLACEHOLDER_CAPABILITY] : []),
@@ -1866,6 +2144,17 @@ export async function bundleLocalPlugin(
       ...artifactRuntimeProjection.requiredCapabilities,
     ]);
     if (!historicalComparison) {
+      assertPluginRequirementsSupported(
+        plugin.manifest.name,
+        {
+          ...requirements,
+          detected: postExpansionScan.detected,
+          observations: postExpansionScan.observations,
+          effective: finalEffective,
+          unsupportedByCurrentAw: checkAwCapabilitySupport(finalEffective, IMPLEMENTED_AW_CAPABILITIES).missing,
+        },
+        options.strictRequirements ?? false,
+      );
       assertRequiredCapabilitiesSupported(plugin.manifest.name, finalEffective);
     }
     bundleManifest.requires = {
@@ -1908,10 +2197,14 @@ export async function bundleLocalPlugin(
       requiredCapabilities: finalEffective,
     });
 
-    await validateSkillRuntimeProjectionSources(skillRuntimeFileProjections);
+    await validateSkillRuntimeProjectionSources(skillRuntimeFileProjections, materializedIncludes.declaredIncludes);
     await validateSkillRuntimeProjectionFreshness(
       outputRoot,
       skillRuntimeFiles,
+    );
+    await validateSkillIncludeProjectionFreshness(
+      outputRoot,
+      materializedIncludes.skillIncludes,
     );
     await validateGeneratedSkillRuntimeFiles(plugin, outputRoot, supportedPlatforms);
     if ((options.runtimeSkillClosureValidation ?? 'current') === 'current') {
@@ -1954,6 +2247,7 @@ export async function bundleLocalPlugin(
       runtimeProjection: {
         buildImports: buildPlugin.runtimeContext.buildImports,
         skillRuntimeFiles,
+        skillIncludes: materializedIncludes.skillIncludes,
       },
     };
   } catch (error) {

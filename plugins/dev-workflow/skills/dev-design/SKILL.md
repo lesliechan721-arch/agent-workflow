@@ -3,7 +3,7 @@ name: dev-design
 description: 显式启动的开发设计入口：经事实摸底、需求对齐与原型优先校准、架构与测试接缝，默认落盘可快速人审与跨会话交接的双层轻锚点 spec.md，内置设计期工程判据并严格停在写代码之前。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；按需协作 decision-kit、human-content 与同插件工程能力，不自动修改产品代码。
+compatibility: AW 支持的宿主；按需协作 decision-kit、human-content、agent-orchestrate 与同插件工程能力，不自动修改产品代码。
 metadata:
   short-description: 经对齐与原型优先校准默认落盘可施工轻锚点 spec.md，严格停在写代码前
 ---
@@ -19,6 +19,10 @@ metadata:
 - **敢说“不”（Candor）**：发现前提矛盾、方案得不偿失或需求不值当做时，直接反对并给理由与替代方案，不默认顺从。
 - **证据标注与边界**：关键结论标注依据（实测输出 / 推断 / 未验证），遵守已授权的累计预算并保留旧版可恢复证据，不将设计交付、草稿标记或自检冒充用户批准或独立审查。
 
-<!-- design-playbook -->
+## 设计期工程判据（0 跳速查 + 按需单文件展开）
 
-<!-- design-principles -->
+{{aw.include:principles-design}}
+
+---
+
+{{aw.include:design-playbook}}

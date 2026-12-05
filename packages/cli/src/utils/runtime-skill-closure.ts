@@ -23,12 +23,27 @@ interface RuntimeSkillReference {
   directLocalExecution?: boolean;
 }
 
+export interface SkillRuntimeIncludeEvidence {
+  id: string;
+  source: string;
+  sourceDigest: string;
+}
+
 export interface SkillRuntimeProjectionEvidence {
   platform: PlatformTarget;
   skill: string;
   target: string;
   sourceDigest: string;
   targetDigest: string;
+  transformedByIncludes?: SkillRuntimeIncludeEvidence[];
+}
+
+export interface SkillIncludeProjectionEvidence {
+  platform: PlatformTarget;
+  skill: string;
+  target: string;
+  targetDigest: string;
+  includes: SkillRuntimeIncludeEvidence[];
 }
 
 function formatReference(
@@ -1044,7 +1059,8 @@ export async function validateSkillRuntimeProjectionFreshness(
       lexicalTarget: entry.target,
       relativeTarget,
     });
-    if (entry.sourceDigest !== entry.targetDigest) {
+    const isTransformed = (entry.transformedByIncludes?.length ?? 0) > 0;
+    if (!isTransformed && entry.sourceDigest !== entry.targetDigest) {
       throw new Error(
         `Invalid runtime Skill closure: ${formatReference(entry.skill, 'projection', entry.target)} has inconsistent recorded digests.`,
       );
@@ -1053,6 +1069,35 @@ export async function validateSkillRuntimeProjectionFreshness(
     if (finalDigest !== entry.targetDigest) {
       throw new Error(
         `Invalid runtime Skill closure: ${formatReference(entry.skill, 'projection', entry.target)} changed after projection.`,
+      );
+    }
+  }
+}
+
+export async function validateSkillIncludeProjectionFreshness(
+  outputRoot: string,
+  provenance: readonly SkillIncludeProjectionEvidence[],
+): Promise<void> {
+  for (const entry of provenance) {
+    const resolved = await resolveBundlePlatformRoot(outputRoot, entry.platform, { skills: './skills' });
+    const skillRoot = path.join(resolved.skillsRoot!, entry.skill);
+    const relativeTarget = normalizeLocalTarget(
+      entry.skill,
+      'projection',
+      entry.target,
+      entry.target,
+    );
+    await assertRegularSkillLocalFile({
+      skillRoot,
+      skillKey: entry.skill,
+      source: 'projection',
+      lexicalTarget: entry.target,
+      relativeTarget,
+    });
+    const finalDigest = await calculateFileDigest(path.join(skillRoot, ...relativeTarget.split('/')));
+    if (finalDigest !== entry.targetDigest) {
+      throw new Error(
+        `Invalid runtime Skill closure: ${formatReference(entry.skill, 'projection', entry.target)} changed after include expansion.`,
       );
     }
   }

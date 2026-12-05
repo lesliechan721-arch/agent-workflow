@@ -10,6 +10,7 @@ import {
   readDirectoryEntries,
   readDirectoryNames,
 } from './fs-entries.js';
+import { isSourceIdentityExcludedName } from './source-identity-exclusions.js';
 import {
   catalogFileMode,
   listCatalogBundleFiles as listBundleFiles,
@@ -600,18 +601,11 @@ function sha256(value: string | Buffer): string {
   return `sha256:${crypto.createHash('sha256').update(value).digest('hex')}`;
 }
 
-const SOURCE_IDENTITY_EXCLUDED_DIRECTORIES = new Set([
-  '.git', '.aw', 'node_modules', 'evals', 'reports',
-]);
-const SOURCE_IDENTITY_EXCLUDED_FILES = new Set([
-  'AGENTS.md', 'CLAUDE.md',
-]);
-
 async function sourceIdentityRecords(root: string, relative = ''): Promise<string[]> {
   const records: string[] = [];
   for (const entry of (await readDirectoryEntries(path.join(root, relative)))
     .sort((left, right) => left.name.localeCompare(right.name))) {
-    if (SOURCE_IDENTITY_EXCLUDED_DIRECTORIES.has(entry.name) || SOURCE_IDENTITY_EXCLUDED_FILES.has(entry.name)) {
+    if (isSourceIdentityExcludedName(entry.name)) {
       continue;
     }
     const child = relative ? path.posix.join(relative, entry.name) : entry.name;

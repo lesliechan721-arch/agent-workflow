@@ -148,7 +148,8 @@
         "type": "object",
         "properties": {
           "skillRuntimeFiles": false,
-          "generatedSkillRuntimeFiles": false
+          "generatedSkillRuntimeFiles": false,
+          "skillIncludes": false
         }
       },
       "scripts": {
@@ -1902,43 +1903,119 @@
         "skillRuntimeFiles": {
           "type": "array",
           "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "skill",
-              "target"
-            ],
-            "properties": {
-              "skill": {
-                "type": "string"
-              },
-              "target": {
-                "type": "string"
-              },
-              "platforms": {
-                "type": "array",
-                "uniqueItems": true,
-                "items": {
-                  "enum": [
-                    "codex",
-                    "claude",
-                    "antigravity",
-                    "cursor",
-                    "opencode",
-                    "pi",
-                    "copilot",
-                    "grok",
-                    "generic"
-                  ]
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "skill",
+                  "target",
+                  "source"
+                ],
+                "properties": {
+                  "skill": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "platforms": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "enum": [
+                        "codex",
+                        "claude",
+                        "antigravity",
+                        "cursor",
+                        "opencode",
+                        "pi",
+                        "copilot",
+                        "grok",
+                        "generic"
+                      ]
+                    }
+                  },
+                  "source": {
+                    "type": "string"
+                  }
                 }
               },
-              "source": {
-                "type": "string"
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "skill",
+                  "target",
+                  "sourceDir"
+                ],
+                "properties": {
+                  "skill": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "platforms": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "enum": [
+                        "codex",
+                        "claude",
+                        "antigravity",
+                        "cursor",
+                        "opencode",
+                        "pi",
+                        "copilot",
+                        "grok",
+                        "generic"
+                      ]
+                    }
+                  },
+                  "sourceDir": {
+                    "type": "string"
+                  }
+                }
               },
-              "import": {
-                "$ref": "#/$defs/importReference"
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "skill",
+                  "target",
+                  "import"
+                ],
+                "properties": {
+                  "skill": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  },
+                  "platforms": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "items": {
+                      "enum": [
+                        "codex",
+                        "claude",
+                        "antigravity",
+                        "cursor",
+                        "opencode",
+                        "pi",
+                        "copilot",
+                        "grok",
+                        "generic"
+                      ]
+                    }
+                  },
+                  "import": {
+                    "$ref": "#/$defs/importReference"
+                  }
+                }
               }
-            }
+            ]
           }
         },
         "generatedSkillRuntimeFiles": {
@@ -1976,7 +2053,42 @@
               }
             }
           }
+        },
+        "skillIncludes": {
+          "$ref": "#/$defs/skillIncludes"
         }
+      }
+    },
+    "skillIncludeDeclaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "stripLeadingHeading": {
+          "type": "boolean"
+        }
+      }
+    },
+    "skillIncludes": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+        "not": {
+          "enum": [
+            "__proto__",
+            "constructor",
+            "prototype"
+          ]
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/skillIncludeDeclaration"
       }
     },
     "platformTemplateValue": {

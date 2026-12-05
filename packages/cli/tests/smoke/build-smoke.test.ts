@@ -44,6 +44,7 @@ const EXPECTED_PLUGIN_PLATFORMS = {
   'browser-use': EXPECTED_PLATFORMS,
   'agent-explore': EXPECTED_PLATFORMS,
   'agent-advisor': EXPECTED_PLATFORMS,
+  'agent-orchestrate': EXPECTED_PLATFORMS,
   'dev-workflow': EXPECTED_PLATFORMS,
   'frontend-design': EXPECTED_PLATFORMS,
   'git-toolkit': EXPECTED_PLATFORMS,
@@ -428,6 +429,7 @@ describe('build smoke', () => {
       'agent-advisor',
       'agent-content-toolkit',
       'agent-explore',
+      'agent-orchestrate',
       'agent-skill-toolkit',
       'agent-subagent',
       'aw-development-toolkit',
@@ -443,6 +445,7 @@ describe('build smoke', () => {
       'agent-advisor',
       'agent-content-toolkit',
       'agent-explore',
+      'agent-orchestrate',
       'agent-skill-toolkit',
       'agent-subagent',
       'aw-development-toolkit',
@@ -579,7 +582,7 @@ describe('build smoke', () => {
         },
       });
     }
-    for (const plugin of ['agent-subagent', 'agent-explore', 'agent-advisor', 'dev-workflow']) {
+    for (const plugin of ['agent-subagent', 'agent-explore', 'agent-advisor', 'agent-orchestrate', 'dev-workflow']) {
       expect(catalogManifest.entries.find(entry => entry.name === plugin)?.requires.aw.capabilities).toEqual(expect.arrayContaining([
         'aw.plugin-config-set.v1',
         'aw.plugin-config-set-suggestions.v1',
@@ -592,11 +595,26 @@ describe('build smoke', () => {
         'aw.artifact-fragments.v1',
       ]));
     }
-    await expect(fs.readJson(path.join(outputRoot, 'plugins/dev-workflow/.agents-plugin/plugin.json'))).resolves.toMatchObject({
-      artifacts: { configKeys: [] },
+    await expect(fs.readJson(path.join(outputRoot, 'plugins/agent-orchestrate/.agents-plugin/plugin.json'))).resolves.toMatchObject({
+      skills: './skills',
       fragments: {
+        'swarm-workers': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['swarmPool'] }),
         'arena-candidates': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaPool'] }),
         'arena-judge': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['arenaJudgePool'] }),
+      },
+    });
+    const devWorkflowBundle = await fs.readJson(path.join(outputRoot, 'plugins/dev-workflow/.agents-plugin/plugin.json'));
+    expect(devWorkflowBundle.artifacts).toBeUndefined();
+    expect(devWorkflowBundle.buildConfig?.skillIncludes).toBeUndefined();
+    expect(devWorkflowBundle.buildConfig?.skillRuntimeFiles).toBeUndefined();
+    expect(devWorkflowBundle).toMatchObject({
+      skills: './skills',
+      requires: {
+        aw: {
+          capabilities: expect.arrayContaining(['aw.skill-static-assembly.v1']),
+        },
+      },
+      fragments: {
         'review-independent': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['reviewPool'] }),
         'review-adversarial': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['reviewPool'] }),
       },

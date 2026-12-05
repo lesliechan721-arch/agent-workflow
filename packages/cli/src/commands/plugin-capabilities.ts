@@ -55,20 +55,28 @@ const adapterFacts: Readonly<Partial<Record<
       provenance: ['CLI runtime import resolver'],
     },
     'buildConfig.buildImports': { requires: 'scripts.node.build and a unique AW_PLUGIN_IMPORT_* environment variable.' },
-    'buildConfig.skillRuntimeFiles': { requires: 'A declared static Skill and a target below references/, assets/, or scripts/.' },
+    'buildConfig.skillRuntimeFiles': {
+      requires: 'A declared static Skill and a canonical non-reserved Skill-relative target; sourceDir or targets outside references/, assets/, or scripts/ require aw.skill-static-assembly.v1.',
+      conflicts: 'Reserved Skill entries (SKILL.md, README.md, LICENSE*, aw-plugin-requirements.json, agents/, evals/, reports/), hidden path segments, sourceIdentity-excluded paths, and expanded per-file target collisions.',
+    },
     'buildConfig.skillRuntimeFiles[].platforms': {
       profiles: 'canonical target projection',
       requires: 'A declared static Skill key and targets within plugin platforms.',
       conflicts: 'Overlapping target selections for the same Skill runtime path; omitted or empty selection covers supported targets.',
     },
     'buildConfig.generatedSkillRuntimeFiles': {
-      requires: 'scripts.node.build creates each declared final target; omitted or empty platforms cover supported targets.',
+      requires: 'scripts.node.build creates each declared final non-reserved target; targets outside references/, assets/, or scripts/ require aw.skill-static-assembly.v1; omitted or empty platforms cover supported targets.',
       provenance: ['CLI bundle validator'],
     },
     'buildConfig.generatedSkillRuntimeFiles[].platforms': {
       profiles: 'canonical target projection',
       requires: 'A declared static Skill key and targets within plugin platforms.',
       provenance: ['CLI bundle validator'],
+    },
+    'buildConfig.skillIncludes': {
+      requires: 'aw.skill-static-assembly.v1, a declared static skills directory, and regular UTF-8 Markdown files (<=256 KiB) inside the plugin root.',
+      conflicts: 'SKILL.md YAML frontmatter, sourceIdentity-excluded paths, nested include placeholders, and unresolved or undeclared IDs.',
+      provenance: ['CLI static Skill assembler and source validator'],
     },
   },
   extensions: {

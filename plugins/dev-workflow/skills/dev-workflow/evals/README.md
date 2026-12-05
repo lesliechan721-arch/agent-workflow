@@ -8,7 +8,7 @@
 | `independent-delivery-trigger` | 用户显式选择工作流和独立小任务的边界 |
 | `independent-delivery-behavior` | 沿用当前任务位置；短任务使用实际用户回答并在要求的位置停止 |
 | `continuous-alignment` | 同一请求的两种真实用户答复、已明确要求、明确委托、无依据的规格确认标记、新事实导致的受影响产品选择与规范修订 |
-| `design-to-feature-gates` | 流内多单元明确需求落盘施工锚点不额外暂停 vs 未定产品取舍暂停在 Part I 前，以及工程基线失实时反盲从修正代码并同步回写 `spec.md` |
+| `design-to-feature-gates` | 流内多单元明确需求落盘 `runs/<round>/plan.md` 施工锚点不额外暂停 vs 未定产品取舍暂停在 Part I 前，以及工程基线失实时反盲从修正代码并同步回写 `spec.md` |
 
 ## 运行与判据
 

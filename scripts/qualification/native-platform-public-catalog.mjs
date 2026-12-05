@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { repoRoot, sha256 } from './native-platform-runtime.mjs';
 import { installReceiptCodes, nativePath, readInstalled, targetOf, nativePackage, checkSettled, runGrokCommand, grokUserRegistration } from './native-platform-public-state.mjs';
 import { addOfficialCatalog, officialSource } from './native-platform-shipped-git.mjs';
@@ -14,9 +16,10 @@ export const shippedDynamicPlugins = {
   'agent-subagent': { skills: ['spawn-subagent'], instructions: [], roles: [] },
   'agent-explore': { skills: ['explore-facts'], instructions: ['explore-facts-trigger'], roles: [] },
   'agent-advisor': { skills: ['consult-advisor'], instructions: ['consult-advisor-trigger'], roles: [] },
+  'agent-orchestrate': { skills: ['orchestrate-arena', 'orchestrate-swarm'], instructions: [], roles: [] },
   'dev-workflow': {
     skills: [
-      'dev-architect', 'dev-arena', 'dev-benchmark', 'dev-correct', 'dev-debug', 'dev-design',
+      'dev-architect', 'dev-benchmark', 'dev-correct', 'dev-debug', 'dev-design', 'dev-implement',
       'dev-investigate', 'dev-review', 'dev-tdd', 'dev-verify', 'dev-verify-author', 'dev-workflow',
     ],
     instructions: [],
@@ -340,6 +343,81 @@ export async function qualifyCatalog(ctx, report, catalog, frozen) {
   }
 }
 
+const execFileAsync = promisify(execFile);
+
+export async function renderExpectedFragments({
+  catalog,
+  manifest,
+  platform,
+  scope = 'user',
+  configValues = {},
+  providerConfigValuesByPlugin = {},
+}) {
+  const fragments = manifest.fragments ?? {};
+  const entries = Object.entries(fragments);
+  const rendered = new Map();
+  if (entries.length === 0) return rendered;
+  const catalogManifest = JSON.parse(await fs.readFile(path.join(catalog, 'catalog-manifest.json'), 'utf8'));
+  const byProvider = new Map();
+  for (const [id, binding] of entries) {
+    const list = byProvider.get(binding.plugin) ?? [];
+    list.push({ id, binding });
+    byProvider.set(binding.plugin, list);
+  }
+  for (const [providerName, group] of byProvider) {
+    const providerEntry = catalogManifest.entries.find((item) => item.name === providerName);
+    assert(providerEntry, `Missing fragment provider "${providerName}" in catalog-manifest.json`);
+    const providerRoot = path.join(catalog, providerEntry.source);
+    const providerManifest = JSON.parse(await fs.readFile(path.join(providerRoot, manifestFile), 'utf8'));
+    const scriptRel = providerManifest.scripts?.fragments?.render?.path;
+    assert(scriptRel, `Fragment provider "${providerName}" is missing scripts.fragments.render.path`);
+    const scriptPath = path.join(providerRoot, scriptRel.replace(/^\.\//u, ''));
+    const request = {
+      schemaVersion: 1,
+      platform,
+      scope,
+      consumer: {
+        pluginId: `qualification/${manifest.name}`,
+        name: manifest.name,
+        version: manifest.version ?? '0.0.0',
+      },
+      providerPlugin: {
+        pluginId: `qualification/${providerManifest.name}`,
+        name: providerManifest.name,
+        version: providerManifest.version ?? '0.0.0',
+      },
+      providerConfig: { values: providerConfigValuesByPlugin[providerName] ?? {} },
+      requests: group.map(({ id, binding }) => {
+        const picked = {};
+        for (const key of binding.configKeys ?? []) {
+          if (Object.hasOwn(configValues, key)) picked[key] = configValues[key];
+        }
+        return {
+          id,
+          provider: binding.provider,
+          configValues: picked,
+          ...(binding.params !== undefined ? { params: binding.params } : {}),
+        };
+      }),
+    };
+    const child = execFileAsync(process.execPath, [scriptPath], {
+      cwd: providerRoot,
+      encoding: 'utf8',
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    child.child.stdin.end(JSON.stringify(request));
+    const { stdout } = await child;
+    const response = JSON.parse(stdout);
+    assert.equal(response?.schemaVersion, 1, `Invalid fragment response from "${providerName}"`);
+    for (const { id } of group) {
+      const text = response?.fragments?.[id]?.text;
+      assert(typeof text === 'string', `Fragment provider "${providerName}" omitted rendered text for "${id}"`);
+      rendered.set(id, text);
+    }
+  }
+  return rendered;
+}
+
 async function readShippedSkills(ctx, catalog, entry, id, receipt) {
   const pluginRoot = path.join(catalog, entry.source);
   const manifest = JSON.parse(await fs.readFile(path.join(pluginRoot, manifestFile), 'utf8'));
@@ -349,6 +427,15 @@ async function readShippedSkills(ctx, catalog, entry, id, receipt) {
     const resolved = await resolveBundlePlatformRoot(pluginRoot, ctx.platform, manifest);
     const skillsPath = resolved.skillsRoot;
     const { projectSkillDocument } = await import('../../packages/cli/dist/src/platforms/projection.js');
+    const hasFragments = Object.keys(manifest.fragments ?? {}).length > 0;
+    const expectedFragments = hasFragments
+      ? await renderExpectedFragments({
+          catalog,
+          manifest,
+          platform: ctx.platform,
+          scope: ctx.scope,
+        })
+      : null;
     for (const dir of await fs.readdir(skillsPath, { withFileTypes: true })) {
       if (!dir.isDirectory()) continue;
       const sourceFile = path.join(skillsPath, dir.name, 'SKILL.md');
@@ -365,12 +452,33 @@ async function readShippedSkills(ctx, catalog, entry, id, receipt) {
       const header = /^---\r?\n[\s\S]*?\r?\n---\r?\n/u;
       const authoredHeader = header.exec(skill)?.[0];
       assert(authoredHeader && skill.slice(authoredHeader.length).trim(), id + '/' + dir.name + ' must have an authored body');
+      assert(!skill.includes('{{aw.include'), id + '/' + dir.name + ' staged SKILL.md has unresolved include placeholder');
       const component = { id: 'skill:' + dir.name, name: dir.name, kind: 'skill', content: { files: { 'SKILL.md': { text: skill } } } };
       // Project only the header. The expected body is independent of the install renderer.
       const expectedHeader = projectSkillDocument(ctx.platform, component, dir.name, Buffer.from(authoredHeader));
-      const expected = Buffer.concat([expectedHeader, Buffer.from(skill.slice(authoredHeader.length))]);
+      const stagedBody = skill.slice(authoredHeader.length);
       const file = nativePath(ctx, { id }, 'skill', nativePackage(receipt), dir.name);
-      verified.push({ name: dir.name, ...await readInstalled(ctx, file, expected) });
+      if (stagedBody.includes('{{aw.fragment:')) {
+        assert(hasFragments, id + '/' + dir.name + ' contains fragment placeholder without manifest.fragments');
+        const { replaceFragmentPlaceholders } = await import('../../packages/plugin-core/dist/fragment-placeholders.js');
+        const expectedBody = replaceFragmentPlaceholders(stagedBody, (fragmentId) => {
+          const text = expectedFragments.get(fragmentId);
+          assert(typeof text === 'string', id + '/' + dir.name + ' missing expected fragment text for ' + fragmentId);
+          return text;
+        });
+        assert(!expectedBody.includes('{{aw.fragment'), id + '/' + dir.name + ' expected SKILL.md has unresolved fragment placeholder');
+        assert(!expectedBody.includes('{{aw.include'), id + '/' + dir.name + ' expected SKILL.md has unresolved include placeholder');
+        const expected = Buffer.concat([expectedHeader, Buffer.from(expectedBody)]);
+        verified.push({ name: dir.name, ...await readInstalled(ctx, file, expected) });
+      } else {
+        const expected = Buffer.concat([expectedHeader, Buffer.from(stagedBody)]);
+        verified.push({ name: dir.name, ...await readInstalled(ctx, file, expected) });
+      }
+    }
+    if (hasFragments) {
+      const expectedFragmentPlugin = shippedDynamicPlugins[entry.name];
+      assert(expectedFragmentPlugin?.skills?.length, `Add an independent output expectation for shipped fragment plugin ${entry.name}`);
+      assert.deepEqual(verified.map((item) => item.name).sort(), [...expectedFragmentPlugin.skills].sort(), `${id}: fragment plugin skill inventory mismatch`);
     }
   } else if (manifest.scripts?.artifacts?.render) {
     const expectedRenderer = shippedDynamicPlugins[entry.name];

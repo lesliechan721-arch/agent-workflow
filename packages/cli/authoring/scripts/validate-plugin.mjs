@@ -9,15 +9,23 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  applyFileRules,
   assertPluginConfigReferenceSchemas,
   assertPluginConfigSuggestionProviders,
   assertPluginFragmentBindings,
   AW_RUNTIME_CONFIG_READER_PATH,
   createNativeToolReaderSource,
+  expandSkillRuntimeSourceDirSync,
   getCommandPackageInjectedReaders,
   getPluginConfigSuggestions,
   hasDeclaredFragments,
   isInjectedCommandReaderImport,
+  isSkillIncludeMarkdown,
+  loadDeclaredSkillIncludes,
+  normalizeSkillRuntimeTarget,
+  replaceIncludePlaceholders,
+  scanSkillIncludeReferences,
+  validateStaticIncludeReferences,
   getPluginAuthoringAcceptedValues as getCorePluginAuthoringAcceptedValues,
   getSkillFrontmatterCapabilityRegistry,
   normalizePluginConfigDefinition,
@@ -1494,7 +1502,7 @@ async function resolveAuthorRuntimeImports(options) {
   };
 }
 
-function overlayPortableRuntimeFiles(files, manifest, pluginDir, skillKey, runtimeImports, platform) {
+function overlayPortableRuntimeFiles(files, fileModes, manifest, pluginDir, skillKey, runtimeImports, platform) {
   for (const [runtimeIndex, runtimeFile] of (manifest.buildConfig?.skillRuntimeFiles ?? []).entries()) {
     if (
       runtimeFile.skill !== skillKey
@@ -1507,7 +1515,46 @@ function overlayPortableRuntimeFiles(files, manifest, pluginDir, skillKey, runti
         error(`buildConfig.skillRuntimeFiles[${runtimeIndex}].source must point to a regular file`);
         continue;
       }
+      if (files.has(runtimeFile.target)) {
+        error(`buildConfig.skillRuntimeFiles[${runtimeIndex}].target collides with existing file "${runtimeFile.target}" in static Skill "${skillKey}"`);
+        continue;
+      }
       files.set(runtimeFile.target, fs.readFileSync(sourcePath));
+      fileModes.set(runtimeFile.target, stats.mode);
+      continue;
+    }
+    if (typeof runtimeFile.sourceDir === 'string') {
+      let expandedFiles;
+      try {
+        expandedFiles = expandSkillRuntimeSourceDirSync(
+          pluginDir,
+          runtimeFile.sourceDir,
+          `buildConfig.skillRuntimeFiles[${runtimeIndex}].sourceDir`,
+        );
+      } catch (err) {
+        error(err instanceof Error ? err.message : String(err));
+        continue;
+      }
+      for (const expanded of expandedFiles) {
+        let target;
+        try {
+          target = normalizeSkillRuntimeTarget(
+            `${runtimeFile.target}/${expanded.relativePath}`,
+            `buildConfig.skillRuntimeFiles[${runtimeIndex}].target`,
+            'file',
+          );
+        } catch (err) {
+          error(err instanceof Error ? err.message : String(err));
+          continue;
+        }
+        if (files.has(target)) {
+          error(`buildConfig.skillRuntimeFiles[${runtimeIndex}].target collides with existing file "${target}" in static Skill "${skillKey}"`);
+          continue;
+        }
+        const stats = fs.lstatSync(expanded.canonicalSource.sourceRealPath);
+        files.set(target, fs.readFileSync(expanded.canonicalSource.sourceRealPath));
+        fileModes.set(target, stats.mode);
+      }
       continue;
     }
     if (isRecord(runtimeFile.import)) {
@@ -1516,7 +1563,12 @@ function overlayPortableRuntimeFiles(files, manifest, pluginDir, skillKey, runti
         error(`buildConfig.skillRuntimeFiles[${runtimeIndex}].import could not be resolved`);
         continue;
       }
+      if (files.has(runtimeFile.target)) {
+        error(`buildConfig.skillRuntimeFiles[${runtimeIndex}].target collides with existing file "${runtimeFile.target}" in static Skill "${skillKey}"`);
+        continue;
+      }
       files.set(runtimeFile.target, resolved.bytes);
+      fileModes.set(runtimeFile.target, resolved.mode ?? 0o644);
     }
   }
 }
@@ -1550,6 +1602,7 @@ async function prepareSourceComponentFixture(root, pluginDir, manifest, runtimeI
     fs.mkdirSync(path.dirname(reader), { recursive: true });
     fs.writeFileSync(reader, createNativeToolReaderSource());
   }
+  const declaredIncludes = await loadDeclaredSkillIncludes(pluginDir, manifest);
   // Apply the declared static source projection before the shared normalizer reads it.
   for (const platform of resolveSupportedPlatforms(manifest)) {
     if (manifest.mcpServers) {
@@ -1564,19 +1617,42 @@ async function prepareSourceComponentFixture(root, pluginDir, manifest, runtimeI
     for (const entry of readDirectoryEntriesSync(sourceRoot)) {
       if (!entry.isDirectory() || await isAuthorOnlySkillDirectory(path.join(sourceRoot, entry.name))) continue;
       const files = new Map();
+      const fileModes = new Map();
+      const skillPrefix = `${normalizeRelativePath(manifest.skills)}/${entry.name}`;
       collectArtifactSourceFiles(path.join(sourceRoot, entry.name), `static Skill ${entry.name}`, files,
         (relative, bytes) => isTemplateTextFile(relative)
-          ? Buffer.from(renderTemplateForPlatform(manifest, `${normalizeRelativePath(manifest.skills)}/${entry.name}/${relative}`, bytes.toString('utf8'), platform)) : bytes);
-      overlayPortableRuntimeFiles(files, manifest, pluginDir, entry.name, runtimeImports, platform);
+          ? Buffer.from(renderTemplateForPlatform(manifest, `${skillPrefix}/${relative}`, bytes.toString('utf8'), platform)) : bytes);
+      const platformRules = manifest.buildConfig?.fileRules?.[platform];
+      if (platformRules?.exclude?.length) {
+        for (const relative of [...files.keys()]) {
+          if (applyFileRules([`${skillPrefix}/${relative}`], ['**'], platformRules.exclude).length === 0) {
+            files.delete(relative);
+          }
+        }
+      }
+      overlayPortableRuntimeFiles(files, fileModes, manifest, pluginDir, entry.name, runtimeImports, platform);
       for (const [relative, bytes] of files) {
+        let finalBytes = bytes;
+        if (isSkillIncludeMarkdown(relative)) {
+          const rawText = bytes.toString('utf8');
+          const includeRefs = scanSkillIncludeReferences(relative, rawText);
+          if (includeRefs.length > 0) {
+            validateStaticIncludeReferences(
+              manifest,
+              includeRefs.map((ref) => ({ file: `${platform}/skills/${entry.name}/${relative}`, id: ref.id })),
+            );
+            finalBytes = Buffer.from(
+              replaceIncludePlaceholders(rawText, (id) => declaredIncludes.get(id).replacementText),
+              'utf8',
+            );
+          }
+        }
         const output = path.join(root, platform, 'skills', entry.name, relative);
         fs.mkdirSync(path.dirname(output), { recursive: true });
         const original = path.join(sourceRoot, entry.name, relative);
-        const projection = (manifest.buildConfig?.skillRuntimeFiles ?? []).find((file) =>
-          file.skill === entry.name && file.target === relative && (!file.platforms?.length || file.platforms.includes(platform)));
-        const mode = projection?.source ? fs.statSync(path.join(pluginDir, projection.source)).mode
-          : fs.existsSync(original) ? fs.statSync(original).mode : 0o644;
-        fs.writeFileSync(output, bytes, { mode: mode & 0o111 ? 0o755 : 0o644 });
+        const mode = fileModes.get(relative)
+          ?? (fs.existsSync(original) ? fs.statSync(original).mode : 0o644);
+        fs.writeFileSync(output, finalBytes, { mode: mode & 0o111 ? 0o755 : 0o644 });
       }
     }
   }

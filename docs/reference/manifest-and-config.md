@@ -76,13 +76,13 @@ aw dev plugin capabilities --surface config --json
 - `artifacts`：动态 renderer 的配置、资源和 scope 权限，完整字段见[运行时](plugin-runtime.md#3-动态-renderer-与-platformcomponentplan-合同)。
 - `fragmentProviders`、`fragments`：跨插件文本片段提供方声明与消费方槽位绑定（要求 `aw.artifact-fragments.v1`），完整字段与运行边界见[运行时](plugin-runtime.md#36-跨插件片段提供方与渲染合同)。
 - `scripts`：声明 `artifacts.render`、`fragments.render`、`config.suggestions`、`helpers`、`node`、`tests` 的 Node 脚本入口。
-- `buildConfig`：保留 `cacheable`、`templates`、`fileRules`、`runtimeExports`、`buildImports`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`；资源合同见[运行时](plugin-runtime.md#1-资源声明与构建引入)。
+- `buildConfig`：保留 `cacheable`、`templates`、`fileRules`、`runtimeExports`、`buildImports`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`、`skillIncludes`；资源合同见[运行时](plugin-runtime.md#1-资源声明与构建引入)。
 - `interface`：展示元数据；`config`：本文件的 Config Definition v5。
 - `command`：按来源和插件发布的共享命令包，支持静态或动态路由和按平台的运行配置快照，见[托管命令](managed-commands.md)。
 - `nativeTools`：带 `definitions` 和 `consumers` 的原生协议要求，见[原生工具](native-tools.md)。
 
 - `schemaVersion`：必须显式为整数 `4`，其他版本拒绝读取。
-- `kind`：可选插件类型，`"host"`（缺省）或 `"command"`（独立无宿主、User-only 命令插件）。`"command"` 必填 `command`，自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`，禁止声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"`；且不写入任何 Codex/Claude/Copilot 宿主 marketplace，在 Catalog v7 entry 中投影 `kind: "command"`。
+- `kind`：可选插件类型，`"host"`（缺省）或 `"command"`（独立无宿主、User-only 命令插件）。`"command"` 必填 `command`，自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`，禁止声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`buildConfig.skillRuntimeFiles`、`buildConfig.generatedSkillRuntimeFiles`、`buildConfig.skillIncludes`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"`；且不写入任何 Codex/Claude/Copilot 宿主 marketplace，在 Catalog v7 entry 中投影 `kind: "command"`。
 - `name`：插件名称，符合 `^[a-z0-9]+(?:-[a-z0-9]+)*$` 规范。
 - `version`：单插件稳定语义版本（SemVer）。由作者或发布流程维护，仅标识 artifact 版本，不代表 AW capability。
 - `description`：插件功能简要描述文本。
@@ -119,6 +119,7 @@ aw dev plugin capabilities --surface config --json
   - `aw.plugin-config-array.v1`：使用数组配置字段时派生要求。
   - `aw.platform-components.v3`、`aw.platform-render-context.v3`：声明 artifacts 时派生。
   - `aw.artifact-fragments.v1`：声明 `fragmentProviders`、`scripts.fragments.render` 或 `fragments` 跨插件文本片段绑定时派生。
+  - `aw.skill-static-assembly.v1`：声明 `buildConfig.skillIncludes`、`buildConfig.skillRuntimeFiles[].sourceDir`，或将 `skillRuntimeFiles[].target` / `generatedSkillRuntimeFiles[].target` 指向 `references/`、`assets/`、`scripts/` 以外的非保留路径时派生。
   - `aw.skill-agent-placeholder.v1`：静态或构建后 Skill Markdown 引用同包 Agent 时派生；动态 renderer 生成该占位符时显式声明。详见[Skill 引用同包 Agent](#skill-agent-placeholder)。
   - `aw.command-plugin.v1`：声明 `kind: "command"` 独立命令插件时派生。
   - `aw.managed-commands.v3`：声明 `command`、结构化命令权限或调用托管命令 CLI 时派生。

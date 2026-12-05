@@ -7,12 +7,26 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { addOfficialCatalog, qualifyShippedGitInstall, ordinaryGitSkills as ordinarySkills } from './native-platform-shipped-git.mjs';
-import { shippedDynamicPlugins } from './native-platform-public-catalog.mjs';
+import { renderExpectedFragments, shippedDynamicPlugins } from './native-platform-public-catalog.mjs';
 import { executePublicAw } from './native-platform-public-process.mjs';
 import { prepareEnvironment, repoRoot, sha256 } from './native-platform-runtime.mjs';
 import { getAgentPluginAdapters } from '../../packages/cli/dist/src/platforms/registry.js';
 import { getQualifiedPlatformProfile } from '../../packages/cli/dist/src/platforms/capabilities.js';
-import { COMPONENT_KINDS, readPluginManifest, getComponentFeatureRequirements, normalizeStaticPluginComponents, resolveInvocationPolicy } from '../../packages/cli/dist/src/utils/manifest.js';
+import {
+  COMPONENT_KINDS,
+  assertNoIncludePlaceholdersInFrontmatter,
+  expandSkillRuntimeSourceDir,
+  isSkillIncludeMarkdown,
+  loadDeclaredSkillIncludes,
+  parseFragmentPlaceholders,
+  readPluginManifest,
+  replaceFragmentPlaceholders,
+  replaceIncludePlaceholders,
+  scanSkillIncludeReferences,
+  getComponentFeatureRequirements,
+  normalizeStaticPluginComponents,
+  resolveInvocationPolicy,
+} from '../../packages/cli/dist/src/utils/manifest.js';
 import { preparePlatformComponents, resolveArtifactRenderConfig } from '../../packages/cli/dist/src/utils/artifact-renderer.js';
 import { finalizePlatformSkillProducers } from '../../packages/cli/dist/src/utils/component-command-preparation.js';
 import { resolveStaticPlatformResourceRoot } from '../../packages/cli/dist/src/utils/component-resources.js';
@@ -38,7 +52,7 @@ function skillFields(source) {
   return { fields: yaml.parse(header), body };
 }
 
-async function declaredSkills(directory) {
+async function declaredSkills(directory, includes = null) {
   const skills = new Map();
   for (const name of await fs.readdir(directory)) {
     const filename = path.join(directory, name, 'SKILL.md');
@@ -46,9 +60,17 @@ async function declaredSkills(directory) {
       if (e.code !== 'ENOENT') throw e;
     });
     if (source === undefined) continue; // Author-only directory (e.g. eval inputs).
+    if (includes) assertNoIncludePlaceholdersInFrontmatter(source);
     const { fields, body } = skillFields(source);
     assert.equal(fields.name, name);
-    skills.set(name, { fields, body });
+    const expectedBody = includes
+      ? replaceIncludePlaceholders(body, (id) => {
+          const entry = includes.get(id);
+          assert(entry, `Undeclared skill include "${id}" in ${filename}`);
+          return entry.replacementText;
+        })
+      : body;
+    skills.set(name, { fields, body: expectedBody });
   }
   return skills;
 }
@@ -120,7 +142,15 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
     });
     if (source === undefined) continue;
     const manifest = JSON.parse(source);
-    authors.set(manifest.name, { manifest, skills: manifest.skills && await declaredSkills(path.join(directory, manifest.skills)) });
+    const includes = manifest.skills && manifest.buildConfig?.skillIncludes
+      ? await loadDeclaredSkillIncludes(directory, manifest)
+      : null;
+    authors.set(manifest.name, {
+      directory,
+      manifest,
+      includes,
+      skills: manifest.skills && await declaredSkills(path.join(directory, manifest.skills), includes),
+    });
   }
   assert.deepEqual(entries.map(entry => entry.name).sort(), [...authors.keys()].sort(), 'Shipped Catalog must include every repository plugin');
   const plugins = [];
@@ -183,11 +213,13 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
           const subagent = manifest.name === 'agent-subagent';
           const claudeSubagent = subagent && platform === 'claude';
           let prepared = { expected };
+          let resolvedRenderConfig = null;
           const hasFragments = Object.keys(manifest.fragments ?? {}).length > 0;
           if (!staticOnly && (manifest.scripts?.artifacts?.render || hasFragments || manifest.name === 'git-toolkit')) {
             const config = await resolveArtifactRenderConfig({ sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
               pluginName: manifest.name, manifest, platform, ...ctx, referencePlugins: plugins, scope: unit.renderScope.kind });
             if (claudeSubagent) config.values.subagentCommands = [{ key: 'qualification', adapter: 'codex' }];
+            resolvedRenderConfig = config;
             prepared = await preparePlatformComponents({ plugin, platform, ...ctx, config, capabilities, renderScope: unit.renderScope.kind,
               kinds: COMPONENT_KINDS, referencePlugins: plugins, staticResourceRoot, staticExpected: expected, commandEnv: ctx.env });
           }
@@ -200,13 +232,106 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
             const declared = await declaredSkills(path.join(staticResourceRoot, manifest.skills));
             // Source declarations form the independent delivery oracle for this
             // Catalog. Invocation preferences do not remove a shipped Skill.
-            const authorSkills = authors.get(manifest.name).skills;
+            const authorRecord = authors.get(manifest.name);
+            const authorSkills = authorRecord.skills;
             const names = [...authorSkills.keys()].sort();
             assert.deepEqual([...declared.keys()].sort(), names, label);
             for (const [name, { fields, body }] of authorSkills) {
               assert.equal(declared.get(name).body, body, `${label}/${name}/SKILL.md`);
+              assert(!declared.get(name).body.includes('{{aw.include'), `${label}/${name}/SKILL.md has unresolved include placeholder`);
               for (const flag of ['user-invocable', 'disable-model-invocation']) {
                 assert.equal(declared.get(name).fields[flag], fields[flag], `${label}/${name}/${flag}`);
+              }
+            }
+            // Verify every buildConfig.skillRuntimeFiles (source and expanded sourceDir)
+            // projection byte-for-byte and executable bit in Stage 1 staging.
+            for (const [runtimeIndex, runtimeEntry] of (authorRecord.manifest.buildConfig?.skillRuntimeFiles ?? []).entries()) {
+              if (runtimeEntry.platforms?.length && !runtimeEntry.platforms.includes(platform)) continue;
+              const projectedPairs = [];
+              if (runtimeEntry.source) {
+                const sourceAbs = path.join(authorRecord.directory, runtimeEntry.source.replace(/^\.\//u, ''));
+                projectedPairs.push({ sourceAbs, target: runtimeEntry.target });
+              } else if (runtimeEntry.sourceDir) {
+                const expanded = await expandSkillRuntimeSourceDir(
+                  authorRecord.directory,
+                  runtimeEntry.sourceDir,
+                  `buildConfig.skillRuntimeFiles[${runtimeIndex}].sourceDir`,
+                );
+                for (const item of expanded) {
+                  projectedPairs.push({
+                    sourceAbs: item.canonicalSource.sourceRealPath,
+                    target: `${runtimeEntry.target}/${item.relativePath}`,
+                  });
+                }
+              }
+              for (const { sourceAbs, target } of projectedPairs) {
+                const stagedFile = path.join(staticResourceRoot, manifest.skills, runtimeEntry.skill, ...target.split('/'));
+                const [sourceStat, stagedStat, sourceBytes, stagedBytes] = await Promise.all([
+                  fs.stat(sourceAbs),
+                  fs.stat(stagedFile),
+                  fs.readFile(sourceAbs),
+                  fs.readFile(stagedFile),
+                ]);
+                let expectedBytes = sourceBytes;
+                if (isSkillIncludeMarkdown(target) && authorRecord.includes) {
+                  const rawText = sourceBytes.toString('utf8');
+                  if (scanSkillIncludeReferences(target, rawText).length > 0) {
+                    expectedBytes = Buffer.from(
+                      replaceIncludePlaceholders(rawText, (id) => {
+                        const inc = authorRecord.includes.get(id);
+                        assert(inc, `Undeclared skill include "${id}" in ${sourceAbs}`);
+                        return inc.replacementText;
+                      }),
+                      'utf8',
+                    );
+                  }
+                }
+                assert(
+                  stagedBytes.equals(expectedBytes),
+                  `${label}/${runtimeEntry.skill}/${target} staged bytes do not match projected source`,
+                );
+                assert.equal(
+                  Boolean(stagedStat.mode & 0o111),
+                  Boolean(sourceStat.mode & 0o111),
+                  `${label}/${runtimeEntry.skill}/${target} staged executable mode mismatch`,
+                );
+              }
+            }
+            if (!staticOnly && hasFragments) {
+              const expectedFragmentPlugin = shippedDynamicPlugins[manifest.name];
+              assert(expectedFragmentPlugin, `Add an independent output expectation for shipped fragment plugin ${manifest.name}`);
+              assert.deepEqual(components.filter(c => c.kind === 'skill').map(c => c.name).sort(),
+                [...expectedFragmentPlugin.skills].sort(), label);
+              assert.deepEqual(components.filter(c => c.kind === 'instruction').map(c => c.name).sort(),
+                platform === 'generic' ? [] : [...expectedFragmentPlugin.instructions].sort(), label);
+              const expectedFragments = await renderExpectedFragments({
+                catalog,
+                manifest,
+                platform,
+                scope: unit.renderScope.kind,
+                configValues: resolvedRenderConfig?.values ?? {},
+              });
+              for (const component of components.filter(c => c.kind === 'skill')) {
+                const staged = declared.get(component.name);
+                const renderedText = component.content?.files?.['SKILL.md']?.text;
+                assert(typeof renderedText === 'string', `${label}/${component.name} missing rendered SKILL.md`);
+                assert(!renderedText.includes('{{aw.fragment'), `${label}/${component.name} has unresolved fragment placeholder`);
+                assert(!renderedText.includes('{{aw.include'), `${label}/${component.name} has unresolved include placeholder`);
+                const stagedBody = staged.body;
+                const placeholders = parseFragmentPlaceholders(stagedBody);
+                if (placeholders.length > 0) {
+                  const renderedBody = skillFields(renderedText).body;
+                  const expectedBody = replaceFragmentPlaceholders(stagedBody, (fragmentId) => {
+                    const text = expectedFragments.get(fragmentId);
+                    assert(typeof text === 'string', `${label}/${component.name} missing expected fragment text for ${fragmentId}`);
+                    return text;
+                  });
+                  assert.equal(
+                    renderedBody,
+                    expectedBody,
+                    `${label}/${component.name} rendered fragment body mismatch`,
+                  );
+                }
               }
             }
             // All current static Skills have deliverable bodies. The invocation

@@ -93,10 +93,11 @@ const registry = {
         { field: 'buildConfig.runtimeExports', type: '{name,source,requires}[]', required: false },
         { field: 'buildConfig.runtimeExports[].requires.aw.capabilities', type: 'unique AW capability ID[]', required: true },
         { field: 'buildConfig.buildImports', type: '{plugin,export,env}[]', required: false },
-        { field: 'buildConfig.skillRuntimeFiles', type: '{skill,target,platforms?,source|import}[]', required: false },
+        { field: 'buildConfig.skillRuntimeFiles', type: '{skill,target,platforms?,source|sourceDir|import}[]', required: false },
         { field: 'buildConfig.skillRuntimeFiles[].platforms', type: 'unique canonical target[]; omitted or [] selects supported targets', required: false, acceptedValues: PLATFORM_TARGETS },
         { field: 'buildConfig.generatedSkillRuntimeFiles', type: '{skill,target,platforms?}[]', required: false },
         { field: 'buildConfig.generatedSkillRuntimeFiles[].platforms', type: 'unique canonical target[]; omitted or [] selects supported targets', required: false, acceptedValues: PLATFORM_TARGETS },
+        { field: 'buildConfig.skillIncludes', type: 'named build-time Markdown include map {source,stripLeadingHeading?}; requires aw.skill-static-assembly.v1', required: false },
       ],
     },
     extensions: {

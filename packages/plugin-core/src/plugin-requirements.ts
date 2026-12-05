@@ -16,6 +16,16 @@ import { scanSkillCollectionAgentReferences } from './skill-agent-source.js'
 import { SKILL_AGENT_PLACEHOLDER_CAPABILITY } from './agent-placeholders.js'
 import { parseManagedCommandPlaceholders } from './managed-commands.js'
 import { ARTIFACT_FRAGMENTS_CAPABILITY, hasDeclaredFragmentProviders, hasDeclaredFragments } from './fragment-placeholders.js'
+import {
+  SKILL_STATIC_ASSEMBLY_CAPABILITY,
+  expandSkillRuntimeSourceDir,
+  hasDeclaredSkillIncludes,
+  isSkillIncludeMarkdown,
+  loadDeclaredSkillIncludes,
+  replaceIncludePlaceholders,
+  scanSkillIncludeReferences,
+  validateStaticIncludeReferences,
+} from './include-placeholders.js'
 import { discoverWorkspaceExternalConfigSources } from './manifest-contract.js'
 import { resolveSupportedNativePlatforms, resolveSupportedPlatforms, isPortablePlatformTarget } from './platform-support.js'
 import type {
@@ -46,10 +56,28 @@ export interface PluginRequirementsResolution {
   observations: PluginRequirementObservation[]
 }
 
+const LEGACY_SKILL_RUNTIME_TARGET_PATTERN = /^(?:references|assets|scripts)\/.+/u
+
+function hasSkillStaticAssembly(manifest: PluginManifestSource | NormalizedPluginManifest): boolean {
+  const buildConfig = manifest.buildConfig
+  if (!buildConfig) return false
+  if (hasDeclaredSkillIncludes(manifest)) return true
+  if ((buildConfig.skillRuntimeFiles ?? []).some((entry) =>
+    ('sourceDir' in entry && entry.sourceDir !== undefined)
+    || !LEGACY_SKILL_RUNTIME_TARGET_PATTERN.test(entry.target))) {
+    return true
+  }
+  if ((buildConfig.generatedSkillRuntimeFiles ?? []).some((entry) =>
+    !LEGACY_SKILL_RUNTIME_TARGET_PATTERN.test(entry.target))) {
+    return true
+  }
+  return false
+}
+
 function hasRuntimeImports(manifest: PluginManifestSource | NormalizedPluginManifest): boolean {
   return (manifest.buildConfig?.runtimeExports?.length ?? 0) > 0
     || (manifest.buildConfig?.buildImports?.length ?? 0) > 0
-    || (manifest.buildConfig?.skillRuntimeFiles ?? []).some((entry) => entry.import !== undefined)
+    || (manifest.buildConfig?.skillRuntimeFiles ?? []).some((entry) => 'import' in entry && entry.import !== undefined)
     || (manifest.artifacts?.runtimeImports?.length ?? 0) > 0
 }
 
@@ -64,6 +92,7 @@ export function deriveAwCapabilitiesFromManifest(
   if (manifest.skills) capabilities.push('aw.plugin-skills.v1')
   if (manifest.nativeTools) capabilities.push('aw.native-tools.v3')
   if (manifest.buildConfig) capabilities.push('aw.plugin-build-config.v1')
+  if (hasSkillStaticAssembly(manifest)) capabilities.push(SKILL_STATIC_ASSEMBLY_CAPABILITY)
   if (manifest.config) capabilities.push('aw.plugin-config.v2')
   if (manifest.config && 'schemaVersion' in manifest.config
     && (manifest.config.schemaVersion === 3 || manifest.config.schemaVersion === 4 || manifest.config.schemaVersion === 5)) {
@@ -313,14 +342,19 @@ function manifestExecutableCommands(
 interface PluginRequirementScanOptions {
   pluginRoot: string
   manifest: PluginManifestSource | NormalizedPluginManifest
+  skillMains?: ReadonlyMap<string, string>
+  skillMarkdowns?: ReadonlyMap<string, string>
 }
 
 export async function scanPluginAwCliRequirements(options: PluginRequirementScanOptions): Promise<{ detected: AwCapabilityId[]; observations: PluginRequirementObservation[] }> {
-  return scanPluginAwCliRequirementsWithMainFiles(options)
+  return scanPluginAwCliRequirementsWithMainFiles(options, options.skillMains, options.skillMarkdowns)
 }
 
-async function scanPluginAwCliRequirementsWithMainFiles(options: PluginRequirementScanOptions,
-  skillMains?: Map<string, string>): Promise<{ detected: AwCapabilityId[]; observations: PluginRequirementObservation[] }> {
+async function scanPluginAwCliRequirementsWithMainFiles(
+  options: PluginRequirementScanOptions,
+  skillMains?: ReadonlyMap<string, string>,
+  skillMarkdowns?: ReadonlyMap<string, string>,
+): Promise<{ detected: AwCapabilityId[]; observations: PluginRequirementObservation[] }> {
   const observations: PluginRequirementObservation[] = []
   const observationKeys = new Set<string>()
   const detected: AwCapabilityId[] = []
@@ -402,6 +436,15 @@ async function scanPluginAwCliRequirementsWithMainFiles(options: PluginRequireme
       record(relativePath, 'shell-fence', scanned)
     }
   }
+  if (skillMarkdowns) {
+    for (const [relativePath, content] of [...skillMarkdowns.entries()].sort(([left], [right]) => left.localeCompare(right))) {
+      if (skillMains.has(relativePath)) continue
+      if (parseManagedCommandPlaceholders(content).length > 0) {
+        if (!options.manifest.command) throw new Error(`Invalid ${relativePath}: {{aw.command}} requires a command declaration.`)
+        detected.push('aw.managed-commands.v3')
+      }
+    }
+  }
 
   observations.sort((left, right) => {
     const leftKey = JSON.stringify([left.path, left.code, left.command, left.capability, left.provenance])
@@ -422,17 +465,75 @@ export async function resolvePluginRequirements(options: {
     'requires.aw.capabilities',
   )
   // The static Agent scan visits every runtime Markdown file. Reuse the main
-  // documents for the existing command-requirement scan rather than rereading them.
+  // documents and any include-expanded Markdown for command-requirement scanning.
   const skillMains = new Map<string, string>()
-  const agentReferences = options.manifest.skills ? await scanSkillCollectionAgentReferences(options.pluginRoot,
-    (file, text) => skillMains.set(file, text)) : undefined
+  const skillMarkdowns = new Map<string, string>()
+  const expandedByIncludes = new Set<string>()
+  const declaredIncludes = options.manifest.skills && hasDeclaredSkillIncludes(options.manifest)
+    ? await loadDeclaredSkillIncludes(options.pluginRoot, options.manifest)
+    : undefined
+  const expandMarkdown = (skillRelativePath: string, displayPath: string, rawText: string): string => {
+    const includeRefs = scanSkillIncludeReferences(skillRelativePath, rawText)
+    if (includeRefs.length === 0) return rawText
+    validateStaticIncludeReferences(
+      options.manifest,
+      includeRefs.map((ref) => ({ file: displayPath, id: ref.id })),
+    )
+    expandedByIncludes.add(displayPath)
+    return replaceIncludePlaceholders(rawText, (id) => declaredIncludes!.get(id)!.replacementText)
+  }
+  const agentReferences = options.manifest.skills ? await scanSkillCollectionAgentReferences(
+    options.pluginRoot,
+    (file, text) => skillMains.set(file, text),
+    (_skillRelativePath, pluginRelativePath, text) => {
+      skillMarkdowns.set(pluginRelativePath, text)
+      if (expandedByIncludes.has(pluginRelativePath)) {
+        skillMains.set(pluginRelativePath, text)
+      }
+    },
+    declaredIncludes ? { transformMarkdown: expandMarkdown } : undefined,
+  ) : new Set<string>()
+  if (options.manifest.skills && options.manifest.buildConfig?.skillRuntimeFiles?.length) {
+    for (const [index, entry] of options.manifest.buildConfig.skillRuntimeFiles.entries()) {
+      if ('sourceDir' in entry && entry.sourceDir !== undefined) {
+        const sourceDirPath = path.join(options.pluginRoot, entry.sourceDir.replace(/^\.\//u, ''))
+        if (!await fs.pathExists(sourceDirPath)) continue
+        const expandedFiles = await expandSkillRuntimeSourceDir(
+          options.pluginRoot,
+          entry.sourceDir,
+          `buildConfig.skillRuntimeFiles[${index}].sourceDir`,
+        )
+        for (const expanded of expandedFiles) {
+          const target = `${entry.target}/${expanded.relativePath}`
+          if (!isSkillIncludeMarkdown(target)) continue
+          const displayPath = `skills/${entry.skill}/${target}`
+          const rawText = await fs.readFile(expanded.canonicalSource.sourceRealPath, 'utf8')
+          const finalText = expandMarkdown(target, displayPath, rawText)
+          skillMarkdowns.set(displayPath, finalText)
+          if (expandedByIncludes.has(displayPath)) skillMains.set(displayPath, finalText)
+        }
+        continue
+      }
+      if ('source' in entry && entry.source !== undefined && isSkillIncludeMarkdown(entry.target)) {
+        const sourcePath = path.join(options.pluginRoot, entry.source.replace(/^\.\//u, ''))
+        const stats = await fs.lstat(sourcePath).catch(() => undefined)
+        if (stats && stats.isFile() && !stats.isSymbolicLink()) {
+          const displayPath = `skills/${entry.skill}/${entry.target}`
+          const rawText = await fs.readFile(sourcePath, 'utf8')
+          const finalText = expandMarkdown(entry.target, displayPath, rawText)
+          skillMarkdowns.set(displayPath, finalText)
+          if (expandedByIncludes.has(displayPath)) skillMains.set(displayPath, finalText)
+        }
+      }
+    }
+  }
   const externalConfigSources = options.externalConfigSources
     ?? await discoverWorkspaceExternalConfigSources(options.pluginRoot)
   const derived = normalizeAwCapabilities([
     ...deriveAwCapabilitiesFromManifest(options.manifest, { externalConfigSources }),
-    ...(agentReferences?.size ? [SKILL_AGENT_PLACEHOLDER_CAPABILITY] : []),
+    ...(agentReferences.size ? [SKILL_AGENT_PLACEHOLDER_CAPABILITY] : []),
   ])
-  const scan = await scanPluginAwCliRequirementsWithMainFiles(options, skillMains)
+  const scan = await scanPluginAwCliRequirementsWithMainFiles(options, skillMains, skillMarkdowns)
   const effective = normalizeAwCapabilities([...declared, ...derived])
   const implemented = new Set(normalizeAwCapabilities(options.implementedCapabilities))
   return {

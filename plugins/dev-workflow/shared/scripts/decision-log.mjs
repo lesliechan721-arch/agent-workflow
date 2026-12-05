@@ -14,7 +14,7 @@ const HELP = `Usage:
   node scripts/decision-log.mjs check <file> [--json]
 
 Purpose:
-  Append-only TSV decision trail for hillclimb and compose runs.
+  Append-only TSV decision trail for implement, hillclimb, and compose runs.
   Automatically writes the header on first append, strips stray tabs/newlines,
   and escapes spreadsheet formula prefixes (=, @, and non-numeric +/-) while keeping signed metrics like -10% intact.
 

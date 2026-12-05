@@ -663,4 +663,156 @@ describe('catalog runtime projection', () => {
     await fs.symlink(path.join(provider.rootDir, 'registry.json'), path.join(linkProviderRoot, 'registry.json'));
     await expect(readPluginManifest(linkProviderRoot)).rejects.toThrow('symbolic links are not supported');
   });
+
+  it('expands shared-prefix sourceDir entries, applies skillIncludes with freshness provenance, and enforces post-expansion strict checks', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-static-assembly-bundle-'));
+    tempRoots.push(root);
+    const plugin = await createPlugin({
+      root,
+      name: 'static-assembled',
+      platforms: ['codex', 'generic'],
+      buildConfig: {
+        fileRules: {
+          generic: { include: [], exclude: ['skills/*/agents/**'] },
+        },
+        skillIncludes: {
+          'rules-a': { source: './shared/rules-a.md' },
+          'rules-b': { source: './shared/rules-b.md' },
+          playbook: { source: './shared/playbook.md', stripLeadingHeading: true },
+        },
+        skillRuntimeFiles: [
+          { skill: 'demo', target: 'principles', sourceDir: './shared/principles/design' },
+          { skill: 'demo', target: 'principles', sourceDir: './shared/principles/execution' },
+          { skill: 'demo', target: 'playbooks/main.md', source: './shared/main-playbook.md' },
+        ],
+      },
+      files: {
+        'skills/demo/SKILL.md': [
+          '---',
+          'name: demo',
+          'description: static assembled demo',
+          '---',
+          '',
+          '| Rule | Ref |',
+          '| --- | --- |',
+          '{{aw.include:rules-a}}',
+          '{{aw.include:rules-b}}',
+          '',
+          '{{aw.include:playbook}}',
+          '',
+          'See `playbooks/main.md`, `principles/design-a.md`, and `principles/exec-b.md`.',
+          '',
+        ].join('\n'),
+        'shared/rules-a.md': '| A | `principles/design-a.md` |\n',
+        'shared/rules-b.md': '| B | `principles/exec-b.md` |\n',
+        'shared/playbook.md': '# Playbook Heading\n\n## Phase 1\nRun safely.\n',
+        'shared/main-playbook.md': '# Main Playbook\n\n{{aw.include:playbook}}\n',
+        'shared/principles/design/design-a.md': '# Design A\n',
+        'shared/principles/execution/exec-b.md': '# Exec B\n',
+      },
+    });
+
+    const outputRoot = path.join(root, 'assembled-bundle');
+    const result = await bundleLocalPlugin(plugin, outputRoot, { strictRequirements: true });
+
+    const bundleManifest = await fs.readJson(path.join(outputRoot, '.agents-plugin', 'plugin.json'));
+    expect(bundleManifest.buildConfig?.skillIncludes).toBeUndefined();
+    expect(bundleManifest.buildConfig?.skillRuntimeFiles).toBeUndefined();
+    expect(bundleManifest.requires.aw.capabilities).toContain('aw.skill-static-assembly.v1');
+
+    const genericResolved = await resolveBundlePlatformRoot(outputRoot, 'generic', plugin.manifest);
+    const skillMd = await fs.readFile(path.join(genericResolved.skillsRoot!, 'demo', 'SKILL.md'), 'utf8');
+    expect(skillMd).toContain('| A | `principles/design-a.md` |\n| B | `principles/exec-b.md` |');
+    expect(skillMd).not.toContain('# Playbook Heading');
+    expect(skillMd).toContain('## Phase 1\nRun safely.');
+    expect(skillMd).not.toContain('{{aw.include');
+    await expect(fs.pathExists(path.join(genericResolved.skillsRoot!, 'demo', 'principles', 'design-a.md'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(genericResolved.skillsRoot!, 'demo', 'principles', 'exec-b.md'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(genericResolved.skillsRoot!, 'demo', 'agents', 'openai.yaml'))).resolves.toBe(false);
+
+    // Ordinary SKILL.md expanded by skillIncludes also records provenance in runtimeProjection.skillIncludes
+    const skillMdProvenance = result.runtimeProjection.skillIncludes.find(
+      (entry) => entry.platform === 'generic' && entry.skill === 'demo' && entry.target === 'SKILL.md',
+    );
+    expect(skillMdProvenance).toBeDefined();
+    expect(skillMdProvenance!.includes).toEqual([
+      expect.objectContaining({ id: 'playbook', source: './shared/playbook.md' }),
+      expect.objectContaining({ id: 'rules-a', source: './shared/rules-a.md' }),
+      expect.objectContaining({ id: 'rules-b', source: './shared/rules-b.md' }),
+    ]);
+
+    // Projected Markdown transformed by skillIncludes records separate sourceDigest vs targetDigest + transformedByIncludes
+    const mainPlaybookProvenance = result.runtimeProjection.skillRuntimeFiles.find(
+      (entry) => entry.platform === 'generic' && entry.target === 'playbooks/main.md',
+    );
+    expect(mainPlaybookProvenance).toBeDefined();
+    expect(mainPlaybookProvenance!.sourceDigest).not.toBe(mainPlaybookProvenance!.targetDigest);
+    expect(mainPlaybookProvenance!.transformedByIncludes).toEqual([
+      expect.objectContaining({ id: 'playbook', source: './shared/playbook.md' }),
+    ]);
+
+    // Post-expansion strictRequirements rejects undeclared CLI command capability introduced by skillIncludes
+    // in BOTH SKILL.md and non-SKILL.md (e.g. projected references/guide.md)
+    const strictPlugin = await createPlugin({
+      root,
+      name: 'strict-include-cmd',
+      platforms: ['codex'],
+      buildConfig: {
+        skillIncludes: { cmd: { source: './shared/cmd.md' } },
+      },
+      files: {
+        'skills/demo/SKILL.md': '---\nname: demo\ndescription: strict\n---\n\n{{aw.include:cmd}}\n',
+        'shared/cmd.md': '```bash\naw dev catalog publish --json\n```\n',
+      },
+    });
+    await expect(bundleLocalPlugin(strictPlugin, path.join(root, 'strict-out'), { strictRequirements: true }))
+      .rejects.toThrow(/Official strict requirements failed/u);
+
+    const strictSubfilePlugin = await createPlugin({
+      root,
+      name: 'strict-include-subfile-cmd',
+      platforms: ['codex'],
+      buildConfig: {
+        skillIncludes: { cmd: { source: './shared/cmd.md' } },
+        skillRuntimeFiles: [{ skill: 'demo', target: 'references/guide.md', source: './shared/guide.md' }],
+      },
+      files: {
+        'skills/demo/SKILL.md': '---\nname: demo\ndescription: strict subfile\n---\n\nSee `references/guide.md`.\n',
+        'shared/guide.md': '# Guide\n\n{{aw.include:cmd}}\n',
+        'shared/cmd.md': '```bash\naw dev catalog publish --json\n```\n',
+      },
+    });
+    await expect(bundleLocalPlugin(strictSubfilePlugin, path.join(root, 'strict-subfile-out'), { strictRequirements: true }))
+      .rejects.toThrow(/Official strict requirements failed/u);
+
+    // Source validation and post-expansion bundle scan both reject undeclared fragment placeholders introduced by skillIncludes
+    await expect(createPlugin({
+      root,
+      name: 'bad-include-frag-src',
+      platforms: ['codex'],
+      buildConfig: {
+        skillIncludes: { frag: { source: './shared/frag.md' } },
+      },
+      files: {
+        'skills/demo/SKILL.md': '---\nname: demo\ndescription: bad frag\n---\n\n{{aw.include:frag}}\n',
+        'shared/frag.md': '{{aw.fragment:missing}}\n',
+      },
+    })).rejects.toThrow(/fragmentReferenceInvalid/u);
+
+    const badFragPlugin = await createPlugin({
+      root,
+      name: 'bad-include-frag',
+      platforms: ['codex'],
+      buildConfig: {
+        skillIncludes: { frag: { source: './shared/frag.md' } },
+      },
+      files: {
+        'skills/demo/SKILL.md': '---\nname: demo\ndescription: bad frag\n---\n\n{{aw.include:frag}}\n',
+        'shared/frag.md': 'Clean before edit.\n',
+      },
+    });
+    await fs.writeFile(path.join(badFragPlugin.rootDir, 'shared', 'frag.md'), '{{aw.fragment:missing}}\n');
+    await expect(bundleLocalPlugin(badFragPlugin, path.join(root, 'bad-frag-out')))
+      .rejects.toThrow(/fragmentReferenceInvalid/u);
+  });
 });

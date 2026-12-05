@@ -15,11 +15,12 @@ import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 const guide = 'staged/agent-subagent';
 const explorer = 'staged/agent-explore';
 const advisor = 'staged/agent-advisor';
+const orchestrate = 'staged/agent-orchestrate';
 const workflow = 'staged/dev-workflow';
 
 // Test Value Gate: exercise the actual shipped dependency graph, renderer,
 // same-source suggestions provider and active-platform reference protection together.
-it('installs the four routing plugins without initialization, uses their shared provider, and protects active references', async () => {
+it('installs the five routing plugins without initialization, uses their shared provider, and protects active references', async () => {
   installNativeTestDiscovery({ platforms: ['codex', 'claude'] });
   const isolation = getCurrentSourceTestIsolation();
   const { env, layout: { fixtureCwd: cwd } } = isolation;
@@ -28,7 +29,7 @@ it('installs the four routing plugins without initialization, uses their shared 
   const catalog = path.join(cwd, 'shipped-catalog');
   const staged = fileURLToPath(new URL('../../plugins-dist/', import.meta.url));
   const manifest = await fs.readJson(path.join(staged, 'catalog-manifest.json'));
-  const names = ['agent-subagent', 'agent-explore', 'agent-advisor', 'dev-workflow', 'decision-kit', 'human-content'];
+  const names = ['agent-subagent', 'agent-explore', 'agent-advisor', 'agent-orchestrate', 'dev-workflow', 'decision-kit', 'human-content'];
   // Use the actual built bundles and their original integrity entries, without
   // revalidating unrelated plugins on every CLI read or mutation.
   const entries = manifest.entries.filter((entry: { name: string }) => names.includes(entry.name));
@@ -63,10 +64,10 @@ it('installs the four routing plugins without initialization, uses their shared 
   await run(['source', 'add', 'staged', '--path', catalog, '--primary', '--no-auto-check', '--yes']);
   await run(['source', 'sync', 'staged', '--yes']);
   await run(['target', 'set', 'codex', 'claude', '--force', '--context', 'user']);
-  // All four routing plugins install from empty stores, including the real
-  // Workflow dependency closure. No required routing configuration is seeded.
+  // All five routing plugins install from empty stores, including the real
+  // Workflow -> agent-orchestrate -> agent-subagent dependency closure.
   const installation = await run<LifecycleData>([
-    'plugin', 'install', guide, explorer, advisor, workflow, '--scope', 'user', '--target', 'codex', '--yes',
+    'plugin', 'install', guide, explorer, advisor, orchestrate, workflow, '--scope', 'user', '--target', 'codex', '--yes',
   ]);
   expect(installation.remainingTargets).toEqual([]);
   expect(installation.schemaVersion).toBe(3);
@@ -77,19 +78,22 @@ it('installs the four routing plugins without initialization, uses their shared 
     ['agent-explore', ['explore-facts']],
     ['agent-advisor', ['consult-advisor']],
     ['agent-subagent', ['spawn-subagent']],
-    ['dev-workflow', ['dev-arena', 'dev-review']],
+    ['agent-orchestrate', ['orchestrate-arena', 'orchestrate-swarm']],
+    ['dev-workflow', ['dev-implement', 'dev-review']],
   ] as const) {
     const packages = [...runtime.packageRoots].filter(([id]) => id.startsWith(`${plugin}@`));
     expect(packages).toHaveLength(1);
     const [, packageRoot] = packages[0]!;
-    if (plugin !== 'dev-workflow') expect(await fs.readdir(path.join(packageRoot, 'skills'))).toEqual(skills);
+    if (plugin !== 'dev-workflow') expect((await fs.readdir(path.join(packageRoot, 'skills'))).sort()).toEqual([...skills].sort());
     for (const skill of skills) {
       const skillText = await fs.readFile(path.join(packageRoot, 'skills', skill, 'SKILL.md'), 'utf8');
       expect(skillText).not.toContain('{{aw.fragment:');
+      expect(skillText).not.toContain('{{aw.include');
     }
     if (plugin === 'dev-workflow') {
       const adversarial = await fs.readFile(path.join(packageRoot, 'skills', 'dev-review', 'references', 'adversarial-interrogate.md'), 'utf8');
       expect(adversarial).not.toContain('{{aw.fragment:');
+      expect(adversarial).not.toContain('{{aw.include');
     }
   }
   const commandList = await run<{ packages: Array<{ selector: string; availability: string }> }>(['command', 'list']);
@@ -101,8 +105,9 @@ it('installs the four routing plugins without initialization, uses their shared 
     [guide, 'defaultPool', 'standard'],
     [explorer, 'explorePool', 'fast'],
     [advisor, 'advisorPool', 'frontier'],
-    [workflow, 'arenaPool', 'strong'],
-    [workflow, 'arenaJudgePool', 'frontier'],
+    [orchestrate, 'swarmPool', 'standard'],
+    [orchestrate, 'arenaPool', 'strong'],
+    [orchestrate, 'arenaJudgePool', 'frontier'],
     [workflow, 'reviewPool', 'strong'],
   ] as const;
   const registry = [...pools.map(([, field]) => field), 'historical-fixture'].map((field) => ({

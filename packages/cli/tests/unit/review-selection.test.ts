@@ -260,4 +260,89 @@ describe('Review selection', () => {
       skill: 'first',
     })).resolves.toBe(true);
   });
+
+  it('includes skillIncludes and expanded sourceDir files in review sources and invalidates sourceIdentity on edits', async () => {
+    const root = await tempRoot();
+    const pluginRoot = await writePlugin(root, manifest('assembled-plugin', {
+      skills: './skills',
+      buildConfig: {
+        skillIncludes: {
+          rules: { source: './shared/rules.md' },
+        },
+        skillRuntimeFiles: [
+          { skill: 'main', target: 'principles', sourceDir: './shared/principles' },
+        ],
+      },
+    }));
+    await writeSkill(pluginRoot, 'main')
+    await writeSkill(pluginRoot, 'other')
+    const rulesPath = path.join(pluginRoot, 'shared', 'rules.md')
+    const principlePath = path.join(pluginRoot, 'shared', 'principles', 'laziness.md')
+    await fs.outputFile(rulesPath, '- Rule 1\n')
+    await fs.outputFile(principlePath, '# Laziness\n')
+
+    const before = await resolveReviewSelection({
+      cwd: root,
+      target: 'assembled-plugin',
+      platform: 'codex',
+      scope: 'user',
+    })
+    expect(before.sources).toContain(rulesPath)
+    expect(before.sources).toContain(principlePath)
+
+    // Targeting an include source or a file inside sourceDir resolves back to its owning plugin
+    const fromInclude = await resolveReviewSelection({
+      cwd: root,
+      target: rulesPath,
+      platform: 'codex',
+      scope: 'user',
+    })
+    expect(fromInclude.target).toMatchObject({ kind: 'plugin', path: pluginRoot })
+
+    const fromSourceDirFile = await resolveReviewSelection({
+      cwd: root,
+      target: principlePath,
+      platform: 'codex',
+      scope: 'user',
+    })
+    expect(fromSourceDirFile.target).toMatchObject({ kind: 'plugin', path: pluginRoot })
+
+    // Selecting the consuming Skill succeeds and includes the file; selecting a non-consuming Skill fails
+    const consumingSkill = await resolveReviewSelection({
+      cwd: root,
+      target: principlePath,
+      skills: ['main'],
+      platform: 'codex',
+      scope: 'user',
+    })
+    expect(consumingSkill.target).toMatchObject({ kind: 'skill', skill: 'main' })
+    expect(consumingSkill.sources).toContain(principlePath)
+
+    await expect(resolveReviewSelection({
+      cwd: root,
+      target: principlePath,
+      skills: ['other'],
+      platform: 'codex',
+      scope: 'user',
+    })).rejects.toMatchObject({ code: 'invalidArguments' })
+
+    // Modifying either static assembly input invalidates the workspace sourceIdentity
+    await fs.writeFile(rulesPath, '- Rule 1 updated\n');
+    const afterIncludeEdit = await resolveReviewSelection({
+      cwd: root,
+      target: 'assembled-plugin',
+      platform: 'codex',
+      scope: 'user',
+    });
+    expect(afterIncludeEdit.sourceIdentity).not.toBe(before.sourceIdentity);
+
+    await fs.writeFile(principlePath, '# Laziness v2\n');
+    const afterDirEdit = await resolveReviewSelection({
+      cwd: root,
+      target: 'assembled-plugin',
+      platform: 'codex',
+      scope: 'user',
+    });
+    expect(afterDirEdit.sourceIdentity).not.toBe(afterIncludeEdit.sourceIdentity);
+  });
 });

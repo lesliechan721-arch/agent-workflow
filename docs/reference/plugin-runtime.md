@@ -32,17 +32,20 @@
 
 Catalog source bundle 保存 canonical 及各平台静态输入，不提前生成能力相关的 Hooks、Agents 或最终原生包。合法行为 metadata 保留到 prepare，由该 profile 的能力判定形成组件或 unmet；最终 generic 导出物仍须满足其能力与格式。
 
-### 1.2 运行时引入与文件复用（buildConfig.skillRuntimeFiles）
+### 1.2 运行时引入、目录投影与静态组装（buildConfig.skillRuntimeFiles / skillIncludes）
 
-插件 Skill 的运行时依赖文件在 `buildConfig.skillRuntimeFiles` 数组中声明，每一项的合法结构为：
+插件 Skill 的构建期静态复用支持单文件/跨插件导入、同插件目录递归投影，以及 Markdown 正文静态片段内联（使用 `sourceDir`、`skillIncludes` 或非 `references|assets|scripts` 的 `target` 时自动派生 `aw.skill-static-assembly.v1`）。
+
+`buildConfig.skillRuntimeFiles` 数组中每一项的合法结构为：
 
 ```ts
 {
   skill: string;              // 目标静态 Skill key（必须匹配插件内声明的 Skill 名称，非相对目录路径）
-  target: string;             // 目标相对路径（必须位于 references/、assets/ 或 scripts/ 下）
+  target: string;             // Skill 内任意非保留规范相对路径（文件或 sourceDir 目录前缀，不含尾随 /）
   platforms?: PlatformTarget[]; // 可选的目标平台过滤
-  source?: string;            // 本地插件源码文件（与 import 二选一）
-  import?: { plugin: string; export: string }; // 引用 provider 导出的 runtime export 对象（与 source 二选一）
+  source?: string;            // 本地插件源码文件（与 sourceDir / import 三选一）
+  sourceDir?: string;         // 本地插件源码目录（与 source / import 三选一；按 POSIX 字典序递归展开所有非隐藏普通文件）
+  import?: { plugin: string; export: string }; // 引用 provider 导出的 runtime export 对象（与 source / sourceDir 三选一）
 }
 ```
 
@@ -51,7 +54,16 @@ Catalog source bundle 保存 canonical 及各平台静态输入，不提前生�
 ```json
 {
   "buildConfig": {
+    "skillIncludes": {
+      "core-rules": { "source": "./shared/core-rules.md" },
+      "implement-playbook": { "source": "./shared/implement/playbooks/implement.md", "stripLeadingHeading": true }
+    },
     "skillRuntimeFiles": [
+      {
+        "skill": "example",
+        "target": "principles",
+        "sourceDir": "./shared/principles/design"
+      },
       {
         "skill": "example",
         "target": "scripts/shared.mjs",
@@ -62,16 +74,21 @@ Catalog source bundle 保存 canonical 及各平台静态输入，不提前生�
 }
 ```
 
-- **没有 `.static` 分支**：本地文件直接使用 `source` 声明；跨插件共享文件使用 `import: { plugin, export }` 对象声明。`source` 与 `import` 必须且仅能二选一。`skill` 必须是静态 Skill key，不可写为 `skills/example` 等相对路径。
+- **三选一与目录投影**：`source`、`sourceDir` 与 `import` 必须且仅能三选一。`skill` 必须是静态 Skill key，不可写为 `skills/example` 等相对路径。`sourceDir` 按 POSIX 字典序递归展开目录内所有非隐藏普通文件为单文件投影，物化到 `<platform>/skills/<skill>/<target>/<relPath>` 并逐文件记录 provenance；允许多个 `sourceDir` 共享同一 `(platform, skill, target)` 前缀，碰撞检测在展开后的逐文件级执行。`sourceDir` 不存在、非目录、含符号链接、为空目录或含碰撞时一律 fail-closed 拒绝。
+- **构建期正文内联（`buildConfig.skillIncludes`）**：
+  - 声明格式为 `Record<id, { source: string; stripLeadingHeading?: boolean }>`，其中 `id` 须满足 `/^[A-Za-z][A-Za-z0-9_-]{0,63}$/`，`source` 为同插件内普通 UTF-8 Markdown 文件（≤256 KiB）。
+  - 在静态 Skill 非 author-only `*.md` 正文使用双花括号包裹 `aw.include:<id>` 时，构建期与作者验证期将占位符替换为对应源文件内容（始终裁掉尾随换行 `.trimEnd()`；`stripLeadingHeading: true` 时同时剥离首个 `# ...` 标题行及紧随空行），再执行资源闭包校验及展开后 Agent、Fragment 与 AW CLI 命令能力补扫。
+  - 严禁在 `SKILL.md` YAML frontmatter（含转义写法）使用 include 占位符，严禁嵌套或残留 include 占位符；`skillIncludes` 不触动运行时渲染判定，并在 bundle manifest 中剥离。
+  - 若 `skillRuntimeFiles` 投影出的 Markdown 文件自身在构建期经 `skillIncludes` 展开转换，freshness 校验分别核验原始输入（投影源与被内联源）摘要及落盘目标最终字节摘要；未经 include 转换的纯复制文件继续要求 `sourceDigest === targetDigest`。
 - **编译期导入边界**：`import` 是 Catalog build 时由构建器解析并复制到 consumer bundle 的 **typed edge**，绝非安装后动态搜索依赖的运行时 resolver。
 - **生成文件目标（generatedSkillRuntimeFiles）**：
   - 声明格式为 `[{ skill, target, platforms? }]`。
   - 精确声明由 `scripts.node.build` 生成的 target 目标文件。该声明本身不复制文件，也不建立安装依赖。
   - 源码阶段允许依赖闭包暂准缺失，但在 build / materialization 完成后，每个选中的 surface **必须存在对应的普通实体文件**，并必须通过嵌套依赖闭包校验。
-- **Export 源路径与 Skill 目标路径边界**：
+- **源路径、sourceIdentity 排除与 Skill 目标路径边界**：
   - **Runtime export 源路径（source）**：必须是 provider 插件根目录内的规范普通非符号链接文件。源路径并不限定在 `scripts/`、`references/`、`assets/` 目录（例如 `./README.md` 是合法的 export 源）；但除了全局排除 `.git` 与 `node_modules` 外，export 源路径中**严禁包含**名为 `.release`、`.tmp`、`build`、`dist`、`evals`、`node_modules`、`reports`、`skills` 或 `tmp` 的路径段（例如 `./scripts/reports/example.mjs` 会因 `reports/` 段被直接拒绝）。
-  - **Skill 目标路径（target）**：target 路径则严格受限于目标 static Skill 的 `references/`、`assets/` 或 `scripts/` 子目录下。
-  - 若目标已存在同名静态文件，严禁静默覆盖。
+  - **静态组装输入源（`skillRuntimeFiles[].source|sourceDir` 与 `skillIncludes[*].source`）**：必须遵守 `calculateCatalogWorkspaceSourceIdentity` 的排除集，严禁进入或指向 `.git`、`.aw`、`node_modules`、`evals`、`reports`、`AGENTS.md` 或 `CLAUDE.md`，确保修改任意静态组装输入均使既有 Review source binding 失效。
+  - **Skill 目标路径（target）**：允许 Skill 内任意非保留规范相对路径（如 `references/...`、`assets/...`、`scripts/...`、`playbooks/...`、`principles/...`），但严格拒绝保留入口：`SKILL.md`、`README.md`、`LICENSE*`、`aw-plugin-requirements.json`、`agents/`、`evals/`、`reports/`、隐藏段（以 `.` 开头）、OS 元数据文件名、绝对路径、`..` 与尾随 `/`；若目标已存在同名静态文件，严禁静默覆盖。
 - **可缓存前提（`cacheable: true`）**：
   - 仅接受字面值 `true`（无需缓存时省略该键）。
   - 声明 `cacheable: true` **强制要求** 必须同时声明 `scripts.node.build`，否则 normalizer 直接报错（`Invalid buildConfig.cacheable: true requires scripts.node.build.`）。
