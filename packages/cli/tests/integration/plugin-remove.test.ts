@@ -150,6 +150,13 @@ async function expectFailureWithoutMutation(options: {
   });
   expect(result.stdout.trim().split(/\r?\n/u)).toHaveLength(1);
   expect(result.stderr).toContain(options.code);
+  if (options.code === 'confirmationRequired') {
+    expect(result.receipt.nextActions).toMatchObject([{
+      kind: 'command', requiresConfirmation: true,
+      argv: ['aw', 'dev', 'plugin', 'remove', path.basename(options.pluginRoot),
+        '--workspace-root', options.workspaceRoot, '--json'],
+    }]);
+  }
   expect(await treeSnapshot(options.pluginRoot)).toEqual(before);
 }
 

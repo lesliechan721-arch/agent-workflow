@@ -21,6 +21,7 @@ import { projectSkillInvocationDiagnostics } from './skill-invocation-notices.js
 import { SKILL_INVOCATION_NOTICE } from '../utils/skill-invocation-warning.js';
 import { isConfigDiagnostic } from '../utils/plugin-config-diagnostics.js';
 import { commandResult, isCommandResult, safePublicMessage, type CommandResult, type Confirmation, type Diagnostic, type NextAction } from './public-result.js';
+import { buildConfirmationRetryAction, verifiedConfirmationRetrySpec, type ConfirmationRetryInvocation } from './confirmation-retry.js';
 
 type RecordValue = Record<string, unknown>;
 /** Pick only the declared domain DTO members. Never spread a service result. */
@@ -482,7 +483,12 @@ function publicationApplyAction(receipt: RecordValue, reason: string): NextActio
     '--remote', receipt.remote, '--branch', receipt.branch, '--expected-plan-digest', receipt.planDigest], reason, requiresConfirmation: true };
 }
 
-export function projectReceipt(command: string, input: unknown, options: { yes?: boolean; exitCode?: number; confirmation?: Confirmation | null } = {}): CommandResult {
+export function projectReceipt(command: string, input: unknown, options: {
+  yes?: boolean;
+  exitCode?: number;
+  confirmation?: Confirmation | null;
+  retryInvocation?: ConfirmationRetryInvocation;
+} = {}): CommandResult {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('The command returned an invalid result.');
   if (isCommandResult(input)) return input;
   const r = record(input);
@@ -519,6 +525,23 @@ export function projectReceipt(command: string, input: unknown, options: { yes?:
     const action = publicationApplyAction(r, 'Apply this exact prepared publication after reviewing its target and digest.');
     if (action) result.nextActions.push(action);
   }
+  const pendingConfirmation = data.confirmation as Confirmation | null | undefined;
+  const reviewAllowsRetry = command.startsWith('plugin.config.') || command.startsWith('target.')
+    ? r.confirmationRetryAllowed === true : true;
+  const confirmationOnly = pendingConfirmation?.required && !pendingConfirmation.provided
+    && (status === 'blocked' || command === 'dev.source.activate' && status === 'partial')
+    && diagnostics.some((entry) => confirmationCodes.has(entry.code))
+    && diagnostics.every((entry) => entry.severity !== 'error' || confirmationCodes.has(entry.code));
+  const reclaimablePreview = command === 'cache.prune' && status === 'success'
+    && r.dryRun === true && list(r.entries).some((entry) => entry.status === 'reclaimable');
+  if (options.retryInvocation && !options.yes && !result.nextActions.length
+    && (confirmationOnly && reviewAllowsRetry || reclaimablePreview)) {
+    const retry = verifiedConfirmationRetrySpec(command, options.retryInvocation);
+    if (retry) {
+      result.nextActions.push(buildConfirmationRetryAction(retry));
+      return result;
+    }
+  }
   if (status !== 'success') {
     if (diagnostics.some((entry) => entry.code === 'catalogWorkspaceMissing')) result.nextActions.push({ kind: 'command',
       argv: ['aw', 'dev', 'catalog', 'create'], reason: 'Create a Catalog Workspace explicitly before running authoring commands.', requiresConfirmation: false });
@@ -527,17 +550,14 @@ export function projectReceipt(command: string, input: unknown, options: { yes?:
       if (action) result.nextActions.push(action);
       else result.nextActions.push({ kind: 'manual', message: `Use the original workspace and remote selection to reconcile publication plan ${r.planDigest}. Review its current state before confirming apply.` });
     }
-    if (command === 'plugin.config.apply' && status === 'blocked' && diagnostics.length === 1
-      && diagnostics[0]?.code === 'confirmationRequired' && Array.isArray(r.confirmationRetry)) {
-      result.nextActions.push({ kind: 'command', argv: r.confirmationRetry as string[], requiresConfirmation: true,
-        reason: 'Review the listed effects, then repeat this request from the same directory with --yes to confirm.' });
-    }
     const recovery = command.startsWith('plugin.config.')
       ? deriveConfigRecoveryFrontier(r.apply as ConfigApplyResult | undefined, diagnostics)
       : deriveRecoveryFrontier({ diagnostics });
     result.nextActions.push(...projectPublicNextAction(recovery));
     if (command === 'source.status' || command === 'source.sync') for (const entry of diagnostics) if (entry.subject?.sourceId) result.nextActions.push({ kind: 'command', argv: ['aw', 'source', 'status', entry.subject.sourceId], reason: 'Inspect the selected source before retrying a source change.', requiresConfirmation: false });
-    if (!result.nextActions.length) result.nextActions.push({ kind: 'manual', message: status === 'partial' ? 'Review completed and incomplete results before retrying the operation.' : 'Resolve the reported diagnostics before retrying the operation.' });
+    if (!result.nextActions.length) result.nextActions.push({ kind: 'manual', message: confirmationOnly && reviewAllowsRetry
+      ? 'Review the listed effects, then repeat the original command with --yes to confirm.'
+      : status === 'partial' ? 'Review completed and incomplete results before retrying the operation.' : 'Resolve the reported diagnostics before retrying the operation.' });
   }
   return result;
 }

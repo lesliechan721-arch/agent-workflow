@@ -74,6 +74,7 @@ export type {
   CatalogStoreStatusResult,
 } from './commands/catalog-store.js';
 export type CliRuntimeOptions = CliExecutionContextInput;
+type ProgramOptions = CliRuntimeOptions & { explicitJson?: boolean };
 const receiptSinks = new WeakMap<(text: string) => void, (value: unknown) => void>();
 const PLUGIN_SCRIPT_TIMEOUT_HELP = 'Override the plugin script timeout in milliseconds for renderers and fragment providers';
 
@@ -820,7 +821,10 @@ async function writeConfigReadHuman(
   }
 }
 
-export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSink?: CliIo['stderr']): Command {
+export function buildProgram(
+  options: ProgramOptions = {},
+  legacyDiagnosticSink?: CliIo['stderr'],
+): Command {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
   const commandExitState = { exitCode: 0 };
@@ -1811,7 +1815,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     plugin: string | undefined,
     json: boolean,
     error: unknown,
-    confirmationRetry?: string[],
   ): Promise<void> => {
     const { projectReceipt } = await import('./output/receipt-projection.js');
     const { ConfigLayerError } = await import('./utils/config-platforms.js');
@@ -1828,10 +1831,10 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       commandExitState.exitCode = publicExitCode(result);
       return;
     }
-    const confirmation = (error as { confirmation?: Confirmation })?.confirmation;
+    const { confirmation, onlyConfirmationRequired } = (error ?? {}) as { confirmation?: Confirmation; onlyConfirmationRequired?: boolean };
     if (confirmation) {
       writeJsonReceipt(io.stdout, { command, ok: false, pluginId: plugin, configWrite: failure.configWrite,
-        confirmation, confirmationRetry, errors: [failure] });
+        confirmation, confirmationRetryAllowed: onlyConfirmationRequired === true, errors: [failure] });
       commandExitState.exitCode = 3;
       return;
     }
@@ -2718,7 +2721,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
               const confirmation = deriveConfirmation({ kind: 'config-reset', pluginId: located.pluginId,
                 target: platform, provided: rawOptions.yes });
               if (!confirmation.provided) throw Object.assign(new Error('Repeat the command with --yes to confirm the listed effects.'), {
-                code: 'confirmationRequired', confirmation,
+                code: 'confirmationRequired', confirmation, onlyConfirmationRequired: !rawOptions.apply,
               });
               return confirmation;
             };
@@ -2849,14 +2852,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           }
           if (error instanceof CatalogLeaseEscapeError) throw error;
           if (error && typeof error === 'object' && 'confirmation' in error) {
-            let retry: string[] | undefined;
-            if (resolved && 'onlyConfirmationRequired' in error && error.onlyConfirmationRequired === true) {
-              retry = ['aw', 'plugin', 'config', 'apply', resolved.pluginId, '--context', work.context];
-              if (platform) retry.push('--platform', platform);
-              for (const target of targets ?? []) retry.push('--target', target);
-              if (scriptTimeoutMs !== undefined) retry.push('--script-timeout', String(scriptTimeoutMs));
-            }
-            await writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, rawOptions.json === true, error, retry);
+            await writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, rawOptions.json === true, error);
             return undefined;
           }
           const sourceError = configActiveAvailabilityError(error);
@@ -2973,7 +2969,7 @@ function commandId(command: Command): string {
   return names.join('.');
 }
 
-function configurePublicCommands(program: Command, options: CliRuntimeOptions, io: CliIo, exit: { exitCode: number }, writeLegacyDiagnostic: CliIo['stderr']): void {
+function configurePublicCommands(program: Command, options: ProgramOptions, io: CliIo, exit: { exitCode: number }, writeLegacyDiagnostic: CliIo['stderr']): void {
   const find = (parent: Command, name: string): Command => {
     const result = parent.commands.find((entry) => entry.name() === name);
     if (!result) throw new Error(`Missing registered command: ${name}`);
@@ -3030,7 +3026,8 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
     cmd.action(async (plugins: string[], raw: Record<string, unknown>) => {
       const { runPublicLifecycle } = await import('./commands/public-lifecycle.js');
       const action = context(`plugin.${name}`, raw);
-      io.result?.(await runActionWithContext(action, () => runPublicLifecycle(name, plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
+      io.result?.(await runActionWithContext(action, () => runPublicLifecycle(name, plugins, { ...raw,
+        explicitJson: options.explicitJson, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
   }
   plugin.command('list')
@@ -3269,17 +3266,21 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
   const stderr: Array<{ kind: 'log' | 'legacy-diagnostic'; text: string }> = [];
   const bufferLog = (text: string): void => { stderr.push({ kind: 'log', text }); };
   const progress = createCliProgressController(io.stderr, options.reporter);
-  const commandOptions: CliRuntimeOptions = { ...options, interactive: false, reporter: progress.reporter, io: {
+  const commandOptions: ProgramOptions = { ...options, interactive: false, reporter: progress.reporter, io: {
     stdout: bufferLog, stderr: bufferLog, result: (value) => { receipt = value; },
   } };
   const program = buildProgram(commandOptions, (text) => { stderr.push({ kind: 'legacy-diagnostic', text }); });
   const presentation = scanPresentation(program, awArgs);
   const json = presentation.json;
+  commandOptions.explicitJson = json;
   const verbose = presentation.verbose || options.diagnostics?.verbose === true;
   const capabilities = resolveTerminalCapabilities({ options, env: options.env ?? process.env, noColor: presentation.noColor, json });
   const resolvedCommand = resolveRegisteredCommand(program, awArgs);
   const selected = resolvedCommand.command;
   const id = selected && selected !== program ? commandId(selected) : null;
+  const retryInvocation = (command: Command) => ({
+    positionals: command.args, options: command.opts(), explicitJson: presentation.json,
+  });
   const controlledInterrupt = ['plugin.install', 'plugin.remove', 'plugin.sync', 'plugin.config.apply', 'plugin.config.suggestions',
     'dev.plugin.create', 'dev.plugin.validate', 'dev.plugin.remove', 'dev.plugin.status',
     'dev.skill.create', 'dev.skill.validate'].includes(id ?? '');
@@ -3377,6 +3378,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     ? registerBeforeSignalExit(() => progress.finish()) : () => undefined;
   progress.activate(progressMode);
   let authorPhase: { phase: CliPhase; subject?: string; started: number } | undefined;
+  let authoringNeedsConfirmation = false;
   const authorPhases: Partial<Record<PublicResultCommandId, CliPhase>> = {
     'dev.plugin.build': 'build-plugin', 'dev.plugin.test': 'test-plugin',
     'dev.catalog.build': 'build-catalog', 'dev.catalog.publish.plan': 'publish-plan',
@@ -3414,7 +3416,10 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       if ((current === 'dev.catalog.build' || current === 'dev.plugin.build') && raw.force) effect = { code: 'removeOwnedOutput', message: 'Replace existing generated output.', impact: 'selected-scope' };
       if (effect) {
         confirmation = { required: true, provided: raw.yes === true, effects: [effect] };
-        if (!raw.yes) throw Object.assign(new Error('Repeat the command with --yes to confirm the listed effects.'), { code: 'confirmationRequired' });
+        if (!raw.yes) {
+          authoringNeedsConfirmation = true;
+          throw Object.assign(new Error('Repeat the command with --yes to confirm the listed effects.'), { code: 'confirmationRequired' });
+        }
       }
       const phase = isPublicResultCommandId(current) ? authorPhases[current] : undefined;
       if (phase) {
@@ -3441,7 +3446,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     }
     const result = isCommandResult(receipt) ? receipt
       : (await import('./output/receipt-projection.js')).projectReceipt(
-        id!, receipt, { yes: awArgs.includes('--yes') || awArgs.includes('-y'), exitCode, confirmation },
+        id!, receipt, { yes: selected?.getOptionValue('yes') === true, exitCode, confirmation,
+          retryInvocation: selected ? retryInvocation(selected) : undefined },
       );
     if (result.status === 'success' && ['dev.plugin.create', 'dev.skill.create'].includes(id!)) {
       const data = result.data as Record<string, unknown>;
@@ -3476,6 +3482,11 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     const unknownAuthoringChanges = (error as { authoringChanges?: unknown })?.authoringChanges === 'unknown';
     const data = { ...(preparedConfirmation ? { confirmation: preparedConfirmation } : {}), ...(unknownAuthoringChanges ? { changes: 'unknown' } : {}) };
     const failure = commandResult(isPublicResultCommandId(id) ? id : null, data, { status: unknownAuthoringChanges ? 'partial' : blocked ? 'blocked' : 'failed', diagnostics: [{ code, severity: 'error', message: safePublicMessage(message, code), ...(code === 'invalidOptionValue' ? { subject: { field: raw.message?.match(/--([a-z][a-z-]*)/u)?.[1] ?? 'option' } } : {}) }], nextActions: code === 'confirmationRequired' ? [{ kind: 'manual', message: 'Review the effects and repeat the command with --yes.' }] : [] });
+    if (authoringNeedsConfirmation && failure.status === 'blocked' && selected && isPublicResultCommandId(id)) {
+      const { buildConfirmationRetryAction, verifiedConfirmationRetrySpec } = await import('./output/confirmation-retry.js');
+      const retry = verifiedConfirmationRetrySpec(id, retryInvocation(selected));
+      if (retry) failure.nextActions = [buildConfirmationRetryAction(retry)];
+    }
     // Existing schema v2 also identifies a *registered command group* when
     // argument parsing fails before reaching a leaf. Never echo raw argv.
     if (!isPublicResultCommandId(id)) failure.command = id;

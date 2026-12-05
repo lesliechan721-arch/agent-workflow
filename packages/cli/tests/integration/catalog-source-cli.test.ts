@@ -182,6 +182,7 @@ describe('source auto-check CLI', () => {
       schemaVersion: 2,
       status: 'blocked',
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
+      nextActions: [{ kind: 'command', argv: ['aw', 'source', 'remove', 'team', '--json'], requiresConfirmation: true }],
       data: {
         changed: false,
         references: [{ category: 'lifecycle', sourceId: 'team', pluginId: 'team/demo' }]
@@ -243,6 +244,8 @@ describe('source auto-check CLI', () => {
     expect(blocked.json).toMatchObject({
       schemaVersion: 2,
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
+      nextActions: [{ kind: 'command', argv: ['aw', 'source', 'update', 'affected', '--primary', '--json'],
+        requiresConfirmation: true }],
       data: {
         primaryChange: { fromSourceId: 'clean', toSourceId: 'affected' },
         references: expect.arrayContaining([
@@ -274,14 +277,15 @@ describe('source auto-check CLI', () => {
       isolation.env.AW_HOME!, 'plugin-config', 'legacy-demo', 'config.json',
     ), { enabled: true });
 
-    const blocked = await runJson([
-      'source', 'add', 'team', '--path', sourceRoot, '--primary', '--json',
-    ]);
+    const add = ['source', 'add', 'team', '--path', path.basename(sourceRoot), '--primary'];
+    const blocked = await runJson([...add, '-j']);
     expect(blocked.exitCode).toBe(3);
     expect(blocked.json).toMatchObject({
       schemaVersion: 2,
       status: 'blocked',
       command: 'source.add',
+      nextActions: [{ kind: 'command', argv: ['aw', ...add, '--json'], requiresConfirmation: true,
+        reason: expect.stringContaining('same directory') }],
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
       data: {
         changed: false,
@@ -291,6 +295,12 @@ describe('source auto-check CLI', () => {
     });
     expect((await readCatalogSourcesConfigSnapshot(isolation.env)).config.sources)
       .not.toContainEqual(expect.objectContaining({ id: 'team' }));
+
+    const privateGit = 'ssh://fixture-credential@example.invalid/catalog.git';
+    const privateSource = await runJson(['source', 'add', 'team', '--git', privateGit, '--default-ref', '--primary', '--json']);
+    expect(privateSource.exitCode).toBe(3);
+    expect(privateSource.json.nextActions).toMatchObject([{ kind: 'manual' }]);
+    expect(privateSource.stdout + privateSource.stderr).not.toContain('fixture-credential');
 
     const confirmed = await runJson([
       'source', 'add', 'team', '--path', sourceRoot, '--primary', '--yes', '--json',
@@ -308,5 +318,21 @@ describe('source auto-check CLI', () => {
         references: [expect.objectContaining({ category: 'config', pluginId: 'official/legacy-demo' })]
       }
     });
+  });
+
+  it('preserves explicit Git source changes and omits an SSH user from a blocked retry', async () => {
+    const git = 'https://example.invalid/org/catalog.git';
+    expect((await runJson(['source', 'add', 'team', '--git', git, '--ref', 'main', '--subdir', 'old', '--json'])).exitCode).toBe(0);
+    const update = ['source', 'update', 'team', '--git', 'https://example.invalid/new/catalog.git',
+      '--no-subdir', '--no-auto-check'];
+    const blocked = await runJson([...update, '--json']);
+    expect(blocked.exitCode, blocked.stdout).toBe(3);
+    expect(blocked.json.nextActions).toMatchObject([{ kind: 'command', argv: ['aw', ...update, '--json'],
+      requiresConfirmation: true }]);
+    const privateSource = await runJson(['source', 'update', 'team',
+      '--git', 'fixture-credential@example.invalid:new/catalog.git', '--json']);
+    expect(privateSource.exitCode, privateSource.stdout).toBe(3);
+    expect(privateSource.json.nextActions).toMatchObject([{ kind: 'manual' }]);
+    expect(privateSource.stdout + privateSource.stderr).not.toContain('fixture-credential');
   });
 });

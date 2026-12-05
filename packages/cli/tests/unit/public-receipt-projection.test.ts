@@ -8,6 +8,32 @@ import type { RecoveryReceipt, RecoveryTarget } from '../../src/recovery/receipt
 import type { CatalogPublicationFailureOutcome } from '../../src/commands/catalog-publish.js';
 
 describe('public domain result projection', () => {
+  it('offers an executable confirmation retry for a reclaimable cache preview', () => {
+    const result = projectReceipt('cache.prune', {
+      ok: true, dryRun: true, entries: [{ status: 'reclaimable' }], deleted: [],
+    }, { retryInvocation: { positionals: [], options: {}, explicitJson: true } });
+    expect(publicExitCode(result)).toBe(0);
+    expect(result.data).toMatchObject({ dryRun: true });
+    expect(result.nextActions).toEqual([{
+      kind: 'command', argv: ['aw', 'cache', 'prune', '--json'],
+      reason: expect.stringContaining('--yes'), requiresConfirmation: true,
+    }]);
+  });
+
+  it('retains prerequisite actions when confirmation and a source blocker coexist', () => {
+    const result = projectReceipt('source.sync', {
+      ok: false, sourceId: 'team', errors: [
+        { code: 'confirmationRequired', message: 'Confirmation is required.' },
+        { code: 'catalogSourceUnavailable', message: 'The source is unavailable.' },
+      ],
+    }, { retryInvocation: { positionals: ['team'], options: { replaceDamaged: true }, explicitJson: false } });
+    expect(publicExitCode(result)).toBe(3);
+    expect(result.nextActions[0]).toMatchObject({ kind: 'command', argv: ['aw', 'source', 'sync', 'team'] });
+    expect(result.nextActions).not.toContainEqual(expect.objectContaining({
+      argv: ['aw', 'source', 'sync', 'team', '--replace-damaged'],
+    }));
+  });
+
   it('publishes the editable configuration schema with composite suggestions and sibling clears', () => {
     const suggestions = { provider: 'profiles', hint: 'fast', title: 'Model', description: 'Select a model', targets: ['model'], dependsOn: ['executor'] };
     const profile = { type: 'object', platformOnly: true, suggestions, properties: {

@@ -338,7 +338,8 @@ describe('platform configuration CLI', () => {
     expect(await fs.readJson(f.rendererMarker)).toMatchObject({ changedConfigKeys: [] });
     await fs.unlink(f.rendererMarker);
 
-    const regions = [{ name: 'local' }, { name: 'remote' }];
+    const stdinValue = 'fixture-value-from-stdin';
+    const regions = [{ name: 'local' }, { name: 'remote' }, { name: stdinValue }];
     expect(await set('mode', 'saved')).toMatchObject({ exitCode: 0 });
     expect(await set('regions', regions)).toMatchObject({ exitCode: 0 });
     expect(await set('enabled', false)).toMatchObject({ exitCode: 0 });
@@ -354,6 +355,20 @@ describe('platform configuration CLI', () => {
       changedConfigKeys: ['mode', 'regions'],
     });
 
+    const setRetry = ['plugin', 'config', 'set', selector, 'region', '--context', 'user',
+      '--value-json', JSON.stringify('remote'), '--apply'];
+    const setReview = await f.run(setRetry);
+    expect(setReview, setReview.stdout).toMatchObject({ exitCode: 3, value: { nextActions: [{
+      kind: 'command', argv: expect.arrayContaining(['--value-json', '"remote"', '--apply', '--json']),
+      requiresConfirmation: true,
+    }] } });
+    const stdinRetry = ['plugin', 'config', 'set', selector, 'region', '--context', 'user', '--apply', '--value-stdin'];
+    const stdinReview = await f.run(stdinRetry, stdinValue);
+    expect(stdinReview, stdinReview.stdout).toMatchObject({ exitCode: 3, value: { nextActions: [{
+      kind: 'command', argv: ['aw', ...stdinRetry, '--json'],
+      reason: expect.stringContaining('again through stdin'), requiresConfirmation: true,
+    }] } });
+    expect(stdinReview.stdout + stdinReview.stderr).not.toContain(stdinValue);
     const savedAndApplied = await set('region', 'remote', '--apply', '--yes');
     expect(savedAndApplied, savedAndApplied.stdout).toMatchObject({ exitCode: 0 });
     expect(await fs.readJson(f.rendererMarker)).toEqual({
@@ -379,11 +394,19 @@ describe('platform configuration CLI', () => {
     });
 
     const reset = ['plugin', 'config', 'reset', selector, '--context', 'user', '--apply'];
+    const unset = ['plugin', 'config', 'unset', selector, 'mode', '--context', 'user', '--apply'];
+    const unsetReview = await f.run(unset);
+    expect(unsetReview, unsetReview.stdout).toMatchObject({ exitCode: 3, value: { nextActions: [{
+      kind: 'command', argv: ['aw', ...unset, '--json'], requiresConfirmation: true,
+    }] } });
     const savedBytes = await fs.readFile(f.file);
     const currentCommand = await f.run(['command', 'show', selector]);
     const currentProducerFile = path.join(currentCommand.value.data.commands[0].resourceRoot, COMMAND_PRODUCER_RECORD_FILE);
     const packageBytes = await fs.readFile(currentProducerFile);
     const preview = await f.run(reset);
+    expect(preview.value.nextActions).toMatchObject([{
+      kind: 'command', argv: ['aw', ...reset, '--json'], requiresConfirmation: true,
+    }]);
     expect(preview, preview.stdout).toMatchObject({ exitCode: 3, value: { status: 'blocked', data: {
       configWrite: 'notStarted',
       confirmation: { required: true, provided: false, effects: expect.arrayContaining([

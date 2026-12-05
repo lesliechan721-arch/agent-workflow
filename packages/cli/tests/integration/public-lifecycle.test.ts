@@ -533,6 +533,19 @@ describe('public plugin lifecycle', () => {
       await fs.writeJson(catalog, { ...await fs.readJson(catalog), catalogVersion: '1.0.1' });
     }
     if (failureStage === 'fetch') {
+      const sourceArgs = ['source', 'sync', 'alpha', '--replace-damaged', '--json'];
+      const sourceReview = await runCliEntry(sourceArgs, location);
+      expect(sourceReview.exitCode, sourceReview.stdout).toBe(3);
+      expect(sourceReview.parseJsonStdout().nextActions).toMatchObject([{
+        kind: 'command', argv: ['aw', ...sourceArgs], requiresConfirmation: true,
+      }]);
+      const retryArgs = ['plugin', 'sync', ...plugins, '--context', 'project',
+        '--target', 'generic', '--target', 'pi', '--refresh', '--script-timeout', '10000'];
+      const confirmOnly = await runCliEntry([...retryArgs, '-j'], { ...location, nativeCliRunner: piRunner });
+      expect(confirmOnly.exitCode, confirmOnly.stdout).toBe(3);
+      expect(confirmOnly.parseJsonStdout().nextActions).toContainEqual(expect.objectContaining({
+        kind: 'command', argv: ['aw', ...retryArgs, '--json'], requiresConfirmation: true,
+      }));
       await fs.remove(second.source);
       const args = ['plugin', 'sync', '--context', 'project', '--refresh'];
       const review = await runCliEntry([...args, '--json'], { ...location, nativeCliRunner: piRunner });
@@ -542,7 +555,6 @@ describe('public plugin lifecycle', () => {
           confirmation: { required: true, provided: false, effects: [expect.objectContaining({ code: 'changeSource' })] } },
         nextActions: [
           expect.objectContaining({ kind: 'command', argv: ['aw', 'source', 'sync', 'beta'] }),
-          expect.objectContaining({ kind: 'command', argv: ['aw', ...args], requiresConfirmation: true }),
         ],
       });
     }
@@ -678,11 +690,41 @@ describe('public plugin lifecycle', () => {
     expect(result.status, JSON.stringify(result)).toBe('blocked');
     expect(result.data).toMatchObject({ confirmation: { required: true, provided: false, effects: [expect.objectContaining({ code: 'removeOwnedOutput' })] },
       changes: { requirements: 'none', outputs: 'none' }, nodeResults: [expect.objectContaining({ pluginId: 'team/demo', execution: 'not-run' })] });
+    const args = ['plugin', 'remove', 'team/demo', '--scope', 'project', '--context', 'project',
+      '--delete-config', '--keep-dependencies', '--force', '--json'];
+    const review = await runCliEntry(args, location);
+    expect(review.exitCode, review.stdout).toBe(3);
+    expect(review.parseJsonStdout().nextActions).toContainEqual(expect.objectContaining({
+      argv: ['aw', ...args], requiresConfirmation: true,
+    }));
     expect(await observeIntent(location)).toEqual(before);
     expect(await fs.pathExists(output)).toBe(true);
     const removed = await runPublicLifecycle('remove', ['team/demo'], { ...location, yes: true });
     expect(removed.status, JSON.stringify(removed)).toBe('success');
     expect(await fs.pathExists(output)).toBe(false);
+  });
+
+  it.each([
+    { args: ['target', 'set', 'pi', '--force', '--context', 'project', '--apply'], savedExclusion: false },
+    { args: ['target', 'exclude', 'team/demo', '--target', 'generic', '--apply'], savedExclusion: false },
+    { args: ['target', 'include', 'team/demo', '--target', 'pi', '--apply'], savedExclusion: true },
+  ])('retries target policy with reviewed output removal ($args)', async ({ args, savedExclusion }) => {
+    const { location, output } = await fixture();
+    expect((await runPublicLifecycle('install', ['team/demo'], location)).status).toBe('success');
+    if (savedExclusion) {
+      const excluded = await runCliEntry(['target', 'exclude', 'team/demo', '--target', 'generic'], location);
+      expect(excluded.exitCode, excluded.stdout).toBe(0);
+      const piExcluded = await runCliEntry(['target', 'exclude', 'team/demo', '--target', 'pi'], location);
+      expect(piExcluded.exitCode, piExcluded.stdout).toBe(0);
+    }
+    const review = await runCliEntry([...args, '--json'], { ...location, nativeCliRunner: piRunner });
+    expect(review.exitCode, review.stdout).toBe(3);
+    expect(review.parseJsonStdout(), review.stdout).toMatchObject({
+      status: 'blocked', data: { preferencesChanged: false, outputsMayHaveChanged: false },
+      nextActions: [{ kind: 'command', argv: ['aw', ...args, '--json'], requiresConfirmation: true,
+        reason: expect.stringContaining('same directory') }],
+    });
+    expect(await fs.pathExists(output)).toBe(true);
   });
   it('rejects malformed requests before scope normalization or writes', async () => {
     const { location }=await fixture();
@@ -700,7 +742,7 @@ describe('public plugin lifecycle', () => {
     expect((await readCatalogGenerationState(location.env)).sources.team?.active).toBeUndefined();
   });
 
-  it('returns the original install request without activating a first source or saving requirements before confirmation', async () => {
+  it('keeps the prerequisite recovery when a first install needs confirmation and Portable preparation is blocked', async () => {
     const { location, output } = await fixture({ active: false, confirmCommand: true });
     const args = ['plugin', 'install', 'demo', '--scope', 'project', '--context', 'project',
       '--target', 'generic', '--script-timeout', '10000'];
@@ -708,20 +750,22 @@ describe('public plugin lifecycle', () => {
     const review = await runCliEntry([...args, '--json'], runtime);
     expect(review.exitCode, review.stdout).toBe(3);
     const result = review.parseJsonStdout<Awaited<ReturnType<typeof runPublicLifecycle>>>();
-    expect(result).toMatchObject({ status: 'blocked', data: {
+    expect(result, review.stdout).toMatchObject({ status: 'blocked', data: {
       requirements: { state: 'absent', roots: [] },
       changes: { sources: 'none', requirements: 'none', config: 'none', preferences: 'none', outputs: 'none' },
       confirmation: { required: true, provided: false, effects: expect.arrayContaining([expect.objectContaining({
         code: 'changeCommandRoutes', subject: { pluginId: 'team/helper', scope: 'user' },
       })]) },
-    }, nextActions: [{ kind: 'command', argv: ['aw', ...args], requiresConfirmation: true, reason: expect.stringContaining('--yes') }] });
+    }, diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: 'portablePreparationFailed' }),
+      expect.objectContaining({ code: 'confirmationRequired' }),
+    ]), nextActions: [expect.objectContaining({ kind: 'command', argv: ['aw', 'plugin', 'sync', 'team/demo',
+      '--context', 'project', '--target', 'generic'] })] });
     expect(await observeIntent(location)).toEqual({ state: 'absent' });
     expect((await readCatalogGenerationState(location.env)).sources.team?.active).toBeUndefined();
     expect(await fs.pathExists(output)).toBe(false);
 
-    const action = result.nextActions[0]!;
-    if (action.kind !== 'command') throw new Error('Expected a confirmation command.');
-    const confirmed = await runCliEntry([...action.argv.slice(1), '--yes', '--json'], runtime);
+    const confirmed = await runCliEntry([...args, '--yes', '--json'], runtime);
     expect(confirmed.exitCode, confirmed.stdout).toBe(0);
     expect(confirmed.parseJsonStdout()).toMatchObject({ status: 'success', data: {
       changes: { sources: 'changed', requirements: 'changed', outputs: 'changed' },
@@ -933,6 +977,12 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(review.data.confirmation).toMatchObject({ required: true, effects: expect.arrayContaining([
       expect.objectContaining({ code: 'changeCommandRoutes', subject: { pluginId: 'team/executor', scope: 'user' } }),
     ]) });
+    const queued = ['plugin', 'install', 'team/executor', '--scope', 'user', '--context', 'user', '--script-timeout', '10000'];
+    const blocked = await entry(queued);
+    expect(blocked.exitCode, blocked.stdout).toBe(3);
+    expect(blocked.parseJsonStdout().nextActions).toMatchObject([{
+      kind: 'command', argv: ['aw', ...queued, '--json'], requiresConfirmation: true,
+    }]);
     await expect(inspect()).rejects.toMatchObject({ code: 'commandNotFound' });
     expect(await observeIntent(user)).toEqual({ state: 'absent' });
     expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');

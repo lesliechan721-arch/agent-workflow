@@ -447,6 +447,10 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(await invokeCli(['source', 'add', 'team', '--path', root, '--no-auto-check', '--json'])).toMatchObject({ exitCode: 0 });
     expect(await invokeCli(['source', 'sync', 'team', '--json'])).toMatchObject({ exitCode: 0 });
     const selector = 'team/dynamic';
+    const syncArgs = ['package', 'sync', selector, '--json'];
+    expect(await invoke(syncArgs)).toMatchObject({ exitCode: 3, receipt: { status: 'blocked', nextActions: [{
+      kind: 'command', argv: ['aw', 'command', ...syncArgs], requiresConfirmation: true,
+    }] } });
     const updated = await invoke(['package', 'sync', selector, '--yes', '--json']);
     expect(updated, JSON.stringify(updated.receipt.diagnostics)).toMatchObject({ exitCode: 0, receipt: { data: {
       packages: [{ selector, availability: 'ready', subcommands: ['export', 'message'], hasFallback: true }],
@@ -473,6 +477,9 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
         effects: expect.arrayContaining([expect.objectContaining({ code: 'reviewCommandPackage',
           message: expect.stringContaining(`aw command run ${selector} -- export`) })]),
       } } } });
+      expect(preview.receipt.nextActions).toMatchObject([{
+        kind: 'command', argv: ['aw', ...apply], requiresConfirmation: true,
+      }]);
       const transition = preview.receipt.data.confirmation?.effects.find((effect) =>
         effect.message.startsWith(`aw command run ${selector} -- export`));
       const [from, to] = transition?.message.split('→') ?? [];
@@ -490,6 +497,10 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
       applied = next;
       await expectExportInvocation(selector, report, after.argv);
     }
+    const remove = ['package', 'remove', selector, '--force', '--json'];
+    expect(await invoke(remove)).toMatchObject({ exitCode: 3, receipt: { status: 'blocked', nextActions: [{
+      kind: 'command', argv: ['aw', 'command', ...remove], requiresConfirmation: true,
+    }] } });
   });
 
   // Protects one-object JSON receipts, pre-write argument rejection, and the full public management path.
