@@ -79,7 +79,7 @@ it('installs the five routing plugins without initialization, uses their shared 
     ['agent-advisor', ['consult-advisor']],
     ['agent-subagent', ['spawn-subagent']],
     ['agent-orchestrate', ['orchestrate-arena', 'orchestrate-swarm']],
-    ['dev-workflow', ['dev-implement', 'dev-review']],
+    ['dev-workflow', ['dev-implement', 'dev-review', 'dev-verify']],
   ] as const) {
     const packages = [...runtime.packageRoots].filter(([id]) => id.startsWith(`${plugin}@`));
     expect(packages).toHaveLength(1);
@@ -89,6 +89,7 @@ it('installs the five routing plugins without initialization, uses their shared 
       const skillText = await fs.readFile(path.join(packageRoot, 'skills', skill, 'SKILL.md'), 'utf8');
       expect(skillText).not.toContain('{{aw.fragment:');
       expect(skillText).not.toContain('{{aw.include');
+      if (skill === 'dev-verify') expect(skillText).toContain('前端/视觉专长');
     }
     if (plugin === 'dev-workflow') {
       const adversarial = await fs.readFile(path.join(packageRoot, 'skills', 'dev-review', 'references', 'adversarial-interrogate.md'), 'utf8');
@@ -108,6 +109,7 @@ it('installs the five routing plugins without initialization, uses their shared 
     [orchestrate, 'swarmPool', 'standard'],
     [orchestrate, 'arenaPool', 'strong'],
     [orchestrate, 'arenaJudgePool', 'frontier'],
+    [workflow, 'verifyPool', 'standard'],
     [workflow, 'reviewPool', 'strong'],
   ] as const;
   const registry = [...pools.map(([, field]) => field), 'historical-fixture'].map((field) => ({

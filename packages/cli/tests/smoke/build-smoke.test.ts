@@ -615,6 +615,7 @@ describe('build smoke', () => {
         },
       },
       fragments: {
+        'verify-independent': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['verifyPool'] }),
         'review-independent': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['reviewPool'] }),
         'review-adversarial': expect.objectContaining({ plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['reviewPool'] }),
       },
