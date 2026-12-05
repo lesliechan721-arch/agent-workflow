@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.101",
+  "catalogVersion": "0.1.0-beta.102",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "a84cbc9c7c8c25b8fd0c42ac961785fc8de93648"
+    "sourceHead": "c71c50da4a01ebfb44a1260b1a398de455445895"
   },
   "entries": [
     {
@@ -207,6 +207,78 @@
       "contentDigest": "sha256:28e1bb5f8bde12586279261656eae5b7d6b3449d5d34801145f03c90eb035f8c"
     },
     {
+      "name": "agent-orchestrate",
+      "source": "./plugins/agent-orchestrate",
+      "description": "面向任意工作的通用多代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。",
+      "interface": {
+        "displayName": "Agent Orchestrate",
+        "shortDescription": "跨平台、全领域的通用多代理并发编排：平行扇出聚合与多候选竞争融合",
+        "capabilities": [
+          "Skills"
+        ]
+      },
+      "category": "workflow",
+      "tags": [
+        "orchestrate",
+        "swarm",
+        "arena",
+        "parallel",
+        "subagent",
+        "cross-model",
+        "synthesis"
+      ],
+      "strict": true,
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL",
+        "products": [
+          "CLAUDE",
+          "CODEX"
+        ]
+      },
+      "kind": "host",
+      "version": "0.1.0-beta.1",
+      "dependencies": [
+        "agent-subagent"
+      ],
+      "requires": {
+        "aw": {
+          "capabilities": [
+            "aw.artifact-fragments.v1",
+            "aw.plugin-build-config.v1",
+            "aw.plugin-config-array.v1",
+            "aw.plugin-config-clears-on-change.v1",
+            "aw.plugin-config-cross-plugin-ref.v1",
+            "aw.plugin-config-cross-plugin-value-ref.v1",
+            "aw.plugin-config-nested-object-suggestions.v1",
+            "aw.plugin-config-nested-object-variants.v1",
+            "aw.plugin-config-platform-only.v2",
+            "aw.plugin-config-platform-only.v3",
+            "aw.plugin-config-platform-only.v4",
+            "aw.plugin-config-ref-override.v1",
+            "aw.plugin-config-set-suggestions.v1",
+            "aw.plugin-config-set.v1",
+            "aw.plugin-config-suggestions.v2",
+            "aw.plugin-config-summary.v1",
+            "aw.plugin-config-summary.v2",
+            "aw.plugin-config-summary.v3",
+            "aw.plugin-config-summary.v4",
+            "aw.plugin-config-value-ref.v1",
+            "aw.plugin-config.v2",
+            "aw.plugin-config.v3",
+            "aw.plugin-config.v4",
+            "aw.plugin-config.v5",
+            "aw.plugin-manifest.v4",
+            "aw.plugin-skills.v1",
+            "aw.portable-skills.v1"
+          ]
+        }
+      },
+      "artifactDigest": "sha256:4e4cd59625e2844370ee00d42bca23d793e02b71f75dcb97f139bd8b7b7147df",
+      "manifestDigest": "sha256:9e49d3a044a959012229607e98d4605b9c60e337592b0c44156a5ab5d6ff26c4",
+      "contentDigest": "sha256:606654bdfa58c422ca4ab5bcd91e8e0fe23cceaf4cb7701f11b390f13e9c0ad6"
+    },
+    {
       "name": "agent-skill-toolkit",
       "source": "./plugins/agent-skill-toolkit",
       "description": "创建、修改、重构和只读评审 Agent Skill 与多 Skill 组合架构，并独立审核 Skill Eval。",
@@ -340,7 +412,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.30",
+      "version": "0.1.0-beta.31",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -367,9 +439,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:f2d0203568f947c546ef21e340766cc463c4ada7f90d05c64eeef7629fb3b77e",
-      "manifestDigest": "sha256:28f724926718cfb06834df0bd96f882d8a58ecefe25d6e3e48eb34ed481f6b5f",
-      "contentDigest": "sha256:47310e323a01612230a04f26f6ea07374bfb53c7bda478b348462103d8a3e476"
+      "artifactDigest": "sha256:18a567fa11648bac7450ed198d730630ba72eb38b45cf5a8a75fd1c82c3e6854",
+      "manifestDigest": "sha256:1f78e12ddced6bbfec445af1be416975e6c5ea225b5e7ee549b169724ea00047",
+      "contentDigest": "sha256:030e2653c0552b4fca32c6d400d5e31a120c8d91cf8a38d33ff5c2556cb65dba"
     },
     {
       "name": "aw-skill-eval-runner",
@@ -498,10 +570,10 @@
     {
       "name": "dev-workflow",
       "source": "./plugins/dev-workflow",
-      "description": "统一开发工作流与工程验证插件：整合开发路线、调查调试、架构竞争、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台统一候选池与按需定向自省路由。",
+      "description": "统一开发工作流与工程验证插件：整合开发设计、切片多代理实现、故障定位、重构简化、性能优化、条件 TDD、统一分层审查、真实表面与性能验证及仓库防呆硬化，支持零必填跨平台审查候选池。",
       "interface": {
         "displayName": "Dev Workflow",
-        "shortDescription": "统一开发工作流、核心工程能力、真实验证与跨平台统一候选池路由。",
+        "shortDescription": "统一开发工作流、设计/实现双入口、真实验证与跨平台审查候选池路由。",
         "capabilities": [
           "Skills"
         ]
@@ -511,6 +583,7 @@
         "development",
         "workflow",
         "design",
+        "implementation",
         "debugging",
         "review",
         "verification",
@@ -527,8 +600,9 @@
         ]
       },
       "kind": "host",
-      "version": "0.3.0-beta.5",
+      "version": "0.4.0-beta.1",
       "dependencies": [
+        "agent-orchestrate",
         "agent-subagent",
         "decision-kit",
         "human-content"
@@ -537,8 +611,7 @@
         "aw": {
           "capabilities": [
             "aw.artifact-fragments.v1",
-            "aw.platform-components.v3",
-            "aw.platform-render-context.v3",
+            "aw.plugin-build-config.v1",
             "aw.plugin-config-array.v1",
             "aw.plugin-config-clears-on-change.v1",
             "aw.plugin-config-cross-plugin-ref.v1",
@@ -562,13 +635,15 @@
             "aw.plugin-config.v4",
             "aw.plugin-config.v5",
             "aw.plugin-manifest.v4",
-            "aw.portable-skills.v1"
+            "aw.plugin-skills.v1",
+            "aw.portable-skills.v1",
+            "aw.skill-static-assembly.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:d485c24c7a9c7b9c39687677eeea285d89dabd46b472cba092bcc98362e47e22",
-      "manifestDigest": "sha256:df78d548b7b8dfba6a6c174c7846d667cf521cdf0c1b86f9c812f45a8959f2e9",
-      "contentDigest": "sha256:57f19a121a23b5c819f0593549e4ba96bdb82f8bc653b592ba9a0e45692c793d"
+      "artifactDigest": "sha256:75398b2e5d356193c60db84ff66f7e444797fab0afae5c6ce79431031c18719e",
+      "manifestDigest": "sha256:2269d17086e08e2aa75429318f3046992bdec7059e8db4d2a97e02947bbd2f80",
+      "contentDigest": "sha256:c464266c9ba839fdf45a1407d08d0356f68f5fb87c5c2eb516bcc9ac12ab74ce"
     },
     {
       "name": "frontend-design",

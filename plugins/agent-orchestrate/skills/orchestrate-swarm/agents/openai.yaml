@@ -1,0 +1,6 @@
+interface:
+  display_name: "Orchestrate Swarm"
+  short_description: "将批量分片覆盖或同题竞速任务并行扇出给隔离 worker，过证据闸门后聚合汇报"
+  default_prompt: "使用 $orchestrate-swarm 将当前任务拆分为并行分片或同题竞速，按证据闸门核验各 worker 回执并输出精炼综合报告。"
+policy:
+  allow_implicit_invocation: true

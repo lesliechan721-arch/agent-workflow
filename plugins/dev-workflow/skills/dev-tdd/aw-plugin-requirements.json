@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "kind": "aw-plugin-requirements",
+  "plugin": {
+    "name": "dev-workflow",
+    "version": "0.4.0-beta.1"
+  },
+  "requiredCapabilities": [
+    "aw.artifact-fragments.v1",
+    "aw.plugin-build-config.v1",
+    "aw.plugin-config-array.v1",
+    "aw.plugin-config-clears-on-change.v1",
+    "aw.plugin-config-cross-plugin-ref.v1",
+    "aw.plugin-config-cross-plugin-value-ref.v1",
+    "aw.plugin-config-nested-object-suggestions.v1",
+    "aw.plugin-config-nested-object-variants.v1",
+    "aw.plugin-config-platform-only.v2",
+    "aw.plugin-config-platform-only.v3",
+    "aw.plugin-config-platform-only.v4",
+    "aw.plugin-config-ref-override.v1",
+    "aw.plugin-config-set-suggestions.v1",
+    "aw.plugin-config-set.v1",
+    "aw.plugin-config-suggestions.v2",
+    "aw.plugin-config-summary.v1",
+    "aw.plugin-config-summary.v2",
+    "aw.plugin-config-summary.v3",
+    "aw.plugin-config-summary.v4",
+    "aw.plugin-config-value-ref.v1",
+    "aw.plugin-config.v2",
+    "aw.plugin-config.v3",
+    "aw.plugin-config.v4",
+    "aw.plugin-config.v5",
+    "aw.plugin-manifest.v4",
+    "aw.plugin-skills.v1",
+    "aw.portable-skills.v1",
+    "aw.skill-static-assembly.v1"
+  ],
+  "digest": "sha256:705cbda9f36b063c47401256fcac19cb30303118c1fae9234ab48d91d5145e9b"
+}

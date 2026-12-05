@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | 构建本插件的 Node 工具 | `scripts.node.packageRoot`、`scripts.node.build` | 在构建 staging 中生成 bundle 内容 |
 | 构建脚本读取另一插件的导出 | provider 的 `runtimeExports` 与 consumer 的 `buildImports` | 读取 CLI 注入的绝对文件路径环境变量 |
-| 给静态 Skill 增加已有文件 | `buildConfig.skillRuntimeFiles` | 从本插件 source 或声明的 import 复制到 Skill 目标 |
+| 给静态 Skill 增加已有文件或目录 | `buildConfig.skillRuntimeFiles` | 从本插件 `source`、`sourceDir`（递归展开）或声明的 `import` 投影到 Skill 非保留目标 |
+| 在静态 Skill Markdown 正文静态内联同插件共享段 | `buildConfig.skillIncludes` | 构建期与作者验证期替换 `aw.include:<id>` 占位符（`stripLeadingHeading` 可选去首行 H1，要求 `aw.skill-static-assembly.v1`） |
 | 声明 build 必须生成的 Skill 文件 | `buildConfig.generatedSkillRuntimeFiles` | build 自己生成文件，声明用于输入和 final 验证 |
 | renderer 读取共享文件 | artifact 的 `runtimeImports` | 从本次 context 选择 bundle-local 文件，再生成所请求 artifact |
 | 跨插件复用配置 schema 或摘要定义 | `<pluginName>#/config/definitions/<Name>` 或 `.../summaries/<Name>` | Catalog 构建期按拓扑序展开为自包含 bundle manifest（要求直接安装依赖与 `aw.plugin-config-cross-plugin-ref.v1`） |
@@ -32,9 +33,11 @@ Build import 以 plugin/export/env 声明，环境变量遵循 `AW_PLUGIN_IMPORT
 
 Artifact runtime import 按当前 target 的 artifactId 和声明 name 从 context 选取，只读其 bundle-local path；具体 renderer 请求边界见 Artifact renderer（`references/aw-artifact-renderer.md`）。
 
-## Skill 文件与生成文件
+## Skill 文件、静态内联与生成文件
 
-`skillRuntimeFiles` 的每项指定 skill、target，并选择本插件 source 或 provider import。静态 Skill 的 target 只位于 references、assets 或 scripts，不覆盖已经存在的目标。通过 platforms 选择实际投影；字段省略和组合语义见 平台投影（`references/platform-projection.md`）。
+`skillRuntimeFiles` 的每项指定 `skill`、`target`，并在本插件 `source`、`sourceDir` 或 provider `import` 中三选一。静态 Skill 的 `target` 允许任意非保留规范相对路径（如 `references`、`assets`、`scripts`、`playbooks`、`principles` 下的文件或目录前缀），但严格拒绝保留入口（`SKILL.md`、`README.md`、`LICENSE*`、`aw-plugin-requirements.json`、`agents`、`evals`、`reports` 与隐藏段），不覆盖已有目标。多个 `sourceDir` 可共享同一 `(platform, skill, target)` 前缀，按展开后的逐文件级做碰撞校验；输入源同样不得落入 `sourceIdentity` 排除集（`.git`/`.aw`/`node_modules`/`evals`/`reports`/`AGENTS.md`/`CLAUDE.md`）。通过 `platforms` 选择实际投影；字段省略和组合语义见 平台投影（`references/platform-projection.md`）。
+
+`buildConfig.skillIncludes` 声明具名同插件 Markdown 源（≤256 KiB UTF-8），用于在构建期将静态 Skill 非 author-only `*.md` 正文中的双花括号 `aw.include:<id>` 展开为静态正文（裁尾随换行，可选 `stripLeadingHeading: true`）；禁止写入 `SKILL.md` frontmatter、禁止嵌套与残留，并在展开后自动补扫 Agent、Fragment 与 CLI 命令能力。使用 `skillIncludes`、`sourceDir` 或 `references`/`assets`/`scripts` 以外目标时派生 `aw.skill-static-assembly.v1`，不触动运行时动态渲染判定，单 Skill 导出即自包含。
 
 `generatedSkillRuntimeFiles` 声明 build 应生成的精确文件，不执行复制，也不建立安装依赖。source 校验可以接受已声明但尚未生成的目标；最终包必须包含真实普通文件及完整引用闭包。不要用声明替代生成结果，或用宽泛路径掩盖缺失文件。
 

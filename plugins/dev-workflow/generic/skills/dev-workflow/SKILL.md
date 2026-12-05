@@ -1,0 +1,68 @@
+---
+name: dev-workflow
+description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入七条正交专业路线（设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线）并完成跨能力协作与真实验证闭环。
+user-invocable: true
+disable-model-invocation: true
+compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
+metadata:
+  short-description: 按用户目标选择七条正交开发路线，内置跨阶段工程判据并完成验证闭环
+---
+
+# Dev Workflow
+
+对当前完整目标、能力组合、真实证据与停止负责。产品规则清晰或已有确认 `spec.md`/issue 时直接进入实施；需求模糊、含未定产品取舍或命中未定型原型校准时，先经 `playbooks/design.md` 对齐定型，再进入实施与验证闭环。
+
+## 铁律与自主边界
+
+- **先复述目标**：首条回复与每个子代理 kickoff 开头，一句话重述用户目标与满足它的最小变化，随即推进。
+- **事实自己查，产品归用户，执行不阻塞**：能查代码或跑最小实验定案的客观事实与纯内部工程分叉，直接查证/实测后推进或给推荐，不拿可验证问题打断用户；授权内可逆工程实施直接推进。**产品目标、业务规则、范围边界与体验方向归用户所有，不适用“可逆不阻塞”**——未明确或触及不可逆动作（部署、删真实数据、强推共享分支、对外发信、自动 `git push` 或建 PR）时必须暂停对齐。
+- **敢说“不”（Candor）**：发现前提矛盾、方案得不偿失或需求不值当做时，直接反对并给理由与替代方案，不默认顺从。
+- **消费者闭合与反假想抽象**：沿真实消费者同步更新接口、配置、导出、生成源与说明；不为假想未来加抽象、配置或兼容层；严禁放宽有效断言换绿灯。
+- **证据标注与不转嫁检查**：自己能跑的验证绝不推给用户；回复以对用户的实际变化开头，关键结论标注依据（实测输出 / 推断 / 未验证）。
+- **停止与累计预算**：优先按真实信号停止（目标达成、触发 `Attack the Premise` 前提被推翻、连续无新信息或遇真实权限/产品缺口）；同时继承调用方预算或默认设立明确上限（失败、重试与复跑均计入，换会话或换子代理不重置）。
+
+## 跨阶段工程判据（0 跳速查 + 按需单文件展开）
+
+命中下表直接按中列硬判据执行；遇到复杂或高风险情形需要完整检验方法、边界与反例时，**只按需读取右列命中的单个原则文件**（不要全读）。**凡某条判据改变了具体选择，在最终回复中点名它与改变的决定**：
+
+| 触发时机 | 原则与硬判据 | 按需展开 |
+| --- | --- | --- |
+| 评估改动范围或想加抽象/层/配置 | **Laziness**：收拢同一决定到单一真相源；删只有 1 个调用方的 wrapper；优先减法 | `principles/laziness.md` |
+| 写核心逻辑之前 | **Foundational Thinking**：先定核心数据形状、状态所有权与并发边界；脚手架与验证基线先于功能 | `principles/foundational-thinking.md` |
+| 新要求进入既有设计 | **Redesign From First Principles**：先问“若它从一开始就是前提，结构该是什么”，别只在旧路末尾叠补丁 | `principles/redesign-from-first-principles.md` |
+| 写有状态逻辑或分支扩散 | **Model the Domain**：红灯——新需求让 `if/else` 再多一支或加第二个联动布尔值 → 改状态机/可区分联合/查表 | `principles/model-the-domain.md` |
+| 定义类型或公开签名 | **Type System**：给同原语不同语义做区分类型；外部数据在边界解析成领域模型；从权威 schema 派生 | `principles/type-system.md` |
+| 接入外部输入或框架适配 | **Boundary Discipline**：两问——数据此刻是否跨信任边界？核心逻辑能否抽成薄壳调用的纯函数？ | `principles/boundary-discipline.md` |
+| 审视难读或易改错的代码 | **Minimize Reader Load**：**30 秒测试**——新读者能否在 30 秒内答出“X 从哪来”和“谁能改 X”？作用域 `返回值 > 局部 > 字段 > 模块 > 全局` | `principles/minimize-reader-load.md` |
+| 准备新增、重构或重写 | **Subtract Before Adding**：先删死代码、单调用方 wrapper 与冗余校验，再建新结构 | `principles/subtract-before-adding.md` |
+| 替换内部接口 | **Migrate & Delete in One Wave**：同一波迁完所有内部消费者（含字符串、配置、生成源）并删旧路，不留内部双轨 | `principles/migrate-and-delete.md` |
+| 并发执行者可能写同一目标 | **Separate Shared State**：两 worker 改同一 `state.json` 不同字段仍是共享写入；先拆独立文件/worktree 再谈锁 | `principles/separate-shared-state.md` |
+| 命令或循环会重试、中断、重启 | **Idempotency**：按“当前真实状态 vs 目标”算下一步，写临时文件后原子重命名；检验任意步崩溃与重复跑 | `principles/idempotency.md` |
+| 多步批量编辑、迁移或提交排序 | **Sequence Verifiable Units**：每小单元闭环验绿再推下一步；先失败测试再修复、先减法再重塑、先基线再优化 | `principles/sequence-verifiable-units.md` |
+| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本胜过扇出子代理；手工做完第 1 份后写最小可复跑脚本检验；应用本条必须产出脚本文件 | `principles/build-the-lever.md` |
+| 连续两次同前提修复失败同一检查 | **Attack the Premise（硬停）**：立刻停手不再打同类补丁，一句话写下共同前提并跑直接证伪实验 | `principles/attack-the-premise.md` |
+
+## 按目标进入路线
+
+**前置设计分流**：按主目标读取对应 Playbook；`implement` / `compose` 发现需求模糊、含未定产品取舍或命中未定型原型校准时，先流内读取并执行 `playbooks/design.md`。
+
+**流内暂停规则**：仅当存在尚未获用户确认的新产品决定、非显然的 `工程默认(可改)` 或用户主动要求先审时，展示 Part I 暂停待确认；全部产品语义已确认或用户显式全自动委托时直接继续实施。
+
+- `playbooks/design.md` — 事实摸底、需求对齐与原型校准、架构与测试接缝、轻锚点 `spec.md` 落盘（单独停在设计，或作为实施前置设计阶段）
+- `playbooks/implement.md` — 新增或改变用户行为、多单元切片交付与宽范围机械重构（`expand → migrate batches → contract`）：就绪与恢复闸门、Tier 0/1/2 分级切片、Frontier 动态多代理按需隔离执行及独立验真审查
+- `playbooks/bug-fix.md` — 亲手复现、二分锁定根因、条件 TDD 与同表面复验
+- `playbooks/refactor.md` — 行为等价的局部或中规模结构重构、调用方迁移与代码简化
+- `playbooks/perf.md` — 单次性能瓶颈排查，按 7 条性能口诀优化并实测
+- `playbooks/hillclimb.md` — 有限预算内持续寻优（冻结 harness + `decisions.tsv`）
+- `playbooks/compose.md` — 无匹配单一路线或显式只要先设计多阶段混合路线时的元工作流设计器（可证伪谓词、相称严谨度、改前基线 harness 与逐假设实验循环）
+
+## 子代理委派、意图映射与纪律传递
+
+- **编码、重构、调试或切片实现子代理**：经 `spawn-subagent`（默认中性执行角色、全新干净上下文）采用 `assets/implementation-task-template.md` 委派；4 档模型复杂度选型由 `spawn-subagent` 单真相源负责，调用方按单元性质传入领域专长提示（如 `backend`、`frontend`、`cli`、`testing` 等）与已落盘文件指针。
+- **批量平行扇出、同题竞速与多方案竞争**：批量分片覆盖或同题竞速调用 `orchestrate-swarm`；高代价或存在实质分歧的多方案竞争与独立裁判调用 `orchestrate-arena`。
+- **只读调查、独立验真及专业评审内部委派的独立子代理**：经 `spawn-subagent` 使用默认中性执行角色与对应专业 Skill 的路由意图及专用 brief，不附带编码实施模板且不修改产品源码（`dev-review` 由主协调者直接加载触发，不整体外包给子代理）。
+
+## 工作位置与中断恢复
+
+- **工作位置与单写者归属**：Tier 0 清晰单点短任务直接在对话闭合；首次落盘任何任务产物（原型、`spec.md`、`runs/<round>/` 或 `decisions.tsv`）或替换旧交付依据前，读取 `references/workspace.md` 并把精确路径与写范围传给下游。
+- **中断恢复与安全暂停**：会话中断、续跑活跃 `runs/<round>/plan.md`、外部操作回执不明或需要安全暂停时，读取 `references/recovery.md`，先只读对账现场再继续或落盘停点。

@@ -1,0 +1,43 @@
+# 自定义元工作流设计（Compose / Figure It Out）
+
+当现有单一路线无法覆盖完整目标（如跨探索、迁移、实现、寻优的混合多阶段任务），或用户显式只要先设计定制工作流路线时采用。常规多单元功能交付或宽范围机械重构直接走 `playbooks/implement.md`，不在此重复实施基建。
+
+## Phase A：定框、可证伪谓词与相称严谨度
+
+前置需求模糊、含未定产品取舍或命中未定型 UI/复杂状态原型校准时，先流内读取并执行 `playbooks/design.md`，按 `SKILL.md` 的流内暂停规则决定是否停在 Part I 待确认。
+
+动工或交付路线前写清三件事：
+
+1. **可证伪完成谓词**：什么样的真实产品运行输出代表成功，什么代表失败（不能写成“改得更好”或“结构更清晰”）。
+2. **量化范围与主要未知**：写清涉及阶段、主要风险未知与已暴露阻塞。
+3. **相称严谨度**：不可逆操作与高影响面加严门禁和留证；低风险可逆步骤保持轻量。**严谨度来自硬检查与真实产物，不来自“更仔细一点”。**
+
+## Phase B：按风险倒推定制路线与改前基线 Harness
+
+1. **高风险未知前置 + 改前基线 harness**：最可能推翻前提的未知排在最前；动手改业务代码前，先建可一键复跑的对比验证 harness 并采集**改前基线**，使后续每步都能产出“旧值 vs 新值”。
+2. **组合既有路线与专业能力（不重造方法）**：输出明确阶段表（输入、选用能力、产物、依赖、验证谓词与失败出口）：
+   - 编码、切片并发与按需 worktree 实施阶段 → 直接复用 `playbooks/implement.md`
+   - 行为等价结构重构阶段 → 复用 `playbooks/refactor.md`
+   - 有限预算单一指标寻优阶段 → 复用 `playbooks/hillclimb.md`
+   - 跨模块边界或高代价多方案分歧 → 调用 `dev-architect` / `orchestrate-arena`
+   - 批量平行扇出或同题竞速择优 → 调用 `orchestrate-swarm`
+3. **交付闸门**：仅要求设计路线时，交付完整阶段方案与严谨度依据后停止；已有执行授权则先读取 `references/workspace.md` 固定 `<task>/` 与 `decisions.tsv` 路径，随即按阶段推进。
+
+## Phase C：逐假设实验循环与三态裁决
+
+每个含未知的阶段或实验单元都按受控循环推进：**写假设 → 做最小变更 → 在真实产物上对照基线与谓词核验 → 推进则保留，否则回滚**。每完一单元即刻核验，绝不攒到末尾。
+
+- **怀疑“太轻松的通过”**：亲自检视真实运行产物，不轻信摘要；门禁自身有错先单独修正门禁再重跑，绝不绕过门禁。
+- **严格三态裁决**：每项检查只标 **`VERIFIED` / `NOT VERIFIED` / `INCONCLUSIVE`**；`INCONCLUSIVE` 不等于通过，不掩盖负结果。
+- **实时维护 `decisions.tsv`**：每个关键分叉、实验结果、回滚、阻塞或路线转向立即通过 `scripts/decision-log.mjs`（`init` / `append` / `tail` / `check`）追加到 `<task>/decisions.tsv`；若有遗漏或误记，**只能追加更正行覆盖，绝不删改历史行**。
+
+```sh
+node scripts/decision-log.mjs init <logfile>
+node scripts/decision-log.mjs append <logfile> --phase <阶段> --decision "<决定>" --why "<plain-language 原因>" --evidence "<commit/路径/输出>" --result "VERIFIED|NOT VERIFIED|INCONCLUSIVE|reverted|paused|redirected"
+```
+
+## Phase D：端到端整体验收
+
+对照 Phase A 完成谓词在**真实产品**上整体验收（不止跑自建 harness），核对累计 diff 与跨阶段组合；抽查 `decisions.tsv` 确认每条 evidence 路径可达且与事实一致。重要收口先经 `spawn-subagent` 派独立干净上下文执行 `dev-verify`，再由主协调者直接加载执行 `dev-review`（触发其独立视角审查与按需对抗实测）。若过程暴露反复同类坑，提示用户后续可用 `dev-correct` 固化进仓库防线。
+
+**回复**：定制阶段路线与严谨度理由、改前/改后基线对照、`decisions.tsv` 路径、逐项对照完成谓词的 `VERIFIED / NOT VERIFIED / INCONCLUSIVE` 结果、累计改动与剩余未决项。

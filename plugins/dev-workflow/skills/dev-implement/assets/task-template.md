@@ -1,0 +1,26 @@
+# Task <NN> · <Title>
+
+> 切片状态（`Status`）与 DAG 依赖（`Blocked by`）由 `plan.md` 单源维护（4 档模型选型在派发时由 `spawn-subagent` 裁定）；本文件仅记录不可变任务合同与核验后的 `Execution Record`。
+
+- **Write Scope**: `<允许修改的白名单文件/目录；共享文件唯一集成者>`
+- **Report Path**: `<主协调者工作区绝对路径下的 runs/<round>/handoffs/task-<NN>-report.md>`
+
+## What to build
+
+- **端到端行为**：<本切片交付的可观察变化、关键边界与失败/取消语义>
+- **权威指针**：`<task>/spec.md §X.Y`、`<task>/prototypes/<topic>/verdict.md`、`<task>/research/<topic>.md`（删去不适用项）
+- **定型契约摘录（可选）**：<仅按需摘录架构/原型已定型的类型签名、Schema 或状态约束；**严禁粘贴易过时的实现源码**>
+
+## Acceptance Criteria
+
+- [ ] `<可观察行为验收项 1>`
+- [ ] `<可观察行为验收项 2>`
+- **真实运行验收**：`<具体运行命令、输入表面与独立可观察预期；廉价稳定本地测试路径优先按 dev-tdd 先红后绿>`
+
+## Execution Record
+
+> 以下字段由主协调者亲自核验后独占回填。
+
+- **Commit / Report**: `<commit SHA 或未提交改动对应的回执路径>`
+- **Verdict**: `<VERIFIED | NOT VERIFIED | INCONCLUSIVE>`
+- **Notes**: `<关键取舍、偏差或阻塞原因>`
