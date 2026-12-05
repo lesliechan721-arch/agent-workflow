@@ -3,12 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { constants } from 'node:fs';
-import { atomicJson, readJson, executablePaths, fileFailureDiagnostic } from './runtime/files.mjs';
-import { ADAPTER_PROTOCOL_VERSION, LIMITS, redact, fail, safeError, validateResult } from './runtime/contracts.mjs';
+import { atomicJson, readJson, fileFailureDiagnostic } from './runtime/files.mjs';
+import { ADAPTER_PROTOCOL_VERSION, LIMITS, redact, fail, validateResult } from './runtime/contracts.mjs';
 import { sanitizeDiagnostics, summarizeDiagnostics } from './runtime/diagnostics.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from './runtime/protocol.mjs';
-import { safeSpawn, resolveSafeCommand } from './runtime/platform.mjs';
+import { createChildBridge } from './runtime/adapter-channel.mjs';
+import { safeSpawn } from './runtime/platform.mjs';
 import { processTable, observeTree, stopOwnedTree } from './runtime/processes.mjs';
 import { storeContext, readExecution, recordFiles, readRecord, saveGap, removeScratch, delay } from './runtime/store.mjs';
 
@@ -35,16 +35,12 @@ export async function runWorker(directory) {
     await delay(20);
   }
   await fs.unlink(path.join(directory, 'launch.json'));
-  const request = { ...prepared.request,
-    run: { id: run.meta.id, name: run.meta.name, deadlineAt: prepared.deadlineMs === undefined ? null : startedAt + prepared.deadlineMs },
-    runtime: { directory: path.join(directory, 'adapter'), toolkit: {
-      module: path.join(prepared.resourceRoot, 'scripts/runtime/adapter-channel.mjs'), command: process.execPath,
-      messageScript: path.join(prepared.resourceRoot, 'scripts/message.mjs'), mcpScript: path.join(prepared.resourceRoot, 'scripts/message-mcp.mjs'),
-    } },
-  };
+  const deadlineAt = prepared.deadlineMs === undefined ? null : startedAt + prepared.deadlineMs;
   let snapshot = await readJson(path.join(directory, 'snapshot.json'), 16384);
   let child, writer, candidate, readyDiagnostics, fault, faultDiagnostic, exited = false, closed = false, adapterExitCode = null;
   let stopReason, stoppingAt, eventSequence = 0, stderrBytes = 0, writes = Promise.resolve();
+  let bridge = null, bridgeClosing = null, ready = false, communicationEnabled = false, passiveDelivery = 'none';
+  let adapterIdle = false, draining = false, closingStarted = false;
   const protocol = createProtocolState();
   const sanitize = (value) => redact(value, prepared.environment, prepared.secretValues);
   const state = async (next, extra = {}) => {
@@ -55,6 +51,11 @@ export async function runWorker(directory) {
     const name = `${String(++eventSequence).padStart(16, '0')}-${randomBytes(8).toString('hex')}.json`;
     await atomicJson(path.join(directory, 'events', name), value);
   };
+  const recordChildMessage = async (rawText) => {
+    const text = sanitize(rawText);
+    if (Buffer.byteLength(text) > LIMITS.messageBodyBytes) fail('messageTooLarge', 'The redacted message exceeds its limit.');
+    await event({ type: 'message', text });
+  };
   const markFault = (code, error) => {
     if (!fault) { fault = code; faultDiagnostic = fileFailureDiagnostic(error, directory); }
     stopReason ??= 'channelError'; stoppingAt ??= Date.now();
@@ -63,35 +64,125 @@ export async function runWorker(directory) {
     protocol.acceptWorker(frame);
     await writer.write(frame);
   };
-  const pendingNames = new Map();
+  const closeBridge = (reason) => {
+    if (!bridge) return Promise.resolve();
+    bridgeClosing ??= bridge.close(reason).catch(() => {});
+    return bridgeClosing;
+  };
+  const pendingDeliveries = new Map();
+  const outboxInFlight = new Set();
+  const outboxSettles = new Set();
+  const outboxSettleById = new Map();
+  const maybeDrain = async () => {
+    if (!adapterIdle || draining || stopReason || closingStarted || pendingDeliveries.size > 0 || bridge?.hasPendingInput()) return;
+    draining = true;
+    adapterIdle = false;
+    await closeBridge('completed');
+    if (!exited && !candidate && !stopReason) {
+      await writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'drain' }).catch(() => markFault('adapterInputClosed'));
+    }
+  };
+  const settleOutbox = async (name, input, delivery) => {
+    if (delivery.status === 'submitted') {
+      await fs.unlink(path.join(directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    } else {
+      await saveGap(run, name, input, delivery.status, delivery.code, delivery.message ? sanitize(delivery.message) : undefined);
+      await event({ type: 'delivery', gap: name });
+    }
+    outboxInFlight.delete(name);
+    if (adapterIdle) await maybeDrain();
+  };
+  const flushOutbox = async () => {
+    if (!bridge || stopReason || draining || closingStarted || !ready || !communicationEnabled) return;
+    const names = await recordFiles(run, 'outbox');
+    for (const name of names) {
+      if (outboxInFlight.has(name)) continue;
+      const input = await readRecord(run, 'outbox', name);
+      if (input.phase !== 'queued') continue;
+      // Persist the uncertain write stage before queueing delivery. Never replay it.
+      await atomicJson(path.join(directory, 'outbox', name), { ...input, phase: 'writing' });
+      outboxInFlight.add(name);
+      const settled = bridge.acceptInput({ id: input.id, text: input.text })
+        .then((delivery) => settleOutbox(name, input, delivery))
+        .catch((error) => markFault('runStateUnavailable', error));
+      outboxSettles.add(settled);
+      outboxSettleById.set(input.id, settled);
+      void settled.finally(() => { outboxSettles.delete(settled); outboxSettleById.delete(input.id); });
+    }
+  };
+  const submitInput = async ({ id, text }, { signal }) => {
+    if (signal?.aborted || !ready || !communicationEnabled || draining || closingStarted || stopReason || exited || candidate) {
+      return { status: 'notSubmitted', code: 'runClosed' };
+    }
+    adapterIdle = false;
+    let resolveDelivery;
+    const deliveryPromise = new Promise((resolve) => { resolveDelivery = resolve; });
+    const onAbort = () => {
+      if (!pendingDeliveries.delete(id)) return;
+      resolveDelivery({ status: 'unknown', code: 'inputDeliveryUnknown' });
+    };
+    pendingDeliveries.set(id, {
+      resolve: (delivery) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolveDelivery(delivery);
+      },
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      await writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'message', id, text });
+    } catch {
+      signal?.removeEventListener('abort', onAbort);
+      if (pendingDeliveries.delete(id)) markFault('adapterInputClosed');
+      return { status: 'unknown', code: 'inputDeliveryUnknown' };
+    }
+    return await deliveryPromise;
+  };
+  const request = { ...prepared.request,
+    run: { id: run.meta.id, name: run.meta.name, deadlineAt },
+    runtime: { directory: path.join(directory, 'adapter') },
+  };
   const acceptEvent = async (frame) => {
     if (frame.type === 'session') {
       await atomicJson(path.join(directory, 'session.json'), { sessionId: frame.sessionId });
       if (snapshot.resume !== 'enabled') await state(snapshot.state, { resume: 'enabled', initializationSequence: snapshot.sequence + 1 });
     } else if (frame.type === 'ready') {
+      ready = true;
+      const comm = frame.initialization.capabilities.communication;
+      communicationEnabled = comm?.status === 'enabled';
+      passiveDelivery = communicationEnabled ? comm.passiveDelivery : 'none';
+      if (!communicationEnabled) void closeBridge('completed');
       readyDiagnostics = frame.diagnostics ? sanitizeDiagnostics(frame.diagnostics, prepared.environment, prepared.secretValues) : undefined;
       await state(stopReason ? 'closing' : 'running', { ready: true, initialization: frame.initialization,
         resume: frame.initialization.capabilities.resume.status,
         ...(readyDiagnostics ? { diagnostics: summarizeDiagnostics(readyDiagnostics) } : {}),
         initializationSequence: snapshot.sequence + 1 });
     } else if (frame.type === 'message') {
-      const text = sanitize(frame.text);
-      if (Buffer.byteLength(text) > LIMITS.messageBodyBytes) fail('messageTooLarge', 'The redacted message exceeds its limit.');
-      await event({ type: 'message', text });
+      await recordChildMessage(frame.text);
     } else if (frame.type === 'delivery') {
-      const name = pendingNames.get(frame.id);
-      if (!name) fail('protocolInvalid', 'The delivery does not match a pending input.');
-      const input = await readRecord(run, 'outbox', name);
-      if (frame.status === 'submitted') await fs.unlink(path.join(directory, 'outbox', name));
-      else {
-        await saveGap(run, name, input, frame.status, frame.code, frame.message ? sanitize(frame.message) : undefined);
-        await event({ type: 'delivery', gap: name });
-      }
-      pendingNames.delete(frame.id);
+      const pending = pendingDeliveries.get(frame.id);
+      if (!pending) fail('protocolInvalid', 'The delivery does not match a pending input.');
+      pendingDeliveries.delete(frame.id);
+      const settled = outboxSettleById.get(frame.id);
+      const { protocolVersion: _v, type: _t, id: _id, ...delivery } = frame;
+      pending.resolve(delivery);
+      if (settled) await settled;
+    } else if (frame.type === 'idle') {
+      if (stopReason || draining || closingStarted || pendingDeliveries.size > 0) return;
+      await flushOutbox();
+      if (stopReason || draining || closingStarted || pendingDeliveries.size > 0) return;
+      adapterIdle = true;
+      bridge?.schedule();
+      await maybeDrain();
     } else if (frame.type === 'closing') {
+      closingStarted = true;
+      adapterIdle = false;
+      void closeBridge(frame.reason);
       await state('closing');
       stoppingAt ??= Date.now();
     } else if (frame.type === 'result') {
+      closingStarted = true;
+      adapterIdle = false;
+      void closeBridge(frame.state === 'unknown' ? 'error' : frame.state);
       candidate = { ...frame, text: sanitize(frame.text), ...(frame.message ? { message: sanitize(frame.message) } : {}) };
       if (candidate.model) candidate.model = sanitize(candidate.model);
       if (candidate.initialization?.capabilities.resume) await state(snapshot.state, { resume: candidate.initialization.capabilities.resume.status });
@@ -99,91 +190,102 @@ export async function runWorker(directory) {
     }
   };
   let stopSent = false;
-  if (prepared.adapter === 'custom') {
-    try {
-      prepared.executable = await executablePaths(prepared.executable.command, prepared.executable.entrypoint);
-      if (prepared.executable.entrypoint) await fs.access(prepared.executable.entrypoint, constants.R_OK);
-      prepared.executable = await resolveSafeCommand(prepared.executable.command, prepared.executable.entrypoint ? [prepared.executable.entrypoint] : [], {
-        cwd: request.workspace, env: prepared.environment,
-      });
-    } catch (error) {
-      const safe = safeError(error);
-      candidate = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'result', state: 'failed', generationStarted: false,
-        backendExitCode: null, text: '', code: safe.code,
-        message: 'The custom command or entrypoint is missing, unreadable, or not executable. Repair the executor and start a new run.',
-        initialization: { environment: { status: 'unavailable', code: safe.code }, capabilities: {} } };
-    }
-  }
-  if (!candidate) {
-    try {
-      child = await safeSpawn(prepared.executable.command, prepared.executable.args ?? (prepared.executable.entrypoint ? [prepared.executable.entrypoint] : []), {
-        cwd: request.workspace, env: { ...(prepared.executable.env ?? prepared.environment), AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
-        resourceDirectory: request.runtime.directory,
-        detached: false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-      });
-      writer = createFrameWriter(child.stdin, { direction: 'worker' });
-      child.stdin.on('error', () => { if (!candidate) markFault('adapterInputClosed'); });
-      const decoder = createFrameDecoder({ direction: 'adapter', onFrame: (frame) => {
-        protocol.acceptAdapter(frame);
-        writes = writes.then(() => acceptEvent(frame));
-        writes.catch((error) => markFault('runStateUnavailable', error));
-      } });
-      child.stdout.on('data', (bytes) => {
-        child.stdout.pause();
-        try { decoder.push(bytes); } catch { markFault('protocolInvalid'); }
-        writes.finally(() => { if (!child.stdout.destroyed) child.stdout.resume(); }).catch(() => {});
-      });
-      child.stdout.on('end', () => { try { decoder.end(); } catch { markFault('protocolInvalid'); } });
-      child.stderr.on('data', (bytes) => {
-        stderrBytes += bytes.length;
-        if (stderrBytes > LIMITS.logBytes) markFault('diagnosticLimitExceeded');
-      });
-      child.once('error', () => markFault('adapterStartFailed'));
-      child.once('exit', (code) => { exited = true; adapterExitCode = code; stoppingAt ??= Date.now(); });
-      child.once('close', () => { closed = true; });
-      const identity = await child.identityReady;
-      if (identity) run.meta.processes = [identity];
-      await atomicJson(path.join(directory, 'owner.json'), run.meta);
-      await writeFrame(request);
-      let lastObservation = 0;
-      while (!closed) {
-        await writes.catch(() => {});
-        const now = Date.now();
-        if (!stopReason && request.run.deadlineAt !== null && now >= request.run.deadlineAt) stopReason = 'deadline';
-        if (!stopReason && await fs.lstat(path.join(directory, 'stop.json')).catch(() => null)) stopReason = 'requested';
-        if (stopReason && !stopSent) {
-          stopSent = true; stoppingAt ??= now;
-          run.meta.stopRequested = stopReason;
-          await atomicJson(path.join(directory, 'owner.json'), run.meta);
-          await state('closing');
-          if (!exited && !candidate) writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'stop', reason: stopReason }).catch(() => markFault('adapterInputClosed'));
-        }
-        if (!stopReason && snapshot.state === 'running' && snapshot.initialization?.capabilities.communication?.status === 'enabled') {
-          // A delivery can remove a pending record while the directory is being read.
-          const pendingAtScan = new Set(pendingNames.values());
-          for (const name of await recordFiles(run, 'outbox')) {
-            if (pendingAtScan.has(name)) continue;
-            const input = await readRecord(run, 'outbox', name);
-            if (input.phase !== 'queued' || pendingNames.has(input.id)) continue;
-            // Persist the uncertain write stage before touching the connection. Never replay it.
-            await atomicJson(path.join(directory, 'outbox', name), { ...input, phase: 'writing' });
-            pendingNames.set(input.id, name);
-            writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'message', id: input.id, text: input.text }).catch(() => markFault('adapterInputClosed'));
+  const startupStderr = [];
+  try {
+    if (request.communication) {
+      bridge = await createChildBridge({
+        directory: path.join(directory, 'bridge'),
+        deadlineAt,
+        executables: {
+          command: process.execPath,
+          messageScript: path.join(prepared.resourceRoot, 'scripts/message.mjs'),
+          mcpScript: path.join(prepared.resourceRoot, 'scripts/message-mcp.mjs'),
+        },
+        emitParentMessage: async (text) => {
+          if (!ready || !communicationEnabled || draining || closingStarted || stopReason) {
+            fail('runClosed', 'The parent channel is closed.');
           }
-        }
-        if (now - lastObservation >= 1000) {
-          run.meta.processes = await observeTree(child.pid, run.meta.processes, run.meta.token);
-          await atomicJson(path.join(directory, 'owner.json'), run.meta);
-          lastObservation = now;
-        }
-        if (stoppingAt !== undefined && now - stoppingAt >= 30000) { markFault('localStopTimeout'); break; }
-        // A dead adapter with inherited live pipes must not keep the run open forever.
-        if (exited && now - stoppingAt >= 250) break;
-        await delay(40);
+          await recordChildMessage(text);
+        },
+        submitInput,
+        canSubmitInput: () => {
+          if (!ready || !communicationEnabled || draining || closingStarted || stopReason) return false;
+          if (passiveDelivery === 'in-turn') return true;
+          if (passiveDelivery === 'turn-boundary') return adapterIdle;
+          return false;
+        },
+      });
+      request.runtime.communication = {
+        serverName: `aw_parent_${run.meta.id}`,
+        tools: ['send_parent', 'receive_parent'],
+        mcpServer: bridge.mcpServer,
+        script: bridge.script,
+      };
+    }
+    child = await safeSpawn(prepared.executable.command, prepared.executable.args ?? (prepared.executable.entrypoint ? [prepared.executable.entrypoint] : []), {
+      cwd: request.workspace, env: { ...(prepared.executable.env ?? prepared.environment), AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+      resourceDirectory: request.runtime.directory,
+      detached: false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+    });
+    writer = createFrameWriter(child.stdin, { direction: 'worker' });
+    child.stdin.on('error', () => { if (!candidate) markFault('adapterInputClosed'); });
+    let readyFrameSeen = false;
+    const decoder = createFrameDecoder({ direction: 'adapter', onFrame: (frame) => {
+      protocol.acceptAdapter(frame);
+      if (frame.type === 'ready') { readyFrameSeen = true; startupStderr.length = 0; }
+      writes = writes.then(() => acceptEvent(frame));
+      writes.catch((error) => markFault('runStateUnavailable', error));
+    } });
+    child.stdout.on('data', (bytes) => {
+      child.stdout.pause();
+      try { decoder.push(bytes); } catch { markFault('protocolInvalid'); }
+      writes.finally(() => { if (!child.stdout.destroyed) child.stdout.resume(); }).catch(() => {});
+    });
+    child.stdout.on('end', () => { try { decoder.end(); } catch { markFault('protocolInvalid'); } });
+    child.stderr.on('data', (bytes) => {
+      stderrBytes += bytes.length;
+      if (stderrBytes > LIMITS.logBytes) markFault('diagnosticLimitExceeded');
+      else if (!readyFrameSeen && prepared.adapter === 'plugin') startupStderr.push(bytes);
+    });
+    child.once('error', () => markFault('adapterStartFailed'));
+    child.once('exit', (code) => { exited = true; adapterExitCode = code; stoppingAt ??= Date.now(); });
+    child.once('close', () => { closed = true; });
+    const identity = await child.identityReady;
+    if (identity) run.meta.processes = [identity];
+    await atomicJson(path.join(directory, 'owner.json'), run.meta);
+    await writeFrame(request).catch(() => markFault('adapterInputClosed'));
+    let lastObservation = 0;
+    while (!closed) {
+      await writes.catch(() => {});
+      const now = Date.now();
+      if (!stopReason && request.run.deadlineAt !== null && now >= request.run.deadlineAt) stopReason = 'deadline';
+      if (!stopReason && await fs.lstat(path.join(directory, 'stop.json')).catch(() => null)) stopReason = 'requested';
+      if (stopReason && !stopSent) {
+        stopSent = true; stoppingAt ??= now;
+        run.meta.stopRequested = stopReason;
+        await atomicJson(path.join(directory, 'owner.json'), run.meta);
+        await state('closing');
+        if (!exited && !candidate) writeFrame({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'stop', reason: stopReason }).catch(() => markFault('adapterInputClosed'));
+        void closeBridge(stopReason === 'channelError' ? 'error' : 'cancelled');
       }
-    } catch (error) { markFault(error?.code && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.code) ? error.code : 'workerFailed', error); }
-  }
+      if (!stopReason && snapshot.state === 'running' && communicationEnabled && !draining) {
+        await flushOutbox();
+        if (adapterIdle) await maybeDrain();
+      }
+      if (now - lastObservation >= 1000) {
+        run.meta.processes = await observeTree(child.pid, run.meta.processes, run.meta.token);
+        await atomicJson(path.join(directory, 'owner.json'), run.meta);
+        lastObservation = now;
+      }
+      if (stoppingAt !== undefined && now - stoppingAt >= 30000) { markFault('localStopTimeout'); break; }
+      // A dead adapter with inherited live pipes must not keep the run open forever.
+      if (exited && now - stoppingAt >= 250) break;
+      await delay(40);
+    }
+  } catch (error) { markFault(error?.code && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.code) ? error.code : 'workerFailed', error); }
   await writes.catch(() => {});
+  await closeBridge(stopReason === 'channelError' || fault ? 'error' : stopReason ? 'cancelled' : 'completed');
+  await Promise.allSettled([...outboxSettles]);
   let stopped = false;
   try {
     if (child?.pid) {
@@ -193,13 +295,25 @@ export async function runWorker(directory) {
   } catch { fault ??= 'localTreeStopUnconfirmed'; }
   child?.stdin?.destroy(); child?.stdout?.destroy(); child?.stderr?.destroy();
   await writes.catch(() => {});
+  const revisionMismatch = !candidate && adapterExitCode === 2 && startupStderr.length > 0 &&
+    /^aw: commandRevisionMismatch:/m.test(Buffer.concat(startupStderr).toString('utf8'));
+  if (revisionMismatch) {
+    const code = request.sessionId ? 'resumeExecutionChanged' : 'managedCommandUnavailable';
+    candidate = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'result', state: 'failed',
+      generationStarted: false, backendExitCode: null, text: '', code,
+      message: 'The installed executor revision changed before launch. Verify the plugin binding and start a new run.',
+      initialization: { environment: { status: 'unavailable', code }, capabilities: {} } };
+    faultDiagnostic = undefined;
+  }
   if (!candidate) candidate = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'result', state: child?.pid ? 'unknown' : 'failed',
     generationStarted: child?.pid ? null : false, backendExitCode: null, text: '',
     code: fault ?? 'adapterResultMissing', message: 'A complete backend result was not received.' };
-  if (fault || !stopped || (child && adapterExitCode !== 0) ||
+  // A launcher that exited before ready may vanish before its process scope
+  // is observed. Keep the revision rejection while retaining the cleanup gate.
+  if (!revisionMismatch && (fault || !stopped || (child && adapterExitCode !== 0) ||
     candidate.state === 'completed' && (stopReason || candidate.generationStarted !== true || candidate.backendExitCode !== 0 || !candidate.text.trim()) ||
     candidate.state === 'cancelled' && (!stopReason || candidate.generationStarted !== false && candidate.remoteStopConfirmed !== true) ||
-    stopReason && candidate.generationStarted !== false && candidate.remoteStopConfirmed !== true) {
+    stopReason && candidate.generationStarted !== false && candidate.remoteStopConfirmed !== true)) {
     candidate = { ...candidate, state: 'unknown', code: fault ?? (!stopped ? 'localTreeStopUnconfirmed' : 'completionUnconfirmed') };
   }
   if (faultDiagnostic) candidate.message = faultDiagnostic;

@@ -343,7 +343,7 @@ function mergeFamilyTiers(variants) {
  * - Attaches effortSupport, tierEfforts, and Antigravity families + tierVariants based on budgetProfile.
  */
 export function buildEffectiveCatalog({
-  adapter = 'custom',
+  adapter = 'plugin',
   modelsPolicy = 'merge',
   configuredModels = [],
   dynamicModels = [],

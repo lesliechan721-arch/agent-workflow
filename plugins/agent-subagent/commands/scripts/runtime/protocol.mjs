@@ -12,7 +12,7 @@ const frameLimit = (type) => type === 'start' ? LIMITS.requestBytes : type === '
 /** direction identifies the sender: worker inputs or adapter events. */
 export function validateFrame(frame, direction) {
   if (!['worker', 'adapter'].includes(direction)) invalid('The frame direction must be worker or adapter.');
-  if (!fields(frame, Object.keys(frame ?? {})) || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || typeof frame.type !== 'string') invalid('Use an Adapter v6 object frame.');
+  if (!fields(frame, Object.keys(frame ?? {})) || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || typeof frame.type !== 'string') invalid('Use an Adapter v7 object frame.');
   let maximum;
   if (direction === 'worker' && frame.type === 'start') {
     validateRequest(frame); maximum = LIMITS.requestBytes;
@@ -25,6 +25,9 @@ export function validateFrame(frame, direction) {
   } else if (direction === 'worker' && frame.type === 'stop') {
     if (!required(frame, ['protocolVersion', 'type', 'reason']) || !['requested', 'deadline', 'channelError'].includes(frame.reason)) invalid('The stop frame is invalid.');
     maximum = LIMITS.controlFrameBytes;
+  } else if (direction === 'worker' && frame.type === 'drain') {
+    if (!required(frame, ['protocolVersion', 'type'])) invalid('The drain frame is invalid.');
+    maximum = LIMITS.controlFrameBytes;
   } else if (direction === 'adapter' && frame.type === 'ready') {
     if (!required(frame, ['protocolVersion', 'type', 'initialization'], ['diagnostics'])) invalid('The ready frame is invalid.');
     validateInitialization(frame.initialization, { ready: true });
@@ -32,6 +35,9 @@ export function validateFrame(frame, direction) {
     maximum = LIMITS.controlFrameBytes;
   } else if (direction === 'adapter' && frame.type === 'session') {
     if (!required(frame, ['protocolVersion', 'type', 'sessionId']) || !identifier(frame.sessionId)) invalid('The session frame is invalid.');
+    maximum = LIMITS.controlFrameBytes;
+  } else if (direction === 'adapter' && frame.type === 'idle') {
+    if (!required(frame, ['protocolVersion', 'type'])) invalid('The idle frame is invalid.');
     maximum = LIMITS.controlFrameBytes;
   } else if (direction === 'adapter' && frame.type === 'delivery') {
     if (!required(frame, ['protocolVersion', 'type', 'id', 'status'], ['code', 'message']) || !messageId(frame.id)) invalid('The delivery frame is invalid.');
@@ -49,7 +55,7 @@ export function validateFrame(frame, direction) {
 
 /** One connection owns one state. Validate before committing each frame. */
 export function createProtocolState() {
-  let started = false; let ready = false; let closing = false; let result = false;
+  let started = false; let ready = false; let closing = false; let drained = false; let result = false;
   let initialization = null; let requestedCommunication; let requestedResume; let expectedSession; let sessionId = null; let resume = null; let stopReason = null;
   const seenInputs = new Set(); const awaitingDelivery = new Set();
   const checkResume = (value) => {
@@ -81,7 +87,15 @@ export function createProtocolState() {
       if (frame.type === 'start') invalid('Start must occur exactly once.');
       if (frame.type === 'introspect') invalid('Introspection requires a separate connection.');
       if (frame.type === 'stop') { stopReason ??= frame.reason; return frame; }
-      if (!ready || initialization.capabilities.communication.status !== 'enabled') invalid('Parent messages require ready with communication enabled.');
+      if (frame.type === 'drain') {
+        if (!ready || drained || initialization.capabilities.communication.status !== 'enabled'
+            || initialization.capabilities.communication.passiveDelivery === 'none') {
+          invalid('Drain requires an active passive-communication run.');
+        }
+        drained = true;
+        return frame;
+      }
+      if (!ready || drained || initialization.capabilities.communication.status !== 'enabled') invalid('Parent messages require ready with communication enabled.');
       if (seenInputs.has(frame.id)) invalid('Parent message IDs must be unique in this connection.');
       seenInputs.add(frame.id); awaitingDelivery.add(frame.id); return frame;
     },
@@ -116,6 +130,11 @@ export function createProtocolState() {
       else if (frame.type === 'closing') {
         if (closing) invalid('Closing must occur exactly once.');
         closing = true;
+      } else if (frame.type === 'idle') {
+        if (closing || initialization.capabilities.communication.status !== 'enabled'
+            || initialization.capabilities.communication.passiveDelivery === 'none') {
+          invalid('Idle requires an open passive-communication run.');
+        }
       } else if (frame.type === 'message') {
         if (initialization.capabilities.communication.status !== 'enabled' || closing) invalid('Child messages require an open communication-enabled run.');
       } else if (frame.type === 'delivery') {

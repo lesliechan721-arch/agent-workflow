@@ -1,7 +1,8 @@
 {
   "schemaVersion": 4,
+  "kind": "host",
   "name": "agent-subagent",
-  "version": "0.4.0-beta.2",
+  "version": "0.4.0-beta.3",
   "description": "组织已授权的通用子代理委派、原生与外部执行器按需定向自省、统一候选池路由与跨平台调度。",
   "marketplace": {
     "category": "workflow",
@@ -23,7 +24,7 @@
       "capabilities": [
         "aw.artifact-fragments.v1",
         "aw.cli-output.v2",
-        "aw.managed-commands.v2",
+        "aw.managed-commands.v3",
         "aw.native-tools.v3",
         "aw.platform-components.v3",
         "aw.platform-render-context.v3",
@@ -691,7 +692,7 @@
       "subagentCommands": {
         "type": "array",
         "title": "外部执行器",
-        "description": "注册可信内建或自定义工作区适配器；key 大小写敏感，native 为保留值。支持 common 共享与平台覆盖；配置不替代任务授权。",
+        "description": "注册内建或已安装的插件执行器。key 区分大小写，native 为保留值。配置支持 common 共享与平台覆盖。",
         "default": [],
         "required": true,
         "items": {
@@ -726,14 +727,9 @@
                     "value": "antigravity"
                   },
                   {
-                    "id": "custom",
-                    "title": "custom",
-                    "value": "custom"
-                  },
-                  {
-                    "id": "custom-managed",
-                    "title": "自定义（托管命令）",
-                    "value": "custom-managed"
+                    "id": "plugin",
+                    "title": "已安装插件",
+                    "value": "plugin"
                   }
                 ]
               }
@@ -1149,51 +1145,99 @@
                   }
                 }
               },
-              "custom": {
+              "plugin": {
                 "properties": {
-                  "command": {
+                  "plugin": {
                     "type": "string",
+                    "title": "执行器插件",
                     "required": true,
-                    "validation": {
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)"
-                    }
-                  },
-                  "entrypoint": {
-                    "type": "string",
-                    "validation": {
-                      "minLength": 1,
-                      "maxLength": 4096,
-                      "pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)"
-                    }
-                  }
-                }
-              },
-              "custom-managed": {
-                "properties": {
-                  "commandId": {
-                    "type": "string",
-                    "title": "托管命令名称或 ID",
-                    "description": "支持 <来源>/<插件>、<来源>/<插件>/<平台>（目标包需配置时）或用户命令 cmdu_… ID。",
-                    "required": true,
+                    "clearsOnChange": [
+                      "subcommand"
+                    ],
+                    "suggestions": {
+                      "provider": "plugin-adapter-plugins"
+                    },
                     "validation": {
                       "maxLength": 256,
-                      "pattern": "^(?:[a-z][a-z0-9-]{0,31}/[a-z0-9]+(?:-[a-z0-9]+)*(?:/(?:codex|claude|antigravity|cursor|opencode|pi|copilot|grok))?|cmdu_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+                      "pattern": "^[a-z][a-z0-9-]{0,31}/[a-z0-9]+(?:-[a-z0-9]+)*$"
                     }
                   },
                   "subcommand": {
                     "type": "string",
-                    "title": "子命令",
-                    "description": "插件命令的精确子命令。留空时使用插件的 fallback 或用户托管命令。",
+                    "title": "执行器子命令",
+                    "required": true,
+                    "suggestions": {
+                      "provider": "plugin-adapter-subcommands",
+                      "dependsOn": [
+                        "plugin"
+                      ]
+                    },
                     "validation": {
                       "maxLength": 64,
                       "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                    }
+                  },
+                  "permissionMode": {
+                    "type": "string",
+                    "title": "权限模式",
+                    "description": "省略时为默认，保留用户和项目权限。自动使用后端自动审批；完整权限使用官方 bypass，Codex 同时取消自身沙箱。与父子通讯及 Hook 信任独立。",
+                    "choices": {
+                      "allowCustom": false,
+                      "presets": [
+                        {
+                          "id": "default",
+                          "title": "默认",
+                          "value": "default",
+                          "recommended": true
+                        },
+                        {
+                          "id": "auto",
+                          "title": "自动",
+                          "value": "auto"
+                        },
+                        {
+                          "id": "full-access",
+                          "title": "完整权限",
+                          "value": "full-access"
+                        }
+                      ]
+                    }
+                  },
+                  "options": {
+                    "type": "object",
+                    "title": "执行器选项",
+                    "description": "仅填写非敏感值。密钥、令牌及其他凭据使用 envFrom 引用宿主环境变量。",
+                    "additionalProperties": {
+                      "type": "string",
+                      "validation": {
+                        "maxLength": 4096
+                      }
+                    },
+                    "validation": {
+                      "maxProperties": 32,
+                      "key": {
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                      }
                     }
                   }
                 }
               }
             }
+          },
+          "suggestions": {
+            "provider": "plugin-adapter-presets",
+            "dependsOn": [
+              "adapter"
+            ],
+            "targets": [
+              "plugin",
+              "subcommand",
+              "key",
+              "description"
+            ],
+            "title": "选择已安装的执行器",
+            "description": "从声明 Adapter v7 契约的已安装插件中选择，同时填写插件、子命令、实例 key 和说明。"
           }
         },
         "validation": {
@@ -1293,7 +1337,7 @@
         },
         "executorSummary": {
           "kind": "join",
-          "separator": " · ",
+          "separator": " / ",
           "missing": "未设置",
           "omitMissing": true,
           "parts": [
@@ -1304,8 +1348,10 @@
               "path": "/adapter"
             },
             {
-              "path": "/routingScope",
-              "format": "choiceTitle"
+              "path": "/plugin"
+            },
+            {
+              "path": "/subcommand"
             }
           ]
         }
@@ -1912,7 +1958,7 @@
           "subagentCommands": {
             "type": "array",
             "title": "外部执行器",
-            "description": "注册可信内建或自定义工作区适配器；key 大小写敏感，native 为保留值。支持 common 共享与平台覆盖；配置不替代任务授权。",
+            "description": "注册内建或已安装的插件执行器。key 区分大小写，native 为保留值。配置支持 common 共享与平台覆盖。",
             "default": [],
             "required": true,
             "items": {
@@ -1947,14 +1993,9 @@
                         "value": "antigravity"
                       },
                       {
-                        "id": "custom",
-                        "title": "custom",
-                        "value": "custom"
-                      },
-                      {
-                        "id": "custom-managed",
-                        "title": "自定义（托管命令）",
-                        "value": "custom-managed"
+                        "id": "plugin",
+                        "title": "已安装插件",
+                        "value": "plugin"
                       }
                     ]
                   }
@@ -2370,51 +2411,99 @@
                       }
                     }
                   },
-                  "custom": {
+                  "plugin": {
                     "properties": {
-                      "command": {
+                      "plugin": {
                         "type": "string",
+                        "title": "执行器插件",
                         "required": true,
-                        "validation": {
-                          "minLength": 1,
-                          "maxLength": 4096,
-                          "pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)"
-                        }
-                      },
-                      "entrypoint": {
-                        "type": "string",
-                        "validation": {
-                          "minLength": 1,
-                          "maxLength": 4096,
-                          "pattern": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)"
-                        }
-                      }
-                    }
-                  },
-                  "custom-managed": {
-                    "properties": {
-                      "commandId": {
-                        "type": "string",
-                        "title": "托管命令名称或 ID",
-                        "description": "支持 <来源>/<插件>、<来源>/<插件>/<平台>（目标包需配置时）或用户命令 cmdu_… ID。",
-                        "required": true,
+                        "clearsOnChange": [
+                          "subcommand"
+                        ],
+                        "suggestions": {
+                          "provider": "plugin-adapter-plugins"
+                        },
                         "validation": {
                           "maxLength": 256,
-                          "pattern": "^(?:[a-z][a-z0-9-]{0,31}/[a-z0-9]+(?:-[a-z0-9]+)*(?:/(?:codex|claude|antigravity|cursor|opencode|pi|copilot|grok))?|cmdu_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$"
+                          "pattern": "^[a-z][a-z0-9-]{0,31}/[a-z0-9]+(?:-[a-z0-9]+)*$"
                         }
                       },
                       "subcommand": {
                         "type": "string",
-                        "title": "子命令",
-                        "description": "插件命令的精确子命令。留空时使用插件的 fallback 或用户托管命令。",
+                        "title": "执行器子命令",
+                        "required": true,
+                        "suggestions": {
+                          "provider": "plugin-adapter-subcommands",
+                          "dependsOn": [
+                            "plugin"
+                          ]
+                        },
                         "validation": {
                           "maxLength": 64,
                           "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                        }
+                      },
+                      "permissionMode": {
+                        "type": "string",
+                        "title": "权限模式",
+                        "description": "省略时为默认，保留用户和项目权限。自动使用后端自动审批；完整权限使用官方 bypass，Codex 同时取消自身沙箱。与父子通讯及 Hook 信任独立。",
+                        "choices": {
+                          "allowCustom": false,
+                          "presets": [
+                            {
+                              "id": "default",
+                              "title": "默认",
+                              "value": "default",
+                              "recommended": true
+                            },
+                            {
+                              "id": "auto",
+                              "title": "自动",
+                              "value": "auto"
+                            },
+                            {
+                              "id": "full-access",
+                              "title": "完整权限",
+                              "value": "full-access"
+                            }
+                          ]
+                        }
+                      },
+                      "options": {
+                        "type": "object",
+                        "title": "执行器选项",
+                        "description": "仅填写非敏感值。密钥、令牌及其他凭据使用 envFrom 引用宿主环境变量。",
+                        "additionalProperties": {
+                          "type": "string",
+                          "validation": {
+                            "maxLength": 4096
+                          }
+                        },
+                        "validation": {
+                          "maxProperties": 32,
+                          "key": {
+                            "maxLength": 64,
+                            "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                          }
                         }
                       }
                     }
                   }
                 }
+              },
+              "suggestions": {
+                "provider": "plugin-adapter-presets",
+                "dependsOn": [
+                  "adapter"
+                ],
+                "targets": [
+                  "plugin",
+                  "subcommand",
+                  "key",
+                  "description"
+                ],
+                "title": "选择已安装的执行器",
+                "description": "从声明 Adapter v7 契约的已安装插件中选择，同时填写插件、子命令、实例 key 和说明。"
               }
             },
             "validation": {
@@ -2514,7 +2603,7 @@
             },
             "executorSummary": {
               "kind": "join",
-              "separator": " · ",
+              "separator": " / ",
               "missing": "未设置",
               "omitMissing": true,
               "parts": [
@@ -2525,8 +2614,10 @@
                   "path": "/adapter"
                 },
                 {
-                  "path": "/routingScope",
-                  "format": "choiceTitle"
+                  "path": "/plugin"
+                },
+                {
+                  "path": "/subcommand"
                 }
               ]
             }
@@ -2595,6 +2686,42 @@
       "providerConfigKeys": []
     }
   },
+  "nativeTools": {
+    "reader": "./commands/scripts/runtime/native-tool-reader.mjs",
+    "definitions": [
+      {
+        "key": "windows-job",
+        "protocol": "aw.windows-job.v1"
+      }
+    ],
+    "consumers": [
+      {
+        "kind": "plugin-command",
+        "tools": [
+          {
+            "key": "windows-job",
+            "platforms": [
+              "win32"
+            ],
+            "policy": "required"
+          }
+        ]
+      },
+      {
+        "kind": "plugin-test",
+        "key": "node",
+        "tools": [
+          {
+            "key": "windows-job",
+            "platforms": [
+              "win32"
+            ],
+            "policy": "required"
+          }
+        ]
+      }
+    ]
+  },
   "command": {
     "sourceDir": "./commands",
     "platforms": [
@@ -2608,6 +2735,7 @@
       "grok"
     ],
     "runtimeConfig": {
+      "scope": "platform",
       "keys": [
         "subagentCommands",
         "subagentRetentionHours",
@@ -2694,41 +2822,5 @@
         }
       ]
     }
-  },
-  "nativeTools": {
-    "reader": "./commands/scripts/runtime/native-tool-reader.mjs",
-    "definitions": [
-      {
-        "key": "windows-job",
-        "protocol": "aw.windows-job.v1"
-      }
-    ],
-    "consumers": [
-      {
-        "kind": "plugin-command",
-        "tools": [
-          {
-            "key": "windows-job",
-            "platforms": [
-              "win32"
-            ],
-            "policy": "required"
-          }
-        ]
-      },
-      {
-        "kind": "plugin-test",
-        "key": "node",
-        "tools": [
-          {
-            "key": "windows-job",
-            "platforms": [
-              "win32"
-            ],
-            "policy": "required"
-          }
-        ]
-      }
-    ]
   }
 }

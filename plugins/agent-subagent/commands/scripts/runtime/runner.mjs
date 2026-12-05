@@ -40,7 +40,7 @@ export async function prepareResume(configuration, text, sessionId, options = {}
   await safePath(configuration.request.workspace, 'directory');
   const source = { ...(options.environment ?? process.env) };
   let host;
-  if (selected.executor.adapter === 'custom-managed' || needsCommunicationCommand(selected)) {
+  if (selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected)) {
     host = await validateCommandHost({ ...source, AW_HOME: configuration.commandHost?.awHome,
       AW_COMMAND_HOST: JSON.stringify(configuration.commandHost) });
   }
@@ -48,8 +48,8 @@ export async function prepareResume(configuration, text, sessionId, options = {}
   if (host) Object.assign(resolved.environment, { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome });
   let frozenLaunch, communicationLaunch;
   try {
-    if (selected.executor.adapter === 'custom-managed') {
-      frozenLaunch = await managedLaunch(host, selected.executor.commandId, resolved.environment, configuration.request.workspace, selected.executor.subcommand);
+    if (selected.executor.adapter === 'plugin') {
+      frozenLaunch = await managedLaunch(host, selected.executor.plugin, resolved.environment, configuration.request.workspace, selected.executor.subcommand);
     }
     if (needsCommunicationCommand(selected)) {
       communicationLaunch = await resolveCommunicationLaunch(selected, host, resolved.environment, configuration.request.workspace);
@@ -98,26 +98,22 @@ export async function prepareRun(selected, request, options = {}) {
   if (!task.trim()) fail('inputEmpty', 'The prompt is empty. Supply a task.');
   const prompt = await composePrompt(selected, request.instructionsFile, task, callerCwd);
   const source = { ...(options.environment ?? process.env) };
-  const host = selected.executor.adapter === 'custom-managed' || needsCommunicationCommand(selected) ? await validateCommandHost(source) : undefined;
+  const host = selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected) ? await validateCommandHost(source) : undefined;
   let executable;
-  try {
-    if (selected.executor.adapter !== 'custom-managed') executable = selected.executor.adapter === 'custom'
-      ? { command: selected.command, ...(selected.entrypoint ? { entrypoint: selected.entrypoint } : {}) }
-      : await executablePaths(selected.command, selected.entrypoint);
-  }
-  catch (error) {
-    if (!['custom', 'custom-managed'].includes(selected.executor.adapter)) fail('installedRuntimeMissing', 'The installed adapter resource is missing or unreadable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
-    throw error;
+  if (selected.executor.adapter !== 'plugin') {
+    try { executable = await executablePaths(selected.command, selected.entrypoint); }
+    catch { fail('installedRuntimeMissing', 'The installed adapter resource is missing or unreadable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']); }
   }
   const wire = {
     protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'start', execution: { ...selected.execution },
     workspace, prompt, args: [...selected.executor.args], communication: selected.communication, resume: selected.resume,
-    ...(selected.permissionMode === undefined ? {} : { permissionMode: selected.permissionMode }),
+    permissionMode: selected.permissionMode,
+    ...(selected.executor.adapter === 'plugin' && selected.executor.options !== undefined ? { options: { ...selected.executor.options } } : {}),
     ...(selected.codex ? { codex: { ...selected.codex } } : {}),
   };
   const resolved = resolveAdapterEnvironment(source, selected.executor);
   if (host) Object.assign(resolved.environment, { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome });
-  const frozenLaunch = selected.executor.adapter === 'custom-managed' ? await managedLaunch(host, selected.executor.commandId, resolved.environment, workspace, selected.executor.subcommand) : undefined;
+  const frozenLaunch = selected.executor.adapter === 'plugin' ? await managedLaunch(host, selected.executor.plugin, resolved.environment, workspace, selected.executor.subcommand) : undefined;
   if (frozenLaunch) executable = managedCommandInvocation(host, frozenLaunch);
   const communicationLaunch = needsCommunicationCommand(selected) ? await resolveCommunicationLaunch(selected, host, resolved.environment, workspace) : undefined;
   if (communicationLaunch) Object.assign(resolved.environment, communicationEnvironment(host, communicationLaunch));

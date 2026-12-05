@@ -1,6 +1,6 @@
 # Codex 适配器
 
-公共要求见 [配置与接入](configuration.md)、[Adapter v6](protocol.md) 和 [运行生命周期](runtime.md)。
+公共要求见 [配置与接入](configuration.md)、[Adapter v7](protocol.md) 和 [运行生命周期](runtime.md)。
 
 Codex 固定 workspace，通过 app-server 管理本次 thread/turn、正式输入和中断。Codex 使用 mcp / in-turn，同时提供主动收件，活动轮用 turn/steer，无活动轮时新开 turn。
 
@@ -54,9 +54,9 @@ AW 不自动添加或依赖 `--strict-config`，不另做全量 schema 严格校
 
 无法读取、TOML 语法错、黑名单、AW 控制冲突、必须转换的结构无效、不能无损表达或启动 argv 过长，在启动后端前失败。初始化或 thread/start、thread/resume 实际报错时停止，不发首轮、不删字段重试、不切换后端。修正配置或换用所需 Codex 后重新开始任务。未提供的字段保持缺失，null 不代表删除。
 
-诊断沿用 Adapter v6 的 `{code, field?, message}` 与 ready/result/快照补报。保留字段路径和具体原因，动态 key 必要时使用位置或占位符，禁止泄露值、token、header、命令参数、可信摘要、原始 config/read 或后端错误正文。错误区分 profile 不可读、黑名单、AW 控制冲突、转换与后端失败。下表列出的界面和废弃设置直接省略，不产生诊断。
+诊断沿用 Adapter v7 的 `{code, field?, message}` 与 ready/result/快照补报。保留字段路径和具体原因，动态 key 必要时使用位置或占位符，禁止泄露值、token、header、命令参数、可信摘要、原始 config/read 或后端错误正文。错误区分 profile 不可读、黑名单、AW 控制冲突、转换与后端失败。下表列出的界面和废弃设置直接省略，不产生诊断。
 
-完整透传会使过去被 AW 忽略的设置开始生效，或明确报错，包括工具、代理及认证设置。升级后应按所需行为核对 profile。Adapter v6 与已有恢复合同不变，不新增配置副本、信任账本或锁。
+完整透传会使过去被 AW 忽略的设置开始生效，或明确报错，包括工具、代理及认证设置。升级后应按所需行为核对 profile。Adapter v7 与已有恢复合同不变，不新增配置副本、信任账本或锁。
 
 ### 线程控制与路由
 

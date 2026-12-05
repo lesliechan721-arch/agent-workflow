@@ -1,6 +1,6 @@
 {
   "name": "browser-use",
-  "version": "0.1.0-beta.9",
+  "version": "0.1.0-beta.10",
   "description": "面向前端开发与日常网页的轻量浏览器技能：预览、多视口截图核查、交互与按需调试，桥接原生 agent-browser CLI。",
   "interface": {
     "displayName": "Browser Use",

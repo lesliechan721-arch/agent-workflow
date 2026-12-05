@@ -13,9 +13,10 @@ import {
   isWildcardPattern,
   resolveModelPolicy,
 } from '../commands/scripts/introspection/model-policy.mjs';
-import { effectiveModelEfforts } from '../commands/scripts/introspection/presentation.mjs';
+import { effectiveModelEfforts, probePresentation } from '../commands/scripts/introspection/presentation.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../commands/scripts/introspection/process.mjs';
-import { NATIVE_PLATFORMS, RuntimeError } from '../commands/scripts/runtime/contracts.mjs';
+import { listContractCommands, pluginAdapterRoutes, validateCommandHost, validateCommandHostCoordinates } from '../commands/scripts/runtime/managed-host.mjs';
+import { isPluginCommandSelector, label, NATIVE_PLATFORMS, RuntimeError, SUBAGENT_ADAPTER_CONTRACT } from '../commands/scripts/runtime/contracts.mjs';
 
 const response = (status, items = [], message, diagnostics) => ({
   schemaVersion: 2,
@@ -191,7 +192,9 @@ function recommendedChoices(executor, autoModels, agyEntries) {
     }
     const model = defaultModel(pool);
     const efforts = (model.efforts ?? []).filter((effort) => executor.adapter !== 'codex' || !isUltra(effort));
-    return [hint, { model, effort: agyEntries ? undefined : firstSupported([model.defaultEffort], efforts) }];
+    const baseline = ['codex', 'claude-code', 'antigravity', 'cursor'].includes(executor.adapter)
+      ? model.defaultEffort : model.tierEfforts?.[hint] ?? model.defaultEffort;
+    return [hint, { model, effort: agyEntries ? undefined : firstSupported([baseline], efforts) }];
   }));
 }
 
@@ -395,7 +398,69 @@ function resolveTargetExecutor(request) {
   return { key, executor };
 }
 
+const discoveryProviders = new Map([
+  ['plugin-adapter-presets', 'object'],
+  ['plugin-adapter-plugins', 'scalar'],
+  ['plugin-adapter-subcommands', 'scalar'],
+]);
+
+async function suggestPluginAdapter(request, { env = process.env, signal } = {}) {
+  const { provider, dependencyValues, providerConfigValues, commandHost, cwd } = request;
+  if (provider === 'plugin-adapter-presets' && dependencyValues?.adapter !== 'plugin') return response('not-applicable');
+  const plugin = dependencyValues?.plugin;
+  if (provider === 'plugin-adapter-subcommands' && !isPluginCommandSelector(plugin)) return response('not-applicable');
+
+  try {
+    const budget = Number.isSafeInteger(request.deadlineAt) ? request.deadlineAt - Date.now() : INTROSPECTION_TIMEOUT_MS;
+    const timeoutMs = Math.min(budget, MAXIMUM_INTROSPECTION_TIMEOUT_MS) - responseReserveMs;
+    if (timeoutMs <= 0) return response('unavailable', [], 'The plugin discovery deadline expired.');
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const host = commandHost === undefined ? await validateCommandHost(env) : await validateCommandHostCoordinates(commandHost);
+    const packages = await listContractCommands(host, SUBAGENT_ADAPTER_CONTRACT, env, cwd, {
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    const { display } = probePresentation(env);
+    const available = packages.map((pkg) => ({ pkg, routes: pluginAdapterRoutes(pkg) })).filter(({ routes }) => routes.length);
+    if (provider === 'plugin-adapter-plugins') {
+      const values = [...new Set(available.map(({ pkg }) => pkg.selector))];
+      return response('ok', values.slice(0, 128).map((value) => ({ value, title: shorten(value, 128) })));
+    }
+    if (provider === 'plugin-adapter-subcommands') {
+      const routes = available.find(({ pkg }) => pkg.selector === plugin)?.routes ?? [];
+      return response('ok', routes.slice(0, 128).map(({ route, contract }) => ({
+        value: route.name, title: shorten(display(contract.title ?? route.name) || route.name, 128),
+        ...(contract.description && { description: shorten(display(contract.description), 256) }),
+      })));
+    }
+
+    const draft = providerConfigValues?.subagentCommands ?? [];
+    const current = request.fieldPath?.[0] === 'subagentCommands' ? request.fieldPath[1] : undefined;
+    const taken = new Set(Array.isArray(draft) ? draft.filter((_row, index) => index !== current).map((row) => row?.key) : []);
+    const items = available.flatMap(({ pkg, routes }) => routes.map(({ route, contract }) => {
+      const pluginName = pkg.selector.split('/')[1];
+      const subcommand = route.name;
+      const qualified = pluginName + '-' + subcommand;
+      const base = [contract.defaultKey, qualified, subcommand].find(label);
+      const key = [contract.defaultKey, qualified, subcommand].find((candidate) => label(candidate) && !taken.has(candidate))
+        ?? Array.from({ length: taken.size + 1 }, (_, index) => {
+          const suffix = '-' + (index + 2);
+          return base.slice(0, 64 - suffix.length) + suffix;
+        }).find((candidate) => !taken.has(candidate));
+      const description = shorten(display(contract.description ?? contract.title ?? '') || `${pkg.selector} / ${subcommand}`, 256);
+      return { title: shorten(display(contract.title ?? qualified) || qualified, 128), description,
+        set: { plugin: pkg.selector, subcommand, key, description } };
+    }));
+    return response('ok', items.slice(0, 128));
+  } catch (error) {
+    const diagnostics = error instanceof RuntimeError ? [{ code: error.code, message: error.message }] : undefined;
+    return response('unavailable', [], 'Installed executor plugins could not be listed.', diagnostics);
+  }
+}
+
 export async function suggest(request, options = {}) {
+  if (request.schemaVersion === 2 && discoveryProviders.get(request.provider) === request.kind && discoveryProviders.has(request.provider)) {
+    return suggestPluginAdapter(request, options);
+  }
   const objectProvider = request.provider === 'executor-model-profile';
   const effortProvider = request.provider === 'executor-efforts';
   const modelProvider = request.provider === 'executor-models';
@@ -449,6 +514,7 @@ export async function suggest(request, options = {}) {
       workspace: request.cwd,
       commandHost: request.commandHost,
       timeoutMs,
+      budgetProfile: request.providerConfigValues?.budgetProfile,
       ...options,
       platform: request.platform,
     });

@@ -1,7 +1,8 @@
 {
   "schemaVersion": 4,
+  "kind": "host",
   "name": "aw-development-toolkit",
-  "version": "0.1.0-beta.28",
+  "version": "0.1.0-beta.29",
   "description": "处理 AW 插件及 Skill 的来源、开发、验证与物化，维护 Catalog，并通过手动入口发布。",
   "marketplace": {
     "category": "workflow",
@@ -19,7 +20,8 @@
         "aw.catalog-publication.v2",
         "aw.claude.sandbox-exclusions.v1",
         "aw.cli-output.v2",
-        "aw.managed-commands.v2",
+        "aw.command-plugin.v1",
+        "aw.managed-commands.v3",
         "aw.native-tools.v3",
         "aw.plugin-authoring.v2",
         "aw.plugin-manifest.v4",

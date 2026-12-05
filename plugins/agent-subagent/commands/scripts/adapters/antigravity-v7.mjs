@@ -76,14 +76,19 @@ export async function executeAntigravity(context) {
     else context.signal.addEventListener('abort', resolve, { once: true });
   });
   const maybeComplete = () => {
-    if (scheduled || !terminal || active || pending || context.signal.aborted) return;
+    if (scheduled || !terminal || active || pending || context.signal.aborted || context.hasPendingInput()) return;
     scheduled = true;
     setImmediate(() => {
       scheduled = false;
-      if (!terminal || active || pending || context.signal.aborted || terminalSucceeded() && context.bridge?.hasPendingInput()) return;
-      void context.beginClosing(terminalSucceeded() ? 'completed' : 'failed').then(() => completed.resolve()).catch(completed.reject);
+      if (!terminal || active || pending || context.signal.aborted || context.hasPendingInput()) return;
+      if (!terminalSucceeded()) {
+        void context.beginClosing('failed').then(() => completed.resolve()).catch(completed.reject);
+        return;
+      }
+      void context.requestDrain('completed').then((closed) => { if (closed) completed.resolve(); }).catch(completed.reject);
     });
   };
+  context.onInputSettled = maybeComplete;
   const sendInput = async (input, signal) => {
     if (signal?.aborted || context.signal.aborted) return { status: 'notSubmitted', code: 'runClosed' };
     if (active || pending || backend.exited || inputCount > 0 && !terminalSucceeded()) return { status: 'notSubmitted', code: 'backendInputUnavailable' };
@@ -105,13 +110,12 @@ export async function executeAntigravity(context) {
     }
   };
   const commandBinding = context.request.communication ? await communicationCommand(context.environment) : undefined;
-  const bridge = await context.prepareCommunication({
+  const channel = await context.prepareCommunication({
     commandBinding,
     instructionBindings: { shell: process.platform === 'win32' ? 'powershell' : 'posix', sendTextMode: 'argument' },
-    canSubmitInput: () => firstSent && !active && !pending && terminalSucceeded() && !context.signal.aborted,
     submitInput: ({ text }, { signal }) => sendInput(collaborationInput(text), signal),
   });
-  if (bridge && !antigravityFullAccess(context.request)) {
+  if (channel && !antigravityFullAccess(context.request)) {
     const permission = await prepareAntigravityPermission({ environment: context.environment, command: commandBinding.command, args: commandBinding.args, directory: context.request.runtime.directory });
     args.push('--settings', permission.settingsFile);
     context.diagnostics.push({ code: 'communicationPermissionSession', message: 'Exact Antigravity communication allow rules were prepared for this session. No communication rules were saved to user settings.' });
@@ -126,8 +130,8 @@ export async function executeAntigravity(context) {
       if (context.request.sessionId && context.request.sessionId !== value.conversation_id) return invalid('backendSessionMismatch');
       sessionId = value.conversation_id;
       void context.bindSession(sessionId).catch((error) => invalid(error.code ?? 'backendSessionMismatch'));
-      if (bridge && (!Array.isArray(value.init.tools) || !value.init.tools.includes('run_command'))) return invalid('communicationToolUnavailable');
-      if (bridge && value.init.permission_mode === 'strict') return invalid('communicationPermissionDenied');
+      if (channel && (!Array.isArray(value.init.tools) || !value.init.tools.includes('run_command'))) return invalid('communicationToolUnavailable');
+      if (channel && value.init.permission_mode === 'strict') return invalid('communicationPermissionDenied');
       initialized.resolve();
     } else if (value.event === 'step_update') {
       const step = value.step_update;
@@ -161,8 +165,8 @@ export async function executeAntigravity(context) {
       if (deniedActions) context.diagnostics.push({ code: 'backendActionDenied', message: `Antigravity reported ${deniedActions} denied tool action${deniedActions === 1 ? '' : 's'}.` });
       active = false;
       if (result.status !== 'SUCCESS') { completed.resolve(); return; }
-      // The bridge scanner observes canSubmitInput at the turn boundary.
-      // Active receive and automatic delivery consume the same queue.
+      // Signal idle to the worker at the turn boundary so queued parent inputs
+      // can start a new turn or drain cleanly after active receive finishes.
       maybeComplete();
     } else invalid();
   }, invalid);
@@ -208,6 +212,6 @@ export async function executeAntigravity(context) {
 }
 
 adapterMain(import.meta.url, {
-  permissionMode: true, introspection: 'antigravity', negotiate: negotiateAntigravity,
+  introspection: 'antigravity', negotiate: negotiateAntigravity,
   execute: executeAntigravity,
-}, 'Antigravity Adapter v6\nUsage: node antigravity-v6.mjs\nReads one persistent v6 JSONL connection and uses PATH agy stream-json.\nCommunication uses command tools, turn-boundary parent input, and active receive. Normal configuration and exact command permissions apply.\nNo implicit approval, default execution deadline, or automatic retry.\n');
+}, 'Antigravity Adapter v7\nUsage: node antigravity-v7.mjs\nReads one persistent v7 JSONL connection and uses PATH agy stream-json.\nCommunication uses command tools, turn-boundary parent input, and active receive. Normal configuration and exact command permissions apply.\nNo implicit approval, default execution deadline, or automatic retry.\n');

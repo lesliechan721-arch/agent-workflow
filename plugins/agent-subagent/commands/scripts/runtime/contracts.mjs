@@ -1,6 +1,12 @@
 import path from 'node:path';
 
-export const ADAPTER_PROTOCOL_VERSION = 6;
+export const ADAPTER_PROTOCOL_VERSION = 7;
+export const SUBAGENT_ADAPTER_CONTRACT = 'aw.subagent-adapter.v7';
+export const BUILTIN_EXECUTION_ADAPTERS = new Set(['codex', 'claude-code', 'antigravity']);
+export const isCommandSubcommand = (value) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(value);
+export const isPluginCommandSelector = (value) => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
+export const isPermissionMode = (value) => ['default', 'auto', 'full-access'].includes(value);
+
 export const NATIVE_PLATFORMS = Object.freeze(['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']);
 
 export const LIMITS = Object.freeze({
@@ -19,6 +25,9 @@ export const cleanString = (value) => typeof value === 'string' && value.trim().
 export const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const text = (value) => typeof value === 'string' && !value.includes('\0') && value.isWellFormed();
 export const fields = (value, allowed) => object(value) && Object.keys(value).every((key) => allowed.includes(key));
+export const validAdapterOptions = (value) => object(value) && [null, Object.prototype].includes(Object.getPrototypeOf(value))
+  && Object.keys(value).length <= 32
+  && Object.entries(value).every(([key, value]) => isCommandSubcommand(key) && text(value) && [...value].length <= 4096);
 export const identifier = (value) => cleanString(value) && value.isWellFormed() && [...value].length <= 256 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 export const code = (value) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(value);
 export const messageId = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
@@ -28,6 +37,19 @@ export const epochMs = (value) => Number.isSafeInteger(value) && value >= 0;
 export const absolutePath = (value) => text(value) && value.length > 0 && path.isAbsolute(value) && path.normalize(value) === value;
 const requiredFields = (value, required, optional = []) => fields(value, [...required, ...optional]) && required.every((key) => Object.hasOwn(value, key));
 const byteLength = (value) => Buffer.byteLength(value, 'utf8');
+const validCommand = (value) => requiredFields(value, ['command', 'args'])
+  && absolutePath(value.command) && Array.isArray(value.args) && value.args.length > 0 && value.args.every(text);
+
+export function validateCommunicationChannel(value) {
+  if (!requiredFields(value, ['serverName', 'tools', 'mcpServer', 'script'])
+      || !label(value.serverName)
+      || !Array.isArray(value.tools) || value.tools.length !== 2
+      || value.tools[0] !== 'send_parent' || value.tools[1] !== 'receive_parent'
+      || !validCommand(value.mcpServer) || !validCommand(value.script)) {
+    fail('protocolInvalid', 'The Adapter v7 communication channel is invalid.');
+  }
+  return value;
+}
 
 export function validateMessageText(value) {
   if (!text(value) || !value.trim()) fail('messageInvalid', 'Message text must be nonempty Unicode text without NUL.');
@@ -84,24 +106,29 @@ export function validateDiagnostics(value) {
 
 /** The shared wire shape does not establish a backend's terminal state. */
 export function validateRequest(request) {
-  const required = ['protocolVersion', 'type', 'run', 'execution', 'workspace', 'prompt', 'args', 'communication', 'resume', 'runtime'];
-  if (!requiredFields(request, required, ['codex', 'permissionMode', 'sessionId']) || request.protocolVersion !== ADAPTER_PROTOCOL_VERSION || request.type !== 'start' || typeof request.communication !== 'boolean' || typeof request.resume !== 'boolean'
+  const required = ['protocolVersion', 'type', 'run', 'execution', 'workspace', 'prompt', 'args', 'communication', 'resume', 'permissionMode', 'runtime'];
+  if (!requiredFields(request, required, ['codex', 'options', 'sessionId']) || request.protocolVersion !== ADAPTER_PROTOCOL_VERSION || request.type !== 'start' || typeof request.communication !== 'boolean' || typeof request.resume !== 'boolean'
       || Object.hasOwn(request, 'sessionId') && (!request.resume || !identifier(request.sessionId))
-      || Object.hasOwn(request, 'permissionMode') && !['default', 'auto', 'full-access'].includes(request.permissionMode)) fail('protocolInvalid', 'Use an Adapter v6 start frame.');
-  if (!requiredFields(request.run, ['id', 'name', 'deadlineAt']) || !runId(request.run.id) || !label(request.run.name) || !(request.run.deadlineAt === null || epochMs(request.run.deadlineAt))) fail('protocolInvalid', 'The Adapter v6 run identity or deadline is invalid.');
-  if (!requiredFields(request.execution, ['executor'], ['model', 'reasoningEffort']) || !identifier(request.execution.executor) || ['model', 'reasoningEffort'].some((key) => Object.hasOwn(request.execution, key) && !identifier(request.execution[key]))) fail('protocolInvalid', 'The Adapter v6 execution selection is invalid.');
+      || !isPermissionMode(request.permissionMode)
+      || Object.hasOwn(request, 'options') && (!validAdapterOptions(request.options) || Object.hasOwn(request, 'codex'))) fail('protocolInvalid', 'Use an Adapter v7 start frame.');
+  if (!requiredFields(request.run, ['id', 'name', 'deadlineAt']) || !runId(request.run.id) || !label(request.run.name) || !(request.run.deadlineAt === null || epochMs(request.run.deadlineAt))) fail('protocolInvalid', 'The Adapter v7 run identity or deadline is invalid.');
+  if (!requiredFields(request.execution, ['executor'], ['model', 'reasoningEffort']) || !identifier(request.execution.executor) || ['model', 'reasoningEffort'].some((key) => Object.hasOwn(request.execution, key) && !identifier(request.execution[key]))) fail('protocolInvalid', 'The Adapter v7 execution selection is invalid.');
   if (Object.hasOwn(request, 'codex') && (!requiredFields(request.codex, ['cliSource', 'bypassHookTrust'], ['profile'])
       || !['auto', 'cli', 'app'].includes(request.codex.cliSource) || typeof request.codex.bypassHookTrust !== 'boolean'
       || Object.hasOwn(request.codex, 'profile') && !identifier(request.codex.profile))) fail('protocolInvalid', 'The Codex adapter configuration is invalid.');
-  if (!absolutePath(request.workspace) || !text(request.prompt) || !request.prompt.trim() || byteLength(request.prompt) > LIMITS.promptBytes || !Array.isArray(request.args) || request.args.some((value) => !text(value))) fail('protocolInvalid', 'The Adapter v6 workspace, prompt, or args is invalid.');
-  if (!requiredFields(request.runtime, ['directory', 'toolkit']) || !absolutePath(request.runtime.directory) || !requiredFields(request.runtime.toolkit, ['module', 'command', 'messageScript', 'mcpScript']) || Object.values(request.runtime.toolkit).some((value) => !absolutePath(value))) fail('protocolInvalid', 'The Adapter v6 private runtime or installed toolkit is invalid.');
-  if (byteLength(JSON.stringify(request)) > LIMITS.requestBytes) fail('protocolTooLarge', 'The Adapter v6 start frame exceeds the 8 MiB limit.');
+  if (!absolutePath(request.workspace) || !text(request.prompt) || !request.prompt.trim() || byteLength(request.prompt) > LIMITS.promptBytes || !Array.isArray(request.args) || request.args.some((value) => !text(value))) fail('protocolInvalid', 'The Adapter v7 workspace, prompt, or args is invalid.');
+  if (!requiredFields(request.runtime, ['directory'], ['communication']) || !absolutePath(request.runtime.directory)
+      || Object.hasOwn(request.runtime, 'communication') !== request.communication) {
+    fail('protocolInvalid', 'The Adapter v7 private runtime or communication channel is invalid.');
+  }
+  if (Object.hasOwn(request.runtime, 'communication')) validateCommunicationChannel(request.runtime.communication);
+  if (byteLength(JSON.stringify(request)) > LIMITS.requestBytes) fail('protocolTooLarge', 'The Adapter v7 start frame exceeds the 8 MiB limit.');
   return request;
 }
 
 export function validateResult(result) {
   const required = ['protocolVersion', 'type', 'state', 'generationStarted', 'backendExitCode', 'text'];
-  if (result?.protocolVersion !== ADAPTER_PROTOCOL_VERSION) fail('protocolInvalid', 'Use an Adapter v6 result frame.');
+  if (result?.protocolVersion !== ADAPTER_PROTOCOL_VERSION) fail('protocolInvalid', 'Use an Adapter v7 result frame.');
   if (!requiredFields(result, required, ['code', 'message', 'sessionId', 'model', 'remoteStopConfirmed', 'diagnostics', 'initialization']) || result.type !== 'result' || !STATES.includes(result.state) || ![true, false, null].includes(result.generationStarted) || !(result.backendExitCode === null || Number.isSafeInteger(result.backendExitCode)) || !text(result.text) || byteLength(result.text) > LIMITS.outputBytes
       || (Object.hasOwn(result, 'code') && !code(result.code))
       || (result.state !== 'completed' && !code(result.code))
@@ -109,7 +136,7 @@ export function validateResult(result) {
       || ['sessionId', 'model'].some((key) => Object.hasOwn(result, key) && !identifier(result[key]))
       || (Object.hasOwn(result, 'remoteStopConfirmed') && typeof result.remoteStopConfirmed !== 'boolean')
       || (result.state === 'completed' && (result.generationStarted !== true || result.backendExitCode !== 0 || !result.text.trim()))
-      || byteLength(JSON.stringify(result)) > LIMITS.resultBytes) fail('adapterResultInvalid', 'The Adapter v6 result is missing, invalid, or exceeds its limit.');
+      || byteLength(JSON.stringify(result)) > LIMITS.resultBytes) fail('adapterResultInvalid', 'The Adapter v7 result is missing, invalid, or exceeds its limit.');
   if (Object.hasOwn(result, 'diagnostics')) validateDiagnostics(result.diagnostics);
   if (Object.hasOwn(result, 'initialization')) {
     validateInitialization(result.initialization);
