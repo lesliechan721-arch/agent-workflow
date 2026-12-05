@@ -49,11 +49,17 @@ export interface BuildConfigRuntimeExport {
 }
 export interface BuildConfigImportReference { plugin: string; export: string }
 export interface BuildConfigBuildImport extends BuildConfigImportReference { env: string }
+export { SKILL_STATIC_ASSEMBLY_CAPABILITY } from './include-placeholders.js';
+export interface BuildConfigSkillInclude {
+  source: string;
+  stripLeadingHeading?: boolean;
+}
 export interface BuildConfigSkillRuntimeFile {
   skill: string;
   target: string;
   platforms?: PlatformTarget[];
   source?: string;
+  sourceDir?: string;
   import?: BuildConfigImportReference;
 }
 export interface BuildConfigGeneratedSkillRuntimeFile {
@@ -69,6 +75,7 @@ export interface BuildConfig {
   buildImports?: BuildConfigBuildImport[];
   skillRuntimeFiles?: BuildConfigSkillRuntimeFile[];
   generatedSkillRuntimeFiles?: BuildConfigGeneratedSkillRuntimeFile[];
+  skillIncludes?: Record<string, BuildConfigSkillInclude>;
 }
 
 export interface PluginScriptHelpersConfig { config: string }

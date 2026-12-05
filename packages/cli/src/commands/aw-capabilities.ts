@@ -29,6 +29,7 @@ export const IMPLEMENTED_AW_CAPABILITIES = [
   'aw.plugin-skills.v1',
   'aw.skill-agent-placeholder.v1',
   'aw.plugin-build-config.v1',
+  'aw.skill-static-assembly.v1',
   'aw.plugin-config.v2',
   'aw.plugin-config.v3',
   'aw.plugin-config.v4',

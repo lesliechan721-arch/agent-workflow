@@ -9,7 +9,8 @@
         "dev-workflow": {},
         "decision-kit": {},
         "human-content": {},
-        "agent-subagent": {}
+        "agent-subagent": {},
+        "agent-orchestrate": {}
       }
     }
   },

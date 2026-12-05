@@ -137,8 +137,9 @@ aw plugin config set agent-subagent defaultPool --platform codex --value-json '{
 # 修改特定平台的覆盖配置（例如仅针对 Codex 平台覆盖模型与推理级别）
 aw plugin config set agent-explore explorePool --platform codex --value-json '{"scope":"strict","candidates":[{"executor":"native","model":"gpt-6-luna","efforts":["high"]}]}'
 
-# 也可为独立第二意见设置可选覆盖
+# 也可为独立第二意见或通用多代理编排设置可选覆盖
 aw plugin config set agent-advisor advisorPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'
+aw plugin config set agent-orchestrate swarmPool --platform codex --value-json '{"scope":"prefer","candidates":[{"executor":"native"}]}'
 
 # 在 TUI 中交互编辑插件配置
 aw

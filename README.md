@@ -79,6 +79,7 @@ aw plugin status --context user
 | [`browser-use`](plugins/browser-use/) | 网页浏览器自动化交互与信息检索能力 | 九平台，按组件能力判定 |
 | [`git-toolkit`](plugins/git-toolkit/) | 创建规范本地原子提交，协调 merge/rebase/cherry-pick 冲突与语义交互 | 九平台，按组件能力判定 |
 | [`agent-subagent`](plugins/agent-subagent/) | 选择通用委派配置并管理外部子代理执行 | 九平台，按组件能力判定 |
+| [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片/竞速扇出与多方案竞技场融合）；依赖 `agent-subagent` | 九平台，按组件能力判定 |
 | [`agent-explore`](plugins/agent-explore/) | 组织大范围、多来源只读事实调查；依赖 `agent-subagent` | 九平台，按组件能力判定 |
 | [`agent-advisor`](plugins/agent-advisor/) | 在重要判断卡点取得独立只读第二意见；依赖 `agent-subagent` | 九平台，按组件能力判定 |
 
@@ -104,7 +105,7 @@ aw plugin status --context user
 `decision-prototype` 制作回答具体布局、操作或状态关系问题的轻量可丢弃原型，记录用户确认的接受边界。
 
 ### 启动结构化开发流程
-Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入设计、功能、故障修复、重构、性能、持续优化或大型组合路线。只需开发设计时可显式调用 `dev-design`。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
+Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入设计、实现、故障修复、重构、性能、持续优化或元工作流路线。只需开发设计时可显式调用 `dev-design`；已有清晰规格或需求需切片实施与中断续跑时可显式调用 `dev-implement`。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
 
 ### 创建一个只包含本次改动的提交
 `git-commit` 保护范围外的 index 与工作树，创建符合规范的本地提交，绝不隐式 push。

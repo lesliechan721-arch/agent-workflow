@@ -1,0 +1,6 @@
+interface:
+  display_name: "Orchestrate Arena"
+  short_description: "并行生成多个独立竞争方案，经独立裁判评判后选定基座并手工嫁接优点"
+  default_prompt: "使用 $orchestrate-arena 为这个有实质分歧的方案、架构或设计发起多候选竞争对比，选出最佳基座并手工融合优点。"
+policy:
+  allow_implicit_invocation: true

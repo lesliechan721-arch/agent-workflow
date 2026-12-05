@@ -26,6 +26,7 @@ import type {
   CatalogMarketplaceIdentity,
   BuildConfig,
   BuildConfigFileRuleSet,
+  BuildConfigSkillInclude,
   BuildConfigTemplates,
   CatalogChannel,
   CatalogManifestEntry,
@@ -70,6 +71,22 @@ import {
   scanSkillFragmentReferences,
   validateStaticFragmentReferences,
 } from './fragment-placeholders.js';
+import {
+  SKILL_INCLUDE_ID_PATTERN,
+  expandSkillRuntimeSourceDir,
+  hasDeclaredSkillIncludes,
+  isSkillIncludeMarkdown,
+  loadDeclaredSkillIncludes,
+  replaceIncludePlaceholders,
+  scanSkillIncludeReferences,
+  validateStaticIncludeReferences,
+} from './include-placeholders.js';
+import {
+  assertNotSourceIdentityExcludedPath,
+  assertNotSourceIdentityExcludedRealPath,
+} from './source-identity-exclusions.js';
+import { resolveCanonicalRuntimeSourceIdentity } from './runtime-export-source.js';
+import { scanSkillAgentReferences } from './agent-placeholders.js';
 import { scanSkillCollectionAgentReferences, validateStaticSkillAgentReferences } from './skill-agent-source.js';
 import { isAuthorOnlySkillCollection, isAuthorOnlySkillDirectory } from './skill-authoring.js';
 import { applyPlatformOverride } from './platform-entries.js';
@@ -661,23 +678,64 @@ function normalizeBuildImports(
   });
 }
 
-function normalizeSkillRuntimeTarget(value: unknown, fieldName: string): string {
+const RESERVED_SKILL_TOP_LEVEL_DIRECTORIES = new Set(['agents', 'evals', 'reports']);
+const RESERVED_SKILL_TOP_LEVEL_FILES = new Set([
+  'skill.md',
+  'readme.md',
+  'aw-plugin-requirements.json',
+  'owner.json',
+]);
+const RESERVED_SKILL_RELATIVE_PATHS = new Set([
+  'scripts/aw-runtime-config.mjs',
+]);
+const WINDOWS_DRIVE_PREFIX_PATTERN = /^[A-Za-z]:/u;
+
+export function normalizeSkillRuntimeTarget(
+  value: unknown,
+  fieldName: string,
+  mode: 'file' | 'dir' = 'file',
+): string {
   const target = ensureString(value, fieldName);
+  const expectedKind = mode === 'dir' ? 'directory prefix' : 'file path';
   if (
     target.includes('\\')
     || target.startsWith('./')
     || path.posix.isAbsolute(target)
-    || path.posix.normalize(target) !== target
-    || !/^(?:references|assets|scripts)\/.+/u.test(target)
+    || WINDOWS_DRIVE_PREFIX_PATTERN.test(target)
     || target.endsWith('/')
+    || path.posix.normalize(target) !== target
+    || target === '.'
+    || target === '..'
+    || target.startsWith('../')
   ) {
     throw new Error(
-      `Invalid ${fieldName}: expected a canonical file path below references/, assets/, or scripts/.`,
+      `Invalid ${fieldName}: expected a canonical non-reserved Skill-relative ${expectedKind}.`,
     );
   }
-  if (isOsMetadataFileName(path.posix.basename(target))) {
+  const segments = target.split('/');
+  for (const segment of segments) {
+    if (segment.length === 0 || segment.startsWith('.')) {
+      throw new Error(
+        `Invalid ${fieldName}: hidden path segments are not allowed ("${target}").`,
+      );
+    }
+    if (isOsMetadataFileName(segment)) {
+      throw new Error(
+        `Invalid ${fieldName}: target basename "${segment}" is a reserved OS metadata filename.`,
+      );
+    }
+  }
+  const topLevel = segments[0]!;
+  const topLevelLower = topLevel.toLowerCase();
+  const targetLower = target.toLowerCase();
+  if (
+    RESERVED_SKILL_TOP_LEVEL_DIRECTORIES.has(topLevelLower)
+    || RESERVED_SKILL_TOP_LEVEL_FILES.has(topLevelLower)
+    || topLevelLower.startsWith('license')
+    || RESERVED_SKILL_RELATIVE_PATHS.has(targetLower)
+  ) {
     throw new Error(
-      `Invalid ${fieldName}: target basename "${path.posix.basename(target)}" is a reserved OS metadata filename.`,
+      `Invalid ${fieldName}: target "${target}" targets reserved Skill entry "${RESERVED_SKILL_RELATIVE_PATHS.has(targetLower) ? target : topLevel}".`,
     );
   }
   return target;
@@ -692,34 +750,134 @@ function normalizeSkillRuntimeFiles(
   if (!Array.isArray(value)) {
     throw new Error(`Invalid ${fieldName}: expected an array.`);
   }
-  const targets = new Set<string>();
+  const fileTargetsByScope = new Map<string, Set<string>>();
+  const dirTargetsByScope = new Map<string, Set<string>>();
   return value.map((entry, index) => {
     const entryField = `${fieldName}[${index}]`;
     const input = assertObject(entry, entryField);
-    assertAllowedKeys(input, entryField, ['skill', 'target', 'platforms', 'source', 'import']);
+    assertAllowedKeys(input, entryField, ['skill', 'target', 'platforms', 'source', 'sourceDir', 'import']);
     const skill = ensurePluginName(input.skill, `${entryField}.skill`);
-    const target = normalizeSkillRuntimeTarget(input.target, `${entryField}.target`);
     const hasSource = input.source !== undefined;
+    const hasSourceDir = input.sourceDir !== undefined;
     const hasImport = input.import !== undefined;
-    if (hasSource === hasImport) {
-      throw new Error(`Invalid ${entryField}: exactly one of source or import is required.`);
+    if (Number(hasSource) + Number(hasSourceDir) + Number(hasImport) !== 1) {
+      throw new Error(`Invalid ${entryField}: exactly one of source, sourceDir, or import is required.`);
     }
+    const target = normalizeSkillRuntimeTarget(
+      input.target,
+      `${entryField}.target`,
+      hasSourceDir ? 'dir' : 'file',
+    );
     const platforms = input.platforms === undefined
       ? undefined : normalizePlatformTargets(input.platforms, `${entryField}.platforms`);
     for (const platform of platforms?.length ? platforms : PLATFORM_TARGETS) {
-      const collisionKey = `${platform}:${skill}/${target}`;
-      if (targets.has(collisionKey)) throw new Error(`Invalid ${fieldName}: duplicate target "${collisionKey}".`);
-      targets.add(collisionKey);
+      const scopeKey = `${platform}:${skill}`;
+      const fileTargets = fileTargetsByScope.get(scopeKey) ?? new Set<string>();
+      const dirTargets = dirTargetsByScope.get(scopeKey) ?? new Set<string>();
+      if (!hasSourceDir) {
+        for (const existingFile of fileTargets) {
+          if (existingFile === target) {
+            throw new Error(`Invalid ${fieldName}: duplicate target "${scopeKey}/${target}".`);
+          }
+          if (existingFile.startsWith(`${target}/`) || target.startsWith(`${existingFile}/`)) {
+            throw new Error(
+              `Invalid ${fieldName}: target conflict between "${scopeKey}/${existingFile}" and "${scopeKey}/${target}".`,
+            );
+          }
+        }
+        for (const existingDir of dirTargets) {
+          if (existingDir === target || existingDir.startsWith(`${target}/`)) {
+            throw new Error(
+              `Invalid ${fieldName}: target conflict between file "${scopeKey}/${target}" and directory "${scopeKey}/${existingDir}".`,
+            );
+          }
+        }
+        fileTargets.add(target);
+        fileTargetsByScope.set(scopeKey, fileTargets);
+      } else {
+        for (const existingFile of fileTargets) {
+          if (existingFile === target || target.startsWith(`${existingFile}/`)) {
+            throw new Error(
+              `Invalid ${fieldName}: target conflict between file "${scopeKey}/${existingFile}" and directory "${scopeKey}/${target}".`,
+            );
+          }
+        }
+        dirTargets.add(target);
+        dirTargetsByScope.set(scopeKey, dirTargets);
+      }
+    }
+    if (hasSource) {
+      const source = normalizeCanonicalPluginFilePath(pluginRoot, input.source, `${entryField}.source`);
+      if (source.endsWith('/')) {
+        throw new Error(`Invalid ${entryField}.source: expected a canonical POSIX file path.`);
+      }
+      assertNotSourceIdentityExcludedPath(source, `${entryField}.source`);
+      return {
+        skill,
+        target,
+        ...(platforms ? { platforms } : {}),
+        source,
+      };
+    }
+    if (hasSourceDir) {
+      const sourceDir = normalizeCanonicalPluginFilePath(pluginRoot, input.sourceDir, `${entryField}.sourceDir`);
+      if (sourceDir.endsWith('/')) {
+        throw new Error(`Invalid ${entryField}.sourceDir: expected a canonical POSIX directory path without trailing "/".`);
+      }
+      assertNotSourceIdentityExcludedPath(sourceDir, `${entryField}.sourceDir`);
+      return {
+        skill,
+        target,
+        ...(platforms ? { platforms } : {}),
+        sourceDir,
+      };
     }
     return {
       skill,
       target,
       ...(platforms ? { platforms } : {}),
-      ...(hasSource
-        ? { source: normalizeCanonicalPluginFilePath(pluginRoot, input.source, `${entryField}.source`) }
-        : { import: normalizeImportReference(input.import, `${entryField}.import`, reservedImports) }),
+      import: normalizeImportReference(input.import, `${entryField}.import`, reservedImports),
     };
   });
+}
+
+function normalizeSkillIncludes(
+  pluginRoot: string,
+  value: unknown,
+  fieldName: string,
+): Record<string, BuildConfigSkillInclude> {
+  const input = assertObject(value, fieldName);
+  const keys = Object.keys(input);
+  if (keys.length === 0) {
+    throw new Error(`Invalid ${fieldName}: expected at least one include declaration.`);
+  }
+  const output: Record<string, BuildConfigSkillInclude> = {};
+  for (const id of keys) {
+    if (
+      id === '__proto__'
+      || id === 'constructor'
+      || id === 'prototype'
+      || !SKILL_INCLUDE_ID_PATTERN.test(id)
+    ) {
+      throw new Error(`Invalid ${fieldName}: invalid include ID "${id}".`);
+    }
+    const entryField = `${fieldName}.${id}`;
+    const entry = assertObject(input[id], entryField);
+    assertAllowedKeys(entry, entryField, ['source', 'stripLeadingHeading']);
+    const source = normalizeCanonicalPluginFilePath(pluginRoot, entry.source, `${entryField}.source`);
+    if (source.endsWith('/') || !source.endsWith('.md')) {
+      throw new Error(`Invalid ${entryField}.source: expected a canonical Markdown (.md) file path.`);
+    }
+    assertNotSourceIdentityExcludedPath(source, `${entryField}.source`);
+    const stripLeadingHeading = entry.stripLeadingHeading === undefined
+      ? undefined
+      : ensureBoolean(entry.stripLeadingHeading, `${entryField}.stripLeadingHeading`);
+    output[id] = {
+      source,
+      ...(stripLeadingHeading === undefined ? {} : { stripLeadingHeading }),
+    };
+  }
+  return output;
 }
 
 function normalizeGeneratedSkillRuntimeFiles(
@@ -766,6 +924,7 @@ function normalizeBuildConfig(
     'buildImports',
     'skillRuntimeFiles',
     'generatedSkillRuntimeFiles',
+    'skillIncludes',
   ]);
 
   const buildConfig: BuildConfig = {};
@@ -821,6 +980,13 @@ function normalizeBuildConfig(
     buildConfig.generatedSkillRuntimeFiles = normalizeGeneratedSkillRuntimeFiles(
       input.generatedSkillRuntimeFiles,
       `${fieldName}.generatedSkillRuntimeFiles`,
+    );
+  }
+  if (input.skillIncludes !== undefined) {
+    buildConfig.skillIncludes = normalizeSkillIncludes(
+      pluginRoot,
+      input.skillIncludes,
+      `${fieldName}.skillIncludes`,
     );
   }
 
@@ -1883,11 +2049,49 @@ async function validateDeclaredAssetPathsExist(pluginRoot: string, manifest: Plu
   }
 }
 
+async function assertSourceSkillTargetAbsent(
+  skillRoot: string,
+  target: string,
+  fieldName: string,
+): Promise<void> {
+  let current = skillRoot;
+  const segments = target.split('/');
+  for (const [index, segment] of segments.entries()) {
+    current = path.join(current, segment);
+    const stats = await fs.lstat(current).catch(() => undefined);
+    if (!stats) return;
+    if (stats.isSymbolicLink()) {
+      throw new Error(`Invalid ${fieldName}: target path contains a symbolic link (${target}).`);
+    }
+    if (index < segments.length - 1 && !stats.isDirectory()) {
+      throw new Error(`Invalid ${fieldName}: target parent is not a directory (${target}).`);
+    }
+    if (index === segments.length - 1) {
+      throw new Error(`Invalid ${fieldName}: staged Skill already contains "${target}".`);
+    }
+  }
+}
+
 async function validateSourceSkillInventory(pluginRoot: string, manifest: NormalizedPluginManifest): Promise<void> {
+  if (hasDeclaredSkillIncludes(manifest) && !manifest.skills) {
+    throw new Error('Invalid buildConfig.skillIncludes: requires a declared static skills directory.');
+  }
+  const declaredIncludes = await loadDeclaredSkillIncludes(pluginRoot, manifest);
+  const expandMarkdown = (skillRelativePath: string, pluginRelativePath: string, rawText: string): string => {
+    const includeRefs = scanSkillIncludeReferences(skillRelativePath, rawText);
+    validateStaticIncludeReferences(
+      manifest,
+      includeRefs.map((ref) => ({ file: pluginRelativePath, id: ref.id })),
+    );
+    return replaceIncludePlaceholders(rawText, (id) => declaredIncludes.get(id)!.replacementText);
+  };
+
   const skillsRoot = manifest.skills && path.join(pluginRoot, stripDotSlash(manifest.skills));
   const entries = skillsRoot ? await readDirectoryEntries(skillsRoot) : [];
+  const supportedPlatforms = resolveSupportedPlatforms(manifest);
+  const fragmentReferences: Array<{ file: string; id: string }> = [];
+  const agentReferences = new Set<string>();
   if (skillsRoot) {
-    const fragmentReferences: Array<{ file: string; id: string }> = [];
     const references = await scanSkillCollectionAgentReferences(
       pluginRoot,
       undefined,
@@ -1896,9 +2100,9 @@ async function validateSourceSkillInventory(pluginRoot: string, manifest: Normal
           fragmentReferences.push({ file: pluginRelativePath, id: ref.id });
         }
       },
+      { transformMarkdown: expandMarkdown },
     );
-    validateStaticSkillAgentReferences(references, manifest, resolveSupportedPlatforms(manifest));
-    validateStaticFragmentReferences(manifest, fragmentReferences);
+    for (const name of references) agentReferences.add(name);
   }
   const keys = new Set<string>();
   for (const entry of entries) {
@@ -1908,6 +2112,99 @@ async function validateSourceSkillInventory(pluginRoot: string, manifest: Normal
     for (const entry of manifest.buildConfig?.[selector] ?? []) {
       if (!keys.has(entry.skill)) throw new Error(`Invalid buildConfig.${selector}: "${entry.skill}" is not a declared static Skill key.`);
     }
+  }
+
+  const hasBuildScript = Boolean(manifest.scripts?.node?.build);
+  const expandedTargetsByScope = new Map<string, Set<string>>();
+  const recordExpandedTarget = (scopeKey: string, finalTarget: string, fieldName: string): void => {
+    const existingTargets = expandedTargetsByScope.get(scopeKey) ?? new Set<string>();
+    for (const existing of existingTargets) {
+      if (existing === finalTarget) {
+        throw new Error(`Invalid ${fieldName}: target collision at "${scopeKey}/${finalTarget}".`);
+      }
+      if (existing.startsWith(`${finalTarget}/`) || finalTarget.startsWith(`${existing}/`)) {
+        throw new Error(
+          `Invalid ${fieldName}: target conflict between "${scopeKey}/${existing}" and "${scopeKey}/${finalTarget}".`,
+        );
+      }
+    }
+    existingTargets.add(finalTarget);
+    expandedTargetsByScope.set(scopeKey, existingTargets);
+  };
+
+  for (const [index, entry] of (manifest.buildConfig?.skillRuntimeFiles ?? []).entries()) {
+    const entryPlatforms = entry.platforms?.length ? entry.platforms : [...supportedPlatforms];
+    const skillRoot = path.join(skillsRoot!, entry.skill);
+    if (entry.sourceDir !== undefined) {
+      const fieldName = `buildConfig.skillRuntimeFiles[${index}].sourceDir`;
+      const expandedFiles = await expandSkillRuntimeSourceDir(pluginRoot, entry.sourceDir, fieldName);
+      for (const expanded of expandedFiles) {
+        const finalTarget = normalizeSkillRuntimeTarget(
+          `${entry.target}/${expanded.relativePath}`,
+          `buildConfig.skillRuntimeFiles[${index}].target`,
+          'file',
+        );
+        for (const platform of entryPlatforms) {
+          recordExpandedTarget(`${platform}:${entry.skill}`, finalTarget, 'buildConfig.skillRuntimeFiles');
+        }
+        await assertSourceSkillTargetAbsent(skillRoot, finalTarget, `buildConfig.skillRuntimeFiles[${index}].target`);
+        if (isSkillIncludeMarkdown(finalTarget)) {
+          const rawText = await fs.readFile(expanded.canonicalSource.sourceRealPath, 'utf8');
+          const expandedText = expandMarkdown(finalTarget, expanded.source, rawText);
+          for (const ref of scanSkillFragmentReferences(finalTarget, expandedText)) {
+            fragmentReferences.push({ file: expanded.source, id: ref.id });
+          }
+          for (const ref of scanSkillAgentReferences(finalTarget, expandedText)) {
+            agentReferences.add(ref.normalizedName);
+          }
+        }
+      }
+      continue;
+    }
+    for (const platform of entryPlatforms) {
+      recordExpandedTarget(`${platform}:${entry.skill}`, entry.target, 'buildConfig.skillRuntimeFiles');
+    }
+    if (entry.source !== undefined) {
+      const sourcePath = path.join(pluginRoot, stripDotSlash(entry.source));
+      if (!hasBuildScript || await fs.pathExists(sourcePath)) {
+        if (await fs.pathExists(sourcePath)) {
+          const stats = await fs.lstat(sourcePath);
+          if (stats.isFile() && !stats.isSymbolicLink()) {
+            const canonical = await resolveCanonicalRuntimeSourceIdentity(
+              pluginRoot,
+              entry.source,
+              `buildConfig.skillRuntimeFiles[${index}].source`,
+            );
+            assertNotSourceIdentityExcludedRealPath(
+              canonical.rootRealPath,
+              canonical.sourceRealPath,
+              entry.source,
+              `buildConfig.skillRuntimeFiles[${index}].source`,
+            );
+            if (isSkillIncludeMarkdown(entry.target)) {
+              const rawText = await fs.readFile(canonical.sourceRealPath, 'utf8');
+              const expandedText = expandMarkdown(entry.target, entry.source, rawText);
+              for (const ref of scanSkillFragmentReferences(entry.target, expandedText)) {
+                fragmentReferences.push({ file: entry.source, id: ref.id });
+              }
+              for (const ref of scanSkillAgentReferences(entry.target, expandedText)) {
+                agentReferences.add(ref.normalizedName);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for (const entry of manifest.buildConfig?.generatedSkillRuntimeFiles ?? []) {
+    const entryPlatforms = entry.platforms?.length ? entry.platforms : [...supportedPlatforms];
+    for (const platform of entryPlatforms) {
+      recordExpandedTarget(`${platform}:${entry.skill}`, entry.target, 'buildConfig.generatedSkillRuntimeFiles');
+    }
+  }
+  if (skillsRoot) {
+    validateStaticSkillAgentReferences(agentReferences, manifest, supportedPlatforms);
+    validateStaticFragmentReferences(manifest, fragmentReferences);
   }
 }
 
@@ -2330,6 +2627,7 @@ export function createBundleSourceManifest(
     delete buildConfig.buildImports;
     delete buildConfig.skillRuntimeFiles;
     delete buildConfig.generatedSkillRuntimeFiles;
+    delete buildConfig.skillIncludes;
     if (Object.keys(buildConfig).length === 0) {
       buildConfig = undefined;
     }

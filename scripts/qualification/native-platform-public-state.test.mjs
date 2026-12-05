@@ -2051,3 +2051,101 @@ test('verifies dynamic non-role Catalog plugins without manifest.skills and fail
   assert.equal(missingOne.status, 'failed');
   assert.match(missingOne.reason, /Shipped plugin installation failed: dev-workflow/u);
 });
+
+// Test Value Gate: static-with-fragments Catalog plugins (like agent-orchestrate) must verify
+// the exact rendered fragment body against the provider oracle and reject empty or wrong slots.
+test('verifies static fragment-backed Catalog plugins and rejects empty or wrong fragment substitutions', async (t) => {
+  const catalog = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-component-fragment-catalog-'));
+  t.after(() => fs.rm(catalog, { recursive: true, force: true }));
+  const roleNames = ['agent-subagent', 'agent-explore', 'agent-advisor'];
+  const orchestrateSkills = shippedDynamicPlugins['agent-orchestrate'].skills;
+  const entries = [...roleNames, 'agent-orchestrate'].map((name) => ({
+    name, source: name, dependencies: name === 'agent-orchestrate' ? ['agent-subagent'] : [], version: '0.1.0', artifactDigest: 'fixture-digest',
+  }));
+  await fs.writeFile(path.join(catalog, 'catalog-manifest.json'), JSON.stringify({ entries }));
+
+  // Minimal fragment provider fixture inside agent-subagent
+  const subagentManifestDir = path.join(catalog, 'agent-subagent', '.agents-plugin');
+  await fs.mkdir(subagentManifestDir, { recursive: true });
+  await fs.writeFile(path.join(subagentManifestDir, 'plugin.json'), JSON.stringify({
+    name: 'agent-subagent',
+    version: '0.1.0',
+    scripts: { fragments: { render: { runner: 'node', path: './scripts/render-fragments.mjs' } } },
+  }));
+  const subagentScriptsDir = path.join(catalog, 'agent-subagent', 'scripts');
+  await fs.mkdir(subagentScriptsDir, { recursive: true });
+  await fs.writeFile(path.join(subagentScriptsDir, 'render-fragments.mjs'), [
+    'const chunks = [];',
+    'for await (const c of process.stdin) chunks.push(c);',
+    'const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));',
+    'const fragments = Object.fromEntries(req.requests.map((item) => [item.id, { text: `EXPECTED_FRAGMENT(${item.id}:${req.platform})` }]));',
+    'process.stdout.write(JSON.stringify({ schemaVersion: 1, fragments }) + "\\n");',
+  ].join('\n'));
+
+  // Static-with-fragments plugin fixture (agent-orchestrate)
+  const orchestrateManifestDir = path.join(catalog, 'agent-orchestrate', '.agents-plugin');
+  await fs.mkdir(orchestrateManifestDir, { recursive: true });
+  await fs.writeFile(path.join(orchestrateManifestDir, 'plugin.json'), JSON.stringify({
+    name: 'agent-orchestrate',
+    version: '0.1.0',
+    skills: './skills',
+    fragments: {
+      'swarm-workers': { plugin: 'agent-subagent', provider: 'candidate-pool', configKeys: ['swarmPool'] },
+    },
+  }));
+  for (const skill of orchestrateSkills) {
+    const dir = path.join(catalog, 'agent-orchestrate', 'skills', skill);
+    await fs.mkdir(dir, { recursive: true });
+    const body = skill === 'orchestrate-swarm'
+      ? 'Before slot.\n\n{{aw.fragment:swarm-workers}}\n\nAfter slot.\n'
+      : `# ${skill} body\n`;
+    await fs.writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill}\ndescription: ${skill}\n---\n\n${body}`);
+  }
+
+  const runWithSwarmReplacement = async (replacement) => runComponentQualification({
+    platform: 'generic', scope: 'project', suite: 'candidate', catalog,
+  }, {
+    executeCommand: async () => ({ exitCode: 0 }),
+    async executeAw(_launcher, args, { env, cwd }) {
+      const command = args.slice(0, 2).join('.');
+      if (command === 'target.set') return publicResponse(command, { availability: [{ id: 'generic', installations: [] }] });
+      if (command === 'source.sync') await fs.writeFile(path.join(env.AW_HOME, 'catalog-state.json'), JSON.stringify({
+        sources: { 'qualification-official': { active: { snapshotDigest: 'fixture-snapshot' } } },
+      }));
+      const targets = entries.map(({ name }) => ({
+        pluginId: `qualification-official/${name}`, scope: 'project', target: 'generic',
+        execution: 'applied', blockerCodes: [], deploymentReceipts: [], componentGaps: [],
+      }));
+      if (command === 'plugin.status') return publicResponse(command, settledStatus(targets));
+      if (command === 'plugin.install' && args[2] === 'qualification-official/agent-subagent') {
+        for (const skill of ['spawn-subagent', 'explore-facts', 'consult-advisor']) {
+          const dir = path.join(cwd, '.agents', 'skills', skill);
+          await fs.mkdir(dir, { recursive: true });
+          await fs.writeFile(path.join(dir, 'SKILL.md'), skill);
+        }
+      }
+      if (command === 'plugin.install' && args[2] === 'qualification-official/agent-orchestrate') {
+        for (const skill of orchestrateSkills) {
+          const dir = path.join(cwd, '.agents', 'skills', skill);
+          await fs.mkdir(dir, { recursive: true });
+          const body = skill === 'orchestrate-swarm'
+            ? `Before slot.\n\n${replacement}\n\nAfter slot.\n`
+            : `# ${skill} body\n`;
+          await fs.writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill}\ndescription: ${skill}\n---\n\n${body}`);
+        }
+      }
+      return publicResponse(command, { nodeResults: targets });
+    },
+  });
+
+  const exact = await runWithSwarmReplacement('EXPECTED_FRAGMENT(swarm-workers:generic)');
+  assert.equal(exact.status, 'passed', exact.reason);
+
+  const emptySlot = await runWithSwarmReplacement('');
+  assert.equal(emptySlot.status, 'failed');
+  assert.match(emptySlot.reason, /Shipped plugin installation failed: agent-orchestrate/u);
+
+  const wrongSlot = await runWithSwarmReplacement('UNRELATED_TEXT');
+  assert.equal(wrongSlot.status, 'failed');
+  assert.match(wrongSlot.reason, /Shipped plugin installation failed: agent-orchestrate/u);
+});

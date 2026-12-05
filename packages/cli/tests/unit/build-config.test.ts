@@ -224,7 +224,31 @@ describe('buildConfig validation', () => {
       buildConfig: {
         skillRuntimeFiles: [{ skill: 'demo', target: 'SKILL.md', source: './source.md' }],
       },
-      error: 'below references/, assets/, or scripts/',
+      error: 'targets reserved Skill entry',
+    },
+    {
+      buildConfig: {
+        skillRuntimeFiles: [{ skill: 'demo', target: 'aw-plugin-requirements.json', source: './source.md' }],
+      },
+      error: 'targets reserved Skill entry',
+    },
+    {
+      buildConfig: {
+        skillRuntimeFiles: [{ skill: 'demo', target: 'LICENSE.pstack.txt', source: './source.md' }],
+      },
+      error: 'targets reserved Skill entry',
+    },
+    {
+      buildConfig: {
+        skillRuntimeFiles: [{ skill: 'demo', target: 'agents/openai.yaml', source: './source.md' }],
+      },
+      error: 'targets reserved Skill entry',
+    },
+    {
+      buildConfig: {
+        skillRuntimeFiles: [{ skill: 'demo', target: '.hidden/file.md', source: './source.md' }],
+      },
+      error: 'hidden path segments are not allowed',
     },
     {
       buildConfig: {
@@ -235,7 +259,35 @@ describe('buildConfig validation', () => {
           import: { plugin: 'provider', export: 'registry' },
         }],
       },
-      error: 'exactly one of source or import',
+      error: '/buildConfig/skillRuntimeFiles/0',
+    },
+    {
+      buildConfig: {
+        skillRuntimeFiles: [{
+          skill: 'demo',
+          target: 'principles',
+          sourceDir: './shared/principles/',
+        }],
+      },
+      error: 'without trailing "/"',
+    },
+    {
+      buildConfig: {
+        skillRuntimeFiles: [{
+          skill: 'demo',
+          target: 'principles',
+          sourceDir: './evals/principles',
+        }],
+      },
+      error: 'sourceIdentity',
+    },
+    {
+      buildConfig: {
+        skillIncludes: {
+          'bad-source': { source: './AGENTS.md' },
+        },
+      },
+      error: 'sourceIdentity',
     },
     {
       buildConfig: { runtimeExports: [{
@@ -248,7 +300,7 @@ describe('buildConfig validation', () => {
       buildConfig: {
         generatedSkillRuntimeFiles: [{ skill: 'demo', target: 'SKILL.md' }],
       },
-      error: 'below references/, assets/, or scripts/',
+      error: 'targets reserved Skill entry',
     },
     {
       buildConfig: {

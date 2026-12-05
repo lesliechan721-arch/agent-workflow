@@ -2,17 +2,21 @@ import path from 'node:path'
 
 import {
   calculateCatalogWorkspaceSourceIdentity,
+  expandSkillRuntimeSourceDirSync,
+  isSkillIncludeMarkdown,
+  scanSkillIncludeReferences,
   selectPluginConfigProfile,
   PLATFORM_TARGETS,
   getPluginConfigDependencyFields,
   readCatalogWorkspace,
   isAuthorOnlySkillDirectory,
+  isSkillAuthorOnlyPath,
   resolveSupportedPlatforms,
   type CatalogWorkspace,
   type PluginMeta,
   type Scope,
 } from '@lesliechan721/aw-plugin-core'
-import { readDirectoryEntries } from '@lesliechan721/aw-plugin-core/fs-entries'
+import { readDirectoryEntries, readDirectoryEntriesSync } from '@lesliechan721/aw-plugin-core/fs-entries'
 import fs from 'fs-extra'
 
 import {
@@ -165,11 +169,150 @@ function uniqueSkillNames(skills: readonly string[] | undefined): string[] {
   return result.sort(compareText)
 }
 
+function collectPluginSkillIncludeConsumers(plugin: PluginMeta): Map<string, Map<string, Set<ReviewPlatform>>> {
+  // includeId -> Map<skillName, Set<platform>>
+  const consumers = new Map<string, Map<string, Set<ReviewPlatform>>>()
+  const declaredIncludes = plugin.manifest.buildConfig?.skillIncludes
+  if (!declaredIncludes || Object.keys(declaredIncludes).length === 0 || !plugin.manifest.skills) {
+    return consumers
+  }
+  const supportedPlatforms = [...resolveSupportedPlatforms(plugin.manifest)]
+  const addConsumer = (includeId: string, skillName: string, platforms: readonly ReviewPlatform[]): void => {
+    let bySkill = consumers.get(includeId)
+    if (!bySkill) {
+      bySkill = new Map()
+      consumers.set(includeId, bySkill)
+    }
+    let platformSet = bySkill.get(skillName)
+    if (!platformSet) {
+      platformSet = new Set()
+      bySkill.set(skillName, platformSet)
+    }
+    for (const platform of platforms) platformSet.add(platform)
+  }
+
+  const skillsRoot = path.join(plugin.rootDir, stripDotSlash(plugin.manifest.skills))
+  if (fs.existsSync(skillsRoot)) {
+    const visit = (skillName: string, skillRoot: string, relative = ''): void => {
+      for (const entry of readDirectoryEntriesSync(path.join(skillRoot, relative))) {
+        const file = relative ? path.posix.join(relative, entry.name) : entry.name
+        if (isSkillAuthorOnlyPath(file)) continue
+        if (entry.isDirectory()) {
+          visit(skillName, skillRoot, file)
+        } else if (entry.isFile() && isSkillIncludeMarkdown(file)) {
+          const text = fs.readFileSync(path.join(skillRoot, file), 'utf8')
+          for (const ref of scanSkillIncludeReferences(file, text)) {
+            addConsumer(ref.id, skillName, supportedPlatforms)
+          }
+        }
+      }
+    }
+    for (const entry of readDirectoryEntriesSync(skillsRoot)) {
+      if (!entry.isDirectory()) continue
+      const skillRoot = path.join(skillsRoot, entry.name)
+      if (!fs.existsSync(path.join(skillRoot, 'SKILL.md'))) continue
+      visit(entry.name, skillRoot)
+    }
+  }
+
+  for (const entry of plugin.manifest.buildConfig?.skillRuntimeFiles ?? []) {
+    const entryPlatforms = (entry.platforms?.length ? entry.platforms : supportedPlatforms) as ReviewPlatform[]
+    if (entry.source && isSkillIncludeMarkdown(entry.target)) {
+      const sourcePath = path.join(plugin.rootDir, stripDotSlash(entry.source))
+      if (fs.existsSync(sourcePath) && fs.lstatSync(sourcePath).isFile()) {
+        const text = fs.readFileSync(sourcePath, 'utf8')
+        for (const ref of scanSkillIncludeReferences(entry.target, text)) {
+          addConsumer(ref.id, entry.skill, entryPlatforms)
+        }
+      }
+    } else if (entry.sourceDir) {
+      for (const expanded of expandSkillRuntimeSourceDirSync(
+        plugin.rootDir,
+        entry.sourceDir,
+        'buildConfig.skillRuntimeFiles.sourceDir',
+      )) {
+        const target = `${entry.target}/${expanded.relativePath}`
+        if (!isSkillIncludeMarkdown(target)) continue
+        const text = fs.readFileSync(expanded.canonicalSource.sourceRealPath, 'utf8')
+        for (const ref of scanSkillIncludeReferences(target, text)) {
+          addConsumer(ref.id, entry.skill, entryPlatforms)
+        }
+      }
+    }
+  }
+
+  return consumers
+}
+
+function resolveStaticAssemblySourceConsumers(
+  plugin: PluginMeta,
+  candidatePath: string,
+  platform?: ReviewPlatform,
+): { matched: boolean; skills: Set<string> } {
+  const supportedPlatforms = [...resolveSupportedPlatforms(plugin.manifest)]
+  const matchingSkills = new Set<string>()
+  let matched = false
+
+  const matchesPlatform = (platforms: readonly ReviewPlatform[]): boolean =>
+    platform === undefined || platforms.includes(platform)
+
+  for (const entry of plugin.manifest.buildConfig?.skillRuntimeFiles ?? []) {
+    const entryPlatforms = (entry.platforms?.length ? entry.platforms : supportedPlatforms) as ReviewPlatform[]
+    if (entry.source) {
+      if (path.resolve(plugin.rootDir, stripDotSlash(entry.source)) === candidatePath) {
+        matched = true
+        if (matchesPlatform(entryPlatforms)) matchingSkills.add(entry.skill)
+      }
+    } else if (entry.sourceDir) {
+      const sourceDirRoot = path.resolve(plugin.rootDir, stripDotSlash(entry.sourceDir))
+      if (sourceDirRoot === candidatePath) {
+        matched = true
+        if (matchesPlatform(entryPlatforms)) matchingSkills.add(entry.skill)
+      } else {
+        for (const expanded of expandSkillRuntimeSourceDirSync(
+          plugin.rootDir,
+          entry.sourceDir,
+          'buildConfig.skillRuntimeFiles.sourceDir',
+        )) {
+          if (path.resolve(plugin.rootDir, stripDotSlash(expanded.source)) === candidatePath) {
+            matched = true
+            if (matchesPlatform(entryPlatforms)) matchingSkills.add(entry.skill)
+            break
+          }
+        }
+      }
+    }
+  }
+
+  const declaredIncludes = plugin.manifest.buildConfig?.skillIncludes
+  if (declaredIncludes) {
+    const matchingIncludeIds = Object.entries(declaredIncludes)
+      .filter(([, entry]) => path.resolve(plugin.rootDir, stripDotSlash(entry.source)) === candidatePath)
+      .map(([id]) => id)
+    if (matchingIncludeIds.length > 0) {
+      matched = true
+      const includeConsumers = collectPluginSkillIncludeConsumers(plugin)
+      for (const includeId of matchingIncludeIds) {
+        const bySkill = includeConsumers.get(includeId)
+        if (!bySkill) continue
+        for (const [skillName, platforms] of bySkill.entries()) {
+          if (platform === undefined || platforms.has(platform)) {
+            matchingSkills.add(skillName)
+          }
+        }
+      }
+    }
+  }
+
+  return { matched, skills: matchingSkills }
+}
+
 async function resolveTarget(options: {
   workspace: CatalogWorkspace
   target: string
   candidate: string | null
   skills: readonly string[]
+  platform?: ReviewPlatform
   declarations: readonly ReviewSkillDeclaration[]
 }): Promise<ReviewSelectionTarget> {
   if (options.target === 'catalog' || options.candidate === options.workspace.workspaceRoot) {
@@ -193,16 +336,37 @@ async function resolveTarget(options: {
   const matching = options.declarations.filter((entry) => entry.sourcePaths.includes(candidateRoot)
     || entry.sourcePaths.includes(options.candidate!))
   if (matching.length === 0) {
-    const owners = options.workspace.plugins.filter((plugin) => [
+    const dynamicOwners = options.workspace.plugins.filter((plugin) => [
       ...(plugin.manifest.artifacts?.sourceDirs ?? []),
       ...(plugin.manifest.scripts?.artifacts?.render ? [plugin.manifest.scripts.artifacts.render.path] : []),
       ...(plugin.manifest.scripts?.fragments?.render ? [plugin.manifest.scripts.fragments.render.path] : []),
     ].some((entry) => path.resolve(plugin.rootDir, stripDotSlash(entry)) === options.candidate))
-    if (owners.length === 1) {
+    if (dynamicOwners.length === 1) {
       if (options.skills.length > 1) throw new ReviewSelectionError('sourceSkillAmbiguous', 'Select one dynamic Skill for this source path.')
       return options.skills.length === 1
-        ? { kind: 'skill', path: candidateRoot, plugins: owners, skill: options.skills[0]! }
-        : { kind: 'plugin', path: owners[0]!.rootDir, plugins: owners }
+        ? { kind: 'skill', path: candidateRoot, plugins: dynamicOwners, skill: options.skills[0]! }
+        : { kind: 'plugin', path: dynamicOwners[0]!.rootDir, plugins: dynamicOwners }
+    }
+
+    const staticMatches = options.workspace.plugins
+      .map((entry) => ({ plugin: entry, ...resolveStaticAssemblySourceConsumers(entry, options.candidate!, options.platform) }))
+      .filter((entry) => entry.matched)
+    if (staticMatches.length === 1) {
+      const [ownerMatch] = staticMatches
+      if (options.skills.length > 1) {
+        throw new ReviewSelectionError('sourceSkillAmbiguous', 'Select one Skill for this shared source path.')
+      }
+      if (options.skills.length === 1) {
+        const requestedSkill = options.skills[0]!
+        if (!ownerMatch!.skills.has(requestedSkill)) {
+          throw new ReviewSelectionError(
+            'invalidArguments',
+            `Source path "${options.target}" is not consumed by Skill "${requestedSkill}"${options.platform ? ` on platform "${options.platform}"` : ''}.`,
+          )
+        }
+        return { kind: 'skill', path: candidateRoot, plugins: [ownerMatch!.plugin], skill: requestedSkill }
+      }
+      return { kind: 'plugin', path: ownerMatch!.plugin.rootDir, plugins: [ownerMatch!.plugin] }
     }
   }
   if (matching.length === 0) {
@@ -346,6 +510,9 @@ function profileSources(options: {
       const source = runtimeExportSource(options.workspace, entry.plugin, entry.export)
       if (source) sources.add(source)
     }
+    for (const include of Object.values(plugin.manifest.buildConfig?.skillIncludes ?? {})) {
+      sources.add(path.join(plugin.rootDir, stripDotSlash(include.source)))
+    }
   }
   for (const skill of options.skills) {
     skill.sourcePaths.forEach((entry) => sources.add(entry))
@@ -353,6 +520,15 @@ function profileSources(options: {
       for (const entry of skill.plugin.manifest.buildConfig?.skillRuntimeFiles ?? []) {
         if (entry.skill !== skill.name || (entry.platforms?.length && !entry.platforms.includes(skill.platform))) continue
         if (entry.source) sources.add(path.join(skill.plugin.rootDir, stripDotSlash(entry.source)))
+        if (entry.sourceDir) {
+          for (const expanded of expandSkillRuntimeSourceDirSync(
+            skill.plugin.rootDir,
+            entry.sourceDir,
+            'buildConfig.skillRuntimeFiles.sourceDir',
+          )) {
+            sources.add(path.join(skill.plugin.rootDir, stripDotSlash(expanded.source)))
+          }
+        }
         if (entry.import) {
           const source = runtimeExportSource(options.workspace, entry.import.plugin, entry.import.export)
           if (source) sources.add(source)
@@ -559,6 +735,7 @@ export async function resolveReviewSelection(options: {
     target: options.target,
     candidate,
     skills,
+    platform: options.platform,
     declarations,
   })
   try {

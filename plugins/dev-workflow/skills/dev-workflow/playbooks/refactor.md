@@ -1,6 +1,6 @@
 # 重构、迁移与代码简化（Refactor）
 
-**铁律：结构变，有效行为不变。** 若清理途中发现新需求或真实 bug，拆出去单独处理，先在锁定行为的前提下完成结构变更。大型跨多期重构改走 `playbooks/compose.md`。
+**铁律：结构变，有效行为不变。** 若清理途中发现新需求或真实 bug，拆出去单独处理，先在锁定行为的前提下完成结构变更。宽范围跨多消费者的机械重构改走 `playbooks/implement.md`（显式采用 `expand → migrate batches → contract` 切片）；非既定多阶段混合路线改走 `playbooks/compose.md`。
 
 ## 1. 先锁定行为基线，再动结构
 

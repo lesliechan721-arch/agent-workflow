@@ -1,0 +1,271 @@
+{
+  "schemaVersion": 4,
+  "name": "agent-orchestrate",
+  "version": "0.1.0",
+  "description": "面向任意工作的通用多代理并发编排：提供平行分片覆盖与同题竞速聚合（orchestrate-swarm）以及多候选竞争与手工嫁接融合（orchestrate-arena），零必填配置，经统一候选池与 agent-subagent 路由协作。",
+  "platforms": [
+    "codex",
+    "claude",
+    "antigravity",
+    "cursor",
+    "opencode",
+    "pi",
+    "copilot",
+    "grok",
+    "generic"
+  ],
+  "skills": "./skills",
+  "marketplace": {
+    "category": "workflow",
+    "tags": [
+      "orchestrate",
+      "swarm",
+      "arena",
+      "parallel",
+      "subagent",
+      "cross-model",
+      "synthesis"
+    ],
+    "strict": true,
+    "policy": {
+      "installation": "AVAILABLE",
+      "authentication": "ON_INSTALL"
+    }
+  },
+  "interface": {
+    "displayName": "Agent Orchestrate",
+    "shortDescription": "跨平台、全领域的通用多代理并发编排：平行扇出聚合与多候选竞争融合",
+    "capabilities": [
+      "Skills"
+    ]
+  },
+  "buildConfig": {
+    "fileRules": {
+      "generic": {
+        "include": [],
+        "exclude": [
+          "skills/*/agents/**"
+        ]
+      }
+    }
+  },
+  "config": {
+    "schemaVersion": 5,
+    "fields": {
+      "swarmPool": {
+        "type": "object",
+        "title": "Swarm 并行工作池",
+        "description": "可选。orchestrate-swarm 并行 worker 候选池；留空沿用 agent-subagent 基座策略与自省选型（偏向 standard，按切片复杂度与竞速要求自适应推理强度）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "scope": {
+            "$ref": "agent-subagent#/config/definitions/poolScope"
+          },
+          "candidates": {
+            "type": "array",
+            "title": "候选列表",
+            "description": "优先按 tiers 与适用条件匹配，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "required": true,
+            "items": {
+              "$ref": "agent-subagent#/config/definitions/candidateEntry",
+              "suggestions": {
+                "hint": "standard",
+                "title": "选择推荐并行工作组合",
+                "description": "优先推荐吞吐与质量均衡的主力并行组合，或留空交由调度期自省。"
+              }
+            },
+            "validation": {
+              "minItems": 1,
+              "maxItems": 16
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "arenaPool": {
+        "type": "object",
+        "title": "Arena 竞争候选池",
+        "description": "可选。orchestrate-arena Phase B 的候选成员池；留空按 agent-subagent 允许范围经自省组建 2–3 席优先异构候选（偏向 strong）；配置后须明确边界（推荐 prefer 部分定制 / strict 仅限池内）并填入至少 1 条候选。",
+        "properties": {
+          "scope": {
+            "$ref": "agent-subagent#/config/definitions/poolScope"
+          },
+          "candidates": {
+            "type": "array",
+            "title": "候选列表",
+            "description": "优先按 tiers 与适用条件匹配并尽量组合不同模型家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "required": true,
+            "items": {
+              "$ref": "agent-subagent#/config/definitions/candidateEntry",
+              "suggestions": {
+                "hint": "strong",
+                "title": "选择推荐竞争候选组合",
+                "description": "优先推荐强推理、架构设计与复杂方案主力组合，或留空交由调度期自省。"
+              }
+            },
+            "validation": {
+              "minItems": 1,
+              "maxItems": 16
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "arenaJudgePool": {
+        "type": "object",
+        "title": "Arena 独立裁判候选池",
+        "description": "可选。orchestrate-arena Phase C 独立只读裁判候选池；留空经自省选 1 席深度推理裁判（偏向 frontier）并优先避开 Phase B 参赛家族；配置后须明确边界（推荐 strict 仅限池内 / prefer 部分定制）并填入至少 1 条候选。",
+        "properties": {
+          "scope": {
+            "$ref": "agent-subagent#/config/definitions/poolScopeStrict"
+          },
+          "candidates": {
+            "type": "array",
+            "title": "候选列表",
+            "description": "优先按 tiers 与适用条件匹配并避开 Phase B 参赛家族，同级难分伯仲时按数组顺序拍板；省略模型交由调度期按需自省。common 层仅允许为外部执行器锁定模型与强度。",
+            "required": true,
+            "items": {
+              "$ref": "agent-subagent#/config/definitions/candidateEntry",
+              "suggestions": {
+                "hint": "frontier",
+                "title": "选择推荐独立裁判组合",
+                "description": "优先推荐最高深度推理与审辩能力组合，或留空交由调度期自省。"
+              }
+            },
+            "validation": {
+              "minItems": 1,
+              "maxItems": 8
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "presentation": {
+      "groups": [
+        {
+          "id": "orchestrate-swarm",
+          "title": "orchestrate-swarm",
+          "fields": [
+            "swarmPool"
+          ]
+        },
+        {
+          "id": "orchestrate-arena",
+          "title": "orchestrate-arena",
+          "fields": [
+            "arenaPool",
+            "arenaJudgePool"
+          ]
+        }
+      ],
+      "summaries": {
+        "poolSummary": {
+          "$ref": "agent-subagent#/config/presentation/summaries/poolSummary"
+        },
+        "candidateSummary": {
+          "$ref": "agent-subagent#/config/presentation/summaries/candidateSummary"
+        }
+      },
+      "fieldViews": {
+        "swarmPool": {
+          "summary": "poolSummary",
+          "propertyViews": {
+            "candidates": {
+              "itemSummary": "candidateSummary"
+            }
+          }
+        },
+        "arenaPool": {
+          "summary": "poolSummary",
+          "propertyViews": {
+            "candidates": {
+              "itemSummary": "candidateSummary"
+            }
+          }
+        },
+        "arenaJudgePool": {
+          "summary": "poolSummary",
+          "propertyViews": {
+            "candidates": {
+              "itemSummary": "candidateSummary"
+            }
+          }
+        }
+      }
+    }
+  },
+  "fragments": {
+    "swarm-workers": {
+      "plugin": "agent-subagent",
+      "provider": "candidate-pool",
+      "configKeys": [
+        "swarmPool"
+      ],
+      "params": {
+        "poolKey": "swarmPool",
+        "lead": "选定并一次并行启动 **N 名**干净上下文 worker",
+        "defaultGuidance": "偏向 `standard`",
+        "effortGuidance": "同质机械分片偏轻，高歧义核查、复杂定位或同题竞速偏重",
+        "roleSuffix": "默认中性执行角色"
+      }
+    },
+    "arena-candidates": {
+      "plugin": "agent-subagent",
+      "provider": "candidate-pool",
+      "configKeys": [
+        "arenaPool"
+      ],
+      "params": {
+        "poolKey": "arenaPool",
+        "lead": "选定 **2–3 席**隔离竞争候选并一次并行启动全新干净上下文子代理",
+        "defaultGuidance": "偏向 `strong`",
+        "effortGuidance": "接口、局部结构或单点方案比选偏轻，核心算法、状态机、跨模块架构或高返工战略方案竞争偏重",
+        "roleSuffix": "默认中性执行角色"
+      }
+    },
+    "arena-judge": {
+      "plugin": "agent-subagent",
+      "provider": "candidate-pool",
+      "configKeys": [
+        "arenaJudgePool"
+      ],
+      "params": {
+        "poolKey": "arenaJudgePool",
+        "listPrefix": "全部候选完成后，",
+        "lead": "启动 **1 名**全新干净上下文独立只读裁判",
+        "defaultGuidance": "偏向 `frontier`",
+        "effortGuidance": "候选收敛清晰偏轻，候选分歧大或高返工方案裁决偏重",
+        "roleSuffix": "默认中性执行角色"
+      }
+    }
+  },
+  "requires": {
+    "aw": {
+      "capabilities": [
+        "aw.plugin-config.v5",
+        "aw.plugin-config-array.v1",
+        "aw.plugin-config-set.v1",
+        "aw.plugin-config-set-suggestions.v1",
+        "aw.plugin-config-value-ref.v1",
+        "aw.plugin-config-cross-plugin-value-ref.v1",
+        "aw.plugin-config-summary.v1",
+        "aw.plugin-config-summary.v2",
+        "aw.plugin-config-summary.v3",
+        "aw.plugin-config-summary.v4",
+        "aw.plugin-config-suggestions.v2",
+        "aw.plugin-config-nested-object-variants.v1",
+        "aw.plugin-config-nested-object-suggestions.v1",
+        "aw.plugin-config-platform-only.v2",
+        "aw.plugin-config-platform-only.v3",
+        "aw.plugin-config-platform-only.v4",
+        "aw.plugin-config-clears-on-change.v1",
+        "aw.plugin-config-ref-override.v1",
+        "aw.plugin-config-cross-plugin-ref.v1",
+        "aw.artifact-fragments.v1"
+      ]
+    }
+  },
+  "dependencies": [
+    "agent-subagent"
+  ]
+}

@@ -78,6 +78,7 @@ describe('shared plugin command author contract', () => {
     ['/command/runtimeConfig/scope', { command: { ...staticCommand, runtimeConfig: { scope: 'platform', keys: ['mode'] } } }],
     ['/buildConfig/skillRuntimeFiles', { buildConfig: { skillRuntimeFiles: [] } }],
     ['/buildConfig/generatedSkillRuntimeFiles', { buildConfig: { generatedSkillRuntimeFiles: [] } }],
+    ['/buildConfig/skillIncludes', { buildConfig: { skillIncludes: { a: { source: './a.md' } } } }],
     ['/scripts/fragments', { scripts: { fragments: {} } }],
     ['scripts.artifacts.render', { scripts }],
     ['nativeTools.consumers[0].kind', { nativeTools: {

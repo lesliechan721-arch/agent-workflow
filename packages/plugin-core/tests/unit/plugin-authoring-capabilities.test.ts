@@ -45,8 +45,10 @@ describe('plugin authoring capability structure registry', () => {
       }), schema.$defs.configArrayField.properties.type.const, schema.$defs.configV5SetField.properties.type.const])
     expect(getPluginAuthoringAcceptedValues('config', 'config.fields.<key>.validation.format'))
       .toEqual(schema.$defs.configStringValidation.properties.format.enum)
-    expect(getPluginAuthoringAcceptedValues('build-config', 'buildConfig.skillRuntimeFiles[].platforms'))
-      .toEqual(schema.$defs.buildConfig.properties.skillRuntimeFiles.items.properties.platforms.items.enum)
+    for (const branch of schema.$defs.buildConfig.properties.skillRuntimeFiles.items.oneOf) {
+      expect(getPluginAuthoringAcceptedValues('build-config', 'buildConfig.skillRuntimeFiles[].platforms'))
+        .toEqual(branch.properties.platforms.items.enum)
+    }
     expect(getPluginAuthoringAcceptedValues('build-config', 'buildConfig.generatedSkillRuntimeFiles[].platforms'))
       .toEqual(schema.$defs.buildConfig.properties.generatedSkillRuntimeFiles.items.properties.platforms.items.enum)
     expect(getPluginAuthoringAcceptedValues('artifacts', 'artifacts.scopes'))

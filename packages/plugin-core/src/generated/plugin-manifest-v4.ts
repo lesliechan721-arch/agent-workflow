@@ -1129,18 +1129,28 @@ plugin: string
 export: string
 env: string
 }[]
-skillRuntimeFiles?: {
+skillRuntimeFiles?: ({
 skill: string
 target: string
 platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
-source?: string
-import?: ImportReference
-}[]
+source: string
+} | {
+skill: string
+target: string
+platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
+sourceDir: string
+} | {
+skill: string
+target: string
+platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
+import: ImportReference
+})[]
 generatedSkillRuntimeFiles?: {
 skill: string
 target: string
 platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 }[]
+skillIncludes?: SkillIncludes
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
@@ -1181,6 +1191,21 @@ capabilities: Capabilities
 export interface ImportReference {
 plugin: string
 export: string
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "skillIncludes".
+ */
+export interface SkillIncludes {
+[k: string]: SkillIncludeDeclaration
+}
+/**
+ * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
+ * via the `definition` "skillIncludeDeclaration".
+ */
+export interface SkillIncludeDeclaration {
+source: string
+stripLeadingHeading?: boolean
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema

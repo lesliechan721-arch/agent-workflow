@@ -9,9 +9,14 @@ import { isAuthorOnlySkillDirectory, isSkillAuthorOnlyPath } from './skill-autho
 import type { NormalizedPluginManifest, PlatformId } from './types.js';
 
 /** Read runtime Markdown from the ordinary skills/ directory of a source or materialized platform. */
-export async function scanSkillCollectionAgentReferences(root: string,
+export async function scanSkillCollectionAgentReferences(
+  root: string,
   onSkillMain?: (relativePath: string, text: string) => void,
-  onMarkdownFile?: (skillRelativePath: string, pluginRelativePath: string, text: string) => void): Promise<Set<string>> {
+  onMarkdownFile?: (skillRelativePath: string, pluginRelativePath: string, text: string) => void,
+  options?: {
+    transformMarkdown?: (skillRelativePath: string, pluginRelativePath: string, text: string) => string;
+  },
+): Promise<Set<string>> {
   const references = new Set<string>();
   const skillsRoot = path.join(root, 'skills');
   const rootStat = await fs.lstat(root);
@@ -31,8 +36,11 @@ export async function scanSkillCollectionAgentReferences(root: string,
       else if (!entry.isFile()) throw new Error('Invalid Skill source: expected ordinary files and directories at ' + file);
       else if (isSkillAgentReferenceMarkdown(file)) {
         const absoluteFile = path.join(skillRoot, file);
-        const text = await fs.readFile(absoluteFile, 'utf8');
+        const rawText = await fs.readFile(absoluteFile, 'utf8');
         const pluginRelative = path.relative(root, absoluteFile).split(path.sep).join('/');
+        const text = options?.transformMarkdown
+          ? options.transformMarkdown(file, pluginRelative, rawText)
+          : rawText;
         for (const reference of scanSkillAgentReferences(file, text)) references.add(reference.normalizedName);
         onMarkdownFile?.(file, pluginRelative, text);
         if (file === 'SKILL.md') onSkillMain?.(pluginRelative, text);

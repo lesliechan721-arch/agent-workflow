@@ -10,6 +10,7 @@
 | 平台文件集合不同 | fileRules include/exclude；核对最终引用闭包 |
 | 同一角色、指令或 Hook 的平台字段差异 | 对应 agentOverrides；数组整体替换，null 明确不提供 |
 | Skill 需要调用同包 Agent | 用受控占位符绑定实际调用名（见下）；动态 renderer 也可用 agentNaming |
+| 复用同插件共享静态片段与目录（无配置依赖） | `buildConfig.skillIncludes` 与 `buildConfig.skillRuntimeFiles[].sourceDir`（`aw.skill-static-assembly.v1`），构建期直接静态组装，保持纯静态零运行时漂移开销 |
 | 复用同源上游按配置/平台生成的文本块 | 声明 `fragments`（`aw.artifact-fragments.v1`）并在正文使用双花括号包裹的 `aw.fragment:<slot>`，纯静态消费方无需自带 JS renderer |
 | 配置或平台能力决定类别、名称、数量 | renderer 返回完整组件集合，采用 Artifact renderer（references/aw-artifact-renderer.md） |
 | Skill 需要稳定脚本或权限入口 | 托管命令（references/managed-commands.md）；正文和权限按同一份共享路由表校验 |

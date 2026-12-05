@@ -2138,4 +2138,116 @@ describe('authoring tools', () => {
     await expect(fs.readdir(checkerTempRoot)).resolves.toEqual([]);
   });
 
+  it('validates static Skill assembly (sourceDir + skillIncludes) and rejects broken links introduced by includes', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-static-assembly-'));
+    tempDirs.push(tempRoot);
+    const tempRepo = path.join(tempRoot, 'repo');
+    await fs.ensureDir(tempRepo);
+    await fs.ensureSymlink(
+      path.join(repoRoot(), 'packages', 'cli', 'dist'),
+      path.join(tempRepo, 'packages', 'cli', 'dist'),
+      'dir',
+    );
+    const { pluginDir } = await writeSourcePlugin(
+      path.join(tempRepo, 'plugins'),
+      'static-assembly-demo',
+      createBaseManifest('static-assembly-demo', {
+        platforms: ['codex', 'generic'],
+        skills: './skills',
+        buildConfig: {
+          fileRules: { generic: { include: [], exclude: ['skills/*/agents/**'] } },
+          skillIncludes: {
+            'core-rules': { source: './shared/core-rules.md' },
+            playbook: { source: './shared/playbook.md', stripLeadingHeading: true },
+          },
+          skillRuntimeFiles: [
+            { skill: 'main', target: 'principles', sourceDir: './shared/principles/design' },
+            { skill: 'main', target: 'principles', sourceDir: './shared/principles/execution' },
+            { skill: 'main', target: 'playbooks/main.md', source: './shared/playbook.md' },
+          ],
+        },
+        requires: {
+          aw: {
+            capabilities: ['aw.plugin-build-config.v1', 'aw.skill-static-assembly.v1'],
+          },
+        },
+      }),
+      {
+        'skills/main/README.md': '# Main\n',
+        'skills/main/SKILL.md': [
+          '---',
+          'name: main',
+          'description: Validate static Skill assembly.',
+          '---',
+          '',
+          '{{aw.include:core-rules}}',
+          '',
+          '{{aw.include:playbook}}',
+          '',
+          'See `playbooks/main.md`, `principles/design.md`, and `principles/exec.md`.',
+          '',
+        ].join('\n'),
+        'skills/main/agents/openai.yaml': [
+          'interface:',
+          '  display_name: "Static Assembly Demo"',
+          '  short_description: "Validate static Skill assembly"',
+          'policy:',
+          '  allow_implicit_invocation: true',
+        ].join('\n'),
+        'shared/core-rules.md': '## Core Rules\n- Keep boundaries clean.\n',
+        'shared/playbook.md': '# Playbook\n\n## Phase 1\nCheck `principles/design.md`.\n',
+        'shared/principles/design/design.md': '# Design\n',
+        'shared/principles/execution/exec.md': '# Execution\n',
+      },
+    );
+
+    const valid = await execFileAsync('node', [
+      validatePluginScriptPath(),
+      pluginDir,
+      '--json',
+    ], { cwd: tempRepo, env: process.env, maxBuffer: 10 * 1024 * 1024 });
+    expect(JSON.parse(valid.stdout)).toMatchObject({ ok: true, errors: [] });
+
+    // Introducing a broken link inside an included file must fail runtime Skill closure validation
+    await fs.writeFile(
+      path.join(pluginDir, 'shared', 'playbook.md'),
+      '# Playbook\n\n## Phase 1\nRead `references/missing-guide.md`.\n',
+    );
+    const broken = execFileAsync('node', [
+      validatePluginScriptPath(),
+      pluginDir,
+      '--json',
+    ], { cwd: tempRepo, env: process.env, maxBuffer: 10 * 1024 * 1024 });
+    await expect(broken).rejects.toMatchObject({ code: 1 });
+    try {
+      await broken;
+    } catch (error) {
+      const payload = JSON.parse((error as { stdout: string }).stdout);
+      expect(payload.errors.join('\n')).toContain('references/missing-guide.md');
+    }
+
+    // Platform fileRules.generic.exclude removing a file referenced by an include must fail author validation too
+    await fs.outputFile(path.join(pluginDir, 'skills', 'main', 'references', 'native-only.md'), '# Native Only\n');
+    await fs.writeFile(
+      path.join(pluginDir, 'shared', 'playbook.md'),
+      '# Playbook\n\n## Phase 1\nRead `references/native-only.md`.\n',
+    );
+    const pluginJsonPath = path.join(pluginDir, '.agents-plugin', 'plugin.json');
+    const pluginJson = await fs.readJson(pluginJsonPath);
+    pluginJson.buildConfig.fileRules.generic.exclude.push('skills/*/references/native-only.md');
+    await fs.writeJson(pluginJsonPath, pluginJson, { spaces: 2 });
+    const filteredBroken = execFileAsync('node', [
+      validatePluginScriptPath(),
+      pluginDir,
+      '--json',
+    ], { cwd: tempRepo, env: process.env, maxBuffer: 10 * 1024 * 1024 });
+    await expect(filteredBroken).rejects.toMatchObject({ code: 1 });
+    try {
+      await filteredBroken;
+    } catch (error) {
+      const payload = JSON.parse((error as { stdout: string }).stdout);
+      expect(payload.errors.join('\n')).toContain('references/native-only.md');
+    }
+  });
+
 });
