@@ -17,6 +17,7 @@ import {
   normalizeCatalogManifestEntries,
   normalizeCatalogMarketplaceIdentity,
   normalizeAwCapabilities,
+  resolvePluginKind,
 } from './manifest.js';
 
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
@@ -111,6 +112,7 @@ export async function createCatalogManifestV7Entry(
 ): Promise<CatalogManifestV7Entry> {
   return {
     ...createMarketplaceManifestEntry(plugin),
+    kind: resolvePluginKind(plugin.manifest),
     version: plugin.manifest.version,
     dependencies: [...(plugin.manifest.dependencies ?? [])].sort(),
     requires: {

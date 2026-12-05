@@ -1,9 +1,7 @@
 import { PassThrough } from 'node:stream';
-import { pathToFileURL } from 'node:url';
-import { createChildChannel } from '../../commands/scripts/runtime/adapter-channel.mjs';
-import { adapterMain, deferred, renderCommunicationInstructions } from '../../commands/scripts/adapters/common.mjs';
-import { executeCodex, negotiateCodex } from '../../commands/scripts/adapters/codex-v6.mjs';
-import { executeClaude, negotiateClaude } from '../../commands/scripts/adapters/claude-code-v6.mjs';
+import { adapterMain, deferred } from '../../commands/scripts/adapters/common.mjs';
+import { executeCodex, negotiateCodex } from '../../commands/scripts/adapters/codex-v7.mjs';
+import { executeClaude, negotiateClaude } from '../../commands/scripts/adapters/claude-code-v7.mjs';
 
 // The adapter, negotiation, JSONL frames and session binding are real. Only the
 // external backend and the file transport are controlled. Native recovery tests
@@ -62,24 +60,6 @@ function backend(context, args) {
 adapterMain(import.meta.url, {
   ...adapter,
   async execute(context) {
-    const prepare = context.prepareCommunication;
-    context.prepareCommunication = async function (options = {}) {
-      if (!context.request.communication || !context.communicationCandidate.supported) return prepare(options);
-      const { supported: _supported, ...details } = context.communicationCandidate;
-      // Use the real channel in place of its filesystem transport. Capability
-      // validation, resume gating, bindSession and ready/result stay in common.
-      context.bridge = createChildChannel({
-        emitParentMessage: async (text) => context.emit({ type: 'message', text }),
-        submitInput: options.submitInput, canSubmitInput: options.canSubmitInput,
-      });
-      context.bridge.mcpServer = { command: process.execPath, args: ['memory-parent-tool'] };
-      const communication = { status: 'enabled', ...details };
-      const instructions = await renderCommunicationInstructions(communication, context.bridge, options.instructionBindings,
-        pathToFileURL(process.env.FIXTURE_COMMUNICATION_TEMPLATE));
-      context.prompt = `${context.request.prompt}\n\n${instructions}`;
-      context.communication = communication;
-      return context.bridge;
-    };
     context.spawn = async (_command, args) => backend(context, args);
     return adapter.execute(context);
   },

@@ -375,6 +375,71 @@ test('POSIX stopped backend is confirmed while its private-group caller stays al
   assert.ok(result.excluded.includes(result.caller));
 });
 
+// Test Value Gate: long-running tasks spawn thousands of short-lived children.
+// observeTree must prune exited non-root entries while retaining root scope,
+// and stopOwnedTree must finish promptly without per-PID ps storms on dead PIDs.
+test('observeTree prunes exited descendants and stopOwnedTree ignores stale dead history', { timeout: 40000 }, async (t) => {
+  const directory = await temporary(t);
+  await protectPrivatePath(directory, 'directory');
+  const token = randomBytes(24).toString('hex');
+  const env = { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token };
+  const rootCode = `
+    const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume();process.stdin.once("end",()=>process.exit(0))'], { stdio: ['pipe', 'ignore', 'ignore'], env: process.env });
+    process.stdout.write(JSON.stringify({ childPid: child.pid }) + '\\n');
+    process.stdin.once('data', () => {
+      child.once('exit', () => process.stdout.write(JSON.stringify({ childExited: true }) + '\\n'));
+      child.stdin.end();
+    });
+    setTimeout(() => {}, 20000);
+  `;
+  const root = await safeSpawn(process.execPath, ['-e', rootCode], {
+    cwd: directory, resourceDirectory: directory, env, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const rootClosed = once(root, 'close');
+  const rootIdentity = await root.identityReady;
+  assert.ok(rootIdentity?.scope);
+  t.after(async () => {
+    await stopOwnedTree(root.pid, [rootIdentity], token).catch(() => {});
+    await rootClosed;
+  });
+  let buffer = '';
+  const nextMessage = () => new Promise((resolve) => {
+    const onData = (chunk) => {
+      buffer += chunk.toString('utf8');
+      const nl = buffer.indexOf('\n');
+      if (nl >= 0) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        root.stdout.off('data', onData);
+        resolve(JSON.parse(line));
+      }
+    };
+    root.stdout.on('data', onData);
+    onData(Buffer.alloc(0));
+  });
+  const { childPid } = await nextMessage();
+  const whileAlive = await observeTree(root.pid, [rootIdentity], token);
+  assert.ok(whileAlive.some((row) => row.pid === childPid));
+
+  root.stdin.write('end-child\n');
+  assert.deepEqual(await nextMessage(), { childExited: true });
+  const afterChildExit = await observeTree(root.pid, whileAlive, token);
+  assert.equal(afterChildExit.some((row) => row.pid === childPid), false);
+  assert.ok(afterChildExit.some((row) => row.pid === rootIdentity.pid && row.started === rootIdentity.started && row.scope));
+
+  // Feed 2,000 stale exited entries to verify O(1)-fork shutdown and full pruning.
+  const stale = Array.from({ length: 2000 }, (_, index) => ({
+    pid: 500000 + index, ppid: root.pid, pgid: rootIdentity.pgid, started: 'Thu Jan  1 00:00:00 1970',
+  }));
+  const startedAt = performance.now();
+  const result = await stopOwnedTree(root.pid, [...afterChildExit, ...stale], token);
+  const elapsedMs = performance.now() - startedAt;
+  assert.equal(result.stopped, true);
+  assert.deepEqual(result.tracked.map((row) => row.pid), [rootIdentity.pid]);
+  assert.ok(elapsedMs < (process.platform === 'win32' ? 20000 : 5000), `Expected fast cleanup with stale history, took ${Math.round(elapsedMs)}ms`);
+});
+
 // Test Value Gate: independent Windows ACL inspection must confirm the owner,
 // protected DACL and distinct directory/file inheritance after native protection.
 test('native Windows ACL protection matches independent system ACL evidence', { skip: process.platform !== 'win32', timeout: 90000 }, async (t) => {
@@ -568,4 +633,31 @@ test('native Windows Job rejects name collisions and occupied ready paths before
   assert.equal(await fs.lstat(marker).catch(() => null), null);
   first.child.stdin.end();
   assert.deepEqual(await first.closed, [37, null]);
+});
+
+// Test Value Gate: a scopeless known root entry with the same (pid, started)
+// must not drop launch.identity.scope when stopping same-pgid survivors after root exit.
+test('stopOwnedTree retains launched root scope even when known contains a scopeless root entry', { skip: process.platform === 'win32', timeout: 20000 }, async (t) => {
+  const directory = await temporary(t);
+  const token = randomBytes(24).toString('hex');
+  const gcFile = path.join(directory, 'grandchild.pid');
+  const root = await safeSpawn(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process');
+    const fs = require('node:fs');
+    const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { detached: false, stdio: 'ignore', env: process.env });
+    fs.writeFileSync(${JSON.stringify(gcFile)}, String(gc.pid));
+    gc.unref();
+    setTimeout(() => process.exit(0), 150);
+  `], { cwd: directory, detached: true, stdio: 'ignore', env: { ...process.env, AW_SUBAGENT_PROCESS_TOKEN: token } });
+  const rootId = await root.identityReady;
+  assert.ok(rootId?.scope);
+  const exited = once(root, 'close');
+  while (!await fs.access(gcFile).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, 20));
+  const gcPid = Number((await fs.readFile(gcFile, 'utf8')).trim());
+  t.after(() => { try { process.kill(gcPid, 'SIGKILL'); } catch {} });
+  await exited;
+  const scopeless = [{ pid: rootId.pid, ppid: rootId.ppid, pgid: rootId.pgid, started: rootId.started }];
+  const stopped = await stopOwnedTree(rootId.pid, scopeless, token);
+  assert.equal(stopped.stopped, true);
+  assert.throws(() => process.kill(gcPid, 0), { code: 'ESRCH' });
 });

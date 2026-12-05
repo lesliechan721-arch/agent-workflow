@@ -208,11 +208,10 @@ function readCodexPrefixRules(contents: string): { rules: CodexPrefixRule[]; inc
 }
 
 export function reviewInvocationPlatforms(record?: {
-  runtimeConfigKeys?: readonly string[];
-  requiresPlatformContext?: boolean | null;
+  runtimeConfigScope?: 'platform' | 'common' | null;
   runtimeConfigPlatforms: PlatformName[];
 }): readonly PlatformName[] | undefined {
-  return record && (record.requiresPlatformContext || record.runtimeConfigKeys?.length)
+  return record?.runtimeConfigScope === 'platform'
     ? record.runtimeConfigPlatforms : undefined;
 }
 

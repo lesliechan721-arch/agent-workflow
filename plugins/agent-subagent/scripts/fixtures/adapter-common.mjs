@@ -42,9 +42,17 @@ adapterMain(import.meta.url, {
       context.stopped.resolve();
     };
     await context.prepareCommunication();
-    await fs.writeFile(path.join(context.request.runtime.directory, 'initialization.json'), JSON.stringify({ prompt: context.prompt, communication: context.communication, bridgeCreated: !!context.bridge }));
+    await fs.writeFile(path.join(context.request.runtime.directory, 'initialization.json'), JSON.stringify({ prompt: context.prompt, communication: context.communication, channelPrepared: !!context.channel }));
     await context.ready();
     context.generationStarted = true;
+    if (context.request.args.includes('hungCleanupCompleted')) {
+      context.backend = {
+        exitCode: 0,
+        cleanup() { return new Promise(() => {}); },
+      };
+      await context.beginClosing('completed');
+      return { state: 'completed', text: 'Completed report that must not be lost.' };
+    }
     await context.stopped.promise;
     return { state: 'unknown', code: 'fixtureStopped', text: '' };
   },

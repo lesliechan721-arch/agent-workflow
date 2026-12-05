@@ -12,7 +12,7 @@
 
 ## 按受影响机制修改
 
-- 组件、配置、运行配置读取和生命周期脚本采用 组件方法（`references/plugin-components.md`）。
+- 组件、配置、运行配置读取和生命周期脚本采用 组件方法（`references/plugin-components.md`）；独立无宿主命令插件（`kind: "command"`）与伴生托管命令采用 托管命令（`references/managed-commands.md`）。
 - Node 工具、共享 provider、静态或生成资源采用 构建与共享（`references/build-and-sharing.md`）。
 - 模板、平台文件和能力要求采用 平台投影（`references/platform-projection.md`）。
 - Portable 声明和导出采用 Portable 分发（`references/portable-skills.md`）。

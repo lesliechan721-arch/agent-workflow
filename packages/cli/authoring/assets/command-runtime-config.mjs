@@ -18,9 +18,18 @@ function validConfigValue(value) {
     !['__proto__', 'constructor', 'prototype'].includes(key) && validConfigValue(child));
 }
 
+// Match the installed producer's canonical config digest without a runtime dependency.
+function canonicalize(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalize).join(',')}]`;
+  if (record(value)) {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalize(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
 function fail(code = 'commandRuntimeConfigInvalid') {
   const recovery = code === 'commandRuntimeConfigContextMissing'
-    ? 'Launch through aw command run <source/plugin/platform> -- [args...].'
+    ? 'Launch through aw command run <source/plugin[/platform]> -- [args...].'
     : 'Refresh the command package with aw plugin sync or aw command package sync.';
   const error = new Error(`${code}. ${recovery}`);
   error.code = code;
@@ -55,8 +64,10 @@ function readContext() {
   const raw = process.env.AW_COMMAND_RUNTIME_CONFIG;
   if (raw === undefined) fail('commandRuntimeConfigContextMissing');
   const context = JSON.parse(raw);
-  if (!record(context) || Object.keys(context).length !== 4 || context.schemaVersion !== 1
-    || !platforms.includes(context.platform) || typeof context.packageId !== 'string' || !packageIdPattern.test(context.packageId)
+  if (!record(context) || Object.keys(context).length !== 5 || context.schemaVersion !== 1
+    || !(context.scope === 'common' && context.platform === null
+      || context.scope === 'platform' && platforms.includes(context.platform))
+    || typeof context.packageId !== 'string' || !packageIdPattern.test(context.packageId)
     || typeof context.revision !== 'string' || !revisionPattern.test(context.revision)) fail();
   return context;
 }
@@ -66,7 +77,7 @@ export async function readCommandRuntimeConfig(options = {}) {
   try {
     if (!record(options) || Reflect.ownKeys(options).some((key) => key !== 'from' && key !== 'keys')) fail();
     const { from, keys } = options;
-    const { platform, packageId, revision } = readContext();
+    const { scope, platform, packageId, revision } = readContext();
     const reader = await regularFile(fileURLToPath(import.meta.url));
     const readerDirectory = path.dirname(reader);
     const revisionRoot = path.dirname(readerDirectory);
@@ -82,11 +93,19 @@ export async function readCommandRuntimeConfig(options = {}) {
     const owner = await readRecord(path.join(packageRoot, 'owner.json'));
     const receipt = await readRecord(path.join(revisionRoot, '.aw-command-producer.json'));
     const producer = owner.producer;
-    if (owner.schemaVersion !== 2 || owner.owner !== 'agent-workflows' || owner.kind !== 'plugin-command-package'
+    const ownerKeys = Object.keys(owner);
+    const hasOwnerKind = Object.hasOwn(owner, 'pluginKind');
+    if ((hasOwnerKind ? ownerKeys.length !== 5 || owner.pluginKind !== receipt.pluginKind : ownerKeys.length !== 4)
+      || owner.schemaVersion !== 2 || owner.owner !== 'agent-workflows' || owner.kind !== 'plugin-command-package'
       || !record(producer) || Object.keys(producer).length !== 3
       || typeof producer.sourceId !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(producer.sourceId)
       || typeof producer.pluginName !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(producer.pluginName)
-      || !sha256.test(producer.sourceIdentity ?? '') || receipt.schemaVersion !== 2
+      || !sha256.test(producer.sourceIdentity ?? '') || receipt.schemaVersion !== 3
+      || !['host', 'command'].includes(receipt.pluginKind) || receipt.runtimeConfigScope !== scope
+      || (scope === 'platform' && receipt.pluginKind !== 'host')
+      || (scope === 'common' && (receipt.runtimeConfigPlatforms?.length !== 0 || !sha256.test(receipt.runtimeConfigCommonDigest ?? '')
+        || Object.hasOwn(receipt, 'runtimeConfigCommonDigests')))
+      || (scope === 'platform' && Object.hasOwn(receipt, 'runtimeConfigCommonDigest'))
       || !sameProducer(producer, receipt.producer) || typeof receipt.pluginVersion !== 'string' || !receipt.pluginVersion
       || !sha256.test(receipt.sourceContentDigest ?? '') || !Array.isArray(receipt.runtimeConfigPlatforms)
       || receipt.runtimeConfigPlatforms.some((name) => !platforms.includes(name))
@@ -96,22 +115,25 @@ export async function readCommandRuntimeConfig(options = {}) {
     const identity = JSON.stringify({ pluginName: producer.pluginName, schemaVersion: 2,
       sourceId: producer.sourceId, sourceIdentity: producer.sourceIdentity });
     if (`pkg_${createHash('sha256').update(identity).digest('hex')}` !== packageId) fail();
-    if (!receipt.runtimeConfigPlatforms.includes(platform)) fail('commandRuntimeConfigMissing');
+    if (scope === 'platform' && !receipt.runtimeConfigPlatforms.includes(platform)) fail('commandRuntimeConfigMissing');
     if (keys.some((key) => !receipt.runtimeConfigKeys.includes(key))) fail('commandRuntimeConfigKeyDenied');
-    const snapshot = await readRecord(path.join(revisionRoot, '.aw', 'runtime-config', `${platform}.json`)).catch((error) => {
+    const snapshot = await readRecord(path.join(revisionRoot, '.aw', 'runtime-config', `${platform ?? 'common'}.json`)).catch((error) => {
       if (error?.code === 'ENOENT') fail('commandRuntimeConfigMissing');
       throw error;
     });
-    if (Object.keys(snapshot).length !== 8 || snapshot.schemaVersion !== 1 || snapshot.kind !== 'aw-command-runtime-config' || snapshot.platform !== platform
+    if (Object.keys(snapshot).length !== 9 || snapshot.schemaVersion !== 1 || snapshot.kind !== 'aw-command-runtime-config' || snapshot.scope !== scope || snapshot.platform !== platform
       || !sameProducer(producer, snapshot.producer) || snapshot.pluginVersion !== receipt.pluginVersion
       || snapshot.sourceContentDigest !== receipt.sourceContentDigest || !uniqueKeys(snapshot.allowedKeys)
       || snapshot.allowedKeys.length !== receipt.runtimeConfigKeys.length
       || snapshot.allowedKeys.some((key, index) => key !== receipt.runtimeConfigKeys[index])
       || !record(snapshot.effectiveValues) || Object.entries(snapshot.effectiveValues).some(([key, value]) =>
-        !snapshot.allowedKeys.includes(key) || !validConfigValue(value))) fail();
+        !snapshot.allowedKeys.includes(key) || !validConfigValue(value))
+      || (scope === 'common'
+        && `sha256:${createHash('sha256').update(canonicalize(snapshot.effectiveValues)).digest('hex')}` !== receipt.runtimeConfigCommonDigest)) fail();
     return {
       values: Object.fromEntries(keys.filter((key) => Object.hasOwn(snapshot.effectiveValues, key))
         .map((key) => [key, snapshot.effectiveValues[key]])),
+      scope,
       platform,
       installedIdentity: { ...producer, pluginId: `${producer.sourceId}/${producer.pluginName}`, platform,
         pluginVersion: receipt.pluginVersion, sourceContentDigest: receipt.sourceContentDigest },

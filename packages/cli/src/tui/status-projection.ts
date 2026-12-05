@@ -331,6 +331,8 @@ export interface StatusTargetRevision {
 }
 
 export interface StatusV8PluginSummary {
+  kind?: 'host' | 'command';
+  commandRoutes?: { name: string; contracts: string[] }[];
   /** Source index metadata can survive an unreadable individual plugin definition. */
   definitionUnavailable?: boolean;
   pluginName: string;

@@ -346,7 +346,7 @@ describe('AW capability contracts', () => {
     const result = await scanPluginAwCliRequirements({ pluginRoot, manifest: manifest({ skills: './skills' }) })
     expect(result.detected).toEqual([
       'aw.catalog-dev-source.v2', 'aw.catalog-source.v3', 'aw.cli-output.v2',
-      'aw.managed-commands.v2', 'aw.plugin-authoring.v2', 'aw.plugin-config-suggestions.v2', 'aw.plugin-config.v2',
+      'aw.managed-commands.v3', 'aw.plugin-authoring.v2', 'aw.plugin-config-suggestions.v2', 'aw.plugin-config.v2',
       'aw.plugin-recovery.v3', 'aw.skill-eval.v3',
     ])
     expect(result.observations.filter((entry) => entry.code === 'aw-command-unmapped')
@@ -357,9 +357,14 @@ describe('AW capability contracts', () => {
 
   // Test Value Gate: supported command routes require both execution and output capabilities; unknown routes must remain unmapped.
   it.each([
-    ['aw command update example --from ./tool --json --yes', true],
+    ['aw command list --json', true],
+    ['aw command show official/example --json', true],
+    ['aw command run official/example --json', true],
     ['aw command package sync official/example --json --yes', true],
     ['aw command package remove official/example --json --yes', true],
+    ['aw command install --from ./tool --json --yes', false],
+    ['aw command update example --from ./tool --json --yes', false],
+    ['aw command remove example --json --yes', false],
     ['aw command sync example --json', false],
     ['aw command package update example --json', false],
   ] as const)('maps managed command capability support for %s', async (command, supported) => {
@@ -367,7 +372,7 @@ describe('AW capability contracts', () => {
     tempDirs.push(pluginRoot)
     await fs.outputFile(path.join(pluginRoot, 'skills', 'one', 'SKILL.md'), `\`\`\`sh\n${command}\n\`\`\`\n`)
     const result = await scanPluginAwCliRequirements({ pluginRoot, manifest: manifest({ skills: './skills' }) })
-    expect(result.detected).toEqual(supported ? ['aw.cli-output.v2', 'aw.managed-commands.v2'] : [])
+    expect(result.detected).toEqual(supported ? ['aw.cli-output.v2', 'aw.managed-commands.v3'] : [])
     expect(result.observations.map((entry) => entry.code)).toEqual(supported
       ? ['aw-command-detected', 'aw-command-detected'] : ['aw-command-unmapped'])
   })

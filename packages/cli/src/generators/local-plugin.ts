@@ -32,6 +32,7 @@ import {
   computeAwCapabilitySetDigest,
   createAwPluginRequirementsReceipt,
   createBundleSourceManifest,
+  type BundleSourceManifest,
   createPlatformManifestBase,
   discoverWorkspaceExternalConfigSources,
   isIgnoredPluginInputDirectory,
@@ -469,7 +470,7 @@ async function resolveArtifactRuntimeImports(options: {
   outputRoot: string;
   resolver?: CatalogRuntimeImportResolver;
 }): Promise<{
-  manifest: PluginMeta['manifest'];
+  manifest: BundleSourceManifest;
   requiredCapabilities: string[];
   projections: Array<{
     sourcePath: string;
@@ -1722,9 +1723,14 @@ export async function bundleLocalPlugin(
   const historicalComparison = options.runtimeSkillClosureValidation === 'historical';
   const originalPluginRoot = plugin.rootDir;
   const externalConfigSources = await discoverWorkspaceExternalConfigSources(originalPluginRoot);
+  const sourceManifest: BundleSourceManifest = { ...plugin.manifest };
+  if (sourceManifest.kind === 'command' && sourceManifest.command) {
+    sourceManifest.command = { ...sourceManifest.command };
+    delete sourceManifest.command.platforms;
+  }
   plugin = {
     ...plugin,
-    manifest: validatePluginManifest(plugin.rootDir, plugin.manifest, {
+    manifest: validatePluginManifest(plugin.rootDir, sourceManifest, {
       mode: 'source',
       ...(externalConfigSources ? { externalConfigSources } : {}),
     }),
@@ -1773,13 +1779,13 @@ export async function bundleLocalPlugin(
     }
     assertManifestPlatformSupport(plugin.manifest.name, plugin.manifest);
     const supportedPlatforms = resolveSupportedPlatforms(plugin.manifest);
-    await assertSkillRuntimeProjectionTargets(plugin);
-    const skillRuntimeFileProjections = await projectSkillRuntimeFiles({
+    if (supportedPlatforms.size) await assertSkillRuntimeProjectionTargets(plugin);
+    const skillRuntimeFileProjections = supportedPlatforms.size ? await projectSkillRuntimeFiles({
       plugin,
       outputRoot,
       supportedPlatforms,
       resolver: buildPlugin.runtimeContext.resolver,
-    });
+    }) : [];
     const skillRuntimeFiles = skillRuntimeFileProjections.map(({ provenance }) => provenance);
     const artifactRuntimeProjection = await resolveArtifactRuntimeImports({
       plugin,

@@ -1,7 +1,7 @@
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { fixture, supported, testTimeoutMs } from './fixtures/adapter-v6.mjs';
+import { fixture, supported, testTimeoutMs } from './fixtures/adapter-v7.mjs';
 
 for (const backend of ['codex', 'claude']) for (const scenario of ['no terminal', 'nonzero', 'diagnostic overflow']) test(`${backend}: ${scenario} cannot become completed`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, backend, scenario); const run = f.start(); run.send(f.request);

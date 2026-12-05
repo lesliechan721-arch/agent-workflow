@@ -19,7 +19,7 @@ export function describeManagedCommandRouteReview(review: ManagedCommandRouteRev
   ];
 }
 
-export function describeManagedCommandRuntimeConfigChanges(changes: readonly { platform: string; before?: unknown; after?: unknown }[]): string[] {
+export function describeManagedCommandRuntimeConfigChanges(changes: readonly { platform: string | null; before?: unknown; after?: unknown }[]): string[] {
   return changes.map(({ platform, before, after }) =>
-    `Runtime configuration for ${platform}: ${JSON.stringify(before ?? null)} → ${JSON.stringify(after ?? null)}`);
+    `Runtime configuration for ${platform ?? 'common'}: ${JSON.stringify(before ?? null)} → ${JSON.stringify(after ?? null)}`);
 }

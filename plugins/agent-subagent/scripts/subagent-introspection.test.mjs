@@ -8,10 +8,11 @@ import path from 'node:path';
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
 import { parseCommand, executeCommand } from '../commands/scripts/subagent.mjs';
 import { introspectExecutor, introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
+import { fixtureCommandHost, pluginBinding, adapterDescriptor } from './fixtures/managed-adapter.mjs';
 import { eventually, sleep } from './fixtures/subagent-integration.mjs';
 
-const configured = { key: 'offline', adapter: 'custom', modelsPolicy: 'override', models: [{ id: 'first', default: true }] };
-const dynamic = { protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+const configured = { key: 'offline', ...pluginBinding, modelsPolicy: 'override', models: [{ id: 'first', default: true }] };
+const dynamic = { protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
   models: [{ id: 'first', isDefault: true, efforts: ['low'], description: 'from probe' }, { id: 'second' }] };
 const env = { API_KEY: 'private-api-key' };
 
@@ -27,8 +28,8 @@ test('inspect chooses offline, single and batch output from distinct target keys
   const run = (args) => inspectRegistry(commands, parseCommand(['inspect', ...args]), options);
   const summary = await run([]);
   assert.equal(summary.split('\n')[0], 'key\tadapter\trouting_scope\tmodels_policy\tstatic_models\tcommunication\tresume\tdescription');
-  assert.match(summary, /explicit\tcustom\texplicit-only\toverride\t1/u);
-  assert.match(summary, /default-auto\tcustom\tauto\toverride\t1/u);
+  assert.match(summary, /explicit\tplugin\texplicit-only\toverride\t1/u);
+  assert.match(summary, /default-auto\tplugin\tauto\toverride\t1/u);
   const single = JSON.parse(await run(['--executor', 'explicit', '--executor', 'explicit', '--json']));
   assert.deepEqual(single, await introspectExecutor(commands[0], options));
   assert.deepEqual(JSON.parse(await run([...Array.from({ length: 17 }, () => ['--executor', 'explicit']).flat(), '--json'])), single);
@@ -42,7 +43,7 @@ test('inspect chooses offline, single and batch output from distinct target keys
   assert.deepEqual(many.results.map(({ executor }) => executor), ['auto', 'explicit']);
   await assert.rejects(run(['--executor', 'explicit', '--executor', 'native', '--json']), { code: 'nativeUnsupported' });
   const text = await run(['--all']);
-  assert.match(text, /<executor_directory key="default-auto" adapter="custom" scope="auto" source="configured" environment="skipped" default_model="first">/u);
+  assert.match(text, /<executor_directory key="default-auto" adapter="plugin" scope="auto" source="configured" environment="skipped" default_model="first">/u);
   assert.match(text, /\nfirst \[default\]\n/u);
   assert.equal(text.match(/<\/executor_directory>/gu)?.length, 2);
   assert.doesNotMatch(text, /key="explicit"/u);
@@ -57,7 +58,7 @@ test('inspect chooses offline, single and batch output from distinct target keys
 // Test Value Gate: an unknown target must not even start a known probe; a
 // failed probe in a batch must not hide its successful siblings.
 test('inspect prevalidates requested keys and runs distinct probes concurrently', async () => {
-  const commands = ['slow', 'fast', 'broken'].map((key) => ({ key, adapter: 'custom' }));
+  const commands = ['slow', 'fast', 'broken'].map((key) => ({ key, ...pluginBinding }));
   const observed = [];
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
@@ -99,7 +100,7 @@ test('runtime inspect rejects native probing and reads subagentCommands and budg
     assert.throws(() => parseCommand(['inspect', '--all', '--include-native']), { code: 'argumentsInvalid' });
     const listed = await run([]);
     assert.equal(listed.exitCode, 0);
-    assert.match(listed.text, /offline\tcustom\tauto\toverride\t1/u);
+    assert.match(listed.text, /offline\tplugin\tauto\toverride\t1/u);
     assert.deepEqual(calls, [
       ['subagentCommands', 'budgetProfile'],
       ['subagentCommands', 'budgetProfile'],
@@ -111,7 +112,7 @@ test('runtime inspect rejects native probing and reads subagentCommands and budg
 // Config-time suggestions still reuse introspectNativeExecutor locally in the
 // user's terminal; runtime inspect does not invoke it.
 test('config-time native helper merges static notes, handles unsupported hosts, and warns on saveable conflicts', async () => {
-  for (const platform of ['cursor', 'opencode', 'pi', 'copilot', 'grok']) {
+  for (const platform of ['cursor']) {
     const empty = await introspectNativeExecutor(nativeExecutor(platform, {}), { env: {}, platform, probe: assert.fail });
     assert.deepEqual({ ...empty, diagnostics: empty.diagnostics.map(({ code }) => code) }, {
       executor: 'native', adapter: platform, source: 'unavailable', environment: 'skipped',
@@ -154,10 +155,10 @@ test('config-time native helper merges static notes, handles unsupported hosts, 
 });
 
 test('target-scoped validation isolates malformed external executors and warns on saveable model conflicts', async () => {
-  const validExternal = { key: 'stable', adapter: 'custom', modelsPolicy: 'override', models: [{ id: 'stable-model' }] };
-  const brokenExternal = { key: 'broken', adapter: 'custom', models: [{}] };
+  const validExternal = { key: 'stable', ...pluginBinding, modelsPolicy: 'override', models: [{ id: 'stable-model' }] };
+  const brokenExternal = { key: 'broken', ...pluginBinding, models: [{}] };
   const noisyExternal = {
-    key: 'noisy', adapter: 'custom', modelsPolicy: 'override',
+    key: 'noisy', ...pluginBinding, modelsPolicy: 'override',
     models: [
       { id: 'alpha', default: true, efforts: ['low'], defaultEffort: 'high' },
       { id: 'beta', default: true, efforts: [], defaultEffort: 'medium' },
@@ -168,7 +169,7 @@ test('target-scoped validation isolates malformed external executors and warns o
   const options = { env: {}, platform: 'codex', probe: assert.fail };
   // Offline listing and unrelated targets remain isolated from broken external entries.
   const listed = await inspectRegistry(commands, parseCommand(['inspect']), options);
-  assert.match(listed, /stable\tcustom\tauto\toverride\t1/u);
+  assert.match(listed, /stable\tplugin\tauto\toverride\t1/u);
   const stable = JSON.parse(await inspectRegistry(commands, parseCommand(['inspect', '--executor', 'stable', '--json']), options));
   assert.equal(stable.models[0].id, 'stable-model');
   assert.deepEqual(stable.diagnostics, []);
@@ -213,7 +214,7 @@ test('static overrides and an offline registry listing never start a probe', asy
   assert.equal(result.environment, 'skipped');
   assert.equal(result.source, 'configured');
   assert.equal(result.defaultModel, 'first');
-  assert.match(await inspectRegistry([configured], {}, options), /offline\tcustom\tauto\toverride\t1/);
+  assert.match(await inspectRegistry([configured], {}, options), /offline\tplugin\tauto\toverride\t1/);
   const overridden = { ...configured, env: { API_KEY: 'replacement-key' },
     description: 'private-api-key and replacement-key' };
   for (const request of [{}, { executors: [overridden.key], json: true }]) {
@@ -226,19 +227,20 @@ test('static overrides and an offline registry listing never start a probe', asy
   assert.deepEqual(multiDefault.diagnostics.map((d) => [d.code, d.severity]), [['introspectionMultipleDefaultModels', 'warning']]);
 });
 
-test('a custom adapter receives one v6 no-task frame and the merged directory preserves order and masks credentials', async (t) => {
+test('a plugin adapter receives one v7 no-task frame and the merged directory preserves order and masks credentials', async (t) => {
   const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-introspect-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const entrypoint = path.join(workspace, 'adapter.mjs');
   await writeFile(entrypoint, `import assert from 'node:assert/strict';
     const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
-    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), ${JSON.stringify({ protocolVersion: 6, type: 'introspect', executor: 'local', workspace, args: ['fixture'] })});
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), ${JSON.stringify({ protocolVersion: 7, type: 'introspect', executor: 'local', workspace, args: ['fixture'], options: { inspectMode: 'probe' } })});
     assert.equal(process.env.EXTRA, 'private-api-key');
     assert.equal(process.env.AW_COMMAND_RUNTIME_CONFIG, undefined);
     console.log(JSON.stringify(${JSON.stringify(dynamic)}));`);
-  const result = await introspectExecutor({ key: 'local', adapter: 'custom', command: process.execPath, entrypoint, args: ['fixture'],
+  const { host } = await fixtureCommandHost(workspace, { entrypoint });
+  const result = await introspectExecutor({ key: 'local', ...pluginBinding, args: ['fixture'], options: { inspectMode: 'probe' },
     envFrom: { EXTRA: 'API_KEY' }, models: [{ id: 'first', efforts: [], default: false, description: env.API_KEY }, { id: 'added', default: true }] },
-    { workspace, env: { ...env, AW_COMMAND_RUNTIME_CONFIG: 'internal' } });
+    { workspace, commandHost: host, env: { ...env, AW_COMMAND_RUNTIME_CONFIG: 'internal' } });
   assert.equal(result.source, 'merged');
   assert.equal(result.environment, 'available');
   assert.equal(result.defaultModel, 'added');
@@ -249,12 +251,12 @@ test('a custom adapter receives one v6 no-task frame and the merged directory pr
   assert.equal(result.models[0].isDefault, undefined);
   assert.equal(result.models[2].origin, 'configured');
   assert.ok(!JSON.stringify(result).includes(env.API_KEY));
-  const retained = await introspectExecutor({ key: 'local', adapter: 'custom', models: [{ id: 'first', default: false }] }, { probe: () => dynamic });
+  const retained = await introspectExecutor({ key: 'local', ...pluginBinding, models: [{ id: 'first', default: false }] }, { probe: () => dynamic });
   assert.equal(retained.defaultModel, 'first');
 });
 
 test('an empty, unavailable, or unsupported directory keeps its observed environment and static fallback', async () => {
-  const opts = { key: 'local', adapter: 'custom' };
+  const opts = { key: 'local', ...pluginBinding };
   for (const [frame, source, environment] of [
     [dynamic, 'dynamic', 'available'],
     [{ ...dynamic, models: [] }, 'unavailable', 'available'],
@@ -277,7 +279,7 @@ test('an empty, unavailable, or unsupported directory keeps its observed environ
 // Test Value Gate: an environment failure must not tell the caller to start
 // with backend defaults, and a reported cause should appear only once.
 test('inspect reports an unavailable environment without the model fallback', async () => {
-  const executor = { key: 'local', adapter: 'custom' };
+  const executor = { key: 'local', ...pluginBinding };
   const cause = { code: 'notInstalled', message: 'The configured executable is missing.' };
   for (const diagnostics of [[], [cause]]) {
     const frame = { ...dynamic, environment: { status: 'unavailable', code: cause.code }, diagnostics };
@@ -293,22 +295,22 @@ test('inspect reports an unavailable environment without the model fallback', as
 
 // Test Value Gate: a missing executable or managed command host must give
 // the caller actionable failure evidence while retaining configured models.
-test('custom inspection preserves safe launch failure codes', async (t) => {
+test('plugin inspection preserves safe host or unavailable binding diagnostics', async (t) => {
   const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-inspect-failure-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  const adapterDir = path.join(workspace, 'adapter');
-  const linkedDir = path.join(workspace, 'linked');
-  await mkdir(adapterDir);
-  await writeFile(path.join(adapterDir, 'main.mjs'), 'process.exitCode = 1;');
-  await symlink(adapterDir, linkedDir, 'junction');
-  for (const [launch, code] of [
-    [{ adapter: 'custom', command: path.join(workspace, 'missing.exe') }, process.platform === 'win32' ? 'pathMissing' : 'executableNotFound'],
-    [{ adapter: 'custom', command: process.execPath, entrypoint: path.join(workspace, 'missing.mjs') }, 'pathMissing'],
-    [{ adapter: 'custom', command: process.execPath, entrypoint: path.join(linkedDir, 'main.mjs') }, 'pathSymlink'],
-    [{ adapter: 'custom-managed', commandId: 'fixture/adapter' }, 'managedCommandHostMissing'],
-  ]) {
-    const executor = { key: 'local', models: [{ id: 'manual' }], ...launch };
-    const result = await introspectExecutor(executor, { workspace, env: {} });
+  const descriptor = adapterDescriptor(workspace);
+  descriptor.routes.subcommands[0].contracts = [];
+  const { host } = await fixtureCommandHost(workspace, { descriptor });
+  const link = path.join(workspace, 'linked.mjs');
+  await symlink(host.cliEntry, link, 'file').catch((error) => { if (process.platform !== 'win32' || error.code !== 'EPERM') throw error; });
+  const cases = [
+    [{}, 'managedCommandHostMissing'],
+    [{ commandHost: { ...host, cliEntry: link } }, 'managedCommandHostInvalid'],
+    [{ commandHost: host }, 'managedCommandUnavailable'],
+  ];
+  for (const [options, code] of cases) {
+    const executor = { key: 'local', ...pluginBinding, models: [{ id: 'manual' }] };
+    const result = await introspectExecutor(executor, { workspace, env: {}, ...options });
     assert.equal(result.environment, 'unavailable');
     assert.equal(result.source, 'configured');
     assert.deepEqual(result.models.map(({ id }) => id), ['manual']);
@@ -318,7 +320,7 @@ test('custom inspection preserves safe launch failure codes', async (t) => {
 });
 
 test('short environment switches preserve real model identifiers and registry fields', async () => {
-  const executor = { key: 'local', adapter: 'custom', communication: false, resume: false,
+  const executor = { key: 'local', ...pluginBinding, communication: false, resume: false,
     env: { USE_AUTH: '1' }, envFrom: { GATEWAY_SWITCH: 'HOST_SWITCH' } };
   const host = { MAX_THINKING_TOKENS: '0', npm_config_always_auth: 'false', HOST_SWITCH: 'sonnet' };
   const models = [{ id: 'claude-sonnet-4-0' }, { id: 'gpt-5.1' }];
@@ -326,7 +328,7 @@ test('short environment switches preserve real model identifiers and registry fi
   const message = `${credentials[0]} ${credentials[1]} Authorization: Bearer ${credentials[2]}; {"api_key":"${credentials[3]}"}`;
   const options = { env: host, probe: () => ({ ...dynamic, models, diagnostics: [{ code: 'backendDiagnostic', message }] }) };
   const summary = await inspectRegistry([executor], {}, options);
-  assert.match(summary, /local\tcustom\tauto\tmerge\t0\tfalse\tfalse/u);
+  assert.match(summary, /local\tplugin\tauto\tmerge\t0\tfalse\tfalse/u);
   const output = await inspectRegistry([executor], { executors: ['local'], json: true }, options);
   assert.deepEqual(JSON.parse(output).models, models.map((model) => ({ ...model, effortSupport: 'unknown' })));
   for (const credential of credentials) assert.ok(!output.includes(credential));
@@ -398,7 +400,7 @@ for (const [signal, exitCode, batch] of [['SIGINT', 130], ['SIGTERM', 143], ['SI
     await mkdir(path.join(workspace, '.aw'));
     const entrypoint = path.join(workspace, 'adapter.mjs');
     const targets = batch ? ['left', 'right'] : ['local'];
-    const subagentCommands = targets.map((key) => ({ key, adapter: 'custom', command: process.execPath, entrypoint }));
+    const subagentCommands = targets.map((key) => ({ key, ...pluginBinding }));
     const snapshot = { platform: 'codex', installedIdentity: { platform: 'codex' }, values: { subagentCommands } };
     await writeFile(path.join(workspace, '.aw', 'command-runtime-config.mjs'),
       `export const readCommandRuntimeConfig = () => (${JSON.stringify(snapshot)});`);
@@ -413,8 +415,9 @@ for (const [signal, exitCode, batch] of [['SIGINT', 130], ['SIGTERM', 143], ['SI
       spawn(process.execPath, ['-e', ${JSON.stringify(heartbeatCode)}, executor], { stdio: ['ignore', 1, 'ignore'] });
       writeFileSync(executor + '.pid', String(process.pid));
       setTimeout(() => process.exit(1), 12_000);`);
+    const { env: commandHost } = await fixtureCommandHost(workspace, { entrypoint });
     const child = spawn(process.execPath, [path.join(workspace, 'scripts', 'subagent.mjs'), 'inspect', ...(batch ? ['--all'] : ['--executor', 'local']), '--json'], {
-      cwd: workspace, env: { HOME: workspace, PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: workspace, env: { HOME: workspace, PATH: process.env.PATH, ...commandHost }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '', stderr = '';
     child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
@@ -461,7 +464,7 @@ test('inspect strips controls before redaction and omits changed IDs and efforts
       description: 'Private\u009d0;hidden\u0007Credential', efforts: ['high', secret], defaultEffort: secret },
     { id: 'changes\u200bwhenSanitized' },
   ], diagnostics: [{ code: secret, message: split, field: 'Private\u200bCredential' }] };
-  const config = { key: 'local', adapter: 'custom', envFrom: { SOURCE: 'HOST_VALUE' }, models: [{ id: secret }] };
+  const config = { key: 'local', ...pluginBinding, envFrom: { SOURCE: 'HOST_VALUE' }, models: [{ id: secret }] };
   for (const json of [true, false]) {
     const output = await inspectRegistry([config], { executors: ['local'], json }, { env: { HOST_VALUE: secret }, probe: () => frame });
     assert.ok(!output.includes(secret));
@@ -495,7 +498,7 @@ test('inspect strips controls before redaction and omits changed IDs and efforts
 test('inspect only marks effective overlays as merged and keeps defaults tied to the selected model', async () => {
   const frame = { ...dynamic, defaultModel: 'first', defaultEffort: 'low',
     models: [dynamic.models[0], { id: 'second', efforts: ['high'], defaultEffort: 'high' }] };
-  const inspect = (models) => introspectExecutor({ key: 'local', adapter: 'custom', models }, { probe: () => frame, env: {} });
+  const inspect = (models) => introspectExecutor({ key: 'local', ...pluginBinding, models }, { probe: () => frame, env: {} });
   const unchanged = await inspect([{ id: 'first', description: 'from probe', efforts: ['low'], default: false }]);
   assert.equal(unchanged.source, 'dynamic');
   assert.equal(unchanged.defaultEffort, 'low');
@@ -577,7 +580,7 @@ test('inspect keeps text and parseable JSON under the receipt budget and preserv
 });
 
 test('inspect retains the backend failure diagnostic when the directory exceeds its output limit', async () => {
-  const executor = { key: 'local', adapter: 'custom', models: [{ id: 'manual' }] };
+  const executor = { key: 'local', ...pluginBinding, models: [{ id: 'manual' }] };
   const cause = { code: 'notAuthenticated', message: 'Sign in before starting this executor.' };
   const diagnostics = Array.from({ length: 12 }, (_, i) => ({ code: `notice${i}`, message: '&猫'.repeat(1024) }));
   const frame = { ...dynamic, environment: { status: 'unavailable', code: cause.code }, diagnostics: [...diagnostics, cause] };
@@ -599,7 +602,7 @@ test('inspect retains the backend failure diagnostic when the directory exceeds 
 // Test Value Gate: a crowded directory must not starve other targets or erase
 // their default models/leading causes while keeping both formats under budget.
 test('batch output trims largest directories fairly and preserves defaults and primary diagnostics', async () => {
-  const commands = Array.from({ length: 6 }, (_, i) => ({ key: `target-${i}`, adapter: 'custom',
+  const commands = Array.from({ length: 6 }, (_, i) => ({ key: `target-${i}`, ...pluginBinding,
     models: Array.from({ length: 64 }, (_, j) => ({ id: `model-${j}`, description: '猫'.repeat(512),
       ...(j === 63 && { default: true }) })) }));
   const options = { env: {}, platform: 'codex', probe: () => ({
@@ -655,9 +658,9 @@ test('batch output returns a safe error when the minimum directory exceeds its b
 // batch budget pressure before failing with introspectionOutputTooLarge.
 test('batch output trims optional supportedEfforts to stay within budget in both JSON and text modes', async () => {
   const supportedEfforts = Array.from({ length: 128 }, (_, i) => `effort-${String(i).padStart(3, '0')}-${'x'.repeat(245)}`);
-  const commands = [{ key: 'local', adapter: 'custom' }];
+  const commands = [{ key: 'local', ...pluginBinding }];
   for (const models of [[], [{ id: 'default-only', isDefault: true }]]) {
-    const frame = { protocolVersion: 6, type: 'introspection', status: 'supported',
+    const frame = { protocolVersion: 7, type: 'introspection', status: 'supported',
       environment: { status: 'available' }, models, supportedEfforts };
     for (const json of [true, false]) {
       const output = await inspectRegistry(commands, parseCommand(['inspect', '--all', ...(json ? ['--json'] : [])]),
@@ -717,7 +720,7 @@ test('inspect filters routingScope, honors --include-explicit, and computes symm
   };
   const probes = {
     'codex-ext': {
-      protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+      protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
       models: [
         { id: 'gpt-5-mini', efforts: ['low', 'medium'], description: 'fast helper' },
         { id: 'gpt-5.4', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
@@ -726,7 +729,7 @@ test('inspect filters routingScope, honors --include-explicit, and computes symm
       ],
     },
     'agy-ext': {
-      protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' },
+      protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
       models: [
         { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator', efforts: [] },
         { id: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low)', efforts: [] },
@@ -785,7 +788,7 @@ test('inspect filters routingScope, honors --include-explicit, and computes symm
   const bigAgy = { key: 'big-agy', adapter: 'antigravity', routingScope: 'auto' };
   const agyJsonOut = await inspectRegistry([bigAgy], parseCommand(['inspect', '--executor', 'big-agy', '--json']), {
     env: {}, platform: 'antigravity', budgetProfile: 'balanced',
-    probe: () => ({ protocolVersion: 6, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: manyAgyModels }),
+    probe: () => ({ protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: manyAgyModels }),
   });
   assert.ok(Buffer.byteLength(agyJsonOut) <= 32 * 1024);
   const parsedAgy = JSON.parse(agyJsonOut);

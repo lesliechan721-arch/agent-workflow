@@ -6,7 +6,7 @@ import { formatChildResponse, invokeChildTool } from './runtime/adapter-channel.
 const tools = [
   {
     name: 'send_parent',
-    description: 'Submit one message to the parent channel without waiting for a reply. Success does not prove the parent model has read it.',
+    description: 'Use only when blocked and you need the parent to reply, provide missing material, or grant authorization, or when a failed premise requires the parent to decide whether to stop or change direction. Do not send progress updates, partial findings, intermediate results, or previews that can wait for the final result. A receipt confirms channel entry only.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string', minLength: 1, description: 'Nonempty Unicode text, at most 24576 UTF-8 bytes.' } } },
   },
   {
@@ -40,7 +40,7 @@ export async function runMessageMcp(argv, { stdin = process.stdin, stdout = proc
     let result;
     if (request.method === 'initialize') {
       const requested = request.params?.protocolVersion;
-      result = { protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(requested) ? requested : '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'aw-child-communication', version: '6.0.0' } };
+      result = { protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(requested) ? requested : '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'aw-child-communication', version: '7.0.0' } };
     } else if (request.method === 'ping') result = {};
     else if (request.method === 'tools/list') result = { tools };
     else if (request.method === 'tools/call') {

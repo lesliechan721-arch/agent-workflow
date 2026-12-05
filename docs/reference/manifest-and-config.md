@@ -82,6 +82,7 @@ aw dev plugin capabilities --surface config --json
 - `nativeTools`：带 `definitions` 和 `consumers` 的原生协议要求，见[原生工具](native-tools.md)。
 
 - `schemaVersion`：必须显式为整数 `4`，其他版本拒绝读取。
+- `kind`：可选插件类型，`"host"`（缺省）或 `"command"`（独立无宿主、User-only 命令插件）。`"command"` 必填 `command`，自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`，禁止声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"`；且不写入任何 Codex/Claude/Copilot 宿主 marketplace，在 Catalog v7 entry 中投影 `kind: "command"`。
 - `name`：插件名称，符合 `^[a-z0-9]+(?:-[a-z0-9]+)*$` 规范。
 - `version`：单插件稳定语义版本（SemVer）。由作者或发布流程维护，仅标识 artifact 版本，不代表 AW capability。
 - `description`：插件功能简要描述文本。
@@ -119,8 +120,10 @@ aw dev plugin capabilities --surface config --json
   - `aw.platform-components.v3`、`aw.platform-render-context.v3`：声明 artifacts 时派生。
   - `aw.artifact-fragments.v1`：声明 `fragmentProviders`、`scripts.fragments.render` 或 `fragments` 跨插件文本片段绑定时派生。
   - `aw.skill-agent-placeholder.v1`：静态或构建后 Skill Markdown 引用同包 Agent 时派生；动态 renderer 生成该占位符时显式声明。详见[Skill 引用同包 Agent](#skill-agent-placeholder)。
+  - `aw.command-plugin.v1`：声明 `kind: "command"` 独立命令插件时派生。
+  - `aw.managed-commands.v3`：声明 `command`、结构化命令权限或调用托管命令 CLI 时派生。
   - `aw.installed-runtime-config.v2`：使用运行时配置读取时声明。
-- `dependencies`：同 Catalog 来源内的运行时依赖插件名称数组（仅写裸插件名，不得包含来源前缀）。依赖图必须无环，且依赖的平台支持集合必须覆盖当前插件。运行时按目标平台和已观察到的提供位置逐边绑定，同一提供者的下游依赖在该提供者范围内解析。配置或安装的影响见[依赖与部分成功](../maintainers/architecture/lifecycle.md#依赖与部分成功)。
+- `dependencies`：同 Catalog 来源内的运行时依赖插件名称数组（仅写裸插件名，不得包含来源前缀）。依赖图必须无环：`kind: "host"` 可依赖同源 `host`（依赖平台支持集合须覆盖当前插件）或 `command` 插件（绑定到无平台 User 命令提供者节点）；`kind: "command"` 仅允许依赖同源 `kind: "command"` 插件，依赖 `host` 在校验期拒绝。运行时按目标平台和已观察到的提供位置逐边绑定，同一提供者的下游依赖在该提供者范围内解析。配置或安装的影响见[依赖与部分成功](../maintainers/architecture/lifecycle.md#依赖与部分成功)。
 
 ### 2.2 路径与节点安全约束
 

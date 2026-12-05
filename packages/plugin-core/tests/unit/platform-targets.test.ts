@@ -39,6 +39,18 @@ describe('canonical platform registry', () => {
   it('keeps transitive dependency platform requirements complete', () => {
     expect(() => assertPluginDependencyPlatformCoverage({ source: 'example', consumer: { name: 'consumer', platforms: ['codex', 'pi'] }, dependency: { name: 'dependency', platforms: ['codex'] }, path: ['root', 'consumer', 'dependency'] })).toThrow(/pi.*root -> consumer -> dependency/u);
   });
+  it('uses no host platforms and restricts standalone command dependencies', () => {
+    const command = { name: 'commands', kind: 'command' } as const;
+    const host = { name: 'host' };
+    expect(resolveSupportedPlatforms(command)).toEqual(new Set());
+    expect(resolveSupportedNativePlatforms(command)).toEqual(new Set());
+    expect(() => assertPluginDependencyPlatformCoverage({ source: 'example', consumer: host, dependency: command })).not.toThrow();
+    expect(() => assertPluginDependencyPlatformCoverage({
+      source: 'example', consumer: { ...command, name: 'consumer' }, dependency: command,
+    })).not.toThrow();
+    expect(() => assertPluginDependencyPlatformCoverage({ source: 'example', consumer: command, dependency: host }))
+      .toThrow(/commands.*host/u);
+  });
   it('uses supported platform keys in config, templates, resource selectors and entry overrides', () => {
     for (const platform of ['copilot', 'grok'] as const) {
       const parsed = validatePluginManifest('/tmp/consumer', manifest({ platforms: [platform],

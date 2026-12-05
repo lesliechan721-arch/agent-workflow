@@ -135,13 +135,13 @@ export function createChildChannel({ emitParentMessage, submitInput, canSubmitIn
   };
 }
 
-/** One adapter owns the scheduler; tools only publish private requests. */
-export async function createChildBridge({ directory, deadlineAt, toolkit, emitParentMessage, submitInput, canSubmitInput } = {}) {
-  if (!absolutePath(directory) || !(deadlineAt === null || epochMs(deadlineAt)) || !fields(toolkit, ['module', 'command', 'messageScript', 'mcpScript'])
-      || ['module', 'command', 'messageScript', 'mcpScript'].some((key) => !absolutePath(toolkit[key])) || typeof emitParentMessage !== 'function'
+/** The worker owns one scheduler; child tools only publish private requests. */
+export async function createChildBridge({ directory, deadlineAt, executables, emitParentMessage, submitInput, canSubmitInput } = {}) {
+  if (!absolutePath(directory) || !(deadlineAt === null || epochMs(deadlineAt)) || !fields(executables, ['command', 'messageScript', 'mcpScript'])
+      || ['command', 'messageScript', 'mcpScript'].some((key) => !absolutePath(executables[key])) || typeof emitParentMessage !== 'function'
       || (submitInput !== undefined && typeof submitInput !== 'function')
       || (canSubmitInput !== undefined && typeof canSubmitInput !== 'function')) fail('bridgeInvalid', 'The child bridge configuration is invalid.');
-  for (const file of Object.values(toolkit)) await assertNoReparsePath(file, 'file');
+  for (const file of Object.values(executables)) await assertNoReparsePath(file, 'file');
   await verifyPrivatePath(path.dirname(directory), 'directory');
   await fs.mkdir(directory, { mode: 0o700 });
   await protectPrivatePath(directory, 'directory');
@@ -242,10 +242,11 @@ export async function createChildBridge({ directory, deadlineAt, toolkit, emitPa
     deadlineTimer = setTimeout(tick, Math.max(0, Math.min(deadlineAt - Date.now(), 2147483647)));
   }
   return {
-    mcpServer: { command: toolkit.command, args: [toolkit.mcpScript, '--bridge', bindingFile] },
-    script: { command: toolkit.command, args: [toolkit.messageScript, '--bridge', bindingFile] },
+    mcpServer: { command: executables.command, args: [executables.mcpScript, '--bridge', bindingFile] },
+    script: { command: executables.command, args: [executables.messageScript, '--bridge', bindingFile] },
     acceptInput: queue.acceptInput,
     hasPendingInput: queue.hasPendingInput,
+    schedule: queue.schedule,
     close,
   };
 }

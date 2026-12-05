@@ -2,6 +2,7 @@ import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { adapterDescriptor, fixtureCommandHost } from './fixtures/managed-adapter.mjs';
 import { fixture, eventually, terminalPattern, windows, testTimeoutMs, blocks, field, successful } from './fixtures/subagent-integration.mjs';
 
 // Test Value Gate: pending is not false; late ready must survive fast closing and
@@ -119,32 +120,32 @@ for (const environment of [{ status: 'available' }, { status: 'unavailable', cod
   assert.equal((await f.command(['wait', '--run', started.run])).stdout, 'settled\n');
 });
 
-// Test Value Gate: a custom entry can fail before the adapter process exists.
-// The same worker result path must retain the safe failure without model input.
-for (const target of ['command', 'entrypoint', ...(process.platform === 'win32' ? [] : ['nonExecutable'])]) test(`custom ${target} failure has a fixed unavailable environment result`, { timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: an installed adapter can be removed or lose its contract
+// between configuration and start. These failures create no run or model input.
+for (const target of ['unavailable', 'noContract']) test(`plugin ${target} fails before run publication`, { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const executor = f.snapshot.values.subagentCommands[0];
-  if (target === 'nonExecutable') {
-    executor.command = path.join(f.directory, 'non-executable');
-    await fs.writeFile(executor.command, 'fixture', { mode: 0o600 });
-  } else executor[target] = path.join(f.directory, 'missing-custom-entry');
-  await f.save();
-  const started = await f.start();
+  const descriptor = adapterDescriptor(f.directory);
+  if (target === 'unavailable') descriptor.availability = 'unavailable';
+  else descriptor.routes.subcommands[0].contracts = [];
+  const { env } = await fixtureCommandHost(f.directory, { descriptor });
+  const started = await f.start({}, { env });
   assert.equal(started.code, 1);
-  const code = target === 'nonExecutable' ? 'executableNotRunnable' : 'pathMissing';
-  assert.equal(field(started.stdout, 'environment'), undefined);
-  assert.equal(field(started.stdout, 'communication'), undefined);
-  const result = await eventually(async () => {
-    const response = await f.command(['result', '--run', started.run]);
-    return field(response.stderr, 'code') !== 'resultNotReady' && response;
-  }, 'custom initialization failure');
-  successful(result, 'result');
-  assert.equal(field(result.stdout, 'state'), 'failed');
-  assert.equal(field(result.stdout, 'generation_started'), 'false');
-  assert.equal(field(result.stdout, 'environment'), undefined);
-  assert.equal(field(result.stdout, 'environment_code'), undefined);
-  assert.equal(field(result.stdout, 'code'), code);
-  assert.deepEqual((await f.evidence(started.run)).result.initialization.environment, { status: 'unavailable', code });
-  assert.equal((await f.command(['wait', '--run', started.run])).stdout, 'settled\n');
+  assert.equal(field(started.stderr, 'code'), 'managedCommandUnavailable');
+  assert.equal(started.run, undefined);
   assert.equal(await fs.stat(f.generations).catch(() => null), null);
+  assert.deepEqual(await fs.readdir(f.temporaryRoot), []);
+});
+
+test('plugin options containing a resolved credential cannot enter run storage', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const credential = 'fixture-secret-value';
+  Object.assign(f.snapshot.values.subagentCommands[0], {
+    envFrom: { SERVICE_DATA: 'SOURCE' }, options: { settings: credential },
+  });
+  await f.save();
+  const rejected = await f.start({}, { env: { SOURCE: credential } });
+  assert.equal(field(rejected.stderr, 'code'), 'executorInvalid');
+  assert.equal(rejected.run, undefined);
+  assert.doesNotMatch(rejected.stderr + rejected.stdout, /fixture-secret-value/);
+  assert.deepEqual(await fs.readdir(f.temporaryRoot), []);
 });

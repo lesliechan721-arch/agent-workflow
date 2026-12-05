@@ -4,7 +4,7 @@
 
 ## Plugin、组件与 profile
 
-核对 manifest 中的组件 key、静态 source、动态组件集合、共享输入与所选 profile 是否对应。单 Skill 关注其必要来源；Plugin 范围还需检查容器声明能否支持这些组件，以及组件的配置与 scope 是否相容。
+核对 manifest 中的 `kind`（默认 `host` 或独立命令插件 `command`）、组件 key、静态 source、动态组件集合、共享输入与所选 profile 是否对应。单 Skill 关注其必要来源；Plugin 范围还需检查容器声明能否支持这些组件（`kind: "command"` 禁止任何宿主专属字段、宿主市场投影与平台配置，且仅可依赖同源 `kind: "command"`），以及组件的配置与 scope 是否相容。
 
 同一公开能力在各 surface 的权限、model-callable/manual-only 策略和必要环境应符合声明。涉及组件或配置采用 组件方法（`references/plugin-components.md`），平台字段、文件投影和能力要求采用 平台投影（`references/platform-projection.md`）。
 

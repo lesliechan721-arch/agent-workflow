@@ -90,7 +90,7 @@ Catalog source bundle 保存 canonical 及各平台静态输入，不提前生�
 
 ## 2. 已安装配置读取合同
 
-本节适用于最终 Skill 目录。共享命令脚本使用命令包自身的[按平台运行配置快照](managed-commands.md#运行配置快照)。
+本节适用于最终 Skill 目录。共享命令脚本使用命令包自身的[`common` 或 `platform` 运行配置快照](managed-commands.md#运行配置快照)。
 
 动态 Skill 的 runtimeConfig: { keys: string[] } 要求 aw.installed-runtime-config.v2。keys 必须非空、无重复，属于 artifacts.configKeys 的非敏感闭包，且本次平台 capability 支持该运行合同。具体 Native 平台的运行配置和命令闭包仍需独立资格。
 
@@ -386,6 +386,7 @@ AW 固定使用 bundle 内的 Node entry 执行脚本，**以 bundle plugin root
     "rootDir": "/path/to/plugin/bundle"
   },
   "target": {
+    "kind": "host",
     "platform": "codex",
     "scope": "user"
   },
@@ -397,8 +398,9 @@ AW 固定使用 bundle 内的 Node entry 执行脚本，**以 bundle plugin root
 }
 ```
 
+- **判别联合 `target`**：宿主插件为 `{ kind: "host", platform, scope, projectRoot? }`；独立命令插件（`kind: "command"`）为无平台 User 目标 `{ kind: "command", scope: "user" }`。
 - **上下文排除项**：context **不包含** component outcome、平台 home、store path、artifact 内容或私有运行状态；顶层**没有** `action` 或 `targetDirectory` 字段。
-- **target.projectRoot 字段条件性**：对于 `scope: "user"`，AW 完全省略 `projectRoot` 字段（**绝不写入 `null`**）；仅当 `scope: "project"` 时才包含指向项目根目录的规范绝对路径字符串（`projectRoot: string`）。
+- **target.projectRoot 字段条件性**：对于 `scope: "user"`（含 `kind: "command"`），AW 完全省略 `projectRoot` 字段（**绝不写入 `null`**）；仅当 `kind: "host"` 且 `scope: "project"` 时才包含指向项目根目录的规范绝对路径字符串（`projectRoot: string`）。
 - **脱敏输出**：stdout 和 stderr 按生效的 sensitive 配置脱敏。
 - **stdin 消费与 EPIPE 语义**：
   - AW 等待 stdin 写入完成或受控失败、脚本退出和进程树清理后才完成 target。

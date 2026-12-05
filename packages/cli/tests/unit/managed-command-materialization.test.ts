@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getCommandPackageId, type PlatformName } from '@lesliechan721/aw-plugin-core/manifest';
 
 import {
+  inspectManagedCommandConfigApply,
   managedCommandProducerIdentity,
   prepareManagedCommandPackage,
   publishPreparedManagedCommandPackage,
@@ -85,6 +86,39 @@ describe('shared command package materialization', () => {
       await candidate.cleanup();
     }
   }
+
+  it('publishes and applies common config without a platform, binding it to a new revision', async () => {
+    await plugin();
+    const manifest = await fs.readJson(manifestPath);
+    manifest.kind = 'command';
+    delete manifest.platforms;
+    delete manifest.command.platforms;
+    manifest.command.routes.fallback.contracts = [{ id: 'fixture.adapter.v1' }];
+    await fs.writeJson(manifestPath, manifest);
+    const current = { ...await readPluginManifest(pluginRoot), sourceId: 'fixture', sourceIdentity: `sha256:${'a'.repeat(64)}` };
+    const first = await publish(current, { kind: 'platform-sync', platforms: [] });
+    expect(first.record).toMatchObject({ schemaVersion: 3, pluginKind: 'command', runtimeConfigScope: 'common',
+      runtimeConfigPlatforms: [], routes: { fallback: { contracts: [{ id: 'fixture.adapter.v1' }] } } });
+    const firstSnapshot = path.join(first.resourceRoot, '.aw/runtime-config/common.json');
+    expect(await fs.readJson(firstSnapshot)).toMatchObject({
+      schemaVersion: 1, scope: 'common', platform: null, allowedKeys: ['mode'], effectiveValues: { mode: 'normal' },
+    });
+    expect(await fs.readdir(path.dirname(firstSnapshot))).toEqual(['common.json']);
+    const config = { ...inputs(current), activePlatforms: [] };
+    expect(await inspectManagedCommandConfigApply(config)).toBeUndefined();
+    await writePluginConfigStore({ ...inputs(current), pluginName: current.manifest.name, sourceId: current.sourceId,
+      sourceIdentity: current.sourceIdentity, scope: 'user', values: { mode: 'applied' } });
+    expect((await readManagedCommandRuntimeConfigSnapshot(first.resourceRoot, first.record, null)).effectiveValues)
+      .toEqual({ mode: 'normal' });
+    const operation = await inspectManagedCommandConfigApply(config);
+    expect(operation).toEqual({ kind: 'config-apply', platforms: [], refreshRoutes: false, refreshCommon: true });
+    const updated = await publish(current, operation!);
+    expect(updated.resourceRoot).not.toBe(first.resourceRoot);
+    expect(updated.changes).toEqual([{ platform: null, before: { mode: 'normal' }, after: { mode: 'applied' } }]);
+    expect((await readManagedCommandRuntimeConfigSnapshot(updated.resourceRoot, updated.record, null)).effectiveValues)
+      .toEqual({ mode: 'applied' });
+    expect(await inspectManagedCommandConfigApply(config)).toBeUndefined();
+  });
 
   // Platform sync crosses a version boundary without exposing another platform's unapplied override.
   it('reissues untouched snapshots with the new revision identity and keeps their last applied values', async () => {
@@ -179,7 +213,7 @@ describe('shared command package materialization', () => {
       schemaVersion: 4, name: 'routing', version: '1.0.0', description: 'Dynamic command routes.',
       platforms: ['codex', 'claude'], marketplace: { category: 'test', strict: true,
         policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
-      requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+      requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
       command: { sourceDir: './tools', mode: 'dynamic', refreshKeys: ['mode'] },
       scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } },
       config: { schemaVersion: 5, fields: {

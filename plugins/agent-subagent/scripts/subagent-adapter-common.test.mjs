@@ -71,7 +71,7 @@ async function fixture(t, { deadlineAt = null, communication = true, args = [], 
     child.stdout.destroy(); child.stderr.destroy();
     await fs.rm(root, { recursive: true, force: true });
   });
-  const send = (frame) => child.stdin.write(`${JSON.stringify({ protocolVersion: 6, ...frame })}\n`);
+  const send = (frame) => child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...frame })}\n`);
   const waitFor = (type) => new Promise((resolve, reject) => {
     let timer;
     const finish = (error, frame) => {
@@ -103,14 +103,22 @@ async function fixture(t, { deadlineAt = null, communication = true, args = [], 
     assert.equal(frames.at(-1).type, 'result');
     return result;
   };
+  const runId = randomBytes(8).toString('base64url');
   send({
-    type: 'start', run: { id: randomBytes(8).toString('base64url'), name: 'lifecycle-fixture', deadlineAt },
+    type: 'start', permissionMode: 'default', run: { id: runId, name: 'lifecycle-fixture', deadlineAt },
     execution: { executor: 'fixture' }, workspace,
     prompt: 'Wait for the lifecycle stop.', args, communication, resume: true, ...(codex === undefined ? {} : { codex }),
-    runtime: { directory, toolkit: {
-      command: process.execPath, module: path.join(scripts, 'runtime/adapter-channel.mjs'),
-      messageScript: path.join(scripts, 'message.mjs'), mcpScript: path.join(scripts, 'message-mcp.mjs'),
-    } },
+    runtime: {
+      directory,
+      ...(communication ? {
+        communication: {
+          serverName: `aw_parent_${runId}`,
+          tools: ['send_parent', 'receive_parent'],
+          mcpServer: { command: process.execPath, args: [path.join(scripts, 'message-mcp.mjs'), '--bridge', path.join(directory, 'binding.json')] },
+          script: { command: process.execPath, args: [path.join(scripts, 'message.mjs'), '--bridge', path.join(directory, 'binding.json')] },
+        },
+      } : {}),
+    },
   });
   return { child, frames, send, waitFor, advance, finish, directory, diagnostics: () => diagnostic };
 }
@@ -153,7 +161,7 @@ test('adapterMain: disabled communication checks the executable and skips commun
   assert.deepEqual((await run.waitFor('ready')).initialization.capabilities.communication, { status: 'disabled' });
   const observed = JSON.parse(await fs.readFile(path.join(run.directory, 'initialization.json'), 'utf8'));
   assert.equal(observed.prompt, 'Wait for the lifecycle stop.');
-  assert.equal(observed.bridgeCreated, false);
+  assert.equal(observed.channelPrepared, false);
   await fs.access(path.join(run.directory, 'environment-checked.json'));
   assert.equal(await fs.stat(path.join(run.directory, 'queried.json')).catch(() => null), null);
   assert.equal(await fs.stat(path.join(run.directory, 'communication')).catch(() => null), null);
@@ -209,6 +217,9 @@ test('installed communication template selects actual tools across capability co
   for (const passiveDelivery of ['in-turn', 'turn-boundary', 'none']) {
     const communication = { status: 'enabled', transport: 'mcp', passiveDelivery };
     const prompt = await renderCommunicationInstructions(communication, undefined, { sendTool: 'mcp__private__send_parent', receiveTool: 'mcp__private__receive_parent' }, template);
+    // Static contract exception: a missing prohibition would permit intermediate parent messages; behavior test is not suitable because only the model can classify the purpose of a message.
+    assert.match(prompt, /only if you are blocked.*a failed premise/);
+    assert.match(prompt, /Put progress, partial findings, intermediate results, and any previews that can wait in your final result/);
     assert.ok(prompt.includes('`mcp__private__send_parent`'));
     assert.ok(prompt.includes('`mcp__private__receive_parent`'));
     assert.equal(prompt.includes('@@'), false);
@@ -257,7 +268,7 @@ for (const sendTextMode of [undefined, 'argument']) for (const input of ['text',
   const messages = [];
   bridge = await createChildBridge({
     directory: path.join(root, "channel 'quotes' $literal $(not-run)"), deadlineAt: null,
-    toolkit: { command: process.execPath, module: path.join(installed, 'runtime/adapter-channel.mjs'), messageScript: path.join(installed, 'message.mjs'), mcpScript: path.join(installed, 'message-mcp.mjs') },
+    executables: { command: process.execPath, messageScript: path.join(installed, 'message.mjs'), mcpScript: path.join(installed, 'message-mcp.mjs') },
     emitParentMessage: async (text) => { messages.push(text); },
   });
   const bindings = { shell: 'posix', ...(sendTextMode ? { sendTextMode } : {}) };
@@ -285,7 +296,7 @@ for (const sendTextMode of [undefined, 'argument']) for (const input of ['text',
 test('initialization diagnostics summarize field groups within the ready frame budget', () => {
   const diagnostics = Array.from({ length: 100 }, (_, index) => ({ code: 'profileFieldIgnored', field: `features.unknown_${index}`, message: 'Unsupported field; SYNTHETIC_SECRET is omitted.' }));
   const summary = summarizeDiagnostics(diagnostics, { API_TOKEN: 'SYNTHETIC_SECRET' });
-  const frame = { protocolVersion: 6, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: summary };
+  const frame = { protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: summary };
   validateFrame(frame, 'adapter');
   assert.equal(JSON.stringify(frame).includes('SYNTHETIC_SECRET'), false);
   assert.equal(summary[0].code, 'diagnosticsSummarized');
@@ -298,7 +309,7 @@ test('initialization diagnostics summarize field groups within the ready frame b
 test('initialization diagnostics handle redaction expansion without accepting invalid input', () => {
   const diagnostic = { code: 'profileFieldIgnored', field: `features.base${'f'.repeat(499)}`, message: `base${'m'.repeat(2044)}` };
   const summary = summarizeDiagnostics([diagnostic], { API_TOKEN: 'base' });
-  validateFrame({ protocolVersion: 6, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: summary }, 'adapter');
+  validateFrame({ protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: summary }, 'adapter');
   assert.equal(summary[0].code, diagnostic.code);
   assert.equal(summary[0].field, undefined);
   assert.match(summary[0].message, /message omitted/);
@@ -312,7 +323,7 @@ test('initialization diagnostics handle redaction expansion without accepting in
   const expanded = summarizeDiagnostics(Array.from({ length: 8 }, () => ({ code: diagnostic.code, message: 'base'.repeat(50) })), { API_TOKEN: 'base' });
   assert.equal(expanded[0].code, 'diagnosticsSummarized');
   assert.match(expanded[0].message, /^8\b/);
-  validateFrame({ protocolVersion: 6, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: expanded }, 'adapter');
+  validateFrame({ protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: expanded }, 'adapter');
   const reducible = 'long-protected-value'.repeat(110);
   for (const invalid of [{ ...diagnostic, code: 'invalid-code' }, { ...diagnostic, message: reducible }, { ...diagnostic, field: 'f'.repeat(513) }, { ...diagnostic, field: 'features.\ninvalid' }]) {
     assert.throws(() => summarizeDiagnostics([invalid], { API_TOKEN: reducible }), { code: 'protocolInvalid' });
@@ -321,7 +332,7 @@ test('initialization diagnostics handle redaction expansion without accepting in
 
 // Test Value Gate: custom adapters using the common helper retain the same
 // prohibition on Codex-only controls as other non-Codex adapters.
-test('common custom adapter rejects misplaced Codex configuration before negotiation', async (t) => {
+test('adapter without Codex rejects misplaced Codex configuration before negotiation', async (t) => {
   const f = await fixture(t, { codex: { cliSource: 'app', bypassHookTrust: true } });
   const result = await f.finish();
   assert.equal(result.code, 'protocolInvalid');
@@ -329,4 +340,148 @@ test('common custom adapter rejects misplaced Codex configuration before negotia
   assert.equal(result.generationStarted, false);
   assert.equal(result.initialization, undefined);
   assert.equal(f.frames.some((frame) => frame.type === 'ready'), false);
+});
+
+// Test Value Gate: if backend cleanup hangs past the 25s closing watchdog,
+// adapterMain must still emit the terminal result frame preserving generated text
+// before the worker's 30s localStopTimeout discards it.
+test('adapterMain preserves generated text when hung backend cleanup hits the closing timer', { timeout: testTimeoutMs }, async (t) => {
+  const run = await fixture(t, { args: ['hungCleanupCompleted'] });
+  await run.waitFor('closing');
+  await run.advance(25000);
+  const result = await run.finish();
+  assert.equal(result.state, 'unknown');
+  assert.equal(result.code, 'backendShutdownUnconfirmed');
+  assert.equal(result.generationStarted, true);
+  assert.equal(result.backendExitCode, 0);
+  assert.equal(result.text, 'Completed report that must not be lost.');
+});
+
+test('codex-v7 preserves completed text and sessionId when thread/unsubscribe errors or exits early', { skip: process.platform === 'win32', timeout: 20000 }, async (t) => {
+  const base = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-codex-unsub-'));
+  t.after(() => fs.rm(base, { recursive: true, force: true }));
+  for (const mode of ['rpc-error', 'exit-early']) {
+    const dir = path.join(base, mode), bin = path.join(dir, 'bin'), runDir = path.join(dir, 'run');
+    await fs.mkdir(bin, { recursive: true });
+    await fs.mkdir(runDir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(bin, 'codex'), `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) { console.log("codex 0.1.0"); process.exit(0); }
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.method === "initialize") send({ id: m.id, result: { userAgent: "fake" } });
+  else if (m.method === "thread/start") send({ id: m.id, result: { thread: { id: "thr-keep-1" }, model: "gpt-5" } });
+  else if (m.method === "turn/start") {
+    send({ id: m.id, result: { turn: { id: "turn-1" } } });
+    setTimeout(() => {
+      send({ method: "item/completed", params: { threadId: "thr-keep-1", turnId: "turn-1", item: { type: "agentMessage", phase: "final_answer", text: "PRESERVED_REPORT_BODY" } } });
+      send({ method: "turn/completed", params: { threadId: "thr-keep-1", turnId: "turn-1", turn: { id: "turn-1", status: "completed" } } });
+    }, 20);
+  } else if (m.method === "thread/unsubscribe") {
+    if (${JSON.stringify(mode)} === "rpc-error") { send({ id: m.id, error: { code: -32000, message: "err" } }); setTimeout(() => process.exit(0), 20); }
+    else process.exit(0);
+  }
+});
+`, { mode: 0o755 });
+    const startFrame = {
+      protocolVersion: 7, type: 'start',
+      run: { id: 'TestRun0001', name: 't', deadlineAt: null },
+      execution: { executor: 'codex' },
+      codex: { cliSource: 'cli', bypassHookTrust: false },
+      args: [], workspace: dir, prompt: 'hi', communication: false, resume: false, permissionMode: 'default',
+      runtime: { directory: runDir },
+    };
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(scripts, 'adapters/codex-v7.mjs')], {
+        cwd: dir, detached: true,
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex') },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const frames = [];
+      let buf = '';
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        for (let idx = buf.indexOf('\n'); idx >= 0; idx = buf.indexOf('\n')) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line) frames.push(JSON.parse(line));
+        }
+      });
+      child.once('error', reject);
+      child.once('close', () => resolve(frames.find((frame) => frame.type === 'result')));
+      child.stdin.write(`${JSON.stringify(startFrame)}\n`);
+    });
+    assert.equal(result.state, 'completed', mode);
+    assert.equal(result.text, 'PRESERVED_REPORT_BODY', mode);
+    assert.equal(result.sessionId, 'thr-keep-1', mode);
+  }
+});
+
+test('adapterMain keeps localTreeStopUnconfirmed when beforeSubmission stop leaves a live tagged orphan', { skip: process.platform === 'win32', timeout: 20000 }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-common-orphan-'));
+  const bin = path.join(dir, 'bin'), runDir = path.join(dir, 'run'), orphanFile = path.join(dir, 'orphan.pid');
+  await fs.mkdir(bin, { recursive: true });
+  await fs.mkdir(runDir, { recursive: true, mode: 0o700 });
+  let orphanPid;
+  t.after(async () => {
+    if (orphanPid) { try { process.kill(orphanPid, 'SIGKILL'); } catch {} }
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  await fs.writeFile(path.join(bin, 'codex'), `#!/usr/bin/env node
+import { spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) { console.log("codex 0.1.0"); process.exit(0); }
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (l) => {
+  if (JSON.parse(l).method === "initialize") {
+    // Double-fork so the tagged daemon is already reparented outside codex's
+    // ppid tree and POSIX process group before the test sends stop.
+    spawnSync(process.execPath, ["-e", \`
+      const { spawn } = require("node:child_process");
+      const o = spawn(process.execPath, ["-e", "require('node:fs').writeFileSync(" + JSON.stringify(${JSON.stringify(orphanFile)}) + ", String(process.pid)); setInterval(()=>{},10000)"], { detached: true, stdio: "ignore", env: process.env });
+      o.unref();
+    \`], { stdio: "ignore", env: process.env });
+  }
+});
+rl.on("close", () => process.exit(0));
+`, { mode: 0o755 });
+  const startFrame = {
+    protocolVersion: 7, type: 'start',
+    run: { id: 'TestRun0003', name: 't', deadlineAt: null },
+    execution: { executor: 'codex' },
+    codex: { cliSource: 'cli', bypassHookTrust: false },
+    args: [], workspace: dir, prompt: 'hi', communication: false, resume: false, permissionMode: 'default',
+    runtime: { directory: runDir },
+  };
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(scripts, 'adapters/codex-v7.mjs')], {
+      cwd: dir, detached: true,
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex') },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const frames = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      for (let idx = buf.indexOf('\n'); idx >= 0; idx = buf.indexOf('\n')) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) frames.push(JSON.parse(line));
+      }
+    });
+    const poll = setInterval(() => {
+      fs.readFile(orphanFile, 'utf8').then((raw) => {
+        orphanPid = Number(raw.trim());
+        clearInterval(poll);
+        setTimeout(() => child.stdin.write(`${JSON.stringify({ protocolVersion: 7, type: 'stop', reason: 'requested' })}\n`), 50);
+      }).catch(() => {});
+    }, 20);
+    child.once('error', (error) => { clearInterval(poll); reject(error); });
+    child.once('close', () => { clearInterval(poll); resolve(frames.find((frame) => frame.type === 'result')); });
+    child.stdin.write(`${JSON.stringify(startFrame)}\n`);
+  });
+  assert.equal(result.state, 'failed');
+  assert.equal(result.generationStarted, false);
+  assert.equal(result.code, 'localTreeStopUnconfirmed');
 });

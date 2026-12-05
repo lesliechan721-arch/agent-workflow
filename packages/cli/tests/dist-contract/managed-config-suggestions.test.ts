@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import fs from 'fs-extra';
+import { normalizePluginCommand } from '@lesliechan721/aw-plugin-core/manifest';
 import { expect, it } from 'vitest';
 
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -30,7 +31,10 @@ it.skipIf(process.platform === 'win32')('configuration suggestions probe a manag
   };
   expect(env.AW_HOME).not.toBe(path.join(env.HOME!, '.aw'));
 
-  const adapterRoot = path.join(cwd, 'adapter');
+  const executorCatalog = path.join(cwd, 'executor-catalog');
+  const executorSource = { id: 'executor', type: 'path', primary: false, path: executorCatalog } as const;
+  const adapterRoot = path.join(executorCatalog, 'plugins', 'probe', 'commands');
+  const pluginSelector = 'executor/probe';
   await fs.outputFile(path.join(adapterRoot, 'adapter.mjs'), `
 import fs from 'node:fs/promises';
 let input = '';
@@ -39,11 +43,16 @@ for await (const chunk of process.stdin) input += chunk;
 const request = JSON.parse(input);
 await fs.appendFile(${JSON.stringify(adapterObserved)}, JSON.stringify({ request, home: process.env.AW_HOME }) + ${JSON.stringify('\n')});
 if (request.executor === 'stalled') setInterval(() => {}, 1000);
-else console.log(JSON.stringify({ protocolVersion: 6, type: 'introspection', status: 'supported',
+else console.log(JSON.stringify({ protocolVersion: 7, type: 'introspection', status: 'supported',
   environment: { status: 'available' }, models: [{ id: 'fixture-live', displayName: 'Fixture Live', isDefault: true,
     efforts: ['medium', 'high'], defaultEffort: 'high' }] }));
 `);
-  const { data: { commands: [{ id: commandId }] } } = await run(['command', 'install', adapterRoot, '--name', 'probe-fixture', '--runner', 'node', '--entry', 'adapter.mjs']);
+  await createCatalogSnapshotFixture(executorCatalog, 'probe', [], 'Executor fixture', (manifest) => {
+    manifest.kind = 'command';
+    manifest.command = normalizePluginCommand({ sourceDir: './commands', mode: 'static', routes: {
+      subcommands: [{ name: 'inspect', runner: 'node', entry: 'adapter.mjs', contracts: [{ id: 'aw.subagent-adapter.v7' }] }],
+    } }, manifest);
+  });
 
   const catalog = path.join(cwd, 'catalog');
   const guide = path.join(catalog, 'plugins', 'agent-subagent');
@@ -54,11 +63,11 @@ else console.log(JSON.stringify({ protocolVersion: 6, type: 'introspection', sta
     manifest.config = { schemaVersion: 5, fields: {
       subagentCommands: { type: 'array', items: { type: 'object', properties: {
         key: { type: 'string', required: true }, adapter: { type: 'string', required: true },
-        commandId: { type: 'string', required: true },
+        plugin: { type: 'string', required: true }, subcommand: { type: 'string', required: true },
         models: { type: 'array', items: { type: 'object', properties: { id: { type: 'string', required: true } } } },
       } }, default: [
-        { key: 'managed', adapter: 'custom-managed', commandId },
-        { key: 'stalled', adapter: 'custom-managed', commandId, models: [{ id: 'fixture-static' }] },
+        { key: 'managed', adapter: 'plugin', plugin: pluginSelector, subcommand: 'inspect' },
+        { key: 'stalled', adapter: 'plugin', plugin: pluginSelector, subcommand: 'inspect', models: [{ id: 'fixture-static' }] },
       ] },
       profile: { type: 'object', additionalProperties: false, suggestions: {
         provider: 'executor-model-profile', dependsOn: ['executor'], targets: ['model', 'efforts'], hint: 'strong',
@@ -71,9 +80,12 @@ else console.log(JSON.stringify({ protocolVersion: 6, type: 'introspection', sta
   });
   const previous = await readCatalogSourcesConfigSnapshot(testEnv);
   await replaceCatalogSourcesConfig({ env: testEnv, expectedDigest: previous.digest, config: {
-    schemaVersion: 2, sources: [{ id: 'fixture', type: 'path', primary: true, path: catalog }],
+    schemaVersion: 2, sources: [{ id: 'fixture', type: 'path', primary: true, path: catalog }, executorSource],
   } });
   await syncCatalogSourceGeneration({ sourceId: 'fixture', cliVersion: '1.0.0', env: testEnv });
+  await syncCatalogSourceGeneration({ sourceId: executorSource.id, cliVersion: '1.0.0', env: testEnv });
+  expect(await run(['plugin', 'install', pluginSelector, '--scope', 'user', '--context', 'user', '--yes']))
+    .toMatchObject({ status: 'success', data: { commandResults: [{ selector: pluginSelector, action: 'created' }] } });
 
   const suggestions = (executor: string, ...options: string[]) => run([
     'plugin', 'config', 'suggestions', 'fixture/agent-subagent', 'profile.model', '--dep', `executor=${executor}`, ...options,
@@ -89,14 +101,14 @@ else console.log(JSON.stringify({ protocolVersion: 6, type: 'introspection', sta
       { title: '自动自省/默认', unset: ['model', 'efforts'] },
       { title: 'Fixture Live', set: { model: 'fixture-live' }, source: 'dynamic', recommended: true, children: { items: [
         { title: '沿用档位预算基线', unset: ['efforts'] },
-        { title: 'medium', set: { efforts: ['medium'] } },
+        { title: 'medium', set: { efforts: ['medium'] }, recommendedHints: ['fast', 'standard'] },
         { title: 'high', set: { efforts: ['high'] }, recommended: true,
-          recommendedHints: ['fast', 'standard', 'strong', 'frontier'] },
+          recommendedHints: ['strong', 'frontier'] },
       ] } },
     ] } });
   const observed = (await fs.readFile(adapterObserved, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   expect(observed).toEqual(['managed', 'stalled', 'managed'].map((executor) => ({ home: layout.awHomeDir, request: {
-    protocolVersion: 6, type: 'introspect', executor, workspace: cwd, args: [],
+    protocolVersion: 7, type: 'introspect', executor, workspace: cwd, args: [],
   } })));
   expect(await fs.pathExists(shadowAwUsed)).toBe(false);
 });

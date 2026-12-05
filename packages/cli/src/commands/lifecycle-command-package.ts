@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { resolveAwHome } from '../utils/state-paths.js';
 import { advanceAwHomeMutationEpoch } from '../utils/aw-home-mutation-lock.js';
 import { canonicalizeIdentityValue, getCommandPackageId, getManagedCommandInvocationSelectors, type InstalledCommandProducer } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -49,7 +51,7 @@ export function retainedManagedCommandPackageResult(entry: RetainedManagedComman
     state: availability === 'unavailable' ? 'partial' : 'completed', action: 'unchanged' };
 }
 
-async function installedPackage(id: string, env: NodeJS.ProcessEnv): Promise<ManagedCommandPackageView | undefined> {
+export async function installedPackage(id: string, env: NodeJS.ProcessEnv): Promise<ManagedCommandPackageView | undefined> {
   try { return await readManagedCommandPackageView(id, env); }
   catch (error) {
     if (error instanceof ManagedCommandError && error.code === 'commandNotFound') return undefined;
@@ -71,7 +73,7 @@ async function matchesInstalledPackage(candidate: PreparedManagedCommandPackage,
 type PreparedPackageAction = { record: InstalledCommandProducer | null; actions: OperationAction[] };
 export type ManagedCommandWithdrawal = Extract<OperationAction, { kind: 'removeManagedCommandPackage' }>;
 
-async function prepareWithdrawal(installed: ManagedCommandPackageView, cwd: string, env: NodeJS.ProcessEnv): Promise<ManagedCommandWithdrawal> {
+export async function prepareWithdrawal(installed: ManagedCommandPackageView, cwd: string, env: NodeJS.ProcessEnv): Promise<ManagedCommandWithdrawal> {
   const retained = summary(installed);
   const force = installed.availability === 'unavailable';
   return { ...retained, kind: 'removeManagedCommandPackage', scope: 'user', pluginId: installed.selector, force,
@@ -92,14 +94,16 @@ export async function preparePortableCommandWithdrawal(plugin: PluginMeta, cwd: 
 const reviewedPackages = new WeakMap<NonNullable<RebuildExecutionContext['packagePreparationCache']>, Map<string, PreparedPackageAction>>();
 
 export async function prepareLifecycleCommandPackage(options: {
-  plugin: PluginMeta; platform: PlatformName; platforms: readonly PlatformName[]; cwd: string;
-  removing: boolean; context: RebuildExecutionContext;
+  plugin: PluginMeta; platform?: PlatformName; platforms: readonly PlatformName[]; cwd: string;
+  removing: boolean; context: Pick<RebuildExecutionContext, 'env' | 'packagePreparationCache' | 'nativeObservationBatch'
+    | 'catalogReadScope' | 'referencePlugins' | 'signal' | 'scriptTimeoutMs' | 'retainCommandPackages'
+    | 'configApply' | 'managedCommandProducerCache'>;
 }): Promise<PreparedPackageAction> {
   const { plugin, platform, context, cwd } = options;
   const declaration = plugin.manifest.command;
   const empty = { record: null, actions: [] };
   if (!declaration && (!plugin.sourceId || !plugin.sourceIdentity)) return empty;
-  if (declaration && !declaration.platforms.includes(platform) && !options.removing && !context.retainCommandPackages) return empty;
+  if (declaration && platform && !declaration.platforms.includes(platform) && !options.removing && !context.retainCommandPackages) return empty;
   const producer = managedCommandProducerIdentity({ plugin });
   const packageId = getCommandPackageId(producer);
   const pluginId = `${producer.sourceId}/${producer.pluginName}`;
@@ -125,7 +129,7 @@ export async function prepareLifecycleCommandPackage(options: {
     const installed = await installedPackage(packageId, env);
     if (!installed) return empty;
     if (options.removing || context.retainCommandPackages) {
-      const record = !options.removing && declaration?.platforms.includes(platform) && installed.availability !== 'unavailable' && installed.resourceRoot
+      const record = !options.removing && platform && declaration?.platforms.includes(platform) && installed.availability !== 'unavailable' && installed.resourceRoot
         ? await readInstalledCommandProducer(installed.resourceRoot) : null;
       return { record, actions: [{ ...summary(installed), kind: 'retainManagedCommandPackage', scope: 'user', pluginId }] };
     }
@@ -166,7 +170,11 @@ export async function prepareLifecycleCommandPackage(options: {
   return prepared;
 }
 
-type PublicationAction = Extract<OperationAction, { kind: 'syncManagedCommandPackage' | 'removeManagedCommandPackage' }>;
+export function commandPackagePath(packageId: string, env?: NodeJS.ProcessEnv): string {
+  return path.join(resolveAwHome(env), 'commands', 'packages', packageId);
+}
+
+export type PublicationAction = Extract<OperationAction, { kind: 'syncManagedCommandPackage' | 'removeManagedCommandPackage' }>;
 
 export function commandPackageProviderSatisfied(result: CommandProducerResult): boolean {
   // A created or updated package has switched the active revision. Cleanup may still need a retry.
@@ -223,7 +231,7 @@ export async function publishLifecycleCommandPackage(action: PublicationAction, 
     }
     const subcommands = candidate.record.routes.subcommands.map(({ name }) => name);
     const hasFallback = !!candidate.record.routes.fallback;
-    const invocationSelectors = getManagedCommandInvocationSelectors(selector, !!candidate.record.runtimeConfigKeys?.length,
+    const invocationSelectors = getManagedCommandInvocationSelectors(selector, candidate.record.runtimeConfigScope === 'platform',
       candidate.record.runtimeConfigPlatforms);
     await event(errors.length ? 'failure' : 'success');
     return { ...base, action: unchanged ? 'unchanged' : candidate.expectedPackage ? 'updated' : 'created', availability: subcommands.length || hasFallback ? 'ready' : 'empty',

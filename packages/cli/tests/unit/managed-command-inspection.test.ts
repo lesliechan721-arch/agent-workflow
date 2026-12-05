@@ -286,7 +286,7 @@ prefix_rule(pattern = ${JSON.stringify(argv)}, decision = "allow")
     const env = { ...isolated.env, PATH: `${bin}${path.delimiter}${isolated.env.PATH ?? ''}` };
     await fs.outputJson(path.join(root, '.agents-plugin/plugin.json'), {
       schemaVersion: 4, name: 'inspection-commands', version: '1.0.0', description: 'Inspection fixture.',
-      platforms: ['opencode'], requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+      platforms: ['opencode'], requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
       marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
       scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } },
       artifacts: { configKeys: [] },
@@ -299,7 +299,7 @@ prefix_rule(pattern = ${JSON.stringify(argv)}, decision = "allow")
       sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginId: 'fixture/inspection-commands' };
     const producer = { sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity, pluginName: plugin.manifest.name };
     await syncManagedCommandPackage({ producer, sourceDirectory, env, record: {
-      schemaVersion: 2, producer, pluginVersion: '1.0.0',
+      schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0',
       sourceContentDigest: `sha256:${'b'.repeat(64)}`,
       routes: normalizeCommandRoutes({ subcommands: [{ name: 'run', runner: 'node', entry: 'tool.mjs' }] }),
       runtimeConfigPlatforms: [], dynamicRefreshKeys: [],

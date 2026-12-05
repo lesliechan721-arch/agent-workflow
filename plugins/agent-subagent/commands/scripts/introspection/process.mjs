@@ -14,7 +14,7 @@ const containmentError = () => probeError('introspectionContainmentFailed', 'The
 // One-shot consumers close stdin on launch and receive the bounded stdout.
 export async function runProbeProcess(invocation, {
   cwd, env, signal = AbortSignal.timeout(INTROSPECTION_TIMEOUT_MS),
-  input, onLine, maximumBytes = INTROSPECTION_MAX_BYTES, containment,
+  input, onLine, gracefulStop = false, maxOutputBytes = INTROSPECTION_MAX_BYTES, containment,
 } = {}) {
   if (signal.aborted) throw timeoutError();
   const windowsJob = Boolean(containment) && process.platform === 'win32';
@@ -64,7 +64,10 @@ export async function runProbeProcess(invocation, {
     const send = (frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
     const readLine = (line) => {
       result = onLine(line.replace(/\r$/, ''), send);
-      if (result !== undefined) stop();
+      if (result !== undefined) {
+        if (gracefulStop) child.stdin.end();
+        else stop();
+      }
     };
     const outputError = () => probeError('introspectionOutputInvalid', 'The probe did not return valid UTF-8 output in its expected format.');
     child.once('error', () => {
@@ -83,9 +86,9 @@ export async function runProbeProcess(invocation, {
     });
     child.stdout?.on('error', () => stop(outputError()));
     child.stdout?.on('data', (chunk) => {
-      if (stopping) return;
+      if (stopping || result !== undefined) return;
       size += chunk.length;
-      if (size > maximumBytes) {
+      if (size > maxOutputBytes) {
         stop(probeError('introspectionOutputTooLarge', 'The probe output exceeds its byte limit.'));
         return;
       }
@@ -95,7 +98,7 @@ export async function runProbeProcess(invocation, {
         pending = lines.pop();
         for (const line of lines) {
           readLine(line);
-          if (stopping) break;
+          if (stopping || result !== undefined) break;
         }
       } catch (error) { stop(error instanceof RuntimeError ? error : outputError()); }
     });
@@ -105,7 +108,7 @@ export async function runProbeProcess(invocation, {
       // The verified Windows helper reserves exit codes 250 and 251.
       if (windowsJob && (code === 250 || code === 251)) { reject(containmentError()); return; }
       try {
-        if (onLine && !stopping) {
+        if (onLine && !stopping && result === undefined) {
           const tail = pending + decoder.decode();
           if (tail) readLine(tail);
         }

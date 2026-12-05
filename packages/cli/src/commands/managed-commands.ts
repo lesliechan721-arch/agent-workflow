@@ -1,16 +1,18 @@
+import { assertCommandPackageMaintenance, assertNoHostOutputs } from '../lifecycle/command-plugins.js';
+import { installedPackage } from './lifecycle-command-package.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
 import type { Confirmation } from '../output/public-result.js';
 import { reportCliPhase } from '../output/model.js';
-import path from 'node:path';
 
-import { canonicalizeIdentityValue, type CommandLaunch } from '@lesliechan721/aw-plugin-core/manifest';
+import { canonicalizeIdentityValue, getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
 
+import type { PluginMeta } from '../types.js';
 import type { CliExecutionContext } from './runtime.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { withResolvedCatalogPlugin } from '../utils/multi-source-catalog.js';
 import { sanitizeCatalogSourceError } from '../utils/catalog-public-error.js';
 import { describeNativeToolClosure, type NativeToolChange } from '../utils/native-tool-review.js';
-import { prepareManagedCommandPackage, publishPreparedManagedCommandPackage } from '../utils/managed-command-materialization.js';
+import { managedCommandProducerIdentity, prepareManagedCommandPackage, publishPreparedManagedCommandPackage } from '../utils/managed-command-materialization.js';
 import {
   inspectManagedCommandRouteChanges, reviewInstalledInvocationPlatforms, reviewInvocationPlatforms,
   type ManagedCommandRouteReview,
@@ -18,36 +20,28 @@ import {
 import { runManagedCommand } from '../utils/managed-command-runtime.js';
 import {
   ManagedCommandError,
-  assertUserCommandId,
   captureManagedCommandPackageEvidence,
   inspectManagedCommand,
-  installUserCommand,
   isManagedCommandPackageId,
-  isUserCommandId,
-  listManagedCommands,
+  listManagedCommandPackages,
   managedCommandDiagnostic,
-  parseManagedCommandLaunch,
   parsePluginCommandSelector,
   readManagedCommandPackageView,
   removeManagedCommandPackage,
-  removeUserCommand,
   resolveManagedCommandPackageId,
-  updateUserCommand,
-  validateManagedCommandName,
   type ManagedCommandDiagnostic,
   type ManagedCommandPackageView,
-  type ManagedCommandView,
 } from '../utils/managed-command-store.js';
 
 export interface CommandManagementResult {
   schemaVersion: 1;
-  command: 'command.install' | 'command.update' | 'command.remove' | 'command.list' | 'command.show' | 'command.package.sync' | 'command.package.remove';
+  command: 'command.list' | 'command.show' | 'command.package.sync' | 'command.package.remove';
   ok: boolean;
   overallState: 'completed' | 'partial' | 'failed';
-  commands: ManagedCommandView[];
+  commands: ManagedCommandPackageView[];
   packages: ManagedCommandPackageView[];
   orphanedPackages: ManagedCommandPackageView[];
-  changes: Array<{ kind: 'command' | 'package'; id: string; action: 'created' | 'updated' | 'removed' | 'retained' }>;
+  changes: Array<{ kind: 'package'; id: string; action: 'created' | 'updated' | 'removed' | 'retained' }>;
   errors: ManagedCommandDiagnostic[];
   recoveryActions: string[];
   nativeToolChanges?: NativeToolChange[];
@@ -58,14 +52,9 @@ export interface CommandManagementResult {
 }
 
 const HELP = `Usage:
-  aw command install <directory> --name <name> --runner node|executable --entry <relative-file> [--args-json <json>] [--env-json <json>] [--env-from-json <json>] [--cwd caller|resource] [--yes] [--json]
-  aw command update <cmdu-id> --from <directory> [--name <name>] [--runner node|executable] [--entry <relative-file>] [--args-json <json>] [--env-json <json>] [--env-from-json <json>] [--cwd caller|resource] [--yes] [--json]
-  aw command remove <cmdu-id> [--force] [--yes] [--json]
-  aw command list [--json]
-  aw command show <source/plugin | cmdu-id> [--json]
-  aw command run <source/plugin> [--no-fallback] -- [args...]
-  aw command run <source/plugin/platform> [--no-fallback] -- [args...]
-  aw command run <cmdu-id> -- [args...]
+  aw command list [--contract <id>] [--json]
+  aw command show <source/plugin> [--json]
+  aw command run <source/plugin[/platform]> [--no-fallback] [--contract <id>] [--revision <uuid>] -- [args...]
   aw command package sync <source/plugin> [--yes] [--json]
   aw command package remove <source/plugin | pkg-id> [--force] [--yes] [--json]
 `;
@@ -80,7 +69,7 @@ function parseOptions(args: string[], allowed: string[]): { positionals: string[
     const equals = token.indexOf('=');
     const name = equals < 0 ? token : token.slice(0, equals);
     if (!allowed.includes(name) || Object.hasOwn(options, name)) invalid(`Unknown or repeated option: ${name}.`);
-    if (['--yes', '--json', '--force'].includes(name)) {
+    if (['--yes', '--json', '--force', '--no-fallback'].includes(name)) {
       if (equals >= 0) invalid(`${name} does not take a value.`);
       options[name] = true;
     } else {
@@ -90,31 +79,6 @@ function parseOptions(args: string[], allowed: string[]): { positionals: string[
     }
   }
   return { positionals, options };
-}
-function textOption(options: Record<string, string | true>, name: string, required = false): string | undefined {
-  const value = options[name];
-  if (typeof value === 'string') return value;
-  if (required) invalid(`${name} is required.`);
-  return undefined;
-}
-function launchOptions(options: Record<string, string | true>, required: boolean): Partial<CommandLaunch> {
-  const output: Record<string, unknown> = {};
-  for (const key of ['runner', 'entry', 'cwd']) {
-    const value = textOption(options, `--${key}`, required && key !== 'cwd');
-    if (value !== undefined) output[key] = value;
-  }
-  for (const [option, key] of [['--args-json', 'args'], ['--env-json', 'env'], ['--env-from-json', 'envFrom']] as const) {
-    const value = textOption(options, option);
-    if (value !== undefined) {
-      try { output[key] = JSON.parse(value); } catch { invalid(`${option} must contain one complete JSON value.`); }
-    }
-  }
-  try {
-    if (required) return parseManagedCommandLaunch(output);
-    // Validate the supplied fields without replacing the stored values for omitted fields.
-    parseManagedCommandLaunch({ runner: 'node', entry: 'entry.js', ...output });
-  } catch { invalid('The supplied launch options are invalid.'); }
-  return output as Partial<CommandLaunch>;
 }
 function result(command: CommandManagementResult['command']): CommandManagementResult {
   return { schemaVersion: 1, command, ok: true, overallState: 'completed', commands: [], packages: [], orphanedPackages: [], changes: [], errors: [], recoveryActions: [] };
@@ -130,7 +94,7 @@ function finish(receipt: CommandManagementResult): CommandManagementResult {
 function render(receipt: CommandManagementResult): string {
   const lines = [`${receipt.command}: ${receipt.overallState}`];
   for (const command of receipt.commands) {
-    lines.push(`${'selector' in command ? command.selector : command.id}\t${command.availability}`);
+    lines.push(`${command.selector}\t${command.availability}`);
     if (receipt.command === 'command.show') lines.push(JSON.stringify(command, null, 2));
   }
   for (const change of receipt.nativeToolChanges ?? []) for (const phase of ['before', 'after'] as const) if (change[phase]) lines.push(...describeNativeToolClosure(change[phase]!).map((description) => `原生工具 ${change.producer.sourceId}/${change.producer.pluginName} ${phase}: ${description}`));
@@ -161,17 +125,15 @@ function nativeToolChange(receipt: CommandManagementResult, change: NativeToolCh
 }
 
 function setConfirmation(receipt: CommandManagementResult, options: Record<string, string | true>, selector: string, message: string): void {
-  const required = receipt.command !== 'command.install';
-  const packageOperation = receipt.command.startsWith('command.package.');
   receipt.confirmation = {
-    required,
+    required: true,
     provided: options['--yes'] === true,
-    effects: required ? [{
+    effects: [{
       code: receipt.command.endsWith('.remove') ? 'removeOwnedOutput' : 'replaceSharedOutput',
       message,
-      impact: packageOperation ? 'shared' : 'user-wide',
-      ...(packageOperation && !isManagedCommandPackageId(selector) ? { subject: { pluginId: selector } } : {}),
-    }] : [],
+      impact: 'shared',
+      ...(!isManagedCommandPackageId(selector) ? { subject: { pluginId: selector } } : {}),
+    }],
   };
 }
 
@@ -183,12 +145,20 @@ async function syncPackage(options: {
   receipt: CommandManagementResult;
 }): Promise<void> {
   const { selector, cliVersion, context, flags, receipt } = options;
+  const command = { cwd: context.cwd, env: context.env, cliVersion, signal: context.signal };
+  const guard = async (plugin: PluginMeta) => {
+    if (plugin.manifest.kind !== 'command') return;
+    await assertNoHostOutputs([selector], command);
+    const view = await installedPackage(getCommandPackageId(managedCommandProducerIdentity({ plugin })), context.env);
+    await assertCommandPackageMaintenance({ action: 'sync', plugin, package: view, command });
+  };
   const lookup = { selector, cliVersion, env: context.env, signal: context.signal };
   await withResolvedCatalogPlugin({ ...lookup, consume: async ({ plugin }) => {
     if (!plugin.manifest.command) {
       receipt.recoveryActions.push(`aw command package remove ${selector} --yes`, `aw plugin sync ${selector}`);
       throw new ManagedCommandError('commandPackageDeclarationMissing', 'The Active Catalog plugin has no command declaration. Remove its package explicitly or synchronize the plugin.');
     }
+    await guard(plugin);
     const prepare = { cwd: context.cwd, env: context.env, signal: context.signal };
     const candidate = await prepareManagedCommandPackage({ ...prepare, plugin, operation: { kind: 'explicit-sync' } });
     try {
@@ -212,6 +182,7 @@ async function syncPackage(options: {
         try {
           await withResolvedCatalogPlugin({ ...lookup, consume: async ({ plugin: currentPlugin }) => {
             found = true;
+            await guard(currentPlugin);
             if (!currentPlugin.manifest.command) {
               throw new ManagedCommandError('operationReviewStale', 'The Active Catalog plugin changed. Review the package again.');
             }
@@ -238,6 +209,7 @@ async function syncPackage(options: {
 
 async function removePackage(options: {
   selector: string;
+  cliVersion: string;
   context: CliExecutionContext;
   flags: Record<string, string | true>;
   receipt: CommandManagementResult;
@@ -247,6 +219,9 @@ async function removePackage(options: {
   const id = exact ? selector : await resolveManagedCommandPackageId(selector, context.env);
   const view = await readManagedCommandPackageView(id, context.env);
   const force = flags['--force'] === true;
+  const guard = () => assertCommandPackageMaintenance({ action: 'remove', package: view, force,
+    command: { cwd: context.cwd, env: context.env, cliVersion: options.cliVersion, signal: context.signal } });
+  await guard();
   const expectedPackage = await captureManagedCommandPackageEvidence(view, context.env, { force });
   const currentNamedId = () => resolveManagedCommandPackageId(view.selector, context.env).catch(() => undefined);
   const readRouteImpact = async (namedId: string | undefined) => inspectManagedCommandRouteChanges({
@@ -265,6 +240,7 @@ async function removePackage(options: {
 
   await withAwHomeMutationLock({ env: context.env, signal: context.signal,
         onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status), action: async () => {
+    await guard();
     const namedId = await currentNamedId();
     if (!exact && namedId !== id) {
       throw new ManagedCommandError('operationReviewStale', 'The Catalog source binding changed. Review the package again.');
@@ -277,12 +253,19 @@ async function removePackage(options: {
   } });
 }
 
-function parseRunArguments(args: string[]): { id: string; args: string[]; noFallback: boolean } {
+function parseRunArguments(args: string[]): Pick<Parameters<typeof runManagedCommand>[0], 'id' | 'args' | 'noFallback' | 'contract' | 'revision'> {
   const [selector] = args;
   const delimiter = args.indexOf('--');
-  const noFallback = delimiter === 2 && args[1] === '--no-fallback';
-  if (!selector || (delimiter !== 1 && !noFallback)) invalid('Usage: aw command run <source/plugin[/platform]> [--no-fallback] -- [args...] or aw command run <cmdu-id> -- [args...]');
-  return { id: selector, args: args.slice(delimiter + 1), noFallback };
+  if (!selector || selector.startsWith('-') || delimiter < 1) {
+    invalid('Usage: aw command run <source/plugin[/platform]> [--no-fallback] [--contract <id>] [--revision <uuid>] -- [args...]');
+  }
+  const { options, positionals } = parseOptions(args.slice(1, delimiter), ['--no-fallback', '--contract', '--revision']);
+  if (positionals.length) invalid('Target arguments must follow the -- separator.');
+  return {
+    id: selector, args: args.slice(delimiter + 1), noFallback: options['--no-fallback'] === true,
+    contract: typeof options['--contract'] === 'string' ? options['--contract'] : undefined,
+    revision: typeof options['--revision'] === 'string' ? options['--revision'] : undefined,
+  };
 }
 
 export async function runManagedCommandCli(args: string[], context: CliExecutionContext, host: { cliEntry: string; cliVersion: string; onResult?: (receipt: CommandManagementResult) => void }): Promise<number> {
@@ -302,68 +285,37 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
     }
   }
   const action = args[0] === 'package' ? `package.${args[1] ?? ''}` : args[0] ?? '';
-  const known = ['install', 'update', 'remove', 'list', 'show', 'package.sync', 'package.remove'];
+  const known = ['list', 'show', 'package.sync', 'package.remove'];
   const command = (known.includes(action) ? `command.${action}` : 'command.list') as CommandManagementResult['command'];
   const receipt = result(command);
   let exitCode = 0;
   try {
-    if (!known.includes(action)) invalid('An install, update, remove, list, show, run, or package command is required.');
-    const launchFlags = ['--runner', '--entry', '--args-json', '--env-json', '--env-from-json', '--cwd'];
-    const allowed = action === 'install' ? ['--name', ...launchFlags, '--yes', '--json']
-      : action === 'update' ? ['--from', '--name', ...launchFlags, '--yes', '--json']
-        : action === 'remove' || action === 'package.remove' ? ['--force', '--yes', '--json']
-          : action === 'package.sync' ? ['--yes', '--json'] : ['--json'];
+    if (!known.includes(action)) invalid('A list, show, run, or package command is required.');
+    const allowed = action === 'package.remove' ? ['--force', '--yes', '--json']
+      : action === 'package.sync' ? ['--yes', '--json']
+        : action === 'list' ? ['--contract', '--json'] : ['--json'];
     const { positionals, options } = parseOptions(args.slice(action.startsWith('package.') ? 2 : 1), allowed);
     const [selector] = positionals;
     if (action === 'list') {
       if (positionals.length) invalid('list does not accept positional arguments.');
-      Object.assign(receipt, await listManagedCommands(context.env));
+      Object.assign(receipt, await listManagedCommandPackages(context.env, { contract: typeof options['--contract'] === 'string' ? options['--contract'] : undefined }));
     } else {
       if (!selector || positionals.length !== 1) invalid(`${action} requires exactly one positional argument.`);
       if (action === 'show') {
-        if (!isUserCommandId(selector)) parsePluginCommandSelector(selector);
         receipt.commands = [await inspectManagedCommand(selector, context.env)];
       } else if (action === 'package.sync') {
         parsePluginCommandSelector(selector);
         await syncPackage({ selector, cliVersion: host.cliVersion, context, flags: options, receipt });
       } else if (action === 'package.remove') {
         if (!isManagedCommandPackageId(selector)) parsePluginCommandSelector(selector);
-        await removePackage({ selector, context, flags: options, receipt });
-      } else {
-        const launch = action === 'install' || action === 'update' ? launchOptions(options, action === 'install') : undefined;
-        if (action !== 'install') assertUserCommandId(selector);
-        if (action === 'install' || options['--name'] !== undefined) validateManagedCommandName(textOption(options, '--name', action === 'install'));
-        const from = action === 'update' ? textOption(options, '--from', true) : undefined;
-        const message = `Apply ${command} to ${selector}?`;
-        setConfirmation(receipt, options, selector, message);
-        if (receipt.confirmation?.required) await confirm(context, options, message);
-
-        await withAwHomeMutationLock({ env: context.env, signal: context.signal,
-        onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status), action: async () => {
-          if (action === 'install') {
-            const id = await installUserCommand({ sourceDirectory: path.resolve(context.cwd, selector),
-              name: textOption(options, '--name', true)!, launch: launch as CommandLaunch, env: context.env });
-            receipt.commands = [await inspectManagedCommand(id, context.env)];
-            receipt.changes.push({ kind: 'command', id, action: 'created' });
-          } else if (action === 'update') {
-            const updated = await updateUserCommand({ id: selector, sourceDirectory: path.resolve(context.cwd, from!),
-              name: textOption(options, '--name'), launch, env: context.env });
-            receipt.errors.push(...updated.errors);
-            receipt.recoveryActions.push(...updated.recoveryActions);
-            receipt.commands = [await inspectManagedCommand(selector, context.env)];
-            receipt.changes.push({ kind: 'command', id: selector, action: 'updated' });
-          } else {
-            await removeUserCommand(selector, context.env);
-            receipt.changes.push({ kind: 'command', id: selector, action: 'removed' });
-          }
-        } });
+        await removePackage({ cliVersion: host.cliVersion, selector, context, flags: options, receipt });
       }
     }
   } catch (error) {
     const safeError = error instanceof ManagedCommandError ? error : sanitizeCatalogSourceError(error, context.env, [context.cwd]);
     receipt.errors.push(error instanceof ManagedCommandError ? managedCommandDiagnostic(error) : { code: safeError.code, message: safeError.message });
     if (!(error instanceof ManagedCommandError && error.argumentError) && receipt.recoveryActions.length === 0) {
-      receipt.recoveryActions.push(action === 'install' ? 'Correct the tool directory and retry command install.' : action.startsWith('package.') ? 'Use command list to inspect package IDs, then use package sync or exact package remove.' : 'Use command list to inspect ownership, then update or safely remove the affected user command.');
+      receipt.recoveryActions.push('Use command list to inspect package IDs, then use package sync or exact package remove.');
     }
     receipt.overallState = receipt.changes.length ? 'partial' : 'failed';
     exitCode = error instanceof ManagedCommandError && error.argumentError ? 2 : 1;

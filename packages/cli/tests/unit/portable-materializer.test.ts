@@ -245,7 +245,7 @@ console.log(JSON.stringify({version:3,components:skill ? [{id:'owned',kind:'skil
       const root = await tempRoot('aw-portable-managed-command-');
       const manifest = baseManifest('local-command');
       manifest.platforms = ['codex', 'generic'];
-      manifest.requires = { aw: { capabilities: ['aw.managed-commands.v2'] } };
+      manifest.requires = { aw: { capabilities: ['aw.managed-commands.v3'] } };
       manifest.command = { sourceDir: './tools', platforms: ['codex'], mode: 'static',
         routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'tool.mjs' }] } };
       if (kind === 'dynamic') {

@@ -2,8 +2,9 @@ import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
-import { fixture, terminalPattern, testTimeoutMs, blocks, field, bounded, successful } from './fixtures/subagent-integration.mjs';
+import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bounded, successful } from './fixtures/subagent-integration.mjs';
 
 // Test Value Gate: a copied installation must preserve caller text, argv, installed
 // helpers and captured configuration after the short start command exits.
@@ -28,11 +29,17 @@ test('installed start preserves UTF-8 input, environment and one captured execut
   if (started.code === 0) assert.equal(field(started.stdout, 'communication'), 'false');
   assert.deepEqual(blocks(started.stdout, 'FINAL'), []);
   const observed = await started.observed();
-  assert.equal(observed.request.protocolVersion, 6); assert.equal(observed.request.type, 'start');
+  assert.equal(observed.request.protocolVersion, 7); assert.equal(observed.request.type, 'start');
   assert.equal(observed.request.run.deadlineAt, null); assert.equal(observed.request.run.name, 'api-review_2.1');
   assert.equal(observed.request.prompt, `Instructions:\n${instructions}\n\nTask:\n${prompt}`);
   assert.deepEqual(observed.request.execution, { executor: 'fixture', model: 'explicit-model', reasoningEffort: 'high' });
-  assert.ok(Object.values(observed.request.runtime.toolkit).every((value) => value === process.execPath || value.startsWith(f.installed + path.sep)));
+  assert.equal(observed.request.runtime.toolkit, undefined);
+  assert.equal(observed.request.runtime.communication.serverName, `aw_parent_${observed.request.run.id}`);
+  assert.deepEqual(observed.request.runtime.communication.tools, ['send_parent', 'receive_parent']);
+  assert.equal(observed.request.runtime.communication.mcpServer.command, process.execPath);
+  assert.ok(observed.request.runtime.communication.mcpServer.args[0].startsWith(f.installed + path.sep));
+  assert.equal(observed.request.runtime.communication.script.command, process.execPath);
+  assert.ok(observed.request.runtime.communication.script.args[0].startsWith(f.installed + path.sep));
   assert.equal(observed.cwd, f.workspace); assert.deepEqual(observed.argv, []);
   assert.deepEqual(observed.request.args, f.snapshot.values.subagentCommands[0].args);
   assert.equal(observed.environment.SOURCE, 'replacement'); assert.equal(observed.environment.SERVICE_DATA, 'host-value');
@@ -45,7 +52,7 @@ test('installed start preserves UTF-8 input, environment and one captured execut
   assert.equal(run.meta.schema, 6);
   const saved = JSON.parse(await fs.readFile(path.join(run.directory, 'execution.json'), 'utf8'));
   assert.equal(saved.schema, 2);
-  assert.equal(saved.request.protocolVersion, 6);
+  assert.equal(saved.request.protocolVersion, 7);
   assert.deepEqual(saved.request.args, observed.request.args);
   assert.equal(saved.request.prompt, undefined);
   assert.equal(await fs.stat(path.join(f.workspace, 'escaped')).catch(() => null), null);
@@ -114,31 +121,34 @@ test('installed start rejects unusable explicit instructions without falling bac
 });
 
 // Test Value Gate: the detached worker must keep the supplied AW host alive,
-// pass exact managed-command argv, and send executor args only in the v6 frame.
-test('managed custom execution retains the fixed host and v6 arguments after start exits', { timeout: testTimeoutMs }, async (t) => {
+// pass exact managed-command argv, and send executor args only in the v7 frame.
+test('plugin execution retains the fixed host and v7 arguments after start exits', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const cliEntry = path.join(f.directory, 'fake aw host 中文.mjs');
   const observedFile = path.join(f.directory, 'host-observed.json');
-  const commandId = 'cmdu_4ba70354-0867-4ecb-a927-120c1933f514';
+  const descriptor = adapterDescriptor(f.directory);
   const args = ['', '原文\r\n😀', '--literal', '$(touch escaped)'];
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
   await fs.writeFile(cliEntry, `import fs from 'node:fs/promises';
 if (process.argv[3] === 'show') {
-  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [{ id: ${JSON.stringify(commandId)}, owner: { kind: 'user' }, availability: 'ready', resourceRoot: ${JSON.stringify(f.directory)}, launch: { runner: 'node', entry: 'fake-adapter.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' } }], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
+  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [${JSON.stringify(descriptor)}], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
 } else {
 await fs.writeFile(${JSON.stringify(observedFile)}, JSON.stringify({ argv: process.argv.slice(2), awHome: process.env.AW_HOME, host: JSON.parse(process.env.AW_COMMAND_HOST), pid: process.pid }));
+process.argv.length = 2;
 await import(${JSON.stringify(pathToFileURL(path.join(f.directory, 'fake-adapter.mjs')).href)});
 }
 `);
-  f.snapshot.values.subagentCommands = [{ key: 'fixture', adapter: 'custom-managed', commandId, args }];
+  f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding, args, options: { command: 'agt-fixture' } }];
   await f.save();
   const started = await f.start({ echo: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) } });
   await f.initialized(started);
   const observed = await started.observed();
   const hostObserved = JSON.parse(await fs.readFile(observedFile, 'utf8'));
-  assert.deepEqual(hostObserved.argv, ['command', 'run', commandId, '--']);
+  assert.deepEqual(hostObserved.argv, ['command', 'run', pluginBinding.plugin, '--no-fallback', '--contract', contractId, '--revision', revision, '--', 'execute']);
   assert.equal(hostObserved.awHome, f.directory); assert.deepEqual(hostObserved.host, host);
   assert.deepEqual(observed.request.args, args);
+  assert.equal(observed.request.permissionMode, 'default');
+  assert.deepEqual(observed.request.options, { command: 'agt-fixture' });
   assert.equal(JSON.stringify(observed.request).includes('AW_COMMAND_HOST'), false);
   assert.equal(JSON.stringify(observed.request).includes(cliEntry), false);
   const run = await f.evidence(started.run);
@@ -276,7 +286,10 @@ test('installed communication false rejects send and preserves result and stop',
   const f = await fixture(t);
   f.snapshot.values.subagentCommands[0].communication = false; await f.save();
   const started = await f.start(); await f.initialized(started);
-  assert.equal((await started.observed()).request.communication, false);
+  const observed = await started.observed();
+  assert.equal(observed.request.communication, false);
+  assert.equal(observed.request.runtime.communication, undefined);
+  assert.equal(observed.request.runtime.toolkit, undefined);
   const ready = started.code === 0 ? started : await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
   assert.equal(field(ready.stdout, 'communication'), 'false');
   assert.equal(field(ready.stdout, 'communication_status'), undefined);
@@ -302,4 +315,169 @@ test('completed command communication retains its question and final result', { 
   assert.deepEqual(blocks(result.stdout, 'FINAL'), [finalText]);
   const send = await f.command(['send', '--run', started.run, '--text', 'A late answer.']);
   assert.equal(send.code, 1); assert.equal(field(send.stderr, 'code'), 'resumeUnsupported');
+});
+
+// Test Value Gate: a zero-bridge plugin adapter mounts worker-owned
+// start.runtime.communication.mcpServer verbatim and coordinates turn-boundary
+// follow-ups solely via idle/drain without implementing MCP or file-bridge code.
+test('worker-owned communication channel serves MCP tools and idle/drain turn-boundary end-to-end', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const runStateDir = path.join(f.directory, 'zero-bridge-state');
+  await fs.mkdir(runStateDir);
+  const thinAdapter = path.join(f.directory, 'zero-bridge-adapter.mjs');
+  await fs.writeFile(thinAdapter, String.raw`
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+
+const stateDir = process.env.ZERO_BRIDGE_STATE;
+const emit = (frame) => new Promise((resolve, reject) => {
+  process.stdout.write(JSON.stringify({ protocolVersion: 7, ...frame }) + '\n', (error) => (error ? reject(error) : resolve()));
+});
+const waitFile = async (name) => {
+  const target = path.join(stateDir, name);
+  while (true) {
+    try { await fs.stat(target); return; } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+
+let mcp, mcpSeq = 0;
+const mcpPending = new Map();
+function startMcp(descriptor) {
+  mcp = spawn(descriptor.command, descriptor.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  const rl = readline.createInterface({ input: mcp.stdout });
+  rl.on('line', (line) => {
+    const msg = JSON.parse(line);
+    const pending = mcpPending.get(msg.id);
+    if (pending) { mcpPending.delete(msg.id); pending.resolve(msg); }
+  });
+}
+function callMcp(method, params) {
+  const id = ++mcpSeq;
+  return new Promise((resolve, reject) => {
+    mcpPending.set(id, { resolve, reject });
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+}
+async function stopMcp() {
+  if (!mcp) return;
+  const closed = new Promise((resolve) => mcp.once('close', resolve));
+  mcp.stdin.end();
+  await closed;
+}
+
+const inbox = [];
+let idleResolver = null;
+const nextTurnOrDrain = () => new Promise((resolve) => {
+  if (inbox.length > 0) { resolve(inbox.shift()); return; }
+  idleResolver = resolve;
+});
+const pushSignal = (signal) => {
+  if (idleResolver) { const resolve = idleResolver; idleResolver = null; resolve(signal); }
+  else inbox.push(signal);
+};
+
+const lines = readline.createInterface({ input: process.stdin });
+lines.on('line', (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type === 'start') {
+    void (async () => {
+      const comm = frame.runtime.communication;
+      if (!comm || frame.runtime.toolkit !== undefined) throw new Error('Invalid communication descriptor');
+      startMcp(comm.mcpServer);
+      await callMcp('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'thin', version: '1.0.0' } });
+      await emit({
+        type: 'ready',
+        initialization: {
+          environment: { status: 'available' },
+          capabilities: {
+            communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'turn-boundary' },
+            resume: { status: 'unsupported' },
+          },
+        },
+      });
+      const sent = await callMcp('tools/call', { name: 'send_parent', arguments: { text: 'Need parent clarification via worker MCP.' } });
+      if (sent.result.isError) throw new Error('send_parent failed: ' + JSON.stringify(sent));
+      const received = await callMcp('tools/call', { name: 'receive_parent', arguments: { timeoutMs: 10000 } });
+      const raw = received.result.content[0].text;
+      const match = /^receive_parent: received\nBEGIN_MESSAGE:([0-9a-f]{8})\n([\s\S]*)\nEND_MESSAGE:\1\n$/.exec(raw);
+      if (!match) throw new Error('Unexpected receive_parent response: ' + raw);
+      const midTurn = match[2];
+      await fs.writeFile(path.join(stateDir, 'midturn.json'), JSON.stringify({ midTurn }));
+      await waitFile('end-turn-1');
+      await emit({ type: 'idle' });
+      const turn2Signal = await nextTurnOrDrain();
+      if (turn2Signal.type !== 'message') throw new Error('Expected message after first idle, got ' + turn2Signal.type);
+      await emit({ type: 'delivery', id: turn2Signal.id, status: 'submitted' });
+      await emit({ type: 'idle' });
+      const drainSignal = await nextTurnOrDrain();
+      if (drainSignal.type !== 'drain') throw new Error('Expected drain after second idle, got ' + drainSignal.type);
+      await stopMcp();
+      await emit({ type: 'closing', reason: 'completed' });
+      await emit({
+        type: 'result',
+        state: 'completed',
+        generationStarted: true,
+        backendExitCode: 0,
+        text: JSON.stringify({ midTurn, turn2: turn2Signal.text }),
+      });
+      process.exit(0);
+    })().catch(async (error) => {
+      process.stderr.write(String(error?.stack ?? error) + '\n');
+      await stopMcp().catch(() => {});
+      process.exit(1);
+    });
+  } else if (frame.type === 'message') {
+    void fs.appendFile(path.join(stateDir, 'v7-messages.jsonl'), JSON.stringify(frame) + '\n');
+    pushSignal(frame);
+  } else if (frame.type === 'drain') {
+    pushSignal(frame);
+  } else if (frame.type === 'stop') {
+    process.exit(0);
+  }
+});
+`);
+  const cliEntry = path.join(f.directory, 'thin-aw-host.mjs');
+  const descriptor = adapterDescriptor(f.directory);
+  const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: f.directory };
+  await fs.writeFile(cliEntry, `import { pathToFileURL } from 'node:url';
+if (process.argv[3] === 'show') {
+  console.log(JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [${JSON.stringify(descriptor)}], packages: [], changes: [] }, diagnostics: [], nextActions: [] }));
+} else {
+  process.argv.length = 2;
+  await import(${JSON.stringify(pathToFileURL(thinAdapter).href)});
+}
+`);
+  f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
+  await f.save();
+  const env = { AW_COMMAND_HOST: JSON.stringify(host), ZERO_BRIDGE_STATE: runStateDir };
+  const started = await f.start({}, { env });
+  await f.initialized(started);
+  const waited = await f.command(['wait', '--run', started.run, '--timeout-ms', '5000'], { env });
+  successful(waited, 'wait');
+  assert.deepEqual(blocks(waited.stdout, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Mid-turn reply via MCP.'], { env }), 'send');
+  const midTurnObserved = await eventually(
+    async () => JSON.parse(await fs.readFile(path.join(runStateDir, 'midturn.json'), 'utf8')),
+    'mid-turn MCP receive_parent',
+  );
+  assert.equal(midTurnObserved.midTurn, 'Mid-turn reply via MCP.');
+  // Send a second parent message while Turn 1 is still active (no receive_parent waiting).
+  // Worker must hold it until the adapter emits idle!
+  successful(await f.command(['send', '--run', started.run, '--text', 'Turn-2 follow-up via idle.'], { env }), 'send');
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(await fs.stat(path.join(runStateDir, 'v7-messages.jsonl')).catch(() => null), null);
+  await fs.writeFile(path.join(runStateDir, 'end-turn-1'), '');
+  await f.waitTerminal(started.run);
+  const result = await f.command(['result', '--run', started.run], { env });
+  successful(result, 'result');
+  assert.equal(field(result.stdout, 'state'), 'completed');
+  assert.deepEqual(JSON.parse(blocks(result.stdout, 'FINAL')[0]), {
+    midTurn: 'Mid-turn reply via MCP.',
+    turn2: 'Turn-2 follow-up via idle.',
+  });
+  const evidence = await f.stopped(started.run);
+  assert.equal(await fs.stat(path.join(evidence.directory, 'bridge')).catch(() => null), null);
 });

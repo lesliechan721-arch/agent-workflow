@@ -1,3 +1,4 @@
+import { commandPackagePath } from '../commands/lifecycle-command-package.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { relatedOpenCodeProjectChanges } from '../platforms/opencode-related-permissions.js';
 import { GROK_ADDITIONAL_RULES_UNVERIFIED, HOST_PERMISSION_ADDITIONAL_IMPACT } from '../output/component-delivery.js';
@@ -183,6 +184,13 @@ function recoveryEffects(plan: RecoveryPlan, pendingSourceIds: readonly string[]
         code: 'changeCommandRuntimeConfig', message, subject, impact: 'user-wide' });
     }
   };
+  for (const { action, preApply } of plan.standaloneCommands?.entries ?? []) {
+    const subject = { pluginId: action.pluginId, scope: 'user' as const };
+    if (action.kind === 'removeManagedCommandPackage') effects.push({ code: 'removeOwnedOutput',
+      message: `Remove command package ${commandPackagePath(action.packageId, plan.options.env)}.`, subject, impact: 'user-wide' });
+    addCommandPackageEffects(action);
+    if (preApply) effects.push({ code: 'runPreApply', message: 'Run the User command plugin preApply script.', impact: 'unknown', subject });
+  }
   for (const withdrawal of plan.portableCommandWithdrawals ?? []) {
     addCommandPackageEffects(withdrawal);
     if (withdrawal.nativeToolChanges?.length) effects.push({ code: 'changeNativeTools', message: 'Change the installed native tool declarations.',
@@ -274,7 +282,12 @@ function crossScopeEffects(plan: RecoveryPlan): ConfirmationEffect[] {
 }
 
 function retireEffects(plan: RetirePlan): ConfirmationEffect[] {
+  const withdrawal: ConfirmationEffect[] = plan.commandWithdrawal ? [{
+    code: 'removeCommandPackage', message: `Remove command package ${commandPackagePath(plan.commandWithdrawal.packageId, plan.context.env)}.`,
+    subject: { pluginId: plan.options.selector, scope: 'user' }, impact: 'user-wide',
+  }] : [];
   return [
+    ...withdrawal,
     ...plan.operationPlan?.deploymentPlans?.flatMap(deploymentConfirmationEffects) ?? [],
     ...plan.operationPlan?.actions.flatMap((action) => action.kind === 'removeOwnedArtifact' ? [
       ...restorationEffects(action.permissionRemoval?.batch?.restorations),
@@ -286,6 +299,7 @@ function retireEffects(plan: RetirePlan): ConfirmationEffect[] {
       subject: { pluginId: target.pluginId, target: target.agent, scope: target.scope },
     })),
     ...(plan.options.scope === 'user' && plan.plannedImpact.outputs
+      && (!plan.commandWithdrawal || plan.receipt.targetResults.some((target) => target.delivery?.kind === 'native'))
       ? plan.receipt.requestedRoots.map((pluginId): ConfirmationEffect => ({
           code: 'removeOwnedOutput', message: 'Remove personal native output that may be used by other projects.',
           impact: 'user-wide', subject: { pluginId, scope: 'user' },
@@ -309,10 +323,12 @@ function configApplyEffects(review: Extract<ConfirmationPlan, { kind: 'config-ap
       subject, impact: 'shared',
     });
   }
-  for (const { review: command } of commandPackageEvidence) {
+  for (const { review: command, preApply } of commandPackageEvidence) {
     if (!command) continue;
     const subject = { pluginId: command.selector, scope: 'user' as const };
     effects.push({ code: 'replaceSharedOutput', message: 'Refresh the installed command package with the proposed configuration.', subject, impact: 'shared' });
+    if (preApply) effects.push({ code: 'runPreApply', message: 'Run the User command plugin preApply script before applying configuration.',
+      subject, impact: 'unknown' });
     for (const message of describeConfigCommandPackageReviews([command])) {
       effects.push({ code: 'reviewCommandPackage', message, subject, impact: 'shared' });
     }

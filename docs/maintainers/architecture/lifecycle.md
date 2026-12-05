@@ -10,7 +10,7 @@
 
 固定布局由 adapter resolve 按真实产品入口、物理 namespace、scope 和原生身份确定。冲突按真实物理位置判断，不从 target 名称组合推断。共享单元固定 render scope，同一位置的 scope、来源、类别或集合不一致时阻断该组，不按执行顺序覆盖。结构合法的偏好可保存，Review 保留冲突原因和旧输出。
 
-日常命令位于 `aw plugin`：`list`、`show`、`install`、`remove`、`sync`（可加 `--rebuild`）、`status`、`config`。平台偏好由 `aw target` 管理。install/remove 必须显式提供非空插件列表和 `--scope`；`--scope project --context user` 写前拒绝。sync/status 使用 context；remove 的 outputs-only 模式使用物理清理 scope 和显式 target。`--target` 只过滤当前执行，不修改偏好。普通 install 在保存需求前检查平台，空 targets 返回 `noTargetsEnabled`；仅保存需求使用 `--only requirements`。
+日常命令位于 `aw plugin`：`list`、`show`、`install`、`remove`、`sync`（可加 `--rebuild`）、`status`、`config`。平台偏好由 `aw target` 管理。install/remove 必须显式提供非空插件列表和 `--scope`；`--scope project --context user` 写前拒绝。sync/status 使用 context；宿主插件 remove 的 outputs-only 模式使用物理清理 scope 和显式 target。独立命令插件（`kind: "command"`）仅允许 `--scope user`（`--scope project` 或写入 Project Intent 加锁前报 `commandPluginUserScopeOnly`），在 `BoundProviderGraph` 中表达为单一无平台 User 节点，不依赖 `aw target set`（零 targets 可安装、`remove --only outputs` 无需 `--target`），不触发任何宿主 CLI 探测或宿主文件写入，与 `<AW_HOME>/commands/packages/<pkg-id>/` 保持 1-to-1 生命周期；同一 `<source>/<plugin>` 跨版本切换 `kind` 时拒绝原地转换（`pluginKindConflict`）。`--target` 只过滤当前执行，不修改偏好。宿主插件普通 install 在保存需求前检查平台，空 targets 返回 `noTargetsEnabled`；仅保存需求使用 `--only requirements`。
 
 公开命令、模式组合、确认和输出字段的完整合同见 [CLI 参考](../../reference/cli.md)。CLI 始终非交互；TUI 保留 Review。公共结果通过 `status/data/diagnostics/nextActions` 输出，生命周期将内部 intent/agent 投影为 requirements/target，保留节点执行、根状态与实际变化。内部回执和业务存储格式保持独立。
 所有强配置在现有 AW_HOME mutation lock 下原子提交。Review 冻结两份声明、偏好、来源、配置与输出证据，执行锁内重读；stale 不写。依赖提供者失败阻止相关消费者，独立目标继续。共享 Native 包体及 activation 分别观察和报告，不扫描历史项目，不把共享刷新说成更新了其它项目的独立包。
@@ -76,7 +76,7 @@ Review 冻结 Active snapshot、两份声明、部署偏好、配置、目标和
 
 ## 依赖与部分成功
 
-插件依赖来自 manifest `dependencies`，在同一来源内解析。依赖图拒绝缺失节点、环和超出既定上限的图。每个证据阶段冻结一份逻辑提供者图。逻辑键由平台、实际提供范围和插件 ID 组成，可挂载多个物理部署和补足。绑定在提供范围内继续展开。例如 Project 根绑定 `C@user` 后，C 的依赖从 User 解析。同名的直接项目根仍有自己的部署。执行闭包只涵盖从所选根可达的提供者。不可绑定的依赖保留诊断，包括平台不支持、本机排除、合同无效、来源身份不符、Intent 不可读或必要现场未观察。
+插件依赖来自 manifest `dependencies`，在同一来源内解析。依赖图拒绝缺失节点、环和超出既定上限的图。每个证据阶段冻结一份逻辑提供者图。宿主提供者逻辑键由平台、实际提供范围和插件 ID 组成，可挂载多个物理部署和补足；独立命令插件（`kind: "command"`）在图中表达为单一无平台 User 提供者节点。`kind: "host"`（含 User 与 Project 级）同源依赖 `kind: "command"` 时共享绑定到该无平台 User 节点（多宿主不重复发布），且 `remove` 受 `dependencyStillRequired` 保护；`kind: "command"` 仅允许依赖同源 `kind: "command"`，依赖 `host` 在校验期拒绝。`aw plugin sync --context project` 会一并同步 Project 宿主插件所依赖的 User 命令插件。绑定在提供范围内继续展开。例如 Project 根绑定 `C@user` 后，C 的依赖从 User 解析。同名的直接项目根仍有自己的部署。执行闭包只涵盖从所选根可达的提供者。不可绑定的依赖保留诊断，包括平台不支持、本机排除、合同无效、来源身份不符、Intent 不可读或必要现场未观察。
 
 项目依赖按[平台布局](platforms.md#12-身份与物理实例)解析。Antigravity、Cursor、Grok、OpenCode 和 Pi 可继承同源个人静态 Skill。User Intent 直接声明且可继承的依赖，已安装或已证实包和归属均安全缺席时均绑定 User。首次个人安装须确认。只有传递需求时，已有个人安装可继承，安全缺席的个人位置使用项目副本。实际存在但属于他人或归属未确认的个人位置保留为阻断证据。需要按范围渲染、运行脚本或生成独占配置的包保留各自的部署。generic 保持跨范围 Skill 复用规则，显式项目根保留项目输出。
 
@@ -124,7 +124,7 @@ force cleanup 是专属损坏输出的恢复动作，不是删除权限升级。
 
 已确认从健康 Active Catalog 移除的插件通过普通 `aw plugin remove` 的退役（retire）分支处理。普通 `cleanup` 不读取 Active、不自动升级为退役，也不删除强配置。退役在公共授权点完整校验 Active（不只校验传输完整性），在本次操作内冻结 source identity、snapshot digest、插件缺席事实和部署计划；写锁内在首次写入前重新核验这些依据，Active 变化或插件恢复上架时返回 `operationReviewStale`。退役模式参与部署及 OperationPlan 指纹，不能用普通卸载或离线清理的计划执行退役。
 
-退役只取消显式 scope 的需求，不扫描或修改其他项目目录。配置删除默认关闭，明确选择时删除该插件全部本机 common／平台设置，并在 Review 说明全局影响。对于 Codex、Claude、Copilot，只有证实同源 AW 归属、原生登记观测可确认且没有归属冲突，退役才可忽略其他 scope 或项目的共享引用，撤销共享原生登记并清除共享包及精确市场条目。这里绕过的是 `sharedReferences` 对 AW-owned 共享包的保留规则，不是 `foreign`、`shared` 或 `unknown` ownership 的删除保护。Claude managed 登记仍阻断。多插件退役的部署证据绑定实际目标的原生登记、激活及市场条目，其他已确认插件的变更不使该目标失效；共享文件的实际原子写入仍以当时完整现场复核、保留无关字段。
+退役只取消显式 scope 的需求，不扫描或修改其他项目目录。配置删除默认关闭，明确选择时删除该插件全部本机 common／平台设置，并在 Review 说明全局影响。对于下架的独立命令插件（`kind: "command"`），退役在 User scope 取消 User Intent 并按“先删 revision 内容、最后删 `owner.json`”的可重试安全顺序 1-to-1 回收 `<AW_HOME>/commands/packages/<pkg-id>/`。对于 Codex、Claude、Copilot，只有证实同源 AW 归属、原生登记观测可确认且没有归属冲突，退役才可忽略其他 scope 或项目的共享引用，撤销共享原生登记并清除共享包及精确市场条目。这里绕过的是 `sharedReferences` 对 AW-owned 共享包的保留规则，不是 `foreign`、`shared` 或 `unknown` ownership 的删除保护。Claude managed 登记仍阻断。多插件退役的部署证据绑定实际目标的原生登记、激活及市场条目，其他已确认插件的变更不使该目标失效；共享文件的实际原子写入仍以当时完整现场复核、保留无关字段。
 
 共享包已缺席时，只有当前平台的 canonical marketplace 配置证明了 Active source identity，且宿主市场登记指向同一 canonical 根，才允许清理当前 scope 的失效激活或原生登记；缺少、损坏或冲突的证据不能授权解绑。现场只有可证明归属的独占补足、没有共享原生包、登记或激活线索时，仍按独占 owner 证据清理，不要求本来就没有生成的市场。逐平台动作与后置观测顺序见[原生路由](platforms.md#2-原生包正文与-lifecycle-路由)。Review 说明共享包退役导致其他项目使用失效，但其声明保留，进入对应项目后再收尾；不隐藏任何实际残留。共享原生目标只有真实观察到包和登记均缺席（无登记路由可为不适用）且清理动作完成时才算完成。
 

@@ -397,7 +397,7 @@ describe('bundle layout validation', () => {
     const repoRoot = await makeTempRepo();
     const pluginRoot = path.join(repoRoot, 'plugins', 'git-commit');
     await updateFixturePluginManifest(repoRoot, (manifest) => {
-      manifest.requires = { aw: { capabilities: ['aw.managed-commands.v2'] } };
+      manifest.requires = { aw: { capabilities: ['aw.managed-commands.v3'] } };
       manifest.command = {
         sourceDir: './tools/runtime', mode: 'static', platforms: ['claude'],
         routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'bin/run.mjs' }] },

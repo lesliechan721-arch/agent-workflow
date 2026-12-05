@@ -1,3 +1,5 @@
+import type { CommandPluginAction } from './command-plugins.js';
+import type { PreparedManagedCommandPackage } from '../utils/managed-command-materialization.js';
 import type {
   CatalogGenerationActiveV1,
   CatalogGenerationCandidateEvidence,
@@ -36,6 +38,7 @@ export interface RecoveryPreparationReads {
 }
 
 export interface RecoveryOptions {
+  commandOutputsOnly?: boolean;
   /** Candidate target policy, committed only after the joint locked recheck. */
   preferences?: DeploymentPreferences;
   /** Read-only candidate context used before first-source activation. */
@@ -126,6 +129,7 @@ export interface RecoveryPlan {
   declaration?: string[];
   preferences?: DeploymentPreferences;
   nativeGroups: NativeGroup[];
+  standaloneCommands?: { entries: CommandPluginAction[]; candidates: Map<string, Promise<PreparedManagedCommandPackage>> };
   portableCommandWithdrawals?: ManagedCommandWithdrawal[];
   portableGroups: PortablePreparation[];
   portableProtectionGroups: PortablePreparation[];

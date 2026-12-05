@@ -144,13 +144,14 @@ export function deriveAwCapabilitiesFromManifest(
     }
   }
   const permissions = manifest.extensions?.permissions ?? []
-  if (manifest.command !== undefined || permissions.some((entry) =>
+  if (manifest.kind === 'command') capabilities.push('aw.command-plugin.v1')
+  if (manifest.kind === 'command' || manifest.command !== undefined || permissions.some((entry) =>
     [entry, ...Object.values(entry.agentOverrides ?? {})].some((permission) =>
       permission && [permission.allow, permission.ask, permission.deny].some((items) => items?.some((item: unknown) => typeof item !== 'string'))))) {
-    capabilities.push('aw.managed-commands.v2')
+    capabilities.push('aw.managed-commands.v3')
   }
   if (permissions.some((entry) => entry.agentOverrides?.claude?.sandbox !== undefined)) {
-    capabilities.push('aw.managed-commands.v2', 'aw.claude.sandbox-exclusions.v1')
+    capabilities.push('aw.managed-commands.v3', 'aw.claude.sandbox-exclusions.v1')
   }
   if (manifest.scripts?.preApply) capabilities.push('aw.plugin-pre-apply.v1')
   if (manifest.scripts?.config?.suggestions) capabilities.push('aw.plugin-config-suggestions.v2')
@@ -206,9 +207,9 @@ function commandCapabilities(group: string, command: string | undefined, tail: s
   } else if (group === 'plugin' && command === 'config' && subcommand === 'suggestions') {
     capability = 'aw.plugin-config-suggestions.v2'
   } else if (group === 'command'
-    && (['list', 'show', 'install', 'update', 'remove', 'run'].includes(command)
+    && (['list', 'show', 'run'].includes(command)
       || command === 'package' && ['sync', 'remove'].includes(subcommand))) {
-    capability = 'aw.managed-commands.v2'
+    capability = 'aw.managed-commands.v3'
   } else {
     capability = COMMAND_CAPABILITIES[`${group} ${command}`]
   }
@@ -396,7 +397,7 @@ async function scanPluginAwCliRequirementsWithMainFiles(options: PluginRequireme
   for (const [relativePath, content] of [...skillMains.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     if (parseManagedCommandPlaceholders(content).length > 0) {
       if (!options.manifest.command) throw new Error(`Invalid ${relativePath}: {{aw.command}} requires a command declaration.`)
-      detected.push('aw.managed-commands.v2')
+      detected.push('aw.managed-commands.v3')
     }
     for (const scanned of shellFenceCommands(content)) {
       record(relativePath, 'shell-fence', scanned)

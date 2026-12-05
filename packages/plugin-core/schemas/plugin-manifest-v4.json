@@ -15,6 +15,13 @@
     "schemaVersion": {
       "const": 4
     },
+    "kind": {
+      "enum": [
+        "host",
+        "command"
+      ],
+      "default": "host"
+    },
     "name": {
       "type": "string",
       "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
@@ -93,6 +100,63 @@
     },
     "config": {
       "$ref": "#/$defs/config"
+    }
+  },
+  "if": {
+    "required": [
+      "kind"
+    ],
+    "properties": {
+      "kind": {
+        "const": "command"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "command"
+    ],
+    "properties": {
+      "platforms": false,
+      "skills": false,
+      "mcpServers": false,
+      "extensions": false,
+      "artifacts": false,
+      "fragmentProviders": false,
+      "fragments": false,
+      "command": {
+        "type": "object",
+        "properties": {
+          "platforms": false,
+          "runtimeConfig": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "const": "common"
+              }
+            }
+          }
+        }
+      },
+      "config": {
+        "type": "object",
+        "properties": {
+          "platforms": false
+        }
+      },
+      "buildConfig": {
+        "type": "object",
+        "properties": {
+          "skillRuntimeFiles": false,
+          "generatedSkillRuntimeFiles": false
+        }
+      },
+      "scripts": {
+        "type": "object",
+        "properties": {
+          "fragments": false
+        }
+      }
     }
   },
   "$defs": {
@@ -9652,6 +9716,35 @@
       },
       "required": []
     },
+    "commandRouteContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._-]{1,63}(?:\\.v[1-9][0-9]*)$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f])(?=[\\s\\S]*\\S)"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?![\\s\\S]*[\\u0000-\\u001f\\u007f-\\u009f])(?=[\\s\\S]*\\S)"
+        },
+        "defaultKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        }
+      }
+    },
     "commandLaunch": {
       "type": "object",
       "additionalProperties": false,
@@ -9688,6 +9781,13 @@
             "caller",
             "resource"
           ]
+        },
+        "contracts": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/commandRouteContract"
+          }
         }
       }
     },
@@ -9731,6 +9831,13 @@
             "caller",
             "resource"
           ]
+        },
+        "contracts": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/commandRouteContract"
+          }
         }
       }
     },
@@ -9747,6 +9854,30 @@
         },
         "fallback": {
           "$ref": "#/$defs/commandLaunch"
+        }
+      }
+    },
+    "commandRuntimeConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keys"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "platform",
+            "common"
+          ]
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "minItems": 1
         }
       }
     },
@@ -9782,22 +9913,7 @@
               "uniqueItems": true
             },
             "runtimeConfig": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "keys"
-              ],
-              "properties": {
-                "keys": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "uniqueItems": true,
-                  "minItems": 1
-                }
-              }
+              "$ref": "#/$defs/commandRuntimeConfig"
             },
             "mode": {
               "const": "static"
@@ -9837,22 +9953,7 @@
               "uniqueItems": true
             },
             "runtimeConfig": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "keys"
-              ],
-              "properties": {
-                "keys": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "uniqueItems": true,
-                  "minItems": 1
-                }
-              }
+              "$ref": "#/$defs/commandRuntimeConfig"
             },
             "mode": {
               "const": "dynamic"

@@ -75,8 +75,8 @@ export async function finalizePlatformSkillProducers(options: {
     if (platform === 'generic' || options.portable) {
       throw new Error('commandReferenceInvalid: Portable Skills cannot bind native managed commands.');
     }
-    if (!plugin.manifest.requires?.aw.capabilities?.includes('aw.managed-commands.v2')) {
-      throw new Error('commandReferenceInvalid: Managed command references require aw.managed-commands.v2.');
+    if (!plugin.manifest.requires?.aw.capabilities?.includes('aw.managed-commands.v3')) {
+      throw new Error('commandReferenceInvalid: Managed command references require aw.managed-commands.v3.');
     }
     try {
       assertManagedCommandPlatform(plugin.manifest, platform, 'Skill {{aw.command}}');

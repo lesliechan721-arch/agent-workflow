@@ -1,18 +1,17 @@
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
-import path from 'node:path';
-import { cleanString, code, fail, fields, identifier, object, RuntimeError } from '../runtime/contracts.mjs';
+import { ADAPTER_PROTOCOL_VERSION, BUILTIN_EXECUTION_ADAPTERS, code, fail, fields, identifier,
+  isCommandSubcommand, isPluginCommandSelector, object, RuntimeError, validAdapterOptions } from '../runtime/contracts.mjs';
 import { resolveAdapterEnvironment } from '../runtime/adapter-environment.mjs';
-import { safePath } from '../runtime/safe-path.mjs';
 import { managedCommandInvocation, managedLaunch, validateCommandHost, validateCommandHostCoordinates } from '../runtime/managed-host.mjs';
-import { runBuiltinIntrospection } from './builtin.mjs';
-import { INTROSPECTION_TIMEOUT_MS, resolveProbeExecutable, runProbeProcess } from './process.mjs';
-import { boundedText, isIntrospectionResponse, validEfforts } from './protocol.mjs';
+import { runBuiltinIntrospection, runNativeIntrospection } from './builtin.mjs';
+import { INTROSPECTION_TIMEOUT_MS, runProbeProcess } from './process.mjs';
+import { boundedText, isIntrospectionResponse, validEfforts, validateIntrospectionRequest } from './protocol.mjs';
 import { presentIntrospectionFrame, presentModel, executorPresentation } from './presentation.mjs';
 import { buildEffectiveCatalog, CAPABILITY_TIERS, MODEL_ROUTING_SCOPES } from './model-policy.mjs';
 
-const builtinAdapters = new Set(['codex', 'claude-code', 'antigravity']);
-const nativeAdapters = new Map([['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity']]);
+const NATIVE_INTROSPECTION_ADAPTERS = new Map([
+  ['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity'],
+  ['opencode', 'opencode'], ['pi', 'pi'], ['grok', 'grok'], ['copilot', 'copilot'],
+]);
 const diagnostic = (code, message) => ({ code, message });
 const fallback = 'You may omit --model and --reasoning-effort to use backend defaults.';
 export const MAXIMUM_INTROSPECTION_TIMEOUT_MS = 30_000;
@@ -44,9 +43,23 @@ export function validateModelCatalogItems(models) {
 }
 
 export function validateConfiguredModels(executor) {
-  if (!object(executor) || (!builtinAdapters.has(executor.adapter) && !['custom', 'custom-managed'].includes(executor.adapter))) {
+  if (!object(executor) || (!BUILTIN_EXECUTION_ADAPTERS.has(executor.adapter) && executor.adapter !== 'plugin')) {
     fail('executorInvalid', 'Update the executor to the current adapter configuration and sync.', ['config', 'sync']);
   }
+  if (executor.adapter === 'plugin') {
+    if (!isPluginCommandSelector(executor.plugin) || !isCommandSubcommand(executor.subcommand)) {
+      fail('executorInvalid', 'Select an installed source/plugin and a named subcommand.', ['config', 'sync']);
+    }
+    if (Object.hasOwn(executor, 'options') && !validAdapterOptions(executor.options)) {
+      fail('executorInvalid', 'Configure at most 32 valid non-sensitive adapter options. Use envFrom for credentials.');
+    }
+  } else if (['plugin', 'subcommand', 'options'].some((key) => Object.hasOwn(executor, key))) {
+    fail('executorInvalid', 'Plugin bindings and options require the plugin adapter.', ['config', 'sync']);
+  }
+  validateModelSettings(executor);
+}
+
+function validateModelSettings(executor) {
   const { models = [], modelsPolicy = 'merge', routingScope = 'auto' } = executor;
   if (!['auto', 'explicit-only'].includes(routingScope)) {
     fail('executorInvalid', 'routingScope must be auto or explicit-only.', ['config', 'sync']);
@@ -60,20 +73,22 @@ export function validateConfiguredModels(executor) {
 // Config-time TUI suggestion helpers only; runtime inspect targets external executors.
 export function nativeExecutor(platform, nativeConfig = {}) {
   if (nativeConfig !== undefined && (!object(nativeConfig) || !fields(nativeConfig, ['modelsPolicy', 'models']))) {
-    return { key: 'native', adapter: nativeAdapters.get(platform) ?? platform, modelsPolicy: null, models: null };
+    return { key: 'native', adapter: NATIVE_INTROSPECTION_ADAPTERS.get(platform) ?? platform, modelsPolicy: null, models: null };
   }
   const modelsPolicy = nativeConfig?.modelsPolicy ?? 'merge';
   const models = nativeConfig?.models ?? [];
-  return { key: 'native', adapter: nativeAdapters.get(platform) ?? platform, modelsPolicy, models };
+  return { key: 'native', adapter: NATIVE_INTROSPECTION_ADAPTERS.get(platform) ?? platform, modelsPolicy, models };
 }
 
 export async function introspectNativeExecutor(executor, options) {
-  if (nativeAdapters.has(options.platform)) return introspectExecutor(executor, options);
-  const { models = [], modelsPolicy = 'merge' } = executor ?? {};
-  if (!['override', 'merge'].includes(modelsPolicy)) {
-    fail('executorInvalid', 'Configure modelsPolicy as override or merge.');
+  validateModelSettings(executor);
+  const adapter = NATIVE_INTROSPECTION_ADAPTERS.get(options.platform);
+  if (adapter && executor.adapter === adapter) {
+    const probe = BUILTIN_EXECUTION_ADAPTERS.has(adapter) ? probeExecutor
+      : (_executor, workspace, environment, _hostEnvironment, options) =>
+        runNativeIntrospection(adapter, workspace, environment, options);
+    return inspectDirectory(executor, { probe, ...options });
   }
-  validateModelCatalogItems(models);
   const result = presentDirectory(executor, options.env ?? process.env, undefined, undefined, 'skipped', options.budgetProfile);
   return {
     ...result,
@@ -85,7 +100,7 @@ export async function introspectNativeExecutor(executor, options) {
 }
 
 async function probeExecutor(executor, workspace, environment, hostEnvironment, options) {
-  const request = { protocolVersion: 6, type: 'introspect', executor: executor.key, workspace, args: executor.args ?? [] };
+  const request = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'introspect', executor: executor.key, workspace, args: executor.args ?? [] };
   if (executor.adapter === 'codex') {
     request.codex = {
       cliSource: executor.codexCliSource ?? 'auto',
@@ -93,24 +108,14 @@ async function probeExecutor(executor, workspace, environment, hostEnvironment, 
       ...(executor.codexProfile ? { profile: executor.codexProfile } : {}),
     };
   }
-  if (builtinAdapters.has(executor.adapter)) return runBuiltinIntrospection(executor.adapter, request, environment, options);
-
-  let invocation;
-  if (executor.adapter === 'custom-managed') {
-    const host = options.commandHost === undefined ? await validateCommandHost(hostEnvironment)
-      : await validateCommandHostCoordinates(options.commandHost);
-    const binding = await managedLaunch(host, executor.commandId, hostEnvironment, workspace, executor.subcommand, { signal: options.signal });
-    invocation = managedCommandInvocation(host, binding);
-    environment = { ...environment, AW_HOME: host.awHome };
-  } else if (executor.adapter === 'custom' && cleanString(executor.command) && path.isAbsolute(executor.command)
-    && (executor.entrypoint === undefined || (cleanString(executor.entrypoint) && path.isAbsolute(executor.entrypoint)))) {
-    const entrypoint = executor.entrypoint === undefined ? undefined : path.normalize(executor.entrypoint);
-    if (entrypoint !== undefined) {
-      await safePath(entrypoint);
-      await access(entrypoint, constants.R_OK).catch(() => fail('pathMissing', 'The configured adapter entrypoint is missing or unreadable.'));
-    }
-    invocation = await resolveProbeExecutable(executor.command, entrypoint === undefined ? [] : [entrypoint], { cwd: workspace, env: environment });
-  } else fail('executorInvalid', 'Select a supported adapter and configure its executable.');
+  if (BUILTIN_EXECUTION_ADAPTERS.has(executor.adapter)) return runBuiltinIntrospection(executor.adapter, request, environment, options);
+  if (executor.options !== undefined) request.options = executor.options;
+  validateIntrospectionRequest(request);
+  const host = options.commandHost === undefined ? await validateCommandHost(hostEnvironment)
+    : await validateCommandHostCoordinates(options.commandHost);
+  const binding = await managedLaunch(host, executor.plugin, environment, workspace, executor.subcommand, { signal: options.signal });
+  const invocation = managedCommandInvocation(host, binding);
+  environment = { ...environment, AW_HOME: host.awHome };
   const result = await runProbeProcess(invocation, {
     cwd: workspace, env: environment, ...options, input: JSON.stringify(request) + '\n',
   });
@@ -122,11 +127,15 @@ export function hasModelOverride(executor) {
   return executor.modelsPolicy === 'override';
 }
 
-export async function introspectExecutor(executor, {
+export async function introspectExecutor(executor, options) {
+  validateConfiguredModels(executor);
+  return inspectDirectory(executor, options);
+}
+
+async function inspectDirectory(executor, {
   workspace = process.cwd(), env = process.env, probe = probeExecutor, containment, signal, commandHost,
   timeoutMs = INTROSPECTION_TIMEOUT_MS, budgetProfile = 'balanced',
 } = {}) {
-  validateConfiguredModels(executor);
   let frame;
   let failure;
   let environment = 'skipped';
@@ -149,7 +158,7 @@ export async function introspectExecutor(executor, {
         failure = diagnostic('introspectionUnsupported', 'The adapter does not support model inspection.');
       } else environment = 'available';
     } catch (error) {
-      const unsupported = !builtinAdapters.has(executor.adapter) && (error instanceof SyntaxError || error?.code === 'protocolInvalid');
+      const unsupported = executor.adapter === 'plugin' && (error instanceof SyntaxError || error?.code === 'protocolInvalid');
       if (unsupported) {
         failure = diagnostic('introspectionUnsupported', 'The adapter does not support model inspection.');
       } else {

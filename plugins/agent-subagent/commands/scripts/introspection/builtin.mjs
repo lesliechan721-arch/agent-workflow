@@ -2,7 +2,9 @@ import { claudeValueOptions, claudeVariadicOptions } from '../adapters/claude-op
 import { resolveCodexExecutable } from '../adapters/codex-executable.mjs';
 import { ADAPTER_PROTOCOL_VERSION, code, fail, identifier, object, text } from '../runtime/contracts.mjs';
 import { INTROSPECTION_TIMEOUT_MS, resolveProbeExecutable, runProbeProcess } from './process.mjs';
-import { validateIntrospectionRequest } from './protocol.mjs';
+import { INTROSPECTION_MAX_BYTES, validateIntrospectionRequest } from './protocol.mjs';
+
+import { nativeProbes } from './native-probes.mjs';
 
 const MODEL_LIMIT = 128;
 const CODEX_PAGE_LIMIT = 128;
@@ -19,16 +21,23 @@ function normalizedModels(items, mapModel, previous = []) {
   const models = new Map(previous.map((model) => [model.id, model]));
   let defaultSeen = previous.some((model) => model.isDefault);
   for (const item of items) {
-    if (models.size === MODEL_LIMIT) break;
     const model = mapModel(item);
-    if (!identifier(model?.id) || models.has(model.id)) continue;
+    if (!identifier(model?.id)) continue;
+    const isDefault = model.isDefault === true && !defaultSeen;
+    if (models.has(model.id)) {
+      if (isDefault) { models.get(model.id).isDefault = true; defaultSeen = true; }
+      continue;
+    }
+    if (models.size === MODEL_LIMIT) {
+      if (!isDefault) continue;
+      models.delete([...models.keys()].at(-1));
+    }
     const { id } = model;
     const displayName = boundedText(model.displayName, 256);
     const description = boundedText(model.description, 512);
     const efforts = Array.isArray(model.efforts)
       ? [...new Set(model.efforts.filter(identifier))].slice(0, MODEL_LIMIT) : undefined;
     const defaultEffort = identifier(model.defaultEffort) ? model.defaultEffort : undefined;
-    const isDefault = model.isDefault === true && !defaultSeen;
     models.set(id, { id, ...(displayName && { displayName }), ...(description && { description }),
       ...(efforts && { efforts }), ...(defaultEffort && { defaultEffort }),
       ...(typeof model.isDefault === 'boolean' && { isDefault }) });
@@ -160,7 +169,7 @@ async function claudeModels(request, options) {
 async function antigravityModels(_request, options) {
   const invocation = await resolveProbeExecutable('agy', [], options);
   const run = (arg, limits) => runProbeProcess({ ...invocation, args: [...invocation.args, arg] }, { ...options, ...limits });
-  const version = await run('--version', { maximumBytes: 4096 });
+  const version = await run('--version', { maxOutputBytes: 4096 });
   if (version.code !== 0 || !/^\d+\.\d+\.\d+$/.test(version.stdout.trim())) {
     fail('antigravityVersionCheckFailed', 'The agy version query failed.');
   }
@@ -184,14 +193,38 @@ export async function runBuiltinIntrospection(adapter, request, environment = pr
 } = {}) {
   validateIntrospectionRequest(request);
   const probe = probes.get(adapter);
-  if (!probe || Object.hasOwn(request, 'codex') !== (adapter === 'codex')) {
+  if (!probe || Object.hasOwn(request, 'options') || Object.hasOwn(request, 'codex') !== (adapter === 'codex')) {
     fail('protocolInvalid', 'The introspection configuration must match the built-in adapter.');
   }
+  return readProbe(() => probe(request, { cwd: request.workspace, env: environment, signal, containment }), signal);
+}
+
+export async function runNativeIntrospection(adapter, workspace, env, { signal, containment } = {}) {
+  const probe = nativeProbes.get(adapter);
+  if (!probe) fail('protocolInvalid', 'The native configuration probe is unavailable.');
+  return readProbe(async () => {
+    const { models, defaultModel, defaultEffort, supportedEfforts } = await probe({ cwd: workspace, env, signal, containment });
+    return { models: normalizedModels(models, (model) => model),
+      ...(identifier(defaultModel) && { defaultModel }), ...(identifier(defaultEffort) && { defaultEffort }),
+      ...(supportedEfforts && { supportedEfforts: [...new Set(supportedEfforts.filter(identifier))].slice(0, MODEL_LIMIT) }) };
+  }, signal);
+}
+
+async function readProbe(probe, signal) {
   try {
-    const catalog = await probe(request, { cwd: request.workspace, env: environment, signal, containment });
-    return { ...probeFrame, environment: { status: 'available' }, ...catalog };
+    const catalog = await probe();
+    const frame = { ...probeFrame, environment: { status: 'available' }, ...catalog };
+    let bytes = Buffer.byteLength(JSON.stringify(frame)) + 1;
+    for (let index = frame.models.length - 1; bytes > INTROSPECTION_MAX_BYTES && index >= 0; index--) {
+      const model = frame.models[index];
+      if (model.isDefault || model.id === frame.defaultModel) continue;
+      bytes -= Buffer.byteLength(JSON.stringify(model)) + (frame.models.length > 1 ? 1 : 0);
+      frame.models.splice(index, 1);
+    }
+    if (bytes > INTROSPECTION_MAX_BYTES) fail('introspectionOutputTooLarge', 'The model directory exceeds its byte limit.');
+    return frame;
   } catch (error) {
-    if (signal.aborted || error.code === 'introspectionTimeout') {
+    if (signal?.aborted || error.code === 'introspectionTimeout') {
       return unavailable('introspectionTimeout', 'The read-only backend probe timed out.');
     }
     return unavailable(code(error.code) ? error.code : 'introspectionFailed', 'The backend model directory could not be read. Check the CLI, authentication, and executor configuration.');

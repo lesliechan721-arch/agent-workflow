@@ -130,8 +130,9 @@ export function claudeArguments(request, mcpServer, { fullAccess } = {}) {
   if (request.execution.reasoningEffort !== undefined) args.push('--effort', request.execution.reasoningEffort);
   if (request.sessionId) args.push('--resume', request.sessionId);
   if (mcpServer) {
-    args.push('--mcp-config', JSON.stringify({ mcpServers: { [`aw_parent_${request.run.id}`]: mcpServer } }));
-    if (request.communication !== false && !(fullAccess ?? claudeFullAccess(request))) return mergeAllowedTools(args, [`mcp__aw_parent_${request.run.id}__send_parent`, `mcp__aw_parent_${request.run.id}__receive_parent`]);
+    const server = request.runtime?.communication?.serverName ?? `aw_parent_${request.run.id}`;
+    args.push('--mcp-config', JSON.stringify({ mcpServers: { [server]: mcpServer } }));
+    if (request.communication !== false && !(fullAccess ?? claudeFullAccess(request))) return mergeAllowedTools(args, [`mcp__${server}__send_parent`, `mcp__${server}__receive_parent`]);
   }
   return args;
 }
@@ -157,10 +158,15 @@ export async function executeClaude(context) {
     scheduled = true;
     setImmediate(() => {
       scheduled = false;
-      if (!terminal || active || context.signal.aborted || context.bridge?.hasPendingInput()) return;
-      void context.beginClosing(terminal.subtype === 'success' && !terminal.is_error ? 'completed' : 'failed').then(() => settled.resolve()).catch(settled.reject);
+      if (!terminal || active || context.signal.aborted || context.hasPendingInput()) return;
+      if (terminal.subtype !== 'success' || terminal.is_error) {
+        void context.beginClosing('failed').then(() => settled.resolve()).catch(settled.reject);
+        return;
+      }
+      void context.requestDrain('completed').then((closed) => { if (closed) settled.resolve(); }).catch(settled.reject);
     });
   };
+  context.onInputSettled = maybeComplete;
   const sendInput = async (input, signal) => {
     if (signal?.aborted || context.signal.aborted) return { status: 'notSubmitted', code: 'runClosed' };
     const uuid = randomUUID();
@@ -175,15 +181,15 @@ export async function executeClaude(context) {
       return { status: 'unknown', code: 'backendResponseUnknown' };
     } finally { acknowledgements.delete(uuid); maybeComplete(); }
   };
-  // Leave input unassigned while a turn can still call receive_parent.
-  // A verified result is required before automatic input starts a new turn.
-  const bridge = await context.prepareCommunication({ submitInput: async ({ text: input }, { signal }) => {
+  const server = context.request.runtime?.communication?.serverName ?? `aw_parent_${context.request.run.id}`;
+  // The worker holds turn-boundary inputs while a turn can still call receive_parent
+  // and dispatches them only when this adapter signals idle after a verified result.
+  const channel = await context.prepareCommunication({ submitInput: async ({ text: input }, { signal }) => {
     if (signal.aborted || context.signal.aborted) return { status: 'notSubmitted', code: 'runClosed' };
     return sendInput(collaborationInput(input), signal);
-  }, canSubmitInput: () => firstSent && !active && terminal !== undefined && !context.signal.aborted,
-  instructionBindings: { sendTool: `mcp__aw_parent_${context.request.run.id}__send_parent`, receiveTool: `mcp__aw_parent_${context.request.run.id}__receive_parent` } });
+  }, instructionBindings: { sendTool: `mcp__${server}__send_parent`, receiveTool: `mcp__${server}__receive_parent` } });
   watchPermissionFallback(context);
-  backend = await context.spawn(context.executable.command, [...(context.executable.args ?? []), ...claudeArguments(context.request, bridge?.mcpServer, { fullAccess: context.claudeCommunicationFullAccess })]);
+  backend = await context.spawn(context.executable.command, [...(context.executable.args ?? []), ...claudeArguments(context.request, channel?.mcpServer, { fullAccess: context.claudeCommunicationFullAccess })]);
   const lines = backendLines((value) => {
     if (value.type === 'system' && value.subtype === 'init') {
       if (permissionMode(context.request) === 'auto' && value.permissionMode !== undefined && value.permissionMode !== 'auto') { context.abort('permissionModeUnavailable'); return; }
@@ -238,4 +244,4 @@ export async function executeClaude(context) {
   return { ...common, state: 'completed' };
 }
 
-adapterMain(import.meta.url, { permissionMode: true, introspection: 'claude-code', negotiate: negotiateClaude, execute: executeClaude }, 'Claude Code Adapter v6\nUsage: node claude-code-v6.mjs\nReads one persistent v6 JSONL connection. Uses PATH claude with streaming input, private parent MCP tools, and service results.\nNormal configuration and permissions apply. No implicit approval, default execution deadline, or automatic retry.\n');
+adapterMain(import.meta.url, { introspection: 'claude-code', negotiate: negotiateClaude, execute: executeClaude }, 'Claude Code Adapter v7\nUsage: node claude-code-v7.mjs\nReads one persistent v7 JSONL connection. Uses PATH claude with streaming input, private parent MCP tools, and service results.\nNormal configuration and permissions apply. No implicit approval, default execution deadline, or automatic retry.\n');

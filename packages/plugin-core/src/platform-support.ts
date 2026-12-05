@@ -1,8 +1,8 @@
 import type {
   PlatformName,
   PlatformTarget,
+  PluginKind,
   PluginManifestSource,
-  PluginMeta,
   PortablePlatformTarget,
   SupportedPlatformSet,
 } from './types.js';
@@ -39,22 +39,27 @@ export function normalizeMarketplaceProductToken(value: string): string {
   return value.trim().toUpperCase().replace(/[\s-]+/g, '_');
 }
 
+export function resolvePluginKind(manifest: Pick<PluginManifestSource, 'kind'>): PluginKind {
+  return manifest.kind ?? 'host';
+}
+
 export function resolveSupportedPlatforms(
-  manifest: Pick<PluginManifestSource | PluginMeta['manifest'], 'platforms'>,
+  manifest: Pick<PluginManifestSource, 'kind' | 'platforms'>,
 ): SupportedPlatformSet {
+  if (resolvePluginKind(manifest) === 'command') return new Set();
   const targets = manifest.platforms === undefined ? [] : normalizePlatformTargets(manifest.platforms);
   return new Set(targets.length === 0 ? PLATFORM_TARGETS : targets);
 }
 
 export function resolveSupportedNativePlatforms(
-  manifest: Pick<PluginManifestSource | PluginMeta['manifest'], 'platforms'>,
+  manifest: Pick<PluginManifestSource, 'kind' | 'platforms'>,
 ): ReadonlySet<PlatformName> {
   const supported = resolveSupportedPlatforms(manifest);
   return new Set(NATIVE_PLATFORM_TARGETS.filter((platform) => supported.has(platform)));
 }
 
 export function supportsPlatform(
-  manifest: Pick<PluginManifestSource | PluginMeta['manifest'], 'platforms'>,
+  manifest: Pick<PluginManifestSource, 'kind' | 'platforms'>,
   platform: PlatformTarget,
 ): boolean {
   return resolveSupportedPlatforms(manifest).has(platform);
@@ -66,23 +71,30 @@ export function formatSupportedPlatforms(platforms: SupportedPlatformSet): strin
 }
 
 export function formatManifestPlatformsForError(
-  manifest: Pick<PluginManifestSource | PluginMeta['manifest'], 'platforms'>,
+  manifest: Pick<PluginManifestSource, 'kind' | 'platforms'>,
 ): string {
   return `platforms=[${[...resolveSupportedPlatforms(manifest)].join(', ')}]`;
 }
 
 export function assertPluginDependencyPlatformCoverage(options: {
   source: string;
-  consumer: Pick<PluginManifestSource | PluginMeta['manifest'], 'name' | 'platforms'>;
-  dependency: Pick<PluginManifestSource | PluginMeta['manifest'], 'name' | 'platforms'>;
+  consumer: Pick<PluginManifestSource, 'name' | 'kind' | 'platforms'>;
+  dependency: Pick<PluginManifestSource, 'name' | 'kind' | 'platforms'>;
   path?: readonly string[];
 }): void {
+  if (resolvePluginKind(options.dependency) === 'command') return;
+  const dependencyPath = options.path ?? [options.consumer.name, options.dependency.name];
+  const edge = `source ${JSON.stringify(options.source)}, consumer ${JSON.stringify(options.consumer.name)}, dependency ${JSON.stringify(options.dependency.name)}`;
+  if (resolvePluginKind(options.consumer) === 'command') {
+    throw new Error(
+      `dependencyPlatformCoverage: ${edge} is a host plugin; command plugins may only depend on same-source command plugins; path: ${dependencyPath.join(' -> ')}.`,
+    );
+  }
   const consumerPlatforms = resolveSupportedPlatforms(options.consumer);
   const dependencyPlatforms = resolveSupportedPlatforms(options.dependency);
   const missing = PLATFORM_TARGETS.filter((target) => consumerPlatforms.has(target) && !dependencyPlatforms.has(target));
   if (missing.length === 0) return;
-  const dependencyPath = options.path ?? [options.consumer.name, options.dependency.name];
   throw new Error(
-    `dependencyPlatformCoverage: source ${JSON.stringify(options.source)}, consumer ${JSON.stringify(options.consumer.name)}, dependency ${JSON.stringify(options.dependency.name)} lacks platforms [${missing.join(', ')}]; path: ${dependencyPath.join(' -> ')}.`,
+    `dependencyPlatformCoverage: ${edge} lacks platforms [${missing.join(', ')}]; path: ${dependencyPath.join(' -> ')}.`,
   );
 }

@@ -1801,8 +1801,8 @@ function createNativeDriver(options: {
       const run = () => runPreApplyScript({
         executionWindow: options.context.preparedArtifactRenderResults,
         plugin: invocation.plugin,
-        platform: invocation.target.identity.platform,
-        scope: invocation.target.identity.scope,
+        target: { kind: 'host', platform: invocation.target.identity.platform, scope: invocation.target.identity.scope,
+          ...(invocation.target.identity.scope === 'project' ? { projectRoot: invocation.target.identity.cwd } : {}) },
         cwd: invocation.target.identity.cwd,
         context: options.context,
         onScriptExecuted: () => {

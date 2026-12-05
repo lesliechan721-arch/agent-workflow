@@ -25,7 +25,7 @@ import type { AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
 import type { ApplyPluginConfigOptions } from './plugin-config-write.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
-import { assertConfigLayerWritable, resolveActiveConfigPlatforms } from './config-platforms.js';
+import { assertConfigLayerWritable, assertPluginConfigPlatform, resolveActiveConfigPlatforms } from './config-platforms.js';
 import {
   coercePluginConfigUpdates,
   readPluginConfigStore,
@@ -360,6 +360,7 @@ export async function analyzePluginConfigMutationImpact(options: {
 }): Promise<PluginConfigMutationImpact> {
   options = { ...options, scope: options.context ?? options.scope };
   const preferences = await observePreferences(options);
+  assertPluginConfigPlatform(options.plugin.manifest, options.platform);
   const hasUpdates = options.mutation.kind === 'patch' && Object.keys(options.mutation.updates ?? {}).length > 0;
   if (hasUpdates) assertConfigLayerWritable(options.plugin.pluginId ?? (options.plugin.sourceId
     ? `${options.plugin.sourceId}/${options.plugin.manifest.name}` : options.plugin.manifest.name),
@@ -566,7 +567,9 @@ export async function analyzePluginConfigMutationImpact(options: {
       };
       const routesChanged = !options.platform && await matches(target.refreshKeys);
       const runtimeChanged = options.platform
-        ? options.platform !== 'generic' && (command?.platforms.includes(options.platform) ?? target.runtimeConfigPlatforms.includes(options.platform)) && await matches(target.runtimeConfigKeys, options.platform)
+        ? options.platform !== 'generic' && command?.runtimeConfig?.scope !== 'common'
+          && (command?.platforms.includes(options.platform) ?? target.runtimeConfigPlatforms.includes(options.platform))
+          && await matches(target.runtimeConfigKeys, options.platform)
         : await matches(target.runtimeConfigKeys)
           || (await Promise.all(target.runtimeConfigPlatforms.map((platform) => matches(target.runtimeConfigKeys, platform)))).some(Boolean);
       if (routesChanged || runtimeChanged) affectedCommandPackages.push(target);

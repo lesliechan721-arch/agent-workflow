@@ -4,7 +4,7 @@
 
 ## 职责与源码入口
 
-`subagent.mjs` 固定安装配置和输入，启动一个长期 worker；worker 持续管理一个 v6 adapter、父侧队列、快照、停止及最终结果。adapter 拥有后端会话、子侧工具及收件调度。一个执行连接不自动重连或重放。已结束的 run 可通过 send 显式恢复原 session；同一用户可跨父会话凭原句柄串行操作，恢复始终绑定原执行配置。
+`subagent.mjs` 固定安装配置和输入，启动一个长期 worker；worker 持续管理一个 v7 adapter、私有子侧通信桥、父侧队列、快照、停止及最终结果。adapter 拥有后端会话并将 worker 提供的通信入口挂载给子代理。一个执行连接不自动重连或重放。已结束的 run 可通过 send 显式恢复原 session；同一用户可跨父会话凭原句柄串行操作，恢复始终绑定原执行配置。
 
 | 入口 | 责任 |
 | --- | --- |
@@ -12,15 +12,15 @@
 | `commands/scripts/worker.mjs` | 本次持续执行和收尾；宿主须允许 `start` 返回后存活。 |
 | `commands/scripts/runtime/plan.mjs` / `commands/scripts/runtime/runner.mjs` | 精确选择 executor、入口、输入和环境。 |
 | `commands/scripts/runtime/managed-host.mjs` | 核验受保护 AW 主机，查询已安装命令及固定通信绑定。 |
-| `commands/scripts/runtime/protocol.mjs` | 严格 v6 JSONL、大小及状态合同。 |
-| `commands/scripts/runtime/adapter-channel.mjs` | 子侧发送、显式收件和自动输入共用调度。 |
+| `commands/scripts/runtime/protocol.mjs` | 严格 v7 JSONL、大小及状态合同。 |
+| `commands/scripts/runtime/adapter-channel.mjs` | worker 拥有的子侧发送、显式收件和自动输入共用调度。 |
 | `commands/scripts/message.mjs` / `commands/scripts/message-mcp.mjs` | 脚本与 MCP 工具包装，不拥有另一份队列。 |
 | `commands/scripts/runtime/processes.mjs` / `commands/scripts/runtime/platform.mjs` | 本机安全启动、私有资源、进程归属和停止；Windows 使用同产物的 `commands/scripts/runtime/windows-native.mjs` 和当前架构的 `aw-windows-job.exe` 持有本次 Job。 |
 | `commands/scripts/runtime/contracts.mjs` / `commands/scripts/runtime/files.mjs` | 限值、最小权限运行时键表、路径、原子文件及安全诊断。 |
 | `commands/scripts/introspection/*.mjs` | 外部执行器模型目录自省（`model-policy.mjs` / `effort-policy.mjs` / `models.mjs` / `inspect.mjs`），含三态 `routingScope`、Antigravity 家族聚合与 4 档预算预计算 `[tier_efforts]`/`[tier_variants]`（兼供配置期建议复用）。 |
 | `scripts/config-suggestions.mjs` | Config Suggestions v2（`executor-model-profile` / `executor-models` / `executor-efforts` `kind: "set"`）、嵌套草稿清洗（跳过 `native.models` 未填完草稿行）、4 档 `hint`（`fast`/`standard`/`strong`/`frontier`）、Antigravity 家族自适应首子项与配置期 Claude 逻辑别名 `builtin` 兜底。 |
 | `scripts/render-fragments.mjs` / `scripts/lib/candidate-pool-render.mjs` | 运行时跨插件片段渲染器（`fragmentProviders["candidate-pool"]`，`providerConfigKeys: []`）与共享候选池表格/短句渲染库。 |
-| 内建 `adapters/*-v6.mjs` | Codex、Claude Code、Antigravity 后端映射；真实支持范围分别验证。 |
+| 内建 `adapters/*-v7.mjs` | Codex、Claude Code、Antigravity 后端映射；真实支持范围分别验证。 |
 
 `agent-subagent` 保留调用方角色和任务约束。调用方先选定 `executor`/`model`/`reasoningEffort`，运行层只消费传入值；省略指令文件时使用命令包内的中性默认角色，传入 `--instructions-file <path>` 时由父侧读取一次并前置拼入外部 prompt。
 
@@ -39,10 +39,9 @@
 | `codex` | `permissionMode`、`codexProfile`、`codexCliSource`、`codexBypassHookTrust`，以及 `args`、`env`、`envFrom`。 |
 | `claude-code` | `permissionMode`、`args`、`env`、`envFrom`。 |
 | `antigravity` | PATH 中的 `agy`；`permissionMode`、`args`、`env`、`envFrom`。 |
-| `custom` | 绝对 `command`、可选绝对 `entrypoint`，以及 `args`、`env`、`envFrom`。 |
-| `custom-managed` | `commandId` 选择插件命令或用户命令，`subcommand` 可选择插件的精确子命令。执行 Adapter v6，支持 `args`、`env` 和 `envFrom`。 |
+| `plugin` | `plugin`、`subcommand`，以及可选的 `permissionMode`、`options`、`args`、`env`、`envFrom`。 |
 
-所有执行器基于工作区运行。`command`/`entrypoint` 属于 `custom` 分支。切换 `adapter` 只修改草稿，不适用字段的移除须在保存前可见，取消保留原配置。`args` 是实际服务 argv 数组，`env` 是普通字符串 KV，`envFrom` 是宿主变量引用 KV，不把容器塞成 JSON 字符串。
+执行器接收绝对工作区。切换 `adapter` 只修改草稿，不适用字段的移除须在保存前可见，取消保留原配置。`args` 为后端参数数组，`env` 保存普通字符串，`envFrom` 引用宿主变量。
 
 所有分支均可设置独立的布尔 `communication` 和 `resume`，两者缺省均为 `true`。`resume` 请求恢复能力，实际由适配器确认；关闭通信但启用恢复合法，不增加每次命令的恢复覆盖参数。`communication` 表达用户意图，不证明后端支持通讯。关闭后仍检查环境并应用权限模式，保留 `start`/`wait`/`result`/`stop` 和最终结果缓存，只跳过 AW 桥、工具绑定、通讯说明及父输入自动调度；用户已有 MCP、插件和工具继续由后端管理。不增加每次 `start` 的通讯开关。
 
@@ -64,11 +63,11 @@ Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypass
     { "key": "claude-local", "adapter": "claude-code" },
     { "key": "agy-task", "adapter": "antigravity", "communication": false },
     {
-      "key": "custom-review",
-      "adapter": "custom",
-      "command": "/absolute/path/to/node",
-      "entrypoint": "/absolute/path/to/custom-adapter.mjs",
-      "args": ["--region", "example-region"]
+      "key": "grok-review",
+      "adapter": "plugin",
+      "plugin": "official/subagent-acp",
+      "subcommand": "grok",
+      "options": { "inspectMode": "static" }
     }
   ]
 }
@@ -92,19 +91,21 @@ run 资料放在用户 home 下的 `~/.aw-subagent`。恢复只保留最新执�
 
 首次 `start` 保存 `executor`、`adapter`、来源、插件版本、内容摘要、平台及本次执行配置，包括 `workspace`、显式 `model`/`effort`、`args`、权限和 Codex 设置、通信与恢复开关、`env`/`envFrom` 和执行期限。恢复复用这些配置和原后端 session。配置快照切换后，只要来源和代码一致，恢复会重新绑定当前包中的 worker、内建 adapter 和通信入口；版本或内容摘要变化时返回 `resumeExecutionChanged`。恢复时重新解析 `envFrom` 引用的宿主值，并按原 `deadlineMs` 计算本次时限。
 
-## 托管 custom adapter
+## 插件执行器绑定
 
-`custom-managed` 沿用 Adapter v6。`commandId` 填已安装的 `<来源>/<插件>` 或 `aw command install` 返回的用户命令 `cmdu_…`。插件命令可用 `subcommand` 选择精确命名入口，省略时要求该包有 `fallback`。用户命令使用自身入口，必须省略 `subcommand`。使用平台快照的插件命令填 `<来源>/<插件>/<平台>`，其余插件命令填 `<来源>/<插件>`。保存核对语法，启动时核对实际入口。
+`plugin` 填已安装的两段选择器 `<来源>/<插件>`。`subcommand` 必须是命名子命令，路由须声明 `aw.subagent-adapter.v7`，且命令包无需平台运行配置。写自己的执行器时，可通过本地 Catalog 提供独立的 `kind: "command"` 插件。
 
-运行器用经过校验的 `AW_COMMAND_HOST` 和固定的 `AW_HOME` 执行嵌套 AW。缺少或无效的主机分别返回 `managedCommandHostMissing` 或 `managedCommandHostInvalid`。命名子命令使用 `aw command run <绑定 ID> --no-fallback -- <子命令>`。插件 fallback 和用户命令使用 `aw command run <名称或ID> --`。入口的固定参数进入 adapter argv，executor 的 `args` 进入 Adapter v6 start 帧。
+配置界面可选预设，一次填入 `plugin`、`subcommand`、`key` 和 `description`。预设只查询已安装命令的元数据。也可逐项填写，切换 `plugin` 会清空原 `subcommand`。模型建议使用当前草稿绑定运行短时自省，`modelsPolicy: "override"` 会跳过探针。
 
-运行器先应用 executor `env`/`envFrom`，再启动嵌套 AW，所选路由的 `env`/`envFrom` 随后覆盖。AW 控制项由受保护的主机上下文注入。`AW_COMMAND_HOST` 由 worker 和嵌套 AW 使用。路由可声明 `cwd: resource`，v6 workspace 仍使用任务值。主机、环境和 runner 见 [托管命令合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/managed-commands.md)。
+`options` 是可选的非敏感字符串字典，最多 32 项，键匹配 `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`，值最多 4096 个 Unicode 字符且无 NUL。插件收到 `options` 后按自身合同解释。密钥、令牌与其他凭据使用 `envFrom` 引用宿主变量。
 
-启动和恢复均通过同一主机的 `aw command show <包选择器或用户命令 ID> --json` 核对入口。包选择器使用两段。恢复要求 owner、所选路由和启动配置一致。用户命令还核对资源 revision，插件命令核对插件版本和内容摘要。执行相关信息发生变化时返回 `resumeExecutionChanged`。
+启动通过核验过的 `AW_COMMAND_HOST` 和固定 `AW_HOME` 查询 `aw command show <来源>/<插件> --json`。Guide 冻结命令归属、路由、启动定义和 revision，再以 `aw command run <来源>/<插件> --no-fallback --contract aw.subagent-adapter.v7 --revision <revision> -- <子命令>` 拉起。目标失效时报错，重装插件或更新绑定。恢复要求已冻结的执行信息与查询结果一致，拉起时仍指定原 revision。变更会返回 `resumeExecutionChanged`。
+
+入口的固定参数进入 adapter argv。执行器的 `args` 进入 Adapter v7 帧。运行器先应用执行器的 `env` 和 `envFrom`，命令路由的环境设置随后覆盖。若路由声明 `cwd: resource`，帧中的 `workspace` 仍指向任务工作区。[托管命令合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/managed-commands.md)
 
 ## 执行器权限模式
 
-Codex、Claude Code、Antigravity 的 `permissionMode` 可选 `default` / `auto` / `full-access`，缺省 `default`，显示名为“默认”“自动”“完整权限”。`custom`/`custom-managed` 显式携带时拒绝；`native` 使用宿主权限。它读取本产物已安装配置，不增加每次 `start` 开关，不改变 execution 的 `executor`/`model`/`reasoningEffort` 含义。
+外部执行器的 `permissionMode` 可选 `default` / `auto` / `full-access`，缺省 `default`。执行时读取已安装配置。插件适配器按自身合同应用或拒绝请求的模式。原生执行使用宿主权限。
 
 | 模式 | Codex app-server | Claude Code | Antigravity |
 | --- | --- | --- | --- |
@@ -134,11 +135,13 @@ CLI 必填 `--executor`，且必须只提供 `--prompt TEXT` 或 `--prompt-file 
 
 ## 自省和模型建议（Suggestions v2、`native` 规则与 4 档预算预计算）
 
+配置期可探测 Codex、Claude Code、Antigravity、OpenCode、Pi、Grok 和 Copilot 的原生目录。Cursor 可使用静态 `native.models`。Copilot 尝试清理探测创建的空骨架会话目录，并保留来源或内容无法确认的目录。外部执行器注册表及运行时 `inspect` 仍按各自的执行器入口工作。
+
 `aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、有效模型目录、三态推理强度（`separate` / `none` / `unknown`）、按当前 `budgetProfile` 预计算的 `[tier_efforts=...]`（或 Antigravity 聚合家族 `[family] [variants=...] [tier_variants=...]`）和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `native` 规则）。默认跳过 `explicit-only` 与 `disabled` 模型，并在底部通过 `explicit_only_models: ...` 提示；使用 `--include-explicit`（仅可配合 `--executor`，与 `--all` 互斥）可在本次探针结果中展开 `explicit-only` 条目。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；单目标与批量文本输出共享对称的模型/家族/预算映射与截断保护（超 32 KiB 时均优先保留默认模型与主诊断）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
 
 外部执行器与宿主原生模型分别通过 `subagentCommands[].models[]` 与 `native.models[]` 配置规则（`modelCatalogRule`），支持精确 ID 或 `*` 通配，字段包含 `id`、`routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers`、`description`、`efforts`、`defaultEffort` 与 `default`。规则按具体度（`精确 ID > 更具体通配 > 宽通配 > 靠前优先`）叠加；`override` 模式仅枚举未禁用的精确条目作为封闭白名单，但通配 `disabled` 规则仍在 `start` 与枚举过滤阶段强制生效。显式配置 `efforts: []` 表示该模型不支持独立推理强度（`effortSupport: "none"`），在 `merge` 模式下覆盖动态结果；省略 `efforts` 才继承动态值或标记 `unknown`。同一执行器若有多项标为 `default: true`，保留首个精确默认项并返回 `introspectionMultipleDefaultModels` 警告（通配规则设 `default: true` 忽略并返回 `introspectionWildcardDefaultUnsupported` 警告）；若 `defaultEffort` 不在有效 `efforts` 列表中，忽略该默认值并返回 `introspectionDefaultEffortUnsupported` 警告；结构损坏或重复 `id` 仅在查询对应目标时返回 `executorInvalid`。
 
-配置编辑器通过 Suggestions v2（`schemaVersion: 2`）提供三类建议提供方：对象级两级复合 `executor-model-profile`（支持嵌套对象数组 `candidates[]`、混合标量+集合 `targets: ["model", "efforts"]`、4 档 `hint` `fast`/`standard`/`strong`/`frontier`、Antigravity 家族首子项“整个家族（按需自适应）”原子写入 `model: "<base>-*"` + `efforts`、`recommendedHints` 单次探针多档复用）、标量 `executor-models`（含 `native.models[].id` 与 `subagentCommands[].models[].id` 的通配与精确补全，自动过滤 `disabled` 并将 `explicit-only` 排除出自动推荐）与集合型 `executor-efforts`（`kind: "set"`，支持常规强度多选与 Antigravity 家族通配变体集合），并在配置期为 Claude 逻辑别名（`haiku`/`sonnet`/`opus`/`fable`）提供 `source: "builtin"` 离线兜底（在线探针成功时不追加在线目录缺失的内置别名）。探针使用 AW 为该次查询提供的时限，并预留时间返回已配置或内置候选项。自定义值仍可按字段合同填写。
+配置编辑器通过 Suggestions v2（`schemaVersion: 2`）提供三类模型与强度建议：对象级两级复合 `executor-model-profile`（支持嵌套对象数组 `candidates[]`、混合标量+集合 `targets: ["model", "efforts"]`、4 档 `hint` `fast`/`standard`/`strong`/`frontier`、Antigravity 家族首子项“整个家族（按需自适应）”原子写入 `model: "<base>-*"` + `efforts`、`recommendedHints` 单次探针多档复用）、标量 `executor-models`（含 `native.models[].id` 与 `subagentCommands[].models[].id` 的通配与精确补全，自动过滤 `disabled` 并将 `explicit-only` 排除出自动推荐）与集合型 `executor-efforts`（`kind: "set"`，支持常规强度多选与 Antigravity 家族通配变体集合），并在配置期为 Claude 逻辑别名（`haiku`/`sonnet`/`opus`/`fable`）提供 `source: "builtin"` 离线兜底（在线探针成功时不追加在线目录缺失的内置别名）。探针使用 AW 为该次查询提供的时限，并预留时间返回已配置或内置候选项。自定义值仍可按字段合同填写。
 
 ## 参数和环境
 
@@ -154,7 +157,7 @@ CLI 已传入 `model` 或 `effort` 时，`args` 不能再次设置同一后端�
 
 变量名为 `[A-Za-z_][A-Za-z0-9_]*`，值不得包含 NUL。`env` 只保存普通字面值，不能保存密钥。`envFrom` 只存来源名；解析后的秘密不进入安装资源、stdin JSON、执行器表。继承其余普通宿主环境及后端认证设置，最终环境通过 `spawn.env` 交给 adapter，再按实际后端接口使用。
 
-`AW_PLUGIN_CONTEXT`、`AW_PLUGIN_*` 作者上下文、`AW_SUBAGENT_*` 运行控制项和 `AW_NATIVE_*` 原生工具上下文不能借 `env`/`envFrom` 注入。`AW_NATIVE_*` 的目标和来源名在全部 adapter 中按 ASCII 大小写不敏感检查。`custom-managed` 还拒绝 `AW_COMMAND_*`、`AW_AGENT_SKILL_EVAL_PROCESS_MARKER` 和 `AW_HOME`/`AW_CODEX_HOME`/`AW_CLAUDE_HOME` 的目标或来源名，跨 OS 按 ASCII 大小写不敏感检查；普通 `command`/`entrypoint` `custom` 保留既有校验范围。本次私有目录、工具绑定与进程归属标记由运行层设置；现有 Eval 进程标记按原合同继承但不可覆盖。诊断脱敏已解析 `envFrom` 值及可识别凭据，不输出完整 `env` 或请求。受信任适配器可能读取宿主凭据，环境过滤不构成隔离。
+所有执行器统一保护 `AW_PLUGIN_*`、`AW_SUBAGENT_*`、`AW_NATIVE_*`、`AW_COMMAND_*`、`AW_AGENT_SKILL_EVAL_PROCESS_MARKER`、`AW_HOME`、`AW_CODEX_HOME`、`AW_CLAUDE_HOME`。目标名和来源名按 ASCII 大小写不敏感检查。运行层设置私有目录、工具绑定和进程归属标记，诊断脱敏已解析的 `envFrom` 值和可识别凭据。受信任的 adapter 可读取宿主环境。
 
 ## 内建后端的共同要求
 

@@ -344,7 +344,7 @@ export async function executeJointInstall(options: {
       if (providerPositions.get(entry)?.some((item) => failed.has(positionKey(item)))
         || providerPackages.get(entry)?.some(packageFailed)) return blockPackage(entry, 'dependencyApplyFailed');
       try {
-        const records = await packages!.execute(entry.pluginId, entry.scope, token, entry.packageId);
+        const records = await packages!.execute(entry.pluginId, entry.scope, token, entry.packageId, runtime.preApplyConfirmed);
         if (!records.length) return blockPackage(entry, 'commandPackageApplyFailed');
         produced.set(entry, records);
         report();

@@ -362,7 +362,7 @@ describe('Native and generic preApply execution', () => {
     expect(applied.ok, JSON.stringify(applied)).toBe(true);
     expect(await fs.pathExists(f.output(platform))).toBe(true);
     expect(await f.events()).toEqual([expect.objectContaining({
-      target: { platform, scope: 'project', projectRoot: f.cwd }, config: { values: { value: `stored-${platform}` } },
+      target: { kind: 'host', platform, scope: 'project', projectRoot: f.cwd }, config: { values: { value: `stored-${platform}` } },
     })]);
     const status = await f.run(['status', '--context', 'project']);
     if (platform === 'generic') {

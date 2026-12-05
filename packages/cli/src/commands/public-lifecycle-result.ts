@@ -266,7 +266,7 @@ export function receiptResult(command: PublicResultCommandId, data: LifecycleDat
     if (requirementState !== 'unsupported' || result.diagnostics.some(({ code, subject }) => code === 'deliveryUnsupported'
       && subject?.pluginId === pluginId && subject.target === target && subject.scope === requirementScope)) continue;
     result.diagnostics.push(publicDiagnostic({ code: 'deliveryUnsupported', message: 'The plugin does not support delivery on this target in the selected scope.' },
-      { pluginId, target, scope: requirementScope }, 'warning'));
+      { pluginId, target: target ?? undefined, scope: requirementScope }, 'warning'));
   }
   return result;
 }

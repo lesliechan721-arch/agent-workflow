@@ -1,3 +1,4 @@
+import { resolvePluginKind, type PluginKind } from '@lesliechan721/aw-plugin-core/manifest';
 import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { NormalizedPluginManifest, PlatformName, PluginMeta, Scope } from '../types.js';
@@ -18,6 +19,7 @@ import type { RecoveryDelivery as Delivery, RecoveryDiagnostic as Diagnostic } f
 
 export type DemandSourceState = 'ready' | 'missing' | 'unavailable' | 'identity-mismatch';
 export interface DemandRoot {
+  kind?: PluginKind;
   pluginId: string;
   sourceId: string;
   sourceState: DemandSourceState;
@@ -151,6 +153,8 @@ export async function readDemand(options: ReadDemandOptions): Promise<DemandSnap
       }
     }
     root.plugin = pluginCache.get(root.pluginId);
+    if (root.plugin) root.kind = resolvePluginKind(root.plugin.manifest);
+    if (root.kind === 'command' && options.scope === 'project') root.blockers.push('commandPluginUserScopeOnly');
   }
   if (unreadable.size) {
     result.unreadableManifestIds = new Set(unreadable.keys());

@@ -28,7 +28,7 @@ describe('native producer Review and receipt', () => {
       const fixture = nativeToolFixture();
       const manifest: Record<string, any> = {
         schemaVersion: 4, name: 'native-review', version: '1.0.0', description: 'Native review fixture.', platforms: ['opencode'],
-        requires: { aw: { capabilities: ['aw.managed-commands.v2', 'aw.native-tools.v3'] } },
+        requires: { aw: { capabilities: ['aw.managed-commands.v3', 'aw.native-tools.v3'] } },
         marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
         command: { sourceDir: './tools', mode: 'static', routes: { fallback: { runner: 'node', entry: 'run.mjs' } } },
         nativeTools: { definitions: [{ key: 'job', protocol: 'aw.windows-job.v1' }], consumers: structuredClone(fixture.closure.consumers) },
@@ -65,7 +65,7 @@ describe('native producer Review and receipt', () => {
       expect(changed.review.changes).toContainEqual(expect.objectContaining({ title: `撤销原生工具 · fixture/native-review`, description: expect.stringContaining('required') }));
       expect(changed.review.changes).toContainEqual(expect.objectContaining({ title: `使用原生工具 · fixture/native-review`, description: expect.stringContaining('preferred · fallback=portable') }));
       delete manifest.nativeTools;
-      manifest.requires.aw.capabilities = ['aw.managed-commands.v2'];
+      manifest.requires.aw.capabilities = ['aw.managed-commands.v3'];
       await fs.outputJson(manifestPath, manifest);
       const removed = await prepare();
       expect(removed.receipt.nativeToolChanges).toEqual([{ producer: change.producer, before: fixture.closure, after: null }]);

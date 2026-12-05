@@ -6,6 +6,7 @@ import { renderShellCommand } from '../../equivalent-command.js';
 import type { DocumentSection, KeyValue, ViewProjector } from '../document.js';
 
 interface PluginListItem {
+  kind?: 'host' | 'command';
   pluginId: string;
   version?: string;
   description?: string;
@@ -34,7 +35,7 @@ export const pluginListView: ViewProjector = (result, options) => {
     sections.push({ blocks: [{
       kind: 'table',
       columns: [{ key: 'plugin' }, { key: 'version' }, { key: 'description', flexWrap: true }],
-      rows: data.items.map((item) => ({ plugin: item.pluginId, version: item.version ?? '-', description: item.direct ? 'Direct requirement' : item.description ?? '' })),
+      rows: data.items.map((item) => ({ plugin: item.kind === 'command' ? `${item.pluginId} (Command)` : item.pluginId, version: item.version ?? '-', description: item.direct ? 'Direct requirement' : item.description ?? '' })),
       emptyText: 'No plugins.',
     }] });
     if (options.verbose) sections.push({ title: 'Plugin Details', blocks: [{
@@ -117,6 +118,7 @@ function countsLabel(counts: StatusCounts): string {
 
 export const pluginStatusView: ViewProjector = (result, options) => {
   const data = result.data as { context?: Scope; coverage?: Coverage; inventory?: InventoryItem[] | null;
+    commandPlugins?: Array<{ pluginId: string; state: string; packageId?: string; retained: boolean; subcommands?: string[] }>;
     extraObserved?: ExtraObservation[]; allSatisfied?: boolean | null; inSync?: boolean | null;
     targetCounts?: StatusCounts; rootCounts?: StatusCounts };
   const summary: KeyValue[] = [];
@@ -137,6 +139,10 @@ export const pluginStatusView: ViewProjector = (result, options) => {
     })) }] });
     if (!data.inventory.length) sections.push({ blocks: [{ kind: 'note', tone: 'muted', text: 'No requested plugins.' }] });
   } else if (data.inventory === null) summary.push({ label: 'Inventory', value: 'unconfirmed' });
+  if (data.commandPlugins?.length) sections.push({ title: 'Command Plugins', blocks: [{ kind: 'list', items: data.commandPlugins.map((item) => ({
+    marker: '•', text: `${item.pluginId} · User · ${item.state}${item.retained ? ' · retained package' : ''}`,
+    sublines: [...(item.packageId ? [`Package: ${item.packageId}`] : []), ...(item.subcommands?.length ? [item.subcommands.join(', ')] : [])],
+  })) }] });
   if (data.extraObserved?.length) sections.push({ title: 'Extra Observed', blocks: [{ kind: 'list', items: data.extraObserved.map(({ pluginId, target, scope, content, assessment }) => ({
     marker: '•', text: `${pluginId} · ${target ? `${target}/${scope}` : scope} · ${assessment?.alignment.outputHealth ?? content}`,
     ...(options.verbose && assessment ? { sublines: assessmentDetails(assessment) } : {}),
@@ -148,6 +154,10 @@ export const pluginStatusView: ViewProjector = (result, options) => {
 
 interface PluginShowData extends PluginListItem {
   name?: string;
+  command?: { mode: string; runtimeConfigScope?: string; routes?: {
+    subcommands: Array<{ name: string; contracts?: Array<{ id: string }> }>;
+    fallback?: { contracts?: Array<{ id: string }> };
+  } };
   interface?: { displayName?: string; shortDescription?: string };
   requires?: { aw?: { capabilities?: string[] } };
   targets?: string[];
@@ -173,12 +183,13 @@ export const pluginShowView: ViewProjector = (result, options) => {
   const name = data.interface?.displayName ?? data.name;
   if (name) summary.push({ label: 'Name', value: name });
   if (data.pluginId) summary.push({ label: 'ID', value: data.pluginId });
+  if (data.kind === 'command') summary.push({ label: 'Kind', value: 'Command · User' });
   if (data.version) summary.push({ label: 'Version', value: data.version });
   if (data.category) summary.push({ label: 'Category', value: data.category });
   if (data.description) summary.push({ label: 'Description', value: data.description });
   if (options.verbose && data.tags?.length) summary.push({ label: 'Tags', value: data.tags.join(', ') });
   const compatibility: KeyValue[] = [];
-  if (data.targets) compatibility.push({ label: 'Targets', value: data.targets.join(', ') || 'none' });
+  if (data.targets && data.kind !== 'command') compatibility.push({ label: 'Targets', value: data.targets.join(', ') || 'none' });
   if (data.dependencies) compatibility.push({ label: 'Dependencies', value: data.dependencies.join(', ') || 'none' });
   if (options.verbose && data.requires?.aw?.capabilities) compatibility.push({ label: 'AW capabilities', value: data.requires.aw.capabilities.join(', ') || 'none' });
   if (compatibility.length) sections.push({ title: 'Compatibility', blocks: [{ kind: 'kv', pairs: compatibility }] });
@@ -203,7 +214,16 @@ export const pluginShowView: ViewProjector = (result, options) => {
     if (dynamic.names?.length) components.push({ label: 'Names', value: dynamic.names.join(', ') });
   }
   if (data.invocationPolicy) components.push({ label: 'Invocation policy', value: `${data.invocationPolicy.declarations} declarations` });
-  if (components.length) sections.push({ title: 'Components & Dynamic', blocks: [{ kind: 'kv', pairs: components }] });
+  if (data.command) {
+    const routes = [...data.command.routes?.subcommands ?? [], ...(data.command.routes?.fallback
+      ? [{ name: 'fallback', contracts: data.command.routes.fallback.contracts }] : [])];
+    sections.push({ title: 'Managed Commands', blocks: [{ kind: 'kv', pairs: [
+      { label: 'Mode', value: data.command.mode },
+      ...(data.command.runtimeConfigScope ? [{ label: 'Runtime config', value: data.command.runtimeConfigScope }] : []),
+      ...routes.map(({ name, contracts }) => ({ label: name, value: contracts?.map(({ id }) => id).join(', ') || 'available' })),
+    ] }] });
+  }
+  if (components.length && data.kind !== 'command') sections.push({ title: 'Components & Dynamic', blocks: [{ kind: 'kv', pairs: components }] });
   if (data.config) sections.push({ title: 'Configuration', blocks: [{ kind: 'kv', pairs: [{ label: 'Schema',
     value: data.config.available ? { text: renderShellCommand(data.config.schemaCommand, 'posix'), tone: 'accent' } : 'not declared' }] }] });
   return { summary, sections };

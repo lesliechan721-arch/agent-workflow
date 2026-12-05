@@ -4,11 +4,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { antigravityArguments, antigravityFullAccess } from '../../commands/scripts/adapters/antigravity-arguments.mjs';
-import { claudeArguments, negotiateClaude, executeClaude } from '../../commands/scripts/adapters/claude-code-v6.mjs';
-import { checkCodexArguments, negotiateCodex, codexConfiguration } from '../../commands/scripts/adapters/codex-v6.mjs';
+import { claudeArguments, negotiateClaude, executeClaude } from '../../commands/scripts/adapters/claude-code-v7.mjs';
+import { checkCodexArguments, negotiateCodex, codexConfiguration } from '../../commands/scripts/adapters/codex-v7.mjs';
 import { PassThrough } from 'node:stream';
 import { deferred } from '../../commands/scripts/adapters/common.mjs';
-import { negotiateAntigravity } from '../../commands/scripts/adapters/antigravity-v6.mjs';
+import { negotiateAntigravity } from '../../commands/scripts/adapters/antigravity-v7.mjs';
 import { permissionModeFallback } from '../../commands/scripts/adapters/permission-mode.mjs';
 
 // Test Value Gate: selected permissions must reach the native control surface,
@@ -112,6 +112,8 @@ test('Claude auto preserves a successful answer that discusses unavailable auto 
     request: { args: [], permissionMode: 'auto', execution: {}, run: { id: 'a'.repeat(11) } }, executable: { command: '/fake/claude', args: [] },
     signal: controller.signal, stopped: deferred(), prompt: 'Explain permission modes.', generationStarted: false,
     abort(code) { this.errorCode = code; controller.abort(); done.resolve(); },
+    hasPendingInput: () => false,
+    async requestDrain(reason) { await this.beginClosing(reason); return true; },
     async prepareCommunication() {}, async spawn() { return backend; }, async ready() {}, async beginClosing() {},
   };
   const result = await executeClaude(context);

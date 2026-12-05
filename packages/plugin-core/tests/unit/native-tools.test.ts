@@ -98,7 +98,7 @@ describe('native tool author and installed closure contracts', () => {
       const copied = await copyNativeToolClosureFiles({ sourceRoot: root, destinationRoot: resource, closure: selected });
       expect(copied).toEqual(materializeNativeToolClosureFiles(selected).closure);
       const record = {
-        schemaVersion: 2, producer: {
+        schemaVersion: 3, pluginKind: 'host', producer: {
           sourceId: 'third-party', sourceIdentity: `sha256:${'b'.repeat(64)}`, pluginName: 'example-plugin',
         },
         pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,

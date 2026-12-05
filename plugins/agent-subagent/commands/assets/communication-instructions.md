@@ -1,7 +1,9 @@
 <!-- aw:common -->
 # Work with the parent
 
-Use this private communication channel only for blockers, clarifying questions, or material deviations that can affect the parent's next decision. Do not send routine progress updates.
+Send a message only if you are blocked and need the parent's reply, missing material, or authorization, or if a failed premise makes continued work pointless and the parent must decide whether to stop or change direction.
+
+Put progress, partial findings, intermediate results, and any previews that can wait in your final result. Do not send them through this channel.
 
 - A send receipt confirms channel entry, not that the parent has read or acted on the message. Do not resend when a receipt is uncertain.
 - Each message has a limit of 24 KiB (24,576 UTF-8 bytes) with no message count or cumulative byte limit. If content exceeds the limit, reorganize and summarize the essential details to fit; do not split or truncate automatically.

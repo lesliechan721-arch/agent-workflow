@@ -38,7 +38,7 @@ import {
   readPluginManifest,
   validatePlatformManifestProjection,
 } from './manifest-contract.js';
-import { assertPluginDependencyPlatformCoverage, isPlatformTarget, resolveSupportedPlatforms } from './platform-support.js';
+import { assertPluginDependencyPlatformCoverage, isPlatformTarget, resolvePluginKind, resolveSupportedPlatforms } from './platform-support.js';
 import { validatePortableSkillDirectoriesRoot } from './portable-skill-validation.js';
 import { assertPluginConfigReferenceSchemas } from './plugin-config.js';
 import {
@@ -764,6 +764,7 @@ async function expectedCatalogEntry(plugin: PluginMeta, pluginRoot: string, veri
   const { artifactDigest, manifestDigest, contentDigest } = verifiedDigests ?? await calculateCatalogEntryDigests(pluginRoot);
   return {
     ...createMarketplaceManifestEntry(plugin),
+    kind: plugin.manifest.kind,
     version: plugin.manifest.version,
     dependencies: [...(plugin.manifest.dependencies ?? [])].sort(),
     requires: {
@@ -902,23 +903,19 @@ export async function buildCatalogWorkspace(options: {
         await writeCatalogExecutableFiles(outputRoot);
         bundledPlugins.push(await readPluginManifest(outputRoot, { mode: 'bundle' }));
       }
-      const byPlatform = (platform: 'claude' | 'codex'): PluginMeta[] => bundledPlugins
-        .filter((plugin) => resolveSupportedPlatforms(plugin.manifest).has(platform))
-        .sort((left, right) => left.manifest.name.localeCompare(right.manifest.name));
+      bundledPlugins.sort((left, right) => left.manifest.name.localeCompare(right.manifest.name));
       await fs.outputJson(
         path.join(stagingRoot, '.agents', 'plugins', 'marketplace.json'),
-        createMarketplaceManifest(catalogWorkspace.metadata, byPlatform('codex')),
+        createMarketplaceManifest(catalogWorkspace.metadata, bundledPlugins, 'codex'),
         { spaces: 2 },
       );
       await fs.outputJson(
         path.join(stagingRoot, '.claude-plugin', 'marketplace.json'),
-        createMarketplaceManifest(catalogWorkspace.metadata, byPlatform('claude')),
+        createMarketplaceManifest(catalogWorkspace.metadata, bundledPlugins, 'claude'),
         { spaces: 2 },
       );
       const entries = await Promise.all(
-        [...bundledPlugins]
-          .sort((left, right) => left.manifest.name.localeCompare(right.manifest.name))
-          .map((plugin) => expectedCatalogEntry(plugin, plugin.rootDir)),
+        bundledPlugins.map((plugin) => expectedCatalogEntry(plugin, plugin.rootDir)),
       );
       const manifest: CatalogManifestV7 = {
         schemaVersion: 7,
@@ -1520,6 +1517,9 @@ async function validateCatalogSnapshotTransportInternal(
       const platformManifest = path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json');
       const exists = await fs.pathExists(platformManifest);
       if (exists) {
+        if (entry.kind === 'command') {
+          throw new Error(`Catalog command plugin ${JSON.stringify(name)} must omit the ${platform} bundle projection.`);
+        }
         await readRegularJson(platformManifest, `${platform} plugin manifest`);
         platformEntries[platform].push(entry);
       }
@@ -1796,7 +1796,8 @@ async function validateCatalogPluginEntryComplete(
   }
   const expected = await expectedCatalogEntry(plugin, pluginRoot, verifiedDigests);
   for (const field of Object.keys(expected) as Array<keyof typeof expected>) {
-    if (!isDeepStrictEqual(entry[field], expected[field])) {
+    const actual = field === 'kind' ? resolvePluginKind(entry) : entry[field];
+    if (!isDeepStrictEqual(actual, expected[field])) {
       throw new Error(`Catalog entry ${field} for ${JSON.stringify(entry.name)} does not match its plugin bundle.`);
     }
   }

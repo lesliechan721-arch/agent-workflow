@@ -15,7 +15,7 @@ import {
 import { calculateManagedCommandResourceDigest } from '../../src/utils/managed-command-closure.js';
 import {
   copyManagedCommandDirectory,
-  listManagedCommands,
+  listManagedCommandPackages,
   validateManagedCommandResource,
 } from '../../src/utils/managed-command-store.js';
 import { readPackageContentDigest } from '../../src/utils/package-content.js';
@@ -271,13 +271,12 @@ describe('cross-OS metadata files in digests, snapshots, portable skills, and ma
     }
     await expect(calculateManagedCommandResourceDigest(copyDir)).resolves.toBe(cleanDigest);
 
-    // Commands root directories (packages/ and users/) must ignore OS metadata files.
+    // Commands packages root directory must ignore OS metadata files.
     const awHome = isolation.env.AW_HOME!;
     for (const name of OS_METADATA_FILES) {
       await fs.outputFile(path.join(awHome, 'commands', 'packages', name), 'os metadata\n');
-      await fs.outputFile(path.join(awHome, 'commands', 'users', name), 'os metadata\n');
     }
-    const listed = await listManagedCommands(isolation.env);
+    const listed = await listManagedCommandPackages(isolation.env);
     expect(listed.errors).toEqual([]);
 
     // Symlink named .DS_Store in command source must still fail validation.

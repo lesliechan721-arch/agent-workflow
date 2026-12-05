@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { createChildBridge, createChildChannel, invokeChildTool } from '../commands/scripts/runtime/adapter-channel.mjs';
-import { executeAntigravity } from '../commands/scripts/adapters/antigravity-v6.mjs';
+import { executeAntigravity } from '../commands/scripts/adapters/antigravity-v7.mjs';
 import { deferred } from '../commands/scripts/adapters/common.mjs';
 import { antigravityArguments, checkAntigravityArguments } from '../commands/scripts/adapters/antigravity-arguments.mjs';
 import { antigravityPermissionRules } from '../commands/scripts/adapters/antigravity-permissions.mjs';
@@ -120,11 +120,33 @@ input.on('line',async line=>{
 });
 input.on('close',()=>setImmediate(()=>process.exit(scenario==='nonzero'?7:0)));
 `, { mode: 0o700 });
+  const runId = randomBytes(8).toString('base64url');
+  const frames = [], waiters = new Set();
+  const notifyWaiters = () => { for (const check of waiters) check(); };
+  const bridge = await createChildBridge({
+    directory: path.join(root, 'bridge'),
+    deadlineAt: null,
+    executables: {
+      command: process.execPath,
+      messageScript: path.join(installed, 'message.mjs'),
+      mcpScript: path.join(installed, 'message-mcp.mjs'),
+    },
+    emitParentMessage: async (text) => {
+      frames.push({ protocolVersion: 7, type: 'message', text });
+      notifyWaiters();
+    },
+  });
+  const communicationDescriptor = {
+    serverName: `aw_parent_${runId}`,
+    tools: ['send_parent', 'receive_parent'],
+    mcpServer: bridge.mcpServer,
+    script: bridge.script,
+  };
   const request = {
-    protocolVersion: 6, type: 'start', permissionMode: 'default', run: { id: randomBytes(8).toString('base64url'), name: 'agy-fixture', deadlineAt: null },
+    protocolVersion: 7, type: 'start', permissionMode: 'default', run: { id: runId, name: 'agy-fixture', deadlineAt: null },
     execution: { executor: 'fixture', model: 'chosen-model', reasoningEffort: 'high' }, workspace,
     prompt: ' 原始任务\nKeep "quotes", `$()` and Unicode。\n', args: ['--mode', 'plan', '--sandbox'], communication: false, resume: true,
-    runtime: { directory, toolkit: { command: process.execPath, module: path.join(installed, 'runtime/adapter-channel.mjs'), messageScript: path.join(installed, 'message.mjs'), mcpScript: path.join(installed, 'message-mcp.mjs') } },
+    runtime: { directory },
   };
   const environment = {
     PATH: [bin, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter), HOME: home, TMPDIR: root,
@@ -141,20 +163,40 @@ child.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: root };
   Object.assign(environment, communicationEnvironment(host, { selector }));
   const commandBinding = JSON.parse(environment.AW_SUBAGENT_COMMUNICATION_COMMAND);
-  const child = spawn(process.execPath, [path.join(installed, 'adapters/antigravity-v6.mjs')], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-  const frames = [], waiters = new Set();
+  const child = spawn(process.execPath, [path.join(installed, 'adapters/antigravity-v7.mjs')], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   let diagnostic = '', closed = false;
   child.stdin.on('error', () => {});
   child.stderr.setEncoding('utf8'); child.stderr.on('data', (chunk) => { diagnostic += chunk; });
   const lines = createInterface({ input: child.stdout });
-  lines.on('line', (line) => { frames.push(JSON.parse(line)); for (const check of waiters) check(); });
-  const exit = new Promise((resolve) => child.once('close', (code) => { closed = true; for (const check of waiters) check(); resolve({ code, diagnostic }); }));
+  lines.on('line', (line) => {
+    const frame = JSON.parse(line);
+    frames.push(frame);
+    if (frame.type === 'idle') child.stdin.write(`${JSON.stringify({ protocolVersion: 7, type: 'drain' })}\n`);
+    if (frame.type === 'closing' || frame.type === 'result') void bridge.close(frame.reason === 'completed' ? 'completed' : 'cancelled').catch(() => {});
+    notifyWaiters();
+  });
+  const exit = new Promise((resolve) => child.once('close', (code) => {
+    closed = true;
+    void bridge.close('cancelled').catch(() => {});
+    notifyWaiters();
+    resolve({ code, diagnostic });
+  }));
   t.after(async () => {
     if (!closed) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
     await exit;
+    try { await bridge.close('cancelled'); } catch {}
     await fs.rm(root, { recursive: true, force: true });
   });
-  const send = (value) => child.stdin.write(`${JSON.stringify({ protocolVersion: 6, ...value })}\n`);
+  const send = (value) => {
+    if (value.type === 'start') {
+      const wire = structuredClone(value);
+      if (wire.communication) wire.runtime = { ...wire.runtime, communication: communicationDescriptor };
+      else if (wire.runtime) delete wire.runtime.communication;
+      child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...wire })}\n`);
+      return;
+    }
+    child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...value })}\n`);
+  };
   const waitFor = (type) => new Promise((resolve, reject) => {
     let timer;
     const finish = (error, frame) => { clearTimeout(timer); waiters.delete(check); if (error) reject(error); else resolve(frame); };
@@ -382,7 +424,7 @@ async function communicationFixture(t, { secondFails = false, staleSecondStep = 
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-agy-turns-'));
   const controller = new AbortController(), stopped = deferred(), done = deferred(), initial = deferred(), second = deferred();
   const stdout = new PassThrough(), inputs = [], messages = [];
-  let exited = false, exitCode = null, step = -1, scheduler, running;
+  let exited = false, exitCode = null, step = -1, running, adapterIdle = false, pendingInputs = 0;
   const emit = (value) => stdout.write(`${JSON.stringify(value)}\n`);
   const backend = {
     child: { stdout }, done: done.promise,
@@ -400,33 +442,49 @@ async function communicationFixture(t, { secondFails = false, staleSecondStep = 
     request: { args: [], execution: {}, permissionMode: 'full-access', run: { deadlineAt: null }, runtime: { directory: root } },
     executable: { command: '/qualified/fake-agy', args: [] }, environment: { HOME: root }, runtime: { directory: root },
     signal: controller.signal, generationStarted: false, stopped, prompt: 'Initial task', diagnostics: [],
+    hasPendingInput: () => pendingInputs > 0,
     abort(code) { this.errorCode = code; controller.abort(); void this.onStop?.(); },
-    async prepareCommunication({ submitInput, canSubmitInput }) {
-      const options = { emitParentMessage: async (text) => { messages.push(text); }, submitInput, canSubmitInput };
+    async prepareCommunication({ submitInput }) {
+      const options = {
+        emitParentMessage: async (text) => { messages.push(text); },
+        canSubmitInput: () => adapterIdle,
+        submitInput: async (message, opts) => {
+          adapterIdle = false;
+          pendingInputs++;
+          try { return await submitInput(message, opts); }
+          finally { pendingInputs--; this.onInputSettled?.(); }
+        },
+      };
       if (fileBridge) {
         await protectPrivatePath(root, 'directory');
         this.bridge = await createChildBridge({
           directory: path.join(root, 'communication'), deadlineAt: null,
-          toolkit: { command: process.execPath, module: path.join(scripts, 'runtime/adapter-channel.mjs'), messageScript: path.join(scripts, 'message.mjs'), mcpScript: path.join(scripts, 'message-mcp.mjs') },
+          executables: { command: process.execPath, messageScript: path.join(scripts, 'message.mjs'), mcpScript: path.join(scripts, 'message-mcp.mjs') },
           ...options,
         });
       } else {
         this.bridge = createChildChannel(options);
-        // A channel caller supplies wake-ups; the file bridge owns its scanner.
-        scheduler = setInterval(() => this.bridge.schedule(), 10);
       }
       return this.bridge;
     },
     async ready() {},
     async bindSession() {},
-    async beginClosing(reason) { clearInterval(scheduler); await this.bridge.close(reason); },
+    async beginClosing(reason) { await this.bridge.close(reason); },
+    async requestDrain(reason) {
+      adapterIdle = true;
+      this.bridge.schedule();
+      if (!this.bridge.hasPendingInput() && pendingInputs === 0) {
+        await this.beginClosing(reason);
+        return true;
+      }
+      return false;
+    },
     async spawn() {
       setImmediate(() => emit({ event: 'init', conversation_id: 'same-conversation', init: { tools: ['run_command'], permission_mode: 'always-proceed' } }));
       return backend;
     },
   };
   t.after(async () => {
-    clearInterval(scheduler);
     controller.abort();
     try {
       await backend.cleanup();

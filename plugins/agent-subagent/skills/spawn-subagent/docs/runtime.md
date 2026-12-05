@@ -73,11 +73,11 @@ wait 的单个完整终态组即使独占本次预算仍放不下时输出 `defe
 
 主代理回执公开 `communication=true|false|pending` 和独立的 `resume=true|false|pending`：true 表示对应能力已启用，false 表示关闭或不支持，pending 表示初始化尚无结论。resume 仅表示能力，实际恢复还须核验 session、TTL 和本地停止证据。启用通信即具有发送和主动接收，MCP 与 command 都不提供裁剪为 send-only 的运行模式。
 
-删除 `communication_active_receive` 及内部对应 `activeReceive` 能力开关。Adapter v6 的 enabled 通信对象固定为 `{status:"enabled",transport:"mcp"|"command",passiveDelivery:"in-turn"|"turn-boundary"|"none"}`；disabled/unsupported 分支仍保持原合同。supported negotiation 的启用对象为 `{supported:true,transport:"mcp"|"command",passiveDelivery:"in-turn"|"turn-boundary"|"none"}`，不支持仍为 `{supported:false}`；桥接/工具生成不再接受该开关或 --send-only。新 validator 拒绝旧 activeReceive 字段；现有 custom adapter 的 enabled ready/协商需要随本次合同更新，不承诺旧能力对象继续可用。恢复协议另见 [session 与恢复能力](protocol.md#session恢复绑定)；消息投递与停止边界保持，不增加兼容状态机。
+删除 `communication_active_receive` 及内部对应 `activeReceive` 能力开关。Adapter v7 的 enabled 通信对象固定为 `{status:"enabled",transport:"mcp"|"command",passiveDelivery:"in-turn"|"turn-boundary"|"none"}`；disabled/unsupported 分支仍保持原合同。supported negotiation 的启用对象为 `{supported:true,transport:"mcp"|"command",passiveDelivery:"in-turn"|"turn-boundary"|"none"}`，不支持仍为 `{supported:false}`；桥接/工具生成不再接受该开关或 --send-only。新 validator 拒绝旧 activeReceive 字段；插件适配器按 v7 的 ready 与协商字段上报能力。恢复协议另见 [session 与恢复能力](protocol.md#session恢复绑定)；消息投递与停止边界保持，不增加兼容状态机。
 
 transport 与 passiveDelivery 仅在 adapter/worker 内部使用，不转发为 communication_transport/status/passive_delivery 等主代理字段。passiveDelivery 控制自动输入调度和子代理提示词；不改变主动接收入口始终可用这一条件。内部仍可区分 disabled/unsupported，但主代理只得到 false 与必要失败原因。
 
-agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的 `message` 路由。启动和恢复时核对包的归属、插件版本、内容摘要及路由入口。agy 稳定版本至少为 1.4.10。需要额外授权时，将原有 allow 和仅匹配 `<node> <cliEntry> command run <来源>/agent-subagent/<平台> -- message` 的规则写入本次执行的私有 `--settings` 文件。用户设置及原有 Ask、Deny 和 strict 策略继续生效。其它 custom 执行器沿用脚本通信协议。Codex 和 Claude 使用每次执行的私有 MCP server，按实际权限模式为两项工具准备精确许可。完整权限或关闭通信时跳过额外授权。具体识别和失败边界见 [配置权限模式](configuration.md#执行器权限模式)。
+agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的 `message` 路由。启动和恢复时核对包的归属、插件版本、内容摘要及路由入口。agy 稳定版本至少为 1.4.10。需要额外授权时，将原有 allow 和仅匹配 `<node> <cliEntry> command run <来源>/agent-subagent/<平台> -- message` 的规则写入本次执行的私有 `--settings` 文件。用户设置及原有 Ask、Deny 和 strict 策略继续生效。插件适配器可使用协议提供的通信桥。Codex 和 Claude 使用每次执行的私有 MCP server，按实际权限模式为两项工具准备精确许可。完整权限或关闭通信时跳过额外授权。具体识别和失败边界见 [配置权限模式](configuration.md#执行器权限模式)。
 
 子代理通信提示词使用 common、transport 和 passiveDelivery 对应片段；通信启用时始终包含 active-receive 方法片段，移除 no-active-receive 分支。该模板标记是内容区段，不是能力状态。MCP 总是注册 send/receive 两个工具，脚本总是提供对应的两个调用入口；需要父侧答复时，子代理按已有响应式等待方法保持任务开放。实际 receive 收到输入或关闭时提前返回，仍受 deadline 和停止规则约束，不改变消息消费和 TTL。
 
@@ -98,7 +98,7 @@ wait/start 在消费或保存观察位置后发生 stdout/工具回执丢失，�
 
 start 必须且只能提供 `--prompt TEXT` 或 `--prompt-file PATH`；父侧和子侧通信 send 对 `--text TEXT`/`--text-file PATH` 同理。以上命令不读取 stdin，也不在缺少参数时回退到 stdin。`--prompt -`、`--text -`（含引号形式）和文件参数值 `-` 均是参数错误。缺参、同时提供两种输入、重复单值参数、跨命令参数、未知参数及上述 `-` 形式，父侧统一使用 `argumentsInvalid`，子侧沿用 `invalidArguments`，exit=2，在创建任务、提交消息或读取 stdin 前拒绝。需要原文为单字符 `-` 时，使用内容为 `-` 的普通文件；名为 `-` 的文件须用 `./-` 或绝对路径引用。相对输入/输出路径均相对调用相应命令时保存的 caller cwd，不相对 --workspace 或 producer root。
 
-子侧私有通信脚本支持 `--text-file PATH`，与父侧消息文件采用相同的路径、内容、大小和读取失败规则；私有通道绑定及权限范围保持。提示词的 command 与 command-argument 两分支都只展示文本或文件方式：`@@SEND@@` 注入带 `send --text MESSAGE_TEXT` 的调用，`@@SENDFILE@@` 注入带 `send --text-file MESSAGE_FILE` 的调用；两者使用同一私有绑定与现有 shell 引用规则。移除 `@@SENDSTDIN@@` 及其生成逻辑。MCP send 仍使用 text 字段；通用 AW stdio 透传、Adapter v6/MCP 传输的内部 stdin JSON 协议使用各自合同。
+子侧私有通信脚本支持 `--text-file PATH`，与父侧消息文件采用相同的路径、内容、大小和读取失败规则；私有通道绑定及权限范围保持。提示词的 command 与 command-argument 两分支都只展示文本或文件方式：`@@SEND@@` 注入带 `send --text MESSAGE_TEXT` 的调用，`@@SENDFILE@@` 注入带 `send --text-file MESSAGE_FILE` 的调用；两者使用同一私有绑定与现有 shell 引用规则。移除 `@@SENDSTDIN@@` 及其生成逻辑。MCP send 仍使用 text 字段；通用 AW stdio 透传、Adapter v7/MCP 传输的内部 stdin JSON 协议使用各自合同。
 
 文件路径必须指向普通文件；不接受目录、FIFO、设备或最后一段 symlink。读取一次并按严格 UTF-8 校验，不去 BOM、不 trim 内容；非空检查仍排除全空白，拒绝 NUL。prompt-file 最大 256 KiB，父侧与子侧 text-file 均最大 24 KiB（24,576 UTF-8 字节）；instructions-file 仍最大 256 KiB，合成 prompt 最大 524352 bytes。参数校验、读取及完整内容校验在创建/提交外部任务或输入前完成。
 
@@ -136,7 +136,7 @@ start 固定本次安装配置、执行器和完整输入，创建私有 run，�
 
 wait 接受 1–16 个不同句柄，重复句柄合并。--timeout-ms 默认 600000，允许整数 0–1800000；先检查全部目标，再用同一截止时间等待任一可消费事件。纯 closing、sequence 增长或重复快照不唤醒。默认使用响应式长等待；调用工具窗口较短时续等同一任务，只有 more=true 或明确即时检查才使用零等待。等待结束不终止任务、不启动模型、不延长缓存期限。
 
-运行中 send 要求 communication=true，否则返回 communicationUnsupported；starting 返回 runNotReady，closing 返回 runClosed。终态 send 按下节恢复；过期或不可用返回 runExpired/runUnavailable。queued 只证明本地入队；关闭竞态可返回 delivery=unknown，不能当作后端或模型已接收。worker 按 v6 保存 submitted/notSubmitted/unknown；未解决投递在结果前以 input 块保留，不自动重发。
+运行中 send 要求 communication=true，否则返回 communicationUnsupported；starting 返回 runNotReady，closing 返回 runClosed。终态 send 按下节恢复；过期或不可用返回 runExpired/runUnavailable。queued 只证明本地入队；关闭竞态可返回 delivery=unknown，不能当作后端或模型已接收。worker 按 v7 保存 submitted/notSubmitted/unknown；未解决投递在结果前以 input 块保留，不自动重发。
 
 启用通信时，子代理同时取得 send 和 receive。需要父回复才能继续时，保持任务开放并使用默认 10 分钟的响应式 receive；收到输入、closed、deadline 或停止时提前返回。自动输入和主动收件共用同一调度器，已提交输入不能再次领取。一个后端 turn 完成不等于 run 完成；已接受且明确未提交的输入可在原授权和期限内进入同一会话下一轮，closing 后不再开轮。
 
@@ -165,9 +165,9 @@ result 必须且只能指定一个句柄，不接受 timeout 或 history。尚�
 
 B 清空 final、观察位置、初始化、停止请求、未读过程消息及投递缺口；新建进程归属 token、worker 和通信桥，terminalAt 从 null 开始。run、key、名称、原配置和 session 保持；已确认恢复能力保留到本轮出现明确 disabled/unsupported 结论。旧消息不重放、旧事件不混入新结果。需保留 A 时，恢复前用 result --output-file 导出。同一用户可凭完整 run 跨父会话串行操作；不提供列表、名称查找或句柄找回，也不承诺多个父代理并发恢复。
 
-原配置绑定包括 executor key、adapter 与原入口或托管 `commandId`、workspace、显式 model/effort、args、权限、Codex 配置、通信与恢复开关、env/envFrom 映射、deadlineMs。恢复复用该配置，校验 Guide 命令包的来源身份、插件 ID、版本、内容摘要及 run 所属平台的已应用快照。仅快照换版时，使用当前已核验 revision 中的 worker、内建 adapter 和通信入口。Guide 代码版本或内容摘要变化时返回 `resumeExecutionChanged`。
+原配置绑定包括 executor key、adapter 与内建入口或插件及命名子命令、workspace、显式 model/effort、args、插件 options、权限、Codex 配置、通信与恢复开关、env/envFrom 映射、deadlineMs。恢复复用该配置，校验 Guide 命令包的来源身份、插件 ID、版本、内容摘要及 run 所属平台的已应用快照。仅快照换版时，使用当前已核验 revision 中的 worker、内建 adapter 和通信入口。Guide 代码版本或内容摘要变化时返回 `resumeExecutionChanged`。
 
-`custom-managed` 通过同一已核验的 `CommandHost` 和 `AW_HOME` 重新执行 `command show`，复核原命令身份、归属、所选路由和完整启动定义。用户命令额外比较资源 revision，插件命令额外比较插件版本和内容摘要。执行相关差异返回 `resumeExecutionChanged`。验证通过后以原 `command run` 路由继续。详见 [托管接入](configuration.md#托管-custom-adapter)。
+`plugin` 执行器通过同一 `CommandHost` 与 `AW_HOME` 重查命令。恢复核对已冻结的包 ID、归属、revision、版本、内容摘要、命名路由、启动定义和契约，再将该 revision 传给 `aw command run`。查询时已发现差异，或 AW 在 ready 前以退出码 2 报 `commandRevisionMismatch`，均返回 `resumeExecutionChanged`。[插件执行器绑定](configuration.md#插件执行器绑定)
 
 envFrom 保持映射，值在恢复启动时从宿主重新取得，缺失失败；不长期复制全部宿主环境或凭据。第三方配置、认证和策略仍由后端管理。显式 deadlineMs 每次计算新的 deadlineAt，省略仍无执行期限。原 session 只接收本次新消息。后端会话由后端保管，不放在终态即删的 adapter/ 临时目录。
 
@@ -233,7 +233,7 @@ Windows 支持涵盖原生 Windows 进程和文件系统上的完整 start/send/
 | 后台生命周期 | start 命令退出后，获准的 worker 继续运行；wait 调用结束也不回收 worker。若使用 Windows Job，所有者和句柄生命周期绑定本次长期执行，不能因短命令退出而关闭它。宿主不允许时在提交前报告限制，不申请 breakaway 来绕过宿主约束 |
 | 进程归属与停止 | 按当前 OS 取得本次 root、后代和启动身份的可靠证据。Windows 不依赖 POSIX ps、负 PID 进程组或 Unix 信号含义。只停止可证明属于本次运行的进程；PID 复用、共享浏览器及归属未知都不能扩大范围。本地停止与远端取消分别取证 |
 | 路径 | 使用当前 OS 的绝对路径及类型校验；覆盖盘符、空格、中文、安装目录移动及跨盘工作目录。UNC 等路径只有满足相同归属、访问控制和写入语义时才接受，不能用字符串前缀代替边界检查 |
-| 文本与管道 | 任务、指令、消息和结果按 UTF-8 字节处理，保留正文原有 LF/CRLF、中文和非 BMP 字符。内部协议分隔遵守 v6，程序封套使用 LF；stdin、stdout、导出不经过控制台代码页或 shell 文本管道的隐式重编码 |
+| 文本与管道 | 任务、指令、消息和结果按 UTF-8 字节处理，保留正文原有 LF/CRLF、中文和非 BMP 字符。内部协议分隔遵守 v7，程序封套使用 LF；stdin、stdout、导出不经过控制台代码页或 shell 文本管道的隐式重编码 |
 | 私有资源 | POSIX 目录/文件分别使用 0700/0600；Windows 用当前用户的受保护目录与实际访问控制取得等效保密边界，mode 数字或 chmod 成功本身不构成证据。身份校验使用当前 OS 的用户与归属事实，不能把 Unix uid 设为通用前提 |
 | 文件提交与回收 | 私有状态仍完整写入后原子发布；Windows 的占用或访问拒绝须明确报告，不能先删除旧状态再写入。--output-file 的完整导出由调用者保留，run TTL 不删除该文件。扫描不跟随 symlink、junction 或其他重解析链接；无法证明归属或停止时保留资源，不能因为删除失败扩大清理范围 |
 | 安装闭包 | worker、内建 adapter 和工具桥接来自当前已核验的 Guide 命令包 revision。必要的平台 helper 来自 CLI 配套的原生依赖，按宿主架构解析并校验。 |
@@ -252,7 +252,7 @@ Windows 原子 JSON 发布对 rename 的 EPERM、EACCES 和 EBUSY 最多重试�
 
 ## 升级与验证
 
-Adapter 端使用 v6 的 start、ready 和 session 结构。升级前通过原命令完成或停止旧任务。新命令只接收 `aw6-` 句柄。通过正常 build、sync 或 reinstall 更新产物。升级、重装或移除 Guide 及托管 adapter 前先结束活跃任务。配置快照换版后可恢复来源及代码一致的 run，插件版本或内容摘要变化时返回 `resumeExecutionChanged`。
+Adapter 端使用 v7 的 start、ready 和 session 结构。升级前通过原命令完成或停止旧任务。新命令只接收 `aw6-` 句柄。通过正常 build、sync 或 reinstall 更新产物。升级、重装或移除 Guide 及托管 adapter 前先结束活跃任务。配置快照换版后可恢复来源及代码一致的 run，插件版本或内容摘要变化时返回 `resumeExecutionChanged`。
 
 确定性验证采用 `pnpm plugin:test agent-subagent` 和 [测试指南](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/maintainers/testing.md) 的最低足够真实层级。协议、helper 和 fake 后端保护本地合同及副作用。产物测试从实际准备的命令包启动 worker、内建 adapter、脚本和 MCP 工具，并核对通信模板注入、原生角色边界、Skill 角色资源、配置表和命令引用。测试使用交付产物及其正式依赖。
 

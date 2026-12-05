@@ -98,7 +98,8 @@ describe('Config Definition v4 CLI boundaries', () => {
       { key: 'codex-auto', adapter: 'codex', codexCliSource: 'auto', codexBypassHookTrust: true, codexProfile: 'advanced' },
       { key: 'agy', adapter: 'antigravity', communication: false, args: ['--model', 'backend-default'],
         env: { ORDINARY: 'literal' }, envFrom: { TOKEN: 'HOST_TOKEN' } },
-      { key: 'custom', adapter: 'custom', command: process.execPath, communication: true },
+      { key: 'local-adapter', adapter: 'plugin', plugin: 'fixture/adapter', subcommand: 'inspect',
+        options: { model: 'fixture-model' }, communication: true },
       ...['codex', 'claude-code', 'antigravity'].flatMap((adapter) =>
         ['default', 'auto', 'full-access'].map((permissionMode) => ({
           key: `${adapter}-${permissionMode}-permission`, adapter, permissionMode, communication: false,
@@ -128,17 +129,17 @@ describe('Config Definition v4 CLI boundaries', () => {
       { ...commands[0], models: [{ id: 'duplicate' }, { id: 'duplicate' }] },
       { ...commands[2], adapter: 'oracle' }, { ...commands[2], adapter: 'claude-code' },
       ...['', '  ', '\0', 'x'.repeat(4097)].map((codexProfile) => ({ ...commands[2], codexProfile })),
-      ...['codex', 'claude-code', 'antigravity', 'custom'].flatMap((adapter) =>
+      ...['codex', 'claude-code', 'antigravity', 'plugin'].flatMap((adapter) =>
         ['false', 0, null].map((communication) => ({ key: 'invalid', adapter, communication,
-          ...(adapter === 'custom' ? { command: process.execPath } : {}) }))),
+          ...(adapter === 'plugin' ? { plugin: 'fixture/adapter', subcommand: 'inspect' } : {}) }))),
       ...['false', 0, null].map((resume) => ({ ...commands[4], resume })),
       ...['cli-path', false, null].map((codexCliSource) => ({ ...commands[4], codexCliSource })),
       ...['false', 0, null].map((codexBypassHookTrust) => ({ ...commands[4], codexBypassHookTrust })),
-      ...['claude-code', 'antigravity', 'custom'].flatMap((adapter) => [
+      ...['claude-code', 'antigravity', 'plugin'].flatMap((adapter) => [
         { key: 'foreign', adapter, codexCliSource: 'auto',
-          ...(adapter === 'custom' ? { command: process.execPath } : {}) },
+          ...(adapter === 'plugin' ? { plugin: 'fixture/adapter', subcommand: 'inspect' } : {}) },
         { key: 'foreign', adapter, codexBypassHookTrust: false,
-          ...(adapter === 'custom' ? { command: process.execPath } : {}) },
+          ...(adapter === 'plugin' ? { plugin: 'fixture/adapter', subcommand: 'inspect' } : {}) },
       ]),
       ...['codex', 'claude-code', 'antigravity'].flatMap((adapter) =>
         ['skip', '', false, null].map((permissionMode) => ({ key: 'invalid', adapter, permissionMode }))),
@@ -148,6 +149,9 @@ describe('Config Definition v4 CLI boundaries', () => {
       ]),
       { ...commands[7], mode: 'bundle' },
       { ...commands[7], command: process.execPath },
+      { ...commands[8], plugin: 'unqualified' },
+      { ...commands[8], subcommand: '' },
+      { ...commands[8], command: process.execPath },
     ]) {
       await expect(save({ subagentCommands: [commands[0], { ...invalid, key: 'invalid' }] })).rejects.toThrow();
       expect(await fs.readFile(file)).toEqual(before);

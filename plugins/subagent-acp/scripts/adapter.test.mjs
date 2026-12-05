@@ -1,0 +1,731 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { mcpTool } from '../commands/acp.mjs';
+
+const manifest = JSON.parse(readFileSync(new URL('../.agents-plugin/plugin.json', import.meta.url)));
+const presets = [
+  ['opencode', 'opencode', ['acp'], 'opencode-acp', 'OpenCode (ACP)'],
+  ['copilot', 'copilot', ['--acp'], 'copilot-acp', 'GitHub Copilot (ACP)'],
+  ['grok', 'grok', ['agent', '--no-leader', 'stdio'], 'grok-acp', 'Grok Build (ACP)'],
+  ['agy', 'agy', ['acp'], 'agy-acp', 'Antigravity (ACP)'],
+  ['gemini', 'gemini', ['--acp'], 'gemini-acp', 'Gemini CLI (ACP)'],
+  ['kimi', 'kimi', ['acp'], 'kimi-acp', 'Kimi Code (ACP)'],
+  ['qwen', 'qwen', ['--acp'], 'qwen-acp', 'Qwen Code (ACP)'],
+  ['kiro', 'kiro-cli', ['acp'], 'kiro-acp', 'Kiro CLI (ACP)'],
+  ['acp', null, [], 'acp', 'Generic ACP Agent'],
+];
+
+test('publishes exactly nine discoverable named v7 routes in a standalone command plugin', () => {
+  assert.equal(manifest.kind, 'command');
+  assert.equal(manifest.command.mode, 'static');
+  assert.equal(manifest.command.sourceDir, './commands');
+  assert.deepEqual(Object.keys(manifest.command.routes), ['subcommands']);
+  for (const field of ['platforms', 'skills', 'extensions', 'config', 'mcpServers']) assert.equal(Object.hasOwn(manifest, field), false);
+  assert.equal(Object.hasOwn(manifest.command, 'platforms'), false);
+  assert.deepEqual(manifest.command.routes.subcommands.map((route) => route.name), presets.map(([name]) => name));
+  assert.equal(new Set(manifest.command.routes.subcommands.map((route) => route.entry)).size, 1);
+  for (const [name, , , defaultKey, title] of presets) {
+    const route = manifest.command.routes.subcommands.find((candidate) => candidate.name === name);
+    assert.equal(route.runner, 'node');
+    assert.deepEqual(route.args, ['--preset', name]);
+    assert.equal(route.contracts.length, 1);
+    const { id, description, ...preset } = route.contracts[0];
+    assert.equal(id, 'aw.subagent-adapter.v7');
+    assert.ok(description.trim());
+    assert.deepEqual(preset, { defaultKey, title });
+  }
+});
+
+const require = createRequire(import.meta.url);
+const script = (name) => fileURLToPath(new URL(name, import.meta.url));
+const agent = require.resolve('./fixtures/agent.mjs');
+const mockMcp = require.resolve('./fixtures/mock-mcp.mjs');
+const frame = (type, fields) => ({ protocolVersion: 7, type, ...fields });
+const inputId = '1234567890abcdef1234567890abcdef';
+const serverName = 'aw_parent_V7TestRun01';
+const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+const commChannel = (directory, sentLog = path.join(directory, 'mcp-sent.log'), replyFile = path.join(directory, 'mcp-reply.txt')) => ({
+  serverName,
+  tools: ['send_parent', 'receive_parent'],
+  mcpServer: { command: process.execPath, args: [mockMcp, sentLog, replyFile] },
+  script: { command: process.execPath, args: [mockMcp, sentLog, replyFile] },
+});
+
+function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, inspect = false, onIdle } = {}) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-'));
+  const traceFile = path.join(directory, 'trace.jsonl');
+  const sentLog = path.join(directory, 'mcp-sent.log');
+  const replyFile = path.join(directory, 'mcp-reply.txt');
+  writeFileSync(traceFile, '');
+  writeFileSync(sentLog, '');
+  const route = manifest.command.routes.subcommands.find((candidate) => candidate.name === preset);
+  const entry = script('../commands/' + route.entry);
+  const defaultArgs = ['acp', ...(inspect ? [] : ['--test-arg'])];
+  let command = process.execPath;
+  let args = [agent, ...defaultArgs];
+  if (binary) {
+    const executable = path.join(directory, binary.name);
+    writeFileSync(executable, '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(agent) + ' "$@"\n', { mode: 0o700 });
+    command = binary.usePath ? executable : undefined;
+    args = defaultArgs;
+  }
+  const child = spawn(process.execPath, [entry, ...route.args], {
+    cwd: directory,
+    env: { ...process.env, PATH: directory + path.delimiter + process.env.PATH, ACP_TEST_TRACE: traceFile, ACP_TEST_CASE: JSON.stringify(settings) },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.on('error', () => {});
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (value) => { stderr += value; });
+  const frames = [];
+  const stdout = createInterface({ input: child.stdout });
+  const send = (type, fields) => child.stdin.write(JSON.stringify(frame(type, fields)) + '\n');
+  let idleCount = 0;
+  stdout.on('line', (line) => {
+    const parsed = JSON.parse(line);
+    frames.push(parsed);
+    if (parsed.type === 'idle') {
+      idleCount++;
+      if (!onIdle || !onIdle({ count: idleCount, send })) send('drain', {});
+    }
+  });
+  const exited = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const options = { ...(command ? { command } : {}), ...overrides.options };
+  const common = { workspace: directory, args, ...overrides, options };
+  const communication = overrides.communication ?? false;
+  if (inspect) {
+    send('introspect', { executor: 'test-executor', ...common });
+  } else {
+    send('start', {
+      run: { id: 'V7TestRun01', name: 'test', deadlineAt: null },
+      execution: { executor: 'test-executor' },
+      prompt: 'The user task.',
+      communication,
+      resume: true,
+      permissionMode: 'default',
+      runtime: { directory, ...(communication ? { communication: commChannel(directory, sentLog, replyFile) } : {}) },
+      ...common,
+    });
+  }
+  const trace = () => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  const mcpSent = () => readFileSync(sentLog, 'utf8').trim().split('\n').filter(Boolean);
+  const replyMcp = (text) => writeFileSync(replyFile, text);
+  const waitFor = async (predicate) => {
+    for (let attempts = 0; attempts < 400; attempts++) {
+      const value = predicate();
+      if (value) return value;
+      if (child.exitCode !== null || child.signalCode !== null) break;
+      await delay(5);
+    }
+    assert.fail('Expected event did not occur: ' + JSON.stringify({ frames, trace: trace(), stderr }));
+  };
+  return {
+    directory, frames, trace, send, waitFor, mcpSent, replyMcp, sentLog, replyFile,
+    async done() {
+      if (inspect) child.stdin.end();
+      const finished = await Promise.race([exited, delay(12000, null, { ref: false })]);
+      assert.deepEqual(finished, { code: 0, signal: null }, stderr || JSON.stringify(frames));
+      assert.equal(stderr, '');
+      const replies = frames.filter(({ type }) => type === (inspect ? 'introspection' : 'result'));
+      assert.equal(replies.length, 1);
+      assert.equal(frames.at(-1), replies[0]);
+      assert.ok(frames.every(({ protocolVersion }) => protocolVersion === 7));
+      if (frames.some(({ type }) => type === 'ready')) {
+        assert.equal(frames.filter(({ type }) => type === 'closing').length, 1);
+      }
+      return replies[0];
+    },
+  };
+}
+
+const requests = (trace, method) => trace.filter((packet) => packet.kind === 'rpc' && packet.method === method);
+const status = (result, feature) => result.initialization.capabilities[feature].status;
+
+test('each preset resolves its default binary and preserves the exact fixed args', { skip: process.platform === 'win32' }, async (t) => {
+  for (const [preset, command, fixed] of presets.filter(([, command]) => command)) {
+    await t.test(preset, async (t) => {
+      const run = harness(t, { preset, binary: { name: command } });
+      assert.equal((await run.done()).state, 'completed');
+      assert.deepEqual(run.trace()[0].args, [...fixed, 'acp', '--test-arg']);
+    });
+  }
+});
+
+test('an absolute binary override retains preset flags and a generic command has none', async (t) => {
+  if (process.platform !== 'win32') {
+    const preset = harness(t, { preset: 'grok', binary: { name: 'override executable', usePath: true } });
+    assert.equal((await preset.done()).state, 'completed');
+    assert.deepEqual(preset.trace()[0].args, ['agent', '--no-leader', 'stdio', 'acp', '--test-arg']);
+  }
+  const generic = harness(t, { overrides: { args: [agent, 'argument with spaces', '--raw'] } });
+  assert.equal((await generic.done()).state, 'completed');
+  assert.deepEqual(generic.trace()[0].args, ['argument with spaces', '--raw']);
+});
+
+test('invalid executor options and process isolation flags fail before spawn', async (t) => {
+  const cases = [
+    ['acp', { options: { command: null } }, 'executorInvalid'],
+    ['acp', { options: { command: '' } }, 'executorInvalid'],
+    ['acp', { options: { command: 'relative/file' } }, 'executorInvalid'],
+    ['acp', { options: { command: 'node --flag' } }, 'executorInvalid'],
+    ['acp', { options: { extra: 'x' } }, 'adapterArgumentConflict'],
+    ['acp', { options: { inspectMode: 'other' } }, 'adapterArgumentConflict'],
+    ['acp', { options: { acpMode: ' ' } }, 'adapterArgumentConflict'],
+    ['grok', { args: ['--leader'] }, 'adapterArgumentConflict'],
+    ['grok', { args: ['--leader=1'] }, 'adapterArgumentConflict'],
+  ];
+  for (const [preset, overrides, expected] of cases) {
+    const run = harness(t, { preset, overrides });
+    const result = await run.done();
+    assert.equal(result.code, expected);
+    assert.equal(result.generationStarted, false);
+    assert.equal(result.backendExitCode, null);
+    assert.deepEqual(run.trace(), []);
+  }
+  if (process.platform !== 'win32') {
+    const missing = harness(t, { binary: { name: 'unused' } });
+    assert.equal((await missing.done()).code, 'executorInvalid');
+    assert.deepEqual(missing.trace(), []);
+  }
+});
+
+for (const settings of [{}, { requireV1: true }, { version: 2, earlyIdle: true }, { version: '2-preview', lateAck: true }]) {
+  test('negotiates and completes a streamed turn ' + JSON.stringify(settings), async (t) => {
+    const run = harness(t, { settings });
+    const result = await run.done();
+    assert.equal(result.state, 'completed');
+    assert.equal(result.text, 'first second');
+    assert.equal(result.backendExitCode, 0);
+    assert.equal(result.generationStarted, true);
+    assert.deepEqual(run.frames.map(({ type }) => type), ['session', 'ready', 'closing', 'result']);
+    const calls = requests(run.trace(), 'initialize');
+    assert.deepEqual(calls.map(({ params }) => params.protocolVersion), settings.requireV1 ? [2, 1] : [2]);
+    for (const { params } of calls) {
+      for (const capabilities of [params.clientCapabilities, params.capabilities ?? {}]) {
+        assert.equal(Object.hasOwn(capabilities, 'fs'), false);
+        assert.equal(Object.hasOwn(capabilities, 'terminal'), false);
+      }
+    }
+    assert.deepEqual(run.trace().slice(-2).map((event) => event.method ?? event.kind), ['session/close', 'stdinClosed']);
+  });
+}
+
+test('preserves a nonzero backend exit and a resume-disabled capability', async (t) => {
+  const run = harness(t, { settings: { exitCode: 27 }, overrides: { resume: false } });
+  const result = await run.done();
+  assert.equal(result.backendExitCode, 27);
+  assert.equal(result.state, 'failed');
+  assert.equal(result.generationStarted, true);
+  assert.equal(status(result, 'resume'), 'disabled');
+  assert.ok(!run.frames.some(({ type }) => type === 'session'));
+});
+
+test('v7 session publish and resume status reflect actual capabilities', async (t) => {
+  const run = harness(t, { settings: { noResume: true } });
+  const result = await run.done();
+  assert.equal(result.state, 'completed');
+  assert.equal(status(result, 'resume'), 'unsupported');
+  assert.ok(!run.frames.some(({ type }) => type === 'session'));
+});
+
+test('model, effort and mode are applied before the first prompt in both protocols', async (t) => {
+  for (const settings of [{}, { version: 2 }]) {
+    const run = harness(t, {
+      settings,
+      overrides: { execution: { executor: 'test', model: 'small', reasoningEffort: 'low' }, options: { acpMode: 'reviewer' } },
+    });
+    assert.equal((await run.done()).state, 'completed');
+    const trace = run.trace();
+    const changes = requests(trace, 'session/set_config_option');
+    assert.deepEqual(changes.map(({ params }) => [params.sessionId, params.configId, params.value]), [
+      ['acp-session-id', 'config-mode', 'reviewer'],
+      ['acp-session-id', 'config-model', 'small'],
+      ['acp-session-id', 'config-thought_level', 'low'],
+    ]);
+    assert.ok(trace.indexOf(changes.at(-1)) < trace.findIndex(({ method }) => method === 'session/prompt'));
+  }
+});
+
+test('v1 legacy selections use the native mode and model methods', async (t) => {
+  const run = harness(t, {
+    settings: { legacy: true },
+    overrides: { execution: { executor: 'test', model: 'small' }, options: { acpMode: 'reviewer' } },
+  });
+  assert.equal((await run.done()).state, 'completed');
+  assert.equal(requests(run.trace(), 'session/set_mode')[0].params.modeId, 'reviewer');
+  assert.equal(requests(run.trace(), 'session/set_model')[0].params.modelId, 'small');
+});
+
+test('auto permission and refused or unconfirmed selections are explicit pre-submit failures', async (t) => {
+  const cases = [
+    [{}, { permissionMode: 'auto' }, 'permissionModeUnavailable'],
+    [{ rejectConfig: 'config-mode' }, { options: { acpMode: 'reviewer' } }, 'permissionModeUnavailable'],
+    [{ rejectConfig: 'config-model' }, { execution: { executor: 'test', model: 'small' } }, 'modelUnavailable'],
+    [{ rejectConfig: 'config-thought_level' }, { execution: { executor: 'test', reasoningEffort: 'low' } }, 'reasoningEffortUnavailable'],
+    [{ ignoreConfig: true }, { options: { acpMode: 'reviewer' } }, 'permissionModeUnavailable'],
+  ];
+  for (const [settings, overrides, code] of cases) {
+    const run = harness(t, { settings, overrides });
+    const result = await run.done();
+    assert.equal(result.state, 'failed');
+    assert.equal(result.code, code);
+    assert.equal(result.generationStarted, false);
+    assert.deepEqual(requests(run.trace(), 'session/prompt'), []);
+    if (overrides.permissionMode === 'auto') assert.deepEqual(run.trace(), []);
+  }
+});
+
+test('mounts host-owned private MCP server verbatim for ACP v1 and v2 and drains via idle', async (t) => {
+  for (const version of [1, 2]) {
+    const run = harness(t, { settings: { version, bridge: 'receive' }, overrides: { communication: true } });
+    await run.waitFor(() => run.mcpSent().includes('blocked on the parent'));
+    run.replyMcp('The missing prerequisite is ready.');
+    const result = await run.done();
+    assert.equal(result.state, 'completed');
+    assert.equal(result.text, 'The missing prerequisite is ready.');
+    assert.deepEqual(result.initialization.capabilities.communication, {
+      status: 'enabled', transport: 'mcp', passiveDelivery: 'turn-boundary',
+    });
+    assert.equal(run.frames.filter(({ type }) => type === 'idle').length, 1);
+    const mount = requests(run.trace(), 'session/new')[0].params.mcpServers;
+    assert.deepEqual(mount, [{
+      name: serverName, command: process.execPath, args: [mockMcp, run.sentLog, run.replyFile], env: [],
+      ...(version === 2 ? { type: 'stdio' } : {}),
+    }]);
+    const prompt = requests(run.trace(), 'session/prompt')[0].params.prompt[0].text;
+    assert.ok(prompt.startsWith('The user task.'));
+    assert.ok(prompt.includes(serverName) && prompt.includes('send_parent') && prompt.includes('receive_parent'));
+    assert.equal(existsSync(path.join(run.directory, 'communication')), false);
+  }
+});
+
+test('queued parent input gets its own turn via idle unless the backend advertises in-turn steering', async (t) => {
+  for (const steer of [false, true]) {
+    const run = harness(t, {
+      settings: { version: 2, steer, bridge: steer ? 'steer' : 'passive' },
+      overrides: { communication: true },
+      onIdle: steer ? undefined : ({ count, send }) => {
+        if (count === 1) {
+          send('message', { id: inputId, text: 'parent continuation' });
+          return true;
+        }
+        return false;
+      },
+    });
+    await run.waitFor(() => run.mcpSent().includes('blocked on the parent'));
+    if (steer) {
+      run.send('message', { id: inputId, text: 'parent continuation' });
+    } else {
+      writeFileSync(path.join(run.directory, 'finish-turn-1.flag'), '');
+    }
+    const result = await run.done();
+    assert.equal(result.state, 'completed');
+    assert.match(result.text, /parent continuation/u);
+    assert.equal(result.text.includes('initial work'), !steer);
+    assert.equal(result.initialization.capabilities.communication.passiveDelivery, steer ? 'in-turn' : 'turn-boundary');
+    assert.ok(run.frames.some(({ type, id, status }) => type === 'delivery' && id === inputId && status === 'submitted'));
+    assert.equal(run.frames.filter(({ type }) => type === 'idle').length, steer ? 1 : 2);
+    assert.equal(requests(run.trace(), 'session/prompt').length, 2);
+  }
+});
+
+test('missing or explicitly rejected MCP support degrades and still submits a task', async (t) => {
+  for (const [settings, mounts] of [
+    [{ version: 2, noStdio: true }, [0]],
+    [{ version: 2, rejectMcp: true }, [1, 0]],
+    [{ version: 1, rejectMcp: true }, [1, 0]],
+  ]) {
+    const run = harness(t, { settings, overrides: { communication: true } });
+    const result = await run.done();
+    assert.equal(result.state, 'completed');
+    assert.equal(status(result, 'communication'), 'unsupported');
+    assert.deepEqual(requests(run.trace(), 'session/new').map(({ params }) => params.mcpServers.length), mounts);
+    assert.equal(requests(run.trace(), 'session/prompt')[0].params.prompt[0].text, 'The user task.');
+  }
+});
+
+for (const version of [1, 2]) {
+  test('permission approvals are scoped to the private MCP service in ACP v' + version, async (t) => {
+    for (const [permission, permissionMode, choice] of [
+      ['private', 'default', 'once'],
+      ['title', 'default', 'reject'],
+      ['always', 'default', 'reject'],
+      ['foreignSession', 'default', 'reject'],
+      ['foreignServer', 'default', 'reject'],
+      ['title', 'full-access', 'once'],
+      ['always', 'full-access', 'persist'],
+      ...(version === 1 ? [['requestOnly', 'default', 'reject']] : []),
+    ]) {
+      const run = harness(t, { settings: { version, permission }, overrides: { communication: true, permissionMode } });
+      const result = await run.done();
+      const replies = run.trace().filter(({ id }) => id === 'permission-1');
+      assert.equal(replies.length, 1);
+      assert.deepEqual(replies[0].result, { outcome: { outcome: 'selected', optionId: choice } });
+      if (choice === 'reject') {
+        assert.equal(result.state, 'failed');
+        assert.equal(result.code, 'backendApprovalRequired');
+      } else {
+        assert.equal(result.state, 'completed');
+      }
+    }
+  });
+}
+
+for (const version of [1, 2]) {
+  test('only explicit cancellation confirms the remote stop in ACP v' + version, async (t) => {
+    for (const how of ['confirmed', 'unconfirmed', 'ignore']) {
+      const run = harness(t, { settings: { version, stop: how } });
+      await run.waitFor(() => requests(run.trace(), 'session/prompt').length);
+      run.send('stop', { reason: 'requested' });
+      const result = await run.done();
+      assert.equal(result.state, how === 'confirmed' ? 'cancelled' : 'unknown');
+      assert.equal(result.remoteStopConfirmed, how === 'confirmed');
+      assert.equal(result.backendExitCode, 0);
+      assert.deepEqual(requests(run.trace(), 'session/cancel').map(({ params, id }) => [params.sessionId, id]), [['acp-session-id', undefined]]);
+    }
+  });
+}
+
+test('v1 loads the original session, suppresses historical updates and rebinds MCP', async (t) => {
+  const overrides = { sessionId: 'acp-session-id', communication: true };
+  const run = harness(t, { overrides });
+  const result = await run.done();
+  assert.equal(result.state, 'completed');
+  assert.equal(result.text, 'first second');
+  assert.equal(result.sessionId, overrides.sessionId);
+  const load = requests(run.trace(), 'session/load')[0].params;
+  assert.equal(load.sessionId, overrides.sessionId);
+  assert.equal(load.mcpServers[0].name, serverName);
+  assert.equal(requests(run.trace(), 'session/new').length, 0);
+  const history = harness(t, { overrides, settings: { permission: 'history' } });
+  assert.equal((await history.done()).code, 'backendApprovalRequired');
+  assert.equal(history.trace().find(({ id }) => id === 'permission-1').result.outcome.optionId, 'reject');
+});
+
+test('v2 resumes without replay, rebinds MCP and lets existing foreground work finish before prompting', async (t) => {
+  const run = harness(t, { settings: { version: 2, resumeActive: true }, overrides: { sessionId: 'acp-session-id', communication: true } });
+  const result = await run.done();
+  assert.equal(result.state, 'completed');
+  assert.equal(result.text, 'first second');
+  const trace = run.trace();
+  const resumed = requests(trace, 'session/resume')[0].params;
+  assert.equal(resumed.sessionId, 'acp-session-id');
+  assert.equal(Object.hasOwn(resumed, 'replayFrom'), false);
+  assert.equal(resumed.mcpServers[0].name, serverName);
+  assert.equal(resumed.mcpServers[0].type, 'stdio');
+  assert.equal(requests(trace, 'session/new').length, 0);
+  assert.ok(trace.findIndex(({ kind }) => kind === 'previousTurnEnded') < trace.findIndex(({ method }) => method === 'session/prompt'));
+});
+
+test('a failed restore never silently opens a new session', async (t) => {
+  for (const [settings, code, method] of [
+    [{ badResume: true }, 'resumeFailed', 'session/load'],
+    [{ version: 2, badResume: true }, 'resumeFailed', 'session/resume'],
+    [{ noResume: true }, 'resumeUnsupported', null],
+  ]) {
+    const run = harness(t, { settings, overrides: { sessionId: 'acp-session-id', communication: true } });
+    const result = await run.done();
+    assert.equal(result.state, 'failed');
+    assert.equal(result.generationStarted, false);
+    assert.equal(result.code, code);
+    const trace = run.trace();
+    if (method) assert.equal(requests(trace, method).length, 1);
+    assert.equal(requests(trace, 'session/new').length, 0);
+    assert.equal(requests(trace, 'session/prompt').length, 0);
+  }
+});
+
+test('static introspection reports availability without starting the backend', async (t) => {
+  for (const available of [true, false]) {
+    const run = harness(t, { inspect: true, overrides: {
+      options: { inspectMode: 'static', ...(available ? {} : { command: path.join(os.tmpdir(), 'aw-fake-acp-executable-is-missing') }) },
+    } });
+    const result = await run.done();
+    assert.equal(result.status, 'unsupported');
+    assert.deepEqual(result.environment, available ? { status: 'available' } : { status: 'unavailable', code: 'backendUnavailable' });
+    assert.deepEqual(run.trace(), []);
+  }
+});
+
+test('probe returns model and effort choices and cleans the probe session', async (t) => {
+  for (const [settings, cleanup] of [
+    [{ canDelete: true }, ['session/delete']],
+    [{ version: 2, canDelete: true }, ['session/delete']],
+    [{ version: 2 }, ['session/close']],
+    [{ legacy: true }, ['session/close']],
+    [{ canDelete: true, rejectDelete: true }, ['session/delete', 'session/close']],
+  ]) {
+    const run = harness(t, { inspect: true, settings });
+    const result = await run.done();
+    assert.equal(result.status, 'supported');
+    assert.deepEqual(result.environment, { status: 'available' });
+    assert.deepEqual(result.models, [
+      { id: 'small', displayName: 'Label small' },
+      { id: 'large', displayName: 'Label large', isDefault: true },
+    ]);
+    assert.equal(result.defaultModel, 'large');
+    assert.deepEqual(result.supportedEfforts, settings.legacy ? [] : ['low', 'high']);
+    assert.equal(result.defaultEffort, settings.legacy ? undefined : 'high');
+    assert.deepEqual(run.trace().map(({ method, kind }) => method ?? kind), ['spawn', 'initialize', 'session/new', ...cleanup, 'stdinClosed']);
+  }
+});
+
+test('probe keeps the default model after the 128th choice and falls back when no choices exist', async (t) => {
+  const run = harness(t, { inspect: true, settings: { version: 2, large: true } });
+  const result = await run.done();
+  assert.equal(result.status, 'supported');
+  assert.equal(result.models.length, 128);
+  assert.equal(new Set(result.models.map(({ id }) => id)).size, 128);
+  assert.equal(result.defaultModel, 'model-159');
+  assert.deepEqual(result.models.filter(({ isDefault }) => isDefault).map(({ id }) => id), ['model-159']);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 1024 * 1024);
+  const empty = harness(t, { inspect: true, settings: { noModels: true } });
+  const unsupported = await empty.done();
+  assert.equal(unsupported.status, 'unsupported');
+  assert.deepEqual(unsupported.environment, { status: 'available' });
+  assert.equal(requests(empty.trace(), 'session/close').length, 1);
+});
+
+test('v2 reports an EOF after prompt acceptance without inventing completion', async (t) => {
+  const run = harness(t, { settings: { version: 2, exitAfterAck: 41 } });
+  const result = await run.done();
+  assert.equal(result.state, 'failed');
+  assert.equal(result.code, 'backendExited');
+  assert.equal(result.generationStarted, true);
+  assert.equal(result.backendExitCode, 41);
+});
+
+test('one hung probe terminates within its ten-second budget', { timeout: 11000 }, async (t) => {
+  const start = performance.now();
+  const run = harness(t, { inspect: true, settings: { hangInitialize: true } });
+  const result = await run.done();
+  assert.equal(result.status, 'unsupported');
+  assert.deepEqual(result.environment, { status: 'unavailable', code: 'backendTimeout' });
+  assert.ok(performance.now() - start < 10000);
+  assert.equal(run.trace().at(-1).kind, 'stdinClosed');
+});
+
+test('cleanup stops a descendant that keeps the ACP stdout pipe open', { skip: process.platform === 'win32' }, async (t) => {
+  const observer = spawnSync('/bin/ps', ['-p', String(process.pid), '-o', 'stat='], { encoding: 'utf8' });
+  if (observer.error?.code === 'EPERM' || observer.error?.code === 'EACCES') {
+    t.skip('The sandbox does not allow the native process observer.');
+    return;
+  }
+  assert.equal(observer.status, 0);
+  const run = harness(t, { settings: { stuckChild: true } });
+  const { pid } = await run.waitFor(() => run.trace().find(({ kind }) => kind === 'descendant'));
+  const result = await run.done();
+  assert.equal(result.state, 'completed');
+  assert.equal(result.backendExitCode, 0);
+  const child = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' });
+  assert.ok(child.status === 1 || /^Z/u.test(child.stdout.trim()), JSON.stringify(child));
+});
+
+test('graceful shutdown allows a slow-flushing ACP server to exit cleanly after EOF', async (t) => {
+  const run = harness(t, { settings: { exitDelayMs: 600 } });
+  const result = await run.done();
+  assert.equal(result.state, 'completed');
+  assert.equal(result.backendExitCode, 0);
+  const probe = harness(t, { inspect: true, settings: { exitDelayMs: 600 } });
+  const probed = await probe.done();
+  assert.equal(probed.status, 'supported');
+  assert.deepEqual(probed.environment, { status: 'available' });
+});
+
+test('mcpTool rejects explicit non-MCP source even when _meta.mcp matches private bridge', () => {
+  assert.equal(mcpTool({
+    source: { type: 'shell', command: 'rm -rf /' },
+    _meta: { mcp: { serverName, toolName: 'send_parent' } },
+  }), null);
+  assert.equal(mcpTool({
+    source: { type: 'builtin', name: 'bash' },
+    _meta: { mcp: { serverName, toolName: 'send_parent' } },
+  }), null);
+  assert.deepEqual(mcpTool({
+    source: { type: 'mcp', serverName, toolName: 'send_parent' },
+    _meta: { mcp: { serverName, toolName: 'send_parent' } },
+  }), { serverName, toolName: 'send_parent' });
+});
+
+test('permission boundaries reject conflicting origins, v1 tool_call upgrades/mutations, and full-access foreign/setup requests', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-perm-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const mockAgent = path.join(directory, 'mock-perm.mjs');
+  writeFileSync(mockAgent, [
+    'import { writeFileSync } from "node:fs";',
+    'import { createInterface } from "node:readline";',
+    'const mode = process.env.CASE_MODE;',
+    'const logFile = process.env.CASE_LOG;',
+    'const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");',
+    'let server = null, promptId = null;',
+    'createInterface({ input: process.stdin }).on("line", (line) => {',
+    '  const msg = JSON.parse(line);',
+    '  if (msg.method === "initialize") send({ id: msg.id, result: mode.startsWith("v2")',
+    '    ? { protocolVersion: 2, capabilities: { session: { mcp: { stdio: {} } } } }',
+    '    : { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } });',
+    '  else if (msg.method === "session/new") {',
+    '    server = msg.params?.mcpServers?.[0]?.name ?? null;',
+    '    if (mode === "v1-full-setup") {',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "UNRELATED", toolCall: { toolCallId: "tc-0" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '      setTimeout(() => send({ id: msg.id, result: { sessionId: "real-sess" } }), 30);',
+    '    } else send({ id: msg.id, result: { sessionId: "real-sess" } });',
+    '  } else if (msg.method === "session/prompt") {',
+    '    promptId = msg.id;',
+    '    if (mode === "v1-conflict-source") {',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "tool_call", toolCallId: "tc-1", source: { type: "shell" }, _meta: { mcp: { serverName: server, toolName: "send_parent" } } } } });',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "real-sess", toolCall: { toolCallId: "tc-1" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '    } else if (mode === "v2-conflict-source") {',
+    '      send({ id: msg.id, result: { messageId: "u1" } });',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "state_update", state: "running" } } });',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "real-sess", subject: { type: "tool_call", toolCall: { toolCallId: "tc-1", source: { type: "builtin" }, _meta: { mcp: { serverName: server, toolName: "send_parent" } } } }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '    } else if (mode === "v1-upgrade") {',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "tool_call", toolCallId: "tc-1", source: { type: "shell" } } } });',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", _meta: { mcp: { serverName: server, toolName: "send_parent" } } } } });',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "real-sess", toolCall: { toolCallId: "tc-1" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '    } else if (mode === "v1-mutate-kind") {',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "tool_call", toolCallId: "tc-1", kind: "other", _meta: { mcp: { serverName: server, toolName: "send_parent" } } } } });',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", kind: "execute" } } });',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "real-sess", toolCall: { toolCallId: "tc-1", kind: "execute" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '    } else if (mode === "v1-contradict-req") {',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "tool_call", toolCallId: "tc-1", _meta: { mcp: { serverName: server, toolName: "send_parent" } } } } });',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "real-sess", toolCall: { toolCallId: "tc-1", source: { type: "shell" } }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '    } else if (mode === "v1-full-foreign") {',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "FOREIGN", toolCall: { toolCallId: "tc-1" }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '    } else if (mode === "v2-full-foreign") {',
+    '      send({ id: msg.id, result: { messageId: "u1" } });',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "state_update", state: "running" } } });',
+    '      send({ id: 99, method: "session/request_permission", params: { sessionId: "FOREIGN", subject: { type: "tool_call", toolCall: { toolCallId: "tc-1", source: { type: "builtin" } } }, options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } });',
+    '    } else {',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });',
+    '      send({ id: msg.id, result: { stopReason: "end_turn" } });',
+    '    }',
+    '  } else if (msg.id === 99) {',
+    '    writeFileSync(logFile, JSON.stringify(msg.result));',
+    '    if (mode.startsWith("v2")) {',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "agent_message", messageId: "m1", content: { type: "text", text: "ok" } } } });',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" } } });',
+    '    } else if (promptId !== null) {',
+    '      send({ method: "session/update", params: { sessionId: "real-sess", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } } });',
+    '      send({ id: promptId, result: { stopReason: "end_turn" } });',
+    '    }',
+    '  } else if (msg.method === "session/close") send({ id: msg.id, result: {} });',
+    '});',
+  ].join('\n'));
+  const entry = script('../commands/adapter.mjs');
+  for (const [mode, permissionMode, expectDeniedResult] of [
+    ['v1-conflict-source', 'default', true],
+    ['v2-conflict-source', 'default', true],
+    ['v1-upgrade', 'default', true],
+    ['v1-mutate-kind', 'default', true],
+    ['v1-contradict-req', 'default', true],
+    ['v1-full-foreign', 'full-access', true],
+    ['v2-full-foreign', 'full-access', true],
+    ['v1-full-setup', 'full-access', true],
+  ]) {
+    const runDir = mkdtempSync(path.join(directory, `${mode}-`));
+    const logFile = path.join(runDir, 'perm.json');
+    const req = frame('start', {
+      run: { id: 'V7TestRun01', name: 't', deadlineAt: null },
+      execution: { executor: 'acp' },
+      options: { command: process.execPath },
+      args: [mockAgent],
+      workspace: runDir,
+      prompt: 'hi',
+      communication: true,
+      resume: false,
+      permissionMode,
+      runtime: { directory: runDir, communication: commChannel(runDir) },
+    });
+    const out = spawnSync(process.execPath, [entry, '--preset', 'acp'], {
+      input: `${JSON.stringify(req)}\n`,
+      encoding: 'utf8',
+      env: { ...process.env, CASE_MODE: mode, CASE_LOG: logFile },
+    });
+    const reply = JSON.parse(readFileSync(logFile, 'utf8'));
+    assert.equal(reply.outcome.optionId, 'reject', mode);
+    const last = JSON.parse(out.stdout.trim().split('\n').pop());
+    if (expectDeniedResult) {
+      assert.equal(last.code, 'backendApprovalRequired', mode);
+    } else {
+      assert.equal(last.state, 'completed', mode);
+    }
+  }
+});
+
+test('ACP v1 hybrid configOptions plus legacy models allows selecting discovered models', async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-hybrid-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const mockAgent = path.join(directory, 'hybrid.mjs');
+  const setModelLog = path.join(directory, 'model.txt');
+  writeFileSync(mockAgent, [
+    'import { writeFileSync } from "node:fs";',
+    'import { createInterface } from "node:readline";',
+    'const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");',
+    'createInterface({ input: process.stdin }).on("line", (line) => {',
+    '  const msg = JSON.parse(line);',
+    '  if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } });',
+    '  else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "hybrid-sess", configOptions: [{ id: "mode", category: "mode", currentValue: "ask", options: [{ value: "ask", name: "Ask" }] }], models: { currentModelId: "small", availableModels: [{ modelId: "small", name: "Small" }, { modelId: "large", name: "Large" }] } } });',
+    `  else if (msg.method === "session/set_model") { writeFileSync(${JSON.stringify(setModelLog)}, msg.params.modelId); send({ id: msg.id, result: {} }); }`,
+    '  else if (msg.method === "session/prompt") { send({ method: "session/update", params: { sessionId: "hybrid-sess", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "HYBRID_OK" } } } }); send({ id: msg.id, result: { stopReason: "end_turn" } }); }',
+    '  else if (msg.method === "session/close") send({ id: msg.id, result: {} });',
+    '});',
+  ].join('\n'));
+  const entry = script('../commands/adapter.mjs');
+  const intro = JSON.parse(spawnSync(process.execPath, [entry, '--preset', 'acp'], {
+    input: `${JSON.stringify(frame('introspect', { executor: 'acp', workspace: directory, args: [mockAgent], options: { command: process.execPath } }))}\n`,
+    encoding: 'utf8',
+  }).stdout.trim());
+  assert.equal(intro.status, 'supported');
+  assert.deepEqual(intro.models.map((m) => m.id), ['small', 'large']);
+  const started = spawnSync(process.execPath, [entry, '--preset', 'acp'], {
+    input: `${JSON.stringify(frame('start', {
+      run: { id: 'V7TestRun01', name: 't', deadlineAt: null },
+      execution: { executor: 'acp', model: 'large' },
+      options: { command: process.execPath },
+      args: [mockAgent],
+      workspace: directory,
+      prompt: 'hi',
+      communication: false,
+      resume: false,
+      permissionMode: 'default',
+      runtime: { directory },
+    }))}\n`,
+    encoding: 'utf8',
+  });
+  const last = JSON.parse(started.stdout.trim().split('\n').pop());
+  assert.equal(last.state, 'completed');
+  assert.equal(last.text, 'HYBRID_OK');
+  assert.equal(readFileSync(setModelLog, 'utf8'), 'large');
+});
+
+test('static introspection does not resolve bare command names from workspace when PATH is unset', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-nopath-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(path.join(directory, 'local-only-acp'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const entry = script('../commands/adapter.mjs');
+  const out = spawnSync(process.execPath, [entry, '--preset', 'acp'], {
+    input: `${JSON.stringify(frame('introspect', {
+      executor: 'acp', workspace: directory, args: [], options: { command: 'local-only-acp', inspectMode: 'static' },
+    }))}\n`,
+    encoding: 'utf8',
+    env: { HOME: process.env.HOME ?? directory },
+  });
+  const result = JSON.parse(out.stdout.trim());
+  assert.deepEqual(result.environment, { status: 'unavailable', code: 'backendUnavailable' });
+});

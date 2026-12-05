@@ -60,7 +60,7 @@ async function resolvePnpmPackageLink(lexical, checkPath) {
 }
 
 export async function readWindowsShim(shim, {
-  packageName, binName, checkPath = checkWindowsProbePath, followEntrypointLinks = false,
+  packageName, packageNames, binName, checkPath = checkWindowsProbePath, followEntrypointLinks = false,
 } = {}) {
   // Batch syntax is not executed. Only a complete known launcher and its
   // package.json bin contract can select an ordinary JavaScript entrypoint.
@@ -96,6 +96,7 @@ export async function readWindowsShim(shim, {
   binName ??= path.basename(shim, path.extname(shim));
   const bin = typeof metadata?.bin === 'string' ? metadata.bin : metadata?.bin?.[binName];
   if (typeof metadata?.name !== 'string' || (packageName !== undefined && metadata.name !== packageName) ||
+      (packageNames !== undefined && !packageNames.includes(metadata.name)) ||
       (linkedPackage && metadata.name !== linkedPackage.packageName) || typeof bin !== 'string' ||
       path.resolve(packageRoot, bin) !== entrypoint) fail('executableShimUnsupported', 'The selected launcher does not match its package bin contract.');
   const relative = path.relative(packageRoot, entrypoint);
@@ -141,7 +142,7 @@ async function findProbeCommand(command, cwd, environment, platform) {
 }
 
 export async function resolveProbeExecutable(command, args = [], {
-  cwd = process.cwd(), env = process.env, platform = process.platform, packageName, binName,
+  cwd = process.cwd(), env = process.env, platform = process.platform, packageName, packageNames, binName,
 } = {}) {
   if (typeof command !== 'string' || !command || command.includes('\0') || !Array.isArray(args) || args.some((arg) => typeof arg !== 'string' || arg.includes('\0')) || !path.isAbsolute(cwd)) {
     fail('executableInvalid', 'Use an executable, arguments without NUL, and an absolute working directory.');
@@ -150,7 +151,7 @@ export async function resolveProbeExecutable(command, args = [], {
   if (platform === 'win32') {
     const extension = path.extname(resolved).toLowerCase();
     if (extension === '.cmd') {
-      const shim = await readWindowsShim(resolved, { packageName, binName });
+      const shim = await readWindowsShim(resolved, { packageName, packageNames, binName });
       return {
         command: process.execPath,
         args: [...(shim.nodeArgs ? [shim.nodeArgs] : []), shim.entrypoint, ...args],

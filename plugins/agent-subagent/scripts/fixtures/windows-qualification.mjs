@@ -63,7 +63,7 @@ import fs from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 let backend, closed, finishing = false;
-const emit = (value) => process.stdout.write(JSON.stringify({ protocolVersion: 6, ...value }) + '\n');
+const emit = (value) => process.stdout.write(JSON.stringify({ protocolVersion: 7, ...value }) + '\n');
 const hardStop = setTimeout(() => process.exit(4), 305000);
 let timer;
 async function finish(cancelled) {

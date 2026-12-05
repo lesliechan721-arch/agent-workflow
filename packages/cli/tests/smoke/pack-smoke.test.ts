@@ -903,7 +903,7 @@ describe('pack smoke', () => {
     const packedManifest = await fs.readJson(packedManifestPath);
     expect(await fs.readJson(path.join(packedPluginRoot, '.mcp.json'))).toEqual({ mcpServers: {} });
     packedManifest.skills = './skills';
-    packedManifest.requires = { aw: { capabilities: ['aw.managed-commands.v2', 'aw.native-tools.v3'] } };
+    packedManifest.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.native-tools.v3'] } };
     packedManifest.command = {
       mode: 'static', platforms: ['codex', 'claude'], sourceDir: './command',
       routes: { subcommands: [{ name: 'run', runner: 'node', entry: 'entry.mjs' }] },
@@ -961,9 +961,28 @@ describe('pack smoke', () => {
       'dev', 'plugin', 'build', packedPluginDirectory,
       '--workspace-root', standaloneWorkspace,
     ], { cwd: standaloneWorkspace, env: externalAuthoringEnv });
+    const executorRoot = path.join(standaloneWorkspace, 'plugins', 'packed-executor');
+    await fs.outputFile(path.join(executorRoot, 'commands', 'inspect.mjs'), 'console.log(JSON.stringify({ ready: true }));');
+    await fs.outputJson(path.join(executorRoot, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4, kind: 'command', name: 'packed-executor', version: '1.0.0', description: 'External command plugin.',
+      marketplace: { category: 'workflow', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+      command: { sourceDir: './commands', mode: 'static', routes: { subcommands: [
+        { name: 'inspect', runner: 'node', entry: 'inspect.mjs', contracts: [{ id: 'aw.subagent-adapter.v7' }] },
+      ] } },
+    });
+    await fs.outputFile(path.join(executorRoot, 'README.md'), '# Packed executor\n');
     await execAw([
       'dev', 'catalog', 'build', '--workspace-root', standaloneWorkspace,
     ], { cwd: standaloneWorkspace, env: externalAuthoringEnv });
+    const catalogRoot = path.join(standaloneWorkspace, '.aw', 'catalog');
+    expect((await fs.readJson(path.join(catalogRoot, 'catalog-manifest.json'))).entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'packed-executor', kind: 'command', requires: { aw: {
+        capabilities: expect.arrayContaining(['aw.command-plugin.v1', 'aw.managed-commands.v3']),
+      } } }),
+    ]));
+    for (const marketplace of ['.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json']) {
+      expect((await fs.readJson(path.join(catalogRoot, marketplace))).plugins.map(({ name }: { name: string }) => name)).not.toContain('packed-executor');
+    }
     const nativeSnapshotRoot = path.join(standaloneWorkspace, '.aw', 'catalog', 'plugins', 'packed-build');
     await expect(fs.pathExists(path.join(nativeSnapshotRoot, 'command', 'native-reader.mjs'))).resolves.toBe(true);
     expect((await listFilesRecursively(nativeSnapshotRoot)).some((file) => file.endsWith('.lock.json'))).toBe(false);
@@ -982,6 +1001,19 @@ describe('pack smoke', () => {
       data: { snapshot: { action: 'reused' }, source: { action: 'added', primary: true } },
     });
     const developmentSourceId = developmentSourceReceipt.data.source.id as string;
+    const executorSelector = `${developmentSourceId}/packed-executor`;
+    const executorInstall = await execAw(['plugin', 'install', executorSelector, '--scope', 'user', '--context', 'user', '--yes', '--json'],
+      { cwd: standaloneWorkspace, env: externalAuthoringEnv });
+    expect(readCommandResult(executorInstall.stdout, 'plugin.install')).toMatchObject({
+      status: 'success', data: { request: { targets: [] }, commandResults: [{ selector: executorSelector, action: 'created' }] },
+    });
+    const executorDiscovery = await execAw(['command', 'list', '--contract', 'aw.subagent-adapter.v7', '--json'],
+      { cwd: standaloneWorkspace, env: externalAuthoringEnv });
+    expect(readCommandResult(executorDiscovery.stdout, 'command.list')).toMatchObject({
+      status: 'success', data: { packages: [expect.objectContaining({
+        selector: executorSelector, pluginKind: 'command', revision: expect.any(String), subcommands: ['inspect'],
+      })] },
+    });
     await execFileAsync('git', ['init'], { cwd: standaloneWorkspace, env: externalAuthoringEnv });
     await execAw(['target', 'set', 'codex', '--json'], {
       cwd: standaloneWorkspace, env: externalAuthoringEnv,

@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import test from 'node:test';
+import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 
 import { prepareRun, prepareResume, executionConfiguration, validateCommandHost } from '../commands/scripts/runtime/runner.mjs';
@@ -47,11 +48,11 @@ test('resume preparation preserves frozen choices and uses only the new message'
   const installedIdentity = { sourceId: 'fixture', sourceIdentity: 'fixture-source', pluginId: 'fixture/agent-subagent',
     pluginName: 'agent-subagent', platform: 'codex', pluginVersion: '1.0.0', sourceContentDigest: 'sha256:' + 'c'.repeat(64) };
   const snapshot = { installedIdentity, resourceRoot, values: { subagentCommands: [{
-    key: 'selected', adapter: 'custom', command: await fs.realpath(process.execPath),
+    key: 'selected', adapter: 'claude-code',
     args: ['original-option'], envFrom: { SERVICE_DATA: 'SOURCE' },
   }] } };
   const selected = selectExecution(snapshot, { executor: 'selected', model: 'original-model', reasoningEffort: 'original-effort' });
-  const request = { prompt: 'Original task.', workspace: directory, deadlineMs: 20000 };
+  const request = { prompt: 'Original task.', instructionsFile: '', workspace: directory, deadlineMs: 20000 };
   const configuration = executionConfiguration(await prepareRun(selected, request, { environment: { SOURCE: 'old-value' } }), request);
   snapshot.values.subagentCommands = [];
   const text = 'Only the new task.\r\n继续检查。\n';
@@ -70,12 +71,10 @@ test('resume preparation preserves frozen choices and uses only the new message'
 });
 
 // Test Value Gate: every supported branch has a fixed installed entrypoint or
-// retains its custom command; Codex-only options cannot leak to another backend.
+// a managed plugin binding; Codex-only options cannot leak to another backend.
 test('plans all adapters with independent communication and resume choices', () => {
-  for (const adapter of ['codex', 'claude-code', 'antigravity', 'custom', 'custom-managed']) {
-    const command = adapter === 'custom'
-      ? { adapter, command: process.execPath }
-      : adapter === 'custom-managed' ? { adapter, commandId: 'fixture/tool' } : { adapter };
+  for (const adapter of ['codex', 'claude-code', 'antigravity', 'plugin']) {
+    const command = adapter === 'plugin' ? pluginBinding : { adapter };
     for (const communication of [undefined, false, true]) {
       for (const resume of [undefined, false, true]) {
         const plan = select({ ...command, ...(communication === undefined ? {} : { communication }), ...(resume === undefined ? {} : { resume }) });
@@ -84,7 +83,7 @@ test('plans all adapters with independent communication and resume choices', () 
         assert.deepEqual(plan.installedIdentity, { pluginName: 'agent-subagent' });
         assert.equal(Object.hasOwn(plan, 'codex'), adapter === 'codex');
         if (adapter === 'antigravity') assert.equal(plan.entrypoint,
-          path.join(resourceRoot, 'scripts/adapters/antigravity-v6.mjs'));
+          path.join(resourceRoot, 'scripts/adapters/antigravity-v7.mjs'));
       }
     }
   }
@@ -95,8 +94,7 @@ test('plans all adapters with independent communication and resume choices', () 
 test('accepts explicit-only executors without changing their execution selection', () => {
   for (const command of [
     { adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'antigravity' },
-    { adapter: 'custom', command: process.execPath },
-    { adapter: 'custom-managed', commandId: 'fixture/tool' },
+    pluginBinding,
   ]) {
     for (const routingScope of ['auto', 'explicit-only']) {
       const plan = select({ ...command, routingScope }, { model: 'manual' });
@@ -117,9 +115,9 @@ test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () =
     ...['path', '', false, null].map((codexCliSource) => ({ adapter: 'codex', codexCliSource })),
     ...['false', 0, null].map((codexBypassHookTrust) => ({ adapter: 'codex', codexBypassHookTrust })),
     { adapter: 'antigravity', mode: 'bundle' },
-    ...['claude-code', 'antigravity', 'custom'].flatMap((adapter) =>
+    ...['claude-code', 'antigravity', 'plugin'].flatMap((adapter) =>
       ['codexProfile', 'codexCliSource', 'codexBypassHookTrust'].map((key) => ({
-        adapter, ...(adapter === 'custom' ? { command: process.execPath } : {}),
+        adapter, ...(adapter === 'plugin' ? pluginBinding : {}),
         [key]: key === 'codexBypassHookTrust' ? false : key === 'codexCliSource' ? 'auto' : 'review',
       }))),
   ];
@@ -133,63 +131,54 @@ test('rejects invalid controls and duplicate dedicated/raw Codex profiles', () =
 
 // Test Value Gate: installed permissions must survive into the execution plan,
 // independent of communication, without adding controls to unrelated adapters.
-test('normalizes permission modes only for the supported backend branches', () => {
-  for (const adapter of ['codex', 'claude-code', 'antigravity']) {
-    assert.equal(select({ adapter }).permissionMode, 'default');
+test('normalizes permission modes for every adapter', () => {
+  for (const base of [{ adapter: 'codex' }, { adapter: 'claude-code' }, { adapter: 'antigravity' }, pluginBinding]) {
+    assert.equal(select(base).permissionMode, 'default');
     for (const permissionMode of ['default', 'auto', 'full-access']) {
       for (const communication of [false, true]) {
-        const plan = select({ adapter, permissionMode, communication });
+        const plan = select({ ...base, permissionMode, communication });
         assert.equal(plan.permissionMode, permissionMode);
         assert.equal(plan.communication, communication);
         assert.deepEqual(plan.executor.args, []);
       }
     }
     for (const permissionMode of ['skip', '', false, null]) {
-      assert.throws(() => select({ adapter, permissionMode }), { code: 'executorInvalid' });
-    }
-  }
-  for (const command of [{ adapter: 'custom', command: process.execPath }, { adapter: 'custom-managed', commandId: 'fixture/tool' }]) {
-    assert.equal(Object.hasOwn(select(command), 'permissionMode'), false);
-    for (const permissionMode of ['default', 'auto', 'full-access']) {
-      assert.throws(() => select({ ...command, permissionMode }), { code: 'executorInvalid' });
+      assert.throws(() => select({ ...base, permissionMode }), { code: 'executorInvalid' });
     }
   }
 });
 
-// Test Value Gate: managed custom plans use exact IDs without accepting legacy
-// paths or backend-specific controls; the original custom branch remains usable.
-test('managed custom plans enforce command identity and protected environment fields', () => {
-  const managed = { adapter: 'custom-managed', commandId: 'fixture/tool' };
-  assert.equal(select(managed).executor.commandId, managed.commandId);
-  assert.deepEqual(select({ ...managed, args: ['', '中文\nvalue'] }).executor.args, ['', '中文\nvalue']);
-  for (const commandId of ['cmdp_' + 'A'.repeat(16), 'cmdp_short', 'cmdu_4ba70354-0867-4ecb-a927-120c1933f514x', 'other', 'fixture/tool/generic', 'fixture/tool/codex/extra']) {
-    assert.throws(() => select({ ...managed, commandId }), { code: 'executorInvalid' });
+test('plugin plans require a two-part selector and named subcommand, with uniform protected environment fields', () => {
+  assert.equal(select(pluginBinding).executor.plugin, pluginBinding.plugin);
+  assert.deepEqual(select({ ...pluginBinding, args: ['', '中文\nvalue'] }).executor.args, ['', '中文\nvalue']);
+  for (const plugin of ['old-id', 'other', 'Fixture/tool', 'fixture/tool/generic', 'fixture/tool/codex/extra']) {
+    assert.throws(() => select({ ...pluginBinding, plugin }), { code: 'executorInvalid' });
   }
-  assert.equal(select({ ...managed, commandId: 'cmdu_4ba70354-0867-4ecb-a927-120c1933f514' }).executor.commandId, 'cmdu_4ba70354-0867-4ecb-a927-120c1933f514');
-  for (const extra of [{ command: process.execPath }, { entrypoint: '/tmp/entry.mjs' }, { permissionMode: 'default' }, { codexProfile: 'x' }]) {
-    assert.throws(() => select({ ...managed, ...extra }), { code: 'executorInvalid' });
+  for (const extra of [{ subcommand: undefined }, { subcommand: '' }, { subcommand: '--execute' },
+    { command: process.execPath }, { entrypoint: '/tmp/entry.mjs' }, { codexProfile: 'x' }]) {
+    assert.throws(() => select({ ...pluginBinding, ...extra }), { code: 'executorInvalid' });
   }
-  for (const name of ['AW_PLUGIN_FOO', 'AW_NATIVE_TOOL_CONTEXT', 'aw_native_resolver_mode', 'aw_subagent_x', 'Aw_Command_Host', 'aw_agent_skill_eval_process_marker', 'aw_home', 'AW_CODEX_HOME', 'AW_CLAUDE_HOME']) {
-    assert.throws(() => select({ ...managed, env: { [name]: 'x' } }), { code: 'environmentInvalid' });
-    assert.throws(() => select({ ...managed, envFrom: { VALUE: name } }), { code: 'environmentInvalid' });
+  for (const base of [pluginBinding, { adapter: 'codex' }]) {
+    for (const name of ['AW_PLUGIN_FOO', 'AW_NATIVE_TOOL_CONTEXT', 'aw_native_resolver_mode', 'aw_subagent_x',
+      'Aw_Command_Host', 'aw_agent_skill_eval_process_marker', 'aw_home', 'AW_CODEX_HOME', 'AW_CLAUDE_HOME']) {
+      assert.throws(() => select({ ...base, env: { [name]: 'x' } }), { code: 'environmentInvalid' });
+      assert.throws(() => select({ ...base, envFrom: { VALUE: name } }), { code: 'environmentInvalid' });
+    }
+    assert.throws(() => select({ ...base, env: { VALUE: 'x' }, envFrom: { VALUE: 'SOURCE' } }), { code: 'environmentConflict' });
   }
-  assert.throws(() => select({ ...managed, env: { VALUE: 'x' }, envFrom: { VALUE: 'SOURCE' } }), { code: 'environmentConflict' });
-  for (const adapter of ['custom', 'codex']) for (const name of ['AW_NATIVE_TOOL_CONTEXT', 'aw_native_resolver_mode']) {
-    const execution = adapter === 'custom' ? { adapter, command: process.execPath } : { adapter };
-    assert.throws(() => select({ ...execution, env: { [name]: 'x' } }), { code: 'environmentInvalid' });
-    assert.throws(() => select({ ...execution, envFrom: { VALUE: name } }), { code: 'environmentInvalid' });
+  for (const adapter of ['opencode', 'pi', 'grok', 'copilot', 'custom', 'custom-' + 'managed']) {
+    assert.throws(() => select({ adapter }), { code: 'executorInvalid' });
   }
-  assert.equal(select({ adapter: 'custom', command: process.execPath, env: { AW_HOME: '/legacy', AW_COMMAND_VALUE: 'legacy' } }).executor.env.AW_HOME, '/legacy');
+  assert.throws(() => select({ adapter: 'codex', options: { inspectMode: 'static' } }), { code: 'executorInvalid' });
+  assert.throws(() => select({ ...pluginBinding, options: { inspectMode: null } }), { code: 'executorInvalid' });
 });
 
 // Test Value Gate: the worker must invoke the same AW CLI with fixed argv,
-// preserve executor args only in v6 JSON, and keep protected host data off wire.
+// preserve executor args only in v7 JSON, and keep protected host data off wire.
 test('managed host validation fixes nested AW argv and environment without exposing the descriptor', async (t) => {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-managed-guide-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const commandId = 'cmdu_4ba70354-0867-4ecb-a927-120c1933f514';
-  const descriptor = { id: commandId, owner: { kind: 'user' }, resourceRoot: directory,
-    availability: 'ready', launch: { runner: 'node', entry: 'adapter.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' } };
+  const descriptor = adapterDescriptor(directory);
   const cliEntry = path.join(directory, 'aw cli 中文.mjs');
   await fs.writeFile(cliEntry, `process.stdout.write(JSON.stringify(${JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [descriptor] }, diagnostics: [], nextActions: [] })}));`);
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: directory };
@@ -201,17 +190,17 @@ test('managed host validation fixes nested AW argv and environment without expos
   // X_OK checks execution permissions on POSIX; Windows treats it as F_OK.
   if (process.platform !== 'win32') await assert.rejects(validateCommandHost({ ...environment, AW_COMMAND_HOST: JSON.stringify({ ...host, nodeExecutable: cliEntry }) }), { code: 'managedCommandHostInvalid' });
   const args = ['', '中文\nargument', '--option'];
-  const plan = select({ adapter: 'custom-managed', commandId, args, env: { KEEP: 'executor' }, envFrom: { EMPTY: 'SOURCE' } });
+  const plan = select({ ...pluginBinding, args, env: { KEEP: 'executor' }, envFrom: { EMPTY: 'SOURCE' } });
   const prepared = await prepareRun(plan, { prompt: ' task\n', workspace: directory, instructionsFile: '' }, { environment });
-  assert.deepEqual(prepared.executable, { command: process.execPath, args: [cliEntry, 'command', 'run', commandId, '--'] });
+  assert.deepEqual(prepared.executable, { command: process.execPath, args: [cliEntry, 'command', 'run', pluginBinding.plugin, '--no-fallback', '--contract', contractId, '--revision', revision, '--', 'execute'] });
   assert.deepEqual(prepared.request.args, args); assert.equal(prepared.request.prompt, ' task\n');
   assert.equal(prepared.environment.KEEP, 'executor'); assert.equal(prepared.environment.EMPTY, '');
   assert.equal(prepared.environment.AW_HOME, directory); assert.deepEqual(JSON.parse(prepared.environment.AW_COMMAND_HOST), host);
   assert.equal(prepared.environment.AW_NATIVE_TOOL_CONTEXT, 'resolved-native-context');
   assert.equal(prepared.environment.AW_COMMAND_OLD, undefined); assert.equal(prepared.environment.AW_PLUGIN_CONTEXT, undefined);
   assert.equal(JSON.stringify(prepared.request).includes('AW_COMMAND_HOST'), false); assert.equal(JSON.stringify(prepared.request).includes(cliEntry), false);
-  await assert.rejects(prepareRun(select({ adapter: 'custom-managed', commandId, envFrom: { EMPTY: 'MISSING' } }), { prompt: 'task', workspace: directory }, { environment }), { code: 'environmentSourceMissing' });
-  await assert.rejects(prepareRun(select({ adapter: 'custom-managed', commandId, subcommand: 'execute' }), { prompt: 'task', workspace: directory }, { environment }), { code: 'executorInvalid' });
+  await assert.rejects(prepareRun(select({ ...pluginBinding, envFrom: { EMPTY: 'MISSING' } }), { prompt: 'task', instructionsFile: '', workspace: directory }, { environment }), { code: 'environmentSourceMissing' });
+  await assert.rejects(prepareRun(select({ ...pluginBinding, subcommand: 'missing' }), { prompt: 'task', instructionsFile: '', workspace: directory }, { environment }), { code: 'managedCommandUnavailable' });
   const task = '\ufeff  task\n\n'; await fs.writeFile(path.join(directory, 'prompt.txt'), task);
   const otherWorkspace = path.join(directory, 'workspace'); await fs.mkdir(otherWorkspace);
   const input = await prepareRun(plan, { promptFile: 'prompt.txt', workspace: otherWorkspace, instructionsFile: '' }, { environment, callerCwd: directory });
@@ -219,50 +208,32 @@ test('managed host validation fixes nested AW argv and environment without expos
 });
 
 // The Guide chooses the route from the public show response before invoking AW.
-test('plugin adapter validates platform context, requires its configured route, and preserves the selector', async (t) => {
-  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-guide-fallback-'));
+test('plugin execution requires the installed owner, revision, platformless route and exact contract', async (t) => {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-guide-binding-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const commandId = 'fixture/adapter';
-  const launch = { runner: 'node', entry: 'adapter.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' };
-  const descriptor = { selector: commandId, owner: { kind: 'plugin', producer: { sourceId: 'fixture', pluginName: 'adapter', sourceIdentity: 'sha256:' + 'a'.repeat(64) } },
-    resourceRoot: directory, availability: 'ready', pluginVersion: '1.0.0', sourceContentDigest: 'sha256:' + 'b'.repeat(64),
-    requiresPlatformContext: false, runtimeConfigPlatforms: [],
-    routes: { subcommands: [{ name: 'execute', ...launch }] } };
   const cliEntry = path.join(directory, 'aw.mjs');
-  const save = () => fs.writeFile(cliEntry, `
-if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(['command', 'show', commandId, '--json']))}) process.exit(2);
-console.log(JSON.stringify(${JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [descriptor] } })}));
-`);
-  await save();
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: directory };
   const options = { environment: { AW_HOME: directory, AW_COMMAND_HOST: JSON.stringify(host) } };
-  const request = { prompt: 'task', workspace: directory };
-  const config = { adapter: 'custom-managed', commandId };
-  await assert.rejects(prepareRun(select(config), request, options), (e) => e.code === 'executorInvalid' && e.message.includes('execute'));
-  const named = await prepareRun(select({ ...config, subcommand: 'execute' }), request, options);
-  assert.deepEqual(named.executable.args, [cliEntry, 'command', 'run', commandId, '--no-fallback', '--', 'execute']);
-  descriptor.routes.fallback = launch; await save();
-  const fallback = await prepareRun(select(config), request, options);
-  assert.deepEqual(fallback.executable.args, [cliEntry, 'command', 'run', commandId, '--']);
-  assert.deepEqual(fallback.managedLaunch.route, { kind: 'fallback' });
-
-  const platformSelector = `${commandId}/grok`;
-  const scoped = { ...config, commandId: platformSelector, subcommand: 'execute' };
-  await assert.rejects(prepareRun(select(scoped), request, options), { code: 'executorInvalid' });
-
-  descriptor.requiresPlatformContext = true;
-  descriptor.runtimeConfigPlatforms = ['grok'];
-  await save();
-  const platform = await prepareRun(select(scoped), request, options);
-  assert.equal(platform.managedLaunch.id, platformSelector);
-  assert.deepEqual(platform.executable.args, [cliEntry, 'command', 'run', platformSelector, '--no-fallback', '--', 'execute']);
-  await assert.rejects(prepareRun(select(config), request, options), { code: 'executorInvalid' });
-  await assert.rejects(prepareRun(select({ ...scoped, commandId: `${commandId}/cursor` }), request, options), { code: 'executorInvalid' });
-
-  for (const requiresPlatformContext of [null, 'true']) {
-    descriptor.requiresPlatformContext = requiresPlatformContext;
-    await save();
-    await assert.rejects(prepareRun(select(scoped), request, options), { code: 'managedCommandUnavailable' });
+  const request = { prompt: 'task', instructionsFile: '', workspace: directory };
+  const plan = select({ ...pluginBinding, permissionMode: 'auto', options: { inspectMode: 'static' } });
+  const valid = adapterDescriptor(directory);
+  const save = (descriptor) => fs.writeFile(cliEntry, `
+if (JSON.stringify(process.argv.slice(2)) !== ${JSON.stringify(JSON.stringify(['command', 'show', pluginBinding.plugin, '--json']))}) process.exit(2);
+console.log(JSON.stringify(${JSON.stringify({ schemaVersion: 2, command: 'command.show', status: 'success', data: { commands: [descriptor] } })}));
+`);
+  await save(valid);
+  const prepared = await prepareRun(plan, request, options);
+  assert.equal(prepared.managedLaunch.revision, revision);
+  assert.equal(prepared.managedLaunch.packageId, valid.packageId);
+  assert.deepEqual(prepared.managedLaunch.launch.contracts, [{ id: contractId }]);
+  assert.equal(prepared.request.permissionMode, 'auto');
+  assert.deepEqual(prepared.request.options, { inspectMode: 'static' });
+  for (const extra of [{ availability: 'unavailable' }, { revision: '' }, { requiresPlatformContext: true },
+    { requiresPlatformContext: null }, { owner: { ...valid.owner, producer: { ...valid.owner.producer, sourceId: 'other' } } },
+    { routes: { subcommands: [], fallback: valid.routes.subcommands[0] } },
+    { routes: { subcommands: [{ ...valid.routes.subcommands[0], contracts: [] }] } }]) {
+    await save({ ...valid, ...extra });
+    await assert.rejects(prepareRun(plan, request, options), { code: 'managedCommandUnavailable' });
   }
 });
 

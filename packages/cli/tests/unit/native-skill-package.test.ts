@@ -52,7 +52,7 @@ async function fixture() {
     schemaVersion: 4, name: 'native-skills', version: '1.0.0', description: 'Native package fixture',
     platforms,
     marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
-    requires: { aw: { capabilities: ['aw.managed-commands.v2', 'aw.installed-runtime-config.v2'] } },
+    requires: { aw: { capabilities: ['aw.managed-commands.v3', 'aw.installed-runtime-config.v2'] } },
     config: { schemaVersion: 5, fields: { mode: { type: 'string', default: 'common' } }, platforms: {
       codex: { fields: { mode: { type: 'string', default: 'codex-default' } } },
       claude: { fields: { mode: { type: 'string', default: 'claude-default' } } },

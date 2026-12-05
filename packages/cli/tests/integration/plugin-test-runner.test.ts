@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { nativeToolFixture } from '../helpers/native-tools.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
+import { bundlePlugins } from '../../scripts/bundle-plugins.js';
 import { runPluginScriptTests } from '../../scripts/test-plugin-scripts.js';
 import * as pluginTestRunner from '../../scripts/test-plugin-scripts.js';
 import { pluginTestContextGuardUrl } from '../../scripts/plugin-test-context-guard.mjs';
@@ -194,6 +195,53 @@ afterEach(async () => {
 });
 
 describe('plugin script test runner', () => {
+  it('runs a standalone command plugin once with its bundled command source and no platform', async () => {
+    const repoRoot = await makeTempRepo();
+    const manifest = await readManifest(repoRoot);
+    for (const key of ['platforms', 'skills', 'mcpServers', 'extensions', 'buildConfig']) delete manifest[key];
+    await Promise.all(['skills', 'agents', 'hooks', '.mcp.json', '.app.json'].map((entry) => fs.remove(path.join(pluginRoot(repoRoot), entry))));
+    manifest.kind = 'command';
+    manifest.command = { sourceDir: './commands', mode: 'static', routes: {
+      subcommands: [{ name: 'hello', runner: 'node', entry: 'hello.mjs', contracts: [{ id: 'fixture.greeting.v1' }] }],
+    } };
+    manifest.scripts = { tests: { node: ['./scripts/standalone.test.mjs'] } };
+    await writeManifest(repoRoot, manifest);
+    await fs.outputFile(path.join(pluginRoot(repoRoot), 'commands/hello.mjs'), 'export default "hello";');
+    await writeNodeTestFile(repoRoot, 'standalone.test.mjs', [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import fs from "node:fs";',
+      'import hello from "../commands/hello.mjs";',
+      'test("standalone bundle", () => {',
+      '  assert.equal(hello, "hello");',
+      '  const manifest = JSON.parse(fs.readFileSync(new URL("../.agents-plugin/plugin.json", import.meta.url)));',
+      '  assert.equal(manifest.kind, "command");',
+      '  assert.equal(Object.hasOwn(manifest.command, "platforms"), false);',
+      '  assert.deepEqual(manifest.command.routes.subcommands[0].contracts, [{id: "fixture.greeting.v1"}]);',
+      '  assert.ok(manifest.requires.aw.capabilities.includes("aw.command-plugin.v1"));',
+      '  for (const directory of ["codex", "claude", ".codex-plugin", ".claude-plugin"]) {',
+      '    assert.equal(fs.existsSync(new URL("../" + directory, import.meta.url)), false);',
+      '  }',
+      '  console.log("standalone-command-test-ran");',
+      '});',
+    ].join('\n'));
+    const output = captureOutput();
+    const exitCode = await runPluginScriptTests(['git-commit'], { repoRoot, ...output });
+    expect({ exitCode, stderr: output.readStderr() }).toEqual({ exitCode: 0, stderr: '' });
+    expect(output.readStdout()).toContain('git-commit / target-platform-agnostic: passed (1 test file)');
+    expect(output.readStdout().match(/standalone-command-test-ran/gu)).toHaveLength(1);
+
+    const catalogRoot = path.join(repoRoot, 'command-catalog');
+    await bundlePlugins({ repoRoot, outputRoot: catalogRoot, assertPackageVersions: false, strictRequirements: true });
+    const catalog = await fs.readJson(path.join(catalogRoot, 'catalog-manifest.json'));
+    expect(catalog).toMatchObject({ schemaVersion: 7, entries: [{ name: 'git-commit', kind: 'command', requires: { aw: {
+      capabilities: expect.arrayContaining(['aw.command-plugin.v1', 'aw.managed-commands.v3']),
+    } } }] });
+    for (const marketplace of ['.agents/plugins/marketplace.json', '.claude-plugin/marketplace.json']) {
+      expect(await fs.readJson(path.join(catalogRoot, marketplace))).toMatchObject({ plugins: [] });
+    }
+  });
+
   it('runs a current generic-only plugin through the explicit canonical target', async () => {
     const repoRoot = await makeTempRepo();
     const manifest = await readManifest(repoRoot);
@@ -1433,7 +1481,7 @@ it('stages declared generated readers for tests of a command package', async () 
   const repoRoot = await makeTempRepo();
   await configureTestManifest({ repoRoot, testEntries: ['./scripts/command.test.mjs'] });
   const manifest = await readManifest(repoRoot);
-  manifest.requires = { aw: { capabilities: ['aw.managed-commands.v2', 'aw.native-tools.v3'] } };
+  manifest.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.native-tools.v3'] } };
   manifest.nativeTools = nativeToolFixture().closure;
   manifest.config = { fields: { message: { type: 'string', default: 'hello' } } };
   manifest.command = {
@@ -1474,7 +1522,7 @@ describe('plugin test native preparation', () => {
     await configureTestManifest({ repoRoot, testEntries: ['./scripts/native.test.mjs'] });
     const manifest = await readManifest(repoRoot);
     const fixture = nativeToolFixture({ kind: 'plugin-test', consumer: 'node', policy, protocol });
-    manifest.requires = { aw: { capabilities: ['aw.managed-commands.v2', 'aw.native-tools.v3'] } };
+    manifest.requires = { aw: { capabilities: ['aw.managed-commands.v3', 'aw.native-tools.v3'] } };
     manifest.command = { sourceDir: './command', mode: 'static', platforms: ['claude'],
       routes: { fallback: { runner: 'node', entry: 'entry.mjs' } } };
     // Only the plugin-test consumer's tool should be available to the Node tests.

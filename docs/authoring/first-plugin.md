@@ -193,7 +193,7 @@ AW 允许插件按需声明配置、运行时资源、托管命令与原生工�
 ### 扩展 3：声明托管命令（Managed Commands）
 
 - **适用场景**：插件需要让 Skill、用户或其它程序通过稳定名称运行工具。
-- **机制**：在 Manifest 中用 `command` 声明自包含的源目录、Native 目标和路由，要求能力 `aw.managed-commands.v2`。Skill 可写 `{{aw.command}} export report.csv`，AW 为该插件展开调用前缀。需要宿主审批时可声明 `{ "argsPrefix": ["export"] }` 限定调用前缀。
+- **机制**：在 Manifest 中用 `command` 声明自包含的源目录和路由，要求能力 `aw.managed-commands.v3`。无宿主组件、纯平台无关的独立命令工具可声明 `"kind": "command"`（额外派生 `aw.command-plugin.v1`）；宿主伴生插件可限定 `command.platforms`，在 Skill 中写 `{{aw.command}} export report.csv`，并按需声明 `{ "argsPrefix": ["export"] }` 限定调用前缀。
 - **完整合同**：详细命令声明、权限映射与 Claude Code 沙箱排除见 [托管命令参考合同](../reference/managed-commands.md)。
 
 ### 扩展 4：依赖原生工具（Native Tools）

@@ -1,3 +1,4 @@
+import { listCommandPluginPackages } from '../lifecycle/command-plugins.js';
 import type { Scope } from '../types.js';
 import type { CommandExecutionContextInput } from './runtime.js';
 import { reportCliPhase, withCliPhase, type CommandReporter } from '../output/model.js';
@@ -7,7 +8,7 @@ import { commandResult, type CommandResult } from '../output/public-result.js';
 import { createLifecycleData, emptyLifecycleChanges, type LifecycleData, publicDiagnostic, receiptResult, mergeProducerResults, projectLifecycleNode } from './public-lifecycle-result.js';
 import { projectRootTarget } from '../lifecycle/status-evaluator.js';
 import { deriveRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
-import { addRequirements, intentRemove, intentReceipt } from './intent-command.js';
+import { addRequirements, intentRemove, intentReceipt, selectsCatalogPluginKind } from './intent-command.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { normalizeAgents, observePreferences } from '../intent/deployment-preferences.js';
 import { resolveWorkContext } from '../intent/work-context.js';
@@ -58,11 +59,15 @@ interface SourceFailure { sourceId: string; code: string }
 
 /** Temporary candidates are read and disposed without publishing store entries or Active. */
 async function withPreparedSources<T>(options: RecoveryOptions, plugins: string[], refresh: boolean, fetchMissing: boolean, runtime: RebuildCommandRuntime & { reporter: CommandReporter },
-  action: (catalog: CatalogOperationContext, candidates: Candidate[], failures: SourceFailure[], catalogReadScope: CatalogPreparationReadScope) => Promise<T>): Promise<T> {
+  action: (catalog: CatalogOperationContext, candidates: Candidate[], failures: SourceFailure[], catalogReadScope: CatalogPreparationReadScope) => Promise<T>,
+  projectIntentRoots: readonly string[] = []): Promise<T> {
   const config = await readCatalogSourcesConfigSnapshot(options.env);
   const state = await readCatalogGenerationState(options.env);
   const catalogReadScope = new CatalogPreparationReadScope({ ...options, mutationToken: runtime.awHomeMutationToken });
   const catalog = await catalogReadScope.resolve({ configSnapshot: config });
+  if (projectIntentRoots.length && selectsCatalogPluginKind(catalog, projectIntentRoots, 'command')) {
+    throw new Error('commandPluginUserScopeOnly');
+  }
   const selected = new Set<string>();
   for (const plugin of plugins) {
     const parsed = parsePluginId(plugin);
@@ -125,7 +130,6 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   const argumentsTargets = options.targets ?? options.target;
   if (options.only === 'requirements' && (argumentsTargets !== undefined || options.scriptTimeout !== undefined || options.scriptTimeoutMs !== undefined)) return invalid('Requirements-only does not accept target or script timeout options.');
   if (command === 'remove' && options.only !== 'outputs' && argumentsTargets !== undefined) return invalid('Use --only outputs to select removal targets.', 'target');
-  if (options.only === 'outputs' && !argumentsTargets?.length) return invalid('Outputs-only requires at least one explicit target.', 'target');
   let selected: string[] | undefined;
   try { if (argumentsTargets) { selected = normalizeAgents(argumentsTargets); if (!selected.length) return invalid('Specify at least one target.', 'target'); } for (const plugin of plugins) parsePluginId(plugin); }
   catch { return invalid('Invalid plugin selector or target.'); }
@@ -134,6 +138,22 @@ export async function runPublicLifecycle(command: 'install' | 'remove' | 'sync',
   catch { return invalid('Script timeout must be between 1000 and 1800000 milliseconds.', 'scriptTimeout'); }
   const context = createCommandExecutionContext({ ...input, env: options.env ?? input.env, interactive: false });
   const env = context.env;
+  if (options.scope === 'project') {
+    try {
+      const catalog = await new CatalogPreparationReadScope({ env }).resolve({});
+      let commandPlugin = selectsCatalogPluginKind(catalog, plugins, 'command')
+        || command === 'remove' && (await listCommandPluginPackages(env)).some((view) => view.pluginKind === 'command'
+          && plugins.some((id) => id === view.selector || id === view.owner.producer.pluginName));
+      if (!commandPlugin && command === 'install' && catalog.catalog.sources.some(({ resolution }) => !resolution)) {
+        const recovery = { cwd: options.cwd, cliVersion: options.cliVersion, env, signal: context.signal };
+        commandPlugin = await withPreparedSources(recovery, plugins, false, true, context,
+          async (candidate) => selectsCatalogPluginKind(candidate, plugins, 'command'));
+      }
+      if (commandPlugin) {
+        return commandResult(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic('commandPluginUserScopeOnly')] });
+      }
+    } catch { /* Report concrete source and workspace failures through normal preparation. */ }
+  }
   let work: Awaited<ReturnType<typeof resolveWorkContext>>;
   try { work = await resolveWorkContext({ cwd: options.cwd, scope: options.scope as Scope | undefined, context: options.context as Scope | undefined }); }
   catch (error) { return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic(codeOf(error))] }); }
@@ -173,7 +193,7 @@ async function executePublicLifecycle(
   const location = { cwd: work.projectRoot ?? options.cwd, scope: scope ?? work.context, env, signal: context.signal, onContention, token };
   const preferences = await observePreferences(location);
   if (!options.only && preferences.state !== 'valid' && preferences.state !== 'absent') return commandResult<LifecycleData>(id, {}, { status: 'blocked', diagnostics: [publicDiagnostic('deploymentPreferencesInvalid')] });
-  const targets = options.only === 'requirements' ? [] : options.only === 'outputs' ? selected! : (preferences.state === 'valid' ? preferences.value.targets.filter((target) => !selected || selected.includes(target)) : []);
+  const targets = options.only === 'requirements' ? [] : options.only === 'outputs' ? selected ?? [] : (preferences.state === 'valid' ? preferences.value.targets.filter((target) => !selected || selected.includes(target)) : []);
   const observation = await observeIntent(location);
   const data = createLifecycleData({ plugins: [...plugins], scope: scope ?? null, context: work.context, targets,
     targetOrigin: selected ? 'argument' : targets.length ? 'preference' : 'none',
@@ -268,7 +288,6 @@ async function executePublicLifecycle(
       return receiptResult(id, data, await intentRemove({ ...location, selectors: plugins }));
     }
     if (options.only !== 'outputs' && options.only !== 'requirements' && preferences.state !== 'valid' && preferences.state !== 'absent') return blocked('deploymentPreferencesInvalid');
-    if (command === 'install' && !options.only && !targets.length) return blocked('noTargetsEnabled');
     const applyPlan = async (plan: RecoveryPlan, sourceActivation?: SourceActivationNode): Promise<CommandResult<LifecycleData>> => {
       if (!confirm({ plans: [plan], sourceActivation, sourceActivationComplete: true })) {
         const result = confirmationRequired(plan.receipt);
@@ -294,7 +313,82 @@ async function executePublicLifecycle(
         return blocked(codeOf(error));
       }
     };
-    if (options.only === 'outputs') return await applyPlan(await preparePlan('cleanup', plugins, { ...recovery, targets }, runtime));
+    if (options.only === 'outputs') {
+      const catalog = await new CatalogPreparationReadScope(recovery).resolve({}).catch(() => undefined);
+      const installed = await listCommandPluginPackages(env);
+      const matchesInstalledCommand = (selector: string): boolean => {
+        const parsed = parsePluginId(selector);
+        const matches = installed.filter((view) => view.pluginKind === 'command'
+          && (parsed.sourceId ? view.selector === selector : parsePluginId(view.selector).pluginName === parsed.pluginName));
+        return parsed.sourceId ? matches.length > 0 : matches.length === 1;
+      };
+      const commandIds = plugins.filter((selector) => (catalog ? selectsCatalogPluginKind(catalog, [selector], 'command') : false)
+        || matchesInstalledCommand(selector));
+      const hostIds = plugins.filter((selector) => !commandIds.includes(selector));
+      if (hostIds.length && !targets.length) {
+        return lifecycleArgumentError(id, 'invalidOptionValue', 'Outputs-only requires at least one explicit target for host plugins.', 'target');
+      }
+      if (commandIds.length && location.scope === 'project') return blocked('commandPluginUserScopeOnly');
+      if (!commandIds.length) {
+        return await applyPlan(await preparePlan('cleanup', hostIds, { ...recovery, targets }, runtime));
+      }
+      if (!hostIds.length) {
+        return await applyPlan(await preparePlan('uninstall', commandIds, { ...recovery, targets, commandOutputsOnly: true }, runtime));
+      }
+      const plans: RecoveryPlan[] = [];
+      let result: CommandResult<LifecycleData> = commandResult(id, data);
+      const appendOutputsReceipt = (receipt: RecoveryReceipt) => {
+        const { nodeResults, rootResults, remainingTargets } = data;
+        const previousProducers = { commandResults: data.commandResults, nativeToolChanges: data.nativeToolChanges };
+        const previousDiagnostics = result.diagnostics;
+        const previousActions = result.nextActions;
+        result = receiptResult(id, data, receipt);
+        mergeProducerResults(previousProducers, data);
+        data.nodeResults = [...nodeResults, ...data.nodeResults];
+        data.rootResults = [...rootResults, ...data.rootResults];
+        data.remainingTargets = [...remainingTargets, ...data.remainingTargets];
+        data.request.plugins = plugins;
+        result.diagnostics.unshift(...previousDiagnostics);
+        result.nextActions = [...new Map([...previousActions, ...result.nextActions].map((entry) => [JSON.stringify(entry), entry])).values()];
+      };
+      try {
+        plans.push(
+          await preparePlan('uninstall', commandIds, { ...recovery, targets, commandOutputsOnly: true }, runtime),
+          await preparePlan('cleanup', hostIds, { ...recovery, targets }, runtime),
+        );
+        const invalidPlan = plans.find((plan) => plan.blockExecution || plan.receipt.targetResults.some((target) => target.blockers.length > 0));
+        const authorized = confirm({ plans });
+        if (invalidPlan || !authorized) {
+          for (const plan of plans) appendOutputsReceipt(plan.receipt);
+          result.status = 'blocked';
+          if (!invalidPlan) result.diagnostics.push(publicDiagnostic('confirmationRequired'));
+          return result;
+        }
+        return await withAwHomeMutationLock({ env, token, signal: context.signal, onContention, action: async (lockToken) => {
+          const receipts: RecoveryReceipt[] = [];
+          for (let index = 0; index < plans.length; index++) {
+            const plan = plans[index]!;
+            try {
+              const receipt = await executeRecovery(plan, { yes: options.yes, runtime: { ...runtime, awHomeMutationToken: lockToken } });
+              reportFinishedTargets(receipt);
+              receipts.push(receipt);
+              appendOutputsReceipt(receipt);
+            } catch (error) {
+              for (const remaining of plans.slice(index)) appendOutputsReceipt(remaining.receipt);
+              data.changes.outputs = 'unknown';
+              result.status = 'partial';
+              result.diagnostics.push(publicDiagnostic(codeOf(error)));
+              return result;
+            }
+          }
+          data.request.plugins = plugins;
+          if (receipts.some((receipt) => !receipt.ok)) result.status = Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
+          return result;
+        } });
+      } finally {
+        await Promise.all(plans.map((plan) => plan.context.dispose()));
+      }
+    }
     if (command === 'remove') {
       const catalogReadScope = new CatalogPreparationReadScope(recovery);
       const catalog = await catalogReadScope.resolve({});
@@ -303,7 +397,10 @@ async function executePublicLifecycle(
         const snapshot = await readJointDemand({ ...recovery, catalogOperationContext: catalog, catalogReadScope });
         const original = location.scope === 'project' ? snapshot.project! : snapshot.user;
         const demand = deriveJointDemand(snapshot);
-        selectable = [...new Set([...(original.roots ?? []).map((root) => root.pluginId),
+        const commandIds = location.scope === 'user'
+          ? [...demand.graph.providers.values()].filter((node) => node.kind === 'command').map(({ pluginId }) => pluginId) : [];
+        const packages = location.scope === 'user' ? await listCommandPluginPackages(env) : [];
+        selectable = [...new Set([...commandIds, ...packages.filter((view) => view.pluginKind === 'command').map(({ selector }) => selector), ...(original.roots ?? []).map((root) => root.pluginId),
           ...demand.placements.filter((placement) => placement.scope === location.scope).map((placement) => placement.pluginId)])];
       }
       const exact: string[] = [];
@@ -342,7 +439,7 @@ async function executePublicLifecycle(
       };
       try {
         if (active.length) plans.push(await preparePlan('uninstall', active, { ...recovery, retiringCatalogRoots: retired }, { ...runtime, catalogReadScope }));
-        for (const selector of retired) plans.push(await withCliPhase(context.reporter, 'prepare-recovery', () => prepareRetire({ ...location, selector, signal: context.signal, cliVersion: options.cliVersion, yes: options.yes, deleteConfig: options.deleteConfig, preservePreferences: true }, runtime,
+        for (const selector of retired) plans.push(await withCliPhase(context.reporter, 'prepare-recovery', () => prepareRetire({ ...location, selector, signal: context.signal, cliVersion: options.cliVersion, yes: options.yes, deleteConfig: options.deleteConfig, force: options.force, preservePreferences: true }, runtime,
           { catalogReadScope, catalogOperationContext: catalog }), { failed: (plan) => plan.receipt.blockers.length > 0 }));
         const invalidPlan = plans.find((plan) => 'blockExecution' in plan
           ? plan.blockExecution || plan.receipt.targetResults.some((target) => target.blockers.length > 0)
@@ -395,9 +492,13 @@ async function executePublicLifecycle(
       } finally { await Promise.all(plans.map((plan) => plan.context.dispose())); }
     }
     let selectedPlugins = plugins;
+    let projectIntentRoots: string[] = location.scope === 'project' && observation.state === 'valid'
+      ? observation.value.roots.map((root) => root.pluginId) : [];
     if (command === 'sync' && !plugins.length) {
       const intents = await Promise.all(work.scopes.map((scope) => observeIntent({ ...location, scope })));
       selectedPlugins = [...new Set(intents.flatMap((intent) => intent.state === 'valid' ? intent.value.roots.map((root) => root.pluginId) : []))];
+      const projectIntent = intents[work.scopes.indexOf('project')];
+      if (projectIntent?.state === 'valid') projectIntentRoots = projectIntent.value.roots.map((root) => root.pluginId);
     }
     return await withPreparedSources(recovery, selectedPlugins, command === 'sync' && options.refresh === true, command === 'install', runtime, async (catalog, candidates, failures, catalogReadScope) => {
       const belongsToFailedSource = (selector: string) => {
@@ -440,6 +541,8 @@ async function executePublicLifecycle(
         result.status = validResults || Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
         return result;
       };
+      if (scope === 'project' && selectsCatalogPluginKind(catalog, healthySelectors(), 'command')) return blocked('commandPluginUserScopeOnly');
+      if (command === 'install' && !options.only && !targets.length && selectsCatalogPluginKind(catalog, healthySelectors(), 'host')) return blocked('noTargetsEnabled');
       const preparedOptions = { ...recovery, catalogOperationContext: catalog };
       const sourceStageOnly = command === 'sync' && options.refresh === true && candidates.length > 0;
       const sourceActivation = candidates.length ? planSourceActivation(candidates.map((candidate) => ({
@@ -502,6 +605,10 @@ async function executePublicLifecycle(
         if (!healthySelectors().length) return withSourceFailures(commandResult(id, data));
         return withSourceFailures(await applyPlan(await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), recovery, { ...runtime, catalogReadScope: new CatalogPreparationReadScope(recovery) }), sourceActivation));
       } finally { await preview?.context.dispose(); }
-    });
-  } catch (error) { return blocked(codeOf(error)); }
+    }, projectIntentRoots);
+  } catch (error) {
+    const code = codeOf(error);
+    return blocked(command === 'install' && !options.only && !targets.length && code === 'sourceMissing'
+      ? 'noTargetsEnabled' : code);
+  }
 }

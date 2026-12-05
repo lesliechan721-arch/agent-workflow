@@ -13,6 +13,7 @@ import {
 import {
   deriveAwCapabilitiesFromManifest,
   createAwPluginRequirementsReceipt,
+  createBundleSourceManifest,
   createMarketplaceManifestEntry,
   createPlatformManifestBase,
   normalizeAwCapabilities,
@@ -40,6 +41,7 @@ async function writeCatalogPluginFixture(
   const manifestPath = path.join(pluginRoot, '.agents-plugin', 'plugin.json');
   const manifest: PluginMeta['manifest'] = {
     schemaVersion: 4,
+    kind: 'host',
     name: pluginName,
     version: '1.0.0',
     description: `${pluginName} plugin`,
@@ -75,7 +77,7 @@ async function writeCatalogPluginFixture(
     return projected;
   };
   await Promise.all([
-    fs.outputJson(manifestPath, manifest, { spaces: 2 }),
+    fs.outputJson(manifestPath, manifest.kind === 'command' ? createBundleSourceManifest(pluginMeta) : manifest, { spaces: 2 }),
     ...[...nativePlatforms].map((platform) => fs.outputJson(
       path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json'),
       platformManifest(platform),

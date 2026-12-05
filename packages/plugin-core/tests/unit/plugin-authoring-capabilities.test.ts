@@ -56,8 +56,9 @@ describe('plugin authoring capability structure registry', () => {
     expect(getPluginAuthoringAcceptedValues('artifacts', 'artifacts.scopes'))
       .toEqual(schema.$defs.artifacts.properties.scopes.items.enum)
     expect(getPluginAuthoringAcceptedValues('manifest', 'schemaVersion')).toEqual([schema.properties.schemaVersion.const])
-
-
+    expect(getPluginAuthoringAcceptedValues('manifest', 'kind')).toEqual(schema.properties.kind.enum)
+    expect(getPluginAuthoringAcceptedValues('managed-commands', 'command.runtimeConfig.scope'))
+      .toEqual(schema.$defs.commandRuntimeConfig.properties.scope.enum)
   })
 
   it('publishes preApply timeout and hook values from their Core contracts', () => {

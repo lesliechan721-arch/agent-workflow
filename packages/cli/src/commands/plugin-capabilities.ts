@@ -74,7 +74,7 @@ const adapterFacts: Readonly<Partial<Record<
   extensions: {
     'extensions.permissions[].agentOverrides.claude.sandbox.excludedCommands': {
       profiles: 'CLAUDE',
-      requires: 'aw.managed-commands.v2 and aw.claude.sandbox-exclusions.v1. Structured argsPrefix entries apply independently of allow.',
+      requires: 'aw.managed-commands.v3 and aw.claude.sandbox-exclusions.v1. Structured argsPrefix entries apply independently of allow.',
       conflicts: 'Plain strings, Codex overrides, and widening to all aw commands.',
       provenance: ['CLI managed command reference resolver and Claude permission writer'],
     },
@@ -175,8 +175,12 @@ const adapterFacts: Readonly<Partial<Record<
     },
   },
   'managed-commands': {
+    'kind': {
+      requires: 'aw.command-plugin.v1 for standalone command plugins with a command declaration.',
+      conflicts: 'Host platform declarations, deployment components, and platform-scoped configuration.',
+    },
     command: {
-      requires: 'aw.managed-commands.v2. AW publishes one shared package per source-qualified plugin.',
+      requires: 'aw.managed-commands.v3. AW publishes one shared package per source-qualified plugin.',
       provenance: ['CLI managed command materialization and resolver'],
     },
     'command.sourceDir': {
@@ -187,8 +191,11 @@ const adapterFacts: Readonly<Partial<Record<
       requires: 'A subset of the plugin’s native platforms. Omission includes all native platforms supported by the plugin.',
       conflicts: 'generic and platforms the plugin does not support.',
     },
+    'command.runtimeConfig.scope': {
+      requires: 'Standalone command plugins use common. Host commands use platform by default and can opt into common.',
+    },
     'command.runtimeConfig.keys': {
-      requires: 'Non-sensitive fields and validation dependencies available on every command platform.',
+      requires: 'Non-sensitive fields and validation dependencies available in the configured scope.',
       provenance: ['CLI managed command snapshot publication'],
     },
     'Skill Markdown placeholder': {

@@ -221,7 +221,7 @@ describe('TuiController session retirement', () => {
         intentChanges: [], changes: [], warnings: [],
         evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: [] },
         actions: [{ kind: 'syncManagedCommandPackage', pluginId: 'official/demo', scope: 'user',
-          producer, record: { schemaVersion: 2, producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'f'.repeat(64)}`,
+          producer, record: { schemaVersion: 3, pluginKind: 'host', producer, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'f'.repeat(64)}`,
             runtimeConfigPlatforms: ['claude'], routes: { subcommands: [{ name: 'subagent', ...launch }] } },
           expectedPackage: null, contentDigest: 'sha256:prepared',
           routeReview: { routeChanges: [{ argv, before: { ...launch, route: 'fallback', entry: 'main.mjs' }, after: { ...launch, route: 'subcommand' } }],

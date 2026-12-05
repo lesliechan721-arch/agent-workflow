@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
-import { fixture, supported, testTimeoutMs, readCapturedSoFar, waitForCaptured } from './fixtures/adapter-v6.mjs';
+import { fixture, supported, testTimeoutMs, readCapturedSoFar, waitForCaptured } from './fixtures/adapter-v7.mjs';
 
 // Test Value Gate: capture observation must wait for backend input despite file
 // creation or partial-write races, while real I/O and complete JSONL errors fail.

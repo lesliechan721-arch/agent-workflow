@@ -922,6 +922,7 @@ export interface TuiControllerDependencies {
   loadStatus: (signal: AbortSignal) => Promise<TuiStatusLoadResult>;
   loadScopedStatus?: (scope: Scope, signal: AbortSignal) => Promise<ScopedInventoryLoadResult>;
   prepareScopedTask?: (request: {
+    commandOutputsOnly?: boolean;
     scope: Scope;
     kind: 'recovery'; command?: RecoveryCommand; selectors: string[];
     allowDependencySelectors?: boolean;
@@ -2251,6 +2252,7 @@ export class TuiController {
         return owned ? [extra.pluginId] : [];
       }));
     this.#viewModel = buildTuiViewModel({
+      commandPlugins: this.#status.scopedRecovery?.user?.commandPlugins,
       status: this.#status.payload,
       pluginSummaries: this.#status.pluginSummaries,
       targetRevisions: this.#status.targetRevisions,

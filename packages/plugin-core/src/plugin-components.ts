@@ -572,7 +572,7 @@ export function resolveInvocationPolicy(manifest: NormalizedPluginManifest, plat
   let invocationSelector: string | undefined;
   if (packageSelector !== undefined && platform !== 'generic' && command?.platforms.includes(platform)) {
     normalizeCommandSelector(packageSelector);
-    invocationSelector = command.runtimeConfig ? `${packageSelector}/${platform}` : packageSelector;
+    invocationSelector = command.runtimeConfig?.scope === 'platform' ? `${packageSelector}/${platform}` : packageSelector;
   }
   return { platform, ...(invocationSelector === undefined ? {} : { invocationSelector }), permissions: (manifest.extensions?.permissions ?? []).flatMap((permission) => {
     const resolved = applyPlatformOverride(permission, platform);

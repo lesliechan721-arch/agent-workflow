@@ -65,6 +65,7 @@ aw dev catalog validate "$workspace/.aw/catalog" --json
 ### 2.1 Release Metadata 与快照完整性
 
 - Snapshot schema 7 的 release metadata 仅包含 `state` 和 `sourceHead`。
+- 每个插件条目投影 `kind`（`"host"` 或 `"command"`，旧快照缺省按 `"host"` 读取）。`kind: "command"` 独立命令插件仅进入 AW Catalog v7 `entries`，**绝不投影到 Codex/Claude/Copilot 等宿主 marketplace 文件**。
 - 生成的 snapshot、manifest、digest 和 marketplace projection 均受摘要保护，严禁手工修改。
 
 ### 2.2 校验层级与 Transport Validation

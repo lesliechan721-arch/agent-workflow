@@ -102,6 +102,7 @@ export interface RecoveryInventoryInput {
 }
 
 export interface ScopedInventoryLoadResult extends RecoveryInventoryInput {
+  commandPlugins?: import('../lifecycle/command-plugins.js').CommandPluginObservation[];
   /** Current observed relations. A refreshed scope replaces its earlier verified edges. */
   dependencyOverviews?: readonly PluginDependencyOverviewViewModel[];
   retirementSourceChecks?: RetirementSourceChecks;

@@ -13,7 +13,7 @@ import type { PlatformName, PluginMeta, RebuildCommand, Scope } from '../../src/
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { readManagedCommandPackageView, resolveManagedCommand } from '../../src/utils/managed-command-store.js';
 import { runManagedCommand } from '../../src/utils/managed-command-runtime.js';
-import { managedCommandProducerIdentity } from '../../src/utils/managed-command-materialization.js';
+import { managedCommandProducerIdentity, prepareManagedCommandPackage } from '../../src/utils/managed-command-materialization.js';
 import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-identity.js';
 import { createDefaultCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
@@ -30,7 +30,7 @@ describe('managed command plugin lifecycle', () => {
   let sourceIdentity: string;
   const baseManifest = {
     schemaVersion: 4, name: 'managed-lifecycle', version: '1.0.0', description: 'Lifecycle fixture.',
-    platforms: ['opencode', 'claude'], requires: { aw: { capabilities: ['aw.managed-commands.v2'] } },
+    platforms: ['opencode', 'claude'], requires: { aw: { capabilities: ['aw.managed-commands.v3'] } },
     marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
     scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } },
   };
@@ -202,6 +202,28 @@ describe('managed command plugin lifecycle', () => {
     await expect(integration.driver.applyManagedCommands!(target)).rejects.toMatchObject({ code: 'operationReviewStale' });
     expect((await readManagedCommandPackageView(id, isolated.env)).resourceRoot).toBe(resourceRoot);
     await expect(fs.readFile(resource, 'utf8')).resolves.toContain('external change after planning');
+  });
+
+  it('keeps the existing companion revision when a standalone package claims its identity', async () => {
+    const host = await fixture();
+    await execute(host, 'install');
+    const id = getCommandPackageId(managedCommandProducerIdentity({ plugin: host }));
+    const before = await readManagedCommandPackageView(id, isolated.env);
+    pluginRoot = path.join(isolated.layout.fixtureCwd, 'standalone-plugin');
+    await fs.outputFile(path.join(pluginRoot, 'tools/tool.mjs'), tool);
+    await fs.outputJson(path.join(pluginRoot, '.agents-plugin/plugin.json'), {
+      schemaVersion: 4, kind: 'command', name: host.manifest.name, version: '2.0.0', description: 'Standalone command fixture.',
+      marketplace: baseManifest.marketplace,
+      command: { sourceDir: './tools', mode: 'static', routes: {
+        subcommands: [{ name: 'check', runner: 'node', entry: 'tool.mjs' }],
+      } },
+    });
+    const plugin = await readFixture();
+    await expect(prepareManagedCommandPackage({ plugin, cwd: isolated.layout.fixtureCwd, env: isolated.env,
+      operation: { kind: 'explicit-sync' } })).rejects.toMatchObject({ code: 'pluginKindConflict' });
+    expect(await readManagedCommandPackageView(id, isolated.env)).toMatchObject({
+      pluginKind: 'host', revision: before.revision, subcommands: ['check'],
+    });
   });
 
   it('keeps an identical empty-route command revision on unchanged sync and updates on drift', async () => {

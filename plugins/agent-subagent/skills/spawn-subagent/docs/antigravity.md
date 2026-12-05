@@ -1,6 +1,6 @@
 # Antigravity 适配器
 
-公共要求见 [配置与接入](configuration.md)、[Adapter v6](protocol.md) 和 [运行生命周期](runtime.md)。
+公共要求见 [配置与接入](configuration.md)、[Adapter v7](protocol.md) 和 [运行生命周期](runtime.md)。
 
 > 注：本文件描述外部执行器 `adapter: "antigravity"`（基于无头 `agy` CLI）。Antigravity 宿主的**原生**子代理委派（顶层交互会话优先 `swarm`、受限时回退 `invoke_subagent`）由 `scripts/render-artifacts.mjs` 渲染至 `SKILL.md` 的 Antigravity 原生分支，不经过本外部适配器。
 

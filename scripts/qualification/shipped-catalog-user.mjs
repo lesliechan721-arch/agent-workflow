@@ -127,7 +127,14 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
   for (const entry of entries) {
     const plugin = await readPluginManifest(path.join(catalog, entry.source), { mode: 'bundle' });
     assert.equal(plugin.manifest.name, entry.name);
-    assert.deepEqual([...plugin.manifest.platforms].sort(), [...authors.get(entry.name).manifest.platforms].sort(), entry.name);
+    const authorManifest = authors.get(entry.name).manifest;
+    assert.equal(plugin.manifest.kind ?? 'host', authorManifest.kind ?? 'host', entry.name);
+    if ((plugin.manifest.kind ?? 'host') === 'command') {
+      assert.equal(plugin.manifest.platforms, undefined, entry.name);
+      assert.equal(authorManifest.platforms, undefined, entry.name);
+    } else {
+      assert.deepEqual([...plugin.manifest.platforms].sort(), [...authorManifest.platforms].sort(), entry.name);
+    }
     plugins.push({ ...plugin, sourceId: 'official', pluginId: `official/${entry.name}`, sourceIdentity });
   }
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-shipped-catalog-user-')));
@@ -138,6 +145,19 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
       for (const plugin of plugins) {
         const { manifest } = plugin;
         if (staticOnly && !manifest.skills) continue;
+        if (manifest.kind === 'command') {
+          if (scope === 'user') {
+            assert(manifest.command, `${manifest.name} command plugin is missing command declaration`);
+            pluginInventory[manifest.name] = {
+              kind: 'command',
+              requiredAwCapabilities: manifest.requires.aw.capabilities,
+              dependencies: manifest.dependencies ?? [],
+              producer: 'command',
+              platforms: {},
+            };
+          }
+          continue;
+        }
         const inventory = { requiredAwCapabilities: manifest.requires.aw.capabilities, dependencies: manifest.dependencies ?? [],
           producer: manifest.scripts?.artifacts?.render ? 'renderer' : 'static', platforms: {} };
         pluginInventory[manifest.name] = inventory;

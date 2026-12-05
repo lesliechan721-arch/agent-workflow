@@ -27,30 +27,31 @@ interface WorkloadBudget {
 }
 
 // Node 24 reported these counts on both Linux x64 and macOS.
+// Each status read includes 1 lstat($AW_HOME/commands) to observe standalone command packages.
 const budgets = {
   'status-project': {
-    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(6329, 443, 348, 1158),
+    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(6330, 443, 348, 1158),
   },
   'status-exact-root': {
-    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(4885, 334, 271, 936),
+    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(4886, 334, 271, 936),
   },
   'status-exact-solo': {
     nativeRunnerCalls: 4, nativeListCallsPerScope: 1,
-    fs: fsWork(2421, 168, 159, 540), projectFs: fsWork(423, 38, 19, 171),
+    fs: fsWork(2422, 168, 159, 540), projectFs: fsWork(423, 38, 19, 171),
   },
   'sync-single-noop': {
     // The final receipt observes the full context, including the User scope.
     nativeRunnerCalls: 16, nativeListCallsPerScope: 4,
-    fs: fsWork(17609, 1497, 1074, 3417), projectFs: fsWork(3980, 528, 227, 1159),
+    fs: fsWork(17611, 1497, 1074, 3417), projectFs: fsWork(3980, 528, 227, 1159),
   },
   'sync-single-upgrade': {
-    nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(21106, 1910, 1454, 3703),
+    nativeRunnerCalls: 24, nativeListCallsPerScope: 6, fs: fsWork(21108, 1910, 1454, 3703),
   },
   'config-set-apply': {
-    nativeRunnerCalls: 31, nativeListCallsPerScope: 10, fs: fsWork(22223, 1919, 1572, 4295),
+    nativeRunnerCalls: 31, nativeListCallsPerScope: 10, fs: fsWork(22227, 1919, 1572, 4295),
   },
   'tui-load-status': {
-    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(6459, 460, 408, 1175),
+    nativeRunnerCalls: 4, nativeListCallsPerScope: 1, fs: fsWork(6460, 460, 408, 1175),
   },
 } satisfies Record<string, WorkloadBudget>;
 const nativeListScopes = ['project/aw-local', 'user/aw-local'] as const;

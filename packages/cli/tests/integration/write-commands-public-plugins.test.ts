@@ -13,6 +13,7 @@ import { commandRuntimeConfigSnapshotPath } from '../../src/utils/managed-comman
 import {
   AW_RUNTIME_CONFIG_BINDING_PATH,
   preparePluginNativeTools,
+  normalizePluginCommand,
 } from '@lesliechan721/aw-plugin-core';
 import { createCommandTestTiming } from '../helpers/command-timing.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
@@ -47,8 +48,9 @@ const guideSelector = 'team/agent-subagent';
 
 async function installedGuidePackage(env: NodeJS.ProcessEnv) {
   const { packages } = await listManagedCommandPackages(env);
-  expect(packages).toEqual([expect.objectContaining({ selector: guideSelector, availability: 'ready' })]);
-  return packages[0]!;
+  const guidePackages = packages.filter(({ selector }) => selector === guideSelector);
+  expect(guidePackages).toEqual([expect.objectContaining({ selector: guideSelector, availability: 'ready' })]);
+  return guidePackages[0]!;
 }
 
 async function guidePackagePointer(env: NodeJS.ProcessEnv): Promise<string> {
@@ -88,7 +90,7 @@ describe('five namespaced write commands', () => {
     const [content, skills, toolkit] = ['staged/agent-content-toolkit', 'staged/agent-skill-toolkit', 'staged/aw-development-toolkit'] as const;
     const guide = 'staged/agent-subagent';
     const capabilityRequirements = { requires: { aw: {
-      capabilities: expect.arrayContaining(['aw.managed-commands.v2', 'aw.native-tools.v3']),
+      capabilities: expect.arrayContaining(['aw.managed-commands.v3', 'aw.native-tools.v3']),
     } } };
     for (const [pluginId, expected] of [
       [content, { dependencies: [] }],
@@ -144,8 +146,8 @@ describe('five namespaced write commands', () => {
     await expect(run(['command', 'list'])).resolves.toEqual(list);
   }, 120_000);
 
-  it.each(['codex', 'claude'] as const)('runs the installed %s Guide command with its applied snapshot in a local v6 backend', async (platform) => {
-    // Test Value Gate: real installation connects the rendered call and permission to AW and a live fake v6 backend.
+  it.each(['codex', 'claude'] as const)('runs the installed %s Guide command with its applied snapshot in a local v7 backend', async (platform) => {
+    // Test Value Gate: real installation connects the rendered call and permission to AW and a live fake v7 backend.
     const machine = getCurrentSourceTestIsolation();
     await writePreferences({ scope: 'user', cwd: machine.layout.fixtureCwd, env: machine.env },
       { ...createEmptyPreferences(), targets: ['codex', 'claude'] });
@@ -197,15 +199,24 @@ describe('five namespaced write commands', () => {
     const invokeGuide = (args: string[]) => invoke(['command', 'run', `${guideSelector}/${platform}`, '--', ...args]);
     let run: string | undefined;
     try {
-      const adapterSource = path.join(isolation.layout.fixtureCwd, 'public-adapter');
+      const adapterCatalog = path.join(isolation.layout.fixtureCwd, 'public-adapter-catalog');
+      const adapterSource = path.join(adapterCatalog, 'plugins', 'public-adapter', 'commands');
+      const adapterSelector = 'executor/public-adapter';
       await fs.ensureDir(adapterSource);
       await fs.copyFile(path.join(fixture.directory, 'fake-adapter.mjs'), path.join(adapterSource, 'adapter.mjs'));
-      const adapter = await runPublic(['command', 'install', adapterSource, '--name', 'public-v6-adapter', '--runner', 'node', '--entry', 'adapter.mjs', '--args-json', '["fixed-argv"]', '--yes']);
-      expect(adapter.exitCode).toBe(0);
-      const adapterId = (adapter.payload.data as { commands: Array<{ id: string }> }).commands[0]!.id;
+      await createCatalogSnapshotFixture(adapterCatalog, 'public-adapter', [], 'Public v7 adapter fixture', (manifest) => {
+        manifest.kind = 'command';
+        manifest.command = normalizePluginCommand({ sourceDir: './commands', mode: 'static', routes: {
+          subcommands: [{ name: 'fixture', runner: 'node', entry: 'adapter.mjs', args: ['fixed-argv'],
+            contracts: [{ id: 'aw.subagent-adapter.v7' }] }],
+        } }, manifest);
+      });
+      expect(await runPublic(['source', 'add', 'executor', '--path', adapterCatalog, '--no-auto-check', '--yes'])).toMatchObject({ exitCode: 0 });
+      expect(await runPublic(['source', 'sync', 'executor', '--yes'])).toMatchObject({ exitCode: 0 });
+      expect(await runPublic(['plugin', 'install', adapterSelector, '--scope', 'user', '--yes'])).toMatchObject({ exitCode: 0 });
       const saveRegistry = (target: 'codex' | 'claude', argument: string) => runPublic([
         'plugin', 'config', 'set', guideSelector, 'subagentCommands', '--context', 'user', '--platform', target,
-        '--value-json', JSON.stringify([{ key: 'fixture', adapter: 'custom-managed', commandId: adapterId, args: [argument],
+        '--value-json', JSON.stringify([{ key: 'fixture', adapter: 'plugin', plugin: adapterSelector, subcommand: 'fixture', args: [argument],
           modelsPolicy: 'override', models: [{ id: `${target}-fixture-model`, efforts: ['medium'] }] }]),
       ]);
       for (const target of ['codex', 'claude'] as const) {

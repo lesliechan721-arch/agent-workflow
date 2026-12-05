@@ -35,6 +35,7 @@ export interface ConfigCommandPackageReview extends ManagedCommandRouteReview {
 export interface ConfigCommandPackageEvidence {
   packageId: string;
   keepRevision?: true;
+  preApply?: true;
   expectedPackage?: PreparedManagedCommandPackage['expectedPackage'];
   record?: PreparedManagedCommandPackage['record'];
   resourceDigest?: string;
@@ -86,7 +87,7 @@ export function configPackageResult(
   const subcommands = routes?.subcommands.map(({ name }) => name) ?? target.subcommands ?? [];
   const hasFallback = routes ? routes.fallback !== undefined : target.hasFallback ?? false;
   const invocationSelectors = getManagedCommandInvocationSelectors(selector,
-    record ? !!record.runtimeConfigKeys?.length : target.requiresPlatformContext ?? null,
+    record ? record.runtimeConfigScope === 'platform' : target.requiresPlatformContext ?? null,
     record?.runtimeConfigPlatforms ?? target.runtimeConfigPlatforms);
   return { producer, packageId, selector, action: published ? 'updated' : 'unchanged',
     availability: routes ? subcommands.length || hasFallback ? 'ready' : 'empty' : target.availability ?? 'unavailable',
@@ -191,6 +192,7 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
         entry.candidate = candidate;
         evidence.expectedPackage = candidate.expectedPackage;
         evidence.record = candidate.record;
+        if (plugin.manifest.kind === 'command' && plugin.manifest.scripts?.preApply) evidence.preApply = true;
         evidence.resourceDigest = candidate.resourceDigest;
         evidence.review = await inspectConfigCommandPackageReview(options, target, candidate);
       } catch (error) {
@@ -201,6 +203,7 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
         entry.candidate = undefined;
         delete evidence.expectedPackage;
         delete evidence.record;
+        delete evidence.preApply;
         delete evidence.resourceDigest;
       }
     }

@@ -190,6 +190,7 @@ export async function bundlePlugins(
     bundledPlugins.push(result.plugin);
     runtimeProjection[result.plugin.manifest.name] = result.runtimeProjection;
 
+    if (result.plugin.manifest.kind === 'command') continue;
     for (const platform of ['claude', 'codex'] as const) {
       if (result.platformManifests[platform]) {
         bundledPluginsByPlatform[platform].push(result.plugin);

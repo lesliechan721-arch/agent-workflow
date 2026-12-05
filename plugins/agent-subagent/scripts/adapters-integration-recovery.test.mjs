@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import { protectPrivatePath } from '../commands/scripts/runtime/platform.mjs';
-import { fixture, scripts, supported, testTimeoutMs } from './fixtures/adapter-v6.mjs';
+import { fixture, scripts, supported, testTimeoutMs } from './fixtures/adapter-v7.mjs';
 
 const moduleTimeoutMs = 30000;
 const require = createRequire(import.meta.url);
@@ -75,7 +75,12 @@ async function moduleFixture(t, backend, scenario = 'success', environment = {})
   child.stderr.on('data', (chunk) => { diagnostic += chunk; });
   child.on('message', (value) => values.push(value));
   const lines = createInterface({ input: child.stdout });
-  lines.on('line', (line) => { frames.push(JSON.parse(line)); for (const check of waiters) check(); });
+  lines.on('line', (line) => {
+    const frame = JSON.parse(line);
+    frames.push(frame);
+    if (frame.type === 'idle') child.stdin.write(`${JSON.stringify({ protocolVersion: 7, type: 'drain' })}\n`);
+    for (const check of waiters) check();
+  });
   const exit = new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('close', (code) => { closed = true; for (const check of waiters) check(); resolve({ code, diagnostic }); });
@@ -96,14 +101,23 @@ async function moduleFixture(t, backend, scenario = 'success', environment = {})
     };
     waiters.add(check); timer = setTimeout(() => finish(missing()), moduleTimeoutMs); check();
   });
+  const runId = randomBytes(8).toString('base64url');
   const request = {
-    protocolVersion: 6, type: 'start', communication: true, resume: true,
+    protocolVersion: 7, type: 'start', communication: true, resume: true,
     permissionMode: 'default',
     ...(backend === 'codex' ? { codex: { cliSource: 'cli', bypassHookTrust: false } } : {}),
-    run: { id: randomBytes(8).toString('base64url'), name: 'recovery-fixture', deadlineAt: null },
+    run: { id: runId, name: 'recovery-fixture', deadlineAt: null },
     execution: { executor: 'fixture' },
     workspace: root, prompt: 'Original task.', args: [],
-    runtime: { directory: root, toolkit: { command: process.execPath, module: moduleEntry, messageScript: moduleEntry, mcpScript: moduleEntry } },
+    runtime: {
+      directory: root,
+      communication: {
+        serverName: `aw_parent_${runId}`,
+        tools: ['send_parent', 'receive_parent'],
+        mcpServer: { command: process.execPath, args: [moduleEntry, '--bridge', path.join(root, 'binding.json')] },
+        script: { command: process.execPath, args: [moduleEntry, '--bridge', path.join(root, 'binding.json')] },
+      },
+    },
   };
   return { request, frames, values, waitFor, exit, send: (value) => child.stdin.write(`${JSON.stringify(value)}\n`) };
 }
@@ -122,7 +136,8 @@ for (const backend of ['codex', 'claude']) test(`${backend}: resume preserves th
   const directory = path.join(path.dirname(f.request.runtime.directory), 'resumed-adapter');
   await fs.mkdir(directory, { mode: 0o700 });
   await protectPrivatePath(directory, 'directory');
-  const request = { ...f.request, sessionId: session.sessionId, prompt: 'Only the follow-up message.', runtime: { ...f.request.runtime, directory } };
+  const resumedCommunication = await f.createCommunication(path.join(directory, 'bridge'), f.request.run.id);
+  const request = { ...f.request, sessionId: session.sessionId, prompt: 'Only the follow-up message.', runtime: { directory, communication: resumedCommunication } };
   const second = f.start(); second.send(request);
   assert.equal((await second.waitFor('session')).sessionId, session.sessionId);
   const result = await second.waitFor('result');

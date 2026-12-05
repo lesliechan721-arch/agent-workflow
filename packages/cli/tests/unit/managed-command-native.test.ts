@@ -33,7 +33,7 @@ describe('installed native command preparation', () => {
     const identity = { ...producer, pluginName: options.pluginName ?? producer.pluginName };
     const routes = normalizeCommandRoutes({ fallback: { runner: 'node', entry: 'run.mjs', env: { REPORT: report }, ...(options.envFrom ? { envFrom: options.envFrom } : {}) } });
     const installed = await syncManagedCommandPackage({ producer: identity, sourceDirectory: source,
-      record: { schemaVersion: 2, producer: identity, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,
+      record: { schemaVersion: 3, pluginKind: 'host', producer: identity, pluginVersion: '1.0.0', sourceContentDigest: `sha256:${'a'.repeat(64)}`,
         routes, nativeTools: fixture.closure, runtimeConfigPlatforms: [] }, env: isolated.env });
     return { ...installed, fixture, selector: `${identity.sourceId}/${identity.pluginName}` };
   }

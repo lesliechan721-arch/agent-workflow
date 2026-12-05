@@ -1,3 +1,4 @@
+import { listCommandPluginPackages, observeCommandPlugin, type CommandPluginObservation } from './command-plugins.js';
 import path from 'node:path';
 import { hasDeclaredFragments, isPlatformTarget, NATIVE_PLATFORM_TARGETS, resolveInvocationPolicy, type ComponentUnmet, type PluginComponent } from '@lesliechan721/aw-plugin-core/manifest';
 import type { PlatformName, Scope } from '../types.js';
@@ -99,6 +100,7 @@ export interface RecoveryStatus {
   /** Exact scope evidence, including candidates which were not selected as providers. */
   scopedObservations?: ScopedObservation[];
   boundGraph?: BoundProviderGraph;
+  commandPlugins?: CommandPluginObservation[];
   declaredRoots?: readonly { pluginId: string; scope: Scope }[];
   requirementDeclarations?: readonly { scope: Scope; state: DemandSnapshot['intent']['state']; roots: string[] | null }[];
   preferences?: DemandSnapshot['preferences'];
@@ -1812,7 +1814,20 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   onDemand?: (demand: DemandSnapshot) => string[] | undefined;
   onNativeStatus?: (status: RecoveryStatus, demand: DemandSnapshot) => void | Promise<void>;
 }, snapshot: JointDemandSnapshot): Promise<RecoveryStatus> {
-  const selectionErrors = await checkUndeclaredSelection(options, snapshot);
+  const catalogSources = options.catalogSources ?? new Map();
+  const selectionErrors = await checkUndeclaredSelection({ ...options, catalogSources }, snapshot);
+  const commandPackages = await listCommandPluginPackages(options.env);
+  const standalone = commandPackages.filter((view) => view.pluginKind === 'command');
+  const byPackage = new Map([...standalone].reverse().map((view) => [view.selector, view]));
+  function withObservedKind(demand: DemandSnapshot): DemandSnapshot {
+    return { ...demand, roots: demand.roots?.map((root) => {
+      if (root.kind || !byPackage.has(root.pluginId)) return root;
+      return { ...root, kind: 'command', blockers: demand.scope === 'project'
+        ? [...root.blockers, 'commandPluginUserScopeOnly'] : root.blockers };
+    }) ?? null };
+  }
+  if (standalone.length) snapshot = { ...snapshot, user: withObservedKind(snapshot.user),
+    project: snapshot.project && withObservedKind(snapshot.project) };
   const requestedDemand = options.targets ? { ...snapshot, preferences: snapshot.preferences
     ? { ...snapshot.preferences, targets: [...new Set([...snapshot.preferences.targets, ...options.targets as AgentId[]])] } : null } : snapshot;
   const candidateBindings = deriveCandidateBindings(requestedDemand);
@@ -1832,9 +1847,11 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   const observationPlugins = options.plugins?.length ? expandStatusPluginSelection(requestedDemand, candidateBindings, options.plugins) : undefined;
   const selectedPlacement = (item: { pluginId: string; target: AgentId }): boolean =>
     (!options.targets || options.targets.includes(item.target)) && (!observationPlugins || observationPlugins.has(item.pluginId));
+  const knownCommandIds = new Set([...byPackage.keys(), ...[...candidateBindings.providers.values()].flatMap((node) =>
+    node.kind === 'command' ? [node.pluginId] : [])]);
   const observationNodes = [
-    ...[...candidateBindings.providers.values()].map(({ pluginId, target, physicalScope, plugin }) =>
-      ({ pluginId, target, scope: physicalScope, plugin })),
+    ...[...candidateBindings.providers.values()].flatMap(({ pluginId, target, physicalScope, plugin }) =>
+      target === null ? [] : [{ pluginId, target, scope: physicalScope, plugin }]),
     ...(options.projectSkillProbes ?? []),
   ];
   const scopes = [snapshot.user, ...(snapshot.project ? [snapshot.project] : [])];
@@ -1904,9 +1921,50 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
       if (demand.scope === 'user') for (const dispatch of statusUserDispatch?.values() ?? []) dispatch.resolve();
     }
   }, { signal: options.signal });
+  const pluginManifests = new Map(scopes.flatMap((demand) => demand.plugins.map((plugin) => [plugin.pluginId, plugin] as const)));
+  const activeSources = new Map(scopes.flatMap((demand) => demand.catalogOperationContext?.catalog.sources.flatMap(({ sourceId, resolution }) =>
+    resolution ? [[sourceId, resolution] as const] : []) ?? []));
+  for (const { sourceId, resolution } of catalogSources.values()) if (resolution) activeSources.set(sourceId, resolution);
+  const missedPackages = standalone.map(({ owner }) => owner.producer.sourceId)
+    .filter((id) => !activeSources.has(id) && !catalogSources.has(id));
+  if (missedPackages.length) {
+    const configSnapshot = await readCatalogSourcesConfigSnapshot(options.env);
+    const sourceIds = configSnapshot.config.sources.map(({ id }) => id).filter((id) => missedPackages.includes(id));
+    const catalog = sourceIds.length ? await options.catalogReadScope?.resolve({ sourceIds, configSnapshot }) : undefined;
+    for (const entry of catalog?.catalog.sources ?? []) if (entry.resolution) activeSources.set(entry.sourceId, entry.resolution);
+  }
+  if (options.plugins?.length) {
+    for (const source of activeSources.values()) for (const entry of source.manifest.entries) {
+      const id = `${source.sourceId}/${entry.name}`;
+      if (entry.kind !== 'command' || !matchesPlugin(id)) continue;
+      knownCommandIds.add(id);
+      if (!pluginManifests.has(id)) {
+        const plugin = await CatalogPreparationReadScope.readManifest(options.catalogReadScope, source, entry.name);
+        pluginManifests.set(id, { ...plugin, pluginId: id, sourceId: source.sourceId,
+          sourceIdentity: source.sourceIdentity, catalogLogicalIdentity: source.logicalIdentity });
+      }
+    }
+  }
+  const commandPlugins = await Promise.all([...knownCommandIds].filter((id) => !selected || !observationPlugins || observationPlugins.has(id) || matchesPlugin(id)).map(async (pluginId) => {
+    const plugin = pluginManifests.get(pluginId);
+    const view = plugin
+      ? commandPackages.find((pkg) => pkg.selector === pluginId && pkg.owner.producer.sourceIdentity === plugin.sourceIdentity)
+      : byPackage.get(pluginId);
+    const { sourceId, pluginName } = parsePluginId(pluginId);
+    const source = sourceId && activeSources.get(sourceId);
+    const required = candidateBindings.providers.has(providerKey(null, 'user', pluginId));
+    const retired = Boolean(source && !source.manifest.entries.some((entry) => entry.name === pluginName))
+      || scopes.some((demand) => demand.roots?.some((root) => root.pluginId === pluginId && root.blockers.includes('pluginUnavailable')));
+    return observeCommandPlugin({ pluginId, plugin: plugin?.manifest.kind === 'command' ? plugin : undefined,
+      package: view, retired, required, cwd: options.cwd, env: options.env ?? process.env, referencePlugins: [...pluginManifests.values()] });
+  }));
+  const commandsByKey = new Map(commandPlugins.map((item) => [providerKey(null, 'user', item.pluginId), item]));
   const scopedTargets = observed.flatMap((status) => status.scopedObservations ?? []);
   const byPosition = new Map(scopedTargets.map((target) => [providerKey(target.agent, target.scope, target.pluginId), target]));
   const providerEvidence = new Map([...byPosition].map(([key, target]) => [key, bindingEvidence(target)]));
+  for (const [key, item] of commandsByKey) providerEvidence.set(key, {
+    presence: item.package ? 'present' : item.state === 'damaged' ? 'unknown' : 'safe-absent',
+  });
   const phase = options.evidencePhase ?? (options.nativeObservationBatch?.phase === 'unlocked-preview' ? 'review'
     : options.nativeObservationBatch?.phase === 'locked-execution' ? 'locked-execution' : 'status');
   const boundGraph = freezeBoundProviderGraph(candidateBindings, providerEvidence, phase);
@@ -1949,6 +2007,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
   for (const demand of scopes) for (const root of demand.roots ?? []) {
     const targetResults: RecoveryTarget[] = [];
     for (const requirement of boundGraph.roots.filter((entry) => entry.requirementScope === demand.scope && entry.rootPluginId === root.pluginId)) {
+      if (requirement.target === null) continue;
       const observedOwn = requirement.ownProvider ? byPosition.get(requirement.ownProvider) : undefined;
       const target: RecoveryTarget = { ...(observedOwn ?? {}), pluginId: root.pluginId, agent: requirement.target, scope: demand.scope,
         requirementScope: demand.scope, providerScope: requirement.ownProvider ? boundGraph.providers.get(requirement.ownProvider)?.physicalScope : undefined,
@@ -1960,10 +2019,11 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
         target.satisfaction = requirement.state;
         if (!observedOwn) { target.content = 'satisfied'; target.observation = 'verified'; }
       } else if (requirement.state === 'required') {
-        const providers = [...(requirement.ownProvider ? [requirement.ownProvider] : []), ...requirement.transitiveProviders].map((key) => {
+        const providers = [...(requirement.ownProvider ? [requirement.ownProvider] : []), ...requirement.transitiveProviders].filter((key) => boundGraph.providers.get(key)?.kind !== 'command').map((key) => {
           const provider = boundGraph.providers.get(key);
           if (!provider) return undefined;
-          const scope = platformPlacementPolicy(requirement.target).packageLayout === 'shared-user-package' ? demand.scope : provider.physicalScope;
+          if (provider.kind === 'command') return undefined;
+          const scope = platformPlacementPolicy(requirement.target!).packageLayout === 'shared-user-package' ? demand.scope : provider.physicalScope;
           return byPosition.get(providerKey(provider.target, scope, provider.pluginId));
         });
         const ownProvider = providers.find((provider) => provider?.pluginId === root.pluginId);
@@ -2014,7 +2074,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
     state === 'unsupported' && ownProvider ? [ownProvider] : []));
   const rootDiagnostics = new Set(boundGraph.roots.flatMap(({ blockers }) => blockers));
   const requestedRootDiagnostics = new Set(boundGraph.roots.filter(({ rootPluginId, target }) =>
-    matchesPlugin(rootPluginId) && (!options.targets || options.targets.includes(target))).flatMap(({ blockers }) => blockers));
+    matchesPlugin(rootPluginId) && (target === null || !options.targets || options.targets.includes(target))).flatMap(({ blockers }) => blockers));
   const errors = [...new Map([...selectionErrors, ...boundGraph.errors.filter((error) =>
     !selected || !rootDiagnostics.has(error) || requestedRootDiagnostics.has(error)), ...observed.flatMap((status) => status.errors)]
     .map((error) => [JSON.stringify(error), error])).values()];
@@ -2025,11 +2085,11 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
       : scopes.some((demand) => demand.intent.state === 'valid') ? 'valid' : 'absent' },
     selection: { agents: snapshot.preferences?.targets ?? [], origin: snapshot.preferences?.targets.length ? 'preference' : 'none', preferences: snapshot.user.preferences.state },
     inventory: inventory === null ? null : visibleInventory, extraObserved, observedTargets: allTargets,
-    scopedObservations: scopedTargets, boundGraph, providerEvidence,
+    scopedObservations: scopedTargets, boundGraph, providerEvidence, commandPlugins,
     requirementsObserved: selected ? [...boundGraph.providers.values()].every((provider) =>
-      unsupportedProviders.has(provider.key) || selectedPlacement(provider) && byPosition.has(provider.key)
+      unsupportedProviders.has(provider.key) || (provider.kind === 'command' ? commandsByKey.has(provider.key) : selectedPlacement(provider) && byPosition.has(provider.key)
       && (platformPlacementPolicy(provider.target).packageLayout !== 'shared-user-package'
-        || provider.declaredConsumers.every((consumer) => byPosition.has(providerKey(provider.target, consumer.requirementScope, provider.pluginId)))))
+        || provider.declaredConsumers.every((consumer) => byPosition.has(providerKey(provider.target, consumer.requirementScope, provider.pluginId))))))
       : nativeCoverage && portableCoverage,
     declaredRoots: scopes.flatMap((demand) => (demand.roots ?? []).map(({ pluginId }) => ({ pluginId, scope: demand.scope }))),
     requirementDeclarations: scopes.map(({ scope, intent, roots }) => ({ scope, state: intent.state,

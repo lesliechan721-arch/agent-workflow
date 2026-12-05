@@ -88,15 +88,20 @@ export async function executeCodex(context) {
   const texts = new Map();
   const completed = deferred();
   const maybeComplete = () => {
-    if (completeScheduled || !terminal || activeTurn || starting || context.signal.aborted || context.bridge?.hasPendingInput()) return;
+    if (completeScheduled || !terminal || activeTurn || starting || context.signal.aborted || context.hasPendingInput()) return;
     completeScheduled = true;
     // Allow already-readable control input and delivery continuations to run.
     setImmediate(() => {
       completeScheduled = false;
-      if (activeTurn || starting || context.bridge?.hasPendingInput() || context.signal.aborted) return;
-      void context.beginClosing(terminal.status === 'completed' ? 'completed' : 'failed').then(() => completed.resolve()).catch(completed.reject);
+      if (!terminal || activeTurn || starting || context.hasPendingInput() || context.signal.aborted) return;
+      if (terminal.status !== 'completed') {
+        void context.beginClosing('failed').then(() => completed.resolve()).catch(completed.reject);
+        return;
+      }
+      void context.requestDrain('completed').then((closed) => { if (closed) completed.resolve(); }).catch(completed.reject);
     });
   };
+  context.onInputSettled = maybeComplete;
   const startTurn = async (text) => {
     if (context.signal.aborted) return { status: 'notSubmitted', code: 'runClosed' };
     starting = true;
@@ -114,8 +119,8 @@ export async function executeCodex(context) {
       return { status: 'unknown', code: 'backendResponseUnknown' };
     } finally { starting = false; maybeComplete(); }
   };
-  const server = `aw_parent_${context.request.run.id}`;
-  const bridge = await context.prepareCommunication({ instructionBindings: { sendTool: `mcp__${server}__send_parent`, receiveTool: `mcp__${server}__receive_parent` }, submitInput: async ({ text }, { signal }) => {
+  const server = context.request.runtime?.communication?.serverName ?? `aw_parent_${context.request.run.id}`;
+  const channel = await context.prepareCommunication({ instructionBindings: { sendTool: `mcp__${server}__send_parent`, receiveTool: `mcp__${server}__receive_parent` }, submitInput: async ({ text }, { signal }) => {
     await initialAccepted.promise;
     if (signal.aborted || context.signal.aborted) return { status: 'notSubmitted', code: 'runClosed' };
     if (activeTurn) {
@@ -183,7 +188,7 @@ export async function executeCodex(context) {
       mapHookState(configuration, layers);
       inherited = layers.config;
     }
-    if (bridge) {
+    if (channel) {
       const fullAccess = (config) => config?.approval_policy === 'never' && config?.sandbox_mode === 'danger-full-access';
       // Resume can restore persisted permissions instead of current defaults.
       // Only explicit overrides establish full access before that response.
@@ -198,7 +203,7 @@ export async function executeCodex(context) {
       const approval = fullAccess({ ...(!context.request.sessionId ? inherited : {}), ...configuration.thread.config }) ? {} : { approval_mode: 'approve' };
       const tools = { receive_parent: { ...approval, output_token_limit: 32768 } };
       if (approval.approval_mode) tools.send_parent = { ...approval };
-      const binding = { command: bridge.mcpServer.command, args: bridge.mcpServer.args, required: true, tools };
+      const binding = { command: channel.mcpServer.command, args: channel.mcpServer.args, required: true, tools };
       // A whole request table would replace an existing startup override table.
       // The AW-generated server name contains no dots or TOML quoting characters.
       if (configuration.startupMcp) configuration.thread.config[`mcp_servers.${server}`] = binding;
@@ -223,8 +228,8 @@ export async function executeCodex(context) {
     }
     await Promise.race([completed.promise, backend.done, context.stopped.promise, new Promise((resolve) => context.signal.addEventListener('abort', resolve, { once: true }))]);
     if (!context.signal.aborted && !backend.exited && terminal) {
-      await rpc.call('thread/unsubscribe', { threadId });
-      await backend.end();
+      await rpc.call('thread/unsubscribe', { threadId }).catch(() => {});
+      await backend.end().catch(() => {});
     }
     await Promise.race([backend.done, context.stopped.promise]);
     const common = { text: finalText, ...(threadId ? { sessionId: threadId } : {}), ...(model ? { model } : {}) };
@@ -262,4 +267,4 @@ export async function negotiateCodex(context) {
   return { environment: { status: 'available' }, executable: invocation, capabilities: { communication: { supported: true, transport: 'mcp', passiveDelivery: 'in-turn' }, resume: { supported: !context.request.args.includes('--ephemeral') } } };
 }
 
-adapterMain(import.meta.url, { codex: true, permissionMode: true, introspection: 'codex', negotiate: negotiateCodex, execute: executeCodex }, 'Codex Adapter v6\nUsage: node codex-v6.mjs\nReads one persistent v6 JSONL connection. Uses PATH codex app-server, private parent tools, and automatic input.\nNormal backend configuration and approvals apply. Unsupported explicit options fail before model submission.\nNo default execution deadline or automatic retry. Backend process exit and service terminal are required.\n');
+adapterMain(import.meta.url, { codex: true, introspection: 'codex', negotiate: negotiateCodex, execute: executeCodex }, 'Codex Adapter v7\nUsage: node codex-v7.mjs\nReads one persistent v7 JSONL connection. Uses PATH codex app-server, private parent tools, and automatic input.\nNormal backend configuration and approvals apply. Unsupported explicit options fail before model submission.\nNo default execution deadline or automatic retry. Backend process exit and service terminal are required.\n');

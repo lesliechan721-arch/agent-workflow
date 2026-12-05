@@ -595,7 +595,7 @@ function boundPortableClosure(options: RecoveryPlan['options'], selector: string
     if (seen.has(key)) return;
     seen.add(key);
     const node = graph.providers.get(key);
-    if (!node) return;
+    if (!node || node.kind === 'command') return;
     for (const edge of node.edges) if (edge.kind === 'bound') visit(edge.provider);
     if (node.physicalScope !== options.scope) inherited.add(node.pluginId);
     else if (node.plugin) plugins.set(node.pluginId, node.plugin);
@@ -609,7 +609,7 @@ function portablePluginClosure(plan: RecoveryPlan, prepared: PortablePreparation
   if (bound) return bound.plugins;
   const { sourceId, pluginName } = parsePluginId(prepared.options.selector);
   return resolvePluginMetaDependencyClosure(plan.demand.plugins.filter((plugin) => plugin.sourceId === sourceId), [pluginName!])
-    .filter((plugin) => !prepared.options.excludedPluginIds?.includes(plugin.pluginId!));
+    .filter((plugin) => plugin.manifest.kind !== 'command' && !prepared.options.excludedPluginIds?.includes(plugin.pluginId!));
 }
 
 function isHealthyPortableProvider(group: PortablePreparation): boolean {
@@ -686,7 +686,9 @@ async function executePreApplyAuthorization(plan: RecoveryPlan, required: readon
       const key = [target.sourceIdentity, target.pluginId, target.platform, target.scope, projectKey].join('\0');
       let execution = cache.get(key);
       if (!execution) {
-        execution = runPreApplyScript({ executionWindow: runtime.preparedArtifactRenderResults, plugin, platform: target.platform, scope: target.scope,
+        execution = runPreApplyScript({ executionWindow: runtime.preparedArtifactRenderResults, plugin,
+          target: { kind: 'host', platform: target.platform, scope: target.scope,
+            ...(target.scope === 'project' ? { projectRoot: context.executionCwd } : {}) },
           cwd: context.executionCwd, context: { env: context.env, interruption: runtime.interruption },
           referencePlugins: plan.demand.plugins, scriptTimeoutMs: plan.options.scriptTimeoutMs,
           onScriptExecuted: () => { runtime.nativeObservationBatch?.invalidateAll(); runtime.catalogReadScope?.invalidateBundleReads(); } });

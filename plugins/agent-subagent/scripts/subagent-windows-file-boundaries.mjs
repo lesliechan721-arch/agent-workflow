@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fixtureCommandHost, pluginBinding } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 import { qualificationAdapter, waitForCommunication, field, checkQualificationResult, checkQualificationExport } from './fixtures/windows-qualification.mjs';
@@ -167,8 +168,9 @@ async function main() {
     await fs.cp(source, scripts, { recursive: true });
     const adapterFile = path.join(directory, 'fake-adapter.mjs');
     await fs.writeFile(adapterFile, qualificationAdapter);
+    const { env: commandHost } = await fixtureCommandHost(directory, { entrypoint: adapterFile });
     const configuration = { installedIdentity: { sourceId: 'fixture', sourceIdentity: 'sha256:' + 'a'.repeat(64), pluginName: 'agent-subagent', pluginId: 'fixture/agent-subagent', platform: 'codex', pluginVersion: '1.0.0', sourceContentDigest: 'sha256:' + 'b'.repeat(64) }, resourceRoot: installed, platform: 'codex',
-      values: { subagentCommands: [{ key: 'fixture', adapter: 'custom', command: await fs.realpath(process.execPath), entrypoint: adapterFile }] } };
+      values: { subagentCommands: [{ key: 'fixture', ...pluginBinding }] } };
     await fs.writeFile(path.join(installed, 'effective.json'), JSON.stringify(configuration));
     await fs.mkdir(path.join(installed, '.aw'));
     await fs.writeFile(path.join(installed, '.aw', 'command-runtime-config.mjs'), `import fs from 'node:fs/promises';
@@ -180,7 +182,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
 }
 `);
     const environment = { ...Object.fromEntries(Object.entries(process.env).map(([name, value]) => [name.toUpperCase(), value])), HOME: directory, USERPROFILE: directory, CODEX_HOME: directory,
-      AW_HOME: directory, AW_CODEX_HOME: directory, AW_CLAUDE_HOME: directory, TMPDIR: temporary, TMP: temporary, TEMP: temporary, FIXTURE_OBSERVED: observed, FIXTURE_INPUT: input, FIXTURE_FINISH: finish };
+      ...commandHost, AW_CODEX_HOME: directory, AW_CLAUDE_HOME: directory, TMPDIR: temporary, TMP: temporary, TEMP: temporary, FIXTURE_OBSERVED: observed, FIXTURE_INPUT: input, FIXTURE_FINISH: finish };
     command = (args, stdin) => new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(scripts, 'subagent.mjs'), ...args], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
       const chunks = [], errors = []; child.stderr.on('data', (chunk) => errors.push(chunk)); let bytes = 0, timedOut = false;

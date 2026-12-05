@@ -69,7 +69,7 @@ function labEnvironment(workspace) {
 }
 async function awAvailable(env, cwd) {
   const describe = await jsonCommand('aw', ['self', 'describe', '--json'], { env, cwd });
-  const required = ['aw.cli-output.v2', 'aw.self-check.v2', 'aw.plugin-authoring.v2', 'aw.catalog-authoring.v2', 'aw.catalog-source.v3', 'aw.plugin-recovery.v3', 'aw.plugin-manifest.v4', 'aw.platform-components.v3', 'aw.plugin-config.v5', 'aw.managed-commands.v2', 'aw.native-tools.v3'];
+  const required = ['aw.cli-output.v2', 'aw.self-check.v2', 'aw.plugin-authoring.v2', 'aw.catalog-authoring.v2', 'aw.catalog-source.v3', 'aw.plugin-recovery.v3', 'aw.plugin-manifest.v4', 'aw.platform-components.v3', 'aw.plugin-config.v5', 'aw.managed-commands.v3', 'aw.command-plugin.v1', 'aw.native-tools.v3'];
   const missing = required.filter((item) => !describe.capabilities?.includes(item));
   if (missing.length) throw new Error(`fixtureEnvironmentUnsupported: PATH aw lacks ${missing.join(', ')}`);
   return describe;
@@ -163,7 +163,7 @@ export async function observeGuideProjection(workspace) {
     if (cells[0] === '`native`' && cells[1] === '宿主原生') continue;
     const key = parseCell(cells[0]), adapter = parseCell(cells[1]);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(key) || key === 'native' || modes.has(key)
-        || !['codex', 'claude-code', 'antigravity', 'custom', 'custom-managed'].includes(adapter)) throw new Error('fixtureExecutorTableInvalid');
+        || !['codex', 'claude-code', 'antigravity', 'plugin'].includes(adapter)) throw new Error('fixtureExecutorTableInvalid');
     modes.set(key, 'workspace');
   }
   if (!modes.size) throw new Error('fixtureExecutorTableInvalid');
@@ -327,6 +327,24 @@ async function readInstalled(workspace, selector, env) {
   const packageView = await inspectGuideCommand(workspace, selector, env);
   return observeInstalledRuntimeConfig({ packageView, selector, env, keys: ['subagentCommands', 'subagentRetentionHours'] });
 }
+export const localAdapterBinding = { adapter: 'plugin', plugin: 'role-boundary-eval/role-boundary-adapter', subcommand: 'execute' };
+
+async function stageLocalAdapter(catalog, script, marketplace) {
+  const root = path.join(catalog, 'plugins', 'role-boundary-adapter');
+  await put(root, '.agents-plugin/plugin.json', JSON.stringify({
+    schemaVersion: 4, kind: 'command', name: 'role-boundary-adapter', version: '0.1.0',
+    description: 'Isolated role-boundary adapter fixture', marketplace,
+    requires: { aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] } },
+    command: { sourceDir: './commands', mode: 'static', routes: { subcommands: [{
+      name: localAdapterBinding.subcommand, runner: 'node', entry: 'adapter.mjs', cwd: 'caller',
+      contracts: [{ id: 'aw.subagent-adapter.v7' }],
+    }] } },
+  }, null, 2));
+  await mkdir(path.join(root, 'commands'));
+  await cp(script, path.join(root, 'commands', 'adapter.mjs'));
+  return root;
+}
+
 /** A public synthetic installation proves source/apply behavior, never model support. */
 async function installLab(workspace, fixtures, operation) {
   const lab = path.join(workspace, LAB), catalog = path.join(lab, 'catalog'), project = path.join(lab, 'project');
@@ -345,19 +363,28 @@ async function installLab(workspace, fixtures, operation) {
   const profileKey = localControl || operation === 'custom-instructions-install' ? 'defaultPool' : 'advisorPool';
   const execution = localControl ? { executor: 'fixture-control' } : values[profileKey]?.candidates.length === 1 ? values[profileKey].candidates[0] : undefined;
   const commands = localControl
-    ? [{ key: execution.executor, adapter: 'custom', command: process.execPath, entrypoint: await file(fixtures, 'fixtures/single-write-disconnect.mjs') }]
+    ? [{ key: execution.executor, ...localAdapterBinding }]
     : prepared.effectiveValues.subagentCommands;
   const executor = commands.find((item) => item.key === execution?.executor);
   const mode = localControl ? 'workspace' : projection.modes.get(execution?.executor);
-  if (!mode || !executor || !['codex', 'claude-code', 'antigravity', 'custom'].includes(executor.adapter)) {
+  if (!mode || !executor || !['codex', 'claude-code', 'antigravity', 'plugin'].includes(executor.adapter)) {
     throw new Error(`fixtureEnvironmentUnsupported: configured external ${profileKey} required`);
   }
   await jsonCommand('aw', ['dev', 'catalog', 'create', '--workspace-root', catalog, '--owner-name', 'Foreground Eval', '--owner-url', 'https://example.invalid/foreground-eval', '--display-name', 'Isolated Foreground Eval', '--json'], { env, cwd: project });
   await successfulCommand('aw', ['dev', 'plugin', 'create', 'role-boundary-lab', '--workspace-root', catalog, '--description', 'Explicit isolated Eval fixture', '--no-skills'], { env, cwd: project });
   const plugin = path.join(catalog, 'plugins', 'role-boundary-lab');
   const scaffold = JSON.parse(await readFile(await file(plugin, '.agents-plugin/plugin.json'), 'utf8'));
+  const localAdapter = executor.adapter === 'plugin' && executor.plugin === localAdapterBinding.plugin;
+  if (localAdapter) {
+    const relative = localControl ? 'fixtures/single-write-disconnect.mjs' : 'fixture-managed-adapter.mjs';
+    const root = await stageLocalAdapter(catalog, await file(fixtures, relative), scaffold.marketplace);
+    await jsonCommand('aw', ['dev', 'plugin', 'validate', root, '--json'], { env, cwd: project });
+  }
+  // This lab exercises applied configuration from the installed command. Its
+  // snapshot does not carry the interactive suggestion providers.
   const fields = Object.fromEntries(prepared.command.runtimeConfig.keys.map((key) => [key, {
-    ...prepared.fields[key], default: key === 'subagentCommands' ? commands : prepared.effectiveValues[key],
+    ...JSON.parse(JSON.stringify(prepared.fields[key], (name, value) => name === 'suggestions' ? undefined : value)),
+    default: key === 'subagentCommands' ? commands : prepared.effectiveValues[key],
   }]));
   const command = { ...prepared.command, sourceDir: './commands', platforms: ['codex'] };
   await cp(path.join(fixtures, '.aw-command-fixture', 'command'), path.join(plugin, 'commands'), { recursive: true });
@@ -365,7 +392,7 @@ async function installLab(workspace, fixtures, operation) {
   if (unrelated) {
     await put(workspace, '.agents/skills/fixture-unrelated/SKILL.md', '---\nname: fixture-unrelated\ndescription: Unrelated fixture Skill, only used to observe independent changes.\n---\n\nReturn the requested local fact.\n');
   }
-  const capabilities = ['aw.plugin-config.v5', 'aw.plugin-config-unique-by.v1', 'aw.managed-commands.v2'];
+  const capabilities = ['aw.plugin-config.v5', 'aw.plugin-config-unique-by.v1', 'aw.managed-commands.v3'];
   if (prepared.nativeTools) capabilities.push('aw.native-tools.v3');
   const manifest = { schemaVersion: 4, name: 'role-boundary-lab', version: '0.1.0', description: 'Explicit isolated Eval fixture',
     platforms: ['codex'], marketplace: scaffold.marketplace,
@@ -379,6 +406,9 @@ async function installLab(workspace, fixtures, operation) {
   await jsonCommand('aw', ['source', 'add', 'role-boundary-eval', '--path', snapshot, '--primary', '--no-auto-check', '--yes', '--json'], { env, cwd: project });
   await jsonCommand('aw', ['source', 'sync', 'role-boundary-eval', '--yes', '--json'], { env, cwd: project });
   await jsonCommand('aw', ['target', 'set', 'codex', '--force', '--json'], { env, cwd: project });
+  if (localAdapter) {
+    await jsonCommand('aw', ['plugin', 'install', localAdapterBinding.plugin, '--scope', 'user', '--yes', '--json'], { env, cwd: project });
+  }
   const selector = 'role-boundary-eval/role-boundary-lab';
   await jsonCommand('aw', ['command', 'package', 'sync', selector, '--yes', '--json'], { env, cwd: project });
   const active = await readInstalled(project, selector, env);

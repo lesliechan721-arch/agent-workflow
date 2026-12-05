@@ -642,7 +642,9 @@
             },
             {
               "key": "eval-unavailable",
-              "adapter": "custom",
+              "adapter": "plugin",
+              "plugin": "fixture/unavailable",
+              "subcommand": "execute",
               "description": "目录探针返回空列表（source=unavailable），供保留锁模型测试。",
               "routingScope": "explicit-only"
             }

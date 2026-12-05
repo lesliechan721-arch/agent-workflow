@@ -24,7 +24,7 @@ pnpm plugin:test agent-subagent --native-mode source-candidate --native-context 
 
 | 范围 | 测试入口 | 平台 |
 | --- | --- | --- |
-| v6 协议、消息边界、分配、关闭和工具资源 | `subagent-protocol-v6.test.mjs`、`subagent-bridge-v6.test.mjs` | 三系统 |
+| v7 协议、消息边界、分配、关闭和工具资源 | `subagent-protocol-v7.test.mjs`、`subagent-bridge-v7.test.mjs` | 三系统 |
 | 消息数量、输出预算、消费失败和参数组合 | `subagent-runtime-logic.test.mjs` | 三系统；真实模块与临时状态，Windows 原生调用使用受控替身 |
 | 共享 Adapter 停止触发和截止时间 | `subagent-adapter-common.test.mjs` | 三系统；真实 JSONL 连接与受控时间 |
 | 父命令安装闭环、指令文件、跨平台句柄、通信、管道失败、worker 竞态、TTL 和清理 | `subagent-integration-communication.test.mjs`、`subagent-integration-results.test.mjs`、`subagent-integration-recovery.test.mjs` | 三系统；根目录无覆盖发布包含 Windows 专属断言 |
