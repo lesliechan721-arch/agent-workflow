@@ -32,7 +32,6 @@ export const AW_CAPABILITY_IDS = [
   'aw.plugin-config-summary.v2',
   'aw.plugin-config-summary.v3',
   'aw.plugin-config-summary.v4',
-  'aw.plugin-pre-apply.v1',
   'aw.platform-components.v3',
   'aw.platform-render-context.v3',
   'aw.artifact-fragments.v1',

@@ -10,7 +10,6 @@ import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-p
 import { refreshSealedNativePreview, runRebuildCommand } from '../commands/rebuild-command.js';
 import { createOperationPlan } from '../commands/operation-plan.js';
 import type {
-  PreApplyAuthorizationTarget,
   RebuildCommandResult,
   RebuildCommandRuntime,
 } from '../commands/rebuild-command.js';
@@ -26,8 +25,6 @@ import { portableRecoveryLayout } from '../portable/recovery-layout.js';
 import type { PortableAgent } from '../portable/recovery-layout.js';
 import {
   canonicalizePathThroughExistingAncestor,
-  resolveClaudeProjectKey,
-  resolveCodexProjectKey,
 } from '../utils/state-paths.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import {
@@ -46,7 +43,6 @@ import {
   preparePortableRecovery,
   portablePreparationDiagnostic,
   portableReviewMatches,
-  unobservedPortableTarget,
   preparePortableCleanup,
   inspectPortableRecovery,
   inspectPortableResidue,
@@ -75,9 +71,6 @@ import {
 } from '../recovery/receipt.js';
 import type { RecoveryDiagnostic, RecoveryReceipt, RecoveryTarget } from '../recovery/receipt.js';
 import { createEmptyNativeDemandView } from '../utils/native-demand.js';
-import { resolvePluginMetaDependencyClosure } from '../utils/plugin-dependencies.js';
-import { runPreApplyScript } from '../utils/plugin-scripts.js';
-import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import {
   RebuildInterruptedError,
   RecoveryInterruptedError,
@@ -604,161 +597,11 @@ function boundPortableClosure(options: RecoveryPlan['options'], selector: string
   return { plugins: [...plugins.values()], excludedPluginIds: [...inherited].filter((id) => !plugins.has(id)) };
 }
 
-function portablePluginClosure(plan: RecoveryPlan, prepared: PortablePreparation) {
-  const bound = boundPortableClosure(plan.options, prepared.options.selector);
-  if (bound) return bound.plugins;
-  const { sourceId, pluginName } = parsePluginId(prepared.options.selector);
-  return resolvePluginMetaDependencyClosure(plan.demand.plugins.filter((plugin) => plugin.sourceId === sourceId), [pluginName!])
-    .filter((plugin) => plugin.manifest.kind !== 'command' && !prepared.options.excludedPluginIds?.includes(plugin.pluginId!));
-}
-
 function isHealthyPortableProvider(group: PortablePreparation): boolean {
   return !group.blockers.length && group.unmet.every(isDeliveryCapabilityGap)
     && (group.intentionalEmpty || group.unmet.length > 0 || group.targets.length > 0)
     && group.targets.every((target) => target.disposition === 'write' && target.ownership === 'aw'
       && target.observation === 'satisfied' && target.installedDigest === target.expectedDigest);
-}
-
-/** Old config may hide the hooks a subsequent valid mutation must authorize. */
-export function isPortableConfigRepairBlocker(entry: RecoveryDiagnostic): boolean {
-  return entry.code === 'requiredConfigMissing' && entry.detail?.reasonCode === 'missingRequired'
-    || entry.code === 'configInvalid' && (entry.detail?.reasonCode === 'invalidConfig' || entry.detail?.reasonCode === 'configReadFailed');
-}
-
-export function collectPortablePreApplyAuthorization(plan: RecoveryPlan, configRepair = false): PreApplyAuthorizationTarget[] {
-  if (plan.command === 'cleanup' || plan.command === 'uninstall') return [];
-  const authorization = new Map<string, PreApplyAuthorizationTarget>();
-  const verifiedProviders = new Set(plan.portableGroups.filter((group) =>
-    plan.options.inheritedPortableProviderIds?.includes(group.options.selector) && isHealthyPortableProvider(group))
-    .map((group) => group.options.selector));
-  for (const prepared of plan.portableGroups) {
-    for (const plugin of portablePluginClosure(plan, prepared)) {
-      if (!plugin.manifest.scripts?.preApply || verifiedProviders.has(plugin.pluginId!)) continue;
-      for (const platform of prepared.options.agents) {
-        const blockers = pair(plan, prepared.options.selector, platform)?.blockers ?? [];
-        if (blockers.length && !(configRepair && blockers.every(isPortableConfigRepairBlocker))) continue;
-        const target: PreApplyAuthorizationTarget = {
-          pluginId: plugin.pluginId!, pluginName: plugin.manifest.name,
-          sourceId: plugin.sourceId!, sourceIdentity: plugin.sourceIdentity!,
-          platform, scope: plan.options.scope,
-          relation: plugin.pluginId === prepared.options.selector ? 'requested'
-            : plan.demand.plugins.find((entry) => entry.pluginId === prepared.options.selector)?.manifest.dependencies?.includes(plugin.manifest.name)
-              ? 'direct' : 'transitive',
-        };
-        authorization.set([target.pluginId, target.platform, target.scope].join('\0'), target);
-      }
-    }
-  }
-  return [...authorization.values()];
-}
-
-function preparePortablePreApplyAuthorization(plan: RecoveryPlan): void {
-  if (plan.command === 'cleanup' || plan.command === 'uninstall') return;
-  plan.preApplyAuthorization = collectPortablePreApplyAuthorization(plan);
-  plan.changes.push(...plan.preApplyAuthorization.map((target) =>
-    `运行插件 preApply 脚本：${target.pluginId} / ${target.platform} / ${target.scope}。`));
-}
-
-async function executePortablePreApply(plan: RecoveryPlan, prepared: PortablePreparation,
-  agent: PortableAgent, runtime: RebuildCommandRuntime): Promise<string | undefined> {
-  if (prepared.mode === 'cleanup' || plan.command === 'cleanup' || plan.command === 'uninstall') return;
-  const plugins = portablePluginClosure(plan, prepared);
-  const required = plan.preApplyAuthorization?.filter((target) => target.platform === agent
-    && plugins.some((plugin) => plugin.pluginId === target.pluginId)) ?? [];
-  return executePreApplyAuthorization(plan, required, runtime);
-}
-
-async function executePreApplyAuthorization(plan: RecoveryPlan, required: readonly PreApplyAuthorizationTarget[],
-  runtime: RebuildCommandRuntime): Promise<string | undefined> {
-  if (!required.length) return;
-  if (plan.options.yes !== true && runtime.preApplyConfirmed !== true) return 'preApplyAuthorizationRequired';
-  const cache = runtime.preApplyExecutionCache ??= new Map<string, Promise<void>>();
-  for (const target of required) {
-    runtime.signal?.throwIfAborted();
-    const plugin = plan.demand.plugins.find((entry) => entry.pluginId === target.pluginId);
-    if (!plugin || plugin.sourceIdentity !== target.sourceIdentity) return 'sourceUnavailable';
-    const context = target.scope === plan.options.scope ? plan.context
-      : await createScopeContext({ scope: target.scope, cwd: plan.context.callerCwd, env: plan.options.env });
-    try {
-      const projectKey = target.scope !== 'project' ? '' : target.platform === 'codex'
-        ? await resolveCodexProjectKey(context.executionCwd) : target.platform === 'claude'
-          ? await resolveClaudeProjectKey(context.executionCwd) : context.projectKey;
-      const key = [target.sourceIdentity, target.pluginId, target.platform, target.scope, projectKey].join('\0');
-      let execution = cache.get(key);
-      if (!execution) {
-        execution = runPreApplyScript({ executionWindow: runtime.preparedArtifactRenderResults, plugin,
-          target: { kind: 'host', platform: target.platform, scope: target.scope,
-            ...(target.scope === 'project' ? { projectRoot: context.executionCwd } : {}) },
-          cwd: context.executionCwd, context: { env: context.env, interruption: runtime.interruption },
-          referencePlugins: plan.demand.plugins, scriptTimeoutMs: plan.options.scriptTimeoutMs,
-          onScriptExecuted: () => { runtime.nativeObservationBatch?.invalidateAll(); runtime.catalogReadScope?.invalidateBundleReads(); } });
-        cache.set(key, execution);
-      }
-      await execution;
-    }
-    catch (error) {
-      const interrupted = recoveryInterruptionCode(error, runtime.signal);
-      if (interrupted) {
-        const affected = pair(plan, target.pluginId, target.platform);
-        if (affected) {
-          affected.execution = 'partial'; affected.observation = 'unknown'; affected.content = 'unknown';
-          block(affected, interrupted);
-        }
-        plan.receipt.outputsMayHaveChanged = true;
-        throw error;
-      }
-      const operationDiagnostic = readSafeOperationError(error);
-      const affected = pair(plan, target.pluginId, target.platform);
-      if (affected) {
-        affected.execution = 'failed';
-        block(affected, 'preApplyFailed');
-        if (affected.delivery?.kind === 'native') {
-          const identity = { pluginId: target.pluginId, pluginName: plugin.manifest.name, pluginVersion: plugin.manifest.version,
-            sourceId: plugin.sourceId, sourceIdentity: target.sourceIdentity, platform: affected.delivery.platform,
-            scope: target.scope, cwd: context.executionCwd };
-          const failure = { phase: 'preApply' as const, message: operationDiagnostic?.safeMessage ?? 'The preApply script failed.',
-            ...(operationDiagnostic ? { operationDiagnostic } : {}) };
-          affected.backend = buildRebuildReceiptJson(plan.command, { platforms: [target.platform], plugins: [], warnings: [],
-            targetResults: [{ target: identity, action: 'install', state: 'failed', errorCode: 'preApplyFailed' }],
-            rebuildResults: [{ status: 'failed', command: plan.command, target: identity, actions: [{ name: 'preApply', status: 'failed' }],
-              cleanupAttempted: false, removed: [], absent: [], residual: [], quarantined: [], failures: [failure], error: failure }] });
-        }
-      }
-      return 'preApplyFailed';
-    } finally { if (context !== plan.context) await context.dispose(); }
-  }
-}
-
-/** Run the reviewed replacement's hooks before any dependent old-output cleanup. */
-export async function executeRecoveryPreApply(plan: RecoveryPlan, pluginId: string, agent: AgentId,
-  runtime: RebuildCommandRuntime): Promise<string | undefined> {
-  if (plan.command === 'cleanup' || plan.command === 'uninstall') return;
-  if (plan.receipt.nativeToolChanges?.length && plan.options.yes !== true) return 'nativeToolAuthorizationRequired';
-  const target = pair(plan, pluginId, agent);
-  if (!target) return 'preApplyTargetUnavailable';
-  if (target.blockers.length) return target.blockers[0]!.code;
-  if (target.delivery?.kind === 'native') {
-    const platform = target.delivery.platform;
-    try {
-      const authorization = await nativeOperation(plan, [pluginId], platform, true,
-        { ...runtime, resolvePreApplyAuthorization: true }, plan.command, [{ pluginId, platform }]);
-      if (authorization.overallState !== 'succeeded' || !authorization.preApplyAuthorization) {
-        return authorization.targetResults.find((result) => result.errorCode)?.errorCode ?? 'preApplyAuthorizationUnavailable';
-      }
-      const blocked = authorization.dependencyPlan?.targets.find((entry) => entry.action === 'block'
-        && (entry.pluginId === pluginId || entry.requiredBy.includes(pluginId)));
-      if (blocked) return blocked.errorCode ?? 'nativePreparationFailed';
-      return executePreApplyAuthorization(plan, authorization.preApplyAuthorization, runtime);
-    } catch (error) {
-      if (recoveryInterruptionCode(error, runtime.signal)) throw error;
-      return readSafeOperationError(error)?.code ?? errorCode(error, 'nativePreparationFailed');
-    }
-  }
-  if (isPortableAgent(agent)) {
-    const prepared = plan.portableGroups.find((group) => group.options.selector === pluginId
-      && group.options.agents.includes(agent));
-    if (prepared) return executePortablePreApply(plan, prepared, agent, runtime);
-  }
 }
 
 export async function checkFootprints(plan: RecoveryPlan): Promise<void> {
@@ -1050,10 +893,9 @@ export async function prepareScopedRecovery(command: RecoveryCommand, selectors:
     else for (const agent of result.agents) block(pair(plan, result.pluginId, agent)!, result.code);
   }
   for (const prepared of plan.portableGroups) portableResults(plan, prepared);
-  preparePortablePreApplyAuthorization(plan);
   // A confirmed Portable no-op has no output to share, replace or retire. Its own
   // generation, owner and bytes are still rechecked before execution and after it.
-  const portableNoOp = command === 'sync' && !plan.nativeGroups.length && !plan.preApplyAuthorization?.length
+  const portableNoOp = command === 'sync' && !plan.nativeGroups.length
     && plan.portableGroups.length > 0 && plan.portableGroups.every((group) => isHealthyPortableProvider(group)
       && group.options.agents.every((agent) => selectedAction(plan, group.options.selector, agent) === 'sync'));
   if (command !== 'cleanup' && command !== 'uninstall' && !portableNoOp) {
@@ -1131,12 +973,7 @@ async function recheckPortableRecovery(plan: RecoveryPlan, groups: readonly Port
   progress?: CheckedPortableProgress,
   readScope?: CatalogPreparationReadScope): Promise<RecoveryDiagnostic | undefined> {
   const executable = groups.filter(({ options }) => !options.agents.every((agent) => pair(plan, options.selector, agent)?.blockers.length));
-  const providers = new Set(executable.flatMap((group) => plan.options.portableProviderChecks?.get(group.options.selector) ?? []));
-  const inspections = [
-    ...executable,
-    ...plan.portableProtectionGroups,
-    ...providers,
-  ];
+  const inspections = [...executable, ...plan.portableProtectionGroups];
   if (!inspections.length) return;
   const useClosureRecheck = readScope === undefined;
   const fallbackScope = readScope ?? new CatalogPreparationReadScope({ env: plan.context.env, signal: plan.runtime.signal });
@@ -1186,9 +1023,7 @@ async function recheckPortableRecovery(plan: RecoveryPlan, groups: readonly Port
     }
     const checked = await inspectPortableRecovery({ ...prepared.options, catalogOperationContext: current,
       signal: plan.runtime.signal }, effectiveScope);
-    // The provider ran first. Its original missing state is never sufficient for a consumer.
-    if (providers.has(prepared) && !isHealthyPortableProvider(checked)
-      || !await portableReviewMatches(prepared, checked, progress?.completed)) return diagnostic('operationReviewStale');
+    if (!await portableReviewMatches(prepared, checked, progress?.completed)) return diagnostic('operationReviewStale');
   }, { signal: plan.runtime.signal });
   return problems.find((problem) => problem !== undefined);
 }
@@ -1232,7 +1067,7 @@ async function executeNativeGroup(plan: RecoveryPlan, group: NativeGroup, native
       throw error;
     }
     const code = errorCode(error, 'nativeRecoveryFailed');
-    receipt.outputsMayHaveChanged ||= code !== 'preApplyAuthorizationRequired';
+    receipt.outputsMayHaveChanged = true;
     for (const { pluginId, platform } of nativeGroupTargets(group)) {
       const target = pair(plan, pluginId, agentForPlatform(platform))!;
       target.execution = 'failed'; block(target, code); }
@@ -1251,10 +1086,8 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
         platform: 'generic', scope: plan.options.scope }, 'running'); }
       catch { /* Display callbacks don't control execution. */ }
     };
-    const providers = plan.options.portableProviderChecks?.get(prepared.options.selector);
-    const checkPrewrite = jointChecked || providers?.length ? () => recheckPortableRecovery(plan, [prepared], progress) : undefined;
+    const checkPrewrite = jointChecked ? () => recheckPortableRecovery(plan, [prepared], progress) : undefined;
     const agents: PortableAgent[] = [];
-    await nativeRuntime.rootHookPhase?.before();
     for (const agent of prepared.options.agents) {
       if (pair(plan, prepared.options.selector, agent)!.blockers.length) continue;
       const outcomes: PortableExecutionTarget[] = prepared.targets.filter((entry) => entry.agent === agent).map((entry) => {
@@ -1267,32 +1100,14 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
         portableOutcomes(plan, prepared, agent, outcomes, []);
         continue;
       }
-      const hasScript = plan.preApplyAuthorization?.some((target) => target.platform === agent
-        && portablePluginClosure(plan, prepared).some((plugin) => plugin.pluginId === target.pluginId));
-      const preApply = async () => {
-        onStart();
-        const stale = await checkPrewrite?.();
-        if (stale) { receipt.blockers.push(stale); return stale.code; }
-        return executePortablePreApply(plan, prepared, agent, nativeRuntime);
-      };
-      const preApplyFailure = !hasScript ? undefined : nativeRuntime.installAdmission
-        ? await nativeRuntime.installAdmission.run([{ kind: 'exclusive' }], preApply, nativeRuntime.signal) : await preApply();
-      if (preApplyFailure) {
-        const target = pair(plan, prepared.options.selector, agent)!;
-        portableOutcomes(plan, prepared, agent, prepared.targets.filter((entry) => entry.agent === agent)
-          .map((entry) => unobservedPortableTarget(entry, preApplyFailure)), [preApplyFailure]);
-        if (preApplyFailure !== 'operationReviewStale') target.execution = 'failed';
-        continue;
-      }
       agents.push(agent);
     }
-    await nativeRuntime.rootHookPhase?.after();
     if (!agents.length) continue;
     let interruption: PortableInterruptedError | undefined;
     const result = await executePortableRecovery({ prepared, token: nativeRuntime.awHomeMutationToken!, authorizeUpdate: plan.options.yes,
       action: selectedAction(plan, prepared.options.selector, 'generic'), force: plan.options.force,
       targets: prepared.targets.filter((target) => agents.includes(target.agent)).map(({ skill, agent }) => ({ skill, agent })),
-      progress, checkPrewrite, readProviders: providers, onStart, admission: nativeRuntime.installAdmission, signal: nativeRuntime.signal }).catch((error) => {
+      progress, checkPrewrite, onStart, admission: nativeRuntime.installAdmission, signal: nativeRuntime.signal }).catch((error) => {
       if (!(error instanceof PortableInterruptedError)) throw error;
       interruption = error;
       return error.result;

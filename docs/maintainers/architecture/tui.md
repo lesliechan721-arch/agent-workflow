@@ -74,7 +74,7 @@ TUI 批量写入支持添加、同步、重建、移除和普通清理；force c
 
 ## 确认与结果
 
-平台 Review 消费冻结的 deploymentPlans，按平台及实际产品面展示组件、原生动作、补足位置、共享影响、preApply 与重载要求。unmet 保留具体 requiredFeatures 的 feature/values 和 componentId，例如缺少 block 或 plugin-agents 覆盖。准备失败的平台也进入 Review，不因无动作而消失。
+平台 Review 消费冻结的 deploymentPlans，按平台及实际产品面展示组件、原生动作、补足位置、共享影响与重载要求。unmet 保留具体 requiredFeatures 的 feature/values 和 componentId，例如缺少 block 或 plugin-agents 覆盖。准备失败的平台也进入 Review，不因无动作而消失。
 
 命令权限的 Review 从同一计划展示将写入的宿主规则与额外匹配影响。OpenCode User 规则联动时，Review 列出各已知 Project 配置及待增删的规则。完成确认后，适用的额外匹配提示保留在结果中。[CLI 诊断合同](../../reference/cli.md#4-业务-payload-的边界)
 
@@ -90,7 +90,7 @@ TUI 的部署与来源变更入口在进入 Review 前先进入 `ReviewPreparing
 
 Review 仍是用户确认边界。插件 Review 展示请求声明、实际平台与范围动作及关键影响。直接 CLI 的 `--yes` 和 TUI 风险层使用同一冻结计划推导的确认效果。恢复跨范围依赖或更新共享包时，显示动作等级、影响范围、适用的版本变化及已知本地消费者，其他项目未观察。共享替换和重建须说明对其他项目的潜在影响。Review evidence 包含 Active snapshot digest。用户确认后才进入 `Progress` 并开始插件或配置写执行；`Progress` 不接受 Esc 取消，只能按现有约定请求在操作完成后退出。`ReviewPreparing` 的可取消准备状态和 `Progress` 的已接受写状态不得共用 busy 或取消语义；除上文明确的“刷新并同步”弱状态刷新外，准备阶段保持只读。锁内底层写入校验见[生命周期写入流程](lifecycle.md#写入流程与确认)。Catalog generation Execute 在同一锁内逐字段匹配 Review 时 Active 的存在性、logical identity、snapshot digest、source fingerprint/identity、commit 和 manifest digest；无 Active Review 不可覆盖并发新建的 Active。repair 匹配后才替换目标 entry，并复用同一锁 token 提交 state。provider resolve 和普通 content-addressed store publication 保持锁外；stale 操作最多留下可删除 orphan，不覆盖 Active。
 
-操作 Review 先从执行计划分别投影用户汇总和技术详情，再独立分页；数据量不改变默认信息边界。技术分组中的共享、删除和脚本风险仍须在用户汇总中说明。完整汇总保留在页面，确认汇总要求额外授权时才打开风险确认层，默认选择返回检查。确认层绑定当前 Review ticket，不建立另一套授权；它独占输入，取消保留页面上下文，失效或过期的 ticket 不可执行。风险内容超出空间时可分页阅读，低于最低终端尺寸不接受写入确认。
+操作 Review 先从执行计划分别投影用户汇总和技术详情，再独立分页；数据量不改变默认信息边界。技术分组中的共享和删除风险仍须在用户汇总中说明。完整汇总保留在页面，确认汇总要求额外授权时才打开风险确认层，默认选择返回检查。确认层绑定当前 Review ticket，不建立另一套授权；它独占输入，取消保留页面上下文，失效或过期的 ticket 不可执行。风险内容超出空间时可分页阅读，低于最低终端尺寸不接受写入确认。
 
 普通移除计划包含自动依赖清理时，汇总列出每个依赖的插件、Agent 和 scope；执行前必须再进入风险确认层，默认选择返回检查。取消二次确认不执行需求或输出写入。依赖清理位置与原移除计划一起冻结，不能在确认后扩大清理集合。
 
@@ -112,7 +112,7 @@ TUI preview 保持只读，显示本次本机 CLI 的来源与版本。CLI 缺�
 
 ## 设置保存与应用
 
-TUI 把结构损坏的 store、Catalog/schema 不可用和字段覆盖无效分开处理。结构损坏页只显示 profile、脱敏 target 摘要和稳定 code，并只允许整层 reset 或返回；qualified plugin ID 和 profile 可直接建立 reset Review，不要求 Catalog 或 schema 可用。Catalog/schema 不可用时不打开字段编辑器；可确定设置层目标时仍可整层 reset。用户可从该页进入嵌套来源恢复；完成后返回原 plugin、profile、group 和 field 锚点，重新读取 schema 并重新校验父草稿。消失或变为无效的字段必须显式显示并阻止保存，直到用户放弃该项草稿；旧 Review ticket、evidence 和确认不能复用，也不能自动提交。字段覆盖无效时继续提供字段修改、unset 和整层 reset，并只把低层脱敏值显示为“删除后恢复”的解释，不把它投影为可运行 effective。保存、批保存和重置 Review 共用[配置影响判断](config-and-status.md#42-保存提交save与应用生效apply的解耦架构)，未知影响仍显示保守的原生和 generic 目标；重置只清除配置层，不授权运行安装脚本。配置已提交但 apply 失败的结果页明确保留设置，并可通过新的 Review 重新采集 evidence 后调用现有 runtime replay；`invalidConfig` 结果只返回设置修复，不提供直接 retry apply。reset 结果页显示四种 receipt disposition，quarantine 仍只显示 basename。
+TUI 把结构损坏的 store、Catalog/schema 不可用和字段覆盖无效分开处理。结构损坏页只显示 profile、脱敏 target 摘要和稳定 code，并只允许整层 reset 或返回；qualified plugin ID 和 profile 可直接建立 reset Review，不要求 Catalog 或 schema 可用。Catalog/schema 不可用时不打开字段编辑器；可确定设置层目标时仍可整层 reset。用户可从该页进入嵌套来源恢复；完成后返回原 plugin、profile、group 和 field 锚点，重新读取 schema 并重新校验父草稿。消失或变为无效的字段必须显式显示并阻止保存，直到用户放弃该项草稿；旧 Review ticket、evidence 和确认不能复用，也不能自动提交。字段覆盖无效时继续提供字段修改、unset 和整层 reset，并只把低层脱敏值显示为“删除后恢复”的解释，不把它投影为可运行 effective。保存、批保存和重置 Review 共用[配置影响判断](config-and-status.md#42-保存提交save与应用生效apply的解耦架构)，未知影响仍显示保守的原生和 generic 目标；重置只清除配置层。配置已提交但 apply 失败的结果页明确保留设置，并可通过新的 Review 重新采集 evidence 后调用现有 runtime replay；`invalidConfig` 结果只返回设置修复，不提供直接 retry apply。reset 结果页显示四种 receipt disposition，quarantine 仍只显示 basename。
 
 进入声明了建议的标量或集合（`type: "set"`）属性时异步查询，复合对象在依赖属性之后、目标属性之前提供组合选择入口。`type: "set"` 字段与属性使用专用多选集合编辑器（`ConfigSetEditor`），支持切换静态预设、异步建议项（`kind: "set"`）与自由自定义项（`items.choices.allowCustom`），按 `canonicalizePluginConfigValueForSchema` 规范序回填草稿；复合对象建议的 `set` 补丁支持同时写入标量与 `set` 目标属性。公共视图隐藏当前分支的平台专属标量、`set` 与标量数组属性。切换执行器时按新分支更新可编辑属性，只有存在可编辑目标时才显示组合入口。开启 `omitMissing` 的摘要只拼接现有值，全部缺失时使用缺省文本；`format: "list"` 以 `, ` 拼接集合或标量数组元素，`format: "count"` 支持数组与集合计数。选择叶项会把整组设置与清除动作合并进对象草稿；两级选择器返回父级时保留草稿。成功结果带说明时仍展示。已确认不适用的属性只提供说明、手工输入及已有值删除；没有探针、暂时失败或无候选时，只显示匹配当前依赖的静态预设。按 `r` 刷新，离开或取消时忽略迟到结果。带有效推荐标识的对象响应按共享身份缓存，使用不同档位时重新投影；其他响应按档位隔离。缓存只在当前会话保留。标量属性的 `clearsOnChange` 与变体切换产生的清理合并展示，确认后一起写回草稿。
 
@@ -181,7 +181,7 @@ TUI 在 Controller/ViewModel 层把现有 source、status target、dependency、
 操作结果诊断在 CLI/runtime 服务边界抽取可信 code、stage、target、exitCode 和已知 cause，再进入 TUI 私有投影；原始异常和返回结果不进入公开历史或报告，未知异常正文、任意 stderr 和未知 cause 不进入公共 snapshot。统一诊断按操作类型适配返回结果与安全异常：
 
 - 来源变更操作（`catalogGeneration`）：分别保留配置提交、Catalog 启用与主来源切换事实。配置保存后启用失败（`partialReason: 'activation'`）保留已提交配置；Catalog 已启用但主来源切换失败（`partialReason: 'primary'`）保留有效 generation 和 `awWrite: 'completed'`、`finalVerification: 'completed'`，明确主来源未改变，绝不简化为全部失败或配置未生效。
-- 插件写入与配置应用：分别记录配置提交、AW 写入、preApply 外部影响和最终复核，配置提交后的 apply/status 失败仍显示已保存；preApply 开始后失败时，本目标 AW 写入尚未开始，但外部影响只能标为可能存在。
+- 插件写入与配置应用：分别记录配置提交、AW 写入和最终复核，配置提交后的 apply/status 失败仍显示已保存。
 - 处理现存 `portableInstall` 回执时：现有诊断投影 helper 继续接受该回执，保留安装失败、验证失败和缺失 Skill 事实；失败回执即使缺少完整验证对象或产生 CLI 验证失败，最终验证保留为 `unknown`，未确认不得报验证完成。该规则仅描述现有诊断 helper 的回执处理契约，不表示或恢复独立 Portable TUI 安装入口。
 
 SessionHost 持有最多 20 条安全内存记录并跨会话重载复用，记录 ID 绑定 session epoch 和 operation ID；公共 snapshot 只包含小摘要和记录 ID。单次诊断正文最多 256 KiB 或 1000 行，截断必须明确标记。完整正文与短摘要共用脱敏规则，但不先按短摘要的 240 字符限额删除尾部；详情、技术信息和报告按终端显示宽度换行，再按显示行分页，CJK 和长行尾部仍可阅读。安全报告先预览，再由用户显式保存到本地唯一文件；不自动上传，也不建立持久诊断状态或改变 Receipt、Status JSON schema。
@@ -209,7 +209,7 @@ SessionHost 持有最多 20 条安全内存记录并跨会话重载复用，记�
 | 来源检查、编辑与修复 | `source …` | 插件来源 → 详情、编辑或完整草稿；见[来源与插件更新](#来源与插件更新)。 |
 | Catalog Store | `cache status/prune` | Store 页面 → 精确预览 → 显式确认；见[来源与插件更新](#来源与插件更新)。 |
 | 状态、诊断、操作记录和报告 | `plugin status`、安全诊断 | 问题详情、更多操作或帮助 → 操作记录 → 详情、报告预览与显式保存；见[诊断与脱敏](#诊断与脱敏)。 |
-| 安装前脚本超时 | `--script-timeout` | 会运行脚本的单插件、批量或 apply 操作汇总 → 高级选项；改值重新准备，执行只用确认值，见 [preApply](lifecycle.md#preapply)。 |
+| 插件脚本超时 | `--script-timeout` | 会运行渲染或片段脚本的单插件、批量或 apply 操作汇总 → 高级选项；范围 1000–1800000 毫秒（默认 300000 毫秒），改值重新准备，执行只用确认值，见[动态 Renderer 合同](../../reference/plugin-runtime.md#3-动态-renderer-与-platformcomponentplan-合同)。 |
 | 受限 ownership 修复 | `plugin remove --only outputs --force` | 单目标受限清理检查 → 新确认；见[受限 force cleanup](lifecycle.md#受限-force-cleanup)。 |
 | 独立命令插件（`kind: "command"`）与托管命令包变化 | `plugin install/sync/remove`、`config … --apply` | 列表/详情展示 `Command` 徽章，安装/移除跳过平台与 scope 选择（固定 User，零 target 可操作），配置仅展示 `common` 层；`agent-subagent` 通过对象复合建议自动发现已装插件执行器并绑定为 `adapter: "plugin"` 实例；见[确认与结果](#确认与结果)。 |
 

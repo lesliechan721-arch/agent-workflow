@@ -6,7 +6,6 @@ import {
   deriveConfigApplyConfirmation, disposePluginConfigApply, preparePluginConfigApply, type ApplyPluginConfigOptions, type PreparedPluginConfigApply,
 } from '../utils/plugin-config-write.js';
 import { commandOnlyCandidatesMatch, prepareConfigSelectionPackages, type ConfigCommandPackageEvidence, type LockedConfigCommandCandidates } from '../utils/plugin-config-command-apply.js';
-import type { PreApplyAuthorizationTarget } from './rebuild-command.js';
 import { recoveryHostPermissionEffects } from '../lifecycle/confirmation.js';
 
 interface ReviewedConfigApply {
@@ -14,7 +13,6 @@ interface ReviewedConfigApply {
   commandPackageEvidence: ConfigCommandPackageEvidence[];
   evidence?: unknown;
   hostPermissionEffects: Confirmation['effects'];
-  preApplyAuthorization: PreApplyAuthorizationTarget[];
   selection?: ConfigMutationApplySelection;
   lockedCommands?: LockedConfigCommandCandidates;
   lockedPreparation?: PreparedPluginConfigApply;
@@ -54,7 +52,6 @@ export async function preparePublicConfigConfirmation(options: ApplyPluginConfig
           prepareLockedExecution: options.mutation === undefined } }, { comparePublishedOutputs: options.mutation === undefined });
       commandPackageEvidence = prepared.commandPackageEvidence;
     }
-    const preApplyAuthorization = prepared?.preApplyAuthorization ?? [];
     const hostPermissionEffects = prepared ? recoveryHostPermissionEffects(prepared.plan) : [];
     const confirmation = deriveConfigApplyConfirmation(options, prepared, {
       commandPackageEvidence,
@@ -70,6 +67,6 @@ export async function preparePublicConfigConfirmation(options: ApplyPluginConfig
     }
     retained = Boolean(prepared && !options.mutation && options.awHomeMutationToken);
     return { confirmation, selection, lockedCommands, commandPackageEvidence, evidence: prepared?.evidence, hostPermissionEffects,
-      preApplyAuthorization, lockedPreparation: retained ? prepared : undefined };
+      lockedPreparation: retained ? prepared : undefined };
   } finally { if (prepared && !retained) await disposePluginConfigApply(prepared.plan); }
 }

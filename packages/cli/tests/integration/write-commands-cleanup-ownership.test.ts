@@ -1240,7 +1240,6 @@ describe('five namespaced write commands', () => {
       manifest.platforms = ['codex'];
       manifest.scripts = {
         artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } },
-        preApply: { path: './scripts/pre-apply.mjs' },
       };
       manifest.artifacts = { configKeys: [], scopes: ['project'] };
       (manifest.extensions ??= {}).agents = [{ name: 'damaged-demo', description: 'Exact recoverable role.', prompt: 'Keep this role bounded.' }];
@@ -1251,10 +1250,6 @@ describe('five namespaced write commands', () => {
     };
     await createDependencyCatalogSnapshotFixture(sourceRoot, [forcePlugin, { name: 'unrelated' }]);
     await writeEmptyAgentProbeRenderer({ pluginRoot: path.join(sourceRoot, 'plugins', 'demo'), counterRoot });
-    await fs.outputFile(
-      path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'pre-apply.mjs'),
-      "process.exit(0);\n",
-    );
     await createDependencyCatalogSnapshotFixture(sourceRoot, [forcePlugin, { name: 'unrelated' }]);
     const sourceSnapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
     await replaceCatalogSourcesConfig({
@@ -1273,8 +1268,6 @@ describe('five namespaced write commands', () => {
     const renderCounter = path.join(counterRoot, 'render-count.txt');
     const renderCountBefore = await fs.readFile(renderCounter);
     await writeEmptyAgentProbeRenderer({ pluginRoot: path.join(sourceRoot, 'plugins', 'demo'), fail: true, counterRoot });
-    await fs.outputFile(path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'pre-apply.mjs'),
-      "throw new Error('force cleanup must not run preApply');\n");
     await createDependencyCatalogSnapshotFixture(sourceRoot, [forcePlugin, { name: 'unrelated' }]);
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env: isolation.env, impactConfirmed: true });
     const skillsRoot = path.join(isolation.layout.fixtureCwd, '.agents', 'skills');

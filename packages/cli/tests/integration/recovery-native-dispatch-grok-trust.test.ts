@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'fs-extra';
 import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runRecovery } from '../../src/lifecycle/operation.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
@@ -29,7 +29,6 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
   await createEmptyGitRepository(cwd);
   const catalog = path.join(cwd, 'grok-catalog');
   const host = resolvePlatformConfigRoot('grok', { cwd, env });
-  const projectScript = path.join(cwd, 'project-preapply');
   const names = ['base', 'bundle'];
   const platforms = grokOnly ? ['grok'] as const : ['grok', 'generic'] as const;
   for (const name of permissionOnly ? [] : names) {
@@ -37,12 +36,6 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
     await fs.outputFile(path.join(skill, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}.\n---\nUse ${name}.\n`);
     await fs.outputFile(path.join(skill, 'README.md'), `Use ${name}.\n`);
   }
-  if (failProject) await fs.outputFile(path.join(catalog, 'plugins/base/pre-apply.mjs'), [
-    "import fs from 'node:fs';",
-    "if (JSON.parse(fs.readFileSync(0, 'utf8')).target.scope === 'project') {",
-    `  fs.writeFileSync(${JSON.stringify(projectScript)}, 'attempted'); process.exit(6);`,
-    "}",
-  ].join('\n'));
   await createDependencyCatalogSnapshotFixture(catalog, names.map((name) => ({
     name, dependencies: name === 'bundle' ? ['base'] : [], configureManifest(manifest) {
       manifest.platforms = [...platforms];
@@ -52,7 +45,6 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
         name: 'report', allow: ['env fixture-report'], ask: ['fixture-report show'], deny: ['fixture-report check'],
       }] };
       if (permissionOnly) manifest.extensions = { permissions: [{ name: 'native', deny: ['report shared', 'report ' + name] }] };
-      if (failProject && name === 'base') manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
       if (baseHook && name === 'base') manifest.extensions = { hooks: [{ id: 'start', event: 'session_start', feedback: 'notify', command: 'true' }] };
     },
   })));
@@ -118,7 +110,7 @@ async function grokTrustFixture({ failProject = false, baseHook = false, command
     registered.set(plugin, { name: plugin, path: installed, source: approvedSource });
     return aw(retries[0]!);
   };
-  return { cwd, env, aw, projectScript, trustAndRetry, registered, runner };
+  return { cwd, env, aw, trustAndRetry, registered, runner };
 }
 
 describe('Grok native recovery and trust', () => {
@@ -463,15 +455,28 @@ describe('Grok native recovery and trust', () => {
     expect((await fs.stat(sibling)).mtimeMs).toBe(stamp);
   });
 
-  it('keeps Grok User trust and one Project retry after the Project preApply independently fails', async () => {
-    const { cwd, env, aw, projectScript } = await grokTrustFixture({ failProject: true });
+  it('keeps Grok User trust and one Project retry after the Project publication independently fails', async () => {
+    const { cwd, env, aw } = await grokTrustFixture({ failProject: true });
     for (const scope of ['user', 'project'] as const) await writeIntentFixture({ cwd, env, scope },
       { roots: [{ pluginId: 'local/base' }], targets: ['grok'] });
-    const result = await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'project', '--target', 'grok']);
+    const projectPackageRoot = path.join(cwd, '.grok', 'plugins', 'aw-local-base');
+    let failed = false;
+    const move = fs.move.bind(fs);
+    const spy = vi.spyOn(fs, 'move').mockImplementation(async (source: string, destination: string, options?: fs.MoveOptions) => {
+      if (destination === projectPackageRoot && !failed) {
+        failed = true;
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return move(source, destination, options);
+    });
+    let result;
+    try {
+      result = await aw(['aw', 'plugin', 'sync', 'local/base', '--context', 'project', '--target', 'grok']);
+    } finally { spy.mockRestore(); }
+    expect(failed).toBe(true);
     expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
-    expect(await fs.readFile(projectScript, 'utf8')).toBe('attempted');
     expect(result.data.nodeResults.find((target) => target.scope === 'project')).toMatchObject({
-      pluginId: 'local/base', target: 'grok', execution: 'failed', blockerCodes: expect.arrayContaining(['preApplyFailed']),
+      pluginId: 'local/base', target: 'grok', execution: 'partial',
     });
     expect(result.data.remainingTargets).toEqual(expect.arrayContaining(['user', 'project'].map((scope) =>
       ({ pluginId: 'local/base', target: 'grok', scope }))));

@@ -7,8 +7,6 @@ import {
   ARTIFACT_FRAGMENTS_TIMEOUT_MIN_MS,
   CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS,
   CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS,
-  PLUGIN_SCRIPT_TIMEOUT_MAX_MS,
-  PLUGIN_SCRIPT_TIMEOUT_MIN_MS,
 } from './plugin-script-contract.js'
 import { PLATFORM_TARGETS, NATIVE_PLATFORM_TARGETS } from './platform-support.js'
 import { PUBLIC_HOOK_EVENTS } from './hooks-contract.js'
@@ -21,7 +19,7 @@ export const PLUGIN_AUTHORING_CAPABILITY_SURFACES = [
   'extensions',
   'mcp',
   'config',
-  'pre-apply',
+  'scripts',
   'managed-commands',
   'native-tools',
   'artifacts',
@@ -190,12 +188,9 @@ const registry = {
         { field: 'config.presentation.groups', type: 'group[]', required: false },
       ],
     },
-    'pre-apply': {
-      surface: 'pre-apply',
+    scripts: {
+      surface: 'scripts',
       entries: [
-        { field: 'scripts.preApply', type: '{path,timeoutMs?}', required: false },
-        { field: 'scripts.preApply.path', type: './ Node path', required: true },
-        { field: 'scripts.preApply.timeoutMs', type: 'integer', required: false, acceptedValues: `${PLUGIN_SCRIPT_TIMEOUT_MIN_MS}..${PLUGIN_SCRIPT_TIMEOUT_MAX_MS}` },
         { field: 'scripts.helpers.config', type: './ Node path', required: false },
         { field: 'scripts.node.packageRoot', type: './ package directory path', required: false },
         { field: 'scripts.node.build', type: '{runner,path,args?}', required: false },

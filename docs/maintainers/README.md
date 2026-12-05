@@ -48,7 +48,7 @@
 | TUI 页面、键盘、导航、Review、结果或诊断投影 | [TUI 当前交互与能力](architecture/tui.md) | 仅改交互不追加底层合同；改变底层业务语义追加生命周期、状态、来源或公开 Review 合同。 |
 | 配置行为、状态证据或判定 | [状态与配置](architecture/config-and-status.md) | 改作者声明、校验或版本语义读[Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md)；改交互时读 TUI。 |
 | Catalog 来源、Active、缓存或 Store | [Catalog Sources](architecture/catalog-sources.md) | 改外部格式或消费语义读[外部 Catalog 参考合同](../reference/catalog.md)；改发布流程读[发布流程](release.md)，改 CI 工作流读[CI 说明](ci.md)。 |
-| manifest、资源、renderer 或 preApply | [Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md) 与 [插件运行时合同](../reference/plugin-runtime.md) | 触及平台投影读[平台边界](architecture/platforms.md)；生命周期顺序读 [preApply](architecture/lifecycle.md#preapply)；涉及命令或原生制品读[托管命令](../reference/managed-commands.md)或[原生工具](../reference/native-tools.md)。 |
+| manifest、资源或 renderer | [Plugin Manifest 与配置声明合同](../reference/manifest-and-config.md) 与 [插件运行时合同](../reference/plugin-runtime.md) | 触及平台投影读[平台边界](architecture/platforms.md)；生命周期顺序读[写入流程与确认](architecture/lifecycle.md#写入流程与确认)；涉及命令或原生制品读[托管命令](../reference/managed-commands.md)或[原生工具](../reference/native-tools.md)。 |
 | 平台边界、原生/Portable 投影或 Windows helper | [平台边界](architecture/platforms.md) | 涉及命令或原生制品追加[托管命令](../reference/managed-commands.md)或[原生工具](../reference/native-tools.md)。 |
 | Review/Eval 准备、取证、执行或来源绑定 | [Review 与 Eval 架构说明](architecture/review-eval.md) 与 [Review 取证与 Eval 评估合同](../reference/review-and-eval.md) | 具体 runner 用法和插件协议读取所属插件的 README、SKILL 和条件引用。 |
 | 持久/协调机制、并发、配置/状态写入、恢复、跨系统一致性及相关评审 | 本页的[项目设计约束](#项目设计约束) | 再读相应架构主题；发布与发布恢复另读[发布流程](release.md)。 |

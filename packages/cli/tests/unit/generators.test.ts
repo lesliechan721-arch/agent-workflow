@@ -1103,7 +1103,7 @@ describe('local-plugin generator', () => {
     ).rejects.toThrow('build changed plugin name');
   });
 
-  it('copies preApply, helper/runtime closure, and production package files into the bundle', async () => {
+  it('copies helper/runtime closure and production package files into the bundle', async () => {
     const repoRoot = await makeTempRepo();
     const pluginRoot = path.join(repoRoot, 'plugins', 'git-commit');
     const manifest = await readFixturePluginManifest(repoRoot);
@@ -1115,13 +1115,11 @@ describe('local-plugin generator', () => {
         vitest: '^3.0.0',
       },
     });
-    await fs.writeFile(path.join(pluginRoot, 'scripts', 'linux.mjs'), 'import chalk from "chalk";\nimport "./shared.mjs";\n', 'utf8');
-    await fs.writeFile(path.join(pluginRoot, 'scripts', 'aw-config.mjs'), 'import "./config-shared.mjs";\n', 'utf8');
+    await fs.writeFile(path.join(pluginRoot, 'scripts', 'aw-config.mjs'), 'import chalk from "chalk";\nimport "./shared.mjs";\nimport "./config-shared.mjs";\n', 'utf8');
     await fs.writeFile(path.join(pluginRoot, 'scripts', 'shared.mjs'), 'export const shared = true;\n', 'utf8');
     await fs.writeFile(path.join(pluginRoot, 'scripts', 'config-shared.mjs'), 'export const config = true;\n', 'utf8');
     await fs.writeFile(path.join(pluginRoot, 'scripts', 'lifecycle.test.mjs'), 'throw new Error("test-only");\n', 'utf8');
     manifest.scripts = {
-      preApply: { path: './scripts/linux.mjs' },
       helpers: {
         config: './scripts/aw-config.mjs',
       },
@@ -1141,7 +1139,7 @@ describe('local-plugin generator', () => {
       stagingRunner: createFakeStagingRunner(),
     });
 
-    await expect(fs.pathExists(path.join(outputRoot, 'scripts', 'linux.mjs'))).resolves.toBe(true);
+    await expect(fs.pathExists(path.join(outputRoot, 'scripts', 'aw-config.mjs'))).resolves.toBe(true);
     await expect(fs.pathExists(path.join(outputRoot, 'scripts', 'shared.mjs'))).resolves.toBe(true);
     await expect(fs.pathExists(path.join(outputRoot, 'scripts', 'config-shared.mjs'))).resolves.toBe(true);
     await expect(fs.pathExists(path.join(outputRoot, 'scripts', 'package.json'))).resolves.toBe(true);
@@ -1159,7 +1157,6 @@ describe('local-plugin generator', () => {
       fs.readJson(path.join(outputRoot, '.agents-plugin', 'plugin.json')),
     ).resolves.toMatchObject({
       scripts: {
-        preApply: { path: './scripts/linux.mjs' },
         helpers: {
           config: './scripts/aw-config.mjs',
         },
@@ -1238,7 +1235,7 @@ describe('local-plugin generator', () => {
       'utf8',
     );
     manifest.scripts = {
-      preApply: { path: './scripts/lifecycle.mjs' },
+      helpers: { config: './scripts/lifecycle.mjs' },
       node: {
         packageRoot: './scripts',
       },
@@ -1325,7 +1322,7 @@ describe('local-plugin generator', () => {
       'utf8',
     );
     manifest.scripts = {
-      preApply: { path: './scripts/lifecycle.mjs' },
+      helpers: { config: './scripts/lifecycle.mjs' },
       node: {
         packageRoot: './scripts',
       },
@@ -1360,7 +1357,7 @@ describe('local-plugin generator', () => {
     });
     await fs.writeFile(path.join(pluginRoot, 'scripts', 'lifecycle.mjs'), 'import "runtime-host";\n', 'utf8');
     manifest.scripts = {
-      preApply: { path: './scripts/lifecycle.mjs' },
+      helpers: { config: './scripts/lifecycle.mjs' },
       node: {
         packageRoot: './scripts',
       },
@@ -1404,7 +1401,7 @@ describe('local-plugin generator', () => {
       'utf8',
     );
     manifest.scripts = {
-      preApply: { path: './scripts/lifecycle.mjs' },
+      helpers: { config: './scripts/lifecycle.mjs' },
       node: {
         packageRoot: './scripts',
       },
@@ -1464,7 +1461,7 @@ describe('local-plugin generator', () => {
       'utf8',
     );
     manifest.scripts = {
-      preApply: { path: './scripts/lifecycle.mjs' },
+      helpers: { config: './scripts/lifecycle.mjs' },
       node: {
         packageRoot: './scripts',
       },
@@ -1522,7 +1519,7 @@ describe('local-plugin generator', () => {
     });
     await fs.writeFile(path.join(pluginRoot, 'scripts', 'lifecycle.mjs'), 'import "runtime-host";\n', 'utf8');
     manifest.scripts = {
-      preApply: { path: './scripts/lifecycle.mjs' },
+      helpers: { config: './scripts/lifecycle.mjs' },
       node: {
         packageRoot: './scripts',
       },
@@ -1556,7 +1553,7 @@ describe('local-plugin generator', () => {
     });
     await fs.writeFile(path.join(pluginRoot, 'scripts', 'lifecycle.mjs'), 'import bad from "bad-install-script";\n', 'utf8');
     manifest.scripts = {
-      preApply: { path: './scripts/lifecycle.mjs' },
+      helpers: { config: './scripts/lifecycle.mjs' },
       node: {
         packageRoot: './scripts',
       },

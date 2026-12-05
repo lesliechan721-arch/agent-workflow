@@ -419,7 +419,7 @@ function projectData(command: ProjectedCommandId, r: RecordValue, diagnostics: D
   }
 }
 
-const confirmationCodes = new Set(['confirmationRequired', 'catalogImpactConfirmationRequired', 'catalogSourceImpactConfirmationRequired', 'catalogSourceIdentityChangeConfirmationRequired', 'preApplyAuthorizationRequired', 'sharedNativeConfigApplyConfirmationRequired', 'nativeToolAuthorizationRequired', 'sourceRefreshConfirmationRequired']);
+const confirmationCodes = new Set(['confirmationRequired', 'catalogImpactConfirmationRequired', 'catalogSourceImpactConfirmationRequired', 'catalogSourceIdentityChangeConfirmationRequired', 'sharedNativeConfigApplyConfirmationRequired', 'nativeToolAuthorizationRequired', 'sourceRefreshConfirmationRequired']);
 const blockedCodes = new Set([...confirmationCodes, 'operationReviewStale', 'reviewStale', 'catalogSourceUnavailable', 'catalogGenerationUnavailable', 'catalogGenerationSourceMissing', 'catalogGenerationIdentityMismatch', 'catalogGenerationReviewStale', 'catalogReplaceDamagedRequired', 'catalogGenerationActiveComparisonUnavailable', 'catalogLogicalIdentityChanged', 'catalogVersionConflict', 'catalogRollbackDetected', 'sourceMissing', 'sourceChanged', 'configSchemaUnavailable', 'schemaUnavailable', 'configUnavailable', 'configPlatformNotEnabled', 'configCommonLayerUnavailable', 'deploymentPreferencesInvalid', 'deploymentPreferencesUnavailable', 'projectRootUnavailable', 'awCapabilityUnsupported', 'commandNotFound', 'commandOwnerMismatch', 'commandIdentityConflict', 'commandResourceInvalid', 'commandBindingInvalid', 'managedSourceProtected', 'dependencyStillRequired', 'identityMismatch', 'catalogWorkspaceMissing', 'portableOutputConflict', 'portableUnsupported', 'requiredConfigMissing', 'configInvalid', 'invalidConfig', 'portableSkillNameConflict', 'portableRuntimeImportMissing']);
 function resultStatus(command: string, r: RecordValue, diagnostics: Diagnostic[], exitCode: number): CommandResult['status'] {
   const unsuccessful = r.ok === false || r.valid === false || exitCode !== 0;
@@ -465,9 +465,8 @@ function confirmationFor(command: string, r: RecordValue, yes: boolean, supplied
     : { required: true, provided: yes, effects: [{ code: 'removeOwnedOutput', message: 'Delete the selected reclaimable Catalog cache entries.', impact: 'user-wide' }] };
   if (missing) {
     const source = command.startsWith('source.') || command.startsWith('dev.source.');
-    const preApply = diagnostics.some((entry) => entry.code === 'preApplyConfirmationRequired' || entry.code === 'preApplyAuthorizationRequired');
-    return { required: true, provided: yes, effects: [{ code: source ? 'changeSource' : preApply ? 'runPreApply' : 'replaceSharedOutput',
-      message: source ? 'Change the selected Catalog source and its references.' : preApply ? 'Run the selected plugin preApply script.' : 'Change the selected shared output.',
+    return { required: true, provided: yes, effects: [{ code: source ? 'changeSource' : 'replaceSharedOutput',
+      message: source ? 'Change the selected Catalog source and its references.' : 'Change the selected shared output.',
       subject: source ? { sourceId } : { pluginId, scope: 'user' }, impact: 'unknown' }] };
   }
   const ordinary = new Set(['source.add', 'target.set', 'target.exclude', 'target.include', 'dev.plugin.create', 'dev.skill.create', 'dev.plugin.build', 'dev.skill.export', 'dev.catalog.create', 'dev.catalog.version', 'dev.catalog.build', 'dev.catalog.publish.plan', 'dev.review.prepare', 'dev.eval.prepare', 'dev.plugin.requirements']);

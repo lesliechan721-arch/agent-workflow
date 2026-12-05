@@ -23,7 +23,6 @@ import type {
   PluginMeta,
   Scope
 } from '../types.js';
-import { hasProjectSupplementRenderer } from '../lifecycle/platform-policy.js';
 import { readCatalogSourcesConfigSnapshot } from '../utils/catalog-sources.js';
 import {
   applyCodexConfigTransactionFile,
@@ -87,22 +86,12 @@ import {
   withConfigFileMutation,
 } from '../utils/plugin-config.js';
 import type { PreparedArtifactRenderResults } from '../utils/artifact-renderer.js';
-import {
-  runPreApplyScript
-} from '../utils/plugin-scripts.js';
 import { assertCanonicalProjectManagedRoots } from '../utils/project-boundary.js';
 import { attachSafeOperationError, readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
-import {
-  createProjectLocationKey,
-  resolveRequiredCanonicalRepoRoot,
-  resolveClaudeProjectKey,
-  resolveCodexProjectKey
-} from '../utils/state-paths.js';
 import type { OperationAction } from './operation-plan.js';
 import type {
   DeferredRebuildPostcheckFailure,
   DesiredTarget,
-  RebuildPreApplyInvocation,
   RebuildTargetDriver,
   RebuildTargetIdentity,
 } from './rebuild-operations.js';
@@ -255,7 +244,6 @@ export interface RebuildExecutionContext {
   /** Owns this operation phase’s ordinary, verification and execution observations. */
   nativeObservationBatch?: import('../platforms/inspection-query.js').NativeObservationBatch;
   codexObservationScopeByMarketplace?: ReadonlyMap<string, 'user' | 'both'>;
-  preApplyExecutionCache?: Map<string, Promise<void>>;
   managedCommandProducerCache?: Map<string, Promise<CommandProducerResult>>;
   preserveLegacyNativeSkills?: boolean;
   nativeActivationOnlyTargets?: readonly { pluginId: string; platform: PlatformName; scope: Scope }[];
@@ -1156,7 +1144,6 @@ export async function applyPlannedOperationAction(action: OperationAction): Prom
 function createNativeDriver(options: {
   targets: DesiredTarget[];
   context: RebuildExecutionContext;
-  scriptTimeoutMs?: number;
   operationScopedNativePhases?: boolean;
 }): RebuildTargetDriver & {
   setNativeMarketplaceEligibleTargets(targets: readonly DesiredTarget[]): void;
@@ -1796,55 +1783,6 @@ function createNativeDriver(options: {
       if (target.artifacts.length > 0) throw new Error('platformDeploymentRequired: platform output requires a frozen platform deployment.');
       return [];
     },
-    runPreApply: async (invocation: RebuildPreApplyInvocation) => {
-      if (inheritsNativePreApply(options.context, invocation.target.identity, invocation.plugin)) return;
-      const run = () => runPreApplyScript({
-        executionWindow: options.context.preparedArtifactRenderResults,
-        plugin: invocation.plugin,
-        target: { kind: 'host', platform: invocation.target.identity.platform, scope: invocation.target.identity.scope,
-          ...(invocation.target.identity.scope === 'project' ? { projectRoot: invocation.target.identity.cwd } : {}) },
-        cwd: invocation.target.identity.cwd,
-        context: options.context,
-        onScriptExecuted: () => {
-          options.context.nativeObservationBatch?.invalidateAll();
-          options.context.catalogReadScope?.invalidateBundleReads();
-        },
-        referencePlugins: options.context.referencePlugins,
-        scriptTimeoutMs: options.scriptTimeoutMs,
-      });
-      const cache = options.context.preApplyExecutionCache;
-      if (!cache) {
-        await run();
-        return;
-      }
-      const { identity } = invocation.target;
-      const sourceIdentity = invocation.plugin.sourceIdentity ?? identity.sourceIdentity;
-      const pluginId = invocation.plugin.pluginId ?? identity.pluginId;
-      if (!sourceIdentity || !pluginId) {
-        await run();
-        return;
-      }
-      const projectKey = identity.scope === 'project'
-        ? identity.platform === 'codex'
-          ? await resolveCodexProjectKey(identity.cwd)
-          : identity.platform === 'claude'
-            ? await resolveClaudeProjectKey(identity.cwd)
-            : createProjectLocationKey(await resolveRequiredCanonicalRepoRoot(identity.cwd))
-        : '';
-      const key = [
-        sourceIdentity,
-        pluginId,
-        identity.platform,
-        identity.scope,
-        projectKey,
-      ].join('\0');
-      let execution = cache.get(key);
-      if (!execution) {
-        execution = run();
-        cache.set(key, execution);
-      }
-      await execution;
-    },
   };
 }
 
@@ -1856,14 +1794,6 @@ export function isNativeActivationOnlyTarget(
     target.pluginId === identity.pluginId
     && target.platform === identity.platform
     && target.scope === identity.scope) === true;
-}
-
-export function inheritsNativePreApply(
-  context: Pick<RebuildExecutionContext, 'nativeActivationOnlyTargets'>,
-  identity: Pick<RebuildTargetIdentity, 'pluginId' | 'platform' | 'scope'>,
-  plugin: PluginMeta,
-): boolean {
-  return isNativeActivationOnlyTarget(context, identity) && !hasProjectSupplementRenderer(identity.platform, plugin.manifest);
 }
 
 export function createRebuildIntegration(options: {
@@ -1922,15 +1852,7 @@ export function createRebuildIntegration(options: {
         }
       }
       const target = await platformSession.buildTarget({ ...input, commandRecord: commands?.record });
-      if (commands) {
-        const operationActions = commands.actions;
-        const preApply = input.plugin.manifest.scripts?.preApply;
-        if (preApply && !removed && !inheritsNativePreApply(options.context, target.identity, input.plugin)) operationActions.push({ kind: 'runPreApply',
-          pluginId: input.pluginId ?? pluginActionId(input.plugin), platform: input.platform, scope: input.scope,
-          script: preApply.path, scriptDigest: `sha256:${crypto.createHash('sha256')
-            .update(await fs.readFile(path.resolve(input.plugin.rootDir, preApply.path.replace(/^\.\//u, '')))).digest('hex')}` });
-        target.operationActions = operationActions;
-      }
+      if (commands) target.operationActions = commands.actions;
       targets.push(target);
       return target;
     },

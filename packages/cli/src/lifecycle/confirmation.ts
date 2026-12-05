@@ -6,7 +6,6 @@ import type { Confirmation, ConfirmationEffect } from '../output/public-result.j
 import type { AgentId } from '../intent/deployment-preferences.js';
 import type { Scope } from '../types.js';
 import type { OperationAction } from '../commands/operation-plan.js';
-import type { PreApplyAuthorizationTarget } from '../commands/rebuild-command.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
 import {
   describeConfigCommandPackageReviews,
@@ -170,7 +169,7 @@ function frozenOutputEffects(plan: RecoveryPlan, purpose: 'lifecycle' | 'config-
     && plan.options.scope === 'project' && effect.subject?.scope === 'user' ? { ...effect, impact: 'user-wide' } : effect);
 }
 
-function recoveryEffects(plan: RecoveryPlan, pendingSourceIds: readonly string[]): Confirmation['effects'] {
+function recoveryEffects(plan: RecoveryPlan): Confirmation['effects'] {
   const effects = frozenOutputEffects(plan, 'lifecycle');
   const addCommandPackageEffects = (action: Extract<OperationAction, { kind: 'syncManagedCommandPackage' | 'removeManagedCommandPackage' }>) => {
     const subject = { pluginId: action.pluginId, scope: 'user' as const };
@@ -184,32 +183,18 @@ function recoveryEffects(plan: RecoveryPlan, pendingSourceIds: readonly string[]
         code: 'changeCommandRuntimeConfig', message, subject, impact: 'user-wide' });
     }
   };
-  for (const { action, preApply } of plan.standaloneCommands?.entries ?? []) {
+  for (const { action } of plan.standaloneCommands?.entries ?? []) {
     const subject = { pluginId: action.pluginId, scope: 'user' as const };
     if (action.kind === 'removeManagedCommandPackage') effects.push({ code: 'removeOwnedOutput',
       message: `Remove command package ${commandPackagePath(action.packageId, plan.options.env)}.`, subject, impact: 'user-wide' });
     addCommandPackageEffects(action);
-    if (preApply) effects.push({ code: 'runPreApply', message: 'Run the User command plugin preApply script.', impact: 'unknown', subject });
   }
   for (const withdrawal of plan.portableCommandWithdrawals ?? []) {
     addCommandPackageEffects(withdrawal);
     if (withdrawal.nativeToolChanges?.length) effects.push({ code: 'changeNativeTools', message: 'Change the installed native tool declarations.',
       impact: 'user-wide', subject: { pluginId: withdrawal.pluginId, scope: 'user' } });
   }
-  if (pendingSourceIds.length && plan.command !== 'cleanup' && plan.command !== 'uninstall') {
-    // A temporary candidate can be blocked on generation preparation. Its scripts
-    // are still known effects of the request and must be authorized before Active changes.
-    for (const placement of plan.joint?.demand.placements ?? []) {
-      if (!placement.plugin.sourceId || !pendingSourceIds.includes(placement.plugin.sourceId)
-        || !placement.plugin.manifest.scripts?.preApply || !plan.receipt.selection.agents.includes(placement.target)
-        || !placement.contributions.some((entry) => plan.receipt.requestedRoots.includes(entry.root))) continue;
-      effects.push({ code: 'runPreApply', message: 'Run the plugin preApply script.', impact: 'unknown', subject: { pluginId: placement.pluginId, target: placement.target, scope: placement.scope } });
-    }
-  }
   for (const child of plan.joint?.children ?? [plan]) {
-    for (const authorization of [...child.preApplyAuthorization ?? [], ...child.nativeGroups.flatMap((group) => group.preview.preApplyAuthorization ?? [])]) {
-      effects.push({ code: 'runPreApply', message: 'Run the plugin preApply script.', impact: 'unknown', subject: { pluginId: authorization.pluginId, target: authorization.platform, scope: authorization.scope } });
-    }
     for (const group of child.nativeGroups) {
       for (const action of group.preview.operationPlan?.actions ?? []) {
         if (action.kind === 'removeOwnedArtifact') effects.push(...restorationEffects(action.permissionRemoval?.batch?.restorations),
@@ -235,7 +220,6 @@ export type ConfirmationPlan =
       readonly kind: 'lifecycle';
       readonly plans?: readonly (RecoveryPlan | RetirePlan)[];
       readonly sourceActivation?: SourceActivationNode;
-      readonly sourceActivationComplete?: boolean;
       readonly deleteConfigPluginIds?: readonly string[];
       readonly provided?: boolean;
     }
@@ -243,7 +227,6 @@ export type ConfirmationPlan =
       readonly kind: 'config-apply';
       readonly plan?: RecoveryPlan;
       readonly commandPackageEvidence: readonly ConfigCommandPackageEvidence[];
-      readonly preApplyAuthorization: readonly PreApplyAuthorizationTarget[];
       readonly sharedTargets: readonly ConfirmationTarget[];
       readonly reset?: ConfigResetTarget;
       readonly provided?: boolean;
@@ -310,25 +293,19 @@ function retireEffects(plan: RetirePlan): ConfirmationEffect[] {
 }
 
 function configApplyEffects(review: Extract<ConfirmationPlan, { kind: 'config-apply' }>): ConfirmationEffect[] {
-  const { plan, preApplyAuthorization, sharedTargets, commandPackageEvidence, reset } = review;
+  const { plan, sharedTargets, commandPackageEvidence, reset } = review;
   const effects = reset ? [resetConfigEffect(reset)] : [];
   if (plan) effects.push(...frozenOutputEffects(plan, 'config-apply'), ...recoveryHostPermissionEffects(plan), ...crossScopeEffects(plan));
-  for (const target of preApplyAuthorization) effects.push({
-    code: 'runPreApply', message: 'Run the plugin preApply script before applying configuration.',
-    subject: { pluginId: target.pluginId, target: target.platform, scope: target.scope }, impact: 'unknown',
-  });
   for (const subject of sharedTargets) {
     effects.push({
       code: 'replaceSharedOutput', message: 'Refresh the shared native output with the proposed configuration.',
       subject, impact: 'shared',
     });
   }
-  for (const { review: command, preApply } of commandPackageEvidence) {
+  for (const { review: command } of commandPackageEvidence) {
     if (!command) continue;
     const subject = { pluginId: command.selector, scope: 'user' as const };
     effects.push({ code: 'replaceSharedOutput', message: 'Refresh the installed command package with the proposed configuration.', subject, impact: 'shared' });
-    if (preApply) effects.push({ code: 'runPreApply', message: 'Run the User command plugin preApply script before applying configuration.',
-      subject, impact: 'unknown' });
     for (const message of describeConfigCommandPackageReviews([command])) {
       effects.push({ code: 'reviewCommandPackage', message, subject, impact: 'shared' });
     }
@@ -347,9 +324,8 @@ function lifecycleEffects(review: Extract<ConfirmationPlan, { kind: 'lifecycle' 
     ...review.plans?.flatMap((plan) => 'command' in plan
       ? plan.actionGraph?.nodes.flatMap((node) => node.kind === 'source-activation' ? node.candidates : []) ?? [] : []) ?? [],
   ];
-  const pendingSourceIds = review.sourceActivationComplete ? [] : sources.map(({ sourceId }) => sourceId);
   const effects = review.plans?.flatMap((plan) => 'command' in plan
-    ? [...recoveryEffects(plan, pendingSourceIds), ...crossScopeEffects(plan)]
+    ? [...recoveryEffects(plan), ...crossScopeEffects(plan)]
     : retireEffects(plan)) ?? [];
   for (const { sourceId, requiresConfirmation, impact } of sources) {
     if (!requiresConfirmation) continue;

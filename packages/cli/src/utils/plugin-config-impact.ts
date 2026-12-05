@@ -47,7 +47,6 @@ import {
   resolvePluginConfigReferenceConsumers,
   type PluginConfigReferenceBlocker,
 } from './plugin-config-references.js';
-import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
 import { getProfileRenderScopes } from '../platforms/layout.js';
 
 export type PluginConfigImpactMutation =
@@ -110,19 +109,6 @@ export interface PluginConfigMutationImpact {
   /** A broken old profile cannot certify a command-only update. */
   invalidBefore?: boolean;
   affectedGenericTargets: readonly GenericConfigTarget[];
-}
-
-/** Only scripts in the actual execution closure can require confirmation. */
-export function pluginClosureMayRunPreApply(plugin: PluginMeta, referencePlugins: readonly PluginMeta[]): boolean {
-  if (plugin.manifest.scripts?.preApply) return true;
-  if (!plugin.manifest.dependencies?.length) return false;
-  try {
-    return resolvePluginMetaDependencyClosure(referencePlugins, [plugin.manifest.name])
-      .some((provider) => provider.manifest.scripts?.preApply !== undefined);
-  } catch {
-    // An incomplete dependency graph is not evidence that no provider has a hook.
-    return true;
-  }
 }
 
 /** Config apply can refresh a shared package even without a visible platform deployment. */
@@ -192,13 +178,13 @@ function dedupeTargets(targets: readonly ReceiptTargetIdentity[]): ReceiptTarget
 function configValuesEqual(
   left: Record<string, PluginConfigValue>,
   right: Record<string, PluginConfigValue>,
-  keys: readonly string[] = [...new Set([...Object.keys(left), ...Object.keys(right)])],
-  schema?: Readonly<Record<string, PluginConfigSchemaField>>,
+  keys: readonly string[],
+  schema: Readonly<Record<string, PluginConfigSchemaField>>,
 ): boolean {
   return keys.every((key) => {
     const leftHas = Object.hasOwn(left, key);
     const rightHas = Object.hasOwn(right, key);
-    const field = schema?.[key];
+    const field = schema[key];
     return leftHas === rightHas
       && (!leftHas || (field
         ? stablePluginConfigStringifyForSchema(field, left[key]!) === stablePluginConfigStringifyForSchema(field, right[key]!)
@@ -491,9 +477,6 @@ export async function analyzePluginConfigMutationImpact(options: {
         const pair = await consumerPair(target.pluginName, target.platform);
         if (pair || target.pluginName === options.plugin.manifest.name) {
           affected = !pair?.before || !pair.after;
-          if (pair?.before && pair.after && pluginClosureMayRunPreApply(plugin, referencePlugins ?? [])) {
-            affected ||= !configValuesEqual(pair.before.values, pair.after.values);
-          }
           for (const consumer of targetConfigConsumers(plugin, target)) {
             if (!consumer.configKeys.length) continue;
             const keys = getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, target.platform), consumer.configKeys);
@@ -537,8 +520,7 @@ export async function analyzePluginConfigMutationImpact(options: {
           ])];
           const keys = consumerKeys.length
             ? getPluginConfigDependencyKeys(selectPluginConfigProfile(plugin.manifest.config, 'generic'), consumerKeys) : [];
-          if (!pair?.before || !pair.after || !rendererProjectionEqual(pair.before, pair.after, keys)
-            || pluginClosureMayRunPreApply(plugin, referencePlugins ?? []) && !configValuesEqual(pair.before.values, pair.after.values)) {
+          if (!pair?.before || !pair.after || !rendererProjectionEqual(pair.before, pair.after, keys)) {
             affected = true;
           }
         }
@@ -622,17 +604,16 @@ export interface ConfigMutationApplySelection {
 
 /** A candidate may bypass native observation only if every enabled product and config consumer is accounted for. */
 function proveCommandOnlyConfigImpact(impact: PluginConfigMutationImpact, plugin: PluginMeta,
-  consumers: readonly PluginMeta[], referencePlugins: readonly PluginMeta[]): boolean {
+  consumers: readonly PluginMeta[]): boolean {
   if (impact.impactState !== 'known' || impact.invalidBefore || impact.referenceBlockers?.length
     || impact.affectedTargets.length || impact.affectedGenericTargets.length || !impact.affectedCommandPackages.length) return false;
   // A package whose providers need host checks must stay in the joint dependency execution plan.
-  return consumers.every((entry) => !pluginClosureMayRunPreApply(entry, referencePlugins))
-    && impact.affectedCommandPackages.every((target) => {
-      const owner = consumers.find((entry) => entry.manifest.name === target.producer.pluginName);
-      return owner && !owner.manifest.dependencies?.length && owner.manifest.command?.mode === 'static'
-        && target.declared && target.installed && target.runtimeConfigKeys.length > 0;
-    }) && impact.affectedCommandPackages.some((target) => target.producer.pluginName === plugin.manifest.name
-      && impact.changedKeys.every((key) => target.runtimeConfigKeys.includes(key)));
+  return impact.affectedCommandPackages.every((target) => {
+    const owner = consumers.find((entry) => entry.manifest.name === target.producer.pluginName);
+    return owner && !owner.manifest.dependencies?.length && owner.manifest.command?.mode === 'static'
+      && target.declared && target.installed && target.runtimeConfigKeys.length > 0;
+  }) && impact.affectedCommandPackages.some((target) => target.producer.pluginName === plugin.manifest.name
+    && impact.changedKeys.every((key) => target.runtimeConfigKeys.includes(key)));
 }
 
 export async function projectConfigMutation(options: ApplyPluginConfigOptions, mutation: PluginConfigImpactMutation) {
@@ -672,9 +653,9 @@ export async function selectConfigMutationApply(options: ApplyPluginConfigOption
   allowCommandOnly = true): Promise<ConfigMutationApplySelection> {
   const scope = options.context ?? options.scope;
   const { selection, possible, generic, commands } = await projectConfigMutation(options, mutation);
-  const { referencePlugins, consumers, impact, applyCommandPackages } = selection;
+  const { consumers, impact, applyCommandPackages } = selection;
   if (!impact.storeChanged) return { ...selection, applyTargets: [], applyGenericTargets: [], skipReason: 'noEffectiveConfigChange' };
-  if (allowCommandOnly && proveCommandOnlyConfigImpact(impact, options.plugin, consumers, referencePlugins)) {
+  if (allowCommandOnly && proveCommandOnlyConfigImpact(impact, options.plugin, consumers)) {
     return { ...selection, commandOnly: true, applyTargets: [], applyGenericTargets: [] };
   }
   const { readRecoveryStatus } = await import('../lifecycle/world-observer.js');

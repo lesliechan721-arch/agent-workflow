@@ -227,7 +227,6 @@ export async function runPreparedFragmentProvider(options: {
   const run = async (): Promise<PluginProcessResult> => {
     checkReviewedAuthorScript(
       options.preparedResults,
-      'renderer',
       options.providerPlugin,
       options.request.platform,
       options.request.scope,

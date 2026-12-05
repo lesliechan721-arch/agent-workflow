@@ -1,6 +1,6 @@
 # 插件运行时与产物物化合同
 
-本文件是面向插件作者与运行时自动化实现的公开精确合同，定义插件资源声明、运行时配置读取、构建与导入、动态 Renderer、`preApply` 生命周期脚本以及原生平台与 generic 投影合同。内部管线与编排实现参见[插件生命周期架构说明](../maintainers/architecture/lifecycle.md)。
+本文件是面向插件作者与运行时自动化实现的公开精确合同，定义插件资源声明、运行时配置读取、构建与导入、动态 Renderer 以及原生平台与 generic 投影合同。内部管线与编排实现参见[插件生命周期架构说明](../maintainers/architecture/lifecycle.md)。
 
 ## 1. 资源声明与构建引入
 
@@ -348,98 +348,21 @@ Review 冻结实际组件、资源字节、输出位置、删除候选、能力�
 
 ---
 
-<a id="preapply-contract"></a>
-## 4. preApply 脚本合同
+## 4. 平台投影与内容保护
 
-Manifest v4 允许在 `scripts.preApply` 中声明安装前环境准备与校验脚本：
-
-```json
-{
-  "scripts": {
-    "preApply": {
-      "path": "./scripts/pre-apply.mjs",
-      "timeoutMs": 300000
-    }
-  }
-}
-```
-
-### 4.1 适用场景与边界
-
-- **适用场景**：仅用于安装前的系统环境探针、依赖前置检查或外部系统工具初始化。
-- **严禁替代依赖**：严禁将 `preApply` 用作替代 Manifest `dependencies` 或编译期构建的手段。AW 插件依赖仍由 Manifest `dependencies` 声明，Node 依赖仍在 build-time bundle 中闭包。
-- **幂等性要求**：每个 target 每次命令最多运行一次，脚本必须具备严格幂等性，支持在任意中间状态下安全重试。
-
-### 4.2 输入上下文（PreApplyContextV1）
-
-AW 固定使用 bundle 内的 Node entry 执行脚本，**以 bundle plugin root 为工作目录（cwd）**，继承当前进程 `PATH`，并为脚本创建专用的临时隔离 `HOME`。
-
-当脚本需要上下文时，AW 通过 stdin 传入 JSON 格式的 `PreApplyContextV1`：
-
-```json
-{
-  "schemaVersion": 1,
-  "plugin": {
-    "pluginId": "official/example-plugin",
-    "name": "example-plugin",
-    "version": "0.1.0",
-    "rootDir": "/path/to/plugin/bundle"
-  },
-  "target": {
-    "kind": "host",
-    "platform": "codex",
-    "scope": "user"
-  },
-  "config": {
-    "values": {
-      "fieldA": "value"
-    }
-  }
-}
-```
-
-- **判别联合 `target`**：宿主插件为 `{ kind: "host", platform, scope, projectRoot? }`；独立命令插件（`kind: "command"`）为无平台 User 目标 `{ kind: "command", scope: "user" }`。
-- **上下文排除项**：context **不包含** component outcome、平台 home、store path、artifact 内容或私有运行状态；顶层**没有** `action` 或 `targetDirectory` 字段。
-- **target.projectRoot 字段条件性**：对于 `scope: "user"`（含 `kind: "command"`），AW 完全省略 `projectRoot` 字段（**绝不写入 `null`**）；仅当 `kind: "host"` 且 `scope: "project"` 时才包含指向项目根目录的规范绝对路径字符串（`projectRoot: string`）。
-- **脱敏输出**：stdout 和 stderr 按生效的 sensitive 配置脱敏。
-- **stdin 消费与 EPIPE 语义**：
-  - AW 等待 stdin 写入完成或受控失败、脚本退出和进程树清理后才完成 target。
-  - 若脚本无需上下文，可直接退出。只有脚本明确以 code 0 且无 signal 退出并确认清理成功时，脚本未读取 stdin 造成的 `EPIPE` 才不改变成功结果。
-  - 其它 stdin 写入错误使用稳定脱敏的 `preApplyInputFailed` 诊断报错。
-
-### 4.3 执行编排、授权与失败恢复边界
-
-- **触发命令**：`install`、`sync`、`reinstall` 和 `config ... --apply` 运行 `preApply`；`cleanup`、`uninstall`、`status` 和 Review preparation 跳过执行。cleanup 为仍 desired 的 Codex target 执行内部 materialization reconcile 时也跳过 preApply。
-- **显式授权门禁**：`preApply` 只能在 TUI Review 明确确认或直接 CLI `--yes` 后开始，JSON、noninteractive 或内部非 direct-CLI 调用不能绕过该门禁。普通的配置字段修改或整层删除确认不等于脚本授权。
-- **Preflight 前置检查**：target 的 schema、config、artifact 和 ownership 只读 preflight 必须先成功。preApply 成功后才可为该 target 执行 stale cleanup、native/artifact write、postcheck 和 receipt。`reinstall` 也先运行 preApply，再执行 cleanup。
-- **超时与配置门禁**：默认超时为 300 秒（`300000ms`），Manifest 和 CLI `--script-timeout` 的有效范围均为 1 秒至 30 分钟（`1000ms` ~ `1800000ms`）。
-- **失败隔离边界**：
-  - preApply 失败时，该 target **不执行任何 AW-owned cleanup 或 write**，receipt 记录稳定且脱敏的失败，并提供 `sync` 或 `reinstall` 恢复。
-  - **其他 target 继续执行**，单个目标的脚本失败不阻断其他独立 target。
-  - **外部副作用不回滚**：AW 不回滚脚本已成功完成的外部系统动作，也不增加外部副作用 ownership、journal、补偿或 cleanup 机制。
-- **进程树治理与信号中断**：
-  - 脚本退出前必须显式等待其产生的所有子进程退出，**严禁自行 daemonize 或残留后台孤儿进程**。
-  - AW 在脚本正常退出、超时或中断后，先终止并确认清理本次脚本的整棵进程树，再完成该 target。进程树清理无法确认时，preApply 判定失败并阻止该 target 的 AW-owned 写入。身份无法证明属于本次脚本的 foreign 进程不会被误杀。
-  - CLI 在 preApply 执行期间收到 `SIGINT` 或 `SIGTERM` 时，先清理脚本进程树和临时目录，再分别以标准信号退出码 `130` 或 `143` 退出，不继续其它 target；清理无法确认时以 `1` 退出。
-- **环境隔离性**：请求级临时 `HOME` 是输入隔离，**不是 OS 沙箱**。
-
----
-
-## 5. 平台投影与内容保护
-
-### 5.1 原生包与宿主补足
+### 4.1 原生包与宿主补足
 
 具体 Agent 使用固定原生包或原生扩展，必要的 AW 宿主补足在计划中明确显示。安装失败不改用散文件 Skills 路径。包格式、真实产品面、scope、固定版本和路由由[平台架构](../maintainers/architecture/platforms.md)定义，作者只能提供组件与能力要求。
 
 物理包、原生注册、scope 激活、组件观测与会话加载是独立事实。CLI/App 共用实际位置时只生成一次，并使用共同能力；不同位置分别准备。共享包固定 canonical render scope，项目激活不能用项目配置覆盖用户包。Instructions 直接注入正文，不能输出要求模型另读文件的指针。
 
-### 5.2 generic 与通用 Skills 导出
+### 4.2 generic 与通用 Skills 导出
 
 generic 安装根据作者声明的 Skill 名称校验并写入通用目录，writer 核对 owner 和内容，保留 foreign/shared/unknown。每个直接子目录必须完整，保留生产 README.md。每个 Skill 都可保留作者的调用意图。通用文件的自动发现及实际调用取决于以后读取它的客户端，AW 安装结果会提示这一限制。实际请求的非 Skill 声明按能力缺口报告。作者可提供通用 Skill 正文，使其工作流程适合通用环境。
 
 明确选择 profile 的通用 Skills 导出独立于安装机制；profile 准备不依赖本机客户端，不构成真实加载资格。不得以导出成功声明该 Agent 支持其余组件或本机命令运行。
 
-### 5.3 敏感文本扫描合同
+### 4.3 敏感文本扫描合同
 
 物化过程中，AW 对最终生成的文本产物执行敏感内容扫描：
 - **扫描源与阈值**：扫描完整 user effective config 中所有连续长度 $\ge 8$ 个 Unicode code points 的敏感明文。该阈值仅用于减少短字符串误报，不代表密码强度；运行日志对所有长度的敏感值均进行脱敏。

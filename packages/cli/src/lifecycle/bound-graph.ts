@@ -95,7 +95,7 @@ export function providerKey(target: AgentId | null, scope: Scope, pluginId: stri
 export function hasInheritableSkills({ manifest }: PluginMeta): boolean {
   return Boolean(manifest.skills) && !manifest.extensions && !manifest.mcpServers && !manifest.artifacts
     && !manifest.config && !manifest.command && !manifest.nativeTools && !hasDeclaredFragments(manifest)
-    && !manifest.scripts?.artifacts?.render && !manifest.scripts?.preApply;
+    && !manifest.scripts?.artifacts?.render;
 }
 
 function bound(dependencyPluginId: string, provider: ProviderKey): EdgeBinding {

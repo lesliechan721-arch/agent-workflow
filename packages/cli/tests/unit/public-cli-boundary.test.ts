@@ -28,7 +28,7 @@ describe('public CLI result boundary', () => {
   it.each(['completed', 'partial'] as const)('keeps a %s User delivery outside a Project-only config retry', (userDelivery) => {
     const row = (pluginId: string, platform: string, scope: 'user' | 'project', state: 'completed' | 'failed') => ({
       target: { pluginId, pluginName: pluginId.split('/')[1], platform, scope }, action: 'refresh', state,
-      ...(state === 'failed' ? { errorCode: 'preApplyExited' } : {}),
+      ...(state === 'failed' ? { errorCode: 'nativeCliFailed' } : {}),
     });
     const project = row('team/demo', 'generic', 'project', 'failed');
     const completedPackage = { producer: { sourceId: 'team', sourceIdentity: 'fixture', pluginName: 'published' },
@@ -67,11 +67,11 @@ describe('public CLI result boundary', () => {
     const result = projectReceipt('plugin.config.apply', { configWrite: 'notStarted', overallState: 'partial',
       apply: { state: 'partial', reviewedUserRoots: ['team/shared'], targetResults: [
         { target: { pluginId: 'team/shared', pluginName: 'shared', platform: 'generic', scope: 'project' },
-          action: 'refresh', state: 'failed', relation: 'requested', errorCode: 'preApplyExited' },
+          action: 'refresh', state: 'failed', relation: 'requested', errorCode: 'nativeCliFailed' },
         { target: { pluginId: 'team/project-only', pluginName: 'project-only', platform: 'generic', scope: 'project' },
-          action: 'refresh', state: 'failed', relation: 'requested', errorCode: 'preApplyExited' },
+          action: 'refresh', state: 'failed', relation: 'requested', errorCode: 'nativeCliFailed' },
         { target: { pluginId: 'other/provider', pluginName: 'provider', platform: 'generic', scope: 'project' },
-          action: 'refresh', state: 'failed', relation: 'dependency', requiredBy: ['other/root'], errorCode: 'preApplyExited' },
+          action: 'refresh', state: 'failed', relation: 'dependency', requiredBy: ['other/root'], errorCode: 'nativeCliFailed' },
       ] },
     });
     expect(result.data).not.toHaveProperty('apply.reviewedUserRoots');

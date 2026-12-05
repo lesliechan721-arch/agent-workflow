@@ -57,7 +57,7 @@ describe('write command options', () => {
     expect(() => normalizeInstallCommandOptions({ platform: 'unknown' })).toThrow('Unsupported platform');
   });
 
-  it('accepts the preApply timeout range and ignores it for cleanup and uninstall', () => {
+  it('accepts the plugin script timeout range and ignores it for cleanup and uninstall', () => {
     expect(parseScriptTimeoutMs(1_000)).toBe(1_000);
     expect(parseScriptTimeoutMs('1800000')).toBe(1_800_000);
     expect(() => parseScriptTimeoutMs(999)).toThrow('between 1000 and 1800000');

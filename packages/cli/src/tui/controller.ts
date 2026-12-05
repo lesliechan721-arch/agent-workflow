@@ -45,7 +45,7 @@ import {
   statusTargetSharedNative,
 } from './status-projection.js';
 import type { FrozenTargetPlan } from '../lifecycle/action-planner.js';
-import type { PreApplyAuthorizationTarget, RebuildCommandResult } from '../commands/rebuild-command.js';
+import type { RebuildCommandResult } from '../commands/rebuild-command.js';
 import type { OfflineCleanupTargetEvidence } from '../commands/offline-cleanup-evidence.js';
 import type { PluginConfigMutationImpact } from '../utils/plugin-config-impact.js';
 import type { OperationPlan } from '../commands/operation-plan.js';
@@ -485,7 +485,6 @@ export interface ConfigOperationEvidence {
   applyWarnings?: string[];
   applyBlockers?: Array<{ code: string; message: string }>;
   commandPackages?: PluginConfigMutationImpact['affectedCommandPackages'];
-  preApplyAuthorization?: PreApplyAuthorizationTarget[];
   sharedNativeRenderUnits?: import('../utils/plugin-config-impact.js').PluginConfigImpactSharedNativeRenderUnit[];
   shareability?: 'verified' | 'unverified';
 }
@@ -1922,7 +1921,7 @@ export class TuiController {
         diagnosticCount: 1,
         effects: {
           configCommit: 'notApplicable', awWrite: 'notStarted',
-          preApplyExternalEffect: 'notApplicable', finalVerification: 'notStarted',
+          finalVerification: 'notStarted',
         },
       },
       diagnostics: [diagnostic],
@@ -2026,7 +2025,6 @@ export class TuiController {
       effects: {
         configCommit: 'notApplicable' as const,
         awWrite: result.state === 'succeeded' ? 'completed' as const : 'unknown' as const,
-        preApplyExternalEffect: 'notApplicable' as const,
         finalVerification: result.state === 'succeeded' ? 'completed' as const : 'unknown' as const,
       },
     };
@@ -2120,7 +2118,7 @@ export class TuiController {
         })],
       effects: effects ?? {
         configCommit: 'notApplicable', awWrite: 'notStarted',
-        preApplyExternalEffect: 'notApplicable', finalVerification: 'notStarted',
+        finalVerification: 'notStarted',
       },
       sensitiveValues,
     });
@@ -4644,7 +4642,7 @@ export class TuiController {
           diagnosticCount: preparationDiagnostics.length,
           effects: {
             configCommit: 'notApplicable', awWrite: 'notStarted',
-            preApplyExternalEffect: 'notApplicable', finalVerification: 'notStarted',
+            finalVerification: 'notStarted',
           },
         },
         diagnostics: preparationDiagnostics,
@@ -5327,8 +5325,6 @@ export class TuiController {
       if (!this.#operationIsCurrent(generation)) return this.#detachedBlocked(operationId, ticket.intent);
       const interruptedApply = error instanceof ConfigApplyInterruptedError ? error : undefined;
       const code = interruptedApply?.code ?? issueCode(error);
-      const metadata = readSafeOperationError(error);
-      const preApply = metadata?.stage === 'preApply';
       const applyCompletedWork = configApplyHasCompletedWork(interruptedApply?.apply);
       const configWrite = error && typeof error === 'object' && 'configWrite' in error
         ? (error as { configWrite?: unknown }).configWrite : undefined;
@@ -5336,8 +5332,7 @@ export class TuiController {
         configCommit: ticket.intent.kind === 'configSave' || ticket.intent.kind === 'configReset'
           ? configWrite === 'succeeded' ? 'completed'
             : configWrite === 'failed' ? 'failed' : 'notStarted' : 'notApplicable',
-        awWrite: preApply ? 'notStarted' : 'unknown',
-        preApplyExternalEffect: preApply ? 'possible' : 'notApplicable',
+        awWrite: 'unknown',
         finalVerification: 'notStarted',
       });
       if (interruptedApply) {
@@ -5350,7 +5345,6 @@ export class TuiController {
         projected.effects = {
           ...applyProjection.effects,
           awWrite: applyCompletedWork ? 'partial' : projected.effects.awWrite,
-          preApplyExternalEffect: preApply ? 'possible' : applyProjection.effects.preApplyExternalEffect,
           finalVerification: 'notStarted',
         };
         projected.targetEffects = applyProjection.targetEffects;

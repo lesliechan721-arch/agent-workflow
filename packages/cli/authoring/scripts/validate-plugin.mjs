@@ -86,8 +86,6 @@ const MARKETPLACE_INSTALLATION_POLICIES = new Set(getPluginAuthoringAcceptedValu
 ));
 const TEMPLATE_TEXT_FILE_EXTENSIONS = /\.(md|markdown|txt|json|yaml|yml|toml|rules)$/i;
 const SCRIPT_NODE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
-const SCRIPT_TIMEOUT_MIN_MS = 1000;
-const SCRIPT_TIMEOUT_MAX_MS = 1800000;
 const PLUGIN_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 let yamlParser = null;
 let pluginVersionCheckResult = null;
@@ -1696,7 +1694,7 @@ function validateScriptsLightweight(pluginDir, manifest) {
 
   const scripts = expectRecord(manifest.scripts, 'scripts');
   if (!scripts) return null;
-  validateAllowedKeys(scripts, 'scripts', ['preApply', 'helpers', 'node', 'artifacts', 'fragments', 'config', 'tests']);
+  validateAllowedKeys(scripts, 'scripts', ['helpers', 'node', 'artifacts', 'fragments', 'config', 'tests']);
 
   const runtimeNodeEntries = [];
   let artifactRenderEntry = null;
@@ -1714,23 +1712,6 @@ function validateScriptsLightweight(pluginDir, manifest) {
         error('scripts.helpers.config must use a Node runnable extension (.js, .mjs, or .cjs)');
       }
       if (helperPath) runtimeNodeEntries.push({ path: helperPath, fieldName: 'scripts.helpers.config' });
-    }
-  }
-
-  if (scripts.preApply !== undefined) {
-    const preApply = expectRecord(scripts.preApply, 'scripts.preApply');
-    if (preApply) {
-      validateAllowedKeys(preApply, 'scripts.preApply', ['path', 'timeoutMs']);
-      const preApplyPath = normalizePluginScriptPath(pluginDir, preApply.path, 'scripts.preApply.path');
-      validateDeclaredScriptFile(pluginDir, preApplyPath, 'scripts.preApply.path');
-      if (preApplyPath && !isNodeRunnablePath(preApplyPath)) {
-        error('scripts.preApply.path must use a Node runnable extension (.js, .mjs, or .cjs)');
-      }
-      if (preApply.timeoutMs !== undefined && (!Number.isInteger(preApply.timeoutMs)
-        || preApply.timeoutMs < SCRIPT_TIMEOUT_MIN_MS || preApply.timeoutMs > SCRIPT_TIMEOUT_MAX_MS)) {
-        error(`scripts.preApply.timeoutMs must be an integer between ${SCRIPT_TIMEOUT_MIN_MS} and ${SCRIPT_TIMEOUT_MAX_MS}`);
-      }
-      if (preApplyPath) runtimeNodeEntries.push({ path: preApplyPath, fieldName: 'scripts.preApply.path' });
     }
   }
 

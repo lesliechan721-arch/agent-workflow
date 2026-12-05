@@ -73,7 +73,6 @@ test('materializes complete AW methods on both platforms', () => {
       'references/portable-skills.md',
       'references/aw-domain-review.md',
       'references/aw-artifact-renderer.md',
-      'references/aw-pre-apply.md',
       'references/development-source.md',
     ]) assert.equal(statSync(path.join(skillRoot, relative)).isFile(), true, `${platform}/${relative}`);
     for (const relative of [

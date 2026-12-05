@@ -7,14 +7,14 @@ import { compilePluginConfigDefinition, normalizePluginConfigDefinition } from '
 
 import type { PluginMeta } from '../../src/types.js';
 import { applyPluginConfig, applyPluginConfigWrite, disposePluginConfigApply, preparePluginConfigApply,
-  resetPluginConfigWithHelper, resolveConfigPreApplyAuthorization } from '../../src/utils/plugin-config-write.js';
+  resetPluginConfigWithHelper } from '../../src/utils/plugin-config-write.js';
 import { patchPluginConfigStore, readPluginConfigStore, resolveConfigRead,
   resolvePluginConfigStorePath, setAtomicConfigBeforeRenameHookForTests, toCliConfigPromptSchema,
   writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import * as materialization from '../../src/utils/managed-command-materialization.js';
 import { preparePublicConfigConfirmation } from '../../src/commands/public-config-confirmation.js';
-import { analyzePluginConfigMutationImpact, pluginClosureMayRunPreApply } from '../../src/utils/plugin-config-impact.js';
+import { analyzePluginConfigMutationImpact } from '../../src/utils/plugin-config-impact.js';
 import { prepareManagedCommandPackage, publishPreparedManagedCommandPackage } from '../../src/utils/managed-command-materialization.js';
 import { readManagedCommandPackage } from '../../src/utils/managed-command-store.js';
 import { readManagedCommandRuntimeConfigSnapshot } from '../../src/utils/managed-command-snapshots.js';
@@ -166,50 +166,6 @@ describe('configuration saves and explicit apply', () => {
     expect(impact.sharedNativeRenderUnits).toEqual([{ pluginName: 'demo', platform, renderScope: 'user',
       configKeys: ['mode'], dynamicComponents: true }]);
     expect(run).not.toHaveBeenCalled();
-  });
-
-  // Test Value Gate: unrelated scripts cannot turn a runtime setting into a native deployment,
-  // but the same change must be authorized when a transitive provider declares preApply.
-  it('limits preApply impact to the actual transitive dependency closure', async () => {
-    const f = fixture();
-    await setTargets(f.store, ['codex']);
-    const dependency = (name: string, dependencies: string[] = []): PluginMeta => ({ ...f.plugin,
-      pluginId: `team/${name}`, manifest: { ...f.plugin.manifest, name, dependencies } });
-    const root = dependency('demo', ['middle']);
-    const leaf = dependency('leaf');
-    const unrelated = dependency('unrelated');
-    unrelated.manifest.scripts = { preApply: { path: './hook.mjs' } };
-    const referencePlugins = [root, dependency('middle', ['leaf']), leaf, unrelated];
-    const target = { pluginName: 'demo', pluginId: 'team/demo', platform: 'codex' as const, scope: 'user' as const };
-    const options = { ...f.options, plugin: root, visibleTargets: [target], referencePlugins,
-      mutation: { kind: 'patch' as const, updates: { mode: 'next' } }, commandDiscovery: { packages: [], errors: [] } };
-    expect((await analyzePluginConfigMutationImpact(options)).affectedTargets).toEqual([]);
-    leaf.manifest.scripts = unrelated.manifest.scripts;
-    expect((await analyzePluginConfigMutationImpact(options)).affectedTargets).toEqual([target]);
-  });
-
-  // Test Value Gate: an unavailable dependency graph cannot prove that an apply is script-free.
-  it('conservatively classifies an incomplete preApply dependency closure', () => {
-    const { plugin } = fixture();
-    plugin.manifest.dependencies = ['provider'];
-    expect(pluginClosureMayRunPreApply(plugin, [])).toBe(true);
-    expect(pluginClosureMayRunPreApply(plugin, [plugin])).toBe(true);
-  });
-
-  // Test Value Gate: two Native platforms must not be widened into the Codex/Claude shorthand while preparing preApply authorization.
-  it('keeps non-Codex Native preApply previews bound to their exact platforms', async () => {
-    const f = fixture();
-    f.plugin.manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
-    const targets = (['cursor', 'pi'] as const).map((platform) => ({ pluginName: 'demo', pluginId: 'team/demo', platform, scope: 'user' as const }));
-    const preview = vi.fn(async (_names: string[], _options: unknown, runtime?: import('../../src/commands/rebuild-command.js').RebuildCommandRuntime) => ({
-      overallState: 'succeeded' as const,
-      preApplyAuthorization: runtime!.executionInput!.selectedTargets,
-    } as import('../../src/commands/rebuild-command.js').RebuildCommandResult));
-    const result = await resolveConfigPreApplyAuthorization({ ...f.options, applyTargets: targets, reinstallCommandImpl: preview });
-    expect(result.availableApplyTargets).toEqual(targets);
-    expect(result.unavailableTargetResults).toEqual([]);
-    expect(preview.mock.calls.map(([, options]) => (options as { platform: string }).platform)).toEqual(['cursor', 'pi']);
-    expect(result.targets.map(({ platform }) => platform)).toEqual(['cursor', 'pi']);
   });
 
   // Test Value Gate: unset can remove unknown stored keys while preserving all unrelated configuration and platform layers.

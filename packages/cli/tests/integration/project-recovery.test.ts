@@ -34,7 +34,6 @@ async function fixture(plugins: Array<{
   native?: boolean;
   portableSkill?: string;
   configurable?: boolean;
-  preApply?: string;
 }>, scope: 'user' | 'project' = 'project') {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = path.join(isolation.layout.fixtureCwd, 'recovery-project');
@@ -44,7 +43,6 @@ async function fixture(plugins: Array<{
   for (const plugin of plugins) {
     const name = plugin.portableSkill ?? plugin.name;
     const pluginRoot = path.join(sourceRoot, 'plugins', plugin.name);
-    if (plugin.preApply) await fs.outputFile(path.join(pluginRoot, 'pre-apply.mjs'), plugin.preApply);
     const skill = path.join(pluginRoot, 'skills', name);
     await fs.outputFile(path.join(skill, 'SKILL.md'),
       `---\nname: ${name}\ndescription: ${name} fixture\n---\n${name}\n`);
@@ -59,7 +57,6 @@ async function fixture(plugins: Array<{
     configureManifest: (manifest) => {
       manifest.platforms = [...FIXTURE_TARGETS, ...(plugin.native ? ['codex', 'claude'] as const : [])];
       manifest.skills = './skills';
-      if (plugin.preApply) manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
       if (plugin.native) manifest.extensions = {
         instructions: [{ name: 'native', title: 'Native', content: 'Native.', coverage: ['main'] }],
       };
@@ -448,63 +445,41 @@ describe('scoped recovery integration', () => {
   });
 
   // Test Value Gate: a late external claim invalidates only the unexecuted root's observations.
-  it.each(['in preApply', 'before preApply', 'without a script'] as const)(
-    'drops obsolete Portable observations after an external claim %s', async (timing) => {
-      const preApply = timing === 'without a script' ? undefined : [
-        "import fs from 'node:fs';",
-        "process.chdir(JSON.parse(fs.readFileSync(0, 'utf8')).target.projectRoot);",
-        "fs.writeFileSync('script-ran', 'yes');",
-        "fs.mkdirSync('.agents/skills/beta', { recursive: true });",
-        "fs.writeFileSync('.agents/skills/beta/SKILL.md', 'external bytes');",
-      ].join('\n');
-      const setup = await fixture([{ name: 'beta', dependencies: ['shared'], preApply }, { name: 'shared' }]);
-      const review = await prepareRecovery('install', ['team/beta'], { ...setup.options(['generic']), all: false });
-      expect(review.receipt.targetResults.find((target) => target.pluginId === 'team/beta'))
-        .toMatchObject({ observation: 'missing', content: 'absent' });
-      const root = portableRoot(setup, 'generic');
-      const claimed = path.join(root, 'beta', 'SKILL.md');
-      const receipt = await executeRecovery(review, { runtime: { debugLogger: { log: async (event) => {
-        if (timing !== 'in preApply' && event.data?.name === 'recovery.child.execute' && event.data.phase === 'success'
-          && await fs.pathExists(path.join(root, 'shared', SKILL_OWNER_MARKER)) && !await fs.pathExists(claimed)) {
-          await fs.outputFile(claimed, 'external bytes');
-        }
-      } } } });
-      expect(receipt.targetResults.find((target) => target.pluginId === 'team/shared')).toMatchObject({
-        execution: 'applied', observation: 'verified', content: 'satisfied', scope: 'project', relation: 'dependency',
-      });
-      const beta = receipt.targetResults.find((target) => target.pluginId === 'team/beta');
-      expect(beta).toMatchObject({ execution: 'not-run', observation: 'unknown', content: 'unknown', scope: 'project',
-        relation: 'root', blockers: expect.arrayContaining([expect.objectContaining({ code: 'operationReviewStale' })]),
-        backend: expect.arrayContaining([expect.objectContaining({ skill: 'beta', observation: 'unknown', ownership: 'unknown' })]) });
-      expect(receipt.recoveryActions.some((action) => action.includes('aw plugin sync team/beta --context project --target generic'))).toBe(true);
-      expect(await fs.readFile(claimed, 'utf8')).toBe('external bytes');
-      expect(await fs.pathExists(path.join(root, 'beta', SKILL_OWNER_MARKER))).toBe(false);
-      expect(await fs.pathExists(path.join(setup.cwd, 'script-ran'))).toBe(timing === 'in preApply');
+  it('drops obsolete Portable observations after an external claim', async () => {
+    const setup = await fixture([{ name: 'beta', dependencies: ['shared'] }, { name: 'shared' }]);
+    const review = await prepareRecovery('install', ['team/beta'], { ...setup.options(['generic']), all: false });
+    expect(review.receipt.targetResults.find((target) => target.pluginId === 'team/beta'))
+      .toMatchObject({ observation: 'missing', content: 'absent' });
+    const root = portableRoot(setup, 'generic');
+    const claimed = path.join(root, 'beta', 'SKILL.md');
+    const receipt = await executeRecovery(review, { runtime: { debugLogger: { log: async (event) => {
+      if (event.data?.name === 'recovery.child.execute' && event.data.phase === 'success'
+        && await fs.pathExists(path.join(root, 'shared', SKILL_OWNER_MARKER)) && !await fs.pathExists(claimed)) {
+        await fs.outputFile(claimed, 'external bytes');
+      }
+    } } } });
+    expect(receipt.targetResults.find((target) => target.pluginId === 'team/shared')).toMatchObject({
+      execution: 'applied', observation: 'verified', content: 'satisfied', scope: 'project', relation: 'dependency',
     });
+    const beta = receipt.targetResults.find((target) => target.pluginId === 'team/beta');
+    expect(beta).toMatchObject({ execution: 'not-run', observation: 'unknown', content: 'unknown', scope: 'project',
+      relation: 'root', blockers: expect.arrayContaining([expect.objectContaining({ code: 'operationReviewStale' })]),
+      backend: expect.arrayContaining([expect.objectContaining({ skill: 'beta', observation: 'unknown', ownership: 'unknown' })]) });
+    expect(receipt.recoveryActions.some((action) => action.includes('aw plugin sync team/beta --context project --target generic'))).toBe(true);
+    expect(await fs.readFile(claimed, 'utf8')).toBe('external bytes');
+    expect(await fs.pathExists(path.join(root, 'beta', SKILL_OWNER_MARKER))).toBe(false);
+  });
 
-  // A retry of a Project root must verify its inherited provider without repeating a healthy User hook.
+  // A retry of a Project root must verify its inherited provider without touching a healthy User package.
   it.each([
-    ['generic', 'root'], ['generic', 'exact Project target'], ['generic', 'drift after hook'],
-    ['codex', 'root'], ['codex', 'drift after hook'], ['codex', 'missing provider'],
-    ['claude', 'root'], ['claude', 'drift after hook'],
+    ['generic', 'root'], ['generic', 'exact Project target'],
+    ['codex', 'root'], ['codex', 'missing provider'],
+    ['claude', 'root'],
   ] as const)('recovers a Project dependency on %s (%s)', async (agent, scenario) => {
     const isolated = getCurrentSourceTestIsolation();
-    const trace = path.join(isolated.layout.fixtureCwd, 'pre-apply-trace');
-    const control = path.join(isolated.layout.fixtureCwd, 'project-pre-apply');
-    const changeFile = path.join(isolated.layout.fixtureCwd, 'provider-file');
     const userSkill = path.join(isolated.env.HOME!, '.agents', 'skills', 'shared');
-    const hook = [
-      "import fs from 'node:fs';",
-      "const { plugin, target } = JSON.parse(fs.readFileSync(0, 'utf8'));",
-      String.raw`fs.appendFileSync(${JSON.stringify(trace)}, plugin.name + '/' + target.scope + '\n');`,
-      `const action = fs.readFileSync(${JSON.stringify(control)}, 'utf8');`,
-      "if (plugin.name === 'beta' && action === 'fail') process.exit(17);",
-      `if (plugin.name === 'beta' && action === 'change provider') fs.writeFileSync(fs.readFileSync(${JSON.stringify(changeFile)}, 'utf8'), 'External bytes.');`,
-    ].join('\n');
     const native = agent !== 'generic';
-    const drift = scenario === 'drift after hook';
-    const setup = await fixture([{ name: 'beta', dependencies: ['shared'], preApply: hook, native },
-      { name: 'shared', preApply: hook, native }]);
+    const setup = await fixture([{ name: 'beta', dependencies: ['shared'], native }, { name: 'shared', native }]);
     const runtime = agent === 'claude' ? (await createClaudeNativeTestRuntime({ env: setup.env, layout: { fixtureCwd: setup.cwd } })).runtime
       : agent === 'codex' ? await nativeRuntime(setup) : undefined;
     if (native) await setTargets(setup.options(), [agent]);
@@ -513,69 +488,41 @@ describe('scoped recovery integration', () => {
     const user = { ...project, scope: 'user' as const, context: 'user' as const };
     const retry = scenario === 'exact Project target' ? { ...project,
       exactTargets: [{ pluginId: 'team/beta', agent: 'generic' as const, scope: 'project' as const }] } : project;
-    const hooks = async () => (await fs.readFile(trace, 'utf8')).trim().split('\n');
-    await fs.writeFile(control, 'fail');
     const installed = await runRecovery('install', ['team/shared'], user, runtime);
     expect(installed.ok).toBe(true);
     const packageRoot = installed.targetResults[0]?.deploymentPlans?.flatMap((plan) => plan.effects)
       .find((effect) => effect.kind === 'publish-package')?.destination;
     const providerFile = native ? path.join(packageRoot!, 'skills', 'shared', 'SKILL.md') : path.join(userSkill, 'README.md');
-    await fs.writeFile(changeFile, providerFile);
     expect(await fs.pathExists(providerFile)).toBe(true);
     const providerBefore = await fs.readFile(providerFile);
-    const failed = await runRecovery('install', ['team/beta'], project, runtime);
-    expect(failed).toMatchObject({ ok: false, declarationChanged: true,
-      remainingTargets: [expect.objectContaining({ pluginId: 'team/beta', agent, scope: 'project' })] });
-    expect(await hooks()).toEqual(['shared/user', 'beta/project']);
-    await fs.writeFile(trace, '');
-    await fs.writeFile(control, drift ? 'change provider' : 'ready');
+    await writeIntentFixture({ scope: 'project', cwd: setup.cwd, env: setup.env }, {
+      roots: [{ pluginId: 'team/beta' }],
+      targets: [agent],
+    });
     if (scenario === 'missing provider') await fs.remove(packageRoot!);
     const reviewed = await prepareRecovery('sync', ['team/beta'], retry, runtime);
     const result = await executeRecovery(reviewed);
-    expect(await hooks()).toEqual(scenario === 'missing provider' ? ['shared/user', 'beta/project'] : ['beta/project']);
     const location = path.join(portableRoot(setup, 'generic'), 'beta', 'SKILL.md');
-    if (native && drift) {
-      expect(await fs.readFile(providerFile, 'utf8')).toBe('External bytes.');
-      expect(result.ok, JSON.stringify(result.targetResults.map((target) => [target.pluginId, target.execution, target.blockers]))).toBe(false);
-      const consumer = result.targetResults.find((target) => target.pluginId === 'team/beta');
-      expect(consumer?.blockers.length).toBeGreaterThan(0);
-      expect(await fs.pathExists(path.join(path.dirname(packageRoot!), 'beta'))).toBe(false);
-    } else if (drift) {
-      expect(result).toMatchObject({ ok: false, targetResults: expect.arrayContaining([
-        expect.objectContaining({ pluginId: 'team/beta', execution: 'not-run', blockers: expect.arrayContaining([
-          expect.objectContaining({ code: 'operationReviewStale' })]) })]) });
-      expect(await fs.pathExists(location)).toBe(false);
-      expect(await fs.readFile(path.join(userSkill, 'README.md'), 'utf8')).toBe('External bytes.');
-      await fs.remove(userSkill);
-      await fs.writeFile(control, 'ready');
-      await fs.writeFile(trace, '');
-      const repaired = await runRecovery('sync', ['team/beta'], project, runtime);
-      expect(repaired.ok, JSON.stringify(repaired.errors)).toBe(true);
-      expect(await hooks()).toEqual(['shared/user', 'beta/project']);
+    expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+    const consumer = result.targetResults.find((target) => target.pluginId === 'team/beta');
+    expect(consumer).toMatchObject({ scope: 'project', relation: 'root', observation: 'verified' });
+    if (scenario === 'missing provider') {
+      expect(await fs.readFile(providerFile, 'utf8')).toContain('shared');
+    } else if (native) {
+      const root = result.rootResults?.find((entry) => entry.pluginId === 'team/beta'
+        && entry.target === agent && entry.requirementScope === 'project');
+      expect(root?.dependencies).toEqual(expect.arrayContaining([expect.objectContaining({
+        kind: 'bound', pluginId: 'team/shared', providerScope: 'user',
+        assessment: expect.objectContaining({ deployments: expect.arrayContaining([expect.objectContaining({
+          package: 'present', ownership: 'aw', integrity: 'intact',
+        })]) }),
+      })]));
+      expect(await fs.readFile(providerFile)).toEqual(providerBefore);
     } else {
-      expect(result.ok, JSON.stringify(result.errors)).toBe(true);
-      const consumer = result.targetResults.find((target) => target.pluginId === 'team/beta');
-      expect(consumer).toMatchObject({ scope: 'project', relation: 'root', observation: 'verified' });
-      if (scenario === 'missing provider') {
-        expect(await fs.readFile(providerFile, 'utf8')).toContain('shared');
-      } else if (native) {
-        const root = result.rootResults?.find((entry) => entry.pluginId === 'team/beta'
-          && entry.target === agent && entry.requirementScope === 'project');
-        expect(root?.dependencies).toEqual(expect.arrayContaining([expect.objectContaining({
-          kind: 'bound', pluginId: 'team/shared', providerScope: 'user',
-          assessment: expect.objectContaining({ deployments: expect.arrayContaining([expect.objectContaining({
-            package: 'present', ownership: 'aw', integrity: 'intact',
-          })]) }),
-        })]));
-        expect(await fs.readFile(providerFile)).toEqual(providerBefore);
-      } else {
-        expect(result.targetResults.find((target) => target.pluginId === 'team/shared')).toMatchObject({
-          scope: 'user', relation: 'dependency', execution: 'no-op', observation: 'verified' });
-      }
-      await fs.writeFile(trace, '');
-      expect((await runRecovery('sync', ['team/shared'], user, runtime)).ok).toBe(true);
-      expect(await hooks()).toEqual(['shared/user']);
+      expect(result.targetResults.find((target) => target.pluginId === 'team/shared')).toMatchObject({
+        scope: 'user', relation: 'dependency', execution: 'no-op', observation: 'verified' });
     }
+    expect((await runRecovery('sync', ['team/shared'], user, runtime)).ok).toBe(true);
     if (!native) {
       expect(await fs.readFile(location, 'utf8')).toContain('beta');
       expect(await fs.readJson(path.join(userSkill, SKILL_OWNER_MARKER))).toMatchObject({ pluginId: 'team/shared', scope: 'user' });

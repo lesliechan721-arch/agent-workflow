@@ -19,7 +19,7 @@ import { runCliEntry } from '../helpers/cli-entry.js';
 beforeEach(() => { installNativeTestDiscovery(); });
 
 it('narrows detail to the selected dependency closure without narrowing global ownership', async () => {
-  const f = await fixture(false, ['claude'], false, { a: ['b'], b: [], c: [] });
+  const f = await fixture(false, ['claude'], { a: ['b'], b: [], c: [] });
   const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
   const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
   await setTargets(options, ['claude']);
@@ -38,7 +38,7 @@ it('narrows detail to the selected dependency closure without narrowing global o
 });
 
 it.skipIf(process.platform === 'win32')('checks the current safety of an unrelated owned package after staging a single sync', async () => {
-  const f = await fixture(false, ['opencode'], false, { a: [], b: [], c: [] });
+  const f = await fixture(false, ['opencode'], { a: [], b: [], c: [] });
   const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
   await setTargets(options, ['opencode']);
   expect((await addRequirements({ ...options, selectors: ['team/c'] })).errors).toEqual([]);
@@ -71,7 +71,7 @@ it.skipIf(process.platform === 'win32')('checks the current safety of an unrelat
 });
 
 it.each([false, true])('reuses the staged native target only before an intervening same-lock write (%s)', async (rewrite) => {
-  const f = await fixture(false, ['opencode'], false, { a: [], b: [] });
+  const f = await fixture(false, ['opencode'], { a: [], b: [] });
   const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
   await setTargets(options, ['opencode']);
   await withAwHomeMutationLock({ env: options.env, action: async (token) => {
@@ -99,7 +99,7 @@ it.each([false, true])('reuses the staged native target only before an interveni
 }, 30_000);
 
 it('rechecks a plan returned from an expired lease before creating the reviewed output', async () => {
-  const f = await fixture(false, ['opencode'], false, { a: [], b: [] });
+  const f = await fixture(false, ['opencode'], { a: [], b: [] });
   const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
   await setTargets(options, ['opencode']);
   let builds = 0;
@@ -117,7 +117,7 @@ it('rechecks a plan returned from an expired lease before creating the reviewed 
 }, 30_000);
 
 it('reviews one complete Claude marketplace across scopes after building each target once', async () => {
-  const f = await fixture(false, ['claude'], false, { a: [], b: [] });
+  const f = await fixture(false, ['claude'], { a: [], b: [] });
   const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
   await setTargets({ ...f.options, scope: 'user' }, ['claude']);
   let builds = 0;
@@ -142,7 +142,7 @@ it('reviews one complete Claude marketplace across scopes after building each ta
 }, 30_000);
 
 it('keeps a missing Portable Skill absent when the locked graph omits its action or downgrades it to keep', async () => {
-  const f = await fixture(false, ['generic'], false, { a: [], b: [] });
+  const f = await fixture(false, ['generic'], { a: [], b: [] });
   const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
   const skill = path.join(f.userRoot, 'a', 'SKILL.md');
   await withAwHomeMutationLock({ env: options.env, tracksWrites: true, action: async (token) => {
@@ -169,7 +169,7 @@ it('keeps a missing Portable Skill absent when the locked graph omits its action
 });
 
 it('rebuilds a healthy selected Portable root and keeps its verified dependency', async () => {
-  const f = await fixture(false, ['generic'], false, { a: ['d'], d: [], b: [] });
+  const f = await fixture(false, ['generic'], { a: ['d'], d: [], b: [] });
   const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
   expect(await runRecovery('sync', ['team/a'], options)).toMatchObject({ ok: true });
   const output = (name: string) => path.join(f.userRoot, name, 'SKILL.md');

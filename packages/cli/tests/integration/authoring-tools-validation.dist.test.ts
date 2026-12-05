@@ -372,7 +372,7 @@ describe('authoring tools (validation)', () => {
     ], authoringBatchConcurrency, (task) => task());
   });
 
-  it('scaffolds config helper, preApply, config schema, and plugin script tests on demand', async () => {
+  it('scaffolds config helper, config schema, and plugin script tests on demand', async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-authoring-scripts-'));
     tempDirs.push(tempRoot);
 
@@ -388,10 +388,9 @@ describe('authoring tools (validation)', () => {
         initScriptPath,
         'script-ready',
         '--description',
-        'Plugin with AW config helper and preApply script.',
+        'Plugin with AW config helper.',
         '--no-skills',
         '--with-config-api',
-        '--with-pre-apply',
         '--workspace-root',
         tempRepo,
       ],
@@ -406,7 +405,6 @@ describe('authoring tools (validation)', () => {
     const manifest = await fs.readJson(path.join(pluginDir, '.agents-plugin', 'plugin.json'));
     expect(manifest).toMatchObject({
       scripts: {
-        preApply: { path: './scripts/preApply.mjs' },
         helpers: {
           config: './scripts/aw-config.mjs',
         },
@@ -426,7 +424,6 @@ describe('authoring tools (validation)', () => {
     });
     await expect(fs.pathExists(path.join(pluginDir, 'scripts', 'aw-config.mjs'))).resolves.toBe(true);
     await expect(fs.pathExists(path.join(pluginDir, 'scripts', 're2-wasm'))).resolves.toBe(false);
-    await expect(fs.pathExists(path.join(pluginDir, 'scripts', 'preApply.mjs'))).resolves.toBe(true);
     await expect(
       fs.pathExists(path.join(pluginDir, 'scripts', 'generated-script.test.mjs')),
     ).resolves.toBe(true);
@@ -441,7 +438,7 @@ describe('authoring tools (validation)', () => {
             maxBuffer: 10 * 1024 * 1024,
           },
         );
-        expect(generatedTest.stdout).toContain('pass 2');
+        expect(generatedTest.stdout).toContain('pass 1');
       },
       async () => {
         await expect(
@@ -587,12 +584,12 @@ describe('authoring tools (validation)', () => {
     const manifestPath = path.join(pluginDir, '.agents-plugin', 'plugin.json');
     const manifest = await fs.readJson(manifestPath);
     await validateFixtureVariants(pluginDir, {
-      'post-apply': async (pluginDir) => {
+      'removed-lifecycle': async (pluginDir) => {
         const manifestPath = path.join(pluginDir, '.agents-plugin', 'plugin.json');
         await fs.writeJson(manifestPath, {
           ...manifest,
           scripts: {
-            postApply: { path: './scripts/lifecycle.mjs' },
+            preApply: { path: './scripts/lifecycle.mjs' },
           },
         }, { spaces: 2 });
 
@@ -611,7 +608,9 @@ describe('authoring tools (validation)', () => {
         await fs.writeJson(manifestPath, {
           ...manifest,
           scripts: {
-            preApply: { path: './scripts/lifecycle.mjs', timeoutMs: 1_800_001 },
+            config: {
+              suggestions: { runner: 'node', path: './scripts/lifecycle.mjs', timeoutMs: 30_001 },
+            },
           },
         }, { spaces: 2 });
 
@@ -623,7 +622,7 @@ describe('authoring tools (validation)', () => {
           }),
         ).rejects.toMatchObject({
           stdout: expect.stringContaining(
-            '/scripts/preApply/timeoutMs must be <= 1800000',
+            '/scripts/config/suggestions/timeoutMs must be <= 30000',
           ),
         });
       },
@@ -635,7 +634,6 @@ describe('authoring tools (validation)', () => {
             helpers: {
               config: './scripts/aw-config.txt',
             },
-            preApply: { path: './scripts/lifecycle.mjs' },
             node: {
               packageRoot: './scripts/pkg',
             },
@@ -669,7 +667,7 @@ describe('authoring tools (validation)', () => {
           stdout: expect.stringContaining('scripts.helpers.config: expected a Node runnable file extension'),
         });
       },
-      'pre-apply': async (pluginDir) => {
+      'non-node-renderer': async (pluginDir) => {
         const manifestPath = path.join(pluginDir, '.agents-plugin', 'plugin.json');
         await fs.writeJson(manifestPath, {
           ...manifest,
@@ -677,9 +675,8 @@ describe('authoring tools (validation)', () => {
             helpers: {
               config: './scripts/aw-config.mjs',
             },
-            preApply: { path: './scripts/lifecycle.py' },
-            node: {
-              packageRoot: './scripts/pkg',
+            artifacts: {
+              render: { runner: 'node', path: './scripts/lifecycle.py' },
             },
           },
           config: {
@@ -698,7 +695,7 @@ describe('authoring tools (validation)', () => {
             maxBuffer: 10 * 1024 * 1024,
           }),
         ).rejects.toMatchObject({
-          stdout: expect.stringContaining('scripts.preApply.path: expected a Node runnable file extension'),
+          stdout: expect.stringContaining('scripts.artifacts.render.path: expected a Node runnable file extension'),
         });
       },
       'lockfile': async (pluginDir) => {
@@ -709,7 +706,6 @@ describe('authoring tools (validation)', () => {
             helpers: {
               config: './scripts/aw-config.mjs',
             },
-            preApply: { path: './scripts/lifecycle.mjs' },
             node: {
               packageRoot: './scripts/pkg',
             },
@@ -929,7 +925,7 @@ describe('authoring tools (validation)', () => {
       'import-scan-test',
       createBaseManifest('import-scan-test', {
         scripts: {
-          preApply: { path: './scripts/entry.mjs' },
+          helpers: { config: './scripts/entry.mjs' },
         },
       }),
       {

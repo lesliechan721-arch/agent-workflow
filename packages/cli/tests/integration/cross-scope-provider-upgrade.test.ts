@@ -9,7 +9,6 @@ import type { CommandResult, Confirmation } from '../../src/output/public-result
 import * as registry from '../../src/platforms/registry.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
-import { applyCodexConfigTransactionFile } from '../../src/utils/codex-config.js';
 import type { NativeCliRunner } from '../../src/utils/native-cli.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { git } from '../helpers/catalog-source-fixture.js';
@@ -206,23 +205,16 @@ it('upgrades the personal provider of a project chain on Codex and Antigravity a
   expect(await readStrong()).toEqual(original);
 }, 60_000);
 
-async function prepareSharedProject(platform: 'claude' | 'codex', nativeCliRunner: NativeCliRunner) {
+async function prepareSharedProject(nativeCliRunner: NativeCliRunner) {
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = await fs.realpath(layout.fixtureCwd);
   const catalog = path.join(cwd, 'catalog');
-  const hookTrace = path.join(cwd, 'observed-activation');
   await git(cwd, ['init', '--quiet']);
   await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
     config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] } });
-  await setTargets({ cwd, env, scope: 'user' }, [platform]);
+  await setTargets({ cwd, env, scope: 'user' }, ['claude']);
   const root = path.join(catalog, 'plugins', 'root');
-  if (platform === 'codex') {
-    await fs.outputFile(path.join(root, 'pre-apply.mjs'), `import fs from 'node:fs';
-const file = ${JSON.stringify(path.join(cwd, '.codex', 'config.toml'))};
-fs.writeFileSync(${JSON.stringify(hookTrace)}, fs.existsSync(file) ? fs.readFileSync(file) : 'absent');
-`);
-  } else {
-    await fs.outputFile(path.join(root, 'render.mjs'), `import fs from 'node:fs';
+  await fs.outputFile(path.join(root, 'render.mjs'), `import fs from 'node:fs';
 const { config, allowedOutputKinds } = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
 console.log(JSON.stringify({ version: 3, components: allowedOutputKinds.includes('skill') ? [{
   kind: 'skill', id: 'configured', name: 'configured', content: { files: {
@@ -231,21 +223,17 @@ console.log(JSON.stringify({ version: 3, components: allowedOutputKinds.includes
   } }
 }] : [], omitted: [], unmet: [] }));
 `);
-  }
   const publish = async (version: string) => {
     for (const name of ['provider', 'root']) {
       await fs.outputFile(path.join(catalog, 'plugins', name, 'skills', name + '-skill', 'README.md'), name + ' skill.\n');
     }
     await createNativeDependencyCatalog(catalog, [
-      { name: 'provider', configureManifest(m) { m.version = version; m.platforms = [platform]; } },
+      { name: 'provider', configureManifest(m) { m.version = version; m.platforms = ['claude']; } },
       { name: 'root', dependencies: ['provider'], configureManifest(m) {
-        m.version = version; m.platforms = [platform];
-        if (platform === 'codex') m.scripts = { preApply: { path: './pre-apply.mjs' } };
-        else {
-          m.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'initial' } } };
-          m.artifacts = { configKeys: ['mode'] };
-          m.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
-        }
+        m.version = version; m.platforms = ['claude'];
+        m.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'initial' } } };
+        m.artifacts = { configKeys: ['mode'] };
+        m.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
       } },
     ]);
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env, impactConfirmed: true });
@@ -256,45 +244,14 @@ console.log(JSON.stringify({ version: 3, components: allowedOutputKinds.includes
     const installed = await run('install', 'local/' + name, '--scope', scope, '--context', scope, '--yes');
     expect(installed.exitCode, installed.stdout).toBe(0);
   }
-  return { cwd, run, publish, hookTrace, root };
+  return { cwd, run, publish, root };
 }
-
-it('runs the Codex project hook only after enabling its provider in this workspace', async () => {
-  const codex = await createCodexNativeTestRuntime(getCurrentSourceTestIsolation());
-  const { cwd, run, publish, hookTrace, root } = await prepareSharedProject('codex', codex.nativeCliRunner);
-  const provider = [...codex.installed].find((id) => id.startsWith('provider@'))!;
-  await applyCodexConfigTransactionFile(path.join(cwd, '.codex', 'config.toml'), { upsertPluginActivations: { [provider]: false } });
-  await publish('2.0.0');
-  await fs.remove(hookTrace);
-  const synced = await run('sync', 'local/root', '--context', 'project', '--yes');
-  expect(synced.exitCode, synced.stdout).toBe(0);
-  const enabled = `[plugins."${provider}"]\nenabled = true`;
-  expect(await fs.readFile(hookTrace, 'utf8')).toContain(enabled);
-
-  // The hook can invalidate the verified Project view without touching User.
-  await fs.writeFile(path.join(root, 'pre-apply.mjs'), `import fs from 'node:fs';
-const config = ${JSON.stringify(path.join(cwd, '.codex', 'config.toml'))};
-fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(${JSON.stringify(enabled)}, ${JSON.stringify(enabled.replace('true', 'false'))}));
-`);
-  await publish('3.0.0');
-  const interrupted = await run('sync', 'local/root', '--context', 'project', '--yes');
-  expect(interrupted.exitCode).toBe(4);
-  expect(interrupted.parseJsonStdout()).toMatchObject({ data: { nodeResults: expect.arrayContaining([
-    expect.objectContaining({ pluginId: 'local/root', blockerCodes: expect.arrayContaining(['dependencyInstallFailed']) }),
-  ]) } });
-  const status = await run('status', 'local/root', '--context', 'project');
-  expect(status.parseJsonStdout()).toMatchObject({ data: { inventory: [{ pluginId: 'local/root', targetResults: [
-    expect.objectContaining({ own: expect.objectContaining({ deployments: expect.arrayContaining([
-      expect.objectContaining({ package: 'present', installedVersion: '2.0.0' }),
-    ]) }) }),
-  ] }] } });
-}, 60_000);
 
 it('repairs an inherited Claude provider without a local registration and gates writes on an explicit project activation', async () => {
   const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
   let rejectLocalActivation = false;
   const mutations: string[][] = [];
-  const { cwd, run, publish } = await prepareSharedProject('claude', (invocation) => {
+  const { cwd, run, publish } = await prepareSharedProject((invocation) => {
     const args = invocation.args.slice(invocation.args.indexOf('plugin'));
     if (['install', 'update', 'enable'].includes(args[1]!)) {
       mutations.push([...args]);

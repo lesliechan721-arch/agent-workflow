@@ -135,20 +135,9 @@ function buildPluginManifest(pluginName, version, description, displayName, shor
     };
   }
 
-  if (opts.withConfigApi || opts.withPreApply) {
+  if (opts.withConfigApi) {
     manifest.scripts = {
-      ...(opts.withPreApply
-        ? {
-            preApply: { path: './scripts/preApply.mjs' },
-          }
-        : {}),
-      ...(opts.withConfigApi
-        ? {
-            helpers: {
-              config: './scripts/aw-config.mjs',
-            },
-          }
-        : {}),
+      helpers: { config: './scripts/aw-config.mjs' },
       tests: {
         node: ['./scripts/**/*.test.mjs'],
       },
@@ -165,20 +154,18 @@ function renderMcpJson() {
 `;
 }
 
-function renderPreApplyMjs() {
-  return `let input = '';
-for await (const chunk of process.stdin) input += chunk;
-const context = JSON.parse(input);
-if (context.schemaVersion !== 1 || !context.plugin?.name || !context.target?.platform) {
-  throw new Error('Invalid AW preApply context.');
-}
-console.log(\`[\${context.plugin.name}] preApply environment check completed.\`);
-`;
-}
+function renderGeneratedScriptTest(pluginName) {
+  return `import { execFile } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
 
-function renderGeneratedScriptTest(pluginName, opts) {
-  const configTest = opts.withConfigApi
-    ? `
+const execFileAsync = promisify(execFile);
+
 test('aw config helper reads AW_PLUGIN_CONTEXT without fallback discovery', async () => {
   const tempDir = await mkdtemp(join(tmpdir(), '${pluginName}-config-'));
   const contextPath = join(tempDir, 'context.json');
@@ -211,43 +198,7 @@ test('aw config helper reads AW_PLUGIN_CONTEXT without fallback discovery', asyn
   });
   assert.equal(stdout.trim(), '[redacted]');
 });
-`
-    : '';
-  const preApplyTest = opts.withPreApply
-    ? `
-test('preApply script accepts the minimal JSON context from stdin', async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), '${pluginName}-preApply-'));
-  const contextPath = join(tempDir, 'context.json');
-  await writeFile(contextPath, JSON.stringify({
-    schemaVersion: 1,
-    plugin: { pluginId: 'official/${pluginName}', name: '${pluginName}', version: '0.1.0', rootDir: tempDir },
-    target: { platform: 'codex', scope: 'project', projectRoot: tempDir },
-    config: { values: {} }
-  }), 'utf8');
-
-  const preApplyPath = join(dirname(fileURLToPath(import.meta.url)), 'preApply.mjs');
-  const preApply = spawnSync(process.execPath, [preApplyPath], {
-    cwd: tempDir,
-    input: await readFile(contextPath, 'utf8'),
-    encoding: 'utf8',
-  });
-  assert.equal(preApply.status, 0, preApply.stderr);
-  assert.match(preApply.stdout, /preApply environment check completed/);
-});
-`
-    : '';
-
-  return `import { execFile, spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
-
-const execFileAsync = promisify(execFile);
-${configTest}${preApplyTest}`;
+`;
 }
 
 function printUsage() {
@@ -268,7 +219,6 @@ Options:
   --no-skills                   Create plugin without skills directory.
   --with-mcp                    Create .mcp.json stub and add mcpServers to manifest.
   --with-config-api             Add AW config schema, standard config helper, and Node script test.
-  --with-pre-apply               Add an idempotent Node preApply environment check and test.
   -h, --help                    Show this help message.
 
 Note:
@@ -301,7 +251,6 @@ function parseArgs(argv) {
     repoRoot: '.',
     withMcp: false,
     withConfigApi: false,
-    withPreApply: false,
     noSkills: false,
     skillInvocation: 'model',
   };
@@ -323,10 +272,6 @@ function parseArgs(argv) {
     }
     if (arg === '--with-config-api') {
       options.withConfigApi = true;
-      continue;
-    }
-    if (arg === '--with-pre-apply') {
-      options.withPreApply = true;
       continue;
     }
     if (arg === '--no-skills') {
@@ -444,7 +389,6 @@ function main() {
     {
       withMcp: args.withMcp,
       withConfigApi: args.withConfigApi,
-      withPreApply: args.withPreApply,
       noSkills: args.noSkills,
       initialSkillName,
     },
@@ -525,17 +469,9 @@ function main() {
     writeText(helperPath, fs.readFileSync(helperTemplatePath, 'utf8'));
     createdPaths.push(helperPath);
   }
-  if (args.withPreApply) {
-    const preApplyPath = path.join(pluginRoot, 'scripts', 'preApply.mjs');
-    writeText(preApplyPath, renderPreApplyMjs());
-    createdPaths.push(preApplyPath);
-  }
-  if (args.withConfigApi || args.withPreApply) {
+  if (args.withConfigApi) {
     const testPath = path.join(pluginRoot, 'scripts', 'generated-script.test.mjs');
-    writeText(testPath, renderGeneratedScriptTest(pluginName, {
-      withConfigApi: args.withConfigApi,
-      withPreApply: args.withPreApply,
-    }));
+    writeText(testPath, renderGeneratedScriptTest(pluginName));
     createdPaths.push(testPath);
   }
 

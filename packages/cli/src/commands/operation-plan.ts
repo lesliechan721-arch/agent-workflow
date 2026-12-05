@@ -142,14 +142,6 @@ type OperationActionDefinition =
       platform: PlatformName;
       scope: Scope;
       marketplaceRoot: string;
-    }
-  | {
-      kind: 'runPreApply';
-      pluginId: string;
-      platform: PlatformName;
-      scope: Scope;
-      script: string;
-      scriptDigest?: string;
     };
 
 export interface OperationPlan {

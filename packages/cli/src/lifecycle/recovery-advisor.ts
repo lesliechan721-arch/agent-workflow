@@ -217,7 +217,9 @@ function inventoryCandidate(issue: RecoveryIssue, issues: readonly RecoveryIssue
   }
   if (code === 'permissionRelatedProjectUpdateIncomplete' && detail.path) {
     const retryUserFirst = issues.some((entry) => entry.subject?.scope === 'user' && entry.subject.target === 'opencode'
-      && (entry.code === 'preApplyFailed' || entry.code === 'providerPostcheckFailed'));
+      && ['platformMutationFailed', 'providerPostcheckFailed', 'nativeMutationPostcheckFailed', 'nativeInstallContentPostcheckFailed',
+        'deploymentPostcheckFailed', 'permissionOwnershipWriteFailed', 'permissionConfigurationConflict',
+        'dependencyApplyFailed', 'dependencyInstallFailed'].includes(entry.code));
     return manual(`OpenCode: ${retryUserFirst ? 'Retry the failed User OpenCode targets first. ' : ''}Review ${JSON.stringify(detail.path)}. In that project, review the Project OpenCode location in the TUI or run aw plugin sync --context project --target opencode if the User outputs should also be visited.`, code, subject);
   }
 }
@@ -314,13 +316,6 @@ function recoveryCandidates(issue: RecoveryIssue, issues: readonly RecoveryIssue
   }
   if (code === 'codexSystemCliUnsupported' || code === 'codexCliNotFound') {
     return [manual('Install, upgrade, or repair Codex CLI/App and PATH, then retry the original operation.', code, subject)];
-  }
-  if (code === 'preApplyFailed') {
-    const hasExactFailure = !position && issues.some((entry) => entry.code === code && issuePosition(entry)
-      && (!subject?.pluginId || entry.subject?.pluginId === subject.pluginId)
-      && (!subject?.target || entry.subject?.target === subject.target)
-      && (!subject?.scope || entry.subject?.scope === subject.scope));
-    return hasExactFailure ? [] : [manual(`${id}: Resolve the reported preApply script failure before preparing a new Review.`, code, subject)];
   }
   if (code === 'processCleanupUnconfirmed') {
     return [manual('Check that the interrupted host processes have stopped, then inspect the affected outputs before preparing another Review.', code, subject)];

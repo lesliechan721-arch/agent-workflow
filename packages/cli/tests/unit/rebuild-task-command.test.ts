@@ -35,7 +35,7 @@ async function configureTaskCatalog(): Promise<{
   const isolation = getCurrentSourceTestIsolation();
   const root = path.join(isolation.layout.fixtureCwd, 'rebuild-task-source');
   await git(isolation.layout.fixtureCwd, ['init', '--quiet']);
-  // These cases exercise dependency placement and preApply scheduling; they do not require client component qualification.
+  // These cases exercise dependency placement and execution scheduling; they do not require client component qualification.
   const catalogFixture = (entries: Parameters<typeof createDependencyCatalogSnapshotFixture>[1]) =>
     createDependencyCatalogSnapshotFixture(root, entries.map((entry) => ({ ...entry,
       configureManifest: (manifest) => {
@@ -43,24 +43,20 @@ async function configureTaskCatalog(): Promise<{
         manifest.extensions = undefined;
       },
     })));
+  const skillEntry = (name: string) => ({
+    name,
+    configureManifest: (manifest: { skills?: string }) => {
+      manifest.skills = './skills';
+    },
+  });
   await catalogFixture([
     { name: 'alpha' },
     { name: 'beta' },
     { name: 'root', dependencies: ['alpha'] },
-    {
-      name: 'broken',
-      configureManifest: (manifest) => {
-        manifest.scripts = { preApply: { path: './scripts/fail.mjs' } };
-      },
-    },
+    skillEntry('broken'),
     { name: 'consumer', dependencies: ['broken'] },
     { name: 'a', dependencies: ['z'] },
-    {
-      name: 'z',
-      configureManifest: (manifest) => {
-        manifest.scripts = { preApply: { path: './scripts/count.mjs' } };
-      },
-    },
+    skillEntry('z'),
     {
       name: 'native',
       configureManifest: (manifest) => {
@@ -70,10 +66,16 @@ async function configureTaskCatalog(): Promise<{
       },
     },
   ]);
-  await fs.outputFile(
-    path.join(root, 'plugins', 'broken', 'scripts', 'fail.mjs'),
-    'throw new Error("planned failure");\n',
-  );
+  for (const name of ['broken', 'z']) {
+    await fs.outputFile(
+      path.join(root, 'plugins', name, 'skills', `${name}-skill`, 'SKILL.md'),
+      `---\nname: ${name}-skill\ndescription: Task test skill.\n---\n`,
+    );
+    await fs.outputFile(
+      path.join(root, 'plugins', name, 'skills', `${name}-skill`, 'README.md'),
+      `${name} skill\n`,
+    );
+  }
   await fs.outputFile(
     path.join(root, 'plugins', 'native', 'skills', 'native-skill', 'SKILL.md'),
     '---\nname: native-skill\ndescription: Native test skill.\n---\n',
@@ -82,33 +84,14 @@ async function configureTaskCatalog(): Promise<{
     path.join(root, 'plugins', 'native', 'skills', 'native-skill', 'agents', 'openai.yaml'),
     'policy:\n  allow_implicit_invocation: true\n',
   );
-  await fs.outputFile(
-    path.join(root, 'plugins', 'z', 'scripts', 'count.mjs'),
-    [
-      'import { readFile, writeFile } from "node:fs/promises";',
-      'const file = `${process.env.AW_HOME}/z-pre-apply-count.txt`;',
-      'const count = Number(await readFile(file, "utf8").catch(() => "0"));',
-      'await writeFile(file, String(count + 1));',
-    ].join('\n'),
-  );
   await catalogFixture([
     { name: 'alpha' },
     { name: 'beta' },
     { name: 'root', dependencies: ['alpha'] },
-    {
-      name: 'broken',
-      configureManifest: (manifest) => {
-        manifest.scripts = { preApply: { path: './scripts/fail.mjs' } };
-      },
-    },
+    skillEntry('broken'),
     { name: 'consumer', dependencies: ['broken'] },
     { name: 'a', dependencies: ['z'] },
-    {
-      name: 'z',
-      configureManifest: (manifest) => {
-        manifest.scripts = { preApply: { path: './scripts/count.mjs' } };
-      },
-    },
+    skillEntry('z'),
     {
       name: 'native',
       configureManifest: (manifest) => {
@@ -137,7 +120,11 @@ async function configureTaskCatalog(): Promise<{
   return { cwd: isolation.layout.fixtureCwd, env: { ...isolation.env, PATH: `${bin}${path.delimiter}${isolation.env.PATH ?? ''}` } };
 }
 
-function createClaudeNativeRunner(cwd: string, env: NodeJS.ProcessEnv) {
+function createClaudeNativeRunner(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  options: { failInstallPlugin?: string } = {},
+) {
   const marketplaceRoots = new Map<string, string>();
   return vi.fn(async (invocation: NativeCliInvocation) => {
     if (path.basename(invocation.command) !== 'claude' || invocation.args[0] !== 'plugin') {
@@ -145,13 +132,44 @@ function createClaudeNativeRunner(cwd: string, env: NodeJS.ProcessEnv) {
     }
     const scopeIndex = invocation.args.indexOf('--scope');
     const scope = scopeIndex === -1 ? 'user' : invocation.args[scopeIndex + 1]!;
+    const claudeHome = env.CLAUDE_CONFIG_DIR ?? env.AW_CLAUDE_HOME!;
     const projectPath = await fs.realpath(invocation.cwd ?? cwd);
-    const settingsPath = scope === 'project'
-      ? path.join(projectPath, '.claude', 'settings.json')
-      : path.join(env.AW_CLAUDE_HOME!, 'settings.json');
-    const pluginsDir = path.join(env.AW_CLAUDE_HOME!, 'plugins');
+    const settingsPath = scope === 'local'
+      ? path.join(projectPath, '.claude', 'settings.local.json')
+      : scope === 'project'
+        ? path.join(projectPath, '.claude', 'settings.json')
+        : path.join(claudeHome, 'settings.json');
+    const pluginsDir = path.join(claudeHome, 'plugins');
     const knownPath = path.join(pluginsDir, 'known_marketplaces.json');
     const installedPath = path.join(pluginsDir, 'installed_plugins.json');
+    if (invocation.args[1] === 'marketplace' && invocation.args[2] === 'list') {
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify([...marketplaceRoots].map(([name, root]) => ({
+          name, source: 'directory', path: root, installLocation: root,
+        }))),
+        stderr: '',
+      };
+    }
+    if (invocation.args[1] === 'list') {
+      const installed = await fs.readJson(installedPath).catch(() => ({ plugins: {} })) as {
+        plugins?: Record<string, Array<{ scope: string; projectPath?: string; version: string; installPath: string }>>;
+      };
+      const user = await fs.readJson(path.join(claudeHome, 'settings.json')).catch(() => ({})) as { enabledPlugins?: Record<string, unknown> };
+      const project = await fs.readJson(path.join(projectPath, '.claude', 'settings.json')).catch(() => ({})) as { enabledPlugins?: Record<string, unknown> };
+      const local = await fs.readJson(path.join(projectPath, '.claude', 'settings.local.json')).catch(() => ({})) as { enabledPlugins?: Record<string, unknown> };
+      const enabledPlugins = { ...user.enabledPlugins, ...project.enabledPlugins, ...local.enabledPlugins };
+      const rows = Object.entries(installed.plugins ?? {}).flatMap(([id, records]) =>
+        records
+          .filter((record) => record.scope === 'user' || record.projectPath === projectPath)
+          .map((record) => ({
+            ...record,
+            id,
+            enabled: enabledPlugins[id] === true || Array.isArray(enabledPlugins[id]),
+            readFromFolder: record.installPath,
+          })));
+      return { exitCode: 0, stdout: JSON.stringify(rows), stderr: '' };
+    }
     if (invocation.args[1] === 'marketplace' && invocation.args[2] === 'add') {
       const marketplaceRoot = invocation.args[3]!;
       const config = await fs.readJson(path.join(marketplaceRoot, 'config.json')) as {
@@ -179,7 +197,11 @@ function createClaudeNativeRunner(cwd: string, env: NodeJS.ProcessEnv) {
       const pluginId = invocation.args[2]!;
       const separator = pluginId.lastIndexOf('@');
       const pluginName = pluginId.slice(0, separator);
+      if (options.failInstallPlugin === pluginName) {
+        return { exitCode: 1, stdout: '', stderr: 'planned failure' };
+      }
       const marketplaceName = pluginId.slice(separator + 1);
+      const installPath = path.join(marketplaceRoots.get(marketplaceName)!, 'plugins', pluginName);
       const settings = await fs.readJson(settingsPath).catch(() => ({})) as Record<string, unknown>;
       await fs.outputJson(settingsPath, {
         ...settings,
@@ -192,17 +214,19 @@ function createClaudeNativeRunner(cwd: string, env: NodeJS.ProcessEnv) {
         plugins?: Record<string, unknown>;
       };
       await fs.outputJson(installedPath, {
+        version: 2,
         plugins: {
           ...(installed.plugins ?? {}),
           [pluginId]: [{
             name: pluginName,
             scope,
-            ...(scope === 'project' ? { projectPath } : {}),
+            ...(scope === 'local' || scope === 'project' ? { projectPath } : {}),
             version: '1.0.0',
+            installPath,
           }],
         },
       });
-      await fs.ensureDir(path.join(marketplaceRoots.get(marketplaceName)!, 'plugins', pluginName));
+      await fs.ensureDir(installPath);
     }
     if (invocation.args[1] === 'uninstall') {
       const pluginId = invocation.args[2]!;
@@ -298,7 +322,7 @@ describe('Native rebuild task execution input', () => {
       (executionInput) => taskWriteCommand([
         { ...selected[0]!, method: 'sync' },
       ], { cwd, yes: true }, { env, executionInput,
-        nativeCliRunner: createClaudeNativeRunner(cwd, env) }));
+        nativeCliRunner: createClaudeNativeRunner(cwd, env, { failInstallPlugin: 'broken' }) }));
     expect(result.targetResults).toEqual(expect.arrayContaining([
       expect.objectContaining({ target: expect.objectContaining({ pluginId: 'team/broken' }), state: 'failed' }),
       expect.objectContaining({ target: expect.objectContaining({ pluginId: 'team/consumer' }),
@@ -316,16 +340,18 @@ describe('Native rebuild task execution input', () => {
     const selected = ['team/a', 'team/z'].map((pluginId) => ({
       pluginId, platform: 'claude' as const, scope: 'project' as const,
     }));
+    const nativeCliRunner = createClaudeNativeRunner(cwd, env);
     const result = await withExecutionInput({ cwd, env, scope: 'project', selectedTargets: selected },
       (executionInput) => taskWriteCommand(selected.map((target) => ({ ...target, method: 'sync' })),
-        { cwd, yes: true }, { env, executionInput,
-          nativeCliRunner: createClaudeNativeRunner(cwd, env) }));
+        { cwd, yes: true }, { env, executionInput, nativeCliRunner }));
     expect(result.dependencyPlan?.targets.find((target) => target.pluginId === 'team/z'))
       .toEqual(expect.objectContaining({ relation: 'requested', requestedScope: 'project' }));
-    expect(result.targetResults.some((entry) => entry.target.pluginId === 'team/z'
-      && entry.state === 'completed'), JSON.stringify(result.targetResults)).toBe(true);
-    await expect(fs.readFile(path.join(env.AW_HOME!, 'z-pre-apply-count.txt'), 'utf8'))
-      .resolves.toBe('1');
+    expect(result.targetResults.filter((entry) => entry.target.pluginId === 'team/z'
+      && entry.state === 'completed'), JSON.stringify(result.targetResults)).toHaveLength(1);
+    const zInstalls = nativeCliRunner.mock.calls.filter(([invocation]) =>
+      invocation.args[0] === 'plugin' && invocation.args[1] === 'install'
+      && invocation.args[2]?.startsWith('z@'));
+    expect(zInstalls).toHaveLength(1);
   });
 
   it('rejects a mixed-scope task before mutating either scope', async () => {

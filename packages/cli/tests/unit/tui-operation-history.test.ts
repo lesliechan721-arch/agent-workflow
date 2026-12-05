@@ -17,7 +17,6 @@ function record(index: number, detailLines: string[] = []): OperationHistoryReco
   const effects = {
     configCommit: 'notApplicable' as const,
     awWrite: 'notStarted' as const,
-    preApplyExternalEffect: 'notApplicable' as const,
     finalVerification: 'notStarted' as const,
   };
   return {
@@ -159,8 +158,8 @@ describe('TUI operation diagnostic projection', () => {
         blockedTargets: [{
           target: { pluginId: 'official/demo', platform: 'codex', scope: 'user' },
           diagnostics: [{
-            id: 'temporary', code: 'preApplyExited', stage: 'preApply', sourceId: 'official',
-            safeMessage: 'The preApply process exited unsuccessfully.', exitCode: 9,
+            id: 'temporary', code: 'nativeCliFailed', stage: 'native.write', sourceId: 'official',
+            safeMessage: 'The platform CLI exited unsuccessfully.', exitCode: 9,
             causes: [{ code: 'EACCES', safeMessage: 'Access denied for private-token.' }],
             detailLines: ['Recovery: retry without private-token.'],
           }],
@@ -169,35 +168,35 @@ describe('TUI operation diagnostic projection', () => {
     }, 'blocked-task', ['private-token'], 'pluginWriteTask');
 
     expect(projected.diagnostics).toEqual([expect.objectContaining({
-      code: 'preApplyExited', stage: 'preApply', sourceId: 'official', exitCode: 9,
+      code: 'nativeCliFailed', stage: 'native.write', sourceId: 'official', exitCode: 9,
       causes: [{ code: 'EACCES', safeMessage: expect.not.stringContaining('private-token') }],
       detailLines: [expect.not.stringContaining('private-token')],
     })]);
   });
 
-  it('keeps typed preApply facts without copying raw output', () => {
+  it('keeps typed rebuild facts without copying raw output', () => {
     const secret = 'stderr: token=private-value';
     const projected = projectExecutionDiagnostics({
       rebuildResults: [{
         status: 'failed',
         target: { pluginId: 'official/demo', platform: 'codex', scope: 'user' },
-        actions: [{ name: 'preApply', status: 'failed' }],
+        actions: [{ name: 'native.write', status: 'failed' }],
         error: {
-          phase: 'preApply',
+          phase: 'native.write',
           message: secret,
           operationDiagnostic: {
-            code: 'preApplyExited', stage: 'preApply',
-            safeMessage: 'The preApply process exited unsuccessfully.', exitCode: 7,
+            code: 'nativeCliFailed', stage: 'native.write',
+            safeMessage: 'The platform CLI exited unsuccessfully.', exitCode: 7,
           },
         },
       }],
     }, '1:operation', [], 'pluginWrite');
 
     expect(projected.effects).toMatchObject({
-      awWrite: 'notStarted', preApplyExternalEffect: 'possible', finalVerification: 'notStarted',
+      awWrite: 'failed', finalVerification: 'notStarted',
     });
     expect(projected.diagnostics[0]).toMatchObject({
-      code: 'preApplyExited', stage: 'preApply', exitCode: 7,
+      code: 'nativeCliFailed', stage: 'native.write', exitCode: 7,
       target: { pluginId: 'official/demo', platform: 'codex', scope: 'user' },
     });
     expect(JSON.stringify(projected)).not.toContain(secret);
@@ -350,7 +349,7 @@ describe('TUI operation diagnostic projection', () => {
 
     expect(projected.effects).toEqual({
       configCommit: 'notApplicable', awWrite: 'partial',
-      preApplyExternalEffect: 'notApplicable', finalVerification: 'unknown',
+      finalVerification: 'unknown',
     });
     expect(projected.diagnostics.map(({ code, stage, target }) => ({ code, stage, target }))).toEqual([
       { code: 'portableSkillsCliInstallFailed', stage: 'portable.add', target: undefined },

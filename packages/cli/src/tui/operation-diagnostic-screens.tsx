@@ -38,7 +38,6 @@ const effectPresentation: Record<OperationEffectState, string> = {
 const effectLabels: Record<keyof OperationEffectFacts, string> = {
   configCommit: '设置提交',
   awWrite: 'AW 写入',
-  preApplyExternalEffect: '安装前外部操作',
   finalVerification: '最终复核',
 };
 

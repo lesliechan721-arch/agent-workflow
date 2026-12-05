@@ -417,19 +417,17 @@ const receiptCodes = new Set([
   'pluginSelectorAmbiguous', 'awCapabilityUnsupported', 'stateInventoryFailed', 'statusUnavailable', 'targetSelectionInvalid',
   'targetUnavailable', 'clientDiscoveryIncomplete', 'clientEntryUnresolved', 'clientIdentityUnconfirmed',
   'clientInstallInterfaceUnsupported', 'clientNotFound', 'clientProbeFailed', 'clientVersionUnknown', 'clientVersionUnsupported',
-  // Joint and scoped recovery, dependency placement and preApply.
+  // Joint and scoped recovery and dependency placement.
   'jointDemandUnknown', 'dependencyExcluded', 'dependencyContractInvalid', 'dependencyGraphInvalid',
   'dependencyNotReady', 'dependencyInstallFailed', 'dependencyApplyFailed', 'dependencyStillRequired',
   'dependencyTargetUnsupported', 'dependencyRootScopeUnsupported', 'dependencyScopeOverrideUnsupported', 'dependencyScopeOverrideTooNarrow',
   'dependencyScopeTooNarrow', 'dependencyScopeConflict', 'targetPlacementConflict', 'userProviderNotSatisfied',
   'userSkillProviderNotReady', 'projectSkillProviderConflict', 'providerSwitchVerificationFailed',
-  'providerSwitchPreApplyFailed', 'providerSwitchCleanupFailed', 'artifactCollision', 'crossScopeSkillCollision',
+  'providerSwitchCleanupFailed', 'artifactCollision', 'crossScopeSkillCollision',
   'requiredConfigMissing', 'configInvalid', 'invalidConfig', 'configUnavailable', 'configSchemaUnavailable',
   'configApplyRequiresExistingOutput', 'configReadFailed', 'deliveryUnsupported', 'deliverySwitchCleanupRequired',
   'deliverySwitchObservationFailed', 'deliverySwitchPortableCleanupRequired',
-  'deliverySwitchPortableObservationFailed', 'preApplyAuthorizationRequired', 'preApplyAuthorizationUnavailable',
-  'preApplyTargetUnavailable', 'preApplyFailed', 'preApplyExecutableMissing', 'preApplyInputFailed',
-  'preApplyStartFailed', 'preApplyTimedOut', 'preApplyExited', 'processCleanupUnconfirmed',
+  'deliverySwitchPortableObservationFailed', 'processCleanupUnconfirmed',
   'pluginProcessCleanupFailed',
   // Retirement and its confirmed native preparation/cleanup.
   'removedPluginActiveUnavailable', 'removedPluginOwnershipConflict', 'removedPluginNativeOwnershipUnavailable',
@@ -517,8 +515,7 @@ const receiptReasons = new Set(['operationPlanStale: client discovery changed af
   'The deployment evidence changed. Prepare and confirm a new operation.',
   'Process cleanup could not be confirmed.',
   'Process cleanup could not be confirmed. Check the client before retrying.',
-  'Process cleanup could not be confirmed. Check status before retrying.',
-  'The preApply process cleanup could not be confirmed.']);
+  'Process cleanup could not be confirmed. Check status before retrying.']);
 
 // Match the subject before filtering codes: an exact but redacted diagnostic
 // must not become a less-specific failure of a different plugin.

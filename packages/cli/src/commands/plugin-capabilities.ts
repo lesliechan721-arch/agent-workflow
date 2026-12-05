@@ -122,8 +122,7 @@ const adapterFacts: Readonly<Partial<Record<
       requires: 'A declared summary with paths valid for the nested array item.',
     },
   },
-  'pre-apply': {
-    'scripts.preApply': { requires: 'A Node entry inside the plugin root.' },
+  scripts: {
   },
   artifacts: {
     'scripts.artifacts.render': {

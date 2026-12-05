@@ -153,7 +153,7 @@ export type SourceActivationNode = GraphNode & {
 };
 export type ActionNode = UnitNode | PackageNode
   | GraphNode & { readonly kind: 'marketplace-seal-batch'; readonly marketplaceKey: string; readonly memberProviderKeys: readonly ProviderKey[] }
-  | GraphNode & { readonly kind: 'script-barrier'; readonly scriptKind: 'renderer' | 'preApply'; readonly providerKey: ProviderKey;
+  | GraphNode & { readonly kind: 'script-barrier'; readonly scriptKind: 'renderer'; readonly providerKey: ProviderKey;
       readonly fragmentProviderPluginIds?: readonly string[];
       readonly invalidateAllPlatformObservations: true; readonly revalidateProviders: readonly ProviderKey[] }
   | SourceActivationNode;
@@ -173,7 +173,6 @@ interface ProjectionOptions {
   commandPackages?: readonly { selector: string; pluginId: string; packageId?: string; scope?: Scope; platforms?: readonly PlatformName[];
     dependencies?: readonly string[]; portableWithdrawal?: true; action: PackageNode['action'] }[];
   activationOnlyTargets?: readonly NativePosition[];
-  preApplyTargets?: readonly Position[];
   portableGroups?: readonly PortablePreparation[];
 }
 
@@ -398,17 +397,11 @@ function assembleActions(graph: BoundProviderGraph | undefined,
       ? unique(Object.values(provider.plugin.manifest.fragments!).map((binding) =>
         provider.plugin!.sourceId ? `${provider.plugin!.sourceId}/${binding.plugin}` : binding.plugin))
       : [];
-    const scripts: Array<'renderer' | 'preApply'> = [];
-    if (item && action !== 'keep' && !['remove', 'retire', 'cleanup-surplus'].includes(action)) {
-      if (provider?.plugin?.manifest.scripts?.artifacts?.render || fragmentProviderPluginIds.length > 0) scripts.push('renderer');
-      if (options.preApplyTargets?.some((target) => positionKey(target) === key)
-        || options.operationPlans?.some((plan) => plan.actions.some((a) => a.kind === 'runPreApply'
-        && a.pluginId === pluginId && a.platform === agent && a.scope === scope))) scripts.push('preApply');
-    }
-    for (const scriptKind of scripts) {
-      const id = `${scriptKind}:${key}`;
-      nodes.push({ id, kind: 'script-barrier', scriptKind, providerKey: key,
-        ...(scriptKind === 'renderer' && fragmentProviderPluginIds.length > 0 ? { fragmentProviderPluginIds } : {}),
+    if (item && action !== 'keep' && !['remove', 'retire', 'cleanup-surplus'].includes(action)
+      && (provider?.plugin?.manifest.scripts?.artifacts?.render || fragmentProviderPluginIds.length > 0)) {
+      const id = `renderer:${key}`;
+      nodes.push({ id, kind: 'script-barrier', scriptKind: 'renderer', providerKey: key,
+        ...(fragmentProviderPluginIds.length > 0 ? { fragmentProviderPluginIds } : {}),
         invalidateAllPlatformObservations: true,
         revalidateProviders: unique([...dependencyClosure(predecessors)]), dependsOn });
       dependsOn = [id];
@@ -438,7 +431,7 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     const memberProviderKeys = unique(keys);
     const id = `marketplace:${marketplaceKey}`;
     // This seals the staged membership. Publication stays lazy: only the
-    // first eligible native member can publish it after its hooks succeed.
+    // first eligible native member can publish it once it is ready.
     nodes.push({ id, kind: 'marketplace-seal-batch', marketplaceKey, memberProviderKeys, dependsOn: [] });
     for (const [index, node] of nodes.entries()) {
       if (node.kind === 'unit-mutation' && memberProviderKeys.includes(node.providerKey)) {

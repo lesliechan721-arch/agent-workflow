@@ -15,7 +15,6 @@ import type {
   PluginWriteBatchGroupEvidence,
   PluginWriteOperation,
   PluginWriteTaskEvidence,
-  PluginWriteTaskSourceEvidence,
 } from './controller.js';
 import type { PluginDependencyOverviewViewModel } from './model.js';
 import type { FrozenTargetPlan } from '../lifecycle/action-planner.js';
@@ -213,6 +212,8 @@ export function managedCommandRecoveryPlanChanges(plan: RecoveryPlan): Operation
     [...plans.values()].flatMap((prepared) => prepared.deploymentPlans ?? []));
 }
 
+const SCRIPT_TIMEOUT_CHANGE_TITLE = '插件脚本超时';
+
 function scriptTimeoutChanges(intent: OperationIntent): OperationReviewChange[] {
   let configuredTimeoutMs: number | undefined;
   if (intent.kind === 'pluginWriteTask') {
@@ -230,43 +231,9 @@ function scriptTimeoutChanges(intent: OperationIntent): OperationReviewChange[] 
   return [{
     kind: 'keep',
     group: 'runtime',
-    title: 'preApply 脚本超时',
+    title: SCRIPT_TIMEOUT_CHANGE_TITLE,
     description: `${timeoutMs} ms`,
   }];
-}
-
-function preApplyScopeChanges(
-  targets: ReadonlyArray<{
-    pluginId: string;
-    platform: PlatformTarget;
-    scope: 'project' | 'user';
-    relation?: 'requested' | 'direct' | 'transitive';
-  }>,
-): OperationReviewChange[] {
-  return [...new Map(targets.map((target) => [[
-    target.pluginId,
-    target.platform,
-    target.scope,
-  ].join('\0'), target] as const)).values()].map((target) => ({
-    kind: 'change',
-    group: 'runtime',
-    pluginId: target.pluginId,
-    ...(target.relation ? { relation: target.relation } : {}),
-    title: `运行 ${target.pluginId} preApply`,
-    description: `${agentLabel(target.platform)} · ${scopeLabel(target.scope)}`,
-  }));
-}
-
-function operationPreApplyTargets(evidence?: OperationEvidence) {
-  return (evidence?.operationPlan?.actions ?? []).flatMap((action) =>
-    action.kind === 'runPreApply'
-      ? [{
-          ...action,
-          ...(evidence?.dependencyPlan
-            ? { relation: dependencyRelation(evidence.dependencyPlan, action.pluginId) }
-            : {}),
-        }]
-      : []);
 }
 
 function offlineCleanupPlans(evidence: OperationEvidence | undefined): OfflineCleanupTargetEvidence[] {
@@ -660,7 +627,6 @@ function reviewChanges(
       ...deploymentExclusionLines(evidence?.operationPlan?.deploymentExclusions ?? []).map((description) => ({ kind: 'warning' as const,
         group: 'runtime' as const, title: '未执行的产品面', description })),
       ...managedCommandPlanChanges(evidence?.operationPlan?.actions ?? [], evidence?.operationPlan?.nativeToolChanges, evidence?.operationPlan?.deploymentPlans),
-      ...preApplyScopeChanges(operationPreApplyTargets(evidence)),
     ];
     const plan = evidence?.dependencyPlan;
     if (plan && (intent.action === 'install' || intent.action === 'refreshAndSync'
@@ -928,7 +894,6 @@ function reviewChanges(
     return [
       ...scriptTimeoutChanges(intent),
       ...(evidence?.config?.commandReviewChanges ?? []),
-      ...preApplyScopeChanges(evidence?.config?.preApplyAuthorization ?? []),
       ...configCommandPackageChanges(evidence, true),
       ...(evidence?.config?.applyChanges ?? []).map((title): OperationReviewChange => ({ kind: 'change', group: 'configImpact', title })),
       ...(evidence?.config?.applyWarnings ?? []).map((title): OperationReviewChange => ({ kind: 'warning', group: 'configImpact', title })),
@@ -977,7 +942,6 @@ function reviewChanges(
           ];
     return [
       ...scriptTimeoutChanges(intent),
-      ...preApplyScopeChanges(evidence?.config?.preApplyAuthorization ?? []),
       ...intent.changes.map((change): OperationReviewChange => ({
         kind: removeKeys.has(change.key) ? 'remove' : 'change',
         group: 'configChanges',
@@ -1023,7 +987,6 @@ function reviewChanges(
   const updateKeys = Object.keys(intent.updates ?? {});
   return [
     ...scriptTimeoutChanges(intent),
-    ...preApplyScopeChanges(evidence?.config?.preApplyAuthorization ?? []),
     ...(evidence?.config?.commandReviewChanges ?? []),
     ...updateKeys.map((key): OperationReviewChange => ({
       kind: 'change',
@@ -1049,17 +1012,6 @@ function batchGroupEvidence(
       : {}),
     ...(group.preview.dependencyPlan ? { dependencyPlan: group.preview.dependencyPlan } : {}),
     ...(group.preview.operationPlan ? { operationPlan: group.preview.operationPlan } : {}),
-  };
-}
-
-function taskSourceEvidence(
-  evidence: PluginWriteTaskEvidence,
-  source: PluginWriteTaskSourceEvidence,
-): OperationEvidence {
-  return {
-    catalog: evidence.catalog,
-    ...(source.preview.dependencyPlan ? { dependencyPlan: source.preview.dependencyPlan } : {}),
-    ...(source.preview.operationPlan ? { operationPlan: source.preview.operationPlan } : {}),
   };
 }
 
@@ -1097,8 +1049,6 @@ function taskReviewChanges(
           ? ` · 补齐 ${cause.restoreVersionEvidence.activeVersion}` : '')
       + ` · 影响 ${cause.consumers.length} 个所选安装位置`,
   }));
-  const runtime = evidence.taskPlan.sources.flatMap((source) =>
-    preApplyScopeChanges(operationPreApplyTargets(taskSourceEvidence(evidence, source))));
   const blocked = evidence.taskPlan.blockedTargets.map((target): OperationReviewChange => ({
     kind: 'warning',
     group: 'portableWarnings',
@@ -1112,7 +1062,6 @@ function taskReviewChanges(
     ...scriptTimeoutChanges(intent),
     ...requested,
     ...causes,
-    ...runtime,
     ...blocked,
     ...(evidence.taskPlan.blockedTargets.length > 0 ? [{
       kind: 'warning' as const,
@@ -1204,7 +1153,7 @@ function batchReviewChanges(
       };
     });
     return [
-      ...withVersionEvidence.filter((change) => change.title !== 'preApply 脚本超时')
+      ...withVersionEvidence.filter((change) => change.title !== SCRIPT_TIMEOUT_CHANGE_TITLE)
         .map((change) => ({
           ...change,
           batchGroupId: group.groupId,
@@ -1360,17 +1309,6 @@ export function buildOperationReviewProjection(options: {
     ? evidence as PluginWriteTaskEvidence
     : undefined;
   const labels = operationLabels(intent, evidence);
-  const hasPreApply = intent.kind === 'pluginWriteBatch'
-    ? Boolean(batchEvidence?.groups.some((group) =>
-        operationPreApplyTargets(batchGroupEvidence(batchEvidence, group)).length > 0))
-    : intent.kind === 'pluginWriteTask'
-      ? Boolean(taskEvidence?.taskPlan.sources.some((source) =>
-          operationPreApplyTargets(taskSourceEvidence(taskEvidence, source)).length > 0))
-    : intent.kind === 'configSaveBatch'
-      ? evidence.configBatch?.groups.some((group) =>
-          (group.config.preApplyAuthorization?.length ?? 0) > 0) === true
-    : operationPreApplyTargets(evidence).length > 0
-      || (evidence.config?.preApplyAuthorization?.length ?? 0) > 0;
   const configReviewEffects = [
     ...(evidence.config?.confirmation?.effects ?? []),
     ...(evidence.configBatch?.groups.flatMap(({ config }) => config.confirmation?.effects ?? []) ?? []),
@@ -1412,13 +1350,13 @@ export function buildOperationReviewProjection(options: {
       + (intent.action === 'refreshAndSync' ? ' --refresh' : '')
       + (scriptTimeoutChanges(intent).length > 0 ? ` --script-timeout ${parseScriptTimeoutMs(intent.scriptTimeoutMs ?? SCRIPT_TIMEOUT_DEFAULT_MS)}` : '')
       + (intent.action === 'cleanup' && intent.force === true ? ' --force' : '')
-      + (requiresConfirmation || hasPreApply || changesCommandPackage || intent.action === 'cleanup' || intent.action === 'uninstall' ? ' --yes' : '')).join(' && ');
+      + (requiresConfirmation || changesCommandPackage || intent.action === 'cleanup' || intent.action === 'uninstall' ? ' --yes' : '')).join(' && ');
   } else if (intent.kind === 'configSave' && intent.retryApply) {
     equivalentCommand = `aw plugin config apply ${intent.pluginId} --context ${intent.context ?? 'user'}`
       + (intent.platform ? ` --platform ${intent.platform}` : '')
       + (intent.targets ?? []).map((target) => ` --target ${target}`).join('')
       + (intent.scriptTimeoutMs === undefined ? '' : ` --script-timeout ${parseScriptTimeoutMs(intent.scriptTimeoutMs)}`)
-      + (requiresConfirmation || hasPreApply || evidence.config?.commandReviewChanges?.length ? ' --yes' : '');
+      + (requiresConfirmation || evidence.config?.commandReviewChanges?.length ? ' --yes' : '');
   }
   return {
     title: labels.title,

@@ -58,7 +58,7 @@ import type { RebuildExecutionContext, RebuildIntegration } from './rebuild-inte
 import { applyPlannedOperationAction, isNativeActivationOnlyTarget } from './rebuild-integration.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import type { InstallResource } from '../recovery/install-concurrency.js';
-import { hasPlannedPreApply, type DesiredTarget } from './rebuild-operations.js';
+import type { DesiredTarget } from './rebuild-operations.js';
 
 type TargetInput = Parameters<RebuildIntegration['buildTarget']>[0];
 export type CodexActivationMigration =
@@ -999,31 +999,6 @@ export class PlatformRebuildSession {
     }
   }
 
-  private async freezeSharedPreApplyActions(targets: readonly DesiredTarget[]): Promise<void> {
-    const prepared = (await Promise.allSettled([...this.targets.values()].map(({ result }) => result))).flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-    for (const target of targets) {
-      if (target.identity.scope !== 'project' || !target.operationActions?.some((action) => action.kind === 'runPreApply')) continue;
-      const plans = target.platformDeployment?.plans ?? [];
-      if (!plans.length || plans.some((plan) => !['codex-marketplace', 'claude-marketplace', 'copilot-marketplace'].includes(plan.binding.route)
-        || plan.effects.some((effect) => effect.physicalKey !== plan.binding.physicalKey)
-        || plan.projections.some((projection) => projection.supplements.length > 0)
-        || !plan.evidence.renderUnits?.some((unit) => unit.output === 'package' && unit.renderScope.kind === 'user'))) continue;
-      const provider = prepared.find((candidate) => candidate.identity.scope === 'user' && candidate.identity.platform === target.identity.platform
-        && candidate.identity.pluginId === target.identity.pluginId && candidate.identity.sourceIdentity === target.identity.sourceIdentity
-        && candidate.operationActions?.some((action) => action.kind === 'runPreApply')
-        && plans.every((plan) => candidate.platformDeployment?.plans.some((other) => other.binding.physicalKey === plan.binding.physicalKey)));
-      if (!provider) continue;
-      const input = { sourceId: target.identity.sourceId!, sourceIdentity: target.identity.sourceIdentity!,
-        pluginName: target.plugin.manifest.name, manifest: target.plugin.manifest, platform: target.identity.platform,
-        logicalIdentity: target.plugin.catalogLogicalIdentity, cwd: target.identity.cwd,
-        env: this.context.env, referencePlugins: this.context.referencePlugins, catalogReadScope: this.context.catalogReadScope };
-      const [userConfig, projectConfig] = await Promise.all([
-        resolveArtifactRenderConfig({ ...input, scope: 'user' }), resolveArtifactRenderConfig({ ...input, scope: 'project' }),
-      ]);
-      if (artifactValueDigest(userConfig.values) !== artifactValueDigest(projectConfig.values)) continue;
-      target.operationActions = target.operationActions.filter((action) => action.kind !== 'runPreApply');
-    }
-  }
   /** Freeze one complete source descriptor after all eligible packages have been prepared. */
   async sealMarketplaceGenerations(targets: readonly DesiredTarget[]): Promise<void> {
     if (this.marketplaceCandidatesFrozen && targets.some((target) => !this.marketplaceTargets.has(target))) {
@@ -1040,7 +1015,6 @@ export class PlatformRebuildSession {
         this.sealedEpochs.set(target, { batch, epoch: batch.writeEpoch });
       }
     }
-    await this.freezeSharedPreApplyActions(targets);
     await sealPermissionBatches(targets, (target) => readContext(this.context, target.identity.cwd), this.adapterFor, this.offlinePermissionRemovals);
     const retained = new Map(targets.flatMap((target) => (target.platformDeployment?.plans ?? [])
       .filter((plan) => plan.evidence.retainPackage).map((plan) => [plan.binding.physicalKey, plan.expected.unmet] as const)));
@@ -1255,7 +1229,7 @@ export class PlatformRebuildSession {
       ...(input.readOnlyInspectionPlan ? staticSupplementFiles(binding, layout, input.plugin.manifest) : [])]);
     const target: DesiredTarget = { plugin: input.plugin, identity: targetIdentity(input), ownedComponents: owned,
       platformObservations: observed.map(({ binding, observation }) => ({ binding, observation })),
-      desiredOwnedComponents: owned, requiresNative: false, writeNativeRequired: false, artifacts: [], preApplySource: input.plugin,
+      desiredOwnedComponents: owned, requiresNative: false, writeNativeRequired: false, artifacts: [],
       deploymentExclusions: this.exclusions.get(this.key(input)) ?? [] };
     if (input.readOnlyInspectionPlan) return target;
     const removing = operation(input) === 'remove' || operation(input) === 'cleanup';
@@ -1873,7 +1847,7 @@ export class PlatformRebuildSession {
     const verify = async (batch?: NativeObservationBatch): Promise<void> => {
       executionVerification = undefined;
       const locked = batch ?? lockedBatch();
-      const writesOutsideDriver = hasPlannedPreApply(target) || target.operationActions?.some((action) =>
+      const writesOutsideDriver = target.operationActions?.some((action) =>
         action.kind === 'syncManagedCommandPackage' && !action.keepRevision || action.kind === 'removeManagedCommandPackage');
       if (!batch && locked && writesOutsideDriver) {
         // Keep the independent F1 gate before every possible package write.
@@ -1931,10 +1905,10 @@ export class PlatformRebuildSession {
       const prepared = deployments[0];
       if (!prepared || deployments.length !== 1 || plans.length !== 1 || plans[0] !== prepared.plan || blockedReceipts.length
         || target.operationActions === undefined || target.operationActions.some((action) =>
-          action.kind === 'runPreApply' || action.kind === 'syncManagedCommandPackage' || action.kind === 'removeManagedCommandPackage')) return false;
+          action.kind === 'syncManagedCommandPackage' || action.kind === 'removeManagedCommandPackage')) return false;
       const { plan, driverState } = prepared;
       // Codex's lifecycle returns per-effect diagnostics from its own fresh
-      // evidence check. With no preceding script or package action, this is
+      // evidence check. With no preceding package action, this is
       // the first writer and the only execution preflight it needs.
       if (lockedBatch() && plan.binding.platform === 'codex' && plan.effects.length
         && (plan.operation === 'ensure' || plan.operation === 'reinstall')) return true;

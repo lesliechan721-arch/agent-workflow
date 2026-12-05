@@ -289,7 +289,7 @@ async function executePublicLifecycle(
     }
     if (options.only !== 'outputs' && options.only !== 'requirements' && preferences.state !== 'valid' && preferences.state !== 'absent') return blocked('deploymentPreferencesInvalid');
     const applyPlan = async (plan: RecoveryPlan, sourceActivation?: SourceActivationNode): Promise<CommandResult<LifecycleData>> => {
-      if (!confirm({ plans: [plan], sourceActivation, sourceActivationComplete: true })) {
+      if (!confirm({ plans: [plan], sourceActivation })) {
         const result = confirmationRequired(plan.receipt);
         await plan.context.dispose();
         return result;

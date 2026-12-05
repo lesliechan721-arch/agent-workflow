@@ -1,5 +1,4 @@
 import { getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
-import { runPreApplyScript } from '../utils/plugin-scripts.js';
 import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recovery-advisor.js';
 import { unitActionId } from './action-planner.js';
 import { providerKey, type ProviderKey } from './bound-graph.js';
@@ -172,25 +171,12 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             throw new Error('operationReviewStale');
           }
         }
-        const executeCommand = async ({ action, preApply, plugin }: typeof commandEntries[number], dependencyFailed = false) => {
+        const executeCommand = async ({ action, plugin }: typeof commandEntries[number], dependencyFailed = false) => {
           const env = plan.context.env;
           const cwd = plan.options.cwd;
           try {
             if (dependencyFailed) throw new Error('commandPackageProviderNotSatisfied');
             if (plugin) await assertCommandActive(plugin);
-            if (preApply && plugin) {
-              await runPreApplyScript({ plugin, target: { kind: 'command', scope: 'user' }, cwd,
-                context: { env, interruption: performanceRuntime.interruption }, referencePlugins: commandReferences,
-                scriptTimeoutMs: plan.options.scriptTimeoutMs,
-                onScriptExecuted: () => {
-                  plan.receipt.outputsMayHaveChanged = true;
-                  prepared?.batch.invalidateAll();
-                  preparation.catalogReadScope.invalidateBundleReads();
-                } });
-              const after = await readJointPreparation({ ...joint.originalOptions, signal: performanceRuntime.signal }, true);
-              if (snapshotEvidence(after.snapshot) !== joint.evidence) throw new Error('operationReviewStale');
-              await assertCommandActive(plugin);
-            }
             const result = await publishLifecycleCommandPackage(action, { cwd, plugin }, {
               env, reporter: performanceRuntime.reporter, awHomeMutationToken: token,
               packagePreparationCache: checked.standaloneCommands?.candidates, referencePlugins: commandReferences,
@@ -200,7 +186,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           } catch (error) {
             if (recoveryInterruptionCode(error, performanceRuntime.signal)) throw error;
             const safe = readSafeOperationError(error);
-            const { code, message } = diagnostic(safe?.code ?? errorCode(error, 'preApplyFailed'), safe?.safeMessage);
+            const { code, message } = diagnostic(safe?.code ?? errorCode(error, 'commandPackageApplyFailed'), safe?.safeMessage);
             packageResults.push({ packageId: getCommandPackageId(action.producer), producer: action.producer, selector: action.pluginId,
               state: 'failed', action: 'unchanged', availability: 'unavailable', subcommands: [], hasFallback: false,
               errors: [{ code, message }], recoveryActions: [`aw plugin sync ${action.pluginId} --context user --yes`] });
@@ -288,7 +274,6 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           platformRebuildSession: checked.runtime.platformRebuildSession, packagePreparationCache: checked.runtime.packagePreparationCache,
           commandPackagePlatforms: checked.runtime.commandPackagePlatforms,
           retainCommandPackages: checked.runtime.retainCommandPackages };
-        runtime.preApplyExecutionCache ??= new Map();
         runtime.managedCommandProducerCache ??= new Map();
         const executionEpoch = runtime.nativeObservationBatch?.writeEpoch;
         let interrupted: unknown;

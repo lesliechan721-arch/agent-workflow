@@ -50,8 +50,8 @@ runtimeConfig 位于动态 Skill 组件，不是静态 Skill 或 Manifest 顶层
 
 AW 在最终 Skill 注入 reader 和配置快照。脚本从真实调用位置解析该产物的 reader，不读最新全局 store，不手写保留 receipt。保存新配置不改变已安装产物。按实际平台及 render scope 验证；共享包配置来源见 renderer 方法。共享命令脚本使用 托管命令（`references/managed-commands.md`）的 `common` 或 `platform` 运行配置快照。
 
-## 生命周期与交付
+## 交付与验证
 
-安装前环境校验或外部工具安装使用 `scripts.preApply`，读取 preApply（`references/aw-pre-apply.md`）。它在目标 preflight 后、cleanup 或 AW-owned 写入前运行；失败阻止该目标写入，外部动作的恢复由现有合同负责。构建期 Node 依赖和插件安装依赖分别按 构建与共享（`references/build-and-sharing.md`） 处理。
+构建期 Node 依赖和插件安装依赖分别按 构建与共享（`references/build-and-sharing.md`） 处理。
 
 实现后验证真实受影响的组件和平台 final。README 说明用户可观察能力、入口、权限和限制；不复制 manifest 字段全集或内部生成算法。

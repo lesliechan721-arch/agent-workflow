@@ -2095,23 +2095,6 @@
         }
       }
     },
-    "preApply": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "path"
-      ],
-      "properties": {
-        "path": {
-          "$ref": "#/$defs/pluginPath"
-        },
-        "timeoutMs": {
-          "type": "integer",
-          "minimum": 1000,
-          "maximum": 1800000
-        }
-      }
-    },
     "configSuggestionsScript": {
       "type": "object",
       "additionalProperties": false,
@@ -2137,9 +2120,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "preApply": {
-          "$ref": "#/$defs/preApply"
-        },
         "helpers": {
           "type": "object",
           "additionalProperties": false,

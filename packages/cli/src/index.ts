@@ -559,13 +559,11 @@ async function renderRecoveryReceipt(write: (text: string) => void, value: Recov
 
 function recoveryRuntime(
   context: CliExecutionContext,
-  rawOptions: RawRecoveryOptions,
   directCli: boolean,
 ) {
   return {
     ...context,
     directCli,
-    preApplyConfirmed: rawOptions.yes === true,
   };
 }
 
@@ -723,8 +721,7 @@ function writeConfigApplyNotice(
         ? ' 部分输出已验证。请检查尚未完成的输出后再重新准备应用。'
         : entry.errorCode === 'invalidConfig'
         ? ` 请修复无效配置后运行 ${command}。`
-        : entry.errorCode === 'preApplyAuthorizationRequired'
-          || entry.errorCode === 'sharedNativeConfigApplyConfirmationRequired'
+        : entry.errorCode === 'sharedNativeConfigApplyConfirmationRequired'
           || entry.errorCode === 'sharedNativeImpactAuthorizationRequired'
           ? ` 请运行 ${command} --yes 重试。`
           : entry.state === 'failed'
@@ -914,7 +911,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
   devPlugin
     .command('capabilities')
     .description('Show the current plugin manifest authoring surface')
-    .option('--surface <surface>', 'manifest | build-config | extensions | mcp | config | pre-apply | artifacts | platform-components | platform-capabilities | hook-handlers | managed-commands | native-tools')
+    .option('--surface <surface>', 'manifest | build-config | extensions | mcp | config | scripts | artifacts | platform-components | platform-capabilities | hook-handlers | managed-commands | native-tools')
     .option('--json', 'emit one machine-readable JSON object', false)
     .action((rawOptions: { surface?: string; json?: boolean }) => {
       try {
@@ -1307,8 +1304,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)')
     .option('--no-skills', 'create the plugin without a skills directory')
     .option('--with-mcp', 'add a minimal .mcp.json', false)
-    .option('--with-config-api', 'add AW config schema and helper', false)
-    .option('--with-pre-apply', 'add an idempotent Node preApply environment check', false);
+    .option('--with-config-api', 'add AW config schema and helper', false);
 
   skill
     .command('create')
@@ -2427,7 +2423,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
         return targetsSet({ cwd: context.cwd, env: context.env, targets: normalized,
           context: recoveryContext(rawOptions), apply: rawOptions.apply, yes: rawOptions.yes,
           force: rawOptions.force,
-          cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, rawOptions, true) });
+          cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, true) });
       });
     });
   contextualCommand(targets.command('list'))
@@ -2448,7 +2444,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           await showWorkContext(context, rawOptions);
           return targetsChangeExclusion({ cwd: context.cwd, env: context.env, context: recoveryContext(rawOptions),
             selector, target: rawOptions.target, excluded: action === 'exclude', apply: rawOptions.apply,
-            yes: rawOptions.yes, cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, rawOptions, true) });
+            yes: rawOptions.yes, cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, true) });
         });
       });
   }
@@ -2463,7 +2459,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .option('--log-file <path>', 'write debug diagnostics to the specified file');
   const configMutation = (command: Command): Command => configCommand(command)
     .option('--apply', 'refresh existing affected outputs after saving', false)
-    .option('--script-timeout <ms>', 'override plugin preApply timeout in milliseconds')
+    .option('--script-timeout <ms>', 'override plugin script timeout in milliseconds')
     .option('-y, --yes', 'confirm reviewed output changes', false);
   const configContext = async (context: CliExecutionContext, rawOptions: RawConfigOptions, apply = rawOptions.apply === true) => {
     const { resolveWorkContext } = await import('./intent/work-context.js');
@@ -2742,11 +2738,10 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
                 ...(scriptTimeoutMs === undefined ? {} : { scriptTimeoutMs }) },
               awHomeMutationToken, request: command === 'unset' ? { removeKeys: [key!] } : { updates: { [key!]: inputValue } },
               reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
-              reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
+              reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
               expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
               expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
-              apply, sharedNativeApplyConfirmed: rawOptions.yes === true,
-              preApplyConfirmed: rawOptions.yes === true });
+              apply, sharedNativeApplyConfirmed: rawOptions.yes === true });
             return buildConfigMutationReceipt(`config:${command}`, {
               ...writeReceipt, confirmation, ok: writeReceipt.overallState === 'succeeded' && !cleanupApplyError, plugin: plugin.manifest.name,
               ...(cleanupApplyError ? {
@@ -2837,9 +2832,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
                 context: work.context, cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
                 nativeCliRunner: context.nativeCliRunner, apply,
                 reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
-                reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands, preApplyAuthorizedTargets: reviewed?.preApplyAuthorization,
+                reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
                 expectedCommandPackageEvidence: reviewed?.commandPackageEvidence, expectedHostPermissionEffects: reviewed?.hostPermissionEffects, rebuildRuntime,
-                sharedNativeApplyConfirmed: reviewed?.confirmation.provided, preApplyConfirmed: reviewed?.confirmation.provided });
+                sharedNativeApplyConfirmed: reviewed?.confirmation.provided });
               return { ...receipt, ...located, confirmation,
                 ...(cleanupApplyError ? {
                   overallState: 'partial' as const,
@@ -2880,7 +2875,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .addOption(strictValueOption('--platform <target>', 'apply the selected configuration profile', PLATFORM_TARGETS))
     .option('--target <target>', 'limit existing-output refresh to this platform target', collectUniqueOption)
     .option('-y, --yes', 'confirm reviewed output changes', false)
-    .option('--script-timeout <ms>', 'override plugin preApply timeout in milliseconds')
+    .option('--script-timeout <ms>', 'override plugin script timeout in milliseconds')
     .action(async (selector: string, rawOptions: RawConfigOptions) => {
       const { preparePublicConfigConfirmation } = await import('./commands/public-config-confirmation.js');
       const { observePreferences } = await import('./intent/deployment-preferences.js');
@@ -2925,7 +2920,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
             expectedHostPermissionEffects: reviewed.hostPermissionEffects,
             cliVersion: resolveCliVersion(), cwd: context.cwd, env: context.env, awHomeMutationToken,
             nativeCliRunner: context.nativeCliRunner, sharedNativeApplyConfirmed: rawOptions.yes === true,
-            preApplyConfirmed: rawOptions.yes === true, preApplyAuthorizedTargets: reviewed.preApplyAuthorization, rebuildRuntime,
+            rebuildRuntime,
           }, reviewed.lockedPreparation).catch((error: unknown) => {
             if (!(error instanceof ConfigApplyInterruptedError)) throw error;
             return { configWrite: error.configWrite, overallState: 'partial' as const,

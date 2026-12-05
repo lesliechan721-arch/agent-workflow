@@ -90,7 +90,7 @@ describe('CLI entry', () => {
       });
     });
 
-  it('publishes preApply timeout only on commands that can run preApply', async () => {
+  it('publishes plugin script timeout only on commands that can run plugin scripts', async () => {
     for (const command of [['install'], ['sync'], ['config', 'set'], ['config', 'unset'], ['config', 'reset'], ['config', 'apply']]) {
       const output = capture();
       expect(await runCli(['plugin', ...command, '--help'], { io: output.io })).toBe(0);
@@ -172,13 +172,6 @@ describe('CLI entry', () => {
     ]) expect(output.stdout()).toContain(nextCommand);
     expect(output.stdout()).not.toContain('pnpm release');
     expect(output.stdout()).not.toContain('--plugin-root');
-  });
-
-  it('publishes only the preApply scaffold flag', async () => {
-    const output = capture();
-    expect(await runCli(['dev', 'plugin', 'create', '--help'], { io: output.io })).toBe(0);
-    expect(output.stdout()).toContain('--with-pre-apply');
-    expect(output.stdout()).not.toContain('--with-post-apply');
   });
 
   it('publishes canonical authoring plugin removal options', async () => {

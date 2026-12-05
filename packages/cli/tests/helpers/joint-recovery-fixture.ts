@@ -16,40 +16,21 @@ import { useEmptyGitRepositoryFixture } from './git-repository-fixture.js';
 const createEmptyGitRepository = useEmptyGitRepositoryFixture();
 
 export async function fixture(collide = false, platforms: Array<'generic' | 'opencode' | 'cursor' | 'claude'> = ['generic'],
-  hooks: boolean | string[] = false, graph: Record<string, string[]> = { a: ['d'], b: ['d'], d: [] },
-  projectHookMutation?: { consumer: string; provider: string; scope?: 'user' | 'project'; replaceRetired?: boolean }, nativeHookMutation?: string) {
+  graph: Record<string, string[]> = { a: ['d'], b: ['d'], d: [] },
+  configureManifest?: (name: string, manifest: Parameters<NonNullable<Parameters<typeof createDependencyCatalogSnapshotFixture>[1][number]['configureManifest']>>[0]) => void) {
   const names = Object.keys(graph).sort();
   const skill = (name: string) => collide && name === 'b' ? 'a' : name;
-  const hasHook = (name: string) => hooks === true || Array.isArray(hooks) && hooks.includes(name);
   const isolation = getCurrentSourceTestIsolation();
   const cwd = path.join(isolation.layout.fixtureCwd, 'joint-project');
   const source = path.join(isolation.layout.fixtureCwd, 'joint-source');
-  const hookTrace = path.join(cwd, 'hook-trace.jsonl');
-  const hookFailure = path.join(cwd, 'fail-pre-apply');
   await fs.ensureDir(cwd); await createEmptyGitRepository(cwd);
   for (const name of names) await fs.outputFile(path.join(source, 'plugins', name, 'skills', skill(name), 'SKILL.md'),
     `---\nname: ${skill(name)}\ndescription: Test ${name}\n---\nUse ${name}.\n`);
   for (const name of names) await fs.outputFile(path.join(source, 'plugins', name, 'skills', skill(name), 'README.md'), `Use ${name}.\n`);
-  for (const name of names.filter(hasHook)) await fs.outputFile(path.join(source, 'plugins', name, 'pre-apply.mjs'), [
-    "import fs from 'node:fs'; const c = JSON.parse(fs.readFileSync(0, 'utf8'));",
-    `fs.appendFileSync(${JSON.stringify(hookTrace)}, JSON.stringify({ plugin: c.plugin.name, platform: c.target.platform, scope: c.target.scope }) + '\\n');`,
-    `const failure = ${JSON.stringify(hookFailure)};`,
-    "if (fs.existsSync(failure) && fs.readFileSync(failure, 'utf8') === [c.plugin.name, c.target.platform, c.target.scope].join('/')) process.exit(23);",
-    ...(name !== nativeHookMutation ? [] : [
-      "if (c.target.scope === 'project') fs.appendFileSync(fs.readFileSync(failure, 'utf8'), '\\nExternal D-only bytes.\\n');",
-    ]),
-    ...(name !== projectHookMutation?.consumer ? [] : projectHookMutation.replaceRetired ? [
-      `const retired = ${JSON.stringify(path.join(isolation.env.HOME!, '.agents', 'skills', 'retiring-skill'))};`,
-      "if (c.target.scope === 'project') { fs.mkdirSync(retired, { recursive: true }); fs.writeFileSync(retired + '/README.md', 'External bytes.'); }",
-    ] : [
-      `const file = ${JSON.stringify(path.join(isolation.env.HOME!, '.agents', 'skills', projectHookMutation.provider, 'README.md'))};`,
-      `if (c.target.scope === ${JSON.stringify(projectHookMutation.scope ?? 'project')} && fs.existsSync(file)) fs.writeFileSync(file, 'External bytes.');`,
-    ]),
-  ].join('\n'));
   await createDependencyCatalogSnapshotFixture(source, names.map((name) => ({ name,
     ...(graph[name]!.length ? { dependencies: graph[name] } : {}), configureManifest: (manifest) => {
       manifest.platforms = platforms; manifest.skills = './skills'; delete manifest.extensions;
-      if (hasHook(name)) manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
+      configureManifest?.(name, manifest);
     } })));
   const config = await readCatalogSourcesConfigSnapshot(isolation.env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
@@ -68,7 +49,20 @@ export async function fixture(collide = false, platforms: Array<'generic' | 'ope
     nativePaths[`${platform}/${scope}/${name}`] = path.join(layout.packageRoot, 'skills', skill(name));
   }
   const nativeSkill = (platform: 'opencode' | 'cursor', scope: 'user' | 'project', name: string) => nativePaths[`${platform}/${scope}/${name}`]!;
-  return { options, cwd, source, hookTrace, hookFailure, nativeSkill, userRoot: path.join(isolation.env.HOME!, '.agents', 'skills'), projectRoot: path.join(cwd, '.agents', 'skills') };
+  return { options, cwd, source, nativeSkill, userRoot: path.join(isolation.env.HOME!, '.agents', 'skills'), projectRoot: path.join(cwd, '.agents', 'skills') };
+}
+
+export function failPortableSkillWrite(targetPath: string, options: { once?: boolean } = {}) {
+  let failed = false;
+  const rename = fs.rename.bind(fs);
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === targetPath && (!options.once || !failed)) {
+      failed = true;
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    }
+    return rename(from, to);
+  });
+  return { failed: () => failed, restore: () => spy.mockRestore() };
 }
 
 export function failNextPackagePublication(packageRoot: string) {

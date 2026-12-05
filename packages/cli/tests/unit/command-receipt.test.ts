@@ -151,8 +151,8 @@ describe('command receipt v6', () => {
     const operationPlan = createOperationPlan({
       intentChanges: [],
       actions: [{
-        kind: 'runPreApply', pluginId: 'team/leaf', platform: 'codex',
-        scope: 'user', script: 'scripts/preApply.mjs',
+        kind: 'setActivation', pluginId: 'team/leaf', platform: 'codex',
+        scope: 'user', enabled: true,
       }],
       changes: ['team/leaf:codex:user:install'],
       warnings: [],
@@ -344,8 +344,8 @@ describe('command receipt v6', () => {
     expect(receipt).not.toHaveProperty('planFingerprint');
   });
 
-  it('keeps a stable target failure when preApply blocks materialization', () => {
-    const message = 'preApply failed with exit code 1. stderr: setup failed';
+  it('keeps a stable target failure when native write blocks materialization', () => {
+    const message = 'native write failed with exit code 1. stderr: setup failed';
     const rebuild: RebuildResult = {
       status: 'failed',
       command: 'install',
@@ -355,14 +355,14 @@ describe('command receipt v6', () => {
         pluginVersion: '1.0.0',
         cwd: '/repo',
       },
-      actions: [{ name: 'preApply', status: 'failed' }],
+      actions: [{ name: 'native.write', status: 'failed' }],
       cleanupAttempted: false,
       removed: [],
       absent: [],
       residual: [],
       quarantined: [],
-      failures: [{ phase: 'preApply', message }],
-      error: { phase: 'preApply', message },
+      failures: [{ phase: 'native.write', message }],
+      error: { phase: 'native.write', message },
     };
     const result = {
       platforms: ['codex'], plugins: [], warnings: [],
@@ -372,7 +372,7 @@ describe('command receipt v6', () => {
         action: 'install',
         state: 'failed' as const,
         message,
-        errorCode: 'preApplyFailed',
+        errorCode: 'nativeCliFailed',
       }],
       rebuildResults: [rebuild],
     };
@@ -384,10 +384,10 @@ describe('command receipt v6', () => {
       warnings: [],
       targetResults: [{
         state: 'failed',
-        errorCode: 'preApplyFailed',
+        errorCode: 'nativeCliFailed',
         cleanupAttempted: false,
-        actions: [{ name: 'preApply', status: 'failed' }],
-        failures: [{ phase: 'preApply', message }],
+        actions: [{ name: 'native.write', status: 'failed' }],
+        failures: [{ phase: 'native.write', message }],
       }],
     });
     expect(renderRebuildReceipt('install', result).join('\n')).toContain(message);

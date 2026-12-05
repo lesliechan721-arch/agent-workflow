@@ -62,7 +62,7 @@ AW 以 `--` 后第一个完整 argv 元素区分大小写地匹配子命令。�
 
 | 字段 | 要求 |
 | --- | --- |
-| 顶层 `kind` | 可选，`"host"`（缺省）或 `"command"`。`"command"` 必填 `command`，自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`，禁止声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"`；允许纯公共 `config`、`nativeTools`（仅 `plugin-command`）、无平台 User `scripts.preApply`、`scripts.config.suggestions`、`scripts.node`、`buildConfig`，以及在 `mode: "dynamic"` 时允许 `scripts.artifacts.render` 渲染 `managed-commands` surface。 |
+| 顶层 `kind` | 可选，`"host"`（缺省）或 `"command"`。`"command"` 必填 `command`，自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`，禁止声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 及 `command.runtimeConfig.scope: "platform"`；允许纯公共 `config`、`nativeTools`（仅 `plugin-command`）、`scripts.config.suggestions`、`scripts.node`、`buildConfig`，以及在 `mode: "dynamic"` 时允许 `scripts.artifacts.render` 渲染 `managed-commands` surface。 |
 | `sourceDir` | 必填的 `./` 插件相对目录，内含独立运行所需的文件和依赖。只允许普通文件和目录，链接、受保护或仅供作者使用的路径、顶层 `codex`、`claude`、`agent-skills` 产物根及自带 `.aw/` 均拒绝。AW 保留 `.aw/` 用于注入运行时资源。 |
 | `platforms` | 仅 `kind: "host"` 允许：插件所支持 Native 平台的非空、无重复子集，缺省为该插件全部 Native 平台。选择集合外的平台或 `generic` 安装时，跳过命令包及它的原生工具依赖。`kind: "command"` 严禁声明此字段。 |
 | `mode` | `"static"` 或 `"dynamic"`，必填。 |
@@ -198,7 +198,7 @@ AW 只为声明了运行配置的包生成读取器与快照。调用时仅核�
 | `aw source sync` | 刷新 Active Catalog。已安装命令包继续使用当前 revision。 |
 | 确认更新到不含 `command` 的宿主插件版本 | 在写锁内按 owner 撤销共享包，包括本次只选择 Portable 部署的更新。撤销后按名查询或执行会报 `commandNotFound`。需要清理损坏残留时，使用回执中的精确 `pkg-id`。 |
 | 来源移除或改绑 | 原名称失去旧包定位。用 `aw command list` 查找孤立包的 `pkg-id`，据此精确移除。 |
-| `aw command package sync <来源/插件>` | 通过本机 Active Catalog 单独同步命令包。对 `kind: "command"` 插件，不允许绕过缺失的 User Intent 凭空安装或跳过待执行的 `preApply`（引导改用 `aw plugin install` / `aw plugin sync`）；已有包且无待执行 `preApply` 时可用于修复同步。对 `kind: "host"` 伴生包沿用单包同步并提示权限影响。 |
+| `aw command package sync <来源/插件>` | 通过本机 Active Catalog 单独同步命令包。对 `kind: "command"` 插件，不允许绕过缺失的 User Intent 凭空安装（引导改用 `aw plugin install` / `aw plugin sync`）；已有包时可用于修复同步。对 `kind: "host"` 伴生包沿用单包同步并提示权限影响。 |
 | `aw command package remove <来源/插件 \| pkg-id>` | 按 owner 移除整包。对存在活跃 User Intent 或活跃依赖消费者的 `kind: "command"` 插件拒绝直接删除（报 `commandPackageManagedByPlugin` / `dependencyStillRequired`，引导 `aw plugin remove`）；对 `--only requirements` 遗留包、`host` 伴生包或孤立 `pkg-id` 放行精确移除。 |
 
 保存配置只写 Config Store。命令读取上次应用的 snapshot 和路由。配置应用只刷新已安装且存在受影响输入的包，一次最多发布一个新 revision。配置存储分为 `common` 与 `platforms.<target>`（`kind: "command"` 仅允许 `common`）。`--context user` 检查 User 部署，`--context project` 可检查 User 与当前项目，其他项目保留未检查。

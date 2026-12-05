@@ -75,7 +75,7 @@ aw dev plugin capabilities --surface config --json
 - `extensions`：下文的静态 Agents、Hooks、Instructions 和调用权限。
 - `artifacts`：动态 renderer 的配置、资源和 scope 权限，完整字段见[运行时](plugin-runtime.md#3-动态-renderer-与-platformcomponentplan-合同)。
 - `fragmentProviders`、`fragments`：跨插件文本片段提供方声明与消费方槽位绑定（要求 `aw.artifact-fragments.v1`），完整字段与运行边界见[运行时](plugin-runtime.md#36-跨插件片段提供方与渲染合同)。
-- `scripts`：声明 `artifacts.render`、`fragments.render`、`preApply`、`config.suggestions`、`helpers`、`node`、`tests` 的 Node 脚本入口。
+- `scripts`：声明 `artifacts.render`、`fragments.render`、`config.suggestions`、`helpers`、`node`、`tests` 的 Node 脚本入口。
 - `buildConfig`：保留 `cacheable`、`templates`、`fileRules`、`runtimeExports`、`buildImports`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`；资源合同见[运行时](plugin-runtime.md#1-资源声明与构建引入)。
 - `interface`：展示元数据；`config`：本文件的 Config Definition v5。
 - `command`：按来源和插件发布的共享命令包，支持静态或动态路由和按平台的运行配置快照，见[托管命令](managed-commands.md)。
@@ -133,7 +133,7 @@ aw dev plugin capabilities --surface config --json
 
 ### 2.3 五类组件与静态扩展
 
-组件类别固定为 `skill | mcp | agent | hook | instruction`。Skills 是按需任务方法，Agents 必须有实际独立执行上下文，Hooks 是宿主事件，Instructions 是持续上下文或规则。`preApply` 和托管 shell 命令不属于宿主 Hooks 或独立 slash commands。Skill 的显式调用可以由宿主显示为 slash 入口，仍须保留调用、自动调用和可见性控制。
+组件类别固定为 `skill | mcp | agent | hook | instruction`。Skills 是按需任务方法，Agents 必须有实际独立执行上下文，Hooks 是宿主事件，Instructions 是持续上下文或规则。托管 shell 命令不属于宿主 Hooks 或独立 slash commands。Skill 的显式调用可以由宿主显示为 slash 入口，仍须保留调用、自动调用和可见性控制。
 
 插件作者决定各平台提供的内容、替代方案及有意省略的项。使用下述 `agentOverrides` 调整支持覆盖的静态条目，或由 [renderer](plugin-runtime.md#3-动态-renderer-与-platformcomponentplan-合同) 按平台提供完整声明。例如，作者可以为 `generic` 提供无需原生子代理的 Skill 正文。AW 按平台的标准映射交付能够保留声明含义的组件，并逐项报告不能交付的原因。原始声明仍可在对应来源和插件版本中查阅。
 
@@ -397,7 +397,7 @@ Store v6 内部隔离维护两类配置值容器：
 在 `Config Mutation Receipt v7` 中，配置保存与实际应用完全解耦：
 1. **保存提交（configWrite）**：进行 schema 预检与依赖闭包校验，验证通过后原子提交用户文档。一旦写入成功，回执标记 `configWrite: "succeeded"`。
 2. **应用刷新（apply）**：刷新已有的受影响原生、generic 或命令包输出。若必须先在个人范围恢复绑定的依赖，回执和交互 Review 显示相应影响，CLI 需 `--yes`。
-3. **失败保留原则**：若保存成功后应用阶段失败（例如目标平台缺少依赖、preApply 异常或现场被占用），**已保存的强配置绝不回滚**。回执与 CLI 状态将状态报告为部分完成（`status: "partial"`）并附带明确的安全恢复入口（如 `aw plugin sync`），不得判定为“配置未修改”。
+3. **失败保留原则**：若保存成功后应用阶段失败（例如目标平台缺少依赖、渲染异常或现场被占用），**已保存的强配置绝不回滚**。回执与 CLI 状态将状态报告为部分完成（`status: "partial"`）并附带明确的安全恢复入口（如 `aw plugin sync`），不得判定为“配置未修改”。
 
 ### 4.3 配置变更命令行为
 

@@ -35,18 +35,19 @@ describe('public plugin and Skill scaffolds', () => {
     const help = await execute(['dev', 'plugin', 'create', '--help']);
     expect(help.exitCode).toBe(0);
     expect(help.stdout).not.toContain('--with-apps');
-    for (const option of ['--with-apps', '--with-apps=true']) {
+    expect(help.stdout).not.toContain('--with-pre-apply');
+    for (const option of ['--with-apps', '--with-apps=true', '--with-pre-apply']) {
       const rejected = await execute(['dev', 'plugin', 'create', 'removed-apps', '--description',
         'Removed Apps entry.', '--no-skills', option, '--workspace-root', root]);
       expect(rejected.exitCode).toBe(2);
-      expect(rejected.stdout).toMatch(/unknown option.*--with-apps/iu);
-      expect(rejected.stderr).not.toMatch(/unknown option.*--with-apps/iu);
+      expect(rejected.stdout).toMatch(/unknown option.*--with-(apps|pre-apply)/iu);
+      expect(rejected.stderr).not.toMatch(/unknown option.*--with-(apps|pre-apply)/iu);
       expect(await fs.pathExists(path.join(root, 'plugins', 'removed-apps'))).toBe(false);
     }
     const created = await execute(['dev', 'plugin', 'create', 'source-scaffold', '--description',
       'A source scaffold with current author contracts.', '--skill-description',
       'Inspect repository input and report actionable results.', '--with-mcp', '--with-config-api',
-      '--with-pre-apply', '--workspace-root', root]);
+      '--workspace-root', root]);
     expect(created.exitCode, `${created.stdout}\n${created.stderr}`).toBe(0);
     const pluginRoot = path.join(root, 'plugins', 'source-scaffold');
     const manifestPath = path.join(pluginRoot, '.agents-plugin', 'plugin.json');

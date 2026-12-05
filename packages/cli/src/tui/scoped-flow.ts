@@ -122,7 +122,6 @@ export function projectScopedRecoveryHistory(receipt: RecoveryReceipt,
       effects: {
         configCommit: receipt.configChanged ? 'completed' : 'notApplicable',
         awWrite: receipt.outputsMayHaveChanged ? 'possible' : targetWorkNotStarted ? 'notStarted' : 'notApplicable',
-        preApplyExternalEffect: targetWorkNotStarted ? 'notStarted' : 'unknown',
         finalVerification: receipt.ok ? 'completed' : verified ? 'partial' : targetWorkNotStarted ? 'notStarted' : 'unknown',
       },
     },

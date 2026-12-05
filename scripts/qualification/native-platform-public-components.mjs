@@ -862,26 +862,6 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
       }
       env.PATH = [bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter);
     }
-    if (suite === 'candidate') {
-      // Keep only this real preApply prerequisite on the otherwise isolated PATH.
-      const entryName = process.platform === 'win32' ? 'agent-browser.exe' : 'agent-browser';
-      const hosted = process.env.AW_QUALIFICATION_BROWSER_BIN;
-      const search = hosted ? [hosted] : (process.env.PATH ?? '').split(path.delimiter);
-      report.browserUsePrerequisite = { available: false };
-      for (const directory of search.filter(directory => path.isAbsolute(directory))) {
-        const entry = path.join(directory, entryName);
-        if (!(await fs.access(entry, constants.X_OK).then(() => true, () => false))) continue;
-        const bin = path.join(root, 'browser-prerequisite');
-        await fs.mkdir(bin);
-        const destination = path.join(bin, entryName);
-        if (process.platform === 'win32') await fs.copyFile(entry, destination);
-        else await fs.symlink(await fs.realpath(entry), destination);
-        env.PATH = [bin, env.PATH].join(path.delimiter);
-        report.browserUsePrerequisite = { available: true, sha256: sha256(await fs.readFile(destination)),
-          ...(hosted ? { source: 'agent-browser@0.38.1' } : { source: 'local executable' }) };
-        break;
-      }
-    }
     const project = path.join(root, 'project');
     await fs.mkdir(project);
     assertCommand(await executeCommand({ executable: 'git', prefix: [] }, ['init', '--quiet', '--template=', project], { cwd: root, env }));

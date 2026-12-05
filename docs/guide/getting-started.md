@@ -159,7 +159,7 @@ aw plugin config apply agent-subagent
 ```
 
 > [!IMPORTANT]
-> 若应用阶段因前置脚本（preApply）失败、目录权限不足或宿主进程锁定而报错，**已保存的配置绝不回滚**。技术依据参见 [Manifest 与配置声明合同：保存与应用解耦](../reference/manifest-and-config.md#42-保存成功与应用失败解耦)。排查方法见 [排障：配置保存成功但应用失败](troubleshooting.md#1-配置保存成功但应用生效失败)。
+> 若应用阶段因渲染脚本失败、目录权限不足或宿主进程锁定而报错，**已保存的配置绝不回滚**。技术依据参见 [Manifest 与配置声明合同：保存与应用解耦](../reference/manifest-and-config.md#42-保存成功与应用失败解耦)。排查方法见 [排障：配置保存成功但应用失败](troubleshooting.md#1-配置保存成功但应用生效失败)。
 
 ---
 

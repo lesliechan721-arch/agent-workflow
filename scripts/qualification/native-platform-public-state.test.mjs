@@ -328,7 +328,7 @@ test('records separate, redacted failures from the public component Catalog repo
   assert.deepEqual(partial.awReceipt.targets.map(target => target.pluginId), [pluginId('first-static'), pluginId('third-static')]);
 });
 
-// The v2 receipt names the failed preApply hook on its provider and the unmet
+// The v2 receipt names the write failure on its provider and the unmet
 // dependency on each consumer. Only a diagnostic without a subject applies to the batch.
 test('keeps lifecycle blockers on their own candidate plugins after a provider failure', async () => {
   const target = 'generic';
@@ -336,7 +336,7 @@ test('keeps lifecycle blockers on their own candidate plugins after a provider f
   const entries = ['provider', 'consumer', 'user-consumer', 'command-consumer', 'collision', 'unreported', 'unplanned'].map(name => ({ name }));
   const subject = name => ({ pluginId: 'team/' + name, target, scope });
   const rows = [
-    ['provider', 'failed', 'preApplyFailed'],
+    ['provider', 'failed', 'portableWriteFailed'],
     ['consumer', 'not-run', 'dependencyApplyFailed'],
     ['user-consumer', 'not-run', 'userProviderNotSatisfied'],
     ['command-consumer', 'not-run', 'commandPackageProviderNotSatisfied'],
@@ -348,12 +348,12 @@ test('keeps lifecycle blockers on their own candidate plugins after a provider f
     code, severity: 'error', subject: subject(name), message: 'private operation output',
     detail: { reasonCode: 'unknownPrivateReason', path: '/private/catalog' },
   })));
-  // The real public summary also repeats the provider's hook failure without a
+  // The real public summary also repeats the provider's write failure without a
   // subject and names the provider on a copy of the consumer's dependency error.
-  diagnostics.unshift({ code: 'preApplyFailed', severity: 'error' },
+  diagnostics.unshift({ code: 'portableWriteFailed', severity: 'error' },
     { code: 'dependencyApplyFailed', severity: 'error', subject: { pluginId: 'team/provider' } });
   diagnostics.push({ code: 'unknownPrivateCode', severity: 'error' },
-    { code: 'preApplyFailed', severity: 'error', subject: { ...subject('unreported'), sourceId: 'other' } },
+    { code: 'portableWriteFailed', severity: 'error', subject: { ...subject('unreported'), sourceId: 'other' } },
     ...Array.from({ length: 8 }, (_, index) => ({ code: 'operationReviewStale', severity: 'error',
       detail: { reasonCode: 'sourceChanged', path: '/private/catalog/' + index } })),
     { code: 'commandPackagePreparationFailed', severity: 'error', subject: subject('unplanned') });
@@ -369,7 +369,7 @@ test('keeps lifecycle blockers on their own candidate plugins after a provider f
   assert.equal(report.catalog.plugins.unreported.error, 'team/unreported: missing or duplicate target (partial, operationReviewStale)');
   assert.equal(report.catalog.plugins.unplanned.error, 'team/unplanned: missing or duplicate target (partial, commandPackagePreparationFailed)');
   const evidence = componentReceiptEvidence(value, { command: value.command, scope, pluginIds: entries.map(({ name }) => subject(name).pluginId) }, target);
-  assert.deepEqual(evidence.awReceipt.targets[0].blockerCodes, ['preApplyFailed']);
+  assert.deepEqual(evidence.awReceipt.targets[0].blockerCodes, ['portableWriteFailed']);
   assert.doesNotMatch(JSON.stringify([report, evidence]), /private operation output|unknownPrivate|\/private\/catalog/u);
 });
 
@@ -1553,7 +1553,7 @@ test('Grok only offers trust recovery for a fully explained dependency chain', (
   value.data.nodeResults.push(row('official/unrelated', 'operationPlanStale'));
   assert.deepEqual(grokTrustTargets(value, edges, new Set()), []);
   value.data.nodeResults.pop();
-  value.diagnostics.push({ code: 'preApplyFailed', severity: 'error' });
+  value.diagnostics.push({ code: 'portableWriteFailed', severity: 'error' });
   assert.deepEqual(grokTrustTargets(value, edges, new Set()), []);
 });
 

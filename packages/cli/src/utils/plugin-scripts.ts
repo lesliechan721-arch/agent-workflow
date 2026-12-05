@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import fs from 'fs-extra';
-import type { CommandExecutionContext } from '../commands/runtime.js';
 import type { DistributionName, NormalizedPluginManifest, PlatformTarget, PluginConfigValue, PluginMeta, Scope } from '../types.js';
 import { selectPluginConfigProfile } from '@lesliechan721/aw-plugin-core/manifest';
 import { redactString } from '../output/redact.js';
@@ -18,8 +17,6 @@ import {
 import { terminateNativeCliProcessGroup } from './native-cli.js';
 import { resolveAwHome } from './paths.js';
 import { readEnvironmentValue } from './state-paths.js';
-import { resolveEffectivePluginConfig } from './plugin-config.js';
-import { assertTestWritablePath } from './test-path-fence.js';
 import { attachSafeOperationError, readSafeOperationError } from './safe-operation-diagnostic.js';
 import {
   collectSensitiveTokenRepresentations,
@@ -213,7 +210,7 @@ export function assertNoSensitiveConfigInFiles(
   );
 }
 
-interface SensitiveTokenMatch { start: number; end: number; replacement?: string }
+interface SensitiveTokenMatch { start: number; end: number }
 
 function findSensitiveTokenMatches(value: string, sensitiveValue: string, startLimit: number): SensitiveTokenMatch[] {
   if (sensitiveValue === '') return [];
@@ -265,76 +262,12 @@ export function summarizePluginScriptOutput(value: string, sensitiveValues: read
   )).trim();
 }
 
-function summarizePreApplyFailureOutput(
-  value: string,
-  roots: ReadonlyArray<{ root: string; replacement: string }>,
-  sensitiveValues: readonly string[],
-): string {
-  const summary = redactString(sanitizePreApplyErrorMessage(
-    value,
-    roots,
-    sensitiveValues,
-    Math.min(value.length, OUTPUT_LIMIT),
-  )).trim();
-  const lines = summary.split('\n').map((line) => line.trim()).filter(Boolean);
-  const includesRuntimeStack = lines.some((line) =>
-    line.startsWith('file://')
-    || line.startsWith('at ')
-    || /^Node\.js v/u.test(line));
-  if (!includesRuntimeStack) return summary;
-  return lines.find((line) => /^(?:[A-Za-z]*Error|Error):/u.test(line)) ?? '';
-}
-
 function resolveOutputCaptureLimit(sensitiveValues: readonly string[]): number {
   const maxSensitiveTokenLength = collectSensitiveTokenRepresentations(sensitiveValues).reduce(
     (maximum, value) => Math.max(maximum, value.length),
     0,
   );
   return OUTPUT_LIMIT + maxSensitiveTokenLength;
-}
-
-function privateRootVariants(root: string): string[] {
-  const normalized = path.resolve(root);
-  return [...new Set([
-    normalized,
-    normalized.replaceAll('\\', '/'),
-    ...(normalized.startsWith('/var/') ? [`/private${normalized}`] : []),
-    ...(normalized.startsWith('/private/var/') ? [normalized.slice('/private'.length)] : []),
-  ])];
-}
-
-function sanitizePreApplyErrorMessage(
-  value: string,
-  roots: ReadonlyArray<{ root: string; replacement: string }>,
-  sensitiveValues: readonly string[],
-  windowEnd: number = value.length,
-): string {
-  const matches = [
-    ...roots
-      .filter(({ root }) => root.trim() !== '')
-      .flatMap(({ root, replacement }) => privateRootVariants(root)
-        .flatMap((variant) => findSensitiveTokenMatches(value, variant, windowEnd)
-          .map((match) => ({ ...match, replacement })))),
-    ...collectSensitiveTokenRepresentations(sensitiveValues)
-      .flatMap((representation) => findSensitiveTokenMatches(value, representation, windowEnd)
-        .map((match) => ({ ...match, replacement: '[REDACTED]' }))),
-  ].sort((left, right) => left.start - right.start || right.end - left.end);
-  const merged: Required<SensitiveTokenMatch>[] = [];
-  for (const match of matches) {
-    const previous = merged.at(-1);
-    if (previous && match.start < previous.end) {
-      previous.end = Math.max(previous.end, match.end);
-    } else {
-      merged.push({ ...match, replacement: match.replacement ?? '[REDACTED]' });
-    }
-  }
-  let output = '';
-  let offset = 0;
-  for (const match of merged) {
-    output += `${value.slice(offset, match.start)}${match.replacement}`;
-    offset = Math.min(match.end, windowEnd);
-  }
-  return output + value.slice(offset, windowEnd);
 }
 
 export function createDefaultPluginProcessRunner(
@@ -678,220 +611,19 @@ export function createDefaultPluginProcessRunner(
 
 export const defaultPluginProcessRunner = createDefaultPluginProcessRunner();
 
-export type PreApplyTarget =
-  | { kind: 'host'; platform: PlatformTarget; scope: Scope; projectRoot?: string }
-  | { kind: 'command'; scope: 'user' };
-
-export interface PreApplyContextV1 {
-  schemaVersion: 1;
-  plugin: { pluginId: string; name: string; version: string; rootDir: string };
-  target: PreApplyTarget;
-  config: { values: Record<string, PluginConfigValue> };
-}
-
 const reviewedAuthorScripts = new WeakMap<object, ReadonlySet<string>>();
 
 export function bindReviewedAuthorScripts(window: object, scriptIds: ReadonlySet<string>): void {
   reviewedAuthorScripts.set(window, scriptIds);
 }
 
-/** Called at the process boundary, after the validated renderer/preApply cache
+/** Called at the process boundary, after the validated renderer cache
  * lookup. The ordinary Review window remains free to prepare the candidate. */
-export function checkReviewedAuthorScript(window: object | undefined, kind: 'renderer' | 'preApply',
+export function checkReviewedAuthorScript(window: object | undefined,
   plugin: PluginMeta, platform: string, scope: Scope): void {
   const authorized = window && reviewedAuthorScripts.get(window);
   const pluginId = plugin.pluginId ?? (plugin.sourceId && `${plugin.sourceId}/${plugin.manifest.name}`);
-  if (authorized && !authorized.has(`${kind}:${platform}:${scope}:${pluginId}`)) {
+  if (authorized && !authorized.has(`renderer:${platform}:${scope}:${pluginId}`)) {
     throw new Error('operationPlanStale: the author script was not reviewed for this provider.');
-  }
-}
-
-export async function runPreApplyScript(options: {
-  executionWindow?: object;
-  referencePlugins?: readonly PluginMeta[];
-  plugin: PluginMeta; target: PreApplyTarget; cwd: string; context: Pick<CommandExecutionContext, 'env' | 'interruption'>;
-  scriptTimeoutMs?: number; runner?: PluginProcessRunner; onScriptExecuted?: () => void;
-}): Promise<void> {
-  const declaration = options.plugin.manifest.scripts?.preApply; if (!declaration) return;
-  const { target } = options;
-  const platform = target.kind === 'host' ? target.platform : undefined;
-  checkReviewedAuthorScript(options.executionWindow, 'preApply', options.plugin, platform ?? 'command', target.scope);
-  const awHome = resolveAwHome(options.context.env);
-  let tempDir: string | undefined;
-  let interruptSignal: 'SIGINT' | 'SIGTERM' | undefined;
-  let interruptReason: Error | undefined;
-  let sensitiveValues: string[] = [];
-  let runnerCleanupConfirmed = false;
-  let removeInterruptListeners: (() => void) | undefined;
-  const privateRoots = (): Array<{ root: string; replacement: string }> => [
-    ...(tempDir ? [
-      { root: path.join(tempDir, 'home'), replacement: '[temporary-home]' },
-      { root: path.join(tempDir, 'tmp'), replacement: '[temporary]' },
-      { root: path.join(tempDir, 'codex-home'), replacement: '[codex-home]' },
-      { root: path.join(tempDir, 'claude-home'), replacement: '[claude-home]' },
-      { root: tempDir, replacement: '[temporary]' },
-    ] : []),
-    { root: awHome, replacement: '[aw-home]' },
-    { root: options.plugin.rootDir, replacement: '[plugin-root]' },
-    { root: options.cwd, replacement: '[project-root]' },
-  ];
-  try {
-    const entryPath = await resolveBundledPluginFilePath({ bundleRoot: options.plugin.rootDir, pluginRelativePath: declaration.path, fieldName: 'preApply script' });
-    const effective = options.plugin.manifest.config
-      ? await resolveEffectivePluginConfig({ sourceId: options.plugin.sourceId, sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity, pluginName: options.plugin.manifest.name, manifest: options.plugin.manifest, platform: platform, targetScope: target.scope, cwd: options.cwd, env: options.context.env, referencePlugins: options.referencePlugins })
-      : { values: {}, issues: [] };
-    if (effective.issues.length > 0) throw new Error(`preApply config is invalid for ${options.plugin.manifest.name}.`);
-    const payload: PreApplyContextV1 = {
-      schemaVersion: 1,
-      plugin: { pluginId: options.plugin.pluginId ?? `${options.plugin.sourceId}/${options.plugin.manifest.name}`, name: options.plugin.manifest.name, version: options.plugin.manifest.version, rootDir: options.plugin.rootDir },
-      target,
-      config: { values: effective.values },
-    };
-    const tempRoot = assertTestWritablePath(path.join(awHome, 'tmp'), 'preApply temp root'); await fs.ensureDir(tempRoot);
-    tempDir = await fs.mkdtemp(path.join(tempRoot, 'plugin-pre-apply-'));
-    await preparePluginScriptDirectories(tempDir);
-    const env = buildPluginScriptSpawnEnv({ commandEnv: options.context.env, contextPath: '', tempDir, plugin: payload.plugin, event: 'preApply', platform: platform, scope: target.scope, bundleRoot: options.plugin.rootDir }); delete env.AW_PLUGIN_CONTEXT;
-    sensitiveValues = collectSensitivePluginConfigValues(options.plugin.manifest, effective.values, platform);
-    const invocation = buildNodeScriptInvocation({ entryPath, cwd: options.plugin.rootDir, env, stdin: `${JSON.stringify(payload)}\n` });
-    const runOptions = { timeoutMs: resolvePluginScriptTimeoutMs({ cliTimeoutMs: options.scriptTimeoutMs, manifestTimeoutMs: declaration.timeoutMs }) };
-    const interruptController = new AbortController();
-    const handleInterrupt = (signal: 'SIGINT' | 'SIGTERM'): void => {
-      if (interruptSignal) return;
-      interruptSignal = signal;
-      interruptReason = options.context.interruption?.signal.reason ?? new Error(`preApply interrupted by ${signal}.`);
-      interruptController.abort(interruptReason);
-    };
-    const handleSigint = (): void => handleInterrupt('SIGINT');
-    const handleSigterm = (): void => handleInterrupt('SIGTERM');
-    if (options.context.interruption) {
-      const interruption = options.context.interruption;
-      const onAbort = (): void => handleInterrupt(interruption.exitCode === 130 ? 'SIGINT' : 'SIGTERM');
-      interruption.signal.addEventListener('abort', onAbort, { once: true });
-      removeInterruptListeners = () => interruption.signal.removeEventListener('abort', onAbort);
-      if (interruption.signal.aborted) onAbort();
-    } else {
-      process.on('SIGINT', handleSigint);
-      process.on('SIGTERM', handleSigterm);
-      removeInterruptListeners = () => {
-        process.removeListener('SIGINT', handleSigint);
-        process.removeListener('SIGTERM', handleSigterm);
-      };
-    }
-    let result: PluginProcessResult | undefined;
-    try {
-      result = options.runner
-        ? await options.runner.run(invocation, { ...runOptions, signal: interruptController.signal })
-        : await defaultPluginProcessRunner.run(invocation, { ...runOptions, sensitiveValues, signal: interruptController.signal });
-      runnerCleanupConfirmed = true;
-    } catch (error) {
-      if (interruptSignal && error === interruptReason) {
-        runnerCleanupConfirmed = true;
-      } else if (interruptSignal) {
-        throw new Error(`preApply process cleanup failed after ${interruptSignal}.`);
-      } else if (['pluginProcessCleanupFailed', 'processCleanupUnconfirmed'].includes(readSafeOperationError(error)?.code ?? '')) {
-        throw attachSafeOperationError(new Error('preApply process cleanup could not be confirmed.'), {
-          code: 'processCleanupUnconfirmed', stage: 'preApply', safeMessage: 'The preApply process cleanup could not be confirmed.',
-        });
-      } else if (error instanceof PluginProcessInputError) {
-        throw attachSafeOperationError(new Error('preApply input could not be sent.'), {
-          code: 'preApplyInputFailed',
-          stage: 'preApply',
-          safeMessage: 'The preApply context could not be sent to the process.',
-        });
-      } else {
-        const causeCode = error && typeof error === 'object' && 'code' in error
-          && typeof error.code === 'string' ? error.code : undefined;
-        const safeCauseCode = causeCode === 'ENOENT' || causeCode === 'EACCES' || causeCode === 'EPERM'
-          ? causeCode : undefined;
-        throw attachSafeOperationError(new Error('preApply could not start.'), {
-          code: safeCauseCode === 'ENOENT' ? 'preApplyExecutableMissing' : 'preApplyStartFailed',
-          stage: 'preApply',
-          safeMessage: causeCode === 'ENOENT'
-            ? 'The preApply executable is not available.'
-            : 'The preApply process could not start.',
-          ...(safeCauseCode ? {
-            cause: { code: safeCauseCode, safeMessage: `Process start failed (${safeCauseCode}).` },
-          } : {}),
-        });
-      }
-    } finally { options.onScriptExecuted?.(); }
-    if (!result) return;
-    const stdout = summarizePreApplyFailureOutput(
-      result.stdout,
-      privateRoots(),
-      sensitiveValues,
-    );
-    const stderr = summarizePreApplyFailureOutput(
-      result.stderr,
-      privateRoots(),
-      sensitiveValues,
-    );
-    const output = [
-      ...(stdout ? [`stdout: ${stdout}`] : []),
-      ...(stderr ? [`stderr: ${stderr}`] : []),
-    ].join('; ');
-    if (result.timedOut) throw attachSafeOperationError(
-      new Error(`preApply timed out.${output ? ` ${output}` : ''}`),
-      {
-        code: 'preApplyTimedOut',
-        stage: 'preApply',
-        safeMessage: 'The preApply process timed out.',
-        exitCode: 124,
-      },
-    );
-    if (result.exitCode !== 0) {
-      throw attachSafeOperationError(
-        new Error(`preApply failed with exit code ${result.exitCode}.${output ? ` ${output}` : ''}`),
-        {
-          code: 'preApplyExited',
-          stage: 'preApply',
-          safeMessage: 'The preApply process exited unsuccessfully.',
-          ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
-        },
-      );
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const failure = new Error(redactString(sanitizePreApplyErrorMessage(
-      message, privateRoots(), sensitiveValues,
-    )));
-    const diagnostic = error && typeof error === 'object' && 'operationDiagnostic' in error
-      ? (error as { operationDiagnostic?: unknown }).operationDiagnostic
-      : undefined;
-    throw diagnostic ? Object.assign(failure, { operationDiagnostic: diagnostic }) : failure;
-  } finally {
-    let tempCleanupError: unknown;
-    try {
-      if (tempDir) await fs.remove(tempDir);
-    } catch (error) {
-      tempCleanupError = error;
-    }
-    removeInterruptListeners?.();
-    if (interruptSignal) {
-      if (options.context.interruption) {
-        const cleanupFailed = Boolean(tempCleanupError || !runnerCleanupConfirmed);
-        options.context.interruption.cleanupFailed ||= cleanupFailed;
-        throw attachSafeOperationError(new Error(cleanupFailed
-          ? 'preApply cleanup could not be confirmed after interruption.'
-          : 'preApply was interrupted after process cleanup.'), {
-          code: cleanupFailed ? 'processCleanupUnconfirmed' : 'operationInterrupted',
-          stage: 'preApply',
-          safeMessage: cleanupFailed ? 'preApply cleanup could not be confirmed after interruption.' : 'preApply was interrupted after process cleanup.',
-          exitCode: cleanupFailed ? 1 : options.context.interruption.exitCode,
-        });
-      }
-      if (tempCleanupError) {
-        process.stderr.write(`preApply temporary directory cleanup failed after ${interruptSignal}.\n`);
-        process.exit(1);
-      }
-      if (!runnerCleanupConfirmed) {
-        process.stderr.write(`preApply process cleanup failed after ${interruptSignal}.\n`);
-        process.exit(1);
-      }
-      process.exit(interruptSignal === 'SIGINT' ? 130 : 143);
-    }
-    if (tempCleanupError) {
-      throw tempCleanupError;
-    }
   }
 }

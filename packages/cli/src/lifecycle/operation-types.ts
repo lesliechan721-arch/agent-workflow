@@ -10,7 +10,6 @@ import type {
 } from '../types.js';
 import type { CliPrompt } from '../commands/runtime.js';
 import type {
-  PreApplyAuthorizationTarget,
   RebuildCommandResult,
   RebuildCommandRuntime,
 } from '../commands/rebuild-command.js';
@@ -72,10 +71,6 @@ export interface RecoveryOptions {
   boundGraph?: import('./bound-graph.js').BoundProviderGraph;
   rebuildTargets?: readonly Pick<RecoveryTarget, 'pluginId' | 'agent' | 'scope'>[];
   demandOverride?: DemandSnapshot;
-  /** User generic placements required only by a selected Project root in this sync. */
-  inheritedPortableProviderIds?: readonly string[];
-  /** Reviewed shared User outputs checked at each Portable consumer's publication. */
-  portableProviderChecks?: ReadonlyMap<string, readonly PortablePreparation[]>;
   /** Reviewed scoped activation work for an existing shared Native provider. */
   nativeActivationOnlyTargets?: Array<{ pluginId: string; platform: PlatformName; scope: Scope }>;
   /** Preview-only exits which are independently checked by owned cleanup plans. */
@@ -133,7 +128,6 @@ export interface RecoveryPlan {
   portableCommandWithdrawals?: ManagedCommandWithdrawal[];
   portableGroups: PortablePreparation[];
   portableProtectionGroups: PortablePreparation[];
-  preApplyAuthorization?: PreApplyAuthorizationTarget[];
   runtime: RebuildCommandRuntime;
   portableResidues: Array<{ kind: 'cleanup' | 'delivery-switch'; pluginId: string;
     agents: AgentId[]; observation: PortableResidue; retainedTargets?: PortableTarget[] }>;

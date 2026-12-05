@@ -16,7 +16,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
   it.each(['required', 'required at recheck', 'independent'] as const)('protects an explicitly removed User provider according to its %s Project dependency', async (relation) => {
     const required = relation !== 'independent';
-    const value = await fixture(false, ['generic'], false, { a: [], b: ['x'], x: [required ? 'a' : 'd'], d: [] });
+    const value = await fixture(false, ['generic'], { a: [], b: ['x'], x: [required ? 'a' : 'd'], d: [] });
     const user = { ...value.options, scope: 'user' as const };
     const project = { ...value.options, scope: 'project' as const };
     expect((await runPublicLifecycle('install', ['team/a'], user)).status).toBe('success');
@@ -40,7 +40,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   });
 
   it.each(['verified', 'absent', 'drifted', 'unowned', 'copy lost under lock', 'manifest lost under lock'] as const)('checks the Project copy (%s) before removing a User provider with an unreadable consumer', async (copy) => {
-    const value = await fixture(false, ['generic'], false, { a: [], b: ['x'], x: ['a'] });
+    const value = await fixture(false, ['generic'], { a: [], b: ['x'], x: ['a'] });
     const user = { ...value.options, scope: 'user' as const };
     const project = { ...value.options, scope: 'project' as const };
     expect((await runPublicLifecycle('install', ['team/a'], user)).status).toBe('success');
@@ -128,7 +128,9 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     { scope: 'user', keep: false, directRoot: 'selected' },
     { scope: 'project', keep: false, directRoot: 'selected' },
   ] as const)('removes only the selected independent Native scope with retention=$keep ($scope, direct root=$directRoot)', async ({ scope, keep, directRoot }) => {
-    const value = await fixture(false, ['opencode'], ['d']);
+    const value = await fixture(false, ['opencode'], undefined, (name, manifest) => {
+      if (name === 'd') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+    });
     await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
     const otherScope = scope === 'user' ? 'project' : 'user';
     if (directRoot !== 'none') {

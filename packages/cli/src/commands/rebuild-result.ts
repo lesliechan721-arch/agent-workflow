@@ -23,11 +23,9 @@ export function toTargetResult(result: RebuildResult): ReceiptTargetResult {
     state: result.status === 'succeeded' ? 'completed' : 'failed',
     ...(result.status === 'failed' ? {
       message: result.error.message,
-      errorCode: result.error.phase === 'preApply'
-        ? 'preApplyFailed'
-        : errorPrefix && /^[A-Za-z][A-Za-z0-9]*$/u.test(errorPrefix)
-          ? errorPrefix
-          : 'writeFailed',
+      errorCode: errorPrefix && /^[A-Za-z][A-Za-z0-9]*$/u.test(errorPrefix)
+        ? errorPrefix
+        : 'writeFailed',
     } : {}),
   };
 }

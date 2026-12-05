@@ -57,14 +57,14 @@ describe('public domain result projection', () => {
     ]));
     expect(preparing.some((line) => /^Plugin\s+consumer$/u.test(line))).toBe(false);
 
-    const effects = ['provider', 'consumer'].map((name) => ({ code: 'runPreApply', message: 'Run the selected script.',
+    const effects = ['provider', 'consumer'].map((name) => ({ code: 'replaceSharedOutput', message: 'Replace the selected shared output.',
       subject: { pluginId: `team/${name}`, target: 'codex', scope: 'user' }, impact: 'selected-scope' }));
     const executing = renderPublicResult(projectReceipt('plugin.config.apply', {
       ...resolved, confirmation: { required: true, provided: true, effects },
     })).split('\n');
     expect(executing).toEqual(expect.arrayContaining(['Confirmation', '  Confirmed with --yes.']));
-    expect(executing.join('\n')).toContain('  [selected-scope] team/provider · codex/user\n    Run the selected script.');
-    expect(executing.join('\n')).toContain('  [selected-scope] team/consumer · codex/user\n    Run the selected script.');
+    expect(executing.join('\n')).toContain('  [selected-scope] team/provider · codex/user\n    Replace the selected shared output.');
+    expect(executing.join('\n')).toContain('  [selected-scope] team/consumer · codex/user\n    Replace the selected shared output.');
     expect(executing).not.toContain('Confirmation: not prepared');
   });
 

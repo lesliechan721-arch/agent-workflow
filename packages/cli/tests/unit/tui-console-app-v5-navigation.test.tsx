@@ -655,15 +655,14 @@ describe('ConsoleAppV4', () => {
         effects: {
           configCommit: 'completed',
           awWrite: 'partial',
-          preApplyExternalEffect: 'possible',
           finalVerification: 'failed',
         },
       },
       diagnostics: [{
         id: '1:operation-1:target-0',
-        code: 'preApplyExited',
-        stage: 'preApply',
-        safeMessage: '安装前检查没有完成。',
+        code: 'nativeCliFailed',
+        stage: 'native.write',
+        safeMessage: '平台写入没有完成。',
         target: { pluginId: 'official/target-0', platform: 'codex', scope: 'project' },
         causes: [{ code: 'EACCES', safeMessage: '服务报告 EACCES。' }],
         detailLines: ['安全详情第 1 行'],
@@ -673,7 +672,7 @@ describe('ConsoleAppV4', () => {
         platform: 'codex' as const,
         scope: 'project' as const,
         state: index === 0 ? 'failed' as const : 'completed' as const,
-        ...(index === 0 ? { errorCode: 'preApplyExited', diagnosticIds: ['1:operation-1:target-0'] } : { diagnosticIds: [] }),
+        ...(index === 0 ? { errorCode: 'nativeCliFailed', diagnosticIds: ['1:operation-1:target-0'] } : { diagnosticIds: [] }),
       })),
     });
     for (let index = 2; index <= 20; index += 1) {
@@ -690,7 +689,6 @@ describe('ConsoleAppV4', () => {
           effects: {
             configCommit: 'notApplicable',
             awWrite: 'completed',
-            preApplyExternalEffect: 'notApplicable',
             finalVerification: 'completed',
           },
         },
@@ -764,7 +762,7 @@ describe('ConsoleAppV4', () => {
         recordId: 'reader-1', epoch: 1, operationId: 'reader', createdAtMs: 1,
         state: 'blocked', code: 'operationBlocked', message: '操作受阻', diagnosticCount: 1,
         effects: { configCommit: 'notStarted', awWrite: 'notStarted',
-          preApplyExternalEffect: 'notStarted', finalVerification: 'notStarted' },
+          finalVerification: 'notStarted' },
       },
       diagnostics: [{ id: 'diagnostic-1', code: 'safeFailure', safeMessage: '安全原因',
         causes: [], detailLines: [originalLine, 'secret-value'] }],

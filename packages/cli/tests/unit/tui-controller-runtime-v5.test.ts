@@ -59,7 +59,6 @@ const runtimeMocks = vi.hoisted(() => ({
   preparePluginConfigApply: vi.fn(),
   disposePluginConfigApply: vi.fn(),
   resetPluginConfigWithHelper: vi.fn(),
-  resolveConfigPreApplyAuthorization: vi.fn(),
   readRecoveryStatus: vi.fn(),
   prepareRecovery: vi.fn(),
   executeRecovery: vi.fn(),
@@ -108,7 +107,6 @@ vi.mock('../../src/utils/plugin-config-write.js', async (importOriginal) => ({
   preparePluginConfigApply: runtimeMocks.preparePluginConfigApply,
   disposePluginConfigApply: runtimeMocks.disposePluginConfigApply,
   resetPluginConfigWithHelper: runtimeMocks.resetPluginConfigWithHelper,
-  resolveConfigPreApplyAuthorization: runtimeMocks.resolveConfigPreApplyAuthorization,
 }));
 
 function statusPlacement(
@@ -425,7 +423,7 @@ describe('TUI config affected targets', () => {
       evidence: { catalog: { configDigest: 'sha256:config', compositeDigest: 'sha256:catalog' } },
     });
     expect(timeoutReview.changes).toContainEqual(expect.objectContaining({
-      title: 'preApply 脚本超时', description: '12000 ms',
+      title: '插件脚本超时', description: '12000 ms',
     }));
     expect(timeoutReview.equivalentCommand).toContain('--script-timeout 12000');
     expect(timeoutReview.equivalentCommand).toContain('--target codex');
@@ -549,10 +547,7 @@ describe('TUI controller runtime scope conflict validation', () => {
     runtimeMocks.preparePluginConfigApply.mockReset().mockResolvedValue({
       plan: { receipt: { requestedTargets: [], targetResults: [] }, runtime: { referencePlugins: [] },
         nativeGroups: [], portableGroups: [], changes: [], warnings: [] },
-      preApplyAuthorization: [], commandPackageEvidence: [], commandPackageReviews: [],
-    });
-    runtimeMocks.resolveConfigPreApplyAuthorization.mockResolvedValue({
-      targets: [], availableApplyTargets: [], unavailableTargetResults: [],
+      commandPackageEvidence: [], commandPackageReviews: [],
     });
   });
 
@@ -607,8 +602,8 @@ describe('TUI controller runtime scope conflict validation', () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'runtime-review-config-source');
     await fs.outputFile(
-      path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'preApply.mjs'),
-      'export default async () => undefined;\n',
+      path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'render.mjs'),
+      'process.stdout.write(JSON.stringify({ version: 3, components: [], omitted: [], unmet: [] }));\n',
     );
     await createCatalogSnapshotFixture(sourceRoot, 'demo', [], 'demo\n', (manifest) => {
       const registry = { type: 'array', default: [], validation: { uniqueBy: 'key' }, items: {
@@ -618,7 +613,8 @@ describe('TUI controller runtime scope conflict validation', () => {
         mode: { type: 'string', title: 'Mode' },
         ...(profile === 'common' ? { registry } : {}),
       }, ...(profile === 'codex' ? { platforms: { codex: { fields: { registry } } } } : {}) };
-      manifest.scripts = { preApply: { path: './scripts/preApply.mjs' } };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      manifest.artifacts = { configKeys: ['mode'], scopes: ['user'] };
     });
     const initial = await readCatalogSourcesConfigSnapshot(isolation.env);
     await replaceCatalogSourcesConfig({
@@ -740,18 +736,13 @@ describe('TUI controller runtime scope conflict validation', () => {
     mockCurrentTargets([]);
     let revision = 1;
     let selected: Array<'codex' | 'generic'> = ['codex', 'generic'];
-    const preApplyAuthorization = [{
-      pluginId: 'team/dependency', pluginName: 'dependency', sourceId: 'team',
-      sourceIdentity: OFFLINE_SOURCE_IDENTITY, platform: 'codex', scope: 'user', relation: 'direct',
-    }];
-    const planEvidence = () => ({ revision, selected: [...selected], providerStore: `provider-${revision}`,
-      preApplyAuthorization });
+    const planEvidence = () => ({ revision, selected: [...selected], providerStore: `provider-${revision}` });
     runtimeMocks.preparePluginConfigApply.mockImplementation(async () => ({
       plan: { receipt: { requestedTargets: selected.map((agent) => ({
         pluginId: 'team/demo', agent, scope: 'user', delivery: null,
       })), blockers: [], errors: [], targetResults: [] },
       runtime: { referencePlugins: [] }, nativeGroups: [], portableGroups: [], changes: [], warnings: [] },
-      evidence: planEvidence(), preApplyAuthorization, commandPackages: [], commandDiscoveryErrors: [],
+      evidence: planEvidence(), commandPackages: [], commandDiscoveryErrors: [],
       commandPackageEvidence: [], commandPackageReviews: [],
     }));
     runtimeMocks.applyPluginConfig.mockImplementation(async () => ({
@@ -769,10 +760,7 @@ describe('TUI controller runtime scope conflict validation', () => {
     const review = await controller.buildOperationReview(request);
     expect(review.configImpact?.affectedTargetCount).toBe(2);
     expect(review.changes).toContainEqual(expect.objectContaining({
-      title: 'preApply 脚本超时', description: '18000 ms',
-    }));
-    expect(review.changes).toContainEqual(expect.objectContaining({
-      title: '运行 team/dependency preApply', description: 'Codex · 所有项目',
+      title: '插件脚本超时', description: '18000 ms',
     }));
     expect(review.changes.map((change) => change.title)).toEqual(expect.arrayContaining([
       '重新应用 demo · Codex · 所有项目', '重新应用 demo · Generic · 所有项目',
@@ -781,15 +769,13 @@ describe('TUI controller runtime scope conflict validation', () => {
     await expect(controller.executeOperation(review.reviewToken)).resolves.toMatchObject({ state: 'succeeded' });
     const applyOptions = runtimeMocks.applyPluginConfig.mock.calls[0]![0];
     expect(applyOptions.reviewedConfirmation).toMatchObject({
-      required: true, provided: true,
-      effects: [{ code: 'runPreApply', subject: { pluginId: 'team/dependency', target: 'codex', scope: 'user' } }],
+      required: false, provided: true, effects: [],
     });
     expect({ scope: applyOptions.scope, context: applyOptions.context,
       expectedEvidence: applyOptions.expectedEvidence, scriptTimeoutMs: applyOptions.rebuildRuntime?.scriptTimeoutMs,
-      preApplyAuthorizedTargets: applyOptions.preApplyAuthorizedTargets,
       expectedCommandPackageEvidence: applyOptions.expectedCommandPackageEvidence,
     }).toEqual({ scope: 'user', context: 'user', expectedEvidence: planEvidence(),
-      scriptTimeoutMs: 18_000, preApplyAuthorizedTargets: preApplyAuthorization, expectedCommandPackageEvidence: [] });
+      scriptTimeoutMs: 18_000, expectedCommandPackageEvidence: [] });
     expect('applyTargets' in applyOptions).toBe(false);
     expect(runtimeMocks.applyPluginConfigWrite).not.toHaveBeenCalled();
 

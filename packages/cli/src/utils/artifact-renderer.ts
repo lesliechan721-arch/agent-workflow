@@ -231,7 +231,7 @@ export async function runPreparedArtifactRenderer(options: {
     timeoutMs, sensitiveValues: options.sensitiveValues,
   }) : undefined;
   const run = async (): Promise<PluginProcessResult> => {
-    checkReviewedAuthorScript(options.preparedResults, 'renderer', options.plugin, String(context.platform), scope);
+    checkReviewedAuthorScript(options.preparedResults, options.plugin, String(context.platform), scope);
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-artifact-render-'));
     try {
       const { isolatedHomes, invocation } = invocationFor(tempDir);
