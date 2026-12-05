@@ -8,7 +8,7 @@ describe('command and self human results', () => {
         hasFallback: false, requiresPlatformContext: false, recoveryActions: [] }],
       orphanedPackages: [],
     });
-    expect(renderPublicResult(result)).toMatch(/^local\/demo +✓ ready +check +no$/mu);
+    expect(renderPublicResult(result)).toMatch(/^local\/demo +✓ Ready +check +no$/mu);
   });
 
   it('shows routes, fallback and recovery for installed command packages', () => {
@@ -63,5 +63,28 @@ describe('command and self human results', () => {
     expect(output).toContain('Declaration needs update.');
     expect(output).not.toContain('digest_example');
     expect(renderPublicResult(result, true)).toContain('digest_example');
+  });
+
+  it('groups self describe capabilities alphabetically by namespace prefix', () => {
+    const result = commandResult('self.describe', {
+      awVersion: '1.0.0',
+      coreVersion: '2.0.0',
+      capabilities: [
+        'aw.skill-validation.v2',
+        'aw.catalog-source.v3',
+        'aw.plugin-recovery.v3',
+        'aw.catalog-authoring.v2',
+        'aw.skill-eval.v3',
+        'aw.plugin-manifest.v4',
+      ],
+      capabilitySetDigest: 'digest_example',
+    });
+    const output = renderPublicResult(result);
+    expect(output).toContain('Capabilities (6)');
+    expect(output).toMatch(
+      /aw\.catalog \(2\)\n\s+aw\.catalog-authoring\.v2\n\s+aw\.catalog-source\.v3\n\s+• aw\.plugin \(2\)\n\s+aw\.plugin-manifest\.v4\n\s+aw\.plugin-recovery\.v3\n\s+• aw\.skill \(2\)\n\s+aw\.skill-eval\.v3\n\s+aw\.skill-validation\.v2/u,
+    );
+    expect(output).not.toContain('digest_example');
+    expect(renderPublicResult(result, { verbose: true })).toContain('digest_example');
   });
 });

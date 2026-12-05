@@ -1,11 +1,10 @@
-import stringWidth from 'string-width';
 import type { AwSelfCheckResult, AwSelfDescribeResult } from '../../../commands/aw-capabilities.js';
 import type { CommandManagementResult } from '../../../commands/managed-commands.js';
 import type { ManagedCommandPackageView } from '../../../utils/managed-command-store.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../../managed-command-review-text.js';
 import { describeNativeToolClosure } from '../../../utils/native-tool-review.js';
 import { renderHelpText, type HelpData } from '../help-text.js';
-import type { CellValue, DocumentSection, KeyValue, ViewProjector } from '../document.js';
+import type { CellValue, DocumentSection, KeyValue, ListItem, ViewProjector } from '../document.js';
 import type { RenderOptions } from '../style.js';
 import { nativeToolSections } from '../shared.js';
 
@@ -18,9 +17,9 @@ type ManagementData = Pick<CommandManagementResult, 'changes' | 'packageReview' 
 };
 
 function availability(value: string): CellValue {
-  return value === 'ready' ? { text: '✓ ready', tone: 'success' }
-    : value === 'unavailable' ? { text: '× unavailable', tone: 'error' }
-      : { text: '· ' + value, tone: 'muted' };
+  return value === 'ready' ? { text: '✓ Ready', tone: 'success' }
+    : value === 'unavailable' ? { text: '× Unavailable', tone: 'error' }
+      : { text: '· ' + (value ? value.charAt(0).toUpperCase() + value.slice(1) : value), tone: 'muted' };
 }
 
 function packageList(title: string, packages: PublicPackageSummary[], options: RenderOptions): DocumentSection {
@@ -110,15 +109,29 @@ export const commandsView: ViewProjector = (result, options) => {
   return { sections };
 };
 
-function capabilityGrid(capabilities: string[], options: RenderOptions): DocumentSection {
-  const cellWidth = Math.max(1, ...capabilities.map((name) => stringWidth(name))) + 2;
-  const count = Math.max(1, Math.floor((options.width + 2) / cellWidth));
-  const lines: string[] = [];
-  for (let start = 0; start < capabilities.length; start += count) {
-    lines.push(capabilities.slice(start, start + count).map((name, i, row) =>
-      name + (i < row.length - 1 ? ' '.repeat(cellWidth - stringWidth(name)) : '')).join(''));
+function capabilityPrefix(capability: string): string {
+  const awMatch = /^aw\.([a-z0-9]+)/iu.exec(capability);
+  if (awMatch) return `aw.${awMatch[1]!.toLowerCase()}`;
+  const otherMatch = /^([a-z0-9]+)/iu.exec(capability);
+  return otherMatch ? otherMatch[1]!.toLowerCase() : 'other';
+}
+
+function capabilityGroups(capabilities: string[]): DocumentSection {
+  const groups = new Map<string, string[]>();
+  for (const capability of [...capabilities].sort((a, b) => a.localeCompare(b))) {
+    const prefix = capabilityPrefix(capability);
+    const list = groups.get(prefix) ?? [];
+    list.push(capability);
+    groups.set(prefix, list);
   }
-  return { title: 'Capabilities (' + capabilities.length + ')', blocks: [{ kind: 'raw', lines }] };
+  const items: ListItem[] = [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([prefix, entries]) => ({
+      marker: '•',
+      text: `${prefix} (${entries.length})`,
+      sublines: entries,
+    }));
+  return { title: `Capabilities (${capabilities.length})`, blocks: [{ kind: 'list', items }] };
 }
 
 type SelfData = Partial<Pick<AwSelfDescribeResult, 'awVersion' | 'coreVersion' | 'capabilities'>
@@ -132,7 +145,7 @@ export const selfView: ViewProjector = (result, options) => {
   if (data.coreVersion) summary.push({ label: 'Core version', value: data.coreVersion });
   if (options.verbose && data.capabilitySetDigest) summary.push({ label: 'Capability set digest', value: data.capabilitySetDigest });
   if (result.command === 'self.describe') {
-    if (data.capabilities?.length) sections.push(capabilityGrid(data.capabilities, options));
+    if (data.capabilities?.length) sections.push(capabilityGroups(data.capabilities));
   } else {
     if (data.plugin) summary.push({ label: 'Plugin', value: data.plugin.name + ' · ' + data.plugin.version });
     if (data.source) summary.push({ label: 'Requirements source', value: data.source.kind + ' · ' + data.source.path });
@@ -163,11 +176,16 @@ export const selfView: ViewProjector = (result, options) => {
   return { summary, sections };
 };
 
-export const helpView: ViewProjector = (result) => ({
-  sections: renderHelpText(result.data as HelpData).trimEnd().split('\n\n').map((section) => ({
-    blocks: [{ kind: 'raw', lines: section.split('\n') }],
-  })),
-});
+export const helpView: ViewProjector = (result) => {
+  const data = result.data as Partial<HelpData>;
+  if (typeof data.usage !== 'string') return { sections: [] };
+  // raw blocks pass through plainText(), which escapes ANSI sequences, so keep renderHelpText uncolored here.
+  return {
+    sections: renderHelpText(data as HelpData, { color: false }).trimEnd().split('\n\n').map((section) => ({
+      blocks: [{ kind: 'raw', lines: section.split('\n') }],
+    })),
+  };
+};
 
 export const versionView: ViewProjector = (result) => {
   const data = result.data as { version?: string };

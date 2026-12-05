@@ -19,15 +19,19 @@ function fixture(mode: CliProgressMode) {
 }
 
 describe('CLI progress mode', () => {
-  it('uses stderr capabilities and gives suppression and JSON precedence', () => {
+  it('uses stderr capabilities, silences non-interactive progress by default, and honors verbose/suppression', () => {
     const base = { json: false, verbose: false, noProgress: false, bypass: false, capabilities };
     expect(resolveCliProgressMode(base)).toEqual({ ...tty, color: true });
+    expect(resolveCliProgressMode({ ...base, verbose: true })).toEqual({ ...tty, color: true });
     expect(resolveCliProgressMode({ ...base, json: true })).toEqual({ kind: 'silent' });
     expect(resolveCliProgressMode({ ...base, json: true, verbose: true })).toEqual(lines);
     expect(resolveCliProgressMode({ ...base, json: true, verbose: true, noProgress: true })).toEqual({ kind: 'silent' });
     expect(resolveCliProgressMode({ ...base, bypass: true })).toEqual({ kind: 'silent' });
     for (const override of [{ stderrIsTty: false }, { isCi: true }, { isDumbTerm: true }]) {
-      expect(resolveCliProgressMode({ ...base, capabilities: { ...capabilities, ...override } })).toEqual(lines);
+      const nonInteractive = { ...capabilities, ...override };
+      expect(resolveCliProgressMode({ ...base, capabilities: nonInteractive })).toEqual({ kind: 'silent' });
+      expect(resolveCliProgressMode({ ...base, verbose: true, capabilities: nonInteractive })).toEqual(lines);
+      expect(resolveCliProgressMode({ ...base, verbose: true, noProgress: true, capabilities: nonInteractive })).toEqual({ kind: 'silent' });
     }
   });
 });

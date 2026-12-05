@@ -130,29 +130,64 @@ function diagnosticKey(diagnostic: Diagnostic): string {
     subject?.target, subject?.scope, subject?.field, diagnostic.message]);
 }
 
+function diagnosticCauseKey(diagnostic: Diagnostic): string {
+  return JSON.stringify([diagnostic.code, diagnostic.severity, diagnostic.message]);
+}
+
+function diagnosticMetadata(details: readonly NonNullable<Diagnostic['detail']>[]): string[] {
+  const metadata = new Set<string>();
+  for (const detail of details) {
+    if (detail.path) metadata.add('Location: ' + detail.path);
+    if (detail.configKey) metadata.add('Config key: ' + detail.configKey);
+    if (detail.fieldKeys?.length) metadata.add('Config fields: ' + [...detail.fieldKeys].sort().join(', '));
+    if (detail.reasonCode) metadata.add('Reason: ' + detail.reasonCode);
+  }
+  return [...metadata];
+}
+
+function collapsedSubjectsLabel(subjects: readonly string[]): string {
+  if (subjects.length <= 1) return subjects[0] ?? '';
+  if (subjects.length <= 3) return `${subjects.length} subjects: ${subjects.join(', ')}`;
+  return `${subjects.length} subjects; e.g. ${subjects.slice(0, 3).join(', ')}, +${subjects.length - 3} more`;
+}
+
 function diagnosticSections(diagnostics: Diagnostic[], options: RenderOptions): string[][] {
-  // Deduplicate presentation, not the machine protocol. A repeated notice can
-  // still refer to distinct locations, so retain every safe metadata line.
-  const groups = new Map<string, { diagnostic: Diagnostic; details: NonNullable<Diagnostic['detail']>[] }>();
+  // Deduplicate repeated emissions for the same subject first so duplicate notices
+  // retain every safe metadata line without inflating distinct-subject counts.
+  const perSubject = new Map<string, { diagnostic: Diagnostic; details: NonNullable<Diagnostic['detail']>[] }>();
   for (const diagnostic of diagnostics) {
     const key = diagnosticKey(diagnostic);
-    const entry = groups.get(key) ?? { diagnostic, details: [] };
+    const entry = perSubject.get(key) ?? { diagnostic, details: [] };
     if (diagnostic.detail) entry.details.push(diagnostic.detail);
-    groups.set(key, entry);
+    perSubject.set(key, entry);
+  }
+  const renderedGroups: Array<{ diagnostic: Diagnostic; subjects: string[]; details: NonNullable<Diagnostic['detail']>[] }> = [];
+  if (options.verbose) {
+    for (const { diagnostic, details } of perSubject.values()) {
+      const position = subjectText(diagnostic.subject);
+      renderedGroups.push({ diagnostic, subjects: position ? [position] : [], details });
+    }
+  } else {
+    const byCause = new Map<string, { diagnostic: Diagnostic; subjects: Set<string>; details: NonNullable<Diagnostic['detail']>[] }>();
+    for (const { diagnostic, details } of perSubject.values()) {
+      const key = diagnosticCauseKey(diagnostic);
+      const entry = byCause.get(key) ?? { diagnostic, subjects: new Set(), details: [] };
+      const position = subjectText(diagnostic.subject);
+      if (position) entry.subjects.add(position);
+      entry.details.push(...details);
+      byCause.set(key, entry);
+    }
+    for (const { diagnostic, subjects, details } of byCause.values()) {
+      renderedGroups.push({ diagnostic, subjects: [...subjects], details });
+    }
   }
   return (['error', 'warning', 'info'] as const).flatMap((severity) => {
     const style = severityStyles[severity];
     const items: ListItem[] = [];
-    for (const { diagnostic, details } of groups.values()) {
+    for (const { diagnostic, subjects, details } of renderedGroups) {
       if (diagnostic.severity !== severity) continue;
-      const position = subjectText(diagnostic.subject);
-      const metadata = new Set<string>();
-      for (const detail of details) {
-        if (detail.path) metadata.add('Location: ' + detail.path);
-        if (detail.configKey) metadata.add('Config key: ' + detail.configKey);
-        if (detail.fieldKeys?.length) metadata.add('Config fields: ' + [...detail.fieldKeys].sort().join(', '));
-        if (detail.reasonCode && (options.verbose || severity === 'error')) metadata.add('Reason: ' + detail.reasonCode);
-      }
+      const position = collapsedSubjectsLabel(subjects);
+      const metadata = diagnosticMetadata(details);
       items.push({
         marker: { text: style.symbol + ' [' + diagnostic.code + ']', tone: style.tone },
         text: position || diagnostic.message,
@@ -167,10 +202,14 @@ function nextSection(result: CommandResult<object>, options: RenderOptions): str
   return renderSection({ title: 'Next', blocks: [{
     kind: 'list', items: result.nextActions.map((action): ListItem => action.kind === 'manual'
       ? { marker: '•', text: action.message }
-      : { marker: { text: '$', tone: 'muted' }, text: {
-        text: renderShellCommand(action.argv, 'posix'), tone: 'accent',
-        ...(action.requiresConfirmation ? { suffix: { text: '  (requires --yes)', tone: 'muted' } } : {}),
-      } }),
+      : {
+        marker: { text: '$', tone: 'muted' },
+        text: {
+          text: renderShellCommand(action.argv, 'posix'), tone: 'accent',
+          ...(action.requiresConfirmation ? { suffix: { text: '  (requires --yes)', tone: 'muted' } } : {}),
+        },
+        ...(action.reason.trim() ? { sublines: [{ text: action.reason.trim(), tone: 'muted' }] } : {}),
+      }),
   }] }, options);
 }
 

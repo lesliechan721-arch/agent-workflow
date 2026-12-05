@@ -9,17 +9,23 @@ const cacheEntry = {
 };
 
 describe('source and cache output', () => {
-  it('preserves complete cache keys for copyable output and unknown byte evidence', () => {
+  it('abbreviates cache store keys in default text and preserves full keys in verbose and JSON', () => {
     const result = projectReceipt('cache.status', {
       ok: true,
       entries: [cacheEntry],
       totals: { entries: 1, reclaimableEntries: 0, reclaimableBytes: null },
     });
+    expect(result.data.entries[0]?.storeKey).toBe(storeKey);
     const plain = renderPublicResult(result);
-    expect(plain).toContain(storeKey);
+    expect(plain).toContain('f3335236…/f818640b…');
+    expect(plain).not.toContain(storeKey);
     expect(plain).toMatch(/0 reclaimable \(unknown\)/u);
-    expect(plain).toMatch(/retained\s+none\s+5d\s+unknown/u);
+    expect(plain).toMatch(/Retained\s+none\s+5d\s+unknown/u);
     expect(plain).toContain('inactiveWithin30Days');
+    expect(plain).toContain('Tip: Run with --verbose for full cache store keys.');
+    const verbosePlain = renderPublicResult(result, { verbose: true });
+    expect(verbosePlain).toContain(storeKey);
+    expect(verbosePlain).not.toContain('Tip: Run with --verbose for full cache store keys.');
     const tty = renderPublicResult(result, { tty: true, width: 100 });
     expect(tty).toContain('f3335236…/f818640b…');
     expect(tty).not.toContain(storeKey);
@@ -88,18 +94,21 @@ describe('write receipts', () => {
     }));
     expect(preview).toMatch(/Mode\s+Preview.*no deletion/u);
     expect(preview).toMatch(/Deleted\s+0 entries \(0 B\)/u);
-    expect(preview).toMatch(/reclaimable\s+none\s+5d\s+1 KiB/u);
-    const applied = renderPublicResult(projectReceipt('cache.prune', {
+    expect(preview).toMatch(/Reclaimable\s+none\s+5d\s+1 KiB/u);
+    expect(preview).toContain('f3335236…/f818640b…');
+    expect(preview).not.toContain(storeKey);
+    const appliedReceipt = projectReceipt('cache.prune', {
       ...common, dryRun: false, deleted: [{ storeKey, bytes: 1024 }], retained: [retained], deletedBytes: 1024,
-    }, { yes: true }));
+    }, { yes: true });
+    const applied = renderPublicResult(appliedReceipt);
     expect(applied).toMatch(/Deleted\s+1 entries \(1 KiB\)/u);
     expect(applied).toMatch(/Retained\s+1 entries/u);
-    expect(applied).toContain(storeKey);
-    expect(applied).toMatch(/✓ deleted\s+/u);
+    expect(applied).toContain('f3335236…/f818640b…');
+    expect(applied).not.toContain(storeKey);
+    expect(applied).toMatch(/✓ Deleted\s+/u);
     expect(applied).toContain('inactiveWithin30Days');
-    expect(renderPublicResult(projectReceipt('cache.prune', {
-      ...common, dryRun: false, deleted: [{ storeKey, bytes: 1024 }], retained: [retained], deletedBytes: 1024,
-    }, { yes: true }), { tty: true })).toContain('f3335236…/f818640b…');
+    expect(renderPublicResult(appliedReceipt, { verbose: true })).toContain(storeKey);
+    expect(renderPublicResult(appliedReceipt, { tty: true })).toContain('f3335236…/f818640b…');
   });
 
   it('shows activation and uncertain inventory without dumping private snapshot paths', () => {

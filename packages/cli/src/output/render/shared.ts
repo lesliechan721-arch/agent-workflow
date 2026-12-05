@@ -61,19 +61,34 @@ function componentGapSections(rows: readonly { gaps?: ProviderAssessment['alignm
 type DeploymentExclusionRow = { pluginId: string; target: string; scope: Scope;
   deploymentExclusions?: readonly PublicDeploymentExclusion[] };
 
-function exclusionSections(rows: readonly DeploymentExclusionRow[]): DocumentSection[] {
-  const groups = new Map<string, { targets: Set<string>; recovery: Set<string> }>();
+function exclusionSections(rows: readonly DeploymentExclusionRow[], options: RenderOptions): DocumentSection[] {
+  const groups = new Map<string, { label: string; deployments: Map<string, Scope> }>();
   for (const row of rows) for (const excluded of row.deploymentExclusions ?? []) {
-    const key = `${excluded.platform} ${excluded.product?.product ?? 'product'} ${excluded.product?.version ?? 'unknown'} — ${excluded.reasonCode}`;
-    const group = groups.get(key) ?? { targets: new Set(), recovery: new Set() };
-    group.targets.add(`${row.pluginId} · ${row.target}/${row.scope}`);
-    excluded.recoveryActions.forEach((action) => group.recovery.add(action));
+    const product = excluded.product?.product ?? 'product';
+    const version = excluded.product?.version ?? 'unknown';
+    const key = JSON.stringify([excluded.platform, product, version, excluded.reasonCode]);
+    const label = `${excluded.platform} ${product} ${version} — ${excluded.reasonCode}`;
+    const group = groups.get(key) ?? { label, deployments: new Map() };
+    group.deployments.set(`${row.pluginId} · ${row.target}/${row.scope}`, row.scope);
     groups.set(key, group);
   }
-  return groups.size ? [{ title: 'Skipped Product Faces', blocks: [{ kind: 'list', items: [...groups].map(([text, { targets, recovery }]) => ({
-    marker: { text: '!', tone: 'warning' },
-    text: `${text} (${targets.size} target${targets.size === 1 ? '' : 's'}${[...recovery].map((action) => `; ${action.startsWith('aw ') ? `run '${action}'` : action}`).join('')})`,
-  })) }] }] : [];
+  return groups.size ? [{ title: 'Skipped Product Faces', blocks: [{ kind: 'list', items: [...groups.values()].map(({ label, deployments }) => {
+    const userCount = [...deployments.values()].filter((scope) => scope === 'user').length;
+    const projectCount = [...deployments.values()].filter((scope) => scope === 'project').length;
+    const scopeBreakdown = [
+      ...(userCount ? [`user: ${userCount}`] : []),
+      ...(projectCount ? [`project: ${projectCount}`] : []),
+    ].join(', ');
+    const total = deployments.size;
+    return {
+      marker: { text: '!', tone: 'warning' },
+      text: label,
+      sublines: [
+        `Affected: ${total} deployment${total === 1 ? '' : 's'}${scopeBreakdown ? ` (${scopeBreakdown})` : ''}`,
+        ...(options.verbose ? [...deployments.keys()].map((entry) => `  ${entry}`) : []),
+      ],
+    };
+  }) }] }] : [];
 }
 
 function observationDetails(deployment: PublicDeploymentObservation | PublicDeploymentResult, installedIds?: readonly string[]): string[] {
@@ -173,7 +188,7 @@ export function rootResultSections(rows: readonly RootTargetStatus[], options: R
       ...(surplusCopies ?? []),
     ]).map((assessment) => [assessment.key, assessment]));
     sections.push(...exclusionSections([...assessments.values()].map((assessment) => ({ pluginId: assessment.pluginId,
-      target: assessment.target ?? 'Command', scope: assessment.physicalScope, deploymentExclusions: assessment.exclusions }))),
+      target: assessment.target ?? 'Command', scope: assessment.physicalScope, deploymentExclusions: assessment.exclusions })), options),
     ...componentGapSections([...assessments.values()].map((assessment) => ({ gaps: assessment.alignment.componentGaps, ids: installedIds(assessment) }))));
   }
   if (options.verbose) {
@@ -203,7 +218,7 @@ export function nodeResultSections(rows: readonly LifecycleNodeResult[], options
       'observed state': row.postAssessment ? assessmentLabel(row.postAssessment) : '-',
     })),
   }] }];
-  sections.push(...exclusionSections(rows), ...componentGapSections(rows.map((row) => ({
+  sections.push(...exclusionSections(rows, options), ...componentGapSections(rows.map((row) => ({
     gaps: row.componentGaps ?? row.postAssessment?.alignment.componentGaps, ids: installedIds(row.postAssessment),
   }))));
   if (options.verbose) {

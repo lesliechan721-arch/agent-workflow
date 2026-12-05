@@ -19,11 +19,11 @@ interface TargetData extends Partial<Pick<LifecycleData, 'nodeResults' | 'rootRe
 }
 
 const statuses: Record<Availability, CellValue> = {
-  available: { text: '✓ available', tone: 'success' },
-  notApplicable: { text: '· notApplicable', tone: 'muted' },
-  missing: { text: '• missing', tone: 'warning' },
-  unsupported: { text: '• unsupported', tone: 'warning' },
-  unknown: { text: '? unknown', tone: 'warning' },
+  available: { text: '✓ Available', tone: 'success' },
+  notApplicable: { text: '· Not applicable', tone: 'muted' },
+  missing: { text: '• Missing', tone: 'warning' },
+  unsupported: { text: '• Unsupported', tone: 'warning' },
+  unknown: { text: '? Unknown', tone: 'warning' },
 };
 
 function productsLabel(target: TargetAvailabilityView): string {
@@ -32,10 +32,11 @@ function productsLabel(target: TargetAvailabilityView): string {
   // one face by default; actual installation paths remain available in verbose.
   const labels = new Map<string, number>();
   for (const product of target.installations) {
-    const label = `${product.product} ${product.version ?? 'unknown'}${product.availability !== 'available' ? ` (${product.availability})` : ''}`;
+    const availabilityLabel = product.availability === 'notApplicable' ? 'not applicable' : product.availability;
+    const label = `${product.product} ${product.version ?? 'unknown'}${product.availability !== 'available' ? ` (${availabilityLabel})` : ''}`;
     labels.set(label, (labels.get(label) ?? 0) + 1);
   }
-  return [...labels].map(([label, count]) => label + (count > 1 ? ` (${count} entries)` : '')).join(' · ') || '-';
+  return [...labels].map(([label, count]) => label + (count > 1 ? ` (${count} entries)` : '')).join('\n') || '-';
 }
 
 function installationDetails(product: ProductInstallation): string[] {
