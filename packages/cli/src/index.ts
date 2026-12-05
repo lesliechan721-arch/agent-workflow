@@ -34,29 +34,20 @@ import {
   parseScopeValue,
   resolveScriptTimeoutMs,
 } from './commands/options.js';
-import { createNoopReporter, formatWarnings } from './output/reporter.js';
+import { createNoopReporter } from './output/reporter.js';
 import { redactString, redactValue } from './output/redact.js';
 import { resolveCliPackageRoot } from './utils/paths.js';
-import type { resolveConfigRead } from './utils/plugin-config.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import type { ResolvedCatalogPlugin } from './utils/multi-source-catalog.js';
 import { catalogGenerationErrorCode } from './utils/catalog-generation-error.js';
 import type { CatalogOperationContext } from './utils/catalog-operation-context.js';
 import type { AwHomeMutationToken } from './utils/aw-home-mutation-lock.js';
-import type {
-  ConfigFieldEntry,
-  ConfigMutationCommand,
-  PlatformTarget,
-  RebuildReceiptOverallState,
-  Scope,
-} from './types.js';
-import type { ReviewInspectionPlatform, ReviewInspectionFailureReceipt, ReviewInspectionReceipt, ReviewInspectionView } from './commands/review-inspection.js';
-import type { ReviewPreparationV1 } from './commands/review-preparation.js';
+import type { ConfigMutationCommand, PlatformTarget, Scope } from './types.js';
+import type { ReviewInspectionPlatform, ReviewInspectionView } from './commands/review-inspection.js';
 import {
   getPluginCapabilitiesResult,
   parsePluginCapabilitySurface,
-  renderPluginCapabilities,
 } from './commands/plugin-capabilities.js';
 import type { RecoveryReceipt } from './recovery/receipt.js';
 import { registerManagedCommandCli } from './commands/managed-command-registration.js';
@@ -109,52 +100,6 @@ function strictValueOption(
 
 function collectUniqueOption(value: string, previous: string[] = []): string[] {
   return previous.includes(value) ? previous : [...previous, value];
-}
-
-function renderReviewSkills(
-  write: (text: string) => void,
-  skills: Array<{
-    skill: string;
-    profile: { platform: string; scope: string };
-    state: string;
-    finalPath: string | null;
-  }>,
-  issues: Array<{ code: string; message: string }>,
-): void {
-  for (const skill of skills) {
-    writeLine(
-      write,
-      `${skill.skill}\t${skill.profile.platform}/${skill.profile.scope}\t${skill.state}\t${skill.finalPath ?? '-'}`,
-    );
-  }
-  for (const issue of issues) writeLine(write, `${issue.code}: ${issue.message}`);
-}
-
-function renderReviewInspection(
-  write: (text: string) => void,
-  receipt: ReviewInspectionReceipt | ReviewInspectionFailureReceipt,
-): void {
-  writeLine(write, `Review inspection (${receipt.view}): ${receipt.ok ? 'ok' : 'failed'}`);
-  renderReviewSkills(write, receipt.skills, receipt.issues);
-}
-
-function renderReviewPreparation(
-  write: (text: string) => void,
-  receipt: ReviewPreparationV1,
-): void {
-  writeLine(write, `Review preparation: ${receipt.ok ? 'complete' : 'failed'}`);
-  if (receipt.sourceBindingPath) writeLine(write, `Source binding: ${receipt.sourceBindingPath}`);
-  renderReviewSkills(write, receipt.skills, receipt.issues);
-}
-
-function writeWarnings(
-  write: (text: string) => void,
-  warnings: string[],
-  options: { actionableOnly?: boolean } = {},
-): void {
-  for (const warning of formatWarnings(warnings, options)) {
-    writeLine(write, warning);
-  }
 }
 
 function resolveCliVersion(): string {
@@ -529,34 +474,6 @@ interface RawRecoveryOptions extends RawDiagnosticsOptions {
   yes?: boolean;
 }
 
-async function renderRecoveryReceipt(write: (text: string) => void, value: RecoveryReceipt): Promise<void> {
-  const { describeNativeToolClosure } = await import('./utils/native-tool-review.js');
-  writeLine(write, `${value.command} [${value.scope}]: ${value.ok ? 'ok' : 'failed'}`);
-  writeLine(write, `需求：${value.intent.roots?.join('、') || (value.intent.roots === null ? '不可读' : '无')}`);
-  writeLine(write, `本机工具：${value.selection.agents.join('、') || '未配置'}`);
-  writeLine(write, `变化：声明 ${value.declarationChanged ? '已保存' : '无'}；偏好 ${value.preferencesChanged ? '已保存' : '无'}；配置 ${value.configChanged ? '已保存' : '无'}；输出 ${value.outputsMayHaveChanged ? '可能已变更' : '无'}`);
-  for (const target of value.targetResults) {
-    writeLine(write, `${target.pluginId} / ${target.agent} [${target.scope}]: ${target.execution}; ${target.content ?? target.observation}`);
-  }
-  for (const result of value.commandResults ?? []) {
-    writeLine(write, `托管命令 ${result.selector} [${result.packageId}] ${result.action} / ${result.availability} (${result.state})`);
-  }
-  for (const change of value.nativeToolChanges ?? []) {
-    for (const phase of ['before', 'after'] as const) {
-      const closure = change[phase];
-      if (closure) for (const description of describeNativeToolClosure(closure)) {
-        writeLine(write, `原生工具 ${change.producer.sourceId}/${change.producer.pluginName} ${phase}: ${description}`);
-      }
-    }
-  }
-  const diagnostics = new Map([...value.blockers, ...value.errors,
-    ...value.targetResults.flatMap((target) => target.blockers),
-    ...(value.commandResults ?? []).flatMap((result) => result.errors),
-  ].map((item) => [`${item.code}:${item.message}`, item]));
-  for (const item of diagnostics.values()) writeLine(write, `${item.code}: ${item.message}`);
-  for (const action of value.recoveryActions) writeLine(write, action);
-}
-
 function recoveryRuntime(
   context: CliExecutionContext,
   directCli: boolean,
@@ -694,133 +611,6 @@ function writeJsonReceipt(write: (text: string) => void, payload: unknown): void
   else writeLine(write, JSON.stringify(payload, null, 2));
 }
 
-function writeConfigApplyNotice(
-  write: (text: string) => void,
-  receipt: {
-    plugin: string;
-    overallState: RebuildReceiptOverallState;
-    apply: import('./types.js').ConfigApplyResult;
-    warnings: string[];
-  },
-): void {
-  const sanitizeMessage = (message: string): string => redactString(message)
-    .replace(/https?:\/\/\S+/giu, '[REDACTED URL]')
-    .replace(/file:\/\/\S+/giu, '[REDACTED PATH]')
-    .replace(/(?:file:\/\/)?(?:\/[\w.@+-]+){2,}/gu, '[REDACTED PATH]')
-    .replace(/[A-Za-z]:\\(?:[^\s\\]+\\)+[^\s\\]*/gu, '[REDACTED PATH]');
-  const writeTargetFailures = (): void => {
-    for (const entry of receipt.apply.targetResults.filter((target) =>
-      target.state === 'failed' || target.state === 'skipped')) {
-      const reason = entry.message
-        ? `${entry.errorCode ? `[${entry.errorCode}] ` : ''}${sanitizeMessage(entry.message)}`
-        : entry.errorCode
-          ? `失败原因：${entry.errorCode}。`
-          : '未提供安全失败原因。';
-      const command = `aw plugin sync ${receipt.plugin} --rebuild --target ${entry.target.platform} --context ${entry.target.scope}`;
-      const recovery = entry.partialDelivery
-        ? ' 部分输出已验证。请检查尚未完成的输出后再重新准备应用。'
-        : entry.errorCode === 'invalidConfig'
-        ? ` 请修复无效配置后运行 ${command}。`
-        : entry.errorCode === 'sharedNativeConfigApplyConfirmationRequired'
-          || entry.errorCode === 'sharedNativeImpactAuthorizationRequired'
-          ? ` 请运行 ${command} --yes 重试。`
-          : entry.state === 'failed'
-            ? ` 请在解决失败原因后运行 ${command}。`
-            : '';
-      writeLine(write, `${entry.target.platform}/${entry.target.scope}：${reason}${recovery}`);
-    }
-  };
-  const targetResults = receipt.apply.targetResults;
-  if (receipt.apply.state === 'skipped') {
-    const message = receipt.apply.reason === 'noConfigChange'
-      ? '配置内容没有变化，因此没有刷新输出。'
-      : receipt.apply.reason === 'noEffectiveConfigChange'
-        ? '配置存储已更新，但有效配置没有变化，因此没有刷新输出。'
-      : receipt.apply.reason === 'notRequested'
-        ? '配置已保存，但未请求应用配置。'
-        : '配置已保存。当前没有可见的 AW 安装目标，因此没有应用配置。';
-    writeLine(write, message);
-  } else if (receipt.apply.state === 'unavailable') {
-    const fallbackMessages: Record<typeof receipt.apply.reason, string> = {
-      invalidConfig: '可见目标的有效配置无效。',
-      schemaUnavailable: '配置 schema 不可用。',
-      sourceUnavailable: '插件来源不可用。',
-      effectiveConfigUnavailable: '无法读取有效配置。',
-      targetDiscoveryFailed: '无法发现可应用配置的目标。',
-    };
-    const detail = receipt.apply.error
-      ? `${receipt.apply.error.code}：${sanitizeMessage(receipt.apply.error.message)}`
-      : `${receipt.apply.reason}：${fallbackMessages[receipt.apply.reason]}`;
-    const recovery = receipt.apply.reason === 'invalidConfig'
-      ? '请修复无效配置，再运行 aw plugin sync <source/plugin>。'
-      : receipt.apply.reason === 'effectiveConfigUnavailable'
-        ? '请修复配置，再运行 aw plugin sync <source/plugin>。'
-        : receipt.apply.reason === 'schemaUnavailable' || receipt.apply.reason === 'sourceUnavailable'
-          ? '请修复插件来源或配置，再运行 aw plugin sync <source/plugin>。'
-          : '请修复来源或配置，再运行 aw plugin sync <source/plugin>。';
-    writeLine(write, `配置已保存，但当前无法应用配置。${detail} ${recovery}`);
-    writeTargetFailures();
-  } else {
-    const completed = targetResults.filter((entry) => entry.state === 'completed').length;
-    const partiallyDelivered = targetResults.filter((entry) => entry.partialDelivery).length;
-    const failed = targetResults.filter((entry) => entry.state === 'failed' && !entry.partialDelivery).length;
-    const skipped = targetResults.filter((entry) => entry.state === 'skipped').length;
-    const partialSummary = partiallyDelivered > 0 ? `部分完成 ${partiallyDelivered} 个；` : '';
-    writeLine(write, `配置已保存。已刷新 ${completed} 个当前可见目标；${partialSummary}失败 ${failed} 个；跳过 ${skipped} 个。`);
-    writeTargetFailures();
-  }
-  if (receipt.apply.state !== 'skipped') for (const entry of receipt.apply.commandResults ?? []) {
-    writeLine(write, `托管命令 ${entry.selector} [${entry.packageId}] ${entry.action} / ${entry.availability} (${entry.state})`);
-    for (const error of entry.errors) writeLine(write, `[${error.code}] ${sanitizeMessage(error.message)}`);
-    for (const action of entry.recoveryActions) writeLine(write, action);
-  }
-  writeWarnings(write, receipt.warnings);
-}
-
-function renderConfigFieldState(field: ConfigFieldEntry): string {
-  if (field.valueState === 'invalid') {
-    return 'invalid-config';
-  }
-  return field.valueState;
-}
-
-async function writeConfigReadHuman(
-  write: (text: string) => void,
-  resolved: Awaited<ReturnType<typeof resolveConfigRead>>,
-  pluginName: string,
-): Promise<void> {
-  const { formatPluginConfigSetRecoveryCommand, renderPluginConfigValueForDisplay } = await import('./utils/plugin-config.js');
-  for (const field of resolved.fields) {
-    const effectiveValue = field.effectiveValue === null
-      ? '<unset>'
-      : renderPluginConfigValueForDisplay(field.effectiveValue);
-    const source = field.sourceLayer ?? 'none';
-    writeLine(write, `${field.key}: ${renderConfigFieldState(field)} (source=${source}, effective=${effectiveValue})`);
-    if (field.storedValue !== undefined && field.storedSourceLayer) {
-      writeLine(
-        write,
-        `  stored=${field.storedSourceLayer} ${renderPluginConfigValueForDisplay(field.storedValue)}`,
-      );
-    }
-    if (field.kind === 'manifest' && field.valueState === 'invalid') {
-      const context = resolved.context ?? 'user';
-      const definition = resolved.fieldDefinitions?.[field.key];
-      if (definition) {
-        writeLine(write, `  ${formatPluginConfigSetRecoveryCommand(
-          pluginName,
-          field.key,
-          definition,
-          context,
-          resolved.platform,
-        )}`);
-      }
-      const profileOptions = ` --context ${context}${resolved.platform ? ` --platform ${resolved.platform}` : ''}`;
-      writeLine(write, `  aw plugin config unset ${pluginName} ${field.key}${profileOptions}`);
-      writeLine(write, `  aw plugin config reset ${pluginName}${profileOptions} --yes`);
-    }
-  }
-}
-
 export function buildProgram(
   options: ProgramOptions = {},
   legacyDiagnosticSink?: CliIo['stderr'],
@@ -919,8 +709,7 @@ export function buildProgram(
           awVersion: resolveCliVersion(),
           ...(surface ? { surface } : {}),
         });
-        if (rawOptions.json) writeJsonReceipt(io.stdout, result);
-        else for (const line of renderPluginCapabilities(result)) writeLine(io.stdout, line);
+        writeJsonReceipt(io.stdout, result);
       } catch (error) {
         writeLine(io.stderr, error instanceof Error ? error.message : String(error));
         commandExitState.exitCode = 1;
@@ -1134,13 +923,11 @@ export function buildProgram(
           view: rawOptions.view,
           env,
         });
-        if (rawOptions.json) writeJsonReceipt(io.stdout, receipt);
-        else renderReviewInspection(io.stdout, receipt);
+        writeJsonReceipt(io.stdout, receipt);
         commandExitState.exitCode = 0;
       } catch (error) {
         const receipt = createReviewInspectionFailure(error);
-        if (rawOptions.json) writeJsonReceipt(io.stdout, receipt);
-        else renderReviewInspection(io.stdout, receipt);
+        writeJsonReceipt(io.stdout, receipt);
         commandExitState.exitCode = getReviewInspectionExitCode(error);
       }
     });
@@ -1190,8 +977,7 @@ export function buildProgram(
         out: rawOptions.out,
         env,
       });
-      if (rawOptions.json) writeJsonReceipt(io.stdout, result.receipt);
-      else renderReviewPreparation(io.stdout, result.receipt);
+      writeJsonReceipt(io.stdout, result.receipt);
       commandExitState.exitCode = result.exitCode;
     });
 
@@ -1224,10 +1010,8 @@ export function buildProgram(
             cliVersion: resolveCliVersion(),
             env: context.env,
           }));
-        if (rawOptions.json) writeJsonReceipt(io.stdout, receipt);
-        else writeLine(io.stdout, `portable Skill 已写入 ${receipt.out}：${receipt.selectedSkills.length} 项。`);
+        writeJsonReceipt(io.stdout, receipt);
       } catch (error) {
-        if (!rawOptions.json) throw error;
         const capabilityError = error instanceof AwCapabilityUnsupportedError ? error : undefined;
         const code = capabilityError?.code
           ?? (error instanceof PortableCommandError
@@ -1508,14 +1292,13 @@ export function buildProgram(
       workspaceRoot?: string;
       json?: boolean;
     }) => {
-      const { getCatalogStatus, renderCatalogStatus } = await import('./commands/catalog-status.js');
+      const { getCatalogStatus } = await import('./commands/catalog-status.js');
       const receipt = await getCatalogStatus({
         cwd,
         workspaceRoot: rawOptions.workspaceRoot,
         env,
       });
-      if (rawOptions.json) writeJsonReceipt(io.stdout, receipt);
-      else io.stdout(renderCatalogStatus(receipt));
+      writeJsonReceipt(io.stdout, receipt);
       commandExitState.exitCode = receipt.ok ? 0 : 1;
     });
 
@@ -1544,19 +1327,7 @@ export function buildProgram(
           env,
           io,
         });
-        if (rawOptions.json) writeJsonReceipt(io.stdout, result);
-        else {
-          writeLine(io.stdout, `Workspace identity: ${result.workspaceIdentity}`);
-          writeLine(io.stdout, `Source HEAD: ${result.sourceHead}`);
-          writeLine(io.stdout, `Remote identity: ${result.descriptor.remote.identityDigest}`);
-          writeLine(io.stdout, `Remote: ${result.remote} (${result.remoteUrl})`);
-          writeLine(io.stdout, `Branch: refs/heads/${result.branch}`);
-          writeLine(io.stdout, `Parent: ${result.parent ?? '<root>'}`);
-          writeLine(io.stdout, `Tag: refs/tags/${result.tag}`);
-          writeLine(io.stdout, `Snapshot digest: ${result.snapshotDigest}`);
-          writeLine(io.stdout, `Expected commit: ${result.expectedCommit}`);
-          writeLine(io.stdout, `Plan digest: ${result.planDigest}`);
-        }
+        writeJsonReceipt(io.stdout, result);
       } catch (error) {
         if (error instanceof CatalogWorkspaceMissingError) throw error;
         const failure = catalogPublicationFailure({
@@ -1612,14 +1383,7 @@ export function buildProgram(
           io,
         });
         if (!result) return;
-        if (rawOptions.json) writeJsonReceipt(io.stdout, result);
-        else {
-          writeLine(io.stdout, `Published Catalog ${result.catalogVersion} to ${result.remote} (${result.pushUrl}).`);
-          writeLine(io.stdout, `Branch: refs/heads/${result.branch}`);
-          writeLine(io.stdout, `Tag: refs/tags/${result.tag}`);
-          writeLine(io.stdout, `Commit: ${result.commit}`);
-          writeLine(io.stdout, `Add it as a source: aw source add <id> --git ${result.fetchUrl} --ref refs/heads/${result.branch}`);
-        }
+        writeJsonReceipt(io.stdout, result);
       } catch (error) {
         if (error instanceof CatalogWorkspaceMissingError) throw error;
         const failure = catalogPublicationFailure({
@@ -1813,7 +1577,6 @@ export function buildProgram(
   const writeConfigMutationFailure = async (
     command: ConfigMutationCommand,
     plugin: string | undefined,
-    json: boolean,
     error: unknown,
   ): Promise<void> => {
     const { projectReceipt } = await import('./output/receipt-projection.js');
@@ -1838,20 +1601,11 @@ export function buildProgram(
       commandExitState.exitCode = 3;
       return;
     }
-    if (json || io.result) {
-      await writeConfigMutationFailureReceipt(io.stdout, {
-        command,
-        ...(plugin ? { plugin } : {}),
-      }, failure);
-    }
-    const message = json
-      ? failure.message
-      : redactString((await import('./utils/catalog-public-error.js')).sanitizeCatalogSourceErrorMessage(
-          error instanceof Error ? error.message : String(error),
-          env,
-          [cwd],
-        ));
-    writeLine(writeLegacyDiagnostic, message);
+    await writeConfigMutationFailureReceipt(io.stdout, {
+      command,
+      ...(plugin ? { plugin } : {}),
+    }, failure);
+    writeLine(writeLegacyDiagnostic, failure.message);
     commandExitState.exitCode = failure.code === 'invalidArguments' ? 2
       : ['configSchemaUnavailable', 'schemaUnavailable', 'configUnavailable', 'requiredConfigMissing'].includes(failure.code) ? 3 : 1;
   };
@@ -1925,17 +1679,11 @@ export function buildProgram(
           env,
           runtime: { debugLogger: context.debugLogger, onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status) },
         }), { subject: id }));
-        if (rawOptions.json) {
-          writeJsonReceipt(io.stdout, {
-            ...result,
-            command: 'catalog:source:sync',
-            ok: true,
-          });
-        } else {
-          writeLine(io.stdout, rawOptions.check
-            ? `Catalog source ${id} is valid.`
-            : `Catalog source ${id}: ${result.outcome}.`);
-        }
+        writeJsonReceipt(io.stdout, {
+          ...result,
+          command: 'catalog:source:sync',
+          ok: true,
+        });
       } catch (error) {
         await writeCatalogGenerationFailure(
           'catalog:source:sync',
@@ -1953,19 +1701,7 @@ export function buildProgram(
       const { catalogSourceStatusCommand } = await import('./commands/catalog-generation.js');
       try {
         const result = await catalogSourceStatusCommand({ sourceId: id, env });
-        if (rawOptions.json) {
-          writeJsonReceipt(io.stdout, result);
-        } else {
-          for (const source of result.sources) {
-            const active = source.active
-              ? `Active ${source.active.snapshotDigest}`
-              : 'no Active';
-            const readiness = source.compatibility?.state === 'unsupported'
-              ? `incompatible (required: ${source.compatibility.requiredCapabilities.join(', ')}; missing: ${source.compatibility.missingCapabilities.join(', ')})`
-              : source.activeReady ? 'ready' : 'not ready';
-            writeLine(io.stdout, `${source.sourceId}: ${active}, ${readiness}`);
-          }
-        }
+        writeJsonReceipt(io.stdout, result);
       } catch (error) {
         await writeCatalogGenerationFailure(
           'catalog:source:status',
@@ -2053,8 +1789,7 @@ export function buildProgram(
           requireImpactConfirmation: true,
           confirmImpact: rawOptions.yes === true,
         });
-        if (rawOptions.json) writeJsonReceipt(io.stdout, { ...receipt, impact: preview?.references ?? null, confirmation: sourceMutationConfirmation(id, rawOptions.yes, preview) });
-        else writeLine(io.stdout, `Catalog source ${id} added.`);
+        writeJsonReceipt(io.stdout, { ...receipt, impact: preview?.references ?? null, confirmation: sourceMutationConfirmation(id, rawOptions.yes, preview) });
         for (const diagnostic of receipt.errors) writeLine(writeLegacyDiagnostic, `Warning: ${diagnostic.message}`);
       } catch (error) {
         await writeCatalogSourceFailure(
@@ -2156,8 +1891,7 @@ export function buildProgram(
           requireIdentityChangeConfirmation: true,
           confirmIdentityChange: rawOptions.yes === true,
         });
-        if (rawOptions.json) writeJsonReceipt(io.stdout, { ...receipt, impact: preview.references, confirmation: sourceMutationConfirmation(id, rawOptions.yes, preview) });
-        else writeLine(io.stdout, `Catalog source ${id} updated.`);
+        writeJsonReceipt(io.stdout, { ...receipt, impact: preview.references, confirmation: sourceMutationConfirmation(id, rawOptions.yes, preview) });
         for (const diagnostic of receipt.errors) writeLine(writeLegacyDiagnostic, `Warning: ${diagnostic.message}`);
       } catch (error) {
         await writeCatalogSourceFailure(
@@ -2187,8 +1921,7 @@ export function buildProgram(
           requireImpactConfirmation: true,
           confirmImpact: rawOptions.yes === true,
         });
-        if (rawOptions.json) writeJsonReceipt(io.stdout, { ...receipt, impact: preview.references, confirmation: sourceMutationConfirmation(id, rawOptions.yes, preview) });
-        else writeLine(io.stdout, `Catalog source ${id} removed.`);
+        writeJsonReceipt(io.stdout, { ...receipt, impact: preview.references, confirmation: sourceMutationConfirmation(id, rawOptions.yes, preview) });
       } catch (error) {
         await writeCatalogSourceFailure('catalog:source:remove', id, rawOptions.json === true, error);
       }
@@ -2203,20 +1936,7 @@ export function buildProgram(
       try {
         const context = createActionContext('cache.status', rawOptions);
         const result = await runActionWithContext(context, () => catalogStoreStatus({ env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) }));
-        if (rawOptions.json) {
-          writeJsonReceipt(io.stdout, result);
-        } else if (result.entries.length === 0) {
-          writeLine(io.stdout, 'Catalog store is empty.');
-        } else {
-          for (const entry of result.entries) {
-            const bytes = entry.reclaimableBytes === null ? 'unknown bytes' : `${entry.reclaimableBytes} bytes`;
-            writeLine(io.stdout, `${entry.storeKey}: ${entry.category}, ${entry.status}, ${entry.reason}, ${bytes}`);
-          }
-          writeLine(io.stdout, `Reclaimable: ${result.totals.reclaimableEntries} item(s).`);
-          if (result.errors.length > 0) {
-            writeLine(io.stderr, `${result.errors.length} item(s) could not be fully inspected and were retained.`);
-          }
-        }
+        writeJsonReceipt(io.stdout, result);
         commandExitState.exitCode = result.ok ? 0 : 1;
       } catch (error) {
         const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
@@ -2249,16 +1969,7 @@ export function buildProgram(
         }
         const context = createActionContext('cache.prune', rawOptions);
         const result = await runActionWithContext(context, () => catalogStorePrune({ dryRun, env, onProgress: (event) => reportCliPhase(context.reporter, event.phase, event.status, event) }));
-        if (rawOptions.json) {
-          writeJsonReceipt(io.stdout, result);
-        } else if (dryRun) {
-          writeLine(io.stdout, `Dry run: ${result.entries.filter((entry) => entry.status === 'reclaimable').length} item(s) are reclaimable.`);
-          writeLine(io.stdout, 'Run `aw cache prune --yes` to delete them.');
-          if (result.errors.length > 0) writeLine(io.stderr, `${result.errors.length} item(s) could not be fully inspected and were retained.`);
-        } else {
-          writeLine(io.stdout, `Deleted ${result.deleted.length} Catalog store item(s) (${result.deletedBytes} bytes).`);
-          if (result.errors.length > 0) writeLine(io.stderr, `${result.errors.length} item(s) could not be fully inspected or deleted and were retained.`);
-        }
+        writeJsonReceipt(io.stdout, result);
         commandExitState.exitCode = result.ok ? 0 : 1;
       } catch (error) {
         const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
@@ -2296,21 +2007,17 @@ export function buildProgram(
   ): Promise<void> => {
     const context = createActionContext(command, rawOptions);
     const result = await runActionWithContext(context, () => action(context));
-    if (rawOptions.json) writeJsonReceipt(io.stdout, result);
-    else await renderRecoveryReceipt(io.stdout, result);
+    writeJsonReceipt(io.stdout, result);
     commandExitState.exitCode = result.ok ? 0
       : result.errors.some((error) => error.code === 'invalidArguments') ? 2 : 1;
   };
-  const showWorkContext = async (context: CliExecutionContext, rawOptions: RawRecoveryOptions) => {
+  const validateTargetWorkContext = async (context: CliExecutionContext, rawOptions: RawRecoveryOptions): Promise<void> => {
     const { resolveWorkContext } = await import('./intent/work-context.js');
     if (rawOptions.scope === 'project' && rawOptions.context === 'user') {
       throw new WriteCommandRequestError('--scope project cannot be combined with --context user.');
     }
-    const work = await resolveWorkContext({ cwd: context.cwd, context: recoveryContext(rawOptions),
+    await resolveWorkContext({ cwd: context.cwd, context: recoveryContext(rawOptions),
       ...(rawOptions.scope === undefined ? {} : { scope: recoveryScope(rawOptions) }) });
-    if (!rawOptions.json) writeLine(io.stdout, work.projectRoot
-      ? `工作上下文：用户与当前项目 ${work.projectRoot}` : '工作上下文：仅用户');
-    return work;
   };
 
   const targets = program.command('target');
@@ -2341,7 +2048,7 @@ export function buildProgram(
       }
       const normalized = normalizeWriteRequest(() => normalizeAgents(agents));
       await runRecoveryAction('targets:set', rawOptions, async (context) => {
-        await showWorkContext(context, rawOptions);
+        await validateTargetWorkContext(context, rawOptions);
         return targetsSet({ cwd: context.cwd, env: context.env, targets: normalized,
           context: recoveryContext(rawOptions), apply: rawOptions.apply, yes: rawOptions.yes,
           force: rawOptions.force,
@@ -2363,7 +2070,7 @@ export function buildProgram(
       .action(async (selector: string, rawOptions: RawRecoveryOptions & { target: string }) => {
         const { targetsChangeExclusion } = await import('./commands/targets-command.js');
         await runRecoveryAction(`targets:${action}`, rawOptions, async (context) => {
-          await showWorkContext(context, rawOptions);
+          await validateTargetWorkContext(context, rawOptions);
           return targetsChangeExclusion({ cwd: context.cwd, env: context.env, context: recoveryContext(rawOptions),
             selector, target: rawOptions.target, excluded: action === 'exclude', apply: rawOptions.apply,
             yes: rawOptions.yes, cliVersion: resolveCliVersion(), runtime: recoveryRuntime(context, true) });
@@ -2384,8 +2091,6 @@ export function buildProgram(
     const requested = rawOptions.context === undefined ? apply ? undefined : 'user'
       : normalizeWriteRequest(() => parseContextValue(rawOptions.context));
     const work = await resolveWorkContext({ cwd: context.cwd, context: requested });
-    if (apply && !rawOptions.json) writeLine(io.stdout, work.projectRoot
-      ? `工作上下文：用户与当前项目 ${work.projectRoot}` : '工作上下文：仅用户');
     return work;
   };
   const configPlatform = (rawOptions: RawConfigOptions): PlatformTarget | undefined => rawOptions.platform === undefined
@@ -2490,28 +2195,24 @@ export function buildProgram(
       const resolved = await runActionWithContext(context, () => resolveMultiSourceConfigRead({
         selector, key, schemaOnly: command === 'schema', rawOptions: { ...rawOptions, context: work.context }, context,
       }));
-      if (rawOptions.json || io.result) {
-        const result = projectReceipt(`plugin.config.${command}`, {
-          ok: true, configSchemaVersion: 5, command: `config:${command}`,
-          plugin: resolved.pluginName, pluginName: resolved.pluginName, pluginId: resolved.pluginId,
-          sourceId: resolved.sourceId, sourceIdentity: resolved.sourceIdentity,
-          context: work, platform: configPlatform(rawOptions) ?? 'common',
-          ...(resolved.result.schema ? { schema: resolved.result.schema } : {}),
-          fields: command === 'schema' ? resolved.result.fieldDefinitions ?? {} : resolved.result.fields,
-          ...(key === undefined ? {} : { key }),
-        });
-        if (command === 'get') for (const field of resolved.result.fields) {
-          const definition = resolved.result.fieldDefinitions?.[field.key];
-          if (field.kind !== 'manifest' || field.valueState !== 'invalid' || !definition?.sensitive) continue;
-          result.nextActions.push({ kind: 'command',
-            argv: ['aw', 'plugin', 'config', 'set', resolved.pluginId, field.key,
-              '--context', work.context, ...(resolved.result.platform ? ['--platform', resolved.result.platform] : []), '--value-stdin'],
-            reason: 'Replace the invalid sensitive configuration value through stdin.', requiresConfirmation: false });
-        }
-        writeJsonReceipt(io.stdout, result);
+      const result = projectReceipt(`plugin.config.${command}`, {
+        ok: true, configSchemaVersion: 5, command: `config:${command}`,
+        plugin: resolved.pluginName, pluginName: resolved.pluginName, pluginId: resolved.pluginId,
+        sourceId: resolved.sourceId, sourceIdentity: resolved.sourceIdentity,
+        context: work, platform: configPlatform(rawOptions) ?? 'common',
+        ...(resolved.result.schema ? { schema: resolved.result.schema } : {}),
+        fields: command === 'schema' ? resolved.result.fieldDefinitions ?? {} : resolved.result.fields,
+        ...(key === undefined ? {} : { key }),
+      });
+      if (command === 'get') for (const field of resolved.result.fields) {
+        const definition = resolved.result.fieldDefinitions?.[field.key];
+        if (field.kind !== 'manifest' || field.valueState !== 'invalid' || !definition?.sensitive) continue;
+        result.nextActions.push({ kind: 'command',
+          argv: ['aw', 'plugin', 'config', 'set', resolved.pluginId, field.key,
+            '--context', work.context, ...(resolved.result.platform ? ['--platform', resolved.result.platform] : []), '--value-stdin'],
+          reason: 'Replace the invalid sensitive configuration value through stdin.', requiresConfirmation: false });
       }
-      else if (command === 'schema') writeJsonReceipt(io.stdout, resolved.result.fieldDefinitions ?? {});
-      else await writeConfigReadHuman(io.stdout, resolved.result, resolved.pluginId);
+      writeJsonReceipt(io.stdout, result);
     });
   }
 
@@ -2678,14 +2379,12 @@ export function buildProgram(
         if (cleanupApplyError) {
           const result = projectReceipt(`plugin.config.${command}`, receipt);
           writeJsonReceipt(io.stdout, configLayerRecoveryResult(result, cleanupApplyError, receipt.pluginId));
-        } else if (rawOptions.json || io.result) writeJsonReceipt(io.stdout, receipt);
-        else {
-          writeLine(io.stdout, `已保存 ${receipt.plugin}.${key}（用户 ${platform ?? 'common'} 配置）。`);
-          writeConfigApplyNotice(io.stderr, receipt);
+        } else {
+          writeJsonReceipt(io.stdout, receipt);
         }
         commandExitState.exitCode = receipt.overallState === 'succeeded' ? 0 : 1;
       } catch (error) {
-        await writeConfigMutationFailure(`config:${command}`, resolvedPluginId ?? selector, rawOptions.json === true, error);
+        await writeConfigMutationFailure(`config:${command}`, resolvedPluginId ?? selector, error);
       }
     });
   }
@@ -2780,13 +2479,11 @@ export function buildProgram(
         if (cleanupApplyError) {
           const result = projectReceipt('plugin.config.reset', receipt);
           writeJsonReceipt(io.stdout, configLayerRecoveryResult(result, cleanupApplyError, receipt.pluginId));
-        } else if (rawOptions.json || io.result) writeJsonReceipt(io.stdout, receipt);
-        else {
-          writeLine(io.stdout, `已恢复 ${receipt.plugin} 的用户 ${platform ?? 'common'} 默认配置。`);
-          writeConfigApplyNotice(io.stderr, receipt);
+        } else {
+          writeJsonReceipt(io.stdout, receipt);
         }
         commandExitState.exitCode = receipt.overallState === 'succeeded' ? 0 : 1;
-      } catch (error) { await writeConfigMutationFailure('config:reset', resolvedPluginId ?? selector, rawOptions.json === true, error); }
+      } catch (error) { await writeConfigMutationFailure('config:reset', resolvedPluginId ?? selector, error); }
     });
 
   contextualCommand(config.command('apply').argument('<plugin>'))
@@ -2847,12 +2544,12 @@ export function buildProgram(
           return { ...applied, ...identity, confirmation: reviewed.confirmation, context: work, platform: platform ?? 'common' };
         }, { retainCompletedResultOnAbort: true })).catch(async (error: unknown) => {
           if (error instanceof ConfigLayerError) {
-            await writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, rawOptions.json === true, error);
+            await writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, error);
             return undefined;
           }
           if (error instanceof CatalogLeaseEscapeError) throw error;
           if (error && typeof error === 'object' && 'confirmation' in error) {
-            await writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, rawOptions.json === true, error);
+            await writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, error);
             return undefined;
           }
           const sourceError = configActiveAvailabilityError(error);
@@ -2872,16 +2569,7 @@ export function buildProgram(
       if (!receipt) return;
       const result = buildConfigMutationReceipt('config:apply', { ...receipt,
         ok: receipt.overallState === 'succeeded' });
-      if (rawOptions.json || io.result) writeJsonReceipt(io.stdout, result);
-      else {
-        const outcome = result.ok ? '完成' : result.overallState === 'partial' ? '部分失败' : '失败';
-        writeLine(io.stdout, `配置应用：${outcome}。`);
-        if ('apply' in result && result.apply) {
-          writeConfigApplyNotice(io.stderr, { ...result, apply: result.apply, warnings: [] });
-        } else if ('errors' in result) {
-          for (const error of result.errors ?? []) writeLine(io.stderr, error.message);
-        }
-      }
+      writeJsonReceipt(io.stdout, result);
       commandExitState.exitCode = result.ok ? 0 : result.overallState === 'failed' && 'apply' in result ? 3 : 1;
     });
 
