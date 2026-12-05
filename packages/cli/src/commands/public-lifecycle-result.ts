@@ -261,7 +261,9 @@ export function receiptResult(command: PublicResultCommandId, data: LifecycleDat
   const result = commandResult(command, data, { status,
     diagnostics: [...new Map(preferLocatedOwnershipConflicts(diagnostics).map((entry) => [JSON.stringify(entry), entry])).values()] });
   if (data.request.mode === 'outputs-only') result.diagnostics.push(publicDiagnostic('outputsRetainedRequirements', undefined, 'info'));
-  result.nextActions = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, { diagnostics: result.diagnostics }));
+  result.nextActions = projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, { diagnostics: result.diagnostics,
+    includeDeploymentExclusions: data.request.mode === 'apply' && (command === 'plugin.install' || command === 'plugin.sync'),
+  }));
   for (const { requirementState, pluginId, target, requirementScope } of data.rootResults) {
     if (requirementState !== 'unsupported' || result.diagnostics.some(({ code, subject }) => code === 'deliveryUnsupported'
       && subject?.pluginId === pluginId && subject.target === target && subject.scope === requirementScope)) continue;

@@ -286,10 +286,10 @@ remainingTargets 只列本次请求选择中未完成的目标，不能把过滤
 ## 6. stdout、stderr 与英文文本
 
 - 默认输出面向人的文本；`--json` / `-j` 固定 JSON 协议，不随终端、管道或 CI 改变 schema、业务字段与退出码。自动化应读取 JSON，而不是解析人工文本或以 stderr 是否为空判断成功。
-- 非 JSON stdout 是一份完整的英文结果文档：状态徽章 → Context / Summary → 结构化逐项结果 → Confirmation 与 Errors / Warnings / Notes → Next。所有公开诊断（包括 info）在 Next 前分组展示，同一 code、severity、主体和 message 的重复诊断在展示层合并，并保留安全定位信息。stderr 不重复打印结果诊断。
-- 默认文本收拢详细部署证据，健康目标单行；组件缺口及跳过的产品面仍显示。`--verbose` / `-v` 展开组件 ID、逐产品部署观测、回执、安装路径和原因码等；不使用内部对象 dump 代替友好文本。缓存键在交互 TTY 默认显示两段缩写，管道或 verbose 保留完整 storeKey。
+- 非 JSON stdout 是一份完整的英文结果文档：状态徽章 → Context / Summary → 结构化逐项结果 → Confirmation 与 Errors / Warnings / Notes → Next。所有公开诊断（包括 info）在 Next 前分组展示：默认（非 verbose）按 `(code, severity, message)` 跨不同主体折叠合并（同主体重复诊断先合并元数据而不虚增计数，多主体展示去重后的主体计数与样本），保留去重后的安全定位、`Config key`、`Config fields` 与 `Reason`（error、warning 与 info 默认均展示 `detail.reasonCode`）；`--verbose` 按主体逐条展开。`Next` 区块中每条命令独占一行（需确认时标注 `(requires --yes)`），下行缩进展示 `reason`。stderr 不重复打印结果诊断。
+- 默认文本收拢详细部署证据，健康目标单行；组件缺口及跳过的产品面仍显示（跳过产品面按产品面与原因码汇总受影响部署数，`--verbose` 展开具体部署）。`--verbose` / `-v` 展开组件 ID、逐产品部署观测、回执、安装路径和原因码等；不使用内部对象 dump 代替友好文本。stdout 非 TTY 时不做两行 `…` 截断，也不按 100 列强制劈断中文、URL 或标识符；交互 TTY 仅对明确可摘要的描述列在非 verbose 下截断。`cache status` 与 `cache prune` 的非 JSON 文本（含 TTY 与非 TTY）默认显示两段缩写 `storeKey`（`…/…`），`--verbose` 与 `--json` 保留完整 `storeKey`。
 - JSON 模式 stdout 在受控结束时只有一个完整 schemaVersion 2 JSON 文档和结尾换行。保留既有 stderr 的诊断（code: message）和 `dev plugin test` 脱敏测试日志回放。默认 JSON 无中间进度；`--json --verbose` 允许 stderr 英文里程碑。`--verbose` 不改变 JSON 业务字段，`--debug` / `--log-file` 沿用脱敏调试用途。
-- 非 JSON 在交互 stderr TTY（非 CI、非 TERM=dumb）中显示延迟 200ms、节流的实时进度，最多两行，结束或受控中断前清行且不隐藏光标；其它终端或 CI 使用无 ANSI、无回车的英文里程碑。只读查询在 200ms 内完成不输出进度，空扫描不刷屏。进度只使用安全公开标识与计数，不输出内部路径、凭据或异常原文。stderr 管道读端关闭（EPIPE）后停止写入 stderr，不改变命令退出码或 stdout 结果。非 JSON stderr 还保留 `dev plugin test` 的脱敏测试日志回放及 verbose 缓冲运行日志。
+- 非 JSON 在交互 stderr TTY（非 CI、非 TERM=dumb）中显示延迟 200ms、节流的实时进度，最多两行，结束或受控中断前清行且不隐藏光标；非 TTY、CI 或 `TERM=dumb` 默认静默不输出中间进度，显式传入 `--verbose`（且未传 `--no-progress`）时使用无 ANSI、无回车的英文里程碑。只读查询在 200ms 内完成不输出进度，空扫描不刷屏。进度只使用安全公开标识与计数，不输出内部路径、凭据或异常原文。stderr 管道读端关闭（EPIPE）后停止写入 stderr，不改变命令退出码或 stdout 结果。非 JSON stderr 还保留 `dev plugin test` 的脱敏测试日志回放及 verbose 缓冲运行日志。
 - 全局 `--no-color` 禁用结果和进度的 ANSI SGR 配色（不禁用 TTY 进度清行）；JSON 始终无配色。未显式关闭时，`FORCE_COLOR=0` 禁用颜色，非零且非空的 `FORCE_COLOR` 优先于非空 `NO_COLOR`，否则仅非 dumb TTY 启用配色。`--no-progress` 禁用所有中间进度（包括 JSON+verbose），不抑制诊断或测试/verbose 日志。两项均可用于裸 `aw` 入口，不改变 TUI 的独立呈现。
 - AW 生成的帮助、摘要、错误、进度、状态标签与枚举说明均为英文。配置原值、插件原始内容、路径和子程序字节保持原样；不为界面语言改写用户数据。
 - 对公开字段使用领域既有路径和敏感信息边界。作者明确请求的产物路径可以返回；内部 AW_HOME、marketplace、临时执行上下文、credential、原始异常栈不得顺带暴露。

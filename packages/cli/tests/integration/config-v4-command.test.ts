@@ -339,6 +339,16 @@ describe('public config command', () => {
     // The dependent deployment also needs refresh once the saved consumer value becomes valid.
     await writePluginConfigStore({ sourceId: 'team', sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
       pluginName: 'consumer', scope: 'user', cwd, env, values: { selected: 'remote' } });
+    const store = resolvePluginConfigStorePath({ sourceId: 'team', pluginName: 'demo', scope: 'user', cwd, env });
+    await writePluginConfigStore({ sourceId: 'team', sourceIdentity: source.sourceIdentity, logicalIdentity: source.logicalIdentity,
+      pluginName: 'demo', scope: 'user', cwd, env, values: { registry: [{ key: 'local' }] } });
+    const saved = await fs.readFile(store);
+    const reset = await run(['plugin', 'config', 'reset', selector, '--apply']);
+    expect(reset, JSON.stringify(reset)).toMatchObject({ exitCode: 3, payload: {
+      status: 'blocked', data: { configWrite: 'notStarted' },
+      nextActions: [{ kind: 'manual' }],
+    } });
+    await expect(fs.readFile(store)).resolves.toEqual(saved);
     const applied = await run(['plugin', 'config', 'set', selector, 'registry', '--value-json', '[{"key":"remote"}]', '--apply', '--yes']);
     expect(applied, JSON.stringify(applied)).toMatchObject({
       exitCode: 4, payload: {
@@ -354,7 +364,6 @@ describe('public config command', () => {
         nextActions: expect.arrayContaining([expect.objectContaining({ kind: 'command', argv: ['aw', 'command', 'package', 'sync', selector] })]),
       },
     });
-    const store = resolvePluginConfigStorePath({ sourceId: 'team', pluginName: 'demo', scope: 'user', cwd, env });
     expect((await fs.readJson(store)).common.registry).toEqual([{ key: 'remote' }]);
     expect(await fs.pathExists(marker)).toBe(false);
     expect(await readManagedCommandPackageView(packageId, env)).toEqual(before);

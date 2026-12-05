@@ -1,11 +1,10 @@
-import stringWidth from 'string-width';
 import type { AwSelfCheckResult, AwSelfDescribeResult } from '../../../commands/aw-capabilities.js';
 import type { CommandManagementResult } from '../../../commands/managed-commands.js';
 import type { ManagedCommandPackageView } from '../../../utils/managed-command-store.js';
-import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../../managed-command-review-text.js';
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges, MANAGED_COMMAND_RECOVERY_HINT } from '../../managed-command-review-text.js';
 import { describeNativeToolClosure } from '../../../utils/native-tool-review.js';
-import { renderShellCommand } from '../../equivalent-command.js';
-import type { CellValue, DocumentSection, KeyValue, ViewProjector } from '../document.js';
+import { renderHelpText, type HelpData } from '../help-text.js';
+import type { CellValue, DocumentSection, KeyValue, ListItem, ViewProjector } from '../document.js';
 import type { RenderOptions } from '../style.js';
 import { nativeToolSections } from '../shared.js';
 
@@ -18,9 +17,9 @@ type ManagementData = Pick<CommandManagementResult, 'changes' | 'packageReview' 
 };
 
 function availability(value: string): CellValue {
-  return value === 'ready' ? { text: '✓ ready', tone: 'success' }
-    : value === 'unavailable' ? { text: '× unavailable', tone: 'error' }
-      : { text: '· ' + value, tone: 'muted' };
+  return value === 'ready' ? { text: '✓ Ready', tone: 'success' }
+    : value === 'unavailable' ? { text: '× Unavailable', tone: 'error' }
+      : { text: '· ' + (value ? value.charAt(0).toUpperCase() + value.slice(1) : value), tone: 'muted' };
 }
 
 function packageList(title: string, packages: PublicPackageSummary[], options: RenderOptions): DocumentSection {
@@ -102,23 +101,43 @@ export const commandsView: ViewProjector = (result, options) => {
     ].map((line) => ({ marker: '•', text: line })),
   }] });
   sections.push(...nativeToolSections(data.nativeToolChanges ?? []));
+  const normalizedCommand = (text: string): string => text.trim().replace(/\s+/gu, ' ').replace(/ --yes$/u, '');
+  const nextCommands = new Set(result.nextActions.flatMap((action) => action.kind === 'command'
+    ? [normalizedCommand(action.argv.join(' '))] : []));
+  const errors = result.diagnostics.filter(({ severity }) => severity === 'error');
+  const confirmationOnly = result.status === 'blocked' && errors.length > 0 && errors.every(({ code }) => code === 'confirmationRequired');
   const recoveryActions = [...new Set([...data.recoveryActions ?? [], ...packages.flatMap((entry) => entry.recoveryActions),
-    ...orphaned.flatMap((entry) => entry.recoveryActions)])];
+    ...orphaned.flatMap((entry) => entry.recoveryActions)])].filter((text) =>
+    !nextCommands.has(normalizedCommand(text)) && !(confirmationOnly && text === MANAGED_COMMAND_RECOVERY_HINT));
   if (recoveryActions.length) sections.push({ title: 'Recovery', blocks: [{
     kind: 'list', items: recoveryActions.map((text) => ({ marker: '•', text })),
   }] });
   return { sections };
 };
 
-function capabilityGrid(capabilities: string[], options: RenderOptions): DocumentSection {
-  const cellWidth = Math.max(1, ...capabilities.map((name) => stringWidth(name))) + 2;
-  const count = Math.max(1, Math.floor((options.width + 2) / cellWidth));
-  const lines: string[] = [];
-  for (let start = 0; start < capabilities.length; start += count) {
-    lines.push(capabilities.slice(start, start + count).map((name, i, row) =>
-      name + (i < row.length - 1 ? ' '.repeat(cellWidth - stringWidth(name)) : '')).join(''));
+function capabilityPrefix(capability: string): string {
+  const awMatch = /^aw\.([a-z0-9]+)/iu.exec(capability);
+  if (awMatch) return `aw.${awMatch[1]!.toLowerCase()}`;
+  const otherMatch = /^([a-z0-9]+)/iu.exec(capability);
+  return otherMatch ? otherMatch[1]!.toLowerCase() : 'other';
+}
+
+function capabilityGroups(capabilities: string[]): DocumentSection {
+  const groups = new Map<string, string[]>();
+  for (const capability of [...capabilities].sort((a, b) => a.localeCompare(b))) {
+    const prefix = capabilityPrefix(capability);
+    const list = groups.get(prefix) ?? [];
+    list.push(capability);
+    groups.set(prefix, list);
   }
-  return { title: 'Capabilities (' + capabilities.length + ')', blocks: [{ kind: 'raw', lines }] };
+  const items: ListItem[] = [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([prefix, entries]) => ({
+      marker: '•',
+      text: `${prefix} (${entries.length})`,
+      sublines: entries,
+    }));
+  return { title: `Capabilities (${capabilities.length})`, blocks: [{ kind: 'list', items }] };
 }
 
 type SelfData = Partial<Pick<AwSelfDescribeResult, 'awVersion' | 'coreVersion' | 'capabilities'>
@@ -132,7 +151,7 @@ export const selfView: ViewProjector = (result, options) => {
   if (data.coreVersion) summary.push({ label: 'Core version', value: data.coreVersion });
   if (options.verbose && data.capabilitySetDigest) summary.push({ label: 'Capability set digest', value: data.capabilitySetDigest });
   if (result.command === 'self.describe') {
-    if (data.capabilities?.length) sections.push(capabilityGrid(data.capabilities, options));
+    if (data.capabilities?.length) sections.push(capabilityGroups(data.capabilities));
   } else {
     if (data.plugin) summary.push({ label: 'Plugin', value: data.plugin.name + ' · ' + data.plugin.version });
     if (data.source) summary.push({ label: 'Requirements source', value: data.source.kind + ' · ' + data.source.path });
@@ -163,42 +182,19 @@ export const selfView: ViewProjector = (result, options) => {
   return { summary, sections };
 };
 
-interface HelpData {
-  command: string;
-  description: string;
-  arguments: Array<{ name: string; required: boolean; variadic: boolean; description: string }>;
-  options: Array<{ flags: string; description: string; required: boolean; choices: string[] | null }>;
-  commands: Array<{ command: string; description: string }>;
-  rules: string[];
-  effects: string[];
-  examples: string[][];
-}
-
 export const helpView: ViewProjector = (result) => {
   const data = result.data as Partial<HelpData>;
-  const summary: KeyValue[] = [];
-  const sections: DocumentSection[] = [];
-  if (data.command) summary.push({ label: 'Command', value: data.command.replaceAll('.', ' ') });
-  if (data.description) summary.push({ label: 'Description', value: data.description });
-  if (data.arguments?.length) sections.push({ title: 'Arguments', blocks: [{
-    kind: 'table', columns: [{ key: 'argument' }, { key: 'description', flexWrap: true }],
-    rows: data.arguments.map((arg) => ({ argument: (arg.required ? '<' : '[') + arg.name + (arg.variadic ? '...' : '') + (arg.required ? '>' : ']'), description: arg.description })),
-  }] });
-  if (data.options?.length) sections.push({ title: 'Options', blocks: [{
-    kind: 'table', columns: [{ key: 'option' }, { key: 'description', flexWrap: true }],
-    rows: data.options.map((option) => ({ option: option.flags, description: [option.description, option.required ? 'Required.' : '', option.choices?.length ? 'Choices: ' + option.choices.join(', ') : ''].filter(Boolean).join(' ') })),
-  }] });
-  if (data.commands?.length) sections.push({ title: 'Commands', blocks: [{
-    kind: 'table', columns: [{ key: 'command' }, { key: 'description', flexWrap: true }],
-    rows: data.commands.map((entry) => ({ command: entry.command.replaceAll('.', ' '), description: entry.description })),
-  }] });
-  for (const [title, entries] of [['Rules', data.rules], ['Effects', data.effects]] as const) {
-    if (entries?.length) sections.push({ title, blocks: [{ kind: 'list', items: entries.map((text) => ({ marker: '•', text })) }] });
+  if (typeof data.usage !== 'string' || typeof data.command !== 'string' || typeof data.description !== 'string'
+    || !data.resultSchema || !data.resultSchema.exitCodes
+    || ![data.arguments, data.options, data.commands, data.rules, data.effects, data.examples].every(Array.isArray)) {
+    return { sections: [] };
   }
-  if (data.examples?.length) sections.push({ title: 'Examples', blocks: [{
-    kind: 'list', items: data.examples.map((argv) => ({ marker: '$', text: renderShellCommand(argv, 'posix') })),
-  }] });
-  return { summary, sections };
+  // raw blocks pass through plainText(), which escapes ANSI sequences, so keep renderHelpText uncolored here.
+  return {
+    sections: renderHelpText(data as HelpData, { color: false }).trimEnd().split('\n\n').map((section) => ({
+      blocks: [{ kind: 'raw', lines: section.split('\n') }],
+    })),
+  };
 };
 
 export const versionView: ViewProjector = (result) => {

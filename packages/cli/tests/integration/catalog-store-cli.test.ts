@@ -87,9 +87,17 @@ describe('Catalog cache CLI', () => {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
     });
     expect(human.exitCode).toBe(0);
-    expect(human.stdout).toContain(fixture.storeKey);
-    expect(human.stdout).toContain('reclaimable');
+    const shortKey = fixture.storeKey.replace(/^([0-9a-f]{8})[0-9a-f]+\/([0-9a-f]{8})[0-9a-f]+$/u, '$1…/$2…');
+    expect(human.stdout).toContain(shortKey);
+    expect(human.stdout).not.toContain(fixture.storeKey);
+    expect(human.stdout).toContain('Reclaimable');
     expect(human.stdout).not.toContain(fixture.env.AW_HOME!);
+
+    const humanVerbose = await runCliEntry(['cache', 'status', '--verbose'], {
+      cwd: fixture.cwd, env: fixture.env, interactive: false,
+    });
+    expect(humanVerbose.exitCode).toBe(0);
+    expect(humanVerbose.stdout).toContain(fixture.storeKey);
 
     const dryRun = await runCliEntry(['cache', 'prune', '--json'], {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
@@ -100,6 +108,7 @@ describe('Catalog cache CLI', () => {
       schemaVersion: 2,
       status: 'success',
       command: 'cache.prune',
+      nextActions: [{ kind: 'command', argv: ['aw', 'cache', 'prune', '--json'], requiresConfirmation: true }],
       data: {
         dryRun: true,
         deleted: []
@@ -109,6 +118,12 @@ describe('Catalog cache CLI', () => {
       storeKey: fixture.storeKey, reason: 'inactiveOlderThan30Days',
     });
     await expect(fs.pathExists(fixture.entryDir)).resolves.toBe(true);
+
+    const explicitPreview = await runCliEntry(['cache', 'prune', '--dry-run', '--json'], {
+      cwd: fixture.cwd, env: fixture.env, interactive: false,
+    });
+    expect(explicitPreview.exitCode).toBe(0);
+    expect(explicitPreview.parseJsonStdout().nextActions).toEqual(dryRunPayload.nextActions);
 
     const invalid = await runCliEntry(['cache', 'prune', '--dry-run', '--yes', '--json'], {
       cwd: fixture.cwd, env: fixture.env, interactive: false,

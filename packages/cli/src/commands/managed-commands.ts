@@ -1,7 +1,7 @@
 import { assertCommandPackageMaintenance, assertNoHostOutputs } from '../lifecycle/command-plugins.js';
 import { installedPackage } from './lifecycle-command-package.js';
-import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
-import type { Confirmation } from '../output/public-result.js';
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges, MANAGED_COMMAND_RECOVERY_HINT } from '../output/managed-command-review-text.js';
+import { projectManagedCommandRecovery, type CommandResult, type Confirmation, type NextAction } from '../output/public-result.js';
 import { reportCliPhase } from '../output/model.js';
 
 import { canonicalizeIdentityValue, getCommandPackageId } from '@lesliechan721/aw-plugin-core/manifest';
@@ -44,6 +44,7 @@ export interface CommandManagementResult {
   changes: Array<{ kind: 'package'; id: string; action: 'created' | 'updated' | 'removed' | 'retained' }>;
   errors: ManagedCommandDiagnostic[];
   recoveryActions: string[];
+  nextActions?: NextAction[];
   nativeToolChanges?: NativeToolChange[];
   packageReview?: ManagedCommandRouteReview & {
     runtimeConfigChanges?: Awaited<ReturnType<typeof prepareManagedCommandPackage>>['runtimeConfigChanges'];
@@ -155,7 +156,14 @@ async function syncPackage(options: {
   const lookup = { selector, cliVersion, env: context.env, signal: context.signal };
   await withResolvedCatalogPlugin({ ...lookup, consume: async ({ plugin }) => {
     if (!plugin.manifest.command) {
-      receipt.recoveryActions.push(`aw command package remove ${selector} --yes`, `aw plugin sync ${selector}`);
+      const actions = [
+        { kind: 'command', argv: ['aw', 'command', 'package', 'remove', selector], requiresConfirmation: true,
+          reason: 'Review removal of the retained package. Removal affects all projects using it.' },
+        { kind: 'command', argv: ['aw', 'plugin', 'sync', selector], requiresConfirmation: true,
+          reason: 'If this plugin is declared, synchronize its outputs with the current Active Catalog.' },
+      ] satisfies NextAction[];
+      receipt.nextActions = actions;
+      receipt.recoveryActions.push(...actions.map((action) => action.argv.join(' ')));
       throw new ManagedCommandError('commandPackageDeclarationMissing', 'The Active Catalog plugin has no command declaration. Remove its package explicitly or synchronize the plugin.');
     }
     await guard(plugin);
@@ -268,13 +276,7 @@ function parseRunArguments(args: string[]): Pick<Parameters<typeof runManagedCom
   };
 }
 
-export async function runManagedCommandCli(args: string[], context: CliExecutionContext, host: { cliEntry: string; cliVersion: string; onResult?: (receipt: CommandManagementResult) => void }): Promise<number> {
-  if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
-    // Target arguments belong to the child, including --help.
-    const delimiter = args[0] === 'run' ? args.indexOf('--') : -1;
-    const helpBeforeDelimiter = delimiter < 0 || args.slice(0, delimiter).some((arg) => arg === '--help' || arg === '-h');
-    if (helpBeforeDelimiter) { context.io.stdout(HELP); return 0; }
-  }
+export async function runManagedCommandCli(args: string[], context: CliExecutionContext, host: { cliEntry: string; cliVersion: string; onResult?: (receipt: CommandManagementResult | CommandResult) => void }): Promise<number> {
   if (args[0] === 'run') {
     try {
       return await runManagedCommand({ ...parseRunArguments(args.slice(1)), cwd: context.cwd, env: context.env, cliEntry: host.cliEntry });
@@ -283,6 +285,10 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
       context.io.stderr(`aw: ${diagnostic.code}: ${diagnostic.message}\n`);
       return error instanceof ManagedCommandError && error.argumentError ? 2 : 1;
     }
+  }
+  if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
+    context.io.stdout(HELP);
+    return 0;
   }
   const action = args[0] === 'package' ? `package.${args[1] ?? ''}` : args[0] ?? '';
   const known = ['list', 'show', 'package.sync', 'package.remove'];
@@ -315,13 +321,13 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
     const safeError = error instanceof ManagedCommandError ? error : sanitizeCatalogSourceError(error, context.env, [context.cwd]);
     receipt.errors.push(error instanceof ManagedCommandError ? managedCommandDiagnostic(error) : { code: safeError.code, message: safeError.message });
     if (!(error instanceof ManagedCommandError && error.argumentError) && receipt.recoveryActions.length === 0) {
-      receipt.recoveryActions.push('Use command list to inspect package IDs, then use package sync or exact package remove.');
+      receipt.recoveryActions.push(MANAGED_COMMAND_RECOVERY_HINT);
     }
     receipt.overallState = receipt.changes.length ? 'partial' : 'failed';
     exitCode = error instanceof ManagedCommandError && error.argumentError ? 2 : 1;
   }
   finish(receipt);
-  if (host.onResult) host.onResult(receipt);
+  if (host.onResult) host.onResult(receipt.nextActions ? await projectManagedCommandRecovery(receipt, receipt.nextActions, exitCode) : receipt);
   else context.io.stdout(args.includes('--json') ? `${JSON.stringify(receipt)}\n` : render(receipt));
   return exitCode || (receipt.ok ? 0 : 1);
 }

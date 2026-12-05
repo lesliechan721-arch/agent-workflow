@@ -139,9 +139,9 @@ function wrapLine(value: string, width: number): string[] {
   return lines;
 }
 
-export function wrapText(value: string, width: number, verbose: boolean): string[] {
+export function wrapText(value: string, width: number, verbose: boolean, truncate = false): string[] {
   const lines = value.split('\n').flatMap((line) => wrapLine(line, Math.max(1, width)));
-  if (verbose || lines.length <= 2) return lines;
+  if (verbose || !truncate || lines.length <= 2) return lines;
   return [lines[0]!, truncateWidth(lines[1]! + '…', width)];
 }
 
@@ -150,6 +150,7 @@ export interface TableColumn {
   label?: string;
   align?: 'left' | 'right';
   flexWrap?: boolean;
+  truncate?: boolean;
 }
 
 function renderLine(cell: CellValue, line: string, color: boolean): string {
@@ -165,7 +166,7 @@ export function renderTable(
 ): string[] {
   if (!rows.length) return emptyText ? [plainText(emptyText)] : [];
   const header = (col: TableColumn): string => (col.label ?? col.key).toUpperCase();
-  const flex = columns.find((col) => col.flexWrap);
+  const flex = options.tty ? columns.find((col) => col.flexWrap) : undefined;
   const widths = columns.map((col) => Math.max(stringWidth(header(col)), ...rows.flatMap((row) =>
     cellText(row[col.key] ?? '').split('\n').map((line) => stringWidth(line)))));
   const flexIndex = flex ? columns.indexOf(flex) : -1;
@@ -183,7 +184,9 @@ export function renderTable(
   const body = rows.flatMap((row) => {
     const cells = shown.map(({ col, width }) => ({
       cell: row[col.key] ?? '', col, width,
-      lines: col.flexWrap ? wrapText(cellText(row[col.key] ?? ''), width, options.verbose) : cellText(row[col.key] ?? '').split('\n'),
+      lines: options.tty && col.flexWrap
+        ? wrapText(cellText(row[col.key] ?? ''), width, options.verbose, Boolean(col.truncate))
+        : cellText(row[col.key] ?? '').split('\n'),
     }));
     const result = Array.from({ length: Math.max(1, ...cells.map(({ lines }) => lines.length)) }, (_, index) =>
       cells.map(({ cell, col, width, lines }) => {
@@ -192,7 +195,7 @@ export function renderTable(
       }).join('  ').trimEnd());
     if (stacked && flex) {
       const cell = row[flex.key] ?? '';
-      if (cellText(cell)) result.push(...wrapText(cellText(cell), options.width - 2, options.verbose)
+      if (cellText(cell)) result.push(...wrapText(cellText(cell), options.width - 2, options.verbose, Boolean(flex.truncate))
         .map((line) => '  ' + renderLine(cell, line, options.color)));
     }
     return result;

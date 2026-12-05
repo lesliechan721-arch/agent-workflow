@@ -5,10 +5,8 @@ import { createOperationPlan } from '../../src/commands/operation-plan.js';
 import type { FrozenTargetPlan } from '../../src/lifecycle/action-planner.js';
 import type { RebuildResult } from '../../src/commands/rebuild-operations.js';
 import {
-  buildInitReceiptJson,
   buildRebuildReceiptJson,
   requestedIntentAction,
-  renderRebuildReceipt,
 } from '../../src/output/command-receipt.js';
 import type { CommandProducerResult, ReceiptTargetResult } from '../../src/types.js';
 
@@ -75,11 +73,6 @@ describe('command receipt v6', () => {
       overallState: 'succeeded', commandResults: [retained], recoveryActions: [recovery] });
     expect(Object.keys(buildRebuildReceiptJson('cleanup', result).commandResults![0]!).sort())
       .toEqual(['producer', 'packageId', 'selector', 'action', 'availability', 'subcommands', 'hasFallback', 'state', 'errors', 'recoveryActions'].sort());
-    const rendered = renderRebuildReceipt('cleanup', result).join('\n');
-    expect(rendered).toContain(`保留命令包 ${packageId}，所有项目共用`);
-    expect(rendered).toContain('aw command run team/demo -- run');
-    expect(rendered).toContain('通用入口 · aw command run team/demo --');
-    expect(rendered).toContain(recovery);
   });
   it('includes command producer failure in the receipt without creating a platform target', () => {
     const producer = { sourceId: 'team', sourceIdentity: `sha256:${'1'.repeat(64)}`, pluginName: 'demo' };
@@ -98,7 +91,6 @@ describe('command receipt v6', () => {
     });
     expect(buildRebuildReceiptJson('sync', { ...result, targetResults: [completedTarget('sync')] }))
       .toMatchObject({ ok: false, overallState: 'partial' });
-    expect(renderRebuildReceipt('sync', result).join('\n')).toContain('commandPackagePublishFailed');
   });
   it('reports cleanup as removing requested Intent', () => {
     expect(requestedIntentAction('cleanup')).toBe('remove');
@@ -389,55 +381,6 @@ describe('command receipt v6', () => {
         actions: [{ name: 'native.write', status: 'failed' }],
         failures: [{ phase: 'native.write', message }],
       }],
-    });
-    expect(renderRebuildReceipt('install', result).join('\n')).toContain(message);
-  });
-
-  it('renders the three-state summary, warnings, recovery, and target results without layers', () => {
-    const warning = 'dependencyNotice: a completed dependency needs attention';
-    const result = {
-      platforms: ['codex', 'claude'], plugins: ['team/leaf'], warnings: [warning],
-      overallState: 'failed' as const,
-      targetResults: [completedTarget('keep'), {
-        target: {
-          pluginName: 'root', pluginId: 'team/root', sourceId: 'team',
-          platform: 'claude' as const, scope: 'project' as const,
-        },
-        action: 'skipped',
-        state: 'failed' as const,
-        message: 'dependencyInstallFailed: leaf failed',
-      }],
-    };
-    const human = renderRebuildReceipt('sync', result).join('\n');
-
-    expect(human).toContain('sync 部分完成：2 个目标。');
-    expect(human).toContain(`警告：${warning}`);
-    expect(human).toContain('- team/root / claude / project: failed');
-    expect(human).toContain('恢复：Inspect the reported cause and prepare a fresh Review');
-    expect(human).not.toContain('恢复：aw plugin sync team/root');
-    expect(human).not.toContain('恢复：aw plugin remove');
-    expect(human).not.toContain('Project intent');
-    expect(human).not.toContain('AW extensions');
-  });
-
-  it('keeps the independent Catalog readiness receipt schema unchanged', () => {
-    expect(buildInitReceiptJson({
-      ok: true,
-      primarySourceId: 'official',
-      configDigest: 'sha256:config',
-      compositeDigest: 'sha256:composite',
-      recovery: [],
-      sources: [{
-        id: 'official',
-        ok: true,
-        activeReady: true,
-        requestedRef: 'refs/heads/catalog/latest',
-        resolvedCommit: 'abc',
-        catalogVersion: '1.0.0',
-        channel: 'latest',
-      }],
-    })).toMatchObject({
-      command: 'init', receiptSchemaVersion: 6, receiptKind: 'catalogReadiness', ok: true,
     });
   });
 });

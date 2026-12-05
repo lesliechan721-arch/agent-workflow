@@ -234,16 +234,16 @@ function age(ageMs: number | null | undefined): string {
 }
 
 function shortStoreKey(key: string, options: RenderOptions): string {
-  if (!options.tty || options.verbose) return key;
+  if (options.verbose) return key;
   return key.replace(/^([a-f0-9]{8})[a-f0-9]{56}\/([a-f0-9]{8})[a-f0-9]{56}$/u, '$1…/$2…');
 }
 
 function cacheStatus(entry: CatalogStoreInspectionEntry): CellValue {
   switch (entry.status) {
-    case 'active': return { text: '✓ active', tone: 'success' };
-    case 'retained': return { text: '· retained', tone: 'muted' };
-    case 'reclaimable': return { text: '• reclaimable', tone: 'warning' };
-    case 'error': return { text: '× error', tone: 'error' };
+    case 'active': return { text: '✓ Active', tone: 'success' };
+    case 'retained': return { text: '· Retained', tone: 'muted' };
+    case 'reclaimable': return { text: '• Reclaimable', tone: 'warning' };
+    case 'error': return { text: '× Error', tone: 'error' };
   }
 }
 
@@ -281,8 +281,8 @@ export const cacheView: ViewProjector = (result, options) => {
       rows: entries.map((entry) => {
         const deletion = deleted.get(entry.storeKey);
         const afterReason = retained.get(entry.storeKey)?.reason;
-        const status: CellValue = deletion ? { text: '✓ deleted', tone: 'success' }
-          : !preview && entry.status === 'reclaimable' && retained.has(entry.storeKey) ? { text: '· retained', tone: 'muted' } : cacheStatus(entry);
+        const status: CellValue = deletion ? { text: '✓ Deleted', tone: 'success' }
+          : !preview && entry.status === 'reclaimable' && retained.has(entry.storeKey) ? { text: '· Retained', tone: 'muted' } : cacheStatus(entry);
         return {
           entry: shortStoreKey(entry.storeKey, options), status,
           ref: entry.generationReference ?? '-', age: age(entry.ageMs),

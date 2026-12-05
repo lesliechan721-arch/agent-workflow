@@ -327,6 +327,8 @@ describe('Catalog Workspace development source', () => {
     expect(blocked.receipt).toMatchObject({
       schemaVersion: 2,
       status: 'partial',
+      nextActions: [{ kind: 'command', argv: ['aw', 'dev', 'source', 'activate', '--json'],
+        requiresConfirmation: true, reason: expect.stringContaining('same directory') }],
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
       data: { snapshot: { action: 'built' }, source: { action: 'reused' }, active: { ready: false },
         confirmation: { required: true, provided: false, effects: [expect.objectContaining({
@@ -596,6 +598,8 @@ describe('Catalog Workspace development source', () => {
     expect(blocked.receipt).toMatchObject({
       schemaVersion: 2,
       diagnostics: [{ code: 'confirmationRequired' }],
+      nextActions: [{ kind: 'command', argv: ['aw', 'dev', 'source', 'deactivate', '--source-id', sourceId, '--json'],
+        requiresConfirmation: true }],
       data: {
         source: { id: sourceId, action: 'retained' },
         impact: { inventorySchemaVersion: 2, inventoryComplete: true },
