@@ -11,10 +11,10 @@ import { controller, deferred, agentSettings } from '../helpers/tui-console-app-
 import { input, escape, nextTurn, focusAction, acceptanceTraceStep, writeAcceptanceTrace } from '../helpers/tui-console-app-input.js';
 
 afterEach(cleanup);
-const agentNames = ['Codex', 'Claude Code', 'Antigravity', 'Cursor', 'OpenCode', 'Pi', 'GitHub Copilot CLI', 'Grok Build', 'Generic'];
+const agentNames = ['Codex', 'Claude Code', 'Antigravity', 'OpenCode', 'Pi', 'GitHub Copilot CLI', 'Grok Build', 'Generic'];
 const empty = (): AgentSettings => ({ preferences: createEmptyPreferences(), revision: 'absent',
   availability: agentSettings().availability,
-  context: 'user', plugins: [{ pluginId: 'local/demo', scopes: ['user'], supportedTargets: ['codex', 'cursor'] }] });
+  context: 'user', plugins: [{ pluginId: 'local/demo', scopes: ['user'], supportedTargets: ['codex', 'opencode'] }] });
 const observed = (states: Partial<Record<string, Availability>>, targets: AgentSettings['preferences']['targets'] = []): AgentSettings => ({ ...empty(),
   preferences: { ...createEmptyPreferences(), targets },
   availability: targetAvailabilityViews(PLATFORM_TARGETS.map((platform) => ({ platform,
@@ -45,14 +45,14 @@ describe('Agent management interaction', () => {
 
   // Test Value Gate: reordered probe results cannot change the selected draft or move keyboard focus to another client.
   it('keeps the draft and focused target when refresh reorders availability', async () => {
-    const initial = observed({ codex: 'available', cursor: 'available' });
+    const initial = observed({ codex: 'available', opencode: 'available' });
     const refreshed = observed({ codex: 'available' });
     const inspect = vi.fn(async () => preview);
     const value = controller({ previewAgentSettings: inspect, readAgentSettings: vi.fn(async () => refreshed) });
     const instance = render(<AgentManagement controller={value} settings={initial} columns={80} rows={24} {...callbacks()} />);
     await nextTurn(5); await input(instance, '\u001b[B', 'r'); await nextTurn(5);
-    expect(instance.lastFrame()).toContain('› ◆ Cursor');
-    expect(inspect.mock.calls.at(-1)?.[0].targets).toEqual(['codex', 'cursor']);
+    expect(instance.lastFrame()).toContain('› ◆ OpenCode');
+    expect(inspect.mock.calls.at(-1)?.[0].targets).toEqual(['codex', 'opencode']);
     await input(instance, ' '); await nextTurn(3);
     expect(inspect.mock.calls.at(-1)?.[0].targets).toEqual(['codex']); value.dispose();
   });
@@ -103,8 +103,8 @@ describe('Agent management interaction', () => {
 
   it('explains affected plugins and exposes conflict paths separately', async () => {
     const value = controller({ previewAgentSettings: vi.fn(async () => ({ ...preview,
-      conflicts: [{ targets: ['cursor', 'generic'] as const,
-        message: 'Cursor 与 Generic 使用冲突的 Skill 目录。', plugins: ['local/demo'],
+      conflicts: [{ targets: ['opencode', 'generic'] as const,
+        message: 'OpenCode 与 Generic 使用冲突的 Skill 目录。', plugins: ['local/demo'],
         technical: ['/test/home/.agents/skills', 'local/demo',
           ...Array.from({ length: 8 }, (_, index) => `目录依据 ${index + 3}`)] }],
     })) });

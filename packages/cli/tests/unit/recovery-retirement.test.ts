@@ -32,7 +32,7 @@ import { intentOnlyOfflineCleanupEvidence } from '../../src/commands/offline-cle
 import { nativeToolFixture } from '../helpers/native-tools.js';
 import { readManagedCommandPackageView, syncManagedCommandPackage } from '../../src/utils/managed-command-store.js';
 
-function removedEvidence(platforms: Array<'codex' | 'claude' | 'opencode' | 'cursor' | 'antigravity' | 'grok'> = []) {
+function removedEvidence(platforms: Array<'codex' | 'claude' | 'opencode' | 'antigravity' | 'grok'> = []) {
   return { pluginId: 'local/demo', pluginName: 'demo', sourceId: 'local',
     sourceIdentity: 'sha256:source', logicalIdentity: 'sha256:logical', snapshotDigest: 'sha256:snapshot',
     confirmedCatalogRetirement: true, nativePlatforms: platforms, marketplaceNames: {},
@@ -295,7 +295,7 @@ describe('retire strong state and residue', () => {
 
   // Test Value Gate: a removed directory package has no native activation row;
   // its unknown activation must not create a false residual or retry target.
-  it.each(['opencode', 'cursor', 'antigravity', 'grok'] as const)('completes %s directory retirement without inventing disabled activation', async (platform) => {
+  it.each(['opencode', 'antigravity', 'grok'] as const)('completes %s directory retirement without inventing disabled activation', async (platform) => {
     const options = location();
     await addRoot(options, 'local/demo', 'sha256:logical');
     backend.inspect.mockImplementation(async () => removedEvidence([platform]));

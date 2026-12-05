@@ -87,11 +87,11 @@ describe('ownership marker and header', () => {
   it('binds native projection to the exact source and keeps cleanup after projection metadata damage', async () => {
     const root = await makeTempRoot();
     const packageRoot = path.join(root, 'review');
-    const identity: OwnerIdentity = { ...userIdentity(), platform: 'cursor',
+    const identity: OwnerIdentity = { ...userIdentity(), platform: 'opencode',
       sourceIdentity: `sha256:${'a'.repeat(64)}`, physicalKey: `sha256:${'b'.repeat(64)}` };
     await fs.outputFile(path.join(packageRoot, 'skills', 'review', 'SKILL.md'), '# Review');
     await writeSkillOwnerMarker({ skillRoot: packageRoot, allowedRoot: root, identity,
-      nativeProjection: { physicalIdentity: { sourceIdentity: identity.sourceIdentity!, pluginId: identity.pluginId!, platform: identity.platform, route: 'cursor-workspace-hook', namespaceRoot: root, resourceKey: 'aw-team-review' }, components: [{ id: 'skill:review', nativeName: 'review', relativeOutputs: ['skills/review/SKILL.md'] }],
+      nativeProjection: { physicalIdentity: { sourceIdentity: identity.sourceIdentity!, pluginId: identity.pluginId!, platform: identity.platform, route: 'opencode-directory', namespaceRoot: root, resourceKey: 'aw-team-review' }, components: [{ id: 'skill:review', nativeName: 'review', relativeOutputs: ['skills/review/SKILL.md'] }],
         inputDigest: `sha256:${'c'.repeat(64)}`, contentDigest: `sha256:${'d'.repeat(64)}` } });
     expect((await readSkillOwnerMarker({ skillRoot: packageRoot, allowedRoot: root, expectedIdentity: identity }))?.nativeProjection?.components[0]?.id).toBe('skill:review');
     await expect(readSkillOwnerMarker({ skillRoot: packageRoot, allowedRoot: root,

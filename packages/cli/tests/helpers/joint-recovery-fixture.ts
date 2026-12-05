@@ -15,7 +15,7 @@ import { useEmptyGitRepositoryFixture } from './git-repository-fixture.js';
 
 const createEmptyGitRepository = useEmptyGitRepositoryFixture();
 
-export async function fixture(collide = false, platforms: Array<'generic' | 'opencode' | 'cursor' | 'claude'> = ['generic'],
+export async function fixture(collide = false, platforms: Array<'generic' | 'opencode' | 'antigravity' | 'claude'> = ['generic'],
   graph: Record<string, string[]> = { a: ['d'], b: ['d'], d: [] },
   configureManifest?: (name: string, manifest: Parameters<NonNullable<Parameters<typeof createDependencyCatalogSnapshotFixture>[1][number]['configureManifest']>>[0]) => void) {
   const names = Object.keys(graph).sort();
@@ -45,10 +45,11 @@ export async function fixture(collide = false, platforms: Array<'generic' | 'ope
   await setTargets({ ...options, scope: 'user' }, ['generic']);
   const nativePaths: Record<string, string> = {};
   for (const scope of ['user', 'project'] as const) for (const platform of platforms.filter((platform) => platform !== 'generic')) for (const name of names) {
-    const layout = await getNativeTestLayout({ platform, pluginId: `team/${name}`, scope, cwd, env: isolation.env });
+    const layout = await getNativeTestLayout({ platform, app: platform === 'antigravity',
+      pluginId: `team/${name}`, scope, cwd, env: isolation.env });
     nativePaths[`${platform}/${scope}/${name}`] = path.join(layout.packageRoot, 'skills', skill(name));
   }
-  const nativeSkill = (platform: 'opencode' | 'cursor', scope: 'user' | 'project', name: string) => nativePaths[`${platform}/${scope}/${name}`]!;
+  const nativeSkill = (platform: 'opencode' | 'antigravity', scope: 'user' | 'project', name: string) => nativePaths[`${platform}/${scope}/${name}`]!;
   return { options, cwd, source, nativeSkill, userRoot: path.join(isolation.env.HOME!, '.agents', 'skills'), projectRoot: path.join(cwd, '.agents', 'skills') };
 }
 

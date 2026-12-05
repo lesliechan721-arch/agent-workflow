@@ -33,7 +33,7 @@ function recommendations(response) {
 }
 
 test('native directory probes are limited to supported host profiles', async () => {
-  for (const profile of ['common', 'generic', 'cursor']) {
+  for (const profile of ['common', 'generic']) {
     assert.equal((await suggest({ ...request, profile, platform: profile }, { probe: assert.fail })).status, 'no-probe');
   }
   for (const [platform, adapter] of [['codex', 'codex'], ['claude', 'claude-code'], ['antigravity', 'antigravity'],
@@ -68,22 +68,24 @@ test('native model suggestions keep valid overlay rows but do not let incomplete
   assert.deepEqual(result.diagnostics.map(({ code }) => code), ['introspectionDefaultEffortUnsupported', 'introspectionMultipleDefaultModels']);
 });
 
-test('native suggestions on hosts without probes use the static directory for model, set efforts and profile choices', async () => {
-  for (const platform of ['cursor']) {
-    const nativeConfig = { models: [{}, { id: 'manual', efforts: ['low', 'high'], default: true, defaultEffort: 'high' }, { id: 'unknown' }] };
-    const input = { ...request, profile: platform, platform, providerConfigValues: { native: nativeConfig } };
-    const opts = { env: {}, probe: assert.fail };
-    const result = await suggest(input, opts);
-    assert.equal(result.status, 'ok');
-    assert.deepEqual(result.items.map(({ value, source }) => [value, source]), [['manual', 'configured'], ['unknown', 'configured']]);
-    assert.deepEqual(result.diagnostics.map(({ code }) => code), ['nativeIntrospectionUnsupported']);
-    assert.equal(result.items[0].recommended, true);
-    assert.deepEqual((await suggest({ ...input, kind: 'set', provider: 'executor-efforts', dependencyValues: { model: 'manual' } }, opts)).items,
-      [{ value: 'low', source: 'configured', title: 'low' }, { value: 'high', source: 'configured', title: 'high', recommended: true }]);
-    const profiles = await suggest({ ...input, kind: 'object', provider: 'executor-model-profile', targets: objectRequest.targets }, opts);
-    assert.equal(profiles.status, 'ok');
-    assert.deepEqual(recommendations(profiles).standard, ['manual', ['high']]);
-  }
+test('native suggestions fall back to the static model directory when the probe reports no support', async () => {
+  const platform = 'opencode';
+  const nativeConfig = { models: [{}, { id: 'manual', efforts: ['low', 'high'], default: true, defaultEffort: 'high' }, { id: 'unknown' }] };
+  const input = { ...request, profile: platform, platform, providerConfigValues: { native: nativeConfig } };
+  const opts = { env: {}, probe: () => frame([], { status: 'unsupported' }) };
+  const result = await suggest(input, opts);
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.items.map(({ value, source }) => [value, source]), [['manual', 'configured'], ['unknown', 'configured']]);
+  assert.deepEqual(result.diagnostics.map(({ code }) => code), ['introspectionUnsupported']);
+  assert.equal(result.items[0].recommended, true);
+  assert.deepEqual((await suggest({ ...input, kind: 'set', provider: 'executor-efforts', dependencyValues: { model: 'manual' } }, opts)).items,
+    [{ value: 'low', source: 'configured', title: 'low' }, { value: 'high', source: 'configured', title: 'high', recommended: true }]);
+  const profiles = await suggest({ ...input, kind: 'object', provider: 'executor-model-profile', targets: objectRequest.targets }, opts);
+  assert.equal(profiles.status, 'ok');
+  assert.deepEqual(recommendations(profiles), {
+    fast: ['manual', ['low']], standard: ['manual', ['low']],
+    strong: ['manual', ['high']], frontier: ['manual', ['high']],
+  });
   for (const profile of ['common', 'generic']) {
     const result = await suggest({ ...request, profile, platform: 'codex', providerConfigValues: { native: { models: [{ id: 'manual' }] } } }, { env: {}, probe: assert.fail });
     assert.equal(result.status, 'no-probe');

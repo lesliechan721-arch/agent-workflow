@@ -21,7 +21,7 @@ describe('public CLI presentation boundary', () => {
         const id = prefix ? prefix + '.' + child.name() : child.name();
         return child.commands.length ? leaves(child, id) : [id];
       });
-    const actual = leaves(buildProgram()).filter((id) => id !== 'internal.cursor-workspace-open');
+    const actual = leaves(buildProgram());
     expect(actual.sort()).toEqual([...PUBLIC_RESULT_COMMAND_IDS.filter((id) => id !== 'help' && id !== 'version'),
       ...NON_RESULT_BYPASS_COMMAND_IDS].sort());
   });

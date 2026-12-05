@@ -28,7 +28,7 @@ async function fixture(platform: PlatformId, components: PluginComponent[], outp
   const input: ProjectionInput = {
     binding: {
       id: 'binding', platform, plugin: { sourceId: 'source', sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginId: 'source/example', version: '1.2.3' },
-      scope: { kind: 'user' }, route: ({ codex: 'codex-marketplace', claude: 'claude-marketplace', cursor: 'cursor-workspace-hook',
+      scope: { kind: 'user' }, route: ({ codex: 'codex-marketplace', claude: 'claude-marketplace',
         antigravity: 'antigravity-directory', opencode: 'opencode-directory', pi: 'pi-package',
         copilot: 'copilot-marketplace', grok: 'grok-cli', generic: 'generic-skills' } as const)[platform],
       consumers: [{ id: 'consumer', product: platform === 'generic' ? 'generic' : 'cli', version: '1.2.3', availability: platform === 'generic' ? 'notApplicable' : 'available', reasonCodes: [],
@@ -52,7 +52,7 @@ const instruction: PluginComponent = { id: 'instruction:policy', kind: 'instruct
 } };
 
 describe('platform projection', () => {
-  it.each(['codex', 'claude', 'cursor', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'] as const)(
+  it.each(['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'] as const)(
     'delivers the supported %s roles and Hooks in both scopes', (platform) => {
       const hook: PluginComponent = { id: 'notify', kind: 'hook', name: 'notify',
         content: { dialect: 'common', event: 'before_tool', feedback: 'notify', command: 'echo ready' } };
@@ -62,7 +62,7 @@ describe('platform projection', () => {
         const installed = expected.components.map(({ kind }) => kind);
         expect(installed).toContain('skill');
         expect(installed.includes('agent')).toBe(platform !== 'opencode' && platform !== 'generic');
-        expect(installed.includes('hook')).toBe(platform !== 'cursor' && platform !== 'generic');
+        expect(installed.includes('hook')).toBe(platform !== 'generic');
         expect(capabilities.features['hook.common.before_tool']?.status).toBe(installed.includes('hook') ? 'supported' : 'unsupported');
         if (platform === 'pi') expect(capabilities.features['agent.declaration-protocol']).toMatchObject(
           { status: 'supported', values: ['aw.pi.agents.v1'] });
@@ -100,7 +100,7 @@ describe('platform projection', () => {
   // the generic writer exception; they do not establish client qualification.
   it.each([
     ['codex', '.codex-plugin/plugin.json'], ['claude', '.claude-plugin/plugin.json'],
-    ['cursor', '.cursor-plugin/plugin.json'], ['antigravity', '.antigravity-plugin/plugin.json'],
+    ['antigravity', '.antigravity-plugin/plugin.json'],
     ['opencode', 'package.json'], ['pi', 'package.json'],
     ['copilot', 'plugin.json'], ['grok', '.grok-plugin/plugin.json'],
   ] as const)('generates the %s package and preserves complete skill resources', async (platform, manifest) => {
@@ -141,7 +141,7 @@ describe('platform projection', () => {
 
   // The native payload and the projection receipt must use the same host-visible
   // name. Distinct sources and plugins may declare the same public role.
-  it.each(['claude', 'codex', 'pi', 'antigravity', 'cursor', 'copilot', 'grok'] as const)(
+  it.each(['claude', 'codex', 'pi', 'antigravity', 'copilot', 'grok'] as const)(
     'projects %s Agent file, metadata and receipt names consistently', async (platform) => {
       const role = { ...agent, name: 'reviewer' };
       const { input, ctx } = await fixture(platform, [role], platform === 'codex' ? 'supplement' : 'package');
@@ -173,7 +173,7 @@ describe('platform projection', () => {
       expect(observedNames.size).toBe(identities.length);
     });
 
-  it.each(['codex', 'pi', 'antigravity', 'cursor', 'copilot', 'grok'] as const)(
+  it.each(['codex', 'pi', 'antigravity', 'copilot', 'grok'] as const)(
     'checks the full prefixed %s Agent name before staging', async (platform) => {
       const roleName = 'a'.repeat(128 - 'aw-source-example-'.length);
       const { input, ctx } = await fixture(platform, [{ ...agent, name: roleName }], platform === 'codex' ? 'supplement' : 'package');
@@ -344,21 +344,6 @@ describe('platform projection', () => {
       else expect(metadata).not.toHaveProperty('user-invocable');
     },
   );
-
-  it('keeps Cursor workspace loading outside the package and bound to project activation', async () => {
-    const { input, ctx, root } = await fixture('cursor', [skill]);
-    input.binding.scope = { kind: 'project', projectRoot: path.join(root, 'project with spaces') };
-    input.renderUnit.renderScope = input.binding.scope;
-    input.capabilities.scope = 'project';
-    const result = await projectPlatform(ctx, input);
-    const contribution = result.supplements[0]!;
-    expect(contribution.kind).toBe('config-entry');
-    expect(contribution.destination).toBe(path.join(root, 'project with spaces/.cursor/hooks.json'));
-    expect(contribution.mergeKey).toBe('workspaceOpen:aw-source-example');
-    const hook = await fs.readJson(contribution.stagingPath);
-    expect(hook.hooks.workspaceOpen[0].command).toContain('aw internal cursor-workspace-open --scope project --project-root');
-    expect(path.relative(result.bundle!.stagingRoot, contribution.stagingPath)).toMatch(/^\.\./u);
-  });
 
   it('registers Pi MCP and directly appends Instructions through the generated extension', async () => {
     const mcp: PluginComponent = { id: 'mcp:docs', name: 'docs', kind: 'mcp', content: { type: 'stdio', command: 'node', args: ['server.mjs'] } };

@@ -89,7 +89,7 @@ describe('CLI entry', () => {
   it.each([
     ['remove', ['--only', 'requirements', '--force'], 'force'],
     ['remove', ['--only', 'requirements', '--keep-dependencies'], 'keepDependencies'],
-    ['remove', ['--only', 'outputs', '--target', 'cursor', '--keep-dependencies'], 'keepDependencies'],
+    ['remove', ['--only', 'outputs', '--target', 'opencode', '--keep-dependencies'], 'keepDependencies'],
   ] as const)('rejects unsupported dependency options on %s %j before business work', async (command, flags, field) => {
     const output = capture();
     expect(await runCli([

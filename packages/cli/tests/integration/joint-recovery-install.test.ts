@@ -8,8 +8,7 @@ import { createCommandTestTiming } from '../helpers/command-timing.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
-import { runCli } from '../../src/index.js';
-import { createCapturedCliIo } from '../helpers/cli-entry.js';
+import { runCliEntry } from '../helpers/cli-entry.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
@@ -17,7 +16,8 @@ import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { writeIntent, observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { type RecoveryReceipt } from '../../src/recovery/receipt.js';
-import { writePreferences, setTargets, type DeploymentPreferences } from '../../src/intent/deployment-preferences.js';
+import { resolvePreferencesPath, writePreferences, setTargets, type DeploymentPreferences } from '../../src/intent/deployment-preferences.js';
+import type { CommandResult } from '../../src/output/public-result.js';
 import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
@@ -26,8 +26,104 @@ import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { fixture, failDemandManifestRead, failNextPackagePublication, expectSavedIntent } from '../helpers/joint-recovery-fixture.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 
+const emptyTargetPolicy: DeploymentPreferences = {
+  schemaVersion: 2, kind: 'aw-deployment-preferences', targets: [], exclusions: [],
+};
+const invalidTargetPolicy = Buffer.from(JSON.stringify({ ...emptyTargetPolicy, targets: ['cursor'] }));
+
 describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
+
+  it('reviews the owned Skill before resetting invalid target preferences', async () => {
+    const { options, userRoot } = await fixture(false, ['generic'], { a: [], b: [] });
+    const location = { ...options, scope: 'user' as const };
+    const skillDir = path.join(userRoot, 'a');
+    const skill = path.join(skillDir, 'SKILL.md');
+    expect((await runRecovery('sync', ['team/a'], { ...location, context: 'user' })).ok).toBe(true);
+    const before = await fs.readFile(skill);
+    const file = await resolvePreferencesPath(location);
+    await fs.writeFile(file, invalidTargetPolicy);
+
+    const argv = ['target', 'set', '--none', '--context', 'user', '--apply', '--json'];
+    const review = await runCliEntry(argv, options);
+    const preview = review.parseJsonStdout<CommandResult<Record<string, unknown>>>();
+    const effect = { code: 'removeOwnedOutput', subject: { pluginId: 'team/a', target: 'generic', scope: 'user' } };
+    expect({ exitCode: review.exitCode, result: preview }).toMatchObject({
+      exitCode: 3, result: { status: 'blocked', data: {
+        preferencesChanged: false, outputsMayHaveChanged: false, selection: { preferences: 'invalid' },
+        confirmation: { required: true, provided: false, effects: [expect.objectContaining(effect)] },
+      }, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
+      nextActions: [expect.objectContaining({ kind: 'command', argv: ['aw', ...argv], requiresConfirmation: true })] },
+    });
+    expect(await fs.readFile(file)).toEqual(invalidTargetPolicy);
+    expect(await fs.readFile(skill)).toEqual(before);
+
+    const applied = await runCliEntry([...argv, '--yes'], options);
+    expect({ exitCode: applied.exitCode, result: applied.parseJsonStdout() }).toMatchObject({
+      exitCode: 0, result: { status: 'success', data: {
+        preferencesChanged: true, outputsMayHaveChanged: true, selection: { preferences: 'valid' },
+        confirmation: { required: true, provided: true, effects: [expect.objectContaining(effect)] },
+      } },
+    });
+    expect(await fs.readJson(file)).toEqual(emptyTargetPolicy);
+    expect(await fs.pathExists(skillDir)).toBe(false);
+  });
+
+  it.each([false, true])('preserves invalid target preferences when a damaged Intent blocks apply (yes=%s)', async (yes) => {
+    const { options } = await fixture(false, ['generic'], { a: [], b: [] });
+    const location = { ...options, scope: 'user' as const };
+    const file = await resolvePreferencesPath(location);
+    await fs.writeFile(file, invalidTargetPolicy);
+    await fs.writeFile(await resolveIntentPath(location), '{damaged');
+
+    const applied = await runCliEntry(['target', 'set', '--none', '--apply', '--context', 'user', '--json',
+      ...(yes ? ['--yes'] : [])], options);
+    expect({ exitCode: applied.exitCode, result: applied.parseJsonStdout() })
+      .toMatchObject({ exitCode: 3, result: { status: 'blocked', data: {
+        preferencesChanged: false, outputsMayHaveChanged: false, selection: { preferences: 'invalid' },
+      }, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'pluginIntentStateInvalid' })]) } });
+    expect(await fs.readFile(file)).toEqual(invalidTargetPolicy);
+  });
+
+  it('rejects a prepared reset after the invalid preference bytes change', async () => {
+    const { options, userRoot } = await fixture(false, ['generic'], { a: [], b: [] });
+    const location = { ...options, scope: 'user' as const, context: 'user' as const };
+    expect((await runRecovery('sync', ['team/a'], location)).ok).toBe(true);
+    const skill = path.join(userRoot, 'a', 'SKILL.md');
+    const before = await fs.readFile(skill);
+    const file = await resolvePreferencesPath(location);
+    await fs.writeFile(file, invalidTargetPolicy);
+
+    const plan = await prepareRecovery('sync', [], { ...location, all: true, retireUnselectedTargets: true,
+      preferences: emptyTargetPolicy, resetInvalidPreferences: true });
+    onTestFinished(() => plan.context.dispose());
+    expect(plan.receipt.blockers).toEqual([]);
+    const edited = Buffer.concat([invalidTargetPolicy, Buffer.from('\n')]);
+    await fs.writeFile(file, edited);
+
+    expect(await executeRecovery(plan)).toMatchObject({ ok: false, preferencesChanged: false, outputsMayHaveChanged: false,
+      blockers: [expect.objectContaining({ code: 'operationReviewStale' })] });
+    expect(await fs.readFile(file)).toEqual(edited);
+    expect(await fs.readFile(skill)).toEqual(before);
+  });
+
+  it.each([false, true])('applies empty targets without creating preferences in a fresh AW_HOME (yes=%s)', async (yes) => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const options = { cwd: layout.fixtureCwd, env };
+    const file = await resolvePreferencesPath({ ...options, scope: 'user' });
+    expect(await fs.pathExists(file)).toBe(false);
+
+    const applied = await runCliEntry(['target', 'set', '--none', '--apply', '--json', ...(yes ? ['--yes'] : [])], options);
+    const result = applied.parseJsonStdout<CommandResult<Record<string, unknown>>>();
+    expect({ exitCode: applied.exitCode, result }).toMatchObject({
+      exitCode: 0, result: { status: 'success', data: {
+        preferencesChanged: false, outputsMayHaveChanged: false, selection: { preferences: 'absent' },
+      } },
+    });
+    expect(result.diagnostics.map(({ code }) => code)).not.toContain('deploymentPreferencesUnavailable');
+    expect(await fs.pathExists(file)).toBe(false);
+  });
+
   it('confirms a declared absent OpenCode User Skill, repairs its owned bytes, then settles without writes', async () => {
     const value = await fixture(false, ['opencode'], { a: [], b: ['a'] });
     const request = { ...value.options, context: 'project' as const, targets: ['opencode'] };
@@ -137,13 +233,13 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     await writeIntent(project, { ...intent.value, roots: [{ pluginId: 'team/a' }, { pluginId: 'team/b' }] });
     const exclusions = [{ plugin: 'team/a', target: 'generic' }, { plugin: 'team/b', target: 'opencode' }] as const;
     const policy: DeploymentPreferences = { schemaVersion: 2, kind: 'aw-deployment-preferences',
-      targets: ['opencode', 'generic', 'cursor'], exclusions: [...exclusions] };
+      targets: ['opencode', 'generic', 'grok'], exclusions: [...exclusions] };
     await writePreferences(project, { ...policy,
       exclusions: [...exclusions, ...(blocked ? [{ plugin: 'team/d', target: 'opencode' as const }] : [])] });
     const tui = new TuiController(createTuiControllerDependencies(createCliExecutionContext({ ...value.options, interactive: false })));
     onTestFinished(() => tui.dispose());
     const pairs = [{ pluginId: 'team/a', agent: 'opencode' }, { pluginId: 'team/b', agent: 'generic' }] as const;
-    const prepare = async (exact: Array<{ pluginId: string; agent: 'opencode' | 'generic' | 'cursor' }>) => {
+    const prepare = async (exact: Array<{ pluginId: string; agent: 'opencode' | 'generic' | 'grok' }>) => {
       const reviewed = await tui.prepareScopedTask({ kind: 'recovery', command: 'sync', scope: 'project',
         selectors: exact.map((pair) => pair.pluginId), targets: exact.map((pair) => pair.agent), exactTargets: exact,
       });
@@ -191,10 +287,10 @@ describe('joint recovery through real Catalog and owned outputs', () => {
           { pluginId: 'team/a', agent: 'opencode', scope: 'project' },
         ] } });
     } else {
-      const skipped = await prepare([{ pluginId: 'team/b', agent: 'cursor' }, { pluginId: 'team/a', agent: 'generic' }]);
+      const skipped = await prepare([{ pluginId: 'team/b', agent: 'grok' }, { pluginId: 'team/a', agent: 'generic' }]);
       expect(await tui.executeScopedTask(skipped)).toMatchObject({ receipt: { ok: true, remainingTargets: [],
         targetResults: [
-          { pluginId: 'team/b', agent: 'cursor', satisfaction: 'unsupported', execution: 'no-op' },
+          { pluginId: 'team/b', agent: 'grok', satisfaction: 'unsupported', execution: 'no-op' },
           { pluginId: 'team/a', agent: 'generic', satisfaction: 'excluded', execution: 'no-op' },
         ] } });
     }

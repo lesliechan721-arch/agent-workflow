@@ -261,7 +261,7 @@ describe('historical portable generation integrity', () => {
   });
   it('binds historical content to its own platform, source, scope and generation root', async () => {
     const user = await fixture('user');
-    await expect(readHistoricalPortableMaterialization({ ...user, platform: 'cursor' })).rejects.toThrow();
+    await expect(readHistoricalPortableMaterialization({ ...user, platform: 'opencode' })).rejects.toThrow();
     await expect(readHistoricalPortableMaterialization({ ...user, logicalIdentity: 'replacement-catalog' })).rejects.toThrow();
     await expect(readHistoricalPortableMaterialization({ ...user, pluginId: 'foreign/root' })).rejects.toThrow();
     expect((await readHistoricalPortableMaterialization(user)).marker.scope).toBe('user');
@@ -273,16 +273,16 @@ describe('historical portable generation integrity', () => {
     const options = await fixture();
     const bindingPath = path.join(options.rootDir, 'aw-source-binding.json');
     const { preparation: _preparation, finalDigest: _digest, ...legacy } = await fs.readJson(bindingPath);
-    legacy.profile = { ...legacy.profile, id: 'cursor-project', platform: 'cursor' };
+    legacy.profile = { ...legacy.profile, id: 'opencode-project', platform: 'opencode' };
     await fs.writeJson(bindingPath, { ...legacy, finalDigest: `sha256:${createHash('sha256').update(canonicalJson(legacy)).digest('hex')}` });
     const markerPath = path.join(options.rootDir, '.aw-materialization.json');
     const marker = await fs.readJson(markerPath);
-    marker.platform = 'cursor';
-    marker.materializationDigest = portableJsonDigest({ platform: 'cursor', scope: options.scope,
+    marker.platform = 'opencode';
+    marker.materializationDigest = portableJsonDigest({ platform: 'opencode', scope: options.scope,
       skills: marker.selectedSkills.map((entry: { name: string; filesDigest: string }) => [entry.name, entry.filesDigest]) });
     await fs.writeJson(markerPath, marker);
     const before = await fs.readFile(bindingPath);
-    await expect(readHistoricalPortableMaterialization({ ...options, platform: 'cursor' })).rejects.toThrow(/prepare again in a new directory/u);
+    await expect(readHistoricalPortableMaterialization({ ...options, platform: 'opencode' })).rejects.toThrow(/prepare again in a new directory/u);
     expect(await fs.readFile(bindingPath)).toEqual(before);
     expect(await fs.readJson(markerPath)).toEqual(marker);
   });

@@ -11,7 +11,7 @@ import type { PluginMeta, Scope } from '../../src/types.js';
 import { deriveCandidateBindings, freezeBoundProviderGraph, providerKey, type ProviderBindingEvidence } from '../../src/lifecycle/bound-graph.js';
 import { platformPlacementPolicy } from '../../src/lifecycle/platform-policy.js';
 
-function snapshot(user: string[], project: string[], targets: AgentId[] = ['cursor']): JointDemandSnapshot {
+function snapshot(user: string[], project: string[], targets: AgentId[] = ['opencode']): JointDemandSnapshot {
   const plugins = [plugin('a', ['d']), plugin('b', ['d']), plugin('d')];
   const demand = (scope: Scope, roots: string[]): DemandSnapshot => ({ scope,
     intent: { state: 'absent' }, preferences: { state: 'absent' }, plugins, errors: [],
@@ -22,7 +22,7 @@ function snapshot(user: string[], project: string[], targets: AgentId[] = ['curs
 }
 function plugin(name: string, dependencies: string[] = []): PluginMeta {
   return { pluginId: `local/${name}`, sourceId: 'local', sourceIdentity: 'path:local', catalogLogicalIdentity: 'catalog:local',
-    manifest: { schemaVersion: 4, name, version: '1.0.0', description: name, dependencies, skills: './skills', platforms: ['cursor'] },
+    manifest: { schemaVersion: 4, name, version: '1.0.0', description: name, dependencies, skills: './skills', platforms: ['opencode'] },
   } as PluginMeta;
 }
 describe('joint requirements', () => {
@@ -34,8 +34,8 @@ describe('joint requirements', () => {
     input.user.plugins.find((entry) => entry.manifest.name === 'd')!.manifest.dependencies = ['e'];
     input.user.plugins.push(plugin('e'));
     input.user.preferences = { state: 'valid', value: input.preferences!, digest: 'test', rawDigest: 'test', rawBytes: Buffer.from('{}') };
-    const result = await readRecoveryStatus({ cwd: layout.fixtureCwd, env, plugins: ['local/d'], targets: ['cursor'],
-      nativeObservations: ['a', 'd', 'e'].map((name) => ({ pluginId: `local/${name}`, platform: 'cursor',
+    const result = await readRecoveryStatus({ cwd: layout.fixtureCwd, env, plugins: ['local/d'], targets: ['opencode'],
+      nativeObservations: ['a', 'd', 'e'].map((name) => ({ pluginId: `local/${name}`, platform: 'opencode',
         content: name === 'e' && state === 'unknown' ? 'unknown' : 'satisfied',
         blockers: name === 'e' && state === 'blocked' ? [{ code: 'nativeActivationUnconfirmed', message: 'Activation unknown.' }] : [] })) }, input);
     expect(result.inventory?.map((entry) => entry.pluginId)).toEqual(['local/d']);
@@ -51,8 +51,8 @@ describe('joint requirements', () => {
     input.project = undefined;
     input.user.preferences = { state: 'valid', value: input.preferences!, digest: 'test', rawDigest: 'test', rawBytes: Buffer.from('{}') };
     await fs.outputFile(path.join(env.HOME!, '.agents', 'skills'), 'unrelated invalid Generic root');
-    const result = await readRecoveryStatus({ cwd: layout.fixtureCwd, env, plugins: ['local/d'], targets: ['cursor'],
-      nativeObservations: [{ pluginId: 'local/d', platform: 'cursor', content: 'satisfied', blockers: [] }] }, input);
+    const result = await readRecoveryStatus({ cwd: layout.fixtureCwd, env, plugins: ['local/d'], targets: ['opencode'],
+      nativeObservations: [{ pluginId: 'local/d', platform: 'opencode', content: 'satisfied', blockers: [] }] }, input);
     expect(result.coverage.requestComplete).toBe(true);
     expect(result.inventory![0]!.targetResults[0]!.content).toBe('satisfied');
   });
@@ -63,7 +63,7 @@ describe('joint requirements', () => {
     input.context = { context: 'user', cwd: layout.fixtureCwd, scopes: ['user'] };
     input.project = undefined;
     input.user.preferences = { state: 'valid', value: input.preferences!, digest: 'test', rawDigest: 'test', rawBytes: Buffer.from('{}') };
-    const observations = ['a', 'b', 'd'].map((name) => ({ pluginId: `local/${name}`, platform: 'cursor' as const,
+    const observations = ['a', 'b', 'd'].map((name) => ({ pluginId: `local/${name}`, platform: 'opencode' as const,
       content: 'satisfied' as const, blockers: [] }));
     const selected = await readRecoveryStatus({ cwd: layout.fixtureCwd, env, plugins: ['local/d'], nativeObservations: observations }, input);
     expect(selected.inventory).toHaveLength(1);
@@ -94,14 +94,14 @@ describe('joint requirements', () => {
   });
   it('rejects an excluded dependency even when user requests that provider directly', () => {
     const input = snapshot(['d'], ['b']);
-    input.preferences!.exclusions = [{ plugin: 'local/d', target: 'cursor' }];
+    input.preferences!.exclusions = [{ plugin: 'local/d', target: 'opencode' }];
     const plan = deriveJointDemand(input);
     expect(plan.roots.map((entry) => entry.state)).toEqual(['excluded', 'blocked']);
     expect(plan.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'dependencyExcluded', message: expect.stringContaining('local/b → local/d') })]));
     expect(plan.placements).toEqual([]);
   });
   // Test Value Gate: explicit roots retain both scopes; separate native directories also require their own dependency closure.
-  it.each(['cursor', 'opencode', 'pi', 'codex', 'generic'] as const)('keeps an explicit %s root and its required dependency placements', (target) => {
+  it.each(['grok', 'opencode', 'pi', 'codex', 'generic'] as const)('keeps an explicit %s root and its required dependency placements', (target) => {
     const input = snapshot(['a'], ['a'], [target]);
     for (const plugin of input.user.plugins) plugin.manifest.platforms = [target];
     const plan = deriveJointDemand(input);
@@ -114,7 +114,7 @@ describe('joint requirements', () => {
       .toEqual([{ root: 'local/a', scope: 'project', path: ['local/a'] }]);
   });
   it('considers only same-source static Skill dependencies for inherited native placements', () => {
-    const targets = ['antigravity', 'cursor', 'opencode', 'pi', 'grok'] as const;
+    const targets = ['antigravity', 'opencode', 'pi', 'grok'] as const;
     const input = snapshot(['a'], ['b'], [...targets]);
     for (const plugin of input.user.plugins) plugin.manifest.platforms = [...targets];
     const dependency = input.user.plugins.find((item) => item.pluginId === 'local/d')!;
@@ -136,7 +136,7 @@ describe('joint requirements', () => {
   });
   // Test Value Gate: every concrete Agent remains a native requirement, including dynamic-only or intentionally empty plugins.
   it('routes all concrete Agents to native and preserves their provider protection', () => {
-    const targets: AgentId[] = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok'];
+    const targets: AgentId[] = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'];
     const input = snapshot(['a'], [], [...targets, 'generic']);
     const root = input.user.roots![0]!;
     root.plugin!.manifest.platforms = [...targets, 'generic'];
@@ -151,7 +151,7 @@ describe('joint requirements', () => {
   });
   it('retains a dependency contributed by an unexcluded project root', () => {
     const input = snapshot(['a'], ['b']);
-    input.preferences!.exclusions = [{ plugin: 'local/a', target: 'cursor' }];
+    input.preferences!.exclusions = [{ plugin: 'local/a', target: 'opencode' }];
     expect(deriveJointDemand(input).placements.map((item) => [item.pluginId, item.scope])).toEqual([
       ['local/d', 'project'], ['local/b', 'project'],
     ]);
@@ -163,7 +163,7 @@ describe('joint requirements', () => {
     input.user.plugins.find((entry) => entry.pluginId === 'local/d')!.manifest.dependencies = ['e'];
     input.project!.roots!.push({ pluginId: 'local/e', sourceId: 'local', sourceState: 'ready', blockers: [], plugin: leaf });
     const graph = freezeBoundProviderGraph(deriveCandidateBindings(input),
-      new Map([[providerKey('cursor', 'user', 'local/d'), { presence: 'present' }]]), 'review');
+      new Map([[providerKey('opencode', 'user', 'local/d'), { presence: 'present' }]]), 'review');
     const plan = projectJointDemand(graph);
     expect(plan.placements.find((item) => item.pluginId === 'local/e' && item.scope === 'project')?.contributions)
       .toEqual([{ root: 'local/e', scope: 'project', path: ['local/e'] }]);
@@ -171,29 +171,29 @@ describe('joint requirements', () => {
       .toContainEqual({ root: 'local/b', scope: 'project', path: ['local/b', 'local/d', 'local/e'] });
   });
   it('places a safely absent Skill in User only when it is directly declared there', () => {
-    const user = providerKey('cursor', 'user', 'local/d');
-    const project = providerKey('cursor', 'project', 'local/d');
+    const user = providerKey('opencode', 'user', 'local/d');
+    const project = providerKey('opencode', 'project', 'local/d');
     const projectProvider = (userRoot: string) => {
       const graph = freezeBoundProviderGraph(deriveCandidateBindings(snapshot([userRoot], ['b'])),
         new Map([[user, { presence: 'safe-absent' }]]), 'review');
-      return graph.providers.get(providerKey('cursor', 'project', 'local/b'))?.edges[0];
+      return graph.providers.get(providerKey('opencode', 'project', 'local/b'))?.edges[0];
     };
     expect(projectProvider('d')).toMatchObject({ kind: 'bound', provider: user });
     expect(projectProvider('a')).toMatchObject({ kind: 'bound', provider: project });
   });
   it('keeps inconclusive static Skill evidence unbound on only the affected platform', () => {
-    const input = snapshot(['a'], ['b'], ['cursor', 'codex']);
-    input.user.plugins.forEach((entry) => { entry.manifest.platforms = ['cursor', 'codex']; });
+    const input = snapshot(['a'], ['b'], ['opencode', 'codex']);
+    input.user.plugins.forEach((entry) => { entry.manifest.platforms = ['opencode', 'codex']; });
     const candidates = deriveCandidateBindings(input);
     const graph = freezeBoundProviderGraph(candidates, new Map(), 'status');
     const project = graph.roots.filter((entry) => entry.requirementScope === 'project');
     expect(project).toEqual([
-      expect.objectContaining({ target: 'cursor', unboundEdges: [expect.objectContaining({
+      expect.objectContaining({ target: 'opencode', unboundEdges: [expect.objectContaining({
         kind: 'unbound', dependencyPluginId: 'local/d', reasonCode: 'providerUnobserved',
       })], transitiveProviders: [] }),
       expect.objectContaining({ target: 'codex', unboundEdges: [], transitiveProviders: [providerKey('codex', 'user', 'local/d')] }),
     ]);
-    expect(graph.providers.get(providerKey('cursor', 'project', 'local/b'))?.edges).toEqual(project[0]?.unboundEdges);
+    expect(graph.providers.get(providerKey('opencode', 'project', 'local/b'))?.edges).toEqual(project[0]?.unboundEdges);
   });
   it('does not fall back to a Project provider if the User source identity differs', () => {
     const input = snapshot(['a'], ['b']);
@@ -209,8 +209,8 @@ describe('joint requirements', () => {
     const input = snapshot(['a'], ['b']);
     input.user.plugins.push(plugin('unrelated'));
     input.user.roots![0]!.plugin!.manifest.dependencies = ['d', 'unrelated'];
-    input.preferences!.exclusions = [{ plugin: 'local/unrelated', target: 'cursor' }];
-    const user = providerKey('cursor', 'user', 'local/d');
+    input.preferences!.exclusions = [{ plugin: 'local/unrelated', target: 'opencode' }];
+    const user = providerKey('opencode', 'user', 'local/d');
     const graph = freezeBoundProviderGraph(deriveCandidateBindings(input),
       new Map([[user, { presence: 'present' }]]), 'review');
     const project = graph.roots.find((entry) => entry.requirementScope === 'project');
@@ -249,8 +249,8 @@ describe('joint requirements', () => {
       { rootPluginId: 'local/b', requirementScope: 'project' }]);
   });
   it.each(['intent', 'manifest'] as const)('marks only reusable Project providers uncertain when User %s is unreadable', (failure) => {
-    const input = snapshot(['a'], ['b'], ['cursor', 'codex']);
-    input.user.plugins.forEach((item) => { item.manifest.platforms = ['cursor', 'codex']; });
+    const input = snapshot(['a'], ['b'], ['opencode', 'codex']);
+    input.user.plugins.forEach((item) => { item.manifest.platforms = ['opencode', 'codex']; });
     input.user.plugins.find((item) => item.pluginId === 'local/d')!.manifest.artifacts = { configKeys: [] };
     if (failure === 'intent') input.user.roots = null;
     else {
@@ -260,9 +260,9 @@ describe('joint requirements', () => {
     const plan = deriveJointDemand(input);
     expect(plan.complete).toBe(false);
     expect(plan.roots.filter((entry) => entry.scope === 'project').map((entry) => [entry.target, entry.state]))
-      .toEqual([['cursor', 'required'], ['codex', 'unknown']]);
+      .toEqual([['opencode', 'required'], ['codex', 'unknown']]);
     expect(plan.placements.map((item) => [item.pluginId, item.target, item.scope]))
-      .toEqual([['local/d', 'cursor', 'project'], ['local/b', 'cursor', 'project']]);
+      .toEqual([['local/d', 'opencode', 'project'], ['local/b', 'opencode', 'project']]);
   });
   // Test Value Gate: renderer scopes select dynamic render units and must not remove native demand before preparation.
   it('retains both native requirements when dynamic output is restricted to project rendering', () => {
@@ -274,8 +274,8 @@ describe('joint requirements', () => {
     expect(plan.complete).toBe(true);
     expect(plan.errors).toEqual([]);
     expect(plan.roots).toEqual([
-      expect.objectContaining({ pluginId: 'local/a', scope: 'user', target: 'cursor', state: 'required', blockers: [] }),
-      expect.objectContaining({ pluginId: 'local/b', scope: 'project', target: 'cursor', state: 'required', blockers: [] }),
+      expect.objectContaining({ pluginId: 'local/a', scope: 'user', target: 'opencode', state: 'required', blockers: [] }),
+      expect.objectContaining({ pluginId: 'local/b', scope: 'project', target: 'opencode', state: 'required', blockers: [] }),
     ]);
     expect(plan.placements.map((entry) => [entry.pluginId, entry.scope])).toEqual([
       ['local/d', 'user'], ['local/d', 'project'], ['local/a', 'user'], ['local/b', 'project'],
@@ -301,8 +301,8 @@ describe('joint requirements', () => {
 describe('native placement and convergence', () => {
   // Test Value Gate: generic Skills and native packages use separate layouts; target IDs cannot establish a path collision.
   it('retains native and generic placements across both requirement scopes', () => {
-    const input = snapshot(['a'], ['b'], ['antigravity', 'cursor', 'generic']);
-    for (const plugin of input.user.plugins) plugin.manifest.platforms = ['antigravity', 'cursor', 'generic'];
+    const input = snapshot(['a'], ['b'], ['antigravity', 'opencode', 'generic']);
+    for (const plugin of input.user.plugins) plugin.manifest.platforms = ['antigravity', 'opencode', 'generic'];
     const plan = deriveJointDemand(input);
     expect(plan.errors).toEqual([]);
     expect(plan.placements).toHaveLength(11);

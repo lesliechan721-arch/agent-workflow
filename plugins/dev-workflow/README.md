@@ -9,7 +9,7 @@ aw target set codex claude
 aw plugin install dev-workflow --scope user
 ```
 
-支持 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。
+支持 Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。
 
 安装会自动检查同源依赖：
 

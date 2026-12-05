@@ -28,7 +28,7 @@ describe('native intentional empty currentness', () => {
   it('rejects a damaged capability receipt that changes one installed Skill into zero', async () => {
     const { env } = getCurrentSourceTestIsolation();
     const id = `sha256:${'a'.repeat(64)}`;
-    const input: PlatformInputEvidence = { schemaVersion: 1, kind: 'aw-platform-input', platform: 'cursor', units: [],
+    const input: PlatformInputEvidence = { schemaVersion: 1, kind: 'aw-platform-input', platform: 'opencode', units: [],
       plugin: { sourceId: 'local', sourceIdentity: id, pluginId: 'local/mixed', version: '1.0.0' },
       binding: { id, physicalKey: id, scope: { kind: 'user' } } };
     const gaps = [{ id: 'hook:miss', kind: 'hook' as const, reasonCode: 'delivery-unavailable',
@@ -37,7 +37,7 @@ describe('native intentional empty currentness', () => {
       gaps, installedComponentIds: ['skill:demo'] };
     await writePlatformEmptyState({ state, env });
     expect(await readPlatformDeliveryState({ input, env })).toEqual({ result: 'capability-gaps', gaps, installedComponentIds: ['skill:demo'] });
-    const file = path.join(env.AW_HOME!, 'platforms', 'cursor', 'empty-state', `${id.slice(7)}.json`);
+    const file = path.join(env.AW_HOME!, 'platforms', 'opencode', 'empty-state', `${id.slice(7)}.json`);
     const record = await fs.readJson(file);
     await fs.writeJson(file, { ...record, installedComponentIds: [] });
     expect(await readPlatformDeliveryState({ input, env })).toBeUndefined();

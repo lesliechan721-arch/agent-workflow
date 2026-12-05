@@ -420,13 +420,13 @@ describe('guided setup through real Ink install and status entry points', () => 
 
   it('routes each platform missing issue to its exact layer', () => {
     const loaded = dependencyLoadResult();
-    const platforms = ['codex', 'claude', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'antigravity', 'generic'] as const;
+    const platforms = ['codex', 'claude', 'opencode', 'pi', 'copilot', 'grok', 'antigravity', 'generic'] as const;
     loaded.pluginSummaries[0]!.configIssues = platforms.map((platform) => ({
       type: 'missing-required', key: 'baseline', title: '必填基线', source: 'missing', scope: 'user', platform,
     }));
     const view = buildTuiViewModel({ status: loaded.payload, pluginSummaries: loaded.pluginSummaries });
     const configIssues = view.issues.filter(({ category, pluginId }) => category === 'requiredConfigMissing' && pluginId === root);
-    expect(configIssues).toHaveLength(9);
+    expect(configIssues).toHaveLength(8);
     expect(configIssues.map(({ configLayer }) => configLayer!.profile).sort()).toEqual([...platforms].sort());
     expect(configIssues.find(({ configLayer }) => configLayer?.profile === 'antigravity')!.title).toContain('Antigravity');
     expect(configIssues.filter(({ configLayer }) => configLayer?.profile !== 'claude')

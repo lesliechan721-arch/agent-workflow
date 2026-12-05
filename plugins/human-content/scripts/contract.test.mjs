@@ -50,7 +50,7 @@ test('public package and self-contained explain-clearly resources are present', 
   assert.equal(m.schemaVersion, 4);
   assert.equal(m.name, 'human-content');
   assert.equal(m.skills, './skills');
-  assert.deepEqual(m.platforms, ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic']);
+  assert.deepEqual(m.platforms, ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic']);
   assert.equal(Object.hasOwn(m, 'distributions'), false);
 
   await assertReadmeLinksResolve(path.join(sourceRoot, 'README.md'), sourceRoot);

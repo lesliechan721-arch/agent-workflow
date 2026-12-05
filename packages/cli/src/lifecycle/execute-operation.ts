@@ -12,7 +12,7 @@ import { commandPackageProviderSatisfied, publishLifecycleCommandPackage } from 
 import { calculateIntentDigest, removeIntentRoot } from '../intent/intent-codec.js';
 import { observeIntent, writeIntent, resolveIntentPath } from '../intent/intent-store.js';
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
-import { observePreferences, writePreferences } from '../intent/deployment-preferences.js';
+import { createEmptyPreferences, observePreferences, resetTargets, writePreferences } from '../intent/deployment-preferences.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import { reportCliPhase } from '../output/model.js';
 import { LockedPreparedExecution, executionGraphMatches } from './locked-preparation.js';
@@ -230,16 +230,20 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           }
         }
         if (joint.originalOptions.preferences) {
-          const saved = await writePreferences({ ...plan.options, scope: 'user', token }, joint.originalOptions.preferences);
+          const location = { ...plan.options, scope: 'user' as const, token };
+          const saved = joint.originalOptions.resetInvalidPreferences ? await resetTargets(location)
+            : await writePreferences(location, joint.originalOptions.preferences);
           plan.receipt.preferencesChanged = saved.changed;
           const committed = await observePreferences({ ...plan.options, scope: 'user' });
           plan.receipt.selection.preferences = committed.state;
-          if (committed.state !== 'valid') {
+          if (committed.state === 'valid') {
+            if (JSON.stringify(committed.value) !== JSON.stringify(saved.value)) {
+              return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'preferences');
+            }
+          } else if (committed.state !== 'absent' || saved.changed
+            || JSON.stringify(saved.value) !== JSON.stringify(createEmptyPreferences())) {
             return blockedBeforeDeployment(plan, diagnostic(committed.state === 'invalid'
               ? 'deploymentPreferencesInvalid' : 'deploymentPreferencesUnavailable'), 'preferences');
-          }
-          if (JSON.stringify(committed.value) !== JSON.stringify(saved.value)) {
-            return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'preferences');
           }
           for (const child of children) {
             child.demand.preferences = committed;

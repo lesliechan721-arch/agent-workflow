@@ -20,7 +20,7 @@ async function app(ctx: ReadContext, name: string) {
   await fs.outputFile(path.join(root, 'Contents', 'Info.plist'), '<plist/>');
   return root;
 }
-async function resolve(ctx: ReadContext, platform: 'antigravity' | 'opencode' | 'cursor') {
+async function resolve(ctx: ReadContext, platform: 'antigravity' | 'opencode') {
   return resolveDeployments(ctx, { plugin: { sourceId: 'team', sourceIdentity: `sha256:${'1'.repeat(64)}`, pluginId: 'team/demo', version: '1.0.0' },
     scope: { kind: 'user' }, operation: 'ensure', recoveryCandidates: [], discovery: await discoverPlatform(platform, ctx) });
 }
@@ -91,34 +91,8 @@ describe('bounded GUI discovery through public list and deployment resolution', 
     expect((await discoverPlatform('opencode', ctx)).installations).toEqual([]);
     expect((await resolve(ctx, 'opencode')).bindings).toEqual([]);
     await fs.remove(path.join(ctx.macApplicationsDirectories![0]!, 'OpenCode.app'));
-    for (const platform of ['opencode', 'cursor', 'antigravity'] as const) expect((await discoverPlatform(platform, ctx)).availability).toBe('missing');
+    for (const platform of ['opencode', 'antigravity'] as const) expect((await discoverPlatform(platform, ctx)).availability).toBe('missing');
     const unverified = await discoverPlatform('antigravity', { ...ctx, platform: 'linux' });
     expect(unverified).toMatchObject({ availability: 'unknown', installations: [], diagnostics: [{ code: 'appDiscoveryUnverified' }] });
-  });
-
-  // Test Value Gate: Windows PE metadata and Linux desktop/product metadata must identify the official Cursor App independently of its CLI.
-  it.each(['win32', 'linux'] as const)('discovers Cursor GUI-only on %s through the bounded official entry', async (platform) => {
-    const ctx = await fixture(platform); const apps = ctx.windowsApplicationsDirectories![0]!;
-    if (platform === 'win32' && process.platform !== 'win32') ctx.env!.USERPROFILE = 'C:\\Users\\AWFixture';
-    const root = path.join(apps, 'cursor');
-    if (platform === 'win32') await fs.outputFile(path.join(root, 'Cursor.exe'), 'PE fixture');
-    else {
-      const executable = path.join(root, 'cursor'); await fs.outputFile(executable, 'fixture');
-      await fs.outputFile(path.join(apps, 'cursor.desktop'), `[Desktop Entry]\nName=Cursor\nStartupWMClass=Cursor\nExec="${executable}" %F\n`);
-      await fs.outputJson(path.join(root, 'resources', 'app', 'product.json'), { applicationName: 'cursor', nameShort: 'Cursor' });
-      await fs.outputJson(path.join(root, 'resources', 'app', 'package.json'), { version: '3.29.0' });
-    }
-    ctx.runner = async ({ command }) => {
-      expect(command).toBe('powershell.exe');
-      return { exitCode: 0, stdout: JSON.stringify({ ProductName: 'Cursor', ProductVersion: '3.29.0', OriginalFilename: 'Cursor.exe' }), stderr: '' };
-    };
-    const listed = await targetsList({ ...ctx, discovery: ctx });
-    expect(listed.availability?.find((item) => item.id === 'cursor')).toMatchObject({ availability: 'available', installations: [{ product: 'app', version: '3.29.0' }] });
-    const resolution = await resolve(ctx, 'cursor');
-    if (platform === 'win32' && process.platform !== 'win32') {
-      // The real canonical path implementation must not reinterpret a Windows drive home on a POSIX host.
-      expect(resolution.bindings).toEqual([]);
-      expect(resolution.exclusions).toEqual([{ productId: listed.availability!.find((item) => item.id === 'cursor')!.installations[0]!.id, reasonCode: 'deploymentLayoutUnconfirmed' }]);
-    } else expect(resolution.bindings).toMatchObject([{ route: 'cursor-workspace-hook', consumers: [{ product: 'app' }] }]);
   });
 });

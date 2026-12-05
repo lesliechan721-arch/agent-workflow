@@ -75,7 +75,7 @@ interface MarkdownLine {
 
 function isEscaped(content: string, index: number): boolean {
   let backslashes = 0;
-  for (let cursor = index - 1; cursor >= 0 && content[cursor] === '\\'; cursor -= 1) {
+  for (let position = index - 1; position >= 0 && content[position] === '\\'; position -= 1) {
     backslashes += 1;
   }
   return backslashes % 2 === 1;
@@ -98,20 +98,20 @@ function parseFence(line: string): {
   length: number;
   capturesCommands: boolean;
 } | undefined {
-  let cursor = 0;
-  while (cursor < line.length && cursor < 4 && line[cursor] === ' ') cursor += 1;
-  if (cursor > 3) return undefined;
-  const marker = line[cursor];
+  let position = 0;
+  while (position < line.length && position < 4 && line[position] === ' ') position += 1;
+  if (position > 3) return undefined;
+  const marker = line[position];
   if (marker !== '`' && marker !== '~') return undefined;
-  let end = cursor;
+  let end = position;
   while (line[end] === marker) end += 1;
-  if (end - cursor < 3) return undefined;
+  if (end - position < 3) return undefined;
   if (marker === '`' && line.slice(end).includes('`')) return undefined;
   const info = line.slice(end).trim();
   const language = info.split(/\s+/u, 1)[0]?.toLowerCase() ?? '';
   return {
     marker,
-    length: end - cursor,
+    length: end - position,
     capturesCommands: COMMAND_FENCE_LANGUAGES.has(language),
   };
 }
@@ -120,25 +120,25 @@ function isClosingFence(
   line: string,
   fence: { marker: '`' | '~'; length: number },
 ): boolean {
-  let cursor = 0;
-  while (cursor < line.length && cursor < 4 && line[cursor] === ' ') cursor += 1;
-  if (cursor > 3 || line[cursor] !== fence.marker) return false;
-  let end = cursor;
+  let position = 0;
+  while (position < line.length && position < 4 && line[position] === ' ') position += 1;
+  if (position > 3 || line[position] !== fence.marker) return false;
+  let end = position;
   while (line[end] === fence.marker) end += 1;
-  return end - cursor >= fence.length && line.slice(end).trim() === '';
+  return end - position >= fence.length && line.slice(end).trim() === '';
 }
 
 function splitMarkdownLines(content: string): MarkdownLine[] {
   const lines: MarkdownLine[] = [];
-  let cursor = 0;
-  while (cursor < content.length) {
-    const lineEnd = content.indexOf('\n', cursor);
+  let position = 0;
+  while (position < content.length) {
+    const lineEnd = content.indexOf('\n', position);
     const end = lineEnd < 0 ? content.length : lineEnd;
     lines.push({
-      body: content.slice(cursor, end),
+      body: content.slice(position, end),
       ending: lineEnd < 0 ? '' : '\n',
     });
-    cursor = lineEnd < 0 ? content.length : lineEnd + 1;
+    position = lineEnd < 0 ? content.length : lineEnd + 1;
   }
   return lines;
 }
@@ -160,24 +160,24 @@ function stripIndentedCodePrefix(line: string): string {
 }
 
 function hasIndentedCodeContinuation(lines: readonly MarkdownLine[], start: number): boolean {
-  let cursor = start;
-  while (cursor < lines.length && isBlankMarkdownLine(lines[cursor]!.body)) cursor += 1;
-  return cursor < lines.length && isIndentedCodeLine(lines[cursor]!.body);
+  let position = start;
+  while (position < lines.length && isBlankMarkdownLine(lines[position]!.body)) position += 1;
+  return position < lines.length && isIndentedCodeLine(lines[position]!.body);
 }
 
 function findClosingCodeSpan(content: string, start: number, markerLength: number): number {
-  let cursor = start;
-  while (cursor < content.length) {
-    const opening = content.indexOf('`', cursor);
+  let position = start;
+  while (position < content.length) {
+    const opening = content.indexOf('`', position);
     if (opening < 0) return -1;
     if (isEscaped(content, opening)) {
-      cursor = opening + 1;
+      position = opening + 1;
       continue;
     }
     let length = 1;
     while (content[opening + length] === '`') length += 1;
     if (length === markerLength) return opening;
-    cursor = opening + length;
+    position = opening + length;
   }
   return -1;
 }
@@ -187,14 +187,14 @@ function partitionInlineCode(
   inlineCodeSnippets: string[],
 ): string {
   let proseForLinks = '';
-  let cursor = 0;
-  while (cursor < content.length) {
-    let opening = content.indexOf('`', cursor);
+  let position = 0;
+  while (position < content.length) {
+    let opening = content.indexOf('`', position);
     while (opening >= 0 && isEscaped(content, opening)) {
       opening = content.indexOf('`', opening + 1);
     }
     if (opening < 0) {
-      proseForLinks += content.slice(cursor);
+      proseForLinks += content.slice(position);
       break;
     }
     let markerLength = 1;
@@ -205,14 +205,14 @@ function partitionInlineCode(
       markerLength,
     );
     if (closing < 0) {
-      proseForLinks += content.slice(cursor);
+      proseForLinks += content.slice(position);
       break;
     }
-    proseForLinks += content.slice(cursor, opening);
+    proseForLinks += content.slice(position, opening);
     const end = closing + markerLength;
     inlineCodeSnippets.push(content.slice(opening + markerLength, closing));
     proseForLinks += maskMarkdownCode(content.slice(opening, end));
-    cursor = end;
+    position = end;
   }
   return proseForLinks;
 }
@@ -279,61 +279,61 @@ function scanMarkdown(content: string): MarkdownScanResult {
 
 function findClosingBracket(content: string, opening: number): number {
   let depth = 0;
-  for (let cursor = opening + 1; cursor < content.length; cursor += 1) {
-    const character = content[cursor];
+  for (let position = opening + 1; position < content.length; position += 1) {
+    const character = content[position];
     if (character === '\n') return -1;
     if (character === '\\') {
-      cursor += 1;
+      position += 1;
       continue;
     }
     if (character === '[') depth += 1;
-    if (character === ']' && depth === 0) return cursor;
+    if (character === ']' && depth === 0) return position;
     if (character === ']') depth -= 1;
   }
   return -1;
 }
 
 function skipMarkdownWhitespace(content: string, start: number): number {
-  let cursor = start;
-  while (content[cursor] === ' ' || content[cursor] === '\t') cursor += 1;
-  return cursor;
+  let position = start;
+  while (content[position] === ' ' || content[position] === '\t') position += 1;
+  return position;
 }
 
 function findDefinitionDestinationStart(content: string, start: number): number | undefined {
-  let cursor = skipMarkdownWhitespace(content, start);
-  if (content[cursor] === '\r' && content[cursor + 1] === '\n') cursor += 1;
-  if (content[cursor] !== '\n') return cursor;
-  cursor += 1;
+  let position = skipMarkdownWhitespace(content, start);
+  if (content[position] === '\r' && content[position + 1] === '\n') position += 1;
+  if (content[position] !== '\n') return position;
+  position += 1;
   let indentation = 0;
-  while (content[cursor] === ' ' && indentation < 4) {
-    cursor += 1;
+  while (content[position] === ' ' && indentation < 4) {
+    position += 1;
     indentation += 1;
   }
-  if (indentation > 3 || content[cursor] === '\t') return undefined;
-  return cursor;
+  if (indentation > 3 || content[position] === '\t') return undefined;
+  return position;
 }
 
 function findInlineDestinationEnd(content: string, start: number): number {
-  let cursor = skipMarkdownWhitespace(content, start);
-  if (content[cursor] === ')') return cursor + 1;
-  const opening = content[cursor];
+  let position = skipMarkdownWhitespace(content, start);
+  if (content[position] === ')') return position + 1;
+  const opening = content[position];
   const closing = opening === '(' ? ')' : opening;
   if (opening !== '"' && opening !== "'" && opening !== '(') return -1;
-  cursor += 1;
+  position += 1;
   let depth = 0;
-  for (; cursor < content.length && content[cursor] !== '\n'; cursor += 1) {
-    if (content[cursor] === '\\') {
-      cursor += 1;
+  for (; position < content.length && content[position] !== '\n'; position += 1) {
+    if (content[position] === '\\') {
+      position += 1;
       continue;
     }
-    if (opening === '(' && content[cursor] === '(') depth += 1;
-    if (content[cursor] === closing) {
+    if (opening === '(' && content[position] === '(') depth += 1;
+    if (content[position] === closing) {
       if (opening === '(' && depth > 0) {
         depth -= 1;
         continue;
       }
-      cursor = skipMarkdownWhitespace(content, cursor + 1);
-      return content[cursor] === ')' ? cursor + 1 : -1;
+      position = skipMarkdownWhitespace(content, position + 1);
+      return content[position] === ')' ? position + 1 : -1;
     }
   }
   return -1;
@@ -344,60 +344,60 @@ function parseMarkdownDestination(
   start: number,
   mode: 'inline' | 'definition',
 ): MarkdownDestination | undefined {
-  let cursor = skipMarkdownWhitespace(content, start);
-  if (content[cursor] === '<') {
-    const destinationStart = cursor + 1;
-    cursor += 1;
-    while (cursor < content.length && content[cursor] !== '\n') {
-      if (content[cursor] === '\\') {
-        cursor += 2;
+  let position = skipMarkdownWhitespace(content, start);
+  if (content[position] === '<') {
+    const destinationStart = position + 1;
+    position += 1;
+    while (position < content.length && content[position] !== '\n') {
+      if (content[position] === '\\') {
+        position += 2;
         continue;
       }
-      if (content[cursor] === '>') {
-        const lexicalTarget = content.slice(destinationStart, cursor);
-        if (mode === 'definition') return { lexicalTarget, end: cursor + 1 };
-        const end = findInlineDestinationEnd(content, cursor + 1);
+      if (content[position] === '>') {
+        const lexicalTarget = content.slice(destinationStart, position);
+        if (mode === 'definition') return { lexicalTarget, end: position + 1 };
+        const end = findInlineDestinationEnd(content, position + 1);
         return end < 0 ? undefined : { lexicalTarget, end };
       }
-      cursor += 1;
+      position += 1;
     }
     return undefined;
   }
 
-  const destinationStart = cursor;
+  const destinationStart = position;
   let depth = 0;
-  while (cursor < content.length && content[cursor] !== '\n') {
-    const character = content[cursor];
+  while (position < content.length && content[position] !== '\n') {
+    const character = content[position];
     if (character === '\\') {
-      cursor += 2;
+      position += 2;
       continue;
     }
     if (character === '(') {
       depth += 1;
-      cursor += 1;
+      position += 1;
       continue;
     }
     if (character === ')') {
       if (depth > 0) {
         depth -= 1;
-        cursor += 1;
+        position += 1;
         continue;
       }
       if (mode === 'inline') {
         return {
-          lexicalTarget: content.slice(destinationStart, cursor),
-          end: cursor + 1,
+          lexicalTarget: content.slice(destinationStart, position),
+          end: position + 1,
         };
       }
       break;
     }
     if (character === ' ' || character === '\t') break;
-    cursor += 1;
+    position += 1;
   }
-  if (cursor === destinationStart || depth !== 0) return undefined;
-  const lexicalTarget = content.slice(destinationStart, cursor);
-  if (mode === 'definition') return { lexicalTarget, end: cursor };
-  const end = findInlineDestinationEnd(content, cursor);
+  if (position === destinationStart || depth !== 0) return undefined;
+  const lexicalTarget = content.slice(destinationStart, position);
+  if (mode === 'definition') return { lexicalTarget, end: position };
+  const end = findInlineDestinationEnd(content, position);
   return end < 0 ? undefined : { lexicalTarget, end };
 }
 
@@ -407,10 +407,10 @@ function extractDefinitionReferences(content: string): RuntimeSkillReference[] {
   while (lineStart < content.length) {
     const lineEnd = content.indexOf('\n', lineStart);
     const end = lineEnd < 0 ? content.length : lineEnd;
-    let cursor = lineStart;
-    while (cursor < end && cursor - lineStart < 4 && content[cursor] === ' ') cursor += 1;
-    if (cursor - lineStart <= 3 && content[cursor] === '[' && !isEscaped(content, cursor)) {
-      const closingBracket = findClosingBracket(content, cursor);
+    let position = lineStart;
+    while (position < end && position - lineStart < 4 && content[position] === ' ') position += 1;
+    if (position - lineStart <= 3 && content[position] === '[' && !isEscaped(content, position)) {
+      const closingBracket = findClosingBracket(content, position);
       if (closingBracket >= 0 && content[closingBracket + 1] === ':') {
         const destinationStart = findDefinitionDestinationStart(content, closingBracket + 2);
         const destination = destinationStart === undefined
@@ -432,27 +432,27 @@ function extractDefinitionReferences(content: string): RuntimeSkillReference[] {
 
 function extractMarkdownReferences(content: string): RuntimeSkillReference[] {
   const references = extractDefinitionReferences(content);
-  let cursor = 0;
-  while (cursor < content.length) {
-    if (content[cursor] !== '[' || isEscaped(content, cursor)) {
-      cursor += 1;
+  let position = 0;
+  while (position < content.length) {
+    if (content[position] !== '[' || isEscaped(content, position)) {
+      position += 1;
       continue;
     }
-    const closingBracket = findClosingBracket(content, cursor);
+    const closingBracket = findClosingBracket(content, position);
     if (closingBracket < 0 || content[closingBracket + 1] !== '(') {
-      cursor += 1;
+      position += 1;
       continue;
     }
     const destination = parseMarkdownDestination(content, closingBracket + 2, 'inline');
     if (!destination) {
-      cursor = closingBracket + 1;
+      position = closingBracket + 1;
       continue;
     }
     references.push({
       lexicalTarget: destination.lexicalTarget,
       source: 'markdown-link',
     });
-    cursor = destination.end;
+    position = destination.end;
   }
   return references;
 }
@@ -705,13 +705,13 @@ function normalizeMarkdownDestination(
 ): string {
   const referenceLabel = formatReference(skillKey, reference.source, reference.lexicalTarget);
   let normalized = '';
-  for (let cursor = 0; cursor < reference.lexicalTarget.length; cursor += 1) {
-    const character = reference.lexicalTarget[cursor];
+  for (let position = 0; position < reference.lexicalTarget.length; position += 1) {
+    const character = reference.lexicalTarget[position];
     if (character !== '\\') {
       normalized += character;
       continue;
     }
-    const escaped = reference.lexicalTarget[cursor + 1];
+    const escaped = reference.lexicalTarget[position + 1];
     if (!escaped || !ASCII_PUNCTUATION_PATTERN.test(escaped)) {
       throw new Error(`Invalid runtime Skill closure: ${referenceLabel} contains an invalid Markdown escape.`);
     }
@@ -720,7 +720,7 @@ function normalizeMarkdownDestination(
     } else {
       normalized += escaped;
     }
-    cursor += 1;
+    position += 1;
   }
   return normalized;
 }
@@ -731,12 +731,12 @@ function decodeMarkdownPath(
   pathTarget: string,
 ): string {
   const referenceLabel = formatReference(skillKey, reference.source, reference.lexicalTarget);
-  for (let cursor = 0; cursor < pathTarget.length; cursor += 1) {
-    if (pathTarget[cursor] !== '%') continue;
-    if (!/^[0-9A-Fa-f]{2}$/u.test(pathTarget.slice(cursor + 1, cursor + 3))) {
+  for (let position = 0; position < pathTarget.length; position += 1) {
+    if (pathTarget[position] !== '%') continue;
+    if (!/^[0-9A-Fa-f]{2}$/u.test(pathTarget.slice(position + 1, position + 3))) {
       throw new Error(`Invalid runtime Skill closure: ${referenceLabel} contains an invalid percent escape.`);
     }
-    cursor += 2;
+    position += 2;
   }
   try {
     return decodeURIComponent(pathTarget);

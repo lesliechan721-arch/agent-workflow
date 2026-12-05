@@ -675,7 +675,7 @@ export function pluginListRowLayout(options: {
 }
 
 export function AgentStatusText({ text }: { text: string }): React.JSX.Element {
-  const parts = text.split(/([✓↻×?!⊘+] (?:Claude Code|Antigravity|OpenCode|Generic|Cursor|Codex|Pi))/u);
+  const parts = text.split(/([✓↻×?!⊘+] (?:Claude Code|Antigravity|OpenCode|Generic|Codex|Pi))/u);
   return <Text>{parts.map((part, index) => {
     const symbol = part[0];
     const background = symbol === '✓' ? '#214d36' : symbol === '↻' || symbol === '!' ? '#624b20'

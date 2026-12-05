@@ -173,7 +173,7 @@ test('reads raw native paths internally and redacts the completed management rep
   const completed = stdout => ({ stdout, stderr: '', exitCode: 0, signal: null, timedOut: false,
     cancelled: false, maxBufferExceeded: false, terminationReason: 'complete',
     containmentMode: 'verified-observed', gradingEvidenceAccepted: true, descendantCleanupGuaranteed: false });
-  const report = await probeClientInterfaces('antigravity', { executable: '/fixed/antigravity', prefix: [] }, ctx,
+  const report = await probeClientInterfaces({ executable: '/fixed/antigravity', prefix: [] }, ctx,
     async (launcher, args, options) => {
       if (args[0] === '--version') return completed('1.3.4');
       if (args[0] === '--help') return completed('Usage: antigravity [command]\nplugin');
@@ -197,7 +197,7 @@ test('keeps the approved read-only Skill query strict and preserves failures', a
     const completed = stdout => ({ stdout, stderr: '', exitCode: 0, signal: null, timedOut: false,
       cancelled: false, maxBufferExceeded: false, terminationReason: 'complete',
       containmentMode: 'verified-observed', gradingEvidenceAccepted: true, descendantCleanupGuaranteed: false });
-    const report = await probeClientInterfaces('antigravity', { executable: '/fixed/antigravity', prefix: [] }, ctx,
+    const report = await probeClientInterfaces({ executable: '/fixed/antigravity', prefix: [] }, ctx,
       async (launcher, args, options) => {
         if (args[0] === '--version') return completed('1.3.4');
         if (args[0] === '--help') return completed('Usage: antigravity [command]');

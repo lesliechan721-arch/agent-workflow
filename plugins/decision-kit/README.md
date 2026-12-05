@@ -9,7 +9,7 @@ aw target set codex claude
 aw plugin install decision-kit --scope user
 ```
 
-支持 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。
+支持 Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。
 
 安装会自动检查同源依赖 `human-content` 与 `agent-subagent`，分别在复杂已有材料妨碍理解时提供 `explain-clearly`，以及在非平凡原型构建时提供 `spawn-subagent` 委派调度。普通短问题与极小原型直接处理，不强制制作阅读页或启动子代理。
 

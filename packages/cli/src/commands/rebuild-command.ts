@@ -856,7 +856,6 @@ function cleanupActionCoversLocation(
 function cleanupLocatorPaths(component: Extract<OwnedComponent, { locator: unknown }>): string[] {
   const locator = component.locator;
   switch (locator.kind) {
-    case 'cursor-workspace-hook': return [locator.hooksPath];
     case 'host-permissions':
     case 'claude-permissions': return [locator.settingsPath];
     case 'codex-instruction': return [locator.configPath];
@@ -3867,11 +3866,9 @@ async function runRebuildCommandInSession(
                   ? path.resolve(component.path)
                   : component.kind === 'native-plugin'
                     ? `native:${component.pluginId}`
-                    : component.locator.kind === 'cursor-workspace-hook'
-                      ? `shared:cursor:${path.resolve(component.locator.hooksPath)}:${component.locator.ownerKey}`
-                      : component.locator.kind === 'claude-permissions' || component.locator.kind === 'host-permissions'
-                        ? `shared:${platform}:${path.resolve(component.locator.settingsPath)}:${component.locator.ownerKey}`
-                        : `shared:${component.label}`),
+                    : component.locator.kind === 'claude-permissions' || component.locator.kind === 'host-permissions'
+                      ? `shared:${platform}:${path.resolve(component.locator.settingsPath)}:${component.locator.ownerKey}`
+                      : `shared:${component.label}`),
             };
             return { key, target, collision };
           } catch (error) {

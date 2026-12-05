@@ -13,7 +13,7 @@ const unsupported: PlatformAgentNaming = { mode: 'unsupported', filePrefix: '', 
 describe('Agent native naming contract', () => {
   it.each<[PlatformId, PlatformAgentNaming]>([
     ['claude', hostPlugin], ['codex', flat], ['pi', flat], ['antigravity', flat],
-    ['cursor', flat], ['copilot', flat], ['grok', flat], ['opencode', unsupported], ['generic', unsupported],
+    ['copilot', flat], ['grok', flat], ['opencode', unsupported], ['generic', unsupported],
   ])('resolves %s naming from either supported identity form', (platform, expected) => {
     expect(resolvePlatformAgentNamingMode(platform)).toBe(expected.mode);
     expect(resolvePlatformAgentNaming(platform, identity)).toEqual(expected);

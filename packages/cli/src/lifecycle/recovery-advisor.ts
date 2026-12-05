@@ -208,7 +208,7 @@ function inventoryCandidate(issue: RecoveryIssue, issues: readonly RecoveryIssue
   }
   if (code === 'portableOutputRecovery' && detail.path) {
     const shared = subject?.target === 'generic' || subject?.target === 'antigravity'
-      ? 'Check whether Codex and Cursor share this directory before moving it. ' : '';
+      ? 'Check which agents read this directory before moving it. ' : '';
     return manual(`${identity}: Back up and inspect the Portable output at ${JSON.stringify(detail.path)}. ${shared}Verify ownership and recheck status before preparing another Review.`, code, subject);
   }
   if (code === 'portableRetirementOutputRetained') {

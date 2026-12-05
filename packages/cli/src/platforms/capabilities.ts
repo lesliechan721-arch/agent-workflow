@@ -5,7 +5,7 @@ import {
 import type { CapabilityInput, QualifiedPlatformProfile } from './contracts.js';
 
 const PROFILE_BASELINES: Record<PlatformId, string> = {
-  codex: '0.155.0', claude: '2.1.292', cursor: 'desktop-3.29_cli-2026.11.05-86047df',
+  codex: '0.155.0', claude: '2.1.292',
   antigravity: 'cli-1.3.4', opencode: '2.0.0', pi: '1.0.0',
   copilot: '1.0.95', grok: 'native-plugin-interface', generic: 'skills-v1',
 };
@@ -56,12 +56,12 @@ export function getQualifiedPlatformProfile(platform: PlatformId): QualifiedPlat
   support('skill.invocation.model', ['true', 'false']);
   support('skill.visibility', supportsHiddenSkills ? ['visible', 'hidden'] : ['visible']);
 
-  support('mcp.transport', ['stdio', 'http', ...(['claude', 'copilot', 'cursor', 'grok'].includes(platform) ? ['sse'] : [])]);
+  support('mcp.transport', ['stdio', 'http', ...(['claude', 'copilot', 'grok'].includes(platform) ? ['sse'] : [])]);
   const coverage = ['main'];
   if (['codex', 'claude', 'copilot', 'grok', 'antigravity'].includes(platform)) coverage.push('plugin-agents');
   if (['codex', 'claude'].includes(platform)) coverage.push('other-agents');
   support('instruction.coverage', coverage);
-  if (platform === 'cursor' || platform === 'antigravity') support('instruction.paths');
+  if (platform === 'antigravity') support('instruction.paths');
   const handlers = HOOK_HANDLERS[platform];
   const matchers: string[] = [];
   for (const dialect of ['common', 'native'] as const) {

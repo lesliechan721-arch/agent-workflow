@@ -216,7 +216,7 @@ interface PlatformAgentNaming {
 | 平台 | mode | filePrefix（例：official/demo） | invocationPrefix |
 | --- | --- | --- | --- |
 | Claude | host-plugin | 空字符串 | `demo:` |
-| Codex、Pi、Antigravity、Cursor、Copilot、Grok | aw-prefix | `aw-official-demo-` | `aw-official-demo-` |
+| Codex、Pi、Antigravity、Copilot、Grok | aw-prefix | `aw-official-demo-` | `aw-official-demo-` |
 | OpenCode、generic | unsupported | 空字符串 | 空字符串 |
 
 renderer 以逻辑角色名声明组件，不预先添加宿主前缀。需要构造实际调用名时使用 Core 的 `resolveAgentInvocationName(context.agentNaming, role)`，而非硬编码来源或插件名。文件名和文件内 name 由 AW 以 `filePrefix` 加归一化角色名生成；完整投影名须是安全路径段且不超过 128 字符。Skill 引用同包 Agent 可以改用下面的[受控占位符](#skill-agent-reference)。

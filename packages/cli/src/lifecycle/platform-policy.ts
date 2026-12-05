@@ -44,7 +44,6 @@ export const PLATFORM_PLACEMENT_POLICIES: Readonly<Record<AgentId, PlatformPlace
   generic: { ...scoped, target: 'generic', projectInheritance: 'generic-shared-skills', activationLayout: 'none' },
   antigravity: { ...scoped, target: 'antigravity', hasNativeInstallCopy: true,
     nativeInstallCopyRoute: 'antigravity-cli', permissionHost: 'antigravity-cli-global' },
-  cursor: { ...scoped, target: 'cursor' },
   opencode: { ...scoped, target: 'opencode', permissionHost: 'opencode' },
   pi: { ...scoped, target: 'pi' },
   grok: { ...scoped, target: 'grok', hasScopedSupplements: 'grok-rules', hasNativeInstallCopy: true,

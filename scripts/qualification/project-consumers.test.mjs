@@ -29,25 +29,22 @@ if (args[0] === 'add') {
   process.exit(0)
 }
 if (args[0] === 'list') {
-  console.log(JSON.stringify([{ name: 'aw-consumer-qualification', scope: 'project', path: path.join(process.cwd(), '.agents', 'skills', 'aw-consumer-qualification'), agents: ['Claude Code', 'Codex', 'Cursor'] }]))
+  console.log(JSON.stringify([{ name: 'aw-consumer-qualification', scope: 'project', path: path.join(process.cwd(), '.agents', 'skills', 'aw-consumer-qualification'), agents: ['Claude Code', 'Codex'] }]))
   process.exit(0)
 }
 process.exit(2)
 `
 const fakeClaude = `#!/usr/bin/env node\nconsole.log('2.1.119 (Claude Code)')\n`
-const fakeCursor = `#!/usr/bin/env node\nconsole.log('agent 1.2.3')\n`
 
 async function harness() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-consumer-harness-'))
   const provider = path.join(root, 'provider.mjs')
   const claude = path.join(root, 'claude.mjs')
-  const cursor = path.join(root, 'cursor.mjs')
   await Promise.all([
     fs.writeFile(provider, fakeProvider, { mode: 0o755 }),
     fs.writeFile(claude, fakeClaude, { mode: 0o755 }),
-    fs.writeFile(cursor, fakeCursor, { mode: 0o755 }),
   ])
-  return { root, provider, claude, cursor }
+  return { root, provider, claude }
 }
 
 test('fake provider proves isolated delivery and reports consumer load as unverified', async () => {
@@ -58,7 +55,6 @@ test('fake provider proves isolated delivery and reports consumer load as unveri
     const report = await runQualification({
       providerCommand: fixture.provider,
       claudeCommand: fixture.claude,
-      cursorCommand: fixture.cursor,
       tempParent: fixture.root,
     })
     assert.equal(report.schemaVersion, 1)
@@ -66,9 +62,7 @@ test('fake provider proves isolated delivery and reports consumer load as unveri
     assert.equal(report.provider.projectAssociationVerified, true)
     assert.deepEqual(report.provider.targets.map(target => target.complete), [true, true])
     assert.equal(report.consumers.claudeCode.version, '2.1.119')
-    assert.equal(report.consumers.cursor.version, '1.2.3')
     assert.equal(report.consumers.claudeCode.status, 'unverified')
-    assert.equal(report.consumers.cursor.status, 'unverified')
     assert.equal(report.status, 'unverified')
     assert.equal(report.isolation.cleanup, 'completed')
     const serialized = JSON.stringify(report)
@@ -76,6 +70,7 @@ test('fake provider proves isolated delivery and reports consumer load as unveri
     assert.equal(serialized.includes('qualification-secret-value'), false)
     const calls = (await fs.readFile(path.join(fixture.root, 'calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
     assert.deepEqual(calls.map(call => call.args[0]), ['--version', 'add', 'list'])
+    assert.deepEqual(calls[1].args.slice(4), ['--agent', 'codex', 'claude-code', '--copy', '--yes'])
     const realRoot = await fs.realpath(fixture.root)
     for (const call of calls) {
       assert.equal(call.cwd.startsWith(realRoot), true)
@@ -121,7 +116,6 @@ test('public entry writes one redacted JSON report', async () => {
         ...process.env,
         PROJECT_CONSUMERS_QUALIFICATION_PROVIDER: fixture.provider,
         CLAUDE_QUALIFICATION_CLI: fixture.claude,
-        CURSOR_QUALIFICATION_CLI: fixture.cursor,
         PROJECT_CONSUMERS_QUALIFICATION_REPORT: destination,
         QUALIFICATION_TEST_SECRET: 'qualification-secret-value',
       },

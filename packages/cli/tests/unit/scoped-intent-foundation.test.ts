@@ -142,9 +142,9 @@ describe('scoped intent foundation', () => {
     const exclusions = [{ plugin: 'team/dependency', target: 'codex' as const }];
     expect(() => parsePreferences({ ...createEmptyPreferences(), dependencyScopeOverrides: [] })).toThrow();
     await writePreferences(local, { ...createEmptyPreferences(), targets: ['codex'], exclusions });
-    expect((await setAgents(user, ['cursor', 'cursor'])).value).toMatchObject({ targets: ['cursor'], exclusions });
+    expect((await setAgents(user, ['opencode', 'opencode'])).value).toMatchObject({ targets: ['opencode'], exclusions });
     expect(await resolvePreferencesPath(local)).toBe(await resolvePreferencesPath(user));
-    expect(await observePreferences(local)).toMatchObject({ state: 'valid', value: { targets: ['cursor'], exclusions } });
+    expect(await observePreferences(local)).toMatchObject({ state: 'valid', value: { targets: ['opencode'], exclusions } });
     expect(await fs.pathExists(await resolveIntentPath(user))).toBe(false);
     expect(await fs.pathExists(await resolveIntentPath(local))).toBe(false);
     await resetTargets(user);
@@ -184,9 +184,9 @@ describe('scoped intent foundation', () => {
     const second = { scope: 'project' as const, cwd: linked, env: isolation.env };
     expect(await resolvePreferencesPath(first)).toBe(await resolvePreferencesPath(second));
     await setAgents(first, ['codex']);
-    await setAgents(second, ['cursor']);
-    expect(await observePreferences(first)).toMatchObject({ value: { targets: ['cursor'] } });
-    expect(await observePreferences(second)).toMatchObject({ value: { targets: ['cursor'] } });
+    await setAgents(second, ['opencode']);
+    expect(await observePreferences(first)).toMatchObject({ value: { targets: ['opencode'] } });
+    expect(await observePreferences(second)).toMatchObject({ value: { targets: ['opencode'] } });
     const ordinary = path.join(isolation.layout.fixtureCwd, 'no-repo');
     await fs.ensureDir(ordinary);
     await expect(resolveIntentPath({ scope: 'project', cwd: ordinary, env: isolation.env }))

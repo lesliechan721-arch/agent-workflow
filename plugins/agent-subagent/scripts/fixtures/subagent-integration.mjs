@@ -218,7 +218,7 @@ async function fixture(t, { diagnostics = false } = {}) {
     subagentRetentionHours: 0,
     subagentCommands: [{ key: 'fixture', ...pluginBinding }] } };
   const snapshots = { codex: snapshot };
-  for (const platform of ['claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']) {
+  for (const platform of ['claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok']) {
     const value = structuredClone(snapshot);
     value.platform = value.installedIdentity.platform = platform;
     snapshots[platform] = value;

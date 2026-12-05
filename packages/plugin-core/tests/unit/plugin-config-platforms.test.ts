@@ -34,7 +34,7 @@ describe('Config platform profiles', () => {
           fields: { profile: { ...ref('profile'), default: { model: 'codex-model' } }, retries: { type: 'boolean' } },
           presentation: {},
         },
-        cursor: { fields: { cursorOnly: { type: 'boolean', default: false } } },
+        pi: { fields: { piOnly: { type: 'boolean', default: false } } },
       },
     }
     const normalized = normalizePluginConfigDefinition(source)
@@ -45,8 +45,8 @@ describe('Config platform profiles', () => {
     expect(codex.fields.retries).toEqual({ type: 'boolean' })
     expect(codex.presentation?.groups).toBeUndefined()
     expect(compilePluginConfigDefinition(normalized).fields.profile?.default).toEqual({ model: 'common' })
-    expect(compilePluginConfigDefinition(normalized, 'cursor').fields.cursorOnly?.default).toBe(false)
-    expect(compilePluginConfigDefinition(normalized, 'generic').fields.cursorOnly).toBeUndefined()
+    expect(compilePluginConfigDefinition(normalized, 'pi').fields.piOnly?.default).toBe(false)
+    expect(compilePluginConfigDefinition(normalized, 'generic').fields.piOnly).toBeUndefined()
     for (const platform of [undefined, ...PLATFORM_TARGETS]) {
       expect(selectPluginConfigProfile(normalized, platform)).toEqual(compilePluginConfigDefinition(normalized, platform))
     }
@@ -129,22 +129,22 @@ describe('Config platform profiles', () => {
     })
     const provider = normalizePluginConfigDefinition({ schemaVersion: 5,
       fields: { registry: registry('string', 'common') },
-      platforms: { cursor: { fields: { registry: registry('number', 12) } } },
+      platforms: { pi: { fields: { registry: registry('number', 12) } } },
     })
     const valueRef = { plugin: 'provider', field: 'registry', key: 'key' }
     const source = { schemaVersion: 5, fields: { selected: { type: 'string', default: 'common', valueRef } },
-      platforms: { cursor: { fields: { selected: { type: 'number', default: 12, valueRef } } } } }
+      platforms: { pi: { fields: { selected: { type: 'number', default: 12, valueRef } } } } }
     const consumer = normalizePluginConfigDefinition(source, 'config', { plugin: 'consumer', dependencies: ['provider'] })
-    const context: PluginConfigReferenceContext = { plugin: 'consumer', dependencies: ['provider'], platform: 'cursor',
+    const context: PluginConfigReferenceContext = { plugin: 'consumer', dependencies: ['provider'], platform: 'pi',
       plugins: { provider: { definition: provider, dependencies: [], values: { registry: [{ key: 12 }] } } } }
     expect(validatePluginConfigCandidate(consumer, { selected: 12 }, undefined, context)).toEqual([])
     expect(validatePluginConfigCandidate(consumer, { selected: 'common' }, undefined, context)).toMatchObject([{ code: 'type' }])
-    const selected = compilePluginConfigDefinition(consumer, 'cursor').fields.selected as PluginConfigScalarField
+    const selected = compilePluginConfigDefinition(consumer, 'pi').fields.selected as PluginConfigScalarField
     expect(getPluginConfigReferenceChoices(consumer, selected, {}, context)).toEqual({ choices: [{ value: 12, title: '12' }], issues: [] })
     expect(() => assertPluginConfigReferenceSchemas(consumer, { ...context, platform: undefined }, source)).not.toThrow()
-    const invalid = { ...source, platforms: { cursor: { fields: { selected: { type: 'number', default: 99, valueRef } } } } }
+    const invalid = { ...source, platforms: { pi: { fields: { selected: { type: 'number', default: 99, valueRef } } } } }
     expect(() => assertPluginConfigReferenceSchemas(normalizePluginConfigDefinition(invalid), { ...context, platform: undefined }, invalid)).toThrow('valueRefDefault')
-    const invalidUnused = { ...source, platforms: { cursor: { ...source.platforms.cursor,
+    const invalidUnused = { ...source, platforms: { pi: { ...source.platforms.pi,
       definitions: { unused: { type: 'number', default: 99, valueRef } },
     } } }
     expect(() => assertPluginConfigReferenceSchemas(normalizePluginConfigDefinition(invalidUnused), { ...context, platform: undefined }, invalidUnused)).toThrow('valueRefDefault')

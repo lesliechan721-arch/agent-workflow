@@ -2021,18 +2021,6 @@ export function buildProgram(
   };
 
   const targets = program.command('target');
-  program.command('internal', { hidden: true }).description('AW host integration protocols')
-    .command('cursor-workspace-open').description('Return current Cursor workspace plugin paths')
-    .requiredOption('--scope <scope>', 'user or project scope')
-    .option('--project-root <path>', 'the exact project workspace root')
-    .option('--plugin-id <source/plugin>', 'return only the exact required plugin package')
-    .action(async (rawOptions: { scope: string; projectRoot?: string; pluginId?: string }) => {
-      const { runCursorWorkspaceHookCli } = await import('./platforms/cursor-workspace-hook.js');
-      commandExitState.exitCode = await runCursorWorkspaceHookCli(['--scope', rawOptions.scope,
-        ...(rawOptions.projectRoot ? ['--project-root', rawOptions.projectRoot] : []),
-        ...(rawOptions.pluginId ? ['--plugin-id', rawOptions.pluginId] : [])],
-      { cwd, env, stdin: options.stdin ?? process.stdin, stdout: io.stdout, stderr: io.stderr });
-    });
   const targetIds = new Argument('[targets...]');
   targetIds.argChoices = [...PLATFORM_TARGETS];
   contextualCommand(targets.command('set').addArgument(targetIds))
@@ -2960,11 +2948,6 @@ function scanPresentation(program: Command, argv: readonly string[]) {
 export async function runCli(argv: string[], options: CliRuntimeOptions = {}): Promise<number> {
   const interruption = createPublicCommandInterruption();
   const io = { ...createDefaultIo(), ...options.io };
-  if (argv[0] === 'internal' && argv[1] === 'cursor-workspace-open') {
-    const { runCursorWorkspaceHookCli } = await import('./platforms/cursor-workspace-hook.js');
-    return runCursorWorkspaceHookCli(argv.slice(2), { cwd: options.cwd ?? process.cwd(), env: options.env,
-      stdin: options.stdin ?? process.stdin, stdout: io.stdout, stderr: io.stderr });
-  }
   const delimiter = argv.indexOf('--');
   const awArgs = delimiter < 0 ? argv : argv.slice(0, delimiter);
   const context = createCliExecutionContext({ ...options, io });

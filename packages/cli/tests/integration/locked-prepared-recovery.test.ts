@@ -16,7 +16,7 @@ import { fixture } from '../helpers/joint-recovery-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 
-beforeEach(() => { installNativeTestDiscovery(); });
+beforeEach(() => { installNativeTestDiscovery({ appPlatforms: ['antigravity'] }); });
 
 it('narrows detail to the selected dependency closure without narrowing global ownership', async () => {
   const f = await fixture(false, ['claude'], { a: ['b'], b: [], c: [] });
@@ -191,17 +191,17 @@ it('rebuilds a healthy selected Portable root and keeps its verified dependency'
 // Test Value Gate: multi-target offline cleanup must share read-only inventory per scope
 // without redundant preview refreshes, while still rejecting pre-execution and inter-cleanup drift.
 it('shares read-only cleanup inventory per scope and still detects drift before and between cleanups', async () => {
-  const f = await fixture(false, ['opencode', 'cursor'], { a: ['d'], b: ['d'], d: [] }, (name, manifest) => {
+  const f = await fixture(false, ['opencode', 'antigravity'], { a: ['d'], b: ['d'], d: [] }, (name, manifest) => {
     if (name === 'd') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
   });
-  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'cursor']);
+  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'antigravity']);
   expect((await runRecovery('sync', [], f.options)).ok).toBe(true);
 
   await setTargets({ ...f.options, scope: 'user' }, []);
   const opencodeUserA = path.join(f.nativeSkill('opencode', 'user', 'a'), 'SKILL.md');
   const opencodeUserD = path.join(f.nativeSkill('opencode', 'user', 'd'), 'SKILL.md');
   const opencodeProjectB = path.join(f.nativeSkill('opencode', 'project', 'b'), 'SKILL.md');
-  const cursorUserA = path.join(f.nativeSkill('cursor', 'user', 'a'), 'SKILL.md');
+  const antigravityUserA = path.join(f.nativeSkill('antigravity', 'user', 'a'), 'SKILL.md');
   const originalProjectB = await fs.readFile(opencodeProjectB, 'utf8');
 
   let reviewInventories = 0;
@@ -222,7 +222,7 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
     expect(stale.ok).toBe(false);
     expect(stale.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
     expect(await fs.pathExists(opencodeUserA)).toBe(true);
-    expect(await fs.pathExists(cursorUserA)).toBe(true);
+    expect(await fs.pathExists(antigravityUserA)).toBe(true);
   } finally { await plan.context.dispose(); }
 
   await fs.writeFile(opencodeProjectB, originalProjectB);
@@ -253,7 +253,7 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
 
   // Restore clean outputs and verify a full 8-target retirement bounds inventory scans end to end.
   await fs.writeFile(opencodeUserD, originalUserD);
-  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'cursor']);
+  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'antigravity']);
   expect((await runRecovery('sync', [], f.options)).ok).toBe(true);
   await setTargets({ ...f.options, scope: 'user' }, []);
   let retireInventories = 0;
@@ -278,12 +278,12 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
     .map((target) => `${target.pluginId}:${target.agent}:${target.scope}`)
     .sort();
   expect(retiredKeys).toEqual([
-    'team/a:cursor:user',
+    'team/a:antigravity:user',
     'team/a:opencode:user',
-    'team/b:cursor:project',
+    'team/b:antigravity:project',
     'team/b:opencode:project',
-    'team/d:cursor:project',
-    'team/d:cursor:user',
+    'team/d:antigravity:project',
+    'team/d:antigravity:user',
     'team/d:opencode:project',
     'team/d:opencode:user',
   ]);
@@ -295,7 +295,7 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
   expect(await fs.pathExists(opencodeUserA)).toBe(false);
   expect(await fs.pathExists(opencodeUserD)).toBe(false);
   expect(await fs.pathExists(opencodeProjectB)).toBe(false);
-  expect(await fs.pathExists(cursorUserA)).toBe(false);
+  expect(await fs.pathExists(antigravityUserA)).toBe(false);
 
   // Locked recheck and pre-write cleanup execution must remain distinct evidence windows:
   // drift injected after locked recheck completes must fail closed before deleting outputs.

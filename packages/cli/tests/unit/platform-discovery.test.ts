@@ -340,16 +340,16 @@ describe('read-only target discovery and production selection', () => {
   // an already-started App probe's unconfirmed process cleanup.
   it.runIf(process.platform !== 'win32')('awaits concurrent CLI and App discovery and prioritizes cleanup failure', async () => {
     const ctx = await fixture();
-    await executable(ctx, 'cursor-agent');
+    await executable(ctx, 'opencode');
     const apps = path.join(ctx.cwd, 'Applications');
-    await fs.outputFile(path.join(apps, 'Cursor.app', 'Contents', 'Info.plist'), '<plist/>');
+    await fs.outputFile(path.join(apps, 'OpenCode.app', 'Contents', 'Info.plist'), '<plist/>');
     const abort = new AbortController();
     const cli = Promise.withResolvers<void>();
     const app = Promise.withResolvers<void>();
     const cleanupError = new Error('cleanup unconfirmed');
     const started: string[] = [];
     let settled = false;
-    const pending = discoverPlatform('cursor', { ...ctx, platform: 'darwin', macApplicationsDirectories: [apps],
+    const pending = discoverPlatform('opencode', { ...ctx, platform: 'darwin', macApplicationsDirectories: [apps],
       signal: abort.signal, runner: async (invocation) => {
         if (invocation.command === '/usr/bin/plutil') {
           started.push('app');
@@ -790,21 +790,6 @@ describe('read-only target discovery and production selection', () => {
     const result = await discoverPlatform('copilot', { ...ctx, env: { ...ctx.env, PATH: `${ctx.env!.PATH!}:${healthyBin}` },
       runner: async () => ({ exitCode: 0, stdout: 'GitHub Copilot CLI 1.0.95', stderr: '' }) });
     expect(result.availability).toBe('available'); expect(result.diagnostics[0]?.code).toBe('clientEntryUnresolved');
-  });
-
-  // Test Value Gate: GUI-only Cursor uses its verified App identity and release line, without requiring a PATH CLI.
-  it('discovers supported Cursor App independently and preserves unverified GUI coverage', async () => {
-    const ctx = await fixture();
-    const apps = path.join(ctx.cwd, 'Applications');
-    await fs.outputFile(path.join(apps, 'Cursor.app', 'Contents', 'Info.plist'), '<plist/>');
-    const cursor = await discoverPlatform('cursor', { ...ctx, platform: 'darwin', macApplicationsDirectories: [apps],
-      runner: async ({ args }) => ({ exitCode: 0, stdout: args.includes('CFBundleIdentifier') ? 'com.todesktop.230313mzl4w4u92' : '3.29', stderr: '' }) });
-    expect(cursor.availability).toBe('available');
-    expect(cursor.installations).toEqual([expect.objectContaining({ product: 'app', version: '3.29',
-      entry: { kind: 'directory', configRoot: path.join(ctx.env!.HOME!, '.cursor') } })]);
-    const antigravity = await discoverPlatform('antigravity', ctx);
-    expect(antigravity.availability).toBe('unknown');
-    expect(antigravity.diagnostics[0]?.code).toBe('appDiscoveryUnverified');
   });
 
   // Test Value Gate: an override must select the actual host settings that

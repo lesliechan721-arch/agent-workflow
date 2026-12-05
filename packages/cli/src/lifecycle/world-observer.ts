@@ -868,9 +868,6 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
               if ((live.package === 'present' && (!shared || !inactiveScope) || piRegistrationRemaining) && live.nativeIdentity) {
                 retained.push(live.nativeIdentity.sourceLocation);
               }
-              if (binding.route === 'cursor-workspace-hook' && live.workspaceOpen === 'present') {
-                retained.push((await getDeploymentLayout(ctx, binding)).activationPath);
-              }
               if (retained.length) {
                 observation.blockers.push(...retained.map((file) => retainedOutputDiagnostic(root.pluginId, platform, binding.scope.kind, file)));
                 states.push(ownershipConflict ? 'conflict' : 'drifted');
@@ -879,10 +876,9 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             }
             if (confirmedEmpty) {
               const hiddenEmptyPi = capabilityEmpty && piProjectEmptyDeliveryObserved(binding, live);
-              const cursorHookUnconfirmed = capabilityEmpty && binding.route === 'cursor-workspace-hook' && live.workspaceOpen !== 'absent';
               const piConfigUnconfirmed = capabilityEmpty && binding.route === 'pi-package' && live.configuration?.activation !== 'absent';
               states.push(ownershipConflict ? 'conflict' : live.package === 'unknown' || live.registration === 'unknown' && !hiddenEmptyPi
-                || live.ownership === 'unknown' || observation.blockers.length || cursorHookUnconfirmed || piConfigUnconfirmed || !inactiveScope && !hiddenEmptyPi ? 'unknown'
+                || live.ownership === 'unknown' || observation.blockers.length || piConfigUnconfirmed || !inactiveScope && !hiddenEmptyPi ? 'unknown'
                 : live.package === 'absent' || shared ? 'satisfied' : 'drifted');
               continue;
             }
@@ -892,10 +888,6 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
               if (requiredActivation === 'disabled') warn('nativeActivationDisabled');
               if (requiredActivation === 'blocked') block(binding.route === 'grok-directory'
                 ? 'grokProjectAuthorizationDenied' : 'nativeActivationBlocked');
-              if (binding.route === 'cursor-workspace-hook') {
-                if (live.workspaceOpen === 'absent') warn('cursorWorkspaceOpenMissing');
-                if (live.workspaceOpen === 'unknown') warn('cursorWorkspaceOpenUnconfirmed');
-              }
             }
             if (ownershipConflict || supplementConflict) states.push('conflict');
             else if (confirmedEmptyPackage && (live.package === 'unknown' || live.registration === 'unknown' || live.ownership === 'unknown')) states.push('unknown');
@@ -910,11 +902,11 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             else if (blockingGaps.length || hasPackageExpectation && registration === 'unknown') states.push('unknown');
             else if (missing) states.push('absent');
             else if (supplementUnknown || hasPackageExpectation && (live.package === 'unknown' || live.ownership === 'unknown'
-              || requiredActivation === 'unknown' || live.workspaceOpen === 'unknown'
+              || requiredActivation === 'unknown'
               || componentUnknown || nativeContentUnconfirmed || projectionUnconfirmed)) states.push('unknown');
             else if (componentMissing || supplementMissing && !dynamicSupplementsUnconfirmed) states.push('absent');
             else if (hasPackageExpectation && ['disabled', 'blocked'].includes(requiredActivation)
-              || live.workspaceOpen === 'absent' && live.package === 'present' || inputDrift || supplementDrift || supplementInputDrift || nativeContentDrift) states.push('drifted');
+              || inputDrift || supplementDrift || supplementInputDrift || nativeContentDrift) states.push('drifted');
             else if (dynamicSupplementsUnconfirmed || supplementSetUnconfirmed || hasPackageExpectation && !packageExpectationConfirmed) states.push('unknown');
             else if (!expectedCount) states.push(live.package === 'absent' && ['absent', 'not-applicable'].includes(live.registration) ? 'satisfied' : 'drifted');
             else states.push('satisfied');

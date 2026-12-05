@@ -72,7 +72,7 @@ feature: "instruction.paths"
 feature: "instruction.after-compaction"
 } | {
 feature: "hook.matcher"
-values: ("common.after_tool" | "common.before_tool" | "common.session_start" | "native.AfterAgent" | "native.AfterTool" | "native.BeforeAgent" | "native.BeforeTool" | "native.ConfigChange" | "native.CwdChanged" | "native.Elicitation" | "native.ElicitationResult" | "native.FileChanged" | "native.InstructionsLoaded" | "native.Notification" | "native.PermissionDenied" | "native.PermissionRequest" | "native.PostCompact" | "native.PostInvocation" | "native.PostToolUse" | "native.PostToolUseFailure" | "native.PreCompact" | "native.PreInvocation" | "native.PreToolUse" | "native.SessionEnd" | "native.SessionStart" | "native.Setup" | "native.Stop" | "native.StopFailure" | "native.SubagentStart" | "native.SubagentStop" | "native.TaskCompleted" | "native.TaskCreated" | "native.TeammateIdle" | "native.UserPromptSubmit" | "native.WorktreeCreate" | "native.WorktreeRemove" | "native.after" | "native.afterFileEdit" | "native.afterMCPExecution" | "native.afterShellExecution" | "native.before" | "native.beforeMCPExecution" | "native.beforeReadFile" | "native.beforeShellExecution" | "native.beforeSubmitPrompt" | "native.before_agent_start" | "native.errorOccurred" | "native.postToolUse" | "native.preToolUse" | "native.sessionEnd" | "native.sessionStart" | "native.session_start" | "native.stop" | "native.subagentStart" | "native.subagentStop" | "native.tool_call" | "native.tool_result" | "native.userPromptSubmitted" | "native.workspaceOpen")[]
+values: ("common.after_tool" | "common.before_tool" | "common.session_start" | "native.AfterAgent" | "native.AfterTool" | "native.BeforeAgent" | "native.BeforeTool" | "native.ConfigChange" | "native.CwdChanged" | "native.Elicitation" | "native.ElicitationResult" | "native.FileChanged" | "native.InstructionsLoaded" | "native.Notification" | "native.PermissionDenied" | "native.PermissionRequest" | "native.PostCompact" | "native.PostInvocation" | "native.PostToolUse" | "native.PostToolUseFailure" | "native.PreCompact" | "native.PreInvocation" | "native.PreToolUse" | "native.SessionEnd" | "native.SessionStart" | "native.Setup" | "native.Stop" | "native.StopFailure" | "native.SubagentStart" | "native.SubagentStop" | "native.TaskCompleted" | "native.TaskCreated" | "native.TeammateIdle" | "native.UserPromptSubmit" | "native.WorktreeCreate" | "native.WorktreeRemove" | "native.after" | "native.before" | "native.before_agent_start" | "native.errorOccurred" | "native.postToolUse" | "native.preToolUse" | "native.sessionEnd" | "native.sessionStart" | "native.session_start" | "native.tool_call" | "native.tool_result" | "native.userPromptSubmitted")[]
 } | {
 feature: "hook.common.before_tool"
 values?: ("notify" | "context" | "block")[]
@@ -176,27 +176,6 @@ values?: ("notify" | "context" | "block")[]
 feature: "hook.native.WorktreeRemove"
 values?: ("notify" | "context" | "block")[]
 } | {
-feature: "hook.native.afterFileEdit"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.afterMCPExecution"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.afterShellExecution"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.beforeMCPExecution"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.beforeReadFile"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.beforeShellExecution"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.beforeSubmitPrompt"
-values?: ("notify" | "context" | "block")[]
-} | {
 feature: "hook.native.before_agent_start"
 values?: ("notify" | "context" | "block")[]
 } | {
@@ -218,22 +197,10 @@ values?: ("notify" | "context" | "block")[]
 feature: "hook.native.session_start"
 values?: ("notify" | "context" | "block")[]
 } | {
-feature: "hook.native.stop"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.subagentStart"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.subagentStop"
-values?: ("notify" | "context" | "block")[]
-} | {
 feature: "hook.native.tool_result"
 values?: ("notify" | "context" | "block")[]
 } | {
 feature: "hook.native.userPromptSubmitted"
-values?: ("notify" | "context" | "block")[]
-} | {
-feature: "hook.native.workspaceOpen"
 values?: ("notify" | "context" | "block")[]
 } | {
 feature: "skill.tools"
@@ -303,13 +270,13 @@ capabilitySetDigest: string
  */
 export type PluginCommand = ({
 sourceDir: PluginPath
-platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok")[]
 runtimeConfig?: CommandRuntimeConfig
 mode: "static"
 routes: CommandRoutes
 } | {
 sourceDir: PluginPath
-platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok")[]
 runtimeConfig?: CommandRuntimeConfig
 mode: "dynamic"
 refreshKeys: string[]
@@ -515,7 +482,7 @@ kind?: ("host" | "command")
 name: string
 version: Semver
 description: string
-platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 dependencies?: string[]
 requires?: Requires
 skills?: "./skills"
@@ -596,14 +563,6 @@ id: string
 feedback: ("notify" | "context" | "block")
 requires?: FeatureRequirement[]
 }[]
-cursor?: {
-event: ("beforeShellExecution" | "afterShellExecution" | "beforeMCPExecution" | "afterMCPExecution" | "beforeReadFile" | "afterFileEdit" | "beforeSubmitPrompt" | "sessionStart" | "sessionEnd" | "subagentStart" | "subagentStop" | "stop" | "workspaceOpen")
-matcher?: string
-command: string
-id: string
-feedback: ("notify" | "context" | "block")
-requires?: FeatureRequirement[]
-}[]
 opencode?: {
 event: ("before" | "after")
 matcher?: string
@@ -671,13 +630,6 @@ paths?: StringArray
 coverage?: ("main" | "plugin-agents" | "other-agents")[]
 })
 antigravity?: (null | {
-name?: string
-title?: string
-content?: string
-paths?: StringArray
-coverage?: ("main" | "plugin-agents" | "other-agents")[]
-})
-cursor?: (null | {
 name?: string
 title?: string
 content?: string
@@ -764,12 +716,6 @@ allow?: PermissionCommands
 ask?: PermissionCommands
 deny?: PermissionCommands
 })
-cursor?: (null | {
-name?: string
-allow?: PermissionCommands
-ask?: PermissionCommands
-deny?: PermissionCommands
-})
 opencode?: (null | {
 name?: string
 allow?: PermissionCommands
@@ -834,13 +780,6 @@ feedback?: ("notify" | "context" | "block")
 requires?: FeatureRequirement[]
 })
 antigravity?: (null | {
-event?: ("before_tool" | "after_tool" | "session_start")
-matcher?: string
-command?: string
-feedback?: ("notify" | "context" | "block")
-requires?: FeatureRequirement[]
-})
-cursor?: (null | {
 event?: ("before_tool" | "after_tool" | "session_start")
 matcher?: string
 command?: string
@@ -918,14 +857,6 @@ model?: string
 promptMode?: ("host-default" | "append" | "replace")
 })
 antigravity?: (null | {
-name?: string
-description?: string
-prompt?: string
-tools?: StringArray
-model?: string
-promptMode?: ("host-default" | "append" | "replace")
-})
-cursor?: (null | {
 name?: string
 description?: string
 prompt?: string
@@ -1112,7 +1043,6 @@ fileRules?: {
 codex?: FileRules
 claude?: FileRules
 antigravity?: FileRules
-cursor?: FileRules
 opencode?: FileRules
 pi?: FileRules
 generic?: FileRules
@@ -1132,23 +1062,23 @@ env: string
 skillRuntimeFiles?: ({
 skill: string
 target: string
-platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 source: string
 } | {
 skill: string
 target: string
-platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 sourceDir: string
 } | {
 skill: string
 target: string
-platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 import: ImportReference
 })[]
 generatedSkillRuntimeFiles?: {
 skill: string
 target: string
-platforms?: ("codex" | "claude" | "antigravity" | "cursor" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
+platforms?: ("codex" | "claude" | "antigravity" | "opencode" | "pi" | "copilot" | "grok" | "generic")[]
 }[]
 skillIncludes?: SkillIncludes
 }
@@ -1160,7 +1090,6 @@ export interface PlatformTemplateValue {
 codex?: (string | boolean)
 claude?: (string | boolean)
 antigravity?: (string | boolean)
-cursor?: (string | boolean)
 opencode?: (string | boolean)
 pi?: (string | boolean)
 generic?: (string | boolean)
@@ -2169,7 +2098,6 @@ platforms?: {
 codex?: ConfigPlatformProfile
 claude?: ConfigPlatformProfile
 antigravity?: ConfigPlatformProfile
-cursor?: ConfigPlatformProfile
 opencode?: ConfigPlatformProfile
 pi?: ConfigPlatformProfile
 generic?: ConfigPlatformProfile

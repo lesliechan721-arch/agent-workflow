@@ -75,7 +75,7 @@ function configPage(options: ConfigReadOptions): ConfigPageViewModel {
   const context = options.context ?? 'user';
   return {
     pluginId, profile, context, layer: { profile, context },
-    configurableLayers: ['common', 'codex', 'claude', 'cursor', 'generic'],
+    configurableLayers: ['common', 'codex', 'claude', 'opencode', 'generic'],
     storedCount: 0,
     presets: [],
     groups: [{
@@ -226,20 +226,20 @@ describe('TUI config save batch result', () => {
       getConfigPage: vi.fn(async (_pluginId, options) => configPage(options)),
     });
     await value.load(); value.push({ name: 'pluginDetail', pluginId });
-    value.beginConfigFlow(pluginId, { platform: 'cursor', context: 'project' });
+    value.beginConfigFlow(pluginId, { platform: 'opencode', context: 'project' });
     const instance = render(<ConsoleAppV4 controller={value} size={{ columns: 80, rows: 24 }} />);
     await nextTurn(5);
-    await input(instance, '\r', '\u0015', 'cursor-value', '\r');
+    await input(instance, '\r', '\u0015', 'opencode-value', '\r');
     await chooseConfigProfile(instance, value, 'generic');
     await input(instance, '\r', '\u0015', 'generic-value', '\r');
-    expect(instance.lastFrame()).not.toContain('cursor-value');
+    expect(instance.lastFrame()).not.toContain('opencode-value');
     await openConfigSave(instance, value);
     expect(captured[0]).toMatchObject({ kind: 'configSaveBatch', apply: false, context: 'project', groups: [
-      { scope: 'user', platform: 'cursor', updates: { mode: 'cursor-value' } },
+      { scope: 'user', platform: 'opencode', updates: { mode: 'opencode-value' } },
       { scope: 'user', platform: 'generic', updates: { mode: 'generic-value' } },
     ] });
     await chooseConfigSave(instance, value, 'apply');
-    expect(captured.at(-1)).toMatchObject({ kind: 'configSave', apply: true, retryApply: true, savedProfiles: ['cursor', 'generic'], targets: ['cursor', 'generic'], updates: {} });
+    expect(captured.at(-1)).toMatchObject({ kind: 'configSave', apply: true, retryApply: true, savedProfiles: ['opencode', 'generic'], targets: ['opencode', 'generic'], updates: {} });
   });
 
   it('keeps the failed Claude draft after applying an already saved Codex profile', async () => {

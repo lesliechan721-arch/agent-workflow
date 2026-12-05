@@ -95,15 +95,6 @@ it('keeps Antigravity scope paths separate while co-readers share each placement
   expect(conflicting.exclusions).toEqual([expect.objectContaining({ reasonCode: 'deploymentLayoutUnconfirmed' }),
     expect.objectContaining({ reasonCode: 'deploymentLayoutUnconfirmed' })]);
 });
-it('separates Cursor scope packages without changing physical identity on upgrades', async () => {
-  const { root, ctx, request } = await fixture('cursor');
-  const user = await resolveDeployments(ctx, request);
-  const update = await resolveDeployments(ctx, { ...request, plugin: { ...request.plugin, version: '2.0.0' } });
-  const project = await resolveDeployments(ctx, { ...request, scope: { kind: 'project', projectRoot: path.join(root, 'project') } });
-  expect(user.bindings[0]!.physicalKey).toBe(update.bindings[0]!.physicalKey);
-  expect(user.bindings[0]!.physicalKey).not.toBe(project.bindings[0]!.physicalKey);
-});
-
 it('uses separate immutable source roots when one AW home serves different native namespaces', async () => {
   const { root, ctx, request } = await fixture('codex');
   const first = await resolveDeployments(ctx, request);
@@ -130,7 +121,6 @@ it('blocks project writes that alias Codex user configuration but retains cleanu
 it.each([
   ['codex', '0.155.0', 'aw-prefix', 'native-package', 'managed-host-resource', false],
   ['claude', '2.1.292', 'host-plugin', 'native-package', 'native-package', true],
-  ['cursor', 'desktop-3.29_cli-2026.11.05-86047df', 'aw-prefix', 'native-package', 'native-package', false],
   ['antigravity', 'cli-1.3.4', 'aw-prefix', 'native-package', 'native-package', false],
   ['opencode', '2.0.0', 'unsupported', 'native-extension', null, false],
   ['pi', '1.0.0', 'aw-prefix', 'native-extension', 'native-extension', false],
@@ -165,12 +155,12 @@ it.each([
     if (platform === 'generic') {
       expect(Object.values(local.features).every(({ status }) => status === 'unsupported')).toBe(true);
     } else {
-      const mcpTransports = ['claude', 'copilot', 'cursor', 'grok'].includes(platform) ? ['http', 'sse', 'stdio'] : ['http', 'stdio'];
+      const mcpTransports = ['claude', 'copilot', 'grok'].includes(platform) ? ['http', 'sse', 'stdio'] : ['http', 'stdio'];
       expect(local.features['mcp.transport']?.values).toEqual(mcpTransports);
       const coverage = ['codex', 'claude'].includes(platform) ? ['main', 'other-agents', 'plugin-agents']
         : ['antigravity', 'grok', 'copilot'].includes(platform) ? ['main', 'plugin-agents'] : ['main'];
       expect(local.features['instruction.coverage']?.values).toEqual(coverage);
-      expect(local.features['instruction.paths']?.status).toBe(['antigravity', 'cursor'].includes(platform) ? 'supported' : 'unsupported');
+      expect(local.features['instruction.paths']?.status).toBe(platform === 'antigravity' ? 'supported' : 'unsupported');
       if (platform === 'opencode') {
         expect(Object.entries(local.features).filter(([id]) => id.startsWith('agent.')).every(([, fact]) => fact.status === 'unsupported')).toBe(true);
       } else {

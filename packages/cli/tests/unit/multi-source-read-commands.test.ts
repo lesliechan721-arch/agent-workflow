@@ -262,7 +262,7 @@ describe('multi-source read commands', () => {
     installNativeTestDiscovery();
     const nativeCliRunner: NativeCliRunner = async () => ({ exitCode: 1, stdout: '', stderr: 'Fixture host observation unavailable.' });
     await createCatalogSnapshotFixture(root, 'demo', [], 'demo\n', (manifest) => {
-      manifest.platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
+      manifest.platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
       manifest.skills = './skills';
       manifest.config = { fields: { rules: { type: 'string', title: '规则', required: true } } };
     });
@@ -274,7 +274,7 @@ describe('multi-source read commands', () => {
     });
 
     const options = { cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0', context: 'user' as const, nativeCliRunner };
-    const targets = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
+    const targets = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
     await setTargets({ scope: 'user', cwd: options.cwd, env: options.env }, targets);
     const undeclared = await readRecoveryStatus(options);
     expect(undeclared.inventory).toEqual([]);

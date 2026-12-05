@@ -14,7 +14,7 @@ aw target set claude
 aw plugin install browser-use --scope user
 ```
 
-支持 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。AW 按目标核对组件能力，并提示客户端无法保证的调用控制。
+支持 Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。AW 按目标核对组件能力，并提示客户端无法保证的调用控制。
 
 需要提前安装 `agent-browser` CLI 和可用浏览器（Chrome/Chromium），安装要求以[上游文档](https://agent-browser.dev/)为准。
 

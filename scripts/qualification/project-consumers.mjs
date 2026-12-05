@@ -12,7 +12,6 @@ const reportPath = path.resolve(here, '../../.dev-workflows/project-plugin-recov
 const skillName = 'aw-consumer-qualification'
 const requiredProviderVersion = '1.5.23'
 const claudeDocs = 'https://code.claude.com/docs/en/skills'
-const cursorDocs = 'https://cursor.com/docs/skills'
 
 async function findExecutable(name, searchPath) {
   if (path.isAbsolute(name)) {
@@ -28,8 +27,7 @@ async function findExecutable(name, searchPath) {
 function exactVersion(output, product) {
   const value = output.trim()
   if (product === 'skills') return /^1\.5\.23$/u.test(value) ? value : null
-  if (product === 'claude') return /^(\d+\.\d+\.\d+) \(Claude Code\)$/u.exec(value)?.[1] ?? null
-  return /^(?:agent |Cursor Agent )?(\d+\.\d+\.\d+)(?: .*)?$/u.exec(value)?.[1] ?? null
+  return /^(\d+\.\d+\.\d+) \(Claude Code\)$/u.exec(value)?.[1] ?? null
 }
 
 async function commandVersion(command, args, options, product) {
@@ -70,7 +68,7 @@ async function observedDelivery(project, source, add, listed) {
     || entry?.path === path.join(realProject, '.agents', 'skills', skillName)
   const associated = entry?.scope === 'project'
     && Array.isArray(entry.agents)
-    && ['Claude Code', 'Codex', 'Cursor'].every(agent => entry.agents.includes(agent))
+    && ['Claude Code', 'Codex'].every(agent => entry.agents.includes(agent))
     && pathMatchesCanonical
   return {
     result: add.code === 0 && listed.code === 0 && targets.every(target => target.complete) && associated
@@ -82,7 +80,7 @@ async function observedDelivery(project, source, add, listed) {
       name: skillName,
       scope: entry.scope === 'project' ? 'project' : 'other',
       agents: Array.isArray(entry.agents)
-        ? entry.agents.filter(agent => ['Claude Code', 'Codex', 'Cursor'].includes(agent)) : [],
+        ? entry.agents.filter(agent => ['Claude Code', 'Codex'].includes(agent)) : [],
     } : null,
     addExitCode: add.code,
     listExitCode: listed.code,
@@ -105,7 +103,6 @@ export async function runQualification(input = {}) {
     provider: { requiredVersion: requiredProviderVersion, actualVersion: null, source: input.providerCommand ? 'provided' : 'npm-registry', delivery: 'unverified', targets: [], projectAssociationVerified: false },
     consumers: {
       claudeCode: { version: null, status: 'unverified', reason: 'notRun', deliveryPath: `.claude/skills/${skillName}`, officialLoadingContract: claudeDocs },
-      cursor: { version: null, status: 'unverified', reason: 'notRun', deliveryPath: `.agents/skills/${skillName}`, officialLoadingContract: cursorDocs },
     },
     evidenceGap: [],
   }
@@ -115,9 +112,8 @@ export async function runQualification(input = {}) {
       ...['AW_HOME', 'AW_CODEX_HOME', 'AW_CLAUDE_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
         'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMPDIR']
         .map(key => localEnv[key]),
-      path.join(home, '.cursor'),
     ].map(directory => fs.mkdir(directory, { recursive: true })))
-    await Promise.all(['.git', '.codex', '.claude', '.cursor'].map(name => fs.mkdir(path.join(project, name))))
+    await Promise.all(['.git', '.codex', '.claude'].map(name => fs.mkdir(path.join(project, name))))
     const source = {
       skill: `---\nname: ${skillName}\ndescription: Local consumer qualification Skill.\n---\n\n# Consumer qualification\n`,
       payload: 'QUALIFICATION\n',
@@ -149,7 +145,7 @@ export async function runQualification(input = {}) {
 
     const add = await boundedCommand(provider, [
       ...providerPrefix, 'add', sourcePath, '--skill', skillName,
-      '--agent', 'codex', 'claude-code', 'cursor', '--copy', '--yes',
+      '--agent', 'codex', 'claude-code', '--copy', '--yes',
     ], providerOptions)
     if (add.timedOut) throw new Error('providerAddTimeout')
     const listed = await boundedCommand(provider, [...providerPrefix, 'list', '--json'], providerOptions)
@@ -159,16 +155,11 @@ export async function runQualification(input = {}) {
     Object.assign(report.provider, { delivery: deliveryResult, ...deliveryEvidence })
     if (delivery.result !== 'verified') throw new Error('providerDeliveryUnverified')
 
-    for (const [id, name, product] of [
-      ['claudeCode', input.claudeCommand ?? 'claude', 'claude'],
-      ['cursor', input.cursorCommand ?? 'agent', 'cursor'],
-    ]) {
-      const executable = await findExecutable(name, input.searchPath ?? process.env.PATH ?? '')
-      const version = await commandVersion(executable, [], { cwd: project, env: localEnv, timeoutMs }, product)
-      report.consumers[id].version = version.version
-      report.consumers[id].reason = version.result === 'versionObserved'
-        ? 'consumerSkillLoadNotObserved' : version.result
-    }
+    const executable = await findExecutable(input.claudeCommand ?? 'claude', input.searchPath ?? process.env.PATH ?? '')
+    const version = await commandVersion(executable, [], { cwd: project, env: localEnv, timeoutMs }, 'claude')
+    report.consumers.claudeCode.version = version.version
+    report.consumers.claudeCode.reason = version.result === 'versionObserved'
+      ? 'consumerSkillLoadNotObserved' : version.result
   } catch (error) {
     const allowed = new Set([
       'npmMissing', 'providerInstallTimeout', 'providerInstallFailed', 'providerVersionMismatch',
@@ -196,7 +187,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const report = await runQualification({
     providerCommand: process.env.PROJECT_CONSUMERS_QUALIFICATION_PROVIDER,
     claudeCommand: process.env.CLAUDE_QUALIFICATION_CLI,
-    cursorCommand: process.env.CURSOR_QUALIFICATION_CLI,
   })
   const destination = process.env.PROJECT_CONSUMERS_QUALIFICATION_REPORT ?? reportPath
   await fs.mkdir(path.dirname(destination), { recursive: true })

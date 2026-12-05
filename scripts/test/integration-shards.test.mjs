@@ -44,7 +44,7 @@ test('Vitest list applies all platform profiles with complete, disjoint shards',
     'catalog-git-publisher-journal.test.ts', 'write-commands-config-values.test.ts',
     'write-commands-dependency-scope-placement.test.ts', 'new.test.tsx',
     'joint-recovery-install.test.ts', 'portable-scope.test.ts',
-    'recovery-native-dispatch-cursor-pi.test.ts', 'recovery-native-dispatch-grok-trust.test.ts',
+    'recovery-native-dispatch-pi.test.ts', 'recovery-native-dispatch-grok-trust.test.ts',
   ];
   await fs.mkdir(path.join(root, 'tests/integration'), { recursive: true });
   for (const name of names) {

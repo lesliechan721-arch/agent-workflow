@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       interfaces_only:
-        description: Observe only fixed Cursor and Antigravity interfaces on Ubuntu x64
+        description: Observe only fixed Antigravity interfaces on Ubuntu x64
         type: boolean
         default: false
       hosts:
@@ -57,7 +57,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Check shipped Catalog capability combinations for all nine targets in both scopes
+      - name: Check shipped Catalog capability combinations for all eight targets in both scopes
         run: node scripts/qualification/shipped-catalog-user.mjs "${{ runner.temp }}/shipped-catalog-user.json"
       - run: pnpm test:qualification:native-platforms:harness
       - run: node --test --test-concurrency=1 scripts/qualification/native-platform-interface-probes.test.mjs scripts/qualification/native-platform-antigravity-management.test.mjs
@@ -114,7 +114,7 @@ jobs:
       - uses: ./.github/actions/native-qualification-host
         with:
           runner-label: ${{ matrix.runner }}
-      - name: Observe fixed Cursor and Antigravity interfaces without credentials
+      - name: Observe fixed Antigravity interfaces without credentials
         if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' && env.RUN_HOST_CHECKS == '1' }}
         continue-on-error: true
         timeout-minutes: 15
@@ -231,17 +231,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/native-results"
           node scripts/qualification/native-platform-public-components.mjs --target generic --scope project --suite project-inheritance --report "$RUNNER_TEMP/native-results/generic-project-inheritance.json"
-      - name: Verify the public Cursor component matrix with its pinned Linux x64 distribution
-        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/native-results"
-          node scripts/qualification/native-platform-public-cursor.mjs "$RUNNER_TEMP/native-results/cursor-components.json"
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-qualification-ubuntu-24.04-cursor-generic
+          name: native-qualification-ubuntu-24.04-generic
           path: ${{ runner.temp }}/native-results/*.json
           if-no-files-found: error
           retention-days: 14
@@ -256,7 +249,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/native-qualification-setup
-      - name: Observe only fixed interfaces in credential-free temporary environments
+      - name: Observe fixed Antigravity interfaces in credential-free temporary environments
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/native-interface-probes"

@@ -1,6 +1,6 @@
 # Agent Workflows
 
-面向 **Codex**、**Claude Code**、**Antigravity**、**Cursor** 等平台的轻量、可组合 Agent 插件系统。
+面向 **Codex**、**Claude Code**、**Antigravity**、**Grok Build** 等平台的轻量、可组合 Agent 插件系统。
 
 Agent Workflows (AW) 不试图将单一开发方法强加给所有任务。它把需求澄清、原型制作、结构化开发、Git 操作、代码探索、内容编写与插件工具解耦为独立能力：用户可显式触发宏流程，模型也可在对话中按需调用轻量 Skill。
 
@@ -72,29 +72,29 @@ aw plugin status --context user
 
 | 插件 | 适用场景 | 支持平台 |
 | --- | --- | --- |
-| [`decision-kit`](plugins/decision-kit/) | 澄清关键歧义、制作轻量决策原型、记录重要决策 | 九平台，按组件能力判定 |
-| [`dev-workflow`](plugins/dev-workflow/) | 结构化全流程开发交付，协调设计、实施、测试与审查 | 九平台，按组件能力判定 |
-| [`human-content`](plugins/human-content/) | 解释复杂资料，输出保留原意的图表、文档或交互式阅读页 | 九平台，按组件能力判定 |
-| [`frontend-design`](plugins/frontend-design/) | 选择视觉方向，设计与打磨网页排版、交互与响应式细节 | 九平台，按组件能力判定 |
-| [`browser-use`](plugins/browser-use/) | 网页浏览器自动化交互与信息检索能力 | 九平台，按组件能力判定 |
-| [`git-toolkit`](plugins/git-toolkit/) | 创建规范本地原子提交，协调 merge/rebase/cherry-pick 冲突与语义交互 | 九平台，按组件能力判定 |
-| [`agent-subagent`](plugins/agent-subagent/) | 选择通用委派配置并管理外部子代理执行 | 九平台，按组件能力判定 |
-| [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片/竞速扇出与多方案竞技场融合）；依赖 `agent-subagent` | 九平台，按组件能力判定 |
-| [`agent-explore`](plugins/agent-explore/) | 组织大范围、多来源只读事实调查；依赖 `agent-subagent` | 九平台，按组件能力判定 |
-| [`agent-advisor`](plugins/agent-advisor/) | 在重要判断卡点取得独立只读第二意见；依赖 `agent-subagent` | 九平台，按组件能力判定 |
+| [`decision-kit`](plugins/decision-kit/) | 澄清关键歧义、制作轻量决策原型、记录重要决策 | 八平台，按组件能力判定 |
+| [`dev-workflow`](plugins/dev-workflow/) | 结构化全流程开发交付，协调设计、实施、测试与审查 | 八平台，按组件能力判定 |
+| [`human-content`](plugins/human-content/) | 解释复杂资料，输出保留原意的图表、文档或交互式阅读页 | 八平台，按组件能力判定 |
+| [`frontend-design`](plugins/frontend-design/) | 选择视觉方向，设计与打磨网页排版、交互与响应式细节 | 八平台，按组件能力判定 |
+| [`browser-use`](plugins/browser-use/) | 网页浏览器自动化交互与信息检索能力 | 八平台，按组件能力判定 |
+| [`git-toolkit`](plugins/git-toolkit/) | 创建规范本地原子提交，协调 merge/rebase/cherry-pick 冲突与语义交互 | 八平台，按组件能力判定 |
+| [`agent-subagent`](plugins/agent-subagent/) | 选择通用委派配置并管理外部子代理执行 | 八平台，按组件能力判定 |
+| [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片/竞速扇出与多方案竞技场融合）；依赖 `agent-subagent` | 八平台，按组件能力判定 |
+| [`agent-explore`](plugins/agent-explore/) | 组织大范围、多来源只读事实调查；依赖 `agent-subagent` | 八平台，按组件能力判定 |
+| [`agent-advisor`](plugins/agent-advisor/) | 在重要判断卡点取得独立只读第二意见；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 
 ### Agent 内容、Skill 与插件作者工具
 
 | 插件 | 适用场景 | 支持平台 |
 | --- | --- | --- |
-| [`agent-content-toolkit`](plugins/agent-content-toolkit/) | 编写、整理与只读评审 AGENTS.md、Prompt 与 Role 说明 | 九平台，按组件能力判定 |
-| [`agent-skill-toolkit`](plugins/agent-skill-toolkit/) | 创建 Agent Skill、设计 Eval 测试用例与技能架构评审 | 九平台，按组件能力判定 |
-| [`aw-development-toolkit`](plugins/aw-development-toolkit/) | 创建与维护 AW Catalog 及 Plugin Source，提供物化与分析工具 | 九平台，按组件能力判定 |
-| [`aw-skill-eval-runner`](plugins/aw-skill-eval-runner/) | 准备并执行 AW Skill 自动化评测（Eval），验证模型表现 | 九平台，按组件能力判定 |
+| [`agent-content-toolkit`](plugins/agent-content-toolkit/) | 编写、整理与只读评审 AGENTS.md、Prompt 与 Role 说明 | 八平台，按组件能力判定 |
+| [`agent-skill-toolkit`](plugins/agent-skill-toolkit/) | 创建 Agent Skill、设计 Eval 测试用例与技能架构评审 | 八平台，按组件能力判定 |
+| [`aw-development-toolkit`](plugins/aw-development-toolkit/) | 创建与维护 AW Catalog 及 Plugin Source，提供物化与分析工具 | 八平台，按组件能力判定 |
+| [`aw-skill-eval-runner`](plugins/aw-skill-eval-runner/) | 准备并执行 AW Skill 自动化评测（Eval），验证模型表现 | 八平台，按组件能力判定 |
 
 ---
 
-九个声明目标为 Codex、Claude、Antigravity、Cursor、OpenCode、Pi、Copilot、Grok 与 Generic。实际可用组件取决于固定平台能力与本机资格；角色、托管命令及模型运行要求仍按各插件说明判断。
+八个声明目标为 Codex、Claude、Antigravity、OpenCode、Pi、Copilot、Grok 与 Generic。实际可用组件取决于固定平台能力与本机资格；角色、托管命令及模型运行要求仍按各插件说明判断。
 
 ## 使用示例
 

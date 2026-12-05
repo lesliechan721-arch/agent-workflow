@@ -19,7 +19,7 @@
 
 ## 平台、scope 与能力
 
-PlatformTarget 有 codex、claude、antigravity、cursor、opencode、pi、copilot、grok、generic。具体 Agent 使用原生包或原生扩展；generic 仅输出通用 Skills。平台允许范围来自 Manifest platforms，省略或空数组允许全部，未知和重复 ID 拒绝。声明允许不代表真实运行；依赖仍须覆盖消费者平台。
+PlatformTarget 有 codex、claude、antigravity、opencode、pi、copilot、grok、generic。具体 Agent 使用原生包或原生扩展；generic 仅输出通用 Skills。平台允许范围来自 Manifest platforms，省略或空数组允许全部，未知和重复 ID 拒绝。声明允许不代表真实运行；依赖仍须覆盖消费者平台。
 
 静态与动态资源归一化为 Skills、MCP、Agents、Hooks、Instructions。作者按平台选择原始内容、替代行为或有意省略的项。AW 标准映射保留声明中的事件、模型、工具和权限要求，缺少安全映射时跳过该入口并报告原因。独立的适用项继续交付。Pi 的角色及依赖角色的 Skill 照常交付，执行扩展的现场缺口单独提示。
 
@@ -37,7 +37,7 @@ Config v5 先按平台替换原始 definitions/fields，再展开引用（跨插
 
 ## 同包 Agent 的实际调用名
 
-Claude 的命名模式为 host-plugin：写规范化短名 role，实际调用 plugin:role。Codex、Pi、Antigravity、Cursor、Copilot、Grok 为 aw-prefix：文件名、文件内 name 与调用名均用 aw-sourceId-plugin-role。OpenCode 和 generic 为 unsupported。查询 `agentNamingMode`；动态上下文提供实例级 `agentNaming`。作者声明逻辑角色名，由 AW 投影，完整文件名（不含扩展名）不得超过 128 字符。
+Claude 的命名模式为 host-plugin：写规范化短名 role，实际调用 plugin:role。Codex、Pi、Antigravity、Copilot、Grok 为 aw-prefix：文件名、文件内 name 与调用名均用 aw-sourceId-plugin-role。OpenCode 和 generic 为 unsupported。查询 `agentNamingMode`；动态上下文提供实例级 `agentNaming`。作者声明逻辑角色名，由 AW 投影，完整文件名（不含扩展名）不得超过 128 字符。
 
 在 Skill Markdown 用双花括号包围 `aw.agent:<name>` 引用同包 Agent；name 对应静态稳定公共名或动态逻辑名，平台 override 改名仍按公共名引用。公共名不能归一化为合法引用键时不可用占位符引用，但实际平台名合法的独立 Agent 仍可交付，投影名及重名限制不变。AW 替换为目标实际调用名；目标能力不足则 Skill 整项 unmet，独立组件仍交付。作者明确省略目标（null override 或 omitted）时保留引用是错误；未声明角色同样拒绝。若平台不支持 Agent 且当前平台与实际 render scope 有适用的动态 renderer，未找到角色的引用按整项 unmet 处理，也适用于混合插件的静态 Skill。不可仅退回猜测的短名或输出裸占位符。导出仅 Skill 时也能补评同 scope 的动态 Agent，不因此导出 Agent 文件。
 

@@ -18,8 +18,8 @@ const skill = (description: string, body = 'PRIVATE-BODY') => `---\nname: inspec
 describe('TUI static source content', () => {
   // Test Value Gate: catalog browsing cannot claim frozen dynamic outputs or leak prompts, commands, MCP credentials, and renderer bodies.
   it('lists static declarations and marks the dynamic component set unknown without executing scripts', async () => {
-    const value = await fixture({ platforms: ['codex', 'cursor', 'grok', 'generic'], skills: './skills', mcpServers: './mcp.json',
-      extensions: { agents: [{ name: 'reviewer', description: 'Review safely.', prompt: 'PRIVATE-PROMPT', agentOverrides: { cursor: null } }],
+    const value = await fixture({ platforms: ['codex', 'copilot', 'grok', 'generic'], skills: './skills', mcpServers: './mcp.json',
+      extensions: { agents: [{ name: 'reviewer', description: 'Review safely.', prompt: 'PRIVATE-PROMPT', agentOverrides: { copilot: null } }],
         instructions: [{ name: 'rules', title: 'Rules', content: 'PRIVATE-INSTRUCTIONS', coverage: ['main'] }],
         hooks: [{ id: 'guard', event: 'before_tool', feedback: 'block', command: 'PRIVATE-COMMAND' }] },
       artifacts: { configKeys: [] }, scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } } });
@@ -39,7 +39,7 @@ describe('TUI static source content', () => {
 
   // Test Value Gate: source inspection must not follow symlinks or invent a Skill for an unfinished directory.
   it('keeps unsafe metadata local, excludes linked directories, and reports incomplete coverage', async () => {
-    const value = await fixture({ platforms: ['cursor'], skills: './skills' });
+    const value = await fixture({ platforms: ['copilot'], skills: './skills' });
     const outside = path.join(value.rootDir, '..', 'private.md'); await fs.writeFile(outside, skill('PRIVATE-EXTERNAL'));
     await fs.ensureDir(path.join(value.rootDir, 'skills', 'unsafe'));
     await fs.symlink(outside, path.join(value.rootDir, 'skills', 'unsafe', 'SKILL.md'));

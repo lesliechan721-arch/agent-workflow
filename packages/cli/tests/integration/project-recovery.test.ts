@@ -700,7 +700,7 @@ describe('scoped recovery integration', () => {
           if (!changed && event.type === 'performance:stage' && event.data?.name === 'recovery.plan'
             && event.data.phase === 'success') {
             changed = true;
-            await setTargets(setup.options(), ['cursor']);
+            await setTargets(setup.options(), ['opencode']);
           }
         } },
       } });
@@ -708,7 +708,7 @@ describe('scoped recovery integration', () => {
     expect(result.ok).toBe(false);
     expect(result.preferencesChanged).toBe(false);
     expect(result.blockers.map((entry) => entry.code)).toContain('operationReviewStale');
-    expect((await fs.readJson(await resolvePreferencesPath(setup.options()))).targets).toEqual(['cursor']);
+    expect((await fs.readJson(await resolvePreferencesPath(setup.options()))).targets).toEqual(['opencode']);
     expect(await portableOutputSnapshot(setup)).toEqual(outputs);
     expect(await fs.pathExists(path.join(nativeSkillRoot(setup, 'alpha')))).toBe(false);
   });

@@ -13,7 +13,6 @@ export function nativeRoute(route: InstallRoute): boolean {
 }
 export function routeReload(route: InstallRoute): DeploymentReceipt['reload'] {
   if (route === 'generic-skills') return 'none';
-  if (route === 'cursor-workspace-hook') return 'workspace-reload';
   return 'new-session';
 }
 function blocked(code: string): never {

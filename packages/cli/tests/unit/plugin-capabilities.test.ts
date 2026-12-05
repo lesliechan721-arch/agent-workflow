@@ -42,8 +42,8 @@ describe('plugin capabilities command', () => {
       }),
       expect.objectContaining({
         field: 'platforms',
-        acceptedValues: ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'],
-        profiles: 'codex, claude, antigravity, cursor, opencode, pi, copilot, grok, generic',
+        acceptedValues: ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'],
+        profiles: 'codex, claude, antigravity, opencode, pi, copilot, grok, generic',
         requires: expect.stringContaining('all canonical targets'),
       }),
       expect.objectContaining({

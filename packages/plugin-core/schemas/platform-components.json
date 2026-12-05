@@ -16,7 +16,6 @@
         "codex",
         "claude",
         "antigravity",
-        "cursor",
         "opencode",
         "pi",
         "copilot",
@@ -2304,244 +2303,6 @@
                 "reasonCodes"
               ]
             },
-            "hook.native.afterFileEdit": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.afterMCPExecution": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.afterShellExecution": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.beforeMCPExecution": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.beforeReadFile": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.beforeShellExecution": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.beforeSubmitPrompt": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
             "hook.native.before_agent_start": {
               "type": "object",
               "additionalProperties": false,
@@ -2780,108 +2541,6 @@
                 "reasonCodes"
               ]
             },
-            "hook.native.stop": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.subagentStart": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.subagentStop": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
             "hook.native.tool_result": {
               "type": "object",
               "additionalProperties": false,
@@ -2917,40 +2576,6 @@
               ]
             },
             "hook.native.userPromptSubmitted": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "status": {
-                  "enum": [
-                    "supported",
-                    "unsupported"
-                  ]
-                },
-                "reasonCodes": {
-                  "$ref": "#/$defs/capabilityReasonCodes"
-                },
-                "maxBytes": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "values": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": [
-                "status",
-                "reasonCodes"
-              ]
-            },
-            "hook.native.workspaceOpen": {
               "type": "object",
               "additionalProperties": false,
               "properties": {
@@ -3518,14 +3143,7 @@
                       "native.WorktreeCreate",
                       "native.WorktreeRemove",
                       "native.after",
-                      "native.afterFileEdit",
-                      "native.afterMCPExecution",
-                      "native.afterShellExecution",
                       "native.before",
-                      "native.beforeMCPExecution",
-                      "native.beforeReadFile",
-                      "native.beforeShellExecution",
-                      "native.beforeSubmitPrompt",
                       "native.before_agent_start",
                       "native.errorOccurred",
                       "native.postToolUse",
@@ -3533,13 +3151,9 @@
                       "native.sessionEnd",
                       "native.sessionStart",
                       "native.session_start",
-                      "native.stop",
-                      "native.subagentStart",
-                      "native.subagentStop",
                       "native.tool_call",
                       "native.tool_result",
-                      "native.userPromptSubmitted",
-                      "native.workspaceOpen"
+                      "native.userPromptSubmitted"
                     ]
                   },
                   "uniqueItems": true

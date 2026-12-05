@@ -315,8 +315,8 @@ describe('Agent-first CLI output rendering', () => {
           diagnostics: [],
         },
         {
-          id: 'cursor',
-          displayName: 'Cursor',
+          id: 'opencode',
+          displayName: 'OpenCode',
           selected: false,
           availability: 'unsupported',
           installations: [{ id: '4', product: 'app', version: '0.40.0', availability: 'unsupported', reasonCodes: [] }],

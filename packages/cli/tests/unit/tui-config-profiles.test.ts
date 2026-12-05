@@ -311,7 +311,7 @@ describe('TUI user configuration profiles', () => {
     const options = { scope: 'user' as const, context: 'user' as const,
       cwd: isolation.layout.fixtureCwd, env: isolation.env, cliVersion: '1.0.0' };
     await writeIntentFixture(options, {
-      roots: [{ pluginId: 'team/demo' }], targets: ['generic', 'cursor', 'codex'],
+      roots: [{ pluginId: 'team/demo' }], targets: ['generic', 'opencode', 'codex'],
       exclusions: [{ plugin: 'team/demo', target: 'codex' }],
     });
     const install = await prepareRecovery('sync', ['team/demo'], options, createCliExecutionContext(options));

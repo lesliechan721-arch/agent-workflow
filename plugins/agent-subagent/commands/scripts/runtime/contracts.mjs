@@ -7,7 +7,7 @@ export const isCommandSubcommand = (value) => typeof value === 'string' && /^[A-
 export const isPluginCommandSelector = (value) => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
 export const isPermissionMode = (value) => ['default', 'auto', 'full-access'].includes(value);
 
-export const NATIVE_PLATFORMS = Object.freeze(['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']);
+export const NATIVE_PLATFORMS = Object.freeze(['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok']);
 
 export const LIMITS = Object.freeze({
   taskBytes: 262144, instructionBytes: 262144,
