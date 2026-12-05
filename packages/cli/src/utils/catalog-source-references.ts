@@ -590,9 +590,17 @@ export async function inventoryLegacyOwnerReferences(options: {
   scope?: Scope;
   includeProjectAgentSkills?: boolean;
 }): Promise<CatalogSourceReferenceInventory> {
+  return inventoryLegacyOwnerReferencesWithRepoRoot(options, resolveRepoRootSync(options.cwd));
+}
+
+async function inventoryLegacyOwnerReferencesWithRepoRoot(options: {
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  scope?: Scope;
+  includeProjectAgentSkills?: boolean;
+}, repoRoot: string): Promise<CatalogSourceReferenceInventory> {
   const env = options.env ?? process.env;
   const awHome = resolveAwHome(env);
-  const repoRoot = resolveRepoRootSync(options.cwd);
   const references: CatalogSourceReference[] = [];
   const errors: CatalogSourceInventoryError[] = [];
   const skillRoots = new Set([
@@ -1242,6 +1250,7 @@ async function oldMarketplaceReferences(
   cwd: string,
   errors: CatalogSourceInventoryError[],
   includePlatformHistoricalProjects: boolean,
+  repoRoot = resolveRepoRootSync(cwd),
 ): Promise<CatalogSourceReference[]> {
   const codexPath = path.join(getCodexHome(env), 'config.toml');
   const claudeSettingsPath = path.join(getClaudeHome(env), 'settings.json');
@@ -1341,9 +1350,9 @@ async function oldMarketplaceReferences(
   ) && !claudeAwIsNamespaced) {
     output.push({ kind: 'legacyMarketplace', location: claudeInstalledPath });
     const canonicalProjectRoot = await inventoryRead({
-      operation: () => fs.realpath(resolveRepoRootSync(cwd)),
-      absent: path.resolve(resolveRepoRootSync(cwd)), errors,
-      location: resolveRepoRootSync(cwd), kind: 'projectRootRead', env, cwd,
+      operation: () => fs.realpath(repoRoot),
+      absent: path.resolve(repoRoot), errors,
+      location: repoRoot, kind: 'projectRootRead', env, cwd,
     });
     try {
       for (const consumer of claudeConsumersFromInstalled(
@@ -1358,7 +1367,7 @@ async function oldMarketplaceReferences(
       errors.push(inventoryError(error, claudeInstalledPath, 'nativeStateRead', env, cwd));
     }
   }
-  const projectSettingsPath = path.join(resolveRepoRootSync(cwd), '.claude', 'settings.json');
+  const projectSettingsPath = path.join(repoRoot, '.claude', 'settings.json');
   const projectSettings = await inventoryRead({
     operation: () => readJsonFileIfExists<Record<string, unknown>>(projectSettingsPath), absent: null, errors,
     location: projectSettingsPath, kind: 'nativeStateRead', env, cwd,
@@ -1535,11 +1544,11 @@ async function verifyOrdinaryPackageTree(root: string): Promise<void> {
 }
 
 async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.ProcessEnv; scope?: Scope;
-  collectPathEvidence?: boolean; nativePathEvidencePlugins?: ReadonlySet<string>; observationPlugins?: ReadonlySet<string> },
+  repoRoot?: string; collectPathEvidence?: boolean; nativePathEvidencePlugins?: ReadonlySet<string>; observationPlugins?: ReadonlySet<string> },
   errors: CatalogSourceInventoryError[], cache?: InventoryCallReadCache): Promise<CatalogSourceReference[]> {
   const references: CatalogSourceReference[] = [];
   const ctx = { cwd: options.cwd, env: options.env };
-  const projectRoot = canonicalizePathThroughExistingAncestorSync(resolveRepoRootSync(options.cwd));
+  const projectRoot = canonicalizePathThroughExistingAncestorSync(options.repoRoot ?? resolveRepoRootSync(options.cwd));
   const roots = new Map<string, { platform: PlatformName; scope: Scope; route: InstallRoute; hostRoot: string; managed: boolean; sourceId?: string }>();
   const add = (root: string, platform: PlatformName, scope: Scope, route: InstallRoute, hostRoot: string, managed = false, sourceId?: string) =>
     roots.set(root, { platform, scope, route, hostRoot, managed, sourceId });
@@ -1717,14 +1726,15 @@ export async function inventoryCatalogSourceReferences(options: {
 }): Promise<CatalogSourceReferenceInventory> {
   const env = options.env ?? process.env;
   const awHome = resolveAwHome(env);
+  const repoRoot = resolveRepoRootSync(options.cwd);
   const callCache = createInventoryCallReadCache();
   const references: CatalogSourceReference[] = [];
   const errors: CatalogSourceInventoryError[] = [];
   const canonicalProjectRoot = await inventoryRead({
-    operation: () => fs.realpath(resolveRepoRootSync(options.cwd)),
-    absent: path.resolve(resolveRepoRootSync(options.cwd)),
+    operation: () => fs.realpath(repoRoot),
+    absent: path.resolve(repoRoot),
     errors,
-    location: resolveRepoRootSync(options.cwd),
+    location: repoRoot,
     kind: 'projectRootRead',
     env,
     cwd: options.cwd,
@@ -1834,7 +1844,6 @@ export async function inventoryCatalogSourceReferences(options: {
       }
     }
   }
-  const repoRoot = resolveRepoRootSync(options.cwd);
   const codexConfigPath = path.join(getCodexHome(env), 'config.toml');
   const projectCodexConfigPath = path.join(repoRoot, '.codex', 'config.toml');
   const userClaudeSettingsPath = path.join(getClaudeHome(env), 'settings.json');
@@ -1862,8 +1871,8 @@ export async function inventoryCatalogSourceReferences(options: {
     canonicalAwRoot,
     projectClaudeLocalSettings,
   ] = await Promise.all([
-    nativeOwnedReferences({ ...options, env }, nativeErrors, callCache),
-    inventoryLegacyOwnerReferences(options),
+    nativeOwnedReferences({ ...options, env, repoRoot }, nativeErrors, callCache),
+    inventoryLegacyOwnerReferencesWithRepoRoot(options, repoRoot),
     Promise.all([
       inventoryRead({
         operation: () => codexSharedOwnerReferences(codexConfigPath, 'user', sharedOwnerErrors, env, options.cwd, callCache),
@@ -1887,6 +1896,7 @@ export async function inventoryCatalogSourceReferences(options: {
       options.cwd,
       oldMarketplaceErrors,
       options.includePlatformHistoricalProjects === true,
+      repoRoot,
     ),
     inventoryRead({
       operation: () => readCachedCodexConfig(codexConfigPath, callCache), absent: null, errors: hostStateErrors,
@@ -1942,7 +1952,7 @@ export async function inventoryCatalogSourceReferences(options: {
     ...await Promise.all((['user', 'project'] as const).map(async (scope) => {
       const location = scope === 'user'
         ? path.join(resolvePlatformConfigRoot('copilot', { cwd: options.cwd, env }), 'settings.json')
-        : path.join(resolveRepoRootSync(options.cwd), '.github', 'copilot', 'settings.local.json');
+        : path.join(repoRoot, '.github', 'copilot', 'settings.local.json');
       const plugins = await inventoryRead({ operation: () => readEnabledPluginsInventory(location), absent: {}, errors,
         location, kind: 'nativeStateRead', env, cwd: options.cwd });
       return [location, plugins, 'copilot', scope] as const;

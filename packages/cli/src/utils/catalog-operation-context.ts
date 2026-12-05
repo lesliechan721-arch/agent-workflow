@@ -66,6 +66,7 @@ interface ValidatedClosureBinding {
 export class CatalogPreparationReadScope {
   readonly #options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
   readonly #lease?: { token: AwHomeMutationToken; epoch: number };
+  #invalidationEpoch = 0;
   #validatedStoreEntries = new Map<string, CatalogStoreEntry>();
   #validatingStoreEntries = new Map<string, Promise<CatalogStoreEntry>>();
   readonly #manifestReads = new Map<string, Promise<PluginMeta>>();
@@ -83,6 +84,11 @@ export class CatalogPreparationReadScope {
   constructor(options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; mutationToken?: AwHomeMutationToken }) {
     this.#options = { env: options.env, signal: options.signal };
     if (options.mutationToken) this.#lease = { token: options.mutationToken, epoch: awHomeMutationEpoch(options.mutationToken) };
+  }
+
+  /** Monotonic counter incremented when bundle/preparation reads are invalidated. */
+  get invalidationEpoch(): number {
+    return this.#invalidationEpoch;
   }
 
   /** Only a scope created in this still unchanged lease can enter its locked preparation. */
@@ -233,6 +239,7 @@ export class CatalogPreparationReadScope {
 
   /** A new read window or an opaque script must never reuse previous bundle bytes. */
   invalidateBundleReads(): void {
+    this.#invalidationEpoch += 1;
     this.#bundleFingerprints.clear();
     this.#staticDeclarations.clear();
     this.#manifestReads.clear();
