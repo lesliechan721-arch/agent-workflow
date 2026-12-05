@@ -290,9 +290,13 @@ describe('five namespaced write commands', () => {
       expect(JSON.parse(suggestions.stdout)).toMatchObject({ data: {
         status: 'ok', items: [{ value: `${platform}-fixture-model` }],
       } });
+      const defaultInstructions = await fs.readFile(
+        path.join(nativePackage(platform === 'claude' ? claude : runtime, 'agent-subagent').root, 'skills/spawn-subagent/assets/task-instructions.md'),
+        'utf8',
+      );
       await fs.writeFile(path.join(project, 'prompt.txt'), 'Public installation task.\n');
       const started = await invoke([
-        ...publishedStart.split(' ').slice(1), '--executor', 'fixture', '--workspace', fixture.workspace, '--prompt-file', 'prompt.txt', '--instructions-file', '',
+        ...publishedStart.split(' ').slice(1), '--executor', 'fixture', '--workspace', fixture.workspace, '--prompt-file', 'prompt.txt',
       ]);
       run = helpers.field(started.stdout, 'run');
       expect(started, JSON.stringify(started)).toMatchObject({ exitCode: 0, stderr: '' });
@@ -301,7 +305,7 @@ describe('five namespaced write commands', () => {
       process.kill(observed.pid, 0);
       expect(observed.argv).toEqual(['fixed-argv']);
       expect(observed.request.args).toEqual([`${platform}-applied`]);
-      expect(observed.request.prompt).toBe('Public installation task.\n');
+      expect(observed.request.prompt).toBe(`Instructions:\n${defaultInstructions}\n\nTask:\nPublic installation task.\n`);
       expect(observed.request.resume).toBe(true);
       const { meta } = await openRun(await storeContext({ homeRoot: fixture.homeRoot }), run);
       expect(meta.installedIdentity).toMatchObject({ platform, pluginId: guideSelector });

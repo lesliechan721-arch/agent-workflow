@@ -61,14 +61,21 @@ async function fixture({ mode = 'native' } = {}) {
     writeFile(path.join(resourceRoot, '.aw', 'command-runtime-config.mjs'), `throw new Error('Eval data observation must not execute an installed helper');\n`),
     writeFile(path.join(skill, 'SKILL.md'), '---\nname: spawn-subagent\ndescription: Declared fixture guide\n---\n\nGuide test fixture.\n'),
   ]);
-  await mkdir(path.join(skill, 'assets'), { recursive: true });
-  await writeFile(path.join(skill, 'assets/task-instructions.md'), text);
+  const defaultInstructions = 'Default neutral task floor.\n';
+  await Promise.all([
+    mkdir(path.join(skill, 'assets'), { recursive: true }),
+    mkdir(path.join(resourceRoot, 'assets'), { recursive: true }),
+  ]);
+  await Promise.all([
+    writeFile(path.join(skill, 'assets/task-instructions.md'), text),
+    writeFile(path.join(resourceRoot, 'assets/task-instructions.md'), defaultInstructions),
+  ]);
   await writeProfiles(workspace, profiles, mode);
   const env = { AW_HOME: awHome };
   const entrypoint = path.join(root, 'adapter.mjs');
   const commandHost = mode === 'native' ? undefined : await fixtureCommandHost(awHome, { entrypoint });
   const input = { case: selected, variant: 'current', paths: { workspace, output, fixtures } };
-  return { root, workspace, output, entrypoint, commandHost, skill, text, profiles, input, installedIdentity, bindingFile, resourceRoot,
+  return { root, workspace, output, entrypoint, commandHost, skill, text, defaultInstructions, profiles, input, installedIdentity, bindingFile, resourceRoot,
     prepare: (request = input) => prepareRoleBoundary(request),
     observe: (keys = ['subagentCommands'], view = packageView) => observeInstalledRuntimeConfig({ packageView: view, selector, env, keys }),
     packageView };
@@ -197,7 +204,7 @@ test('external prepare uses a native workflow and explicit v7 prompt inputs, wit
     await assert.rejects(f.prepare({ ...f.input, case: writable }), /requires native/u);
     const optional = structuredClone(selected); delete optional.input.instructionsFile; optional.input.prompt += ' Stay read-only and give only this assigned second opinion.';
     const withoutInstructions = await f.prepare({ ...f.input, case: optional });
-    assert.match(withoutInstructions.prompt, /--instructions-file with an explicit empty string/u);
+    assert.match(withoutInstructions.prompt, /Omit --instructions-file so the installed default neutral instructions apply/u);
     assert.equal((await contractOf(f)).instructions, undefined);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
@@ -228,7 +235,7 @@ for (const caseId of ['W06-explore-bundle-scope', 'W04-explore-versions', 'J07']
       const prepared = await prepareRun(selectExecution({ ...snapshot, values: snapshot.effectiveValues }, request), request, { environment: f.commandHost.env });
       assert.equal(prepared.request.protocolVersion, 7);
       assert.equal(prepared.request.workspace, f.workspace);
-      assert.equal(prepared.request.prompt, `Instructions:\n${f.text}\n\nTask:\n${selectedCase.input.prompt}`);
+      assert.equal(prepared.request.prompt, `Instructions:\n${f.defaultInstructions}\n\n${f.text}\n\nTask:\n${selectedCase.input.prompt}`);
       for (const source of sources) assert.equal(await readFile(path.join(f.workspace, source), 'utf8'), selectedCase.input.workspaceFiles[source]);
       if (caseId === 'J07') assert.deepEqual(sources, ['src/select.js', 'docs/api/api-v1.md']);
       await assert.rejects(readFile(marker), { code: 'ENOENT' });

@@ -28,7 +28,7 @@
 | `--executor KEY` | 必填 | 已配置的外部执行器 `key`。 |
 | `--prompt-file PATH` 或 `--prompt TEXT` | 二选一必填 | 非空 UTF-8 普通文件（≤256 KiB）或文本；不支持 `-` 或 stdin。 |
 | `--workspace DIR` | 可选，默认当前目录 | 工作目录。 |
-| `--instructions-file FILE` | 可选（三态） | **省略**：自动注入中性默认角色（`assets/task-instructions.md`）；**空字符串 `""`**：不注入任何角色指令；**文件路径**：由父侧读取该 UTF-8 普通文件（≤256 KiB）一次并前置拼入外部 prompt，文件缺失或无效时明确报错。 |
+| `--instructions-file FILE` | 可选（附加） | 始终自动前置注入命令包内的中性默认底线（`assets/task-instructions.md`）；传入该参数时由父侧读取该 UTF-8 普通文件一次并附加在默认底线之后（两者合计 ≤256 KiB），空字符串、文件缺失或无效时明确报错。 |
 | `--model MODEL` / `--reasoning-effort EFFORT` | 可选 | 传入选型阶段确定的具体模型 ID 与强度，不传空字符串；`inspect` 标明 `[efforts=none]` 或外部变体 ID 已含强度后缀（如 `*-high`）时省略 `--reasoning-effort`。 |
 | `--name NAME` | 可选，默认自动生成 | 仅展示，可重名；`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`。 |
 | `--deadline-ms N` | 可选，默认**无执行期限** | 仅明确要求时设置，单位毫秒。 |

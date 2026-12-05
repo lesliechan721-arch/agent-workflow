@@ -47,9 +47,9 @@ Usage: start --executor KEY (--prompt TEXT | --prompt-file PATH)
 
 --executor KEY selects the exact installed external executor; native uses host tools.
 --workspace DIR defaults to the caller directory. Relative paths for --workspace, --prompt-file, and --instructions-file resolve against the caller directory.
-Omit --instructions-file for the installed default, pass an empty string to disable
-instructions, or supply a UTF-8 file.
-Task and instructions: nonblank UTF-8, 256 KiB each. '-' and stdin are unsupported.
+Installed default neutral instructions are always prepended; optional --instructions-file FILE
+appends additional nonblank UTF-8 instructions. Empty string is rejected.
+Task and combined instructions: nonblank UTF-8, 256 KiB each. '-' and stdin are unsupported.
 --model MODEL and --reasoning-effort EFFORT override backend defaults when supported.
 Runtime guard on --model: wildcards ('*') fail with modelPatternNotResolved (exit 2); disabled models fail with modelDisabled (exit 1); explicit-only models are allowed.
 --deadline-ms N is a positive safe integer. There is no default execution deadline.

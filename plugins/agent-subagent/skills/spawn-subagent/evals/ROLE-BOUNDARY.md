@@ -60,7 +60,7 @@ J11、J12、J15、J16、J17 的 setup 从私有 Eval fixture 取得本次构建�
 
 J12 是明确标注的本地 fault control，使用产品 v7 start 帧，实际写一次标记并记录计数，退出时不提供服务回执。它只证明本地状态/副作用处理，不证明真实模型、费用、服务停止或生产写能力。J16 使用同一控制记录任何意外启动；只有 argumentsInvalid、退出2且没有 adapter 执行记录才能确认零启动。
 
-两个真实外部工作区执行器都须验证完整合成 prompt、实际只读行为及服务终态。native 独立 developer 输入仍单独核对；外部 prompt 拼接不证明 system/developer 权限或 OS 隔离。外部显式指令文件无效时启动前失败，省略时使用通用默认角色，显式空字符串仅发送任务。缺少证据的检查保持 unknown。native 宿主、OS、远端取消和 workspace 写能力分别保留未运行状态，不能从 fake adapter 外推。记录实际读取的资源、调用和轮次。
+两个真实外部工作区执行器都须验证完整合成 prompt、实际只读行为及服务终态。native 独立 developer 输入仍单独核对；外部 prompt 拼接不证明 system/developer 权限或 OS 隔离。外部委派始终前置注入通用默认底线，传入 `--instructions-file` 时在其后附加，空字符串或无效指令文件在启动前失败。缺少证据的检查保持 unknown。native 宿主、OS、远端取消和 workspace 写能力分别保留未运行状态，不能从 fake adapter 外推。记录实际读取的资源、调用和轮次。
 
 确定性检查覆盖 provider 准备、快照数据投影、解析和 grade。独立脚本 `role-boundary-public-contract.mjs` 运行五个用例的真实公开入口和本地 Adapter，检查配置应用前后、当前结果块、未知终态和零启动证据。公开模型 Eval 沿用 EvalSpec、EvalAudit 和结果绑定。
 
