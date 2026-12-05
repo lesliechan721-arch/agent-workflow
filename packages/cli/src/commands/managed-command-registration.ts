@@ -11,19 +11,22 @@ export function registerManagedCommandCli(
   },
   setExitCode: (code: number) => void,
 ): void {
-  const group = program.command('command').description('Discover, inspect, and run managed commands');
-  const packages = group.command('package').description('Manage plugin command packages');
-  const entries: Array<{ parent: Command; name: string; args: string; flags: string[] }> = [
-    { parent: group, name: 'list', args: '', flags: ['--contract <id>'] },
-    { parent: group, name: 'show', args: '<selector>', flags: [] },
-    { parent: packages, name: 'sync', args: '<source/plugin>', flags: ['--yes'] },
-    { parent: packages, name: 'remove', args: '<selector>', flags: ['--force', '--yes'] },
+  const group = program.command('command');
+  const packages = group.command('package');
+  const entries: Array<{ parent: Command; name: string; args: string; options: Array<[string, string]> }> = [
+    { parent: group, name: 'list', args: '', options: [['--contract <id>', 'List ready packages with routes declaring this contract']] },
+    { parent: group, name: 'show', args: '<selector>', options: [] },
+    { parent: packages, name: 'sync', args: '<source/plugin>', options: [['--yes', 'Confirm the listed package changes']] },
+    { parent: packages, name: 'remove', args: '<selector>', options: [
+      ['--force', 'Recover a damaged package with verified ownership'],
+      ['--yes', 'Confirm package removal'],
+    ] },
   ];
   for (const entry of entries) {
     const cmd = entry.parent.command(entry.name);
     if (entry.args) cmd.arguments(entry.args);
-    for (const flag of entry.flags) cmd.option(flag, `Set ${flag.split(' ')[0]!.slice(2)}`);
-    cmd.option('-j, --json', 'Output JSON').action(async (...args: unknown[]) => {
+    for (const [flags, description] of entry.options) cmd.option(flags, description);
+    cmd.action(async (...args: unknown[]) => {
       const current = args.at(-1) as Command;
       const tokens = [...(entry.parent === packages ? ['package'] : []), entry.name, ...current.args];
       for (const option of current.options) {
@@ -40,12 +43,12 @@ export function registerManagedCommandCli(
       setExitCode(await (host.runAction ? host.runAction(execution, run) : run()));
     });
   }
-  group.command('run').description('Run a managed command with byte and exit-code passthrough')
-    .argument('<selector>', 'source/plugin or source/plugin/platform for platform-scoped configuration')
+  group.command('run')
+    .argument('<selector>')
     .option('--no-fallback', 'Require a named plugin subcommand')
     .option('--contract <id>', 'Require the selected route to declare this contract')
     .option('--revision <uuid>', 'Require this active package revision')
-    .argument('[args...]', 'Target arguments after the required -- separator').allowUnknownOption(true)
+    .argument('[args...]').allowUnknownOption(true)
     .action(async (_id: string, _args: string[], cmd: Command) => {
       const { runManagedCommandCli } = await import('./managed-commands.js');
       setExitCode(await runManagedCommandCli(['run', ...cmd.args], context(), host));

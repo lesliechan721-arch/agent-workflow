@@ -13,10 +13,10 @@ import type { PublicCommandInterruption } from './commands/public-interruption.j
 import { fileURLToPath } from 'node:url';
 import { registerBeforeSignalExit, withNativeCliInterruption } from './utils/native-cli-interruption.js';
 
-import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
+import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import {
   compilePluginConfigDefinition, selectPluginConfigProfile, PLATFORM_TARGETS,
-  CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS, CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS,
+  CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS, CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS, PLUGIN_AUTHORING_CAPABILITY_SURFACES,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { CatalogSourceMutationReceipt } from './commands/catalog-source.js';
@@ -41,10 +41,6 @@ import type { resolveConfigRead } from './utils/plugin-config.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import type { ResolvedCatalogPlugin } from './utils/multi-source-catalog.js';
-import {
-  sanitizeCatalogSourceError,
-  sanitizeCatalogSourceErrorMessage,
-} from './utils/catalog-public-error.js';
 import { catalogGenerationErrorCode } from './utils/catalog-generation-error.js';
 import type { CatalogOperationContext } from './utils/catalog-operation-context.js';
 import type { AwHomeMutationToken } from './utils/aw-home-mutation-lock.js';
@@ -64,6 +60,8 @@ import {
 } from './commands/plugin-capabilities.js';
 import type { RecoveryReceipt } from './recovery/receipt.js';
 import { registerManagedCommandCli } from './commands/managed-command-registration.js';
+import { AW_EXIT_CODES, AW_SIGNAL_EXIT_CODES, COMMAND_HELP, GLOBAL_OPTION_SPECS } from './commands/help-metadata.js';
+import { renderHelpText, type HelpData } from './output/render/help-text.js';
 
 export type { CliIo } from './commands/runtime.js';
 export type {
@@ -77,6 +75,7 @@ export type {
 } from './commands/catalog-store.js';
 export type CliRuntimeOptions = CliExecutionContextInput;
 const receiptSinks = new WeakMap<(text: string) => void, (value: unknown) => void>();
+const PLUGIN_SCRIPT_TIMEOUT_HELP = 'Override the plugin script timeout in milliseconds for renderers and fragment providers';
 
 function createDefaultIo(): CliIo {
   return {
@@ -854,8 +853,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
   const program = new Command().enablePositionalOptions();
   program
     .name('aw')
-    .description('Agent workflow marketplace installer')
-    .version(cliVersion, '-V, --version', 'output the current aw cli version')
+    .version(cliVersion, '-V, --version', 'Show the current AW CLI version')
+    .helpOption('-h, --help', 'Show command help')
+    .configureHelp({ formatHelp: (selected) => renderHelpText(buildHelpData(program, selected)) })
     .exitOverride()
     .configureOutput({
       writeOut: (text) => io.stdout(text),
@@ -863,11 +863,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       outputError: (text, write) => write(text),
     });
 
-  const dev = program.command('dev').description('Create, validate, build, and publish author sources');
-  const devPlugin = dev.command('plugin').description('Manage plugin source code');
-  const plugin = program
-    .command('plugin')
-    .description('Manage plugin demand, outputs, configuration, and author sources');
+  const dev = program.command('dev');
+  const devPlugin = dev.command('plugin');
+  const plugin = program.command('plugin');
 
   registerManagedCommandCli(
     program,
@@ -880,14 +878,10 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     (code) => { commandExitState.exitCode = code; },
   );
 
-  const self = program
-    .command('self')
-    .description('Describe and check this AW executable');
+  const self = program.command('self');
 
   self
     .command('describe')
-    .description('Describe implemented AW capabilities')
-    .requiredOption('--json', 'emit one machine-readable JSON object')
     .action(async () => {
       const { describeCurrentAw } = await import('./commands/aw-capabilities.js');
       writeJsonReceipt(io.stdout, describeCurrentAw(resolveCliVersion()));
@@ -895,9 +889,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   self
     .command('check')
-    .description('Check nearby plugin requirements against this AW executable')
     .option('--from <path>', 'start discovery from this file or directory')
-    .requiredOption('--json', 'emit one machine-readable JSON object')
     .action(async (rawOptions: { from?: string }) => {
       const { checkCurrentAw } = await import('./commands/aw-capabilities.js');
       const result = await checkCurrentAw({
@@ -908,11 +900,12 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       commandExitState.exitCode = result.ok ? 0 : 1;
     });
 
+  // Advertise the choices while keeping the existing domain error receipt.
+  const authoringSurfaceOption = new Option('--surface <surface>', 'Select one manifest authoring surface');
+  authoringSurfaceOption.argChoices = [...PLUGIN_AUTHORING_CAPABILITY_SURFACES];
   devPlugin
     .command('capabilities')
-    .description('Show the current plugin manifest authoring surface')
-    .option('--surface <surface>', 'manifest | build-config | extensions | mcp | config | scripts | artifacts | platform-components | platform-capabilities | hook-handlers | managed-commands | native-tools')
-    .option('--json', 'emit one machine-readable JSON object', false)
+    .addOption(authoringSurfaceOption)
     .action((rawOptions: { surface?: string; json?: boolean }) => {
       try {
         const surface = rawOptions.surface === undefined
@@ -932,12 +925,10 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   devPlugin
     .command('requirements')
-    .description('Inspect or update effective AW capabilities required by a plugin')
-    .argument('<plugin-directory>', 'plugin source directory')
+    .argument('<plugin-directory>')
     .option('--workspace-root <root>', 'Catalog Workspace root (default: nearest ancestor from plugin directory)')
     .option('--add <capability>', 'add one declared AW capability')
     .option('--remove <capability>', 'remove one declared AW capability')
-    .requiredOption('--json', 'emit one machine-readable JSON object')
     .action(async (pluginDirectory: string, rawOptions: {
       workspaceRoot?: string;
       add?: string;
@@ -969,18 +960,12 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       }
     });
 
-  const skill = dev
-    .command('skill')
-    .description('Install, materialize, or validate Agent Skills');
+  const skill = dev.command('skill');
 
-  const skillEval = dev
-    .command('eval')
-    .description('Prepare or diagnose deterministic Agent Skill Eval inputs');
+  const skillEval = dev.command('eval');
 
   skillEval
     .command('check')
-    .description('Inspect Agent Skill Eval provider readiness without model execution')
-    .requiredOption('--json', 'emit one provider doctor JSON object')
     .action(async () => {
       const { doctorEvalProviders } = await import('@lesliechan721/agent-skill-eval');
       try {
@@ -998,9 +983,8 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   skillEval
     .command('prepare')
-    .description('Prepare one complete Agent Skill Eval input directory')
-    .argument('<plugin>', 'canonical Workspace plugin name')
-    .argument('<skill>', 'owner Skill name')
+    .argument('<plugin>')
+    .argument('<skill>')
     .option('--suite <suite>', 'Eval suite ID')
     .option('--profile <profile>', 'Eval profile ID')
     .option('--config-file <path>', 'non-sensitive plugin config overrides for the Eval profile')
@@ -1013,7 +997,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .option('--previous-version <runtime-skill-root>', 'append a previous-version comparison')
     .option('--keep-workspace', 'retain the preparation materialization workspace', false)
     .requiredOption('--output <spec-directory>', 'new EvalSpec directory')
-    .requiredOption('--json', 'emit one preparation receipt JSON object')
     .action(async (pluginName: string, skillName: string, rawOptions: {
       suite?: string;
       profile?: string;
@@ -1082,14 +1065,11 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       }
     });
 
-  const review = dev
-    .command('review')
-    .description('Inspect and prepare Skill review materializations');
+  const review = dev.command('review');
 
   review
     .command('inspect')
-    .description('Inspect current AW Review source and materialization facts')
-    .argument('<target>', 'Catalog Workspace, Plugin, or source Skill path')
+    .argument('<target>')
     .addOption(strictValueOption('--workspace-root <root>', 'explicit Catalog Workspace root'))
     .option(
       '--skill <name>',
@@ -1119,7 +1099,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       'select the review navigation view',
       ['review'],
     ).default('review'))
-    .option('--json', 'emit one Review inspection JSON object', false)
     .action(async (target: string, rawOptions: {
       workspaceRoot?: string;
       skill: string[];
@@ -1164,8 +1143,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   review
     .command('prepare')
-    .description('Prepare deterministic Skill finals for AW Review')
-    .argument('<target>', 'Plugin or source Skill path')
+    .argument('<target>')
     .addOption(strictValueOption('--workspace-root <root>', 'explicit Catalog Workspace root'))
     .option(
       '--skill <name>',
@@ -1185,7 +1163,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     ).makeOptionMandatory())
     .addOption(strictValueOption('--config <file>', 'review config JSON file'))
     .addOption(strictValueOption('--out <new-dir>', 'new output directory').makeOptionMandatory())
-    .option('--json', 'emit one Review preparation JSON object', false)
     .action(async (target: string, rawOptions: {
       workspaceRoot?: string;
       skill: string[];
@@ -1216,13 +1193,11 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   skill
     .command('export')
-    .description('Write portable Skills to a safe output directory')
-    .argument('<plugin>', 'plugin or source/plugin selector')
+    .argument('<plugin>')
     .addOption(strictValueOption('--platform <target>', 'Platform target profile', PLATFORM_TARGETS).makeOptionMandatory())
     .addOption(strictValueOption('-s, --scope <scope>', 'artifact scope', ['user', 'project']).makeOptionMandatory())
     .requiredOption('--out <dir>', 'output directory')
     .option('--skill <name...>', 'write only selected Skill names')
-    .option('-j, --json', 'emit one receipt v5 JSON object', false)
     .action(async (selector: string, rawOptions: {
       scope: string;
       platform: PlatformTarget;
@@ -1284,23 +1259,15 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   devPlugin
     .command('create')
-    .description('Create a new deterministic plugin scaffold')
-    .addHelpText('after', [
-      '',
-      'During development, keep the current stable target when production content changes.',
-      'Next, run `aw dev plugin validate`, `aw dev plugin test`, `aw dev plugin build`, and `aw dev catalog build`.',
-      'Publish only as an explicit later step; inspect `aw dev catalog publish plan --help` first.',
-      '',
-    ].join('\n'))
-    .argument('<plugin-name>', 'lowercase hyphen-case plugin name')
-    .option('--description <text>', 'plugin description (required)')
+    .argument('<plugin-name>')
+    .option('--description <text>', 'Plugin description')
     .option('--display-name <text>', 'human-facing plugin display name')
     .option('--short-description <text>', 'short plugin UI description')
     .option('--skill-name <name>', 'initial static Skill name')
-    .option('--skill-description <text>', 'initial Skill goal and discovery description')
+    .option('--skill-description <text>', 'Initial Skill goal and discovery description. Required unless --no-skills is used.')
     .option('--skill-short-description <text>', 'initial Skill UI summary (1-64 characters)')
-    .option('--skill-invocation <mode>', 'model | manual | claude-model-only (default: model)')
-    .option('--version <semver>', 'initial stable plugin version (default: 0.1.0)')
+    .option('--skill-invocation <mode>', 'Skill invocation mode (model, manual, or claude-model-only)')
+    .option('--version <semver>', 'Initial stable plugin version')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)')
     .option('--no-skills', 'create the plugin without a skills directory')
     .option('--with-mcp', 'add a minimal .mcp.json', false)
@@ -1308,39 +1275,27 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   skill
     .command('create')
-    .description('Add one static Skill scaffold to an existing plugin')
-    .addHelpText('after', [
-      '',
-      'During development, keep the current stable target when production content changes.',
-      'Next, run `aw dev plugin validate`, `aw dev plugin test`, `aw dev plugin build`, and `aw dev catalog build`.',
-      'Publish only as an explicit later step; inspect `aw dev catalog publish plan --help` first.',
-      '',
-    ].join('\n'))
     .requiredOption('--plugin <name>', 'Plugin that owns the Skill')
-    .option('--skill-name <name>', 'new static Skill name (required)')
-    .option('--skill-description <text>', 'Skill goal and discovery description (required)')
+    .option('--skill-name <name>', 'New static Skill name')
+    .option('--skill-description <text>', 'Skill goal and discovery description')
     .option('--skill-short-description <text>', 'Skill UI summary (1-64 characters)')
-    .option('--skill-invocation <mode>', 'model | manual | claude-model-only (default: model)')
+    .option('--skill-invocation <mode>', 'Skill invocation mode (model, manual, or claude-model-only)')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)');
 
   devPlugin
     .command('validate')
-    .description('Validate one source plugin directory')
-    .argument('<plugin-directory>', 'source plugin directory')
+    .argument('<plugin-directory>')
     .option('--strict-agent-skills', 'allow only Agent Skills portable core frontmatter', false)
-    .option('--claude-skill-profile <profile>', 'current (default) | minimum (Claude 2.1.88 fields)')
-    .option('--version-base <git-ref>', 'production bundle comparison base (default: HEAD)')
-    .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from plugin directory)')
-    .option('--json', 'emit one machine-readable JSON result', false);
+    .option('--claude-skill-profile <profile>', 'Claude frontmatter profile (current or minimum for Claude 2.1.88)')
+    .option('--version-base <git-ref>', 'Git base for production bundle comparison')
+    .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from plugin directory)');
 
   devPlugin
     .command('test')
-    .description('Run deterministic Node tests declared by one source plugin')
-    .argument('<plugin-directory>', 'source plugin directory')
+    .argument('<plugin-directory>')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from plugin directory)')
-    .option('--native-mode <mode>', 'fixture | installed | source-candidate (default: fixture)')
+    .option('--native-mode <mode>', 'Native tool mode (fixture, installed, or source-candidate)')
     .option('--native-context <path>', 'explicit tool context JSON for fixture or source-candidate mode')
-    .option('--json', 'emit one machine-readable JSON result', false)
     .action(async (pluginDirectory: string, rawOptions: {
       workspaceRoot?: string;
       nativeMode?: string;
@@ -1374,12 +1329,10 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   devPlugin
     .command('build')
-    .description('Build and inspect one source plugin bundle')
-    .argument('<plugin-directory>', 'source plugin directory')
+    .argument('<plugin-directory>')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from plugin directory)')
     .option('--out <path>', 'output path inside the Catalog Workspace')
     .option('--force', 'replace an existing generated output', false)
-    .option('--json', 'emit one machine-readable JSON result', false)
     .action(async (pluginDirectory: string, rawOptions: {
       workspaceRoot?: string;
       out?: string;
@@ -1413,29 +1366,23 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   skill
     .command('validate')
-    .description('Validate one Agent Skill directory')
-    .argument('<skill-directory>', 'Agent Skill directory')
+    .argument('<skill-directory>')
     .option(
       '--frontmatter-profile <profile>',
-      'portable-agent-skills | claude-2.1.88 | claude-current (default: portable-agent-skills)',
+      'Frontmatter profile (portable-agent-skills, claude-2.1.88, or claude-current)',
     )
-    .option('--codex-metadata <policy>', 'required | optional | ignore (default: optional)')
-    .option('--json', 'emit one machine-readable JSON result', false);
+    .option('--codex-metadata <policy>', 'Codex metadata policy (required, optional, or ignore)');
 
-  const catalog = dev
-    .command('catalog')
-    .description('Build and manage catalogs');
+  const catalog = dev.command('catalog');
 
   catalog
     .command('create')
-    .description('Initialize a local AW Catalog Workspace')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor, then Git worktree root, then current directory)')
     .option('--owner-name <name>', 'catalog owner name')
     .option('--owner-url <url>', 'catalog owner URL')
     .option('--display-name <name>', 'catalog display name')
-    .option('--catalog-version <version>', 'initial stable or x.y.z-beta.N catalog version (default: 0.1.0)')
+    .option('--catalog-version <version>', 'Initial stable or x.y.z-beta.N Catalog version')
     .option('--force', 'repair a matching managed Catalog Workspace scaffold', false)
-    .option('--json', 'emit one machine-readable JSON result', false)
     .action(async (rawOptions: {
       workspaceRoot?: string;
       ownerName?: string;
@@ -1469,11 +1416,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   catalog
     .command('version')
-    .description('Read or set the Catalog version')
-    .argument('[version]', 'stable or x.y.z-beta.N catalog version')
+    .argument('[version]')
     .option('--bump <level>', 'bump the stable SemVer base: patch, minor, or major')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)')
-    .option('--json', 'emit one machine-readable JSON result', false)
     .action(async (version: string | undefined, rawOptions: {
       workspaceRoot?: string;
       bump?: 'major' | 'minor' | 'patch';
@@ -1505,11 +1450,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   catalog
     .command('build')
-    .description('Build a deterministic development Catalog snapshot')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)')
     .option('--out <path>', 'output path inside the Catalog Workspace')
     .option('--force', 'replace an existing generated output', false)
-    .option('--json', 'emit one machine-readable JSON result', false)
     .action(async (rawOptions: { workspaceRoot?: string; out?: string; force?: boolean; json?: boolean }) => {
       const { CatalogWorkspaceMissingError, resolveCatalogWorkspaceRoot } = await import('./commands/catalog-workspace-resolution.js');
       const { runCatalogBuildCommand } = await import('./authoring/workspace-commands.js');
@@ -1537,9 +1480,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   catalog
     .command('validate')
-    .description('Validate a schema 7 Catalog snapshot')
-    .argument('<snapshot-directory>', 'Catalog snapshot directory')
-    .option('--json', 'emit one machine-readable JSON result', false)
+    .argument('<snapshot-directory>')
     .action(async (snapshotDirectory: string, rawOptions: { json?: boolean }) => {
       const { runCatalogValidateCommand } = await import('./authoring/workspace-commands.js');
       try {
@@ -1558,9 +1499,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   catalog
     .command('status')
-    .description('Inspect static Catalog Workspace, snapshot, and Git facts')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)')
-    .option('--json', 'emit one machine-readable JSON status object', false)
     .action(async (rawOptions: {
       workspaceRoot?: string;
       json?: boolean;
@@ -1576,17 +1515,13 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       commandExitState.exitCode = receipt.ok ? 0 : 1;
     });
 
-  const catalogPublish = catalog
-    .command('publish')
-    .description('Plan or apply a versioned Catalog publication');
+  const catalogPublish = catalog.command('publish');
 
   catalogPublish
     .command('plan')
-    .description('Prepare and inspect the exact Catalog publication plan')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)')
     .option('--remote <name>', 'Git remote (default: origin, otherwise sole remote; explicit if ambiguous)')
-    .option('--branch <name>', 'dedicated Catalog branch (default: catalog)')
-    .option('--json', 'emit one machine-readable JSON result', false)
+    .option('--branch <name>', 'Dedicated Catalog branch')
     .action(async (rawOptions: {
       workspaceRoot?: string;
       remote?: string;
@@ -1636,13 +1571,11 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
 
   catalogPublish
     .command('apply')
-    .description('Apply an authorized Catalog publication plan')
     .option('--workspace-root <path>', 'Catalog Workspace root (default: nearest ancestor from current directory)')
     .option('--remote <name>', 'Git remote (default: origin, otherwise sole remote; explicit if ambiguous)')
-    .option('--branch <name>', 'dedicated Catalog branch (default: catalog)')
+    .option('--branch <name>', 'Dedicated Catalog branch')
     .requiredOption('--expected-plan-digest <sha256>', 'exact plan digest returned by catalog publish plan')
     .option('-y, --yes', 'confirm publication without a prompt', false)
-    .option('--json', 'emit one machine-readable JSON result', false)
     .action(async (rawOptions: {
       workspaceRoot?: string;
       remote?: string;
@@ -1699,9 +1632,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       }
     });
 
-  const catalogDev = dev
-    .command('source')
-    .description('Manage the current Catalog Workspace development source');
+  const catalogDev = dev.command('source');
 
   catalogDev
     .command('activate')
@@ -1710,7 +1641,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .option('--primary', 'make the development source primary', false)
     .option('--force-build', 'rebuild a current snapshot', false)
     .option('-y, --yes', 'confirm affected or unknown source references', false)
-    .requiredOption('--json', 'emit one schema 2 JSON receipt')
     .action(async (rawOptions: {
       workspaceRoot?: string;
       sourceId?: string;
@@ -1751,7 +1681,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
   catalogDev
     .command('status')
     .option('--workspace-root <path>', 'explicit Catalog Workspace root')
-    .requiredOption('--json', 'emit one schema 4 JSON receipt')
     .action(async (rawOptions: { workspaceRoot?: string }) => {
       const { getCatalogDevSourceStatus } = await import('./commands/catalog-dev-source.js');
       const receipt = await getCatalogDevSourceStatus({
@@ -1770,7 +1699,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .option('--source-id <id>', 'recover one managed source by exact ID')
     .option('--replacement-primary <id>', 'replacement when the target source is primary')
     .option('-y, --yes', 'confirm source impact or recovery by source ID', false)
-    .requiredOption('--json', 'emit one schema 4 JSON receipt')
     .action(async (rawOptions: {
       workspaceRoot?: string;
       sourceId?: string;
@@ -1805,9 +1733,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       }
     });
 
-  const catalogSource = program
-    .command('source')
-    .description('Manage catalog sources');
+  const catalogSource = program.command('source');
 
   const writeCatalogSourceFailure = async (
     command: CatalogSourceMutationReceipt['command'],
@@ -1816,6 +1742,8 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     error: unknown,
     sensitiveRoots: readonly string[] = [],
   ): Promise<void> => {
+    // Source diagnostics are needed only on failure, outside the help and version paths.
+    const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
     const failure = sanitizeCatalogSourceError(error, env, sensitiveRoots) as Error & {
       code?: string;
       inventory?: { references?: CatalogSourceMutationReceipt['references'] };
@@ -1842,12 +1770,13 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     commandExitState.exitCode = 1;
   };
 
-  const writeCatalogGenerationFailure = (
+  const writeCatalogGenerationFailure = async (
     command: 'catalog:source:sync' | 'catalog:source:status',
     sourceId: string | undefined,
     json: boolean,
     error: unknown,
-  ): void => {
+  ): Promise<void> => {
+    const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
     const failure = sanitizeCatalogSourceError(error, env) as Error & {
       impact?: import('./types.js').CatalogSourceImpact;
     };
@@ -1914,7 +1843,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     }
     const message = json
       ? failure.message
-      : redactString(sanitizeCatalogSourceErrorMessage(
+      : redactString((await import('./utils/catalog-public-error.js')).sanitizeCatalogSourceErrorMessage(
           error instanceof Error ? error.message : String(error),
           env,
           [cwd],
@@ -1970,7 +1899,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .argument('<id>')
     .option('--replace-damaged', 'replace a damaged Active entry with the current candidate', false)
     .option('-y, --yes', 'confirm affected, unknown, or damaged Active replacement impact', false)
-    .option('-j, --json', 'print the source sync result as JSON', false)
     .action(async (id: string, rawOptions: RawDiagnosticsOptions & {
       check?: boolean;
       replaceDamaged?: boolean;
@@ -2006,7 +1934,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
             : `Catalog source ${id}: ${result.outcome}.`);
         }
       } catch (error) {
-        writeCatalogGenerationFailure(
+        await writeCatalogGenerationFailure(
           'catalog:source:sync',
           id,
           rawOptions.json === true,
@@ -2018,7 +1946,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
   catalogSource
     .command('status')
     .argument('[id]')
-    .option('-j, --json', 'print offline Catalog source status schema 2 as JSON', false)
     .action(async (id: string | undefined, rawOptions: { json?: boolean }) => {
       const { catalogSourceStatusCommand } = await import('./commands/catalog-generation.js');
       try {
@@ -2037,7 +1964,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
           }
         }
       } catch (error) {
-        writeCatalogGenerationFailure(
+        await writeCatalogGenerationFailure(
           'catalog:source:status',
           id,
           rawOptions.json === true,
@@ -2057,7 +1984,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .option('--no-auto-check', 'disable automatic update checks for this source')
     .option('--primary', 'make this source primary', false)
     .option('-y, --yes', 'confirm affected or unknown primary source references', false)
-    .option('-j, --json', 'print mutation receipt as JSON', false)
     .action(async (id: string, rawOptions: RawDiagnosticsOptions & {
       git?: string;
       path?: string;
@@ -2150,7 +2076,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .addOption(new Option('--auto-check', 'enable automatic update checks for this source'))
     .addOption(new Option('--no-auto-check', 'disable automatic update checks for this source'))
     .option('-y, --yes', 'confirm a source identity change', false)
-    .option('-j, --json', 'print mutation receipt as JSON', false)
     .action(async (id: string, rawOptions: RawDiagnosticsOptions & {
       git?: string;
       path?: string;
@@ -2246,7 +2171,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .command('remove')
     .argument('<id>')
     .option('-y, --yes', 'confirm affected or unknown source references', false)
-    .option('-j, --json', 'print mutation receipt as JSON', false)
     .action(async (id: string, rawOptions: RawDiagnosticsOptions & { yes?: boolean; json?: boolean }) => {
       const { preflightCatalogSourceMutation, removeCatalogSourceCommand, sourceMutationConfirmation } = await import('./commands/catalog-source.js');
       try {
@@ -2267,13 +2191,10 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       }
     });
 
-  const catalogStore = program
-    .command('cache')
-    .description('Inspect or prune the immutable Catalog store');
+  const catalogStore = program.command('cache');
 
   catalogStore
     .command('status')
-    .option('-j, --json', 'print Catalog store status as JSON', false)
     .action(async (rawOptions: RawDiagnosticsOptions & { json?: boolean }) => {
       const { catalogStoreErrorCode, catalogStoreStatus } = await import('./commands/catalog-store.js');
       try {
@@ -2295,6 +2216,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
         }
         commandExitState.exitCode = result.ok ? 0 : 1;
       } catch (error) {
+        const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
         const failure = sanitizeCatalogSourceError(error, env);
         const message = redactString(failure.message);
         if (rawOptions.json) writeJsonReceipt(io.stdout, {
@@ -2313,7 +2235,6 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .command('prune')
     .option('--dry-run', 'inspect reclaimable items without deleting them', false)
     .option('-y, --yes', 'delete items classified as safely reclaimable', false)
-    .option('-j, --json', 'print the prune receipt as JSON', false)
     .action(async (rawOptions: RawDiagnosticsOptions & { dryRun?: boolean; yes?: boolean; json?: boolean }) => {
       const { catalogStoreErrorCode, catalogStorePrune } = await import('./commands/catalog-store.js');
       const dryRun = rawOptions.yes !== true;
@@ -2337,6 +2258,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
         }
         commandExitState.exitCode = result.ok ? 0 : 1;
       } catch (error) {
+        const { sanitizeCatalogSourceError } = await import('./utils/catalog-public-error.js');
         const failure = sanitizeCatalogSourceError(error, env);
         const message = redactString(failure.message);
         const code = catalogStoreErrorCode(error);
@@ -2358,12 +2280,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       }
     });
 
-  const recoveryCommand = (command: Command): Command => command
-    .option('-j, --json', 'print one recovery receipt as JSON', false)
-    .option('-v, --verbose', 'show command diagnostics', false)
-    .option('-D, --debug', 'write debug diagnostics to a log file', false)
-    .option('--log-file <path>', 'write debug diagnostics to the specified file');
-  const contextualCommand = (command: Command): Command => recoveryCommand(command)
+  const contextualCommand = (command: Command): Command => command
     .addOption(strictValueOption('--context <context>', 'user only, or user and current project', ['user', 'project']));
   const recoveryScope = (rawOptions: RawRecoveryOptions): Scope =>
     normalizeWriteRequest(() => parseScopeValue(rawOptions.scope));
@@ -2393,7 +2310,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     return work;
   };
 
-  const targets = program.command('target').description('Manage the local platform policy');
+  const targets = program.command('target');
   program.command('internal', { hidden: true }).description('AW host integration protocols')
     .command('cursor-workspace-open').description('Return current Cursor workspace plugin paths')
     .requiredOption('--scope <scope>', 'user or project scope')
@@ -2406,7 +2323,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
         ...(rawOptions.pluginId ? ['--plugin-id', rawOptions.pluginId] : [])],
       { cwd, env, stdin: options.stdin ?? process.stdin, stdout: io.stdout, stderr: io.stderr });
     });
-  contextualCommand(targets.command('set').argument('[targets...]'))
+  const targetIds = new Argument('[targets...]');
+  targetIds.argChoices = [...PLATFORM_TARGETS];
+  contextualCommand(targets.command('set').addArgument(targetIds))
     .option('--none', 'save an empty target set', false)
     .option('--force', 'save newly selected unavailable targets without bypassing installation requirements', false)
     .option('--apply', 'apply the saved target policy in this work context', false)
@@ -2449,17 +2368,13 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
       });
   }
 
-  const config = plugin.command('config').description('Manage user common and platform configuration');
+  const config = plugin.command('config');
   const configCommand = (command: Command): Command => command
     .addOption(strictValueOption('--platform <target>', 'configuration platform; omitted means common', PLATFORM_TARGETS))
-    .addOption(strictValueOption('--context <context>', 'definition and reference context', ['user', 'project']))
-    .option('-j, --json', 'print one JSON object', false)
-    .option('-v, --verbose', 'show command diagnostics', false)
-    .option('-D, --debug', 'write debug diagnostics to a log file', false)
-    .option('--log-file <path>', 'write debug diagnostics to the specified file');
+    .addOption(strictValueOption('--context <context>', 'definition and reference context', ['user', 'project']));
   const configMutation = (command: Command): Command => configCommand(command)
     .option('--apply', 'refresh existing affected outputs after saving', false)
-    .option('--script-timeout <ms>', 'override plugin script timeout in milliseconds')
+    .option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP)
     .option('-y, --yes', 'confirm reviewed output changes', false);
   const configContext = async (context: CliExecutionContext, rawOptions: RawConfigOptions, apply = rawOptions.apply === true) => {
     const { resolveWorkContext } = await import('./intent/work-context.js');
@@ -2473,9 +2388,9 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
   const configPlatform = (rawOptions: RawConfigOptions): PlatformTarget | undefined => rawOptions.platform === undefined
     ? undefined : normalizeWriteRequest(() => parsePlatformTargetValue(rawOptions.platform));
 
-  configCommand(config.command('suggestions').description('Query dynamic configuration suggestions without saving'))
-    .argument('<plugin>', 'source-qualified plugin ID')
-    .argument('<field-path>', 'dot-separated field path, with optional array indices')
+  configCommand(config.command('suggestions'))
+    .argument('<plugin>')
+    .argument('<field-path>')
     .option('--dep <key=value>', 'override a dependency value', (value: string, previous: string[] = []) => [...previous, value])
     .addOption(strictValueOption('--timeout-ms <ms>', 'suggestion provider timeout in milliseconds'))
     .action(async (selector: string, field: string, rawOptions: RawConfigOptions & { dep?: string[]; timeoutMs?: string }) => {
@@ -2875,7 +2790,7 @@ export function buildProgram(options: CliRuntimeOptions = {}, legacyDiagnosticSi
     .addOption(strictValueOption('--platform <target>', 'apply the selected configuration profile', PLATFORM_TARGETS))
     .option('--target <target>', 'limit existing-output refresh to this platform target', collectUniqueOption)
     .option('-y, --yes', 'confirm reviewed output changes', false)
-    .option('--script-timeout <ms>', 'override plugin script timeout in milliseconds')
+    .option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP)
     .action(async (selector: string, rawOptions: RawConfigOptions) => {
       const { preparePublicConfigConfirmation } = await import('./commands/public-config-confirmation.js');
       const { observePreferences } = await import('./intent/deployment-preferences.js');
@@ -3098,16 +3013,19 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
 
   for (const name of ['install', 'remove', 'sync'] as const) {
     const cmd = plugin.command(name).argument(name === 'sync' ? '[plugins...]' : '<plugins...>');
+    // Keep collection and validation at their existing boundaries.
+    const target = new Option('--target <target>', 'Select an execution target').argParser(collectUniqueOption);
+    target.argChoices = [...PLATFORM_TARGETS];
     if (name !== 'sync') cmd.addOption(strictValueOption('--scope <scope>', 'Requirement or physical scope', ['user', 'project']).makeOptionMandatory());
     cmd.addOption(strictValueOption('--context <context>', 'User or current project context', ['user', 'project']))
-      .option('--target <target>', 'Select an execution target', collectUniqueOption)
+      .addOption(target)
       .option('-y, --yes', 'Confirm the listed effects');
     if (name !== 'sync') cmd.addOption(strictValueOption('--only <mode>', 'Limit the effects', name === 'install' ? ['requirements'] : ['requirements', 'outputs']));
-    if (name === 'remove') cmd.description('Remove requirements and owned output, including orphan dependencies')
+    if (name === 'remove') cmd
       .option('--delete-config', 'Delete all local plugin configuration')
       .option('--keep-dependencies', 'Keep orphan dependency output during normal removal')
       .option('--force', 'Bypass the dependency guard; with --only outputs, recover provably owned damaged output');
-    if (name !== 'remove') cmd.option('--script-timeout <ms>', 'Plugin script timeout');
+    if (name !== 'remove') cmd.option('--script-timeout <ms>', PLUGIN_SCRIPT_TIMEOUT_HELP);
     if (name === 'sync') cmd.option('--rebuild', 'Rebuild selected owned output').option('--refresh', 'Refresh required Catalog sources');
     cmd.action(async (plugins: string[], raw: Record<string, unknown>) => {
       const { runPublicLifecycle } = await import('./commands/public-lifecycle.js');
@@ -3115,7 +3033,7 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
       io.result?.(await runActionWithContext(action, () => runPublicLifecycle(name, plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
   }
-  plugin.command('list').description('List available plugins or direct requirements')
+  plugin.command('list')
     .option('--requested', 'List direct requirement roots')
     .addOption(strictValueOption('--scope <scope>', 'Requirement scope', ['user', 'project']))
     .action(async (raw: Record<string, unknown>) => {
@@ -3123,13 +3041,13 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
       const action = context('plugin.list', raw);
       io.result?.(await runActionWithContext(action, () => runPublicPluginList({ ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
-  plugin.command('show').description('Show one plugin').argument('<plugin>')
+  plugin.command('show').argument('<plugin>')
     .action(async (selector: string, raw: RawDiagnosticsOptions) => {
       const { runPublicPluginShow } = await import('./commands/public-plugin-query.js');
       const action = context('plugin.show', raw);
       io.result?.(await runActionWithContext(action, () => runPublicPluginShow(selector, { cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
-  plugin.command('status').description('Inspect requirements, outputs, and coverage').argument('[plugins...]')
+  plugin.command('status').argument('[plugins...]')
     .addOption(strictValueOption('--context <context>', 'Observation context', ['user', 'project']))
     .option('--observe-native', 'Start OpenCode when selected to observe plugin loading')
     .action(async (plugins: string[], raw: Record<string, unknown>) => {
@@ -3138,9 +3056,9 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
       io.result?.(await runActionWithContext(action, () => runPublicPluginStatus(plugins, { ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
 
-  devPlugin.command('remove').description('Delete one owned plugin source tree').argument('<plugin>')
+  devPlugin.command('remove').argument('<plugin>')
     .option('--workspace-root <path>', 'Catalog Workspace root').option('-y, --yes', 'Confirm source deletion');
-  devPlugin.command('status').description('Check source plugin version policy').argument('[plugin]')
+  devPlugin.command('status').argument('[plugin]')
     .option('--all', 'Check all source plugins').option('--base <ref>', 'Git comparison base').option('--workspace-root <path>', 'Catalog Workspace root');
   find(devPlugin, 'build').option('-y, --yes', 'Confirm replacement of generated output');
   find(catalog, 'build').option('-y, --yes', 'Confirm replacement of generated output');
@@ -3187,24 +3105,30 @@ function configurePublicCommands(program: Command, options: CliRuntimeOptions, i
           io.result?.(value);
         } else io.result?.({ ok: exit.exitCode === 0, pluginName: raw.plugin ?? selected.args[0], workspaceRoot: raw.workspaceRoot ?? options.cwd, ...(exit.exitCode ? { errors: [{ code: 'authoringFailed', message: scriptStderr.join('').trim() || 'The authoring tool did not complete.' }] } : {}) });
       });
-      if (!cmd.options.some((option) => option.long === '--json')) cmd.option('-j, --json', 'Output one JSON result');
-      const json = cmd.options.find((option) => option.long === '--json')!;
-      json.makeOptionMandatory(false);
-      if (!json.short) json.short = '-j';
-      if (!cmd.options.some((option) => option.long === '--verbose')) cmd.option('-v, --verbose', 'Show additional details');
-      if (!cmd.options.some((option) => option.long === '--debug')) cmd.option('-D, --debug', 'Write diagnostic logs');
-      if (!cmd.options.some((option) => option.long === '--log-file')) cmd.option('--log-file <path>', 'Diagnostic log path');
-      if (id !== 'command.run' && id !== 'internal' && !id.startsWith('internal.')) {
-        cmd.option('--no-color', 'Disable ANSI colors');
-        cmd.option('--no-progress', 'Disable intermediate progress');
-      }
       attach(cmd);
     }
   };
-  program.option('-j, --json', 'Output one JSON result').option('-v, --verbose', 'Show additional details').option('-D, --debug', 'Write diagnostic logs').option('--log-file <path>', 'Diagnostic log path').option('--no-color', 'Disable ANSI colors').option('--no-progress', 'Disable intermediate progress');
-  program.command('tui').description('Open the interactive console').action(() => undefined);
+  program.command('tui').action(() => undefined);
   attach(program);
+  attachGlobalOptions(program);
   program.hook('preAction', (_root, action) => { action.setOptionValue('json', true); });
+}
+
+function attachGlobalOptions(command: Command): void {
+  const id = commandId(command);
+  const metadata = COMMAND_HELP[id || 'aw'];
+  if (metadata) {
+    command.description(metadata.description);
+    for (const argument of command.registeredArguments) {
+      argument.description = metadata.arguments?.[argument.name()]?.description ?? '';
+    }
+  }
+  for (const { flags, description } of GLOBAL_OPTION_SPECS) {
+    if ((id === 'command.run' || id === 'internal' || id.startsWith('internal.'))
+      && (flags === '--no-color' || flags === '--no-progress')) continue;
+    command.option(flags, description);
+  }
+  for (const child of command.commands) attachGlobalOptions(child);
 }
 
 function resolveRegisteredCommand(program: Command, argv: readonly string[]): { command: Command | null; index: number } {
@@ -3226,21 +3150,75 @@ function resolveRegisteredCommand(program: Command, argv: readonly string[]): { 
   return { command: current, index: commandIndex };
 }
 
-function helpResult(program: Command, selected: Command): CommandResult {
-  const displayOption = (option: Option) => option.attributeName() === 'color' || option.attributeName() === 'progress';
-  const inherited = selected === program ? [] : program.options.filter((option) =>
-    !displayOption(option) || !selected.options.some((own) => own.attributeName() === option.attributeName()));
-  const options = [...selected.options, ...inherited].filter((option) => commandId(selected) !== 'command.run' || !displayOption(option));
-  return commandResult('help', {
-    command: commandId(selected) || 'aw', description: selected.description(),
-    arguments: selected.registeredArguments.map((argument) => ({ name: argument.name(), required: argument.required, variadic: argument.variadic, description: argument.description })),
-    options: options.map((option) => ({ flags: option.flags, description: option.description, required: option.mandatory, choices: option.argChoices ?? null, conflicts: [] })),
-    commands: selected.commands.map((command) => ({ command: commandId(command), description: command.description() })),
-    resultSchema: { schemaVersion: CLI_OUTPUT_SCHEMA_VERSION, statuses: ['success', 'partial', 'blocked', 'failed'] },
-    rules: commandId(selected) === 'plugin.install' ? ['--scope is required.', '--only requirements cannot use --target or --script-timeout.'] : commandId(selected) === 'plugin.remove' ? ['--scope is required.', '--only outputs requires --target.', '--force cannot use --only requirements.', '--keep-dependencies cannot use --only.', '--delete-config cannot use --only.'] : [],
-    effects: selected.options.some((option) => option.long === '--yes') ? ['Important effects require --yes.'] : [],
-    examples: [selected === program ? ['aw', 'plugin', 'list'] : ['aw', ...commandId(selected).split('.'), '--help']],
-  });
+function argumentUsage(argument: Argument): string {
+  const label = argument.name() + (argument.variadic ? '...' : '');
+  return argument.required ? '<' + label + '>' : '[' + label + ']';
+}
+
+function buildHelpData(program: Command, selected: Command): HelpData {
+  const id = commandId(selected) || 'aw';
+  const metadata = COMMAND_HELP[id];
+  const passthrough = id === 'command.run';
+  const help = selected.createHelp();
+  const commands = help.visibleCommands(selected).filter((child) => selected.commands.includes(child));
+  const usage = [
+    'aw', ...(selected === program ? [] : id.split('.')),
+    ...(commands.length ? ['<command>'] : selected.registeredArguments.map(argumentUsage)), '[options]',
+  ].join(' ');
+  const ownOptions = help.visibleOptions(selected).sort((a, b) =>
+    Number(b.long === '--help') - Number(a.long === '--help'));
+  const optionFlags = new Set<string>();
+  const options: HelpData['options'] = [];
+  // Global options are already registered on their consuming command. Reading
+  // only this owner's options keeps the root's -V separate from child --version.
+  for (const option of ownOptions) {
+    const flag = option.long ?? option.short ?? option.flags;
+    if (optionFlags.has(flag)) continue;
+    const global = flag === '--help' || GLOBAL_OPTION_SPECS.some(({ flags }) => flags === option.flags);
+    if (passthrough && global && flag !== '--help' && flag !== '--json') continue;
+    optionFlags.add(flag);
+    const supplement = metadata?.options?.[flag];
+    const defaultValue: unknown = supplement?.displayDefault ?? option.defaultValue;
+    options.push({
+      flags: option.flags,
+      description: passthrough && flag === '--json' ? 'Output structured help (use with --help)'
+        : supplement?.description ?? option.description,
+      scope: global ? 'global' : 'command',
+      required: supplement?.required ?? option.mandatory,
+      repeatable: supplement?.repeatable ?? option.variadic,
+      choices: option.argChoices ?? null,
+      ...(typeof defaultValue === 'number' || typeof defaultValue === 'string' || defaultValue === true ? { defaultValue } : {}),
+      conflicts: [...supplement?.conflicts ?? []],
+    });
+  }
+  return {
+    command: id,
+    usage: metadata?.usage ?? usage,
+    description: selected.description(),
+    arguments: selected.registeredArguments.map((argument) => {
+      const spec = metadata?.arguments?.[argument.name()];
+      return {
+        name: argument.name(), required: argument.required, variadic: argument.variadic,
+        description: argument.description,
+        ...(spec?.format ? { format: spec.format } : {}),
+        choices: spec?.choices ? [...spec.choices] : argument.argChoices ?? null,
+      };
+    }),
+    options,
+    commands: commands.map((child) => ({
+      command: commandId(child),
+      name: [child.name(), ...child.registeredArguments.map(argumentUsage)].join(' '),
+      description: child.description(),
+    })),
+    resultSchema: {
+      schemaVersion: CLI_OUTPUT_SCHEMA_VERSION, statuses: ['success', 'partial', 'blocked', 'failed'],
+      exitCodes: AW_EXIT_CODES, signalExitCodes: AW_SIGNAL_EXIT_CODES,
+      ...(passthrough ? { passthroughExitCode: true } : {}),
+    },
+    rules: [...metadata?.rules ?? []],
+    effects: [...metadata?.effects ?? []],
+    examples: metadata?.examples?.map((example) => [...example]) ?? [],
+  };
 }
 
 function scanPresentation(program: Command, argv: readonly string[]): { json: boolean; help: boolean; version: boolean; verbose: boolean; noColor: boolean; noProgress: boolean } {
@@ -3353,10 +3331,14 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     return interruption.cleanupFailed ? 1 : interruption.exitCode ?? publicExitCode(result, invalid);
   };
   if (presentation.version) return emit(commandResult('version', { version: program.version()!, resultSchemaVersion: CLI_OUTPUT_SCHEMA_VERSION }));
+  const emitHelp = (target: Command): number => {
+    const data = buildHelpData(program, target);
+    if (json) return emit(commandResult('help', data));
+    io.stdout(renderHelpText(data, { color: capabilities.colorStdout }));
+    return 0;
+  };
   if (selected && presentation.help || argv.length === 0 && !context.interactive || selected === program && json) {
-    const target = selected ?? program;
-    if (!json) { target.configureOutput({ writeOut: io.stdout }); target.outputHelp(); return 0; }
-    return emit(helpResult(program, target));
+    return emitHelp(selected ?? program);
   }
   let bareOptions: RawDiagnosticsOptions | null;
   try { bareOptions = parseBareConsoleOptions(argv); }
@@ -3446,7 +3428,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     await program.parseAsync(['node', 'aw', ...argv]);
     const exitCode = (program as Command & { __awCommandExitState: { exitCode: number } }).__awCommandExitState.exitCode;
     if (receipt === undefined) {
-      if (selected?.commands.length) return emit(helpResult(program, selected));
+      if (selected?.commands.length) return emitHelp(selected);
       throw new Error('The command did not return a result.');
     }
     const actionReceipt = receipt && typeof receipt === 'object' ? receipt as { ok?: boolean; valid?: boolean } : {};
@@ -3473,7 +3455,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     return emit(result, invalid);
   } catch (error) {
     completeAuthorPhase(true);
-    if (error instanceof CommanderError && error.exitCode === 0) return emit(helpResult(program, selected ?? program));
+    if (error instanceof CommanderError && error.exitCode === 0) return emitHelp(selected ?? program);
     const argumentError = error instanceof CommanderError || error instanceof WriteCommandRequestError;
     const raw = id?.startsWith('plugin.config.') && !(error instanceof CommanderError) && !(error instanceof WriteCommandRequestError)
       ? await configMutationFailure(error, options.env ?? process.env, options.cwd ?? process.cwd())

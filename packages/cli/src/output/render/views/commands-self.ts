@@ -4,7 +4,7 @@ import type { CommandManagementResult } from '../../../commands/managed-commands
 import type { ManagedCommandPackageView } from '../../../utils/managed-command-store.js';
 import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../../managed-command-review-text.js';
 import { describeNativeToolClosure } from '../../../utils/native-tool-review.js';
-import { renderShellCommand } from '../../equivalent-command.js';
+import { renderHelpText, type HelpData } from '../help-text.js';
 import type { CellValue, DocumentSection, KeyValue, ViewProjector } from '../document.js';
 import type { RenderOptions } from '../style.js';
 import { nativeToolSections } from '../shared.js';
@@ -163,43 +163,11 @@ export const selfView: ViewProjector = (result, options) => {
   return { summary, sections };
 };
 
-interface HelpData {
-  command: string;
-  description: string;
-  arguments: Array<{ name: string; required: boolean; variadic: boolean; description: string }>;
-  options: Array<{ flags: string; description: string; required: boolean; choices: string[] | null }>;
-  commands: Array<{ command: string; description: string }>;
-  rules: string[];
-  effects: string[];
-  examples: string[][];
-}
-
-export const helpView: ViewProjector = (result) => {
-  const data = result.data as Partial<HelpData>;
-  const summary: KeyValue[] = [];
-  const sections: DocumentSection[] = [];
-  if (data.command) summary.push({ label: 'Command', value: data.command.replaceAll('.', ' ') });
-  if (data.description) summary.push({ label: 'Description', value: data.description });
-  if (data.arguments?.length) sections.push({ title: 'Arguments', blocks: [{
-    kind: 'table', columns: [{ key: 'argument' }, { key: 'description', flexWrap: true }],
-    rows: data.arguments.map((arg) => ({ argument: (arg.required ? '<' : '[') + arg.name + (arg.variadic ? '...' : '') + (arg.required ? '>' : ']'), description: arg.description })),
-  }] });
-  if (data.options?.length) sections.push({ title: 'Options', blocks: [{
-    kind: 'table', columns: [{ key: 'option' }, { key: 'description', flexWrap: true }],
-    rows: data.options.map((option) => ({ option: option.flags, description: [option.description, option.required ? 'Required.' : '', option.choices?.length ? 'Choices: ' + option.choices.join(', ') : ''].filter(Boolean).join(' ') })),
-  }] });
-  if (data.commands?.length) sections.push({ title: 'Commands', blocks: [{
-    kind: 'table', columns: [{ key: 'command' }, { key: 'description', flexWrap: true }],
-    rows: data.commands.map((entry) => ({ command: entry.command.replaceAll('.', ' '), description: entry.description })),
-  }] });
-  for (const [title, entries] of [['Rules', data.rules], ['Effects', data.effects]] as const) {
-    if (entries?.length) sections.push({ title, blocks: [{ kind: 'list', items: entries.map((text) => ({ marker: '•', text })) }] });
-  }
-  if (data.examples?.length) sections.push({ title: 'Examples', blocks: [{
-    kind: 'list', items: data.examples.map((argv) => ({ marker: '$', text: renderShellCommand(argv, 'posix') })),
-  }] });
-  return { summary, sections };
-};
+export const helpView: ViewProjector = (result) => ({
+  sections: renderHelpText(result.data as HelpData).trimEnd().split('\n\n').map((section) => ({
+    blocks: [{ kind: 'raw', lines: section.split('\n') }],
+  })),
+});
 
 export const versionView: ViewProjector = (result) => {
   const data = result.data as { version?: string };
