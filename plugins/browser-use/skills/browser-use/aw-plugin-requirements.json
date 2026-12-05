@@ -3,13 +3,12 @@
   "kind": "aw-plugin-requirements",
   "plugin": {
     "name": "browser-use",
-    "version": "0.1.0-beta.10"
+    "version": "0.1.0-beta.11"
   },
   "requiredCapabilities": [
     "aw.plugin-manifest.v4",
-    "aw.plugin-pre-apply.v1",
     "aw.plugin-skills.v1",
     "aw.portable-skills.v1"
   ],
-  "digest": "sha256:56884042d659dc03e97fcbfed24928ca3ef537e9919a2dff89b2a7a0394aff78"
+  "digest": "sha256:9e2792ce85368f3010832a0390280f776183fd300e44da540a3365b9a0d32ba4"
 }

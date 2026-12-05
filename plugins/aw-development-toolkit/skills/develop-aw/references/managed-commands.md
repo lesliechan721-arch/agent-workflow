@@ -6,7 +6,7 @@
 
 在 Manifest v4 中声明 `aw.managed-commands.v3` 和顶层 `command`。同一 AW_HOME 每个来源和插件共用一个包。将依赖自包含在插件相对 `sourceDir` 中，保留 `.aw/` 给 AW 注入。
 
-- **独立命令插件（`kind: "command"`）**：交付完全平台无关、无宿主组件与宿主市场投影的 User 级命令包时，在 Manifest 顶层声明 `"kind": "command"`（自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`）。严禁声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 或 `command.runtimeConfig.scope: "platform"`；允许 `config`（仅 `common`）、`nativeTools`（仅 `plugin-command`）、无平台 User `scripts.preApply`、`scripts.config.suggestions`、`scripts.node`、`buildConfig`，以及 `command.mode === "dynamic"` 时用 `scripts.artifacts.render` 渲染 `managed-commands` surface。仅可依赖同源 `kind: "command"` 插件，支持被同源 `host`（含 Project 级）依赖并由 `aw plugin install/remove --scope user` 1-to-1 管理生命周期。
+- **独立命令插件（`kind: "command"`）**：交付完全平台无关、无宿主组件与宿主市场投影的 User 级命令包时，在 Manifest 顶层声明 `"kind": "command"`（自动派生 `aw.command-plugin.v1` 与 `aw.managed-commands.v3`）。严禁声明 `platforms`、`command.platforms`、`skills`、`mcpServers`、`extensions`、`artifacts`、`fragmentProviders`、`fragments`、`config.platforms`、任意 `platformOnly: true` 或 `command.runtimeConfig.scope: "platform"`；允许 `config`（仅 `common`）、`nativeTools`（仅 `plugin-command`）、`scripts.config.suggestions`、`scripts.node`、`buildConfig`，以及 `command.mode === "dynamic"` 时用 `scripts.artifacts.render` 渲染 `managed-commands` surface。仅可依赖同源 `kind: "command"` 插件，支持被同源 `host`（含 Project 级）依赖并由 `aw plugin install/remove --scope user` 1-to-1 管理生命周期。
 - **宿主伴生命令（默认 `kind: "host"`）**：默认选择插件支持的全部 Native 平台，通过 `command.platforms` 限定实际发布范围；仅交付角色或 Portable 内容的平台可以留在该集合之外。
 
 静态命令可直接声明路由与可选版本化契约 `contracts`（每条路由最多 8 个不重复 `id`，供 `aw command list --contract <id>` 发现与 `aw command run --contract <id>` 校验）：

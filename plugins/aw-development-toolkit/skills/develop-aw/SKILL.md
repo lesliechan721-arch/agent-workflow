@@ -42,7 +42,7 @@ Workspace 使用用户明确位置、canonical `<root>/plugins/<name>` 的归属
 | --- | --- |
 | 解析 source/final/profile、修改 owner，或准备一个和多个版本 | 来源与运行包（`references/source-materialization.md`） |
 | 创建、修改、注册或验证 Plugin | Plugin 开发（`references/plugin-development.md`） |
-| 选择组件、配置、安装态配置读取或生命周期脚本 | 组件方法（`references/plugin-components.md`） |
+| 选择组件、配置、安装态配置读取或交付验证 | 组件方法（`references/plugin-components.md`） |
 | 声明稳定命令入口、命令包或其权限 | 托管命令（`references/managed-commands.md`） |
 | 给受控命令或测试声明宿主工具协议，或处理工具依赖缺失 | 原生工具（`references/native-tools.md`） |
 | 编译 Node 工具、共享文件、注入或生成 Skill 资源 | 构建与共享（`references/build-and-sharing.md`） |

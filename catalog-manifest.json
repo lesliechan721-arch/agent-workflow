@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.100",
+  "catalogVersion": "0.1.0-beta.101",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "72fa1234f092308825dad7f9356bf07c16a405ee"
+    "sourceHead": "a84cbc9c7c8c25b8fd0c42ac961785fc8de93648"
   },
   "entries": [
     {
@@ -340,7 +340,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.29",
+      "version": "0.1.0-beta.30",
       "dependencies": [
         "agent-content-toolkit",
         "agent-skill-toolkit"
@@ -367,9 +367,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:c6573b7e92fef9a4a7940c53bd1af46aa9456c3192222ca40cd8236dc2025e5a",
-      "manifestDigest": "sha256:25190b2aa3b31677144331827fb3985bf4f5aa61df518cfa8c4c6ec169881e54",
-      "contentDigest": "sha256:0f53ae4e18b48f27c6043680e433ad6a8d144fa9a16a6dfbbc4cbb5984f0e1fd"
+      "artifactDigest": "sha256:f2d0203568f947c546ef21e340766cc463c4ada7f90d05c64eeef7629fb3b77e",
+      "manifestDigest": "sha256:28f724926718cfb06834df0bd96f882d8a58ecefe25d6e3e48eb34ed481f6b5f",
+      "contentDigest": "sha256:47310e323a01612230a04f26f6ea07374bfb53c7bda478b348462103d8a3e476"
     },
     {
       "name": "aw-skill-eval-runner",
@@ -434,21 +434,20 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.10",
+      "version": "0.1.0-beta.11",
       "dependencies": [],
       "requires": {
         "aw": {
           "capabilities": [
             "aw.plugin-manifest.v4",
-            "aw.plugin-pre-apply.v1",
             "aw.plugin-skills.v1",
             "aw.portable-skills.v1"
           ]
         }
       },
-      "artifactDigest": "sha256:509590f21c43444590c69ce9161ec110c0c6eb6aca7b5282628ac132e150f1ec",
-      "manifestDigest": "sha256:670a9f92a1e05130b21cb78d83e78d68cdcd16254256418c06b84ae29c412692",
-      "contentDigest": "sha256:00bd13d714d5cb3751de773437847df80da9c3c62e613efba982b171ab3aff9f"
+      "artifactDigest": "sha256:7ac58fef02c450c4202fed83cb41b5e50777e99fa838ae775b46f7c6f014a0c4",
+      "manifestDigest": "sha256:2a71c41985201974f8ed082df941e7d3e67f881ee0ff5385e1abfb3e2860df60",
+      "contentDigest": "sha256:aae0c62ec7ade65f4269b026f18f2b109bfaa4c6c8ec7a16a5de5945270e24b2"
     },
     {
       "name": "decision-kit",
