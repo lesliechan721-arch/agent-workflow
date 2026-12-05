@@ -12,7 +12,7 @@ import { runCli } from '../../src/index.js';
 import { createIsolatedTestEnv, type IsolatedTestEnvironment } from '../helpers/test-isolation.js';
 import type { CommandManagementResult } from '../../src/commands/managed-commands.js';
 import type { CommandResult } from '../../src/output/public-result.js';
-type ManagedResult = CommandResult<Pick<CommandManagementResult, 'commands' | 'packages' | 'orphanedPackages' | 'changes' | 'nativeToolChanges' | 'packageReview' | 'confirmation'>>;
+type ManagedResult = CommandResult<Pick<CommandManagementResult, 'commands' | 'packages' | 'orphanedPackages' | 'changes' | 'nativeToolChanges' | 'packageReview' | 'confirmation' | 'recoveryActions'>>;
 import { resolveManagedCommand, syncManagedCommandPackage } from '../../src/utils/managed-command-store.js';
 import { normalizeCommandRoutes, normalizePluginCommand, type ProducerIdentity } from '@lesliechan721/aw-plugin-core/manifest';
 
@@ -404,7 +404,14 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
 
     await snapshot('4.0.0', 'none');
     expect(await invokeCli(['source', 'sync', 'team', '--yes', '--json'])).toMatchObject({ exitCode: 0 });
-    expect((await invoke([...sync, '--yes', '--json'])).receipt.diagnostics).toEqual([expect.objectContaining({ code: 'commandPackageDeclarationMissing' })]);
+    const withdrawn = await invoke([...sync, '--yes', '--json']);
+    expect(withdrawn.exitCode).toBe(1);
+    expect(withdrawn.receipt.diagnostics).toEqual([expect.objectContaining({ code: 'commandPackageDeclarationMissing' })]);
+    expect(withdrawn.receipt.nextActions).toEqual([
+      { kind: 'command', argv: ['aw', 'command', 'package', 'remove', selector], requiresConfirmation: true, reason: expect.stringMatching(/retained package/u) },
+      { kind: 'command', argv: ['aw', 'plugin', 'sync', selector], requiresConfirmation: true, reason: expect.stringMatching(/Active Catalog/u) },
+    ]);
+    expect(withdrawn.receipt.data.recoveryActions).toEqual([`aw command package remove ${selector}`, `aw plugin sync ${selector}`]);
     expect((await invoke(['show', selector, '--json'])).receipt.data.commands[0]).toMatchObject({ pluginVersion: '3.0.0' });
     expect(await invoke(['package', 'remove', selector, '--yes', '--json'])).toMatchObject({ exitCode: 0, receipt: { data: {
       changes: [{ kind: 'package', id: packageId, action: 'removed' }],

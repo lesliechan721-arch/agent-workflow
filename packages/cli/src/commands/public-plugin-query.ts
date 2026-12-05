@@ -246,7 +246,10 @@ export async function runPublicPluginStatus(plugins: string[], options: PublicPl
       status: configurationBlocked ? 'blocked' : incomplete || blocked ? usable ? 'partial' : 'blocked' : 'success',
       diagnostics: [...new Map(diagnostics.map((entry) => [JSON.stringify(entry), entry])).values()],
       nextActions: projectPublicNextAction(deriveStatusRecoveryFrontier({ rootResults: report.rootResults, selectedTargets: report.selectedTargets, graph: status.boundGraph,
-        diagnostics, declaredUserRoots: declarations.find(({ scope }) => scope === 'user')?.roots })).concat(
+        diagnostics, declaredUserRoots: declarations.find(({ scope }) => scope === 'user')?.roots,
+        ...(inventory !== null ? { exclusionRecovery: { complete: !plugins.length && requestComplete,
+          declaredProjectRoots: declarations.find(({ scope }) => scope === 'project')?.roots, enabledTargets: targetPolicy.targets ?? [] } } : {}),
+      })).concat(
         commandPlugins.flatMap((item) => item.retained && 'packageId' in item && item.packageId ? [{
           kind: 'command' as const,
           argv: ['aw', 'command', 'package', 'remove', item.packageId, ...(item.availability === 'unavailable' ? ['--force'] : [])],

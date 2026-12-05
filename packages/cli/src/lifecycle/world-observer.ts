@@ -492,7 +492,7 @@ async function readAdapterObservations(options: ReadRecoveryStatusOptions, conte
             scope: demand.scope === 'project' ? { kind: 'project' as const, projectRoot: context.projectRoot! } : { kind: 'user' as const },
             productId: entry.productId, product: discovery.installations.find((product) => product.id === entry.productId) ?? null,
             reasonCode: entry.reasonCode, execution: 'not-run' as const,
-            recoveryActions: ['aw target list', `aw plugin sync ${root.pluginId} --context ${demand.scope} --target ${platform}`],
+            recoveryActions: ['Check the identified client version and installation entry, then retry this product.'],
           }] : []);
           observation.blockers.push(...resolution.diagnostics.map((entry) => ({ ...entry })));
           if (!resolution.bindings.length) {
