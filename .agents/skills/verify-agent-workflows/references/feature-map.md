@@ -9,7 +9,7 @@
 | 构建身份、能力契约与官方 staging Catalog | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过 | `HEAD a4de589e`（macOS arm64，Node v24.14.1，CLI `0.1.0`；`verify-aw.mjs all`） |
 | 作者工具、本地 Catalog 建仓/校验与源同步 | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过 | `HEAD a4de589e`（S01–S10 全过，含 TODO 未清理有机负例） |
 | 配置门禁、脱敏写入、真实落盘安装与 foreign 保护 | [3. 隔离生命周期、确认门禁与所有权保护](#3-隔离生命周期确认门禁与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵文件 | 已实跑通过 | `HEAD a4de589e`（S11–S20b 全过 + 6 项负例敏感性实测全红） |
-| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | [4. 真实-cli-posix-tui-pty](#4-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（macOS） | `HEAD a4de589e`（`verify-aw.mjs tui-pty` 真实 CLI 3 会话 + 仓库 `scripts/test/tui-pty.py` `entry-nonrepo` 2 会话与 6 组 fixture 12 会话全过 + 负例实测报红） |
+| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | [4. 真实 CLI POSIX TUI PTY](#4-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（macOS） | `HEAD a4de589e`（`verify-aw.mjs tui-pty` 真实 CLI 3 会话 + 仓库 `<repo>/scripts/test/tui-pty.py` `entry-nonrepo` 2 会话与 6 组 fixture 12 会话全过 + 负例实测报红） |
 | Eval runtime-owner 与打包/发布交付 smoke 门禁 | [5. 构建与打包交付链路](#5-构建与打包交付链路) | 串行执行；详细分支见 `references/extended-gates.md` | 部分实跑（`runtime-owner` 已实跑；重型 tarball/发布 smoke 按需执行） | `HEAD a4de589e`（`delivery --gates runtime-owner` 通过） |
 | 真实宿主原生资格与 Windows Job 资格 | `references/extended-gates.md` | 精确外部客户端 binary 或真实 Windows x64/arm64 主机 | 本基线未运行（环境门控） | — |
 
@@ -18,7 +18,7 @@
 ## 1. 构建与身份自检
 
 ### 目标与预期来源
-证明待测对象确实是当前工作区刚编译出的 `packages/cli/dist/index.js`（而非全局 `PATH` 中的旧 `aw` 或陈旧 `dist`），具备 `aw.cli-output.v2` 契约，且官方 `packages/cli/plugins-dist` 满足 schema 7 校验。契约来源：`<repo>/docs/reference/cli.md`、`<repo>/scripts/build/build-cache.mjs`。
+证明待测对象确实是当前工作区刚编译出的 `<repo>/packages/cli/dist/index.js`（而非全局 `PATH` 中的旧 `aw` 或陈旧 `dist`），具备 `aw.cli-output.v2` 契约，且官方 `<repo>/packages/cli/plugins-dist` 满足 schema 7 校验。契约来源：`<repo>/docs/reference/cli.md`、`<repo>/scripts/build/build-cache.mjs`。
 
 ### 准备与操作
 - 执行：`node scripts/verify-aw.mjs doctor`（路径相对本 Skill 根目录，脚本自动定位仓库根；源码有改动时加 `--build` 或 `--ensure-build`）。
@@ -86,7 +86,7 @@
 - 默认真实 CLI 验证：`node scripts/verify-aw.mjs tui-pty`（可用 `--tui-scenario onboarding-nonrepo|configured-browse|all` 缩小范围），内部调用 `scripts/tui-pty-verify.py`，隔离全部环境变量并在 macOS 下经 `sandbox-exec` 断网启动真实 CLI。
 - 复用仓库 PTY 套件（`<repo>/scripts/test/tui-pty.py`）：
   - 真实构建 CLI 非仓库范围切换：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-entry-nonrepo`（等价于 `python3 scripts/test/tui-pty.py --scenario entry-nonrepo`，`80x24` 与 `60x18`）。
-  - 真实终端布局/缩放/交互扩展（基于 `packages/cli/tests/fixtures/tui-pty-fixture.mjs` 合成边界，不替代真实 CLI 验证）：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-fixtures`（等价于 `python3 scripts/test/tui-pty.py --scenario all`，覆盖 `browse`、`native-install`、`source-check`、`config-partial`、`scoped-inventory`、`portable-recheck` 各 `80x24`/`60x18` 共 12 会话）。
+  - 真实终端布局/缩放/交互扩展（基于 `<repo>/packages/cli/tests/fixtures/tui-pty-fixture.mjs` 合成边界，不替代真实 CLI 验证）：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-fixtures`（等价于 `python3 scripts/test/tui-pty.py --scenario all`，覆盖 `browse`、`native-install`、`source-check`、`config-partial`、`scoped-inventory`、`portable-recheck` 各 `80x24`/`60x18` 共 12 会话）。
 
 ### 观察与判定
 - **通过依据**：

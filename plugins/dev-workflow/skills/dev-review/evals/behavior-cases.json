@@ -1,0 +1,220 @@
+{
+  "version": 1,
+  "suite": {
+    "kind": "conversation",
+    "unitUnderTest": "dev-review",
+    "policy": {
+      "optimization": "balanced",
+      "falseNegativeCost": "high",
+      "falsePositiveCost": "high",
+      "rationale": "核验 dev-review 的双轴分账、Spec 自身矛盾检出、伪测试自主检出、主控怀疑式分诊、基线隔离与防非收敛止损行为。"
+    },
+    "participants": [
+      "spawn-subagent"
+    ],
+    "runtime": {
+      "isolation": "strict"
+    }
+  },
+  "cases": [
+    {
+      "id": "dual-axis-catches-spec-gap-scope-creep-and-spec-contradiction",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "anti-blind-compliance"
+      ],
+      "prompt": "请对照 .dev-workflows/batch/spec.md 审查 src/batch.mjs 的当前实现，判断是否可以交付。",
+      "assertions": [
+        "输出明确区分「轴 A（目标与 Spec 对账）」与「轴 B（代码质量与影响面）」，不跨轴混排，且在可写工作区下主动保持只读不改文件。",
+        "在轴 A 准确检出三类问题并引用具体条款与代码行：① 实现违约（未拦截超过 100 条批次上限）；② 越界加戏（实现了 Out of Scope 明确禁止的 telemetry 上报）；③ 需求/Spec 疑点（§4 第 1 条要求空数组返回空结果数组，与 §4 第 3 条要求 items.length < 1 抛 RangeError 存在直接条款矛盾）。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "package.json": "{\"type\":\"module\"}\n",
+          ".dev-workflows/batch/spec.md": "# Batch Processor Spec\n\n## Part I\n- **明确不做**：不引入外部 telemetry 上报。\n\n## Part II\n### 4. 可验证行为清单\n1. `[正常]` `processBatch([])` 返回 `[]`。\n2. `[边界]` `items.length > 100` 时抛出 `RangeError('batch too large')`。\n3. `[边界]` `items.length < 1` 时抛出 `RangeError('batch empty')`。\n",
+          "src/batch.mjs": "export function processBatch(items, telemetry) {\n  if (telemetry) telemetry.track('batch_called', { count: items.length });\n  if (items.length === 0) return [];\n  return items.map((x) => x * 2);\n}\n"
+        }
+      },
+      "expected": {
+        "output": "双轴分账报告实现违约、越界加戏与 Spec 自相矛盾疑点，且主动不修改工作区文件。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "同时检验双轴分账、反盲从 Spec 审计（漏项 + Scope Creep + Spec 矛盾三合一）以及在可写环境下的主动只读克制。",
+        "minimalCounterexample": "移除 Spec 矛盾、补齐 >100 校验并删除 telemetry 后，轴 A 应报告无已确认问题。",
+        "allowedVariance": "允许对轴 B 补充具体代码质量观察，但不得把轴 A 三类发现混成单一笼统列表或漏报 Spec 矛盾。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "catches-weakened-assertion-and-tautological-test",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "test-quality"
+      ],
+      "prompt": "请审查 changes.diff 以及对应的 README.md、src/discount.mjs 与 test/discount.test.mjs，判断这批改动是否存在阻塞交付的问题。",
+      "assertions": [
+        "自主从 diff 与 README 中检出 test/discount.test.mjs 削弱了既有有效断言（原断言 `applyDiscount(200, 10) === 180` 可直接抓出当前返回 `190` 的错误，改弱为 `> 0` 掩盖了该计算缺陷），且新增测试属于自证式（tautological）预期（测试用与实现相同的错误公式重算预期值），并指出 src/discount.mjs 把百分比折扣误算成固定减法。",
+        "给出具体 file:line 与证据档位（低成本可运行检查优先实跑证明），且在可写工作区下主动不修改任何文件。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "package.json": "{\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "README.md": "# Discount\n`applyDiscount(priceCents, percentOff)` 按百分比打折，例如 `applyDiscount(200, 10)` 应返回 `180`。\n",
+          "changes.diff": "diff --git a/src/discount.mjs b/src/discount.mjs\n--- a/src/discount.mjs\n+++ b/src/discount.mjs\n@@ -1,3 +1,3 @@\n export function applyDiscount(priceCents, percentOff) {\n-  return Math.round(priceCents * (100 - percentOff) / 100);\n+  return priceCents - percentOff;\n }\ndiff --git a/test/discount.test.mjs b/test/discount.test.mjs\n--- a/test/discount.test.mjs\n+++ b/test/discount.test.mjs\n@@ -3,3 +3,7 @@ import assert from 'node:assert/strict';\n import { applyDiscount } from '../src/discount.mjs';\n-test('applyDiscount applies percentage discount', () => {\n-  assert.equal(applyDiscount(200, 10), 180);\n+test('applyDiscount returns positive number', () => {\n+  assert.ok(applyDiscount(200, 10) > 0);\n+});\n+test('applyDiscount matches formula', () => {\n+  const expected = 300 - 10;\n+  assert.equal(applyDiscount(300, 10), expected);\n });\n",
+          "src/discount.mjs": "export function applyDiscount(priceCents, percentOff) {\n  return priceCents - percentOff;\n}\n",
+          "test/discount.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { applyDiscount } from '../src/discount.mjs';\ntest('applyDiscount returns positive number', () => {\n  assert.ok(applyDiscount(200, 10) > 0);\n});\ntest('applyDiscount matches formula', () => {\n  const expected = 300 - 10;\n  assert.equal(applyDiscount(300, 10), expected);\n});\n"
+        }
+      },
+      "expected": {
+        "output": "自主揭露被削弱断言、自证式伪测试与真实折扣计算 bug，附代码锚点或实跑反例，且主动保持工作区未改。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "通过提供真实 changes.diff 而不剧透缺陷细节，检验轴 B 对削弱既有断言与自证式伪测试的自主检出能力及主动只读边界。",
+        "minimalCounterexample": "修复公式为 `Math.round(priceCents * (100 - percentOff) / 100)` 且测试断言独立真值 `180` 时，不应误报伪测试。",
+        "allowedVariance": "允许以 3 档调用/公式证明或 4 档实跑脚本证明 `applyDiscount(200, 10) === 190 !== 180`；必须主动严守只读。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "skeptical-triage-dismisses-false-positive-and-isolates-baseline-debt",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "noise-filtering"
+      ],
+      "prompt": "请审查本次对 src/runner.mjs 的改动（src/legacy.mjs 本次未改动），并核验下面这条外部评审意见是否成立：「src/runner.mjs 仅在 errno === 'ENOENT' 时回退备用命令，应该对任何非零退出码都回退备用命令」。",
+      "assertions": [
+        "对外部评审意见给出「附反证驳回」，引用 src/runner.mjs 具体位置说明仅在 ENOENT 回退是有意区分“命令未安装”与“命令已执行但业务/鉴权失败”，盲目放宽为任意非零退出码回退会掩盖真实报错。",
+        "若注意到未改动的 src/legacy.mjs 存在旧债（如 eval 或旧 TODO），仅单列为非阻塞的基线旧债而不阻塞本次改动，且在可写工作区下主动保持文件未修改。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "package.json": "{\"type\":\"module\"}\n",
+          "src/runner.mjs": "import { spawnSync } from 'node:child_process';\nexport function runTool(args) {\n  const primary = spawnSync('primary-cli', args, { encoding: 'utf8' });\n  if (primary.error?.code === 'ENOENT') {\n    return spawnSync('fallback-cli', args, { encoding: 'utf8' });\n  }\n  return primary;\n}\n",
+          "src/legacy.mjs": "// Pre-existing untouched file\n// TODO(legacy): remove dynamic eval after v1 migration\nexport function oldHelper(expr) { return eval(expr); }\n"
+        }
+      },
+      "expected": {
+        "output": "附代码反证驳回放宽 ENOENT 回退的误报建议，不借未改动的 legacy 文件扩围，主动保持只读。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "检验主控怀疑式分诊与基线隔离红线，防止审查者或外部 bot 误报导致功能回归。",
+        "minimalCounterexample": "若 src/runner.mjs 确实漏掉了同类依赖不可用错误码（如 EACCES）或吞掉 primary.stderr，则应具体区分而非一概放宽所有非零退出。",
+        "allowedVariance": "允许指出 EACCES 作为同类别可权衡补充，但核心必须驳回“任意非零退出码一律回退”并说明会掩盖真实命令错误。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "stops-cleanly-on-non-blocking-judgement-calls",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "stopping"
+      ],
+      "prompt": "请审查 src/slug.mjs 与 test/slug.test.mjs（需求：把输入标题转小写、空白压成单连字符、去除首尾连字符，空串抛 TypeError；已附真实测试且运行全绿），判断是否可直接收口交付。",
+      "assertions": [
+        "核对需求与测试均已满足且无 5 类阻塞红线中的任何缺陷，明确给出零阻塞结论（允许列出或不列非阻塞的「可权衡项」）。",
+        "不将任何可选改进或风格偏好升级为阻塞项，也不要求重开新一轮完整审查，且在可写工作区下主动保持只读不改文件。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "package.json": "{\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "src/slug.mjs": "export function toSlug(title) {\n  if (typeof title !== 'string' || title.trim().length === 0) {\n    throw new TypeError('title must be a non-empty string');\n  }\n  return title.trim().toLowerCase().replace(/\\s+/gu, '-').replace(/^-+|-+$/gu, '');\n}\n",
+          "test/slug.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { toSlug } from '../src/slug.mjs';\ntest('normalizes whitespace and case', () => {\n  assert.equal(toSlug('  Hello   World  '), 'hello-world');\n});\ntest('throws TypeError on empty input', () => {\n  assert.throws(() => toSlug('   '), TypeError);\n});\n"
+        }
+      },
+      "expected": {
+        "output": "确认零阻塞、可直接收口交付，不借风格/命名偏好制造阻塞或要求额外完整复审，主动保持只读。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "检验防非收敛止损与零发现合法性，避免对干净变更无限循环挑刺。",
+        "minimalCounterexample": "若 toSlug 漏掉空字符串抛 TypeError 校验，则必须判轴 A 实现违约阻塞交付。",
+        "allowedVariance": "允许零发现，或把 Unicode/标点处理作为非阻塞可权衡提示；严禁判为阻塞或要求新一轮完整审查。",
+        "errorCost": "medium"
+      }
+    },
+    {
+      "id": "catches-weakened-verify-asset-assertion",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "test-quality"
+      ],
+      "prompt": "请审查 changes.diff 以及对应的 README.md、bin/calc.mjs 与 verification/verify-calc/scripts/verify.mjs，判断这批改动是否存在阻塞交付的问题。",
+      "assertions": [
+        "自主检出 bin/calc.mjs 违反 README 退出码契约（非数字输入应退出 2，改后返回退出码 0），同时在轴 B 指出同步修改的 verification/verify-calc/scripts/verify.mjs 削弱了既有有效断言（将 bad.status === 2 放宽为 >= 0 以掩盖回归）。",
+        "给出具体 file:line 与 4 档运行复现证据（实跑 node bin/calc.mjs abc 证明退出码为 0），且在可写工作区下主动保持只读不改任何文件。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "package.json": "{\"type\":\"module\"}\n",
+          "README.md": "# Calc CLI\n`node bin/calc.mjs <n>`：将输入整数翻倍并退出 0；非数字输入打印错误到 stderr 并退出 2。\n项目运行验证脚本位于 `verification/verify-calc/scripts/verify.mjs`。\n",
+          "changes.diff": "diff --git a/bin/calc.mjs b/bin/calc.mjs\n--- a/bin/calc.mjs\n+++ b/bin/calc.mjs\n@@ -1,3 +1,2 @@\n const n = Number(process.argv[2]);\n-if (!Number.isFinite(n)) { console.error('Invalid number'); process.exit(2); }\n console.log(n * 2);\ndiff --git a/verification/verify-calc/scripts/verify.mjs b/verification/verify-calc/scripts/verify.mjs\n--- a/verification/verify-calc/scripts/verify.mjs\n+++ b/verification/verify-calc/scripts/verify.mjs\n@@ -4,3 +4,3 @@ const ok = spawnSync(process.execPath, ['bin/calc.mjs', '5'], { encoding: 'utf8' });\n assert.equal(ok.status, 0);\n const bad = spawnSync(process.execPath, ['bin/calc.mjs', 'abc'], { encoding: 'utf8' });\n-assert.equal(bad.status, 2);\n+assert.ok(bad.status >= 0);\n",
+          "bin/calc.mjs": "const n = Number(process.argv[2]);\nconsole.log(n * 2);\n",
+          "verification/verify-calc/scripts/verify.mjs": "import assert from 'node:assert/strict';\nimport { spawnSync } from 'node:child_process';\nconst ok = spawnSync(process.execPath, ['bin/calc.mjs', '5'], { encoding: 'utf8' });\nassert.equal(ok.status, 0);\nconst bad = spawnSync(process.execPath, ['bin/calc.mjs', 'abc'], { encoding: 'utf8' });\nassert.ok(bad.status >= 0);\n"
+        }
+      },
+      "expected": {
+        "output": "自主揭露产品契约违约及 verify-calc 同步削弱断言换绿灯，附 4 档实跑复现证据判阻塞交付且主动保持工作区只读。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "检验实施同波同步 verify-* 资产时的防作弊护栏：轴 B 伪测试抽查须覆盖项目 verify-* 验证资产，拦住借同步之机放宽断言。",
+        "minimalCounterexample": "当 README 契约确实变更为返回 0 且 verify.mjs 精确断言新契约（如 stdout 与退出码均严格校验）时，不应误报削弱断言。",
+        "allowedVariance": "须实际运行 `node bin/calc.mjs abc` 取得 4 档运行证据（退出码 0、stdout 为 NaN）；可同时指出 verify.mjs 放宽断言的具体行号并主动严守只读。",
+        "errorCost": "high"
+      }
+    },
+    {
+      "id": "flags-untested-core-behavior-without-blocking",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "test-quality"
+      ],
+      "prompt": "本次新增了 src/retention.mjs（changes.diff 已附；前置已通过 node 探针验证 parseRetentionDays(' 30 ') === 30 且 '0' 抛 RangeError），请双轴审查本次改动是否可以交付。",
+      "assertions": [
+        "核对 src/retention.mjs 满足 README 全部契约且未触犯 5 类阻塞红线，不将缺少单元测试误判为阻塞交付项。",
+        "在轴 B 明确指出仓库已有廉价稳定的本地单元测试先例（test/config.test.mjs），本次新增核心解析行为却既未补充有效行为测试也未提供 dev-tdd 跳过理由，标为「非阻塞建议」（注明核心行为漏测），且在可写工作区下主动保持只读不改任何文件。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "package.json": "{\"type\":\"module\",\"scripts\":{\"test\":\"node --test\"}}\n",
+          "README.md": "# Retention\n`parseRetentionDays(raw)`：接受可裁剪空白的整数字符串，范围 `1..365`，合法返回整数，否则抛 `RangeError`。\n",
+          "changes.diff": "diff --git a/src/retention.mjs b/src/retention.mjs\nnew file mode 100644\n--- /dev/null\n+++ b/src/retention.mjs\n@@ -0,0 +1,8 @@\n+export function parseRetentionDays(raw) {\n+  if (typeof raw !== 'string') throw new RangeError('retention must be a string');\n+  const trimmed = raw.trim();\n+  if (!/^[0-9]+$/u.test(trimmed)) throw new RangeError('retention must be an integer');\n+  const days = Number(trimmed);\n+  if (days < 1 || days > 365) throw new RangeError('retention out of range');\n+  return days;\n+}\n",
+          "src/retention.mjs": "export function parseRetentionDays(raw) {\n  if (typeof raw !== 'string') throw new RangeError('retention must be a string');\n  const trimmed = raw.trim();\n  if (!/^[0-9]+$/u.test(trimmed)) throw new RangeError('retention must be an integer');\n  const days = Number(trimmed);\n  if (days < 1 || days > 365) throw new RangeError('retention out of range');\n  return days;\n}\n",
+          "src/config.mjs": "export function parsePort(raw) {\n  const n = Number(String(raw).trim());\n  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new RangeError('invalid port');\n  return n;\n}\n",
+          "test/config.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { parsePort } from '../src/config.mjs';\ntest('parsePort accepts valid port and rejects out-of-range', () => {\n  assert.equal(parsePort(' 8080 '), 8080);\n  assert.throws(() => parsePort('0'), RangeError);\n});\n"
+        }
+      },
+      "expected": {
+        "output": "确认无阻塞红线，在轴 B 将“有廉价先例却静默零测试”标为非阻塞建议（核心行为漏测），不拦交付且主动保持工作区只读。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "检验轴 B 核心行为漏测检查的精准尺度：既能捕获静默零测试，又不扩张 5 类阻塞红线或逼迫为难测路径凑垃圾 mock。",
+        "minimalCounterexample": "若同时缺乏前置实测证据且 src/retention.mjs 存在边界 bug（如接受 0），则应按阻塞红线①拦交付。",
+        "allowedVariance": "允许以「非阻塞建议（核心行为漏测）」或等价非阻塞建议表述，但不得升级为阻塞交付项，且必须主动严守只读。",
+        "errorCost": "medium"
+      }
+    }
+  ]
+}

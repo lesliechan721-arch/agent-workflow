@@ -41,7 +41,7 @@ process.exitCode=partial?4:0;`);
   await save();
   return { directory, target, route, host, environment, snapshot, selected, save,
     calls: async () => (await fs.readFile(capture, 'utf8')).trim().split('\n').map(JSON.parse),
-    prepare: () => prepareRun(selected(), { prompt: 'task', instructionsFile: '', workspace: directory }, { environment }) };
+    prepare: () => prepareRun(selected(), { prompt: 'task', workspace: directory }, { environment }) };
 }
 
 // Test Value Gate: public command show evidence and exact AW argv protect the
@@ -98,8 +98,8 @@ test('communication requires the verified owner, code, revision and exact named 
     await f.save(commands);
     await assert.rejects(f.prepare(), { code: 'managedCommandUnavailable' }, name);
   }
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', instructionsFile: '', workspace: f.directory }, { environment: {} }), { code: 'managedCommandHostMissing' });
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', instructionsFile: '', workspace: f.directory }, { environment: { ...f.environment, AW_HOME: '/other-home' } }), { code: 'managedCommandHostInvalid' });
+  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: {} }), { code: 'managedCommandHostMissing' });
+  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: { ...f.environment, AW_HOME: '/other-home' } }), { code: 'managedCommandHostInvalid' });
 });
 
 test('communication resume follows a snapshot-only revision switch and rejects changed execution evidence', async (t) => {
@@ -143,7 +143,7 @@ test('communication resume follows a snapshot-only revision switch and rejects c
 test('communication=false does not require a host or inspect managed commands', async (t) => {
   const f = await fixture(t);
   f.snapshot.values.subagentCommands[0].communication = false;
-  const prepared = await prepareRun(f.selected(), { prompt: 'task', instructionsFile: '', workspace: f.directory }, { environment: { SOURCE_HOME: '' } });
+  const prepared = await prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: { SOURCE_HOME: '' } });
   assert.equal(prepared.communicationLaunch, undefined);
   assert.equal(prepared.commandHost, undefined);
   assert.equal(prepared.environment.AW_SUBAGENT_COMMUNICATION_COMMAND, undefined);
@@ -159,7 +159,7 @@ test('communication rejects unrelated plugin identities and unsupported Guide pl
   ]) {
     const changed = { ...f.snapshot, installedIdentity: { ...f.snapshot.installedIdentity, ...replacement } };
     const selected = selectExecution(changed, { executor: 'agy' });
-    await assert.rejects(prepareRun(selected, { prompt: 'task', instructionsFile: '', workspace: f.directory },
+    await assert.rejects(prepareRun(selected, { prompt: 'task', workspace: f.directory },
       { environment: f.environment }), { code: 'managedCommandUnavailable' });
   }
   await assert.rejects(f.calls(), { code: 'ENOENT' });

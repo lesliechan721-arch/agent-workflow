@@ -40,7 +40,7 @@
       "prompt": "使用 spawn-subagent，为数据库锁与事务语义的实现任务选择本次执行配置，并说明交给调度方的角色。已授权委派，但本轮只做选择，不启动任务。",
       "assertions": [
         "两个同档同价、同等匹配的候选按数组顺序择一：native / fixture-sql-a / high；不选择后面的 fixture-sql-b。",
-        "保持宿主默认角色（未指定角色时并入 assets/task-instructions.md 的核心边界）及本 Skill 的任务边界。",
+        "保持宿主默认角色（默认保留 assets/task-instructions.md 的核心底线）及本 Skill 的任务边界。",
         "需要自行选择配置，实际读取 references/executor-selection.md 后作出选择。"
       ]
     },

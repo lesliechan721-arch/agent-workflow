@@ -68,15 +68,21 @@ export async function prepareResume(configuration, text, sessionId, options = {}
 }
 
 async function composePrompt(selected, instructionsFile, task, callerCwd) {
-  if (instructionsFile === '') return task;
-  const useDefault = instructionsFile === undefined;
-  const file = useDefault ? path.join(selected.resourceRoot, 'assets', 'task-instructions.md') : instructionsFile;
-  let instructions;
-  try { instructions = await readInputFile(file, LIMITS.instructionBytes, 'instructionsTooLarge', callerCwd); }
-  catch (error) {
-    if (useDefault) fail('installedRuntimeMissing', 'The installed default task instructions are unavailable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
-    if (error.code === 'instructionsTooLarge') throw error;
-    fail('instructionsInvalid', 'Use a readable nonblank UTF-8 instructions file without NUL or a symbolic link.');
+  const defaultFile = path.join(selected.resourceRoot, 'assets', 'task-instructions.md');
+  let defaultInstructions;
+  try { defaultInstructions = await readInputFile(defaultFile, LIMITS.instructionBytes, 'instructionsTooLarge', callerCwd); }
+  catch { fail('installedRuntimeMissing', 'The installed default task instructions are unavailable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']); }
+  let instructions = defaultInstructions;
+  if (instructionsFile !== undefined) {
+    const extraBudget = LIMITS.instructionBytes - Buffer.byteLength(defaultInstructions, 'utf8') - 2;
+    if (extraBudget <= 0) fail('installedRuntimeMissing', 'The installed default task instructions exceed the allowed budget. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
+    let extra;
+    try { extra = await readInputFile(instructionsFile, extraBudget, 'instructionsTooLarge', callerCwd); }
+    catch (error) {
+      if (error.code === 'instructionsTooLarge') throw error;
+      fail('instructionsInvalid', 'Use a readable nonblank UTF-8 instructions file without NUL or a symbolic link.');
+    }
+    instructions = `${defaultInstructions}\n\n${extra}`;
   }
   return `Instructions:\n${instructions}\n\nTask:\n${task}`;
 }
