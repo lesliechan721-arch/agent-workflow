@@ -414,6 +414,10 @@ describe('public plugin lifecycle', () => {
         changes: { requirements: 'none', outputs: 'none' },
         confirmation: { required: true, provided: false },
       }, diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]) });
+      expect(result.nextActions).toEqual([expect.objectContaining({
+        kind: 'command', argv: ['aw', 'plugin', 'remove', 'team/a', 'team/b', '--scope', 'user', '--context', 'user'],
+        requiresConfirmation: true,
+      })]);
       expect(scans).toBe(1);
       await expect(observeIntent(location)).resolves.toEqual(intent);
     } finally { reads.mockRestore(); }
@@ -543,9 +547,9 @@ describe('public plugin lifecycle', () => {
         '--target', 'generic', '--target', 'pi', '--refresh', '--script-timeout', '10000'];
       const confirmOnly = await runCliEntry([...retryArgs, '-j'], { ...location, nativeCliRunner: piRunner });
       expect(confirmOnly.exitCode, confirmOnly.stdout).toBe(3);
-      expect(confirmOnly.parseJsonStdout().nextActions).toContainEqual(expect.objectContaining({
+      expect(confirmOnly.parseJsonStdout().nextActions).toEqual([expect.objectContaining({
         kind: 'command', argv: ['aw', ...retryArgs, '--json'], requiresConfirmation: true,
-      }));
+      })]);
       await fs.remove(second.source);
       const args = ['plugin', 'sync', '--context', 'project', '--refresh'];
       const review = await runCliEntry([...args, '--json'], { ...location, nativeCliRunner: piRunner });
@@ -682,6 +686,45 @@ describe('public plugin lifecycle', () => {
     expect(await snapshotRegularTree(output)).toEqual(before);
   });
 
+  it('offers one exact rebuild after confirmation and keeps read-only product inspection', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    const source = path.join(cwd, 'skipped-product-source');
+    await createNativeDependencyCatalog(source, [{ name: 'demo' }]);
+    const config = await readCatalogSourcesConfigSnapshot(isolation.env);
+    await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: source }] },
+      expectedDigest: config.digest, env: isolation.env });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env: isolation.env });
+    const runtime = await createCodexNativeTestRuntime(isolation);
+    const location = { cwd, env: isolation.env, cliVersion: '1.0.0', scope: 'user' as const, context: 'user' as const };
+    await setTargets(location, ['codex']);
+    expect((await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true }, runtime)).status).toBe('success');
+
+    // Exercise real deployment planning with an additional, incompatible client face.
+    const registry = await import('../../src/platforms/registry.js');
+    const getAdapter = vi.mocked(registry.getAgentPluginAdapter).getMockImplementation()!;
+    vi.mocked(registry.getAgentPluginAdapter).mockImplementation((id) => {
+      const adapter = getAdapter(id);
+      return id !== 'codex' ? adapter : { ...adapter, async discover(ctx) {
+        const discovery = await adapter.discover(ctx);
+        return { ...discovery, installations: [...discovery.installations, {
+          id: 'codex:old-app', product: 'app', version: '0.151.0', availability: 'unsupported',
+          reasonCodes: ['clientVersionUnsupported'], entry: null,
+        }] };
+      } };
+    });
+    const args = ['plugin', 'sync', 'team/demo', '--context', 'user', '--target', 'codex', '--rebuild', '--json'];
+    const review = await runCliEntry(args, { ...location, ...runtime });
+    expect(review.exitCode, review.stdout).toBe(3);
+    expect(review.parseJsonStdout(), review.stdout).toMatchObject({ status: 'blocked', data: {
+      confirmation: { required: true, provided: false },
+      nodeResults: [expect.objectContaining({ deploymentExclusions: [expect.objectContaining({ reasonCode: 'clientVersionUnsupported' })] })],
+    }, nextActions: [
+      expect.objectContaining({ kind: 'command', argv: ['aw', 'target', 'list'], requiresConfirmation: false }),
+      expect.objectContaining({ kind: 'command', argv: ['aw', ...args], requiresConfirmation: true }),
+    ] });
+  });
+
   it('shows removal effects and observed targets before changing a requirement', async () => {
     const { location, output } = await fixture();
     expect((await runPublicLifecycle('install', ['team/demo'], location)).status).toBe('success');
@@ -694,9 +737,16 @@ describe('public plugin lifecycle', () => {
       '--delete-config', '--keep-dependencies', '--force', '--json'];
     const review = await runCliEntry(args, location);
     expect(review.exitCode, review.stdout).toBe(3);
-    expect(review.parseJsonStdout().nextActions).toContainEqual(expect.objectContaining({
+    expect.soft(review.parseJsonStdout().nextActions).toEqual([expect.objectContaining({
       argv: ['aw', ...args], requiresConfirmation: true,
-    }));
+    })]);
+    const outputs = ['plugin', 'remove', 'team/demo', '--scope', 'project', '--context', 'project',
+      '--target', 'generic', '--only', 'outputs', '--json'];
+    const outputReview = await runCliEntry(outputs, location);
+    expect(outputReview.exitCode, outputReview.stdout).toBe(3);
+    expect(outputReview.parseJsonStdout().nextActions).toEqual([expect.objectContaining({
+      argv: ['aw', ...outputs], requiresConfirmation: true,
+    })]);
     expect(await observeIntent(location)).toEqual(before);
     expect(await fs.pathExists(output)).toBe(true);
     const removed = await runPublicLifecycle('remove', ['team/demo'], { ...location, yes: true });
@@ -1127,6 +1177,15 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     const hostSkill = path.join(user.env.HOME!, '.agents', 'skills', 'host');
     const installed = await inspect();
     expect(await fs.pathExists(hostSkill)).toBe(true);
+    const args = ['plugin', 'remove', 'team/executor', 'team/host', '--scope', 'user', '--context', 'user',
+      '--target', 'generic', '--only', 'outputs', '--json'];
+    const preview = await runCliEntry(args, { ...user, nativeCliRunner });
+    expect(preview.exitCode, preview.stdout).toBe(3);
+    expect(preview.parseJsonStdout().nextActions).toEqual([expect.objectContaining({
+      kind: 'command', argv: ['aw', ...args], requiresConfirmation: true,
+    })]);
+    expect(await fs.pathExists(hostSkill)).toBe(true);
+    expect((await inspect()).view).toEqual(installed.view);
     const mixed = await executePublicLifecycle('remove', ['team/executor', 'team/host'],
       { ...user, only: 'outputs', targets: ['generic'] }, { nativeCliRunner });
     expect(mixed.status, JSON.stringify(mixed.diagnostics)).toBe('success');

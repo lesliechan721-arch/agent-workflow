@@ -213,7 +213,7 @@ async function executePublicLifecycle(
     data.confirmation = review;
     return !review.required || review.provided;
   };
-  const addConfirmationRetry = (result: CommandResult<LifecycleData>, canRetry: boolean, receipt?: RecoveryReceipt): void => {
+  const addConfirmationRetry = (result: CommandResult<LifecycleData>, canRetry: boolean, previews: readonly RecoveryReceipt[]): void => {
     const hasOtherError = result.diagnostics.some(({ severity }) => severity === 'error');
     result.diagnostics.push(publicDiagnostic('confirmationRequired'));
     if (!canRetry || hasOtherError) {
@@ -223,12 +223,11 @@ async function executePublicLifecycle(
       return;
     }
 
-    if (receipt && result.nextActions.length) {
-      // A prepared request supersedes suggestions to retry individual unfinished roots.
-      const recovery = deriveReceiptRecoveryFrontier(receipt, { diagnostics: result.diagnostics,
-        includeDeploymentExclusions: data.request.mode === 'apply' && command !== 'remove' });
-      result.nextActions = projectPublicNextAction(recovery.filter(({ reasonCode }) => reasonCode !== 'retryRoot'));
-    }
+    // The preview has not executed. Keep prerequisites from its actual evidence.
+    const prerequisites = previews.flatMap((receipt) => projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, {
+      confirmationPreview: true, includeDeploymentExclusions: data.request.mode === 'apply' && command !== 'remove',
+    })));
+    result.nextActions = [...new Map(prerequisites.map((action) => [JSON.stringify(action), action])).values()];
 
     const argv = ['aw', 'plugin', command, ...plugins];
     if (scope) argv.push('--scope', scope);
@@ -247,7 +246,7 @@ async function executePublicLifecycle(
   const confirmationRequired = (receipt: RecoveryReceipt | undefined, canRetry: boolean): CommandResult<LifecycleData> => {
     const result = receipt ? receiptResult(id, data, receipt) : commandResult(id, data);
     result.status = Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
-    addConfirmationRetry(result, canRetry, receipt);
+    addConfirmationRetry(result, canRetry, receipt ? [receipt] : []);
     return result;
   };
   // The existing install scheduler knows when each actual target starts and
@@ -383,7 +382,7 @@ async function executePublicLifecycle(
         if (invalidPlan || !authorized) {
           for (const plan of plans) appendOutputsReceipt(plan.receipt);
           result.status = 'blocked';
-          if (!invalidPlan) addConfirmationRetry(result, true);
+          if (!invalidPlan) addConfirmationRetry(result, true, plans.map(({ receipt }) => receipt));
           return result;
         }
         return await withAwHomeMutationLock({ env, token, signal: context.signal, onContention, action: async (lockToken) => {
@@ -470,7 +469,7 @@ async function executePublicLifecycle(
         if (invalidPlan || !authorized) {
           for (const plan of plans) appendReceipt(plan.receipt);
           result.status = 'blocked';
-          if (!invalidPlan) addConfirmationRetry(result, true);
+          if (!invalidPlan) addConfirmationRetry(result, true, plans.map(({ receipt }) => receipt));
           return result;
         }
         return await withAwHomeMutationLock({ env, token, signal: context.signal, onContention, action: async (token) => {

@@ -151,7 +151,7 @@ export async function targetsSet(options: TargetsCommandOptions & {
     await resolveWorkContext(options);
     const discovery = await discoverTargets(options);
     const forceRetry = ['aw', 'target', 'set', ...(targets.length ? targets : ['--none']), '--force',
-      ...(options.context ? ['--context', options.context] : []), ...(options.apply ? ['--apply'] : []), ...(options.yes ? ['--yes'] : [])];
+      ...(options.context ? ['--context', options.context] : []), ...(options.apply ? ['--apply'] : [])];
     const availabilityIssues = (blocked: typeof discovery) => blocked.map((item) => ({ code: 'targetUnavailable',
       message: `${item.platform}: ${item.availability}. ${item.installations.flatMap((product) => product.reasonCodes).join(', ') || 'clientNotFound'}. Repeat with --force to save this selection.` }));
     const decorate = (selected: TargetsCommandReceipt, blocked = false): TargetsCommandReceipt => {

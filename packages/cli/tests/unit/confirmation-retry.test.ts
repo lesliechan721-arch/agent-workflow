@@ -39,6 +39,13 @@ describe('confirmation retries', () => {
     });
   });
 
+  it.each([
+    { commandId: 'dev.plugin.remove' as const, positionals: ['demo'], options: { workspaceRoot: '/tmp/a\nb' } },
+    { commandId: 'plugin.config.reset' as const, positionals: ['team/demo'], options: { target: ['codex', '-bad\u007f'] } },
+  ])('withholds a retry for $commandId when an option value contains a control character', ({ commandId, positionals, options }) => {
+    expect(verifiedConfirmationRetrySpec(commandId, { positionals, options, explicitJson: true })).toBeUndefined();
+  });
+
   it('retains an empty target selection in a confirmation retry', () => {
     const spec = verifiedConfirmationRetrySpec('target.set', {
       positionals: [], options: { none: true, apply: true }, explicitJson: false,

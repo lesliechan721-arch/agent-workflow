@@ -34,6 +34,20 @@ function exclusion(overrides: Partial<PublicDeploymentExclusion> = {}): PublicDe
 }
 
 describe('Agent-first CLI output rendering', () => {
+  it('counts structured subjects that share the same display text', () => {
+    const cause = { code: 'testCause', severity: 'error', message: 'Check configuration.' } as const;
+    const result = commandResult('plugin.status', {}, { status: 'blocked', diagnostics: [
+      { ...cause, subject: { pluginId: 'team/demo', target: 'codex' } },
+      { ...cause, subject: { pluginId: 'team/demo', field: 'codex' } },
+      { ...cause, subject: { pluginId: 'team/demo', target: 'codex' }, detail: { path: '/state/config.json' } },
+    ] });
+    const output = renderPublicResult(result);
+    expect(output).toContain('[testCause] 2 subjects');
+    expect(output).toContain('target codex');
+    expect(output).toContain('field codex');
+    expect(output).toContain('Location: /state/config.json');
+  });
+
   it('collapses same-cause diagnostics across distinct subjects without inflating counts and shows reasonCode on warning/info', () => {
     const subjects = Array.from({ length: 24 }, (_, index) => ({
       pluginId: `official/plugin-${String(index + 1).padStart(2, '0')}`,

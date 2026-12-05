@@ -1,7 +1,7 @@
 import type { AwSelfCheckResult, AwSelfDescribeResult } from '../../../commands/aw-capabilities.js';
 import type { CommandManagementResult } from '../../../commands/managed-commands.js';
 import type { ManagedCommandPackageView } from '../../../utils/managed-command-store.js';
-import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../../managed-command-review-text.js';
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges, MANAGED_COMMAND_RECOVERY_HINT } from '../../managed-command-review-text.js';
 import { describeNativeToolClosure } from '../../../utils/native-tool-review.js';
 import { renderHelpText, type HelpData } from '../help-text.js';
 import type { CellValue, DocumentSection, KeyValue, ListItem, ViewProjector } from '../document.js';
@@ -101,8 +101,14 @@ export const commandsView: ViewProjector = (result, options) => {
     ].map((line) => ({ marker: '•', text: line })),
   }] });
   sections.push(...nativeToolSections(data.nativeToolChanges ?? []));
+  const normalizedCommand = (text: string): string => text.trim().replace(/\s+/gu, ' ').replace(/ --yes$/u, '');
+  const nextCommands = new Set(result.nextActions.flatMap((action) => action.kind === 'command'
+    ? [normalizedCommand(action.argv.join(' '))] : []));
+  const errors = result.diagnostics.filter(({ severity }) => severity === 'error');
+  const confirmationOnly = result.status === 'blocked' && errors.length > 0 && errors.every(({ code }) => code === 'confirmationRequired');
   const recoveryActions = [...new Set([...data.recoveryActions ?? [], ...packages.flatMap((entry) => entry.recoveryActions),
-    ...orphaned.flatMap((entry) => entry.recoveryActions)])];
+    ...orphaned.flatMap((entry) => entry.recoveryActions)])].filter((text) =>
+    !nextCommands.has(normalizedCommand(text)) && !(confirmationOnly && text === MANAGED_COMMAND_RECOVERY_HINT));
   if (recoveryActions.length) sections.push({ title: 'Recovery', blocks: [{
     kind: 'list', items: recoveryActions.map((text) => ({ marker: '•', text })),
   }] });
@@ -178,7 +184,11 @@ export const selfView: ViewProjector = (result, options) => {
 
 export const helpView: ViewProjector = (result) => {
   const data = result.data as Partial<HelpData>;
-  if (typeof data.usage !== 'string') return { sections: [] };
+  if (typeof data.usage !== 'string' || typeof data.command !== 'string' || typeof data.description !== 'string'
+    || !data.resultSchema || !data.resultSchema.exitCodes
+    || ![data.arguments, data.options, data.commands, data.rules, data.effects, data.examples].every(Array.isArray)) {
+    return { sections: [] };
+  }
   // raw blocks pass through plainText(), which escapes ANSI sequences, so keep renderHelpText uncolored here.
   return {
     sections: renderHelpText(data as HelpData, { color: false }).trimEnd().split('\n\n').map((section) => ({

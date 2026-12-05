@@ -144,6 +144,30 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
 
 describe('platform configuration CLI', () => {
   beforeEach(() => { installNativeTestDiscovery({ platforms: ['cursor'] }); });
+  it.each([
+    { installed: false, reason: 'noVisibleTarget' },
+    { installed: true, reason: 'noEffectiveConfigChange' },
+  ])('offers an exact reset retry when apply would skip for $reason', async ({ installed, reason }) => {
+    const f = await fixture();
+    const selector = 'team/demo';
+    if (installed) {
+      expect(await f.run(['plugin', 'install', selector, '--scope', 'user', '--target', 'generic', '--yes'])).toMatchObject({ exitCode: 0 });
+    }
+    expect(await f.run(['plugin', 'config', 'set', selector, 'mode', '--value-json', '"saved"'])).toMatchObject({ exitCode: 0 });
+    const saved = await fs.readFile(f.file);
+    const args = ['plugin', 'config', 'reset', selector, '--context', 'user', '--apply'];
+    const preview = await f.run(args);
+    expect.soft(preview, preview.stdout).toMatchObject({ exitCode: 3, value: { status: 'blocked',
+      data: { configWrite: 'notStarted' },
+      nextActions: [{ kind: 'command', argv: ['aw', ...args, '--json'], requiresConfirmation: true }],
+    } });
+    await expect(fs.readFile(f.file)).resolves.toEqual(saved);
+    const confirmed = await f.run([...args, '--yes']);
+    expect(confirmed, confirmed.stdout).toMatchObject({ exitCode: 0, value: {
+      data: { configWrite: 'succeeded', apply: { state: 'skipped', reason } },
+    } });
+  });
+
   // Test Value Gate: rejected writes/apply leave stopped-target data intact, including when its target is excluded.
   it('blocks inactive platforms before writes and apply, but still permits inspecting and clearing historical overrides', async () => {
     const f = await fixture();

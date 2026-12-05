@@ -1,6 +1,6 @@
 import { assertCommandPackageMaintenance, assertNoHostOutputs } from '../lifecycle/command-plugins.js';
 import { installedPackage } from './lifecycle-command-package.js';
-import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges } from '../output/managed-command-review-text.js';
+import { describeManagedCommandRouteReview, describeManagedCommandRuntimeConfigChanges, MANAGED_COMMAND_RECOVERY_HINT } from '../output/managed-command-review-text.js';
 import { projectManagedCommandRecovery, type CommandResult, type Confirmation, type NextAction } from '../output/public-result.js';
 import { reportCliPhase } from '../output/model.js';
 
@@ -277,12 +277,6 @@ function parseRunArguments(args: string[]): Pick<Parameters<typeof runManagedCom
 }
 
 export async function runManagedCommandCli(args: string[], context: CliExecutionContext, host: { cliEntry: string; cliVersion: string; onResult?: (receipt: CommandManagementResult | CommandResult) => void }): Promise<number> {
-  if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
-    // Target arguments belong to the child, including --help.
-    const delimiter = args[0] === 'run' ? args.indexOf('--') : -1;
-    const helpBeforeDelimiter = delimiter < 0 || args.slice(0, delimiter).some((arg) => arg === '--help' || arg === '-h');
-    if (helpBeforeDelimiter) { context.io.stdout(HELP); return 0; }
-  }
   if (args[0] === 'run') {
     try {
       return await runManagedCommand({ ...parseRunArguments(args.slice(1)), cwd: context.cwd, env: context.env, cliEntry: host.cliEntry });
@@ -291,6 +285,10 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
       context.io.stderr(`aw: ${diagnostic.code}: ${diagnostic.message}\n`);
       return error instanceof ManagedCommandError && error.argumentError ? 2 : 1;
     }
+  }
+  if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
+    context.io.stdout(HELP);
+    return 0;
   }
   const action = args[0] === 'package' ? `package.${args[1] ?? ''}` : args[0] ?? '';
   const known = ['list', 'show', 'package.sync', 'package.remove'];
@@ -323,7 +321,7 @@ export async function runManagedCommandCli(args: string[], context: CliExecution
     const safeError = error instanceof ManagedCommandError ? error : sanitizeCatalogSourceError(error, context.env, [context.cwd]);
     receipt.errors.push(error instanceof ManagedCommandError ? managedCommandDiagnostic(error) : { code: safeError.code, message: safeError.message });
     if (!(error instanceof ManagedCommandError && error.argumentError) && receipt.recoveryActions.length === 0) {
-      receipt.recoveryActions.push('Use command list to inspect package IDs, then use package sync or exact package remove.');
+      receipt.recoveryActions.push(MANAGED_COMMAND_RECOVERY_HINT);
     }
     receipt.overallState = receipt.changes.length ? 'partial' : 'failed';
     exitCode = error instanceof ManagedCommandError && error.argumentError ? 2 : 1;

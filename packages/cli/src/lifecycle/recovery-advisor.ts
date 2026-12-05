@@ -640,6 +640,7 @@ interface ReceiptRecoveryOptions {
   diagnostics?: readonly RecoveryIssue[];
   attemptedArgv?: readonly string[];
   includeDeploymentExclusions?: boolean;
+  confirmationPreview?: boolean;
 }
 
 function receiptSkippedDeployments(receipt: RecoveryReceipt): SkippedDeployment[] {
@@ -786,6 +787,14 @@ function failedAttempt(receipt: RecoveryReceipt): readonly string[] | undefined 
 
 export function deriveReceiptRecoveryFrontier(receipt: RecoveryReceipt, options: ReceiptRecoveryOptions = {}): StructuredNextAction[] {
   const diagnostics = [...receiptDiagnostics(receipt), ...(options.diagnostics ?? [])];
+  if (options.confirmationPreview) {
+    const hasSkippedProducts = options.includeDeploymentExclusions
+      && receipt.targetResults.some(({ deploymentExclusions }) => deploymentExclusions?.length);
+    return orderedActions([
+      ...(hasSkippedProducts ? [inspectSkippedProducts] : []),
+      ...deriveRecoveryFrontier({ diagnostics, commandResults: receipt.commandResults }),
+    ]);
+  }
   const restricted = receipt.ok ? [] : restrictedReceiptActions(receipt);
   const roots = restricted ? [] : receiptRoots(receipt, diagnostics);
   const frontier = deriveRecoveryFrontier({ diagnostics, roots, commandResults: receipt.commandResults,

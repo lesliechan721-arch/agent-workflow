@@ -49,8 +49,9 @@ export function registerManagedCommandCli(
     .option('--contract <id>', 'Require the selected route to declare this contract')
     .option('--revision <uuid>', 'Require this active package revision')
     .argument('[args...]').allowUnknownOption(true)
-    .action(async (_id: string, _args: string[], cmd: Command) => {
+    .action(async (_id: string, _args: string[], _options: Record<string, unknown>, cmd: Command) => {
       const { runManagedCommandCli } = await import('./managed-commands.js');
-      setExitCode(await runManagedCommandCli(['run', ...cmd.args], context(), host));
+      // The parent retains the original tokens, including the literal -- separator.
+      setExitCode(await runManagedCommandCli(cmd.parent!.args, context(), host));
     });
 }

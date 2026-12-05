@@ -168,17 +168,28 @@ function diagnosticSections(diagnostics: Diagnostic[], options: RenderOptions): 
       renderedGroups.push({ diagnostic, subjects: position ? [position] : [], details });
     }
   } else {
-    const byCause = new Map<string, { diagnostic: Diagnostic; subjects: Set<string>; details: NonNullable<Diagnostic['detail']>[] }>();
+    const byCause = new Map<string, { diagnostic: Diagnostic; subjects: Array<NonNullable<Diagnostic['subject']>>; details: NonNullable<Diagnostic['detail']>[] }>();
     for (const { diagnostic, details } of perSubject.values()) {
       const key = diagnosticCauseKey(diagnostic);
-      const entry = byCause.get(key) ?? { diagnostic, subjects: new Set(), details: [] };
-      const position = subjectText(diagnostic.subject);
-      if (position) entry.subjects.add(position);
+      const entry = byCause.get(key) ?? { diagnostic, subjects: [], details: [] };
+      if (diagnostic.subject && subjectText(diagnostic.subject)) entry.subjects.push(diagnostic.subject);
       entry.details.push(...details);
       byCause.set(key, entry);
     }
     for (const { diagnostic, subjects, details } of byCause.values()) {
-      renderedGroups.push({ diagnostic, subjects: [...subjects], details });
+      const labels = subjects.map(subjectText);
+      const seen = new Set<string>();
+      const repeated = new Set<string>();
+      for (const label of labels) {
+        if (seen.has(label)) repeated.add(label);
+        seen.add(label);
+      }
+      renderedGroups.push({ diagnostic, details, subjects: subjects.map(({ pluginId, sourceId, target, scope, field }, index) =>
+        repeated.has(labels[index]!) ? [
+          pluginId && 'plugin ' + pluginId, sourceId && 'source ' + sourceId, target && 'target ' + target,
+          scope && 'scope ' + scope, field && 'field ' + field,
+        ].filter(Boolean).join(' · ') : labels[index]!,
+      ) });
     }
   }
   return (['error', 'warning', 'info'] as const).flatMap((severity) => {

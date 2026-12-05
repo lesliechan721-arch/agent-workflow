@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { nativeToolFixture } from '../helpers/native-tools.js';
-import { runCli } from '../../src/index.js';
+import { buildProgram, runCli } from '../../src/index.js';
 import { createIsolatedTestEnv, type IsolatedTestEnvironment } from '../helpers/test-isolation.js';
 import type { CommandManagementResult } from '../../src/commands/managed-commands.js';
 import type { CommandResult } from '../../src/output/public-result.js';
@@ -140,6 +140,7 @@ describe('managed command CLI', () => {
     ['official/routing/generic', '--'], ['official/routing/codex/extra', '--'], ['official/routing/', '--'],
     ['official/routing', '--contract', 'unversioned', '--'], ['official/routing', '--contract=', '--'],
     ['official/routing', '--revision', 'invalid', '--'], ['official/routing', '--revision=', '--'],
+    ['official/routing', '--contract', '-h', '--', 'foo'], ['official/routing', '--revision', '--help', '--', 'foo'],
     ['official/routing', '--contract', '--'], ['official/routing', '--revision', '--'],
     ['official/routing', '--contract', 'fixture.route.v1', '--contract', 'fixture.route.v2', '--'],
   ].map((args) => ({ args })))('rejects invalid run arguments $args before looking up a package', async ({ args }) => {
@@ -304,6 +305,12 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
       exitCode: 2, receipt: { diagnostics: [{ code: 'invalidArguments' }] },
     });
 
+    const io = { stdout: () => {}, stderr: () => {} };
+    const program = buildProgram({ cwd: isolated.layout.fixtureCwd, env: isolated.env, interactive: false, io });
+    await program.parseAsync(['node', 'aw', 'command', 'run', selector, '--contract', contract.id, '--revision', revision, '--', 'export']);
+    expect(JSON.parse(await fs.readFile(report, 'utf8'))).toEqual(['export', 'fixed']);
+    await fs.rm(report);
+
     const flags = ['--contract', contract.id, '--revision', revision];
     const run = (...argv: string[]) => invoke(['run', selector, ...argv]);
     expect(await run(...flags, '--', 'export')).toMatchObject({ exitCode: 0, stdout: '', stderr: '' });
@@ -392,6 +399,11 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
           otherProjects: 'unobserved',
         },
       } } });
+      if (version === '2.0.0') {
+        const text = await invoke(sync);
+        expect.soft(text.stdout).toContain('(requires --yes)');
+        expect.soft(text.stdout).not.toContain('Use command list to inspect package IDs');
+      }
       await expectExportInvocation(selector, report, argvBefore);
       expect(await invoke([...sync, '--yes', '--json'])).toMatchObject({ exitCode: 0, receipt: { data: {
         changes: [{ kind: 'package', id: packageId, action: 'updated' }],
@@ -412,6 +424,12 @@ fs.writeFileSync(process.env.REPORT, JSON.stringify({ result, context: JSON.pars
       { kind: 'command', argv: ['aw', 'plugin', 'sync', selector], requiresConfirmation: true, reason: expect.stringMatching(/Active Catalog/u) },
     ]);
     expect(withdrawn.receipt.data.recoveryActions).toEqual([`aw command package remove ${selector}`, `aw plugin sync ${selector}`]);
+    const withdrawnText = await invoke([...sync, '--yes']);
+    expect(withdrawnText.exitCode).toBe(1);
+    for (const argv of withdrawn.receipt.data.recoveryActions) {
+      expect(withdrawnText.stdout.split(argv)).toHaveLength(2);
+      expect(withdrawnText.stdout).toContain(argv + '  (requires --yes)');
+    }
     expect((await invoke(['show', selector, '--json'])).receipt.data.commands[0]).toMatchObject({ pluginVersion: '3.0.0' });
     expect(await invoke(['package', 'remove', selector, '--yes', '--json'])).toMatchObject({ exitCode: 0, receipt: { data: {
       changes: [{ kind: 'package', id: packageId, action: 'removed' }],

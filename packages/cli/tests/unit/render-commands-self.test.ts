@@ -2,6 +2,32 @@ import { describe, expect, it } from 'vitest';
 import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
 
 describe('command and self human results', () => {
+  it.each(['arguments', 'options', 'commands', 'rules', 'effects', 'examples'])(
+    'renders an incomplete Help receipt without dereferencing missing %s', (field) => {
+      const help: Record<string, unknown> = {
+        command: 'aw', description: 'AW', usage: 'aw [options]', resultSchema: { exitCodes: {} },
+        arguments: [], options: [], commands: [], rules: [], effects: [], examples: [],
+      };
+      delete help[field];
+      expect(renderPublicResult(commandResult('help', help))).not.toContain('Usage:');
+    },
+  );
+
+  it('keeps manual and package recovery items while showing each executable command once', () => {
+    const argv = ['aw', 'command', 'package', 'remove', 'team/demo'];
+    const result = commandResult('command.package.sync', { recoveryActions: [
+      '  aw  command package remove team/demo --yes  ', 'Inspect the retained package.',
+    ], packages: [{ selector: 'team/demo', packageId: 'pkg_demo', availability: 'ready', subcommands: [],
+      hasFallback: false, requiresPlatformContext: false, recoveryActions: ['Review the package files.'] }] }, {
+      status: 'failed', nextActions: [{ kind: 'command', argv, requiresConfirmation: true, reason: 'Remove the retained package.' }],
+    });
+    const output = renderPublicResult(result);
+    expect(output).toContain('Inspect the retained package.');
+    expect(output).toContain('Review the package files.');
+    expect(output).not.toContain('team/demo --yes');
+    expect(output).toContain('team/demo  (requires --yes)');
+  });
+
   it('keeps a short plugin command package selector compact before its status', () => {
     const result = commandResult('command.list', {
       packages: [{ selector: 'local/demo', packageId: 'pkg_demo', availability: 'ready', subcommands: ['check'],

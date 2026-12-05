@@ -217,7 +217,8 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     options: {
       '--git': { conflicts: ['--path'] }, '--path': { conflicts: ['--git', '--ref', '--default-ref', '--subdir', '--no-subdir'] },
       '--ref': { conflicts: ['--default-ref', '--path'] }, '--default-ref': { conflicts: ['--ref', '--path'] },
-      '--subdir': { conflicts: ['--path'] }, '--no-subdir': { conflicts: ['--path'] },
+      '--subdir': { conflicts: ['--path', '--no-subdir'] }, '--no-subdir': { conflicts: ['--path', '--subdir'] },
+      '--auto-check': { conflicts: ['--no-auto-check'] }, '--no-auto-check': { conflicts: ['--auto-check'] },
     },
     rules: ['Supply at least one change. --git and --path are mutually exclusive. A local path cannot use Git ref or subdirectory options.'],
     effects: ['Writes configuration. A source identity or primary change may require --yes.'],
@@ -516,6 +517,9 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   },
   'dev.source.deactivate': {
     description: 'Deactivate a managed development source',
+    options: {
+      '--workspace-root': { conflicts: ['--source-id'] }, '--source-id': { conflicts: ['--workspace-root'] },
+    },
     rules: ['Use --replacement-primary if no replacement can be chosen automatically when deactivating the primary source.'],
     effects: ['Removes the development source configuration. Affected references or recovery by exact source ID may require --yes.'],
     examples: [['aw', 'dev', 'source', 'deactivate', '--workspace-root', '.']],

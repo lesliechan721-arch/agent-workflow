@@ -44,15 +44,17 @@ function isPublicGitLocation(value: string): boolean {
 
 type RetryOption = readonly [flag: string, value: unknown];
 
-function appendOptions(argv: string[], options: readonly RetryOption[]): void {
+function appendOptions(argv: string[], options: readonly RetryOption[]): boolean {
   for (const [flag, value] of options) {
     if (value === true) argv.push(flag);
     for (const item of Array.isArray(value) ? value : [value]) {
       if (typeof item !== 'string') continue;
+      if (/\p{Cc}/u.test(item)) return false;
       if (item.startsWith('-')) argv.push(`${flag}=${item}`);
       else argv.push(flag, item);
     }
   }
+  return true;
 }
 
 /** Use after the domain reports a confirmation boundary, or after authoring preAction validation. */
@@ -62,7 +64,11 @@ export function verifiedConfirmationRetrySpec(
 ): VerifiedConfirmationRetrySpec | undefined {
   if (positionals.some((arg) => !arg || arg.startsWith('-') || /\p{Cc}/u.test(arg))) return undefined;
   const argv = ['aw', ...commandId.split('.'), ...positionals];
-  const spec = { commandId, argv, preserveExplicitJson };
+  const withOptions = (
+    options: readonly RetryOption[],
+    modifiers: Pick<VerifiedConfirmationRetrySpec, 'requiresSameCwd' | 'usesStdinValue'> = {},
+  ): VerifiedConfirmationRetrySpec | undefined =>
+    appendOptions(argv, options) ? { commandId, argv, preserveExplicitJson, ...modifiers } : undefined;
   const context: RetryOption = ['--context', raw.context];
   const workspace: RetryOption = ['--workspace-root', raw.workspaceRoot];
   const output: RetryOption = ['--out', raw.out];
@@ -72,63 +78,57 @@ export function verifiedConfirmationRetrySpec(
     case 'source.add':
     case 'source.update':
       if (typeof raw.git === 'string' && !isPublicGitLocation(raw.git)) return undefined;
-      appendOptions(argv, [
+      // Source review observes the references of the current project as well as User references.
+      return withOptions([
         ['--git', raw.git], ['--path', raw.path], ['--ref', raw.ref], ['--default-ref', raw.defaultRef],
         ['--subdir', raw.subdir], ['--no-subdir', raw.subdir === false],
         ['--auto-check', commandId === 'source.update' && raw.autoCheck === true],
         ['--no-auto-check', raw.autoCheck === false],
         ['--primary', raw.primary],
-      ]);
-      // Source review observes the references of the current project as well as User references.
-      return { ...spec, requiresSameCwd: true };
+      ], { requiresSameCwd: true });
     case 'source.remove':
-      return { ...spec, requiresSameCwd: true };
+      return withOptions([], { requiresSameCwd: true });
     case 'source.sync':
-      appendOptions(argv, [['--replace-damaged', raw.replaceDamaged]]);
-      return { ...spec, requiresSameCwd: true };
+      return withOptions([['--replace-damaged', raw.replaceDamaged]], { requiresSameCwd: true });
     case 'cache.prune':
-      return spec;
+      return withOptions([]);
     case 'target.set':
     case 'target.exclude':
     case 'target.include':
-      appendOptions(argv, [['--none', raw.none], ['--force', raw.force], context, ['--target', raw.target], ['--apply', raw.apply]]);
-      return { ...spec, requiresSameCwd: sameContext };
+      return withOptions([['--none', raw.none], ['--force', raw.force], context, ['--target', raw.target], ['--apply', raw.apply]],
+        { requiresSameCwd: sameContext });
     case 'command.package.sync':
     case 'command.package.remove':
-      appendOptions(argv, [['--force', raw.force]]);
-      return { ...spec, requiresSameCwd: true };
+      return withOptions([['--force', raw.force]], { requiresSameCwd: true });
     case 'plugin.config.set':
     case 'plugin.config.unset':
     case 'plugin.config.reset':
-    case 'plugin.config.apply':
-      appendOptions(argv, [context, ['--platform', raw.platform], ['--target', raw.target], ['--apply', raw.apply],
-        ['--script-timeout', raw.scriptTimeout]]);
+    case 'plugin.config.apply': {
+      const options: RetryOption[] = [context, ['--platform', raw.platform], ['--target', raw.target], ['--apply', raw.apply],
+        ['--script-timeout', raw.scriptTimeout]];
       if (commandId === 'plugin.config.set') {
         // The config handler admits value-json/preset only for nonsensitive fields.
-        appendOptions(argv, [['--value-stdin', raw.valueStdin], ['--value-json', raw.valueJson], ['--preset', raw.preset]]);
+        options.push(['--value-stdin', raw.valueStdin], ['--value-json', raw.valueJson], ['--preset', raw.preset]);
       }
-      return { ...spec, requiresSameCwd: sameContext, usesStdinValue: raw.valueStdin === true };
+      return withOptions(options, { requiresSameCwd: sameContext, usesStdinValue: raw.valueStdin === true });
+    }
     case 'dev.source.activate':
     case 'dev.source.deactivate':
-      appendOptions(argv, [workspace, ['--source-id', raw.sourceId], ['--primary', raw.primary],
-        ['--force-build', raw.forceBuild], ['--replacement-primary', raw.replacementPrimary]]);
-      return { ...spec, requiresSameCwd: sameWorkspace };
+      return withOptions([workspace, ['--source-id', raw.sourceId], ['--primary', raw.primary],
+        ['--force-build', raw.forceBuild], ['--replacement-primary', raw.replacementPrimary]], { requiresSameCwd: sameWorkspace });
     case 'dev.plugin.remove':
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(positionals[0] ?? '')) return undefined;
-      appendOptions(argv, [workspace]);
-      return { ...spec, requiresSameCwd: sameWorkspace };
+      return withOptions([workspace], { requiresSameCwd: sameWorkspace });
     case 'dev.plugin.build':
     case 'dev.catalog.build':
-      appendOptions(argv, [workspace, output, ['--force', raw.force]]);
-      return { ...spec, requiresSameCwd: sameWorkspace
+      return withOptions([workspace, output, ['--force', raw.force]], { requiresSameCwd: sameWorkspace
         || positionals.some((arg) => !path.isAbsolute(arg))
-        || typeof raw.out === 'string' && !path.isAbsolute(raw.out) };
+        || typeof raw.out === 'string' && !path.isAbsolute(raw.out) });
     case 'dev.catalog.publish.apply':
       if (typeof raw.remote === 'string' && !/^[a-z\d][a-z\d._/-]*$/iu.test(raw.remote)) return undefined;
       if (typeof raw.branch === 'string' && !/^[a-z\d][a-z\d._/-]*$/iu.test(raw.branch)) return undefined;
-      appendOptions(argv, [workspace, ['--remote', raw.remote], ['--branch', raw.branch],
-        ['--expected-plan-digest', raw.expectedPlanDigest]]);
-      return { ...spec, requiresSameCwd: sameWorkspace };
+      return withOptions([workspace, ['--remote', raw.remote], ['--branch', raw.branch],
+        ['--expected-plan-digest', raw.expectedPlanDigest]], { requiresSameCwd: sameWorkspace });
     default:
       return undefined;
   }

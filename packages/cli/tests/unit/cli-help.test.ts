@@ -140,3 +140,25 @@ it('distinguishes managed execution flags from help-only flags', async () => {
   expect.soft(text).toContain('original exit code');
   expect.soft(text).not.toMatch(/--no-color|--no-progress|--verbose|--debug|--log-file/u);
 });
+
+it.each([
+  { argv: ['--json'], id: 'aw' },
+  { argv: ['--json', '--'], id: 'aw' },
+  { argv: ['-jh'], id: 'aw' },
+  { argv: ['-vh', '--json'], id: 'aw' },
+  { argv: ['command', 'run', '-jh'], id: 'command.run' },
+  { argv: ['dev', 'plugin', 'create', '--version', '1.2.3', '--help', '--json'], id: 'dev.plugin.create' },
+])('routes valid Help requests $argv', async ({ argv, id }) => {
+  expect(JSON.parse(await invoke(argv))).toMatchObject({ command: 'help', status: 'success', data: { command: id } });
+});
+
+it.each([
+  { argv: ['dev', 'source', 'deactivate'], pairs: [['--workspace-root', '--source-id']] },
+  { argv: ['source', 'update'], pairs: [['--auto-check', '--no-auto-check'], ['--subdir', '--no-subdir']] },
+])('declares symmetrical option conflicts for $argv', async ({ argv, pairs }) => {
+  const options: HelpOption[] = JSON.parse(await invoke([...argv, '--help', '--json'])).data.options;
+  for (const [left, right] of pairs) {
+    expect.soft(options.find(({ flags }) => flags.split(' ')[0] === left)?.conflicts).toContain(right);
+    expect.soft(options.find(({ flags }) => flags.split(' ')[0] === right)?.conflicts).toContain(left);
+  }
+});

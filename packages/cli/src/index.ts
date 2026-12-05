@@ -2906,8 +2906,9 @@ function buildHelpData(program: Command, selected: Command): HelpData {
   };
 }
 
-function scanPresentation(program: Command, argv: readonly string[]): { json: boolean; help: boolean; version: boolean; verbose: boolean; noColor: boolean; noProgress: boolean } {
-  const result = { json: false, help: false, version: false, verbose: false, noColor: false, noProgress: false };
+function scanPresentation(program: Command, argv: readonly string[]) {
+  const result = { json: false, help: false, version: false, verbose: false, noColor: false, noProgress: false,
+    hasUnknownOption: false, invalidShortCluster: false };
   let command = program;
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index]!;
@@ -2921,18 +2922,35 @@ function scanPresentation(program: Command, argv: readonly string[]): { json: bo
       if (flag === '--verbose') result.verbose = true;
       if (flag === '--no-color') result.noColor = true;
       if (flag === '--no-progress') result.noProgress = true;
-      if (flag === '--help') result.help = true;
-      if (flag === '--version' && !option?.required) result.version = true;
-      if (option?.required && !token.includes('=')) index++;
+      if (token === '--help') result.help = true;
+      if (!option ? token !== '--help' : token !== flag && !option.required && !option.optional) {
+        result.hasUnknownOption = true;
+      }
+      if (token === '--version' && !option?.required) result.version = true;
+      if (option?.required && token === flag) {
+        index++;
+        result.hasUnknownOption ||= index === argv.length;
+      }
     } else {
+      let known = token !== '-';
+      let help = false;
+      let version = false;
       for (let offset = 1; offset < token.length; offset++) {
         const flag = `-${token[offset]}`;
         const option = available.find((entry) => entry.short === flag);
+        if (!option && flag !== '-h') known = false;
         if (flag === '-j') result.json = true;
         if (flag === '-v') result.verbose = true;
-        if (flag === '-h') result.help = true;
-        if (flag === '-V') result.version = true;
+        if (flag === '-h') help = true;
+        if (flag === '-V') version = true;
         if (option?.required) { if (offset === token.length - 1) index++; break; }
+      }
+      if (known) {
+        result.help ||= help;
+        result.version ||= version;
+      } else {
+        result.hasUnknownOption = true;
+        result.invalidShortCluster ||= help || version;
       }
     }
   }
@@ -2982,7 +3000,7 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     io.stderr(`aw: invalidArguments: Unknown option ${presentation.noColor ? '--no-color' : '--no-progress'}.\n`);
     return 2;
   }
-  if (id === 'command.run' && !awArgs.some((arg) => arg === '--help' || arg === '-h')) {
+  if (id === 'command.run' && !presentation.help) {
     const prefix = argv.slice(0, resolvedCommand.index).filter((arg) => arg !== 'command');
     const { runManagedCommandCli } = await import('./commands/managed-commands.js');
     return runManagedCommandCli(['run', ...prefix, ...argv.slice(resolvedCommand.index + 1)],
@@ -3026,8 +3044,10 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     io.stdout(renderHelpText(data, { color: capabilities.colorStdout }));
     return 0;
   };
-  if (selected && presentation.help || argv.length === 0 && !context.interactive || selected === program && json) {
-    return emitHelp(selected ?? program);
+  if (selected && presentation.help) return emitHelp(selected);
+  if (argv.length === 0 && !context.interactive
+    || selected === program && json && !presentation.hasUnknownOption && (delimiter < 0 || delimiter === argv.length - 1)) {
+    return emitHelp(program);
   }
   let bareOptions: RawDiagnosticsOptions | null;
   try { bareOptions = parseBareConsoleOptions(argv); }
@@ -3149,7 +3169,9 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     return emit(result, invalid);
   } catch (error) {
     completeAuthorPhase(true);
-    if (error instanceof CommanderError && error.exitCode === 0) return emitHelp(selected ?? program);
+    if (error instanceof CommanderError && error.exitCode === 0 && selected && !presentation.invalidShortCluster) {
+      return emitHelp(selected);
+    }
     const argumentError = error instanceof CommanderError || error instanceof WriteCommandRequestError;
     const raw = id?.startsWith('plugin.config.') && !(error instanceof CommanderError) && !(error instanceof WriteCommandRequestError)
       ? await configMutationFailure(error, options.env ?? process.env, options.cwd ?? process.cwd())
@@ -3161,7 +3183,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
     let message = raw.message ?? 'The operation failed.';
     if (error instanceof CommanderError) {
       const field = raw.message?.match(/--([a-z][a-z-]*)/u)?.[1];
-      if (error.code === 'commander.unknownOption') message = field ? `Unknown option --${field}.` : 'Unknown option.';
+      if (error.exitCode === 0) message = selected ? 'Unknown option.' : 'Unknown command.';
+      else if (error.code === 'commander.unknownOption') message = field ? `Unknown option --${field}.` : 'Unknown option.';
       else if (error.code === 'commander.unknownCommand') message = 'Unknown command.';
       else if (error.code === 'commander.invalidArgument') message = field ? `Invalid value for --${field}.` : 'Invalid argument value.';
       else if (error.code === 'commander.excessArguments') message = 'Too many positional arguments.';
