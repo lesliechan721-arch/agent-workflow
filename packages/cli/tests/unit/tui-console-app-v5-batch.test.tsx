@@ -511,7 +511,7 @@ describe('ConsoleAppV4', () => {
             relation: 'dependency', requiredBy: ['official/review-gate'],
             requiredByTargets: [{ pluginId: 'official/review-gate', platform: 'codex', scope: 'user' }],
             requestedScope: 'user', resolvedScope: 'user', state: 'error', action: 'block',
-            errorCode: 'preApplyExited', order: 1,
+            errorCode: 'nativeCliFailed', order: 1,
           },
         ],
       };
@@ -527,7 +527,7 @@ describe('ConsoleAppV4', () => {
           platform: 'codex', scope: 'user',
         },
         action: 'install', state: 'failed', relation: 'dependency',
-        requiredBy: ['official/review-gate'], errorCode: 'preApplyExited',
+        requiredBy: ['official/review-gate'], errorCode: 'nativeCliFailed',
       });
       source.result.overallState = 'partial';
       execution.dependencyPlan = dependencyPlan;
@@ -553,7 +553,7 @@ describe('ConsoleAppV4', () => {
       frames += `\n${instance.lastFrame() ?? ''}`;
     }
     expect(frames).toContain('official/review-gate → official/skill-toolkit · Codex · 所有项目');
-    expect(frames).toContain('失败 · preApplyExited');
+    expect(frames).toContain('失败 · nativeCliFailed');
     expect(frames).toContain('继续处理剩余 1 项');
   });
 

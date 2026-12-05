@@ -188,7 +188,7 @@ AW 允许插件按需声明配置、运行时资源、托管命令与原生工�
 - **机制**：
   - 在 Manifest 中通过 `scripts.artifacts.render`（配置 `{ runner: "node", path: "./scripts/render.mjs" }`）声明渲染脚本，并用 `artifacts.configKeys` 声明所需配置，按需声明 `sourceDirs`、`runtimeImports` 与 `scopes`。
   - renderer 按当前平台、render scope 和 kinds 返回完整组件集合 v3；Skill 需要安装态配置时，在组件中声明 runtimeConfig，运行脚本再按生成的模块路径读取。
-- **完整合同**：详细隔离上下文、16 MiB 限制、组件集合 v3 结构与 `preApply` 脚本生命周期见 [插件运行时合同](../reference/plugin-runtime.md)。
+- **完整合同**：详细隔离上下文、16 MiB 限制与组件集合 v3 结构见 [插件运行时合同](../reference/plugin-runtime.md)。
 
 ### 扩展 3：声明托管命令（Managed Commands）
 

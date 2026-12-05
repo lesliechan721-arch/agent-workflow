@@ -4,9 +4,6 @@ inputs:
   clients:
     description: Fixed npm clients to acquire (empty disables the download cache).
     default: ''
-  components:
-    description: Prepare the fixed agent-browser prerequisite for component suites.
-    default: '0'
 outputs:
   client-cache-key:
     description: Primary key attempted for the exact fixed-client group.
@@ -54,12 +51,6 @@ runs:
       if: runner.os == 'Windows'
       shell: bash
       run: pnpm test:qualification:native-platforms:harness
-    - name: Prepare the browser-use plugin's real preApply prerequisite
-      if: inputs.components == '1'
-      shell: bash
-      run: |
-        npm install --prefix "$RUNNER_TEMP/native-browser-tool" --ignore-scripts --no-audit --no-fund agent-browser@0.38.1
-        node scripts/qualification/native-platform-public-browser.mjs "$RUNNER_TEMP/native-browser-tool" "$RUNNER_TEMP/native-browser-bin"
     - name: Compute the fixed-client download cache identity
       if: inputs.clients != ''
       id: client-cache

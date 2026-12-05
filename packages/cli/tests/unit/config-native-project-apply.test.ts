@@ -11,9 +11,7 @@ import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-
 import { resolveCatalogOperationContext } from '../../src/utils/catalog-operation-context.js';
 import { readPluginManifest } from '../../src/utils/manifest.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
-import { executeRecoveryPreApply } from '../../src/lifecycle/scoped-delivery.js';
-import { executeRecovery, prepareRecovery, runRecovery } from '../../src/lifecycle/operation.js';
-import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
+import { runRecovery } from '../../src/lifecycle/operation.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { applyCodexConfigTransactionFile, readCodexConfigFile } from '../../src/utils/codex-config.js';
@@ -120,7 +118,7 @@ async function nativeFixture(cwd: string, env: NodeJS.ProcessEnv, platform: 'cod
   return { installedPath, nativeCliRunner, packages, runtime };
 }
 
-async function fixture(options: { preApply?: boolean; platform?: 'codex' | 'claude' } = {}) {
+async function fixture(options: { platform?: 'codex' | 'claude' } = {}) {
   const platform = options.platform ?? 'claude';
   const isolation = getCurrentSourceTestIsolation();
   const cwd = isolation.layout.fixtureCwd;
@@ -128,14 +126,6 @@ async function fixture(options: { preApply?: boolean; platform?: 'codex' | 'clau
   execFileSync('git', ['init', '-q'], { cwd });
   const sourceRoot = path.join(cwd, 'native-source');
   const pluginRoot = path.join(sourceRoot, 'plugins/demo');
-  const trace = path.join(cwd, 'native-pre-apply.jsonl');
-  const fail = path.join(cwd, 'fail-native-pre-apply');
-  if (options.preApply) await fs.outputFile(path.join(pluginRoot, 'pre-apply.mjs'), [
-    "import fs from 'node:fs';",
-    'const c=JSON.parse(fs.readFileSync(0,"utf8"));',
-    `fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(c)+"\\n");`,
-    `if(fs.existsSync(${JSON.stringify(fail)}))process.exit(23);`,
-  ].join('\n'));
   await fs.outputFile(path.join(pluginRoot, 'render.mjs'), [
     "import fs from 'node:fs';",
     'const c=JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT,"utf8"));',
@@ -147,8 +137,7 @@ async function fixture(options: { preApply?: boolean; platform?: 'codex' | 'clau
     manifest.platforms = [platform];
     manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'common-default' } },
       platforms: { [platform]: { fields: { mode: { type: 'string', default: `${platform}-default` } } } } };
-    manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } },
-      ...(options.preApply ? { preApply: { path: './pre-apply.mjs' } } : {}) };
+    manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
     manifest.artifacts = { configKeys: ['mode'], scopes: ['user', 'project'] };
   });
   const configured = await readCatalogSourcesConfigSnapshot(env);
@@ -175,111 +164,17 @@ async function fixture(options: { preApply?: boolean; platform?: 'codex' | 'clau
   }
   const skill = path.join([...native.packages.values()][0]!.root, 'skills/native-skill/SKILL.md');
   expect(await fs.readFile(skill, 'utf8')).toContain('# native-before');
-  return { cwd, env, plugin, store, native, skill, trace, fail };
+  return { cwd, env, plugin, store, native, skill };
 }
 
 // Test Value Gate: real recovery, native activation and rendered package outputs
 // prove that the reading context never becomes a project value layer.
 describe('Native project activation and user configuration', () => {
-  // Test Value Gate: a hook used before provider cleanup must share the normal Native execution cache,
-  // preserve its platform/scope inputs, and fail before any output mutation.
-  it('runs the Native preApply gate before output changes and reuses the actual execution once', async () => {
-    const f = await fixture({ preApply: true });
-    await fs.writeFile(f.trace, '');
-    const before = await fs.readFile(f.skill);
-    // Request a real package change, so this gate cannot be satisfied by a no-op.
-    await writePluginConfigStore({ ...f.store, platform: 'claude', values: { mode: 'native-next' } });
-    const options = { cwd: f.cwd, env: f.env, context: 'project' as const, targets: ['claude'], cliVersion: '1.0.0' };
-    const preparedRuntime = f.native.runtime();
-    const plan = await prepareRecovery('sync', ['team/demo'], options, preparedRuntime);
-    const result = await withAwHomeMutationLock({ env: f.env, action: async (token) => {
-      const runtime = { ...preparedRuntime, awHomeMutationToken: token,
-        preApplyConfirmed: true, preApplyExecutionCache: new Map<string, Promise<void>>() };
-      const child = plan.joint!.children.find((entry) => entry.options.scope === 'project')!;
-      expect(await executeRecoveryPreApply(child, 'team/demo', 'claude', runtime)).toBeUndefined();
-      expect(await fs.readFile(f.skill)).toEqual(before);
-      return executeRecovery(plan, { yes: true, runtime });
-    } });
-    expect(result.ok, JSON.stringify(result)).toBe(true);
-    const events = (await fs.readFile(f.trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(events).toEqual([expect.objectContaining({
-      target: { kind: 'host', platform: 'claude', scope: 'project', projectRoot: f.cwd },
-      config: { values: { mode: 'native-next' } },
-    })]);
-    const published = await fs.readFile(f.skill);
-    expect(published.toString('utf8')).toContain('# native-next');
-    await fs.outputFile(f.fail, 'fail hook');
-    await writePluginConfigStore({ ...f.store, platform: 'claude', values: { mode: 'native-failed' } });
-    const failedRuntime = f.native.runtime();
-    const failed = await prepareRecovery('sync', ['team/demo'], options, failedRuntime);
-    try {
-      const installed = await fs.readFile(f.native.installedPath);
-      const child = failed.joint!.children.find((entry) => entry.options.scope === 'project')!;
-      expect(await withAwHomeMutationLock({ env: f.env, action: (token) => executeRecoveryPreApply(child, 'team/demo', 'claude', {
-        ...failedRuntime, awHomeMutationToken: token, preApplyConfirmed: true,
-      }) })).toBe('preApplyFailed');
-      expect(child.receipt.targetResults).toContainEqual(expect.objectContaining({ agent: 'claude', execution: 'failed',
-        backend: expect.objectContaining({ targetResults: expect.arrayContaining([expect.objectContaining({ cleanupAttempted: false,
-          failures: expect.arrayContaining([expect.objectContaining({ operationDiagnostic: expect.objectContaining({ code: 'preApplyExited', exitCode: 23 }) })]),
-        })]) }) }));
-      expect(await fs.readFile(f.native.installedPath)).toEqual(installed);
-      expect(await fs.readFile(f.skill)).toEqual(published);
-    } finally { await failed.context.dispose(); }
-  }, 30_000);
-
-  // Test Value Gate: a replacement's script must succeed before the old scope is cleaned up.
-  // A failed switch retains the working Native activation; a fresh retry executes the script once.
-  it.each(['codex', 'claude'] as const)('preserves the %s project provider on failed user-scope preApply, then switches once', async (platform) => {
-    const f = await fixture({ preApply: true, platform });
-    const projectFile = path.join(f.cwd, platform === 'codex' ? '.codex/config.toml' : '.claude/settings.local.json');
-    const before = { project: await fs.readFile(projectFile), native: await fs.readFile(f.native.installedPath),
-      skill: await fs.readFile(f.skill) };
-    await fs.writeFile(f.trace, '');
-    await fs.outputFile(f.fail, 'fail new provider');
-    const options = { cwd: f.cwd, env: f.env, cliVersion: '1.0.0', context: 'project' as const, yes: true };
-    const blocked = await runRecovery('install', ['team/demo'], { ...options, scope: 'user' }, f.native.runtime());
-    expect(blocked.ok).toBe(false);
-    expect(await fs.readFile(projectFile)).toEqual(before.project);
-    expect(await fs.readFile(f.native.installedPath)).toEqual(before.native);
-    expect(await fs.readFile(f.skill)).toEqual(before.skill);
-    const failedEvents = (await fs.readFile(f.trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(failedEvents).toEqual([expect.objectContaining({ target: { kind: 'host', platform, scope: 'user' } })]);
-    expect(blocked.targetResults).toContainEqual(expect.objectContaining({ agent: platform, scope: 'user', execution: 'failed',
-      blockers: expect.arrayContaining([expect.objectContaining({ code: 'preApplyFailed' })]),
-      backend: expect.objectContaining({ targetResults: expect.arrayContaining([expect.objectContaining({
-        target: expect.objectContaining({ platform, scope: 'user' }), cleanupAttempted: false,
-        failures: expect.arrayContaining([expect.objectContaining({
-          operationDiagnostic: expect.objectContaining({ code: 'preApplyExited', exitCode: 23 }),
-        })]),
-      })]) }),
-    }));
-    await fs.remove(f.fail);
-    await fs.writeFile(f.trace, '');
-    const retried = await runRecovery('sync', ['team/demo'], { ...options, targets: [platform] }, f.native.runtime());
-    expect(retried.ok, JSON.stringify(retried)).toBe(platform === 'claude');
-    const events = (await fs.readFile(f.trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(events).toEqual([expect.objectContaining({ target: { kind: 'host', platform, scope: 'user' } })]);
-    if (platform === 'codex') {
-      const user = await readCodexConfigFile(f.native.installedPath);
-      expect(Object.values(user.snapshot.plugins).some((plugin) => plugin.enabled)).toBe(true);
-      expect(retried.targetResults).toEqual(expect.arrayContaining([
-        expect.objectContaining({ scope: 'user', execution: 'applied' }),
-        expect.objectContaining({ scope: 'project', deploymentReceipts: [expect.objectContaining({
-          after: expect.objectContaining({ registration: 'present', scopeActivation: 'unknown' }),
-          diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'codexProjectActivationUnconfirmed' })]),
-        })] }),
-      ]));
-    } else {
-      const records = Object.values((await fs.readJson(f.native.installedPath)).plugins).flat() as Array<{ scope: string }>;
-      expect(records.map((record) => record.scope)).toContain('user');
-    }
-  }, 30_000);
-
   it.each(['user', 'project'] as const)('saves in %s context and refreshes only that context before an explicit project retry', async (context) => {
     const f = await fixture();
     const apply = { plugin: f.plugin, scope: 'user' as const, context, platform: 'claude' as const,
       cwd: f.cwd, env: f.env, cliVersion: '1.0.0', nativeCliRunner: f.native.nativeCliRunner,
-      sharedNativeApplyConfirmed: true, preApplyConfirmed: true };
+      sharedNativeApplyConfirmed: true };
     const saved = await applyPluginConfigWrite({ ...apply, rebuildRuntime: f.native.runtime(), apply: true, request: { updates: { mode: 'native-next' } } });
     expect(saved.configWrite).toBe('succeeded');
     if (context === 'user') {

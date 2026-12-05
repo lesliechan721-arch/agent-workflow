@@ -36,7 +36,6 @@ const ACTION_LABELS: Record<RebuildActionName, [start: string, done: string]> = 
   'stale.cleanup': ['Cleaning stale outputs', 'Cleaned stale outputs'],
   'native.write': ['Writing native plugin', 'Wrote native plugin'],
   'artifacts.write': ['Writing plugin files', 'Wrote plugin files'],
-  preApply: ['Running preApply', 'Finished preApply'],
   'postcheck.inspect': ['Verifying outputs', 'Verified outputs'],
   'recovery.cleanup': ['Cleaning failed writes', 'Cleaned failed writes'],
   'cleanup.owned': ['Cleaning managed outputs', 'Cleaned managed outputs'],
@@ -161,7 +160,7 @@ function actionEvent(event: CommandEvent, data: Record<string, unknown>): Activi
     activity: {
       key: `action:${targetKey}:${data.name}`, kind: 'action',
       startLabel: `${action} for ${target}`, doneLabel: `${completed} for ${target}`,
-      header, detail: `${pluginId} · ${platform}/${scope}: ${action.toLowerCase().replace('preapply', 'preApply')}`,
+      header, detail: `${pluginId} · ${platform}/${scope}: ${action.toLowerCase()}`,
       lineStart: 'delayed', lineCompletion: 'failure',
     },
     status, durationMs: safeDuration(data.durationMs),

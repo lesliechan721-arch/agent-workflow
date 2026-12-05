@@ -56,7 +56,7 @@ export function sharedConfigConfirmation(
   scope: 'user' | 'project',
 ): ConfirmationSummary {
   return deriveConfirmation({ kind: 'config-apply', sharedTargets: [{ pluginId, target, scope }],
-    commandPackageEvidence: [], preApplyAuthorization: [] });
+    commandPackageEvidence: [] });
 }
 
 export function evidenceForIntent(intent: OperationIntent): OperationEvidence {
@@ -563,7 +563,7 @@ export function pluginWriteTaskExecution(
         action: 'sync',
         state: failed ? 'failed' as const : 'completed' as const,
         requiredBy: [],
-        ...(failed ? { errorCode: 'preApplyExited' } : {}),
+        ...(failed ? { errorCode: 'nativeCliFailed' } : {}),
       };
     });
     return {

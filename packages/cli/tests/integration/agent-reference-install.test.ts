@@ -191,7 +191,7 @@ it.each(['opencode', 'generic'] as const)('records a mixed plugin Agent gap in t
   expect(await fs.pathExists(sentinel)).toBe(false);
 }, 60_000);
 
-it.each([false, true])('delivers and observes a Project-only Codex role for a dependency with a shared User package (preApply %s)', async (withProjectHook) => {
+it('delivers and observes a Project-only Codex role for a dependency with a shared User package', async () => {
   const isolation = getCurrentSourceTestIsolation();
   const { env, layout: { fixtureCwd: cwd } } = isolation;
   installNativeTestDiscovery({ platforms: ['codex'] });
@@ -207,18 +207,10 @@ it.each([false, true])('delivers and observes a Project-only Codex role for a de
     'const components = context.scope === "project" && context.allowedOutputKinds.includes("agent") ? [role] : [];',
     'console.log(JSON.stringify({ version: 3, components, omitted: [], unmet: [] }));',
   ].join('\n'));
-  const hookTrace = path.join(cwd, 'project-hooks');
-  await fs.outputFile(path.join(source, 'plugins/provider/preapply.mjs'), [
-    "import fs from 'node:fs';",
-    "const context = JSON.parse(fs.readFileSync(0, 'utf8'));",
-    `const trace = ${JSON.stringify(hookTrace)};`,
-    "if (context.target.scope === 'project') fs.appendFileSync(trace, 'project\\n');",
-    "else process.exit(19);",
-  ].join('\n'));
   await createNativeDependencyCatalog(source, [{ name: 'root', dependencies: ['provider'] },
     { name: 'provider', configureManifest(manifest) {
       manifest.artifacts = { scopes: ['project'], configKeys: [] };
-      manifest.scripts = { ...(withProjectHook ? { preApply: { path: './preapply.mjs' } } : {}), artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
     } }]);
   const snapshot = await readCatalogSourcesConfigSnapshot(env);
   await replaceCatalogSourcesConfig({ env, expectedDigest: snapshot.digest,
@@ -248,38 +240,20 @@ it.each([false, true])('delivers and observes a Project-only Codex role for a de
   };
   const sync = () => run('sync', 'team/root', '--context', 'project', '--yes');
   const role = path.join(cwd, '.codex', 'agents', 'aw-team-provider-reviewer.toml');
-  if (withProjectHook) {
-    // Seed the canonical package in Project scope, where this fixture's script is allowed to run.
-    const seed = await run('install', 'team/provider', '--scope', 'project', '--yes');
-    expect(seed.exitCode, seed.stdout).toBe(0);
-    await writeIntentFixture({ env, cwd, scope: 'project' }, { roots: [] });
-    await writeIntentFixture({ env, cwd, scope: 'user' }, { roots: [{ pluginId: 'team/provider' }] });
-    await applyCodexConfigTransactionFile(path.join(env.CODEX_HOME!, 'config.toml'),
-      { upsertPluginActivations: { 'provider@aw-team': true } });
-    await applyCodexConfigTransactionFile(path.join(cwd, '.codex', 'config.toml'),
-      { removePluginActivations: ['provider@aw-team'] });
-    await fs.unlink(role);
-    await fs.writeFile(hookTrace, '');
-    const review = await run('install', 'team/root', '--scope', 'project');
-    const { data } = review.parseJsonStdout<CommandResult<{ confirmation: Confirmation | null }>>();
-    expect(data.confirmation?.effects.filter(({ code }) => code === 'runPreApply').map(({ subject }) => subject?.scope)).toEqual(['project']);
-  } else {
-    const personal = await run('install', 'team/provider', '--scope', 'user', '--yes');
-    expect(personal.exitCode, personal.stdout).toBe(0);
-    // An existing project declaration may predate delivery of the independent role.
-    await writeIntentFixture({ env, cwd, scope: 'project' }, { roots: [{ pluginId: 'team/root' }] });
-    const { root } = await readStatus();
-    expect(root?.dependencies).toMatchObject([{ providerScope: 'user', assessment: {
-      alignment: { inputMatch: 'unverifiable', issues: expect.arrayContaining([expect.objectContaining({ code: 'dynamicExpectationUnconfirmed' })]) },
-    } }]);
-  }
+  const personal = await run('install', 'team/provider', '--scope', 'user', '--yes');
+  expect(personal.exitCode, personal.stdout).toBe(0);
+  // An existing project declaration may predate delivery of the independent role.
+  await writeIntentFixture({ env, cwd, scope: 'project' }, { roots: [{ pluginId: 'team/root' }] });
+  const { root } = await readStatus();
+  expect(root?.dependencies).toMatchObject([{ providerScope: 'user', assessment: {
+    alignment: { inputMatch: 'unverifiable', issues: expect.arrayContaining([expect.objectContaining({ code: 'dynamicExpectationUnconfirmed' })]) },
+  } }]);
   const project = await run('install', 'team/root', '--scope', 'project', '--yes');
   expect(project.exitCode, project.stdout).toBe(0);
   expect(await fs.pathExists(role)).toBe(true);
   const bytes = await fs.readFile(role, 'utf8');
   expect(bytes).toContain('Read the changes.');
   expect(await fs.pathExists(path.join(env.CODEX_HOME!, 'agents', path.basename(role)))).toBe(false);
-  if (withProjectHook) expect(await fs.readFile(hookTrace, 'utf8')).toBe('project\n');
   await checkRole('present', 'intact', true);
   await fs.appendFile(role, '\n# Changed by hand.\n');
   await checkRole('present', 'corrupted', false);
@@ -292,5 +266,4 @@ it.each([false, true])('delivers and observes a Project-only Codex role for a de
   expect(again.exitCode, again.stdout).toBe(0);
   expect(await fs.readFile(role, 'utf8')).toBe(bytes);
   await checkRole('present', 'intact', true);
-  if (withProjectHook) expect(await fs.readFile(hookTrace, 'utf8')).toBe('project\nproject\n');
 }, 60_000);

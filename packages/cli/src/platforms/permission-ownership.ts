@@ -275,7 +275,7 @@ async function readReconciliation(ctx: ReadContext, locator: PermissionLocator, 
   });
   let merged = final;
   if (batch) {
-    // A target can fail its package/preApply gate. Persist only owners that
+    // A target can fail its package gate. Persist only owners that
     // actually reached this write. Withhold overlapping grants until every
     // stricter reviewed prefix that protects them has reached its own write.
     const committed = claimsInOwnerOrder(owners);

@@ -13,7 +13,7 @@ describe('TUI reading copy', () => {
         state: 'blocked', code: 'operationBlocked', message: '操作受阻', diagnosticCount: 1,
         effects: {
           configCommit: 'notStarted', awWrite: 'notStarted',
-          preApplyExternalEffect: 'notStarted', finalVerification: 'notStarted',
+          finalVerification: 'notStarted',
         },
       },
       diagnostics: [{

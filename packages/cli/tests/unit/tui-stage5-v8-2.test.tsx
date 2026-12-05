@@ -459,7 +459,7 @@ describe('TUI v8.2 stage 5', () => {
         state: 'partial', code: 'operationPartial', message: 'A safe partial result.', diagnosticCount: 1,
         effects: {
           configCommit: 'notApplicable', awWrite: 'partial',
-          preApplyExternalEffect: 'notApplicable', finalVerification: 'failed',
+          finalVerification: 'failed',
         },
       },
       diagnostics: [{

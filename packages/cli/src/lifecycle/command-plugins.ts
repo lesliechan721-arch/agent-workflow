@@ -168,10 +168,6 @@ export async function assertCommandPackageMaintenance(options: {
         if (!readyIds.has(`${plugin.sourceId}/${dependency}`)) throw guidance;
       }
     }
-    if (plugin?.manifest.scripts?.preApply) {
-      const status = await observeCommandPlugin({ ...command, env: command.env ?? process.env, pluginId, plugin, package: view, required });
-      if (status.state !== 'installed') throw guidance;
-    }
   }
 }
 
@@ -179,7 +175,6 @@ export interface CommandPluginAction {
   action: PublicationAction;
   key: ProviderKey;
   dependencies: string[];
-  preApply: boolean;
   plugin?: PluginMeta;
 }
 
@@ -209,7 +204,7 @@ export async function prepareCommandPlugins(options: {
       if (!explicit && consumers.length) continue;
       if (issue && !view) throw new ManagedCommandError(issue.code, issue.message);
       if (view && view.pluginKind !== 'host') entries.push({ key, action: await prepareWithdrawal(view, context.cwd, env),
-        dependencies: [], preApply: false });
+        dependencies: [] });
     }
     return { entries, candidates };
   }
@@ -244,7 +239,7 @@ export async function prepareCommandPlugins(options: {
         context: { ...runtime, env, packagePreparationCache: candidates, referencePlugins } });
       const action = actions.find((item) => item.kind === 'syncManagedCommandPackage');
       if (action?.kind !== 'syncManagedCommandPackage') continue;
-      entries.push({ key, action, dependencies, preApply: !action.keepRevision && Boolean(plugin.manifest.scripts?.preApply), plugin });
+      entries.push({ key, action, dependencies, plugin });
     }
     return { entries, candidates };
   } catch (error) {

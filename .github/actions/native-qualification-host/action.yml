@@ -11,7 +11,6 @@ runs:
       id: setup
       with:
         clients: ${{ env.QUALIFICATION_CLIENT != 'antigravity-user' && env.QUALIFICATION_CLIENT || '' }}
-        components: ${{ env.AW_QUALIFICATION_PUBLIC_COMPONENTS }}
     - name: Restore the frozen first-party Catalog for the Pi comparison
       if: env.AW_QUALIFICATION_PUBLIC_COMPONENTS == '1' && contains(format(',{0},', env.QUALIFICATION_CLIENT), ',pi,')
       uses: actions/checkout@v6

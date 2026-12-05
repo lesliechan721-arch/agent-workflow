@@ -28,7 +28,6 @@ const mocks = vi.hoisted(() => ({
   readRecoveryStatus: vi.fn(),
   applyPluginConfigWrite: vi.fn(),
   applyPluginConfig: vi.fn(),
-  resolveConfigPreApplyAuthorization: vi.fn(),
 }));
 
 vi.mock('../../src/lifecycle/world-observer.js', async (importOriginal) => ({
@@ -40,7 +39,6 @@ vi.mock('../../src/utils/plugin-config-write.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/utils/plugin-config-write.js')>(),
   applyPluginConfigWrite: mocks.applyPluginConfigWrite,
   applyPluginConfig: mocks.applyPluginConfig,
-  resolveConfigPreApplyAuthorization: mocks.resolveConfigPreApplyAuthorization,
 }));
 
 async function setupBackend() {
@@ -125,9 +123,6 @@ function batchIntent(apply = true): Extract<OperationIntent, { kind: 'configSave
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.resolveConfigPreApplyAuthorization.mockResolvedValue({
-    targets: [], availableApplyTargets: [], unavailableTargetResults: [],
-  });
   mocks.applyPluginConfigWrite.mockResolvedValue({
     configWrite: 'succeeded',
     overallState: 'succeeded',

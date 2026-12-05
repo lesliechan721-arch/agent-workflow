@@ -3,12 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   executeRebuildOperation,
   executeRebuildTargets,
-  prepareRebuildOperation,
   type DesiredTarget,
   type RebuildTargetDriver,
 } from '../../src/commands/rebuild-operations.js';
 import type { PluginMeta } from '../../src/types.js';
-import { attachSafeOperationError } from '../../src/utils/safe-operation-diagnostic.js';
 
 function createPlugin(name = 'demo'): PluginMeta {
   return {
@@ -18,18 +16,17 @@ function createPlugin(name = 'demo'): PluginMeta {
       schemaVersion: 3,
       name,
       version: '1.0.0',
-      description: 'preApply fixture',
+      description: 'rebuild fixture',
       marketplace: {
         category: 'test',
         strict: true,
         policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
       },
-      scripts: { preApply: { path: './scripts/preApply.mjs' } },
     },
   };
 }
 
-function createFixture(options: { preApplyFailure?: boolean; preflightFailure?: boolean } = {}): {
+function createFixture(options: { preflightFailure?: boolean } = {}): {
   target: DesiredTarget;
   driver: RebuildTargetDriver;
   calls: string[];
@@ -38,7 +35,6 @@ function createFixture(options: { preApplyFailure?: boolean; preflightFailure?: 
   const calls: string[] = [];
   const target: DesiredTarget = {
     plugin,
-    preApplySource: plugin,
     identity: {
       pluginName: 'demo',
       pluginVersion: '1.0.0',
@@ -63,91 +59,15 @@ function createFixture(options: { preApplyFailure?: boolean; preflightFailure?: 
     async writeNative() {
       calls.push('native');
     },
-    async writeArtifacts() {
-      calls.push('artifacts');
-    },
-    async runPreApply(invocation) {
-      calls.push(`preApply:${invocation.plugin.manifest.name}`);
-      if (options.preApplyFailure) throw new Error('blocked before mutation');
+    async writeArtifacts(currentTarget) {
+      calls.push(`artifacts:${currentTarget.identity.pluginName}`);
     },
   };
   return { target, driver, calls };
 }
 
-describe('rebuild preApply boundary', () => {
-  it('runs preApply once after readonly preflight and before writes', async () => {
-    const fixture = createFixture();
-    const result = await executeRebuildOperation({
-      command: 'install',
-      target: fixture.target,
-      driver: fixture.driver,
-    });
-    expect(result.status).toBe('succeeded');
-    expect(fixture.calls).toEqual(['preflight', 'preApply:demo', 'artifacts']);
-    expect(result.actions).toContainEqual({ name: 'preApply', status: 'succeeded' });
-  });
-
-  it('blocks target mutation when preApply fails', async () => {
-    const fixture = createFixture({ preApplyFailure: true });
-    const result = await executeRebuildOperation({
-      command: 'install',
-      target: fixture.target,
-      driver: fixture.driver,
-    });
-    expect(result).toMatchObject({
-      status: 'failed',
-      error: { phase: 'preApply', message: 'blocked before mutation' },
-    });
-    expect(fixture.calls).toEqual(['preflight', 'preApply:demo']);
-    expect(result.cleanupAttempted).toBe(false);
-  });
-
-  it.each(['install', 'reinstall'] as const)(
-    'preserves typed preApply metadata through the production %s preparation path',
-    async (command) => {
-      const fixture = createFixture();
-      fixture.driver.runPreApply = async () => {
-        throw attachSafeOperationError(new Error('private raw output'), {
-          code: 'preApplyExited',
-          stage: 'preApply',
-          safeMessage: 'The preApply process exited unsuccessfully.',
-          exitCode: 7,
-          cause: { code: 'EACCES', safeMessage: 'The preApply executable was not accessible.' },
-        });
-      };
-
-      const prepared = await prepareRebuildOperation({
-        command,
-        target: fixture.target,
-        driver: fixture.driver,
-      });
-
-      expect(prepared).toMatchObject({
-        status: 'failed',
-        result: {
-          error: {
-            phase: 'preApply',
-            operationDiagnostic: {
-              code: 'preApplyExited', stage: 'preApply', exitCode: 7,
-              cause: { code: 'EACCES' },
-            },
-          },
-        },
-      });
-      if (command === 'reinstall') {
-        await expect(executeRebuildOperation({
-          command,
-          target: fixture.target,
-          driver: fixture.driver,
-        })).resolves.toMatchObject({
-          status: 'failed',
-          error: { operationDiagnostic: { code: 'preApplyExited', exitCode: 7 } },
-        });
-      }
-    },
-  );
-
-  it('does not run preApply when core preflight is blocked', async () => {
+describe('rebuild operation lifecycle', () => {
+  it('blocks target mutation when core preflight is blocked', async () => {
     const fixture = createFixture({ preflightFailure: true });
     const result = await executeRebuildOperation({
       command: 'install',
@@ -158,31 +78,7 @@ describe('rebuild preApply boundary', () => {
     expect(fixture.calls).toEqual(['preflight']);
   });
 
-  it('runs preApply once for both dependency and root targets', async () => {
-    const fixture = createFixture();
-    const dependencyPlugin = createPlugin('dependency');
-    const dependency: DesiredTarget = {
-      ...fixture.target,
-      plugin: dependencyPlugin,
-      preApplySource: dependencyPlugin,
-      identity: {
-        ...fixture.target.identity,
-        pluginName: 'dependency',
-      },
-    };
-    const results = await executeRebuildTargets({
-      command: 'install',
-      targets: [dependency, fixture.target],
-      driver: fixture.driver,
-    });
-    expect(results.map((result) => result.status)).toEqual(['succeeded', 'succeeded']);
-    expect(fixture.calls.filter((call) => call.startsWith('preApply:'))).toEqual([
-      'preApply:dependency',
-      'preApply:demo',
-    ]);
-  });
-
-  it('runs reinstall preApply before cleanup without a second ownership preflight', async () => {
+  it('runs reinstall preflight once before cleanup and writes', async () => {
     const fixture = createFixture();
     fixture.target.ownedComponents = [{
       kind: 'shared-config',
@@ -201,7 +97,6 @@ describe('rebuild preApply boundary', () => {
       filePresent = false;
     };
     fixture.driver.preflightMaterialize = async () => { fixture.calls.push('preflight'); };
-    fixture.driver.runPreApply = async () => { fixture.calls.push('preApply'); };
     fixture.driver.writeArtifacts = async () => {
       fixture.calls.push('artifacts');
       filePresent = true;
@@ -212,22 +107,8 @@ describe('rebuild preApply boundary', () => {
     });
 
     expect(result.status).toBe('succeeded');
-    expect(fixture.calls).toEqual(['preflight', 'preApply', 'cleanup', 'artifacts']);
+    expect(fixture.calls).toEqual(['preflight', 'cleanup', 'artifacts']);
     expect(result.actions.filter((entry) => entry.name === 'preflight.inspect')).toHaveLength(1);
-  });
-
-  it('does not run preApply for cleanup or uninstall', async () => {
-    for (const command of ['cleanup', 'uninstall'] as const) {
-      const fixture = createFixture();
-      fixture.driver.runPreApply = async () => {
-        throw new Error(`${command} must not run preApply`);
-      };
-      const result = await executeRebuildOperation({
-        command, target: fixture.target, driver: fixture.driver,
-      });
-      expect(result.status).toBe('succeeded');
-      expect(result.actions.map((entry) => entry.name)).not.toContain('preApply');
-    };
   });
 
   it('emits ordered action events and ignores diagnostic sink failures', async () => {
@@ -245,7 +126,6 @@ describe('rebuild preApply boundary', () => {
     expect(result.status).toBe('succeeded');
     expect(events).toEqual([
       'preflight.inspect:start', 'preflight.inspect:success',
-      'preApply:start', 'preApply:success',
       'artifacts.write:start', 'artifacts.write:success',
       'postcheck.inspect:start', 'postcheck.inspect:success',
     ]);
@@ -270,7 +150,7 @@ describe('rebuild preApply boundary', () => {
       status: 'failed',
       error: { phase: 'postcheck.inspect', message: 'post failed' },
     });
-    expect(fixture.calls).toEqual(['preflight', 'preApply:demo', 'artifacts']);
+    expect(fixture.calls).toEqual(['preflight', 'artifacts:demo']);
   });
 
   it('does not run target recovery cleanup after a shared marketplace group failure', async () => {
@@ -288,13 +168,13 @@ describe('rebuild preApply boundary', () => {
       error: { phase: 'native.write', message: 'group commit failed' },
     });
     expect(result.actions.map((action) => action.name)).not.toContain('recovery.cleanup');
-    expect(fixture.calls).toEqual(['preflight', 'preApply:demo', 'native']);
+    expect(fixture.calls).toEqual(['preflight', 'native']);
   });
 
   it('continues later targets after an earlier target fails', async () => {
     const fixture = createFixture();
     const blocked = { ...fixture.target, identity: { ...fixture.target.identity, pluginName: 'blocked' },
-      plugin: createPlugin('blocked'), preApplySource: createPlugin('blocked') };
+      plugin: createPlugin('blocked') };
     fixture.driver.preflightMaterialize = async (target) => {
       fixture.calls.push(`preflight:${target.identity.pluginName}`);
       if (target.identity.pluginName === 'blocked') throw new Error('blocked');
@@ -303,7 +183,7 @@ describe('rebuild preApply boundary', () => {
       command: 'install', targets: [blocked, fixture.target], driver: fixture.driver,
     });
     expect(results.map((entry) => entry.status)).toEqual(['failed', 'succeeded']);
-    expect(fixture.calls).toContain('preApply:demo');
-    expect(fixture.calls).not.toContain('preApply:blocked');
+    expect(fixture.calls).toContain('artifacts:demo');
+    expect(fixture.calls).not.toContain('artifacts:blocked');
   });
 });

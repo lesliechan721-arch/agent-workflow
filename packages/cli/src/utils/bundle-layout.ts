@@ -421,13 +421,6 @@ async function validateAwRuntimeLayout(
 
   const runtimeFiles = new Set<string>();
   const nodeEntries = new Set<string>();
-  const preApply = manifest.scripts?.preApply;
-  if (preApply) {
-    await assertBundlePathExists(pluginRoot, preApply.path, 'scripts.preApply.path', './');
-    const filePath = stripDotSlash(preApply.path);
-    runtimeFiles.add(filePath);
-    nodeEntries.add(filePath);
-  }
 
   const configHelper = manifest.scripts?.helpers?.config;
   if (configHelper) {

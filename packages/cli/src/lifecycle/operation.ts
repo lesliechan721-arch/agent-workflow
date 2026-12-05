@@ -130,14 +130,14 @@ export async function runRecovery(command: RecoveryCommand, selectors: readonly 
       ...plan.receipt.targetResults.map((target) => `${target.pluginId} / ${target.agent}：${target.blockers.length
         ? `受阻（${target.blockers.map((entry) => entry.code).join('、')}）` : '可执行'}`),
       ...plan.changes, ...plan.warnings, ...plan.receipt.blockers.map((entry) => entry.message),
-      '是否执行以上可处理变更及计划中的 preApply 脚本？',
+      '是否执行以上可处理变更？',
     ].join('\n') });
     if (response.cancelled || response.value !== true) {
       plan.receipt.blockers.push(diagnostic('operationCancelled'));
       await plan.context.dispose();
       return completeReceipt(plan.receipt);
     }
-    return executeRecovery(plan, { yes: true, runtime: { preApplyConfirmed: true } });
+    return executeRecovery(plan, { yes: true });
   }
   return executeRecovery(plan);
 }
@@ -188,12 +188,9 @@ export async function executeRecovery(plan: RecoveryPlan,
 export function describeRecoveryPlan(plan: RecoveryPlan): unknown {
   const describe = (child: RecoveryPlan) => ({ scope: child.options.scope, targets: child.receipt.requestedTargets,
     native: child.nativeGroups.map((group) => group.preview.operationPlan?.planFingerprint),
-    preApplyAuthorization: child.preApplyAuthorization,
     nativeActivationOnlyTargets: child.options.nativeActivationOnlyTargets,
     nativePlannedRetirements: child.options.nativePlannedRetirements,
     portable: child.portableGroups.map((group) => group.evidenceDigest),
-    inheritedPortable: child.options.portableProviderChecks?.size
-      ? [...child.options.portableProviderChecks].map(([root, providers]) => [root, providers.map((item) => item.evidenceDigest)]) : undefined,
     protectedPortable: child.portableProtectionGroups.map((group) => group.evidenceDigest),
     residue: child.portableResidues, blockers: child.receipt.blockers,
     targetBlockers: child.receipt.targetResults.map((target) => target.blockers),
@@ -215,4 +212,3 @@ export function describeRecoveryPlan(plan: RecoveryPlan): unknown {
 }
 
 export type { RecoveryCommand, RecoveryOptions, RecoveryPlan, RecoveryPreparationReads, RecoverySourceRefresh } from './operation-types.js';
-export { collectPortablePreApplyAuthorization, isPortableConfigRepairBlocker } from './scoped-delivery.js';

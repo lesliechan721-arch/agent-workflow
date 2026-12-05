@@ -50,20 +50,6 @@ async function fixture() {
 }
 
 describe('same-source configuration references', () => {
-  // Test Value Gate: hook-only project inputs require apply even when shared user renderer inputs do not change.
-  it('includes foreign preApply inputs without inventing a shared native renderer update', async () => {
-    const f = await fixture();
-    f.consumer.manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
-    f.consumer.manifest.artifacts!.configKeys = ['unrelated'];
-    await writePluginConfigStore({ ...f.store(f.consumer), platform: 'codex', values: { selected: 'remote' } });
-    const target: ReceiptTargetIdentity = { pluginName: 'consumer', platform: 'codex', scope: 'project', projectKey: f.cwd };
-    const impact = await analyzePluginConfigMutationImpact({ plugin: f.provider, scope: 'user', context: 'project', cwd: f.cwd, env: f.env,
-      referencePlugins: f.plugins, visibleTargets: [target], mutation: { kind: 'patch', updates: { registry: [{ key: 'remote', label: 'Remote' }] } } });
-    expect(impact.affectedTargets).toEqual([target]);
-    expect(impact.noEffectiveChange).toBe(false);
-    expect(impact.sharedNativeRenderUnits).toEqual([]);
-  });
-
   // Test Value Gate: a Project activation can consume the shared User render profile.
   it('identifies the shared native render unit affected by a config reference', async () => {
     const f = await fixture();
@@ -260,7 +246,7 @@ describe('same-source configuration references', () => {
     const f = await fixture();
     await writePluginConfigStore({ ...f.store(f.consumer), values: { selected: 'remote' } });
     const receipt = await f.save(f.provider, { registry: [{ key: 'remote', label: 'Remote' }] }, {
-      apply: true, sharedNativeApplyConfirmed: true, preApplyConfirmed: true,
+      apply: true, sharedNativeApplyConfirmed: true,
     });
     expect(receipt.configWrite).toBe('succeeded');
     expect(receipt.apply).toMatchObject({ state: 'skipped', reason: 'noVisibleTarget' });

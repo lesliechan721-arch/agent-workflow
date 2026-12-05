@@ -41,7 +41,7 @@ async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresen
   const userConfig = path.join(userRoot, 'opencode.json');
   const projectConfig = path.join(projectA, 'opencode.json');
   const ownershipRoot = path.join(layout.awHomeDir, 'platforms/opencode/permission-ownership');
-  const failSecondPreApply = path.join(layout.fixtureCwd, 'fail-second-preapply');
+  const secondUserPackageRoot = path.join(userRoot, 'plugins', 'aw-local-second');
   const getAdapter = registry.getAgentPluginAdapter;
   const discovery = vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => {
     const adapter = getAdapter(platform);
@@ -64,10 +64,9 @@ async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresen
     fs.outputFile(path.join(catalog, 'plugins/probe/skills/report/README.md'), 'Local report fixture.\n'),
   ]);
   if (userBatch) {
-    await fs.outputFile(path.join(catalog, 'plugins/second/pre-apply.mjs'), [
-      "import fs from 'node:fs';",
-      `if (fs.existsSync(${JSON.stringify(failSecondPreApply)})) process.exit(17);`,
-    ].join('\n'));
+    await fs.outputFile(path.join(catalog, 'plugins/second/skills/second/SKILL.md'),
+      '---\nname: second\ndescription: Second OpenCode fixture skill.\n---\nUse second.\n');
+    await fs.outputFile(path.join(catalog, 'plugins/second/skills/second/README.md'), 'Second fixture.\n');
   }
   if (withConfig) {
     await fs.outputFile(path.join(catalog, 'plugins/second/render.mjs'), [
@@ -101,7 +100,7 @@ async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresen
         manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
         manifest.artifacts = { configKeys: ['flag'], scopes: ['user'] };
       }
-      if (userBatch) manifest.scripts = { ...manifest.scripts, preApply: { path: './pre-apply.mjs' } };
+      if (userBatch) manifest.skills = './skills';
       manifest.extensions = { permissions: [userBatch && upgrade
         ? { name: 'report', deny: ['aw-other report'], allow: ['aw-other manual', 'aw-other second'] }
         : restriction
@@ -124,7 +123,7 @@ async function createPermissionFixture(secondRestriction?: 'exact' | 'unrepresen
     expect({ exitCode, status: result.status }, JSON.stringify(result.diagnostics)).toEqual({ exitCode: 0, status: 'success' });
     return result;
   }
-  return { catalog, env, projectA, projectB, userConfig, projectConfig, ownershipRoot, cli, success, writeCatalog, failSecondPreApply };
+  return { catalog, env, projectA, projectB, userConfig, projectConfig, ownershipRoot, cli, success, writeCatalog, secondUserPackageRoot };
 }
 
 function fixture(...args: Parameters<typeof createPermissionFixture>) {
@@ -420,11 +419,11 @@ it.each([false, true])('reviews the strongest shared prefix for both installatio
   expect(permissions).not.toContainEqual(sharedAllow);
 });
 
-it.each(['none', 'preApply', 'project write', 'sidecar write'] as const)('reconciles a reviewed OpenCode User batch (%s failure)', async (failure) => {
+it.each(['none', 'package write', 'project write', 'sidecar write'] as const)('reconciles a reviewed OpenCode User batch (%s failure)', async (failure) => {
   const localized = './工具/report';
   const privateLocation = '/Users/test-private-directory/report';
   const extraPrefixes = failure === 'sidecar write' ? [localized, privateLocation] : [];
-  const { projectA, projectB, projectConfig, userConfig, ownershipRoot, cli, success, failSecondPreApply } =
+  const { projectA, projectB, projectConfig, userConfig, ownershipRoot, cli, success, secondUserPackageRoot } =
     await fixture(undefined, false, true, extraPrefixes);
   const manual = shellRule('aw-other keep', 'ask');
   await fs.outputJson(projectConfig, { permissions: [manual], snapshots: false });
@@ -447,7 +446,13 @@ it.each(['none', 'preApply', 'project write', 'sidecar write'] as const)('reconc
   ]) } } } });
   expect(await fs.readJson(projectConfig)).toEqual(original);
 
-  if (failure !== 'none') await fs.outputFile(failSecondPreApply, '');
+  const originalMove = fs.move.bind(fs);
+  const moveSpy = vi.spyOn(fs, 'move').mockImplementation(async (source: string, destination: string, options?: fs.MoveOptions) => {
+    if (failure !== 'none' && destination === secondUserPackageRoot && !source.endsWith('.previous')) {
+      throw Object.assign(new Error('Injected second package write failure'), { code: 'EACCES' });
+    }
+    return originalMove(source, destination, options);
+  });
   const originalReplace = safeFiles.atomicReplaceSafeFile;
   const projectSidecar = path.join(ownershipRoot, createHash('sha256').update(projectConfig).digest('hex') + '.json');
   const replace = vi.spyOn(safeFiles, 'atomicReplaceSafeFile').mockImplementation((options) => {
@@ -455,7 +460,7 @@ it.each(['none', 'preApply', 'project write', 'sidecar write'] as const)('reconc
     if (failure === 'sidecar write' && options.filePath === projectSidecar) throw new Error('Injected Project ownership write failure');
     return originalReplace(options);
   });
-  onTestFinished(() => replace.mockRestore());
+  onTestFinished(() => { moveSpy.mockRestore(); replace.mockRestore(); });
   const applied = await cli(projectB, [...args, '--yes']);
   expect({ exitCode: applied.exitCode, status: applied.result.status, diagnostics: applied.result.diagnostics })
     .toMatchObject(failure === 'none' ? { exitCode: 0, status: 'success' } : { exitCode: 4, status: 'partial' });
@@ -491,16 +496,18 @@ it.each(['none', 'preApply', 'project write', 'sidecar write'] as const)('reconc
       expect(updatedProjects[0]?.message).toContain(`Remove allow shell ${localized} *`);
       expect(updatedProjects[0]?.message).not.toContain(privateLocation);
     }
+    moveSpy.mockRestore();
     replace.mockRestore();
-    await fs.remove(failSecondPreApply);
     await success(projectB, ['plugin', 'sync', otherOwner, '--context', 'user', '--target', 'opencode', '--yes']);
     await success(projectA, ['plugin', 'sync', otherOwner, '--context', 'project', '--target', 'opencode', '--yes']);
   } else {
     expect(linked).toEqual([]);
-    if (failure === 'preApply') {
-      expect(applied.result.diagnostics).toContainEqual(expect.objectContaining({ code: 'preApplyFailed',
-        subject: expect.objectContaining({ pluginId: otherOwner, scope: 'user' }) }));
-      await fs.remove(failSecondPreApply);
+    if (failure === 'package write') {
+      expect(applied.result.diagnostics).toContainEqual(expect.objectContaining({
+        severity: 'error',
+        subject: expect.objectContaining({ pluginId: otherOwner, scope: 'user' }),
+      }));
+      moveSpy.mockRestore();
       await success(projectB, ['plugin', 'sync', otherOwner, '--context', 'user', '--target', 'opencode', '--yes']);
       expect((await fs.readJson(userConfig)).permissions).toContainEqual(secondRule);
     }
@@ -508,8 +515,8 @@ it.each(['none', 'preApply', 'project write', 'sidecar write'] as const)('reconc
   expect(await fs.readJson(projectConfig)).toEqual(updated);
 }, 30_000);
 
-it.each([false, true])('reports unsettled Project permissions when User owners replace a restriction (preApply failure %s)', async (fail) => {
-  const { projectA, projectB, projectConfig, userConfig, cli, success, writeCatalog, failSecondPreApply } = await fixture(undefined, false, true);
+it.each([false, true])('reports unsettled Project permissions when User owners replace a restriction (package failure %s)', async (fail) => {
+  const { projectA, projectB, projectConfig, userConfig, cli, success, writeCatalog, secondUserPackageRoot } = await fixture(undefined, false, true);
   const user = ['--scope', 'user', '--context', 'user', '--target', 'opencode'];
   await success(projectA, ['plugin', 'install', otherOwner, '--scope', 'project', '--context', 'project', '--target', 'opencode', '--yes']);
   await success(projectB, ['plugin', 'install', owner, otherOwner, ...user, '--yes']);
@@ -523,7 +530,14 @@ it.each([false, true])('reports unsettled Project permissions when User owners r
   expect(preview.exitCode).toBe(3);
   const effects = (preview.result.data as { confirmation: { effects: { code: string }[] } }).confirmation.effects;
   expect(effects.some(({ code }) => code === 'changeRelatedProjectPermissions')).toBe(false);
-  if (fail) await fs.outputFile(failSecondPreApply, '');
+  const originalMove = fs.move.bind(fs);
+  const moveSpy = vi.spyOn(fs, 'move').mockImplementation(async (source: string, destination: string, options?: fs.MoveOptions) => {
+    if (fail && destination === secondUserPackageRoot && !source.endsWith('.previous')) {
+      throw Object.assign(new Error('Injected second package write failure'), { code: 'EACCES' });
+    }
+    return originalMove(source, destination, options);
+  });
+  onTestFinished(() => moveSpy.mockRestore());
   const applied = await cli(projectB, [...sync, '--yes']);
   expect({ exitCode: applied.exitCode, status: applied.result.status, diagnostics: applied.result.diagnostics })
     .toMatchObject(fail ? { exitCode: 4, status: 'partial' } : { exitCode: 0, status: 'success' });
@@ -536,7 +550,7 @@ it.each([false, true])('reports unsettled Project permissions when User owners r
     expect((await fs.readJson(userConfig)).permissions).not.toContainEqual(sharedDeny);
     expect(applied.result.nextActions).toContainEqual(expect.objectContaining({ kind: 'manual',
       message: expect.stringContaining('aw plugin sync --context project --target opencode') }));
-    await fs.remove(failSecondPreApply);
+    moveSpy.mockRestore();
     await success(projectB, ['plugin', 'sync', otherOwner, '--context', 'user', '--target', 'opencode', '--yes']);
   }
   expect((await fs.readJson(userConfig)).permissions).toContainEqual(sharedDeny);

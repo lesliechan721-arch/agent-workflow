@@ -142,36 +142,9 @@ it('attributes inherited Claude package drift and loss to User and local activat
   });
 });
 
-it.each([false, true])('rechecks a supplement-only Codex dependency after the project hook (role changed: %s)', async (changed) => {
-  const { env, layout: { fixtureCwd } } = getCurrentSourceTestIsolation();
-  const rolePath = path.join(env.CODEX_HOME!, 'agents', 'aw-team-support-helper.toml');
-  const script = changed
-    ? `import { appendFile } from 'node:fs/promises'; await appendFile(${JSON.stringify(rolePath)}, '\\n# changed\\n');`
-    : 'process.exitCode = 0;';
-  await fs.outputFile(path.join(fixtureCwd, 'catalog', 'plugins', 'root', 'pre-apply.mjs'), script);
-  const { cli, install } = await codexStatusFixture([
-    { name: 'root', dependencies: ['support'], configureManifest(manifest) {
-      manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
-    } },
-    { name: 'support', configureManifest(manifest) {
-      delete manifest.skills;
-      manifest.extensions = { agents: [{ name: 'helper', description: 'Help the root.', prompt: 'Review the work.' }] };
-    } },
-  ]);
-  await install('support', 'user');
-  const result = await cli('install', 'team/root', '--scope', 'project', '--context', 'project', '--yes');
-  expect(result.exitCode, result.stdout).toBe(changed ? 4 : 0);
-  expect(result.parseJsonStdout()).toMatchObject({ data: { nodeResults: expect.arrayContaining([
-    expect.objectContaining(changed
-      ? { pluginId: 'team/root', execution: 'not-run', blockerCodes: expect.arrayContaining(['dependencyInstallFailed']) }
-      : { pluginId: 'team/root', execution: 'applied' }),
-  ]) } });
-});
-
-it('accepts a verified empty User delivery after a project hook', async () => {
+it('accepts a verified empty User delivery for a Project consumer', async () => {
   const { layout: { fixtureCwd } } = getCurrentSourceTestIsolation();
   const plugins = path.join(fixtureCwd, 'catalog', 'plugins');
-  await fs.outputFile(path.join(plugins, 'root', 'hook.mjs'), 'process.exitCode = 0;');
   await fs.outputFile(path.join(plugins, 'support', 'render.mjs'),
     'console.log(JSON.stringify({version: 3, components: [], omitted: [], unmet: []}));');
   const { install } = await codexStatusFixture([
@@ -180,9 +153,7 @@ it('accepts a verified empty User delivery after a project hook', async () => {
       manifest.artifacts = { configKeys: [] };
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
     } },
-    { name: 'root', dependencies: ['support'], configureManifest(manifest) {
-      manifest.scripts = { preApply: { path: './hook.mjs' } };
-    } },
+    { name: 'root', dependencies: ['support'] },
   ]);
   await install('support', 'user');
   const result = await install('root', 'project');

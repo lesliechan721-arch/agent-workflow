@@ -313,9 +313,9 @@ describe('five namespaced write commands', () => {
     await expect(fs.pathExists(rolePath)).resolves.toBe(false);
   }, 30_000);
 
-  it('cleans selected Codex output without running preApply or changing Intent', async () => {
+  it('cleans selected Codex output without changing Intent', async () => {
     const isolation = getCurrentSourceTestIsolation();
-    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'cleanup-desired-pre-apply-source');
+    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'cleanup-desired-codex-source');
     const definitions: Array<{
       name: string;
       configureManifest?: (manifest: PluginMeta['manifest']) => void;
@@ -345,19 +345,6 @@ describe('five namespaced write commands', () => {
     const intentPath = path.join(isolation.layout.fixtureCwd, '.agent-workflows', 'plugin-intents.json');
     const intentBefore = await fs.readFile(intentPath);
 
-    definitions[0]!.configureManifest = (manifest) => {
-      manifest.scripts = { preApply: { path: './scripts/preApply.mjs' } };
-    };
-    await createDependencyCatalogSnapshotFixture(sourceRoot, definitions);
-    await fs.outputFile(
-      path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'preApply.mjs'),
-      'await import("node:fs/promises").then((fs) => fs.writeFile(`${process.env.AW_HOME}/cleanup-pre-apply-ran.txt`, "ran"));\n',
-    );
-    await createDependencyCatalogSnapshotFixture(sourceRoot, definitions);
-    await syncCatalogSourceGeneration({
-      sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
-    });
-
     const result = await cleanupWriteCommand(['team/demo'], {
       cwd: isolation.layout.fixtureCwd,
       platform: 'codex',
@@ -367,9 +354,6 @@ describe('five namespaced write commands', () => {
     expect(result.overallState, JSON.stringify(result.rebuildResults)).toBe('succeeded');
     expect((await readCodexConfigFile(configPath)).snapshot.plugins[nativeId]?.enabled).not.toBe(true);
     await expect(fs.readFile(intentPath)).resolves.toEqual(intentBefore);
-    await expect(fs.pathExists(
-      path.join(isolation.env.AW_HOME!, 'cleanup-pre-apply-ran.txt'),
-    )).resolves.toBe(false);
   }, 30_000);
 
   it('preserves incomplete, all-zero, and path-mismatched owner markers during force cleanup', async () => {

@@ -68,12 +68,12 @@ it('distinguishes stale before execution from a stale target after a sibling was
   // The joint receipt records a policy-excluded target as a verified no-op.
   receipt.targetResults[1] = { ...receipt.targetResults[1]!, execution: 'no-op', observation: 'verified', satisfaction: 'excluded' };
   expect(projectScopedRecoveryHistory(receipt, identity).summary.effects).toMatchObject({
-    preApplyExternalEffect: 'notStarted', finalVerification: 'notStarted',
+    finalVerification: 'notStarted',
   });
   const afterSave = projectScopedRecoveryHistory({ ...receipt, declarationChanged: true, unconfirmedSavedState: 'intent',
     coverage: { scopes: ['user', 'project'] } }, identity);
   expect(afterSave.summary).toMatchObject({ state: 'partial', effects: {
-    awWrite: 'notStarted', preApplyExternalEffect: 'notStarted', finalVerification: 'notStarted',
+    awWrite: 'notStarted', finalVerification: 'notStarted',
   } });
   expect(afterSave.recoveryActions).toContain('aw plugin status --context project --json');
 
@@ -88,7 +88,7 @@ it('distinguishes stale before execution from a stale target after a sibling was
   history.record(projectScopedRecoveryHistory(receipt, identity));
   const record = history.get(identity.recordId)!;
   expect(record.summary).toMatchObject({ state: 'partial', diagnosticCount: 1,
-    effects: { awWrite: 'possible', preApplyExternalEffect: 'unknown', finalVerification: 'partial' },
+    effects: { awWrite: 'possible', finalVerification: 'partial' },
   });
   const retry = 'aw plugin sync team/demo --context user --target generic';
   expect(record.diagnostics).toMatchObject([{ code: 'operationReviewStale',

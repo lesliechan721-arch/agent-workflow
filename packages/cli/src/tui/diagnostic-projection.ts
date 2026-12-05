@@ -83,7 +83,6 @@ export function projectComponentDeliveryHistory(delivery: ComponentDelivery, not
 }
 
 const FIXED_STAGE_MESSAGES: Record<string, string> = {
-  preApply: 'The installation pre-check did not complete.',
   'preflight.inspect': 'The target inspection did not complete.',
   'stale.cleanup': 'The stale AW content cleanup did not complete.',
   'native.write': 'The platform write did not complete.',
@@ -106,7 +105,6 @@ const SAFE_ERROR_CODES = new Set([
   'catalogGitAuthorizationFailed', 'catalogGitExecutableMissing', 'catalogGitTimedOut',
   'codexCliNotFound', 'codexSystemCliUnsupported',
   'nativeCliExecutableMissing', 'nativeCliFailed', 'nativeCliTimedOut',
-  'preApplyExecutableMissing', 'preApplyExited', 'preApplyInputFailed', 'preApplyStartFailed', 'preApplyTimedOut',
   'tuiStateReloadFailed', 'issueVerificationFailed',
 ]);
 
@@ -198,7 +196,6 @@ function actionState(actions: unknown[], name: string): 'succeeded' | 'failed' |
 function rebuildEffects(result: Record<string, unknown>): OperationEffectFacts {
   const actions = Array.isArray(result.actions) ? result.actions : [];
   const preflight = actionState(actions, 'preflight.inspect');
-  const preApply = actionState(actions, 'preApply');
   const writes = ['stale.cleanup', 'native.write', 'artifacts.write', 'cleanup.owned', 'recovery.cleanup']
     .map((name) => actionState(actions, name)).filter(Boolean);
   const observedMutation = ['removed', 'quarantined'].some((field) =>
@@ -209,12 +206,11 @@ function rebuildEffects(result: Record<string, unknown>): OperationEffectFacts {
     configCommit: 'notApplicable',
     awWrite: writes.length === 0
       ? observedMutation ? result.status === 'failed' ? 'partial' : 'completed'
-        : preflight === 'failed' || preApply !== undefined ? 'notStarted'
+        : preflight === 'failed' ? 'notStarted'
         : result.status === 'failed' ? 'unknown' : 'notStarted'
       : writes.includes('failed')
         ? observedMutation || writes.includes('succeeded') ? 'partial' : 'failed'
         : 'completed',
-    preApplyExternalEffect: preApply ? 'possible' : 'notApplicable',
     finalVerification: postcheck === 'succeeded' ? 'completed'
       : postcheck === 'failed' || cleanup === 'succeeded' && result.status === 'failed'
         ? 'failed' : 'notStarted',
@@ -237,7 +233,6 @@ function combineFacts(values: OperationEffectFacts[]): OperationEffectFacts {
   return {
     configCommit: combineState(values.map((value) => value.configCommit)),
     awWrite: combineState(values.map((value) => value.awWrite)),
-    preApplyExternalEffect: combineState(values.map((value) => value.preApplyExternalEffect)),
     finalVerification: combineState(values.map((value) => value.finalVerification)),
   };
 }
@@ -286,7 +281,6 @@ export function projectExecutionDiagnostics(
       effects: {
         configCommit: raw.changed === true ? 'completed' : raw.ok === false ? 'failed' : 'notStarted',
         awWrite: 'notApplicable',
-        preApplyExternalEffect: 'notApplicable',
         finalVerification: raw.ok === false ? 'failed' : 'completed',
       },
       targetEffects,
@@ -297,7 +291,7 @@ export function projectExecutionDiagnostics(
       diagnostics,
       effects: {
         configCommit: 'completed', awWrite: 'notApplicable',
-        preApplyExternalEffect: 'notApplicable', finalVerification: 'completed',
+        finalVerification: 'completed',
       },
       targetEffects,
     };
@@ -326,7 +320,6 @@ export function projectExecutionDiagnostics(
         awWrite: deleted.length > 0
           ? errors.length > 0 ? 'partial' : 'completed'
           : errors.length > 0 ? 'failed' : 'notStarted',
-        preApplyExternalEffect: 'notApplicable',
         finalVerification: raw.overallState === 'partial' ? 'failed' : 'completed',
       },
       targetEffects,
@@ -357,7 +350,6 @@ export function projectExecutionDiagnostics(
         awWrite: partialReason === 'primary' ? 'completed'
           : partialReason === 'activation' ? 'partial'
             : raw.generation && typeof raw.generation === 'object' ? 'completed' : 'notStarted',
-        preApplyExternalEffect: 'notApplicable',
         finalVerification: partialReason === 'primary' ? 'completed'
           : raw.status === 'partial' ? 'failed' : 'completed',
       },
@@ -434,7 +426,6 @@ export function projectExecutionDiagnostics(
         configCommit: 'notApplicable',
         awWrite: raw.status === 'succeeded' ? 'completed'
           : raw.status === 'partial' ? 'partial' : raw.status === 'failed' ? 'unknown' : 'notStarted',
-        preApplyExternalEffect: 'notApplicable',
         finalVerification: verificationUnknown ? 'unknown'
           : missing.length > 0 ? 'failed'
             : raw.status === 'failed' ? 'unknown'
@@ -500,7 +491,7 @@ export function projectExecutionDiagnostics(
       diagnostics,
       effects: groupFacts.length > 0 ? combineFacts(groupFacts) : {
         configCommit: 'notApplicable', awWrite: 'notStarted',
-        preApplyExternalEffect: 'notApplicable', finalVerification: 'notStarted',
+        finalVerification: 'notStarted',
       },
       targetEffects,
     };
@@ -566,7 +557,6 @@ export function projectExecutionDiagnostics(
       configCommit: 'notApplicable',
       awWrite: entry.state === 'completed' || entry.state === 'kept' ? 'completed'
         : entry.state === 'failed' ? 'unknown' : 'notStarted',
-      preApplyExternalEffect: 'notApplicable',
       finalVerification: entry.state === 'completed' || entry.state === 'kept'
         ? 'completed' : entry.state === 'failed' ? 'unknown' : 'notStarted',
     };
@@ -604,7 +594,7 @@ export function projectExecutionDiagnostics(
         )
       : {
           id: `${idPrefix}:target:${index}`,
-          code: stage === 'preApply' ? 'preApplyFailed' : 'writeFailed',
+          code: 'writeFailed',
           stage,
           safeMessage: FIXED_STAGE_MESSAGES[stage] ?? 'The target operation did not complete.',
           ...(target ? { target } : {}),
@@ -626,7 +616,6 @@ export function projectExecutionDiagnostics(
       awWrite: (raw.command === 'cleanup' || raw.command === 'uninstall')
         && result.action === 'unchanged' ? 'notApplicable'
         : result.state === 'completed' ? 'completed' : result.state === 'partial' ? 'partial' : 'unknown',
-      preApplyExternalEffect: 'notApplicable',
       finalVerification: result.state === 'completed' ? 'completed' : 'failed',
     });
     for (const [errorIndex, candidateError] of (Array.isArray(result.errors) ? result.errors : []).entries()) {
@@ -686,8 +675,6 @@ export function projectExecutionDiagnostics(
         : apply.state === 'succeeded' ? 'completed'
         : apply.state === 'partial' ? 'partial'
           : apply.state === 'unavailable' || apply.state === 'skipped' ? 'notStarted' : 'unknown',
-      preApplyExternalEffect: rebuildFacts.length > 0
-        ? combineFacts(rebuildFacts).preApplyExternalEffect : 'notApplicable',
       finalVerification: apply.state === 'succeeded' ? 'completed'
         : apply.state === 'partial' || apply.state === 'unavailable' ? 'failed' : 'notStarted',
     };
@@ -702,7 +689,7 @@ export function projectExecutionDiagnostics(
     diagnostics,
     effects: allFacts.length > 0 ? combineFacts(allFacts) : {
       configCommit: 'notApplicable', awWrite: 'notStarted',
-      preApplyExternalEffect: 'notApplicable', finalVerification: 'notStarted',
+      finalVerification: 'notStarted',
     },
     targetEffects,
   };

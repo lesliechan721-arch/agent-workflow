@@ -82,7 +82,6 @@ import {
   preparePluginConfigApply,
   deriveConfigApplyConfirmation,
   disposePluginConfigApply,
-  resolveConfigPreApplyAuthorization,
   resetPluginConfigWithHelper,
   type PluginConfigWriteReceipt,
 } from '../utils/plugin-config-write.js';
@@ -478,12 +477,11 @@ function configPackageReviewChanges(plan: RecoveryPlan, reviews: readonly Config
 
 async function reviewConfigMutationApply(options: Parameters<typeof preparePluginConfigApply>[0],
   reviewed: ConfigOperationEvidence | undefined, fresh: boolean): Promise<Pick<ConfigOperationEvidence,
-    'commandPackageEvidence' | 'commandReviewChanges' | 'hostPermissionEffects' | 'preApplyAuthorization' | 'confirmation'>> {
+    'commandPackageEvidence' | 'commandReviewChanges' | 'hostPermissionEffects' | 'confirmation'>> {
   if (fresh && reviewed) return {
     commandPackageEvidence: reviewed.commandPackageEvidence,
     commandReviewChanges: reviewed.commandReviewChanges,
     hostPermissionEffects: reviewed.hostPermissionEffects,
-    preApplyAuthorization: reviewed.preApplyAuthorization,
     confirmation: reviewed.confirmation,
   };
   if (!options.applyCommandPackages?.length && !options.applyTargets?.length && !options.applyGenericTargets?.length) {
@@ -494,7 +492,6 @@ async function reviewConfigMutationApply(options: Parameters<typeof preparePlugi
     const hostPermissionEffects = recoveryHostPermissionEffects(prepared.plan);
     return { commandPackageEvidence: prepared.commandPackageEvidence,
       commandReviewChanges: configPackageReviewChanges(prepared.plan, prepared.commandPackageReviews),
-      preApplyAuthorization: prepared.preApplyAuthorization,
       confirmation: deriveConfigApplyConfirmation(options, prepared),
       ...(hostPermissionEffects.length ? { hostPermissionEffects } : {}) };
   } finally { await disposePluginConfigApply(prepared.plan); }
@@ -506,7 +503,6 @@ async function configRetryStoreDigest(options: {
   platform?: PlatformTarget;
   targets: readonly { pluginName: string; platform: PlatformName; scope: Scope }[];
   commandPackages: readonly { producer: { pluginName: string }; runtimeConfigPlatforms: PlatformName[] }[];
-  preApplyAuthorization: readonly { pluginName: string; scope: Scope }[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
   plugins?: readonly PluginMeta[];
@@ -522,8 +518,7 @@ async function configRetryStoreDigest(options: {
       return pluginConfigTargetRenderScopes(plugin, target).map((scope) => ({ pluginName: target.pluginName, scope, platform: target.platform }));
     }),
     ...options.commandPackages.flatMap(({ producer, runtimeConfigPlatforms }) => [undefined, ...runtimeConfigPlatforms]
-      .map((platform) => ({ pluginName: producer.pluginName, scope: 'user' as const, platform }))),
-    ...options.preApplyAuthorization.map(({ pluginName, scope }) => ({ pluginName, scope, platform: options.platform }))];
+      .map((platform) => ({ pluginName: producer.pluginName, scope: 'user' as const, platform })))];
   return digest(await collectPluginConfigReferenceEvidence({ ...options, profiles, plugins }));
 }
 
@@ -2043,7 +2038,6 @@ export function createTuiControllerDependencies(
                   ...prepared.plan.receipt.blockers, ...prepared.plan.receipt.errors,
                   ...prepared.plan.receipt.targetResults.flatMap((target) => target.blockers),
                 ].map((item) => [`${item.code}\0${item.message}`, item])).values()],
-                preApplyAuthorization: prepared.preApplyAuthorization,
                 sharedNativeRenderUnits: await configRetrySharedNativeRenderUnits(plugin,
                   targets.filter((target): target is typeof target & { platform: PlatformName } => NATIVE_PLATFORM_TARGETS.includes(target.platform as PlatformName)), context.env, referencePlugins),
               },
@@ -2135,7 +2129,7 @@ export function createTuiControllerDependencies(
           const commandPackages = impact?.affectedCommandPackages
             ?? (await discoverPluginConfigManagedCommandPackages({ plugin, scope: intent.context ?? 'user',
               cwd: context.cwd, env: context.env ?? process.env, platformTargets: affectedTargets, referencePlugins })).packages;
-          const { preApplyAuthorization: planAuthorization, ...commandReview } = configIntentRequestsApply(intent) ? await reviewConfigMutationApply({
+          const commandReview = configIntentRequestsApply(intent) ? await reviewConfigMutationApply({
             plugin, scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
             cwd: context.cwd, env: context.env, cliVersion: packageInfo.version, nativeCliRunner: context.nativeCliRunner,
             applyTargets: affectedTargets, applyGenericTargets: impact?.affectedGenericTargets,
@@ -2145,22 +2139,6 @@ export function createTuiControllerDependencies(
               expectedGenerationSetDigest: preparedCatalogOperation.generationSetDigest,
               scriptTimeoutMs: reviewedScriptTimeoutMs(intent), inventoryCatalogSourceReferences: operationInventory },
           }, reviewedEvidence?.config, freshCatalog) : {};
-          const preApplyAuthorization = configIntentRequestsApply(intent)
-            ? planAuthorization ?? (await resolveConfigPreApplyAuthorization({
-                plugin,
-                scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-                cwd: context.cwd,
-                env: context.env,
-                applyTargets: affectedTargets,
-                nativeCliRunner: context.nativeCliRunner,
-                rebuildRuntime: {
-                  referencePlugins,
-                  catalogOperationContext: preparedCatalogOperation,
-                  expectedGenerationSetDigest: preparedCatalogOperation.generationSetDigest,
-                  inventoryCatalogSourceReferences: operationInventory,
-                },
-              })).targets
-            : [];
           return {
             pluginName: plugin.manifest.name,
             source: sourceEvidenceForPlugin(source, plugin.manifest.name),
@@ -2168,9 +2146,8 @@ export function createTuiControllerDependencies(
             impact,
             commandPackages,
             commandReview,
-            preApplyAuthorization,
             retryStoreDigest: intent.retryApply ? await configRetryStoreDigest({ plugin, scope: intent.context ?? 'user', platform: intent.platform,
-              targets: affectedTargets, commandPackages, preApplyAuthorization, cwd: context.cwd, env: context.env, plugins: referencePlugins }) : undefined,
+              targets: affectedTargets, commandPackages, cwd: context.cwd, env: context.env, plugins: referencePlugins }) : undefined,
             sharedNativeRenderUnits: intent.retryApply
               ? await configRetrySharedNativeRenderUnits(plugin, affectedTargets, context.env, referencePlugins)
               : impact!.sharedNativeRenderUnits,
@@ -2197,9 +2174,6 @@ export function createTuiControllerDependencies(
           ...(selected.commandPackages.length ? { commandPackages: selected.commandPackages } : {}),
           ...selected.commandReview,
           affectedTargets: configEvidenceTargets(selected.impact, relevantTargets),
-          ...(selected.preApplyAuthorization.length > 0
-            ? { preApplyAuthorization: selected.preApplyAuthorization }
-            : {}),
           ...(selected.sharedNativeRenderUnits.length > 0
             ? { sharedNativeRenderUnits: selected.sharedNativeRenderUnits }
             : {}),
@@ -2282,7 +2256,7 @@ export function createTuiControllerDependencies(
                 platformTargets: splitConfigTargets(configVisibleTargets).visibleTargets,
                 referencePlugins,
               })).packages : []);
-            const { preApplyAuthorization: planAuthorization, ...commandReview } = intent.kind === 'configSave' && configIntentRequestsApply(intent) ? await reviewConfigMutationApply({
+            const commandReview = intent.kind === 'configSave' && configIntentRequestsApply(intent) ? await reviewConfigMutationApply({
               plugin, scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
               cwd: context.cwd, env: context.env, cliVersion: packageInfo.version, nativeCliRunner: context.nativeCliRunner,
               applyTargets: affectedTargets, applyGenericTargets: impact?.affectedGenericTargets,
@@ -2292,27 +2266,6 @@ export function createTuiControllerDependencies(
                 expectedGenerationSetDigest: catalogOperation?.generationSetDigest,
                 scriptTimeoutMs: reviewedScriptTimeoutMs(intent), inventoryCatalogSourceReferences: operationInventory },
             }, reviewedEvidence?.config, freshCatalog) : {};
-            const preApplyAuthorization = intent.kind === 'configSave'
-              && configIntentRequestsApply(intent)
-              ? planAuthorization ?? (await resolveConfigPreApplyAuthorization({
-                  plugin,
-                  scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-                  cwd: context.cwd,
-                  env: context.env,
-                  applyTargets: intent.retryApply
-                    ? splitConfigTargets(configVisibleTargets).visibleTargets
-                    : impact!.affectedTargets,
-                  nativeCliRunner: context.nativeCliRunner,
-                  rebuildRuntime: {
-                    referencePlugins,
-                    ...(catalogOperation ? { catalogOperationContext: catalogOperation } : {}),
-                    ...(catalogOperation?.generationSetDigest
-                      ? { expectedGenerationSetDigest: catalogOperation.generationSetDigest }
-                      : {}),
-                    inventoryCatalogSourceReferences: operationInventory,
-                  },
-                })).targets
-              : [];
             return {
               pluginName: plugin.manifest.name,
               source: sourceEvidenceForPlugin(source, plugin.manifest.name),
@@ -2320,10 +2273,9 @@ export function createTuiControllerDependencies(
               impact,
               commandPackages,
               commandReview,
-              preApplyAuthorization,
               retryStoreDigest: intent.kind === 'configSave' && intent.retryApply
                 ? await configRetryStoreDigest({ plugin, scope: intent.context ?? 'user', platform: intent.platform, targets: affectedTargets,
-                  commandPackages, preApplyAuthorization, cwd: context.cwd, env: context.env, plugins: referencePlugins }) : undefined,
+                  commandPackages, cwd: context.cwd, env: context.env, plugins: referencePlugins }) : undefined,
               sharedNativeRenderUnits: intent.kind === 'configSave'
                 ? intent.retryApply
                   ? await configRetrySharedNativeRenderUnits(plugin,
@@ -2365,10 +2317,6 @@ export function createTuiControllerDependencies(
         ...('sharedNativeRenderUnits' in selected
           && selected.sharedNativeRenderUnits.length > 0
           ? { sharedNativeRenderUnits: selected.sharedNativeRenderUnits }
-          : {}),
-        ...('preApplyAuthorization' in selected
-          && selected.preApplyAuthorization.length > 0
-          ? { preApplyAuthorization: selected.preApplyAuthorization }
           : {}),
       };
     }
@@ -3203,8 +3151,6 @@ export function createTuiControllerDependencies(
               group.config.affectedTargets.map((target) => `${target.pluginName ?? parsePluginId(intent.pluginId).pluginName}\0${target.platform}\0${target.scope}`)));
             const approvedCommandPackages = new Set(reviewedBatch.groups.flatMap((group) =>
               (group.config.commandPackages ?? []).map((target) => target.packageId)));
-            const approvedPreApplyTargets = reviewedBatch.groups.flatMap((group) =>
-              group.config.preApplyAuthorization ?? []);
             const results: ConfigSaveBatchExecutionResult['groups'] = [];
             const packageInfo = await readCliPackageInfo();
             let interrupted = false;
@@ -3316,8 +3262,6 @@ export function createTuiControllerDependencies(
                       expectedHostPermissionEffects: reviewedGroup.config.hostPermissionEffects,
                       reviewedConfirmation: reviewedGroup.config.confirmation
                         ? { ...reviewedGroup.config.confirmation, provided: true } : undefined,
-                      preApplyConfirmed: true,
-                      preApplyAuthorizedTargets: approvedPreApplyTargets,
                     });
                     await recordSavedImpact(groupIntent, freshEvidence, beforeDigest, selectionDigest, write);
                     return write;
@@ -3475,9 +3419,6 @@ export function createTuiControllerDependencies(
                       reviewedConfirmation: expectedEvidence.config?.confirmation
                         ? { ...expectedEvidence.config?.confirmation, provided: true } : undefined,
                         sharedNativeApplyConfirmed: true,
-                        preApplyConfirmed: true,
-                        preApplyAuthorizedTargets:
-                          expectedEvidence.config?.preApplyAuthorization ?? [],
                       })
                     : await applyPluginConfigWrite({
                       plugin,
@@ -3508,9 +3449,6 @@ export function createTuiControllerDependencies(
                       expectedHostPermissionEffects: expectedEvidence.config?.hostPermissionEffects,
                       reviewedConfirmation: expectedEvidence.config?.confirmation
                         ? { ...expectedEvidence.config?.confirmation, provided: true } : undefined,
-                      preApplyConfirmed: true,
-                      preApplyAuthorizedTargets:
-                        expectedEvidence.config?.preApplyAuthorization ?? [],
                       });
                 if (intent.retryApply || intent.apply) savedProfileImpacts.delete(savedImpactKey(intent));
                 else await recordSavedImpact(intent, currentEvidence, beforeDigest, selectionDigest, result as PluginConfigWriteReceipt);

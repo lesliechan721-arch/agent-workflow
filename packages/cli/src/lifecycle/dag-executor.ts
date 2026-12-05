@@ -16,7 +16,7 @@ import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationTo
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { executeCheckedScopedInstall, executeScopedRecovery, refreshRecoveryNativePreviews } from './scoped-delivery.js';
 import type { CheckedPortableProgress, JointRecoveryState, RecoveryPlan } from './operation-types.js';
-import { createInstallAdmission, createInstallPhaseBarrier, runInstallTasks, type InstallResource, type InstallTask } from '../recovery/install-concurrency.js';
+import { createInstallAdmission, runInstallTasks, type InstallResource, type InstallTask } from '../recovery/install-concurrency.js';
 import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
 import { resolveCodexPaths } from '../utils/paths.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
@@ -159,7 +159,6 @@ export async function executeJointInstall(options: {
     const authorized = new Set<string>();
     for (const node of options.actionGraph.nodes) if (node.kind === 'script-barrier') {
       authorized.add(`${node.scriptKind}:${node.providerKey}`);
-      if (node.scriptKind !== 'renderer') continue;
       const unit = reviewed.nodes.get(`provider:${node.providerKey}`);
       if (unit?.kind !== 'unit-mutation') continue;
       const fragmentProviders = node.fragmentProviderPluginIds ?? [];
@@ -344,7 +343,7 @@ export async function executeJointInstall(options: {
       if (providerPositions.get(entry)?.some((item) => failed.has(positionKey(item)))
         || providerPackages.get(entry)?.some(packageFailed)) return blockPackage(entry, 'dependencyApplyFailed');
       try {
-        const records = await packages!.execute(entry.pluginId, entry.scope, token, entry.packageId, runtime.preApplyConfirmed);
+        const records = await packages!.execute(entry.pluginId, entry.scope, token, entry.packageId);
         if (!records.length) return blockPackage(entry, 'commandPackageApplyFailed');
         produced.set(entry, records);
         report();
@@ -368,45 +367,11 @@ export async function executeJointInstall(options: {
     await admission.run(awHome ? [{ kind: 'path', value: path.join(awHome, 'commands') }] : [{ kind: 'exclusive' }],
       () => applyPackage(entry));
   }
-  // Only groups with the same predecessors can enter the independent-hook
-  // phase together. A dependent script remains on its existing provider DAG.
-  const cohorts = new Map<string, InstallGroup[]>();
-  for (const group of groups) {
-    const key = JSON.stringify([...group.dependencies].sort());
-    const peers = cohorts.get(key) ?? [];
-    peers.push(group); cohorts.set(key, peers);
-  }
-  const hookPhases = new Map<InstallGroup, { before(): Promise<void>; after(): Promise<void>; retire(): void }>();
-  const waitForHooks = new Map<InstallGroup, () => Promise<void>>();
-  for (const peers of cohorts.values()) {
-    const members = peers.filter((group) => {
-      const child = group.child;
-      if (!child || group.check) return false;
-      const isIndependent = (target: { pluginId: string }) => child.demand.plugins.some((plugin) =>
-        plugin.pluginId === target.pluginId && !plugin.manifest.dependencies?.length)
-        && group.targets.some((position) => position.pluginId === target.pluginId && !position.blockers.length);
-      if (group.targets[0]?.agent === 'generic') {
-        return child.portableGroups.filter((prepared) => prepared.options.selector === group.targets[0]?.pluginId).length === 1
-          && child.preApplyAuthorization?.some(isIndependent);
-      }
-      return child.nativeGroups.length === 1 && child.nativeGroups[0]!.preview.preApplyAuthorization?.some(isIndependent);
-    });
-    if (members.length < 2) continue;
-    const start = createInstallPhaseBarrier(members.length, signal);
-    const done = createInstallPhaseBarrier(members.length, signal);
-    for (const group of peers) {
-      if (!members.includes(group)) { waitForHooks.set(group, done.wait); continue; }
-      const before = start.ticket();
-      const after = done.ticket();
-      hookPhases.set(group, { before: before.wait, after: after.wait,
-        retire() { before.arrive(); after.arrive(); } });
-    }
-  }
   const receipts = new Map<InstallGroup, RecoveryReceipt>();
   const confirmedProvider = (status: RecoveryStatus, check: ProviderCheck, copy: 'owned' | 'absent') =>
     status.projectSkillProviders?.some((entry) => entry.pluginId === check.pluginId && entry.target === check.target
       && entry.sourceIdentity === check.sourceIdentity && entry.userState === 'ready' && entry.projectCopy === copy);
-  async function recheckAfterScript(position: Position): Promise<void> {
+  async function recheckInheritedProviders(position: Position): Promise<void> {
     if (position.scope !== 'project') return;
     const epoch = awHomeMutationEpoch(token, 'inputs');
     const providers = [...reviewed.providers(position)].flatMap((id) => {
@@ -444,7 +409,7 @@ export async function executeJointInstall(options: {
           || shared && !preparesConsumer && (!consumer || unit?.kind !== 'unit-mutation' || assessmentSummary(
             projectProviderAssessment(after, latest.boundGraph?.providers.get(unit.providerKey), consumer)) !== 'ready')) {
           const code = shared ? 'dependencyInstallFailed' : 'userProviderNotSatisfied';
-          throw new Error(`${code}: ${provider.pluginId} could not be reverified after the script.`);
+          throw new Error(`${code}: ${provider.pluginId} could not be reverified after operation inputs changed.`);
         }
         if (!preparesConsumer) providerEpochs.set(id, epoch);
       }
@@ -517,9 +482,7 @@ export async function executeJointInstall(options: {
   const tasks: InstallTask<void>[] = groups.map((group) => ({
     id: group.id, dependencies: [...group.dependencies], resources: [],
     run: async () => {
-      const hookPhase = hookPhases.get(group);
       try {
-        await waitForHooks.get(group)?.();
         if (group.check) {
           await verifyProvider(group, group.check);
           return;
@@ -557,10 +520,9 @@ export async function executeJointInstall(options: {
         const childRuntime: RebuildCommandRuntime = { ...runtime,
           batchInstallPlatform: child.runtime.batchInstallPlatform ?? (child.command === 'cleanup' && platform !== 'generic'
             ? platform : undefined),
-          rootHookPhase: hookPhase,
           codexActivationMigrations: migrations,
           recheckInheritedProviders: (identity) => identity.pluginId
-            ? recheckAfterScript({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }) : Promise.resolve() };
+            ? recheckInheritedProviders({ pluginId: identity.pluginId, agent: identity.platform, scope: identity.scope }) : Promise.resolve() };
         const ownedPackages = (identity: { pluginId?: string; platform: Position['agent']; scope: Position['scope'] }) =>
           group.packages.filter((entry) => consumesPackage({ pluginId: identity.pluginId ?? '', agent: identity.platform, scope: identity.scope }, entry));
         if (group.packages.length) childRuntime.nativeTargetExecution = {
@@ -608,8 +570,6 @@ export async function executeJointInstall(options: {
         }
         stop.abort(error);
         throw error;
-      } finally {
-        hookPhase?.retire();
       }
     },
   }));

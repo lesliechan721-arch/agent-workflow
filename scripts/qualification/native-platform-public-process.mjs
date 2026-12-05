@@ -110,7 +110,7 @@ export function resolveFrozenPublicAwPackage(root, entry) {
 }
 
 // Only the public AW entry needs to carry the outer lease across its private
-// renderer/preApply environment. Ordinary native clients use their own launchers.
+// renderer environment. Ordinary native clients use their own launchers.
 export function publicAwNodeLauncher(entry, trace = false, frozenRoot) {
   const frozen = frozenRoot === undefined ? undefined : resolveFrozenPublicAwPackage(frozenRoot, entry);
   const preload = process.platform === 'linux' ? new URL('./native-platform-public-plugin-marker.mjs', import.meta.url)

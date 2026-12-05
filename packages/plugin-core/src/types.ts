@@ -71,7 +71,6 @@ export interface BuildConfig {
   generatedSkillRuntimeFiles?: BuildConfigGeneratedSkillRuntimeFile[];
 }
 
-export interface PluginPreApplyScript { path: string; timeoutMs?: number }
 export interface PluginScriptHelpersConfig { config: string }
 export interface PluginNodeBuildScript { runner: 'node'; path: string; args?: string[] }
 export interface PluginNodeScriptsConfig { packageRoot?: string; build?: PluginNodeBuildScript }
@@ -82,7 +81,6 @@ export interface FragmentScriptEntry { runner: 'node'; path: string; args?: stri
 export interface PluginFragmentScriptsConfig { render?: FragmentScriptEntry }
 export interface PluginConfigSuggestionsScript { runner: 'node'; path: string; timeoutMs?: number }
 export interface PluginScriptsConfig {
-  preApply?: PluginPreApplyScript;
   helpers?: PluginScriptHelpersConfig;
   node?: PluginNodeScriptsConfig;
   artifacts?: PluginArtifactScriptsConfig;

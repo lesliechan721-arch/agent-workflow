@@ -27,7 +27,6 @@ export type OperationEffectState =
 export interface OperationEffectFacts {
   configCommit: OperationEffectState;
   awWrite: OperationEffectState;
-  preApplyExternalEffect: OperationEffectState;
   finalVerification: OperationEffectState;
 }
 

@@ -905,23 +905,6 @@ function normalizeScriptEntry(
   };
 }
 
-function normalizePreApplyScript(
-  pluginRoot: string,
-  value: unknown,
-  fieldName: string,
-): NonNullable<PluginScriptsConfig['preApply']> {
-  const input = assertObject(value, fieldName);
-  assertAllowedKeys(input, fieldName, ['path', 'timeoutMs']);
-  const scriptPath = normalizePluginScriptPath(pluginRoot, input.path, `${fieldName}.path`);
-  assertNodeRunnablePath(scriptPath, `${fieldName}.path`);
-  return {
-    path: scriptPath,
-    ...(input.timeoutMs === undefined
-      ? {}
-      : { timeoutMs: normalizeScriptTimeout(input.timeoutMs, `${fieldName}.timeoutMs`) }),
-  };
-}
-
 function normalizeScriptHelpers(
   pluginRoot: string,
   value: unknown,
@@ -1165,13 +1148,9 @@ function normalizePluginScripts(
   fieldName: string,
 ): PluginScriptsConfig {
   const input = assertObject(value, fieldName);
-  assertAllowedKeys(input, fieldName, ['preApply', 'helpers', 'node', 'artifacts', 'fragments', 'config', 'tests']);
+  assertAllowedKeys(input, fieldName, ['helpers', 'node', 'artifacts', 'fragments', 'config', 'tests']);
 
   const output: PluginScriptsConfig = {};
-
-  if (input.preApply !== undefined) {
-    output.preApply = normalizePreApplyScript(pluginRoot, input.preApply, `${fieldName}.preApply`);
-  }
 
   if (input.helpers !== undefined) {
     output.helpers = normalizeScriptHelpers(pluginRoot, input.helpers, `${fieldName}.helpers`);

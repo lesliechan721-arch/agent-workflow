@@ -148,7 +148,6 @@ import {
   createRebuildIntegration,
   disposePreparedPlatformRebuildSession,
   inspectNativeMarketplaceRegistration,
-  inheritsNativePreApply,
   isNativeActivationOnlyTarget,
   recordPreparedGrokOfflineRuleRemoval,
   recordPreparedOfflinePermissionRemoval,
@@ -160,7 +159,6 @@ import {
 } from './rebuild-integration.js';
 import {
   executeRebuildOperation,
-  hasPlannedPreApply,
   prepareRebuildOperation,
   type DesiredTarget,
   type PreparedRebuildOperation,
@@ -242,12 +240,10 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   /** In-memory identity of the locked Review. Its fingerprint alone cannot convey prepared targets. */
   reviewedNativePlan?: OperationPlan;
   installAdmission?: InstallAdmission;
-  /** Joint peers rendezvous outside admission while ready independent hooks run. */
-  rootHookPhase?: { before(): Promise<void>; after(): Promise<void> };
   /** Freeze ordinary evidence across groups before taking the platform's shared build turn. */
   awaitSharedNativePreparation?: () => Promise<void>;
   nativeInstallBlockers?: ReadonlyMap<string, string>;
-  /** Recheck inherited independent-directory providers after opaque author code. */
+  /** Recheck inherited independent-directory providers when reviewed inputs change. */
   recheckInheritedProviders?: (identity: RebuildTargetIdentity) => Promise<void>;
   onInstallProgress?: (progress: InstallTaskProgress) => void;
   onInstallTargetState?: (identity: Pick<RebuildTargetIdentity, 'pluginId' | 'scope'> & { platform: PlatformTarget },
@@ -265,7 +261,7 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
     targets: Array<{ pluginId: string; scope: Scope; packageId: string; keepRevision?: boolean; platforms: PlatformName[]; dependencies: string[];
       blocker?: { code: string; message: string } }>;
     evidence: unknown;
-    execute(pluginId: string, scope: Scope, token: AwHomeMutationToken, packageId?: string, preApplyConfirmed?: boolean): Promise<CommandProducerResult[]>;
+    execute(pluginId: string, scope: Scope, token: AwHomeMutationToken, packageId?: string): Promise<CommandProducerResult[]>;
     blocked(pluginId: string, scope: Scope, code: string, packageId?: string): CommandProducerResult[];
   };
   executionInput?: NativeExecutionInput;
@@ -280,8 +276,6 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   expectedOfflineCleanupEvidence?: OfflineCleanupTargetEvidence;
   reviewPreflight?: (evidence: RebuildReviewPreflightEvidence) => Promise<void> | void;
   previewOperationPlan?: boolean;
-  resolvePreApplyAuthorization?: boolean;
-  preApplyConfirmed?: boolean;
   scriptTimeoutMs?: number;
   directCli?: boolean;
   codexManagerResolver?: typeof resolveCodexManager;
@@ -385,27 +379,16 @@ export interface RebuildCommandResult {
   nativeFootprints?: Array<{ path: string; pluginId: string; platform: PlatformName; scope: Scope; shared: boolean; sharedMarketplace?: boolean }>;
   operationPlan?: OperationPlan;
   offlineCleanupPlans?: OfflineCleanupTargetEvidence[];
-  preApplyAuthorization?: PreApplyAuthorizationTarget[];
 }
 
 type RefreshSealedPreview = (reviewed: RebuildCommandResult) => Promise<RebuildCommandResult>;
 const sealedPreviews = new WeakMap<NativeObservationBatch, WeakMap<OperationPlan, RefreshSealedPreview>>();
 
-/** A later scope can update a prepared target's shared descriptor, retention or script actions.
+/** A later scope can update a prepared target's shared descriptor or retention.
  * Within the same observation epoch those are projections of the already checked targets. */
 export function refreshSealedNativePreview(batch: NativeObservationBatch, result: RebuildCommandResult) {
   if (!result.operationPlan || result.nativePreviewEpoch !== batch.writeEpoch) return;
   return sealedPreviews.get(batch)?.get(result.operationPlan)?.(result);
-}
-
-export interface PreApplyAuthorizationTarget {
-  pluginId: string;
-  pluginName: string;
-  sourceId: string;
-  sourceIdentity: string;
-  platform: PlatformTarget;
-  scope: Scope;
-  relation: 'requested' | 'direct' | 'transitive';
 }
 
 function assertNativeToolChangeAuthorization(
@@ -414,8 +397,9 @@ function assertNativeToolChangeAuthorization(
 ): void {
   if (operationPlanNativeToolChanges(plan).length === 0
     || options.commandOptions.yes === true) return;
-  if (options.runtime?.preApplyConfirmed === true && options.runtime.expectedPlanFingerprint) {
-    assertOperationPlanFingerprint(options.runtime.expectedPlanFingerprint, plan);
+  const reviewed = options.runtime?.reviewedNativePlan;
+  if (reviewed && options.runtime?.expectedPlanFingerprint === reviewed.planFingerprint) {
+    assertOperationPlanFingerprint(reviewed.planFingerprint, plan);
     return;
   }
   throw new Error('nativeToolAuthorizationRequired: Changing installed native tool declarations requires --yes or an accepted current Review.');
@@ -1273,7 +1257,7 @@ async function cleanupOfflineOwnedComponents(options: {
       const desired: DesiredTarget = { plugin, identity: { sourceId: target.sourceId, sourceIdentity: target.sourceIdentity,
         pluginId: target.pluginId, pluginName: target.pluginName, pluginVersion: '0.0.0', platform: target.platform,
         scope: target.scope, cwd: options.cwd }, ownedComponents: components, desiredOwnedComponents: components,
-        requiresNative: false, writeNativeRequired: false, artifacts: [], operationActions: [], preApplySource: plugin };
+        requiresNative: false, writeNativeRequired: false, artifacts: [], operationActions: [] };
       const sharedNativeComponent = (component: OwnedComponent): boolean =>
         component.kind === 'native-plugin'
         || (component.kind === 'shared-config'
@@ -1787,7 +1771,6 @@ async function buildLiveForceExclusiveCleanupPlan(options: {
       writeNativeRequired: false,
       artifacts: [],
       operationActions: [],
-      preApplySource: plugin,
       forceExclusiveCleanup: true,
     });
     evidence.push(await forceOfflineCleanupEvidence({
@@ -3288,7 +3271,6 @@ async function runRebuildCommandInSession(
         expectedCatalogConfigDigest: catalog.configDigest,
         nativeObservationBatch: options.runtime?.nativeObservationBatch,
         codexObservationScopeByMarketplace,
-        preApplyExecutionCache: options.runtime?.preApplyExecutionCache,
         managedCommandProducerCache: options.runtime?.managedCommandProducerCache,
         preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
         nativeActivationOnlyTargets: options.runtime?.nativeActivationOnlyTargets,
@@ -3337,7 +3319,6 @@ async function runRebuildCommandInSession(
           { signal: executionContext.signal, limit: options.runtime?.batchInstallPlatform ? undefined : 1 });
       const createPlan = async (
         inventory: Awaited<ReturnType<typeof inventoryCatalogSourceReferences>>,
-        planOptions?: { skipConfigValidation?: boolean },
       ): Promise<FrozenTargetPlan> => {
         plannedOwnedTextTargets = new Map();
         plannedSkillMarkerTargets = new Map();
@@ -3599,7 +3580,6 @@ async function runRebuildCommandInSession(
           const configPackageBlocker = options.runtime?.configApplyPackages?.targets.find((target) =>
             target.pluginId === entry.pluginId && target.platforms.includes(platform))?.blocker;
           if (!configPackageBlocker
-            && !planOptions?.skipConfigValidation
             && entry.plugin.manifest.config
             && (action === 'install' || action === 'reinstall')) {
             try {
@@ -3691,36 +3671,6 @@ async function runRebuildCommandInSession(
       };
       const lifecycleCommand = options.command === 'install'
         || options.command === 'sync' || options.command === 'reinstall';
-      const preApplyAuthorizationForPlan = (plan: FrozenTargetPlan,
-        preparedTargets?: ReadonlyMap<string, { target: DesiredTarget }>): PreApplyAuthorizationTarget[] =>
-        lifecycleCommand ? executionSelections.flatMap((selection) => {
-          const { entry, platform } = selection;
-          const planned = planTargetFor(plan, selection);
-          if (!planned || planned.action === 'block'
-            || !entry.plugin.manifest.scripts?.preApply) return [];
-          const identity = { pluginId: entry.pluginId, platform, scope: planned.resolvedScope };
-          if (inheritsNativePreApply(executionContext, identity, entry.plugin)) return [];
-          if (preparedTargets) {
-            const prepared = preparedTargets.get(executionKey(selection, plan));
-            if (!prepared || !hasPlannedPreApply(prepared.target)) return [];
-          }
-          return [{
-            ...identity,
-            pluginName: entry.plugin.manifest.name,
-            sourceId: entry.source.sourceId,
-            sourceIdentity: entry.source.sourceIdentity,
-            relation: planned.relation === 'requested' ? 'requested'
-              : planned.requiredBy.some((pluginId) => selectedIds.has(pluginId)) ? 'direct' : 'transitive',
-          }];
-        }) : [];
-      const assertPreApplyAuthorization = (plan: FrozenTargetPlan) => {
-        if (options.commandOptions.yes === true || options.runtime?.preApplyConfirmed === true
-          || !preApplyAuthorizationForPlan(plan).length) return;
-        throw namespacedPreflightError(
-          'preApplyAuthorizationRequired: Running plugin preApply requires --yes or an accepted Review.',
-          preflightTargets,
-        );
-      };
       const operationNeedsNativeCli = async (
         platform: PlatformName,
         plan?: FrozenTargetPlan,
@@ -3930,11 +3880,6 @@ async function runRebuildCommandInSession(
             for (const scope of pluginConfigTargetRenderScopes(entry.plugin, {
               pluginName: entry.plugin.manifest.name, platform: selection.platform, scope: planned.resolvedScope,
             })) configTargets.set(`${entry.pluginId}\0${selection.platform}\0${scope}`, { entry, scope, platform: selection.platform });
-            for (const action of preparedTargets.get(executionKey(selection, plan))!.target.operationActions ?? []) {
-              if (action.kind === 'runPreApply' && action.pluginId === entry.pluginId) {
-                configTargets.set(`${entry.pluginId}\0${selection.platform}\0${action.scope}`, { entry, scope: action.scope, platform: selection.platform });
-              }
-            }
           }
         }
         const configDigests = await Promise.all([...configTargets.values()].map(async ({
@@ -3977,22 +3922,6 @@ async function runRebuildCommandInSession(
           configDigests,
         };
       };
-      if (options.runtime?.resolvePreApplyAuthorization) {
-        const authorizationPlan = await measureCommandPerformanceStage(
-          options.runtime,
-          'dependency.plan',
-          () => createPlan(stateInventory, { skipConfigValidation: true }),
-        );
-        assertWriteInventoryComplete(
-          stateInventory,
-          exactOwnedTextTargets(authorizationPlan),
-          exactSkillMarkerTargets(authorizationPlan),
-        );
-        const preview = mergeRebuildCommandResults([]);
-        preview.dependencyPlan = authorizationPlan;
-        preview.preApplyAuthorization = preApplyAuthorizationForPlan(authorizationPlan);
-        return preview;
-      }
       if (options.runtime?.previewOperationPlan) {
         await options.runtime.onPreviewStage?.('dependencyPlan');
         const initialPlan = await measureCommandPerformanceStage(
@@ -4011,7 +3940,6 @@ async function runRebuildCommandInSession(
         const preview = mergeRebuildCommandResults([]);
         preview.dependencyPlan = initialPlan;
         preview.nativePreviewEpoch = previewPreparation.nativePreviewEpoch;
-        preview.preApplyAuthorization = preApplyAuthorizationForPlan(initialPlan, previewPreparation.preparedTargets);
         const blockedTargets = [...previewPreparation.preparedTargets.values()].flatMap(({ target }) => {
           const receipts = target.platformDeployment?.blockedReceipts ?? [];
           if (!receipts.length) return [];
@@ -4067,7 +3995,7 @@ async function runRebuildCommandInSession(
             const next = await withResolvedMultiSourceCatalog({
               cliVersion: resolveRuntimeCliVersion(), operationContext: catalogOperation, env: runtimeEnv,
               signal: options.runtime?.signal, consume: async () => ({ operationPlan,
-                nativeFootprints: preparedNativeFootprints(targets), preApplyAuthorization: preApplyAuthorizationForPlan(initialPlan, group.preparedTargets) }),
+                nativeFootprints: preparedNativeFootprints(targets) }),
             });
             LockedPreparedExecution.retainGroup(batch, next.operationPlan, { ...group, targetActions, deploymentPlans });
             return { ...reviewed, ...next };
@@ -4113,7 +4041,6 @@ async function runRebuildCommandInSession(
           preparedGroup?.ownedTextTargets ?? exactOwnedTextTargets(lockedPlan),
           preparedGroup?.skillMarkerTargets ?? exactSkillMarkerTargets(lockedPlan),
         );
-        assertPreApplyAuthorization(lockedPlan);
         let lockedPreparation = preparedGroup
           ? { ...preparedGroup, integration: createRebuildIntegration({ context: executionContext,
             scriptTimeoutMs: options.commandOptions.scriptTimeoutMs, operationScopedNativePhases: true,
@@ -4169,18 +4096,10 @@ async function runRebuildCommandInSession(
           })) return 'install';
           return commandForTarget(selection, lockedPlan);
         };
-        const deferredPreApply = new Set<string>();
-        let serialScriptGeneration = 0;
-        const currentGeneration = () => admission?.exclusiveGeneration ?? serialScriptGeneration;
+        const currentGeneration = () => admission?.exclusiveGeneration ?? 0;
         const prepareOperation = async (input: Parameters<typeof prepareRebuildOperation>[0]) => {
-          const prepared = await prepareRebuildOperation({ ...input, onActionEvent: async (event) => {
-            if (event.data.name === 'preApply' && event.data.phase === 'start') {
-              if (!admission) serialScriptGeneration++;
-              try { options.runtime?.onInstallTargetState?.(input.target.identity, 'running'); }
-              catch { /* Progress observers cannot change execution. */ }
-            }
-            await emitRebuildActionEvent(executionContext, event);
-          } });
+          const prepared = await prepareRebuildOperation({ ...input,
+            onActionEvent: (event) => emitRebuildActionEvent(executionContext, event) });
           if (prepared.status === 'failed') {
             const diagnostic = prepared.result.failures.map((failure) => failure.operationDiagnostic)
               .find((failure) => failure && recoveryInterruptionCode(failure));
@@ -4191,10 +4110,7 @@ async function runRebuildCommandInSession(
           }
           return prepared;
         };
-        const prepareLockedTargets = async (preparationOptions: {
-          eligibleKeys?: ReadonlySet<string>;
-          skipPreApply?: boolean;
-        }): Promise<{
+        const prepareLockedTargets = async (eligibleKeys?: ReadonlySet<string>): Promise<{
           preparations: Map<string, PreparedRebuildOperation>;
           failures: Map<string, RebuildResult>;
         }> => {
@@ -4207,18 +4123,7 @@ async function runRebuildCommandInSession(
             preparedTargets: [...lockedPreparation.preparedTargets.values()].map((entry) =>
               entry.target),
           });
-          const hookPhase = !preparationOptions.skipPreApply && !preparationOptions.eligibleKeys ? options.runtime?.rootHookPhase : undefined;
-          const independentHooks = hookPhase ? executionSelections.filter((selection) => {
-            const target = lockedPreparation.preparedTargets.get(executionKey(selection, lockedPlan))?.target;
-            const planned = planTargetFor(lockedPlan, selection)!;
-            return target && !lockedPlan.dependencyEdges.some((edge) => edge.from === planned.pluginId
-              && edge.platform === planned.platform && edge.consumerScope === planned.resolvedScope) && hasPlannedPreApply(target);
-          }) : [];
-          const hooks = new Set(independentHooks);
-          const ordered = hookPhase ? [...independentHooks, ...executionSelections.filter((selection) => !hooks.has(selection))] : executionSelections;
-          await hookPhase?.before();
-          for (const [index, selection] of ordered.entries()) {
-            if (index === independentHooks.length) await hookPhase?.after();
+          for (const selection of executionSelections) {
             const { entry, platform } = selection;
             const key = executionKey(selection, lockedPlan);
             const planned = planTargetFor(lockedPlan, selection)!;
@@ -4229,8 +4134,7 @@ async function runRebuildCommandInSession(
               states.set(key, 'failed');
               continue;
             }
-            if (preparationOptions.eligibleKeys
-              && !preparationOptions.eligibleKeys.has(key)) {
+            if (eligibleKeys && !eligibleKeys.has(key)) {
               states.set(key, 'skipped');
               continue;
             }
@@ -4266,20 +4170,11 @@ async function runRebuildCommandInSession(
               states.set(key, 'ready');
               continue;
             }
-            // A consumer's script can change external state. Wait for the provider's
-            // actual execution result even when both targets passed native preflight.
-            const hasScript = hasPlannedPreApply(prepared.target);
-            if (hasScript && lockedPlan.dependencyEdges.some((edge) => edge.from === planned.pluginId
-              && edge.platform === planned.platform && edge.consumerScope === planned.resolvedScope)) deferredPreApply.add(key);
-            const skipPreApply = preparationOptions.skipPreApply || deferredPreApply.has(key);
-            const prepare = () => prepareOperation({
+            const preparedOperation = await prepareOperation({
               command: executionCommand,
               target: prepared.target,
               driver: integration.driver,
-              skipPreApply,
             });
-            const preparedOperation = admission && hasScript && !skipPreApply
-              ? await admission.run([{ kind: 'exclusive' }], prepare, executionContext.signal) : await prepare();
             if (preparedOperation.status === 'failed') {
               failures.set(key, preparedOperation.result);
               states.set(key, 'failed');
@@ -4288,11 +4183,10 @@ async function runRebuildCommandInSession(
             preparations.set(key, preparedOperation.preparation);
             states.set(key, 'ready');
           }
-          if (ordered.length === independentHooks.length) await hookPhase?.after();
           return { preparations, failures };
         };
         if (lifecycleCommand) {
-          const initialPreparation = await prepareLockedTargets({});
+          const initialPreparation = await prepareLockedTargets();
           for (const [key, preparation] of initialPreparation.preparations) {
             operationPreparations.set(key, preparation);
           }
@@ -4360,23 +4254,12 @@ async function runRebuildCommandInSession(
                 exactSkillMarkerTargets(lockedPlan),
               );
             }
-            assertPreApplyAuthorization(lockedPlan);
             lockedPreparation = await prepareRenderedTargets(lockedPlan, false);
             const eligibleKeys = new Set(operationPreparations.keys());
-            const initialOperationPreparations = new Map(operationPreparations);
-            const finalPreparation = await prepareLockedTargets({
-              eligibleKeys,
-              skipPreApply: true,
-            });
+            const finalPreparation = await prepareLockedTargets(eligibleKeys);
             operationPreparations.clear();
             for (const [key, preparation] of finalPreparation.preparations) {
-              operationPreparations.set(key, {
-                ...preparation,
-                actions: [
-                  ...(initialOperationPreparations.get(key)?.actions ?? []),
-                  ...preparation.actions,
-                ],
-              });
+              operationPreparations.set(key, preparation);
             }
             for (const [key, failure] of finalPreparation.failures) {
               operationPreparationFailures.set(key, failure);
@@ -4782,15 +4665,6 @@ async function runRebuildCommandInSession(
             JSON.stringify(entry) === JSON.stringify(result))) executionContext.commandResults.push(result);
         }
       };
-      const prepareDependentScript = async (selection: ExecutionSelection, key: string) => {
-        if (!deferredPreApply.has(key) || operationPreparationFailures.has(key)) return;
-        const target = preparedTargets.get(key)!.target;
-        const command = executionCommandFor(selection);
-        if (command === 'cleanup' || command === 'uninstall') return;
-        const preparation = await prepareOperation({ command, target, driver: lockedPreparation.integration.driver });
-        if (preparation.status === 'failed') operationPreparationFailures.set(key, preparation.result);
-        else operationPreparations.set(key, preparation.preparation);
-      };
       const executeSelection = async (selection: ExecutionSelection, index: number): Promise<void> => {
         const record = (result: RebuildCommandResult): void => { results[index] = result; };
         const { entry, platform } = selection;
@@ -5096,7 +4970,7 @@ async function runRebuildCommandInSession(
         return true;
       };
       const codexSelections = executionSelections.filter(({ platform }) => platform === 'codex');
-      const codexProviders = new Set(options.runtime?.batchInstallPlatform === 'codex' || deferredPreApply.size || serialScriptGeneration
+      const codexProviders = new Set(options.runtime?.batchInstallPlatform === 'codex'
         ? codexSelections.flatMap((selection) => directProviders.get(executionKey(selection, lockedPlan))!) : []);
       const reportTargetState = (selection: ExecutionSelection, state: 'running' | 'completed'): void => {
         const identity = targetIdentity(selection, planTargetFor(lockedPlan, selection)!.resolvedScope);
@@ -5252,15 +5126,6 @@ async function runRebuildCommandInSession(
             if (providerPlans.length) for (const resource of nativeInstallResources(providerPlans)) {
               resources.push(resource.kind === 'exclusive' ? resource : { ...resource, access: 'read' });
             }
-            if (deferredPreApply.has(id) && operationPreparations.has(id)) {
-              const script = `preApply:\0${id}`;
-              leaves.push({ id: script, dependencies, resources: [{ kind: 'exclusive' }], run: async () => {
-                if (!providersReady(id)) return;
-                await verifyProviders(selection, id);
-                await prepareDependentScript(selection, id);
-              } });
-              prerequisites = [script];
-            }
             const staging = deployment?.privatePackage;
             if (staging && executionSelections.length >= 2 && operationPreparations.has(id)) {
               privatePackages.push(staging);
@@ -5288,10 +5153,6 @@ async function runRebuildCommandInSession(
           for (const [index, selection] of executionSelections.entries()) {
             if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();
             const key = executionKey(selection, lockedPlan);
-            if (deferredPreApply.has(key) && providersReady(key)) {
-              await verifyProviders(selection, key);
-              await prepareDependentScript(selection, key);
-            }
             await verifyProviders(selection, key);
             await runSelection(selection, index);
           }

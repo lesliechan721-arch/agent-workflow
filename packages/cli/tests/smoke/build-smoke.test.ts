@@ -837,8 +837,8 @@ describe('build smoke', () => {
       description: 'Built smoke description',
       platforms: ['codex'],
       scripts: {
-        preApply: {
-          path: './scripts/runtime.mjs',
+        helpers: {
+          config: './scripts/runtime.mjs',
         },
         node: {
           packageRoot: './scripts',

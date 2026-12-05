@@ -479,7 +479,7 @@ describe('TUI plugin write batches', () => {
     ]);
   });
 
-  it('aggregates all requested roots, dependencies, and preApply timeout', () => {
+  it('aggregates all requested roots, dependencies, and plugin script timeout', () => {
     const dependencyPlan: FrozenTargetPlan = {
       requestedPluginIds: ['official/root-a', 'official/root-b'],
       resolvedPluginIds: ['official/dependency', 'official/root-a', 'official/root-b'],
@@ -507,10 +507,7 @@ describe('TUI plugin write batches', () => {
       overallState: 'succeeded', receiptTargets: [], dependencyPlan,
       operationPlan: {
         planFingerprint: 'sha256:group-plan',
-        actions: [{
-          kind: 'runPreApply', pluginId: 'official/dependency', platform: 'codex',
-          scope: 'project', script: 'scripts/preApply.mjs',
-        }],
+        actions: [],
       },
     } as unknown as PluginWriteBatchEvidence['groups'][number]['preview'];
     const evidence: PluginWriteBatchEvidence = {
@@ -546,12 +543,7 @@ describe('TUI plugin write batches', () => {
       expect.objectContaining({ pluginId: 'official/root-a', relation: 'requested', sourceId: 'official' }),
       expect.objectContaining({ pluginId: 'official/root-b', relation: 'requested', sourceId: 'official' }),
       expect.objectContaining({ pluginId: 'official/dependency', relation: 'direct', sourceId: 'official' }),
-      expect.objectContaining({ title: 'preApply 脚本超时', description: '12000 ms' }),
-      expect.objectContaining({
-        title: '运行 official/dependency preApply',
-        pluginId: 'official/dependency',
-        relation: 'direct',
-      }),
+      expect.objectContaining({ title: '插件脚本超时', description: '12000 ms' }),
       expect.objectContaining({
         pluginId: 'official/root-a', description: expect.stringContaining('已有安装，版本待确认'),
       }),
@@ -646,31 +638,6 @@ describe('TUI plugin write batches', () => {
         pluginId: 'official/user-root', description: 'official · Claude Code · 所有项目',
       }),
     ]));
-  });
-
-  it('shows the preApply plugin identity in a normal write Review', () => {
-    const review = buildOperationReviewProjection({
-      intent: {
-        kind: 'pluginWrite', action: 'sync', pluginId: 'official/root',
-        platform: 'codex', scope: 'project',
-      },
-      evidence: {
-        ...baseEvidence,
-        operationPlan: {
-          planFingerprint: 'sha256:normal-plan',
-          actions: [{
-            kind: 'runPreApply', pluginId: 'official/dependency', platform: 'codex',
-            scope: 'project', script: 'scripts/preApply.mjs',
-          }],
-        } as unknown as NonNullable<OperationEvidence['operationPlan']>,
-      },
-    });
-
-    expect(review.changes).toContainEqual(expect.objectContaining({
-      title: '运行 official/dependency preApply',
-      pluginId: 'official/dependency',
-    }));
-    expect(review.equivalentCommand).toContain('--yes');
   });
 
   it('owns one batch flow and finishes it at the installed plugin list', () => {
@@ -860,7 +827,7 @@ describe('TUI plugin write batches', () => {
       target: {
         pluginId: 'official/root', pluginName: 'root', platform, scope: 'project' as const,
       },
-      action: 'sync', state: 'failed' as const, requiredBy: [], errorCode: 'preApplyFailed',
+      action: 'sync', state: 'failed' as const, requiredBy: [], errorCode: 'nativeCliFailed',
     });
     const groupResult = (platform: 'codex' | 'claude') => ({
       platforms: [platform], plugins: [], warnings: [], rebuildResults: [],
@@ -1244,7 +1211,6 @@ describe('Portable result recheck lifecycle', () => {
       operationRecordId: before.operationRecordId,
       effects: {
         awWrite: before.effects?.awWrite,
-        preApplyExternalEffect: before.effects?.preApplyExternalEffect,
         finalVerification: 'completed',
       },
       summary: {
@@ -6582,7 +6548,7 @@ describe('TUI v4 Review safety', () => {
     expect(JSON.stringify({ success: succeeded.snapshot, failure: failed.snapshot })).not.toContain(secret);
   });
 
-  it('keeps typed target diagnostics and preApply effect facts in safe operation history', async () => {
+  it('keeps typed target diagnostics and effect facts in safe operation history', async () => {
     const secret = 'stderr: Authorization=private-token';
     const controller = new TuiController(dependencies({
       executeIntent: vi.fn().mockResolvedValue({
@@ -6592,17 +6558,17 @@ describe('TUI v4 Review safety', () => {
         overallState: 'failed',
         targetResults: [{
           target: { pluginId: 'official/demo', pluginName: 'demo', platform: 'codex', scope: 'user' },
-          action: 'install', state: 'failed', errorCode: 'preApplyFailed', message: secret,
+          action: 'install', state: 'failed', errorCode: 'nativeCliFailed', message: secret,
         }],
         rebuildResults: [{
           status: 'failed', command: 'install',
           target: { pluginId: 'official/demo', pluginName: 'demo', platform: 'codex', scope: 'user' },
-          actions: [{ name: 'preApply', status: 'failed' }],
+          actions: [{ name: 'native.write', status: 'failed' }],
           error: {
-            phase: 'preApply', message: secret,
+            phase: 'native.write', message: secret,
             operationDiagnostic: {
-              code: 'preApplyExited', stage: 'preApply', exitCode: 7,
-              safeMessage: 'The preApply process exited unsuccessfully.',
+              code: 'nativeCliFailed', stage: 'native.write', exitCode: 7,
+              safeMessage: 'The platform CLI exited unsuccessfully.',
             },
           },
         }],
@@ -6618,11 +6584,11 @@ describe('TUI v4 Review safety', () => {
 
     expect(result).toMatchObject({ state: 'blocked' });
     expect(controller.snapshot.result).toMatchObject({
-      effects: { awWrite: 'notStarted', preApplyExternalEffect: 'possible' },
+      effects: { awWrite: 'failed' },
     });
     expect(detail).toMatchObject({
-      diagnostics: [{ code: 'preApplyExited', stage: 'preApply', exitCode: 7 }],
-      targets: [{ state: 'failed', errorCode: 'preApplyFailed' }],
+      diagnostics: [{ code: 'nativeCliFailed', stage: 'native.write', exitCode: 7 }],
+      targets: [{ state: 'failed', errorCode: 'nativeCliFailed' }],
     });
     expect(JSON.stringify({ snapshot: controller.snapshot, detail })).not.toContain(secret);
   });

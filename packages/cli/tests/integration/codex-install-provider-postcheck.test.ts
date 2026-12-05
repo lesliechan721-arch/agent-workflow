@@ -132,12 +132,6 @@ it.each(['wrong version', 'missing registration'] as const)(
     const isolation = getCurrentSourceTestIsolation();
     const { env, layout: { fixtureCwd: cwd } } = isolation;
     const root = path.join(cwd, 'catalog');
-    const marker = path.join(cwd, 'consumer-preapply');
-    await fs.outputFile(path.join(root, 'plugins/consumer/preapply.mjs'), [
-      "import fs from 'node:fs';",
-      "const { target } = JSON.parse(fs.readFileSync(0, 'utf8'));",
-      `fs.appendFileSync(${JSON.stringify(marker)} + '.' + target.platform, 'ran');`,
-    ].join('\n'));
     const names = ['provider', 'consumer', 'sibling'];
     for (const name of names) await fs.outputFile(path.join(root, 'plugins', name, 'skills', `${name}-skill`, 'README.md'), `Use ${name}.\n`);
     await createNativeDependencyCatalog(root, names.map((name) => ({
@@ -145,7 +139,6 @@ it.each(['wrong version', 'missing registration'] as const)(
       ...(name === 'consumer' ? { dependencies: ['provider'] } : {}),
       configureManifest(manifest: PluginMeta['manifest']) {
         manifest.platforms = ['codex', 'generic'];
-        if (name === 'consumer') manifest.scripts = { preApply: { path: './preapply.mjs' } };
       },
     })));
     const initial = await readCatalogSourcesConfigSnapshot(env);
@@ -178,8 +171,6 @@ it.each(['wrong version', 'missing registration'] as const)(
       return args[1] === 'add' ? [args[2]!.split('@')[0]] : [];
     });
     expect(adds.sort(), capture.readStdout()).toEqual(['provider', 'sibling']);
-    expect(await fs.pathExists(`${marker}.codex`)).toBe(false);
-    expect(await fs.readFile(`${marker}.generic`, 'utf8')).toBe('ran');
     const marketplace = [...runtime.installed].find((id) => id.startsWith('sibling@'))!.split('@')[1]!;
     const cache = path.join(env.CODEX_HOME!, 'plugins', 'cache', marketplace);
     expect(await fs.pathExists(path.join(cache, 'consumer'))).toBe(false);
@@ -203,6 +194,6 @@ it.each(['wrong version', 'missing registration'] as const)(
     const retry = createCapturedCliIo();
     expect(await runCli(['plugin', 'sync', 'team/consumer', '--context', 'user', '--target', 'codex', '--yes', '--json'],
       { cwd, env, io: retry.io, interactive: false, nativeCliRunner: runtime.nativeCliRunner }), retry.readStdout()).toBe(0);
-    expect(await fs.readFile(`${marker}.codex`, 'utf8')).toBe('ran');
+    expect(JSON.parse(retry.readStdout())).toMatchObject({ status: 'success' });
   }, 30_000,
 );

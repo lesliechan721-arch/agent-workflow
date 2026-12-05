@@ -9,19 +9,13 @@ import { fileURLToPath } from 'node:url';
 import fs from 'fs-extra';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createCommandExecutionContext } from '../../src/commands/runtime.js';
-import type { PluginMeta } from '../../src/types.js';
 import {
   buildPluginScriptSpawnEnv,
   preparePluginScriptDirectories,
   redactPluginScriptOutput,
   createDefaultPluginProcessRunner,
-  runPreApplyScript,
   summarizePluginScriptOutput,
-  type PluginProcessRunner,
-  type PluginScriptInvocation,
 } from '../../src/utils/plugin-scripts.js';
-import { writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { assertProcessTreeInspectionAvailable, observeProcessTree, terminateProcessTree, type ProcessTreeDependencies } from '../../src/utils/process-tree.js';
 import { waitForProcessExit } from '../support/process-tree.js';
 
@@ -34,7 +28,6 @@ const vitestPackagePath = realpathSync(fileURLToPath(
   new URL('../../node_modules/vitest/package.json', import.meta.url),
 ));
 const viteNodePath = path.resolve(path.dirname(vitestPackagePath), '..', 'vite-node', 'vite-node.mjs');
-const interruptHostPath = fileURLToPath(new URL('../fixtures/pre-apply-interrupt-host.ts', import.meta.url));
 const publicInterruptHostPath = fileURLToPath(new URL('../fixtures/public-cli-interrupt-host.ts', import.meta.url));
 let hostProcessInspectionAvailable = false;
 try {
@@ -44,40 +37,24 @@ try {
   // Default-runner process-tree tests require host process inspection permission.
 }
 
-async function createPlugin(options: { sensitiveValue?: string } = {}): Promise<PluginMeta> {
-  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-pre-apply-'));
+const DEFAULT_RENDER_SCRIPT = [
+  'const files = {',
+  '  "SKILL.md": { text: "---\\nname: demo\\ndescription: Interrupt fixture\\n---\\nUse demo.\\n" },',
+  '  "README.md": { text: "Use demo.\\n" },',
+  '};',
+  'process.stdout.write(JSON.stringify({',
+  '  version: 3,',
+  '  components: [{ id: "demo", kind: "skill", name: "demo", content: { files } }],',
+  '  omitted: [],',
+  '  unmet: [],',
+  '}));',
+].join('\n');
+
+async function createPluginRoot(): Promise<string> {
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-plugin-script-'));
   tempDirs.push(rootDir);
-  await fs.outputFile(path.join(rootDir, 'scripts', 'preApply.mjs'), 'process.stdin.resume();\n');
-  const plugin: PluginMeta = {
-    sourceId: 'local',
-    sourceIdentity: `sha256:${'1'.repeat(64)}`,
-    pluginId: 'local/demo',
-    rootDir,
-    manifestPath: path.join(rootDir, '.agents-plugin', 'plugin.json'),
-    manifest: {
-      schemaVersion: 4,
-      name: 'demo',
-      version: '1.0.0',
-      description: 'preApply fixture',
-      marketplace: {
-        category: 'test',
-        strict: true,
-        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
-      },
-      scripts: { preApply: { path: './scripts/preApply.mjs', timeoutMs: 2_000 } },
-      ...(options.sensitiveValue ? {
-        config: { fields: { token: { type: 'string', sensitive: true } } },
-      } : {}),
-    },
-  };
-  if (options.sensitiveValue) {
-    await writePluginConfigStore({
-      sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
-      pluginName: plugin.manifest.name, scope: 'user', cwd: rootDir,
-      env: { AW_HOME: path.join(rootDir, 'aw-home') }, values: { token: options.sensitiveValue },
-    });
-  }
-  return plugin;
+  await fs.outputFile(path.join(rootDir, 'scripts', 'render.mjs'), `${DEFAULT_RENDER_SCRIPT}\n`);
+  return rootDir;
 }
 
 async function waitForFile(filePath: string, diagnostics: () => string, timeoutMs = 10_000): Promise<void> {
@@ -121,7 +98,7 @@ afterEach(async () => {
     try {
       process.kill(pid, 'SIGKILL');
     } catch {
-      // The preApply runner cleanup can already have terminated the descendant.
+      // The plugin script runner cleanup can already have terminated the descendant.
     }
   }
   descendantPids.clear();
@@ -286,11 +263,11 @@ describe.skipIf(process.platform === 'win32')('marker-free plugin process', () =
   });
 });
 
-describe('preApply script', () => {
+describe('plugin script runner', () => {
   it('preserves case-insensitive Windows system paths while preparing isolated writable homes and filtering secrets', async () => {
-    const plugin = await createPlugin();
-    const tempDir = path.join(plugin.rootDir, 'isolated');
-    const hostHome = path.join(plugin.rootDir, 'host-profile');
+    const rootDir = await createPluginRoot();
+    const tempDir = path.join(rootDir, 'isolated');
+    const hostHome = path.join(rootDir, 'host-profile');
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     try {
       const env = buildPluginScriptSpawnEnv({
@@ -332,7 +309,7 @@ describe('preApply script', () => {
         event: 'test',
         platform: 'codex',
         scope: 'user',
-        bundleRoot: plugin.rootDir,
+        bundleRoot: rootDir,
         isolatedHomes: {
           awHome: path.join(tempDir, 'aw-home'),
           codexHome: path.join(tempDir, 'codex-home'),
@@ -380,23 +357,21 @@ describe('preApply script', () => {
   });
 
   it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable).each([
-    ['SIGINT', false],
-    ['SIGTERM', false],
-    ['SIGINT', true],
-    ['SIGTERM', true],
+    'SIGINT',
+    'SIGTERM',
   ] as const)(
-    'cleans the production preApply process tree on %s (public CLI: %s)',
-    async (signal, publicCli) => {
-      const plugin = await createPlugin();
-      const awHome = path.join(plugin.rootDir, 'aw-home');
-      const rootPidPath = path.join(plugin.rootDir, 'root.pid');
-      const descendantPidPath = path.join(plugin.rootDir, 'descendant.pid');
-      const continuedPath = path.join(plugin.rootDir, 'continued');
+    'cleans the production plugin script process tree on %s in public CLI',
+    async (signal) => {
+      const rootDir = await createPluginRoot();
+      const awHome = path.join(rootDir, 'aw-home');
+      const rootPidPath = path.join(rootDir, 'root.pid');
+      const descendantPidPath = path.join(rootDir, 'descendant.pid');
+      const continuedPath = path.join(rootDir, 'continued');
       const descendantSource = [
         `setTimeout(() => process.exit(0), ${SYNTHETIC_DESCENDANT_MAX_LIFETIME_MS});`,
         'setInterval(() => {}, 1000);',
       ].join('\n');
-      await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
+      await fs.outputFile(path.join(rootDir, 'scripts', 'render.mjs'), [
         'import { spawn } from "node:child_process";',
         'import { writeFileSync } from "node:fs";',
         `writeFileSync(${JSON.stringify(rootPidPath)}, String(process.pid));`,
@@ -409,15 +384,15 @@ describe('preApply script', () => {
       const host = spawn(process.execPath, [
         viteNodePath,
         '--config', 'vitest.config.ts',
-        publicCli ? publicInterruptHostPath : interruptHostPath,
-        plugin.rootDir,
+        publicInterruptHostPath,
+        rootDir,
         awHome,
         continuedPath,
       ], {
         cwd: path.resolve(fileURLToPath(new URL('../..', import.meta.url))),
         env: {
           PATH: process.env.PATH,
-          HOME: path.join(plugin.rootDir, 'host-home'),
+          HOME: path.join(rootDir, 'host-home'),
           AW_HOME: awHome,
           CODEX_HOME: path.join(awHome, 'codex-home'),
           CLAUDE_CONFIG_DIR: path.join(awHome, 'claude-home'),
@@ -440,35 +415,33 @@ describe('preApply script', () => {
       host.kill(signal);
 
       expectStandardSignalExit(await exited, signal);
-      if (publicCli) expect(stdout, stderr).not.toBe('');
+      expect(stdout, stderr).not.toBe('');
       await Promise.all([waitForProcessExit(rootPid), waitForProcessExit(descendantPid)]);
       descendantPids.delete(rootPid);
       descendantPids.delete(descendantPid);
-      expect(await fs.pathExists(continuedPath), stderr).toBe(publicCli);
-      if (publicCli) {
-        const result = JSON.parse(stdout);
-        expect(result).toMatchObject({ schemaVersion: 2, command: 'plugin.install', status: 'partial', data: { changes: { outputs: 'unknown' } } });
-        expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'operationInterrupted' }));
-      }
+      expect(await fs.pathExists(continuedPath), stderr).toBe(true);
+      const result = JSON.parse(stdout);
+      expect(result).toMatchObject({ schemaVersion: 2, command: 'plugin.install', status: 'blocked', data: { changes: { outputs: 'none' } } });
+      expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'operationInterrupted' }));
       expect(await fs.readdir(path.join(awHome, 'tmp'))).toEqual([]);
     },
     30_000,
   );
 
   it.skipIf(process.platform === 'win32').each([
-    [false, 'cleanup-failure'], [true, 'cleanup-failure'], [true, 'wait-lock'], [true, 'prepared-before-write'],
+    'cleanup-failure', 'wait-lock', 'prepared-before-write',
   ] as const)(
-    'returns the signal or cleanup failure exit code (public CLI: %s, stage: %s)',
-    async (publicCli, stage) => {
-      const plugin = await createPlugin();
-      const awHome = path.join(plugin.rootDir, 'aw-home');
-      const continuedPath = path.join(plugin.rootDir, 'continued');
-      const readyPath = path.join(plugin.rootDir, 'runner-ready');
+    'returns the signal or cleanup failure exit code in public CLI (stage: %s)',
+    async (stage) => {
+      const rootDir = await createPluginRoot();
+      const awHome = path.join(rootDir, 'aw-home');
+      const continuedPath = path.join(rootDir, 'continued');
+      const readyPath = path.join(rootDir, 'runner-ready');
       const host = spawn(process.execPath, [
         viteNodePath,
         '--config', 'vitest.config.ts',
-        publicCli ? publicInterruptHostPath : interruptHostPath,
-        plugin.rootDir,
+        publicInterruptHostPath,
+        rootDir,
         awHome,
         continuedPath,
         readyPath, stage,
@@ -476,7 +449,7 @@ describe('preApply script', () => {
         cwd: path.resolve(fileURLToPath(new URL('../..', import.meta.url))),
         env: {
           PATH: process.env.PATH,
-          HOME: path.join(plugin.rootDir, 'host-home'),
+          HOME: path.join(rootDir, 'host-home'),
           AW_HOME: awHome,
           CODEX_HOME: path.join(awHome, 'codex-home'),
           CLAUDE_CONFIG_DIR: path.join(awHome, 'claude-home'),
@@ -491,7 +464,7 @@ describe('preApply script', () => {
       host.stderr?.on('data', (chunk: string) => { stderr += chunk; });
       const exited = waitForChildExit(host);
 
-      await waitForFile(readyPath, () => `stdout: ${stdout}\nstderr: ${stderr}`, publicCli ? 20_000 : 10_000);
+      await waitForFile(readyPath, () => `stdout: ${stdout}\nstderr: ${stderr}`, 20_000);
       host.kill('SIGTERM');
 
       const outcome = await exited;
@@ -516,32 +489,13 @@ describe('preApply script', () => {
         return;
       }
       expect(outcome, stdout + stderr).toEqual({ code: 1, signal: null });
-      expect(stderr).toContain(publicCli ? 'processCleanupUnconfirmed' : 'preApply process cleanup failed after SIGTERM.');
-      expect(await fs.pathExists(continuedPath)).toBe(publicCli);
-      if (publicCli) expect(JSON.parse(stdout)).toMatchObject({ command: 'plugin.install', status: 'partial', diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'processCleanupUnconfirmed' })]) });
+      expect(stderr).toContain('processCleanupUnconfirmed');
+      expect(await fs.pathExists(continuedPath)).toBe(true);
+      expect(JSON.parse(stdout)).toMatchObject({ command: 'plugin.install', status: 'blocked', diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'processCleanupUnconfirmed' })]) });
       expect(await fs.readdir(path.join(awHome, 'tmp'))).toEqual([]);
     },
     30_000,
   );
-
-  it('removes its interrupt listeners after normal completion', async () => {
-    const plugin = await createPlugin();
-    const sigintListeners = process.listenerCount('SIGINT');
-    const sigtermListeners = process.listenerCount('SIGTERM');
-
-    await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      runner: { async run() {
-        return { exitCode: 0, signal: null, stdout: '', stderr: '', timedOut: false };
-      } },
-    });
-
-    expect(process.listenerCount('SIGINT')).toBe(sigintListeners);
-    expect(process.listenerCount('SIGTERM')).toBe(sigtermListeners);
-  });
 
   function startWindowsJobScript() {
     const stdout = new PassThrough();
@@ -647,7 +601,7 @@ describe('preApply script', () => {
 
   it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable)(
     'audits a successful plugin subprocess with one fresh POSIX marker scan', async () => {
-      const plugin = await createPlugin();
+      const rootDir = await createPluginRoot();
       let markerScans = 0;
       const inspect: NonNullable<ProcessTreeDependencies['execFile']> = (command, args, options, callback) => {
         if (args[0] === 'eww' && args.includes('-A')) markerScans++;
@@ -657,7 +611,7 @@ describe('preApply script', () => {
         observeProcessTree: (pid, marker, dependencies) => observeProcessTree(pid, marker, { ...dependencies, execFile: inspect }),
       });
       const result = await runner.run({ command: process.execPath, args: ['-e', 'process.stdout.write("observed")'],
-        cwd: plugin.rootDir, env: process.env }, { timeoutMs: 5_000 });
+        cwd: rootDir, env: process.env }, { timeoutMs: 5_000 });
       expect(result).toMatchObject({ exitCode: 0, signal: null, stdout: 'observed', timedOut: false });
       expect(markerScans).toBe(1);
     },
@@ -749,7 +703,7 @@ describe('preApply script', () => {
   it.skipIf(!hostProcessInspectionAvailable)(
     'handles a large input when the process exits immediately or reads it fully',
     async () => {
-      const plugin = await createPlugin();
+      const rootDir = await createPluginRoot();
       const input = 'x'.repeat(2 * 1024 * 1024);
       const scripts = [
         { name: 'immediate-success.mjs', source: 'process.exit(0);\n', exitCode: 0 },
@@ -767,12 +721,12 @@ describe('preApply script', () => {
       const runner = createDefaultPluginProcessRunner();
 
       for (const script of scripts) {
-        const entryPath = path.join(plugin.rootDir, 'scripts', script.name);
+        const entryPath = path.join(rootDir, 'scripts', script.name);
         await fs.outputFile(entryPath, script.source);
         const result = await runner.run({
           command: process.execPath,
           args: [entryPath],
-          cwd: plugin.rootDir,
+          cwd: rootDir,
           env: { PATH: process.env.PATH },
           stdin: input,
         }, { timeoutMs: 5_000 });
@@ -834,22 +788,6 @@ describe('preApply script', () => {
     });
     expect(inputFailure.message).not.toContain('private input failure');
     expect(terminateProcessTree).toHaveBeenCalledOnce();
-
-    const plugin = await createPlugin();
-    const preApplyFailure = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      runner: { async run() { throw inputFailure; } },
-    }).catch((error: unknown) => error as Error & { operationDiagnostic?: unknown });
-
-    expect(preApplyFailure.message).toBe('preApply input could not be sent.');
-    expect(preApplyFailure.operationDiagnostic).toEqual({
-      code: 'preApplyInputFailed',
-      stage: 'preApply',
-      safeMessage: 'The preApply context could not be sent to the process.',
-    });
   });
 
   it('redacts every exact substring of a short sensitive scalar', () => {
@@ -958,36 +896,33 @@ describe('preApply script', () => {
 
   it.skipIf(!hostProcessInspectionAvailable).each(['exit', 'timeout'] as const)(
     'redacts a JSON-escaped sensitive token split across the output limit on %s', async (mode) => {
-    const secret = '§pre-apply "cross-boundary"\nsensitive\\token';
+    const secret = '§plugin-script "cross-boundary"\nsensitive\\token';
     const escaped = JSON.stringify(secret).slice(1, -1);
-    const plugin = await createPlugin({ sensitiveValue: secret });
-    await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
-      'let input = "";',
-      'process.stdin.setEncoding("utf8");',
-      'process.stdin.on("data", (chunk) => { input += chunk; });',
-      'process.stdin.on("end", () => {',
-      '  const token = JSON.stringify(JSON.parse(input).config.values.token).slice(1, -1);',
-      '  const splitAt = 12;',
-      `  const first = "x".repeat(${OUTPUT_LIMIT} - splitAt) + token.slice(0, splitAt);`,
-      '  process.stderr.write(first, () => {',
-      '    setTimeout(() => {',
-      `      process.stderr.write(token.slice(splitAt), () => { ${mode === 'exit' ? 'process.exitCode = 7;' : 'setInterval(() => {}, 1000);'} });`,
-      '    }, 20);',
-      '  });',
+    const rootDir = await createPluginRoot();
+    const entryPath = path.join(rootDir, 'scripts', 'split-secret.mjs');
+    await fs.outputFile(entryPath, [
+      `const token = ${JSON.stringify(escaped)};`,
+      'const splitAt = 12;',
+      `const first = "x".repeat(${OUTPUT_LIMIT} - splitAt) + token.slice(0, splitAt);`,
+      'process.stderr.write(first, () => {',
+      '  setTimeout(() => {',
+      `    process.stderr.write(token.slice(splitAt), () => { ${mode === 'exit' ? 'process.exitCode = 7;' : 'setInterval(() => {}, 1000);'} });`,
+      '  }, 20);',
       '});',
     ].join('\n'));
 
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      ...(mode === 'timeout' ? { scriptTimeoutMs: 1_000 } : {}),
-    }).catch((failure: unknown) => failure as Error);
+    const result = await createDefaultPluginProcessRunner().run({
+      command: process.execPath,
+      args: [entryPath],
+      cwd: rootDir,
+      env: { PATH: process.env.PATH },
+    }, { timeoutMs: mode === 'timeout' ? 1_000 : 5_000, sensitiveValues: [secret] });
+    const summary = summarizePluginScriptOutput(result.stderr, [secret]);
 
-    expect(error.message).toContain('[REDACTED]');
+    expect(mode === 'timeout' ? result.timedOut : result.exitCode === 7).toBe(true);
+    expect(summary).toContain('[REDACTED]');
     for (let prefixLength = 1; prefixLength <= escaped.length; prefixLength += 1) {
-      expect(error.message).not.toContain(escaped.slice(0, prefixLength));
+      expect(summary).not.toContain(escaped.slice(0, prefixLength));
     }
     },
   );
@@ -996,40 +931,36 @@ describe('preApply script', () => {
     'does not pull a partial token at the capture limit into a summary after repeated redaction', async () => {
     const secret = 'SENSITIVE_"capture"\nedge\\token';
     const escaped = JSON.stringify(secret).slice(1, -1);
-    const plugin = await createPlugin({ sensitiveValue: secret });
-    await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
-      'let input = "";',
-      'process.stdin.setEncoding("utf8");',
-      'process.stdin.on("data", (chunk) => { input += chunk; });',
-      'process.stdin.on("end", () => {',
-      '  const token = JSON.stringify(JSON.parse(input).config.values.token).slice(1, -1);',
-      '  const repeated = token.repeat(100);',
-      `  const finalStart = ${OUTPUT_LIMIT} + token.length - 5;`,
-      '  const output = repeated + "x".repeat(finalStart - repeated.length) + token;',
-      '  process.stderr.write(output, () => { process.exitCode = 7; });',
-      '});',
+    const rootDir = await createPluginRoot();
+    const entryPath = path.join(rootDir, 'scripts', 'repeated-secret.mjs');
+    await fs.outputFile(entryPath, [
+      `const token = ${JSON.stringify(escaped)};`,
+      'const repeated = token.repeat(100);',
+      `const finalStart = ${OUTPUT_LIMIT} + token.length - 5;`,
+      'const output = repeated + "x".repeat(finalStart - repeated.length) + token;',
+      'process.stderr.write(output, () => { process.exitCode = 7; });',
     ].join('\n'));
 
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({
-        env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') },
-      }),
-    }).catch((failure: unknown) => failure as Error);
+    const result = await createDefaultPluginProcessRunner().run({
+      command: process.execPath,
+      args: [entryPath],
+      cwd: rootDir,
+      env: { PATH: process.env.PATH },
+    }, { timeoutMs: 5_000, sensitiveValues: [secret] });
+    const summary = summarizePluginScriptOutput(result.stderr, [secret]);
 
-    expect(error.message).toContain('[REDACTED]');
-    expect(error.message).not.toContain(escaped);
-    expect(error.message).not.toContain('SENSI');
+    expect(result.exitCode).toBe(7);
+    expect(summary).toContain('[REDACTED]');
+    expect(summary).not.toContain(escaped);
+    expect(summary).not.toContain('SENSI');
     },
   );
 
   it.skipIf(!hostProcessInspectionAvailable)(
     'keeps default-runner non-sensitive output summaries at 64 KiB', async () => {
-    const plugin = await createPlugin();
-    await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
-      'process.stdin.resume();',
+    const rootDir = await createPluginRoot();
+    const entryPath = path.join(rootDir, 'scripts', 'long-output.mjs');
+    await fs.outputFile(entryPath, [
       `process.stderr.write("x".repeat(${OUTPUT_LIMIT}), () => {`,
       '  setTimeout(() => {',
       '    process.stderr.write("tail", () => { process.exitCode = 7; });',
@@ -1037,382 +968,65 @@ describe('preApply script', () => {
       '});',
     ].join('\n'));
 
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-    }).catch((failure: unknown) => failure as Error);
-    const prefix = 'preApply failed with exit code 7. stderr: ';
+    const result = await createDefaultPluginProcessRunner().run({
+      command: process.execPath,
+      args: [entryPath],
+      cwd: rootDir,
+      env: { PATH: process.env.PATH },
+    }, { timeoutMs: 5_000 });
+    const summary = summarizePluginScriptOutput(result.stderr, []);
 
-    expect(error.message.startsWith(prefix)).toBe(true);
-    expect(error.message.slice(prefix.length)).toHaveLength(OUTPUT_LIMIT);
-    expect(error.message).not.toContain('tail');
+    expect(result.exitCode).toBe(7);
+    expect(summary).toHaveLength(OUTPUT_LIMIT);
+    expect(summary).not.toContain('tail');
     },
   );
-
-  it('uses the actual platform user config and ignores legacy project config', async () => {
-    const plugin = await createPlugin();
-    plugin.manifest.config = { fields: { token: { type: 'string', sensitive: true } } };
-    const sourceIdentity = `sha256:${'4'.repeat(64)}`;
-    plugin.sourceIdentity = sourceIdentity;
-    plugin.catalogLogicalIdentity = 'catalog.example/local';
-    const cwd = path.join(plugin.rootDir, 'project');
-    const env = { AW_HOME: path.join(plugin.rootDir, 'aw-home') };
-    await writePluginConfigStore({
-      sourceId: plugin.sourceId, sourceIdentity, logicalIdentity: plugin.catalogLogicalIdentity,
-      pluginName: plugin.manifest.name, scope: 'user', cwd, env, values: { token: 'common-value' },
-    });
-    await writePluginConfigStore({
-      sourceId: plugin.sourceId,
-      sourceIdentity,
-      logicalIdentity: plugin.catalogLogicalIdentity,
-      pluginName: plugin.manifest.name,
-      scope: 'user',
-      platform: 'codex',
-      cwd,
-      env,
-      values: { token: 'user-value' },
-    });
-    await writePluginConfigStore({
-      sourceId: plugin.sourceId,
-      sourceIdentity,
-      logicalIdentity: plugin.catalogLogicalIdentity,
-      pluginName: plugin.manifest.name,
-      scope: 'user',
-      platform: 'claude',
-      cwd,
-      env,
-      values: { token: 'other-platform-value' },
-    });
-    await fs.outputFile(path.join(cwd, '.agent-workflows', 'plugin-config', 'local', 'demo', 'config.json'),
-      '{invalid legacy project config');
-    let invocation: PluginScriptInvocation | undefined;
-    await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd,
-      context: createCommandExecutionContext({ env }),
-      runner: { async run(value) {
-        invocation = value;
-        return { exitCode: 0, signal: null, stdout: '', stderr: '', timedOut: false };
-      } },
-    });
-
-    expect(JSON.parse(invocation?.stdin ?? '{}').config.values).toEqual({ token: 'user-value' });
-  });
-
-  it('runs fixed Node in the plugin root and sends the minimal v1 context on stdin', async () => {
-    const plugin = await createPlugin();
-    let invocation: PluginScriptInvocation | undefined;
-    const runner: PluginProcessRunner = {
-      async run(value) {
-        invocation = value;
-        return { exitCode: 0, signal: null, stdout: '', stderr: '', timedOut: false };
-      },
-    };
-    const cwd = path.join(plugin.rootDir, 'project');
-    let timeoutMs: number | undefined;
-    await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'project', projectRoot: cwd },
-      cwd,
-      context: createCommandExecutionContext({ env: {
-        AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH,
-        CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
-        AW_CODEX_HOME: process.env.AW_CODEX_HOME, AW_CLAUDE_HOME: process.env.AW_CLAUDE_HOME,
-        XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME,
-      } }),
-      runner: { async run(value, options) {
-        timeoutMs = options.timeoutMs;
-        return runner.run(value, options);
-      } },
-    });
-
-    expect(invocation?.command).toBe(process.execPath);
-    expect(invocation?.cwd).toBe(plugin.rootDir);
-    expect(invocation?.env.HOME).not.toBe(process.env.HOME);
-    expect(invocation?.env).not.toHaveProperty('AW_CODEX_HOME');
-    expect(invocation?.env).not.toHaveProperty('AW_CLAUDE_HOME');
-    const temporaryRoot = path.dirname(invocation!.env.HOME!);
-    for (const key of ['USERPROFILE', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME',
-      'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR']) {
-      expect(path.relative(temporaryRoot, invocation!.env[key]!).startsWith('..')).toBe(false);
-    }
-    expect(JSON.parse(invocation?.stdin ?? '{}')).toEqual({
-      schemaVersion: 1,
-      plugin: { pluginId: 'local/demo', name: 'demo', version: '1.0.0', rootDir: plugin.rootDir },
-      target: { kind: 'host', platform: 'codex', scope: 'project', projectRoot: cwd },
-      config: { values: {} },
-    });
-    expect(timeoutMs).toBe(2_000);
-  });
-
-  it('reports timeout and redacts sensitive stderr', async () => {
-    const secret = 'secret "value"\npath\\tail';
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    const plugin = await createPlugin({ sensitiveValue: secret });
-    const runner: PluginProcessRunner = {
-      async run() {
-        return { exitCode: null, signal: 'SIGKILL', stdout: '', stderr: escaped, timedOut: true };
-      },
-    };
-    await expect(runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'claude', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      runner,
-    })).rejects.toThrow('preApply timed out. stderr: [REDACTED]');
-  });
-
-  it('redacts stdout and stderr in a non-zero failure', async () => {
-    const secret = 'secret "value"\npath\\tail';
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    const plugin = await createPlugin({ sensitiveValue: secret });
-    await expect(runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'claude', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      runner: { async run() {
-        return {
-          exitCode: 7,
-          signal: null,
-          stdout: `stdout ${escaped}`,
-          stderr: `stderr ${escaped}`,
-          timedOut: false,
-        };
-      } },
-    })).rejects.toThrow(
-      'preApply failed with exit code 7. stdout: stdout [REDACTED]; stderr: stderr [REDACTED]',
-    );
-  });
-
-  it('keeps a typed safe diagnostic for a non-zero preApply exit', async () => {
-    const plugin = await createPlugin({ sensitiveValue: 'secret-value' });
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      runner: { async run() {
-        return { exitCode: 9, signal: null, stdout: '', stderr: 'secret-value', timedOut: false };
-      } },
-    }).catch((failure: unknown) => failure as Error & { operationDiagnostic?: unknown });
-
-    expect(error.operationDiagnostic).toEqual({
-      code: 'preApplyExited',
-      stage: 'preApply',
-      safeMessage: 'The preApply process exited unsuccessfully.',
-      exitCode: 9,
-    });
-    expect(JSON.stringify(error.operationDiagnostic)).not.toContain('secret-value');
-  });
-
-  it('removes private roots and a short embedded secret from public failures', async () => {
-    const plugin = await createPlugin({ sensitiveValue: 'abc' });
-    const cwd = path.join(plugin.rootDir, 'prefixabcSuffix-project');
-    const awHome = path.join(plugin.rootDir, 'prefixabcSuffix-aw-home');
-    await writePluginConfigStore({
-      sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
-      pluginName: plugin.manifest.name, scope: 'user', cwd,
-      env: { AW_HOME: awHome }, values: { token: 'abc' },
-    });
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'claude', scope: 'project' },
-      cwd,
-      context: createCommandExecutionContext({ env: { AW_HOME: awHome } }),
-      runner: { async run(invocation) {
-        return {
-          exitCode: 7,
-          signal: null,
-          stdout: '',
-          stderr: [
-            'prefixabcSuffix ordinary',
-            invocation.cwd,
-            cwd,
-            invocation.env.AW_HOME,
-            invocation.env.CODEX_HOME,
-            invocation.env.CLAUDE_CONFIG_DIR,
-            invocation.env.HOME,
-            invocation.env.TMPDIR,
-          ].join(' | '),
-          timedOut: false,
-        };
-      } },
-    }).catch((failure: unknown) => failure as Error);
-    const serialized = JSON.stringify(error.message);
-
-    expect(serialized).toContain('prefix[REDACTED]Suffix ordinary');
-    expect(serialized).toContain('[plugin-root]');
-    expect(serialized).toContain('[project-root]');
-    expect(serialized).toContain('[aw-home]');
-    expect(serialized).toContain('[codex-home]');
-    expect(serialized).toContain('[claude-home]');
-    expect(serialized).toContain('[temporary-home]');
-    for (const privateValue of ['abc', plugin.rootDir, cwd, awHome]) {
-      expect(serialized).not.toContain(privateValue);
-    }
-  });
 
   it.skipIf(!hostProcessInspectionAvailable)(
     'captures and redacts a longer JSON-escaped token across the output limit', async () => {
       const secret = '§\0x';
       const encoded = JSON.stringify(secret).slice(1, -1);
-      const plugin = await createPlugin({ sensitiveValue: secret });
-      await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
-        'let input = "";',
-        'process.stdin.setEncoding("utf8");',
-        'process.stdin.on("data", (chunk) => { input += chunk; });',
-        'process.stdin.on("end", () => {',
-        '  const token = JSON.parse(input).config.values.token;',
-        '  const encoded = JSON.stringify(token).slice(1, -1);',
-        '  const splitAt = 2;',
-        `  const first = "x".repeat(${OUTPUT_LIMIT} - splitAt) + encoded.slice(0, splitAt);`,
-        '  process.stderr.write(first, () => {',
-        '    setTimeout(() => {',
-        '      process.stderr.write(encoded.slice(splitAt), () => { process.exitCode = 7; });',
-        '    }, 20);',
-        '  });',
+      const rootDir = await createPluginRoot();
+      const entryPath = path.join(rootDir, 'scripts', 'encoded-secret.mjs');
+      await fs.outputFile(entryPath, [
+        `const encoded = ${JSON.stringify(encoded)};`,
+        'const splitAt = 2;',
+        `const first = "x".repeat(${OUTPUT_LIMIT} - splitAt) + encoded.slice(0, splitAt);`,
+        'process.stderr.write(first, () => {',
+        '  setTimeout(() => {',
+        '    process.stderr.write(encoded.slice(splitAt), () => { process.exitCode = 7; });',
+        '  }, 20);',
         '});',
       ].join('\n'));
 
-      const error = await runPreApplyScript({
-        plugin,
-        target: { kind: 'host', platform: 'codex', scope: 'user' },
-        cwd: plugin.rootDir,
-        context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      }).catch((failure: unknown) => failure as Error);
+      const result = await createDefaultPluginProcessRunner().run({
+        command: process.execPath,
+        args: [entryPath],
+        cwd: rootDir,
+        env: { PATH: process.env.PATH },
+      }, { timeoutMs: 5_000, sensitiveValues: [secret] });
+      const summary = summarizePluginScriptOutput(result.stderr, [secret]);
 
-      expect(error.message).toContain('[REDACTED]');
-      expect(error.message).not.toContain(encoded);
+      expect(result.exitCode).toBe(7);
+      expect(summary).toContain('[REDACTED]');
+      expect(summary).not.toContain(encoded);
       for (let prefixLength = 1; prefixLength <= encoded.length; prefixLength += 1) {
-        expect(error.message).not.toContain(encoded.slice(0, prefixLength));
+        expect(summary).not.toContain(encoded.slice(0, prefixLength));
       }
     },
   );
 
-  it('redacts a sensitive value that contains a private root as one overlapping range', async () => {
-    const plugin = await createPlugin();
-    const secret = `credential-part${plugin.rootDir}`;
-    plugin.manifest.config = {
-      fields: { token: { type: 'string', sensitive: true } },
-    };
-    await writePluginConfigStore({
-      sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
-      pluginName: plugin.manifest.name, scope: 'user', cwd: plugin.rootDir,
-      env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') }, values: { token: secret },
-    });
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'claude', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({
-        env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') },
-      }),
-      runner: { async run() {
-        return {
-          exitCode: 7,
-          signal: null,
-          stdout: '',
-          stderr: `prefix${secret}Suffix ordinary`,
-          timedOut: false,
-        };
-      } },
-    }).catch((failure: unknown) => failure as Error);
-
-    expect(error.message).toContain('prefix[REDACTED]Suffix ordinary');
-    expect(error.message).not.toContain('credential-part');
-    expect(error.message).not.toContain(plugin.rootDir);
-  });
-
-  it('reports a stable spawn failure without exposing runner diagnostics', async () => {
-    const plugin = await createPlugin({ sensitiveValue: 'secret-value' });
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'claude', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: path.join(plugin.rootDir, 'aw-home') } }),
-      runner: { async run() { throw new Error(`spawn ${plugin.rootDir} secret-value`); } },
-    }).catch((failure: unknown) => failure as Error);
-
-    expect(error.message).toBe('preApply could not start.');
-  });
-
-  it('redacts each sensitive scalar from stderr', async () => {
-    const plugin = await createPlugin();
-    const sourceIdentity = `sha256:${'8'.repeat(64)}`;
-    plugin.sourceIdentity = sourceIdentity;
-    plugin.manifest.config = {
-      fields: {
-        token: { type: 'string', sensitive: true },
-        account: { type: 'string', sensitive: true },
-      },
-    };
-    const env = { AW_HOME: path.join(plugin.rootDir, 'aw-home') };
-    await writePluginConfigStore({
-      sourceId: plugin.sourceId,
-      sourceIdentity,
-      pluginName: plugin.manifest.name,
-      scope: 'user',
-      cwd: plugin.rootDir,
-      env,
-      values: { token: 'object-secret', account: 'private-account' },
-    });
-    const runner: PluginProcessRunner = {
-      async run() {
-        return {
-          exitCode: 7,
-          signal: null,
-          stdout: '',
-          stderr: 'object-secret private-account',
-          timedOut: false,
-        };
-      },
-    };
-
-    const error = await runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env }),
-      runner,
-    }).catch((failure: unknown) => failure as Error);
-    expect(error.message).not.toContain('object-secret');
-    expect(error.message).not.toContain('private-account');
-    expect(error.message).toContain('[REDACTED] [REDACTED]');
-  });
-
-  it('reports a non-zero exit without persisting failure state', async () => {
-    const plugin = await createPlugin();
-    const awHome = path.join(plugin.rootDir, 'aw-home');
-    const runner: PluginProcessRunner = {
-      async run() {
-        return { exitCode: 7, signal: null, stdout: '', stderr: 'failed', timedOut: false };
-      },
-    };
-    await expect(runPreApplyScript({
-      plugin,
-      target: { kind: 'host', platform: 'codex', scope: 'user' },
-      cwd: plugin.rootDir,
-      context: createCommandExecutionContext({ env: { AW_HOME: awHome } }),
-      runner,
-    })).rejects.toThrow('preApply failed with exit code 7');
-    expect(await fs.pathExists(path.join(awHome, 'lifecycle'))).toBe(false);
-  });
-
   it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable)(
-    'terminates a detached descendant when the preApply parent exits non-zero',
+    'terminates a detached descendant when the plugin script parent exits non-zero',
     async () => {
-      const plugin = await createPlugin();
-      const descendantPidPath = path.join(plugin.rootDir, 'descendant.pid');
+      const rootDir = await createPluginRoot();
+      const descendantPidPath = path.join(rootDir, 'descendant.pid');
       const descendantSource = [
         `setTimeout(() => process.exit(0), ${SYNTHETIC_DESCENDANT_MAX_LIFETIME_MS});`,
         'setInterval(() => {}, 1000);',
       ].join('\n');
-      await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
+      const entryPath = path.join(rootDir, 'scripts', 'detached-descendant.mjs');
+      await fs.outputFile(entryPath, [
         'import { spawn } from "node:child_process";',
         'import { writeFileSync } from "node:fs";',
         `const descendant = spawn(process.execPath, ['-e', ${JSON.stringify(descendantSource)}], { detached: true, stdio: 'ignore' });`,
@@ -1421,14 +1035,13 @@ describe('preApply script', () => {
         'setTimeout(() => process.exit(7), 100);',
       ].join('\n'));
 
-      await expect(runPreApplyScript({
-        plugin,
-        target: { kind: 'host', platform: 'codex', scope: 'user' },
-        cwd: plugin.rootDir,
-        context: createCommandExecutionContext({
-          env: { AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH },
-        }),
-      })).rejects.toThrow('preApply failed with exit code 7');
+      const result = await createDefaultPluginProcessRunner().run({
+        command: process.execPath,
+        args: [entryPath],
+        cwd: rootDir,
+        env: { PATH: process.env.PATH },
+      }, { timeoutMs: 5_000 });
+      expect(result.exitCode).toBe(7);
 
       const descendantPid = Number(await fs.readFile(descendantPidPath, 'utf8'));
       descendantPids.add(descendantPid);
@@ -1438,11 +1051,11 @@ describe('preApply script', () => {
   );
 
   it.skipIf(process.platform === 'win32' || !hostProcessInspectionAvailable).each([0, 7] as const)(
-    'terminates a same-group clean-env descendant when the preApply parent exits %s',
+    'terminates a same-group clean-env descendant when the plugin script parent exits %s',
     async (exitCode) => {
-      const plugin = await createPlugin();
-      const descendantPidPath = path.join(plugin.rootDir, 'same-group-descendant.pid');
-      const readyPath = path.join(plugin.rootDir, 'same-group-descendant.ready');
+      const rootDir = await createPluginRoot();
+      const descendantPidPath = path.join(rootDir, 'same-group-descendant.pid');
+      const readyPath = path.join(rootDir, 'same-group-descendant.ready');
       const descendantSource = [
         'import { writeFileSync } from "node:fs";',
         'process.on("SIGTERM", () => {});',
@@ -1450,7 +1063,8 @@ describe('preApply script', () => {
         `setTimeout(() => process.exit(0), ${SYNTHETIC_DESCENDANT_MAX_LIFETIME_MS});`,
         'setInterval(() => {}, 1000);',
       ].join('\n');
-      await fs.outputFile(path.join(plugin.rootDir, 'scripts', 'preApply.mjs'), [
+      const entryPath = path.join(rootDir, 'scripts', 'same-group-descendant.mjs');
+      await fs.outputFile(entryPath, [
         'import { spawn } from "node:child_process";',
         'import { existsSync, writeFileSync } from "node:fs";',
         'import { setTimeout as delay } from "node:timers/promises";',
@@ -1465,19 +1079,13 @@ describe('preApply script', () => {
         `process.exit(${exitCode});`,
       ].join('\n'));
 
-      const running = runPreApplyScript({
-        plugin,
-        target: { kind: 'host', platform: 'codex', scope: 'user' },
-        cwd: plugin.rootDir,
-        context: createCommandExecutionContext({
-          env: { AW_HOME: path.join(plugin.rootDir, 'aw-home'), PATH: process.env.PATH },
-        }),
-      });
-      if (exitCode === 0) {
-        await expect(running).resolves.toBeUndefined();
-      } else {
-        await expect(running).rejects.toThrow(`preApply failed with exit code ${exitCode}`);
-      }
+      const result = await createDefaultPluginProcessRunner().run({
+        command: process.execPath,
+        args: [entryPath],
+        cwd: rootDir,
+        env: { PATH: process.env.PATH },
+      }, { timeoutMs: 5_000 });
+      expect(result.exitCode).toBe(exitCode);
 
       const descendantPid = Number(await fs.readFile(descendantPidPath, 'utf8'));
       descendantPids.add(descendantPid);

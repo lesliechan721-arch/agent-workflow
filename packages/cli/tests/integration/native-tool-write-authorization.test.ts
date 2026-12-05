@@ -52,7 +52,6 @@ describe('native declaration confirmation at ordinary write entries', () => {
     const pluginRoot = path.join(sourceRoot, 'plugins/native-review');
     const required = nativeToolFixture();
     const preferred = nativeToolFixture({ policy: 'preferred' });
-    const scriptMarker = path.join(cwd, 'native-review-script-ran');
     const native = await createClaudeNativeTestRuntime(isolation);
     const settingsPath = path.join(native.claudeHome, 'settings.json');
     const intentOptions = { scope: 'user' as const, cwd, env };
@@ -65,12 +64,9 @@ describe('native declaration confirmation at ordinary write entries', () => {
       await fs.outputFile(path.join(pluginRoot, 'tools/run.mjs'), 'process.exit(0);\n');
       // A real component makes this exercise native registration and permission writes with package authority.
       await fs.outputFile(path.join(pluginRoot, 'skills/provider/SKILL.md'), '---\nname: provider\ndescription: Native authorization fixture.\n---\nProvider.\n');
-      await fs.outputFile(path.join(pluginRoot, 'scripts/pre-apply.mjs'),
-        `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(scriptMarker)}, 'executed');\n`);
       await createCatalogSnapshotFixture(sourceRoot, 'native-review', [], 'Native Review fixture\n', (manifest) => {
         manifest.platforms = ['claude'];
         manifest.skills = './skills';
-        manifest.scripts = { preApply: { path: './scripts/pre-apply.mjs' } };
         manifest.extensions = { permissions: [{ name: 'tool', allow: ['echo hello'] }] };
         manifest.command = normalizePluginCommand({ mode: 'static', sourceDir: './tools',
           routes: { fallback: { runner: 'node', entry: 'run.mjs' } } }, manifest);
@@ -122,14 +118,11 @@ describe('native declaration confirmation at ordinary write entries', () => {
     expect(await fs.readFile(preferencesPath)).toEqual(preferencesBefore);
     expect(await fs.pathExists(path.join(env.AW_HOME!, 'plugin-config/team/native-review/config.json'))).toBe(false);
     expect(await fs.pathExists(path.join(env.AW_HOME!, 'platforms/claude'))).toBe(false);
-    expect(await fs.pathExists(scriptMarker)).toBe(false);
     expect(writes()).toHaveLength(writesBefore);
 
     const installedText = await run(['plugin', 'install', 'team/native-review',
       '--scope', 'user', '--context', 'user', '--yes', '--verbose'], false);
     expect(installedText.exitCode, installedText.stdout).toBe(0);
-    expect(await fs.readFile(scriptMarker, 'utf8')).toBe('executed');
-    await fs.remove(scriptMarker);
     expect(installedText.stdout).toMatch(/Native Tools\n\s+• team\/native-review\n(?:[^\n]+\n)*?\s+after: job · aw.windows-job.v1 · plugin-command · win32 · required/u);
     const initialProducer = await readInstalledCommandProducer((await listManagedCommandPackages(env)).packages[0]!.resourceRoot!);
     const initialSettings = await fs.readFile(settingsPath, 'utf8');
@@ -139,7 +132,6 @@ describe('native declaration confirmation at ordinary write entries', () => {
       expect(await readInstalledCommandProducer((await listManagedCommandPackages(env)).packages[0]!.resourceRoot!)).toEqual(initialProducer);
       expect(await fs.readFile(settingsPath, 'utf8')).toBe(initialSettings);
       expect(await readIntentFixture(intentOptions)).toEqual(initialIntent);
-      expect(await fs.pathExists(scriptMarker)).toBe(false);
     }
 
     await snapshot(preferred);
@@ -160,7 +152,7 @@ describe('native declaration confirmation at ordinary write entries', () => {
     const projection = buildOperationReviewProjection({ intent: { kind: 'pluginWrite', action: 'sync', pluginId: 'team/native-review', platform: 'claude', scope: 'user' },
       evidence: { catalog: { configDigest: 'fixture', compositeDigest: 'fixture' }, operationPlan: reviewed.operationPlan! } });
     expect(projection.changes).toContainEqual(expect.objectContaining({ title: '使用原生工具 · team/native-review', description: expect.stringContaining('preferred · fallback=portable') }));
-    const acceptedReview = { ...native.runtime, preApplyConfirmed: true, expectedPlanFingerprint: reviewed.operationPlan!.planFingerprint };
+    const acceptedReview = { ...native.runtime, reviewedNativePlan: reviewed.operationPlan!, expectedPlanFingerprint: reviewed.operationPlan!.planFingerprint };
     await snapshot(preferred, 'portable-two');
     expect(await sourceSync()).toMatchObject({ exitCode: 0 });
     const stale = await syncWriteCommand(['team/native-review'], writeOptions, acceptedReview);
@@ -170,12 +162,10 @@ describe('native declaration confirmation at ordinary write entries', () => {
 
     const current = await syncWriteCommand(['team/native-review'], writeOptions, { ...native.runtime, previewOperationPlan: true });
     const accepted = await syncWriteCommand(['team/native-review'], writeOptions, {
-      ...native.runtime, preApplyConfirmed: true, expectedPlanFingerprint: current.operationPlan!.planFingerprint,
+      ...native.runtime, reviewedNativePlan: current.operationPlan!, expectedPlanFingerprint: current.operationPlan!.planFingerprint,
     });
     expect(accepted.overallState, JSON.stringify(accepted)).toBe('succeeded');
     const changedProducer = await readInstalledCommandProducer((await listManagedCommandPackages(env)).packages[0]!.resourceRoot!);
-    expect(await fs.readFile(scriptMarker, 'utf8')).toBe('executed');
-    await fs.remove(scriptMarker);
     expect(changedProducer.nativeTools!.definitions).toEqual(initialProducer.nativeTools!.definitions);
     expect(changedProducer.nativeTools!.consumers[0]!.tools[0]).toMatchObject({ policy: 'preferred', fallback: 'portable-two' });
 

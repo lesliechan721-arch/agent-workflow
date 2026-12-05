@@ -153,7 +153,6 @@ export function deriveAwCapabilitiesFromManifest(
   if (permissions.some((entry) => entry.agentOverrides?.claude?.sandbox !== undefined)) {
     capabilities.push('aw.managed-commands.v3', 'aw.claude.sandbox-exclusions.v1')
   }
-  if (manifest.scripts?.preApply) capabilities.push('aw.plugin-pre-apply.v1')
   if (manifest.scripts?.config?.suggestions) capabilities.push('aw.plugin-config-suggestions.v2')
   if (manifest.artifacts) capabilities.push('aw.platform-components.v3', 'aw.platform-render-context.v3')
   if (hasDeclaredFragmentProviders(manifest) || hasDeclaredFragments(manifest) || manifest.scripts?.fragments?.render !== undefined) {

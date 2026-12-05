@@ -89,7 +89,7 @@ describe('plugin capabilities command', () => {
     }));
     expect(result.capabilities.artifacts).toContainEqual(expect.objectContaining({ field: 'rendererContext.agentNaming', required: true }));
     expect(Object.keys(result.capabilities).sort()).toEqual([
-      'manifest', 'build-config', 'extensions', 'mcp', 'config', 'pre-apply',
+      'manifest', 'build-config', 'extensions', 'mcp', 'config', 'scripts',
       'managed-commands', 'native-tools', 'artifacts', 'platform-components', 'platform-capabilities', 'hook-handlers',
     ].sort());
     expect(output.stderr()).toBe('');
@@ -158,14 +158,17 @@ describe('plugin capabilities command', () => {
 
   it('renders a compact human view', async () => {
     const output = capture();
-    expect(await runCli(['dev', 'plugin', 'capabilities', '--surface', 'pre-apply'], {
+    expect(await runCli(['dev', 'plugin', 'capabilities', '--surface', 'scripts'], {
       io: output.io,
     })).toBe(0);
     expect(output.stdout()).toContain('Plugin authoring capabilities');
-    expect(output.stdout()).toContain('pre-apply:');
-    expect(output.stdout()).toContain('scripts.preApply');
-    expect(output.stdout()).toContain('values=1000..1800000');
-    expect(output.stdout()).toContain('requires=A Node entry inside the plugin root.');
+    expect(output.stdout()).toContain('scripts:');
+    expect(output.stdout()).toContain('scripts.helpers.config');
+    expect(output.stdout()).toContain('scripts.node.packageRoot');
+    expect(output.stdout()).toContain('scripts.node.build');
+    expect(output.stdout()).toContain('scripts.tests.node');
+    expect(output.stdout()).toContain('values=node');
+    expect(output.stdout()).not.toContain('scripts.preApply');
     expect(output.stderr()).toBe('');
   });
 });

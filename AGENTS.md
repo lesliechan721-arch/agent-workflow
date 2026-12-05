@@ -30,7 +30,7 @@
 | Catalog 来源、Active、缓存或 Store | `docs/maintainers/architecture/catalog-sources.md` |
 | 外部 Catalog 格式或消费语义 | `docs/reference/catalog.md` |
 | 作者声明、校验或版本语义 | `docs/reference/manifest-and-config.md` |
-| manifest、资源、renderer 或 preApply | `docs/reference/manifest-and-config.md`、`docs/reference/plugin-runtime.md` |
+| manifest、资源或 renderer | `docs/reference/manifest-and-config.md`、`docs/reference/plugin-runtime.md` |
 | 托管命令或命令执行 | `docs/reference/managed-commands.md` |
 | 原生工具或原生制品 | `docs/reference/native-tools.md` |
 | 平台边界、Native/Portable 投影或 Windows helper | `docs/maintainers/architecture/platforms.md` |

@@ -10,10 +10,6 @@ import {
   getPluginAuthoringCapabilitySurface,
   PLUGIN_AUTHORING_CAPABILITY_SURFACES,
 } from '../../src/plugin-authoring-capabilities.js'
-import {
-  PLUGIN_SCRIPT_TIMEOUT_MAX_MS,
-  PLUGIN_SCRIPT_TIMEOUT_MIN_MS,
-} from '../../src/plugin-script-contract.js'
 import { PUBLIC_HOOK_EVENTS } from '../../src/hooks-contract.js'
 
 describe('plugin authoring capability structure registry', () => {
@@ -61,14 +57,16 @@ describe('plugin authoring capability structure registry', () => {
       .toEqual(schema.$defs.commandRuntimeConfig.properties.scope.enum)
   })
 
-  it('publishes preApply timeout and hook values from their Core contracts', () => {
+  it('publishes script entries and hook values from their Core contracts', () => {
     expect(getPluginAuthoringAcceptedValues('extensions', 'extensions.hooks[].event'))
       .toEqual(PUBLIC_HOOK_EVENTS)
-    expect(getPluginAuthoringCapabilitySurface('pre-apply').entries)
+    expect(getPluginAuthoringCapabilitySurface('scripts').entries)
       .toContainEqual(expect.objectContaining({
-        field: 'scripts.preApply.timeoutMs',
-        acceptedValues: `${PLUGIN_SCRIPT_TIMEOUT_MIN_MS}..${PLUGIN_SCRIPT_TIMEOUT_MAX_MS}`,
+        field: 'scripts.node.build.runner',
+        acceptedValues: ['node'],
       }))
+    expect(getPluginAuthoringCapabilitySurface('scripts').entries.map((entry) => entry.field))
+      .not.toContain('scripts.preApply')
   })
 
   it('publishes renderer permissions and component collections without removed targets', () => {

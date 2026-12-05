@@ -25,11 +25,11 @@
 
 普通 remove 完整校验 Active 和联合依赖；插件已下架时，须由健康 Active 证明缺席，进入退役分支。确认下架且同源 AW 归属和原生观测充分时，退役可撤销 Codex、Claude、Copilot 的共享原生登记并删除共享包，其他项目的需求声明保持不动；包已缺席的后续收尾仍须严格 canonical 市场证据。Active 不可验证时保留需求和输出。两个 only 模式分别支持离线取消合法声明中的完整 ID，以及依据现场 ownership 清理输出，不升级为退役。foreign、shared 和未知归属内容保持不动，force 不扩大删除权限。退役遇到阻断时，按回执的 [nextActions](#5-机器可用的下一步与可扩展性) 处理剩余项目。完整领域门禁见[生命周期](../maintainers/architecture/lifecycle.md)。
 
-首次 install 只获取所选来源确实缺少的 Active，以及同来源必要依赖；已有 Active 不隐式升级，损坏 Active 不当作首次安装。`sync --refresh` 先准备来源刷新，须激活新来源时确认 `changeSource`，激活后按新 Active 重做部署准备。单个来源刷新失败时，其它健康来源仍可继续。查询不取源、不运行 renderer/preApply、不创建工作区或配置。`source status --remote` 只允许临时获取并清理材料，不写 store、Active、lastSync。作者缺少工作区时使用 `dev catalog create` 显式建立。
+首次 install 只获取所选来源确实缺少的 Active，以及同来源必要依赖；已有 Active 不隐式升级，损坏 Active 不当作首次安装。`sync --refresh` 先准备来源刷新，须激活新来源时确认 `changeSource`，激活后按新 Active 重做部署准备。单个来源刷新失败时，其它健康来源仍可继续。查询不取源、不运行 renderer、不创建工作区或配置。`source status --remote` 只允许临时获取并清理材料，不写 store、Active、lastSync。作者缺少工作区时使用 `dev catalog create` 显式建立。
 
 `aw plugin status [plugins...] --observe-native` 显式允许对所选的 OpenCode 目标启动一次满足 V2 接口最低条件的私有本地服务，观察插件加载。OpenCode 使用 `--standalone`，缺少加载证据时保留未知。启动可加载插件代码，创建日志、状态和缓存，读取既有认证并按现有配置访问外部服务。进入 OpenCode 原生观察路径时，文本与 JSON 诊断均包含 `nativeObservationSideEffects`。普通 status 和 TUI 保持只读，使用已有证据判断安装状态。精确证据边界见[状态与配置](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
-普通需求、平台策略和配置保存由命令表达写入意图。删除输出、配置重置、共享替换、重要来源变化、作者源码删除、远端发布及安装附带 preApply，以及跨范围恢复或更新共享依赖包，均要求 `--yes`。显式 run/build/test 与准备/导出所必需的构建渲染不重复要求执行确认。缺少确认不先提交需求或配置；必要来源候选可临时准备，确认前不启用。待确认的 install 或 sync 保留原插件、位置、目标与行为选项。回执的 `data.confirmation.required: true` 提示用户审阅影响后显式加 `--yes`。TUI 保留其 Review 确认。
+普通需求、平台策略和配置保存由命令表达写入意图。删除输出、配置重置、共享替换、重要来源变化、作者源码删除、远端发布，以及跨范围恢复或更新共享依赖包，均要求 `--yes`。显式 run/build/test 与准备/导出所必需的构建渲染不重复要求执行确认。缺少确认不先提交需求或配置；必要来源候选可临时准备，确认前不启用。待确认的 install 或 sync 保留原插件、位置、目标与行为选项。回执的 `data.confirmation.required: true` 提示用户审阅影响后显式加 `--yes`。TUI 保留其 Review 确认。
 
 `--yes` 不绕过 ownership、依赖、scope、stale、发布 digest 或宿主审批。执行开始后出现新影响不得扩大原授权；按真实变化报告 blocked 或 partial。cache prune preview 和 publication plan 分别保持 preview/prepared，不表示已经删除或发布。
 
@@ -122,7 +122,7 @@ effects 只描述本次请求拟执行的重要影响，不表示已经发生。
 
 退役的共享影响从冻结的部署动作投影，撤销共享原生登记、删除共享包或市场条目的对应 effects 使用 `impact: 'shared'`，英文 message 说明其他项目可能失去使用能力，而其需求声明继续保留。
 
-重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`runPreApply`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，带 `--apply` 的配置写命令会在保存配置前列出 `removeOwnedOutput` 并要求确认。`config reset --apply` 在同一份确认中列出配置删除和候选刷新影响。准备候选可运行隔离的 renderer，带 `--yes` 的调用在写锁内重新准备和核验。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
+重要影响使用稳定 code，例如 `removeOwnedOutput`、`deletePluginConfig`、`replaceSharedOutput`、`changeSource`、`deletePluginSource`、`publishRemote`。新增 code 与诊断 code 一样可兼容扩展，既有 code 和 impact 的含义不得静默改变。插件生命周期和配置应用从同一份冻结计划推导确认。如果新配置使 renderer 撤回已有的受管输出，带 `--apply` 的配置写命令会在保存配置前列出 `removeOwnedOutput` 并要求确认。`config reset --apply` 在同一份确认中列出配置删除和候选刷新影响。准备候选可运行隔离的 renderer，带 `--yes` 的调用在写锁内重新准备和核验。跨范围恢复或共享依赖包更新的 effect 用 `actionLevel` 说明升级、启用、修复或首次安装的动作，适用时给出 `versionChange` 与已知的 `affectedLocalConsumers`。其他项目未观察。无法取得必要证据时仍遵守相应领域阻断规则，`--yes` 不补造证据。
 
 缺少确认时返回 `status: blocked`、`confirmationRequired`，并给出非空 effects；生命周期 `changes` 各项均为 none。传入 `--yes` 后重新按当前证据计算和校验，不能把上次 JSON 当作执行许可。成功或 partial 的 `changes` 继续报告实际结果，不能从 effects 推断已完成的变化。
 

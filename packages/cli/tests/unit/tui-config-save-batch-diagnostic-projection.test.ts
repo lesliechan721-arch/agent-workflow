@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { projectExecutionDiagnostics } from '../../src/tui/diagnostic-projection.js';
 
 describe('TUI config save batch diagnostic projection', () => {
-  it('keeps each layer commit, apply failure, target effect, and preApply fact', () => {
+  it('keeps each layer commit, apply failure, and target effect fact', () => {
     const projected = projectExecutionDiagnostics({
       status: 'partial',
       groups: [{
@@ -26,12 +26,12 @@ describe('TUI config save batch diagnostic projection', () => {
           operationRebuildResults: [{
             status: 'failed',
             target: { pluginId: 'team/demo', platform: 'codex', scope: 'user' },
-            actions: [{ name: 'preApply', status: 'failed' }],
+            actions: [{ name: 'native.write', status: 'failed' }],
             error: {
-              phase: 'preApply', message: 'private preApply output',
+              phase: 'native.write', message: 'private native output',
               operationDiagnostic: {
-                code: 'preApplyExited', stage: 'preApply',
-                safeMessage: 'The preApply process exited unsuccessfully.', exitCode: 7,
+                code: 'nativeCliFailed', stage: 'native.write',
+                safeMessage: 'The platform CLI exited unsuccessfully.', exitCode: 7,
               },
             },
           }],
@@ -41,22 +41,22 @@ describe('TUI config save batch diagnostic projection', () => {
 
     expect(projected.effects).toEqual({
       configCommit: 'partial', awWrite: 'partial',
-      preApplyExternalEffect: 'possible', finalVerification: 'partial',
+      finalVerification: 'partial',
     });
     expect(projected.diagnostics.map(({ code, stage }) => ({ code, stage }))).toEqual([
       { code: 'targetApplyFailed', stage: 'apply' },
       { code: 'nativeCliTimedOut', stage: 'apply' },
-      { code: 'preApplyExited', stage: 'preApply' },
+      { code: 'nativeCliFailed', stage: 'native.write' },
       { code: 'configWriteFailed', stage: 'configWrite' },
     ]);
     expect(new Set(projected.diagnostics.map((diagnostic) => diagnostic.id)).size)
       .toBe(projected.diagnostics.length);
     expect(projected.targetEffects.get('team/demo\0codex\0user')).toMatchObject({
-      awWrite: 'notStarted', preApplyExternalEffect: 'possible',
+      awWrite: 'failed',
     });
     expect(JSON.stringify(projected)).not.toContain('private apply error');
     expect(JSON.stringify(projected)).not.toContain('private target error');
-    expect(JSON.stringify(projected)).not.toContain('private preApply output');
+    expect(JSON.stringify(projected)).not.toContain('private native output');
   });
 
   it('reports completed commits when every layer was saved', () => {

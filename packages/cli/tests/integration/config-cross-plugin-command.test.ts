@@ -27,14 +27,13 @@ function isClaudeInvocation(invocation: NativeCliInvocation): boolean {
     || invocation.args.some((arg) => arg.includes('@anthropic-ai') && arg.includes('claude-code'));
 }
 
-async function createNativeReferenceFixture(preApply = false, renderTrace?: string) {
+async function createNativeReferenceFixture(renderTrace?: string) {
   const isolation = getCurrentSourceTestIsolation();
   const cwd = isolation.layout.fixtureCwd;
   execFileSync('git', ['init', '-q'], { cwd });
   const env = isolation.env;
   const sourceRoot = path.join(cwd, 'cross-config-source');
-  const trace = path.join(cwd, 'pre-apply.jsonl');
-  const providerRefreshKeys = preApply ? [] : ['registry', 'label'];
+  const providerRefreshKeys = ['registry', 'label'];
   for (const name of ['provider', 'consumer']) {
     const pluginRoot = path.join(sourceRoot, 'plugins', name);
     await fs.outputFile(path.join(pluginRoot, 'render.mjs'), [
@@ -42,11 +41,7 @@ async function createNativeReferenceFixture(preApply = false, renderTrace?: stri
       `const name=${JSON.stringify(name)};`,
       ...(renderTrace ? [`fs.appendFileSync(${JSON.stringify(renderTrace)}, name+'\\n');`] : []),
       "const files={'SKILL.md':`---\\nname: ${name}\\ndescription: Config reference integration fixture.\\n---\\n# Reference fixture\\n`,'README.md':'# Reference fixture\\n','agents/openai.yaml':'policy:\\n  allow_implicit_invocation: true\\n'};",
-      `console.log(JSON.stringify({version:3,components:c.allowedOutputKinds.includes('skill')?[{id:name,kind:'skill',name,content:{files:Object.fromEntries(Object.entries(files).map(([p,text])=>[p,{text}]))},${name === 'consumer' || !preApply ? `runtimeConfig:{keys:${JSON.stringify(name === 'provider' ? ['registry', 'label'] : ['selected'])}}` : ''}}]:[],omitted:[],unmet:[]}));`,
-    ].join('\n'));
-    if (preApply && name === 'consumer') await fs.outputFile(path.join(pluginRoot, 'pre-apply.mjs'), [
-      "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync(0,'utf8'));",
-      `fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({plugin:c.plugin.name,scope:c.target.scope,values:c.config.values})+'\\n');`,
+      `console.log(JSON.stringify({version:3,components:c.allowedOutputKinds.includes('skill')?[{id:name,kind:'skill',name,content:{files:Object.fromEntries(Object.entries(files).map(([p,text])=>[p,{text}]))},runtimeConfig:{keys:${JSON.stringify(name === 'provider' ? ['registry', 'label'] : ['selected'])}}}]:[],omitted:[],unmet:[]}));`,
     ].join('\n'));
   }
   await createDependencyCatalogSnapshotFixture(sourceRoot, [
@@ -63,13 +58,9 @@ async function createNativeReferenceFixture(preApply = false, renderTrace?: stri
       manifest.platforms = ['codex'];
       manifest.config = { schemaVersion: 5, fields: { selected: { type: 'string', default: 'native', valueRef: {
         plugin: 'provider', field: 'registry', key: 'key', include: ['native'],
-      } }, ...(preApply ? {
-        hookSelection: { type: 'string', default: 'native', valueRef: { plugin: 'provider', field: 'registry', key: 'key', include: ['native'] } },
-        extra: { type: 'number', default: 1 },
-      } : {}) } };
+      } } } };
       manifest.extensions = undefined;
-      manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } },
-        ...(preApply ? { preApply: { path: './pre-apply.mjs' } } : {}) };
+      manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
       manifest.artifacts = { configKeys: ['selected'], scopes: ['user', 'project'] };
     } },
   ]);
@@ -94,7 +85,7 @@ async function createNativeReferenceFixture(preApply = false, renderTrace?: stri
     logicalIdentity: source.logicalIdentity, pluginName, scope: 'user' as const, ...(platform ? { platform } : {}), cwd, env });
   const binding = path.join([...codex.marketplaces.values()][0]!, 'plugins/consumer/skills/consumer/.aw-runtime-config.json');
   const providerBinding = path.join([...codex.marketplaces.values()][0]!, 'plugins/provider/skills/provider/.aw-runtime-config.json');
-  return { cwd, env, trace, runner, run, store, binding, providerBinding };
+  return { cwd, env, runner, run, store, binding, providerBinding };
 }
 
 describe('cross-plugin public config apply', () => {
@@ -165,18 +156,16 @@ describe('cross-plugin public config apply', () => {
     expect(await fs.pathExists(path.join(env.AW_HOME!, 'intent.json'))).toBe(false);
   }, 30_000);
 
-  // Test Value Gate: real intent discovery, source binding, script authorization and dependency plans
-  // must preserve committed config after one platform fails and allow a later consumer sync to recover.
+  // Test Value Gate: real intent discovery, source binding and dependency plans must preserve
+  // committed config after one platform fails, overlap a native write with another group's
+  // inventory read safely, and allow a later consumer sync to recover.
   // Windows gets a finite completion window for this sequential multi-command flow.
-  // The script-bearing case tests the hook rendezvous. The hook-free case
-  // deliberately overlaps a native write and another group's inventory read.
-  for (const hooks of [true, false]) it(`discovers visible consumers, keeps independent targets running, and recovers through consumer sync (hooks=${hooks})`, async (test) => {
+  it('discovers visible consumers, keeps independent targets running, and recovers through consumer sync', async (test) => {
     const timing = createCommandTestTiming(test);
     const isolation = getCurrentSourceTestIsolation();
     const cwd = isolation.layout.fixtureCwd;
     const env = isolation.env;
     const sourceRoot = path.join(cwd, 'cross-config-source');
-    const trace = path.join(cwd, 'pre-apply.jsonl');
     let failProvider = false;
     // Release the Codex child while Claude is in the middle of publishing its registration.
     const claudeWriting = Promise.withResolvers<void>();
@@ -185,7 +174,7 @@ describe('cross-plugin public config apply', () => {
     const scoped = await import('../../src/lifecycle/scoped-delivery.js');
     const execute = scoped.executeCheckedScopedInstall;
     const scopedSpy = vi.spyOn(scoped, 'executeCheckedScopedInstall').mockImplementation(async (plan, execution) => {
-      if (hooks || !failProvider || execution.runtime.batchInstallPlatform !== 'codex') return execute(plan, execution);
+      if (!failProvider || execution.runtime.batchInstallPlatform !== 'codex') return execute(plan, execution);
       await claudeWriting.promise;
       const admission = execution.runtime.installAdmission!;
       return execute(plan, { ...execution, runtime: { ...execution.runtime,
@@ -217,10 +206,6 @@ describe('cross-plugin public config apply', () => {
           "if (c.platform === 'claude') files['README.md'] += JSON.stringify(c.config.values.registry);",
           "console.log(JSON.stringify({version:3,components:c.allowedOutputKinds.includes('skill')?[{id:name,kind:'skill',name,...binding,content:{files:Object.fromEntries(Object.entries(files).map(([p,text])=>[p,{text}]))}}]:[],omitted:[],unmet:[]}));",
         ].join('\n'));
-        if (name === 'provider') await fs.outputFile(path.join(pluginRoot, 'pre-apply.mjs'), [
-          "import fs from 'node:fs'; const c=JSON.parse(fs.readFileSync(0,'utf8'));",
-          `fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({plugin:c.plugin.name,platform:c.target.platform})+'\\n');`,
-        ].join('\n'));
       }
       await createDependencyCatalogSnapshotFixture(sourceRoot, [
         { name: 'provider', requiredCapabilities: ['aw.installed-runtime-config.v2'], configureManifest(manifest) {
@@ -228,7 +213,7 @@ describe('cross-plugin public config apply', () => {
           manifest.config = { schemaVersion: 5, fields: { registry: { type: 'array', default: [], validation: { uniqueBy: 'key' }, items: {
             type: 'object', properties: { key: { type: 'string', required: true } }, additionalProperties: false,
           } } } };
-          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } }, ...(hooks ? { preApply: { path: './pre-apply.mjs' } } : {}) };
+          manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
           manifest.artifacts = { configKeys: ['registry'], scopes: ['user', 'project'] };
           } },
         { name: 'consumer', dependencies: ['provider'], requiredCapabilities: ['aw.installed-runtime-config.v2'], configureManifest(manifest) {
@@ -248,7 +233,7 @@ describe('cross-plugin public config apply', () => {
       return { native, codex };
     });
     const runner = vi.fn(async (invocation: NativeCliInvocation) => {
-      if (!hooks && failProvider && isClaudeInvocation(invocation) && invocation.args.includes('update')) {
+      if (failProvider && isClaudeInvocation(invocation) && invocation.args.includes('update')) {
         const before = await fs.readFile(native.installedPath);
         await fs.writeFile(native.installedPath, '{');
         claudeWriting.resolve();
@@ -299,7 +284,6 @@ describe('cross-plugin public config apply', () => {
     expect(await fs.readFile(consumerBinding)).toEqual(before);
     const providerBinding = path.join([...codex.marketplaces.values()][0]!, 'plugins/provider/skills/provider/.aw-runtime-config.json');
     expect((await fs.readJson(providerBinding)).effectiveValues.registry).toEqual([]);
-    await fs.writeFile(trace, '');
     failProvider = true;
     const applyCalls = runner.mock.calls.length;
     const saved = await run(['plugin', 'config', 'set', 'team/provider', 'registry', '--context', 'user', '--value-json', '[{"key":"remote"}]', '--apply', '--yes']);
@@ -335,7 +319,6 @@ describe('cross-plugin public config apply', () => {
     }));
     expect((await fs.readJson(resolvePluginConfigStorePath({ sourceId: 'team', pluginName: 'provider', scope: 'user', cwd, env }))).common.registry).toEqual([{ key: 'remote' }]);
     expect(await fs.readFile(consumerBinding)).toEqual(before);
-    expect((await fs.readFile(trace, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line).platform).sort()).toEqual(hooks ? ['claude', 'codex'] : []);
     failProvider = false;
     const recovered = await run(['plugin', 'sync', 'team/consumer', '--target', 'codex', '--context', 'user', '--yes']);
     expect(recovered, JSON.stringify(recovered)).toMatchObject({
@@ -417,7 +400,7 @@ describe('cross-plugin public config apply', () => {
   // keep both its published bytes and its renderer untouched when only the provider drifted.
   it('compares saved config with published outputs before rendering standalone apply', async () => {
     const renderTrace = path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, 'standalone-config-renders.log');
-    const { run, binding, providerBinding } = await createNativeReferenceFixture(false, renderTrace);
+    const { run, binding, providerBinding } = await createNativeReferenceFixture(renderTrace);
     const before = await fs.readFile(binding);
     const saved = await run(['plugin', 'config', 'set', 'team/provider', 'label', '--context', 'project',
       '--platform', 'codex', '--value-json', '"saved-provider"']);
@@ -516,80 +499,4 @@ describe('cross-plugin public config apply', () => {
       expect.objectContaining({ pluginName: 'consumer', dynamicComponents: true, renderScope: 'user' }),
     ]));
   }, 30_000);
-  // Test Value Gate: saved config does not authorize hooks, and a native project hook must bind its platform profile.
-  it('authorizes foreign hook-only changes and rejects stale project preApply inputs without changing shared user content', async () => {
-    const { cwd, env, trace, runner, run, store, binding } = await createNativeReferenceFixture(true);
-    await writePluginConfigStore({ ...store('provider'), values: { registry: [] } });
-    await writePluginConfigStore({ ...store('consumer', 'codex'), values: { hookSelection: 'remote', extra: 1 } });
-    const providerFile = resolvePluginConfigStorePath(store('provider'));
-    const configBefore = await fs.readFile(providerFile);
-    const artifactBefore = await fs.readFile(binding);
-    await fs.outputFile(trace, '');
-    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, nativeCliRunner: runner, interactive: false }));
-    await dependencies.loadStatus(new AbortController().signal);
-    const configIntent: OperationIntent = { kind: 'configSave', pluginId: 'team/provider', scope: 'user', context: 'project', apply: true,
-      updates: { registry: [{ key: 'remote' }] } };
-    const review = await dependencies.prepareReviewEvidence!(configIntent, new AbortController().signal, () => undefined);
-    expect(review.config?.affectedTargets).toContainEqual(expect.objectContaining({ pluginName: 'consumer', platform: 'codex', scope: 'project' }));
-    expect(review.config?.sharedNativeRenderUnits ?? []).toEqual([]);
-    expect(review.config?.preApplyAuthorization).toContainEqual(expect.objectContaining({ pluginId: 'team/consumer', scope: 'project' }));
-    const rejected = await run(['plugin', 'config', 'set', 'team/provider', 'registry', '--context', 'project', '--value-json', '[{"key":"remote"}]', '--apply']);
-    expect(rejected, JSON.stringify(rejected)).toMatchObject({
-      exitCode: 3, payload: {
-        command: 'plugin.config.set', status: 'blocked',
-        data: {
-          confirmation: {
-            required: true, provided: false, effects: expect.arrayContaining([
-              expect.objectContaining({
-                code: 'runPreApply', impact: 'unknown',
-                subject: expect.objectContaining({ pluginId: 'team/consumer', target: 'codex', scope: 'project' })
-              }),
-            ])
-          }
-        },
-        diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'confirmationRequired' })]),
-      }
-    });
-    expect(await fs.readFile(providerFile)).toEqual(configBefore);
-    expect(await fs.readFile(binding)).toEqual(artifactBefore);
-    expect(await fs.readFile(trace, 'utf8')).toBe('');
-    expect(await run(['plugin', 'config', 'set', 'team/provider', 'registry', '--context', 'project', '--value-json', '[{"key":"remote"}]']))
-      .toMatchObject({ exitCode: 0, payload: { data: { configWrite: 'succeeded', apply: { reason: 'notRequested' } } } });
-    const retryIntent: OperationIntent = { ...configIntent, updates: undefined, retryApply: true };
-    const authorized = await dependencies.prepareReviewEvidence!(retryIntent, new AbortController().signal, () => undefined);
-    expect(authorized.config?.preApplyAuthorization, JSON.stringify({
-      affectedTargets: authorized.config?.affectedTargets,
-      sharedNativeRenderUnits: authorized.config?.sharedNativeRenderUnits,
-    })).toContainEqual(expect.objectContaining({ pluginId: 'team/consumer', scope: 'project' }));
-    await expect(dependencies.executeIntent(retryIntent, authorized, new AbortController().signal))
-      .resolves.toMatchObject({ apply: { state: 'succeeded' } });
-    expect((await fs.readFile(trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)))
-      .toContainEqual(expect.objectContaining({ plugin: 'consumer', scope: 'project', values: expect.objectContaining({ hookSelection: 'remote', extra: 1 }) }));
-    expect(await fs.readFile(binding)).toEqual(artifactBefore);
-
-    await dependencies.loadStatus(new AbortController().signal);
-    const prepareSync = () => dependencies.prepareScopedTask!({ kind: 'recovery', command: 'sync',
-      selectors: ['team/consumer'], targets: ['codex'], scope: 'project' }, new AbortController().signal);
-    const syncReview = await prepareSync();
-    if (syncReview.kind !== 'recovery') throw new Error('Expected a recovery Review');
-    try {
-      await writePluginConfigStore({ ...store('consumer', 'codex'), values: { hookSelection: 'remote', extra: 2 } });
-      await fs.outputFile(trace, '');
-      await expect(dependencies.executeScopedTask!(syncReview)).resolves.toMatchObject({
-        kind: 'recovery', receipt: { ok: false, blockers: [expect.objectContaining({ code: 'operationReviewStale' })] },
-      });
-      expect(await fs.readFile(trace, 'utf8')).toBe('');
-      expect(await fs.readFile(binding)).toEqual(artifactBefore);
-    } finally { await syncReview.plan.context.dispose(); }
-    const freshReview = await prepareSync();
-    if (freshReview.kind !== 'recovery') throw new Error('Expected a recovery Review');
-    try {
-      await expect(dependencies.executeScopedTask!(freshReview))
-        .resolves.toMatchObject({ kind: 'recovery', receipt: { ok: true } });
-    } finally { await freshReview.plan.context.dispose(); }
-    expect((await fs.readFile(trace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)))
-      .toContainEqual(expect.objectContaining({ plugin: 'consumer', scope: 'project', values: expect.objectContaining({ hookSelection: 'remote', extra: 2 }) }));
-    expect((await fs.readJson(binding)).effectiveValues).toEqual({ selected: 'native' });
-  }, 30_000);
-
 });

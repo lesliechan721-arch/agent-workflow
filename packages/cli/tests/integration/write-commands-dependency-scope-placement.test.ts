@@ -127,33 +127,14 @@ describe('five namespaced write commands', () => {
       if (process.platform === 'win32') console.info('AW_DEPENDENCY_PLACEMENT_TIMING', { phase, elapsedMs: Date.now() - startedAt });
     };
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'user-dependency-keep-source');
-    const configurePreApply = (manifest: PluginMeta['manifest']) => {
+    const configureCodex = (manifest: PluginMeta['manifest']) => {
       manifest.platforms = ['codex'];
-      manifest.scripts = {
-        preApply: { path: './scripts/preApply.mjs' },
-      };
     };
     const plugins = [
-      { name: 'leaf', configureManifest: configurePreApply },
-      { name: 'middle', dependencies: ['leaf'], configureManifest: configurePreApply },
-      { name: 'root', dependencies: ['middle'], configureManifest: (manifest: PluginMeta['manifest']) => {
-        configurePreApply(manifest);
-      } },
+      { name: 'leaf', configureManifest: configureCodex },
+      { name: 'middle', dependencies: ['leaf'], configureManifest: configureCodex },
+      { name: 'root', dependencies: ['middle'], configureManifest: configureCodex },
     ];
-    await createDependencyCatalogSnapshotFixture(sourceRoot, plugins);
-    const counterRoot = path.join(isolation.layout.fixtureCwd, 'user-provider-pre-apply-counts');
-    await fs.ensureDir(counterRoot);
-    const preApplyScript = [
-      'import { readFile, writeFile } from "node:fs/promises";',
-      'const context = JSON.parse(await new Promise((resolve) => { let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => resolve(data)); }));',
-      `const counterRoot = ${JSON.stringify(counterRoot)};`,
-      'const counter = `${counterRoot}/pre-apply-count-${context.plugin.name}-${context.target.scope}.txt`;',
-      'const previous = Number(await readFile(counter, "utf8").catch(() => "0"));',
-      'await writeFile(counter, String(previous + 1));',
-    ].join('\n');
-    await fs.outputFile(path.join(sourceRoot, 'plugins', 'leaf', 'scripts', 'preApply.mjs'), preApplyScript);
-    await fs.outputFile(path.join(sourceRoot, 'plugins', 'middle', 'scripts', 'preApply.mjs'), preApplyScript);
-    await fs.outputFile(path.join(sourceRoot, 'plugins', 'root', 'scripts', 'preApply.mjs'), preApplyScript);
     await createDependencyCatalogSnapshotFixture(sourceRoot, plugins);
     const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
     await replaceCatalogSourcesConfig({
@@ -243,24 +224,15 @@ describe('five namespaced write commands', () => {
     }, runtime);
     checkpoint('repeated-install-completed');
     expect(repeated.ok, JSON.stringify(repeated)).toBe(true);
-    await expect(fs.readFile(path.join(counterRoot, 'pre-apply-count-leaf-user.txt'), 'utf8'))
-      .resolves.toBe('1');
-    await expect(fs.readFile(path.join(counterRoot, 'pre-apply-count-middle-project.txt'), 'utf8'))
-      .resolves.toBe('2');
-    await expect(fs.readFile(path.join(counterRoot, 'pre-apply-count-root-project.txt'), 'utf8'))
-      .resolves.toBe('2');
 
     // A healthy shared User package must remain unchanged when only Project activation is needed.
     await expect(snapshotRegularTree(userLayout.packageRoot)).resolves.toEqual(packageBefore);
     await expect(observeIntent(userIntentLocation)).resolves.toEqual(userIntentBefore);
-    await expect(fs.pathExists(path.join(counterRoot, 'pre-apply-count-leaf-project.txt'))).resolves.toBe(false);
     expect(defaultNativeRuntime.nativeCliRunner.mock.calls.slice(nativeCallsBefore).filter(([invocation]) => {
       const index = invocation.args.indexOf('plugin');
       return index >= 0 && ['add', 'remove', 'enable', 'disable'].includes(invocation.args[index + 1] ?? '')
         && invocation.args[index + 2] === leafId;
     })).toEqual([]);
-    // This fixture includes five preApply processes, repeated status reads and TUI loading.
-    // Windows reached the former 15s test limit; product operation deadlines stay unchanged.
   }, process.platform === 'win32' ? 30_000 : 15_000);
 
   it('keeps an absent project placement out of extension repair for a healthy user install', async () => {

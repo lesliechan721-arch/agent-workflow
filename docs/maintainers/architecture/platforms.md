@@ -47,7 +47,7 @@ Antigravity CLI `1.3.4` 在 Linux、macOS、Windows 的 x64/arm64 六环境取�
 
 Codex 发现复用安全 PATH/npm launcher 与 App 边界；App 内置入口须在合法 bundle/package 内，版本同样通过。macOS 检查 ~/Applications 与 /Applications；Windows 每次发现先在当前用户注册的 Main 包中查找 `OpenAI.Codex`，存在候选时核对开始菜单的精确 `<PackageFamilyName>!App`、架构和路径链，再做有界搜索。包查询失败时仍查开始菜单，有对应家族则报告发现不完整。单候选失败保留安全诊断，继续独立候选。多个产品面在同一 target 下分别保留，不以最高版本结果覆盖另一个面。
 
-Codex 平台发现与 scoped plugin list 探测遵循上述统一只读重试策略表：首个候选 `--version` 与 scoped list 在未设置 `AW_NATIVE_CLI_TIMEOUT_MS`、未取消且已确认清理的超时后最多单次 5 秒重试；重新取得的结果仍须通过身份与最低版本核验，持续失败的产品面保持未知。Cursor 的内置 `cursor-workspace-open` `write-supplement` 在满足单计划、无 `runPreApply` 与已知 `before` 等全部前置安全条件时可进入 `canVerifyAtExecution()` 校验路径（不放行其他任意 supplement）。
+Codex 平台发现与 scoped plugin list 探测遵循上述统一只读重试策略表：首个候选 `--version` 与 scoped list 在未设置 `AW_NATIVE_CLI_TIMEOUT_MS`、未取消且已确认清理的超时后最多单次 5 秒重试；重新取得的结果仍须通过身份与最低版本核验，持续失败的产品面保持未知。Cursor 的内置 `cursor-workspace-open` `write-supplement` 在满足单计划与已知 `before` 等全部前置安全条件时可进入 `canVerifyAtExecution()` 校验路径（不放行其他任意 supplement）。
 
 手动 Skill 与普通 Skill 使用同一交付路径。AW 交付完整正文和资源，并写入宿主定义的调用字段。安装按统一平台能力及现场观测产生[CLI 诊断](../../reference/cli.md#4-业务-payload-的边界)，不因缺少实测记录单独提示。以下表格保存实际取证范围，不是能力配置。[固定版本取证](../../../scripts/qualification/evidence/native-manual-skill-invocation-2026-11-20.json)
 
@@ -220,7 +220,7 @@ OpenCode、Antigravity CLI Global 与 Grok Build 使用 `<AW_HOME>/platforms/<pl
 
 AgentPluginAdapter 提供 discover、resolve、inspect、capabilities、project 和 lifecycle.prepare/execute。discover/resolve/inspect 不修改部署或信任；显式 status 原生观察可启动客户端并产生其运行状态。capabilities 与 prepare 是纯函数；capabilities 只使用已解析的 binding、render unit 与确定性 profile，不需要 inspect 结果。project 只写私有 staging。公共管线拥有 renderer、命令闭包、冻结、Review、写锁、owner/共享检查和结果汇总。execute 使用同一冻结字节、route、位置与动作，不重新渲染、换路由或运行未审核的卸载重装。
 
-Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，平台观察在读取前绑定同一产品；重建入口不再提前调用没有有效计划消费者的旧 manager 发现。adapter 发现、版本探测、锁内重新准备、执行前及 preApply 后指纹校验仍重新读取现场，客户端入口、版本或 App 集合变化使旧 Review 失效。入口发现在普通观察、构建基线、收口和执行窗口之间独立取证。作者 renderer 或 preApply 退出后使所有平台的发现和原生清单失效。锁内执行窗的已知输出写入只失效原生清单，不重复探测未变的入口。普通 status 可在一次只读操作中复用同一入口发现，必要的 scope 清单仍独立查询；下一命令和写入复核重新读取。
+Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，平台观察在读取前绑定同一产品；重建入口不再提前调用没有有效计划消费者的旧 manager 发现。adapter 发现、版本探测、锁内重新准备及执行前指纹校验仍重新读取现场，客户端入口、版本或 App 集合变化使旧 Review 失效。入口发现在普通观察、构建基线、收口和执行窗口之间独立取证。作者 renderer 退出后使所有平台的发现和原生清单失效。锁内执行窗的已知输出写入只失效原生清单，不重复探测未变的入口。普通 status 可在一次只读操作中复用同一入口发现，必要的 scope 清单仍独立查询；下一命令和写入复核重新读取。
 
 效果分类为 publish-package、register、refresh、activate、deactivate、unregister、write-supplement、remove-owned，用于 Review/回执关联，不是通用 shell 动作语言。每个回执效果对应审核 ID；未执行项显式 skipped。原生命令超时或异常后先有限只读观测，未知写入保留 unknown/possible，不盲目重试。安装成功但激活失败、卸载成功但补足清理失败分别保留事实。
 
@@ -228,7 +228,7 @@ Codex 的平台安装从 adapter 的冻结 product binding 构造管理入口，
 
 包、注册、owner、各产品面的 activation 和 load 和组件 presence 分开。load=observed 只表示取得宿主加载证据，不证明模型行为。status 不为补证调用模型。没有客户端时仍允许证据充分的 AW 独占补足清理，原生卸载受阻则保留来源与精确恢复入口，不猜注册已消失。
 
-所有原生来源先准备完整新包、校验并冻结，再按路由执行。单平台或物理分组失败不回滚其他成功；共享配置只修改自身 entry，foreign/shared/unknown 继续保护。preApply 每逻辑 target 每命令最多一次，授权后与 preflight 通过后运行，失败不清旧输出。
+所有原生来源先准备完整新包、校验并冻结，再按路由执行。单平台或物理分组失败不回滚其他成功；共享配置只修改自身 entry，foreign/shared/unknown 继续保护。
 
 macOS 和 Linux 上，每条原生命令启动时成为独立进程组的组长，组内后代随该组一并收尾。主进程正常退出且返回 0、对原组的首次 TERM 得到 `ESRCH`、成功回调交齐 stdout 和 stderr 时，可以提前结束原有的 100 毫秒宽限。通常随后发送 KILL，以信号 0 复核进程组，再完成适用的后代检查。
 
@@ -293,7 +293,7 @@ Linux 容器中，已退出的进程可能仍等 PID 1 回收。若 TERM 和 KIL
 - **后代收敛与 Job 审计**：
   - 当父进程退出、超时中断、主动取消或 root 正常退出后，Windows 内核自动清理并终止 Job 内所有后代进程。
   - 停止后必须通过 Job accounting 确认 Job 内进程计数已归零。
-  - 取消插件 renderer 或 preApply 时，Windows 可能先报告辅助进程已经退出，随后 Node 才收到 `close`。AW 设置 4.5 秒的关闭计时器。若先收到正常清理或本次强制终止的关闭通知，AW 确认中断。若计时器先触发、停止出错，或关闭时得到含义不明的 `250`、`251`，AW 报告清理未确认。
+  - 取消插件 renderer 时，Windows 可能先报告辅助进程已经退出，随后 Node 才收到 `close`。AW 设置 4.5 秒的关闭计时器。若先收到正常清理或本次强制终止的关闭通知，AW 确认中断。若计时器先触发、停止出错，或关闭时得到含义不明的 `250`、`251`，AW 报告清理未确认。
 - **环境与模块路径继承**：插件后端完整继承原环境、工作目录和 stdio，包括 PowerShell 模块路径（`PSModulePath`）的有值和缺失状态。
 - **Native CLI 工作目录**：普通 Windows 短路径保留调用方写法，避免改变客户端项目信任键。解析后达到 260 个 UTF-16 code unit 的路径保留既有 namespace 转换；调用方显式的 namespace 不被删除。这不证明所有客户端的长项目或 UNC 信任语义已通过资格。
 

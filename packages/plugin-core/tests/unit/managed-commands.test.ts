@@ -125,7 +125,7 @@ describe('shared plugin command author contract', () => {
     };
     expect(normalizeCommandRoutesArtifact(response).routes.fallback?.contracts).toEqual([adapterContract]);
     const allowedScripts = {
-      ...scripts, preApply: { path: './pre.mjs' },
+      ...scripts,
       config: { suggestions: { runner: 'node', path: './suggest.mjs' } },
       node: { build: { runner: 'node', path: './build.mjs' } },
       tests: { node: ['./test.mjs'] }, helpers: { config: './config.mjs' },

@@ -1,12 +1,10 @@
 import path from 'node:path';
 import os from 'node:os';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
-import { defaultPluginProcessRunner } from '../../src/utils/plugin-scripts.js';
-import { attachSafeOperationError } from '../../src/utils/safe-operation-diagnostic.js';
 import { runCli } from '../../src/index.js';
 import { createCapturedCliIo, runCliEntry } from '../helpers/cli-entry.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
-import { getNativeTestLayout, installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
+import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import fs from 'fs-extra';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
@@ -74,7 +72,7 @@ async function runPublicLifecycle(...args: Parameters<typeof executePublicLifecy
   });
 }
 
-async function fixture(options: { active?: boolean; script?: boolean | 'fail-pi'; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; scriptBody?: string; manualSkill?: boolean }={}) {
+async function fixture(options: { active?: boolean; confirmCommand?: boolean; targets?: string[]; sourceId?: string; name?: string; platforms?: Array<'generic' | 'pi' | 'claude'>; manualSkill?: boolean }={}) {
   const isolation=getCurrentSourceTestIsolation();
   const sourceId = options.sourceId ?? 'team';
   const name = options.name ?? 'demo';
@@ -88,19 +86,28 @@ async function fixture(options: { active?: boolean; script?: boolean | 'fail-pi'
     await fs.outputFile(path.join(root, folder, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Test ${name}\n${policy}---\nUse ${name}.\n`);
     await fs.outputFile(path.join(root, folder, name, 'README.md'), 'Use demo.\n');
   }
-  if(options.script) await fs.outputFile(path.join(root, 'pre-apply.mjs'), "import fs from 'node:fs'; const input = JSON.parse(fs.readFileSync(0, 'utf8'));\n"
-    + (options.scriptBody ?? '') + (options.script === 'fail-pi' ? "if (input.target.platform === 'pi') process.exit(7);\n" : ''));
-  await createDependencyCatalogSnapshotFixture(source, [{
-    name, configureManifest: (manifest) => {
-      manifest.platforms=platforms; manifest.skills='./skills'; delete manifest.extensions;
-      if(options.script) manifest.scripts={ preApply: { path: './pre-apply.mjs' } };
-    }
-  }]);
+  if (options.confirmCommand) {
+    await fs.outputFile(path.join(source, 'plugins', 'helper', 'commands', 'run.mjs'), 'console.log("ready");\n');
+  }
+  await createDependencyCatalogSnapshotFixture(source, [
+    {
+      name, configureManifest: (manifest) => {
+        manifest.platforms=platforms; manifest.skills='./skills'; delete manifest.extensions;
+        if (options.confirmCommand) manifest.dependencies = ['helper'];
+      },
+    },
+    ...(options.confirmCommand ? [commandDefinition('helper')] : []),
+  ]);
   const plugin=await readPluginManifest(root, { mode: 'bundle' });
   for(const target of platforms) await fs.outputJson(path.join(root, target, 'skills', name, 'aw-plugin-requirements.json'),
     createAwPluginRequirementsReceipt({ name, version: '1.0.0' }, plugin.manifest.requires?.aw.capabilities??[]));
   const catalog=path.join(source, 'catalog-manifest.json');
-  await fs.writeJson(catalog, { ...await fs.readJson(catalog), entries: [await createCatalogManifestV7Entry(plugin, root)] });
+  const entries = [await createCatalogManifestV7Entry(plugin, root)];
+  if (options.confirmCommand) {
+    const helperRoot = path.join(source, 'plugins', 'helper');
+    entries.push(await createCatalogManifestV7Entry(await readPluginManifest(helperRoot, { mode: 'bundle' }), helperRoot));
+  }
+  await fs.writeJson(catalog, { ...await fs.readJson(catalog), entries });
   const current=await readCatalogSourcesConfigSnapshot(isolation.env);
   await replaceCatalogSourcesConfig({ config: { schemaVersion: 2, sources: [{ id: sourceId, type: 'path', primary: true, path: source }] }, expectedDigest: current.digest, env: isolation.env });
   if(options.active!==false) await syncCatalogSourceGeneration({ sourceId, cliVersion: '1.0.0', env: isolation.env });
@@ -197,9 +204,14 @@ describe('public plugin lifecycle', () => {
   });
 
   it('retains a delivered Skill warning when an independent platform fails', async () => {
-    const { location, output } = await fixture({ targets: ['generic', 'pi'], manualSkill: true, script: 'fail-pi' });
+    const { location, output } = await fixture({ targets: ['generic', 'pi'], manualSkill: true });
     const installed = await runCliEntry(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes', '--json'],
-      { ...location, nativeCliRunner: piRunner });
+      { ...location, nativeCliRunner: async (invocation) => {
+        if (invocation.args[0] === 'install') {
+          throw new NativeCliError({ invocation, exitCode: 7, stdout: '', stderr: 'pi install failed', reason: 'exit' });
+        }
+        return piRunner(invocation);
+      } });
     expect(installed.exitCode, installed.stdout + installed.stderr).toBe(4);
     const receipt = installed.parseJsonStdout<CommandResult<LifecycleData>>();
     expect(receipt).toMatchObject({ status: 'partial', data: { remainingTargets: [{ pluginId: 'team/demo', target: 'pi', scope: 'project' }] },
@@ -255,104 +267,36 @@ describe('public plugin lifecycle', () => {
     } finally { clearTimeout(timer); gate.resolve(); parallelism.mockRestore(); }
   });
 
-  it.each([1, 4])('runs all independent preApply hooks alone before peer host writes (cores=%s)', async (cores) => {
-    const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
-    const { location } = await fixture({ targets: ['claude', 'pi'], platforms: ['claude', 'pi'], script: true });
-    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(cores);
-    const runScript = defaultPluginProcessRunner.run.bind(defaultPluginProcessRunner);
-    const completedScripts: string[] = [];
-    let activeScripts = 0;
-    let activeWrites = 0;
-    const script = vi.spyOn(defaultPluginProcessRunner, 'run').mockImplementation(async (invocation, options) => {
-      const host = JSON.parse(invocation.stdin!).target.platform;
-      expect(activeScripts).toBe(0);
-      expect(activeWrites).toBe(0);
-      activeScripts++;
-      try {
-        const result = await runScript(invocation, options);
-        completedScripts.push(host);
-        return result;
-      } finally { activeScripts--; }
-    });
-    const installs: string[] = [];
-    const runner: NativeCliRunner = async (invocation) => {
-      const pi = ['pi', 'pi.exe'].includes(path.basename(invocation.command).toLowerCase());
-      const run = pi ? piRunner : claude.nativeCliRunner;
-      const host = pi ? 'pi' : 'claude';
-      if (!['add', 'install', 'enable'].some((command) => invocation.args.includes(command))) return run(invocation);
-      expect(activeScripts).toBe(0);
-      expect([...completedScripts].sort()).toEqual(['claude', 'pi']);
-      if (invocation.args.includes('install')) installs.push(host);
-      activeWrites++;
-      try { return await run(invocation); }
-      finally { activeWrites--; }
-    };
-    try {
-      const result = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true }, { nativeCliRunner: runner });
-      expect(result.status, JSON.stringify(result.diagnostics)).toBe('success');
-      expect(completedScripts.sort()).toEqual(['claude', 'pi']);
-      expect(installs.sort()).toEqual(['claude', 'pi']);
-      const status = await runPublicPluginStatus(['team/demo'], location, { nativeCliRunner: runner });
-      expect(status.data).toMatchObject({ inventory: [expect.objectContaining({ targetResults: expect.arrayContaining([
-        expect.objectContaining({ target: 'claude', summary: 'ready' }), expect.objectContaining({ target: 'pi', summary: 'ready' }),
-      ]) })] });
-    } finally { parallelism.mockRestore(); script.mockRestore(); }
-  });
-
-  it('rechecks the package after preApply writes there and finishes the other host', async () => {
+  it.each([false, true])('stops the other host when its peer cannot clean up a native command (SIGINT %s)', async (interrupt) => {
     const isolation = getCurrentSourceTestIsolation();
     const claude = await createClaudeNativeTestRuntime(isolation);
-    const cwd = path.join(isolation.layout.fixtureCwd, 'public-project');
-    await fs.ensureDir(cwd);
-    const pi = await getNativeTestLayout({ platform: 'pi', pluginId: 'team/demo', scope: 'project', env: isolation.env, cwd });
-    const foreignFile = path.join(pi.packageRoot, 'foreign.txt');
-    const { location } = await fixture({ targets: ['claude', 'pi'], platforms: ['claude', 'pi'], script: true,
-      scriptBody: `if (input.target.platform === 'pi') {
-        fs.mkdirSync(${JSON.stringify(pi.packageRoot)}, { recursive: true });
-        fs.writeFileSync(${JSON.stringify(foreignFile)}, 'from preApply');
-      }` });
-    const runner: NativeCliRunner = (invocation) => ['pi', 'pi.exe'].includes(path.basename(invocation.command).toLowerCase())
-      ? piRunner(invocation) : claude.nativeCliRunner(invocation);
-    const result = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true }, { nativeCliRunner: runner });
-    expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
-    expect(result.data).toMatchObject({ nodeResults: expect.arrayContaining([
-      expect.objectContaining({ target: 'pi', execution: 'failed' }),
-      expect.objectContaining({ target: 'claude', execution: 'applied', postAssessment: intact }),
-    ]) });
-    expect(await fs.readFile(foreignFile, 'utf8')).toBe('from preApply');
-    expect(await fs.readdir(pi.packageRoot)).toEqual(['foreign.txt']);
-  });
-
-  it.each([false, true])('stops the other host when its peer cannot clean up preApply (SIGINT %s)', async (interrupt) => {
-    const isolation = getCurrentSourceTestIsolation();
-    const claude = await createClaudeNativeTestRuntime(isolation);
-    const { location } = await fixture({ targets: ['claude', 'pi'], platforms: ['claude', 'pi'], script: true });
+    const { location } = await fixture({ targets: ['claude', 'pi'], platforms: ['claude', 'pi'] });
+    const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(1);
     const controller = new AbortController();
     const interruption = { signal: controller.signal, exitCode: 130 as const, cleanupFailed: false };
-    const scripts: string[] = [];
     const writes: string[] = [];
-    const script = vi.spyOn(defaultPluginProcessRunner, 'run').mockImplementation(async (invocation) => {
-      scripts.push(JSON.parse(invocation.stdin!).target.platform);
-      if (interrupt) controller.abort(Object.assign(new Error('SIGINT'), { name: 'AbortError' }));
-      throw attachSafeOperationError(new Error('Unconfirmed descendants'), { code: 'pluginProcessCleanupFailed',
-        safeMessage: 'Plugin process cleanup could not be confirmed.' });
-    });
     try {
       const result = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true }, {
         interruption, signal: controller.signal, nativeCliRunner: async (invocation) => {
-          if (['add', 'install', 'enable'].some((command) => invocation.args.includes(command))) writes.push(invocation.command);
-          return ['pi', 'pi.exe'].includes(path.basename(invocation.command).toLowerCase())
-            ? piRunner(invocation) : claude.nativeCliRunner(invocation);
+          const pi = ['pi', 'pi.exe'].includes(path.basename(invocation.command).toLowerCase());
+          const host = pi ? 'pi' : 'claude';
+          if (['add', 'install', 'enable'].some((command) => invocation.args.includes(command))) {
+            writes.push(host);
+            if (interrupt) controller.abort(Object.assign(new Error('SIGINT'), { name: 'AbortError' }));
+            throw new NativeCliError({ invocation, stdout: '', stderr: '', exitCode: 1,
+              cleanupError: new Error('Unconfirmed descendants') });
+          }
+          return pi ? piRunner(invocation) : claude.nativeCliRunner(invocation);
         },
       });
-      expect(scripts).toHaveLength(1);
-      expect(writes).toEqual([]);
+      expect(writes).toHaveLength(1);
       expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'processCleanupUnconfirmed' }));
       expect(result.data).toMatchObject({ changes: { outputs: 'unknown' }, nodeResults: expect.arrayContaining([
-        expect.objectContaining({ target: scripts[0], execution: 'partial', postAssessment: null }),
-        expect.objectContaining({ target: scripts[0] === 'pi' ? 'claude' : 'pi', execution: 'not-run' }),
+        expect.objectContaining({ target: writes[0], execution: 'partial',
+          postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'unverifiable' }) }) }),
+        expect.objectContaining({ target: writes[0] === 'pi' ? 'claude' : 'pi', execution: 'not-run' }),
       ]) });
-    } finally { script.mockRestore(); }
+    } finally { parallelism.mockRestore(); }
   });
 
   // Test Value Gate: public status must use the recovered scoped value and keep fatal read failures visible to recovery.
@@ -622,12 +566,19 @@ describe('public plugin lifecycle', () => {
     expect(await fs.pathExists(second.output)).toBe(false);
     if (failureStage === 'activation') expect(interrupted).toBe(true);
   });
-  it('keeps completed targets and unknown script effects when another target fails', async () => {
-    const { location, output } = await fixture({ script: 'fail-pi', targets: ['generic', 'pi'] });
-    const result = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true, scriptTimeout: '1000' });
+  it('keeps completed targets when another target fails', async () => {
+    const { location, output } = await fixture({ targets: ['generic', 'pi'] });
+    const result = await runPublicLifecycle('install', ['team/demo'], { ...location, yes: true, scriptTimeout: '1000' }, {
+      nativeCliRunner: async (invocation) => {
+        if (invocation.args[0] === 'install') {
+          throw new NativeCliError({ invocation, exitCode: 7, stdout: '', stderr: 'pi install failed', reason: 'exit' });
+        }
+        return piRunner(invocation);
+      },
+    });
     expect(result.status, JSON.stringify(result)).toBe('partial');
     expect(result.data).toMatchObject({ changes: { requirements: 'changed', outputs: 'changed' },
-      nodeResults: [expect.objectContaining({ target: 'pi', execution: 'failed' }),
+      nodeResults: [expect.objectContaining({ target: 'pi', execution: 'partial' }),
         expect.objectContaining({ target: 'generic', execution: 'applied', postAssessment: intact })],
       remainingTargets: [{ pluginId: 'team/demo', target: 'pi', scope: 'project' }] });
     expect(await fs.pathExists(output)).toBe(true);
@@ -749,8 +700,8 @@ describe('public plugin lifecycle', () => {
     expect((await readCatalogGenerationState(location.env)).sources.team?.active).toBeUndefined();
   });
 
-  it('returns the original install request without activating a first source or saving requirements before script confirmation', async () => {
-    const { location, output } = await fixture({ active: false, script: true });
+  it('returns the original install request without activating a first source or saving requirements before confirmation', async () => {
+    const { location, output } = await fixture({ active: false, confirmCommand: true });
     const args = ['plugin', 'install', 'demo', '--scope', 'project', '--context', 'project',
       '--target', 'generic', '--script-timeout', '10000'];
     const runtime = { ...location, nativeCliRunner: piRunner };
@@ -760,9 +711,9 @@ describe('public plugin lifecycle', () => {
     expect(result).toMatchObject({ status: 'blocked', data: {
       requirements: { state: 'absent', roots: [] },
       changes: { sources: 'none', requirements: 'none', config: 'none', preferences: 'none', outputs: 'none' },
-      confirmation: { required: true, provided: false, effects: [expect.objectContaining({
-        code: 'runPreApply', subject: { pluginId: 'team/demo', target: 'generic', scope: 'project' },
-      })] },
+      confirmation: { required: true, provided: false, effects: expect.arrayContaining([expect.objectContaining({
+        code: 'changeCommandRoutes', subject: { pluginId: 'team/helper', scope: 'user' },
+      })]) },
     }, nextActions: [{ kind: 'command', argv: ['aw', ...args], requiresConfirmation: true, reason: expect.stringContaining('--yes') }] });
     expect(await observeIntent(location)).toEqual({ state: 'absent' });
     expect((await readCatalogGenerationState(location.env)).sources.team?.active).toBeUndefined();
@@ -826,7 +777,7 @@ describe('public plugin lifecycle', () => {
 
 type CatalogFixtureDefinition = Parameters<typeof createDependencyCatalogSnapshotFixture>[1][number];
 
-function commandDefinition(name: string, options: { dependencies?: string[]; preApply?: boolean; dynamic?: boolean; version?: string } = {}): CatalogFixtureDefinition {
+function commandDefinition(name: string, options: { dependencies?: string[]; dynamic?: boolean; version?: string } = {}): CatalogFixtureDefinition {
   return { name, configureManifest(manifest) {
     manifest.kind = 'command';
     delete manifest.extensions;
@@ -834,7 +785,6 @@ function commandDefinition(name: string, options: { dependencies?: string[]; pre
     delete manifest.skills;
     manifest.version = options.version ?? '1.0.0';
     manifest.dependencies = options.dependencies;
-    if (options.preApply) manifest.scripts = { preApply: { path: './pre-apply.mjs' } };
     if (options.dynamic) {
       manifest.config = { schemaVersion: 5, fields: { route: { type: 'string', default: 'run' } } };
       manifest.scripts = { ...manifest.scripts, artifacts: { render: { runner: 'node', path: './render.mjs' } } };
@@ -966,17 +916,9 @@ describe('standalone command plugins', () => {
     expect((await inspect('team/leaf')).view).toMatchObject({ pluginVersion: '1.1.0' });
     expect(nativeCliRunner).not.toHaveBeenCalled();
   });
-  it('confirms and runs a platformless preApply before publishing, and applies common dynamic routes', async () => {
+  it('confirms and publishes a standalone dynamic command and applies common dynamic routes', async () => {
     const { user, source, entry, publish, inspect, nativeCliRunner } = await commandFixture();
     const root = path.join(source, 'plugins', 'executor');
-    const calls = path.join(user.cwd, 'command-hook.jsonl');
-    const hook = (exit: number) => `import fs from 'node:fs';
-const request = JSON.parse(fs.readFileSync(0, 'utf8'));
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ target: request.target, config: request.config,
-  platform: process.env.AW_PLUGIN_PLATFORM }) + '\\n');
-process.exit(${exit});
-`;
-    await fs.outputFile(path.join(root, 'pre-apply.mjs'), hook(9));
     await fs.outputFile(path.join(root, 'render.mjs'), `import fs from 'node:fs';
 const { config, surface, scope } = JSON.parse(fs.readFileSync(process.env.AW_PLUGIN_CONTEXT, 'utf8'));
 if (surface.name !== 'managed-commands' || scope !== 'user' || process.env.AW_PLUGIN_PLATFORM) process.exit(9);
@@ -985,24 +927,15 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
   routes: { subcommands: [{ name: config.values.route, runner: 'node', entry: 'run.mjs', contracts: [{ id: 'aw.fixture.v1' }] }] },
 }] }));
 `);
-    const definition = commandDefinition('executor', { preApply: true, dynamic: true });
+    const definition = commandDefinition('executor', { dynamic: true });
     await publish([definition]);
     const review = await executePublicLifecycle('install', ['team/executor'], { ...user, yes: false }, { nativeCliRunner });
     expect(review.data.confirmation).toMatchObject({ required: true, effects: expect.arrayContaining([
-      expect.objectContaining({ code: 'runPreApply', subject: { pluginId: 'team/executor', scope: 'user' } }),
+      expect.objectContaining({ code: 'changeCommandRoutes', subject: { pluginId: 'team/executor', scope: 'user' } }),
     ]) });
-    expect(await fs.pathExists(calls)).toBe(false);
-    const failed = await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner });
-    expect(failed.status).toBe('partial');
     await expect(inspect()).rejects.toMatchObject({ code: 'commandNotFound' });
     expect(await observeIntent(user)).toEqual({ state: 'absent' });
-    await fs.outputFile(path.join(root, 'pre-apply.mjs'), hook(0));
-    await publish([definition]);
     expect((await executePublicLifecycle('install', ['team/executor'], user, { nativeCliRunner })).status).toBe('success');
-    expect((await fs.readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line))).toEqual([
-      { target: { kind: 'command', scope: 'user' }, config: { values: { route: 'run' } } },
-      { target: { kind: 'command', scope: 'user' }, config: { values: { route: 'run' } } },
-    ]);
     const first = await inspect();
     for (const args of [
       ['set', 'team/executor', 'route', '--value-json', '"bad"'],
@@ -1016,16 +949,11 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(saved.exitCode, saved.stdout).toBe(0);
     const drifted = await runPublicPluginStatus(['team/executor'], user, { nativeCliRunner });
     expect(drifted.data).toMatchObject({ commandPlugins: [{ state: 'configDrifted' }] });
-    expect(JSON.parse((await entry(['command', 'package', 'sync', 'team/executor', '--yes'])).stdout).diagnostics)
-      .toContainEqual(expect.objectContaining({ code: 'commandPackageManagedByPlugin' }));
     const applied = await entry(['plugin', 'config', 'apply', 'team/executor', '--yes']);
     expect(applied.exitCode, applied.stdout).toBe(0);
     const next = await inspect('team/executor', 'next');
     expect(next.view.revision).not.toBe(first.view.revision);
     expect(next.view.runtimeConfigScope).toBe('common');
-    const hookCalls = (await fs.readFile(calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(hookCalls).toHaveLength(3);
-    expect(hookCalls[2]).toEqual({ target: { kind: 'command', scope: 'user' }, config: { values: { route: 'next' } } });
     const removed = await executePublicLifecycle('remove', ['team/executor'], { ...user, deleteConfig: true }, { nativeCliRunner });
     expect(removed.status, JSON.stringify(removed)).toBe('success');
     expect(removed.data.changes).toMatchObject({ requirements: 'changed', outputs: 'changed', config: 'changed' });
@@ -1033,19 +961,16 @@ console.log(JSON.stringify({ version: 2, artifacts: [{
     expect(nativeCliRunner).not.toHaveBeenCalled();
   });
 
-  it('installs an independent command when a sibling preApply fails', async () => {
+  it('blocks a standalone command batch before writes when a dynamic renderer fails', async () => {
     const { user, source, publish, inspect, nativeCliRunner } = await commandFixture();
-    await fs.outputFile(path.join(source, 'plugins', 'executor', 'pre-apply.mjs'), 'process.exit(9);');
-    await publish([commandDefinition('executor', { preApply: true }), commandDefinition('survivor')]);
+    await fs.outputFile(path.join(source, 'plugins', 'executor', 'render.mjs'), 'process.exit(9);');
+    await publish([commandDefinition('executor', { dynamic: true }), commandDefinition('survivor')]);
     const result = await executePublicLifecycle('install', ['team/executor', 'team/survivor'], user, { nativeCliRunner });
-    expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
-    expect(result.data.commandResults).toMatchObject([
-      { selector: 'team/executor', state: 'failed', action: 'unchanged' },
-      { selector: 'team/survivor', state: 'completed', action: 'created' },
-    ]);
-    expect(await observeIntent(user)).toMatchObject({ state: 'valid', value: { roots: [{ pluginId: 'team/survivor' }] } });
+    expect(result.status, JSON.stringify(result.diagnostics)).toBe('blocked');
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'commandPackagePreparationFailed' }));
+    expect(await observeIntent(user)).toEqual({ state: 'absent' });
     await expect(inspect()).rejects.toMatchObject({ code: 'commandNotFound' });
-    expect((await inspect('team/survivor')).view.availability).toBe('ready');
+    await expect(inspect('team/survivor')).rejects.toMatchObject({ code: 'commandNotFound' });
     expect(nativeCliRunner).not.toHaveBeenCalled();
   });
 

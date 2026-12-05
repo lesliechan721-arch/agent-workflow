@@ -590,202 +590,7 @@ describe('five namespaced write commands', () => {
     30_000,
   );
 
-  it('preflights native render once and excludes a preApply failure from its marketplace group', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'native-pre-apply-group-source');
-    const counterRoot = path.join(isolation.layout.fixtureCwd, 'native-pre-apply-group-counts');
-    await fs.ensureDir(counterRoot);
-    const configureDynamicNative = (manifest: PluginMeta['manifest']) => {
-      manifest.scripts = {
-        artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } },
-        preApply: { path: './scripts/preApply.mjs' },
-      };
-      manifest.artifacts = { scopes: ['user'], configKeys: [] };
-    };
-    const definitions = ['alpha', 'beta'].map((name) => ({
-      name,
-      configureManifest: configureDynamicNative,
-    }));
-    await createNativeDependencyCatalog(sourceRoot, definitions);
-    await Promise.all(definitions.flatMap(({ name }) => [
-      writeDynamicSkillRenderer({
-        pluginRoot: path.join(sourceRoot, 'plugins', name),
-        skillKey: 'dynamic-skill',
-        counterRoot,
-      }),
-      fs.outputFile(path.join(sourceRoot, 'plugins', name, 'scripts', 'preApply.mjs'), [
-        'import { readFile, writeFile } from "node:fs/promises";',
-        `const renderCount = await readFile(${JSON.stringify(path.join(
-          counterRoot,
-          `render-count-${name}.txt`,
-        ))}, "utf8");`,
-        'if (renderCount !== "1") throw new Error("native renderer was not preflighted once");',
-        `await writeFile(${JSON.stringify(path.join(counterRoot, `pre-apply-${name}.txt`))}, "1");`,
-        ...(name === 'alpha' ? ['throw new Error("alpha preApply failed");'] : []),
-      ].join('\n')),
-    ]));
-    await createNativeDependencyCatalog(sourceRoot, definitions);
-    const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
-    await replaceCatalogSourcesConfig({
-      config: {
-        schemaVersion: 2,
-        sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }],
-      },
-      expectedDigest: snapshot.digest,
-      env: isolation.env,
-    });
-    const runtime = await createCodexNativeTestRuntime(isolation);
-    const unauthorized = await installFixturePlugin(['team/alpha', 'team/beta'], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-    }, {
-      env: isolation.env,
-      nativeCliRunner: runtime.nativeCliRunner,
-    });
-    expect(unauthorized.overallState).toBe('failed');
-    expect(unauthorized.targetResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({ errorCode: 'preApplyAuthorizationRequired' }),
-    ]));
-    expect(runtime.installed).toEqual(new Set());
-    expect(runtime.nativeCliRunner.mock.calls.filter(([invocation]) => invocation.args.includes('plugin')
-      && !invocation.args.includes('list'))).toEqual([]);
-    await expect(fs.pathExists(codexLayout.marketplaceRoot!)).resolves.toBe(false);
-    for (const { name } of definitions) {
-      await expect(fs.pathExists(path.join(counterRoot, `render-count-${name}.txt`))).resolves.toBe(false);
-      await expect(fs.pathExists(path.join(counterRoot, `pre-apply-${name}.txt`))).resolves.toBe(false);
-    }
-
-    const result = await installFixturePlugin(['team/alpha', 'team/beta'], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      yes: true,
-    }, {
-      env: isolation.env,
-      nativeCliRunner: runtime.nativeCliRunner,
-    });
-
-    expect(result.overallState, JSON.stringify(result, null, 2)).toBe('partial');
-    expect(result.targetResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/alpha' }),
-        state: 'failed',
-        errorCode: 'preApplyFailed',
-      }),
-      expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/beta' }),
-        state: 'completed',
-      }),
-    ]));
-    expect(runtime.nativeCliRunner.mock.calls.filter(([call]) => call.args[0] === 'plugin' && call.args[1] === 'add')
-      .map(([call]) => call.args[2])).toEqual([nativeId('beta')]);
-    expect(runtime.installed).toEqual(new Set([nativeId('beta')]));
-    await expect(readFixtureRequirements({
-      scope: 'project', cwd: isolation.layout.fixtureCwd, env: isolation.env,
-    })).resolves.toMatchObject({
-      roots: [{ pluginId: 'team/alpha', platforms: ['codex'] }, { pluginId: 'team/beta', platforms: ['codex'] }],
-    });
-    for (const name of ['alpha', 'beta']) {
-      await expect(fs.readFile(path.join(counterRoot, `render-count-${name}.txt`), 'utf8'))
-        .resolves.toBe('1');
-      await expect(fs.readFile(path.join(counterRoot, `pre-apply-${name}.txt`), 'utf8'))
-        .resolves.toBe('1');
-    }
-    const marketplaceRoot = codexLayout.marketplaceRoot!;
-    await expect(fs.pathExists(path.join(
-      marketplaceRoot,
-      'plugins',
-      'alpha',
-      'skills',
-      'dynamic-skill',
-    ))).resolves.toBe(false);
-    await expect(fs.readFile(path.join(
-      marketplaceRoot,
-      'plugins',
-      'beta',
-      'skills',
-      'dynamic-skill',
-      'SKILL.md',
-    ), 'utf8')).resolves.toContain('name: dynamic-skill');
-  }, 30_000);
-
-  it('keeps an immediate preApply failure with large context isolated from another target', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'large-pre-apply-input-source');
-    const largeConfigFields = Object.fromEntries(Array.from({ length: 32 }, (_, index) => [
-      `value${index}`,
-      { type: 'string' as const, default: 'x'.repeat(4_096), validation: { maxLength: 4_096 } },
-    ]));
-    const definitions = ['immediate-failure', 'independent'].map((name) => ({
-      name,
-      configureManifest: (manifest: PluginMeta['manifest']) => {
-        manifest.platforms = ['codex'];
-        manifest.extensions = {
-          instructions: [{ coverage: ['main'], name: 'policy', title: 'Policy', content: `${name} policy.` }],
-        };
-        manifest.scripts = { preApply: { path: './scripts/preApply.mjs' } };
-        if (name === 'immediate-failure') manifest.config = { schemaVersion: 5, fields: largeConfigFields };
-      },
-    }));
-    await createDependencyCatalogSnapshotFixture(sourceRoot, definitions);
-    const independentMarker = path.join(isolation.env.AW_HOME!, 'independent-pre-apply.txt');
-    await Promise.all([
-      fs.outputFile(
-        path.join(sourceRoot, 'plugins', 'immediate-failure', 'scripts', 'preApply.mjs'),
-        'process.exit(7);\n',
-      ),
-      fs.outputFile(
-        path.join(sourceRoot, 'plugins', 'independent', 'scripts', 'preApply.mjs'),
-        [
-          'let input = "";',
-          'for await (const chunk of process.stdin) input += chunk;',
-          'const context = JSON.parse(input);',
-          `await import("node:fs/promises").then(({ writeFile }) => writeFile(${JSON.stringify(independentMarker)}, context.plugin.name));`,
-        ].join('\n'),
-      ),
-    ]);
-    await createDependencyCatalogSnapshotFixture(sourceRoot, definitions);
-    const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
-    await replaceCatalogSourcesConfig({
-      config: {
-        schemaVersion: 2,
-        sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }],
-      },
-      expectedDigest: snapshot.digest,
-      env: isolation.env,
-    });
-
-    const result = await installFixturePlugin([
-      'team/immediate-failure',
-      'team/independent',
-    ], {
-      cwd: isolation.layout.fixtureCwd,
-      platform: 'codex',
-      scope: 'project',
-      yes: true,
-    }, await createCodexNativeTestRuntime(isolation));
-
-    expect(result.overallState, JSON.stringify(result, null, 2)).toBe('partial');
-    expect(result.rebuildResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/immediate-failure' }),
-        status: 'failed',
-        error: expect.objectContaining({
-          phase: 'preApply',
-          operationDiagnostic: expect.objectContaining({ code: 'preApplyExited', exitCode: 7 }),
-        }),
-      }),
-      expect.objectContaining({
-        target: expect.objectContaining({ pluginId: 'team/independent' }),
-        status: 'succeeded',
-      }),
-    ]));
-    expect(JSON.stringify(result)).not.toContain('preApplyStartFailed');
-    await expect(fs.readFile(independentMarker, 'utf8')).resolves.toBe('independent');
-  }, 30_000);
-
-  it('stops before preApply and native mutations when native render preflight fails', async () => {
+  it('stops before native mutations when native render preflight fails', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'native-render-preflight-failure-source');
     const counterRoot = path.join(isolation.layout.fixtureCwd, 'native-render-preflight-failure-counts');
@@ -795,26 +600,17 @@ describe('five namespaced write commands', () => {
       configureManifest: (manifest: PluginMeta['manifest']) => {
         manifest.scripts = {
           artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } },
-          preApply: { path: './scripts/preApply.mjs' },
         };
         manifest.artifacts = { scopes: ['user'], configKeys: [] };
       },
     }];
     await createNativeDependencyCatalog(sourceRoot, definitions);
-    await Promise.all([
-      writeDynamicSkillRenderer({
-        pluginRoot: path.join(sourceRoot, 'plugins', 'demo'),
-        skillKey: 'dynamic-skill',
-        counterRoot,
-        fail: true,
-      }),
-      fs.outputFile(
-        path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'preApply.mjs'),
-        `await import("node:fs/promises").then(({ writeFile }) => writeFile(${JSON.stringify(
-          path.join(counterRoot, 'pre-apply.txt'),
-        )}, "1"));\n`,
-      ),
-    ]);
+    await writeDynamicSkillRenderer({
+      pluginRoot: path.join(sourceRoot, 'plugins', 'demo'),
+      skillKey: 'dynamic-skill',
+      counterRoot,
+      fail: true,
+    });
     await createNativeDependencyCatalog(sourceRoot, definitions);
     const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
     await replaceCatalogSourcesConfig({
@@ -845,7 +641,6 @@ describe('five namespaced write commands', () => {
     ]);
     await expect(fs.readFile(path.join(counterRoot, 'render-count-demo.txt'), 'utf8'))
       .resolves.toBe('1');
-    await expect(fs.pathExists(path.join(counterRoot, 'pre-apply.txt'))).resolves.toBe(false);
     expect(runtime.nativeCliRunner.mock.calls.filter(([invocation]) => invocation.args.includes('plugin')
       && !invocation.args.includes('list'))).toEqual([]);
     expect(runtime.installed).toEqual(new Set());
@@ -1981,20 +1776,7 @@ describe('five namespaced write commands', () => {
   it('reports a late activation observation failure after the mutation and preserves shared native', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'activation-only-late-gate-source');
-    const definitions = [{
-      name: 'demo',
-      configureManifest: (manifest: PluginMeta['manifest']) => {
-        manifest.scripts = { preApply: { path: './scripts/preApply.mjs' } };
-      },
-    }];
-    await createNativeDependencyCatalog(sourceRoot, definitions);
-    await fs.outputFile(path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'preApply.mjs'), [
-      'import { readFile, writeFile } from "node:fs/promises";',
-      'const counter = `${process.env.AW_HOME}/activation-late-pre-apply-count.txt`;',
-      'const previous = Number(await readFile(counter, "utf8").catch(() => "0"));',
-      'await writeFile(counter, String(previous + 1));',
-    ].join('\n'));
-    await createNativeDependencyCatalog(sourceRoot, definitions);
+    await createNativeDependencyCatalog(sourceRoot, [{ name: 'demo' }]);
     const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
     await replaceCatalogSourcesConfig({
       config: {
@@ -2009,11 +1791,6 @@ describe('five namespaced write commands', () => {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'user', yes: true,
     }, runtime);
     expect(userInstall.overallState, JSON.stringify(userInstall.targetResults)).toBe('succeeded');
-    const preApplyCounter = path.join(
-      isolation.env.AW_HOME!,
-      'activation-late-pre-apply-count.txt',
-    );
-    await expect(fs.readFile(preApplyCounter, 'utf8')).resolves.toBe('1');
     const marketplaceRoot = codexLayout.marketplaceRoot!;
     const installedPluginId = [...runtime.installed][0]!;
     const marketplaceName = installedPluginId.slice(installedPluginId.lastIndexOf('@') + 1);
@@ -2028,7 +1805,6 @@ describe('five namespaced write commands', () => {
       fs.readFile(userConfigPath, 'utf8'),
       fs.readFile(projectConfigPath, 'utf8').catch(() => undefined),
     ]);
-    const preApplyEvents: string[] = [];
     const nativeCliRunner = vi.fn(async (invocation: NativeCliInvocation) => {
       const pluginIndex = invocation.args.indexOf('plugin');
       const pluginArgs = pluginIndex >= 0 ? invocation.args.slice(pluginIndex) : invocation.args;
@@ -2043,14 +1819,6 @@ describe('five namespaced write commands', () => {
     }, {
       ...runtime,
       nativeCliRunner,
-      reporter: {
-        event: (event) => {
-          if (event.type === 'rebuild:action' && event.data?.name === 'preApply') {
-            preApplyEvents.push(event.data.phase);
-          }
-        },
-        notice: () => {},
-      },
     });
 
     expect(result.targetResults).toContainEqual(expect.objectContaining({
@@ -2077,8 +1845,6 @@ describe('five namespaced write commands', () => {
         recoveryActions: expect.arrayContaining(['aw plugin sync team/demo --context project --target codex']),
       })],
     });
-    expect(receipt.targetResults[0]?.actions.map((action) => action.name))
-      .toContain('preApply');
     expect(result.rebuildResults.flatMap((entry) => entry.deploymentReceipts ?? [])).toContainEqual(
       expect.objectContaining({
         after: expect.objectContaining({ registration: 'unknown', consumers: expect.arrayContaining([
@@ -2087,8 +1853,6 @@ describe('five namespaced write commands', () => {
         effects: expect.arrayContaining([expect.objectContaining({ status: 'unknown', mutation: 'confirmed' })]),
       }),
     );
-    await expect(fs.readFile(preApplyCounter, 'utf8')).resolves.toBe('2');
-    expect(preApplyEvents).toEqual(['start', 'success']);
   }, 30_000);
 
   it('allows an observed mixed Codex reuse target to write its project extension', async () => {
@@ -2256,8 +2020,6 @@ describe('five namespaced write commands', () => {
       ]);
     }
     if (postcheck === 'installed-disabled') {
-      expect(result.rebuildResults.flatMap((entry) => entry.actions))
-        .not.toContainEqual(expect.objectContaining({ name: 'preApply' }));
       expect(result.rebuildResults.flatMap((entry) => entry.deploymentReceipts ?? [])).toContainEqual(
         expect.objectContaining({ after: expect.objectContaining({ registration: 'present', consumers: expect.arrayContaining([
           expect.objectContaining({ activation: 'disabled' }),
@@ -3157,21 +2919,8 @@ describe('five namespaced write commands', () => {
 
   it('reports failed activation repair when the effective host stays disabled', async () => {
     const isolation = getCurrentSourceTestIsolation();
-    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'activation-pre-apply-failure-source');
-    const definitions = [{
-      name: 'demo',
-      configureManifest: (manifest: PluginMeta['manifest']) => {
-        manifest.scripts = { preApply: { path: './scripts/preApply.mjs' } };
-      },
-    }];
-    await createNativeDependencyCatalog(sourceRoot, definitions);
-    await fs.outputFile(path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'preApply.mjs'), [
-      'import { readFile, writeFile } from "node:fs/promises";',
-      'const counter = `${process.env.AW_HOME}/activation-pre-apply-count.txt`;',
-      'const previous = Number(await readFile(counter, "utf8").catch(() => "0"));',
-      'await writeFile(counter, String(previous + 1));',
-    ].join('\n'));
-    await createNativeDependencyCatalog(sourceRoot, definitions);
+    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'activation-repair-failure-source');
+    await createNativeDependencyCatalog(sourceRoot, [{ name: 'demo' }]);
     const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
     await replaceCatalogSourcesConfig({
       config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: sourceRoot }] },
@@ -3182,8 +2931,6 @@ describe('five namespaced write commands', () => {
     await expect(installFixturePlugin(['team/demo'], {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project', yes: true,
     }, installedRuntime)).resolves.toMatchObject({ overallState: 'succeeded' });
-    const counterPath = path.join(isolation.env.AW_HOME!, 'activation-pre-apply-count.txt');
-    await expect(fs.readFile(counterPath, 'utf8')).resolves.toBe('1');
     await applyCodexConfigTransactionFile(
       path.join(isolation.layout.fixtureCwd, '.codex', 'config.toml'),
       { removePluginActivations: [nativeId('demo')] },
@@ -3202,18 +2949,10 @@ describe('five namespaced write commands', () => {
       }
       return installedRuntime.nativeCliRunner(invocation);
     });
-    const preApplyEvents: string[] = [];
-    const reporter: NonNullable<RebuildCommandRuntime['reporter']> = {
-      event: (event) => {
-        if (event.type === 'rebuild:action'
-          && event.data?.name === 'preApply') preApplyEvents.push(event.data.phase);
-      },
-      notice: () => {},
-    };
     const synced = await syncFixturePlugin(['team/demo'], {
       cwd: isolation.layout.fixtureCwd, env: isolation.env,
       platform: 'codex', scope: 'project', interactive: false, yes: true,
-    }, { ...installedRuntime, nativeCliRunner: contradictoryOfficialList, reporter });
+    }, { ...installedRuntime, nativeCliRunner: contradictoryOfficialList });
     expect(synced.overallState, JSON.stringify(synced, null, 2)).toBe('partial');
     expect(synced.targetResults).toEqual([
       expect.objectContaining({
@@ -3240,32 +2979,12 @@ describe('five namespaced write commands', () => {
         effects: expect.arrayContaining([expect.objectContaining({ status: 'failed', mutation: 'confirmed' })]),
       }),
     );
-    expect(receipt.targetResults[0]?.actions.map((action) => action.name))
-      .toContain('preApply');
-    await expect(fs.readFile(counterPath, 'utf8')).resolves.toBe('2');
-    expect(preApplyEvents).toEqual(['start', 'success']);
   }, 30_000);
 
   it('isolates an unconfirmed host activation while the other plugin completes', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'activation-isolation-source');
-    const definitions = ['alpha', 'beta'].map((name) => ({
-      name,
-      configureManifest: (manifest: PluginMeta['manifest']) => {
-        manifest.scripts = { preApply: { path: './scripts/preApply.mjs' } };
-      },
-    }));
-    await createNativeDependencyCatalog(sourceRoot, definitions);
-    await Promise.all(definitions.map(({ name }) => fs.outputFile(
-      path.join(sourceRoot, 'plugins', name, 'scripts', 'preApply.mjs'),
-      [
-        'import { readFile, writeFile } from "node:fs/promises";',
-        `const counter = \`${'${process.env.AW_HOME}'}/activation-isolation-${name}.txt\`;`,
-        'const previous = Number(await readFile(counter, "utf8").catch(() => "0"));',
-        'await writeFile(counter, String(previous + 1));',
-      ].join('\n'),
-    )));
-    await createNativeDependencyCatalog(sourceRoot, definitions);
+    await createNativeDependencyCatalog(sourceRoot, [{ name: 'alpha' }, { name: 'beta' }]);
     const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
     await replaceCatalogSourcesConfig({
       config: {
@@ -3280,16 +2999,6 @@ describe('five namespaced write commands', () => {
     await expect(installFixturePlugin(selectors, {
       cwd: isolation.layout.fixtureCwd, platform: 'codex', scope: 'project', yes: true,
     }, installedRuntime)).resolves.toMatchObject({ overallState: 'succeeded' });
-    const alphaCounter = path.join(
-      isolation.env.AW_HOME!,
-      'activation-isolation-alpha.txt',
-    );
-    const betaCounter = path.join(
-      isolation.env.AW_HOME!,
-      'activation-isolation-beta.txt',
-    );
-    await expect(fs.readFile(alphaCounter, 'utf8')).resolves.toBe('1');
-    await expect(fs.readFile(betaCounter, 'utf8')).resolves.toBe('1');
     await applyCodexConfigTransactionFile(
       path.join(isolation.layout.fixtureCwd, '.codex', 'config.toml'),
       { removePluginActivations: [nativeId('alpha')] },
@@ -3335,23 +3044,16 @@ describe('five namespaced write commands', () => {
         state: 'completed',
       }),
     ]));
-    expect(synced.rebuildResults.find((entry) => entry.target.pluginId === 'team/alpha')
-      ?.actions).toContainEqual({ name: 'preApply', status: 'succeeded' });
-    expect(synced.rebuildResults.find((entry) => entry.target.pluginId === 'team/beta')
-      ?.actions).toContainEqual({ name: 'preApply', status: 'succeeded' });
-    await expect(fs.readFile(alphaCounter, 'utf8')).resolves.toBe('2');
-    await expect(fs.readFile(betaCounter, 'utf8')).resolves.toBe('2');
   }, 30_000);
 
-  it('completes Codex activation and preApply when an unrelated Claude target fails', async () => {
+  it('completes Codex activation when an unrelated Claude target fails', async () => {
     const isolation = getCurrentSourceTestIsolation();
-    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'partial-platform-pre-apply-source');
+    const sourceRoot = path.join(isolation.layout.fixtureCwd, 'partial-platform-activation-source');
     const definitions = [{
       name: 'demo',
       configureManifest: (manifest: PluginMeta['manifest']) => {
         manifest.platforms = ['codex', 'claude'];
         manifest.skills = './skills';
-        manifest.scripts = { preApply: { path: './scripts/preApply.mjs' } };
       },
     }];
     await createDependencyCatalogSnapshotFixture(sourceRoot, definitions);
@@ -3364,13 +3066,6 @@ describe('five namespaced write commands', () => {
         path.join(sourceRoot, 'plugins', 'demo', 'skills', 'demo-skill', 'agents', 'openai.yaml'),
         'policy:\n  allow_implicit_invocation: true\n',
       ),
-      fs.outputFile(path.join(sourceRoot, 'plugins', 'demo', 'scripts', 'preApply.mjs'), [
-        'import { writeFile } from "node:fs/promises";',
-        'let input = "";',
-        'for await (const chunk of process.stdin) input += chunk;',
-        'const context = JSON.parse(input);',
-        'await writeFile(`${process.env.AW_HOME}/pre-apply-${context.target.platform}.txt`, "1");',
-      ].join('\n')),
     ]);
     await createDependencyCatalogSnapshotFixture(sourceRoot, definitions);
     const snapshot = await readCatalogSourcesConfigSnapshot(isolation.env);
@@ -3384,20 +3079,6 @@ describe('five namespaced write commands', () => {
     });
     const codexRuntime = await createCodexNativeTestRuntime(isolation);
     const claudeRuntime = await createClaudeNativeTestRuntime(isolation);
-    const preApplyPath = path.join(isolation.env.AW_HOME!, 'pre-apply-codex.txt');
-    const preApplyEvents: Array<{ phase: string; outputExists: boolean }> = [];
-    const reporter: NonNullable<RebuildCommandRuntime['reporter']> = {
-      event: async (event) => {
-        if (event.type !== 'rebuild:action'
-          || event.source.platform !== 'codex'
-          || event.data?.name !== 'preApply') return;
-        preApplyEvents.push({
-          phase: event.data.phase,
-          outputExists: await fs.pathExists(preApplyPath),
-        });
-      },
-      notice: () => {},
-    };
     const nativeCliRunner = vi.fn(async (invocation: NativeCliInvocation) =>
       claudeRuntime.isClaudeInvocation(invocation)
         ? claudeRuntime.nativeCliRunner(invocation)
@@ -3411,7 +3092,7 @@ describe('five namespaced write commands', () => {
     try {
       result = await installFixturePlugin(['team/demo'], {
         cwd: isolation.layout.fixtureCwd, platform: 'both', scope: 'project',
-      }, { ...codexRuntime, nativeCliRunner, reporter, preApplyConfirmed: true });
+      }, { ...codexRuntime, nativeCliRunner });
     } finally {
       setRebuildCommandTestHooksForTests(undefined);
     }
@@ -3425,19 +3106,9 @@ describe('five namespaced write commands', () => {
         target: expect.objectContaining({ platform: 'claude' }), state: 'failed',
       }),
     ]));
-    const codexResult = result.rebuildResults.find((entry) => entry.target.platform === 'codex');
-    expect(codexResult?.actions).toContainEqual({ name: 'preApply', status: 'succeeded' });
     await expect(readCodexConfigFile(
       path.join(isolation.layout.fixtureCwd, '.codex', 'config.toml'),
     )).resolves.toMatchObject({ snapshot: { plugins: { [nativeId('demo')]: { enabled: true } } } });
-    await expect(fs.readFile(preApplyPath, 'utf8')).resolves.toBe('1');
-    expect(preApplyEvents).toEqual([
-      { phase: 'start', outputExists: false },
-      { phase: 'success', outputExists: true },
-    ]);
-    await expect(fs.pathExists(
-      path.join(isolation.env.AW_HOME!, 'pre-apply-claude.txt'),
-    )).resolves.toBe(false);
     await expect(readFixtureRequirements({
       scope: 'project',
       cwd: isolation.layout.fixtureCwd,

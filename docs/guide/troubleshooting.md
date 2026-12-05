@@ -27,7 +27,7 @@
 
 - 执行 `aw plugin config set <plugin> <key>` 显示成功，JSON 的 data 包含 `configWrite: succeeded`。
 - 但随后执行 `aw plugin config apply` 或 `aw plugin sync` 时报错：
-  - 提示前置脚本超时（`preApplyTimedOut`）；
+  - 提示渲染或片段脚本超时；
   - 提示宿主目录写权限受阻（`eacces`）或客户端进程锁占用；
   - 命令行状态输出 `apply: partial` 或 `apply: failed`。
 - 宿主平台中观察不到新配置的行为变化。
@@ -48,7 +48,7 @@
    aw plugin config apply <plugin> --verbose
    ```
 2. **排除现场障碍**：
-   - 若因脚本超时：覆写超时限制后重试（默认超时为 300000 毫秒 / 5 分钟；例如延长至 600000 毫秒）：
+   - 若因渲染或片段脚本超时：覆写超时限制后重试（有效范围 1000–1800000 毫秒；例如延长至 600000 毫秒）：
      ```bash
      aw plugin config apply <plugin> --script-timeout 600000
      ```

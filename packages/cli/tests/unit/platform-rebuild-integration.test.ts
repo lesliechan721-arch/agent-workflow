@@ -261,18 +261,15 @@ describe('native evidence checks', () => {
   });
 
   it.each([
-    { event: 'renderer', fails: false }, { event: 'renderer', fails: true },
-    { event: 'preApply', fails: false }, { event: 'preApply', fails: true },
-  ])('refreshes all Codex windows after a Pi $event exits (failed=$fails)', async ({ event, fails }) => {
+    { fails: false }, { fails: true },
+  ])('refreshes all Codex windows after a Pi renderer exits (failed=$fails)', async ({ fails }) => {
     const item = await nativeEvidenceFixture('pi');
     await item.context.platformRebuildSession!.dispose();
     const marker = path.join(item.input.cwd, 'changed-by-pi-script');
     const manifest = await fs.readJson(item.input.plugin.manifestPath);
     const script = { runner: 'node', path: './script.mjs' };
-    if (event === 'renderer') {
-      manifest.artifacts = { configKeys: [] };
-      manifest.scripts = { artifacts: { render: script } };
-    } else manifest.scripts = { preApply: { path: script.path } };
+    manifest.artifacts = { configKeys: [] };
+    manifest.scripts = { artifacts: { render: script } };
     await fs.writeJson(item.input.plugin.manifestPath, manifest);
     await fs.outputFile(path.join(item.root, 'script.mjs'), `
       import fs from 'node:fs';
@@ -299,8 +296,7 @@ describe('native evidence checks', () => {
       try {
         expect(await read()).toEqual([false, false, false]);
         const integration = createRebuildIntegration({ context });
-        const execution = event === 'renderer' ? integration.buildTarget({ ...item.input, plugin })
-          : integration.driver.runPreApply({ plugin, target: item.target });
+        const execution = integration.buildTarget({ ...item.input, plugin });
         if (fails) await expect(execution).rejects.toThrow();
         else await execution;
         expect(await fs.pathExists(marker)).toBe(true);
@@ -1012,59 +1008,6 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
       expect(await fs.pathExists(path.join(item.layout.packageRoot, 'plugin.json'))).toBe(false);
       if (changed === 'owner') expect(await fs.readFile(path.join(item.layout.packageRoot, 'foreign'), 'utf8')).toBe('Keep.');
     } finally { await item.context.platformRebuildSession!.dispose(); }
-  });
-
-  // Test Value Gate: a preApply source change must be detected after the script,
-  // before the native client or package writer can mutate the deployment.
-  it('retains fresh checks before and after a planned preApply', async () => {
-    const item = await nativeEvidenceFixture('copilot');
-    let discovery = 0;
-    item.reads.discovery = async () => { discovery++; };
-    item.target.preApplySource.manifest.scripts = { preApply: { path: './prepare.mjs' } };
-    item.target.operationActions = [{ kind: 'runPreApply', pluginId: 'team/evidence-demo', platform: 'copilot', scope: 'user',
-      script: './prepare.mjs', scriptDigest: 'sha256:script' }];
-    const driver = { ...item.integration.driver, runPreApply: async () => {
-      expect(discovery).toBe(1);
-      await fs.outputFile(path.join(item.root, 'changed-by-script'), 'Changed.');
-    } };
-    try {
-      const preparation = await prepareRebuildOperation({ command: 'install', target: item.target, driver });
-      expect(preparation.status).toBe('ready');
-      if (preparation.status !== 'ready') throw new Error('Expected prepared script.');
-      const result = await executeRebuildOperation({ command: 'install', target: item.target, driver, preparation: preparation.preparation });
-      expect(result).toMatchObject({ status: 'failed', error: { phase: 'preflight', message: expect.stringContaining('operationPlanStale') } });
-      expect(discovery).toBe(2);
-      expect(result.deploymentReceipts).toBeUndefined();
-      expect(item.runner.mock.calls.every(([request]) => item.inventories.includes(request.args.join(' ')))).toBe(true);
-    } finally { await item.context.platformRebuildSession!.dispose(); }
-  });
-
-  // Host registration may drift after the locked plan is sealed, before a
-  // confirmed script is allowed to run.
-  it('rechecks registration before starting preApply in a locked observation batch', async () => {
-    const item = await nativeEvidenceFixture('copilot');
-    await item.context.platformRebuildSession!.dispose();
-    await withNativeObservationBatch({ phase: 'locked-execution', runner: item.runner }, async (batch) => {
-      item.context.nativeObservationBatch = batch;
-      item.context.platformRebuildSession = new PlatformRebuildSession(item.context, () => item.adapter);
-      try {
-        const integration = createRebuildIntegration({ context: item.context });
-        const target = await integration.buildTarget(item.input);
-        await integration.sealMarketplaceGenerations([target]);
-        target.preApplySource.manifest.scripts = { preApply: { path: './prepare.mjs' } };
-        target.operationActions = [{ kind: 'runPreApply', pluginId: 'team/evidence-demo', platform: 'copilot', scope: 'user',
-          script: './prepare.mjs', scriptDigest: 'sha256:script' }];
-        item.changeRegistration();
-        const runPreApply = vi.fn(async () => {});
-        const result = await prepareRebuildOperation({ command: 'install', target,
-          driver: { ...integration.driver, runPreApply } });
-        expect(result).toMatchObject({ status: 'failed', result: { error: {
-          phase: 'preflight', message: expect.stringContaining('operationPlanStale'),
-        } } });
-        expect(runPreApply).not.toHaveBeenCalled();
-        expect(await fs.pathExists(path.join(item.layout.packageRoot, 'plugin.json'))).toBe(false);
-      } finally { await item.context.platformRebuildSession!.dispose(); }
-    });
   });
 
   // Test Value Gate: managed writes and missing action evidence cannot reuse a

@@ -28,7 +28,7 @@ import { fixture, failNextPackagePublication, expectSavedIntent } from '../helpe
 describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
   it('confirms a declared absent OpenCode User Skill, repairs its owned bytes, then settles without writes', async () => {
-    const value = await fixture(false, ['opencode'], false, { a: [], b: ['a'] });
+    const value = await fixture(false, ['opencode'], { a: [], b: ['a'] });
     const request = { ...value.options, context: 'project' as const, targets: ['opencode'] };
     await setTargets({ ...request, scope: 'user' }, ['opencode']);
     const user = path.join(value.nativeSkill('opencode', 'user', 'a'), 'SKILL.md');
@@ -68,7 +68,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
 
   it.each([true, false])('places a four-level OpenCode dependency chain without writing personal sibling roots (direct declaration=%s)', async (direct) => {
     const graph = { a: ['b'], b: ['c'], c: ['d'], d: [], s: [], u: ['c', 's'], v: ['c'] };
-    const value = await fixture(false, ['opencode'], false, graph);
+    const value = await fixture(false, ['opencode'], graph);
     const user = { ...value.options, scope: 'user' as const };
     const project = { ...value.options, scope: 'project' as const };
     for (const [location, roots] of [[user, ['d', 'u', 'v', ...(direct ? ['c'] : [])]], [project, ['a', 'd']]] as const) {
@@ -129,7 +129,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   }, 60000);
 
   it.each([false, true])('keeps exact TUI pairs and their provider in Review and recovery (provider excluded=%s)', async (blocked) => {
-    const value = await fixture(false, ['opencode', 'generic'], false, { a: ['d'], b: [], d: [] });
+    const value = await fixture(false, ['opencode', 'generic'], { a: ['d'], b: [], d: [] });
     const project = { ...value.options, scope: 'project' as const };
     const intent = await observeIntent(project);
     if (intent.state !== 'valid') throw new Error('fixtureIntentMissing');
@@ -231,117 +231,8 @@ describe('joint recovery through real Catalog and owned outputs', () => {
 
   // Test Value Gate: a real script cannot publish a consumer after invalidating a reused provider;
   // an authorized, verified retirement alone must leave the provider usable.
-  it.each([
-    ['first Project install', 'bytes'],
-    ['sync with a retiring Skill', 'bytes'],
-    ['rebuild with a retiring Skill', 'bytes'],
-    ['sync with a retired Skill reoccupied', 'retired'],
-    ['sync with a clean retirement', 'none'],
-    ['first Project install with a provider owner read failure', 'read failure'],
-  ] as const)('validates User provider outputs at publication after %s', async (operation, mutation) => {
-    const firstInstall = operation.startsWith('first Project install');
-    const value = await fixture(false, ['generic'], ['b'], { a: [], b: ['d'], d: [], q: [] },
-      mutation === 'bytes' || mutation === 'retired' ? { consumer: 'b', provider: 'd', replaceRetired: mutation === 'retired' } : undefined);
-    const user = { ...value.options, context: 'user' as const, scope: 'user' as const, targets: ['generic'] };
-    const project = { ...value.options, context: 'project' as const, scope: 'project' as const, targets: ['generic'] };
-    for (const location of [user, project]) {
-      const observed = await observeIntent(location);
-      if (observed.state !== 'valid') throw new Error('Expected a saved Intent.');
-      const names = location.scope === 'user' ? ['d'] : firstInstall ? [] : ['b', 'q'];
-      await writeIntent(location, { ...observed.value, roots: names.map((name) => ({ pluginId: `team/${name}` })) });
-    }
-    const refreshProvider = async (addOld: boolean) => {
-      const root = path.join(value.source, 'plugins', 'd');
-      for (const subtree of ['skills', 'generic/skills']) {
-        const old = path.join(root, subtree, 'retiring-skill');
-        if (addOld) {
-          await fs.copy(path.join(root, subtree, 'd'), old);
-          await fs.writeFile(path.join(old, 'SKILL.md'), '---\nname: retiring-skill\ndescription: Old provider output\n---\nPreviously shipped.\n');
-        } else {
-          await fs.remove(old);
-          await fs.appendFile(path.join(root, subtree, 'd', 'README.md'), 'Now updated.\n');
-        }
-      }
-      const manifestPath = path.join(value.source, 'catalog-manifest.json');
-      const manifest = await fs.readJson(manifestPath);
-      const entry = await createCatalogManifestV7Entry(await readPluginManifest(root, { mode: 'bundle' }), root);
-      await fs.writeJson(manifestPath, { ...manifest, entries: manifest.entries.map((item: typeof entry) =>
-        item.name === entry.name ? entry : item) });
-      await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: user.cliVersion, env: user.env });
-    };
-    if (!firstInstall) await refreshProvider(true);
-    expect((await runPublicLifecycle('sync', ['team/d'], user)).status).toBe('success');
-    const providerFile = path.join(value.userRoot, 'd', 'README.md');
-    const retired = path.join(value.userRoot, 'retiring-skill');
-    if (!firstInstall) {
-      await expect(fs.pathExists(path.join(retired, 'SKILL.md'))).resolves.toBe(true);
-      await refreshProvider(false);
-    }
-
-    const marker = path.join(value.userRoot, 'd', SKILL_OWNER_MARKER);
-    const owner = await fs.readFile(marker);
-    const readFile = fs.readFile.bind(fs);
-    const failure = mutation === 'read failure' ? vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof readFile>) => {
-      if (String(args[0]) === marker && await fs.pathExists(value.hookTrace)) {
-        throw Object.assign(new Error('Provider owner read failed'), { code: 'EIO' });
-      }
-      return readFile(...args);
-    }) : undefined;
-    const result = await runPublicLifecycle(firstInstall ? 'install' : 'sync', ['team/b', 'team/q'],
-      { ...project, rebuild: operation === 'rebuild with a retiring Skill' }).finally(() => failure?.mockRestore());
-    expect(result.status, JSON.stringify(result.diagnostics)).toBe(mutation === 'none' ? 'success' : 'partial');
-    expect(result.data.nodeResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'team/b', scope: 'project', ...(mutation === 'none'
-        ? { execution: 'applied',
-          postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }) }
-        : { execution: 'not-run', blockerCodes: ['operationReviewStale'] }) }),
-      expect.objectContaining({ pluginId: 'team/q', scope: 'project', execution: 'applied',
-        postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
-      }),
-    ]));
-    if (firstInstall) expect(result.data.nodeResults.map((target) => target.pluginId)).toEqual(['team/b', 'team/q']);
-    await expect(fs.readFile(providerFile, 'utf8')).resolves.toBe(mutation === 'bytes' ? 'External bytes.'
-      : firstInstall ? 'Use d.\n' : 'Use d.\nNow updated.\n');
-    if (firstInstall) await expect(fs.readFile(marker)).resolves.toEqual(owner);
-    await expect(fs.pathExists(path.join(retired, 'SKILL.md'))).resolves.toBe(false);
-    if (mutation === 'retired') await expect(fs.readFile(path.join(retired, 'README.md'), 'utf8')).resolves.toBe('External bytes.');
-    else await expect(fs.pathExists(retired)).resolves.toBe(false);
-    await expect(fs.pathExists(path.join(value.projectRoot, 'b', 'SKILL.md'))).resolves.toBe(mutation === 'none');
-    await expect(fs.readFile(path.join(value.projectRoot, 'q', 'SKILL.md'), 'utf8')).resolves.toContain('Use q.');
-    await expect(fs.readFile(value.hookTrace, 'utf8')).resolves.toBe('{"plugin":"b","platform":"generic","scope":"project"}\n');
-  }, 45000);
-
-  it('retains changes made by a User provider script and blocks its consumer while an independent Skill publishes', async () => {
-    const value = await fixture(false, ['generic'], ['d'], { a: [], b: ['d'], d: [], q: [] },
-      { consumer: 'd', provider: 'd', scope: 'user' });
-    const user = { ...value.options, context: 'user' as const, scope: 'user' as const };
-    const project = { ...value.options, context: 'project' as const, scope: 'project' as const };
-    const observed = await observeIntent(user);
-    if (observed.state !== 'valid') throw new Error('Expected a saved Intent.');
-    await writeIntent(user, { ...observed.value, roots: [{ pluginId: 'team/d' }] });
-    await writeIntent(project, { ...observed.value, roots: [{ pluginId: 'team/b' }, { pluginId: 'team/q' }] });
-    expect((await runPublicLifecycle('sync', ['team/d'], user)).status).toBe('success');
-    await fs.writeFile(value.hookTrace, '');
-    const marker = path.join(value.userRoot, 'd', SKILL_OWNER_MARKER);
-    const owner = await fs.readFile(marker);
-
-    const result = await runPublicLifecycle('sync', ['team/d', 'team/b', 'team/q'], project);
-    expect(result.status, JSON.stringify(result.diagnostics)).toBe('partial');
-    expect(result.data.nodeResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'team/d', scope: 'user', execution: 'not-run', blockerCodes: ['operationReviewStale'] }),
-      expect.objectContaining({ pluginId: 'team/b', scope: 'project', execution: 'not-run', blockerCodes: ['userProviderNotSatisfied'] }),
-      expect.objectContaining({ pluginId: 'team/q', scope: 'project', execution: 'applied',
-        postAssessment: expect.objectContaining({ alignment: expect.objectContaining({ outputHealth: 'intact' }) }),
-      }),
-    ]));
-    await expect(fs.readFile(path.join(value.userRoot, 'd', 'README.md'), 'utf8')).resolves.toBe('External bytes.');
-    await expect(fs.readFile(marker)).resolves.toEqual(owner);
-    await expect(fs.pathExists(path.join(value.projectRoot, 'b'))).resolves.toBe(false);
-    await expect(fs.readFile(path.join(value.projectRoot, 'q', 'SKILL.md'), 'utf8')).resolves.toContain('Use q.');
-  }, 30000);
-
   it('publishes two independent generic Skills concurrently and returns their reviewed order', async () => {
-    const value = await fixture(false, ['generic'], false, { a: [], b: [] });
+    const value = await fixture(false, ['generic'], { a: [], b: [] });
     const plan = await prepareRecovery('install', ['team/a', 'team/b'], { ...value.options, scope: 'user', context: 'user' });
     const order = plan.receipt.requestedTargets.map((item) => item.pluginId);
     const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
@@ -373,7 +264,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   }, 30000);
 
   it('distinguishes a waiting consumer from ready generic targets queued behind a writer', async () => {
-    const value = await fixture(false, ['generic'], false, { a: ['d'], b: [], c: [], d: [], e: [] });
+    const value = await fixture(false, ['generic'], { a: ['d'], b: [], c: [], d: [], e: [] });
     const plan = await prepareRecovery('install', ['team/a', 'team/c', 'team/e'], { ...value.options, scope: 'user', context: 'user' });
     const parallelism = vi.spyOn(os, 'availableParallelism').mockReturnValue(1);
     const copy = fs.copy.bind(fs);
@@ -457,7 +348,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   }, 30000);
 
   it('reuses installed User Skills on separate native layouts and retires an owned Project duplicate on sync', async () => {
-    const value = await fixture(false, ['opencode'], false, { b: ['c'], a: ['c'], c: ['d'], d: [] });
+    const value = await fixture(false, ['opencode'], { b: ['c'], a: ['c'], c: ['d'], d: [] });
     const user = { ...value.options, scope: 'user' as const, context: 'user' as const };
     const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
     await setTargets(user, ['opencode']);
@@ -555,116 +446,4 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(status.coverage.scopes).toEqual(['user', 'project']);
     expect(status.allSatisfied).toBe(true);
   }, 30000);
-
-  it('runs a healthy shared provider hook for a selected User root, but skips it for Project-only sync', async () => {
-    const value = await fixture(false, ['generic'], ['d']);
-    const user = { ...value.options, context: 'user' as const, scope: 'user' as const, targets: ['generic'] };
-    const project = { ...value.options, context: 'project' as const, targets: ['generic'] };
-    expect((await runPublicLifecycle('sync', ['team/a'], user)).status).toBe('success');
-    const providerFile = path.join(value.userRoot, 'd', 'README.md');
-    const providerBytes = await fs.readFile(providerFile);
-    const userOutput = path.join(value.userRoot, 'a');
-    const projectOutput = path.join(value.projectRoot, 'b');
-    const resetHooks = () => fs.writeFile(value.hookTrace, '');
-    const hooks = async () => (await fs.readFile(value.hookTrace, 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
-    await resetHooks();
-    await fs.writeFile(value.hookFailure, 'd/generic/user');
-    await fs.remove(userOutput);
-
-    const projectOnly = await runPublicLifecycle('sync', ['team/b'], { ...project, yes: false });
-    expect(projectOnly.status).toBe('success');
-    expect(projectOnly.data.confirmation?.effects.filter((effect) => effect.code === 'runPreApply') ?? []).toEqual([]);
-    await expect(fs.readFile(path.join(projectOutput, 'SKILL.md'), 'utf8')).resolves.toContain('Use b.');
-    await expect(fs.pathExists(userOutput)).resolves.toBe(false);
-    await expect(hooks()).resolves.toEqual([]);
-
-    // In a multi-root request the exact pairs, including their scopes, determine which roots run.
-    await fs.remove(projectOutput);
-    const exact = await runRecovery('sync', ['team/a', 'team/b'], { ...project, yes: false,
-      exactTargets: [{ pluginId: 'team/b', agent: 'generic', scope: 'project' }] });
-    expect(exact.ok).toBe(true);
-    await expect(hooks()).resolves.toEqual([]);
-    await expect(fs.pathExists(userOutput)).resolves.toBe(false);
-    await expect(fs.readFile(path.join(projectOutput, 'SKILL.md'), 'utf8')).resolves.toContain('Use b.');
-
-    await fs.remove(projectOutput);
-    const providerHook = [{ plugin: 'd', platform: 'generic', scope: 'user' }];
-    for (const roots of [['team/a', 'team/b'], ['team/b', 'team/a']]) {
-      const summary = await runPublicLifecycle('sync', roots, { ...project, yes: false });
-      expect(summary.data.confirmation?.effects.filter((effect) => effect.code === 'runPreApply').map((effect) => effect.subject))
-        .toEqual([{ pluginId: 'team/d', target: 'generic', scope: 'user' }]);
-      await expect(hooks()).resolves.toEqual([]);
-
-      const failed = await runPublicLifecycle('sync', roots, project);
-      expect(failed.data.nodeResults).toEqual(expect.arrayContaining([
-        expect.objectContaining({ pluginId: 'team/d', scope: 'user', execution: 'failed', blockerCodes: ['preApplyFailed'] }),
-        expect.objectContaining({ pluginId: 'team/a', scope: 'user', execution: 'not-run', blockerCodes: ['dependencyApplyFailed'] }),
-        expect.objectContaining({ pluginId: 'team/b', scope: 'project', execution: 'not-run', blockerCodes: ['userProviderNotSatisfied'] }),
-      ]));
-      await expect(hooks()).resolves.toEqual(providerHook);
-      await expect(fs.pathExists(userOutput)).resolves.toBe(false);
-      await expect(fs.pathExists(projectOutput)).resolves.toBe(false);
-      await expect(fs.readFile(providerFile)).resolves.toEqual(providerBytes);
-      await resetHooks();
-    }
-
-    await fs.remove(value.hookFailure);
-    expect((await runPublicLifecycle('sync', ['team/a', 'team/b'], project)).status).toBe('success');
-    await expect(hooks()).resolves.toEqual(providerHook);
-    await expect(fs.readFile(path.join(userOutput, 'SKILL.md'), 'utf8')).resolves.toContain('Use a.');
-    await expect(fs.readFile(path.join(projectOutput, 'SKILL.md'), 'utf8')).resolves.toContain('Use b.');
-    await expect(fs.pathExists(path.join(value.projectRoot, 'd'))).resolves.toBe(false);
-
-    expect((await runPublicLifecycle('install', ['team/d'], { ...value.options,
-      context: 'user', scope: 'user', only: 'requirements' })).status).toBe('success');
-    await resetHooks();
-    const explicit = await runRecovery('sync', ['team/b', 'team/d'], { ...project,
-      exactTargets: [{ pluginId: 'team/b', agent: 'generic', scope: 'project' }, { pluginId: 'team/d', agent: 'generic', scope: 'user' }] });
-    expect(explicit.ok).toBe(true);
-    expect(explicit.targetResults.find((target) => target.pluginId === 'team/d')).toMatchObject({ relation: 'root', scope: 'user' });
-    await expect(hooks()).resolves.toEqual(providerHook);
-  }, 30000);
-
-  it.each(['whole Project diamond', 'exact second branch', 'diamond with a missing provider'] as const)('rechecks a changed User provider before Project writes from the %s', async (selection) => {
-    const exact = selection === 'exact second branch';
-    const missing = selection === 'diamond with a missing provider';
-    const value = await fixture(false, ['generic'], exact ? ['b'] : ['b', 'd'],
-      { a: ['d'], b: ['d'], d: [], q: [], r: ['a', 'b'] }, { consumer: 'b', provider: 'd' });
-    for (const scope of ['user', 'project'] as const) {
-      const location = { ...value.options, scope };
-      const observed = await observeIntent(location);
-      if (observed.state !== 'valid') throw new Error('Expected a saved Intent.');
-      await writeIntent(location, { ...observed.value, roots: (scope === 'user' ? ['d'] : ['r', 'q']).map((name) => ({ pluginId: `team/${name}` })) });
-    }
-    const user = { ...value.options, context: 'user' as const, scope: 'user' as const };
-    const project = { ...value.options, context: 'project' as const };
-    if (!missing) expect((await runRecovery('sync', ['team/d'], user)).ok).toBe(true);
-    await fs.writeFile(value.hookTrace, '');
-    const providerFile = path.join(value.userRoot, 'd', 'README.md');
-    const providerMarker = path.join(value.userRoot, 'd', SKILL_OWNER_MARKER);
-    const markerBytes = missing ? undefined : await fs.readFile(providerMarker);
-    if (missing) await expect(fs.pathExists(providerFile)).resolves.toBe(false);
-
-    const receipt = exact ? await runRecovery('sync', ['team/b', 'team/q'], { ...project, allowDependencySelectors: true,
-      exactTargets: [{ pluginId: 'team/b', agent: 'generic', scope: 'project' }, { pluginId: 'team/q', agent: 'generic', scope: 'project' }] })
-      : await runRecovery('sync', ['team/r', 'team/q'], project);
-    expect(receipt.ok).toBe(false);
-    expect(receipt.targetResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({ pluginId: 'team/b', scope: 'project', execution: 'not-run',
-        blockers: expect.arrayContaining([expect.objectContaining({ code: 'operationReviewStale' })]) }),
-      expect.objectContaining({ pluginId: 'team/q', scope: 'project', execution: 'applied' }),
-      ...(!exact ? [expect.objectContaining({ pluginId: 'team/r', scope: 'project', execution: 'not-run',
-        blockers: expect.arrayContaining([expect.objectContaining({ code: 'dependencyApplyFailed' })]) })] : []),
-    ]));
-    if (exact) expect(receipt.targetResults.map((target) => target.pluginId)).toEqual(['team/d', 'team/b', 'team/q']);
-    expect((await fs.readFile(value.hookTrace, 'utf8')).trim().split('\n').map((line) => JSON.parse(line)))
-      .toEqual([...(missing ? [{ plugin: 'd', platform: 'generic', scope: 'user' }] : []),
-        { plugin: 'b', platform: 'generic', scope: 'project' }]);
-    await expect(fs.readFile(providerFile, 'utf8')).resolves.toBe('External bytes.');
-    if (markerBytes) await expect(fs.readFile(providerMarker)).resolves.toEqual(markerBytes);
-    else await expect(fs.readJson(providerMarker)).resolves.toMatchObject({ pluginId: 'team/d', scope: 'user' });
-    for (const name of exact ? ['a', 'b', 'd', 'r'] : ['b', 'd', 'r']) await expect(fs.pathExists(path.join(value.projectRoot, name))).resolves.toBe(false);
-    await expect(fs.readFile(path.join(value.projectRoot, 'q', 'SKILL.md'), 'utf8')).resolves.toContain('Use q.');
-  }, 30000);
-
 });

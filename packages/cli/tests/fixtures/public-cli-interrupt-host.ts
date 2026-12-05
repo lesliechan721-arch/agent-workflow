@@ -2,7 +2,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import { runCli } from '../../src/index.js';
 import { createDependencyCatalogSnapshotFixture, git } from '../helpers/catalog-source-fixture.js';
-import { createAwPluginRequirementsReceipt, readPluginManifest } from '../../src/utils/manifest.js';
+import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
@@ -17,17 +17,13 @@ const pluginRoot = path.join(source, 'plugins/demo');
 const cwd = path.join(root, 'project');
 await fs.ensureDir(cwd);
 await git(cwd, ['init', '--quiet']);
-await fs.copy(path.join(root, 'scripts/preApply.mjs'), path.join(pluginRoot, 'pre-apply.mjs'));
-for (const folder of ['skills', 'generic/skills']) {
-  await fs.outputFile(path.join(pluginRoot, folder, 'demo/SKILL.md'), '---\nname: demo\ndescription: Interrupt fixture\n---\nUse demo.\n');
-  await fs.outputFile(path.join(pluginRoot, folder, 'demo/README.md'), 'Use demo.\n');
-}
+await fs.copy(path.join(root, 'scripts/render.mjs'), path.join(pluginRoot, 'render.mjs'));
 await createDependencyCatalogSnapshotFixture(source, [{ name: 'demo', configureManifest: (manifest) => {
-  manifest.platforms = ['generic']; manifest.skills = './skills'; delete manifest.extensions;
-  manifest.scripts = { preApply: { path: './pre-apply.mjs', timeoutMs: 30_000 } };
+  manifest.platforms = ['generic']; delete manifest.skills; delete manifest.extensions;
+  manifest.artifacts = { configKeys: [], scopes: ['user', 'project'] };
+  manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
 } }]);
 const plugin = await readPluginManifest(pluginRoot, { mode: 'bundle' });
-await fs.outputJson(path.join(pluginRoot, 'generic/skills/demo/aw-plugin-requirements.json'), createAwPluginRequirementsReceipt({ name: 'demo', version: '1.0.0' }, plugin.manifest.requires?.aw.capabilities ?? []));
 const catalogPath = path.join(source, 'catalog-manifest.json');
 await fs.writeJson(catalogPath, { ...await fs.readJson(catalogPath), entries: [await createCatalogManifestV7Entry(plugin, pluginRoot)] });
 const env = { ...process.env, AW_HOME: awHome };
@@ -39,9 +35,12 @@ const productionRunner = defaultPluginProcessRunner.run.bind(defaultPluginProces
 const waitingForLock = mode === 'wait-lock';
 const preparedBeforeWrite = mode === 'prepared-before-write';
 if (readyPath && !waitingForLock && !preparedBeforeWrite) defaultPluginProcessRunner.run = async (invocation, options) => {
-  if (!invocation.args.some((argument) => argument.endsWith('pre-apply.mjs'))) return productionRunner(invocation, options);
+  if (!invocation.args.some((argument) => argument.endsWith('render.mjs'))) return productionRunner(invocation, options);
   return new Promise((_resolve, reject) => {
-    const finish = (): void => { clearTimeout(deadline); reject(new Error('synthetic cleanup failure')); };
+    const finish = (): void => {
+      clearTimeout(deadline);
+      reject(Object.assign(new Error('synthetic cleanup failure'), { code: 'pluginProcessCleanupFailed' }));
+    };
     const deadline = setTimeout(finish, 10_000);
     options.signal?.addEventListener('abort', finish, { once: true });
     void fs.outputFile(readyPath, 'ready\n');

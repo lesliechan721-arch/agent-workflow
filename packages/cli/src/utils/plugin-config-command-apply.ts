@@ -35,7 +35,6 @@ export interface ConfigCommandPackageReview extends ManagedCommandRouteReview {
 export interface ConfigCommandPackageEvidence {
   packageId: string;
   keepRevision?: true;
-  preApply?: true;
   expectedPackage?: PreparedManagedCommandPackage['expectedPackage'];
   record?: PreparedManagedCommandPackage['record'];
   resourceDigest?: string;
@@ -192,7 +191,6 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
         entry.candidate = candidate;
         evidence.expectedPackage = candidate.expectedPackage;
         evidence.record = candidate.record;
-        if (plugin.manifest.kind === 'command' && plugin.manifest.scripts?.preApply) evidence.preApply = true;
         evidence.resourceDigest = candidate.resourceDigest;
         evidence.review = await inspectConfigCommandPackageReview(options, target, candidate);
       } catch (error) {
@@ -203,7 +201,6 @@ export async function prepareConfigCommandPackages(options: ApplyPluginConfigOpt
         entry.candidate = undefined;
         delete evidence.expectedPackage;
         delete evidence.record;
-        delete evidence.preApply;
         delete evidence.resourceDigest;
       }
     }

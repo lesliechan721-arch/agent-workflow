@@ -31,8 +31,6 @@ import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { readDemand } from '../recovery/demand.js';
 import type { DemandSnapshot } from '../recovery/demand.js';
 import { hasSharedUserPackage } from '../platforms/layout.js';
-import { preparePortableRecovery } from '../portable/recovery.js';
-import type { PortablePreparation } from '../portable/recovery.js';
 import {
   isInstalledSkillProvider,
   projectJointDemand,
@@ -542,9 +540,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       || error.code === 'targetsNotConfigured' && !options.retireUnselectedTargets)
       || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
   const dispose = context.dispose;
-  let portableUserContext: Awaited<ReturnType<typeof createScopeContext>> | undefined;
   context.dispose = async () => {
-    await Promise.all([...children.map((child) => child.context.dispose()), portableUserContext?.dispose(),
+    await Promise.all([...children.map((child) => child.context.dispose()),
       plan.standaloneCommands && disposeCommandCandidates(plan.standaloneCommands.candidates)]);
     await dispose();
   };
@@ -674,19 +671,10 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plan.dependencyCleanupTargets = automaticRetirements.map((item) => ({ pluginId: item.pluginId, agent: item.target, scope: item.scope }));
     const nativeTargets = targets.filter((target) => target !== 'generic');
     const batch = isInstallBatch(command);
-    const hasSelectedScripts = selected.some((item) => item.plugin.manifest.scripts?.preApply);
     const portableGenerations = new Map<string, Promise<void>>();
     const portableRenderResults: PreparedArtifactRenderResults = new Map();
     const targetGroups: Array<typeof targets> = batch ? [...nativeTargets, ...targets.filter((target) => target === 'generic')].map((target) => [target])
       : [...(nativeTargets.length ? [nativeTargets] : []), ...targets.filter((target) => target === 'generic').map((target) => [target])];
-    const inheritedScripts = isInstallBatch(command) ? new Set(selected.filter((item) => {
-      if (item.scope !== 'user' || !item.plugin.manifest.scripts?.preApply) return false;
-      const contributions = selectedContributions.get(item)!;
-      return !contributions.some((entry) => entry.scope === 'user')
-        && contributions.some((entry) => entry.scope === 'project' && entry.root !== item.pluginId)
-        && !(requestedIds.has(item.pluginId) && (!options.exactTargets || options.exactTargets.some((exact) =>
-          exact.pluginId === item.pluginId && exact.agent === item.target && contributions.some((entry) => entry.scope === exact.scope))));
-    })) : new Set<JointPlacement>();
     // Existing personal providers only enter the write batch if their reviewed
     // output needs work. A selected personal root still receives its normal action.
     const inheritedUserDependency = (item: JointPlacement) => item.scope === 'user'
@@ -730,8 +718,6 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     };
     const prepareGroup = async (currentScope: Scope, groupTargets: typeof targets,
       awaitSharedNativePreparation?: () => Promise<void>, awaitLockedPeerRenderers?: () => Promise<void>) => {
-      const inheritedPortableProviderIds = currentScope === 'user' && groupTargets.includes('generic')
-        ? [...inheritedScripts].filter((item) => item.target === 'generic').map((item) => item.pluginId) : [];
       const placements = preparedPlacements.filter((item) => item.scope === currentScope && groupTargets.includes(item.target));
       if (!placements.length) return;
       const sourceDemand = currentScope === 'project' ? snapshot.project! : snapshot.user;
@@ -751,7 +737,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         && placements.some((item) => item.target === target.agent && item.pluginId === target.pluginId)) ? 'reinstall' : 'sync';
       const child = await prepareChild(childCommand,
         [...new Set(placements.map((item) => item.pluginId))], { ...options, scope: currentScope, targets: groupTargets, all: false,
-          sharedReferenceView, inheritedPortableProviderIds,
+          sharedReferenceView,
           cwd: snapshot.context.projectRoot ?? options.cwd, demandOverride: childDemand,
           exactTargets: placements.map((item) => ({ pluginId: item.pluginId, agent: item.target })),
           nativeActivationOnlyTargets: activationOnlyTargets.filter((item) => item.scope === currentScope
@@ -845,34 +831,6 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           }, { signal: options.signal, ...(peers ? { limit: scoped.length } : {}) });
           children.splice(start, children.length - start, ...ordered.filter((child): child is RecoveryPlan => child !== undefined));
         } else for (const job of scoped) await prepareGroup(job.currentScope, job.groupTargets);
-      }
-    }
-    if (hasSelectedScripts && (batch || command === 'reinstall')) {
-      const projectPortable = children.find((child) => child.options.scope === 'project' && child.portableGroups.length);
-      const consumers = (projectPortable?.portableGroups ?? []).map((group) => ({ pluginId: group.options.selector,
-        providers: [...dependencyGraph.providers({ pluginId: group.options.selector, target: 'generic', scope: 'project' })]
-          .filter((item) => item.scope === 'user').map((item) => item.pluginId) }));
-      const required = [...new Set(consumers.flatMap((item) => item.providers))];
-      if (projectPortable && required.length) {
-        const userPortable = children.find((child) => child.options.scope === 'user' && child.options.targets?.includes('generic'));
-        const reviewed = new Map([...(userPortable?.portableProtectionGroups ?? []), ...(userPortable?.portableGroups ?? [])]
-          .map((group) => [group.options.selector, group]));
-        const providerContext = userPortable?.context ?? (portableUserContext = await createScopeContext({ ...options, scope: 'user' }));
-        // First Project install can reuse a healthy User provider without creating a User execution row.
-        await mapInstallReads(required.filter((id) => !reviewed.has(id)), async (selector) => {
-          const provider = await preparePortableRecovery({ scope: 'user', context: providerContext, selector, agents: ['generic'],
-            cliVersion: options.cliVersion, catalogOperationContext: snapshot.user.catalogOperationContext,
-            onScriptExecuted: () => { nativeObservationBatch?.invalidateAll(); catalogReadScope?.invalidateBundleReads(); },
-            signal: options.signal }, catalogReadScope, portableGenerations, portableRenderResults);
-          delete provider.options.signal;
-          delete provider.options.onScriptExecuted;
-          reviewed.set(selector, provider);
-        }, { signal: options.signal });
-        const checks = new Map<string, PortablePreparation[]>();
-        for (const consumer of consumers) if (consumer.providers.length) {
-          checks.set(consumer.pluginId, consumer.providers.map((id) => reviewed.get(id)!));
-        }
-        projectPortable.options.portableProviderChecks = checks;
       }
     }
     if (batch) for (const currentScope of snapshot.context.scopes) {
@@ -1077,7 +1035,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       joint.targetOrder = order;
     }
     // Each native group already sealed its targets. Rebuild only when a later group
-    // can change its marketplace descriptor, script authorization or command-package review.
+    // can change its marketplace descriptor or command-package review.
     const nativeGroups = children.flatMap((child) => child.nativeGroups.map((group) => ({ child, group })));
     const platforms = [...new Set(nativeGroups.map(({ group }) => group.platform))];
     const retained = (child: RecoveryPlan) => child.nativeGroups.flatMap(({ preview }) =>
@@ -1086,9 +1044,6 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       const peers = nativeGroups.filter(({ group }) => group.platform === platform);
       for (const { child, group } of peers) {
         const crossScope = children.filter((sibling) => sibling.options.scope !== child.options.scope);
-        const scripts = group.preview.operationPlan?.actions.filter((action) => action.kind === 'runPreApply') ?? [];
-        const script = crossScope.some((sibling) => sibling.preApplyAuthorization?.some((authorization) =>
-          scripts.some((action) => action.pluginId === authorization.pluginId && action.platform === authorization.platform)));
         const deployments = group.preview.operationPlan?.deploymentPlans;
         const sharedPackage = crossScope.some((sibling) => retained(sibling).some((id) => group.pluginIds.includes(id))
           || retained(child).some((id) => sibling.receipt.requestedRoots.includes(id))
@@ -1100,7 +1055,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         const sharedMarketplace = (platform === 'both' || platformPlacementPolicy(platform).usesSharedMarketplace)
           && (peers.length > 1 || !sealedEnsure);
         const sharedPermissions = isPermissionHost(platform) && peers.length > 1;
-        if (script || sharedPackage || sharedMarketplace || sharedPermissions
+        if (sharedPackage || sharedMarketplace || sharedPermissions
           || group.preview.operationPlan && nativeObservationBatch
             && group.preview.nativePreviewEpoch !== nativeObservationBatch.writeEpoch) {
           await refreshRecoveryNativePreviews(child, catalogReadScope, options.signal, [group], nativeObservationBatch, true);
@@ -1203,9 +1158,6 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         child.receipt.requestedTargets.filter((target) => joint.providerRetirements.has(targetKey(target)))),
       activationOnlyTargets, rebuildTargets, previousGraph: previous?.graph, portableGroups: children.flatMap((child) => child.portableGroups),
       removalTargets: children.filter((child) => child.command === 'cleanup').flatMap((child) => child.receipt.requestedTargets),
-      preApplyTargets: children.flatMap((child) => (child.preApplyAuthorization ?? []).map((entry) => ({
-        pluginId: entry.pluginId, agent: entry.platform, scope: entry.scope,
-      }))),
       sourceCandidates: plan.sourceRefreshes.map((source) => ({ ...source, requiresConfirmation: true })),
       commandPackages: [
         ...(plan.standaloneCommands?.entries ?? []).map(({ action, dependencies }) => ({

@@ -20,7 +20,7 @@
 
 ## 2. 联合恢复状态（Live Status）分层架构
 
-命令 `aw plugin status [--context user|project]` 组合授权上下文中的两份 Intent、单一本机策略、Active Catalog、各原生平台与 generic 现场，输出统一的联合恢复状态。只读操作不创建持久状态、不运行 renderer/preApply、不取得工具或修改信任。未知需求保持 `unknown`；基础现场观察复用，不能递归调用 status。
+命令 `aw plugin status [--context user|project]` 组合授权上下文中的两份 Intent、单一本机策略、Active Catalog、各原生平台与 generic 现场，输出统一的联合恢复状态。只读操作不创建持久状态、不运行 renderer、不取得工具或修改信任。未知需求保持 `unknown`；基础现场观察复用，不能递归调用 status。
 
 一次独立证据阶段先从声明、偏好与 Active 计算候选位置，再按真实部署绑定观察现场，最后冻结该阶段使用的提供者图。状态判定消费冻结图和现场事实；上游阻断仍保留根自身、提供者、候选与已知残留的独立观察。窗口时效见[写入流程](lifecycle.md#写入流程与确认)。
 
@@ -89,7 +89,7 @@ TUI 安装在准备 Review 和取得写锁后各自校验当前 Active Catalog�
 
 同一 Catalog 快照与插件目录的静态声明只读取一次。空集合状态使用未按平台分区的声明计算输入摘要；状态投影结合已安装角色的指令接收者，再判断能力缺口和依赖。两处共用磁盘读取，各自保留所需的分区语义。
 
-状态只运行固定有界 probe，不启动模型、preApply 或 renderer，不安装工具、不更新来源、不修改信任。User 查询使用隔离 neutral cwd，Project 查询绑定精确项目。跨 scope 的入口发现仅在配置根相同时共享；Pi 的相对 `PI_CODING_AGENT_DIR` 在 Project 下指向不同配置根时，发现也绑定实际 Project cwd。Codex 使用 scoped plugin list；Claude 使用 plugin list 和 marketplace list；Copilot 使用对应原生清单的 enabled；Grok 使用 list/inspect 的各自字段。Pi list 仅提供可见包与 scope，activation 保持 unknown。缺少 Project 段时，该范围的登记保持未确认。所有清单均不提升为模型采用证据。Codex private cache 不进入删除授权。
+状态只运行固定有界 probe，不启动模型或 renderer，不安装工具、不更新来源、不修改信任。User 查询使用隔离 neutral cwd，Project 查询绑定精确项目。跨 scope 的入口发现仅在配置根相同时共享；Pi 的相对 `PI_CODING_AGENT_DIR` 在 Project 下指向不同配置根时，发现也绑定实际 Project cwd。Codex 使用 scoped plugin list；Claude 使用 plugin list 和 marketplace list；Copilot 使用对应原生清单的 enabled；Grok 使用 list/inspect 的各自字段。Pi list 仅提供可见包与 scope，activation 保持 unknown。缺少 Project 段时，该范围的登记保持未确认。所有清单均不提升为模型采用证据。Codex private cache 不进入删除授权。
 
 Pi 首次 ensure 只有在源位置、归属和物理 slot 均确认为不存在时，才可把新独占源交给原生 install。宿主命令自行执行信任门禁，AW 不授信；unknown 不允许替换或删除既有内容。成功后按原生 list 可报告的精确登记核验。普通包用登记及内容确认即可就绪。Agents 组件另核对实际消费者配置、访问、授权和能力。AW 在固定包位置核对归属、扩展声明和发布时记录的 `index.mjs` 摘要后，角色消费者检查跳过已证实由 AW 生成的 Hook、MCP 和 Instruction 扩展。缺少入口摘要或入口内容漂移时，按实际扩展继续观察。入口摘要仅供角色消费者检查。
 
@@ -103,7 +103,7 @@ Grok inspect.projectTrusted 仅表示当前目录与运行时信任，不是新�
 
 Copilot 与 Pi 在同一次证据检查内可并行读取独立的不可变输入与可变现场，两项都结束后再比较，常规检查逐次重新读取，并保留不可变输入失败与 stale 的优先级。新建单个 Pi ensure 目标时，若同 session 仅有该目标、单 binding/plan 且无阻断或缺项，紧邻返回前的检查可复用同 build 渲染后取得的 discovery；原生事实与完整本地副本、配置、owner 等 observation 仍重新读取。此复用只交给首次创建者，缓存命中、执行和写后检查保持 fresh；并入其他可写目标时回退完整检查。首次返回检查失败不污染已构建目标的缓存，恢复输入后同 key 再准备仍执行完整检查。
 
-已按平台核对的非 Codex 联合安装组，以及单独的 Copilot、Pi 原生路由，可以在紧邻执行时完成一次完整入口核验。它适用于一个已冻结的非空 ensure 部署，组件齐全、现有包和归属可确定，动作只涉及发布、登记、刷新或启用。带脚本、托管命令写入、阻断或补足删除的目标分别检查。Codex 使用自己的登记和启用复核。Pi 有效清单仅缺 Project 段时，还要求包及归属均为 absent、无共享引用、全部 owner 槽位为空，动作仅为发布与登记。此时 registration 保持 unknown，原生客户端仍可拒绝未信任项目。入口核验失败沿用 preflight 错误路径。成功结果仅供这次调用的首个生命周期检查使用，写后观察和最终状态都重新取证。
+已按平台核对的非 Codex 联合安装组，以及单独的 Copilot、Pi 原生路由，可以在紧邻执行时完成一次完整入口核验。它适用于一个已冻结的非空 ensure 部署，组件齐全、现有包和归属可确定，动作只涉及发布、登记、刷新或启用。带托管命令写入、阻断或补足删除的目标分别检查。Codex 使用自己的登记和启用复核。Pi 有效清单仅缺 Project 段时，还要求包及归属均为 absent、无共享引用、全部 owner 槽位为空，动作仅为发布与登记。此时 registration 保持 unknown，原生客户端仍可拒绝未信任项目。入口核验失败沿用 preflight 错误路径。成功结果仅供这次调用的首个生命周期检查使用，写后观察和最终状态都重新取证。
 
 Pi 的首包登记可能使原生清单显示此前不可见的 Project 段。同批后续 ensure 对原先没有目标包、归属和本地登记的目标，可以接受其登记由段不可见变成已确认缺席。新清单的全部 Project 来源必须精确匹配本批在同一项目配置和客户端中确认的登记，其他冻结证据继续逐项核对。
 
@@ -202,8 +202,7 @@ sequenceDiagram
   - 普通保存先通过 schema 和引用预检，再提交用户文档；按请求另行准备既有输出刷新。
   - `configWrite` 精确报告 `notStarted`、`failed`、`succeeded`，独立 apply 不重复保存。
   - 应用配置时，已交付 Skill 的调用限制沿用安装和同步的警告，保留插件、目标、作用域和 Skill 身份。保存并应用、批量保存及单独重试应用若在中途停止，回执保留已经确认的目标、对应警告和失败目标。单独重试只应用已保存配置，界面据此显示本次写入状态。 后续重试沿用上一次 Review 选定的平台，完成的位置从待办中移出。同一位置只有部分内容确认交付时，结果标明仍需检查的输出。项目失败按实际项目位置记录，即使配置保存在个人层。
-  - **已保存配置绝不回滚**：一旦原子提交完成，无论后续的平台发现、依赖解析、renderer 或 preApply 抛出何种异常，**已提交的配置文档绝不被撤销**。回执以 `partial` 或 `unavailable` 报告，并附带安全恢复指引（如 `aw plugin sync`）。
-  - 状态检查与预览不运行 preApply。
+  - **已保存配置绝不回滚**：一旦原子提交完成，无论后续的平台发现、依赖解析或 renderer 抛出何种异常，**已提交的配置文档绝不被撤销**。回执以 `partial` 或 `unavailable` 报告，并附带安全恢复指引（如 `aw plugin sync`）。
   - JSON stdout 仅输出一个安全回执，敏感值不进入 argv、诊断或 Review。
 - **Config Review 证据绑定**：
   - Config Review 与锁内 writer 使用同一用户文档、profile、context 和有效输入证据。
@@ -212,9 +211,9 @@ sequenceDiagram
   - apply 通过同一动作图刷新已有的受影响原生、generic 与共享命令包输出。只有刷新确需的提供者才进入恢复闭包；若绑定个人提供者需要跨范围写入，使用[生命周期规定的确认和归属门禁](lifecycle.md#依赖与部分成功)。其他缺失输出提示同步。命令包发布前复核 Active 版本、现有归属、安装证据、资源与可见权限影响。证据变动时重新准备 Review。失败阻断相关消费者，独立目标继续。apply 沿用现有 Intent 与目标。
   - 平台共享影响以实际渲染单元和组件为依据。命令包单独记录路由变化和配置快照差异（`scope: "common"` 与 `scope: "platform"`）。带 `--platform` 的应用仅更新该平台快照（对 `kind: "command"` 报错拒绝）。公共配置改变时刷新动态路由、`scope: "common"` 快照及已受影响的平台快照，并发布新 `revision`。完整条件见[命令包维护与配置应用](../../reference/managed-commands.md#包维护与配置应用)。
 
-配置变化先定位受影响的消费者，再为实际执行的目标展开依赖。影响分析同时纳入 `artifacts.configKeys`、消费方 `fragments.*.configKeys` 与提供方 `fragmentProviders.*.providerConfigKeys`：仅修改消费方自身 `fragments` 引用的键时只刷新该消费方；修改提供方未列在 `providerConfigKeys` 的键（如 `providerConfigKeys: []` 时）不会级联刷新下游片段消费方。已知没有任何受影响消费者时，即使现场清单不完整也只保存配置；清单不完整不能证明未安装，但不能扩大到无关产物的刷新。需要 `preApply` 确认时检查传递闭包中的脚本声明；闭包不完整时不能证明不存在脚本。旧配置缺失必填值、字段无效或读取错误时，允许为修复后的 Portable 目标收集必要脚本授权，但不跳过新值、来源、依赖或现场的实际执行核验。只有变更键全部用于已安装命令包的运行时配置、平台与 Portable 输出均无影响、路由与权限证据也相符时，才能直接刷新命令快照。发布仍检查经过 Review 的候选与现场权限。 旧 Store 损坏或影响无法确定时，保守把当前上下文的可见且有效策略下的原生和 generic 消费位置纳入影响范围；只有已知影响为空才可缩小到不刷新。TUI 保存、批保存及重置 Review 共用该影响结果，重置仅保存不授权脚本。
+配置变化先定位受影响的消费者，再为实际执行的目标展开依赖。影响分析同时纳入 `artifacts.configKeys`、消费方 `fragments.*.configKeys` 与提供方 `fragmentProviders.*.providerConfigKeys`：仅修改消费方自身 `fragments` 引用的键时只刷新该消费方；修改提供方未列在 `providerConfigKeys` 的键（如 `providerConfigKeys: []` 时）不会级联刷新下游片段消费方。已知没有任何受影响消费者时，即使现场清单不完整也只保存配置；清单不完整不能证明未安装，但不能扩大到无关产物的刷新。只有变更键全部用于已安装命令包的运行时配置、平台与 Portable 输出均无影响、路由与权限证据也相符时，才能直接刷新命令快照。发布仍检查经过 Review 的候选与现场权限。 旧 Store 损坏或影响无法确定时，保守把当前上下文的可见且有效策略下的原生和 generic 消费位置纳入影响范围；只有已知影响为空才可缩小到不刷新。TUI 保存、批保存及重置 Review 共用该影响结果，重置仅保存配置层。
 
-单独运行 CLI `plugin config apply` 时，若锁内状态已核实全部候选 Native 位置，且只有部分产物与已保存配置或现场内容不符，就为这些位置及其提供者准备刷新。需要复核的权限仍进入 Review。当前输入对应的空交付已经核实时，重复应用直接完成。命令包变更、Portable 输出或现场证据不足时沿用完整准备；闭包中的 preApply 仍单独核验。
+单独运行 CLI `plugin config apply` 时，若锁内状态已核实全部候选 Native 位置，且只有部分产物与已保存配置或现场内容不符，就为这些位置及其提供者准备刷新。需要复核的权限仍进入 Review。当前输入对应的空交付已经核实时，重复应用直接完成。命令包变更、Portable 输出或现场证据不足时沿用完整准备。
 
 TUI 保存前记录各 profile 的影响范围，与成功写入的配置摘要和 Catalog 代际一起交给随后执行的更新操作。独立重试、配置被外部改动、代际变化，或无法证明受影响命令包的生产者无依赖时，重新准备现有输出及其提供者。TUI 操作结果后的页面刷新独立重新读取需求、部署偏好、配置、Portable、宿主与来源状态，不复用操作回执的最终状态。
 

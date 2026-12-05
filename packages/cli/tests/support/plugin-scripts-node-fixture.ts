@@ -75,8 +75,8 @@ export async function writeNodeScriptFixture(repoRootPath: string): Promise<void
   manifest.platforms = ['claude'];
   delete manifest.apps;
   manifest.scripts = {
-    preApply: {
-      path: './scripts/runtime.mjs',
+    helpers: {
+      config: './scripts/runtime.mjs',
     },
     node: {
       packageRoot: './scripts',

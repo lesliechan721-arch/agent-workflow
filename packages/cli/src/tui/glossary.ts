@@ -53,8 +53,8 @@ export function sharedNativeStateLabel(
 export function recoveryReason(code: string): string {
   const labels: Record<string, string> = {
     targetPlacementConflict: 'Agent 目录冲突', agentDirectoryConflict: 'Agent 目录冲突',
-    permissionDenied: '没有写入权限', preApplyFailed: '安装检查未通过',
-    preApplyAuthorizationRequired: '需要确认安装检查', nativeToolAuthorizationRequired: '需要确认原生工具变更',
+    permissionDenied: '没有写入权限',
+    nativeToolAuthorizationRequired: '需要确认原生工具变更',
     dependencyApplyFailed: '所需插件未完成更新', dependencyExcluded: '所需插件已关闭此 Agent',
     providerSwitchCleanupFailed: '旧安装位置尚未清理', sourceUnavailable: '插件来源不可用',
     providerSwitchVerificationFailed: '替代位置尚未确认就绪，已保留原副本',

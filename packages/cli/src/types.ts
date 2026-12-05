@@ -49,7 +49,6 @@ export type RebuildActionName =
   | 'stale.cleanup'
   | 'native.write'
   | 'artifacts.write'
-  | 'preApply'
   | 'postcheck.inspect'
   | 'recovery.cleanup'
   | 'cleanup.owned'

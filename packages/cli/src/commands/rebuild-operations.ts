@@ -63,7 +63,6 @@ export interface DesiredTarget {
   artifacts: readonly GeneratedArtifact[];
   operationActions?: readonly OperationAction[];
   catalog?: CatalogResolution;
-  preApplySource: PluginMeta;
   forceExclusiveCleanup?: boolean;
   commandResults?: CommandProducerResult[];
 }
@@ -111,11 +110,6 @@ export interface RebuildFailedResult extends RebuildResultBase {
 
 export type RebuildResult = RebuildSucceededResult | RebuildFailedResult;
 
-export interface RebuildPreApplyInvocation {
-  target: DesiredTarget;
-  plugin: PluginMeta;
-}
-
 export interface RebuildTargetDriver {
   ownership: OwnedComponentExecutor;
   applyManagedCommands?(target: DesiredTarget): Promise<void>;
@@ -134,7 +128,6 @@ export interface RebuildTargetDriver {
   probeNative?: NativeOwnershipProbe;
   probeNativeHealth?: NativeOwnershipProbe;
   removeNative?: NativeOwnershipRemove;
-  runPreApply(invocation: RebuildPreApplyInvocation): Promise<void>;
 }
 
 export interface DeferredRebuildPostcheckFailure {
@@ -223,7 +216,6 @@ const REBUILD_ACTION_FAILURE_MESSAGES: Record<RebuildActionName, string> = {
   'stale.cleanup': '清理过期组件失败。',
   'native.write': '写入平台插件失败。',
   'artifacts.write': '写入插件文件失败。',
-  preApply: '运行 preApply 失败。',
   'postcheck.inspect': '检查写入结果失败。',
   'recovery.cleanup': '清理失败写入失败。',
   'cleanup.owned': '清理 AW 组件失败。',
@@ -376,11 +368,9 @@ function validateDesiredTarget(target: DesiredTarget): void {
   }
   if (
     target.plugin.manifest.name !== pluginName
-    || target.preApplySource.manifest.name !== pluginName
     || target.plugin.manifest.version !== pluginVersion
-    || target.preApplySource.manifest.version !== pluginVersion
   ) {
-    throw new Error('Desired target plugin name/version does not match its preApply source and identity.');
+    throw new Error('Desired target plugin name/version does not match its identity.');
   }
   if (!NATIVE_PLATFORM_TARGETS.includes(platform)) {
     throw new Error(`Desired target platform is invalid: ${String(platform)}`);
@@ -651,7 +641,6 @@ async function materializeTarget(options: {
   accumulator: ResultAccumulator;
   events: RebuildActionEvents;
   inspection?: OwnershipInspection;
-  preApplyCompleted?: boolean;
   skipStaleCleanup?: boolean;
 }): Promise<RebuildResult> {
   const { command, target, driver, accumulator, events } = options;
@@ -680,17 +669,6 @@ async function materializeTarget(options: {
   if (collision) {
     recordInspectionResiduals(accumulator, inspection);
     return failed(command, target, accumulator, 'preflight.inspect', collision);
-  }
-
-  if (!options.preApplyCompleted && target.preApplySource.manifest.scripts?.preApply) {
-    try {
-      await action(accumulator, 'preApply', () => driver.runPreApply({
-        target,
-        plugin: target.preApplySource,
-      }), events);
-    } catch (error) {
-      return failed(command, target, accumulator, 'preApply', errorMessage(error), readSafeOperationError(error));
-    }
   }
 
   const desiredComponents = new Set(target.desiredOwnedComponents ?? target.ownedComponents);
@@ -867,14 +845,8 @@ async function executeUninstall(options: {
   return succeeded('uninstall', target, accumulator);
 }
 
-export function hasPlannedPreApply(target: DesiredTarget): boolean {
-  return !!target.preApplySource.manifest.scripts?.preApply
-    && (!target.platformDeployment || !target.operationActions || target.operationActions.some((action) => action.kind === 'runPreApply'));
-}
-
 function canVerifyPlatformAtExecution(command: RebuildCommand, target: DesiredTarget): boolean {
   return (command === 'install' || command === 'sync' || command === 'reinstall' && target.identity.platform === 'codex')
-    && !hasPlannedPreApply(target)
     && target.platformDeployment?.canVerifyAtExecution() === true;
 }
 
@@ -902,11 +874,6 @@ export async function executeRebuildOperation(options: {
       accumulator.actions.push(...options.preparation?.actions ?? []);
       const verifyAtExecution = canVerifyPlatformAtExecution(options.command, options.target);
       if (!verifyAtExecution) await options.target.platformDeployment.verify();
-      if (!options.preparation && options.command !== 'cleanup' && options.command !== 'uninstall'
-        && hasPlannedPreApply(options.target)) {
-        await action(accumulator, 'preApply', () => options.driver.runPreApply({ target: options.target, plugin: options.target.preApplySource }), events);
-        await options.target.platformDeployment.verify();
-      }
       const managedCommandsApplied = !verifyAtExecution && options.driver.applyManagedCommands !== undefined;
       if (managedCommandsApplied) await options.driver.applyManagedCommands!(options.target);
       const codexActivationMigration = options.codexActivationMigration;
@@ -1040,7 +1007,6 @@ async function executeRebuildOperationCore(
       events,
       ...(preparation ? {
         inspection: preparation.inspection,
-        preApplyCompleted: true,
       } : {}),
     });
   }
@@ -1093,24 +1059,6 @@ async function executeRebuildOperationCore(
       recordInspectionResiduals(accumulator, inspection);
       return failed('reinstall', options.target, accumulator, 'preflight.inspect', collision);
     }
-
-    if (options.target.preApplySource.manifest.scripts?.preApply) {
-      try {
-        await action(accumulator, 'preApply', () => options.driver.runPreApply({
-          target: options.target,
-          plugin: options.target.preApplySource,
-        }), events);
-      } catch (error) {
-        return failed(
-          'reinstall',
-          options.target,
-          accumulator,
-          'preApply',
-          errorMessage(error),
-          readSafeOperationError(error),
-        );
-      }
-    }
   }
 
   const cleanupResult = await executeCleanup({
@@ -1128,7 +1076,6 @@ async function executeRebuildOperationCore(
     accumulator,
     events,
     inspection,
-    preApplyCompleted: true,
     skipStaleCleanup: true,
   });
 }
@@ -1137,7 +1084,6 @@ export async function prepareRebuildOperation(options: {
   command: 'install' | 'sync' | 'reinstall';
   target: DesiredTarget;
   driver: RebuildTargetDriver;
-  skipPreApply?: boolean;
   onActionEvent?: (event: RebuildActionEvent) => void | Promise<void>;
   now?: () => number;
 }): Promise<PrepareRebuildOperationResult> {
@@ -1207,27 +1153,6 @@ export async function prepareRebuildOperation(options: {
         collision,
       ),
     };
-  }
-
-  if (!options.skipPreApply && hasPlannedPreApply(options.target)) {
-    try {
-      await action(accumulator, 'preApply', () => options.driver.runPreApply({
-        target: options.target,
-        plugin: options.target.preApplySource,
-      }), events);
-    } catch (error) {
-      return {
-        status: 'failed',
-        result: failed(
-          options.command,
-          options.target,
-          accumulator,
-          'preApply',
-          errorMessage(error),
-          readSafeOperationError(error),
-        ),
-      };
-    }
   }
 
   return {

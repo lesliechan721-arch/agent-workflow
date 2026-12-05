@@ -203,12 +203,10 @@ async function writeRuntimeScriptFixture(repoRoot: string): Promise<void> {
   const manifest = await readFixturePluginManifest(repoRoot);
   await fs.ensureDir(path.join(pluginRoot, 'scripts'));
   await fs.writeFile(path.join(pluginRoot, 'scripts', 'lifecycle.mjs'), 'import "./shared.mjs";\n', 'utf8');
-  await fs.writeFile(path.join(pluginRoot, 'scripts', 'aw-config.mjs'), 'import "./shared.mjs";\n', 'utf8');
   await fs.writeFile(path.join(pluginRoot, 'scripts', 'shared.mjs'), 'export const ok = true;\n', 'utf8');
   manifest.scripts = {
-    preApply: { path: './scripts/lifecycle.mjs' },
     helpers: {
-      config: './scripts/aw-config.mjs',
+      config: './scripts/lifecycle.mjs',
     },
   };
   await writeFixturePluginManifest(repoRoot, manifest);
@@ -233,7 +231,9 @@ async function writePackageRuntimeFixture(repoRoot: string): Promise<void> {
   );
   await fs.writeFile(path.join(pluginRoot, 'scripts', 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n', 'utf8');
   manifest.scripts = {
-    preApply: { path: './scripts/lifecycle.mjs' },
+    helpers: {
+      config: './scripts/lifecycle.mjs',
+    },
     node: {
       packageRoot: './scripts',
     },
@@ -1182,7 +1182,7 @@ describe('bundle layout validation', () => {
     }
   });
 
-  it('rejects bundles missing preApply, helper, or runtime sibling files', async () => {
+  it('rejects bundles missing helper or runtime sibling files', async () => {
     const repoRoot = await makeTempRepo();
     await writeRuntimeScriptFixture(repoRoot);
     const embeddedRoot = await createSyntheticEmbeddedRoot(repoRoot);
@@ -1192,13 +1192,9 @@ describe('bundle layout validation', () => {
     await expect(validateBundleLayout(embeddedRoot)).resolves.toBeUndefined();
 
     await fs.remove(path.join(pluginRoot, 'scripts', 'lifecycle.mjs'));
-    await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow('scripts.preApply.path');
-
-    await fs.writeFile(path.join(pluginRoot, 'scripts', 'lifecycle.mjs'), 'import "./shared.mjs";\n', 'utf8');
-    await fs.remove(path.join(pluginRoot, 'scripts', 'aw-config.mjs'));
     await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow('scripts.helpers.config');
 
-    await fs.writeFile(path.join(pluginRoot, 'scripts', 'aw-config.mjs'), 'import "./shared.mjs";\n', 'utf8');
+    await fs.writeFile(path.join(pluginRoot, 'scripts', 'lifecycle.mjs'), 'import "./shared.mjs";\n', 'utf8');
     await fs.remove(path.join(pluginRoot, 'scripts', 'shared.mjs'));
     await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow('Unable to resolve relative import "./shared.mjs"');
   });
@@ -1279,7 +1275,7 @@ describe('bundle layout validation', () => {
     await fs.writeFile(path.join(scriptsRoot, 'helper.cjs'), 'module.exports = "helper-ok";\n', 'utf8');
     await fs.writeFile(path.join(scriptsRoot, 'aw-config.mjs'), 'export default {};\n', 'utf8');
     await updateFixturePluginManifest(repoRoot, (manifest) => {
-      manifest.scripts.preApply = { path: './scripts/lifecycle.cjs' };
+      manifest.scripts.helpers = { config: './scripts/lifecycle.cjs' };
     });
 
     const embeddedRoot = await createSyntheticEmbeddedRoot(repoRoot);
@@ -1318,7 +1314,7 @@ describe('bundle layout validation', () => {
     });
     await fs.writeFile(path.join(scriptsRoot, 'aw-config.mjs'), 'export default {};\n', 'utf8');
     await updateFixturePluginManifest(repoRoot, (manifest) => {
-      manifest.scripts.preApply = { path: './scripts/lifecycle.cjs' };
+      manifest.scripts.helpers = { config: './scripts/lifecycle.cjs' };
     });
 
     const embeddedRoot = await createSyntheticEmbeddedRoot(repoRoot);

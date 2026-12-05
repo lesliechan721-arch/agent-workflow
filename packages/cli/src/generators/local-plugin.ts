@@ -627,19 +627,6 @@ function isDeclaredSkillAuthorOnlyFile(plugin: PluginMeta, filePath: string): bo
   return false;
 }
 
-
-function addPreApplyRuntimeEntry(
-  plugin: PluginMeta,
-  rootFiles: Set<string>,
-  nodeEntries: Set<string>,
-): void {
-  const entry = plugin.manifest.scripts?.preApply;
-  if (!entry) return;
-  const filePath = stripDotSlash(entry.path);
-  rootFiles.add(filePath);
-  nodeEntries.add(filePath);
-}
-
 function addHelperRuntimeEntries(
   plugin: PluginMeta,
   rootFiles: Set<string>,
@@ -747,7 +734,6 @@ async function collectRuntimeClosureFiles(
 async function collectAwRuntimeFiles(plugin: PluginMeta): Promise<string[]> {
   const rootFiles = new Set<string>();
   const nodeEntries = new Set<string>();
-  addPreApplyRuntimeEntry(plugin, rootFiles, nodeEntries);
   addHelperRuntimeEntries(plugin, rootFiles, nodeEntries);
   addArtifactRendererRuntimeEntry(plugin, rootFiles, nodeEntries);
   const configSuggestions = plugin.manifest.scripts?.config?.suggestions;

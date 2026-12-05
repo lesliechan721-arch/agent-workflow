@@ -15,16 +15,6 @@
     "generic"
   ],
   "skills": "./skills",
-  "scripts": {
-    "preApply": {
-      "path": "./scripts/check-agent-browser.mjs"
-    },
-    "tests": {
-      "node": [
-        "./scripts/check-agent-browser.test.mjs"
-      ]
-    }
-  },
   "marketplace": {
     "category": "workflow",
     "strict": true,

@@ -18,7 +18,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
 
   it('cleans a transitive orphan closure but preserves a directly declared dependency', async () => {
-    const value = await fixture(false, ['generic'], false, { a: ['b'], b: ['d'], d: [] });
+    const value = await fixture(false, ['generic'], { a: ['b'], b: ['d'], d: [] });
     const project = { ...value.options, scope: 'project' as const };
     await writeIntent(project, { schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [] });
     const user = { ...value.options, scope: 'user' as const };
@@ -48,7 +48,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   }, 30000);
 
   it('keeps an installed dependency out of removal when the other scope cannot read its provider manifest', async () => {
-    const value = await fixture(false, ['generic'], false, { a: ['d'], b: ['x'], x: ['d'], d: [] });
+    const value = await fixture(false, ['generic'], { a: ['d'], b: ['x'], x: ['d'], d: [] });
     const user = { ...value.options, scope: 'user' as const };
     const project = { ...value.options, scope: 'project' as const };
     // Only the user root is installed. The saved project requirement still protects its provider.
@@ -75,7 +75,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   });
 
   it('retains the transitive dependencies when deleting their consumer fails', async () => {
-    const value = await fixture(false, ['generic'], false, { a: ['b'], b: ['d'], d: [] });
+    const value = await fixture(false, ['generic'], { a: ['b'], b: ['d'], d: [] });
     await writeIntent({ ...value.options, scope: 'project' }, { schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [] });
     expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
     const rename = fs.rename.bind(fs);
@@ -92,7 +92,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   }, 30000);
 
   it('retains a shared leaf when a consumer on the second dependency path fails to delete', async () => {
-    const value = await fixture(false, ['generic'], false, { a: ['b', 'c'], b: ['d'], c: ['d'], d: [] });
+    const value = await fixture(false, ['generic'], { a: ['b', 'c'], b: ['d'], c: ['d'], d: [] });
     await writeIntent({ ...value.options, scope: 'project' }, { schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [] });
     expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
     const rename = fs.rename.bind(fs);
@@ -129,7 +129,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       debugLogger: { log: (event) => timing.commandEvent(sequence, event) },
     });
     const graph = shared ? { a: ['d'], b: ['d'], d: [] } : { a: ['d'], b: ['e'], d: [], e: [] };
-    const value = await timing.measure('fixture', 'exact removal catalog', () => fixture(false, ['generic', 'opencode'], false, graph));
+    const value = await timing.measure('fixture', 'exact removal catalog', () => fixture(false, ['generic', 'opencode'], graph));
     await setTargets({ ...value.options, scope: 'user' }, ['generic', 'opencode']);
     await writeIntent({ ...value.options, scope: 'user' }, { schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [] });
     const project = { ...value.options, scope: 'project' as const };
@@ -158,7 +158,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   }, process.platform === 'win32' ? 60_000 : 30_000);
 
   it.each([false, true])('removes a root and selected leaf while respecting intermediate retention (keep=%s)', async (keep) => {
-    const value = await fixture(false, ['generic'], false, { a: ['b'], b: ['d'], d: [] });
+    const value = await fixture(false, ['generic'], { a: ['b'], b: ['d'], d: [] });
     await writeIntent({ ...value.options, scope: 'project' }, { schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [] });
     expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
     const result = await runRecovery('uninstall', ['team/a', 'team/d'], { ...value.options, scope: 'user', keepDependencies: keep });
@@ -210,7 +210,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
   }, 30000);
 
   it('blocks an indirect provider switch that would strand an existing user consumer', async () => {
-    const value = await fixture(false, ['generic'], false, { a: ['d'], b: ['d'], d: [], x: ['d'] });
+    const value = await fixture(false, ['generic'], { a: ['d'], b: ['d'], d: [], x: ['d'] });
     expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
     const user = { ...value.options, scope: 'user' as const };
     expect((await runRecovery('install', ['team/x'], user)).ok).toBe(true);

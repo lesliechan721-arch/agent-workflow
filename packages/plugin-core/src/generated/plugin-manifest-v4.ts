@@ -1187,7 +1187,6 @@ export: string
  * via the `definition` "scripts".
  */
 export interface Scripts {
-preApply?: PreApply
 helpers?: {
 config: string
 }
@@ -1207,14 +1206,6 @@ node?: StringArray
 config?: {
 suggestions: ConfigSuggestionsScript
 }
-}
-/**
- * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema
- * via the `definition` "preApply".
- */
-export interface PreApply {
-path: PluginPath
-timeoutMs?: number
 }
 /**
  * This interface was referenced by `PluginManifestSourceV4`'s JSON-Schema

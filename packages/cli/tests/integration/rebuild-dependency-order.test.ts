@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'fs-extra';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { runCli } from '../../src/index.js';
 import type { LifecycleData } from '../../src/commands/public-lifecycle-result.js';
 import type { CommandResult } from '../../src/output/public-result.js';
@@ -16,10 +16,10 @@ it('rebuilds selected Native roots only after their dependencies succeed', async
   installNativeTestDiscovery({ platforms: ['opencode'], executable: process.execPath });
   const { env, layout } = getCurrentSourceTestIsolation();
   const cwd = await fs.realpath(layout.fixtureCwd);
-  const orderPath = path.join(cwd, 'script-order');
-  const failPath = path.join(cwd, 'fail-middle');
+  const projectPluginRoot = (name: string, source = 'local') =>
+    path.join(cwd, '.opencode', 'plugins', `aw-${source}-${name}`);
   const projectSkill = (name: string, source = 'local') =>
-    path.join(cwd, '.opencode', 'plugins', `aw-${source}-${name}`, 'skills', name, 'SKILL.md');
+    path.join(projectPluginRoot(name, source), 'skills', name, 'SKILL.md');
   const catalogs: Array<{ id: string; plugins: Array<{ name: string; provider?: string }> }> = [
     { id: 'local', plugins: [{ name: 'leaf' }, { name: 'middle', provider: 'leaf' },
       { name: 'root', provider: 'middle' }, { name: 'sibling' }] },
@@ -29,16 +29,10 @@ it('rebuilds selected Native roots only after their dependencies succeed', async
   const publish = async (version: string) => {
     for (const { id, plugins } of catalogs) {
       const source = path.join(cwd, id);
-      for (const { name, provider } of plugins) {
+      for (const { name } of plugins) {
         const bundle = path.join(source, 'plugins', name);
         await fs.outputFile(path.join(bundle, 'skills', name, 'SKILL.md'), skill(name, version));
         await fs.outputFile(path.join(bundle, 'skills', name, 'README.md'), 'Skill fixture.');
-        if (provider) await fs.outputFile(path.join(bundle, 'pre.mjs'), [
-          "import fs from 'node:fs';",
-          `const current = fs.readFileSync(${JSON.stringify(projectSkill(provider))}, 'utf8').includes(${JSON.stringify('Version ' + version)});`,
-          `fs.appendFileSync(${JSON.stringify(orderPath)}, '${name}:' + (current ? 'current' : 'stale') + '\\n');`,
-          ...(name === 'middle' ? [`if (fs.existsSync(${JSON.stringify(failPath)})) process.exit(12);`] : []),
-        ].join('\n'));
       }
       await createDependencyCatalogSnapshotFixture(source, plugins.map(({ name, provider }) => ({
         name, dependencies: provider ? [provider] : [],
@@ -47,7 +41,6 @@ it('rebuilds selected Native roots only after their dependencies succeed', async
           manifest.version = version;
           manifest.extensions = {};
           manifest.skills = './skills';
-          if (provider) manifest.scripts = { preApply: { path: './pre.mjs' } };
         },
       })));
     }
@@ -81,34 +74,46 @@ it('rebuilds selected Native roots only after their dependencies succeed', async
 
   await publish('2.0.0');
   await activate();
-  await fs.writeFile(orderPath, '');
-  await fs.writeFile(failPath, '');
-  const failed = await cli('sync', ...selected, '--rebuild');
-  expect(failed.exitCode, JSON.stringify(failed.result.diagnostics)).toBe(4);
-  expect(await fs.readFile(orderPath, 'utf8'), JSON.stringify(nodes(failed.result))).toBe('middle:current\n');
-  expect(nodes(failed.result)).toEqual(expect.arrayContaining([
-    expect.objectContaining({ pluginId: 'local/middle', execution: 'failed',
-      blockerCodes: expect.arrayContaining(['preApplyFailed']) }),
-    expect.objectContaining({ pluginId: 'local/root', execution: 'not-run',
-      blockerCodes: expect.arrayContaining(['dependencyInstallFailed']) }),
-    expect.objectContaining({ pluginId: 'local/sibling', execution: 'applied' }),
-    expect.objectContaining({ pluginId: 'independent/separate', execution: 'applied' }),
-  ]));
-  await expect(fs.readFile(projectSkill('root'), 'utf8')).resolves.toBe(skill('root', '1.0.0'));
-  await expect(fs.readFile(projectSkill('sibling'), 'utf8')).resolves.toBe(skill('sibling', '2.0.0'));
-  await expect(fs.readFile(projectSkill('separate', 'independent'), 'utf8')).resolves.toBe(skill('separate', '2.0.0'));
+  const move = fs.move.bind(fs);
+  const publishOrder: string[] = [];
+  let failMiddle = true;
+  const moveSpy = vi.spyOn(fs, 'move').mockImplementation(async (source: string, destination: string, options?: fs.MoveOptions) => {
+    for (const [name, provider] of [['middle', 'leaf'], ['root', 'middle']] as const) {
+      if (destination === projectPluginRoot(name) && !source.endsWith('.previous')) {
+        const providerCurrent = (await fs.readFile(projectSkill(provider), 'utf8')).includes('Version 2.0.0');
+        publishOrder.push(`${name}:${providerCurrent ? 'current' : 'stale'}`);
+        if (name === 'middle' && failMiddle) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+    }
+    return move(source, destination, options);
+  });
+  try {
+    const failed = await cli('sync', ...selected, '--rebuild');
+    expect(failed.exitCode, JSON.stringify(failed.result.diagnostics)).toBe(4);
+    expect(publishOrder, JSON.stringify(nodes(failed.result))).toEqual(['middle:current']);
+    expect(nodes(failed.result)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'local/middle', execution: expect.stringMatching(/^(?:failed|partial)$/u) }),
+      expect.objectContaining({ pluginId: 'local/root', execution: 'not-run',
+        blockerCodes: expect.arrayContaining(['dependencyInstallFailed']) }),
+      expect.objectContaining({ pluginId: 'local/sibling', execution: 'applied' }),
+      expect.objectContaining({ pluginId: 'independent/separate', execution: 'applied' }),
+    ]));
+    await expect(fs.readFile(projectSkill('root'), 'utf8')).resolves.toBe(skill('root', '1.0.0'));
+    await expect(fs.readFile(projectSkill('sibling'), 'utf8')).resolves.toBe(skill('sibling', '2.0.0'));
+    await expect(fs.readFile(projectSkill('separate', 'independent'), 'utf8')).resolves.toBe(skill('separate', '2.0.0'));
 
-  await fs.remove(failPath);
-  await fs.writeFile(orderPath, '');
-  const retried = await cli('sync', 'local/root', 'local/leaf', '--rebuild');
-  expect(retried.exitCode, JSON.stringify(retried.result.diagnostics)).toBe(0);
-  expect(await fs.readFile(orderPath, 'utf8')).toBe('middle:current\nroot:current\n');
-  await expect(fs.readFile(projectSkill('root'), 'utf8')).resolves.toBe(skill('root', '2.0.0'));
+    failMiddle = false;
+    publishOrder.length = 0;
+    const retried = await cli('sync', 'local/root', 'local/leaf', '--rebuild');
+    expect(retried.exitCode, JSON.stringify(retried.result.diagnostics)).toBe(0);
+    expect(publishOrder).toEqual(['middle:current', 'root:current']);
+    await expect(fs.readFile(projectSkill('root'), 'utf8')).resolves.toBe(skill('root', '2.0.0'));
 
-  const rebuilt = await cli('sync', 'local/root', '--rebuild');
-  expect(rebuilt.exitCode, JSON.stringify(rebuilt.result.diagnostics)).toBe(0);
-  expect(nodes(rebuilt.result)).toEqual(expect.arrayContaining([
-    expect.objectContaining({ pluginId: 'local/middle', execution: 'no-op' }),
-    expect.objectContaining({ pluginId: 'local/root', execution: 'applied' }),
-  ]));
+    const rebuilt = await cli('sync', 'local/root', '--rebuild');
+    expect(rebuilt.exitCode, JSON.stringify(rebuilt.result.diagnostics)).toBe(0);
+    expect(nodes(rebuilt.result)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ pluginId: 'local/middle', execution: 'no-op' }),
+      expect.objectContaining({ pluginId: 'local/root', execution: 'applied' }),
+    ]));
+  } finally { moveSpy.mockRestore(); }
 }, 60_000);
