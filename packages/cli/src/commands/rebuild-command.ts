@@ -212,7 +212,7 @@ function readSharedLockedPreWriteInventory(
 
 function preparationReads(runtime?: RebuildCommandRuntime) {
   const scope = runtime?.catalogReadScope;
-  if (!scope || !runtime.previewOperationPlan || !runtime.batchInstallPlatform) return;
+  if (!scope || !runtime.previewOperationPlan) return;
   let reads = nativePreparationReads.get(scope);
   if (!reads) {
     reads = { inventories: new Map() };
@@ -1483,10 +1483,12 @@ async function previewOfflineOwnedComponents(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   nativeCliRunner?: NativeCliRunner;
+  nativePreviewEpoch?: number;
   onPreviewStage?: RebuildCommandRuntime['onPreviewStage'];
 }): Promise<RebuildCommandResult> {
   await options.onPreviewStage?.('inventory');
   const preview = mergeRebuildCommandResults([]);
+  preview.nativePreviewEpoch = options.nativePreviewEpoch;
   preview.warnings.push(...cleanupMarketplaceIdentityWarnings(options.targets));
   if (options.evidence) {
     preview.offlineCleanupPlans = options.evidence;
@@ -2083,8 +2085,10 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
   }
   if (!current.confirmedCatalogRetirement) {
     if (!options.runtime?.previewOperationPlan) throw new Error('removedPluginOwnershipConflict');
-    return withRetainedPackages(mergeRebuildCommandResults([]),
+    const preview = withRetainedPackages(mergeRebuildCommandResults([]),
       createOfflineCleanupOperationPlan([], undefined, current.blockers, retainedActions));
+    preview.nativePreviewEpoch = options.runtime.nativeObservationBatch?.writeEpoch;
+    return preview;
   }
   const evidence = current.evidence.filter((entry) => selected.some((target) =>
     target.platform === entry.platform && target.scope === entry.scope));
@@ -2104,7 +2108,16 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
   if (options.runtime?.expectedPlanFingerprint) {
     assertOperationPlanFingerprint(options.runtime.expectedPlanFingerprint, operationPlan);
   }
-  if (selected.length === 0) return withRetainedPackages(mergeRebuildCommandResults([]), operationPlan);
+  if (selected.length === 0) {
+    const empty = withRetainedPackages(mergeRebuildCommandResults([]), operationPlan);
+    if (options.runtime?.previewOperationPlan) {
+      empty.nativePreviewEpoch = options.runtime.nativeObservationBatch?.writeEpoch;
+    }
+    return empty;
+  }
+  if (!options.runtime?.previewOperationPlan && options.runtime?.awHomeMutationToken) {
+    advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
+  }
   const result = options.runtime?.previewOperationPlan
     ? await previewOfflineOwnedComponents({
         targets,
@@ -2112,6 +2125,7 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
         cwd: options.context.executionCwd,
         env: options.context.env,
         nativeCliRunner: options.runtime?.nativeCliRunner,
+        nativePreviewEpoch: options.runtime.nativeObservationBatch?.writeEpoch,
         onPreviewStage: options.runtime?.onPreviewStage,
       })
     : await cleanupOfflineOwnedComponents({
@@ -2183,14 +2197,33 @@ async function runRebuildCommandInSession(
       options.runtime.signal);
   };
   const readCache = preparationReads(options.runtime);
+  const sortedRuntimeEnv = Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b));
   let ordinaryInventory: Promise<CatalogSourceReferenceInventory> | undefined;
   const readOrdinaryInventory = (): Promise<CatalogSourceReferenceInventory> => {
     if (ordinaryInventory) return ordinaryInventory;
-    const key = JSON.stringify([inventoryRequest.cwd, inventoryRequest.scope, Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b))]);
+    const token = options.runtime?.awHomeMutationToken;
+    const key = JSON.stringify([
+      inventoryRequest.cwd,
+      inventoryRequest.scope,
+      options.runtime?.catalogReadScope?.invalidationEpoch ?? null,
+      options.runtime?.nativeObservationBatch?.writeEpoch ?? null,
+      token ? awHomeMutationEpoch(token) : null,
+      admission?.exclusiveGeneration ?? 0,
+      sortedRuntimeEnv,
+    ]);
     let reads = readCache?.inventories.get(readInventory);
     if (readCache && !reads) readCache.inventories.set(readInventory, reads = new Map());
-    ordinaryInventory = reads?.get(key) ?? measureCommandPerformanceStage(options.runtime, 'inventory', readCurrentInventory);
-    reads?.set(key, ordinaryInventory);
+    ordinaryInventory = reads?.get(key);
+    if (!ordinaryInventory) {
+      const pending = measureCommandPerformanceStage(options.runtime, 'inventory', readCurrentInventory);
+      ordinaryInventory = pending;
+      if (reads) {
+        reads.set(key, pending);
+        void pending.catch(() => {
+          if (reads.get(key) === pending) reads.delete(key);
+        });
+      }
+    }
     return ordinaryInventory;
   };
   let requestedPluginNames = options.pluginNames;
@@ -2413,6 +2446,9 @@ async function runRebuildCommandInSession(
         assertOperationPlanFingerprint(options.runtime.expectedPlanFingerprint, operationPlan);
       }
       result.operationPlan = operationPlan;
+      if (options.runtime?.previewOperationPlan) {
+        result.nativePreviewEpoch = options.runtime.nativeObservationBatch?.writeEpoch;
+      }
       result.warnings.push(...cleanupUnavailableWarnings);
       return result;
     }
@@ -2529,12 +2565,16 @@ async function runRebuildCommandInSession(
             evidence: forceEvidence,
             cwd: options.commandOptions.cwd,
             env: runtimeEnv,
+            nativePreviewEpoch: options.runtime.nativeObservationBatch?.writeEpoch,
             onPreviewStage: options.runtime.onPreviewStage,
           }),
           operationPlan,
         };
       }
       assertNativeToolChangeAuthorization(operationPlan, options);
+      if (options.runtime?.awHomeMutationToken) {
+        advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
+      }
       const forceResults = await Promise.all(forcePlan.targets.map(async (target) => {
         const integration = createRebuildIntegration({
           context: {
@@ -2639,6 +2679,9 @@ async function runRebuildCommandInSession(
         assertOperationPlanFingerprint(options.runtime.expectedPlanFingerprint, operationPlan);
       }
       result.operationPlan = operationPlan;
+      if (options.runtime?.previewOperationPlan) {
+        result.nativePreviewEpoch = options.runtime.nativeObservationBatch?.writeEpoch;
+      }
       result.overallState = cleanupSelectionErrors.length > 0 || legacyLiveTargets.length > 0
         ? 'failed'
         : 'succeeded';
@@ -2695,12 +2738,16 @@ async function runRebuildCommandInSession(
         evidence,
         cwd: options.commandOptions.cwd,
         env: runtimeEnv,
+        nativePreviewEpoch: options.runtime.nativeObservationBatch?.writeEpoch,
         onPreviewStage: options.runtime.onPreviewStage,
       });
       previewResult.operationPlan = operationPlan;
       return previewResult;
     }
     assertNativeToolChangeAuthorization(operationPlan, options);
+    if (options.runtime?.awHomeMutationToken) {
+      advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
+    }
     const cleanupResult = await cleanupOfflineOwnedComponents({
       targets: cleanupLiveTargets,
       evidence,

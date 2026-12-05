@@ -37,6 +37,7 @@ interface TargetsCommandReceipt extends RecoveryReceipt {
   policy?: DeploymentPreferences;
   apply?: RecoveryReceipt;
   confirmation?: Confirmation;
+  confirmationRetryAllowed?: boolean;
   availability?: TargetAvailabilityView[];
   forceRetry?: string[];
   warnings?: Array<{ code: string; message: string }>;
@@ -104,6 +105,7 @@ async function applyCandidatePolicy(
       const issue = { code: 'confirmationRequired', message: 'Repeat the command with --yes to confirm the listed effects.' };
       return { ...plan.receipt, command, ok: false, preferencesChanged: false, outputsMayHaveChanged: false,
         blockers: [...plan.receipt.blockers, issue], errors: [...plan.receipt.errors, issue], confirmation,
+        confirmationRetryAllowed: !plan.blockExecution && !plan.receipt.targetResults.some(({ blockers }) => blockers.length),
         ...(observed.state === 'valid' ? { policy: observed.value } : {}) };
     }
     if (plan.blockExecution) return { ...plan.receipt, command, confirmation,
@@ -149,7 +151,7 @@ export async function targetsSet(options: TargetsCommandOptions & {
     await resolveWorkContext(options);
     const discovery = await discoverTargets(options);
     const forceRetry = ['aw', 'target', 'set', ...(targets.length ? targets : ['--none']), '--force',
-      ...(options.context ? ['--context', options.context] : []), ...(options.apply ? ['--apply'] : []), ...(options.yes ? ['--yes'] : [])];
+      ...(options.context ? ['--context', options.context] : []), ...(options.apply ? ['--apply'] : [])];
     const availabilityIssues = (blocked: typeof discovery) => blocked.map((item) => ({ code: 'targetUnavailable',
       message: `${item.platform}: ${item.availability}. ${item.installations.flatMap((product) => product.reasonCodes).join(', ') || 'clientNotFound'}. Repeat with --force to save this selection.` }));
     const decorate = (selected: TargetsCommandReceipt, blocked = false): TargetsCommandReceipt => {

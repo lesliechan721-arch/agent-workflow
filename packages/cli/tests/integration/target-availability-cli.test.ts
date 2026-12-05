@@ -150,6 +150,11 @@ ${owner === 'host' ? `process.once(${JSON.stringify(signal)}, () => writeFileSyn
     const blocked = await execute(['target', 'set', 'codex', 'copilot', '--json']);
     expect(blocked.exitCode).toBe(3); expect(blocked.result.status).toBe('blocked');
     expect((await observePreferences({ cwd, env, scope: 'user' })).state).toBe('absent');
+    const applyBlocked = await execute(['target', 'set', 'pi', '--apply', '--yes', '-j']);
+    expect(applyBlocked).toMatchObject({ exitCode: 3, result: { status: 'blocked', nextActions: [{
+      kind: 'command', argv: ['aw', 'target', 'set', 'pi', '--force', '--apply'], requiresConfirmation: false,
+    }] } });
+    expect((await observePreferences({ cwd, env, scope: 'user' })).state).toBe('absent');
     const saved = await execute(['target', 'set', 'codex', 'copilot', '--force', '--json']);
     expect(saved.exitCode).toBe(0); expect(saved.result.data.policy.targets).toEqual(['codex', 'copilot']);
     expect(saved.result.data.availability.find((item: { id: string }) => item.id === 'copilot').availability).toBe('missing');

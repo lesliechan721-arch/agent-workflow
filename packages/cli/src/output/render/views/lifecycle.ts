@@ -34,7 +34,7 @@ export const pluginListView: ViewProjector = (result, options) => {
   if (Array.isArray(data.items)) {
     sections.push({ blocks: [{
       kind: 'table',
-      columns: [{ key: 'plugin' }, { key: 'version' }, { key: 'description', flexWrap: true }],
+      columns: [{ key: 'plugin' }, { key: 'version' }, { key: 'description', flexWrap: true, truncate: true }],
       rows: data.items.map((item) => ({ plugin: item.kind === 'command' ? `${item.pluginId} (Command)` : item.pluginId, version: item.version ?? '-', description: item.direct ? 'Direct requirement' : item.description ?? '' })),
       emptyText: 'No plugins.',
     }] });
@@ -113,7 +113,21 @@ interface ExtraObservation {
 }
 
 function countsLabel(counts: StatusCounts): string {
-  return `${counts.ready} ready · ${counts.updateAvailable} update available · ${counts.notInstalled} not installed · ${counts.actionRequired} action required · ${counts.damaged} damaged · ${counts.blocked} blocked · ${counts.unconfirmed} unconfirmed · ${counts.notApplicable} not applicable`;
+  const buckets: Array<[number, string]> = [
+    [counts.ready, 'ready'],
+    [counts.updateAvailable, 'update available'],
+    [counts.notInstalled, 'not installed'],
+    [counts.actionRequired, 'action required'],
+    [counts.damaged, 'damaged'],
+    [counts.blocked, 'blocked'],
+    [counts.unconfirmed, 'unconfirmed'],
+    [counts.notApplicable, 'not applicable'],
+  ];
+  const total = buckets.reduce((sum, [count]) => sum + count, 0);
+  if (total === 0) return '0 total';
+  if (counts.ready === total) return `${total}/${total} ready`;
+  const nonZero = buckets.filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
+  return `${nonZero.join(' · ')} (${total} total)`;
 }
 
 export const pluginStatusView: ViewProjector = (result, options) => {
@@ -140,15 +154,19 @@ export const pluginStatusView: ViewProjector = (result, options) => {
     if (!data.inventory.length) sections.push({ blocks: [{ kind: 'note', tone: 'muted', text: 'No requested plugins.' }] });
   } else if (data.inventory === null) summary.push({ label: 'Inventory', value: 'unconfirmed' });
   if (data.commandPlugins?.length) sections.push({ title: 'Command Plugins', blocks: [{ kind: 'list', items: data.commandPlugins.map((item) => ({
-    marker: '•', text: `${item.pluginId} · User · ${item.state}${item.retained ? ' · retained package' : ''}`,
-    sublines: [...(item.packageId ? [`Package: ${item.packageId}`] : []), ...(item.subcommands?.length ? [item.subcommands.join(', ')] : [])],
+    marker: '•', text: `${item.pluginId} · user · ${item.state}${item.retained ? ' · retained package' : ''}`,
+    sublines: [
+      ...(options.verbose && item.packageId ? [`Package: ${item.packageId}`] : []),
+      ...(item.subcommands?.length ? [`Routes: ${item.subcommands.join(', ')}`] : []),
+    ],
   })) }] });
   if (data.extraObserved?.length) sections.push({ title: 'Extra Observed', blocks: [{ kind: 'list', items: data.extraObserved.map(({ pluginId, target, scope, content, assessment }) => ({
     marker: '•', text: `${pluginId} · ${target ? `${target}/${scope}` : scope} · ${assessment?.alignment.outputHealth ?? content}`,
     ...(options.verbose && assessment ? { sublines: assessmentDetails(assessment) } : {}),
   })) }] });
   sections.push(...targetDetailsTip(rows.some(({ own, dependencies, surplusCopies }) => Boolean(own || dependencies.length || surplusCopies?.length))
-    || Boolean(data.extraObserved?.some(({ assessment }) => assessment?.deployments.length)), options));
+    || Boolean(data.extraObserved?.some(({ assessment }) => assessment?.deployments.length))
+    || Boolean(data.commandPlugins?.some(({ packageId }) => Boolean(packageId))), options));
   return { summary, sections };
 };
 
@@ -215,13 +233,25 @@ export const pluginShowView: ViewProjector = (result, options) => {
   }
   if (data.invocationPolicy) components.push({ label: 'Invocation policy', value: `${data.invocationPolicy.declarations} declarations` });
   if (data.command) {
-    const routes = [...data.command.routes?.subcommands ?? [], ...(data.command.routes?.fallback
-      ? [{ name: 'fallback', contracts: data.command.routes.fallback.contracts }] : [])];
+    const routes = [
+      ...(data.command.routes?.subcommands ?? []).map(({ name, contracts }) => ({
+        route: name, contracts: contracts?.map(({ id }) => id).join(', ') || 'available',
+      })),
+      ...(data.command.routes?.fallback
+        ? [{ route: '(fallback)', contracts: data.command.routes.fallback.contracts?.map(({ id }) => id).join(', ') || 'available' }]
+        : []),
+    ];
     sections.push({ title: 'Managed Commands', blocks: [{ kind: 'kv', pairs: [
       { label: 'Mode', value: data.command.mode },
       ...(data.command.runtimeConfigScope ? [{ label: 'Runtime config', value: data.command.runtimeConfigScope }] : []),
-      ...routes.map(({ name, contracts }) => ({ label: name, value: contracts?.map(({ id }) => id).join(', ') || 'available' })),
     ] }] });
+    if (routes.length) {
+      sections.push({ title: 'Routes', blocks: [{
+        kind: 'table',
+        columns: [{ key: 'route' }, { key: 'contracts' }],
+        rows: routes,
+      }] });
+    }
   }
   if (components.length && data.kind !== 'command') sections.push({ title: 'Components & Dynamic', blocks: [{ kind: 'kv', pairs: components }] });
   if (data.config) sections.push({ title: 'Configuration', blocks: [{ kind: 'kv', pairs: [{ label: 'Schema',

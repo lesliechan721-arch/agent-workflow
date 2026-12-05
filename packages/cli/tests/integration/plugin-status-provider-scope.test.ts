@@ -125,7 +125,10 @@ it('attributes inherited Claude package drift and loss to User and local activat
 
   supportedHost = false;
   const excluded = await query();
-  const { data } = excluded.parseJsonStdout<{ data: { inventory: Array<{ targetResults: RootTargetStatus[] }> } }>();
+  const { data, nextActions } = excluded.parseJsonStdout<{
+    data: { inventory: Array<{ targetResults: RootTargetStatus[] }> };
+    nextActions: Array<{ kind: string; argv?: string[]; message?: string }>;
+  }>();
   const [dependency] = data.inventory[0]!.targetResults[0]!.dependencies;
   expect(dependency?.kind).toBe('bound');
   const exclusions = dependency?.kind === 'bound' ? dependency.assessment.exclusions ?? [] : [];
@@ -138,8 +141,9 @@ it('attributes inherited Claude package drift and loss to User and local activat
     recoveryActions: [...new Set(exclusions.flatMap((exclusion) => exclusion.recoveryActions))],
   }).toEqual({
     inputDrift: ['user'], missingPackage: ['user'], ownershipConflict: ['user'], excludedScopes: ['user'],
-    recoveryActions: ['aw target list', 'aw plugin sync team/leaf --context user --target claude'],
+    recoveryActions: ['Check the identified client version and installation entry, then retry this product.'],
   });
+  expect(nextActions).toContainEqual(expect.objectContaining({ kind: 'command', argv: ['aw', 'target', 'list'] }));
 });
 
 it('accepts a verified empty User delivery for a Project consumer', async () => {

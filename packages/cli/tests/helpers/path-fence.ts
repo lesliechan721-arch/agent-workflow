@@ -68,53 +68,91 @@ function defaultRecommendedFix(access: TestRootAccess): string {
   return '用 createIsolatedTestEnv()、registerWritableStateRoot() 或 withSafeTestCwd() 把写入目标放进测试安全根。';
 }
 
-function findExistingAncestor(resolvedPath: string): {
-  ancestor: string;
-  trailingSegments: string[];
-} {
-  const trailingSegments: string[] = [];
-  let currentPath = resolvedPath;
+const MAX_LIKELY_EXISTING_ENTRIES = 1024;
+// Pure existence hint to avoid a redundant existsSync before realpathSync.native;
+// every call still executes realpathSync.native on the live filesystem.
+const likelyExistingPaths = new Set<string>();
 
-  while (!fs.existsSync(currentPath)) {
+function rememberExistingPath(candidatePath: string): void {
+  if (likelyExistingPaths.size >= MAX_LIKELY_EXISTING_ENTRIES) {
+    likelyExistingPaths.clear();
+  }
+  likelyExistingPaths.add(candidatePath);
+}
+
+export function normalizeAbsolutePath(inputPath: string): string {
+  const resolvedPath = path.resolve(inputPath);
+  let currentPath = resolvedPath;
+  const trailingSegments: string[] = [];
+
+  while (true) {
+    const hinted = likelyExistingPaths.has(currentPath);
+    if (hinted || fs.existsSync(currentPath)) {
+      try {
+        const normalizedAncestor = fs.realpathSync.native(currentPath);
+        rememberExistingPath(currentPath);
+        return trailingSegments.length === 0
+          ? path.normalize(normalizedAncestor)
+          : path.normalize(path.join(normalizedAncestor, ...trailingSegments));
+      } catch {
+        likelyExistingPaths.delete(currentPath);
+        if (!hinted || fs.existsSync(currentPath)) {
+          return trailingSegments.length === 0
+            ? path.normalize(currentPath)
+            : path.normalize(path.join(currentPath, ...trailingSegments));
+        }
+      }
+    }
+
     const parentPath = path.dirname(currentPath);
     if (parentPath === currentPath) {
-      return {
-        ancestor: resolvedPath,
-        trailingSegments: [],
-      };
+      return trailingSegments.length === 0
+        ? path.normalize(resolvedPath)
+        : path.normalize(path.join(currentPath, ...trailingSegments));
     }
 
     trailingSegments.unshift(path.basename(currentPath));
     currentPath = parentPath;
   }
-
-  return {
-    ancestor: currentPath,
-    trailingSegments,
-  };
-}
-
-export function normalizeAbsolutePath(inputPath: string): string {
-  const resolvedPath = path.resolve(inputPath);
-  const { ancestor, trailingSegments } = findExistingAncestor(resolvedPath);
-
-  let normalizedAncestor = path.resolve(ancestor);
-  try {
-    normalizedAncestor = fs.realpathSync.native(ancestor);
-  } catch {
-    normalizedAncestor = path.resolve(ancestor);
-  }
-
-  return path.normalize(path.join(normalizedAncestor, ...trailingSegments));
 }
 
 function isPathInsideRoot(rootPath: string, candidatePath: string): boolean {
+  if (candidatePath === rootPath) {
+    return true;
+  }
+
+  const prefix = rootPath.endsWith(path.sep) ? rootPath : `${rootPath}${path.sep}`;
+  if (candidatePath.startsWith(prefix)) {
+    return true;
+  }
+
+  if (process.platform !== 'win32') {
+    return false;
+  }
+
   const relativePath = path.relative(rootPath, candidatePath);
   return relativePath === '' || (
     relativePath !== '..' &&
     !relativePath.startsWith(`..${path.sep}`) &&
     !path.isAbsolute(relativePath)
   );
+}
+
+function hasMatchingRoot(
+  rootMap: Map<string, Set<string>>,
+  candidatePath: string,
+): boolean {
+  if (rootMap.has(candidatePath)) {
+    return true;
+  }
+
+  for (const registeredPath of rootMap.keys()) {
+    if (isPathInsideRoot(registeredPath, candidatePath)) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function addRoot(
@@ -230,26 +268,28 @@ function assertPathWithinRoots(
   check: TestPathFenceCheck,
 ): string {
   const normalizedPath = normalizeAbsolutePath(check.path);
-  const writableMatch = findBestMatchingRoot(registry.writableStateRoots, normalizedPath);
-  const readonlyMatch = findBestMatchingRoot(registry.readonlyFixtureRoots, normalizedPath);
+  if (hasMatchingRoot(registry.writableStateRoots, normalizedPath)) {
+    return normalizedPath;
+  }
 
   if (check.access === 'read') {
-    if (writableMatch || readonlyMatch) {
+    if (hasMatchingRoot(registry.readonlyFixtureRoots, normalizedPath)) {
       return normalizedPath;
     }
-  } else if (writableMatch) {
-    return normalizedPath;
-  } else if (readonlyMatch) {
-    throw new TestPathFenceError({
-      access: check.access,
-      source: sanitizeSource(check.source),
-      unsafePath: check.path,
-      normalizedUnsafePath: normalizedPath,
-      reason: 'writeToReadOnlyRoot',
-      conflictingRoot: readonlyMatch,
-      registeredRoots: listRegisteredRoots(registry),
-      recommendedFix: check.recommendedFix ?? defaultRecommendedFix(check.access),
-    });
+  } else {
+    const readonlyMatch = findBestMatchingRoot(registry.readonlyFixtureRoots, normalizedPath);
+    if (readonlyMatch) {
+      throw new TestPathFenceError({
+        access: check.access,
+        source: sanitizeSource(check.source),
+        unsafePath: check.path,
+        normalizedUnsafePath: normalizedPath,
+        reason: 'writeToReadOnlyRoot',
+        conflictingRoot: readonlyMatch,
+        registeredRoots: listRegisteredRoots(registry),
+        recommendedFix: check.recommendedFix ?? defaultRecommendedFix(check.access),
+      });
+    }
   }
 
   throw new TestPathFenceError({

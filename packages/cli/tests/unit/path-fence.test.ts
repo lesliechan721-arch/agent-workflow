@@ -160,4 +160,116 @@ describe('path fence registry', () => {
       ],
     });
   });
+
+  // Test Value Gate: post-registration symlink swaps and deletions must never bypass the path fence.
+  it('rejects symlinks created or swapped after root registration', async () => {
+    const baseRoot = await makeTempDir('aw-path-fence-post-reg-symlink-');
+    const writableRoot = path.join(baseRoot, 'writable');
+    const lazyRoot = path.join(baseRoot, 'lazy-root');
+    const outsideRoot = path.join(baseRoot, 'outside');
+    await Promise.all([
+      fs.ensureDir(writableRoot),
+      fs.ensureDir(outsideRoot),
+    ]);
+
+    const registry = createPathFenceRegistry();
+    registerWritableStateRoot(registry, writableRoot, 'writable root');
+    registerWritableStateRoot(registry, lazyRoot, 'lazy root');
+
+    // Warm checks while paths are safe (both existing and non-existent).
+    expect(assertPathWithinWritableRoots(registry, {
+      path: writableRoot,
+      source: 'AW_HOME',
+    })).toBe(normalizeAbsolutePath(writableRoot));
+    expect(assertPathWithinWritableRoots(registry, {
+      path: lazyRoot,
+      source: 'CODEX_HOME',
+    })).toBe(normalizeAbsolutePath(lazyRoot));
+
+    // Swap a previously existing directory inside writableRoot with a symlink pointing outside.
+    const nestedDir = path.join(writableRoot, 'nested');
+    await fs.ensureDir(nestedDir);
+    expect(assertPathWithinWritableRoots(registry, {
+      path: nestedDir,
+      source: 'nested dir',
+    })).toBe(normalizeAbsolutePath(nestedDir));
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    await fs.remove(nestedDir);
+    await fs.symlink(outsideRoot, nestedDir, dirLinkType);
+
+    expectPathFenceViolation(
+      () => assertPathWithinWritableRoots(registry, {
+        path: path.join(nestedDir, 'secret.json'),
+        source: 'nested escape',
+      }),
+      {
+        access: 'write',
+        path: path.join(outsideRoot, 'secret.json'),
+        source: 'nested escape',
+        reason: 'outsideRegisteredRoots',
+      },
+    );
+
+    // Replace the lazy (previously non-existent) root itself with a symlink pointing outside.
+    await fs.symlink(outsideRoot, lazyRoot, dirLinkType);
+    expectPathFenceViolation(
+      () => assertPathWithinWritableRoots(registry, {
+        path: lazyRoot,
+        source: 'CODEX_HOME',
+      }),
+      {
+        access: 'write',
+        path: outsideRoot,
+        source: 'CODEX_HOME',
+        reason: 'outsideRegisteredRoots',
+      },
+    );
+
+    // Delete a previously existing safe path and verify normalization still resolves via its ancestor.
+    const transientDir = path.join(writableRoot, 'transient');
+    await fs.ensureDir(transientDir);
+    expect(assertPathWithinWritableRoots(registry, {
+      path: transientDir,
+      source: 'transient dir',
+    })).toBe(normalizeAbsolutePath(transientDir));
+    await fs.remove(transientDir);
+    expect(assertPathWithinWritableRoots(registry, {
+      path: path.join(transientDir, 'future.json'),
+      source: 'removed transient dir',
+    })).toBe(normalizeAbsolutePath(path.join(writableRoot, 'transient', 'future.json')));
+
+    // Warm a child path, then swap its parent to an unreadable (EACCES) symlink pointing outside.
+    // The fence must reject on the very first call rather than returning the unresolved literal path.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const lockedParent = path.join(writableRoot, 'locked-parent');
+      const warmChild = path.join(lockedParent, 'child.json');
+      await fs.outputFile(warmChild, '{}');
+      expect(assertPathWithinWritableRoots(registry, {
+        path: warmChild,
+        source: 'warm child',
+      })).toBe(normalizeAbsolutePath(warmChild));
+
+      const outsideLockedDir = path.join(outsideRoot, 'locked-target');
+      await fs.outputFile(path.join(outsideLockedDir, 'child.json'), '{}');
+      await fs.remove(lockedParent);
+      await fs.symlink(outsideLockedDir, lockedParent, 'dir');
+      await fs.chmod(outsideLockedDir, 0o000);
+      try {
+        expectPathFenceViolation(
+          () => assertPathWithinWritableRoots(registry, {
+            path: warmChild,
+            source: 'eacces escape',
+          }),
+          {
+            access: 'write',
+            path: path.join(outsideLockedDir, 'child.json'),
+            source: 'eacces escape',
+            reason: 'outsideRegisteredRoots',
+          },
+        );
+      } finally {
+        await fs.chmod(outsideLockedDir, 0o700);
+      }
+    }
+  });
 });

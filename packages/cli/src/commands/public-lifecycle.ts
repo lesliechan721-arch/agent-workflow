@@ -5,9 +5,10 @@ import { reportCliPhase, withCliPhase, type CommandReporter } from '../output/mo
 import type { PublicResultCommandId } from '../output/public-command-ids.js';
 import { createCommandExecutionContext } from './runtime.js';
 import { commandResult, type CommandResult } from '../output/public-result.js';
+import { buildConfirmationRetryAction } from '../output/confirmation-retry.js';
 import { createLifecycleData, emptyLifecycleChanges, type LifecycleData, publicDiagnostic, receiptResult, mergeProducerResults, projectLifecycleNode } from './public-lifecycle-result.js';
 import { projectRootTarget } from '../lifecycle/status-evaluator.js';
-import { deriveRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
+import { deriveReceiptRecoveryFrontier, deriveRecoveryFrontier, projectPublicNextAction } from '../lifecycle/recovery-advisor.js';
 import { addRequirements, intentRemove, intentReceipt, selectsCatalogPluginKind } from './intent-command.js';
 import { observeIntent } from '../intent/intent-store.js';
 import { normalizeAgents, observePreferences } from '../intent/deployment-preferences.js';
@@ -39,6 +40,7 @@ export interface PublicLifecycleOptions {
   scope?: string; context?: string; target?: string[]; targets?: string[];
   only?: string; yes?: boolean; force?: boolean; keepDependencies?: boolean; deleteConfig?: boolean;
   refresh?: boolean; rebuild?: boolean; all?: boolean; scriptTimeout?: number | string; scriptTimeoutMs?: number;
+  explicitJson?: boolean;
 }
 
 export function lifecycleArgumentError(command: PublicResultCommandId, code: string, message: string, field?: string): CommandResult<LifecycleData> {
@@ -211,22 +213,40 @@ async function executePublicLifecycle(
     data.confirmation = review;
     return !review.required || review.provided;
   };
-  const confirmationRequired = (receipt?: RecoveryReceipt): CommandResult<LifecycleData> => {
-    const result = receipt ? receiptResult(id, data, receipt) : commandResult(id, data);
-    result.status = Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
+  const addConfirmationRetry = (result: CommandResult<LifecycleData>, canRetry: boolean, previews: readonly RecoveryReceipt[]): void => {
+    const hasOtherError = result.diagnostics.some(({ severity }) => severity === 'error');
     result.diagnostics.push(publicDiagnostic('confirmationRequired'));
-    if (command === 'remove') return result;
+    if (!canRetry || hasOtherError) {
+      if (hasOtherError && !result.nextActions.length) result.nextActions.push({
+        kind: 'manual', message: 'Resolve the reported diagnostics before retrying the operation.',
+      });
+      return;
+    }
+
+    // The preview has not executed. Keep prerequisites from its actual evidence.
+    const prerequisites = previews.flatMap((receipt) => projectPublicNextAction(deriveReceiptRecoveryFrontier(receipt, {
+      confirmationPreview: true, includeDeploymentExclusions: data.request.mode === 'apply' && command !== 'remove',
+    })));
+    result.nextActions = [...new Map(prerequisites.map((action) => [JSON.stringify(action), action])).values()];
 
     const argv = ['aw', 'plugin', command, ...plugins];
-    if (command === 'install' && scope) argv.push('--scope', scope);
+    if (scope) argv.push('--scope', scope);
     if (options.context) argv.push('--context', options.context);
     for (const target of argumentsTargets ?? []) argv.push('--target', target);
     if (options.only) argv.push('--only', options.only);
     if (options.refresh) argv.push('--refresh');
     if (options.rebuild) argv.push('--rebuild');
+    if (options.deleteConfig) argv.push('--delete-config');
+    if (options.keepDependencies) argv.push('--keep-dependencies');
+    if (options.force) argv.push('--force');
     if (timeout !== undefined) argv.push('--script-timeout', String(timeout));
-    result.nextActions = [{ kind: 'command', argv, requiresConfirmation: true,
-      reason: 'Review the listed effects, then repeat this request from the same directory with --yes to confirm.' }];
+    result.nextActions.push(buildConfirmationRetryAction({ commandId: id, argv,
+      requiresSameCwd: scope === 'project' || options.context !== 'user', preserveExplicitJson: options.explicitJson }));
+  };
+  const confirmationRequired = (receipt: RecoveryReceipt | undefined, canRetry: boolean): CommandResult<LifecycleData> => {
+    const result = receipt ? receiptResult(id, data, receipt) : commandResult(id, data);
+    result.status = Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
+    addConfirmationRetry(result, canRetry, receipt ? [receipt] : []);
     return result;
   };
   // The existing install scheduler knows when each actual target starts and
@@ -290,7 +310,8 @@ async function executePublicLifecycle(
     if (options.only !== 'outputs' && options.only !== 'requirements' && preferences.state !== 'valid' && preferences.state !== 'absent') return blocked('deploymentPreferencesInvalid');
     const applyPlan = async (plan: RecoveryPlan, sourceActivation?: SourceActivationNode): Promise<CommandResult<LifecycleData>> => {
       if (!confirm({ plans: [plan], sourceActivation })) {
-        const result = confirmationRequired(plan.receipt);
+        const result = confirmationRequired(plan.receipt,
+          !plan.blockExecution && !plan.receipt.targetResults.some(({ blockers }) => blockers.length));
         await plan.context.dispose();
         return result;
       }
@@ -361,7 +382,7 @@ async function executePublicLifecycle(
         if (invalidPlan || !authorized) {
           for (const plan of plans) appendOutputsReceipt(plan.receipt);
           result.status = 'blocked';
-          if (!invalidPlan) result.diagnostics.push(publicDiagnostic('confirmationRequired'));
+          if (!invalidPlan) addConfirmationRetry(result, true, plans.map(({ receipt }) => receipt));
           return result;
         }
         return await withAwHomeMutationLock({ env, token, signal: context.signal, onContention, action: async (lockToken) => {
@@ -448,7 +469,7 @@ async function executePublicLifecycle(
         if (invalidPlan || !authorized) {
           for (const plan of plans) appendReceipt(plan.receipt);
           result.status = 'blocked';
-          if (!invalidPlan) result.diagnostics.push(publicDiagnostic('confirmationRequired'));
+          if (!invalidPlan) addConfirmationRetry(result, true, plans.map(({ receipt }) => receipt));
           return result;
         }
         return await withAwHomeMutationLock({ env, token, signal: context.signal, onContention, action: async (token) => {
@@ -555,11 +576,11 @@ async function executePublicLifecycle(
         return withSourceFailures(commandResult(id, data));
       }
       if (sourceStageOnly) {
-        if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired());
+        if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
       } else if (options.only === 'requirements') {
         const proposed = await addRequirements({ ...location, selectors: plugins, installSelectors: true, dryRun: true, catalogOperationContext: catalog, catalogReadScope });
         if (proposed.errors.length) return receiptResult(id, data, await intentReceipt('install', location, { ...proposed, changed: false }));
-        if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired());
+        if (!confirm({ sourceActivation })) return withSourceFailures(confirmationRequired(undefined, failures.length === 0));
       } else {
         preview = await preparePlan(command === 'sync' && options.rebuild ? 'reinstall' : command, healthySelectors(), preparedOptions, { ...runtime, catalogReadScope,
           // A temporary source candidate is not Active yet. Prepare its review first,
@@ -577,7 +598,8 @@ async function executePublicLifecycle(
           return withSourceFailures(result);
         }
         if (!confirm({ plans: [preview], sourceActivation })) {
-          const result = confirmationRequired(preview.receipt);
+          const result = confirmationRequired(preview.receipt,
+            failures.length === 0 && !preview.receipt.targetResults.some(({ blockers }) => blockers.length));
           await preview.context.dispose();
           return withSourceFailures(result);
         }

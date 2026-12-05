@@ -583,7 +583,8 @@ for (const relativePath of ['nested/.git', 'nested/node_modules']) {
     const output = capture();
 
     expect(await runCli([
-      'dev', 'catalog', 'publish', 'apply', '--expected-plan-digest', placeholderPlanDigest, '--json',
+      'dev', 'catalog', 'publish', 'apply', '--remote', 'origin', '--branch', 'releases/catalog',
+      '--expected-plan-digest', placeholderPlanDigest, '--json',
     ], {
       interactive: false,
       io: output.io,
@@ -592,6 +593,33 @@ for (const relativePath of ['nested/.git', 'nested/node_modules']) {
       status: 'blocked',
       data: { confirmation: { required: true, provided: false, effects: [expect.objectContaining({ code: 'publishRemote', impact: 'shared' })] } },
       diagnostics: [expect.objectContaining({ code: 'confirmationRequired' })],
+      nextActions: [{ kind: 'command', requiresConfirmation: true, reason: expect.stringContaining('same directory'),
+        argv: ['aw', 'dev', 'catalog', 'publish', 'apply', '--remote', 'origin', '--branch', 'releases/catalog',
+          '--expected-plan-digest', placeholderPlanDigest, '--json'] }],
+    });
+  });
+
+  it('keeps a publication remote with credentials out of the confirmation receipt', async () => {
+    const output = capture();
+    const remote = 'https://fixture:private-value@example.invalid/catalog.git';
+    expect(await runCli(['dev', 'catalog', 'publish', 'apply', '--remote', remote,
+      '--expected-plan-digest', placeholderPlanDigest, '--json'], { io: output.io })).toBe(3);
+    expect(readResult(output.stdout(), 'dev.catalog.publish.apply').nextActions).toEqual([
+      expect.objectContaining({ kind: 'manual' }),
+    ]);
+    expect(output.stdout() + output.stderr()).not.toContain('private-value');
+  });
+
+  it.each([
+    ['dev', 'plugin', 'build', 'plugins/demo', '--workspace-root', 'repo', '--out', 'plugin-output', '--force'],
+    ['dev', 'catalog', 'build', '--workspace-root', 'repo', '--out', 'catalog-output', '--force'],
+  ].map((args) => ({ id: args.slice(0, 3).join('.'), args })))('preserves the force build request for $id', async ({ id, args }) => {
+    const output = capture();
+    expect(await runCli([...args, '-j'], { interactive: false, io: output.io })).toBe(3);
+    expect(readResult(output.stdout(), id)).toMatchObject({
+      status: 'blocked', diagnostics: [{ code: 'confirmationRequired' }],
+      nextActions: [{ kind: 'command', argv: ['aw', ...args, '--json'],
+        reason: expect.stringContaining('same directory'), requiresConfirmation: true }],
     });
   });
 

@@ -2,13 +2,39 @@ import { describe, expect, it } from 'vitest';
 import { commandResult, renderPublicResult } from '../../src/output/public-result.js';
 
 describe('command and self human results', () => {
+  it.each(['arguments', 'options', 'commands', 'rules', 'effects', 'examples'])(
+    'renders an incomplete Help receipt without dereferencing missing %s', (field) => {
+      const help: Record<string, unknown> = {
+        command: 'aw', description: 'AW', usage: 'aw [options]', resultSchema: { exitCodes: {} },
+        arguments: [], options: [], commands: [], rules: [], effects: [], examples: [],
+      };
+      delete help[field];
+      expect(renderPublicResult(commandResult('help', help))).not.toContain('Usage:');
+    },
+  );
+
+  it('keeps manual and package recovery items while showing each executable command once', () => {
+    const argv = ['aw', 'command', 'package', 'remove', 'team/demo'];
+    const result = commandResult('command.package.sync', { recoveryActions: [
+      '  aw  command package remove team/demo --yes  ', 'Inspect the retained package.',
+    ], packages: [{ selector: 'team/demo', packageId: 'pkg_demo', availability: 'ready', subcommands: [],
+      hasFallback: false, requiresPlatformContext: false, recoveryActions: ['Review the package files.'] }] }, {
+      status: 'failed', nextActions: [{ kind: 'command', argv, requiresConfirmation: true, reason: 'Remove the retained package.' }],
+    });
+    const output = renderPublicResult(result);
+    expect(output).toContain('Inspect the retained package.');
+    expect(output).toContain('Review the package files.');
+    expect(output).not.toContain('team/demo --yes');
+    expect(output).toContain('team/demo  (requires --yes)');
+  });
+
   it('keeps a short plugin command package selector compact before its status', () => {
     const result = commandResult('command.list', {
       packages: [{ selector: 'local/demo', packageId: 'pkg_demo', availability: 'ready', subcommands: ['check'],
         hasFallback: false, requiresPlatformContext: false, recoveryActions: [] }],
       orphanedPackages: [],
     });
-    expect(renderPublicResult(result)).toMatch(/^local\/demo +✓ ready +check +no$/mu);
+    expect(renderPublicResult(result)).toMatch(/^local\/demo +✓ Ready +check +no$/mu);
   });
 
   it('shows routes, fallback and recovery for installed command packages', () => {
@@ -63,5 +89,28 @@ describe('command and self human results', () => {
     expect(output).toContain('Declaration needs update.');
     expect(output).not.toContain('digest_example');
     expect(renderPublicResult(result, true)).toContain('digest_example');
+  });
+
+  it('groups self describe capabilities alphabetically by namespace prefix', () => {
+    const result = commandResult('self.describe', {
+      awVersion: '1.0.0',
+      coreVersion: '2.0.0',
+      capabilities: [
+        'aw.skill-validation.v2',
+        'aw.catalog-source.v3',
+        'aw.plugin-recovery.v3',
+        'aw.catalog-authoring.v2',
+        'aw.skill-eval.v3',
+        'aw.plugin-manifest.v4',
+      ],
+      capabilitySetDigest: 'digest_example',
+    });
+    const output = renderPublicResult(result);
+    expect(output).toContain('Capabilities (6)');
+    expect(output).toMatch(
+      /aw\.catalog \(2\)\n\s+aw\.catalog-authoring\.v2\n\s+aw\.catalog-source\.v3\n\s+• aw\.plugin \(2\)\n\s+aw\.plugin-manifest\.v4\n\s+aw\.plugin-recovery\.v3\n\s+• aw\.skill \(2\)\n\s+aw\.skill-eval\.v3\n\s+aw\.skill-validation\.v2/u,
+    );
+    expect(output).not.toContain('digest_example');
+    expect(renderPublicResult(result, { verbose: true })).toContain('digest_example');
   });
 });

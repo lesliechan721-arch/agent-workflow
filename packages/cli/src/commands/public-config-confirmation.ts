@@ -58,9 +58,10 @@ export async function preparePublicConfigConfirmation(options: ApplyPluginConfig
     });
     if (confirmation.required && !confirmation.provided) {
       const receipt = prepared?.plan.receipt;
-      const onlyConfirmationRequired = Boolean(prepared && receipt && !prepared.plan.blockExecution
-        && !receipt.blockers.length && !receipt.errors.length && !receipt.targetResults.some(({ blockers }) => blockers.length)
-        && !prepared.commandDiscoveryErrors.length && !commandPackageEvidence.some(({ blocker }) => blocker));
+      const onlyConfirmationRequired = !commandPackageEvidence.some(({ blocker }) => blocker)
+        && (selection?.commandOnly === true || Boolean(selection?.skipReason) || Boolean(prepared && receipt && !prepared.plan.blockExecution
+          && !receipt.blockers.length && !receipt.errors.length && !receipt.targetResults.some(({ blockers }) => blockers.length)
+          && !prepared.commandDiscoveryErrors.length));
       throw Object.assign(new Error('Repeat the command with --yes to confirm the listed effects.'), {
         code: 'confirmationRequired', confirmation, onlyConfirmationRequired,
       });

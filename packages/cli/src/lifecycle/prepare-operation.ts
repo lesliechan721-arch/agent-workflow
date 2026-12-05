@@ -1226,16 +1226,19 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
       for (const { child, group } of peers) {
         const crossScope = children.filter((sibling) => sibling.options.scope !== child.options.scope);
         const deployments = group.preview.operationPlan?.deploymentPlans;
+        const hasDeployments = Boolean(deployments?.length);
         const sharedPackage = crossScope.some((sibling) => retained(sibling).some((id) => group.pluginIds.includes(id))
           || retained(child).some((id) => sibling.receipt.requestedRoots.includes(id))
           || sibling.nativeGroups.some((peer) => peer.preview.operationPlan?.deploymentPlans?.some((other) =>
             deployments?.some((current) => current.binding.physicalKey === other.binding.physicalKey
               && (current.evidence.retainPackage || other.evidence.retainPackage)))));
-        const sealedEnsure = deployments?.length && deployments.every((deployment) => deployment.operation === 'ensure')
+        const sealedEnsure = hasDeployments && deployments!.every((deployment) => deployment.operation === 'ensure')
           && !child.blockExecution && child.receipt.targetResults.every((target) => target.blockers.length === 0);
         const sharedMarketplace = (platform === 'both' || platformPlacementPolicy(platform).usesSharedMarketplace)
-          && (peers.length > 1 || !sealedEnsure);
-        const sharedPermissions = isPermissionHost(platform) && peers.length > 1;
+          && (peers.length > 1 || !sealedEnsure)
+          && (group.command !== 'cleanup' || hasDeployments);
+        const sharedPermissions = isPermissionHost(platform) && peers.length > 1
+          && (group.command !== 'cleanup' || hasDeployments);
         if (sharedPackage || sharedMarketplace || sharedPermissions
           || group.preview.operationPlan && nativeObservationBatch
             && group.preview.nativePreviewEpoch !== nativeObservationBatch.writeEpoch) {

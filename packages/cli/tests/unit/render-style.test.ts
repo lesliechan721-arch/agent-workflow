@@ -25,16 +25,20 @@ describe('human result document', () => {
       { ...error, subject: { sourceId: 'another' } },
     ], nextActions: [{ kind: 'command', argv: ['aw', 'source', 'sync', '$(unsafe)'], reason: 'Retry.', requiresConfirmation: true }] });
     const output = renderPublicResult(result);
-    expect((output.match(/\[offline\]/gu) ?? [])).toHaveLength(2);
+    expect((output.match(/\[offline\]/gu) ?? [])).toHaveLength(1);
+    expect(output).toContain('2 subjects: local, another');
     expect(output).toMatch(/Errors[\s\S]*Warnings[\s\S]*Notes[\s\S]*Next/u);
     expect(output).toContain('local');
     expect(output).toContain('another');
     expect(output).toContain('opencode/project · permission');
     expect(output).toContain('    Remove allow shell aw-shared *');
     expect(output).toContain('    Location: /workspace/opencode.json');
-    expect(output).toContain("  $ aw source sync '$(unsafe)'  (requires --yes)");
+    expect(output).toContain('    Reason: permissionsUpdated');
+    expect(output).toContain("  $ aw source sync '$(unsafe)'  (requires --yes)\n    Retry.");
     expect(output).not.toMatch(/ +$/mu);
     expect(output).not.toContain('\n\n\n');
+    const verbose = renderPublicResult(result, { verbose: true });
+    expect((verbose.match(/\[offline\]/gu) ?? [])).toHaveLength(2);
   });
 
   it.each(PUBLIC_RESULT_COMMAND_IDS)('renders an argument failure for %s before request normalization', (command) => {
@@ -108,5 +112,8 @@ describe('human result document', () => {
     expect(lines[row + 1].endsWith('…')).toBe(true);
     expect(lines.every((line) => stringWidth(line) <= 80)).toBe(true);
     expect(renderPublicResult(result, { tty: true, width: 80, verbose: true })).not.toContain('…');
+    const nonTty = renderPublicResult(result, { tty: false });
+    expect(nonTty).toContain(description);
+    expect(nonTty).not.toContain('…');
   });
 });

@@ -1,5 +1,4 @@
-import { describeNativeToolClosure, type NativeToolChange } from '../utils/native-tool-review.js';
-import type { InitCommandResult } from '../commands/init.js';
+import type { NativeToolChange } from '../utils/native-tool-review.js';
 import { operationPlanNativeToolChanges, type OperationPlan } from '../commands/operation-plan.js';
 import type { RebuildResult } from '../commands/rebuild-operations.js';
 import { deriveBackendRecoveryFrontier, formatRecoveryFrontier } from '../lifecycle/recovery-advisor.js';
@@ -336,73 +335,4 @@ export function buildRebuildReceiptJson(
     ...(result.operationPlan ? { planFingerprint: result.operationPlan.planFingerprint } : {}),
     errors,
   };
-}
-
-export function renderRebuildReceipt(
-  command: RebuildReceiptJson['command'],
-  result: CliCommandResult,
-): string[] {
-  const receipt = buildRebuildReceiptJson(command, result);
-  const stateLabel: Record<RebuildReceiptOverallState, string> = {
-    succeeded: '完成',
-    partial: '部分完成',
-    failed: '失败',
-  };
-  return [
-    `${command} ${stateLabel[receipt.overallState]}：${receipt.targetResults.length} 个目标。${receipt.commandResults?.length ? ` ${receipt.commandResults.length} 个命令包。` : ''}`,
-    ...receipt.changes.map((change) => `变更：${change}`),
-    ...receipt.warnings.map((warning) => `警告：${warning}`),
-    ...receipt.errors.map((error) => error.message),
-    ...receipt.targetResults.flatMap((target) => {
-      const pluginId = target.target.pluginId ?? target.target.pluginName;
-      return [
-        `- ${pluginId} / ${target.target.platform} / ${target.target.scope}: ${target.state}`,
-        ...(target.message ? [`  ${target.message}`] : []),
-        ...target.failures
-          .filter((failure) => failure.message !== target.message)
-          .map((failure) => `  ${failure.phase}: ${failure.message}`),
-      ];
-    }),
-    ...(receipt.nativeToolChanges ?? []).flatMap((change) => [
-      ...(['before', 'after'] as const).flatMap((phase) => change[phase] ? describeNativeToolClosure(change[phase]!).map((description) => `  原生工具 ${change.producer.sourceId}/${change.producer.pluginName} ${phase}: ${description}`) : []),
-    ]),
-    ...(receipt.commandResults ?? []).flatMap((result) => [
-      `- ${result.selector} · ${result.action} · ${result.availability} · ${result.state}`,
-      ...((command === 'cleanup' || command === 'uninstall') && result.action === 'unchanged' ? [
-        `  保留命令包 ${result.packageId}，所有项目共用。`,
-      ] : []),
-      ...(result.invocationSelectors ?? [result.selector]).flatMap((invocationSelector) => [
-        ...result.subcommands.map((name) => `  aw command run ${invocationSelector} -- ${name}`),
-        ...(result.hasFallback ? [`  通用入口 · aw command run ${invocationSelector} --`] : []),
-      ]),
-      ...result.errors.map((error) => `  ${error.code}: ${error.message}`),
-    ]),
-    ...receipt.recoveryActions.map((recovery) => `恢复：${recovery}`),
-  ];
-}
-
-export interface CliInitReceipt {
-  ok: boolean;
-  primarySourceId: string;
-  configDigest: string;
-  compositeDigest: string;
-  sources: InitCommandResult['sources'];
-  recovery: string[];
-}
-
-export function buildInitReceiptJson(result: CliInitReceipt) {
-  return {
-    command: 'init' as const,
-    receiptSchemaVersion: 6 as const,
-    receiptKind: 'catalogReadiness' as const,
-    ...result,
-  };
-}
-
-export function renderInitReceipt(result: CliInitReceipt): string[] {
-  return [
-    `Catalog Active sources ${result.ok ? 'ready' : 'not ready'}.`,
-    ...result.sources.map((source) => `- ${source.id}: ${source.activeReady ? 'ready' : source.error}`),
-    ...result.recovery.map((recovery) => `Recovery: ${recovery}`),
-  ];
 }

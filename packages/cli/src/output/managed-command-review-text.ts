@@ -1,5 +1,7 @@
 import type { ManagedCommandRouteReview } from '../utils/managed-command-cli-review.js';
 
+export const MANAGED_COMMAND_RECOVERY_HINT = 'Use command list to inspect package IDs, then use package sync or exact package remove.';
+
 export function describeManagedCommandRouteReview(review: ManagedCommandRouteReview): string[] {
   const entry = (launch: ManagedCommandRouteReview['routeChanges'][number]['before']) => launch ? `${launch.route}: ${launch.runner} ${JSON.stringify([launch.entry, ...launch.args])} (cwd=${launch.cwd})` : 'unavailable';
   return [

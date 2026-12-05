@@ -200,6 +200,53 @@ async function materializeStatusSkill(value: Awaited<ReturnType<typeof fixture>>
 }
 
 describe('public status through platform adapters', () => {
+  it('guides recovery for a skipped App even when every declared root is ready', async () => {
+    isolateCodexAppDiscoveryQueries();
+    const value = await fixture('codex', { available: true });
+    await materializeCodexSkill(value);
+    const adapter = getAgentPluginAdapter('codex');
+    const discover = adapter.discover;
+    vi.spyOn(adapter, 'discover').mockImplementation(async (ctx) => {
+      const result = await discover(ctx);
+      return { ...result, installations: [...result.installations, {
+        id: 'unsupported-codex-app', product: 'app', version: '0.1.0', availability: 'unsupported',
+        reasonCodes: ['clientVersionUnsupported'],
+      }] };
+    });
+    const targetList = { kind: 'command', argv: ['aw', 'target', 'list'], reason: expect.any(String), requiresConfirmation: false };
+    for (const selectors of [[], ['local/demo']]) {
+      const captured = createCapturedCliIo();
+      const code = await runCli(['plugin', 'status', ...selectors, '--context', 'user', '--observe-native', '--json'], {
+        cwd: value.cwd, env: value.env, io: captured.io, nativeCliRunner: value.runner,
+      });
+      const result = JSON.parse(captured.readStdout());
+      expect(code, JSON.stringify(result)).toBe(0);
+      expect(result.data).toMatchObject({ rootCounts: { ready: 1 }, inventory: [{
+        targetResults: [{ summary: 'ready', own: { exclusions: [expect.objectContaining({
+          product: expect.objectContaining({ product: 'app', version: '0.1.0' }), reasonCode: 'clientVersionUnsupported',
+        })] } }],
+      }] });
+      expect(result.nextActions).toEqual([targetList, {
+        kind: 'command', argv: ['aw', 'plugin', 'sync', ...selectors, '--context', 'user', '--target', 'codex'],
+        reason: expect.any(String), requiresConfirmation: true,
+      }]);
+      const [exclusion] = result.data.inventory[0].targetResults[0].own.exclusions;
+      expect(exclusion.recoveryActions).toEqual([expect.stringMatching(/client version/u)]);
+      expect(exclusion.recoveryActions[0]).not.toContain('aw plugin sync');
+    }
+
+    const captured = createCapturedCliIo();
+    const exit = await runCli(['plugin', 'sync', 'local/demo', '--context', 'user', '--target', 'codex', '--yes', '--json'], {
+      cwd: value.cwd, env: value.env, io: captured.io, nativeCliRunner: value.runner,
+    });
+    const receipt = JSON.parse(captured.readStdout());
+    expect(exit, JSON.stringify(receipt)).toBe(0);
+    expect(receipt.nextActions).toEqual([targetList, {
+      kind: 'command', argv: ['aw', 'plugin', 'sync', 'local/demo', '--context', 'user', '--target', 'codex'],
+      reason: expect.any(String), requiresConfirmation: true,
+    }]);
+  });
+
   // Test Value Gate: a bound snapshot's Skill must not be read twice just
   // because input-currentness and live capability checks consume it separately.
   it('shares static Skill declarations between input evidence and status', async () => {

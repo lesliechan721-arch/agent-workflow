@@ -4,6 +4,7 @@ import type { PermissionAction } from './component-delivery.js';
 import { redactString } from './redact.js';
 import type { PublicResultCommandId } from './public-command-ids.js';
 import type { CrossScopeActionLevel } from '../lifecycle/action-planner.js';
+import type { CommandManagementResult } from '../commands/managed-commands.js';
 
 export { renderPublicResult } from './render/views/index.js';
 export type { RenderOptions } from './render/style.js';
@@ -43,6 +44,13 @@ export function commandPackageRecoveryActions(results: readonly CommandProducerR
     }
   }
   return [...actions.values()];
+}
+
+export async function projectManagedCommandRecovery(receipt: CommandManagementResult, nextActions: NextAction[],
+  exitCode: number): Promise<CommandResult> {
+  const { projectReceipt } = await import('./receipt-projection.js');
+  const result = projectReceipt(receipt.command, receipt, { exitCode });
+  return { ...result, nextActions };
 }
 
 export interface ConfirmationEffect {

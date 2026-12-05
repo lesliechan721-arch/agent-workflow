@@ -187,3 +187,151 @@ it('rebuilds a healthy selected Portable root and keeps its verified dependency'
     expect((await fs.stat(output('d'))).mtimeMs).toBe(stamp.getTime());
   } finally { await plan.context.dispose(); }
 });
+
+// Test Value Gate: multi-target offline cleanup must share read-only inventory per scope
+// without redundant preview refreshes, while still rejecting pre-execution and inter-cleanup drift.
+it('shares read-only cleanup inventory per scope and still detects drift before and between cleanups', async () => {
+  const f = await fixture(false, ['opencode', 'cursor'], { a: ['d'], b: ['d'], d: [] }, (name, manifest) => {
+    if (name === 'd') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+  });
+  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'cursor']);
+  expect((await runRecovery('sync', [], f.options)).ok).toBe(true);
+
+  await setTargets({ ...f.options, scope: 'user' }, []);
+  const opencodeUserA = path.join(f.nativeSkill('opencode', 'user', 'a'), 'SKILL.md');
+  const opencodeUserD = path.join(f.nativeSkill('opencode', 'user', 'd'), 'SKILL.md');
+  const opencodeProjectB = path.join(f.nativeSkill('opencode', 'project', 'b'), 'SKILL.md');
+  const cursorUserA = path.join(f.nativeSkill('cursor', 'user', 'a'), 'SKILL.md');
+  const originalProjectB = await fs.readFile(opencodeProjectB, 'utf8');
+
+  let reviewInventories = 0;
+  const plan = await prepareRecovery('sync', [], { ...f.options, retireUnselectedTargets: true }, {
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'inventory' && event.data.phase === 'success') {
+        reviewInventories += 1;
+      }
+    } },
+  });
+  try {
+    // 8 offline cleanup targets across 2 scopes (user + project): 1 inventory read per scope.
+    expect(reviewInventories).toBe(2);
+
+    // Drift between unlocked Review and locked execution must block before any deletion.
+    await fs.writeFile(opencodeProjectB, `${originalProjectB}\n# modified after review\n`);
+    const stale = await executeRecovery(plan, { yes: true });
+    expect(stale.ok).toBe(false);
+    expect(stale.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
+    expect(await fs.pathExists(opencodeUserA)).toBe(true);
+    expect(await fs.pathExists(cursorUserA)).toBe(true);
+  } finally { await plan.context.dispose(); }
+
+  await fs.writeFile(opencodeProjectB, originalProjectB);
+
+  // Drift injected after the first cleanup mutates disk must still fail closed on a later target.
+  let completedChildren = 0;
+  let injectedDrift = false;
+  const originalUserD = await fs.readFile(opencodeUserD, 'utf8');
+  const driftedUserDContent = `${originalUserD}\n# modified between cleanups\n`;
+  const midDrift = await runRecovery('sync', [], { ...f.options, retireUnselectedTargets: true }, {
+    debugLogger: { log(event) {
+      if (event.type === 'performance:stage' && event.data?.name === 'recovery.child.execute' && event.data.phase === 'success') {
+        completedChildren += 1;
+        if (completedChildren === 1 && !injectedDrift && fs.existsSync(opencodeUserD)) {
+          fs.writeFileSync(opencodeUserD, driftedUserDContent);
+          injectedDrift = true;
+        }
+      }
+    } },
+  });
+  expect(injectedDrift).toBe(true);
+  expect(midDrift.ok).toBe(false);
+  expect(midDrift.errors.map((error) => error.code)).toContain('operationReviewStale');
+  expect(await fs.readFile(opencodeUserD, 'utf8')).toBe(driftedUserDContent);
+  expect(midDrift.targetResults).toContainEqual(expect.objectContaining({
+    pluginId: 'team/d', agent: 'opencode', scope: 'user', execution: 'not-run',
+  }));
+
+  // Restore clean outputs and verify a full 8-target retirement bounds inventory scans end to end.
+  await fs.writeFile(opencodeUserD, originalUserD);
+  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'cursor']);
+  expect((await runRecovery('sync', [], f.options)).ok).toBe(true);
+  await setTargets({ ...f.options, scope: 'user' }, []);
+  let retireInventories = 0;
+  let planInventories = 0;
+  let lockedRecheckInventories = 0;
+  let inPlan = false;
+  let inLockedRecheck = false;
+  const retired = await runRecovery('sync', [], { ...f.options, retireUnselectedTargets: true }, {
+    debugLogger: { log(event) {
+      if (event.type !== 'performance:stage') return;
+      if (event.data?.name === 'recovery.plan') inPlan = event.data.phase === 'start';
+      if (event.data?.name === 'recovery.locked.recheck') inLockedRecheck = event.data.phase === 'start';
+      if (event.data?.name === 'inventory' && event.data.phase === 'success') {
+        retireInventories += 1;
+        if (inPlan) planInventories += 1;
+        else if (inLockedRecheck) lockedRecheckInventories += 1;
+      }
+    } },
+  });
+  const retiredKeys = retired.targetResults
+    .filter((target) => target.execution === 'applied' && target.blockers.length === 0)
+    .map((target) => `${target.pluginId}:${target.agent}:${target.scope}`)
+    .sort();
+  expect(retiredKeys).toEqual([
+    'team/a:cursor:user',
+    'team/a:opencode:user',
+    'team/b:cursor:project',
+    'team/b:opencode:project',
+    'team/d:cursor:project',
+    'team/d:cursor:user',
+    'team/d:opencode:project',
+    'team/d:opencode:user',
+  ]);
+  // 2 in Review (1 per scope) + 2 in locked recheck (1 per scope); execution reads
+  // fresh pre-write evidence per target (separate from locked recheck and post-cleanup readback).
+  expect(planInventories).toBe(2);
+  expect(lockedRecheckInventories).toBe(2);
+  expect(retireInventories).toBeLessThanOrEqual(20);
+  expect(await fs.pathExists(opencodeUserA)).toBe(false);
+  expect(await fs.pathExists(opencodeUserD)).toBe(false);
+  expect(await fs.pathExists(opencodeProjectB)).toBe(false);
+  expect(await fs.pathExists(cursorUserA)).toBe(false);
+
+  // Locked recheck and pre-write cleanup execution must remain distinct evidence windows:
+  // drift injected after locked recheck completes must fail closed before deleting outputs.
+  await setTargets({ ...f.options, scope: 'user' }, ['opencode']);
+  expect((await runRecovery('sync', ['team/a'], { ...f.options, context: 'user' })).ok).toBe(true);
+  const originalUserA = await fs.readFile(opencodeUserA, 'utf8');
+  const postRecheckDriftedA = `${originalUserA}\n# modified between locked recheck and cleanup write\n`;
+  let standaloneCleanupPreWriteInventories = 0;
+  let injectedPostRecheckDrift = false;
+  const standalonePlan = await prepareRecovery('cleanup', ['team/a'], {
+    ...f.options, scope: 'user', context: 'user', targets: ['opencode'],
+  });
+  try {
+    const cleaned = await executeRecovery(standalonePlan, {
+      yes: true,
+      runtime: {
+        onPreviewStage: (stage) => {
+          if (stage === 'dependencyPlan' && !injectedPostRecheckDrift) {
+            fs.writeFileSync(opencodeUserA, postRecheckDriftedA);
+            injectedPostRecheckDrift = true;
+          }
+        },
+        debugLogger: { log(event) {
+          if (event.type === 'performance:stage' && event.data?.name === 'inventory' && event.data.phase === 'success') {
+            standaloneCleanupPreWriteInventories += 1;
+          }
+        } },
+      },
+    });
+    expect(injectedPostRecheckDrift).toBe(true);
+    expect(standaloneCleanupPreWriteInventories).toBe(2);
+    expect(cleaned.ok).toBe(false);
+    expect(cleaned.targetResults).toContainEqual(expect.objectContaining({
+      pluginId: 'team/a', agent: 'opencode', scope: 'user', execution: 'failed',
+      blockers: expect.arrayContaining([expect.objectContaining({ code: 'operationPlanStale' })]),
+    }));
+    expect(await fs.readFile(opencodeUserA, 'utf8')).toBe(postRecheckDriftedA);
+  } finally { await standalonePlan.context.dispose(); }
+}, 30_000);

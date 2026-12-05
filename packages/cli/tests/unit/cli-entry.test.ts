@@ -16,6 +16,29 @@ function capture() {
 }
 
 describe('CLI entry', () => {
+  it.each([
+    { argv: ['plugin', 'unknown-subcmd', '--help', '--json'], message: 'Unknown command.' },
+    { argv: ['--bogus', '--json'], message: 'Unknown option --bogus.' },
+    { argv: ['--json=true'], message: 'Unknown option --json.' },
+    { argv: ['plugin', 'list', '-xh', '--json'], message: 'Unknown option.' },
+    { argv: ['plugin', 'list', '-jhx'], message: 'Unknown option.' },
+    { argv: ['-jVx'], message: 'Unknown option.' },
+    { argv: ['--json', '--', 'unknown-subcmd'], message: 'Unknown command.' },
+  ])('rejects invalid Help requests $argv', async ({ argv, message }) => {
+    const output = capture();
+    expect(await runCli(argv, { io: output.io })).toBe(2);
+    expect(JSON.parse(output.stdout())).toMatchObject({ status: 'failed',
+      diagnostics: [{ code: 'invalidArguments', message }],
+    });
+  });
+
+  it('rejects an unknown short option before help in text mode', async () => {
+    const output = capture();
+    expect(await runCli(['plugin', 'list', '-xh'], { io: output.io })).toBe(2);
+    expect(output.stdout()).toContain('[invalidArguments]');
+    expect(output.stdout()).not.toContain('Usage:');
+  });
+
   it('publishes demand and recovery commands under plugin', async () => {
     const output = capture();
     expect(await runCli(['plugin', '--help'], { io: output.io })).toBe(0);
