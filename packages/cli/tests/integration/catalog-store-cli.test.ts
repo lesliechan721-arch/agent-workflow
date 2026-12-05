@@ -87,9 +87,17 @@ describe('Catalog cache CLI', () => {
       cwd: fixture.cwd, env: fixture.env, interactive: false,
     });
     expect(human.exitCode).toBe(0);
-    expect(human.stdout).toContain(fixture.storeKey);
-    expect(human.stdout).toContain('reclaimable');
+    const shortKey = fixture.storeKey.replace(/^([0-9a-f]{8})[0-9a-f]+\/([0-9a-f]{8})[0-9a-f]+$/u, '$1…/$2…');
+    expect(human.stdout).toContain(shortKey);
+    expect(human.stdout).not.toContain(fixture.storeKey);
+    expect(human.stdout).toContain('Reclaimable');
     expect(human.stdout).not.toContain(fixture.env.AW_HOME!);
+
+    const humanVerbose = await runCliEntry(['cache', 'status', '--verbose'], {
+      cwd: fixture.cwd, env: fixture.env, interactive: false,
+    });
+    expect(humanVerbose.exitCode).toBe(0);
+    expect(humanVerbose.stdout).toContain(fixture.storeKey);
 
     const dryRun = await runCliEntry(['cache', 'prune', '--json'], {
       cwd: fixture.cwd, env: fixture.env, interactive: false,

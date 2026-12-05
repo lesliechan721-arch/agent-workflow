@@ -499,7 +499,8 @@ describe('native deployment public and TUI consumers', () => {
       inventory: [{ pluginId: row.pluginId, targetResults: [row] }, { pluginId: second.pluginId, targetResults: [second] }] });
     const compact = renderPublicResult(inventory);
     expect(compact.match(/app 0\.151\.0 — clientVersionUnsupported/gu)).toHaveLength(1);
-    expect(compact).toContain("(2 targets; run 'aw target list')");
+    expect(compact).toContain('Affected: 2 deployments (user: 2)');
+    expect(compact).not.toContain("run 'aw target list'");
     expect(compact).toContain('official/second');
     expect(compact).not.toContain('physical content present');
     expect(compact).not.toContain('Native sources');

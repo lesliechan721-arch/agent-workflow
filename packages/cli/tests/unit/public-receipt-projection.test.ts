@@ -132,8 +132,8 @@ describe('public domain result projection', () => {
       expect.stringMatching(/team\/demo\s+codex\s+user\s+✓ Ready/u),
       expect.stringMatching(/team\/demo\s+codex\s+project\s+○ Disabled/u),
       expect.stringMatching(/team\/demo\s+claude\s+project\s+• Update available/u),
-      expect.stringMatching(/Targets\s+1 ready · 1 update available · 0 not installed · 1 action required/u),
-      expect.stringMatching(/Roots\s+1 ready · 0 update available · 0 not installed · 1 action required/u),
+      expect.stringMatching(/Targets\s+1 ready · 1 update available · 1 action required \(3 total\)/u),
+      expect.stringMatching(/Roots\s+1 ready · 1 action required \(2 total\)/u),
     ]));
     expect(output.split('Extra Observed')[1]).toContain('team/residual');
   });
