@@ -8,7 +8,7 @@ import { resolveIntentPath } from '../intent/intent-store.js';
 import { parsePluginId } from '../utils/multi-source-catalog.js';
 import { inspectInstalledPortableFootprint, inspectPortableExtraInstalled, inspectPortableRecovery, inspectStaticPortableCopy, portablePreparationDiagnostic, type PortableExtraObservation, type PortableTarget } from '../portable/recovery.js';
 import { PortableObservationReads } from '../portable/writer.js';
-import { readJointDemand, isInstalledSkillProvider, hasReadyProviderSkills, projectCopyOwnership, type JointPlacement, type ProjectSkillProvider, type JointDemandSnapshot } from '../recovery/joint-demand.js';
+import { readJointDemand, isInstalledSkillProvider, isSupplementOnlyProvider, hasReadyProviderSkills, projectCopyOwnership, type JointPlacement, type ProjectSkillProvider, type JointDemandSnapshot } from '../recovery/joint-demand.js';
 import { readDemand, resolveDelivery, type DemandRoot, type DemandSnapshot } from '../recovery/demand.js';
 import { retainedOutputDiagnostic, scopeNativeComponentGaps, uniqueRecoveryComponentGaps, type RecoveryDiagnostic, type RecoveryReceipt, type RecoveryTarget } from '../recovery/receipt.js';
 import type { CatalogOperationContext } from '../utils/catalog-operation-context.js';
@@ -1680,17 +1680,18 @@ function verifiedGrokUserSource(user: DeploymentObservation, projection: NativeP
 }
 
 /** Check the Project slot and, after a User write, its effective provider. */
-function projectSkillCopy(user: ScopedObservation, project: RecoveryTarget, beforeUserRecovery: boolean): ProjectSkillProvider['projectCopy'] {
+export function projectSkillCopy(user: ScopedObservation, project: RecoveryTarget, beforeUserRecovery: boolean): ProjectSkillProvider['projectCopy'] {
   const deployments = project.deploymentObservations;
   if (!deployments?.length || project.blockers.length) return 'blocked';
   const userDeployments = user.deploymentObservations ?? [];
+  const hasUserPackage = userDeployments.some(({ after }) => after.package === 'present');
   let copy: ProjectSkillProvider['projectCopy'] = 'absent';
   for (const { after, products } of deployments) {
     const ownership = projectCopyOwnership(after);
     if (ownership === 'blocked') return 'blocked';
     if (ownership === 'owned') copy = 'owned';
     if (!products.every((product) => userDeployments.some((deployment) => deployment.products.some((item) => item.id === product.id)))) return 'blocked';
-    if (!beforeUserRecovery && project.agent === 'pi' && !userDeployments.some((deployment) => deployment.after.nativeIdentity
+    if (!beforeUserRecovery && project.agent === 'pi' && hasUserPackage && !userDeployments.some((deployment) => deployment.after.nativeIdentity
       && piProjectListsUserSkills(after, deployment.after.nativeIdentity.sourceLocation))) return 'blocked';
     if (after.configuration?.activation === 'disabled' || after.configuration?.activation === 'unknown'
       || platformPlacementPolicy(project.agent).projectCopyShadowsUser && after.grokScopeAuthorization !== 'granted') return 'blocked';
@@ -1707,7 +1708,7 @@ function projectSkillCopy(user: ScopedObservation, project: RecoveryTarget, befo
       const hiddenSection = after.registration === 'unknown' && after.diagnostics.some((entry) => entry.code === 'piProjectRegistrationNotVisible');
       if ((!hiddenSection && after.registration !== 'absent') || after.configuration?.activation !== 'absent') return 'blocked';
     }
-    if (!beforeUserRecovery && platformPlacementPolicy(project.agent).projectCopyShadowsUser) {
+    if (!beforeUserRecovery && platformPlacementPolicy(project.agent).projectCopyShadowsUser && hasUserPackage) {
       const name = after.nativeIdentity?.packageId;
       const native = after.prerequisites.nativeSources;
       const scope = native?.grokScopeEvidence;
@@ -1720,6 +1721,28 @@ function projectSkillCopy(user: ScopedObservation, project: RecoveryTarget, befo
     }
   }
   return copy;
+}
+
+/** Pre-retirement check that the current Project can consume a ready User provider.
+ * On hosts where a present Project package shadows User (Grok), unshadowed
+ * visibility is rechecked after retirement; trust and non-shadowed state are checked now. */
+export function projectVisibilitySatisfied(user: ScopedObservation, project: RecoveryTarget | undefined): boolean {
+  const needsProjectGate = user.agent === 'pi' || platformPlacementPolicy(user.agent).projectCopyShadowsUser;
+  if (!project) return !needsProjectGate;
+  const deployments = project.deploymentObservations;
+  if (!deployments?.length) return !needsProjectGate;
+  const userDeployments = user.deploymentObservations ?? [];
+  const hasUserPackage = userDeployments.some(({ after }) => after.package === 'present');
+  for (const { after, products } of deployments) {
+    if (!products.every((product) => userDeployments.some((deployment) => deployment.products.some((item) => item.id === product.id)))) return false;
+    if (project.agent === 'pi' && hasUserPackage && !userDeployments.some((deployment) => deployment.after.nativeIdentity
+      && piProjectListsUserSkills(after, deployment.after.nativeIdentity.sourceLocation))) return false;
+    if (platformPlacementPolicy(project.agent).projectCopyShadowsUser && after.grokScopeAuthorization !== 'granted') return false;
+    if (after.package === 'absent' && platformPlacementPolicy(project.agent).projectCopyShadowsUser && hasUserPackage) {
+      if (projectSkillCopy(user, project, false) === 'blocked') return false;
+    }
+  }
+  return true;
 }
 
 function expandStatusPluginSelection(snapshot: JointDemandSnapshot, candidates: CandidateBindings,
@@ -1977,7 +2000,7 @@ async function readRecoveryStatusInSession(options: ReadRecoveryStatusOptions & 
     // while the physical absence still rules out implicit static Skill inheritance.
     const verifiedEmpty = user.content === 'satisfied' && user.observation === 'verified'
       && !user.blockers.length && (user.capabilityOnlyEmpty || user.intentionalEmpty);
-    const ready = verifiedEmpty || isInstalledSkillProvider(user)
+    const ready = verifiedEmpty || isSupplementOnlyProvider(user) || isInstalledSkillProvider(user)
       && (user.agent !== 'grok' || user.deploymentObservations?.every((unit) => unit.grokUserSource));
     const userState = ready ? 'ready' : providerEvidence.get(candidate.key)?.presence === 'safe-absent' ? 'absent' : 'needs-repair';
     return [{ pluginId: user.pluginId, target: user.agent, sourceIdentity,

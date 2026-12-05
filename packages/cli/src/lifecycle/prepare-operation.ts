@@ -33,12 +33,14 @@ import type { DemandSnapshot } from '../recovery/demand.js';
 import { hasSharedUserPackage } from '../platforms/layout.js';
 import {
   isInstalledSkillProvider,
+  isSupplementOnlyProvider,
+  projectCopyOwnership,
   projectJointDemand,
   deriveSharedReferenceView,
   indexJointDependencies,
 } from '../recovery/joint-demand.js';
 import type { DemandContribution, JointDemandSnapshot, JointDemandPlan, JointPlacement } from '../recovery/joint-demand.js';
-import { readRecoveryPlanningStatus, readRecoveryStatus } from './world-observer.js';
+import { projectVisibilitySatisfied, readRecoveryPlanningStatus, readRecoveryStatus } from './world-observer.js';
 import type { RecoveryStatus } from './world-observer.js';
 import { retriesFromRequestedRoots } from '../recovery/receipt.js';
 import type { RecoveryReceipt, RecoveryDiagnostic, RecoveryTarget } from '../recovery/receipt.js';
@@ -382,9 +384,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   if (command === 'uninstall' && !options.force) {
     for (const pluginId of requested) {
       const consumers = demand.placements.filter((placement) => placement.pluginId === pluginId
-        && explicitlyRemoves({ pluginId, agent: placement.target, scope }))
-        .flatMap((placement) => placement.contributions.filter((item) => item.path.length > 1
-          && (placement.scope === scope || item.scope === scope)).map((item) => item.root));
+        && explicitlyRemoves({ pluginId, agent: placement.target, scope: placement.scope }))
+        .flatMap((placement) => placement.contributions.filter((item) => item.path.length > 1).map((item) => item.root));
       if (consumers.length) errors.push(diagnostic('dependencyStillRequired',
         `${pluginId} 仍被 ${[...new Set(consumers)].join('、')} 依赖。使用 --force 可强制移除所选输出。`));
     }
@@ -408,7 +409,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const selected = demand.placements.filter((placement) => {
     if (!targets.includes(placement.target)) return false;
     if (command === 'uninstall') {
-      if (!usesSharedProvider(placement.target) && !previousUserProvided(placement.pluginId, placement.target)
+      if (!usesSharedProvider(placement.target) && placement.scope !== 'user'
+        && !previousUserProvided(placement.pluginId, placement.target)
         || options.force && requestedIds.has(placement.pluginId)) return false;
       const previous = previousDemand.placements.find((item) => item.pluginId === placement.pluginId
         && item.target === placement.target && item.scope === placement.scope);
@@ -427,8 +429,8 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         matchesExactContribution(placement, item, exact, reaches)
         && (reaches(pluginId, exact.pluginId) || reaches(exact.pluginId, pluginId)));
       if (requestedIds.has(item.root) || options.existingOnly && requestedIds.has(placement.pluginId)) return selects(item.root);
-      return options.allowDependencySelectors && requested.some((id) => reaches(item.root, id)
-        && reaches(id, placement.pluginId) && selects(id));
+      return (options.allowDependencySelectors || command !== 'install' && exactContributions !== undefined)
+        && requested.some((id) => reaches(item.root, id) && reaches(id, placement.pluginId) && selects(id));
     });
     if (!contributions.length) return false;
     selectedContributions.set(placement, contributions);
@@ -452,8 +454,9 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const providerChecks = selected.flatMap((item) => {
     if (!item.plugin.sourceIdentity) return [];
     const copy = projectCopies.get(providerKey(item.target, item.scope, item.pluginId));
-    const switchesCopy = copy && copy.projectCopy !== 'absent'
-      && selectedContributions.get(item)?.some((entry) => entry.scope === 'project');
+    const selectsProject = selectedContributions.get(item)?.some((entry) => entry.scope === 'project') === true;
+    const switchesCopy = copy !== undefined && (selectsProject ? copy.projectCopy !== 'absent'
+      : !options.existingOnly && copy.projectCopy === 'owned');
     return inheritedSkills.has(item) || switchesCopy
       ? [{ pluginId: item.pluginId, target: item.target, sourceIdentity: item.plugin.sourceIdentity, projectCopy: copy?.projectCopy }] : [];
   });
@@ -591,10 +594,49 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         && !demand.placements.some((item) => item.pluginId === placement.pluginId && item.target === placement.target
           && (item.scope === placement.scope || usesSharedProvider(placement.target) || previousUserProvided(placement.pluginId, placement.target)))
         && ownsOutput({ pluginId: placement.pluginId, agent: placement.target, scope: placement.scope })) : [];
+    const observedProviderReady = (placement: JointPlacement): boolean => {
+      const actual = currentStatus.scopedObservations?.find((entry) => entry.pluginId === placement.pluginId
+        && entry.agent === placement.target && entry.scope === placement.scope);
+      if (!actual || actual.observation !== 'verified' || actual.content !== 'satisfied' || actual.blockers.length) return false;
+      if (placement.target === 'generic' || usesSharedProvider(placement.target)) return true;
+      const verifiedEmpty = Boolean(actual.capabilityOnlyEmpty || actual.intentionalEmpty);
+      if (verifiedEmpty || isSupplementOnlyProvider(actual)) return true;
+      const grokReady = placement.scope !== 'user' || placement.target !== 'grok'
+        || actual.deploymentObservations?.every((unit) => unit.grokUserSource);
+      return Boolean(grokReady && liveTargets.some((entry) => entry.pluginId === placement.pluginId
+        && entry.agent === placement.target && entry.scope === placement.scope
+        && entry.nativePackage?.sourceIdentity === placement.plugin.sourceIdentity && entry.nativePackage?.skillsReady));
+    };
+    const replacementClosureReady = (item: JointPlacement): boolean => [item, ...dependencyGraph.providers(item)].every((provider) => {
+      const node = demand.graph.providers.get(providerKey(provider.target, provider.scope, provider.pluginId));
+      if (!node || node.edges.some((edge) => edge.kind === 'unbound')) return false;
+      const commandsReady = node.edges.every((edge) => {
+        if (edge.kind !== 'bound' || demand.graph.providers.get(edge.provider)?.kind !== 'command') return true;
+        return currentStatus.commandPlugins?.some((entry) => entry.pluginId === edge.dependencyPluginId && entry.state === 'installed')
+          || plan.standaloneCommands?.entries.some((entry) => entry.action.kind === 'syncManagedCommandPackage'
+            && entry.action.pluginId === edge.dependencyPluginId);
+      });
+      if (!commandsReady || !(selected.includes(provider) || observedProviderReady(provider))) return false;
+      if (provider.scope === 'user' && !usesSharedProvider(provider.target)) {
+        const info = currentStatus.projectSkillProviders?.find((entry) => entry.pluginId === provider.pluginId
+          && entry.target === provider.target && entry.sourceIdentity === provider.plugin.sourceIdentity);
+        if (info?.projectCopy === 'blocked') return false;
+        if (!selected.includes(provider)) {
+          const userObs = currentStatus.scopedObservations?.find((entry) => entry.pluginId === provider.pluginId
+            && entry.agent === provider.target && entry.scope === 'user');
+          const projectObs = currentStatus.scopedObservations?.find((entry) => entry.pluginId === provider.pluginId
+            && entry.agent === provider.target && entry.scope === 'project');
+          if (!userObs || !projectVisibilitySatisfied(userObs, projectObs)) return false;
+        }
+      }
+      return true;
+    });
     // A live consumer can outlast its Intent or its Active catalog entry.
-    const retainedConsumerFor = (provider: { pluginId: string; agent: AgentId | null; scope: Scope }) => liveConsumers.find((consumer) => {
-      if (explicitlyRemoves(consumer) && ownsOutput(consumer) || automaticRetirements.some((item) =>
-        item.pluginId === consumer.pluginId && item.target === consumer.agent && item.scope === consumer.scope)) return false;
+    const retainedConsumerFor = (provider: { pluginId: string; agent: AgentId | null; scope: Scope },
+      retiringSurplus?: ReadonlySet<string>) => liveConsumers.find((consumer) => {
+      if (explicitlyRemoves(consumer) && ownsOutput(consumer) || retiringSurplus?.has(targetKey(consumer))
+        || automaticRetirements.some((item) =>
+          item.pluginId === consumer.pluginId && item.target === consumer.agent && item.scope === consumer.scope)) return false;
       // A reviewed replacement carries this consumer to the other scope before
       // its old outputs retire. Its own live consumers are checked below as well.
       if (command === 'uninstall' && ownsOutput(consumer) && selected.some((replacement) =>
@@ -621,8 +663,35 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           && item.target === provider.agent && item.scope === 'project' && item.plugin.sourceIdentity === sourceIdentity);
         return !projectCopyReady && !stagedReplacement;
       }
-      return !demand.placements.some((item) => item.pluginId === provider.pluginId && item.target === provider.agent
-        && item.scope !== provider.scope && sameProvider(consumer, { pluginId: item.pluginId, agent: item.target, scope: item.scope }));
+      return !demand.placements.some((item) => {
+        if (item.pluginId !== provider.pluginId || item.target !== provider.agent || item.scope === provider.scope) return false;
+        if (consumer.agent === item.target && (consumer.scope === item.scope
+          || item.scope === 'user' && usesSharedProvider(consumer.agent))) return true;
+        if (item.scope !== 'user' || consumer.scope !== 'project'
+          || sourceIdentity && item.plugin.sourceIdentity !== sourceIdentity) return false;
+        const consumerKey = providerKey(consumer.agent, consumer.scope, consumer.pluginId);
+        if (demand.graph.providers.has(consumerKey)) {
+          return dependencyGraph.providers({ pluginId: consumer.pluginId, target: consumer.agent, scope: consumer.scope }).has(item)
+            && replacementClosureReady(item);
+        }
+        const consumerManifest = previousPlugins.find((plugin) => plugin.pluginId === consumer.pluginId
+          && (!sourceIdentity || plugin.sourceIdentity === sourceIdentity));
+        if (!consumerManifest) return false;
+        const consumerSource = parsePluginId(consumer.pluginId).sourceId!;
+        const directDeps = (consumerManifest.manifest.dependencies ?? []).map((name) => `${consumerSource}/${name}`);
+        if (directDeps.includes(provider.pluginId)) {
+          return hasInheritableSkills(item.plugin) && replacementClosureReady(item);
+        }
+        if (directDeps.some((depId) => dependencies(depId) === null)) return false;
+        const reachingDirect = directDeps.filter((depId) => dependencies(depId)!.includes(provider.pluginId));
+        return reachingDirect.length > 0 && reachingDirect.every((depId) => {
+          const boundary = demand.placements.find((entry) => entry.pluginId === depId
+            && entry.target === consumer.agent && entry.scope === 'user');
+          return boundary !== undefined && hasInheritableSkills(boundary.plugin)
+            && (!sourceIdentity || boundary.plugin.sourceIdentity === sourceIdentity)
+            && replacementClosureReady(boundary);
+        }) && replacementClosureReady(item);
+      });
     });
     for (let index = automaticRetirements.length - 1; index >= 0; index--) {
       const candidate = automaticRetirements[index]!;
@@ -902,19 +971,47 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     for (const item of currentStatus.scopedObservations ?? []) {
       if (removedByPolicy(item) && ownsOutput(item) && !requiredNativeActivation(item)) retire.push(item);
     }
-    if (scope === 'project') for (const provider of currentStatus.projectSkillProviders ?? []) {
-      if (provider.projectCopy !== 'owned' || !providerChecks.some((check) => check.pluginId === provider.pluginId
-        && check.target === provider.target && check.sourceIdentity === provider.sourceIdentity)) continue;
-      const position = { pluginId: provider.pluginId, agent: provider.target, scope: 'project' as const };
-      if (ownsOutput(position)) {
-        joint.providerRetirements.add(targetKey(position));
-        retire.push({ ...position, delivery: provider.target === 'generic' ? { kind: 'agent-skills', provider: 'aw', agentId: 'generic' }
-          : { kind: 'native', platform: provider.target }, observation: 'verified' });
+    if (snapshot.project) {
+      const surplusCandidates = (currentStatus.projectSkillProviders ?? []).flatMap((provider) => {
+        if (provider.projectCopy !== 'owned' || !providerChecks.some((check) => check.pluginId === provider.pluginId
+          && check.target === provider.target && check.sourceIdentity === provider.sourceIdentity)) return [];
+        const position = { pluginId: provider.pluginId, agent: provider.target, scope: 'project' as const };
+        return ownsOutput(position) ? [{ provider, position, key: targetKey(position) }] : [];
+      });
+      const retiringSurplus = new Set(surplusCandidates.map((entry) => entry.key));
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const entry of surplusCandidates) {
+          if (!retiringSurplus.has(entry.key)) continue;
+          if (retainedConsumerFor(entry.position, retiringSurplus)) {
+            retiringSurplus.delete(entry.key);
+            changed = true;
+          }
+        }
+      }
+      for (const { provider, position, key } of surplusCandidates) {
+        if (retiringSurplus.has(key)) {
+          joint.providerRetirements.add(key);
+          retire.push({ ...position, delivery: provider.target === 'generic' ? { kind: 'agent-skills', provider: 'aw', agentId: 'generic' }
+            : { kind: 'native', platform: provider.target }, observation: 'verified' });
+          continue;
+        }
+        const placement = selected.find((item) => item.pluginId === provider.pluginId
+          && item.target === provider.target && item.scope === 'user');
+        if (!placement || !inheritedSkills.has(placement)) {
+          for (let index = providerChecks.length - 1; index >= 0; index--) {
+            const check = providerChecks[index]!;
+            if (check.pluginId === provider.pluginId && check.target === provider.target
+              && check.sourceIdentity === provider.sourceIdentity) providerChecks.splice(index, 1);
+          }
+        }
       }
     }
     for (const item of currentStatus.observedTargets ?? []) {
       if (ownsOutput(item) && !requiredNativeActivation(item) && selected.some((placement) => (usesSharedProvider(placement.target)
-        || command === 'uninstall' && item.scope === scope && previousUserProvided(placement.pluginId, placement.target))
+        || command === 'uninstall' && item.scope === scope
+          && (placement.scope === 'user' || previousUserProvided(placement.pluginId, placement.target)))
         && placement.pluginId === item.pluginId
         && placement.target === item.agent && placement.scope !== item.scope)
         && !demand.placements.some((placement) => placement.pluginId === item.pluginId
@@ -935,6 +1032,90 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         || !options.force && demand.placements.some((placement) => placement.pluginId === item.pluginId
           && placement.target === item.agent && placement.scope === item.scope)) continue;
       retire.push(item);
+    }
+    if (command === 'uninstall' && snapshot.project && scope === 'project' && !options.commandOutputsOnly) {
+      const observedProjectCopies = [...(currentStatus.observedTargets ?? []), ...currentStatus.extraObserved];
+      const uninstallSurplusCandidates = demand.placements.flatMap((placement) => {
+        if (placement.scope !== 'user' || !targets.includes(placement.target)) return [];
+        if (demand.placements.some((other) => other.pluginId === placement.pluginId
+          && other.target === placement.target && other.scope === 'project')) return [];
+        const reachableFromSwitch = selected.some((replacement) => replacement.scope === 'user' && replacement.target === placement.target
+          && (replacement === placement || dependencyGraph.providers(replacement).has(placement)));
+        const reachableFromRemovedRoot = !options.keepDependencies && demand.complete && (
+          previousDemand.placements.some((item) => item.pluginId === placement.pluginId
+            && item.target === placement.target && item.scope === 'user'
+            && item.contributions.some((entry) => explicitlyRemoves({ pluginId: entry.root, agent: placement.target, scope: entry.scope })))
+          || previousDemand.placements.some((item) => item.scope === 'project' && item.target === placement.target
+            && item.contributions.some((entry) => explicitlyRemoves({ pluginId: entry.root, agent: placement.target, scope: entry.scope }))
+            && dependencies(item.pluginId)?.includes(placement.pluginId))
+        );
+        if (!reachableFromSwitch && !reachableFromRemovedRoot) return [];
+        const position = { pluginId: placement.pluginId, agent: placement.target, scope: 'project' as const };
+        if (!ownsOutput(position) || requiredNativeActivation(position)) return [];
+        if (placement.contributions.some((entry) => entry.scope === 'project')
+          && !selected.includes(placement) && !observedProviderReady(placement)) return [];
+        const existingItem = observedProjectCopies.find((entry) => entry.pluginId === position.pluginId
+          && entry.agent === position.agent && entry.scope === 'project');
+        if (usesSharedProvider(placement.target)) {
+          if (placement.target !== 'generic') return [];
+          const observedIdentity = existingItem?.backend && !Array.isArray(existingItem.backend)
+            && typeof existingItem.backend === 'object' && 'logicalIdentity' in existingItem.backend
+            ? (existingItem.backend as { logicalIdentity?: string }).logicalIdentity : undefined;
+          const currentPortable = observedIdentity !== undefined
+            ? observedIdentity === placement.plugin.catalogLogicalIdentity
+            : liveTargets.some((entry) => entry.pluginId === position.pluginId
+              && entry.agent === position.agent && entry.scope === 'project');
+          if (!currentPortable) return [];
+        } else {
+          const info = currentStatus.projectSkillProviders?.find((entry) => entry.pluginId === placement.pluginId
+            && entry.target === placement.target && entry.sourceIdentity === placement.plugin.sourceIdentity);
+          if (info && info.projectCopy !== 'owned') return [];
+          const projectObs = currentStatus.scopedObservations?.find((entry) => entry.pluginId === position.pluginId
+            && entry.agent === position.agent && entry.scope === 'project');
+          if (!info && projectObs?.deploymentObservations?.some(({ after }) => projectCopyOwnership(after) === 'blocked')) return [];
+        }
+        return [{ placement, position, existingItem, key: targetKey(position) }];
+      });
+      const retiringSurplus = new Set(uninstallSurplusCandidates.map((entry) => entry.key));
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const entry of uninstallSurplusCandidates) {
+          if (!retiringSurplus.has(entry.key)) continue;
+          if (retainedConsumerFor(entry.position, retiringSurplus)) {
+            retiringSurplus.delete(entry.key);
+            changed = true;
+          }
+        }
+      }
+      for (const { placement, position, existingItem, key } of uninstallSurplusCandidates) {
+        if (!retiringSurplus.has(key)) continue;
+        retire.push(existingItem ?? { ...position, delivery: placement.target === 'generic'
+          ? { kind: 'agent-skills', provider: 'aw', agentId: 'generic' }
+          : { kind: 'native', platform: placement.target }, observation: 'verified' });
+      }
+    }
+    if (command === 'uninstall' && snapshot.project) {
+      const retiringKeys = new Set(retire.filter((entry) => entry.agent !== null)
+        .map((entry) => targetKey({ pluginId: entry.pluginId, agent: entry.agent!, scope: entry.scope })));
+      for (const item of retire) {
+        if (item.scope !== 'project' || !item.agent || usesSharedProvider(item.agent)) continue;
+        const key = targetKey({ pluginId: item.pluginId, agent: item.agent, scope: item.scope });
+        if (joint.providerRetirements.has(key)) continue;
+        const replacement = demand.placements.find((placement) => placement.pluginId === item.pluginId
+          && placement.target === item.agent && placement.scope === 'user');
+        if (!replacement) continue;
+        const hasDeclaredConsumer = replacement.contributions.some((entry) => entry.scope === 'project');
+        const hasRetainedConsumer = !hasDeclaredConsumer && liveConsumers.some((consumer) => {
+          if (consumer.scope !== 'project' || consumer.agent !== item.agent || retiringKeys.has(targetKey(consumer))) return false;
+          if (consumer.nativePackage?.sourceIdentity && replacement.plugin.sourceIdentity
+            && consumer.nativePackage.sourceIdentity !== replacement.plugin.sourceIdentity) return false;
+          const closure = consumer.dependencies === undefined ? dependencies(consumer.pluginId) : consumer.dependencies;
+          return Boolean(closure?.includes(item.pluginId)
+            || closure === null && parsePluginId(consumer.pluginId).sourceId === parsePluginId(item.pluginId).sourceId);
+        });
+        if (hasDeclaredConsumer || hasRetainedConsumer) joint.providerRetirements.add(key);
+      }
     }
     const deploymentBlocked = children.some((child) => child.blockExecution
       || child.receipt.targetResults.some((item) => item.blockers.length));
@@ -1091,14 +1272,33 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         protect(project?.blockers[0] ?? diagnostic('projectSkillProviderConflict', '项目副本或宿主观察阻止复用个人依赖。'), 'project');
       }
     }
-    if (safetyBlocks.size) for (const child of children.filter((child) => child.command !== 'cleanup')) {
-      for (const target of child.receipt.targetResults) {
-        const own = safetyBlocks.get(targetKey(target)) ?? [];
-        const inherited = [...dependencyGraph.providers({ pluginId: target.pluginId, target: target.agent, scope: target.scope })]
-          .flatMap((provider) => safetyBlocks.get(targetKey({ ...provider, agent: provider.target })) ?? []);
-        for (const issue of [...own, ...inherited]) if (!target.blockers.some((entry) =>
+    let unattachedSafetyBlock = false;
+    if (safetyBlocks.size) {
+      const attached = new Set<string>();
+      for (const child of children.filter((child) => child.command !== 'cleanup')) {
+        for (const target of child.receipt.targetResults) {
+          const ownKey = targetKey(target);
+          const own = safetyBlocks.get(ownKey) ?? [];
+          if (own.length) attached.add(ownKey);
+          const inherited = [...dependencyGraph.providers({ pluginId: target.pluginId, target: target.agent, scope: target.scope })]
+            .flatMap((provider) => {
+              const key = targetKey({ ...provider, agent: provider.target });
+              const issues = safetyBlocks.get(key) ?? [];
+              if (issues.length) attached.add(key);
+              return issues;
+            });
+          for (const issue of [...own, ...inherited]) if (!target.blockers.some((entry) =>
+            entry.code === issue.code && entry.subject?.scope === issue.subject?.scope && entry.pluginId === issue.pluginId)) {
+            target.blockers.push(issue);
+          }
+        }
+      }
+      for (const [key, issues] of safetyBlocks) {
+        if (attached.has(key)) continue;
+        unattachedSafetyBlock = true;
+        for (const issue of issues) if (!plan.receipt.blockers.some((entry) =>
           entry.code === issue.code && entry.subject?.scope === issue.subject?.scope && entry.pluginId === issue.pluginId)) {
-          target.blockers.push(issue);
+          plan.receipt.blockers.push(issue);
         }
       }
     }
@@ -1179,7 +1379,10 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
         && entry.agent === node.subject.target && entry.scope === node.subject.scope);
       if (target) target.crossScopeLevel = node.crossScopeLevel;
     }
-    if (isInstallConfigBlocked(plan.receipt)) {
+    const uninstallReplacementBlocked = command === 'uninstall'
+      && children.some((child) => child.command !== 'cleanup'
+        && (child.blockExecution || child.receipt.targetResults.some((item) => item.blockers.length > 0)));
+    if (isInstallConfigBlocked(plan.receipt) || uninstallReplacementBlocked || unattachedSafetyBlock && !children.length) {
       // Do not commit proposed requirements (or activate a first-install source)
       // when no selected deployment can proceed until configuration is repaired.
       plan.blockExecution = true;

@@ -337,9 +337,18 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     nodes.push({ ...pkg, dependsOn: unique([...prerequisites]) });
   }
   const reverse = new Map<ProviderKey, ProviderKey[]>();
+  const priorGraph = options.previousGraph ?? graph;
   for (const key of removals) {
-    for (const edge of (options.previousGraph ?? graph)?.providers.get(key)?.edges ?? []) if (edge.kind === 'bound' && removals.has(edge.provider)) {
-      reverse.set(edge.provider, [...reverse.get(edge.provider) ?? [], key]);
+    const target = items.get(key);
+    const node = priorGraph?.providers.get(key)
+      ?? (target?.scope === 'project' ? priorGraph?.providers.get(providerKey(target.agent, 'user', target.pluginId)) : undefined);
+    for (const edge of node?.edges ?? []) {
+      if (edge.kind !== 'bound') continue;
+      const dependency = removals.has(edge.provider) ? edge.provider
+        : target?.scope === 'project' ? providerKey(target.agent, 'project', edge.dependencyPluginId) : undefined;
+      if (dependency && dependency !== key && removals.has(dependency)) {
+        reverse.set(dependency, [...reverse.get(dependency) ?? [], key]);
+      }
     }
   }
 

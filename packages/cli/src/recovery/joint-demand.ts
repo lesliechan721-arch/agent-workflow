@@ -60,6 +60,16 @@ export function hasReadyProviderSkills(target: Pick<RecoveryTarget, 'content' | 
     && !target.reasons?.some((entry) => entry.code === 'opencodePluginLoadFailed');
 }
 
+export function isSupplementOnlyProvider(target: Pick<RecoveryTarget, 'scope' | 'observation' | 'content' | 'blockers' | 'deploymentObservations'>): boolean {
+  return target.observation === 'verified' && target.content === 'satisfied' && !target.blockers.length
+    && (target.deploymentObservations?.length ?? 0) > 0
+    && target.deploymentObservations!.every(({ after }) => after.package === 'absent'
+      && (after.packageOwnership ?? after.ownership) === 'absent'
+      && (after.supplements?.length ?? 0) > 0
+      && after.supplements!.every((entry) => entry.scope === target.scope && entry.presence === 'present'
+        && entry.ownership === 'aw' && entry.integrity === 'intact'));
+}
+
 export interface ProjectSkillProvider {
   pluginId: string;
   target: AgentId;

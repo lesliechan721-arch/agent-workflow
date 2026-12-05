@@ -4,13 +4,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
-import { writeIntent, observeIntent } from '../../src/intent/intent-store.js';
+import { writeIntent, observeIntent, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecycle/operation.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { snapshotRegularTree } from '../helpers/write-command-fixture.js';
-import { fixture, expectSavedIntent, failDemandManifestRead } from '../helpers/joint-recovery-fixture.js';
+import { fixture, expectSavedIntent, failDemandManifestRead, failNextPackagePublication } from '../helpers/joint-recovery-fixture.js';
 
 describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
@@ -221,5 +221,173 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await fs.pathExists(path.join(value.userRoot, 'a', 'SKILL.md'))).toBe(true);
     expect(await fs.pathExists(path.join(value.projectRoot, 'b', 'SKILL.md'))).toBe(true);
     expect(forced.allSatisfied).toBe(false);
+  }, 30000);
+
+  // Test Value Gate: removing a duplicate Project declaration when User Intent provides the same
+  // inheritable Skill must switch Project->User after live verification and retire the Project copy.
+  it('moves an explicit Project dependency to User on separate native layouts and verifies the User replacement first', async () => {
+    const value = await fixture(false, ['opencode'], { b: ['d'], d: [] });
+    const user = { ...value.options, scope: 'user' as const, context: 'project' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    await writeIntent({ ...value.options, scope: 'user' }, { schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [] });
+    expect((await runPublicLifecycle('install', ['team/b', 'team/d'], { ...project, yes: true })).status).toBe('success');
+    const userSkill = value.nativeSkill('opencode', 'user', 'd');
+    const projectSkill = value.nativeSkill('opencode', 'project', 'd');
+    const consumerSkill = value.nativeSkill('opencode', 'project', 'b');
+    expect(await fs.pathExists(projectSkill)).toBe(true);
+    expect(await fs.pathExists(userSkill)).toBe(false);
+
+    // Step 1: install to User while Project Intent still explicitly declares team/d.
+    expect((await runPublicLifecycle('install', ['team/d'], { ...user, yes: true })).status).toBe('success');
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await fs.pathExists(projectSkill)).toBe(true);
+
+    // Step 2: remove team/d from Project Intent -> must switch Project->User without false dependencyStillRequired.
+    const moved = await runPublicLifecycle('remove', ['team/d'], { ...project, yes: true });
+    expect(moved.status, JSON.stringify(moved.diagnostics)).toBe('success');
+    expect(await fs.pathExists(projectSkill)).toBe(false);
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await fs.pathExists(consumerSkill)).toBe(true);
+    expect(await observeIntent(project)).toMatchObject({ value: { roots: [{ pluginId: 'team/b' }] } });
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
+
+    // Step 3: when User Intent declares team/d but its User copy is absent, removing Project must
+    // install and verify User first, retaining the Project copy if User publication fails.
+    expect((await runPublicLifecycle('install', ['team/d'], { ...project, yes: true })).status).toBe('success');
+    await fs.remove(path.resolve(userSkill, '../..'));
+    expect(await fs.pathExists(projectSkill)).toBe(true);
+    expect(await fs.pathExists(userSkill)).toBe(false);
+
+    const withheld = await runPublicLifecycle('remove', ['team/d'], { ...project, yes: false });
+    expect(withheld.status, JSON.stringify(withheld.diagnostics)).toBe('blocked');
+    expect(withheld.data.confirmation.effects).toContainEqual(expect.objectContaining({
+      actionLevel: 'install-declared-user', subject: { pluginId: 'team/d', target: 'opencode', scope: 'user' },
+    }));
+
+    const failure = failNextPackagePublication(path.resolve(userSkill, '../..'));
+    try {
+      const failed = await runPublicLifecycle('remove', ['team/d'], { ...project, yes: true });
+      expect(failed.status).not.toBe('success');
+      expect(failure.failed()).toBe(true);
+      expect(await fs.pathExists(projectSkill)).toBe(true);
+    } finally { failure.restore(); }
+
+    // Re-declare team/d in Project so we test a clean Project->User switch installing absent User.
+    expect((await runPublicLifecycle('install', ['team/d'], { ...project, yes: true })).status).toBe('success');
+    await fs.remove(path.resolve(userSkill, '../..'));
+    const installedOnMove = await runPublicLifecycle('remove', ['team/d'], { ...project, yes: true });
+    expect(installedOnMove.status, JSON.stringify(installedOnMove.diagnostics)).toBe('success');
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await fs.pathExists(projectSkill)).toBe(false);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
+  }, 30000);
+
+  // Test Value Gate: Project->User removal must verify the full User transitive closure for retained
+  // consumers, while allowing a declared consumer to switch when a scoped leaf moves underneath an
+  // inheritable User provider.
+  it('protects retained consumers when a User transitive dependency is missing and moves multi-hop scoped leaves when complete', async () => {
+    const value = await fixture(false, ['opencode'], { b: ['d'], d: ['x'], x: [] }, (name, manifest) => {
+      if (name === 'x') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+    });
+    const user = { ...value.options, scope: 'user' as const, context: 'project' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    const rootDir = (scope: 'user' | 'project', name: string) => path.resolve(value.nativeSkill('opencode', scope, name), '../..');
+
+    // Part A: declared B -> D -> X (scoped leaf X), both D@user and X@user healthy -> remove D --scope project succeeds.
+    expect((await runPublicLifecycle('install', ['team/b', 'team/d'], { ...project, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('install', ['team/d'], { ...user, yes: true })).status).toBe('success');
+    const moved = await runPublicLifecycle('remove', ['team/d'], { ...project, yes: true });
+    expect(moved.status, JSON.stringify(moved.diagnostics)).toBe('success');
+    expect(await fs.pathExists(rootDir('project', 'd'))).toBe(false);
+    expect(await fs.pathExists(rootDir('project', 'x'))).toBe(false);
+    expect(await fs.pathExists(rootDir('user', 'd'))).toBe(true);
+    expect(await fs.pathExists(rootDir('user', 'x'))).toBe(true);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
+
+    // Part B: retained undeclared B -> D -> X with X@user missing -> remove D --scope project must block and retain D@project & X@project.
+    expect((await runPublicLifecycle('install', ['team/d'], { ...project, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('remove', ['team/b'], { ...project, only: 'requirements', yes: true })).status).toBe('success');
+    await fs.remove(rootDir('user', 'x'));
+    const blocked = await runPublicLifecycle('remove', ['team/d'], { ...project, yes: true });
+    expect(blocked.status, JSON.stringify(blocked.diagnostics)).toBe('blocked');
+    expect(blocked.diagnostics).toContainEqual(expect.objectContaining({ code: 'dependencyStillRequired' }));
+    expect(await fs.pathExists(rootDir('project', 'd'))).toBe(true);
+    expect(await fs.pathExists(rootDir('project', 'x'))).toBe(true);
+  }, 30000);
+
+  // Test Value Gate: removing a duplicate Project root must also retire pre-existing surplus
+  // transitive Project copies (static Skills on opencode/generic and diamond scoped leaves).
+  it.each(['opencode', 'generic'] as const)('retires pre-existing transitive Project copies during remove --scope project (%s)', async (target) => {
+    const value = await fixture(false, [target], { root: ['provider'], provider: ['leaf'], leaf: [] });
+    const userOnly = { ...value.options, scope: 'user' as const, context: 'user' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'project' }));
+    await setTargets({ ...value.options, scope: 'user' }, [target]);
+    const copyPath = (scope: 'user' | 'project', name: string) => target === 'generic'
+      ? path.join(scope === 'user' ? value.userRoot : value.projectRoot, name)
+      : path.resolve(value.nativeSkill('opencode', scope, name), '../..');
+
+    expect((await runPublicLifecycle('install', ['team/root', 'team/provider'], { ...project, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('install', ['team/provider'], { ...userOnly, yes: true })).status).toBe('success');
+    const removed = await runPublicLifecycle('remove', ['team/provider'], { ...project, yes: true });
+    expect(removed.status, JSON.stringify(removed.diagnostics)).toBe('success');
+    expect(await fs.pathExists(copyPath('project', 'provider'))).toBe(false);
+    expect(await fs.pathExists(copyPath('project', 'leaf'))).toBe(false);
+    expect(await fs.pathExists(copyPath('user', 'leaf'))).toBe(true);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true, extraObserved: [] });
+  }, 30000);
+
+  // Test Value Gate: diamond dependency remove --scope project must retire a shared scoped leaf's
+  // old Project copy when an alternate User path already provides it.
+  it('retires a shared scoped diamond leaf Project copy during remove --scope project', async () => {
+    const value = await fixture(false, ['opencode'], {
+      root: ['other', 'provider'], other: ['leaf'], provider: ['leaf'], leaf: [],
+    }, (name, manifest) => {
+      if (name === 'leaf') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+    });
+    const userOnly = { ...value.options, scope: 'user' as const, context: 'user' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'project' }));
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    const rootDir = (scope: 'user' | 'project', name: string) => path.resolve(value.nativeSkill('opencode', scope, name), '../..');
+
+    expect((await runPublicLifecycle('install', ['team/other'], { ...userOnly, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('install', ['team/root', 'team/provider'], { ...project, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('install', ['team/provider'], { ...userOnly, yes: true })).status).toBe('success');
+    const moved = await runPublicLifecycle('remove', ['team/provider'], { ...project, yes: true });
+    expect(moved.status, JSON.stringify(moved.diagnostics)).toBe('success');
+    expect(await fs.pathExists(rootDir('project', 'provider'))).toBe(false);
+    expect(await fs.pathExists(rootDir('project', 'leaf'))).toBe(false);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true, extraObserved: [] });
+  }, 30000);
+
+  // Test Value Gate: prepareRecovery+executeRecovery (TUI/runRecovery path) must block and preserve
+  // Project Intent when a foreign User directory blocks the Project->User replacement.
+  it('blocks prepareRecovery+executeRecovery without mutating Project Intent when replacement collides with a foreign User directory', async () => {
+    const value = await fixture(false, ['opencode'], { b: ['d'], d: [] });
+    const user = { ...value.options, scope: 'user' as const, context: 'project' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    await writeIntent(user, { schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [] });
+    expect((await runPublicLifecycle('install', ['team/b', 'team/d'], { ...project, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('install', ['team/d'], { ...user, yes: true })).status).toBe('success');
+    const userDir = path.resolve(value.nativeSkill('opencode', 'user', 'd'), '../..');
+    await fs.remove(path.join(userDir, '.agent-workflows-owner.json'));
+    await fs.outputFile(path.join(userDir, 'foreign.txt'), 'foreign user package');
+
+    const plan = await prepareRecovery('uninstall', ['team/d'], { ...project, yes: true });
+    try {
+      expect(plan.blockExecution).toBe(true);
+      const receipt = await executeRecovery(plan, { yes: true });
+      expect(receipt.ok).toBe(false);
+      expect(receipt.declarationChanged).toBe(false);
+      expect(await observeIntent(project)).toMatchObject({ value: { roots: [{ pluginId: 'team/b' }, { pluginId: 'team/d' }] } });
+      expect(await fs.pathExists(value.nativeSkill('opencode', 'project', 'd'))).toBe(true);
+    } finally { await plan.context.dispose(); }
   }, 30000);
 });

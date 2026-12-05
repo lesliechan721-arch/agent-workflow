@@ -27,7 +27,7 @@ import { readRecoveryStatus } from './world-observer.js';
 import { recoveryStatusContext, retriesFromRequestedRoots } from '../recovery/receipt.js';
 import type { RecoveryReceipt, RecoveryDiagnostic } from '../recovery/receipt.js';
 import { limitInstallNativeRunner } from '../recovery/install-concurrency.js';
-import { dispatchTransition, verifyProjectReplacement } from './transition-dispatch.js';
+import { dispatchTransition, verifyProviderReplacement, verifyUserReplacementAfterRetirement } from './transition-dispatch.js';
 import { executeJointInstall } from './dag-executor.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
 import { measureRecoveryPerformanceStage, recordRecoveryPerformanceStage } from '../recovery/performance.js';
@@ -277,18 +277,22 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         runtime.managedCommandProducerCache ??= new Map();
         const executionEpoch = runtime.nativeObservationBatch?.writeEpoch;
         let interrupted: unknown;
-        const readCurrentProviders = async (plugins: string[], targets: AgentId[]) => {
+        const readCurrentProviders = async (plugins: string[], targets: AgentId[], projectPlugins?: string[]) => {
           const { cwd, env, cliVersion } = joint.originalOptions;
           const options = { cwd, env, cliVersion, evidencePhase: 'postcheck' as const, context: joint.snapshot.context.context,
             expectedProjectRoot: joint.snapshot.context.projectRoot, plugins: [...new Set(plugins)], targets: [...new Set(targets)],
             nativeCliRunner: runtime.nativeCliRunner, signal: runtime.signal,
             catalogReadScope: new CatalogPreparationReadScope({ env, signal: runtime.signal }) };
           const selectedOutputs = checked.joint!.existingOutputTargets;
-          if (!selectedOutputs?.length) return readRecoveryStatus(options);
+          if (!selectedOutputs?.length && !projectPlugins?.length) return readRecoveryStatus(options);
           // Reapply the reviewed output selection to freshly read declarations and Active data.
           const fresh = await readJointDemand(options);
-          if (snapshotEvidence(fresh) !== joint.evidence) throw new Error('operationReviewStale');
-          const projected = await projectExistingOutputDemand(fresh, selectedOutputs, options);
+          if (selectedOutputs?.length && snapshotEvidence(fresh) !== joint.evidence) throw new Error('operationReviewStale');
+          const synthetic = [
+            ...(selectedOutputs ?? []),
+            ...(projectPlugins ?? []).flatMap((pluginId) => targets.map((agent) => ({ pluginId, agent, scope: 'project' as const }))),
+          ];
+          const projected = await projectExistingOutputDemand(fresh, synthetic, options);
           return readRecoveryStatus(options, projected);
         };
         const portableProgress: CheckedPortableProgress = { completed: [], failed: [] };
@@ -297,12 +301,20 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           observeProviders: readCurrentProviders,
           yes: execution.yes ?? plan.options.yes, existingOnly: joint.originalOptions.existingOnly,
           transitionDispatch: !specialTransitions ? undefined : async (child, targets, runtime) => {
-            if (child.command === 'cleanup' && !await verifyProjectReplacement(checked, child, readCurrentProviders)) {
+            if (child.command === 'cleanup' && !await verifyProviderReplacement(checked, child, readCurrentProviders)) {
               return blockScopedRecoveryBeforeExecution(structuredClone(child.receipt),
                 diagnostic('providerSwitchVerificationFailed', '替代位置尚未确认就绪，保留原输出。'));
             }
-            return dispatchTransition({ plan: child, graph: checked.actionGraph!, targets, runtime,
+            const receipt = await dispatchTransition({ plan: child, graph: checked.actionGraph!, targets, runtime,
               yes: execution.yes ?? plan.options.yes, portableProgress });
+            if (child.command === 'cleanup' && receipt.ok
+              && !await verifyUserReplacementAfterRetirement(checked, child, readCurrentProviders, runtime)) {
+              const issue = diagnostic('userProviderNotSatisfied', '清理旧项目副本后，无法从当前项目确认个人提供者可见。');
+              receipt.ok = false;
+              receipt.blockers.push(issue);
+              for (const target of receipt.targetResults) target.blockers.push(issue);
+            }
+            return receipt;
           },
         });
         interrupted = installed.interruption;
