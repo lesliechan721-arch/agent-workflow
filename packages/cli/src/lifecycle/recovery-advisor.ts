@@ -435,6 +435,7 @@ interface StatusRecoveryEvidence {
   graph?: BoundProviderGraph;
   diagnostics?: readonly RecoveryIssue[];
   declaredUserRoots?: readonly string[] | null;
+  exclusionRecovery?: { complete: boolean; declaredProjectRoots?: readonly string[] | null; enabledTargets?: readonly AgentId[] };
   attemptedArgv?: readonly string[];
 }
 
@@ -506,7 +507,96 @@ function recoveryPositionKey({ pluginId, agent, scope }: RecoveryPosition): stri
   return JSON.stringify([pluginId, agent, scope]);
 }
 
+interface SkippedDeployment {
+  position: RecoveryPosition;
+  roots: readonly RecoveryPosition[];
+}
+
+const inspectSkippedProducts = command(['aw', 'target', 'list'],
+  'Inspect skipped client product faces and their version requirements.', 'inspectSkippedProducts', false);
+
+function skippedDeploymentRetries(
+  deployments: readonly SkippedDeployment[],
+  declarations: Partial<Record<Scope, readonly string[] | null>>,
+  complete = false,
+  enabledTargets?: readonly AgentId[],
+): RecoveryCandidate[] {
+  const affected = new Map<AgentId, Record<Scope, Set<string>>>();
+  const unresolved = new Map<string, RecoveryPosition>();
+  const covered = new Set<string>();
+  for (const { position, roots } of deployments) {
+    const key = recoveryPositionKey(position);
+    if (!roots.length) {
+      unresolved.set(key, position);
+      continue;
+    }
+    covered.add(key);
+    const scopes = affected.get(position.agent) ?? { user: new Set<string>(), project: new Set<string>() };
+    for (const root of roots) scopes[root.scope].add(root.pluginId);
+    affected.set(position.agent, scopes);
+  }
+  const actions = [...unresolved].filter(([key]) => !covered.has(key)).map(([, position]) =>
+    manual(`After updating or repairing the client, verify the skipped product for ${position.pluginId} (${position.agent}/${position.scope}) and review its provider in the TUI.`,
+      'reviewSkippedProvider', subjectFor(position)));
+  for (const [agent, scopes] of affected) {
+    if (enabledTargets && !enabledTargets.includes(agent)) {
+      actions.push(manual(`Review the skipped ${agent} product and enable ${agent} in the local target policy before synchronizing.`,
+        'skippedTargetNotEnabled', { target: agent }));
+      continue;
+    }
+    const projectHint = (pluginId: string) => {
+      const position = { pluginId, agent, scope: 'project' as const, kind: 'exact-project' as const };
+      return manual(exactProjectRetry(position), 'retrySkippedProduct', subjectFor(position));
+    };
+    const project: string[] = [];
+    const user = [...scopes.user].filter((id) => !scopes.project.has(id));
+    for (const pluginId of scopes.project) {
+      const root = recoveryRootDisposition({ pluginId, agent, scope: 'project' }, scopes.user.has(pluginId),
+        declarations.user?.includes(pluginId) !== false);
+      if (root.kind === 'exact-project') {
+        actions.push(projectHint(pluginId));
+      } else {
+        project.push(pluginId);
+      }
+    }
+    // A Project sync can absorb User roots only when it would add no unaffected Project location.
+    const scope = project.length && user.every((id) => declarations.project?.includes(id) === false) ? 'project' : 'user';
+    if (scope === 'user') actions.push(...project.map(projectHint));
+    const plugins = scope === 'project' ? [...project, ...user] : [...scopes.user];
+    if (!plugins.length) continue;
+    const includesAll = (scope: Scope) => declarations[scope]?.every((id) => scopes[scope].has(id)) === true;
+    const all = complete && includesAll('user') && (scope === 'user' || includesAll('project'));
+    actions.push(command(['aw', 'plugin', 'sync', ...(all ? [] : plugins.sort()), '--context', scope, '--target', agent],
+      `Re-sync affected ${agent} deployments after updating or repairing the client.`, 'retrySkippedProduct', true, { target: agent, scope }));
+  }
+  return actions;
+}
+
+function statusSkippedDeployments(input: StatusRecoveryEvidence): SkippedDeployment[] {
+  const declared = new Set(input.rootResults.flatMap(({ pluginId, target, requirementScope, requirementState }) =>
+    target === null || requirementState !== 'required' ? [] : [recoveryPositionKey({ pluginId, agent: target, scope: requirementScope })]));
+  return (input.selectedTargets ?? input.rootResults).flatMap((root) => {
+    if (root.target === null) return [];
+    const agent = root.target;
+    const direct = { pluginId: root.pluginId, scope: root.requirementScope, agent };
+    const roots = [
+      ...(declared.has(recoveryPositionKey(direct)) ? [direct] : []),
+      ...root.contributions?.map(({ root: pluginId, scope }) => ({ pluginId, scope, agent })) ?? [],
+    ];
+    const providers = [root.own, ...root.dependencies.flatMap((entry) => entry.kind === 'bound' ? [entry.assessment] : [])];
+    return [
+      ...providers.flatMap((provider) => (provider?.exclusions ?? []).map(({ pluginId, platform, scope }) => ({
+        position: { pluginId, agent: platform, scope },
+        roots: roots.filter((root) => root.scope === scope && root.agent === platform),
+      }))),
+      ...(root.surplusCopies ?? []).flatMap((copy) => (copy.exclusions ?? []).map(({ pluginId, platform, scope }) =>
+        ({ position: { pluginId, agent: platform, scope }, roots: [] }))),
+    ];
+  });
+}
+
 export function deriveStatusRecoveryFrontier(input: StatusRecoveryEvidence): StructuredNextAction[] {
+  const skipped = input.exclusionRecovery ? statusSkippedDeployments(input) : [];
   const pending = new Map<string, { position: RecoveryPosition; causes: RecoveryIssue[] }>();
   const commands: RecoveryCandidate[] = [];
   const contributed = input.selectedTargets?.filter(({ contributions }) => contributions?.length) ?? [];
@@ -538,12 +628,38 @@ export function deriveStatusRecoveryFrontier(input: StatusRecoveryEvidence): Str
     const userMayBeVisited = input.declaredUserRoots?.includes(position.pluginId) !== false;
     return { position: recoveryRootDisposition(position, bothScopes, userMayBeVisited), causes };
   });
-  return orderedActions([...deriveRecoveryFrontier({ diagnostics: input.diagnostics, attemptedArgv: input.attemptedArgv, roots }), ...commands]);
+  return orderedActions([
+    ...(skipped.length ? [inspectSkippedProducts] : []),
+    ...deriveRecoveryFrontier({ diagnostics: input.diagnostics, attemptedArgv: input.attemptedArgv, roots }), ...commands,
+    ...skippedDeploymentRetries(skipped, { user: input.declaredUserRoots, project: input.exclusionRecovery?.declaredProjectRoots },
+      input.exclusionRecovery?.complete, input.exclusionRecovery?.enabledTargets),
+  ]);
 }
 
 interface ReceiptRecoveryOptions {
   diagnostics?: readonly RecoveryIssue[];
   attemptedArgv?: readonly string[];
+  includeDeploymentExclusions?: boolean;
+}
+
+function receiptSkippedDeployments(receipt: RecoveryReceipt): SkippedDeployment[] {
+  const declared = new Set(receipt.requestedRoots);
+  const installed = receipt.command === 'install' ? new Set(receipt.intent.roots) : declared;
+  const requested = new Set(receipt.requestedTargets.filter(({ pluginId }) => declared.has(pluginId) && installed.has(pluginId))
+    .map(recoveryPositionKey));
+  return receipt.targetResults.flatMap((target) => (target.deploymentExclusions ?? []).map((exclusion) => {
+    const scope = exclusion.scope.kind;
+    const agent = exclusion.platform;
+    const position = { pluginId: exclusion.pluginId, scope, agent };
+    if (target.satisfaction === 'unsupported' || target.satisfaction === 'excluded' || target.relation === 'residue') {
+      return { position, roots: [] };
+    }
+    const roots = target.relation === 'dependency'
+      ? (target.contributions ?? []).flatMap(({ root: pluginId, scope: requirementScope }) =>
+        scope === requirementScope ? [{ pluginId, scope, agent }] : [])
+      : [position];
+    return { position, roots: roots.filter((root) => requested.has(recoveryPositionKey(root))) };
+  }));
 }
 
 function receiptDiagnostics(receipt: RecoveryReceipt): RecoveryIssue[] {
@@ -683,7 +799,15 @@ export function deriveReceiptRecoveryFrontier(receipt: RecoveryReceipt, options:
     ...(!receipt.ok && !restricted && !frontier.length && receipt.remainingTargets.length
       ? [statusAction(recoveryStatusContext(receipt), 'Identify the current declared root for this dependency before retrying.')] : []),
   ];
-  return orderedActions([...cleanup, ...frontier, ...terminal]);
+  const skipped = options.includeDeploymentExclusions && (receipt.ok || !restricted) && !receipt.unconfirmedSavedState
+    && !isRecoveryReviewStaleBeforeExecution(receipt) ? receiptSkippedDeployments(receipt) : [];
+  return orderedActions([
+    ...cleanup, ...(skipped.length ? [inspectSkippedProducts] : []), ...frontier, ...terminal,
+    ...skippedDeploymentRetries(skipped, {
+      user: receipt.scope === 'user' ? receipt.intent.roots : receipt.reviewedUserRoots,
+      project: receipt.scope === 'project' ? receipt.intent.roots : undefined,
+    }),
+  ]);
 }
 
 export function deriveConfigRecoveryFrontier(apply: ConfigApplyResult | undefined, diagnostics: readonly RecoveryIssue[],
