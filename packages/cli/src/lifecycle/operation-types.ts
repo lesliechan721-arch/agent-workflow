@@ -40,6 +40,8 @@ export interface RecoveryOptions {
   commandOutputsOnly?: boolean;
   /** Candidate target policy, committed only after the joint locked recheck. */
   preferences?: DeploymentPreferences;
+  /** Authorizes replacing a reviewed invalid regular preferences file with the empty candidate. */
+  resetInvalidPreferences?: boolean;
   /** Read-only candidate context used before first-source activation. */
   catalogOperationContext?: import('../utils/catalog-operation-context.js').CatalogOperationContext;
   /** Compare the selected install sources before preparing deployment previews. */

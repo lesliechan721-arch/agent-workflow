@@ -11,7 +11,6 @@ import {
   setRebuildCommandTestHooksForTests,
 } from '../../src/commands/rebuild-command.js';
 import { getDeploymentLayout } from '../../src/platforms/layout.js';
-import { cursorWorkspaceOpenCommand } from '../../src/platforms/projection.js';
 import { getPhysicalKey } from '../../src/platforms/identity.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import type { DeploymentBinding } from '../../src/platforms/contracts.js';
@@ -727,40 +726,6 @@ describe('phase 3B namespaced runtime stores', () => {
     expect(result.overallState, JSON.stringify(result.rebuildResults)).toBe('succeeded');
     expect(await fs.pathExists(layout.packageRoot)).toBe(false);
     expect(nativeCliRunner).not.toHaveBeenCalled();
-  });
-
-  it('cleans a lost-source Cursor package and only its exact workspace hook without a client', async () => {
-    const isolation = getCurrentSourceTestIsolation();
-    await fs.ensureDir(path.join(isolation.layout.fixtureCwd, '.git'));
-    const cwd = await fs.realpath(isolation.layout.fixtureCwd);
-    const env = { ...isolation.env, PATH: path.dirname(process.execPath) };
-    const ctx = { cwd, env };
-    const binding: DeploymentBinding = { id: 'fixture', plugin: { sourceId: 'team', sourceIdentity: SOURCE_IDENTITY,
-      pluginId: 'team/demo', version: '1.0.0' }, platform: 'cursor', scope: { kind: 'project', projectRoot: cwd },
-      route: 'cursor-workspace-hook', consumers: [{ id: 'fixture', product: 'cli', version: null,
-        availability: 'missing', reasonCodes: ['client-missing'], entry: { kind: 'directory', configRoot: resolvePlatformConfigRoot('cursor', ctx) } }],
-      physicalKey: '', activationKey: 'fixture', renderUnitIds: [] };
-    const layout = await getDeploymentLayout(ctx, binding);
-    await fs.outputFile(path.join(layout.packageRoot, '.cursor/workspace.mdc'), 'Owned workspace rules.\n');
-    await writeSkillOwnerMarker({ skillRoot: layout.packageRoot, allowedRoot: path.dirname(layout.packageRoot), identity: {
-      owner: 'agent-workflows', sourceId: 'team', sourceIdentity: SOURCE_IDENTITY, pluginId: 'team/demo', plugin: 'demo',
-      artifactKey: path.basename(layout.packageRoot), platform: 'cursor', scope: 'project', physicalKey: getPhysicalKey(layout.physicalIdentity),
-    } });
-    const command = cursorWorkspaceOpenCommand(binding);
-    await fs.outputJson(layout.activationPath, { version: 1, hooks: { workspaceOpen: [{ command }, { command: 'manual-hook' }] } });
-    const preparedArtifactRenderResults = new Map();
-    const runtime: RebuildCommandRuntime = { env, preparedArtifactRenderResults,
-      nativeCliRunner: async () => { throw new Error('No native client is available.'); } };
-    const options = { cwd, platform: 'cursor' as const, scope: 'project' as const };
-    try {
-      const preview = await cleanupWriteCommand(['team/demo'], options, { ...runtime, previewOperationPlan: true });
-      expect(preview.operationPlan!.deploymentPlans).toHaveLength(1);
-      const result = await cleanupWriteCommand(['team/demo'], options, { ...runtime,
-        expectedPlanFingerprint: preview.operationPlan!.planFingerprint, expectedOfflineCleanupEvidence: preview.offlineCleanupPlans![0] });
-      expect(result.overallState, JSON.stringify(result)).toBe('succeeded');
-      expect(await fs.pathExists(layout.packageRoot)).toBe(false);
-      expect((await fs.readJson(layout.activationPath)).hooks.workspaceOpen).toEqual([{ command: 'manual-hook' }]);
-    } finally { await disposePreparedPlatformRebuildSession(preparedArtifactRenderResults); }
   });
 
   it('roundtrips owner schema 3 with stable plugin identity', async () => {

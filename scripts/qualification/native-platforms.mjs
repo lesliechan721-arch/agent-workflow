@@ -521,9 +521,8 @@ export async function run(options, acquire = acquireClient) {
       ...(options['public-aw'] ? ['invocation-controls-outside-tested-scenarios'] : ['skill-invocation-controls']),
       ...(codexBehaviorRequested ? ['agents-execution-outside-three-codex-user-roles'] : ['agents-execution']),
       'external-model-invocation', 'mcp-execution', 'hook-execution', 'instructions-consumption', 'desktop', 'minimum-version-matrix',
-      'antigravity', 'cursor'], clients: [],
-    uncoveredReasons: { cursor: 'separate-fixed-interface-probe',
-      antigravity: 'public-user-scope-runs-through-dedicated-qualification' },
+      'antigravity'], clients: [],
+    uncoveredReasons: { antigravity: 'public-user-scope-runs-through-dedicated-qualification' },
   };
   let group;
   try {

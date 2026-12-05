@@ -32,7 +32,7 @@ function assertWidth(frame: string, columns: number): void {
 function declaredScopes(...scopes: Array<'user' | 'project'>): PluginDetailSubject['declarations'] {
   const declaration = (scope: 'user' | 'project'): PluginDetailSubject['declarations']['user'] => ({
     state: scopes.includes(scope) ? 'declared' : 'not-declared',
-    targets: 'selected', agents: ['codex', 'claude', 'cursor'],
+    targets: 'selected', agents: ['codex', 'claude', 'generic'],
   });
   return { user: declaration('user'), project: declaration('project') };
 }
@@ -47,14 +47,14 @@ describe('entity cards in the real Ink renderer', () => {
     const root: ProjectInventoryRoot = { pluginId: data.pluginId, sourceId: data.sourceId,
       displayName: data.displayName, scope: 'project', section: 'declared', state: 'blocked',
       targets: [], dependencies: [], sourceState: 'ready', blockers: [], agentResults: [{
-        agent: 'cursor', delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'cursor' },
+        agent: 'generic', delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' },
         content: 'conflict', observation: 'unknown',
         blockers: [{ code: 'targetPlacementConflict', message: 'technical /private/path' }],
       }] };
     const instance = render(<ProjectRootCard root={root} subject={data} width={60} />);
     const frame = instance.lastFrame() ?? '';
     expect(frame).toContain('[■ 当前项目]');
-    expect(frame).toContain('Cursor');
+    expect(frame).toContain('Generic');
     expect(frame).toContain('Agent 目录冲突');
     expect(frame).not.toContain('targetPlacementConflict');
     expect(frame).not.toContain('technical /private/path');
@@ -80,7 +80,7 @@ describe('entity cards in the real Ink renderer', () => {
       platformLabel: 'Codex', scopeLabel: '所有项目', statusState: 'ready', observation: 'known',
       declared: true, actual: true, sharedWithCurrentProject: false, reasonCodes: [],
     }, {
-      agent: 'cursor', delivery: 'agent-skills', scope: 'user', platformLabel: 'Cursor',
+      agent: 'generic', delivery: 'agent-skills', scope: 'user', platformLabel: 'Generic',
       scopeLabel: '所有项目', statusState: 'ready', observation: 'known', declared: true, actual: true,
       sharedWithCurrentProject: false, reasonCodes: [],
     }] });
@@ -89,16 +89,16 @@ describe('entity cards in the real Ink renderer', () => {
     assertWidth(wideFrame, 80);
     expect(compact(wideFrame)).toContain('Agent 状态 位置 版本');
     expect(compact(wideFrame)).toContain('Codex ✓ 可用 所有项目 —');
-    expect(compact(wideFrame)).toContain('Cursor ✓ 可用 所有项目 —');
+    expect(compact(wideFrame)).toContain('Generic ✓ 可用 所有项目 —');
     expect(wideFrame).toContain('[■ 所有项目]');
     instance.rerender(<PluginDetailCard subject={data} width={60} />);
     const narrowFrame = instance.lastFrame() ?? '';
     assertWidth(narrowFrame, 60);
     expect(compact(narrowFrame)).toContain('Agent 状态 版本');
     expect(compact(narrowFrame)).toContain('Codex ✓ 可用 —');
-    expect(compact(narrowFrame)).toContain('Cursor ✓ 可用 —');
+    expect(compact(narrowFrame)).toContain('Generic ✓ 可用 —');
     instance.rerender(<PluginDetailCard subject={data} width={80} />);
-    expect(compact(instance.lastFrame() ?? '')).toContain('Cursor ✓ 可用 所有项目 —');
+    expect(compact(instance.lastFrame() ?? '')).toContain('Generic ✓ 可用 所有项目 —');
   });
 
   it.each([60, 80])('keeps separate position and version facts at %i columns', (width) => {

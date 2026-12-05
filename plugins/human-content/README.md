@@ -11,7 +11,7 @@ aw target set codex claude
 aw plugin install human-content --scope user
 ```
 
-支持 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI、Grok Build 和通用导出目标 `generic`。如需直接导出所选目标的 Skills：
+支持 Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build 和通用导出目标 `generic`。如需直接导出所选目标的 Skills：
 
 ```bash
 aw dev skill export human-content --scope user --out <dir>

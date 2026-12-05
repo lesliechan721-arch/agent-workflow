@@ -11,7 +11,7 @@ aw target set codex claude
 aw plugin install git-toolkit --scope user
 ```
 
-安装目标包括 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build。`generic` 交付通用 Skills。安装结果按目标说明实际交付和适用的调用提示。
+安装目标包括 Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build。`generic` 交付通用 Skills。安装结果按目标说明实际交付和适用的调用提示。
 
 ## 包含的 Skill
 

@@ -307,10 +307,10 @@ async function inspectPiConfiguration(ctx: ReadContext, binding: DeploymentBindi
 
   const trustFile = projectRoot ? await read(path.join(agentRoot, 'trust.json')) : {};
   let projectTrust: AgentConsumerObservation['trust'] = 'required';
-  let cursor = projectRoot ? await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot)) : undefined;
-  while (cursor) {
-    if (typeof trustFile[cursor] === 'boolean') { projectTrust = trustFile[cursor] ? 'trusted' : 'blocked'; break; }
-    const parent = path.dirname(cursor); if (parent === cursor) break; cursor = parent;
+  let directory = projectRoot ? await fs.realpath(projectRoot).catch(() => path.resolve(projectRoot)) : undefined;
+  while (directory) {
+    if (typeof trustFile[directory] === 'boolean') { projectTrust = trustFile[directory] ? 'trusted' : 'blocked'; break; }
+    const parent = path.dirname(directory); if (parent === directory) break; directory = parent;
   }
   if (projectTrust === 'required') {
     if (user.defaultProjectTrust === 'always') projectTrust = 'trusted';

@@ -23,7 +23,6 @@ import { calculateCatalogSourceIdentity } from '../../src/utils/catalog-source-i
 import { getAgentPluginAdapter } from '../../src/platforms/registry.js';
 import { getQualifiedPlatformProfile } from '../../src/platforms/capabilities.js';
 import { getDeploymentLayout } from '../../src/platforms/layout.js';
-import { cursorWorkspaceOpenCommand } from '../../src/platforms/projection.js';
 import { writePlatformSupplementState } from '../../src/platforms/supplement-state.js';
 import { ownedSupplementFile, supplementRelativePath } from '../../src/platforms/supplement-layout.js';
 import { deploymentPackageComponent } from '../../src/platforms/inspection.js';
@@ -43,7 +42,7 @@ afterEach(() => vi.restoreAllMocks());
 
 const nativeProfiles = [
   ['codex', 'codex', 'codex-cli 0.167.0'], ['claude', 'claude', '2.1.317 (Claude Code)'],
-  ['cursor', 'cursor-agent', 'Cursor Agent 2026.11.05-86047df'], ['antigravity', 'agy', 'Antigravity 1.3.4'],
+  ['antigravity', 'agy', 'Antigravity 1.3.4'],
   ['opencode', 'opencode', 'opencode 2.2.6'], ['pi', 'pi', 'pi coding agent 1.5.0'],
   ['copilot', 'copilot', 'GitHub Copilot 1.0.95'],
   ['grok', 'grok', 'Grok 1.0.77'],
@@ -846,14 +845,14 @@ describe('public status through platform adapters', () => {
   });
 
   it('retains a static Skill expectation when gap evidence omits its component ID', async () => {
-    const value = await fixture('cursor', { available: true, scope: 'project' });
+    const value = await fixture('opencode', { available: true, scope: 'project' });
     await createCatalogSnapshotFixture(value.source, 'demo', [], 'Mixed static components', (manifest) => {
-      manifest.platforms = ['cursor'];
+      manifest.platforms = ['opencode'];
       manifest.skills = './skills';
       manifest.extensions = { hooks: [{ id: 'check', event: 'before_tool', feedback: 'notify', command: 'echo check' }] };
     });
     await syncCatalogSourceGeneration({ sourceId: 'local', env: value.env, cliVersion: '1.0.0' });
-    const { input, layout } = await materializeStatusSkill(value, 'cursor', await placement(value, 'cursor'));
+    const { input, layout } = await materializeStatusSkill(value, 'opencode', await placement(value, 'opencode'));
     await writePlatformEmptyState({ env: value.env, state: { ...input, kind: 'aw-platform-empty-state', result: 'capability-gaps',
       gaps: [{ id: 'hook:check', kind: 'hook', name: 'check', requiredFeatures: [{ feature: 'hook.common.before_tool', values: ['notify'] }],
         reasonCode: 'interface-unsupported' }], installedComponentIds: [] } });
@@ -880,22 +879,6 @@ describe('public status through platform adapters', () => {
       blockers: expect.arrayContaining([expect.objectContaining({ code: 'previousDeploymentRetained', detail: expect.objectContaining({ path: file }) })]) });
     expect(status.allSatisfied).toBe(false);
     expect(await fs.readFile(file, 'utf8')).toBe(previous);
-  });
-
-  // Hook output belongs to an exact scope and is required for Cursor discovery.
-  it.each(['present', 'absent', 'wrong-scope', 'unreadable'] as const)('checks Cursor workspaceOpen %s against a current Project package', async (entry) => {
-    const value = await fixture('cursor', { available: true, scope: 'project' });
-    const placed = await placement(value, 'cursor');
-    const { binding, layout } = await materializeStatusSkill(value, 'cursor', placed);
-    if (entry === 'unreadable') await fs.outputFile(layout.activationPath, '{ malformed');
-    else if (entry !== 'absent') {
-      const command = cursorWorkspaceOpenCommand(entry === 'wrong-scope' ? { ...binding, scope: { kind: 'user' } } : binding);
-      await fs.outputJson(layout.activationPath, { version: 1, hooks: { workspaceOpen: [{ command }] } });
-    }
-    const status = await value.read();
-    expect(target(status)).toMatchObject({ content: entry === 'present' ? 'satisfied' : entry === 'unreadable' ? 'unknown' : 'drifted',
-      blockers: [], deploymentObservations: [{ after: { package: 'present', registration: 'not-applicable',
-        workspaceOpen: entry === 'wrong-scope' ? 'absent' : entry === 'unreadable' ? 'unknown' : entry } }] });
   });
 
   it.each([true, false])('keeps ordinary Pi Project readiness tied to native list visibility (%s)', async (listed) => {
@@ -1197,28 +1180,28 @@ describe('status safety and recovery evidence', () => {
 
   // Test Value Gate: an excluded root contributes no target demand to its dependency, but another valid root still needs it.
   it('only checks undeployed dependency configuration for actual target requirements', async () => {
-    const value = await fixture('cursor');
+    const value = await fixture('opencode');
     await createDependencyCatalogSnapshotFixture(value.source, [
       { name: 'provider', configureManifest: (manifest) => {
-        manifest.platforms = ['cursor'];
+        manifest.platforms = ['opencode'];
         manifest.config = { schemaVersion: 5, fields: { profile: { type: 'string', required: true } } };
       } },
-      { name: 'demo', dependencies: ['provider'], configureManifest: (manifest) => { manifest.platforms = ['cursor']; } },
-      { name: 'consumer', dependencies: ['provider'], configureManifest: (manifest) => { manifest.platforms = ['cursor']; } },
+      { name: 'demo', dependencies: ['provider'], configureManifest: (manifest) => { manifest.platforms = ['opencode']; } },
+      { name: 'consumer', dependencies: ['provider'], configureManifest: (manifest) => { manifest.platforms = ['opencode']; } },
     ]);
     await syncCatalogSourceGeneration({ sourceId: 'local', env: value.env, cliVersion: '1.0.0', impactConfirmed: true });
     await writePreferences({ scope: 'user', cwd: value.cwd, env: value.env }, { schemaVersion: 2, kind: 'aw-deployment-preferences',
-      targets: ['cursor'], exclusions: [{ plugin: 'local/demo', target: 'cursor' }] });
+      targets: ['opencode'], exclusions: [{ plugin: 'local/demo', target: 'opencode' }] });
     const excluded = await value.read();
     expect(excluded.inventory).toContainEqual(expect.objectContaining({ pluginId: 'local/demo', targetResults: [
-      expect.objectContaining({ agent: 'cursor', satisfaction: 'excluded', blockers: [] }),
+      expect.objectContaining({ agent: 'opencode', satisfaction: 'excluded', blockers: [] }),
     ] }));
     expect(excluded.observedTargets?.filter((entry) => entry.pluginId === 'local/provider')).toEqual([]);
     expect(excluded.errors).not.toContainEqual(expect.objectContaining({ code: 'requiredConfigMissing' }));
     await addRoot({ cwd: value.cwd, env: value.env, scope: 'user' }, 'local/consumer', value.logicalIdentity);
     const demanded = await value.read();
     expect(demanded.observedTargets).toContainEqual(expect.objectContaining({
-      pluginId: 'local/provider', scope: 'user', agent: 'cursor',
+      pluginId: 'local/provider', scope: 'user', agent: 'opencode',
       blockers: expect.arrayContaining([expect.objectContaining({
         code: 'requiredConfigMissing', detail: expect.objectContaining({ fieldKeys: ['profile'] }),
       })]),

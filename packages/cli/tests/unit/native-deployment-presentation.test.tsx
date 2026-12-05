@@ -4,7 +4,7 @@ import { NATIVE_PLATFORM_TARGETS } from '@lesliechan721/aw-plugin-core/manifest'
 import type { FrozenDeploymentPlan, DeploymentReceipt, DeploymentExclusion } from '../../src/platforms/contracts.js';
 import { projectRecoveryActionGraph } from '../../src/lifecycle/action-planner.js';
 import { projectRootTarget } from '../../src/lifecycle/status-evaluator.js';
-import type { RecoveryTarget } from '../../src/recovery/receipt.js';
+import type { RecoveryComponentGap, RecoveryTarget } from '../../src/recovery/receipt.js';
 import { createLifecycleData, projectDeploymentReceipt, receiptResult, type LifecycleNodeResult } from '../../src/commands/public-lifecycle-result.js';
 import type { Diagnostic } from '../../src/output/public-result.js';
 import { projectReceipt } from '../../src/output/receipt-projection.js';
@@ -55,7 +55,7 @@ function target(plan: FrozenDeploymentPlan): RecoveryTarget {
         nativeSources: { observation: 'complete', configurationEvidence: 'config-digest', overlaps: ['same-name'],
           sources: [{ name: 'same-name', version: '1.0.0', path: '/private/aw-confidential/native-source', scope: 'user',
             origin: 'unknown', enabled: true, effectiveComponents: ['skill'] }] } } },
-    unmet: plan.expected.unmet.map((gap) => ({ ...gap, productIds: ['app'] })), reload: 'workspace-reload', diagnostics: [] };
+    unmet: plan.expected.unmet.map((gap) => ({ ...gap, productIds: ['app'] })), reload: 'new-session', diagnostics: [] };
   return { pluginId: 'official/agent-lab', agent: 'codex', scope: 'user', delivery: { kind: 'native', platform: 'codex' }, execution: 'partial', observation: 'unknown',
     blockers: [], requiredBy: [], deploymentExclusions: [excludedApp()], deploymentPlans: [plan], deploymentReceipts: [{ ...completed, products: plan.binding.consumers }] };
 }
@@ -80,7 +80,8 @@ describe('native deployment public and TUI consumers', () => {
     const base = { pluginId, scope, execution: 'no-op', observation: 'verified', content: 'satisfied',
       blockers: [], requiredBy: [] } as const;
     const gap = { id: 'guard', kind: 'hook' as const, providerPluginId: pluginId, renderScope: scope,
-      reasonCode: 'interface-unsupported', requiredFeatures: [{ feature: 'hook.common.before_tool', values: ['block'] }] };
+      reasonCode: 'interface-unsupported', requiredFeatures: [{ feature: 'hook.common.before_tool', values: ['block'] }],
+    } satisfies Omit<RecoveryComponentGap, 'agent'>;
     const pi: RecoveryTarget = { ...base, blockers: [], requiredBy: [], agent: 'pi', delivery: { kind: 'native', platform: 'pi' },
       satisfaction: 'installed', installedComponentCount: 1, installedComponentIds: ['reviewer'], reasons: [{
         code: 'piAgentConsumerUnavailable', message: 'Private extension config at /private/test-user/settings.json.',
@@ -374,7 +375,9 @@ describe('native deployment public and TUI consumers', () => {
     expect(renderPublicResult(projected, true)).toContain('activation=enabled');
     expect(renderPublicResult(projected, true)).toContain('Native registration in requested scope: absent');
     expect(renderPublicResult(projected, true)).toContain('activation-entry=disabled; not native effective state');
-    const observed = { bindingId: completed.bindingId, products: completed.products, after: completed.after };
+    const { bindingId, products, after, reload } = publicTarget.deploymentReceipts![0]!;
+    expect(reload).toBe('new-session');
+    const observed = { bindingId, products, after };
     const lines = deploymentObservationLines([observed]).join('\n');
     expect(lines).toContain('启用 已启用');
     expect(lines).toContain('当前范围独立登记：缺失');
@@ -422,7 +425,7 @@ describe('native deployment public and TUI consumers', () => {
       await value.load();
       const options = value.listInstallTargets(summary.pluginId, 'project');
       expect(options.map((option) => option.platform)).toEqual(NATIVE_PLATFORM_TARGETS);
-      expect(options.find((option) => option.platform === 'cursor')).toEqual({ platform: 'cursor', compatible: true });
+      expect(options.find((option) => option.platform === 'opencode')).toEqual({ platform: 'opencode', compatible: true });
       expect(options.find((option) => option.platform === 'pi'))
         .toEqual({ platform: 'pi', compatible: false, disabled: '不支持所选位置' });
     } finally { value.dispose(); }

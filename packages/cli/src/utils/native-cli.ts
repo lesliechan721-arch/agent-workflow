@@ -26,7 +26,7 @@ const INSTALL_POSIX_MARKER_SCAN_PLATFORMS: readonly NodeJS.Platform[] = ['darwin
 const installPosixMarkerScans = Symbol('installPosixMarkerScans');
 
 export type NativeCliCleanupAuditPolicy = 'on-failure' | 'always';
-export type NativeCliAgentKind = 'codex' | 'claude' | 'antigravity' | 'cursor' | 'opencode' | 'pi' | 'copilot' | 'grok';
+export type NativeCliAgentKind = 'codex' | 'claude' | 'antigravity' | 'opencode' | 'pi' | 'copilot' | 'grok';
 
 export interface NativeCliInvocation {
   [installPosixMarkerScans]?: true;

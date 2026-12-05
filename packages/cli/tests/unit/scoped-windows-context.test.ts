@@ -107,7 +107,7 @@ async function loadWindowsContext(fixture: ReturnType<typeof windowsFixture>) {
 
 describe('Windows User neutral context', () => {
   // Test Value Gate: normal global Agent homes must not disable User recovery when a safe system temp is available.
-  for (const marker of ['.codex', '.claude', '.cursor']) {
+  for (const marker of ['.codex', '.claude']) {
     it.each([true, false])(`uses the safe system temp with ${marker} and readOnly=%s`, async (readOnly) => {
       const fixture = windowsFixture(marker);
       const { createScopeContext } = await loadWindowsContext(fixture);

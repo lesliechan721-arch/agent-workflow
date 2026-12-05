@@ -28,23 +28,23 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
   const cwd = isolation.layout.fixtureCwd;
   const env = isolation.env;
   await git(cwd, ['init', '--quiet']);
-  if (kind !== 'skill') await setTargets({ scope: 'user', cwd, env }, ['cursor', 'generic']);
+  if (kind !== 'skill') await setTargets({ scope: 'user', cwd, env }, ['opencode', 'generic']);
   let nativeCliRunner: NativeCliRunner | undefined;
   if (kind === 'skill') {
     const discovery = vi.spyOn(platformDiscovery, 'discoverPlatforms').mockImplementation((ctx) => discoverPlatforms({
       ...ctx, macApplicationsDirectories: [], windowsApplicationsDirectories: [], linuxDesktopDirectories: [],
     }));
     onTestFinished(() => discovery.mockRestore());
-    const binRoot = path.join(cwd, 'cursor-bin');
-    const executable = path.join(binRoot, 'cursor-agent');
+    const binRoot = path.join(cwd, 'opencode-bin');
+    const executable = path.join(binRoot, process.platform === 'win32' ? 'opencode.exe' : 'opencode');
     await fs.outputFile(executable, '', { mode: 0o755 });
     for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
     env.PATH = binRoot;
     nativeCliRunner = async (invocation) => {
       if (invocation.command === executable && invocation.args.length === 1 && invocation.args[0] === '--version') {
-        return { exitCode: 0, stdout: 'Cursor Agent 2026.11.05-86047df', stderr: '' };
+        return { exitCode: 0, stdout: 'OpenCode 2.2.6', stderr: '' };
       }
-      throw new Error('The Cursor configuration fixture only permits a version probe.');
+      throw new Error('The OpenCode configuration fixture only permits a version probe.');
     };
   }
   const sourceRoot = path.join(cwd, 'config-source');
@@ -76,7 +76,7 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
         native: { properties: { model: { type: 'string' as const, platformOnly: true }, reasoningEffort: { type: 'string' as const, platformOnly: true } } },
       }, otherwise: { properties: { model: { type: 'string' as const }, reasoningEffort: { type: 'string' as const } } } },
     };
-    manifest.platforms = ['cursor', 'generic'];
+    manifest.platforms = ['opencode', 'generic'];
     if (kind === 'skill') {
       manifest.artifacts = { configKeys: ['enabled'], scopes: ['project'] };
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
@@ -117,10 +117,10 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
           type: 'object', properties: { name: { type: 'string', required: true } }, additionalProperties: false,
         } },
       } : {}),
-    }, platforms: { cursor: { fields: {
-      mode: { type: 'string', default: 'cursor-default', choices: { allowCustom: true,
-        presets: [{ id: 'fast', title: 'Cursor fast', value: 'cursor-fast' }] } },
-      cursorOnly: { type: 'number', default: 1 },
+    }, platforms: { opencode: { fields: {
+      mode: { type: 'string', default: 'opencode-default', choices: { allowCustom: true,
+        presets: [{ id: 'fast', title: 'OpenCode fast', value: 'opencode-fast' }] } },
+      openCodeOnly: { type: 'number', default: 1 },
     } } } };
     if (kind === 'command') {
       manifest.command = normalizePluginCommand({ sourceDir: './tools', mode: 'dynamic', refreshKeys: ['mode', 'region'] }, manifest);
@@ -143,7 +143,7 @@ async function fixture(kind: 'config' | 'skill' | 'command' | 'nested' | 'platfo
 }
 
 describe('platform configuration CLI', () => {
-  beforeEach(() => { installNativeTestDiscovery({ platforms: ['cursor'] }); });
+  beforeEach(() => { installNativeTestDiscovery({ platforms: ['opencode'] }); });
   it.each([
     { installed: false, reason: 'noVisibleTarget' },
     { installed: true, reason: 'noEffectiveConfigChange' },
@@ -174,24 +174,24 @@ describe('platform configuration CLI', () => {
     const selector = 'team/demo';
     const prefix = ['plugin', 'config'];
     const location = { scope: 'user' as const, cwd: f.cwd, env: f.env };
-    const set = [...prefix, 'set', selector, 'cursorOnly', '--platform', 'cursor', '--value-json', '2'];
+    const set = [...prefix, 'set', selector, 'openCodeOnly', '--platform', 'opencode', '--value-json', '2'];
     expect(await f.run(set)).toMatchObject({ exitCode: 0 });
     const before = await fs.readFile(f.file);
-    await writePreferences(location, { ...createEmptyPreferences(), targets: ['cursor', 'generic'],
-      exclusions: [{ plugin: selector, target: 'cursor' }] });
-    for (const args of [set, [...prefix, 'suggestions', selector, 'mode', '--platform', 'cursor'],
-      [...prefix, 'apply', selector, '--platform', 'cursor', '--yes'],
-      [...prefix, 'apply', selector, '--target', 'cursor', '--yes']]) {
+    await writePreferences(location, { ...createEmptyPreferences(), targets: ['opencode', 'generic'],
+      exclusions: [{ plugin: selector, target: 'opencode' }] });
+    for (const args of [set, [...prefix, 'suggestions', selector, 'mode', '--platform', 'opencode'],
+      [...prefix, 'apply', selector, '--platform', 'opencode', '--yes'],
+      [...prefix, 'apply', selector, '--target', 'opencode', '--yes']]) {
       const blocked = await f.run(args);
       expect(blocked, blocked.stdout).toMatchObject({ exitCode: 3, value: { status: 'blocked',
         diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'configPlatformNotEnabled',
-          subject: expect.objectContaining({ pluginId: selector, target: 'cursor' }) })]),
+          subject: expect.objectContaining({ pluginId: selector, target: 'opencode' }) })]),
         nextActions: expect.arrayContaining([expect.objectContaining({ kind: 'command',
-          argv: ['aw', 'plugin', 'config', 'reset', selector, '--platform', 'cursor'] })]) } });
+          argv: ['aw', 'plugin', 'config', 'reset', selector, '--platform', 'opencode'] })]) } });
       expect(await fs.readFile(f.file)).toEqual(before);
     }
-    expect(await f.run([...prefix, 'schema', selector, '--platform', 'cursor'])).toMatchObject({ exitCode: 0 });
-    expect(await f.run([...prefix, 'get', selector, 'cursorOnly', '--platform', 'cursor']))
+    expect(await f.run([...prefix, 'schema', selector, '--platform', 'opencode'])).toMatchObject({ exitCode: 0 });
+    expect(await f.run([...prefix, 'get', selector, 'openCodeOnly', '--platform', 'opencode']))
       .toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: 2 }] } } });
     const blockedText = createCapturedCliIo();
     expect(await runCli(set, { cwd: f.cwd, env: f.env, io: blockedText.io, interactive: false })).toBe(3);
@@ -199,22 +199,22 @@ describe('platform configuration CLI', () => {
     expect(blockedText.readStdout()).toContain('configPlatformNotEnabled');
     expect(blockedText.readStderr()).not.toContain('configPlatformNotEnabled');
     const getText = createCapturedCliIo();
-    expect(await runCli([...prefix, 'get', selector, 'cursorOnly', '--platform', 'cursor'],
+    expect(await runCli([...prefix, 'get', selector, 'openCodeOnly', '--platform', 'opencode'],
       { cwd: f.cwd, env: f.env, io: getText.io, interactive: false })).toBe(0);
     expect(getText.readStdout()).toContain('SUCCESS');
-    expect(await f.run([...prefix, 'unset', selector, 'cursorOnly', '--platform', 'cursor', '--apply', '--yes']))
+    expect(await f.run([...prefix, 'unset', selector, 'openCodeOnly', '--platform', 'opencode', '--apply', '--yes']))
       .toMatchObject({ exitCode: 4, value: { status: 'partial', data: { configWrite: 'succeeded',
         apply: { state: 'unavailable', error: { code: 'configPlatformNotEnabled' } } } } });
     expect(await fs.pathExists(f.file)).toBe(false);
-    await writePreferences(location, { ...createEmptyPreferences(), targets: ['cursor'] });
+    await writePreferences(location, { ...createEmptyPreferences(), targets: ['opencode'] });
     expect(await f.run(set)).toMatchObject({ exitCode: 0 });
     await fs.outputFile(await resolvePreferencesPath(location), '{broken');
     expect(await f.run(set)).toMatchObject({ exitCode: 3, value: { status: 'blocked',
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'deploymentPreferencesInvalid' })]) } });
     await fs.outputFile(f.file, '{broken');
-    expect(await f.run([...prefix, 'schema', selector, '--platform', 'cursor']))
-      .toMatchObject({ exitCode: 0, value: { data: { fields: { cursorOnly: expect.objectContaining({ type: 'number' }) } } } });
-    expect(await f.run([...prefix, 'reset', selector, '--platform', 'cursor', '--apply', '--yes']))
+    expect(await f.run([...prefix, 'schema', selector, '--platform', 'opencode']))
+      .toMatchObject({ exitCode: 0, value: { data: { fields: { openCodeOnly: expect.objectContaining({ type: 'number' }) } } } });
+    expect(await f.run([...prefix, 'reset', selector, '--platform', 'opencode', '--apply', '--yes']))
       .toMatchObject({ exitCode: 4, value: { status: 'partial', data: { configWrite: 'succeeded',
         confirmation: { required: true, provided: true }, apply: { error: { code: 'deploymentPreferencesInvalid' } } } } });
     expect(await fs.pathExists(f.file)).toBe(false);
@@ -226,7 +226,7 @@ describe('platform configuration CLI', () => {
     const selector = 'team/demo';
     const prefix = ['plugin', 'config'];
     const set = [...prefix, 'set', selector, 'profile', '--value-json', '"configured"'];
-    expect(await f.run([...set, '--platform', 'cursor'])).toMatchObject({ exitCode: 0 });
+    expect(await f.run([...set, '--platform', 'opencode'])).toMatchObject({ exitCode: 0 });
     const document = await fs.readJson(f.file);
     await fs.outputJson(f.file, { ...document, common: { profile: 'stale-history' } });
     for (const args of [set, [...prefix, 'suggestions', selector, 'profile']]) {
@@ -237,7 +237,7 @@ describe('platform configuration CLI', () => {
     expect(await f.run([...prefix, 'get', selector, 'profile'])).toMatchObject({ exitCode: 0,
       value: { data: { fields: [expect.objectContaining({ effectiveValue: '[redacted]', canUnset: true })] } } });
     expect(await f.run([...prefix, 'unset', selector, 'profile'])).toMatchObject({ exitCode: 0 });
-    expect(await fs.readJson(f.file)).toMatchObject({ common: {}, platforms: { cursor: { profile: 'configured' } } });
+    expect(await fs.readJson(f.file)).toMatchObject({ common: {}, platforms: { opencode: { profile: 'configured' } } });
   });
 
   it('rejects platform-only properties on common writes and reads while allowing valid platform overrides', async () => {
@@ -263,18 +263,18 @@ describe('platform configuration CLI', () => {
     expect(unknown.stderr).not.toContain('private-unknown-key');
     const external = [{ executor: 'codex-local', model: 'gpt-5.4', reasoningEffort: 'xhigh' }];
     expect(await set(external)).toMatchObject({ exitCode: 0 });
-    expect(await get('cursor')).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: external }] } } });
+    expect(await get('opencode')).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: external }] } } });
     expect(await set([{}])).toMatchObject({ exitCode: 0 });
     expect(await set([{ executor: 'native' }])).toMatchObject({ exitCode: 0 });
     // A cross-machine transfer or manual edit can bypass the normal write checks.
     const document = await fs.readJson(f.file);
     await fs.writeJson(f.file, { ...document, common: { candidates: native } });
-    const invalid = await get('cursor');
+    const invalid = await get('opencode');
     expect(invalid).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: null, valueState: 'invalid',
       invalidOverride: { sourceLayer: 'common' } }] } } });
     expect(invalid.stdout).not.toContain('opus');
-    expect(await set(native, 'cursor')).toMatchObject({ exitCode: 0 });
-    expect(await get('cursor')).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: native,
+    expect(await set(native, 'opencode')).toMatchObject({ exitCode: 0 });
+    expect(await get('opencode')).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: native,
       sourceLayer: 'platform', fallback: { state: 'invalid', sourceLayer: 'common' } }] } } });
   });
 
@@ -283,7 +283,7 @@ describe('platform configuration CLI', () => {
     const prefix = ['plugin', 'config'];
     const set = (value: unknown, platform?: string) => f.run([...prefix, 'set', 'team/demo', 'defaultPool',
       '--value-json', JSON.stringify(value), ...(platform ? ['--platform', platform] : [])]);
-    const get = () => f.run([...prefix, 'get', 'team/demo', 'defaultPool', '--platform', 'cursor']);
+    const get = () => f.run([...prefix, 'get', 'team/demo', 'defaultPool', '--platform', 'opencode']);
     const native = { scope: 'strict', candidates: [{ executor: 'native', model: 'private-native-model' }] };
     const rejected = await set(native);
     expect(rejected, rejected.stdout).toMatchObject({ exitCode: 2, value: { diagnostics: [expect.objectContaining({
@@ -302,7 +302,7 @@ describe('platform configuration CLI', () => {
       invalidOverride: { sourceLayer: 'common' } }] } } });
     expect(invalid.stdout + invalid.stderr).not.toContain('private-native-model');
 
-    expect(await set(native, 'cursor')).toMatchObject({ exitCode: 0 });
+    expect(await set(native, 'opencode')).toMatchObject({ exitCode: 0 });
     expect(await get()).toMatchObject({ exitCode: 0, value: { data: { fields: [{ effectiveValue: native,
       sourceLayer: 'platform', fallback: { state: 'invalid', sourceLayer: 'common' } }] } } });
   });
@@ -369,7 +369,7 @@ describe('platform configuration CLI', () => {
     expect(await set('enabled', false)).toMatchObject({ exitCode: 0 });
     expect(await f.run(['plugin', 'config', 'set', selector, 'token', '--context', 'user', '--value-stdin'], 'fake-test-secret'))
       .toMatchObject({ exitCode: 0 });
-    expect(await set('mode', 'cursor-only', '--platform', 'cursor')).toMatchObject({ exitCode: 0 });
+    expect(await set('mode', 'opencode-only', '--platform', 'opencode')).toMatchObject({ exitCode: 0 });
     await expect(fs.pathExists(f.rendererMarker)).resolves.toBe(false);
 
     const applied = await f.run(['plugin', 'config', 'apply', selector, '--context', 'user', '--yes']);
@@ -448,7 +448,7 @@ describe('platform configuration CLI', () => {
       confirmation: { ...preview.value.data.confirmation, provided: true },
       apply: { state: 'succeeded', nodeResults: [], commandResults: [expect.objectContaining({ state: 'completed' })] },
     } } });
-    expect(await fs.readJson(f.file)).toMatchObject({ common: {}, platforms: { cursor: { mode: 'cursor-only' } } });
+    expect(await fs.readJson(f.file)).toMatchObject({ common: {}, platforms: { opencode: { mode: 'opencode-only' } } });
     expect(await f.run(['command', 'show', selector])).toMatchObject({ exitCode: 0, value: { data: {
       commands: [{ routes: { fallback: { args: ['common-default'] } } }],
     } } });
@@ -477,61 +477,61 @@ describe('platform configuration CLI', () => {
           }
         }
       });
-    expect(await f.run(['plugin', 'config', 'set', 'team/demo', 'mode', '--platform', 'cursor', '--context', 'project', '--preset', 'fast']))
+    expect(await f.run(['plugin', 'config', 'set', 'team/demo', 'mode', '--platform', 'opencode', '--context', 'project', '--preset', 'fast']))
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
           data: {
             context: { context: 'project', projectRoot: f.cwd },
-            platform: 'cursor'
+            platform: 'opencode'
           }
         }
       });
-    expect(await fs.readJson(f.file)).toMatchObject({ schemaVersion: 6, common: { mode: 'common-fast' }, platforms: { cursor: { mode: 'cursor-fast' } } });
+    expect(await fs.readJson(f.file)).toMatchObject({ schemaVersion: 6, common: { mode: 'common-fast' }, platforms: { opencode: { mode: 'opencode-fast' } } });
     expect(await fs.pathExists(path.join(f.cwd, '.agent-workflows', 'plugin-config'))).toBe(false);
-    expect(await f.run(['plugin', 'config', 'get', 'team/demo', 'mode', '--platform', 'cursor']))
+    expect(await f.run(['plugin', 'config', 'get', 'team/demo', 'mode', '--platform', 'opencode']))
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
-          data: { fields: [{ effectiveValue: 'cursor-fast', sourceLayer: 'platform' }] }
+          data: { fields: [{ effectiveValue: 'opencode-fast', sourceLayer: 'platform' }] }
         }
       });
-    expect(await f.run(['plugin', 'config', 'unset', 'team/demo', 'mode', '--platform', 'cursor']))
+    expect(await f.run(['plugin', 'config', 'unset', 'team/demo', 'mode', '--platform', 'opencode']))
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
           data: { configWrite: 'succeeded' }
         }
       });
-    expect(await f.run(['plugin', 'config', 'get', 'team/demo', 'mode', '--platform', 'cursor']))
+    expect(await f.run(['plugin', 'config', 'get', 'team/demo', 'mode', '--platform', 'opencode']))
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
           data: { fields: [{ effectiveValue: 'common-fast', sourceLayer: 'common' }] }
         }
       });
-    expect(await f.run(['plugin', 'config', 'set', 'team/demo', 'cursorOnly', '--platform', 'cursor', '--value-json', '0']))
+    expect(await f.run(['plugin', 'config', 'set', 'team/demo', 'openCodeOnly', '--platform', 'opencode', '--value-json', '0']))
       .toMatchObject({ exitCode: 0 });
-    expect(await f.run(['plugin', 'config', 'schema', 'team/demo', '--platform', 'cursor']))
+    expect(await f.run(['plugin', 'config', 'schema', 'team/demo', '--platform', 'opencode']))
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
           data: {
             configSchemaVersion: 5,
-            schema: { platform: 'cursor' },
-            fields: { mode: { default: 'cursor-default' }, cursorOnly: { default: 1 }, enabled: { default: true } }
+            schema: { platform: 'opencode' },
+            fields: { mode: { default: 'opencode-default' }, openCodeOnly: { default: 1 }, enabled: { default: true } }
           }
         }
       });
     const resetBefore = await fs.readFile(f.file);
-    expect(await f.run(['plugin', 'config', 'reset', 'team/demo', '--platform', 'cursor']))
+    expect(await f.run(['plugin', 'config', 'reset', 'team/demo', '--platform', 'opencode']))
       .toMatchObject({
         exitCode: 3, value: {
           command: 'plugin.config.reset', status: 'blocked',
           data: {
             confirmation: {
               required: true, provided: false, effects: [expect.objectContaining({
-                code: 'deletePluginConfig', impact: 'user-wide', subject: { pluginId: 'team/demo', scope: 'user', target: 'cursor' },
+                code: 'deletePluginConfig', impact: 'user-wide', subject: { pluginId: 'team/demo', scope: 'user', target: 'opencode' },
               })]
             }
           },
@@ -539,7 +539,7 @@ describe('platform configuration CLI', () => {
         }
       });
     expect(await fs.readFile(f.file)).toEqual(resetBefore);
-    expect(await f.run(['plugin', 'config', 'reset', 'team/demo', '--platform', 'cursor', '--yes']))
+    expect(await f.run(['plugin', 'config', 'reset', 'team/demo', '--platform', 'opencode', '--yes']))
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
@@ -704,15 +704,16 @@ describe('platform configuration CLI', () => {
 
   it('reports a committed save separately when joint application is blocked', async () => {
     const f = await fixture('skill');
-    expect(await f.run(['target', 'set', 'cursor'])).toMatchObject({ exitCode: 0 });
+    expect(await f.run(['target', 'set', 'opencode'])).toMatchObject({ exitCode: 0 });
     expect(await f.run(['plugin', 'install', 'team/demo', '--scope', 'project', '--yes']))
       .toMatchObject({
         exitCode: 0, value: {
           schemaVersion: 2,
-          data: { nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'cursor', scope: 'project', execution: 'applied' })] }
+          data: { nodeResults: [expect.objectContaining({ pluginId: 'team/demo', target: 'opencode', scope: 'project', execution: 'applied' })] }
         }
       });
-    const packageRoot = path.join(f.cwd, '.cursor', 'aw-plugins', (await fs.readdir(path.join(f.cwd, '.cursor', 'aw-plugins')))[0]!);
+    const packages = path.join(f.cwd, '.opencode', 'plugins');
+    const packageRoot = path.join(packages, (await fs.readdir(packages))[0]!);
     const output = path.join(packageRoot, 'skills', 'config-demo');
     await fs.remove(path.join(packageRoot, SKILL_OWNER_MARKER));
     const existing = await fs.readFile(path.join(output, 'SKILL.md'));
@@ -721,7 +722,7 @@ describe('platform configuration CLI', () => {
       schemaVersion: 3,
       state: 'partial',
       nodeResults: [expect.objectContaining({
-        pluginId: 'team/demo', target: 'cursor', scope: 'project', execution: 'not-run',
+        pluginId: 'team/demo', target: 'opencode', scope: 'project', execution: 'not-run',
         blockerCodes: expect.arrayContaining(['artifactCollision', 'configApplyRequiresExistingOutput']),
       })],
     };
@@ -741,7 +742,7 @@ describe('platform configuration CLI', () => {
     expect(JSON.parse(saved.toString()).common.enabled).toBe(false);
     expect(await fs.readFile(path.join(output, 'SKILL.md'))).toEqual(existing);
     expect(await fs.pathExists(path.join(packageRoot, SKILL_OWNER_MARKER))).toBe(false);
-    const applied = await f.run(['plugin', 'config', 'apply', 'team/demo', '--context', 'project', '--target', 'cursor', '--yes']);
+    const applied = await f.run(['plugin', 'config', 'apply', 'team/demo', '--context', 'project', '--target', 'opencode', '--yes']);
     expect(applied, applied.stdout).toMatchObject({ exitCode: 3, value: {
       schemaVersion: 2, command: 'plugin.config.apply', status: 'blocked',
       data: { configWrite: 'notStarted', apply: blockedApply },

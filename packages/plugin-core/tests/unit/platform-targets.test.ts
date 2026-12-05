@@ -16,8 +16,8 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
   return { schemaVersion: 4, name: 'consumer', version: '1.0.0', description: 'Platform fixture.', marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } }, ...overrides };
 }
 describe('canonical platform registry', () => {
-  it('defaults to nine targets and distinguishes Native installation from the generic Portable writer', () => {
-    const expected = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
+  it('defaults to eight targets and distinguishes Native installation from the generic Portable writer', () => {
+    const expected = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
     expect(PLATFORM_TARGETS).toEqual(expected);
     for (const platforms of [undefined, []]) {
       const parsed = validatePluginManifest('/tmp/consumer', manifest({ platforms }));
@@ -28,12 +28,12 @@ describe('canonical platform registry', () => {
     expect(PORTABLE_PLATFORM_TARGETS).toEqual(['generic']);
     expect([...resolveSupportedPlatforms(validatePluginManifest('/tmp/consumer', manifest({ platforms: ['grok', 'pi'] })))]).toEqual(['grok', 'pi']);
   });
-  it.each([null, '', 'codex', [''], ['unknown'], ['claude-code'], ['agent-skills'], ['codex', 'codex']])('rejects invalid platform input %#', (platforms) => {
+  it.each([null, '', 'codex', [''], ['unknown'], ['cursor'], ['claude-code'], ['agent-skills'], ['codex', 'codex']])('rejects invalid platform input %#', (platforms) => {
     expect(() => assertPluginManifestStructure(manifest({ platforms }))).toThrow();
     expect(() => normalizePlatformTargets(platforms)).toThrow();
   });
-  it('rejects unknown keys in Manifest config profiles', () => {
-    const config = { schemaVersion: 5, fields: {}, platforms: { unknown: {} } };
+  it.each(['unknown', 'cursor'])('rejects the unknown key %s in Manifest config profiles', (platform) => {
+    const config = { schemaVersion: 5, fields: {}, platforms: { [platform]: {} } };
     expect(() => assertPluginManifestStructure(manifest({ config }))).toThrow(/\/config\/platforms/u);
   });
   it('keeps transitive dependency platform requirements complete', () => {

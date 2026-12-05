@@ -19,7 +19,7 @@ import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 const root = path.resolve('/tmp/aw-platform-lifecycle-fixture');
 const confirmed: MutationOutcome = { changed: true, mutation: 'confirmed' };
 function fixture(route: DeploymentBinding['route'] = 'antigravity-cli'): LifecyclePrepareInput {
-  const platform = route === 'generic-skills' ? 'generic' : route === 'cursor-workspace-hook' ? 'cursor' : route === 'pi-package' ? 'pi'
+  const platform = route === 'generic-skills' ? 'generic' : route === 'pi-package' ? 'pi'
     : route === 'codex-marketplace' ? 'codex' : route === 'claude-marketplace' ? 'claude' : route === 'copilot-marketplace' ? 'copilot'
       : route.startsWith('grok-') ? 'grok' : 'antigravity';
   const binding: DeploymentBinding = { id: 'binding', plugin: { sourceId: 'test', sourceIdentity: `sha256:${'a'.repeat(64)}`, pluginId: 'test/demo', version: '1.0.0' },
@@ -577,14 +577,13 @@ describe('native platform lifecycle', () => {
     expect(receipt.effects.find((effect) => effect.id.includes(':remove-owned:'))?.status).toBe('skipped');
   });
 
-  it.each(['claude-marketplace', 'cursor-workspace-hook'] as const)('matches and retracts the exact shared contribution for %s', async (route) => {
-    const input = fixture(route);
-    const destination = path.join(root, route === 'claude-marketplace' ? 'settings.json' : 'hooks.json');
-    const mergeKey = route === 'claude-marketplace' ? 'permissions:test:demo' : 'workspaceOpen:aw-test-demo';
+  it('matches and retracts the exact shared permission contribution', async () => {
+    const input = fixture('claude-marketplace');
+    const destination = path.join(root, 'settings.json');
+    const mergeKey = 'permissions:test:demo';
     const component: OwnedComponent = { kind: 'shared-config', label: 'host contribution',
-      identity: { ...input.evidence.ownership[0]!.component.identity, artifactKey: route === 'claude-marketplace' ? 'permissions-test-demo' : 'workspaceOpen-demo' },
-      locator: route === 'claude-marketplace' ? { kind: 'claude-permissions', settingsPath: destination, ownerKey: mergeKey }
-        : { kind: 'cursor-workspace-hook', hooksPath: destination, ownerKey: mergeKey, command: 'aw internal cursor-workspace-open --scope user --plugin-id test/demo' } };
+      identity: { ...input.evidence.ownership[0]!.component.identity, artifactKey: 'permissions-test-demo' },
+      locator: { kind: 'claude-permissions', settingsPath: destination, ownerKey: mergeKey } };
     const contribution = { id: 'host-entry', kind: 'config-entry' as const, componentIds: ['skill'], destination, mergeKey,
       contentDigest: 'host-entry-content', stagingPath: path.join(root, 'host-entry-staging') };
     input.projections[0]!.supplements = [contribution];
@@ -594,12 +593,10 @@ describe('native platform lifecycle', () => {
     expect(ctx.services.writeContribution).toHaveBeenCalledWith(input.binding, contribution, component);
     input.evidence.ownership[1]!.component = { kind: 'owned-text-file', path: destination, allowedRoot: root, identity: component.identity };
     expect(preparePlatformLifecycle(input).status).toBe('blocked');
+    input.evidence.ownership[1]!.component = { ...component, locator: { kind: 'claude-permissions',
+      settingsPath: path.join(root, 'another-settings.json'), ownerKey: mergeKey } };
+    expect(preparePlatformLifecycle(input).status).toBe('blocked');
     input.evidence.ownership[1]!.component = component;
-    if (component.locator.kind === 'cursor-workspace-hook') {
-      component.locator.ownerKey = 'workspaceOpen:another-entry';
-      expect(preparePlatformLifecycle(input).status).toBe('blocked');
-      component.locator.ownerKey = mergeKey;
-    }
     input.projections[0]!.supplements = [];
     input.evidence.ownership[1]!.state = 'present';
     input.evidence.contentMatches = true;

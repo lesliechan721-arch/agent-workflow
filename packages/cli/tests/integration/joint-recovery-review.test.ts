@@ -40,7 +40,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const project = { ...value.options, scope: 'project' as const };
     // A first install has no saved root from which to derive its Catalog identity.
     await Promise.all([fs.remove(await resolveIntentPath(user)), fs.remove(await resolveIntentPath(project))]);
-    await writePreferences(user, { schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic', 'cursor'],
+    await writePreferences(user, { schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['generic', 'grok'],
       exclusions: [{ plugin: 'team/b', target: 'generic' }] });
     const before = await resolveActiveCatalogGeneration({ sourceId: 'team', env: user.env });
     const selectors = ['team/a', 'team/b'];
@@ -86,7 +86,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const value = await fixture();
     const user = { ...value.options, context: 'user' as const, scope: 'user' as const };
     expect((await runPublicLifecycle('sync', ['team/a'], user)).status).toBe('success');
-    await setTargets(user, ['cursor', 'generic']);
+    await setTargets(user, ['grok', 'generic']);
     const review = await prepareRecovery('install', ['team/b'], user);
     try {
       expect(review.receipt.targetResults[0]).toMatchObject({ pluginId: 'team/d', observation: 'verified', content: 'satisfied' });
@@ -101,10 +101,10 @@ describe('joint recovery through real Catalog and owned outputs', () => {
       requirements: { roots: ['team/a'] }, changes: { requirements: 'none', preferences: 'none', outputs: 'none' },
       nodeResults: [
         ...positions.map((position) => ({ ...position, execution: 'not-run', postAssessment: null })),
-        { pluginId: 'team/b', target: 'cursor', scope: 'user', execution: 'no-op', delivery: null },
+        { pluginId: 'team/b', target: 'grok', scope: 'user', execution: 'no-op', delivery: null },
       ],
       rootResults: expect.arrayContaining([expect.objectContaining({
-        pluginId: 'team/b', target: 'cursor', requirementScope: 'user', requirementState: 'unsupported', summary: 'unsupported',
+        pluginId: 'team/b', target: 'grok', requirementScope: 'user', requirementState: 'unsupported', summary: 'unsupported',
       })]),
       remainingTargets: positions,
     }, nextActions: [{ kind: 'manual', message: expect.stringContaining('original plugin install request') }] });
@@ -560,7 +560,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
           ] });
         } else {
           const receipt = await runRecovery('sync', ['team/a'], { ...user, preferences: { schemaVersion: 2,
-            kind: 'aw-deployment-preferences', targets: ['generic', 'cursor'], exclusions: [] } });
+            kind: 'aw-deployment-preferences', targets: ['generic', 'grok'], exclusions: [] } });
           expect(receipt).toMatchObject({ ok: false, unconfirmedSavedState: 'preferences', preferencesChanged: true,
             declarationChanged: false, outputsMayHaveChanged: false, selection: { preferences: state === 'different' ? 'valid' : state },
             remainingTargets: ['team/d', 'team/a'].map((id) => ({ pluginId: id, agent: 'generic', scope: 'user' })),
@@ -804,7 +804,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     await writeIntent(project, userIntent.value);
     await fs.remove(await resolveIntentPath(user));
     expect((await runRecovery('sync', ['team/a'], project)).ok).toBe(true);
-    await setTargets(user, ['generic', 'cursor']);
+    await setTargets(user, ['generic', 'grok']);
     const active = await resolveActiveCatalogGeneration({ env: project.env, sourceId: 'team' });
     const fault = failDemandManifestRead(active.snapshotPath, affected === 'requested' ? 'd' : 'x', 'recovery.status');
     try {
@@ -832,7 +832,7 @@ describe('joint recovery through real Catalog and owned outputs', () => {
         && entry.pluginId === unavailable?.pluginId)?.deploymentObservations?.[0]?.after).toMatchObject({
         package: 'present', ownership: 'aw', packageIntegrity: 'intact',
       });
-      expect(unavailable?.targetResults.find((target) => target.agent === 'cursor')).toMatchObject({
+      expect(unavailable?.targetResults.find((target) => target.agent === 'grok')).toMatchObject({
         satisfaction: 'unsupported', observation: 'verified', blockers: [] });
       expect(result.data).toMatchObject({ allSatisfied: current.allSatisfied, inSync: current.inSync });
     } finally { fault.restore(); }

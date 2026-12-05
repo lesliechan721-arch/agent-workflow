@@ -1554,11 +1554,9 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
     roots.set(root, { platform, scope, route, hostRoot, managed, sourceId });
   for (const platform of NATIVE_PLATFORM_TARGETS) {
     const hostRoot = resolvePlatformConfigRoot(platform, ctx);
-    if (platform === 'cursor') add(path.join(hostRoot, 'aw-plugins'), platform, 'user', 'cursor-workspace-hook', hostRoot);
     if (platform === 'opencode' || platform === 'antigravity') add(path.join(hostRoot, 'plugins'), platform, 'user', `${platform}-directory`, hostRoot);
     if (platform === 'pi') add(path.join(hostRoot, 'aw-packages'), platform, 'user', 'pi-package', hostRoot);
     if (options.scope !== 'user') {
-      if (platform === 'cursor') add(path.join(projectRoot, '.cursor/aw-plugins'), platform, 'project', 'cursor-workspace-hook', hostRoot);
       if (platform === 'opencode') add(path.join(projectRoot, '.opencode/plugins'), platform, 'project', 'opencode-directory', hostRoot);
       if (platform === 'antigravity') add(path.join(projectRoot, '.agents/plugins'), platform, 'project', 'antigravity-directory', hostRoot);
       if (platform === 'pi') add(path.join(projectRoot, '.pi/aw-packages'), platform, 'project', 'pi-package', hostRoot);

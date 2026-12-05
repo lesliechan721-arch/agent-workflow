@@ -16,7 +16,7 @@ const sourceManifest = testContext
   ? JSON.parse(await readFile(path.join(sourceRoot, '.agents-plugin/plugin.json'), 'utf8'))
   : manifest;
 
-const platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
+const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
 const manualSkills = ['dev-workflow', 'dev-design', 'dev-implement', 'dev-correct', 'dev-verify-author'];
 const skillNames = [
   ...manualSkills,

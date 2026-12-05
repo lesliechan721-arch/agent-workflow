@@ -22,7 +22,7 @@ describe('scoped demand and execution context', () => {
   it('uses Native delivery on concrete Agents and the AW writer only on generic', () => {
     const plugin = manifest();
     for (const scope of ['user', 'project'] as const) {
-      for (const platform of ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok'] as const) {
+      for (const platform of ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'] as const) {
         expect(resolveDelivery(plugin, platform, scope)).toEqual({ kind: 'native', platform });
       }
       expect(resolveDelivery(plugin, 'generic', scope)).toEqual({
@@ -30,18 +30,18 @@ describe('scoped demand and execution context', () => {
       });
     }
     plugin.platforms = ['codex', 'claude'];
-    expect(resolveDelivery(plugin, 'cursor', 'project')).toBeUndefined();
+    expect(resolveDelivery(plugin, 'opencode', 'project')).toBeUndefined();
   });
 
   // Test Value Gate: render scope must not erase Native demand before the complete component set is prepared.
   it.each([
-    ['cursor', 'user', 'user', true],
-    ['cursor', 'user', 'project', true],
-    ['pi', 'project', 'project', false],
-    ['codex', 'project', 'project', false],
-    ['cursor', 'project', 'project', true],
-  ] as const)('resolves Cursor delivery for %s with %s rendering and %s activation (%s)', (
-    platform, declaredScope, scope, supported,
+    ['opencode', 'user', 'user'],
+    ['opencode', 'user', 'project'],
+    ['pi', 'project', 'project'],
+    ['codex', 'project', 'project'],
+    ['opencode', 'project', 'project'],
+  ] as const)('retains %s Native delivery with %s rendering and %s activation', (
+    platform, declaredScope, scope,
   ) => {
     const plugin = manifest();
     delete plugin.skills;
@@ -49,9 +49,7 @@ describe('scoped demand and execution context', () => {
     plugin.artifacts = { configKeys: [], scopes: [declaredScope] };
     plugin.scripts = { artifacts: { render: { runner: 'node', path: './scripts/render.mjs' } } };
 
-    expect(resolveDelivery(plugin, 'cursor', scope)).toEqual(supported
-      ? { kind: 'native', platform: 'cursor' }
-      : undefined);
+    expect(resolveDelivery(plugin, platform, scope)).toEqual({ kind: 'native', platform });
   });
 
   // Test Value Gate: project activation must retain Native delivery and the shared user producer profile.

@@ -4,9 +4,9 @@
 
 ## 1. 客户端与可用性
 
-target 为 codex、claude、antigravity、cursor、opencode、pi、copilot、grok、generic。具体 Agent 使用原生包或原生扩展，必要宿主资源由 AW 明确托管；generic 仅管理通用 Skills。Native 失败不改走散文件安装。
+target 为 codex、claude、antigravity、opencode、pi、copilot、grok、generic。具体 Agent 使用原生包或原生扩展，必要宿主资源由 AW 明确托管；generic 仅管理通用 Skills。Native 失败不改走散文件安装。
 
-八个原生目标在 User 和 Project 范围按标准映射处理 Skill、Agent、MCP、Hook 和 Instruction。V3 能力输入由平台协议、AW 标准写入器和已确认宿主限制决定；所有类别及跨类别要求使用同一份二态能力真值。OpenCode 不交付 Agent；generic 仅交付 Skill。现场入口可用性与真实宿主运行取证分别保留；历史取证不进入生产能力输入。作者输入和映射字段见[运行时合同](../../reference/plugin-runtime.md#33-平台能力与具体要求)，结果与恢复见[生命周期](lifecycle.md#平台执行入口与结果)。
+七个原生目标在 User 和 Project 范围按标准映射处理 Skill、Agent、MCP、Hook 和 Instruction。V3 能力输入由平台协议、AW 标准写入器和已确认宿主限制决定；所有类别及跨类别要求使用同一份二态能力真值。OpenCode 不交付 Agent；generic 仅交付 Skill。现场入口可用性与真实宿主运行取证分别保留；历史取证不进入生产能力输入。作者输入和映射字段见[运行时合同](../../reference/plugin-runtime.md#33-平台能力与具体要求)，结果与恢复见[生命周期](lifecycle.md#平台执行入口与结果)。
 
 CLI/TUI 共用只读发现与 adapter 注册表。可用性分为 available、missing、unsupported、unknown、notApplicable（仅 generic）。它与用户选择、插件能力、实际安装、登录和模型可用性分开。同名可执行文件或配置目录不能证明身份；probe 有时限、输出限制和安全诊断，不下载、不登录、不调用模型。显式 status `--observe-native` 的 OpenCode 私有本地服务启动与副作用见[状态与配置](config-and-status.md#31-只读观察)。
 
@@ -20,7 +20,6 @@ Codex 使用 CODEX_HOME，缺省用户 .codex；Claude 使用 CLAUDE_CONFIG_DIR�
 | --- | --- | --- |
 | Codex | CLI 及 App 内置 CLI 均 >=0.155.0 | PATH 与已确认 App 入口，macOS bundle ID com.openai.codex；Windows 已注册 Codex package；Linux 仅 CLI |
 | Claude Code | CLI >=2.1.292 | 仅 CLI |
-| Cursor | Desktop 3.29 发布线；CLI build >=2026.11.05-86047df | CLI 与 Desktop，分别按各自版本序列；workspaceOpen 路径 |
 | Antigravity | CLI >=1.3.4；App 目录路由不套 CLI 数字门槛 | CLI 与已确认 App 的公开发现目录 |
 | OpenCode | 实际本地 runtime >=2.0.0，V2 API | CLI 与 Desktop 本地 server；远程连接不代表本机包可加载 |
 | Pi | 核心 >=1.0.0 | CLI；无产品名的版本输出须由官方帮助身份补证；固定 1.5.0 官方 npm 入口可按下述元数据规则省去 help，Windows npm 入口验证 `@earendil-works/pi-coding-agent`；Agents 消费者身份/版本另验 |
@@ -47,7 +46,7 @@ Antigravity CLI `1.3.4` 在 Linux、macOS、Windows 的 x64/arm64 六环境取�
 
 Codex 发现复用安全 PATH/npm launcher 与 App 边界；App 内置入口须在合法 bundle/package 内，版本同样通过。macOS 检查 ~/Applications 与 /Applications；Windows 每次发现先在当前用户注册的 Main 包中查找 `OpenAI.Codex`，存在候选时核对开始菜单的精确 `<PackageFamilyName>!App`、架构和路径链，再做有界搜索。包查询失败时仍查开始菜单，有对应家族则报告发现不完整。单候选失败保留安全诊断，继续独立候选。多个产品面在同一 target 下分别保留，不以最高版本结果覆盖另一个面。
 
-Codex 平台发现与 scoped plugin list 探测遵循上述统一只读重试策略表：首个候选 `--version` 与 scoped list 在未设置 `AW_NATIVE_CLI_TIMEOUT_MS`、未取消且已确认清理的超时后最多单次 5 秒重试；重新取得的结果仍须通过身份与最低版本核验，持续失败的产品面保持未知。Cursor 的内置 `cursor-workspace-open` `write-supplement` 在满足单计划与已知 `before` 等全部前置安全条件时可进入 `canVerifyAtExecution()` 校验路径（不放行其他任意 supplement）。
+Codex 平台发现与 scoped plugin list 探测遵循上述统一只读重试策略表：首个候选 `--version` 与 scoped list 在未设置 `AW_NATIVE_CLI_TIMEOUT_MS`、未取消且已确认清理的超时后最多单次 5 秒重试；重新取得的结果仍须通过身份与最低版本核验，持续失败的产品面保持未知。
 
 手动 Skill 与普通 Skill 使用同一交付路径。AW 交付完整正文和资源，并写入宿主定义的调用字段。安装按统一平台能力及现场观测产生[CLI 诊断](../../reference/cli.md#4-业务-payload-的边界)，不因缺少实测记录单独提示。以下表格保存实际取证范围，不是能力配置。[固定版本取证](../../../scripts/qualification/evidence/native-manual-skill-invocation-2026-11-20.json)
 
@@ -60,7 +59,6 @@ Codex 平台发现与 scoped plugin list 探测遵循上述统一只读重试策
 | Copilot CLI | `/插件名:技能名`，原生 frontmatter 禁止自动调用 | 1.0.95 的离线 ACP 需要显式挂载已登记的插件才能观察到手动入口；默认会话未实测 |
 | Grok Build | `/技能名`，原生 frontmatter 禁止自动调用 | 1.0.77 的 User 已验证显式正文和普通模型候选；Project 会话另取证 |
 | Antigravity | Skill 保留原生 `disable-model-invocation`。CLI 的 User 和 Project 包均以插件名作为技能前缀 | 1.3.4 具备上述 User 管理证据。macOS arm64 的 1.5.13 登录 CLI 以 `/skills` 确认 User/Project 发现和原生 `model_invocable`，显式调用加载正文仍未取证。App 单独使用和 CLI/App 共读的会话行为分别保留未知 |
-| Cursor CLI | `/技能名`，客户端将 `disableModelInvocation` 传给服务 | `2026.11.05-86047df` 在 Linux x64 和 macOS arm64 的 User、Project 均核对了菜单、显式正文和发送的策略。服务端模型与桌面 App 尚未实测 |
 | generic | 通用文件以 `metadata` 保留作者的调用意图 | Skill 全部交付。安装提示说明该目录没有绑定实施调用限制的客户端 |
 
 Antigravity CLI 的 macOS arm64 Project 会话对照确认，声明 `user-invocable: false` 的 Skill 仍出现在 `/skills`。Antigravity User 和 Project 的标准映射均没有隐藏开关，对 `skill.visibility=hidden` 报不支持；实测范围仍仅限记录中的 CLI 与宿主。[原生会话证据](../../../scripts/qualification/evidence/native-antigravity-cli-skills-1.5.13-darwin-arm64.json)
@@ -99,7 +97,7 @@ activationKey 另含启用位置与需求 scope。身份字符串、路径存在
 | 平台 | 包与项目依赖的提供位置 | 独立观察 |
 | --- | --- | --- |
 | Codex、Claude、Copilot | 原生包位于 canonical User 位置，独立登记或启用仍按需求范围判断 | Codex 的 Agent TOML 补足可以独立存在，项目显式禁用可覆盖个人启用。Claude 区分 User、Project local 与 managed 登记。Copilot 的原生登记可在 AW 包缺席时继续存在。 |
-| Antigravity、Cursor、OpenCode、Pi、Grok | 包分 User 与 Project，可继承同源个人静态 Skill | Antigravity 的用户 CLI 消费副本和项目旧前缀目录、Cursor 的 workspaceOpen、OpenCode 可选原生观察、Pi 隐藏项目段、Grok 原生消费副本、规则补足与项目信任分别观察。 |
+| Antigravity、OpenCode、Pi、Grok | 包分 User 与 Project，可继承同源个人静态 Skill | Antigravity 的用户 CLI 消费副本和项目旧前缀目录、OpenCode 可选原生观察、Pi 隐藏项目段、Grok 原生消费副本、规则补足与项目信任分别观察。 |
 | generic | 受管目录分 User 与 Project，依赖可复用个人 Skill，显式项目根保留项目输出 | 核对归属与内容摘要，无原生登记、启用或宿主权限。 |
 
 个人提供者的选择与恢复门禁见[生命周期](lifecycle.md#依赖与部分成功)。
@@ -111,7 +109,6 @@ activationKey 另含启用位置与需求 scope。身份字符串、路径存在
 | Codex 原生包（Skills/MCP/Hooks/Instructions） | user |
 | Codex Agent 角色补足 | 角色真实 user/project 位置 |
 | Claude、Copilot 共享包 | user；项目需求只改变 activation |
-| Cursor 独占包 | 对应 user/project，同 scope 产品面共享 |
 | Antigravity CLI | user |
 | Antigravity directory、OpenCode、Pi | 真实 user/project 包位置 |
 | Grok | CLI 为 user，项目目录为 project；包与规则分单元但同 scope |
@@ -127,7 +124,6 @@ Codex 共享 package 单元中的 Agent 引用总是按 user 渲染视图评估�
 | --- | --- | --- |
 | Codex / codex-marketplace | .codex-plugin；包内 Skills/MCP/Hooks，Instructions 用 SessionStart/SubagentStart 直接 additionalContext；Agent 角色为对应 scope 的 agents TOML | Marketplace/add 与 scope activation；刷新按审核 remove/add；撤销先 activation，无引用才 native remove 与精确补足清理 |
 | Claude / claude-marketplace | .claude-plugin；五类包内，Instructions 合并主/子代理 Hook 直接正文 | Marketplace install/update，user 或项目 local scope；卸载后清理无引用 AW 来源 |
-| Cursor / cursor-workspace-hook | .cursor-plugin，rules 为 alwaysApply，宿主 workspaceOpen 返回 pluginPaths | 完整包发布后精确合并对应 scope Hook；撤销 Hook 贡献再清包 |
 | Antigravity / antigravity-cli | .antigravity-plugin，Skills/MCP/Agents/Hooks/Rules | 本地 install/list JSON；版本与同版本正文更新直接 install；disable/uninstall 后观测 |
 | Antigravity / antigravity-directory | 同一格式，公开 App 用户目录或项目 .agents/plugins | 精确独占目录发布/更新/撤销，不修改 CLI 私有状态 |
 | OpenCode / opencode-directory | V2 默认 `{id, setup}` 对象，无外部 SDK 运行时依赖；skill/mcp transform、tool/session hook；Skill 的 location 为绝对路径，context hook 直接追加 system 正文 | 公开本地插件目录；更新后 reload/新会话，移除独占包；不写远程 server |
@@ -163,8 +159,6 @@ Codex 本地 marketplace 登记在 Windows 上接受完整 drive/UNC 路径与�
 Codex scoped plugin list 与 Claude Code 只读清单（`plugin list --json` / `plugin marketplace list --json`）均遵循统一只读重试策略表，同一观察会话共享最终读回；设置 `AW_NATIVE_CLI_TIMEOUT_MS`、取消、清理未确认或持续失败沿用现有诊断，不重试写入或放宽保护。
 
 Codex Instructions 不写顶层 developer_instructions 或共享 AGENTS；角色本身的 prompt 仍属于 Agent。直接注入覆盖受支持的 Startup/Fork，接受子代理压缩后不再注入的限制。Hook 禁用、trust 或管理策略受限时保持未满足，不回退其他载体。Claude 主会话和子代理分别核验，不能用一条事件推定另一条。
-
-Cursor 的受管 `workspaceOpen` Hook 必须位于对应范围的 `hooks.json`。包与精确 Hook 都到位才满足目录交付。入口缺失或位于其他范围显示待同步。读取失败保留未知。读取 workspace_roots 与现有 AW 需求、偏好和精确 owned 包证据，返回当前工作区有效绝对 pluginPaths，不建立另一启用表。用户/项目分别限定 scope；无工作区窗口、Cloud 不在路径承诺内，Remote/WSL 单独取证。不会切换到 local 插件目录或单次 --plugin-dir 作为普通安装。
 
 Pi 在 User 和 Project 都按 `aw.pi.agents.v1` 交付可保真的角色。在包中写入按统一 Agent 命名策略带前缀的 Markdown，并用 `package.json` 的 `pi.subagents.agents` 声明目录。AW 检查名称冲突，跳过无法保留必要限制的角色。用户选择执行扩展，AW 不安装扩展或修改信任。
 

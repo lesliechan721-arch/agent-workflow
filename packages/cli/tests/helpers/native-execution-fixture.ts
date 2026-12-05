@@ -14,6 +14,16 @@ import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
 import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { getDeploymentLayout, resolveDeployments } from '../../src/platforms/layout.js';
 
+function testInstallation(platform: PlatformName, ctx: ReadContext, config: { app?: boolean; executable?: string } = {}) {
+  const configRoot = resolvePlatformConfigRoot(platform, ctx);
+  return {
+    id: `controlled:${platform}`, availability: 'available' as const, reasonCodes: [],
+    ...(config.app
+      ? { product: 'app' as const, entry: { kind: 'directory' as const, configRoot } }
+      : { product: 'cli' as const, entry: { kind: 'cli' as const, executable: config.executable ?? platform, configRoot } }),
+  };
+}
+
 /** Keep real executable discovery while observing App queries outside the native mutation runner. */
 export function isolateCodexAppDiscoveryQueries() {
   const discover = codexExecutableDiscovery.discoverCodexExecutables;
@@ -29,7 +39,7 @@ export function isolateCodexAppDiscoveryQueries() {
 /** Uses production namespace and activation rules; pass real source evidence for ownership assertions. */
 export async function getNativeTestLayout(options: {
   platform: PlatformName; sourceId?: string; pluginId: string; sourceIdentity?: string;
-  cwd: string; env: NodeJS.ProcessEnv; scope?: Scope; version?: string;
+  cwd: string; env: NodeJS.ProcessEnv; scope?: Scope; version?: string; app?: boolean;
 }) {
   const ctx = { cwd: options.cwd, env: options.env };
   const resolution = await resolveDeployments(ctx, {
@@ -37,9 +47,7 @@ export async function getNativeTestLayout(options: {
       sourceIdentity: options.sourceIdentity ?? `sha256:${'0'.repeat(64)}`, version: options.version ?? '1.0.0' },
     scope: options.scope === 'user' ? { kind: 'user' } : { kind: 'project', projectRoot: options.cwd },
     operation: 'ensure', recoveryCandidates: [], discovery: { platform: options.platform, availability: 'available',
-      diagnostics: [], installations: [{ id: `controlled:${options.platform}`, product: 'cli', version: null,
-        availability: 'available', reasonCodes: [], entry: { kind: 'cli', executable: options.platform,
-          configRoot: resolvePlatformConfigRoot(options.platform, ctx) } }] },
+      diagnostics: [], installations: [{ ...testInstallation(options.platform, ctx, { app: options.app }), version: null }] },
   });
   const binding = resolution.bindings[0];
   if (!binding) throw new Error('Native test layout could not be resolved.');
@@ -51,6 +59,7 @@ const realAdapters = new Map(registry.getAgentPluginAdapters().map((adapter) => 
 /** Provide controlled client installations while using the production platform capabilities. */
 export function installNativeTestDiscovery(options: {
   platforms?: readonly PlatformName[];
+  appPlatforms?: readonly PlatformName[];
   executable?: string;
   onDiscover?: () => void;
 } = {}): { restore(): void } {
@@ -61,12 +70,12 @@ export function installNativeTestDiscovery(options: {
     return { ...adapter,
       async discover(ctx: ReadContext) {
         options.onDiscover?.();
-        const versions: Record<PlatformName, string> = { codex: '0.167.0', claude: '2.1.292', cursor: '2026.11.05-86047df',
+        const versions: Record<PlatformName, string> = { codex: '0.167.0', claude: '2.1.292',
           antigravity: '1.3.4', opencode: '2.2.6', pi: '1.5.0', copilot: '1.0.95', grok: '1.0.77' };
+        const nativePlatform = adapter.platform as PlatformName;
         return { platform, availability: 'available' as const, diagnostics: [], installations: [{
-          id: `controlled:${platform}`, product: 'cli' as const, version: versions[platform as PlatformName],
-          availability: 'available' as const, reasonCodes: [], entry: { kind: 'cli' as const,
-            executable: options.executable ?? platform, configRoot: resolvePlatformConfigRoot(platform, ctx) },
+          ...testInstallation(nativePlatform, ctx, { app: options.appPlatforms?.includes(nativePlatform), executable: options.executable }),
+          version: versions[nativePlatform],
         }] };
       },
     };

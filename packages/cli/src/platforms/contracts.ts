@@ -36,7 +36,7 @@ export interface RenderUnit {
   consumers: ProductInstallation[];
 }
 export type InstallRoute =
-  | 'codex-marketplace' | 'claude-marketplace' | 'cursor-workspace-hook'
+  | 'codex-marketplace' | 'claude-marketplace'
   | 'antigravity-cli' | 'antigravity-directory' | 'opencode-directory'
   | 'pi-package' | 'copilot-marketplace'
   | 'grok-cli' | 'grok-directory' | 'generic-skills';
@@ -225,8 +225,6 @@ export interface DeploymentObservation {
   scopeActivation?: Activation;
   ownership: 'aw' | 'foreign' | 'shared' | 'unknown' | 'absent';
   configuration?: DeploymentConfigurationObservation;
-  /** Required Cursor loader entry in the requested scope's hooks.json. */
-  workspaceOpen?: Presence;
   /** Grok inspect.projectTrusted for this binding's selected product and scope. */
   grokScopeAuthorization?: 'granted' | 'denied' | 'unknown';
   consumers: Array<{
@@ -306,7 +304,7 @@ export interface DeploymentReceipt {
   }>;
   after: DeploymentObservation;
   unmet: ComponentGap[];
-  reload: 'none' | 'new-session' | 'workspace-reload' | 'host-restart' | 'unknown';
+  reload: 'none' | 'new-session' | 'host-restart' | 'unknown';
   diagnostics: Diagnostic[];
 }
 

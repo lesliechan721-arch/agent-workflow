@@ -125,14 +125,14 @@ function* codexStatements(contents: string): Generator<CodexStatement | null> {
 }
 
 function readCodexPrefixRule(tokens: string[]): CodexPrefixRule | undefined {
-  let cursor = 0;
+  let position = 0;
   const unsupported = (): never => { throw new SyntaxError('Unsupported Codex rule syntax.'); };
-  const peek = () => tokens[cursor];
-  const expect = (token: string) => { if (peek() !== token) unsupported(); cursor++; };
+  const peek = () => tokens[position];
+  const expect = (token: string) => { if (peek() !== token) unsupported(); position++; };
 
   function readLiteral(depth = 0): CodexLiteral {
     const token = peek();
-    cursor++;
+    position++;
     if (token === '[' && depth < 2) {
       const values: CodexLiteral[] = [];
       while (peek() !== ']') {
@@ -162,9 +162,9 @@ function readCodexPrefixRule(tokens: string[]): CodexPrefixRule | undefined {
     let named = false;
     while (peek() !== ')') {
       let field = codexRuleFields[positionalIndex++];
-      if (tokens[cursor + 1] === '=') {
-        field = tokens[cursor];
-        cursor += 2;
+      if (tokens[position + 1] === '=') {
+        field = tokens[position];
+        position += 2;
         named = true;
       } else if (named) unsupported();
       if (!field || !codexRuleFields.includes(field) || fields.has(field)) unsupported();

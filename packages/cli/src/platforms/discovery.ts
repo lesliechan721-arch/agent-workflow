@@ -82,13 +82,12 @@ export interface TargetAvailabilityView extends DiscoveryResult {
   recovery: string[];
 }
 export const TARGET_DISPLAY_NAMES = {
-  codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor', antigravity: 'Antigravity',
+  codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity',
   opencode: 'OpenCode', pi: 'Pi', copilot: 'GitHub Copilot CLI',
   grok: 'Grok Build', generic: 'Generic',
 } as const satisfies Record<PlatformTarget, string>;
 const cliProfiles = {
   claude: { names: ['claude'], minimum: MINIMUM_AGENT_VERSIONS.claude, identity: /Claude Code/iu, packageName: '@anthropic-ai/claude-code' },
-  cursor: { names: ['cursor-agent', 'agent'], minimum: '2026.11.05-86047df', identity: /Cursor(?: Agent)?/iu },
   antigravity: { names: ['agy'], minimum: '1.3.4', identity: /(?:Antigravity|\bagy\b)/iu },
   opencode: { names: ['opencode'], minimum: '2.0.0', identity: /\bopencode\b/iu, packageName: 'opencode-ai' },
   pi: { names: ['pi'], minimum: '1.0.0',
@@ -100,8 +99,6 @@ const cliProfiles = {
 /** The same interface minimum applies to discovery and ordinary capability use. */
 export function platformVersionSupported(platform: PlatformTarget, version: string | null): boolean {
   if (platform === 'generic') return true;
-  if (platform === 'cursor') return version !== null && /^\d{4}\.\d{2}\.\d{2}-[a-z0-9]+$/u.test(version)
-    && version >= cliProfiles.cursor.minimum;
   // Grok is gated by its native management interface, not a numeric minimum.
   if (platform === 'grok') return version === null || tryParseStrictSemVer(version) !== null;
   if (!version || !tryParseStrictSemVer(version)) return false;
@@ -409,10 +406,9 @@ async function discoverCli(platform: keyof typeof cliProfiles, ctx: ReadContext)
             product.reasonCodes = ['clientIdentityUnconfirmed']; throw new Error('clientIdentityUnconfirmed');
           }
         }
-        return platform === 'cursor' ? versionOutput.match(/\b(\d{4}\.\d{2}\.\d{2}-[a-z0-9]+)\b/u)?.[1] ?? null
-          : extractStrictSemVerTokenFromVersionOutput(platform === 'opencode'
-            ? versionOutput.replace(/\bopencode\s+v(?=\d)/giu, 'opencode ')
-            : platform === 'copilot' ? versionOutput.replace(/^GitHub Copilot CLI ([^\s]+)\.\r?$/gmu, 'GitHub Copilot CLI $1') : versionOutput);
+        return extractStrictSemVerTokenFromVersionOutput(platform === 'opencode'
+          ? versionOutput.replace(/\bopencode\s+v(?=\d)/giu, 'opencode ')
+          : platform === 'copilot' ? versionOutput.replace(/^GitHub Copilot CLI ([^\s]+)\.\r?$/gmu, 'GitHub Copilot CLI $1') : versionOutput);
       };
       const version = ctx.placementProbeGroup
         ? await placementVersion(ctx, platform, product, invocation.command, invocation.args, readVersion) : await readVersion();
@@ -516,7 +512,7 @@ async function discoverCodex(ctx: ReadContext): Promise<DiscoveryResult> {
   return result('codex', products, diagnostics);
 }
 
-const APP_NAMES = { cursor: 'Cursor', antigravity: 'Antigravity', opencode: 'OpenCode' } as const;
+const APP_NAMES = { antigravity: 'Antigravity', opencode: 'OpenCode' } as const;
 type AppPlatform = keyof typeof APP_NAMES;
 async function containedFile(root: string, file: string): Promise<string | null> {
   if (!await present(file)) return null;
@@ -530,8 +526,7 @@ async function smallText(file: string): Promise<string> {
   if (!stat.isFile() || stat.size > 64 * 1024) throw new Error('appMetadataInvalid');
   return fs.readFile(file, 'utf8');
 }
-async function appRuntime(platform: AppPlatform, root: string, product: ProductInstallation, ctx: ReadContext): Promise<void> {
-  if (platform !== 'opencode') return;
+async function inspectOpenCodeAppRuntime(root: string, product: ProductInstallation, ctx: ReadContext): Promise<void> {
   // Official DesktopCli resolves this packaged resources binary and its version
   // file. It is read in place; AW never stages the executable or starts serve.
   const runtime = await containedFile(path.dirname(root), path.join(root, (ctx.platform ?? process.platform) === 'win32' ? 'opencode-cli.exe' : 'opencode-cli'));
@@ -563,13 +558,6 @@ function appProduct(platform: AppPlatform, root: string, ctx: ReadContext): Prod
   product.id = JSON.stringify([platform, 'app', root, entry.configRoot]);
   return product;
 }
-function cursorVersion(product: ProductInstallation, version: string): void {
-  const match = version.match(/^(\d+)\.(\d+)(?:\.\d+)?$/u);
-  if (!match) return;
-  product.version = version;
-  product.availability = Number(match[1]) > 3 || Number(match[1]) === 3 && Number(match[2]) >= 29 ? 'available' : 'unsupported';
-  product.reasonCodes = product.availability === 'available' ? [] : ['clientVersionUnsupported'];
-}
 async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ installations: ProductInstallation[]; diagnostics: Diagnostic[] }> {
   const installations: ProductInstallation[] = [];
   const diagnostics: Diagnostic[] = [];
@@ -590,8 +578,7 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
         installations.push(product);
         const read = async (key: string) => (await probe(ctx, '/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist], undefined, 'on-failure')).trim();
         const identity = await read('CFBundleIdentifier');
-        if (platform === 'cursor' && identity !== 'com.todesktop.230313mzl4w4u92'
-          || platform === 'opencode' && identity !== 'ai.opencode.desktop') { installations.pop(); continue; }
+        if (platform === 'opencode' && identity !== 'ai.opencode.desktop') { installations.pop(); continue; }
         if (platform === 'antigravity' && (!identity.startsWith('com.google.') || await read('CFBundleName') !== 'Antigravity')) { installations.pop(); continue; }
         if (platform === 'antigravity') {
           // The official App is distributed into Applications. Validate the
@@ -604,8 +591,9 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
           product.availability = 'available'; product.reasonCodes = [];
           try { product.version = extractStrictSemVerTokenFromVersionOutput(await read('CFBundleShortVersionString')); }
           catch (error) { rethrowFatalError(error); ctx.signal?.throwIfAborted(); }
-        } else if (platform === 'cursor') cursorVersion(product, await read('CFBundleShortVersionString'));
-        else await appRuntime(platform, path.join(canonicalBundle, 'Contents', 'Resources'), product, ctx);
+        } else {
+          await inspectOpenCodeAppRuntime(path.join(canonicalBundle, 'Contents', 'Resources'), product, ctx);
+        }
       } catch (error) { if (product) { product.availability = 'unknown'; product.reasonCodes = ['appIdentityOrRuntimeUnconfirmed']; } recordFailure(error); }
     }
   } else if (os === 'win32' && platform !== 'antigravity') {
@@ -615,7 +603,7 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
       readEnvironmentValue(env, 'ProgramFiles', os),
     ].filter((entry): entry is string => Boolean(entry));
     for (const directory of directories) {
-      const root = path.join(directory, platform === 'cursor' ? 'cursor' : 'OpenCode');
+      const root = path.join(directory, APP_NAMES[platform]);
       let product: ProductInstallation | undefined;
       try {
         const executable = await containedFile(root, path.join(root, `${APP_NAMES[platform]}.exe`));
@@ -623,13 +611,12 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
         product = appProduct(platform, await fs.realpath(root), ctx);
         installations.push(product);
         const metadata = JSON.parse(await probe({ ...ctx, env: { ...env, AW_DISCOVERY_EXECUTABLE: executable } }, 'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-Command', '(Get-Item -LiteralPath $env:AW_DISCOVERY_EXECUTABLE).VersionInfo | Select-Object ProductName,ProductVersion,OriginalFilename | ConvertTo-Json -Compress'])) as Record<string, unknown>;
+          ['-NoProfile', '-NonInteractive', '-Command', '(Get-Item -LiteralPath $env:AW_DISCOVERY_EXECUTABLE).VersionInfo | Select-Object ProductName,OriginalFilename | ConvertTo-Json -Compress'])) as Record<string, unknown>;
         if (metadata.ProductName !== APP_NAMES[platform] || typeof metadata.OriginalFilename !== 'string'
           || metadata.OriginalFilename.toLowerCase() !== `${APP_NAMES[platform]}.exe`.toLowerCase()) {
           product.reasonCodes = ['appIdentityUnconfirmed']; continue;
         }
-        if (platform === 'cursor' && typeof metadata.ProductVersion === 'string') cursorVersion(product, metadata.ProductVersion);
-        else if (platform === 'opencode') await appRuntime(platform, path.join(root, 'resources'), product, ctx);
+        await inspectOpenCodeAppRuntime(path.join(root, 'resources'), product, ctx);
       } catch (error) { if (product) { product.availability = 'unknown'; product.reasonCodes = ['appIdentityOrRuntimeUnconfirmed']; } recordFailure(error); }
     }
     if (!directories.length) diagnostics.push(diagnostic(platform, 'appDiscoveryUnverified', 'The official Windows installation roots could not be resolved.'));
@@ -638,13 +625,12 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
     const dataHome = readEnvironmentValue(env, 'XDG_DATA_HOME', os) ?? path.join(resolveUserHome(env, os), '.local', 'share');
     const directories = ctx.linuxDesktopDirectories ?? [path.join(dataHome, 'applications'), '/usr/local/share/applications', '/usr/share/applications'];
     for (const directory of directories) {
-      const desktop = path.join(directory, platform === 'opencode' ? 'ai.opencode.desktop.desktop' : 'cursor.desktop');
+      const desktop = path.join(directory, 'ai.opencode.desktop.desktop');
       let product: ProductInstallation | undefined;
       try {
         if (!await present(desktop)) continue;
         const metadata = await smallText(desktop);
-        if (platform === 'opencode' ? !/^StartupWMClass=ai\.opencode\.desktop$/mu.test(metadata) || !/^Name=OpenCode$/mu.test(metadata)
-          : !/^StartupWMClass=Cursor$/mu.test(metadata) || !/^Name=Cursor$/mu.test(metadata)) continue;
+        if (!/^StartupWMClass=ai\.opencode\.desktop$/mu.test(metadata) || !/^Name=OpenCode$/mu.test(metadata)) continue;
         const command = metadata.match(/^Exec=(?:"([^"\n]+)"|([^\s]+))/mu);
         const executable = command?.[1] ?? command?.[2];
         product = appProduct(platform, await fs.realpath(desktop), ctx);
@@ -653,16 +639,7 @@ async function discoverApps(platform: AppPlatform, ctx: ReadContext): Promise<{ 
           product.reasonCodes = ['clientLocalRuntimeUnconfirmed']; continue;
         }
         const root = path.dirname(await fs.realpath(executable));
-        if (platform === 'opencode') await appRuntime(platform, path.join(root, 'resources'), product, ctx);
-        else {
-          const manifest = await containedFile(root, path.join(root, 'resources', 'app', 'product.json'));
-          const packageFile = await containedFile(root, path.join(root, 'resources', 'app', 'package.json'));
-          if (!manifest || !packageFile) { product.reasonCodes = ['appIdentityUnconfirmed']; continue; }
-          const identity = JSON.parse(await smallText(manifest)) as Record<string, unknown>;
-          if (identity.applicationName !== 'cursor' || identity.nameShort !== 'Cursor') { product.reasonCodes = ['appIdentityUnconfirmed']; continue; }
-          const pkg = JSON.parse(await smallText(packageFile)) as Record<string, unknown>;
-          if (typeof pkg.version === 'string') cursorVersion(product, pkg.version);
-        }
+        await inspectOpenCodeAppRuntime(path.join(root, 'resources'), product, ctx);
       } catch (error) { if (product) { product.availability = 'unknown'; product.reasonCodes = ['appIdentityOrRuntimeUnconfirmed']; } recordFailure(error); }
     }
   } else diagnostics.push(diagnostic(platform, 'appDiscoveryUnverified', 'This OS has no verified bounded discovery entry for the official App. Check the App settings or use a supported CLI.'));
@@ -708,7 +685,7 @@ async function discoverPlatformUncached(platform: PlatformTarget, ctx: ReadConte
       return result(platform, [installation(platform, 'generic', entry, 'notApplicable', null, ['clientNotApplicable'])], []);
     }
     if (platform === 'codex') return await discoverCodex(ctx);
-    if (platform === 'cursor' || platform === 'antigravity' || platform === 'opencode') {
+    if (platform === 'antigravity' || platform === 'opencode') {
       const [cli, app] = await settleDiscovery<Pick<DiscoveryResult, 'installations' | 'diagnostics'>>([
         discoverCli(platform, ctx), discoverApps(platform, ctx),
       ]);

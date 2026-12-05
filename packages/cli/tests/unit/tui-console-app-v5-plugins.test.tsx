@@ -62,25 +62,25 @@ function portableDetailFixture(scopes: Array<'user' | 'project'>) {
   loaded.scopedRecovery = {};
   for (const scope of ['user', 'project'] as const) {
     loaded.scopedRecovery[scope] = { scope, intent: { state: scopes.includes(scope) ? 'valid' : 'absent' },
-      selection: { agents: ['cursor'], preferences: 'valid' }, inventory: scopes.includes(scope) ? [{
+      selection: { agents: ['generic'], preferences: 'valid' }, inventory: scopes.includes(scope) ? [{
         pluginId, source: 'official', sourceState: 'ready', blockers: [], targetResults: [{
-          pluginId, agent: 'cursor', scope, delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'cursor' },
+          pluginId, agent: 'generic', scope, delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' },
           execution: 'no-op', observation: 'verified', content: 'satisfied',
           blockers: [], requiredBy: [], relation: 'root',
         }],
       }] : [], errors: [], allSatisfied: true, coverage: { native: true, portable: true } };
   }
-  const settings = agentSettings(['cursor']);
-  settings.plugins = [{ pluginId, scopes, supportedTargets: ['cursor'] }];
+  const settings = agentSettings(['generic']);
+  settings.plugins = [{ pluginId, scopes, supportedTargets: ['generic'] }];
   return { pluginId, loaded, settings };
 }
 
 function portableDetailPlan(request: ScopedTaskRequest) {
   const receipt = scopedReceipt(request);
   if (request.kind === 'recovery') {
-    receipt.selection.agents = ['cursor'];
-    receipt.requestedTargets = request.selectors.map((pluginId) => ({ pluginId, agent: 'cursor', scope: request.scope,
-      delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'cursor' } }));
+    receipt.selection.agents = ['generic'];
+    receipt.requestedTargets = request.selectors.map((pluginId) => ({ pluginId, agent: 'generic', scope: request.scope,
+      delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' } }));
   }
   return scopedPlan(request, receipt);
 }
@@ -739,13 +739,13 @@ describe('ConsoleAppV4', () => {
       executeScopedTask, executeIntent, captureEvidence });
     await value.load();
     expect(value.getPluginDetailSubject(fixture.pluginId)?.placements).toMatchObject([
-      { agent: 'cursor', scope: selectedScope, delivery: 'agent-skills', actual: true },
+      { agent: 'generic', scope: selectedScope, delivery: 'agent-skills', actual: true },
     ]);
     const nativeTargets = vi.spyOn(value, 'listPluginWriteBatchTargets');
     value.push({ name: 'pluginDetail', pluginId: fixture.pluginId });
     const instance = render(<ConsoleAppV4 controller={value} size={{ columns: 80, rows: 24 }} />);
     await nextTurn(3);
-    expect(instance.lastFrame()).toMatch(/Cursor\s+✓ 可用/u);
+    expect(instance.lastFrame()).toMatch(/Generic\s+✓ 可用/u);
     await focusAction(instance, '同步并修复…');
     await input(instance, '\r');
     await vi.waitFor(() => expect(instance.lastFrame()).toContain('操作汇总'));

@@ -1073,7 +1073,7 @@ function portableReceipt(options: {
   unknown?: NonNullable<PortableInstallReceipt['verification']['unknown']>;
 } = {}): PortableInstallReceipt {
   const statusValue = options.status ?? 'partial';
-  const unknown = options.unknown ?? [{ skill: 'review', agent: 'cursor' }];
+  const unknown = options.unknown ?? [{ skill: 'review', agent: 'generic' }];
   return {
     receiptSchemaVersion: 5,
     command: 'skill:install',
@@ -1088,7 +1088,7 @@ function portableReceipt(options: {
     }],
     requestedSkills: ['review'],
     agentMode: options.agentMode ?? 'explicit',
-    requestedAgents: options.agentMode === 'automatic' ? [] : ['cursor'],
+    requestedAgents: options.agentMode === 'automatic' ? [] : ['generic'],
     skillsCliVersion: '1.0.0',
     collisions: [],
     dependencies: [],
@@ -1145,7 +1145,7 @@ describe('Portable result recheck lifecycle', () => {
     await controller.load();
     const review = await controller.buildOperationReview({
       kind: 'portableInstall', pluginId: 'official/demo', scope: 'user',
-      selectedSkills: ['review'], requestedAgents: ['cursor'],
+      selectedSkills: ['review'], requestedAgents: ['generic'],
     });
     await controller.executeOperation(review.reviewToken);
     return controller;
@@ -1172,7 +1172,7 @@ describe('Portable result recheck lifecycle', () => {
     const review = await controller.buildOperationReview({
       kind: 'portableInstall', pluginId: 'official/demo', scope,
       selectedSkills: ['review'],
-      ...(agentMode === 'explicit' ? { requestedAgents: ['cursor'] } : {}),
+      ...(agentMode === 'explicit' ? { requestedAgents: ['generic'] } : {}),
     });
 
     const result = await controller.executeOperation(review.reviewToken);
@@ -1200,7 +1200,7 @@ describe('Portable result recheck lifecycle', () => {
     expect(recheck).toHaveBeenCalledTimes(1);
     pending.resolve(portableReceipt({
       status: 'succeeded',
-      records: [{ name: 'review', agents: ['cursor'] }],
+      records: [{ name: 'review', agents: ['generic'] }],
       unknown: [],
     }));
     await Promise.all([first, second]);
@@ -1214,7 +1214,7 @@ describe('Portable result recheck lifecycle', () => {
         finalVerification: 'completed',
       },
       summary: {
-        portable: { verified: [{ name: 'review', agents: ['cursor'] }], unknown: [] },
+        portable: { verified: [{ name: 'review', agents: ['generic'] }], unknown: [] },
         diagnosticIds: before.summary?.diagnosticIds,
       },
     });
@@ -1252,7 +1252,7 @@ describe('Portable result recheck lifecycle', () => {
 
     leave(controller);
     pending.resolve(portableReceipt({
-      status: 'succeeded', records: [{ name: 'review', agents: ['cursor'] }], unknown: [],
+      status: 'succeeded', records: [{ name: 'review', agents: ['generic'] }], unknown: [],
     }));
     await expect(checking).resolves.toMatchObject({ status: 'partial' });
 

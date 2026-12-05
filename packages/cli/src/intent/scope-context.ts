@@ -24,7 +24,6 @@ export interface ScopeContext {
     home: string;
     codex: string;
     claude: string;
-    cursor: string;
     xdgState: string;
   };
   env: NodeJS.ProcessEnv;
@@ -61,7 +60,7 @@ export async function assertNeutralAncestorChain(candidate: string, grokUserHome
       throw new Error(`userNeutralCwdUnsafe: non-directory ancestor ${current}`);
     }
     // These markers can change backend configuration through upward discovery.
-    const globalDirs = ['.codex', '.claude', '.cursor', ...(grokUserHome ? ['.grok', '.agents'] : [])];
+    const globalDirs = ['.codex', '.claude', ...(grokUserHome ? ['.grok', '.agents'] : [])];
     const globalFiles = ['AGENTS.md', 'CLAUDE.md', ...(grokUserHome ? ['GROK.md'] : [])];
     const markers = ['.git', '.agent-workflows', '.aw-workspace.json', 'pnpm-workspace.yaml', ...globalDirs, ...globalFiles,
       ...(grokUserHome && current === canonical ? ['.mcp.json'] : [])];
@@ -158,13 +157,10 @@ export async function createScopeContext(options: ScopeContextOptions): Promise<
   ] as const;
   const [callerCwd, awHome, home, codex, claude] = await Promise.all(
     paths.map(([value, label]) => canonicalPath(value, label)));
-  const [cursor, xdgState] = await Promise.all([
-    canonicalPath(path.join(home, '.cursor'), 'Cursor home'),
-    canonicalPath(readEnvironmentValue(env, 'XDG_STATE_HOME')
-      || path.join(home, '.local', 'state'), 'XDG_STATE_HOME'),
-  ]);
-  const targetHomes = Object.freeze({ home, codex, claude, cursor, xdgState });
-  const distinctTargets = [awHome, codex, claude, cursor, xdgState];
+  const xdgState = await canonicalPath(readEnvironmentValue(env, 'XDG_STATE_HOME')
+    || path.join(home, '.local', 'state'), 'XDG_STATE_HOME');
+  const targetHomes = Object.freeze({ home, codex, claude, xdgState });
+  const distinctTargets = [awHome, codex, claude, xdgState];
   if (new Set(distinctTargets).size !== distinctTargets.length || awHome === home) {
     throw new Error('scopeEnvironmentConflict: configured state or target homes alias.');
   }

@@ -5,7 +5,7 @@ import { safePublicMessage } from './public-result.js';
 
 export type PublicDeploymentObservationFacts = Pick<DeploymentObservation, 'physicalKey' | 'package' | 'nativePackage'
   | 'registration' | 'scopeRegistration' | 'scopeActivation' | 'ownership' | 'consumers' | 'components' | 'nativeIdentity'
-  | 'configuration' | 'workspaceOpen' | 'grokScopeAuthorization' | 'copilotRegistration' | 'antigravityLegacyProjectPackage'> & {
+  | 'configuration' | 'grokScopeAuthorization' | 'copilotRegistration' | 'antigravityLegacyProjectPackage'> & {
   claudeRegistrations?: NonNullable<DeploymentObservation['retirement']>['claudeRegistrations'];
   prerequisites?: { nativeSources: {
     observation: 'complete' | 'unknown'; configurationEvidence: string;
@@ -34,7 +34,6 @@ export function projectDeploymentObservation(value: { bindingId: string; product
       ...(value.after.copilotRegistration ? { copilotRegistration: { ...value.after.copilotRegistration } } : {}),
       ...(value.after.antigravityLegacyProjectPackage ? { antigravityLegacyProjectPackage: { ...value.after.antigravityLegacyProjectPackage } } : {}),
       ...(value.after.retirement?.claudeRegistrations ? { claudeRegistrations: { ...value.after.retirement.claudeRegistrations } } : {}),
-      ...(value.after.workspaceOpen ? { workspaceOpen: value.after.workspaceOpen } : {}),
       ...(value.after.scopeRegistration ? { scopeRegistration: value.after.scopeRegistration } : {}),
       ...(value.after.scopeActivation ? { scopeActivation: value.after.scopeActivation } : {}),
       ownership: value.after.ownership, consumers: value.after.consumers.map((consumer) => ({ productId: consumer.productId,

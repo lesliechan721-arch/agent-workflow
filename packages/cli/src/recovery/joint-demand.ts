@@ -145,12 +145,13 @@ export function indexJointDependencies(demand: JointDemandPlan) {
 
 export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' | 'preferences'> & {
   scope?: Scope; context?: Scope; preferences?: DeploymentPreferences; expectedProjectRoot?: string;
+  resetInvalidPreferences?: boolean;
 }): Promise<JointDemandSnapshot> {
   const context = await resolveWorkContext(options);
   if (options.expectedProjectRoot && context.projectRoot !== options.expectedProjectRoot) {
     throw new Error('projectRootUnavailable: the reviewed project root is no longer available.');
   }
-  const { preferences: draftPreferences, ...readOptions } = options;
+  const { preferences: draftPreferences, resetInvalidPreferences, ...readOptions } = options;
   const [userIntent, projectIntent] = await Promise.all([
     options.intent ?? observeIntent({ ...options, scope: 'user' }),
     context.projectRoot ? options.intent ?? observeIntent({ ...options, scope: 'project', cwd: context.projectRoot }) : undefined,
@@ -171,8 +172,17 @@ export async function readJointDemand(options: Omit<ReadDemandOptions, 'scope' |
   const user = await readDemand({ ...readOptions, ...shared, intent: userIntent, scope: 'user' });
   const project = context.projectRoot ? await readDemand({ ...readOptions, ...shared, intent: projectIntent,
     scope: 'project', cwd: context.projectRoot, preferences: user.preferences }) : undefined;
-  const preferences = draftPreferences ?? (user.preferences.state === 'valid' ? user.preferences.value
-    : user.preferences.state === 'absent' ? createEmptyPreferences() : null);
+  const observed = user.preferences;
+  const resetCandidate = resetInvalidPreferences && observed.state === 'invalid' && 'rawDigest' in observed
+    && draftPreferences?.targets.length === 0 && draftPreferences.exclusions.length === 0 ? draftPreferences : undefined;
+  if (resetCandidate) {
+    // Keep the actual observations for Review and the locked evidence comparison.
+    user.errors = user.errors.filter(({ code }) => code !== 'deploymentPreferencesInvalid');
+    if (project) project.errors = project.errors.filter(({ code }) => code !== 'deploymentPreferencesInvalid');
+  }
+  const preferences = resetInvalidPreferences ? resetCandidate ?? null
+    : draftPreferences ?? (observed.state === 'valid' ? observed.value
+      : observed.state === 'absent' ? createEmptyPreferences() : null);
   return { context, user, project, preferences };
 }
 

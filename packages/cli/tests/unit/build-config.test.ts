@@ -166,8 +166,8 @@ describe('buildConfig validation', () => {
 
   it('accepts a concrete target without a precomputed Native inventory', () => {
     expect(validatePluginManifest('/tmp/plugin', {
-      ...baseManifest, platforms: ['cursor'], skills: './skills',
-    }).platforms).toEqual(['cursor']);
+      ...baseManifest, platforms: ['opencode'], skills: './skills',
+    }).platforms).toEqual(['opencode']);
   });
 
   it('accepts canonical platform selectors in the current explicit manifest version', () => {

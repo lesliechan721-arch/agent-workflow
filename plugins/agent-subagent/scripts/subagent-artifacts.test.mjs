@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(path.join(root, '.agents-plugin/plugin.json'), 'utf8'));
 const defaults = Object.fromEntries(Object.entries(manifest.config.fields)
   .filter(([, field]) => Object.hasOwn(field, 'default')).map(([key, field]) => [key, field.default]));
-const nativePlatforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok'];
+const nativePlatforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'];
 const externalCommands = [
   { key: 'codex-local', adapter: 'codex', description: '复杂重构与排查' },
   { key: 'agy-local', adapter: 'antigravity', routingScope: 'explicit-only', modelsPolicy: 'override', models: [{ id: 'fixture-model' }] },
@@ -339,7 +339,7 @@ test('keeps bare native rows beside specific rows and downgrades strict pool to 
     ['codex', { ...externalConfig, routingMode: 'native-only' }, mixed, 'prefer'],
     ['generic', externalConfig, mixed, 'prefer'],
     ['generic', externalConfig, nativeRows, 'strict'],
-    ['cursor', { ...externalConfig, routingMode: 'native-only' }, nativeRows, 'strict'],
+    ['grok', { ...externalConfig, routingMode: 'native-only' }, nativeRows, 'strict'],
   ]) {
     const { components: [skill] } = await renderArtifactPlan(context(platform, {
       ...config, defaultPool: { scope: 'strict', candidates },

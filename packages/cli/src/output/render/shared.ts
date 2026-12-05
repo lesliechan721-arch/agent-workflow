@@ -108,7 +108,6 @@ function observationDetails(deployment: PublicDeploymentObservation | PublicDepl
   if (after.nativePackage) lines.push(`Native package: ${after.nativePackage}`);
   if (after.scopeRegistration) lines.push(`Native registration in requested scope: ${after.scopeRegistration}`);
   if (after.scopeActivation) lines.push(`Native activation in requested scope: ${after.scopeActivation}`);
-  if (after.workspaceOpen) lines.push(`Workspace open: ${after.workspaceOpen}`);
   if (after.grokScopeAuthorization) lines.push(`Grok scope authorization: ${after.grokScopeAuthorization}`);
   if (after.copilotRegistration) lines.push(`Copilot registration · marketplace ${after.copilotRegistration.marketplace} · source ${after.copilotRegistration.source}`);
   if (after.antigravityLegacyProjectPackage) lines.push(`Antigravity legacy Project package: ${after.antigravityLegacyProjectPackage.state}`);

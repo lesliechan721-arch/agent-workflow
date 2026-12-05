@@ -372,7 +372,7 @@ describe('five namespaced write commands', () => {
   it('sets and unsets whole platform arrays, rejects v5 bytes, and recreates v6 after reset', async () => {
     const isolation = getCurrentSourceTestIsolation();
     await writePreferences({ scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env },
-      { ...createEmptyPreferences(), targets: ['cursor'] });
+      { ...createEmptyPreferences(), targets: ['opencode'] });
     const sourceRoot = path.join(isolation.layout.fixtureCwd, 'array-config-source');
     await createCatalogSnapshotFixture(sourceRoot, 'demo', [], 'demo\n', (manifest) => {
       manifest.config = {
@@ -425,20 +425,20 @@ describe('five namespaced write commands', () => {
       schemaVersion: 6,
       common: { labels: ['user', ''], counts: [0, 2], flags: [false, true] },
     });
-    expect(await run(['plugin', 'config', 'set', 'team/demo', 'labels', '--context', 'project', '--platform', 'cursor',
+    expect(await run(['plugin', 'config', 'set', 'team/demo', 'labels', '--context', 'project', '--platform', 'opencode',
       '--value-json', '[]'])).toMatchObject({
         exitCode: 0, payload: { schemaVersion: 2, status: 'success', data: { configWrite: 'succeeded' }, },
       });
     expect(await fs.readJson(userPath)).toMatchObject({ schemaVersion: 6,
-      common: { labels: ['user', ''], counts: [0, 2], flags: [false, true] }, platforms: { cursor: { labels: [] } } });
-    expect(await run(['plugin', 'config', 'get', 'team/demo', 'labels', '--platform', 'cursor'])).toMatchObject({
+      common: { labels: ['user', ''], counts: [0, 2], flags: [false, true] }, platforms: { opencode: { labels: [] } } });
+    expect(await run(['plugin', 'config', 'get', 'team/demo', 'labels', '--platform', 'opencode'])).toMatchObject({
       exitCode: 0,
       payload: { schemaVersion: 2, status: 'success', data: { fields: [expect.objectContaining({ effectiveValue: [], sourceLayer: 'platform' })] }, },
     });
-    expect(await run(['plugin', 'config', 'unset', 'team/demo', 'labels', '--context', 'project', '--platform', 'cursor'])).toMatchObject({
+    expect(await run(['plugin', 'config', 'unset', 'team/demo', 'labels', '--context', 'project', '--platform', 'opencode'])).toMatchObject({
       exitCode: 0, payload: { schemaVersion: 2, status: 'success', data: { configWrite: 'succeeded' }, },
     });
-    expect(await run(['plugin', 'config', 'get', 'team/demo', 'labels', '--platform', 'cursor'])).toMatchObject({
+    expect(await run(['plugin', 'config', 'get', 'team/demo', 'labels', '--platform', 'opencode'])).toMatchObject({
       exitCode: 0,
       payload: { schemaVersion: 2, status: 'success', data: { fields: [expect.objectContaining({ effectiveValue: ['user', ''], sourceLayer: 'common' })] }, },
     });

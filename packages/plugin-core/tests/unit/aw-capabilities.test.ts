@@ -325,7 +325,7 @@ describe('AW capability contracts', () => {
     await fs.outputFile(path.join(pluginRoot, 'skills', 'one', 'SKILL.md'), [
       '```bash',
       'aw dev plugin create demo',
-      'aw dev skill export demo --platform cursor --scope project --out out',
+      'aw dev skill export demo --platform pi --scope project --out out',
       'aw dev eval check',
       'aw dev source status',
       'aw plugin install official/demo --scope user',

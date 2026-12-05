@@ -14,7 +14,6 @@ const AGENT_NAMING_MODES: Readonly<Record<PlatformId, PlatformAgentNamingMode>> 
   codex: 'aw-prefix',
   claude: 'host-plugin',
   antigravity: 'aw-prefix',
-  cursor: 'aw-prefix',
   opencode: 'unsupported',
   pi: 'aw-prefix',
   copilot: 'aw-prefix',

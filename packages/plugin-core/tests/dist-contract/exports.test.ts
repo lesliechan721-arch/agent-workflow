@@ -142,16 +142,16 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     const manifest = validatePluginManifest('/plugin', {
       schemaVersion: 4, name: 'platform-config', version: '1.0.0', description: 'Platform contract',
       marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
-      platforms: ['cursor', 'pi'],
+      platforms: ['antigravity', 'pi'],
       config: { schemaVersion: 5, fields: { agent: { type: 'string', default: 'common' } }, platforms: {
-        cursor: { fields: { agent: { type: 'string', default: 'Cursor' } } },
+        antigravity: { fields: { agent: { type: 'string', default: 'Antigravity' } } },
       } },
     })
-    expect(PLATFORM_TARGETS).toEqual(['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'])
-    expect([...resolveSupportedPlatforms(manifest)]).toEqual(['cursor', 'pi'])
-    expect(compilePluginConfigDefinition(manifest.config, 'cursor').fields.agent?.default).toBe('Cursor')
+    expect(PLATFORM_TARGETS).toEqual(['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'])
+    expect([...resolveSupportedPlatforms(manifest)]).toEqual(['antigravity', 'pi'])
+    expect(compilePluginConfigDefinition(manifest.config, 'antigravity').fields.agent?.default).toBe('Antigravity')
     expect(compilePluginConfigDefinition(manifest.config, 'pi').fields.agent?.default).toBe('common')
-    expect(selectPluginConfigProfile(manifest.config!, 'cursor').fields.agent?.default).toBe('Cursor')
+    expect(selectPluginConfigProfile(manifest.config!, 'antigravity').fields.agent?.default).toBe('Antigravity')
     expect(selectManifestConfigProfile(manifest.config!, 'pi').fields.agent?.default).toBe('common')
     expect(() => selectManifestConfigProfile(manifest.config!, 'agent-skills' as never)).toThrow('config.platform')
     expect(getAwCapabilityRegistry()).toContain('aw.plugin-config.v5')
@@ -280,6 +280,9 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
     }
     expect(validateCapabilities(platformCapabilities)).toBe(true)
     expect(validateContext(rendererContext)).toBe(true)
+    const removedPlatformCapabilities = { ...platformCapabilities, platform: 'cursor' }
+    expect(validateCapabilities(removedPlatformCapabilities)).toBe(false)
+    expect(validateContext({ ...rendererContext, platform: 'cursor', platformCapabilities: removedPlatformCapabilities })).toBe(false)
     for (const reason of CAPABILITY_REASON_CODES) {
       expect(validateCapabilities({ ...platformCapabilities, features: { 'agent.model': { status: 'unsupported', reasonCodes: [reason] } } })).toBe(true)
     }

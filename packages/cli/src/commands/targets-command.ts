@@ -6,6 +6,7 @@ import {
   createEmptyPreferences,
   normalizeAgents,
   observePreferences,
+  resetTargets,
   setExclusions,
   setTargets,
   type DeploymentPreferences,
@@ -15,6 +16,7 @@ import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { resolveWorkContext } from '../intent/work-context.js';
 import { executeRecovery, prepareRecovery, runRecovery } from '../lifecycle/operation.js';
 import { deriveConfirmation } from '../lifecycle/confirmation.js';
+import { observationEvidence } from '../lifecycle/operation-evidence.js';
 import type { Confirmation } from '../output/public-result.js';
 import { validateExclusions } from '../recovery/joint-demand.js';
 import { intentReceipt } from './intent-command.js';
@@ -36,7 +38,7 @@ interface TargetsCommandOptions {
 interface TargetsCommandReceipt extends RecoveryReceipt {
   policy?: DeploymentPreferences;
   apply?: RecoveryReceipt;
-  confirmation?: Confirmation;
+  confirmation?: Confirmation | null;
   confirmationRetryAllowed?: boolean;
   availability?: TargetAvailabilityView[];
   forceRetry?: string[];
@@ -80,22 +82,28 @@ async function applyCandidatePolicy(
   options: TargetsCommandOptions,
   command: string,
   update: (current: DeploymentPreferences) => DeploymentPreferences,
-  validate?: (candidate: DeploymentPreferences) => Promise<void>,
+  checks?: {
+    allowInvalidReset?: boolean;
+    validate?: (candidate: DeploymentPreferences) => Promise<void>;
+  },
 ): Promise<TargetsCommandReceipt> {
   const observed = await observePreferences({ ...options, scope: 'user' });
-  if (observed.state !== 'valid' && observed.state !== 'absent') throw new Error('deploymentPreferencesInvalid');
+  const resetInvalidPreferences = checks?.allowInvalidReset === true && observed.state === 'invalid' && 'rawDigest' in observed;
+  if (observed.state !== 'valid' && observed.state !== 'absent' && !resetInvalidPreferences) {
+    const rejected = await receipt(options, command, false, [failure(new Error('deploymentPreferencesInvalid'))]);
+    return { ...rejected, confirmation: null };
+  }
   const candidate = update(observed.state === 'valid' ? observed.value : createEmptyPreferences());
-  await validate?.(candidate);
+  await checks?.validate?.(candidate);
   const recoveryOptions = {
     cwd: options.cwd, env: options.env, context: options.context,
     cliVersion: options.cliVersion!, all: true, yes: options.yes,
-    retireUnselectedTargets: true, preferences: candidate,
+    retireUnselectedTargets: true, preferences: candidate, resetInvalidPreferences,
   };
   const plan = await prepareRecovery('sync', [], recoveryOptions, options.runtime);
   let executing = false;
   try {
-    const originalEvidence = 'rawDigest' in observed ? `${observed.state}:${observed.rawDigest}` : observed.state;
-    if (plan.preferencesEvidence !== originalEvidence) {
+    if (plan.preferencesEvidence !== observationEvidence(observed)) {
       const issue = { code: 'operationReviewStale', message: 'Deployment preferences changed while preparing this operation. Check the current policy and retry.' };
       return { ...plan.receipt, command, ok: false, blockers: [...plan.receipt.blockers, issue],
         errors: [...plan.receipt.errors, issue] };
@@ -160,7 +168,7 @@ export async function targetsSet(options: TargetsCommandOptions & {
         .map((item) => ({ code: 'selectedTargetUnavailable', message: `${item.displayName}: ${item.availability}. The saved selection does not bypass installation requirements.` }));
       return { ...selected, availability, warnings, ...(blocked ? { forceRetry } : {}) };
     };
-    if (options.apply && options.runtime?.directCli) {
+    if (options.apply && (targets.length === 0 || options.runtime?.directCli)) {
       let blocked: typeof discovery = [];
       try {
         const applied = await applyCandidatePolicy(options, 'targets:set', (current) => {
@@ -168,25 +176,32 @@ export async function targetsSet(options: TargetsCommandOptions & {
             && !current.targets.includes(item.platform) && requiresTargetConfirmation(item.availability));
           if (blocked.length && !options.force) throw new Error('targetUnavailable');
           return { ...current, targets };
-        });
+        }, { allowInvalidReset: targets.length === 0 });
         return decorate(applied);
       } catch (error) {
         if (blocked.length && !options.force) return decorate(await receipt(options, 'targets:set', false, availabilityIssues(blocked)), true);
         throw error;
       }
     }
-    const saved = await withAwHomeMutationLock({ env: options.env, onContention: (status) => {
-      if (options.runtime?.directCli && options.runtime.reporter) reportCliPhase(options.runtime.reporter, 'wait-lock', status);
-    }, action: async (token) => {
-      const location = { ...options, token, scope: 'user' as const };
-      const current = await observePreferences(location);
-      if (current.state !== 'valid' && current.state !== 'absent') throw new Error('deploymentPreferencesInvalid');
-      const previous = current.state === 'valid' ? current.value.targets : [];
-      const unavailable = discovery.filter((item) => targets.includes(item.platform)
-        && !previous.includes(item.platform) && requiresTargetConfirmation(item.availability));
-      if (unavailable.length && !options.force) return { blocked: unavailable, changed: false };
-      return { blocked: [], ...await setTargets(location, targets) };
-    } });
+    const saved = await withAwHomeMutationLock({
+      env: options.env,
+      onContention: (status) => {
+        if (options.runtime?.directCli && options.runtime.reporter) reportCliPhase(options.runtime.reporter, 'wait-lock', status);
+      },
+      action: async (token) => {
+        const location = { ...options, token, scope: 'user' as const };
+        const current = await observePreferences(location);
+        if (targets.length === 0 && current.state === 'invalid' && 'rawDigest' in current) {
+          return { blocked: [], ...await resetTargets(location) };
+        }
+        if (current.state !== 'valid' && current.state !== 'absent') throw new Error('deploymentPreferencesInvalid');
+        const previous = current.state === 'valid' ? current.value.targets : [];
+        const unavailable = discovery.filter((item) => targets.includes(item.platform)
+          && !previous.includes(item.platform) && requiresTargetConfirmation(item.availability));
+        if (unavailable.length && !options.force) return { blocked: unavailable, changed: false };
+        return { blocked: [], ...await setTargets(location, targets) };
+      },
+    });
     const selected = await receipt(options, 'targets:set', saved.changed, availabilityIssues(saved.blocked));
     return decorate(await applySavedPolicy(options, selected), saved.blocked.length > 0);
   } catch (error) {
@@ -208,7 +223,7 @@ export async function targetsChangeExclusion(options: TargetsCommandOptions & {
         const exclusions = current.exclusions.filter((entry) => entry.plugin !== options.selector || entry.target !== target);
         if (options.excluded) exclusions.push({ plugin: options.selector, target });
         return { ...current, exclusions };
-      }, (candidate) => validateExclusions(options, candidate));
+      }, { validate: (candidate) => validateExclusions(options, candidate) });
     }
     const saved = await withAwHomeMutationLock({ env: options.env, onContention: (status) => {
       if (options.runtime?.directCli && options.runtime.reporter) reportCliPhase(options.runtime.reporter, 'wait-lock', status);

@@ -216,7 +216,7 @@ describe('AW Catalog Workspace v1', () => {
     expect(await fs.pathExists(path.join(root, '.aw', 'catalog'))).toBe(false)
   })
 
-  it.each(['antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic'])(
+  it.each(['antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'])(
     'validates %s Catalog static inputs with shared source syntax and keeps final Portable format strict', async (platform) => {
       const root = await createWorkspace()
       await initializeCatalogWorkspace({ workspaceRoot: root })
@@ -249,7 +249,7 @@ describe('AW Catalog Workspace v1', () => {
     const root = await createWorkspace()
     await initializeCatalogWorkspace({ workspaceRoot: root })
     const original = await writeSourcePlugin(root)
-    const manifest = { ...original, platforms: ['cursor'], skills: './skills', artifacts: { configKeys: [] }, scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } } }
+    const manifest = { ...original, platforms: ['opencode'], skills: './skills', artifacts: { configKeys: [] }, scripts: { artifacts: { render: { runner: 'node', path: './render.mjs' } } } }
 
     const pluginRoot = path.join(root, 'plugins', 'atomic-plugin')
     await fs.writeFile(path.join(pluginRoot, 'render.mjs'), '')
@@ -719,7 +719,7 @@ describe('AW Catalog Workspace v1', () => {
       adapter: { build: ({ outputRoot }) => writeNativeAndPortableSkillBundle(outputRoot, manifest, undefined, { expanded: true }) },
     })
     const transport = await readCatalogSnapshotTransport(built.outputRoot)
-    const platforms = ['antigravity', 'cursor']
+    const platforms = ['antigravity', 'opencode']
     const errors = new Map(platforms.map((platform) =>
       [path.join(transport.rootDir, 'plugins/atomic-plugin', platform, 'skills/example/README.md'),
         new Error(`injected platform read failure: ${platform}`)] as const))
@@ -1266,7 +1266,7 @@ describe('AW Catalog Workspace v1', () => {
     }
     const adapter = {
       build: ({ outputRoot }: { outputRoot: string }) =>
-        writeNativeAndPortableSkillBundle(outputRoot, manifest, undefined, { overridePlatforms: ['codex', 'cursor'] }),
+        writeNativeAndPortableSkillBundle(outputRoot, manifest, undefined, { overridePlatforms: ['codex', 'opencode'] }),
     }
     await mutateCatalogWorkspaceVersion(root, { version: '1.0.0-beta.1' })
     const first = await preparePublishedCatalogWorkspace({
@@ -1280,7 +1280,7 @@ describe('AW Catalog Workspace v1', () => {
     for (const relative of [
       'skills/example',
       'codex/skills/example',
-      'cursor/skills/example',
+      'opencode/skills/example',
     ]) {
       await expect(fs.readJson(path.join(
         first.outputRoot,
@@ -1801,7 +1801,7 @@ describe('AW Catalog Workspace v1', () => {
     await expect(fs.pathExists(path.join(builtOverrides.outputRoot, 'plugins', 'atomic-plugin', 'skills'))).resolves.toBe(false)
   })
 
-  it('keeps backward compatibility with legacy-expanded 9-platform snapshots lacking the shared capability', async () => {
+  it('accepts legacy-expanded snapshots for all supported platforms without the shared capability', async () => {
     const root = await createWorkspace()
     await initializeCatalogWorkspace({ workspaceRoot: root })
     const manifest = await writeSourceSkillPlugin(root)
@@ -1819,7 +1819,7 @@ describe('AW Catalog Workspace v1', () => {
     await expect(validateCatalogPluginClosureComplete(built.outputRoot, validation.manifest.entries, 'legacy-expanded'))
       .resolves.toHaveLength(1)
 
-    await fs.remove(path.join(built.outputRoot, 'plugins', 'atomic-plugin', 'cursor', 'skills'))
+    await fs.remove(path.join(built.outputRoot, 'plugins', 'atomic-plugin', 'opencode', 'skills'))
     await expect(validateCatalogSnapshotComplete(built.outputRoot)).rejects.toThrow()
   })
 
@@ -1860,7 +1860,7 @@ describe('AW Catalog Workspace v1', () => {
     })).rejects.toThrow(/missing \.\/skills/u)
 
     await expect(buildSharedSnapshot(['codex', 'claude'], async (pluginRoot) => {
-      await fs.ensureDir(path.join(pluginRoot, 'cursor'))
-    })).rejects.toThrow(/unsupported platform override directory "cursor"/u)
+      await fs.ensureDir(path.join(pluginRoot, 'opencode'))
+    })).rejects.toThrow(/unsupported platform override directory "opencode"/u)
   })
 })

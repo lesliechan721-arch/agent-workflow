@@ -34,7 +34,6 @@ const COMMON_MAPPING: Partial<Record<PlatformId, Partial<Record<HookEvent, strin
   codex: { before_tool: 'PreToolUse', after_tool: 'PostToolUse', session_start: 'SessionStart' },
   claude: { before_tool: 'PreToolUse', after_tool: 'PostToolUse', session_start: 'SessionStart' },
   antigravity: { before_tool: 'PreToolUse', after_tool: 'PostToolUse', session_start: 'SessionStart' },
-  cursor: { session_start: 'sessionStart' },
   opencode: { before_tool: 'before', after_tool: 'after' },
   pi: { before_tool: 'tool_call', after_tool: 'tool_result', session_start: 'session_start' },
   copilot: { before_tool: 'preToolUse', after_tool: 'postToolUse', session_start: 'sessionStart' },

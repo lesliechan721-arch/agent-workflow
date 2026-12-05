@@ -4,6 +4,7 @@ import type {
   PluginConfigObjectPropertyField,
   PluginConfigScalarField,
   PluginConfigStringFormat,
+  PlatformTarget,
 } from '../../src/types.js'
 import type { PluginManifestSourceV4 } from '../../src/index.js'
 
@@ -217,8 +218,18 @@ export const sourceConfigV5: NonNullable<PluginManifestSourceV4['config']> = {
   },
   fields: { profile: { $ref: '#/config/definitions/profile', default: { executor: 'native', models: [{ id: 'default' }] } } },
   platforms: {
-    cursor: { definitions: { profile: { type: 'object', properties: { executor: { type: 'string', const: 'native' } } } } },
+    antigravity: { definitions: { profile: { type: 'object', properties: { executor: { type: 'string', const: 'native' } } } } },
     generic: { fields: { genericOnly: { type: 'boolean', default: false } }, presentation: {} },
+  },
+}
+
+// @ts-expect-error Removed targets are excluded from the public platform type.
+export const removedPlatform: PlatformTarget = 'cursor'
+
+export const sourceConfigRejectsRemovedPlatform: NonNullable<PluginManifestSourceV4['config']> = {
+  schemaVersion: 5, fields: {}, platforms: {
+    // @ts-expect-error The generated manifest type rejects removed platform profiles.
+    cursor: {},
   },
 }
 
@@ -256,7 +267,7 @@ export const normalizedConfigV5: import('../../src/types.js').PluginConfigDefini
   schemaVersion: 5,
   fields: { enabled: { type: 'boolean' } },
   platforms: {
-    cursor: { fields: { enabled: { type: 'boolean', default: true } } },
+    antigravity: { fields: { enabled: { type: 'boolean', default: true } } },
     generic: { fields: {
       profile: {
         // @ts-expect-error Normalized platform profiles contain compiled fields.

@@ -22,9 +22,9 @@ import { useEmptyGitRepositoryFixture } from '../helpers/git-repository-fixture.
 
 const createEmptyGitRepository = useEmptyGitRepositoryFixture();
 
-describe('Cursor and Pi native recovery', () => {
+describe('Directory and Pi native recovery', () => {
   // The preview is read-only; a new client at execution must stop both intent and output writes.
-  it('blocks a reviewed static Cursor batch before saving intent when discovery changes', async () => {
+  it('blocks a reviewed static OpenCode batch before saving intent when discovery changes', async () => {
     const { env: isolatedEnv, layout } = getCurrentSourceTestIsolation();
     const cwd = layout.fixtureCwd;
     const catalog = path.join(cwd, 'catalog');
@@ -32,7 +32,7 @@ describe('Cursor and Pi native recovery', () => {
     const env = { ...isolatedEnv, PATH: bin };
     const names = ['guide', 'check'];
     await createEmptyGitRepository(cwd);
-    await fs.outputFile(path.join(bin, process.platform === 'win32' ? 'cursor-agent.exe' : 'cursor-agent'), 'fixture entry', { mode: 0o755 });
+    await fs.outputFile(path.join(bin, process.platform === 'win32' ? 'opencode.exe' : 'opencode'), 'fixture entry', { mode: 0o755 });
     await Promise.all(names.flatMap((name) => {
       const skill = path.join(catalog, 'plugins', name, 'skills', name);
       return [
@@ -41,21 +41,21 @@ describe('Cursor and Pi native recovery', () => {
       ];
     }));
     await createDependencyCatalogSnapshotFixture(catalog, names.map((name) => ({ name, configureManifest(manifest) {
-      manifest.platforms = ['cursor'];
+      manifest.platforms = ['opencode'];
       manifest.skills = './skills';
     } })));
     const config = await readCatalogSourcesConfigSnapshot(env);
     await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
       sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] }, expectedDigest: config.digest, env });
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
-    await setTargets({ cwd, env, scope: 'user' }, ['cursor']);
+    await setTargets({ cwd, env, scope: 'user' }, ['opencode']);
 
     const scope = 'project' as const;
-    const options = { cwd, env, scope, context: scope, targets: ['cursor' as const], cliVersion: '1.0.0', yes: true };
-    let version = '2026.11.05-86047df';
+    const options = { cwd, env, scope, context: scope, targets: ['opencode' as const], cliVersion: '1.0.0', yes: true };
+    let version = '2.2.6';
     const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
       expect(args).toEqual(['--version']);
-      return { exitCode: 0, stderr: '', stdout: 'Cursor Agent ' + version };
+      return { exitCode: 0, stderr: '', stdout: `OpenCode ${version}` };
     };
     const plan = await prepareRecovery('install', names.map((name) => 'local/' + name), options, { nativeCliRunner });
     try {
@@ -63,16 +63,16 @@ describe('Cursor and Pi native recovery', () => {
       expect(plan.receipt.targetResults.map(({ pluginId }) => pluginId).sort()).toEqual(['local/check', 'local/guide']);
       expect((await observeIntent(options)).state).toBe('absent');
 
-      version = '2026.11.06-86047df';
+      version = '2.2.7';
       expect(await executeRecovery(plan)).toMatchObject({ ok: false, outputsMayHaveChanged: false,
         blockers: expect.arrayContaining([expect.objectContaining({ code: 'operationReviewStale' })]) });
       expect((await observeIntent(options)).state).toBe('absent');
-      expect(await fs.pathExists(path.join(cwd, '.cursor'))).toBe(false);
+      expect(await fs.pathExists(path.join(cwd, '.opencode'))).toBe(false);
     } finally { await plan.context.dispose(); }
   });
 
   // Test Value Gate: a concrete Agent failure must not fall back to scattered Skills or block the independent generic writer.
-  it('keeps an unavailable Cursor native target separate from a successful generic output', async () => {
+  it('keeps an unavailable OpenCode native target separate from a successful generic output', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const cwd = path.join(isolation.layout.fixtureCwd, 'project');
     const source = path.join(isolation.layout.fixtureCwd, 'catalog');
@@ -84,12 +84,12 @@ describe('Cursor and Pi native recovery', () => {
     await fs.outputFile(path.join(pluginRoot, 'skills', 'demo', 'README.md'), 'Fixture skill.\n');
     await createCatalogSnapshotFixture(source, 'demo', [], 'Fixture.\n', (manifest) => {
       manifest.schemaVersion = 4;
-      manifest.platforms = ['cursor', 'generic'];
+      manifest.platforms = ['opencode', 'generic'];
       manifest.skills = './skills';
     });
     const plugin = await readPluginManifest(pluginRoot, { mode: 'bundle' });
     const receipt = createAwPluginRequirementsReceipt({ name: 'demo', version: '1.0.0' }, plugin.manifest.requires?.aw.capabilities ?? []);
-    for (const platform of ['cursor', 'generic']) {
+    for (const platform of ['opencode', 'generic']) {
       await fs.outputJson(path.join(pluginRoot, platform, 'skills', 'demo', 'aw-plugin-requirements.json'), receipt);
     }
     const catalogPath = path.join(source, 'catalog-manifest.json');
@@ -100,22 +100,22 @@ describe('Cursor and Pi native recovery', () => {
     expectedDigest: config.digest, env: isolation.env });
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env: isolation.env });
     await writeIntentFixture({ scope: 'project', cwd, env: isolation.env }, {
-      roots: [{ pluginId: 'local/demo' }], targets: ['cursor', 'generic'],
+      roots: [{ pluginId: 'local/demo' }], targets: ['opencode', 'generic'],
     });
-    await setTargets({ scope: 'user', cwd, env: isolation.env }, ['cursor', 'generic']);
+    await setTargets({ scope: 'user', cwd, env: isolation.env }, ['opencode', 'generic']);
     const result = await runRecovery('sync', [], { scope: 'project', context: 'project', cwd,
       env: isolation.env, cliVersion: '1.0.0', yes: true }, {
       nativeCliRunner: async () => { throw new Error('fixture client unavailable'); },
     });
     expect(result.targetResults).toEqual(expect.arrayContaining([
-      expect.objectContaining({ agent: 'cursor', delivery: { kind: 'native', platform: 'cursor' },
+      expect.objectContaining({ agent: 'opencode', delivery: { kind: 'native', platform: 'opencode' },
         observation: 'unknown', blockers: expect.any(Array) }),
       expect.objectContaining({ agent: 'generic', delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' },
         execution: 'applied', content: 'satisfied' }),
     ]));
     expect(result.ok).toBe(false);
     expect(await fs.readFile(path.join(cwd, '.agents', 'skills', 'demo', 'SKILL.md'), 'utf8')).toBe(content);
-    expect(await fs.pathExists(path.join(cwd, '.cursor', 'skills'))).toBe(false);
+    expect(await fs.pathExists(path.join(cwd, '.opencode', 'plugins'))).toBe(false);
   });
 
   // A renderer-only gap must survive a fresh public status read, beside zero or one real output.
@@ -126,8 +126,8 @@ describe('Cursor and Pi native recovery', () => {
     const bin = path.join(cwd, 'bin');
     const env = { ...isolation.env, PATH: bin };
     await createEmptyGitRepository(cwd);
-    await fs.outputFile(path.join(bin, process.platform === 'win32' ? 'cursor-agent.exe' : 'cursor-agent'), 'fixture entry', { mode: 0o755 });
-    const gap = { id: 'before', kind: 'hook', requiredFeatures: [{ feature: 'hook.common.before_tool', values: ['notify'] }],
+    await fs.outputFile(path.join(bin, process.platform === 'win32' ? 'opencode.exe' : 'opencode'), 'fixture entry', { mode: 0o755 });
+    const gap = { id: 'session-start', kind: 'hook', requiredFeatures: [{ feature: 'hook.common.session_start', values: ['notify'] }],
       reasonCode: 'interface-unsupported' };
     const skill = { id: 'use-guide', kind: 'skill', name: 'guide', content: { files: {
       'SKILL.md': { text: '---\nname: guide\ndescription: Read the guide.\n---\nGuide.\n' },
@@ -140,7 +140,7 @@ describe('Cursor and Pi native recovery', () => {
         omitted: [], unmet: allowedOutputKinds.includes('hook') ? [${JSON.stringify(gap)}] : []}));
     `);
     await createCatalogSnapshotFixture(source, 'demo', [], 'Renderer gaps.', (manifest) => {
-      manifest.platforms = ['generic', 'cursor'];
+      manifest.platforms = ['generic', 'opencode'];
       manifest.artifacts = { configKeys: [] };
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
     });
@@ -148,9 +148,9 @@ describe('Cursor and Pi native recovery', () => {
     await replaceCatalogSourcesConfig({ config: { schemaVersion: 2,
       sources: [{ id: 'local', type: 'path', primary: true, path: source }] }, expectedDigest: config.digest, env });
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
-    await setTargets({ cwd, env, scope: 'user' }, ['cursor', 'generic']);
+    await setTargets({ cwd, env, scope: 'user' }, ['opencode', 'generic']);
     const nativeCliRunner = async ({ args }: NativeCliInvocation) => {
-      if (args.includes('--version')) return { exitCode: 0, stdout: 'Cursor Agent 2026.11.05-86047df', stderr: '' };
+      if (args.includes('--version')) return { exitCode: 0, stdout: 'OpenCode 2.2.6', stderr: '' };
       throw new Error('Unexpected native operation');
     };
     const aw = async (...args: string[]) => {
@@ -166,41 +166,28 @@ describe('Cursor and Pi native recovery', () => {
         installedComponents: mixed ? [expect.objectContaining({ id: 'use-guide', presence: 'present' })] : [],
       })],
     });
-    const nodes = ['cursor', 'generic'].map((target) => expect.objectContaining({ target,
+    const nodes = ['opencode', 'generic'].map((target) => expect.objectContaining({ target,
       componentGaps, postAssessment: assessment }));
-    const roots = ['cursor', 'generic'].map((target) => expect.objectContaining({ target,
+    const roots = ['opencode', 'generic'].map((target) => expect.objectContaining({ target,
       requirementScope: 'project', summary: 'ready', satisfaction: mixed ? 'satisfied' : 'not-applicable', own: assessment }));
     const install = await aw('install', 'local/demo', '--scope', 'project', '--yes');
     expect(install.data, JSON.stringify(install)).toMatchObject({ remainingTargets: [], nodeResults: expect.arrayContaining(nodes) });
     const status = await aw('status', '--context', 'project');
     expect(status.data, JSON.stringify(status)).toMatchObject({ targetCounts: { unit: 'target', ready: 2 }, inSync: true, allSatisfied: true,
       inventory: [{ targetResults: expect.arrayContaining(roots) }] });
-    const selected = await runPublicPluginStatus([], { targets: ['cursor'], context: 'project', cwd, env }, { nativeCliRunner });
+    const selected = await runPublicPluginStatus([], { targets: ['opencode'], context: 'project', cwd, env }, { nativeCliRunner });
     expect(selected.data).toMatchObject({ targetCounts: { unit: 'target', ready: 1 }, inSync: null, allSatisfied: null });
     const sync = await aw('sync', 'local/demo', '--context', 'project', '--yes');
     expect(sync.data, JSON.stringify(sync)).toMatchObject({ remainingTargets: [], changes: { outputs: 'none' },
       nodeResults: expect.arrayContaining(nodes) });
     if (mixed) {
-      const packageHome = path.join(cwd, '.cursor', 'aw-plugins');
+      const packageHome = path.join(cwd, '.opencode', 'plugins');
       const [installed] = await fs.readdir(packageHome);
       await fs.remove(path.join(packageHome, installed!, 'skills', 'guide', 'SKILL.md'));
       await fs.remove(path.join(cwd, '.agents', 'skills', 'guide'));
       const lost = await aw('status', '--context', 'project');
       expect(lost.data, JSON.stringify(lost)).toMatchObject({ targetCounts: { unit: 'target', damaged: 1, notInstalled: 1 },
         allSatisfied: false, inSync: false });
-    } else {
-      const file = path.join(cwd, '.cursor', 'hooks.json');
-      const quote = process.platform === 'win32' ? '"' : "'";
-      const unrelated = { command: 'echo keep' };
-      const command = `aw internal cursor-workspace-open --scope project --project-root ${quote}${cwd}${quote} --plugin-id ${quote}local/demo${quote}`;
-      const hooks = { version: 1, hooks: { workspaceOpen: [unrelated, { command }] } };
-      await fs.outputJson(file, hooks);
-      const retained = await runPublicPluginStatus([], { cwd, env, context: 'project' }, { nativeCliRunner });
-      expect(retained.data).toMatchObject({ allSatisfied: false, inSync: false });
-      expect(retained.diagnostics).toContainEqual(expect.objectContaining({ code: 'previousDeploymentRetained' }));
-      expect(await fs.readJson(file)).toEqual(hooks);
-      await fs.outputJson(file, { version: 1, hooks: { workspaceOpen: [unrelated] } });
-      expect((await aw('status', '--context', 'project')).data).toMatchObject({ allSatisfied: true });
     }
   });
 
@@ -493,12 +480,12 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     const rendererCalls = path.join(isolation.layout.fixtureCwd, 'empty-renderer-calls');
     await fs.ensureDir(cwd);
     await createEmptyGitRepository(cwd);
-    await fs.outputFile(path.join(bin, 'cursor-agent'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    await fs.outputFile(path.join(bin, process.platform === 'win32' ? 'opencode.exe' : 'opencode'), 'fixture entry', { mode: 0o755 });
     await fs.outputFile(path.join(pluginRoot, 'render.mjs'),
       `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(rendererCalls)}, 'render\\n');\nprocess.stdout.write(JSON.stringify({ version: 3, components: [], omitted: [], unmet: [] }));\n`);
     await createCatalogSnapshotFixture(source, 'empty', [], 'Empty fixture.\n', (manifest) => {
       manifest.schemaVersion = 4;
-      manifest.platforms = ['cursor'];
+      manifest.platforms = ['opencode'];
       manifest.artifacts = { configKeys: [] };
       manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
     });
@@ -508,23 +495,23 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
       sources: [{ id: 'local', type: 'path', primary: true, path: source }] },
     expectedDigest: config.digest, env });
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
-    await writeIntentFixture({ scope: 'project', cwd, env }, { roots: [{ pluginId: 'local/empty' }], targets: ['cursor'] });
+    await writeIntentFixture({ scope: 'project', cwd, env }, { roots: [{ pluginId: 'local/empty' }], targets: ['opencode'] });
     const nativeCliRunner = async ({ args }: { args: string[] }) => {
-      if (args.includes('--version')) return { exitCode: 0, stdout: 'Cursor Agent 2026.11.05-86047df', stderr: '' };
+      if (args.includes('--version')) return { exitCode: 0, stdout: 'OpenCode 2.2.6', stderr: '' };
       throw new Error('The empty fixture must not execute native mutations.');
     };
     const result = await runRecovery('sync', [], { scope: 'project', context: 'project', cwd, env,
       cliVersion: '1.0.0', yes: true }, { nativeCliRunner });
     expect(result.ok, JSON.stringify(result)).toBe(true);
-    const target = result.targetResults.find((entry) => entry.agent === 'cursor')!;
+    const target = result.targetResults.find((entry) => entry.agent === 'opencode')!;
     expect(target).toMatchObject({ execution: 'no-op', content: 'satisfied',
       deploymentReceipts: [expect.objectContaining({ effects: [], unmet: [],
-        products: [expect.objectContaining({ product: 'cli', version: '2026.11.05-86047df' })] })],
+        products: [expect.objectContaining({ product: 'cli', version: '2.2.6' })] })],
     });
     expect(result.outputsMayHaveChanged).toBe(false);
-    expect(await fs.pathExists(path.join(cwd, '.cursor', 'aw-plugins'))).toBe(false);
+    expect(await fs.pathExists(path.join(cwd, '.opencode', 'plugins'))).toBe(false);
     const callsAfterExecute = await fs.readFile(rendererCalls, 'utf8');
-    const matched = await readRecoveryStatus({ context: 'project', cwd, env, nativeCliRunner, targets: ['cursor'] });
+    const matched = await readRecoveryStatus({ context: 'project', cwd, env, nativeCliRunner, targets: ['opencode'] });
     expect(matched.allSatisfied, JSON.stringify(matched)).toBe(true);
     expect(await fs.readFile(rendererCalls, 'utf8')).toBe(callsAfterExecute);
 
@@ -533,10 +520,10 @@ console.log(JSON.stringify({version:3,components:allowedOutputKinds.includes('sk
     const catalogPath = path.join(source, 'catalog-manifest.json');
     await fs.writeJson(catalogPath, { ...await fs.readJson(catalogPath), entries: [await createCatalogManifestV7Entry(changedPlugin, pluginRoot)] });
     await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
-    const drifted = await readRecoveryStatus({ context: 'project', cwd, env, nativeCliRunner, targets: ['cursor'] });
+    const drifted = await readRecoveryStatus({ context: 'project', cwd, env, nativeCliRunner, targets: ['opencode'] });
     expect(drifted.allSatisfied).not.toBe(true);
     expect(drifted.inventory?.flatMap((entry) => entry.targetResults)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ agent: 'cursor', content: 'unknown', blockers: [], reasons: expect.arrayContaining([
+      expect.objectContaining({ agent: 'opencode', content: 'unknown', blockers: [], reasons: expect.arrayContaining([
         expect.objectContaining({ code: 'dynamicExpectationUnconfirmed' }),
       ]) }),
     ]));

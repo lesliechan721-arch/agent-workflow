@@ -26,11 +26,11 @@ import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
 import { fixture, failNextPackagePublication, failPortableSkillWrite, expectSavedIntent } from '../helpers/joint-recovery-fixture.js';
 
 describe('joint recovery through real Catalog and owned outputs', () => {
-  beforeEach(() => { installNativeTestDiscovery(); });
+  beforeEach(() => { installNativeTestDiscovery({ appPlatforms: ['antigravity'] }); });
 
   // Test Value Gate: a foreign replacement preserves prior Native output; an independent Native target can still finish.
   it('preserves prior Native outputs when a generic replacement conflicts and still permits safe work', async () => {
-    const value = await fixture(false, ['generic', 'opencode', 'cursor'], undefined, (name, manifest) => {
+    const value = await fixture(false, ['generic', 'opencode', 'antigravity'], undefined, (name, manifest) => {
       if (name === 'd') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
     });
     await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
@@ -61,10 +61,10 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await Promise.all([fs.readFile(oldUser, 'utf8'), fs.readFile(oldProject, 'utf8')])).toEqual(oldContents);
     expect(await fs.readFile(foreignProject, 'utf8')).toBe('Foreign Project replacement.');
 
-    await setTargets({ ...value.options, scope: 'user' }, ['generic', 'cursor']);
+    await setTargets({ ...value.options, scope: 'user' }, ['generic', 'antigravity']);
     const partial = await runRecovery('sync', [], { ...value.options, context: 'user', retireUnselectedTargets: true });
     expect(partial.ok).toBe(false);
-    const safeOutput = path.join(value.nativeSkill('cursor', 'user', 'a'), 'SKILL.md');
+    const safeOutput = path.join(value.nativeSkill('antigravity', 'user', 'a'), 'SKILL.md');
     expect(await fs.pathExists(safeOutput)).toBe(true);
     expect(await fs.readFile(oldUser, 'utf8')).toBe(oldContents[0]);
 

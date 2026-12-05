@@ -19,7 +19,7 @@ vi.mock('../../src/utils/plugin-config-write.js', async () => {
 describe('config mutation runtime entry', () => {
   // Test Value Gate: source resolution failure must produce a receipt before any config write or wizard.
   it.each([
-    ['set', ['team/demo', 'key', '--value-json', '"value"', '--platform', 'cursor']],
+    ['set', ['team/demo', 'key', '--value-json', '"value"', '--platform', 'opencode']],
     ['unset', ['team/demo', 'key']],
   ] as const)('reports a resolver failure before plugin config %s writes', async (command, args) => {
     const isolation = getCurrentSourceTestIsolation();
@@ -75,7 +75,7 @@ describe('config mutation runtime entry', () => {
     const captured = createCapturedCliIo();
     const exitCode = await runCli([
       'plugin', 'config', 'set', 'team/demo', 'token', '--value-json', JSON.stringify(secret),
-      '--context', 'user', '--platform', 'cursor', '--json',
+      '--context', 'user', '--platform', 'opencode', '--json',
     ], {
       cwd: isolation.layout.fixtureCwd,
       env: isolation.env,

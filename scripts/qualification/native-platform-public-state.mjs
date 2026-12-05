@@ -473,11 +473,11 @@ const receiptCodes = new Set([
   'codexReconcileEvidenceInvalid', 'codexScopePathAlias', 'codexNativeKindUnsupported', 'codexSystemCliUnsupported',
   'codexCliNotFound', 'codexNativeObservationFailed', 'codexProjectActivationUnconfirmed',
   'codexActivationPostcheckFailed', 'codexNativeInstallIncomplete', 'codexNativeObservationUnavailable',
-  'cursorWorkspaceOpenMissing', 'cursorWorkspaceOpenUnconfirmed', 'grokProjectAuthorizationDenied',
+  'grokProjectAuthorizationDenied',
   'opencodeNativeObservationRequired', 'opencodePluginLoadFailed', 'permissionRelatedProjectUpdateIncomplete',
   'permissionOwnershipWriteFailed', 'permissionConfigurationConflict',
   // Platform projection and marketplace validation errors propagated through native preparation.
-  'cursorWorkspaceHookInvalid', 'marketplaceGenerationNotPrepared', 'marketplaceRootInvalid',
+  'marketplaceGenerationNotPrepared', 'marketplaceRootInvalid',
   'platformMarketplaceNameConflict', 'platformMarketplaceNameInvalid', 'platformMarketplaceProjectionInvalid',
   'platformMarketplaceRouteUnsupported', 'platformMarketplaceSourceInvalid',
   'platformProjectionAgentFieldsUnsupported', 'platformProjectionAgentRegistrationUnsupported',
@@ -623,11 +623,10 @@ export function nativePath(ctx, spec, kind, packageRoot, name) {
   }
   else if (['opencode', 'pi'].includes(platform)) file = 'index.mjs';
   else if (kind === 'hook') file = platform === 'antigravity' ? 'hooks.json' : platform === 'copilot' ? 'com.github.copilot/hooks/hooks.json' : 'hooks/hooks.json';
-  else if (kind === 'mcp') file = platform === 'antigravity' ? 'mcp_config.json' : ['copilot', 'cursor'].includes(platform) ? 'mcp.json' : '.mcp.json';
+  else if (kind === 'mcp') file = platform === 'antigravity' ? 'mcp_config.json' : platform === 'copilot' ? 'mcp.json' : '.mcp.json';
   else if (['claude', 'codex'].includes(platform)) file = 'scripts/aw-instructions.mjs';
   else if (platform === 'antigravity') file = 'rules/AGENTS.md';
   else if (platform === 'copilot') file = 'com.github.copilot/rules/' + name + '.md';
-  else if (platform === 'cursor') file = 'rules/' + name + '.mdc';
   assert(file, 'No independent path for ' + platform + '/' + kind);
   return path.join(packageRoot, file);
 }

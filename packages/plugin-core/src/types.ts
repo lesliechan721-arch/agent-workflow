@@ -1,9 +1,10 @@
 import type { PluginManifestSourceV4 } from './generated/plugin-manifest-v4.js';
 import type { PluginCommand, ManagedCommandPermission, PermissionCommand } from './managed-commands.js';
+import type { NATIVE_PLATFORM_TARGETS, PLATFORM_TARGETS, PORTABLE_PLATFORM_TARGETS } from './platform-support.js';
 
-export type PlatformName = 'codex' | 'claude' | 'antigravity' | 'cursor' | 'opencode' | 'pi' | 'copilot' | 'grok';
-export type PortablePlatformTarget = 'generic';
-export type PlatformTarget = PlatformName | 'generic';
+export type PlatformName = (typeof NATIVE_PLATFORM_TARGETS)[number];
+export type PortablePlatformTarget = (typeof PORTABLE_PLATFORM_TARGETS)[number];
+export type PlatformTarget = (typeof PLATFORM_TARGETS)[number];
 export type PlatformId = PlatformTarget;
 export type DistributionName = 'agent-skills';
 export type Scope = 'project' | 'user';

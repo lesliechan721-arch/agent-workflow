@@ -10,11 +10,9 @@ import { inspectNativeDeployment } from './inspection-native.js';
 import { inspectOpenCodeDeployment } from './inspection-opencode.js';
 import { tryParseStrictSemVer } from '../utils/manifest.js';
 import { rethrowFatalError } from '../utils/codex-executable-discovery.js';
-import { cursorWorkspaceOpenCommand, projectSupplementFile } from './projection.js';
-import { cursorHookEntryCommand, cursorHooks } from './cursor-workspace-hook.js';
+import { projectSupplementFile } from './projection.js';
 import { ownedSupplementFile } from './supplement-layout.js';
 import { selectNativeProduct } from './discovery.js';
-import { assertSafeFileMutationPath } from '../utils/safe-fs.js';
 
 /** A positive operation uses one complete product path, including its exact activation scope. */
 export function selectedNativeConsumer(binding: DeploymentBinding,
@@ -29,7 +27,7 @@ export function selectedNativeConsumer(binding: DeploymentBinding,
 export function requiredDeploymentActivation(binding: DeploymentBinding, observation: DeploymentObservation, requireIndependentProject = true):
 DeploymentObservation['consumers'][number]['activation'] {
   if (binding.route === 'grok-directory' && observation.grokScopeAuthorization === 'denied') return 'blocked';
-  if (['generic-skills', 'pi-package', 'cursor-workspace-hook', 'antigravity-directory', 'opencode-directory'].includes(binding.route)) {
+  if (['generic-skills', 'pi-package', 'antigravity-directory', 'opencode-directory'].includes(binding.route)) {
     return 'not-applicable';
   }
   if (requireIndependentProject && observation.scopeActivation) return observation.scopeActivation;
@@ -136,17 +134,6 @@ async function inspectPackageComponents(packageRoot: string, projection?: Native
   return components;
 }
 
-async function inspectCursorWorkspaceOpen(ctx: ReadContext, binding: DeploymentBinding, layout: DeploymentLayout): Promise<'present' | 'absent'> {
-  const file = layout.activationPath;
-  await assertSafeFileMutationPath({ filePath: file, allowedRoot: layout.physicalIdentity.namespaceRoot, label: 'Cursor workspaceOpen' });
-  let value: unknown;
-  try { value = await fs.readJson(file); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'; throw error; }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('cursorHooksInvalid');
-  const command = cursorWorkspaceOpenCommand(binding, ctx.platform);
-  return cursorHooks(value as Record<string, unknown>).entries.some((entry) => cursorHookEntryCommand(entry) === command) ? 'present' : 'absent';
-}
-
 /** Inspection does not render. Explicit OpenCode runtime observation can start a private service. */
 export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBinding,
   options: { packageOnly?: boolean } = {}): Promise<DeploymentObservation> {
@@ -158,7 +145,7 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
   result.nativeIdentity = layout.nativeIdentity;
   result.physicalIdentity = layout.physicalIdentity;
   result.supplementIdentity = layout.supplementIdentity;
-  if (['antigravity-directory', 'opencode-directory', 'cursor-workspace-hook', 'grok-directory'].includes(binding.route)) {
+  if (['antigravity-directory', 'opencode-directory', 'grok-directory'].includes(binding.route)) {
     result.registration = 'not-applicable';
   }
   try {
@@ -260,11 +247,6 @@ export async function inspectDeployment(ctx: ReadContext, binding: DeploymentBin
     ctx.signal?.throwIfAborted();
     // A later supplemental read must not discard an earlier native response.
     result.diagnostics.push(...unknownDeployment(binding, 'nativeObservationFailed').diagnostics);
-  }
-  if (binding.route === 'cursor-workspace-hook') {
-    result.workspaceOpen = 'unknown';
-    try { result.workspaceOpen = await inspectCursorWorkspaceOpen(ctx, binding, layout); }
-    catch (error) { rethrowFatalError(error); ctx.signal?.throwIfAborted(); }
   }
   return result;
 }

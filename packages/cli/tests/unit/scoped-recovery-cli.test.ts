@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'fs-extra';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/index.js';
 import { addRoot, resolveIntentPath } from '../../src/intent/intent-store.js';
 import { observePreferences, resolvePreferencesPath } from '../../src/intent/deployment-preferences.js';
@@ -45,7 +45,7 @@ describe('plugin work context CLI', () => {
     ['plugin', 'install', 'team/demo', '--scope', 'project', '--context', 'user'],
     ['plugin', 'remove', 'team/demo', '--scope', 'project', '--context', 'user'],
     ['target', 'set'], ['target', 'set', 'codex', '--none'],
-    ['target', 'set', 'claude-code'], ['target', 'set', 'unknown-platform'],
+    ['target', 'set', 'claude-code'], ['target', 'set', 'unknown-platform'], ['target', 'set', 'cursor'],
     ['target', 'exclude', 'team/demo', '--target', 'agent-skills'],
     ['plugin', 'sync', '--check', '--rebuild'], ['plugin', 'sync', '--check', '--refresh'],
     ['install', 'team/demo'], ['reinstall', 'team/demo'], ['uninstall', 'team/demo'],
@@ -69,7 +69,7 @@ describe('plugin work context CLI', () => {
     const output = path.join(options.cwd, 'keep.txt');
     await fs.writeFile(output, 'existing output');
     const unavailable = { ...options, env: { ...options.env, PATH: '' } };
-    const requested = ['target', 'set', 'cursor', 'codex', 'grok', 'cursor'];
+    const requested = ['target', 'set', 'opencode', 'codex', 'grok', 'opencode'];
     const beforeSelection = await fileTree(options.env.AW_HOME!);
     const blocked = await jsonCommand(requested, unavailable);
     expect(blocked.exitCode).toBe(3);
@@ -79,7 +79,7 @@ describe('plugin work context CLI', () => {
     expect(set.exitCode).toBe(0);
     expect(set.value).toMatchObject({ command: 'target.set', status: 'success', data: {
       preferencesChanged: true, outputsMayHaveChanged: false,
-      policy: { schemaVersion: 2, targets: ['codex', 'cursor', 'grok'], exclusions: [] },
+      policy: { schemaVersion: 2, targets: ['codex', 'grok', 'opencode'], exclusions: [] },
     } });
     expect((await jsonCommand(['target', 'set', '--none'], options)).exitCode).toBe(0);
     expect(await observePreferences({ ...options, scope: 'user' })).toMatchObject({ state: 'valid', value: { targets: [], exclusions: [] } });
@@ -121,6 +121,89 @@ describe('plugin work context CLI', () => {
     const result = await jsonCommand(['target', 'set', 'codex', '--force'], options);
     expect(result.exitCode).toBe(3);
     expect(result.value.diagnostics).toContainEqual(expect.objectContaining({ code: 'deploymentPreferencesInvalid' }));
+    expect(await fs.readFile(filename, 'utf8')).toBe(original);
+  });
+
+  // Test Value Gate: a retired ID must preserve existing bytes until explicit reset, which makes
+  // both status and subsequent selections usable again. A hard link distinguishes replacement from truncation.
+  it.each([false, true])('atomically resets a damaged policy with --apply=%s', async (apply) => {
+    const options = await location('reset-damaged-policy');
+    const filename = await resolvePreferencesPath({ ...options, scope: 'user' });
+    const original = '{ "schemaVersion": 2, "kind": "aw-deployment-preferences", "targets": ["cursor"], "exclusions": [] }\n';
+    const previousFile = path.join(options.cwd, 'previous-preferences.json');
+    await fs.outputFile(filename, original);
+    await fs.link(filename, previousFile);
+
+    const set = await jsonCommand(['target', 'set', 'codex'], options);
+    expect(set).toMatchObject({ exitCode: 3, value: { status: 'blocked', data: { preferencesChanged: false },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'deploymentPreferencesInvalid' })]),
+    } });
+    expect(await fs.readFile(filename, 'utf8')).toBe(original);
+
+    const reset = await jsonCommand(['target', 'set', '--none', ...(apply ? ['--apply'] : [])], options);
+    expect(reset).toMatchObject({ exitCode: 0, value: { command: 'target.set', status: 'success', data: {
+      preferencesChanged: true, policy: { schemaVersion: 2, targets: [], exclusions: [] },
+    } } });
+    if (apply) expect(reset.value.data).toMatchObject({ schemaVersion: 3, remainingTargets: [] });
+    expect(await fs.readJson(filename)).toEqual({
+      schemaVersion: 2, kind: 'aw-deployment-preferences', targets: [], exclusions: [],
+    });
+    expect(await fs.readFile(previousFile, 'utf8')).toBe(original);
+    expect((await jsonCommand(['plugin', 'status'], options)).exitCode).toBe(0);
+    expect(await jsonCommand(['target', 'set', 'codex', '--force'], options)).toMatchObject({
+      exitCode: 0, value: { data: { policy: { targets: ['codex'], exclusions: [] } } },
+    });
+  });
+
+  it.each([false, true])('leaves a symlink and its target intact on reset with --apply=%s', async (apply) => {
+    const options = await location('reset-symlink-policy');
+    const filename = await resolvePreferencesPath({ ...options, scope: 'user' });
+    const linkedFile = path.join(options.cwd, 'linked-preferences.json');
+    const original = '{ malformed policy\n';
+    await fs.writeFile(linkedFile, original);
+    await fs.ensureDir(path.dirname(filename));
+    await fs.symlink(linkedFile, filename, 'file');
+
+    const reset = await jsonCommand(['target', 'set', '--none', ...(apply ? ['--apply'] : [])], options);
+    expect(reset).toMatchObject({ exitCode: 3, value: { status: 'blocked', data: { preferencesChanged: false },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'deploymentPreferencesInvalid' })]),
+    } });
+    expect(await fs.readlink(filename)).toBe(linkedFile);
+    expect(await fs.readFile(linkedFile, 'utf8')).toBe(original);
+  });
+
+  it('preserves valid exclusions when clearing targets', async () => {
+    const options = await location('reset-selected-targets');
+    const filename = await resolvePreferencesPath({ ...options, scope: 'user' });
+    const policy = { schemaVersion: 2, kind: 'aw-deployment-preferences', targets: ['codex'],
+      exclusions: [{ plugin: 'team/demo', target: 'codex' }] };
+    await fs.outputJson(filename, policy);
+
+    expect(await jsonCommand(['target', 'set', '--none'], options)).toMatchObject({ exitCode: 0, value: {
+      data: { preferencesChanged: true, policy: { targets: [], exclusions: policy.exclusions } },
+    } });
+    expect(await fs.readJson(filename)).toEqual({ ...policy, targets: [] });
+  });
+
+  it.each([false, true])('refuses to reset unreadable preferences with --apply=%s', async (apply) => {
+    const options = await location('reset-unreadable-policy');
+    const filename = await resolvePreferencesPath({ ...options, scope: 'user' });
+    const original = '{ malformed policy\n';
+    await fs.outputFile(filename, original);
+    const readFile = fs.readFile.bind(fs);
+    // Simulate an OS read denial without relying on chmod or the identity running the tests.
+    const denied = vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
+      if (args[0] === filename) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      return readFile(...args);
+    });
+    try {
+      const reset = await jsonCommand(['target', 'set', '--none', ...(apply ? ['--apply'] : [])], options);
+      expect(reset).toMatchObject({ exitCode: 3, value: { status: 'blocked', data: { preferencesChanged: false },
+        diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'deploymentPreferencesInvalid' })]),
+      } });
+    } finally {
+      denied.mockRestore();
+    }
     expect(await fs.readFile(filename, 'utf8')).toBe(original);
   });
 

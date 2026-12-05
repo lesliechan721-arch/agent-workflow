@@ -107,7 +107,7 @@ test('manifest exposes a static decision plugin with human-content and agent-sub
   assert.equal(manifest.skills, './skills');
   assert.equal(manifest.extensions?.instructions?.length ?? 0, 0);
   assert.equal(manifest.config, undefined);
-  assert.deepEqual(manifest.platforms, ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok', 'generic']);
+  assert.deepEqual(manifest.platforms, ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic']);
   assert.equal(Object.hasOwn(manifest, 'distributions'), false);
   assert.equal(manifest.artifacts, undefined);
   assert.equal(manifest.scripts.artifacts, undefined);

@@ -74,9 +74,9 @@ describe('current recovery dependency contributions', () => {
   // Test Value Gate: actual AW-owned descriptor bytes establish an installed version; unsafe or incompatible metadata must remain unknown.
   it('reads only a regular owned descriptor with the exact Native identity and strict version', async () => {
     const isolation = getCurrentSourceTestIsolation();
-    const layout = await getNativeTestLayout({ platform: 'cursor', pluginId: 'team/demo', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    const layout = await getNativeTestLayout({ platform: 'antigravity', pluginId: 'team/demo', cwd: isolation.layout.fixtureCwd, env: isolation.env,
       sourceIdentity: `sha256:${'2'.repeat(64)}`, scope: 'user' });
-    const descriptor = path.join(layout.packageRoot, '.cursor-plugin', 'plugin.json');
+    const descriptor = path.join(layout.packageRoot, '.antigravity-plugin', 'plugin.json');
     await fs.outputJson(descriptor, { name: 'demo', version: '1.2.3' });
     const component = deploymentPackageComponent(layout.binding, layout);
     await writeSkillOwnerMarker({ skillRoot: layout.packageRoot, allowedRoot: path.dirname(layout.packageRoot), identity: component.identity });

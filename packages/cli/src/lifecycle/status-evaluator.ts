@@ -42,7 +42,7 @@ export interface PhysicalUnitPresence {
 export interface TargetAlignment {
   readonly inputMatch: 'current' | 'outdated' | 'not-applicable' | 'unverifiable';
   readonly outputHealth: 'intact' | 'missing' | 'damaged' | 'conflict' | 'unverifiable';
-  readonly activationHealth: 'active' | 'disabled' | 'missing-hook' | 'blocked' | 'not-applicable' | 'unverifiable';
+  readonly activationHealth: 'active' | 'disabled' | 'blocked' | 'not-applicable' | 'unverifiable';
   readonly permissionHealth: 'aligned' | 'input-drift' | 'output-missing' | 'degraded' | 'not-applicable';
   readonly capabilityOnlyEmpty: boolean;
   readonly intentionallyEmpty: boolean;
@@ -160,7 +160,6 @@ function routeFor(target: ScopedObservation, after?: DeploymentObservation): Ins
     case 'codex': return 'codex-marketplace';
     case 'claude': return 'claude-marketplace';
     case 'copilot': return 'copilot-marketplace';
-    case 'cursor': return 'cursor-workspace-hook';
     case 'opencode': return 'opencode-directory';
     case 'pi': return 'pi-package';
     case 'antigravity': return after?.nativePackage !== undefined ? 'antigravity-cli' : 'antigravity-directory';
@@ -355,20 +354,19 @@ export function projectProviderAssessment(target: ScopedObservation, node?: Boun
     && deployments.some((unit) => unit.scopeActivation === 'unknown');
   const grokPermissionOnly = target.agent === 'grok' && materializedContent === 'satisfied' && permissionHealth !== 'not-applicable';
   const hasNoActivation = deployments.length > 0 && deployments.every((unit) =>
-    ['generic-skills', 'pi-package', 'cursor-workspace-hook', 'antigravity-directory', 'opencode-directory'].includes(unit.route)
+    ['generic-skills', 'pi-package', 'antigravity-directory', 'opencode-directory'].includes(unit.route)
     || grokPermissionOnly && unit.package === 'absent' && unit.registration === 'absent'
     || target.content !== 'unknown' && unit.package === 'absent' && unit.supplements?.some(({ presence }) => presence === 'present') && !hasMissingPackage);
   const activationHealth: TargetAlignment['activationHealth'] =
     codes.has('nativeActivationBlocked') || codes.has('grokProjectAuthorizationDenied')
       || activationDeployments.some((unit) => unit.scopeActivation === 'blocked')
       || deployments.some((unit) => unit.platformObservation.after.grokScopeAuthorization === 'denied') ? 'blocked'
-      : codes.has('nativeActivationDisabled') || activationDeployments.some((unit) => unit.scopeActivation === 'disabled') ? 'disabled'
-        : codes.has('cursorWorkspaceOpenMissing') ? 'missing-hook'
-          : codes.has('nativeRegistrationMissing') ? 'disabled'
-            : hasNoActivation || target.agent === 'generic' || empty || excluded ? 'not-applicable'
-              : codexProjectActivationUnconfirmed || codes.has('nativeActivationUnconfirmed') || codes.has('cursorWorkspaceOpenUnconfirmed')
-                || codes.has('nativeRegistrationUnconfirmed') ? 'unverifiable'
-                  : (consumer ?? target).content === 'satisfied' || hasEvidenceOfActiveConsumption ? 'active' : 'unverifiable';
+      : codes.has('nativeActivationDisabled') || activationDeployments.some((unit) => unit.scopeActivation === 'disabled')
+        || codes.has('nativeRegistrationMissing') ? 'disabled'
+        : hasNoActivation || target.agent === 'generic' || empty || excluded ? 'not-applicable'
+          : codexProjectActivationUnconfirmed || codes.has('nativeActivationUnconfirmed')
+            || codes.has('nativeRegistrationUnconfirmed') ? 'unverifiable'
+            : (consumer ?? target).content === 'satisfied' || hasEvidenceOfActiveConsumption ? 'active' : 'unverifiable';
   return { key: node?.key ?? providerKey(target.agent, target.scope, target.pluginId), pluginId: target.pluginId, target: target.agent,
     physicalScope: node?.physicalScope ?? target.scope, expectedVersion, deployments,
     ...(target.deploymentExclusions?.length ? { exclusions: target.deploymentExclusions.map(projectDeploymentExclusion) } : {}),
@@ -387,7 +385,7 @@ export function assessmentSummary(own: ProviderAssessment | null): RootSummarySt
     || activationHealth === 'unverifiable' && outputHealth !== 'missing') return 'unconfirmed';
   if (outputHealth === 'damaged') return 'damaged';
   if (outputHealth === 'missing') return 'not-installed';
-  if (activationHealth === 'disabled' || activationHealth === 'missing-hook' || permissionHealth === 'output-missing'
+  if (activationHealth === 'disabled' || permissionHealth === 'output-missing'
     || issues.some(({ code }) => code === 'projectSkillDuplicatePending' || code === 'antigravityProjectPackageMigrationPending')) return 'action-required';
   if (inputMatch === 'outdated' || permissionHealth === 'input-drift') return 'update-available';
   const ownershipUnconfirmed = own.deployments.some((unit) => unit.package === 'present' && unit.platformObservation.after.ownership === 'unknown');
@@ -401,7 +399,7 @@ function hasKnownFailure(assessment: ProviderAssessment | null): boolean {
   if (summary !== 'unconfirmed' && summary !== 'blocked') return true;
   const { inputMatch, outputHealth, activationHealth, permissionHealth, issues } = assessment.alignment;
   return inputMatch === 'outdated' || outputHealth === 'missing' || outputHealth === 'damaged' || outputHealth === 'conflict'
-    || activationHealth === 'disabled' || activationHealth === 'missing-hook' || activationHealth === 'blocked'
+    || activationHealth === 'disabled' || activationHealth === 'blocked'
     || issues.some(({ severity, code }) => severity === 'error' && !observationUncertainty.test(code)
       && code !== 'portablePreparationFailed' && code !== 'needs-preparation')
     || permissionHealth === 'input-drift' || permissionHealth === 'output-missing';

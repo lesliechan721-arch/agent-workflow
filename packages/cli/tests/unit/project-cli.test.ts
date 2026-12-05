@@ -67,13 +67,13 @@ describe('scoped CLI declaration and preference boundaries', () => {
     await writePreferences(location, { ...createEmptyPreferences(),
       exclusions: [{ plugin: 'team/dependency', target: 'codex' }],
     });
-    const set = await jsonCommand(['target', 'set', 'cursor', 'codex', '--force', '--context', 'project'], location);
+    const set = await jsonCommand(['target', 'set', 'opencode', 'codex', '--force', '--context', 'project'], location);
     expect(set).toMatchObject({ exit: 0, stdout: {
       command: 'target.set', status: 'success', data: { preferencesChanged: true,
-        selection: { targets: ['codex', 'cursor'], origin: 'preference' } },
+        selection: { targets: ['codex', 'opencode'], origin: 'preference' } },
     } });
     expect(await observePreferences(location)).toMatchObject({ state: 'valid', value: {
-      schemaVersion: 2, targets: ['codex', 'cursor'], exclusions: [{ plugin: 'team/dependency', target: 'codex' }],
+      schemaVersion: 2, targets: ['codex', 'opencode'], exclusions: [{ plugin: 'team/dependency', target: 'codex' }],
     } });
     expect(await observePreferences({ ...location, scope: 'user' })).toEqual(await observePreferences(location));
     const reset = await jsonCommand(['target', 'set', '--none', '--context', 'project'], location);

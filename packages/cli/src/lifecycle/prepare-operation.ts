@@ -373,7 +373,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const commandOnly = requested.length > 0 && requested.every((id) =>
     graph.providers.has(providerKey(null, 'user', id)) || observedStatus.commandPlugins?.some((item) => item.pluginId === id));
   errors.push(...demand.errors.filter((error) => (command === 'uninstall' || !rootErrors.has(error))
-    && (!commandOnly || error.code !== 'targetsNotConfigured')
+    && (error.code !== 'targetsNotConfigured' || !commandOnly && !options.retireUnselectedTargets)
     && (!options.commandOutputsOnly || error.code !== 'pluginUnavailable')));
   if (command !== 'uninstall') errors.push(...graph.roots.filter((root) => root.target === null && requested.includes(root.rootPluginId))
     .flatMap((root) => root.blockers));
@@ -539,8 +539,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plannedImpact: { declaration: Boolean(declaration), preferences: false, config: false, outputs: false },
     changes: declaration ? [`保存 ${scope} 插件需求。`] : [], warnings: [], nativeGroups: [],
     portableGroups: [], portableProtectionGroups: [],
-    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired'].includes(error.code)
-      || error.code === 'targetsNotConfigured' && !options.retireUnselectedTargets)
+    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'targetsNotConfigured'].includes(error.code))
       || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
   const dispose = context.dispose;
   context.dispose = async () => {
