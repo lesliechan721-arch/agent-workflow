@@ -282,6 +282,31 @@ describe('scoped inventory in Ink', () => {
     expect(view.syncTargets).toEqual([{ pluginId, agent: 'opencode', scope: 'project' }]);
   });
 
+  // Test Value Gate: real readRecoveryStatus populates scopedObservations with the root's own
+  // clean observation; buildScopedInventory must preserve projectSkillDuplicatePending without
+  // leaking unrelated dependency advisory reasons onto the root's own physical target.
+  it('preserves projectSkillDuplicatePending on declared Project roots without leaking dependency notices when scopedObservations is populated', () => {
+    const pluginId = 'official/demo';
+    const provider = 'official/dependency';
+    const duplicate = { code: 'projectSkillDuplicatePending', pluginId: provider, message: 'Sync the Project plugin.' };
+    const depNotice = { code: 'invocationPolicyNotApplied', message: 'Skipped permission',
+      subject: { pluginId: provider, target: 'antigravity' as const, scope: 'user' as const, field: 'run' },
+      detail: { reasonCode: 'command-route-unreachable', skippedPermissionActions: ['allow'] } };
+    const cleanRootObservation = { pluginId, agent: 'antigravity' as const, scope: 'project' as const,
+      delivery: { kind: 'native' as const, platform: 'antigravity' as const },
+      execution: 'not-run' as const, observation: 'verified' as const, content: 'satisfied' as const,
+      requiredBy: [pluginId], blockers: [] };
+    const targetWithDuplicate = { ...cleanRootObservation, reasons: [duplicate, depNotice] };
+    const view = buildScopedInventory({ status: status.payload, pluginSummaries: status.pluginSummaries,
+      recovery: { ...recovery('project'), selection: { agents: ['antigravity'], preferences: 'valid' },
+        scopedObservations: [cleanRootObservation],
+        inventory: [{ pluginId, source: 'official', sourceState: 'ready', blockers: [], targetResults: [targetWithDuplicate] }],
+        extraObserved: [{ ...targetWithDuplicate, pluginId: provider }] } });
+    expect(view.declaredRoots[0]).toMatchObject({ pluginId, state: 'pending', targets: [{ reasonCodes: [duplicate.code] }] });
+    expect(view.declaredRoots[0]?.targets[0]?.deliveryNotices ?? []).toEqual([]);
+    expect(view.syncTargets).toEqual([{ pluginId, agent: 'antigravity', scope: 'project' }]);
+  });
+
   // Test Value Gate: a verified generic Skills target must show the same health in inventory and detail cards.
   it.each([
     { observation: 'verified', content: 'satisfied', state: 'ready', label: '可用', actual: true },

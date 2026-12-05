@@ -278,8 +278,12 @@ export function buildScopedInventory(options: {
         && (statusTargetIntent(target).scopes.includes(recovery.scope) || hasActualScopeEvidence(target)));
     const recoveryTargets = root.targetResults.flatMap((target) => {
       const result = resultFor(target);
-      const physical = scopedFacts.get(providerKey(target.agent, target.scope, target.pluginId)) ?? target;
-      return recoveryTargetView(physical, result?.own ?? undefined, targetState(target, result), result?.blockerCodes ?? []);
+      const physical = scopedFacts.get(providerKey(target.agent, target.scope, target.pluginId));
+      const duplicateReasons = (target.reasons ?? []).filter(({ code }) => code === 'projectSkillDuplicatePending');
+      const viewTarget = physical && duplicateReasons.length
+        ? { ...physical, reasons: [...(physical.reasons ?? []), ...duplicateReasons] }
+        : physical ?? target;
+      return recoveryTargetView(viewTarget, result?.own ?? undefined, targetState(target, result), result?.blockerCodes ?? []);
     });
     const observedTargets = nativeTargets.map((target) => targetView(target, 'scope'));
     for (const target of recoveryTargets) {

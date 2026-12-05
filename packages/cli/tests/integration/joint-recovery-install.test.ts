@@ -23,7 +23,8 @@ import { readPluginManifest } from '../../src/utils/manifest.js';
 import { createCatalogManifestV7Entry } from '../../src/utils/catalog-manifest-v7.js';
 import { readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import { SKILL_OWNER_MARKER } from '../../src/utils/ownership.js';
-import { fixture, failNextPackagePublication, expectSavedIntent } from '../helpers/joint-recovery-fixture.js';
+import { fixture, failDemandManifestRead, failNextPackagePublication, expectSavedIntent } from '../helpers/joint-recovery-fixture.js';
+import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 
 describe('joint recovery through real Catalog and owned outputs', () => {
   beforeEach(() => { installNativeTestDiscovery(); });
@@ -445,5 +446,202 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     const status = await readRecoveryStatus(value.options);
     expect(status.coverage.scopes).toEqual(['user', 'project']);
     expect(status.allSatisfied).toBe(true);
+  }, 30000);
+
+  // Test Value Gate: installing a Project dependency to User in project context must confirm
+  // and retire its owned Project duplicate after verifying User, while preserving foreign copies.
+  it('retires an owned Project dependency copy when installing it to User in project context and preserves foreign copies', async () => {
+    const value = await fixture(false, ['opencode'], { b: ['d'], d: [] });
+    const user = { ...value.options, scope: 'user' as const, context: 'project' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    expect((await runRecovery('sync', ['team/b'], project)).ok).toBe(true);
+    const userSkill = value.nativeSkill('opencode', 'user', 'd');
+    const projectSkill = value.nativeSkill('opencode', 'project', 'd');
+    expect(await fs.pathExists(userSkill)).toBe(false);
+    expect(await fs.pathExists(projectSkill)).toBe(true);
+
+    const withheld = await runPublicLifecycle('install', ['team/d'], { ...user, yes: false });
+    expect(withheld.status, JSON.stringify(withheld.diagnostics)).toBe('blocked');
+    expect(withheld.data).toMatchObject({
+      changes: { requirements: 'none', outputs: 'none' },
+      confirmation: { required: true, effects: expect.arrayContaining([expect.objectContaining({
+        code: 'removeOwnedOutput', subject: { pluginId: 'team/d', target: 'opencode', scope: 'project' },
+      })]) },
+    });
+    expect(await fs.pathExists(projectSkill)).toBe(true);
+
+    const failure = failNextPackagePublication(path.resolve(userSkill, '../..'));
+    try {
+      const failed = await runPublicLifecycle('install', ['team/d'], { ...user, yes: true });
+      expect(failed.status).not.toBe('success');
+      expect(failure.failed()).toBe(true);
+      expect(await fs.pathExists(projectSkill)).toBe(true);
+    } finally { failure.restore(); }
+
+    const installed = await runPublicLifecycle('install', ['team/d'], { ...user, yes: true });
+    expect(installed.status, JSON.stringify(installed.diagnostics)).toBe('success');
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await fs.pathExists(projectSkill)).toBe(false);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
+
+    // A foreign Project copy must never be deleted or block installing the User root.
+    await fs.remove(path.resolve(userSkill, '../..'));
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    const foreign = path.join(path.resolve(projectSkill, '../..'), 'foreign.txt');
+    await fs.outputFile(foreign, 'Keep foreign project copy.');
+    const withForeign = await runPublicLifecycle('install', ['team/d'], { ...user, yes: true });
+    expect(withForeign.status, JSON.stringify(withForeign.diagnostics)).toBe('success');
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await fs.readFile(foreign, 'utf8')).toBe('Keep foreign project copy.');
+  }, 30000);
+
+  // Test Value Gate: syncing the User dependency directly, by exact project target, or via
+  // user-scoped project sync must retire an owned Project duplicate and converge to inSync.
+  it('retires an owned Project duplicate via direct dependency sync, exact project target sync, and user-scoped project sync', async () => {
+    const value = await fixture(false, ['opencode'], { b: ['d'], d: [] });
+    const userOnly = { ...value.options, scope: 'user' as const, context: 'user' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    const userSkill = value.nativeSkill('opencode', 'user', 'd');
+    const projectSkill = value.nativeSkill('opencode', 'project', 'd');
+    const seedDuplicate = async () => {
+      await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+      await fs.remove(path.resolve(userSkill, '../..'));
+      expect((await runRecovery('sync', ['team/b'], project)).ok).toBe(true);
+      expect((await runPublicLifecycle('install', ['team/d'], { ...userOnly, yes: true })).status).toBe('success');
+      expect(await fs.pathExists(userSkill)).toBe(true);
+      expect(await fs.pathExists(projectSkill)).toBe(true);
+      const before = await readRecoveryStatus(project);
+      expect(before).toMatchObject({ inSync: false });
+      expect(before.extraObserved).toContainEqual(expect.objectContaining({ pluginId: 'team/d', agent: 'opencode', scope: 'project' }));
+    };
+
+    // 1. Direct CLI sync of the moved User dependency in project context.
+    await seedDuplicate();
+    const directSync = await runPublicLifecycle('sync', ['team/d'], { ...project, scope: undefined, yes: true }, { directCli: true });
+    expect(directSync.status, JSON.stringify(directSync.diagnostics)).toBe('success');
+    expect(await fs.pathExists(projectSkill)).toBe(false);
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
+
+    // 2. Exact project-scope target sync (TUI "同步当前项目的使用位置").
+    await seedDuplicate();
+    const exactSync = await runRecovery('sync', ['team/d'], {
+      ...project, targets: ['opencode'],
+      exactTargets: [{ pluginId: 'team/d', agent: 'opencode', scope: 'project' }],
+    });
+    expect(exactSync.ok, JSON.stringify(exactSync.errors)).toBe(true);
+    expect(await fs.pathExists(projectSkill)).toBe(false);
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
+
+    // 3. Full sync prepared with scope='user' in project context (TUI targets/agent sync).
+    await seedDuplicate();
+    const userScopedSync = await runRecovery('sync', [], { ...project, scope: 'user' });
+    expect(userScopedSync.ok, JSON.stringify(userScopedSync.errors)).toBe(true);
+    expect(await fs.pathExists(projectSkill)).toBe(false);
+    expect(await fs.pathExists(userSkill)).toBe(true);
+    expect(await readRecoveryStatus(project)).toMatchObject({ allSatisfied: true, inSync: true });
+  }, 30000);
+
+  // Test Value Gate: User install in project context must preserve a Project dependency still
+  // required by a retained undeclared Project consumer.
+  it('preserves a scoped Project dependency for a retained consumer on User install', async () => {
+    const retainedFixture = await fixture(false, ['opencode'], { b: ['d'], c: ['x'], d: ['x'], x: [] }, (name, manifest) => {
+      if (name === 'x') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+    });
+    const rUser = { ...retainedFixture.options, scope: 'user' as const, context: 'project' as const };
+    const rProject = { ...retainedFixture.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...retainedFixture.options, scope: 'user' }));
+    await setTargets({ ...retainedFixture.options, scope: 'user' }, ['opencode']);
+    expect((await runPublicLifecycle('install', ['team/b', 'team/c'], { ...rProject, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('remove', ['team/c'], { ...rProject, only: 'requirements', yes: true })).status).toBe('success');
+    const projectX = path.resolve(retainedFixture.nativeSkill('opencode', 'project', 'x'), '../..');
+    const projectD = path.resolve(retainedFixture.nativeSkill('opencode', 'project', 'd'), '../..');
+    const userX = path.resolve(retainedFixture.nativeSkill('opencode', 'user', 'x'), '../..');
+    expect((await runPublicLifecycle('install', ['team/d'], { ...rUser, yes: true })).status).toBe('success');
+    expect(await fs.pathExists(userX)).toBe(true);
+    expect(await fs.pathExists(projectD)).toBe(false);
+    expect(await fs.pathExists(projectX)).toBe(true);
+    expect((await runPublicLifecycle('install', ['team/c'], { ...rProject, only: 'requirements', yes: true })).status).toBe('success');
+    const restoredC = await readRecoveryStatus(rProject);
+    expect(restoredC.inventory?.find((root) => root.pluginId === 'team/c')?.targetResults[0]).toMatchObject({ content: 'satisfied', blockers: [] });
+  }, 30000);
+
+  // Test Value Gate: exact Project target sync must repair missing User dependencies across
+  // alternate diamond paths before retiring Project copies.
+  it('repairs missing diamond User dependencies during exact Project target sync', async () => {
+    const diamond = await fixture(false, ['opencode'], { b: ['c', 'd'], c: ['e'], d: ['e'], e: [] });
+    const dUserOnly = { ...diamond.options, scope: 'user' as const, context: 'user' as const };
+    const dProject = { ...diamond.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...diamond.options, scope: 'user' }));
+    await setTargets({ ...diamond.options, scope: 'user' }, ['opencode']);
+    expect((await runPublicLifecycle('install', ['team/b'], { ...dProject, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('install', ['team/c', 'team/d', 'team/e'], { ...dUserOnly, yes: true })).status).toBe('success');
+    const userE = path.resolve(diamond.nativeSkill('opencode', 'user', 'e'), '../..');
+    const projectD2 = path.resolve(diamond.nativeSkill('opencode', 'project', 'd'), '../..');
+    await fs.remove(userE);
+    const exactDiamond = await runRecovery('sync', ['team/d'], {
+      ...dProject, targets: ['opencode'],
+      exactTargets: [{ pluginId: 'team/d', agent: 'opencode', scope: 'project' }],
+    });
+    expect(exactDiamond.ok, JSON.stringify(exactDiamond.errors)).toBe(true);
+    expect(await fs.pathExists(userE)).toBe(true);
+    expect(await fs.pathExists(projectD2)).toBe(false);
+  }, 30000);
+
+  // Test Value Gate: an unreadable sibling dependency branch of a retained undeclared Project
+  // consumer must fail closed and preserve its scoped Project dependency during User install.
+  it('preserves a scoped Project dependency when a retained consumer has an unreadable sibling branch', async () => {
+    const value = await fixture(false, ['opencode'], { b: ['d'], c: ['d', 'm'], d: ['x'], m: ['x'], x: [] }, (name, manifest) => {
+      if (name === 'x' || name === 'm') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
+    });
+    const user = { ...value.options, scope: 'user' as const, context: 'project' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    const rootDir = (scope: 'user' | 'project', name: string) => path.resolve(value.nativeSkill('opencode', scope, name), '../..');
+    expect((await runPublicLifecycle('install', ['team/b', 'team/c'], { ...project, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('remove', ['team/c'], { ...project, only: 'requirements', yes: true })).status).toBe('success');
+    await fs.remove(rootDir('project', 'm'));
+
+    const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env: value.options.env });
+    const failing = failDemandManifestRead(active.snapshotPath, 'm', 'recovery.plan');
+    try {
+      const installed = await runRecovery('install', ['team/d'], { ...user, yes: true }, failing.runtime);
+      expect(installed.ok, JSON.stringify(installed.errors)).toBe(true);
+      expect(failing.failed()).toBe(true);
+      expect(await fs.pathExists(rootDir('project', 'x'))).toBe(true);
+      expect(await fs.pathExists(rootDir('project', 'd'))).toBe(false);
+    } finally { failing.restore(); }
+  }, 30000);
+
+  // Test Value Gate: exact Project target sync must expose a foreign Project copy conflict
+  // during prepareRecovery Review even when the User provider itself is already healthy.
+  it('surfaces a foreign Project copy conflict in prepareRecovery review for exact Project target sync', async () => {
+    const value = await fixture(false, ['opencode'], { b: ['d'], d: [] });
+    const userOnly = { ...value.options, scope: 'user' as const, context: 'user' as const };
+    const project = { ...value.options, scope: 'project' as const, context: 'project' as const };
+    await fs.remove(await resolveIntentPath({ ...value.options, scope: 'user' }));
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    const projectDir = path.resolve(value.nativeSkill('opencode', 'project', 'd'), '../..');
+    expect((await runPublicLifecycle('install', ['team/d'], { ...userOnly, yes: true })).status).toBe('success');
+    expect((await runPublicLifecycle('install', ['team/b'], { ...project, yes: true })).status).toBe('success');
+    await fs.outputFile(path.join(projectDir, 'foreign.txt'), 'Keep me');
+
+    const plan = await prepareRecovery('sync', ['team/d'], {
+      ...project, targets: ['opencode'],
+      exactTargets: [{ pluginId: 'team/d', agent: 'opencode', scope: 'project' }],
+    });
+    try {
+      expect(plan.blockExecution).toBe(true);
+      expect(plan.receipt.blockers.length).toBeGreaterThan(0);
+      const receipt = await executeRecovery(plan, { yes: true });
+      expect(receipt.ok).toBe(false);
+      expect(receipt.blockers.length).toBeGreaterThan(0);
+    } finally { await plan.context.dispose(); }
   }, 30000);
 });

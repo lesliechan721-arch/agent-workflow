@@ -11,7 +11,7 @@ import type { NativeCliInvocation } from '../../src/utils/native-cli.js';
 import * as registry from '../../src/platforms/registry.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
-import { git } from '../helpers/catalog-source-fixture.js';
+import { git, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { createNativeDependencyCatalog, snapshotRegularTree } from '../helpers/write-command-fixture.js';
@@ -414,4 +414,300 @@ it('retires the redundant generic provider while preserving an independently dec
   expect(await Promise.all(preserved.map(snapshotRegularTree))).toEqual(before);
   const status = await run('status', '--context', 'project');
   expect(status.parseJsonStdout()).toMatchObject({ data: { allSatisfied: true, inSync: true } });
+}, 60_000);
+
+// Test Value Gate: retiring a Grok Project copy during remove --scope project must invalidate
+// inspect and verify that the User provider is visible from the Project view after unshadowing.
+it.each(['visible', 'hidden'] as const)('verifies Grok Project visibility after retiring a Project copy on remove (%s)', async (visibility) => {
+  const { cwd, env } = await chain('grok', 'hook');
+  const host = resolvePlatformConfigRoot('grok', { cwd, env });
+  const projectPackage = (name: string) => path.join(cwd, '.grok/plugins/aw-local-' + name);
+  const registrations = new Map<string, { name: string; path: string; source: string }>();
+  const nativeCliRunner = async ({ args, cwd: workspace }: NativeCliInvocation) => {
+    let stdout: string;
+    if (args.includes('--version')) stdout = 'grok 1.0.77';
+    else if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify([...registrations.values()].map((entry) =>
+      ({ ...entry, repo_key: 'local-' + entry.name, version: '1.0.0', status: 'installed' })));
+    else if (args[0] === 'inspect') {
+      const visible = new Map([...registrations.values()].map(({ name, path }) => [name, { name, path, scope: 'user', enabled: true }]));
+      if (workspace === cwd) for (const name of ['leaf', 'provider', 'middle', 'root']) {
+        if (await fs.pathExists(projectPackage(name))) visible.set(name, { name, path: projectPackage(name), scope: 'project', enabled: true });
+      }
+      const plugins = [...visible.values()];
+      const leaf = visible.get('leaf');
+      const hook = leaf && (visibility !== 'hidden' || workspace !== cwd || leaf.scope === 'project')
+        && await fs.pathExists(path.join(leaf.path, 'hooks/hooks.json'));
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins, agents: [], mcpServers: [],
+        skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
+          path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })),
+        hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),
+          source: { type: 'plugin', plugin_name: 'leaf', path: leaf.path } }] : [],
+      });
+    } else throw new Error('Unexpected Grok command ' + JSON.stringify(args));
+    return { exitCode: 0, stderr: '', stdout };
+  };
+  const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
+  expect((await run('install', 'local/root', 'local/provider', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
+  for (const name of ['leaf', 'provider']) {
+    const awaiting = name === 'leaf'
+      ? await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')
+      : await run('sync', 'local/provider', '--context', 'user', '--yes');
+    const diagnostic = awaiting.parseJsonStdout<CommandResult<LifecycleData>>().diagnostics.find((issue) =>
+      issue.code === 'grokNativeInstallRecovery' && issue.subject?.pluginId === 'local/' + name);
+    const source = diagnostic?.detail?.path;
+    if (typeof source !== 'string') throw new Error('Missing trust request for ' + name);
+    const location = path.join(host, 'installed-plugins', 'local-' + name);
+    await fs.copy(source, location);
+    registrations.set(name, { name, source, path: location });
+  }
+  expect((await run('sync', 'local/provider', '--context', 'user', '--yes')).exitCode).toBe(0);
+
+  const moved = await run('remove', 'local/provider', '--scope', 'project', '--context', 'project', '--yes');
+  const result = moved.parseJsonStdout<CommandResult<LifecycleData>>();
+  if (visibility === 'visible') {
+    expect(moved.exitCode, JSON.stringify(result.diagnostics)).toBe(0);
+    expect(await fs.pathExists(projectPackage('provider'))).toBe(false);
+    expect(await fs.pathExists(projectPackage('leaf'))).toBe(false);
+  } else {
+    expect(moved.exitCode).not.toBe(0);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'userProviderNotSatisfied' }));
+  }
+}, 60_000);
+
+// Test Value Gate: verifyProviderReplacement must accept verified-empty Project transitive
+// dependencies (intentionalEmpty and capabilityOnlyEmpty) during User->Project removal.
+it.each(['intentionalEmpty', 'capabilityOnlyEmpty'] as const)('switches User->Project when a transitive Project dependency is %s', async (kind) => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const cwd = await fs.realpath(layout.fixtureCwd);
+  await git(cwd, ['init', '--quiet']);
+  installNativeTestDiscovery({ platforms: ['opencode'], executable: process.execPath });
+  const catalog = path.join(cwd, 'catalog');
+  await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+    config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] } });
+  for (const name of ['provider', 'root']) {
+    await fs.outputFile(path.join(catalog, 'plugins', name, 'skills', name + '-skill', 'README.md'), name + ' skill.\n');
+  }
+  await fs.outputFile(path.join(catalog, 'plugins/leaf/render.mjs'),
+    'console.log(JSON.stringify({ version: 3, components: [], unmet: [], omitted: [] }));\n');
+  await createNativeDependencyCatalog(catalog, ['leaf', 'provider', 'root'].map((name) => ({
+    name,
+    dependencies: name === 'root' ? ['provider'] : name === 'provider' ? ['leaf'] : [],
+    configureManifest(manifest) {
+      manifest.version = '1.0.0';
+      manifest.platforms = ['opencode'];
+      if (name === 'leaf') {
+        delete manifest.skills;
+        if (kind === 'capabilityOnlyEmpty') manifest.extensions = { agents: [{ name: 'unsupported-role', description: 'Role', prompt: 'Do work.' }] };
+        manifest.scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
+        manifest.artifacts = { configKeys: [], scopes: ['project', 'user'] };
+      }
+    },
+  })));
+  await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env, impactConfirmed: true });
+  await setTargets({ cwd, env, scope: 'user' }, ['opencode']);
+  const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env });
+
+  expect((await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')).exitCode).toBe(0);
+  expect((await run('install', 'local/root', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
+  const switched = await run('remove', 'local/provider', '--scope', 'user', '--context', 'project', '--yes');
+  const result = switched.parseJsonStdout<CommandResult<LifecycleData>>();
+  expect(switched.exitCode, JSON.stringify(result.diagnostics)).toBe(0);
+}, 60_000);
+
+// Test Value Gate: Grok Project->User removal must accept supplement-only (rules-only) User
+// transitive dependencies and cleanly retire both the Project package and Project rule file.
+it('switches Grok Project->User with a rules-only transitive dependency', async () => {
+  const { env, layout } = getCurrentSourceTestIsolation();
+  const cwd = await fs.realpath(layout.fixtureCwd);
+  await git(cwd, ['init', '--quiet']);
+  installNativeTestDiscovery({ platforms: ['grok'], executable: process.execPath });
+  const catalog = path.join(cwd, 'catalog');
+  await replaceCatalogSourcesConfig({ env, expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+    config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: catalog }] } });
+  for (const name of ['provider', 'root']) {
+    await fs.outputFile(path.join(catalog, 'plugins', name, 'skills', name + '-skill', 'README.md'), name + ' skill.\n');
+  }
+  await createNativeDependencyCatalog(catalog, ['leaf', 'provider', 'root'].map((name) => ({
+    name,
+    dependencies: name === 'root' ? ['provider'] : name === 'provider' ? ['leaf'] : [],
+    configureManifest(manifest) {
+      manifest.version = '1.0.0';
+      manifest.platforms = ['grok'];
+      if (name === 'leaf') {
+        delete manifest.skills;
+        manifest.extensions = { instructions: [{ name: 'leaf-rule', title: 'Leaf rule', content: 'Follow leaf rule.', coverage: ['main'] }] };
+      }
+    },
+  })));
+  await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env, impactConfirmed: true });
+  await setTargets({ cwd, env, scope: 'user' }, ['grok']);
+  const host = resolvePlatformConfigRoot('grok', { cwd, env });
+  const projectPackage = (name: string) => path.join(cwd, '.grok/plugins/aw-local-' + name);
+  const registrations = new Map<string, { name: string; path: string; source: string }>();
+  const nativeCliRunner = async ({ args, cwd: workspace }: NativeCliInvocation) => {
+    let stdout: string;
+    if (args.includes('--version')) stdout = 'grok 1.0.77';
+    else if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify([...registrations.values()].map((entry) =>
+      ({ ...entry, repo_key: 'local-' + entry.name, version: '1.0.0', status: 'installed' })));
+    else if (args[0] === 'inspect') {
+      const visible = new Map([...registrations.values()].map(({ name, path }) => [name, { name, path, scope: 'user', enabled: true }]));
+      if (workspace === cwd) for (const name of ['provider', 'root']) {
+        if (await fs.pathExists(projectPackage(name))) visible.set(name, { name, path: projectPackage(name), scope: 'project', enabled: true });
+      }
+      const plugins = [...visible.values()];
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: true, plugins, agents: [], mcpServers: [],
+        skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
+          path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })), hooks: [] });
+    } else throw new Error('Unexpected Grok command ' + JSON.stringify(args));
+    return { exitCode: 0, stderr: '', stdout };
+  };
+  const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
+  expect((await run('install', 'local/root', 'local/provider', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
+  const awaiting = await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes');
+  const source = awaiting.parseJsonStdout<CommandResult<LifecycleData>>().diagnostics.find((issue) =>
+    issue.code === 'grokNativeInstallRecovery' && issue.subject?.pluginId === 'local/provider')?.detail?.path as string;
+  const location = path.join(host, 'installed-plugins', 'local-provider');
+  await fs.copy(source, location);
+  registrations.set('provider', { name: 'provider', source, path: location });
+  expect((await run('sync', 'local/provider', '--context', 'user', '--yes')).exitCode).toBe(0);
+
+  const moved = await run('remove', 'local/provider', '--scope', 'project', '--context', 'project', '--yes');
+  const result = moved.parseJsonStdout<CommandResult<LifecycleData>>();
+  expect(moved.exitCode, JSON.stringify(result.diagnostics)).toBe(0);
+  expect(await fs.pathExists(projectPackage('provider'))).toBe(false);
+  expect(await fs.pathExists(path.join(cwd, '.grok/rules/aw-local-leaf-leaf-rule.md'))).toBe(false);
+  expect(await fs.pathExists(path.join(host, 'rules/aw-local-leaf-leaf-rule.md'))).toBe(true);
+}, 60_000);
+
+// Test Value Gate: retained undeclared Project consumers must still enforce Grok project trust,
+// Grok post-unshadowing visibility, and Pi User-package visibility on remove --scope project.
+it.each(['grok-untrusted', 'grok-hidden-hook'] as const)('protects retained undeclared Grok consumers on remove --scope project (%s)', async (mode) => {
+  const { cwd, env } = await chain('grok', 'hook');
+  const host = resolvePlatformConfigRoot('grok', { cwd, env });
+  const projectPackage = (name: string) => path.join(cwd, '.grok/plugins/aw-local-' + name);
+  const registrations = new Map<string, { name: string; path: string; source: string }>();
+  let projectTrusted = true;
+  const nativeCliRunner = async ({ args, cwd: workspace }: NativeCliInvocation) => {
+    let stdout: string;
+    if (args.includes('--version')) stdout = 'grok 1.0.77';
+    else if (args[0] === 'plugin' && args[1] === 'list') stdout = JSON.stringify([...registrations.values()].map((entry) =>
+      ({ ...entry, repo_key: 'local-' + entry.name, version: '1.0.0', status: 'installed' })));
+    else if (args[0] === 'inspect') {
+      const visible = new Map([...registrations.values()].map(({ name, path }) => [name, { name, path, scope: 'user', enabled: true }]));
+      if (workspace === cwd) for (const name of ['leaf', 'provider', 'middle', 'root']) {
+        if (await fs.pathExists(projectPackage(name))) visible.set(name, { name, path: projectPackage(name), scope: 'project', enabled: true });
+      }
+      const plugins = [...visible.values()];
+      const leaf = visible.get('leaf');
+      const hook = leaf && (mode !== 'grok-hidden-hook' || workspace !== cwd || leaf.scope === 'project')
+        && await fs.pathExists(path.join(leaf.path, 'hooks/hooks.json'));
+      stdout = JSON.stringify({ grokVersion: '1.0.77', projectTrusted: workspace === cwd ? projectTrusted : true, plugins, agents: [], mcpServers: [],
+        skills: plugins.map(({ name, path: root }) => ({ name: name + '-skill', source: { type: 'plugin', plugin_name: name,
+          path: path.join(root, 'skills', name + '-skill', 'SKILL.md') } })),
+        hooks: hook ? [{ event: '(plugin)', hookType: 'file', matcher: null, target: path.join(leaf.path, 'hooks/hooks.json'),
+          source: { type: 'plugin', plugin_name: 'leaf', path: leaf.path } }] : [] });
+    } else throw new Error('Unexpected Grok command ' + JSON.stringify(args));
+    return { exitCode: 0, stderr: '', stdout };
+  };
+  const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
+  expect((await run('install', 'local/middle', 'local/provider', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
+  for (const name of ['leaf', 'provider']) {
+    const awaiting = name === 'leaf'
+      ? await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')
+      : await run('sync', 'local/provider', '--context', 'user', '--yes');
+    const source = awaiting.parseJsonStdout<CommandResult<LifecycleData>>().diagnostics.find((issue) =>
+      issue.code === 'grokNativeInstallRecovery' && issue.subject?.pluginId === 'local/' + name)?.detail?.path as string;
+    const location = path.join(host, 'installed-plugins', 'local-' + name);
+    await fs.copy(source, location);
+    registrations.set(name, { name, source, path: location });
+  }
+  expect((await run('sync', 'local/provider', '--context', 'user', '--yes')).exitCode).toBe(0);
+  expect((await run('remove', 'local/middle', '--scope', 'project', '--only', 'requirements', '--yes')).exitCode).toBe(0);
+  if (mode === 'grok-untrusted') projectTrusted = false;
+
+  const moved = await run('remove', 'local/provider', '--scope', 'project', '--context', 'project', '--yes');
+  const result = moved.parseJsonStdout<CommandResult<LifecycleData>>();
+  if (mode === 'grok-untrusted') {
+    expect(moved.exitCode).toBe(3);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'dependencyStillRequired' }));
+    expect(await fs.pathExists(projectPackage('provider'))).toBe(true);
+  } else {
+    expect(moved.exitCode).toBe(4);
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'userProviderNotSatisfied' }));
+  }
+}, 60_000);
+
+it('protects retained undeclared Pi consumers when User packages are filtered in the project', async () => {
+  const isolation = getCurrentSourceTestIsolation();
+  const cwd = await fs.realpath(isolation.layout.fixtureCwd);
+  const source = path.join(cwd, 'pi-catalog');
+  const bin = path.join(cwd, 'bin');
+  const env = { ...isolation.env, PATH: bin };
+  await git(cwd, ['init', '--quiet']);
+  await fs.outputFile(path.join(bin, process.platform === 'win32' ? 'pi.exe' : 'pi'), 'fixture entry', { mode: 0o755 });
+  for (const name of ['provider', 'root']) {
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name + '-skill', 'SKILL.md'), `---\nname: ${name}-skill\ndescription: ${name}\n---\n`);
+    await fs.outputFile(path.join(source, 'plugins', name, 'skills', name + '-skill', 'README.md'), `${name}\n`);
+  }
+  await createDependencyCatalogSnapshotFixture(source, [
+    { name: 'provider', configureManifest: (m) => { m.platforms = ['pi']; m.skills = './skills'; delete m.extensions; } },
+    { name: 'root', dependencies: ['provider'], configureManifest: (m) => { m.platforms = ['pi']; m.skills = './skills'; delete m.extensions; } },
+  ]);
+  await replaceCatalogSourcesConfig({
+    config: { schemaVersion: 2, sources: [{ id: 'local', type: 'path', primary: true, path: source }] },
+    expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest, env,
+  });
+  await syncCatalogSourceGeneration({ sourceId: 'local', cliVersion: '1.0.0', env });
+  await setTargets({ cwd, env, scope: 'user' }, ['pi']);
+  const userRoot = resolvePlatformConfigRoot('pi', { cwd, env });
+  const projectRoot = path.join(cwd, '.pi');
+  await fs.outputJson(path.join(userRoot, 'settings.json'), { defaultProjectTrust: 'always' });
+  let filterUserInProject = false;
+  const nativeCliRunner = async ({ args, cwd: nativeCwd }: NativeCliInvocation) => {
+    const reply = (stdout: string) => ({ exitCode: 0, stdout, stderr: '' });
+    if (args.includes('--version')) return reply('1.5.0');
+    if (args.includes('--help')) return reply('Pi coding agent');
+    const userCfg = await fs.readJson(path.join(userRoot, 'settings.json'), { throws: false }).catch(() => null) ?? {};
+    const projCfg = await fs.readJson(path.join(projectRoot, 'settings.json'), { throws: false }).catch(() => null) ?? {};
+    const userPkgs: string[] = userCfg.packages ?? [];
+    const projPkgs: string[] = projCfg.packages ?? [];
+    if (args[0] === 'list') {
+      const lines: string[] = [];
+      if (userPkgs.length) {
+        lines.push('User packages:');
+        for (const item of userPkgs) lines.push(`  ${item}${nativeCwd === cwd && filterUserInProject ? ' (filtered)' : ''}`, `    ${path.join(userRoot, item)}`);
+      }
+      if (nativeCwd === cwd && projPkgs.length) {
+        lines.push('Project packages:');
+        for (const item of projPkgs) lines.push(`  ${item}`, `    ${path.join(projectRoot, item)}`);
+      }
+      return reply(lines.length ? lines.join('\n') + '\n' : 'No packages installed.\n');
+    }
+    const targetRoot = args.includes('--local') ? projectRoot : userRoot;
+    const settingsFile = path.join(targetRoot, 'settings.json');
+    const current = await fs.readJson(settingsFile, { throws: false }).catch(() => null) ?? {};
+    const pkgs: string[] = current.packages ?? [];
+    const targetPath = args.at(-1)!;
+    const rel = path.relative(targetRoot, targetPath).split(path.sep).join('/');
+    if (args[0] === 'install') {
+      await fs.outputJson(settingsFile, { ...current, packages: [...new Set([...pkgs, rel])] });
+      return reply(`Installed ${targetPath}`);
+    }
+    if (args[0] === 'remove') {
+      await fs.outputJson(settingsFile, { ...current, packages: pkgs.filter((p) => p !== rel && path.resolve(targetRoot, p) !== path.resolve(targetPath)) });
+      return reply(`Removed ${targetPath}`);
+    }
+    throw new Error('Unexpected Pi command: ' + JSON.stringify(args));
+  };
+  const run = (...args: string[]) => runCliEntry(['plugin', ...args, '--json'], { cwd, env, nativeCliRunner });
+  expect((await run('install', 'local/root', 'local/provider', '--scope', 'project', '--context', 'project', '--yes')).exitCode).toBe(0);
+  expect((await run('install', 'local/provider', '--scope', 'user', '--context', 'user', '--yes')).exitCode).toBe(0);
+  expect((await run('remove', 'local/root', '--scope', 'project', '--only', 'requirements', '--yes')).exitCode).toBe(0);
+  filterUserInProject = true;
+
+  const moved = await run('remove', 'local/provider', '--scope', 'project', '--context', 'project', '--yes');
+  const result = moved.parseJsonStdout<CommandResult<LifecycleData>>();
+  expect(moved.exitCode).toBe(3);
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'dependencyStillRequired' }));
+  expect(await fs.pathExists(path.join(projectRoot, 'aw-packages', 'aw-local-provider'))).toBe(true);
 }, 60_000);
