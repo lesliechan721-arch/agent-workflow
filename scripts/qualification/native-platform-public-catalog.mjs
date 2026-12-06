@@ -19,8 +19,8 @@ export const shippedDynamicPlugins = {
   'agent-orchestrate': { skills: ['orchestrate-arena', 'orchestrate-swarm'], instructions: [], roles: [] },
   'dev-workflow': {
     skills: [
-      'dev-architect', 'dev-benchmark', 'dev-correct', 'dev-debug', 'dev-design', 'dev-implement',
-      'dev-investigate', 'dev-review', 'dev-tdd', 'dev-verify', 'dev-verify-author', 'dev-workflow',
+      'dev-architect', 'dev-benchmark', 'dev-correct', 'dev-debug', 'dev-design', 'dev-formal-verify-author',
+      'dev-implement', 'dev-investigate', 'dev-review', 'dev-tdd', 'dev-verify', 'dev-verify-author', 'dev-workflow',
     ],
     instructions: [],
     roles: [],

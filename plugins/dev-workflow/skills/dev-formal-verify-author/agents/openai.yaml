@@ -1,0 +1,6 @@
+interface:
+  display_name: "dev-formal-verify-author"
+  short_description: "为高危并发或状态机代码创建与维护形式化验证 Skill。"
+  default_prompt: "$dev-formal-verify-author 为高危并发或状态机逻辑创建或维护形式化验证 Skill 并验证负例敏感性。"
+policy:
+  allow_implicit_invocation: false

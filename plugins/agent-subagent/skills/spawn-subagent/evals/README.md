@@ -51,7 +51,7 @@ aw dev eval prepare agent-subagent spawn-subagent --suite trigger-dev-workflow -
 
 `provider-evals.json` 的 42 个独立 case 验证默认原生参数、明确指定的 `model` / `reasoning_effort` / `agent_type`、多子任务之间 override 隔离，以及 V1/V2 的干净、部分、完整历史上下文与参数冲突。其中常规均衡单席与显式声明“固定沿用宿主原生默认”的简单/复杂用例继续核对默认参数，不把缺省参数作为动态能力分配的证据；零配置下按 `fast`/`frontier` 档位主动选型与缺档借位由独立的 `routing-native-bias` suite 覆盖。Engine 每次只把一个 case、variant 和 attempt 交给 adapter。prepare 只生成 `CodexWorkflowRequest v1`；grade 只使用 Engine normalized evidence。显式 `$skill` 从 case 机械重建；隐式加载只接受 `skillLoads` evidence。spawn 路由只用 normalized evidence 中保留的原始 `spawn_agent` arguments、output 和 status 评分，不根据 query、最终说明或调用摘要猜测证据。零 spawn 仍是阻断用例的硬门禁；解释只检查非空，并用单行 `ROUTING_BLOCK_REASON=<枚举>` 记录结构化原因。Engine 或 grade 失败会停止 batch，不重试。
 
-Codex 默认原生角色不传 `agent_type`，按需在提示中纳入 `assets/task-instructions.md` 的核心边界。普通 V1/V2 调用在沿用宿主默认时省略 model/effort；本次指定的值按字段传递。V2 全历史继承省略 model/effort，硬参数与全历史冲突时继续阻断。同等能力、费用与条件下的数组顺序、无匹配时的默认回落和调用方已锁方案另由 `execution-configuration` 直接检查。
+Codex 默认原生角色不传 `agent_type`，默认在提示中保留 `assets/task-instructions.md` 的核心底线。普通 V1/V2 调用在沿用宿主默认时省略 model/effort；本次指定的值按字段传递。V2 全历史继承省略 model/effort，硬参数与全历史冲突时继续阻断。同等能力、费用与条件下的数组顺序、无匹配时的默认回落和调用方已锁方案另由 `execution-configuration` 直接检查。
 
 ```bash
 aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile project-default --runs 3 --output /tmp/aw-eval-specs/spawn-subagent-routing --json

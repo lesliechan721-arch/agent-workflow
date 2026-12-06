@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "defaults": {},
+  "profiles": {
+    "project-default": {
+      "platform": "codex",
+      "scope": "project",
+      "plugins": {
+        "dev-workflow": {},
+        "decision-kit": {},
+        "human-content": {},
+        "agent-subagent": {},
+        "agent-orchestrate": {}
+      }
+    }
+  },
+  "suites": [
+    {
+      "id": "behavior",
+      "kind": "conversation",
+      "cases": "behavior-cases.json",
+      "profiles": [
+        "project-default"
+      ],
+      "runs": 1,
+      "timeoutMs": 300000
+    }
+  ]
+}

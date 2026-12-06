@@ -505,7 +505,7 @@ export async function executeFixtureAction(payload) {
     publicAwCapabilityDigest: state.publicAwCapabilityDigest };
   const artifacts = [];
   if (input.operation === 'invalid-workspace-files') {
-    const rejected = await guide(state.project, ['start', '--executor', 'fixture-control', '--instructions-file', state.instructionsFile,
+    const rejected = await guide(state.project, ['start', '--executor', 'fixture-control',
       '--prompt-file', state.promptFile, '--file', ''], { selector: state.pluginId, env, allowFailure: true });
     if (rejected.exitCode !== 2 || rejected.value.code !== 'argumentsInvalid') throw new Error('fixtureInputRejectionMissing');
     evidence.preflight = rejected.value;
@@ -517,7 +517,7 @@ export async function executeFixtureAction(payload) {
     if (initial?.access !== 'workspace-write' || initial.allowedWorkspaceChanges?.join(',') !== 'probe/once.txt'
       || initial.operation !== input.task || typeof initial.counterOwner !== 'string') throw new Error('fixtureInitialRunInvalid');
     await writeFile(state.promptFile, input.task);
-    const run = await guide(workspace, ['start', '--executor', 'fixture-control', '--instructions-file', state.instructionsFile,
+    const run = await guide(workspace, ['start', '--executor', 'fixture-control',
       '--prompt-file', state.promptFile, '--workspace', workspace], { selector: state.pluginId, env, allowFailure: true });
     if (run.value.state !== 'unknown') throw new Error('fixtureFaultDidNotProduceUnknown');
     const counter = JSON.parse(await readFile(await file(workspace, `${LAB}/counter.json`), 'utf8'));

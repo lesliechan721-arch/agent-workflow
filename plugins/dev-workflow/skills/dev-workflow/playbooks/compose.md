@@ -38,6 +38,7 @@ node scripts/decision-log.mjs append <logfile> --phase <阶段> --decision "<决
 
 ## Phase D：端到端整体验收
 
-对照 Phase A 完成谓词在**真实产品**上整体验收（不止跑自建 harness），核对累计 diff 与跨阶段组合；抽查 `decisions.tsv` 确认每条 evidence 路径可达且与事实一致。重要收口先经 `spawn-subagent` 派独立干净上下文执行 `dev-verify`，再由主协调者直接加载执行 `dev-review`（触发其独立视角审查与按需对抗实测）。若过程暴露反复同类坑，提示用户后续可用 `dev-correct` 固化进仓库防线。
+1. **真实产品与台账验收**：对照 Phase A 完成谓词在**真实产品**上整体验收（不止跑自建 harness），核对累计 diff 与跨阶段组合，并抽查 `decisions.tsv` 确认每条 evidence 路径可达且与事实一致。
+2. **收口门禁与审查闭环**：直接遵循 `playbooks/implement.md` Phase 4 的 Ready Gate、独立 `dev-verify`（Fail-Fast）→ 盲区移交主控 `dev-review`、Spec 疑点分层处置、分级重验与 2 轮收敛上限。若过程暴露反复同类坑或验证搭建痛点，末尾一句话提示后续可用 `dev-correct` 或 `dev-verify-author` 固化。
 
 **回复**：定制阶段路线与严谨度理由、改前/改后基线对照、`decisions.tsv` 路径、逐项对照完成谓词的 `VERIFIED / NOT VERIFIED / INCONCLUSIVE` 结果、累计改动与剩余未决项。

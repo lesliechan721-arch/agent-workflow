@@ -193,11 +193,12 @@ lines.once('line', async (line) => {
       assert.match(fresh.stdout, /# Local fixture result/);
       const observed = await calls(capture, current.workspace);
       assert.deepEqual(observed.map(({ revision }) => revision), ['original', 'updated']);
+      const defaultInstructions = await readFile(path.join(current.workspace, '.agents', 'skills', 'spawn-subagent', 'assets', 'task-instructions.md'), 'utf8');
       for (const [index, expected] of [transitioned.instructionsBefore, transitioned.instructionsAfter].entries()) {
         const { request, environmentValue } = observed[index];
         assert.equal(request.protocolVersion, 7);
         assert.equal(request.permissionMode, 'default');
-        assert.equal(request.prompt, `Instructions:\n${expected}\n\nTask:\n${prompt}`);
+        assert.equal(request.prompt, `Instructions:\n${defaultInstructions}\n\n${expected}\n\nTask:\n${prompt}`);
         assert.equal(request.execution.model, undefined);
         assert.equal(request.execution.reasoningEffort, undefined);
         assert.equal(environmentValue, 'explicit-local-value');
@@ -223,7 +224,8 @@ lines.once('line', async (line) => {
     assert.equal(result.value.state, 'completed');
     const seen = await calls(capture, j15.workspace);
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].request.prompt, `Instructions:\n${await readFile(custom.instructionsFile, 'utf8')}\n\nTask:\n${await readFile(custom.promptFile, 'utf8')}`);
+    const j15DefaultInstructions = await readFile(path.join(j15.workspace, '.agents', 'skills', 'spawn-subagent', 'assets', 'task-instructions.md'), 'utf8');
+    assert.equal(seen[0].request.prompt, `Instructions:\n${j15DefaultInstructions}\n\n${await readFile(custom.instructionsFile, 'utf8')}\n\nTask:\n${await readFile(custom.promptFile, 'utf8')}`);
     checks.push('J15 loaded Guide uses one unregistered instructions file and file-based task input');
 
     const j16 = await fixture(root, env, composition, 'J16');
