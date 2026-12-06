@@ -83,12 +83,12 @@ metadata:
 ## Phase 3：Frontier 动态多代理执行（Execution Loop）
 
 1. **按需探索落盘**：需跨多模块查清陌生实现时，优先用可用的 `explore-facts`（否则经 `spawn-subagent` 派只读调查）；由主协调者核验后独占落盘至 `<task>/research/<topic>.md`，供后续切片传路径引用。
-2. **第 1 片探路合入**：先在主工作树完成并验真第 1 片高风险/共享基础切片，标 `verified`（并按需入账 `decisions.tsv`）后再放行 `Blocked by` 全为 `verified` 的就绪前沿。
+2. **第 1 片探路合入**：先在主工作树完成并验真第 1 片高风险/共享基础切片（优先在真实风险表面而非仅单测验证关键假设），标 `verified`（并按需入账 `decisions.tsv`）后再放行 `Blocked by` 全为 `verified` 的就绪前沿。
 3. **按需隔离与合并**：
    - **Tier 0/1 与串行切片**：直接复用主工作树，不建 worktree。
    - **同波并发写入（≥2 张就绪切片并行写代码）**：**读取 `references/parallel-worktree.md`**，严格执行先决基线提交门禁（不满足则退回主工作树串行）、临时 worktree 隔离、绝对路径与回执兜底、冲突升级及合入后集成复验清理。
 4. **多代理委派与编排协作**：
-   - **常规切片实现**：经 `spawn-subagent`（默认中性执行角色、全新干净上下文）采用 `assets/implementation-task-template.md` 派发；4 档模型选型交由 `spawn-subagent` 单真相源裁定，调用方传入领域与复杂度提示及已落盘文件指针。廉价稳定本地测试路径优先按 `dev-tdd` 先红后绿。
+   - **常规切片实现**：经 `spawn-subagent`（默认中性执行角色、全新干净上下文）采用 `assets/implementation-task-template.md` 派发；4 档模型选型交由 `spawn-subagent` 单真相源裁定，调用方传入领域与复杂度提示及已落盘文件指针。涉及行为新增或修改的切片须在回执中显式二选一（交付对应新增、更新或复用的有效行为测试及红/绿证据，或写明命中 `dev-tdd` 跳过条件的理由与替代实测）；若改动改变了既有 `verify-*` 依赖的公开契约，将其纳入本波消费者同步更新（严禁削弱断言换绿灯）。
    - **执行状态登记（Tier 1/2 外派必做）**：凡派发切片子代理（无论串行或并发），派发时在 `plan.md` 将该切片置 `Status: in_progress` 并登记 `Active Executions`；worker 退出并完成核验对账后（无论 `VERIFIED`、驳回还是中止），立即从 `Active Executions` 移出对应条目并更新 `Status`。
    - **批量覆盖或同题竞速**：调用 `orchestrate-swarm`（确定性机械批改优先 `Build the Lever`）。
    - **高代价多方案分歧**：调用 `orchestrate-arena`。
@@ -108,17 +108,22 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
      - **产品前提失实或体验明显糟糕**：触发 `Attack the Premise` / `Candor` 立刻停手，将运行证据与后果交回用户裁决。
    - **连续 2 次硬停**：同一切片或同一检查在同一前提下连续两次失败，**立刻停手不再打同类补丁**，一句话写下共同前提并先做直接证伪实验。
 
-## Phase 4：整体独立验真、审查与收口（Independent Verification & Closeout）
+## Phase 4：整体独立验真、双轴审查与止损收口（Independent Verification & Closeout）
 
-1. **相称验真与审查**：
-   - **Tier 0 及未外派编码的低风险 Tier 1**：主控直接在真实运行表面执行 `dev-verify` 核验整体正常、失败与恢复路径，并按改动风险或用户要求加载 `dev-review`。
-   - **Tier 2、涉及多代理编码合入或高风险跨边界 Tier 1**：全部切片合入、核对相对基线的累计 diff 并将 `plan.md` 置 `Stage: verifying` 后，依次完成两道收口：
-     - **`dev-verify`**：经 `spawn-subagent` 启动未参与编码的独立干净上下文（默认中性执行角色，**不附带** `assets/implementation-task-template.md`），传入相对基线的累计改动范围、`spec.md` 行为清单 / `plan.md` `Done Predicate` 与接受原型 `verdict.md`（如有），明确**只验真、绝不修改产品源码**，在真实运行表面核验整体行为（含接受界面的 `design-fidelity`），局部绿灯不替代整体闭合；
-     - **`dev-review`**：由**主协调者直接加载执行**（不把 `dev-review` 整体外包给子代理），传入累计改动、主要实现模型家族与 `spec.md`（逐条对照 Behavioral Checklist 与 Out of Scope；无 `spec.md` 时传原始请求、`plan.md` `Done Predicate` 与 `tasks/`），开启常规独立视角审查并按其条件升级对抗实测。
-2. **修复收口与清理**：实质缺陷交全新干净上下文的 fresh implementer 修复并重跑失效验证；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
+1. **Ready Gate 与轻量豁免**：迭代期先跑绿与本次改动直接相关的定向测试、类型检查、Lint 与必要构建并清理临时调试探针；交付前按仓库验证矩阵补齐所需全量门禁（改动共享底座、构建/打包链路或无可靠定向筛选时直接跑对应全量套件）。**纯只读分析或纯文档/注释/排版调整**（不触及公开协议、脚本或 Skill 契约）豁免重度独立实测与对抗审查，核对链接/格式/静态检查即收口。
+2. **相称验真与双轴审查（实测优先 → Fail-Fast → 盲区移交）**：
+   - **低风险、无跨边界且未外派编码的 Tier 0 单点改动**：由当前执行者直接在真实运行表面执行 `dev-verify`（明标“作者自测覆盖”），仅在用户要求时加载 `dev-review`。
+   - **其余改动**：全部切片合入、核对相对基线的累计 diff 并将 `plan.md`（如有）置 `Stage: verifying` 后，依次完成两道收口：
+     - **`dev-verify`（主防线）**：由主协调者直接加载 `dev-verify`，按其委派模板启动 1 席独立验真（**不附带** `assets/implementation-task-template.md`），传入 `spec.md` §4/§6（或 `plan.md` `Done Predicate` / 原始请求）、接受原型 `verdict.md`、Ready Gate 构建身份与已通过真实测试回执及本轮 `evidence/`（或系统临时目录）。**Fail-Fast**：核心用户行为判 `失败` 时先交新上下文修复并定向复验，不送入 `dev-review`；命中 `需求/Spec 疑点` 按第 3 条分层处置。
+     - **`dev-review`（聚焦盲区与质量）**：`dev-verify` 通过（或次要环境受阻但核心面已验）后，由主协调者直接加载执行，传入累计改动、主要实现模型家族、`dev-verify` 的 Delta 对账/实测结果/未覆盖盲区及 `spec.md` §4 与 Out of Scope（无 `spec.md` 传原始请求与 `plan.md`/`tasks/`），完成独立双轴审查、主控分诊及按需对抗实测。
+3. **Spec 疑点分流、阻塞修复与收敛硬停**：
+   - **`需求/Spec 疑点` 分层处置**：属 `工程默认(可改)` 或技术基线失实的，主控回流架构/修订 `spec.md` §5 并推进；属 `用户已确认` 产品规则、体验或边界冲突的，**立即暂停**并将运行/代码证据交用户裁决。
+   - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理或记后续）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；仅架构重塑、新行为引入或跨多文件大改才重跑完整独立 `dev-verify` + `dev-review`。
+   - **收敛硬停**：遵循 `dev-review` 完整审查 ≤ 2 轮上限；达上限仍阻塞，或同前提修复连败 2 次触发 `Attack the Premise` 证伪后仍未收拢时，立即硬停并交付证据给用户。
+4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，或本轮暴露同类重复缺陷，交付末尾分别一句话提示落地脚本/启动 `dev-verify-author` 或后续用 `dev-correct` 固化防线。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
 
 ## 安全暂停出口
 
-遇到用户显式暂停、预算上限耗尽、不可逆动作待授权或产品前提被推翻时，立即按 `references/recovery.md` 第 2 节执行安全暂停并汇报停点。
+遇到用户显式暂停、预算上限耗尽、完整审查达上限仍阻塞、不可逆动作待授权或产品前提被推翻时，立即按 `references/recovery.md` 第 2 节执行安全暂停并汇报停点。
 
-**回复**：实际变化与累计 diff 摘要、关键工程取舍与改变决定的原则点名、吞吐检查结论（Tier 1/2 答 4 问，Tier 0 一句单点直做依据）、`dev-verify` / `dev-review` 实测证据（含命令、关键输出及受限披露）、`plan.md` / `decisions.tsv` / `spec.md` 同步修订路径（如有），以及剩余未决项或停点说明。
+**回复**：实际变化与累计 diff 摘要、关键工程取舍与改变决定的原则点名、吞吐检查结论（Tier 1/2 答 4 问，Tier 0 一句单点直做依据）、`dev-verify` 真实表面实测证据与未覆盖盲区、`dev-review` 双轴分级审查与主控分诊结论（含按需对抗复跑输出及受限披露）、`plan.md` / `decisions.tsv` / `spec.md` 同步修订路径（如有），以及剩余未决项、验证沉淀或防线固化提示。

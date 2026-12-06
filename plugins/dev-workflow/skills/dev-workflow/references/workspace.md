@@ -31,6 +31,7 @@
 | `<task>/runs/<round>/plan.md`、`<task>/decisions.tsv`、`<task>/runs/<round>/handoffs/resume.md` | 主协调者独占（`plan.md` 为 `Stage`/`Budget`/`Status`/`Blocked by` 唯一真相源） | 子代理只读 |
 | `<task>/runs/<round>/tasks/<NN>-<slug>.md` | 主协调者创建不可变任务合同，核验后独占回填 `Execution Record` | 子代理只读 |
 | `<task>/runs/<round>/handoffs/task-<NN>-report.md` | 对应切片 `<NN>` 执行子代理写至主工作区绝对路径（沙箱禁跨工作树写时，在最终回复按同格式输出由主协调者代存） | 其余角色只读 |
+| `<task>/runs/<round>/evidence/` | 主协调者及获授权的独立 `dev-verify` 子代理按独立文件名写入（严禁覆写他人证据；沙箱禁写时在回复返回脚本正文由主协调者代存） | 其余角色只读 |
 | `<task>/research/<topic>.md` | 主协调者独占（核验只读探索产出后落盘） | 所有子代理只读 |
 | 代码工作区（主工作树或临时 worktree） | 主协调者分配的白名单写者（同波并发写规则见 `references/parallel-worktree.md`） | 其余只读 |
 

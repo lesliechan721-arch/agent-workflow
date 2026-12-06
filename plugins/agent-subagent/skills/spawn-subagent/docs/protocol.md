@@ -40,7 +40,7 @@ stdout 不得透传后端日志、原始服务事件或 MCP stdout。adapter 负
 | 数据 | 上限 |
 | --- | --- |
 | start 帧 | 8 MiB 编码后字节，不含 LF/CRLF |
-| task / instructions 输入 | 各 256 KiB；沿用现有合成逻辑 |
+| task / 合并 instructions 输入 | 各 256 KiB（外部始终前置内置默认底线，`--instructions-file` 在其后附加） |
 | 合成 prompt | 524352 UTF-8 字节，非空 |
 | message.text | 24,576 UTF-8 字节（24 KiB），非空；两个方向和所有工具入口相同 |
 | message 帧、含正文的桥接请求/响应及队列记录 | 256 KiB 编码后字节；容纳正文最坏 JSON 转义及封套 |
@@ -108,7 +108,7 @@ stdout 不得透传后端日志、原始服务事件或 MCP stdout。adapter 负
 | run | 只含 id、name、deadlineAt；id/name 在连接内固定。deadlineAt 必填，为 null 或 EpochMs；null 表示不设置执行期限。仅显式 start --deadline-ms N 时，由 worker 设为本次执行启动时刻加 N；恢复保留原 N 并计算新时刻；任何消息、等待和轮次不得重置。不能把 null 转成 0、30 分钟或其他默认计时 |
 | execution | executor 必填；model、reasoningEffort 可选且只在本次明确解析到值时出现；旧 execution.profile 字段必须拒绝。全部使用 Identifier；省略沿用后端默认，不生成空值 |
 | workspace | 必须为已存在的绝对目录，是 adapter 和后端的工作目录；不赋予额外访问或写权限 |
-| prompt | 非空 Text，首次执行保留任务及本次适用指令合成后的完整内容；是否有指令由父侧决定；恢复时仅本次新消息；不重新打开指令文件 |
+| prompt | 非空 Text，首次执行保留任务及本次适用指令合成后的完整内容；默认中性底线由父侧始终前置，是否附加额外指令文件由父侧决定；恢复时仅本次新消息；不重新打开指令文件 |
 | args | Text 数组，可为空；是后端的实际 argv，不经 shell，不当作 wrapper argv。整帧上限提供累计限制 |
 | communication | 必填 boolean，由 plan 将已安装配置缺省归一化为 true；wire 不猜默认值，所有 adapter 均须识别 |
 | resume | 必填 boolean，由 plan 将已安装配置缺省归一化为 true；与 communication 独立。配置 false 必须报告 disabled；true 可报告 enabled 或 unsupported |
