@@ -443,7 +443,7 @@ async function enforceCatalogActivationCandidatePolicy(options: {
   env: NodeJS.ProcessEnv;
   currentStore?: CatalogStoreEntry;
   debugLogger?: DebugLogger;
-}): Promise<{ preserveActive: boolean; currentManifest?: CatalogManifestV7 }> {
+}): Promise<{ preserveActive: boolean; currentManifest?: CatalogManifestV7; currentSnapshotRoot?: string }> {
   const configuredChanged = Boolean(options.active)
     && (options.active!.sourceConfigFingerprint !== options.candidate.sourceConfigFingerprint
       || options.active!.sourceIdentity !== options.candidate.sourceIdentity);
@@ -523,14 +523,32 @@ async function enforceCatalogActivationCandidatePolicy(options: {
   if (options.source.type === 'git'
     && options.active.logicalIdentity === options.candidate.logicalIdentity
     && options.active.snapshotDigest === options.candidate.snapshotDigest) {
-    return { currentManifest: previous.manifest, preserveActive: true };
+    return {
+      currentManifest: previous.manifest,
+      currentSnapshotRoot: previous.snapshotRoot,
+      preserveActive: true,
+    };
   }
-  if (options.mode === 'explicitSourceChange') return { currentManifest: previous.manifest, preserveActive: false };
+  if (options.mode === 'explicitSourceChange') {
+    return {
+      currentManifest: previous.manifest,
+      currentSnapshotRoot: previous.snapshotRoot,
+      preserveActive: false,
+    };
+  }
   if (options.source.type === 'path') {
-    return { currentManifest: previous.manifest, preserveActive: options.active.snapshotDigest === options.candidate.snapshotDigest };
+    return {
+      currentManifest: previous.manifest,
+      currentSnapshotRoot: previous.snapshotRoot,
+      preserveActive: options.active.snapshotDigest === options.candidate.snapshotDigest,
+    };
   }
   if (options.active.snapshotDigest === options.candidate.snapshotDigest) {
-    return { currentManifest: previous.manifest, preserveActive: true };
+    return {
+      currentManifest: previous.manifest,
+      currentSnapshotRoot: previous.snapshotRoot,
+      preserveActive: true,
+    };
   }
   const relation = compareStrictSemVer(
     options.candidate.catalogVersion,
@@ -544,7 +562,11 @@ async function enforceCatalogActivationCandidatePolicy(options: {
     code: 'catalogRollbackDetected', sourceId: options.sourceId,
     message: `Catalog source "${options.sourceId}" candidate version is lower than the Active version.`,
   });
-  return { currentManifest: previous.manifest, preserveActive: false };
+  return {
+    currentManifest: previous.manifest,
+    currentSnapshotRoot: previous.snapshotRoot,
+    preserveActive: false,
+  };
 }
 
 function enforceCatalogActivationImpactPolicy(options: {
@@ -584,7 +606,7 @@ async function inspectActivationImpact(options: {
   env: NodeJS.ProcessEnv;
   mode: 'generation' | 'identityChange';
   candidateManifest: CatalogManifestV7;
-  candidateSnapshotRoot?: string;
+  candidateSnapshotRoot: string;
   currentManifest?: CatalogManifestV7 | null;
   currentSnapshotRoot?: string;
   runtime?: CatalogGenerationServiceRuntime;
@@ -599,7 +621,7 @@ async function inspectActivationImpact(options: {
     ...(options.mode === 'generation'
       ? {
           candidateManifest: options.candidateManifest,
-          ...(options.candidateSnapshotRoot ? { candidateSnapshotRoot: options.candidateSnapshotRoot } : {}),
+          candidateSnapshotRoot: options.candidateSnapshotRoot,
           currentManifest: options.currentManifest,
           ...(options.currentSnapshotRoot ? { currentSnapshotRoot: options.currentSnapshotRoot } : {}),
         }
@@ -943,7 +965,9 @@ async function activateResolvedCandidate(options: {
             env: options.env,
             mode: options.impactMode ?? 'generation',
             candidateManifest: repairResolution?.manifest ?? lockedStore.manifest,
+            candidateSnapshotRoot: repairResolution?.rootDir ?? lockedStore.snapshotRoot,
             currentManifest: policy.currentManifest,
+            currentSnapshotRoot: policy.currentSnapshotRoot,
             runtime: options.runtime,
           });
           assertExpectedImpact({
@@ -1065,7 +1089,9 @@ async function activateReviewedSource(options: ActivateCatalogSourceOptions,
       source: resolved.source,
       mode: options.impactMode ?? 'generation',
       candidateManifest: resolved.resolution.manifest,
+      candidateSnapshotRoot: resolved.resolution.rootDir,
       currentManifest: policy.currentManifest,
+      currentSnapshotRoot: policy.currentSnapshotRoot,
       runtime: options.runtime,
     });
     assertExpectedImpact({
