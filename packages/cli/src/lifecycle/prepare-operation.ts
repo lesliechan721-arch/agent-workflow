@@ -162,9 +162,11 @@ export async function prepareJointRecovery(command: RecoveryCommand, selectors: 
   options: RecoveryOptions, runtime: RebuildCommandRuntime,
   preparation?: Awaited<ReturnType<typeof readJointPreparation>>): Promise<RecoveryPlan> {
   const originalRunner = runtime.nativeCliRunner ?? getDefaultNativeCliRunner();
-  runtime = { ...runtime, invocationCwd: runtime.invocationCwd ?? options.cwd, ...(isInstallBatch(command) ? { nativeCliRunner: limitInstallNativeRunner(originalRunner) } : {}),
+  runtime = { ...runtime, invocationCwd: runtime.invocationCwd ?? options.cwd,
+    ...(isInstallBatch(command) || command === 'uninstall' ? { nativeCliRunner: limitInstallNativeRunner(originalRunner) } : {}),
     preparedArtifactRenderResults: runtime.preparedArtifactRenderResults ?? new Map() };
-  const locked = runtime.prepareLockedExecution === true && runtime.awHomeMutationToken !== undefined && isInstallBatch(command);
+  const locked = runtime.prepareLockedExecution === true && runtime.awHomeMutationToken !== undefined
+    && (isInstallBatch(command) || command === 'uninstall');
   const reads = preparation ?? await readJointPreparation(options, locked, runtime.catalogReadScope, runtime.awHomeMutationToken);
   const { snapshot, catalogReadScope } = reads;
   options = reads.options;
@@ -1231,10 +1233,11 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           || sibling.nativeGroups.some((peer) => peer.preview.operationPlan?.deploymentPlans?.some((other) =>
             deployments?.some((current) => current.binding.physicalKey === other.binding.physicalKey
               && (current.evidence.retainPackage || other.evidence.retainPackage)))));
-        const sealedEnsure = hasDeployments && deployments!.every((deployment) => deployment.operation === 'ensure')
+        const sealedSingle = hasDeployments && deployments!.every((deployment) =>
+            deployment.operation === 'ensure' || group.command === 'cleanup' && (deployment.operation === 'remove' || deployment.operation === 'cleanup'))
           && !child.blockExecution && child.receipt.targetResults.every((target) => target.blockers.length === 0);
         const sharedMarketplace = (platform === 'both' || platformPlacementPolicy(platform).usesSharedMarketplace)
-          && (peers.length > 1 || !sealedEnsure)
+          && (peers.length > 1 || !sealedSingle)
           && (group.command !== 'cleanup' || hasDeployments);
         const sharedPermissions = isPermissionHost(platform) && peers.length > 1
           && (group.command !== 'cleanup' || hasDeployments);

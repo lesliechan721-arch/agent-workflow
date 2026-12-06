@@ -107,7 +107,7 @@ import { PlatformRebuildSession } from './rebuild-platform-integration.js';
 const MARKETPLACE_NAME = 'aw';
 const LEGACY_MCP_OWNER_ENV = 'AW_AGENT_WORKFLOWS_OWNER';
 
-const platformRebuildSessions = new WeakMap<PreparedArtifactRenderResults, Map<PlatformName | undefined, PlatformRebuildSession>>();
+const platformRebuildSessions = new WeakMap<PreparedArtifactRenderResults, Map<string | undefined, PlatformRebuildSession>>();
 const commandPackageCandidates = new WeakMap<PreparedArtifactRenderResults, Map<string, Promise<PreparedManagedCommandPackage>>>();
 
 export function finalizePreparedPlatformRebuildSession(results: PreparedArtifactRenderResults): void {
@@ -1799,6 +1799,8 @@ export function createRebuildIntegration(options: {
   operationScopedNativePhases?: boolean;
   /** Ordinary-only reader; it must not replace any shared mutable session. */
   isolatedObservation?: true;
+  /** Isolated session key (e.g. per-platform cleanup epoch); participates in disposal and permission tracking without sharing sync sessions. */
+  sessionKey?: string;
 }): RebuildIntegration {
   options.context.scriptTimeoutMs ??= options.scriptTimeoutMs;
   const targets = [...(options.preparedTargets ?? [])];
@@ -1808,13 +1810,14 @@ export function createRebuildIntegration(options: {
     ?? commandPackageCandidates.get(renderResults) ?? new Map<string, Promise<PreparedManagedCommandPackage>>();
   if (!options.isolatedObservation) commandPackageCandidates.set(renderResults, packageCache);
   options.context.packagePreparationCache = packageCache;
-  const sessions = platformRebuildSessions.get(renderResults) ?? new Map<PlatformName | undefined, PlatformRebuildSession>();
+  const sessions = platformRebuildSessions.get(renderResults) ?? new Map<string | undefined, PlatformRebuildSession>();
   if (!options.isolatedObservation) platformRebuildSessions.set(renderResults, sessions);
+  const key = options.sessionKey ?? options.context.batchInstallPlatform;
   const platformSession = options.isolatedObservation ? new PlatformRebuildSession(options.context)
     : options.context.platformRebuildSession
-      ?? sessions.get(options.context.batchInstallPlatform)
+      ?? sessions.get(key)
       ?? new PlatformRebuildSession(options.context);
-  if (!options.isolatedObservation) sessions.set(options.context.batchInstallPlatform, platformSession);
+  if (!options.isolatedObservation) sessions.set(key, platformSession);
   options.context.platformRebuildSession = platformSession;
   platformSession.updateContext(options.context);
   platformSession.setOwnershipExecutor(driver.ownership);

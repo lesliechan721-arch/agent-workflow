@@ -16,6 +16,7 @@ import type {
 import { buildRebuildReceiptJson } from '../output/command-receipt.js';
 import { reportCliPhase } from '../output/model.js';
 import { withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
+import { LockedPreparedExecution } from './locked-preparation.js';
 import {
   bindNativeCliRunnerSignal,
   getDefaultNativeCliRunner,
@@ -969,7 +970,7 @@ export function blockScopedRecoveryBeforeExecution(receipt: RecoveryReceipt, blo
   return completeReceipt(receipt);
 }
 
-async function recheckPortableRecovery(plan: RecoveryPlan, groups: readonly PortablePreparation[] = plan.portableGroups,
+export async function recheckPortableRecovery(plan: RecoveryPlan, groups: readonly PortablePreparation[] = plan.portableGroups,
   progress?: CheckedPortableProgress,
   readScope?: CatalogPreparationReadScope): Promise<RecoveryDiagnostic | undefined> {
   const executable = groups.filter(({ options }) => !options.agents.every((agent) => pair(plan, options.selector, agent)?.blockers.length));
@@ -1122,6 +1123,47 @@ async function executePortableGroups(plan: RecoveryPlan, groups: readonly Portab
       }
     }
     if (interruption) throw interruption.cause;
+  }
+}
+
+/** The joint coordinator holds the write lock, checked this child against Review, and retained its native cleanup preparation. */
+export function canExecuteCheckedScopedCleanup(child: RecoveryPlan, runtime: RebuildCommandRuntime): boolean {
+  if (!runtime.awHomeMutationToken || child.command !== 'cleanup' || child.declaration || child.preferences
+    || child.portableResidues.length > 0 || child.nativeGroups.length === 0) return false;
+  return child.nativeGroups.every((group) => {
+    const targets = nativeGroupTargets(group);
+    return targets.length > 0
+      && targets.every(({ pluginId, platform }) => !pair(child, pluginId, agentForPlatform(platform))?.blockers.length)
+      && LockedPreparedExecution.hasCleanupGroup(runtime.nativeObservationBatch, runtime.awHomeMutationToken, group.preview.operationPlan);
+  });
+}
+
+export async function executeCheckedScopedCleanup(child: RecoveryPlan, execution: {
+  runtime: RebuildCommandRuntime; yes?: boolean; portableProgress: CheckedPortableProgress;
+}): Promise<RecoveryReceipt> {
+  if (!canExecuteCheckedScopedCleanup(child, execution.runtime)) {
+    throw new Error('checkedScopedCleanupUnavailable');
+  }
+  const receipt = structuredClone(child.receipt);
+  const plan = { ...child, receipt, runtime: { ...child.runtime, ...execution.runtime },
+    options: { ...child.options, yes: execution.yes ?? child.options.yes } };
+  if (receipt.nativeToolChanges?.length && plan.options.yes !== true) {
+    receipt.blockers.push(diagnostic('nativeToolAuthorizationRequired'));
+    return completeReceipt(receipt);
+  }
+  if (plan.blockExecution) return completeReceipt(receipt);
+  const runtime = plan.runtime;
+  try {
+    for (const group of plan.nativeGroups) {
+      await executeNativeGroup(plan, group, runtime);
+    }
+    await executePortableGroups(plan, plan.portableGroups, runtime, execution.portableProgress, true);
+    return completeReceipt(receipt);
+  } catch (error) {
+    const code = recoveryInterruptionCode(error, runtime.signal);
+    if (!code) throw error;
+    receipt.blockers.push(diagnostic(code));
+    throw new RecoveryInterruptedError(completeReceipt(receipt), error);
   }
 }
 

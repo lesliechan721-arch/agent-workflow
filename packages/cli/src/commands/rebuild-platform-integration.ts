@@ -1337,6 +1337,23 @@ export class PlatformRebuildSession {
       const inspected = await inspectOwnedComponents({ components, executor: this.ownership });
       const managedCommandReview = await captureManagedCommandReviewEvidence({ binding: entry.binding,
         renderUnits: entry.layout.renderUnits, inactivePermissions: units.flatMap((unit) => unit.finalized.invocationPolicy.inactivePermissions), projections });
+      const plannedUser = !confirmedCatalogRetirement && entry.binding.scope.kind === 'project'
+        && ['codex', 'copilot'].includes(entry.binding.platform)
+        ? [...this.requestedOperations.values()].find((request) => request.scope === 'user'
+            && request.platform === input.platform && sourceIdentity(request).sourceIdentity === entry.binding.plugin.sourceIdentity
+            && sourceIdentity(request).pluginId === entry.binding.plugin.pluginId)
+        : undefined;
+      const readCopilotUserActivationEntry = async (): Promise<unknown> => {
+        const hostEntry = entry.binding.consumers.find((consumer) => consumer.entry?.kind === 'cli')?.entry;
+        if (hostEntry?.kind !== 'cli') return 'unavailable';
+        const settings = await jsonObject(path.join(hostEntry.configRoot, 'settings.json'));
+        const enabled = settings.enabledPlugins;
+        if (enabled === undefined) return null;
+        if (!enabled || typeof enabled !== 'object' || Array.isArray(enabled)) return 'unknown';
+        const id = entry.layout.nativeIdentity.registrationId!;
+        return Object.hasOwn(enabled, id) ? (enabled as Record<string, unknown>)[id] : null;
+      };
+      let expectedUserActivationEntry: { value: unknown } | undefined;
       const currentMutable = async (observationCtx = ctx, captured?: DeploymentObservation) => {
         const observation = captured ?? await adapter.inspect(observationCtx, entry.binding);
         return { observation, references: await sharedReferences(this.context, entry.binding, observation, entry.layout),
@@ -1375,9 +1392,15 @@ export class PlatformRebuildSession {
       // Discovery and inspection are independent reads for these routes. Settle
       // both before comparing or throwing, while preserving immutable priority.
       const parallelNativeReads = ['copilot-marketplace', 'pi-package'].includes(entry.binding.route);
-      const baseline = groupDiscovery ? ordinaryCtx : this.readWindow(input, 'baseline', ctx);
+      // Locked removal runs no renderer scripts between ordinary observation and baseline.
+      // Reuse the locked ordinary observation as baseline; the immediate seal window and
+      // execution pre-write check still independently observe the live host.
+      const reuseOrdinaryForLockedRemoval = removing && !confirmedCatalogRetirement
+        && lockedBatch() !== undefined && ordinaryCtx.nativeQuerySession !== undefined;
+      const reuseOrdinary = Boolean(groupDiscovery || reuseOrdinaryForLockedRemoval);
+      const baseline = reuseOrdinary ? ordinaryCtx : this.readWindow(input, 'baseline', ctx);
       const readParts = () => fingerprintParts(groupDiscovery && { value: groupDiscovery }, baseline);
-      const readMutable = () => currentMutable(baseline, groupDiscovery && entry.observation);
+      const readMutable = () => currentMutable(baseline, reuseOrdinary ? entry.observation : undefined);
       const initialReads = parallelNativeReads ? await Promise.allSettled([readParts(), readMutable()]) : null;
       if (initialReads?.[0].status === 'rejected') throw initialReads[0].reason;
       const initialParts = initialReads?.[0].status === 'fulfilled' ? initialReads[0].value : await readParts();
@@ -1628,6 +1651,10 @@ export class PlatformRebuildSession {
         if (combinedPostRenderSeal && kind === 'seal' && ordinaryObservation !== artifactValueDigest(current.observation)) {
           return 'deploymentObservationChanged';
         }
+        if (expectedUserActivationEntry !== undefined
+          && artifactValueDigest(await readCopilotUserActivationEntry()) !== artifactValueDigest(expectedUserActivationEntry.value)) {
+          return 'deploymentObservationChanged';
+        }
         if (parallelNativeReads ? matchesMutable(current) : await matchesAfterGrokPublications(current)) return true;
         if (current.references !== mutableBaseline.references) return 'deploymentReferencesChanged';
         if (artifactValueDigest(current.paths) !== artifactValueDigest(mutableBaseline.paths)) return 'deploymentPathsChanged';
@@ -1678,6 +1705,9 @@ export class PlatformRebuildSession {
           if (reads?.[1].status === 'rejected') throw reads[1].reason;
           const mutable = reads?.[1].status === 'fulfilled' ? reads[1].value : await currentMutable(executionRead());
           mutableBaseline = mutable;
+          if (expectedUserActivationEntry !== undefined) {
+            expectedUserActivationEntry = { value: await readCopilotUserActivationEntry() };
+          }
           // The same rebase already hashes the exact paths. Match the owner's
           // header and the desired bytes without opening each file again.
           const verifiedSupplementIds = writtenFiles?.size ? components.flatMap((component, index) => {
@@ -1712,22 +1742,23 @@ export class PlatformRebuildSession {
         const config = await readCodexConfigFile(path.join(hostEntry.configRoot, 'config.toml'));
         evidence.userActivationEnabled = config.snapshot.plugins[entry.layout.nativeIdentity.registrationId!]?.enabled === true;
       }
+      let initialUserActivationEntry: unknown = 'unavailable';
       if (!confirmedCatalogRetirement && entry.binding.platform === 'copilot') {
         const hostEntry = entry.binding.consumers.find((consumer) => consumer.entry?.kind === 'cli')?.entry;
         if (hostEntry?.kind === 'cli') {
           const settings = await jsonObject(path.join(hostEntry.configRoot, 'settings.json'));
           const enabled = settings.enabledPlugins;
+          const id = entry.layout.nativeIdentity.registrationId!;
+          initialUserActivationEntry = enabled === undefined ? null
+            : enabled && typeof enabled === 'object' && !Array.isArray(enabled)
+              ? (Object.hasOwn(enabled, id) ? (enabled as Record<string, unknown>)[id] : null)
+              : 'unknown';
           evidence.userActivationEnabled = enabled === undefined ? false : enabled && typeof enabled === 'object' && !Array.isArray(enabled)
-            ? (enabled as Record<string, unknown>)[entry.layout.nativeIdentity.registrationId!] === true : 'unknown';
+            ? (enabled as Record<string, unknown>)[id] === true : 'unknown';
         }
       }
-      if (!confirmedCatalogRetirement && entry.binding.scope.kind === 'project' && ['codex', 'copilot'].includes(entry.binding.platform)) {
-        const plannedUser = [...this.requestedOperations.values()].find((request) => request.scope === 'user'
-          && request.platform === input.platform && sourceIdentity(request).sourceIdentity === entry.binding.plugin.sourceIdentity
-          && sourceIdentity(request).pluginId === entry.binding.plugin.pluginId);
-        if (plannedUser) {
-          evidence.userActivationEnabled = !['remove', 'cleanup'].includes(operation(plannedUser));
-        }
+      if (plannedUser) {
+        evidence.userActivationEnabled = !['remove', 'cleanup'].includes(operation(plannedUser));
       }
       const priorPackage = inspected.components.find((slot) => 'path' in slot.component
         && slot.component.path === entry.layout.packageRoot && ['present', 'partial'].includes(slot.state))?.component;
@@ -1783,7 +1814,14 @@ export class PlatformRebuildSession {
         blockedReceipts.push({ bindingId: entry.binding.id, effects: [], after: preparationObservation,
           unmet: expected.unmet.map((gap) => ({ ...gap, productIds: entry.binding.consumers.map((consumer) => consumer.id) })),
           reload: 'none', diagnostics: result.diagnostics });
-      } else { deployments.push(result.prepared); plans.push(result.prepared.plan); }
+      } else {
+        deployments.push(result.prepared);
+        plans.push(result.prepared.plan);
+        const writesUserActivation = !confirmedCatalogRetirement && !plannedUser && entry.binding.scope.kind === 'project'
+          && entry.binding.platform === 'copilot'
+          && result.prepared.plan.effects.some((effect) => effect.kind === 'activate' || effect.kind === 'deactivate');
+        if (writesUserActivation) expectedUserActivationEntry = { value: initialUserActivationEntry };
+      }
     }
     target.ownedComponents = plans.flatMap((plan) => plan.evidence.ownership.map((item) => item.component));
     target.desiredOwnedComponents = target.ownedComponents;
@@ -1867,6 +1905,9 @@ export class PlatformRebuildSession {
       // the first writer and the only execution preflight it needs.
       if (lockedBatch() && plan.binding.platform === 'codex' && plan.effects.length
         && (plan.operation === 'ensure' || plan.operation === 'reinstall')) return true;
+      if (plan.operation === 'remove' || plan.operation === 'cleanup') {
+        return plan.binding.platform === target.identity.platform;
+      }
       const hiddenEmptyPiProject = piProjectRegistrationHidden(plan.binding, driverState.before)
         && driverState.before.package === 'absent' && driverState.before.ownership === 'absent'
         && plan.evidence.sharedReferences === 'none' && plan.evidence.ownership.every((item) => item.state === 'absent')
@@ -2031,7 +2072,8 @@ export class PlatformRebuildSession {
           if (!canVerifyAtExecution()) throw new Error('deploymentExecutionVerificationUnsupported');
           // Keep failures outside the lifecycle catch so the caller retains its
           // preflight error classification. Only this call can consume success.
-          if (input.platform !== 'codex') {
+          const removingPlan = deployments[0]!.plan.operation === 'remove' || deployments[0]!.plan.operation === 'cleanup';
+          if (input.platform !== 'codex' || removingPlan) {
             lockedBatch()?.refreshExecutionInspection(input.platform);
             await verifyChecks(checks.values(), lockedBatch(), 'execution');
             verifiedPlan = deployments[0]!.plan;

@@ -3,9 +3,18 @@ import { createOperationPlan, type OperationAction, type OperationPlan } from '.
 import { artifactValueDigest } from '../utils/artifact-plan.js';
 import { unitActionId, type ActionGraph, type FrozenTargetPlan } from './action-planner.js';
 import type { PreparedRebuildTarget } from '../commands/rebuild-integration.js';
+import type { OfflineNativeCleanupPreparation } from '../commands/rebuild-command.js';
 import type { NativeObservationBatch } from '../platforms/inspection-query.js';
+import type { PlatformName } from '../types.js';
 import { awHomeMutationEpoch, onAwHomeMutationRelease, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import type { RecoveryPlan } from './operation-types.js';
+
+export interface PreparedOfflineCleanupGroup {
+  sealInputEpoch: number;
+  evidenceKey: string;
+  fullNativeCoverage: boolean;
+  nativePreparation: OfflineNativeCleanupPreparation;
+}
 
 export interface PreparedRebuildGroup {
   dependencyPlan: FrozenTargetPlan;
@@ -30,6 +39,11 @@ export class LockedPreparedExecution {
     platformEpochs: ReadonlyMap<PreparedRebuildGroup['deploymentPlans'][number]['binding']['platform'], number>;
     group: PreparedRebuildGroup;
   }>();
+  private readonly cleanupGroups = new Map<OperationPlan, {
+    inputEpoch: number;
+    platformEpochs: ReadonlyMap<PlatformName, number>;
+    group: PreparedOfflineCleanupGroup;
+  }>();
   private preparedEpoch?: number;
   private reviewedEvidence?: string;
   private executing = false;
@@ -51,6 +65,7 @@ export class LockedPreparedExecution {
       detach();
       plans.delete(plan);
       this.groups.clear();
+      this.cleanupGroups.clear();
       batches.delete(this.batch);
       try { await disposeContext(); } finally { await this.batch.dispose(); }
     };
@@ -71,6 +86,61 @@ export class LockedPreparedExecution {
     const platformEpochs = new Map(group.deploymentPlans.map(({ binding }) =>
       [binding.platform, batch.platformWriteEpoch(binding.platform)]));
     prepared.groups.set(plan, { inputEpoch: group.sealInputEpoch, platformEpochs, group });
+  }
+
+  /** Advance cleanup input epochs only for the exact declaration committed by this executing plan. */
+  acceptCommittedInputEpoch(before: number, after: number): void {
+    if (!this.executing || after !== before + 1) return;
+    for (const entry of this.cleanupGroups.values()) {
+      if (entry.inputEpoch === before) entry.inputEpoch = after;
+    }
+  }
+
+  static retainCleanupGroup(batch: NativeObservationBatch | undefined, plan: OperationPlan,
+    group: PreparedOfflineCleanupGroup): void {
+    const prepared = batch && batches.get(batch);
+    if (!batch || !prepared || group.nativePreparation.targets.size === 0) return;
+    const platformEpochs = new Map([...group.nativePreparation.targets.values()].map((target) =>
+      [target.identity.platform, batch.platformWriteEpoch(target.identity.platform)] as const));
+    prepared.cleanupGroups.set(plan, { inputEpoch: group.sealInputEpoch, platformEpochs, group });
+  }
+
+  static hasCompleteCleanupGroups(plan: RecoveryPlan, token: AwHomeMutationToken): boolean {
+    const prepared = plans.get(plan);
+    if (!prepared || prepared.token !== token || prepared.preparedEpoch !== awHomeMutationEpoch(token)) return false;
+    const inputEpoch = awHomeMutationEpoch(token, 'inputs');
+    const children = plan.joint?.children ?? [];
+    return children.every((child) => child.nativeGroups.every((group) => {
+      const entry = group.preview.operationPlan ? prepared.cleanupGroups.get(group.preview.operationPlan) : undefined;
+      return Boolean(entry?.group.fullNativeCoverage && entry.inputEpoch === inputEpoch
+        && [...entry.platformEpochs].every(([platform, epoch]) => prepared.batch.platformWriteEpoch(platform) === epoch));
+    }));
+  }
+
+  peekCleanupGroup(plan: OperationPlan | undefined): PreparedOfflineCleanupGroup | undefined {
+    if (!plan || !this.executing) return;
+    const entry = this.cleanupGroups.get(plan);
+    if (entry && entry.inputEpoch === awHomeMutationEpoch(this.token, 'inputs')
+      && [...entry.platformEpochs].every(([platform, epoch]) => this.batch.platformWriteEpoch(platform) === epoch)) return entry.group;
+  }
+
+  static hasCleanupGroup(batch: NativeObservationBatch | undefined, token: AwHomeMutationToken | undefined,
+    plan: OperationPlan | undefined): boolean {
+    const prepared = batch && batches.get(batch);
+    if (!plan || !prepared?.executing || prepared.token !== token) return false;
+    const entry = prepared.cleanupGroups.get(plan);
+    return Boolean(entry && entry.inputEpoch === awHomeMutationEpoch(token, 'inputs')
+      && [...entry.platformEpochs].every(([platform, epoch]) => batch!.platformWriteEpoch(platform) === epoch));
+  }
+
+  static consumeCleanupGroup(batch: NativeObservationBatch | undefined, token: AwHomeMutationToken | undefined,
+    plan: OperationPlan | undefined): PreparedOfflineCleanupGroup | undefined {
+    const prepared = batch && batches.get(batch);
+    if (!plan || !prepared?.executing || prepared.token !== token) return;
+    const entry = prepared.cleanupGroups.get(plan);
+    prepared.cleanupGroups.delete(plan);
+    if (entry && entry.inputEpoch === awHomeMutationEpoch(token, 'inputs')
+      && [...entry.platformEpochs].every(([platform, epoch]) => batch!.platformWriteEpoch(platform) === epoch)) return entry.group;
   }
 
   static consumeGroup(batch: NativeObservationBatch | undefined, token: AwHomeMutationToken | undefined,

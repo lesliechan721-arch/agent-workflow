@@ -846,7 +846,8 @@ async function executeUninstall(options: {
 }
 
 function canVerifyPlatformAtExecution(command: RebuildCommand, target: DesiredTarget): boolean {
-  return (command === 'install' || command === 'sync' || command === 'reinstall' && target.identity.platform === 'codex')
+  return (command === 'install' || command === 'sync' || command === 'cleanup' || command === 'uninstall'
+    || command === 'reinstall' && target.identity.platform === 'codex')
     && target.platformDeployment?.canVerifyAtExecution() === true;
 }
 

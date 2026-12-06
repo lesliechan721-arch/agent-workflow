@@ -22,7 +22,7 @@ import { readCatalogGenerationState } from '../utils/catalog-generation-state.js
 import { CatalogPreparationReadScope, type CatalogOperationContext } from '../utils/catalog-operation-context.js';
 import { calculateCatalogGenerationSetDigest } from '../utils/catalog-generation-resolver.js';
 import { withCatalogSourceCandidate } from '../utils/catalog-generation-service.js';
-import { withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
+import { advanceAwHomeMutationEpoch, withAwHomeMutationLock, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
 import { deletePluginConfigStore } from '../utils/plugin-config.js';
 import { parseScriptTimeoutMs } from './options.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
@@ -411,7 +411,7 @@ async function executePublicLifecycle(
       }
     }
     if (command === 'remove') {
-      const catalogReadScope = new CatalogPreparationReadScope(recovery);
+      const catalogReadScope = new CatalogPreparationReadScope({ ...recovery, mutationToken: runtime.awHomeMutationToken });
       const catalog = await catalogReadScope.resolve({});
       let selectable = data.requirements.roots ?? [];
       if (plugins.some((selector) => !parsePluginId(selector).sourceId)) {
@@ -458,8 +458,10 @@ async function executePublicLifecycle(
         result.diagnostics.unshift(...previousDiagnostics);
         result.nextActions = [...new Map([...previousActions, ...result.nextActions].map((entry) => [JSON.stringify(entry), entry])).values()];
       };
+      const singleActiveRemove = token !== undefined && options.yes === true && !options.only && active.length > 0 && retired.length === 0;
       try {
-        if (active.length) plans.push(await preparePlan('uninstall', active, { ...recovery, retiringCatalogRoots: retired }, { ...runtime, catalogReadScope }));
+        if (active.length) plans.push(await preparePlan('uninstall', active, { ...recovery, retiringCatalogRoots: retired },
+          { ...runtime, catalogReadScope, prepareLockedExecution: singleActiveRemove }));
         for (const selector of retired) plans.push(await withCliPhase(context.reporter, 'prepare-recovery', () => prepareRetire({ ...location, selector, signal: context.signal, cliVersion: options.cliVersion, yes: options.yes, deleteConfig: options.deleteConfig, force: options.force, preservePreferences: true }, runtime,
           { catalogReadScope, catalogOperationContext: catalog }), { failed: (plan) => plan.receipt.blockers.length > 0 }));
         const invalidPlan = plans.find((plan) => 'blockExecution' in plan
@@ -472,7 +474,7 @@ async function executePublicLifecycle(
           if (!invalidPlan) addConfirmationRetry(result, true, plans.map(({ receipt }) => receipt));
           return result;
         }
-        return await withAwHomeMutationLock({ env, token, signal: context.signal, onContention, action: async (token) => {
+        return await withAwHomeMutationLock({ env, token, ...(singleActiveRemove ? { tracksWrites: true as const } : {}), signal: context.signal, onContention, action: async (token) => {
           const receipts: RecoveryReceipt[] = [];
           for (let index = 0; index < plans.length; index++) {
             const plan = plans[index]!;
@@ -499,10 +501,13 @@ async function executePublicLifecycle(
             }
           }
           data.request.plugins = exact;
-          if (options.deleteConfig && receipts.every((receipt) => receipt.declarationChanged || receipt.ok)) for (const plugin of active) {
-            const parsed = parsePluginId(plugin); const source = catalog.catalog.sources.find((entry) => entry.sourceId === parsed.sourceId)!.resolution!;
-            const deleted = await deletePluginConfigStore({ ...location, scope: 'user', sourceId: parsed.sourceId, sourceIdentity: source.sourceIdentity, pluginName: parsed.pluginName });
-            if (deleted.deleted) data.changes.config = 'changed';
+          if (options.deleteConfig && receipts.every((receipt) => receipt.declarationChanged || receipt.ok)) {
+            advanceAwHomeMutationEpoch(token);
+            for (const plugin of active) {
+              const parsed = parsePluginId(plugin); const source = catalog.catalog.sources.find((entry) => entry.sourceId === parsed.sourceId)!.resolution!;
+              const deleted = await deletePluginConfigStore({ ...location, scope: 'user', sourceId: parsed.sourceId, sourceIdentity: source.sourceIdentity, pluginName: parsed.pluginName });
+              if (deleted.deleted) data.changes.config = 'changed';
+            }
           }
           if (receipts.some((receipt) => !receipt.ok)) result.status = Object.values(data.changes).some((value) => value !== 'none') ? 'partial' : 'blocked';
           return result;
