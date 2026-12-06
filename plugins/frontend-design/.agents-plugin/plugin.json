@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "frontend-design",
-  "version": "0.1.0-beta.11",
+  "version": "0.1.0-beta.12",
   "description": "面向网页与产品界面的前端设计与实现，涵盖页面模式工艺、反模板方向探索、交互动效、只读诊断与真实渲染核查。",
   "marketplace": {
     "category": "workflow",
@@ -17,7 +17,6 @@
     "codex",
     "claude",
     "antigravity",
-    "cursor",
     "opencode",
     "pi",
     "copilot",

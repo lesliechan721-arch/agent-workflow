@@ -7,7 +7,7 @@ aw target set codex
 aw plugin install agent-skill-toolkit --scope user
 ```
 
-安装目标包括 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。AW 按目标核对组件能力，并提示客户端无法保证的调用控制。依赖 `agent-content-toolkit` 提供通用内容写作与重构方法。
+安装目标包括 Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。AW 按目标核对组件能力，并提示客户端无法保证的调用控制。依赖 `agent-content-toolkit` 提供通用内容写作与重构方法。
 
 | Skill | 用户结果 |
 | --- | --- |

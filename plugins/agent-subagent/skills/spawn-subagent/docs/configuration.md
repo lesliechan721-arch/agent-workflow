@@ -79,7 +79,7 @@ Config Definition v5 的有限对象分支（含二层嵌套对象数组 `varian
 
 当前平台没有外部执行器、没有有效自定义 `defaultPool`、且 `native` 仅为空或纯 `explicit-only`/`disabled` 红线时，渲染器把委派步骤直接写入 `SKILL.md`（并在正文中内联原生模型红线）。存在外部执行器、有效自定义 `defaultPool`、`native.modelsPolicy: "override"` 或带 `auto`/画像详情的 `native.models` 时，按需读取 `references/executor-selection.md`。
 
-八个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（`start` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
+七个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（`start` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
 
 本插件为共享包声明 Windows 下必需的 Job 工具。AW 在命令启动前校验当前 Node 架构的工具，后台 worker、adapter 和扫描器继承准备好的上下文。缓存有效时可离线运行。工具取得失败时，命令在业务副作用前停止，可通过 AW 的离线导入或显式预取恢复。`generic` 通用目标仅交付 Skill。更新、重装或删除命令包前，先结束活跃任务。
 
@@ -135,7 +135,7 @@ CLI 必填 `--executor`，且必须只提供 `--prompt TEXT` 或 `--prompt-file 
 
 ## 自省和模型建议（Suggestions v2、`native` 规则与 4 档预算预计算）
 
-配置期可探测 Codex、Claude Code、Antigravity、OpenCode、Pi、Grok 和 Copilot 的原生目录。Cursor 可使用静态 `native.models`。Copilot 尝试清理探测创建的空骨架会话目录，并保留来源或内容无法确认的目录。外部执行器注册表及运行时 `inspect` 仍按各自的执行器入口工作。
+配置期可探测 Codex、Claude Code、Antigravity、OpenCode、Pi、Grok 和 Copilot 的原生目录。Copilot 尝试清理探测创建的空骨架会话目录，并保留来源或内容无法确认的目录。外部执行器注册表及运行时 `inspect` 仍按各自的执行器入口工作。
 
 `aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、有效模型目录、三态推理强度（`separate` / `none` / `unknown`）、按当前 `budgetProfile` 预计算的 `[tier_efforts=...]`（或 Antigravity 聚合家族 `[family] [variants=...] [tier_variants=...]`）和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `native` 规则）。默认跳过 `explicit-only` 与 `disabled` 模型，并在底部通过 `explicit_only_models: ...` 提示；使用 `--include-explicit`（仅可配合 `--executor`，与 `--all` 互斥）可在本次探针结果中展开 `explicit-only` 条目。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；单目标与批量文本输出共享对称的模型/家族/预算映射与截断保护（超 32 KiB 时均优先保留默认模型与主诊断）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
 

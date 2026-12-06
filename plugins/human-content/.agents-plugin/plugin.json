@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "host",
   "name": "human-content",
-  "version": "0.1.0-beta.10",
+  "version": "0.1.0-beta.11",
   "description": "面向人类理解的保真内容呈现：用清晰受控文本、结构图、一次性交互 HTML 或定制讲解视频把复杂材料讲透。",
   "marketplace": {
     "category": "workflow",
@@ -23,7 +23,6 @@
     "codex",
     "claude",
     "antigravity",
-    "cursor",
     "opencode",
     "pi",
     "copilot",

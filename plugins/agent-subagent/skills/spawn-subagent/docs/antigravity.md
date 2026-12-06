@@ -27,7 +27,7 @@ Antigravity 外部适配器使用 PATH 中的 `agy --input-format stream-json --
 
 仅当 adapter 为 `antigravity`、`communication=true`、实际策略非 `full-access`，且 CLI 和必要安装资源可用时准备精确授权。`default` 的 raw args 已主动选择 `full-access` 时也不新增规则。`communication=false` 及已明确 `full-access` 都不读取通信权限配置、不生成或传入会话 settings。协商保持只读，授权属于随后准备阶段，必须先于正式 `agy` 加载 settings。不得以 `--app_data_dir`、`--gemini_dir`、改写 `HOME`、复制用户 home、临时全局 MCP、动态插件或额外 `--add-dir` 绕过模式或配置来源；保留真实登录、项目、模型、hooks、插件和会话根。
 
-8 个 Native 平台共用命令包的 `message` 子命令，由 `scripts/message.mjs` 处理 `send`、`receive` 和帮助。
+7 个 Native 平台共用命令包的 `message` 子命令，由 `scripts/message.mjs` 处理 `send`、`receive` 和帮助。
 
 Guide 使用 `AW_COMMAND_HOST` 中核验过的 Node、AW CLI 和 `AW_HOME` 运行 `aw command show <来源>/agent-subagent --json`，核对 owner、插件版本、内容摘要、当前 revision 和 `message` 的精确启动定义。配置快照更新后，代码与来源一致时可将恢复绑定到当前 revision。主机或入口证据无效时报告错误，并指明可用的同步操作。
 

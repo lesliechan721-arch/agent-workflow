@@ -29,7 +29,6 @@ const PLATFORMS = [
   'codex',
   'claude',
   'antigravity',
-  'cursor',
   'opencode',
   'pi',
   'copilot',
