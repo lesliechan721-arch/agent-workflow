@@ -1,6 +1,6 @@
 interface:
   display_name: Verify Agent Workflows
-  short_description: 在 agent-workflows 仓库真实运行表面执行隔离构建、CLI、TUI 与交付验证并留证
-  default_prompt: 使用 $verify-agent-workflows 在 agent-workflows 仓库的真实构建产物上执行 Doctor、CLI 隔离生命周期与真实 TUI PTY 验证，并在清理沙箱后汇报原始证据与未覆盖项。
+  short_description: 在 agent-workflows 仓库真实运行表面执行隔离构建、CLI、命令插件、TUI 与交付验证并留证
+  default_prompt: 使用 $verify-agent-workflows 在 agent-workflows 仓库的真实构建产物上执行 Doctor、CLI 与独立命令插件隔离生命周期及真实 TUI PTY 验证，并在清理沙箱后汇报原始证据与未覆盖项。
 policy:
   allow_implicit_invocation: true

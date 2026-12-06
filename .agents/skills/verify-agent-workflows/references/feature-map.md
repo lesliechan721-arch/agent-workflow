@@ -1,116 +1,214 @@
-# Agent Workflows 用户能力验证地图
+# Agent Workflows Feature Map
 
-本文件按**用户可感知能力**（而非源码目录）组织真实运行验证场景。仅在真实执行并核对原始证据后更新“当前覆盖”列；任何环境缺失的项保持“未覆盖/条件受阻”，不降级预期。
+按**用户可感知能力**（而非源码目录）组织真实运行验证场景。仅在真实执行并核对原始证据后更新“最近实跑状态”列；因环境前提缺失无法触达的项记为 `verified-unreachable`，绝不削弱场景换绿灯。
 
 ## 入口索引
 
-| 用户能力 | 对应小节 | 前提与隔离 | 当前覆盖 | 最近有效实跑基线 |
+| 用户能力 | 定向命令（相对 Skill 根） | 场景文件 / 小节（相对 Skill 根） | 前置条件 | 最近实跑状态 |
 | --- | --- | --- | --- | --- |
-| 构建身份、能力契约与官方 staging Catalog | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过 | `HEAD a4de589e`（macOS arm64，Node v24.14.1，CLI `0.1.0`；`verify-aw.mjs all`） |
-| 作者工具、本地 Catalog 建仓/校验与源同步 | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过 | `HEAD a4de589e`（S01–S10 全过，含 TODO 未清理有机负例） |
-| 配置门禁、脱敏写入、真实落盘安装与 foreign 保护 | [3. 隔离生命周期、确认门禁与所有权保护](#3-隔离生命周期确认门禁与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵文件 | 已实跑通过 | `HEAD a4de589e`（S11–S20b 全过 + 6 项负例敏感性实测全红） |
-| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | [4. 真实 CLI POSIX TUI PTY](#4-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（macOS） | `HEAD a4de589e`（`verify-aw.mjs tui-pty` 真实 CLI 3 会话 + 仓库 `<repo>/scripts/test/tui-pty.py` `entry-nonrepo` 2 会话与 6 组 fixture 12 会话全过 + 负例实测报红） |
-| Eval runtime-owner 与打包/发布交付 smoke 门禁 | [5. 构建与打包交付链路](#5-构建与打包交付链路) | 串行执行；详细分支见 `references/extended-gates.md` | 部分实跑（`runtime-owner` 已实跑；重型 tarball/发布 smoke 按需执行） | `HEAD a4de589e`（`delivery --gates runtime-owner` 通过） |
-| 真实宿主原生资格与 Windows Job 资格 | `references/extended-gates.md` | 精确外部客户端 binary 或真实 Windows x64/arm64 主机 | 本基线未运行（环境门控） | — |
+| 构建身份、能力契约与官方 staging Catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | [1. 构建与身份自检](#1-构建与身份自检) | Node >=22、pnpm 10.33.0、已完成 `pnpm build` | 已实跑通过（`b8c1908cf`，macOS arm64，Node v24.14.1，CLI `0.1.0` + 负例报红） |
+| 作者工具、本地 Catalog 建仓/校验与源同步 | `node scripts/verify-aw.mjs cli-lifecycle` | [2. 作者工具与本地目录闭环](#2-作者工具与本地目录闭环) | 仓库外 `realpath` 临时沙箱、隔离 `AW_HOME`/`HOME` | 已实跑通过（`b8c1908cf`，S01–S10 含 TODO 有机负例全过） |
+| 宿主生命周期、Help 契约、偏好重置、确认门禁与所有权保护 | `node scripts/verify-aw.mjs cli-lifecycle` | [3. 隔离宿主生命周期偏好重置与所有权保护](#3-隔离宿主生命周期偏好重置与所有权保护) | 独立 `generic` target（离线无需宿主 CLI）、预埋 foreign 哨兵 | 已实跑通过（`b8c1908cf`，S00/S11a–S20b 全过 + 确认重试/foreign 负例报红） |
+| 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`b8c1908cf`，C01–C14b 全过 + `--revision` 绕过负例报红） |
+| 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty` | [5. 真实 CLI POSIX TUI PTY](#5-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（`b8c1908cf`，macOS：真实 CLI 3 会话 + `repo-entry-nonrepo` 2 会话 + `repo-fixtures` 12 会话全过 + 负例报红） |
+| Eval runtime-owner 与打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [6. 构建与打包交付链路](#6-构建与打包交付链路) | 串行执行；完整分支见 `references/extended-gates.md` | 部分已实跑通过（`b8c1908cf`，`runtime-owner` 通过；其余重型门禁按需串行执行） |
+| 真实宿主原生资格与 Windows Job 资格 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary 或真实 Windows x64/arm64 主机 | `verified-unreachable`（`b8c1908cf`，当前环境为 Darwin arm64 且 `codex-cli 0.174.0` 非固定 `0.151.0`/`0.153.0`，非 Windows 主机） |
 
 ---
 
 ## 1. 构建与身份自检
 
-### 目标与预期来源
-证明待测对象确实是当前工作区刚编译出的 `<repo>/packages/cli/dist/index.js`（而非全局 `PATH` 中的旧 `aw` 或陈旧 `dist`），具备 `aw.cli-output.v2` 契约，且官方 `<repo>/packages/cli/plugins-dist` 满足 schema 7 校验。契约来源：`<repo>/docs/reference/cli.md`、`<repo>/scripts/build/build-cache.mjs`。
+- **契约来源**：`<repo>/docs/reference/cli.md`、`<repo>/scripts/build/build-cache.mjs`
+- **维护触发**：必需构建产物清单（`REQUIRED_OUTPUTS`）、`build-stamp.json` 摘要字段、`self describe` 能力 ID 契约或官方 Catalog snapshot schema 版本变更。
 
-### 准备与操作
-- 执行：`node scripts/verify-aw.mjs doctor`（路径相对本 Skill 根目录，脚本自动定位仓库根；源码有改动时加 `--build` 或 `--ensure-build`）。
-- 仅在明确要对非正式构建（如 `pnpm build:dev`）做临时探查时加 `--allow-stale-build`。
+### Sub-features
 
-### 观察与判定
-- **通过依据**：退出码 `0`；9 项 `REQUIRED_OUTPUTS` 完整有效；`.release/cache/build-stamp.json` 的 `inputDigest`、`outputDigest`、`cliPackageDigest` 与当前工作区一致；`self describe --json` 返回 `schemaVersion: 2`、`status: "success"` 且含 `aw.cli-output.v2`；`dev catalog validate packages/cli/plugins-dist --json` 返回 `status: "success"`。
-- **失败信号**：退出码 `3` 表示产物缺失或 `dist` 相对工作区陈旧；退出码 `1` 表示 `self describe` 契约或 `plugins-dist` 校验失败。
-- **安全负例**：传 `--cli-entry /nonexistent/index.js` 应报 `blocked`（退出码 `3`）；传移除 `aw.cli-output.v2` 能力的临时脚本应报 `fail`（退出码 `1`）。
+- 校验 10 项必需构建产物完整存在且与工作区输入/输出摘要一致。
+- 校验 `self describe --json` 严格 schema 2 外壳与核心能力声明（`aw.cli-output.v2`、`aw.plugin-recovery.v3`）。
+- 校验官方 `<repo>/packages/cli/plugins-dist` 满足 Catalog schema 7 校验。
+- 只读披露 `PATH` 中全局 `aw` 与本地构建 CLI 的差异（绝不执行全局 `aw` 作为被测对象）。
 
-### 维护触发
-`<repo>/scripts/build/build-cache.mjs` 的 `REQUIRED_OUTPUTS` / `build-stamp.json` 字段变化，或 `self describe` 能力 ID 变更。
+### How to get to it (user POV)
+
+- 在仓库任意目录通过 `node scripts/verify-aw.mjs doctor`（源码有改动时加 `--ensure-build` 或 `--build`）执行只读自检；仅对非正式开发构建做临时探查时显式传 `--allow-stale-build`。
+
+### Driving it with `verify-aw.mjs`
+
+- **驱动步骤**：`node scripts/verify-aw.mjs doctor --ensure-build --format text`。
+- **可观察通过终态**：退出码 `0`；10 项 `REQUIRED_OUTPUTS` 有效；`.release/cache/build-stamp.json` 的 `inputDigest`/`outputDigest`/`cliPackageDigest` 与工作区匹配；`self describe --json` 返回 `schemaVersion: 2`、`command: "self.describe"`、`status: "success"` 且含 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`；`dev catalog validate packages/cli/plugins-dist --json` 返回 `status: "success"`。
+- **证据采集**：`<evidence-dir>/doctor/doctor.json`、`self-describe.stdout.json`、`official-catalog-validate.stdout.json` 及 `summary.json`。
+- **安全负例**：传 `--cli-entry /nonexistent/index.js` 报 `blocked`（退出码 `3`）；传移除必需能力 ID 的临时脚本垫片报 `fail`（退出码 `1`）。
+
+### Gotchas
+
+- 源码修改后未重跑 `pnpm build` 时 `doctor` 必须以退出码 `3` 阻塞，绝不能以 `--version` 相同推断 `dist` 新鲜。
+- `PATH` 中的全局 `aw` 往往是已发布 beta 版本，切勿直接运行裸 `aw`。
 
 ---
 
 ## 2. 作者工具与本地目录闭环
 
-### 目标与预期来源
-验证外部作者在全新 Workspace 创建 Catalog 与插件、校验拒绝未完成 TODO、通过校验与构建、产出 schema 7 快照并作为本地 `source` 添加同步的完整链路。契约来源：`<repo>/docs/reference/catalog.md`、`<repo>/docs/reference/manifest-and-config.md`。
+- **契约来源**：`<repo>/docs/reference/catalog.md`、`<repo>/docs/reference/manifest-and-config.md`
+- **维护触发**：`dev catalog` / `dev plugin` 子命令参数、插件脚手架模板占位符规则、`plugin validate` 阻断规则或 Catalog snapshot schema 版本与输出路径字段变更。
 
-### 准备与操作
-- 包含在 `node scripts/verify-aw.mjs cli-lifecycle`（步骤 `S01`–`S10`）。
-- 沙箱自动建于 `realpath(os.tmpdir())`，严格位于仓库检出目录外。
+### Sub-features
 
-### 观察与判定
-- **通过依据**：`S01` `dev catalog create`、`S02` `dev plugin create --with-config-api` 成功；**`S03` 未删 `TODO` 时 `dev plugin validate` 必须以退出码 `1` 拒绝**；补齐 `platforms: [..., "generic"]` 并替换 `TODO` 后，`S04`–`S08`（`dev plugin validate/build`、`dev catalog build/validate/status`）与 `S09`–`S10`（`source add --path`、`source sync`）全部退出码 `0` 且输出合法 schema 2 单对象 JSON，`data.outputRoot` 在磁盘真实存在。
-- **已知坑**：`dev catalog build` 输出快照路径在 `data.outputRoot`（`<ws>/.aw/catalog`），不是 `outputDir`。
+- 空目录建立 Workspace v1（`dev catalog create`）与带配置 API 的插件脚手架（`dev plugin create --with-config-api`）。
+- 未清理模板 `TODO` 占位符时的有机负向拦截（`dev plugin validate` 必须拒绝）。
+- 补齐 `generic` 平台与有效内容后完成 `dev plugin validate/build`、`dev catalog build/validate/status` 及 `source add --path` / `source sync`。
 
-### 维护触发
-`dev catalog` / `dev plugin` 子命令参数、`plugin create` 模板占位符规则或 schema 7 目录结构变化。
+### How to get to it (user POV)
 
----
+- 外部作者在仓库检出目录之外的新目录创建本地 Catalog Workspace、脚手架插件、校验并构建 schema 7 快照，再将其作为本地 `source` 添加并同步到 `AW_HOME`。
 
-## 3. 隔离生命周期、确认门禁与所有权保护
+### Driving it with `verify-aw.mjs`
 
-### 目标与预期来源
-证明配置缺失阻断提交、敏感值 `--value-stdin` 脱敏、真实 Skill 文件与 owner marker 落盘、状态回读一致、非交互写删除受 `--yes` 确认保护、确认后精确删除自有输出且**绝不误删 foreign 文件**，以及参数/非 TTY 退出码边界成立。契约来源：`<repo>/docs/reference/cli.md`、`<repo>/docs/maintainers/architecture/lifecycle.md`。
+- **驱动步骤**：`node scripts/verify-aw.mjs cli-lifecycle`（步骤 `S01`–`S10`，沙箱自动建于仓库外 `realpath(os.tmpdir())`）。
+- **可观察通过终态**：`S01`–`S02` 退出码 `0`；**`S03` 未删 `TODO` 时 `dev plugin validate` 必须以退出码 `1`、`status: "failed"` 拒绝**；补齐 `platforms` 含 `"generic"` 并替换 `TODO` 后，`S04`–`S10` 全部退出码 `0` 且输出合法 schema 2 单对象 JSON，`S06` 的 `data.outputRoot`（`<ws>/.aw/catalog`）在磁盘真实存在。
+- **证据采集**：`<evidence-dir>/cli-lifecycle/S01-*.log` 至 `S10-*.log` 与 `cli-lifecycle.json`。
 
-### 准备与操作
-- 运行：`node scripts/verify-aw.mjs cli-lifecycle`（步骤 `S11`–`S20b`）。
-- 目标固定为离线可用的 `generic`（走 AW 自有 `agent-skills` writer，不依赖外部宿主二进制），并在沙箱项目 `.agents/skills/foreign-keep/SKILL.md` 预先埋入 foreign 哨兵文件。
+### Gotchas
 
-### 观察与判定
-- **通过依据**：
-  - `S12` 缺必填 `apiKey` 时 `plugin install --scope project` 返回退出码 `3`（`blocked`、`requiredConfigMissing`），且**不写入** `.agent-workflows/plugin-intents.json` 或任何 Skill 文件。
-  - `S13` `plugin config set ... --value-stdin` 返回退出码 `0`，且 `stdout`/`stderr` **严禁回显**敏感明文。
-  - `S14`–`S15` `plugin install` 返回 `delivery.kind === "agent-skills"`、`execution === "applied"`、`satisfaction === "installed"`，磁盘真实存在 `.agent-workflows/plugin-intents.json`、`.agents/skills/probe-skill/SKILL.md`（含预期正文）与 `.agent-workflows-owner.json`，`plugin status --context project` 返回 `allSatisfied: true`。
-  - `S16` 不带 `--yes` 执行 `plugin remove --only outputs --target generic` 返回退出码 `3`（`blocked`、`confirmation.required === true`）且已部署 `SKILL.md` 仍完整留存。
-  - `S17`–`S18` 带 `--yes` 删除 outputs 后 `probe-skill/SKILL.md` 与 owner marker 从磁盘消失、`plugin-intents.json` 保留、**`foreign-keep/SKILL.md` 内容逐字节不变**；再 `--only requirements --yes` 后 `intents.roots` 清空为 `[]`。
-  - `S19`–`S20b` 非法 `--scope invalid` 与 `tui --json` 返回退出码 `2`；非 TTY `tui` 返回退出码 `3`。
-- **安全负例（已实测有效）**：通过 `--cli-entry` 指向委托真实 CLI 的临时故障垫片，分别注入“删除 foreign 文件”、“stderr 泄露 stdin 密钥”、“返回成功 JSON 但删除落盘 SKILL.md”，三项均以退出码 `1` 精准报红并保留失败证据。
-- **已知坑**：若插件 manifest 未声明 `"generic"`，`plugin install` 仍可能返回退出码 `0` 但带 `deliveryUnsupported` 警告且磁盘零落盘——必须同时断言 `delivery.kind`、`satisfaction === "installed"` 与磁盘实体文件。
-
-### 维护触发
-`plugin install/remove/status/config` 退出码或 JSON schema、`generic` writer 目标路径或 ownership marker 规则变化。
+- `dev catalog build` 输出快照路径字段为 `data.outputRoot`（`<ws>/.aw/catalog`），不是 `outputDir`。
+- `dev plugin create` 默认生成 `platforms: ["codex", "claude"]`（不含 `generic` 也不含已移除的 `cursor`），离线走 `generic` 部署前需显式添加 `"generic"`。
+- 本脚本聚焦常规 `host` 插件主链路；`aw.skill-static-assembly.v1`（`skillIncludes`）与脚本能力查询面变更需辅以对应集成/交付门禁复核。
 
 ---
 
-## 4. 真实 CLI POSIX TUI PTY
+## 3. 隔离宿主生命周期偏好重置与所有权保护
 
-### 目标与预期来源
-证明编译后的生产 Ink TUI（`node packages/cli/dist/index.js`）在真实 POSIX 伪终端下能完成启动、首次引导、非仓库降级、真实本地目录浏览与搜索，并以退出码 `0` 自然恢复终端退出（不依赖信号强杀或 fake controller）。契约来源：`<repo>/docs/maintainers/architecture/tui.md`。
+- **契约来源**：`<repo>/docs/reference/cli.md`、`<repo>/docs/maintainers/architecture/lifecycle.md`、`<repo>/docs/maintainers/architecture/config-and-status.md`
+- **维护触发**：`--help --json` 契约、支持平台集合、`target set --none` 损坏偏好重置规则、`plugin install/remove/status/config` v3 业务 payload 或退出码、统一确认重试 `nextActions`、`generic` writer 路径或 ownership marker 规则变更。
 
-### 准备与操作
-- 默认真实 CLI 验证：`node scripts/verify-aw.mjs tui-pty`（可用 `--tui-scenario onboarding-nonrepo|configured-browse|all` 缩小范围），内部调用 `scripts/tui-pty-verify.py`，隔离全部环境变量并在 macOS 下经 `sandbox-exec` 断网启动真实 CLI。
-- 复用仓库 PTY 套件（`<repo>/scripts/test/tui-pty.py`）：
-  - 真实构建 CLI 非仓库范围切换：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-entry-nonrepo`（等价于 `python3 scripts/test/tui-pty.py --scenario entry-nonrepo`，`80x24` 与 `60x18`）。
-  - 真实终端布局/缩放/交互扩展（基于 `<repo>/packages/cli/tests/fixtures/tui-pty-fixture.mjs` 合成边界，不替代真实 CLI 验证）：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-fixtures`（等价于 `python3 scripts/test/tui-pty.py --scenario all`，覆盖 `browse`、`native-install`、`source-check`、`config-partial`、`scoped-inventory`、`portable-recheck` 各 `80x24`/`60x18` 共 12 会话）。
+### Sub-features
 
-### 观察与判定
-- **通过依据**：
-  - `onboarding-nonrepo`（`80x24` 与 `60x18`）：空 `AW_HOME` 非仓库目录出现 `欢迎使用 AW` 引导 → 选择 `稍后再说` 进入 `AW / 首页` → 进入 `项目插件` 直接打开 `个人清单`（`清单尚未添加插件。` 且不出现 `当前项目清单`）→ `q` 确认后自然退出码 `0`。
-  - `configured-browse`（`80x24`）：用真实 CLI 预先同步本地目录并设 `generic` target → 直接进入 `AW / 首页`（不弹首次引导）→ 打开 `插件` 列表看到 `TUI Probe Plugin` → `/` 过滤 `Probe` → `Enter` 进入详情页 → `q` 确认自然退出码 `0`。
-  - `repo-entry-nonrepo`（`80x24` 与 `60x18`）：在 `onboarding → 首页 → 项目插件 → 个人清单` 基础上进一步切入 `切换清单范围`（`选择清单范围`），核对 `当前没有项目；个人清单仍可使用。`、仅提供 `个人` 而不提供 `当前项目`，返回 `个人清单` 并自然退出码 `0`。
-  - `repo-fixtures`（6 组 × `80x24`/`60x18`）：验证右对齐搜索栏（`搜索 Review` + `[/] 搜索`）、`SIGWINCH` 缩放、统一安装范围流（`添加插件…` → `选择使用范围` → `操作汇总` → `恢复结果`）、慢来源探针失败保留 Active、多 profile（`common`/`codex`）部分保存与 `重试应用`、范围清单 `d` 技术详情与风险二次确认、以及既有 `portableInstall` 回执只读重检。
-  - 所有会话在 `NO_COLOR=1` 下 `colorSgrObserved === false`，且 `.ansi`、`.txt`、`.stages.txt` 与 `tui-pty-report.json` 在沙箱清理后完整留存于 `--evidence-dir`。
-- **安全负例（已实测有效）**：将 `--cli-entry` 指向输出彩色 SGR 或跳过引导页的临时故障垫片，`verify-aw.mjs tui-pty` 与 `verify-aw.mjs tui-pty --tui-scenario repo-entry-nonrepo` 均以退出码 `1` 精准报红并保存 `*-failed.txt` 原始终端抓屏。
-- **环境边界**：Windows 上返回退出码 `3`（`blocked`），不伪造通过；Linux 无 `sandbox-exec` 时，`tui-pty-verify.py` 的 `networkDenied` 记为 `false` 并如实记录，`repo-entry-nonrepo` 按要求返回退出码 `3`（`blocked`）。
+- Agent-First CLI Help 机器可读契约（`plugin install --help --json`）与 8 平台边界（确认已彻底移除 `cursor`）。
+- 损坏 `deployment-preferences.json` 的 fail-closed 阻断（`deploymentPreferencesInvalid`）与 `target set --none` 原子空偏好重置。
+- 必填配置缺失写前阻断（`requiredConfigMissing`）、敏感值 `--value-stdin` 脱敏写入、真实 Skill 与 owner marker 落盘及 `plugin status` v3 读回。
+- 非交互删除 `--yes` 确认门禁、统一确认重试 `nextActions`（`requiresConfirmation: true` 且不含 `--yes`）、精确清理自有输出且逐字节保留 foreign 文件，以及非法参数与非 TTY `tui` 退出码边界。
 
-### 维护触发
-TUI 首页卡片顺序/标题、首次引导文案、`QueryHeader` 搜索栏布局、安装/配置/范围清单 Review 流、退出确认提示或快捷键变更。
+### How to get to it (user POV)
+
+- 在已初始化 git 的隔离项目内，用户查询帮助与可用目标、从损坏偏好恢复并启用离线 `generic` target、先尝试无配置安装被阻断、通过 stdin 安全写入敏感密钥后成功安装、检查状态并经历确认门禁后安全移除输出与需求。
+
+### Driving it with `verify-aw.mjs`
+
+- **驱动步骤**：`node scripts/verify-aw.mjs cli-lifecycle`（步骤 `S00` 与 `S11a`–`S20b`，预埋 `.agents/skills/foreign-keep/SKILL.md` 哨兵）。
+- **可观察通过终态**：
+  - `S00` / `S11a`：`plugin install --help --json` 与 `target list --json` 均返回 8 个支持平台（`codex,claude,antigravity,opencode,pi,copilot,grok,generic`，不含 `cursor`）。
+  - `S11b`–`S11c`：写入非法 JSON 到 `deployment-preferences.json` 后，`target set generic` 返回退出码 `3`（`blocked`、`deploymentPreferencesInvalid`、`preferencesChanged: false`）；`target set --none` 返回退出码 `0` 并原子重建空偏好（`targets: []`, `exclusions: []`）。
+  - `S12`–`S13`：缺必填 `apiKey` 时 `plugin install --scope project` 返回退出码 `3`（`blocked`、`requiredConfigMissing`）且零文件落盘；`plugin config set ... --value-stdin` 返回退出码 `0` 且 `stdout`/`stderr` 不回显明文。
+  - `S14`–`S15`：`plugin install` 返回 `delivery.kind === "agent-skills"`、`execution === "applied"`、`rootResults[].summary === "ready"`、`satisfaction === "satisfied"`，磁盘存在 `.agent-workflows/plugin-intents.json`、`.agents/skills/probe-skill/SKILL.md`（含渲染正文）与 `.agent-workflows-owner.json`；`plugin status --context project` 返回 `allSatisfied: true`、`summary === "ready"`、`satisfaction === "satisfied"` 且 `skill:probe-skill` 为 `present`。
+  - `S16`–`S18`：无 `--yes` 执行 `plugin remove --only outputs --target generic` 返回退出码 `3`（`blocked`、`confirmation.required === true`、`provided === false`、`confirmationRequired` 诊断，且 `nextActions` 含 `requiresConfirmation: true`、带 `--json` 且不含 `--yes` 的重试命令），`SKILL.md` 保持 intact；加 `--yes` 后自有输出与 owner marker 消失、`plugin-intents.json` 保留、**`foreign-keep/SKILL.md` 逐字节不变**；`--only requirements --yes` 后 `intents.roots` 清空为 `[]`。
+  - `S19`–`S20b`：非法 `--scope invalid` 与 `tui --json` 返回退出码 `2`（`S19` `data: {}`）；非 TTY `tui` 返回退出码 `3`。
+- **证据采集**：`<evidence-dir>/cli-lifecycle/S00-*.log` 至 `S20b-*.log`、`files-after-install.json`、`files-after-output-remove.json` 与 `cli-lifecycle.json`。
+- **安全负例**：通过 `--cli-entry` 委托临时故障垫片分别注入“删除 foreign 文件”、“stderr 泄露 stdin 密钥”、“返回成功 JSON 但删除落盘 `SKILL.md`”，均须以退出码 `1` 报红并留存失败日志。
+
+### Gotchas
+
+- 若插件 manifest 未声明 `"generic"`，`plugin install` 仍可能退出 `0` 但带 `deliveryUnsupported` 且零落盘，必须同时核对 `delivery.kind`、`summary === "ready"` 与磁盘实体文件。
+- 跨平台隔离必须同时覆盖 `HOME`/`USERPROFILE`、全部平台专属 home 变量与 `TMPDIR`/`TEMP`/`TMP`，否则 Windows 上会回退真实用户主目录。
 
 ---
 
-## 5. 构建与打包交付链路
+## 4. 无宿主独立命令插件与托管命令运行面
 
-### 目标与预期来源
-证明正式构建产物、tarball 依赖闭包、外部作者隔离闭环、插件脚本 staging、本地裸仓库 Catalog 发布/拉取及 Eval runtime-owner 公共命令面完整有效。契约来源：`<repo>/docs/maintainers/testing.md`。
+- **契约来源**：`<repo>/docs/reference/managed-commands.md`、`<repo>/docs/reference/cli.md`
+- **维护触发**：`kind: "command"` 清单规则、`aw.command-plugin.v1` / `aw.managed-commands.v3` 能力边界、User-only 范围门禁、`aw command list/show/run` 契约或 `--contract` / `--revision` 原子 TOCTOU 校验变更。
 
-### 准备与操作
-- 串行运行：`node scripts/verify-aw.mjs delivery --gates <csv>`（默认 `dist,runtime-owner`；完整清单与单门禁说明见 `references/extended-gates.md`）。
+### Sub-features
 
-### 观察与判定
-- **通过依据**：所选门禁全部退出码 `0`，逐门禁 `stdout`/`stderr` 日志与 `delivery/delivery.json` 完整落盘。
-- **维护触发**：`package.json` 根脚本名、Vitest dist/smoke 配置或 Eval runtime-owner 合同变更。
+- 在零本机宿主目标（空 `targets`）下校验、构建并同步无宿主 `kind: "command"` 插件。
+- User-only 作用域拦截（`--scope project` 必须报 `commandPluginUserScopeOnly`）。
+- 首次安装路由变更确认门禁（`changeCommandRoutes`）与确认后落盘 `resourceRoot`。
+- `command show` / `command list --contract` 查询、带 `--contract` 与 `--revision` 钉选的真实子进程执行与参数透传，以及不匹配 `--contract`/`--revision` 时启动前 fail-closed（退出码 `2`、零子进程输出）。
+- 卸载确认门禁、确认移除 `resourceRoot` 与清空 `command list`。
+
+### How to get to it (user POV)
+
+- 用户无需启用任何宿主 Agent 目标，在本地安装一个独立命令插件（如 `subagent-acp` 同类包），通过 `aw command show/list` 发现其 `revision` 与 `contract`，再经 `aw command run <source/plugin> --contract <id> --revision <uuid> -- <subcommand> [args...]` 安全调用并在不用时完整卸载。
+
+### Driving it with `verify-aw.mjs`
+
+- **驱动步骤**：`node scripts/verify-aw.mjs command-plugin --format text`（步骤 `C01`–`C14b`，沙箱内不配置任何 `target`）。
+- **可观察通过终态**：
+  - `C01`–`C05`：构建 `kind: "command"` 插件快照并完成本地 `source add/sync`。
+  - `C06`：`plugin install --scope project` 返回退出码 `3`（`blocked`、`commandPluginUserScopeOnly`）。
+  - `C07`–`C08`：无 `--yes` 的 `--scope user` 安装返回退出码 `3`（`blocked`、`confirmationRequired`）；带 `--yes` 安装在 `request.targets: []` 下返回退出码 `0`。
+  - `C09`–`C10`：`command show` 与 `command list --contract aw.verify-probe.v1` 返回 `availability: "ready"`、`pluginKind: "command"` 及磁盘存在的 `resourceRoot` 与 UUID `revision`。
+  - `C11`：`command run ... --contract aw.verify-probe.v1 --revision <rev> -- ping hello` 退出码 `0`，原样输出 `{"ok":true,"argv":["--fixed","ok","hello"]}`。
+  - `C12a`–`C12b`：错误 `--contract` 或错误 `--revision` 均在启动子进程前返回退出码 `2`、空 `stdout`，`stderr` 分别含 `commandContractMismatch` 与 `commandRevisionMismatch`。
+  - `C13`–`C14b`：无 `--yes` 移除返回退出码 `3` 且保留 `resourceRoot`；带 `--yes` 移除返回退出码 `0`、磁盘删除 `resourceRoot`，`command list --json` 返回 `packages: []` 与 `orphanedPackages: []`。
+- **证据采集**：`<evidence-dir>/command-plugin/C01-*.log` 至 `C14b-*.log` 与 `command-plugin.json`。
+- **安全负例**：通过 `--cli-entry` 临时故障垫片在 `command run` 错误 `--revision` 时伪造退出码 `0` 并输出子进程 JSON，`verify-aw.mjs command-plugin` 必须以退出码 `1` 报红。
+
+### Gotchas
+
+- `kind: "command"` 插件禁止声明 `platforms` / `skills`，且 `marketplace.policy` 为必填字段；首次 `plugin install --scope user` 因涉及 `changeCommandRoutes`（`user-wide`）必须确认 `--yes`。
+- `command run` 必须显式提供字面分隔符 `--`，选项位于 `--` 之前，业务子命令与参数位于 `--` 之后。
+
+---
+
+## 5. 真实 CLI POSIX TUI PTY
+
+- **契约来源**：`<repo>/docs/maintainers/architecture/tui.md`
+- **维护触发**：TUI 首页卡片顺序/标题、首次引导文案、`QueryHeader` 搜索栏布局、安装/配置/范围清单 Review 流、退出确认提示或快捷键契约变更。
+
+### Sub-features
+
+- 真实构建 CLI 在空 `AW_HOME` 非仓库目录的首次引导（`欢迎使用 AW` → `稍后再说`）、首页卡片、非仓库 `项目插件` 直入 `个人清单` 与自然退出（`80x24` / `60x18`）。
+- 真实构建 CLI 在已配置 `Generic` target 与本地 Catalog 下的免引导直入首页、`插件` 列表渲染、`/` 实时搜索、`Enter` 详情页与自然退出（`80x24`）。
+- 复用仓库 `<repo>/scripts/test/tui-pty.py` 的真实 CLI 非仓库范围切换（`repo-entry-nonrepo`，2 会话）及 6 组真实终端布局/缩放/Review 交互扩展（`repo-fixtures`，12 会话，基于合成 fixture）。
+- `NO_COLOR=1` 零彩色 SGR 断言与 macOS `sandbox-exec` 断网隔离。
+
+### How to get to it (user POV)
+
+- 用户在交互式终端直接运行 `aw`（无参数）进入全屏 Ink TUI，通过方向键、`/`、`Enter`、`Esc` 与 `q` 完成首次引导、目录搜索查看、清单范围切换与退出确认。
+
+### Driving it with `tui-pty-verify.py` / `<repo>/scripts/test/tui-pty.py`
+
+- **驱动步骤**：
+  - 默认真实 CLI 闭环：`node scripts/verify-aw.mjs tui-pty`（可用 `--tui-scenario onboarding-nonrepo|configured-browse|all` 缩小范围）。
+  - 仓库非仓库范围切换：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-entry-nonrepo`。
+  - 仓库 6 组布局/缩放/交互扩展（补充，不替代真实 CLI）：`node scripts/verify-aw.mjs tui-pty --tui-scenario repo-fixtures`。
+- **可观察通过终态**：
+  - `onboarding-nonrepo`（`80x24`、`60x18`）：出现 `欢迎使用 AW` → 选 `稍后再说` 进入 `管理  Agent Workflows 插件` → 进入 `项目插件` 打开 `个人清单`（`清单尚未添加插件。` 且不出现 `当前项目清单`）→ `q` 确认（`退出控制台？`）自然退出码 `0`。
+  - `configured-browse`（`80x24`）：跳过引导直入首页并显示 `Generic` → 打开 `插件` 看到 `TUI Probe Plugin` → `/` 出现 `输入搜索内容` 并过滤 `Probe` → `Esc` 回到列表 → `Enter` 查看详情 → `q` 确认自然退出码 `0`。
+  - `repo-entry-nonrepo`（`80x24`、`60x18`）：额外验证 `切换清单范围`（`选择清单范围`）提示 `当前没有项目；个人清单仍可使用。` 且仅提供 `个人`。
+  - `repo-fixtures`（6 组 × 2 尺寸共 12 会话）：覆盖 `browse`、`native-install`、`source-check`、`config-partial`、`scoped-inventory`、`portable-recheck`。
+  - 全部会话 `NO_COLOR=1` 下 `colorSgrObserved === false`。
+- **证据采集**：`<evidence-dir>/tui-pty/` 下的 `.ansi`、`.txt`、`.stages.txt`、`tui-pty-report.json` 及 `runner.stdout.json` / `runner.stderr.log`。
+- **安全负例**：将 `--cli-entry` 指向输出彩色 SGR 或跳过引导页的临时垫片，`verify-aw.mjs tui-pty` 与 `repo-entry-nonrepo` 均以退出码 `1` 报红并保存 `*-failed.txt` 抓屏。
+
+### Gotchas
+
+- Windows 不支持 POSIX PTY，返回退出码 `3`（`blocked`），绝不伪造通过。
+- Linux 缺少 `sandbox-exec` 时：`tui-pty-verify.py` 的 `networkDenied` 记为 `false` 如实汇报；`repo-entry-nonrepo` 按断网要求返回退出码 `3`（`blocked`）。
+- `repo-fixtures` 依赖 `<repo>/packages/cli/tests/fixtures/tui-pty-fixture.mjs` 合成边界，不能替代真实 CLI 端到端验收。
+
+---
+
+## 6. 构建与打包交付链路
+
+- **契约来源**：`<repo>/docs/maintainers/testing.md`、`<repo>/docs/maintainers/ci.md`、`<repo>/docs/maintainers/release.md`
+- **维护触发**：根 `package.json` 交付/smoke/性能脚本名、Vitest dist/smoke/perf 配置、Eval runtime-owner 公共命令面或打包/发布闭包规则变更。
+
+### Sub-features
+
+- `dist`（正式构建 + Eval/Core/CLI dist 契约 + build smoke）与 `runtime-owner`（Eval runtime-owner 边界校验）。
+- `pack`（CLI tarball 隔离依赖闭包）、`authoring`（外部全新 Workspace v1 全链路）、`plugin-scripts`（插件脚本 staging 闭包）、`publish-catalog`（本地裸 Git 远端发布/拉取）与 `perf-gate`（进程生命周期 + 16 项跨作用域/冷启动预算 + fast unit 墙钟门禁）。
+
+### How to get to it (user POV)
+
+- 维护者在变更核心包、构建/打包链路、插件脚本、Catalog 发布或性能敏感路径后，按改动域串行触发对应重型交付门禁验证发布就绪度。
+
+### Driving it with `verify-aw.mjs delivery`
+
+- **驱动步骤**：`node scripts/verify-aw.mjs delivery --gates <csv>`（默认 `dist,runtime-owner`；全部 7 项详见 `references/extended-gates.md`）。
+- **可观察通过终态**：所选门禁全部退出码 `0`，逐门禁 stdout/stderr 日志与 `delivery/delivery.json` 完整落盘。
+- **证据采集**：`<evidence-dir>/delivery/<gate>.stdout.log`、`<gate>.stderr.log`、`delivery.json` 与 `summary.json`。
+
+### Gotchas
+
+- 所有交付门禁共享 `.release/cache/build.lock` 与 `dist` 产物，必须**串行执行**，禁止并发触发多个 `delivery` 或 `pnpm build`。
+- 离线 A/B 对比（`pnpm perf:compare`）属于基准评审入口，应按 `dev-benchmark` 流程执行而非混入普通 `delivery` 门禁。

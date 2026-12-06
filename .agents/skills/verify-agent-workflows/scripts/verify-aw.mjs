@@ -3,11 +3,12 @@
  * Deterministic real-surface verification runner for the agent-workflows repo.
  *
  * Subcommands:
- *   doctor         Verify repo identity, build freshness, built CLI vs PATH aw, and staged catalog.
- *   cli-lifecycle  Run full 5-stage isolated CLI authoring + config + deploy + confirmation + cleanup loop.
- *   tui-pty        Drive real built Ink TUI in isolated POSIX PTY sessions.
- *   delivery       Run selected repo delivery smoke gates serially with persisted logs.
- *   all            Run doctor -> cli-lifecycle -> tui-pty under one unified evidence directory.
+ *   doctor          Verify repo identity, build freshness, built CLI vs PATH aw, and staged catalog.
+ *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, confirmation, and cleanup loop.
+ *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
+ *   tui-pty         Drive real built Ink TUI in isolated POSIX PTY sessions.
+ *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
+ *   all             Run doctor -> cli-lifecycle -> command-plugin -> tui-pty under one unified evidence directory.
  *
  * Exit codes:
  *   0  All executed checks passed
@@ -31,7 +32,10 @@ const EXIT_BLOCKED = 3;
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TUI_SCRIPT = path.join(SCRIPT_DIR, 'tui-pty-verify.py');
 
-const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'tui-pty', 'delivery', 'all']);
+const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'tui-pty', 'delivery', 'all']);
+const EXPECTED_PLATFORMS = Object.freeze([
+  'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
+]);
 const ALLOWED_FORMATS = new Set(['json', 'text']);
 const ALLOWED_TUI_SCENARIOS = new Set([
   'all',
@@ -47,7 +51,7 @@ const DELIVERY_GATES = Object.freeze({
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
   'publish-catalog': { cmd: 'pnpm', args: ['run', 'test:smoke:publish:catalog'], description: 'Local bare Git remote catalog publish/fetch/provider smoke' },
-  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + deterministic perf budget gate' },
+  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + deterministic cross-scope/cold-start perf budget gate' },
 });
 
 function printHelp() {
@@ -56,10 +60,11 @@ function printHelp() {
 
 Commands:
   doctor           Verify build freshness, built CLI identity vs PATH aw, and official plugins-dist
-  cli-lifecycle    Run isolated 5-stage CLI authoring, config gate, deploy, confirmation, and cleanup loop
+  cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, confirmation, and cleanup loop
+  command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
   tui-pty          Drive real built Ink TUI in isolated POSIX PTY sessions
   delivery         Run selected repo delivery smoke gates serially
-  all              Run doctor -> cli-lifecycle -> tui-pty into one evidence directory
+  all              Run doctor -> cli-lifecycle -> command-plugin -> tui-pty into one evidence directory
 
 Options:
   --repo-root <dir>         Repository root (default: auto-detected from script/cwd)
@@ -72,7 +77,7 @@ Options:
   --tui-scenario <name>     For tui-pty/all: all | onboarding-nonrepo | configured-browse | repo-entry-nonrepo | repo-fixtures (default: all)
   --gates <csv>             For delivery: comma list from ${Object.keys(DELIVERY_GATES).join(',')}
                             (default: dist,runtime-owner)
-  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/tui-pty for debugging
+  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/tui-pty for debugging
   -h, --help                Show this help
 
 Exit codes:
@@ -229,9 +234,9 @@ function createIsolatedSandbox(prefix, runId, repoRoot) {
     throw new BlockedError(`Sandbox ${realRoot} collides with real user home`);
   }
   const dirs = [
-    'home', 'aw', 'codex', 'claude',
+    'home', 'aw', 'codex', 'claude', 'grok', 'copilot', 'pi', 'opencode',
     'xdg-config', 'xdg-data', 'xdg-cache', 'xdg-state',
-    'workspace', 'project',
+    'tmp', 'workspace', 'project',
   ];
   for (const d of dirs) fs.mkdirSync(path.join(realRoot, d), { recursive: true });
 
@@ -243,18 +248,26 @@ function createIsolatedSandbox(prefix, runId, repoRoot) {
     createdAt: new Date().toISOString(),
   });
 
+  const sandboxHome = path.join(realRoot, 'home');
+  const sandboxTmp = path.join(realRoot, 'tmp');
   const env = {
     PATH: process.env.PATH ?? '',
-    HOME: path.join(realRoot, 'home'),
+    HOME: sandboxHome,
+    USERPROFILE: sandboxHome,
     AW_HOME: path.join(realRoot, 'aw'),
     CODEX_HOME: path.join(realRoot, 'codex'),
-    AW_CODEX_HOME: path.join(realRoot, 'codex'),
     CLAUDE_CONFIG_DIR: path.join(realRoot, 'claude'),
-    AW_CLAUDE_HOME: path.join(realRoot, 'claude'),
+    GROK_HOME: path.join(realRoot, 'grok'),
+    COPILOT_HOME: path.join(realRoot, 'copilot'),
+    PI_CODING_AGENT_DIR: path.join(realRoot, 'pi'),
+    OPENCODE_CONFIG_DIR: path.join(realRoot, 'opencode'),
     XDG_CONFIG_HOME: path.join(realRoot, 'xdg-config'),
     XDG_DATA_HOME: path.join(realRoot, 'xdg-data'),
     XDG_CACHE_HOME: path.join(realRoot, 'xdg-cache'),
     XDG_STATE_HOME: path.join(realRoot, 'xdg-state'),
+    TMPDIR: sandboxTmp,
+    TEMP: sandboxTmp,
+    TMP: sandboxTmp,
     GIT_CONFIG_GLOBAL: path.join(realRoot, 'gitconfig'),
     GIT_CONFIG_SYSTEM: process.platform === 'win32' ? 'NUL' : '/dev/null',
     NPM_CONFIG_USERCONFIG: path.join(realRoot, 'npmrc'),
@@ -535,6 +548,20 @@ async function runCliLifecycle(ctx) {
       throw new BlockedError(`git init failed in sandbox: ${gitInit.stderr}`);
     }
 
+    // S00: Agent-First CLI Help --help --json contract & 8-platform boundary (Cursor removed)
+    const helpJson = execStep('S00-help-json-contract', [
+      'plugin', 'install', '--help', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'help' });
+    const targetOption = helpJson.json.data?.options?.find((opt) => typeof opt.flags === 'string' && opt.flags.includes('--target'));
+    if (helpJson.json.data?.command !== 'plugin.install'
+      || !Array.isArray(targetOption?.choices)
+      || targetOption.choices.join(',') !== EXPECTED_PLATFORMS.join(',')) {
+      throw new AssertionFailure('S00 help --json did not expose expected plugin.install schema or 8-platform target choices', {
+        command: helpJson.json.data?.command,
+        targetChoices: targetOption?.choices,
+      });
+    }
+
     // S01-S02: Create isolated catalog workspace and plugin with config API
     execStep('S01-catalog-create', [
       'dev', 'catalog', 'create', '--workspace-root', sandbox.workspace,
@@ -593,7 +620,7 @@ async function runCliLifecycle(ctx) {
       'dev', 'catalog', 'status', '--workspace-root', sandbox.workspace, '--json',
     ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.status' });
 
-    // S09-S11: Source add -> sync -> target set generic
+    // S09-S11: Source add -> sync -> 8-platform target list -> corrupted preferences fail-closed & --none reset -> target set generic
     execStep('S09-source-add', [
       'source', 'add', 'verify-local', '--path', snapDir, '--no-auto-check', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
@@ -601,6 +628,33 @@ async function runCliLifecycle(ctx) {
     execStep('S10-source-sync', [
       'source', 'sync', 'verify-local', '--json',
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+
+    const targetList = execStep('S11a-target-list-platforms', [
+      'target', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.list' });
+    const listedPlatforms = (targetList.json.data?.availability ?? []).map((item) => item.id);
+    if (listedPlatforms.join(',') !== EXPECTED_PLATFORMS.join(',')) {
+      throw new AssertionFailure('S11a target list did not match expected 8 supported platforms', { listedPlatforms });
+    }
+
+    const prefsPath = path.join(sandbox.env.AW_HOME, 'deployment-preferences.json');
+    fs.writeFileSync(prefsPath, '{invalid-json', 'utf8');
+    const corruptedSet = execStep('S11b-corrupted-prefs-blocked', [
+      'target', 'set', 'generic', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'target.set' });
+    if (!corruptedSet.json.diagnostics.some((d) => d.code === 'deploymentPreferencesInvalid')
+      || corruptedSet.json.data?.preferencesChanged !== false) {
+      throw new AssertionFailure('S11b expected deploymentPreferencesInvalid fail-closed block on corrupted preferences', corruptedSet.json);
+    }
+
+    const resetPrefs = execStep('S11c-corrupted-prefs-reset-none', [
+      'target', 'set', '--none', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+    if (resetPrefs.json.data?.preferencesChanged !== true
+      || !Array.isArray(resetPrefs.json.data?.policy?.targets) || resetPrefs.json.data.policy.targets.length !== 0
+      || !Array.isArray(resetPrefs.json.data?.policy?.exclusions) || resetPrefs.json.data.policy.exclusions.length !== 0) {
+      throw new AssertionFailure('S11c target set --none did not atomically reset corrupted preferences to empty policy', resetPrefs.json.data);
+    }
 
     execStep('S11-target-set-generic', [
       'target', 'set', 'generic', '--json',
@@ -643,7 +697,8 @@ async function runCliLifecycle(ctx) {
     const node = installed.json.data.nodeResults?.find((item) => item.providerKey === 'generic:project:verify-local/probe-plugin');
     const installedRoot = installed.json.data.rootResults?.find((item) => item.pluginId === 'verify-local/probe-plugin'
       && item.target === 'generic' && item.requirementScope === 'project');
-    if (node?.execution !== 'applied' || node.delivery?.kind !== 'agent-skills' || installedRoot?.summary !== 'ready') {
+    if (node?.execution !== 'applied' || node.delivery?.kind !== 'agent-skills'
+      || installedRoot?.summary !== 'ready' || installedRoot?.satisfaction !== 'satisfied') {
       throw new AssertionFailure('S14 lifecycle results did not prove real generic agent-skills deployment', { node, installedRoot });
     }
     if (!fs.existsSync(intentsPath) || !fs.existsSync(deployedSkillPath) || !fs.existsSync(ownerMarkerPath)) {
@@ -664,6 +719,7 @@ async function runCliLifecycle(ctx) {
     const invItem = statusRes.json.data?.inventory?.find((i) => i.pluginId === 'verify-local/probe-plugin');
     const invTarget = invItem?.targetResults?.find((t) => t.target === 'generic' && t.requirementScope === 'project');
     if (statusRes.json.data?.allSatisfied !== true || invTarget?.summary !== 'ready'
+      || invTarget?.satisfaction !== 'satisfied'
       || !invTarget.own?.deployments.some((unit) => unit.installedComponents.some((component) =>
         component.id === 'skill:probe-skill' && component.presence === 'present'))) {
       throw new AssertionFailure('S15 plugin status did not confirm installed/satisfied state', {
@@ -679,6 +735,15 @@ async function runCliLifecycle(ctx) {
     ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.remove' });
     if (blockedRemove.json.data?.confirmation?.required !== true || blockedRemove.json.data?.confirmation?.provided !== false) {
       throw new AssertionFailure('S16 expected confirmation.required=true and provided=false', blockedRemove.json.data?.confirmation);
+    }
+    if (!blockedRemove.json.diagnostics.some((d) => d.code === 'confirmationRequired')) {
+      throw new AssertionFailure('S16 expected diagnostic code confirmationRequired');
+    }
+    const retryAction = blockedRemove.json.nextActions.find((a) => a.kind === 'command' && a.requiresConfirmation === true);
+    if (!retryAction || !Array.isArray(retryAction.argv)
+      || !retryAction.argv.includes('remove') || !retryAction.argv.includes('--json')
+      || retryAction.argv.includes('--yes') || retryAction.argv.includes('-y')) {
+      throw new AssertionFailure('S16 expected unified confirmation retry nextAction without --yes', blockedRemove.json.nextActions);
     }
     if (!fs.existsSync(deployedSkillPath)) {
       throw new AssertionFailure('S16 blocked remove deleted deployed SKILL.md without --yes');
@@ -735,6 +800,242 @@ async function runCliLifecycle(ctx) {
       sandboxCleanup: cleanupResult,
     };
     writeJson(path.join(evidenceSubdir, 'cli-lifecycle.json'), report);
+    return report;
+  } finally {
+    if (cleanupResult === null) {
+      cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+    }
+  }
+}
+
+async function runCommandPlugin(ctx) {
+  const evidenceSubdir = path.join(ctx.evidenceDir, 'command-plugin');
+  fs.mkdirSync(evidenceSubdir, { recursive: true });
+  const sandbox = createIsolatedSandbox('aw-verify-cmd-', ctx.runId, ctx.repoRoot);
+  const steps = [];
+
+  const execStep = (id, args, { cwd = sandbox.project, expectedExit, expectedStatus, expectedCommand }) => {
+    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    let json = null;
+    if (args.includes('--json')) {
+      json = parseStrictJsonEnvelope(id, res);
+    }
+    const record = {
+      id,
+      args,
+      exitCode: res.exitCode,
+      durationMs: res.durationMs,
+      status: json?.status ?? null,
+      command: json?.command ?? null,
+      diagnosticCodes: json?.diagnostics?.map((d) => d.code) ?? [],
+    };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(
+        `${id}: expected exit code ${expectedExit}, got ${res.exitCode}`,
+        { record, stderr: res.stderr.slice(0, 500), stdout: res.stdout.slice(0, 500) },
+      );
+    }
+    if (expectedStatus !== undefined && json?.status !== expectedStatus) {
+      throw new AssertionFailure(`${id}: expected JSON status "${expectedStatus}", got "${json?.status}"`, record);
+    }
+    if (expectedCommand !== undefined && json?.command !== expectedCommand) {
+      throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
+    }
+    return { res, json };
+  };
+
+  let cleanupResult = null;
+  try {
+    const gitInit = runCmd('git', ['init', '-q'], { cwd: sandbox.project, env: sandbox.env });
+    if (gitInit.exitCode !== 0) {
+      throw new BlockedError(`git init failed in sandbox: ${gitInit.stderr}`);
+    }
+
+    // C01: Create isolated workspace and author a hostless kind: "command" plugin
+    execStep('C01-catalog-create', [
+      'dev', 'catalog', 'create', '--workspace-root', sandbox.workspace,
+      '--owner-name', 'AW Verify', '--display-name', 'AW Command Verify Catalog', '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+
+    const pluginDir = path.join(sandbox.workspace, 'plugins', 'probe-cmd');
+    fs.mkdirSync(path.join(pluginDir, '.agents-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(pluginDir, 'commands'), { recursive: true });
+    writeJson(path.join(pluginDir, '.agents-plugin', 'plugin.json'), {
+      schemaVersion: 4,
+      kind: 'command',
+      name: 'probe-cmd',
+      version: '0.1.0',
+      description: 'Isolated hostless command plugin verification probe',
+      marketplace: {
+        category: 'workflow',
+        strict: true,
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      },
+      requires: {
+        aw: {
+          capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'],
+        },
+      },
+      command: {
+        sourceDir: './commands',
+        mode: 'static',
+        routes: {
+          subcommands: [
+            {
+              name: 'ping',
+              runner: 'node',
+              entry: 'ping.mjs',
+              args: ['--fixed', 'ok'],
+              contracts: [{ id: 'aw.verify-probe.v1', title: 'Verify Probe', defaultKey: 'probe' }],
+            },
+          ],
+        },
+      },
+    });
+    fs.writeFileSync(
+      path.join(pluginDir, 'commands', 'ping.mjs'),
+      'process.stdout.write(JSON.stringify({ ok: true, argv: process.argv.slice(2) }) + "\\n");\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(pluginDir, 'README.md'), '# Probe Cmd\n\nHostless command plugin verification probe.\n', 'utf8');
+
+    // C02-C05: Validate, build catalog, add & sync local source (keep targets empty to prove hostless independence)
+    execStep('C02-plugin-validate', [
+      'dev', 'plugin', 'validate', pluginDir, '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
+
+    const catBuild = execStep('C03-catalog-build', [
+      'dev', 'catalog', 'build', '--workspace-root', sandbox.workspace, '--json',
+    ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+    const snapDir = catBuild.json.data?.outputRoot;
+    if (!snapDir || !fs.existsSync(snapDir)) {
+      throw new AssertionFailure(`C03-catalog-build did not produce data.outputRoot on disk: ${JSON.stringify(snapDir)}`);
+    }
+
+    execStep('C04-source-add', [
+      'source', 'add', 'cmd-local', '--path', snapDir, '--no-auto-check', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+
+    execStep('C05-source-sync', [
+      'source', 'sync', 'cmd-local', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+
+    // C06: User-only scope boundary — project install MUST block with commandPluginUserScopeOnly
+    const projectBlocked = execStep('C06-project-scope-blocked', [
+      'plugin', 'install', 'cmd-local/probe-cmd', '--scope', 'project', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.install' });
+    if (!projectBlocked.json.diagnostics.some((d) => d.code === 'commandPluginUserScopeOnly')) {
+      throw new AssertionFailure('C06 expected diagnostic code commandPluginUserScopeOnly', projectBlocked.json.diagnostics);
+    }
+
+    // C07: Unconfirmed user install MUST block for changeCommandRoutes review even with empty targets
+    const installBlocked = execStep('C07-user-install-unconfirmed', [
+      'plugin', 'install', 'cmd-local/probe-cmd', '--scope', 'user', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.install' });
+    if (installBlocked.json.data?.confirmation?.required !== true
+      || installBlocked.json.data?.confirmation?.provided !== false
+      || !installBlocked.json.diagnostics.some((d) => d.code === 'confirmationRequired')) {
+      throw new AssertionFailure('C07 expected confirmationRequired block for command plugin install', installBlocked.json);
+    }
+
+    // C08: Confirmed user install succeeds with empty targets (zero host targets enabled)
+    const installed = execStep('C08-user-install-confirmed', [
+      'plugin', 'install', 'cmd-local/probe-cmd', '--scope', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+    if (!Array.isArray(installed.json.data?.request?.targets) || installed.json.data.request.targets.length !== 0) {
+      throw new AssertionFailure('C08 expected empty host targets for hostless command plugin install', installed.json.data?.request);
+    }
+
+    // C09-C10: Inspect installed command package & contract-filtered listing; verify resourceRoot exists on disk
+    const showRes = execStep('C09-command-show', [
+      'command', 'show', 'cmd-local/probe-cmd', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const cmdView = showRes.json.data?.commands?.[0];
+    if (!cmdView || cmdView.availability !== 'ready' || cmdView.pluginKind !== 'command'
+      || !cmdView.revision || !cmdView.resourceRoot || !fs.existsSync(cmdView.resourceRoot)) {
+      throw new AssertionFailure('C09 command show did not report ready command package with on-disk resourceRoot', cmdView);
+    }
+
+    const listRes = execStep('C10-command-list-contract', [
+      'command', 'list', '--contract', 'aw.verify-probe.v1', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.list' });
+    if (!listRes.json.data?.packages?.some((pkg) => pkg.selector === 'cmd-local/probe-cmd' && pkg.revision === cmdView.revision)) {
+      throw new AssertionFailure('C10 command list --contract did not return installed probe-cmd', listRes.json.data);
+    }
+
+    // C11: Execute real managed command with atomic --contract & --revision pins
+    const runOk = execStep('C11-command-run-success', [
+      'command', 'run', 'cmd-local/probe-cmd',
+      '--contract', 'aw.verify-probe.v1', '--revision', cmdView.revision,
+      '--', 'ping', 'hello',
+    ], { expectedExit: 0 });
+    let runPayload;
+    try {
+      runPayload = JSON.parse(runOk.res.stdout);
+    } catch (err) {
+      throw new AssertionFailure(`C11 command run stdout was not expected JSON (${err.message})`, { stdout: runOk.res.stdout });
+    }
+    if (runPayload.ok !== true || JSON.stringify(runPayload.argv) !== JSON.stringify(['--fixed', 'ok', 'hello'])) {
+      throw new AssertionFailure('C11 command run did not forward fixed args + caller args accurately', runPayload);
+    }
+
+    // C12a-C12b: Atomic TOCTOU guards fail-closed with exit 2 before launching child process
+    const badContract = execStep('C12a-command-contract-mismatch', [
+      'command', 'run', 'cmd-local/probe-cmd',
+      '--contract', 'aw.wrong-contract.v1', '--revision', cmdView.revision,
+      '--', 'ping', 'hello',
+    ], { expectedExit: 2 });
+    if (!badContract.res.stderr.includes('commandContractMismatch') || badContract.res.stdout.trim() !== '') {
+      throw new AssertionFailure('C12a expected commandContractMismatch with zero child stdout', {
+        stderr: badContract.res.stderr, stdout: badContract.res.stdout,
+      });
+    }
+
+    const badRevision = execStep('C12b-command-revision-mismatch', [
+      'command', 'run', 'cmd-local/probe-cmd',
+      '--contract', 'aw.verify-probe.v1', '--revision', '00000000-0000-4000-8000-000000000000',
+      '--', 'ping', 'hello',
+    ], { expectedExit: 2 });
+    if (!badRevision.res.stderr.includes('commandRevisionMismatch') || badRevision.res.stdout.trim() !== '') {
+      throw new AssertionFailure('C12b expected commandRevisionMismatch with zero child stdout', {
+        stderr: badRevision.res.stderr, stdout: badRevision.res.stdout,
+      });
+    }
+
+    // C13-C14: Unconfirmed removal blocks & keeps resourceRoot; confirmed removal deletes package & clears command list
+    execStep('C13-remove-unconfirmed', [
+      'plugin', 'remove', 'cmd-local/probe-cmd', '--scope', 'user', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'plugin.remove' });
+    if (!fs.existsSync(cmdView.resourceRoot)) {
+      throw new AssertionFailure('C13 unconfirmed remove unexpectedly deleted command resourceRoot');
+    }
+
+    execStep('C14a-remove-confirmed', [
+      'plugin', 'remove', 'cmd-local/probe-cmd', '--scope', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.remove' });
+    if (fs.existsSync(cmdView.resourceRoot)) {
+      throw new AssertionFailure('C14a confirmed remove left command resourceRoot on disk', { resourceRoot: cmdView.resourceRoot });
+    }
+
+    const listAfter = execStep('C14b-command-list-empty', [
+      'command', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.list' });
+    if ((listAfter.json.data?.packages?.length ?? -1) !== 0 || (listAfter.json.data?.orphanedPackages?.length ?? -1) !== 0) {
+      throw new AssertionFailure('C14b expected zero installed or orphaned command packages after removal', listAfter.json.data);
+    }
+
+    cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+    const report = {
+      status: 'pass',
+      stepCount: steps.length,
+      steps,
+      revisionVerified: cmdView.revision,
+      sandboxCleanup: cleanupResult,
+    };
+    writeJson(path.join(evidenceSubdir, 'command-plugin.json'), report);
     return report;
   } finally {
     if (cleanupResult === null) {
@@ -924,6 +1225,9 @@ async function main() {
     } else if (opts.command === 'cli-lifecycle') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.cliLifecycle = await runCliLifecycle(ctx);
+    } else if (opts.command === 'command-plugin') {
+      summary.sections.doctor = await runDoctor(ctx);
+      summary.sections.commandPlugin = await runCommandPlugin(ctx);
     } else if (opts.command === 'tui-pty') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.tuiPty = runTuiPty(ctx);
@@ -933,6 +1237,7 @@ async function main() {
     } else if (opts.command === 'all') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.cliLifecycle = await runCliLifecycle(ctx);
+      summary.sections.commandPlugin = await runCommandPlugin(ctx);
       summary.sections.tuiPty = runTuiPty(ctx);
     }
   } catch (err) {

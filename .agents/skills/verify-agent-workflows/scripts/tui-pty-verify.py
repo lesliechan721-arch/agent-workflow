@@ -60,20 +60,28 @@ def build_isolated_env(sandbox_root: Path, include_full_path: bool = False) -> d
     node = shutil.which("node")
     if not node:
         raise EnvironmentBlocked("node executable is unavailable in PATH")
+    sandbox_home = str(sandbox_root / "home")
+    sandbox_tmp = str(sandbox_root / "tmp")
     env = {
         "PATH": os.environ.get("PATH", "") if include_full_path else os.pathsep.join(
             (str(Path(node).parent), "/usr/bin", "/bin", "/usr/sbin", "/sbin")
         ),
-        "HOME": str(sandbox_root / "home"),
+        "HOME": sandbox_home,
+        "USERPROFILE": sandbox_home,
         "AW_HOME": str(sandbox_root / "aw"),
         "CODEX_HOME": str(sandbox_root / "codex"),
-        "AW_CODEX_HOME": str(sandbox_root / "codex"),
         "CLAUDE_CONFIG_DIR": str(sandbox_root / "claude"),
-        "AW_CLAUDE_HOME": str(sandbox_root / "claude"),
+        "GROK_HOME": str(sandbox_root / "grok"),
+        "COPILOT_HOME": str(sandbox_root / "copilot"),
+        "PI_CODING_AGENT_DIR": str(sandbox_root / "pi"),
+        "OPENCODE_CONFIG_DIR": str(sandbox_root / "opencode"),
         "XDG_CONFIG_HOME": str(sandbox_root / "xdg-config"),
         "XDG_DATA_HOME": str(sandbox_root / "xdg-data"),
         "XDG_CACHE_HOME": str(sandbox_root / "xdg-cache"),
         "XDG_STATE_HOME": str(sandbox_root / "xdg-state"),
+        "TMPDIR": sandbox_tmp,
+        "TEMP": sandbox_tmp,
+        "TMP": sandbox_tmp,
         "GIT_CONFIG_GLOBAL": str(sandbox_root / "gitconfig"),
         "GIT_CONFIG_SYSTEM": os.devnull,
         "NPM_CONFIG_USERCONFIG": str(sandbox_root / "npmrc"),
@@ -86,7 +94,9 @@ def build_isolated_env(sandbox_root: Path, include_full_path: bool = False) -> d
     }
     for key in (
         "HOME", "AW_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+        "GROK_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR", "OPENCODE_CONFIG_DIR",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+        "TMPDIR",
     ):
         Path(env[key]).mkdir(parents=True, exist_ok=True)
     return env
