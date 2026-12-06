@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   acquireProcessLock,
+  readProcessStartIdentity,
   type ProcessLockFileSystem,
 } from '../../src/utils/process-lock.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
@@ -22,17 +23,18 @@ function lockPath(name: string): string {
   return path.join(getCurrentSourceTestIsolation().layout.fixtureCwd, `${name}.lock`);
 }
 
+function ownerPathFor(target: string, token: string): string {
+  return path.join(target, `owner-${token}.json`);
+}
+
 function realFileSystem(overrides: Partial<ProcessLockFileSystem> = {}): ProcessLockFileSystem {
   return {
     mkdir: (targetPath) => fs.mkdir(targetPath),
     writeFile: (targetPath, contents, options) => fs.writeFile(targetPath, contents, options),
     readFile: (targetPath, encoding) => fs.readFile(targetPath, encoding),
     readdir: (targetPath) => fs.readdir(targetPath),
-    stat: (targetPath) => fs.stat(targetPath),
     lstat: (targetPath) => fs.lstat(targetPath),
     rename: (sourcePath, targetPath) => fs.rename(sourcePath, targetPath),
-    link: (existingPath, newPath) => fs.link(existingPath, newPath),
-    copyFile: (sourcePath, targetPath, flags) => fs.copyFile(sourcePath, targetPath, flags),
     unlink: (targetPath) => fs.unlink(targetPath),
     rmdir: (targetPath) => fs.rmdir(targetPath),
     ...overrides,
@@ -62,7 +64,7 @@ describe('process lock lease', () => {
     }
   });
 
-  it('stops a lock contender when its AbortSignal fires', async () => {
+  it('stops a lock contender when its AbortSignal fires and cleans up its stage dir', async () => {
     const target = lockPath('abort-contender');
     const owner = await acquireProcessLock({ lockPath: target });
     const controller = new AbortController();
@@ -78,6 +80,9 @@ describe('process lock lease', () => {
 
     await expect(contender).rejects.toBe(reason);
     expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect((await fs.readdir(path.dirname(target))).some(
+      (entry) => entry.startsWith(`${path.basename(target)}.stage-`),
+    )).toBe(false);
     await owner.release();
   });
 
@@ -94,7 +99,7 @@ describe('process lock lease', () => {
           if (!intercepted && targetPath === target) {
             intercepted = true;
             await owner.release();
-            const error = new Error('lock disappeared after EEXIST') as NodeJS.ErrnoException;
+            const error = new Error('lock disappeared after contended rename') as NodeJS.ErrnoException;
             error.code = 'ENOENT';
             throw error;
           }
@@ -108,12 +113,12 @@ describe('process lock lease', () => {
     await contender.release();
   });
 
-  it('still times out when EEXIST and recovery ENOENT repeat', async () => {
+  it('still times out when contended rename and recovery ENOENT repeat', async () => {
     const target = lockPath('repeated-missing-recovery');
     const fileSystem = realFileSystem({
-      async mkdir() {
+      async rename() {
         const error = new Error('simulated existing lock') as NodeJS.ErrnoException;
-        error.code = 'EEXIST';
+        error.code = 'ENOTEMPTY';
         throw error;
       },
       async lstat() {
@@ -129,43 +134,82 @@ describe('process lock lease', () => {
       timeoutMs: 20,
       pollMs: 1,
     })).rejects.toThrow('Timed out waiting for process lock');
+    expect((await fs.readdir(path.dirname(target))).some(
+      (entry) => entry.startsWith(`${path.basename(target)}.stage-`),
+    )).toBe(false);
   });
 
-  it('recovers a child process terminated after mkdir but before owner publication', async () => {
-    const target = lockPath('child-mkdir');
+  it('recovers an empty lock directory on both direct rename and Windows-like EEXIST contention', async () => {
+    const directTarget = lockPath('empty-dir-direct');
     await execFileAsync(process.execPath, [
       '-e',
       'require("node:fs").mkdirSync(process.argv[1])',
-      target,
+      directTarget,
     ]);
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
-
-    const lease = await acquireProcessLock({
-      lockPath: target,
-      malformedOwnerGraceMs: 1,
+    const directLease = await acquireProcessLock({
+      lockPath: directTarget,
       pollMs: 1,
     });
-    expect(lease.owner.pid).toBe(process.pid);
-    expect(lease.owner.processStartIdentity.length).toBeGreaterThan(0);
-    expect(Date.parse(lease.owner.acquiredAt)).not.toBeNaN();
-    await lease.release();
+    expect(directLease.owner.pid).toBe(process.pid);
+    expect(directLease.owner.processStartIdentity.length).toBeGreaterThan(0);
+    expect(Date.parse(directLease.owner.acquiredAt)).not.toBeNaN();
+    await directLease.release();
+
+    const contendedTarget = lockPath('empty-dir-windows-style');
+    await fs.mkdir(contendedTarget);
+    let rejectFirstRenameOnEmptyDir = true;
+    const contendedLease = await acquireProcessLock({
+      lockPath: contendedTarget,
+      pollMs: 1,
+      fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (rejectFirstRenameOnEmptyDir && targetPath === contendedTarget) {
+            rejectFirstRenameOnEmptyDir = false;
+            const error = new Error('simulated windows rename onto empty dir') as NodeJS.ErrnoException;
+            error.code = 'EEXIST';
+            throw error;
+          }
+          await fs.rename(sourcePath, targetPath);
+        },
+      }),
+    });
+    expect(rejectFirstRenameOnEmptyDir).toBe(false);
+    await contendedLease.release();
   });
 
-  it('recovers malformed owners after grace and rejects non-positive owner PIDs', async () => {
-    for (const [name, owner] of [
+  it('recovers malformed or token-mismatched owner files only after grace and rejects non-positive PIDs', async () => {
+    const token = '00000000-0000-0000-0000-000000000000';
+    for (const [name, contents] of [
       ['malformed', '{broken'],
       ['negative-pid', JSON.stringify({
         schemaVersion: 1,
-        token: '00000000-0000-0000-0000-000000000000',
+        token,
         pid: -1,
         processStartIdentity: 'invalid',
         acquiredAt: new Date().toISOString(),
       })],
+      ['token-mismatch', JSON.stringify({
+        schemaVersion: 1,
+        token: '11111111-1111-1111-1111-111111111111',
+        pid: process.pid,
+        processStartIdentity: 'win32:638000000000000001',
+        acquiredAt: new Date().toISOString(),
+      })],
     ] as const) {
       const target = lockPath(name);
-      await fs.outputFile(path.join(target, 'owner.json'), owner);
+      const ownerPath = ownerPathFor(target, token);
+      await fs.outputFile(ownerPath, contents);
+
+      await expect(acquireProcessLock({
+        lockPath: target,
+        malformedOwnerGraceMs: 5_000,
+        timeoutMs: 25,
+        pollMs: 2,
+      })).rejects.toThrow('Timed out waiting for process lock');
+      await expect(fs.pathExists(ownerPath)).resolves.toBe(true);
+
       const old = new Date(Date.now() - 2_000);
+      await fs.utimes(ownerPath, old, old);
       await fs.utimes(target, old, old);
       const lease = await acquireProcessLock({
         lockPath: target,
@@ -178,18 +222,16 @@ describe('process lock lease', () => {
 
   it('detects PID reuse through process start identity', async () => {
     const target = lockPath('pid-reuse');
-    await fs.outputJson(path.join(target, 'owner.json'), {
+    const token = '00000000-0000-0000-0000-000000000000';
+    await fs.outputJson(ownerPathFor(target, token), {
       schemaVersion: 1,
-      token: '00000000-0000-0000-0000-000000000000',
+      token,
       pid: process.pid,
       processStartIdentity: 'win32:638000000000000001',
       acquiredAt: new Date(Date.now() - 2_000).toISOString(),
     });
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
     const lease = await acquireProcessLock({
       lockPath: target,
-      malformedOwnerGraceMs: 1,
       pollMs: 1,
       processStartIdentityReader: async () => 'win32:638000000000000002',
     });
@@ -204,15 +246,18 @@ describe('process lock lease', () => {
     ['win32:638000000000000001', 'linux:123'],
   ])('keeps a live owner when its identity cannot be compared (%s)', async (saved, current) => {
     const target = lockPath(`incomparable-${saved.split(':')[0]}-${current?.split(':')[0] ?? 'unknown'}`);
+    const token = '00000000-0000-0000-0000-000000000000';
     const owner = {
       schemaVersion: 1,
-      token: '00000000-0000-0000-0000-000000000000',
+      token,
       pid: process.pid,
       processStartIdentity: saved,
       acquiredAt: new Date(Date.now() - 2_000).toISOString(),
     };
-    await fs.outputJson(path.join(target, 'owner.json'), owner);
+    const ownerPath = ownerPathFor(target, token);
+    await fs.outputJson(ownerPath, owner);
     const old = new Date(Date.now() - 2_000);
+    await fs.utimes(ownerPath, old, old);
     await fs.utimes(target, old, old);
 
     await expect(acquireProcessLock({
@@ -221,7 +266,7 @@ describe('process lock lease', () => {
       timeoutMs: 15,
       pollMs: 1,
     })).rejects.toThrow('Timed out waiting for process lock');
-    expect(await fs.readJson(path.join(target, 'owner.json'))).toEqual(owner);
+    expect(await fs.readJson(ownerPath)).toEqual(owner);
   });
 
   it('recovers an instance owner after its process has exited', async () => {
@@ -232,15 +277,14 @@ describe('process lock lease', () => {
     });
     expect(exitedPid).toBeDefined();
     const target = lockPath('exited-instance');
-    await fs.outputJson(path.join(target, 'owner.json'), {
+    const token = '00000000-0000-0000-0000-000000000000';
+    await fs.outputJson(ownerPathFor(target, token), {
       schemaVersion: 1,
-      token: '00000000-0000-0000-0000-000000000000',
+      token,
       pid: exitedPid,
       processStartIdentity: 'instance:00000000-0000-0000-0000-000000000000',
       acquiredAt: new Date(Date.now() - 2_000).toISOString(),
     });
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
     const lease = await acquireProcessLock({
       lockPath: target,
       processStartIdentityReader: async () => null,
@@ -251,82 +295,66 @@ describe('process lock lease', () => {
     await lease.release();
   });
 
-  it('keeps a failed release claim retryable and verifies token ownership', async () => {
-    const target = lockPath('release-retry');
-    let failRemove = true;
-    const fileSystem = realFileSystem({
+  it('keeps release unlink and rmdir failures retryable and verifies owner identity', async () => {
+    const unlinkTarget = lockPath('release-unlink-retry');
+    let failUnlink = true;
+    const unlinkFs = realFileSystem({
       async unlink(targetPath) {
-        if (failRemove
-          && path.dirname(targetPath) === target
-          && path.basename(targetPath).startsWith('release-')) {
-          failRemove = false;
-          throw new Error('simulated release cleanup failure');
+        if (failUnlink && path.dirname(targetPath) === unlinkTarget) {
+          failUnlink = false;
+          throw new Error('simulated release unlink failure');
         }
         await fs.unlink(targetPath);
       },
     });
-    const lease = await acquireProcessLock({ lockPath: target, fileSystem });
-    await expect(lease.release()).rejects.toThrow('simulated release cleanup failure');
-    await expect(lease.release()).resolves.toBeUndefined();
+    const unlinkLease = await acquireProcessLock({ lockPath: unlinkTarget, fileSystem: unlinkFs });
+    await expect(unlinkLease.release()).rejects.toThrow('simulated release unlink failure');
+    await expect(unlinkLease.release()).resolves.toBeUndefined();
+    await expect(fs.pathExists(unlinkTarget)).resolves.toBe(false);
 
-    const ownershipTarget = lockPath('release-owner');
-    const owned = await acquireProcessLock({ lockPath: ownershipTarget });
-    await fs.writeJson(path.join(ownershipTarget, 'owner.json'), {
+    const rmdirTarget = lockPath('release-rmdir-retry');
+    let failRmdir = true;
+    const rmdirFs = realFileSystem({
+      async rmdir(targetPath) {
+        if (failRmdir && targetPath === rmdirTarget) {
+          failRmdir = false;
+          const error = new Error('simulated release rmdir EBUSY') as NodeJS.ErrnoException;
+          error.code = 'EBUSY';
+          throw error;
+        }
+        await fs.rmdir(targetPath);
+      },
+    });
+    const rmdirLease = await acquireProcessLock({ lockPath: rmdirTarget, fileSystem: rmdirFs });
+    await expect(rmdirLease.release()).rejects.toThrow('simulated release rmdir EBUSY');
+    await expect(rmdirLease.release()).resolves.toBeUndefined();
+    await expect(fs.pathExists(rmdirTarget)).resolves.toBe(false);
+
+    const tamperedTarget = lockPath('release-tampered-owner');
+    const owned = await acquireProcessLock({ lockPath: tamperedTarget });
+    const ownedPath = ownerPathFor(tamperedTarget, owned.owner.token);
+    await fs.writeJson(ownedPath, {
       ...owned.owner,
       token: '00000000-0000-0000-0000-000000000000',
     });
     await expect(owned.release()).rejects.toThrow('does not match its owner token');
+    await expect(fs.pathExists(ownedPath)).resolves.toBe(true);
+
+    const disappearedTarget = lockPath('release-disappeared-owner');
+    const disappeared = await acquireProcessLock({ lockPath: disappearedTarget });
+    await fs.unlink(ownerPathFor(disappearedTarget, disappeared.owner.token));
+    await expect(disappeared.release()).rejects.toThrow('disappeared before verified release');
   });
 
-  it('does not recover an ownerless directory during the creator publication grace', async () => {
-    const target = lockPath('publish-grace');
-    const paused = deferred();
-    const entered = deferred();
-    const creator = acquireProcessLock({
-      lockPath: target,
-      malformedOwnerGraceMs: 1_000,
-      testHooks: {
-        async afterOwnerTempWritten() {
-          entered.resolve();
-          await paused.promise;
-        },
-      },
-    });
-    await entered.promise;
-    await expect(acquireProcessLock({
-      lockPath: target,
-      timeoutMs: 30,
-      pollMs: 2,
-      malformedOwnerGraceMs: 1_000,
-    })).rejects.toThrow('Timed out');
-    paused.resolve();
-    const lease = await creator;
-    await lease.release();
-  });
-
-  it('never recursively removes a fixed lock path when owner publication loses wx', async () => {
-    const target = lockPath('publish-wx');
-    const laterOwner = { token: 'later-owner' };
-    await expect(acquireProcessLock({
-      lockPath: target,
-      testHooks: {
-        async afterMkdir() {
-          await fs.writeJson(path.join(target, 'owner.json'), laterOwner);
-        },
-      },
-    })).rejects.toMatchObject({ code: 'EEXIST' });
-    await expect(fs.readJson(path.join(target, 'owner.json'))).resolves.toEqual(laterOwner);
-  });
-
-  it('cleans only its partial owner temp when temp write fails', async () => {
-    const target = lockPath('partial-owner-temp');
+  it('cleans its private staging directory when stage owner write fails partway', async () => {
+    const target = lockPath('partial-stage-write');
     let failWrite = true;
     const fileSystem = realFileSystem({
       async writeFile(targetPath, contents, options) {
         if (failWrite) {
           failWrite = false;
           await fs.writeFile(targetPath, contents.slice(0, 8), options);
-          const error = new Error('simulated partial temp write') as NodeJS.ErrnoException;
+          const error = new Error('simulated partial stage write') as NodeJS.ErrnoException;
           error.code = 'EIO';
           throw error;
         }
@@ -334,366 +362,489 @@ describe('process lock lease', () => {
       },
     });
     await expect(acquireProcessLock({ lockPath: target, fileSystem }))
-      .rejects.toThrow('simulated partial temp write');
-    expect((await fs.readdir(path.dirname(target))).some((entry) => entry.includes('.owner-'))).toBe(false);
+      .rejects.toThrow('simulated partial stage write');
+    expect((await fs.readdir(path.dirname(target))).some(
+      (entry) => entry.startsWith(`${path.basename(target)}.stage-`),
+    )).toBe(false);
+    await expect(fs.pathExists(target)).resolves.toBe(false);
     const lease = await acquireProcessLock({ lockPath: target, fileSystem });
     await lease.release();
   });
 
-  it('retains an owner temp path and removes it during release retry', async () => {
-    const target = lockPath('owner-temp-retry');
-    let failTempCleanup = true;
-    const fileSystem = realFileSystem({
-      async unlink(targetPath) {
-        if (failTempCleanup && targetPath.startsWith(`${target}.owner-`)) {
-          failTempCleanup = false;
-          const error = new Error('simulated owner temp cleanup EIO') as NodeJS.ErrnoException;
-          error.code = 'EIO';
-          throw error;
-        }
-        await fs.unlink(targetPath);
-      },
-    });
-    const lease = await acquireProcessLock({ lockPath: target, fileSystem });
-    expect((await fs.readdir(path.dirname(target))).some(
-      (entry) => entry.startsWith(`${path.basename(target)}.owner-`),
-    )).toBe(true);
-
-    await expect(lease.release()).resolves.toBeUndefined();
-    expect((await fs.readdir(path.dirname(target))).some(
-      (entry) => entry.startsWith(`${path.basename(target)}.owner-`),
+  it('fails closed on non-directory lock paths, symlink owner entries, and foreign files', async () => {
+    const fileTarget = lockPath('regular-file-lock');
+    await fs.writeFile(fileTarget, 'not a lock directory\n');
+    await expect(acquireProcessLock({ lockPath: fileTarget, pollMs: 1 }))
+      .rejects.toThrow('Process lock path is not a regular directory');
+    expect((await fs.readdir(path.dirname(fileTarget))).some(
+      (entry) => entry.startsWith(`${path.basename(fileTarget)}.stage-`),
     )).toBe(false);
-  });
 
-  it('keeps persistent owner temp cleanup failure visible and retryable', async () => {
-    const target = lockPath('owner-temp-persistent');
-    let blockTempCleanup = true;
-    const fileSystem = realFileSystem({
-      async unlink(targetPath) {
-        if (blockTempCleanup && targetPath.startsWith(`${target}.owner-`)) {
-          const error = new Error('persistent owner temp cleanup EIO') as NodeJS.ErrnoException;
-          error.code = 'EIO';
-          throw error;
-        }
-        await fs.unlink(targetPath);
-      },
-    });
-    const lease = await acquireProcessLock({ lockPath: target, fileSystem });
-
-    await expect(lease.release()).rejects.toThrow('persistent owner temp cleanup EIO');
-    await expect(fs.pathExists(path.join(target, 'owner.json'))).resolves.toBe(true);
-    expect((await fs.readdir(path.dirname(target))).some(
-      (entry) => entry.startsWith(`${path.basename(target)}.owner-`),
-    )).toBe(true);
-
-    blockTempCleanup = false;
-    await expect(lease.release()).resolves.toBeUndefined();
-    expect((await fs.readdir(path.dirname(target))).some(
-      (entry) => entry.startsWith(`${path.basename(target)}.owner-`),
-    )).toBe(false);
-  });
-
-  it('keeps release rename failure retryable before assigning a claim path', async () => {
-    const target = lockPath('release-rename-retry');
-    let failRename = true;
-    const fileSystem = realFileSystem({
-      async rename(sourcePath, targetPath) {
-        if (failRename && path.basename(sourcePath) === 'owner.json') {
-          failRename = false;
-          const error = new Error('simulated release rename failure') as NodeJS.ErrnoException;
-          error.code = 'EBUSY';
-          throw error;
-        }
-        await fs.rename(sourcePath, targetPath);
-      },
-    });
-    const lease = await acquireProcessLock({ lockPath: target, fileSystem });
-    await expect(lease.release()).rejects.toThrow('simulated release rename failure');
-    await expect(lease.release()).resolves.toBeUndefined();
-  });
-
-  it('uses owner-file CAS when stale observation races a new owner', async () => {
-    const target = lockPath('stale-aba');
-    const ownerPath = path.join(target, 'owner.json');
-    const oldOwner = {
+    const foreignTarget = lockPath('foreign-entry-lock');
+    const deadToken = '00000000-0000-0000-0000-000000000000';
+    const foreignPath = path.join(foreignTarget, 'unexpected-entry');
+    await fs.outputJson(ownerPathFor(foreignTarget, deadToken), {
       schemaVersion: 1,
-      token: '00000000-0000-0000-0000-000000000000',
+      token: deadToken,
       pid: process.pid,
-      processStartIdentity: 'win32:638000000000000003',
+      processStartIdentity: 'win32:638000000000000001',
       acquiredAt: new Date(Date.now() - 2_000).toISOString(),
-    };
-    const newOwner = {
-      ...oldOwner,
-      token: '11111111-1111-1111-1111-111111111111',
-      processStartIdentity: 'win32:638000000000000004',
-    };
-    await fs.outputJson(ownerPath, oldOwner);
+    });
+    await fs.writeFile(foreignPath, 'unexpected\n');
+    await expect(acquireProcessLock({
+      lockPath: foreignTarget,
+      timeoutMs: 25,
+      pollMs: 2,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+    })).rejects.toThrow('Timed out waiting for process lock');
+    await expect(fs.readFile(foreignPath, 'utf8')).resolves.toBe('unexpected\n');
+    await expect(fs.pathExists(ownerPathFor(foreignTarget, deadToken))).resolves.toBe(true);
+
+    await fs.remove(foreignPath);
+    const recovered = await acquireProcessLock({
+      lockPath: foreignTarget,
+      timeoutMs: 100,
+      pollMs: 2,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+    });
+    await recovered.release();
+
+    if (process.platform !== 'win32') {
+      const symlinkTarget = lockPath('symlink-owner-entry');
+      const externalFile = path.join(path.dirname(symlinkTarget), 'external-secret.json');
+      await fs.ensureDir(symlinkTarget);
+      await fs.writeFile(externalFile, '{broken');
+      await fs.symlink(externalFile, ownerPathFor(symlinkTarget, deadToken));
+      await expect(acquireProcessLock({
+        lockPath: symlinkTarget,
+        malformedOwnerGraceMs: 1,
+        timeoutMs: 25,
+        pollMs: 2,
+      })).rejects.toThrow('Timed out waiting for process lock');
+      await expect(fs.readFile(externalFile, 'utf8')).resolves.toBe('{broken');
+    }
+  });
+
+  it('recovers through Windows-style EPERM rename contention and fails fast on POSIX EACCES without lock dir', async () => {
+    const contendedTarget = lockPath('windows-eperm-contention');
+    const deadToken = '00000000-0000-0000-0000-000000000000';
+    await fs.outputJson(ownerPathFor(contendedTarget, deadToken), {
+      schemaVersion: 1,
+      token: deadToken,
+      pid: process.pid,
+      processStartIdentity: 'win32:638000000000000001',
+      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
+    });
+    let injectedEperm = false;
+    const lease = await acquireProcessLock({
+      lockPath: contendedTarget,
+      pollMs: 1,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+      fileSystem: realFileSystem({
+        async rename(sourcePath, targetPath) {
+          if (!injectedEperm && targetPath === contendedTarget) {
+            injectedEperm = true;
+            const error = new Error('simulated windows EPERM rename contention') as NodeJS.ErrnoException;
+            error.code = 'EPERM';
+            throw error;
+          }
+          await fs.rename(sourcePath, targetPath);
+        },
+      }),
+    });
+    expect(injectedEperm).toBe(true);
+    await lease.release();
+
+    if (process.platform !== 'win32') {
+      const missingTarget = lockPath('posix-eacces-no-target');
+      const startedAt = Date.now();
+      await expect(acquireProcessLock({
+        lockPath: missingTarget,
+        timeoutMs: 5_000,
+        pollMs: 10,
+        fileSystem: realFileSystem({
+          async rename() {
+            const error = new Error('simulated real EACCES') as NodeJS.ErrnoException;
+            error.code = 'EACCES';
+            throw error;
+          },
+        }),
+      })).rejects.toThrow('simulated real EACCES');
+      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      expect((await fs.readdir(path.dirname(missingTarget))).some(
+        (entry) => entry.startsWith(`${path.basename(missingTarget)}.stage-`),
+      )).toBe(false);
+    }
+  });
+
+  it('prevents two concurrent contenders from holding simultaneous leases during stale recovery', async () => {
+    const target = lockPath('repro-mutex-breach');
+    const deadToken = '00000000-0000-0000-0000-000000000000';
+    await fs.outputJson(ownerPathFor(target, deadToken), {
+      schemaVersion: 1,
+      token: deadToken,
+      pid: process.pid,
+      processStartIdentity: 'win32:638000000000000001',
+      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
+    });
     const old = new Date(Date.now() - 2_000);
     await fs.utimes(target, old, old);
-    const paused = deferred();
-    const entered = deferred();
-    const acquiring = acquireProcessLock({
+    const identityReader = async () => 'win32:638000000000000002';
+
+    const cSawOldStat = deferred();
+    const cMayReaddir = deferred();
+    let cPausedLstat = false;
+
+    const bObservedOld = deferred();
+    const bMayUnlink = deferred();
+    let bPausedObserve = false;
+
+    const acquireC = acquireProcessLock({
       lockPath: target,
-      timeoutMs: 40,
+      timeoutMs: 80,
       pollMs: 2,
       malformedOwnerGraceMs: 1,
-      processStartIdentityReader: async () => 'win32:638000000000000004',
+      processStartIdentityReader: identityReader,
+      fileSystem: realFileSystem({
+        async lstat(targetPath) {
+          const stat = await fs.lstat(targetPath);
+          if (!cPausedLstat && targetPath === target) {
+            cPausedLstat = true;
+            cSawOldStat.resolve();
+            await cMayReaddir.promise;
+          }
+          return stat;
+        },
+      }),
+    });
+    await cSawOldStat.promise;
+
+    const acquireB = acquireProcessLock({
+      lockPath: target,
+      timeoutMs: 80,
+      pollMs: 2,
+      malformedOwnerGraceMs: 1,
+      processStartIdentityReader: identityReader,
       testHooks: {
         async afterStaleObserve() {
-          entered.resolve();
-          await paused.promise;
+          if (!bPausedObserve) {
+            bPausedObserve = true;
+            bObservedOld.resolve();
+            await bMayUnlink.promise;
+          }
         },
       },
     });
-    await entered.promise;
-    await fs.writeJson(ownerPath, newOwner);
-    paused.resolve();
-    await expect(acquiring).rejects.toThrow('Timed out');
-    await expect(fs.readJson(ownerPath)).resolves.toMatchObject({ token: newOwner.token });
+    await bObservedOld.promise;
+
+    const leaseA = await acquireProcessLock({
+      lockPath: target,
+      timeoutMs: 120,
+      pollMs: 2,
+      malformedOwnerGraceMs: 1,
+      processStartIdentityReader: identityReader,
+    });
+
+    cMayReaddir.resolve();
+    bMayUnlink.resolve();
+    const [bResult, cResult] = await Promise.allSettled([acquireB, acquireC]);
+
+    try {
+      expect(bResult.status).toBe('rejected');
+      expect(cResult.status).toBe('rejected');
+      if (bResult.status === 'rejected') {
+        expect(String(bResult.reason)).toContain('Timed out waiting for process lock');
+      }
+      if (cResult.status === 'rejected') {
+        expect(String(cResult.reason)).toContain('Timed out waiting for process lock');
+      }
+      await expect(fs.readJson(ownerPathFor(target, leaseA.owner.token)))
+        .resolves.toMatchObject({ token: leaseA.owner.token });
+    } finally {
+      if (bResult.status === 'fulfilled') await bResult.value.release().catch(() => undefined);
+      if (cResult.status === 'fulfilled') await cResult.value.release().catch(() => undefined);
+      await leaseA.release();
+    }
   });
 
-  it('restores a stale owner after claim read failure', async () => {
-    const target = lockPath('claim-read');
-    const ownerPath = path.join(target, 'owner.json');
-    await fs.outputJson(ownerPath, {
+  it('does not permanently deadlock or disturb a live owner when stale recovery races live acquisition', async () => {
+    const target = lockPath('repro-abandoned-live-deadlock');
+    const deadToken = '00000000-0000-0000-0000-000000000000';
+    await fs.outputJson(ownerPathFor(target, deadToken), {
       schemaVersion: 1,
-      token: '00000000-0000-0000-0000-000000000000',
+      token: deadToken,
       pid: process.pid,
-      processStartIdentity: 'win32:638000000000000003',
+      processStartIdentity: 'win32:638000000000000001',
       acquiredAt: new Date(Date.now() - 2_000).toISOString(),
     });
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
-    const fileSystem = realFileSystem({
-      async readFile(targetPath, encoding) {
-        if (path.basename(targetPath).startsWith('stale-')) {
-          throw new Error('simulated claim read failure');
-        }
-        return fs.readFile(targetPath, encoding);
-      },
-    });
-    await expect(acquireProcessLock({
-      lockPath: target,
-      fileSystem,
-      malformedOwnerGraceMs: 1,
-      processStartIdentityReader: async () => 'win32:638000000000000004',
-    })).rejects.toThrow('simulated claim read failure');
-    await expect(fs.pathExists(ownerPath)).resolves.toBe(true);
-  });
+    const identityReader = async () => 'win32:638000000000000002';
 
-  it('never deletes an unverified mismatched claim when no-replace restore fails', async () => {
-    const target = lockPath('claim-mismatch');
-    const ownerPath = path.join(target, 'owner.json');
-    await fs.outputJson(ownerPath, {
-      schemaVersion: 1,
-      token: '00000000-0000-0000-0000-000000000000',
-      pid: process.pid,
-      processStartIdentity: 'win32:638000000000000003',
-      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
-    });
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
-    const fileSystem = realFileSystem({
-      async link() {
-        const error = new Error('simulated restore failure') as NodeJS.ErrnoException;
-        error.code = 'EACCES';
-        throw error;
-      },
-    });
-    await expect(acquireProcessLock({
+    const bObservedOld = deferred();
+    const bMayUnlink = deferred();
+    let bPausedObserve = false;
+
+    const acquireB = acquireProcessLock({
       lockPath: target,
-      fileSystem,
+      timeoutMs: 60,
+      pollMs: 2,
       malformedOwnerGraceMs: 1,
-      processStartIdentityReader: async () => 'win32:638000000000000004',
+      processStartIdentityReader: identityReader,
       testHooks: {
-        async afterOwnerClaim(claimPath) {
-          const claimed = await fs.readJson(claimPath);
-          await fs.writeJson(claimPath, { ...claimed, token: '22222222-2222-2222-2222-222222222222' });
+        async afterStaleObserve() {
+          if (!bPausedObserve) {
+            bPausedObserve = true;
+            bObservedOld.resolve();
+            await bMayUnlink.promise;
+          }
         },
       },
-    })).rejects.toThrow('simulated restore failure');
-    expect((await fs.readdir(target)).some((entry) => entry.startsWith('stale-'))).toBe(true);
-    await expect(fs.pathExists(ownerPath)).resolves.toBe(false);
+    });
+    await bObservedOld.promise;
+
+    const leaseA = await acquireProcessLock({
+      lockPath: target,
+      timeoutMs: 120,
+      pollMs: 2,
+      malformedOwnerGraceMs: 1,
+      processStartIdentityReader: identityReader,
+    });
+
+    bMayUnlink.resolve();
+    await expect(acquireB).rejects.toThrow('Timed out waiting for process lock');
+    await expect(fs.readJson(ownerPathFor(target, leaseA.owner.token)))
+      .resolves.toMatchObject({ token: leaseA.owner.token });
+
+    await leaseA.release();
+
+    const leaseD = await acquireProcessLock({
+      lockPath: target,
+      timeoutMs: 80,
+      pollMs: 2,
+      malformedOwnerGraceMs: 1,
+      processStartIdentityReader: identityReader,
+    });
+    await leaseD.release();
   });
 
-  it('marks a mismatched release claim unsafe when no-replace restore fails', async () => {
-    const target = lockPath('release-mismatch');
+  it('completes release cleanly without deleting a new holder when a contender takes over after owner unlink', async () => {
+    const target = lockPath('release-empty-dir-takeover');
+    const ownerUnlinked = deferred();
+    const ownerMayRmdir = deferred();
+    const owner = await acquireProcessLock({
+      lockPath: target,
+      testHooks: {
+        async afterReleaseOwnerUnlinked() {
+          ownerUnlinked.resolve();
+          await ownerMayRmdir.promise;
+        },
+      },
+    });
+
+    const releasing = owner.release();
+    await ownerUnlinked.promise;
+
+    const contender = await acquireProcessLock({
+      lockPath: target,
+      timeoutMs: 100,
+      pollMs: 1,
+    });
+
+    ownerMayRmdir.resolve();
+    await expect(releasing).resolves.toBeUndefined();
+    await expect(fs.readJson(ownerPathFor(target, contender.owner.token)))
+      .resolves.toMatchObject({ token: contender.owner.token });
+
+    await contender.release();
+  });
+
+  it('produces identical darwin process start identity across differing TZ and locale settings', async () => {
+    if (process.platform !== 'darwin') return;
+    const saved = {
+      TZ: process.env.TZ,
+      LC_ALL: process.env.LC_ALL,
+      LC_TIME: process.env.LC_TIME,
+      LANG: process.env.LANG,
+    };
+    try {
+      process.env.TZ = 'UTC';
+      process.env.LC_ALL = 'C';
+      process.env.LC_TIME = 'C';
+      process.env.LANG = 'C';
+      const utcIdentity = await readProcessStartIdentity(process.pid);
+
+      process.env.TZ = 'Asia/Shanghai';
+      process.env.LC_ALL = 'zh_CN.UTF-8';
+      process.env.LC_TIME = 'zh_CN.UTF-8';
+      process.env.LANG = 'zh_CN.UTF-8';
+      const shanghaiIdentity = await readProcessStartIdentity(process.pid);
+
+      expect(utcIdentity).not.toBeNull();
+      expect(shanghaiIdentity).toBe(utcIdentity);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('normalizes trailing-slash lock paths and validates sibling persistent fault markers', async () => {
+    const target = lockPath('trailing-slash');
+    const lease = await acquireProcessLock({ lockPath: `${target}${path.sep}` });
+    expect(lease.lockPath).toBe(target);
+    await lease.release();
+
+    const liveTarget = lockPath('trailing-slash-live');
+    const holder = await acquireProcessLock({ lockPath: liveTarget });
+    await expect(acquireProcessLock({
+      lockPath: `${liveTarget}${path.sep}`,
+      timeoutMs: 25,
+      pollMs: 2,
+    })).rejects.toThrow('Timed out waiting for process lock');
+    expect(await fs.readdir(liveTarget)).toEqual([`owner-${holder.owner.token}.json`]);
+    await holder.release();
+
+    if (process.platform !== 'win32') {
+      const realTarget = lockPath('trailing-slash-symlink-real');
+      const symTarget = lockPath('trailing-slash-symlink');
+      await fs.ensureDir(realTarget);
+      await fs.symlink(realTarget, symTarget);
+      await expect(acquireProcessLock({
+        lockPath: `${symTarget}/`,
+        pollMs: 1,
+      })).rejects.toThrow('Process lock path is not a regular directory');
+      expect(await fs.readdir(realTarget)).toEqual([]);
+    }
+
+    const faultTarget = lockPath('normalized-fault-marker');
+    const dotSibling = path.join(path.dirname(faultTarget), '.', `${path.basename(faultTarget)}.fault`);
+    const faultLease = await acquireProcessLock({
+      lockPath: faultTarget,
+      persistentFaultPath: dotSibling,
+    });
+    await faultLease.release();
+
+    await expect(acquireProcessLock({
+      lockPath: faultTarget,
+      persistentFaultPath: faultTarget,
+    })).rejects.toThrow('must be a sibling of the lock path');
+  });
+
+  it('respects live legacy owner.json and recovers stale legacy owner.json after grace', async () => {
+    const liveTarget = lockPath('legacy-live-owner');
+    const legacyOwnerPath = path.join(liveTarget, 'owner.json');
+    const liveOwner = {
+      schemaVersion: 1,
+      token: '00000000-0000-0000-0000-000000000000',
+      pid: process.pid,
+      processStartIdentity: 'win32:638000000000000001',
+      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
+    };
+    await fs.outputJson(legacyOwnerPath, liveOwner);
+    const old = new Date(Date.now() - 2_000);
+    await fs.utimes(legacyOwnerPath, old, old);
+    await fs.utimes(liveTarget, old, old);
+
+    await expect(acquireProcessLock({
+      lockPath: liveTarget,
+      malformedOwnerGraceMs: 1,
+      timeoutMs: 25,
+      pollMs: 2,
+      processStartIdentityReader: async () => 'win32:638000000000000001',
+    })).rejects.toThrow('Timed out waiting for process lock');
+    await expect(fs.readJson(legacyOwnerPath)).resolves.toEqual(liveOwner);
+
+    const staleTarget = lockPath('legacy-stale-owner');
+    const staleOwnerPath = path.join(staleTarget, 'owner.json');
+    await fs.outputJson(staleOwnerPath, liveOwner);
+
+    await expect(acquireProcessLock({
+      lockPath: staleTarget,
+      malformedOwnerGraceMs: 5_000,
+      timeoutMs: 25,
+      pollMs: 2,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+    })).rejects.toThrow('Timed out waiting for process lock');
+    await expect(fs.pathExists(staleOwnerPath)).resolves.toBe(true);
+
+    await fs.utimes(staleOwnerPath, old, old);
+    await fs.utimes(staleTarget, old, old);
+    const recovered = await acquireProcessLock({
+      lockPath: staleTarget,
+      malformedOwnerGraceMs: 1,
+      pollMs: 1,
+      processStartIdentityReader: async () => 'win32:638000000000000002',
+    });
+    await expect(fs.pathExists(staleOwnerPath)).resolves.toBe(false);
+    await recovered.release();
+  });
+
+  it('coalesces concurrent lease.release() calls idempotently', async () => {
+    const target = lockPath('concurrent-release');
+    const lease = await acquireProcessLock({ lockPath: target });
+    await Promise.all(Array.from({ length: 8 }, () => lease.release()));
+    await expect(fs.pathExists(target)).resolves.toBe(false);
+    const next = await acquireProcessLock({ lockPath: target });
+    await next.release();
+  });
+
+  it('aborts before rename if AbortSignal fires during persistent fault check', async () => {
+    const target = lockPath('abort-during-fault-check');
+    const faultPath = `${target}.fault`;
+    const controller = new AbortController();
+    let faultChecks = 0;
+    let renameCalled = false;
     const fileSystem = realFileSystem({
-      async link(existingPath, newPath) {
-        if (path.dirname(existingPath) === target
-          && path.basename(existingPath).startsWith('release-')) {
-          const error = new Error('simulated release restore failure') as NodeJS.ErrnoException;
-          error.code = 'EACCES';
+      async lstat(targetPath) {
+        if (targetPath === faultPath) {
+          faultChecks += 1;
+          if (faultChecks === 3) {
+            controller.abort();
+          }
+          const error = new Error('missing fault marker') as NodeJS.ErrnoException;
+          error.code = 'ENOENT';
           throw error;
         }
-        await fs.link(existingPath, newPath);
+        return fs.lstat(targetPath);
+      },
+      async rename(sourcePath, targetPath) {
+        renameCalled = true;
+        return fs.rename(sourcePath, targetPath);
       },
     });
-    const lease = await acquireProcessLock({
+
+    await expect(acquireProcessLock({
       lockPath: target,
+      persistentFaultPath: faultPath,
+      signal: controller.signal,
       fileSystem,
-      testHooks: {
-        async afterReleaseClaim(claimPath) {
-          const owner = JSON.parse(await fs.readFile(claimPath, 'utf8'));
-          await fs.writeJson(claimPath, { ...owner, token: '33333333-3333-3333-3333-333333333333' });
-        },
-      },
-    });
-    await expect(lease.release()).rejects.toThrow('does not match its owner token');
-    await expect(lease.release()).rejects.toThrow('unsafe and requires manual recovery');
-    expect((await fs.readdir(target)).some((entry) => entry.startsWith('release-'))).toBe(true);
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(renameCalled).toBe(false);
+    await expect(fs.pathExists(target)).resolves.toBe(false);
+    expect((await fs.readdir(path.dirname(target))).some(
+      (entry) => entry.startsWith(`${path.basename(target)}.stage-`),
+    )).toBe(false);
   });
 
-  it('finishes a verified stale release claim instead of restoring it as an active owner', async () => {
-    const target = lockPath('stale-release-claim');
-    const token = '44444444-4444-4444-4444-444444444444';
-    await fs.outputJson(path.join(target, `release-${token}.json`), {
-      schemaVersion: 1,
-      token,
-      pid: process.pid,
-      processStartIdentity: 'current-but-release-was-claimed',
-      acquiredAt: new Date(Date.now() - 2_000).toISOString(),
-    });
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
-    const lease = await acquireProcessLock({
+  it('does not leave a staging directory on disk while waiting in contention', async () => {
+    const target = lockPath('waiter-no-stage-dir');
+    const owner = await acquireProcessLock({ lockPath: target });
+    const controller = new AbortController();
+    const enteredWait = deferred();
+    const contender = acquireProcessLock({
       lockPath: target,
-      malformedOwnerGraceMs: 1,
-      pollMs: 1,
+      timeoutMs: 5_000,
+      pollMs: 25,
+      signal: controller.signal,
+      onContention: () => enteredWait.resolve(),
     });
-    expect(lease.owner.token).not.toBe(token);
-    await lease.release();
-  });
-
-  it('accepts release completion by a contender after claim grace', async () => {
-    const target = lockPath('contender-completes-release');
-    const ownerPaused = deferred();
-    const ownerClaimed = deferred();
-    const owner = await acquireProcessLock({
-      lockPath: target,
-      testHooks: {
-        async afterReleaseClaim() {
-          ownerClaimed.resolve();
-          await ownerPaused.promise;
-        },
-      },
-    });
-    const releasing = owner.release();
-    await ownerClaimed.promise;
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
-    const contender = await acquireProcessLock({
-      lockPath: target,
-      malformedOwnerGraceMs: 1,
-      pollMs: 1,
-      timeoutMs: 100,
-    });
-
-    ownerPaused.resolve();
-    await expect(releasing).resolves.toBeUndefined();
-    await contender.release();
-  });
-
-  it('accepts release completion during the contender owner publication window', async () => {
-    const target = lockPath('contender-publication-window');
-    const ownerPaused = deferred();
-    const ownerClaimed = deferred();
-    const contenderPaused = deferred();
-    const contenderCreated = deferred();
-    const owner = await acquireProcessLock({
-      lockPath: target,
-      testHooks: {
-        async afterReleaseClaim() {
-          ownerClaimed.resolve();
-          await ownerPaused.promise;
-        },
-      },
-    });
-    const releasing = owner.release();
-    await ownerClaimed.promise;
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
-    const acquiring = acquireProcessLock({
-      lockPath: target,
-      malformedOwnerGraceMs: 1,
-      pollMs: 1,
-      timeoutMs: 100,
-      testHooks: {
-        async afterMkdir() {
-          contenderCreated.resolve();
-          await contenderPaused.promise;
-        },
-      },
-    });
-    await contenderCreated.promise;
-
-    ownerPaused.resolve();
-    await expect(releasing).resolves.toBeUndefined();
-    contenderPaused.resolve();
-    const contender = await acquiring;
-    await contender.release();
-  });
-
-  it('rejects a missing release claim replaced by the same owner identity', async () => {
-    const target = lockPath('missing-claim-same-owner');
-    let resume!: () => void;
-    const paused = new Promise<void>((resolve) => { resume = resolve; });
-    const claimCreated = deferred();
-    let claimedPath = '';
-    const owner = await acquireProcessLock({
-      lockPath: target,
-      testHooks: {
-        async afterReleaseClaim(pathname) {
-          claimedPath = pathname;
-          claimCreated.resolve();
-          await paused;
-        },
-      },
-    });
-    const releasing = owner.release();
-    await claimCreated.promise;
-    await fs.unlink(claimedPath);
-    await fs.writeJson(path.join(target, 'owner.json'), owner.owner);
-    resume();
-
-    await expect(releasing).rejects.toThrow();
-    await expect(fs.readJson(path.join(target, 'owner.json'))).resolves.toMatchObject({
-      token: owner.owner.token,
-    });
-  });
-
-  it('fails closed on malformed claim replacement and remains recoverable', async () => {
-    const target = lockPath('missing-claim-malformed-owner');
-    const anomalyPath = path.join(target, 'unexpected-entry');
-    const owner = await acquireProcessLock({
-      lockPath: target,
-      testHooks: {
-        async afterReleaseClaim(claimPath) {
-          await fs.unlink(claimPath);
-          await fs.writeJson(path.join(target, 'owner.json'), { malformed: true });
-          await fs.writeFile(anomalyPath, 'unexpected\n');
-        },
-      },
-    });
-
-    await expect(owner.release()).rejects.toThrow(
-      'release claim disappeared before verified cleanup',
+    await enteredWait.promise;
+    const stageEntriesWhileWaiting = (await fs.readdir(path.dirname(target))).filter(
+      (entry) => entry.startsWith(`${path.basename(target)}.stage-`),
     );
-    await expect(fs.readFile(anomalyPath, 'utf8')).resolves.toBe('unexpected\n');
-    await expect(owner.release()).rejects.toThrow(
-      'release claim disappeared before verified cleanup',
-    );
-
-    await fs.remove(anomalyPath);
-    const old = new Date(Date.now() - 2_000);
-    await fs.utimes(target, old, old);
-    const contender = await acquireProcessLock({
-      lockPath: target,
-      malformedOwnerGraceMs: 1,
-      pollMs: 1,
-      timeoutMs: 100,
-    });
-    await expect(owner.release()).resolves.toBeUndefined();
-    await contender.release();
+    expect(stageEntriesWhileWaiting).toEqual([]);
+    controller.abort();
+    await expect(contender).rejects.toMatchObject({ name: 'AbortError' });
+    await owner.release();
   });
 });

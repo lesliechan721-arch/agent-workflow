@@ -1,6 +1,7 @@
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import fs from 'fs-extra';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   withAwHomeMutationLock,
@@ -134,5 +135,40 @@ describe('AW_HOME mutation lock', () => {
       token: {} as AwHomeMutationToken,
       action: async () => undefined,
     })).rejects.toThrow('Invalid AW_HOME mutation token');
+  });
+
+  it('recovers from repeated transient EBUSY release failures without leaving an abandoned live lock', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const env = { ...isolation.env, AW_HOME: path.join(isolation.env.AW_HOME!, 'ebusy-release') };
+    const originalUnlink = fs.unlink.bind(fs);
+    let remainingFailures = 4;
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockImplementation((async (targetPath: Parameters<typeof fs.unlink>[0]) => {
+      if (
+        remainingFailures > 0
+        && typeof targetPath === 'string'
+        && path.basename(path.dirname(targetPath)) === 'aw-home-mutation.lock'
+      ) {
+        remainingFailures -= 1;
+        const error = new Error('simulated transient EBUSY') as NodeJS.ErrnoException;
+        error.code = 'EBUSY';
+        throw error;
+      }
+      return originalUnlink(targetPath);
+    }) as typeof fs.unlink);
+
+    try {
+      await expect(withAwHomeMutationLock({
+        env,
+        action: async () => 'done',
+      })).resolves.toBe('done');
+      expect(remainingFailures).toBe(0);
+
+      await expect(withAwHomeMutationLock({
+        env,
+        action: async () => 'second',
+      })).resolves.toBe('second');
+    } finally {
+      unlinkSpy.mockRestore();
+    }
   });
 });

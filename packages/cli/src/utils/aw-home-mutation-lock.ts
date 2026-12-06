@@ -71,9 +71,11 @@ function resolveAwHomeMutationCoordinationRoot(
   );
 }
 
+const RELEASE_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
+
 async function releaseMutationLease(lease: ProcessLockLease): Promise<void> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt <= RELEASE_RETRY_DELAYS_MS.length; attempt += 1) {
     try {
       await lease.release();
       return;
@@ -84,9 +86,12 @@ async function releaseMutationLease(lease: ProcessLockLease): Promise<void> {
       )) {
         throw error;
       }
+      const delayMs = RELEASE_RETRY_DELAYS_MS[attempt];
+      if (delayMs !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
     }
   }
-  await lease.release().catch(() => undefined);
   throw lastError;
 }
 

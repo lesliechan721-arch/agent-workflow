@@ -56,11 +56,11 @@ if (waitingForLock && readyPath) {
   const acquired = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let holder: Promise<void> | undefined;
-  const mkdir = fs.mkdir;
+  const rename = fs.rename;
   const holdLock = async () => {
     holder = withAwHomeMutationLock({ env, action: async () => {
-      fs.mkdir = new Proxy(mkdir, { apply(target, receiver, args) {
-        if (typeof args[0] === 'string' && path.basename(args[0]) === 'aw-home-mutation.lock') {
+      fs.rename = new Proxy(rename, { apply(target, receiver, args) {
+        if (typeof args[1] === 'string' && path.basename(args[1]) === 'aw-home-mutation.lock') {
           void fs.outputFile(readyPath, 'waiting');
         }
         return Reflect.apply(target, receiver, args);
@@ -74,7 +74,7 @@ if (waitingForLock && readyPath) {
     await holdLock();
     process.exitCode = await runCli(args, { cwd, env, interactive: false });
   } finally {
-    fs.mkdir = mkdir;
+    fs.rename = rename;
     release.resolve();
     await holder;
   }

@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { constants as fsConstants } from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +9,15 @@ import { resolveWindowsJobHelperPath } from './process-tree.js';
 
 const execFileAsync = promisify(execFile);
 const PROCESS_INSTANCE_TOKEN = crypto.randomUUID();
+const TOKEN_OWNER_FILE_PATTERN = /^owner-([0-9a-f-]{24,36})\.json$/;
+const LEGACY_OWNER_FILE_NAME = 'owner.json';
+const DARWIN_PS_ENV = Object.freeze({
+  PATH: '/bin:/usr/bin',
+  TZ: 'UTC',
+  LC_ALL: 'C',
+  LC_TIME: 'C',
+  LANG: 'C',
+});
 let currentProcessStartIdentity: Promise<string> | null = null;
 
 export interface ProcessLockOwner {
@@ -31,21 +39,16 @@ export interface ProcessLockFileSystem {
   writeFile(targetPath: string, contents: string, options: { flag: 'wx' }): Promise<unknown>;
   readFile(targetPath: string, encoding: 'utf8'): Promise<string>;
   readdir(targetPath: string): Promise<string[]>;
-  stat(targetPath: string): Promise<fs.Stats>;
   lstat(targetPath: string): Promise<fs.Stats>;
   rename(sourcePath: string, targetPath: string): Promise<unknown>;
-  link(existingPath: string, newPath: string): Promise<unknown>;
-  copyFile(sourcePath: string, targetPath: string, flags: number): Promise<unknown>;
   unlink(targetPath: string): Promise<unknown>;
   rmdir(targetPath: string): Promise<unknown>;
 }
 
 export interface ProcessLockTestHooks {
-  afterMkdir?: () => Promise<void>;
-  afterOwnerTempWritten?: (tempPath: string) => Promise<void>;
-  afterStaleObserve?: () => Promise<void>;
-  afterOwnerClaim?: (claimPath: string) => Promise<void>;
-  afterReleaseClaim?: (claimPath: string) => Promise<void>;
+  afterStagePrepared?: (stageDir: string) => Promise<void>;
+  afterStaleObserve?: (ownerPath: string) => Promise<void>;
+  afterReleaseOwnerUnlinked?: () => Promise<void>;
 }
 
 const defaultFileSystem: ProcessLockFileSystem = {
@@ -53,11 +56,8 @@ const defaultFileSystem: ProcessLockFileSystem = {
   writeFile: (targetPath, contents, options) => fs.writeFile(targetPath, contents, options),
   readFile: (targetPath, encoding) => fs.readFile(targetPath, encoding),
   readdir: (targetPath) => fs.readdir(targetPath),
-  stat: (targetPath) => fs.stat(targetPath),
   lstat: (targetPath) => fs.lstat(targetPath),
   rename: (sourcePath, targetPath) => fs.rename(sourcePath, targetPath),
-  link: (existingPath, newPath) => fs.link(existingPath, newPath),
-  copyFile: (sourcePath, targetPath, flags) => fs.copyFile(sourcePath, targetPath, flags),
   unlink: (targetPath) => fs.unlink(targetPath),
   rmdir: (targetPath) => fs.rmdir(targetPath),
 };
@@ -70,12 +70,23 @@ function isMissing(error: unknown): boolean {
   return errorCode(error) === 'ENOENT';
 }
 
-function isExists(error: unknown): boolean {
-  return errorCode(error) === 'EEXIST';
+function isNotEmpty(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'ENOTEMPTY' || code === 'EEXIST';
 }
 
-function isNotEmpty(error: unknown): boolean {
-  return errorCode(error) === 'ENOTEMPTY' || errorCode(error) === 'EEXIST';
+function isAlwaysRetryRenameContention(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'ENOTEMPTY' || code === 'EEXIST' || code === 'ENOTDIR' || code === 'EBUSY';
+}
+
+function isPermissionRenameContention(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'EPERM' || code === 'EACCES';
+}
+
+function ownerFileName(token: string): string {
+  return `owner-${token}.json`;
 }
 
 function processIsAlive(pid: number): boolean {
@@ -99,9 +110,13 @@ export async function readProcessStartIdentity(pid: number): Promise<string | nu
     return fields[19] ? `linux:${fields[19]}` : null;
   }
   if (process.platform === 'darwin') {
+    // Pin TZ and locale so concurrent processes with different environments observe identical lstart text.
     // lstart has second-level precision. Equality is fail-closed; ambiguity only delays recovery.
     try {
-      const result = await execFileAsync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { timeout: 1_000 });
+      const result = await execFileAsync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], {
+        timeout: 1_000,
+        env: DARWIN_PS_ENV,
+      });
       const value = String(result.stdout).trim();
       return value ? `darwin:${value}` : null;
     } catch { return null; }
@@ -169,60 +184,9 @@ async function ownerIsRecoverable(
   return kind !== undefined && kind === identityKind(owner.processStartIdentity);
 }
 
-async function releaseClaimWasCompleted(
-  fileSystem: ProcessLockFileSystem,
-  lockPath: string,
-  releasingOwner: ProcessLockOwner,
-): Promise<boolean> {
-  let lockStat: fs.Stats;
-  try {
-    lockStat = await fileSystem.lstat(lockPath);
-  } catch (error) {
-    return isMissing(error);
-  }
-  if (lockStat.isSymbolicLink() || !lockStat.isDirectory()) return false;
-  let entries: string[];
-  try {
-    entries = await fileSystem.readdir(lockPath);
-  } catch (error) {
-    return isMissing(error);
-  }
-  if (entries.length === 0) return true;
-  if (entries.length !== 1 || entries[0] !== 'owner.json') return false;
-  let current: OwnerFileRead;
-  try {
-    current = await readOwnerFile(fileSystem, path.join(lockPath, 'owner.json'));
-  } catch (error) {
-    if (!isMissing(error)) return false;
-    try {
-      await fileSystem.lstat(lockPath);
-      return false;
-    } catch (lockError) {
-      return isMissing(lockError);
-    }
-  }
-  return current.owner !== null && current.owner.token !== releasingOwner.token;
-}
-
-async function restoreClaimNoReplace(
-  fileSystem: ProcessLockFileSystem,
-  claimPath: string,
-  ownerPath: string,
-): Promise<boolean> {
-  try {
-    await fileSystem.link(claimPath, ownerPath);
-  } catch (error) {
-    if (isExists(error)) return false;
-    if (!['EPERM', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(errorCode(error) ?? '')) throw error;
-    try {
-      await fileSystem.copyFile(claimPath, ownerPath, fsConstants.COPYFILE_EXCL);
-    } catch (copyError) {
-      if (isExists(copyError)) return false;
-      throw copyError;
-    }
-  }
-  await fileSystem.unlink(claimPath);
-  return true;
+interface RecognizedOwnerEntry {
+  filenameToken: string | null;
+  ownerPath: string;
 }
 
 async function tryRecoverLock(options: {
@@ -241,35 +205,14 @@ async function tryRecoverLock(options: {
       if (!isMissing(error)) throw error;
     }
   }
-  const ownerPath = path.join(options.lockPath, 'owner.json');
   const lockStat = await options.fileSystem.lstat(options.lockPath);
   if (lockStat.isSymbolicLink() || !lockStat.isDirectory()) {
     throw new Error(`Process lock path is not a regular directory: ${options.lockPath}`);
   }
   const entries = await options.fileSystem.readdir(options.lockPath);
-  const claims = entries.filter((entry) => /^(?:stale|release)-[0-9a-f-]+\.json$/.test(entry));
-  if (!entries.includes('owner.json')) {
-    if (claims.length > 0) {
-      if (Date.now() - lockStat.mtimeMs < options.graceMs) return false;
-      const claimPath = path.join(options.lockPath, claims.sort()[0]!);
-      if (claims.length === 1 && claims[0]!.startsWith('release-')) {
-        const claimed = await readOwnerFile(options.fileSystem, claimPath);
-        const filenameToken = claims[0]!.slice('release-'.length, -'.json'.length);
-        if (claimed.owner?.token !== filenameToken) return false;
-        await options.fileSystem.unlink(claimPath);
-        try {
-          await options.fileSystem.rmdir(options.lockPath);
-          return true;
-        } catch (error) {
-          if (isMissing(error)) return true;
-          if (isNotEmpty(error)) return false;
-          throw error;
-        }
-      }
-      await restoreClaimNoReplace(options.fileSystem, claimPath, ownerPath).catch(() => false);
-      return false;
-    }
-    if (entries.length !== 0 || Date.now() - lockStat.mtimeMs < options.graceMs) return false;
+  if (entries.length === 0) {
+    // Live acquirers only publish non-empty directories via atomic rename, so an empty
+    // lock directory can only come from completed release/recovery unlink or external debris.
     try {
       await options.fileSystem.rmdir(options.lockPath);
       return true;
@@ -280,35 +223,70 @@ async function tryRecoverLock(options: {
     }
   }
 
-  const observed = await readOwnerFile(options.fileSystem, ownerPath);
-  if (Date.now() - lockStat.mtimeMs < options.graceMs) return false;
-  if (observed.owner && !await ownerIsRecoverable(observed.owner, options.identityReader)) return false;
-  await options.hooks?.afterStaleObserve?.();
-  const claimPath = path.join(options.lockPath, `stale-${crypto.randomUUID()}.json`);
-  try {
-    await options.fileSystem.rename(ownerPath, claimPath);
-  } catch (error) {
-    if (isMissing(error)) return false;
-    throw error;
-  }
-  await options.hooks?.afterOwnerClaim?.(claimPath);
-  let claimed: OwnerFileRead;
-  try {
-    claimed = await readOwnerFile(options.fileSystem, claimPath);
-  } catch (error) {
-    const restored = await restoreClaimNoReplace(options.fileSystem, claimPath, ownerPath).catch(() => false);
-    if (!restored) throw new AggregateError([error], 'Cannot read or safely restore stale lock claim.');
-    throw error;
-  }
-  const sameObservation = claimed.raw === observed.raw;
-  const stillRecoverable = claimed.owner
-    ? await ownerIsRecoverable(claimed.owner, options.identityReader)
-    : true;
-  if (!sameObservation || !stillRecoverable) {
-    await restoreClaimNoReplace(options.fileSystem, claimPath, ownerPath);
+  const ownerFiles: RecognizedOwnerEntry[] = [];
+  for (const entry of [...entries].sort()) {
+    const match = TOKEN_OWNER_FILE_PATTERN.exec(entry);
+    if (match) {
+      ownerFiles.push({
+        filenameToken: match[1]!,
+        ownerPath: path.join(options.lockPath, entry),
+      });
+      continue;
+    }
+    if (entry === LEGACY_OWNER_FILE_NAME) {
+      ownerFiles.push({
+        filenameToken: null,
+        ownerPath: path.join(options.lockPath, entry),
+      });
+      continue;
+    }
     return false;
   }
-  await options.fileSystem.unlink(claimPath);
+
+  const removableOwnerPaths: string[] = [];
+  for (const { filenameToken, ownerPath } of ownerFiles) {
+    let entryStat: fs.Stats;
+    try {
+      entryStat = await options.fileSystem.lstat(ownerPath);
+    } catch (error) {
+      if (isMissing(error)) continue;
+      throw error;
+    }
+    if (entryStat.isSymbolicLink() || !entryStat.isFile()) return false;
+    let observed: OwnerFileRead;
+    try {
+      observed = await readOwnerFile(options.fileSystem, ownerPath);
+    } catch (error) {
+      if (isMissing(error)) continue;
+      throw error;
+    }
+    if (filenameToken !== null) {
+      if (observed.owner && observed.owner.token === filenameToken) {
+        if (!await ownerIsRecoverable(observed.owner, options.identityReader)) return false;
+      } else if (Date.now() - Math.max(lockStat.mtimeMs, entryStat.mtimeMs) < options.graceMs) {
+        return false;
+      }
+    } else {
+      // Legacy owner.json left by a pre-upgrade CLI: fail closed if its owner is alive,
+      // and gate stale/malformed recovery by graceMs so active legacy writes are not raced.
+      if (observed.owner && !await ownerIsRecoverable(observed.owner, options.identityReader)) {
+        return false;
+      }
+      if (Date.now() - Math.max(lockStat.mtimeMs, entryStat.mtimeMs) < options.graceMs) {
+        return false;
+      }
+    }
+    await options.hooks?.afterStaleObserve?.(ownerPath);
+    removableOwnerPaths.push(ownerPath);
+  }
+
+  for (const ownerPath of removableOwnerPaths) {
+    try {
+      await options.fileSystem.unlink(ownerPath);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
   try {
     await options.fileSystem.rmdir(options.lockPath);
     return true;
@@ -337,10 +315,18 @@ export async function acquireProcessLock(options: {
   const pollMs = options.pollMs ?? 10;
   const graceMs = options.malformedOwnerGraceMs ?? 250;
   const startedAt = Date.now();
+  const lockPath = path.resolve(options.lockPath);
+  const lockParentDir = path.dirname(lockPath);
+  if (lockPath === lockParentDir) {
+    throw new Error(`Process lock path cannot be a filesystem root: ${options.lockPath}`);
+  }
+  const persistentFaultPath = options.persistentFaultPath
+    ? path.resolve(options.persistentFaultPath)
+    : undefined;
 
   if (
-    options.persistentFaultPath
-    && path.dirname(options.persistentFaultPath) !== path.dirname(options.lockPath)
+    persistentFaultPath
+    && (path.dirname(persistentFaultPath) !== lockParentDir || persistentFaultPath === lockPath)
   ) {
     throw new Error('Process lock persistent fault marker must be a sibling of the lock path.');
   }
@@ -348,7 +334,7 @@ export async function acquireProcessLock(options: {
   const throwIfAborted = (): void => {
     if (!options.signal?.aborted) return;
     if (options.signal.reason instanceof Error) throw options.signal.reason;
-    const error = new Error(`Process lock acquisition aborted: ${options.lockPath}`);
+    const error = new Error(`Process lock acquisition aborted: ${lockPath}`);
     error.name = 'AbortError';
     throw error;
   };
@@ -375,197 +361,180 @@ export async function acquireProcessLock(options: {
     });
   };
   const throwIfPersistentlyFaulted = async (): Promise<void> => {
-    if (!options.persistentFaultPath) return;
+    if (!persistentFaultPath) return;
     try {
-      await fileSystem.lstat(options.persistentFaultPath);
-      throw new Error(`Process lock has a persistent fault marker: ${options.persistentFaultPath}`);
+      await fileSystem.lstat(persistentFaultPath);
+      throw new Error(`Process lock has a persistent fault marker: ${persistentFaultPath}`);
     } catch (error) {
       if (!isMissing(error)) throw error;
     }
   };
 
+  throwIfAborted();
+  await throwIfPersistentlyFaulted();
+
+  const owner: ProcessLockOwner = {
+    schemaVersion: 1,
+    token: crypto.randomUUID(),
+    pid: process.pid,
+    processStartIdentity: await currentStartIdentity(identityReader),
+    acquiredAt: new Date().toISOString(),
+  };
+  const ownerContents = `${JSON.stringify(owner, null, 2)}\n`;
+  const ownerEntry = ownerFileName(owner.token);
+  const stageDir = `${lockPath}.stage-${owner.token}`;
+  const stageOwnerPath = path.join(stageDir, ownerEntry);
+
+  const cleanupStageDir = async (): Promise<void> => {
+    await fileSystem.unlink(stageOwnerPath).catch(() => undefined);
+    await fileSystem.rmdir(stageDir).catch(() => undefined);
+  };
+
+  const createLease = (): ProcessLockLease => {
+    const ownerPath = path.join(lockPath, ownerEntry);
+    let released = false;
+    let ownerRemoved = false;
+    let releaseInFlight: Promise<void> | null = null;
+    const runRelease = async (): Promise<void> => {
+      if (released) return;
+      if (!ownerRemoved) {
+        let ownerStat: fs.Stats;
+        try {
+          ownerStat = await fileSystem.lstat(ownerPath);
+        } catch (error) {
+          if (isMissing(error)) {
+            throw new Error('Process lock owner file disappeared before verified release.', {
+              cause: error,
+            });
+          }
+          throw error;
+        }
+        if (ownerStat.isSymbolicLink() || !ownerStat.isFile()) {
+          throw new Error('Process lock owner path is not a regular file.');
+        }
+        let current: OwnerFileRead;
+        try {
+          current = await readOwnerFile(fileSystem, ownerPath);
+        } catch (error) {
+          if (isMissing(error)) {
+            throw new Error('Process lock owner file disappeared before verified release.', {
+              cause: error,
+            });
+          }
+          throw error;
+        }
+        if (
+          current.owner?.token !== owner.token
+          || current.owner.processStartIdentity !== owner.processStartIdentity
+        ) {
+          throw new Error('Process lock owner file does not match its owner token and identity.');
+        }
+        await fileSystem.unlink(ownerPath);
+        ownerRemoved = true;
+        await options.testHooks?.afterReleaseOwnerUnlinked?.();
+      }
+      try {
+        await fileSystem.rmdir(lockPath);
+      } catch (error) {
+        if (!isMissing(error) && !isNotEmpty(error)) throw error;
+      }
+      released = true;
+    };
+    return {
+      lockPath,
+      owner,
+      release() {
+        if (released) return Promise.resolve();
+        if (releaseInFlight) return releaseInFlight;
+        const pending = runRelease().finally(() => {
+          if (releaseInFlight === pending) releaseInFlight = null;
+        });
+        releaseInFlight = pending;
+        return pending;
+      },
+    };
+  };
+
+  let tryPublishFirst = true;
   while (true) {
     throwIfAborted();
     await throwIfPersistentlyFaulted();
-    const owner: ProcessLockOwner = {
-      schemaVersion: 1,
-      token: crypto.randomUUID(),
-      pid: process.pid,
-      processStartIdentity: await currentStartIdentity(identityReader),
-      acquiredAt: new Date().toISOString(),
-    };
-    let created = false;
-    let ownerTempPath: string | null = null;
-    try {
-      await fileSystem.mkdir(options.lockPath);
-      created = true;
-      await options.testHooks?.afterMkdir?.();
-      throwIfAborted();
-      const ownerContents = `${JSON.stringify(owner, null, 2)}\n`;
-      ownerTempPath = `${options.lockPath}.owner-${crypto.randomUUID()}.tmp`;
-      await fileSystem.writeFile(
-        ownerTempPath,
-        ownerContents,
-        { flag: 'wx' },
-      );
-      await options.testHooks?.afterOwnerTempWritten?.(ownerTempPath);
-      throwIfAborted();
-      const ownerPath = path.join(options.lockPath, 'owner.json');
-      await fileSystem.link(ownerTempPath, ownerPath);
-      const published = await readOwnerFile(fileSystem, ownerPath);
-      if (
-        published.raw !== ownerContents
-        || published.owner?.token !== owner.token
-        || published.owner.processStartIdentity !== owner.processStartIdentity
-      ) {
-        throw new Error('Published process lock owner does not match its creator identity.');
-      }
+
+    let renameError: unknown = null;
+    if (tryPublishFirst) {
+      let stageDirCreated = false;
+      let published = false;
       try {
-        await fileSystem.unlink(ownerTempPath);
-        ownerTempPath = null;
-      } catch {
-        // Keep the path attached to the lease so release can retry visible cleanup.
-      }
-      let released = false;
-      let releaseClaimPath: string | null = null;
-      let claimVerified = false;
-      let claimRemoved = false;
-      let unsafeClaim = false;
-      return {
-        lockPath: options.lockPath,
-        owner,
-        async release() {
-          if (released) return;
-          if (unsafeClaim) throw new Error('Process lock release claim is unsafe and requires manual recovery.');
-          if (ownerTempPath) {
-            try {
-              await fileSystem.unlink(ownerTempPath);
-              ownerTempPath = null;
-            } catch (error) {
-              if (isMissing(error)) {
-                ownerTempPath = null;
-              } else {
-                throw error;
-              }
-            }
-          }
-          const ownerPath = path.join(options.lockPath, 'owner.json');
-          if (!releaseClaimPath) {
-            const candidateClaimPath = path.join(options.lockPath, `release-${owner.token}.json`);
-            await fileSystem.rename(ownerPath, candidateClaimPath);
-            releaseClaimPath = candidateClaimPath;
-            await options.testHooks?.afterReleaseClaim?.(releaseClaimPath);
-            let claimed: OwnerFileRead;
-            try {
-              claimed = await readOwnerFile(fileSystem, releaseClaimPath);
-            } catch (error) {
-              if (isMissing(error)) {
-                if (await releaseClaimWasCompleted(fileSystem, options.lockPath, owner)) {
-                  released = true;
-                  return;
-                }
-                throw new Error('Process lock release claim disappeared before verified cleanup.', {
-                  cause: error,
-                });
-              }
-              const restored = await restoreClaimNoReplace(fileSystem, releaseClaimPath, ownerPath)
-                .catch(() => false);
-              if (!restored) unsafeClaim = true;
-              releaseClaimPath = restored ? null : releaseClaimPath;
-              throw error;
-            }
-            if (claimed.owner?.token !== owner.token
-              || claimed.owner.processStartIdentity !== owner.processStartIdentity) {
-              const restored = await restoreClaimNoReplace(fileSystem, releaseClaimPath, ownerPath)
-                .catch(() => false);
-              if (!restored) unsafeClaim = true;
-              releaseClaimPath = restored ? null : releaseClaimPath;
-              throw new Error('Process lock release claim does not match its owner token and identity.');
-            }
-            claimVerified = true;
-          }
-          if (!claimVerified) {
-            try {
-              await fileSystem.lstat(releaseClaimPath!);
-            } catch (error) {
-              if (isMissing(error)) {
-                if (await releaseClaimWasCompleted(fileSystem, options.lockPath, owner)) {
-                  released = true;
-                  return;
-                }
-                throw new Error('Process lock release claim disappeared before verified cleanup.', {
-                  cause: error,
-                });
-              }
-              throw error;
-            }
-            throw new Error('Process lock release claim was not verified.');
-          }
-          if (!claimRemoved) {
-            try {
-              await fileSystem.unlink(releaseClaimPath!);
-            } catch (error) {
-              if (isMissing(error)) {
-                if (await releaseClaimWasCompleted(fileSystem, options.lockPath, owner)) {
-                  released = true;
-                  return;
-                }
-                throw new Error('Process lock release claim disappeared before verified cleanup.', {
-                  cause: error,
-                });
-              }
-              throw error;
-            }
-            claimRemoved = true;
-          }
-          try {
-            await fileSystem.rmdir(options.lockPath);
-          } catch (error) {
-            if (!isMissing(error)) throw error;
-          }
-          released = true;
-        },
-      };
-    } catch (error) {
-      if (created) {
-        if (ownerTempPath) {
-          await fileSystem.unlink(ownerTempPath).catch(() => undefined);
-        }
+        await fileSystem.mkdir(stageDir);
+        stageDirCreated = true;
+        await fileSystem.writeFile(stageOwnerPath, ownerContents, { flag: 'wx' });
+        await options.testHooks?.afterStagePrepared?.(stageDir);
+        throwIfAborted();
+        await throwIfPersistentlyFaulted();
+        throwIfAborted();
         try {
-          await fileSystem.rmdir(options.lockPath);
-        } catch (cleanupError) {
-          if (!isNotEmpty(cleanupError) && !isMissing(cleanupError)) {
-            throw new AggregateError([error, cleanupError], 'Process lock owner publication and empty-directory cleanup failed.');
+          await fileSystem.rename(stageDir, lockPath);
+          published = true;
+        } catch (error) {
+          if (!isAlwaysRetryRenameContention(error) && !isPermissionRenameContention(error)) {
+            throw error;
           }
+          renameError = error;
         }
-        throw error;
+      } finally {
+        if (!published && stageDirCreated) {
+          await cleanupStageDir();
+        }
       }
-      if (!isExists(error)) throw error;
+
+      if (published) {
+        return createLease();
+      }
     }
+
     try {
       await throwIfPersistentlyFaulted();
       if (await tryRecoverLock({
-        lockPath: options.lockPath,
+        lockPath,
         graceMs,
         fileSystem,
         identityReader,
-        persistentFaultPath: options.persistentFaultPath,
+        persistentFaultPath,
         hooks: options.testHooks,
-      })) continue;
+      })) {
+        if (Date.now() - startedAt >= timeoutMs) {
+          throw new Error(`Timed out waiting for process lock: ${lockPath}`);
+        }
+        tryPublishFirst = true;
+        continue;
+      }
+      // Lock is actively held; avoid creating/holding stageDir while polling.
+      tryPublishFirst = false;
     } catch (error) {
-      // The observed owner can complete release between mkdir(EEXIST) and recovery.
+      // The observed owner can complete release between contended rename and recovery.
       // A missing lock path is normal contention progress, so retry acquisition.
       if (isMissing(error)) {
-        if (Date.now() - startedAt >= timeoutMs) {
-          throw new Error(`Timed out waiting for process lock: ${options.lockPath}`);
+        if (
+          renameError !== null
+          && isPermissionRenameContention(renameError)
+          && process.platform !== 'win32'
+        ) {
+          throw renameError;
         }
-        await waitForPoll();
+        if (Date.now() - startedAt >= timeoutMs) {
+          throw new Error(`Timed out waiting for process lock: ${lockPath}`);
+        }
+        if (tryPublishFirst) {
+          await waitForPoll();
+        }
+        tryPublishFirst = true;
         continue;
       }
       throw error;
     }
+
     if (Date.now() - startedAt >= timeoutMs) {
-      throw new Error(`Timed out waiting for process lock: ${options.lockPath}`);
+      throw new Error(`Timed out waiting for process lock: ${lockPath}`);
     }
     await waitForPoll();
   }
