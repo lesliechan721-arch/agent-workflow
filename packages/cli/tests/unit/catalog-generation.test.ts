@@ -2063,4 +2063,184 @@ describe('Catalog Active store and state', () => {
       snapshotDigest: synced.active!.snapshotDigest,
     });
   });
+
+  async function writeFragmentCatalogSnapshot(
+    rootDir: string,
+    options: { providerVersion: string; providerScript: string; providerGuide?: string },
+  ): Promise<void> {
+    await fs.outputFile(
+      path.join(rootDir, 'plugins', 'fragment-provider', 'scripts', 'render-fragments.mjs'),
+      options.providerScript,
+    );
+    await fs.outputFile(
+      path.join(rootDir, 'plugins', 'fragment-provider', 'docs', 'guide.md'),
+      options.providerGuide ?? 'guide v1\n',
+    );
+    await createDependencyCatalogSnapshotFixture(rootDir, [
+      {
+        name: 'fragment-provider',
+        requiredCapabilities: ['aw.artifact-fragments.v1'],
+        configureManifest: (manifest) => {
+          manifest.version = options.providerVersion;
+          manifest.fragmentProviders = { 'pool-section': {} };
+          manifest.scripts = {
+            fragments: {
+              render: { runner: 'node', path: './scripts/render-fragments.mjs' },
+            },
+          };
+        },
+      },
+      {
+        name: 'fragment-consumer',
+        dependencies: ['fragment-provider'],
+        requiredCapabilities: ['aw.artifact-fragments.v1'],
+        configureManifest: (manifest) => {
+          manifest.fragments = {
+            slot: { plugin: 'fragment-provider', provider: 'pool-section' },
+          };
+        },
+      },
+    ]);
+  }
+
+  it('activates a reviewed update and syncs cleanly when a fragment provider changes without fragment impact', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const sourceRoot = fixturePath('fragment-provider-unchanged-script');
+    const scriptV1 = 'process.stdout.write(JSON.stringify({ schemaVersion: 1, fragments: {} }));\n';
+    await writeFragmentCatalogSnapshot(sourceRoot, {
+      providerVersion: '1.0.0', providerScript: scriptV1, providerGuide: 'guide v1\n',
+    });
+    await configurePathSource(sourceRoot);
+    const initial = await syncCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    });
+
+    await writeFragmentCatalogSnapshot(sourceRoot, {
+      providerVersion: '1.1.0', providerScript: scriptV1, providerGuide: 'guide v2\n',
+    });
+    const config = await readCatalogSourcesConfigSnapshot(isolation.env);
+    const probed = await probeCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
+    });
+    const reviewedImpact = await inspectCatalogSourceImpact({
+      sourceId: 'team',
+      cwd: isolation.layout.fixtureCwd,
+      env: isolation.env,
+      sourcePrimary: true,
+      mode: 'generation',
+      candidateManifest: probed.manifest,
+      ...(probed.fragmentSnapshot ? { candidateFragmentSnapshot: probed.fragmentSnapshot } : {}),
+    });
+    expect(reviewedImpact.changes.changed).toContain('team/fragment-provider');
+    expect(reviewedImpact.inventoryComplete).toBe(true);
+    expect(reviewedImpact.errors).toEqual([]);
+    expect(reviewedImpact.affectedReferences).toEqual([]);
+
+    const activated = await activateCatalogSourceGeneration({
+      sourceId: 'team',
+      cliVersion: '1.0.0',
+      cwd: isolation.layout.fixtureCwd,
+      activationMode: 'normal',
+      impactConfirmed: true,
+      expectedImpactDigest: calculateCatalogSourceImpactDigest(reviewedImpact),
+      expectedCandidate: probed.candidate,
+      expectedActive: initial.active!,
+      expectedConfigDigest: config.digest,
+      env: isolation.env,
+    });
+    expect(activated.outcome).toBe('activated');
+    expect(activated.activeChanged).toBe(true);
+    expect(activated.impact).toMatchObject({
+      inventoryComplete: true,
+      errors: [],
+      affectedReferences: [],
+    });
+
+    await writeFragmentCatalogSnapshot(sourceRoot, {
+      providerVersion: '1.2.0', providerScript: scriptV1, providerGuide: 'guide v3\n',
+    });
+    const synced = await syncCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    });
+    expect(synced.outcome).toBe('activated');
+    expect(synced.impact).toMatchObject({
+      inventoryComplete: true,
+      errors: [],
+      affectedReferences: [],
+    });
+  });
+
+  it('reports complete fragment consumer impact instead of fragmentProviderImpactRead when provider script changes', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const sourceRoot = fixturePath('fragment-provider-changed-script');
+    await writeFragmentCatalogSnapshot(sourceRoot, {
+      providerVersion: '1.0.0',
+      providerScript: 'process.stdout.write(JSON.stringify({ schemaVersion: 1, fragments: {} }));\n',
+    });
+    await configurePathSource(sourceRoot);
+    const initial = await syncCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    });
+    await writeIntentFixture({
+      scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+    }, { roots: [{ pluginId: 'team/fragment-consumer', platforms: ['codex'] }] });
+
+    await writeFragmentCatalogSnapshot(sourceRoot, {
+      providerVersion: '1.1.0',
+      providerScript: 'process.stdout.write(JSON.stringify({ schemaVersion: 1, fragments: { changed: true } }));\n',
+    });
+
+    let blockedError: unknown;
+    try {
+      await syncCatalogSourceGeneration({
+        sourceId: 'team', cliVersion: '1.0.0', cwd: isolation.layout.fixtureCwd, env: isolation.env,
+      });
+    } catch (error) {
+      blockedError = error;
+    }
+    expect(blockedError).toMatchObject({
+      code: 'catalogImpactConfirmationRequired',
+      impact: {
+        inventoryComplete: true,
+        errors: [],
+        affectedReferences: expect.arrayContaining([
+          expect.objectContaining({ pluginId: 'team/fragment-consumer' }),
+        ]),
+      },
+    });
+
+    const config = await readCatalogSourcesConfigSnapshot(isolation.env);
+    const probed = await probeCatalogSourceGeneration({
+      sourceId: 'team', cliVersion: '1.0.0', env: isolation.env,
+    });
+    const reviewedImpact = await inspectCatalogSourceImpact({
+      sourceId: 'team',
+      cwd: isolation.layout.fixtureCwd,
+      env: isolation.env,
+      sourcePrimary: true,
+      mode: 'generation',
+      candidateManifest: probed.manifest,
+      ...(probed.fragmentSnapshot ? { candidateFragmentSnapshot: probed.fragmentSnapshot } : {}),
+    });
+    const activated = await activateCatalogSourceGeneration({
+      sourceId: 'team',
+      cliVersion: '1.0.0',
+      cwd: isolation.layout.fixtureCwd,
+      activationMode: 'normal',
+      impactConfirmed: true,
+      expectedImpactDigest: calculateCatalogSourceImpactDigest(reviewedImpact),
+      expectedCandidate: probed.candidate,
+      expectedActive: initial.active!,
+      expectedConfigDigest: config.digest,
+      env: isolation.env,
+    });
+    expect(activated.outcome).toBe('activated');
+    expect(activated.impact).toMatchObject({
+      inventoryComplete: true,
+      errors: [],
+      affectedReferences: expect.arrayContaining([
+        expect.objectContaining({ pluginId: 'team/fragment-consumer' }),
+      ]),
+    });
+  });
 });
