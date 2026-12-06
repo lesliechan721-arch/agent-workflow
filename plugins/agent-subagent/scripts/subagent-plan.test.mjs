@@ -11,6 +11,7 @@ import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 
 const resourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
+const defaultInstructions = await fs.readFile(path.join(resourceRoot, 'assets', 'task-instructions.md'), 'utf8');
 
 function select(command, request = {}) {
   return selectExecution({
@@ -52,7 +53,7 @@ test('resume preparation preserves frozen choices and uses only the new message'
     args: ['original-option'], envFrom: { SERVICE_DATA: 'SOURCE' },
   }] } };
   const selected = selectExecution(snapshot, { executor: 'selected', model: 'original-model', reasoningEffort: 'original-effort' });
-  const request = { prompt: 'Original task.', instructionsFile: '', workspace: directory, deadlineMs: 20000 };
+  const request = { prompt: 'Original task.', workspace: directory, deadlineMs: 20000 };
   const configuration = executionConfiguration(await prepareRun(selected, request, { environment: { SOURCE: 'old-value' } }), request);
   snapshot.values.subagentCommands = [];
   const text = 'Only the new task.\r\n继续检查。\n';
@@ -191,20 +192,20 @@ test('managed host validation fixes nested AW argv and environment without expos
   if (process.platform !== 'win32') await assert.rejects(validateCommandHost({ ...environment, AW_COMMAND_HOST: JSON.stringify({ ...host, nodeExecutable: cliEntry }) }), { code: 'managedCommandHostInvalid' });
   const args = ['', '中文\nargument', '--option'];
   const plan = select({ ...pluginBinding, args, env: { KEEP: 'executor' }, envFrom: { EMPTY: 'SOURCE' } });
-  const prepared = await prepareRun(plan, { prompt: ' task\n', workspace: directory, instructionsFile: '' }, { environment });
+  const prepared = await prepareRun(plan, { prompt: ' task\n', workspace: directory }, { environment });
   assert.deepEqual(prepared.executable, { command: process.execPath, args: [cliEntry, 'command', 'run', pluginBinding.plugin, '--no-fallback', '--contract', contractId, '--revision', revision, '--', 'execute'] });
-  assert.deepEqual(prepared.request.args, args); assert.equal(prepared.request.prompt, ' task\n');
+  assert.deepEqual(prepared.request.args, args); assert.equal(prepared.request.prompt, `Instructions:\n${defaultInstructions}\n\nTask:\n task\n`);
   assert.equal(prepared.environment.KEEP, 'executor'); assert.equal(prepared.environment.EMPTY, '');
   assert.equal(prepared.environment.AW_HOME, directory); assert.deepEqual(JSON.parse(prepared.environment.AW_COMMAND_HOST), host);
   assert.equal(prepared.environment.AW_NATIVE_TOOL_CONTEXT, 'resolved-native-context');
   assert.equal(prepared.environment.AW_COMMAND_OLD, undefined); assert.equal(prepared.environment.AW_PLUGIN_CONTEXT, undefined);
   assert.equal(JSON.stringify(prepared.request).includes('AW_COMMAND_HOST'), false); assert.equal(JSON.stringify(prepared.request).includes(cliEntry), false);
-  await assert.rejects(prepareRun(select({ ...pluginBinding, envFrom: { EMPTY: 'MISSING' } }), { prompt: 'task', instructionsFile: '', workspace: directory }, { environment }), { code: 'environmentSourceMissing' });
-  await assert.rejects(prepareRun(select({ ...pluginBinding, subcommand: 'missing' }), { prompt: 'task', instructionsFile: '', workspace: directory }, { environment }), { code: 'managedCommandUnavailable' });
+  await assert.rejects(prepareRun(select({ ...pluginBinding, envFrom: { EMPTY: 'MISSING' } }), { prompt: 'task', workspace: directory }, { environment }), { code: 'environmentSourceMissing' });
+  await assert.rejects(prepareRun(select({ ...pluginBinding, subcommand: 'missing' }), { prompt: 'task', workspace: directory }, { environment }), { code: 'managedCommandUnavailable' });
   const task = '\ufeff  task\n\n'; await fs.writeFile(path.join(directory, 'prompt.txt'), task);
   const otherWorkspace = path.join(directory, 'workspace'); await fs.mkdir(otherWorkspace);
-  const input = await prepareRun(plan, { promptFile: 'prompt.txt', workspace: otherWorkspace, instructionsFile: '' }, { environment, callerCwd: directory });
-  assert.equal(input.request.prompt, task); assert.equal(input.request.workspace, otherWorkspace);
+  const input = await prepareRun(plan, { promptFile: 'prompt.txt', workspace: otherWorkspace }, { environment, callerCwd: directory });
+  assert.equal(input.request.prompt, `Instructions:\n${defaultInstructions}\n\nTask:\n${task}`); assert.equal(input.request.workspace, otherWorkspace);
 });
 
 // The Guide chooses the route from the public show response before invoking AW.
@@ -214,7 +215,7 @@ test('plugin execution requires the installed owner, revision, platformless rout
   const cliEntry = path.join(directory, 'aw.mjs');
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: directory };
   const options = { environment: { AW_HOME: directory, AW_COMMAND_HOST: JSON.stringify(host) } };
-  const request = { prompt: 'task', instructionsFile: '', workspace: directory };
+  const request = { prompt: 'task', workspace: directory };
   const plan = select({ ...pluginBinding, permissionMode: 'auto', options: { inspectMode: 'static' } });
   const valid = adapterDescriptor(directory);
   const save = (descriptor) => fs.writeFile(cliEntry, `

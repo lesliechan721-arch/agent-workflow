@@ -17,7 +17,7 @@ const sourceManifest = testContext
   : manifest;
 
 const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
-const manualSkills = ['dev-workflow', 'dev-design', 'dev-implement', 'dev-correct', 'dev-verify-author'];
+const manualSkills = ['dev-workflow', 'dev-design', 'dev-implement', 'dev-correct', 'dev-verify-author', 'dev-formal-verify-author'];
 const skillNames = [
   ...manualSkills,
   'dev-investigate', 'dev-debug', 'dev-architect', 'dev-tdd', 'dev-review', 'dev-verify', 'dev-benchmark',
@@ -90,7 +90,7 @@ function assertSkillClosure(skillName, files) {
     if (name !== 'README.md') {
       assert.doesNotMatch(
         body,
-        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review)Pool|explicit-only|基座仅宿主原生护栏|仅显式执行器|未配置专属|遵守其统一裁决优先级|任务明确禁止外发材料时|由模型 ID 编码|宿主默认|后端默认|按基座策略自省择优|经自省|无固定(?:多候选|独立裁判|对抗)座次|`(?:simple|general|complex|advanced|deep)`|长上下文/u,
+        /routing(?:Mode|Rules|Scope)|default(?:Pool|Candidates)|(?:arena(?:Judge)?|review|verify)Pool|explicit-only|基座仅宿主原生护栏|仅显式执行器|未配置专属|遵守其统一裁决优先级|任务明确禁止外发材料时|由模型 ID 编码|宿主默认|后端默认|按基座策略自省择优|经自省|无固定(?:多候选|独立裁判|对抗)座次|`(?:simple|general|complex|advanced|deep)`|长上下文/u,
         `${skillName}/${name}`,
       );
     }
@@ -112,7 +112,7 @@ function assertSkillClosure(skillName, files) {
 }
 
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
-test('declares the pure-static 12-Skill dev-workflow manifest with reviewPool and static assembly', () => {
+test('declares the pure-static 13-Skill dev-workflow manifest with verifyPool, reviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
   assert.deepEqual(manifest.dependencies, ['decision-kit', 'human-content', 'agent-subagent', 'agent-orchestrate']);
   assert.deepEqual(manifest.interface.capabilities, ['Skills']);
@@ -121,7 +121,7 @@ test('declares the pure-static 12-Skill dev-workflow manifest with reviewPool an
   assert.equal(manifest.scripts?.artifacts, undefined);
   assert.equal(manifest.schemaVersion, 4);
   assert.equal(manifest.config.schemaVersion, 5);
-  assert.deepEqual(Object.keys(manifest.config.fields), ['reviewPool']);
+  assert.deepEqual(Object.keys(manifest.config.fields).sort(), ['reviewPool', 'verifyPool']);
   assert.equal(sourceManifest.config.definitions, undefined);
   assert.deepEqual(Object.keys(sourceManifest.config.platforms ?? {}), []);
 
@@ -146,20 +146,30 @@ test('declares the pure-static 12-Skill dev-workflow manifest with reviewPool an
     poolSummary: { $ref: 'agent-subagent#/config/presentation/summaries/poolSummary' },
     candidateSummary: { $ref: 'agent-subagent#/config/presentation/summaries/candidateSummary' },
   });
-  const sourceReviewField = sourceManifest.config.fields.reviewPool;
-  assert.equal(sourceReviewField.properties.scope.$ref, 'agent-subagent#/config/definitions/poolScope');
-  assert.equal(sourceReviewField.properties.candidates.items.$ref, 'agent-subagent#/config/definitions/candidateEntry');
-  assert.equal(sourceReviewField.properties.candidates.items.suggestions.hint, 'strong');
-  assert.deepEqual(sourceReviewField.properties.candidates.validation, { minItems: 1, maxItems: 16 });
-  assert.equal(sourceReviewField.properties.candidates.required, true);
+  for (const [fieldName, expectedHint] of [['verifyPool', 'standard'], ['reviewPool', 'strong']]) {
+    const field = sourceManifest.config.fields[fieldName];
+    assert.equal(field.properties.scope.$ref, 'agent-subagent#/config/definitions/poolScope');
+    assert.equal(field.properties.candidates.items.$ref, 'agent-subagent#/config/definitions/candidateEntry');
+    assert.equal(field.properties.candidates.items.suggestions.hint, expectedHint);
+    assert.deepEqual(field.properties.candidates.validation, { minItems: 1, maxItems: 16 });
+    assert.equal(field.properties.candidates.required, true);
+  }
 
-  assert.deepEqual(Object.keys(manifest.fragments).sort(), ['review-adversarial', 'review-independent']);
-  for (const slotName of ['review-independent', 'review-adversarial']) {
+  assert.deepEqual(Object.keys(manifest.fragments).sort(), ['review-adversarial', 'review-independent', 'verify-independent']);
+  for (const [slotName, expectedPoolKey] of [
+    ['verify-independent', 'verifyPool'],
+    ['review-independent', 'reviewPool'],
+    ['review-adversarial', 'reviewPool'],
+  ]) {
     assert.equal(manifest.fragments[slotName].plugin, 'agent-subagent');
     assert.equal(manifest.fragments[slotName].provider, 'candidate-pool');
-    assert.deepEqual(manifest.fragments[slotName].configKeys, ['reviewPool']);
-    assert.equal(manifest.fragments[slotName].params.poolKey, 'reviewPool');
+    assert.deepEqual(manifest.fragments[slotName].configKeys, [expectedPoolKey]);
+    assert.equal(manifest.fragments[slotName].params.poolKey, expectedPoolKey);
   }
+  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /前端\/视觉专长/u);
+  assert.match(manifest.fragments['verify-independent'].params.roleSuffix, /严禁修改产品源码/u);
+  assert.equal(manifest.fragments['verify-independent'].params.noneEnding, '。');
+  assert.equal(manifest.fragments['review-independent'].params.noneEnding, '。');
 
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
     'core-rules', 'design-playbook', 'implement-playbook', 'principles-design', 'principles-execution',
@@ -182,14 +192,13 @@ const executionPrincipleFiles = (await readdir(path.join(sourceRoot, 'shared/pri
 const allPrincipleFiles = [...designPrincipleFiles, ...executionPrincipleFiles].sort();
 const sharedDesign = await readFile(path.join(sourceRoot, 'shared/design/playbooks/design.md'), 'utf8');
 const sharedImplement = await readFile(path.join(sourceRoot, 'shared/implement/playbooks/implement.md'), 'utf8');
-const formalCheck = await readFile(path.join(sourceRoot, 'shared/formal-check.md'), 'utf8');
 
 if (testContext) {
   for (const [label, skillsRoot, isGeneric] of [
     ['canonical', path.join(root, 'skills'), false],
     ['generic', path.join(root, 'generic/skills'), true],
   ]) {
-    test(`${label}: built static bundle assembles all twelve closed Skills with exact includes and projections`, async () => {
+    test(`${label}: built static bundle assembles all thirteen closed Skills with exact includes and projections`, async () => {
       const entries = (await readdir(skillsRoot, { withFileTypes: true }))
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name)
@@ -265,9 +274,13 @@ if (testContext) {
         assert.equal(workflow[file], implement[file], `dev-workflow and dev-implement diverged on ${file}`);
       }
 
-      assert.equal(outputs['dev-verify']['references/formal-check.md'], formalCheck);
-      assert.equal(outputs['dev-verify-author']['references/formal-check.md'], formalCheck);
+      assert.ok(!Object.hasOwn(outputs['dev-formal-verify-author'], 'references/formal-check.md'));
+      assert.ok(!Object.hasOwn(outputs['dev-verify'], 'references/formal-check.md'));
+      assert.ok(!Object.hasOwn(outputs['dev-verify'], 'references/design-fidelity.md'));
+      assert.ok(!Object.hasOwn(outputs['dev-verify'], 'references/ad-hoc-verification.md'));
+      assert.ok(!Object.hasOwn(outputs['dev-verify-author'], 'references/formal-check.md'));
 
+      assert.ok(outputs['dev-verify']['SKILL.md'].includes('{{aw.fragment:verify-independent}}'));
       assert.ok(outputs['dev-review']['SKILL.md'].includes('{{aw.fragment:review-independent}}'));
       assert.ok(outputs['dev-review']['references/adversarial-interrogate.md'].includes('{{aw.fragment:review-adversarial}}'));
     });

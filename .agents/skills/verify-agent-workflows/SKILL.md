@@ -27,7 +27,7 @@ metadata:
 | --- | --- |
 | **Launch** | 未构建或源码已改动时先执行 `pnpm build`（或在脚本加 `--build` / `--ensure-build`）；每次验证在 `realpath(tmpdir)` 创建带 `.aw-verify-sandbox.json` 哨兵的隔离沙箱（位于仓库外且隔离全部 `HOME`/`AW_HOME`/`CODEX_HOME`/`CLAUDE_CONFIG_DIR`/`XDG_*`/`GIT_CONFIG_GLOBAL`/`NPM_CONFIG_USERCONFIG`）。 |
 | **Doctor** | 运行 `node scripts/verify-aw.mjs doctor`：核对 9 项必需构建产物、`build-stamp.json` 输入/输出摘要新鲜度、`self describe --json`（`schemaVersion: 2` 且含 `aw.cli-output.v2`）、官方 `packages/cli/plugins-dist` 校验，并显式报告 `PATH` 全局 `aw` 与本地构建的差异。 |
-| **Driver** | 按改动影响面选择真实表面（见下方能力路由表），默认代表闭环为 `node scripts/verify-aw.mjs all`。 |
+| **Driver** | 按本次变更承诺与影响面优先选择受影响能力的定向命令（见下方能力路由表）；`all` 仅用于冷启动冒烟、改动共享底座/公开契约或显式全量回归。 |
 | **Evidence** | 原始回执、每步 `stdout`/`stderr`、磁盘文件快照、TUI `.ansi`/`.txt`/`.stages.txt` 与汇总 `summary.json` 固定写入 `--evidence-dir`（默认 `<repo>/.tmp/verify-aw/<run-id>/`，位于沙箱外且受 `.gitignore` 忽略）。 |
 | **Cleanup** | 仅校验哨兵 `runId` 匹配后删除本次自建沙箱（绝不按进程名强杀或触碰用户主目录），清理后重读 `summary.json` 确认 `evidencePersistedAfterCleanup: true`。排障需保留现场时传 `--keep-sandbox`。 |
 
@@ -35,12 +35,12 @@ metadata:
 
 | 改动触及的用户能力 | 首选实跑命令（相对本 Skill 根） | 深度场景与判定参考 |
 | --- | --- | --- |
-| 通用改动 / 冷启动代表闭环（Doctor + CLI 生命周期 + 真实 TUI PTY） | `node scripts/verify-aw.mjs all --format text` | 能力覆盖、判定与负例见 `references/feature-map.md` |
 | 仅验证构建身份与官方 staging catalog | `node scripts/verify-aw.mjs doctor --ensure-build` | `references/feature-map.md` |
 | CLI 命令、作者工具、配置门禁、隔离安装/卸载与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md` |
-| 交互式 Ink TUI（首次引导、非仓库清单/范围切换、真实本地目录浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty`（按需加 `--tui-scenario repo-entry-nonrepo` 或 `repo-fixtures` 复用仓库 `scripts/test/tui-pty.py`） | `references/feature-map.md` |
-| 构建/打包 tarball 闭包、外部作者闭环、插件脚本、Catalog 发布/拉取或性能门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | 各门禁范围、耗时与前提见 `references/extended-gates.md` |
+| 交互式 Ink TUI（首次引导、非仓库清单/范围切换、真实本地目录浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty`（按需加 `--tui-scenario repo-entry-nonrepo` 或 `repo-fixtures` 复用仓库 `<repo>/scripts/test/tui-pty.py`） | `references/feature-map.md` |
+| 构建/打包 tarball 闭包、外部作者闭环、插件脚本、Catalog 发布/拉取或性能门禁（重型按需） | `node scripts/verify-aw.mjs delivery --gates <csv>` | 各门禁范围、耗时与前提见 `references/extended-gates.md` |
 | 真实宿主原生或 Windows Job 资格 | 按条件先检查环境前提再执行对应命令 | 前提、隔离与反伪证边界见 `references/extended-gates.md` |
+| 冷启动冒烟 / 改动共享底座或公开契约的全量回扫（Doctor + CLI 生命周期 + 真实 TUI PTY） | `node scripts/verify-aw.mjs all --format text` | 能力覆盖、判定与负例见 `references/feature-map.md` |
 
 需要按能力逐项核对通过依据、检查历史实跑基线、运行可撤销负例确认检测敏感性，或判断改动是否导致场景失效时，读取 `references/feature-map.md`。
 

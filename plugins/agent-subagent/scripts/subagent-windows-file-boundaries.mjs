@@ -166,6 +166,8 @@ async function main() {
     emit('cross-volume.real-roots', true, 'ok');
     await Promise.all([fs.mkdir(installed), fs.mkdir(temporary)]);
     await fs.cp(source, scripts, { recursive: true });
+    await fs.cp(path.join(path.dirname(source), 'assets'), path.join(installed, 'assets'), { recursive: true });
+    const defaultInstructions = await fs.readFile(path.join(installed, 'assets', 'task-instructions.md'), 'utf8');
     const adapterFile = path.join(directory, 'fake-adapter.mjs');
     await fs.writeFile(adapterFile, qualificationAdapter);
     const { env: commandHost } = await fixtureCommandHost(directory, { entrypoint: adapterFile });
@@ -203,13 +205,13 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     const final = '跨卷最终答案。\r\n第二行。\n';
     const promptFile = path.join(directory, 'prompt.txt'), messageFile = path.join(directory, 'message.txt');
     await fs.writeFile(promptFile, prompt); await fs.writeFile(messageFile, message);
-    const startArgs = ['start', '--executor', 'fixture', '--workspace', workspace, '--instructions-file', '', '--prompt-file', promptFile];
+    const startArgs = ['start', '--executor', 'fixture', '--workspace', workspace, '--prompt-file', promptFile];
     const started = await command(startArgs);
     requireTrue(!!started.handle);
     const handle = started.handle;
     await waitForCommunication(started, command);
     const received = JSON.parse(await fs.readFile(observed, 'utf8'));
-    requireTrue(received.prompt === prompt && await fs.realpath(received.workspace) === workspace && await fs.realpath(received.cwd) === workspace);
+    requireTrue(received.prompt === `Instructions:\n${defaultInstructions}\n\nTask:\n${prompt}` && await fs.realpath(received.workspace) === workspace && await fs.realpath(received.cwd) === workspace);
     emit('cross-volume.start-and-text', true, 'ok');
     const sent = await command(['send', '--run', handle, '--text-file', messageFile]);
     requireTrue(sent.exit === 0 && field(sent.stdout, 'delivery') === 'queued');

@@ -31,7 +31,8 @@ test('installed start preserves UTF-8 input, environment and one captured execut
   const observed = await started.observed();
   assert.equal(observed.request.protocolVersion, 7); assert.equal(observed.request.type, 'start');
   assert.equal(observed.request.run.deadlineAt, null); assert.equal(observed.request.run.name, 'api-review_2.1');
-  assert.equal(observed.request.prompt, `Instructions:\n${instructions}\n\nTask:\n${prompt}`);
+  const defaultInstructions = await fs.readFile(path.join(f.installed, 'assets', 'task-instructions.md'), 'utf8');
+  assert.equal(observed.request.prompt, `Instructions:\n${defaultInstructions}\n\n${instructions}\n\nTask:\n${prompt}`);
   assert.deepEqual(observed.request.execution, { executor: 'fixture', model: 'explicit-model', reasoningEffort: 'high' });
   assert.equal(observed.request.runtime.toolkit, undefined);
   assert.equal(observed.request.runtime.communication.serverName, `aw_parent_${observed.request.run.id}`);
@@ -68,8 +69,8 @@ test('installed start preserves UTF-8 input, environment and one captured execut
 });
 
 // Test Value Gate: compare the delivered default with the shared source rendered into
-// the Skill and prove the empty override works even when a missing default would fail the start.
-test('installed default instructions match the Skill and can be explicitly disabled', { timeout: testTimeoutMs }, async (t) => {
+// the Skill and prove the default floor is always required (never disabled by empty string).
+test('installed default instructions match the Skill, are always prepended, and cannot be disabled', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const installedAsset = path.join(f.installed, 'assets', 'task-instructions.md');
   const [defaultInstructions, skillInstructions] = await Promise.all([
@@ -82,25 +83,37 @@ test('installed default instructions match the Skill and can be explicitly disab
   assert.equal((await withDefault.observed()).request.prompt, `Instructions:\n${defaultInstructions.toString('utf8')}\n\nTask:\n${prompt}`);
   await f.stopped(withDefault.run);
 
+  const extraFile = path.join(f.workspace, 'extra.md');
+  await fs.writeFile(extraFile, 'Extra role rules.\n');
+  const emptyDisabled = await f.start({}, { prompt, extra: ['--instructions-file', ''] });
+  assert.equal(field(emptyDisabled.stderr, 'code'), 'instructionsInvalid');
+  assert.equal(emptyDisabled.run, undefined);
+
   await fs.unlink(installedAsset);
   const missing = await f.start({}, { prompt });
   assert.equal(field(missing.stderr, 'code'), 'installedRuntimeMissing');
   assert.equal(missing.run, undefined);
-  const withoutDefault = await f.start({ finishImmediately: true }, { prompt, extra: ['--instructions-file', ''] });
-  await f.initialized(withoutDefault);
-  assert.equal((await withoutDefault.observed()).request.prompt, prompt);
-  await f.stopped(withoutDefault.run);
-  assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\ngeneration\n');
+  const missingWithExtra = await f.start({}, { prompt, extra: ['--instructions-file', extraFile] });
+  assert.equal(field(missingWithExtra.stderr, 'code'), 'installedRuntimeMissing');
+  assert.equal(missingWithExtra.run, undefined);
+  assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\n');
 });
 
 // Test Value Gate: malformed explicit instructions must fail before creating a
 // run or launching the adapter. The installed default remains available.
 test('installed start rejects unusable explicit instructions without falling back', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const files = { 'empty.md': '', 'oversize.md': 'i'.repeat(256 * 1024 + 1), 'nul.md': 'visible\0text', 'invalid-utf8.md': Buffer.from([0xff]) };
+  const defaultBytes = (await fs.readFile(path.join(f.installed, 'assets', 'task-instructions.md'))).byteLength;
+  const files = {
+    'empty.md': '',
+    'oversize.md': 'i'.repeat(256 * 1024 + 1),
+    'combined-oversize.md': 'i'.repeat(256 * 1024 - defaultBytes - 1),
+    'nul.md': 'visible\0text',
+    'invalid-utf8.md': Buffer.from([0xff]),
+  };
   await Promise.all(Object.entries(files).map(([name, content]) => fs.writeFile(path.join(f.workspace, name), content)));
   await fs.mkdir(path.join(f.workspace, 'directory'));
-  const invalid = ['missing.md', 'directory', 'empty.md', '-', 'nul.md', 'invalid-utf8.md'];
+  const invalid = ['', 'missing.md', 'directory', 'empty.md', '-', 'nul.md', 'invalid-utf8.md'];
   const linked = 'linked.md';
   const regular = path.join(f.workspace, 'valid.md');
   await fs.writeFile(regular, 'Valid instructions.');
@@ -111,7 +124,7 @@ test('installed start rejects unusable explicit instructions without falling bac
     if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
     t.diagnostic('Windows did not grant permission to create a file symlink.');
   }
-  for (const [name, code] of [...invalid.map((name) => [name, 'instructionsInvalid']), ['oversize.md', 'instructionsTooLarge']]) {
+  for (const [name, code] of [...invalid.map((name) => [name, 'instructionsInvalid']), ['oversize.md', 'instructionsTooLarge'], ['combined-oversize.md', 'instructionsTooLarge']]) {
     const rejected = await f.start({}, { extra: ['--instructions-file', name] });
     assert.equal(field(rejected.stderr, 'code'), code);
     assert.equal(rejected.run, undefined);

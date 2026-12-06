@@ -37,7 +37,7 @@ metadata:
 
 - **编码、重构、调试或切片实现子代理**：经 `spawn-subagent`（默认中性执行角色、全新干净上下文）采用 `assets/implementation-task-template.md` 委派；4 档模型复杂度选型由 `spawn-subagent` 单真相源负责，调用方按单元性质传入领域专长提示（如 `backend`、`frontend`、`cli`、`testing` 等）与已落盘文件指针。
 - **批量平行扇出、同题竞速与多方案竞争**：批量分片覆盖或同题竞速调用 `orchestrate-swarm`；高代价或存在实质分歧的多方案竞争与独立裁判调用 `orchestrate-arena`。
-- **只读调查、独立验真及专业评审内部委派的独立子代理**：经 `spawn-subagent` 使用默认中性执行角色与对应专业 Skill 的路由意图及专用 brief，不附带编码实施模板且不修改产品源码（`dev-review` 由主协调者直接加载触发，不整体外包给子代理）。
+- **只读调查、独立验真及专业评审内部委派的独立子代理**：经 `spawn-subagent` 使用默认中性执行角色与对应专业 Skill 的路由意图及专用 brief，不附带编码实施模板且不修改产品源码（`dev-verify` 与 `dev-review` 均先由主协调者直接加载读取选席规则后再按需派生独立子代理，不绕过直接整体外包）。
 
 ## 工作位置与中断恢复
 

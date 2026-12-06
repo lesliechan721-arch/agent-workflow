@@ -22,7 +22,7 @@ aw plugin install dev-workflow --scope user
 
 ## 包含的 Skill
 
-### 显式手动入口（5 个）
+### 显式手动入口（6 个）
 
 仅由用户显式调用（Codex 关闭隐式触发，Claude Code 关闭模型自触发；`generic` 仅在 `metadata` 记录手动调用意图），不会被其他工作流自动拉起：
 
@@ -32,7 +32,8 @@ aw plugin install dev-workflow --scope user
 | [`dev-design`](skills/dev-design/README.md) | 经事实摸底、需求对齐、原型优先校准与架构定形，默认落盘可快速人审与跨会话交接的轻锚点 `spec.md`，严格停在写代码前 |
 | [`dev-implement`](skills/dev-implement/README.md) | 从已确认 `spec.md` 或清晰需求出发，按规模分级拆解切片、按需隔离并发多代理执行并完成独立验真与审查收口；支持“只拆切片停在开工前”与中断零返工续跑 |
 | [`dev-correct`](skills/dev-correct/README.md) | 把仓库里反复出现（≥2 次）的错误按“架构 → 类型/Lint → 行为测试 → 文档”逐级固化为防线 |
-| [`dev-verify-author`](skills/dev-verify-author/README.md) | 为项目创建、维修或维护可复跑的验证基础设施、功能地图或形式化模型 |
+| [`dev-verify-author`](skills/dev-verify-author/README.md) | 为项目创建或维护可冷启动复跑的运行验证 Skill（五段闭环、可执行脚本与用户视角功能地图） |
+| [`dev-formal-verify-author`](skills/dev-formal-verify-author/README.md) | 为并发交错、锁租约、乱序状态机或安全解析器等高危代码创建或维护形式化验证 Skill 与同步基准 |
 
 ### 主动工程与验证能力（7 个）
 
@@ -44,8 +45,8 @@ aw plugin install dev-workflow --scope user
 | [`dev-debug`](skills/dev-debug/README.md) | 亲手复现故障、二分排除假设并用运行证据锁定根因（不凭猜测叠补丁） |
 | [`dev-architect`](skills/dev-architect/README.md) | 跨模块/接口改动写代码前，先用调用示例和两套具体类型签名定清边界与状态所有权 |
 | [`dev-tdd`](skills/dev-tdd/README.md) | 新增/修改自动化测试或要求先红后绿 TDD 回归保护，过滤锁内部实现的伪测试 |
-| [`dev-review`](skills/dev-review/README.md) | 只读审查代码、PR、设计或变更影响面；可运行高危变更或显式压测请求自动升级多代理实测破防 |
-| [`dev-verify`](skills/dev-verify/README.md) | 在真实 CLI、API、UI、存储或异步表面核验改动是否兑现承诺，拦截编译绿等代理指标伪通过 |
+| [`dev-review`](skills/dev-review/README.md) | 只读双轴审查规格反盲从、代码质量与影响面，主控怀疑式分诊并严守收敛上限；高危可运行变更自动升级多代理实测破防 |
+| [`dev-verify`](skills/dev-verify/README.md) | 在真实 CLI、API、UI、存储或异步表面执行四象限行为实测，拦截编译绿等代理指标伪通过并上报 Spec 疑点 |
 | [`dev-benchmark`](skills/dev-benchmark/README.md) | 按 7 项硬核检验核查延迟、吞吐、提速/回归声明，给出明确裁决 |
 
 ## 典型用法
@@ -70,19 +71,20 @@ aw plugin install dev-workflow --scope user
 审查当前分支相对 main 的改动与隐蔽影响面；如果触及并发锁或持久格式，直接做实测压测。
 ```
 
-## 审查候选池配置（零必填，支持 `common` 跨平台共享）
+## 验证与审查候选池配置（零必填，支持 `common` 跨平台共享）
 
 插件自身 0 必填。常规切片编码、调试与调查委派直接沿用 `agent-subagent` 的路由策略与自省选型；平行扇出与多方案竞争的专属候选池在依赖插件 `agent-orchestrate` 中按需配置。
 
-`dev-workflow` 自身仅暴露 1 个可选池 `reviewPool`，采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，可在 `common` 一次配置并按平台覆盖，给 `native` 精确锁模型或强度时须在目标平台层配置）：
+`dev-workflow` 暴露 2 个可选候选池（`verifyPool` 与 `reviewPool`），均采用统一 `CandidatePool` 对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..16] }`（条目支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，可在 `common` 一次配置并按平台覆盖，给 `native` 精确锁模型或强度时须在目标平台层配置）：
 
+- `verifyPool`：用于 `dev-verify` 独立干净上下文实测验真（偏向 `standard`，按表面专长匹配，UI/视觉核对避开纯文本模型）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。
 - `reviewPool`：共用于 `dev-review` 常规独立视角审查（偏向 `strong`，择优 1 席与作者异构）与对抗实测（偏向 `frontier`，择优 2 席跨家族异构）；留空沿用 `agent-subagent` 策略与自省选席，推荐 `scope: "prefer"`。若设为 `strict` 且条目声明了 `tiers`，请同时覆盖 `strong` 与 `frontier` 或留空 `tiers`，避免对抗实测无可用条目；多席异构补位项请留空 `useWhen`。
 
-所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部）。
+所有候选池均遵循 `agent-subagent` 统一裁决优先级（任务禁外发最高，基座 `routingMode=native-only` 全局拦外部；`generic` 目标渲染时会剥离外部执行器条目，若剩余原生条目仍含模型/档位/强度/条件约束则回落 `prefer`，否则回落默认）。
 
 ## 边界
 
-- **只读与设计硬边界**：`dev-design` 严格停在写代码之前；`dev-investigate`、`dev-review`（含对抗破防）只读报告，不直接修改产品代码。
+- **只读与设计硬边界**：`dev-design` 严格停在写代码之前；`dev-investigate`、`dev-review`（含对抗破防）只读报告，不直接修改产品代码；自动收口中的独立 `dev-verify` 严守不改产品仓（脚本落本轮证据目录并提议沉淀）。
 - **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` 的 `.dev-workflows/<task>/` 过程目录默认不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时 worktree 并于合回后清理；显式暂停默认不在主分支自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
-- **验证与防呆边界**：`dev-verify` 不会在缺少入口时越权建设整套验证资产（需显式启动 `$dev-verify-author`）；`dev-correct` 只固化重复出现 ≥2 次的错误类；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。
+- **验证与防呆边界**：长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`dev-correct` 只固化重复出现 ≥2 次的错误类；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。

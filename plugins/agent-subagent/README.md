@@ -12,7 +12,7 @@ aw plugin install agent-subagent --scope user
 
 - **7 个 Native 平台**（Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI、Grok Build）：均交付 `spawn-subagent` 技能及共享托管命令包 `<来源>/agent-subagent`，调用入口由 AW 按当前平台自动绑定为 `aw command run <来源>/agent-subagent/<platform> --`。
   - **Antigravity 原生调度**：顶层交互会话默认优先使用 `swarm`（涵盖只读调研、独立咨询与代码修改，直接通过 `swarm models` 查看原生全量模型，核验后 `kill` 清理）；仅无头 CLI、嵌套子会话或请求字面点名宿主内置 `TypeName` 时回退 `invoke_subagent`。
-  - 全平台统一使用调用方指定角色或宿主默认角色（未指定角色时并入 `assets/task-instructions.md` 核心边界），不注册原生专属角色。
+  - 全平台统一默认保留 `assets/task-instructions.md` 通用中性底线（原生内联核心底线、外部运行层自动前置注入），调用方专属角色或 `--instructions-file` 在其后附加，不注册原生专属角色。
   - 未配置外部执行器且无自定义默认池或模型说明时，渲染器自动折叠为极简原生路径并省略外部执行与通讯文档。
 - **`generic` 通用平台**：交付纯通用版 `spawn-subagent` 与中性任务指令，不含 AW 托管命令与外部委派文档。
 
