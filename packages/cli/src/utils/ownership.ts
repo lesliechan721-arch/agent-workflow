@@ -77,7 +77,7 @@ function nativeProjection(value: unknown, owner?: OwnerIdentity): NativeProjecti
   const identity = record.physicalIdentity;
   if (!identity || typeof identity !== 'object' || Array.isArray(identity)) throw new Error('Native physical identity is invalid.');
   const physical = identity as Record<string, unknown>;
-  const routes: Record<string, string[]> = { codex: ['codex-marketplace'], claude: ['claude-marketplace'], cursor: ['cursor-workspace-hook'],
+  const routes: Record<string, string[]> = { codex: ['codex-marketplace'], claude: ['claude-marketplace'],
     antigravity: ['antigravity-cli', 'antigravity-directory'], opencode: ['opencode-directory'], pi: ['pi-package'],
     copilot: ['copilot-marketplace'], grok: ['grok-cli', 'grok-directory'], generic: ['generic-skills'] };
   if (Object.keys(physical).length !== 6 || Object.keys(physical).some((key) => !['sourceIdentity', 'pluginId', 'platform', 'route', 'namespaceRoot', 'resourceKey'].includes(key))
@@ -116,7 +116,6 @@ function nativeProjection(value: unknown, owner?: OwnerIdentity): NativeProjecti
 export type OwnedProbeResult = 'present' | 'absent' | 'partial' | 'foreign';
 
 export type OwnedSharedLocator =
-  | { kind: 'cursor-workspace-hook'; hooksPath: string; ownerKey: string; command: string }
   | { kind: 'host-permissions'; platform: import('../platforms/host-permission-policy.js').PermissionHost; settingsPath: string; ownerKey: string; hostConfigRoot: string; projectRoot?: string }
   | { kind: 'claude-permissions'; settingsPath: string; ownerKey: string }
   | { kind: 'codex-instruction'; configPath: string; ownerKey: string }

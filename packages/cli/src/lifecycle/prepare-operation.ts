@@ -162,9 +162,11 @@ export async function prepareJointRecovery(command: RecoveryCommand, selectors: 
   options: RecoveryOptions, runtime: RebuildCommandRuntime,
   preparation?: Awaited<ReturnType<typeof readJointPreparation>>): Promise<RecoveryPlan> {
   const originalRunner = runtime.nativeCliRunner ?? getDefaultNativeCliRunner();
-  runtime = { ...runtime, invocationCwd: runtime.invocationCwd ?? options.cwd, ...(isInstallBatch(command) ? { nativeCliRunner: limitInstallNativeRunner(originalRunner) } : {}),
+  runtime = { ...runtime, invocationCwd: runtime.invocationCwd ?? options.cwd,
+    ...(isInstallBatch(command) || command === 'uninstall' ? { nativeCliRunner: limitInstallNativeRunner(originalRunner) } : {}),
     preparedArtifactRenderResults: runtime.preparedArtifactRenderResults ?? new Map() };
-  const locked = runtime.prepareLockedExecution === true && runtime.awHomeMutationToken !== undefined && isInstallBatch(command);
+  const locked = runtime.prepareLockedExecution === true && runtime.awHomeMutationToken !== undefined
+    && (isInstallBatch(command) || command === 'uninstall');
   const reads = preparation ?? await readJointPreparation(options, locked, runtime.catalogReadScope, runtime.awHomeMutationToken);
   const { snapshot, catalogReadScope } = reads;
   options = reads.options;
@@ -373,7 +375,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
   const commandOnly = requested.length > 0 && requested.every((id) =>
     graph.providers.has(providerKey(null, 'user', id)) || observedStatus.commandPlugins?.some((item) => item.pluginId === id));
   errors.push(...demand.errors.filter((error) => (command === 'uninstall' || !rootErrors.has(error))
-    && (!commandOnly || error.code !== 'targetsNotConfigured')
+    && (error.code !== 'targetsNotConfigured' || !commandOnly && !options.retireUnselectedTargets)
     && (!options.commandOutputsOnly || error.code !== 'pluginUnavailable')));
   if (command !== 'uninstall') errors.push(...graph.roots.filter((root) => root.target === null && requested.includes(root.rootPluginId))
     .flatMap((root) => root.blockers));
@@ -539,8 +541,7 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plannedImpact: { declaration: Boolean(declaration), preferences: false, config: false, outputs: false },
     changes: declaration ? [`保存 ${scope} 插件需求。`] : [], warnings: [], nativeGroups: [],
     portableGroups: [], portableProtectionGroups: [],
-    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired'].includes(error.code)
-      || error.code === 'targetsNotConfigured' && !options.retireUnselectedTargets)
+    portableResidues: [], sourceRefreshes: [], sourceRefreshFailures: [], runtime, blockExecution: errors.some((error) => ['commandPluginUserScopeOnly', 'noTargetsEnabled', 'dependencyContractInvalid', 'syncPluginNotDesired', 'pluginIntentRootMissing', 'pluginIntentStateInvalid', 'catalogSnapshotInvalid', 'installTargetSelectionUnsupported', 'invalidExactTargets', 'dependencyStillRequired', 'targetsNotConfigured'].includes(error.code))
       || !snapshot.preferences || snapshot.user.roots === null || snapshot.project?.roots === null, joint };
   const dispose = context.dispose;
   context.dispose = async () => {
@@ -1232,10 +1233,11 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
           || sibling.nativeGroups.some((peer) => peer.preview.operationPlan?.deploymentPlans?.some((other) =>
             deployments?.some((current) => current.binding.physicalKey === other.binding.physicalKey
               && (current.evidence.retainPackage || other.evidence.retainPackage)))));
-        const sealedEnsure = hasDeployments && deployments!.every((deployment) => deployment.operation === 'ensure')
+        const sealedSingle = hasDeployments && deployments!.every((deployment) =>
+            deployment.operation === 'ensure' || group.command === 'cleanup' && (deployment.operation === 'remove' || deployment.operation === 'cleanup'))
           && !child.blockExecution && child.receipt.targetResults.every((target) => target.blockers.length === 0);
         const sharedMarketplace = (platform === 'both' || platformPlacementPolicy(platform).usesSharedMarketplace)
-          && (peers.length > 1 || !sealedEnsure)
+          && (peers.length > 1 || !sealedSingle)
           && (group.command !== 'cleanup' || hasDeployments);
         const sharedPermissions = isPermissionHost(platform) && peers.length > 1
           && (group.command !== 'cleanup' || hasDeployments);

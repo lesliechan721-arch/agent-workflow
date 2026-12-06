@@ -13,7 +13,7 @@ function fixture(platform: NodeJS.Platform, scope: 'user' | 'project') {
   const context: ScopeContext = { scope, callerCwd: cwd, executionCwd: cwd, configProfile: scope,
     awHome: paths.join(home, '.aw'), generationRoot: paths.join(home, '.aw', 'portable'), env,
     targetHomes: { home, codex: paths.join(home, '.codex'), claude: paths.join(home, '.claude'),
-      cursor: paths.join(home, '.cursor'), xdgState: paths.join(home, '.local', 'state') },
+      xdgState: paths.join(home, '.local', 'state') },
     dispose: async () => undefined };
   return { context, home, cwd, paths, options: { platform, systemHome: home, canonicalizePath: paths.normalize } };
 }
@@ -26,7 +26,7 @@ describe('Portable fixed target directories', () => {
       const layout = portableRecoveryLayout(context, options);
       const root = scope === 'user' ? home : cwd;
       expect(layout.targetPath('generic', 'test-skill')).toBe(paths.join(root, '.agents', 'skills', 'test-skill'));
-      for (const invalid of ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi',
+      for (const invalid of ['codex', 'claude', 'antigravity', 'opencode', 'pi',
         'copilot', 'grok', 'claude-code', 'agent-skills']) {
         expect(() => layout.targetPath(invalid as never, 'test-skill')).toThrow('portableInvalidAgentSelection');
       }

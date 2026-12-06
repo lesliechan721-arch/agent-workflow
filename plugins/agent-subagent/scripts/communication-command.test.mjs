@@ -47,7 +47,7 @@ process.exitCode=partial?4:0;`);
 // Test Value Gate: public command show evidence and exact AW argv protect the
 // communication route before the adapter receives any backend input.
 test('communication selects the same installed producer for every native platform', async (t) => {
-  for (const platform of ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok']) {
+  for (const platform of ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok']) {
     const f = await fixture(t, platform);
     const prepared = await f.prepare();
     assert.equal(prepared.communicationLaunch.selector, selector + '/' + platform);

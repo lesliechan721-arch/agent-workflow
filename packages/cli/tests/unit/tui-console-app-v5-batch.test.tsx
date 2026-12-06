@@ -114,8 +114,8 @@ function portableBatchFixture(mixed: boolean, scopes: Array<'user' | 'project'>)
   for (const scope of ['user', 'project'] as const) {
     observations[scope] = pluginIds.flatMap((pluginId): RecoveryTarget[] => {
       if (portablePluginIds.includes(pluginId)) return scopes.includes(scope) ? [{
-        pluginId, agent: 'cursor', scope,
-        delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'cursor' },
+        pluginId, agent: 'generic', scope,
+        delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' },
         execution: 'no-op', observation: 'verified', content: 'satisfied',
         blockers: [], requiredBy: [], relation: 'root',
       }] : [];
@@ -123,7 +123,7 @@ function portableBatchFixture(mixed: boolean, scopes: Array<'user' | 'project'>)
     });
     loaded.scopedRecovery[scope] = {
       scope, intent: { state: observations[scope].length ? 'valid' : 'absent' },
-      selection: { agents: mixed ? ['codex', 'cursor'] : ['cursor'], preferences: 'valid' },
+      selection: { agents: mixed ? ['codex', 'generic'] : ['generic'], preferences: 'valid' },
       inventory: pluginIds.flatMap((pluginId) => {
         const targetResults = observations[scope].filter((result) => result.pluginId === pluginId);
         return targetResults.length ? [{ pluginId, source: 'official', sourceState: 'ready' as const,
@@ -132,10 +132,10 @@ function portableBatchFixture(mixed: boolean, scopes: Array<'user' | 'project'>)
       errors: [], allSatisfied: true, coverage: { native: true, portable: true },
     };
   }
-  const settings = agentSettings(mixed ? ['codex', 'cursor'] : ['cursor']);
+  const settings = agentSettings(mixed ? ['codex', 'generic'] : ['generic']);
   settings.plugins = pluginIds.map((pluginId) => ({ pluginId,
     scopes: portablePluginIds.includes(pluginId) ? scopes : ['user'],
-    supportedTargets: portablePluginIds.includes(pluginId) ? ['cursor'] : ['codex'],
+    supportedTargets: portablePluginIds.includes(pluginId) ? ['generic'] : ['codex'],
   }));
   return { loaded, settings, pluginIds, observations };
 }
@@ -169,8 +169,8 @@ describe('ConsoleAppV4', () => {
       } else if (observation === 'unobserved') {
         delete fixture.loaded.scopedRecovery!.project;
       } else if (observation !== 'empty') {
-        const observed: RecoveryTarget = { pluginId, agent: 'cursor', scope: 'project',
-          delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'cursor' },
+        const observed: RecoveryTarget = { pluginId, agent: 'generic', scope: 'project',
+          delivery: { kind: 'agent-skills', provider: 'aw', agentId: 'generic' },
           execution: 'not-run', observation: observation === 'installed' ? 'verified'
             : observation === 'absent' ? 'missing' : 'unknown',
           content: observation === 'installed' ? 'satisfied' : observation === 'absent' ? 'absent' : 'unknown',

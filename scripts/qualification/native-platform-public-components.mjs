@@ -15,7 +15,7 @@ import { prepareEnvironment, readManagedTrace, repoRoot, sha256, execute, assert
 import { prepareTemplateEnvironment, qualificationGroup } from './native-platform-qualification-group.mjs';
 import { verifyBatchFixtureRemoval, verifyFixtureRemoval } from './native-platform-public-removal.mjs';
 
-export const componentPlatforms = ['codex', 'claude', 'cursor', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
+export const componentPlatforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
 const kinds = ['skill', 'agent', 'mcp', 'hook', 'instruction'];
 const source = 'matrix';
 const names = Object.fromEntries(kinds.map(kind => [kind, 'sample-' + kind]));
@@ -847,7 +847,7 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
       const bin = path.join(root, 'bin');
       await fs.mkdir(bin);
       await fs.symlink(process.execPath, path.join(bin, 'node'));
-      const name = ({ antigravity: 'agy', cursor: 'cursor-agent' })[platform] ?? platform;
+      const name = platform === 'antigravity' ? 'agy' : platform;
       if (platform !== 'generic') {
         let entry;
         for (const directory of env.PATH.split(path.delimiter)) {
@@ -877,7 +877,7 @@ async function runSuite({ platform, scope, clientPath, traceEntry, grokBinary, s
       // Large remaining native batches must keep the real command deadline.
       // On Hosted runs record its final fixed stages before the private home
       // is cleaned, so a timeout can be distinguished from slow progress.
-      const observedBatch = ['cursor', 'copilot', 'claude'].includes(platform) && suite === 'candidate'
+      const observedBatch = ['copilot', 'claude'].includes(platform) && suite === 'candidate'
         && command.command === 'plugin.install' && (command.pluginIds?.length ?? 0) > 3;
       const batchStarted = observedBatch ? performance.now() : undefined;
       const stageLog = observedBatch && process.env.GITHUB_ACTIONS === 'true'

@@ -143,8 +143,8 @@ async function confirmScopedUpdate(instance: ReturnType<typeof render>): Promise
 describe('TUI plugin write task uses scoped recovery', () => {
   it.each([
     { name: 'empty preferences', savedAgents: [] as const, corrupt: false },
-    { name: 'different saved Agent', savedAgents: ['cursor'] as const, corrupt: false },
-    { name: 'invalid preferences', savedAgents: ['cursor'] as const, corrupt: true },
+    { name: 'different saved Agent', savedAgents: ['opencode'] as const, corrupt: false },
+    { name: 'invalid preferences', savedAgents: ['opencode'] as const, corrupt: true },
     { name: 'enabled saved Agent', savedAgents: ['codex'] as const, corrupt: false },
   ])('keeps an exact restore request bounded by $name without creating a disabled target',
     async ({ savedAgents, corrupt }) => {
@@ -223,7 +223,7 @@ describe('TUI plugin write task uses scoped recovery', () => {
     const isolation = getCurrentSourceTestIsolation();
     const location = { scope: 'user' as const, cwd: isolation.layout.fixtureCwd,
       env: isolation.env };
-    await writeIntentFixture(location, { roots: [], agents: ['cursor'] });
+    await writeIntentFixture(location, { roots: [], agents: ['opencode'] });
     const previousPreferences = await observePreferences(location);
     const prepared: Array<Awaited<ReturnType<typeof prepareRecovery>>> = [];
     const prepareScopedTask = vi.fn(async (request: ScopedRequest): Promise<ScopedTuiPlan> => {

@@ -12,7 +12,7 @@
 - **项目级意图（Project Intent）**：保存在当前项目根目录的声明文件中（`<projectRoot>/.agent-workflows/plugin-intents.json`），记录当前仓库共享的插件需求。
 - **本机部署偏好（DeploymentPreferences schema 2）**：记录用户在本机上选择的目标客户端平台（`codex`、`claude` 等），由 `aw target set` 维护。
 - **可配置平台**：宿主插件按规范平台顺序取插件支持与本机 `targets` 的交集，再减去该插件的 `exclusions`；独立命令插件（`kind: "command"`）支持平台集为空，配置层仅暴露 `common`（CLI `--platform` 读写或应用直接报错拒绝）。偏好缺失或目标为空时，宿主平台列表为空，但 `kind: "command"` 的 `common` 配置与 User 命令包生命周期不受影响。偏好损坏或不可读时返回对应的强配置诊断，先修复偏好再继续写入。
-- **选择与可用性分离**：九个 target 的选择仅由用户保存；发现结果不自动删除已选项。可用性为 available/missing/unsupported/unknown/notApplicable，generic 为 notApplicable。CLI 新增不可用目标需要显式 force；TUI 的本机草稿与保存时确认规则见 [TUI](tui.md)。
+- **选择与可用性分离**：八个 target 的选择仅由用户保存；发现结果不自动删除已选项。可用性为 available/missing/unsupported/unknown/notApplicable，generic 为 notApplicable。CLI 新增不可用目标需要显式 force；TUI 的本机草稿与保存时确认规则见 [TUI](tui.md)。
 - **意图与清理边界**：
   取消项目需求（Intent）仅代表逻辑诉求的移除，**绝对不授予删除共享产物或未证实归属输出的权限**。具体清理门禁参见[插件生命周期](lifecycle.md#ownership-与删除权限)。
 
@@ -49,9 +49,9 @@ flowchart LR
 
 ### 2.2 平台、产品面与组件事实
 
-观察器复用固定 adapter 的 discover/resolve/inspect；generic 复用受管 Skills writer 的现场证据。既有浅检查 helper 可以提供归属和配置事实，但不代替九个平台的部署观测。
+观察器复用固定 adapter 的 discover/resolve/inspect；generic 复用受管 Skills writer 的现场证据。既有浅检查 helper 可以提供归属和配置事实，但不代替八个平台的部署观测。
 
-每个部署的 `platformObservation` 保留 adapter 的公开部署证据，包括 `bindingId`、`products` 与 `after`。包、登记、归属、组件和各产品面的有效启用及加载分别记录。目录路由的登记为 `not-applicable`。Copilot 的包可缺席而宿主登记仍存在；可证实未登记的 `source: live` 候选与真实登记残留分别报告。需要核对消费副本的路由另报告 `nativePackage`，Cursor 报告当前范围的 `workspaceOpen`。启用事实来自对应范围的原生清单或 API。加载需要独立运行证据。已观察到的包、登记和启用事实在待同步、部分失败及安全拒绝时仍可见。
+每个部署的 `platformObservation` 保留 adapter 的公开部署证据，包括 `bindingId`、`products` 与 `after`。包、登记、归属、组件和各产品面的有效启用及加载分别记录。目录路由的登记为 `not-applicable`。Copilot 的包可缺席而宿主登记仍存在；可证实未登记的 `source: live` 候选与真实登记残留分别报告。需要核对消费副本的路由另报告 `nativePackage`。启用事实来自对应范围的原生清单或 API。加载需要独立运行证据。已观察到的包、登记和启用事实在待同步、部分失败及安全拒绝时仍可见。
 
 可选 `configuration` 包含所读范围、显式 activation、可选 marketplace 和 reasonCodes。配置声明补充原生结果。归属、实际字节和共享引用分别控制更新与删除。原生已登记与 AW 无法安全维护可以同时成立。
 
@@ -157,7 +157,7 @@ Core compile/select profile 借用对象修改前复制，不跨命令缓存；�
   - `common: Record<string, PluginConfigValue>`
   - `platforms: Partial<Record<PlatformTarget, Record<string, PluginConfigValue>>>`
 - **强制 Source Binding**：`binding` 必须且仅包含 `kind: 'source'` 与 `sourceIdentity`，且 `sourceIdentity` 必须严格匹配 `^sha256:[0-9a-f]{64}$` 哈希格式。
-- **受支持平台目标白名单**：`platforms` 的键必须严格属于受支持的平台目标（`PLATFORM_TARGETS`：`codex`、`claude`、`antigravity`、`cursor`、`opencode`、`pi`、`copilot`、`grok`、`generic`），未知平台键直接拒绝。
+- **受支持平台目标白名单**：`platforms` 的键必须严格属于受支持的平台目标（`PLATFORM_TARGETS`：`codex`、`claude`、`antigravity`、`opencode`、`pi`、`copilot`、`grok`、`generic`），未知平台键直接拒绝。
 - **配置内容纯粹性**：`common` 与 `platforms[P]` 仅保存用户值，**绝不包含 UI 装饰、摘要或状态字段**。
 - **覆盖解析顺序**：
   ```text

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok'];
+const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'];
 const sha256 = /^sha256:[a-f0-9]{64}$/u;
 const packageIdPattern = /^pkg_[0-9a-f]{64}$/u;
 const revisionPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;

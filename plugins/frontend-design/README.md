@@ -11,7 +11,7 @@ aw target set codex claude
 aw plugin install frontend-design --scope user
 ```
 
-安装目标包括 Codex、Claude Code、Antigravity、Cursor、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。AW 按目标核对组件能力，并提示客户端无法保证的调用控制。
+安装目标包括 Codex、Claude Code、Antigravity、OpenCode、Pi、GitHub Copilot CLI 和 Grok Build；`generic` 只输出通用 Skills。AW 按目标核对组件能力，并提示客户端无法保证的调用控制。
 
 支持 user 和 project 安装范围，无插件配置项。唯一技能是 `frontend-design`，既可按任务自动采用，也可显式选择。
 

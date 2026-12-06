@@ -30,7 +30,7 @@ function demand(ids: string[], targets: AgentId[]): DemandSnapshot {
       targets, exclusions: [] }, digest: 'sha256:test', rawDigest: 'sha256:test', rawBytes: Buffer.from('{}') },
     roots: ids.map((pluginId) => ({ pluginId, sourceId: 'local', sourceState: 'ready' as const,
       blockers: [], plugin: { manifest: { name: pluginId.split('/')[1],
-        platforms: ['claude', 'cursor', 'generic'], skills: './skills' } } as never })),
+        platforms: ['claude', 'opencode', 'generic'], skills: './skills' } } as never })),
     plugins: [], errors: [],
   };
 }
@@ -58,14 +58,14 @@ describe('recovery status satisfaction', () => {
   // Test Value Gate: native absence and unreadable config cannot mask platform-specific actionable blockers.
   it('reports required field names on every active Native target even before the client is installed', async () => {
     const { env, layout } = getCurrentSourceTestIsolation();
-    const platforms: AgentId[] = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok'];
+    const platforms: AgentId[] = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'];
     const snapshot = demand(['local/demo'], platforms);
     const plugin = snapshot.roots![0]!.plugin!;
     Object.assign(plugin, { rootDir: path.join(layout.fixtureCwd, 'demo'), sourceId: 'local', pluginId: 'local/demo',
       sourceIdentity: `sha256:${'a'.repeat(64)}` });
     Object.assign(plugin.manifest, { version: '1.0.0', platforms, config: { schemaVersion: 5, fields: { profile: { type: 'string', required: true } } } });
     snapshot.plugins = [plugin];
-    const adapter = registry.getAgentPluginAdapter('cursor');
+    const adapter = registry.getAgentPluginAdapter('opencode');
     vi.spyOn(registry, 'getAgentPluginAdapter').mockImplementation((platform) => ({ ...adapter,
       discover: async () => ({ platform, availability: 'missing', installations: [], diagnostics: [] }),
       resolve: async () => ({ bindings: [], renderUnits: [], exclusions: [], diagnostics: [] }),
@@ -88,7 +88,7 @@ describe('recovery status satisfaction', () => {
 
   it('does not report an undeclared plugin complete when its source is missing', async () => {
     const { env, layout } = getCurrentSourceTestIsolation();
-    const options = { cwd: layout.fixtureCwd, env, context: 'user' as const, targets: ['cursor'] };
+    const options = { cwd: layout.fixtureCwd, env, context: 'user' as const, targets: ['opencode'] };
     const domain = await readRecoveryStatus({ ...options, plugins: ['ghost/missing'] });
     expect(domain.inventory).toEqual([]);
     expect(domain.coverage.requestComplete).toBe(false);
@@ -215,15 +215,15 @@ describe('recovery status satisfaction', () => {
     vi.spyOn(inventory, 'inventoryCatalogSourceReferences').mockResolvedValue({ references: [], errors: [{
       code: 'stateInventoryFailed', kind: 'configRead', location: 'safe-location', message: 'Incomplete',
       recoveryPath: path.join(layout.fixtureCwd, 'broken.json'),
-      relevance: { global: false, sourceId: 'a', pluginName: 'demo', platform: 'cursor', scope: 'user' },
+      relevance: { global: false, sourceId: 'a', pluginName: 'demo', platform: 'opencode', scope: 'user' },
     }] });
-    const adapter = registry.getAgentPluginAdapter('cursor');
+    const adapter = registry.getAgentPluginAdapter('opencode');
     vi.spyOn(registry, 'getAgentPluginAdapter').mockReturnValue({ ...adapter,
-      discover: async () => ({ platform: 'cursor', availability: 'missing', installations: [], diagnostics: [] }),
+      discover: async () => ({ platform: 'opencode', availability: 'missing', installations: [], diagnostics: [] }),
       resolve: async () => ({ bindings: [], exclusions: [], diagnostics: [] }),
     });
     const value = await readScopedRecoveryStatus({ cwd: layout.fixtureCwd, env, scope: 'user',
-      demandOverride: demand(['a/demo', 'b/demo'], ['cursor']) });
+      demandOverride: demand(['a/demo', 'b/demo'], ['opencode']) });
     const targets = value.inventory!.flatMap((entry) => entry.targetResults);
     expect(targets.find((target) => target.pluginId === 'a/demo')!.blockers)
       .toContainEqual(expect.objectContaining({ code: 'stateInventoryFailed' }));
@@ -477,28 +477,29 @@ describe('recovery status satisfaction', () => {
 
   // Test Value Gate: a live package cannot prove the current complete dynamic set without matching preparation evidence.
   it.each(['satisfied', 'absent'] as const)('keeps dynamic expectations unknown beside a %s package', async (content) => {
-    const snapshot = demand(['local/one'], ['cursor']);
+    const snapshot = demand(['local/one'], ['opencode']);
     snapshot.roots![0]!.plugin!.manifest.artifacts = { configKeys: [] };
     const status = await statusFromObservations({ scope: 'user', cwd: '/tmp/aw-status', context,
-      demand: snapshot, nativeObservations: [{ pluginId: 'local/one', platform: 'cursor', content, blockers: [] }] });
+      demand: snapshot, nativeObservations: [{ pluginId: 'local/one', platform: 'opencode', content, blockers: [] }] });
     expect(status.allSatisfied).toBeNull();
     expect(status.inventory![0]!.targetResults[0]).toMatchObject({
-      delivery: { kind: 'native', platform: 'cursor' }, content: 'unknown', observation: 'unknown',
+      delivery: { kind: 'native', platform: 'opencode' }, content: 'unknown', observation: 'unknown',
       reasons: [expect.objectContaining({ code: 'dynamicExpectationUnconfirmed' })],
     });
   });
 
   // Test Value Gate: normal status must observe a concrete Agent through its native adapter without executing plugin code.
-  it('observes a dynamic Cursor requirement without running its renderer or creating generic output', async () => {
+  it('observes a dynamic OpenCode requirement without running its renderer or creating generic output', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const rootDir = path.join(isolation.layout.fixtureCwd, 'dynamic-plugin');
     const bin = path.join(isolation.layout.fixtureCwd, 'bin');
     const marker = path.join(rootDir, 'renderer-ran');
     await fs.ensureDir(rootDir);
     await fs.ensureDir(bin);
-    await fs.writeFile(path.join(bin, 'cursor-agent'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const executable = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
+    await fs.writeFile(path.join(bin, executable), 'fixture entry', { mode: 0o755 });
     await fs.writeFile(path.join(rootDir, 'render.mjs'), 'import fs from "node:fs"; fs.writeFileSync("renderer-ran", "ran"); throw new Error("status must not render");\n');
-    const snapshot = demand(['local/one'], ['cursor']);
+    const snapshot = demand(['local/one'], ['opencode']);
     const plugin = snapshot.roots![0]!.plugin!;
     Object.assign(plugin, { rootDir, sourceId: 'local', pluginId: 'local/one', sourceIdentity: `sha256:${'a'.repeat(64)}` });
     Object.assign(plugin.manifest, { schemaVersion: 4, version: '1.0.0',
@@ -509,15 +510,15 @@ describe('recovery status satisfaction', () => {
     const status = await readScopedRecoveryStatus({ scope: 'user', cwd: isolation.layout.fixtureCwd,
       env: { ...isolation.env, PATH: bin }, demandOverride: snapshot, nativeCliRunner: async ({ command, args }) => {
         invocations.push([path.basename(command), ...args]);
-        return { exitCode: 0, stdout: 'Cursor Agent 2026.11.05-86047df', stderr: '' };
+        return { exitCode: 0, stdout: 'OpenCode 2.2.6', stderr: '' };
       } });
-    expect(invocations).toContainEqual(['cursor-agent', '--version']);
+    expect(invocations).toContainEqual([executable, '--version']);
     expect(status.inventory![0]!.targetResults[0]).toMatchObject({
-      delivery: { kind: 'native', platform: 'cursor' }, content: 'unknown',
+      delivery: { kind: 'native', platform: 'opencode' }, content: 'unknown',
       reasons: expect.arrayContaining([expect.objectContaining({ code: 'dynamicExpectationUnconfirmed' })]),
       deploymentObservations: [expect.objectContaining({
-        products: [expect.objectContaining({ product: 'cli', version: '2026.11.05-86047df' })],
-        after: expect.objectContaining({ package: 'absent', nativeIdentity: expect.objectContaining({ route: 'cursor-workspace-hook' }) }),
+        products: [expect.objectContaining({ product: 'cli', version: '2.2.6' })],
+        after: expect.objectContaining({ package: 'absent', nativeIdentity: expect.objectContaining({ route: 'opencode-directory' }) }),
       })],
     });
     expect(await fs.pathExists(marker)).toBe(false);
@@ -558,11 +559,11 @@ describe('recovery status satisfaction', () => {
 describe('current observer callbacks', () => {
   it('returns the same scoped current snapshot without starting a legacy Native read', async () => {
     const isolation = getCurrentSourceTestIsolation();
-    const snapshot = demand(['local/one'], ['cursor']);
+    const snapshot = demand(['local/one'], ['opencode']);
     const callback = vi.fn();
     const runner = vi.fn(async () => { throw new Error('No external read is expected for supplied observations.'); });
     const status = await readScopedRecoveryStatus({ scope: 'user', cwd: isolation.layout.fixtureCwd, env: isolation.env,
-      demandOverride: snapshot, nativeObservations: [{ pluginId: 'local/one', platform: 'cursor', content: 'satisfied', blockers: [] }],
+      demandOverride: snapshot, nativeObservations: [{ pluginId: 'local/one', platform: 'opencode', content: 'satisfied', blockers: [] }],
       nativeCliRunner: runner, onNativeStatus: callback });
     expect(status.kind).toBe('aw-recovery-status');
     expect(callback).toHaveBeenCalledOnce();

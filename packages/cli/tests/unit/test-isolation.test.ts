@@ -43,7 +43,7 @@ afterEach(async () => {
 
 describe('test isolation helpers', () => {
   it.each([
-    { command: 'cursor-agent', args: ['--version'] },
+    { command: 'opencode', args: ['--version'] },
     { command: 'copilot', args: ['--version'] },
     { command: 'opencode', args: ['--help'] },
     { command: 'pi', args: ['--version'] },

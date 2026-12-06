@@ -1090,7 +1090,7 @@ describe('native-cli', () => {
       });
       const onSettled = vi.fn();
       const running = runner({
-        command: 'explicitAlways' in scenario ? 'codex' : 'cursor-agent', args: ['--help'], signal: controller.signal,
+        command: 'explicitAlways' in scenario ? 'codex' : 'opencode', args: ['--help'], signal: controller.signal,
         ...('explicitAlways' in scenario ? { agentKind: 'codex' as const, cleanupAudit: 'always' as const } : {}),
       }).then(onSettled, onSettled);
 
@@ -1172,7 +1172,7 @@ describe('native-cli', () => {
       const cancelled = scenario.exitCode === null;
       const trusted = 'trusted' in scenario || 'fixedTool' in scenario;
       const running = runner({
-        command: 'fixedTool' in scenario ? '/usr/bin/plutil' : trusted ? 'claude' : 'cursor-agent',
+        command: 'fixedTool' in scenario ? '/usr/bin/plutil' : trusted ? 'claude' : 'opencode',
         args: ['--help'], signal: controller.signal,
         ...('fixedTool' in scenario ? { cleanupAudit: 'on-failure' as const } : {}),
       })

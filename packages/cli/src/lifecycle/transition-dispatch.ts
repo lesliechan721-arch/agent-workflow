@@ -6,7 +6,12 @@ import type { ActionGraph } from './action-planner.js';
 import { providerKey } from './bound-graph.js';
 import { platformPlacementPolicy } from './platform-policy.js';
 import { indexJointDependencies, isInstalledSkillProvider, isSupplementOnlyProvider } from '../recovery/joint-demand.js';
-import { blockScopedRecoveryBeforeExecution, executeScopedRecovery } from './scoped-delivery.js';
+import {
+  blockScopedRecoveryBeforeExecution,
+  canExecuteCheckedScopedCleanup,
+  executeCheckedScopedCleanup,
+  executeScopedRecovery,
+} from './scoped-delivery.js';
 import { diagnostic, targetKey } from './operation-evidence.js';
 import { projectSkillCopy, projectVisibilitySatisfied, type RecoveryStatus } from './world-observer.js';
 
@@ -18,6 +23,7 @@ export function dispatchTransition(input: {
   runtime: RebuildCommandRuntime;
   yes?: boolean;
   portableProgress?: CheckedPortableProgress;
+  jointChecked?: boolean;
 }): Promise<RecoveryReceipt> {
   const { plan, graph, targets, runtime } = input;
   const keys = new Set(targets.map(targetKey));
@@ -45,6 +51,9 @@ export function dispatchTransition(input: {
     context: { ...plan.context, dispose: async () => {} },
     portableGroups: plan.portableGroups.filter((group) => selected(group.options.selector)),
     portableResidues: plan.portableResidues.filter((residue) => selected(residue.pluginId)) };
+  if (input.jointChecked && input.portableProgress && canExecuteCheckedScopedCleanup(projection, runtime)) {
+    return executeCheckedScopedCleanup(projection, { yes: input.yes, runtime, portableProgress: input.portableProgress });
+  }
   return executeScopedRecovery(projection, { yes: input.yes, runtime, portableProgress: input.portableProgress });
 }
 

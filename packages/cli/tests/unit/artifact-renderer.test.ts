@@ -295,7 +295,7 @@ describe('complete platform component preparation', () => {
   });
 
   // Test Value Gate: real preparation freezes local scripts; native projection must not depend on the host cwd.
-  it.each(['cursor', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'] as const)(
+  it.each(['antigravity', 'opencode', 'pi', 'copilot', 'grok'] as const)(
     'freezes and locates %s Hook/MCP scripts and imports from another cwd', async (platform) => {
       const item = await plugin();
       const trace = path.join(item.rootDir, 'hook-trace.txt');
@@ -306,14 +306,11 @@ describe('complete platform component preparation', () => {
       await fs.outputFile(path.join(item.rootDir, 'scripts/server.mjs'), 'import {value} from "./helper.mjs"; console.log(value);\n');
       await fs.outputFile(path.join(item.rootDir, 'scripts/guard.mjs'), `import fs from 'node:fs'; import {value} from './helper.mjs'; fs.appendFileSync(${JSON.stringify(trace)},value+'\\n');\n`);
       const facts = getAuthoringPlatformCapabilities(platform, 'user');
-      const mapped = platform !== 'cursor';
       const argument = platform === 'pi' ? 'scripts/server.mjs' : './scripts/server.mjs';
       const prepared = await prepare(item, { platform, kinds: ['hook', 'mcp'], capabilities: facts,
         runner: renderer(() => ({ ...empty, components: [{ id: 'server', name: 'server', kind: 'mcp',
           content: { type: 'stdio', command: process.execPath, args: [argument] } }] })) });
-      expect(prepared.resources.bundleFiles.map((file) => file.path)).toEqual(mapped
-        ? ['scripts/guard.mjs', 'scripts/helper.mjs', 'scripts/server.mjs'] : ['scripts/helper.mjs', 'scripts/server.mjs']);
-      if (!mapped) expect(prepared.expected.unmet).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'hook' })]));
+      expect(prepared.resources.bundleFiles.map((file) => file.path)).toEqual(['scripts/guard.mjs', 'scripts/helper.mjs', 'scripts/server.mjs']);
       await fs.remove(path.join(item.rootDir, 'scripts'));
       const env = { HOME: path.join(item.rootDir, 'home with spaces'), AW_HOME: path.join(item.rootDir, 'aw'),
         CODEX_HOME: path.join(item.rootDir, 'codex'), CLAUDE_CONFIG_DIR: path.join(item.rootDir, 'claude') };
@@ -351,7 +348,7 @@ describe('complete platform component preparation', () => {
         args = Array.isArray(server!.command) ? server!.command.slice(1) : server!.args!;
       } else {
         const configPath = platform === 'antigravity' ? 'mcp_config.json'
-          : platform === 'cursor' || platform === 'copilot' ? 'mcp.json' : '.mcp.json';
+          : platform === 'copilot' ? 'mcp.json' : '.mcp.json';
         const server = (await fs.readJson(path.join(packageRoot, configPath))).mcpServers.server;
         command = server.command; args = server.args;
         if (platform === 'antigravity') {

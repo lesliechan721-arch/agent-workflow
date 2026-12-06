@@ -45,8 +45,6 @@ const messages: Record<string, string> = {
   componentOutputMissing: 'A required deployed component is missing.',
   componentOutputUnconfirmed: 'The deployed component output could not be verified.',
   dynamicExpectationUnconfirmed: 'The required dynamic output could not be verified.',
-  cursorWorkspaceOpenMissing: 'The selected scope is missing the managed Cursor workspaceOpen entry.',
-  cursorWorkspaceOpenUnconfirmed: 'The managed Cursor workspaceOpen entry could not be verified.',
   outputsRetainedRequirements: 'Requirements were retained. A later sync can deploy these outputs again.',
   stateInventoryFailed: 'The local output inventory is incomplete. Inspect the detected location before recovery.',
 };

@@ -126,7 +126,7 @@ describe('public Hook handler registry', () => {
     expect(() => assertPlatformComponentPlan(plan([common, { ...native, content: { ...native.content, matcher: 'Bash' } }]), options)).not.toThrow();
   });
 
-  it.each(['cursor', 'copilot', 'grok'] as const)('accepts a mapped %s notify-only event without a registered response protocol', (platform) => {
+  it.each(['copilot', 'grok'] as const)('accepts a mapped %s notify-only event without a registered response protocol', (platform) => {
     expect(getHookHandlerContract(platform, 'common', 'session_start')).toMatchObject({ qualification: 'required', protocol: null });
     const capabilities: PlatformCapabilitiesV3 = { schemaVersion: 3, platform, scope: 'user', basis: 'profile', agentNamingMode: 'aw-prefix',
       kinds: Object.fromEntries(COMPONENT_KINDS.map((kind) => [kind, { status: 'supported', reasonCodes: [], delivery: ['native-package'] }])) as PlatformCapabilitiesV3['kinds'],
@@ -137,10 +137,14 @@ describe('public Hook handler registry', () => {
     expect(partitionStaticPluginComponents([notify], capabilities).components).toEqual([notify]);
     capabilities.features['hook.common.session_start']!.values = ['notify', 'context'];
     expect(() => assertPlatformCapabilities(capabilities)).toThrow(/no registered wire protocol/u);
-    if (platform === 'cursor') {
-      capabilities.features = { 'hook.common.before_tool': { status: 'supported', reasonCodes: [], values: ['notify'] } };
-      expect(() => assertPlatformCapabilities(capabilities)).toThrow(/no native event mapping/u);
-    }
+  });
+
+  it('rejects capabilities that advertise an unmapped OpenCode session start event', () => {
+    const capabilities: PlatformCapabilitiesV3 = { schemaVersion: 3, platform: 'opencode', scope: 'user', basis: 'profile', agentNamingMode: 'unsupported',
+      kinds: Object.fromEntries(COMPONENT_KINDS.map((kind) => [kind, { status: 'supported', reasonCodes: [], delivery: ['native-package'] }])) as PlatformCapabilitiesV3['kinds'],
+      features: { 'hook.common.session_start': { status: 'supported', reasonCodes: [], values: ['notify'] } },
+    };
+    expect(() => assertPlatformCapabilities(capabilities)).toThrow(/no native event mapping/u);
   });
 
   it('allows supported matcher values for mapped notify-only handlers and rejects unregistered block feedback', () => {

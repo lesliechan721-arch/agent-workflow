@@ -39,9 +39,9 @@
 
 ### 1.1 本机 target 选择
 
-`aw target list` 列出 codex、claude、antigravity、cursor、opencode、pi、copilot、grok、generic。每项保留显示名、已选状态、发现的产品面、安装入口、版本、可用性、原因码和恢复指引。可用性为 `available | missing | unsupported | unknown | notApplicable`；generic 为“通用输出，无需客户端”，可直接手动选择。
+`aw target list` 列出 codex、claude、antigravity、opencode、pi、copilot、grok、generic。每项保留显示名、已选状态、发现的产品面、安装入口、版本、可用性、原因码和恢复指引。可用性为 `available | missing | unsupported | unknown | notApplicable`；generic 为“通用输出，无需客户端”，可直接手动选择。
 
-`aw target set ...` 在保存前检查新增选择。新增 missing、unsupported 或 unknown 且没有 `--force` 时，整体不保存，返回 blocked/3，并列出需强制选择的项及重试命令。非法 ID 始终为参数错误/2。保留已有选择、取消选择及 `--none` 不因可用性受阻；先取消再选择属于新增。
+`aw target set ...` 在保存前检查新增选择。新增 missing、unsupported 或 unknown 且没有 `--force` 时，整体不保存，返回 blocked/3，并列出需强制选择的项及重试命令。非法 ID 始终为参数错误/2。保留已有选择、取消选择及 `--none` 不因可用性受阻；先取消再选择属于新增。本机部署偏好文件损坏（`invalid`，如包含未知目标 ID 或非法 JSON）时，非空选择保持 fail-closed 拒绝写入，显式运行 `aw target set --none`（可配合 `--apply`）在写锁内原子重建空偏好（`targets: []`, `exclusions: []`）；文件不可读或路径不安全（如符号链接）仍严格拒绝；有效偏好执行 `--none` 继续保留既有 `exclusions`。
 
 `--force` 只确认仍将不可用平台保存为 target，不安装客户端、不伪造可用性、不绕过写入接口、trust、ownership 或删除检查，也不代替 `--yes`。`--apply` 先准备候选偏好的维护影响，完成确认和输入重查后再保存；缺少确认或输入已变化时不保存候选。维护结果与偏好保存分开；保存成功后应用失败保留已保存值及其他平台结果。
 
@@ -168,9 +168,9 @@ aw plugin config suggestions official/agent-subagent defaultPool.candidates --pl
 
 `set`、`edit`、`suggestions` 及显式选择平台的 `apply` 使用插件支持、本机已启用且未被该插件排除的目标。不可配置平台返回 `configPlatformNotEnabled`，缺少公共字段时写入或请求公共建议返回 `configCommonLayerUnavailable`，均为 `blocked`、退出 3。可用 `get`、`schema` 查看历史层，用 `unset` 清除指定旧键，或用 `reset --platform <target>` 清除停用平台保存的整层值。重新启用目标会重新检查保留的配置。安装或同步全部候选目标因缺少或无效配置受阻且没有业务变更时退出 3；有完成部分或业务变更（例如 `sync --refresh` 已启用新的 Active）时退出 4。
 
-`plugin.status` 的物理事实位于 `inventory[].targetResults[].own.deployments[]`，依赖的同类证据位于绑定条目的 `assessment.deployments[]`。生命周期的 `nodeResults` 保留实际执行及各部署回执，`postAssessment` 表达写后状态。产品面的登记、启用、加载、归属和组件是独立证据。部署的 `platformObservation` 以 `bindingId`、`products` 和 `after` 保存宿主观察，其中 `after` 保留专有字段，例如 Codex 的独立 `scopeActivation`、Cursor 的 `workspaceOpen` 和 Grok 的 `grokScopeAuthorization`。各路由字段的含义见[平台状态证据](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
+`plugin.status` 的物理事实位于 `inventory[].targetResults[].own.deployments[]`，依赖的同类证据位于绑定条目的 `assessment.deployments[]`。生命周期的 `nodeResults` 保留实际执行及各部署回执，`postAssessment` 表达写后状态。产品面的登记、启用、加载、归属和组件是独立证据。部署的 `platformObservation` 以 `bindingId`、`products` 和 `after` 保存宿主观察，其中 `after` 保留专有字段，例如 Codex 的独立 `scopeActivation` 和 Grok 的 `grokScopeAuthorization`。各路由字段的含义见[平台状态证据](../maintainers/architecture/config-and-status.md#22-平台产品面与组件事实)。
 
-八个原生目标的 User 和 Project 安装会交付当前入口可保真表达的组件，并报告其余能力缺口。`generic` 只交付作者提供的通用 Skill 和资源。适用组件全部交付后，仅有能力提示的目标仍正常完成。所有请求项都因能力缺口跳过时，目标仍可为 `summary: "ready"`，并在对齐状态中标记 `capabilityOnlyEmpty`。需求仍保留，安装或同步可以返回 `success`、退出码 0。真实依赖缺失、无效声明、写入失败或冲突继续按实际结果报告。
+七个原生目标的 User 和 Project 安装会交付当前入口可保真表达的组件，并报告其余能力缺口。`generic` 只交付作者提供的通用 Skill 和资源。适用组件全部交付后，仅有能力提示的目标仍正常完成。所有请求项都因能力缺口跳过时，目标仍可为 `summary: "ready"`，并在对齐状态中标记 `capabilityOnlyEmpty`。需求仍保留，安装或同步可以返回 `success`、退出码 0。真实依赖缺失、无效声明、写入失败或冲突继续按实际结果报告。
 
 plugin.show 的 components 只报告五类静态声明事实；权限在 invocationPolicy.declarations 计数。dynamicComponents 保留 declared、state（unprepared/not-declared）、configKeys 与 scopes：未准备时 kinds/names/count 为 null；没有动态 renderer 时为 []/[]/0。普通查询不运行脚本，不把 null 当空集合。
 
@@ -201,14 +201,14 @@ plugin.show 的 components 只报告五类静态声明事实；权限在 invocat
 | --- | --- |
 | `inputMatch` | `current`、`outdated`、`not-applicable`、`unverifiable` |
 | `outputHealth` | `intact`、`missing`、`damaged`、`conflict`、`unverifiable` |
-| `activationHealth` | `active`、`disabled`、`missing-hook`、`blocked`、`not-applicable`、`unverifiable` |
+| `activationHealth` | `active`、`disabled`、`blocked`、`not-applicable`、`unverifiable` |
 | `permissionHealth` | `aligned`、`input-drift`、`output-missing`、`degraded`、`not-applicable` |
 | `capabilityOnlyEmpty`、`intentionallyEmpty` | 布尔值，分别记录仅能力缺口的零交付与已证实的有意空集合 |
 | `componentGaps`、`issues` | 组件能力缺口和诊断数组 |
 
 `summary` 取 `ready`、`update-available`、`dependency-update-needed`、`not-installed`、`action-required`、`damaged`、`blocked`、`unconfirmed`、`excluded` 或 `unsupported`。完好的旧包仍报告 `package: "present"`、`integrity: "intact"`、`installedVersion` 和 `installedComponents`，用 `inputMatch: "outdated"` 表示当前目标要求升级。即使根被阻断，已经观察到的事实仍可读取。状态查询成功表示查询已完成，安装条件是否满足看业务数据。
 
-安装、同步、重建或配置应用交付 Skill 后，`diagnostics` 按实际插件、Skill、平台和范围最多给出一次 `skillInvocationPolicyNotGuaranteed`。`subject.field` 形如 `skill.<name>`。`detail.skillInvocationControls` 列出受影响的显式调用、模型自动调用或可见性控制及声明值、原因和适用产品。只有三类明确情况生成提示：generic 目录无绑定执行器（`noBoundExecutor`）、平台能力不支持所请求的特性或取值（`invocationControlUnsupported`）、现场观测策略实际降级（`invocationControlDegraded`）。Antigravity User/Project、Codex、Cursor、OpenCode 和 Pi 没有原生隐藏 Skill 开关，对 `user-invocable: false` 统一报告不支持。仅 Antigravity 按实际读者在相关控制项携带 `product: 'cli' | 'app'`；同一控制项既不支持又被观测降级时优先报告降级。未登录、未取证或查询失败本身不产生提示。CLI 文本、JSON、TUI、历史和导出表达同一结果。警告不影响成功退出码或重试范围。
+安装、同步、重建或配置应用交付 Skill 后，`diagnostics` 按实际插件、Skill、平台和范围最多给出一次 `skillInvocationPolicyNotGuaranteed`。`subject.field` 形如 `skill.<name>`。`detail.skillInvocationControls` 列出受影响的显式调用、模型自动调用或可见性控制及声明值、原因和适用产品。只有三类明确情况生成提示：generic 目录无绑定执行器（`noBoundExecutor`）、平台能力不支持所请求的特性或取值（`invocationControlUnsupported`）、现场观测策略实际降级（`invocationControlDegraded`）。Antigravity User/Project、Codex、OpenCode 和 Pi 没有原生隐藏 Skill 开关，对 `user-invocable: false` 统一报告不支持。仅 Antigravity 按实际读者在相关控制项携带 `product: 'cli' | 'app'`；同一控制项既不支持又被观测降级时优先报告降级。未登录、未取证或查询失败本身不产生提示。CLI 文本、JSON、TUI、历史和导出表达同一结果。警告不影响成功退出码或重试范围。
 
 命令规则部分或全部未施加时，`invocationPolicyNotApplied` 通过 `detail.skippedPermissionActions` 列出具体动作。`sandbox` 指沙箱排除。`subject.field` 形如 `permissions.<name>`，`detail.reasonCode` 标明跳过原因。不可达的命令路由使用 `command-route-unreachable`。CLI 文本、JSON、TUI、历史和导出均报告这些动作。`plugin.status` 在有适用证据时也保留提示。诊断使用安全标识和固定动作，省略作者命令及参数。OpenCode 已知 Project 的手工规则与本次 User 限制冲突时，`detail.path` 标明该 Project 权限配置。其他适用动作照常交付，提示不影响成功退出码或重试范围。
 

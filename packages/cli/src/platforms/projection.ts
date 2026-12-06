@@ -27,20 +27,6 @@ type Instruction = Extract<PluginComponent, { kind: 'instruction' }>;
 type Hook = Extract<PluginComponent, { kind: 'hook' }>;
 type Mcp = Extract<PluginComponent, { kind: 'mcp' }>;
 
-function quoteHostArgument(value: string, platform: NodeJS.Platform): string {
-  if (platform === 'win32') {
-    if (/[%!"\r\n]/u.test(value)) throw new Error('platformProjectionShellArgumentUnsupported');
-    return `"${value}"`;
-  }
-  return `'${value.replace(/'/gu, `'"'"'`)}'`;
-}
-
-export function cursorWorkspaceOpenCommand(binding: DeploymentBinding, platform: NodeJS.Platform = process.platform): string {
-  const scope = binding.scope;
-  const quote = (value: string): string => quoteHostArgument(value, platform);
-  return `aw internal cursor-workspace-open --scope ${scope.kind}${scope.kind === 'project' ? ` --project-root ${quote(scope.projectRoot)}` : ''} --plugin-id ${quote(binding.plugin.pluginId)}`;
-}
-
 function markdown(metadata: Record<string, unknown>, body: string): string {
   return `---\n${Object.entries(metadata).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${body}\n`;
 }
@@ -210,8 +196,6 @@ function projectHooks(input: ProjectionInput, files: ProjectionFiles, hooks: Hoo
       add(mappedEvent, handler);
     } else if (platform === 'copilot') {
       add(event, { type: 'command', bash: hook.content.command, powershell: hook.content.command });
-    } else if (platform === 'cursor') {
-      add(event, { command: hook.content.command, ...(hook.content.matcher ? { matcher: hook.content.matcher } : {}) });
     } else {
       add(event, { ...(hook.content.matcher ? { matcher: hook.content.matcher } : {}), hooks: [{ type: 'command', command: hook.content.command }] });
     }
@@ -254,7 +238,7 @@ function projectHooks(input: ProjectionInput, files: ProjectionFiles, hooks: Hoo
   }
   if (!Object.keys(eventMap).length) return;
   const relative = platform === 'copilot' ? 'com.github.copilot/hooks/hooks.json' : 'hooks/hooks.json';
-  files.json(relative, { ...(platform === 'cursor' || platform === 'copilot' ? { version: 1 } : {}), hooks: eventMap }, ids);
+  files.json(relative, { ...(platform === 'copilot' ? { version: 1 } : {}), hooks: eventMap }, ids);
 }
 
 function projectRules(input: ProjectionInput, files: ProjectionFiles, instructions: Instruction[]): void {
@@ -262,10 +246,7 @@ function projectRules(input: ProjectionInput, files: ProjectionFiles, instructio
   if (platform === 'codex' || platform === 'claude' || platform === 'grok') return;
   for (const instruction of instructions) {
     const name = nameFor(input, instruction);
-    if (platform === 'cursor') {
-      files.add(`rules/${name}.mdc`, markdown({ description: instruction.content.title,
-        ...(instruction.content.paths?.length ? { globs: instruction.content.paths, alwaysApply: false } : { alwaysApply: true }) }, instruction.content.content), [instruction.id]);
-    } else if (platform === 'antigravity') {
+    if (platform === 'antigravity') {
       if (instruction.content.paths?.length) files.add(`rules/${name}.md`, markdown({ trigger: 'glob', globs: instruction.content.paths.join(', ') }, instruction.content.content), [instruction.id]);
     } else if (platform === 'copilot') {
       if (instruction.content.paths?.length) throw new Error('platformProjectionInstructionPathsUnsupported');
@@ -293,7 +274,7 @@ function projectMcp(input: ProjectionInput, files: ProjectionFiles, mcps: Mcp[])
     return [nameFor(input, component), server];
   }));
   if (!mcps.length || ['pi', 'opencode'].includes(platform)) return servers;
-  const relative = platform === 'cursor' || platform === 'copilot' ? 'mcp.json'
+  const relative = platform === 'copilot' ? 'mcp.json'
     : platform === 'antigravity' ? 'mcp_config.json' : '.mcp.json';
   files.json(relative, { mcpServers: servers }, mcps.map((component) => component.id));
   return servers;
@@ -320,9 +301,8 @@ function projectManifest(input: ProjectionInput, files: ProjectionFiles, selecte
   if (has('skill')) manifest.skills = './skills/';
   // Claude's agents field accepts Markdown files. Omit it to scan the default agents/ directory.
   if (platform !== 'claude' && has('agent')) manifest.agents = './agents/';
-  if (has('mcp')) manifest.mcpServers = platform === 'cursor' ? './mcp.json' : './.mcp.json';
+  if (has('mcp')) manifest.mcpServers = './.mcp.json';
   if (files.files.has('hooks/hooks.json')) manifest.hooks = './hooks/hooks.json';
-  if (has('instruction') && platform === 'cursor') manifest.rules = './rules/';
   files.json(`.${platform}-plugin/plugin.json`, manifest);
 }
 
@@ -512,14 +492,6 @@ export async function projectPlatform(ctx: StageContext, input: ProjectionInput)
       }
       if (selected.length) projectManifest(input, files, selected, servers);
       supplements.push(...await policyContributions(ctx, input, hostFiles, input.components.map((component) => component.id), diagnostics));
-      if (input.binding.platform === 'cursor') {
-        const layout = await getDeploymentLayout(ctx, input.binding);
-        const command = cursorWorkspaceOpenCommand(input.binding, ctx.platform);
-        hostFiles.json('cursor-workspace-open.json', { version: 1, hooks: { workspaceOpen: [{ command }] } });
-        supplements.push({ id: 'cursor-workspace-open', componentIds: selected.map((component) => component.id), kind: 'config-entry',
-          destination: layout.activationPath, contentDigest: hostFiles.digest('cursor-workspace-open.json'), stagingPath: 'host/cursor-workspace-open.json',
-          mergeKey: `workspaceOpen:${getDeploymentResourceKey(input.binding.plugin)}` });
-      }
     }
   }
   ctx.signal?.throwIfAborted();

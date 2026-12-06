@@ -1111,7 +1111,7 @@ describe('bundle layout validation', () => {
 
   it('rejects portable fallback to root ./skills in legacy-expanded mode', async () => {
     const { embeddedRoot } = await createEmbeddedRootFromFixture((manifest) => {
-      manifest.platforms = ['codex', 'claude', 'cursor'];
+      manifest.platforms = ['codex', 'claude', 'opencode'];
     });
     const catalogManifestPath = path.join(embeddedRoot, 'catalog-manifest.json');
     const catalogManifest = await fs.readJson(catalogManifestPath);
@@ -1119,7 +1119,7 @@ describe('bundle layout validation', () => {
     await fs.writeJson(catalogManifestPath, catalogManifest, { spaces: 2 });
 
     await expect(validateBundleLayout(embeddedRoot)).rejects.toThrow(
-      'Invalid cursor/skills: "./cursor/skills" does not exist in bundle.',
+      'Invalid opencode/skills: "./opencode/skills" does not exist in bundle.',
     );
   });
 

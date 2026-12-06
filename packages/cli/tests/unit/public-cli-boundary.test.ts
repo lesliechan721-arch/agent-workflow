@@ -153,7 +153,7 @@ describe('public CLI result boundary', () => {
     { name: 'catalog status', args: ['dev', 'catalog', 'status'] },
     { name: 'plugin requirements', args: ['dev', 'plugin', 'requirements', 'plugins/demo'] },
     { name: 'review inspect', args: ['dev', 'review', 'inspect', 'catalog'] },
-    { name: 'review prepare', args: ['dev', 'review', 'prepare', 'plugins/demo', '--platform', 'cursor', '--scope', 'user', '--out', 'final'] },
+    { name: 'review prepare', args: ['dev', 'review', 'prepare', 'plugins/demo', '--platform', 'opencode', '--scope', 'user', '--out', 'final'] },
   ].flatMap((route) => [false, true].flatMap((explicit) => [false, true].map((damaged) => ({ ...route, explicit, damaged })))))
   ('preserves the workspace prerequisite for $name (explicit=$explicit, damaged=$damaged)', async ({ args, explicit, damaged }) => {
     const { env, layout } = getCurrentSourceTestIsolation();

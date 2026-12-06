@@ -82,17 +82,17 @@ describe('unified plugin detail subject', () => {
     const status: TuiStatusLoadResult = { payload: payload(),
       pluginSummaries: [{ pluginId, pluginName: 'demo', displayName: 'Demo', version: '1.0.0' }] };
     const portableRoot = (scope: 'user' | 'project') => [{ pluginId, source: 'official',
-      sourceState: 'ready', blockers: [], targetResults: [{ pluginId, agent: 'cursor', scope,
-        delivery: { kind: 'agent-skills' as const, provider: 'skills-cli' as const, agentId: 'cursor' as const },
+      sourceState: 'ready', blockers: [], targetResults: [{ pluginId, agent: 'generic', scope,
+        delivery: { kind: 'agent-skills' as const, provider: 'aw' as const, agentId: 'generic' as const },
         execution: 'not-run' as const, observation: 'missing' as const, blockers: [], requiredBy: [pluginId] }] }];
-    const user = scopeInventory('user', { agents: ['cursor'], preferenceState: 'valid',
+    const user = scopeInventory('user', { agents: ['generic'], preferenceState: 'valid',
       roots: portableRoot('user') });
-    const project = scopeInventory('project', { agents: ['cursor'], preferenceState: 'valid',
+    const project = scopeInventory('project', { agents: ['generic'], preferenceState: 'valid',
       roots: portableRoot('project') });
     expect(subject(status, pluginId, { user, project })).toMatchObject({
       declarations: {
-        user: { state: 'declared', sourceState: 'ready', targets: 'selected', agents: ['cursor'] },
-        project: { state: 'declared', sourceState: 'ready', targets: 'selected', agents: ['cursor'] },
+        user: { state: 'declared', sourceState: 'ready', targets: 'selected', agents: ['generic'] },
+        project: { state: 'declared', sourceState: 'ready', targets: 'selected', agents: ['generic'] },
       }, placements: [],
     });
   });

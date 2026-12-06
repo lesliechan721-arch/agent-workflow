@@ -9,6 +9,8 @@ import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecyc
 import { deriveJointDemand, deriveSharedReferenceView, readJointDemand } from '../../src/recovery/joint-demand.js';
 import { readRecoveryPlanningStatus, readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
+import { inventoryCatalogSourceReferences } from '../../src/utils/catalog-source-references.js';
+import { getClaudeHome } from '../../src/utils/state-paths.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
@@ -16,7 +18,7 @@ import { fixture } from '../helpers/joint-recovery-fixture.js';
 import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.js';
 import { runCliEntry } from '../helpers/cli-entry.js';
 
-beforeEach(() => { installNativeTestDiscovery(); });
+beforeEach(() => { installNativeTestDiscovery({ appPlatforms: ['antigravity'] }); });
 
 it('narrows detail to the selected dependency closure without narrowing global ownership', async () => {
   const f = await fixture(false, ['claude'], { a: ['b'], b: [], c: [] });
@@ -191,17 +193,17 @@ it('rebuilds a healthy selected Portable root and keeps its verified dependency'
 // Test Value Gate: multi-target offline cleanup must share read-only inventory per scope
 // without redundant preview refreshes, while still rejecting pre-execution and inter-cleanup drift.
 it('shares read-only cleanup inventory per scope and still detects drift before and between cleanups', async () => {
-  const f = await fixture(false, ['opencode', 'cursor'], { a: ['d'], b: ['d'], d: [] }, (name, manifest) => {
+  const f = await fixture(false, ['opencode', 'antigravity'], { a: ['d'], b: ['d'], d: [] }, (name, manifest) => {
     if (name === 'd') manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'safe' } } };
   });
-  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'cursor']);
+  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'antigravity']);
   expect((await runRecovery('sync', [], f.options)).ok).toBe(true);
 
   await setTargets({ ...f.options, scope: 'user' }, []);
   const opencodeUserA = path.join(f.nativeSkill('opencode', 'user', 'a'), 'SKILL.md');
   const opencodeUserD = path.join(f.nativeSkill('opencode', 'user', 'd'), 'SKILL.md');
   const opencodeProjectB = path.join(f.nativeSkill('opencode', 'project', 'b'), 'SKILL.md');
-  const cursorUserA = path.join(f.nativeSkill('cursor', 'user', 'a'), 'SKILL.md');
+  const antigravityUserA = path.join(f.nativeSkill('antigravity', 'user', 'a'), 'SKILL.md');
   const originalProjectB = await fs.readFile(opencodeProjectB, 'utf8');
 
   let reviewInventories = 0;
@@ -222,7 +224,7 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
     expect(stale.ok).toBe(false);
     expect(stale.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
     expect(await fs.pathExists(opencodeUserA)).toBe(true);
-    expect(await fs.pathExists(cursorUserA)).toBe(true);
+    expect(await fs.pathExists(antigravityUserA)).toBe(true);
   } finally { await plan.context.dispose(); }
 
   await fs.writeFile(opencodeProjectB, originalProjectB);
@@ -253,7 +255,7 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
 
   // Restore clean outputs and verify a full 8-target retirement bounds inventory scans end to end.
   await fs.writeFile(opencodeUserD, originalUserD);
-  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'cursor']);
+  await setTargets({ ...f.options, scope: 'user' }, ['opencode', 'antigravity']);
   expect((await runRecovery('sync', [], f.options)).ok).toBe(true);
   await setTargets({ ...f.options, scope: 'user' }, []);
   let retireInventories = 0;
@@ -278,12 +280,12 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
     .map((target) => `${target.pluginId}:${target.agent}:${target.scope}`)
     .sort();
   expect(retiredKeys).toEqual([
-    'team/a:cursor:user',
+    'team/a:antigravity:user',
     'team/a:opencode:user',
-    'team/b:cursor:project',
+    'team/b:antigravity:project',
     'team/b:opencode:project',
-    'team/d:cursor:project',
-    'team/d:cursor:user',
+    'team/d:antigravity:project',
+    'team/d:antigravity:user',
     'team/d:opencode:project',
     'team/d:opencode:user',
   ]);
@@ -295,7 +297,7 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
   expect(await fs.pathExists(opencodeUserA)).toBe(false);
   expect(await fs.pathExists(opencodeUserD)).toBe(false);
   expect(await fs.pathExists(opencodeProjectB)).toBe(false);
-  expect(await fs.pathExists(cursorUserA)).toBe(false);
+  expect(await fs.pathExists(antigravityUserA)).toBe(false);
 
   // Locked recheck and pre-write cleanup execution must remain distinct evidence windows:
   // drift injected after locked recheck completes must fail closed before deleting outputs.
@@ -334,4 +336,131 @@ it('shares read-only cleanup inventory per scope and still detects drift before 
     }));
     expect(await fs.readFile(opencodeUserA, 'utf8')).toBe(postRecheckDriftedA);
   } finally { await standalonePlan.context.dispose(); }
+}, 30_000);
+
+// Test Value Gate: same-lock uninstall reuse must skip duplicate locked recheck only
+// while the unbroken lease has no intervening writes, and still recheck on intervening
+// writes, expired leases, or unlocked reviews before mutating plugin-intents.json.
+it.each(['reuse', 'intervening-write', 'expired-lease', 'unlocked-review-drift'] as const)(
+  'enforces locked preparation boundaries for uninstall (%s)',
+  async (mode) => {
+    const f = await fixture(false, ['claude'], { a: [], b: [] });
+    const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
+    const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
+    await setTargets(options, ['claude']);
+    expect(await runRecovery('sync', ['team/a'], { ...options, yes: true }, claude.runtime)).toMatchObject({ ok: true });
+
+    let lockedRechecks = 0;
+    const baseRuntime: RebuildCommandRuntime = {
+      ...claude.runtime,
+      debugLogger: {
+        log(event) {
+          if (event.type === 'performance:stage' && event.data?.name === 'recovery.locked.recheck' && event.data.phase === 'start') {
+            lockedRechecks += 1;
+          }
+        },
+      },
+    };
+
+    if (mode === 'unlocked-review-drift') {
+      const plan = await prepareRecovery('uninstall', ['team/a'], options, baseRuntime);
+      try {
+        // Mutate intent roots outside the lock after unlocked Review; declaration commit must block.
+        expect((await addRequirements({ ...options, selectors: ['team/b'] })).errors).toEqual([]);
+        const receipt = await executeRecovery(plan, { yes: true, runtime: baseRuntime });
+        expect(receipt.ok).toBe(false);
+        expect(receipt.declarationChanged).toBe(false);
+        expect(receipt.blockers.map((blocker) => blocker.code)).toContain('operationReviewStale');
+      } finally { await plan.context.dispose(); }
+      return;
+    }
+
+    if (mode === 'expired-lease') {
+      const plan = await withAwHomeMutationLock({ env: options.env, tracksWrites: true, action: (token) =>
+        prepareRecovery('uninstall', ['team/a'], options, { ...baseRuntime, awHomeMutationToken: token, prepareLockedExecution: true }) });
+      const receipt = await executeRecovery(plan, { yes: true, runtime: baseRuntime });
+      expect(receipt.ok, JSON.stringify(receipt.errors)).toBe(true);
+      expect(lockedRechecks).toBe(1);
+      return;
+    }
+
+    await withAwHomeMutationLock({ env: options.env, tracksWrites: true, action: async (token) => {
+      const runtime: RebuildCommandRuntime = { ...baseRuntime, awHomeMutationToken: token, prepareLockedExecution: true };
+      const plan = await prepareRecovery('uninstall', ['team/a'], options, runtime);
+      if (mode === 'intervening-write') {
+        await setTargets({ ...options, token }, ['generic']);
+        await setTargets({ ...options, token }, ['claude']);
+      }
+      const receipt = await executeRecovery(plan, { yes: true, runtime });
+      expect(receipt.ok, JSON.stringify(receipt.errors)).toBe(true);
+      expect(receipt.declarationChanged).toBe(true);
+      expect(lockedRechecks).toBe(mode === 'reuse' ? 0 : 1);
+    } });
+  },
+  30_000,
+);
+
+// Test Value Gate: consumed native cleanup groups must refresh their underlying
+// PlatformRebuildSession context with dag-executor's stop.signal so a sibling
+// abort halts before dispatching destructive native uninstalls.
+it('propagates sibling stop signal to consumed native cleanup groups', async () => {
+  const f = await fixture(false, ['claude', 'opencode'], { a: [], b: [] });
+  const claude = await createClaudeNativeTestRuntime(getCurrentSourceTestIsolation());
+  const options = { ...f.options, context: 'user' as const, scope: 'user' as const };
+  await setTargets(options, ['claude', 'opencode']);
+  expect(await runRecovery('sync', ['team/a'], { ...options, yes: true }, claude.runtime)).toMatchObject({ ok: true });
+
+  let inRemoveExec = false;
+  let claudeExecLists = 0;
+  let execInventoryCalls = 0;
+  let claudeUninstallCalled = false;
+  let releaseClaudeEnteredVerify!: () => void;
+  const claudeEnteredVerify = new Promise<void>((resolve) => { releaseClaudeEnteredVerify = resolve; });
+  let releaseAfterSiblingAbort!: () => void;
+  const siblingAborted = new Promise<void>((resolve) => { releaseAfterSiblingAbort = resolve; });
+
+  const nativeCliRunner: typeof claude.nativeCliRunner = async (invocation) => {
+    const idx = invocation.args.indexOf('plugin');
+    const args = idx < 0 ? invocation.args : invocation.args.slice(idx);
+    if (inRemoveExec && args[1] === 'list') {
+      claudeExecLists += 1;
+      if (claudeExecLists === 1) {
+        releaseClaudeEnteredVerify();
+        await siblingAborted;
+      }
+    }
+    if (inRemoveExec && args[1] === 'uninstall') claudeUninstallCalled = true;
+    return claude.nativeCliRunner(invocation);
+  };
+
+  const wrappedInventory: typeof inventoryCatalogSourceReferences = async (req) => {
+    if (inRemoveExec) {
+      execInventoryCalls += 1;
+      if (execInventoryCalls === 2) {
+        await claudeEnteredVerify;
+        setTimeout(() => releaseAfterSiblingAbort(), 50);
+        throw Object.assign(new Error('Sibling target aborted'), { name: 'AbortError' });
+      }
+    }
+    return inventoryCatalogSourceReferences(req);
+  };
+
+  const result = await runCliEntry(['plugin', 'remove', 'team/a', '--scope', 'user', '--yes', '--json'], {
+    ...options,
+    nativeCliRunner,
+    inventoryCatalogSourceReferences: wrappedInventory,
+    debugLogger: {
+      log(event) {
+        if (event.type === 'performance:stage' && event.data?.name === 'recovery.child.execute' && event.data.phase === 'start') {
+          inRemoveExec = true;
+        }
+      },
+    },
+  });
+
+  expect(result.exitCode).not.toBe(0);
+  expect(claudeExecLists).toBeGreaterThanOrEqual(1);
+  expect(claudeUninstallCalled).toBe(false);
+  const installed = await fs.readJson(path.join(getClaudeHome(options.env), 'plugins', 'installed_plugins.json'));
+  expect(Object.keys(installed.plugins ?? {})).toContain('a@aw-team');
 }, 30_000);

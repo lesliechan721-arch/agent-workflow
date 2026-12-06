@@ -257,7 +257,7 @@ describe('local-plugin generator', () => {
   it('bundles static inputs for every target and preserves Native declarations for prepare', async () => {
     const repoRoot = await makeTempRepo();
     const plugin = await readPluginManifest(path.join(repoRoot, 'plugins', 'git-commit'));
-    const platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi',
+    const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi',
       'copilot', 'grok', 'generic'] as const;
     plugin.manifest.platforms = [...platforms];
     await fs.outputFile(path.join(plugin.rootDir, 'skills', 'commit', 'README.md'),

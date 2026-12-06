@@ -3,7 +3,7 @@ import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recover
 import { unitActionId } from './action-planner.js';
 import { providerKey, type ProviderKey } from './bound-graph.js';
 import { deriveConfirmation, reviewConfirmationMatches } from './confirmation.js';
-import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import { verifyOrdinaryNativeRemovalCatalog, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { handoffReviewedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import {
   disposePreparedPlatformRebuildSession,
@@ -12,11 +12,11 @@ import { commandPackageProviderSatisfied, publishLifecycleCommandPackage } from 
 import { calculateIntentDigest, removeIntentRoot } from '../intent/intent-codec.js';
 import { observeIntent, writeIntent, resolveIntentPath } from '../intent/intent-store.js';
 import { describeStrongStateProblem } from '../intent/diagnostics.js';
-import { observePreferences, writePreferences } from '../intent/deployment-preferences.js';
+import { createEmptyPreferences, observePreferences, resetTargets, writePreferences } from '../intent/deployment-preferences.js';
 import type { AgentId } from '../intent/deployment-preferences.js';
 import { reportCliPhase } from '../output/model.js';
 import { LockedPreparedExecution, executionGraphMatches } from './locked-preparation.js';
-import { isActiveAwHomeMutationToken, withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
+import { awHomeMutationEpoch, isActiveAwHomeMutationToken, withAwHomeMutationLock } from '../utils/aw-home-mutation-lock.js';
 import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { CatalogPreparationReadScope } from '../utils/catalog-operation-context.js';
 import { CatalogGenerationError } from '../utils/catalog-generation-error.js';
@@ -36,6 +36,7 @@ import {
   errorCode,
   catalogRecheckDiagnostic,
   blockScopedRecoveryBeforeExecution,
+  recheckPortableRecovery,
 } from './scoped-delivery.js';
 import { describeRecoveryPlan } from './operation.js';
 import {
@@ -64,7 +65,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
   }
   const override = execution.runtime?.nativeCliRunner;
   const sameNativeRunner = !override || override === joint.originalNativeRunner || override === plan.runtime.nativeCliRunner;
-  if (isInstallBatch(plan.command)) {
+  if (isInstallBatch(plan.command) || plan.command === 'uninstall') {
     if (sameNativeRunner) {
       performanceRuntime.nativeCliRunner = plan.runtime.nativeCliRunner;
     } else {
@@ -117,7 +118,26 @@ export async function executeJointRecovery(plan: RecoveryPlan,
         // A prospective declaration/policy can depend on a live provider that
         // needed no staged target. Re-derive placement before committing such
         // strong state; the private handle alone cannot prove that provider.
-        let prepared = !joint.declaration && !joint.originalOptions.preferences
+        // A pure locked removal with no provider switches shrinks only the
+        // reviewed roots and still verifies each live target before writing.
+        const completeReadableDemand = joint.demand.complete
+          && !joint.demand.roots.some((root) => root.state === 'unknown')
+          && !actual.user.unreadableManifestIds?.size
+          && !actual.project?.unreadableManifestIds?.size
+          && !joint.snapshot.user.unreadableManifestIds?.size
+          && !joint.snapshot.project?.unreadableManifestIds?.size
+          && !actual.user.errors.length
+          && !actual.project?.errors.length
+          && !(actual.user.roots ?? []).some((root) => root.blockers.length > 0 || root.unreadableDependency)
+          && !(actual.project?.roots ?? []).some((root) => root.blockers.length > 0 || root.unreadableDependency);
+        const pureLockedUninstall = plan.command === 'uninstall'
+          && completeReadableDemand
+          && !joint.originalOptions.preferences
+          && joint.providerRetirements.size === 0
+          && joint.providerChecks.length === 0
+          && joint.children.every((child) => child.command === 'cleanup' && child.portableResidues.length === 0)
+          && LockedPreparedExecution.hasCompleteCleanupGroups(plan, token);
+        let prepared = ((!joint.declaration && !joint.originalOptions.preferences) || pureLockedUninstall)
           && sameNativeRunner && performanceRuntime.signal === plan.runtime.signal
           ? LockedPreparedExecution.consume(plan, token, describeRecoveryPlan) : undefined;
         // Keep validated renderer output, while giving locked target drivers, staging
@@ -230,16 +250,20 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           }
         }
         if (joint.originalOptions.preferences) {
-          const saved = await writePreferences({ ...plan.options, scope: 'user', token }, joint.originalOptions.preferences);
+          const location = { ...plan.options, scope: 'user' as const, token };
+          const saved = joint.originalOptions.resetInvalidPreferences ? await resetTargets(location)
+            : await writePreferences(location, joint.originalOptions.preferences);
           plan.receipt.preferencesChanged = saved.changed;
           const committed = await observePreferences({ ...plan.options, scope: 'user' });
           plan.receipt.selection.preferences = committed.state;
-          if (committed.state !== 'valid') {
+          if (committed.state === 'valid') {
+            if (JSON.stringify(committed.value) !== JSON.stringify(saved.value)) {
+              return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'preferences');
+            }
+          } else if (committed.state !== 'absent' || saved.changed
+            || JSON.stringify(saved.value) !== JSON.stringify(createEmptyPreferences())) {
             return blockedBeforeDeployment(plan, diagnostic(committed.state === 'invalid'
               ? 'deploymentPreferencesInvalid' : 'deploymentPreferencesUnavailable'), 'preferences');
-          }
-          if (JSON.stringify(committed.value) !== JSON.stringify(saved.value)) {
-            return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'preferences');
           }
           for (const child of children) {
             child.demand.preferences = committed;
@@ -247,7 +271,54 @@ export async function executeJointRecovery(plan: RecoveryPlan,
             child.preferencesEvidence = observationEvidence(committed);
           }
         }
+        if (prepared && checked === plan && declaration) {
+          try {
+            const refreshedPlatforms = new Set<string>();
+            for (const child of children) {
+              if (child.portableGroups.length || child.portableProtectionGroups.length) {
+                const problem = await recheckPortableRecovery(
+                  { ...child, runtime: { ...child.runtime, signal: performanceRuntime.signal } },
+                  child.portableGroups,
+                  undefined,
+                  preparation.catalogReadScope,
+                );
+                if (problem) return blockedBeforeDeployment(plan, problem);
+              }
+              for (const group of child.nativeGroups) {
+                const retained = prepared.peekCleanupGroup(group.preview.operationPlan);
+                if (!retained?.fullNativeCoverage) return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
+                if (child.options.ordinaryNativeRemoval) {
+                  await verifyOrdinaryNativeRemovalCatalog({
+                    removal: child.options.ordinaryNativeRemoval,
+                    env: plan.context.env,
+                    runtime: { ...performanceRuntime, catalogReadScope: preparation.catalogReadScope },
+                  });
+                }
+                retained.nativePreparation.platformSession.updateContext({
+                  ...retained.nativePreparation.context,
+                  signal: performanceRuntime.signal,
+                  nativeCliRunner: performanceRuntime.nativeCliRunner ?? retained.nativePreparation.context.nativeCliRunner,
+                  awHomeMutationToken: token,
+                  nativeObservationBatch: prepared.batch,
+                  catalogReadScope: preparation.catalogReadScope,
+                });
+                for (const target of retained.nativePreparation.targets.values()) {
+                  if (!target.platformDeployment) return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
+                  if (!refreshedPlatforms.has(target.identity.platform)) {
+                    refreshedPlatforms.add(target.identity.platform);
+                    prepared.batch.refreshExecutionInspection(target.identity.platform);
+                  }
+                  await target.platformDeployment.verify();
+                }
+              }
+            }
+          } catch (error) {
+            if (recoveryInterruptionCode(error, performanceRuntime.signal)) throw error;
+            return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'));
+          }
+        }
         if (declaration) {
+          const beforeInputEpoch = awHomeMutationEpoch(token, 'inputs');
           const saved = await writeIntent({ ...plan.options, scope: declaration.scope, token }, declaration.value);
           plan.receipt.declarationChanged = saved.changed;
           const committed = await observeIntent({ ...plan.options, scope: declaration.scope });
@@ -264,6 +335,9 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           }
           if (calculateIntentDigest(committed.value) !== calculateIntentDigest(saved.value)) {
             return blockedBeforeDeployment(plan, diagnostic('operationReviewStale'), 'intent');
+          }
+          if (saved.changed) {
+            prepared?.acceptCommittedInputEpoch(beforeInputEpoch, awHomeMutationEpoch(token, 'inputs'));
           }
         }
         const results: RecoveryReceipt[] = joint.children.filter((child) => child.blockExecution
@@ -306,7 +380,7 @@ export async function executeJointRecovery(plan: RecoveryPlan,
                 diagnostic('providerSwitchVerificationFailed', '替代位置尚未确认就绪，保留原输出。'));
             }
             const receipt = await dispatchTransition({ plan: child, graph: checked.actionGraph!, targets, runtime,
-              yes: execution.yes ?? plan.options.yes, portableProgress });
+              yes: execution.yes ?? plan.options.yes, portableProgress, jointChecked: true });
             if (child.command === 'cleanup' && receipt.ok
               && !await verifyUserReplacementAfterRetirement(checked, child, readCurrentProviders, runtime)) {
               const issue = diagnostic('userProviderNotSatisfied', '清理旧项目副本后，无法从当前项目确认个人提供者可见。');

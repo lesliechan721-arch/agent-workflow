@@ -41,7 +41,6 @@
           "codex",
           "claude",
           "antigravity",
-          "cursor",
           "opencode",
           "pi",
           "copilot",
@@ -220,9 +219,6 @@
               "$ref": "#/$defs/configPlatformProfile"
             },
             "antigravity": {
-              "$ref": "#/$defs/configPlatformProfile"
-            },
-            "cursor": {
               "$ref": "#/$defs/configPlatformProfile"
             },
             "opencode": {
@@ -687,32 +683,6 @@
           ]
         },
         "antigravity": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [],
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "allow": {
-                  "$ref": "#/$defs/permissionCommands"
-                },
-                "ask": {
-                  "$ref": "#/$defs/permissionCommands"
-                },
-                "deny": {
-                  "$ref": "#/$defs/permissionCommands"
-                }
-              }
-            }
-          ]
-        },
-        "cursor": {
           "anyOf": [
             {
               "type": "null"
@@ -1380,64 +1350,6 @@
               },
               "uniqueItems": true
             },
-            "cursor": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "id",
-                  "event",
-                  "feedback",
-                  "command"
-                ],
-                "properties": {
-                  "event": {
-                    "enum": [
-                      "beforeShellExecution",
-                      "afterShellExecution",
-                      "beforeMCPExecution",
-                      "afterMCPExecution",
-                      "beforeReadFile",
-                      "afterFileEdit",
-                      "beforeSubmitPrompt",
-                      "sessionStart",
-                      "sessionEnd",
-                      "subagentStart",
-                      "subagentStop",
-                      "stop",
-                      "workspaceOpen"
-                    ]
-                  },
-                  "matcher": {
-                    "type": "string"
-                  },
-                  "command": {
-                    "type": "string"
-                  },
-                  "id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$"
-                  },
-                  "feedback": {
-                    "enum": [
-                      "notify",
-                      "context",
-                      "block"
-                    ]
-                  },
-                  "requires": {
-                    "type": "array",
-                    "items": {
-                      "$ref": "#/$defs/featureRequirement"
-                    },
-                    "uniqueItems": true
-                  }
-                }
-              },
-              "uniqueItems": true
-            },
             "opencode": {
               "type": "array",
               "items": {
@@ -1834,9 +1746,6 @@
             "antigravity": {
               "$ref": "#/$defs/fileRules"
             },
-            "cursor": {
-              "$ref": "#/$defs/fileRules"
-            },
             "opencode": {
               "$ref": "#/$defs/fileRules"
             },
@@ -1927,7 +1836,6 @@
                         "codex",
                         "claude",
                         "antigravity",
-                        "cursor",
                         "opencode",
                         "pi",
                         "copilot",
@@ -1964,7 +1872,6 @@
                         "codex",
                         "claude",
                         "antigravity",
-                        "cursor",
                         "opencode",
                         "pi",
                         "copilot",
@@ -2001,7 +1908,6 @@
                         "codex",
                         "claude",
                         "antigravity",
-                        "cursor",
                         "opencode",
                         "pi",
                         "copilot",
@@ -2042,7 +1948,6 @@
                     "codex",
                     "claude",
                     "antigravity",
-                    "cursor",
                     "opencode",
                     "pi",
                     "copilot",
@@ -2116,16 +2021,6 @@
           ]
         },
         "antigravity": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "boolean"
-            }
-          ]
-        },
-        "cursor": {
           "anyOf": [
             {
               "type": "string"
@@ -7030,14 +6925,7 @@
                   "native.WorktreeCreate",
                   "native.WorktreeRemove",
                   "native.after",
-                  "native.afterFileEdit",
-                  "native.afterMCPExecution",
-                  "native.afterShellExecution",
                   "native.before",
-                  "native.beforeMCPExecution",
-                  "native.beforeReadFile",
-                  "native.beforeShellExecution",
-                  "native.beforeSubmitPrompt",
                   "native.before_agent_start",
                   "native.errorOccurred",
                   "native.postToolUse",
@@ -7045,13 +6933,9 @@
                   "native.sessionEnd",
                   "native.sessionStart",
                   "native.session_start",
-                  "native.stop",
-                  "native.subagentStart",
-                  "native.subagentStop",
                   "native.tool_call",
                   "native.tool_result",
-                  "native.userPromptSubmitted",
-                  "native.workspaceOpen"
+                  "native.userPromptSubmitted"
                 ]
               },
               "uniqueItems": true,
@@ -7884,174 +7768,6 @@
           "additionalProperties": false,
           "properties": {
             "feature": {
-              "const": "hook.native.afterFileEdit"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.afterMCPExecution"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.afterShellExecution"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.beforeMCPExecution"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.beforeReadFile"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.beforeShellExecution"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.beforeSubmitPrompt"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
               "const": "hook.native.before_agent_start"
             },
             "values": {
@@ -8220,78 +7936,6 @@
           "additionalProperties": false,
           "properties": {
             "feature": {
-              "const": "hook.native.stop"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.subagentStart"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.subagentStop"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
               "const": "hook.native.tool_result"
             },
             "values": {
@@ -8317,30 +7961,6 @@
           "properties": {
             "feature": {
               "const": "hook.native.userPromptSubmitted"
-            },
-            "values": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "notify",
-                  "context",
-                  "block"
-                ]
-              },
-              "uniqueItems": true,
-              "minItems": 1
-            }
-          },
-          "required": [
-            "feature"
-          ]
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "feature": {
-              "const": "hook.native.workspaceOpen"
             },
             "values": {
               "type": "array",
@@ -8798,47 +8418,6 @@
             }
           ]
         },
-        "cursor": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "title": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "content": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "paths": {
-                  "$ref": "#/$defs/stringArray"
-                },
-                "coverage": {
-                  "type": "array",
-                  "items": {
-                    "enum": [
-                      "main",
-                      "plugin-agents",
-                      "other-agents"
-                    ]
-                  },
-                  "uniqueItems": true,
-                  "minItems": 1
-                }
-              },
-              "required": []
-            }
-          ]
-        },
         "opencode": {
           "anyOf": [
             {
@@ -9132,46 +8711,6 @@
           ]
         },
         "antigravity": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "description": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "prompt": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "tools": {
-                  "$ref": "#/$defs/stringArray"
-                },
-                "model": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "promptMode": {
-                  "enum": [
-                    "host-default",
-                    "append",
-                    "replace"
-                  ]
-                }
-              },
-              "required": []
-            }
-          ]
-        },
-        "cursor": {
           "anyOf": [
             {
               "type": "null"
@@ -9505,49 +9044,6 @@
           ]
         },
         "antigravity": {
-          "anyOf": [
-            {
-              "type": "null"
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "event": {
-                  "enum": [
-                    "before_tool",
-                    "after_tool",
-                    "session_start"
-                  ]
-                },
-                "matcher": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "command": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "feedback": {
-                  "enum": [
-                    "notify",
-                    "context",
-                    "block"
-                  ]
-                },
-                "requires": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/featureRequirement"
-                  },
-                  "uniqueItems": true
-                }
-              },
-              "required": []
-            }
-          ]
-        },
-        "cursor": {
           "anyOf": [
             {
               "type": "null"
@@ -9994,7 +9490,6 @@
                   "codex",
                   "claude",
                   "antigravity",
-                  "cursor",
                   "opencode",
                   "pi",
                   "copilot",
@@ -10034,7 +9529,6 @@
                   "codex",
                   "claude",
                   "antigravity",
-                  "cursor",
                   "opencode",
                   "pi",
                   "copilot",

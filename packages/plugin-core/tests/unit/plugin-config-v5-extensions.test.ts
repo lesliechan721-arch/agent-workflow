@@ -102,7 +102,7 @@ describe('Config v5 structural extensions', () => {
     expect(Object.keys(selectPluginConfigProfile(normalized).fields)).toEqual(['shared', 'optional'])
     expect(selectPluginConfigProfile(normalized).presentation?.groups?.[0]?.fields).toEqual(['shared'])
     expect(selectPluginConfigProfile(normalized, 'codex').fields.platform?.default).toBe('codex')
-    expect(selectPluginConfigProfile(normalized, 'cursor').fields.platform).toMatchObject({ platformOnly: true })
+    expect(selectPluginConfigProfile(normalized, 'pi').fields.platform).toMatchObject({ platformOnly: true })
     const nested = normalizePluginConfigDefinition(config({ profile: fixed({ child: { ...scalar, platformOnly: true } }) }))
     expect(selectPluginConfigProfile(nested).fields.profile).toMatchObject({ properties: {} })
     expect(selectPluginConfigProfile(nested, 'codex').fields.profile).toMatchObject({ properties: { child: { platformOnly: true } } })

@@ -43,7 +43,6 @@ const userTargets = {
   copilot: { version: '1.0.95', manual: true },
   grok: { version: '1.0.77', manual: true },
   generic: { version: null, manual: false },
-  cursor: { version: '2026.11.05-86047df', manual: true },
 };
 
 function skillFields(source) {

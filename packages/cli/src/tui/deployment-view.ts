@@ -17,7 +17,7 @@ const stateLabel = (state: string): string => stateLabels[state] ?? state;
 const effectLabels: Record<string, string> = { 'publish-package': '发布包', register: '登记', refresh: '刷新', activate: '启用',
   deactivate: '停用', unregister: '撤销登记', 'write-supplement': '写入附加内容', 'remove-owned': '移除专属内容',
   'remove-marketplace-entry': '移除市场插件条目' };
-const reloadLabels: Record<string, string> = { none: '无需重载', 'new-session': '需要新会话', 'workspace-reload': '需要重载工作区',
+const reloadLabels: Record<string, string> = { none: '无需重载', 'new-session': '需要新会话',
   'host-restart': '需要重启客户端', unknown: '重载条件未知' };
 
 export function componentGapText(gap: ComponentUnmet): string {
@@ -82,7 +82,6 @@ function configurationLines(after: PublicDeploymentResult['after']): string[] {
     ...(after.scopeRegistration ? [`  当前范围独立登记：${stateLabel(after.scopeRegistration)}`] : []),
     ...(after.scopeActivation ? [`  当前范围独立启用：${stateLabel(after.scopeActivation)}`] : []),
     ...(after.nativePackage ? [`  原生消费副本：${stateLabel(after.nativePackage)}`] : []),
-    ...(after.workspaceOpen ? [`  当前范围 workspaceOpen：${stateLabel(after.workspaceOpen)}`] : []),
   ];
   if (!config) return scope;
   const activation = config.activation === 'absent' ? '无显式启用条目' : config.activation === 'unknown'

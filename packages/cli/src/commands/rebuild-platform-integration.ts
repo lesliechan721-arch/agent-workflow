@@ -26,14 +26,12 @@ import { piAgentConsumerDiagnostic, piProjectListContainsOnly } from '../platfor
 import { inspectGrokInstalledCopy } from '../platforms/inspection-grok.js';
 import { grokRegistrationOwned, piProjectEmptyDeliveryObserved, piProjectRegistrationHidden, piProjectRemovalConfirmed } from '../platforms/lifecycle-native.js';
 import { createNativeLifecycleServices } from '../platforms/lifecycle-native-services.js';
-import { cursorWorkspaceOpenCommand } from '../platforms/projection.js';
 import { grokProjectPermissionsAuthorized } from '../platforms/grok-permission-config.js';
 import { isPermissionHost } from '../platforms/host-permission-policy.js';
 import { hostPermissionFingerprint, missingPermissionOwnershipWarning, pendingRelatedProjectNotices, permissionComponent, permissionOwnerContentDigest, updateHostPermissions } from '../platforms/permission-ownership.js';
 import { permissionFileFingerprint, readPermissionSidecar } from '../platforms/permission-sidecar.js';
 import { canonicalizePathThroughExistingAncestor } from '../utils/state-paths.js';
 import type { RelatedOpenCodeProjectBatch } from '../platforms/opencode-related-permissions.js';
-import { cursorHookEntryCommand, cursorHooks } from '../platforms/cursor-workspace-hook.js';
 import { gapSupplementFiles, ownedSupplementFile, staticSupplementFiles } from '../platforms/supplement-layout.js';
 import { projectPlatformMarketplace } from '../platforms/projection-marketplace.js';
 import { readStrictNamespacedMarketplaceRoot } from '../utils/local-marketplace.js';
@@ -101,7 +99,6 @@ export function nativeInstallResources(plans: readonly FrozenDeploymentPlan[]): 
         if (plan.effects.some((effect) => effect.destination === settingsPath)) paths.add(settingsPath);
         else readPaths.add(settingsPath);
       }
-      else if (component.kind === 'shared-config' && component.locator.kind === 'cursor-workspace-hook') paths.add(component.locator.hooksPath);
     }
     for (const projection of plan.projections) {
       for (const supplement of projection.supplements) paths.add(supplement.destination);
@@ -121,7 +118,7 @@ export function nativeInstallResources(plans: readonly FrozenDeploymentPlan[]): 
     // is its parent and is never replaced by the directory publisher.
     if (binding.route === 'opencode-directory' || binding.route === 'antigravity-directory') continue;
     paths.add(layout.activationPath);
-    if (binding.route === 'pi-package' || binding.route === 'cursor-workspace-hook') continue;
+    if (binding.route === 'pi-package') continue;
     for (const consumer of binding.consumers) {
       if (!consumer.entry || consumer.entry.kind === 'generic') return [{ kind: 'exclusive' }];
       paths.add(consumer.entry.configRoot);
@@ -329,7 +326,6 @@ function packageDeliveryConfirmed(binding: DeploymentBinding, after: DeploymentO
     && !nativeCopyIncomplete(binding, after, contentDigest)
     && ['present', 'not-applicable'].includes(after.registration)
     && ['enabled', 'not-applicable'].includes(requiredDeploymentActivation(binding, after, requireIndependentActivation))
-    && (binding.route !== 'cursor-workspace-hook' || after.workspaceOpen === 'present')
     && (binding.route !== 'claude-marketplace' || after.scopeRegistration === undefined || after.scopeRegistration === 'present');
 }
 
@@ -435,10 +431,6 @@ async function ownedContentDigest(component: OwnedComponent, ctx: ReadContext): 
     if (component.locator.kind === 'claude-permissions') {
       const permissions = (await readClaudeSettings(component.locator.settingsPath)).awGenerated?.permissions?.[component.locator.ownerKey];
       if (permissions) value = { kind: 'claude-permissions', permissions };
-    } else if (component.locator.kind === 'cursor-workspace-hook') {
-      const locator = component.locator;
-      const entries = cursorHooks(await jsonObject(locator.hooksPath)).entries;
-      if (entries.some((entry) => cursorHookEntryCommand(entry) === locator.command)) value = { version: 1, hooks: { workspaceOpen: [{ command: locator.command }] } };
     }
     return value === undefined ? undefined : `sha256:${crypto.createHash('sha256').update(`${JSON.stringify(value, null, 2)}\n`).digest('hex')}`;
   }
@@ -501,10 +493,7 @@ function contributionComponent(binding: DeploymentBinding, contribution: HostCon
       return { kind: 'shared-config', identity: owner, label: contribution.destination,
         locator: { kind: 'claude-permissions', settingsPath: contribution.destination, ownerKey: createSharedOwnerToken(owner) } };
     }
-    if (binding.platform !== 'cursor' || !contribution.mergeKey) throw new Error('platformContributionUnsupported');
-    return { kind: 'shared-config', identity: { ...identity, artifactKey: `workspaceOpen-${identity.plugin}` },
-      label: contribution.destination, locator: { kind: 'cursor-workspace-hook', hooksPath: contribution.destination,
-        ownerKey: contribution.mergeKey, command: '' } };
+    throw new Error('platformContributionUnsupported');
   }
   return { kind: 'owned-directory',
     path: contribution.destination, allowedRoot: path.dirname(contribution.destination), identity };
@@ -517,26 +506,7 @@ async function jsonObject(file: string): Promise<Record<string, unknown>> {
   return value as Record<string, unknown>;
 }
 
-export const platformOwnership: OwnedComponentExecutor = {
-  async inspectShared(component) {
-    if (component.locator.kind !== 'cursor-workspace-hook') throw new Error('sharedOwnershipUnsupported');
-    const locator = component.locator;
-    const { entries } = cursorHooks(await jsonObject(locator.hooksPath));
-    return entries.some((entry) => cursorHookEntryCommand(entry) === locator.command) ? 'present' : 'absent';
-  },
-  async removeShared(component) {
-    if (component.locator.kind !== 'cursor-workspace-hook') throw new Error('sharedOwnershipUnsupported');
-    const locator = component.locator;
-    const value = await jsonObject(locator.hooksPath);
-    const { hooks, entries } = cursorHooks(value);
-    const retained = entries.filter((entry) => cursorHookEntryCommand(entry) !== locator.command);
-    if (retained.length === entries.length) return;
-    await atomicReplaceSafeFile({ filePath: component.locator.hooksPath, allowedRoot: path.dirname(component.locator.hooksPath),
-      content: `${JSON.stringify({ ...value, hooks: { ...hooks, workspaceOpen: retained } }, null, 2)}\n`, label: 'Cursor workspaceOpen' });
-  },
-};
-
-async function requireWritable(component: OwnedComponent, executor: OwnedComponentExecutor = platformOwnership): Promise<'present' | 'absent'> {
+async function requireWritable(component: OwnedComponent, executor?: OwnedComponentExecutor): Promise<'present' | 'absent'> {
   const inspection = await inspectOwnedComponents({ components: [component], executor });
   const state = inspection.components[0]!.state;
   if (state !== 'present' && state !== 'absent') throw new Error('operationPlanStale: deployment ownership changed.');
@@ -717,7 +687,7 @@ export class PlatformRebuildSession {
   bindMarketplaceMembers(members: NonNullable<PlatformRebuildSession['reviewedMarketplaceMembers']>): void {
     this.reviewedMarketplaceMembers = members;
   }
-  private ownership: OwnedComponentExecutor = platformOwnership;
+  private ownership?: OwnedComponentExecutor;
   private readonly marketplaces = new Map<string, {
     evidence: NonNullable<PreparationEvidence['marketplace']>;
     currentFingerprint: string;
@@ -1358,30 +1328,32 @@ export class PlatformRebuildSession {
         historical.push(contributionComponent(entry.binding, { id: 'policy:claude-permissions', componentIds: [], kind: 'config-entry',
           destination, contentDigest: '', stagingPath: '', mergeKey: `claude-permissions:${getDeploymentResourceKey(entry.binding.plugin)}` }, policyKey));
       }
-      if (entry.binding.platform === 'cursor' && !projections.some((projection) => projection.supplements.some((item) => item.kind === 'config-entry'))) {
-        const component = contributionComponent(entry.binding, { id: 'cursor-workspace-open', componentIds: [], kind: 'config-entry',
-          destination: entry.layout.activationPath, stagingPath: '', contentDigest: '', mergeKey: `workspaceOpen:${getDeploymentResourceKey(entry.binding.plugin)}` }, entry.binding.physicalKey);
-        if (component.kind === 'shared-config' && component.locator.kind === 'cursor-workspace-hook') component.locator.command = cursorWorkspaceOpenCommand(entry.binding, ctx.platform);
-        historical.push(component);
-      }
       for (const slot of gapSupplementFiles(entry.binding, entry.layout, expected.unmet)) {
         if (!historical.some((component) => 'path' in component && component.path === slot.path)) historical.push(slot);
       }
       const components = [...currentComponents, ...historical.filter((component) => !currentComponents.some((current) =>
         'path' in current && 'path' in component && current.path === component.path
         || current.kind === 'shared-config' && component.kind === 'shared-config' && artifactValueDigest(current.locator) === artifactValueDigest(component.locator)))];
-      for (const component of components) if (component.kind === 'shared-config' && component.locator.kind === 'cursor-workspace-hook') {
-        const locator = component.locator;
-        const contribution = projections.flatMap((projection) => projection.supplements).find((item) => item.destination === locator.hooksPath);
-        if (!contribution) continue;
-        const { entries } = cursorHooks(await jsonObject(contribution.stagingPath));
-        const command = entries.map(cursorHookEntryCommand).find((value) => value !== undefined);
-        if (!command) throw new Error('cursorWorkspaceHookInvalid');
-        component.locator.command = command;
-      }
       const inspected = await inspectOwnedComponents({ components, executor: this.ownership });
       const managedCommandReview = await captureManagedCommandReviewEvidence({ binding: entry.binding,
         renderUnits: entry.layout.renderUnits, inactivePermissions: units.flatMap((unit) => unit.finalized.invocationPolicy.inactivePermissions), projections });
+      const plannedUser = !confirmedCatalogRetirement && entry.binding.scope.kind === 'project'
+        && ['codex', 'copilot'].includes(entry.binding.platform)
+        ? [...this.requestedOperations.values()].find((request) => request.scope === 'user'
+            && request.platform === input.platform && sourceIdentity(request).sourceIdentity === entry.binding.plugin.sourceIdentity
+            && sourceIdentity(request).pluginId === entry.binding.plugin.pluginId)
+        : undefined;
+      const readCopilotUserActivationEntry = async (): Promise<unknown> => {
+        const hostEntry = entry.binding.consumers.find((consumer) => consumer.entry?.kind === 'cli')?.entry;
+        if (hostEntry?.kind !== 'cli') return 'unavailable';
+        const settings = await jsonObject(path.join(hostEntry.configRoot, 'settings.json'));
+        const enabled = settings.enabledPlugins;
+        if (enabled === undefined) return null;
+        if (!enabled || typeof enabled !== 'object' || Array.isArray(enabled)) return 'unknown';
+        const id = entry.layout.nativeIdentity.registrationId!;
+        return Object.hasOwn(enabled, id) ? (enabled as Record<string, unknown>)[id] : null;
+      };
+      let expectedUserActivationEntry: { value: unknown } | undefined;
       const currentMutable = async (observationCtx = ctx, captured?: DeploymentObservation) => {
         const observation = captured ?? await adapter.inspect(observationCtx, entry.binding);
         return { observation, references: await sharedReferences(this.context, entry.binding, observation, entry.layout),
@@ -1420,9 +1392,15 @@ export class PlatformRebuildSession {
       // Discovery and inspection are independent reads for these routes. Settle
       // both before comparing or throwing, while preserving immutable priority.
       const parallelNativeReads = ['copilot-marketplace', 'pi-package'].includes(entry.binding.route);
-      const baseline = groupDiscovery ? ordinaryCtx : this.readWindow(input, 'baseline', ctx);
+      // Locked removal runs no renderer scripts between ordinary observation and baseline.
+      // Reuse the locked ordinary observation as baseline; the immediate seal window and
+      // execution pre-write check still independently observe the live host.
+      const reuseOrdinaryForLockedRemoval = removing && !confirmedCatalogRetirement
+        && lockedBatch() !== undefined && ordinaryCtx.nativeQuerySession !== undefined;
+      const reuseOrdinary = Boolean(groupDiscovery || reuseOrdinaryForLockedRemoval);
+      const baseline = reuseOrdinary ? ordinaryCtx : this.readWindow(input, 'baseline', ctx);
       const readParts = () => fingerprintParts(groupDiscovery && { value: groupDiscovery }, baseline);
-      const readMutable = () => currentMutable(baseline, groupDiscovery && entry.observation);
+      const readMutable = () => currentMutable(baseline, reuseOrdinary ? entry.observation : undefined);
       const initialReads = parallelNativeReads ? await Promise.allSettled([readParts(), readMutable()]) : null;
       if (initialReads?.[0].status === 'rejected') throw initialReads[0].reason;
       const initialParts = initialReads?.[0].status === 'fulfilled' ? initialReads[0].value : await readParts();
@@ -1673,6 +1651,10 @@ export class PlatformRebuildSession {
         if (combinedPostRenderSeal && kind === 'seal' && ordinaryObservation !== artifactValueDigest(current.observation)) {
           return 'deploymentObservationChanged';
         }
+        if (expectedUserActivationEntry !== undefined
+          && artifactValueDigest(await readCopilotUserActivationEntry()) !== artifactValueDigest(expectedUserActivationEntry.value)) {
+          return 'deploymentObservationChanged';
+        }
         if (parallelNativeReads ? matchesMutable(current) : await matchesAfterGrokPublications(current)) return true;
         if (current.references !== mutableBaseline.references) return 'deploymentReferencesChanged';
         if (artifactValueDigest(current.paths) !== artifactValueDigest(mutableBaseline.paths)) return 'deploymentPathsChanged';
@@ -1723,6 +1705,9 @@ export class PlatformRebuildSession {
           if (reads?.[1].status === 'rejected') throw reads[1].reason;
           const mutable = reads?.[1].status === 'fulfilled' ? reads[1].value : await currentMutable(executionRead());
           mutableBaseline = mutable;
+          if (expectedUserActivationEntry !== undefined) {
+            expectedUserActivationEntry = { value: await readCopilotUserActivationEntry() };
+          }
           // The same rebase already hashes the exact paths. Match the owner's
           // header and the desired bytes without opening each file again.
           const verifiedSupplementIds = writtenFiles?.size ? components.flatMap((component, index) => {
@@ -1757,22 +1742,23 @@ export class PlatformRebuildSession {
         const config = await readCodexConfigFile(path.join(hostEntry.configRoot, 'config.toml'));
         evidence.userActivationEnabled = config.snapshot.plugins[entry.layout.nativeIdentity.registrationId!]?.enabled === true;
       }
+      let initialUserActivationEntry: unknown = 'unavailable';
       if (!confirmedCatalogRetirement && entry.binding.platform === 'copilot') {
         const hostEntry = entry.binding.consumers.find((consumer) => consumer.entry?.kind === 'cli')?.entry;
         if (hostEntry?.kind === 'cli') {
           const settings = await jsonObject(path.join(hostEntry.configRoot, 'settings.json'));
           const enabled = settings.enabledPlugins;
+          const id = entry.layout.nativeIdentity.registrationId!;
+          initialUserActivationEntry = enabled === undefined ? null
+            : enabled && typeof enabled === 'object' && !Array.isArray(enabled)
+              ? (Object.hasOwn(enabled, id) ? (enabled as Record<string, unknown>)[id] : null)
+              : 'unknown';
           evidence.userActivationEnabled = enabled === undefined ? false : enabled && typeof enabled === 'object' && !Array.isArray(enabled)
-            ? (enabled as Record<string, unknown>)[entry.layout.nativeIdentity.registrationId!] === true : 'unknown';
+            ? (enabled as Record<string, unknown>)[id] === true : 'unknown';
         }
       }
-      if (!confirmedCatalogRetirement && entry.binding.scope.kind === 'project' && ['codex', 'copilot'].includes(entry.binding.platform)) {
-        const plannedUser = [...this.requestedOperations.values()].find((request) => request.scope === 'user'
-          && request.platform === input.platform && sourceIdentity(request).sourceIdentity === entry.binding.plugin.sourceIdentity
-          && sourceIdentity(request).pluginId === entry.binding.plugin.pluginId);
-        if (plannedUser) {
-          evidence.userActivationEnabled = !['remove', 'cleanup'].includes(operation(plannedUser));
-        }
+      if (plannedUser) {
+        evidence.userActivationEnabled = !['remove', 'cleanup'].includes(operation(plannedUser));
       }
       const priorPackage = inspected.components.find((slot) => 'path' in slot.component
         && slot.component.path === entry.layout.packageRoot && ['present', 'partial'].includes(slot.state))?.component;
@@ -1828,7 +1814,14 @@ export class PlatformRebuildSession {
         blockedReceipts.push({ bindingId: entry.binding.id, effects: [], after: preparationObservation,
           unmet: expected.unmet.map((gap) => ({ ...gap, productIds: entry.binding.consumers.map((consumer) => consumer.id) })),
           reload: 'none', diagnostics: result.diagnostics });
-      } else { deployments.push(result.prepared); plans.push(result.prepared.plan); }
+      } else {
+        deployments.push(result.prepared);
+        plans.push(result.prepared.plan);
+        const writesUserActivation = !confirmedCatalogRetirement && !plannedUser && entry.binding.scope.kind === 'project'
+          && entry.binding.platform === 'copilot'
+          && result.prepared.plan.effects.some((effect) => effect.kind === 'activate' || effect.kind === 'deactivate');
+        if (writesUserActivation) expectedUserActivationEntry = { value: initialUserActivationEntry };
+      }
     }
     target.ownedComponents = plans.flatMap((plan) => plan.evidence.ownership.map((item) => item.component));
     target.desiredOwnedComponents = target.ownedComponents;
@@ -1912,21 +1905,19 @@ export class PlatformRebuildSession {
       // the first writer and the only execution preflight it needs.
       if (lockedBatch() && plan.binding.platform === 'codex' && plan.effects.length
         && (plan.operation === 'ensure' || plan.operation === 'reinstall')) return true;
+      if (plan.operation === 'remove' || plan.operation === 'cleanup') {
+        return plan.binding.platform === target.identity.platform;
+      }
       const hiddenEmptyPiProject = piProjectRegistrationHidden(plan.binding, driverState.before)
         && driverState.before.package === 'absent' && driverState.before.ownership === 'absent'
         && plan.evidence.sharedReferences === 'none' && plan.evidence.ownership.every((item) => item.state === 'absent')
         && plan.effects.every((effect) => ['publish-package', 'register'].includes(effect.kind));
       const checkedBatch = this.context.batchInstallPlatform === plan.binding.platform && plan.binding.platform !== 'codex';
-      const isBuiltinCursorWorkspaceHook = (effect: FrozenDeploymentPlan['effects'][number]): boolean =>
-        effect.kind === 'write-supplement'
-        && plan.binding.route === 'cursor-workspace-hook'
-        && driverState.contributions.some((entry) => entry.effectId === effect.id && entry.contribution.id === 'cursor-workspace-open');
       return plan.operation === 'ensure' && (!lockedBatch() || plan.effects.length > 0) && (checkedBatch || ['copilot-marketplace', 'pi-package'].includes(plan.binding.route))
         && plan.binding.platform === target.identity.platform && plan.expected.components.length > 0 && plan.expected.unmet.every(isDeliveryCapabilityGap)
         && driverState.before.package !== 'unknown' && (driverState.before.registration !== 'unknown' || hiddenEmptyPiProject)
         && ['absent', 'aw', 'shared'].includes(driverState.before.ownership)
-        && plan.effects.every((effect) => ['publish-package', 'register', 'refresh', 'activate'].includes(effect.kind)
-          || isBuiltinCursorWorkspaceHook(effect));
+        && plan.effects.every((effect) => ['publish-package', 'register', 'refresh', 'activate'].includes(effect.kind));
     };
     let privateStaging: string | undefined;
     let stagedPackage: string | undefined;
@@ -2081,7 +2072,8 @@ export class PlatformRebuildSession {
           if (!canVerifyAtExecution()) throw new Error('deploymentExecutionVerificationUnsupported');
           // Keep failures outside the lifecycle catch so the caller retains its
           // preflight error classification. Only this call can consume success.
-          if (input.platform !== 'codex') {
+          const removingPlan = deployments[0]!.plan.operation === 'remove' || deployments[0]!.plan.operation === 'cleanup';
+          if (input.platform !== 'codex' || removingPlan) {
             lockedBatch()?.refreshExecutionInspection(input.platform);
             await verifyChecks(checks.values(), lockedBatch(), 'execution');
             verifiedPlan = deployments[0]!.plan;
@@ -2202,13 +2194,6 @@ export class PlatformRebuildSession {
                   writtenFiles.set(component.path, { componentIds: contribution.componentIds,
                     digest: crypto.createHash('sha256').update(renderOwnedTextFile(content, component.identity)).digest('hex') });
                 }
-              } else if (component.kind === 'shared-config' && component.locator.kind === 'cursor-workspace-hook') {
-                const locator = component.locator;
-                const value = await jsonObject(locator.hooksPath);
-                const { hooks, entries } = cursorHooks(value);
-                const desired = cursorHooks(await jsonObject(contribution.stagingPath)).entries;
-                await atomicReplaceSafeFile({ filePath: component.locator.hooksPath, allowedRoot: path.dirname(component.locator.hooksPath), label: 'Cursor workspaceOpen',
-                  content: `${JSON.stringify({ ...value, hooks: { ...hooks, workspaceOpen: [...entries.filter((item) => cursorHookEntryCommand(item) !== locator.command), ...desired] } }, null, 2)}\n` });
               } else if (component.kind === 'shared-config' && component.locator.kind === 'host-permissions') {
                 const locator = component.locator;
                 const changed = await updateHostPermissions(ctx, locator, await jsonObject(contribution.stagingPath),
@@ -2248,7 +2233,7 @@ export class PlatformRebuildSession {
               const locator = component.kind === 'shared-config' && component.locator.kind === 'host-permissions' ? component.locator : undefined;
               const restorations: import('../platforms/contracts.js').Diagnostic[] = [];
               let permissionFailure: unknown;
-              const executor = locator ? { ...this.ownership, removeShared: async () => {
+              const executor = locator && this.ownership ? { ...this.ownership, removeShared: async () => {
                 try {
                   if (grokDisableConfigPath && grokDisablePackage && !grokDisableConfigRecorded
                     && locator.platform === 'grok' && locator.settingsPath === grokDisableConfigPath) {

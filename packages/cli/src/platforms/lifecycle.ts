@@ -50,7 +50,6 @@ function contributionDestination(component: OwnedComponent): string | null {
   if ('path' in component) return component.path;
   if (!('locator' in component)) return null;
   if (component.locator.kind === 'claude-permissions' || component.locator.kind === 'host-permissions') return component.locator.settingsPath;
-  if (component.locator.kind === 'cursor-workspace-hook') return component.locator.hooksPath;
   return null;
 }
 function matchesContribution(component: OwnedComponent, contribution: HostContribution): boolean {
@@ -59,8 +58,6 @@ function matchesContribution(component: OwnedComponent, contribution: HostContri
       || contribution.kind === 'owned-directory' && (component.kind === 'owned-directory' || component.kind === 'skill-directory'));
   if (!('locator' in component) || contribution.kind !== 'config-entry') return false;
   if (component.locator.kind === 'claude-permissions' || component.locator.kind === 'host-permissions') return component.locator.settingsPath === contribution.destination;
-  if (component.locator.kind === 'cursor-workspace-hook') return component.locator.hooksPath === contribution.destination
-    && component.locator.ownerKey === contribution.mergeKey;
   return false;
 }
 function belowRoot(root: string | null, destination: string): boolean {
@@ -650,12 +647,11 @@ export async function executePlatformLifecycle(ctx: MutationContext,
       if (sharedKey) ctx.nativeEffects?.set(sharedKey, Promise.resolve({ mutation: 'confirmed', changed: true }));
     }
   }
-  if ((plan.operation === 'ensure' || plan.operation === 'reinstall') && state.bundle && !plan.evidence.retainPackage) {
-    const cursorHook = binding.route === 'cursor-workspace-hook' ? receipt.after.workspaceOpen : 'present';
-    const code = cursorHook !== 'present' ? (cursorHook === 'absent' ? 'cursorWorkspaceOpenMissing' : 'cursorWorkspaceOpenUnconfirmed')
-      : binding.route === 'grok-directory' && requiredActivation === 'blocked' ? 'grokProjectAuthorizationDenied'
-        : binding.route === 'grok-directory' && requiredActivation !== 'enabled'
-          ? requiredActivation === 'disabled' ? 'nativeActivationDisabled' : 'nativeActivationUnconfirmed' : undefined;
+  if (binding.route === 'grok-directory' && (plan.operation === 'ensure' || plan.operation === 'reinstall')
+    && state.bundle && !plan.evidence.retainPackage) {
+    const code = requiredActivation === 'blocked' ? 'grokProjectAuthorizationDenied'
+      : requiredActivation === 'disabled' ? 'nativeActivationDisabled'
+        : requiredActivation !== 'enabled' ? 'nativeActivationUnconfirmed' : undefined;
     if (code) {
       receipt.diagnostics.push(lifecycleDiagnostic(binding, code,
         code === 'grokProjectAuthorizationDenied' ? 'Grok denied authorization for the selected project. Review the project in Grok before syncing.'

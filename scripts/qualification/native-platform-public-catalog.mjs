@@ -98,7 +98,7 @@ export async function qualifyProjectDependencies(ctx, report) {
   const rootFiles = [];
   for (const name of expectedNames) rootFiles.push(await readInstalled(ctx,
     nativePath(ctx, { id: root }, 'skill', nativePackage(rootTarget), name), name));
-  const namespace = { antigravity: '.agents', generic: '.agents', cursor: '.cursor', pi: '.pi', grok: '.grok',
+  const namespace = { antigravity: '.agents', generic: '.agents', pi: '.pi', grok: '.grok',
     opencode: '.opencode', codex: '.codex', claude: '.claude', copilot: '.github' }[ctx.platform];
   const publicRoot = path.join(ctx.project, namespace);
   const files = await fs.readdir(publicRoot, { recursive: true }).catch(error => {

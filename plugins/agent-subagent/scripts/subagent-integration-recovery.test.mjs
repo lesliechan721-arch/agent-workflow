@@ -241,7 +241,7 @@ test('lost worker result is fixed once and expires without regenerating work', {
 // registry. A key unique to each registry detects reuse of another platform.
 test('installed start selects the applied registry for each Native platform', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const platforms = ['codex', 'claude', 'antigravity', 'cursor', 'opencode', 'pi', 'copilot', 'grok'];
+  const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'];
   for (const platform of platforms) f.snapshots[platform].values.subagentCommands[0].key = `${platform}-fixture`;
   await f.save();
   const missingWorkspace = path.join(f.directory, 'missing-workspace');

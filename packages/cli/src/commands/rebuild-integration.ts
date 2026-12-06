@@ -102,12 +102,12 @@ import { canonicalNamespaceRoot } from '../platforms/identity.js';
 import { getManagedPlatformRoot } from '../platforms/layout.js';
 import type { NativeIdentity } from '../platforms/contracts.js';
 import type { ActionGraph } from '../lifecycle/action-planner.js';
-import { platformOwnership, PlatformRebuildSession } from './rebuild-platform-integration.js';
+import { PlatformRebuildSession } from './rebuild-platform-integration.js';
 
 const MARKETPLACE_NAME = 'aw';
 const LEGACY_MCP_OWNER_ENV = 'AW_AGENT_WORKFLOWS_OWNER';
 
-const platformRebuildSessions = new WeakMap<PreparedArtifactRenderResults, Map<PlatformName | undefined, PlatformRebuildSession>>();
+const platformRebuildSessions = new WeakMap<PreparedArtifactRenderResults, Map<string | undefined, PlatformRebuildSession>>();
 const commandPackageCandidates = new WeakMap<PreparedArtifactRenderResults, Map<string, Promise<PreparedManagedCommandPackage>>>();
 
 export function finalizePreparedPlatformRebuildSession(results: PreparedArtifactRenderResults): void {
@@ -1334,8 +1334,6 @@ function createNativeDriver(options: {
       switch (locator.kind) {
         case 'host-permissions':
           return await hasPermissionOwner(options.context.env, locator) ? 'present' : 'absent';
-        case 'cursor-workspace-hook':
-          return platformOwnership.inspectShared(component);
         case 'claude-permissions':
           return (await readClaudeSettings(locator.settingsPath)).awGenerated
             ?.permissions?.[locator.ownerKey] ? 'present' : 'absent';
@@ -1387,8 +1385,6 @@ function createNativeDriver(options: {
           if (options.context.removeHostPermissions) return options.context.removeHostPermissions(locator);
           await updateHostPermissions({ env: options.context.env, cwd: locator.projectRoot ?? locator.hostConfigRoot, invocationCwd: options.context.invocationCwd }, locator);
           return;
-        case 'cursor-workspace-hook':
-          return platformOwnership.removeShared(component);
         case 'claude-permissions': {
           const settings = await readClaudeSettings(locator.settingsPath);
           rebuildClaudePermissions(settings, locator.ownerKey);
@@ -1803,6 +1799,8 @@ export function createRebuildIntegration(options: {
   operationScopedNativePhases?: boolean;
   /** Ordinary-only reader; it must not replace any shared mutable session. */
   isolatedObservation?: true;
+  /** Isolated session key (e.g. per-platform cleanup epoch); participates in disposal and permission tracking without sharing sync sessions. */
+  sessionKey?: string;
 }): RebuildIntegration {
   options.context.scriptTimeoutMs ??= options.scriptTimeoutMs;
   const targets = [...(options.preparedTargets ?? [])];
@@ -1812,13 +1810,14 @@ export function createRebuildIntegration(options: {
     ?? commandPackageCandidates.get(renderResults) ?? new Map<string, Promise<PreparedManagedCommandPackage>>();
   if (!options.isolatedObservation) commandPackageCandidates.set(renderResults, packageCache);
   options.context.packagePreparationCache = packageCache;
-  const sessions = platformRebuildSessions.get(renderResults) ?? new Map<PlatformName | undefined, PlatformRebuildSession>();
+  const sessions = platformRebuildSessions.get(renderResults) ?? new Map<string | undefined, PlatformRebuildSession>();
   if (!options.isolatedObservation) platformRebuildSessions.set(renderResults, sessions);
+  const key = options.sessionKey ?? options.context.batchInstallPlatform;
   const platformSession = options.isolatedObservation ? new PlatformRebuildSession(options.context)
     : options.context.platformRebuildSession
-      ?? sessions.get(options.context.batchInstallPlatform)
+      ?? sessions.get(key)
       ?? new PlatformRebuildSession(options.context);
-  if (!options.isolatedObservation) sessions.set(options.context.batchInstallPlatform, platformSession);
+  if (!options.isolatedObservation) sessions.set(key, platformSession);
   options.context.platformRebuildSession = platformSession;
   platformSession.updateContext(options.context);
   platformSession.setOwnershipExecutor(driver.ownership);

@@ -12,8 +12,8 @@ const INTEGRITY = 'sha512-+hMNBSi35yfX0sKD+ZcRm9y5or7u313OdkcvrRvJAsAzGCaA8wRTu2
 const here = path.dirname(fileURLToPath(import.meta.url))
 const defaultReport = path.resolve(here, '../../.dev-workflows/user-plugin-recovery/qualification-provider.json')
 const SKILL = 'aw-qualification-probe'
-const AGENTS = ['codex', 'claude-code', 'cursor']
-const DISPLAY = ['Claude Code', 'Codex', 'Cursor']
+const AGENTS = ['codex', 'claude-code']
+const DISPLAY = ['Claude Code', 'Codex']
 
 function hash(bytes) { return createHash('sha256').update(bytes).digest('hex') }
 async function write(file, content) { await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, content) }
@@ -129,7 +129,6 @@ async function readLockProjection(file, redact) {
 async function prepareRoot(root) {
   const env = isolatedEnvironment(root)
   for (const key of ['HOME', 'AW_HOME', 'AW_CODEX_HOME', 'AW_CLAUDE_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'TMPDIR']) await fs.mkdir(env[key], { recursive: true })
-  await fs.mkdir(path.join(env.HOME, '.cursor'), { recursive: true })
   for (const key of ['GIT_CONFIG_GLOBAL', 'npm_config_userconfig', 'npm_config_globalconfig']) await write(env[key], '')
   return env
 }
@@ -166,7 +165,7 @@ async function acquireOfficial(root, env) {
 
 async function project(root, name) {
   const dir = path.join(root, name)
-  for (const part of ['.git', '.codex', '.claude', '.cursor']) await fs.mkdir(path.join(dir, part), { recursive: true })
+  for (const part of ['.git', '.codex', '.claude']) await fs.mkdir(path.join(dir, part), { recursive: true })
   return dir
 }
 
@@ -227,7 +226,7 @@ export async function runQualification({ cli: providedCli, reportPath = defaultR
     const added = await call('projectAdd', addArgs, main)
     const canonical = path.join(main, '.agents', 'skills', SKILL)
     const claude = path.join(main, '.claude', 'skills', SKILL)
-    const targets = { canonical: contentTree(await tree(canonical)), claudeCode: contentTree(await tree(claude)), codexSpecific: contentTree(await tree(path.join(main, '.codex', 'skills', SKILL))), cursorSpecific: contentTree(await tree(path.join(main, '.cursor', 'skills', SKILL))) }
+    const targets = { canonical: contentTree(await tree(canonical)), claudeCode: contentTree(await tree(claude)), codexSpecific: contentTree(await tree(path.join(main, '.codex', 'skills', SKILL))) }
     const lockAfter = await readJson(path.join(main, 'skills-lock.json'))
     const lockEntry = lockAfter.skills?.[SKILL] ? { ...lockAfter.skills[SKILL] } : null
     let lockSourceRelative = null
@@ -255,14 +254,14 @@ export async function runQualification({ cli: providedCli, reportPath = defaultR
     report.cases.sameNameCollision.observed = { canonicalForeignRemains: (await tree(path.join(collision, '.agents', 'skills', SKILL))).some(item => item.path === 'foreign.txt'), claudeForeignRemains: (await tree(path.join(collision, '.claude', 'skills', SKILL))).some(item => item.path === 'foreign.txt') }
     const global = await project(root, 'global-cwd')
     const foreignGlobal = { source: 'foreign/source', sourceType: 'github', sourceUrl: 'https://example.invalid/foreign', skillPath: 'skills/foreign', skillFolderHash: 'foreign-hash', installedAt: '2024-01-01T00:00:00.000Z', updatedAt: '2024-01-01T00:00:00.000Z' }
-    const globalInitialLock = { version: 3, skills: { 'foreign-skill': foreignGlobal }, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ['cursor'] }
+    const globalInitialLock = { version: 3, skills: { 'foreign-skill': foreignGlobal }, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ['codex'] }
     const xdgLockPath = globalLockPath(env)
     await write(xdgLockPath, `${JSON.stringify(globalInitialLock)}\n`)
     const projectBeforeGlobal = { canonical: contentTree(await tree(canonical)), claudeCode: contentTree(await tree(claude)), lock: await readLockProjection(path.join(main, 'skills-lock.json'), redact) }
     const globalRun = await call('globalAdd', [...addArgs, '--global'], global)
     const globalList = await call('globalList', ['list', '--json', '--global'], global)
     const globalLock = await readLockProjection(xdgLockPath, redact)
-    report.cases.globalAdd.observed = { canonical: contentTree(await tree(path.join(env.HOME, '.agents', 'skills', SKILL))), claudeCode: contentTree(await tree(path.join(env.CLAUDE_CONFIG_DIR, 'skills', SKILL))), codexSpecific: contentTree(await tree(path.join(env.CODEX_HOME, 'skills', SKILL))), cursorSpecific: contentTree(await tree(path.join(env.HOME, '.cursor', 'skills', SKILL))), projectCanonical: contentTree(await tree(path.join(global, '.agents', 'skills', SKILL))), projectLock: await readLockProjection(path.join(global, 'skills-lock.json'), redact), defaultGlobalLock: await readLockProjection(path.join(env.HOME, '.agents', '.skill-lock.json'), redact), lockPath: redact(xdgLockPath), lockBefore: redactPaths(globalInitialLock, redact), lockAfter: globalLock, projectBeforeGlobal, projectAfterGlobal: { canonical: contentTree(await tree(canonical)), claudeCode: contentTree(await tree(claude)), lock: await readLockProjection(path.join(main, 'skills-lock.json'), redact) } }
+    report.cases.globalAdd.observed = { canonical: contentTree(await tree(path.join(env.HOME, '.agents', 'skills', SKILL))), claudeCode: contentTree(await tree(path.join(env.CLAUDE_CONFIG_DIR, 'skills', SKILL))), codexSpecific: contentTree(await tree(path.join(env.CODEX_HOME, 'skills', SKILL))), projectCanonical: contentTree(await tree(path.join(global, '.agents', 'skills', SKILL))), projectLock: await readLockProjection(path.join(global, 'skills-lock.json'), redact), defaultGlobalLock: await readLockProjection(path.join(env.HOME, '.agents', '.skill-lock.json'), redact), lockPath: redact(xdgLockPath), lockBefore: redactPaths(globalInitialLock, redact), lockAfter: globalLock, projectBeforeGlobal, projectAfterGlobal: { canonical: contentTree(await tree(canonical)), claudeCode: contentTree(await tree(claude)), lock: await readLockProjection(path.join(main, 'skills-lock.json'), redact) } }
     report.cases.globalList.observed = globalList.code === 0 ? JSON.parse(globalList.stdout).filter(entry => entry.name === SKILL).map(entry => ({ name: entry.name, scope: entry.scope, agents: entry.agents, path: redact(entry.path), source: redact(entry.source) })) : null
     const beforeGlobalRepeat = { canonical: await tree(path.join(env.HOME, '.agents', 'skills', SKILL)), claudeCode: await tree(path.join(env.CLAUDE_CONFIG_DIR, 'skills', SKILL)) }
     await new Promise(resolve => setTimeout(resolve, 1200))
@@ -281,7 +280,6 @@ export async function runQualification({ cli: providedCli, reportPath = defaultR
       canonical: contentTree(await tree(path.join(defaultEnv.HOME, '.agents', 'skills', SKILL))),
       claudeCode: contentTree(await tree(path.join(defaultEnv.HOME, '.claude', 'skills', SKILL))),
       codexSpecific: contentTree(await tree(path.join(defaultEnv.CODEX_HOME, 'skills', SKILL))),
-      cursorSpecific: contentTree(await tree(path.join(defaultEnv.HOME, '.cursor', 'skills', SKILL))),
       projectCanonical: contentTree(await tree(path.join(defaultCwd, '.agents', 'skills', SKILL))),
       projectLock: await readLockProjection(path.join(defaultCwd, 'skills-lock.json'), redact),
       lockPath: redact(defaultLockPath), lockBefore: redactPaths(globalInitialLock, redact), lockAfter: await readLockProjection(defaultLockPath, redact),
@@ -297,7 +295,6 @@ export async function runQualification({ cli: providedCli, reportPath = defaultR
     const customEnv = await prepareRoot(customRoot)
     customEnv.HOME = path.join(customRoot, 'custom-home')
     customEnv.USERPROFILE = customEnv.HOME
-    await fs.mkdir(path.join(customEnv.HOME, '.cursor'), { recursive: true })
     const customCwd = await project(customRoot, 'neutral-cwd')
     const customLockPath = globalLockPath(customEnv)
     await write(customLockPath, `${JSON.stringify(globalInitialLock)}\n`)
@@ -307,7 +304,6 @@ export async function runQualification({ cli: providedCli, reportPath = defaultR
       canonical: contentTree(await tree(path.join(customEnv.HOME, '.agents', 'skills', SKILL))),
       claudeCode: contentTree(await tree(path.join(customEnv.CLAUDE_CONFIG_DIR, 'skills', SKILL))),
       codexSpecific: contentTree(await tree(path.join(customEnv.CODEX_HOME, 'skills', SKILL))),
-      cursorSpecific: contentTree(await tree(path.join(customEnv.HOME, '.cursor', 'skills', SKILL))),
       oldHomeCanonical: contentTree(await tree(path.join(customRoot, 'home', '.agents', 'skills', SKILL))),
       projectCanonical: contentTree(await tree(path.join(customCwd, '.agents', 'skills', SKILL))),
       projectLock: await readLockProjection(path.join(customCwd, 'skills-lock.json'), redact),
@@ -324,7 +320,7 @@ export async function runQualification({ cli: providedCli, reportPath = defaultR
     const foreignLockRoot = path.join(root, 'foreign-global-lock')
     const foreignLockEnv = await prepareRoot(foreignLockRoot)
     const foreignLockCwd = await project(foreignLockRoot, 'neutral-cwd')
-    const sameNameForeignLock = { version: 3, skills: { [SKILL]: foreignGlobal }, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ['cursor'] }
+    const sameNameForeignLock = { version: 3, skills: { [SKILL]: foreignGlobal }, dismissed: { findSkillsPrompt: true }, lastSelectedAgents: ['codex'] }
     await write(globalLockPath(foreignLockEnv), `${JSON.stringify(sameNameForeignLock)}\n`)
     const foreignGlobalLock = await call('globalForeignLockCollision', [...addArgs, '--global'], foreignLockCwd, undefined, foreignLockEnv)
     report.cases.globalForeignLockCollision.observed = { lockBefore: sameNameForeignLock, lockAfter: await readLockProjection(globalLockPath(foreignLockEnv), redact), canonical: contentTree(await tree(path.join(foreignLockEnv.HOME, '.agents', 'skills', SKILL))), claudeCode: contentTree(await tree(path.join(foreignLockEnv.CLAUDE_CONFIG_DIR, 'skills', SKILL))) }
@@ -382,7 +378,7 @@ export async function runQualification({ cli: providedCli, reportPath = defaultR
     report.qualifiedContent.observedCompleteTree = report.qualifiedContent.observedCompleteTree && same(sourceTree, report.cases.globalAdd.observed.canonical) && same(sourceTree, report.cases.globalAdd.observed.claudeCode)
     for (const label of ['globalAdd', 'globalDefaultAdd', 'globalCustomHomesAdd']) {
       const observed = report.cases[label].observed
-      if (!same(sourceTree, observed.canonical) || !same(sourceTree, observed.claudeCode) || observed.codexSpecific[0]?.kind !== 'missing' || observed.cursorSpecific[0]?.kind !== 'missing' || observed.projectCanonical[0]?.kind !== 'missing' || observed.projectLock.kind !== 'missing') report.blockers.push(`${label}LayoutMismatch`)
+      if (!same(sourceTree, observed.canonical) || !same(sourceTree, observed.claudeCode) || observed.codexSpecific[0]?.kind !== 'missing' || observed.projectCanonical[0]?.kind !== 'missing' || observed.projectLock.kind !== 'missing') report.blockers.push(`${label}LayoutMismatch`)
       if (observed.lockAfter.kind !== 'json' || !same(observed.lockAfter.value, observed.lockBefore)) report.blockers.push(`${label}LockMismatch`)
     }
     if (report.cases.globalAdd.observed.defaultGlobalLock.kind !== 'missing' || report.cases.globalDefaultAdd.observed.xdgLock.kind !== 'missing' || report.cases.globalCustomHomesAdd.observed.oldHomeCanonical[0]?.kind !== 'missing' || !same(projectBeforeGlobal, report.cases.globalAdd.observed.projectAfterGlobal)) report.blockers.push('globalScopeIsolationMismatch')

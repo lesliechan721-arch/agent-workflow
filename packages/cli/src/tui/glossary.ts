@@ -74,8 +74,6 @@ export function recoveryReason(code: string): string {
     platformPackageMissing: 'AW 源包缺失', nativePackageMissing: '原生消费副本缺失',
     nativePackageContentDrift: '原生消费副本需要刷新', nativePackageContentUnconfirmed: '原生消费副本未确认',
     componentOutputMissing: '必需的插件组件缺失', componentOutputUnconfirmed: '插件组件未确认',
-    cursorWorkspaceOpenMissing: '此范围缺少 Cursor workspaceOpen 入口',
-    cursorWorkspaceOpenUnconfirmed: '此范围的 Cursor workspaceOpen 入口未确认',
     grokProjectAuthorizationDenied: 'Grok 拒绝了当前项目授权',
     opencodeNativeObservationRequired: '尚未观察 OpenCode 运行时加载',
   };

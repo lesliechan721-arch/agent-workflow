@@ -48,7 +48,6 @@ export function getInstallRoute(platform: DeploymentBinding['platform'], scope: 
   switch (platform) {
     case 'codex': return 'codex-marketplace';
     case 'claude': return 'claude-marketplace';
-    case 'cursor': return 'cursor-workspace-hook';
     case 'antigravity': return scope.kind === 'user' && product.entry?.kind === 'cli' ? 'antigravity-cli' : 'antigravity-directory';
     case 'opencode': return 'opencode-directory';
     case 'pi': return 'pi-package';
@@ -95,11 +94,6 @@ export async function getDeploymentLayout(ctx: ReadContext, binding: DeploymentB
         kinds = kinds.filter((kind) => kind !== 'agent');
         supplementRoot = path.join(activationPath, 'agents');
       }
-      break;
-    case 'cursor-workspace-hook':
-      namespaceRoot = scope.kind === 'user' ? hostRoot : path.join(scopeRoot, '.cursor');
-      packageRoot = await resolveCursorPackageRoot(ctx, binding.plugin, scope, hostRoot);
-      activationPath = path.join(namespaceRoot, 'hooks.json');
       break;
     case 'antigravity-cli':
       if (scope.kind !== 'user') throw new Error('scope-unsupported');
@@ -261,11 +255,6 @@ export async function resolveDeployments(ctx: ReadContext, request: ResolveReque
   }
   if (!result.bindings.length && !result.exclusions.length) result.exclusions.push({ productId: null, reasonCode: 'client-missing' });
   return result;
-}
-
-export async function resolveCursorPackageRoot(ctx: ReadContext, plugin: PluginIdentity, scope: ScopeRef, configRoot = resolvePlatformConfigRoot('cursor', ctx)): Promise<string> {
-  const root = scope.kind === 'project' ? path.join(scope.projectRoot, '.cursor') : configRoot;
-  return canonicalizePathThroughExistingAncestor(path.join(root, 'aw-plugins', getDeploymentResourceKey(plugin)));
 }
 
 export function getProfileRenderScopes(platform: DeploymentBinding['platform'], activationScope: ScopeRef['kind']): ScopeRef['kind'][] {
