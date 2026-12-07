@@ -772,3 +772,16 @@ test('saved execution rejects credential rotation only for recovery', async (t) 
     { code: 'recoveryFailed' },
   );
 });
+
+// Test Value Gate: generated run and execution IDs must never start with '-'
+// so CLI callers can pass `--execution <id>` directly without flag ambiguity.
+test('generated run and execution IDs never start with a leading dash', async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 0);
+  const workspace = path.join(homeRoot, 'id-check-workspace');
+  await fs.mkdir(workspace);
+  for (let index = 0; index < 200; index += 1) {
+    const run = await store.createRun(context, 'fixture', workspace, identity, { executor: 'fake' });
+    assert.equal(run.meta.id.startsWith('-'), false);
+    assert.equal(run.meta.executionId.startsWith('-'), false);
+  }
+});

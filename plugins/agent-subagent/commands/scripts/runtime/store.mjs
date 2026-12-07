@@ -93,7 +93,8 @@ export async function createRun(context, name, workspace, installedIdentity = co
     fail('runUnavailable', 'The supplied execution selection or installed identity is invalid.');
   }
   await prepareRoot(context);
-  const id = randomBytes(8).toString('base64url');
+  let id;
+  do { id = randomBytes(8).toString('base64url'); } while (id.startsWith('-'));
   const key = randomBytes(16).toString('base64url');
   const handle = `aw8-${id}-${key}`;
   const entryDirectory = path.join(context.root, id);
@@ -104,7 +105,8 @@ export async function createRun(context, name, workspace, installedIdentity = co
 }
 
 async function prepareExecution(context, stable, paths, communication) {
-  const executionId = randomBytes(16).toString('base64url');
+  let executionId;
+  do { executionId = randomBytes(16).toString('base64url'); } while (executionId.startsWith('-'));
   const directory = path.join(paths.containerDirectory, executionId);
   await privateDirectory(directory);
   const children = [...(communication ? ['events', 'outbox', 'gaps'] : []), 'adapter'].map((part) => path.join(directory, part));
