@@ -1,7 +1,7 @@
 interface:
   display_name: git-pr
   short_description: "显式预览确认后按需普通推送并创建远端 ready PR，禁强推与主分支"
-  default_prompt: "使用 $git-pr 核对当前分支改动并展示完整 PR 预览，经我确认后创建远端 PR。"
+  default_prompt: "使用 $git-pr 核对当前分支改动并展示 PR 预览，经我确认后创建远端 PR。"
 
 policy:
   allow_implicit_invocation: false

@@ -19,7 +19,7 @@ aw plugin install git-toolkit --scope user
 | --- | --- |
 | [`git-commit`](skills/git-commit/) | 手动调用，按提交规范创建指定范围的本地提交（绝不 `git push`） |
 | [`git-reconcile`](skills/git-reconcile/) | `merge`、`rebase` 或 `cherry-pick` 发生冲突，或需要排查、协调跨分支语义与契约交互（绝不 `git push`） |
-| [`git-pr`](skills/git-pr/) | 手动调用，只读核查改动并展示完整预览，经确认后按需普通推送并默认创建远端 `ready` PR（支持 `draft` 与缺 CLI 降级本地草稿） |
+| [`git-pr`](skills/git-pr/) | 手动调用，只读核查改动并展示确认预览，经确认后按需普通推送并默认创建远端 `ready` PR（支持 `draft` 与缺 CLI 降级本地草稿） |
 
 ## 典型用法
 
@@ -36,7 +36,7 @@ $git-reconcile 深度审计将 origin/feature 合并到 main 是否存在跨文�
 ```
 
 ```text
-$git-pr 目标分支 main，先给我看完整预览，确认后再推送并创建 ready PR。
+$git-pr 目标分支 main，先给我看预览，确认后再推送并创建 ready PR。
 ```
 
 提交与 PR 示例使用 Codex 的调用方式。Claude Code 使用 `/git-toolkit:git-commit` / `/git-toolkit:git-pr`，Pi 使用 `/skill:git-commit` / `/skill:git-pr`，OpenCode 使用 `@git-commit` / `@git-pr`，Grok Build 使用 `/git-commit` / `/git-pr`。`git-reconcile` 在出现冲突或语义协调信号时可由支持自动调用的客户端启用，也支持显式调用以审计 clean merge。
@@ -49,7 +49,7 @@ $git-pr 目标分支 main，先给我看完整预览，确认后再推送并创�
 
 - **`git-commit`（手动）**：绝不执行 `git push`；提交前后检查目标范围与剩余状态，不通过 `git reset` 重排他人已暂存内容；不默认追加测试、构建或评审，拒绝时不绕过 hooks 或误用 `--amend`。
 - **`git-reconcile`（自动 / 手动）**：绝不执行 `git push`；不只处理冲突标记，也检查 clean merge 中可能出现的跨文件语义冲突；仅分析时不修改 refs、index 或 worktree；双方业务规则冲突且缺乏依据时停止并报告待决问题，不自行拍板或发明折中方案。
-- **`git-pr`（手动）**：预览确认前严格只读；仅经用户明确确认后才在非默认主分支执行普通 `git push -u`（如需）并创建远端 `ready` / `draft` PR；绝不执行 `--force` / `--force-with-lease` 强推、绝不在默认主分支推送或建 PR、绝不自动合并、绝不静默 `git add` / `git commit`；支持仓库 PR 正文模板与按需视图；同分支已有 open PR 时置顶链接与覆盖警示并确保正文与目标 `head` 一致（切换计划重起草）；缺 `gh` / `glab` 或未认证时降级输出本地草稿。
+- **`git-pr`（手动）**：确认前不改动仓库文件、Git 状态或远端（仅允许在系统临时目录暂存 PR 正文草稿）；仅经用户明确确认后才在非默认主分支执行普通 `git push -u`（如需）并创建远端 `ready` / `draft` PR；绝不执行 `--force` / `--force-with-lease` 强推、绝不在默认主分支推送或建 PR、绝不自动合并、绝不静默 `git add` / `git commit`；支持仓库 PR 正文模板与按需视图；同分支已有 open PR 时置顶链接与覆盖警示并确保正文与目标 `head` 一致（切换计划重起草）；缺 `gh` / `glab` 或未认证时降级输出本地草稿。
 
 ## 维护者
 
