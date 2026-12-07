@@ -22,7 +22,7 @@
 | `scripts/render-fragments.mjs` / `scripts/lib/candidate-pool-render.mjs` | 运行时跨插件片段渲染器（`fragmentProviders["candidate-pool"]`，`providerConfigKeys: []`）与共享候选池表格/短句渲染库。 |
 | 内建 `adapters/*-v7.mjs` | Codex、Claude Code、Antigravity 后端映射；真实支持范围分别验证。 |
 
-`agent-subagent` 保留调用方角色和任务约束。调用方先选定 `executor`/`model`/`reasoningEffort`，运行层只消费传入值；外部委派始终自动前置注入命令包内的中性默认底线，传入 `--instructions-file <path>` 时由父侧读取一次并附加在默认底线之后。
+`agent-subagent` 保留调用方角色和任务约束。调用方先选定 `executor`/`model`/`reasoningEffort`，运行层只消费传入值；外部委派始终自动前置注入命令包内的中性默认底线，按序重复传入 `--instructions-file <path>`（最多 16 个）时由父侧逐文件读取一次并以纯 `\n\n` 附加在默认底线之后。
 
 ## 配置、呈现与生效
 
@@ -127,9 +127,9 @@ run 资料放在用户 home 下的 `~/.aw-subagent`。恢复只保留最新执�
 
 CLI 必填 `--executor`，且必须只提供 `--prompt TEXT` 或 `--prompt-file PATH` 中的一项。父侧 `send` 和子侧 `send` 同理使用 `--text TEXT` 或 `--text-file PATH`。命令不读取 stdin；缺参、互斥、重复单值参数、未知或跨命令参数，以及 `--prompt -`、`--text -` 和文件参数值 `-` 均在创建/提交前返回参数错误，父侧为 `argumentsInvalid`，子侧为 `invalidArguments`，退出 2。需要单字符 `-` 使用内容为 `-` 的普通文件；名为 `-` 的文件使用 `./-` 或绝对路径。
 
-相对输入/输出路径按 caller cwd 解析，不相对 `--workspace` 或 producer root。输入只读取一次，必须为普通文件且最后一段不是 symlink，按严格 UTF-8 校验，不去 BOM、不 trim，拒绝全空白和 NUL。`prompt-file` 最大 256 KiB，默认底线与附加 `instructions-file` 合计最多 256 KiB，`text-file` 最多 24 KiB（24,576 UTF-8 字节）；长消息通过文件写入能力创建后使用 `--text-file`，argv 仍受宿主命令行限制；合成 prompt 最多 524352 bytes。文件错误、大小及输出合同见 [文件输入与输出](runtime.md#文件输入与输出)。`--instructions-file PATH` 可选；`native`、未知 key、重复 key 和无效配置在后端启动前报错，通过 config、sync 或 reinstall 修复。
+相对输入/输出路径按 caller cwd 解析，不相对 `--workspace` 或 producer root。输入只读取一次，必须为普通文件且最后一段不是 symlink，按严格 UTF-8 校验，不去 BOM、不 trim，拒绝全空白和 NUL。`prompt-file` 最大 256 KiB，默认底线与全部附加 `instructions-file`（可重复最多 16 个，按序以 `\n\n` 连接）合计最多 256 KiB，`text-file` 最多 24 KiB（24,576 UTF-8 字节）；长消息通过文件写入能力创建后使用 `--text-file`，argv 仍受宿主命令行限制；合成 prompt 最多 524352 bytes。文件错误、大小及输出合同见 [文件输入与输出](runtime.md#文件输入与输出)。`--instructions-file PATH` 可选且可重复（最多 16 个）；`native`、未知 key、重复 key 和无效配置在后端启动前报错，通过 config、sync 或 reinstall 修复。
 
-外部委派始终读取命令包内的中性默认底线（`assets/task-instructions.md`）并前置拼入外部 prompt。省略 `--instructions-file` 时仅使用该默认底线；传入非空路径时读取一次该文件并附加在默认底线之后，再与任务合成为一个 prompt。传入空字符串或坏文件均明确报错；默认底线与附加指令合计限 256 KiB，任务正文限 256 KiB。通信就绪时 adapter 可另行追加通信说明。外部适配器消费单一 prompt，指令和任务仍受实际任务授权与宿主权限约束。
+外部委派始终读取命令包内的中性默认底线（`assets/task-instructions.md`）并前置拼入外部 prompt。省略 `--instructions-file` 时仅使用该默认底线；按序传入 1–16 个路径时逐个读取一次并以纯 `\n\n` 附加在默认底线之后（不插文件名头），再与任务合成为一个 prompt。内置默认底线缺失、自身超限或无法容纳首项附加文件报 `installedRuntimeMissing`（退出 1，需 sync/reinstall）；`'-'` 或超过 16 项报 `argumentsInvalid`（退出 2）；其余显式附加项为空字符串、缺失、不可读或无效报 `instructionsInvalid`（退出 2，附 `--instructions-file #N` 1-based 序号），合计超 256 KiB 报 `instructionsTooLarge`（退出 2，附 `--instructions-file #N`），均在建 run 前整体报错；默认底线与全部附加指令合计限 256 KiB，任务正文限 256 KiB。通信就绪时 adapter 可另行追加通信说明。外部适配器消费单一 prompt，指令和任务仍受实际任务授权与宿主权限约束。
 
 工作区仅提供执行目录，关注的文件或目录写入任务提示。未知参数会在创建运行或启动适配器之前报错。
 

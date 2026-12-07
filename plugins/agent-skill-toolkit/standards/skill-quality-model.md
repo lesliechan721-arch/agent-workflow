@@ -16,5 +16,6 @@
 | EVAL.DESIGN | `skills/agent-skill/references/eval-design.md` | 通用 Eval 用例、fixture 与断言设计 |
 | EVAL.AUDIT | `skills/audit-agent-skill-evals/SKILL.md`、`references/eval-audit-standard.md` | 独立 Eval 源审核、公平对照与结果归因 |
 | EVAL.ADMISSION | `skills/audit-agent-skill-evals/references/formal-admission.md` | 运行器正式准入（preflight） |
+| SKILL.REFLECT | `skills/reflect-agent-skill/SKILL.md` | 显式会话复盘、3 项持久性门槛、三桶只读提案与插件缓存保护 |
 
-`agent-skill` 的所有参考与打包工具均共置在本 Skill 内，不再跨 Skill 复制投影。`audit-agent-skill-evals` 保持独立，用于隔离 Eval 审核与作者职责。
+`agent-skill` 的所有参考与打包工具均共置在本 Skill 内，不再跨 Skill 复制投影。`audit-agent-skill-evals` 保持独立，用于隔离 Eval 审核与作者职责；`reflect-agent-skill` 为手动显式入口，负责把真实会话摩擦按持久性门槛回流到既有 Skill 权威源码。

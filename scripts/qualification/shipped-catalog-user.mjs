@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { addOfficialCatalog, qualifyShippedGitInstall, ordinaryGitSkills as ordinarySkills } from './native-platform-shipped-git.mjs';
+import { addOfficialCatalog, qualifyShippedGitInstall, manualGitSkills, ordinaryGitSkills as ordinarySkills } from './native-platform-shipped-git.mjs';
 import { renderExpectedFragments, shippedDynamicPlugins } from './native-platform-public-catalog.mjs';
 import { executePublicAw } from './native-platform-public-process.mjs';
 import { prepareEnvironment, repoRoot, sha256 } from './native-platform-runtime.mjs';
@@ -76,13 +76,16 @@ async function declaredSkills(directory, includes = null) {
 
 async function assertGitProjection({ adapter, ctx, binding, unit, capabilities, prepared, manifest, stage, declared }) {
   const platform = adapter.platform;
-  assert.deepEqual([...declared.keys()].sort(), ['git-commit', ...ordinarySkills]);
-  assert.equal(declared.get('git-commit').fields['user-invocable'], true);
-  assert.equal(declared.get('git-commit').fields['disable-model-invocation'], true);
+  const expectedSkills = [...manualGitSkills, ...ordinarySkills].sort();
+  assert.deepEqual([...declared.keys()].sort(), expectedSkills);
+  for (const manual of manualGitSkills) {
+    assert.equal(declared.get(manual).fields['user-invocable'], true, manual);
+    assert.equal(declared.get(manual).fields['disable-model-invocation'], true, manual);
+  }
   const projection = await adapter.project({ ...ctx, stagingRoot: stage }, { binding, renderUnit: unit, capabilities,
     components: prepared.expected.components, resources: prepared.resources, policy: resolveInvocationPolicy(manifest, platform) });
   const names = projection.components.map(component => component.id.slice('skill:'.length)).sort();
-  assert.deepEqual(names, ['git-commit', ...ordinarySkills]);
+  assert.deepEqual(names, expectedSkills);
   for (const component of projection.components) {
     const name = component.id.slice('skill:'.length);
     const file = component.relativeOutputs.find(relative => relative.endsWith('/SKILL.md'));
@@ -92,7 +95,7 @@ async function assertGitProjection({ adapter, ctx, binding, unit, capabilities, 
       : projection.supplements.find(item => item.componentIds.includes(component.id)).stagingPath;
     const { fields, body } = skillFields(await fs.readFile(path.join(directory, 'SKILL.md'), 'utf8'));
     assert.equal(body, declared.get(name).body);
-    if (name !== 'git-commit') {
+    if (!manualGitSkills.includes(name)) {
       assert.notEqual(fields['disable-model-invocation'], true);
     } else if (platform === 'generic') {
       assert.equal(fields['user-invocable'], undefined);
@@ -112,7 +115,7 @@ async function assertGitProjection({ adapter, ctx, binding, unit, capabilities, 
         callback({ get: id => definitions.get(id), add: skill => definitions.set(skill.id, skill) });
         return { dispose() {} };
       } } });
-      assert.deepEqual([...definitions.keys()].sort(), ['git-commit', ...ordinarySkills]);
+      assert.deepEqual([...definitions.keys()].sort(), expectedSkills);
       assert.equal(definitions.get(name).autoinvoke, false);
       assert.equal(definitions.get(name).content, body);
       for (const ordinary of ordinarySkills) assert.notEqual(definitions.get(ordinary).autoinvoke, false);

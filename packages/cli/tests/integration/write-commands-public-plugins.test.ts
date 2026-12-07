@@ -111,7 +111,7 @@ describe('five namespaced write commands', () => {
     expect(install.nodeResults).toHaveLength(4);
     const toolkitSkills = Object.entries({
       'agent-content-toolkit': ['agent-content'],
-      'agent-skill-toolkit': ['agent-skill', 'audit-agent-skill-evals'],
+      'agent-skill-toolkit': ['agent-skill', 'audit-agent-skill-evals', 'reflect-agent-skill'],
       'aw-development-toolkit': ['develop-aw', 'publish-aw-catalog'],
     });
     const toolkitFiles = new Map<string, Buffer>();

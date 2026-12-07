@@ -331,6 +331,7 @@ export const localAdapterBinding = { adapter: 'plugin', plugin: 'role-boundary-e
 
 async function stageLocalAdapter(catalog, script, marketplace) {
   const root = path.join(catalog, 'plugins', 'role-boundary-adapter');
+  await put(root, 'README.md', '# Role Boundary Adapter Fixture\n');
   await put(root, '.agents-plugin/plugin.json', JSON.stringify({
     schemaVersion: 4, kind: 'command', name: 'role-boundary-adapter', version: '0.1.0',
     description: 'Isolated role-boundary adapter fixture', marketplace,

@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "name": "git-toolkit",
   "version": "0.1.0",
-  "description": "提供本地 Git 提交，以及覆盖 merge、rebase 与 cherry-pick 的冲突解决与语义协调工作流。",
+  "description": "提供本地 Git 提交、覆盖 merge/rebase/cherry-pick 的冲突解决与语义协调，以及先预览确认后创建远端 PR 的显式工作流。",
   "platforms": [
     "codex",
     "claude",
@@ -22,7 +22,9 @@
       "merge",
       "rebase",
       "cherry-pick",
-      "conflicts"
+      "conflicts",
+      "pr",
+      "pull-request"
     ],
     "strict": true,
     "policy": {
@@ -32,7 +34,7 @@
   },
   "interface": {
     "displayName": "Git Toolkit",
-    "shortDescription": "精确创建本地提交，或协调 Git merge、rebase 与 cherry-pick 的冲突与语义交互",
+    "shortDescription": "精确创建本地提交、协调分支冲突与语义交互，或先预览确认后创建远端 PR",
     "capabilities": [
       "Skills"
     ]

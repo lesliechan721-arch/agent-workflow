@@ -366,6 +366,9 @@ test('parse rejects missing, mixed, repeated, stdin and removed options', () => 
     ['inspect', '--executor', 'x', '--include-native'],
     ['inspect', '--all', '--all'],
     ['inspect', ...Array.from({ length: 17 }, (_, i) => ['--executor', String(i)]).flat()],
+    ['start', '--executor', 'x', '--prompt', 'task', ...Array.from({ length: 17 }, (_, i) => ['--instructions-file', `f${i}.md`]).flat()],
+    ['start', '--executor', 'x', '--prompt', 'task', '--instructions-file', '-'],
+    ['start', '--executor', 'x', '--prompt', 'task', '--instructions-file', 'a.md', '--instructions-file', '-'],
     ['start', '--executor', 'x', '--prompt', 'task', '--file', 'file'],
     ['start', '--executor', 'x', '--prompt', 'task', '--mode', 'workspace'],
     ['send', '--run', 'x', '--text', 'a', '--text', 'b'], ['wait', '--run', 'x', '--text', 'a'],
@@ -377,6 +380,15 @@ test('parse rejects missing, mixed, repeated, stdin and removed options', () => 
   for (const args of invalid) assert.throws(() => cli.parseCommand(args), { code: 'argumentsInvalid' }, args.join(' '));
   assert.equal(cli.parseCommand(['start', '--executor', 'x', '--prompt-file', './-']).promptFile, './-');
   assert.equal(cli.parseCommand(['start', '--executor', 'x', '--prompt-file', './-']).executor, 'x');
+  assert.deepEqual(cli.parseCommand(['start', '--executor', 'x', '--prompt', 'task']).instructionsFiles, []);
+  assert.deepEqual(
+    cli.parseCommand(['start', '--executor', 'x', '--prompt', 'task', '--instructions-file', 'a.md', '--instructions-file', 'b.md']).instructionsFiles,
+    ['a.md', 'b.md'],
+  );
+  assert.deepEqual(
+    cli.parseCommand(['start', '--executor', 'x', '--prompt', 'task', '--instructions-file', './-']).instructionsFiles,
+    ['./-'],
+  );
   assert.equal(cli.parseCommand(['wait', '--run', 'x', '--run', 'x', '--timeout-ms', '0']).timeoutMs, 0);
 });
 

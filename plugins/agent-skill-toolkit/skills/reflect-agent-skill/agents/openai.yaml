@@ -1,0 +1,7 @@
+interface:
+  display_name: "Reflect Agent Skill"
+  short_description: "按三项持久性门槛复盘会话并迭代既有 Skill，禁改插件缓存"
+  default_prompt: "使用 $reflect-agent-skill 基于当前会话复盘相关 Skill，先输出只读分桶提案待我批准。"
+
+policy:
+  allow_implicit_invocation: false

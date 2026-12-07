@@ -1,0 +1,6 @@
+interface:
+  display_name: "dev-handoff"
+  short_description: "在系统临时目录写出脱敏跨宿主便携交接单与产物指针。"
+  default_prompt: "$dev-handoff 把当前会话浓缩为系统临时目录中的脱敏交接单并返回路径。"
+policy:
+  allow_implicit_invocation: false

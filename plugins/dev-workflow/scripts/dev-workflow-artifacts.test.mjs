@@ -17,11 +17,31 @@ const sourceManifest = testContext
   : manifest;
 
 const platforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic'];
-const manualSkills = ['dev-workflow', 'dev-design', 'dev-implement', 'dev-correct', 'dev-verify-author', 'dev-formal-verify-author'];
+const manualSkills = [
+  'dev-workflow', 'dev-research', 'dev-design', 'dev-implement',
+  'dev-retro', 'dev-handoff', 'dev-verify-author', 'dev-formal-verify-author',
+];
 const skillNames = [
   ...manualSkills,
   'dev-investigate', 'dev-debug', 'dev-architect', 'dev-tdd', 'dev-review', 'dev-verify', 'dev-benchmark',
 ];
+const skillLicenses = {
+  'dev-workflow': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
+  'dev-research': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
+  'dev-design': ['LICENSE.pstack.txt'],
+  'dev-implement': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
+  'dev-retro': ['LICENSE.matt-skills.txt', 'LICENSE.pstack.txt'],
+  'dev-handoff': ['LICENSE.matt-skills.txt'],
+  'dev-verify-author': ['LICENSE.pstack.txt'],
+  'dev-formal-verify-author': ['LICENSE.pstack.txt'],
+  'dev-investigate': ['LICENSE.pstack.txt'],
+  'dev-debug': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
+  'dev-architect': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
+  'dev-tdd': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
+  'dev-review': ['LICENSE.pstack.txt', 'LICENSE.matt-skills.txt'],
+  'dev-verify': ['LICENSE.pstack.txt'],
+  'dev-benchmark': ['LICENSE.pstack.txt'],
+};
 
 async function collectFiles(directory, relative = '', result = {}) {
   for (const entry of (await readdir(path.join(directory, relative), { withFileTypes: true }))
@@ -76,7 +96,13 @@ function assertMetadata(skillName, files, isGeneric) {
 
 function assertSkillClosure(skillName, files) {
   assert.ok(Object.hasOwn(files, 'README.md'), skillName);
-  assert.ok(Object.hasOwn(files, 'LICENSE.pstack.txt'), skillName);
+  const expectedLicenses = skillLicenses[skillName];
+  assert.ok(expectedLicenses?.length, `missing license expectation for ${skillName}`);
+  for (const licenseFile of expectedLicenses) {
+    assert.ok(Object.hasOwn(files, licenseFile), `${skillName} missing ${licenseFile}`);
+  }
+  const actualLicenses = Object.keys(files).filter((file) => /^LICENSE\.[^/]+\.txt$/u.test(file)).sort();
+  assert.deepEqual(actualLicenses, [...expectedLicenses].sort(), `${skillName} unexpected license set`);
   assert.ok(!Object.keys(files).some((file) => /^(?:evals|reports)\//u.test(file)), `${skillName} leaked author-only files`);
   for (const [name, body] of Object.entries(files)) {
     if (!name.endsWith('.md')) continue;
@@ -97,7 +123,7 @@ function assertSkillClosure(skillName, files) {
     assert.doesNotMatch(body, /\n{3,}/u, `${skillName}/${name}`);
     assert.doesNotMatch(
       body,
-      /\b(?:verify-project|measure-performance|author-project-verification|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md/u,
+      /\b(?:verify-project|measure-performance|author-project-verification|dev-correct|dev-worker|dev-build|dev-arena|dev-breakdown|dev-spec|dev-review-code|dev-review-spec|dev-review-loop|dev-simplify-code|decision-shape|project-context|source-fidelity|decisions-template|shape-template)\b|playbooks\/feature\.md|builds\/<round>\/work\.md/u,
       `${skillName}/${name}`,
     );
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/gu)) {
@@ -112,9 +138,9 @@ function assertSkillClosure(skillName, files) {
 }
 
 // Test Value Gate: public manifest profile, static assembly capabilities, and fragment bindings are consumed by AW and downstream plugins.
-test('declares the pure-static 13-Skill dev-workflow manifest with verifyPool, reviewPool and static assembly', () => {
+test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, reviewPool and static assembly', () => {
   assert.deepEqual(manifest.platforms, platforms);
-  assert.deepEqual(manifest.dependencies, ['decision-kit', 'human-content', 'agent-subagent', 'agent-orchestrate']);
+  assert.deepEqual(manifest.dependencies, ['decision-kit', 'human-content', 'agent-subagent', 'agent-orchestrate', 'agent-content-toolkit']);
   assert.deepEqual(manifest.interface.capabilities, ['Skills']);
   assert.equal(manifest.skills, './skills');
   assert.equal(manifest.artifacts, undefined);
@@ -172,7 +198,7 @@ test('declares the pure-static 13-Skill dev-workflow manifest with verifyPool, r
   assert.equal(manifest.fragments['review-independent'].params.noneEnding, '。');
 
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'design-playbook', 'implement-playbook', 'principles-design', 'principles-execution',
+    'core-rules', 'design-playbook', 'implement-playbook', 'principles-design', 'principles-execution', 'research-playbook',
   ]);
   if (testContext) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
@@ -190,6 +216,7 @@ const designPrincipleFiles = (await readdir(path.join(sourceRoot, 'shared/princi
 const executionPrincipleFiles = (await readdir(path.join(sourceRoot, 'shared/principles/execution')))
   .map((name) => `principles/${name}`).sort();
 const allPrincipleFiles = [...designPrincipleFiles, ...executionPrincipleFiles].sort();
+const sharedResearch = await readFile(path.join(sourceRoot, 'shared/research/playbooks/research.md'), 'utf8');
 const sharedDesign = await readFile(path.join(sourceRoot, 'shared/design/playbooks/design.md'), 'utf8');
 const sharedImplement = await readFile(path.join(sourceRoot, 'shared/implement/playbooks/implement.md'), 'utf8');
 
@@ -198,7 +225,7 @@ if (testContext) {
     ['canonical', path.join(root, 'skills'), false],
     ['generic', path.join(root, 'generic/skills'), true],
   ]) {
-    test(`${label}: built static bundle assembles all thirteen closed Skills with exact includes and projections`, async () => {
+    test(`${label}: built static bundle assembles all fifteen closed Skills with exact includes and projections`, async () => {
       const entries = (await readdir(skillsRoot, { withFileTypes: true }))
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name)
@@ -214,15 +241,24 @@ if (testContext) {
       }
 
       const workflow = outputs['dev-workflow'];
+      const research = outputs['dev-research'];
       const design = outputs['dev-design'];
       const implement = outputs['dev-implement'];
 
       assert.equal(designPrincipleFiles.length, 11);
-      assert.equal(executionPrincipleFiles.length, 3);
-      assert.equal(allPrincipleFiles.length, 14);
+      assert.equal(executionPrincipleFiles.length, 5);
+      assert.equal(allPrincipleFiles.length, 16);
+      assert.ok(!Object.hasOwn(workflow, 'principles/subtract-before-adding.md'));
 
-      assert.ok(workflow['SKILL.md'].includes(coreDiscipline), 'dev-workflow must inline shared core-rules and 14 principles');
-      assert.ok(implement['SKILL.md'].includes(coreDiscipline), 'dev-implement must inline shared core-rules and 14 principles');
+      const researchBody = sharedResearch.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
+      assert.ok(research['SKILL.md'].includes(researchBody), 'dev-research must inline shared research playbook');
+      assert.ok(!Object.hasOwn(research, 'playbooks/research.md'), 'dev-research must not ship duplicate playbooks/research.md');
+      assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('principles/')), [], 'dev-research must not ship principles/');
+      assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('references/')), [], 'dev-research must not ship references/');
+      assert.equal(workflow['playbooks/research.md'], sharedResearch);
+
+      assert.ok(workflow['SKILL.md'].includes(coreDiscipline), 'dev-workflow must inline shared core-rules and 16 principles');
+      assert.ok(implement['SKILL.md'].includes(coreDiscipline), 'dev-implement must inline shared core-rules and 16 principles');
 
       const implementBody = sharedImplement.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       const implementCorePos = implement['SKILL.md'].indexOf(coreDiscipline);
@@ -256,6 +292,7 @@ if (testContext) {
           'playbooks/implement.md',
           'playbooks/perf.md',
           'playbooks/refactor.md',
+          'playbooks/research.md',
         ],
       );
 
@@ -283,6 +320,8 @@ if (testContext) {
       assert.ok(outputs['dev-verify']['SKILL.md'].includes('{{aw.fragment:verify-independent}}'));
       assert.ok(outputs['dev-review']['SKILL.md'].includes('{{aw.fragment:review-independent}}'));
       assert.ok(outputs['dev-review']['references/adversarial-interrogate.md'].includes('{{aw.fragment:review-adversarial}}'));
+      assert.ok(Object.hasOwn(outputs['dev-review'], 'references/code-smells.md'));
+      assert.ok(!Object.hasOwn(outputs['dev-retro'], 'references/systemic-hardening.md'));
     });
   }
 }

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { antigravitySkillQuery, parseAntigravitySkillInventory } from './native-platform-antigravity-management.mjs';
-import { addOfficialCatalog, gitPluginId, ordinaryGitSkills, qualifyShippedGitInstall } from './native-platform-shipped-git.mjs';
+import { addOfficialCatalog, gitPluginId, manualGitSkills, ordinaryGitSkills, qualifyShippedGitInstall } from './native-platform-shipped-git.mjs';
 import { preparePublicClientPath } from './native-platform-public-aw.mjs';
 import { executePublicAw, publicAwNodeLauncher } from './native-platform-public-process.mjs';
 import { candidateFiles, execute, prepareEnvironment, repoRoot, sha256 } from './native-platform-runtime.mjs';
@@ -141,7 +141,7 @@ async function runQualification(executable, authenticatedSkills, report) {
     report.userDelivery = await qualifyShippedGitInstall({ ...context, scope: 'user' });
     const userDirectory = path.join(env.HOME, '.gemini', 'config', 'plugins', 'git-toolkit');
     const userBytes = () => Promise.all([nativeManifest, '.agent-workflows-owner.json',
-      ...['git-commit', ...ordinaryGitSkills].flatMap(name => [`skills/${name}/SKILL.md`, `skills/${name}/README.md`])]
+      ...[...manualGitSkills, ...ordinaryGitSkills].sort().flatMap(name => [`skills/${name}/SKILL.md`, `skills/${name}/README.md`])]
       .map(file => fs.readFile(path.join(userDirectory, file))));
     const userBefore = await userBytes();
     const userManifest = JSON.parse(userBefore[0]);
@@ -167,7 +167,7 @@ async function runQualification(executable, authenticatedSkills, report) {
     await fs.mkdir(path.dirname(foreign), { recursive: true });
     await fs.writeFile(foreign, 'Retain unrelated project files.\n');
 
-    const approved = [direct, ...['git-commit', ...ordinaryGitSkills].map(projectGit),
+    const approved = [direct, ...[...manualGitSkills, ...ordinaryGitSkills].sort().map(projectGit),
       ...names.flatMap(name => [1, 2].flatMap(revision => skillsFor(name, revision).map(skill => `${name}:${skill}`)))];
     const samples = {};
     report.sessions = { status: 'unverified', user: 'unobserved', project: 'unobserved',
@@ -245,10 +245,10 @@ async function runQualification(executable, authenticatedSkills, report) {
     if (authenticatedSkills && Object.values(samples).every(sample => sample.status === 'SUCCESS')) {
       const projectNames = revision => names.flatMap(name => skillsFor(name, revision).map(skill => `${name}:${skill}`));
       const present = (stage, expected, withGit = true) => {
-        const fixtures = [...expected, ...(withGit ? ['git-commit', ...ordinaryGitSkills].map(projectGit) : [])];
+        const fixtures = [...expected, ...(withGit ? [...manualGitSkills, ...ordinaryGitSkills].sort().map(projectGit) : [])];
         const rows = samples[stage].skills;
         assert.deepEqual(rows.map(({ name }) => name).sort(), fixtures.sort());
-        for (const row of rows) assert.equal(row.model_invocable, !['scope-manual', 'git-commit'].includes(row.name.split(':').at(-1)));
+        for (const row of rows) assert.equal(row.model_invocable, !['scope-manual', ...manualGitSkills].includes(row.name.split(':').at(-1)));
       };
       present('git-project-a', [direct]);
       present('git-project-b', [], false);

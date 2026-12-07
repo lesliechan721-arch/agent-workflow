@@ -28,12 +28,12 @@
 | `--executor KEY` | 必填 | 已配置的外部执行器 `key`。 |
 | `--prompt-file PATH` 或 `--prompt TEXT` | 二选一必填 | 非空 UTF-8 普通文件（≤256 KiB）或文本；不支持 `-` 或 stdin。 |
 | `--workspace DIR` | 可选，默认当前目录 | 工作目录。 |
-| `--instructions-file FILE` | 可选（附加） | 始终自动前置注入命令包内的中性默认底线（`assets/task-instructions.md`）；传入该参数时由父侧读取该 UTF-8 普通文件一次并附加在默认底线之后（两者合计 ≤256 KiB），空字符串、文件缺失或无效时明确报错。 |
+| `--instructions-file FILE` | 可选（可重复，最多 16 个） | 始终自动前置注入命令包内的中性默认底线（`assets/task-instructions.md`）；按出现顺序由父侧逐个读取一次 UTF-8 普通文件（禁末段 symlink）并以纯 `\n\n` 附加在默认底线之后（默认底线与全部附加文件及分隔符累计 ≤256 KiB，不插文件名头）；任一项为空、缺失、超限或无效即在建句柄前整体报错。 |
 | `--model MODEL` / `--reasoning-effort EFFORT` | 可选 | 传入选型阶段确定的具体模型 ID 与强度，不传空字符串；`inspect` 标明 `[efforts=none]` 或外部变体 ID 已含强度后缀（如 `*-high`）时省略 `--reasoning-effort`。 |
 | `--name NAME` | 可选，默认自动生成 | 仅展示，可重名；`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`。 |
 | `--deadline-ms N` | 可选，默认**无执行期限** | 仅明确要求时设置，单位毫秒。 |
 
-- **路径基准**：`--prompt-file`、`--instructions-file` 与 `--workspace` 的相对路径均按调用者 `cwd` 解析（引用其他 Skill 资产文件时传绝对路径）。
+- **路径基准与方法来源文件转发**：`--prompt-file`、`--instructions-file` 与 `--workspace` 的相对路径均按调用者 `cwd` 解析（引用 Skill 或其他标准文件时传绝对路径）。调用方 Skill 要求向外部执行器转发方法来源正文（自身 `SKILL.md`、随附 `references/` 或本机兄弟标准文件）时，直接按序重复传入多个 `--instructions-file` 原样附入权威全文，绝不由模型临场改写摘要或手工拼接临时文件，并在任务提示中写明附加文件的顺序与用途。
 - **模型运行时硬校验**：`--model` 含 `*` 返回 `modelPatternNotResolved`（退出码 2，先从目录解析具体变体 ID 再启动），命中 `disabled` 返回 `modelDisabled`（退出码 1，立即停报缺口），`explicit-only` 正常放行。
 - **后端拒绝处理**：参数被后端拒绝时，属**软偏好**则按 `inspect --executor "<key>"` 可用项或省略该参数重试并说明实际值（不切换执行器、不越过 `strict` 锁模型）；属**明确硬要求**则停止并报告缺口。
 

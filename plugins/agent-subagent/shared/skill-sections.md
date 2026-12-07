@@ -340,5 +340,5 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 - 需要按默认候选池、目录画像、4 档能力或自适应 `efforts` 选型，或运行 `inspect` 自省时，读取 [选型与自省](references/executor-selection.md)。
 - 选定非 `native` 外部执行器后，读取 [外部执行协议](references/external-execution.md)：`start`/`wait`/`result`/`stop`、共用回执格式、默认底线与附加 `--instructions-file` 及运行边界。
 - 需要向运行中外部代理发消息（`communication=true`）、恢复已结束任务（`resume=true`），或收到过程消息与投递缺口时，读取 [通讯与恢复](references/communication.md)。
-- [任务指令](assets/task-instructions.md) 为通用中性底线完整文本，所有外部委派均自动前置注入，`--instructions-file` 在其后附加（原生委派的 4 条核心底线已直接内联在 `SKILL.md`）。
+- [任务指令](assets/task-instructions.md) 为通用中性底线完整文本，所有外部委派均自动前置注入，可按序重复传入 `--instructions-file` 在其后原样附加（原生委派的 4 条核心底线已直接内联在 `SKILL.md`）。
 <!-- /aw:readme-references-external -->
