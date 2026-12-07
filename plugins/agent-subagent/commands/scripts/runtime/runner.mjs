@@ -1,70 +1,103 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail } from './contracts.mjs';
-import { safePath, readInputFile, executablePaths } from './files.mjs';
+import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail, identifier, text as validText, validateRecoverRequest } from './contracts.mjs';
+import { safePath, readInputFile, executablePaths, validateOutputFilePreflight } from './files.mjs';
 import { ADAPTERS } from './plan.mjs';
 import { resolveAdapterEnvironment } from './adapter-environment.mjs';
 export { resolveAdapterEnvironment, adapterEnvironment } from './adapter-environment.mjs';
 import { sameSourceIdentity } from './store.mjs';
 import { validateCommandHost, managedLaunch, managedCommandInvocation, resolveCommunicationLaunch, communicationEnvironment } from './managed-host.mjs';
 
+export { validateRequest, validateRecoverRequest } from './contracts.mjs';
+export { validateOutputFilePreflight } from './files.mjs';
 export { validateCommandHost } from './managed-host.mjs';
 const needsCommunicationCommand = (selected) => selected.executor.adapter === 'antigravity' && selected.communication;
-const EXECUTION_CONFIGURATION_SCHEMA = 2;
+const EXECUTION_CONFIGURATION_SCHEMA = 3;
+export const RECOVERY_TIMEOUT_MS = 15000;
 
-export function executionConfiguration(prepared, request) {
+function withCommunication(selected, interactive) {
+  if (interactive === true && selected.executor.communication === false) {
+    fail('communicationDisabled', 'Enable communication for the selected executor before requesting an interactive run.');
+  }
+  return { ...selected, communication: interactive === true };
+}
+
+async function outputFileFor(request, options) {
+  if (request.outputFile === undefined) return {};
+  return { outputFile: await validateOutputFilePreflight(request.outputFile, options.callerCwd) };
+}
+
+export function executionConfiguration(prepared, request = prepared) {
   const { prompt, sessionId, ...configuration } = prepared.request;
+  const deadlineMs = request.deadlineMs ?? prepared.deadlineMs;
   return { schema: EXECUTION_CONFIGURATION_SCHEMA, selected: prepared.selected, request: configuration,
     ...(prepared.commandHost ? { commandHost: prepared.commandHost } : {}),
     ...(prepared.managedLaunch ? { managedLaunch: prepared.managedLaunch } : {}),
     ...(prepared.communicationLaunch ? { communicationLaunch: prepared.communicationLaunch } : {}),
-    ...(request.deadlineMs === undefined ? {} : { deadlineMs: request.deadlineMs }) };
+    ...(deadlineMs === undefined ? {} : { deadlineMs }) };
 }
 
 export async function prepareResume(configuration, text, sessionId, options = {}) {
-  if (configuration?.schema !== EXECUTION_CONFIGURATION_SCHEMA || !configuration.selected || !configuration.request ||
+  if (!identifier(sessionId) || !validText(text) || !text.trim() || Buffer.byteLength(text) > LIMITS.taskBytes) {
+    fail('resumeInputInvalid', 'Resume requires a session identity and a nonblank prompt within the task byte limit.');
+  }
+  const launch = await prepareSaved(configuration, options, 'resume');
+  const request = { ...configuration.request, prompt: text, sessionId, communication: launch.selected.communication };
+  const output = await outputFileFor(options, options);
+  const { deadlineMs } = options.deadlineMs === undefined ? configuration : options;
+  return { ...launch, request, ...output, ...(deadlineMs === undefined ? {} : { deadlineMs }) };
+}
+
+async function prepareSaved(configuration, options, purpose) {
+  const resume = purpose === 'resume';
+  const changed = resume ? 'resumeExecutionChanged' : 'recoveryFailed';
+  if (configuration?.schema !== EXECUTION_CONFIGURATION_SCHEMA || !configuration.selected?.executor || !configuration.request ||
     !path.isAbsolute(configuration.selected.resourceRoot ?? '') || configuration.request.type !== 'start' ||
-    configuration.request.protocolVersion !== ADAPTER_PROTOCOL_VERSION || configuration.request.resume !== true) fail('resumeConfigurationUnavailable', 'The saved execution configuration is unavailable.');
+    configuration.request.protocolVersion !== ADAPTER_PROTOCOL_VERSION || (resume && configuration.request.resume !== true)) {
+    fail(resume ? 'resumeConfigurationUnavailable' : 'recoveryFailed', 'The saved execution configuration is unavailable.');
+  }
   const saved = configuration.selected;
   const installed = options.runtimeSnapshot;
   const identity = installed?.installedIdentity;
   if (!sameSourceIdentity(identity, saved.installedIdentity) ||
     !['pluginVersion', 'sourceContentDigest'].every((key) => typeof identity[key] === 'string' && identity[key] && identity[key] === saved.installedIdentity[key]) ||
-    !path.isAbsolute(installed.resourceRoot ?? '')) fail('resumeExecutionChanged', 'The original agent-subagent code or platform snapshot cannot be verified. Start a new run after sync or reinstall.');
+    !path.isAbsolute(installed.resourceRoot ?? '')) fail(changed, 'The original agent-subagent code or platform snapshot cannot be verified. Start a new run after sync or reinstall.');
   const builtin = ADAPTERS[saved.executor.adapter];
-  const selected = { ...saved, resourceRoot: installed.resourceRoot,
-    ...(builtin ? { entrypoint: path.join(installed.resourceRoot, 'scripts', 'adapters', builtin.entrypoint) } : {}) };
+  const selected = withCommunication({ ...saved, resourceRoot: installed.resourceRoot,
+    ...(builtin ? { entrypoint: path.join(installed.resourceRoot, 'scripts', 'adapters', builtin.entrypoint) } : {}) },
+  resume && options.interactive);
   await safePath(selected.resourceRoot, 'directory');
-  await safePath(path.join(selected.resourceRoot, 'scripts', 'worker.mjs'));
+  if (resume) await safePath(path.join(selected.resourceRoot, 'scripts', 'worker.mjs'));
   await safePath(configuration.request.workspace, 'directory');
   const source = { ...(options.environment ?? process.env) };
   let host;
-  if (selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected)) {
+  if (selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected) && configuration.commandHost) {
     host = await validateCommandHost({ ...source, AW_HOME: configuration.commandHost?.awHome,
       AW_COMMAND_HOST: JSON.stringify(configuration.commandHost) });
+  } else if (needsCommunicationCommand(selected)) {
+    host = await validateCommandHost(source);
   }
   const resolved = resolveAdapterEnvironment(source, selected.executor);
   if (host) Object.assign(resolved.environment, { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome });
   let frozenLaunch, communicationLaunch;
   try {
     if (selected.executor.adapter === 'plugin') {
-      frozenLaunch = await managedLaunch(host, selected.executor.plugin, resolved.environment, configuration.request.workspace, selected.executor.subcommand);
+      frozenLaunch = await managedLaunch(host, selected.executor.plugin, resolved.environment, configuration.request.workspace, selected.executor.subcommand, options);
     }
     if (needsCommunicationCommand(selected)) {
       communicationLaunch = await resolveCommunicationLaunch(selected, host, resolved.environment, configuration.request.workspace);
     }
   } catch (error) {
     if (!['managedCommandUnavailable', 'executorInvalid'].includes(error.code)) throw error;
-    fail('resumeExecutionChanged', 'The original managed command route is unavailable. Start a new run after sync or reinstall.');
+    fail(changed, 'The original managed command route is unavailable. Start a new run after sync or reinstall.');
   }
   if (!isDeepStrictEqual(frozenLaunch, configuration.managedLaunch) ||
-    !isDeepStrictEqual(communicationLaunch, configuration.communicationLaunch)) fail('resumeExecutionChanged', 'The original managed command launch changed. Start a new run with the intended configuration.');
+    communicationLaunch && configuration.communicationLaunch && !isDeepStrictEqual(communicationLaunch, configuration.communicationLaunch)) fail(changed, 'The original managed command launch changed. Start a new run with the intended configuration.');
   const executable = frozenLaunch ? managedCommandInvocation(host, frozenLaunch) : await executablePaths(selected.command, selected.entrypoint);
   if (communicationLaunch) Object.assign(resolved.environment, communicationEnvironment(host, communicationLaunch));
-  return { selected, executable, request: { ...configuration.request, prompt: text, sessionId }, ...resolved,
-    ...(host ? { commandHost: host } : {}), ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}),
-    ...(communicationLaunch ? { communicationLaunch } : {}), configuration: { ...configuration, selected } };
+  return { selected, executable, ...resolved, ...(host ? { commandHost: host } : {}),
+    ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}), ...(communicationLaunch ? { communicationLaunch } : {}) };
 }
 
 async function composePrompt(selected, instructionsFiles = [], task, callerCwd) {
@@ -94,8 +127,10 @@ async function composePrompt(selected, instructionsFiles = [], task, callerCwd) 
 }
 
 export async function prepareRun(selected, request, options = {}) {
+  selected = withCommunication(selected, request.interactive);
+  const output = await outputFileFor(request, options);
   const hasText = request.prompt !== undefined, hasFile = request.promptFile !== undefined;
-  if (request.prompt === '-' || request.promptFile === '-' || request.instructionsFiles?.includes('-')) fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
+  if (request.promptFile === '-' || request.instructionsFiles?.includes('-')) fail('argumentsInvalid', 'File options require a regular file path.');
   if (hasText === hasFile) fail('argumentsInvalid', 'Supply exactly one of --prompt TEXT or --prompt-file PATH.');
   const callerCwd = options.callerCwd ?? process.cwd();
   const workspace = await fs.realpath(path.resolve(callerCwd, request.workspace ?? callerCwd)).catch(() => fail('workspaceMissing', 'The workspace is missing.'));
@@ -109,13 +144,7 @@ export async function prepareRun(selected, request, options = {}) {
   }
   if (!task.trim()) fail('inputEmpty', 'The prompt is empty. Supply a task.');
   const prompt = await composePrompt(selected, request.instructionsFiles ?? [], task, callerCwd);
-  const source = { ...(options.environment ?? process.env) };
-  const host = selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected) ? await validateCommandHost(source) : undefined;
-  let executable;
-  if (selected.executor.adapter !== 'plugin') {
-    try { executable = await executablePaths(selected.command, selected.entrypoint); }
-    catch { fail('installedRuntimeMissing', 'The installed adapter resource is missing or unreadable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']); }
-  }
+  const launch = await prepareLaunch(selected, workspace, options);
   const wire = {
     protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'start', execution: { ...selected.execution },
     workspace, prompt, args: [...selected.executor.args], communication: selected.communication, resume: selected.resume,
@@ -123,13 +152,46 @@ export async function prepareRun(selected, request, options = {}) {
     ...(selected.executor.adapter === 'plugin' && selected.executor.options !== undefined ? { options: { ...selected.executor.options } } : {}),
     ...(selected.codex ? { codex: { ...selected.codex } } : {}),
   };
+  return { ...launch, originalWorkspace: workspace, request: wire, ...output,
+    ...(request.deadlineMs === undefined ? {} : { deadlineMs: request.deadlineMs }) };
+}
+
+async function prepareLaunch(selected, workspace, options) {
+  const source = { ...(options.environment ?? process.env) };
+  const host = selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected) ? await validateCommandHost(source) : undefined;
   const resolved = resolveAdapterEnvironment(source, selected.executor);
   if (host) Object.assign(resolved.environment, { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome });
-  const frozenLaunch = selected.executor.adapter === 'plugin' ? await managedLaunch(host, selected.executor.plugin, resolved.environment, workspace, selected.executor.subcommand) : undefined;
+  const frozenLaunch = selected.executor.adapter === 'plugin'
+    ? await managedLaunch(host, selected.executor.plugin, resolved.environment, workspace, selected.executor.subcommand, options)
+    : undefined;
+  let executable;
   if (frozenLaunch) executable = managedCommandInvocation(host, frozenLaunch);
+  else {
+    try { executable = await executablePaths(selected.command, selected.entrypoint); }
+    catch { fail('installedRuntimeMissing', 'The installed adapter resource is missing or unreadable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']); }
+  }
   const communicationLaunch = needsCommunicationCommand(selected) ? await resolveCommunicationLaunch(selected, host, resolved.environment, workspace) : undefined;
   if (communicationLaunch) Object.assign(resolved.environment, communicationEnvironment(host, communicationLaunch));
-  return { selected, executable, originalWorkspace: workspace, request: wire, ...resolved,
-    ...(host ? { commandHost: host } : {}), ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}),
-    ...(communicationLaunch ? { communicationLaunch } : {}) };
+  return { selected, executable, ...resolved, ...(host ? { commandHost: host } : {}),
+    ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}), ...(communicationLaunch ? { communicationLaunch } : {}) };
+}
+
+export async function prepareRecover(selectedOrConfig, binding, options = {}) {
+  if (binding?.recoverable === false) fail('recoveryUnsupported', 'Recovery is unavailable for this execution.');
+  const saved = selectedOrConfig?.schema === EXECUTION_CONFIGURATION_SCHEMA;
+  const selected = saved ? selectedOrConfig.selected : selectedOrConfig;
+  if (!selected?.execution || !selected.executor) fail('recoveryFailed', 'The saved execution configuration is unavailable.');
+  if (!binding?.sessionId) fail('recoveryNotFound', 'The execution did not bind a recoverable session.');
+  const workspace = saved ? selectedOrConfig.request?.workspace : await fs.realpath(path.resolve(options.callerCwd ?? process.cwd(), options.workspace ?? '.'));
+  const { sessionId, turnId, turnBaseline } = binding;
+  const request = validateRecoverRequest({
+    protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'recover', executor: selected.execution.executor,
+    workspace, args: [...selected.executor.args],
+    binding: { sessionId, ...(turnId === undefined ? {} : { turnId }), ...(turnBaseline === undefined ? {} : { turnBaseline }) },
+    ...(selected.codex ? { codex: { ...selected.codex } } : {}),
+    ...(selected.executor.options ? { options: { ...selected.executor.options } } : {}),
+  });
+  const launch = saved ? await prepareSaved(selectedOrConfig, options, 'recover')
+    : await prepareLaunch(withCommunication(selected, false), workspace, options);
+  return { ...launch, request, timeoutMs: RECOVERY_TIMEOUT_MS };
 }

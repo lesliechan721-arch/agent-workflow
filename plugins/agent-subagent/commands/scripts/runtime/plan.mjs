@@ -2,12 +2,12 @@ import path from 'node:path';
 import { validateConfiguredModels } from '../introspection/models.mjs';
 import { resolveModelPolicy } from '../introspection/model-policy.mjs';
 import { cleanString, fail, isPermissionMode } from './contracts.mjs';
-import { checkCodexArguments } from '../adapters/codex-v7.mjs';
+import { checkCodexArguments } from '../adapters/codex-arguments.mjs';
 
 export const ADAPTERS = Object.freeze({
-  codex: { entrypoint: 'codex-v7.mjs' },
-  'claude-code': { entrypoint: 'claude-code-v7.mjs' },
-  antigravity: { entrypoint: 'antigravity-v7.mjs' },
+  codex: { entrypoint: 'codex-v8.mjs' },
+  'claude-code': { entrypoint: 'claude-code-v8.mjs' },
+  antigravity: { entrypoint: 'antigravity-v8.mjs' },
 });
 import { validateEnvironmentConfig } from './adapter-environment.mjs';
 export { validateEnvironmentConfig } from './adapter-environment.mjs';

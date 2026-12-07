@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { constants } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { LIMITS, fail } from './contracts.mjs';
-import { protectPrivatePaths } from './platform.mjs';
+import { LIMITS, fail, text as validText } from './contracts.mjs';
+import { assertNoReparsePath, protectPrivatePaths } from './platform.mjs';
 import { safePath } from './safe-path.mjs';
 
 export { safePath };
@@ -79,7 +79,7 @@ export async function atomicJson(target, value) {
   await atomicJsonFiles([{ target, value }]);
 }
 
-async function publishJson(temporary, target) {
+async function publishFile(temporary, target) {
   for (let attempt = 0; ; attempt++) {
     try { await fs.rename(temporary, target); return; }
     catch (error) {
@@ -99,7 +99,7 @@ export function fileFailureDiagnostic(error, directory) {
     const temporary = /\.[a-f0-9]{16}\.tmp$/.test(relative);
     const published = temporary ? relative.slice(0, -21) : relative;
     const suffix = temporary ? '.tmp' : '';
-    if (/^(owner|snapshot|observed|launch|stop|final)\.json$/.test(published)) return published + suffix;
+    if (/^((owner|snapshot|binding|launch|stop|final|recovery)\.json|(draft|answer|recovered)\.md)$/.test(published)) return published + suffix;
     if (/^(outbox|events|gaps)\/[a-z0-9-]+\.json$/.test(published)) return published.split('/')[0] + '/record' + suffix;
     return 'other';
   };
@@ -110,22 +110,99 @@ export function fileFailureDiagnostic(error, directory) {
 }
 
 export async function atomicJsonFiles(entries) {
+  await atomicFiles(entries.map(({ target, value }) => ({ target, content: `${JSON.stringify(value)}\n` })));
+}
+
+export async function atomicText(target, content) {
+  await atomicFiles([{ target, content }]);
+}
+
+export async function atomicFiles(entries) {
   const created = [];
   try {
-    for (const { target, value } of entries) {
+    for (const { target, content } of entries) {
+      if (!validText(content)) fail('fileTextInvalid', 'Only valid UTF-8 text without NUL can be published.');
       const temporary = `${target}.${randomBytes(8).toString('hex')}.tmp`;
       const handle = await fs.open(temporary, 'wx', 0o600);
-      created.push({ target, temporary });
-      try { await handle.writeFile(`${JSON.stringify(value)}\n`); }
-      finally { await handle.close(); }
+      created.push({ target, temporary, handle, content });
     }
     await protectPrivatePaths(created.map(({ temporary }) => ({ target: temporary, kind: 'file' })));
-    // Publication remains atomic per file. A later rename failure does not
-    // roll back files that were already published successfully.
-    for (const { target, temporary } of created) await publishJson(temporary, target);
+    for (const { handle, content } of created) {
+      await handle.writeFile(content);
+      await handle.close();
+    }
+    // Each destination becomes visible only after its complete file is ready.
+    for (const { target, temporary } of created) await publishFile(temporary, target);
   } finally {
-    await Promise.all(created.map(({ temporary }) => fs.unlink(temporary).catch((error) => { if (error.code !== 'ENOENT') throw error; })));
+    await Promise.all(created.map(async ({ temporary, handle }) => {
+      if (handle.fd !== -1) await handle.close();
+      await fs.unlink(temporary).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    }));
   }
+}
+
+export async function validateOutputFilePreflight(target, callerCwd = process.cwd()) {
+  if (!validText(target) || !target.trim() || target === '-') fail('outputFileInvalid', 'Use a normal output file path.');
+  const resolved = path.resolve(callerCwd, target);
+  try { await assertNoReparsePath(path.dirname(resolved), 'directory'); }
+  catch { fail('outputFileInvalid', 'The output file parent must be an existing directory without links.'); }
+  try {
+    await fs.lstat(resolved);
+  } catch (error) {
+    if (error.code === 'ENOENT') return resolved;
+    throw error;
+  }
+  fail('outputFileExists', 'The output path already exists. Choose a new destination.');
+}
+
+export async function writeExclusiveText(target, content) {
+  if (!validText(content)) fail('fileTextInvalid', 'Only valid UTF-8 text without NUL can be published.');
+  const output = await validateOutputFilePreflight(target);
+  const handle = await fs.open(output, 'wx', 0o600).catch((error) => {
+    if (error.code === 'EEXIST') fail('outputFileExists', 'The output path already exists. Choose a new destination.');
+    throw error;
+  });
+  try {
+    await protectPrivatePaths([{ target: output, kind: 'file' }]);
+    await handle.writeFile(content);
+    await handle.close();
+  } catch (error) {
+    const own = await handle.stat().catch(() => null);
+    await handle.close().catch(() => {});
+    const current = await fs.lstat(output).catch(() => null);
+    if (own && current?.isFile() && own.ino === current.ino && own.dev === current.dev) await fs.unlink(output).catch(() => {});
+    throw error;
+  }
+}
+
+export async function readUtf8Slice(filePath, offset = 0, limit = LIMITS.outputBytes) {
+  if (!Number.isSafeInteger(offset) || offset < 0) fail('offsetInvalid', 'The offset must be a nonnegative integer.');
+  if (!Number.isSafeInteger(limit) || limit < 0) fail('limitInvalid', 'The byte limit is out of range.');
+  await assertNoReparsePath(filePath);
+  const handle = await fs.open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) fail('pathInvalid', 'The input is not a normal file.');
+    const totalBytes = stat.size;
+    if (offset > totalBytes) fail('offsetInvalid', 'The offset exceeds the file length.');
+    const length = Math.min(limit, totalBytes - offset);
+    const buffer = Buffer.alloc(Math.min(length + 1, totalBytes - offset));
+    let count = 0;
+    while (count < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, count, buffer.length - count, offset + count);
+      if (!bytesRead) fail('fileChanged', 'The text file changed while it was read.');
+      count += bytesRead;
+    }
+    const continuation = (byte) => (byte & 0xc0) === 0x80;
+    if (count && continuation(buffer[0])) fail('offsetInvalid', 'The offset falls within a UTF-8 character.');
+    let end = length;
+    if (length < count && continuation(buffer[length])) {
+      while (end > 0 && continuation(buffer[end])) end--;
+      if (limit > 0 && end === 0) fail('limitInvalid', 'The byte limit is smaller than the next UTF-8 character.');
+    }
+    const endOffset = offset + end;
+    return { text: textFromBytes(buffer.subarray(0, end)), offset, endOffset, nextOffset: endOffset, totalBytes, eof: endOffset === totalBytes };
+  } finally { await handle.close(); }
 }
 
 export async function readJson(target, maximumBytes = LIMITS.resultBytes) {

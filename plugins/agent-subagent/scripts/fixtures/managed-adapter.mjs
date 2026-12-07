@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const pluginBinding = { adapter: 'plugin', plugin: 'fixture/adapter', subcommand: 'execute' };
-export const contractId = 'aw.subagent-adapter.v7';
+export const contractId = 'aw.subagent-adapter.v8';
 export const revision = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
 
 export function adapterDescriptor(directory, { plugin = pluginBinding.plugin, subcommand = pluginBinding.subcommand } = {}) {

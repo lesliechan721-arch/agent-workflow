@@ -4,17 +4,20 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { atomicJson, atomicJsonFiles, readJson, safePath } from './files.mjs';
-import { ADAPTER_PROTOCOL_VERSION, fail, STATES, runId, validateResult, validateInitialization, validateDiagnostics } from './contracts.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { atomicJson, atomicJsonFiles, atomicFiles, readJson, safePath } from './files.mjs';
+import { fail, RuntimeError, LIMITS, STATES, TURN_STATUSES, runId, validateInitialization, validateDiagnostics, absolutePath, identifier,
+  epochMs, label, fields, text, code, validateBinding, validateRecovery, redact } from './contracts.mjs';
 import { currentUserIdentity, protectPrivatePath, protectPrivatePaths, verifyPrivatePath, verifyPrivatePaths, assertNoReparseTree } from './platform.mjs';
+import { sanitizeDiagnostics } from './diagnostics.mjs';
 import { processTable } from './processes.mjs';
 import { windowsNativeOperation } from './windows-native.mjs';
 
 export const CACHE_MS = 86400000;
 export const terminal = (state) => STATES.includes(state);
 export const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const RUN_SCHEMA = 6;
-const handlePattern = /^aw6-([A-Za-z0-9_-]{11})-([A-Za-z0-9_-]{22})$/;
+export const RUN_SCHEMA = 8;
+const handlePattern = /^aw8-([A-Za-z0-9_-]{11})-([A-Za-z0-9_-]{22})$/;
 const runKeyPattern = /^[A-Za-z0-9_-]{22}$/;
 const recordName = /^[a-z0-9-]+\.json$/;
 const identityKeys = ['sourceId', 'sourceIdentity', 'pluginId', 'pluginName', 'platform'];
@@ -33,7 +36,7 @@ function retentionMilliseconds(context, meta) {
 
 export function parseHandle(handle) {
   const match = typeof handle === 'string' && handle.match(handlePattern);
-  if (!match) fail('runUnavailable', 'Use a current aw6 run handle or start a new run. Older run handles need to be cleared separately.');
+  if (!match) fail('runUnavailable', 'Use a current aw8 run handle or start a new run. Older run handles need to be cleared separately.');
   return { id: match[1], key: match[2] };
 }
 
@@ -48,7 +51,7 @@ export async function storeContext(options = {}) {
     if (!path.isAbsolute(root) || path.normalize(root) !== root || path.basename(root) !== '.aw-subagent') fail('pathInvalid', 'The runtime root is invalid.');
     await safePath(path.dirname(root), 'directory');
   }
-  return { owner, root, retentionHours: options.retentionHours === undefined ? 24 : options.retentionHours,
+  return { owner, root, retentionHours: options.retentionHours === undefined ? 72 : options.retentionHours,
     sourceIdentity: options.sourceIdentity, table: undefined };
 }
 
@@ -84,54 +87,60 @@ async function prepareRoot(context) {
   await verifyPrivatePath(context.root, 'directory', context.owner);
 }
 
-export async function createRun(context, name, workspace, installedIdentity = context.sourceIdentity) {
+export async function createRun(context, name, workspace, installedIdentity = context.sourceIdentity, { executor, model, communication = false } = {}) {
+  if (!absolutePath(workspace) || !identifier(executor) || model !== undefined && !identifier(model)
+      || name != null && !label(name) || typeof communication !== 'boolean' || !sameSourceIdentity(installedIdentity, installedIdentity)) {
+    fail('runUnavailable', 'The supplied execution selection or installed identity is invalid.');
+  }
   await prepareRoot(context);
   const id = randomBytes(8).toString('base64url');
   const key = randomBytes(16).toString('base64url');
-  const handle = `aw6-${id}-${key}`;
+  const handle = `aw8-${id}-${key}`;
   const entryDirectory = path.join(context.root, id);
   const containerDirectory = path.join(entryDirectory, 'executions');
   await privateDirectory(entryDirectory);
   await privateDirectory(containerDirectory);
-  return prepareExecution(context, { id, key, owner: context.owner, name: name ?? `agent-${id.slice(-8)}`, workspace, installedIdentity }, { entryDirectory, containerDirectory, handle });
+  return prepareExecution(context, { id, key, owner: context.owner, name: name ?? `agent-${id.slice(-8)}`, workspace, installedIdentity, executor, ...(model === undefined ? {} : { model }), createdAt: Date.now() }, { entryDirectory, containerDirectory, handle }, communication);
 }
 
-async function prepareExecution(context, stable, paths) {
+async function prepareExecution(context, stable, paths, communication) {
   const executionId = randomBytes(16).toString('base64url');
   const directory = path.join(paths.containerDirectory, executionId);
   await privateDirectory(directory);
-  const children = ['events', 'outbox', 'gaps', 'adapter'].map((part) => path.join(directory, part));
+  const children = [...(communication ? ['events', 'outbox', 'gaps'] : []), 'adapter'].map((part) => path.join(directory, part));
   for (const target of children) await fs.mkdir(target, { mode: 0o700 });
   await protectPrivatePaths(children.map((target) => ({ target, kind: 'directory' })));
-  const meta = { schema: RUN_SCHEMA, ...stable, executionId,
+  const meta = { schema: RUN_SCHEMA, ...stable, executionId, communication,
     token: randomBytes(24).toString('hex'), worker: null, processes: [],
-    createdAt: Date.now(), terminalAt: null, localTreeStopped: false };
-  const snapshot = { state: 'starting', sequence: 1, ready: false, initialization: null, initializationSequence: 0 };
+    terminalAt: null, localTreeStopped: false };
+  const snapshot = { state: 'starting', sequence: 1, ready: false, initialization: null, initializationSequence: 0,
+    answerKind: 'missing', answerBytes: 0 };
   await atomicJsonFiles([
     { target: path.join(directory, 'owner.json'), value: meta },
     { target: path.join(directory, 'snapshot.json'), value: snapshot },
-    { target: path.join(directory, 'observed.json'), value: { sequence: 0, initializationSequence: 0, terminalConsumed: false } },
   ]);
   return { ...paths, directory, meta, snapshot };
 }
 
-export async function createExecution(context, previous) {
+export async function createExecution(context, previous, { communication = false } = {}) {
   const entry = await readEntry(context, previous.meta.id);
-  if (entry.key !== previous.meta.key) fail('runUnavailable', 'The run ownership changed.');
+  if (entry.key !== previous.meta.key || entry.executionId !== previous.meta.executionId) fail('runUnavailable', 'The current execution changed.');
+  if (typeof communication !== 'boolean') fail('runUnavailable', 'The communication setting is invalid.');
   const paths = executionPaths(context, previous.directory);
   await verifyPrivatePath(paths.containerDirectory, 'directory', context.owner);
   // Never recreate the container: a successful empty-container cleanup wins.
-  const { id, key, owner, name, workspace, installedIdentity } = previous.meta;
-  return prepareExecution(context, { id, key, owner, name, workspace, installedIdentity }, {
+  const { id, key, owner, name, workspace, installedIdentity, executor, model, createdAt } = entry;
+  return prepareExecution(context, { id, key, owner, name, workspace, installedIdentity, executor, ...(model === undefined ? {} : { model }), createdAt }, {
     entryDirectory: paths.entryDirectory, containerDirectory: paths.containerDirectory, handle: previous.handle,
-  });
+  }, communication);
 }
 
 export async function publishRun(context, run) {
   const verified = await readExecution(context, run.directory, { entry: false });
   if (verified.meta.token !== run.meta.token) fail('runUnavailable', 'The run ownership changed.');
-  const { id, key, owner, name, installedIdentity, executionId } = run.meta;
-  await atomicJson(path.join(run.entryDirectory, 'current.json'), { schema: RUN_SCHEMA, id, key, owner, name, installedIdentity, executionId });
+  const { id, key, owner, name, workspace, executor, model, installedIdentity, executionId, createdAt } = verified.meta;
+  await atomicJson(path.join(verified.entryDirectory, 'current.json'), { schema: RUN_SCHEMA, id, key, owner, name,
+    workspace, executor, ...(model === undefined ? {} : { model }), installedIdentity, executionId, createdAt, updatedAt: Math.max(Date.now(), createdAt) });
 }
 
 export async function touchEntry(context, run) {
@@ -139,7 +148,7 @@ export async function touchEntry(context, run) {
     const entry = await readEntry(context, run.meta.id);
     if (entry.key !== run.meta.key) return;
     const now = new Date();
-    await fs.utimes(path.join(run.entryDirectory, 'current.json'), now, now);
+    await fs.utimes(path.join(context.root, entry.id, 'current.json'), now, now);
   } catch { /* Entry freshness is only a best-effort cleanup hint. */ }
 }
 
@@ -159,7 +168,10 @@ async function readEntry(context, id) {
 async function readVerifiedEntry(context, id) {
   const entry = await readJson(path.join(context.root, id, 'current.json'), 16384);
   if (entry.schema !== RUN_SCHEMA || entry.id !== id || !runKeyPattern.test(entry.key ?? '') ||
-    !runKeyPattern.test(entry.executionId ?? '') || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(entry.name ?? '') ||
+    !runKeyPattern.test(entry.executionId ?? '') || !label(entry.name) || !identifier(entry.executor) ||
+    Object.hasOwn(entry, 'model') && !identifier(entry.model) || !absolutePath(entry.workspace) ||
+    !epochMs(entry.createdAt) || !epochMs(entry.updatedAt) || entry.updatedAt < entry.createdAt ||
+    !sameSourceIdentity(entry.installedIdentity, entry.installedIdentity) ||
     JSON.stringify(entry.owner) !== JSON.stringify(context.owner)) fail('runUnavailable', 'The run entry is invalid.');
   return entry;
 }
@@ -186,11 +198,13 @@ async function readVerifiedExecution(context, paths, entry) {
     if (meta.schema !== RUN_SCHEMA || meta.id !== id || meta.executionId !== path.basename(directory) || !runKeyPattern.test(meta.key ?? '') ||
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(meta.name ?? '') ||
       !/^[a-f0-9]{48}$/.test(meta.token ?? '') || JSON.stringify(meta.owner) !== JSON.stringify(context.owner) ||
+      !absolutePath(meta.workspace) || !identifier(meta.executor) || !epochMs(meta.createdAt) || typeof meta.communication !== 'boolean' ||
       !Array.isArray(meta.processes) || !(meta.terminalAt === null || Number.isSafeInteger(meta.terminalAt) && meta.terminalAt >= 0)) {
       fail('runUnavailable', 'The run ownership information is invalid.');
     }
-    if (entry && (entry.key !== meta.key || entry.name !== meta.name || JSON.stringify(entry.installedIdentity) !== JSON.stringify(meta.installedIdentity))) fail('runUnavailable', 'The run ownership changed.');
-    return { ...paths, meta, ...(entry ? { entry } : {}), handle: `aw6-${id}-${meta.key}` };
+    if (entry && (entry.key !== meta.key || entry.name !== meta.name || entry.workspace !== meta.workspace || entry.executor !== meta.executor ||
+      entry.model !== meta.model || entry.createdAt !== meta.createdAt || !isDeepStrictEqual(entry.installedIdentity, meta.installedIdentity))) fail('runUnavailable', 'The run ownership changed.');
+    return { ...paths, meta, ...(entry ? { entry } : {}), handle: `aw8-${id}-${meta.key}` };
   } catch { fail('runUnavailable', 'The run ownership cannot be verified.'); }
 }
 
@@ -213,30 +227,51 @@ export async function readOwner(context, id) {
   } catch { fail('runUnavailable', 'The run ownership cannot be verified.'); }
 }
 
+async function verifiedBatch(context, items, resourcesFor) {
+  if (items.length === 0) return [];
+  const resources = new Map();
+  for (const item of items) for (const resource of resourcesFor(item)) resources.set(resource.target, resource);
+  try {
+    await verifyPrivatePaths([...resources.values()], context.owner);
+    return items;
+  } catch {
+    if (items.length === 1) return [];
+    const mid = Math.floor(items.length / 2);
+    const first = await verifiedBatch(context, items.slice(0, mid), resourcesFor);
+    const second = await verifiedBatch(context, items.slice(mid), resourcesFor);
+    return [...first, ...second];
+  }
+}
+
 async function readOwners(context, ids) {
   const unique = [...new Set(ids)];
-  let verified;
-  if (unique.length > 1) {
-    try {
-      await verifyPrivatePaths([
-        { target: context.root, kind: 'directory' },
-        ...unique.flatMap((id) => [
-          { target: path.join(context.root, id), kind: 'directory' },
-          { target: path.join(context.root, id, 'current.json'), kind: 'file' },
-        ]),
-      ], context.owner);
-      verified = new Map();
-      for (const id of unique) {
-        const entry = await readVerifiedEntry(context, id);
-        verified.set(id, { entry, paths: executionPaths(context, path.join(context.root, id, 'executions', entry.executionId)) });
-      }
-      await verifyPrivatePaths([...verified.values()].flatMap(({ paths }) => executionResources(context, paths)), context.owner);
-    } catch { verified = undefined; /* Isolate unsafe or missing runs with fresh individual checks. */ }
+  const missing = () => ({ error: new RuntimeError('runUnavailable', 'The run ownership cannot be verified.') });
+  if (unique.length <= 1) {
+    const results = new Map();
+    for (const id of unique) {
+      try { results.set(id, { run: await readOwner(context, id) }); }
+      catch (error) { results.set(id, { error }); }
+    }
+    return results;
   }
-  const results = new Map();
-  for (const id of unique) {
-    try { const item = verified?.get(id); results.set(id, { run: await (item ? readVerifiedExecution(context, item.paths, item.entry) : readOwner(context, id)) }); }
-    catch (error) { results.set(id, { error }); }
+  const results = new Map(unique.map((id) => [id, missing()]));
+  const verifiedIds = await verifiedBatch(context, unique, (id) => [
+    { target: context.root, kind: 'directory' },
+    { target: path.join(context.root, id), kind: 'directory' },
+    { target: path.join(context.root, id, 'current.json'), kind: 'file' },
+  ]);
+  const prepared = [];
+  for (const id of verifiedIds) {
+    try {
+      const entry = await readVerifiedEntry(context, id);
+      const paths = executionPaths(context, path.join(context.root, id, 'executions', entry.executionId));
+      prepared.push({ entry, paths });
+    } catch { /* Keep the unavailable result for an unreadable entry. */ }
+  }
+  const verifiedExecutions = await verifiedBatch(context, prepared, ({ paths }) => executionResources(context, paths));
+  for (const { entry, paths } of verifiedExecutions) {
+    try { results.set(paths.id, { run: await readVerifiedExecution(context, paths, entry) }); }
+    catch (error) { results.set(paths.id, { error }); }
   }
   return results;
 }
@@ -262,9 +297,17 @@ export async function openRuns(context, handles) {
   return results;
 }
 
-export async function openRun(context, handle) {
+export async function openRun(context, handle, { executionId } = {}) {
   const parsed = parseHandle(handle);
-  const run = await readOwner(context, parsed.id);
+  if (executionId === undefined) {
+    const run = await readOwner(context, parsed.id);
+    if (run.meta.key !== parsed.key) fail('runUnavailable', 'The run handle is unavailable.');
+    return run;
+  }
+  if (!runKeyPattern.test(executionId)) fail('runUnavailable', 'The execution identity is invalid.');
+  const entry = await readEntry(context, parsed.id);
+  if (entry.key !== parsed.key) fail('runUnavailable', 'The run handle is unavailable.');
+  const run = await readExecution(context, path.join(context.root, parsed.id, 'executions', executionId), { entry: true });
   if (run.meta.key !== parsed.key) fail('runUnavailable', 'The run handle is unavailable.');
   return run;
 }
@@ -343,72 +386,203 @@ export async function saveGap(run, name, input, status, code, message) {
   return gap;
 }
 
+async function privateFile(run, name) {
+  const target = path.join(run.directory, name);
+  const stat = await fs.lstat(target).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
+  if (!stat) return null;
+  await verifyPrivatePath(target, 'file', run.meta.owner);
+  return { path: target, bytes: stat.size };
+}
+
+export async function readExecutionBinding(run) {
+  const file = await privateFile(run, 'binding.json');
+  if (!file) return null;
+  const { recoverable, ...binding } = await readJson(file.path, 4096);
+  if (typeof recoverable !== 'boolean') fail('runStateUnavailable', 'The run binding is invalid.');
+  if (Object.keys(binding).length) validateBinding(binding);
+  return { ...binding, recoverable };
+}
+
+export async function readExecutionRecovery(run) {
+  const file = await privateFile(run, 'recovery.json');
+  if (!file) return null;
+  const value = await readJson(file.path, 262144);
+  if (!fields(value, ['schema', 'status', 'turnStatus', 'turnId', 'bytes', 'recoveredAt', 'diagnostics'])
+      || value.schema !== RUN_SCHEMA || !['recovered', 'incomplete'].includes(value.status) || !TURN_STATUSES.includes(value.turnStatus)
+      || Object.hasOwn(value, 'turnId') && !identifier(value.turnId) || !epochMs(value.bytes)
+      || !epochMs(value.recoveredAt)) fail('runStateUnavailable', 'The recovery metadata is invalid.');
+  if (value.diagnostics !== undefined) validateDiagnostics(value.diagnostics);
+  return value;
+}
+
+export async function readExecutionAnswer(run) {
+  const final = await privateFile(run, 'answer.md');
+  if (final) return { ...final, kind: 'complete', source: 'live' };
+  const recovered = await privateFile(run, 'recovered.md');
+  if (recovered) {
+    const metadata = await readExecutionRecovery(run).catch(() => null);
+    if (metadata) {
+      const kind = metadata.status === 'recovered' ? 'complete' : 'draft';
+      return { ...recovered, kind, source: 'recovered' };
+    }
+  }
+  const draft = await privateFile(run, 'draft.md');
+  return draft ? { ...draft, kind: 'draft', source: 'live' } : { kind: 'missing', bytes: 0 };
+}
+
+export async function saveRecovery(context, run, frame, { environment, secretValues, turnId } = {}) {
+  validateRecovery(frame);
+  if (!['recovered', 'incomplete'].includes(frame.status) || !frame.text?.trim()) {
+    fail('recoveryFailed', 'There is no recovery text to save.');
+  }
+  const latest = await readExecution(context, run.directory);
+  if (latest.meta.token !== run.meta.token || latest.meta.key !== run.meta.key) fail('runUnavailable', 'The execution ownership changed.');
+  const previous = await readExecutionAnswer(latest);
+  if (previous.kind === 'complete' || previous.source === 'recovered' && frame.status === 'incomplete') return previous;
+  if (await workerAlive({ ...context, table: undefined }, latest.meta)) fail('recoveryWorkerAlive', 'Recovery requires the worker to have exited.');
+  const binding = await readExecutionBinding(latest);
+  const recoveredTurnId = turnId ?? binding?.turnId;
+  if (recoveredTurnId !== undefined && !identifier(recoveredTurnId)) fail('recoveryFailed', 'The recovery turn identity is invalid.');
+  // The adapter only supplies evidence about the exact requested binding.
+  if (turnId !== undefined && binding?.turnId !== undefined && turnId !== binding.turnId) fail('recoveryAmbiguous', 'The recovery turn does not match the execution binding.');
+  const content = redact(frame.text, environment, secretValues);
+  const diagnostics = frame.diagnostics && sanitizeDiagnostics(frame.diagnostics, environment, secretValues);
+  const metadata = { schema: RUN_SCHEMA, status: frame.status, turnStatus: frame.turnStatus ?? 'unknown',
+    ...(recoveredTurnId ? { turnId: recoveredTurnId } : {}), bytes: Buffer.byteLength(content), recoveredAt: Date.now(),
+    ...(diagnostics?.length ? { diagnostics } : {}) };
+  // Recovery has its own files. Publish the metadata last so interrupted
+  // first writes have no effect on the answer selection.
+  await atomicFiles([
+    { target: path.join(latest.directory, 'recovered.md'), content },
+    { target: path.join(latest.directory, 'recovery.json'), content: `${JSON.stringify(metadata)}\n` },
+  ]);
+  return readExecutionAnswer(latest);
+}
+
+const FINAL_FIELDS = ['schema', 'state', 'answerKind', 'answerBytes', 'generationStarted', 'backendExitCode', 'localTreeStopped',
+  'mirrorOutputPath', 'mirrorOutputWritten', 'code', 'message', 'model', 'remoteStopConfirmed', 'initialization', 'diagnostics'];
+
+export function validateExecutionFinal(value) {
+  if (!fields(value, FINAL_FIELDS) || value.schema !== RUN_SCHEMA || !terminal(value.state)
+      || !['complete', 'draft', 'missing'].includes(value.answerKind) || !epochMs(value.answerBytes)
+      || value.answerKind === 'missing' && value.answerBytes !== 0 || ![true, false, null].includes(value.generationStarted)
+      || !(value.backendExitCode === null || Number.isSafeInteger(value.backendExitCode)) || typeof value.localTreeStopped !== 'boolean'
+      || Object.hasOwn(value, 'code') && !code(value.code) || value.state !== 'completed' && !code(value.code)
+      || value.state === 'completed' && (value.answerKind !== 'complete' || value.generationStarted !== true || value.backendExitCode !== 0)
+      || Object.hasOwn(value, 'message') && (!text(value.message) || Buffer.byteLength(value.message) > LIMITS.messageBytes)
+      || Object.hasOwn(value, 'model') && !identifier(value.model)
+      || Object.hasOwn(value, 'remoteStopConfirmed') && typeof value.remoteStopConfirmed !== 'boolean'
+      || Object.hasOwn(value, 'mirrorOutputPath') && !absolutePath(value.mirrorOutputPath)
+      || Object.hasOwn(value, 'mirrorOutputWritten') && typeof value.mirrorOutputWritten !== 'boolean') {
+    fail('runStateUnavailable', 'The execution final metadata is invalid.');
+  }
+  if (Object.hasOwn(value, 'initialization')) validateInitialization(value.initialization);
+  if (Object.hasOwn(value, 'diagnostics')) validateDiagnostics(value.diagnostics);
+  return value;
+}
+
+async function readFinal(run) {
+  const file = await privateFile(run, 'final.json');
+  return file && validateExecutionFinal(await readJson(file.path, 262144));
+}
+
+async function readSnapshot(run) {
+  const file = await privateFile(run, 'snapshot.json');
+  const snapshot = file && await readJson(file.path, 16384);
+  if (!snapshot || !['starting', 'running', 'closing', ...STATES].includes(snapshot.state)
+      || !epochMs(snapshot.sequence) || typeof snapshot.ready !== 'boolean'
+      || !(snapshot.initialization === null || validateInitialization(snapshot.initialization))
+      || !epochMs(snapshot.initializationSequence)) fail('runStateUnavailable', 'The execution snapshot is invalid.');
+  if (snapshot.diagnostics !== undefined) validateDiagnostics(snapshot.diagnostics);
+  return snapshot;
+}
+
 export async function observeRun(context, run, { allowExpired = false, workerChild } = {}) {
   if (!allowExpired) checkExpiry(run.meta, context);
-  // Startup still owns the exact child whose identity was written to owner.json.
-  // Its handle can establish this worker's liveness for initialization polls.
   const isWorkerAlive = () => workerChild?.processIdentity && workerChild.processIdentity === run.meta.worker
     ? workerChild.exitCode === null && workerChild.signalCode === null
     : workerAlive(context, run.meta);
-  let result;
-  try { result = validateResult(await readJson(path.join(run.directory, 'final.json'))); }
-  catch {
-    const exists = await fs.lstat(path.join(run.directory, 'final.json')).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
-    if (exists) {
-      // Atomic publication can occur after the first missing-file read. Check
-      // the now-visible result before classifying it as damaged.
-      try { result = validateResult(await readJson(path.join(run.directory, 'final.json'))); }
-      catch { if (await isWorkerAlive()) fail('runStateUnavailable', 'The final result is unreadable.'); }
-    }
-  }
+  let snapshot = await readSnapshot(run);
+  let result = await readFinal(run).catch(() => null);
   if (!result && !expired(run.meta, Date.now(), context) && !await isWorkerAlive()) {
     await fixLostTime(context, run);
     if (!allowExpired) checkExpiry(run.meta, context);
     if (!expired(run.meta, Date.now(), context)) {
-      // A missing first read is not proof that the worker failed to commit.
-      // Re-read after observing its exit; no worker writer remains at this point.
-      try { result = validateResult(await readJson(path.join(run.directory, 'final.json'))); }
-      catch { /* Only a still-missing or damaged result needs lost-worker recovery. */ }
-    }
-    if (!expired(run.meta, Date.now(), context) && !result) {
-      try {
-        for (const name of await recordFiles(run, 'outbox')) {
-          const input = await readRecord(run, 'outbox', name);
-          const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
-          await saveGap(run, name, input, status, status === 'unknown' ? 'inputDeliveryUnknown' : 'workerLost');
+      // After exit, the worker can no longer race this final metadata read.
+      result = await readFinal(run).catch(() => null);
+      if (!result) {
+        if (run.meta.communication) {
+          for (const name of await recordFiles(run, 'outbox')) {
+            const input = await readRecord(run, 'outbox', name);
+            const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
+            await saveGap(run, name, input, status, status === 'unknown' ? 'inputDeliveryUnknown' : 'workerLost');
+          }
         }
-        result = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'result', state: 'unknown', generationStarted: null,
-          backendExitCode: null, text: '', code: 'workerLost', message: 'Final text was not saved.' };
-        await atomicJson(path.join(run.directory, 'final.json'), result);
-      } catch { fail('runStateUnavailable', 'The lost-worker result could not be saved.'); }
+        const complete = await privateFile(run, 'answer.md');
+        const draft = complete ? null : await privateFile(run, 'draft.md');
+        result = { schema: RUN_SCHEMA, state: 'unknown', generationStarted: null, backendExitCode: null,
+          localTreeStopped: run.meta.localTreeStopped, answerKind: complete ? 'complete' : draft ? 'draft' : 'missing',
+          answerBytes: complete?.bytes ?? draft?.bytes ?? 0,
+          code: 'workerLost', message: 'The worker exited before publishing final metadata.' };
+        await atomicJson(path.join(run.directory, 'final.json'), validateExecutionFinal(result));
+      }
     }
   }
-  let snapshot, observed;
-  try {
-    snapshot = await readJson(path.join(run.directory, 'snapshot.json'), 16384);
-    observed = await readJson(path.join(run.directory, 'observed.json'), 4096);
-    if (!['starting', 'running', 'closing', ...STATES].includes(snapshot.state) || !Number.isSafeInteger(snapshot.sequence) || typeof snapshot.ready !== 'boolean' ||
-      !(snapshot.initialization === null || validateInitialization(snapshot.initialization)) || !Number.isSafeInteger(snapshot.initializationSequence) ||
-      !Number.isSafeInteger(observed.sequence) || !Number.isSafeInteger(observed.initializationSequence) || typeof observed.terminalConsumed !== 'boolean') throw new Error();
-    if (snapshot.diagnostics !== undefined) validateDiagnostics(snapshot.diagnostics);
-  } catch { fail('runStateUnavailable', 'The run observation state is unreadable.'); }
-  // A worker can publish final.json between the first read and this snapshot.
-  // It always publishes the final before a terminal snapshot. Re-read that
-  // committed result so the terminal state cannot escape as an empty event.
-  if (!result && terminal(snapshot.state)) {
-    try { result = validateResult(await readJson(path.join(run.directory, 'final.json'))); }
-    catch { fail('runStateUnavailable', 'The terminal result is unreadable.'); }
-  }
+  if (!result && terminal(snapshot.state)) fail('runStateUnavailable', 'The terminal result is unreadable.');
   if (result) snapshot = { ...snapshot, state: result.state,
     ...(result.initialization ? { initialization: result.initialization,
       initializationSequence: snapshot.initialization === null ? snapshot.sequence + 1 : snapshot.initializationSequence } : {}) };
-  return { ...run, snapshot, observed, result };
+  return { ...run, snapshot, result, answer: await readExecutionAnswer(run) };
 }
 
-export async function saveObservation(run, { terminalConsumed = run.observed.terminalConsumed, initializationSequence = run.snapshot.initializationSequence } = {}) {
-  const observed = { sequence: run.snapshot.sequence, initializationSequence, terminalConsumed };
-  await atomicJson(path.join(run.directory, 'observed.json'), observed);
-  run.observed = observed;
+export async function readEvents(run, { sinceSeq = 0 } = {}) {
+  if (!epochMs(sinceSeq)) fail('sequenceInvalid', 'The event cursor must be a nonnegative integer.');
+  if (!run.meta.communication) return [];
+  const pending = (await recordFiles(run, 'events')).map((name) => {
+    const seq = Number(name.match(/^([0-9]{16})-[a-f0-9]{16}\.json$/)?.[1]);
+    if (!epochMs(seq) || seq === 0) fail('runStateUnavailable', 'The event sequence is invalid.');
+    return { name, seq };
+  }).filter(({ seq }) => seq > sinceSeq);
+  const directory = path.join(run.directory, 'events');
+  await verifyPrivatePaths([{ target: directory, kind: 'directory' }, ...pending.map(({ name }) => ({
+    target: path.join(directory, name), kind: 'file',
+  }))], run.meta.owner);
+  const events = [];
+  for (const { name, seq } of pending) events.push({ ...await readRecord(run, 'events', name), seq });
+  return events;
+}
+
+export async function listRuns(context, { workspace = process.cwd(), allWorkspaces = false, state, limit = 20 } = {}) {
+  if (!Number.isSafeInteger(limit) || limit <= 0) fail('limitInvalid', 'The run limit must be a positive integer.');
+  if (!allWorkspaces) workspace = await fs.realpath(workspace);
+  let ids;
+  try {
+    await verifyPrivatePath(context.root, 'directory', context.owner);
+    ids = (await fs.readdir(context.root, { withFileTypes: true }))
+      .filter((item) => item.isDirectory() && runId(item.name)).slice(0, 256).map((item) => item.name);
+  } catch { return []; }
+  const owners = await readOwners(context, ids);
+  const ordered = [...owners.values()].map(({ run }) => run).filter((run) => run
+    && sameSourceIdentity(run.entry.installedIdentity, context.sourceIdentity)
+    && (allWorkspaces || run.entry.workspace === workspace) && !expired(run.meta, Date.now(), context))
+    .sort((left, right) => right.entry.updatedAt - left.entry.updatedAt || left.handle.localeCompare(right.handle));
+  const result = [];
+  for (const run of ordered) {
+    try {
+      const final = await readFinal(run);
+      const snapshot = final ? null : await readSnapshot(run);
+      if (!final && terminal(snapshot.state)) continue;
+      const currentState = final?.state ?? (run.meta.worker && !await workerAlive(context, run.meta) ? 'unknown' : snapshot.state);
+      if (state !== undefined && state !== currentState) continue;
+      const answer = await readExecutionAnswer(run);
+      const { name, executor, model, updatedAt, executionId, workspace: runWorkspace } = run.entry;
+      result.push({ handle: run.handle, name, executor, ...(model === undefined ? {} : { model }), updatedAt, executionId,
+        workspace: runWorkspace, state: currentState, answerKind: answer.kind, answerBytes: answer.bytes,
+        ...(answer.path ? { answerPath: answer.path, source: answer.source } : {}), localTreeStopped: final?.localTreeStopped ?? run.meta.localTreeStopped });
+      if (result.length >= limit) break;
+    } catch { /* Invalid or unavailable entries are omitted. */ }
+  }
+  return result;
 }
 
 export async function removeScratch(run) {
@@ -483,7 +657,7 @@ async function scanRun(context, id, prepared) {
   }
   if (executions.length) {
     // A run with any initial content stays in the execution branch this round.
-    for (const item of executions.slice(0, 128)) {
+    for (const item of executions) {
       if (!item.isDirectory() || !runKeyPattern.test(item.name)) continue;
       try {
         const directory = path.join(container, item.name);

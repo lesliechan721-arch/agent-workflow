@@ -3,14 +3,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { atomicJson, readJson, fileFailureDiagnostic } from './runtime/files.mjs';
-import { ADAPTER_PROTOCOL_VERSION, LIMITS, redact, fail, validateResult } from './runtime/contracts.mjs';
+import { atomicJson, atomicText, readJson, writeExclusiveText, fileFailureDiagnostic } from './runtime/files.mjs';
+import { ADAPTER_PROTOCOL_VERSION, LIMITS, redact, fail } from './runtime/contracts.mjs';
 import { sanitizeDiagnostics, summarizeDiagnostics } from './runtime/diagnostics.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from './runtime/protocol.mjs';
 import { createChildBridge } from './runtime/adapter-channel.mjs';
 import { safeSpawn } from './runtime/platform.mjs';
 import { processTable, observeTree, stopOwnedTree } from './runtime/processes.mjs';
-import { storeContext, readExecution, recordFiles, readRecord, saveGap, removeScratch, delay } from './runtime/store.mjs';
+import { storeContext, readExecution, recordFiles, readRecord, saveGap, removeScratch, delay, RUN_SCHEMA, validateExecutionFinal } from './runtime/store.mjs';
 
 export async function runWorker(directory) {
   const startedAt = Date.now();
@@ -35,10 +35,14 @@ export async function runWorker(directory) {
     await delay(20);
   }
   await fs.unlink(path.join(directory, 'launch.json'));
+  if (prepared.request?.communication !== run.meta.communication) fail('workerIdentityInvalid', 'The launch communication setting changed.');
   const deadlineAt = prepared.deadlineMs === undefined ? null : startedAt + prepared.deadlineMs;
   let snapshot = await readJson(path.join(directory, 'snapshot.json'), 16384);
   let child, writer, candidate, readyDiagnostics, fault, faultDiagnostic, exited = false, closed = false, adapterExitCode = null;
-  let stopReason, stoppingAt, eventSequence = 0, stderrBytes = 0, writes = Promise.resolve();
+  let stopReason, stoppingAt, eventSequence = 0, stderrBytes = 0, writes = Promise.resolve(), eventWrites = Promise.resolve();
+  let binding = { recoverable: false };
+  let answer = { kind: 'missing', bytes: 0 };
+  let mirrorOutputWritten;
   let bridge = null, bridgeClosing = null, ready = false, communicationEnabled = false, passiveDelivery = 'none';
   let adapterIdle = false, draining = false, closingStarted = false;
   const protocol = createProtocolState();
@@ -47,9 +51,14 @@ export async function runWorker(directory) {
     snapshot = { ...snapshot, ...extra, state: next, sequence: snapshot.sequence + 1 };
     await atomicJson(path.join(directory, 'snapshot.json'), snapshot);
   };
-  const event = async (value) => {
-    const name = `${String(++eventSequence).padStart(16, '0')}-${randomBytes(8).toString('hex')}.json`;
-    await atomicJson(path.join(directory, 'events', name), value);
+  const event = (value) => {
+    const operation = eventWrites.then(async () => {
+      const name = `${String(eventSequence + 1).padStart(16, '0')}-${randomBytes(8).toString('hex')}.json`;
+      await atomicJson(path.join(directory, 'events', name), value);
+      eventSequence++;
+    });
+    eventWrites = operation.catch(() => {});
+    return operation;
   };
   const recordChildMessage = async (rawText) => {
     const text = sanitize(rawText);
@@ -141,11 +150,40 @@ export async function runWorker(directory) {
     run: { id: run.meta.id, name: run.meta.name, deadlineAt },
     runtime: { directory: path.join(directory, 'adapter') },
   };
+  const saveBinding = async (evidence) => {
+    binding = { ...binding, ...evidence };
+    await atomicJson(path.join(directory, 'binding.json'), binding);
+  };
+  const saveAnswer = async (rawText) => {
+    const content = sanitize(rawText);
+    await atomicText(path.join(directory, 'answer.md'), content);
+    answer = { kind: 'complete', bytes: Buffer.byteLength(content) };
+    if (prepared.outputFile !== undefined) {
+      try {
+        await writeExclusiveText(prepared.outputFile, content);
+        mirrorOutputWritten = true;
+      } catch {
+        mirrorOutputWritten = false;
+      }
+    }
+    await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+  };
   const acceptEvent = async (frame) => {
-    if (frame.type === 'session') {
-      await atomicJson(path.join(directory, 'session.json'), { sessionId: frame.sessionId });
-      if (snapshot.resume !== 'enabled') await state(snapshot.state, { resume: 'enabled', initializationSequence: snapshot.sequence + 1 });
+    if (frame.type === 'binding') {
+      const { protocolVersion, type, ...evidence } = frame;
+      await saveBinding(evidence);
+    } else if (frame.type === 'draft') {
+      const content = sanitize(frame.text);
+      await atomicText(path.join(directory, 'draft.md'), content);
+      if (answer.kind !== 'complete') {
+        answer = { kind: 'draft', bytes: Buffer.byteLength(content) };
+        await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+      }
+    } else if (frame.type === 'answer') {
+      if (frame.turnId !== undefined) await saveBinding({ turnId: frame.turnId });
+      await saveAnswer(frame.text);
     } else if (frame.type === 'ready') {
+      await saveBinding({ recoverable: frame.initialization.capabilities.recovery.status === 'enabled' });
       ready = true;
       const comm = frame.initialization.capabilities.communication;
       communicationEnabled = comm?.status === 'enabled';
@@ -180,10 +218,14 @@ export async function runWorker(directory) {
       await state('closing');
       stoppingAt ??= Date.now();
     } else if (frame.type === 'result') {
+      const { protocolVersion, type, sessionId, text, ...metadata } = frame;
+      if (sessionId !== undefined && binding.sessionId === undefined) await saveBinding({ sessionId });
+      if (answer.kind !== 'complete' && text?.trim()) await saveAnswer(text);
       closingStarted = true;
       adapterIdle = false;
       void closeBridge(frame.state === 'unknown' ? 'error' : frame.state);
-      candidate = { ...frame, text: sanitize(frame.text), ...(frame.message ? { message: sanitize(frame.message) } : {}) };
+      candidate = { ...metadata };
+      if (candidate.message) candidate.message = sanitize(candidate.message);
       if (candidate.model) candidate.model = sanitize(candidate.model);
       if (candidate.initialization?.capabilities.resume) await state(snapshot.state, { resume: candidate.initialization.capabilities.resume.status });
       stoppingAt ??= Date.now();
@@ -233,8 +275,7 @@ export async function runWorker(directory) {
     const decoder = createFrameDecoder({ direction: 'adapter', onFrame: (frame) => {
       protocol.acceptAdapter(frame);
       if (frame.type === 'ready') { readyFrameSeen = true; startupStderr.length = 0; }
-      writes = writes.then(() => acceptEvent(frame));
-      writes.catch((error) => markFault('runStateUnavailable', error));
+      writes = writes.then(() => acceptEvent(frame)).catch((error) => markFault('runStateUnavailable', error));
     } });
     child.stdout.on('data', (bytes) => {
       child.stdout.pause();
@@ -299,49 +340,73 @@ export async function runWorker(directory) {
     /^aw: commandRevisionMismatch:/m.test(Buffer.concat(startupStderr).toString('utf8'));
   if (revisionMismatch) {
     const code = request.sessionId ? 'resumeExecutionChanged' : 'managedCommandUnavailable';
-    candidate = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'result', state: 'failed',
-      generationStarted: false, backendExitCode: null, text: '', code,
+    candidate = { state: 'failed', generationStarted: false, backendExitCode: null, code,
       message: 'The installed executor revision changed before launch. Verify the plugin binding and start a new run.',
       initialization: { environment: { status: 'unavailable', code }, capabilities: {} } };
     faultDiagnostic = undefined;
   }
-  if (!candidate) candidate = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'result', state: child?.pid ? 'unknown' : 'failed',
-    generationStarted: child?.pid ? null : false, backendExitCode: null, text: '',
+  if (!candidate) candidate = { state: child?.pid ? 'unknown' : 'failed',
+    generationStarted: child?.pid ? null : false, backendExitCode: null,
     code: fault ?? 'adapterResultMissing', message: 'A complete backend result was not received.' };
   // A launcher that exited before ready may vanish before its process scope
   // is observed. Keep the revision rejection while retaining the cleanup gate.
   if (!revisionMismatch && (fault || !stopped || (child && adapterExitCode !== 0) ||
-    candidate.state === 'completed' && (stopReason || candidate.generationStarted !== true || candidate.backendExitCode !== 0 || !candidate.text.trim()) ||
+    candidate.state === 'completed' && (stopReason || candidate.generationStarted !== true || candidate.backendExitCode !== 0 || answer.kind !== 'complete') ||
     candidate.state === 'cancelled' && (!stopReason || candidate.generationStarted !== false && candidate.remoteStopConfirmed !== true) ||
     stopReason && candidate.generationStarted !== false && candidate.remoteStopConfirmed !== true)) {
-    candidate = { ...candidate, state: 'unknown', code: fault ?? (!stopped ? 'localTreeStopUnconfirmed' : 'completionUnconfirmed') };
+    candidate = { ...candidate, state: 'unknown', code: fault ?? (!stopped ? 'localTreeStopUnconfirmed' : adapterExitCode !== null && adapterExitCode !== 0 ? 'adapterExitNonzero' : 'completionUnconfirmed') };
   }
   if (faultDiagnostic) candidate.message = faultDiagnostic;
   if (!candidate.initialization && snapshot.initialization) candidate.initialization = snapshot.initialization;
   if (candidate.diagnostics) candidate.diagnostics = sanitizeDiagnostics(candidate.diagnostics, prepared.environment, prepared.secretValues);
   else if (readyDiagnostics?.length) candidate.diagnostics = readyDiagnostics;
   else if (snapshot.diagnostics?.length) candidate.diagnostics = snapshot.diagnostics;
-  try { validateResult(candidate); }
-  catch { candidate = { protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'result', state: 'unknown', generationStarted: null, backendExitCode: null, text: '', code: 'adapterResultInvalid' }; }
-  for (const name of await recordFiles(run, 'outbox')) {
-    const input = await readRecord(run, 'outbox', name);
-    const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
-    await saveGap(run, name, input, status, status === 'unknown' ? 'inputDeliveryUnknown' : 'runClosed');
+  if (request.communication) {
+    try {
+      for (const name of await recordFiles(run, 'outbox')) {
+        const input = await readRecord(run, 'outbox', name);
+        const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
+        await saveGap(run, name, input, status, status === 'unknown' ? 'inputDeliveryUnknown' : 'runClosed');
+      }
+    } catch (error) {
+      candidate = { ...candidate, state: 'unknown', code: 'runStateUnavailable' };
+      candidate.message = fileFailureDiagnostic(error, directory) ?? 'The remaining input statuses could not be saved.';
+    }
   }
   run.meta.localTreeStopped = stopped;
   run.meta.terminalAt = Date.now();
   try { await removeScratch(run); }
-  catch { candidate = { ...candidate, state: 'unknown', code: 'scratchCleanupFailed' }; }
+  catch {
+    if (candidate.state !== 'unknown') candidate = { ...candidate, state: 'unknown', code: 'scratchCleanupFailed' };
+    else candidate.diagnostics = addDiagnostic(candidate.diagnostics, { code: 'scratchCleanupFailed', message: 'Private adapter resources could not be cleaned up.' });
+  }
+  if (mirrorOutputWritten === false) candidate.diagnostics = addDiagnostic(candidate.diagnostics, {
+    code: 'mirrorOutputFailed', message: 'The final answer is available inside the execution directory.',
+  });
+  const answerMetadata = { schema: RUN_SCHEMA, localTreeStopped: stopped, answerKind: answer.kind, answerBytes: answer.bytes,
+    ...(prepared.outputFile === undefined ? {} : { mirrorOutputPath: prepared.outputFile }),
+    ...(mirrorOutputWritten === undefined ? {} : { mirrorOutputWritten }) };
+  let final;
+  try { final = validateExecutionFinal({ ...candidate, ...answerMetadata }); }
+  catch {
+    final = validateExecutionFinal({ ...answerMetadata, state: 'unknown', code: 'adapterResultInvalid',
+      generationStarted: candidate.generationStarted, backendExitCode: candidate.backendExitCode,
+      ...(candidate.diagnostics ? { diagnostics: candidate.diagnostics } : {}) });
+  }
   // Save the fixed clock before publishing the result. Failed writes never extend its TTL.
   await atomicJson(path.join(directory, 'owner.json'), run.meta);
-  await atomicJson(path.join(directory, 'final.json'), candidate);
-  await state(candidate.state, {
-    ...(candidate.initialization ? { initialization: candidate.initialization,
+  await atomicJson(path.join(directory, 'final.json'), final);
+  await state(final.state, { answerKind: final.answerKind, answerBytes: final.answerBytes,
+    ...(final.initialization ? { initialization: final.initialization,
       initializationSequence: snapshot.ready ? snapshot.initializationSequence : snapshot.sequence + 1 } : {}),
     // Keep ready diagnostics as the comparison point for later result reads.
     // Complete terminal diagnostics remain in final.json.
-    ...(!snapshot.ready && candidate.diagnostics ? { diagnostics: summarizeDiagnostics(candidate.diagnostics) } : {}),
+    ...(!snapshot.ready && final.diagnostics ? { diagnostics: summarizeDiagnostics(final.diagnostics) } : {}),
   });
+}
+
+function addDiagnostic(diagnostics = [], entry) {
+  return [entry, ...diagnostics.filter((diagnostic) => diagnostic.code !== entry.code).slice(0, 63)];
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
