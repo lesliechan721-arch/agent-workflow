@@ -449,5 +449,69 @@ describe('Catalog manifest read window', () => {
       readSpy.mockRestore();
       await fs.writeFile(catalogManifestPath, catalogManifestOriginal);
     }
+
+    // Multi-source in-flight resolveManifestOnly: when source alpha was pre-warmed
+    // and invalidateBundleReads() fires while source beta is still awaiting disk I/O,
+    // the in-flight call must NOT return pre-invalidation cached alpha and must NOT
+    // populate the new epoch cache.
+    const betaRoot = path.join(layout.fixtureCwd, 'manifest-only-hardening-beta');
+    await createDependencyCatalogSnapshotFixture(betaRoot, [{ name: 'gamma' }]);
+    const multiConfig = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: {
+        schemaVersion: 2,
+        sources: [
+          { id: 'team', type: 'path', path: root, primary: true },
+          { id: 'beta', type: 'path', path: betaRoot, primary: false },
+        ],
+      },
+      expectedDigest: multiConfig.digest, env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'beta', cliVersion: '1.0.0', env });
+    const multiScope = new CatalogPreparationReadScope({ env });
+    const prewarmed = await multiScope.resolveManifestOnly({ sourceIds: ['team'] });
+    const teamManifestPath = path.join(prewarmed.sources[0]!.resolution!.rootDir, 'catalog-manifest.json');
+    const betaResolvedOnce = await new CatalogPreparationReadScope({ env }).resolveManifestOnly({ sourceIds: ['beta'] });
+    const betaManifestPath = path.join(betaResolvedOnce.sources[0]!.resolution!.rootDir, 'catalog-manifest.json');
+    let releaseBeta!: () => void;
+    const betaPaused = new Promise<void>((resolve) => {
+      releaseBeta = resolve;
+    });
+    let hitBetaManifest!: () => void;
+    const betaManifestStarted = new Promise<void>((resolve) => {
+      hitBetaManifest = resolve;
+    });
+    const observedManifestReads: string[] = [];
+    const originalReadFile = fs.readFile;
+    let pausedBeta = false;
+    const fileSpy = vi.spyOn(fs, 'readFile').mockImplementation(((...args: Parameters<typeof fs.readFile>) => {
+      const target = String(args[0]);
+      if (target === teamManifestPath || target === betaManifestPath) {
+        observedManifestReads.push(target);
+      }
+      if (!pausedBeta && target === betaManifestPath) {
+        pausedBeta = true;
+        hitBetaManifest();
+        return betaPaused.then(() => (originalReadFile as (...inner: unknown[]) => unknown).apply(fs, args));
+      }
+      return (originalReadFile as (...inner: unknown[]) => unknown).apply(fs, args);
+    }) as typeof fs.readFile);
+    try {
+      const inflightMulti = multiScope.resolveManifestOnly({ sourceIds: ['team', 'beta'] });
+      await betaManifestStarted;
+      multiScope.invalidateBundleReads();
+      releaseBeta();
+      const multiResult = await inflightMulti;
+      expect(multiResult.sources.every((entry) => Boolean(entry.resolution))).toBe(true);
+      // Pre-warmed team MUST have been re-read fresh from disk after invalidation.
+      expect(observedManifestReads.filter((p) => p === teamManifestPath).length).toBeGreaterThanOrEqual(1);
+      // Subsequent call in the new epoch must also read both sources fresh (not populated by in-flight call).
+      observedManifestReads.length = 0;
+      await multiScope.resolveManifestOnly({ sourceIds: ['team', 'beta'] });
+      expect(observedManifestReads.filter((p) => p === teamManifestPath).length).toBeGreaterThanOrEqual(1);
+      expect(observedManifestReads.filter((p) => p === betaManifestPath).length).toBeGreaterThanOrEqual(1);
+    } finally {
+      fileSpy.mockRestore();
+    }
   });
 });

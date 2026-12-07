@@ -1,9 +1,12 @@
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import fs from 'fs-extra';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
+import { createEmptyIntent } from '../../src/intent/intent-codec.js';
+import { writeIntent } from '../../src/intent/intent-store.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import {
   TuiController,
@@ -210,20 +213,37 @@ describe('TUI config regression boundaries', () => {
     }
   });
 
-  it('avoids duplicate Transport scans during warm session pure configSave Review', async () => {
-    const { dependencies } = await configCatalog();
+  it('avoids duplicate Transport scans during warm session pure configSave Review with an installed target', async () => {
+    const { cwd, env, dependencies, logicalIdentity } = await configCatalog();
+    execFileSync('git', ['init', '-q'], { cwd });
+    await writeIntent({ scope: 'user', cwd, env }, {
+      ...createEmptyIntent(),
+      roots: [{ pluginId: 'team/consumer' }],
+      sources: { team: { logicalIdentity } },
+    });
     const signal = new AbortController().signal;
     await dependencies.loadStatus(signal);
+    const readTransport = vi.spyOn(catalogSnapshot, 'readCatalogSnapshotTransport');
     const validateTransport = vi.spyOn(catalogSnapshot, 'validateCatalogSnapshotTransport');
     try {
-      const evidence = await dependencies.prepareReviewEvidence!({
-        kind: 'configSave', pluginId: 'team/consumer', scope: 'user', apply: false,
+      const userEvidence = await dependencies.prepareReviewEvidence!({
+        kind: 'configSave', pluginId: 'team/consumer', scope: 'user', context: 'user', apply: false,
         updates: { mode: 'local' },
       }, signal, () => undefined);
-      expect(evidence.config?.impactState).toBe('known');
-      expect(validateTransport.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(userEvidence.config?.impactState).toBe('known');
+      expect(readTransport.mock.calls.length + validateTransport.mock.calls.length).toBe(1);
+
+      readTransport.mockClear();
+      validateTransport.mockClear();
+      const projectEvidence = await dependencies.prepareReviewEvidence!({
+        kind: 'configSave', pluginId: 'team/consumer', scope: 'user', context: 'project', apply: false,
+        updates: { mode: 'local' },
+      }, signal, () => undefined);
+      expect(projectEvidence.config?.impactState).toBe('known');
+      expect(readTransport.mock.calls.length + validateTransport.mock.calls.length).toBe(0);
     } finally {
       validateTransport.mockRestore();
+      readTransport.mockRestore();
     }
   });
 });

@@ -396,7 +396,7 @@ export class CatalogPreparationReadScope {
       }
     }
     const sourceIds = selectedSourceIds(control.configSnapshot, input.sourceIds);
-    const resolved = await resolveCatalogManifestSources({
+    let resolved = await resolveCatalogManifestSources({
       sourceIds,
       env,
       signal: this.#options.signal,
@@ -406,6 +406,26 @@ export class CatalogPreparationReadScope {
       verifyingManifestEntries: stillValid ? verifyingManifestEntries : new Map(),
       reuseWindow: stillValid,
     });
+    if (stillValid && epoch !== this.#invalidationEpoch) {
+      // Invalidation happened while this resolve was in flight (e.g. a pre-warmed
+      // source resolved from cache while another source awaited disk I/O). Re-read
+      // every requested source fresh from disk without populating the new epoch.
+      const freshControl = await readCatalogGenerationControlSnapshot({
+        env,
+        configSnapshot: input.configSnapshot,
+      });
+      this.#options.signal?.throwIfAborted();
+      resolved = await resolveCatalogManifestSources({
+        sourceIds: selectedSourceIds(freshControl.configSnapshot, input.sourceIds),
+        env,
+        signal: this.#options.signal,
+        controlSnapshot: freshControl,
+        validatedStoreEntries: new Map(),
+        verifiedManifestEntries: new Map(),
+        verifyingManifestEntries: new Map(),
+        reuseWindow: false,
+      });
+    }
     const configDigest = resolved.control.configSnapshot.digest;
     const sources = resolved.sources.map((item) => {
       if (!item.generation) {
