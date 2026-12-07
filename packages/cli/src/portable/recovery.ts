@@ -723,7 +723,7 @@ export async function executePortableRecovery(options: {
     let results: PortableExecutionTarget[];
     try {
       results = await mapInstallReads(selected, async (target) => {
-        if (!admission || cleanup) return apply(target);
+        if (!admission) return apply(target);
         for (;;) {
           const prewrite = await check();
           if (prewrite.problem) { reviewProblem = prewrite.problem; return stale(target); }

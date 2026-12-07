@@ -1,6 +1,7 @@
+import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
-import { beforeEach, expect, it } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { executeJointInstall } from '../../src/lifecycle/dag-executor.js';
 import { sealExecutionGraph } from '../../src/lifecycle/locked-preparation.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
@@ -9,6 +10,7 @@ import { prepareRecovery, executeRecovery, runRecovery } from '../../src/lifecyc
 import { deriveJointDemand, deriveSharedReferenceView, readJointDemand } from '../../src/recovery/joint-demand.js';
 import { readRecoveryPlanningStatus, readRecoveryStatus } from '../../src/lifecycle/world-observer.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
+import { executeRebuildOperation } from '../../src/commands/rebuild-operations.js';
 import { inventoryCatalogSourceReferences } from '../../src/utils/catalog-source-references.js';
 import { getClaudeHome } from '../../src/utils/state-paths.js';
 import { withAwHomeMutationLock } from '../../src/utils/aw-home-mutation-lock.js';
@@ -410,10 +412,15 @@ it('propagates sibling stop signal to consumed native cleanup groups', async () 
   await setTargets(options, ['claude', 'opencode']);
   expect(await runRecovery('sync', ['team/a'], { ...options, yes: true }, claude.runtime)).toMatchObject({ ok: true });
 
+  const parallelismSpy = vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
+  onTestFinished(() => parallelismSpy.mockRestore());
+
   let inRemoveExec = false;
   let claudeExecLists = 0;
   let execInventoryCalls = 0;
   let claudeUninstallCalled = false;
+  let releaseBothInventoriesEntered!: () => void;
+  const bothInventoriesEntered = new Promise<void>((resolve) => { releaseBothInventoriesEntered = resolve; });
   let releaseClaudeEnteredVerify!: () => void;
   const claudeEnteredVerify = new Promise<void>((resolve) => { releaseClaudeEnteredVerify = resolve; });
   let releaseAfterSiblingAbort!: () => void;
@@ -433,22 +440,31 @@ it('propagates sibling stop signal to consumed native cleanup groups', async () 
     return claude.nativeCliRunner(invocation);
   };
 
+  // Both siblings share non-conflicting read admission; release both read leases
+  // before either acquires its disjoint per-host cleanup write lease.
   const wrappedInventory: typeof inventoryCatalogSourceReferences = async (req) => {
     if (inRemoveExec) {
       execInventoryCalls += 1;
-      if (execInventoryCalls === 2) {
-        await claudeEnteredVerify;
-        setTimeout(() => releaseAfterSiblingAbort(), 50);
-        throw Object.assign(new Error('Sibling target aborted'), { name: 'AbortError' });
-      }
+      if (execInventoryCalls >= 2) releaseBothInventoriesEntered();
+      await bothInventoriesEntered;
     }
     return inventoryCatalogSourceReferences(req);
+  };
+
+  const executeCleanupOperation: typeof executeRebuildOperation = async (input) => {
+    if (inRemoveExec && input.target.identity.platform === 'opencode') {
+      await claudeEnteredVerify;
+      setTimeout(() => releaseAfterSiblingAbort(), 50);
+      throw Object.assign(new Error('Sibling target aborted'), { name: 'AbortError' });
+    }
+    return executeRebuildOperation(input);
   };
 
   const result = await runCliEntry(['plugin', 'remove', 'team/a', '--scope', 'user', '--yes', '--json'], {
     ...options,
     nativeCliRunner,
     inventoryCatalogSourceReferences: wrappedInventory,
+    executeCleanupOperation,
     debugLogger: {
       log(event) {
         if (event.type === 'performance:stage' && event.data?.name === 'recovery.child.execute' && event.data.phase === 'start') {

@@ -3,7 +3,7 @@ import { deriveReceiptRecoveryFrontier, formatRecoveryFrontier } from './recover
 import { unitActionId } from './action-planner.js';
 import { providerKey, type ProviderKey } from './bound-graph.js';
 import { deriveConfirmation, reviewConfirmationMatches } from './confirmation.js';
-import { verifyOrdinaryNativeRemovalCatalog, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import { runWithInventoryReadAdmission, verifyOrdinaryNativeRemovalCatalog, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { handoffReviewedArtifactRenderResults } from '../utils/artifact-renderer.js';
 import {
   disposePreparedPlatformRebuildSession,
@@ -375,14 +375,21 @@ export async function executeJointRecovery(plan: RecoveryPlan,
           observeProviders: readCurrentProviders,
           yes: execution.yes ?? plan.options.yes, existingOnly: joint.originalOptions.existingOnly,
           transitionDispatch: !specialTransitions ? undefined : async (child, targets, runtime) => {
-            if (child.command === 'cleanup' && !await verifyProviderReplacement(checked, child, readCurrentProviders)) {
+            const observeProviders = (plugins: string[], agents: AgentId[], projectPlugins?: string[]) =>
+              runWithInventoryReadAdmission(
+                runtime.installAdmission,
+                { cwd: joint.originalOptions.cwd, env: joint.originalOptions.env ?? plan.context.env, includeGenericUser: agents.includes('generic') },
+                () => readCurrentProviders(plugins, agents, projectPlugins),
+                runtime.signal,
+              );
+            if (child.command === 'cleanup' && !await verifyProviderReplacement(checked, child, observeProviders)) {
               return blockScopedRecoveryBeforeExecution(structuredClone(child.receipt),
                 diagnostic('providerSwitchVerificationFailed', '替代位置尚未确认就绪，保留原输出。'));
             }
             const receipt = await dispatchTransition({ plan: child, graph: checked.actionGraph!, targets, runtime,
               yes: execution.yes ?? plan.options.yes, portableProgress, jointChecked: true });
             if (child.command === 'cleanup' && receipt.ok
-              && !await verifyUserReplacementAfterRetirement(checked, child, readCurrentProviders, runtime)) {
+              && !await verifyUserReplacementAfterRetirement(checked, child, observeProviders, runtime)) {
               const issue = diagnostic('userProviderNotSatisfied', '清理旧项目副本后，无法从当前项目确认个人提供者可见。');
               receipt.ok = false;
               receipt.blockers.push(issue);

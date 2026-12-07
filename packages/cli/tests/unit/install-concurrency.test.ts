@@ -3,6 +3,8 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createInstallAdmission, limitInstallNativeRunner, mapInstallReads, runInstallTasks,
   type InstallResource } from '../../src/recovery/install-concurrency.js';
+import { createOperationPlan } from '../../src/commands/operation-plan.js';
+import { nativeOperationWriteResources, runWithInventoryReadAdmission } from '../../src/commands/rebuild-command.js';
 import { attachSafeOperationError } from '../../src/utils/safe-operation-diagnostic.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
@@ -137,5 +139,47 @@ describe('operation-local install concurrency', () => {
     release.open(); await first;
     expect((await last).stdout).toBe('last');
     expect(started).toEqual(['probe', 'last']);
+  });
+
+  it('excludes inventory reads from OPENCODE_CONFIG_DIR and Antigravity global permission cleanup writes', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const customOpenCode = path.join(isolation.layout.homeDir, 'custom-opencode-cfg');
+    await fs.mkdir(customOpenCode, { recursive: true });
+    const env = { ...isolation.env, OPENCODE_CONFIG_DIR: customOpenCode };
+    const cwd = isolation.layout.fixtureCwd;
+    const cases: Array<{ platform: 'opencode' | 'antigravity'; settingsPath: string }> = [
+      { platform: 'opencode', settingsPath: path.join(customOpenCode, 'opencode.json') },
+      { platform: 'antigravity', settingsPath: path.join(isolation.layout.homeDir, '.gemini', 'antigravity-cli', 'settings.json') },
+    ];
+    for (const entry of cases) {
+      const plan = createOperationPlan({
+        intentChanges: [],
+        actions: [{
+          kind: 'removeOwnedArtifact', pluginId: 'team/a', platform: entry.platform, scope: 'user',
+          path: entry.settingsPath, ownerFingerprint: 'fp',
+        }],
+        changes: [], warnings: [],
+        evidence: { catalogDigests: [], intentDigests: [], configDigests: [], targetOwnerFingerprints: [] },
+      });
+      const admission = createInstallAdmission({ limit: 2 });
+      const hold = gate();
+      let writeActive = false;
+      let overlapped = false;
+      const write = admission.run(
+        nativeOperationWriteResources([plan], { cwd, env, scope: 'user', platforms: [entry.platform] }),
+        async () => {
+          writeActive = true;
+          await hold.wait;
+          writeActive = false;
+        },
+      );
+      const read = runWithInventoryReadAdmission(admission, { cwd, env }, async () => {
+        if (writeActive) overlapped = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      hold.open();
+      await Promise.all([write, read]);
+      expect(overlapped).toBe(false);
+    }
   });
 });

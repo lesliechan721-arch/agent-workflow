@@ -13,6 +13,7 @@ import {
   listPluginConfigStorePluginNames,
 } from '../../src/utils/plugin-config.js';
 import { getManagedPlatformRoot } from '../../src/platforms/layout.js';
+import { resolvePlatformConfigRoot } from '../../src/platforms/discovery.js';
 import { catalogStorePrune, catalogStoreStatus } from '../../src/commands/catalog-store.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
@@ -132,6 +133,30 @@ describe('cross-OS metadata files in CLI state inventory, plugin-config, marketp
       category: 'foreign',
       reason: 'unsafeSymlink',
       status: 'error',
+    }));
+  });
+
+  it('scopes nativePackageRead errors on directory-platform roots while keeping shared-user-package errors visible across scopes', async () => {
+    const isolation = getCurrentSourceTestIsolation();
+    const cwd = isolation.layout.fixtureCwd;
+    const opencodePlugins = path.join(resolvePlatformConfigRoot('opencode', { cwd, env: isolation.env }), 'plugins');
+    await fs.outputFile(opencodePlugins, 'not a directory\n');
+    const codexSharedPlugins = path.join(
+      getManagedPlatformRoot(isolation.env.AW_HOME!, 'codex', 'codex-marketplace', isolation.env.AW_CODEX_HOME!),
+      'marketplaces',
+      'team',
+      'plugins',
+    );
+    await fs.outputFile(codexSharedPlugins, 'not a directory\n');
+
+    const inventory = await inventoryCatalogSourceReferences({ cwd, env: isolation.env, scope: 'project' });
+    expect(inventory.errors).toContainEqual(expect.objectContaining({
+      kind: 'nativePackageRead',
+      relevance: { global: false, platform: 'opencode', scope: 'user' },
+    }));
+    expect(inventory.errors).toContainEqual(expect.objectContaining({
+      kind: 'nativePackageRead',
+      relevance: { global: false, platform: 'codex', sourceId: 'team' },
     }));
   });
 });

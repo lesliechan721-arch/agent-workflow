@@ -6,6 +6,8 @@ import { installNativeTestDiscovery } from '../helpers/native-execution-fixture.
 import { createClaudeNativeTestRuntime } from '../helpers/claude-native-fixture.js';
 import { createCommandTestTiming } from '../helpers/command-timing.js';
 import type { RebuildCommandRuntime } from '../../src/commands/rebuild-command.js';
+import { executeRebuildOperation } from '../../src/commands/rebuild-operations.js';
+import { RecoveryInterruptedError } from '../../src/recovery/interruption.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runCli } from '../../src/index.js';
@@ -69,13 +71,116 @@ describe('joint recovery through real Catalog and owned outputs', () => {
     expect(await fs.readFile(oldUser, 'utf8')).toBe(oldContents[0]);
 
     await setTargets({ ...value.options, scope: 'user' }, []);
-    await runRecovery('sync', [], { ...value.options, retireUnselectedTargets: true });
+    const retired = await runRecovery('sync', [], { ...value.options, retireUnselectedTargets: true });
+    expect(retired.ok, JSON.stringify(retired)).toBe(true);
     expect(await fs.pathExists(oldUser)).toBe(false);
     expect(await fs.pathExists(oldProject)).toBe(false);
     expect(await fs.pathExists(safeOutput)).toBe(false);
     expect(await fs.readFile(foreignUser, 'utf8')).toBe('Foreign User replacement.');
     expect(await fs.readFile(foreignProject, 'utf8')).toBe('Foreign Project replacement.');
     expect(await observeIntent({ ...value.options, scope: 'user' })).toMatchObject({ value: { roots: [{ pluginId: 'team/a' }] } });
+  }, 30000);
+
+  // Test Value Gate: concurrent directory cleanups must not expose sibling quarantine dirs to inventory reads.
+  it('excludes sibling inventory reads while directory cleanup holds a quarantine path', async () => {
+    const value = await fixture(false, ['opencode'], { a: [], b: [], c: [] });
+    const savedUser = await observeIntent({ ...value.options, scope: 'user' });
+    expect(savedUser.state).toBe('valid');
+    if (savedUser.state !== 'valid') throw new Error('Expected valid user intent.');
+    await writeIntent({ ...value.options, scope: 'user' }, {
+      ...savedUser.value,
+      roots: [{ pluginId: 'team/a' }, { pluginId: 'team/b' }, { pluginId: 'team/c' }],
+    });
+    await writeIntent({ ...value.options, scope: 'project' }, {
+      schemaVersion: 3, kind: 'aw-plugin-intents', sources: {}, roots: [],
+    });
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    const initial = await runRecovery('sync', [], value.options);
+    expect(initial.ok, JSON.stringify(initial)).toBe(true);
+
+    await setTargets({ ...value.options, scope: 'user' }, []);
+    const parallelismSpy = vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
+    const originalRemove = fs.remove.bind(fs);
+    let pausedQuarantine = false;
+    const quarantineSegment = `${path.sep}opencode${path.sep}plugins${path.sep}`;
+    const removeSpy = vi.spyOn(fs, 'remove').mockImplementation(async (target: string) => {
+      const normalized = path.normalize(String(target));
+      if (!pausedQuarantine && normalized.includes(quarantineSegment)
+        && path.basename(normalized).startsWith('.agent-workflows-quarantine-')) {
+        pausedQuarantine = true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      return originalRemove(target);
+    });
+    onTestFinished(() => {
+      removeSpy.mockRestore();
+      parallelismSpy.mockRestore();
+    });
+
+    const retired = await runRecovery('sync', [], { ...value.options, retireUnselectedTargets: true });
+    expect(pausedQuarantine).toBe(true);
+    expect(retired.ok, JSON.stringify(retired)).toBe(true);
+    for (const name of ['a', 'b', 'c']) {
+      expect(await fs.pathExists(path.join(value.nativeSkill('opencode', 'user', name), 'SKILL.md'))).toBe(false);
+    }
+  }, 30000);
+
+  // Test Value Gate: policy retirement preserves consumer-before-dependency ordering and completes when concurrency limit is 1.
+  it('orders policy-retired consumers before dependencies and executes cleanly with a single write slot', async () => {
+    const value = await fixture(false, ['opencode']);
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    expect((await runRecovery('sync', [], value.options)).ok).toBe(true);
+
+    await setTargets({ ...value.options, scope: 'user' }, []);
+    const parallelismSpy = vi.spyOn(os, 'availableParallelism').mockReturnValue(1);
+    onTestFinished(() => parallelismSpy.mockRestore());
+
+    const plan = await prepareRecovery('sync', [], { ...value.options, retireUnselectedTargets: true });
+    const dependsOn = (id: string) => plan.actionGraph?.nodes.find((node) => node.id === id)?.dependsOn;
+    expect(dependsOn('provider:opencode:user:team/d')).toContain('provider:opencode:user:team/a');
+    expect(dependsOn('provider:opencode:project:team/d')).toContain('provider:opencode:project:team/b');
+
+    const retired = await executeRecovery(plan, { yes: true });
+    expect(retired.ok, JSON.stringify(retired)).toBe(true);
+    for (const [scope, name] of [['user', 'a'], ['user', 'd'], ['project', 'b'], ['project', 'd']] as const) {
+      expect(await fs.pathExists(path.join(value.nativeSkill('opencode', scope, name), 'SKILL.md'))).toBe(false);
+    }
+  }, 30000);
+
+  // Test Value Gate: interrupting a multi-target cleanup preserves completed removals and outputsMayHaveChanged.
+  it('preserves completed cleanup results when a subsequent target in the same cleanup batch aborts', async () => {
+    const value = await fixture(false, ['opencode'], { a: [], b: [] });
+    const savedUser = await observeIntent({ ...value.options, scope: 'user' });
+    expect(savedUser.state).toBe('valid');
+    if (savedUser.state !== 'valid') throw new Error('Expected valid user intent.');
+    await writeIntent({ ...value.options, scope: 'user' }, {
+      ...savedUser.value,
+      roots: [{ pluginId: 'team/a' }, { pluginId: 'team/b' }],
+    });
+    await setTargets({ ...value.options, scope: 'user' }, ['opencode']);
+    expect((await runRecovery('sync', [], { ...value.options, context: 'user', scope: 'user' })).ok).toBe(true);
+
+    let interrupted: unknown;
+    try {
+      await runRecovery('cleanup', ['team/a', 'team/b'], {
+        ...value.options, context: 'user', scope: 'user', targets: ['opencode'],
+      }, {
+        executeCleanupOperation: async (input) => {
+          if (input.target.identity.pluginId === 'team/b') {
+            throw Object.assign(new Error('interrupted'), { name: 'AbortError' });
+          }
+          return executeRebuildOperation(input);
+        },
+      });
+    } catch (error) {
+      interrupted = error;
+    }
+    expect(interrupted).toBeInstanceOf(RecoveryInterruptedError);
+    const receipt = (interrupted as RecoveryInterruptedError).receipt;
+    expect(receipt.outputsMayHaveChanged).toBe(true);
+    expect(receipt.targetResults.find((target) => target.pluginId === 'team/a')).toMatchObject({ execution: 'applied' });
+    expect(await fs.pathExists(path.join(value.nativeSkill('opencode', 'user', 'a'), 'SKILL.md'))).toBe(false);
+    expect(await fs.pathExists(path.join(value.nativeSkill('opencode', 'user', 'b'), 'SKILL.md'))).toBe(true);
   }, 30000);
   // Test Value Gate: scope switch must retain a working project provider when user
   // publication fails, without preventing an independent target from switching.
