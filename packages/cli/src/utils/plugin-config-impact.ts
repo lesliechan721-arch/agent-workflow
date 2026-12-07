@@ -36,12 +36,19 @@ import {
   type PluginConfigValue,
   type ResolvedEffectivePluginConfig,
 } from './plugin-config.js';
+import type {
+  CatalogOperationContext,
+  CatalogPreparationReadScope,
+  ConfigCatalogSource,
+} from './catalog-operation-context.js';
 import {
   analyzePluginConfigReferenceMutation,
   configValidationProfiles,
   collectPluginConfigReferenceEvidence,
   fragmentProviderKeysForConsumer,
+  pluginCanHaveConfigConsumers,
   pluginConfigHasExternalReferences,
+  resolvePluginConfigDependencyPlugins,
   resolvePluginConfigReferenceContext,
   resolvePluginConfigReferencePlugins,
   resolvePluginConfigReferenceConsumers,
@@ -119,13 +126,22 @@ export async function discoverPluginConfigManagedCommandPackages(options: {
   env: NodeJS.ProcessEnv;
   platformTargets?: readonly ReceiptTargetIdentity[];
   referencePlugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
   consumers?: readonly PluginMeta[];
 }): Promise<ManagedCommandPackageDiscovery> {
   let plugins: readonly PluginMeta[];
   const errors: ManagedCommandPackageDiscovery['errors'] = [];
   try {
-    plugins = options.consumers ?? await resolvePluginConfigReferenceConsumers({ plugin: options.plugin, env: options.env,
-      plugins: options.referencePlugins });
+    plugins = options.consumers ?? await resolvePluginConfigReferenceConsumers({
+      plugin: options.plugin,
+      env: options.env,
+      plugins: options.referencePlugins,
+      catalogSource: options.catalogSource,
+      operationContext: options.operationContext,
+      catalogReadScope: options.catalogReadScope,
+    });
   } catch {
     plugins = [options.plugin];
     errors.push({ code: 'commandDependencyDiscoveryFailed', message: 'The command packages of configuration consumers cannot be discovered.' });
@@ -343,6 +359,8 @@ export async function analyzePluginConfigMutationImpact(options: {
   plugin: PluginMeta; scope: Scope; context?: Scope; platform?: PlatformTarget; cwd: string; env?: NodeJS.ProcessEnv;
   visibleTargets: readonly ReceiptTargetIdentity[]; visibleGenericTargets?: readonly GenericConfigTarget[]; mutation: PluginConfigImpactMutation;
   commandDiscovery?: ManagedCommandPackageDiscovery; referencePlugins?: readonly PluginMeta[]; consumers?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource; operationContext?: CatalogOperationContext; catalogReadScope?: CatalogPreparationReadScope;
+  includeEvidence?: boolean;
 }): Promise<PluginConfigMutationImpact> {
   options = { ...options, scope: options.context ?? options.scope };
   const preferences = await observePreferences(options);
@@ -408,14 +426,55 @@ export async function analyzePluginConfigMutationImpact(options: {
   let currentReferences: unknown;
   let referencePlugins = options.referencePlugins;
   let referencesUnavailable = false;
+  const canHaveConsumers = pluginCanHaveConfigConsumers(options.plugin.manifest);
+  const hasExternalRefs = pluginConfigHasExternalReferences(options.plugin.manifest);
+  const includeEvidence = options.includeEvidence !== false;
+  const refSourceOptions = {
+    ...identity,
+    env: options.env,
+    catalogSource: options.catalogSource,
+    operationContext: options.operationContext,
+    catalogReadScope: options.catalogReadScope,
+  };
   try {
-    referencePlugins ??= await resolvePluginConfigReferencePlugins({ ...identity, env: options.env });
-    plugins = options.consumers ?? await resolvePluginConfigReferenceConsumers({ plugin: options.plugin, env: options.env, plugins: referencePlugins, preferences });
-    const profiles = plugins.flatMap((plugin) => configValidationProfiles(plugin, preferences)
-      .filter((platform) => !options.platform || platform === options.platform)
-      .map((platform) => ({ pluginName: plugin.manifest.name, scope: options.scope, platform })));
-    currentReferences = await collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
-      profiles, cwd: options.cwd, env: options.env });
+    if (referencePlugins === undefined) {
+      if (canHaveConsumers) {
+        referencePlugins = await resolvePluginConfigReferencePlugins(refSourceOptions);
+      } else if (hasExternalRefs && includeEvidence) {
+        referencePlugins = await resolvePluginConfigDependencyPlugins({
+          ...refSourceOptions,
+          manifest: options.plugin.manifest,
+        });
+      }
+    }
+    plugins = options.consumers ?? (canHaveConsumers
+      ? await resolvePluginConfigReferenceConsumers({
+        plugin: options.plugin,
+        env: options.env,
+        plugins: referencePlugins,
+        catalogSource: options.catalogSource,
+        operationContext: options.operationContext,
+        catalogReadScope: options.catalogReadScope,
+        preferences,
+      })
+      : [options.plugin]);
+    if (includeEvidence) {
+      const profiles = plugins.flatMap((plugin) => configValidationProfiles(plugin, preferences)
+        .filter((platform) => !options.platform || platform === options.platform)
+        .map((platform) => ({ pluginName: plugin.manifest.name, scope: options.scope, platform })));
+      currentReferences = await collectPluginConfigReferenceEvidence({
+        plugin: options.plugin,
+        plugins: referencePlugins ?? [options.plugin],
+        profiles,
+        cwd: options.cwd,
+        env: options.env,
+        catalogSource: options.catalogSource,
+        operationContext: options.operationContext,
+        catalogReadScope: options.catalogReadScope,
+      });
+    } else {
+      currentReferences = null;
+    }
   } catch {
     plugins = [options.plugin];
     currentReferences = { sourceUnavailable: true };
@@ -434,8 +493,16 @@ export async function analyzePluginConfigMutationImpact(options: {
     for (const [key, value] of Object.entries(updates)) values[key] = value;
   }
   const afterStores = { user: replacePluginConfigStoreLayer(user, values, options.platform) };
-  const referenceImpact = await analyzePluginConfigReferenceMutation({ ...options, plugins: options.referencePlugins, preferences,
-    beforeStores: stores, afterStores });
+  const referenceImpact = await analyzePluginConfigReferenceMutation({
+    ...options,
+    plugins: referencePlugins,
+    catalogSource: options.catalogSource,
+    operationContext: options.operationContext,
+    catalogReadScope: options.catalogReadScope,
+    preferences,
+    beforeStores: stores,
+    afterStores,
+  });
   const referenceBlockers: PluginConfigReferenceBlocker[] = [
     ...referenceImpact.blockedReferences,
     ...referenceImpact.unreadableConsumers.map((location) => ({ kind: 'unreadable' as const, location })),
@@ -446,9 +513,15 @@ export async function analyzePluginConfigMutationImpact(options: {
   const resolveProfile = async (platform?: PlatformTarget) => {
     const key = platform ?? 'common';
     if (resolved.has(key)) return resolved.get(key)!;
-    const references = pluginConfigHasExternalReferences(options.plugin.manifest)
-      ? await resolvePluginConfigReferenceContext({ ...identity, manifest: options.plugin.manifest, scope: options.scope,
-        platform, cwd: options.cwd, env: options.env, plugins: options.referencePlugins }) : undefined;
+    const references = hasExternalRefs
+      ? await resolvePluginConfigReferenceContext({
+        ...refSourceOptions,
+        manifest: options.plugin.manifest,
+        scope: options.scope,
+        platform,
+        cwd: options.cwd,
+        plugins: referencePlugins,
+      }) : undefined;
     if (references) referenceImpact.evidence.push({ platform: platform ?? null, references: references.evidence });
     const resolve = (candidate: typeof stores) => resolveEffectivePluginConfigFromStores({ manifest: options.plugin.manifest,
       platform, targetScope: options.scope, projectRoot: options.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: candidate,
@@ -618,11 +691,21 @@ function proveCommandOnlyConfigImpact(impact: PluginConfigMutationImpact, plugin
 
 export async function projectConfigMutation(options: ApplyPluginConfigOptions, mutation: PluginConfigImpactMutation) {
   const scope = options.context ?? options.scope;
-  const referencePlugins = await resolvePluginConfigReferencePlugins({ sourceId: options.plugin.sourceId,
-    sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity,
-    env: options.env, plugins: options.rebuildRuntime?.referencePlugins, operationContext: options.rebuildRuntime?.catalogOperationContext });
+  const catalogRefs = {
+    ...(options.rebuildRuntime?.catalogSource ? { catalogSource: options.rebuildRuntime.catalogSource } : {}),
+    ...(options.rebuildRuntime?.catalogOperationContext ? { operationContext: options.rebuildRuntime.catalogOperationContext } : {}),
+    ...(options.rebuildRuntime?.catalogReadScope ? { catalogReadScope: options.rebuildRuntime.catalogReadScope } : {}),
+  };
+  const referencePlugins = await resolvePluginConfigReferencePlugins({
+    sourceId: options.plugin.sourceId,
+    sourceIdentity: options.plugin.sourceIdentity,
+    logicalIdentity: options.plugin.catalogLogicalIdentity,
+    env: options.env,
+    plugins: options.rebuildRuntime?.referencePlugins,
+    ...catalogRefs,
+  });
   const preferences = await observePreferences(options);
-  const consumers = await resolvePluginConfigReferenceConsumers({ ...options, plugins: referencePlugins, preferences });
+  const consumers = await resolvePluginConfigReferenceConsumers({ ...options, ...catalogRefs, plugins: referencePlugins, preferences });
   const possible: ReceiptTargetIdentity[] = [];
   const generic: GenericConfigTarget[] = [];
   for (const plugin of consumers) {
@@ -636,8 +719,8 @@ export async function projectConfigMutation(options: ApplyPluginConfigOptions, m
       }
     }
   }
-  const commands = await discoverPluginConfigManagedCommandPackages({ ...options, scope, env: options.env ?? process.env, referencePlugins, consumers });
-  const impact = await analyzePluginConfigMutationImpact({ ...options, scope, mutation, referencePlugins, consumers, commandDiscovery: commands,
+  const commands = await discoverPluginConfigManagedCommandPackages({ ...options, ...catalogRefs, scope, env: options.env ?? process.env, referencePlugins, consumers });
+  const impact = await analyzePluginConfigMutationImpact({ ...options, ...catalogRefs, scope, mutation, referencePlugins, consumers, commandDiscovery: commands,
     visibleTargets: possible, visibleGenericTargets: generic });
   const applyCommandPackages = impact.affectedCommandPackages.filter((item) => !options.applyCommandPackages
     || options.applyCommandPackages.includes(item.packageId)).map((item) => item.packageId);

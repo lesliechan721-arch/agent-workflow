@@ -1,4 +1,5 @@
 import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
+import crypto from 'node:crypto';
 import path from 'node:path';
 
 import fs from 'fs-extra';
@@ -126,7 +127,7 @@ function attachConfigSourceIdentity(plugin: PluginMeta, source: ConfigCatalogSou
 async function readVerifiedBundleManifestOnly(
   source: ConfigCatalogSource,
   pluginName: string,
-): Promise<PluginMeta> {
+): Promise<{ plugin: PluginMeta; rawFileDigest: string }> {
   const entry = source.manifest.entries.find((item) => item.name === pluginName);
   if (!entry) {
     throw new CatalogGenerationError({
@@ -160,6 +161,7 @@ async function readVerifiedBundleManifestOnly(
     }
     await assertRegularConfigFile(manifestPath, `Plugin "${name}" manifest`);
     const rawBytes = await fs.readFile(manifestPath);
+    const rawFileDigest = `sha256:${crypto.createHash('sha256').update(rawBytes).digest('hex')}`;
     const rawManifest = JSON.parse(rawBytes.toString('utf8').replace(/^\uFEFF/u, '')) as unknown;
     if (!rawManifest || typeof rawManifest !== 'object' || Array.isArray(rawManifest)) {
       throw new Error(`Plugin "${name}" manifest must be a JSON object.`);
@@ -174,7 +176,10 @@ async function readVerifiedBundleManifestOnly(
       || resolvePluginKind(manifest) !== resolvePluginKind(entry)) {
       throw new Error(`Plugin "${name}" manifest identity does not match its Catalog entry.`);
     }
-    return attachConfigSourceIdentity({ rootDir: pluginRoot, manifestPath, manifest }, source);
+    return {
+      plugin: attachConfigSourceIdentity({ rootDir: pluginRoot, manifestPath, manifest }, source),
+      rawFileDigest,
+    };
   } catch (error) {
     if (error instanceof CatalogGenerationError) throw error;
     throw new CatalogGenerationError({
@@ -223,6 +228,7 @@ export class CatalogPreparationReadScope {
   readonly #manifestOnlyBindings = new Map<CatalogManifestOnlySource, ManifestOnlyBinding>();
   readonly #manifestReads = new Map<string, Promise<PluginMeta>>();
   #verifiedConfigManifests = new Map<string, Promise<PluginMeta>>();
+  #verifiedConfigManifestFileDigests = new Map<string, { manifestPath: string; digest: string }>();
   #verifiedScriptBundles = new Map<string, Promise<PluginMeta>>();
   readonly #staticDeclarations = new Map<string, { files: RawStaticPluginFileReadScope; variants: Map<string, Promise<ExpectedComponentSet>> }>();
   readonly #bundleFingerprints = new Map<string, Promise<string>>();
@@ -507,11 +513,12 @@ export class CatalogPreparationReadScope {
     signal?.throwIfAborted();
     const key = readScope ? readScope.#configManifestReadKey(source, pluginName) : undefined;
     if (!readScope || !key) {
-      const plugin = await readVerifiedBundleManifestOnly(source, pluginName);
+      const { plugin } = await readVerifiedBundleManifestOnly(source, pluginName);
       signal?.throwIfAborted();
       return structuredClone(plugin);
     }
     const cache = readScope.#verifiedConfigManifests;
+    const digestCache = readScope.#verifiedConfigManifestFileDigests;
     let pending = cache.get(key);
     if (!pending && !isCatalogManifestOnlySource(source)) {
       const fullManifest = readScope.#manifestReads.get(key);
@@ -524,7 +531,12 @@ export class CatalogPreparationReadScope {
       }
     }
     if (!pending) {
-      pending = readVerifiedBundleManifestOnly(source, pluginName);
+      pending = readVerifiedBundleManifestOnly(source, pluginName).then(({ plugin, rawFileDigest }) => {
+        if (readScope.#verifiedConfigManifestFileDigests === digestCache) {
+          digestCache.set(key, { manifestPath: plugin.manifestPath, digest: rawFileDigest });
+        }
+        return plugin;
+      });
       cache.set(key, pending);
       void pending.catch(() => {
         if (cache.get(key) === pending) cache.delete(key);
@@ -533,6 +545,29 @@ export class CatalogPreparationReadScope {
     const plugin = await pending;
     signal?.throwIfAborted();
     return structuredClone(plugin);
+  }
+
+  /** Return raw-bytes SHA-256 of an already-verified `plugin.json` in this bound window without re-reading disk. */
+  cachedConfigManifestFileDigest(
+    source: ConfigCatalogSource | undefined,
+    pluginName: string,
+    manifestPath: string,
+  ): string | undefined {
+    if (!source) return undefined;
+    const key = this.#configManifestReadKey(source, pluginName);
+    if (!key) return undefined;
+    const cached = this.#verifiedConfigManifestFileDigests.get(key);
+    return cached && cached.manifestPath === manifestPath ? cached.digest : undefined;
+  }
+
+  /** Return raw-bytes SHA-256 of an already-verified `plugin.json` in this bound window without re-reading disk. */
+  static getCachedConfigManifestFileDigest(
+    readScope: CatalogPreparationReadScope | undefined,
+    source: ConfigCatalogSource | undefined,
+    pluginName: string,
+    manifestPath: string,
+  ): string | undefined {
+    return readScope?.cachedConfigManifestFileDigest(source, pluginName, manifestPath);
   }
 
   /** Forward BFS along authoritative `manifest.dependencies`, reading only the dependency closure. */
@@ -677,6 +712,7 @@ export class CatalogPreparationReadScope {
     this.#manifestOnlyEntries = new Map();
     this.#validatingManifestOnlyEntries = new Map();
     this.#verifiedConfigManifests = new Map();
+    this.#verifiedConfigManifestFileDigests = new Map();
     this.#verifiedScriptBundles = new Map();
     // Retain only the completed transport binding; its entry validator loses
     // all original byte digests and successful manifests. Later entry checks
