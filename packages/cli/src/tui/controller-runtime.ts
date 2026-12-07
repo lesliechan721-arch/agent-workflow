@@ -1966,7 +1966,7 @@ export function createTuiControllerDependencies(
       return evidence;
     }
     const sessionOperation = freshCatalog ? undefined : sessionContextForPlugin(intent.pluginId);
-    const catalogOperation = sessionOperation ?? (intent.apply
+    const catalogOperation = sessionOperation ?? (intent.apply || intent.retryApply
       ? await catalogReadScope.resolve({ sourceIds: [parsePluginId(intent.pluginId).sourceId!] }, true)
       : undefined);
     if (intent.retryApply) {
@@ -3163,7 +3163,8 @@ export function createTuiControllerDependencies(
                   sourceEvidenceForPlugin(source, plugin.manifest.name),
                 );
                 const referencePlugins = await configSaveReferencePlugins(plugin, context.env,
-                  { catalogSource: source, catalogReadScope, operationContext: catalogOperation }, intent.apply);
+                  { catalogSource: source, catalogReadScope, operationContext: catalogOperation },
+                  Boolean(intent.apply || intent.retryApply));
                 const applyTargets = intent.retryApply || intent.apply
                   ? currentEvidence.config?.affectedTargets.filter((target): target is typeof target & { platform: PlatformName } =>
                       NATIVE_PLATFORM_TARGETS.includes(target.platform as PlatformName)).map((target) => ({
