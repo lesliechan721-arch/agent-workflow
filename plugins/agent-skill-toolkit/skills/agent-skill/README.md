@@ -8,4 +8,4 @@
 
 例如：“根据这些接口坑点创建部署检查 Skill。”、“重构这组 Skill，去掉空话并合并多余薄壳入口。”或“只读评审这个 Skill 包的方法与触发边界，不改文件。”
 
-独立 Eval Oracle 审核与正式运行准入请使用 `audit-agent-skill-evals`；纯 `AGENTS.md` / prompt 等非 Skill 文档直接使用 `agent-content`。不会自动安装依赖、提交、发布或消费未授权的模型预算。
+从真实会话复盘并提炼既有 Skill 改动请显式调用 `reflect-agent-skill`；独立 Eval Oracle 审核与正式运行准入请使用 `audit-agent-skill-evals`；纯 `AGENTS.md` / prompt 等非 Skill 文档直接使用 `agent-content`。不会自动安装依赖、提交、发布或消费未授权的模型预算。

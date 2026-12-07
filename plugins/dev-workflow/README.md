@@ -1,6 +1,6 @@
 # Dev Workflow
 
-把开发设计、切片多代理实现、故障定位、重构简化、性能优化、分层审查与真实验证整合在一套可组合的开发工作流里：既可以通过手动入口按阶段或一站式推进，也可以按场景直接触发单项工程与验证能力。
+把方案调研、开发设计、切片多代理实现、故障定位、重构简化、性能优化、分层审查、真实验证与复盘交接整合在一套可组合的开发工作流里：既可以通过手动入口按阶段或一站式推进，也可以按场景直接触发单项工程与验证能力。
 
 ## 安装
 
@@ -17,21 +17,24 @@ aw plugin install dev-workflow --scope user
 - `human-content`：复杂结构与决策材料清晰呈现
 - `agent-subagent`：跨平台子代理 4 档路由、领域专长选型与外部 `run` 生命周期管理
 - `agent-orchestrate`：通用平行扇出/竞速聚合（`orchestrate-swarm`）与多方案竞争融合（`orchestrate-arena`）
+- `agent-content-toolkit`：Agent-Facing 制品（`SKILL.md`、`AGENTS.md`、Prompt、Playbook 与 Reference）的统一写作、重构与只读评审标准
 
 本插件与上述依赖均**零必填配置、开箱即用**，无需初始化引导页。
 
 ## 包含的 Skill
 
-### 显式手动入口（6 个）
+### 显式手动入口（8 个）
 
 仅由用户显式调用（Codex 关闭隐式触发，Claude Code 关闭模型自触发；`generic` 仅在 `metadata` 记录手动调用意图），不会被其他工作流自动拉起：
 
 | Skill | 什么时候使用 |
 | --- | --- |
-| [`dev-workflow`](skills/dev-workflow/README.md) | 从完整目标出发，自动选入设计、实现、故障修复、重构简化、性能、持续寻优或自定义元路线并完成验证闭环（需求模糊先过前置设计阶段） |
+| [`dev-workflow`](skills/dev-workflow/README.md) | 从完整目标出发，自动选入调研、设计、实现、故障修复、重构简化、性能、持续寻优或自定义元路线并完成验证闭环（需求模糊先过前置设计阶段） |
+| [`dev-research`](skills/dev-research/README.md) | 低承诺只读方案调研与建议：先建立当前仓库契合度标尺，输出直接推荐、含“不做/小改”基线的候选权衡对比与暂缓项，默认对话直答（按需落盘 `<task>/research/<topic>.md`） |
 | [`dev-design`](skills/dev-design/README.md) | 经事实摸底、需求对齐、原型优先校准与架构定形，默认落盘可快速人审与跨会话交接的轻锚点 `spec.md`，严格停在写代码前 |
 | [`dev-implement`](skills/dev-implement/README.md) | 从已确认 `spec.md` 或清晰需求出发，按规模分级拆解切片、按需隔离并发多代理执行并完成独立验真与审查收口；支持“只拆切片停在开工前”与中断零返工续跑 |
-| [`dev-correct`](skills/dev-correct/README.md) | 把仓库里反复出现（≥2 次）的错误按“架构 → 类型/Lint → 行为测试 → 文档”逐级固化为防线 |
+| [`dev-retro`](skills/dev-retro/README.md) | 基于当前会话（或显式日志）及按需检索的 Git 历史排查 7 类环境摩擦与反复出现（≥2 次）的错误类，先输出只读分级提案，经逐项批准后按“架构 → 类型/Lint/CI → 测试 → 规范”逐级落地 |
+| [`dev-handoff`](skills/dev-handoff/README.md) | 把当前会话浓缩为含时间戳漂移警示、`Suggested Skills`、产物路径指针与 `<REDACTED>` 脱敏的便携交接单，默认写入系统临时目录（`$TMPDIR` / `%TEMP%`） |
 | [`dev-verify-author`](skills/dev-verify-author/README.md) | 为项目创建或维护可冷启动复跑的运行验证 Skill（五段闭环、可执行脚本与用户视角功能地图） |
 | [`dev-formal-verify-author`](skills/dev-formal-verify-author/README.md) | 为并发交错、锁租约、乱序状态机或安全解析器等高危代码创建或维护形式化验证 Skill 与同步基准 |
 
@@ -50,6 +53,10 @@ aw plugin install dev-workflow --scope user
 | [`dev-benchmark`](skills/dev-benchmark/README.md) | 按 7 项硬核检验核查延迟、吞吐、提速/回归声明，给出明确裁决 |
 
 ## 典型用法
+
+```text
+使用 $dev-research 对比本地 SQLite 与 JSONL 方案，结合当前仓库定位先给建议，不写 spec。
+```
 
 ```text
 使用 $dev-design 为这套插件配置迁移形成可实施设计，说明状态所有权和未决项，先不写代码。
@@ -84,7 +91,7 @@ aw plugin install dev-workflow --scope user
 
 ## 边界
 
-- **只读与设计硬边界**：`dev-design` 严格停在写代码之前；`dev-investigate`、`dev-review`（含对抗破防）只读报告，不直接修改产品代码；自动收口中的独立 `dev-verify` 严守不改产品仓（脚本落本轮证据目录并提议沉淀）。
+- **只读与设计硬边界**：`dev-research` 默认零写入对话直答，不进入 `spec.md` 仪式；`dev-design` 严格停在写代码之前；`dev-retro` 提案阶段严格只读，仅在逐项批准后改仓库（不改 Skill 与插件缓存）；`dev-handoff` 默认仅写系统临时目录且脱敏为 `<REDACTED>`，不覆写活跃 `plan.md`；`dev-investigate`、`dev-review`（含对抗破防）只读报告，不直接修改产品代码；自动收口中的独立 `dev-verify` 严守不改产品仓（脚本落本轮证据目录并提议沉淀）。
 - **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` 的 `.dev-workflows/<task>/` 过程目录默认不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时 worktree 并于合回后清理；显式暂停默认不在主分支自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
-- **验证与防呆边界**：长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`dev-correct` 只固化重复出现 ≥2 次的错误类；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。
+- **验证与防呆边界**：长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`$dev-retro` 统一两阶段审批，仅对重复出现 ≥2 次的系统性错误类启动架构级硬化；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。

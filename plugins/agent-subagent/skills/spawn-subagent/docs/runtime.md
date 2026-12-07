@@ -100,7 +100,7 @@ start 必须且只能提供 `--prompt TEXT` 或 `--prompt-file PATH`；父侧和
 
 子侧私有通信脚本支持 `--text-file PATH`，与父侧消息文件采用相同的路径、内容、大小和读取失败规则；私有通道绑定及权限范围保持。提示词的 command 与 command-argument 两分支都只展示文本或文件方式：`@@SEND@@` 注入带 `send --text MESSAGE_TEXT` 的调用，`@@SENDFILE@@` 注入带 `send --text-file MESSAGE_FILE` 的调用；两者使用同一私有绑定与现有 shell 引用规则。移除 `@@SENDSTDIN@@` 及其生成逻辑。MCP send 仍使用 text 字段；通用 AW stdio 透传、Adapter v7/MCP 传输的内部 stdin JSON 协议使用各自合同。
 
-文件路径必须指向普通文件；不接受目录、FIFO、设备或最后一段 symlink。读取一次并按严格 UTF-8 校验，不去 BOM、不 trim 内容；非空检查仍排除全空白，拒绝 NUL。prompt-file 最大 256 KiB，父侧与子侧 text-file 均最大 24 KiB（24,576 UTF-8 字节）；默认底线与附加 instructions-file 合计最大 256 KiB，合成 prompt 最大 524352 bytes。参数校验、读取及完整内容校验在创建/提交外部任务或输入前完成。
+文件路径必须指向普通文件；不接受目录、FIFO、设备或最后一段 symlink。读取一次并按严格 UTF-8 校验，不去 BOM、不 trim 内容；非空检查仍排除全空白，拒绝 NUL。prompt-file 最大 256 KiB，父侧与子侧 text-file 均最大 24 KiB（24,576 UTF-8 字节）；默认底线与全部附加 instructions-file（可重复最多 16 个，按序以 `\n\n` 连接）合计最大 256 KiB，合成 prompt 最大 524352 bytes。参数校验、读取及完整内容校验在创建/提交外部任务或输入前完成。
 
 result 仅提供普通 stdout 报告和 `--output-file PATH` 文件导出。`--export` 单独传入或与 `--output-file` 同时传入都按未知参数返回 `argumentsInvalid`、exit=2，在创建文件或消费消息前拒绝。文件导出与正常 result 使用相同的完整报告结构；相同 run snapshot 和未读事件应产生相同报告字节；文件导出只扩大报告容量，不增加内部字段。output-file 以独占创建打开目标，不覆盖文件或 symlink，不创建父目录、不换路径；新文件请求权限 0600，Windows 沿用系统 ACL。不将目标文件计入 run 的到期清理。
 
@@ -114,7 +114,7 @@ path 是实际绝对输出路径，使用 JSON.stringify 的单行字符串转�
 
 创建失败/已存在时不消费，报 `resultOutputExists` 或 `resultOutputFailed`。写入/关闭失败时不消费，也不输出 exported；stderr diagnostic 的 code 为 resultOutputFailed，并包含 JSON 转义的路径、`complete=false` 和已成功写入字节数（无法确定时为 unknown）。保留可能不完整的文件，不自动 unlink。完整导出无需先缓存全部报告，但必须对同一冻结事件列表/终态记录测量与输出，不能把中途新事件算作已消费。
 
-文件输入失败使用 `inputFileInvalid`（路径/类型/UTF-8/NUL/空内容）、`inputFileReadFailed`（I/O），超限复用 taskTooLarge/messageTooLarge；参数互斥等形状错误按本节规定，父侧使用 argumentsInvalid，子侧使用 invalidArguments。显式指令文件为空字符串或无效时使用 instructionsInvalid，默认底线与附加指令合计超限时使用 instructionsTooLarge。输入校验错误 exit=2，实际 I/O 失败 exit=1。
+文件输入失败使用 `inputFileInvalid`（路径/类型/UTF-8/NUL/空内容）、`inputFileReadFailed`（I/O），超限复用 taskTooLarge/messageTooLarge；参数互斥等形状错误（含 `--instructions-file -` 与超过 16 项）按本节规定，父侧使用 argumentsInvalid，子侧使用 invalidArguments。内置默认底线缺失、自身超限或无法容纳首项附加文件（剩余 <= 2 字节）时返回 installedRuntimeMissing（exit=1，无序号，需 sync/reinstall）；显式附加指令文件为空字符串、不可读或内容无效时统一使用 instructionsInvalid（exit=2，报错附 1-based 序号），其余附加指令致默认底线与附加指令合计超 256 KiB 时使用 instructionsTooLarge（exit=2，报错附 1-based 序号）。其余文件输入校验错误 exit=2，实际 I/O 失败 exit=1。
 
 普通消息或投递问题的完整呈现必须与必要 stderr 一起在 32 KiB 总额内独立交付。单条正文最多 24 KiB，为标签、投递分类、能力补报、诊断和批次提示保留其余空间；stderr 仍最多 1024 bytes。必要稳定 code 和投递分类保留，不能为满足预算裁剪业务正文。过长外部诊断可以省略原文并报告 diagnosticOmitted，不能把截断引用当作完整证据。
 

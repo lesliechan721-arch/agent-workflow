@@ -1,16 +1,16 @@
 ---
 name: dev-workflow
-description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入七条正交专业路线（设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线）并完成跨能力协作与真实验证闭环。
+description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入八条正交专业路线（调研、设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线）并完成跨能力协作与真实验证闭环。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
+compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 审查依赖 agent-content-toolkit，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
 metadata:
-  short-description: 按用户目标选择七条正交开发路线，内置跨阶段工程判据并完成验证闭环
+  short-description: 按用户目标选择八条正交开发路线，内置跨阶段工程判据并完成验证闭环
 ---
 
 # Dev Workflow
 
-对当前完整目标、能力组合、真实证据与停止负责。产品规则清晰或已有确认 `spec.md`/issue 时直接进入实施；需求模糊、含未定产品取舍或命中未定型原型校准时，先经 `playbooks/design.md` 对齐定型，再进入实施与验证闭环。
+对当前完整目标、能力组合、真实证据与停止负责。只想先评估方案、拿建议而不准备设计或编码时，先走 `playbooks/research.md`；产品规则清晰或已有确认 `spec.md`/issue 时直接进入实施；需求模糊、含未定产品取舍或命中未定型原型校准时，先经 `playbooks/design.md` 对齐定型，再进入实施与验证闭环。
 
 ## 铁律与自主边界
 
@@ -27,20 +27,22 @@ metadata:
 
 | 触发时机 | 原则与硬判据 | 按需展开 |
 | --- | --- | --- |
-| 评估改动范围或想加抽象/层/配置 | **Laziness**：收拢同一决定到单一真相源；删只有 1 个调用方的 wrapper；优先减法 | `principles/laziness.md` |
+| 评估改动范围、重构或想加抽象/层/配置 | **Laziness**：先减法再建设（删死代码、单调用方 wrapper 与冗余校验）；收拢同一决定到单一真相源 | `principles/laziness.md` |
 | 写核心逻辑之前 | **Foundational Thinking**：先定核心数据形状、状态所有权与并发边界；脚手架与验证基线先于功能 | `principles/foundational-thinking.md` |
 | 新要求进入既有设计 | **Redesign From First Principles**：先问“若它从一开始就是前提，结构该是什么”，别只在旧路末尾叠补丁 | `principles/redesign-from-first-principles.md` |
 | 写有状态逻辑或分支扩散 | **Model the Domain**：红灯——新需求让 `if/else` 再多一支或加第二个联动布尔值 → 改状态机/可区分联合/查表 | `principles/model-the-domain.md` |
 | 定义类型或公开签名 | **Type System**：给同原语不同语义做区分类型；外部数据在边界解析成领域模型；从权威 schema 派生 | `principles/type-system.md` |
 | 接入外部输入或框架适配 | **Boundary Discipline**：两问——数据此刻是否跨信任边界？核心逻辑能否抽成薄壳调用的纯函数？ | `principles/boundary-discipline.md` |
 | 审视难读或易改错的代码 | **Minimize Reader Load**：**30 秒测试**——新读者能否在 30 秒内答出“X 从哪来”和“谁能改 X”？作用域 `返回值 > 局部 > 字段 > 模块 > 全局` | `principles/minimize-reader-load.md` |
-| 准备新增、重构或重写 | **Subtract Before Adding**：先删死代码、单调用方 wrapper 与冗余校验，再建新结构 | `principles/subtract-before-adding.md` |
 | 替换内部接口 | **Migrate & Delete in One Wave**：同一波迁完所有内部消费者（含字符串、配置、生成源）并删旧路，不留内部双轨 | `principles/migrate-and-delete.md` |
 | 并发执行者可能写同一目标 | **Separate Shared State**：两 worker 改同一 `state.json` 不同字段仍是共享写入；先拆独立文件/worktree 再谈锁 | `principles/separate-shared-state.md` |
 | 命令或循环会重试、中断、重启 | **Idempotency**：按“当前真实状态 vs 目标”算下一步，写临时文件后原子重命名；检验任意步崩溃与重复跑 | `principles/idempotency.md` |
+| 公开 API、CLI、UI 或交互改动 | **Experience First**：先走一遍错误态、空态与部分完成态，不把内部细节甩给调用方，每条报错给出可恢复动作 | `principles/experience-first.md` |
 | 多步批量编辑、迁移或提交排序 | **Sequence Verifiable Units**：每小单元闭环验绿再推下一步；先失败测试再修复、先减法再重塑、先基线再优化 | `principles/sequence-verifiable-units.md` |
-| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本胜过扇出子代理；手工做完第 1 份后写最小可复跑脚本检验；应用本条必须产出脚本文件 | `principles/build-the-lever.md` |
+| 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本胜过扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性迁移脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
 | 连续两次同前提修复失败同一检查 | **Attack the Premise（硬停）**：立刻停手不再打同类补丁，一句话写下共同前提并跑直接证伪实验 | `principles/attack-the-premise.md` |
+| 同一指令或纠正第 2 次出现 | **Encode Lessons in Structure**：在当前任务写范围内优先做最小结构修复；超出当前任务的仓库级硬化记收口并提示用户显式启动 `dev-retro` 审批，不在本任务内扩围 | `principles/encode-lessons-in-structure.md` |
+| 大输出、大文件、批量读或阶段切换 | **Guard the Context Window**：大负载外移子代理/文件，主线程传指针；阶段边界先分流是否留在当前会话（切环境提示启动 `dev-handoff` / 独立子任务派子代理），留本会话按 `继续 > 建议用户清空（先留指针）> 建议用户压缩` | `principles/guard-the-context-window.md` |
 
 ## 按目标进入路线
 
@@ -48,6 +50,7 @@ metadata:
 
 **流内暂停规则**：仅当存在尚未获用户确认的新产品决定、非显然的 `工程默认(可改)` 或用户主动要求先审时，展示 Part I 暂停待确认；全部产品语义已确认或用户显式全自动委托时直接继续实施。
 
+- `playbooks/research.md` — 评估方向与取舍、暂不设计或编码时的低承诺只读方案调研（默认仅对话直答，按需留档）
 - `playbooks/design.md` — 事实摸底、需求对齐与原型校准、架构与测试接缝、轻锚点 `spec.md` 落盘（单独停在设计，或作为实施前置设计阶段）
 - `playbooks/implement.md` — 新增或改变用户行为、多单元切片交付与宽范围机械重构（`expand → migrate batches → contract`）：就绪与恢复闸门、Tier 0/1/2 分级切片、Frontier 动态多代理按需隔离执行及独立验真审查
 - `playbooks/bug-fix.md` — 亲手复现、二分锁定根因、条件 TDD 与同表面复验

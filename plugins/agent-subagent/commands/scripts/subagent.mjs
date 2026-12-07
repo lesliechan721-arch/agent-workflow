@@ -42,13 +42,13 @@ Example: inspect --executor codex
 `,
   start: `Start an external task.
 Usage: start --executor KEY (--prompt TEXT | --prompt-file PATH)
-    [--name NAME] [--workspace DIR] [--instructions-file FILE]
+    [--name NAME] [--workspace DIR] [--instructions-file FILE]...
     [--model MODEL] [--reasoning-effort EFFORT] [--deadline-ms N] [--diagnostics]
 
 --executor KEY selects the exact installed external executor; native uses host tools.
 --workspace DIR defaults to the caller directory. Relative paths for --workspace, --prompt-file, and --instructions-file resolve against the caller directory.
-Installed default neutral instructions are always prepended; optional --instructions-file FILE
-appends additional nonblank UTF-8 instructions. Empty string is rejected.
+Installed default neutral instructions are always prepended; optional --instructions-file FILE (repeatable, up to 16)
+appends additional nonblank UTF-8 instructions in order. Empty string is rejected.
 Task and combined instructions: nonblank UTF-8, 256 KiB each. '-' and stdin are unsupported.
 --model MODEL and --reasoning-effort EFFORT override backend defaults when supported.
 Runtime guard on --model: wildcards ('*') fail with modelPatternNotResolved (exit 2); disabled models fail with modelDisabled (exit 1); explicit-only models are allowed.
@@ -113,7 +113,7 @@ const options = {
   help: { type: 'boolean', short: 'h' }, diagnostics: { type: 'boolean' },
   executor: { type: 'string', multiple: true }, all: { type: 'boolean' }, 'include-explicit': { type: 'boolean' },
   prompt: { type: 'string' }, 'prompt-file': { type: 'string' }, name: { type: 'string' },
-  workspace: { type: 'string' }, 'instructions-file': { type: 'string' },
+  workspace: { type: 'string' }, 'instructions-file': { type: 'string', multiple: true },
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
   run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' }, 'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' },
 };
@@ -135,7 +135,7 @@ export function parseCommand(argv) {
   if (operation === undefined && parsed.values.help && parsed.tokens.length === 1) return { operation: 'help' };
   if (!Object.hasOwn(allowed, operation) || rest.length) fail('operationUnsupported', 'Use inspect, start, send, wait, result, or stop.');
   const supplied = parsed.tokens.filter((token) => token.kind === 'option').map((token) => token.name);
-  const repeatable = operation === 'inspect' ? ['executor'] : ['run'];
+  const repeatable = operation === 'inspect' ? ['executor'] : operation === 'start' ? ['instructions-file'] : ['run'];
   if (supplied.some((key) => !['help', 'diagnostics', ...allowed[operation]].includes(key)) || supplied.some((key) => !repeatable.includes(key) && supplied.filter((item) => item === key).length !== 1)) fail('argumentsInvalid', `The command contains an unsupported or repeated argument. ${helpHint}`);
   const value = parsed.values;
   if (value.help) return { operation: 'help', topic: operation };
@@ -149,11 +149,13 @@ export function parseCommand(argv) {
   }
   if (operation === 'start') {
     const executor = value.executor?.[0];
-    if (value.prompt === '-' || value['prompt-file'] === '-') fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
+    const instructionsFiles = value['instructions-file'] ?? [];
+    if (value.prompt === '-' || value['prompt-file'] === '-' || instructionsFiles.includes('-')) fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
     if (!executor || Object.hasOwn(value, 'prompt') === Object.hasOwn(value, 'prompt-file') || value['prompt-file'] === '') fail('argumentsInvalid', `Supply --executor and exactly one of --prompt TEXT or --prompt-file PATH. ${helpHint}`);
     if (value.name !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.name)) fail('nameInvalid', 'Use 1-64 ASCII letters, digits, dot, underscore, or hyphen; start with a letter or digit.');
+    if (instructionsFiles.length > 16) fail('argumentsInvalid', 'start accepts at most 16 --instructions-file entries.');
     return { operation, showDiagnostics: value.diagnostics === true, executor, prompt: value.prompt, promptFile: value['prompt-file'], name: value.name, workspace: value.workspace,
-      instructionsFile: value['instructions-file'], model: value.model, reasoningEffort: value['reasoning-effort'],
+      instructionsFiles, model: value.model, reasoningEffort: value['reasoning-effort'],
       ...(value['deadline-ms'] === undefined ? {} : { deadlineMs: integer(value['deadline-ms'], '--deadline-ms', 1, Number.MAX_SAFE_INTEGER - Date.now()) }) };
   }
   const runs = value.run ?? [];

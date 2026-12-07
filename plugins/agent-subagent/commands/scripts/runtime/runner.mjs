@@ -67,29 +67,35 @@ export async function prepareResume(configuration, text, sessionId, options = {}
     ...(communicationLaunch ? { communicationLaunch } : {}), configuration: { ...configuration, selected } };
 }
 
-async function composePrompt(selected, instructionsFile, task, callerCwd) {
+async function composePrompt(selected, instructionsFiles = [], task, callerCwd) {
   const defaultFile = path.join(selected.resourceRoot, 'assets', 'task-instructions.md');
   let defaultInstructions;
   try { defaultInstructions = await readInputFile(defaultFile, LIMITS.instructionBytes, 'instructionsTooLarge', callerCwd); }
   catch { fail('installedRuntimeMissing', 'The installed default task instructions are unavailable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']); }
-  let instructions = defaultInstructions;
-  if (instructionsFile !== undefined) {
-    const extraBudget = LIMITS.instructionBytes - Buffer.byteLength(defaultInstructions, 'utf8') - 2;
-    if (extraBudget <= 0) fail('installedRuntimeMissing', 'The installed default task instructions exceed the allowed budget. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
-    let extra;
-    try { extra = await readInputFile(instructionsFile, extraBudget, 'instructionsTooLarge', callerCwd); }
-    catch (error) {
-      if (error.code === 'instructionsTooLarge') throw error;
-      fail('instructionsInvalid', 'Use a readable nonblank UTF-8 instructions file without NUL or a symbolic link.');
+  const parts = [defaultInstructions];
+  let remaining = LIMITS.instructionBytes - Buffer.byteLength(defaultInstructions, 'utf8');
+  for (let index = 0; index < instructionsFiles.length; index += 1) {
+    const entryLabel = `--instructions-file #${index + 1}`;
+    const extraBudget = remaining - 2;
+    if (extraBudget <= 0) {
+      if (index === 0) fail('installedRuntimeMissing', 'The installed default task instructions exceed the allowed budget. Sync or reinstall agent-subagent.', ['sync', 'reinstall']);
+      fail('instructionsTooLarge', `The combined instructions exceed the ${LIMITS.instructionBytes} byte limit at ${entryLabel}.`);
     }
-    instructions = `${defaultInstructions}\n\n${extra}`;
+    let extra;
+    try { extra = await readInputFile(instructionsFiles[index], extraBudget, 'instructionsTooLarge', callerCwd); }
+    catch (error) {
+      if (error.code === 'instructionsTooLarge') fail('instructionsTooLarge', `The combined instructions exceed the ${LIMITS.instructionBytes} byte limit at ${entryLabel}.`);
+      fail('instructionsInvalid', `${entryLabel} is invalid. Use a readable nonblank UTF-8 instructions file without NUL or a symbolic link.`);
+    }
+    parts.push(extra);
+    remaining -= 2 + Buffer.byteLength(extra, 'utf8');
   }
-  return `Instructions:\n${instructions}\n\nTask:\n${task}`;
+  return `Instructions:\n${parts.join('\n\n')}\n\nTask:\n${task}`;
 }
 
 export async function prepareRun(selected, request, options = {}) {
   const hasText = request.prompt !== undefined, hasFile = request.promptFile !== undefined;
-  if (request.prompt === '-' || request.promptFile === '-') fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
+  if (request.prompt === '-' || request.promptFile === '-' || request.instructionsFiles?.includes('-')) fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
   if (hasText === hasFile) fail('argumentsInvalid', 'Supply exactly one of --prompt TEXT or --prompt-file PATH.');
   const callerCwd = options.callerCwd ?? process.cwd();
   const workspace = await fs.realpath(path.resolve(callerCwd, request.workspace ?? callerCwd)).catch(() => fail('workspaceMissing', 'The workspace is missing.'));
@@ -102,7 +108,7 @@ export async function prepareRun(selected, request, options = {}) {
     task = request.prompt;
   }
   if (!task.trim()) fail('inputEmpty', 'The prompt is empty. Supply a task.');
-  const prompt = await composePrompt(selected, request.instructionsFile, task, callerCwd);
+  const prompt = await composePrompt(selected, request.instructionsFiles ?? [], task, callerCwd);
   const source = { ...(options.environment ?? process.env) };
   const host = selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected) ? await validateCommandHost(source) : undefined;
   let executable;

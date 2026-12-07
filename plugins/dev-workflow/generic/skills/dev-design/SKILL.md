@@ -25,17 +25,17 @@ metadata:
 
 | 触发时机 | 原则与硬判据 | 按需展开 |
 | --- | --- | --- |
-| 评估改动范围或想加抽象/层/配置 | **Laziness**：收拢同一决定到单一真相源；删只有 1 个调用方的 wrapper；优先减法 | `principles/laziness.md` |
+| 评估改动范围、重构或想加抽象/层/配置 | **Laziness**：先减法再建设（删死代码、单调用方 wrapper 与冗余校验）；收拢同一决定到单一真相源 | `principles/laziness.md` |
 | 写核心逻辑之前 | **Foundational Thinking**：先定核心数据形状、状态所有权与并发边界；脚手架与验证基线先于功能 | `principles/foundational-thinking.md` |
 | 新要求进入既有设计 | **Redesign From First Principles**：先问“若它从一开始就是前提，结构该是什么”，别只在旧路末尾叠补丁 | `principles/redesign-from-first-principles.md` |
 | 写有状态逻辑或分支扩散 | **Model the Domain**：红灯——新需求让 `if/else` 再多一支或加第二个联动布尔值 → 改状态机/可区分联合/查表 | `principles/model-the-domain.md` |
 | 定义类型或公开签名 | **Type System**：给同原语不同语义做区分类型；外部数据在边界解析成领域模型；从权威 schema 派生 | `principles/type-system.md` |
 | 接入外部输入或框架适配 | **Boundary Discipline**：两问——数据此刻是否跨信任边界？核心逻辑能否抽成薄壳调用的纯函数？ | `principles/boundary-discipline.md` |
 | 审视难读或易改错的代码 | **Minimize Reader Load**：**30 秒测试**——新读者能否在 30 秒内答出“X 从哪来”和“谁能改 X”？作用域 `返回值 > 局部 > 字段 > 模块 > 全局` | `principles/minimize-reader-load.md` |
-| 准备新增、重构或重写 | **Subtract Before Adding**：先删死代码、单调用方 wrapper 与冗余校验，再建新结构 | `principles/subtract-before-adding.md` |
 | 替换内部接口 | **Migrate & Delete in One Wave**：同一波迁完所有内部消费者（含字符串、配置、生成源）并删旧路，不留内部双轨 | `principles/migrate-and-delete.md` |
 | 并发执行者可能写同一目标 | **Separate Shared State**：两 worker 改同一 `state.json` 不同字段仍是共享写入；先拆独立文件/worktree 再谈锁 | `principles/separate-shared-state.md` |
 | 命令或循环会重试、中断、重启 | **Idempotency**：按“当前真实状态 vs 目标”算下一步，写临时文件后原子重命名；检验任意步崩溃与重复跑 | `principles/idempotency.md` |
+| 公开 API、CLI、UI 或交互改动 | **Experience First**：先走一遍错误态、空态与部分完成态，不把内部细节甩给调用方，每条报错给出可恢复动作 | `principles/experience-first.md` |
 
 ---
 
@@ -43,7 +43,7 @@ metadata:
 
 ## Stage 1：事实摸底（Ground in Reality）
 
-先读原始请求、补充要求、既有源码、配置、领域词汇/ADR、真实消费者与已有接受原型（核对版本与适用范围）。现行机制、限制或历史动机不明时调 `dev-investigate`；大范围多源调查交给隔离只读探索。**凡能查仓库或跑最小技术实验确认的事实绝不问人。**
+先读原始请求、补充要求、既有源码、配置、领域词汇/ADR、已有 `<task>/research/` 笔记、真实消费者与已有接受原型（核对版本与适用范围）。现行机制、限制或历史动机不明时调 `dev-investigate`；大范围多源调查交给隔离只读探索。**凡能查仓库或跑最小技术实验确认的事实绝不问人。**
 
 - **跳过条件**：仅全新空仓且无外部文档时简化为记录初始约束。
 
@@ -85,4 +85,4 @@ metadata:
    - **不默认生成伴生 HTML**：常规与多主题规格均以精简双层 `<task>/spec.md` 为唯一交付物；仅当用户明确要求可视化导览，或单个极复杂状态机/协议靠静态图讲不清时，按需调用 `explain-clearly` 针对该机制生成伴生只读讲解页 `<task>/spec-preview.html`（只溯源 `<task>/spec.md`，不发明新方案，不整份搬运 Part II）。
 3. **审查与事实冲突**：需独立审查时调 `dev-review`（**走常规需求/结构/调用链审查；纯设计不启动实测对抗模式**）。发现工程事实推翻产品承诺时，将具体后果交回用户裁决，绝不改写有效需求迁就方案。
 
-**回复**：`<task>/spec.md` 路径（或直接复用的现行规格入口；如按用户要求生成了 `spec-preview.html` 一并给出路径与实检状态）、Part I 核心摘要（一句话目标与明确不做、图示/原型指针、待决项与需复核的工程默认）、关键阶段跳过依据（如有）、检查结果与下一步；是否停在设计或继续实施遵循当前入口边界。
+**回复**：`<task>/spec.md` 路径（或直接复用的现行规格入口；如按用户要求生成了 `spec-preview.html` 一并给出路径与实检状态）、Part I 核心摘要（一句话目标与明确不做、图示/原型指针、待决项与需复核的工程默认）、关键阶段跳过依据（如有）、检查结果与下一步；是否停在设计或继续实施遵循当前入口边界（准备转入实施时：`spec.md` 已落盘且设计探索/原型较多 → 先输出 `spec.md` 路径指针再建议用户清空后在 `dev-workflow` 继续或显式启动 `dev-implement`；上下文充裕且探索短 → 当前处于 `dev-workflow` 时直接继续实施，独立 `dev-design` 仍停在设计并提示用户显式启动 `dev-implement`；压缩仅作保留现场兜底）。
