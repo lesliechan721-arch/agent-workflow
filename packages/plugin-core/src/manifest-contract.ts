@@ -2297,8 +2297,6 @@ export interface ReadPluginManifestOptions {
   mode?: 'source' | 'bundle';
   reservedImports?: ReservedImportRegistry;
   externalConfigSources?: Readonly<Record<string, ExternalConfigDefinitionSource>>;
-  /** @internal Only for callers that already validated the full bundle tree in the same un-invalidated read window. */
-  skipInputTreeValidation?: boolean;
 }
 
 export async function readPluginManifest(
@@ -2306,9 +2304,7 @@ export async function readPluginManifest(
   options: ReadPluginManifestOptions = {},
 ): Promise<PluginMeta> {
   const mode = options.mode ?? 'source';
-  if (mode !== 'bundle' || !options.skipInputTreeValidation) {
-    await assertPluginInputTree(pluginRoot);
-  }
+  await assertPluginInputTree(pluginRoot);
   const manifestPath = path.join(pluginRoot, SOURCE_MANIFEST_PATH);
   const rawManifest = await readJsonFile<unknown>(manifestPath);
   const externalConfigSources = mode === 'source'

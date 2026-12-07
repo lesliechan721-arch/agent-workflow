@@ -222,7 +222,6 @@ export class CatalogPreparationReadScope {
   #validatedStoreEntries = new Map<string, CatalogStoreEntry>();
   #validatingStoreEntries = new Map<string, Promise<CatalogStoreEntry>>();
   readonly #invalidatedStoreEntries = new WeakSet<CatalogStoreEntry>();
-  readonly #transportTreeValidated = new Set<string>();
   #manifestOnlyEntries = new Map<string, VerifiedCatalogStoreManifest>();
   #validatingManifestOnlyEntries = new Map<string, Promise<VerifiedCatalogStoreManifest>>();
   readonly #manifestOnlyBindings = new Map<CatalogManifestOnlySource, ManifestOnlyBinding>();
@@ -276,9 +275,6 @@ export class CatalogPreparationReadScope {
       const entry = windowEntries.get(key);
       if (entry) {
         this.#bindings.set(resolution, { sourceId, sourceIdentity, requestedRef, resolvedCommit, key, entry });
-        if (!this.#invalidatedStoreEntries.has(entry)) {
-          this.#transportTreeValidated.add(key);
-        }
       }
     }
     return context;
@@ -440,23 +436,6 @@ export class CatalogPreparationReadScope {
     return this.#manifestReadKey(source, name);
   }
 
-  #canSkipTransportInputTree(source: CatalogSourceResolution): boolean {
-    const binding = this.#bindings.get(source);
-    return Boolean(
-      binding?.key && binding.entry
-      && this.#transportTreeValidated.has(binding.key)
-      && !this.#invalidatedStoreEntries.has(binding.entry)
-      && binding.sourceId === source.sourceId
-      && binding.sourceIdentity === source.sourceIdentity
-      && binding.requestedRef === source.requestedRef
-      && binding.resolvedCommit === source.resolvedCommit
-      && binding.entry.snapshotRoot === source.rootDir
-      && binding.entry.metadata.logicalIdentity === source.logicalIdentity
-      && binding.entry.metadata.snapshotDigest === source.snapshotDigest
-      && binding.entry.metadata.manifestDigest === source.manifestDigest,
-    );
-  }
-
   #rememberValidatedManifests(source: CatalogSourceResolution, plugins: readonly PluginMeta[]): void {
     for (const plugin of plugins) {
       const key = this.#manifestReadKey(source, plugin.manifest.name);
@@ -474,11 +453,7 @@ export class CatalogPreparationReadScope {
     const signal = readScope ? readScope.#options.signal : undefined;
     signal?.throwIfAborted();
     const key = readScope ? readScope.#manifestReadKey(source, pluginName) : undefined;
-    const skipInputTreeValidation = Boolean(readScope && readScope.#canSkipTransportInputTree(source));
-    const read = () => readPluginManifest(path.join(source.rootDir, 'plugins', pluginName), {
-      mode: 'bundle',
-      ...(skipInputTreeValidation ? { skipInputTreeValidation: true } : {}),
-    });
+    const read = () => readPluginManifest(path.join(source.rootDir, 'plugins', pluginName), { mode: 'bundle' });
     if (!readScope || !key) {
       const plugin = await read();
       signal?.throwIfAborted();
@@ -708,7 +683,6 @@ export class CatalogPreparationReadScope {
     this.#bundleFingerprints.clear();
     this.#staticDeclarations.clear();
     this.#manifestReads.clear();
-    this.#transportTreeValidated.clear();
     this.#manifestOnlyEntries = new Map();
     this.#validatingManifestOnlyEntries = new Map();
     this.#verifiedConfigManifests = new Map();

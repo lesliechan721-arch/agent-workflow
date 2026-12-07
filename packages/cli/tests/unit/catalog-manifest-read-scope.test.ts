@@ -216,7 +216,7 @@ describe('Catalog manifest read window', () => {
       expect(reused.sources[0]?.resolution?.manifest.entries.map((entry) => entry.name).sort()).toEqual(['base', 'consumer', 'unrelated']);
       const manifestReads = spyAfterTransport.mock.calls.filter(([target]) => String(target).endsWith('catalog-manifest.json'));
       expect(manifestReads).toHaveLength(0);
-      await CatalogPreparationReadScope.readManifest(transportScope, transportSource, 'consumer');
+      await CatalogPreparationReadScope.readConfigPluginManifest(transportScope, transportSource, 'consumer');
       expect(readdirAfterTransport.mock.calls.filter(([target]) =>
         String(target).startsWith(path.join(transportSource.rootDir, 'plugins', 'consumer')))).toHaveLength(0);
     } finally {
@@ -229,8 +229,16 @@ describe('Catalog manifest read window', () => {
     try {
       await fs.symlink(externalTarget, rogueSymlink);
       transportScope.invalidateBundleReads();
-      // Re-resolving must NOT re-enable skipInputTreeValidation for an already-invalidated store entry.
+      // Re-resolving after invalidation must re-read catalog-manifest.json and re-check the bundle tree.
       await transportScope.resolve({ sourceIds: ['team'] }, true);
+      const rereadSpy = vi.spyOn(fs, 'readFile');
+      try {
+        await transportScope.resolveManifestOnly({ sourceIds: ['team'] });
+        expect(rereadSpy.mock.calls.filter(([target]) => String(target).endsWith('catalog-manifest.json')).length)
+          .toBeGreaterThanOrEqual(1);
+      } finally {
+        rereadSpy.mockRestore();
+      }
       await expect(
         CatalogPreparationReadScope.readManifest(transportScope, transportSource, 'consumer'),
       ).rejects.toThrow(/symbolic link|symlink/iu);
