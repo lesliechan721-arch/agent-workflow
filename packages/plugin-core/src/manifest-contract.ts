@@ -2303,10 +2303,10 @@ export async function readPluginManifest(
   pluginRoot: string,
   options: ReadPluginManifestOptions = {},
 ): Promise<PluginMeta> {
-  const mode = options.mode ?? 'source';
   await assertPluginInputTree(pluginRoot);
   const manifestPath = path.join(pluginRoot, SOURCE_MANIFEST_PATH);
   const rawManifest = await readJsonFile<unknown>(manifestPath);
+  const mode = options.mode ?? 'source';
   const externalConfigSources = mode === 'source'
     ? options.externalConfigSources ?? await discoverWorkspaceExternalConfigSources(pluginRoot)
     : undefined;

@@ -40,7 +40,7 @@ import { resolveCliPackageRoot } from './utils/paths.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
 import type { ResolvedConfigPlugin } from './utils/multi-source-catalog.js';
-import { catalogGenerationErrorCode } from './utils/catalog-generation-error.js';
+import { catalogGenerationErrorCode, isCatalogMetadataInvalidError } from './utils/catalog-generation-error.js';
 import type { CatalogOperationContext, CatalogPreparationReadScope } from './utils/catalog-operation-context.js';
 import type { AwHomeMutationToken } from './utils/aw-home-mutation-lock.js';
 import type { ConfigMutationCommand, PlatformTarget, Scope } from './types.js';
@@ -2180,7 +2180,7 @@ export function buildProgram(
         }
         const argumentError = error instanceof ConfigSuggestionArgumentError || error instanceof WriteCommandRequestError
           || error instanceof CatalogPluginNotFoundError;
-        const catalogDamaged = catalogGenerationErrorCode(error) === 'catalogGenerationMetadataInvalid';
+        const catalogDamaged = isCatalogMetadataInvalidError(error);
         const result = commandResult(command, {}, { status: 'failed', diagnostics: [{
           code: argumentError ? 'invalidArguments' : 'configSuggestionsUnavailable', severity: 'error',
           message: error instanceof ConfigSuggestionArgumentError || error instanceof WriteCommandRequestError ? error.message

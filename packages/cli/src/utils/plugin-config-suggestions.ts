@@ -468,6 +468,7 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
           options.catalogReadScope,
           effectiveSource,
           provider.manifest.name,
+          { forceRecheck: true },
         );
       }
       try {

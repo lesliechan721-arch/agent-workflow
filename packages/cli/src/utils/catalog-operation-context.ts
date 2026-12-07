@@ -124,6 +124,92 @@ function attachConfigSourceIdentity(plugin: PluginMeta, source: ConfigCatalogSou
   };
 }
 
+function assertNoDuplicateJsonKeys(text: string, pluginName: string): void {
+  let index = 0;
+  const skipWhitespace = (): void => {
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) index += 1;
+      else break;
+    }
+  };
+  const readString = (): string => {
+    const start = index;
+    index += 1; // opening quote
+    while (index < text.length) {
+      const ch = text.charCodeAt(index);
+      if (ch === 0x5c) {
+        index += 2;
+      } else if (ch === 0x22) {
+        index += 1;
+        return JSON.parse(text.slice(start, index)) as string;
+      } else {
+        index += 1;
+      }
+    }
+    throw new Error(`Plugin "${pluginName}" manifest contains an unterminated JSON string.`);
+  };
+  const visitValue = (): void => {
+    skipWhitespace();
+    const ch = text[index];
+    if (ch === '{') {
+      index += 1;
+      const seen = new Set<string>();
+      skipWhitespace();
+      if (text[index] === '}') {
+        index += 1;
+        return;
+      }
+      while (index < text.length) {
+        skipWhitespace();
+        const key = readString();
+        if (seen.has(key)) {
+          throw new Error(`Plugin "${pluginName}" manifest contains duplicate JSON key "${key}".`);
+        }
+        seen.add(key);
+        skipWhitespace();
+        index += 1; // ':'
+        visitValue();
+        skipWhitespace();
+        if (text[index] === ',') {
+          index += 1;
+          continue;
+        }
+        index += 1; // '}'
+        return;
+      }
+      return;
+    }
+    if (ch === '[') {
+      index += 1;
+      skipWhitespace();
+      if (text[index] === ']') {
+        index += 1;
+        return;
+      }
+      while (index < text.length) {
+        visitValue();
+        skipWhitespace();
+        if (text[index] === ',') {
+          index += 1;
+          continue;
+        }
+        index += 1; // ']'
+        return;
+      }
+      return;
+    }
+    if (ch === '"') {
+      readString();
+      return;
+    }
+    while (index < text.length && !/[\s,\]}]/u.test(text[index]!)) {
+      index += 1;
+    }
+  };
+  visitValue();
+}
+
 async function readVerifiedBundleManifestOnly(
   source: ConfigCatalogSource,
   pluginName: string,
@@ -161,8 +247,13 @@ async function readVerifiedBundleManifestOnly(
     }
     await assertRegularConfigFile(manifestPath, `Plugin "${name}" manifest`);
     const rawBytes = await fs.readFile(manifestPath);
+    if (rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf) {
+      throw new Error(`Plugin "${name}" manifest must not include a UTF-8 BOM.`);
+    }
     const rawFileDigest = `sha256:${crypto.createHash('sha256').update(rawBytes).digest('hex')}`;
-    const rawManifest = JSON.parse(rawBytes.toString('utf8').replace(/^\uFEFF/u, '')) as unknown;
+    const rawText = rawBytes.toString('utf8');
+    const rawManifest = JSON.parse(rawText) as unknown;
+    assertNoDuplicateJsonKeys(rawText, name);
     if (!rawManifest || typeof rawManifest !== 'object' || Array.isArray(rawManifest)) {
       throw new Error(`Plugin "${name}" manifest must be a JSON object.`);
     }
@@ -290,16 +381,20 @@ export class CatalogPreparationReadScope {
     const epoch = this.#invalidationEpoch;
     const verifiedManifestEntries = this.#manifestOnlyEntries;
     const verifyingManifestEntries = this.#validatingManifestOnlyEntries;
-    const activeTransportEntries = new Map<string, CatalogStoreEntry>();
-    for (const [key, entry] of this.#validatedStoreEntries) {
-      if (!this.#invalidatedStoreEntries.has(entry)) {
-        activeTransportEntries.set(key, entry);
-      }
-    }
     const control = await readCatalogGenerationControlSnapshot({
       env,
       configSnapshot: input.configSnapshot,
     });
+    this.#options.signal?.throwIfAborted();
+    const stillValid = epoch === this.#invalidationEpoch;
+    const activeTransportEntries = new Map<string, CatalogStoreEntry>();
+    if (stillValid) {
+      for (const [key, entry] of this.#validatedStoreEntries) {
+        if (!this.#invalidatedStoreEntries.has(entry)) {
+          activeTransportEntries.set(key, entry);
+        }
+      }
+    }
     const sourceIds = selectedSourceIds(control.configSnapshot, input.sourceIds);
     const resolved = await resolveCatalogManifestSources({
       sourceIds,
@@ -307,9 +402,9 @@ export class CatalogPreparationReadScope {
       signal: this.#options.signal,
       controlSnapshot: control,
       validatedStoreEntries: activeTransportEntries,
-      verifiedManifestEntries,
-      verifyingManifestEntries,
-      reuseWindow: true,
+      verifiedManifestEntries: stillValid ? verifiedManifestEntries : new Map(),
+      verifyingManifestEntries: stillValid ? verifyingManifestEntries : new Map(),
+      reuseWindow: stillValid,
     });
     const configDigest = resolved.control.configSnapshot.digest;
     const sources = resolved.sources.map((item) => {
@@ -328,7 +423,7 @@ export class CatalogPreparationReadScope {
         ...(generation.resolvedCommit !== undefined ? { resolvedCommit: generation.resolvedCommit } : {}),
         catalogVersion: generation.catalogVersion,
         rootDir: generation.snapshotPath,
-        manifest: generation.manifest,
+        manifest: structuredClone(generation.manifest),
         manifestDigest: generation.manifestDigest,
         snapshotDigest: generation.snapshotDigest,
         primarySourceId: resolved.primarySourceId,
@@ -604,6 +699,7 @@ export class CatalogPreparationReadScope {
     readScope: CatalogPreparationReadScope | undefined,
     source: ConfigCatalogSource,
     pluginName: string,
+    options?: { forceRecheck?: boolean },
   ): Promise<PluginMeta> {
     const signal = readScope ? readScope.#options.signal : undefined;
     signal?.throwIfAborted();
@@ -639,7 +735,7 @@ export class CatalogPreparationReadScope {
     }
     const scriptCache = readScope.#verifiedScriptBundles;
     const manifestCache = readScope.#verifiedConfigManifests;
-    let pending = scriptCache.get(key);
+    let pending = options?.forceRecheck ? undefined : scriptCache.get(key);
     if (!pending) {
       pending = verify();
       scriptCache.set(key, pending);

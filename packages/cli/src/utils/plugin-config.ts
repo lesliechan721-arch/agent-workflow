@@ -1719,18 +1719,9 @@ export async function assertPluginConfigMutationCandidate(options: {
   }
   const user = await readPluginConfigStore({ ...options, scope: 'user' });
   assertReadyPluginConfigStore(user);
-  // Unsetting an unknown (stale) key has no effective profile to validate.
-  const selectedFields = options.manifest.config ? selectPluginConfigProfile(options.manifest.config, options.platform).fields : {};
-  if (!Object.keys(options.updates).length && options.removeKeys.every((key) => !Object.hasOwn(selectedFields, key))) return;
-  const layers = resolveConfigurableLayers(pluginId, options.manifest, preferences);
-  if (!layers.includes(options.platform ?? 'common')) return;
-  const values = { ...user.values };
-  for (const key of options.removeKeys) delete values[key];
-  for (const [key, value] of Object.entries(options.updates)) values[key] = value;
-  const candidate = replacePluginConfigStoreLayer(user, values, options.platform);
-  const profiles = options.platform ? [options.platform] : layers.map((layer) => layer === 'common' ? undefined : layer);
+  const hasDependencies = Boolean(options.manifest.dependencies?.length);
   const hasExternalRefs = pluginConfigHasExternalReferences(options.manifest);
-  const dependencyPlugins = hasExternalRefs
+  const dependencyPlugins = (hasExternalRefs || (hasDependencies && options.catalogSource))
     ? (options.referencePlugins ?? await resolvePluginConfigDependencyPlugins({
       sourceId: options.sourceId,
       sourceIdentity: options.sourceIdentity,
@@ -1742,6 +1733,16 @@ export async function assertPluginConfigMutationCandidate(options: {
       env: options.env,
     }))
     : undefined;
+  // Unsetting an unknown (stale) key has no effective profile to validate.
+  const selectedFields = options.manifest.config ? selectPluginConfigProfile(options.manifest.config, options.platform).fields : {};
+  if (!Object.keys(options.updates).length && options.removeKeys.every((key) => !Object.hasOwn(selectedFields, key))) return;
+  const layers = resolveConfigurableLayers(pluginId, options.manifest, preferences);
+  if (!layers.includes(options.platform ?? 'common')) return;
+  const values = { ...user.values };
+  for (const key of options.removeKeys) delete values[key];
+  for (const [key, value] of Object.entries(options.updates)) values[key] = value;
+  const candidate = replacePluginConfigStoreLayer(user, values, options.platform);
+  const profiles = options.platform ? [options.platform] : layers.map((layer) => layer === 'common' ? undefined : layer);
   for (const platform of profiles) {
     const references = hasExternalRefs
       ? await resolvePluginConfigReferenceContext({ ...options, platform, plugins: dependencyPlugins }) : undefined;
@@ -2026,6 +2027,19 @@ export async function resolveConfigRead(options: {
     catalogSource: resolvedCatalogSource,
     catalogReadScope: options.catalogReadScope,
   });
+  if (schemaAccess.plugin && resolvedCatalogSource && !options.referencePlugins
+    && schemaAccess.plugin.manifest.dependencies?.length) {
+    await resolvePluginConfigDependencyPlugins({
+      sourceId: schemaAccess.plugin.sourceId ?? resolvedCatalogSource.sourceId,
+      sourceIdentity: schemaAccess.plugin.sourceIdentity ?? resolvedCatalogSource.sourceIdentity,
+      logicalIdentity: schemaAccess.plugin.catalogLogicalIdentity ?? resolvedCatalogSource.logicalIdentity,
+      manifest: schemaAccess.plugin.manifest,
+      catalogSource: resolvedCatalogSource,
+      operationContext: options.operationContext,
+      catalogReadScope: options.catalogReadScope,
+      env: options.env,
+    });
+  }
 
 
   const manifestFields = options.schemaOnly ? [] : schemaAccess.plugin?.manifest.config

@@ -1050,7 +1050,25 @@ export function createTuiControllerDependencies(
         scope, cwd: context.cwd, env: context.env,
       })));
       if (preferences.state !== 'valid' || intents.some((entry) => entry.state !== 'absent' && entry.state !== 'valid')) return undefined;
-      const references = configNeedsReferencePlugins(plugin) ? await Promise.all((referencePlugins ?? [])
+      const scopedReferencePlugins = pluginCanHaveConfigConsumers(plugin.manifest)
+        ? (referencePlugins ?? [])
+        : (() => {
+            const byName = new Map((referencePlugins ?? []).map((entry) => [entry.manifest.name, entry]));
+            const visited = new Set<string>([plugin.manifest.name]);
+            const queue = [...(plugin.manifest.dependencies ?? [])];
+            const closure: PluginMeta[] = [];
+            while (queue.length > 0) {
+              const depName = queue.shift()!;
+              if (visited.has(depName)) continue;
+              visited.add(depName);
+              const dep = byName.get(depName);
+              if (!dep) continue;
+              closure.push(dep);
+              if (dep.manifest.dependencies?.length) queue.push(...dep.manifest.dependencies);
+            }
+            return closure;
+          })();
+      const references = configNeedsReferencePlugins(plugin) ? await Promise.all(scopedReferencePlugins
         .filter((entry) => entry.manifest.config && entry.manifest.name !== plugin.manifest.name)
         .map(async (entry) => {
           const store = await readPluginConfigStore({ sourceId: entry.sourceId, sourceIdentity: entry.sourceIdentity,
@@ -2045,15 +2063,16 @@ export function createTuiControllerDependencies(
     }
     const usingSessionStatus = preparation && sessionRecoveryStatus?.scope === (intent.context ?? 'user');
     if (!usingSessionStatus) await preparation?.reporter.emit('status');
-    const statusCatalogOperation = catalogOperation ?? (!freshCatalog ? sessionCatalogOperationContext : undefined);
+    const pinnedCatalogOperation = catalogOperation ?? (!freshCatalog ? sessionCatalogOperationContext : undefined);
+    const boundStatusCatalogOperation = sessionOperation ? undefined : catalogOperation;
     const status = usingSessionStatus ? sessionRecoveryStatus! : await readRecoveryStatus({
       context: intent.context ?? 'user', cwd: context.cwd, env: context.env,
       nativeCliRunner: context.nativeCliRunner, cliVersion: packageInfo.version,
-      signal, catalogOperationContext: statusCatalogOperation, catalogReadScope,
+      signal, catalogOperationContext: boundStatusCatalogOperation, catalogReadScope,
     });
     signal?.throwIfAborted();
     const configSnapshot = await readCatalogSourcesConfigSnapshot(context.env);
-    if (statusCatalogOperation && configSnapshot.digest !== statusCatalogOperation.catalog.configDigest) {
+    if (pinnedCatalogOperation && configSnapshot.digest !== pinnedCatalogOperation.catalog.configDigest) {
       throw operationReviewStale('准备确认信息期间来源配置发生变化。');
     }
     await preparation?.reporter.emit(usingSessionStatus ? 'config' : 'catalog');
@@ -2938,6 +2957,7 @@ export function createTuiControllerDependencies(
             const results: ConfigSaveBatchExecutionResult['groups'] = [];
             const packageInfo = await readCliPackageInfo();
             let interrupted = false;
+            let activeBatchReadScope = catalogReadScope;
             for (const group of intent.groups) {
               if (interrupted) {
                 results.push({
@@ -2945,6 +2965,9 @@ export function createTuiControllerDependencies(
                   configSaved: false, applyRequested: intent.apply, applyStatus: intent.apply ? 'notStarted' : 'notRequested',
                 });
                 continue;
+              }
+              if (!activeBatchReadScope.belongsToLease(awHomeMutationToken)) {
+                activeBatchReadScope = new CatalogPreparationReadScope({ env: context.env, mutationToken: awHomeMutationToken });
               }
               const groupIntent = configSaveBatchGroupIntent(intent, group);
               const reviewedGroup = reviewedBatch.groups.find((item) => item.platform === group.platform);
@@ -2960,7 +2983,7 @@ export function createTuiControllerDependencies(
                   undefined,
                   operationInventory,
                   true,
-                  undefined, undefined, catalogReadScope,
+                  undefined, undefined, activeBatchReadScope,
                 );
                 const freshSource = freshEvidence.source;
                 const freshConfig = freshEvidence.config;
@@ -2992,14 +3015,14 @@ export function createTuiControllerDependencies(
                   selector: intent.pluginId,
                   cliVersion: packageInfo.version,
                   env: context.env,
-                  operationContext: groupCatalogOperation, catalogReadScope,
+                  operationContext: groupCatalogOperation, catalogReadScope: activeBatchReadScope,
                   consume: async ({ plugin, source }) => {
                     assertSourceEvidenceMatches(
                       freshSource,
                       sourceEvidenceForPlugin(source, plugin.manifest.name),
                     );
                     const referencePlugins = await configSaveReferencePlugins(plugin, context.env,
-                      { catalogSource: source, catalogReadScope, operationContext: groupCatalogOperation }, intent.apply);
+                      { catalogSource: source, catalogReadScope: activeBatchReadScope, operationContext: groupCatalogOperation }, intent.apply);
                     const applyTargets = intent.apply
                       ? freshConfig.affectedTargets.filter((target): target is typeof target & { platform: PlatformName } =>
                           NATIVE_PLATFORM_TARGETS.includes(target.platform as PlatformName)).map((target) => ({
@@ -3020,7 +3043,7 @@ export function createTuiControllerDependencies(
                       nativeCliRunner: context.nativeCliRunner,
                       rebuildRuntime: {
                         ...context,
-                        referencePlugins, catalogSource: source, catalogReadScope,
+                        referencePlugins, catalogSource: source, catalogReadScope: activeBatchReadScope,
                         awHomeMutationToken,
                         operationDiagnosticSink: (entries) => {
                           operationRebuildResults.push(...structuredClone(entries));
@@ -3124,10 +3147,10 @@ export function createTuiControllerDependencies(
               if (!parsed.sourceId || !parsed.pluginName) {
                 throw operationReviewStale('确认信息缺少 qualified 设置目标。');
               }
-              const reset = {
+              return resetPluginConfigWithHelper({
                 sourceId: parsed.sourceId,
                 pluginName: parsed.pluginName,
-                scope: 'user' as const, platform: intent.platform, context: intent.context ?? 'user',
+                scope: 'user', platform: intent.platform, context: intent.context ?? 'user',
                 cwd: context.cwd,
                 env: context.env,
                 nativeCliRunner: context.nativeCliRunner,
@@ -3135,17 +3158,6 @@ export function createTuiControllerDependencies(
                 awHomeMutationToken,
                 apply: false,
                 sharedNativeApplyConfirmed: false,
-              };
-              if (!currentSource) return resetPluginConfigWithHelper(reset);
-              const packageInfo = await readCliPackageInfo();
-              return withResolvedConfigPlugin({
-                selector: intent.pluginId, cliVersion: packageInfo.version, env: context.env, catalogReadScope,
-                consume: ({ plugin, source }) => {
-                  assertSourceEvidenceMatches(currentSource, sourceEvidenceForPlugin(source, plugin.manifest.name));
-                  return resetPluginConfigWithHelper({ ...reset, plugin,
-                    rebuildRuntime: { ...reset.rebuildRuntime, catalogSource: source },
-                  });
-                },
               });
             }
             if (!currentSource) {

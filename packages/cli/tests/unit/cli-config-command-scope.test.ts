@@ -126,10 +126,12 @@ it('reads and saves through the CLI without validating unrelated plugin payloads
     expect(result.exitCode, result.stdout).toBe(0);
     expect(result.parseJsonStdout()).toMatchObject({ data });
     expect(transportPasses, args[0]).toBe(0);
-    for (const plugin of ['consumer', 'provider']) {
-      const manifest = path.join(f.snapshotRoot, 'plugins', plugin, '.agents-plugin/plugin.json');
-      expect(reads.filter((file) => file === manifest).length, `${args[0]}: ${plugin}`).toBeLessThanOrEqual(1);
-    }
+    const consumerManifest = path.join(f.snapshotRoot, 'plugins/consumer/.agents-plugin/plugin.json');
+    const providerManifest = path.join(f.snapshotRoot, 'plugins/provider/.agents-plugin/plugin.json');
+    const unrelatedManifest = path.join(f.snapshotRoot, 'plugins/unrelated/.agents-plugin/plugin.json');
+    expect(reads.filter((file) => file === consumerManifest).length, `${args[0]}: consumer`).toBe(1);
+    expect(reads.filter((file) => file === providerManifest).length, `${args[0]}: provider`).toBe(1);
+    expect(reads.filter((file) => file === unrelatedManifest).length, `${args[0]}: unrelated`).toBe(0);
   }
 });
 
@@ -225,7 +227,7 @@ it('rejects a changed target manifest and a changed provider script without writ
   await fs.writeFile(dependency, '{');
   const replaceValue = ['set', selector, 'selected', '--value-json', '"native"'];
   const unsetValue = ['unset', selector, 'selected'];
-  for (const args of [get, replaceValue, unsetValue]) {
+  for (const args of [get, ['schema', selector], replaceValue, unsetValue]) {
     const dependencyRejected = await f.config(args);
     expect(dependencyRejected.exitCode, dependencyRejected.stdout).toBe(1);
     expect(dependencyRejected.parseJsonStdout()).toMatchObject({
@@ -284,4 +286,107 @@ it('can still reset saved config when the Active catalog manifest is unreadable'
   });
   expect(transportPasses).toBe(0);
   expect(await fs.pathExists(f.store)).toBe(false);
+});
+
+it('verifies transitive plain dependency closures without valueRef on schema, get, set and unset', async () => {
+  const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
+  const root = path.join(cwd, 'plain-closure-catalog');
+  await createDependencyCatalogSnapshotFixture(root, [
+    { name: 'leaf' },
+    { name: 'middle', dependencies: ['leaf'] },
+    {
+      name: 'plain',
+      dependencies: ['middle'],
+      configureManifest(manifest) {
+        manifest.config = normalizePluginConfigDefinition({
+          schemaVersion: 5,
+          fields: { mode: { type: 'string', default: 'standard' } },
+        });
+      },
+    },
+    { name: 'unrelated' },
+  ]);
+  await replaceCatalogSourcesConfig({
+    config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true }] },
+    expectedDigest: (await readCatalogSourcesConfigSnapshot(env)).digest,
+    env,
+  });
+  const location = { cwd, env, interactive: false };
+  expect((await runCliEntry(['source', 'sync', 'team', '--yes', '--json'], location)).exitCode).toBe(0);
+  const active = (await readCatalogGenerationState(env)).sources.team!.active!;
+  const { snapshotRoot } = resolveCatalogStoreLocation({ ...active, env });
+  const runConfig = (args: string[]) => runCliEntry(['plugin', 'config', ...args, '--json'], location);
+
+  for (const args of [
+    ['schema', 'team/plain'],
+    ['get', 'team/plain', 'mode'],
+    ['set', 'team/plain', 'mode', '--value-json', '"strict"'],
+    ['unset', 'team/plain', 'mode'],
+  ]) {
+    const { result, transportPasses, reads } = await observeCatalogWork(() => runConfig(args));
+    expect(result.exitCode, result.stdout).toBe(0);
+    expect(transportPasses, args[0]).toBe(0);
+    for (const dep of ['plain', 'middle', 'leaf']) {
+      const manifest = path.join(snapshotRoot, 'plugins', dep, '.agents-plugin/plugin.json');
+      expect(reads.filter((file) => file === manifest).length, `${args[0]}: ${dep}`).toBe(1);
+    }
+    const unrelatedManifest = path.join(snapshotRoot, 'plugins/unrelated/.agents-plugin/plugin.json');
+    expect(reads.filter((file) => file === unrelatedManifest).length, `${args[0]}: unrelated`).toBe(0);
+  }
+
+  expect((await runConfig(['set', 'team/plain', 'mode', '--value-json', '"strict"'])).exitCode).toBe(0);
+  const leafManifest = path.join(snapshotRoot, 'plugins/leaf/.agents-plugin/plugin.json');
+  await fs.writeFile(leafManifest, '{');
+  for (const args of [
+    ['schema', 'team/plain'],
+    ['get', 'team/plain', 'mode'],
+    ['set', 'team/plain', 'mode', '--value-json', '"strict"'],
+    ['unset', 'team/plain', 'mode'],
+  ]) {
+    const rejected = await runConfig(args);
+    expect(rejected.exitCode, rejected.stdout).toBe(1);
+    expect(rejected.parseJsonStdout()).toMatchObject({
+      diagnostics: [expect.objectContaining({ code: 'catalogGenerationMetadataInvalid', message: expect.stringContaining('aw source sync') })],
+    });
+  }
+});
+
+it('fails closed on provider writes when any same-source manifest is damaged and keeps aw source sync guidance on suggestions', async () => {
+  const f = await fixture();
+  const providerStore = resolvePluginConfigStorePath({
+    sourceId: 'team', pluginName: 'provider', scope: 'user', cwd: f.location.cwd, env: f.location.env,
+  });
+  const seeded = await f.config(['set', 'team/provider', 'registry', '--value-json', JSON.stringify([{ key: 'remote', label: 'Remote' }])]);
+  expect(seeded.exitCode, seeded.stdout).toBe(0);
+  const previousProviderStore = await fs.readFile(providerStore);
+
+  // Damaging a same-source plugin.json must fail closed with catalogGenerationMetadataInvalid
+  // for BOTH adding keys and removing keys (never exit 0 or misreport configReferenceInUse).
+  const unrelatedManifest = path.join(f.snapshotRoot, 'plugins/unrelated/.agents-plugin/plugin.json');
+  const originalUnrelated = await fs.readFile(unrelatedManifest);
+  try {
+    await fs.writeFile(unrelatedManifest, '{');
+    for (const nextValue of [
+      [{ key: 'remote', label: 'Remote' }, { key: 'extra', label: 'Extra' }],
+      [],
+    ]) {
+      const res = await f.config(['set', 'team/provider', 'registry', '--value-json', JSON.stringify(nextValue)]);
+      expect(res.exitCode, res.stdout).toBe(1);
+      expect(res.parseJsonStdout()).toMatchObject({
+        diagnostics: [expect.objectContaining({ code: 'catalogGenerationMetadataInvalid', message: expect.stringContaining('aw source sync') })],
+      });
+    }
+    expect(await fs.readFile(providerStore)).toEqual(previousProviderStore);
+  } finally {
+    await fs.writeFile(unrelatedManifest, originalUnrelated);
+  }
+
+  // Damaging catalog-manifest.json wraps CatalogGenerationError in AggregateError;
+  // suggestions must unwrap it and preserve the aw source sync recovery hint.
+  await fs.writeFile(path.join(f.snapshotRoot, 'catalog-manifest.json'), '{');
+  const rejectedSuggestions = await f.config(suggestions);
+  expect(rejectedSuggestions.exitCode, rejectedSuggestions.stdout).toBe(1);
+  expect(rejectedSuggestions.parseJsonStdout()).toMatchObject({
+    diagnostics: [expect.objectContaining({ code: 'configSuggestionsUnavailable', message: expect.stringContaining('aw source sync') })],
+  });
 });

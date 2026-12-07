@@ -23,6 +23,7 @@ import type {
 import { ManagedCommandError, managedCommandDiagnostic, readManagedCommandPackage, readManagedCommandPackageView } from './managed-command-store.js';
 import type { AwHomeMutationToken } from './aw-home-mutation-lock.js';
 import { observePreferences } from '../intent/deployment-preferences.js';
+import { isCatalogMetadataInvalidError } from './catalog-generation-error.js';
 import type { ApplyPluginConfigOptions } from './plugin-config-write.js';
 import { recoveryInterruptionCode } from '../recovery/interruption.js';
 import { assertConfigLayerWritable, assertPluginConfigPlatform, resolveActiveConfigPlatforms } from './config-platforms.js';
@@ -142,7 +143,8 @@ export async function discoverPluginConfigManagedCommandPackages(options: {
       operationContext: options.operationContext,
       catalogReadScope: options.catalogReadScope,
     });
-  } catch {
+  } catch (error) {
+    if (isCatalogMetadataInvalidError(error)) throw error;
     plugins = [options.plugin];
     errors.push({ code: 'commandDependencyDiscoveryFailed', message: 'The command packages of configuration consumers cannot be discovered.' });
   }
@@ -475,7 +477,8 @@ export async function analyzePluginConfigMutationImpact(options: {
     } else {
       currentReferences = null;
     }
-  } catch {
+  } catch (error) {
+    if (isCatalogMetadataInvalidError(error)) throw error;
     plugins = [options.plugin];
     currentReferences = { sourceUnavailable: true };
     referencesUnavailable = true;

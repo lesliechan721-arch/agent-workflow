@@ -23,6 +23,7 @@ import {
   type ConfigCatalogSource,
 } from './catalog-operation-context.js';
 import { readCatalogSourcesConfigSnapshot } from './catalog-sources.js';
+import { isCatalogMetadataInvalidError } from './catalog-generation-error.js';
 import { formatPluginId } from './multi-source-catalog.js';
 import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
 import {
@@ -381,10 +382,16 @@ export async function resolvePluginConfigReferenceConsumers(options: {
         logicalIdentity: options.plugin.catalogLogicalIdentity,
         plugins: options.plugins,
       });
-    } else if (options.catalogSource && options.catalogSource.sourceId === options.plugin.sourceId
-      && ((options.plugin.sourceIdentity && options.catalogSource.sourceIdentity !== options.plugin.sourceIdentity)
-        || (options.plugin.catalogLogicalIdentity && options.catalogSource.logicalIdentity !== options.plugin.catalogLogicalIdentity))) {
-      throw new Error('operationPlanStale: the configuration reference source identity changed.');
+    } else {
+      await resolveConfigSourceForReference({
+        sourceId: options.plugin.sourceId,
+        sourceIdentity: options.plugin.sourceIdentity,
+        logicalIdentity: options.plugin.catalogLogicalIdentity,
+        catalogSource: options.catalogSource,
+        operationContext: options.operationContext,
+        catalogReadScope: options.catalogReadScope,
+        env: options.env,
+      });
     }
     return [options.plugin];
   }
@@ -467,7 +474,8 @@ export async function analyzePluginConfigReferenceMutation(options: {
       operationContext: options.operationContext,
       catalogReadScope: options.catalogReadScope,
     });
-  } catch {
+  } catch (error) {
+    if (isCatalogMetadataInvalidError(error)) throw error;
     if (canRemove) result.unreadableConsumers.push(`Active source ${options.plugin.sourceId ?? '<unbound>'}`);
     result.evidence.push({ sourceId: options.plugin.sourceId, unavailable: true });
     return result;

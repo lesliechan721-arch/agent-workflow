@@ -12,7 +12,13 @@ import {
 } from '../../src/tui/controller.js';
 import { resolveActiveCatalogGeneration } from '../../src/utils/catalog-generation-resolver.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import * as catalogSnapshot from '../../src/utils/catalog-snapshot.js';
 import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
+import {
+  readPluginConfigStore,
+  setAtomicConfigAfterRenameHookForTests,
+  writePluginConfigStore,
+} from '../../src/utils/plugin-config.js';
 import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
@@ -39,7 +45,9 @@ async function configCatalog() {
         suggested: { type: 'string', suggestions: { plugin: 'provider', provider: 'suggest' } },
       } };
     } },
-    { name: 'unrelated' },
+    { name: 'unrelated', configureManifest(manifest) {
+      manifest.config = { schemaVersion: 5, fields: { note: { type: 'string', default: 'ok' } } };
+    } },
   ]);
   const { digest } = await readCatalogSourcesConfigSnapshot(env);
   await replaceCatalogSourcesConfig({
@@ -47,8 +55,14 @@ async function configCatalog() {
     expectedDigest: digest, env,
   });
   await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
-  const { snapshotPath } = await resolveActiveCatalogGeneration({ sourceId: 'team', env });
-  return { snapshotPath, dependencies: createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false })) };
+  const active = await resolveActiveCatalogGeneration({ sourceId: 'team', env });
+  return {
+    cwd, env, root,
+    snapshotPath: active.snapshotPath,
+    sourceIdentity: active.sourceIdentity,
+    logicalIdentity: active.logicalIdentity,
+    dependencies: createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false })),
+  };
 }
 
 describe('TUI configuration reads without a loaded session', () => {
@@ -105,6 +119,113 @@ it('rechecks a session suggestion provider after the first script run', async ()
   } finally {
     readFile.mockRestore();
   }
+});
+
+describe('TUI config regression boundaries', () => {
+  it('preserves common layer during single-platform configReset when Active sourceIdentity changed', async () => {
+    const { cwd, env, dependencies, logicalIdentity } = await configCatalog();
+    const signal = new AbortController().signal;
+    const staleIdentity = `sha256:${'b'.repeat(64)}`;
+    await writePluginConfigStore({
+      sourceId: 'team', sourceIdentity: staleIdentity, logicalIdentity,
+      pluginName: 'consumer', scope: 'user', cwd, env, values: { mode: 'local' },
+    });
+    await writePluginConfigStore({
+      sourceId: 'team', sourceIdentity: staleIdentity, logicalIdentity,
+      pluginName: 'consumer', scope: 'user', platform: 'codex', cwd, env, values: { mode: 'local' },
+    });
+    const intent = {
+      kind: 'configReset' as const, pluginId: 'team/consumer', scope: 'user' as const, platform: 'codex' as const,
+    };
+    const evidence = await dependencies.prepareReviewEvidence!(intent, signal, () => undefined);
+    const result = await dependencies.executeIntent(intent, evidence);
+    expect(result).toMatchObject({ configWrite: 'succeeded', resetDisposition: 'clearedLayer', deleted: false });
+    const afterCommon = await readPluginConfigStore({
+      sourceId: 'team', sourceIdentity: staleIdentity, logicalIdentity,
+      pluginName: 'consumer', scope: 'user', cwd, env,
+    });
+    expect(afterCommon.exists).toBe(true);
+    expect(afterCommon.values).toEqual({ mode: 'local' });
+  });
+
+  it('retains savedApplySelection on retryApply for a non-provider with dependencies alongside other configurable plugins', async () => {
+    const { dependencies } = await configCatalog();
+    const signal = new AbortController().signal;
+    const saveIntent = {
+      kind: 'configSave' as const, pluginId: 'team/consumer', scope: 'user' as const,
+      apply: false, updates: { mode: 'local' },
+    };
+    const saveEvidence = await dependencies.prepareReviewEvidence!(saveIntent, signal, () => undefined);
+    await dependencies.executeIntent(saveIntent, saveEvidence);
+
+    const retryIntent = {
+      kind: 'configSave' as const, pluginId: 'team/consumer', scope: 'user' as const,
+      apply: true, retryApply: true, savedProfiles: ['common' as const], updates: {}, removeKeys: [],
+    };
+    const retryEvidence = await dependencies.prepareReviewEvidence!(retryIntent, signal, () => undefined);
+    expect(retryEvidence.config?.savedApplySelection).toEqual({
+      applyTargets: [],
+      applyCommandPackages: [],
+    });
+  });
+
+  it('rebinds CatalogPreparationReadScope in configSaveBatch after group 1 commits and rejects tampered group 2', async () => {
+    const { cwd, env, dependencies, snapshotPath, sourceIdentity, logicalIdentity } = await configCatalog();
+    const signal = new AbortController().signal;
+    const batchIntent = {
+      kind: 'configSaveBatch' as const, pluginId: 'team/consumer', apply: false,
+      groups: [
+        { scope: 'user' as const, updates: { mode: 'local' } },
+        { scope: 'user' as const, platform: 'codex' as const, updates: { mode: 'local' } },
+      ],
+    };
+    const evidence = await dependencies.prepareReviewEvidence!(batchIntent, signal, () => undefined);
+    const consumerManifestPath = path.join(snapshotPath, 'plugins/consumer/.agents-plugin/plugin.json');
+    const originalManifest = await fs.readFile(consumerManifestPath);
+    let tampered = false;
+    setAtomicConfigAfterRenameHookForTests(async (targetPath) => {
+      if (!tampered && targetPath.endsWith('config.json')) {
+        tampered = true;
+        await fs.writeFile(consumerManifestPath, '{');
+      }
+    });
+    try {
+      const result = await dependencies.executeIntent(batchIntent, evidence);
+      expect(tampered).toBe(true);
+      expect(result).toMatchObject({
+        status: 'partial',
+        groups: [
+          expect.objectContaining({ scope: 'user', status: 'succeeded', configSaved: true }),
+          expect.objectContaining({ scope: 'user', platform: 'codex', status: 'failed', configSaved: false }),
+        ],
+      });
+      const codexStore = await readPluginConfigStore({
+        sourceId: 'team', sourceIdentity, logicalIdentity,
+        pluginName: 'consumer', scope: 'user', platform: 'codex', cwd, env,
+      });
+      expect(codexStore.values).toEqual({});
+    } finally {
+      setAtomicConfigAfterRenameHookForTests(undefined);
+      await fs.writeFile(consumerManifestPath, originalManifest);
+    }
+  });
+
+  it('avoids duplicate Transport scans during warm session pure configSave Review', async () => {
+    const { dependencies } = await configCatalog();
+    const signal = new AbortController().signal;
+    await dependencies.loadStatus(signal);
+    const validateTransport = vi.spyOn(catalogSnapshot, 'validateCatalogSnapshotTransport');
+    try {
+      const evidence = await dependencies.prepareReviewEvidence!({
+        kind: 'configSave', pluginId: 'team/consumer', scope: 'user', apply: false,
+        updates: { mode: 'local' },
+      }, signal, () => undefined);
+      expect(evidence.config?.impactState).toBe('known');
+      expect(validateTransport.mock.calls.length).toBeLessThanOrEqual(1);
+    } finally {
+      validateTransport.mockRestore();
+    }
+  });
 });
 
 const baseEvidence: OperationEvidence = {

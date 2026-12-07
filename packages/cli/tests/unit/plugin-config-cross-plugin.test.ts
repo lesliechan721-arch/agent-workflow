@@ -8,7 +8,7 @@ import type { PluginMeta, ReceiptTargetIdentity } from '../../src/types.js';
 import { applyPluginConfigWrite, resetPluginConfigWithHelper } from '../../src/utils/plugin-config-write.js';
 import { resolveConfigRead, resolveEffectivePluginConfig, resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { analyzePluginConfigMutationImpact } from '../../src/utils/plugin-config-impact.js';
-import { pluginCanHaveConfigConsumers } from '../../src/utils/plugin-config-references.js';
+import { pluginCanHaveConfigConsumers, resolvePluginConfigReferenceConsumers } from '../../src/utils/plugin-config-references.js';
 import { preparePluginConfigSuggestions } from '../../src/utils/plugin-config-suggestions.js';
 import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
 import { CatalogPreparationReadScope } from '../../src/utils/catalog-operation-context.js';
@@ -509,6 +509,58 @@ describe('same-source configuration references', () => {
     } finally {
       await fs.writeFile(activeScript, originalScript);
     }
+
+    // Tampering the provider script between preparePluginConfigSuggestions and prepared.run()
+    // on the same bound manifest-only scope must fail closed before spawning the subprocess.
+    await fs.remove(markerFile);
+    try {
+      await expect(withResolvedConfigPlugin({
+        selector: 'team/consumer',
+        cliVersion: '1.0.0',
+        env,
+        consume: async ({ plugin, source, catalogReadScope }) => {
+          const prepared = await preparePluginConfigSuggestions({
+            plugin,
+            fieldPath: ['suggested'],
+            context: 'user',
+            cwd,
+            env,
+            catalogSource: source,
+            catalogReadScope,
+          });
+          await fs.appendFile(activeScript, '\n// tampered after prepare\n');
+          return prepared.run();
+        },
+      })).rejects.toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+      expect(await fs.pathExists(markerFile)).toBe(false);
+    } finally {
+      await fs.writeFile(activeScript, originalScript);
+    }
+
+    // Non-provider fast path in resolvePluginConfigReferenceConsumers must still reject
+    // a stale sourceIdentity when bound via operationContext or unbound Active source.
+    const opScope = new CatalogPreparationReadScope({ env });
+    const operationContext = await opScope.resolve({ sourceIds: ['team'] }, true);
+    await withResolvedConfigPlugin({
+      selector: 'team/consumer',
+      cliVersion: '1.0.0',
+      env,
+      operationContext,
+      catalogReadScope: opScope,
+      consume: async ({ plugin }) => {
+        const stalePlugin = { ...plugin, sourceIdentity: `sha256:${'0'.repeat(64)}` };
+        await expect(resolvePluginConfigReferenceConsumers({
+          plugin: stalePlugin,
+          env,
+          operationContext,
+          catalogReadScope: opScope,
+        })).rejects.toThrow(/operationPlanStale/u);
+        await expect(resolvePluginConfigReferenceConsumers({
+          plugin: stalePlugin,
+          env,
+        })).rejects.toThrow(/operationPlanStale/u);
+      },
+    });
   });
 
 });

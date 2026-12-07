@@ -370,4 +370,84 @@ describe('Catalog manifest read window', () => {
       consume: ({ source }) => ({ leaked: source.rootDir }),
     })).rejects.toBeInstanceOf(CatalogLeaseEscapeError);
   });
+
+  it('rejects UTF-8 BOM and duplicate JSON keys in plugin.json, isolates cloned manifests, and ignores in-flight reads after invalidation', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const root = path.join(layout.fixtureCwd, 'manifest-only-hardening');
+    await createDependencyCatalogSnapshotFixture(root, [
+      { name: 'alpha' },
+      { name: 'beta' },
+    ]);
+    const { digest } = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: root, primary: true }] },
+      expectedDigest: digest, env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+
+    // Cloned manifest entries from resolveManifestOnly must not leak caller mutations within the same window.
+    const scope = new CatalogPreparationReadScope({ env });
+    const first = await scope.resolveManifestOnly({ sourceIds: ['team'] });
+    const firstSource = first.sources[0]!.resolution!;
+    const originalOrder = firstSource.manifest.entries.map((entry) => entry.name);
+    firstSource.manifest.entries.reverse();
+    const second = await scope.resolveManifestOnly({ sourceIds: ['team'] });
+    expect(second.sources[0]!.resolution!.manifest.entries.map((entry) => entry.name)).toEqual(originalOrder);
+
+    // UTF-8 BOM and duplicate JSON keys must be rejected fail-closed by readConfigPluginManifest.
+    const alphaManifestPath = path.join(firstSource.rootDir, 'plugins/alpha/.agents-plugin/plugin.json');
+    const alphaOriginal = await fs.readFile(alphaManifestPath, 'utf8');
+    try {
+      await fs.writeFile(alphaManifestPath, `\uFEFF${alphaOriginal}`, 'utf8');
+      await expect(
+        CatalogPreparationReadScope.readConfigPluginManifest(new CatalogPreparationReadScope({ env }), firstSource, 'alpha'),
+      ).rejects.toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+
+      const duplicateKeyJson = alphaOriginal.replace(/\{\s*/, '{"description":"shadowed",');
+      await fs.writeFile(alphaManifestPath, duplicateKeyJson, 'utf8');
+      await expect(
+        CatalogPreparationReadScope.readConfigPluginManifest(new CatalogPreparationReadScope({ env }), firstSource, 'alpha'),
+      ).rejects.toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+    } finally {
+      await fs.writeFile(alphaManifestPath, alphaOriginal, 'utf8');
+    }
+
+    // In-flight resolveManifestOnly across invalidateBundleReads() must not return stale validated entries.
+    const raceScope = new CatalogPreparationReadScope({ env });
+    await raceScope.resolve({ sourceIds: ['team'] }, true);
+    const catalogManifestPath = path.join(firstSource.rootDir, 'catalog-manifest.json');
+    const catalogManifestOriginal = await fs.readFile(catalogManifestPath);
+    let releaseRead!: () => void;
+    const readPaused = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let hitStateRead!: () => void;
+    const stateReadStarted = new Promise<void>((resolve) => {
+      hitStateRead = resolve;
+    });
+    const originalReadJson = fs.readJson;
+    let intercepted = false;
+    const readSpy = vi.spyOn(fs, 'readJson').mockImplementation(((...args: Parameters<typeof fs.readJson>) => {
+      const target = String(args[0]);
+      if (!intercepted && target.endsWith('catalog-state.json')) {
+        intercepted = true;
+        hitStateRead();
+        return readPaused.then(() => (originalReadJson as (...inner: unknown[]) => unknown).apply(fs, args));
+      }
+      return (originalReadJson as (...inner: unknown[]) => unknown).apply(fs, args);
+    }) as typeof fs.readJson);
+    try {
+      const inflight = raceScope.resolveManifestOnly({ sourceIds: ['team'] });
+      await stateReadStarted;
+      await fs.writeFile(catalogManifestPath, '{');
+      raceScope.invalidateBundleReads();
+      releaseRead();
+      const raceResult = await inflight;
+      expect(raceResult.sources[0]?.resolution).toBeUndefined();
+      expect(raceResult.sources[0]?.error).toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+    } finally {
+      readSpy.mockRestore();
+      await fs.writeFile(catalogManifestPath, catalogManifestOriginal);
+    }
+  });
 });
