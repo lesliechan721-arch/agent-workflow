@@ -8,19 +8,17 @@ import path from 'node:path';
 import { fixtureCommandHost, pluginBinding } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
-import { qualificationAdapter, waitForCommunication, field, checkQualificationResult, checkQualificationExport } from './fixtures/windows-qualification.mjs';
+import { qualificationAdapter, waitForCommunication, receipt, checkQualificationResult, checkQualificationExport } from './fixtures/windows-qualification.mjs';
 
 // Explicit fake-only qualification. Product source is copied unchanged.
 const emit = (phase, pass, code, details = {}) => process.stdout.write(`AW_SUBAGENT_WINDOWS_QUALIFICATION ${JSON.stringify({ phase, pass, code, ...details })}\n`);
 const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const source = guideRuntimeScripts(import.meta.url);
 const safeCodes = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOENT', 'ETIMEDOUT', 'platformOperationFailed', 'qualificationFailed', 'differentVolumeUnavailable', 'commandFailed', 'commandTimeout', 'protocolMismatch', 'treeStopUnconfirmed', 'lockUnavailable', 'atomicWriteDidNotFail', 'readinessFailed',
-  'resultReadFailed', 'resultStateMismatch', 'resultTextMismatch', 'resultExportFailed', 'resultExportNotConsumed', 'resultExportReadFailed', 'resultExportTextMismatch']);
+  'resultReadFailed', 'resultStateMismatch', 'resultTextMismatch', 'resultExportFailed', 'resultExportReceiptMismatch', 'resultExportReadFailed', 'resultExportTextMismatch']);
 const safeCode = (error) => safeCodes.has(error?.code) ? error.code : 'qualificationFailed';
 function fail(code) { throw Object.assign(new Error(code), { code }); }
 function requireTrue(value, code = 'protocolMismatch') { if (!value) fail(code); }
-function blocks(text, kind) { return [...text.matchAll(/<(message|result)(?:_\d+)?\b[^>]*>\n([\s\S]*?)\n<\/\1(?:_\d+)?>\n/g)].filter((match) => match[1] === (kind === 'FINAL' ? 'result' : 'message')).map((match) => match[2]); }
-
 const volumeSource = String.raw`
 Add-Type -TypeDefinition @'
 using System;
@@ -140,7 +138,7 @@ async function main() {
         const location = path.join(container, execution);
         const meta = JSON.parse(await fs.readFile(path.join(location, 'owner.json'), 'utf8'));
         requireTrue(meta.id === id && /^[A-Za-z0-9_-]{22}$/.test(meta.key ?? ''));
-        runDirectories.add(location); handles.add(`aw6-${id}-${meta.key}`);
+        runDirectories.add(location); handles.add(`aw8-${id}-${meta.key}`);
       }
     }
   }
@@ -186,7 +184,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     const environment = { ...Object.fromEntries(Object.entries(process.env).map(([name, value]) => [name.toUpperCase(), value])), HOME: directory, USERPROFILE: directory, CODEX_HOME: directory,
       ...commandHost, AW_CODEX_HOME: directory, AW_CLAUDE_HOME: directory, TMPDIR: temporary, TMP: temporary, TEMP: temporary, FIXTURE_OBSERVED: observed, FIXTURE_INPUT: input, FIXTURE_FINISH: finish };
     command = (args, stdin) => new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [path.join(scripts, 'subagent.mjs'), ...args], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [path.join(scripts, 'subagent.mjs'), ...args, '--json'], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
       const chunks = [], errors = []; child.stderr.on('data', (chunk) => errors.push(chunk)); let bytes = 0, timedOut = false;
       const timeout = setTimeout(() => { timedOut = true; child.kill(); }, 120000);
       child.stdin.on('error', () => {}); child.stdin.end(stdin);
@@ -196,7 +194,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
         clearTimeout(timeout);
         if (timedOut) { reject(Object.assign(new Error(), { code: 'commandTimeout' })); return; }
         const stdout = Buffer.concat(chunks).toString('utf8');
-        const handle = field(stdout, 'run'); if (/^aw6-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/.test(handle ?? '')) handles.add(handle);
+        const handle = receipt({ stdout }).run; if (/^aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/.test(handle ?? '')) handles.add(handle);
         resolve({ exit, stdout, stderr: Buffer.concat(errors).toString('utf8'), handle });
       });
     });
@@ -205,7 +203,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     const final = '跨卷最终答案。\r\n第二行。\n';
     const promptFile = path.join(directory, 'prompt.txt'), messageFile = path.join(directory, 'message.txt');
     await fs.writeFile(promptFile, prompt); await fs.writeFile(messageFile, message);
-    const startArgs = ['start', '--executor', 'fixture', '--workspace', workspace, '--prompt-file', promptFile];
+    const startArgs = ['run', '--executor', 'fixture', '--interactive', '--workspace', workspace, '--prompt-file', promptFile];
     const started = await command(startArgs);
     requireTrue(!!started.handle);
     const handle = started.handle;
@@ -214,24 +212,24 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     requireTrue(received.prompt === `Instructions:\n${defaultInstructions}\n\nTask:\n${prompt}` && await fs.realpath(received.workspace) === workspace && await fs.realpath(received.cwd) === workspace);
     emit('cross-volume.start-and-text', true, 'ok');
     const sent = await command(['send', '--run', handle, '--text-file', messageFile]);
-    requireTrue(sent.exit === 0 && field(sent.stdout, 'delivery') === 'queued');
+    requireTrue(sent.exit === 0 && receipt(sent).delivery === 'queued');
     let echo = false;
     const echoDeadline = Date.now() + 60000;
     while (!echo) {
-      const waited = await command(['wait', '--run', handle, '--timeout-ms', '1000']);
+      const waited = await command(['wait', '--run', handle, '--timeout-ms', '1000', '--since', '0']);
       requireTrue(waited.exit === 0);
-      echo = blocks(waited.stdout, 'MESSAGE').includes(message);
+      echo = receipt(waited).runs?.[0]?.events?.some((event) => event.type === 'message' && event.text === message);
       if (!echo && Date.now() >= echoDeadline) fail('commandTimeout');
     }
     requireTrue(JSON.parse(await fs.readFile(input, 'utf8')).text === message);
     emit('cross-volume.send-wait-crlf', true, 'ok');
     await fs.writeFile(finish, '');
-    let result;
-    const resultDeadline = Date.now() + 60000;
-    do { result = await command(['result', '--run', handle]); if (field(result.stdout + result.stderr, 'code') !== 'resultNotReady') break; if (Date.now() >= resultDeadline) fail('commandTimeout'); } while (true);
+    const settled = await command(['wait', '--run', handle, '--timeout-ms', '60000']);
+    requireTrue(settled.exit === 0 && receipt(settled).status === 'settled', 'commandTimeout');
+    const result = await command(['read', '--run', handle]);
     emit('cross-volume.result-read', true, 'ok', checkQualificationResult(result, final));
     const outputFile = path.join(workspace, 'complete-result.txt');
-    const exported = await command(['result', '--run', handle, '--output-file', outputFile]);
+    const exported = await command(['read', '--run', handle, '--output-file', outputFile]);
     emit('cross-volume.result-export', true, 'ok', await checkQualificationExport(exported, outputFile, final));
     requireTrue((await command(['stop', '--run', handle])).exit === 0);
     await fs.unlink(finish);
@@ -239,7 +237,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     requireTrue(!!active.handle);
     await waitForCommunication(active, command);
     const stopped = await command(['stop', '--run', active.handle]);
-    requireTrue(stopped.exit === 0 && /^stopped /.test(stopped.stdout));
+    requireTrue(stopped.exit === 0 && receipt(stopped).local_stopped === true);
     emit('cross-volume.active-stop', true, 'ok');
     completed = true;
   } finally {

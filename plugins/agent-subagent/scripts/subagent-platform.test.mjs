@@ -580,7 +580,7 @@ test('native Windows run creation preserves occupied and unsafe roots', { skip: 
       '$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::All) | ConvertTo-Json -Compress',
     ].join('\n'), { target: context.root });
     const before = await readAcl();
-    await assert.rejects(createRun(context, 'fixture', homeRoot, identity));
+    await assert.rejects(createRun(context, 'fixture', homeRoot, identity, { executor: 'fixture' }));
     // Compare without printing SIDs from the security descriptor on failure.
     assert.equal(await readAcl() === before, true);
     assert.equal(await fs.readFile(sentinel, 'utf8'), 'preserve');
