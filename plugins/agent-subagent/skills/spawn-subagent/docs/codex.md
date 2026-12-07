@@ -1,16 +1,23 @@
 # Codex 适配器
 
-公共要求见 [配置与接入](configuration.md)、[Adapter v7](protocol.md) 和 [运行生命周期](runtime.md)。
+公共要求见 [配置与接入](configuration.md)、[Adapter v8](protocol.md) 和 [运行生命周期](runtime.md)。
 
-Codex 固定 workspace，通过 app-server 管理本次 thread/turn、正式输入和中断。Codex 使用 mcp / in-turn，同时提供主动收件，活动轮用 turn/steer，无活动轮时新开 turn。
+Codex 固定 workspace，通过 app-server 管理本次 thread/turn、流式草稿（`item/agentMessage/delta`）、即时完整回答落盘（`answer` 帧）、正式输入、中断与只读轮次回拉。交互模式下 Codex 使用 mcp / in-turn，同时提供主动收件，活动轮用 turn/steer，无活动轮时新开 turn。
 
 `codexProfile` 从有效 CODEX_HOME 读取 profile-v2 的 `<name>.config.toml`，将完整配置转换为本次启动或线程覆盖；明确无效或与 AW 控制冲突的配置报错。它不保留原生用户配置层身份，可能覆盖项目配置，不与原生 exec --profile 完全等价。字段范围、覆盖顺序、hooks 状态映射、信任与 bypass、失败码见 [Codex profile 转换](#codex-profile-转换)。raw --profile/-p 使用相同转换路径，与专用字段同时出现时拒绝；不直接传给 app-server。额外目录 addDirs（--add-dir）仍无等价映射，显式使用返回 parameterUnavailable。
 
-## 恢复与工具重绑
+## 续跑、只读回拉与工具重绑
 
-首次执行通过 thread/start 建立会话，恢复通过 app-server 的 thread/resume 传入绑定 threadId，并保留原 cwd 和执行配置；确认实际返回 ID 一致后才提交本次新消息。原线程仍有 active/inProgress turn 时明确失败，不投递、不 fork、不新建回退。使用 --ephemeral 时不保留可恢复会话，resume 报 unsupported；配置关闭时为 disabled。
+首次执行通过 `thread/start` 建立会话，续跑通过 app-server 的 `thread/resume` 传入绑定 `threadId`，并保留原 cwd 和执行配置；确认实际返回 ID 一致后才提交本次新消息。原线程仍有 active/inProgress turn 时明确失败，不投递、不 fork、不新建回退。使用 `--ephemeral` 时不保留可持久会话，`resume` 与 `recovery` 均报 `unsupported`；配置关闭 `resume` 时报 `disabled`。
 
-得到真实 thread ID 时及时发送 session 帧。每次恢复以同一 run 的私有 AW MCP server key 替换为当前 bridge 的 command/args，重新注入必要通信说明，避免模型调用旧绑定；不复制聊天历史或重复初始任务。私有 receive_parent 始终保留 tools.receive_parent.output_token_limit=32768，不改其它工具预算。真实 CLI 必须支持所用 API、持久化及工具预算；本地协议或 fake 通过不构成真实会话恢复和完整工具交付验收。
+得到真实 `threadId` 以及 `turn/start` 返回的 `turnId` 时及时发送 `binding` 帧（与 `resume` 开关解耦），并在收到 `item/agentMessage/delta` / `item/completed` 时按节流或消息边界发送整块用户文本 `draft` 帧、在轮次完成时先于 `idle`/`drain` 发送 `answer` 帧。
+
+**零费用只读回拉（`recover` 帧）**：当 worker 意外退出且本地无完整 `answer.md` 时，`read --run <handle> --recover` 复用已解析的 Codex 入口与配置启动一次性 app-server（15 秒上限，零模型生成），调用 `thread/read(threadId, includeTurns: true)`（必要时分页读取 turns/items），**严格按 `binding.json.turnId` 匹配唯一目标轮**：
+- 若配置 `--ephemeral` 或后端线程标明 `ephemeral: true`，返回 `status: "unsupported"`；
+- 若缺少 `turnId` 或无法唯一识别目标轮，返回 `status: "ambiguous"`，**严禁回退读取 `lastTurn`**；
+- 目标轮不存在返回 `not_found`，未完成返回 `incomplete`，仅当目标轮 `status === "completed"` 且存在非空最终 `agentMessage`（优先 `final_answer` 阶段）时返回 `status: "recovered"` 与原文。
+
+每次续跑（且开启 `--interactive`）以同一 run 的私有 AW MCP server key 替换为当前 bridge 的 command/args，重新注入必要通信说明，避免模型调用旧绑定；不复制聊天历史或重复初始任务。私有 receive_parent 始终保留 tools.receive_parent.output_token_limit=32768，不改其它工具预算。真实 CLI 必须支持所用 API、持久化及工具预算；本地协议或 fake 通过不构成真实会话续跑、回拉和完整工具交付验收。
 
 通信开启且不能可靠确认完整权限时，在首次 thread/start.config 或 thread/resume.config 中，仅为当前 `aw_parent_<runId>` 的 send_parent、receive_parent 设置 `approval_mode="approve"`。已有 MCP 表和用户字段保持原合并方式；不设置全局 approval_policy=never 或扩大沙箱。通信关闭时不注入私有 server、不为通信读取配置或准备许可。
 
@@ -28,7 +35,7 @@ executor full-access 或 args/profile 同时明确 approval_policy=never、sandb
 
 PATH 按目标 OS 的命令解析规则处理 executable、symlink 和 Windows shim。找到入口后固定绝对路径；启动失败、协议不支持或运行错误都不能切换来源或重发任务。
 
-在 Windows 上，`inspect` 和配置建议以 AW 的 Node 直接启动 npm/pnpm `.cmd` shim 声明的包入口。若 pnpm 在 `node_modules` 内通过 junction 连接实际包目录，探针会检查链接的父路径、解析后的入口路径以及实际包的名称和 `bin` 声明。外部 `start` 支持包目录 junction，并使用 Windows 原生工具校验解析后的入口路径。
+在 Windows 上，`inspect` 和配置建议以 AW 的 Node 直接启动 npm/pnpm `.cmd` shim 声明的包入口。若 pnpm 在 `node_modules` 内通过 junction 连接实际包目录，探针会检查链接的父路径、解析后的入口路径以及实际包的名称和 `bin` 声明。外部 `run` 支持包目录 junction，并使用 Windows 原生工具校验解析后的入口路径。
 
 macOS 依次检查用户 `~/Applications`、系统 `/Applications` 内的 Codex.app / ChatGPT.app；同目录 Codex.app 优先。候选须具有 `CFBundleIdentifier=com.openai.codex`，并包含有效 `Contents/Resources/codex`。该相对路径是已观察布局，不是官方跨版本保证。
 
@@ -54,9 +61,9 @@ AW 不自动添加或依赖 `--strict-config`，不另做全量 schema 严格校
 
 无法读取、TOML 语法错、黑名单、AW 控制冲突、必须转换的结构无效、不能无损表达或启动 argv 过长，在启动后端前失败。初始化或 thread/start、thread/resume 实际报错时停止，不发首轮、不删字段重试、不切换后端。修正配置或换用所需 Codex 后重新开始任务。未提供的字段保持缺失，null 不代表删除。
 
-诊断沿用 Adapter v7 的 `{code, field?, message}` 与 ready/result/快照补报。保留字段路径和具体原因，动态 key 必要时使用位置或占位符，禁止泄露值、token、header、命令参数、可信摘要、原始 config/read 或后端错误正文。错误区分 profile 不可读、黑名单、AW 控制冲突、转换与后端失败。下表列出的界面和废弃设置直接省略，不产生诊断。
+诊断沿用 Adapter v8 的 `{code, field?, message}` 与 ready/result/快照补报。保留字段路径和具体原因，动态 key 必要时使用位置或占位符，禁止泄露值、token、header、命令参数、可信摘要、原始 config/read 或后端错误正文。错误区分 profile 不可读、黑名单、AW 控制冲突、转换与后端失败。下表列出的界面和废弃设置直接省略，不产生诊断。
 
-完整透传会使过去被 AW 忽略的设置开始生效，或明确报错，包括工具、代理及认证设置。升级后应按所需行为核对 profile。Adapter v7 与已有恢复合同不变，不新增配置副本、信任账本或锁。
+完整透传会使过去被 AW 忽略的设置开始生效，或明确报错，包括工具、代理及认证设置。升级后应按所需行为核对 profile。Adapter v8 与已有续跑合同不变，不新增配置副本、信任账本或锁。
 
 ### 线程控制与路由
 

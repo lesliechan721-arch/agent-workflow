@@ -190,13 +190,13 @@ process.stdout.write(result.stdout);process.stderr.write(result.stderr);process.
       marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
       kind: 'command',
       command: { sourceDir: './tools', mode: 'static', routes: {
-        fallback: { runner: 'node', entry: 'main.mjs', contracts: [{ id: 'aw.subagent-adapter.v7' }] },
+        fallback: { runner: 'node', entry: 'main.mjs', contracts: [{ id: 'aw.subagent-adapter.v8' }] },
       } },
     };
     const manifest = validatePluginManifest('/plugin', input);
     expect(resolvePluginKind(manifest)).toBe('command');
     expect(manifest.command).toMatchObject({ platforms: [], routes: {
-      subcommands: [], fallback: { contracts: [{ id: 'aw.subagent-adapter.v7' }] },
+      subcommands: [], fallback: { contracts: [{ id: 'aw.subagent-adapter.v8' }] },
     } });
     expect(() => assertPluginManifestStructure({
       ...input, command: { ...input.command, platforms: ['codex'] },

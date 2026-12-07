@@ -127,7 +127,7 @@ describe('five namespaced write commands', () => {
     }
     const claudeSettings = await fs.readJson(path.join(claudeRoot, '.claude', 'settings.local.json'));
     const allowed: string[] = claudeSettings.permissions.allow;
-    expect(new Set(allowed)).toEqual(new Set(['start', 'send', 'wait', 'result', 'stop', 'inspect']
+    expect(new Set(allowed)).toEqual(new Set(['run', 'wait', 'read', 'stop', 'list', 'send', 'inspect']
       .map((route) => `Bash(aw command run ${guideSelector}/claude -- ${route} *)`)));
 
     const snapshots = (resourceRoot: string) => Promise.all((['codex', 'claude'] as const).map((platform) =>
@@ -216,7 +216,7 @@ describe('five namespaced write commands', () => {
     expect(initialExplore).toContain('`initial-explore`');
     expect(initialExplore).not.toContain('{{aw.fragment:');
     expect(initialSnapshot).toMatchObject({ allowedKeys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'],
-      effectiveValues: { subagentCommands: [], subagentRetentionHours: 24, budgetProfile: 'balanced' } });
+      effectiveValues: { subagentCommands: [], subagentRetentionHours: 72, budgetProfile: 'balanced' } });
     for (const [root, name] of [[explore.root, 'explore-facts'], [advisor.root, 'consult-advisor']]) {
       const receipt = await fs.readJson(path.join(root!, SKILL_OWNER_MARKER)) as SkillOwnerMarker;
       expect(receipt.nativeProjection?.components.filter(component => component.relativeOutputs.some(file => file.endsWith('/SKILL.md')))

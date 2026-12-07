@@ -393,7 +393,7 @@ export async function qualifyShippedCatalog({ staticOnly = false } = {}) {
               assert(skillFile, label);
               const bundle = projected.bundle.stagingRoot;
               const reference = await fs.readFile(path.join(bundle, path.dirname(skillFile), 'references/external-execution.md'), 'utf8');
-              assert.match(reference, /^aw command run official\/agent-subagent\/claude -- start --executor /m, label);
+              assert.match(reference, /^aw command run official\/agent-subagent\/claude -- run --executor /m, label);
             }
           }
         }

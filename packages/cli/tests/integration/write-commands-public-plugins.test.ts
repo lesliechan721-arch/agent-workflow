@@ -134,10 +134,13 @@ describe('five namespaced write commands', () => {
     const guideSkill = path.join(nativePackage(runtime, 'agent-subagent').root, 'skills/spawn-subagent');
     await expect(fs.pathExists(path.join(guideSkill, 'SKILL.md'))).resolves.toBe(true);
     await expect(fs.pathExists(path.join(guideSkill, 'references'))).resolves.toBe(false);
-    const guideRules = path.join(rules, 'aw-staged-agent-subagent-subagent-commands.rules');
-    const start = ['aw', 'command', 'run', `${guide}/codex`, '--', 'start'];
-    expect(await fs.readFile(guideRules, 'utf8')).toContain(JSON.stringify(start));
-    expect((await fs.readdir(rules)).sort()).toEqual([path.basename(guideRules), path.basename(foreign)].sort());
+    const readRules = path.join(rules, 'aw-staged-agent-subagent-subagent-read.rules');
+    const controlRules = path.join(rules, 'aw-staged-agent-subagent-subagent-control.rules');
+    const runPrefix = ['aw', 'command', 'run', `${guide}/codex`, '--', 'run'];
+    const readPrefix = ['aw', 'command', 'run', `${guide}/codex`, '--', 'read'];
+    expect(await fs.readFile(controlRules, 'utf8')).toContain(JSON.stringify(runPrefix));
+    expect(await fs.readFile(readRules, 'utf8')).toContain(JSON.stringify(readPrefix));
+    expect((await fs.readdir(rules)).sort()).toEqual([path.basename(readRules), path.basename(controlRules), path.basename(foreign)].sort());
 
     await run(['plugin', 'remove', guide, '--only', 'outputs', '--scope', 'project', '--target', 'codex', '--yes']);
     expect(await fs.readdir(rules)).toEqual([path.basename(foreign)]);
@@ -146,8 +149,8 @@ describe('five namespaced write commands', () => {
     await expect(run(['command', 'list'])).resolves.toEqual(list);
   }, 120_000);
 
-  it.each(['codex', 'claude'] as const)('runs the installed %s Guide command with its applied snapshot in a local v7 backend', async (platform) => {
-    // Test Value Gate: real installation connects the rendered call and permission to AW and a live fake v7 backend.
+  it.each(['codex', 'claude'] as const)('runs the installed %s Guide command with its applied snapshot in a local v8 backend', async (platform) => {
+    // Test Value Gate: real installation connects the rendered call and permission to AW and a live fake v8 backend.
     const machine = getCurrentSourceTestIsolation();
     await writePreferences({ scope: 'user', cwd: machine.layout.fixtureCwd, env: machine.env },
       { ...createEmptyPreferences(), targets: ['codex', 'claude'] });
@@ -204,11 +207,11 @@ describe('five namespaced write commands', () => {
       const adapterSelector = 'executor/public-adapter';
       await fs.ensureDir(adapterSource);
       await fs.copyFile(path.join(fixture.directory, 'fake-adapter.mjs'), path.join(adapterSource, 'adapter.mjs'));
-      await createCatalogSnapshotFixture(adapterCatalog, 'public-adapter', [], 'Public v7 adapter fixture', (manifest) => {
+      await createCatalogSnapshotFixture(adapterCatalog, 'public-adapter', [], 'Public v8 adapter fixture', (manifest) => {
         manifest.kind = 'command';
         manifest.command = normalizePluginCommand({ sourceDir: './commands', mode: 'static', routes: {
           subcommands: [{ name: 'fixture', runner: 'node', entry: 'adapter.mjs', args: ['fixed-argv'],
-            contracts: [{ id: 'aw.subagent-adapter.v7' }] }],
+            contracts: [{ id: 'aw.subagent-adapter.v8' }] }],
         } }, manifest);
       });
       expect(await runPublic(['source', 'add', 'executor', '--path', adapterCatalog, '--no-auto-check', '--yes'])).toMatchObject({ exitCode: 0 });
@@ -227,7 +230,7 @@ describe('five namespaced write commands', () => {
       const review = buildOperationReviewProjection({ intent: { kind: 'pluginWrite', action: 'install', pluginId: 'team/agent-subagent', platform: 'codex', scope: 'project' }, evidence: { catalog: { configDigest: 'fixture', compositeDigest: 'fixture' }, operationPlan: preview.operationPlan } });
       expect(review.changes).toContainEqual(expect.objectContaining({
         title: '命令路由与审批',
-        description: expect.stringContaining(`aw command run ${guideSelector}/codex -- start`),
+        description: expect.stringContaining(`aw command run ${guideSelector}/codex -- run`),
       }));
       const installed = await runPublic(['plugin', 'install', guideSelector, '--scope', 'project', '--target', 'codex', '--yes']);
       expect(installed, JSON.stringify(installed)).toMatchObject({ exitCode: 0, payload: { schemaVersion: 2, status: 'success' } });
@@ -244,30 +247,39 @@ describe('five namespaced write commands', () => {
         hasFallback: false,
       });
       expect([...guideCommand.runtimeConfigPlatforms].sort()).toEqual(appliedPlatforms);
-      expect([...guideCommand.subcommands].sort()).toEqual(['inspect', 'message', 'result', 'send', 'start', 'stop', 'wait']);
-      const allowed = ['aw', 'command', 'run', `${guideSelector}/codex`, '--', 'start'];
+      expect([...guideCommand.subcommands].sort()).toEqual(['inspect', 'list', 'message', 'read', 'run', 'send', 'stop', 'wait']);
+      const allowedRun = ['aw', 'command', 'run', `${guideSelector}/codex`, '--', 'run'];
+      const allowedRead = ['aw', 'command', 'run', `${guideSelector}/codex`, '--', 'read'];
       expect(review.changes).toContainEqual(expect.objectContaining({
-        title: expect.stringMatching(/^Codex 权限规则/u), description: expect.stringContaining(JSON.stringify(allowed)),
+        title: expect.stringMatching(/^Codex 权限规则/u), description: expect.stringContaining(JSON.stringify(allowedRun)),
       }));
-      const permission = await fs.readFile(path.join(isolation.layout.fixtureCwd, '.codex/rules/aw-team-agent-subagent-subagent-commands.rules'), 'utf8');
-      const prefixes = [...permission.matchAll(/prefix_rule\(pattern = (\[.*\]), decision = "allow"\)/gu)]
-        .map(([, prefix]) => JSON.parse(prefix!));
-      const command = allowed.slice(0, -1);
-      expect(prefixes).toEqual(expect.arrayContaining([
-        allowed, ...['send', 'wait', 'result', 'stop', 'inspect'].map((route) => [...command, route]),
-      ]));
-      expect(prefixes).toHaveLength(6);
+      expect(review.changes).toContainEqual(expect.objectContaining({
+        title: expect.stringMatching(/^Codex 权限规则/u), description: expect.stringContaining(JSON.stringify(allowedRead)),
+      }));
+      const parseRules = async (fileName: string) => {
+        const content = await fs.readFile(path.join(isolation.layout.fixtureCwd, '.codex/rules', fileName), 'utf8');
+        return [...content.matchAll(/prefix_rule\(pattern = (\[.*\]), decision = "allow"\)/gu)]
+          .map(([, prefix]) => JSON.parse(prefix!));
+      };
+      const command = allowedRun.slice(0, -1);
+      const readPrefixes = await parseRules('aw-team-agent-subagent-subagent-read.rules');
+      const controlPrefixes = await parseRules('aw-team-agent-subagent-subagent-control.rules');
+      expect(readPrefixes).toEqual(expect.arrayContaining(['inspect', 'list', 'wait', 'read'].map((route) => [...command, route])));
+      expect(readPrefixes).toHaveLength(4);
+      expect(controlPrefixes).toEqual(expect.arrayContaining(['run', 'send', 'stop'].map((route) => [...command, route])));
+      expect(controlPrefixes).toHaveLength(3);
       const references = path.join(nativePackage(platform === 'claude' ? claude : runtime, 'agent-subagent').root,
         'skills/spawn-subagent/references');
       const installedReference = await fs.readFile(path.join(references, 'external-execution.md'), 'utf8');
-      const publishedStart = installedReference.match(/^aw command run [a-z0-9/-]+ -- start(?= --executor )/mu)?.[0];
-      expect(publishedStart).toBe(`aw command run ${guideSelector}/${platform} -- start`);
+      const publishedRun = installedReference.match(/^aw command run [a-z0-9/-]+ -- run(?= --executor )/mu)?.[0];
+      expect(publishedRun).toBe(`aw command run ${guideSelector}/${platform} -- run`);
       expect(await fs.readFile(path.join(references, 'executor-selection.md'), 'utf8'))
         .toContain(`aw command run ${guideSelector}/${platform} -- inspect --executor`);
-      if (!publishedStart) throw new Error('The installed Skill did not publish a start command.');
+      if (!publishedRun) throw new Error('The installed Skill did not publish a run command.');
       if (platform === 'claude') {
         const settings = await fs.readJson(path.join(project, '.claude', 'settings.local.json'));
-        expect(settings.permissions.allow).toContain(`Bash(${publishedStart} *)`);
+        expect(settings.permissions.allow).toContain(`Bash(${publishedRun} *)`);
+        expect(settings.permissions.allow).not.toContain(`Bash(aw command run ${guideSelector}/claude -- message *)`);
       }
       expect(await saveRegistry(platform, `${platform}-saved-only`)).toMatchObject({ exitCode: 0 });
       const inspected = await invokeGuide(['inspect', '--executor', 'fixture', '--json']);
@@ -296,22 +308,32 @@ describe('five namespaced write commands', () => {
       );
       await fs.writeFile(path.join(project, 'prompt.txt'), 'Public installation task.\n');
       const started = await invoke([
-        ...publishedStart.split(' ').slice(1), '--executor', 'fixture', '--workspace', fixture.workspace, '--prompt-file', 'prompt.txt',
+        ...publishedRun.split(' ').slice(1), '--executor', 'fixture', '--interactive', '--workspace', fixture.workspace, '--prompt-file', 'prompt.txt',
       ]);
       run = helpers.field(started.stdout, 'run');
       expect(started, JSON.stringify(started)).toMatchObject({ exitCode: 0, stderr: '' });
-      expect(started.stdout).toMatch(/^started \S+ communication=true resume=false\n$/u);
+      expect(started.stdout).toMatch(/^run \S+ .*\bstate=starting\b.*\bcommunication=pending\b/u);
       const observed = await helpers.eventually(async () => fs.readJson(path.join(scenario, 'observed.json')), 'public installed Guide backend');
       process.kill(observed.pid, 0);
       expect(observed.argv).toEqual(['fixed-argv']);
       expect(observed.request.args).toEqual([`${platform}-applied`]);
       expect(observed.request.prompt).toBe(`Instructions:\n${defaultInstructions}\n\nTask:\nPublic installation task.\n`);
+      expect(observed.request.communication).toBe(true);
       expect(observed.request.resume).toBe(true);
       const { meta } = await openRun(await storeContext({ homeRoot: fixture.homeRoot }), run);
       expect(meta.installedIdentity).toMatchObject({ platform, pluginId: guideSelector });
+      await helpers.eventually(async () => {
+        const metaRead = await invokeGuide(['read', '--run', run!, '--meta']);
+        return metaRead.exitCode === 0
+          && helpers.field(metaRead.stdout, 'state') === 'running'
+          && helpers.field(metaRead.stdout, 'communication') === 'true';
+      }, 'public installed Guide worker ready');
       const sent = await invokeGuide(['send', '--run', run!, '--text', 'Continue.']);
-      expect(sent).toMatchObject({ exitCode: 0, stdout: `queued ${run}\n` });
-      await helpers.eventually(async () => (await fs.readFile(path.join(scenario, 'inputs.jsonl'), 'utf8')).includes('Continue.'), 'public wrapped worker still alive after start');
+      expect(sent, JSON.stringify(sent)).toMatchObject({
+        exitCode: 0,
+        stdout: expect.stringMatching(new RegExp(`^send ${run} id=[a-f0-9]{32} delivery=queued\\n$`, 'u')),
+      });
+      await helpers.eventually(async () => (await fs.readFile(path.join(scenario, 'inputs.jsonl'), 'utf8')).includes('Continue.'), 'public wrapped worker still alive after run');
       await fs.writeFile(path.join(scenario, 'finish'), '');
       const deadline = Date.now() + 10000;
       let final: Awaited<ReturnType<typeof invokeGuide>>;
@@ -320,7 +342,7 @@ describe('five namespaced write commands', () => {
         expect(final).toMatchObject({ exitCode: 0 });
       } while (!helpers.terminalPattern.test(final.stdout) && Date.now() < deadline);
       expect(final.stdout).toContain('Public Guide final result.');
-      const result = await invokeGuide(['result', '--run', run!]);
+      const result = await invokeGuide(['read', '--run', run!]);
       expect(result).toMatchObject({ exitCode: 0, stdout: expect.stringContaining('Public Guide final result.') });
     } finally {
       try {

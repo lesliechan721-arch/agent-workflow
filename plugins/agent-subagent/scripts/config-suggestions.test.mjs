@@ -467,7 +467,7 @@ test('large directories remain within the item limits without discarding an elig
   const model = result.items.find((item) => item.set?.model === 'last');
   assert.equal(model.children.items.length, 32);
   assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['last', ['effort-63']]));
-  // An executor-wide menu is compact in Adapter v7, but each object-profile
+  // An executor-wide menu is compact in Adapter v8, but each object-profile
   // model expands that same menu, potentially exceeding AW's byte limit.
   const menu = Array.from({ length: 128 }, (_, i) => `effort-${i}-${'x'.repeat(230)}`);
   const expanded = await suggest(native('codex'), { env: {}, probe: () => frame(

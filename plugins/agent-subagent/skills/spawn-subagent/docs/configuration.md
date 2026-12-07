@@ -4,23 +4,24 @@
 
 ## 职责与源码入口
 
-`subagent.mjs` 固定安装配置和输入，启动一个长期 worker；worker 持续管理一个 v7 adapter、私有子侧通信桥、父侧队列、快照、停止及最终结果。adapter 拥有后端会话并将 worker 提供的通信入口挂载给子代理。一个执行连接不自动重连或重放。已结束的 run 可通过 send 显式恢复原 session；同一用户可跨父会话凭原句柄串行操作，恢复始终绑定原执行配置。
+`subagent.mjs` 固定安装配置和输入，启动一个长期 worker；worker 持续管理一个 Adapter v8 适配器、按需（`--interactive`）创建的私有子侧通信桥、分文件状态（`binding.json` / `draft.md` / `answer.md` / `final.json`）、停止及收尾。adapter 拥有后端会话并在交互模式下将 worker 提供的通信入口挂载给子代理。一个执行连接不自动重连或重放。已结束的 run 可通过 `run --resume <handle>` 显式续跑原 session 并保留历次执行目录；同一用户可跨父会话凭原句柄串行操作，续跑始终绑定原执行配置。
 
 | 入口 | 责任 |
 | --- | --- |
-| `commands/scripts/subagent.mjs` | `start`/`send`/`wait`/`result`/`stop`/`inspect` 参数、按子命令最小权限读取安装快照（`start` 读 `RUNTIME_KEYS`，`inspect` 读 `INSPECT_RUNTIME_KEYS`）、英文文字输出和退出码。 |
-| `commands/scripts/worker.mjs` | 本次持续执行和收尾；宿主须允许 `start` 返回后存活。 |
-| `commands/scripts/runtime/plan.mjs` / `commands/scripts/runtime/runner.mjs` | 精确选择 executor、入口、输入和环境。 |
+| `commands/scripts/subagent.mjs` | `run`/`wait`/`read`/`stop`/`list`/`send`/`inspect` 参数解析、stdin 读取（`--prompt -`/`--text -`）、按子命令最小权限读取安装快照（新建 `run` 读 `RUNTIME_KEYS`，`inspect` 读 `INSPECT_RUNTIME_KEYS`，其余读 `subagentRetentionHours`）、文本/`--json` 输出和退出码。 |
+| `commands/scripts/runtime/commands.mjs` / `output.mjs` | 7 动词执行编排、文件优先与 6 KiB 默认内联交付、UTF-8 安全分页、非破坏性事件游标、只读后端回拉调度及文本/JSON 格式化。 |
+| `commands/scripts/worker.mjs` | 本次持续执行、整块脱敏写 `draft.md`/`answer.md`、`--output-file` 镜像落盘及解耦收尾；宿主须允许 `run` 返回后存活。 |
+| `commands/scripts/runtime/plan.mjs` / `commands/scripts/runtime/runner.mjs` | 精确选择 executor、入口、输入、续跑/回拉配置和环境。 |
 | `commands/scripts/runtime/managed-host.mjs` | 核验受保护 AW 主机，查询已安装命令及固定通信绑定。 |
-| `commands/scripts/runtime/protocol.mjs` | 严格 v7 JSONL、大小及状态合同。 |
-| `commands/scripts/runtime/adapter-channel.mjs` | worker 拥有的子侧发送、显式收件和自动输入共用调度。 |
+| `commands/scripts/runtime/protocol.mjs` | 严格 v8 JSONL（含 `binding`/`draft`/`answer`/`recover`/`recovery`）、大小及状态合同。 |
+| `commands/scripts/runtime/adapter-channel.mjs` | worker 拥有的子侧发送、显式收件和自动输入共用调度（仅 `--interactive` 创建）。 |
 | `commands/scripts/message.mjs` / `commands/scripts/message-mcp.mjs` | 脚本与 MCP 工具包装，不拥有另一份队列。 |
 | `commands/scripts/runtime/processes.mjs` / `commands/scripts/runtime/platform.mjs` | 本机安全启动、私有资源、进程归属和停止；Windows 使用同产物的 `commands/scripts/runtime/windows-native.mjs` 和当前架构的 `aw-windows-job.exe` 持有本次 Job。 |
-| `commands/scripts/runtime/contracts.mjs` / `commands/scripts/runtime/files.mjs` | 限值、最小权限运行时键表、路径、原子文件及安全诊断。 |
+| `commands/scripts/runtime/contracts.mjs` / `commands/scripts/runtime/files.mjs` | 限值、最小权限运行时键表、路径、原子文件、UTF-8 安全切片及安全诊断。 |
 | `commands/scripts/introspection/*.mjs` | 外部执行器模型目录自省（`model-policy.mjs` / `effort-policy.mjs` / `models.mjs` / `inspect.mjs`），含三态 `routingScope`、Antigravity 家族聚合与 4 档预算预计算 `[tier_efforts]`/`[tier_variants]`（兼供配置期建议复用）。 |
 | `scripts/config-suggestions.mjs` | Config Suggestions v2（`executor-model-profile` / `executor-models` / `executor-efforts` `kind: "set"`）、嵌套草稿清洗（跳过 `native.models` 未填完草稿行）、4 档 `hint`（`fast`/`standard`/`strong`/`frontier`）、Antigravity 家族自适应首子项与配置期 Claude 逻辑别名 `builtin` 兜底。 |
 | `scripts/render-fragments.mjs` / `scripts/lib/candidate-pool-render.mjs` | 运行时跨插件片段渲染器（`fragmentProviders["candidate-pool"]`，`providerConfigKeys: []`）与共享候选池表格/短句渲染库。 |
-| 内建 `adapters/*-v7.mjs` | Codex、Claude Code、Antigravity 后端映射；真实支持范围分别验证。 |
+| 内建 `adapters/*-v8.mjs` | Codex、Claude Code、Antigravity 后端映射（含草稿、精确绑定与 Codex 只读回拉）；真实支持范围分别验证。 |
 
 `agent-subagent` 保留调用方角色和任务约束。调用方先选定 `executor`/`model`/`reasoningEffort`，运行层只消费传入值；外部委派始终自动前置注入命令包内的中性默认底线，按序重复传入 `--instructions-file <path>`（最多 16 个）时由父侧逐文件读取一次并以纯 `\n\n` 附加在默认底线之后。
 
@@ -43,13 +44,13 @@
 
 执行器接收绝对工作区。切换 `adapter` 只修改草稿，不适用字段的移除须在保存前可见，取消保留原配置。`args` 为后端参数数组，`env` 保存普通字符串，`envFrom` 引用宿主变量。
 
-所有分支均可设置独立的布尔 `communication` 和 `resume`，两者缺省均为 `true`。`resume` 请求恢复能力，实际由适配器确认；关闭通信但启用恢复合法，不增加每次命令的恢复覆盖参数。`communication` 表达用户意图，不证明后端支持通讯。关闭后仍检查环境并应用权限模式，保留 `start`/`wait`/`result`/`stop` 和最终结果缓存，只跳过 AW 桥、工具绑定、通讯说明及父输入自动调度；用户已有 MCP、插件和工具继续由后端管理。不增加每次 `start` 的通讯开关。
+所有分支均可设置独立的布尔 `communication` 和 `resume`，两者缺省均为 `true`。`communication` 表示该执行器是否**允许**建立双向通信桥：单次 `run` 默认下发 `communication: false`（免桥、不注入通讯工具与说明），仅调用方显式传入 `run --interactive` 时才启用；若执行器配置 `communication: false`，传 `--interactive` 会在建句柄前拒绝并返回 `communicationDisabled`（退出 1）。`resume` 请求会话续跑能力，实际由适配器确认；关闭通信但启用续跑合法。非交互执行仍检查环境并应用权限模式，保留完整 7 动词和分文件持久化；用户已有 MCP、插件和工具继续由后端管理。
 
 Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypassHookTrust` 为布尔值，缺省 `false`。后者使本次线程已启用但未信任或内容已修改的普通 hook 可执行，范围包括所选 profile 之外的适用 hooks；仍保留禁用状态与管理策略，不授予审批或沙箱绕过权限。两个字段在其它 adapter 上均拒绝，错误类型或枚举同样拒绝。它们与 `codexProfile`、`communication` 独立组合，固定读取本产物已安装配置。
 
 ```json
 {
-  "subagentRetentionHours": 24,
+  "subagentRetentionHours": 72,
   "defaultPool": {
     "scope": "prefer",
     "candidates": [
@@ -73,35 +74,39 @@ Codex 的 `codexCliSource` 为 `auto`/`cli`/`app`，缺省 `auto`；`codexBypass
 }
 ```
 
-上例展示 `common` 层生效字段值（`native` 在目标平台层独立配置）。候选可以省略 `model`、`tiers` 或 `efforts`。调用方按需定向自省，选好参数再传给命令；命令只接收显式的运行参数，并在 `start` 前强制校验未解析的 `*` 通配模式（`modelPatternNotResolved`，退出 2）及命中 `disabled` 规则（`modelDisabled`，退出 1，含 `override` 模式下保留的通配禁用规则）。
+上例展示 `common` 层生效字段值（`native` 在目标平台层独立配置）。候选可以省略 `model`、`tiers` 或 `efforts`。调用方按需定向自省，选好参数再传给命令；命令只接收显式的运行参数，并在 `run` 前强制校验未解析的 `*` 通配模式（`modelPatternNotResolved`，退出 2）及命中 `disabled` 规则（`modelDisabled`，退出 1，含 `override` 模式下保留的通配禁用规则）。
 
 Config Definition v5 的有限对象分支（含二层嵌套对象数组 `variants` / `suggestions` / 叶级 `platformOnly` v4 / `type: "set"` 集合及其建议补全）、跨插件 `definitions`/`presentation.summaries` `$ref`、运行时跨插件片段 `fragmentProviders`/`fragments`、`presentation.fieldViews.<key>.propertyViews`、`format: "list"`/`"count"`、标量 `const`、`clearsOnChange` 与叶级数组/KV 由 Core 统一实现，CLI、TUI、生效值与物化共用。正式字段合同见 [Plugin Manifest 与配置声明合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/manifest-and-config.md) 与 [Plugin Runtime 合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/plugin-runtime.md)。
 
 当前平台没有外部执行器、没有有效自定义 `defaultPool`、且 `native` 仅为空或纯 `explicit-only`/`disabled` 红线时，渲染器把委派步骤直接写入 `SKILL.md`（并在正文中内联原生模型红线）。存在外部执行器、有效自定义 `defaultPool`、`native.modelsPolicy: "override"` 或带 `auto`/画像详情的 `native.models` 时，按需读取 `references/executor-selection.md`。
 
-七个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（`start` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
+七个原生目标使用同一个 `<来源>/agent-subagent` 命令包。AW 在包内注入 `.aw/command-runtime-config.mjs` 和 `.aw/runtime-config/<platform>.json`（`runtimeConfig.keys` 为 `subagentCommands`、`subagentRetentionHours`、`budgetProfile`）。运行时使用 `aw command run <来源>/agent-subagent/<平台> -- <子命令>`，按子命令最小权限读取选定平台的已应用快照（新建 `run` 读 `subagentCommands`/`subagentRetentionHours`，`inspect` 读 `subagentCommands`/`budgetProfile`，其余操作仅读 `subagentRetentionHours`）。只保存配置时仍使用已应用快照。同一 `AW_HOME` 下的各安装可共享相同平台快照。缺失或损坏可通过 `aw plugin sync` 或 `aw command package sync <来源>/agent-subagent` 恢复。
+
+命令包暴露 7 个公开子命令（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）与 1 个内部子代理桥接路由 `message`。宿主权限声明在 `extensions.permissions` 中拆分为两个独立命名组，且不包含内部 `message`：
+- `subagent-read`（只读组）：`inspect`、`list`、`wait`、`read`
+- `subagent-control`（有副作用组）：`run`、`send`、`stop`
 
 本插件为共享包声明 Windows 下必需的 Job 工具。AW 在命令启动前校验当前 Node 架构的工具，后台 worker、adapter 和扫描器继承准备好的上下文。缓存有效时可离线运行。工具取得失败时，命令在业务副作用前停止，可通过 AW 的离线导入或显式预取恢复。`generic` 通用目标仅交付 Skill。更新、重装或删除命令包前，先结束活跃任务。
 
 ## 资料保留与恢复配置
 
-`subagentRetentionHours` 是独立配置，单位小时，默认 24；允许 `0` 至 `floor(Number.MAX_SAFE_INTEGER / 3,600,000)` 的整数，`0` 表示永不过期且不扫描，负数、非整数和非法数值拒绝。命令开始读取一次最新物化生效值，前台过期判断和后台扫描共用；仅保存未 apply 不改变生效值。它是资料管理设置，不冻结在 run 的执行配置中。
+`subagentRetentionHours` 是独立配置，单位小时，默认 72；允许 `0` 至 `floor(Number.MAX_SAFE_INTEGER / 3,600,000)` 的整数，`0` 表示永不过期且不扫描，负数、非整数和非法数值拒绝。命令开始读取一次最新物化生效值，前台过期判断和后台扫描共用；仅保存未 apply 不改变生效值。它是资料管理设置，不冻结在 run 的执行配置中。
 
-run 资料放在用户 home 下的 `~/.aw-subagent`。恢复只保留最新执行，先导出所需旧结果；执行记录按 `terminalAt` 计算当前 TTL，入口元数据另用严格超过 `max(2 × TTL, 24 小时)` 的 mtime 间隔。扫描是静默的独立子进程，同 run 分轮清理，不影响调度。完整目录、恢复提交与清理边界见 [用户目录、恢复与过期](runtime.md#1-用户目录恢复与过期)。
+run 资料放在用户 home 下的 `~/.aw-subagent`。`run --resume` 切换当前指针到新执行目录并**保留历次历史执行目录**，每轮执行各自按其 `terminalAt + TTL` 独立过期，到期前可用 `read --run <handle> --execution <execId>` 回看；入口元数据另用严格超过 `max(2 × TTL, 24 小时)` 的 mtime 间隔。扫描是静默的独立子进程，同 run 分轮清理，不影响调度。完整目录、续跑提交与清理边界见 [用户目录、恢复与过期](runtime.md#1-用户目录恢复与过期)。
 
-首次 `start` 保存 `executor`、`adapter`、来源、插件版本、内容摘要、平台及本次执行配置，包括 `workspace`、显式 `model`/`effort`、`args`、权限和 Codex 设置、通信与恢复开关、`env`/`envFrom` 和执行期限。恢复复用这些配置和原后端 session。配置快照切换后，只要来源和代码一致，恢复会重新绑定当前包中的 worker、内建 adapter 和通信入口；版本或内容摘要变化时返回 `resumeExecutionChanged`。恢复时重新解析 `envFrom` 引用的宿主值，并按原 `deadlineMs` 计算本次时限。
+首次 `run` 保存 `executor`、`adapter`、来源、插件版本、内容摘要、平台及本次执行配置，包括 `workspace`、显式 `model`/`effort`、`args`、权限和 Codex 设置、通信与恢复开关、`env`/`envFrom` 和执行期限。`run --resume` 复用这些配置和原后端 session。配置快照切换后，只要来源和代码一致，续跑会重新绑定当前包中的 worker、内建 adapter 和通信入口；版本或内容摘要变化时返回 `resumeExecutionChanged`。续跑时重新解析 `envFrom` 引用的宿主值，并按本次或原 `deadlineMs` 计算时限。
 
 ## 插件执行器绑定
 
-`plugin` 填已安装的两段选择器 `<来源>/<插件>`。`subcommand` 必须是命名子命令，路由须声明 `aw.subagent-adapter.v7`，且命令包无需平台运行配置。写自己的执行器时，可通过本地 Catalog 提供独立的 `kind: "command"` 插件。
+`plugin` 填已安装的两段选择器 `<来源>/<插件>`。`subcommand` 必须是命名子命令，路由须声明 `aw.subagent-adapter.v8`，且命令包无需平台运行配置。写自己的执行器时，可通过本地 Catalog 提供独立的 `kind: "command"` 插件。
 
 配置界面可选预设，一次填入 `plugin`、`subcommand`、`key` 和 `description`。预设只查询已安装命令的元数据。也可逐项填写，切换 `plugin` 会清空原 `subcommand`。模型建议使用当前草稿绑定运行短时自省，`modelsPolicy: "override"` 会跳过探针。
 
 `options` 是可选的非敏感字符串字典，最多 32 项，键匹配 `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`，值最多 4096 个 Unicode 字符且无 NUL。插件收到 `options` 后按自身合同解释。密钥、令牌与其他凭据使用 `envFrom` 引用宿主变量。
 
-启动通过核验过的 `AW_COMMAND_HOST` 和固定 `AW_HOME` 查询 `aw command show <来源>/<插件> --json`。Guide 冻结命令归属、路由、启动定义和 revision，再以 `aw command run <来源>/<插件> --no-fallback --contract aw.subagent-adapter.v7 --revision <revision> -- <子命令>` 拉起。目标失效时报错，重装插件或更新绑定。恢复要求已冻结的执行信息与查询结果一致，拉起时仍指定原 revision。变更会返回 `resumeExecutionChanged`。
+启动通过核验过的 `AW_COMMAND_HOST` 和固定 `AW_HOME` 查询 `aw command show <来源>/<插件> --json`。Guide 冻结命令归属、路由、启动定义和 revision，再以 `aw command run <来源>/<插件> --no-fallback --contract aw.subagent-adapter.v8 --revision <revision> -- <子命令>` 拉起。目标失效时报错，重装插件或更新绑定。续跑与只读回拉均要求已冻结的执行信息与查询结果一致，拉起时仍指定原 revision。变更会返回 `resumeExecutionChanged`（回拉时为 `recoveryFailed`）。
 
-入口的固定参数进入 adapter argv。执行器的 `args` 进入 Adapter v7 帧。运行器先应用执行器的 `env` 和 `envFrom`，命令路由的环境设置随后覆盖。若路由声明 `cwd: resource`，帧中的 `workspace` 仍指向任务工作区。[托管命令合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/managed-commands.md)
+入口的固定参数进入 adapter argv。执行器的 `args` 进入 Adapter v8 帧。运行器先应用执行器的 `env` 和 `envFrom`，命令路由的环境设置随后覆盖。若路由声明 `cwd: resource`，帧中的 `workspace` 仍指向任务工作区。[托管命令合同](https://github.com/lesliechan721-arch/agent-workflow/blob/main/docs/reference/managed-commands.md)
 
 ## 执行器权限模式
 
@@ -125,7 +130,7 @@ run 资料放在用户 home 下的 `~/.aw-subagent`。恢复只保留最新执�
 
 ## 任务和指令
 
-CLI 必填 `--executor`，且必须只提供 `--prompt TEXT` 或 `--prompt-file PATH` 中的一项。父侧 `send` 和子侧 `send` 同理使用 `--text TEXT` 或 `--text-file PATH`。命令不读取 stdin；缺参、互斥、重复单值参数、未知或跨命令参数，以及 `--prompt -`、`--text -` 和文件参数值 `-` 均在创建/提交前返回参数错误，父侧为 `argumentsInvalid`，子侧为 `invalidArguments`，退出 2。需要单字符 `-` 使用内容为 `-` 的普通文件；名为 `-` 的文件使用 `./-` 或绝对路径。
+CLI `run` 必须二选一提供 `--executor KEY`（新建）或 `--resume HANDLE`（续跑），且必须二选一提供 `--prompt TEXT`（支持 `--prompt -` 从 stdin 读取 UTF-8）或 `--prompt-file PATH`。父侧 `send` 同理二选一使用 `--text TEXT`（支持 `--text -` 从 stdin 读取）或 `--text-file PATH`；子侧通信脚本 `message.mjs` 仍仅接受 `--text TEXT` 或 `--text-file PATH`、拒绝 `-` 与 stdin。文件参数值 `-`、缺参、互斥参数、重复单值参数、未知或跨命令参数均在创建/提交前返回参数错误（父侧 `argumentsInvalid`，子侧 `invalidArguments`，退出 2）。名为 `-` 的文件使用 `./-` 或绝对路径。
 
 相对输入/输出路径按 caller cwd 解析，不相对 `--workspace` 或 producer root。输入只读取一次，必须为普通文件且最后一段不是 symlink，按严格 UTF-8 校验，不去 BOM、不 trim，拒绝全空白和 NUL。`prompt-file` 最大 256 KiB，默认底线与全部附加 `instructions-file`（可重复最多 16 个，按序以 `\n\n` 连接）合计最多 256 KiB，`text-file` 最多 24 KiB（24,576 UTF-8 字节）；长消息通过文件写入能力创建后使用 `--text-file`，argv 仍受宿主命令行限制；合成 prompt 最多 524352 bytes。文件错误、大小及输出合同见 [文件输入与输出](runtime.md#文件输入与输出)。`--instructions-file PATH` 可选且可重复（最多 16 个）；`native`、未知 key、重复 key 和无效配置在后端启动前报错，通过 config、sync 或 reinstall 修复。
 
@@ -139,7 +144,7 @@ CLI 必填 `--executor`，且必须只提供 `--prompt TEXT` 或 `--prompt-file 
 
 `aw command run <来源>/agent-subagent/<平台> -- inspect --executor <key>` 返回该外部执行器的环境、有效模型目录、三态推理强度（`separate` / `none` / `unknown`）、按当前 `budgetProfile` 预计算的 `[tier_efforts=...]`（或 Antigravity 聚合家族 `[family] [variants=...] [tier_variants=...]`）和来源；传入 `native` 返回 `nativeUnsupported`（运行时原生模型直接依赖宿主原生枚举与静态渲染的 `native` 规则）。默认跳过 `explicit-only` 与 `disabled` 模型，并在底部通过 `explicit_only_models: ...` 提示；使用 `--include-explicit`（仅可配合 `--executor`，与 `--all` 互斥）可在本次探针结果中展开 `explicit-only` 条目。无参调用离线列出所有已配置外部执行器及其 `routing_scope`。重复 `--executor` 可以并行查询最多 16 个不同外部目标（超出时按每批最多 16 个分批查询）。`--all` 查询全部 `auto` 外部执行器；单目标与批量文本输出共享对称的模型/家族/预算映射与截断保护（超 32 KiB 时均优先保留默认模型与主诊断）。单目标的 `--json` 返回对象，批量查询返回 `subagent-inspect-batch`。只读探针的时限为 10 秒。后端入口缺失时，环境显示 `unavailable`，仍可查看已配置的静态模型；**`inspect` 严禁注入配置期 `builtin` 别名**。登录、额度、账户策略和模型生成以实际任务的反馈为准。
 
-外部执行器与宿主原生模型分别通过 `subagentCommands[].models[]` 与 `native.models[]` 配置规则（`modelCatalogRule`），支持精确 ID 或 `*` 通配，字段包含 `id`、`routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers`、`description`、`efforts`、`defaultEffort` 与 `default`。规则按具体度（`精确 ID > 更具体通配 > 宽通配 > 靠前优先`）叠加；`override` 模式仅枚举未禁用的精确条目作为封闭白名单，但通配 `disabled` 规则仍在 `start` 与枚举过滤阶段强制生效。显式配置 `efforts: []` 表示该模型不支持独立推理强度（`effortSupport: "none"`），在 `merge` 模式下覆盖动态结果；省略 `efforts` 才继承动态值或标记 `unknown`。同一执行器若有多项标为 `default: true`，保留首个精确默认项并返回 `introspectionMultipleDefaultModels` 警告（通配规则设 `default: true` 忽略并返回 `introspectionWildcardDefaultUnsupported` 警告）；若 `defaultEffort` 不在有效 `efforts` 列表中，忽略该默认值并返回 `introspectionDefaultEffortUnsupported` 警告；结构损坏或重复 `id` 仅在查询对应目标时返回 `executorInvalid`。
+外部执行器与宿主原生模型分别通过 `subagentCommands[].models[]` 与 `native.models[]` 配置规则（`modelCatalogRule`），支持精确 ID 或 `*` 通配，字段包含 `id`、`routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers`、`description`、`efforts`、`defaultEffort` 与 `default`。规则按具体度（`精确 ID > 更具体通配 > 宽通配 > 靠前优先`）叠加；`override` 模式仅枚举未禁用的精确条目作为封闭白名单，但通配 `disabled` 规则仍在 `run` 与枚举过滤阶段强制生效。显式配置 `efforts: []` 表示该模型不支持独立推理强度（`effortSupport: "none"`），在 `merge` 模式下覆盖动态结果；省略 `efforts` 才继承动态值或标记 `unknown`。同一执行器若有多项标为 `default: true`，保留首个精确默认项并返回 `introspectionMultipleDefaultModels` 警告（通配规则设 `default: true` 忽略并返回 `introspectionWildcardDefaultUnsupported` 警告）；若 `defaultEffort` 不在有效 `efforts` 列表中，忽略该默认值并返回 `introspectionDefaultEffortUnsupported` 警告；结构损坏或重复 `id` 仅在查询对应目标时返回 `executorInvalid`。
 
 配置编辑器通过 Suggestions v2（`schemaVersion: 2`）提供三类模型与强度建议：对象级两级复合 `executor-model-profile`（支持嵌套对象数组 `candidates[]`、混合标量+集合 `targets: ["model", "efforts"]`、4 档 `hint` `fast`/`standard`/`strong`/`frontier`、Antigravity 家族首子项“整个家族（按需自适应）”原子写入 `model: "<base>-*"` + `efforts`、`recommendedHints` 单次探针多档复用）、标量 `executor-models`（含 `native.models[].id` 与 `subagentCommands[].models[].id` 的通配与精确补全，自动过滤 `disabled` 并将 `explicit-only` 排除出自动推荐）与集合型 `executor-efforts`（`kind: "set"`，支持常规强度多选与 Antigravity 家族通配变体集合），并在配置期为 Claude 逻辑别名（`haiku`/`sonnet`/`opus`/`fable`）提供 `source: "builtin"` 离线兜底（在线探针成功时不追加在线目录缺失的内置别名）。探针使用 AW 为该次查询提供的时限，并预留时间返回已配置或内置候选项。自定义值仍可按字段合同填写。
 
@@ -161,7 +166,7 @@ CLI 已传入 `model` 或 `effort` 时，`args` 不能再次设置同一后端�
 
 ## 内建后端的共同要求
 
-通信仅在本次工具与调度配置就绪后报告 enabled。恢复独立协商，真实 session 可用时及时发送 session 帧，不能只依赖最终 `result.sessionId`。不能可靠恢复原 session 和当前工具绑定时报告 unsupported 或实际失败，不降级新会话；详见 [session 合同](protocol.md#session恢复绑定)。普通父输入不隐含强制 interrupt；轮次边界和提交竞态由 adapter 处理。
+通信仅在 `--interactive` 且本次工具与调度配置就绪后报告 enabled。续跑与只读回拉独立协商；无论 `resume` 是否开启，只要后端提供可持久会话标识与精确轮次定位，适配器即及时发送 `binding` 帧（解耦于 `resume`），并在产出用户文本与最终回答时及时发送 `draft` 与 `answer` 帧，不能只依赖最终 `result`。不能可靠恢复原 session 和当前工具绑定时报告 unsupported 或实际失败，不降级新会话；详见 [binding 与只读回拉合同](protocol.md#binding会话与轮次绑定)。普通父输入不隐含强制 interrupt；轮次边界和提交竞态由 adapter 处理。
 
 保留 `cwd`、模型、推理强度、配置、`args`、`env`/`envFrom`、认证、项目指令、hooks、插件、MCP、工具权限及审批。显式 `args`、`model`、`effort` 无法映射时在首次模型提交前报错；Codex profile 省略已列明的界面和废弃设置，其余完整透传，已知无效或与 AW 控制冲突的配置报错；省略清单、阶段路由、路径和非严格校验边界见 [Codex 实现](codex.md#codex-profile-转换)。不复制 Eval 的权限配置，不自动关闭工具；权限提升只按明确选择的 `permissionMode` 或 `args`，受后端管理策略及本次授权约束。
 

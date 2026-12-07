@@ -81,7 +81,7 @@ describe('Config Definition v4 CLI boundaries', () => {
     expect(defaults.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced' });
     for (const platform of ['codex', 'generic'] as const) {
       const zeroConfig = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform });
-      expect(zeroConfig.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced', subagentCommands: [], subagentRetentionHours: 24 });
+      expect(zeroConfig.values).toMatchObject({ routingMode: 'auto', budgetProfile: 'balanced', subagentCommands: [], subagentRetentionHours: 72 });
       expect(zeroConfig.issues).toEqual([]);
     }
     const commands = [
@@ -120,7 +120,7 @@ describe('Config Definition v4 CLI boundaries', () => {
     expect(config.values).toMatchObject({ subagentCommands: commands, defaultPool, native });
     const inherited = await resolveEffectivePluginConfig({ ...store, manifest: plugin.manifest, targetScope: 'user', platform: 'claude' });
     expect(inherited.values).toMatchObject({ defaultPool: sharedPool, native: claudeNative });
-    expect(await runtimeValues()).toEqual({ subagentCommands: commands, subagentRetentionHours: 24, budgetProfile: 'balanced' });
+    expect(await runtimeValues()).toEqual({ subagentCommands: commands, subagentRetentionHours: 72, budgetProfile: 'balanced' });
     const file = resolvePluginConfigStorePath(store);
     const before = await fs.readFile(file);
     for (const invalid of [

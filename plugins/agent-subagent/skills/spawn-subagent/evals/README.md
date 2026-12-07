@@ -69,7 +69,7 @@ aw dev eval prepare agent-subagent spawn-subagent --suite routing --profile proj
 
 ### 路由选型与三组盲测
 
-`routing-selection` 使用 `project-routing-selection` 的真实物化默认池和顾问池，在常规原生单席与复杂长上下文任务之间形成对照，同时覆盖明确指定的 `explicit-only`、禁外发冲突、非空上层池一席择优不全量派发。复杂和顾问任务提供已完成的合成 Adapter v7 探针自省记录；`routing-evals.test.mjs` 用生产 `inspectRegistry` 结合固定的合成 v7 frame 重新生成并逐字校验这些记录，不启动真实探针。模型 Eval 独立依据实际读取证据与最终选型评分，禁止本轮启动子代理或执行外部推理。该 suite 不证明动态后端联网可用性，也不将合成探针的 `environment=available` 宣称为真实服务在线。
+`routing-selection` 使用 `project-routing-selection` 的真实物化默认池和顾问池，在常规原生单席与复杂长上下文任务之间形成对照，同时覆盖明确指定的 `explicit-only`、禁外发冲突、非空上层池一席择优不全量派发。复杂和顾问任务提供已完成的合成 Adapter v8 探针自省记录；`routing-evals.test.mjs` 用生产 `inspectRegistry` 结合固定的合成 v8 frame 重新生成并逐字校验这些记录，不启动真实探针。模型 Eval 独立依据实际读取证据与最终选型评分，禁止本轮启动子代理或执行外部推理。该 suite 不证明动态后端联网可用性，也不将合成探针的 `environment=available` 宣称为真实服务在线。
 
 ```bash
 aw dev eval prepare agent-subagent spawn-subagent --suite routing-selection --profile project-routing-selection --runs 1 --output /tmp/aw-eval-specs/spawn-subagent-routing-selection --json
@@ -123,7 +123,7 @@ aw dev eval prepare agent-subagent spawn-subagent --suite lifecycle-timeout --pr
 
 ## 运行调度与角色边界
 
-`joint-workflow`、`joint-guide-only`、`executor-instructions` 分别覆盖联合工作流、Guide 单独可用和直接执行者。外部任务使用 `aw command run <来源>/<插件>/codex -- start`，传入 `--executor` 和 `--prompt-file` 或 `--prompt`，并按需要提供 `--instructions-file`。后续用原句柄 wait/result。用例前提、输入和证据范围见 [ROLE-BOUNDARY.md](ROLE-BOUNDARY.md)。
+`joint-workflow`、`joint-guide-only`、`executor-instructions` 分别覆盖联合工作流、Guide 单独可用和直接执行者。外部任务使用 `aw command run <来源>/<插件>/codex -- run`，传入 `--executor` 和 `--prompt-file` 或 `--prompt`，并按需要提供 `--instructions-file`。后续用原句柄 wait/read。用例前提、输入和证据范围见 [ROLE-BOUNDARY.md](ROLE-BOUNDARY.md)。
 
 以下检查使用已编译 CLI、pnpm 的已有依赖缓存、隔离 Home 和本地 Adapter。它执行公开 Eval prepare、Catalog 构建、安装、配置应用和命令回执读取，覆盖 J11、J12、J15、J16、J17。将 `npm_config_store_dir` 指向已缓存插件构建依赖的 pnpm store 基目录。
 

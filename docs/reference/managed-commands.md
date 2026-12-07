@@ -2,7 +2,7 @@
 
 插件可在同一 `AW_HOME` 下发布一个由 `来源/插件` 标识的命令包。宿主伴生命令由该插件的多个平台、User 和 Project 部署共用；独立命令插件（`kind: "command"`）则以 User-only、平台无关的独立插件形态与命令包保持 1-to-1 生命周期，不依赖本机宿主目标且不投影到任何宿主 marketplace。托管命令仅支持受管插件包；个人本地执行器通过本地 Catalog 或开发源以 `kind: "command"` 插件托管（原 `cmdu_` 用户手工注册入口已移除，既有 `<AW_HOME>/commands/users/` 遗留目录不会被自动删除，可由用户手工核对清理或使用旧版 CLI 移除）。
 
-作者在 Plugin Manifest v4 的 `requires.aw.capabilities` 声明 `aw.managed-commands.v3`（独立命令插件同时声明 `aw.command-plugin.v1`）。用 `aw dev plugin capabilities --surface managed-commands --json` 查询字段和限制，用 `aw command --help` 查询本机 CLI。`agent-subagent` 的业务参数和 Adapter v7 协议见 [Guide 运行生命周期](../../plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md)及[适配器协议](../../plugins/agent-subagent/skills/spawn-subagent/docs/protocol.md)。
+作者在 Plugin Manifest v4 的 `requires.aw.capabilities` 声明 `aw.managed-commands.v3`（独立命令插件同时声明 `aw.command-plugin.v1`）。用 `aw dev plugin capabilities --surface managed-commands --json` 查询字段和限制，用 `aw command --help` 查询本机 CLI。`agent-subagent` 的业务参数和 Adapter v8 协议见 [Guide 运行生命周期](../../plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md)及[适配器协议](../../plugins/agent-subagent/skills/spawn-subagent/docs/protocol.md)。
 
 ## 调用与路由
 

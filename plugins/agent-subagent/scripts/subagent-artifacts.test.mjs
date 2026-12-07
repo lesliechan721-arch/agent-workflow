@@ -159,7 +159,7 @@ test('declares v5.2 candidate pool, native rules, fragment provider and shared c
   const modelItem = definitions?.modelCatalogRule ?? fields.subagentCommands.items.properties.models.items;
   assert.equal(modelItem.properties.defaultEffort.type, 'string');
   assert.deepEqual(modelItem.properties.routingScope.choices.presets.map(({ value }) => value), ['auto', 'explicit-only', 'disabled']);
-  assert.equal(fields.subagentRetentionHours.default, 24);
+  assert.equal(fields.subagentRetentionHours.default, 72);
   assert.deepEqual(fields.subagentRetentionHours.validation, { integer: true, minimum: 0, maximum: 2501999792 });
   const { sourceDir, platforms, mode, runtimeConfig, routes } = manifest.command;
   assert.equal(mode, 'static');
@@ -169,11 +169,12 @@ test('declares v5.2 candidate pool, native rules, fragment provider and shared c
     { scope: 'platform', keys: ['subagentCommands', 'subagentRetentionHours', 'budgetProfile'] },
   );
   assert.equal(routes.fallback, undefined);
-  const publicRoutes = ['start', 'send', 'wait', 'result', 'stop', 'inspect'];
+  const publicRoutes = ['run', 'wait', 'read', 'stop', 'list', 'send', 'inspect'];
   assert.deepEqual(routes.subcommands.map(({ name }) => name), [...publicRoutes, 'message']);
-  assert.deepEqual(manifest.extensions.permissions, [{
-    name: 'subagent-commands', allow: publicRoutes.map((route) => ({ argsPrefix: [route] })),
-  }]);
+  assert.deepEqual(manifest.extensions.permissions, [
+    { name: 'subagent-read', allow: ['inspect', 'list', 'wait', 'read'].map((route) => ({ argsPrefix: [route] })) },
+    { name: 'subagent-control', allow: ['run', 'send', 'stop'].map((route) => ({ argsPrefix: [route] })) },
+  ]);
   for (const route of routes.subcommands) {
     assert.ok(await readFile(path.join(root, sourceDir, route.entry)));
   }
@@ -269,7 +270,7 @@ for (const { id, platform, basis, config, selection = false, external = false, c
     const invocations = Object.values(output).flatMap((body) =>
       [...body.matchAll(/^\{\{aw\.command\}\} ([a-z]+)([^\n]*)/gm)].map(([, action, args]) => [action, args]));
     if (external) {
-      assert.deepEqual(new Set(invocations.map(([action]) => action)), new Set(['inspect', 'start', 'send', 'wait', 'result', 'stop']));
+      assert.deepEqual(new Set(invocations.map(([action]) => action)), new Set(['inspect', 'run', 'wait', 'read', 'stop', 'list', 'send']));
       assert.ok(invocations.every(([, args]) => !args.includes('--platform')));
       assert.match(skillText, /`native`/u);
       if (config?.routingMode === 'native-only') {
