@@ -8,7 +8,6 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { qualificationAdapter, waitForCommunication, checkQualificationResult, checkQualificationExport } from './fixtures/windows-qualification.mjs';
-import { textBlock } from '../commands/scripts/runtime/output.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState, validateFrame } from '../commands/scripts/runtime/protocol.mjs';
 import { LIMITS, validateRequest } from '../commands/scripts/runtime/contracts.mjs';
 
@@ -28,9 +27,7 @@ const ready = (enabled = true) => ({ protocolVersion: 8, type: 'ready', initiali
 const input = (id = '2'.repeat(32), text = '父消息😀') => ({ protocolVersion: 8, type: 'message', id, text });
 const result = () => ({ protocolVersion: 8, type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text: '最终结果。' });
 
-// Task 02 migrates the Windows qualification fixture along with its CLI.
-// Keep the exact emitted frames covered while the fixture still runs Adapter v7.
-test('Windows qualification adapter emits its baseline initialization and stops its backend', { timeout: 10000 }, async (t) => {
+test('Windows qualification adapter emits its baseline v8 initialization and stops its backend', { timeout: 10000 }, async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-qualification-protocol-'));
   const child = spawn(process.execPath, ['--input-type=module', '-e', qualificationAdapter], {
     env: { ...process.env, FIXTURE_OBSERVED: path.join(directory, 'observed.json'), FIXTURE_FINISH: path.join(directory, 'finish') },
@@ -40,43 +37,44 @@ test('Windows qualification adapter emits its baseline initialization and stops 
   t.after(async () => { child.kill(); await closed.catch(() => {}); await fs.rm(directory, { recursive: true, force: true }); });
   child.stdin.on('error', () => {});
   const frames = [];
-  child.stdin.write(JSON.stringify({ ...start(), protocolVersion: 7 }) + '\n');
+  child.stdin.write(JSON.stringify(start()) + '\n');
   for await (const line of readline.createInterface({ input: child.stdout })) {
     const frame = JSON.parse(line);
     frames.push(frame);
-    if (frame.type === 'ready') child.stdin.write('{"protocolVersion":7,"type":"stop","reason":"requested"}\n');
+    if (frame.type === 'ready') child.stdin.write('{"protocolVersion":8,"type":"stop","reason":"requested"}\n');
   }
   assert.deepEqual(await closed, [0, null]);
   assert.deepEqual(frames, [
-    { protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: {
+    { protocolVersion: 8, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: {
       communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' }, resume: { status: 'unsupported' },
+      recovery: { status: 'unsupported' },
     } } },
-    { protocolVersion: 7, type: 'closing', reason: 'cancelled' },
-    { protocolVersion: 7, type: 'result', state: 'cancelled', generationStarted: true, backendExitCode: 0,
-      text: '', code: 'fixtureStopped', remoteStopConfirmed: true },
+    { protocolVersion: 8, type: 'closing', reason: 'cancelled' },
+    { protocolVersion: 8, type: 'result', state: 'cancelled', generationStarted: true, backendExitCode: 0,
+      code: 'fixtureStopped', remoteStopConfirmed: true },
   ]);
 });
 
 // Test Value Gate: a terminal initialization failure must surface its status
 // immediately instead of being converted into a minute-long command timeout.
 test('qualification readiness follows pending runs and reports terminal failure immediately', async () => {
-  const pending = { exit: 1, handle: 'fixture', stdout: 'starting fixture\n', stderr: '<diagnostic code="startupNotReady">\nInitialization is pending.\n</diagnostic>\n' };
+  const pending = { exit: 0, handle: 'fixture', stdout: JSON.stringify({ state: 'starting', communication: 'pending' }) + '\n', stderr: '' };
   let calls = 0;
   await waitForCommunication(pending, async (args) => {
     calls++; assert.equal(args[2], 'fixture');
-    return { exit: 0, stdout: 'ready fixture communication=true\n' };
+    return { exit: 0, stdout: JSON.stringify({ runs: [{ state: 'running', communication: true }] }) + '\n' };
   });
   assert.equal(calls, 1);
   for (const state of ['failed', 'cancelled', 'unknown', 'completed']) {
     calls = 0;
     await assert.rejects(waitForCommunication(pending, async () => {
       calls++;
-      return { exit: 0, stdout: `<result state="${state}" communication="true" code="protocolInvalid">\nready fixture communication=true\n</result>\n` };
-    }), { code: 'readinessFailed', details: { state, runtimeCode: 'protocolInvalid' } });
+      return { exit: 0, stdout: JSON.stringify({ runs: [{ state, communication: true, code: 'protocolInvalid' }] }) + '\n' };
+    }), { code: 'readinessFailed', details: { exitCode: 0, state, runtimeCode: 'protocolInvalid' } });
     assert.equal(calls, 1);
   }
-  await assert.rejects(waitForCommunication({ exit: 1, stdout: 'start_failed fixture state=failed code=workerLost\n' }, () => assert.fail('A failed start must not poll.')), {
-    code: 'readinessFailed', details: { state: 'failed', runtimeCode: 'workerLost' },
+  await assert.rejects(waitForCommunication({ exit: 1, stdout: JSON.stringify({ state: 'failed', code: 'workerLost' }) + '\n' }, () => assert.fail('A failed start must not poll.')), {
+    code: 'readinessFailed', details: { exitCode: 1, state: 'failed', runtimeCode: 'workerLost' },
   });
   await assert.rejects(waitForCommunication(pending, () => assert.fail('An expired wait must not poll.'), { timeoutMs: 0 }), { code: 'commandTimeout' });
 });
@@ -85,47 +83,46 @@ test('qualification readiness follows pending runs and reports terminal failure 
 // without disclosing task text, paths, or raw command diagnostics.
 test('qualification result checks retain safe failure evidence and exact final text', () => {
   const final = '跨卷最终答案。\r\n第二行。\n';
-  const response = { exit: 0, stdout: textBlock('result', final, { state: 'completed' }), stderr: '' };
+  const response = { exit: 0, stdout: JSON.stringify({ state: 'completed', text: final }) + '\n', stderr: '' };
   assert.deepEqual(checkQualificationResult(response, final), { exitCode: 0, state: 'completed', runtimeCode: 'unavailable', textMatches: true });
-  const failed = { exit: 1, stdout: '', stderr: textBlock('diagnostic', 'private-path-and-message', { code: 'runStateUnavailable' }) };
+  const failed = { exit: 1, stdout: JSON.stringify({ error: { code: 'runStateUnavailable', message: 'private-path-and-message' } }) + '\n', stderr: '' };
   assert.throws(() => checkQualificationResult(failed, final), { code: 'resultReadFailed', details: {
     exitCode: 1, state: 'unavailable', runtimeCode: 'runStateUnavailable', textMatches: false,
   } });
-  assert.throws(() => checkQualificationResult({ ...response, stdout: textBlock('result', final, { state: 'unknown', code: 'workerLost' }) }, final), {
+  assert.throws(() => checkQualificationResult({ ...response, stdout: JSON.stringify({ state: 'unknown', code: 'workerLost', text: final }) + '\n' }, final), {
     code: 'resultStateMismatch', details: { exitCode: 0, state: 'unknown', runtimeCode: 'workerLost', textMatches: true },
   });
   assert.throws(() => checkQualificationResult(response, final.replaceAll('\r\n', '\n')), { code: 'resultTextMismatch' });
-  const injected = textBlock('message', response.stdout);
-  assert.throws(() => checkQualificationResult({ ...response, stdout: injected }, final), { code: 'resultStateMismatch' });
-  const unsafe = { ...failed, stderr: textBlock('diagnostic', final, { code: 'C:/private/path' }) };
+  const unsafe = { ...failed, stdout: JSON.stringify({ error: { code: 'C:/private/path', message: final } }) + '\n' };
   assert.throws(() => checkQualificationResult(unsafe, final), { code: 'resultReadFailed', details: {
     exitCode: 1, state: 'unavailable', runtimeCode: 'unavailable', textMatches: false,
   } });
 });
 
-// Test Value Gate: an export command failure, an unconsumed report, a missing
+// Test Value Gate: an export command failure, a receipt mismatch, a missing
 // file, and changed text need distinct evidence before the test tree is removed.
-test('qualification export checks distinguish command, consumption, file, and text failures', async (t) => {
+test('qualification export checks distinguish command, receipt, file, and text failures', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-qualification-export-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const outputFile = path.join(directory, 'private-report.txt');
   const final = '跨卷最终答案。\r\n第二行。\n';
-  const response = { exit: 0, stdout: `exported fixture path=${JSON.stringify(outputFile)} bytes=123 consumed=true\n`, stderr: '' };
-  await assert.rejects(checkQualificationExport({ ...response, exit: 1,
-    stderr: textBlock('diagnostic', outputFile, { code: 'resultOutputFailed' }) }, outputFile, final), {
-    code: 'resultExportFailed', details: { exitCode: 1, state: 'unavailable', runtimeCode: 'resultOutputFailed', consumed: true },
+  const expectedBytes = Buffer.byteLength(final);
+  const response = { exit: 0, stdout: JSON.stringify({ state: 'completed', exported: outputFile, bytes: expectedBytes }) + '\n', stderr: '' };
+  await assert.rejects(checkQualificationExport({ exit: 1,
+    stdout: JSON.stringify({ error: { code: 'outputFileExists', message: outputFile } }) + '\n', stderr: '' }, outputFile, final), {
+    code: 'resultExportFailed', details: { exitCode: 1, state: 'unavailable', runtimeCode: 'outputFileExists', exported: false, bytes: undefined },
   });
-  await assert.rejects(checkQualificationExport({ ...response, stdout: response.stdout.replace('consumed=true', 'consumed=false') }, outputFile, final), {
-    code: 'resultExportNotConsumed', details: { exitCode: 0, state: 'unavailable', runtimeCode: 'unavailable', consumed: false },
+  await assert.rejects(checkQualificationExport({ exit: 0, stdout: JSON.stringify({ state: 'completed', exported: outputFile, bytes: expectedBytes - 1 }) + '\n', stderr: '' }, outputFile, final), {
+    code: 'resultExportReceiptMismatch', details: { exitCode: 0, state: 'completed', runtimeCode: 'unavailable', exported: true, bytes: expectedBytes - 1 },
   });
   await assert.rejects(checkQualificationExport(response, outputFile, final), { code: 'resultExportReadFailed', details: {
-    exitCode: 0, state: 'unavailable', runtimeCode: 'unavailable', consumed: true, fileCode: 'ENOENT',
+    exitCode: 0, state: 'completed', runtimeCode: 'unavailable', exported: true, bytes: expectedBytes, fileCode: 'ENOENT',
   } });
-  await fs.writeFile(outputFile, textBlock('result', final.replaceAll('\r\n', '\n'), { state: 'completed' }));
+  await fs.writeFile(outputFile, final.replaceAll('\r\n', '\n'));
   await assert.rejects(checkQualificationExport(response, outputFile, final), { code: 'resultExportTextMismatch' });
-  await fs.writeFile(outputFile, textBlock('result', final, { state: 'completed' }));
+  await fs.writeFile(outputFile, final);
   assert.deepEqual(await checkQualificationExport(response, outputFile, final), {
-    exitCode: 0, state: 'completed', runtimeCode: 'unavailable', consumed: true, textMatches: true,
+    exitCode: 0, state: 'completed', runtimeCode: 'unavailable', exported: true, bytes: expectedBytes, textMatches: true,
   });
 });
 

@@ -14,7 +14,7 @@ import { antigravityArguments, checkAntigravityArguments } from '../commands/scr
 import { antigravityPermissionRules } from '../commands/scripts/adapters/antigravity-permissions.mjs';
 import { communicationEnvironment } from '../commands/scripts/runtime/managed-host.mjs';
 import { protectPrivatePath } from '../commands/scripts/runtime/platform.mjs';
-import { diagnostic, finalChunks } from '../commands/scripts/runtime/output.mjs';
+import { diagnostic, response } from '../commands/scripts/runtime/output.mjs';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 
 const scripts = guideRuntimeScripts(import.meta.url);
@@ -364,14 +364,13 @@ for (const scenario of ['failure', 'initialization failure']) test(`Antigravity:
   assert.ok(!result.message.includes('\uFFFD'));
   assert.ok(result.message.isWellFormed());
   assert.ok(Buffer.byteLength(result.message) <= 512);
-  let report = '';
-  for await (const chunk of finalChunks({ handle: 'aw6-fixture', result, meta: {}, snapshot: { ready: true } }, [], false)) report += chunk;
+  const report = response({ operation: 'read', json: false }, { run: 'aw8-fixture', state: result.state, code: result.code, message: result.message }).text;
   assert.match(report, /摘要失败/);
   assert.match(report, /\[truncated\]/);
   assert.ok(!report.includes('diagnosticOmitted'));
   assert.ok(!report.includes('fixture-private-api-key'));
   if (scenario === 'initialization failure') {
-    const startup = diagnostic(result.code, `${result.message} Continue with this handle through wait, result, or stop.`, 'aw6-fixture');
+    const startup = diagnostic(result.code, `${result.message} Continue with this handle through wait, read, or stop.`, 'aw8-fixture');
     assert.match(startup, /摘要失败/);
     assert.match(startup, /\[truncated\]/);
     assert.ok(!startup.includes('diagnosticOmitted'));
