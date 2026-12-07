@@ -456,12 +456,13 @@ async function inventoryRead<T>(options: {
   kind: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  relevance?: CatalogSourceInventoryError['relevance'];
 }): Promise<T> {
   try {
     return await options.operation();
   } catch (error) {
     if (options.reportAbsent || !isAbsentState(error)) {
-      options.errors.push(inventoryError(error, options.location, options.kind, options.env, options.cwd));
+      options.errors.push(inventoryError(error, options.location, options.kind, options.env, options.cwd, options.relevance));
     }
     return options.absent;
   }
@@ -473,6 +474,7 @@ async function inventoryCanonicalDirectory(options: {
   kind: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  relevance?: CatalogSourceInventoryError['relevance'];
 }): Promise<boolean> {
   const stats = await inventoryRead({
     operation: () => fs.lstat(options.location),
@@ -482,6 +484,7 @@ async function inventoryCanonicalDirectory(options: {
     kind: options.kind,
     env: options.env,
     cwd: options.cwd,
+    relevance: options.relevance,
   });
   if (stats === null) return false;
   if (!stats.isDirectory() || stats.isSymbolicLink()) {
@@ -491,6 +494,7 @@ async function inventoryCanonicalDirectory(options: {
       options.kind,
       options.env,
       options.cwd,
+      options.relevance,
     ));
     return false;
   }
@@ -503,6 +507,7 @@ async function inventoryCanonicalDirectoryEntries(options: {
   kind: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  relevance?: CatalogSourceInventoryError['relevance'];
 }): Promise<Dirent[]> {
   if (!await inventoryCanonicalDirectory(options)) return [];
   return inventoryRead({
@@ -513,6 +518,7 @@ async function inventoryCanonicalDirectoryEntries(options: {
     kind: options.kind,
     env: options.env,
     cwd: options.cwd,
+    relevance: options.relevance,
   });
 }
 
@@ -1675,13 +1681,21 @@ async function nativeOwnedReferences(options: { cwd: string; env: NodeJS.Process
     return { refs: localRefs, errs: localErrs };
   };
   for (const [root, descriptor] of roots) {
+    const sharedUserRoot = descriptor.scope === 'user' && ['codex', 'claude', 'copilot'].includes(descriptor.platform);
+    const relevance: CatalogSourceInventoryError['relevance'] = {
+      global: false,
+      platform: descriptor.platform,
+      ...(!sharedUserRoot ? { scope: descriptor.scope } : {}),
+      ...(descriptor.sourceId ? { sourceId: descriptor.sourceId } : {}),
+    };
     if (canonicalizePathThroughExistingAncestorSync(root) !== path.resolve(root)) {
       errors.push(inventoryError(new Error('Native namespace path contains a symbolic link.'), root, 'nativeNamespaceUnsafe',
-        options.env, options.cwd, { global: false, platform: descriptor.platform, scope: descriptor.scope,
-          ...(descriptor.sourceId ? { sourceId: descriptor.sourceId } : {}) }));
+        options.env, options.cwd, relevance));
       continue;
     }
-    const entries = await inventoryCanonicalDirectoryEntries({ location: root, kind: 'nativePackageRead', errors, env: options.env, cwd: options.cwd });
+    const entries = await inventoryCanonicalDirectoryEntries({
+      location: root, kind: 'nativePackageRead', errors, env: options.env, cwd: options.cwd, relevance,
+    });
     const directories = entries.filter((entry) => entry.isDirectory() && !entry.isSymbolicLink());
     for (let start = 0; start < directories.length; start += 8) {
       const batch = await Promise.all(

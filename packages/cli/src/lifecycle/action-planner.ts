@@ -167,6 +167,7 @@ interface ProjectionOptions {
   sourceCandidates?: readonly SourceActivationEvidence[];
   surplusCopies?: readonly Position[];
   removalTargets?: readonly Position[];
+  removalDependencies?: ReadonlyMap<string, readonly string[]>;
   rebuildTargets?: readonly Position[];
   previousGraph?: BoundProviderGraph;
   configApply?: boolean;
@@ -342,12 +343,29 @@ function assembleActions(graph: BoundProviderGraph | undefined,
     const target = items.get(key);
     const node = priorGraph?.providers.get(key)
       ?? (target?.scope === 'project' ? priorGraph?.providers.get(providerKey(target.agent, 'user', target.pluginId)) : undefined);
+    const boundDependencies = new Set<string>();
     for (const edge of node?.edges ?? []) {
       if (edge.kind !== 'bound') continue;
+      boundDependencies.add(edge.dependencyPluginId);
       const dependency = removals.has(edge.provider) ? edge.provider
         : target?.scope === 'project' ? providerKey(target.agent, 'project', edge.dependencyPluginId) : undefined;
       if (dependency && dependency !== key && removals.has(dependency)) {
         reverse.set(dependency, [...reverse.get(dependency) ?? [], key]);
+      }
+    }
+    if (!target) continue;
+    const sharedPackage = platformPlacementPolicy(target.agent).packageLayout === 'shared-user-package';
+    for (const dependencyPluginId of options.removalDependencies?.get(target.pluginId) ?? []) {
+      if (boundDependencies.has(dependencyPluginId)) continue;
+      const projectDependency = providerKey(target.agent, 'project', dependencyPluginId);
+      const scopes: readonly Scope[] = target.scope === 'user' ? ['user']
+        : sharedPackage ? ['project', 'user']
+        : removals.has(projectDependency) ? ['project'] : ['user'];
+      for (const dependencyScope of scopes) {
+        const dependency = providerKey(target.agent, dependencyScope, dependencyPluginId);
+        if (dependency !== key && removals.has(dependency)) {
+          reverse.set(dependency, [...reverse.get(dependency) ?? [], key]);
+        }
       }
     }
   }

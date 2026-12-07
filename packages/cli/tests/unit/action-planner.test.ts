@@ -108,4 +108,46 @@ describe('frozen action graph', () => {
     const consNode = actions.find((node) => node.id === `provider:${cons.key}`);
     expect(consNode?.dependsOn).toContain(`renderer:${cons.key}`);
   });
+
+  it('orders policy-retired consumers before dependencies via removalDependencies when absent from the bound graph', () => {
+    const unit = (agent: 'opencode' | 'codex', scope: 'user' | 'project', name: string): RecoveryTarget => ({
+      pluginId: `team/${name}`, agent, scope, delivery: { kind: 'native', platform: agent },
+      execution: 'not-run', observation: 'verified', blockers: [], requiredBy: [],
+    });
+    const opencodeTargets = [
+      unit('opencode', 'user', 'a'),
+      unit('opencode', 'user', 'd'),
+      unit('opencode', 'project', 'b'),
+      unit('opencode', 'project', 'd'),
+      unit('opencode', 'project', 'c'),
+      unit('opencode', 'user', 'e'),
+    ];
+    const codexTargets = [
+      unit('codex', 'project', 'b'),
+      unit('codex', 'project', 'd'),
+      unit('codex', 'user', 'd'),
+    ];
+    const allTargets = [...opencodeTargets, ...codexTargets];
+    // Include an excluded consumer node present in graph.providers with empty edges.
+    const excludedConsumer: HostProvider = {
+      kind: 'host', key: providerKey('opencode', 'user', 'team/a'), pluginId: 'team/a',
+      physicalScope: 'user', target: 'opencode', bindings: [], renderUnits: [],
+      physicalIdentities: [], declaredConsumers: [], edges: [],
+    };
+    const actions = projectRecoveryActionGraph(graph(excludedConsumer), allTargets, {
+      command: 'sync',
+      removalTargets: allTargets,
+      removalDependencies: new Map([
+        ['team/a', ['team/d']],
+        ['team/b', ['team/d']],
+        ['team/c', ['team/e']],
+      ]),
+    }).nodes;
+    const dependsOn = (id: string) => actions.find((node) => node.id === id)?.dependsOn;
+    expect(dependsOn('provider:opencode:user:team/d')).toEqual(['provider:opencode:user:team/a']);
+    expect(dependsOn('provider:opencode:project:team/d')).toEqual(['provider:opencode:project:team/b']);
+    expect(dependsOn('provider:opencode:user:team/e')).toEqual(['provider:opencode:project:team/c']);
+    expect(dependsOn('provider:codex:project:team/d')).toEqual(['provider:codex:project:team/b']);
+    expect(dependsOn('provider:codex:user:team/d')).toEqual(['provider:codex:project:team/b']);
+  });
 });

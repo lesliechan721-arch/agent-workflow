@@ -1356,13 +1356,20 @@ async function prepareJointRecoveryInSession(command: RecoveryCommand, selectors
     plan.plannedImpact.outputs = children.some((child) => child.plannedImpact.outputs)
       || plan.standaloneCommands?.entries.some(({ action }) => action.kind === 'removeManagedCommandPackage' || !action.keepRevision) === true;
     plan.receipt = mergeReceipts(plan, children.map((child) => child.receipt));
+    const removalTargets = children.filter((child) => child.command === 'cleanup').flatMap((child) => child.receipt.requestedTargets);
+    const removalDependencies = new Map<string, string[]>();
+    for (const target of removalTargets) {
+      if (removalDependencies.has(target.pluginId)) continue;
+      const deps = dependencies(target.pluginId);
+      if (deps?.length) removalDependencies.set(target.pluginId, deps);
+    }
     plan.actionGraph = projectRecoveryActionGraph(graph, plan.receipt.targetResults, {
       command, scope, configApply: options.existingOnly, observations: currentStatus.scopedObservations ?? [],
       operationPlans: children.flatMap((child) => child.nativeGroups.flatMap((group) => group.preview.operationPlan ?? [])),
       surplusCopies: children.filter((child) => child.command === 'cleanup').flatMap((child) =>
         child.receipt.requestedTargets.filter((target) => joint.providerRetirements.has(targetKey(target)))),
       activationOnlyTargets, rebuildTargets, previousGraph: previous?.graph, portableGroups: children.flatMap((child) => child.portableGroups),
-      removalTargets: children.filter((child) => child.command === 'cleanup').flatMap((child) => child.receipt.requestedTargets),
+      removalTargets, removalDependencies,
       sourceCandidates: plan.sourceRefreshes.map((source) => ({ ...source, requiresConfirmation: true })),
       commandPackages: [
         ...(plan.standaloneCommands?.entries ?? []).map(({ action, dependencies }) => ({

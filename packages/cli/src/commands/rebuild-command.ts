@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { mapInstallReads, runInstallTasks, type InstallAdmission, type InstallTask, type InstallTaskProgress } from '../recovery/install-concurrency.js';
+import { mapInstallReads, runInstallTasks, type InstallAdmission, type InstallResource, type InstallTask, type InstallTaskProgress } from '../recovery/install-concurrency.js';
 export type { InstallTaskProgress } from '../recovery/install-concurrency.js';
 import { withNativeObservationBatch, type NativeObservationBatch } from '../platforms/inspection-query.js';
 import { LockedPreparedExecution, type PreparedRebuildGroup } from '../lifecycle/locked-preparation.js';
@@ -17,7 +17,7 @@ import { missingPermissionOwnershipWarning, pendingRelatedProjectNotices, relate
   updateHostPermissions, type PermissionRemovalReview } from '../platforms/permission-ownership.js';
 import { permissionConflict, permissionFailureNotice } from '../platforms/permission-sidecar.js';
 import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
-import { getDeploymentLayout, hasSharedUserPackage, scopedPermissionPath } from '../platforms/layout.js';
+import { getDeploymentLayout, getOpenCodePermissionRoot, hasSharedUserPackage, scopedPermissionPath } from '../platforms/layout.js';
 import type { DeploymentExclusion, Diagnostic } from '../platforms/contracts.js';
 import type { ScopeContext } from '../intent/scope-context.js';
 import { createNoopDebugLogger } from '../output/debug-log.js';
@@ -1201,6 +1201,31 @@ async function cleanupOfflineOwnedComponents(options: {
     preserveLegacyNativeSkills: options.preserveLegacyNativeSkills,
   };
   const integration = createRebuildIntegration({ context });
+  const buildCleanupResult = (interrupted: boolean): RebuildCommandResult => {
+    for (const notice of pendingRelatedProjectNotices(relatedProjectBatch, interrupted)) {
+      const result = results.find((entry) => entry.target.platform === 'opencode' && entry.target.scope === 'user'
+        && entry.target.pluginId === notice.subject?.pluginId);
+      if (result) (result.cleanupNotices ??= []).push(notice);
+    }
+    return leaseSafeRebuildResult({
+      platforms: [...new Set(results.map((result) => result.target.platform))],
+      plugins: results.filter((result) => result.status === 'succeeded').map((result) => result.target.pluginName),
+      warnings: [...new Set(warnings)],
+      rebuildResults: results,
+      commandResults: context.commandResults ?? [],
+      targetResults: results.map(toTargetResult),
+      overallState: results.every((result) => result.status === 'succeeded') ? 'succeeded'
+        : results.some((result) => result.status === 'succeeded' || hasRebuildMutation(result)) ? 'partial' : 'failed',
+      receiptTargets: results.map((result) => ({
+        pluginName: result.target.pluginName,
+        pluginId: result.target.pluginId,
+        sourceId: result.target.sourceId,
+        platform: result.target.platform,
+        scope: result.target.scope,
+      })),
+      ...(options.evidence ? { offlineCleanupPlans: options.evidence } : {}),
+    });
+  };
   for (const target of options.targets) {
     permissionNotices.length = 0;
     cleanupMutation = undefined;
@@ -1480,6 +1505,9 @@ async function cleanupOfflineOwnedComponents(options: {
       if (cleanupMutation) finalResult.cleanupMutation = cleanupMutation;
       results.push(finalResult);
     } catch (error) {
+      if (recoveryInterruptionCode(error)) {
+        throw new RebuildInterruptedError(buildCleanupResult(true), error);
+      }
       const failed = failedResult(
         'cleanup',
         {
@@ -1500,35 +1528,13 @@ async function cleanupOfflineOwnedComponents(options: {
       results.push(failed);
     }
   }
-  for (const notice of pendingRelatedProjectNotices(relatedProjectBatch, false)) {
-    const result = results.find((entry) => entry.target.platform === 'opencode' && entry.target.scope === 'user'
-      && entry.target.pluginId === notice.subject?.pluginId);
-    if (result) (result.cleanupNotices ??= []).push(notice);
-  }
   const obsoleteContracts = path.join(resolveAwHome(options.env), 'installation-contracts');
   try {
     await (options.removeObsoleteInstallationContracts ?? fs.remove)(obsoleteContracts);
   } catch {
     warnings.push(OBSOLETE_CONTRACTS_CLEANUP_WARNING);
   }
-  return leaseSafeRebuildResult({
-    platforms: [...new Set(results.map((result) => result.target.platform))],
-    plugins: results.filter((result) => result.status === 'succeeded').map((result) => result.target.pluginName),
-    warnings: [...new Set(warnings)],
-    rebuildResults: results,
-    commandResults: context.commandResults ?? [],
-    targetResults: results.map(toTargetResult),
-    overallState: results.every((result) => result.status === 'succeeded') ? 'succeeded'
-      : results.some((result) => result.status === 'succeeded' || hasRebuildMutation(result)) ? 'partial' : 'failed',
-    receiptTargets: results.map((result) => ({
-      pluginName: result.target.pluginName,
-      pluginId: result.target.pluginId,
-      sourceId: result.target.sourceId,
-      platform: result.target.platform,
-      scope: result.target.scope,
-    })),
-    ...(options.evidence ? { offlineCleanupPlans: options.evidence } : {}),
-  });
+  return buildCleanupResult(false);
 }
 
 async function previewOfflineOwnedComponents(options: {
@@ -2071,6 +2077,77 @@ interface RemovedPluginCleanupRequest {
   preparation?: RemovedPluginCleanupPreparation;
 }
 
+export function inventoryReadResources(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  options: { includeGenericUser?: boolean } = {},
+): InstallResource[] {
+  const request = { cwd, env };
+  const opencodePermissionRoot = getOpenCodePermissionRoot(request);
+  const antigravityGlobalPermissionRoot = path.join(
+    path.dirname(resolvePlatformConfigRoot('antigravity', request)),
+    'antigravity-cli',
+  );
+  const roots = [
+    resolveAwHome(env),
+    resolveRepoRootSync(cwd),
+    ...NATIVE_PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, request)),
+    ...(opencodePermissionRoot ? [opencodePermissionRoot] : []),
+    antigravityGlobalPermissionRoot,
+    ...(options.includeGenericUser ? [resolvePlatformConfigRoot('generic', request)] : []),
+  ];
+  return [...new Set(roots)].map((value) => ({ kind: 'path', value, access: 'read' }));
+}
+
+export function runWithInventoryReadAdmission<T>(
+  admission: InstallAdmission | undefined,
+  request: { cwd: string; env: NodeJS.ProcessEnv; includeGenericUser?: boolean },
+  read: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!admission) return read();
+  return admission.run(
+    inventoryReadResources(request.cwd, request.env, { includeGenericUser: request.includeGenericUser }),
+    read,
+    signal,
+  );
+}
+
+export function nativeOperationWriteResources(
+  plans: readonly OperationPlan[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; scope: Scope; platforms?: readonly string[] },
+): InstallResource[] {
+  const deployments = plans.flatMap((plan) => plan.deploymentPlans ?? []);
+  const resources = deployments.length ? nativeInstallResources(deployments) : [];
+  const { cwd, env } = options;
+  for (const { actions } of plans) {
+    for (const action of actions) {
+      if (action.kind === 'removeOwnedArtifact') {
+        resources.push({ kind: 'path', value: action.path });
+        if (action.permissionRemoval) {
+          resources.push({ kind: 'path', value: path.join(resolveAwHome(env), 'platforms', action.platform, 'permission-ownership') });
+          for (const project of action.permissionRemoval.batch?.relatedProjects ?? []) {
+            resources.push({ kind: 'path', value: project.path });
+          }
+        }
+      } else if (action.kind === 'removePluginConfig') {
+        resources.push({ kind: 'path', value: action.path });
+      } else if (action.kind === 'removeMarketplaceProjection') {
+        resources.push({ kind: 'path', value: action.marketplaceRoot });
+      } else if ((action.kind === 'setActivation' || action.kind === 'removeActivation') && action.platform === 'codex') {
+        resources.push({ kind: 'path', value: resolveCodexPaths(cwd, action.scope, env).configTomlPath });
+      } else if (!deployments.length && (action.kind === 'removeNativeRegistration' || action.kind === 'updateSharedConfig')) {
+        return [{ kind: 'exclusive' }];
+      }
+    }
+  }
+  // A Grok rule-only removal also affects the next package's native inventory.
+  if (options.scope === 'user' && options.platforms?.includes('grok')) {
+    resources.push({ kind: 'path', value: resolvePlatformConfigRoot('grok', { cwd, env }) });
+  }
+  return resources;
+}
+
 export async function executeRemovedPluginOutputCleanup(options: RemovedPluginCleanupRequest): Promise<RebuildCommandResult> {
   if (options.runtime?.previewOperationPlan) return removedPluginOutputCleanupInContext(options);
   return withAwHomeMutationLock({ env: options.context.env, token: options.runtime?.awHomeMutationToken,
@@ -2107,14 +2184,20 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
     }
     return result;
   };
+  const admission = options.runtime?.installAdmission;
   const inventoryReader = options.runtime?.inventoryCatalogSourceReferences
     ?? inventoryCatalogSourceReferences;
-  const inventory = await inventoryReader({
-    cwd: options.context.executionCwd,
-    env: options.context.env,
-    scope: options.context.scope,
-    includeProjectAgentSkills: true,
-  });
+  const inventory = await runWithInventoryReadAdmission(
+    admission,
+    { cwd: options.context.executionCwd, env: options.context.env },
+    () => inventoryReader({
+      cwd: options.context.executionCwd,
+      env: options.context.env,
+      scope: options.context.scope,
+      includeProjectAgentSkills: true,
+    }),
+    options.runtime?.signal,
+  );
   const current = await inspectRemovedPluginCleanup({
     pluginId: options.target.pluginId,
     scope: options.context.scope,
@@ -2169,9 +2252,26 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
     }
     return empty;
   }
-  if (!options.runtime?.previewOperationPlan && options.runtime?.awHomeMutationToken) {
-    advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
-  }
+  const executeRemovedCleanup = () => {
+    if (options.runtime?.awHomeMutationToken) {
+      advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
+    }
+    return cleanupOfflineOwnedComponents({
+      targets,
+      evidence,
+      nativePreparation,
+      retirementNativePlatforms: current.nativePlatforms,
+      inventoryErrors: inventory.errors.filter((error) => !error.kind.startsWith('config')),
+      cwd: options.context.executionCwd,
+      env: options.context.env,
+      nativeCliRunner: options.runtime?.nativeCliRunner,
+      codexManager: options.runtime?.codexManager,
+      executeCleanupOperation: options.runtime?.executeCleanupOperation,
+      preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
+      removeObsoleteInstallationContracts: options.runtime?.removeObsoleteInstallationContracts,
+      preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
+    });
+  };
   const result = options.runtime?.previewOperationPlan
     ? await previewOfflineOwnedComponents({
         targets,
@@ -2182,21 +2282,18 @@ async function removedPluginOutputCleanupInContext(options: RemovedPluginCleanup
         nativePreviewEpoch: options.runtime.nativeObservationBatch?.writeEpoch,
         onPreviewStage: options.runtime?.onPreviewStage,
       })
-    : await cleanupOfflineOwnedComponents({
-    targets,
-    evidence,
-    nativePreparation,
-    retirementNativePlatforms: current.nativePlatforms,
-    inventoryErrors: inventory.errors.filter((error) => !error.kind.startsWith('config')),
-    cwd: options.context.executionCwd,
-    env: options.context.env,
-    nativeCliRunner: options.runtime?.nativeCliRunner,
-    codexManager: options.runtime?.codexManager,
-    executeCleanupOperation: options.runtime?.executeCleanupOperation,
-    preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
-    removeObsoleteInstallationContracts: options.runtime?.removeObsoleteInstallationContracts,
-    preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
-  });
+    : admission
+      ? await admission.run(
+          nativeOperationWriteResources([operationPlan], {
+            cwd: options.context.executionCwd,
+            env: options.context.env,
+            scope: options.context.scope,
+            platforms: targets.map((target) => target.platform),
+          }),
+          executeRemovedCleanup,
+          options.runtime?.signal,
+        )
+      : await executeRemovedCleanup();
   withRetainedPackages(result, operationPlan);
   const residual = current.blockers.filter((blocker) => !blocker.includes('Config'));
   if (residual.length > 0) {
@@ -2241,15 +2338,15 @@ async function runRebuildCommandInSession(
   const readInventory = options.runtime?.inventoryCatalogSourceReferences
     ?? inventoryCatalogSourceReferences;
   const inventoryRequest = { cwd: options.commandOptions.cwd, env: runtimeEnv, scope: options.commandOptions.scope };
-  const readCurrentInventory = (request: Parameters<typeof inventoryCatalogSourceReferences>[0] = inventoryRequest): Promise<CatalogSourceReferenceInventory> => {
-    if (!admission || !options.runtime?.batchInstallPlatform) return readInventory(request);
+  const readCurrentInventory = (request: Parameters<typeof inventoryCatalogSourceReferences>[0] = inventoryRequest): Promise<CatalogSourceReferenceInventory> =>
     // The inventory includes other hosts' registries and owner markers. Sample them
     // outside any target or script lease, while sibling publishers are between writes.
-    const roots = [resolveAwHome(runtimeEnv), resolveRepoRootSync(inventoryRequest.cwd),
-      ...NATIVE_PLATFORM_TARGETS.map((platform) => resolvePlatformConfigRoot(platform, inventoryRequest))];
-    return admission.run(roots.map((value) => ({ kind: 'path', value, access: 'read' })), () => readInventory(request),
-      options.runtime.signal);
-  };
+    runWithInventoryReadAdmission(
+      admission,
+      { cwd: request.cwd, env: request.env ?? runtimeEnv },
+      () => readInventory(request),
+      options.runtime?.signal,
+    );
   const readCache = preparationReads(options.runtime);
   const sortedRuntimeEnv = Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b));
   let ordinaryInventory: Promise<CatalogSourceReferenceInventory> | undefined;
@@ -2626,72 +2723,90 @@ async function runRebuildCommandInSession(
         };
       }
       assertNativeToolChangeAuthorization(operationPlan, options);
-      if (options.runtime?.awHomeMutationToken) {
-        advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
-      }
-      const forceResults = await Promise.all(forcePlan.targets.map(async (target) => {
-        const integration = createRebuildIntegration({
-          context: {
-            env: runtimeEnv,
-            nativeCliRunner: options.runtime?.nativeCliRunner ?? getDefaultNativeCliRunner(),
-            reporter: options.runtime?.reporter ?? createNoopReporter(),
-            debugLogger: options.runtime?.debugLogger ?? createNoopDebugLogger(),
-          },
-        });
-        const { finalizeCleanup: _finalizeCleanup, ...driver } = integration.driver;
-        const pathOnlyDriver = {
-          ...driver,
-          beforeCleanupMutation: async (component: OwnedComponent): Promise<void> => {
-            await driver.beforeCleanupMutation?.(component);
-            await removeForceCleanupCodexRoleRegistration({
-              component, cwd: options.commandOptions.cwd, env: runtimeEnv,
-            });
-          },
-        };
-        const result = await (options.runtime?.executeCleanupOperation ?? executeRebuildOperation)({
-          command: 'cleanup', target, driver: pathOnlyDriver,
-        });
-        if (forceCleanupTargets.some((liveTarget) =>
-          liveTarget.marketplaceIdentityUnresolved
-          && liveTarget.pluginId === result.target.pluginId
-          && liveTarget.platform === result.target.platform
-          && liveTarget.scope === result.target.scope)) {
-          result.residual.push('nativeMarketplaceIdentityUnresolved');
+      const executeForceCleanup = () => {
+        if (options.runtime?.awHomeMutationToken) {
+          advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
         }
-        const targetEvidence = forceEvidence.find((candidate) =>
-          candidate.pluginId === target.identity.pluginId
-          && candidate.platform === target.identity.platform
-          && candidate.scope === target.identity.scope);
-        const targetDescriptor = forceCleanupTargets.find((candidate) =>
-          candidate.pluginId === target.identity.pluginId
-          && candidate.platform === target.identity.platform
-          && candidate.scope === target.identity.scope)!;
-        const unresolvedErrors = cleanupInventoryErrorsForTarget(
-          cleanupInventory!,
-          targetDescriptor,
-        ).filter((error) => !cleanupActionCoversLocation(
-          targetEvidence,
-          error.location,
-          runtimeEnv,
-          options.commandOptions.cwd,
-        ));
-        if (unresolvedErrors.length > 0) {
-          const message = 'stateInventoryResidual: Some weak state could not be verified after force cleanup.';
-          result.residual = [...new Set([
-            ...result.residual,
-            ...unresolvedErrors.map((error) => error.location),
-          ])];
-          if (result.status === 'succeeded') {
-            return {
-              ...result,
-              status: 'failed' as const,
-              failures: [...result.failures, { phase: 'cleanup.owned' as const, message }],
-              error: { phase: 'cleanup.owned' as const, message },
-            };
+        return Promise.all(forcePlan.targets.map(async (target) => {
+          const integration = createRebuildIntegration({
+            context: {
+              env: runtimeEnv,
+              nativeCliRunner: options.runtime?.nativeCliRunner ?? getDefaultNativeCliRunner(),
+              reporter: options.runtime?.reporter ?? createNoopReporter(),
+              debugLogger: options.runtime?.debugLogger ?? createNoopDebugLogger(),
+            },
+          });
+          const { finalizeCleanup: _finalizeCleanup, ...driver } = integration.driver;
+          const pathOnlyDriver = {
+            ...driver,
+            beforeCleanupMutation: async (component: OwnedComponent): Promise<void> => {
+              await driver.beforeCleanupMutation?.(component);
+              await removeForceCleanupCodexRoleRegistration({
+                component, cwd: options.commandOptions.cwd, env: runtimeEnv,
+              });
+            },
+          };
+          const result = await (options.runtime?.executeCleanupOperation ?? executeRebuildOperation)({
+            command: 'cleanup', target, driver: pathOnlyDriver,
+          });
+          if (forceCleanupTargets.some((liveTarget) =>
+            liveTarget.marketplaceIdentityUnresolved
+            && liveTarget.pluginId === result.target.pluginId
+            && liveTarget.platform === result.target.platform
+            && liveTarget.scope === result.target.scope)) {
+            result.residual.push('nativeMarketplaceIdentityUnresolved');
           }
-        }
-        return result;
-      }));
+          const targetEvidence = forceEvidence.find((candidate) =>
+            candidate.pluginId === target.identity.pluginId
+            && candidate.platform === target.identity.platform
+            && candidate.scope === target.identity.scope);
+          const targetDescriptor = forceCleanupTargets.find((candidate) =>
+            candidate.pluginId === target.identity.pluginId
+            && candidate.platform === target.identity.platform
+            && candidate.scope === target.identity.scope)!;
+          const unresolvedErrors = cleanupInventoryErrorsForTarget(
+            cleanupInventory!,
+            targetDescriptor,
+          ).filter((error) => !cleanupActionCoversLocation(
+            targetEvidence,
+            error.location,
+            runtimeEnv,
+            options.commandOptions.cwd,
+          ));
+          if (unresolvedErrors.length > 0) {
+            const message = 'stateInventoryResidual: Some weak state could not be verified after force cleanup.';
+            result.residual = [...new Set([
+              ...result.residual,
+              ...unresolvedErrors.map((error) => error.location),
+            ])];
+            if (result.status === 'succeeded') {
+              return {
+                ...result,
+                status: 'failed' as const,
+                failures: [...result.failures, { phase: 'cleanup.owned' as const, message }],
+                error: { phase: 'cleanup.owned' as const, message },
+              };
+            }
+          }
+          return result;
+        }));
+      };
+      const forceWriteResources = admission
+        ? [
+            ...nativeOperationWriteResources([operationPlan], {
+              cwd: options.commandOptions.cwd,
+              env: runtimeEnv,
+              scope: options.commandOptions.scope,
+              platforms: forceCleanupTargets.map((target) => target.platform),
+            }),
+            ...(forcePlan.targets.some((target) => target.identity.platform === 'codex')
+              ? [{ kind: 'path' as const, value: resolveCodexPaths(options.commandOptions.cwd, options.commandOptions.scope, runtimeEnv).configTomlPath }]
+              : []),
+          ]
+        : [];
+      const forceResults = admission
+        ? await admission.run(forceWriteResources, executeForceCleanup, options.runtime?.signal)
+        : await executeForceCleanup();
       const unresolvedResults = unresolvedTargets.map((target) => failedResult(
         'cleanup',
         { ...target, pluginVersion: '0.0.0', cwd: options.commandOptions.cwd },
@@ -2861,24 +2976,38 @@ async function runRebuildCommandInSession(
       return previewResult;
     }
     assertNativeToolChangeAuthorization(operationPlan, options);
-    if (options.runtime?.awHomeMutationToken) {
-      advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
-    }
-    const cleanupResult = await cleanupOfflineOwnedComponents({
-      targets: cleanupLiveTargets,
-      evidence,
-      nativePreparation,
-      cwd: options.commandOptions.cwd,
-      env: runtimeEnv,
-      inventoryErrors: cleanupInventory!.errors,
-      removeObsoleteInstallationContracts: options.runtime?.removeObsoleteInstallationContracts,
-      nativeCliRunner: options.runtime?.nativeCliRunner,
-      codexManager: options.runtime?.codexManager,
-      executeCleanupOperation: options.runtime?.executeCleanupOperation,
-      codexActivationMigrations: options.runtime?.codexActivationMigrations,
-      preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
-      preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
-    });
+    const executeOfflineCleanup = () => {
+      if (options.runtime?.awHomeMutationToken) {
+        advanceAwHomeMutationEpoch(options.runtime.awHomeMutationToken, 'outputs');
+      }
+      return cleanupOfflineOwnedComponents({
+        targets: cleanupLiveTargets,
+        evidence,
+        nativePreparation,
+        cwd: options.commandOptions.cwd,
+        env: runtimeEnv,
+        inventoryErrors: cleanupInventory!.errors,
+        removeObsoleteInstallationContracts: options.runtime?.removeObsoleteInstallationContracts,
+        nativeCliRunner: options.runtime?.nativeCliRunner,
+        codexManager: options.runtime?.codexManager,
+        executeCleanupOperation: options.runtime?.executeCleanupOperation,
+        codexActivationMigrations: options.runtime?.codexActivationMigrations,
+        preserveLegacyNativeSkills: options.runtime?.preserveLegacyNativeSkills,
+        preparedArtifactRenderResults: options.runtime?.preparedArtifactRenderResults,
+      });
+    };
+    const cleanupResult = admission
+      ? await admission.run(
+          nativeOperationWriteResources([operationPlan], {
+            cwd: options.commandOptions.cwd,
+            env: runtimeEnv,
+            scope: options.commandOptions.scope,
+            platforms: cleanupLiveTargets.map((target) => target.platform),
+          }),
+          executeOfflineCleanup,
+          options.runtime?.signal,
+        )
+      : await executeOfflineCleanup();
     const liveKeys = new Set(cleanupLiveTargets.map((target) =>
       `${target.pluginId}\0${target.platform}\0${target.scope}`));
     const intentOnlyResults = cleanupTargets
@@ -5267,6 +5396,22 @@ async function runRebuildCommandInSession(
         }
       };
       try {
+        const selectionWriteResources = (id: string): InstallResource[] => {
+          const target = lockedPreparation.preparedTargets.get(id)?.target;
+          const deployment = target?.platformDeployment;
+          const resources = nativeInstallResources(deployment?.plans ?? []);
+          const producesCommands = target && nativeTargetExecution
+            && (nativeTargetExecution.produces?.(target.identity) ?? true);
+          if (producesCommands || target?.operationActions?.some((action) =>
+            action.kind === 'syncManagedCommandPackage' || action.kind === 'removeManagedCommandPackage')) {
+            resources.push({ kind: 'path', value: path.join(resolveAwHome(runtimeEnv), 'commands') });
+          }
+          const providerPlans = [...providerClosure(id)].flatMap((key) => preparedTargets.get(key)?.target.platformDeployment?.plans ?? []);
+          if (providerPlans.length) for (const resource of nativeInstallResources(providerPlans)) {
+            resources.push(resource.kind === 'exclusive' ? resource : { ...resource, access: 'read' });
+          }
+          return resources;
+        };
         if (admission && options.runtime?.batchInstallPlatform) {
           const selectedKeys = new Set(executionSelections.map((selection) => executionKey(selection, lockedPlan)));
           const tasks = executionSelections.flatMap((selection, index): InstallTask<void>[] => {
@@ -5274,19 +5419,9 @@ async function runRebuildCommandInSession(
             const dependencies = directProviders.get(id)!.filter((key) => selectedKeys.has(key));
             const target = lockedPreparation.preparedTargets.get(id)?.target;
             const deployment = target?.platformDeployment;
-            const resources = nativeInstallResources(deployment?.plans ?? []);
-            const producesCommands = target && nativeTargetExecution
-              && (nativeTargetExecution.produces?.(target.identity) ?? true);
-            if (producesCommands || target?.operationActions?.some((action) =>
-              action.kind === 'syncManagedCommandPackage' || action.kind === 'removeManagedCommandPackage')) {
-              resources.push({ kind: 'path', value: path.join(resolveAwHome(runtimeEnv), 'commands') });
-            }
+            const resources = selectionWriteResources(id);
             const leaves: InstallTask<void>[] = [];
             let prerequisites = dependencies;
-            const providerPlans = [...providerClosure(id)].flatMap((key) => preparedTargets.get(key)?.target.platformDeployment?.plans ?? []);
-            if (providerPlans.length) for (const resource of nativeInstallResources(providerPlans)) {
-              resources.push(resource.kind === 'exclusive' ? resource : { ...resource, access: 'read' });
-            }
             const staging = deployment?.privatePackage;
             if (staging && executionSelections.length >= 2 && operationPreparations.has(id)) {
               privatePackages.push(staging);
@@ -5314,8 +5449,12 @@ async function runRebuildCommandInSession(
           for (const [index, selection] of executionSelections.entries()) {
             if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();
             const key = executionKey(selection, lockedPlan);
-            await verifyProviders(selection, key);
-            await runSelection(selection, index);
+            const execute = async () => {
+              await verifyProviders(selection, key);
+              await runSelection(selection, index);
+            };
+            if (admission) await admission.run(selectionWriteResources(key), execute, executionContext.signal);
+            else await execute();
           }
         }
         if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();
@@ -5367,16 +5506,18 @@ async function runRebuildCommandInSession(
       LockedPreparedExecution.retainGroup(options.runtime?.nativeObservationBatch, resolvedResult.operationPlan, preparedGroupForReview);
     }
     if (cleanupForce && !options.runtime?.previewOperationPlan) {
+      const contractsPath = path.join(resolveAwHome(runtimeEnv), 'installation-contracts');
+      const removeContracts = () => (options.runtime?.removeObsoleteInstallationContracts ?? fs.remove)(contractsPath);
       try {
-        await (options.runtime?.removeObsoleteInstallationContracts ?? fs.remove)(
-          path.join(resolveAwHome(runtimeEnv), 'installation-contracts'),
-        );
+        if (admission) await admission.run([{ kind: 'path', value: contractsPath }], removeContracts, options.runtime?.signal);
+        else await removeContracts();
       } catch {
         resolvedResult.warnings.push(OBSOLETE_CONTRACTS_CLEANUP_WARNING);
       }
     }
     return resolvedResult;
   } catch (error) {
+    if (recoveryInterruptionCode(error, options.runtime?.signal)) throw error;
     if (options.all && (liveTargets.length > 0 || legacyLiveTargets.length > 0)) {
       const projected = error as {
         namespacedTargets?: Parameters<typeof namespacedPreflightError>[1];
@@ -5425,18 +5566,7 @@ export async function runRebuildCommand(
   const renderResults = options.runtime?.preparedArtifactRenderResults ?? new Map();
   options = { ...options, runtime: { ...options.runtime, commandResults, preparedArtifactRenderResults: renderResults,
     managedCommandProducerCache: options.runtime?.managedCommandProducerCache ?? new Map() } };
-  const withCommands = async (result: RebuildCommandResult): Promise<RebuildCommandResult> => {
-    if (options.command === 'cleanup' && (!options.runtime?.previewOperationPlan || result.overallState !== 'succeeded')) {
-      const inventory = await inventoryCatalogSourceReferences({ cwd: executionInput.context.executionCwd,
-        env: executionInput.context.env, scope: options.commandOptions.scope });
-      const selectedErrors = cleanupInventoryErrorsForSelection({ inventory, selectors: options.pluginNames,
-        platforms: selectedPlatforms(options.commandOptions.platform), scope: options.commandOptions.scope, all: options.all === true });
-      if (selectedErrors.length) {
-        result.recoveryDiagnostics = selectedErrors.map(inventoryRecoveryDiagnostic);
-        result.overallState = result.overallState === 'partial' || result.targetResults.some((target) => target.state === 'completed')
-          || result.rebuildResults.some((entry) => entry.removed.length > 0 || entry.quarantined.length > 0) ? 'partial' : 'failed';
-      }
-    }
+  const finalizeCommands = (result: RebuildCommandResult): RebuildCommandResult => {
     const exclusions = result.operationPlan?.deploymentExclusions ?? result.deploymentExclusions
       ?? result.rebuildResults.flatMap((entry) => entry.deploymentExclusions ?? []);
     if (exclusions.length) result = { ...result, deploymentExclusions: exclusions };
@@ -5457,6 +5587,33 @@ export async function runRebuildCommand(
       overallState = 'partial';
     }
     return { ...result, commandResults: commands, overallState };
+  };
+  const withCommands = async (result: RebuildCommandResult): Promise<RebuildCommandResult> => {
+    if (options.command === 'cleanup' && (!options.runtime?.previewOperationPlan || result.overallState !== 'succeeded')) {
+      let inventory: CatalogSourceReferenceInventory;
+      try {
+        inventory = await runWithInventoryReadAdmission(
+          options.runtime?.installAdmission,
+          { cwd: executionInput.context.executionCwd, env: executionInput.context.env },
+          () => inventoryCatalogSourceReferences({ cwd: executionInput.context.executionCwd,
+            env: executionInput.context.env, scope: options.commandOptions.scope }),
+          options.runtime?.signal,
+        );
+      } catch (error) {
+        if (recoveryInterruptionCode(error, options.runtime?.signal)) {
+          throw new RebuildInterruptedError(finalizeCommands(result), error);
+        }
+        throw error;
+      }
+      const selectedErrors = cleanupInventoryErrorsForSelection({ inventory, selectors: options.pluginNames,
+        platforms: selectedPlatforms(options.commandOptions.platform), scope: options.commandOptions.scope, all: options.all === true });
+      if (selectedErrors.length) {
+        result.recoveryDiagnostics = selectedErrors.map(inventoryRecoveryDiagnostic);
+        result.overallState = result.overallState === 'partial' || result.targetResults.some((target) => target.state === 'completed')
+          || result.rebuildResults.some((entry) => entry.removed.length > 0 || entry.quarantined.length > 0) ? 'partial' : 'failed';
+      }
+    }
+    return finalizeCommands(result);
   };
   const scopedOptions: RebuildCommandInvocation = {
     ...options,

@@ -8,8 +8,8 @@ import { assessmentSummary, projectProviderAssessment } from './status-evaluator
 import type { RecoveryStatus } from './world-observer.js';
 import type { RebuildReceiptJson } from '../output/command-receipt.js';
 import { recordPreparedGrokProjectRetirement, bindReviewedMarketplaceBatches } from '../commands/rebuild-integration.js';
-import { nativeInstallResources, prepareGrokRetirementProof, type CodexActivationMigration } from '../commands/rebuild-platform-integration.js';
-import type { RebuildCommandRuntime } from '../commands/rebuild-command.js';
+import { prepareGrokRetirementProof, type CodexActivationMigration } from '../commands/rebuild-platform-integration.js';
+import { nativeOperationWriteResources, runWithInventoryReadAdmission, type RebuildCommandRuntime } from '../commands/rebuild-command.js';
 import { commandPackageProviderSatisfied } from '../commands/lifecycle-command-package.js';
 import type { CommandProducerResult } from '../types.js';
 import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationToken } from '../utils/aw-home-mutation-lock.js';
@@ -17,8 +17,6 @@ import { readSafeOperationError } from '../utils/safe-operation-diagnostic.js';
 import { executeCheckedScopedInstall, executeScopedRecovery, refreshRecoveryNativePreviews } from './scoped-delivery.js';
 import type { CheckedPortableProgress, JointRecoveryState, RecoveryPlan } from './operation-types.js';
 import { createInstallAdmission, runInstallTasks, type InstallResource, type InstallTask } from '../recovery/install-concurrency.js';
-import { resolvePlatformConfigRoot } from '../platforms/discovery.js';
-import { resolveCodexPaths } from '../utils/paths.js';
 import { RecoveryInterruptedError, recoveryInterruptionCode } from '../recovery/interruption.js';
 import { createOperationPlan, type OperationPlan } from '../commands/operation-plan.js';
 import { measureRecoveryPerformanceStage } from '../recovery/performance.js';
@@ -80,20 +78,12 @@ interface InstallGroup {
 
 function nativeTransitionResources(child: RecoveryPlan): InstallResource[] {
   const plans = child.nativeGroups.flatMap((group) => group.preview.operationPlan ?? []);
-  const deployments = plans.flatMap((plan) => plan.deploymentPlans ?? []);
-  const resources = deployments.length ? nativeInstallResources(deployments) : [];
-  const { executionCwd: cwd, env } = child.context;
-  for (const { actions } of plans) for (const action of actions) {
-    if (action.kind === 'removeOwnedArtifact') resources.push({ kind: 'path', value: action.path });
-    if ((action.kind === 'setActivation' || action.kind === 'removeActivation') && action.platform === 'codex') {
-      resources.push({ kind: 'path', value: resolveCodexPaths(cwd, action.scope, env).configTomlPath });
-    }
-  }
-  // A Grok rule-only removal also affects the next package's native inventory.
-  if (child.options.scope === 'user' && child.receipt.targetResults.some(({ agent }) => agent === 'grok')) {
-    resources.push({ kind: 'path', value: resolvePlatformConfigRoot('grok', { cwd, env }) });
-  }
-  return resources;
+  return nativeOperationWriteResources(plans, {
+    cwd: child.context.executionCwd,
+    env: child.context.env,
+    scope: child.options.scope,
+    platforms: child.receipt.targetResults.map(({ agent }) => agent),
+  });
 }
 
 function codexActivationMigrations(graph: ActionGraph, observe: (plugins: string[], targets: AgentId[]) => Promise<RecoveryStatus>):
@@ -422,7 +412,19 @@ export async function executeJointInstall(options: {
     const owner = targetGroup.get(key);
     const outcome = owner && receipts.get(owner)?.targetResults.find((item) => positionKey(item) === key);
 
-    const current = () => options.observeProviders([check.pluginId], [check.target]);
+    const observeContext = cleanup?.context
+      ?? children.find((child) => child.context.projectRoot)?.context
+      ?? owner?.child?.context
+      ?? children[0]?.context;
+    const observeCwd = observeContext?.projectRoot ?? observeContext?.executionCwd;
+    const current = () => observeContext && observeCwd
+      ? runWithInventoryReadAdmission(
+          admission,
+          { cwd: observeCwd, env: observeContext.env, includeGenericUser: check.target === 'generic' },
+          () => options.observeProviders([check.pluginId], [check.target]),
+          signal,
+        )
+      : options.observeProviders([check.pluginId], [check.target]);
     const block = (code: string) => {
       failed.add(key);
       const diagnostic = { code, pluginId: check.pluginId, message: `无法核验 ${check.pluginId}（${check.target}/project）的个人提供者。`,
@@ -460,8 +462,9 @@ export async function executeJointInstall(options: {
         const old = cleanup.receipt.requestedTargets[0]!;
         state(old, 'running');
         // The reviewed writer rechecks ownership immediately before retirement.
-        const receipt = await admission.run([{ kind: 'key', value: `cleanup:${check.target}` }], () =>
-          executeScopedRecovery(cleanup, { yes: options.yes, runtime: { ...runtime, installAdmission: undefined } }));
+        // Keep lock order transitionAdmission -> admission so surplus cleanup shares leaf exclusion with siblings.
+        const receipt = await transitionAdmission.run([{ kind: 'key', value: `cleanup:${check.target}` }], () =>
+          executeScopedRecovery(cleanup, { yes: options.yes, runtime }));
         receipts.set(group, receipt);
         state(old, 'completed');
         if (!receipt.ok) { block('providerSwitchCleanupFailed'); return; }
