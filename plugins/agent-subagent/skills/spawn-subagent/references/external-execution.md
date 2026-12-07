@@ -50,7 +50,7 @@
 
 ## read：读取、分段或导出结果
 
-幂等读取当前或历史执行的最佳已存正文（优先级 `answer.md` > `recovered.md` > `draft.md` > `missing`），不消费、不修改状态，保留期内（默认 72 小时，以已应用配置为准）可随时重读。
+幂等读取当前或历史执行的最佳已存正文（优先级 `answer.md` > `recovered.md` > `draft.md` > `missing`），不提交新模型输入，也不消费或删除既有结果与事件（注：`--recover` 写独立恢复文件，`--output-file` 写显式新文件，发现 worker 失联时按规则固定终态），保留期内（默认 72 小时，以已应用配置为准）可随时重读。
 
 ```text
 {{aw.command}} read --run "<run>"

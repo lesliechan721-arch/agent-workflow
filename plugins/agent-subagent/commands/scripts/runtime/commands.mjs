@@ -178,13 +178,14 @@ export async function waitRuns(context, request) {
         errors++;
       }
     }
-    const status = settled + errors === runs.length ? 'settled'
-      : mode === 'any' && settled ? 'ready'
-        : mode === 'any' && hasEvents ? 'events'
-          : mode === 'any' && errors ? 'error'
-            : 'timeout';
+    const status = settled === runs.length ? 'settled'
+      : errors === runs.length ? 'error'
+        : mode === 'any' && settled ? 'ready'
+          : mode === 'any' && hasEvents ? 'events'
+            : (settled + errors === runs.length || mode === 'any') && errors ? 'error'
+              : 'timeout';
     const remaining = until - Date.now();
-    if (status === 'settled' || mode === 'any' && (settled || hasEvents || errors) || remaining <= 0) {
+    if (settled + errors === runs.length || mode === 'any' && (settled || hasEvents || errors) || remaining <= 0) {
       return response(request, { mode, status, runs }, errors ? 1 : 0);
     }
     await delay(Math.min(80, remaining));

@@ -327,6 +327,16 @@ test('wait any reports a handle error before the timeout', { timeout: testTimeou
   assert.equal(data.status, 'error');
   assert.equal(data.runs[0].state, 'running');
   assert.equal(data.runs[1].code, 'runUnavailable');
+
+  const singleMissing = await f.command(['wait', '--run', missing, '--timeout-ms', '0', '--json']);
+  assert.equal(singleMissing.code, 1);
+  assert.equal(JSON.parse(singleMissing.stdout).status, 'error');
+
+  await run.finish();
+  await f.stopped(run.run);
+  const allMixed = await f.command(['wait', '--run', run.run, '--run', missing, '--mode', 'all', '--timeout-ms', '0', '--json']);
+  assert.equal(allMixed.code, 1);
+  assert.equal(JSON.parse(allMixed.stdout).status, 'error');
 });
 
 // Test Value Gate: a failed generation with no usable text must remain

@@ -42,7 +42,7 @@ export async function runWorker(directory) {
   let stopReason, stoppingAt, eventSequence = 0, stderrBytes = 0, writes = Promise.resolve(), eventWrites = Promise.resolve();
   let binding = { recoverable: false };
   let answer = { kind: 'missing', bytes: 0 };
-  let answerGeneration = 0, answerTurnId;
+  let answerGeneration = 0, bindingTurnVersion = 0;
   let mirrorOwner = null, mirrorOutputWritten;
   let bridge = null, bridgeClosing = null, ready = false, communicationEnabled = false, passiveDelivery = 'none';
   let adapterIdle = false, draining = false, closingStarted = false;
@@ -133,6 +133,8 @@ export async function runWorker(directory) {
     };
     pendingDeliveries.set(id, {
       beforeAnswerGeneration: answerGeneration,
+      beforeBindingVersion: bindingTurnVersion,
+      hadCompleteAnswer: answer.kind === 'complete',
       resolve: (delivery) => {
         signal?.removeEventListener('abort', onAbort);
         resolveDelivery(delivery);
@@ -156,21 +158,24 @@ export async function runWorker(directory) {
     binding = { ...binding, ...evidence };
     await atomicJson(path.join(directory, 'binding.json'), binding);
   };
-  const invalidateSupersededAnswer = async () => {
+  const invalidateSupersededTurn = async ({ clearTurnId = false } = {}) => {
     for (const name of ['answer.md', 'draft.md']) {
       await fs.unlink(path.join(directory, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
     }
+    if (clearTurnId && (binding.turnId !== undefined || binding.turnBaseline !== undefined)) {
+      const { turnId: _turnId, turnBaseline: _turnBaseline, ...retained } = binding;
+      binding = retained;
+      await atomicJson(path.join(directory, 'binding.json'), binding);
+    }
     answer = { kind: 'missing', bytes: 0 };
-    answerTurnId = undefined;
     mirrorOutputWritten = undefined;
     await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
   };
-  const saveAnswer = async (rawText, turnId) => {
+  const saveAnswer = async (rawText) => {
     const content = sanitize(rawText);
     await atomicText(path.join(directory, 'answer.md'), content);
     answer = { kind: 'complete', bytes: Buffer.byteLength(content) };
     answerGeneration++;
-    answerTurnId = turnId ?? binding.turnId;
     if (prepared.outputFile !== undefined) {
       try {
         mirrorOwner = mirrorOwner === null
@@ -195,15 +200,24 @@ export async function runWorker(directory) {
   const acceptEvent = async (frame) => {
     if (frame.type === 'binding') {
       const { protocolVersion, type, ...evidence } = frame;
+      const turnChanged = request.communication && (
+        frame.turnId !== undefined && binding.turnId !== undefined && frame.turnId !== binding.turnId ||
+        frame.turnBaseline !== undefined && binding.turnBaseline !== undefined && frame.turnBaseline !== binding.turnBaseline
+      );
+      if (turnChanged) await invalidateSupersededTurn({ clearTurnId: false });
       await saveBinding(evidence);
-      if (request.communication && frame.turnId !== undefined && answer.kind === 'complete' && frame.turnId !== answerTurnId) {
-        await invalidateSupersededAnswer();
-      }
+      if (frame.turnId !== undefined || frame.turnBaseline !== undefined) bindingTurnVersion++;
     } else if (frame.type === 'draft') {
       await saveDraft(frame.text);
     } else if (frame.type === 'answer') {
-      if (frame.turnId !== undefined) await saveBinding({ turnId: frame.turnId });
-      await saveAnswer(frame.text, frame.turnId);
+      if (frame.turnId !== undefined) {
+        if (request.communication && binding.turnId !== undefined && frame.turnId !== binding.turnId) {
+          await invalidateSupersededTurn({ clearTurnId: false });
+        }
+        await saveBinding({ turnId: frame.turnId });
+        bindingTurnVersion++;
+      }
+      await saveAnswer(frame.text);
     } else if (frame.type === 'ready') {
       await saveBinding({ recoverable: frame.initialization.capabilities.recovery.status === 'enabled' });
       ready = true;
@@ -221,8 +235,10 @@ export async function runWorker(directory) {
     } else if (frame.type === 'delivery') {
       const pending = pendingDeliveries.get(frame.id);
       if (!pending) fail('protocolInvalid', 'The delivery does not match a pending input.');
-      if (frame.status === 'submitted' && answer.kind === 'complete' && answerGeneration === pending.beforeAnswerGeneration) {
-        await invalidateSupersededAnswer();
+      if (frame.status === 'submitted' && pending.hadCompleteAnswer &&
+          bindingTurnVersion === pending.beforeBindingVersion &&
+          answerGeneration === pending.beforeAnswerGeneration) {
+        await invalidateSupersededTurn({ clearTurnId: true });
       }
       pendingDeliveries.delete(frame.id);
       const settled = outboxSettleById.get(frame.id);
@@ -431,6 +447,8 @@ export async function runWorker(directory) {
     // Complete terminal diagnostics remain in final.json.
     ...(!snapshot.ready && final.diagnostics ? { diagnostics: summarizeDiagnostics(final.diagnostics) } : {}),
   });
+  const touched = new Date();
+  await fs.utimes(path.dirname(path.dirname(directory)), touched, touched).catch(() => {});
 }
 
 function addDiagnostic(diagnostics = [], entry) {

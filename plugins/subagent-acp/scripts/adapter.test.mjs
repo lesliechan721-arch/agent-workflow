@@ -340,7 +340,11 @@ test('queued parent input gets its own turn via idle unless the backend advertis
     const result = await run.done();
     assert.equal(result.state, 'completed');
     assert.match(result.text, /parent continuation/u);
-    assert.equal(result.text.includes('initial work'), !steer);
+    assert.equal(result.text.includes('initial work'), false);
+    const answers = run.frames.filter(({ type }) => type === 'answer').map(({ text }) => text);
+    assert.equal(answers.length, steer ? 1 : 2);
+    if (!steer) assert.match(answers[0], /initial work/u);
+    assert.match(answers.at(-1), /parent continuation/u);
     assert.equal(result.initialization.capabilities.communication.passiveDelivery, steer ? 'in-turn' : 'turn-boundary');
     assert.ok(run.frames.some(({ type, id, status }) => type === 'delivery' && id === inputId && status === 'submitted'));
     assert.equal(run.frames.filter(({ type }) => type === 'idle').length, steer ? 1 : 2);
@@ -754,4 +758,23 @@ test('ACP v8 binds without resume and publishes only cumulative agent text befor
   assert.equal(ready.initialization.capabilities.recovery.status, 'unsupported');
   assert.equal(finalDraft.text, 'final message');
   assert.equal(answer.text, 'final message');
+});
+
+test('ACP v8 fails an empty second turn instead of republishing the first turn text', async (t) => {
+  const run = harness(t, {
+    settings: { version: 2, emptySecondTurn: true },
+    overrides: { communication: true },
+    onIdle: ({ count, send }) => {
+      if (count === 1) {
+        send('message', { id: inputId, text: 'second turn' });
+        return true;
+      }
+      return false;
+    },
+  });
+  const result = await run.done();
+  assert.equal(result.state, 'failed');
+  assert.equal(result.code, 'backendOutputEmpty');
+  assert.equal(result.text, '');
+  assert.deepEqual(run.frames.filter(({ type }) => type === 'answer').map(({ text }) => text), ['first second']);
 });

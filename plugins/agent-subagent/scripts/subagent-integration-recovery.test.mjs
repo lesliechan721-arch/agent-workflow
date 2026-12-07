@@ -529,7 +529,57 @@ for (const bound of [true, false]) test(`a new interactive turn supersedes stale
     assert.equal(field(recovered.stdout, 'recovery_status'), 'recovered');
     const frame = JSON.parse((await fs.readFile(path.join(run.runDirectory, 'recoveries.jsonl'), 'utf8')).trim());
     assert.equal(frame.binding.turnId, 'turn-2');
+  } else {
+    const binding = JSON.parse(await fs.readFile(path.join(directory, 'binding.json'), 'utf8'));
+    assert.equal(binding.turnId, undefined);
+    const recovered = await f.command(['read', '--run', run.run, '--recover', '--json'], { env: run.env });
+    assert.equal(recovered.code, 1);
+    assert.equal(JSON.parse(recovered.stdout).error.code, 'recoveryAmbiguous');
   }
+});
+
+// Test Value Gate: if Codex accepts turn-2 and exits cleanly without turn/completed,
+// neither the adapter nor worker may republish turn-1 as a completed turn-2 answer.
+test('Codex second turn exit without turn/completed never republishes turn-1 answer', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const codex = await adapterFixture(t, 'codex', 'second turn drops before terminal');
+  const environment = await configureParentCodex(f, codex);
+  const run = await f.run({}, { env: environment, extra: ['--interactive'] });
+  successful(run, 'run');
+  const { directory } = await f.evidence(run.run);
+  await eventually(async () => JSON.parse(await fs.readFile(path.join(directory, 'binding.json'), 'utf8')).turnId === 'turn-1', 'turn-1 binding');
+  successful(await f.command(['send', '--run', run.run, '--text', 'Start second turn.']), 'send');
+  await f.stopped(run.run);
+  const read = await f.command(['read', '--run', run.run, '--json']);
+  successful(read, 'read');
+  const data = JSON.parse(read.stdout);
+  assert.equal(data.state, 'unknown');
+  assert.equal(data.answer, 'missing');
+  assert.equal(data.text, undefined);
+  assert.equal(JSON.parse(await fs.readFile(path.join(directory, 'binding.json'), 'utf8')).turnId, 'turn-2');
+  await assert.rejects(fs.lstat(path.join(directory, 'answer.md')), { code: 'ENOENT' });
+});
+
+// Test Value Gate: switching to turn-2 when turn-1 only wrote a draft must clear
+// turn-1 draft before binding turn-2 so readers never mix turn-1 draft with turn-2.
+test('new turn binding clears prior draft before publishing the new turn identity', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run({
+    recovery: true, turnId: 'turn-1',
+    initialTurnFrames: [{ type: 'draft', text: 'First turn draft.' }],
+    beforeDelivery: [{ type: 'binding', turnId: 'turn-2' }],
+  }, { extra: ['--interactive'] });
+  await f.initialized(run);
+  const { directory, meta } = await f.evidence(run.run);
+  await eventually(async () => await fs.readFile(path.join(directory, 'draft.md'), 'utf8') === 'First turn draft.', 'turn-1 draft');
+  successful(await f.command(['send', '--run', run.run, '--text', 'Move to turn 2.']), 'send');
+  await eventually(async () => JSON.parse(await fs.readFile(path.join(directory, 'binding.json'), 'utf8')).turnId === 'turn-2', 'turn-2 binding');
+  process.kill(meta.worker.pid, 'SIGKILL');
+  const read = await f.command(['read', '--run', run.run, '--json']);
+  successful(read, 'read');
+  const data = JSON.parse(read.stdout);
+  assert.equal(data.answer, 'missing');
+  assert.equal(data.text, undefined);
 });
 
 // Test Value Gate: abort the public recovery operation while its real POSIX

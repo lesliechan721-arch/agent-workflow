@@ -206,8 +206,7 @@ export function safeError(error) {
     recoveryActions: Array.isArray(error?.recoveryActions) ? error.recoveryActions : [],
   };
 }
-export function redact(text, environment = {}, secretValues = []) {
-  let result = String(text);
+export function redactionNeedles(environment = {}, secretValues = []) {
   const values = [...secretValues, ...Object.entries(environment).filter(([key]) => /KEY|TOKEN|SECRET|PASSWORD|AUTH/i.test(key)).map(([, value]) => value)];
   const needles = new Set();
   for (const value of values) {
@@ -215,7 +214,12 @@ export function redact(text, environment = {}, secretValues = []) {
     needles.add(value);
     needles.add(JSON.stringify(value).slice(1, -1));
   }
-  if (needles.size) {
+  return [...needles].sort();
+}
+export function redact(text, environment = {}, secretValues = []) {
+  let result = String(text);
+  const needles = redactionNeedles(environment, secretValues);
+  if (needles.length) {
     // Match the complete value first, including its JSON string representation.
     // One replacement pass does not rewrite the inserted redaction marker.
     const pattern = [...needles].sort((left, right) => right.length - left.length)

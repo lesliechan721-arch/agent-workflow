@@ -197,7 +197,7 @@ async function recoverCodex(context) {
 
 export async function executeCodex(context) {
   const configuration = await codexConfiguration(context.request, context.environment, context.diagnostics);
-  let rpc, threadId, activeTurn, model, finalText = '', terminal, initialAccepted = deferred();
+  let rpc, threadId, activeTurn, expectedTurnId, model, finalText = '', terminal, initialAccepted = deferred();
   let starting = false, completeScheduled = false, failureCode;
   const terminalTurns = new Set();
   const knownTurns = new Set();
@@ -236,6 +236,12 @@ export async function executeCodex(context) {
         if (!identifier(id)) fail('backendOutputInvalid', 'The backend did not return a valid turn ID.');
         context.generationStarted = true;
         knownTurns.add(id);
+        if (expectedTurnId !== id) {
+          expectedTurnId = id;
+          terminal = undefined;
+          finalText = '';
+          failureCode = undefined;
+        }
         if (!terminalTurns.has(id)) activeTurn = id;
         void context.emitBinding({ turnId: id }).catch((error) => context.abort(error.code ?? 'channelWriteFailed'));
       });
@@ -279,7 +285,15 @@ export async function executeCodex(context) {
     if (params.threadId && threadId && params.threadId !== threadId) { context.abort('backendSessionMismatch'); return; }
     if (['turn/started', 'item/agentMessage/delta', 'item/completed', 'turn/completed'].includes(method) && params.threadId !== threadId) { context.abort('backendSessionMismatch'); return; }
     if (method === 'turn/started' && identifier(params.turn?.id)) {
-      if (!terminalTurns.has(params.turn.id)) activeTurn = params.turn.id;
+      if (!terminalTurns.has(params.turn.id)) {
+        if (expectedTurnId !== params.turn.id) {
+          expectedTurnId = params.turn.id;
+          terminal = undefined;
+          finalText = '';
+          failureCode = undefined;
+        }
+        activeTurn = params.turn.id;
+      }
       knownTurns.add(params.turn.id);
       turnStarts++;
       context.generationStarted = true;
@@ -374,10 +388,11 @@ export async function executeCodex(context) {
       await backend.end().catch(() => {});
     }
     await Promise.race([backend.done, context.stopped.promise]);
-    const common = { text: finalText, ...(threadId ? { sessionId: threadId } : {}), ...(model ? { model } : {}) };
+    const currentTerminal = terminal?.id === expectedTurnId ? terminal : undefined;
+    const common = { text: currentTerminal ? finalText : '', ...(threadId ? { sessionId: threadId } : {}), ...(model ? { model } : {}) };
     if (context.signal.aborted) return { ...common, state: 'unknown', code: context.errorCode };
-    if (terminal?.status === 'failed') return { ...common, state: 'failed', code: failureCode ?? 'backendFailed' };
-    if (terminal?.status !== 'completed' || !finalText.trim() || backend.exitCode !== 0) return { ...common, state: 'unknown', code: 'serviceTerminalUnconfirmed' };
+    if (currentTerminal?.status === 'failed') return { ...common, state: 'failed', code: failureCode ?? 'backendFailed' };
+    if (currentTerminal?.status !== 'completed' || !finalText.trim() || backend.exitCode !== 0) return { ...common, state: 'unknown', code: 'serviceTerminalUnconfirmed' };
     return { ...common, state: 'completed' };
   } finally {
     initialAccepted.resolve();

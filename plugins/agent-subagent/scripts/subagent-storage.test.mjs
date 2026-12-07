@@ -688,6 +688,42 @@ test('list chooses recently published entries before the 256-candidate cap', asy
   await fs.utimes(path.join(recent.entryDirectory, 'current.json'), now, now);
   const listed = await store.listRuns(context, { workspace: recent.meta.workspace });
   assert.deepEqual(listed.map(({ handle }) => handle), [recent.handle]);
+
+  // A long-running entry started earliest but finished last updates its entry
+  // directory activity time and survives the 256-candidate cap.
+  const sameWorkspace = path.join(homeRoot, 'shared-workspace');
+  await fs.mkdir(sameWorkspace);
+  const earliest = await store.createRun(context, 'earliest-completed', sameWorkspace, identity, { executor: 'fake' });
+  await store.publishRun(context, earliest);
+  await ageEntry(earliest, 48);
+  earliest.meta.terminalAt = Date.now();
+  earliest.meta.localTreeStopped = true;
+  await files.atomicJson(path.join(earliest.directory, 'owner.json'), earliest.meta);
+  await files.atomicJson(path.join(earliest.directory, 'final.json'), {
+    schema: store.RUN_SCHEMA, state: 'completed', answerKind: 'complete', answerBytes: 2,
+    generationStarted: true, backendExitCode: 0, localTreeStopped: true,
+  });
+  await files.atomicText(path.join(earliest.directory, 'answer.md'), 'ok');
+  const finishedAt = new Date(Date.now() + 5000);
+  await fs.utimes(earliest.entryDirectory, finishedAt, finishedAt);
+  const completedOnly = await store.listRuns(context, { workspace: sameWorkspace, state: 'completed', limit: 1 });
+  assert.deepEqual(completedOnly.map(({ handle }) => handle), [earliest.handle]);
+});
+
+// Test Value Gate: updateOwnedText writes through a verified open file descriptor
+// so a foreign file atomically replaced onto owner.path is never overwritten.
+test('updateOwnedText preserves a foreign file replaced at the same path', async (t) => {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-owned-mirror-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const target = path.join(directory, 'mirror.md');
+  const owner = await files.writeExclusiveText(target, 'Turn 1');
+  await files.updateOwnedText(owner, 'Turn 2');
+  assert.equal(await fs.readFile(target, 'utf8'), 'Turn 2');
+  const replacement = path.join(directory, 'foreign.tmp');
+  await fs.writeFile(replacement, 'User edited atomically', { mode: 0o600 });
+  await fs.rename(replacement, target);
+  await assert.rejects(files.updateOwnedText(owner, 'Turn 3'), { code: 'outputFileChanged' });
+  assert.equal(await fs.readFile(target, 'utf8'), 'User edited atomically');
 });
 
 // Test Value Gate: recovery cannot safely redact text from an old credential
@@ -713,7 +749,26 @@ test('saved execution rejects credential rotation only for recovery', async (t) 
   const changed = { ...options, environment: { SOURCE: rotated } };
   await assert.rejects(prepareRecover(configuration, binding, changed), { code: 'recoveryFailed' });
   assert.equal((await prepareResume(configuration, 'Next turn.', binding.sessionId, changed)).environment.SERVICE_DATA, rotated);
-  await assert.rejects(prepareRecover({ ...configuration, secretValuesDigest: null }, binding, options), { code: 'recoveryFailed' });
-  delete configuration.secretValuesDigest;
+  await assert.rejects(prepareRecover({ ...configuration, redactionDigest: null }, binding, options), { code: 'recoveryFailed' });
+  delete configuration.redactionDigest;
   await assert.rejects(prepareRecover(configuration, binding, options), { code: 'recoveryFailed' });
+
+  // Inherited credential-named environment variables (e.g. SERVICE_AUTH) share
+  // the exact redaction needle set and also fail closed on rotation.
+  delete executor.envFrom;
+  const inheritedSelected = selectExecution(runtimeSnapshot, { executor: 'resumable' });
+  const inheritedOptions = { runtimeSnapshot, environment: { SERVICE_AUTH: original } };
+  const inheritedPrepared = await prepareRun(inheritedSelected, { prompt: 'Inherited task.', workspace }, inheritedOptions);
+  const inheritedConfig = executionConfiguration(inheritedPrepared);
+  assert.ok(inheritedConfig.redactionDigest);
+  assert.ok(!JSON.stringify(inheritedConfig).includes(original));
+  await prepareRecover(inheritedConfig, binding, inheritedOptions);
+  await assert.rejects(
+    prepareRecover(inheritedConfig, binding, { runtimeSnapshot, environment: { SERVICE_AUTH: rotated } }),
+    { code: 'recoveryFailed' },
+  );
+  await assert.rejects(
+    prepareRecover(inheritedConfig, binding, { runtimeSnapshot, environment: {} }),
+    { code: 'recoveryFailed' },
+  );
 });

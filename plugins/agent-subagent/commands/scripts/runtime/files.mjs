@@ -185,33 +185,35 @@ export async function writeExclusiveText(output, content) {
 
 export async function updateOwnedText(owner, content) {
   if (!validText(content)) fail('fileTextInvalid', 'Only valid UTF-8 text without NUL can be published.');
-  const verifyOwner = async () => {
-    await assertNoReparsePath(path.dirname(owner.path), 'directory');
-    const current = await fs.lstat(owner.path, { bigint: true }).catch((error) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (!current?.isFile() || current.dev !== owner.dev || current.ino !== owner.ino) {
+  await assertNoReparsePath(path.dirname(owner.path), 'directory');
+  // Open without following links and verify the open descriptor's inode identity
+  // before writing. Unlike rename(2), descriptor writes can never unlink or
+  // clobber a foreign file atomically placed at owner.path by another writer.
+  const flags = constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+  let handle;
+  try { handle = await fs.open(owner.path, flags); }
+  catch { fail('outputFileChanged', 'The output file ownership changed.'); }
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== owner.dev || opened.ino !== owner.ino) {
       fail('outputFileChanged', 'The output file ownership changed.');
     }
-  };
-  await verifyOwner();
-  const temporary = `${owner.path}.${randomBytes(8).toString('hex')}.tmp`;
-  const handle = await fs.open(temporary, 'wx', 0o600);
-  try {
-    await protectPrivatePaths([{ target: temporary, kind: 'file' }]);
-    await handle.writeFile(content);
-    const { dev, ino } = await handle.stat({ bigint: true });
-    await handle.close();
-    await verifyOwner();
-    await publishFile(temporary, owner.path);
-    return { path: owner.path, dev, ino };
-  } finally {
-    try {
-      if (handle.fd !== -1) await handle.close();
-    } finally {
-      await fs.unlink(temporary).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    const bytes = Buffer.from(content, 'utf8');
+    await handle.truncate(0);
+    let written = 0;
+    while (written < bytes.length) {
+      const { bytesWritten } = await handle.write(bytes, written, bytes.length - written, written);
+      written += bytesWritten;
     }
+    await handle.close();
+    handle = null;
+    const after = await fs.lstat(owner.path, { bigint: true }).catch(() => null);
+    if (!after?.isFile() || after.dev !== owner.dev || after.ino !== owner.ino) {
+      fail('outputFileChanged', 'The output file ownership changed.');
+    }
+    return owner;
+  } finally {
+    if (handle && handle.fd !== -1) await handle.close().catch(() => {});
   }
 }
 

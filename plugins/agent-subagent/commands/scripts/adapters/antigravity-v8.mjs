@@ -98,6 +98,7 @@ export async function executeAntigravity(context) {
     active = true;
     terminal = undefined;
     draft = '';
+    response = '';
     deniedActions = 0;
     inputCount++;
     try {

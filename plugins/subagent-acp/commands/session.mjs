@@ -58,7 +58,6 @@ export class AcpSession {
   #confirmedStop = false;
   #cancelSent = false;
   #output = new Output();
-  #previousText = '';
   #draftTimer;
   #lastDraft;
 
@@ -76,7 +75,7 @@ export class AcpSession {
     });
   }
 
-  get text() { return this.#previousText + this.#output.text; }
+  get text() { return this.#output.text; }
 
   flushDraft() {
     clearTimeout(this.#draftTimer);
@@ -272,12 +271,11 @@ export class AcpSession {
 
   prompt(prompt, onAccepted) {
     if (this.activeTurn) throw new AdapterError('backendInputUnavailable', 'A session turn is already active.');
-    this.#previousText += this.#output.text;
     this.#output = new Output();
     this.#lastDraft = undefined;
     const turn = {
       terminal: deferred(), before: this.#generation, foreground: false, acknowledged: false, ended: false,
-      maxBytes: MAX_OUTPUT - Buffer.byteLength(this.#previousText),
+      maxBytes: MAX_OUTPUT,
     };
     this.#current = turn;
     this.#toolCalls.clear();

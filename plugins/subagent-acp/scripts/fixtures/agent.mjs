@@ -180,6 +180,10 @@ async function receive(message) {
       trace({ kind: 'descendant', pid: child.pid });
       child.unref();
     }
+    if (settings.emptySecondTurn && turn === 2) {
+      finish();
+      return;
+    }
     if (settings.stop) return;
     if (settings.permission) {
       const expected = server?.name;

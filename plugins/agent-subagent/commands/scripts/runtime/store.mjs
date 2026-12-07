@@ -525,6 +525,8 @@ export async function observeRun(context, run, { allowExpired = false, workerChi
           answerBytes: complete?.bytes ?? draft?.bytes ?? 0,
           code: 'workerLost', message: 'The worker exited before publishing final metadata.' };
         await atomicJson(path.join(run.directory, 'final.json'), validateExecutionFinal(result));
+        const touched = new Date();
+        await fs.utimes(run.entryDirectory, touched, touched).catch(() => {});
       }
     }
   }
@@ -561,8 +563,13 @@ export async function listRuns(context, { workspace = process.cwd(), allWorkspac
     const entries = (await fs.readdir(context.root, { withFileTypes: true }))
       .filter((item) => item.isDirectory() && runId(item.name));
     const candidates = await Promise.all(entries.map(async ({ name: id }) => {
-      const stat = await fs.lstat(path.join(context.root, id, 'current.json'), { bigint: true }).catch(() => null);
-      return { id, mtime: stat?.mtimeNs ?? 0n };
+      const [dirStat, currentStat] = await Promise.all([
+        fs.lstat(path.join(context.root, id), { bigint: true }).catch(() => null),
+        fs.lstat(path.join(context.root, id, 'current.json'), { bigint: true }).catch(() => null),
+      ]);
+      const dirMtime = dirStat?.mtimeNs ?? 0n;
+      const currentMtime = currentStat?.mtimeNs ?? 0n;
+      return { id, mtime: dirMtime > currentMtime ? dirMtime : currentMtime };
     }));
     candidates.sort((left, right) => left.mtime === right.mtime ? left.id.localeCompare(right.id) : left.mtime > right.mtime ? -1 : 1);
     ids = candidates.slice(0, 256).map(({ id }) => id);

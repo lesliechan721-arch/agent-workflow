@@ -33,7 +33,7 @@ export function selectExecution(snapshot, request) {
   if (execution.model !== undefined) {
     const policy = resolveModelPolicy(execution.model, executor);
     if (policy.invalidWildcard) {
-      fail('modelPatternNotResolved', 'Model wildcards ("*") must be resolved to a concrete model ID before calling start.');
+      fail('modelPatternNotResolved', 'Model wildcards ("*") must be resolved to a concrete model ID before calling run.');
     }
     if (policy.routingScope === 'disabled') {
       fail('modelDisabled', 'The requested model is disabled by the executor model policy.');

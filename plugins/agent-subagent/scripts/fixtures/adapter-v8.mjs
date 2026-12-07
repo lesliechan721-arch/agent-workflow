@@ -207,10 +207,16 @@ input.on('line',async line=>{
     await capture({toolOutput:output,toolExitCode});releaseTool();return;
    }
    if(scenario==='approval'){emit({id:'approval-request',method:'item/commandExecution/requestApproval',params:{}});return;}
+   if(scenario==='second turn drops before terminal'&&count===1)return;
+   if(scenario==='second turn drops before terminal'&&count===2){
+    setTimeout(()=>process.exit(0),40);
+    return;
+   }
    if(scenario==='hold'||scenario==='many inputs'&&count===1||scenario==='parent input'&&count===1||scenario==='turn race'&&count===1||scenario==='lost response'&&count===1)return;
    queueMicrotask(finish);
   } else if(value.method==='turn/steer') {
    steeringCount++;
+   if(scenario==='second turn drops before terminal'){finish();emit({id:value.id,error:{code:-32602,message:'no active turn to steer'}});return;}
    if(scenario==='hold'){respond({turnId:active});return;}
    if(scenario==='many inputs'&&steeringCount<80){respond({turnId:active});return;}
    if(scenario==='lost response'){process.exit(0);return;}

@@ -17,7 +17,7 @@
 | 命令 | 文本输出形态 | 关键行为 |
 | --- | --- | --- |
 | `run` | `run <handle> execution=<execId> name=<name> state=<state> answer=<kind> bytes=<N> [path=<abs>] ...` | 默认 `--wait-ms 0` 确认 worker 身份后立即返回（`exit=0`）；`--wait`（600000 ms）或 `--wait-ms N`（`0..1800000`）等待终态，窗口到期仍返回 `state=running`（`exit=0`），达到终态时 `completed` 退出 `0`、其余退出 `1`。 |
-| `wait` | 首行 `wait mode=<any\|all> status=<settled\|ready\|events\|timeout>`，后接每个目标的 `run <handle> ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；单句柄可附 `--since SEQ` 非破坏性读取交互事件；多句柄恒不内联正文。 |
+| `wait` | 首行 `wait mode=<any\|all> status=<settled\|ready\|events\|error\|timeout>`，后接每个目标的 `run <handle> ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；单句柄可附 `--since SEQ` 非破坏性读取交互事件；多句柄恒不内联正文。 |
 | `read` | `run <handle> ...`，满足内联条件或分页切片时在 `---` 分隔行后输出原文 | 幂等读取最佳已存正文（`answer.md` > `recovered.md` > `draft.md` > `missing`）；支持 `--execution EXEC_ID`、`--meta`、`--offset N --limit N`（返回 `slice`/`next_offset`/`eof`）、`--output-file PATH`、`--since SEQ`、`--recover`。 |
 | `stop` | `stop <handle> local_stopped=<true\|false> remote_stop_confirmed=<true\|false\|unknown>` | 最多等待 30 秒确认所属本地进程树停止；未确认时附 `code=localStopUnconfirmed`、`exit=1`。 |
 | `list` | 首行 `list`，后接按 `updated_at` 降序排列的 `run <handle> ...` 行 | 批量校验归属（最多扫描 256 目录，默认返回 20 条、当前工作区，可用 `--all-workspaces`、`--state`、`--limit`）。损坏或他属目录静默跳过。 |
@@ -51,7 +51,7 @@ agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的内部 `mess
 
 输入文件必须指向普通文件，拒绝目录、FIFO、设备或末段 symlink；读取一次并按严格 UTF-8 校验，不去 BOM、不 trim，排除全空白与 NUL。`prompt` / `prompt-file` 最大 256 KiB，默认底线与全部附加 `--instructions-file`（最多 16 个，按序以 `\n\n` 连接）合计最大 256 KiB，合成 prompt 最大 524,352 bytes；父侧与子侧消息文本最大 24,576 UTF-8 字节（24 KiB）。
 
-- **`run --output-file PATH`**：启动前预检父目录存在（无 reparse/symlink）、目标路径不存在且非 symlink（冲突报 `outputFileExists` `exit=1`，非法路径报 `outputFileInvalid` `exit=2`）。worker 原子落盘 `answer.md` 后，尽力以 `wx`（0600）把完整正文镜像写入目标路径；若镜像失败，保留 `answer.md` 并在 `final.json` 记入 `mirrorOutputFailed` 诊断。
+- **`run --output-file PATH`**：启动前将父目录规范化为真实目录并校验无 reparse-point、目标路径不存在且非末段 symlink（冲突报 `outputFileExists` `exit=1`，非法路径报 `outputFileInvalid` `exit=2`）。worker 原子落盘 `answer.md` 后，首轮以 `wx`（0600）独占创建目标并记录其 inode 归属，交互后续轮次仅在打开描述符仍指向同一 worker 自建 inode 时原地更新（绝不通过路径覆写外部替换文件）；若镜像失败，保留 `answer.md` 并在 `final.json` 记入 `mirrorOutputFailed` 诊断。
 - **`read --offset N --limit N`**：按 UTF-8 字符边界安全切片读取 `answer.md` / `recovered.md` / `draft.md`。若 `offset` 越界或落于多字节 UTF-8 续字节中间报 `offsetInvalid`（`exit=2`）；切片末尾若截断多字节序列则自动向前回退 1–3 字节（若 `limit > 0` 但容不下单个字符报 `limitInvalid` `exit=2`），返回精确 `slice`、`next_offset` 与 `eof`。
 - **`read --output-file PATH`**：以独占创建（`wx`，0600，不覆盖已有文件或 symlink，不自动建父目录）导出完整正文或当前 `--offset --limit` 切片，成功回执带 `exported=<abs>`。导出文件不纳入 run TTL 清理。
 

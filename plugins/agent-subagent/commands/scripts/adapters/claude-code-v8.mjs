@@ -176,6 +176,7 @@ export async function executeClaude(context) {
     terminal = undefined;
     turnId = undefined;
     draft = '';
+    text = '';
     try {
       await backend.write({ type: 'user', uuid, session_id: sessionId ?? '', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text: input }] } });
       return await acknowledgement.promise;
