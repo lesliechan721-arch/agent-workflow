@@ -30,7 +30,11 @@ import {
   type PluginConfigValidationIssue,
 } from '@lesliechan721/aw-plugin-core/manifest';
 
-import type { CatalogPreparationReadScope } from './catalog-operation-context.js';
+import type {
+  CatalogOperationContext,
+  CatalogPreparationReadScope,
+  ConfigCatalogSource,
+} from './catalog-operation-context.js';
 import type {
   CliConfigPromptOptions,
   CliConfigPromptSchema,
@@ -58,6 +62,7 @@ import {
 } from './safe-fs.js';
 import {
   pluginConfigHasExternalReferences,
+  resolvePluginConfigDependencyPlugins,
   resolvePluginConfigReferenceContext,
   type PluginConfigReferenceEvidence,
 } from './plugin-config-references.js';
@@ -1464,6 +1469,8 @@ export async function resolveEffectivePluginConfig(options: {
   sourceId?: string; sourceIdentity?: string; logicalIdentity?: string; pluginName?: string;
   manifest: NormalizedPluginManifest; platform?: PlatformTarget; targetScope?: Scope; context?: Scope;
   cwd: string; env?: NodeJS.ProcessEnv; referencePlugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
   referenceContext?: PluginConfigReferenceContext;
 }): Promise<ResolvedEffectivePluginConfig> {
@@ -1701,6 +1708,9 @@ export async function assertPluginConfigMutationCandidate(options: {
   manifest: NormalizedPluginManifest; scope: Scope; platform?: PlatformTarget;
   cwd: string; env?: NodeJS.ProcessEnv; updates: Record<string, PluginConfigValue>; removeKeys: readonly string[];
   referencePlugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
 }): Promise<void> {
   const pluginId = options.sourceId ? `${options.sourceId}/${options.pluginName}` : options.pluginName;
   const preferences = await observePreferences(options);
@@ -1709,6 +1719,20 @@ export async function assertPluginConfigMutationCandidate(options: {
   }
   const user = await readPluginConfigStore({ ...options, scope: 'user' });
   assertReadyPluginConfigStore(user);
+  const hasDependencies = Boolean(options.manifest.dependencies?.length);
+  const hasExternalRefs = pluginConfigHasExternalReferences(options.manifest);
+  const dependencyPlugins = (hasExternalRefs || (hasDependencies && options.catalogSource))
+    ? (options.referencePlugins ?? await resolvePluginConfigDependencyPlugins({
+      sourceId: options.sourceId,
+      sourceIdentity: options.sourceIdentity,
+      logicalIdentity: options.logicalIdentity,
+      manifest: options.manifest,
+      catalogSource: options.catalogSource,
+      operationContext: options.operationContext,
+      catalogReadScope: options.catalogReadScope,
+      env: options.env,
+    }))
+    : undefined;
   // Unsetting an unknown (stale) key has no effective profile to validate.
   const selectedFields = options.manifest.config ? selectPluginConfigProfile(options.manifest.config, options.platform).fields : {};
   if (!Object.keys(options.updates).length && options.removeKeys.every((key) => !Object.hasOwn(selectedFields, key))) return;
@@ -1720,8 +1744,8 @@ export async function assertPluginConfigMutationCandidate(options: {
   const candidate = replacePluginConfigStoreLayer(user, values, options.platform);
   const profiles = options.platform ? [options.platform] : layers.map((layer) => layer === 'common' ? undefined : layer);
   for (const platform of profiles) {
-    const references = pluginConfigHasExternalReferences(options.manifest)
-      ? await resolvePluginConfigReferenceContext({ ...options, platform, plugins: options.referencePlugins }) : undefined;
+    const references = hasExternalRefs
+      ? await resolvePluginConfigReferenceContext({ ...options, platform, plugins: dependencyPlugins }) : undefined;
     const resolve = (store: PluginConfigStore) => resolveEffectivePluginConfigFromStores({ ...options, platform,
       targetScope: options.scope, projectRoot: options.scope === 'project' ? resolveAwProjectRoot(options.cwd) : '', stores: { user: store }, referenceContext: references?.context });
     const [before, after] = await Promise.all([resolve(user), resolve(candidate)]);
@@ -1846,6 +1870,10 @@ async function buildManifestFieldEntries(options: {
   platform?: PlatformTarget;
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  referencePlugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
 }): Promise<ConfigFieldEntry[]> {
   const effective = await resolveEffectivePluginConfig({
     sourceId: options.plugin.sourceId,
@@ -1856,6 +1884,10 @@ async function buildManifestFieldEntries(options: {
     targetScope: options.context ?? (options.scope === 'project' ? 'project' : 'user'),
     cwd: options.cwd,
     env: options.env,
+    referencePlugins: options.referencePlugins,
+    catalogSource: options.catalogSource,
+    operationContext: options.operationContext,
+    catalogReadScope: options.catalogReadScope,
   });
   const stored = pluginConfigStoreForProfile(effective.stores.user!, options.platform).values;
   const fields = await Promise.all(Object.entries(effective.schema).map(async ([key, field]): Promise<ConfigFieldEntry> => {
@@ -1929,6 +1961,8 @@ export async function resolvePluginConfigSchemaAccess(options: {
   scope: Scope | 'effective';
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  catalogSource?: ConfigCatalogSource;
+  catalogReadScope?: CatalogPreparationReadScope;
 }): Promise<ResolvedPluginConfigSchemaAccess> {
   const pluginName = assertSafePluginConfigSegment(options.pluginName);
   if (options.currentPluginError) {
@@ -1942,12 +1976,17 @@ export async function resolvePluginConfigSchemaAccess(options: {
     };
   }
 
+  const cachedDigest = options.catalogReadScope?.cachedConfigManifestFileDigest(
+    options.catalogSource,
+    options.currentPlugin.manifest.name,
+    options.currentPlugin.manifestPath,
+  );
   return {
     pluginName,
     plugin: options.currentPlugin,
     schema: createConfigSchemaEvidenceFromCurrentCatalog(
       options.currentPlugin,
-      await calculateConfigSchemaManifestDigestForPlugin(options.currentPlugin),
+      cachedDigest ?? await calculateConfigSchemaManifestDigestForPlugin(options.currentPlugin),
       options.platform,
     ),
   };
@@ -1966,9 +2005,17 @@ export async function resolveConfigRead(options: {
   scope: Scope | 'effective';
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  referencePlugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
 }): Promise<ResolvedConfigRead> {
   if (options.context) await resolveWorkContext({ cwd: options.cwd, context: options.context });
   const pluginName = assertSafePluginConfigSegment(options.pluginName);
+  const resolvedCatalogSource = options.catalogSource
+    ?? (options.plugin?.sourceId
+      ? options.operationContext?.catalog.sources.find((entry) => entry.sourceId === options.plugin!.sourceId)?.resolution
+      : undefined);
   const schemaAccess = await resolvePluginConfigSchemaAccess({
     pluginName,
     currentPlugin: options.plugin,
@@ -1977,7 +2024,22 @@ export async function resolveConfigRead(options: {
     scope: options.scope,
     cwd: options.cwd,
     env: options.env,
+    catalogSource: resolvedCatalogSource,
+    catalogReadScope: options.catalogReadScope,
   });
+  if (schemaAccess.plugin && resolvedCatalogSource && !options.referencePlugins
+    && schemaAccess.plugin.manifest.dependencies?.length) {
+    await resolvePluginConfigDependencyPlugins({
+      sourceId: schemaAccess.plugin.sourceId ?? resolvedCatalogSource.sourceId,
+      sourceIdentity: schemaAccess.plugin.sourceIdentity ?? resolvedCatalogSource.sourceIdentity,
+      logicalIdentity: schemaAccess.plugin.catalogLogicalIdentity ?? resolvedCatalogSource.logicalIdentity,
+      manifest: schemaAccess.plugin.manifest,
+      catalogSource: resolvedCatalogSource,
+      operationContext: options.operationContext,
+      catalogReadScope: options.catalogReadScope,
+      env: options.env,
+    });
+  }
 
 
   const manifestFields = options.schemaOnly ? [] : schemaAccess.plugin?.manifest.config
@@ -1988,6 +2050,10 @@ export async function resolveConfigRead(options: {
         scope: options.scope,
         cwd: options.cwd,
         env: options.env,
+        referencePlugins: options.referencePlugins,
+        catalogSource: resolvedCatalogSource,
+        operationContext: options.operationContext,
+        catalogReadScope: options.catalogReadScope,
       })
     : await buildLegacyStoreFieldEntries({
         sourceId: schemaAccess.plugin?.sourceId ?? options.sourceId,

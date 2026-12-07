@@ -55,6 +55,7 @@ import {
   resolveCatalogOperationContext,
   selectCatalogOperationContext,
   type CatalogOperationContext,
+  type ConfigCatalogSource,
 } from '../utils/catalog-operation-context.js';
 import { sanitizeCatalogSourceErrorMessage } from '../utils/catalog-public-error.js';
 import { validateCatalogSnapshotComplete } from '../utils/catalog-snapshot.js';
@@ -268,6 +269,8 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   expectedCatalogConfigDigest?: string;
   expectedGenerationSetDigest?: string;
   catalogOperationContext?: CatalogOperationContext;
+  /** Config-only catalog source (may be manifest-only). Lifecycle/recovery paths must only consume `catalogOperationContext`. */
+  catalogSource?: ConfigCatalogSource;
   catalogReadScope?: CatalogPreparationReadScope;
   catalogBootstrapError?: unknown;
   catalogGenerationRuntime?: CatalogGenerationServiceRuntime;

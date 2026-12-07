@@ -43,6 +43,16 @@ export function catalogGenerationErrorCode(error: unknown): string {
     : 'catalogGenerationFailed';
 }
 
+export function isCatalogMetadataInvalidError(error: unknown): boolean {
+  if (error instanceof CatalogGenerationError) {
+    return error.code === 'catalogGenerationMetadataInvalid';
+  }
+  if (error instanceof AggregateError) {
+    return error.errors.some((item) => isCatalogMetadataInvalidError(item));
+  }
+  return false;
+}
+
 const OFFLINE_CLEANUP_ERROR_CODES: ReadonlySet<CatalogGenerationErrorCode> = new Set([
   'catalogSourcesConfigInvalid',
   'catalogGenerationStateInvalid',

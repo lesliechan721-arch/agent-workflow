@@ -1,9 +1,12 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 
 import {
+  PLATFORM_TARGETS,
   validatePluginConfigCandidate,
   selectPluginConfigProfile,
   type PlatformTarget,
+  type PluginConfigSchemaField,
   getPluginConfigDependencyFields,
   type PluginConfigReferenceContext,
   type PluginConfigValidationIssue,
@@ -13,8 +16,14 @@ import type { NormalizedPluginManifest, PluginMeta, Scope } from '../types.js';
 import { resolveWorkContext } from '../intent/work-context.js';
 import { observePreferences, type PreferencesObservation } from '../intent/deployment-preferences.js';
 import { resolveConfigurableLayers } from './config-platforms.js';
-import { resolveCatalogOperationContext, CatalogPreparationReadScope, type CatalogOperationContext } from './catalog-operation-context.js';
+import {
+  resolveCatalogOperationContext,
+  CatalogPreparationReadScope,
+  type CatalogOperationContext,
+  type ConfigCatalogSource,
+} from './catalog-operation-context.js';
 import { readCatalogSourcesConfigSnapshot } from './catalog-sources.js';
+import { isCatalogMetadataInvalidError } from './catalog-generation-error.js';
 import { formatPluginId } from './multi-source-catalog.js';
 import { resolvePluginMetaDependencyClosure } from './plugin-dependencies.js';
 import {
@@ -77,44 +86,130 @@ export function pluginConfigHasExternalReferences(manifest: NormalizedPluginMani
   return visit(manifest.config);
 }
 
+function hasTopLevelObjectArrayField(fields: Readonly<Record<string, PluginConfigSchemaField>> | undefined): boolean {
+  if (!fields) return false;
+  return Object.values(fields).some((field) => field.type === 'array' && field.items.type === 'object');
+}
+
+/** True when same-source plugins could reference this plugin's config or fragment provider keys. */
+export function pluginCanHaveConfigConsumers(manifest: NormalizedPluginManifest): boolean {
+  if (manifest.fragmentProviders && Object.keys(manifest.fragmentProviders).length > 0) return true;
+  const config = manifest.config;
+  if (!config) return false;
+  if (hasTopLevelObjectArrayField(selectPluginConfigProfile(config, undefined).fields)) return true;
+  return PLATFORM_TARGETS.some((platform) =>
+    hasTopLevelObjectArrayField(selectPluginConfigProfile(config, platform).fields));
+}
+
+function assertExplicitReferencePluginsIdentity(options: {
+  sourceId?: string;
+  sourceIdentity?: string;
+  logicalIdentity?: string;
+  plugins: readonly PluginMeta[];
+}): PluginMeta[] {
+  const selected = options.plugins.filter((plugin) => plugin.sourceId === options.sourceId);
+  if (selected.some((plugin) => (options.sourceIdentity && plugin.sourceIdentity !== options.sourceIdentity)
+    || (options.logicalIdentity && plugin.catalogLogicalIdentity !== options.logicalIdentity))) {
+    throw new Error('operationPlanStale: the configuration reference source identity changed.');
+  }
+  return selected;
+}
+
+async function resolveConfigSourceForReference(options: {
+  sourceId?: string;
+  sourceIdentity?: string;
+  logicalIdentity?: string;
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
+  env?: NodeJS.ProcessEnv;
+}): Promise<ConfigCatalogSource | undefined> {
+  if (!options.sourceId) return undefined;
+  let source: ConfigCatalogSource | undefined = options.catalogSource?.sourceId === options.sourceId
+    ? options.catalogSource
+    : undefined;
+  if (!source && options.operationContext) {
+    source = options.operationContext.catalog.sources.find((entry) => entry.sourceId === options.sourceId)?.resolution;
+    if (!source) throw new Error('operationPlanStale: the configuration reference source is unavailable.');
+  }
+  if (!source) {
+    const configured = await readCatalogSourcesConfigSnapshot(options.env);
+    if (!configured.config.sources.some((entry) => entry.id === options.sourceId)) return undefined;
+    if (options.catalogReadScope) {
+      const catalog = await options.catalogReadScope.resolveManifestOnly({
+        sourceIds: [options.sourceId],
+        configSnapshot: configured,
+      });
+      const item = catalog.sources.find((entry) => entry.sourceId === options.sourceId);
+      if (item?.error) throw item.error;
+      source = item?.resolution;
+    } else {
+      const operation = await resolveCatalogOperationContext({
+        sourceIds: [options.sourceId],
+        configSnapshot: configured,
+        env: options.env,
+      });
+      source = operation.catalog.sources.find((entry) => entry.sourceId === options.sourceId)?.resolution;
+    }
+    if (!source) throw new Error('operationPlanStale: the configuration reference source is unavailable.');
+  }
+  if ((options.sourceIdentity && source.sourceIdentity !== options.sourceIdentity)
+    || (options.logicalIdentity && source.logicalIdentity !== options.logicalIdentity)) {
+    throw new Error('operationPlanStale: the configuration reference source identity changed.');
+  }
+  return source;
+}
+
+/** Read only the forward `manifest.dependencies` closure for a plugin within the selected Active source. */
+export async function resolvePluginConfigDependencyPlugins(options: {
+  sourceId?: string;
+  sourceIdentity?: string;
+  logicalIdentity?: string;
+  manifest: NormalizedPluginManifest;
+  plugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
+  env?: NodeJS.ProcessEnv;
+}): Promise<PluginMeta[]> {
+  if (options.plugins) {
+    return assertExplicitReferencePluginsIdentity({ ...options, plugins: options.plugins });
+  }
+  const source = await resolveConfigSourceForReference(options);
+  if (!source) return [];
+  if (!source.manifest.entries.some((entry) => entry.name === options.manifest.name)) {
+    return [];
+  }
+  const rootDir = path.join(source.rootDir, 'plugins', options.manifest.name);
+  const rootPlugin: PluginMeta = {
+    rootDir,
+    manifestPath: path.join(rootDir, '.agents-plugin', 'plugin.json'),
+    manifest: options.manifest,
+    sourceId: source.sourceId,
+    sourceIdentity: source.sourceIdentity,
+    catalogLogicalIdentity: source.logicalIdentity,
+    pluginId: formatPluginId({ sourceId: source.sourceId, pluginName: options.manifest.name }),
+  };
+  return CatalogPreparationReadScope.readConfigDependencyClosure(options.catalogReadScope, source, rootPlugin);
+}
+
 /** Read only the selected Active source. An explicit set is also the offline boundary. */
 export async function resolvePluginConfigReferencePlugins(options: {
   sourceId?: string;
   sourceIdentity?: string;
   logicalIdentity?: string;
   plugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
   operationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
   env?: NodeJS.ProcessEnv;
 }): Promise<PluginMeta[]> {
   if (options.plugins) {
-    const selected = options.plugins.filter((plugin) => plugin.sourceId === options.sourceId);
-    if (selected.some((plugin) => (options.sourceIdentity && plugin.sourceIdentity !== options.sourceIdentity)
-      || (options.logicalIdentity && plugin.catalogLogicalIdentity !== options.logicalIdentity))) {
-      throw new Error('operationPlanStale: the configuration reference source identity changed.');
-    }
-    return selected;
+    return assertExplicitReferencePluginsIdentity({ ...options, plugins: options.plugins });
   }
-  if (!options.sourceId) return [];
-  let operation = options.operationContext;
-  if (!operation) {
-    const configured = await readCatalogSourcesConfigSnapshot(options.env);
-    if (!configured.config.sources.some((source) => source.id === options.sourceId)) return [];
-    operation = await resolveCatalogOperationContext({ sourceIds: [options.sourceId], env: options.env },
-      options.catalogReadScope);
-  }
-  const source = operation.catalog.sources.find((source) => source.sourceId === options.sourceId)?.resolution;
-  if (!source) throw new Error('operationPlanStale: the configuration reference source is unavailable.');
-  if ((options.sourceIdentity && source.sourceIdentity !== options.sourceIdentity)
-    || (options.logicalIdentity && source.logicalIdentity !== options.logicalIdentity)) {
-    throw new Error('operationPlanStale: the configuration reference source identity changed.');
-  }
-  return Promise.all(source.manifest.entries.map(async (entry) => {
-    const plugin = await CatalogPreparationReadScope.readManifest(options.catalogReadScope, source, entry.name);
-    return { ...plugin, sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
-      catalogLogicalIdentity: source.logicalIdentity,
-      pluginId: formatPluginId({ sourceId: source.sourceId, pluginName: entry.name }) };
-  }));
+  const source = await resolveConfigSourceForReference(options);
+  if (!source) return [];
+  return CatalogPreparationReadScope.readAllConfigPlugins(options.catalogReadScope, source);
 }
 
 export async function resolvePluginConfigReferenceContext(options: {
@@ -128,6 +223,8 @@ export async function resolvePluginConfigReferenceContext(options: {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   plugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
   catalogReadScope?: CatalogPreparationReadScope;
   storeOverrides?: ReadonlyMap<string, Partial<Record<Scope, PluginConfigStore>>>;
   /** Suggestions may proceed with no referenced values from a damaged or unreadable Store. */
@@ -144,7 +241,7 @@ export async function resolvePluginConfigReferenceContext(options: {
   };
   const evidence: PluginConfigReferenceEvidence[] = [];
   if (!pluginConfigHasExternalReferences(options.manifest)) return { context, evidence };
-  const plugins = await resolvePluginConfigReferencePlugins(options);
+  const plugins = await resolvePluginConfigDependencyPlugins(options);
   // The current manifest is authoritative for the operation; never substitute another source.
   const current = plugins.find((plugin) => plugin.manifest.name === options.manifest.name);
   const selected = current ? plugins.map((plugin) => plugin === current ? { ...plugin, manifest: options.manifest } : plugin) : plugins;
@@ -195,10 +292,14 @@ export async function resolvePluginConfigReferenceContext(options: {
 export async function collectPluginConfigReferenceEvidence(options: {
   plugin: PluginMeta; profiles: readonly { pluginName: string; scope: Scope; platform?: PlatformTarget }[];
   plugins: readonly PluginMeta[]; cwd: string; env?: NodeJS.ProcessEnv;
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
 }): Promise<PluginConfigReferenceEvidence[]> {
   const plugins = await resolvePluginConfigReferencePlugins({ sourceId: options.plugin.sourceId,
     sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity,
-    plugins: options.plugins, env: options.env });
+    plugins: options.plugins, catalogSource: options.catalogSource, operationContext: options.operationContext,
+    catalogReadScope: options.catalogReadScope, env: options.env });
   const byName = new Map([...plugins, options.plugin].map((plugin) => [plugin.manifest.name, plugin]));
   const profiles = new Map(options.profiles.map((profile) => [`${profile.pluginName}\0${profile.scope}\0${profile.platform ?? 'common'}`, profile]));
   const evidence: PluginConfigReferenceEvidence[] = [];
@@ -268,11 +369,36 @@ export async function resolvePluginConfigReferenceConsumers(options: {
   plugin: PluginMeta;
   env?: NodeJS.ProcessEnv;
   plugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
   preferences?: PreferencesObservation;
 }): Promise<PluginMeta[]> {
+  if (!pluginCanHaveConfigConsumers(options.plugin.manifest)) {
+    if (options.plugins) {
+      assertExplicitReferencePluginsIdentity({
+        sourceId: options.plugin.sourceId,
+        sourceIdentity: options.plugin.sourceIdentity,
+        logicalIdentity: options.plugin.catalogLogicalIdentity,
+        plugins: options.plugins,
+      });
+    } else {
+      await resolveConfigSourceForReference({
+        sourceId: options.plugin.sourceId,
+        sourceIdentity: options.plugin.sourceIdentity,
+        logicalIdentity: options.plugin.catalogLogicalIdentity,
+        catalogSource: options.catalogSource,
+        operationContext: options.operationContext,
+        catalogReadScope: options.catalogReadScope,
+        env: options.env,
+      });
+    }
+    return [options.plugin];
+  }
   const plugins = await resolvePluginConfigReferencePlugins({ sourceId: options.plugin.sourceId,
     sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity,
-    env: options.env, plugins: options.plugins });
+    env: options.env, plugins: options.plugins, catalogSource: options.catalogSource,
+    operationContext: options.operationContext, catalogReadScope: options.catalogReadScope });
   const preferences = options.preferences ?? await observePreferences({ scope: 'user', cwd: options.plugin.rootDir, env: options.env });
   return [options.plugin, ...plugins.filter((plugin) => plugin.manifest.name !== options.plugin.manifest.name
     && (fragmentProviderKeysForConsumer(plugin, options.plugin).length > 0
@@ -301,6 +427,9 @@ export async function analyzePluginConfigReferenceMutation(options: {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   plugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
   preferences?: PreferencesObservation;
   beforeStores: { user: PluginConfigStore; project?: PluginConfigStore };
   afterStores: { user: PluginConfigStore; project?: PluginConfigStore };
@@ -310,6 +439,7 @@ export async function analyzePluginConfigReferenceMutation(options: {
   const result = { consumers: [] as PluginConfigReferenceConsumerImpact[],
     blockedReferences: [] as Array<Extract<PluginConfigReferenceBlocker, { kind: 'validation' }>>,
     unreadableConsumers: [] as string[], removesCandidates: false, evidence: [] as unknown[] };
+  if (!pluginCanHaveConfigConsumers(options.plugin.manifest)) return result;
   const preferences = options.preferences ?? await observePreferences(options);
   const profiles = configValidationProfiles(options.plugin, preferences).filter((platform) => !options.platform || platform === options.platform);
   const potentialFields = profiles.some((platform) => options.plugin.manifest.config
@@ -336,8 +466,16 @@ export async function analyzePluginConfigReferenceMutation(options: {
   }));
   let plugins: PluginMeta[];
   try {
-    plugins = await resolvePluginConfigReferencePlugins({ ...identity, env: options.env, plugins: options.plugins });
-  } catch {
+    plugins = await resolvePluginConfigReferencePlugins({
+      ...identity,
+      env: options.env,
+      plugins: options.plugins,
+      catalogSource: options.catalogSource,
+      operationContext: options.operationContext,
+      catalogReadScope: options.catalogReadScope,
+    });
+  } catch (error) {
+    if (isCatalogMetadataInvalidError(error)) throw error;
     if (canRemove) result.unreadableConsumers.push(`Active source ${options.plugin.sourceId ?? '<unbound>'}`);
     result.evidence.push({ sourceId: options.plugin.sourceId, unavailable: true });
     return result;

@@ -1,27 +1,35 @@
 import { awHomeMutationEpoch, isActiveAwHomeMutationToken, type AwHomeMutationToken } from './aw-home-mutation-lock.js';
+import crypto from 'node:crypto';
 import path from 'node:path';
+
+import fs from 'fs-extra';
 import { readRawStaticPluginDeclarations, partitionRawStaticPluginDeclarations, RawStaticPluginFileReadScope, type ExpectedComponentSet, type normalizeStaticPluginComponents } from '@lesliechan721/aw-plugin-core/manifest';
 import {
   resolveCatalogBundleLayoutMode,
+  validateCatalogPluginBundleComplete,
   validateCatalogPluginClosureComplete,
   type CatalogBundleLayoutMode,
   type CatalogManifestV7Entry,
 } from '@lesliechan721/aw-plugin-core';
 import type {
   CatalogGenerationSet,
+  CatalogManifestV7,
   CatalogSourceId,
   CatalogSourceResolution,
   PluginMeta,
 } from '../types.js';
 import { calculatePluginBundleFingerprint } from './bundle-integrity.js';
-import { readPluginManifest } from './manifest.js';
+import { calculateCatalogEntryManifestDigest } from './catalog-digests.js';
+import { ensurePluginName, readPluginManifest, resolvePluginKind, validatePluginManifest } from './manifest.js';
 import { CatalogGenerationError } from './catalog-generation-error.js';
 import {
   calculateCatalogGenerationSetDigest,
   createCatalogPreparationStoreKey,
   resolveActiveCatalogGeneration,
   resolveCatalogGenerationSet,
+  resolveCatalogManifestSources,
   resolveCatalogManifestSourcesForCommit,
+  type VerifiedCatalogStoreManifest,
 } from './catalog-generation-resolver.js';
 import {
   readCatalogGenerationControlSnapshot,
@@ -37,6 +45,241 @@ export interface CatalogOperationContext {
   generationSet: CatalogGenerationSet;
   generationSetDigest: string;
   catalog: MultiSourceCatalogResolution;
+}
+
+/**
+ * Manifest-level verified Active Catalog source for configuration reads,
+ * non-`--apply` configuration writes, and suggestion consumer reads.
+ * Deliberately incompatible with `CatalogSourceResolution` and
+ * `CatalogOperationContext` so lifecycle/recovery paths cannot consume it.
+ */
+export interface CatalogManifestOnlySource {
+  readonly kind: 'manifest-only';
+  readonly sourceId: CatalogSourceId;
+  readonly sourceIdentity: string;
+  readonly sourceConfigFingerprint: string;
+  readonly logicalIdentity: string;
+  readonly requestedRef?: string;
+  readonly resolvedCommit?: string;
+  readonly catalogVersion: string;
+  readonly rootDir: string;
+  readonly manifest: CatalogManifestV7;
+  readonly manifestDigest: string;
+  readonly snapshotDigest: string;
+  readonly primarySourceId: CatalogSourceId;
+  readonly configDigest: string;
+}
+
+export interface CatalogManifestOnlyCatalog {
+  readonly sources: ReadonlyArray<{
+    readonly sourceId: CatalogSourceId;
+    readonly resolution?: CatalogManifestOnlySource;
+    readonly error?: Error;
+  }>;
+  readonly primarySourceId: CatalogSourceId;
+  readonly configDigest: string;
+}
+
+export type ConfigCatalogSource = CatalogSourceResolution | CatalogManifestOnlySource;
+
+export function isCatalogManifestOnlySource(source: ConfigCatalogSource): source is CatalogManifestOnlySource {
+  return 'kind' in source && source.kind === 'manifest-only';
+}
+
+interface ManifestOnlyBinding {
+  readonly key: string;
+  readonly sourceId: CatalogSourceId;
+  readonly sourceIdentity: string;
+  readonly sourceConfigFingerprint: string;
+  readonly logicalIdentity: string;
+  readonly requestedRef?: string;
+  readonly resolvedCommit?: string;
+  readonly rootDir: string;
+  readonly manifestDigest: string;
+  readonly snapshotDigest: string;
+  readonly entryNames: ReadonlySet<string>;
+}
+
+async function assertRegularConfigDirectory(value: string, label: string): Promise<void> {
+  const stats = await fs.lstat(value);
+  if (!stats.isDirectory() || stats.isSymbolicLink()) {
+    throw new Error(`${label} must be a regular directory.`);
+  }
+}
+
+async function assertRegularConfigFile(value: string, label: string): Promise<void> {
+  const stats = await fs.lstat(value);
+  if (!stats.isFile() || stats.isSymbolicLink()) {
+    throw new Error(`${label} must be a regular file.`);
+  }
+}
+
+function attachConfigSourceIdentity(plugin: PluginMeta, source: ConfigCatalogSource): PluginMeta {
+  return {
+    ...plugin,
+    sourceId: source.sourceId,
+    sourceIdentity: source.sourceIdentity,
+    catalogLogicalIdentity: source.logicalIdentity,
+    pluginId: `${source.sourceId}/${plugin.manifest.name}`,
+  };
+}
+
+function assertNoDuplicateJsonKeys(text: string, pluginName: string): void {
+  let index = 0;
+  const skipWhitespace = (): void => {
+    while (index < text.length) {
+      const code = text.charCodeAt(index);
+      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) index += 1;
+      else break;
+    }
+  };
+  const readString = (): string => {
+    const start = index;
+    index += 1; // opening quote
+    while (index < text.length) {
+      const ch = text.charCodeAt(index);
+      if (ch === 0x5c) {
+        index += 2;
+      } else if (ch === 0x22) {
+        index += 1;
+        return JSON.parse(text.slice(start, index)) as string;
+      } else {
+        index += 1;
+      }
+    }
+    throw new Error(`Plugin "${pluginName}" manifest contains an unterminated JSON string.`);
+  };
+  const visitValue = (): void => {
+    skipWhitespace();
+    const ch = text[index];
+    if (ch === '{') {
+      index += 1;
+      const seen = new Set<string>();
+      skipWhitespace();
+      if (text[index] === '}') {
+        index += 1;
+        return;
+      }
+      while (index < text.length) {
+        skipWhitespace();
+        const key = readString();
+        if (seen.has(key)) {
+          throw new Error(`Plugin "${pluginName}" manifest contains duplicate JSON key "${key}".`);
+        }
+        seen.add(key);
+        skipWhitespace();
+        index += 1; // ':'
+        visitValue();
+        skipWhitespace();
+        if (text[index] === ',') {
+          index += 1;
+          continue;
+        }
+        index += 1; // '}'
+        return;
+      }
+      return;
+    }
+    if (ch === '[') {
+      index += 1;
+      skipWhitespace();
+      if (text[index] === ']') {
+        index += 1;
+        return;
+      }
+      while (index < text.length) {
+        visitValue();
+        skipWhitespace();
+        if (text[index] === ',') {
+          index += 1;
+          continue;
+        }
+        index += 1; // ']'
+        return;
+      }
+      return;
+    }
+    if (ch === '"') {
+      readString();
+      return;
+    }
+    while (index < text.length && !/[\s,\]}]/u.test(text[index]!)) {
+      index += 1;
+    }
+  };
+  visitValue();
+}
+
+async function readVerifiedBundleManifestOnly(
+  source: ConfigCatalogSource,
+  pluginName: string,
+): Promise<{ plugin: PluginMeta; rawFileDigest: string }> {
+  const entry = source.manifest.entries.find((item) => item.name === pluginName);
+  if (!entry) {
+    throw new CatalogGenerationError({
+      code: 'catalogGenerationMetadataInvalid',
+      sourceId: source.sourceId,
+      message: `Plugin "${pluginName}" is absent from Active Catalog source "${source.sourceId}" manifest. Run aw source sync ${source.sourceId}.`,
+    });
+  }
+  try {
+    const name = ensurePluginName(entry.name, 'Catalog plugin name');
+    const snapshotRoot = path.resolve(source.rootDir);
+    await assertRegularConfigDirectory(snapshotRoot, 'Catalog snapshot');
+    const pluginsRoot = path.resolve(snapshotRoot, 'plugins');
+    if (path.dirname(pluginsRoot) !== snapshotRoot) {
+      throw new Error('Catalog plugins root escapes snapshot root.');
+    }
+    await assertRegularConfigDirectory(pluginsRoot, 'Catalog plugins root');
+    const pluginRoot = path.resolve(pluginsRoot, name);
+    if (path.dirname(pluginRoot) !== pluginsRoot) {
+      throw new Error(`Plugin "${name}" path escapes Catalog plugins root.`);
+    }
+    await assertRegularConfigDirectory(pluginRoot, `Plugin "${name}" bundle`);
+    const manifestDir = path.resolve(pluginRoot, '.agents-plugin');
+    if (path.dirname(manifestDir) !== pluginRoot) {
+      throw new Error(`Plugin "${name}" manifest directory escapes bundle root.`);
+    }
+    await assertRegularConfigDirectory(manifestDir, `Plugin "${name}" manifest directory`);
+    const manifestPath = path.resolve(manifestDir, 'plugin.json');
+    if (path.dirname(manifestPath) !== manifestDir) {
+      throw new Error(`Plugin "${name}" manifest path escapes manifest directory.`);
+    }
+    await assertRegularConfigFile(manifestPath, `Plugin "${name}" manifest`);
+    const rawBytes = await fs.readFile(manifestPath);
+    if (rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf) {
+      throw new Error(`Plugin "${name}" manifest must not include a UTF-8 BOM.`);
+    }
+    const rawFileDigest = `sha256:${crypto.createHash('sha256').update(rawBytes).digest('hex')}`;
+    const rawText = rawBytes.toString('utf8');
+    const rawManifest = JSON.parse(rawText) as unknown;
+    assertNoDuplicateJsonKeys(rawText, name);
+    if (!rawManifest || typeof rawManifest !== 'object' || Array.isArray(rawManifest)) {
+      throw new Error(`Plugin "${name}" manifest must be a JSON object.`);
+    }
+    const actualDigest = calculateCatalogEntryManifestDigest(rawManifest as PluginMeta['manifest']);
+    if (actualDigest !== entry.manifestDigest) {
+      throw new Error(`Plugin "${name}" manifest digest does not match its Catalog entry.`);
+    }
+    const manifest = validatePluginManifest(pluginRoot, rawManifest, { mode: 'bundle' });
+    if (manifest.name !== entry.name
+      || manifest.version !== entry.version
+      || resolvePluginKind(manifest) !== resolvePluginKind(entry)) {
+      throw new Error(`Plugin "${name}" manifest identity does not match its Catalog entry.`);
+    }
+    return {
+      plugin: attachConfigSourceIdentity({ rootDir: pluginRoot, manifestPath, manifest }, source),
+      rawFileDigest,
+    };
+  } catch (error) {
+    if (error instanceof CatalogGenerationError) throw error;
+    throw new CatalogGenerationError({
+      code: 'catalogGenerationMetadataInvalid',
+      sourceId: source.sourceId,
+      message: `Plugin "${pluginName}" manifest in Catalog source "${source.sourceId}" is damaged. Remove the damaged store entry and run aw source sync ${source.sourceId}.`,
+      cause: error,
+    });
+  }
 }
 
 export interface ResolveCatalogOperationContextOptions {
@@ -69,7 +312,14 @@ export class CatalogPreparationReadScope {
   #invalidationEpoch = 0;
   #validatedStoreEntries = new Map<string, CatalogStoreEntry>();
   #validatingStoreEntries = new Map<string, Promise<CatalogStoreEntry>>();
+  readonly #invalidatedStoreEntries = new WeakSet<CatalogStoreEntry>();
+  #manifestOnlyEntries = new Map<string, VerifiedCatalogStoreManifest>();
+  #validatingManifestOnlyEntries = new Map<string, Promise<VerifiedCatalogStoreManifest>>();
+  readonly #manifestOnlyBindings = new Map<CatalogManifestOnlySource, ManifestOnlyBinding>();
   readonly #manifestReads = new Map<string, Promise<PluginMeta>>();
+  #verifiedConfigManifests = new Map<string, Promise<PluginMeta>>();
+  #verifiedConfigManifestFileDigests = new Map<string, { manifestPath: string; digest: string }>();
+  #verifiedScriptBundles = new Map<string, Promise<PluginMeta>>();
   readonly #staticDeclarations = new Map<string, { files: RawStaticPluginFileReadScope; variants: Map<string, Promise<ExpectedComponentSet>> }>();
   readonly #bundleFingerprints = new Map<string, Promise<string>>();
   // Keep source object identity as the binding authority, but allow lookup by
@@ -114,9 +364,114 @@ export class CatalogPreparationReadScope {
       const { sourceId, sourceIdentity, requestedRef, resolvedCommit } = resolution;
       const key = createCatalogPreparationStoreKey({ ...generation, requestedRef });
       const entry = windowEntries.get(key);
-      if (entry) this.#bindings.set(resolution, { sourceId, sourceIdentity, requestedRef, resolvedCommit, key, entry });
+      if (entry) {
+        this.#bindings.set(resolution, { sourceId, sourceIdentity, requestedRef, resolvedCommit, key, entry });
+      }
     }
     return context;
+  }
+
+  /** Tier 2 manifest-level Active resolution without scanning plugin payloads. */
+  async resolveManifestOnly(input: {
+    sourceIds?: CatalogSourceId[];
+    configSnapshot?: CatalogSourcesConfigSnapshot;
+  } = {}): Promise<CatalogManifestOnlyCatalog> {
+    this.#options.signal?.throwIfAborted();
+    const env = this.#options.env ?? process.env;
+    const epoch = this.#invalidationEpoch;
+    const verifiedManifestEntries = this.#manifestOnlyEntries;
+    const verifyingManifestEntries = this.#validatingManifestOnlyEntries;
+    const control = await readCatalogGenerationControlSnapshot({
+      env,
+      configSnapshot: input.configSnapshot,
+    });
+    this.#options.signal?.throwIfAborted();
+    const stillValid = epoch === this.#invalidationEpoch;
+    const activeTransportEntries = new Map<string, CatalogStoreEntry>();
+    if (stillValid) {
+      for (const [key, entry] of this.#validatedStoreEntries) {
+        if (!this.#invalidatedStoreEntries.has(entry)) {
+          activeTransportEntries.set(key, entry);
+        }
+      }
+    }
+    const sourceIds = selectedSourceIds(control.configSnapshot, input.sourceIds);
+    let resolved = await resolveCatalogManifestSources({
+      sourceIds,
+      env,
+      signal: this.#options.signal,
+      controlSnapshot: control,
+      validatedStoreEntries: activeTransportEntries,
+      verifiedManifestEntries: stillValid ? verifiedManifestEntries : new Map(),
+      verifyingManifestEntries: stillValid ? verifyingManifestEntries : new Map(),
+      reuseWindow: stillValid,
+    });
+    if (stillValid && epoch !== this.#invalidationEpoch) {
+      // Invalidation happened while this resolve was in flight (e.g. a pre-warmed
+      // source resolved from cache while another source awaited disk I/O). Re-read
+      // every requested source fresh from disk without populating the new epoch.
+      const freshControl = await readCatalogGenerationControlSnapshot({
+        env,
+        configSnapshot: input.configSnapshot,
+      });
+      this.#options.signal?.throwIfAborted();
+      resolved = await resolveCatalogManifestSources({
+        sourceIds: selectedSourceIds(freshControl.configSnapshot, input.sourceIds),
+        env,
+        signal: this.#options.signal,
+        controlSnapshot: freshControl,
+        validatedStoreEntries: new Map(),
+        verifiedManifestEntries: new Map(),
+        verifyingManifestEntries: new Map(),
+        reuseWindow: false,
+      });
+    }
+    const configDigest = resolved.control.configSnapshot.digest;
+    const sources = resolved.sources.map((item) => {
+      if (!item.generation) {
+        return { sourceId: item.sourceId, error: item.error };
+      }
+      const { generation } = item;
+      const requestedRef = generation.active.requestedRef;
+      const resolution: CatalogManifestOnlySource = {
+        kind: 'manifest-only',
+        sourceId: generation.sourceId,
+        sourceIdentity: generation.sourceIdentity,
+        sourceConfigFingerprint: generation.sourceConfigFingerprint,
+        logicalIdentity: generation.logicalIdentity,
+        ...(requestedRef !== undefined ? { requestedRef } : {}),
+        ...(generation.resolvedCommit !== undefined ? { resolvedCommit: generation.resolvedCommit } : {}),
+        catalogVersion: generation.catalogVersion,
+        rootDir: generation.snapshotPath,
+        manifest: structuredClone(generation.manifest),
+        manifestDigest: generation.manifestDigest,
+        snapshotDigest: generation.snapshotDigest,
+        primarySourceId: resolved.primarySourceId,
+        configDigest,
+      };
+      if (epoch === this.#invalidationEpoch) {
+        const key = createCatalogPreparationStoreKey({ ...generation, requestedRef });
+        this.#manifestOnlyBindings.set(resolution, {
+          key,
+          sourceId: resolution.sourceId,
+          sourceIdentity: resolution.sourceIdentity,
+          sourceConfigFingerprint: resolution.sourceConfigFingerprint,
+          logicalIdentity: resolution.logicalIdentity,
+          requestedRef: resolution.requestedRef,
+          resolvedCommit: resolution.resolvedCommit,
+          rootDir: resolution.rootDir,
+          manifestDigest: resolution.manifestDigest,
+          snapshotDigest: resolution.snapshotDigest,
+          entryNames: new Set(resolution.manifest.entries.map((entry) => entry.name)),
+        });
+      }
+      return { sourceId: item.sourceId, resolution };
+    });
+    return {
+      sources,
+      primarySourceId: resolved.primarySourceId,
+      configDigest,
+    };
   }
 
   /** Re-read only the sources of a reviewed context, using this window's evidence. */
@@ -180,11 +535,29 @@ export class CatalogPreparationReadScope {
     }
   }
 
+  #configManifestReadKey(source: ConfigCatalogSource, name: string): string | undefined {
+    if (isCatalogManifestOnlySource(source)) {
+      const binding = this.#manifestOnlyBindings.get(source);
+      if (!binding || binding.sourceId !== source.sourceId || binding.sourceIdentity !== source.sourceIdentity
+        || binding.sourceConfigFingerprint !== source.sourceConfigFingerprint
+        || binding.logicalIdentity !== source.logicalIdentity
+        || binding.requestedRef !== source.requestedRef || binding.resolvedCommit !== source.resolvedCommit
+        || binding.rootDir !== source.rootDir || binding.manifestDigest !== source.manifestDigest
+        || binding.snapshotDigest !== source.snapshotDigest || !binding.entryNames.has(name)) {
+        return undefined;
+      }
+      return JSON.stringify([binding.key, name]);
+    }
+    return this.#manifestReadKey(source, name);
+  }
+
   #rememberValidatedManifests(source: CatalogSourceResolution, plugins: readonly PluginMeta[]): void {
     for (const plugin of plugins) {
       const key = this.#manifestReadKey(source, plugin.manifest.name);
       if (key && plugin.rootDir === path.join(source.rootDir, 'plugins', plugin.manifest.name)) {
-        this.#manifestReads.set(key, Promise.resolve(plugin));
+        const resolved = Promise.resolve(plugin);
+        this.#manifestReads.set(key, resolved);
+        this.#verifiedConfigManifests.set(key, Promise.resolve(attachConfigSourceIdentity(plugin, source)));
       }
     }
   }
@@ -216,6 +589,189 @@ export class CatalogPreparationReadScope {
     return structuredClone(plugin);
   }
 
+  /**
+   * Read and verify a single plugin's bundle `plugin.json` for config paths
+   * (regular non-symlink path segments + `entry.manifestDigest` + bundle schema).
+   * Cached only inside this bound read window; callers always get a fresh clone.
+   */
+  static async readConfigPluginManifest(
+    readScope: CatalogPreparationReadScope | undefined,
+    source: ConfigCatalogSource,
+    pluginName: string,
+  ): Promise<PluginMeta> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    const key = readScope ? readScope.#configManifestReadKey(source, pluginName) : undefined;
+    if (!readScope || !key) {
+      const { plugin } = await readVerifiedBundleManifestOnly(source, pluginName);
+      signal?.throwIfAborted();
+      return structuredClone(plugin);
+    }
+    const cache = readScope.#verifiedConfigManifests;
+    const digestCache = readScope.#verifiedConfigManifestFileDigests;
+    let pending = cache.get(key);
+    if (!pending && !isCatalogManifestOnlySource(source)) {
+      const fullManifest = readScope.#manifestReads.get(key);
+      if (fullManifest) {
+        pending = fullManifest.then((plugin) => attachConfigSourceIdentity(plugin, source));
+        cache.set(key, pending);
+        void pending.catch(() => {
+          if (cache.get(key) === pending) cache.delete(key);
+        });
+      }
+    }
+    if (!pending) {
+      pending = readVerifiedBundleManifestOnly(source, pluginName).then(({ plugin, rawFileDigest }) => {
+        if (readScope.#verifiedConfigManifestFileDigests === digestCache) {
+          digestCache.set(key, { manifestPath: plugin.manifestPath, digest: rawFileDigest });
+        }
+        return plugin;
+      });
+      cache.set(key, pending);
+      void pending.catch(() => {
+        if (cache.get(key) === pending) cache.delete(key);
+      });
+    }
+    const plugin = await pending;
+    signal?.throwIfAborted();
+    return structuredClone(plugin);
+  }
+
+  /** Return raw-bytes SHA-256 of an already-verified `plugin.json` in this bound window without re-reading disk. */
+  cachedConfigManifestFileDigest(
+    source: ConfigCatalogSource | undefined,
+    pluginName: string,
+    manifestPath: string,
+  ): string | undefined {
+    if (!source) return undefined;
+    const key = this.#configManifestReadKey(source, pluginName);
+    if (!key) return undefined;
+    const cached = this.#verifiedConfigManifestFileDigests.get(key);
+    return cached && cached.manifestPath === manifestPath ? cached.digest : undefined;
+  }
+
+  /** Return raw-bytes SHA-256 of an already-verified `plugin.json` in this bound window without re-reading disk. */
+  static getCachedConfigManifestFileDigest(
+    readScope: CatalogPreparationReadScope | undefined,
+    source: ConfigCatalogSource | undefined,
+    pluginName: string,
+    manifestPath: string,
+  ): string | undefined {
+    return readScope?.cachedConfigManifestFileDigest(source, pluginName, manifestPath);
+  }
+
+  /** Forward BFS along authoritative `manifest.dependencies`, reading only the dependency closure. */
+  static async readConfigDependencyClosure(
+    readScope: CatalogPreparationReadScope | undefined,
+    source: ConfigCatalogSource,
+    rootPlugin: PluginMeta,
+  ): Promise<PluginMeta[]> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    const entryNames = new Set(source.manifest.entries.map((entry) => entry.name));
+    const visited = new Set<string>([rootPlugin.manifest.name]);
+    const results: PluginMeta[] = [structuredClone(attachConfigSourceIdentity(rootPlugin, source))];
+    let frontier = [...new Set(rootPlugin.manifest.dependencies ?? [])];
+    while (frontier.length > 0) {
+      signal?.throwIfAborted();
+      const batch: string[] = [];
+      for (const dependencyName of frontier) {
+        if (visited.has(dependencyName)) continue;
+        visited.add(dependencyName);
+        if (!entryNames.has(dependencyName)) continue;
+        batch.push(dependencyName);
+      }
+      if (batch.length === 0) break;
+      const loaded = await Promise.all(batch.map((dependencyName) =>
+        CatalogPreparationReadScope.readConfigPluginManifest(readScope, source, dependencyName)));
+      signal?.throwIfAborted();
+      const next: string[] = [];
+      for (const plugin of loaded) {
+        results.push(plugin);
+        for (const dependencyName of plugin.manifest.dependencies ?? []) {
+          if (!visited.has(dependencyName)) next.push(dependencyName);
+        }
+      }
+      frontier = next;
+    }
+    return results;
+  }
+
+  /** Verify and read every `plugin.json` in the source (at most once per window, zero directory traversal). */
+  static async readAllConfigPlugins(
+    readScope: CatalogPreparationReadScope | undefined,
+    source: ConfigCatalogSource,
+  ): Promise<PluginMeta[]> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    const plugins = await Promise.all(source.manifest.entries.map((entry) =>
+      CatalogPreparationReadScope.readConfigPluginManifest(readScope, source, entry.name)));
+    signal?.throwIfAborted();
+    return plugins;
+  }
+
+  /**
+   * Full single-bundle integrity verification before executing a suggestion
+   * provider script (`manifestDigest`, `artifactDigest`, `contentDigest`,
+   * symlink/regular-file checks, bundle schema, and script regular-file checks).
+   */
+  static async verifyPluginBundleForScript(
+    readScope: CatalogPreparationReadScope | undefined,
+    source: ConfigCatalogSource,
+    pluginName: string,
+    options?: { forceRecheck?: boolean },
+  ): Promise<PluginMeta> {
+    const signal = readScope ? readScope.#options.signal : undefined;
+    signal?.throwIfAborted();
+    const entry = source.manifest.entries.find((item) => item.name === pluginName);
+    if (!entry) {
+      throw new CatalogGenerationError({
+        code: 'catalogGenerationMetadataInvalid',
+        sourceId: source.sourceId,
+        message: `Plugin "${pluginName}" is absent from Active Catalog source "${source.sourceId}" manifest. Run aw source sync ${source.sourceId}.`,
+      });
+    }
+    const layoutMode = resolveCatalogBundleLayoutMode(source.manifest);
+    const verify = async (): Promise<PluginMeta> => {
+      try {
+        const plugin = await validateCatalogPluginBundleComplete(source.rootDir, entry, layoutMode);
+        return attachConfigSourceIdentity(plugin, source);
+      } catch (cause) {
+        signal?.throwIfAborted();
+        if (cause instanceof CatalogGenerationError) throw cause;
+        throw new CatalogGenerationError({
+          code: 'catalogGenerationMetadataInvalid',
+          sourceId: source.sourceId,
+          message: `Plugin "${pluginName}" bundle in Catalog source "${source.sourceId}" is damaged. Remove the damaged store entry and run aw source sync ${source.sourceId}.`,
+          cause,
+        });
+      }
+    };
+    const key = readScope ? readScope.#configManifestReadKey(source, pluginName) : undefined;
+    if (!readScope || !key) {
+      const plugin = await verify();
+      signal?.throwIfAborted();
+      return structuredClone(plugin);
+    }
+    const scriptCache = readScope.#verifiedScriptBundles;
+    const manifestCache = readScope.#verifiedConfigManifests;
+    let pending = options?.forceRecheck ? undefined : scriptCache.get(key);
+    if (!pending) {
+      pending = verify();
+      scriptCache.set(key, pending);
+      void pending.then((plugin) => {
+        if (readScope.#verifiedConfigManifests === manifestCache) {
+          manifestCache.set(key, Promise.resolve(plugin));
+        }
+      }, () => {
+        if (scriptCache.get(key) === pending) scriptCache.delete(key);
+      });
+    }
+    const plugin = await pending;
+    signal?.throwIfAborted();
+    return structuredClone(plugin);
+  }
+
   #validatedSnapshotDigest(plugin: PluginMeta): string | undefined {
     for (const [source, binding] of this.#bindings) {
       if (plugin.sourceId !== source.sourceId || plugin.sourceIdentity !== source.sourceIdentity
@@ -243,11 +799,19 @@ export class CatalogPreparationReadScope {
     this.#bundleFingerprints.clear();
     this.#staticDeclarations.clear();
     this.#manifestReads.clear();
+    this.#manifestOnlyEntries = new Map();
+    this.#validatingManifestOnlyEntries = new Map();
+    this.#verifiedConfigManifests = new Map();
+    this.#verifiedConfigManifestFileDigests = new Map();
+    this.#verifiedScriptBundles = new Map();
     // Retain only the completed transport binding; its entry validator loses
     // all original byte digests and successful manifests. Later entry checks
     // re-read actual plugin bytes. Independent commit/final reads still rebind
     // the controls and the complete store.
-    for (const entry of new Set(this.#validatedStoreEntries.values())) entry.invalidateEntryReads?.();
+    for (const entry of new Set(this.#validatedStoreEntries.values())) {
+      this.#invalidatedStoreEntries.add(entry);
+      entry.invalidateEntryReads?.();
+    }
     // Detach old in-flight transport and entry readers so a completed script
     // cannot be followed by a callback reseeding the old cache.
     this.#validatedStoreEntries = new Map(this.#validatedStoreEntries);

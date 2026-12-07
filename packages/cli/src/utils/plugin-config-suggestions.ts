@@ -23,6 +23,11 @@ import { assertConfigLayerWritable } from './config-platforms.js';
 import { resolveWorkContext } from '../intent/work-context.js';
 import type { PlatformTarget, PluginConfigValue, PluginMeta, Scope } from '../types.js';
 import { readPluginManifest } from './manifest.js';
+import {
+  CatalogPreparationReadScope,
+  type CatalogOperationContext,
+  type ConfigCatalogSource,
+} from './catalog-operation-context.js';
 import { formatPluginId } from './multi-source-catalog.js';
 import {
   pluginConfigHasExternalReferences,
@@ -48,7 +53,15 @@ type Draft = {
   draftRemoves?: readonly string[];
   draftLayers?: { common?: DraftLayer; platform?: DraftLayer };
 };
-type ConfigReadOptions = { platform?: PlatformTarget; context: Scope; cwd: string; env?: NodeJS.ProcessEnv };
+type ConfigReadOptions = {
+  platform?: PlatformTarget;
+  context: Scope;
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
+};
 
 export class ConfigSuggestionArgumentError extends Error {}
 
@@ -343,7 +356,14 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
   }
   const cwd = path.resolve(options.cwd);
   const work = await resolveWorkContext({ cwd, context: options.context });
-  const readOptions = { ...options, cwd, projectRoot: work.projectRoot ?? '' };
+  const effectiveSource = options.catalogSource
+    ?? options.operationContext?.catalog.sources.find((entry) => entry.sourceId === plugin.sourceId)?.resolution;
+  const readOptions = {
+    ...options,
+    cwd,
+    projectRoot: work.projectRoot ?? '',
+    ...(effectiveSource ? { catalogSource: effectiveSource } : {}),
+  };
   const consumerConfig = await readConfig(plugin, readOptions, options);
   // A working object can select a valid branch before all of its required properties are filled.
   const fieldValues = layerValues(consumerConfig.values, options.draftValues ?? {}, options.draftRemoves);
@@ -352,12 +372,37 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
   let provider = plugin;
   if (declaration.plugin) {
     if (!plugin.manifest.dependencies?.includes(declaration.plugin)) throw new Error('The suggestion provider is unavailable.');
-    const providerRoot = path.join(path.dirname(plugin.rootDir), declaration.plugin);
-    if (!(await lstat(providerRoot)).isDirectory()) throw new Error('The suggestion provider bundle is unavailable.');
-    const sibling = await readPluginManifest(providerRoot, { mode: 'bundle' });
-    if (sibling.manifest.name !== declaration.plugin) throw new Error('The suggestion provider bundle identity is invalid.');
-    provider = { ...sibling, sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
-      catalogLogicalIdentity: plugin.catalogLogicalIdentity };
+    if (effectiveSource) {
+      const verified = await CatalogPreparationReadScope.verifyPluginBundleForScript(
+        options.catalogReadScope,
+        effectiveSource,
+        declaration.plugin,
+      );
+      if (verified.manifest.name !== declaration.plugin) throw new Error('The suggestion provider bundle identity is invalid.');
+      provider = {
+        ...verified,
+        sourceId: plugin.sourceId,
+        sourceIdentity: plugin.sourceIdentity,
+        catalogLogicalIdentity: plugin.catalogLogicalIdentity,
+      };
+    } else {
+      const providerRoot = path.join(path.dirname(plugin.rootDir), declaration.plugin);
+      if (!(await lstat(providerRoot)).isDirectory()) throw new Error('The suggestion provider bundle is unavailable.');
+      const sibling = await readPluginManifest(providerRoot, { mode: 'bundle' });
+      if (sibling.manifest.name !== declaration.plugin) throw new Error('The suggestion provider bundle identity is invalid.');
+      provider = {
+        ...sibling,
+        sourceId: plugin.sourceId,
+        sourceIdentity: plugin.sourceIdentity,
+        catalogLogicalIdentity: plugin.catalogLogicalIdentity,
+      };
+    }
+  } else if (effectiveSource) {
+    await CatalogPreparationReadScope.verifyPluginBundleForScript(
+      options.catalogReadScope,
+      effectiveSource,
+      plugin.manifest.name,
+    );
   }
   const providerPluginId = formatPluginId({ sourceId: plugin.sourceId, pluginName: provider.manifest.name });
   const script = provider.manifest.scripts?.config?.suggestions;
@@ -418,10 +463,22 @@ export async function preparePluginConfigSuggestions(options: ConfigReadOptions 
     run: async (runSignal = signal) => {
       runSignal?.throwIfAborted();
       if (targets?.length === 0) return { schemaVersion: 2, status: 'not-applicable', items: [] };
-      return runPluginConfigSuggestions({
-        request, entry: script.path, env: options.env ?? process.env, timeoutMs: options.timeoutMs ?? script.timeoutMs,
-        signal: runSignal, sensitiveValues,
-      });
+      if (effectiveSource) {
+        await CatalogPreparationReadScope.verifyPluginBundleForScript(
+          options.catalogReadScope,
+          effectiveSource,
+          provider.manifest.name,
+          { forceRecheck: true },
+        );
+      }
+      try {
+        return await runPluginConfigSuggestions({
+          request, entry: script.path, env: options.env ?? process.env, timeoutMs: options.timeoutMs ?? script.timeoutMs,
+          signal: runSignal, sensitiveValues,
+        });
+      } finally {
+        options.catalogReadScope?.invalidateBundleReads();
+      }
     },
   };
 }

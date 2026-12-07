@@ -13,6 +13,7 @@ import { writePreferences } from '../../src/intent/deployment-preferences.js';
 import { createEmptyIntent } from '../../src/intent/intent-codec.js';
 import { writeIntent } from '../../src/intent/intent-store.js';
 import { createCliExecutionContext } from '../../src/commands/runtime.js';
+import { runCli } from '../../src/index.js';
 import { runPublicLifecycle } from '../../src/commands/public-lifecycle.js';
 import { runPublicPluginStatus } from '../../src/commands/public-plugin-query.js';
 import { installWriteCommand } from '../../src/commands/write-commands.js';
@@ -21,7 +22,9 @@ import { runRecovery } from '../../src/lifecycle/operation.js';
 import { createTuiControllerDependencies } from '../../src/tui/controller-runtime.js';
 import { TuiController } from '../../src/tui/controller.js';
 import { readCatalogSourcesConfigSnapshot } from '../../src/utils/catalog-sources.js';
+import { readCatalogGenerationState } from '../../src/utils/catalog-generation-state.js';
 import { resolveCatalogStoreLocation } from '../../src/utils/catalog-generation-store.js';
+import { normalizePluginConfigDefinition } from '../../src/utils/manifest.js';
 import { catalogGitProviderInternal } from '../../src/utils/git-catalog-provider.js';
 import {
   withResolvedCatalogPlugin,
@@ -760,6 +763,272 @@ describe('multi-source performance budgets', () => {
     const summary = { name: 'tui-install-active-tree-reads-warm', budget, cases };
     printPerfSummary(summary);
     for (const result of cases) expect(result).toMatchObject(budget);
+  });
+
+  it('bounds Active catalog reads across CLI and TUI configuration paths', async () => {
+    const scenarioRoot = path.join(root, 'config-reads-warm');
+    const cwd = path.join(scenarioRoot, 'project');
+    const catalogRoot = path.join(scenarioRoot, 'catalog');
+    const { env: configEnv } = await createIsolatedTestEnv({ rootDir: path.join(scenarioRoot, 'isolation') });
+    await fs.ensureDir(cwd);
+    await fs.outputFile(
+      path.join(catalogRoot, 'plugins', 'provider', 'scripts', 'suggest.mjs'),
+      "process.stdout.write(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ value: 'remote', title: 'Remote' }] }));\n",
+    );
+    await createDependencyCatalogSnapshotFixture(catalogRoot, [
+      {
+        name: 'provider',
+        configureManifest: (manifest) => {
+          manifest.config = normalizePluginConfigDefinition({
+            schemaVersion: 5,
+            fields: {
+              registry: {
+                type: 'array',
+                default: [
+                  { key: 'remote', label: 'Remote' },
+                  { key: 'extra', label: 'Extra' },
+                ],
+                validation: { uniqueBy: 'key' },
+                items: {
+                  type: 'object',
+                  properties: {
+                    key: { type: 'string', required: true },
+                    label: { type: 'string', required: true },
+                  },
+                  additionalProperties: false,
+                },
+              },
+            },
+          });
+          manifest.scripts = {
+            config: { suggestions: { runner: 'node', path: './scripts/suggest.mjs', timeoutMs: 5_000 } },
+          };
+        },
+      },
+      {
+        name: 'consumer',
+        dependencies: ['provider'],
+        configureManifest: (manifest) => {
+          manifest.config = normalizePluginConfigDefinition({
+            schemaVersion: 5,
+            fields: {
+              selected: {
+                type: 'string',
+                default: 'native',
+                valueRef: {
+                  plugin: 'provider',
+                  field: 'registry',
+                  key: 'key',
+                  label: 'label',
+                  include: ['native'],
+                },
+              },
+              suggested: {
+                type: 'string',
+                suggestions: { plugin: 'provider', provider: 'registry-items' },
+              },
+            },
+          });
+        },
+      },
+      { name: 'unrelated' },
+    ]);
+    await fs.outputJson(path.join(configEnv.AW_HOME!, 'catalog-sources.json'), {
+      schemaVersion: 2,
+      sources: [{ id: 'team', type: 'path', primary: true, path: catalogRoot }],
+    });
+    await syncCatalogSourceGeneration({
+      sourceId: 'team',
+      cliVersion: '1.0.0',
+      env: configEnv,
+      impactConfirmed: true,
+    });
+    await writePreferences({ scope: 'user', cwd, env: configEnv }, {
+      schemaVersion: 2,
+      kind: 'aw-deployment-preferences',
+      targets: ['codex'],
+      exclusions: [],
+    });
+    const active = (await readCatalogGenerationState(configEnv)).sources.team?.active;
+    expect(active).toBeDefined();
+    const { snapshotRoot } = resolveCatalogStoreLocation({
+      logicalIdentity: active!.logicalIdentity,
+      snapshotDigest: active!.snapshotDigest,
+      env: configEnv,
+    });
+
+    const treeDigestProbe = path.join(snapshotRoot, '.agents', 'plugins', 'marketplace.json');
+    const pluginsRoot = path.join(snapshotRoot, 'plugins');
+    const pluginManifest = (name: string) => path.join(pluginsRoot, name, '.agents-plugin', 'plugin.json');
+    const consumerManifest = pluginManifest('consumer');
+    const providerManifest = pluginManifest('provider');
+    const unrelatedManifest = pluginManifest('unrelated');
+    const unrelatedPrefix = `${path.join(pluginsRoot, 'unrelated')}${path.sep}`;
+    const providerRoot = path.join(pluginsRoot, 'provider');
+    const isInside = (target: string, parent: string) => target === parent || target.startsWith(`${parent}${path.sep}`);
+
+    const readFile = vi.spyOn(fs, 'readFile');
+    const readdir = vi.spyOn(fs, 'readdir');
+    const measure = async <T>(operation: () => Promise<T>) => {
+      const readStart = readFile.mock.calls.length;
+      const readdirStart = readdir.mock.calls.length;
+      const value = await operation();
+      const reads = readFile.mock.calls.slice(readStart).map(([file]) => String(file));
+      const dirs = readdir.mock.calls.slice(readdirStart).map(([dir]) => String(dir));
+      const pluginDirs = dirs.filter((dir) => isInside(dir, pluginsRoot));
+      return {
+        value,
+        counts: {
+          treeReads: reads.filter((file) => file === treeDigestProbe).length,
+          consumerManifestReads: reads.filter((file) => file === consumerManifest).length,
+          providerManifestReads: reads.filter((file) => file === providerManifest).length,
+          unrelatedManifestReads: reads.filter((file) => file === unrelatedManifest).length,
+          unrelatedPayloadReads: reads.filter((file) => file.startsWith(unrelatedPrefix) && file !== unrelatedManifest).length,
+          pluginDirReaddirs: pluginDirs.length,
+          nonProviderPluginReaddirs: pluginDirs.filter((dir) => !isInside(dir, providerRoot)).length,
+        },
+      };
+    };
+
+    const unexpectedNativeCliRunner = vi.fn<NativeCliRunner>(async () => {
+      throw new Error('Unexpected native CLI call');
+    });
+    const runConfigCli = async (args: string[]) => {
+      let stdout = '';
+      let stderr = '';
+      const measured = await measure(() => runCli(['plugin', 'config', ...args, '--json'], {
+        cwd,
+        env: configEnv,
+        interactive: false,
+        nativeCliRunner: unexpectedNativeCliRunner,
+        io: {
+          stdout: (text) => { stdout += text; },
+          stderr: (text) => { stderr += text; },
+        },
+      }));
+      expect(measured.value, `${args.join(' ')}: ${stdout}\n${stderr}`).toBe(0);
+      return measured.counts;
+    };
+
+    try {
+      const cliConsumerSet = await runConfigCli(['set', 'team/consumer', 'selected', '--value-json', '"remote"']);
+      const cliConsumerGet = await runConfigCli(['get', 'team/consumer', 'selected']);
+      const cliConsumerUnset = await runConfigCli(['unset', 'team/consumer', 'selected']);
+      const cliProviderSet = await runConfigCli([
+        'set', 'team/provider', 'registry', '--value-json', '[{"key":"remote","label":"Remote"}]',
+      ]);
+      const cliProviderUnset = await runConfigCli(['unset', 'team/provider', 'registry']);
+      const cliSuggestions = await runConfigCli(['suggestions', 'team/consumer', 'suggested']);
+      const cliSetApply = await runConfigCli([
+        'set', 'team/consumer', 'selected', '--value-json', '"remote"', '--apply', '--yes',
+      ]);
+      const cliApply = await runConfigCli(['apply', 'team/consumer', '--yes']);
+
+      const dependencies = createTuiControllerDependencies(createCliExecutionContext({
+        cwd,
+        env: configEnv,
+        interactive: false,
+        nativeCliRunner: unexpectedNativeCliRunner,
+      }));
+      const signal = new AbortController().signal;
+      const tuiGetConfigPage = await measure(async () => {
+        const page = await dependencies.getConfigPage!('team/consumer', {}, signal);
+        expect(page.groups.length).toBeGreaterThan(0);
+      });
+      const tuiGetConfigReferenceContext = await measure(async () => {
+        const referenceContext = await dependencies.getConfigReferenceContext!(
+          'team/consumer', {}, { updates: {}, removes: [] }, signal,
+        );
+        expect(Object.keys(referenceContext.selections).length).toBeGreaterThan(0);
+      });
+      const tuiGetConfigSuggestions = await measure(async () => {
+        const suggestionResult = await dependencies.getConfigSuggestions!(
+          { pluginId: 'team/consumer', options: {}, fieldPath: ['suggested'] },
+          (prepared) => prepared.run(),
+          signal,
+        );
+        expect(suggestionResult).toMatchObject({ status: 'ok', items: [{ value: 'remote' }] });
+      });
+      const tuiConfigResetReview = await measure(async () => {
+        const evidence = await dependencies.prepareReviewEvidence!(
+          { kind: 'configReset', pluginId: 'team/consumer', scope: 'user' },
+          signal,
+          () => undefined,
+        );
+        expect(evidence.config?.impactState).toBe('known');
+      });
+
+      const cases = {
+        cliConsumerSet,
+        cliConsumerGet,
+        cliConsumerUnset,
+        cliProviderSet,
+        cliProviderUnset,
+        cliSuggestions,
+        cliSetApply,
+        cliApply,
+        tuiGetConfigPage: tuiGetConfigPage.counts,
+        tuiGetConfigReferenceContext: tuiGetConfigReferenceContext.counts,
+        tuiGetConfigSuggestions: tuiGetConfigSuggestions.counts,
+        tuiConfigResetReview: tuiConfigResetReview.counts,
+      };
+      const exactConsumerRead = {
+        treeReads: 0,
+        consumerManifestReads: 1,
+        providerManifestReads: 1,
+        unrelatedManifestReads: 0,
+        unrelatedPayloadReads: 0,
+        pluginDirReaddirs: 0,
+      };
+      const summary = {
+        name: 'plugin-config-catalog-reads-warm',
+        budget: {
+          pureConsumer: exactConsumerRead,
+          pureProviderMaxManifestReads: 1,
+          suggestions: { treeReads: 0, consumerManifestReads: 1, unrelatedManifestReads: 0, unrelatedPayloadReads: 0, nonProviderPluginReaddirs: 0 },
+          apply: { treeReads: 1 },
+        },
+        cases,
+      };
+      printPerfSummary(summary);
+
+      expect(cliConsumerSet).toMatchObject(exactConsumerRead);
+      expect(cliConsumerGet).toMatchObject(exactConsumerRead);
+      expect(cliConsumerUnset).toMatchObject(exactConsumerRead);
+
+      for (const providerCase of [cliProviderSet, cliProviderUnset]) {
+        expect(providerCase).toMatchObject({
+          treeReads: 0,
+          unrelatedPayloadReads: 0,
+          pluginDirReaddirs: 0,
+        });
+        expect(providerCase.providerManifestReads).toBeLessThanOrEqual(1);
+        expect(providerCase.consumerManifestReads).toBeLessThanOrEqual(1);
+        expect(providerCase.unrelatedManifestReads).toBeLessThanOrEqual(1);
+      }
+
+      for (const suggestionCase of [cliSuggestions, tuiGetConfigSuggestions.counts]) {
+        expect(suggestionCase).toMatchObject({
+          treeReads: 0,
+          consumerManifestReads: 1,
+          unrelatedManifestReads: 0,
+          unrelatedPayloadReads: 0,
+          nonProviderPluginReaddirs: 0,
+        });
+        expect(suggestionCase.providerManifestReads).toBeGreaterThanOrEqual(1);
+      }
+
+      expect(cliSetApply.treeReads).toBe(1);
+      expect(cliSetApply.pluginDirReaddirs).toBeGreaterThan(0);
+      expect(cliApply.treeReads).toBe(1);
+
+      expect(tuiGetConfigPage.counts).toMatchObject(exactConsumerRead);
+      expect(tuiGetConfigReferenceContext.counts).toMatchObject(exactConsumerRead);
+      expect(tuiConfigResetReview.counts).toMatchObject(exactConsumerRead);
+    } finally {
+      readdir.mockRestore();
+      readFile.mockRestore();
+    }
   });
 
   it('fans out remote work only through explicit sync', async () => {

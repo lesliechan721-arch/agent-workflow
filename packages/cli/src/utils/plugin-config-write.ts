@@ -31,6 +31,11 @@ import {
   type Scope,
 } from '../types.js';
 import type { NativeCliRunner } from './native-cli.js';
+import type {
+  CatalogOperationContext,
+  CatalogPreparationReadScope,
+  ConfigCatalogSource,
+} from './catalog-operation-context.js';
 import {
   assertPluginConfigMutationCandidate,
   assertSafePluginConfigSegment,
@@ -375,16 +380,27 @@ function configApplyPackageHook(
   };
 }
 
+function runtimeCatalogRefOptions(runtime?: RebuildCommandRuntime, sourceId?: string) {
+  const catalogSource = runtime?.catalogSource
+    ?? (sourceId ? runtime?.catalogOperationContext?.catalog.sources.find((entry) => entry.sourceId === sourceId)?.resolution : undefined);
+  return {
+    ...(catalogSource ? { catalogSource } : {}),
+    ...(runtime?.catalogOperationContext ? { operationContext: runtime.catalogOperationContext } : {}),
+    ...(runtime?.catalogReadScope ? { catalogReadScope: runtime.catalogReadScope } : {}),
+  };
+}
+
 /** Prepare the same existing-output plan used by apply, without saving config or output. */
 export async function preparePluginConfigApply(
   options: ApplyPluginConfigOptions, { comparePublishedOutputs = false }: { comparePublishedOutputs?: boolean } = {},
 ): Promise<PreparedPluginConfigApply> {
   const { prepareRecovery, describeRecoveryPlan } = await import('../lifecycle/operation.js');
   const context = options.context ?? options.scope;
+  const catalogRefs = runtimeCatalogRefOptions(options.rebuildRuntime, options.plugin.sourceId);
   const referencePlugins = await resolvePluginConfigReferencePlugins({ sourceId: options.plugin.sourceId,
     sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity,
     env: options.env, plugins: options.rebuildRuntime?.referencePlugins,
-    operationContext: options.rebuildRuntime?.catalogOperationContext }).catch((error: unknown) => {
+    ...catalogRefs }).catch((error: unknown) => {
     if (recoveryInterruptionCode(error, options.rebuildRuntime?.signal)) throw error;
     throw Object.assign(new Error('The selected source has no usable Active Catalog.'), { code: 'sourceActiveUnavailable' });
   });
@@ -403,7 +419,7 @@ export async function preparePluginConfigApply(
     assertConfigLayerWritable(pluginId, options.plugin.manifest, preferences, selected);
   }
   const plugins = await resolvePluginConfigReferenceConsumers({ plugin: options.plugin, env: options.env,
-    plugins: referencePlugins });
+    plugins: referencePlugins, ...catalogRefs });
   let selectors = plugins.map((plugin) => plugin.pluginId ?? plugin.manifest.name);
   const version = options.cliVersion
     ?? (await fs.readJson(path.join(resolveCliPackageRoot(), 'package.json')) as { version: string }).version;
@@ -446,7 +462,7 @@ export async function preparePluginConfigApply(
   }
   const env = options.env ?? process.env;
   const commands = await discoverPluginConfigManagedCommandPackages({ plugin: options.plugin, scope: context,
-    cwd: options.cwd, env, referencePlugins, consumers: plugins });
+    cwd: options.cwd, env, referencePlugins, consumers: plugins, ...catalogRefs });
   let selectedPackages = commands.packages.filter((target) => {
     if (options.applyCommandPackages && !options.applyCommandPackages.includes(target.packageId)) return false;
     const plugin = plugins.find((entry) => entry.manifest.name === target.producer.pluginName);
@@ -507,7 +523,7 @@ export async function preparePluginConfigApply(
       if (candidate?.routeConfigEvidence) profiles.push({ pluginName: target.producer.pluginName, scope: 'user' });
     }
     const references = await collectPluginConfigReferenceEvidence({ plugin: options.plugin, plugins: referencePlugins,
-      profiles, cwd: options.cwd, env: options.env });
+      profiles, cwd: options.cwd, env: options.env, ...catalogRefs });
     const commandPackageEvidence = entries.map(({ evidence }) => evidence);
     return { plan, retainedLegacyTargets, retainedLegacyObservations, commandPackages: commands.packages, commandDiscoveryErrors: commands.errors,
       commandPackageEvidence, commandPackageReviews: commandPackageEvidence.flatMap(({ review }) => review ? [review] : []),
@@ -734,8 +750,10 @@ async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOpt
   const removeKeys = uniqueInOrder(options.request.removeKeys ?? []);
   const duplicateKeys = removeKeys.filter((key) => Object.hasOwn(requestedUpdates, key));
   if (duplicateKeys.length) throw new Error(`Config write cannot update and remove the same key: ${duplicateKeys.join(', ')}.`);
+  const catalogRefs = runtimeCatalogRefOptions(options.rebuildRuntime, options.plugin?.sourceId);
   const schemaAccess = await resolvePluginConfigSchemaAccess({ pluginName, currentPlugin: options.plugin,
-    currentPluginError: options.pluginError, scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env });
+    currentPluginError: options.pluginError, scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env,
+    catalogSource: catalogRefs.catalogSource, catalogReadScope: catalogRefs.catalogReadScope });
   const plugin = schemaAccess.plugin;
   const definition = plugin?.manifest.config ? selectPluginConfigProfile(plugin.manifest.config, options.platform) : undefined;
   if (!plugin || !definition && (Object.keys(requestedUpdates).length > 0 || removeKeys.length === 0)) {
@@ -744,10 +762,11 @@ async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOpt
   const updates = await coercePluginConfigUpdates({ schema: definition?.fields ?? {}, updates: requestedUpdates, cwd: options.cwd });
   const impact = checkedImpact ?? await analyzePluginConfigMutationImpact({ plugin, scope: options.scope, platform: options.platform,
     cwd: options.cwd, env: options.env, visibleTargets: [], commandDiscovery: { packages: [], errors: [] },
-    referencePlugins: options.rebuildRuntime?.referencePlugins, mutation: { kind: 'patch', updates, removeKeys } });
+    referencePlugins: options.rebuildRuntime?.referencePlugins, ...catalogRefs, includeEvidence: false,
+    mutation: { kind: 'patch', updates, removeKeys } });
   await assertPluginConfigMutationCandidate({ ...identity, pluginName, manifest: plugin.manifest,
     scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env, updates, removeKeys,
-    referencePlugins: options.rebuildRuntime?.referencePlugins });
+    referencePlugins: options.rebuildRuntime?.referencePlugins, ...catalogRefs });
   if (impact.referenceBlockers?.length) throw new PluginConfigReferenceBlockedError(impact.referenceBlockers);
   if (impact.storeChanged) {
     try {
@@ -761,7 +780,7 @@ async function applyPluginConfigWriteUnlocked(options: ApplyPluginConfigWriteOpt
   try {
     effective = summarizeEffectivePluginConfig(await resolveEffectivePluginConfig({ ...identity, pluginName,
       manifest: plugin.manifest, platform: options.platform, targetScope: options.scope, cwd: options.cwd, env: options.env,
-      referencePlugins: options.rebuildRuntime?.referencePlugins }));
+      referencePlugins: options.rebuildRuntime?.referencePlugins, ...catalogRefs }));
   } catch {
     warnings.push('The saved configuration cannot be previewed. Check its schema and reference sources before applying it.');
   }
@@ -905,6 +924,7 @@ export async function applyPluginConfigWrite(
               pluginName: options.plugin.manifest.name,
               manifest: options.plugin.manifest,
               referencePlugins: options.rebuildRuntime?.referencePlugins,
+              ...runtimeCatalogRefOptions(options.rebuildRuntime, options.plugin.sourceId),
               targetScope: options.scope,
       platform: options.platform,
               cwd: options.cwd,
@@ -1025,13 +1045,14 @@ async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWri
       cwd: options.cwd, env: options.env });
     removedKeys = collectRemovedConfigKeys(store.values);
   } catch { /* Broken stores still have the path-based reset boundary. */ }
+  const catalogRefs = runtimeCatalogRefOptions(options.rebuildRuntime, options.plugin?.sourceId ?? identity.sourceId);
   const warnings: string[] = [];
   if (options.plugin) {
     try {
       const impact = await analyzePluginConfigMutationImpact({ plugin: options.plugin, scope: options.scope,
         platform: options.platform, cwd: options.cwd, env: options.env, visibleTargets: [],
         commandDiscovery: { packages: [], errors: [] }, referencePlugins: options.rebuildRuntime?.referencePlugins,
-        mutation: { kind: 'reset' } });
+        ...catalogRefs, includeEvidence: false, mutation: { kind: 'reset' } });
       warnings.push(...impact.referenceWarnings ?? [], ...(impact.referenceBlockers ?? []).map(formatPluginConfigReferenceBlocker));
     } catch { warnings.push('Configuration references could not be checked. Reset will still clear the selected layer.'); }
   }
@@ -1045,10 +1066,11 @@ async function resetPluginConfigWithHelperUnlocked(options: ResetPluginConfigWri
   if (options.plugin) {
     try {
       schema = (await resolvePluginConfigSchemaAccess({ pluginName, currentPlugin: options.plugin,
-        scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env })).schema;
+        scope: options.scope, platform: options.platform, cwd: options.cwd, env: options.env,
+        catalogSource: catalogRefs.catalogSource, catalogReadScope: catalogRefs.catalogReadScope })).schema;
       effective = summarizeEffectivePluginConfig(await resolveEffectivePluginConfig({ ...identity, pluginName,
         manifest: options.plugin.manifest, platform: options.platform, targetScope: options.scope, cwd: options.cwd,
-        env: options.env, referencePlugins: options.rebuildRuntime?.referencePlugins }));
+        env: options.env, referencePlugins: options.rebuildRuntime?.referencePlugins, ...catalogRefs }));
     } catch { warnings.push('The cleared configuration cannot be previewed. Check its schema and references before applying it.'); }
   }
   if (reset.existed) warnings.push(...otherProjectsWarning('user'));
@@ -1072,8 +1094,13 @@ export async function resetPluginConfigWithHelper(
       const layerError = options.plugin && options.apply
         ? await observeConfigLayerError({ ...options, plugin: options.plugin }) : undefined;
       return withConfigMutationSelection({ ...options, apply: options.apply && !layerError, awHomeMutationToken }, async (selection, commandOnly, authorization) => {
+        const rebuildRuntime = {
+          ...options.rebuildRuntime,
+          awHomeMutationToken,
+          referencePlugins: selection?.referencePlugins ?? options.rebuildRuntime?.referencePlugins,
+        };
         const saved = await resetPluginConfigWithHelperUnlocked({ ...options, scope: options.context ?? options.scope,
-          apply: false, awHomeMutationToken, rebuildRuntime: { ...options.rebuildRuntime, awHomeMutationToken } });
+          apply: false, awHomeMutationToken, rebuildRuntime });
         if (options.apply !== true) return saved;
         if (layerError) return { ...saved, overallState: 'partial', apply: configApplyLayerFailure(layerError) };
         if (!options.plugin) {
@@ -1087,7 +1114,7 @@ export async function resetPluginConfigWithHelper(
           const apply = await commandOnly();
           return { ...saved, apply, overallState: apply.state === 'succeeded' ? 'succeeded' : 'partial' };
         }
-        const applied = await applyPluginConfig({ ...options, ...selection, ...authorization, plugin: options.plugin, awHomeMutationToken })
+        const applied = await applyPluginConfig({ ...options, ...selection, ...authorization, plugin: options.plugin, rebuildRuntime, awHomeMutationToken })
           .catch((error: unknown) => {
             if (error instanceof Error) Object.assign(error, { configWrite: 'succeeded' });
             throw error;
@@ -1110,6 +1137,10 @@ export async function describeResetAffectedFields(options: {
   scope: Scope;
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  referencePlugins?: readonly PluginMeta[];
+  catalogSource?: ConfigCatalogSource;
+  operationContext?: CatalogOperationContext;
+  catalogReadScope?: CatalogPreparationReadScope;
 }): Promise<ConfigReceiptFieldEntry[]> {
   try {
     const resolved = await resolveConfigRead({
@@ -1121,6 +1152,10 @@ export async function describeResetAffectedFields(options: {
       platform: options.platform,
       cwd: options.cwd,
       env: options.env,
+      referencePlugins: options.referencePlugins,
+      catalogSource: options.catalogSource,
+      operationContext: options.operationContext,
+      catalogReadScope: options.catalogReadScope,
     });
     return resolved.fields.map((field) => buildReceiptFieldEntry({
       key: field.key,

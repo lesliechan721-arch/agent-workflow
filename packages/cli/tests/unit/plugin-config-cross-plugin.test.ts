@@ -1,14 +1,21 @@
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import fs from 'fs-extra';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getPluginConfigReferenceChoices, normalizePluginConfigDefinition } from '@lesliechan721/aw-plugin-core/manifest';
 
 import type { PluginMeta, ReceiptTargetIdentity } from '../../src/types.js';
 import { applyPluginConfigWrite, resetPluginConfigWithHelper } from '../../src/utils/plugin-config-write.js';
-import { resolveEffectivePluginConfig, resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
+import { resolveConfigRead, resolveEffectivePluginConfig, resolvePluginConfigStorePath, writePluginConfigStore } from '../../src/utils/plugin-config.js';
 import { analyzePluginConfigMutationImpact } from '../../src/utils/plugin-config-impact.js';
+import { pluginCanHaveConfigConsumers, resolvePluginConfigReferenceConsumers } from '../../src/utils/plugin-config-references.js';
+import { preparePluginConfigSuggestions } from '../../src/utils/plugin-config-suggestions.js';
+import { syncCatalogSourceGeneration } from '../../src/utils/catalog-generation-service.js';
+import { CatalogPreparationReadScope } from '../../src/utils/catalog-operation-context.js';
+import { readCatalogSourcesConfigSnapshot, replaceCatalogSourcesConfig } from '../../src/utils/catalog-sources.js';
+import { withResolvedConfigPlugin } from '../../src/utils/multi-source-catalog.js';
 import { createArtifactRuntimeConfigSnapshots } from '../../src/utils/runtime-config.js';
+import { createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 import { setTargets } from '../../src/intent/deployment-preferences.js';
 
@@ -251,6 +258,309 @@ describe('same-source configuration references', () => {
     expect(receipt.configWrite).toBe('succeeded');
     expect(receipt.apply).toMatchObject({ state: 'skipped', reason: 'noVisibleTarget' });
     expect((await f.resolve(f.provider)).values.registry).toEqual([{ key: 'remote', label: 'Remote' }]);
+  });
+
+  // Test Value Gate: provider detection must cover common, platform-only object arrays, and fragmentProviders-only plugins.
+  it('classifies config consumer eligibility across object-array profiles and fragmentProviders', () => {
+    const baseManifest = (): PluginMeta['manifest'] => ({
+      schemaVersion: 4,
+      name: 'demo',
+      version: '1.0.0',
+      description: 'demo',
+      marketplace: { category: 'test', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
+    });
+    expect(pluginCanHaveConfigConsumers(baseManifest())).toBe(false);
+    expect(pluginCanHaveConfigConsumers({
+      ...baseManifest(),
+      config: normalizePluginConfigDefinition({ schemaVersion: 5, fields: { mode: { type: 'string', default: 'a' } } }),
+    })).toBe(false);
+    expect(pluginCanHaveConfigConsumers({
+      ...baseManifest(),
+      config: normalizePluginConfigDefinition({
+        schemaVersion: 5,
+        fields: {},
+        platforms: {
+          codex: {
+            fields: {
+              codexOnly: {
+                type: 'array',
+                items: { type: 'object', properties: { id: { type: 'string', required: true } }, additionalProperties: false },
+              },
+            },
+          },
+        },
+      }),
+    })).toBe(true);
+    expect(pluginCanHaveConfigConsumers({
+      ...baseManifest(),
+      fragmentProviders: {
+        shared: { description: 'shared fragment', providerConfigKeys: ['mode'] },
+      },
+    })).toBe(true);
+  });
+
+  // Test Value Gate: non-provider writes and reads must stay inside the forward dependency closure with <=1 plugin.json read each,
+  // provider writes must verify all same-source manifests without directory scans, and suggestion scripts must fail closed before spawn.
+  it('bounds Active catalog reads during manifest-only config read/write and verifies suggestion provider bundles before spawn', async () => {
+    const { env, layout } = getCurrentSourceTestIsolation();
+    const cwd = layout.fixtureCwd;
+    await setTargets({ scope: 'user', cwd, env }, ['codex', 'claude']);
+    execFileSync('git', ['init', '-q'], { cwd });
+
+    const catalogRoot = path.join(cwd, 'active-catalog');
+    const markerFile = path.join(cwd, 'suggestion-ran.marker');
+    const providerScriptRel = 'scripts/suggest.mjs';
+    await fs.outputFile(
+      path.join(catalogRoot, 'plugins/provider', providerScriptRel),
+      `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(markerFile)}, 'ran');\nprocess.stdout.write(JSON.stringify({ schemaVersion: 2, status: 'ok', items: [{ value: 'remote', label: 'Remote' }] }));\n`,
+    );
+    await createDependencyCatalogSnapshotFixture(catalogRoot, [
+      {
+        name: 'provider',
+        configureManifest: (manifest) => {
+          manifest.config = normalizePluginConfigDefinition({
+            schemaVersion: 5,
+            fields: {
+              registry: {
+                type: 'array',
+                default: [],
+                validation: { uniqueBy: 'key' },
+                items: {
+                  type: 'object',
+                  properties: { key: { type: 'string', required: true }, label: { type: 'string', required: true } },
+                  additionalProperties: false,
+                },
+              },
+            },
+          });
+          manifest.scripts = { config: { suggestions: { runner: 'node', path: `./${providerScriptRel}`, timeoutMs: 5000 } } };
+        },
+      },
+      {
+        name: 'consumer',
+        dependencies: ['provider'],
+        configureManifest: (manifest) => {
+          manifest.config = normalizePluginConfigDefinition({
+            schemaVersion: 5,
+            fields: {
+              selected: {
+                type: 'string',
+                default: 'native',
+                valueRef: { plugin: 'provider', field: 'registry', key: 'key', label: 'label', include: ['native'] },
+              },
+              suggested: {
+                type: 'string',
+                suggestions: { plugin: 'provider', provider: 'registry-items' },
+              },
+            },
+          });
+        },
+      },
+      { name: 'unrelated' },
+    ]);
+    const { digest } = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', path: catalogRoot, primary: true }] },
+      expectedDigest: digest,
+      env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+
+    // Seed provider registry using manifest-only scope and assert provider reads each manifest at most once with 0 readdir.
+    let snapshotRoot = '';
+    const providerReadSpy = vi.spyOn(fs, 'readFile');
+    const providerReaddirSpy = vi.spyOn(fs, 'readdir');
+    try {
+      await withResolvedConfigPlugin({
+        selector: 'team/provider',
+        cliVersion: '1.0.0',
+        env,
+        consume: async ({ plugin, source, catalogReadScope }) => {
+          snapshotRoot = source.rootDir;
+          await applyPluginConfigWrite({
+            plugin,
+            scope: 'user',
+            cwd,
+            env,
+            apply: false,
+            request: { updates: { registry: [{ key: 'remote', label: 'Remote' }] } },
+            rebuildRuntime: { catalogSource: source, catalogReadScope },
+          });
+        },
+      });
+      const paths = providerReadSpy.mock.calls.map(([target]) => String(target));
+      expect(paths.filter((p) => p.endsWith('marketplace.json'))).toHaveLength(0);
+      expect(paths.filter((p) => p.endsWith(`${path.sep}plugins${path.sep}provider${path.sep}.agents-plugin${path.sep}plugin.json`))).toHaveLength(1);
+      expect(paths.filter((p) => p.endsWith(`${path.sep}plugins${path.sep}consumer${path.sep}.agents-plugin${path.sep}plugin.json`))).toHaveLength(1);
+      expect(paths.filter((p) => p.endsWith(`${path.sep}plugins${path.sep}unrelated${path.sep}.agents-plugin${path.sep}plugin.json`))).toHaveLength(1);
+      expect(providerReaddirSpy.mock.calls.filter(([target]) => String(target).startsWith(path.join(snapshotRoot, 'plugins')))).toHaveLength(0);
+    } finally {
+      providerReadSpy.mockRestore();
+      providerReaddirSpy.mockRestore();
+    }
+
+    // Non-provider 3-layer common write reads only consumer + provider plugin.json (once each), never unrelated.
+    const consumerReadSpy = vi.spyOn(fs, 'readFile');
+    const consumerReaddirSpy = vi.spyOn(fs, 'readdir');
+    try {
+      await withResolvedConfigPlugin({
+        selector: 'team/consumer',
+        cliVersion: '1.0.0',
+        env,
+        consume: async ({ plugin, source, catalogReadScope }) => {
+          const receipt = await applyPluginConfigWrite({
+            plugin,
+            scope: 'user',
+            cwd,
+            env,
+            apply: false,
+            request: { updates: { selected: 'remote' } },
+            rebuildRuntime: { catalogSource: source, catalogReadScope },
+          });
+          expect(receipt.configWrite).toBe('succeeded');
+          const read = await resolveConfigRead({
+            pluginName: 'consumer',
+            plugin,
+            scope: 'effective',
+            cwd,
+            env,
+            catalogSource: source,
+            catalogReadScope,
+          });
+          expect(read.fields.find((field) => field.key === 'selected')?.effectiveValue).toBe('remote');
+        },
+      });
+      const paths = consumerReadSpy.mock.calls.map(([target]) => String(target));
+      expect(paths.filter((p) => p.endsWith('marketplace.json'))).toHaveLength(0);
+      expect(paths.filter((p) => p.includes(`${path.sep}plugins${path.sep}unrelated${path.sep}`))).toHaveLength(0);
+      expect(paths.filter((p) => p.endsWith(`${path.sep}plugins${path.sep}consumer${path.sep}.agents-plugin${path.sep}plugin.json`))).toHaveLength(1);
+      expect(paths.filter((p) => p.endsWith(`${path.sep}plugins${path.sep}provider${path.sep}.agents-plugin${path.sep}plugin.json`))).toHaveLength(1);
+      expect(consumerReaddirSpy.mock.calls.filter(([target]) => String(target).startsWith(path.join(snapshotRoot, 'plugins')))).toHaveLength(0);
+    } finally {
+      consumerReadSpy.mockRestore();
+      consumerReaddirSpy.mockRestore();
+    }
+
+    // Provider write removing an in-use key is still blocked with configReferenceInUse under includeEvidence: false.
+    await expect(withResolvedConfigPlugin({
+      selector: 'team/provider',
+      cliVersion: '1.0.0',
+      env,
+      consume: ({ plugin, source, catalogReadScope }) => applyPluginConfigWrite({
+        plugin,
+        scope: 'user',
+        cwd,
+        env,
+        apply: false,
+        request: { updates: { registry: [] } },
+        rebuildRuntime: { catalogSource: source, catalogReadScope },
+      }),
+    })).rejects.toMatchObject({ code: 'configReferenceInUse' });
+
+    // Running suggestions succeeds on healthy bundle and invalidates the shared read scope after script execution.
+    const suggestScope = new CatalogPreparationReadScope({ env });
+    const epochBefore = suggestScope.invalidationEpoch;
+    const response = await withResolvedConfigPlugin({
+      selector: 'team/consumer',
+      cliVersion: '1.0.0',
+      env,
+      catalogReadScope: suggestScope,
+      consume: async ({ plugin, source, catalogReadScope }) => {
+        const prepared = await preparePluginConfigSuggestions({
+          plugin,
+          fieldPath: ['suggested'],
+          context: 'user',
+          cwd,
+          env,
+          catalogSource: source,
+          catalogReadScope,
+        });
+        return prepared.run();
+      },
+    });
+    expect(response.status).toBe('ok');
+    expect(await fs.pathExists(markerFile)).toBe(true);
+    expect(suggestScope.invalidationEpoch).toBeGreaterThan(epochBefore);
+
+    // Tampering provider suggestion script fails closed BEFORE spawning subprocess.
+    await fs.remove(markerFile);
+    const activeScript = path.join(snapshotRoot, 'plugins/provider', providerScriptRel);
+    const originalScript = await fs.readFile(activeScript);
+    try {
+      await fs.appendFile(activeScript, '\n// tampered\n');
+      await expect(withResolvedConfigPlugin({
+        selector: 'team/consumer',
+        cliVersion: '1.0.0',
+        env,
+        consume: async ({ plugin, source, catalogReadScope }) => {
+          const prepared = await preparePluginConfigSuggestions({
+            plugin,
+            fieldPath: ['suggested'],
+            context: 'user',
+            cwd,
+            env,
+            catalogSource: source,
+            catalogReadScope,
+          });
+          return prepared.run();
+        },
+      })).rejects.toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+      expect(await fs.pathExists(markerFile)).toBe(false);
+    } finally {
+      await fs.writeFile(activeScript, originalScript);
+    }
+
+    // Tampering the provider script between preparePluginConfigSuggestions and prepared.run()
+    // on the same bound manifest-only scope must fail closed before spawning the subprocess.
+    await fs.remove(markerFile);
+    try {
+      await expect(withResolvedConfigPlugin({
+        selector: 'team/consumer',
+        cliVersion: '1.0.0',
+        env,
+        consume: async ({ plugin, source, catalogReadScope }) => {
+          const prepared = await preparePluginConfigSuggestions({
+            plugin,
+            fieldPath: ['suggested'],
+            context: 'user',
+            cwd,
+            env,
+            catalogSource: source,
+            catalogReadScope,
+          });
+          await fs.appendFile(activeScript, '\n// tampered after prepare\n');
+          return prepared.run();
+        },
+      })).rejects.toMatchObject({ code: 'catalogGenerationMetadataInvalid' });
+      expect(await fs.pathExists(markerFile)).toBe(false);
+    } finally {
+      await fs.writeFile(activeScript, originalScript);
+    }
+
+    // Non-provider fast path in resolvePluginConfigReferenceConsumers must still reject
+    // a stale sourceIdentity when bound via operationContext or unbound Active source.
+    const opScope = new CatalogPreparationReadScope({ env });
+    const operationContext = await opScope.resolve({ sourceIds: ['team'] }, true);
+    await withResolvedConfigPlugin({
+      selector: 'team/consumer',
+      cliVersion: '1.0.0',
+      env,
+      operationContext,
+      catalogReadScope: opScope,
+      consume: async ({ plugin }) => {
+        const stalePlugin = { ...plugin, sourceIdentity: `sha256:${'0'.repeat(64)}` };
+        await expect(resolvePluginConfigReferenceConsumers({
+          plugin: stalePlugin,
+          env,
+          operationContext,
+          catalogReadScope: opScope,
+        })).rejects.toThrow(/operationPlanStale/u);
+        await expect(resolvePluginConfigReferenceConsumers({
+          plugin: stalePlugin,
+          env,
+        })).rejects.toThrow(/operationPlanStale/u);
+      },
+    });
   });
 
 });

@@ -1798,6 +1798,39 @@ async function validateCatalogPluginEntryComplete(
   return plugin;
 }
 
+async function validateCatalogPluginBundleAtRoot(
+  rootDir: string,
+  pluginsRoot: string,
+  entry: CatalogManifestV7Entry,
+  layoutMode: CatalogBundleLayoutMode,
+): Promise<PluginMeta> {
+  const name = ensurePluginName(entry.name, 'Catalog plugin name');
+  const pluginRoot = path.join(pluginsRoot, name);
+  await assertDirectoryWithoutSymlinks(pluginRoot, `Catalog plugin ${JSON.stringify(name)}`);
+  const observedFiles = new Map<string, CatalogDigestFile>();
+  // Unlike the enclosing snapshot marker, every node of this bundle is bound.
+  await digestDirectory(pluginRoot, observedFiles, false);
+  const digests = await calculateCatalogEntryDigests(pluginRoot, observedFiles);
+  return validateCatalogPluginEntryComplete(rootDir, entry, digests, layoutMode);
+}
+
+/**
+ * Recheck a single plugin bundle against current disk bytes and its Catalog
+ * entry digests (symlinks, manifestDigest, artifactDigest, contentDigest,
+ * bundle schema and script regular-file checks) without scanning unrelated
+ * bundles or requiring a full dependency graph.
+ */
+export async function validateCatalogPluginBundleComplete(
+  snapshotDirectory: string,
+  entry: CatalogManifestV7Entry,
+  layoutMode: CatalogBundleLayoutMode = 'legacy-expanded',
+): Promise<PluginMeta> {
+  const rootDir = await assertDirectoryWithoutSymlinks(snapshotDirectory, 'Catalog snapshot');
+  const pluginsRoot = path.join(rootDir, 'plugins');
+  await assertDirectoryWithoutSymlinks(pluginsRoot, 'Catalog plugins root');
+  return validateCatalogPluginBundleAtRoot(rootDir, pluginsRoot, entry, layoutMode);
+}
+
 /**
  * Recheck selected entries against current disk bytes after transport validation.
  * The caller must freshly verify the Catalog manifest's binding before passing
@@ -1813,14 +1846,7 @@ export async function validateCatalogPluginClosureComplete(
   await assertDirectoryWithoutSymlinks(pluginsRoot, 'Catalog plugins root');
   const plugins: PluginMeta[] = [];
   for (const entry of entries) {
-    const name = ensurePluginName(entry.name, 'Catalog plugin name');
-    const pluginRoot = path.join(pluginsRoot, name);
-    await assertDirectoryWithoutSymlinks(pluginRoot, `Catalog plugin ${JSON.stringify(name)}`);
-    const observedFiles = new Map<string, CatalogDigestFile>();
-    // Unlike the enclosing snapshot marker, every node of this bundle is bound.
-    await digestDirectory(pluginRoot, observedFiles, false);
-    const digests = await calculateCatalogEntryDigests(pluginRoot, observedFiles);
-    plugins.push(await validateCatalogPluginEntryComplete(rootDir, entry, digests, layoutMode));
+    plugins.push(await validateCatalogPluginBundleAtRoot(rootDir, pluginsRoot, entry, layoutMode));
   }
   assertDependencyGraph(plugins);
   await assertSourceConfigReferences(plugins);

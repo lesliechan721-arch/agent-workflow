@@ -25,7 +25,9 @@ import {
 } from '../commands/aw-capabilities.js';
 import {
   resolvePartialCatalogOperationContext,
+  type CatalogManifestOnlySource,
   type CatalogOperationContext,
+  type ConfigCatalogSource,
   CatalogPreparationReadScope,
 } from './catalog-operation-context.js';
 
@@ -77,6 +79,19 @@ export interface ResolvedCatalogPlugin {
   plugin: PluginMeta;
 }
 
+export interface ResolvedConfigPlugin {
+  readonly pluginId: PluginId;
+  readonly source: ConfigCatalogSource;
+  readonly plugin: PluginMeta;
+  readonly catalogReadScope: CatalogPreparationReadScope;
+}
+
+export type WithResolvedConfigPluginOptions<T> = ResolveCatalogPluginOptions & {
+  consume: (resolved: ResolvedConfigPlugin) => Promise<T> | T;
+  /** For write callbacks that handle cancellation and return a terminal receipt. */
+  retainCompletedResultOnAbort?: true;
+};
+
 export class CatalogPluginNotFoundError extends Error {}
 
 export class CatalogLeaseEscapeError extends Error {
@@ -89,7 +104,7 @@ export class CatalogLeaseEscapeError extends Error {
 type ProtectedLeaseResultKey = 'rootDir' | 'bundleRoot' | 'manifestPath';
 
 export type LeaseSafeResult<T> =
-  T extends CatalogSourceResolution | PluginMeta ? never
+  T extends CatalogSourceResolution | CatalogManifestOnlySource | PluginMeta ? never
   : T extends string | number | boolean | null | undefined ? T
   : T extends URL ? URL
   : T extends readonly unknown[] ? { [K in keyof T]: LeaseSafeResult<T[K]> }
@@ -225,7 +240,7 @@ async function createProtectedCatalogDirectory(directory: string): Promise<Prote
 }
 
 async function catalogResolutionProtectedPaths(
-  resolution: MultiSourceCatalogResolution,
+  resolution: { readonly sources: ReadonlyArray<{ readonly resolution?: { readonly rootDir: string } }> },
 ): Promise<ProtectedCatalogPath[]> {
   const output: ProtectedCatalogPath[] = [];
   for (const item of resolution.sources) {
@@ -382,7 +397,9 @@ export async function withResolvedMultiSourceCatalog<T>(
   }
 }
 
-function throwSourceErrors(resolution: MultiSourceCatalogResolution): void {
+function throwSourceErrors(
+  resolution: { readonly sources: ReadonlyArray<{ readonly sourceId: CatalogSourceId; readonly error?: Error }> },
+): void {
   const failures = resolution.sources.filter((item) => item.error);
   if (failures.length > 0) {
     throw new AggregateError(
@@ -390,6 +407,55 @@ function throwSourceErrors(resolution: MultiSourceCatalogResolution): void {
       `Cannot resolve required catalog sources: ${failures.map((item) => item.sourceId).join(', ')}.`,
     );
   }
+}
+
+function selectUniquePluginSource<TSource extends ConfigCatalogSource>(
+  rawSelector: PluginId,
+  selector: ParsedPluginId,
+  catalog: { readonly sources: ReadonlyArray<{ readonly resolution?: TSource }> },
+): TSource {
+  const matches = catalog.sources.flatMap((item) => {
+    const source = item.resolution!;
+    return source.manifest.entries.some((entry) => entry.name === selector.pluginName)
+      ? [source]
+      : [];
+  });
+  if (matches.length === 0) {
+    throw new CatalogPluginNotFoundError(`Plugin "${rawSelector}" does not exist in the required catalog source set.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `Plugin "${selector.pluginName}" is ambiguous across sources: ${matches.map((match) => match.sourceId).join(', ')}.`,
+    );
+  }
+  const source = matches[0]!;
+  const selectedEntry = source.manifest.entries.find((entry) => entry.name === selector.pluginName)!;
+  const support = checkAwCapabilitySupport(
+    selectedEntry.requires.aw.capabilities ?? [],
+    IMPLEMENTED_AW_CAPABILITIES,
+  );
+  if (!support.supported) {
+    throw new AwCapabilityUnsupportedError(
+      formatPluginId({ sourceId: source.sourceId, pluginName: selector.pluginName }),
+      support.missing,
+    );
+  }
+  return source;
+}
+
+function bindResolvedPluginIdentity(
+  plugin: PluginMeta,
+  source: ConfigCatalogSource,
+  pluginName: string,
+  primarySourceId: CatalogSourceId,
+): PluginId {
+  const pluginId = formatPluginId({ sourceId: source.sourceId, pluginName });
+  plugin.sourceId = source.sourceId;
+  plugin.sourceIdentity = source.sourceIdentity;
+  plugin.catalogLogicalIdentity = source.logicalIdentity;
+  plugin.pluginId = pluginId;
+  plugin.marketplaceName = source.sourceId === primarySourceId ? 'aw' : `aw-${source.sourceId}`;
+  return pluginId;
 }
 
 export async function withResolvedCatalogPlugin<T>(
@@ -415,39 +481,10 @@ export async function withResolvedCatalogPlugin<T>(
     : await materializeCallbackGeneration(resolvedCatalog.resolution, options.signal);
   try {
     const catalog = generation.resolution;
-    const matches = catalog.sources.flatMap((item) => {
-      const source = item.resolution!;
-      return source.manifest.entries.some((entry) => entry.name === selector.pluginName)
-        ? [source]
-        : [];
-    });
-    if (matches.length === 0) {
-      throw new CatalogPluginNotFoundError(`Plugin "${options.selector}" does not exist in the required catalog source set.`);
-    }
-    if (matches.length > 1) {
-      throw new Error(
-        `Plugin "${selector.pluginName}" is ambiguous across sources: ${matches.map((match) => match.sourceId).join(', ')}.`,
-      );
-    }
-    const source = matches[0]!;
-    const selectedEntry = source.manifest.entries.find((entry) => entry.name === selector.pluginName)!;
-    const support = checkAwCapabilitySupport(
-      selectedEntry.requires.aw.capabilities ?? [],
-      IMPLEMENTED_AW_CAPABILITIES,
-    );
-    if (!support.supported) {
-      throw new AwCapabilityUnsupportedError(
-        formatPluginId({ sourceId: source.sourceId, pluginName: selector.pluginName }),
-        support.missing,
-      );
-    }
+    const source = selectUniquePluginSource(options.selector, selector, catalog);
     const plugin = await CatalogPreparationReadScope.readManifest(options.catalogReadScope, source, selector.pluginName);
-    plugin.sourceId = source.sourceId;
-    plugin.sourceIdentity = source.sourceIdentity;
-    plugin.catalogLogicalIdentity = source.logicalIdentity;
-    plugin.pluginId = formatPluginId({ sourceId: source.sourceId, pluginName: selector.pluginName });
-    plugin.marketplaceName = source.sourceId === catalog.primarySourceId ? 'aw' : `aw-${source.sourceId}`;
-    const resolvedPlugin = { pluginId: plugin.pluginId, source, plugin };
+    const pluginId = bindResolvedPluginIdentity(plugin, source, selector.pluginName, catalog.primarySourceId);
+    const resolvedPlugin = { pluginId, source, plugin };
     const protectedPaths = [
       ...await catalogResolutionProtectedPaths(catalog),
       ...await createProtectedCatalogDirectory(plugin.rootDir),
@@ -465,6 +502,62 @@ export async function withResolvedCatalogPlugin<T>(
       await fs.remove(generation.generationRoot).catch(() => undefined);
     }
   }
+}
+
+/**
+ * Resolve a single plugin inside a manifest-only Active Catalog read window
+ * (or reuse a caller-supplied Transport `operationContext`). Applies the same
+ * selector semantics, capability checks and lease escape guards as
+ * `withResolvedCatalogPlugin`.
+ */
+export async function withResolvedConfigPlugin<T>(
+  options: WithResolvedConfigPluginOptions<T>,
+): Promise<LeaseSafeResult<T>> {
+  const selector = parsePluginId(options.selector);
+  const sourceIds = planPluginSelectorSourceIds([selector]);
+  const catalogReadScope = options.catalogReadScope ?? new CatalogPreparationReadScope({
+    env: options.env,
+    signal: options.signal,
+  });
+  let catalog: {
+    readonly sources: ReadonlyArray<{ readonly sourceId: CatalogSourceId; readonly resolution?: ConfigCatalogSource; readonly error?: Error }>;
+    readonly primarySourceId: CatalogSourceId;
+  };
+  if (options.operationContext) {
+    catalog = selectOperationCatalog({
+      operationContext: options.operationContext,
+      ...(sourceIds ? { sourceIds } : {}),
+    });
+  } else {
+    const env = options.env ?? process.env;
+    const snapshot = options.configSnapshot ?? await readCatalogSourcesConfigSnapshot(env);
+    const configured = new Set(snapshot.config.sources.map((source) => source.id));
+    const requestedIds = sourceIds
+      ? [...new Set(sourceIds)]
+      : snapshot.config.sources.map((source) => source.id);
+    const unknown = requestedIds.find((sourceId) => !configured.has(sourceId));
+    if (unknown) throw new Error(`Catalog source "${unknown}" does not exist.`);
+    catalog = await catalogReadScope.resolveManifestOnly({
+      sourceIds: requestedIds,
+      configSnapshot: snapshot,
+    });
+  }
+  throwSourceErrors(catalog);
+  const source = selectUniquePluginSource(options.selector, selector, catalog);
+  const plugin = await CatalogPreparationReadScope.readConfigPluginManifest(catalogReadScope, source, selector.pluginName);
+  const pluginId = bindResolvedPluginIdentity(plugin, source, selector.pluginName, catalog.primarySourceId);
+  const protectedPaths = [
+    ...await catalogResolutionProtectedPaths(catalog),
+    ...await createProtectedCatalogDirectory(plugin.rootDir),
+    ...await createProtectedCatalogDirectory(path.dirname(plugin.manifestPath)),
+  ];
+  throwIfAborted(options.signal);
+  const result = await options.consume({ pluginId, source, plugin, catalogReadScope });
+  const resultSignal = options.retainCompletedResultOnAbort ? undefined : options.signal;
+  throwIfAborted(resultSignal);
+  const projected = await projectLeaseSafeResult(result, protectedPaths) as LeaseSafeResult<T>;
+  throwIfAborted(resultSignal);
+  return projected;
 }
 
 export function preflightDesiredArtifactCollisions(

@@ -26,6 +26,7 @@ export const EXPECTED_PERF_SUMMARY_NAMES = [
   'cross-scope-mixed-workload-warm',
   'cli-startup-module-boundary',
   'tui-install-active-tree-reads-warm',
+  'plugin-config-catalog-reads-warm',
   'git-source-remote-deadline-cleanup',
 ];
 

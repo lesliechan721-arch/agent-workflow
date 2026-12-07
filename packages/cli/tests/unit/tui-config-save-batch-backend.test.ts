@@ -10,7 +10,7 @@ import type { PluginMeta } from '../../src/types.js';
 import {
   createTuiControllerDependencies,
 } from '../../src/tui/controller-runtime.js';
-import type { OperationIntent } from '../../src/tui/controller.js';
+import { TuiController, type OperationIntent } from '../../src/tui/controller.js';
 import { buildOperationReviewProjection } from '../../src/tui/operation-review-planner.js';
 import {
   readCatalogSourcesConfigSnapshot,
@@ -21,7 +21,7 @@ import {
   readPluginConfigStore,
   writePluginConfigStore,
 } from '../../src/utils/plugin-config.js';
-import { createCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
+import { createCatalogSnapshotFixture, createDependencyCatalogSnapshotFixture } from '../helpers/catalog-source-fixture.js';
 import { getCurrentSourceTestIsolation } from '../setup/test-isolation.js';
 
 const mocks = vi.hoisted(() => ({
@@ -138,6 +138,52 @@ beforeEach(() => {
 });
 
 describe('TUI multi-profile config save backend', () => {
+  it('includes an installed fragment consumer when only fragmentProviders makes a plugin a config provider', async () => {
+    const { env, layout: { fixtureCwd: cwd } } = getCurrentSourceTestIsolation();
+    await setTargets({ scope: 'user', cwd, env }, ['codex']);
+    const root = path.join(cwd, 'fragment-catalog');
+    await fs.outputFile(path.join(root, 'plugins/provider/scripts/render.mjs'), 'export {};\n');
+    await createDependencyCatalogSnapshotFixture(root, [
+      { name: 'provider', configureManifest(manifest) {
+        manifest.config = { schemaVersion: 5, fields: { mode: { type: 'string', default: 'old' } } };
+        manifest.fragmentProviders = { shared: { providerConfigKeys: ['mode'] } };
+        manifest.scripts = { fragments: { render: { runner: 'node', path: './scripts/render.mjs' } } };
+      } },
+      { name: 'consumer', dependencies: ['provider'], configureManifest(manifest) {
+        manifest.fragments = { slot: { plugin: 'provider', provider: 'shared' } };
+      } },
+    ]);
+    const { digest } = await readCatalogSourcesConfigSnapshot(env);
+    await replaceCatalogSourcesConfig({
+      config: { schemaVersion: 2, sources: [{ id: 'team', type: 'path', primary: true, path: root }] },
+      expectedDigest: digest, env,
+    });
+    await syncCatalogSourceGeneration({ sourceId: 'team', cliVersion: '1.0.0', env });
+    const consumer = { pluginId: 'team/consumer', agent: 'codex', scope: 'user',
+      delivery: { kind: 'native', platform: 'codex' }, execution: 'not-run', observation: 'verified',
+      content: 'satisfied', blockers: [], requiredBy: ['team/consumer'] } as const;
+    mocks.readRecoveryStatus.mockResolvedValue({ schemaVersion: 1, kind: 'aw-recovery-status', scope: 'user', ok: true,
+      intent: { state: 'valid' }, selection: { agents: ['codex'], origin: 'preference', preferences: 'valid' },
+      inventory: [{ pluginId: consumer.pluginId, source: 'team', sourceState: 'ready', blockers: [], targetResults: [consumer] }],
+      observedTargets: [consumer], existingTargets: [{ pluginId: consumer.pluginId, agent: consumer.agent, scope: consumer.scope }],
+      extraObserved: [], coverage: { native: true, portable: true, scopes: ['user'] },
+      counts: { blocked: 0, pending: 0, ready: 1, unconfirmed: 0 }, allSatisfied: true, inSync: true, errors: [] });
+    const dependencies = createTuiControllerDependencies(createCliExecutionContext({ cwd, env, interactive: false }));
+    const controller = new TuiController(dependencies);
+    try {
+      const review = await controller.buildOperationReview({
+        kind: 'configSave', pluginId: 'team/provider', scope: 'user', apply: false,
+        updates: { mode: 'new' }, changes: [{ key: 'mode', title: 'Mode', before: 'old', after: 'new' }],
+      });
+      expect(review.configImpact).toEqual({ state: 'known', affectedTargetCount: 1 });
+      expect(review.changes).toContainEqual(expect.objectContaining({
+        kind: 'warning', group: 'configImpact', title: 'Codex 由平台共用的内容待同步',
+      }));
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it('prepares one redacted review and preserves a successful Codex profile when Claude fails', async () => {
     const { dependencies } = await setupBackend();
     const intent = batchIntent();

@@ -39,9 +39,9 @@ import { redactString, redactValue } from './output/redact.js';
 import { resolveCliPackageRoot } from './utils/paths.js';
 import type { ConfigApplyInterruptedError } from './utils/plugin-config-write.js';
 import { assertStrictSemVer } from '@lesliechan721/aw-plugin-core/semver';
-import type { ResolvedCatalogPlugin } from './utils/multi-source-catalog.js';
-import { catalogGenerationErrorCode } from './utils/catalog-generation-error.js';
-import type { CatalogOperationContext } from './utils/catalog-operation-context.js';
+import type { ResolvedConfigPlugin } from './utils/multi-source-catalog.js';
+import { catalogGenerationErrorCode, isCatalogMetadataInvalidError } from './utils/catalog-generation-error.js';
+import type { CatalogOperationContext, CatalogPreparationReadScope } from './utils/catalog-operation-context.js';
 import type { AwHomeMutationToken } from './utils/aw-home-mutation-lock.js';
 import type { ConfigMutationCommand, PlatformTarget, Scope } from './types.js';
 import type { ReviewInspectionPlatform, ReviewInspectionView } from './commands/review-inspection.js';
@@ -326,6 +326,7 @@ async function resolveStoredConfigResetIdentity(options: {
 async function resolveStoredOnlyConfigIdentity(options: {
   selector: string;
   context: CliExecutionContext;
+  catalogReadScope: CatalogPreparationReadScope;
 }): Promise<{
   pluginName: string;
   pluginId: string;
@@ -334,7 +335,7 @@ async function resolveStoredOnlyConfigIdentity(options: {
   logicalIdentity?: string;
 }> {
   const { listNamespacedPluginConfigStores } = await import('./utils/plugin-config.js');
-  const { parsePluginId, withResolvedMultiSourceCatalog } = await import('./utils/multi-source-catalog.js');
+  const { parsePluginId } = await import('./utils/multi-source-catalog.js');
   const parsed = parsePluginId(options.selector);
   if (!parsed.sourceId) throw new Error(`Plugin "${options.selector}" is not a qualified stored config target.`);
   const stores = (await listNamespacedPluginConfigStores({
@@ -346,21 +347,14 @@ async function resolveStoredOnlyConfigIdentity(options: {
   if (new Set(sourceBindings).size > 1) {
     throw new Error(`identityMismatch: ${options.selector} config stores have different bindings.`);
   }
-  const currentSource = await withResolvedMultiSourceCatalog({
-    cliVersion: resolveCliVersion(),
+  const catalog = await options.catalogReadScope.resolveManifestOnly({
     sourceIds: [parsed.sourceId],
-    env: options.context.env,
-    consume: async (catalog) => {
-      const source = catalog.sources.find((entry) => entry.sourceId === parsed.sourceId);
-      if (!source?.resolution) {
-        throw source?.error ?? new Error(`Catalog source "${parsed.sourceId}" is unavailable.`);
-      }
-      return {
-        sourceIdentity: source.resolution.sourceIdentity,
-        logicalIdentity: source.resolution.logicalIdentity,
-      };
-    },
   });
+  const source = catalog.sources.find((entry) => entry.sourceId === parsed.sourceId);
+  if (!source?.resolution) {
+    throw source?.error ?? new Error(`Catalog source "${parsed.sourceId}" is unavailable.`);
+  }
+  const currentSource = source.resolution;
   if (sourceBindings[0] && sourceBindings[0] !== currentSource.sourceIdentity) {
     throw new Error(`identityMismatch: ${options.selector} user config does not match the current source identity.`);
   }
@@ -388,7 +382,8 @@ async function resolveMultiSourceConfigRead(options: {
 }> {
   const { findConfigFieldEntry, resolveConfigRead } = await import('./utils/plugin-config.js');
   const { assertCatalogSourceReferencesSupported, inventoryLegacyConfigReferences } = await import('./utils/catalog-source-references.js');
-  const { withResolvedCatalogPlugin } = await import('./utils/multi-source-catalog.js');
+  const { withResolvedConfigPlugin } = await import('./utils/multi-source-catalog.js');
+  const { CatalogPreparationReadScope } = await import('./utils/catalog-operation-context.js');
   if (!options.schemaOnly) {
     const inventory = await inventoryLegacyConfigReferences({
       cwd: options.context.cwd,
@@ -397,11 +392,13 @@ async function resolveMultiSourceConfigRead(options: {
     });
     assertCatalogSourceReferencesSupported(inventory);
   }
-  return withResolvedCatalogPlugin({
+  const { env, signal } = options.context;
+  const catalogReadScope = new CatalogPreparationReadScope({ env, signal });
+  return withResolvedConfigPlugin({
     selector: options.selector,
     cliVersion: resolveCliVersion(),
-    env: options.context.env,
-    consume: async ({ pluginId, source, plugin }) => {
+    env, signal, catalogReadScope,
+    consume: async ({ pluginId, source, plugin, catalogReadScope }) => {
       const { assertPluginConfigPlatform } = await import('./utils/config-platforms.js');
       assertPluginConfigPlatform(plugin.manifest, options.rawOptions.platform as PlatformTarget | undefined);
       const result = await resolveConfigRead({
@@ -411,7 +408,9 @@ async function resolveMultiSourceConfigRead(options: {
         scope: options.rawOptions.context === 'project' ? 'project' : 'user',
         platform: options.rawOptions.platform as PlatformTarget | undefined,
         cwd: options.context.cwd,
-        env: options.context.env,
+        env,
+        catalogSource: source,
+        catalogReadScope,
       });
       if (options.key !== undefined) {
         const field = findConfigFieldEntry(result.fields, options.key);
@@ -435,6 +434,7 @@ async function resolveMultiSourceConfigRead(options: {
     const stored = await resolveStoredOnlyConfigIdentity({
       selector: options.selector,
       context: options.context,
+      catalogReadScope,
     });
     const result = await resolveConfigRead({
       schemaOnly: options.schemaOnly,
@@ -1614,35 +1614,58 @@ export function buildProgram(
     context: CliExecutionContext,
     selector: string,
     consume: (
-      resolution: ResolvedCatalogPlugin,
+      resolution: ResolvedConfigPlugin,
       awHomeMutationToken: AwHomeMutationToken,
-      catalogOperationContext: CatalogOperationContext,
+      catalogOperationContext?: CatalogOperationContext,
     ) => Promise<T> | T,
-    options?: { retainCompletedResultOnAbort?: true },
+    options: { validationMode: 'manifest-only' | 'transport'; retainCompletedResultOnAbort?: true },
   ) => {
-    const { parsePluginId, withResolvedCatalogPlugin } = await import('./utils/multi-source-catalog.js');
-    const { resolveCatalogOperationContext } = await import('./utils/catalog-operation-context.js');
+    const { parsePluginId, withResolvedCatalogPlugin, withResolvedConfigPlugin } = await import('./utils/multi-source-catalog.js');
+    const { CatalogPreparationReadScope } = await import('./utils/catalog-operation-context.js');
     const { withAwHomeMutationLock } = await import('./utils/aw-home-mutation-lock.js');
     const parsed = parsePluginId(selector);
+    const { env, signal } = context;
     return withAwHomeMutationLock({
-      env: context.env,
-      signal: context.signal,
+      env, signal,
       onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status),
       action: async (awHomeMutationToken) => {
-        const catalogOperationContext = await resolveCatalogOperationContext({
+        const catalogReadScope = new CatalogPreparationReadScope({ env, signal, mutationToken: awHomeMutationToken });
+        const resolutionOptions = {
+          selector, cliVersion: resolveCliVersion(), env, signal, catalogReadScope,
+          retainCompletedResultOnAbort: options.retainCompletedResultOnAbort,
+        };
+        if (options.validationMode === 'manifest-only') {
+          const { readCatalogSourcesConfigSnapshot } = await import('./utils/catalog-sources.js');
+          const configSnapshot = await readCatalogSourcesConfigSnapshot(env);
+          if (parsed.sourceId && !configSnapshot.config.sources.some((source) => source.id === parsed.sourceId)) {
+            const { CatalogGenerationError } = await import('./utils/catalog-generation-error.js');
+            throw new CatalogGenerationError({
+              code: 'catalogGenerationSourceMissing',
+              sourceId: parsed.sourceId,
+              message: `Catalog source "${parsed.sourceId}" is not configured.`,
+            });
+          }
+          let started = false;
+          return withResolvedConfigPlugin({
+            ...resolutionOptions, configSnapshot,
+            consume: (resolution) => {
+              started = true;
+              return consume(resolution, awHomeMutationToken);
+            },
+          }).catch((error: unknown) => {
+            // The strict writer previously reported the underlying Active source error.
+            if (!started && error instanceof AggregateError && error.errors.length) throw error.errors[0];
+            throw error;
+          });
+        }
+        const catalogOperationContext = await catalogReadScope.resolve({
           ...(parsed.sourceId ? { sourceIds: [parsed.sourceId] } : {}),
-          env: context.env,
-          signal: context.signal,
-        });
+        }, true);
         return withResolvedCatalogPlugin({
-          selector,
-          cliVersion: resolveCliVersion(),
+          ...resolutionOptions,
           operationContext: catalogOperationContext,
-          env: context.env,
-          signal: context.signal,
-          retainCompletedResultOnAbort: options?.retainCompletedResultOnAbort,
           consume: (resolution) => consume(
-            resolution,
+            { ...resolution, catalogReadScope },
             awHomeMutationToken,
             catalogOperationContext,
           ),
@@ -2091,7 +2114,7 @@ export function buildProgram(
     .addOption(strictValueOption('--timeout-ms <ms>', 'suggestion provider timeout in milliseconds'))
     .action(async (selector: string, field: string, rawOptions: RawConfigOptions & { dep?: string[]; timeoutMs?: string }) => {
       const { ConfigLayerError } = await import('./utils/config-platforms.js');
-      const { CatalogPluginNotFoundError, parsePluginId, withResolvedCatalogPlugin } = await import('./utils/multi-source-catalog.js');
+      const { CatalogPluginNotFoundError, parsePluginId, withResolvedConfigPlugin } = await import('./utils/multi-source-catalog.js');
       const {
         ConfigSuggestionArgumentError,
         parseConfigSuggestionDependencyOverrides,
@@ -2117,12 +2140,12 @@ export function buildProgram(
           throw new ConfigSuggestionArgumentError(`Use a decimal integer between ${CONFIG_SUGGESTIONS_TIMEOUT_MIN_MS} and ${CONFIG_SUGGESTIONS_TIMEOUT_MAX_MS} milliseconds.`);
         }
         const work = await configContext(context, rawOptions, false);
-        const result = await withCliPhase(context.reporter, 'load-suggestions', () => runActionWithContext(context, () => withResolvedCatalogPlugin({
+        const result = await withCliPhase(context.reporter, 'load-suggestions', () => runActionWithContext(context, () => withResolvedConfigPlugin({
           selector, cliVersion: resolveCliVersion(), env: context.env, signal: context.signal,
-          consume: async ({ plugin }) => {
+          consume: async ({ plugin, source, catalogReadScope }) => {
             const prepared = await preparePluginConfigSuggestions({
               plugin, platform, context: work.context, cwd: context.cwd, env: context.env, fieldPath: parts,
-              dependencyOverrides, timeoutMs, signal: context.signal,
+              dependencyOverrides, timeoutMs, signal: context.signal, catalogSource: source, catalogReadScope,
             });
             const { status, items, message, diagnostics } = prepared.project(await prepared.run());
             const severity = status === 'unavailable' ? 'error' as const : status === 'ok' ? 'info' as const : 'warning' as const;
@@ -2157,11 +2180,13 @@ export function buildProgram(
         }
         const argumentError = error instanceof ConfigSuggestionArgumentError || error instanceof WriteCommandRequestError
           || error instanceof CatalogPluginNotFoundError;
+        const catalogDamaged = isCatalogMetadataInvalidError(error);
         const result = commandResult(command, {}, { status: 'failed', diagnostics: [{
           code: argumentError ? 'invalidArguments' : 'configSuggestionsUnavailable', severity: 'error',
           message: error instanceof ConfigSuggestionArgumentError || error instanceof WriteCommandRequestError ? error.message
             : error instanceof CatalogPluginNotFoundError ? 'The selected plugin is not in the active Catalog.'
-              : 'The config suggestion provider could not be prepared.',
+              : catalogDamaged ? 'The active Catalog plugin could not be verified. Run aw source sync to restore the source.'
+                : 'The config suggestion provider could not be prepared.',
           subject: { ...(parseValidSelector ? { pluginId: selector } : {}),
             ...(platform === undefined ? {} : { target: platform }), ...(fieldPath === undefined ? {} : { field }) },
         }] });
@@ -2247,7 +2272,7 @@ export function buildProgram(
           throw new WriteCommandRequestError('Use exactly one of --value-json, --value-stdin, or --preset.');
         }
         const receipt = await runActionWithContext(context, () => withResolvedConfigMutationPlugin(
-          context, selector, async ({ pluginId, source, plugin }, awHomeMutationToken, catalogOperationContext) => {
+          context, selector, async ({ pluginId, source, plugin, catalogReadScope }, awHomeMutationToken, catalogOperationContext) => {
             resolvedPluginId = pluginId;
             assertPluginConfigPlatform(plugin.manifest, platform);
             const preferences = await observePreferences({ scope: 'user', cwd: context.cwd, env: context.env });
@@ -2318,37 +2343,40 @@ export function buildProgram(
                 );
               }
             }
-            try {
+            const mapCandidateError = (error: unknown): never => {
+              if ((error as { code?: string })?.code === 'configReferenceInvalid') {
+                throw new WriteCommandRequestError(`Invalid value or reference for configuration field "${key}".`);
+              }
+              throw error;
+            };
+            if (catalogOperationContext) {
               await assertPluginConfigMutationCandidate({ sourceId: source.sourceId, sourceIdentity: source.sourceIdentity,
                 logicalIdentity: source.logicalIdentity, pluginName: plugin.manifest.name, manifest: plugin.manifest,
                 scope: work.context, platform, cwd: context.cwd, env: context.env,
-                updates: command === 'unset' ? {} : { [key!]: inputValue as import('./utils/plugin-config.js').PluginConfigValue }, removeKeys: command === 'unset' ? [key!] : [] });
-            } catch (error) {
-              if ((error as { code?: string })?.code === 'configReferenceInvalid') throw new WriteCommandRequestError(`Invalid value or reference for configuration field "${key}".`);
-              throw error;
+                catalogSource: source, operationContext: catalogOperationContext, catalogReadScope,
+                updates: command === 'unset' ? {} : { [key!]: inputValue as import('./utils/plugin-config.js').PluginConfigValue },
+                removeKeys: command === 'unset' ? [key!] : [],
+              }).catch(mapCandidateError);
             }
             const mutation = command === 'unset' ? { kind: 'patch' as const, removeKeys: [key!] } : { kind: 'patch' as const, updates: { [key!]: inputValue } };
             const apply = rawOptions.apply === true && !cleanupApplyError;
+            const rebuildRuntime = { ...context, awHomeMutationToken, catalogSource: source, catalogReadScope, scriptTimeoutMs,
+              ...(catalogOperationContext ? { catalogOperationContext, expectedGenerationSetDigest: catalogOperationContext.generationSetDigest } : {}) };
             const reviewed = apply ? await preparePublicConfigConfirmation({ plugin, scope: work.context,
               context: work.context, platform, cwd: context.cwd, env: context.env, cliVersion: resolveCliVersion(),
-              nativeCliRunner: context.nativeCliRunner, awHomeMutationToken, yes: rawOptions.yes, mutation,
-              rebuildRuntime: { ...context, awHomeMutationToken, catalogOperationContext,
-                expectedGenerationSetDigest: catalogOperationContext.generationSetDigest,
-                ...(scriptTimeoutMs === undefined ? {} : { scriptTimeoutMs }) } })
+              nativeCliRunner: context.nativeCliRunner, awHomeMutationToken, yes: rawOptions.yes, mutation, rebuildRuntime })
               : undefined;
             const confirmation = reviewed?.confirmation ?? { required: false, provided: rawOptions.yes === true, effects: [] };
             const writeReceipt = await applyPluginConfigWrite({ plugin, pluginName: plugin.manifest.name,
               scope: work.context, context: work.context, platform, cliVersion: resolveCliVersion(),
               cwd: context.cwd, env: context.env, nativeCliRunner: context.nativeCliRunner,
-              rebuildRuntime: { ...context, awHomeMutationToken, catalogOperationContext,
-                expectedGenerationSetDigest: catalogOperationContext.generationSetDigest,
-                ...(scriptTimeoutMs === undefined ? {} : { scriptTimeoutMs }) },
+              rebuildRuntime,
               awHomeMutationToken, request: command === 'unset' ? { removeKeys: [key!] } : { updates: { [key!]: inputValue } },
               reviewedSelection: reviewed?.selection, reviewedSelectionToken: awHomeMutationToken,
               reviewedConfirmation: reviewed?.confirmation, lockedCommands: reviewed?.lockedCommands,
               expectedCommandPackageEvidence: reviewed?.commandPackageEvidence,
               expectedHostPermissionEffects: reviewed?.hostPermissionEffects,
-              apply, sharedNativeApplyConfirmed: rawOptions.yes === true });
+              apply, sharedNativeApplyConfirmed: rawOptions.yes === true }).catch(mapCandidateError);
             return buildConfigMutationReceipt(`config:${command}`, {
               ...writeReceipt, confirmation, ok: writeReceipt.overallState === 'succeeded' && !cleanupApplyError, plugin: plugin.manifest.name,
               ...(cleanupApplyError ? {
@@ -2362,7 +2390,7 @@ export function buildProgram(
                 action: command === 'unset' ? 'unset' as const : 'set' as const, scope: 'user' as const,
                 ...(writeReceipt.staleRemovedKeys?.includes(key!) ? { stale: true as const } : {}) }],
             });
-          }));
+          }, { validationMode: rawOptions.apply ? 'transport' : 'manifest-only' }));
         if (!receipt) return;
         if (cleanupApplyError) {
           const result = projectReceipt(`plugin.config.${command}`, receipt);
@@ -2389,8 +2417,8 @@ export function buildProgram(
         configApplyLayerFailure,
         resetPluginConfigWithHelper,
       } = await import('./utils/plugin-config-write.js');
-      const { CatalogLeaseEscapeError, withResolvedCatalogPlugin } = await import('./utils/multi-source-catalog.js');
-      const { resolveCatalogOperationContext } = await import('./utils/catalog-operation-context.js');
+      const { CatalogLeaseEscapeError, withResolvedCatalogPlugin, withResolvedConfigPlugin } = await import('./utils/multi-source-catalog.js');
+      const { CatalogPreparationReadScope } = await import('./utils/catalog-operation-context.js');
       const { withAwHomeMutationLock } = await import('./utils/aw-home-mutation-lock.js');
       const context = createActionContext('config:reset', rawOptions);
       let resolvedPluginId: string | undefined;
@@ -2402,6 +2430,8 @@ export function buildProgram(
         const resetReceipt = await runActionWithContext(context, () => withAwHomeMutationLock({
           env: context.env, signal: context.signal, onContention: (status) => reportCliPhase(context.reporter, 'wait-lock', status),
           action: async (awHomeMutationToken) => {
+            const { env, signal } = context;
+            const catalogReadScope = new CatalogPreparationReadScope({ env, signal, mutationToken: awHomeMutationToken });
             const located = await resolveStoredConfigResetIdentity({ selector, context, scope: 'user' });
             resolvedPluginId = located.pluginId;
             const confirmDeletion = (): Confirmation => {
@@ -2413,8 +2443,9 @@ export function buildProgram(
               return confirmation;
             };
             const deletionReview = rawOptions.apply ? undefined : confirmDeletion();
-            const resetStore = async (plugin: ResolvedCatalogPlugin['plugin'] | null, pluginError: Error | null,
+            const resetStore = async (resolution: Pick<ResolvedConfigPlugin, 'plugin' | 'source'> | null, pluginError: Error | null,
               catalogOperationContext?: CatalogOperationContext) => {
+              const plugin = resolution?.plugin ?? null;
               if (plugin) assertPluginConfigPlatform(plugin.manifest, platform);
               if (plugin && rawOptions.apply) {
                 try { assertConfigLayerWritable(located.pluginId, plugin.manifest, await observePreferences({
@@ -2426,8 +2457,9 @@ export function buildProgram(
                 }
               }
               const apply = rawOptions.apply === true && !cleanupApplyError;
-              const rebuildRuntime = { ...context, awHomeMutationToken, catalogOperationContext,
-                expectedGenerationSetDigest: catalogOperationContext?.generationSetDigest, scriptTimeoutMs };
+              const rebuildRuntime = { ...context, awHomeMutationToken, catalogReadScope, scriptTimeoutMs,
+                ...(resolution ? { catalogSource: resolution.source } : {}),
+                ...(catalogOperationContext ? { catalogOperationContext, expectedGenerationSetDigest: catalogOperationContext.generationSetDigest } : {}) };
               const reviewed = plugin && apply ? await preparePublicConfigConfirmation({ plugin,
                 scope: work.context, context: work.context, platform, cwd: context.cwd, env: context.env,
                 cliVersion: resolveCliVersion(), nativeCliRunner: context.nativeCliRunner, awHomeMutationToken,
@@ -2449,13 +2481,18 @@ export function buildProgram(
             };
             let started = false;
             try {
-              const operationContext = await resolveCatalogOperationContext({ sourceIds: [located.sourceId],
-                env: context.env, signal: context.signal });
-              return await withResolvedCatalogPlugin({ selector: located.pluginId, cliVersion: resolveCliVersion(),
-                operationContext, env: context.env, signal: context.signal, consume: ({ plugin }) => {
+              const resolutionOptions = { selector: located.pluginId, cliVersion: resolveCliVersion(), env, signal, catalogReadScope };
+              if (!rawOptions.apply) {
+                return await withResolvedConfigPlugin({ ...resolutionOptions, consume: (resolution) => {
                   started = true;
-                  return resetStore(plugin, null, operationContext);
+                  return resetStore(resolution, null);
                 } });
+              }
+              const operationContext = await catalogReadScope.resolve({ sourceIds: [located.sourceId] }, true);
+              return await withResolvedCatalogPlugin({ ...resolutionOptions, operationContext, consume: (resolution) => {
+                started = true;
+                return resetStore(resolution, null, operationContext);
+              } });
             } catch (error) {
               if (started || context.signal?.aborted || error instanceof CatalogLeaseEscapeError) throw error;
               return resetStore(null, error instanceof Error ? error : new Error(String(error)));
@@ -2503,7 +2540,7 @@ export function buildProgram(
       let resolved: { plugin: string; pluginId: string; sourceId: string } | undefined;
       let confirmed: Confirmation | undefined;
       const receipt = await runActionWithContext(context, () => withResolvedConfigMutationPlugin(context, selector,
-        async ({ plugin, pluginId, source }, awHomeMutationToken, catalogOperationContext) => {
+        async ({ plugin, pluginId, source, catalogReadScope }, awHomeMutationToken, catalogOperationContext) => {
           const identity = { plugin: plugin.manifest.name, pluginId, sourceId: source.sourceId };
           resolved = identity;
           const preferences = await observePreferences({ scope: 'user', cwd: context.cwd, env: context.env });
@@ -2511,8 +2548,8 @@ export function buildProgram(
           for (const selected of [...(platform ? [platform] : []), ...(targets ?? [])]) {
             assertConfigLayerWritable(pluginId, plugin.manifest, preferences, selected);
           }
-          const rebuildRuntime = { ...context, catalogOperationContext,
-            expectedGenerationSetDigest: catalogOperationContext.generationSetDigest, scriptTimeoutMs };
+          const rebuildRuntime = { ...context, catalogOperationContext, catalogSource: source, catalogReadScope,
+            expectedGenerationSetDigest: catalogOperationContext?.generationSetDigest, scriptTimeoutMs };
           const reviewed = await preparePublicConfigConfirmation({ plugin, scope: work.context, context: work.context, platform, targets,
             cwd: context.cwd, env: context.env, cliVersion: resolveCliVersion(), nativeCliRunner: context.nativeCliRunner,
             awHomeMutationToken, yes: rawOptions.yes, rebuildRuntime });
@@ -2530,7 +2567,7 @@ export function buildProgram(
               apply: error.apply, errors: [{ code: error.code, message: error.operationDiagnostic.safeMessage }] };
           });
           return { ...applied, ...identity, confirmation: reviewed.confirmation, context: work, platform: platform ?? 'common' };
-        }, { retainCompletedResultOnAbort: true })).catch(async (error: unknown) => {
+        }, { validationMode: 'transport', retainCompletedResultOnAbort: true })).catch(async (error: unknown) => {
           if (error instanceof ConfigLayerError) {
             await writeConfigMutationFailure('config:apply', resolved?.pluginId ?? selector, error);
             return undefined;
