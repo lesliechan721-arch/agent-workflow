@@ -2063,7 +2063,7 @@ export function createTuiControllerDependencies(
       operationContext: catalogOperation, catalogReadScope,
       consume: async ({ plugin, source }): Promise<OperationEvidence> => {
         if (preparation?.validateIntent) {
-          await preparation.reporter.emit('config');
+          if (!usingSessionStatus) await preparation.reporter.emit('config');
           if (!plugin.manifest.config) {
             throw new TuiOperationBlockedError('configSchemaUnavailable', '这个插件没有设置 schema。');
           }
