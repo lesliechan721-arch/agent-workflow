@@ -30,7 +30,7 @@ aw plugin install dev-workflow --scope user
 | Skill | 什么时候使用 |
 | --- | --- |
 | [`dev-workflow`](skills/dev-workflow/README.md) | 从完整目标出发，自动选入调研、设计、实现、故障修复、重构简化、性能、持续寻优或自定义元路线并完成验证闭环（需求模糊先过前置设计阶段） |
-| [`dev-research`](skills/dev-research/README.md) | 低承诺只读方案调研与建议：先建立当前仓库契合度标尺，输出直接推荐、含“不做/小改”基线的候选权衡对比与暂缓项，默认对话直答（按需落盘 `<task>/research/<topic>.md`） |
+| [`dev-research`](skills/dev-research/README.md) | 只读方案调研与建议：结合当前仓库定位，用易懂易拍板的方式给出直接建议、含“不动/小改”基线的方案对比与暂缓项，默认对话直答（按需落盘 `<task>/research/<topic>.md`） |
 | [`dev-design`](skills/dev-design/README.md) | 经事实摸底、需求对齐、原型优先校准与架构定形，默认落盘可快速人审与跨会话交接的轻锚点 `spec.md`，严格停在写代码前 |
 | [`dev-implement`](skills/dev-implement/README.md) | 从已确认 `spec.md` 或清晰需求出发，按规模分级拆解切片、按需隔离并发多代理执行并完成独立验真与审查收口；支持“只拆切片停在开工前”与中断零返工续跑 |
 | [`dev-retro`](skills/dev-retro/README.md) | 基于当前会话（或显式日志）及按需检索的 Git 历史排查 7 类环境摩擦与反复出现（≥2 次）的错误类，先输出只读分级提案，经逐项批准后按“架构 → 类型/Lint/CI → 测试 → 规范”逐级落地 |

@@ -25,7 +25,7 @@ metadata:
 
 **流内暂停规则**：仅当存在尚未获用户确认的新产品决定、非显然的 `工程默认(可改)` 或用户主动要求先审时，展示 Part I 暂停待确认；全部产品语义已确认或用户显式全自动委托时直接继续实施。
 
-- `playbooks/research.md` — 评估方向与取舍、暂不设计或编码时的低承诺只读方案调研（默认仅对话直答，按需留档）
+- `playbooks/research.md` — 评估方向与取舍、暂不设计或编码时的只读方案调研（默认仅对话直答，按需留档）
 - `playbooks/design.md` — 事实摸底、需求对齐与原型校准、架构与测试接缝、轻锚点 `spec.md` 落盘（单独停在设计，或作为实施前置设计阶段）
 - `playbooks/implement.md` — 新增或改变用户行为、多单元切片交付与宽范围机械重构（`expand → migrate batches → contract`）：就绪与恢复闸门、Tier 0/1/2 分级切片、Frontier 动态多代理按需隔离执行及独立验真审查
 - `playbooks/bug-fix.md` — 亲手复现、二分锁定根因、条件 TDD 与同表面复验

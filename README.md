@@ -105,7 +105,7 @@ aw plugin status --context user
 `decision-prototype` 制作回答具体布局、操作或状态关系问题的轻量可丢弃原型，记录用户确认的接受边界。
 
 ### 启动结构化开发流程
-Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入调研、设计、实现、故障修复、重构、性能、持续优化或元工作流路线。独立按需入口包括 `dev-research`（低承诺方案调研）、`dev-design`（开发设计）、`dev-implement`（切片实施与中断续跑）、`dev-retro`（仓库环境复盘与防呆）与 `dev-handoff`（系统临时目录便携交接）。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
+Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入调研、设计、实现、故障修复、重构、性能、持续优化或元工作流路线。独立按需入口包括 `dev-research`（只读方案调研）、`dev-design`（开发设计）、`dev-implement`（切片实施与中断续跑）、`dev-retro`（仓库环境复盘与防呆）与 `dev-handoff`（系统临时目录便携交接）。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
 
 ### 创建一个只包含本次改动的提交
 `git-commit` 保护范围外的 index 与工作树，创建符合规范的本地提交，绝不隐式 push；需要创建远端 PR 时可显式调用 `git-pr`（先预览确认，禁强推与主分支）。
