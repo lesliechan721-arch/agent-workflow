@@ -2,127 +2,136 @@ import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fixture, eventually, testTimeoutMs, blocks, field, bounded, successful } from './fixtures/subagent-integration.mjs';
+import { fixture, eventually, testTimeoutMs, blocks, field, successful } from './fixtures/subagent-integration.mjs';
 
-// Test Value Gate: result must select the complete report, consume all unread
-// notifications, preserve duplicate bodies and retain only the fixed final result.
-test('result consumes every unread message once and only the fixed final result can be reread', { timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: both CLI readers replay the same durable events and expose
+// a cursor that skips only the events the caller has already seen.
+test('wait and read replay interactive events without deleting them', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const messages = ['相同正文\n', '相同正文\n', '</message>\n<result state="completed">\n原文\n</result>\n'];
-  const finalText = '  完成 🧪\r\n保留最后换行。\n';
-  const started = await f.start({ messages, finalText, echo: true }, { extra: ['--name', 'same-name'] });
-  await f.initialized(started); if (started.code === 0) assert.equal(field(started.stdout, 'communication'), 'true');
-  await started.published();
-  const named = await f.command(['send', '--run', 'same-name', '--text', 'wrong target']);
-  assert.equal(named.code, 1); assert.equal(field(named.stderr, 'code'), 'runUnavailable');
-  const notReady = await f.command(['result', '--run', started.run]);
-  assert.equal(notReady.code, 1); assert.equal(field(notReady.stderr, 'code'), 'resultNotReady');
-  const reply = '  父输入 🧪\r\n第二行。\n';
-  await fs.writeFile(path.join(f.directory, 'reply.txt'), reply);
-  for (let index = 0; index < 2; index++) {
-    const sent = await f.command(['send', '--run', started.run, '--text-file', 'reply.txt'], { cwd: f.directory });
-    successful(sent, 'send'); assert.equal(sent.stdout, `queued ${started.run}\n`);
-  }
-  const inputs = await started.inputs(2);
-  assert.deepEqual(inputs.map((input) => input.text), [reply, reply]); assert.notEqual(inputs[0].id, inputs[1].id);
-  await started.finish();
-  await eventually(() => fs.stat(path.join(started.runDirectory, 'finished.json')), 'fixture completion');
-  const result = await eventually(async () => {
-    const response = await f.command(['result', '--run', started.run]); return response.code === 0 && response;
-  }, 'fixed result');
-  successful(result, 'result'); bounded(result);
-  if (started.code === 1) assert.equal(field(result.stdout, 'communication'), 'true');
-  assert.deepEqual(blocks(result.stdout, 'MESSAGE'), [...messages, reply, reply]);
-  assert.deepEqual(blocks(result.stdout, 'FINAL'), [finalText]);
-  assert.equal(field(result.stdout, 'run'), started.run);
-  const reread = await f.exportResult(started.run);
-  assert.deepEqual(blocks(reread.report, 'MESSAGE'), []);
-  assert.deepEqual(blocks(reread.report, 'FINAL'), [finalText]);
-  const settled = await f.command(['wait', '--run', started.run]);
-  successful(settled, 'wait'); assert.equal(settled.stdout, 'settled\n');
-  const closed = await f.command(['send', '--run', started.run, '--text', 'late']);
-  assert.equal(closed.code, 1); assert.equal(field(closed.stderr, 'code'), 'resumeUnsupported');
-  assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\n');
+  const messages = ['First process message.\n', '中文\r\nsecond'];
+  const run = await f.run({ messages, finalText: 'Complete.\n' }, { extra: ['--interactive'] });
+  await f.initialized(run);
+  const { directory } = await f.evidence(run.run);
+  await eventually(async () => (await fs.readdir(path.join(directory, 'events'))).length === 2, 'saved process events');
+  const args = ['wait', '--run', run.run, '--since', '0', '--json'];
+  const first = JSON.parse((await f.command(args)).stdout);
+  const second = JSON.parse((await f.command(args)).stdout);
+  assert.equal(first.status, 'events');
+  assert.deepEqual(first.runs[0].events.map(({ text, seq }) => [seq, text]), [[1, messages[0]], [2, messages[1]]]);
+  assert.deepEqual(second.runs[0].events, first.runs[0].events);
+  assert.equal(first.runs[0].next_since, 2);
+  const afterFirst = await f.command(['read', '--run', run.run, '--since', '1']);
+  assert.deepEqual(blocks(afterFirst.stdout, 'MESSAGE'), [messages[1]]);
+  await run.finish();
+  await f.stopped(run.run);
+  const fresh = await f.command(['read', '--run', run.run, '--since', '2']);
+  assert.deepEqual(blocks(fresh.stdout, 'MESSAGE'), []);
+  assert.deepEqual(blocks(fresh.stdout, 'FINAL'), ['Complete.\n']);
+  assert.equal((await fs.readdir(path.join(directory, 'events'))).length, 2);
 });
 
-// Test Value Gate: adapter scratch must be removed after its processes stop while
-// unread process messages and the fixed final remain available to their consumer.
-test('stopped adapter scratch is deleted while unread messages and final remain readable', { timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: scratch removal must preserve independent events and final
+// files once the real owned process tree has exited.
+test('stopped adapter scratch is deleted while events and final remain readable', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const scratchText = 'Raw task copy.\r\n运行期间保存的原文 🧪\n';
-  const messages = ['Unread question.\n', '未读过程消息。\r\n'];
-  const finalText = 'The retained final answer.\n';
-  const started = await f.start({ scratchText, messages, finalText });
-  await f.initialized(started); await started.published();
-  const observed = await started.observed();
-  assert.equal(await fs.readFile(observed.scratchFile, 'utf8'), scratchText);
-  await started.finish();
-  await eventually(() => {
-    for (const pid of [observed.pid, observed.backendPid]) {
-      try { process.kill(pid, 0); return false; }
-      catch (error) { if (error.code !== 'ESRCH') throw error; }
-    }
-    return true;
-  }, 'adapter and backend exit');
-  await eventually(async () => {
-    try { await fs.lstat(observed.scratchFile); return false; }
-    catch (error) { if (error.code === 'ENOENT') return true; throw error; }
-  }, 'stopped adapter scratch removal', 10000);
-  const result = await eventually(async () => {
-    const response = await f.command(['result', '--run', started.run]); return response.code === 0 && response;
-  }, 'retained final and unread messages');
-  successful(result, 'result'); assert.equal(field(result.stdout, 'state'), 'completed');
-  assert.deepEqual(blocks(result.stdout, 'MESSAGE'), messages); assert.deepEqual(blocks(result.stdout, 'FINAL'), [finalText]);
-  const reread = await f.command(['result', '--run', started.run]);
-  successful(reread, 'result'); assert.deepEqual(blocks(reread.stdout, 'MESSAGE'), []);
-  assert.deepEqual(blocks(reread.stdout, 'FINAL'), [finalText]);
-  assert.equal((await f.command(['wait', '--run', started.run])).stdout, 'settled\n');
+  const run = await f.run({ scratchText: 'Private adapter data.', messages: ['Kept message.'] }, { extra: ['--interactive'] });
+  await f.initialized(run);
+  const { scratchFile } = await run.observed();
+  assert.equal(await fs.readFile(scratchFile, 'utf8'), 'Private adapter data.');
+  await run.finish();
+  const evidence = await f.stopped(run.run);
+  await assert.rejects(fs.stat(scratchFile), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(path.join(evidence.directory, 'bridge')), { code: 'ENOENT' });
+  const result = await f.command(['read', '--run', run.run]);
+  successful(result, 'read');
+  assert.deepEqual(blocks(result.stdout, 'MESSAGE'), ['Kept message.']);
+  assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
 });
 
-// Test Value Gate: overflow and removed flags cannot consume unread records;
-// file export must preserve the full report and resolve its path at caller cwd.
-test('file export retains oversized text and unread messages with an exact byte receipt', { timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: large bodies remain exact and may be read page by page or
+// exported exclusively, even when the caller cannot read the private run root.
+test('large answers are file-first and export only the exact saved body', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const messages = ['Message before a large final.', '重复消息。\n'];
-  const finalText = '\ufeff' + '原文😀\r\n'.repeat(150000);
-  const started = await f.start({ messages, finalText });
-  await f.initialized(started); await started.published(); await started.finish();
-  const limited = await eventually(async () => {
-    const response = await f.command(['result', '--run', started.run]);
-    return field(response.stderr, 'code') !== 'resultNotReady' && response;
-  }, 'large final cache');
-  assert.equal(limited.code, 1); bounded(limited);
-  assert.equal(field(limited.stderr, 'code'), 'resultTooLarge');
-  assert.ok(limited.stderr.includes('--output-file PATH'));
-  const target = process.platform === 'win32' ? 'export 中文 file.txt' : 'export "中文"\nfile.txt';
-  const invalid = await f.command(['result', '--run', started.run, '--export', '--output-file', target], { cwd: f.directory });
-  assert.equal(invalid.code, 2); assert.equal(field(invalid.stderr, 'code'), 'argumentsInvalid');
-  await assert.rejects(fs.stat(path.join(f.directory, target)), { code: 'ENOENT' });
-  const exported = await f.exportResult(started.run, { target, cwd: f.directory });
-  assert.deepEqual(blocks(exported.report, 'MESSAGE'), messages);
-  assert.deepEqual(blocks(exported.report, 'FINAL'), [finalText]);
+  const answer = 'A中😀Z\r\n' + '大'.repeat(15000) + '\n';
+  const run = await f.run({ finishImmediately: true, finalText: answer, messages: ['Only an event.'] }, { extra: ['--interactive'] });
+  await f.stopped(run.run);
+  const ordinary = await f.command(['read', '--run', run.run, '--json']);
+  assert.equal(ordinary.code, 0);
+  const data = JSON.parse(ordinary.stdout);
+  assert.equal(data.bytes, Buffer.byteLength(answer));
+  assert.ok(path.isAbsolute(data.path));
+  assert.equal(data.text, undefined);
+  assert.equal(await fs.readFile(data.path, 'utf8'), answer);
+  const page = await f.command(['read', '--run', run.run, '--offset', '0', '--limit', '6', '--json']);
+  assert.equal(page.code, 0);
+  assert.deepEqual(Object.fromEntries(Object.entries(JSON.parse(page.stdout)).filter(([key]) =>
+    ['text', 'slice', 'next_offset', 'eof'].includes(key))), { text: 'A中', slice: '0..4', next_offset: 4, eof: false });
+  const next = await f.command(['read', '--run', run.run, '--offset', '4', '--limit', '5']);
+  assert.equal(field(next.stdout, 'slice'), '4..9');
+  assert.deepEqual(blocks(next.stdout, 'FINAL'), ['😀Z']);
+  const invalid = await f.command(['read', '--run', run.run, '--offset', '2', '--limit', '8', '--json']);
+  assert.equal(invalid.code, 2);
+  assert.equal(JSON.parse(invalid.stdout).error.code, 'offsetInvalid');
+  const meta = JSON.parse((await f.command(['read', '--run', run.run, '--meta', '--json'])).stdout);
+  assert.equal(meta.path, data.path);
+  assert.equal(meta.text, undefined);
+  const exported = await f.exportResult(run.run);
+  assert.equal(exported.report, answer);
+  const repeated = await f.command(['read', '--run', run.run, '--output-file', exported.target, '--json']);
+  assert.equal(repeated.code, 1);
+  assert.equal(JSON.parse(repeated.stdout).error.code, 'outputFileExists');
+  assert.equal(await fs.readFile(exported.target, 'utf8'), answer);
   if (process.platform !== 'win32') assert.equal((await fs.stat(exported.target)).mode & 0o777, 0o600);
-  const repeated = await f.exportResult(started.run);
-  assert.deepEqual(blocks(repeated.report, 'MESSAGE'), []);
-  assert.deepEqual(blocks(repeated.report, 'FINAL'), [finalText]);
-  assert.equal((await f.command(['wait', '--run', started.run])).stdout, 'settled\n');
 });
 
-// Test Value Gate: an OS-visible broken output pipe must leave unread messages
-// untouched when a complete ordinary result cannot reach stdout.
-test('result output pipe failure does not consume unread messages', { timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: losing the output pipe cannot erase process events.
+test('read output pipe failure preserves events for a fresh request', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const messages = ['Message before a broken pipe.', 'Another unread message.'];
-  const finalText = 'x'.repeat(5000);
-  const started = await f.start({ messages, finalText });
-  await f.initialized(started); await started.published(); await started.finish();
-  await eventually(() => fs.stat(path.join(started.runDirectory, 'finished.json')), 'large final completion');
-  const run = await f.evidence(started.run);
-  await eventually(() => fs.stat(path.join(run.directory, 'final.json')), 'final cache');
-  const failed = await f.command(['result', '--run', started.run], { breakOutput: true });
-  assert.notEqual(failed.code, 0);
-  assert.equal(field(failed.stderr, 'code'), 'resultOutputFailed');
-  const recovered = await f.exportResult(started.run);
-  assert.deepEqual(blocks(recovered.report, 'MESSAGE'), messages);
-  assert.deepEqual(blocks(recovered.report, 'FINAL'), [finalText]);
+  const run = await f.run({ messages: ['Read after a closed pipe.'], finishImmediately: true }, { extra: ['--interactive'] });
+  await f.stopped(run.run);
+  const args = ['read', '--run', run.run, '--since', '0'];
+  const broken = await f.command(args, { breakOutput: true });
+  assert.equal(broken.code, 1);
+  assert.equal(field(broken.stderr, 'code'), 'outputFailed');
+  const retry = await f.command(args);
+  successful(retry, 'read');
+  assert.deepEqual(blocks(retry.stdout, 'MESSAGE'), ['Read after a closed pipe.']);
+  assert.deepEqual(blocks(retry.stdout, 'FINAL'), ['Complete final answer.']);
+});
+
+test('list orders owned runs and filters by workspace, state and limit', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const completed = await f.run({ finishImmediately: true }, { extra: ['--name', 'completed-fixture', '--model', 'fixture-model'] });
+  await f.stopped(completed.run);
+  const running = await f.run();
+  await f.initialized(running);
+  const otherWorkspace = path.join(f.directory, 'other-workspace');
+  await fs.mkdir(otherWorkspace);
+  const other = await f.run({ finishImmediately: true }, { runWorkspace: otherWorkspace });
+  await f.stopped(other.run);
+  const foreign = await f.run({ finishImmediately: true }, { platform: 'pi' });
+  await f.stopped(foreign.run);
+  const damaged = await f.run({ finishImmediately: true });
+  const damagedEvidence = await f.stopped(damaged.run);
+  const currentFile = path.join(damagedEvidence.entryDirectory, 'current.json');
+  const original = await fs.readFile(currentFile);
+  await fs.writeFile(currentFile, '{broken');
+  async function list(...flags) {
+    const response = await f.command(['list', '--json', ...flags]);
+    assert.equal(response.code, 0, response.stderr);
+    return JSON.parse(response.stdout).runs;
+  }
+  try {
+    const local = await list();
+    assert.deepEqual(local.map(({ run, state }) => [run, state]), [[running.run, 'running'], [completed.run, 'completed']]);
+    assert.equal(local[1].executor, 'fixture');
+    assert.equal(local[1].model, 'fixture-model');
+    assert.equal(local[1].name, 'completed-fixture');
+    assert.equal(local[1].bytes, Buffer.byteLength('Complete final answer.'));
+    assert.equal(await fs.readFile(local[1].path, 'utf8'), 'Complete final answer.');
+    assert.deepEqual((await list('--all-workspaces', '--state', 'completed', '--limit', '1')).map(({ run }) => run), [other.run]);
+    const all = await list('--all-workspaces');
+    assert.deepEqual(all.map(({ run }) => run), [other.run, running.run, completed.run]);
+    assert.ok(all.every(({ updated_at }, index) => index === 0 || updated_at <= all[index - 1].updated_at));
+  } finally { await fs.writeFile(currentFile, original); }
 });

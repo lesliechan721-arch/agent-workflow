@@ -1,33 +1,82 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
-import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { RUNTIME_KEYS, INSPECT_RUNTIME_KEYS, NATIVE_PLATFORMS, LIMITS, fail, safeError } from './runtime/contracts.mjs';
+import { RUNTIME_KEYS, INSPECT_RUNTIME_KEYS, NATIVE_PLATFORMS, LIMITS, STATES, fail, safeError } from './runtime/contracts.mjs';
 import { windowsJobExecutable } from './runtime/windows-native.mjs';
 import { inspectRegistry } from './introspection/inspect.mjs';
 import { selectExecution } from './runtime/plan.mjs';
 import { prepareRun } from './runtime/runner.mjs';
-import { readInputFile } from './runtime/files.mjs';
-import { storeContext, launchExpiryScan } from './runtime/store.mjs';
-import { startRun, sendInput, waitRuns, readResult, stopRun } from './runtime/commands.mjs';
-import { writeChunk, diagnostic } from './runtime/output.mjs';
+import { readInputFile, textFromBytes } from './runtime/files.mjs';
+import { parseHandle, storeContext, launchExpiryScan } from './runtime/store.mjs';
+import { runTask, waitRuns, readRun, stopRun, listTasks, sendInput } from './runtime/commands.mjs';
+import { DEFAULT_INLINE_BYTES, MAX_INLINE_BYTES, writeChunk, diagnostic, errorResponse } from './runtime/output.mjs';
 
-export const HELP = `AW external subagent runtime (Adapter v7)
+const DEFAULT_WAIT_MS = 600000;
+const MAX_WAIT_MS = 1800000;
+
+export const HELP = `AW external subagent runtime (Adapter v8)
 Usage: <command> [options]
-  inspect List configured executors or inspect a model directory.
-  start   Start an external task.
-  send    Send input to a running task or resume a stopped task.
-  wait    Wait for unread events or a terminal result.
-  result  Read or export a fixed final result.
-  stop    Stop a task's owned local processes.
+  run      Start a new execution or explicitly resume a stopped run.
+  wait     Wait for one or more runs.
+  read     Read, export, or recover saved output.
+  stop     Stop the owned local process tree.
+  list     List recent runs.
+  send     Queue input to a running interactive execution.
+  inspect  List configured executors or inspect a model directory.
 
-Use <command> --help for parameters, defaults, and examples.
-Use --diagnostics on a command to include routine and previously reported diagnostics.
-Errors and warnings remain visible by default.
-Exit: 0 completed, 1 operation failed or startup/stop pending, 2 invalid input.
+Use <command> --help for details.
+Exit: 0 accepted or successful, 1 operation failed, 2 invalid input.
 `;
 
 const commandHelp = {
+  run: `Start an external execution.
+Usage: run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PATH)
+    [--wait | --wait-ms N] [--interactive] [--output-file PATH] [--inline-bytes N] [--json] [--diagnostics]
+    [--deadline-ms N]
+    [--name NAME] [--workspace DIR] [--instructions-file FILE]... [--model MODEL] [--reasoning-effort EFFORT]
+
+--prompt - reads UTF-8 from stdin. The task must be nonblank, without NUL, and at most 256 KiB.
+New runs prepend the installed default instructions and up to 16 optional instructions files.
+Use --interactive to enable communication. By default it is disabled.
+By default the command returns as soon as the worker identity is recorded.
+--wait is equivalent to --wait-ms 600000. Range: 0-1800000. Reaching this window returns the handle and leaves the execution running.
+--deadline-ms applies to the execution itself. Use a positive integer.
+--output-file creates a new file with the complete answer when available.
+--resume uses the original executor configuration and requires confirmed local stopping and a bound session.
+`,
+  wait: `Wait for terminal evidence or interactive events.
+Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]
+
+Provide 1-16 distinct handles. --mode defaults to any. --timeout-ms defaults to 600000. Range: 0-1800000.
+For one run, --since SEQ reads interactive events after SEQ; start with 0 and reuse next_since. Events remain available to reread.
+Multiple runs return paths and byte counts.
+`,
+  read: `Read or export the best saved answer for an execution.
+Usage: read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH]
+    [--inline-bytes N] [--since SEQ] [--recover] [--json] [--diagnostics]
+
+--offset and --limit read UTF-8 bytes up to a character boundary. Use next_offset to continue.
+--meta shows metadata. --output-file creates a new file without overwriting.
+--recover requests read-only backend recovery when the worker has exited and there is no complete answer.
+Automatic inlining defaults to 6144 bytes. Use --inline-bytes 0 to disable it, or up to 32768 to increase it.
+`,
+  stop: `Stop a task's proven owned local processes.
+Usage: stop --run HANDLE [--json] [--diagnostics]
+
+Waits at most 30 seconds for the worker. remote_stop_confirmed separately reports true, false, or unknown.
+`,
+  list: `List recent runs owned by this installation.
+Usage: list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]
+
+Defaults to the caller workspace and the 20 most recently updated runs.
+`,
+  send: `Queue input to a running interactive execution.
+Usage: send --run HANDLE (--text TEXT | --text-file PATH) [--json] [--diagnostics]
+
+--text - reads UTF-8 from stdin. Input must be nonblank, without NUL, and at most 24576 bytes.
+Queued input still needs backend delivery. Check interactive events before deciding whether to resend.
+Resume a stopped task explicitly with run --resume HANDLE.
+`,
   inspect: `List configured external executors offline, or probe model directories.
 Usage: inspect [--all | --executor KEY [--executor KEY]... [--include-explicit]] [--json] [--diagnostics]
 
@@ -40,72 +89,6 @@ Multiple probes run concurrently. --all and multiple distinct keys produce a bat
 --json is available for probes, not the offline list.
 Example: inspect --executor codex
 `,
-  start: `Start an external task.
-Usage: start --executor KEY (--prompt TEXT | --prompt-file PATH)
-    [--name NAME] [--workspace DIR] [--instructions-file FILE]...
-    [--model MODEL] [--reasoning-effort EFFORT] [--deadline-ms N] [--diagnostics]
-
---executor KEY selects the exact installed external executor; native uses host tools.
---workspace DIR defaults to the caller directory. Relative paths for --workspace, --prompt-file, and --instructions-file resolve against the caller directory.
-Installed default neutral instructions are always prepended; optional --instructions-file FILE (repeatable, up to 16)
-appends additional nonblank UTF-8 instructions in order. Empty string is rejected.
-Task and combined instructions: nonblank UTF-8, 256 KiB each. '-' and stdin are unsupported.
---model MODEL and --reasoning-effort EFFORT override backend defaults when supported.
-Runtime guard on --model: wildcards ('*') fail with modelPatternNotResolved (exit 2); disabled models fail with modelDisabled (exit 1); explicit-only models are allowed.
---deadline-ms N is a positive safe integer. There is no default execution deadline.
-NAME: 1-64 ASCII letters, digits, dot, underscore, or hyphen; start with a letter or digit.
-start observes initialization for up to 10 seconds. starting exits 1; reuse a starting or failed handle with wait/result/stop instead of submitting the task again. start consumes no messages or final.
-Backend configuration, authentication, permissions, and approvals remain in effect.
---diagnostics includes routine initialization information and startupNotReady.
-Example: start --executor KEY --prompt-file task.txt
-`,
-  send: `Send input to a running task with communication=true, or resume a stopped task.
-Usage: send --run HANDLE (--text TEXT | --text-file PATH) [--diagnostics]
-
-Input must be nonblank valid UTF-8 without NUL, at most 24576 bytes.
---text-file PATH must be a regular file relative to the caller directory. '-' and stdin are unsupported.
-Use --text-file for long messages; shell and operating system argument limits still apply.
-queued confirms local queueing, not backend delivery. delivery=unknown must not be resent automatically.
-Stopped tasks require resume=true, a saved session, and confirmed local stopping.
-Resume keeps the run and its original execution configuration, and replaces its previous result.
-Resume returns started, starting (exit 1), or start_failed (exit 1). Continue with the same handle.
---diagnostics enables routine diagnostic information for this command.
-Example: send --run HANDLE --text "Additional task context."
-`,
-  wait: `Wait for unread events, first ready, or first terminal evidence.
-Usage: wait --run HANDLE [--run HANDLE]... [--timeout-ms N] [--diagnostics]
-
-Accepts 1-16 distinct handles. --timeout-ms defaults to 600000; range: 0-1800000.
-Returns only on unread events, first ready, terminal result/deferred, timeout (still running), or settled (all targets terminal with no unread events).
-more=true: drain with --timeout-ms 0, then resume long waiting.
-deferred: the final was not delivered; read it with result, or result --output-file PATH.
-Selected events are consumed before output. Serialize wait/result reads for each run.
-stdout plus stderr: at most 32768 UTF-8 bytes. Messages have no replay guarantee.
---diagnostics includes routine and previously reported initialization diagnostics.
-Example: wait --run HANDLE
-`,
-  result: `Read or export a fixed final result without generating again.
-Usage: result --run HANDLE [--output-file PATH] [--diagnostics]
-
---output-file PATH creates a new file without overwriting; relative paths use the caller directory.
-Ordinary stdout plus stderr: at most 32768 UTF-8 bytes. Larger reports require --output-file.
-Files are complete reports; exports report path, UTF-8 bytes, and consumed=true|false.
-Messages are consumed only after complete output or a successful file write and close.
-The fixed final uses the current retention setting, normally 24 hours from termination.
-Reads do not extend retention. A resumed execution replaces the previous final.
-Serialize wait/result reads for each run. Consumed messages have no replay guarantee.
---diagnostics includes routine and previously reported diagnostics, including in exports.
-Example: result --run HANDLE --diagnostics --output-file report.txt
-`,
-  stop: `Stop a task's proven owned local processes.
-Usage: stop --run HANDLE [--diagnostics]
-
-Waits at most 30 seconds. stopped confirms local stopping only.
-remote_stop_confirmed=true|false|unknown reports separate remote cancellation evidence.
-Use result to read retained final evidence. An unknown remote status does not confirm cancellation.
---diagnostics enables routine diagnostic information for this command.
-Example: stop --run HANDLE
-`,
 };
 
 const options = {
@@ -115,17 +98,36 @@ const options = {
   prompt: { type: 'string' }, 'prompt-file': { type: 'string' }, name: { type: 'string' },
   workspace: { type: 'string' }, 'instructions-file': { type: 'string', multiple: true },
   model: { type: 'string' }, 'reasoning-effort': { type: 'string' }, 'deadline-ms': { type: 'string' },
-  run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' }, 'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' },
+  run: { type: 'string', multiple: true }, text: { type: 'string' }, 'text-file': { type: 'string' },
+  'timeout-ms': { type: 'string' }, 'output-file': { type: 'string' }, 'inline-bytes': { type: 'string' },
+  resume: { type: 'string' }, wait: { type: 'boolean' }, 'wait-ms': { type: 'string' }, interactive: { type: 'boolean' },
+  mode: { type: 'string' }, since: { type: 'string' }, execution: { type: 'string' }, meta: { type: 'boolean' },
+  offset: { type: 'string' }, limit: { type: 'string' }, recover: { type: 'boolean' },
+  'all-workspaces': { type: 'boolean' }, state: { type: 'string' },
 };
+const newRunOptions = ['name', 'workspace', 'instructions-file', 'model', 'reasoning-effort'];
 const allowed = {
-  inspect: ['executor', 'all', 'include-explicit', 'json'],
-  start: ['executor', 'prompt', 'prompt-file', 'name', 'workspace', 'instructions-file', 'model', 'reasoning-effort', 'deadline-ms'],
-  send: ['run', 'text', 'text-file'], wait: ['run', 'timeout-ms'], result: ['run', 'output-file'], stop: ['run'],
+  run: ['executor', 'resume', 'prompt', 'prompt-file', ...newRunOptions, 'deadline-ms', 'wait', 'wait-ms', 'interactive', 'output-file', 'inline-bytes'],
+  wait: ['run', 'mode', 'timeout-ms', 'since', 'inline-bytes'],
+  read: ['run', 'execution', 'meta', 'offset', 'limit', 'output-file', 'inline-bytes', 'since', 'recover'],
+  stop: ['run'], list: ['all-workspaces', 'state', 'limit'], send: ['run', 'text', 'text-file'],
+  inspect: ['executor', 'all', 'include-explicit'],
 };
-function integer(value, name, minimum, maximum) {
-  if (!/^(0|[1-9][0-9]*)$/.test(value ?? '') || !Number.isSafeInteger(Number(value)) || Number(value) < minimum || Number(value) > maximum) fail('argumentsInvalid', `${name} must be an integer from ${minimum} to ${maximum}.`);
-  return Number(value);
+
+function integer(value, name, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) {
+  const number = Number(value);
+  if (!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(number) || number < minimum || number > maximum) {
+    fail('argumentsInvalid', `${name} must be an integer from ${minimum} to ${maximum}.`);
+  }
+  return number;
 }
+
+function checkTextOptions(text, file, option) {
+  if ((text === undefined) === (file === undefined) || file === '' || file === '-') {
+    fail('argumentsInvalid', `Supply exactly one of --${option} TEXT or --${option}-file PATH.`);
+  }
+}
+
 export function parseCommand(argv) {
   const helpHint = Object.hasOwn(allowed, argv[0]) ? `Use ${argv[0]} --help for this command.` : 'Use --help for the current commands.';
   let parsed;
@@ -133,40 +135,82 @@ export function parseCommand(argv) {
   catch { fail('argumentsInvalid', `An argument is invalid or unsupported. ${helpHint}`); }
   const [operation, ...rest] = parsed.positionals;
   if (operation === undefined && parsed.values.help && parsed.tokens.length === 1) return { operation: 'help' };
-  if (!Object.hasOwn(allowed, operation) || rest.length) fail('operationUnsupported', 'Use inspect, start, send, wait, result, or stop.');
-  const supplied = parsed.tokens.filter((token) => token.kind === 'option').map((token) => token.name);
-  const repeatable = operation === 'inspect' ? ['executor'] : operation === 'start' ? ['instructions-file'] : ['run'];
-  if (supplied.some((key) => !['help', 'diagnostics', ...allowed[operation]].includes(key)) || supplied.some((key) => !repeatable.includes(key) && supplied.filter((item) => item === key).length !== 1)) fail('argumentsInvalid', `The command contains an unsupported or repeated argument. ${helpHint}`);
+  if (!Object.hasOwn(allowed, operation) || rest.length) fail('operationUnsupported', 'Use run, wait, read, stop, list, send, or inspect.');
+  const supplied = new Set();
+  const repeatable = { inspect: 'executor', run: 'instructions-file', wait: 'run' }[operation];
+  for (const { kind, name } of parsed.tokens) {
+    if (kind !== 'option') continue;
+    if (!['help', 'diagnostics', 'json', ...allowed[operation]].includes(name) || (supplied.has(name) && repeatable !== name)) {
+      fail('argumentsInvalid', `The command contains an unsupported or repeated argument. ${helpHint}`);
+    }
+    supplied.add(name);
+  }
   const value = parsed.values;
   if (value.help) return { operation: 'help', topic: operation };
+  const base = { operation, showDiagnostics: value.diagnostics === true, json: value.json === true };
   if (operation === 'inspect') {
     const executors = [...new Set(value.executor ?? [])];
     if (value.all && executors.length || value.json && !value.all && !executors.length) fail('argumentsInvalid', 'Use --all or --executor KEY to probe; --json requires a probe.');
     if (value['include-explicit'] && (value.all || !executors.length)) fail('argumentsInvalid', '--include-explicit requires --executor KEY and cannot be combined with --all.');
     if (executors.length > 16) fail('argumentsInvalid', 'inspect accepts at most 16 distinct --executor keys.');
-    return { operation, executors, all: value.all === true, includeExplicit: value['include-explicit'] === true,
-      json: value.json === true, showDiagnostics: value.diagnostics === true };
+    return { ...base, executors, all: value.all === true, includeExplicit: value['include-explicit'] === true };
   }
-  if (operation === 'start') {
-    const executor = value.executor?.[0];
-    const instructionsFiles = value['instructions-file'] ?? [];
-    if (value.prompt === '-' || value['prompt-file'] === '-' || instructionsFiles.includes('-')) fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
-    if (!executor || Object.hasOwn(value, 'prompt') === Object.hasOwn(value, 'prompt-file') || value['prompt-file'] === '') fail('argumentsInvalid', `Supply --executor and exactly one of --prompt TEXT or --prompt-file PATH. ${helpHint}`);
+  const outputFile = value['output-file'];
+  if (outputFile !== undefined && (!outputFile.trim() || outputFile === '-' || outputFile.includes('\0') || !outputFile.isWellFormed())) {
+    fail('argumentsInvalid', 'Supply a normal output file path.');
+  }
+  const inlineBytes = value['inline-bytes'] === undefined ? DEFAULT_INLINE_BYTES : integer(value['inline-bytes'], '--inline-bytes', 0, MAX_INLINE_BYTES);
+  if (operation === 'run') {
+    const executor = value.executor?.[0], resume = value.resume;
+    if ((!executor && !resume) || supplied.has('executor') && supplied.has('resume')) {
+      fail('argumentsInvalid', 'Supply exactly one of --executor KEY or --resume HANDLE.');
+    }
+    if (resume) {
+      parseHandle(resume);
+      if (newRunOptions.some((name) => supplied.has(name))) fail('argumentsInvalid', '--resume uses the original executor configuration.');
+    }
+    checkTextOptions(value.prompt, value['prompt-file'], 'prompt');
+    if (value.wait && supplied.has('wait-ms')) fail('argumentsInvalid', 'Supply either --wait or --wait-ms.');
     if (value.name !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.name)) fail('nameInvalid', 'Use 1-64 ASCII letters, digits, dot, underscore, or hyphen; start with a letter or digit.');
-    if (instructionsFiles.length > 16) fail('argumentsInvalid', 'start accepts at most 16 --instructions-file entries.');
-    return { operation, showDiagnostics: value.diagnostics === true, executor, prompt: value.prompt, promptFile: value['prompt-file'], name: value.name, workspace: value.workspace,
-      instructionsFiles, model: value.model, reasoningEffort: value['reasoning-effort'],
-      ...(value['deadline-ms'] === undefined ? {} : { deadlineMs: integer(value['deadline-ms'], '--deadline-ms', 1, Number.MAX_SAFE_INTEGER - Date.now()) }) };
+    const instructionsFiles = value['instructions-file'] ?? [];
+    if (instructionsFiles.length > 16 || instructionsFiles.includes('-')) fail('argumentsInvalid', 'Supply at most 16 regular instructions files.');
+    return { ...base, executor, resume, prompt: value.prompt, promptFile: value['prompt-file'], name: value.name, workspace: value.workspace,
+      instructionsFiles, model: value.model, reasoningEffort: value['reasoning-effort'], outputFile, inlineBytes,
+      waitMs: value.wait ? DEFAULT_WAIT_MS : integer(value['wait-ms'] ?? '0', '--wait-ms', 0, MAX_WAIT_MS),
+      interactive: value.interactive === true,
+      deadlineMs: value['deadline-ms'] === undefined ? undefined : integer(value['deadline-ms'], '--deadline-ms', 1, Number.MAX_SAFE_INTEGER - Date.now()),
+    };
+  }
+  if (operation === 'list') {
+    if (value.state !== undefined && !['starting', 'running', 'closing', ...STATES].includes(value.state)) fail('argumentsInvalid', '--state must be a run state.');
+    return { ...base, allWorkspaces: value['all-workspaces'] === true, state: value.state, limit: integer(value.limit ?? '20', '--limit', 1) };
   }
   const runs = value.run ?? [];
-  if (!runs.length || runs.some((handle) => !/^[\x21-\x7e]{1,256}$/.test(handle))) fail('argumentsInvalid', `Supply a nonempty ASCII run handle of at most 256 bytes. ${helpHint}`);
-  if (operation !== 'wait' && runs.length !== 1) fail('argumentsInvalid', 'This command requires exactly one --run.');
-  if (new Set(runs).size > 16) fail('argumentsInvalid', 'wait accepts at most 16 distinct runs.');
-  if (operation === 'send' && (value.text === '-' || value['text-file'] === '-')) fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
-  if (operation === 'send' && (Object.hasOwn(value, 'text') === Object.hasOwn(value, 'text-file') || value['text-file'] === '')) fail('argumentsInvalid', 'Supply exactly one of --text TEXT or --text-file PATH.');
-  if (value['output-file'] !== undefined && (!value['output-file'] || value['output-file'] === '-' || value['output-file'].includes('\0') || !value['output-file'].isWellFormed())) fail('argumentsInvalid', 'Supply a normal output file path.');
-  return { operation, showDiagnostics: value.diagnostics === true, runs: [...new Set(runs)], text: value.text, textFile: value['text-file'], outputFile: value['output-file'],
-    ...(operation === 'wait' ? { timeoutMs: value['timeout-ms'] === undefined ? 600000 : integer(value['timeout-ms'], '--timeout-ms', 0, 1800000) } : {}) };
+  if (!runs.length || runs.some((handle) => !/^[\x21-\x7e]{1,256}$/.test(handle))) fail('argumentsInvalid', `Supply a nonempty run handle. ${helpHint}`);
+  const since = value.since === undefined ? undefined : integer(value.since, '--since');
+  if (operation === 'wait') {
+    if (runs.length > 16 || new Set(runs).size !== runs.length) fail('argumentsInvalid', 'wait accepts at most 16 distinct runs.');
+    if (runs.length > 1 && since !== undefined) fail('argumentsInvalid', '--since requires one run.');
+    const mode = value.mode ?? 'any';
+    if (!['any', 'all'].includes(mode)) fail('argumentsInvalid', '--mode must be any or all.');
+    return { ...base, runs, mode, since, inlineBytes, timeoutMs: integer(value['timeout-ms'] ?? String(DEFAULT_WAIT_MS), '--timeout-ms', 0, MAX_WAIT_MS) };
+  }
+  if (runs.length !== 1) fail('argumentsInvalid', 'This command requires exactly one --run.');
+  if (operation === 'send') {
+    checkTextOptions(value.text, value['text-file'], 'text');
+    return { ...base, runs, text: value.text, textFile: value['text-file'] };
+  }
+  if (operation === 'read') {
+    if (supplied.has('offset') !== supplied.has('limit') || value.meta && (supplied.has('offset') || outputFile !== undefined)) {
+      fail('argumentsInvalid', 'Use --meta or pair --offset with --limit. File export requires an answer.');
+    }
+    if (value.execution !== undefined && !/^[A-Za-z0-9_-]{22}$/.test(value.execution)) fail('argumentsInvalid', 'Supply a valid execution identity.');
+    return { ...base, runs, inlineBytes, outputFile, since, executionId: value.execution, meta: value.meta === true, recover: value.recover === true,
+      offset: value.offset === undefined ? undefined : integer(value.offset, '--offset'),
+      limit: value.limit === undefined ? undefined : integer(value.limit, '--limit'),
+    };
+  }
+  return { ...base, runs };
 }
 
 async function readPlatformSnapshot(keys, dependencies) {
@@ -191,25 +235,43 @@ async function readPlatformSnapshot(keys, dependencies) {
   }
 }
 
-function retentionSettings(snapshot) {
-  const { subagentRetentionHours = 24 } = snapshot.values;
-  return { retentionHours: subagentRetentionHours, sourceIdentity: snapshot.installedIdentity };
+async function loadText(raw, file, { stdin, callerCwd, maximum, tooLarge, invalid }) {
+  if (file !== undefined) return readInputFile(file, maximum, tooLarge, callerCwd);
+  let text = raw;
+  if (text === '-') {
+    const chunks = [];
+    let size = 0;
+    for await (const value of stdin ?? process.stdin) {
+      const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      size += chunk.length;
+      if (size > maximum) fail(tooLarge, `Input exceeds ${maximum} bytes.`);
+      chunks.push(chunk);
+    }
+    try { text = textFromBytes(Buffer.concat(chunks, size)); }
+    catch { fail(invalid, 'Input must be valid UTF-8.'); }
+  }
+  if (typeof text !== 'string' || !text.isWellFormed() || text.includes('\0') || !text.trim()) fail(invalid, 'Supply nonblank UTF-8 input without NUL.');
+  if (Buffer.byteLength(text) > maximum) fail(tooLarge, `Input exceeds ${maximum} bytes.`);
+  return text;
 }
+
 export async function executeCommand(request, dependencies = {}) {
   if (request.operation === 'help') return { text: commandHelp[request.topic] ?? HELP, exitCode: 0 };
   const callerCwd = dependencies.callerCwd ?? process.cwd();
   dependencies = { ...dependencies, callerCwd };
-  if (request.outputFile !== undefined) request = { ...request, outputFile: path.resolve(callerCwd, request.outputFile) };
   if (request.operation === 'send') {
-    if (request.text === '-' || request.textFile === '-') fail('argumentsInvalid', 'A single hyphen "-" and stdin are unsupported; pass literal text or a regular file path.');
-    if ((request.text !== undefined) === (request.textFile !== undefined)) fail('argumentsInvalid', 'Supply exactly one text or file input.');
-    const text = request.textFile === undefined ? request.text : await readInputFile(request.textFile, LIMITS.messageBodyBytes, 'messageTooLarge', dependencies.callerCwd ?? process.cwd());
-    if (typeof text !== 'string' || !text.isWellFormed() || !text.trim() || text.includes('\0')) fail('messageInvalid', 'Supply nonblank UTF-8 text without NUL.');
-    if (Buffer.byteLength(text) > LIMITS.messageBodyBytes) fail('messageTooLarge', 'The message exceeds the 24576 byte limit.');
+    const text = await loadText(request.text, request.textFile, {
+      ...dependencies, maximum: LIMITS.messageBodyBytes, tooLarge: 'messageTooLarge', invalid: 'messageInvalid',
+    });
     request = { ...request, text };
+  } else if (request.operation === 'run' && (request.resume || request.prompt === '-')) {
+    const prompt = await loadText(request.prompt, request.promptFile, {
+      ...dependencies, maximum: LIMITS.taskBytes, tooLarge: 'taskTooLarge', invalid: 'promptInvalid',
+    });
+    request = { ...request, prompt, promptFile: undefined };
   }
-  const snapshot = await readPlatformSnapshot(request.operation === 'start' ? RUNTIME_KEYS
-    : request.operation === 'inspect' ? INSPECT_RUNTIME_KEYS : ['subagentRetentionHours'], dependencies);
+  const snapshot = await readPlatformSnapshot(request.operation === 'inspect' ? INSPECT_RUNTIME_KEYS
+    : request.operation === 'run' && !request.resume ? RUNTIME_KEYS : ['subagentRetentionHours'], dependencies);
   if (request.operation === 'inspect') {
     dependencies.signal?.throwIfAborted();
     const text = await inspectRegistry(snapshot.values.subagentCommands ?? [], request,
@@ -217,40 +279,50 @@ export async function executeCommand(request, dependencies = {}) {
         env: dependencies.environment ?? process.env, containment: { windowsJobExecutable }, signal: dependencies.signal });
     return { text, exitCode: 0 };
   }
-  if (request.operation === 'start') {
-    const prepared = await prepareRun(selectExecution(snapshot, request), request, dependencies);
-    const context = await storeContext({ ...dependencies, ...retentionSettings(snapshot) });
-    launchExpiryScan(context);
-    return startRun(context, prepared, request);
-  }
-
-  const context = await storeContext({ ...dependencies, ...retentionSettings(snapshot) });
+  const prepared = request.operation === 'run' && !request.resume
+    ? await prepareRun(selectExecution(snapshot, request), request, dependencies) : undefined;
+  const context = await storeContext({ ...dependencies, retentionHours: snapshot.values.subagentRetentionHours,
+    sourceIdentity: snapshot.installedIdentity });
   launchExpiryScan(context);
-  if (request.operation === 'send') return sendInput(context, request, { ...dependencies, runtimeSnapshot: snapshot });
-  if (request.operation === 'wait') return waitRuns(context, request);
-  if (request.operation === 'result') return readResult(context, request);
-  return stopRun(context, request);
+  dependencies.runtimeSnapshot = snapshot;
+  switch (request.operation) {
+    case 'run': return runTask(context, request, prepared, dependencies);
+    case 'wait': return waitRuns(context, request);
+    case 'read': return readRun(context, request, dependencies);
+    case 'stop': return stopRun(context, request);
+    case 'list': return listTasks(context, request, dependencies);
+    case 'send': return sendInput(context, request);
+    default: fail('operationUnsupported', 'Use --help for the current commands.');
+  }
 }
+
+const invalidInput = new Set(['argumentsInvalid', 'operationUnsupported', 'nameInvalid', 'executorInvalid', 'executorUnknown', 'nativeUnsupported',
+  'parameterInvalid', 'modelPatternNotResolved', 'registryInvalid', 'environmentInvalid', 'environmentConflict', 'promptInvalid', 'taskTooLarge',
+  'inputEmpty', 'inputFileInvalid', 'messageInvalid', 'messageTooLarge', 'instructionsInvalid', 'instructionsTooLarge', 'binaryUnsupported',
+  'offsetInvalid', 'limitInvalid', 'outputFileInvalid', 'resumeInputInvalid']);
 
 async function main() {
   process.umask(0o077);
   let outputError;
   process.stdout.on('error', (error) => { outputError = error; });
-  const request = parseCommand(process.argv.slice(2));
+  const argv = process.argv.slice(2);
   const cancel = new AbortController();
   const onSigint = () => cancel.abort('SIGINT');
   const onSigterm = () => cancel.abort('SIGTERM');
   const onSighup = () => cancel.abort('SIGHUP');
-  if (request.operation === 'inspect') {
-    process.on('SIGINT', onSigint);
-    process.on('SIGTERM', onSigterm);
-    if (process.platform !== 'win32') process.on('SIGHUP', onSighup);
-  }
-  let response;
+  let request, reply;
   try {
-    response = await executeCommand(request, { signal: cancel.signal });
+    request = parseCommand(argv);
+    if (request.operation === 'inspect' || request.recover) {
+      process.on('SIGINT', onSigint);
+      process.on('SIGTERM', onSigterm);
+      if (process.platform !== 'win32') process.on('SIGHUP', onSighup);
+    }
+    reply = await executeCommand(request, { signal: cancel.signal });
   } catch (error) {
-    if (!cancel.signal.aborted) throw error;
+    const safe = safeError(error);
+    const options = request ?? { operation: argv[0], json: argv.includes('--json') };
+    reply = errorResponse(options, { ...safe, run: request?.runs?.[0] ?? request?.resume }, invalidInput.has(safe.code) ? 2 : 1);
   } finally {
     process.off('SIGINT', onSigint);
     process.off('SIGTERM', onSigterm);
@@ -262,25 +334,15 @@ async function main() {
     return;
   }
   try {
-    await writeChunk(process.stdout, response.text);
+    if (reply.text) await writeChunk(process.stdout, reply.text);
     await new Promise((resolve) => setImmediate(resolve));
     if (outputError) throw outputError;
+    if (reply.diagnostic) await writeChunk(process.stderr, reply.diagnostic);
+    process.exitCode = reply.exitCode;
   } catch {
-    await writeChunk(process.stderr, diagnostic('resultOutputFailed', 'The command output could not be written. A completed file export may already have consumed its messages.')).catch(() => {});
-    process.exitCode = 1; return;
+    await writeChunk(process.stderr, diagnostic('outputFailed', 'The command output could not be written.')).catch(() => {});
+    process.exitCode = 1;
   }
-  try { await response.afterOutput?.(); }
-  catch (error) {
-    const safe = safeError(error);
-    await writeChunk(process.stderr, diagnostic(safe.code, safe.message)).catch(() => {});
-    process.exitCode = 1; return;
-  }
-  if (response.diagnostic) await writeChunk(process.stderr, response.diagnostic);
-  process.exitCode = response.exitCode;
 }
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main().catch(async (error) => {
-  const safe = safeError(error);
-  await writeChunk(process.stderr, diagnostic(safe.code, safe.message)).catch(() => {});
-  const invalidInput = new Set(['argumentsInvalid', 'operationUnsupported', 'nameInvalid', 'executorInvalid', 'executorUnknown', 'nativeUnsupported', 'parameterInvalid', 'modelPatternNotResolved', 'registryInvalid', 'environmentInvalid', 'environmentConflict', 'promptInvalid', 'taskTooLarge', 'inputEmpty', 'inputFileInvalid', 'messageInvalid', 'messageTooLarge', 'instructionsInvalid', 'instructionsTooLarge', 'binaryUnsupported']);
-  process.exitCode = invalidInput.has(safe.code) ? 2 : 1;
-});
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) await main();

@@ -8,9 +8,8 @@ import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bou
 
 // Test Value Gate: a copied installation must preserve caller text, argv, installed
 // helpers and captured configuration after the short start command exits.
-test('installed start preserves UTF-8 input, environment and one captured execution', { timeout: testTimeoutMs }, async (t) => {
+test('installed run preserves UTF-8 input, environment and one captured execution', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const clock = await f.clock(['start'], { stepMs: 1000 });
   const instructions = 'Explicit fixture role.\r\n保留指令。\n';
   await fs.writeFile(path.join(f.directory, 'instructions.md'), instructions);
   Object.assign(f.snapshot.values.subagentCommands[0], {
@@ -20,16 +19,15 @@ test('installed start preserves UTF-8 input, environment and one captured execut
   await f.save();
   const prompt = '  原始任务 🧪\r\n$(touch escaped); `literal`\n';
   await fs.writeFile(path.join(f.directory, 'prompt.txt'), prompt);
-  const started = await f.start({ communication: false, readyGate: true }, { promptFile: 'prompt.txt', cwd: f.directory,
-    extra: ['--name', 'api-review_2.1', '--instructions-file', 'instructions.md', '--model', 'explicit-model', '--reasoning-effort', 'high'],
-    env: { ...clock.environment, SOURCE: 'host-value', EMPTY_HOST: '', ORDINARY_HOST: 'inherited', AW_PLUGIN_CONTEXT: 'private', AW_SUBAGENT_TEMP_DIR: 'foreign' } });
+  const started = await f.run({ communication: false, readyGate: true }, { promptFile: 'prompt.txt', cwd: f.directory,
+    extra: ['--interactive', '--name', 'api-review_2.1', '--instructions-file', 'instructions.md', '--model', 'explicit-model', '--reasoning-effort', 'high'],
+    env: { SOURCE: 'host-value', EMPTY_HOST: '', ORDINARY_HOST: 'inherited', AW_PLUGIN_CONTEXT: 'private', AW_SUBAGENT_TEMP_DIR: 'foreign' } });
   await f.initialized(started);
-  const observations = await clock.acknowledgements();
-  assert.equal(observations.length, 1); assert.equal(observations[0].now - clock.origin, 10000);
-  if (started.code === 0) assert.equal(field(started.stdout, 'communication'), 'false');
+  assert.equal(started.code, 0);
+  assert.equal(field(started.stdout, 'state'), 'starting');
   assert.deepEqual(blocks(started.stdout, 'FINAL'), []);
   const observed = await started.observed();
-  assert.equal(observed.request.protocolVersion, 7); assert.equal(observed.request.type, 'start');
+  assert.equal(observed.request.protocolVersion, 8); assert.equal(observed.request.type, 'start');
   assert.equal(observed.request.run.deadlineAt, null); assert.equal(observed.request.run.name, 'api-review_2.1');
   const defaultInstructions = await fs.readFile(path.join(f.installed, 'assets', 'task-instructions.md'), 'utf8');
   assert.equal(observed.request.prompt, `Instructions:\n${defaultInstructions}\n\n${instructions}\n\nTask:\n${prompt}`);
@@ -49,11 +47,11 @@ test('installed start preserves UTF-8 input, environment and one captured execut
   assert.notEqual(observed.environment.AW_SUBAGENT_TEMP_DIR, 'foreign');
   assert.equal(JSON.stringify(observed.request).includes('host-value'), false);
   const run = await f.evidence(started.run);
-  assert.equal(run.entry.schema, 6);
-  assert.equal(run.meta.schema, 6);
+  assert.equal(run.entry.schema, 8);
+  assert.equal(run.meta.schema, 8);
   const saved = JSON.parse(await fs.readFile(path.join(run.directory, 'execution.json'), 'utf8'));
-  assert.equal(saved.schema, 2);
-  assert.equal(saved.request.protocolVersion, 7);
+  assert.equal(saved.schema, 3);
+  assert.equal(saved.request.protocolVersion, 8);
   assert.deepEqual(saved.request.args, observed.request.args);
   assert.equal(saved.request.prompt, undefined);
   assert.equal(await fs.stat(path.join(f.workspace, 'escaped')).catch(() => null), null);
@@ -61,10 +59,10 @@ test('installed start preserves UTF-8 input, environment and one captured execut
   f.snapshot.values.subagentCommands = []; await f.save();
   const initialized = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
   successful(initialized, 'wait');
-  if (started.code === 1) assert.equal(field(initialized.stdout, 'communication'), 'false');
+  assert.equal(field(initialized.stdout, 'communication'), 'false');
   await started.finish(); await f.waitTerminal(started.run);
-  const result = await f.command(['result', '--run', started.run]);
-  successful(result, 'result'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
+  const result = await f.command(['read', '--run', started.run]);
+  successful(result, 'read'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
   assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\n');
 });
 
@@ -78,22 +76,22 @@ test('installed default instructions match the Skill, are always prepended, and 
   ]);
   assert.deepEqual(defaultInstructions, skillInstructions);
   const prompt = '  原始任务。\r\nKeep formatting.\n';
-  const withDefault = await f.start({ finishImmediately: true }, { prompt });
+  const withDefault = await f.run({ finishImmediately: true }, { prompt });
   await f.initialized(withDefault);
   assert.equal((await withDefault.observed()).request.prompt, `Instructions:\n${defaultInstructions.toString('utf8')}\n\nTask:\n${prompt}`);
   await f.stopped(withDefault.run);
 
   const extraFile = path.join(f.workspace, 'extra.md');
   await fs.writeFile(extraFile, 'Extra role rules.\n');
-  const emptyDisabled = await f.start({}, { prompt, extra: ['--instructions-file', ''] });
+  const emptyDisabled = await f.run({}, { prompt, extra: ['--instructions-file', ''] });
   assert.equal(field(emptyDisabled.stderr, 'code'), 'instructionsInvalid');
   assert.equal(emptyDisabled.run, undefined);
 
   await fs.unlink(installedAsset);
-  const missing = await f.start({}, { prompt });
+  const missing = await f.run({}, { prompt });
   assert.equal(field(missing.stderr, 'code'), 'installedRuntimeMissing');
   assert.equal(missing.run, undefined);
-  const missingWithExtra = await f.start({}, { prompt, extra: ['--instructions-file', extraFile] });
+  const missingWithExtra = await f.run({}, { prompt, extra: ['--instructions-file', extraFile] });
   assert.equal(field(missingWithExtra.stderr, 'code'), 'installedRuntimeMissing');
   assert.equal(missingWithExtra.run, undefined);
   assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\n');
@@ -101,7 +99,7 @@ test('installed default instructions match the Skill, are always prepended, and 
 
 // Test Value Gate: malformed explicit instructions must fail before creating a
 // run or launching the adapter. The installed default remains available.
-test('installed start rejects unusable explicit instructions without falling back', { timeout: testTimeoutMs }, async (t) => {
+test('installed run rejects unusable explicit instructions without falling back', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const defaultBytes = (await fs.readFile(path.join(f.installed, 'assets', 'task-instructions.md'))).byteLength;
   const files = {
@@ -125,7 +123,7 @@ test('installed start rejects unusable explicit instructions without falling bac
     t.diagnostic('Windows did not grant permission to create a file symlink.');
   }
   for (const [name, code] of [['-', 'argumentsInvalid'], ...invalid.map((name) => [name, 'instructionsInvalid']), ['oversize.md', 'instructionsTooLarge'], ['combined-oversize.md', 'instructionsTooLarge']]) {
-    const rejected = await f.start({}, { extra: ['--instructions-file', name] });
+    const rejected = await f.run({}, { extra: ['--instructions-file', name] });
     assert.equal(rejected.code, 2, name);
     assert.equal(field(rejected.stderr, 'code'), code, name);
     if (code !== 'argumentsInvalid') assert.match(rejected.stderr, /--instructions-file #1/, name);
@@ -138,7 +136,7 @@ test('installed start rejects unusable explicit instructions without falling bac
 // Test Value Gate: repeatable --instructions-file must preserve verbatim order with pure \n\n
 // separators, enforce the shared 256 KiB budget including 2-byte separators, and fail closed
 // before run creation if any entry is invalid or the count exceeds 16.
-test('installed start composes multiple instructions files in order and enforces shared budget and fail-closed validation', { timeout: testTimeoutMs }, async (t) => {
+test('installed run composes multiple instructions files in order and enforces shared budget and fail-closed validation', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const defaultInstructions = await fs.readFile(path.join(f.installed, 'assets', 'task-instructions.md'), 'utf8');
   const defaultBytes = Buffer.byteLength(defaultInstructions, 'utf8');
@@ -152,7 +150,7 @@ test('installed start composes multiple instructions files in order and enforces
     fs.writeFile(path.join(f.directory, 'third.md'), third),
   ]);
   const prompt = 'Multi-file forwarding task.';
-  const multi = await f.start({ finishImmediately: true }, {
+  const multi = await f.run({ finishImmediately: true }, {
     prompt,
     cwd: f.directory,
     extra: ['--instructions-file', 'first.md', '--instructions-file', 'second.md', '--instructions-file', 'third.md'],
@@ -175,7 +173,7 @@ test('installed start composes multiple instructions files in order and enforces
     fs.writeFile(path.join(f.directory, 'part-a-fill.md'), 'a'.repeat(256 * 1024 - defaultBytes - 3)),
     fs.writeFile(path.join(f.directory, 'part-b-tiny.md'), 'x'),
   ]);
-  const exact = await f.start({ finishImmediately: true }, {
+  const exact = await f.run({ finishImmediately: true }, {
     prompt,
     cwd: f.directory,
     extra: ['--instructions-file', 'part-a.md', '--instructions-file', 'part-b-exact.md'],
@@ -189,7 +187,7 @@ test('installed start composes multiple instructions files in order and enforces
   const generationsBeforeRejects = await fs.readFile(f.generations, 'utf8');
   const runsBeforeRejects = (await fs.readdir(f.temporaryRoot)).sort();
 
-  const overByOne = await f.start({}, {
+  const overByOne = await f.run({}, {
     prompt,
     cwd: f.directory,
     extra: ['--instructions-file', 'part-a.md', '--instructions-file', 'part-b-over.md'],
@@ -199,7 +197,7 @@ test('installed start composes multiple instructions files in order and enforces
   assert.equal(overByOne.run, undefined);
 
   // Previous file leaves <= 2 bytes remaining: second file must still report instructionsTooLarge, not installedRuntimeMissing.
-  const noRoomForSecond = await f.start({}, {
+  const noRoomForSecond = await f.run({}, {
     prompt,
     cwd: f.directory,
     extra: ['--instructions-file', 'part-a-fill.md', '--instructions-file', 'part-b-tiny.md'],
@@ -222,7 +220,7 @@ test('installed start composes multiple instructions files in order and enforces
     if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
   }
   for (const bad of badEntries) {
-    const rejected = await f.start({}, {
+    const rejected = await f.run({}, {
       prompt,
       cwd: f.directory,
       extra: ['--instructions-file', 'first.md', '--instructions-file', bad],
@@ -232,7 +230,7 @@ test('installed start composes multiple instructions files in order and enforces
     assert.match(rejected.stderr, /--instructions-file #2/, bad);
     assert.equal(rejected.run, undefined, bad);
   }
-  const hyphenSecond = await f.start({}, {
+  const hyphenSecond = await f.run({}, {
     prompt,
     cwd: f.directory,
     extra: ['--instructions-file', 'first.md', '--instructions-file', '-'],
@@ -242,7 +240,7 @@ test('installed start composes multiple instructions files in order and enforces
   assert.equal(hyphenSecond.run, undefined);
 
   // >16 repeated entries fail argument parsing (exit 2, argumentsInvalid).
-  const tooMany = await f.start({}, {
+  const tooMany = await f.run({}, {
     prompt,
     cwd: f.directory,
     extra: Array.from({ length: 17 }, () => ['--instructions-file', 'first.md']).flat(),
@@ -255,8 +253,8 @@ test('installed start composes multiple instructions files in order and enforces
 });
 
 // Test Value Gate: the detached worker must keep the supplied AW host alive,
-// pass exact managed-command argv, and send executor args only in the v7 frame.
-test('plugin execution retains the fixed host and v7 arguments after start exits', { timeout: testTimeoutMs }, async (t) => {
+// pass exact managed-command argv, and send executor args only in the v8 frame.
+test('plugin execution retains the fixed host and v8 arguments after run exits', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const cliEntry = path.join(f.directory, 'fake aw host 中文.mjs');
   const observedFile = path.join(f.directory, 'host-observed.json');
@@ -274,7 +272,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(f.directory, 'fake-adapter
 `);
   f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding, args, options: { command: 'agt-fixture' } }];
   await f.save();
-  const started = await f.start({ echo: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) } });
+  const started = await f.run({ echo: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) }, extra: ['--interactive'] });
   await f.initialized(started);
   const observed = await started.observed();
   const hostObserved = JSON.parse(await fs.readFile(observedFile, 'utf8'));
@@ -291,36 +289,40 @@ await import(${JSON.stringify(pathToFileURL(path.join(f.directory, 'fake-adapter
   successful(await f.command(['send', '--run', started.run, '--text', 'Same managed execution.']), 'send');
   assert.deepEqual((await started.inputs(1)).map((input) => input.text), ['Same managed execution.']);
   await started.finish(); await f.waitTerminal(started.run);
-  const result = await f.command(['result', '--run', started.run]);
-  successful(result, 'result'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
+  const result = await f.command(['read', '--run', started.run]);
+  successful(result, 'read'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
   assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\n');
 });
 
-// Test Value Gate: one wait window must observe all targets and continue reading
-// valid targets when another handle is unavailable, without replaying old results.
-test('multi-target wait wakes for B and does not replay the settled A result', { timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: one caller can gather terminal evidence for multiple runs
+// without embedding either answer or dropping readable runs on a stale handle.
+test('multi-target wait distinguishes any, all, timeout and unavailable runs', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const a = await f.start({ finishImmediately: true, finalText: 'A complete.' }, { extra: ['--name', 'duplicate'] });
-  const b = await f.start({ echo: true }, { extra: ['--name', 'duplicate'] });
-  await f.initialized(a); await f.initialized(b); await f.waitTerminal(a.run);
-  const baseline = await f.command(['wait', '--run', b.run, '--timeout-ms', '0']);
-  successful(baseline, 'wait'); assert.deepEqual(blocks(baseline.stdout, 'MESSAGE'), []);
-  const pendingWait = f.command(['wait', '--run', a.run, '--run', b.run]);
-  successful(await f.command(['send', '--run', b.run, '--text', 'B changed.']), 'send');
-  const changed = await pendingWait;
-  successful(changed, 'wait'); bounded(changed);
-  assert.deepEqual(blocks(changed.stdout, 'MESSAGE'), ['B changed.'], changed.stdout + changed.stderr);
-  assert.equal(field(changed.stdout, 'run'), b.run); assert.deepEqual(blocks(changed.stdout, 'FINAL'), []);
-  const timeout = await f.command(['wait', '--run', a.run, '--run', b.run, '--timeout-ms', '0']);
-  assert.equal(timeout.stdout, 'timeout\n');
-  successful(await f.command(['send', '--run', b.run, '--text', 'Still readable.']), 'send'); await b.inputs(2);
-  const mixed = await f.command(['wait', '--run', 'unavailable', '--run', b.run, '--timeout-ms', '1000']);
-  assert.equal(mixed.code, 1); bounded(mixed);
-  assert.equal(field(mixed.stderr, 'code'), 'runUnavailable'); assert.deepEqual(blocks(mixed.stdout, 'MESSAGE'), ['Still readable.']);
-  successful(await f.command(['stop', '--run', b.run]), 'stop');
-  const terminal = (await f.waitTerminal(b.run)).find((response) => terminalPattern.test(response.stdout));
-  assert.equal(field(terminal.stdout, 'state'), 'cancelled');
-  assert.equal((await f.command(['wait', '--run', a.run, '--run', b.run])).stdout, 'settled\n');
+  const a = await f.run({ finishImmediately: true, finalText: 'A complete.' }, { extra: ['--name', 'duplicate'] });
+  const b = await f.run({ finalText: 'B complete.' }, { extra: ['--name', 'duplicate'] });
+  await f.stopped(a.run);
+  await f.initialized(b);
+  const args = ['wait', '--run', a.run, '--run', b.run, '--json'];
+  const any = await f.command(args);
+  assert.equal(any.code, 0);
+  assert.deepEqual(JSON.parse(any.stdout).runs.map(({ run, state }) => [run, state]), [[a.run, 'completed'], [b.run, 'running']]);
+  const timeout = JSON.parse((await f.command([...args, '--mode', 'all', '--timeout-ms', '0'])).stdout);
+  assert.equal(timeout.status, 'timeout');
+  assert.equal(timeout.runs[0].bytes, Buffer.byteLength('A complete.'));
+  assert.ok(path.isAbsolute(timeout.runs[0].path));
+  assert.ok(timeout.runs.every((receipt) => receipt.text === undefined));
+  const waiting = f.command([...args, '--mode', 'all']);
+  await b.finish();
+  const settled = await waiting;
+  assert.equal(settled.code, 0);
+  const data = JSON.parse(settled.stdout);
+  assert.equal(data.status, 'settled');
+  assert.deepEqual(data.runs.map(({ state }) => state), ['completed', 'completed']);
+  assert.ok(data.runs.every((receipt) => receipt.text === undefined));
+  const mixed = await f.command(['wait', '--run', 'unavailable', '--run', b.run, '--json']);
+  assert.equal(mixed.code, 1);
+  assert.equal(JSON.parse(mixed.stdout).runs[0].code, 'runUnavailable');
+  assert.equal(JSON.parse(mixed.stdout).runs[1].path, data.runs[1].path);
 });
 
 // Test Value Gate: unsupported capability and an explicit deadline must remain
@@ -329,8 +331,8 @@ test('unsupported communication rejects send and explicit deadline stops one bac
   const f = await fixture(t);
   const clock = await f.clock(['worker']);
   const deadlineMs = 1200;
-  const started = await f.start({ communication: false }, { extra: ['--deadline-ms', String(deadlineMs)], env: clock.environment });
-  await f.initialized(started); if (started.code === 0) assert.equal(field(started.stdout, 'communication'), 'false');
+  const started = await f.run({ communication: false }, { extra: ['--interactive', '--deadline-ms', String(deadlineMs)], env: clock.environment });
+  await f.initialized(started);
   const observed = await started.observed();
   assert.deepEqual(observed.request.execution, { executor: 'fixture' });
   assert.equal(observed.request.run.deadlineAt, clock.origin + deadlineMs);
@@ -348,26 +350,26 @@ test('unsupported communication rejects send and explicit deadline stops one bac
 });
 
 // Test Value Gate: a completed task must retain unknown input delivery in its fixed
-// result even after a parent has consumed the corresponding process notification.
-test('completed result preserves unresolved input delivery without replaying notifications', { timeout: testTimeoutMs }, async (t) => {
+// result after a parent has read the corresponding process event.
+test('completed read retains unresolved input delivery exactly once per receipt', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const started = await f.start({ delivery: 'unknown' });
+  const started = await f.run({ delivery: 'unknown' }, { extra: ['--interactive'] });
   await f.initialized(started);
   const input = '  追加检查。\r\nDo not retry automatically.\n';
   await fs.writeFile(path.join(f.workspace, 'reply.txt'), input);
   successful(await f.command(['send', '--run', started.run, '--text-file', 'reply.txt']), 'send');
   await started.inputs(1);
-  const notification = await f.command(['wait', '--run', started.run, '--timeout-ms', '1000']);
+  const notification = await f.command(['wait', '--run', started.run, '--timeout-ms', '1000', '--since', '0']);
   successful(notification, 'wait');
-  assert.equal(field(notification.stdout, 'delivery'), 'unknown');
+  assert.match(notification.stdout, /event .*status=unknown/);
   assert.deepEqual(blocks(notification.stdout, 'INPUT'), [input]);
   await started.finish(); await f.waitTerminal(started.run);
   for (let index = 0; index < 2; index++) {
-    const result = await f.command(['result', '--run', started.run]);
-    successful(result, 'result');
+    const result = await f.command(['read', '--run', started.run]);
+    successful(result, 'read');
     assert.equal(field(result.stdout, 'state'), 'completed');
-    assert.equal(field(result.stdout, 'delivery'), 'unknown'); assert.deepEqual(blocks(result.stdout, 'INPUT'), [input]);
-    assert.ok(result.stdout.indexOf('<input ') < result.stdout.indexOf('<result '));
+    assert.match(result.stdout, /event .*status=unknown/);
+    assert.deepEqual(blocks(result.stdout, 'INPUT'), [input]);
   }
   assert.equal((await started.inputs(1)).length, 1);
 });
@@ -376,9 +378,9 @@ test('completed result preserves unresolved input delivery without replaying not
 // 2 without starting a generation, scanning runs or creating an output path.
 test('installed CLI rejects invalid arguments and stdin before side effects', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const unsupported = await f.command(['run']);
+  const unsupported = await f.command(['start']);
   assert.equal(unsupported.code, 2); assert.equal(field(unsupported.stderr, 'code'), 'operationUnsupported');
-  for (const args of [['result', '--run', 'handle', '--export'], ['result', '--run', 'handle', '--export', '--output-file', 'must-not-exist']]) {
+  for (const args of [['read', '--run', 'handle', '--export'], ['read', '--run', 'handle', '--export', '--output-file', 'must-not-exist']]) {
     const rejected = await f.command(args);
     assert.equal(rejected.code, 2); assert.equal(field(rejected.stderr, 'code'), 'argumentsInvalid');
   }
@@ -391,7 +393,7 @@ test('installed CLI rejects invalid arguments and stdin before side effects', { 
     [['--executor', 'Fixture'], 'executorUnknown'],
     [['--executor', 'fixture', '--executor', 'fixture'], 'argumentsInvalid'],
   ]) {
-    const rejected = await f.command(['start', ...args, '--prompt', 'must not start']);
+    const rejected = await f.command(['run', ...args, '--prompt', 'must not start']);
     assert.equal(rejected.code, 2); assert.equal(field(rejected.stderr, 'code'), code);
   }
   const entry = f.snapshot.values.subagentCommands[0];
@@ -401,14 +403,14 @@ test('installed CLI rejects invalid arguments and stdin before side effects', { 
     [[{ ...entry, key: 'native' }, entry], 'registryInvalid'],
   ]) {
     f.snapshot.values.subagentCommands = registry; await f.save();
-    const rejected = await f.command(['start', '--executor', 'fixture', '--prompt', 'must not start']);
+    const rejected = await f.command(['run', '--executor', 'fixture', '--prompt', 'must not start']);
     assert.equal(rejected.code, 2); assert.equal(field(rejected.stderr, 'code'), code);
   }
   f.snapshot.values.subagentCommands = [entry]; await f.save();
-  const prompt = await f.command(['start', '--executor', 'fixture', '--workspace', f.workspace, '--prompt', '-'], { keepStdinOpen: true });
-  assert.equal(prompt.code, 2); assert.equal(field(prompt.stderr, 'code'), 'argumentsInvalid');
-  const message = await f.command(['send', '--run', 'handle', '--text', '-'], { keepStdinOpen: true });
-  assert.equal(message.code, 2); assert.equal(field(message.stderr, 'code'), 'argumentsInvalid');
+  const prompt = await f.command(['run', '--executor', 'fixture', '--workspace', f.workspace, '--prompt', '-'], { stdin: Buffer.from([0xff]) });
+  assert.equal(prompt.code, 2); assert.equal(field(prompt.stderr, 'code'), 'promptInvalid');
+  const message = await f.command(['send', '--run', 'handle', '--text', '-'], { stdin: Buffer.from([0]) });
+  assert.equal(message.code, 2); assert.equal(field(message.stderr, 'code'), 'messageInvalid');
   assert.equal((await f.command(['--help'])).code, 0);
   assert.equal(await fs.stat(f.generations).catch(() => null), null); assert.deepEqual(await fs.readdir(f.temporaryRoot), []);
   assert.equal(await fs.stat(path.join(f.workspace, 'must-not-exist')).catch(() => null), null);
@@ -419,20 +421,25 @@ test('installed CLI rejects invalid arguments and stdin before side effects', { 
 test('installed communication false rejects send and preserves result and stop', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   f.snapshot.values.subagentCommands[0].communication = false; await f.save();
-  const started = await f.start(); await f.initialized(started);
+  const refused = await f.run({}, { extra: ['--interactive'] });
+  assert.equal(refused.code, 1);
+  assert.equal(field(refused.stderr, 'code'), 'communicationDisabled');
+  assert.equal(refused.run, undefined);
+  assert.equal(await fs.stat(f.generations).catch(() => null), null);
+  const started = await f.run(); await f.initialized(started);
   const observed = await started.observed();
   assert.equal(observed.request.communication, false);
   assert.equal(observed.request.runtime.communication, undefined);
   assert.equal(observed.request.runtime.toolkit, undefined);
-  const ready = started.code === 0 ? started : await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
+  const ready = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
   assert.equal(field(ready.stdout, 'communication'), 'false');
   assert.equal(field(ready.stdout, 'communication_status'), undefined);
   assert.equal(field(ready.stdout, 'communication_transport'), undefined);
   const rejected = await f.command(['send', '--run', started.run, '--text', 'Do not submit.']);
-  assert.equal(rejected.code, 1); assert.equal(field(rejected.stderr, 'code'), 'communicationUnsupported');
+  assert.equal(rejected.code, 1); assert.equal(field(rejected.stderr, 'code'), 'communicationDisabled');
   await started.finish(); await f.waitTerminal(started.run);
-  const result = await f.command(['result', '--run', started.run]);
-  successful(result, 'result'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
+  const result = await f.command(['read', '--run', started.run]);
+  successful(result, 'read'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
   successful(await f.command(['stop', '--run', started.run]), 'stop');
 });
 
@@ -441,14 +448,14 @@ test('installed communication false rejects send and preserves result and stop',
 test('completed command communication retains its question and final result', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const finalText = 'Unfinished: the required parent answer is not available.';
-  const started = await f.start({ descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, messages: ['Which target is required?'], finishImmediately: true, finalText });
-  await f.initialized(started); const terminal = await f.waitTerminal(started.run);
-  const result = await f.command(['result', '--run', started.run]);
-  successful(result, 'result'); assert.equal(field(result.stdout, 'state'), 'completed');
-  assert.deepEqual([...terminal, result].flatMap((response) => blocks(response.stdout, 'MESSAGE')), ['Which target is required?']);
+  const started = await f.run({ descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, messages: ['Which target is required?'], finishImmediately: true, finalText }, { extra: ['--interactive'] });
+  await f.initialized(started); await f.waitTerminal(started.run);
+  const result = await f.command(['read', '--run', started.run]);
+  successful(result, 'read'); assert.equal(field(result.stdout, 'state'), 'completed');
+  assert.deepEqual(blocks(result.stdout, 'MESSAGE'), ['Which target is required?']);
   assert.deepEqual(blocks(result.stdout, 'FINAL'), [finalText]);
   const send = await f.command(['send', '--run', started.run, '--text', 'A late answer.']);
-  assert.equal(send.code, 1); assert.equal(field(send.stderr, 'code'), 'resumeUnsupported');
+  assert.equal(send.code, 1); assert.equal(field(send.stderr, 'code'), 'runEnded');
 });
 
 // Test Value Gate: a zero-bridge plugin adapter mounts worker-owned
@@ -467,7 +474,7 @@ import { spawn } from 'node:child_process';
 
 const stateDir = process.env.ZERO_BRIDGE_STATE;
 const emit = (frame) => new Promise((resolve, reject) => {
-  process.stdout.write(JSON.stringify({ protocolVersion: 7, ...frame }) + '\n', (error) => (error ? reject(error) : resolve()));
+  process.stdout.write(JSON.stringify({ protocolVersion: 8, ...frame }) + '\n', (error) => (error ? reject(error) : resolve()));
 });
 const waitFile = async (name) => {
   const target = path.join(stateDir, name);
@@ -528,7 +535,7 @@ lines.on('line', (line) => {
           environment: { status: 'available' },
           capabilities: {
             communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'turn-boundary' },
-            resume: { status: 'unsupported' },
+            resume: { status: 'unsupported' }, recovery: { status: 'unsupported' },
           },
         },
       });
@@ -564,7 +571,7 @@ lines.on('line', (line) => {
       process.exit(1);
     });
   } else if (frame.type === 'message') {
-    void fs.appendFile(path.join(stateDir, 'v7-messages.jsonl'), JSON.stringify(frame) + '\n');
+    void fs.appendFile(path.join(stateDir, 'v8-messages.jsonl'), JSON.stringify(frame) + '\n');
     pushSignal(frame);
   } else if (frame.type === 'drain') {
     pushSignal(frame);
@@ -587,12 +594,12 @@ if (process.argv[3] === 'show') {
   f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
   await f.save();
   const env = { AW_COMMAND_HOST: JSON.stringify(host), ZERO_BRIDGE_STATE: runStateDir };
-  const started = await f.start({}, { env });
-  await f.initialized(started);
-  const waited = await f.command(['wait', '--run', started.run, '--timeout-ms', '5000'], { env });
+  const started = await f.run({}, { env, extra: ['--interactive'] });
+  successful(started, 'run');
+  const waited = await f.command(['wait', '--run', started.run, '--timeout-ms', '5000', '--since', '0'], { env });
   successful(waited, 'wait');
   assert.deepEqual(blocks(waited.stdout, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
-  successful(await f.command(['send', '--run', started.run, '--text', 'Mid-turn reply via MCP.'], { env }), 'send');
+  successful(await f.command(['send', '--run', started.run, '--text', '-'], { env, stdin: 'Mid-turn reply via MCP.' }), 'send');
   const midTurnObserved = await eventually(
     async () => JSON.parse(await fs.readFile(path.join(runStateDir, 'midturn.json'), 'utf8')),
     'mid-turn MCP receive_parent',
@@ -602,11 +609,11 @@ if (process.argv[3] === 'show') {
   // Worker must hold it until the adapter emits idle!
   successful(await f.command(['send', '--run', started.run, '--text', 'Turn-2 follow-up via idle.'], { env }), 'send');
   await new Promise((resolve) => setTimeout(resolve, 120));
-  assert.equal(await fs.stat(path.join(runStateDir, 'v7-messages.jsonl')).catch(() => null), null);
+  assert.equal(await fs.stat(path.join(runStateDir, 'v8-messages.jsonl')).catch(() => null), null);
   await fs.writeFile(path.join(runStateDir, 'end-turn-1'), '');
   await f.waitTerminal(started.run);
-  const result = await f.command(['result', '--run', started.run], { env });
-  successful(result, 'result');
+  const result = await f.command(['read', '--run', started.run], { env });
+  successful(result, 'read');
   assert.equal(field(result.stdout, 'state'), 'completed');
   assert.deepEqual(JSON.parse(blocks(result.stdout, 'FINAL')[0]), {
     midTurn: 'Mid-turn reply via MCP.',

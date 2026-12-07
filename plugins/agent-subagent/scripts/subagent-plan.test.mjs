@@ -84,7 +84,7 @@ test('plans all adapters with independent communication and resume choices', () 
         assert.deepEqual(plan.installedIdentity, { pluginName: 'agent-subagent' });
         assert.equal(Object.hasOwn(plan, 'codex'), adapter === 'codex');
         if (adapter === 'antigravity') assert.equal(plan.entrypoint,
-          path.join(resourceRoot, 'scripts/adapters/antigravity-v7.mjs'));
+          path.join(resourceRoot, 'scripts/adapters/antigravity-v8.mjs'));
       }
     }
   }
@@ -175,7 +175,7 @@ test('plugin plans require a two-part selector and named subcommand, with unifor
 });
 
 // Test Value Gate: the worker must invoke the same AW CLI with fixed argv,
-// preserve executor args only in v7 JSON, and keep protected host data off wire.
+// preserve executor args only in v8 JSON, and keep protected host data off wire.
 test('managed host validation fixes nested AW argv and environment without exposing the descriptor', async (t) => {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-managed-guide-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
@@ -241,12 +241,12 @@ console.log(JSON.stringify(${JSON.stringify({ schemaVersion: 2, command: 'comman
 // Test Value Gate: unresolved family wildcards fail as exit-2 invalid input,
 // disabled rules block in both merge and override while exact counter-overrides
 // and explicit-only models remain launchable, and --help leaks no legacy Guide text.
-test('start hard-guards unresolved wildcards and disabled rules, while allowing explicit-only and exact overrides', async () => {
+test('run hard-guards unresolved wildcards and disabled rules, while allowing explicit-only and exact overrides', async () => {
   assert.throws(
     () => select({ adapter: 'antigravity' }, { model: 'gemini-4-carbon-*' }),
     { code: 'modelPatternNotResolved' },
   );
-  const wildcardCli = await executeCommand(parseCommand(['start', '--executor', 'agy', '--model', 'gemini-4-carbon-*', '--prompt', 'hi']), {
+  const wildcardCli = await executeCommand(parseCommand(['run', '--executor', 'agy', '--model', 'gemini-4-carbon-*', '--prompt', 'hi']), {
     readCommandRuntimeConfig: () => ({
       platform: 'codex',
       installedIdentity: { platform: 'codex', pluginName: 'agent-subagent' },
@@ -272,11 +272,10 @@ test('start hard-guards unresolved wildcards and disabled rules, while allowing 
     assert.equal(explicitAllowed.execution.model, 'claude-opus-thinking');
   }
 
-  for (const argv of [['--help'], ['start', '--help'], ['inspect', '--help'], ['wait', '--help'], ['send', '--help']]) {
+  for (const argv of [['--help'], ['run', '--help'], ['inspect', '--help'], ['wait', '--help'], ['send', '--help'], ['read', '--help'], ['stop', '--help'], ['list', '--help']]) {
     const out = await executeCommand(parseCommand(argv));
     assert.equal(out.exitCode, 0);
     assert.doesNotMatch(out.text, /\bGuide\b|subagentCommands|routingMode/u, argv.join(' '));
   }
-  assert.throws(() => parseCommand(['start', '--executor', 'agy', '--prompt-file', '-']), (error) =>
-    error.code === 'argumentsInvalid' && error.message.includes('"-"'));
+  assert.throws(() => parseCommand(['run', '--executor', 'agy', '--prompt-file', '-']), { code: 'argumentsInvalid' });
 });
