@@ -29,7 +29,7 @@ it('installs the five routing plugins without initialization, uses their shared 
   const catalog = path.join(cwd, 'shipped-catalog');
   const staged = fileURLToPath(new URL('../../plugins-dist/', import.meta.url));
   const manifest = await fs.readJson(path.join(staged, 'catalog-manifest.json'));
-  const names = ['agent-subagent', 'agent-explore', 'agent-advisor', 'agent-orchestrate', 'dev-workflow', 'decision-kit', 'human-content'];
+  const names = ['agent-subagent', 'agent-explore', 'agent-advisor', 'agent-orchestrate', 'dev-workflow', 'decision-kit', 'human-content', 'agent-content-toolkit'];
   // Use the actual built bundles and their original integrity entries, without
   // revalidating unrelated plugins on every CLI read or mutation.
   const entries = manifest.entries.filter((entry: { name: string }) => names.includes(entry.name));

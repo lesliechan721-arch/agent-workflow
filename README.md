@@ -73,11 +73,11 @@ aw plugin status --context user
 | 插件 | 适用场景 | 支持平台 |
 | --- | --- | --- |
 | [`decision-kit`](plugins/decision-kit/) | 澄清关键歧义、制作轻量决策原型、记录重要决策 | 八平台，按组件能力判定 |
-| [`dev-workflow`](plugins/dev-workflow/) | 结构化全流程开发交付，协调设计、实施、测试与审查 | 八平台，按组件能力判定 |
+| [`dev-workflow`](plugins/dev-workflow/) | 结构化全流程开发交付，协调调研、设计、实施、测试、审查、复盘与便携交接 | 八平台，按组件能力判定 |
 | [`human-content`](plugins/human-content/) | 解释复杂资料，输出保留原意的图表、文档或交互式阅读页 | 八平台，按组件能力判定 |
 | [`frontend-design`](plugins/frontend-design/) | 选择视觉方向，设计与打磨网页排版、交互与响应式细节 | 八平台，按组件能力判定 |
 | [`browser-use`](plugins/browser-use/) | 网页浏览器自动化交互与信息检索能力 | 八平台，按组件能力判定 |
-| [`git-toolkit`](plugins/git-toolkit/) | 创建规范本地原子提交，协调 merge/rebase/cherry-pick 冲突与语义交互 | 八平台，按组件能力判定 |
+| [`git-toolkit`](plugins/git-toolkit/) | 创建规范本地原子提交、协调 merge/rebase/cherry-pick 冲突与语义交互，以及预览确认后创建远端 PR | 八平台，按组件能力判定 |
 | [`agent-subagent`](plugins/agent-subagent/) | 选择通用委派配置并管理外部子代理执行 | 八平台，按组件能力判定 |
 | [`agent-orchestrate`](plugins/agent-orchestrate/) | 通用多代理并行编排（分片/竞速扇出与多方案竞技场融合）；依赖 `agent-subagent` | 八平台，按组件能力判定 |
 | [`agent-explore`](plugins/agent-explore/) | 组织大范围、多来源只读事实调查；依赖 `agent-subagent` | 八平台，按组件能力判定 |
@@ -88,7 +88,7 @@ aw plugin status --context user
 | 插件 | 适用场景 | 支持平台 |
 | --- | --- | --- |
 | [`agent-content-toolkit`](plugins/agent-content-toolkit/) | 编写、整理与只读评审 AGENTS.md、Prompt 与 Role 说明 | 八平台，按组件能力判定 |
-| [`agent-skill-toolkit`](plugins/agent-skill-toolkit/) | 创建 Agent Skill、设计 Eval 测试用例与技能架构评审 | 八平台，按组件能力判定 |
+| [`agent-skill-toolkit`](plugins/agent-skill-toolkit/) | 创建与评审 Agent Skill、基于会话复盘迭代既有 Skill、独立审核 Eval | 八平台，按组件能力判定 |
 | [`aw-development-toolkit`](plugins/aw-development-toolkit/) | 创建与维护 AW Catalog 及 Plugin Source，提供物化与分析工具 | 八平台，按组件能力判定 |
 | [`aw-skill-eval-runner`](plugins/aw-skill-eval-runner/) | 准备并执行 AW Skill 自动化评测（Eval），验证模型表现 | 八平台，按组件能力判定 |
 
@@ -105,10 +105,10 @@ aw plugin status --context user
 `decision-prototype` 制作回答具体布局、操作或状态关系问题的轻量可丢弃原型，记录用户确认的接受边界。
 
 ### 启动结构化开发流程
-Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入设计、实现、故障修复、重构、性能、持续优化或元工作流路线。只需开发设计时可显式调用 `dev-design`；已有清晰规格或需求需切片实施与中断续跑时可显式调用 `dev-implement`。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
+Codex 使用 `$dev-workflow`，Claude Code 使用 `/dev-workflow:dev-workflow`（平台插件 Skill 命名空间调用语法），按目标进入调研、设计、实现、故障修复、重构、性能、持续优化或元工作流路线。独立按需入口包括 `dev-research`（低承诺方案调研）、`dev-design`（开发设计）、`dev-implement`（切片实施与中断续跑）、`dev-retro`（仓库环境复盘与防呆）与 `dev-handoff`（系统临时目录便携交接）。详见 [dev-workflow README](plugins/dev-workflow/README.md)。
 
 ### 创建一个只包含本次改动的提交
-`git-commit` 保护范围外的 index 与工作树，创建符合规范的本地提交，绝不隐式 push。
+`git-commit` 保护范围外的 index 与工作树，创建符合规范的本地提交，绝不隐式 push；需要创建远端 PR 时可显式调用 `git-pr`（先预览确认，禁强推与主分支）。
 
 ### 探索陌生代码库
 `explore-facts` 将大范围证据调查交给只读探索子代理，主代理保留最终判断。

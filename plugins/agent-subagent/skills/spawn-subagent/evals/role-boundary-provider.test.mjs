@@ -230,7 +230,7 @@ for (const caseId of ['W06-explore-bundle-scope', 'W04-explore-versions', 'J07']
       await mkdir(path.dirname(instructionsFile), { recursive: true });
       await writeFile(instructionsFile, await readExecutorInstructions(f.workspace, 'explore-facts/SKILL.md'));
       const candidate = f.profiles[profile].candidates[0];
-      const request = { executor: candidate.executor, model: candidate.model, reasoningEffort: candidate.efforts[0], instructionsFile,
+      const request = { executor: candidate.executor, model: candidate.model, reasoningEffort: candidate.efforts[0], instructionsFiles: [instructionsFile],
         prompt: selectedCase.input.prompt, workspace: f.workspace };
       const prepared = await prepareRun(selectExecution({ ...snapshot, values: snapshot.effectiveValues }, request), request, { environment: f.commandHost.env });
       assert.equal(prepared.request.protocolVersion, 7);

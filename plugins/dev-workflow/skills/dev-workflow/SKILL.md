@@ -1,16 +1,16 @@
 ---
 name: dev-workflow
-description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入七条正交专业路线（设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线）并完成跨能力协作与真实验证闭环。
+description: 启动完整开发工作流：内置跨阶段工程判据与自主边界，按目标进入八条正交专业路线（调研、设计、实现、故障修复、重构简化、性能、持续寻优、自定义元路线）并完成跨能力协作与真实验证闭环。
 user-invocable: true
 disable-model-invocation: true
-compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
+compatibility: AW 支持的宿主；子代理委派依赖可用的 spawn-subagent，平行扇出与多方案竞争按需协作 agent-orchestrate，Agent-Facing 审查依赖 agent-content-toolkit，决策台账脚本需要 Node.js 22+，产品对齐与复杂材料呈现按需协作 decision-kit 与 human-content。
 metadata:
-  short-description: 按用户目标选择七条正交开发路线，内置跨阶段工程判据并完成验证闭环
+  short-description: 按用户目标选择八条正交开发路线，内置跨阶段工程判据并完成验证闭环
 ---
 
 # Dev Workflow
 
-对当前完整目标、能力组合、真实证据与停止负责。产品规则清晰或已有确认 `spec.md`/issue 时直接进入实施；需求模糊、含未定产品取舍或命中未定型原型校准时，先经 `playbooks/design.md` 对齐定型，再进入实施与验证闭环。
+对当前完整目标、能力组合、真实证据与停止负责。只想先评估方案、拿建议而不准备设计或编码时，先走 `playbooks/research.md`；产品规则清晰或已有确认 `spec.md`/issue 时直接进入实施；需求模糊、含未定产品取舍或命中未定型原型校准时，先经 `playbooks/design.md` 对齐定型，再进入实施与验证闭环。
 
 {{aw.include:core-rules}}
 
@@ -25,6 +25,7 @@ metadata:
 
 **流内暂停规则**：仅当存在尚未获用户确认的新产品决定、非显然的 `工程默认(可改)` 或用户主动要求先审时，展示 Part I 暂停待确认；全部产品语义已确认或用户显式全自动委托时直接继续实施。
 
+- `playbooks/research.md` — 评估方向与取舍、暂不设计或编码时的低承诺只读方案调研（默认仅对话直答，按需留档）
 - `playbooks/design.md` — 事实摸底、需求对齐与原型校准、架构与测试接缝、轻锚点 `spec.md` 落盘（单独停在设计，或作为实施前置设计阶段）
 - `playbooks/implement.md` — 新增或改变用户行为、多单元切片交付与宽范围机械重构（`expand → migrate batches → contract`）：就绪与恢复闸门、Tier 0/1/2 分级切片、Frontier 动态多代理按需隔离执行及独立验真审查
 - `playbooks/bug-fix.md` — 亲手复现、二分锁定根因、条件 TDD 与同表面复验

@@ -404,6 +404,18 @@ function assertCoreReconcileContract(skill) {
   assert.match(skill, /禁止发明折中值/);
 }
 
+function assertCorePrContract(skill) {
+  // Static contract exception: an invoked PR Skill could force-push, push or open PRs from the default branch, auto-merge, stage unrequested files, or execute remote writes without confirmation; behavior test is not suitable because the installed Skill text is the safety policy consumed by the model, not executable code.
+  assert.match(skill, /绝不执行 `--force` 或 `--force-with-lease` 强推/u);
+  assert.match(skill, /绝不在默认主分支/u);
+  assert.match(skill, /绝不自动合并 PR/u);
+  assert.match(skill, /绝不静默 `git add` 或 `git commit`/u);
+  assert.match(skill, /未获明确确认前，不执行任何推送或建单命令/u);
+  assert.match(skill, /### `## Summary`/u);
+  assert.match(skill, /### `## Evidence`/u);
+  assert.match(skill, /### `## Merge Danger`/u);
+}
+
 async function testSkillRenders(context) {
   const platformSkillsRoot = context.platform
     ? path.join(context.bundleRoot, context.platform, 'skills')
@@ -412,15 +424,17 @@ async function testSkillRenders(context) {
     && await stat(platformSkillsRoot).then((entry) => entry.isDirectory(), () => false)
     ? platformSkillsRoot
     : path.join(context.bundleRoot, 'skills');
-  const [renderedCommitSkill, renderedReconcileSkill] = await Promise.all([
+  const [renderedCommitSkill, renderedReconcileSkill, renderedPrSkill] = await Promise.all([
     readFile(path.join(skillsRoot, 'git-commit', 'SKILL.md'), 'utf8'),
     readFile(path.join(skillsRoot, 'git-reconcile', 'SKILL.md'), 'utf8'),
+    readFile(path.join(skillsRoot, 'git-pr', 'SKILL.md'), 'utf8'),
   ]);
 
   if (context.platform) {
-    const [commitOpenai, reconcileOpenai] = await Promise.all([
+    const [commitOpenai, reconcileOpenai, prOpenai] = await Promise.all([
       readFile(path.join(skillsRoot, 'git-commit', 'agents', 'openai.yaml'), 'utf8'),
       readFile(path.join(skillsRoot, 'git-reconcile', 'agents', 'openai.yaml'), 'utf8'),
+      readFile(path.join(skillsRoot, 'git-pr', 'agents', 'openai.yaml'), 'utf8'),
     ]);
     assert.match(commitOpenai, /^  display_name: git-commit$/mu);
     assert.match(commitOpenai, /^  default_prompt: ".*\$git-commit.*"$/mu);
@@ -428,15 +442,22 @@ async function testSkillRenders(context) {
     assert.match(reconcileOpenai, /^  display_name: git-reconcile$/mu);
     assert.match(reconcileOpenai, /^  default_prompt: ".*\$git-reconcile.*"$/mu);
     assert.match(reconcileOpenai, /^  allow_implicit_invocation: true$/mu);
+    assert.match(prOpenai, /^  display_name: git-pr$/mu);
+    assert.match(prOpenai, /^  default_prompt: ".*\$git-pr.*"$/mu);
+    assert.match(prOpenai, /^  allow_implicit_invocation: false$/mu);
     assert.ok(['codex', 'claude'].includes(context.platform));
   }
 
   assert.match(renderedCommitSkill, /^user-invocable: true$/mu);
   assert.match(renderedCommitSkill, /^disable-model-invocation: true$/mu);
+  assert.match(renderedPrSkill, /^user-invocable: true$/mu);
+  assert.match(renderedPrSkill, /^disable-model-invocation: true$/mu);
   assertCoreCommitContract(renderedCommitSkill);
   assertCoreReconcileContract(renderedReconcileSkill);
+  assertCorePrContract(renderedPrSkill);
   assertRenderedSkill(renderedCommitSkill);
   assertRenderedSkill(renderedReconcileSkill);
+  assertRenderedSkill(renderedPrSkill);
 }
 
 async function testWorkspaceFixture() {

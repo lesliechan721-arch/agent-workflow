@@ -8,9 +8,16 @@ import test from 'node:test';
 // deliberately rejects symlink target chains, so validate the real bundle root.
 const root = realpathSync(process.env.AW_PLUGIN_ROOT);
 const windows = process.platform === 'win32';
-const skills = [
+const modelCallableSkills = [
   'agent-skill',
   'audit-agent-skill-evals',
+];
+const manualSkills = [
+  'reflect-agent-skill',
+];
+const skills = [
+  ...modelCallableSkills,
+  ...manualSkills,
 ];
 
 function runtimeSkillsRoot(platform) {
@@ -22,31 +29,39 @@ function runtimeSkill(platform, name) {
   return path.join(runtimeSkillsRoot(platform), name);
 }
 
-test('publishes two model-callable Skills with valid public metadata', () => {
+test('publishes two model-callable Skills and one manual Skill with valid public metadata', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'agent-skill-toolkit');
   assert.ok(!(manifest.requires?.aw?.capabilities ?? []).includes('aw.review-publication.v1'));
   for (const platform of ['codex', 'claude']) {
     assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), [...skills].sort());
-    for (const skill of skills) {
+    for (const skill of modelCallableSkills) {
       const frontmatter = readFileSync(path.join(runtimeSkill(platform, skill), 'SKILL.md'), 'utf8')
         .split(/^---\s*$/mu)[1].split(/\r?\n/u).map(line => line.trim());
       assert.equal(frontmatter.includes('disable-model-invocation: true'), false, `${platform}/${skill}`);
       assert.equal(frontmatter.includes('user-invocable: false'), false, `${platform}/${skill}`);
     }
+    for (const skill of manualSkills) {
+      const frontmatter = readFileSync(path.join(runtimeSkill(platform, skill), 'SKILL.md'), 'utf8')
+        .split(/^---\s*$/mu)[1].split(/\r?\n/u).map(line => line.trim());
+      assert.equal(frontmatter.includes('user-invocable: true'), true, `${platform}/${skill}`);
+      assert.equal(frontmatter.includes('disable-model-invocation: true'), true, `${platform}/${skill}`);
+    }
   }
 
   for (const skill of skills) {
     const skillRoot = runtimeSkill('codex', skill);
+    const manual = manualSkills.includes(skill);
     const policyLines = readFileSync(path.join(skillRoot, 'agents', 'openai.yaml'), 'utf8')
       .split(/\r?\n/u)
       .map((line) => line.trim())
       .filter((line) => line.startsWith('allow_implicit_invocation:'));
-    assert.deepEqual(policyLines, ['allow_implicit_invocation: true'], skill);
+    assert.deepEqual(policyLines, [`allow_implicit_invocation: ${manual ? 'false' : 'true'}`], skill);
 
+    const frontmatterProfile = manual ? 'claude-current' : 'portable-agent-skills';
     const args = [
       'dev', 'skill', 'validate', windows ? '"%AW_TEST_SKILL_ROOT%"' : skillRoot,
-      '--frontmatter-profile', 'portable-agent-skills',
+      '--frontmatter-profile', frontmatterProfile,
       '--codex-metadata', 'required',
       '--json',
     ];
@@ -77,6 +92,8 @@ test('materializes co-located references and independent tools on both platforms
     ['agent-skill', 'assets/tooling-NOTICE.txt'],
     ['audit-agent-skill-evals', 'references/eval-audit-standard.md'],
     ['audit-agent-skill-evals', 'references/formal-admission.md'],
+    ['reflect-agent-skill', 'README.md'],
+    ['reflect-agent-skill', 'LICENSE.pstack.txt'],
   ];
   for (const platform of ['codex', 'claude']) {
     for (const [skill, relative] of targets) {

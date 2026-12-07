@@ -40,7 +40,7 @@ stdout 不得透传后端日志、原始服务事件或 MCP stdout。adapter 负
 | 数据 | 上限 |
 | --- | --- |
 | start 帧 | 8 MiB 编码后字节，不含 LF/CRLF |
-| task / 合并 instructions 输入 | 各 256 KiB（外部始终前置内置默认底线，`--instructions-file` 在其后附加） |
+| task / 合并 instructions 输入 | 各 256 KiB（外部始终前置内置默认底线，可重复传入最多 16 个 `--instructions-file` 按序以纯 `\n\n` 附加） |
 | 合成 prompt | 524352 UTF-8 字节，非空 |
 | message.text | 24,576 UTF-8 字节（24 KiB），非空；两个方向和所有工具入口相同 |
 | message 帧、含正文的桥接请求/响应及队列记录 | 256 KiB 编码后字节；容纳正文最坏 JSON 转义及封套 |

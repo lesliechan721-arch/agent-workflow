@@ -113,7 +113,7 @@ test('installed start rejects unusable explicit instructions without falling bac
   };
   await Promise.all(Object.entries(files).map(([name, content]) => fs.writeFile(path.join(f.workspace, name), content)));
   await fs.mkdir(path.join(f.workspace, 'directory'));
-  const invalid = ['', 'missing.md', 'directory', 'empty.md', '-', 'nul.md', 'invalid-utf8.md'];
+  const invalid = ['', 'missing.md', 'directory', 'empty.md', 'nul.md', 'invalid-utf8.md'];
   const linked = 'linked.md';
   const regular = path.join(f.workspace, 'valid.md');
   await fs.writeFile(regular, 'Valid instructions.');
@@ -124,13 +124,134 @@ test('installed start rejects unusable explicit instructions without falling bac
     if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
     t.diagnostic('Windows did not grant permission to create a file symlink.');
   }
-  for (const [name, code] of [...invalid.map((name) => [name, 'instructionsInvalid']), ['oversize.md', 'instructionsTooLarge'], ['combined-oversize.md', 'instructionsTooLarge']]) {
+  for (const [name, code] of [['-', 'argumentsInvalid'], ...invalid.map((name) => [name, 'instructionsInvalid']), ['oversize.md', 'instructionsTooLarge'], ['combined-oversize.md', 'instructionsTooLarge']]) {
     const rejected = await f.start({}, { extra: ['--instructions-file', name] });
-    assert.equal(field(rejected.stderr, 'code'), code);
+    assert.equal(rejected.code, 2, name);
+    assert.equal(field(rejected.stderr, 'code'), code, name);
+    if (code !== 'argumentsInvalid') assert.match(rejected.stderr, /--instructions-file #1/, name);
     assert.equal(rejected.run, undefined);
   }
   assert.equal(await fs.stat(f.generations).catch(() => null), null);
   assert.deepEqual(await fs.readdir(f.temporaryRoot), []);
+});
+
+// Test Value Gate: repeatable --instructions-file must preserve verbatim order with pure \n\n
+// separators, enforce the shared 256 KiB budget including 2-byte separators, and fail closed
+// before run creation if any entry is invalid or the count exceeds 16.
+test('installed start composes multiple instructions files in order and enforces shared budget and fail-closed validation', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const defaultInstructions = await fs.readFile(path.join(f.installed, 'assets', 'task-instructions.md'), 'utf8');
+  const defaultBytes = Buffer.byteLength(defaultInstructions, 'utf8');
+
+  const first = 'First authoritative standard.\n保留原样。';
+  const second = 'Second reference.\r\nKeep CRLF.';
+  const third = 'Third sibling skill body.';
+  await Promise.all([
+    fs.writeFile(path.join(f.directory, 'first.md'), first),
+    fs.writeFile(path.join(f.directory, 'second.md'), second),
+    fs.writeFile(path.join(f.directory, 'third.md'), third),
+  ]);
+  const prompt = 'Multi-file forwarding task.';
+  const multi = await f.start({ finishImmediately: true }, {
+    prompt,
+    cwd: f.directory,
+    extra: ['--instructions-file', 'first.md', '--instructions-file', 'second.md', '--instructions-file', 'third.md'],
+  });
+  await f.initialized(multi);
+  assert.equal(
+    (await multi.observed()).request.prompt,
+    `Instructions:\n${defaultInstructions}\n\n${first}\n\n${second}\n\n${third}\n\nTask:\n${prompt}`,
+  );
+  await f.stopped(multi.run);
+
+  // Exact shared 256 KiB boundary across 2 explicit files (each adds a 2-byte "\n\n" separator).
+  const partA = 'a'.repeat(1000);
+  const remainingExact = 256 * 1024 - defaultBytes - 2 - Buffer.byteLength(partA, 'utf8') - 2;
+  assert.ok(remainingExact > 0);
+  await Promise.all([
+    fs.writeFile(path.join(f.directory, 'part-a.md'), partA),
+    fs.writeFile(path.join(f.directory, 'part-b-exact.md'), 'b'.repeat(remainingExact)),
+    fs.writeFile(path.join(f.directory, 'part-b-over.md'), 'b'.repeat(remainingExact + 1)),
+    fs.writeFile(path.join(f.directory, 'part-a-fill.md'), 'a'.repeat(256 * 1024 - defaultBytes - 3)),
+    fs.writeFile(path.join(f.directory, 'part-b-tiny.md'), 'x'),
+  ]);
+  const exact = await f.start({ finishImmediately: true }, {
+    prompt,
+    cwd: f.directory,
+    extra: ['--instructions-file', 'part-a.md', '--instructions-file', 'part-b-exact.md'],
+  });
+  await f.initialized(exact);
+  assert.equal(
+    (await exact.observed()).request.prompt,
+    `Instructions:\n${defaultInstructions}\n\n${partA}\n\n${'b'.repeat(remainingExact)}\n\nTask:\n${prompt}`,
+  );
+  await f.stopped(exact.run);
+  const generationsBeforeRejects = await fs.readFile(f.generations, 'utf8');
+  const runsBeforeRejects = (await fs.readdir(f.temporaryRoot)).sort();
+
+  const overByOne = await f.start({}, {
+    prompt,
+    cwd: f.directory,
+    extra: ['--instructions-file', 'part-a.md', '--instructions-file', 'part-b-over.md'],
+  });
+  assert.equal(field(overByOne.stderr, 'code'), 'instructionsTooLarge');
+  assert.match(overByOne.stderr, /--instructions-file #2/);
+  assert.equal(overByOne.run, undefined);
+
+  // Previous file leaves <= 2 bytes remaining: second file must still report instructionsTooLarge, not installedRuntimeMissing.
+  const noRoomForSecond = await f.start({}, {
+    prompt,
+    cwd: f.directory,
+    extra: ['--instructions-file', 'part-a-fill.md', '--instructions-file', 'part-b-tiny.md'],
+  });
+  assert.equal(field(noRoomForSecond.stderr, 'code'), 'instructionsTooLarge');
+  assert.match(noRoomForSecond.stderr, /--instructions-file #2/);
+  assert.equal(noRoomForSecond.run, undefined);
+
+  // Any bad entry in a multi-file batch must reject the whole batch before creating a run.
+  await Promise.all([
+    fs.writeFile(path.join(f.directory, 'bad-empty.md'), '   \n'),
+    fs.writeFile(path.join(f.directory, 'bad-utf8.md'), Buffer.from([0xff])),
+    fs.writeFile(path.join(f.directory, 'bad-nul.md'), 'a\0b'),
+  ]);
+  const badEntries = ['', 'missing.md', 'bad-empty.md', 'bad-utf8.md', 'bad-nul.md'];
+  try {
+    await fs.symlink(path.join(f.directory, 'first.md'), path.join(f.directory, 'bad-link.md'), 'file');
+    badEntries.push('bad-link.md');
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+  }
+  for (const bad of badEntries) {
+    const rejected = await f.start({}, {
+      prompt,
+      cwd: f.directory,
+      extra: ['--instructions-file', 'first.md', '--instructions-file', bad],
+    });
+    assert.equal(rejected.code, 2, bad);
+    assert.equal(field(rejected.stderr, 'code'), 'instructionsInvalid', bad);
+    assert.match(rejected.stderr, /--instructions-file #2/, bad);
+    assert.equal(rejected.run, undefined, bad);
+  }
+  const hyphenSecond = await f.start({}, {
+    prompt,
+    cwd: f.directory,
+    extra: ['--instructions-file', 'first.md', '--instructions-file', '-'],
+  });
+  assert.equal(hyphenSecond.code, 2);
+  assert.equal(field(hyphenSecond.stderr, 'code'), 'argumentsInvalid');
+  assert.equal(hyphenSecond.run, undefined);
+
+  // >16 repeated entries fail argument parsing (exit 2, argumentsInvalid).
+  const tooMany = await f.start({}, {
+    prompt,
+    cwd: f.directory,
+    extra: Array.from({ length: 17 }, () => ['--instructions-file', 'first.md']).flat(),
+  });
+  assert.equal(tooMany.code, 2);
+  assert.equal(field(tooMany.stderr, 'code'), 'argumentsInvalid');
+  assert.equal(tooMany.run, undefined);
+  assert.equal(await fs.readFile(f.generations, 'utf8'), generationsBeforeRejects);
+  assert.deepEqual((await fs.readdir(f.temporaryRoot)).sort(), runsBeforeRejects);
 });
 
 // Test Value Gate: the detached worker must keep the supplied AW host alive,

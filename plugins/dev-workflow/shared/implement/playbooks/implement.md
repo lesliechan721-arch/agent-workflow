@@ -36,7 +36,7 @@
 
 ## Phase 3：Frontier 动态多代理执行（Execution Loop）
 
-1. **按需探索落盘**：需跨多模块查清陌生实现时，优先用可用的 `explore-facts`（否则经 `spawn-subagent` 派只读调查）；由主协调者核验后独占落盘至 `<task>/research/<topic>.md`，供后续切片传路径引用。
+1. **按需探索落盘**：需跨多模块查清陌生实现时，优先复用当前环境可用的隔离只读调查/探索能力（无专用能力时经 `spawn-subagent` 派只读调查）；由主协调者核验后独占落盘至 `<task>/research/<topic>.md`，供后续切片传路径引用。
 2. **第 1 片探路合入**：先在主工作树完成并验真第 1 片高风险/共享基础切片（优先在真实风险表面而非仅单测验证关键假设），标 `verified`（并按需入账 `decisions.tsv`）后再放行 `Blocked by` 全为 `verified` 的就绪前沿。
 3. **按需隔离与合并**：
    - **Tier 0/1 与串行切片**：直接复用主工作树，不建 worktree。
@@ -74,7 +74,7 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
    - **`需求/Spec 疑点` 分层处置**：属 `工程默认(可改)` 或技术基线失实的，主控回流架构/修订 `spec.md` §5 并推进；属 `用户已确认` 产品规则、体验或边界冲突的，**立即暂停**并将运行/代码证据交用户裁决。
    - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理或记后续）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；仅架构重塑、新行为引入或跨多文件大改才重跑完整独立 `dev-verify` + `dev-review`。
    - **收敛硬停**：遵循 `dev-review` 完整审查 ≤ 2 轮上限；达上限仍阻塞，或同前提修复连败 2 次触发 `Attack the Premise` 证伪后仍未收拢时，立即硬停并交付证据给用户。
-4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，或本轮暴露同类重复缺陷，交付末尾分别一句话提示落地脚本/启动 `dev-verify-author` 或后续用 `dev-correct` 固化防线。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
+4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，或本轮暴露同类重复缺陷，交付末尾分别一句话提示落地脚本/启动 `dev-verify-author` 或后续用 `dev-retro` 复盘硬化防线。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
 
 ## 安全暂停出口
 
