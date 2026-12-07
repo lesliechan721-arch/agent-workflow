@@ -142,22 +142,28 @@ export async function atomicFiles(entries) {
 }
 
 export async function validateOutputFilePreflight(target, callerCwd = process.cwd()) {
-  if (!validText(target) || !target.trim() || target === '-') fail('outputFileInvalid', 'Use a normal output file path.');
+  if (!validText(target) || !target.trim() || target === '-' || /[\\/]+$/.test(target)) fail('outputFileInvalid', 'Use a normal output file path.');
   const resolved = path.resolve(callerCwd, target);
-  try { await assertNoReparsePath(path.dirname(resolved), 'directory'); }
-  catch { fail('outputFileInvalid', 'The output file parent must be an existing directory without links.'); }
+  let parent;
   try {
-    await fs.lstat(resolved);
-  } catch (error) {
-    if (error.code === 'ENOENT') return resolved;
+    parent = await fs.realpath(path.dirname(resolved));
+    await assertNoReparsePath(parent, 'directory');
+  } catch { fail('outputFileInvalid', 'The output file parent must resolve to an existing directory.'); }
+  const output = path.join(parent, path.basename(resolved));
+  if (output === parent || path.dirname(output) !== parent) fail('outputFileInvalid', 'Use a normal output file path.');
+  const stat = await fs.lstat(output).catch((error) => {
+    if (error.code === 'ENOENT') return null;
     throw error;
-  }
+  });
+  if (!stat) return output;
+  if (stat.isSymbolicLink()) fail('outputFileInvalid', 'The output file cannot be a symbolic link.');
   fail('outputFileExists', 'The output path already exists. Choose a new destination.');
 }
 
-export async function writeExclusiveText(target, content) {
+export async function writeExclusiveText(output, content) {
   if (!validText(content)) fail('fileTextInvalid', 'Only valid UTF-8 text without NUL can be published.');
-  const output = await validateOutputFilePreflight(target);
+  // Callers pass the canonical path returned by validateOutputFilePreflight.
+  await assertNoReparsePath(path.dirname(output), 'directory');
   const handle = await fs.open(output, 'wx', 0o600).catch((error) => {
     if (error.code === 'EEXIST') fail('outputFileExists', 'The output path already exists. Choose a new destination.');
     throw error;
@@ -165,13 +171,47 @@ export async function writeExclusiveText(target, content) {
   try {
     await protectPrivatePaths([{ target: output, kind: 'file' }]);
     await handle.writeFile(content);
+    const { dev, ino } = await handle.stat({ bigint: true });
     await handle.close();
+    return { path: output, dev, ino };
   } catch (error) {
     const own = await handle.stat().catch(() => null);
     await handle.close().catch(() => {});
     const current = await fs.lstat(output).catch(() => null);
     if (own && current?.isFile() && own.ino === current.ino && own.dev === current.dev) await fs.unlink(output).catch(() => {});
     throw error;
+  }
+}
+
+export async function updateOwnedText(owner, content) {
+  if (!validText(content)) fail('fileTextInvalid', 'Only valid UTF-8 text without NUL can be published.');
+  const verifyOwner = async () => {
+    await assertNoReparsePath(path.dirname(owner.path), 'directory');
+    const current = await fs.lstat(owner.path, { bigint: true }).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!current?.isFile() || current.dev !== owner.dev || current.ino !== owner.ino) {
+      fail('outputFileChanged', 'The output file ownership changed.');
+    }
+  };
+  await verifyOwner();
+  const temporary = `${owner.path}.${randomBytes(8).toString('hex')}.tmp`;
+  const handle = await fs.open(temporary, 'wx', 0o600);
+  try {
+    await protectPrivatePaths([{ target: temporary, kind: 'file' }]);
+    await handle.writeFile(content);
+    const { dev, ino } = await handle.stat({ bigint: true });
+    await handle.close();
+    await verifyOwner();
+    await publishFile(temporary, owner.path);
+    return { path: owner.path, dev, ino };
+  } finally {
+    try {
+      if (handle.fd !== -1) await handle.close();
+    } finally {
+      await fs.unlink(temporary).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    }
   }
 }
 

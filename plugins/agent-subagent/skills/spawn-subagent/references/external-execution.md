@@ -4,7 +4,7 @@
 
 ## 共用回执与交付规则
 
-所有命令默认输出紧凑键值文本，均支持 `--json` 输出等价单行 JSON 与 `--diagnostics` 展开完整诊断。句柄为 `aw8-<id>-<key>`（区分大小写，不可用展示名代替）。
+6 个运行控制与读取动词（`run`/`wait`/`read`/`stop`/`list`/`send`）默认输出紧凑键值文本，均支持 `--json` 输出等价单行 JSON 与 `--diagnostics` 展开完整诊断（定向 `inspect --executor`/`--all` 的 `--json` 用法见 `references/executor-selection.md`）。句柄为 `aw8-<id>-<key>`（区分大小写，不可用展示名代替）。
 
 - **正文文件优先**：完整回答一经后端交出即脱敏原子落盘至私有运行目录 `answer.md`，过程用户文本定期脱敏存为 `draft.md`，后置收尾故障不清空已有正文。
 - **单任务短回答自动内联**：单句柄 `run --wait`、`wait --run X` 或 `read --run X` 在正文 `bytes <= 6144`（可用 `--inline-bytes 0..32768` 覆盖）时，在 `---` 分隔行后输出完整原文；超过阈值或多句柄 `wait` 绝不内联，只给 `path`、`bytes` 与分段读提示 `read="read --run ..."`。
@@ -43,7 +43,7 @@
 {{aw.command}} wait --run "<run-a>" --run "<run-b>" --mode all
 ```
 
-- `--mode any`（默认）：任一目标到达终态、出错或单句柄出现新交互事件即返回（`status=ready|events|settled|timeout`）。
+- `--mode any`（默认）：任一目标到达终态、出错或单句柄出现新交互事件即返回（`status=ready|events|settled|error|timeout`）。
 - `--mode all`：并行扇出首选，等全部目标到达终态后返回 `status=settled`（超时返回 `status=timeout` 与各目标当前状态，已完成目标直接带 `path` 与 `bytes`）。
 - `--timeout-ms N`：默认 `600000`（范围 `0..1800000`）；超时不终止任务，续等原句柄即可。
 - 多句柄（`runs.length > 1`）恒不内联正文；单句柄终态且 `bytes <= inlineBytes` 在 `---` 后内联正文。

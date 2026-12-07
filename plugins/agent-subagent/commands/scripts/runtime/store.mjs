@@ -558,14 +558,21 @@ export async function listRuns(context, { workspace = process.cwd(), allWorkspac
   let ids;
   try {
     await verifyPrivatePath(context.root, 'directory', context.owner);
-    ids = (await fs.readdir(context.root, { withFileTypes: true }))
-      .filter((item) => item.isDirectory() && runId(item.name)).slice(0, 256).map((item) => item.name);
+    const entries = (await fs.readdir(context.root, { withFileTypes: true }))
+      .filter((item) => item.isDirectory() && runId(item.name));
+    const candidates = await Promise.all(entries.map(async ({ name: id }) => {
+      const stat = await fs.lstat(path.join(context.root, id, 'current.json'), { bigint: true }).catch(() => null);
+      return { id, mtime: stat?.mtimeNs ?? 0n };
+    }));
+    candidates.sort((left, right) => left.mtime === right.mtime ? left.id.localeCompare(right.id) : left.mtime > right.mtime ? -1 : 1);
+    ids = candidates.slice(0, 256).map(({ id }) => id);
   } catch { return []; }
   const owners = await readOwners(context, ids);
+  const effectiveUpdatedAt = (run) => Math.max(run.entry.updatedAt, run.meta.terminalAt ?? 0);
   const ordered = [...owners.values()].map(({ run }) => run).filter((run) => run
     && sameSourceIdentity(run.entry.installedIdentity, context.sourceIdentity)
     && (allWorkspaces || run.entry.workspace === workspace) && !expired(run.meta, Date.now(), context))
-    .sort((left, right) => right.entry.updatedAt - left.entry.updatedAt || left.handle.localeCompare(right.handle));
+    .sort((left, right) => effectiveUpdatedAt(right) - effectiveUpdatedAt(left) || left.handle.localeCompare(right.handle));
   const result = [];
   for (const run of ordered) {
     try {
@@ -575,10 +582,11 @@ export async function listRuns(context, { workspace = process.cwd(), allWorkspac
       const currentState = final?.state ?? (run.meta.worker && !await workerAlive(context, run.meta) ? 'unknown' : snapshot.state);
       if (state !== undefined && state !== currentState) continue;
       const answer = await readExecutionAnswer(run);
-      const { name, executor, model, updatedAt, executionId, workspace: runWorkspace } = run.entry;
-      result.push({ handle: run.handle, name, executor, ...(model === undefined ? {} : { model }), updatedAt, executionId,
+      const { name, executor, executionId, workspace: runWorkspace } = run.entry;
+      const model = final?.model ?? run.entry.model;
+      result.push({ handle: run.handle, name, executor, ...(model === undefined ? {} : { model }), updatedAt: effectiveUpdatedAt(run), executionId,
         workspace: runWorkspace, state: currentState, answerKind: answer.kind, answerBytes: answer.bytes,
-        ...(answer.path ? { answerPath: answer.path, source: answer.source } : {}), localTreeStopped: final?.localTreeStopped ?? run.meta.localTreeStopped });
+        ...(answer.path ? { answerPath: answer.path, source: answer.source } : {}), localTreeStopped: run.meta.localTreeStopped === true });
       if (result.length >= limit) break;
     } catch { /* Invalid or unavailable entries are omitted. */ }
   }

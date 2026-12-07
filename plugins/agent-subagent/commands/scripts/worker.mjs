@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { atomicJson, atomicText, readJson, writeExclusiveText, fileFailureDiagnostic } from './runtime/files.mjs';
+import { atomicJson, atomicText, readJson, writeExclusiveText, updateOwnedText, fileFailureDiagnostic } from './runtime/files.mjs';
 import { ADAPTER_PROTOCOL_VERSION, LIMITS, redact, fail } from './runtime/contracts.mjs';
 import { sanitizeDiagnostics, summarizeDiagnostics } from './runtime/diagnostics.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from './runtime/protocol.mjs';
@@ -42,7 +42,8 @@ export async function runWorker(directory) {
   let stopReason, stoppingAt, eventSequence = 0, stderrBytes = 0, writes = Promise.resolve(), eventWrites = Promise.resolve();
   let binding = { recoverable: false };
   let answer = { kind: 'missing', bytes: 0 };
-  let mirrorOutputWritten;
+  let answerGeneration = 0, answerTurnId;
+  let mirrorOwner = null, mirrorOutputWritten;
   let bridge = null, bridgeClosing = null, ready = false, communicationEnabled = false, passiveDelivery = 'none';
   let adapterIdle = false, draining = false, closingStarted = false;
   const protocol = createProtocolState();
@@ -131,6 +132,7 @@ export async function runWorker(directory) {
       resolveDelivery({ status: 'unknown', code: 'inputDeliveryUnknown' });
     };
     pendingDeliveries.set(id, {
+      beforeAnswerGeneration: answerGeneration,
       resolve: (delivery) => {
         signal?.removeEventListener('abort', onAbort);
         resolveDelivery(delivery);
@@ -154,13 +156,26 @@ export async function runWorker(directory) {
     binding = { ...binding, ...evidence };
     await atomicJson(path.join(directory, 'binding.json'), binding);
   };
-  const saveAnswer = async (rawText) => {
+  const invalidateSupersededAnswer = async () => {
+    for (const name of ['answer.md', 'draft.md']) {
+      await fs.unlink(path.join(directory, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    }
+    answer = { kind: 'missing', bytes: 0 };
+    answerTurnId = undefined;
+    mirrorOutputWritten = undefined;
+    await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+  };
+  const saveAnswer = async (rawText, turnId) => {
     const content = sanitize(rawText);
     await atomicText(path.join(directory, 'answer.md'), content);
     answer = { kind: 'complete', bytes: Buffer.byteLength(content) };
+    answerGeneration++;
+    answerTurnId = turnId ?? binding.turnId;
     if (prepared.outputFile !== undefined) {
       try {
-        await writeExclusiveText(prepared.outputFile, content);
+        mirrorOwner = mirrorOwner === null
+          ? await writeExclusiveText(prepared.outputFile, content)
+          : await updateOwnedText(mirrorOwner, content);
         mirrorOutputWritten = true;
       } catch {
         mirrorOutputWritten = false;
@@ -168,20 +183,27 @@ export async function runWorker(directory) {
     }
     await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
   };
+  const saveDraft = async (rawText) => {
+    const content = sanitize(rawText);
+    if (!content.trim()) return;
+    await atomicText(path.join(directory, 'draft.md'), content);
+    if (answer.kind !== 'complete') {
+      answer = { kind: 'draft', bytes: Buffer.byteLength(content) };
+      await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+    }
+  };
   const acceptEvent = async (frame) => {
     if (frame.type === 'binding') {
       const { protocolVersion, type, ...evidence } = frame;
       await saveBinding(evidence);
-    } else if (frame.type === 'draft') {
-      const content = sanitize(frame.text);
-      await atomicText(path.join(directory, 'draft.md'), content);
-      if (answer.kind !== 'complete') {
-        answer = { kind: 'draft', bytes: Buffer.byteLength(content) };
-        await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+      if (request.communication && frame.turnId !== undefined && answer.kind === 'complete' && frame.turnId !== answerTurnId) {
+        await invalidateSupersededAnswer();
       }
+    } else if (frame.type === 'draft') {
+      await saveDraft(frame.text);
     } else if (frame.type === 'answer') {
       if (frame.turnId !== undefined) await saveBinding({ turnId: frame.turnId });
-      await saveAnswer(frame.text);
+      await saveAnswer(frame.text, frame.turnId);
     } else if (frame.type === 'ready') {
       await saveBinding({ recoverable: frame.initialization.capabilities.recovery.status === 'enabled' });
       ready = true;
@@ -199,6 +221,9 @@ export async function runWorker(directory) {
     } else if (frame.type === 'delivery') {
       const pending = pendingDeliveries.get(frame.id);
       if (!pending) fail('protocolInvalid', 'The delivery does not match a pending input.');
+      if (frame.status === 'submitted' && answer.kind === 'complete' && answerGeneration === pending.beforeAnswerGeneration) {
+        await invalidateSupersededAnswer();
+      }
       pendingDeliveries.delete(frame.id);
       const settled = outboxSettleById.get(frame.id);
       const { protocolVersion: _v, type: _t, id: _id, ...delivery } = frame;
@@ -220,7 +245,10 @@ export async function runWorker(directory) {
     } else if (frame.type === 'result') {
       const { protocolVersion, type, sessionId, text, ...metadata } = frame;
       if (sessionId !== undefined && binding.sessionId === undefined) await saveBinding({ sessionId });
-      if (answer.kind !== 'complete' && text?.trim()) await saveAnswer(text);
+      if (answer.kind !== 'complete' && text?.trim()) {
+        if (frame.state === 'completed') await saveAnswer(text);
+        else await saveDraft(text);
+      }
       closingStarted = true;
       adapterIdle = false;
       void closeBridge(frame.state === 'unknown' ? 'error' : frame.state);

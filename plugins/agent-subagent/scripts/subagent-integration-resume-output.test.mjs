@@ -184,3 +184,52 @@ test('first and repeated session confirmations do not repeat the ready notificat
   }
   await first.finish(); await f.stopped(first.run);
 });
+
+// Test Value Gate: a fast second turn can finish before the delivery receipt.
+// Its answer must still replace the owned export and survive final cleanup.
+test('a fast second interactive answer replaces the owned output file', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const output = path.join(f.workspace, 'owned.md');
+  const run = await f.run({
+    skipAnswer: true,
+    initialTurnFrames: [{ type: 'answer', text: 'First turn.', turnId: 'turn-1' }],
+    beforeDelivery: [{ type: 'binding', turnId: 'turn-2' }, { type: 'answer', text: 'Second turn.', turnId: 'turn-2' }],
+  }, { extra: ['--interactive', '--output-file', output] });
+  await f.initialized(run);
+  await eventually(async () => await fs.readFile(output, 'utf8') === 'First turn.', 'first answer mirror');
+  successful(await f.command(['send', '--run', run.run, '--text', 'Continue.']), 'send');
+  const { directory } = await f.evidence(run.run);
+  await eventually(async () => await fs.readFile(path.join(directory, 'answer.md'), 'utf8') === 'Second turn.', 'second answer');
+  await eventually(async () => (await fs.readdir(path.join(directory, 'outbox'))).length === 0, 'second input delivered');
+  await run.finish();
+  const { result } = await f.stopped(run.run);
+  assert.equal(result.state, 'completed');
+  assert.equal(result.mirrorOutputWritten, true);
+  assert.equal(await fs.readFile(output, 'utf8'), 'Second turn.');
+  assert.ok(!result.diagnostics?.some(({ code }) => code === 'mirrorOutputFailed'));
+});
+
+// Test Value Gate: replacing a mirror transfers control of that pathname.
+// Writing another answer must preserve the foreign file and report the failed mirror.
+test('a second interactive answer preserves an externally replaced output file', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const output = path.join(f.workspace, 'replaced.md');
+  const run = await f.run({
+    skipAnswer: true,
+    initialTurnFrames: [{ type: 'answer', text: 'First turn.' }],
+    afterDelivery: [{ type: 'answer', text: 'Second turn.' }],
+  }, { extra: ['--interactive', '--output-file', output] });
+  await f.initialized(run);
+  await eventually(async () => await fs.readFile(output, 'utf8') === 'First turn.', 'first answer mirror');
+  await fs.rename(output, path.join(f.workspace, 'old-mirror.md'));
+  await fs.writeFile(output, 'Foreign content.');
+  successful(await f.command(['send', '--run', run.run, '--text', 'Continue.']), 'send');
+  const { directory } = await f.evidence(run.run);
+  await eventually(async () => await fs.readFile(path.join(directory, 'answer.md'), 'utf8') === 'Second turn.', 'second answer');
+  await run.finish();
+  const { result } = await f.stopped(run.run);
+  assert.equal(result.state, 'completed');
+  assert.equal(result.mirrorOutputWritten, false);
+  assert.ok(result.diagnostics.some(({ code }) => code === 'mirrorOutputFailed'));
+  assert.equal(await fs.readFile(output, 'utf8'), 'Foreign content.');
+});

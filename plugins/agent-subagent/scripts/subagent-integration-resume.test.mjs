@@ -108,3 +108,23 @@ test('failed and cancelled executions resume and a new unsupported conclusion cl
   assert.equal(field(refused.stderr, 'code'), 'resumeUnsupported');
   assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\ngeneration\ngeneration\n');
 });
+
+// Test Value Gate: waiting for a newly spawned resumed worker must observe its
+// own process identity and deliver the new execution's completed answer.
+test('resuming with a positive wait observes the new worker on POSIX', { timeout: testTimeoutMs, skip: process.platform === 'win32' }, async (t) => {
+  const f = await fixture(t);
+  const first = await f.run({ resume: true, finishImmediately: true });
+  successful(first, 'run');
+  await f.stopped(first.run);
+  for (const extra of [['--wait'], ['--wait-ms', '10000']]) {
+    const resumed = await f.resume(first, 'Continue the bound session.', {
+      resume: true, finishImmediately: true, readyDelay: 250, finalText: 'Resumed answer.',
+    }, { extra: [...extra, '--json'] });
+    successful(resumed, 'run');
+    const data = JSON.parse(resumed.stdout);
+    assert.equal(data.state, 'completed');
+    assert.equal(data.answer, 'complete');
+    assert.equal(data.text, 'Resumed answer.');
+    await f.stopped(first.run);
+  }
+});

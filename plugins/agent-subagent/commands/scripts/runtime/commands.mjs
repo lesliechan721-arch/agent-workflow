@@ -110,6 +110,7 @@ async function launchRun(context, run, prepared, request) {
     if (request.waitMs === 0) return response(request, runMetadata(run));
     const until = Date.now() + request.waitMs;
     for (;;) {
+      context.table = undefined;
       // Reopen this execution so a changed current pointer cannot change
       // which result this submission reports.
       run = await observeRun(context, await openRun(context, run.handle, { executionId: run.meta.executionId }));
@@ -121,7 +122,6 @@ async function launchRun(context, run, prepared, request) {
       if (remaining <= 0) {
         return response(request, { ...await reportRun(run, request, { inline: false }), state: 'running' });
       }
-      context.table = undefined;
       await delay(Math.min(80, remaining));
     }
   } catch (error) {
@@ -142,8 +142,15 @@ async function eventReport(run, request, data, { includeGaps = false } = {}) {
   data.next_since = events.at(-1)?.seq ?? request.since ?? 0;
   if (includeGaps && run.result) {
     const delivered = new Set(events.filter((event) => event.type === 'delivery').map((event) => event.gap));
-    const gaps = (await recordFiles(run, 'gaps')).filter((name) => !delivered.has(name));
-    if (gaps.length) data.gaps = await Promise.all(gaps.map((name) => readRecord(run, 'gaps', name)));
+    const gaps = new Set(await recordFiles(run, 'gaps'));
+    const outbox = await recordFiles(run, 'outbox');
+    const pending = [...new Set([...gaps, ...outbox])].filter((name) => !delivered.has(name)).sort();
+    if (pending.length) data.gaps = await Promise.all(pending.map(async (name) => {
+      if (gaps.has(name)) return readRecord(run, 'gaps', name);
+      const { id, text, phase } = await readRecord(run, 'outbox', name);
+      return phase === 'queued' ? { id, text, status: 'notSubmitted', code: 'runClosed' }
+        : { id, text, status: 'unknown', code: 'inputDeliveryUnknown' };
+    }));
   }
 }
 
@@ -172,7 +179,10 @@ export async function waitRuns(context, request) {
       }
     }
     const status = settled + errors === runs.length ? 'settled'
-      : mode === 'any' && settled ? 'ready' : mode === 'any' && hasEvents ? 'events' : 'timeout';
+      : mode === 'any' && settled ? 'ready'
+        : mode === 'any' && hasEvents ? 'events'
+          : mode === 'any' && errors ? 'error'
+            : 'timeout';
     const remaining = until - Date.now();
     if (status === 'settled' || mode === 'any' && (settled || hasEvents || errors) || remaining <= 0) {
       return response(request, { mode, status, runs }, errors ? 1 : 0);
@@ -203,13 +213,15 @@ async function recoverRun(context, run, dependencies) {
     const config = await readJson(path.join(run.directory, 'execution.json'), LIMITS.resultBytes);
     prepared = await prepareRecover(config, binding, dependencies);
     const { command, entrypoint, args, env } = prepared.executable;
+    const token = randomBytes(24).toString('hex');
+    const environment = { ...(env ?? prepared.environment), AW_SUBAGENT_PROCESS_TOKEN: token };
     const protocol = createProtocolState();
     protocol.acceptWorker(prepared.request);
     const decoder = createFrameDecoder({ direction: 'adapter', onFrame: (value) => { frame = protocol.acceptAdapter(value); } });
     const timeout = AbortSignal.timeout(prepared.timeoutMs);
     const signal = dependencies.signal ? AbortSignal.any([timeout, dependencies.signal]) : timeout;
-    const result = await runProbeProcess({ command, args: args ?? [entrypoint], env }, {
-      cwd: prepared.request.workspace, env: prepared.environment,
+    const result = await runProbeProcess({ command, args: args ?? [entrypoint], env: environment }, {
+      cwd: prepared.request.workspace,
       input: `${JSON.stringify(prepared.request)}\n`, maxOutputBytes: LIMITS.resultBytes + 1,
       signal, containment: { windowsJobExecutable },
     });
@@ -217,7 +229,7 @@ async function recoverRun(context, run, dependencies) {
     decoder.end();
     if (result.code !== 0 || !frame) fail(...recoveryErrors.failed);
   } catch (error) {
-    if (['recoveryNotFound', 'recoveryUnsupported', 'recoveryAmbiguous'].includes(error.code)) throw error;
+    if (['recoveryNotFound', 'recoveryUnsupported', 'recoveryAmbiguous', 'recoveryFailed'].includes(error.code)) throw error;
     fail(...recoveryErrors.failed);
   }
   if (frame.status !== 'recovered') {
@@ -249,10 +261,13 @@ export async function readRun(context, request, dependencies) {
     const diagnostics = runDiagnostics(run, recovery, request.showDiagnostics);
     if (diagnostics.length) data.diagnostics = diagnostics;
   }
-  if (!request.meta || request.since !== undefined) await eventReport(run, request, data, { includeGaps: request.since === undefined });
+  if ((!request.meta && !sliced) || request.since !== undefined) await eventReport(run, request, data, { includeGaps: request.since === undefined });
   if (sliced || request.outputFile) {
     if (!run.answer.path) fail('answerMissing', 'This execution has no saved answer.');
-    const slice = await readUtf8Slice(run.answer.path, request.offset, request.limit);
+    const slice = sliced
+      ? await readUtf8Slice(run.answer.path, request.offset, request.limit)
+      : await readUtf8Slice(run.answer.path, 0, Number.MAX_SAFE_INTEGER);
+    if (!sliced && !slice.eof) fail('fileChanged', 'The text file changed while it was read.');
     data.bytes = slice.totalBytes;
     if (sliced) {
       data.slice = `${slice.offset}..${slice.endOffset}`;

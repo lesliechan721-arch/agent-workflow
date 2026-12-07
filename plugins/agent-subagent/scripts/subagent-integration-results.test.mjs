@@ -2,6 +2,8 @@ import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import { fixture as adapterFixture, configureParentCodex } from './fixtures/adapter-v8.mjs';
 import { fixture, eventually, testTimeoutMs, blocks, field, successful } from './fixtures/subagent-integration.mjs';
 
 // Test Value Gate: both CLI readers replay the same durable events and expose
@@ -134,4 +136,214 @@ test('list orders owned runs and filters by workspace, state and limit', { timeo
     assert.deepEqual(all.map(({ run }) => run), [other.run, running.run, completed.run]);
     assert.ok(all.every(({ updated_at }, index) => index === 0 || updated_at <= all[index - 1].updated_at));
   } finally { await fs.writeFile(currentFile, original); }
+});
+
+// Test Value Gate: an answer within the backend limit can grow beyond it after
+// redaction. Completion and a full export must preserve all sanitized bytes.
+for (const source of ['envFrom', 'AUTH']) test(`redaction-expanded answers complete and export in full (${source})`, { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const codex = await adapterFixture(t, 'codex');
+  const environment = await configureParentCodex(f, codex, source === 'envFrom' ? { envFrom: { SERVICE_DATA: 'SOURCE' } } : {});
+  const secret = 'Q7z';
+  const count = 450000;
+  const tail = '\nEND OF REPORT.\n';
+  const answerFile = path.join(f.directory, 'backend-answer.md');
+  await fs.writeFile(answerFile, (secret + ' ').repeat(count) + tail);
+  const run = await f.run({}, {
+    extra: ['--wait', '--json'],
+    env: { ...environment, FIXTURE_ANSWER_FILE: answerFile, ...(source === 'envFrom' ? { SOURCE: secret } : { FIXTURE_AUTH: secret }) },
+  });
+  successful(run, 'run');
+  const result = JSON.parse(run.stdout);
+  assert.equal(result.state, 'completed');
+  assert.equal(result.answer, 'complete');
+  const expected = Buffer.from('[redacted] '.repeat(count) + tail);
+  assert.equal(result.bytes, expected.length);
+  const output = path.join(f.workspace, 'expanded.md');
+  const exported = await f.command(['read', '--run', run.run, '--output-file', output, '--json']);
+  successful(exported, 'read');
+  const actual = await fs.readFile(output);
+  assert.equal(actual.length, expected.length);
+  assert.ok(actual.equals(expected), 'exported bytes must include the redacted answer and its tail');
+});
+
+// Test Value Gate: text paging only replays the message history on request,
+// while the ordinary read still exposes events and a replay cursor.
+test('text slices replay events only with an explicit cursor', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run({ messages: ['One queued event.'], finishImmediately: true }, { extra: ['--interactive'] });
+  await f.initialized(run);
+  await f.stopped(run.run);
+  for (const [flags, expectsEvents] of [[['--offset', '0', '--limit', '16'], false],
+    [['--offset', '0', '--limit', '16', '--since', '0'], true], [[], true]]) {
+    const read = await f.command(['read', '--run', run.run, '--json', ...flags]);
+    successful(read, 'read');
+    const data = JSON.parse(read.stdout);
+    assert.deepEqual(data.events?.map(({ text }) => text), expectsEvents ? ['One queued event.'] : undefined);
+    assert.equal(data.next_since, expectsEvents ? 1 : undefined);
+  }
+});
+
+// Test Value Gate: a send racing terminal publication must remain visible
+// with its actual delivery uncertainty and survive repeated read-only reports.
+test('terminal reads report late queued and writing inputs without consuming them', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run({ finishImmediately: true }, { extra: ['--interactive'] });
+  await f.initialized(run);
+  const { directory } = await f.stopped(run.run);
+  const queued = { id: 'a'.repeat(32), text: 'Late queued input.', phase: 'queued' };
+  const writing = { id: 'b'.repeat(32), text: 'Late writing input.', phase: 'writing' };
+  const gap = { id: 'c'.repeat(32), text: 'Previously finalized input.', status: 'unknown', code: 'inputDeliveryUnknown' };
+  const files = [
+    ['outbox/01.json', queued],
+    ['outbox/02.json', { ...queued, id: gap.id, text: gap.text }],
+    ['gaps/02.json', gap],
+    ['outbox/03.json', writing],
+  ];
+  for (const [name, record] of files) await fs.writeFile(path.join(directory, name), JSON.stringify(record));
+  const args = ['read', '--run', run.run];
+  const read = await f.command([...args, '--json']);
+  successful(read, 'read');
+  assert.deepEqual(JSON.parse(read.stdout).gaps, [
+    { id: queued.id, text: queued.text, status: 'notSubmitted', code: 'runClosed' },
+    gap,
+    { id: writing.id, text: writing.text, status: 'unknown', code: 'inputDeliveryUnknown' },
+  ]);
+  const plain = await f.command(args);
+  successful(plain, 'read');
+  assert.deepEqual(blocks(plain.stdout, 'INPUT'), [queued.text, gap.text, writing.text]);
+  for (const [name, record] of files) assert.equal(await fs.readFile(path.join(directory, name), 'utf8'), JSON.stringify(record));
+});
+
+// Test Value Gate: an older submission that completed most recently must rise
+// to the top of the list with its actual completion timestamp.
+test('list orders completed work by terminal activity', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const earlier = await f.run();
+  await f.initialized(earlier);
+  const later = await f.run({ finishImmediately: true });
+  await f.initialized(later);
+  await f.stopped(later.run);
+  await earlier.finish();
+  const { meta } = await f.stopped(earlier.run);
+  const listed = await f.command(['list', '--json']);
+  assert.equal(listed.code, 0);
+  const { runs } = JSON.parse(listed.stdout);
+  assert.deepEqual(runs.map(({ run }) => run), [earlier.run, later.run]);
+  assert.ok(runs[0].updated_at >= meta.terminalAt);
+});
+
+// Test Value Gate: the backend may select a model even when no override was
+// submitted, and that observed model belongs in the public run list.
+test('list exposes the backend-reported model without an override', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run({ finishImmediately: true, finalModel: 'backend-selected-model' });
+  await f.initialized(run);
+  await f.stopped(run.run);
+  const listed = await f.command(['list', '--json']);
+  assert.equal(listed.code, 0);
+  assert.equal(JSON.parse(listed.stdout).runs[0].model, 'backend-selected-model');
+});
+
+// Test Value Gate: after explicit stop clears a crashed run's remaining tree,
+// list must use current ownership evidence instead of the older final record.
+test('list reflects tree cleanup after a crashed run is stopped', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run();
+  await f.initialized(run);
+  const { meta } = await f.evidence(run.run);
+  process.kill(meta.worker.pid, 'SIGKILL');
+  await f.waitTerminal(run.run);
+  assert.equal((await f.evidence(run.run)).result.localTreeStopped, false);
+  const stopped = await f.command(['stop', '--run', run.run, '--json']);
+  successful(stopped, 'stop');
+  assert.equal((await f.evidence(run.run)).meta.localTreeStopped, true);
+  const listed = await f.command(['list', '--json']);
+  assert.equal(listed.code, 0);
+  assert.equal(JSON.parse(listed.stdout).runs[0].local_stopped, true);
+});
+
+// Test Value Gate: the run and read export entry points accept ordinary parent
+// aliases and reject occupied or linked final paths without modifying them.
+test('exports resolve linked parents and reject final symbolic links', { timeout: testTimeoutMs, skip: process.platform === 'win32' }, async (t) => {
+  const f = await fixture(t);
+  const alias = path.join(f.directory, 'workspace-alias');
+  await fs.symlink(f.workspace, alias);
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-export-alias-'));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
+  for (const [index, parent, relative] of [[0, alias, false], [1, temporary, false], [2, alias, true]]) {
+    const mirror = `mirror-${index}.md`;
+    const saved = `read-${index}.md`;
+    const output = (name) => relative ? './' + name : path.join(parent, name);
+    const run = await f.run({ finishImmediately: true }, {
+      cwd: parent, extra: ['--output-file', output(mirror), '--wait', '--json'],
+    });
+    successful(run, 'run');
+    const canonical = await fs.realpath(parent);
+    assert.equal(field(run.stdout, 'exported'), path.join(canonical, mirror));
+    const exported = await f.command(['read', '--run', run.run, '--output-file', output(saved), '--json'], { cwd: parent });
+    successful(exported, 'read');
+    assert.equal(field(exported.stdout, 'exported'), path.join(canonical, saved));
+    for (const name of [mirror, saved]) assert.equal(await fs.readFile(path.join(parent, name), 'utf8'), 'Complete final answer.');
+    await f.stopped(run.run);
+  }
+  const existing = path.join(f.workspace, 'existing.md');
+  const missing = path.join(f.workspace, 'missing.md');
+  const live = path.join(f.workspace, 'live-link.md');
+  const dangling = path.join(f.workspace, 'dangling-link.md');
+  await fs.writeFile(existing, 'Keep this.');
+  await fs.symlink(existing, live);
+  await fs.symlink(missing, dangling);
+  const prior = await f.run({ finishImmediately: true });
+  await f.initialized(prior);
+  await f.stopped(prior.run);
+  for (const [output, code] of [[live, 'outputFileInvalid'], [dangling, 'outputFileInvalid'],
+    [missing + '/', 'outputFileInvalid'], [existing, 'outputFileExists']]) {
+    const run = await f.run({}, { extra: ['--output-file', output, '--json'] });
+    const read = await f.command(['read', '--run', prior.run, '--output-file', output, '--json']);
+    for (const response of [run, read]) {
+      assert.equal(response.code, code === 'outputFileInvalid' ? 2 : 1);
+      assert.equal(field(response.stdout, 'code'), code);
+    }
+  }
+  assert.equal(await fs.readFile(existing, 'utf8'), 'Keep this.');
+  assert.equal(await fs.readlink(live), existing);
+  assert.equal(await fs.readlink(dangling), missing);
+  await assert.rejects(fs.lstat(missing), { code: 'ENOENT' });
+});
+
+// Test Value Gate: wait-any with an unavailable handle must return promptly
+// with an error status while the other handle is still running.
+test('wait any reports a handle error before the timeout', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run();
+  await f.initialized(run);
+  const missing = 'aw8-' + 'z'.repeat(11) + '-' + 'z'.repeat(22);
+  const timeoutMs = 10000;
+  const waited = await f.command(['wait', '--run', run.run, '--run', missing, '--mode', 'any', '--timeout-ms', String(timeoutMs), '--json']);
+  assert.equal(waited.code, 1);
+  assert.ok(waited.elapsedMs < timeoutMs, 'wait should end on the handle error');
+  const data = JSON.parse(waited.stdout);
+  assert.equal(data.status, 'error');
+  assert.equal(data.runs[0].state, 'running');
+  assert.equal(data.runs[1].code, 'runUnavailable');
+});
+
+// Test Value Gate: a failed generation with no usable text must remain
+// answer=missing, including when an external adapter sends a whitespace frame.
+for (const backend of ['codex', 'managed fixture']) test(`blank draft leaves no saved answer (${backend})`, { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const env = backend === 'codex'
+    ? await configureParentCodex(f, await adapterFixture(t, 'codex', 'empty failed turn'))
+    : {};
+  const run = await f.run({ state: 'failed', skipAnswer: true, drafts: [' \r\n\t'], finishImmediately: true }, { env });
+  successful(run, 'run');
+  const { directory } = await f.stopped(run.run);
+  const read = await f.command(['read', '--run', run.run, '--json']);
+  successful(read, 'read');
+  const data = JSON.parse(read.stdout);
+  assert.equal(data.state, 'failed');
+  assert.equal(data.answer, 'missing');
+  assert.equal(data.bytes, 0);
+  await assert.rejects(fs.lstat(path.join(directory, 'draft.md')), { code: 'ENOENT' });
 });

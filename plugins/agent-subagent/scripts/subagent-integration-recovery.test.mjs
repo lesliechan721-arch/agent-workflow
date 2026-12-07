@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
+import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
+import { fixture as adapterFixture, configureParentCodex } from './fixtures/adapter-v8.mjs';
 import { createRun, observeRun, openRun, storeContext, workerAlive } from '../commands/scripts/runtime/store.mjs';
 import { protectPrivatePath, verifyPrivatePath } from '../commands/scripts/runtime/platform.mjs';
 import { fixture, sleep, eventually, windows, testTimeoutMs, blocks, field, successful } from './fixtures/subagent-integration.mjs';
@@ -472,4 +474,98 @@ test('an answer survives worker loss and recover bypasses the backend with a com
   assert.equal(data.recovery_status, 'already_complete');
   assert.equal(data.text, answer);
   await assert.rejects(fs.stat(path.join(run.runDirectory, 'recoveries.jsonl')), { code: 'ENOENT' });
+});
+
+// Test Value Gate: terminal partial text must stay a draft and leave the
+// exact-turn recovery path open, even when a run requested a mirror.
+test('non-completed result text remains a draft and permits recovery', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  for (const state of ['failed', 'cancelled', 'unknown']) {
+    const output = path.join(f.workspace, state + '.md');
+    const run = await f.run({
+      state, skipAnswer: true, resultText: 'Partial backend text.', recovery: true, finishImmediately: state !== 'cancelled',
+    }, { extra: ['--output-file', output] });
+    await f.initialized(run);
+    if (state === 'cancelled') successful(await f.command(['stop', '--run', run.run]), 'stop');
+    const { directory } = await f.stopped(run.run);
+    const read = await f.command(['read', '--run', run.run, '--json']);
+    successful(read, 'read');
+    assert.equal(field(read.stdout, 'state'), state);
+    assert.equal(field(read.stdout, 'answer'), 'draft');
+    assert.equal(await fs.readFile(path.join(directory, 'draft.md'), 'utf8'), 'Partial backend text.');
+    await assert.rejects(fs.lstat(path.join(directory, 'answer.md')), { code: 'ENOENT' });
+    await assert.rejects(fs.lstat(output), { code: 'ENOENT' });
+    const recovered = await f.command(['read', '--run', run.run, '--recover', '--json'], { env: run.env });
+    successful(recovered, 'read');
+    assert.equal(field(recovered.stdout, 'recovery_status'), 'recovered');
+    assert.equal(field(recovered.stdout, 'source'), 'recovered');
+  }
+});
+
+// Test Value Gate: a crash during a new turn must expose that turn's draft and
+// recover its exact backend answer. Unbound submitted input must also clear stale text.
+for (const bound of [true, false]) test(`a new interactive turn supersedes stale answer evidence (bound=${bound})`, { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run({
+    recovery: true, turnId: 'turn-1', recoveryTurn: 'turn-2',
+    initialTurnFrames: [{ type: 'answer', text: 'First turn.', turnId: 'turn-1' }],
+    beforeDelivery: bound ? [{ type: 'binding', turnId: 'turn-2' }] : [],
+    afterDelivery: [{ type: 'draft', text: 'Second turn draft.' }],
+  }, { extra: ['--interactive'] });
+  await f.initialized(run);
+  const { directory, meta } = await f.evidence(run.run);
+  await eventually(async () => await fs.readFile(path.join(directory, 'answer.md'), 'utf8') === 'First turn.', 'first answer');
+  successful(await f.command(['send', '--run', run.run, '--text', 'Continue.']), 'send');
+  await eventually(async () => await fs.readFile(path.join(directory, 'draft.md'), 'utf8') === 'Second turn draft.', 'second turn draft');
+  process.kill(meta.worker.pid, 'SIGKILL');
+  const read = await f.command(['read', '--run', run.run, '--json']);
+  successful(read, 'read');
+  assert.equal(field(read.stdout, 'answer'), 'draft');
+  assert.equal(field(read.stdout, 'text'), 'Second turn draft.');
+  if (bound) {
+    const recovered = await f.command(['read', '--run', run.run, '--recover', '--json'], { env: run.env });
+    successful(recovered, 'read');
+    assert.equal(field(recovered.stdout, 'source'), 'recovered');
+    assert.equal(field(recovered.stdout, 'recovery_status'), 'recovered');
+    const frame = JSON.parse((await fs.readFile(path.join(run.runDirectory, 'recoveries.jsonl'), 'utf8')).trim());
+    assert.equal(frame.binding.turnId, 'turn-2');
+  }
+});
+
+// Test Value Gate: abort the public recovery operation while its real POSIX
+// adapter, app-server and grandchild are live, then prove each PID is gone.
+test('aborting Codex recovery reaps the adapter and backend tree on POSIX', { timeout: testTimeoutMs, skip: windows }, async (t) => {
+  const f = await fixture(t);
+  const codex = await adapterFixture(t, 'codex', 'no terminal');
+  const environment = await configureParentCodex(f, codex);
+  const run = await f.run({}, { env: environment });
+  successful(run, 'run');
+  await f.stopped(run.run);
+  const controller = new AbortController();
+  let pids = [];
+  const alive = (pid) => {
+    try { process.kill(pid, 0); return true; }
+    catch (error) { if (error.code === 'ESRCH') return false; throw error; }
+  };
+  const recovery = executeCommand(parseCommand(['read', '--run', run.run, '--recover']), {
+    homeRoot: f.homeRoot, callerCwd: f.workspace, signal: controller.signal,
+    readCommandRuntimeConfig: async () => f.snapshot,
+    environment: { ...environment, FIXTURE_CASE: 'recovery stalls' },
+  });
+  void recovery.catch(() => {});
+  try {
+    pids = await eventually(async () => (await codex.captured()).find(({ recoveryPids }) => recoveryPids)?.recoveryPids, 'stalled recovery tree');
+    assert.equal(pids.length, 3);
+    assert.ok(pids.every(alive));
+    controller.abort();
+    await assert.rejects(recovery, { code: 'recoveryFailed' });
+    await eventually(() => pids.every((pid) => !alive(pid)), 'all three recovery processes to exit', 2000);
+  } finally {
+    controller.abort();
+    await recovery.catch(() => {});
+    for (const pid of pids.toReversed()) {
+      try { process.kill(pid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
+  }
 });

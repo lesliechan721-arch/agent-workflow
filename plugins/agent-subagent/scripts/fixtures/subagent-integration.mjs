@@ -77,8 +77,9 @@ async function finish(stopped = false) {
   if (scenario.answerGate && !stopped) { await phase('answerGateWaiting'); await signal('answer'); }
   if (ready && !scenario.closingBeforeGate) await emit({ type: 'closing', reason: stopped ? 'cancelled' : 'completed' });
   await emit({ type: 'result', state, generationStarted: ready, backendExitCode,
-    ...(!ready || stopped || scenario.skipAnswer ? {} : { text: finalText }),
+    ...(scenario.resultText !== undefined ? { text: scenario.resultText } : !ready || stopped || scenario.skipAnswer ? {} : { text: finalText }),
     ...(scenario.resultDiagnostics ? { diagnostics: scenario.resultDiagnostics } : {}),
+    ...(scenario.finalModel ? { model: scenario.finalModel } : {}),
     ...(state === 'completed' ? {} : { code: stopped ? 'fixtureStopped' : 'fixtureFailed' }),
     ...(stopped ? { remoteStopConfirmed: true } : {}) });
   await fs.writeFile(root + '/finished.json', JSON.stringify({ backendExitCode }));
@@ -124,6 +125,7 @@ async function start(frame) {
   ready = true;
   await phase('readySent');
   if (scenario.sessionAfterReady && !scenario.repeatSessionOnInput) await emit({ type: 'binding', sessionId: scenario.sessionId ?? frame.sessionId ?? 'fixture-session' });
+  for (const frame of scenario.initialTurnFrames ?? []) await emit(frame);
   for (const text of scenario.drafts ?? []) await emit({ type: 'draft', text });
   if (frame.communication) for (const text of scenario.messages ?? []) await emit({ type: 'message', text });
   await fs.writeFile(root + '/published.json', '{}');
@@ -151,9 +153,11 @@ for await (const line of input) {
   if (frame.type === 'message') {
     await fs.appendFile(root + '/inputs.jsonl', JSON.stringify(frame) + '\n');
     if (scenario.repeatSessionOnInput) await emit({ type: 'binding', sessionId: scenario.sessionId ?? 'fixture-session' });
+    for (const event of scenario.beforeDelivery ?? []) await emit(event);
     const status = scenario.delivery ?? 'submitted';
     await emit({ type: 'delivery', id: frame.id, status,
       ...(status === 'submitted' ? {} : { code: 'fixtureDeliveryUnknown', message: 'Fixture input submission is unknown.' }) });
+    for (const event of scenario.afterDelivery ?? []) await emit(event);
     if (scenario.echo) await emit({ type: 'message', text: frame.text });
   }
 }

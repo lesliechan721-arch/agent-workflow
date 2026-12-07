@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { createHmac, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail, identifier, text as validText, validateRecoverRequest } from './contracts.mjs';
 import { safePath, readInputFile, executablePaths, validateOutputFilePreflight } from './files.mjs';
@@ -28,6 +29,12 @@ async function outputFileFor(request, options) {
   return { outputFile: await validateOutputFilePreflight(request.outputFile, options.callerCwd) };
 }
 
+function secretValuesFingerprint(secretValues, salt = randomBytes(16).toString('hex')) {
+  const hmac = createHmac('sha256', salt);
+  for (const value of [...secretValues].sort()) hmac.update(`${Buffer.byteLength(value)}:`).update(value);
+  return { salt, digest: hmac.digest('hex') };
+}
+
 export function executionConfiguration(prepared, request = prepared) {
   const { prompt, sessionId, ...configuration } = prepared.request;
   const deadlineMs = request.deadlineMs ?? prepared.deadlineMs;
@@ -35,6 +42,7 @@ export function executionConfiguration(prepared, request = prepared) {
     ...(prepared.commandHost ? { commandHost: prepared.commandHost } : {}),
     ...(prepared.managedLaunch ? { managedLaunch: prepared.managedLaunch } : {}),
     ...(prepared.communicationLaunch ? { communicationLaunch: prepared.communicationLaunch } : {}),
+    ...(prepared.secretValues?.length ? { secretValuesDigest: secretValuesFingerprint(prepared.secretValues) } : {}),
     ...(deadlineMs === undefined ? {} : { deadlineMs }) };
 }
 
@@ -79,6 +87,14 @@ async function prepareSaved(configuration, options, purpose) {
     host = await validateCommandHost(source);
   }
   const resolved = resolveAdapterEnvironment(source, selected.executor);
+  if (purpose === 'recover' && (Object.hasOwn(configuration, 'secretValuesDigest') || resolved.secretValues.length > 0)) {
+    const { salt, digest } = configuration.secretValuesDigest ?? {};
+    if (typeof salt !== 'string' || !/^[a-f0-9]{32}$/.test(salt) ||
+        typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) ||
+        secretValuesFingerprint(resolved.secretValues, salt).digest !== digest) {
+      fail('recoveryFailed', 'The credential environment changed since this execution ran, so recovered text cannot be safely redacted.');
+    }
+  }
   if (host) Object.assign(resolved.environment, { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome });
   let frozenLaunch, communicationLaunch;
   try {

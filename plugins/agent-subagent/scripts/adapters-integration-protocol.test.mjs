@@ -94,3 +94,14 @@ test('installed adapter rejects the previous protocol version before negotiation
   assert.deepEqual(response.frames, []);
   await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
 });
+
+// Test Value Gate: an empty backend delta must not publish a draft frame to
+// any adapter protocol consumer, even when closing flushes pending output.
+test('Codex does not emit a draft for an empty failed turn', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t, 'codex', 'empty failed turn');
+  const run = f.start();
+  run.send(f.request);
+  assert.equal((await run.waitFor('result')).state, 'failed');
+  assert.equal((await run.exit).code, 0);
+  assert.ok(!run.frames.some(({ type }) => type === 'draft'));
+});

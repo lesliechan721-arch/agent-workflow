@@ -6,7 +6,7 @@ import { summarizeDiagnostics } from '../runtime/diagnostics.mjs';
 import { safePath, readLimited, textFromBytes } from '../runtime/files.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from '../runtime/protocol.mjs';
 import { safeSpawn, resolveSafeCommand } from '../runtime/platform.mjs';
-import { observeTree, stopOwnedTree } from '../runtime/processes.mjs';
+import { captureProcessScope, observeTree, processIdentity, stopOwnedTree } from '../runtime/processes.mjs';
 import { INTROSPECTION_MAX_BYTES } from '../introspection/protocol.mjs';
 import { INTROSPECTION_TIMEOUT_MS } from '../introspection/process.mjs';
 import { presentIntrospectionFrame, probePresentation } from '../introspection/presentation.mjs';
@@ -147,7 +147,10 @@ async function launchBackend(context, command, args) {
   const child = await safeSpawn(command, args, {
     cwd: context.request.workspace, env: context.executable?.env ?? context.environment,
     resourceDirectory: context.request.runtime?.directory, stdio: ['pipe', 'pipe', 'pipe'],
-    shell: false, detached: context.request.type === 'recover' && process.platform !== 'win32',
+    // The CLI owns the recovery adapter's group. Standalone recovery needs
+    // its own backend group because its caller's group cannot be claimed.
+    shell: false, detached: context.request.type === 'recover' && process.platform !== 'win32' &&
+      process.env.AW_SUBAGENT_PROCESS_TOKEN !== context.environment.AW_SUBAGENT_PROCESS_TOKEN,
   });
   const done = deferred();
   const closed = deferred();
@@ -226,11 +229,17 @@ async function launchBackend(context, command, args) {
 
 async function recoverAdapter(request, descriptor, signal) {
   const controller = new AbortController();
+  const inheritedToken = process.env.AW_SUBAGENT_PROCESS_TOKEN;
+  const canShareScope = /^[a-f0-9]{48}$/.test(inheritedToken ?? '') &&
+    (process.platform === 'win32' || Boolean(await processIdentity(process.pid)
+      .then((identity) => identity && captureProcessScope(identity, inheritedToken))
+      .catch(() => null)));
+  const token = canShareScope ? inheritedToken : randomBytes(24).toString('hex');
   const context = {
     request, signal: AbortSignal.any([signal, controller.signal, AbortSignal.timeout(15000)]),
     environment: {
       ...process.env,
-      AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex'),
+      AW_SUBAGENT_PROCESS_TOKEN: token,
     },
     diagnostics: [], abort: (code) => controller.abort(Object.assign(new Error('Recovery backend failed.'), { code })),
   };
@@ -312,6 +321,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
   const run = async (request) => {
     const controller = new AbortController();
     let draftTimer, pendingDraft, lastDraft;
+    let answerPublished = false;
     const publish = (frame) => {
       void emit(frame).catch((error) => shutdown('channelError', error.code ?? 'channelWriteFailed'));
     };
@@ -343,6 +353,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
       emitDraft(text, { boundary = false } = {}) {
         if (closing || context.signal.aborted) return;
         if (!answerText(text)) { context.abort('adapterOutputTooLarge'); return; }
+        if (!text.trim()) return;
         pendingDraft = text;
         if (boundary) flushDraft();
         else draftTimer ??= setTimeout(flushDraft, DRAFT_INTERVAL_MS);
@@ -351,6 +362,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
         if (!text.trim()) return;
         if (!answerText(text)) { context.abort('adapterOutputTooLarge'); return; }
         flushDraft();
+        answerPublished = true;
         publish({ type: 'answer', text, ...(turnId ? { turnId } : {}) });
         lastDraft = undefined;
       },
@@ -479,7 +491,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
           result.remoteStopConfirmed = false;
         }
       }
-      if (result.state === 'completed' && (result.backendExitCode !== 0 || context.generationStarted !== true || !result.text?.trim())) Object.assign(result, { state: 'unknown', code: 'serviceTerminalConflict' });
+      if (result.state === 'completed' && (result.backendExitCode !== 0 || context.generationStarted !== true || (!answerPublished && !result.text?.trim()))) Object.assign(result, { state: 'unknown', code: 'serviceTerminalConflict' });
       await context.beginClosing(result.state === 'completed' ? 'completed' : result.state === 'cancelled' ? 'cancelled' : 'failed');
       await Promise.allSettled([...deliveries]);
       if (!ready && result.state === 'unknown' && context.generationStarted === false) result.state = 'failed';
@@ -487,7 +499,10 @@ export function adapterMain(moduleUrl, descriptor, help) {
       if (context.initialization) final.initialization = context.initialization;
       const diagnostics = summarizeDiagnostics(context.diagnostics, context.environment);
       if (diagnostics.length) final.diagnostics = diagnostics;
-      final.text = redact(final.text ?? '', process.env);
+      const redactedText = redact(final.text ?? '', process.env);
+      if (answerText(redactedText)) final.text = redactedText;
+      else if (answerPublished || final.state !== 'completed') delete final.text;
+      else final.text = redactedText;
       if (final.message) final.message = redact(final.message, process.env).slice(0, 2048);
       await emit(final);
     } finally {

@@ -664,3 +664,56 @@ nativeTest('an abrupt worker exit keeps an answer already published before closi
     localTreeStopped: observed.result.localTreeStopped }, { state: 'unknown', code: 'workerLost', answerKind: 'complete', localTreeStopped: false });
   assert.equal(await fs.readFile(observed.answer.path, 'utf8'), '答案 [redacted]');
 });
+
+// Test Value Gate: old entries from other workspaces must not crowd a newly
+// published local run out of the bounded ownership verification.
+test('list chooses recently published entries before the 256-candidate cap', async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 0);
+  const runs = new Map();
+  for (let offset = 0; offset < 260; offset += 10) {
+    await Promise.all(Array.from({ length: 10 }, async (_, index) => {
+      const workspace = path.join(homeRoot, `workspace-${offset + index}`);
+      await fs.mkdir(workspace);
+      const run = await store.createRun(context, 'fixture', workspace, identity, { executor: 'fake' });
+      await store.publishRun(context, run);
+      await ageEntry(run, 24);
+      runs.set(path.basename(run.entryDirectory), run);
+    }));
+  }
+  // Pick a run past the cap in the filesystem order, then make its current
+  // pointer newer than every other entry.
+  const ids = await fs.readdir(context.root);
+  const recent = runs.get(ids.at(-1));
+  const now = new Date();
+  await fs.utimes(path.join(recent.entryDirectory, 'current.json'), now, now);
+  const listed = await store.listRuns(context, { workspace: recent.meta.workspace });
+  assert.deepEqual(listed.map(({ handle }) => handle), [recent.handle]);
+});
+
+// Test Value Gate: recovery cannot safely redact text from an old credential
+// environment after rotation. Resume may submit a new turn with fresh values.
+test('saved execution rejects credential rotation only for recovery', async (t) => {
+  const { workspace, runtimeSnapshot } = await installWorkerFixture(t);
+  const original = 'synthetic-original-credential';
+  const rotated = 'synthetic-rotated-credential';
+  const executor = runtimeSnapshot.values.subagentCommands.find(({ key }) => key === 'resumable');
+  executor.envFrom = { SERVICE_DATA: 'SOURCE' };
+  const selected = selectExecution(runtimeSnapshot, { executor: 'resumable' });
+  const options = { runtimeSnapshot, environment: { SOURCE: original } };
+  const prepared = await prepareRun(selected, { prompt: 'Original task.', workspace }, options);
+  const file = path.join(workspace, 'execution.json');
+  await fs.writeFile(file, JSON.stringify(executionConfiguration(prepared)));
+  const savedText = await fs.readFile(file, 'utf8');
+  const configuration = JSON.parse(savedText);
+  assert.ok(!savedText.includes(original));
+  assert.ok(!Object.hasOwn(configuration, 'environment'));
+
+  const binding = { sessionId: 'session-fixture', turnId: 'turn-fixture', recoverable: true };
+  assert.deepEqual((await prepareRecover(configuration, binding, options)).secretValues, [original]);
+  const changed = { ...options, environment: { SOURCE: rotated } };
+  await assert.rejects(prepareRecover(configuration, binding, changed), { code: 'recoveryFailed' });
+  assert.equal((await prepareResume(configuration, 'Next turn.', binding.sessionId, changed)).environment.SERVICE_DATA, rotated);
+  await assert.rejects(prepareRecover({ ...configuration, secretValuesDigest: null }, binding, options), { code: 'recoveryFailed' });
+  delete configuration.secretValuesDigest;
+  await assert.rejects(prepareRecover(configuration, binding, options), { code: 'recoveryFailed' });
+});

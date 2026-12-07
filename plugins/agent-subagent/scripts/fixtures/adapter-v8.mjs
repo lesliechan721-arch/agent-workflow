@@ -104,7 +104,7 @@ if(backend==='codex' && args.length===1 && args[0]==='--version'){
  }
  process.stdout.write('codex-cli 0.153.0\\n');process.exit(0);
 }
-const answer = ${JSON.stringify(answer)};
+const answer = process.env.FIXTURE_ANSWER_FILE ? await fs.readFile(process.env.FIXTURE_ANSWER_FILE, 'utf8') : ${JSON.stringify(answer)};
 await capture({args,cwd:process.cwd(),communicationDirectory:await fs.stat(path.join(process.env.FIXTURE_RUNTIME,'communication')).then(()=>true,()=>false),environment:{HOME:process.env.HOME,NORMAL_SETTING:process.env.NORMAL_SETTING,OPENAI_API_KEY:process.env.OPENAI_API_KEY,marker:process.env.AW_SUBAGENT_PROCESS_TOKEN}});
 setTimeout(()=>process.exit(9),${windows ? 90000 : 12000}).unref();
 const emit = value => process.stdout.write(JSON.stringify(value)+'\\n');
@@ -135,6 +135,11 @@ input.on('line',async line=>{
    }
   }
   else if(value.method==='thread/read'){
+   if(scenario==='recovery stalls'){
+    const child=spawn(process.execPath,['-e','setTimeout(() => process.exit(9), 12000)'],{stdio:'ignore'});
+    await capture({ recoveryPids: [process.ppid, process.pid, child.pid] });
+    return;
+   }
    const original={id:'turn-original',status:'completed',items:[
     {type:'agentMessage',phase:'commentary',text:'Progress report'},
     {type:'agentMessage',phase:'final_answer',text:'Original answer'},
@@ -175,6 +180,12 @@ input.on('line',async line=>{
   } else if(value.method==='turn/start') {
    count++;active='turn-'+count;respond({turn:{id:active,status:'inProgress',items:[]}});
    emit({method:'turn/started',params:{threadId:'thread-fixture',turn:{id:active}}});
+   if(scenario==='empty failed turn'){
+    emit({method:'item/agentMessage/delta',params:{threadId:'thread-fixture',turnId:active,itemId:'answer-'+active,delta:''}});
+    emit({method:'turn/completed',params:{threadId:'thread-fixture',turn:{id:active,status:'failed',items:[]}}});
+    active=undefined;
+    return;
+   }
    if(scenario==='streaming'){
     const params={threadId:'thread-fixture',turnId:active,itemId:'answer-'+active};
     await capture({firstDeltaAt:Date.now()});
@@ -395,8 +406,16 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
     return { child, send, waitFor, frames, exit };
   };
   const captured = async () => (await fs.readFile(capture, 'utf8')).trim().split('\n').map(JSON.parse);
-  return { request, createCommunication, start, captured, environment, waitForCaptured: (predicate) => waitForCaptured(capture, predicate), capture, workspace, home };
+  return { request, createCommunication, start, captured, environment, entry, waitForCaptured: (predicate) => waitForCaptured(capture, predicate), capture, workspace, home };
 }
 
 
 export { fixture, windows, supported, testTimeoutMs, answer, scripts, sourceEntries, readCapturedSoFar, waitForCaptured };
+
+export async function configureParentCodex(parent, adapter, executor = {}) {
+  const profile = 'codex-profile.mjs';
+  await fs.copyFile(path.join(path.dirname(adapter.entry), profile), path.join(parent.installed, 'scripts/adapters', profile));
+  parent.snapshot.values.subagentCommands = [{ key: 'fixture', adapter: 'codex', ...executor }];
+  await parent.save();
+  return { ...adapter.environment, HOME: parent.homeRoot, USERPROFILE: parent.homeRoot };
+}
