@@ -71,7 +71,7 @@ async function fixture(t, { deadlineAt = null, communication = true, args = [], 
     child.stdout.destroy(); child.stderr.destroy();
     await fs.rm(root, { recursive: true, force: true });
   });
-  const send = (frame) => child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...frame })}\n`);
+  const send = (frame) => child.stdin.write(`${JSON.stringify({ protocolVersion: 8, ...frame })}\n`);
   const waitFor = (type) => new Promise((resolve, reject) => {
     let timer;
     const finish = (error, frame) => {
@@ -296,7 +296,7 @@ for (const sendTextMode of [undefined, 'argument']) for (const input of ['text',
 test('initialization diagnostics summarize field groups within the ready frame budget', () => {
   const diagnostics = Array.from({ length: 100 }, (_, index) => ({ code: 'profileFieldIgnored', field: `features.unknown_${index}`, message: 'Unsupported field; SYNTHETIC_SECRET is omitted.' }));
   const summary = summarizeDiagnostics(diagnostics, { API_TOKEN: 'SYNTHETIC_SECRET' });
-  const frame = { protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: summary };
+  const frame = { protocolVersion: 8, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' }, recovery: { status: 'unsupported' } } }, diagnostics: summary };
   validateFrame(frame, 'adapter');
   assert.equal(JSON.stringify(frame).includes('SYNTHETIC_SECRET'), false);
   assert.equal(summary[0].code, 'diagnosticsSummarized');
@@ -309,7 +309,7 @@ test('initialization diagnostics summarize field groups within the ready frame b
 test('initialization diagnostics handle redaction expansion without accepting invalid input', () => {
   const diagnostic = { code: 'profileFieldIgnored', field: `features.base${'f'.repeat(499)}`, message: `base${'m'.repeat(2044)}` };
   const summary = summarizeDiagnostics([diagnostic], { API_TOKEN: 'base' });
-  validateFrame({ protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: summary }, 'adapter');
+  validateFrame({ protocolVersion: 8, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' }, recovery: { status: 'unsupported' } } }, diagnostics: summary }, 'adapter');
   assert.equal(summary[0].code, diagnostic.code);
   assert.equal(summary[0].field, undefined);
   assert.match(summary[0].message, /message omitted/);
@@ -323,7 +323,7 @@ test('initialization diagnostics handle redaction expansion without accepting in
   const expanded = summarizeDiagnostics(Array.from({ length: 8 }, () => ({ code: diagnostic.code, message: 'base'.repeat(50) })), { API_TOKEN: 'base' });
   assert.equal(expanded[0].code, 'diagnosticsSummarized');
   assert.match(expanded[0].message, /^8\b/);
-  validateFrame({ protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' } } }, diagnostics: expanded }, 'adapter');
+  validateFrame({ protocolVersion: 8, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'unsupported' }, resume: { status: 'unsupported' }, recovery: { status: 'unsupported' } } }, diagnostics: expanded }, 'adapter');
   const reducible = 'long-protected-value'.repeat(110);
   for (const invalid of [{ ...diagnostic, code: 'invalid-code' }, { ...diagnostic, message: reducible }, { ...diagnostic, field: 'f'.repeat(513) }, { ...diagnostic, field: 'features.\ninvalid' }]) {
     assert.throws(() => summarizeDiagnostics([invalid], { API_TOKEN: reducible }), { code: 'protocolInvalid' });
@@ -357,7 +357,7 @@ test('adapterMain preserves generated text when hung backend cleanup hits the cl
   assert.equal(result.text, 'Completed report that must not be lost.');
 });
 
-test('codex-v7 preserves completed text and sessionId when thread/unsubscribe errors or exits early', { skip: process.platform === 'win32', timeout: 20000 }, async (t) => {
+test('codex-v8 preserves completed text and sessionId when thread/unsubscribe errors or exits early', { skip: process.platform === 'win32', timeout: 20000 }, async (t) => {
   const base = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-codex-unsub-'));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   for (const mode of ['rpc-error', 'exit-early']) {
@@ -385,15 +385,15 @@ createInterface({ input: process.stdin }).on("line", (l) => {
 });
 `, { mode: 0o755 });
     const startFrame = {
-      protocolVersion: 7, type: 'start',
+      protocolVersion: 8, type: 'start',
       run: { id: 'TestRun0001', name: 't', deadlineAt: null },
       execution: { executor: 'codex' },
       codex: { cliSource: 'cli', bypassHookTrust: false },
       args: [], workspace: dir, prompt: 'hi', communication: false, resume: false, permissionMode: 'default',
       runtime: { directory: runDir },
     };
-    const result = await new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [path.join(scripts, 'adapters/codex-v7.mjs')], {
+    const frames = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(scripts, 'adapters/codex-v8.mjs')], {
         cwd: dir, detached: true,
         env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex') },
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -409,9 +409,13 @@ createInterface({ input: process.stdin }).on("line", (l) => {
         }
       });
       child.once('error', reject);
-      child.once('close', () => resolve(frames.find((frame) => frame.type === 'result')));
+      child.once('close', () => resolve(frames));
       child.stdin.write(`${JSON.stringify(startFrame)}\n`);
     });
+    const result = frames.at(-1);
+    const answerIndex = frames.findIndex(({ type }) => type === 'answer');
+    assert.deepEqual(frames[answerIndex], { protocolVersion: 8, type: 'answer', turnId: 'turn-1', text: 'PRESERVED_REPORT_BODY' });
+    assert.ok(answerIndex < frames.findIndex(({ type }) => type === 'closing'));
     assert.equal(result.state, 'completed', mode);
     assert.equal(result.text, 'PRESERVED_REPORT_BODY', mode);
     assert.equal(result.sessionId, 'thr-keep-1', mode);
@@ -447,7 +451,7 @@ rl.on("line", (l) => {
 rl.on("close", () => process.exit(0));
 `, { mode: 0o755 });
   const startFrame = {
-    protocolVersion: 7, type: 'start',
+    protocolVersion: 8, type: 'start',
     run: { id: 'TestRun0003', name: 't', deadlineAt: null },
     execution: { executor: 'codex' },
     codex: { cliSource: 'cli', bypassHookTrust: false },
@@ -455,7 +459,7 @@ rl.on("close", () => process.exit(0));
     runtime: { directory: runDir },
   };
   const result = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(scripts, 'adapters/codex-v7.mjs')], {
+    const child = spawn(process.execPath, [path.join(scripts, 'adapters/codex-v8.mjs')], {
       cwd: dir, detached: true,
       env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex') },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -474,7 +478,7 @@ rl.on("close", () => process.exit(0));
       fs.readFile(orphanFile, 'utf8').then((raw) => {
         orphanPid = Number(raw.trim());
         clearInterval(poll);
-        setTimeout(() => child.stdin.write(`${JSON.stringify({ protocolVersion: 7, type: 'stop', reason: 'requested' })}\n`), 50);
+        setTimeout(() => child.stdin.write(`${JSON.stringify({ protocolVersion: 8, type: 'stop', reason: 'requested' })}\n`), 50);
       }).catch(() => {});
     }, 20);
     child.once('error', (error) => { clearInterval(poll); reject(error); });

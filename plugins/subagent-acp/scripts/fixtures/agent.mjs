@@ -236,7 +236,16 @@ async function receive(message) {
       chunk(params.prompt[0].text);
       return finish();
     }
-    finishText();
+    if (settings.streaming) {
+      chunk('draft ');
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hidden reasoning' } });
+      update({ sessionUpdate: 'tool_call', toolCallId: 'stream-tool', content: { type: 'text', text: 'hidden tool output' } });
+      chunk('text');
+      const release = path.join(path.dirname(process.env.ACP_TEST_TRACE), 'release-draft.flag');
+      while (!existsSync(release)) await delay(10);
+      update({ sessionUpdate: 'agent_message', messageId: v2 ? 'agent-message-' + turn : undefined, content: { type: 'text', text: 'final message' } });
+      finish();
+    } else finishText();
     if (v2 && settings.lateAck) ok(id, { messageId: 'user-' + turn });
     return;
   }

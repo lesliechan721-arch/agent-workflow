@@ -1,6 +1,7 @@
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail, redact, safeError, fields, text, absolutePath, validateCommunication, validateDelivery, validateInitialization, identifier } from '../runtime/contracts.mjs';
+import { ADAPTER_PROTOCOL_VERSION, LIMITS, fail, redact, safeError, fields, text, absolutePath, validateCommunication, validateDelivery, validateInitialization, validateBinding, validateRecovery, answerText, identifier } from '../runtime/contracts.mjs';
 import { summarizeDiagnostics } from '../runtime/diagnostics.mjs';
 import { safePath, readLimited, textFromBytes } from '../runtime/files.mjs';
 import { createFrameDecoder, createFrameWriter, createProtocolState } from '../runtime/protocol.mjs';
@@ -11,6 +12,8 @@ import { INTROSPECTION_TIMEOUT_MS } from '../introspection/process.mjs';
 import { presentIntrospectionFrame, probePresentation } from '../introspection/presentation.mjs';
 
 export { summarizeDiagnostics };
+
+const DRAFT_INTERVAL_MS = 2000;
 
 /** Resolve once in the effective backend environment, before capability preparation. */
 export async function negotiateExecutable(context, command, args = [], options = {}) {
@@ -28,7 +31,7 @@ export async function negotiateExecutable(context, command, args = [], options =
 }
 
 function validateNegotiation(value, context) {
-  if (!fields(value, ['environment', 'capabilities', 'executable']) || !fields(value.capabilities, ['communication', 'resume'])) fail('protocolInvalid', 'The adapter initialization candidate is invalid.');
+  if (!fields(value, ['environment', 'capabilities', 'executable']) || !fields(value.capabilities, ['communication', 'resume', 'recovery'])) fail('protocolInvalid', 'The adapter initialization candidate is invalid.');
   validateInitialization({ environment: value.environment, capabilities: {} });
   context.initialization = { environment: structuredClone(value.environment), capabilities: {} };
   if (value.environment.status !== 'available') fail(value.environment.code, 'The selected CLI is unavailable. Install or repair the CLI or PATH, or correct the executor, then start a new run.');
@@ -49,6 +52,7 @@ function validateNegotiation(value, context) {
   if (executable?.env) context.environment = { ...executable.env };
   context.resume = { status: !context.request.resume ? 'disabled' : resume.supported ? 'enabled' : 'unsupported' };
   context.initialization.capabilities.resume = structuredClone(context.resume);
+  context.recovery = structuredClone(value.capabilities.recovery ?? { status: 'unsupported' });
   if (context.request.sessionId && !resume.supported) fail('resumeUnsupported', 'The selected backend cannot resume this session with the saved configuration.');
   context.communicationCandidate = structuredClone(capability);
 }
@@ -140,7 +144,11 @@ export function backendLines(onValue, onError, maxBytes = 32 * 1024 * 1024) {
 
 async function launchBackend(context, command, args) {
   if (context.executable && command !== context.executable.command) fail('protocolInvalid', 'Launch the executable selected during initialization.');
-  const child = await safeSpawn(command, args, { cwd: context.request.workspace, env: context.executable?.env ?? context.environment, resourceDirectory: context.request.runtime.directory, stdio: ['pipe', 'pipe', 'pipe'], shell: false, detached: false });
+  const child = await safeSpawn(command, args, {
+    cwd: context.request.workspace, env: context.executable?.env ?? context.environment,
+    resourceDirectory: context.request.runtime?.directory, stdio: ['pipe', 'pipe', 'pipe'],
+    shell: false, detached: context.request.type === 'recover' && process.platform !== 'win32',
+  });
   const done = deferred();
   const closed = deferred();
   const token = context.environment.AW_SUBAGENT_PROCESS_TOKEN;
@@ -216,19 +224,49 @@ async function launchBackend(context, command, args) {
   return backend;
 }
 
+async function recoverAdapter(request, descriptor, signal) {
+  const controller = new AbortController();
+  const context = {
+    request, signal: AbortSignal.any([signal, controller.signal, AbortSignal.timeout(15000)]),
+    environment: {
+      ...process.env,
+      AW_SUBAGENT_PROCESS_TOKEN: randomBytes(24).toString('hex'),
+    },
+    diagnostics: [], abort: (code) => controller.abort(Object.assign(new Error('Recovery backend failed.'), { code })),
+  };
+  context.spawn = (command, args) => launchBackend(context, command, args);
+  let result;
+  try {
+    if (Object.hasOwn(request, 'codex') !== (descriptor.codex === true) || Object.hasOwn(request, 'options')) {
+      fail('protocolInvalid', 'The recovery configuration must match the built-in adapter.');
+    }
+    result = descriptor.recover
+      ? await descriptor.recover(context)
+      : { status: 'unsupported', code: 'recoveryUnsupported' };
+    validateRecovery({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type: 'recovery', ...result });
+  } catch {
+    result = { status: 'failed', code: 'recoveryFailed' };
+  } finally {
+    if (context.backend && !await context.backend.cleanup(true)) {
+      result = { status: 'failed', code: 'recoveryFailed' };
+    }
+  }
+  return { type: 'recovery', ...result };
+}
+
 /** One reader serves control while independent backend and output tasks wait. */
 export function adapterMain(moduleUrl, descriptor, help) {
   if (!process.argv[1] || fileURLToPath(moduleUrl) !== path.resolve(process.argv[1])) return;
   process.umask(0o077);
   if (process.argv.length === 3 && ['--help', '-h'].includes(process.argv[2])) { process.stdout.write(help); return; }
-  if (process.argv.length !== 2) { process.stderr.write('adapterArgumentsInvalid: This adapter accepts v7 JSONL on stdin or --help.\n'); process.exitCode = 1; return; }
+  if (process.argv.length !== 2) { process.stderr.write('adapterArgumentsInvalid: This adapter accepts v8 JSONL on stdin or --help.\n'); process.exitCode = 1; return; }
   const state = createProtocolState();
   const writer = createFrameWriter(process.stdout, { direction: 'adapter' });
   const deliveries = new Set();
   const probeController = new AbortController();
   let context, task, closingTask, closingTimedOut = deferred(), protocolFailed = false, finished = false, ready = false, closing = false, deadlineTimer, stopTimer;
   let submitInputHandler = null, inputQueue = Promise.resolve(), pendingInputs = 0, idleWait = null, drained = false;
-  let introspection, writingIntrospection = false;
+  let introspection, recovery, writingOneShot = false;
   const emit = async (value) => {
     const frame = { protocolVersion: ADAPTER_PROTOCOL_VERSION, ...value };
     state.acceptAdapter(frame);
@@ -257,7 +295,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
     process.stdin.destroy();
     // The probe has already closed its backend. A blocked stdout write can
     // otherwise keep the process alive after the caller cancels.
-    if (writingIntrospection) process.exit(exitCode);
+    if (writingOneShot) process.exit(exitCode);
   };
   const armClosingTimer = () => {
     if (stopTimer) return;
@@ -273,22 +311,54 @@ export function adapterMain(moduleUrl, descriptor, help) {
   };
   const run = async (request) => {
     const controller = new AbortController();
+    let draftTimer, pendingDraft, lastDraft;
+    const publish = (frame) => {
+      void emit(frame).catch((error) => shutdown('channelError', error.code ?? 'channelWriteFailed'));
+    };
+    const flushDraft = () => {
+      clearTimeout(draftTimer);
+      draftTimer = undefined;
+      if (pendingDraft !== undefined && pendingDraft !== lastDraft) {
+        lastDraft = pendingDraft;
+        publish({ type: 'draft', text: pendingDraft });
+      }
+      pendingDraft = undefined;
+    };
     context = {
       request, environment: process.env, controller, signal: controller.signal, generationStarted: false,
       stopReason: null, errorCode: null, backend: null, channel: null, stopped: deferred(),
       communication: null, resume: null, sessionId: null, initialization: null, executable: null, communicationCandidate: null, prompt: request.prompt, diagnostics: [],
       emit, abort: (code) => shutdown('channelError', code),
       hasPendingInput: () => pendingInputs > 0,
-      async bindSession(sessionId) {
-        if (!identifier(sessionId) || request.sessionId && request.sessionId !== sessionId || context.sessionId && context.sessionId !== sessionId) fail('backendSessionMismatch', 'The backend must preserve the requested session.');
-        if (context.sessionId === sessionId) return;
-        context.sessionId = sessionId;
-        if (context.resume?.status === 'enabled') await emit({ type: 'session', sessionId });
+      async emitBinding(binding) {
+        validateBinding(binding);
+        const { sessionId } = binding;
+        if (sessionId && (request.sessionId && request.sessionId !== sessionId || context.sessionId && context.sessionId !== sessionId)) {
+          fail('backendSessionMismatch', 'The backend must preserve the requested session.');
+        }
+        if (sessionId && sessionId === context.sessionId && Object.keys(binding).length === 1) return;
+        if (sessionId) context.sessionId = sessionId;
+        await emit({ type: 'binding', ...binding });
+      },
+      emitDraft(text, { boundary = false } = {}) {
+        if (closing || context.signal.aborted) return;
+        if (!answerText(text)) { context.abort('adapterOutputTooLarge'); return; }
+        pendingDraft = text;
+        if (boundary) flushDraft();
+        else draftTimer ??= setTimeout(flushDraft, DRAFT_INTERVAL_MS);
+      },
+      emitAnswer(text, turnId) {
+        if (!text.trim()) return;
+        if (!answerText(text)) { context.abort('adapterOutputTooLarge'); return; }
+        flushDraft();
+        publish({ type: 'answer', text, ...(turnId ? { turnId } : {}) });
+        lastDraft = undefined;
       },
       async ready(diagnostics = []) {
         if (context.signal.aborted) return;
         if (!context.communication) fail('communicationNotPrepared', 'Prepare communication before reporting ready.');
         context.initialization.capabilities.communication = structuredClone(context.communication);
+        context.initialization.capabilities.recovery = context.recovery;
         validateInitialization(context.initialization, { ready: true });
         context.diagnostics.push(...diagnostics);
         const safe = summarizeDiagnostics(context.diagnostics, context.environment);
@@ -345,6 +415,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
       async beginClosing(reason) {
         if (!ready) return;
         if (closing) return closingTask;
+        flushDraft();
         closing = true;
         cancelIdle(false);
         armClosingTimer();
@@ -421,7 +492,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
       await emit(final);
     } finally {
       finished = true;
-      clearTimeout(deadlineTimer); clearTimeout(stopTimer);
+      clearTimeout(deadlineTimer); clearTimeout(stopTimer); clearTimeout(draftTimer);
       process.stdin.destroy();
     }
   };
@@ -432,7 +503,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
     const code = oversized ? 'protocolTooLarge' : 'protocolInvalid';
     if (context) shutdown('channelError', code);
     else {
-      const message = oversized ? 'The Adapter v7 frame exceeds its byte limit.' : 'Invalid Adapter v7 frame.';
+      const message = oversized ? 'The Adapter v8 frame exceeds its byte limit.' : 'Invalid Adapter v8 frame.';
       process.stderr.write(`${code}: ${message}\n`);
       cancelConnection(1);
     }
@@ -440,7 +511,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
   const decoder = createFrameDecoder({ direction: 'worker', onFrame(frame) {
     if (protocolFailed) return;
     try {
-      if (introspection) fail('protocolInvalid', 'Send one introspect frame per connection.');
+      if (introspection || recovery) fail('protocolInvalid', 'A one-shot connection accepts a single opening frame.');
       if (frame.type === 'introspect') {
         if (context || !descriptor.introspection || Object.hasOwn(frame, 'codex') !== (descriptor.codex === true)) {
           fail('protocolInvalid', 'The introspect frame must match the adapter on a separate connection.');
@@ -449,7 +520,9 @@ export function adapterMain(moduleUrl, descriptor, help) {
         return;
       }
       state.acceptWorker(frame);
-      if (frame.type === 'start') {
+      if (frame.type === 'recover') {
+        recovery = frame;
+      } else if (frame.type === 'start') {
         task = run(frame);
         task.catch((error) => { const safe = safeError(error); process.stderr.write(`${safe.code}: ${redact(safe.message, process.env)}\n`); process.exitCode = 1; process.stdin.destroy(); });
       } else if (frame.type === 'stop') shutdown(frame.reason);
@@ -487,6 +560,18 @@ export function adapterMain(moduleUrl, descriptor, help) {
   process.stdin.on('end', async () => {
     if (probeController.signal.aborted) return;
     try { decoder.end(); } catch (error) { protocolError(error); }
+    if (recovery && !protocolFailed) {
+      try {
+        const result = await recoverAdapter(recovery, descriptor, probeController.signal);
+        if (!probeController.signal.aborted) {
+          writingOneShot = true;
+          await emit(result);
+        }
+      } catch (error) {
+        if (!probeController.signal.aborted) protocolError(error);
+      } finally { writingOneShot = false; finished = true; }
+      return;
+    }
     if (introspection && !protocolFailed) {
       const { signal } = probeController;
       try {
@@ -498,16 +583,16 @@ export function adapterMain(moduleUrl, descriptor, help) {
         if (signal.aborted) return;
         const line = `${JSON.stringify(presentIntrospectionFrame(frame, probePresentation(process.env)))}\n`;
         if (Buffer.byteLength(line) > INTROSPECTION_MAX_BYTES) fail('protocolTooLarge', 'The introspection frame exceeds its byte limit.');
-        writingIntrospection = true;
+        writingOneShot = true;
         await new Promise((resolve, reject) => {
           process.stdout.write(line, (error) => {
-            writingIntrospection = false;
+            writingOneShot = false;
             if (error) reject(error);
             else resolve();
           });
         });
       } catch (error) {
-        writingIntrospection = false;
+        writingOneShot = false;
         if (!signal.aborted) protocolError(error);
       } finally { finished = true; }
       return;

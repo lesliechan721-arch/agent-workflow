@@ -1,10 +1,9 @@
 import path from 'node:path';
 import { AdapterError, executableAvailable, identifier, object, resolveLaunch, text } from './presets.mjs';
 import { configure, describeModels } from './acp.mjs';
-import { AcpSession } from './session.mjs';
+import { AcpSession, PROTOCOL_VERSION } from './session.mjs';
 import { deferred, readLines, within } from './transport.mjs';
 
-const VERSION = 7;
 const INSPECT_BYTES = 1024 * 1024;
 const STOP_GRACE = 1500;
 const isPath = (value) => text(value) && path.isAbsolute(value);
@@ -15,7 +14,7 @@ const isCommunication = (value) => object(value) && identifier(value.serverName)
   && value.tools[0] === 'send_parent' && value.tools[1] === 'receive_parent'
   && isCommand(value.mcpServer) && isCommand(value.script);
 const messageText = (value) => text(value) && value.trim() && Buffer.byteLength(value) <= 24576;
-const emit = (type, data) => process.stdout.write(`${JSON.stringify({ protocolVersion: VERSION, type, ...data })}\n`);
+const emit = (type, data) => process.stdout.write(`${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, type, ...data })}\n`);
 const timedOut = () => { throw new AdapterError('backendTimeout', 'The ACP executable did not respond in time.'); };
 
 function validateStart(request) {
@@ -29,7 +28,7 @@ function validateStart(request) {
       !object(runtime) || !isPath(runtime.directory) ||
       Object.hasOwn(runtime, 'communication') !== communication ||
       (communication && !isCommunication(runtime.communication))) {
-    throw new AdapterError('protocolInvalid', 'Expected a complete Adapter v7 start frame.');
+    throw new AdapterError('protocolInvalid', 'Expected a complete Adapter v8 start frame.');
   }
 }
 
@@ -46,7 +45,6 @@ async function runStart(request, control) {
   let session;
   let initialization;
   let backendExitCode = null;
-  let publishedSession;
   let closing = false;
   let drained = false;
   let stopReason;
@@ -120,7 +118,7 @@ async function runStart(request, control) {
       });
       deliveries.add(delivery);
     } else {
-      interrupt(new AdapterError('protocolInvalid', 'Unexpected Adapter v7 control frame.'));
+      interrupt(new AdapterError('protocolInvalid', 'Unexpected Adapter v8 control frame.'));
     }
   };
   control.fail = interrupt;
@@ -144,7 +142,12 @@ async function runStart(request, control) {
       session.cancel();
       interrupt(new AdapterError('backendApprovalRequired', 'The ACP agent requested approval outside the current permission policy.'));
     });
-    session = new AcpSession(launch, { permissionMode: request.permissionMode, onDenied: approvalDenied });
+    session = new AcpSession(launch, {
+      permissionMode: request.permissionMode,
+      onDenied: approvalDenied,
+      onDraft: (text) => { if (!closing) emit('draft', { text }); },
+      onAnswer: (text) => { if (!closing) emit('answer', { text }); },
+    });
     const comm = request.communication ? request.runtime.communication : null;
     let lastTurn;
     const beginTurn = (prompt, accepted) => {
@@ -174,10 +177,7 @@ async function runStart(request, control) {
         allowedTools: comm?.tools,
       });
       if (failure) throw failure;
-      if (request.resume && dialect.resumeMethod) {
-        publishedSession = session.sessionId;
-        emit('session', { sessionId: publishedSession });
-      }
+      emit('binding', { sessionId: session.sessionId });
       await session.waitForIdle();
       if (failure) throw failure;
       await configure(session.rpc, dialect, details, session.sessionId, { ...request.execution, acpMode: launch.acpMode });
@@ -192,6 +192,7 @@ async function runStart(request, control) {
           ? { status: 'enabled', transport: 'mcp', passiveDelivery: inTurn ? 'in-turn' : 'turn-boundary' }
           : { status: request.communication ? 'unsupported' : 'disabled' },
         resume: { status: !request.resume ? 'disabled' : session.dialect.resumeMethod ? 'enabled' : 'unsupported' },
+        recovery: { status: 'unsupported' },
       },
     };
     emit('ready', { initialization });
@@ -229,6 +230,7 @@ async function runStart(request, control) {
       message: error instanceof AdapterError ? error.message : 'The ACP execution failed.',
     };
   } finally {
+    session?.flushDraft();
     closing = true;
     resolveIdle(false);
     clearTimeout(stopTimer);
@@ -259,7 +261,7 @@ async function runStart(request, control) {
   const generationStarted = session ? session.generationStarted : false;
   emit('result', {
     ...outcome, generationStarted, backendExitCode, text: session?.text ?? '',
-    ...(publishedSession ? { sessionId: publishedSession } : {}),
+    ...(session?.sessionId ? { sessionId: session.sessionId } : {}),
     ...(stopReason ? { remoteStopConfirmed: session?.remoteStopConfirmed ?? false } : {}),
     ...(initialization ? { initialization } : outcome.code === 'backendUnavailable'
       ? { initialization: { environment: { status: 'unavailable', code: 'backendUnavailable' }, capabilities: {} } }
@@ -273,7 +275,7 @@ async function runProbe(request) {
   let session;
   try {
     if (!identifier(request.executor) || Buffer.byteLength(JSON.stringify(request)) > INSPECT_BYTES) {
-      throw new AdapterError('protocolInvalid', 'Expected a bounded Adapter v7 introspect frame.');
+      throw new AdapterError('protocolInvalid', 'Expected a bounded Adapter v8 introspect frame.');
     }
     const launch = resolveLaunch(process.argv.slice(2), request);
     if (launch.inspectMode === 'static') {
@@ -301,25 +303,44 @@ async function runProbe(request) {
 }
 
 const control = Object.create(null);
-let operation;
-const badFrame = () => new AdapterError('protocolInvalid', 'Use Adapter v7 JSONL input.');
+let operation, recovery;
+const validRecovery = ({ executor, workspace, args, binding, ...rest }) =>
+  Object.keys(rest).every((key) => ['type', 'protocolVersion', 'options'].includes(key))
+  && identifier(executor) && isPath(workspace) && path.normalize(workspace) === workspace
+  && Array.isArray(args) && args.every(text)
+  && object(binding) && identifier(binding.sessionId)
+  && Object.keys(binding).every((key) => ['sessionId', 'turnId', 'turnBaseline'].includes(key))
+  && (!Object.hasOwn(binding, 'turnId') || identifier(binding.turnId))
+  && (!Object.hasOwn(binding, 'turnBaseline') || Number.isSafeInteger(binding.turnBaseline) && binding.turnBaseline >= 0)
+  && (!Object.hasOwn(rest, 'options') || object(rest.options)
+    && Object.keys(rest.options).length <= 32 && Object.entries(rest.options).every(([key, value]) =>
+      /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(key) && text(value) && [...value].length <= 4096));
+const badFrame = () => new AdapterError('protocolInvalid', 'Use Adapter v8 JSONL input.');
 const rejectInput = () => {
-  if (operation) control.fail?.(badFrame());
+  if (recovery) {
+    recovery = null;
+    operation = Promise.resolve(emit('recovery', { status: 'failed', code: 'protocolInvalid' }));
+  } else if (operation) control.fail?.(badFrame());
   else operation = Promise.resolve(emit('result', {
     state: 'failed', generationStarted: false, backendExitCode: null, text: '', code: 'protocolInvalid',
   }));
 };
 const done = deferred();
 const read = readLines(process.stdin, 8 * 1024 * 1024, (frame) => {
-  if (!object(frame) || frame.protocolVersion !== VERSION) return rejectInput();
+  if (!object(frame) || frame.protocolVersion !== PROTOCOL_VERSION || recovery) return rejectInput();
   if (operation) control.receive?.(frame);
   else if (frame.type === 'start') operation = runStart(frame, control);
   else if (frame.type === 'introspect') operation = runProbe(frame);
-  else rejectInput();
+  else if (frame.type === 'recover') {
+    recovery = frame;
+    if (!validRecovery(frame)) rejectInput();
+    else return;
+  } else rejectInput();
   done.resolve();
 }, () => { rejectInput(); done.resolve(); }, () => {
   control.stdinClosed = true;
-  if (!operation) rejectInput();
+  if (recovery) operation = Promise.resolve(emit('recovery', { status: 'unsupported', code: 'recoveryUnsupported' }));
+  else if (!operation) rejectInput();
   else control.eof?.();
   done.resolve();
 });

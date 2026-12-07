@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
-import { fixture, supported, testTimeoutMs, readCapturedSoFar, waitForCaptured } from './fixtures/adapter-v7.mjs';
+import { fixture, supported, testTimeoutMs, readCapturedSoFar, waitForCaptured } from './fixtures/adapter-v8.mjs';
 
 // Test Value Gate: capture observation must wait for backend input despite file
 // creation or partial-write races, while real I/O and complete JSONL errors fail.
@@ -42,6 +42,8 @@ test('Codex: a rejected steer at a turn boundary starts one next turn', { skip: 
   const values = await f.captured();
   assert.equal(values.filter((value) => value.input?.method === 'thread/start').length, 1);
   assert.equal(values.filter((value) => value.input?.method === 'turn/start').length, 2);
+  assert.deepEqual(run.frames.filter(({ type, turnId }) => type === 'binding' && turnId).map(({ turnId }) => turnId), ['turn-1', 'turn-2']);
+  assert.deepEqual(run.frames.filter(({ type }) => type === 'answer').map(({ turnId }) => turnId), ['turn-1', 'turn-2']);
 });
 
 test('Codex: a lost submission response stays unknown and is not replayed', { skip: !supported, timeout: testTimeoutMs }, async (t) => {

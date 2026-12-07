@@ -23,7 +23,7 @@ const presets = [
   ['acp', null, [], 'acp', 'Generic ACP Agent'],
 ];
 
-test('publishes exactly nine discoverable named v7 routes in a standalone command plugin', () => {
+test('publishes exactly nine discoverable named v8 routes in a standalone command plugin', () => {
   assert.equal(manifest.kind, 'command');
   assert.equal(manifest.command.mode, 'static');
   assert.equal(manifest.command.sourceDir, './commands');
@@ -38,7 +38,7 @@ test('publishes exactly nine discoverable named v7 routes in a standalone comman
     assert.deepEqual(route.args, ['--preset', name]);
     assert.equal(route.contracts.length, 1);
     const { id, description, ...preset } = route.contracts[0];
-    assert.equal(id, 'aw.subagent-adapter.v7');
+    assert.equal(id, 'aw.subagent-adapter.v8');
     assert.ok(description.trim());
     assert.deepEqual(preset, { defaultKey, title });
   }
@@ -48,9 +48,9 @@ const require = createRequire(import.meta.url);
 const script = (name) => fileURLToPath(new URL(name, import.meta.url));
 const agent = require.resolve('./fixtures/agent.mjs');
 const mockMcp = require.resolve('./fixtures/mock-mcp.mjs');
-const frame = (type, fields) => ({ protocolVersion: 7, type, ...fields });
+const frame = (type, fields) => ({ protocolVersion: 8, type, ...fields });
 const inputId = '1234567890abcdef1234567890abcdef';
-const serverName = 'aw_parent_V7TestRun01';
+const serverName = 'aw_parent_V8TestRun01';
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 const commChannel = (directory, sentLog = path.join(directory, 'mcp-sent.log'), replyFile = path.join(directory, 'mcp-reply.txt')) => ({
   serverName,
@@ -59,7 +59,7 @@ const commChannel = (directory, sentLog = path.join(directory, 'mcp-sent.log'), 
   script: { command: process.execPath, args: [mockMcp, sentLog, replyFile] },
 });
 
-function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, inspect = false, onIdle } = {}) {
+function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, inspect = false, recover = false, onIdle } = {}) {
   const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-'));
   const traceFile = path.join(directory, 'trace.jsonl');
   const sentLog = path.join(directory, 'mcp-sent.log');
@@ -109,11 +109,13 @@ function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, ins
   const options = { ...(command ? { command } : {}), ...overrides.options };
   const common = { workspace: directory, args, ...overrides, options };
   const communication = overrides.communication ?? false;
-  if (inspect) {
+  if (recover) {
+    child.stdin.end(JSON.stringify({ ...common, protocolVersion: 8, type: 'recover', executor: 'test-executor', binding: { sessionId: 'saved-acp' } }) + '\n');
+  } else if (inspect) {
     send('introspect', { executor: 'test-executor', ...common });
   } else {
     send('start', {
-      run: { id: 'V7TestRun01', name: 'test', deadlineAt: null },
+      run: { id: 'V8TestRun01', name: 'test', deadlineAt: null },
       execution: { executor: 'test-executor' },
       prompt: 'The user task.',
       communication,
@@ -126,8 +128,9 @@ function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, ins
   const trace = () => readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
   const mcpSent = () => readFileSync(sentLog, 'utf8').trim().split('\n').filter(Boolean);
   const replyMcp = (text) => writeFileSync(replyFile, text);
-  const waitFor = async (predicate) => {
-    for (let attempts = 0; attempts < 400; attempts++) {
+  const waitFor = async (predicate, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
       const value = predicate();
       if (value) return value;
       if (child.exitCode !== null || child.signalCode !== null) break;
@@ -142,10 +145,10 @@ function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, ins
       const finished = await Promise.race([exited, delay(12000, null, { ref: false })]);
       assert.deepEqual(finished, { code: 0, signal: null }, stderr || JSON.stringify(frames));
       assert.equal(stderr, '');
-      const replies = frames.filter(({ type }) => type === (inspect ? 'introspection' : 'result'));
+      const replies = frames.filter(({ type }) => type === (recover ? 'recovery' : inspect ? 'introspection' : 'result'));
       assert.equal(replies.length, 1);
       assert.equal(frames.at(-1), replies[0]);
-      assert.ok(frames.every(({ protocolVersion }) => protocolVersion === 7));
+      assert.ok(frames.every(({ protocolVersion }) => protocolVersion === 8));
       if (frames.some(({ type }) => type === 'ready')) {
         assert.equal(frames.filter(({ type }) => type === 'closing').length, 1);
       }
@@ -213,7 +216,7 @@ for (const settings of [{}, { requireV1: true }, { version: 2, earlyIdle: true }
     assert.equal(result.text, 'first second');
     assert.equal(result.backendExitCode, 0);
     assert.equal(result.generationStarted, true);
-    assert.deepEqual(run.frames.map(({ type }) => type), ['session', 'ready', 'closing', 'result']);
+    assert.deepEqual(run.frames.map(({ type }) => type), ['binding', 'ready', 'draft', 'answer', 'closing', 'result']);
     const calls = requests(run.trace(), 'initialize');
     assert.deepEqual(calls.map(({ params }) => params.protocolVersion), settings.requireV1 ? [2, 1] : [2]);
     for (const { params } of calls) {
@@ -233,15 +236,15 @@ test('preserves a nonzero backend exit and a resume-disabled capability', async 
   assert.equal(result.state, 'failed');
   assert.equal(result.generationStarted, true);
   assert.equal(status(result, 'resume'), 'disabled');
-  assert.ok(!run.frames.some(({ type }) => type === 'session'));
+  assert.equal(run.frames.find(({ type }) => type === 'binding').sessionId, result.sessionId);
 });
 
-test('v7 session publish and resume status reflect actual capabilities', async (t) => {
+test('v8 publishes a binding when the agent does not support resume', async (t) => {
   const run = harness(t, { settings: { noResume: true } });
   const result = await run.done();
   assert.equal(result.state, 'completed');
   assert.equal(status(result, 'resume'), 'unsupported');
-  assert.ok(!run.frames.some(({ type }) => type === 'session'));
+  assert.equal(run.frames.find(({ type }) => type === 'binding').sessionId, result.sessionId);
 });
 
 test('model, effort and mode are applied before the first prompt in both protocols', async (t) => {
@@ -641,7 +644,7 @@ test('permission boundaries reject conflicting origins, v1 tool_call upgrades/mu
     const runDir = mkdtempSync(path.join(directory, `${mode}-`));
     const logFile = path.join(runDir, 'perm.json');
     const req = frame('start', {
-      run: { id: 'V7TestRun01', name: 't', deadlineAt: null },
+      run: { id: 'V8TestRun01', name: 't', deadlineAt: null },
       execution: { executor: 'acp' },
       options: { command: process.execPath },
       args: [mockAgent],
@@ -695,7 +698,7 @@ test('ACP v1 hybrid configOptions plus legacy models allows selecting discovered
   assert.deepEqual(intro.models.map((m) => m.id), ['small', 'large']);
   const started = spawnSync(process.execPath, [entry, '--preset', 'acp'], {
     input: `${JSON.stringify(frame('start', {
-      run: { id: 'V7TestRun01', name: 't', deadlineAt: null },
+      run: { id: 'V8TestRun01', name: 't', deadlineAt: null },
       execution: { executor: 'acp', model: 'large' },
       options: { command: process.execPath },
       args: [mockAgent],
@@ -728,4 +731,27 @@ test('static introspection does not resolve bare command names from workspace wh
   });
   const result = JSON.parse(out.stdout.trim());
   assert.deepEqual(result.environment, { status: 'unavailable', code: 'backendUnavailable' });
+});
+
+test('ACP v8 recover returns unsupported without starting the configured executable', async (t) => {
+  const run = harness(t, { recover: true });
+  assert.deepEqual(await run.done(), { protocolVersion: 8, type: 'recovery', status: 'unsupported', code: 'recoveryUnsupported' });
+  assert.deepEqual(run.trace(), []);
+});
+
+test('ACP v8 binds without resume and publishes only cumulative agent text before idle', async (t) => {
+  const run = harness(t, { overrides: { communication: true, resume: false }, settings: { streaming: true } });
+  const firstDraft = await run.waitFor(() => run.frames.find(({ type }) => type === 'draft'), 5000);
+  assert.equal(firstDraft.text, 'draft text');
+  assert.equal(run.frames.some(({ type }) => ['answer', 'idle', 'closing', 'result'].includes(type)), false);
+  writeFileSync(path.join(run.directory, 'release-draft.flag'), '');
+  const result = await run.done();
+  assert.equal(result.state, 'completed');
+  assert.deepEqual(run.frames.map(({ type }) => type), ['binding', 'ready', 'draft', 'draft', 'answer', 'idle', 'closing', 'result']);
+  const [binding, ready, , finalDraft, answer] = run.frames;
+  assert.ok(binding.sessionId);
+  assert.equal(binding.sessionId, result.sessionId);
+  assert.equal(ready.initialization.capabilities.recovery.status, 'unsupported');
+  assert.equal(finalDraft.text, 'final message');
+  assert.equal(answer.text, 'final message');
 });

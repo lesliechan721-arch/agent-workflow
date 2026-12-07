@@ -1,7 +1,7 @@
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { fixture, supported, testTimeoutMs } from './fixtures/adapter-v7.mjs';
+import { fixture, supported, testTimeoutMs } from './fixtures/adapter-v8.mjs';
 
 for (const backend of ['codex', 'claude']) for (const scenario of ['no terminal', 'nonzero', 'diagnostic overflow']) test(`${backend}: ${scenario} cannot become completed`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, backend, scenario); const run = f.start(); run.send(f.request);
@@ -87,7 +87,7 @@ test('A connection without start cannot succeed or launch a backend', { skip: !s
 test('installed adapter rejects the previous protocol version before negotiation', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const run = f.start();
-  run.send({ ...f.request, protocolVersion: 5 });
+  run.send({ ...f.request, protocolVersion: 7 });
   const response = await run.exit;
   assert.equal(response.code, 1);
   assert.match(response.diagnostic, /^protocolInvalid:/);

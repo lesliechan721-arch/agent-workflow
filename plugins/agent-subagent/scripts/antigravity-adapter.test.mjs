@@ -8,7 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { createChildBridge, createChildChannel, invokeChildTool } from '../commands/scripts/runtime/adapter-channel.mjs';
-import { executeAntigravity } from '../commands/scripts/adapters/antigravity-v7.mjs';
+import { executeAntigravity } from '../commands/scripts/adapters/antigravity-v8.mjs';
 import { deferred } from '../commands/scripts/adapters/common.mjs';
 import { antigravityArguments, checkAntigravityArguments } from '../commands/scripts/adapters/antigravity-arguments.mjs';
 import { antigravityPermissionRules } from '../commands/scripts/adapters/antigravity-permissions.mjs';
@@ -104,7 +104,12 @@ input.on('line',async line=>{
   await capture({messageCommandExit:code,receipt,error});
   if (code!==0) return process.exit(8);
  }
- emit({event:'step_update',step_update:{...step,step_index:1,step_type:'agent_response',text_delta:'partial delta'}});
+ if(scenario==='streaming'){
+  emit({event:'step_update',step_update:{...step,step_index:1,step_type:'thinking',text_delta:'hidden thinking'}});
+  emit({event:'step_update',step_update:{...step,step_index:2,step_type:'tool',text_delta:'hidden tool output'}});
+  emit({event:'step_update',step_update:{...step,step_index:3,step_type:'agent_response',state:'ACTIVE',text_delta:'partial '}});
+  emit({event:'step_update',step_update:{...step,step_index:3,step_type:'agent_response',text_delta:'delta'}});
+ }else emit({event:'step_update',step_update:{...step,step_index:1,step_type:'agent_response',text_delta:'partial delta'}});
  if (scenario.startsWith('tool ') || scenario === 'unknown tool state') {
   emit({event:'step_update',step_update:{...step,step_index:2,step_type:'tool',state:'ACTIVE'}});
   emit({event:'step_update',step_update:{...step,step_index:2,step_type:'tool',state:scenario==='unknown tool state'?'FAILED':'ERROR'}});
@@ -132,7 +137,7 @@ input.on('close',()=>setImmediate(()=>process.exit(scenario==='nonzero'?7:0)));
       mcpScript: path.join(installed, 'message-mcp.mjs'),
     },
     emitParentMessage: async (text) => {
-      frames.push({ protocolVersion: 7, type: 'message', text });
+      frames.push({ protocolVersion: 8, type: 'message', text });
       notifyWaiters();
     },
   });
@@ -143,7 +148,7 @@ input.on('close',()=>setImmediate(()=>process.exit(scenario==='nonzero'?7:0)));
     script: bridge.script,
   };
   const request = {
-    protocolVersion: 7, type: 'start', permissionMode: 'default', run: { id: runId, name: 'agy-fixture', deadlineAt: null },
+    protocolVersion: 8, type: 'start', permissionMode: 'default', run: { id: runId, name: 'agy-fixture', deadlineAt: null },
     execution: { executor: 'fixture', model: 'chosen-model', reasoningEffort: 'high' }, workspace,
     prompt: ' 原始任务\nKeep "quotes", `$()` and Unicode。\n', args: ['--mode', 'plan', '--sandbox'], communication: false, resume: true,
     runtime: { directory },
@@ -163,7 +168,7 @@ child.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1
   const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: root };
   Object.assign(environment, communicationEnvironment(host, { selector }));
   const commandBinding = JSON.parse(environment.AW_SUBAGENT_COMMUNICATION_COMMAND);
-  const child = spawn(process.execPath, [path.join(installed, 'adapters/antigravity-v7.mjs')], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+  const child = spawn(process.execPath, [path.join(installed, 'adapters/antigravity-v8.mjs')], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   let diagnostic = '', closed = false;
   child.stdin.on('error', () => {});
   child.stderr.setEncoding('utf8'); child.stderr.on('data', (chunk) => { diagnostic += chunk; });
@@ -171,7 +176,7 @@ child.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1
   lines.on('line', (line) => {
     const frame = JSON.parse(line);
     frames.push(frame);
-    if (frame.type === 'idle') child.stdin.write(`${JSON.stringify({ protocolVersion: 7, type: 'drain' })}\n`);
+    if (frame.type === 'idle') child.stdin.write(`${JSON.stringify({ protocolVersion: 8, type: 'drain' })}\n`);
     if (frame.type === 'closing' || frame.type === 'result') void bridge.close(frame.reason === 'completed' ? 'completed' : 'cancelled').catch(() => {});
     notifyWaiters();
   });
@@ -192,10 +197,10 @@ child.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1
       const wire = structuredClone(value);
       if (wire.communication) wire.runtime = { ...wire.runtime, communication: communicationDescriptor };
       else if (wire.runtime) delete wire.runtime.communication;
-      child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...wire })}\n`);
+      child.stdin.write(`${JSON.stringify({ protocolVersion: 8, ...wire })}\n`);
       return;
     }
-    child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...value })}\n`);
+    child.stdin.write(`${JSON.stringify({ protocolVersion: 8, ...value })}\n`);
   };
   const waitFor = (type) => new Promise((resolve, reject) => {
     let timer;
@@ -220,7 +225,7 @@ child.on('error',()=>process.exit(1));child.on('exit',code=>process.exit(code??1
     }
     throw new Error('The backend did not reach the expected state.');
   };
-  return { request, directory, workspace, home, commandBinding, frames, send, waitFor, captured, waitForCaptured, exit };
+  return { request, directory, workspace, home, commandBinding, frames, send, waitFor, captured, waitForCaptured, exit, end: () => child.stdin.end() };
 }
 
 for (const scenario of ['init early', 'success']) test(`Antigravity: communication=false completes with ${scenario === 'init early' ? 'early' : 'late'} init and preserves the task`, testOptions, async (t) => {
@@ -468,7 +473,7 @@ async function communicationFixture(t, { secondFails = false, staleSecondStep = 
       return this.bridge;
     },
     async ready() {},
-    async bindSession() {},
+    async emitBinding() {}, emitDraft() {}, emitAnswer() {},
     async beginClosing(reason) { await this.bridge.close(reason); },
     async requestDrain(reason) {
       adapterIdle = true;
@@ -648,7 +653,7 @@ for (const match of [true, false]) test(`Antigravity resume ${match ? 'targets t
   assert.equal(captured[0].args[captured[0].args.indexOf('--conversation') + 1], sessionId);
   if (match) {
     assert.equal(result.state, 'completed');
-    assert.equal((await f.waitFor('session')).sessionId, sessionId);
+    assert.equal((await f.waitFor('binding')).sessionId, sessionId);
     assert.equal(captured.filter((value) => value.input).length, 1);
     assert.equal(captured.find((value) => value.input).input.message.content, 'Only this follow-up.');
   } else {
@@ -699,4 +704,30 @@ for (const overrides of [{ communication: false }, { permissionMode: 'full-acces
   assert.equal(result.initialization.environment.status, 'unavailable');
   assert.deepEqual(await f.captured(), []);
   assert.equal((await f.exit).code, 0);
+});
+
+test('Antigravity v8 binds the user step and publishes only response text before closing', testOptions, async (t) => {
+  const f = await fixture(t, 'streaming');
+  f.send({ ...f.request, resume: false });
+  const result = await f.waitFor('result');
+  assert.equal(result.state, 'completed', JSON.stringify(result));
+  assert.equal((await f.exit).code, 0);
+  assert.deepEqual(f.frames.filter((frame) => frame.type === 'binding'), [
+    { protocolVersion: 8, type: 'binding', sessionId: 'conversation-fixture' },
+    { protocolVersion: 8, type: 'binding', turnBaseline: 0 },
+  ]);
+  assert.deepEqual(f.frames.filter((frame) => frame.type === 'draft').map(({ text }) => text), ['partial delta']);
+  const answerIndex = f.frames.findIndex((frame) => frame.type === 'answer');
+  assert.deepEqual(f.frames[answerIndex], { protocolVersion: 8, type: 'answer', text: answer });
+  assert.ok(answerIndex < f.frames.findIndex((frame) => frame.type === 'closing'));
+  assert.equal(f.frames.some((frame) => frame.type === 'idle'), false);
+});
+
+test('Antigravity v8 explicitly rejects read-only recovery without launching agy', testOptions, async (t) => {
+  const f = await fixture(t);
+  f.send({ type: 'recover', executor: 'fixture', workspace: f.workspace, args: [], binding: { sessionId: 'conversation-fixture', turnBaseline: 0 } });
+  f.end();
+  assert.equal((await f.exit).code, 0);
+  assert.deepEqual(f.frames, [{ protocolVersion: 8, type: 'recovery', status: 'unsupported', code: 'recoveryUnsupported' }]);
+  assert.deepEqual(await f.captured(), []);
 });
