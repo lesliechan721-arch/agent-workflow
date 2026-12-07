@@ -80,4 +80,4 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
 
 遇到用户显式暂停、预算上限耗尽、完整审查达上限仍阻塞、不可逆动作待授权或产品前提被推翻时，立即按 `references/recovery.md` 第 2 节执行安全暂停并汇报停点。
 
-**回复**：实际变化与累计 diff 摘要、关键工程取舍与改变决定的原则点名、吞吐检查结论（Tier 1/2 答 4 问，Tier 0 一句单点直做依据）、`dev-verify` 真实表面实测证据与未覆盖盲区、`dev-review` 双轴分级审查与主控分诊结论（含按需对抗复跑输出及受限披露）、`plan.md` / `decisions.tsv` / `spec.md` 同步修订路径（如有），以及剩余未决项、验证沉淀或防线固化提示。
+**回复**：实际变化与累计 diff 摘要、关键工程取舍（可按需轻附对应原则名）、吞吐检查结论（Tier 1/2 答 4 问，Tier 0 一句单点直做依据）、`dev-verify` 真实表面实测证据与未覆盖盲区、`dev-review` 双轴分级审查与主控分诊结论（含按需对抗复跑输出及受限披露）、`plan.md` / `decisions.tsv` / `spec.md` 同步修订路径（如有），以及剩余未决项、验证沉淀或防线固化提示。
