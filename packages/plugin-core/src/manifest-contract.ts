@@ -2297,16 +2297,20 @@ export interface ReadPluginManifestOptions {
   mode?: 'source' | 'bundle';
   reservedImports?: ReservedImportRegistry;
   externalConfigSources?: Readonly<Record<string, ExternalConfigDefinitionSource>>;
+  /** @internal Only for callers that already validated the full bundle tree in the same un-invalidated read window. */
+  skipInputTreeValidation?: boolean;
 }
 
 export async function readPluginManifest(
   pluginRoot: string,
   options: ReadPluginManifestOptions = {},
 ): Promise<PluginMeta> {
-  await assertPluginInputTree(pluginRoot);
+  const mode = options.mode ?? 'source';
+  if (mode !== 'bundle' || !options.skipInputTreeValidation) {
+    await assertPluginInputTree(pluginRoot);
+  }
   const manifestPath = path.join(pluginRoot, SOURCE_MANIFEST_PATH);
   const rawManifest = await readJsonFile<unknown>(manifestPath);
-  const mode = options.mode ?? 'source';
   const externalConfigSources = mode === 'source'
     ? options.externalConfigSources ?? await discoverWorkspaceExternalConfigSources(pluginRoot)
     : undefined;
