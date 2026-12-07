@@ -2483,13 +2483,8 @@ export function buildProgram(
             try {
               const resolutionOptions = { selector: located.pluginId, cliVersion: resolveCliVersion(), env, signal, catalogReadScope };
               if (!rawOptions.apply) {
-                return await withResolvedConfigPlugin({ ...resolutionOptions, consume: async (resolution) => {
+                return await withResolvedConfigPlugin({ ...resolutionOptions, consume: (resolution) => {
                   started = true;
-                  // Check forward references before the recovery writer can downgrade preview failures to warnings.
-                  const { pluginConfigHasExternalReferences } = await import('./utils/plugin-config-references.js');
-                  if (pluginConfigHasExternalReferences(resolution.plugin.manifest)) {
-                    await CatalogPreparationReadScope.readConfigDependencyClosure(catalogReadScope, resolution.source, resolution.plugin);
-                  }
                   return resetStore(resolution, null);
                 } });
               }
@@ -2500,8 +2495,6 @@ export function buildProgram(
               } });
             } catch (error) {
               if (started || context.signal?.aborted || error instanceof CatalogLeaseEscapeError) throw error;
-              // Source-level resolution errors allow recovery, but a failed selected bundle check must stop the write.
-              if (!rawOptions.apply && catalogGenerationErrorCode(error) === 'catalogGenerationMetadataInvalid') throw error;
               return resetStore(null, error instanceof Error ? error : new Error(String(error)));
             }
           },

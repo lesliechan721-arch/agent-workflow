@@ -223,18 +223,21 @@ it('rejects a changed target manifest and a changed provider script without writ
   const dependency = path.join(f.snapshotRoot, 'plugins/provider/.agents-plugin/plugin.json');
   const previousDependency = await fs.readFile(dependency);
   await fs.writeFile(dependency, '{');
-  const dependencyRejected = await f.config(['reset', selector, '--yes']);
-  expect(dependencyRejected.exitCode, dependencyRejected.stdout).toBe(1);
-  expect(dependencyRejected.parseJsonStdout()).toMatchObject({
-    diagnostics: [expect.objectContaining({ code: 'catalogGenerationMetadataInvalid' })],
-  });
+  const replaceValue = ['set', selector, 'selected', '--value-json', '"native"'];
+  const unsetValue = ['unset', selector, 'selected'];
+  for (const args of [get, replaceValue, unsetValue]) {
+    const dependencyRejected = await f.config(args);
+    expect(dependencyRejected.exitCode, dependencyRejected.stdout).toBe(1);
+    expect(dependencyRejected.parseJsonStdout()).toMatchObject({
+      diagnostics: [expect.objectContaining({ code: 'catalogGenerationMetadataInvalid', message: expect.stringContaining('aw source sync') })],
+    });
+  }
   expect(await fs.readFile(f.store)).toEqual(previous);
   await fs.writeFile(dependency, previousDependency);
   const file = path.join(f.snapshotRoot, 'plugins/consumer/.agents-plugin/plugin.json');
   const manifest = await fs.readJson(file);
   await fs.writeJson(file, { ...manifest, description: 'changed after sync' });
-  const replaceValue = ['set', selector, 'selected', '--value-json', '"native"'];
-  for (const args of [get, replaceValue, ['reset', selector, '--yes']]) {
+  for (const args of [get, ['schema', selector], replaceValue, unsetValue]) {
     const result = await f.config(args);
     expect(result.exitCode).toBe(1);
     expect(result.parseJsonStdout()).toMatchObject({
@@ -242,6 +245,14 @@ it('rejects a changed target manifest and a changed provider script without writ
     });
   }
   expect(await fs.readFile(f.store)).toEqual(previous);
+  // Weak-state bundle damage must NOT block schema-independent config reset recovery (§4 #9).
+  const resetRecovered = await f.config(['reset', selector, '--yes']);
+  expect(resetRecovered.exitCode, resetRecovered.stdout).toBe(0);
+  const resetPayload = resetRecovered.parseJsonStdout() as { data: { configWrite?: string; schema?: unknown; removedKeys?: string[] } };
+  expect(resetPayload.data.configWrite).toBe('succeeded');
+  expect(resetPayload.data.schema).toBeUndefined();
+  expect(resetPayload.data.removedKeys).toEqual(['selected']);
+  expect(await fs.pathExists(f.store)).toBe(false);
 });
 
 it('maps invalid reference candidates to exit 2 without changing the saved bytes', async () => {
