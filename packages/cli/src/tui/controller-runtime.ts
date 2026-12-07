@@ -13,7 +13,7 @@ import { recoveryHostPermissionEffects } from '../lifecycle/confirmation.js';
 
 import type { CliExecutionContext } from '../commands/runtime.js';
 import { resolveWorkContext } from '../intent/work-context.js';
-import type { CatalogSourceResolution, PlatformName, PlatformTarget, PluginConfigSchema, PluginMeta, Scope } from '../types.js';
+import type { PlatformName, PlatformTarget, PluginConfigSchema, PluginMeta, Scope } from '../types.js';
 import {
   flattenStatusTargets,
   statusTargetHasLiveConfigConsumer,
@@ -43,6 +43,7 @@ import {
 } from '../utils/catalog-sources.js';
 import {
   withResolvedCatalogPlugin,
+  withResolvedConfigPlugin,
   withResolvedMultiSourceCatalog,
   formatPluginId,
   parsePluginId,
@@ -85,9 +86,9 @@ import {
   resetPluginConfigWithHelper,
   type PluginConfigWriteReceipt,
 } from '../utils/plugin-config-write.js';
-import { analyzePluginConfigMutationImpact, discoverPluginConfigManagedCommandPackages, pluginConfigTargetRenderScopes, pluginSharedNativeConfigRenderUnits, type PluginConfigMutationImpact } from '../utils/plugin-config-impact.js';
+import { analyzePluginConfigMutationImpact, pluginSharedNativeConfigRenderUnits, type PluginConfigMutationImpact } from '../utils/plugin-config-impact.js';
 import { describeConfigCommandPackageReviews, type ConfigCommandPackageReview } from '../utils/plugin-config-command-apply.js';
-import { collectPluginConfigReferenceEvidence, pluginConfigHasExternalReferences, resolvePluginConfigReferenceConsumers, resolvePluginConfigReferencePlugins } from '../utils/plugin-config-references.js';
+import { pluginCanHaveConfigConsumers, pluginConfigHasExternalReferences, resolvePluginConfigDependencyPlugins, resolvePluginConfigReferenceConsumers, resolvePluginConfigReferencePlugins } from '../utils/plugin-config-references.js';
 import type { RebuildProgressFeed } from '../output/rebuild-progress.js';
 import type { RebuildReviewPreflightEvidence } from '../commands/rebuild-command.js';
 import { inventoryCatalogSourceReferences } from '../utils/catalog-source-references.js';
@@ -132,10 +133,11 @@ import {
 } from '../utils/catalog-generation-resolver.js';
 import {
   CatalogPreparationReadScope,
-  resolveCatalogOperationContext,
   resolvePartialCatalogOperationContext,
   selectCatalogOperationContext,
+  isCatalogManifestOnlySource,
   type CatalogOperationContext,
+  type ConfigCatalogSource,
 } from '../utils/catalog-operation-context.js';
 import {
   createCatalogStoreKey,
@@ -448,19 +450,31 @@ async function loadCatalogView(options: { context: CliExecutionContext; cliVersi
 }
 
 function configNeedsReferencePlugins(plugin: PluginMeta): boolean {
-  return !!plugin.manifest.dependencies?.length || pluginConfigHasExternalReferences(plugin.manifest)
-    || (plugin.manifest.config !== undefined && [undefined, ...PLATFORM_TARGETS].some((platform) =>
-      Object.values(selectPluginConfigProfile(plugin.manifest.config!, platform).fields)
-        .some((field) => field.type === 'array' && field.items.type === 'object')));
+  return pluginCanHaveConfigConsumers(plugin.manifest) || pluginConfigHasExternalReferences(plugin.manifest)
+    || Boolean(plugin.manifest.dependencies?.length);
+}
+
+type ConfigCatalogReads = {
+  catalogSource: ConfigCatalogSource;
+  catalogReadScope: CatalogPreparationReadScope;
+  operationContext?: CatalogOperationContext;
+};
+
+async function configSaveReferencePlugins(plugin: PluginMeta, env: NodeJS.ProcessEnv,
+  reads: ConfigCatalogReads, apply: boolean): Promise<PluginMeta[] | undefined> {
+  const options = { ...reads, env, sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
+    logicalIdentity: plugin.catalogLogicalIdentity };
+  if (apply || pluginCanHaveConfigConsumers(plugin.manifest)) return resolvePluginConfigReferencePlugins(options);
+  if (configNeedsReferencePlugins(plugin)) return resolvePluginConfigDependencyPlugins({ ...options, manifest: plugin.manifest });
+  return undefined;
 }
 
 async function configRetrySharedNativeRenderUnits(
   plugin: PluginMeta,
   targets: readonly { pluginName?: string; platform: PlatformName }[],
-  env?: NodeJS.ProcessEnv,
-  referencePlugins?: readonly PluginMeta[],
+  options: ConfigCatalogReads & { env: NodeJS.ProcessEnv; plugins: readonly PluginMeta[] },
 ): Promise<ReturnType<typeof pluginSharedNativeConfigRenderUnits>> {
-  const plugins = await resolvePluginConfigReferenceConsumers({ plugin, env, plugins: referencePlugins });
+  const plugins = await resolvePluginConfigReferenceConsumers({ plugin, ...options });
   return plugins.flatMap((consumer) => pluginSharedNativeConfigRenderUnits(consumer).filter((shared) =>
     targets.some((target) => (target.pluginName ?? plugin.manifest.name) === consumer.manifest.name
       && target.platform === shared.platform)));
@@ -495,31 +509,6 @@ async function reviewConfigMutationApply(options: Parameters<typeof preparePlugi
       confirmation: deriveConfigApplyConfirmation(options, prepared),
       ...(hostPermissionEffects.length ? { hostPermissionEffects } : {}) };
   } finally { await disposePluginConfigApply(prepared.plan); }
-}
-
-async function configRetryStoreDigest(options: {
-  plugin: PluginMeta;
-  scope: Scope;
-  platform?: PlatformTarget;
-  targets: readonly { pluginName: string; platform: PlatformName; scope: Scope }[];
-  commandPackages: readonly { producer: { pluginName: string }; runtimeConfigPlatforms: PlatformName[] }[];
-  cwd: string;
-  env?: NodeJS.ProcessEnv;
-  plugins?: readonly PluginMeta[];
-}): Promise<string> {
-  const plugins = await resolvePluginConfigReferencePlugins({ sourceId: options.plugin.sourceId,
-    sourceIdentity: options.plugin.sourceIdentity, logicalIdentity: options.plugin.catalogLogicalIdentity,
-    env: options.env, plugins: options.plugins });
-  const byName = new Map([...plugins, options.plugin].map((plugin) => [plugin.manifest.name, plugin]));
-  const profiles = [{ pluginName: options.plugin.manifest.name, scope: options.scope, platform: options.platform },
-    ...options.targets.flatMap((target) => {
-      const plugin = byName.get(target.pluginName);
-      if (!plugin) throw operationReviewStale('重试目标的插件定义已变化。');
-      return pluginConfigTargetRenderScopes(plugin, target).map((scope) => ({ pluginName: target.pluginName, scope, platform: target.platform }));
-    }),
-    ...options.commandPackages.flatMap(({ producer, runtimeConfigPlatforms }) => [undefined, ...runtimeConfigPlatforms]
-      .map((platform) => ({ pluginName: producer.pluginName, scope: 'user' as const, platform })))];
-  return digest(await collectPluginConfigReferenceEvidence({ ...options, profiles, plugins }));
 }
 
 function splitConfigTargets(targets: readonly Omit<CurrentConfigTarget, 'observation'>[]) {
@@ -611,7 +600,7 @@ function operationReviewStale(
 }
 
 function sourceEvidenceForPlugin(
-  source: CatalogSourceResolution,
+  source: ConfigCatalogSource,
   pluginName: string,
 ): OperationSourceEvidence {
   const entry = source.manifest.entries.find((candidate) => candidate.name === pluginName)!;
@@ -628,6 +617,22 @@ function sourceEvidenceForPlugin(
     catalogVersion: source.manifest.catalogVersion,
     channel: source.manifest.channel,
   };
+}
+
+function configCatalogEvidence(source: ConfigCatalogSource, operationContext?: CatalogOperationContext): OperationEvidence['catalog'] {
+  if (operationContext) return {
+    configDigest: operationContext.catalog.configDigest,
+    compositeDigest: operationContext.catalog.compositeDigest,
+    generationSetDigest: operationContext.generationSetDigest,
+  };
+  if (!isCatalogManifestOnlySource(source)) throw operationReviewStale('设置缺少当前来源配置。');
+  const generationSetDigest = calculateCatalogGenerationSetDigest(source.configDigest, source.primarySourceId, [{
+    ...source,
+    resolvedCommit: source.resolvedCommit ?? '',
+    snapshotPath: source.rootDir,
+    storeKey: createCatalogStoreKey(source.logicalIdentity, source.snapshotDigest),
+  }]);
+  return { configDigest: source.configDigest, compositeDigest: generationSetDigest, generationSetDigest };
 }
 
 async function configLayerStoreDigest(options: {
@@ -1398,6 +1403,7 @@ export function createTuiControllerDependencies(
     freshCatalog = false,
     reusableCandidate?: CatalogSessionReusableCandidate,
     reviewedEvidence?: Pick<OperationEvidence, 'config' | 'configBatch'>,
+    catalogReadScope = new CatalogPreparationReadScope({ env: context.env, signal }),
   ): Promise<OperationEvidence> => {
     if (intent.kind === 'pluginWrite' || intent.kind === 'pluginWriteBatch'
       || intent.kind === 'pluginWriteTask') {
@@ -1438,6 +1444,7 @@ export function createTuiControllerDependencies(
           freshCatalog,
           reusableCandidate,
           { config: reviewedEvidence?.configBatch?.groups.find((item) => item.platform === group.platform)?.config },
+          catalogReadScope,
         );
         if (!current.config || !current.source || !current.targetFingerprint) {
           throw operationReviewStale('设置批次缺少单层证据。');
@@ -1512,7 +1519,7 @@ export function createTuiControllerDependencies(
           '设置目标是特殊文件系统节点，不能自动重置。请手动移动后重试。',
         );
       }
-      const relevantTargets = sessionRecoveryStatus
+      let relevantTargets = sessionRecoveryStatus
         ? currentConfigTargets(
             sessionRecoveryStatus,
             intent.pluginId,
@@ -1526,25 +1533,32 @@ export function createTuiControllerDependencies(
       } | undefined;
       try {
         const packageInfo = await readCliPackageInfo();
-        selected = await withResolvedCatalogPlugin({
+        const operationContext = freshCatalog ? undefined : sessionContextForPlugin(intent.pluginId);
+        selected = await withResolvedConfigPlugin({
           selector: intent.pluginId,
           cliVersion: packageInfo.version,
           env: context.env,
-          ...(preparation && sessionContextForPlugin(intent.pluginId)
-            ? { operationContext: sessionContextForPlugin(intent.pluginId)! }
-            : {}),
+          catalogReadScope,
+          operationContext,
           ...(signal ? { signal } : {}),
-          consume: async ({ plugin, source: resolvedSource }) => ({
-            source: sourceEvidenceForPlugin(resolvedSource, plugin.manifest.name),
-            impact: await analyzePluginConfigMutationImpact({
-              plugin,
-              scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-              cwd: context.cwd,
-              env: context.env,
-              ...splitConfigTargets(relevantTargets),
-              mutation: { kind: 'reset' },
-            }),
-          }),
+          consume: async ({ plugin, source }) => {
+            const reads = { catalogSource: source, catalogReadScope, operationContext };
+            const referencePlugins = await configSaveReferencePlugins(plugin, context.env, reads, false);
+            const consumers = await resolvePluginConfigReferenceConsumers({ plugin, env: context.env, plugins: referencePlugins, ...reads });
+            if (sessionRecoveryStatus) {
+              relevantTargets = currentConfigTargets(sessionRecoveryStatus, intent.pluginId, intent.context ?? 'user',
+                consumers.map((consumer) => consumer.pluginId ?? `${consumer.sourceId}/${consumer.manifest.name}`), intent.platform);
+            }
+            return {
+              source: sourceEvidenceForPlugin(source, plugin.manifest.name),
+              impact: await analyzePluginConfigMutationImpact({
+                plugin, referencePlugins, consumers, ...reads,
+                scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
+                cwd: context.cwd, env: context.env, ...splitConfigTargets(relevantTargets),
+                mutation: { kind: 'reset' },
+              }),
+            };
+          },
         });
       } catch (error) {
         if ((error as { code?: unknown })?.code === 'configValidationMemoryExhausted') throw error;
@@ -1571,7 +1585,7 @@ export function createTuiControllerDependencies(
           ...(selected?.impact.noEffectiveChange ? { noEffectiveChange: true as const } : {}),
           ...(selected?.impact.affectedCommandPackages.length
             ? { commandPackages: selected.impact.affectedCommandPackages } : {}),
-          affectedTargets: configEvidenceTargets(selected?.impact, relevantTargets).map(({ platform, scope }) => ({ platform, scope })),
+          affectedTargets: configEvidenceTargets(selected?.impact, relevantTargets),
           ...((selected?.impact.sharedNativeRenderUnits.length ?? 0) > 0
             ? { sharedNativeRenderUnits: selected!.impact.sharedNativeRenderUnits }
             : {}),
@@ -1901,23 +1915,6 @@ export function createTuiControllerDependencies(
     }
     signal?.throwIfAborted();
     const packageInfo = await readCliPackageInfo();
-    let catalogOperation: CatalogOperationContext | undefined;
-    let catalogOperationError: unknown;
-    if (intent.kind !== 'portableInstall') {
-      try {
-        const sourceIds = [parsePluginId(intent.pluginId).sourceId!];
-        catalogOperation = !freshCatalog && sessionCatalogOperationContext
-          ? selectCatalogOperationContext(sessionCatalogOperationContext, sourceIds)
-          : await resolveCatalogOperationContext({
-              sourceIds,
-              env: context.env,
-              ...(!freshCatalog ? { validatedStoreEntries, validatingStoreEntries } : {}),
-              ...(signal ? { signal } : {}),
-            });
-      } catch (error) {
-        catalogOperationError = error;
-      }
-    }
     if (intent.kind === 'portableInstall') {
       await preparation?.reporter.emit('portable');
       if (intent.retry
@@ -1966,26 +1963,29 @@ export function createTuiControllerDependencies(
         },
         portable,
       };
-      if (catalogOperation) catalogOperationByEvidence.set(evidence, catalogOperation);
       return evidence;
     }
-    if (intent.kind === 'configSave' && intent.retryApply) {
+    const sessionOperation = freshCatalog ? undefined : sessionContextForPlugin(intent.pluginId);
+    const catalogOperation = sessionOperation ?? (intent.apply
+      ? await catalogReadScope.resolve({ sourceIds: [parsePluginId(intent.pluginId).sourceId!] }, true)
+      : undefined);
+    if (intent.retryApply) {
       await preparation?.reporter.emit('config');
-      if (!catalogOperation) throw catalogOperationError ?? operationReviewStale('无法取得设置应用所需的 Catalog。');
-      const selectedCatalogOperation = catalogOperation;
-      const evidence = await withResolvedCatalogPlugin({
+      if (!catalogOperation) throw operationReviewStale('无法取得设置应用所需的 Catalog。');
+      const evidence = await withResolvedConfigPlugin({
         selector: intent.pluginId, cliVersion: packageInfo.version, env: context.env,
-        ...(selectedCatalogOperation ? { operationContext: selectedCatalogOperation } : {}),
+        operationContext: catalogOperation, catalogReadScope,
         ...(signal ? { signal } : {}),
         consume: async ({ plugin, source }): Promise<OperationEvidence> => {
+          const reads = { catalogSource: source, catalogReadScope, operationContext: catalogOperation };
           const referencePlugins = await resolvePluginConfigReferencePlugins({
             sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
             logicalIdentity: plugin.catalogLogicalIdentity, env: context.env,
-            operationContext: selectedCatalogOperation,
+            ...reads,
           });
           const sourceEvidence = sourceEvidenceForPlugin(source, plugin.manifest.name);
           const savedApplySelection = await selectSavedImpact(intent, sourceEvidence,
-            selectedCatalogOperation.generationSetDigest, plugin, referencePlugins);
+            catalogOperation.generationSetDigest, plugin, referencePlugins);
           const applyOptions = {
             plugin, scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
             ...savedApplySelection,
@@ -1995,9 +1995,8 @@ export function createTuiControllerDependencies(
             expectedCommandPackageEvidence: reviewedEvidence?.config?.commandPackageEvidence,
             rebuildRuntime: {
               ...context,
-              referencePlugins,
-              ...(selectedCatalogOperation ? { catalogOperationContext: selectedCatalogOperation,
-                expectedGenerationSetDigest: selectedCatalogOperation.generationSetDigest } : {}),
+              referencePlugins, catalogSource: source, catalogReadScope,
+              catalogOperationContext: catalogOperation, expectedGenerationSetDigest: catalogOperation.generationSetDigest,
               ...(reviewedScriptTimeoutMs(intent) === undefined ? {} : { scriptTimeoutMs: reviewedScriptTimeoutMs(intent) }),
             },
           } satisfies Parameters<typeof preparePluginConfigApply>[0];
@@ -2012,11 +2011,7 @@ export function createTuiControllerDependencies(
                 pluginName: parsePluginId(target.pluginId).pluginName!, platform: target.agent, scope: target.scope,
               }));
             return {
-              catalog: {
-                configDigest: selectedCatalogOperation.catalog.configDigest,
-                compositeDigest: selectedCatalogOperation.catalog.compositeDigest,
-                ...(selectedCatalogOperation ? { generationSetDigest: selectedCatalogOperation.generationSetDigest } : {}),
-              },
+              catalog: configCatalogEvidence(source, catalogOperation),
               source: sourceEvidence,
               config: {
                 scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
@@ -2039,289 +2034,86 @@ export function createTuiControllerDependencies(
                   ...prepared.plan.receipt.targetResults.flatMap((target) => target.blockers),
                 ].map((item) => [`${item.code}\0${item.message}`, item])).values()],
                 sharedNativeRenderUnits: await configRetrySharedNativeRenderUnits(plugin,
-                  targets.filter((target): target is typeof target & { platform: PlatformName } => NATIVE_PLATFORM_TARGETS.includes(target.platform as PlatformName)), context.env, referencePlugins),
+                  targets.filter((target): target is typeof target & { platform: PlatformName } => NATIVE_PLATFORM_TARGETS.includes(target.platform as PlatformName)), { ...reads, env: context.env, plugins: referencePlugins }),
               },
             };
           } finally { await disposePluginConfigApply(prepared.plan); }
         },
       });
-      if (catalogOperation) catalogOperationByEvidence.set(evidence, catalogOperation);
+      catalogOperationByEvidence.set(evidence, catalogOperation);
       return evidence;
     }
-    const needsReferencePlugins = intent.kind === 'configSave'
-      && await withResolvedCatalogPlugin({
-        selector: intent.pluginId, cliVersion: packageInfo.version, env: context.env,
-        ...(catalogOperation ? { operationContext: catalogOperation } : {}),
-        ...(signal ? { signal } : {}),
-        consume: ({ plugin }) => configNeedsReferencePlugins(plugin),
-      });
-    const referencePlugins = needsReferencePlugins
-      ? await resolvePluginConfigReferencePlugins({
-          sourceId: parsePluginId(intent.pluginId).sourceId,
-          env: context.env,
-          operationContext: catalogOperation,
-        })
-      : undefined;
-    const configReferencePluginIds = intent.kind === 'configSave' && needsReferencePlugins
-      ? await withResolvedCatalogPlugin({
-          selector: intent.pluginId, cliVersion: packageInfo.version, env: context.env,
-          ...(catalogOperation ? { operationContext: catalogOperation } : {}),
-          ...(signal ? { signal } : {}),
-          consume: async ({ plugin }) => (await resolvePluginConfigReferenceConsumers({
-            plugin, env: context.env, plugins: referencePlugins,
-          })).map((entry) => entry.pluginId ?? `${entry.sourceId}/${entry.manifest.name}`),
-        })
-      : [];
-    if (preparation && intent.kind === 'configSave'
-      && sessionRecoveryStatus?.scope === (intent.context ?? 'user')) {
-      if (!sessionStatusResult || !sessionRecoveryStatus || !catalogOperation) {
-        throw operationReviewStale('当前 TUI session 没有可复用的设置证据。');
-      }
-      await preparation.reporter.emit('config');
-      const configSnapshot = await readCatalogSourcesConfigSnapshot(context.env);
-      signal?.throwIfAborted();
-      if (configSnapshot.digest !== sessionStatusResult.payload.catalog.configDigest) {
-        throw operationReviewStale('准备设置确认期间来源配置发生变化。');
-      }
-      const relevantTargets = currentConfigTargets(
-        sessionRecoveryStatus,
-        intent.pluginId,
-        intent.context ?? 'user',
-        configReferencePluginIds,
-        intent.platform,
-      );
-      const preparedCatalogOperation = catalogOperation;
-      const selected = await withResolvedCatalogPlugin({
-        selector: intent.pluginId,
-        cliVersion: packageInfo.version,
-        configSnapshot,
-        env: context.env,
-        operationContext: preparedCatalogOperation,
-        ...(signal ? { signal } : {}),
-        consume: async ({ plugin, source }) => {
+    const usingSessionStatus = preparation && sessionRecoveryStatus?.scope === (intent.context ?? 'user');
+    if (!usingSessionStatus) await preparation?.reporter.emit('status');
+    const statusCatalogOperation = catalogOperation ?? (!freshCatalog ? sessionCatalogOperationContext : undefined);
+    const status = usingSessionStatus ? sessionRecoveryStatus! : await readRecoveryStatus({
+      context: intent.context ?? 'user', cwd: context.cwd, env: context.env,
+      nativeCliRunner: context.nativeCliRunner, cliVersion: packageInfo.version,
+      signal, catalogOperationContext: statusCatalogOperation, catalogReadScope,
+    });
+    signal?.throwIfAborted();
+    const configSnapshot = await readCatalogSourcesConfigSnapshot(context.env);
+    if (statusCatalogOperation && configSnapshot.digest !== statusCatalogOperation.catalog.configDigest) {
+      throw operationReviewStale('准备确认信息期间来源配置发生变化。');
+    }
+    await preparation?.reporter.emit(usingSessionStatus ? 'config' : 'catalog');
+
+    const evidence = await withResolvedConfigPlugin({
+      selector: intent.pluginId, cliVersion: packageInfo.version, configSnapshot, env: context.env, signal,
+      operationContext: catalogOperation, catalogReadScope,
+      consume: async ({ plugin, source }): Promise<OperationEvidence> => {
+        if (preparation?.validateIntent) {
+          await preparation.reporter.emit('config');
           if (!plugin.manifest.config) {
             throw new TuiOperationBlockedError('configSchemaUnavailable', '这个插件没有设置 schema。');
           }
           const definition = selectPluginConfigProfile(plugin.manifest.config, intent.platform);
-          if (intent.kind === 'configSave') {
-            await coercePluginConfigUpdates({
-              schema: definition.fields,
-              updates: intent.updates ?? {},
-              cwd: context.cwd,
-            });
-          }
-          const impact = intent.retryApply ? undefined : await analyzePluginConfigMutationImpact({
-            plugin,
-            referencePlugins,
-            scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-            cwd: context.cwd,
-            env: context.env,
-            ...splitConfigTargets(relevantTargets),
-            mutation: {
-              kind: 'patch',
-              updates: intent.updates,
-              removeKeys: intent.removeKeys,
-            },
-          });
-          const affectedTargets = intent.retryApply
-            ? splitConfigTargets(relevantTargets).visibleTargets
-            : impact!.affectedTargets;
-          const commandPackages = impact?.affectedCommandPackages
-            ?? (await discoverPluginConfigManagedCommandPackages({ plugin, scope: intent.context ?? 'user',
-              cwd: context.cwd, env: context.env ?? process.env, platformTargets: affectedTargets, referencePlugins })).packages;
-          const commandReview = configIntentRequestsApply(intent) ? await reviewConfigMutationApply({
-            plugin, scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-            cwd: context.cwd, env: context.env, cliVersion: packageInfo.version, nativeCliRunner: context.nativeCliRunner,
-            applyTargets: affectedTargets, applyGenericTargets: impact?.affectedGenericTargets,
-            applyCommandPackages: commandPackages.map(({ packageId }) => packageId),
-            mutation: { kind: 'patch', updates: intent.updates, removeKeys: intent.removeKeys },
-            rebuildRuntime: { ...context, signal, referencePlugins, catalogOperationContext: preparedCatalogOperation,
-              expectedGenerationSetDigest: preparedCatalogOperation.generationSetDigest,
-              scriptTimeoutMs: reviewedScriptTimeoutMs(intent), inventoryCatalogSourceReferences: operationInventory },
-          }, reviewedEvidence?.config, freshCatalog) : {};
-          return {
-            pluginName: plugin.manifest.name,
-            source: sourceEvidenceForPlugin(source, plugin.manifest.name),
-            schemaIdentity: configSchemaIdentity(plugin, source.manifestDigest, intent.platform),
-            impact,
-            commandPackages,
-            commandReview,
-            retryStoreDigest: intent.retryApply ? await configRetryStoreDigest({ plugin, scope: intent.context ?? 'user', platform: intent.platform,
-              targets: affectedTargets, commandPackages, cwd: context.cwd, env: context.env, plugins: referencePlugins }) : undefined,
-            sharedNativeRenderUnits: intent.retryApply
-              ? await configRetrySharedNativeRenderUnits(plugin, affectedTargets, context.env, referencePlugins)
-              : impact!.sharedNativeRenderUnits,
-          };
-        },
-      });
-      signal?.throwIfAborted();
-      await preparation.reporter.emit('evidence');
-      const evidence: OperationEvidence = {
-        catalog: {
-          configDigest: sessionStatusResult.payload.catalog.configDigest,
-          compositeDigest: preparedCatalogOperation.catalog.compositeDigest,
-          ...(catalogOperation ? { generationSetDigest: catalogOperation.generationSetDigest } : {}),
-        },
-        ...(selected.source ? { source: selected.source } : {}),
-        targetFingerprint: currentTargetFingerprint(sessionRecoveryStatus!, relevantTargets),
-        config: {
+          await coercePluginConfigUpdates({ schema: definition.fields, updates: intent.updates ?? {}, cwd: context.cwd });
+        }
+        const reads = { catalogSource: source, catalogReadScope, operationContext: catalogOperation };
+        const referencePlugins = await configSaveReferencePlugins(plugin, context.env, reads, false);
+        const consumers = await resolvePluginConfigReferenceConsumers({ plugin, env: context.env, plugins: referencePlugins, ...reads });
+        const relevantTargets = currentConfigTargets(status, intent.pluginId, intent.context ?? 'user',
+          consumers.map((consumer) => consumer.pluginId ?? `${consumer.sourceId}/${consumer.manifest.name}`), intent.platform);
+        const mutation = { kind: 'patch' as const, updates: intent.updates, removeKeys: intent.removeKeys };
+        const impact = await analyzePluginConfigMutationImpact({
+          plugin, referencePlugins, consumers, ...reads,
           scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-          schemaIdentity: selected.schemaIdentity,
-          storeDigest: selected.impact?.storeDigest
-            ?? selected.retryStoreDigest!,
-          impactState: selected.impact?.impactState ?? 'known',
-          ...(selected.impact?.noEffectiveChange ? { noEffectiveChange: true as const } : {}),
-          ...(selected.commandPackages.length ? { commandPackages: selected.commandPackages } : {}),
-          ...selected.commandReview,
-          affectedTargets: configEvidenceTargets(selected.impact, relevantTargets),
-          ...(selected.sharedNativeRenderUnits.length > 0
-            ? { sharedNativeRenderUnits: selected.sharedNativeRenderUnits }
-            : {}),
-        },
-      };
-      await assertConfigEditEvidence(intent, evidence);
-      if (catalogOperation) catalogOperationByEvidence.set(evidence, catalogOperation);
-      return evidence;
-    }
-    await preparation?.reporter.emit('status');
-    const statusCatalogOperation = catalogOperation
-      ?? (!freshCatalog ? sessionCatalogOperationContext : undefined);
-    const status = await readRecoveryStatus({
-      context: intent.context ?? 'user', cwd: context.cwd, env: context.env,
-      nativeCliRunner: context.nativeCliRunner, cliVersion: packageInfo.version,
-      ...(signal ? { signal } : {}),
-      ...(statusCatalogOperation ? { catalogOperationContext: statusCatalogOperation } : {}),
-    });
-    signal?.throwIfAborted();
-    const configSnapshot = await readCatalogSourcesConfigSnapshot(context.env);
-    signal?.throwIfAborted();
-    if (statusCatalogOperation && configSnapshot.digest !== statusCatalogOperation.catalog.configDigest) {
-      throw operationReviewStale('准备确认信息期间来源配置发生变化。');
-    }
-    if (catalogOperationError) throw catalogOperationError;
-    if (!catalogOperation) {
-      catalogOperation = await resolveCatalogOperationContext({
-        sourceIds: [parsePluginId(intent.pluginId).sourceId!],
-        configSnapshot,
-        env: context.env,
-        ...(!freshCatalog ? { validatedStoreEntries, validatingStoreEntries } : {}),
-        ...(signal ? { signal } : {}),
-      });
-    }
-    await preparation?.reporter.emit('catalog');
-    const configVisibleTargets = intent.kind === 'configSave'
-      ? currentConfigTargets(status, intent.pluginId, intent.context ?? 'user', configReferencePluginIds, intent.platform)
-      : [];
-    const selected = await withResolvedCatalogPlugin({
-          selector: intent.pluginId,
-          cliVersion: packageInfo.version,
-          configSnapshot,
-          env: context.env,
-          ...(catalogOperation ? { operationContext: catalogOperation } : {}),
-          ...(signal ? { signal } : {}),
-          consume: async ({ plugin, source }) => {
-            if (preparation?.validateIntent && intent.kind === 'configSave') {
-              await preparation.reporter.emit('config');
-              if (!plugin.manifest.config) {
-                throw new TuiOperationBlockedError('configSchemaUnavailable', '这个插件没有设置 schema。');
-              }
-              const definition = selectPluginConfigProfile(plugin.manifest.config, intent.platform);
-              await coercePluginConfigUpdates({
-                schema: definition.fields,
-                updates: intent.updates ?? {},
-                cwd: context.cwd,
-              });
-            }
-            const impact = intent.kind === 'configSave' && !intent.retryApply
-              ? await analyzePluginConfigMutationImpact({
-                  plugin,
-                  referencePlugins,
-                  scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-                  cwd: context.cwd,
-                  env: context.env,
-                  ...splitConfigTargets(configVisibleTargets),
-                  mutation: {
-                    kind: 'patch',
-                    updates: intent.updates,
-                    removeKeys: intent.removeKeys,
-                  },
-                })
-              : undefined;
-            const affectedTargets = intent.kind === 'configSave'
-              ? intent.retryApply ? splitConfigTargets(configVisibleTargets).visibleTargets : impact!.affectedTargets
-              : [];
-            const commandPackages = impact?.affectedCommandPackages
-              ?? (intent.kind === 'configSave' ? (await discoverPluginConfigManagedCommandPackages({
-                plugin, scope: intent.context ?? 'user', cwd: context.cwd, env: context.env ?? process.env,
-                platformTargets: splitConfigTargets(configVisibleTargets).visibleTargets,
-                referencePlugins,
-              })).packages : []);
-            const commandReview = intent.kind === 'configSave' && configIntentRequestsApply(intent) ? await reviewConfigMutationApply({
-              plugin, scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-              cwd: context.cwd, env: context.env, cliVersion: packageInfo.version, nativeCliRunner: context.nativeCliRunner,
-              applyTargets: affectedTargets, applyGenericTargets: impact?.affectedGenericTargets,
-              applyCommandPackages: commandPackages.map(({ packageId }) => packageId),
-              mutation: { kind: 'patch', updates: intent.updates, removeKeys: intent.removeKeys },
-              rebuildRuntime: { ...context, signal, referencePlugins, catalogOperationContext: catalogOperation,
-                expectedGenerationSetDigest: catalogOperation?.generationSetDigest,
-                scriptTimeoutMs: reviewedScriptTimeoutMs(intent), inventoryCatalogSourceReferences: operationInventory },
-            }, reviewedEvidence?.config, freshCatalog) : {};
-            return {
-              pluginName: plugin.manifest.name,
-              source: sourceEvidenceForPlugin(source, plugin.manifest.name),
-              schemaIdentity: configSchemaIdentity(plugin, source.manifestDigest, intent.platform),
-              impact,
-              commandPackages,
-              commandReview,
-              retryStoreDigest: intent.kind === 'configSave' && intent.retryApply
-                ? await configRetryStoreDigest({ plugin, scope: intent.context ?? 'user', platform: intent.platform, targets: affectedTargets,
-                  commandPackages, cwd: context.cwd, env: context.env, plugins: referencePlugins }) : undefined,
-              sharedNativeRenderUnits: intent.kind === 'configSave'
-                ? intent.retryApply
-                  ? await configRetrySharedNativeRenderUnits(plugin,
-                    splitConfigTargets(configVisibleTargets).visibleTargets, context.env, referencePlugins)
-                  : impact!.sharedNativeRenderUnits
-                : [],
-            };
-          },
+          cwd: context.cwd, env: context.env, ...splitConfigTargets(relevantTargets), mutation,
         });
+        const commandPackages = impact.affectedCommandPackages;
+        const commandReview = configIntentRequestsApply(intent) ? await reviewConfigMutationApply({
+          plugin, scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
+          cwd: context.cwd, env: context.env, cliVersion: packageInfo.version, nativeCliRunner: context.nativeCliRunner,
+          applyTargets: impact.affectedTargets, applyGenericTargets: impact.affectedGenericTargets,
+          applyCommandPackages: commandPackages.map(({ packageId }) => packageId),
+          mutation,
+          rebuildRuntime: { ...context, signal, catalogSource: source, catalogReadScope, catalogOperationContext: catalogOperation,
+            expectedGenerationSetDigest: catalogOperation?.generationSetDigest,
+            scriptTimeoutMs: reviewedScriptTimeoutMs(intent), inventoryCatalogSourceReferences: operationInventory },
+        }, reviewedEvidence?.config, freshCatalog) : {};
+        return {
+          catalog: configCatalogEvidence(source, catalogOperation),
+          source: sourceEvidenceForPlugin(source, plugin.manifest.name),
+          targetFingerprint: currentTargetFingerprint(status, relevantTargets),
+          config: {
+            scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
+            schemaIdentity: configSchemaIdentity(plugin, source.manifestDigest, intent.platform),
+            storeDigest: impact.storeDigest,
+            impactState: impact.impactState,
+            ...(impact.noEffectiveChange ? { noEffectiveChange: true } : {}),
+            ...(commandPackages.length ? { commandPackages } : {}),
+            ...commandReview,
+            affectedTargets: configEvidenceTargets(impact, relevantTargets),
+            ...(impact.sharedNativeRenderUnits.length ? { sharedNativeRenderUnits: impact.sharedNativeRenderUnits } : {}),
+          },
+        };
+      },
+    });
     await preparation?.reporter.emit('evidence');
     signal?.throwIfAborted();
-    const evidenceTargets = configVisibleTargets;
-    const evidence: OperationEvidence = {
-      catalog: {
-        configDigest: configSnapshot.digest,
-        compositeDigest: catalogOperation.catalog.compositeDigest,
-        ...(catalogOperation
-          ? { generationSetDigest: catalogOperation.generationSetDigest }
-          : {}),
-      },
-      source: selected.source,
-      targetFingerprint: currentTargetFingerprint(status, evidenceTargets),
-    };
-    if (intent.kind === 'configSave') {
-      const impact = 'impact' in selected ? selected.impact : undefined;
-      const storeDigest = impact?.storeDigest ?? ('retryStoreDigest' in selected ? selected.retryStoreDigest : undefined);
-      if (!storeDigest) throw operationReviewStale('设置操作缺少实际配置输入证据。');
-      signal?.throwIfAborted();
-      evidence.config = {
-        scope: 'user', context: intent.context ?? 'user', platform: intent.platform,
-        schemaIdentity: selected.schemaIdentity,
-        storeDigest,
-        impactState: impact?.impactState ?? 'known',
-        ...(impact?.noEffectiveChange ? { noEffectiveChange: true } : {}),
-        ...('commandPackages' in selected && selected.commandPackages.length
-          ? { commandPackages: selected.commandPackages } : {}),
-        ...('commandReview' in selected ? selected.commandReview : {}),
-        affectedTargets: configEvidenceTargets(impact, evidenceTargets),
-        ...('sharedNativeRenderUnits' in selected
-          && selected.sharedNativeRenderUnits.length > 0
-          ? { sharedNativeRenderUnits: selected.sharedNativeRenderUnits }
-          : {}),
-      };
-    }
     await assertConfigEditEvidence(intent, evidence);
-    if (intent.kind === 'configSave' && status.coverage.native && status.coverage.portable
+    if (!usingSessionStatus && status.coverage.native && status.coverage.portable
       && status.coverage.requestComplete !== false && status.inventory !== null && status.errors.length === 0) {
       completeConfigImpact.add(evidence);
     }
@@ -2533,33 +2325,24 @@ export function createTuiControllerDependencies(
         }
         return;
       }
-      if (intent.kind === 'configSaveBatch') {
-        assertConfigSaveBatchIntent(intent);
-        for (const group of intent.groups) {
-          await dependencies.validateIntent!(configSaveBatchGroupIntent(intent, group), signal);
-        }
-        return;
-      }
-      if (intent.kind === 'configSave') {
+      if (intent.kind === 'configSave' || intent.kind === 'configSaveBatch') {
+        if (intent.kind === 'configSaveBatch') assertConfigSaveBatchIntent(intent);
+        const groups = intent.kind === 'configSaveBatch' ? intent.groups : [intent];
         const packageInfo = await readCliPackageInfo();
-        await withResolvedCatalogPlugin({
+        await withResolvedConfigPlugin({
           selector: intent.pluginId,
           cliVersion: packageInfo.version,
           env: context.env,
           signal,
-          ...(sessionContextForPlugin(intent.pluginId)
-            ? { operationContext: sessionContextForPlugin(intent.pluginId)! }
-            : {}),
+          operationContext: sessionContextForPlugin(intent.pluginId),
           consume: async ({ plugin }) => {
             if (!plugin.manifest.config) {
               throw new TuiOperationBlockedError('configSchemaUnavailable', '这个插件没有设置 schema。');
             }
-            const definition = selectPluginConfigProfile(plugin.manifest.config, intent.platform);
-            await coercePluginConfigUpdates({
-              schema: definition.fields,
-              updates: intent.updates ?? {},
-              cwd: context.cwd,
-            });
+            for (const group of groups) {
+              const definition = selectPluginConfigProfile(plugin.manifest.config, group.platform);
+              await coercePluginConfigUpdates({ schema: definition.fields, updates: group.updates ?? {}, cwd: context.cwd });
+            }
           },
         });
         return;
@@ -2601,15 +2384,15 @@ export function createTuiControllerDependencies(
     async getConfigPage(pluginId, config, signal) {
       if (config.context === 'project') await resolveWorkContext({ cwd: context.cwd, context: 'project' });
       const packageInfo = await readCliPackageInfo();
-      return withResolvedCatalogPlugin({
+      const operationContext = sessionContextForPlugin(pluginId);
+      return withResolvedConfigPlugin({
         selector: pluginId,
         cliVersion: packageInfo.version,
         env: context.env,
         signal,
-        ...(sessionContextForPlugin(pluginId)
-          ? { operationContext: sessionContextForPlugin(pluginId)! }
-          : {}),
-        consume: async ({ plugin, source }) => {
+        operationContext,
+        consume: async ({ plugin, source, catalogReadScope }) => {
+          const reads = { catalogSource: source, catalogReadScope, operationContext };
           if (!plugin.manifest.config) {
             throw new TuiOperationBlockedError('configSchemaUnavailable', '这个插件没有设置 schema。');
           }
@@ -2635,7 +2418,13 @@ export function createTuiControllerDependencies(
               return field && !field.sensitive && !configObjectHasSensitiveChild(field) ? key : '[redacted]';
             }) };
           });
+          const referencePlugins = pluginConfigHasExternalReferences(plugin.manifest)
+            ? await resolvePluginConfigDependencyPlugins({
+              ...reads, sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
+              logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest, env: context.env,
+            }) : undefined;
           const read = await resolveConfigRead({
+            ...reads, referencePlugins,
             pluginName: plugin.manifest.name,
             plugin,
             scope: config.view === 'effective' ? 'effective' : 'user',
@@ -2644,16 +2433,8 @@ export function createTuiControllerDependencies(
             cwd: context.cwd,
             env: context.env,
           });
-          const effectiveRead = config.view === 'effective' ? read : await resolveConfigRead({
-            pluginName: plugin.manifest.name,
-            plugin,
-            scope: 'effective',
-            platform: config.platform,
-            context: config.context ?? 'user',
-            cwd: context.cwd,
-            env: context.env,
-          });
           const effectiveRaw = await resolveEffectivePluginConfig({
+            ...reads, referencePlugins,
             sourceId: plugin.sourceId,
             sourceIdentity: plugin.sourceIdentity,
             logicalIdentity: plugin.catalogLogicalIdentity,
@@ -2669,7 +2450,6 @@ export function createTuiControllerDependencies(
             context: config.context ?? 'user',
             schema: definition,
             read,
-            effectiveRead,
             ...(config.view === 'effective' ? {} : { rawValues: userStore.values }),
             rawLayerValues: {
               common: userStore.common ?? {},
@@ -2696,10 +2476,11 @@ export function createTuiControllerDependencies(
     async getConfigReferenceContext(pluginId, config, draft, signal) {
       const workContext = await resolveWorkContext({ cwd: context.cwd, context: config.context ?? 'user' });
       const packageInfo = await readCliPackageInfo();
-      return withResolvedCatalogPlugin({
+      const operationContext = sessionContextForPlugin(pluginId);
+      return withResolvedConfigPlugin({
         selector: pluginId, cliVersion: packageInfo.version, env: context.env, signal,
-        ...(sessionContextForPlugin(pluginId) ? { operationContext: sessionContextForPlugin(pluginId)! } : {}),
-        consume: async ({ plugin }) => {
+        operationContext,
+        consume: async ({ plugin, source, catalogReadScope }) => {
           if (!plugin.manifest.config) throw new TuiOperationBlockedError('configSchemaUnavailable', '这个插件没有设置 schema。');
           const definition = selectPluginConfigProfile(plugin.manifest.config, config.platform);
           const scalars = Object.values(definition.fields).flatMap(configReferenceScalars);
@@ -2715,6 +2496,7 @@ export function createTuiControllerDependencies(
           Object.assign(values, draft.updates);
           const candidateStores = { user: replacePluginConfigStoreLayer(edited, values, config.platform) };
           const references = await resolvePluginConfigReferenceContext({
+            catalogSource: source, catalogReadScope, operationContext,
             sourceId: plugin.sourceId, sourceIdentity: plugin.sourceIdentity,
             logicalIdentity: plugin.catalogLogicalIdentity, manifest: plugin.manifest,
             scope: 'user', context: config.context ?? 'user', platform: config.platform, cwd: context.cwd, env: context.env,
@@ -2756,10 +2538,11 @@ export function createTuiControllerDependencies(
       const { pluginId, options: config, ...request } = lookup;
       const packageInfo = await readCliPackageInfo();
       const operationContext = sessionContextForPlugin(pluginId);
-      return withResolvedCatalogPlugin({
+      return withResolvedConfigPlugin({
         selector: pluginId, cliVersion: packageInfo.version, env: context.env, signal,
-        ...(operationContext ? { operationContext } : {}),
-        consume: async ({ plugin }) => run(await preparePluginConfigSuggestions({
+        operationContext,
+        consume: async ({ plugin, source, catalogReadScope }) => run(await preparePluginConfigSuggestions({
+          catalogSource: source, catalogReadScope, operationContext,
           plugin, platform: config.platform, context: config.context ?? 'user',
           cwd: context.cwd, env: context.env, signal, ...request,
         })),
@@ -2775,7 +2558,7 @@ export function createTuiControllerDependencies(
       let logicalIdentity: string | undefined;
       try {
         const packageInfo = await readCliPackageInfo();
-        const source = await withResolvedCatalogPlugin({
+        const source = await withResolvedConfigPlugin({
           selector: pluginId,
           cliVersion: packageInfo.version,
           env: context.env,
@@ -3129,14 +2912,15 @@ export function createTuiControllerDependencies(
         action: async (awHomeMutationToken) => {
           await tuiControllerRuntimeTestHooks?.beforeMutationEvidenceCapture?.();
           const operationInventory = createOperationInventoryReader();
+          const catalogReadScope = new CatalogPreparationReadScope({ env: context.env, mutationToken: awHomeMutationToken });
           const currentEvidence = await captureEvidence(intent, undefined, undefined,
-            operationInventory, true, undefined, expectedEvidence);
+            operationInventory, true, undefined, expectedEvidence, catalogReadScope);
           if (!operationEvidenceMatches(expectedEvidence, currentEvidence)) {
             throw new TuiOperationBlockedError('operationReviewStale', '确认后状态发生变化。');
           }
           const catalogOperation = catalogOperationByEvidence.get(currentEvidence);
           if (expectedEvidence.catalog.generationSetDigest
-            && catalogOperation?.generationSetDigest !== expectedEvidence.catalog.generationSetDigest) {
+            && currentEvidence.catalog.generationSetDigest !== expectedEvidence.catalog.generationSetDigest) {
             throw operationReviewStale('确认后 Active Catalog generation 发生变化。');
           }
           await tuiControllerRuntimeTestHooks?.afterMutationEvidenceCapture?.();
@@ -3176,6 +2960,7 @@ export function createTuiControllerDependencies(
                   undefined,
                   operationInventory,
                   true,
+                  undefined, undefined, catalogReadScope,
                 );
                 const freshSource = freshEvidence.source;
                 const freshConfig = freshEvidence.config;
@@ -3200,27 +2985,21 @@ export function createTuiControllerDependencies(
                 }
                 const groupCatalogOperation = catalogOperationByEvidence.get(freshEvidence);
                 if (expectedEvidence.catalog.generationSetDigest
-                  && groupCatalogOperation?.generationSetDigest
-                    !== expectedEvidence.catalog.generationSetDigest) {
+                  && freshEvidence.catalog.generationSetDigest !== expectedEvidence.catalog.generationSetDigest) {
                   throw operationReviewStale('保存设置期间 Active Catalog generation 发生变化。');
                 }
-                const result = await withResolvedCatalogPlugin({
+                const result = await withResolvedConfigPlugin({
                   selector: intent.pluginId,
                   cliVersion: packageInfo.version,
                   env: context.env,
-                  ...(groupCatalogOperation ? { operationContext: groupCatalogOperation } : {}),
+                  operationContext: groupCatalogOperation, catalogReadScope,
                   consume: async ({ plugin, source }) => {
                     assertSourceEvidenceMatches(
                       freshSource,
                       sourceEvidenceForPlugin(source, plugin.manifest.name),
                     );
-                    const referencePlugins = configNeedsReferencePlugins(plugin) ? await resolvePluginConfigReferencePlugins({
-                      sourceId: plugin.sourceId,
-                      sourceIdentity: plugin.sourceIdentity,
-                      logicalIdentity: plugin.catalogLogicalIdentity,
-                      env: context.env,
-                      operationContext: groupCatalogOperation,
-                    }) : undefined;
+                    const referencePlugins = await configSaveReferencePlugins(plugin, context.env,
+                      { catalogSource: source, catalogReadScope, operationContext: groupCatalogOperation }, intent.apply);
                     const applyTargets = intent.apply
                       ? freshConfig.affectedTargets.filter((target): target is typeof target & { platform: PlatformName } =>
                           NATIVE_PLATFORM_TARGETS.includes(target.platform as PlatformName)).map((target) => ({
@@ -3241,7 +3020,7 @@ export function createTuiControllerDependencies(
                       nativeCliRunner: context.nativeCliRunner,
                       rebuildRuntime: {
                         ...context,
-                        referencePlugins,
+                        referencePlugins, catalogSource: source, catalogReadScope,
                         awHomeMutationToken,
                         operationDiagnosticSink: (entries) => {
                           operationRebuildResults.push(...structuredClone(entries));
@@ -3345,40 +3124,46 @@ export function createTuiControllerDependencies(
               if (!parsed.sourceId || !parsed.pluginName) {
                 throw operationReviewStale('确认信息缺少 qualified 设置目标。');
               }
-              return resetPluginConfigWithHelper({
+              const reset = {
                 sourceId: parsed.sourceId,
                 pluginName: parsed.pluginName,
-                scope: 'user', platform: intent.platform, context: intent.context ?? 'user',
+                scope: 'user' as const, platform: intent.platform, context: intent.context ?? 'user',
                 cwd: context.cwd,
                 env: context.env,
                 nativeCliRunner: context.nativeCliRunner,
-                rebuildRuntime: { ...context, awHomeMutationToken },
+                rebuildRuntime: { ...context, awHomeMutationToken, catalogReadScope },
                 awHomeMutationToken,
                 apply: false,
                 sharedNativeApplyConfirmed: false,
+              };
+              if (!currentSource) return resetPluginConfigWithHelper(reset);
+              const packageInfo = await readCliPackageInfo();
+              return withResolvedConfigPlugin({
+                selector: intent.pluginId, cliVersion: packageInfo.version, env: context.env, catalogReadScope,
+                consume: ({ plugin, source }) => {
+                  assertSourceEvidenceMatches(currentSource, sourceEvidenceForPlugin(source, plugin.manifest.name));
+                  return resetPluginConfigWithHelper({ ...reset, plugin,
+                    rebuildRuntime: { ...reset.rebuildRuntime, catalogSource: source },
+                  });
+                },
               });
             }
             if (!currentSource) {
               throw operationReviewStale('确认信息缺少来源身份。');
             }
             const packageInfo = await readCliPackageInfo();
-            return withResolvedCatalogPlugin({
+            return withResolvedConfigPlugin({
               selector: intent.pluginId,
               cliVersion: packageInfo.version,
               env: context.env,
-              ...(catalogOperation ? { operationContext: catalogOperation } : {}),
+              operationContext: catalogOperation, catalogReadScope,
               consume: async ({ plugin, source }) => {
                 assertSourceEvidenceMatches(
                   currentSource,
                   sourceEvidenceForPlugin(source, plugin.manifest.name),
                 );
-                const referencePlugins = configNeedsReferencePlugins(plugin) ? await resolvePluginConfigReferencePlugins({
-                  sourceId: plugin.sourceId,
-                  sourceIdentity: plugin.sourceIdentity,
-                  logicalIdentity: plugin.catalogLogicalIdentity,
-                  env: context.env,
-                  operationContext: catalogOperation,
-                }) : undefined;
+                const referencePlugins = await configSaveReferencePlugins(plugin, context.env,
+                  { catalogSource: source, catalogReadScope, operationContext: catalogOperation }, intent.apply);
                 const applyTargets = intent.retryApply || intent.apply
                   ? currentEvidence.config?.affectedTargets.filter((target): target is typeof target & { platform: PlatformName } =>
                       NATIVE_PLATFORM_TARGETS.includes(target.platform as PlatformName)).map((target) => ({
@@ -3401,7 +3186,7 @@ export function createTuiControllerDependencies(
                         nativeCliRunner: context.nativeCliRunner,
                         rebuildRuntime: {
                           ...context,
-                          referencePlugins,
+                          referencePlugins, catalogSource: source, catalogReadScope,
                           awHomeMutationToken,
                           operationDiagnosticSink,
                           ...(reviewedScriptTimeoutMs(intent) === undefined
@@ -3430,7 +3215,7 @@ export function createTuiControllerDependencies(
                       nativeCliRunner: context.nativeCliRunner,
                       rebuildRuntime: {
                         ...context,
-                        referencePlugins,
+                        referencePlugins, catalogSource: source, catalogReadScope,
                         awHomeMutationToken,
                         operationDiagnosticSink,
                         ...(reviewedScriptTimeoutMs(intent) === undefined
