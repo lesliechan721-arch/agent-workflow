@@ -2131,12 +2131,19 @@ async function runSubagentV8(ctx) {
         || acpRun.payload.text.includes('HIDDEN_REASONING_MUST_NOT_LEAK')) {
         throw new AssertionFailure('V24a installed Guide did not run the built-in ACP adapter', acpRun.payload);
       }
+      // Wait for the worker process to finish its post-final exit before testing recovery.
+      const acpStopped = sub('V24b-acp-linkage-stop', [
+        'stop', '--run', acpRun.payload.run, '--json',
+      ], { expectedExit: 0 });
+      if (acpStopped.payload.local_stopped !== true) {
+        throw new AssertionFailure('V24b stop on settled built-in ACP run expected local_stopped=true', acpStopped.payload);
+      }
       fs.unlinkSync(acpRun.payload.path);
-      const acpRecoverUnsupported = sub('V24b-acp-linkage-recover-unsupported', [
+      const acpRecoverUnsupported = sub('V24c-acp-linkage-recover-unsupported', [
         'read', '--run', acpRun.payload.run, '--recover', '--json',
       ], { expectedExit: 1 });
       if (acpRecoverUnsupported.payload.error?.code !== 'recoveryUnsupported') {
-        throw new AssertionFailure('V24b expected recoveryUnsupported from built-in ACP recovery', acpRecoverUnsupported.payload);
+        throw new AssertionFailure('V24c expected recoveryUnsupported from built-in ACP recovery', acpRecoverUnsupported.payload);
       }
 
       partBReport = {

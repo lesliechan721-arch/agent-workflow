@@ -239,8 +239,8 @@
 - **驱动步骤**：`node scripts/verify-aw.mjs subagent-v8 --format text`（强制指定原生宿主用 `--native-target <platform>`；无原生宿主 CLI 时要求以退出码 `3` 阻塞而非标 `verified-unreachable` 时加 `--require-native-host`）。
 - **可观察通过终态**：
   - `V01`–`V08`（Part A）：`staged/agent-subagent` 制品与 9 个内建 ACP 预设完整且 `introspect`/`start`/`recover` 帧契约通过；`staged/agent-subagent` `generic` 仅部署 Skill 不物化托管命令且 `subagentRetentionHours === 72`。
-  - `V10`–`V24b`（Part B）：独立 `kind: "command"` 探针与真实原生平台 `agent-subagent` 安装通过（`codex`/`claude` 双权限切分完整）、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、7 动词与默认通信/遇阻唤醒/极简回执/导出保内联/头部折叠/恢复幂等/续跑/内建 ACP 联动全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
-- **证据采集**：`<evidence-dir>/subagent-v8/V01-*.log` 至 `V24b-*.log`、`subagent-v8.json` 与 `summary.json`。
+  - `V10`–`V24c`（Part B）：独立 `kind: "command"` 探针与真实原生平台 `agent-subagent` 安装通过（`codex`/`claude` 双权限切分完整）、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、7 动词与默认通信/遇阻唤醒/极简回执/导出保内联/头部折叠/恢复幂等/续跑/内建 ACP 联动全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
+- **证据采集**：`<evidence-dir>/subagent-v8/V01-*.log` 至 `V24c-*.log`、`subagent-v8.json` 与 `summary.json`。
 - **安全负例**：通过 `--cli-entry` 临时故障垫片在 `V20b` 篡改 `recovered.md` 字节或在 `V18e` 放行中间字节偏移（退出码 `0`），`verify-aw.mjs subagent-v8` 必须以退出码 `1` 报红并保留失败证据。
 
 ### Gotchas
