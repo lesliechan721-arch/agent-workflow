@@ -1,5 +1,6 @@
 import { fail } from './contracts.mjs';
 import { summarizeDiagnostics } from './diagnostics.mjs';
+import { terminal } from './store.mjs';
 
 export const DEFAULT_INLINE_BYTES = 6144;
 export const MAX_INLINE_BYTES = 32768;
@@ -31,9 +32,50 @@ export function runDiagnostics(run, recovery, showDiagnostics) {
   return showDiagnostics ? selected : summarizeDiagnostics(selected);
 }
 
-function runText(receipt) {
-  const { run, text, events, gaps, diagnostics, initialization, ...metadata } = receipt;
-  let output = `run ${run}${fields(metadata)}\n`;
+function compactFields(data, { multiRun, requestedModel, communicationUnsupported, recover, includeCursor }) {
+  const ended = terminal(data.state);
+  const failed = ended && data.state !== 'completed';
+  return {
+    name: multiRun ? data.name : undefined,
+    state: data.state,
+    answer: ended || data.answer !== 'missing' ? data.answer : undefined,
+    bytes: data.bytes > 0 ? data.bytes : undefined,
+    path: data.text === undefined && data.slice === undefined && !data.exported ? data.path : undefined,
+    exported: data.exported,
+    slice: data.slice, next_offset: data.next_offset, eof: data.eof,
+    local_stopped: ended && data.local_stopped !== true ? false : undefined,
+    source: data.source === 'recovered' ? data.source : undefined,
+    recovery_status: recover ? data.recovery_status : undefined,
+    model: data.model !== requestedModel ? data.model : undefined,
+    communication: communicationUnsupported ? 'unsupported' : undefined,
+    resume: data.resume === false ? false : undefined,
+    generation_started: failed || data.generation_started === false ? data.generation_started : undefined,
+    backend_exit_code: failed || Number.isInteger(data.backend_exit_code) && data.backend_exit_code !== 0
+      ? data.backend_exit_code : undefined,
+    remote_stop_confirmed: failed || data.remote_stop_confirmed === false ? data.remote_stop_confirmed : undefined,
+    code: data.code, message: data.message,
+    awaiting_parent: data.awaiting_parent,
+    next_since: data.awaiting_parent || data.events?.length || includeCursor ? data.next_since : undefined,
+  };
+}
+
+function listFields(data, allWorkspaces) {
+  return {
+    name: data.name, state: data.state, answer: data.answer,
+    bytes: data.bytes > 0 ? data.bytes : undefined, path: data.path,
+    executor: data.executor, model: data.model,
+    source: data.source === 'recovered' ? data.source : undefined,
+    local_stopped: terminal(data.state) && data.local_stopped !== true ? false : undefined,
+    workspace: allWorkspaces ? data.workspace : undefined,
+  };
+}
+
+function formatRunText(receipt, options) {
+  const { run, text, events, gaps, diagnostics, initialization, read: _read, ...metadata } = receipt;
+  if (options.starting) return `run ${run}${fields({ state: metadata.state, prev_execution: options.prevExecution })}\n`;
+  const projected = options.mode === 'meta' ? metadata
+    : options.mode === 'list' ? listFields(metadata, options.allWorkspaces) : compactFields(receipt, options);
+  let output = `run ${run}${fields(projected)}\n`;
   if (initialization) output += `initialization ${JSON.stringify(initialization)}\n`;
   for (const entry of diagnostics ?? []) output += `diagnostic${fields(entry)}\n`;
   for (const event of events ?? []) output += `event${fields(event)}\n`;
@@ -41,14 +83,26 @@ function runText(receipt) {
   return text === undefined ? output : `${output}---\n${text}`;
 }
 
-export function response(request, data, exitCode = 0) {
+export function response(request, data, exitCode = 0, presentation = {}) {
   const { operation, json } = request;
+  const options = {
+    mode: request.showDiagnostics || request.meta ? 'meta' : operation === 'list' ? 'list' : 'compact',
+    recover: request.recover, includeCursor: request.since !== undefined, allWorkspaces: request.allWorkspaces,
+  };
   let text;
   if (json) text = `${JSON.stringify({ operation, ...data })}\n`;
   else if (data.runs) {
     const { runs, ...metadata } = data;
-    text = `${operation}${fields(metadata)}\n` + runs.map(runText).join('');
-  } else if (operation === 'run' || operation === 'read') text = runText(data);
+    const multiRun = runs.length > 1;
+    if (operation === 'wait' && !multiRun && options.mode === 'compact') delete metadata.mode;
+    text = `${operation}${fields(metadata)}\n` + runs.map((run) => formatRunText(run, {
+      ...options, ...presentation.runs?.get(run.run), multiRun,
+    })).join('');
+  } else if (operation === 'run' || operation === 'read') {
+    text = formatRunText(data, {
+      ...options, ...presentation, starting: operation === 'run' && request.waitMs === 0 && exitCode === 0 && options.mode === 'compact',
+    });
+  }
   else {
     const { run, ...metadata } = data;
     text = `${operation} ${run}${fields(metadata)}\n`;

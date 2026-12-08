@@ -312,7 +312,7 @@ describe('five namespaced write commands', () => {
       ]);
       run = helpers.field(started.stdout, 'run');
       expect(started, JSON.stringify(started)).toMatchObject({ exitCode: 0, stderr: '' });
-      expect(started.stdout).toMatch(/^run \S+ .*\bstate=starting\b.*\bcommunication=pending\b/u);
+      expect(started.stdout.trimEnd()).toMatch(/^run \S+ state=starting$/u);
       const observed = await helpers.eventually(async () => fs.readJson(path.join(scenario, 'observed.json')), 'public installed Guide backend');
       process.kill(observed.pid, 0);
       expect(observed.argv).toEqual(['fixed-argv']);

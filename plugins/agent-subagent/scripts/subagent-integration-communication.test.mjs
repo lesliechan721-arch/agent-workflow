@@ -59,7 +59,7 @@ test('installed run preserves UTF-8 input, environment and one captured executio
   f.snapshot.values.subagentCommands = []; await f.save();
   const initialized = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
   successful(initialized, 'wait');
-  assert.equal(field(initialized.stdout, 'communication'), 'false');
+  assert.equal(field(initialized.stdout, 'communication'), 'unsupported');
   await started.finish(); await f.waitTerminal(started.run);
   const result = await f.command(['read', '--run', started.run]);
   successful(result, 'read'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
@@ -306,6 +306,10 @@ test('multi-target wait distinguishes any, all, timeout and unavailable runs', {
   const any = await f.command(args);
   assert.equal(any.code, 0);
   assert.deepEqual(JSON.parse(any.stdout).runs.map(({ run, state }) => [run, state]), [[a.run, 'completed'], [b.run, 'running']]);
+  const compact = await f.command(args.slice(0, -1));
+  successful(compact, 'wait');
+  assert.equal(compact.stdout.split('\n')[0], 'wait mode=any status=ready');
+  assert.equal(compact.stdout.split('\n')[2], `run ${b.run} name=duplicate state=running resume=false`);
   const timeout = JSON.parse((await f.command([...args, '--mode', 'all', '--timeout-ms', '0'])).stdout);
   assert.equal(timeout.status, 'timeout');
   assert.equal(timeout.runs[0].bytes, Buffer.byteLength('A complete.'));
@@ -337,6 +341,8 @@ test('unsupported communication rejects send and explicit deadline stops one bac
   assert.deepEqual(observed.request.execution, { executor: 'fixture' });
   assert.equal(observed.request.run.deadlineAt, clock.origin + deadlineMs);
   await clock.advance(deadlineMs - 1);
+  const read = await f.command(['read', '--run', started.run]);
+  assert.equal(field(read.stdout, 'communication'), 'unsupported');
   const rejected = await f.command(['send', '--run', started.run, '--text', 'Do not submit.']);
   assert.equal(rejected.code, 1); assert.equal(field(rejected.stderr, 'code'), 'communicationUnsupported');
   assert.equal((await f.evidence(started.run)).snapshot.state, 'running');
@@ -436,7 +442,9 @@ test('installed communication opt-outs reject send and preserve result, resume a
   assert.equal(observed.request.runtime.communication, undefined);
   assert.equal(observed.request.runtime.toolkit, undefined);
   const ready = await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
-  assert.equal(field(ready.stdout, 'communication'), 'false');
+  assert.equal(field(ready.stdout, 'communication'), undefined);
+  const json = await f.command(['read', '--run', started.run, '--meta', '--json']);
+  assert.equal(JSON.parse(json.stdout).communication, false);
   assert.equal(field(ready.stdout, 'communication_status'), undefined);
   assert.equal(field(ready.stdout, 'communication_transport'), undefined);
   const rejected = await f.command(['send', '--run', started.run, '--text', 'Do not submit.']);

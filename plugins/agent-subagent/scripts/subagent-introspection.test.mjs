@@ -543,7 +543,9 @@ test('inspect distinguishes effort support, validates configured defaults, and d
   assert.equal(output.defaultEffort, 'high');
   const text = await inspectRegistry([config], { executors: ['local'] }, options);
   assert.match(text, /first \[efforts=none\]/);
-  assert.match(text, /second \[default\] \[efforts=high\] \[tier_efforts=fast:high,standard:high,strong:high,frontier:high\] \[default_effort=high\]/);
+  assert.match(text, /\nefforts: high\ntier_efforts: fast:high,standard:high,strong:high,frontier:high\n/);
+  assert.match(text, /^second \[default\](?: \[origin=\w+\])?$/m);
+  assert.match(text, /^fourth .*\[efforts=low\] \[tier_efforts=fast:low,standard:low,strong:low,frontier:low\] \[default_effort=low\]/m);
   assert.match(text, /severity="warning"/);
   for (const model of [
     { id: 'manual', efforts: ['high'], defaultEffort: 'low' },
@@ -561,6 +563,34 @@ test('inspect distinguishes effort support, validates configured defaults, and d
   }
   const offline = JSON.parse(await inspectRegistry([executor], { executors: ['local'], json: true }, { env: {}, probe: () => undefined }));
   assert.deepEqual(offline.models, []);
+});
+
+test('inspect chooses the first equally common effort menu in single and batch output', async () => {
+  const configs = ['local', 'other'].map((key) => ({ key, adapter: 'claude-code' }));
+  const models = [
+    { id: 'low-first', efforts: ['low'], isDefault: true, defaultEffort: 'low' },
+    { id: 'high-first', efforts: ['high'], defaultEffort: 'high' },
+    { id: 'high-second', efforts: ['high'] },
+    { id: 'low-second', efforts: ['low'] },
+    { id: 'none', efforts: [] },
+  ];
+  const options = { env: {}, probe: () => ({ ...dynamic, models, defaultModel: 'low-first', defaultEffort: 'low' }) };
+  for (const executors of [['local'], ['local', 'other']]) {
+    const text = await inspectRegistry(configs, { executors }, options);
+    assert.equal(text.match(/^efforts: low$/gm)?.length, executors.length);
+    assert.equal(text.match(/^tier_efforts: fast:low,standard:low,strong:low,frontier:low$/gm)?.length, executors.length);
+    assert.doesNotMatch(text, /^low-(first|second).*\[(?:tier_efforts|efforts|default_effort)=/m);
+    assert.match(text, /^high-first .*\[efforts=high\].*\[default_effort=high\]/m);
+    assert.match(text, /^none \[efforts=none\]/m);
+  }
+  const unshared = await inspectRegistry(configs, { executors: ['local'] }, {
+    ...options, probe: () => ({ ...dynamic, models: models.slice(0, 2) }),
+  });
+  assert.doesNotMatch(unshared, /^tier_efforts:/m);
+  assert.match(unshared, /^low-first .*\[efforts=low\] \[tier_efforts=/m);
+  const json = JSON.parse(await inspectRegistry(configs, { executors: ['local'], json: true }, options));
+  assert.deepEqual(json.models.map(({ efforts }) => efforts), [['low'], ['high'], ['high'], ['low'], []]);
+  assert.deepEqual(json.models[0].tierEfforts, { fast: 'low', standard: 'low', strong: 'low', frontier: 'low' });
 });
 
 test('inspect keeps text and parseable JSON under the receipt budget and preserves the default model', async () => {

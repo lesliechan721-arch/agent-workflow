@@ -50,9 +50,39 @@ function modelDisplayEntries(result) {
   return entries;
 }
 
-function formatModelLine(model, result, { includeOrigin = false, includeDefaultEffort = false, scopeTag = false, maxDesc } = {}) {
+function modelEffortMenu(model, result) {
   const efforts = effectiveModelEfforts(model, result.supportedEfforts);
-  const tierEffortsText = formatTierMap(model.tierEfforts);
+  return {
+    efforts: model.effortSupport === 'separate' && efforts?.length ? efforts.map(escape) : undefined,
+    tierEfforts: formatTierMap(model.tierEfforts),
+  };
+}
+
+function commonEffortMenu(models, result) {
+  const counts = new Map();
+  for (const model of models) {
+    const menu = modelEffortMenu(model, result);
+    if (!menu.efforts && !menu.tierEfforts) continue;
+    const key = JSON.stringify(menu);
+    const entry = counts.get(key);
+    if (entry) entry.count++;
+    else counts.set(key, { menu, count: 1 });
+  }
+  let common;
+  for (const entry of counts.values()) {
+    if (entry.count > (common?.count ?? 1)) common = entry;
+  }
+  return common?.menu;
+}
+
+function formatModelLine(model, result, { includeOrigin, scopeTag, maxDesc, common }) {
+  const menu = modelEffortMenu(model, result);
+  const efforts = menu.efforts?.join(',');
+  const commonEfforts = common?.efforts?.join(',');
+  const effortLabel = model.effortSupport === 'none' ? 'none'
+    : efforts !== commonEfforts ? efforts ?? 'unknown' : undefined;
+  const tierLabel = menu.tierEfforts !== (common?.tierEfforts ?? '')
+    ? menu.tierEfforts || (efforts ? 'none' : undefined) : undefined;
   const rawDescription = [model.displayName, model.description].filter(Boolean).join(' — ');
   const description = maxDesc !== undefined && rawDescription
     ? [...rawDescription].slice(0, maxDesc).join('')
@@ -62,13 +92,9 @@ function formatModelLine(model, result, { includeOrigin = false, includeDefaultE
     + (scopeTag && model.routingScope === 'explicit-only' ? ' [scope=explicit-only]' : '')
     + (includeOrigin && model.origin ? ` [origin=${model.origin}]` : '')
     + (model.tiers?.length ? ` [tiers=${model.tiers.map(escape).join(',')}]` : '')
-    + (model.effortSupport === 'none'
-      ? ' [efforts=none]'
-      : model.effortSupport === 'separate' && efforts?.length
-        ? ` [efforts=${efforts.map(escape).join(',')}]`
-        : '')
-    + (tierEffortsText ? ` [tier_efforts=${tierEffortsText}]` : '')
-    + (includeDefaultEffort && model.defaultEffort ? ` [default_effort=${escape(model.defaultEffort)}]` : '')
+    + (effortLabel ? ` [efforts=${effortLabel}]` : '')
+    + (tierLabel ? ` [tier_efforts=${tierLabel}]` : '')
+    + (model.defaultEffort && model.defaultEffort !== result.defaultEffort ? ` [default_effort=${escape(model.defaultEffort)}]` : '')
     + (description ? ` — ${escape(description)}` : '');
 }
 
@@ -98,6 +124,26 @@ function explicitSummaryItems(result, includeExplicit) {
   return [...explicitModels.map((model) => model.id), ...unmatchedRules];
 }
 
+function appendModels(lines, result, includeExplicit, { batch = false } = {}) {
+  const entries = modelDisplayEntries(result);
+  const explicit = includeExplicit ? result.explicitOnlyModels ?? [] : [];
+  const common = commonEffortMenu([...entries.flatMap((entry) => entry.model ? [entry.model] : []), ...explicit], result);
+  const headerEfforts = common?.efforts ?? (!batch ? result.supportedEfforts?.map(escape) : undefined);
+  if (headerEfforts?.length) lines.push('efforts: ' + headerEfforts.join(', '));
+  if (common?.tierEfforts) lines.push('tier_efforts: ' + common.tierEfforts);
+  const format = { includeOrigin: !batch, maxDesc: batch ? 96 : undefined, common };
+  if (!batch) lines.push('<models>');
+  for (const entry of entries) {
+    lines.push(entry.kind === 'family' ? formatFamilyLine(entry.family, format) : formatModelLine(entry.model, result, format));
+  }
+  for (const model of explicit) {
+    lines.push(formatModelLine(model, result, { ...format, scopeTag: true }));
+  }
+  if (!batch) lines.push('</models>');
+  const summaryItems = explicitSummaryItems(result, includeExplicit);
+  if (summaryItems.length) lines.push('explicit_only_models: ' + summaryItems.map(escape).join(', '));
+}
+
 function directoryText(result, includeExplicit = false) {
   const lines = [
     `executor ${escape(result.executor)} adapter=${escape(result.adapter)} source=${result.source} environment=${result.environment}`
@@ -106,25 +152,7 @@ function directoryText(result, includeExplicit = false) {
     + (result.defaultEffort ? ` default_effort=${escape(result.defaultEffort)}` : ''),
   ];
   if (result.description) lines.push('description: ' + escape(result.description));
-  if (result.supportedEfforts?.length) lines.push('efforts: ' + result.supportedEfforts.map(escape).join(', '));
-  lines.push('<models>');
-  for (const entry of modelDisplayEntries(result)) {
-    if (entry.kind === 'family') {
-      lines.push(formatFamilyLine(entry.family));
-    } else {
-      lines.push(formatModelLine(entry.model, result, { includeOrigin: true, includeDefaultEffort: true }));
-    }
-  }
-  if (includeExplicit && result.explicitOnlyModels?.length) {
-    for (const model of result.explicitOnlyModels) {
-      lines.push(formatModelLine(model, result, { includeOrigin: true, includeDefaultEffort: true, scopeTag: true }));
-    }
-  }
-  lines.push('</models>');
-  const summaryItems = explicitSummaryItems(result, includeExplicit);
-  if (summaryItems.length) {
-    lines.push('explicit_only_models: ' + summaryItems.map(escape).join(', '));
-  }
+  appendModels(lines, result, includeExplicit);
   lines.push(...result.diagnostics.map(diagnosticText));
   return lines.join('\n');
 }
@@ -193,22 +221,7 @@ function batchDirectoryText(result, includeExplicit = false) {
     + (result.defaultEffort ? ` default_effort="${attribute(result.defaultEffort)}"` : '') + '>',
   ];
   if (result.description) lines.push('description: ' + escape([...result.description].slice(0, 160).join('')));
-  for (const entry of modelDisplayEntries(result)) {
-    if (entry.kind === 'family') {
-      lines.push(formatFamilyLine(entry.family, { maxDesc: 96 }));
-    } else {
-      lines.push(formatModelLine(entry.model, result, { maxDesc: 96 }));
-    }
-  }
-  if (includeExplicit && result.explicitOnlyModels?.length) {
-    for (const model of result.explicitOnlyModels) {
-      lines.push(formatModelLine(model, result, { maxDesc: 96, scopeTag: true }));
-    }
-  }
-  const summaryItems = explicitSummaryItems(result, includeExplicit);
-  if (summaryItems.length) {
-    lines.push('explicit_only_models: ' + summaryItems.map(escape).join(', '));
-  }
+  appendModels(lines, result, includeExplicit, { batch: true });
   return [...lines, ...result.diagnostics.map(diagnosticText), '</executor_directory>'].join('\n');
 }
 

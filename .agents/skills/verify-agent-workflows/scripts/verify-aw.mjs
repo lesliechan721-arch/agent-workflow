@@ -6,7 +6,7 @@
  *   doctor          Verify repo identity, build freshness, built CLI vs PATH aw, and staged catalog.
  *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, confirmation, and cleanup loop.
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
- *   subagent-v8     Verify official staged subagent-acp + agent-subagent Adapter v8 protocol, 7-verb runtime, durable files, recovery, and resume.
+ *   subagent-v8     Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime.
  *   tui-pty         Drive real built Ink TUI in isolated POSIX PTY sessions.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
  *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> tui-pty under one unified evidence directory.
@@ -70,7 +70,7 @@ Commands:
   doctor           Verify build freshness, built CLI identity vs PATH aw, and official plugins-dist
   cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, confirmation, and cleanup loop
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
-  subagent-v8      Verify official staged subagent-acp + agent-subagent Adapter v8 protocol, 7-verb runtime, durable files, recovery, and resume
+  subagent-v8      Verify built-in ACP, standalone command Adapter v8 linkage, and the 7-verb subagent runtime
   tui-pty          Drive real built Ink TUI in isolated POSIX PTY sessions
   delivery         Run selected repo delivery smoke gates serially
   all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> tui-pty into one evidence directory
@@ -1159,10 +1159,13 @@ rl.on('close', () => process.exit(0));
 
 function writeProbeV8AdapterSource(filePath) {
   const source = `import fs from 'node:fs';
+import { execFile } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 
 const V = 8;
 const emit = (type, payload = {}) => process.stdout.write(JSON.stringify({ protocolVersion: V, type, ...payload }) + '\\n');
+const invoke = promisify(execFile);
 
 function readLedger(ledgerPath) {
   try {
@@ -1187,6 +1190,27 @@ let mode = null;
 let interactiveCtx = null;
 let safetyTimer = null;
 
+function finishInteractive(text) {
+  emit('message', { text: 'CHILD_ACK:' + text });
+  interactiveCtx.finalText = 'INTERACTIVE_FINAL:' + text;
+  if (interactiveCtx.ledgerPath) {
+    const ledger = readLedger(interactiveCtx.ledgerPath);
+    ledger.turns[interactiveCtx.sessionId + '::' + interactiveCtx.turnId] = interactiveCtx.finalText;
+    writeLedger(interactiveCtx.ledgerPath, ledger);
+  }
+  emit('answer', { text: interactiveCtx.finalText, turnId: interactiveCtx.turnId });
+  emit('idle', {});
+}
+
+async function askParent(script) {
+  const send = await invoke(script.command, [...script.args, 'send', '--text', 'READY_FOR_PARENT_INPUT']);
+  if (send.stdout !== 'send_parent: submitted\\n') throw new Error(send.stdout);
+  const receive = await invoke(script.command, [...script.args, 'receive', '--timeout-ms', '15000']);
+  const match = /^receive_parent: received\\nBEGIN_MESSAGE:([0-9a-f]{8})\\n([\\s\\S]+)\\nEND_MESSAGE:\\1\\n$/.exec(receive.stdout);
+  if (!match) throw new Error(receive.stdout);
+  finishInteractive(match[2]);
+}
+
 rl.on('line', (line) => {
   if (!line.trim()) return;
   const frame = JSON.parse(line);
@@ -1206,6 +1230,7 @@ rl.on('line', (line) => {
             isDefault: true,
             displayName: 'Probe Fast',
           },
+          { id: 'probe-peer', efforts: ['low', 'medium'], defaultEffort: 'low' },
         ],
       });
       rl.close();
@@ -1279,7 +1304,14 @@ rl.on('line', (line) => {
         },
       });
       emit('draft', { text: 'Interactive draft 初始草稿' });
-      emit('message', { text: 'READY_FOR_PARENT_INPUT' });
+      if (taskText === 'AWAIT_PARENT') {
+        askParent(frame.runtime.communication.script).catch((error) => {
+          console.error(error);
+          process.exit(1);
+        });
+      } else {
+        emit('message', { text: 'READY_FOR_PARENT_INPUT' });
+      }
       return;
     }
     process.exit(1);
@@ -1288,15 +1320,7 @@ rl.on('line', (line) => {
   if (mode === 'start' && interactiveCtx) {
     if (frame.type === 'message') {
       emit('delivery', { id: frame.id, status: 'submitted' });
-      emit('message', { text: 'CHILD_ACK:' + frame.text });
-      interactiveCtx.finalText = 'INTERACTIVE_FINAL:' + frame.text;
-      if (interactiveCtx.ledgerPath) {
-        const ledger = readLedger(interactiveCtx.ledgerPath);
-        ledger.turns[interactiveCtx.sessionId + '::' + interactiveCtx.turnId] = interactiveCtx.finalText;
-        writeLedger(interactiveCtx.ledgerPath, ledger);
-      }
-      emit('answer', { text: interactiveCtx.finalText, turnId: interactiveCtx.turnId });
-      emit('idle', {});
+      finishInteractive(frame.text);
     } else if (frame.type === 'drain') {
       clearTimeout(safetyTimer);
       emit('closing', { reason: 'completed' });
@@ -1341,8 +1365,8 @@ async function runSubagentV8(ctx) {
   const steps = [];
   const tempCleanupPaths = [];
 
-  const execAw = (id, args, { cwd = sandbox.project, input, timeoutMs = 60_000, expectedExit, expectedStatus, expectedCommand } = {}) => {
-    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env, input, timeoutMs });
+  const execAw = (id, args, { cwd = sandbox.project, input, timeoutMs = 60_000, expectedExit, expectedStatus, expectedCommand, entry = ctx.cliEntry } = {}) => {
+    const res = runCmd(process.execPath, [entry, ...args], { cwd, env: sandbox.env, input, timeoutMs });
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
     fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
     let json = null;
@@ -1352,6 +1376,7 @@ async function runSubagentV8(ctx) {
     const record = {
       id,
       args,
+      ...(entry === ctx.cliEntry ? {} : { entry }),
       exitCode: res.exitCode,
       durationMs: res.durationMs,
       status: json?.status ?? null,
@@ -1405,56 +1430,47 @@ async function runSubagentV8(ctx) {
     ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
 
     // =========================================================================
-    // Part A: Always-offline official staged subagent-acp + agent-subagent generic surface
+    // Part A: Always-offline built-in ACP protocol and generic host delivery.
     // =========================================================================
-    execAw('V03-install-subagent-acp', [
-      'plugin', 'install', 'staged/subagent-acp', '--scope', 'user', '--yes', '--json',
-    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
-
-    const acpShow = execAw('V04-show-subagent-acp', [
-      'command', 'show', 'staged/subagent-acp', '--json',
-    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
-    const acpCmd = acpShow.json.data?.commands?.[0];
-    const expectedAcpSubcommands = ['acp', 'agy', 'copilot', 'gemini', 'grok', 'kimi', 'kiro', 'opencode', 'qwen'];
-    const acpContractNames = (acpCmd?.contracts ?? [])
-      .filter((entry) => entry.contract?.id === 'aw.subagent-adapter.v8' && entry.route?.kind === 'subcommand')
-      .map((entry) => entry.route.name)
-      .sort();
-    if (!acpCmd || acpCmd.availability !== 'ready' || acpCmd.pluginKind !== 'command'
-      || !acpCmd.revision || !acpCmd.resourceRoot || !fs.existsSync(acpCmd.resourceRoot)
-      || acpContractNames.join(',') !== expectedAcpSubcommands.join(',')) {
-      throw new AssertionFailure('V04 staged/subagent-acp did not expose all 9 aw.subagent-adapter.v8 subcommands or disk resourceRoot', {
-        acpCmd,
-        acpContractNames,
-      });
+    const catalog = JSON.parse(fs.readFileSync(path.join(stagedCatalog, 'catalog-manifest.json'), 'utf8'));
+    const guide = catalog.entries.find(({ name }) => name === 'agent-subagent');
+    const guideRoot = guide && path.join(stagedCatalog, guide.source);
+    const acpEntry = guideRoot && path.join(guideRoot, 'commands', 'scripts', 'adapters', 'acp-v8.mjs');
+    if (!guide?.artifactDigest || !acpEntry || !fs.existsSync(acpEntry)) {
+      throw new AssertionFailure('V04 staged agent-subagent is missing its artifact identity or built-in ACP entry');
+    }
+    const guideManifest = JSON.parse(fs.readFileSync(path.join(guideRoot, '.agents-plugin', 'plugin.json'), 'utf8'));
+    const acpPresets = guideManifest.config.fields.subagentCommands.items.variants.cases.acp.properties.acpPreset.choices.presets
+      .map(({ value }) => value).sort();
+    const expectedPresets = ['agy', 'copilot', 'custom', 'gemini', 'grok', 'kimi', 'kiro', 'opencode', 'qwen'];
+    if (acpPresets.join(',') !== expectedPresets.join(',')) {
+      throw new AssertionFailure('V04 staged agent-subagent did not expose all nine built-in ACP presets', acpPresets);
     }
 
-    // Write minimal local ACP JSON-RPC stdio responder for offline subagent-acp v8 protocol proof
     const acpResponderPath = path.join(sandbox.root, 'acp-responder.mjs');
     writeOfflineAcpResponder(acpResponderPath);
+    const acpConfig = { preset: 'custom', command: process.execPath, inspectMode: 'probe' };
 
-    // V05a: Real staged/subagent-acp introspect frame
+    // V05a: Built-in ACP introspect frame.
     const acpIntrospectReq = JSON.stringify({
       protocolVersion: 8,
       type: 'introspect',
       executor: 'acp-offline',
       workspace: sandbox.project,
       args: [acpResponderPath],
-      options: { command: process.execPath, inspectMode: 'probe' },
+      acp: acpConfig,
     }) + '\n';
-    const acpIntrospect = execAw('V05a-acp-v8-introspect', [
-      'command', 'run', 'staged/subagent-acp', '--contract', 'aw.subagent-adapter.v8', '--revision', acpCmd.revision, '--', 'acp',
-    ], { input: acpIntrospectReq, expectedExit: 0 });
+    const acpIntrospect = execAw('V05a-acp-v8-introspect', [], { entry: acpEntry, input: acpIntrospectReq, expectedExit: 0 });
     const introspectFrames = parseJsonlFrames('V05a-acp-v8-introspect', acpIntrospect.res.stdout);
     const introspectResp = introspectFrames[0];
     if (introspectFrames.length !== 1 || introspectResp.protocolVersion !== 8
       || introspectResp.type !== 'introspection' || introspectResp.status !== 'supported'
       || introspectResp.environment?.status !== 'available'
       || !introspectResp.models?.some((m) => m.id === 'acp-probe-fast')) {
-      throw new AssertionFailure('V05a staged/subagent-acp introspect frame did not return expected Adapter v8 models', introspectFrames);
+      throw new AssertionFailure('V05a built-in ACP introspect frame did not return expected Adapter v8 models', introspectFrames);
     }
 
-    // V05b: Real staged/subagent-acp start frame lifecycle
+    // V05b: Built-in ACP start frame lifecycle.
     const acpRuntimeDir = path.join(sandbox.root, 'acp-runtime');
     fs.mkdirSync(acpRuntimeDir, { recursive: true });
     const acpStartReq = JSON.stringify({
@@ -1465,49 +1481,46 @@ async function runSubagentV8(ctx) {
       workspace: sandbox.project,
       prompt: 'Run offline ACP v8 probe.',
       args: [acpResponderPath],
-      options: { command: process.execPath },
+      acp: acpConfig,
       communication: false,
       resume: true,
       permissionMode: 'default',
       runtime: { directory: acpRuntimeDir },
     }) + '\n';
-    const acpStart = execAw('V05b-acp-v8-start', [
-      'command', 'run', 'staged/subagent-acp', '--contract', 'aw.subagent-adapter.v8', '--revision', acpCmd.revision, '--', 'acp',
-    ], { input: acpStartReq, expectedExit: 0 });
+    const acpStart = execAw('V05b-acp-v8-start', [], { entry: acpEntry, input: acpStartReq, expectedExit: 0 });
     const startFrames = parseJsonlFrames('V05b-acp-v8-start', acpStart.res.stdout);
     const readyFrame = startFrames.find((f) => f.type === 'ready');
     const bindingFrame = startFrames.find((f) => f.type === 'binding');
     const answerFrame = startFrames.find((f) => f.type === 'answer');
     const closingFrame = startFrames.find((f) => f.type === 'closing');
     const resultFrame = startFrames.find((f) => f.type === 'result');
-    if (!readyFrame || readyFrame.initialization?.capabilities?.recovery?.status !== 'unsupported'
+    if (startFrames.some((frame) => frame.protocolVersion !== 8)
+      || !readyFrame || readyFrame.initialization?.capabilities?.recovery?.status !== 'unsupported'
       || bindingFrame?.sessionId !== 'acp-verify-session'
       || !answerFrame?.text?.includes('ACP_VERIFIED_中文_OK')
       || answerFrame.text.includes('HIDDEN_REASONING_MUST_NOT_LEAK')
       || closingFrame?.reason !== 'completed'
       || resultFrame?.state !== 'completed' || resultFrame.generationStarted !== true || resultFrame.backendExitCode !== 0) {
-      throw new AssertionFailure('V05b staged/subagent-acp start lifecycle frames did not satisfy Adapter v8 contract', startFrames);
+      throw new AssertionFailure('V05b built-in ACP start lifecycle frames did not satisfy Adapter v8 contract', startFrames);
     }
 
-    // V05c: Real staged/subagent-acp recover -> recoveryUnsupported
+    // V05c: Built-in ACP explicitly returns recoveryUnsupported.
     const acpRecoverReq = JSON.stringify({
       protocolVersion: 8,
       type: 'recover',
       executor: 'acp-offline',
       workspace: sandbox.project,
       args: [acpResponderPath],
-      options: { command: process.execPath },
+      acp: acpConfig,
       binding: { sessionId: 'acp-verify-session' },
     }) + '\n';
-    const acpRecover = execAw('V05c-acp-v8-recover-unsupported', [
-      'command', 'run', 'staged/subagent-acp', '--contract', 'aw.subagent-adapter.v8', '--revision', acpCmd.revision, '--', 'acp',
-    ], { input: acpRecoverReq, expectedExit: 0 });
+    const acpRecover = execAw('V05c-acp-v8-recover-unsupported', [], { entry: acpEntry, input: acpRecoverReq, expectedExit: 0 });
     const recoverFrames = parseJsonlFrames('V05c-acp-v8-recover-unsupported', acpRecover.res.stdout);
     if (recoverFrames.length !== 1 || recoverFrames[0].protocolVersion !== 8
       || recoverFrames[0].type !== 'recovery'
       || recoverFrames[0].status !== 'unsupported'
       || recoverFrames[0].code !== 'recoveryUnsupported') {
-      throw new AssertionFailure('V05c staged/subagent-acp recover did not return recoveryUnsupported', recoverFrames);
+      throw new AssertionFailure('V05c built-in ACP recover did not return recoveryUnsupported', recoverFrames);
     }
 
     // V06-V08: Official staged/agent-subagent generic offline surface (portable skills only; no managed commands)
@@ -1549,15 +1562,15 @@ async function runSubagentV8(ctx) {
 
     const partAReport = {
       status: 'pass',
-      acpRevision: acpCmd.revision,
-      acpV8Subcommands: acpContractNames,
+      guideArtifactDigest: guide.artifactDigest,
+      acpPresets,
       genericSkillDeployed: true,
       genericManagedCommandOmitted: true,
       subagentRetentionHoursDefault: effectiveRetention,
     };
 
     // =========================================================================
-    // Part B: Full 7-verb runtime & agent-subagent -> subagent-acp linkage
+    // Part B: Full 7-verb runtime with built-in ACP and standalone command adapter.
     // Requires a real detected native host CLI on PATH (zero auth / zero network / zero paid tokens)
     // =========================================================================
     const targetList = execAw('V10-detect-native-host', [
@@ -1661,6 +1674,16 @@ async function runSubagentV8(ctx) {
       execAw('V11f-probe-install', [
         'plugin', 'install', 'probe-local/probe-v8-adapter', '--scope', 'user', '--yes', '--json',
       ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+      const probeShow = execAw('V11g-show-probe-command', [
+        'command', 'show', 'probe-local/probe-v8-adapter', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+      const probeCommand = probeShow.json.data?.commands?.[0];
+      if (probeCommand?.availability !== 'ready' || probeCommand.pluginKind !== 'command'
+        || !probeCommand.revision || !probeCommand.resourceRoot || !fs.existsSync(probeCommand.resourceRoot)
+        || !probeCommand.contracts?.some(({ contract, route }) => contract?.id === 'aw.subagent-adapter.v8'
+          && route?.kind === 'subcommand' && route.name === 'serve')) {
+        throw new AssertionFailure('V11g standalone command plugin did not expose a ready Adapter v8 contract on disk', probeCommand);
+      }
 
       // V12: Install staged/agent-subagent on the real detected native target (offline, zero auth)
       const nativeScope = ['copilot', 'grok'].includes(selectedNativeTarget) ? 'user' : 'project';
@@ -1671,27 +1694,29 @@ async function runSubagentV8(ctx) {
         'plugin', 'install', 'staged/agent-subagent', '--scope', nativeScope, '--target', selectedNativeTarget, '--yes', '--json',
       ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
 
-      // V12c: Verify staged/agent-subagent command package materialized with all 8 v8 routes & 7-verb help
+      // V12c: Verify the seven public v8 routes and their materialized package.
       const guideShow = execAw('V12c-show-subagent-command', [
         'command', 'show', 'staged/agent-subagent', '--json',
       ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
       const guideCmd = guideShow.json.data?.commands?.[0];
-      const expectedGuideSubcommands = ['inspect', 'list', 'message', 'read', 'run', 'send', 'stop', 'wait'];
+      const expectedGuideSubcommands = ['inspect', 'list', 'read', 'run', 'send', 'stop', 'wait'];
       if (!guideCmd || guideCmd.availability !== 'ready' || !guideCmd.resourceRoot || !fs.existsSync(guideCmd.resourceRoot)
         || [...(guideCmd.subcommands ?? [])].sort().join(',') !== expectedGuideSubcommands.join(',')
         || !guideCmd.runtimeConfigPlatforms?.includes(selectedNativeTarget)) {
-        throw new AssertionFailure('V12c staged/agent-subagent command show did not expose 8 v8 routes and native runtimeConfigPlatform', guideCmd);
+        throw new AssertionFailure('V12c staged/agent-subagent command show did not expose seven v8 routes and native runtimeConfigPlatform', guideCmd);
       }
-      const v7Removed = execAw('V12d-neg-v7-route-removed', [
-        'command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', 'start',
-      ], { expectedExit: 2 });
-      if (!v7Removed.res.stderr.includes('commandRouteNotFound')) {
-        throw new AssertionFailure('V12d expected commandRouteNotFound for removed v7 "start" subcommand', { stderr: v7Removed.res.stderr });
+      for (const route of ['start', 'message']) {
+        const removed = execAw(`V12d-neg-route-${route}-removed`, [
+          'command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', route,
+        ], { expectedExit: 2 });
+        if (!removed.res.stderr.includes('commandRouteNotFound')) {
+          throw new AssertionFailure(`V12d expected commandRouteNotFound for removed "${route}" subcommand`, { stderr: removed.res.stderr });
+        }
       }
       const runHelp = execAw('V12e-subagent-run-help', [
         'command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', 'run', '--help',
       ], { expectedExit: 0 });
-      for (const flag of ['--executor', '--resume', '--interactive', '--wait', '--output-file']) {
+      for (const flag of ['--executor', '--resume', '--no-interactive', '--wait', '--output-file']) {
         if (!runHelp.res.stdout.includes(flag)) {
           throw new AssertionFailure(`V12e subagent run --help output missing "${flag}"`, { stdout: runHelp.res.stdout });
         }
@@ -1735,7 +1760,7 @@ async function runSubagentV8(ctx) {
         permissionsVerified = 'claude-allowlist-split';
       }
 
-      // V13: Configure subagentCommands with probe-v8, probe-no-comm, and real staged/subagent-acp
+      // V13: Configure the standalone and built-in executors through the public schema.
       const ledgerPath = path.join(sandbox.root, 'probe-v8-ledger.json');
       const subagentCommands = [
         {
@@ -1757,12 +1782,11 @@ async function runSubagentV8(ctx) {
         },
         {
           key: 'acp-offline',
-          adapter: 'plugin',
-          plugin: 'staged/subagent-acp',
-          subcommand: 'acp',
+          adapter: 'acp',
+          acpPreset: 'custom',
+          acpCommand: process.execPath,
           args: [acpResponderPath],
-          options: { command: process.execPath, inspectMode: 'probe' },
-          description: 'Official staged/subagent-acp offline linkage executor',
+          description: 'Built-in ACP with a local stdio responder',
         },
       ];
       execAw('V13-config-set-executors', [
@@ -1787,7 +1811,7 @@ async function runSubagentV8(ctx) {
         return { ...out, payload };
       };
 
-      // V14: Verb inspect (offline table + probe-v8 JSON + real staged/subagent-acp JSON)
+      // V14: Inspect registry, individual JSON directories, and folded text.
       const inspectText = sub('V14a-verb-inspect-text', ['inspect'], { expectedExit: 0 });
       for (const key of ['probe-v8', 'probe-no-comm', 'acp-offline']) {
         if (!inspectText.res.stdout.includes(key)) {
@@ -1796,21 +1820,34 @@ async function runSubagentV8(ctx) {
       }
       const inspectProbe = sub('V14b-verb-inspect-probe-json', ['inspect', '--executor', 'probe-v8', '--json'], { expectedExit: 0 });
       if (inspectProbe.payload.source !== 'dynamic' || inspectProbe.payload.environment !== 'available'
-        || !inspectProbe.payload.models?.some((m) => m.id === 'probe-fast')) {
-        throw new AssertionFailure('V14b inspect --executor probe-v8 did not return expected probe-fast model', inspectProbe.payload);
+        || inspectProbe.payload.models?.map((model) => model.id).join(',') !== 'probe-fast,probe-peer'
+        || !inspectProbe.payload.models.every((model) => model.efforts?.join(',') === 'low,medium' && model.tierEfforts?.fast === 'low')) {
+        throw new AssertionFailure('V14b inspect --executor probe-v8 did not retain each model’s JSON effort menu', inspectProbe.payload);
       }
       const inspectAcp = sub('V14c-verb-inspect-acp-json', ['inspect', '--executor', 'acp-offline', '--json'], { expectedExit: 0 });
-      if (inspectAcp.payload.source !== 'dynamic' || inspectAcp.payload.environment !== 'available'
+      if (inspectAcp.payload.adapter !== 'acp' || inspectAcp.payload.source !== 'dynamic' || inspectAcp.payload.environment !== 'available'
         || !inspectAcp.payload.models?.some((m) => m.id === 'acp-probe-fast')) {
-        throw new AssertionFailure('V14c inspect --executor acp-offline did not link through staged/subagent-acp', inspectAcp.payload);
+        throw new AssertionFailure('V14c inspect --executor acp-offline did not link through built-in ACP', inspectAcp.payload);
+      }
+      const folded = sub('V14d-inspect-folded-efforts', ['inspect', '--executor', 'probe-v8'], { expectedExit: 0 }).res.stdout;
+      if (!/^efforts: low, medium$/m.test(folded) || !/^tier_efforts: fast:low,standard:medium,strong:medium,frontier:medium$/m.test(folded)
+        || !/^probe-fast \[default\]/m.test(folded) || !/^probe-peer\b/m.test(folded)
+        || /^probe-(fast|peer).*\[(?:efforts|tier_efforts|default_effort)=/m.test(folded)) {
+        throw new AssertionFailure('V14d inspect text must fold both common effort labels into the executor header', folded);
       }
 
-      // V15: Negative --interactive on communication:false executor
-      const negComm = sub('V15-neg-comm-disabled', [
+      // V15: Reject the retired flag and honor policy-disabled communication.
+      const negComm = sub('V15a-neg-interactive-removed', [
         'run', '--executor', 'probe-no-comm', '--interactive', '--prompt', 'hello', '--json',
-      ], { expectedExit: 1 });
-      if (negComm.payload.error?.code !== 'communicationDisabled') {
-        throw new AssertionFailure('V15 expected communicationDisabled error code', negComm.payload);
+      ], { expectedExit: 2 });
+      if (negComm.payload.error?.code !== 'argumentsInvalid') {
+        throw new AssertionFailure('V15a expected argumentsInvalid for --interactive', negComm.payload);
+      }
+      const policyOff = sub('V15b-run-respects-communication-policy', [
+        'run', '--executor', 'probe-no-comm', '--prompt', 'POLICY_OFF', '--wait', '--json',
+      ], { expectedExit: 0 });
+      if (policyOff.payload.communication !== false || policyOff.payload.state !== 'completed' || policyOff.payload.text !== 'POLICY_OFF') {
+        throw new AssertionFailure('V15b configured communication:false did not disable the bridge', policyOff.payload);
       }
 
       // V16: Verb run --wait --output-file + durable file layout & 0600 permissions
@@ -1818,7 +1855,7 @@ async function runSubagentV8(ctx) {
       const expectedAnswer = 'VERIFIED_OK_中文边界测试_12345';
       const runWait = sub('V16-verb-run-wait-mirror', [
         'run', '--executor', 'probe-v8', '--model', 'probe-fast', '--reasoning-effort', 'low',
-        '--name', 'verify-v8', '--prompt', expectedAnswer, '--wait', '--output-file', mirrorPath, '--json',
+        '--name', 'verify-v8', '--prompt', expectedAnswer, '--no-interactive', '--wait', '--output-file', mirrorPath, '--json',
       ], { expectedExit: 0 });
       const handle = runWait.payload.run;
       const execA = runWait.payload.execution;
@@ -1850,10 +1887,34 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V16 durable binding.json or final.json schema/fields mismatch', { bindingA, finalA });
       }
 
+      const receiptPath = (file) => /[\s"\\]/u.test(file) ? JSON.stringify(file) : file;
+      const terminalLine = (run, file) => `run ${run} state=completed answer=complete bytes=${answerBuf.length} exported=${receiptPath(fs.realpathSync(file))}`;
+      const startArgs = ['run', '--executor', 'probe-v8', '--model', 'probe-fast', '--no-interactive', '--prompt', expectedAnswer];
+      const textMirror = path.join(sandbox.project, 'text-mirror.md');
+      const textRun = sub('V16b-run-inline-mirror', [...startArgs, '--wait', '--output-file', textMirror], { expectedExit: 0 }).res.stdout;
+      const textHandle = /^run (aw8-\S+) /.exec(textRun)?.[1];
+      if (!textHandle || textRun !== `${terminalLine(textHandle, textMirror)}\n---\n${expectedAnswer}`
+        || fs.readFileSync(textMirror, 'utf8') !== expectedAnswer) {
+        throw new AssertionFailure('V16b run --wait must inline a short mirrored answer with one delivery path', textRun);
+      }
+      const asyncMirror = path.join(sandbox.project, 'async-mirror.md');
+      const asyncRun = sub('V16c-run-async-compact', [...startArgs, '--output-file', asyncMirror], { expectedExit: 0 }).res.stdout;
+      const asyncHandle = /^run (aw8-\S+) state=starting\n$/.exec(asyncRun)?.[1];
+      if (!asyncHandle) throw new AssertionFailure('V16c expected the compact async run receipt', asyncRun);
+      const waitArgs = ['wait', '--run', asyncHandle, '--timeout-ms', '15000'];
+      const textWait = sub('V16d-wait-inline-mirror', waitArgs, { expectedExit: 0 }).res.stdout;
+      const waitLine = `wait status=settled\n${terminalLine(asyncHandle, asyncMirror)}\n`;
+      if (textWait !== `${waitLine}---\n${expectedAnswer}` || fs.readFileSync(asyncMirror, 'utf8') !== expectedAnswer) {
+        throw new AssertionFailure('V16d wait must inline a short mirrored answer with one delivery path', textWait);
+      }
+      const fileOnly = sub('V16e-wait-inline-disabled', [...waitArgs, '--inline-bytes', '0'], { expectedExit: 0 }).res.stdout;
+      if (fileOnly !== waitLine) throw new AssertionFailure('V16e wait must respect an explicit zero inline budget', fileOnly);
+
       // V17: Verb list (text + JSON)
       const listText = sub('V17a-verb-list-text', ['list'], { expectedExit: 0 });
-      if (!listText.res.stdout.includes(handle)) {
-        throw new AssertionFailure('V17a list text missing completed handle', { handle, stdout: listText.res.stdout });
+      const listedLine = `run ${handle} name=verify-v8 state=completed answer=complete bytes=${answerBuf.length} path=${receiptPath(answerPath)} executor=probe-v8 model=probe-fast`;
+      if (!listText.res.stdout.split('\n').includes(listedLine)) {
+        throw new AssertionFailure('V17a list text is missing the compact completed row', { listedLine, stdout: listText.res.stdout });
       }
       const listJson = sub('V17b-verb-list-json', ['list', '--json'], { expectedExit: 0 });
       const listedA = listJson.payload.runs?.find((r) => r.run === handle);
@@ -1890,6 +1951,13 @@ async function runSubagentV8(ctx) {
       ], { expectedExit: 2 });
       if (badOffset.payload.error?.code !== 'offsetInvalid') {
         throw new AssertionFailure('V18e expected offsetInvalid (exit 2) for mid-UTF-8 offset', badOffset.payload);
+      }
+      const readExportPath = path.join(sandbox.project, 'read-export.md');
+      const readExport = sub('V18f-read-exports-without-inline', [
+        'read', '--run', handle, '--output-file', readExportPath,
+      ], { expectedExit: 0 }).res.stdout;
+      if (readExport !== `${terminalLine(handle, readExportPath)}\n` || fs.readFileSync(readExportPath, 'utf8') !== expectedAnswer) {
+        throw new AssertionFailure('V18f an explicit read export must report only its export path and omit the body', readExport);
       }
 
       // V19: Negative send on ended run -> runEnded (exit 1)
@@ -1943,11 +2011,10 @@ async function runSubagentV8(ctx) {
 
       // V22a: Async run --resume + wait --mode all + historical --execution read
       const resumeAsync = sub('V22a-verb-resume-async', [
-        'run', '--resume', handle, '--prompt', 'RESUME_ASYNC_OK', '--json',
+        'run', '--resume', handle, '--prompt', 'RESUME_ASYNC_OK', '--no-interactive',
       ], { expectedExit: 0 });
-      const execB = resumeAsync.payload.execution;
-      if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{21}$/.test(execB) || execB === execA) {
-        throw new AssertionFailure('V22a run --resume did not create a distinct valid execution ID', resumeAsync.payload);
+      if (resumeAsync.res.stdout !== `run ${handle} state=starting prev_execution=${execA}\n`) {
+        throw new AssertionFailure('V22a run --resume did not report the previous execution in its compact receipt', resumeAsync.res.stdout);
       }
       const waitAll = sub('V22b-verb-wait-mode-all', [
         'wait', '--run', handle, '--mode', 'all', '--timeout-ms', '30000', '--json',
@@ -1955,6 +2022,10 @@ async function runSubagentV8(ctx) {
       if (waitAll.payload.mode !== 'all' || waitAll.payload.status !== 'settled'
         || waitAll.payload.runs?.[0]?.state !== 'completed' || waitAll.payload.runs?.[0]?.text !== 'RESUME_ASYNC_OK') {
         throw new AssertionFailure('V22b wait --mode all did not settle resumed execution', waitAll.payload);
+      }
+      const execB = waitAll.payload.runs[0].execution;
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{21}$/.test(execB) || execB === execA) {
+        throw new AssertionFailure('V22b run --resume did not create a distinct valid execution ID', waitAll.payload);
       }
       const readHistorical = sub('V22c-read-historical-execA', [
         'read', '--run', handle, '--execution', execA, '--json',
@@ -1971,7 +2042,7 @@ async function runSubagentV8(ctx) {
       tempCleanupPaths.push(symlinkExportDir);
       const symlinkExportPath = path.join(symlinkExportDir, 'resumed-sync.md');
       const resumeWait = sub('V22d-resume-wait-symlink-export', [
-        'run', '--resume', handle, '--prompt', 'RESUME_SYMLINK_OK', '--wait', '--output-file', symlinkExportPath, '--json',
+        'run', '--resume', handle, '--prompt', 'RESUME_SYMLINK_OK', '--no-interactive', '--wait', '--output-file', symlinkExportPath, '--json',
       ], { expectedExit: 0 });
       const execC = resumeWait.payload.execution;
       if (resumeWait.payload.state !== 'completed' || resumeWait.payload.answer !== 'complete'
@@ -1986,9 +2057,9 @@ async function runSubagentV8(ctx) {
         throw new AssertionFailure('V22e list after resume did not reflect latest execution and terminalAt', { listedC, ownerC });
       }
 
-      // V23: Interactive run --interactive + wait --since + live send + non-destructive events/ & draft.md
+      // V23: Default communication, explicit event replay, passive delivery, and automatic wake-up.
       const interactiveRun = sub('V23a-interactive-start', [
-        'run', '--executor', 'probe-v8', '--interactive', '--name', 'verify-interactive', '--prompt', 'INTERACTIVE_INIT', '--json',
+        'run', '--executor', 'probe-v8', '--name', 'verify-interactive', '--prompt', 'INTERACTIVE_INIT', '--json',
       ], { expectedExit: 0 });
       const handle2 = interactiveRun.payload.run;
       const waitChildReady = sub('V23b-interactive-wait-ready', [
@@ -2026,22 +2097,46 @@ async function runSubagentV8(ctx) {
         });
       }
 
-      // V24: Real staged/agent-subagent -> staged/subagent-acp linkage run + recoveryUnsupported
+      const ask = sub('V23e-run-wait-auto-wake', [
+        'run', '--executor', 'probe-v8', '--prompt', 'AWAIT_PARENT', '--name', 'verify-auto-wake', '--wait-ms', '10000',
+      ], { expectedExit: 0 }).res.stdout;
+      const askingHandle = /^run (aw8-\S+) state=running\b/.exec(ask)?.[1];
+      const asksParent = (text) => text.includes('awaiting_parent=true next_since=1')
+        && /^event .*\btext=READY_FOR_PARENT_INPUT(?= |$)/m.test(text) && !text.includes('\n---\n');
+      if (!askingHandle || !asksParent(ask)) throw new AssertionFailure('V23e run --wait missed the child’s blocking question', ask);
+      const wake = sub('V23f-wait-all-auto-wake', [
+        'wait', '--run', handle2, '--run', askingHandle, '--mode', 'all', '--timeout-ms', '5000',
+      ], { expectedExit: 0 }).res.stdout;
+      if (!wake.startsWith('wait mode=all status=events\n') || !asksParent(wake)
+        || !wake.includes(`run ${handle2} name=verify-interactive`) || !wake.includes(`run ${askingHandle} name=verify-auto-wake`)) {
+        throw new AssertionFailure('V23f wait --mode all without --since missed a blocking question or a run name', wake);
+      }
+      const reply = sub('V23g-send-answer-to-question', ['send', '--run', askingHandle, '--text', 'CLARIFICATION', '--json'], { expectedExit: 0 });
+      if (reply.payload.delivery !== 'queued') throw new AssertionFailure('V23g clarification must be queued', reply.payload);
+      const answered = sub('V23h-wait-after-clarification', [
+        'wait', '--run', askingHandle, '--since', '1', '--mode', 'all', '--timeout-ms', '10000', '--json',
+      ], { expectedExit: 0 }).payload;
+      if (answered.status !== 'settled' || answered.runs?.[0]?.state !== 'completed'
+        || answered.runs[0].text !== 'INTERACTIVE_FINAL:CLARIFICATION'
+        || !answered.runs[0].events?.some(({ text }) => text === 'CHILD_ACK:CLARIFICATION')) {
+        throw new AssertionFailure('V23h child did not receive the clarification and settle', answered);
+      }
+
+      // V24: Built-in ACP through the installed Guide and recoveryUnsupported.
       const acpRun = sub('V24a-acp-linkage-run-wait', [
         'run', '--executor', 'acp-offline', '--name', 'verify-acp-link', '--prompt', 'Run ACP linkage', '--wait', '--json',
       ], { expectedExit: 0 });
       if (acpRun.payload.state !== 'completed' || acpRun.payload.answer !== 'complete'
         || !acpRun.payload.text?.includes('ACP_VERIFIED_中文_OK')
         || acpRun.payload.text.includes('HIDDEN_REASONING_MUST_NOT_LEAK')) {
-        throw new AssertionFailure('V24a staged/agent-subagent -> staged/subagent-acp run failed', acpRun.payload);
+        throw new AssertionFailure('V24a installed Guide did not run the built-in ACP adapter', acpRun.payload);
       }
-      const acpExecDir = path.dirname(acpRun.payload.path);
       fs.unlinkSync(acpRun.payload.path);
       const acpRecoverUnsupported = sub('V24b-acp-linkage-recover-unsupported', [
         'read', '--run', acpRun.payload.run, '--recover', '--json',
       ], { expectedExit: 1 });
       if (acpRecoverUnsupported.payload.error?.code !== 'recoveryUnsupported') {
-        throw new AssertionFailure('V24b expected recoveryUnsupported from staged/subagent-acp recovery', acpRecoverUnsupported.payload);
+        throw new AssertionFailure('V24b expected recoveryUnsupported from built-in ACP recovery', acpRecoverUnsupported.payload);
       }
 
       partBReport = {
