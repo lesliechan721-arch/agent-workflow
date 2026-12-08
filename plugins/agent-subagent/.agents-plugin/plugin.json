@@ -133,7 +133,7 @@
       "agentModel": {
         "type": "string",
         "title": "模型",
-        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；也可填 Antigravity 家族通配模式（如 gemini-4-carbon-*）。",
+        "description": "留空交由调度期按需自省动态选型（或沿用宿主/后端默认）；Antigravity 宿主 native 候选也可填家族通配模式（如 gemini-4-carbon-*）。",
         "suggestions": {
           "provider": "executor-models",
           "dependsOn": [

@@ -24,7 +24,7 @@
 | `send` | `send <handle> id=<hex32> delivery=<queued\|unknown>` | 仅限运行中且通信已启用的任务；终态返回 `runEnded`（`exit=1`）并引导 `run --resume <handle>`。 |
 
 - **紧凑文本投影与异常凸显**：常规 `run --wait`、`wait`、`read` 仅报增量与异常，并去重交付路径——已内联正文时省略私有 `path`（若同时 `run --output-file` 导出成功保留 `exported=<abs>`）；未内联但导出成功时仅显 `exported=<abs>`；未内联且未导出时显 `path=<abs>`。镜像失败（`mirrorOutputFailed`）时始终显示私有正文路径。正文未内联时，`--diagnostics` 与 `--json`（非 `--meta`）回执可包含分页读取提示 `read=`。凡终态且 `localTreeStopped !== true` 必显 `local_stopped=false`（终态 `true` 与非终态省略）；仅在回拉正文显 `source=recovered`、`read --recover` 显 `recovery_status`、未传 `--model` 或实际不一致显 `model=<actual>`、请求通信被策略/平台降级显 `communication=unsupported`、确认不支持续跑显 `resume=false`，非 `completed` 终态显 `generation_started`/`backend_exit_code`/`remote_stop_confirmed`/`code`/`message`。
-- **单任务短回答自动内联与导出保内联**：单句柄终态 `run --wait` 与单句柄终态 `wait --run X` 即使经 `run --output-file PATH` 成功写出了导出文件，只要正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且调用方未显式传 `--inline-bytes 0`，**仍照常在 `---\n` 后内联正文**，避免父代理再多跑一轮 `read_file`；常规 `read --run X`（未传 `--meta`/`--output-file`）同样默认内联，而显式导出动作 `read --output-file PATH` 继续不内联。**调用方约束：单席需要阅读结果时不要传 `--inline-bytes 0`；回执已在 `---` 后内联正文时直接使用，不再二次 `read_file` 导出文件。**超限、非终态 `run --wait`/`wait` 或多句柄 `wait` 绝不内联，仅返回交付路径与 `bytes`。
+- **单任务短回答自动内联与导出保内联**：单句柄终态 `run --wait` 与单句柄终态 `wait --run X` 即使经 `run --output-file PATH` 成功写出了导出文件，只要正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且调用方未显式传 `--inline-bytes 0`，**仍照常在 `---\n` 后内联正文**，避免父代理再多跑一轮读盘；常规 `read --run X`（未传 `--meta`/`--output-file`）同样默认内联，而显式导出动作 `read --output-file PATH` 继续不内联。**调用方约束：单席需要阅读结果时不要传 `--inline-bytes 0`；回执已在 `---` 后内联正文时直接使用，不再二次读盘读取导出文件。**超限、非终态 `run --wait`/`wait` 或多句柄 `wait` 绝不内联，仅返回交付路径与 `bytes`。
 - **附加记录行**：在 `run ...` 元数据行之后、`---` 之前，按需输出 `initialization <JSON>`、`diagnostic code=...`、`event seq=... type=...` 与未交付缺口 `input id=... status=... code=...`。
 - **三项正交证据**：`state`（`starting`/`running`/`closing`/`completed`/`failed`/`cancelled`/`unknown`）、`answer`（`complete`/`draft`/`missing` + `source=live|recovered`）与 `local_stopped`（`true`/`false`）独立存储与展示。操作失败的文本诊断写 stderr，退出码 `0` 受理/成功、`1` 操作失败、`2` 输入参数无效。
 
@@ -36,7 +36,7 @@ Adapter v8 的 `initialization.capabilities` 同时包含 `communication`、`res
 
 Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执行的私有 stdio MCP server：Codex 在非完整权限时为两项私有工具注入 `approval_mode=approve` 并固定设置 `tool_timeout_sec=1860`；Claude Code 合并精确 `--allowedTools` 并在命中显式 `deny`/`ask` 规则时优雅降级为 `communication: { status: "unsupported" }`（附 `communicationToolDenied`/`communicationToolApprovalRequired` 诊断，继续按原 `permissionMode` 执行）；ACP 仅放行已核验私有通信工具（`agy` 预设附 `eagerMcpServers` 与 `kind==="other"` 精确工具名识别），后端不支持或拒绝 stdio MCP 时降级为 `unsupported`。通用命令行脚本 `commands/scripts/message.mjs` 与 `runtime.communication.script` 完整保留供非 MCP 第三方 `adapter: "plugin"` 使用。具体边界见 [配置权限模式](configuration.md#执行器权限模式) 与 [ACP 适配器](acp.md)。
 
-子代理通信提示词由 `commands/assets/communication-instructions.md`（及 ACP 私有 MCP 提示）按 common、transport、passiveDelivery 与 active-receive 片段组合，仅在通信协商 `enabled` 时注入，并明确引导子代理发送阻塞问题后立即调用 `receive_parent` / `receive` 等待回复。
+子代理通信提示词统一由 `commands/assets/communication-instructions.md` 按 common、transport、passiveDelivery 与 active-receive 片段组合，仅在通信协商 `enabled` 时注入（Codex、Claude Code、内建 ACP 与第三方 `plugin` 适配器共用该唯一来源），并明确引导子代理仅在发送阻塞问题后立即调用 `receive_parent` / `receive` 等待回复。
 
 ## 非破坏性读取、遇阻自动唤醒与交互游标
 

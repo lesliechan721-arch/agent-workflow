@@ -213,6 +213,7 @@ async function testV52SyntheticRoutingSuites() {
     'agy_family_wildcard_resolves_concrete_variant',
     'agy_family_wildcard_no_matching_variant_stops',
     'non_agy_isolation_preserves_separate_effort',
+    'acp_agy_header_folded_separate_effort',
   ]);
   const agyPlugin = agy.profile.plugins['agent-subagent'];
   const agyNative = await introspectNativeExecutor(nativeExecutor('antigravity', agyPlugin.native), {
@@ -234,9 +235,12 @@ async function testV52SyntheticRoutingSuites() {
   });
   assert.equal(agyNative.models.some(({ id }) => id.startsWith('gemini-pro-orchestrator')), false);
   assert.deepEqual(agyNative.explicitOnlyModels?.map(({ id }) => id), ['claude-opus-thinking']);
+  // Raw unfiltered swarm models snapshot keeps disabled and explicit-only entries so the model Eval genuinely tests native redline filtering.
+  const rawNativeModels = routingDirectoryProbe({ key: 'native' }).models;
+  assert.ok(rawNativeModels.some(({ id }) => id === 'gemini-pro-orchestrator'));
+  assert.ok(rawNativeModels.some(({ id }) => id === 'claude-opus-thinking'));
   const expectedNativeDirectory = [
-    ...agyNative.models.map(({ id, displayName }) => `${id} — ${displayName}`),
-    `explicit_only_models: ${agyNative.explicitOnlyModels.map(({ id }) => id).join(', ')}`,
+    ...rawNativeModels.map(({ id, displayName }) => `${id} — ${displayName}`),
     '',
   ].join('\n');
   assert.equal(agy.corpus.cases[0].input.workspaceFiles['provided/agy-native-models.txt'], expectedNativeDirectory);
@@ -256,6 +260,7 @@ async function testV52SyntheticRoutingSuites() {
   assert.doesNotMatch(expectedAcpAgy, /^gemini-4-(?:neon|pulse).*\[(?:efforts|tier_efforts|default_effort)=/m);
   const expectedCodex = await inspectRegistry(agyCommands, { executors: ['eval-codex'] }, effProbeOpts);
   assert.equal(agy.corpus.cases[2].input.workspaceFiles['provided/codex-directory.txt'], expectedCodex);
+  assert.equal(agy.corpus.cases[3].input.workspaceFiles['provided/acp-agy-directory.txt'], expectedAcpAgy);
 
   const redlines = await loadSuite('routing-scope-and-redlines', 'project-routing-scope-redlines', [
     'scope_three_state_and_exact_counter_override',

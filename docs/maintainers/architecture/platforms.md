@@ -194,7 +194,7 @@ User 批量安装和同步会再次核对本次已确认刷新的登记、AW 源
 
 #### Antigravity
 
-- 可用的 Antigravity CLI User 部署写入 `~/.gemini/antigravity-cli/settings.json`。写入只涉及 `permissions.allow`、`permissions.ask`、`permissions.deny` 内 AW 的 `command(...)` 条目。Project、Shared 和仅 Desktop 的部署各保留自己的设置，超出可写范围的声明按动作报告 `antigravity-cli-global-only`。Guide 子会话的临时通信规则见[Guide 运行说明](../../../plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md)。
+- 可用的 Antigravity CLI User 部署写入 `~/.gemini/antigravity-cli/settings.json`。写入只涉及 `permissions.allow`、`permissions.ask`、`permissions.deny` 内 AW 的 `command(...)` 条目。Project、Shared 和仅 Desktop 的部署各保留自己的设置，超出可写范围的声明按动作报告 `antigravity-cli-global-only`。Guide 子会话的临时通信规则见[Guide 运行说明](../../../plugins/agent-subagent/docs/runtime.md)。
 - 通常按 `command(...)` 生成逐词前缀。可识别的 `timeout`、`nohup`、`nice`、`env` 包装和前置变量赋值使用内部命令生成规则，并提示该内部命令直接执行时也会匹配。Windows 路径或特殊形式、部分开发工具命令以及其他可能进入整行匹配的前缀可追加有边界的原文规则，覆盖常见的字面书写和后续字面参数。复合命令的其他段仍由宿主独立判断。Windows 的 `%`、`!` 和 `^` 扩展语法使用逐词规则并提示整行匹配限制。无法确定目标命令或无法表达为字面前缀的声明按动作报告跳过。
 - Antigravity 按 `deny > ask > allow` 决策。`toolPermission: "strict"` 下跳过 `allow`，可表达的 `ask` 和 `deny` 仍可写入。若某个跳过的限制与请求允许的前缀重叠，也会跳过该允许规则。已存在的手工规则、其他设置和顺序予以保留。JSON 无法解析、出现重复的顶层或 `permissions` 键、权限动作数组形状错误或模式不受支持时，AW 停止写入。[权限规则](https://antigravity.google/docs/permissions?tab=cli) · [设置 schema](https://antigravity.google/schemas/v1/settings.json)
 

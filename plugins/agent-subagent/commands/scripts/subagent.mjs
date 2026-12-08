@@ -86,7 +86,7 @@ Usage: inspect [--all | --executor KEY [--executor KEY]... [--include-explicit]]
 Omit --all and --executor to list configured external executors offline.
 --all probes auto-scope external executors.
 --executor accepts up to 16 distinct configured external keys, including explicit-only keys; native uses host tools and configured native model rules.
-Probe output hides disabled models, omits explicit-only models from <models> (summarized at bottom), and includes budget-adjusted [tier_efforts]/[tier_variants].
+Probe output hides disabled models, omits explicit-only models from <models> (summarized at bottom), and includes budget-adjusted [tier_efforts].
 --include-explicit works only with --executor probes to include [scope=explicit-only] models for effort verification; disabled models remain hidden.
 Multiple probes run concurrently. --all and multiple distinct keys produce a batch.
 --json is available for probes, not the offline list.

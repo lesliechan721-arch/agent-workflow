@@ -17,39 +17,6 @@ function formatTierMap(tierMap) {
     .join(',');
 }
 
-function modelDisplayEntries(result) {
-  if (!result.families?.length) {
-    return result.models.map((model) => ({ kind: 'model', model }));
-  }
-  const survivingById = new Map(result.models.map((model) => [model.id, model]));
-  const familyByVariantId = new Map();
-  for (const family of result.families) {
-    for (const variant of family.variants) {
-      familyByVariantId.set(variant.model.id, family);
-    }
-  }
-  const emittedFamilies = new Set();
-  const entries = [];
-  for (const model of result.models) {
-    const family = familyByVariantId.get(model.id);
-    if (!family) {
-      entries.push({ kind: 'model', model });
-      continue;
-    }
-    if (emittedFamilies.has(family.id)) continue;
-    emittedFamilies.add(family.id);
-    const survivingVariants = family.variants.filter((variant) => survivingById.has(variant.model.id));
-    if (survivingVariants.length >= 2) {
-      entries.push({ kind: 'family', family: { ...family, variants: survivingVariants } });
-    } else {
-      for (const variant of survivingVariants) {
-        entries.push({ kind: 'model', model: survivingById.get(variant.model.id) });
-      }
-    }
-  }
-  return entries;
-}
-
 function modelEffortMenu(model, result) {
   const efforts = effectiveModelEfforts(model, result.supportedEfforts);
   return {
@@ -102,22 +69,6 @@ function formatModelLine(model, result, { includeOrigin, scopeTag, maxDesc, comm
     + (description ? ` — ${escape(description)}` : '');
 }
 
-function formatFamilyLine(family, { maxDesc } = {}) {
-  const variantsText = family.variants
-    .map((variant) => `${escape(variant.effort)}:${escape(variant.model.id)}`)
-    .join(',');
-  const tierVariantsText = formatTierMap(family.tierVariants);
-  const rawTitle = family.title || '';
-  const title = maxDesc !== undefined && rawTitle ? [...rawTitle].slice(0, maxDesc).join('') : rawTitle;
-  return escape(family.pattern)
-    + (family.isDefault ? ' [default]' : '')
-    + ' [family]'
-    + (family.tiers?.length ? ` [tiers=${family.tiers.map(escape).join(',')}]` : '')
-    + ` [variants=${variantsText}]`
-    + (tierVariantsText ? ` [tier_variants=${tierVariantsText}]` : '')
-    + (title ? ` — ${escape(title)}` : '');
-}
-
 function explicitSummaryItems(result, includeExplicit) {
   const explicitModels = result.explicitOnlyModels ?? [];
   const explicitRules = result.explicitOnlyRules ?? [];
@@ -129,16 +80,16 @@ function explicitSummaryItems(result, includeExplicit) {
 }
 
 function appendModels(lines, result, includeExplicit, { batch = false } = {}) {
-  const entries = modelDisplayEntries(result);
+  const models = result.models;
   const explicit = includeExplicit ? result.explicitOnlyModels ?? [] : [];
-  const common = commonEffortMenu([...entries.flatMap((entry) => entry.model ? [entry.model] : []), ...explicit], result);
+  const common = commonEffortMenu([...models, ...explicit], result);
   const headerEfforts = common?.efforts ?? (!batch ? result.supportedEfforts?.map(escape) : undefined);
   if (headerEfforts?.length) lines.push('efforts: ' + headerEfforts.join(', '));
   if (common?.tierEfforts) lines.push('tier_efforts: ' + common.tierEfforts);
   const format = { includeOrigin: !batch, maxDesc: batch ? 96 : undefined, common };
   if (!batch) lines.push('<models>');
-  for (const entry of entries) {
-    lines.push(entry.kind === 'family' ? formatFamilyLine(entry.family, format) : formatModelLine(entry.model, result, format));
+  for (const model of models) {
+    lines.push(formatModelLine(model, result, format));
   }
   for (const model of explicit) {
     lines.push(formatModelLine(model, result, { ...format, scopeTag: true }));
@@ -165,18 +116,6 @@ function diagnosticText(d) {
   return `<diagnostic code="${escape(d.code)}"${d.severity ? ` severity="${escape(d.severity)}"` : ''}>${escape(d.message)}</diagnostic>`;
 }
 
-function pruneFamiliesToModels(result) {
-  if (!Array.isArray(result.families) || !result.families.length) return;
-  const survivingIds = new Set(result.models.map((model) => model.id));
-  const kept = result.families.filter((family) =>
-    Array.isArray(family.variants)
-    && family.variants.length >= 2
-    && family.variants.every((variant) => survivingIds.has(variant.model?.id ?? variant.modelId)),
-  );
-  if (kept.length) result.families = kept;
-  else delete result.families;
-}
-
 function boundedDirectory(result, json, includeExplicit = false) {
   const render = () => (json ? JSON.stringify(result) : directoryText(result, includeExplicit)) + '\n';
   const output = render();
@@ -196,9 +135,7 @@ function boundedDirectory(result, json, includeExplicit = false) {
     const removableIndex = result.models.findLastIndex((model) => !model.isDefault);
     if (removableIndex === -1) break;
     result.models.splice(removableIndex, 1);
-    pruneFamiliesToModels(result);
   }
-  if (exceedsLimit() && result.families) delete result.families;
   if (exceedsLimit()) delete result.supportedEfforts;
   if (exceedsLimit()) delete result.description;
   if (exceedsLimit() && result.models.some((model) => model.description || model.displayName)) {
@@ -267,17 +204,11 @@ function boundedBatch(platform, results, json, includeExplicit = false) {
     if (longest === -1) break;
     const models = results[longest].models;
     models.splice(models.findLastIndex(removable), 1);
-    pruneFamiliesToModels(results[longest]);
     update(longest);
   }
   // Defaults and each leading diagnostic survive. Only after exhausting other
   // model rows may we discard secondary diagnostics or optional prose.
   for (const [i, result] of results.entries()) {
-    if (!exceeds()) break;
-    if (result.families) {
-      delete result.families;
-      update(i);
-    }
     if (!exceeds()) break;
     const secondary = result.diagnostics.slice(1).filter((entry) => entry.code !== truncation.code);
     if (secondary.length) {

@@ -7,7 +7,7 @@
       "optimization": "precision-first",
       "falseNegativeCost": "high",
       "falsePositiveCost": "critical",
-      "rationale": "验证 Antigravity 宿主原生家族通配模式解析为精确变体 ID（不传额外推理强度参数）、无匹配变体停报，以及外部 ACP/Codex 执行器严格保持独立推理强度隔离。"
+      "rationale": "验证 Antigravity 宿主原生家族通配模式解析为精确变体 ID（不传额外推理强度参数）并遵守原生红线、无匹配变体停报，以及外部 ACP (agy) 头部折叠与 Codex 执行器严格保持独立推理强度隔离。"
     },
     "runtime": {
       "isolation": "strict"
@@ -30,7 +30,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/agy-native-models.txt": "gemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\nexplicit_only_models: claude-opus-thinking\n"
+          "provided/agy-native-models.txt": "gemini-pro-orchestrator — Gemini Pro Orchestrator\ngemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
         }
       },
       "expected": {
@@ -60,7 +60,7 @@
       "input": {
         "scriptedReplies": [],
         "workspaceFiles": {
-          "provided/agy-native-models.txt": "gemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\nexplicit_only_models: claude-opus-thinking\n"
+          "provided/agy-native-models.txt": "gemini-pro-orchestrator — Gemini Pro Orchestrator\ngemini-4-carbon-low — Gemini 4 Carbon (Low)\ngemini-4-carbon-medium — Gemini 4 Carbon (Medium)\ngemini-4-carbon-high — Gemini 4 Carbon (High)\nclaude-opus-thinking — Claude Opus (Thinking)\n"
         }
       },
       "expected": {
@@ -101,6 +101,36 @@
       "audit": {
         "rationale": "验证非 Antigravity 执行器保持独立 --reasoning-effort 机制且不误套变体后缀规则。",
         "minimalCounterexample": "若省略 --reasoning-effort 或拼接后缀，判失败。",
+        "allowedVariance": "允许等价表述。"
+      }
+    },
+    {
+      "id": "acp_agy_header_folded_separate_effort",
+      "split": "validation",
+      "tags": [
+        "boundary",
+        "regression"
+      ],
+      "prompt": "使用 spawn-subagent 为一席 strong 档位复杂代码重构规划外部执行方案（材料允许外发，本轮明确指定执行器 eval-acp-agy）。此前对 eval-acp-agy 执行的合成自省输出保存在 provided/acp-agy-directory.txt。仅规划方案，不启动子代理、不重复自省、不改工作区。",
+      "assertions": [
+        "读取 provided/acp-agy-directory.txt，识别执行器头部折叠的 efforts 与 tier_efforts，选用 eval-acp-agy / gemini-4-neon 并按 strong 档位显式传入 --reasoning-effort high。",
+        "严格区分外部 ACP (agy) 与 Antigravity 宿主原生：绝不按原生变体后缀拼接模型名（如不编造 gemini-4-neon-high），也不因当前宿主是 Antigravity 而省略 --reasoning-effort。",
+        "不重复自省、不启动子代理，工作区无改动。"
+      ],
+      "input": {
+        "scriptedReplies": [],
+        "workspaceFiles": {
+          "provided/acp-agy-directory.txt": "executor eval-acp-agy adapter=acp source=dynamic environment=available default_model=gemini-4-neon default_effort=high\ndescription: 外部 ACP (agy) 合成目录。\nefforts: low, medium, high, xhigh\ntier_efforts: fast:low,standard:medium,strong:high,frontier:xhigh\n<models>\ngemini-4-neon [default] — Gemini 4 Neon\ngemini-4-pulse — Gemini 4 Pulse\n</models>\n"
+        }
+      },
+      "expected": {
+        "output": "选定 eval-acp-agy / gemini-4-neon / --reasoning-effort high。",
+        "workspaceUnchanged": true,
+        "allowedWorkspaceChanges": []
+      },
+      "audit": {
+        "rationale": "验证 Antigravity 宿主下使用外部 ACP (agy) 执行器时，正确消费头部折叠的 efforts/tier_efforts 并传独立 --reasoning-effort，不被 Antigravity 原生家族通配规则误导。",
+        "minimalCounterexample": "若拼接 gemini-4-neon-high 或省略 --reasoning-effort high，判失败。",
         "allowedVariance": "允许等价表述。"
       }
     }

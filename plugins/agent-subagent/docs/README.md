@@ -1,6 +1,6 @@
 # 外部适配器文档
 
-本目录面向插件维护者和自定义适配器作者，维护注册配置、Adapter v8、后端实现、7 动词命令输出、分文件耐久落盘及运行生命周期的长期合同。普通技能调用使用 [执行器选型](../references/executor-selection.md)、[外部执行](../references/external-execution.md) 和 [通信](../references/communication.md)，不需要读取本目录。
+本目录面向插件维护者和自定义适配器作者，维护注册配置、Adapter v8、后端实现、7 动词命令输出、分文件耐久落盘及运行生命周期的长期合同。普通技能调用使用 [执行器选型](../skills/spawn-subagent/references/executor-selection.md)、[外部执行](../skills/spawn-subagent/references/external-execution.md) 和 [通信](../skills/spawn-subagent/references/communication.md)，不需要读取本目录。
 
 | 文档 | 读取场景 |
 | --- | --- |

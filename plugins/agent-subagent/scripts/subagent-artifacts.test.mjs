@@ -69,7 +69,7 @@ function assertSkillClosure(output) {
     assert.doesNotMatch(name, /(?:execution-profiles|external-delegation)\.md$/u);
     if (!name.endsWith('.md')) continue;
     assert.doesNotMatch(body, /execution-profiles\.md|external-delegation\.md|<!--/u, name);
-    if (!name.startsWith('docs/')) assert.doesNotMatch(body, /@@[A-Z0-9_]+@@/u, name);
+    assert.doesNotMatch(body, /@@[A-Z0-9_]+@@/u, name);
     for (const [, reference] of body.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
       if (/^[a-z][a-z0-9+.-]*:/.test(reference) || reference.startsWith('#')) continue;
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(name), reference.split('#', 1)[0]));
@@ -233,7 +233,7 @@ for (const { id, platform, basis, config, selection = false, external = false, c
     assert.equal(Object.hasOwn(output, selectionPath), selection);
     assert.equal(Object.hasOwn(output, executionPath), external);
     assert.equal(Object.hasOwn(output, 'references/communication.md'), external);
-    assert.equal(Object.keys(output).some((name) => name.startsWith('docs/')), external);
+    assert.equal(Object.keys(output).some((name) => name.startsWith('docs/')), false);
     assert.equal(Object.hasOwn(output, 'agents/openai.yaml'), platform !== 'generic');
     assert.equal(Object.keys(output).some((name) => name.startsWith('scripts/')), false);
     // Zero-config and configured Skills expose the 4-tier quick table without legacy config keys or `deep`
@@ -260,10 +260,15 @@ for (const { id, platform, basis, config, selection = false, external = false, c
         assert.ok(skillText.includes(fragment), fragment);
       }
       assert.doesNotMatch(skillText, /\bswarm_wait\b|\bread_board\b|workspace: "inherit"/u);
+      if (selection) {
+        assert.match(selectionText, /Antigravity 原生家族通配解析\*\*（仅适用 `native`）/u);
+        if (external) assert.match(selectionText, /外部执行器（含 `acp` 的 `agy` 预设）均通过 `inspect` 返回独立模型 ID 与 `--reasoning-effort`/u);
+      }
     } else {
       assert.doesNotMatch(skillText.split('---')[1], /\bswarm\b|\binvoke_subagent\b/u);
+      assert.doesNotMatch(skillText + selectionText, /家族通配|变体家族|\*-high/u, id);
       for (const [name, body] of Object.entries(output)) {
-        if (!name.startsWith('docs/') && !(external && (name === selectionPath || name === executionPath))) {
+        if (!(external && (name === selectionPath || name === executionPath))) {
           assert.doesNotMatch(body, /\bswarm(?:_wait)?\b|\binvoke_subagent\b|@coordinator/u, name);
         }
       }
@@ -289,16 +294,20 @@ for (const { id, platform, basis, config, selection = false, external = false, c
         assert.match(selectionText, /inspect --all/u);
         assert.match(selectionText, /inspect --executor "<k1>" --executor "<k2>"/u);
       }
-      assert.doesNotMatch(selectionText, /PRIVATE_TOKEN|\/private\/adapter/u);
+      assert.doesNotMatch(selectionText, /PRIVATE_TOKEN|\/private\/adapter|需要解析含 `\*` 的家族通配|解析家族通配/u);
       assert.match(selectionText, /tier_efforts`（执行器头部共用值或模型行/u);
       assert.match(output[executionPath], /\[efforts=none\][^\n]*省略 `--reasoning-effort`/u);
-      assert.equal(Object.hasOwn(output, 'docs/acp.md'), true);
+      assert.equal(Object.hasOwn(output, 'docs/acp.md'), false);
       assert.equal(Object.hasOwn(output, 'docs/antigravity.md'), false);
       const commText = output['references/communication.md'];
       assert.match(output[executionPath], /--no-interactive/u);
       assert.match(output[executionPath], /awaiting_parent=true/u);
+      assert.match(output[executionPath], /严禁对未回复的 `awaiting_parent=true` 句柄直接重跑 `wait`/u);
+      assert.match(output[executionPath], /\{\{aw\.command\}\} send --run "<run>" --text "<msg>"/u);
+      assert.match(output[executionPath], /异步 `run --resume` 回执的 `prev_execution`/u);
       assert.match(output[executionPath], /不要传 `--inline-bytes 0`/u);
-      assert.match(output[executionPath], /不要再二次 `read_file` 导出文件/u);
+      assert.match(output[executionPath], /不要再二次读盘读取导出文件/u);
+      assert.doesNotMatch(output[executionPath], /read_file|\*-high/u);
       assert.match(commText, /--no-interactive/u);
       assert.match(commText, /awaiting_parent=true/u);
       assert.doesNotMatch(skillText + output[executionPath] + commText, /(?<!no)-interactive\b|read="/u);

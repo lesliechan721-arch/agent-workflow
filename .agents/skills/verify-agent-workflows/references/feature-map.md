@@ -12,7 +12,7 @@
 | 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`179e00b1b`，C01–C14b 共 16 步全过） |
 | 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty` | [5. 真实 CLI POSIX TUI PTY](#5-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（`179e00b1b`，macOS：真实 CLI 3 会话 + `repo-entry-nonrepo` 2 会话全过；`repo-fixtures` 本轮未重跑） |
 | Eval runtime-owner、官方 Catalog 能力矩阵与打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [6. 构建与打包交付链路](#6-构建与打包交付链路) | 串行执行；完整 8 门禁见 `references/extended-gates.md` | 部分已实跑通过（`179e00b1b`，`runtime-owner` 与 `shipped-catalog` 通过；其余 6 项重型门禁按需串行执行） |
-| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理内建 ACP 与 Adapter v8 运行面](#7-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 场景已同步至内建 ACP + 独立夹具 `adapter: "plugin"` + 默认通信/遇阻唤醒/极简回执（待本轮正式构建后实跑更新证据） |
+| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理内建 ACP 与 Adapter v8 运行面](#7-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`04c03fff1` + 未提交修复，macOS arm64，Node v24.14.1，`subagent-v8` 64 步全过：`partA=pass`、`partB=pass:codex` 含双规则拆分、默认通信与遇阻唤醒、`read --recover` 及内建 ACP 联调） |
 | 真实宿主原生资格、Windows Job 资格与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、真实凭据或真实 Windows x64/arm64 主机 | `verified-unreachable`（`179e00b1b`，Darwin arm64 非 Windows 主机，且离线维护不调用付费在线 LLM 后端或下载精确版本客户端） |
 
 ---
@@ -218,7 +218,7 @@
 
 ## 7. 官方子代理内建 ACP 与 Adapter v8 运行面
 
-- **契约来源**：`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md`、`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/acp.md`、`<repo>/docs/reference/managed-commands.md`
+- **契约来源**：`<repo>/plugins/agent-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/docs/runtime.md`、`<repo>/plugins/agent-subagent/docs/acp.md`、`<repo>/docs/reference/managed-commands.md`
 - **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
 
 ### Sub-features

@@ -29,7 +29,7 @@
 
 配置声明由 [plugin manifest](https://github.com/lesliechan721-arch/agent-workflow/blob/main/plugins/agent-subagent/.agents-plugin/plugin.json) 拥有：
 
-- **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`，同时驱动运行时 `inspect` 预计算 `[tier_efforts]`/`[tier_variants]` 与原生档位预算锚点。
+- **路由与预算**：`routingMode` 默认为 `auto`。`native-only` 将配置候选限定为原生，只有任务允许且用户当轮明确点名时才可使用外部执行器。`budgetProfile` 可选 `economy`、`balanced`（默认）或 `quality`，同时驱动运行时 `inspect` 预计算 `tier_efforts` 与原生档位预算锚点。
 - **统一默认候选池（`defaultPool`）**：可选对象 `{ scope: "prefer" | "strict", candidates: CandidateEntry[1..32] }`。每条候选支持 `{ executor?, model?, tiers?, efforts?, useWhen? }`，`executor` 省略时按 `native` 解释；`tiers` 与 `efforts` 为 `type: "set"` 集合（`tiers` 为 4 档能力标签 `fast`/`standard`/`strong`/`frontier`，`efforts` 为允许的推理强度子集或 Antigravity 家族自适应集合）；`useWhen` 用于声明触发条件或适用场景（与 `tiers` 做 AND 硬过滤，留空表示不限）。要给原生候选指定模型或强度，请写入具体平台层；外部候选可在公共层锁定模型与强度。
 - **平台级原生模型规则（`native`）**：顶层 `platformOnly: true` 对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，条目复用 `modelCatalogRule`（支持精确模型 ID 或 `*` 通配，含 `routingScope` 三态 `auto`/`explicit-only`/`disabled`、`tiers`、`efforts`、`defaultEffort`、`default` 与 `description`；Antigravity 平台默认预置 `claude-*` 为 `explicit-only`、`gemini-pro-orchestrator*` 为 `disabled`）。用于声明原生模型红线、白名单与专长画像并参与配置期补全（运行时不通过 `inspect` 探测宿主）。
 - **跨插件配置引用与片段提供方**：本插件导出 `agentExecutor`、`agentModel`、`agentTiers`、`agentEfforts`、`candidateEntry`、`poolScope`、`poolScopeStrict` 及 `poolSummary`/`candidateSummary` 供下游消费方经跨插件 `$ref` 复用；同时声明 `fragmentProviders["candidate-pool"]`（`providerConfigKeys: []`）与 `scripts.fragments.render`，由 AW 在物化下游 Skill 时按消费方候选池配置实时替换双花括号包裹的 `aw.fragment:<slot>` 占位符。

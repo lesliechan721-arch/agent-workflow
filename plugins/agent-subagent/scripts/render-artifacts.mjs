@@ -292,15 +292,15 @@ function nativeStopCondition(cfg, hasDisabled) {
   return `明确要求外部执行器${disabledPart}、不可用硬约束或生效的 \`scope: strict\` 池无可用匹配项`;
 }
 
-function buildFamilyWildcardRule(platform, isNativeOverride) {
-  const isAgyHost = platform === 'antigravity';
-  if (isAgyHost && isNativeOverride) {
-    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，仅从下方原生精确白名单匹配完整变体 ID（不借宿主实时枚举扩充）；无匹配变体时停报缺口。';
+function buildFamilyWildcardRule(platform, isNativeOverride, hasExternal) {
+  if (platform !== 'antigravity') return '';
+  const externalNote = hasExternal
+    ? '外部执行器（含 `acp` 的 `agy` 预设）均通过 `inspect` 返回独立模型 ID 与 `--reasoning-effort`，不按变体后缀拼接。'
+    : '';
+  if (isNativeOverride) {
+    return `- **Antigravity 原生家族通配解析**（仅适用 \`native\`）：命中带 \`*\` 的变体家族模式（如 \`gemini-4-carbon-*\`）时，确定目标强度后，仅从下方原生精确白名单匹配完整变体 ID（不借宿主实时枚举扩充）；无匹配变体时停报缺口。${externalNote}`;
   }
-  if (isAgyHost) {
-    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，从 `swarm models` 目录取完整变体 ID（如 `gemini-4-carbon-high`）传入且不传额外推理强度参数；无匹配变体时停报缺口。';
-  }
-  return '- **家族变体通配解析**：命中带 `*` 的变体家族模式时，确定目标强度后从目标目录取精确完整变体 ID 传入；无唯一匹配项时停报缺口。';
+  return `- **Antigravity 原生家族通配解析**（仅适用 \`native\`）：命中带 \`*\` 的变体家族模式（如 \`gemini-4-carbon-*\`）时，确定目标强度后，从 \`swarm models\` 目录取完整变体 ID（如 \`gemini-4-carbon-high\`）传入且不传额外推理强度参数；无匹配变体时停报缺口。${externalNote}`;
 }
 
 function formatExternalSummaryItem(cmd, showScope) {
@@ -449,6 +449,9 @@ export async function renderArtifactPlan(context) {
       const redlineFilterHint = redline.hasRedline
         ? `，自动选型先按上方原生模型红线${redline.hasExceptions ? '（含具体度覆写例外）' : ''}跳过 \`explicit-only\` 与 \`disabled\``
         : '';
+      const inlineLockedEffortLine = platform === 'antigravity'
+        ? '- **锁死 1 项 / 固定变体 / 无独立强度**：仅 1 项直接采用（用于解析原生家族变体 ID 或直接调用）；原生变体 ID 已含固定强度后缀（如 `gemini-4-carbon-high`）或无独立推理强度时省略独立强度参数。'
+        : '- **锁死 1 项 / 无独立强度**：仅 1 项直接采用；无独立推理强度的模型省略独立强度参数。';
       executorRouting = renderSection(sections, 'routing-inline', {
         SUMMARY: summary,
         NATIVE_REDLINE_BLOCK: redline.block,
@@ -459,6 +462,7 @@ export async function renderArtifactPlan(context) {
         NATIVE_SOURCES_LABEL: nativeSourcesLabel(cfg),
         NATIVE_EFFORT_PHRASE: platform === 'antigravity' ? '' : '（及推理强度）',
         NATIVE_REDLINE_FILTER_HINT: redlineFilterHint,
+        INLINE_LOCKED_EFFORT_LINE: inlineLockedEffortLine,
         INLINE_STRICT_STOP_CLAUSE: isGeneric
           ? '`scope: strict` 池全排空或全不可用即停报缺口。'
           : '未因禁外发剥离外部项的 `scope: strict` 池全排空或全不可用即停报缺口。',
@@ -472,7 +476,8 @@ export async function renderArtifactPlan(context) {
       if (defaultPool) needs.push('核对基座默认池');
       if (hasAnyOverride) needs.push('核对模型白名单与规则');
       else if (cfg.catalogRows.length) needs.push('核对模型规则与画像');
-      needs.push('按 `tiers`/`useWhen`/专长选席', '自适应多选或省略 `efforts`', '解析含 `*` 的家族通配');
+      needs.push('按 `tiers`/`useWhen`/专长选席', '自适应多选或省略 `efforts`');
+      if (platform === 'antigravity') needs.push('解析原生含 `*` 的家族通配');
       if (hasExternal) needs.push('异构多席或运行外部 `inspect`');
       else needs.push('多席异构或按 4 档选原生模型');
 
@@ -542,9 +547,10 @@ export async function renderArtifactPlan(context) {
           ? '当轮点名、候选池或原生精确白名单中的真实模型 ID'
           : '当轮点名、候选池、已配置模型规则或宿主原生工具枚举的真实模型 ID'
       : '当轮点名、上层候选池或宿主原生工具枚举的真实模型 ID';
-    const wildcardExample = platform === 'antigravity' ? '（如 `gemini-4-carbon-*`）' : '';
     const partialEnumPrefix = includeSelectionFile ? '若模型来自已配置规则或候选池' : '若模型来自上层候选池或当轮点名';
-    const trustedSourceRule = `**可信来源与通配解析底线**：只使用${trustedSources}，**严禁编造模型 ID**。带 \`*\` 的家族模式${wildcardExample}不是可调用 ID，必须先从目录解析为具体变体 ID 再传入，无匹配变体时停报缺口。${partialEnumPrefix}但宿主工具 schema 未枚举全，直接发起委派，仅在工具报错后再按对应回退处理。`;
+    const trustedSourceRule = platform === 'antigravity'
+      ? `**可信来源与通配解析底线**：只使用${trustedSources}，**严禁编造模型 ID**。原生带 \`*\` 的家族模式（如 \`gemini-4-carbon-*\`）不是可调用 ID，必须先从原生目录解析为具体变体 ID 再传入，无匹配变体时停报缺口。${partialEnumPrefix}但宿主工具 schema 未枚举全，直接发起委派，仅在工具报错后再按对应回退处理。`
+      : `**可信来源底线**：只使用${trustedSources}，**严禁编造模型 ID**，也不向执行器传入含 \`*\` 的通配模式。${partialEnumPrefix}但宿主工具 schema 未枚举全，直接发起委派，仅在工具报错后再按对应回退处理。`;
 
     skillTemplate = slot(skillTemplate, 'compatibility', compatibility);
     skillTemplate = slot(skillTemplate, 'executor-routing', executorRouting);
@@ -581,17 +587,24 @@ export async function renderArtifactPlan(context) {
           ? '纯原生 `scope: strict` 池止于本池，全过滤或全不可用即停报缺口；因禁外发或全局仅原生剥离外部项的 `strict` 池降级为 `prefer` 避免死锁；`scope: prefer` 仅对缺失席位落入宿主原生。'
           : '未因禁外发剥离外部项的 `scope: strict` 池止于本池，全过滤或全不可用（且无池内兜底）即停报缺口；因禁外发剥离外部项后降级为 `prefer` 避免死锁；`scope: prefer` 仅对缺失席位落入下一层。';
       const step1PoolRules = renderSection(sections, 'step1-pool-rules', { POOL_SCOPE_DETAIL: poolScopeDetail });
+      const isAgyHost = platform === 'antigravity';
+      const familyWildcardRule = buildFamilyWildcardRule(platform, isNativeOverride, hasExternal);
       const step3EffortRules = renderSection(sections, 'step3-effort-rules', {
-        SINGLE_OR_NONE_EFFORT_LABEL: hasExternal
-          ? '**锁死 1 项**、固定变体 ID 或独立模型 `[efforts=none]`'
-          : '**锁死 1 项**、固定变体 ID 或无独立强度模型',
-        SINGLE_OR_NONE_EFFORT_RULE: hasExternal
-          ? '仅 1 项直接采用（0 判断）；模型 ID 已含固定强度后缀（如 `*-high`）或 `[efforts=none]`（非通配）直接调用并省略 `--reasoning-effort`。'
-          : '仅 1 项直接采用（0 判断）；模型 ID 已含固定强度后缀（如 `*-high`）或无独立推理强度（非通配）直接调用并省略独立强度参数。',
+        STEP3_HEADING: isAgyHost ? '按 `efforts` 形态定强度与原生家族变体解析' : '按 `efforts` 形态定强度',
+        SINGLE_OR_NONE_EFFORT_LABEL: isAgyHost
+          ? (hasExternal ? '**锁死 1 项**、原生固定变体 ID 或外部 `[efforts=none]`' : '**锁死 1 项**、固定变体 ID 或无独立强度模型')
+          : (hasExternal ? '**锁死 1 项**或 `[efforts=none]` / 无独立强度' : '**锁死 1 项**或无独立强度模型'),
+        SINGLE_OR_NONE_EFFORT_RULE: isAgyHost
+          ? (hasExternal
+              ? '仅 1 项直接采用（0 判断）；原生变体 ID 已含固定强度后缀（如 `gemini-4-carbon-high`）或外部 `[efforts=none]` 直接调用并省略独立强度参数 / `--reasoning-effort`。'
+              : '仅 1 项直接采用（0 判断）；模型 ID 已含固定强度后缀（如 `gemini-4-carbon-high`）或无独立推理强度直接调用并省略独立强度参数。')
+          : (hasExternal
+              ? '仅 1 项直接采用（0 判断）；外部 `[efforts=none]` 或宿主无独立推理强度时直接调用并省略 `--reasoning-effort` / 独立强度参数。'
+              : '仅 1 项直接采用（0 判断）；无独立推理强度时直接调用并省略独立强度参数。'),
         ADAPTIVE_EFFORT_RULE: hasExternal
           ? '外部直接读取 `inspect` 预计算的 `tier_efforts`（执行器头部共用值或模型行 `[tier_efforts=...]` 覆盖）；原生按下方预算锚点在宿主支持强度中选定'
           : '按下方预算锚点在宿主支持强度中选定',
-        FAMILY_WILDCARD_RULE: buildFamilyWildcardRule(platform, isNativeOverride),
+        FAMILY_WILDCARD_BLOCK: familyWildcardRule ? `\n\n${familyWildcardRule}` : '',
       });
 
       const hasNativeRules = cfg.nativeModels.length > 0;
@@ -760,7 +773,6 @@ export async function renderArtifactPlan(context) {
       files['references/communication.md'] = {
         source: { kind: 'bundle', path: `skills/${key}/references/communication.md` },
       };
-      Object.assign(files, await collectFiles(sourceRoot, `skills/${key}`, 'docs'));
     }
 
     plan.components.push({

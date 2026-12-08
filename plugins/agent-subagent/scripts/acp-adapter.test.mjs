@@ -388,8 +388,22 @@ test('mounts host-owned private MCP server verbatim for ACP v1 and v2 and drains
       ...(version === 2 ? { type: 'stdio' } : {}),
     }]);
     const prompt = requests(run.trace(), 'session/prompt')[0].params.prompt[0].text;
-    assert.ok(prompt.startsWith('The user task.'));
-    assert.ok(prompt.includes(serverName) && prompt.includes('send_parent') && prompt.includes('receive_parent'));
+    assert.ok(prompt.startsWith('The user task.\n\n# Work with the parent\n'));
+    assert.ok(prompt.includes(`\`send_parent\` on private MCP server \`${serverName}\``));
+    assert.ok(prompt.includes('`receive_parent`'));
+    for (const invariant of [
+      '24 KiB (24,576 UTF-8 bytes)',
+      'Do not resend when a receipt is uncertain.',
+      'Process messages do not replace the final result.',
+      'without calling receive until you need a reply to proceed.',
+      'only after sending a blocking question',
+      '600000',
+      '1800000',
+      'On closure, report the available result and unresolved questions',
+      'after the current turn ends',
+    ]) {
+      assert.ok(prompt.includes(invariant), `ACP prompt missing single-source invariant: ${invariant}`);
+    }
     assert.equal(existsSync(path.join(run.directory, 'communication')), false);
   }
 });
@@ -424,7 +438,10 @@ test('queued parent input gets its own turn via idle unless the backend advertis
     assert.equal(result.initialization.capabilities.communication.passiveDelivery, steer ? 'in-turn' : 'turn-boundary');
     assert.ok(run.frames.some(({ type, id, status }) => type === 'delivery' && id === inputId && status === 'submitted'));
     assert.equal(run.frames.filter(({ type }) => type === 'idle').length, steer ? 1 : 2);
-    assert.equal(requests(run.trace(), 'session/prompt').length, 2);
+    const prompts = requests(run.trace(), 'session/prompt');
+    assert.equal(prompts.length, 2);
+    const firstPrompt = prompts[0].params.prompt[0].text;
+    assert.ok(firstPrompt.includes(steer ? 'enter the current context automatically' : 'enter automatically after the current turn ends'));
   }
 });
 

@@ -380,7 +380,7 @@ cancelled 要求本次存在停止意图、本地执行已停止；已经提交�
 
 候选 supported 不等于 ready。准备阶段读取 `start.runtime.communication`、完成后端无模型初始化、挂载实际工具并生成说明；全部必要准备成功后才发送 enabled ready，再提交首次模型输入；若适配器报告 `unsupported` 或失败退出，worker 立即关闭并回收私有桥目录。插件适配器直接挂载 `start.runtime.communication.mcpServer` 或 `script`（支持任意语言实现），无需重复实现 MCP server 或私有文件桥；声明、实际入口及说明必须一致。
 
-外部通讯 prose 的唯一来源为 `commands/assets/communication-instructions.md`（内建 ACP 亦注入等价私有 MCP 提示）。模板按公共、MCP/command、被动输入和主动收件片段组合，不在 common 中维护另一份文案。只在 enabled 时生成；模板或安装资源缺失按 runtime resource 错误失败，不退回旧固定文案。native 不注入这些外部桥指令。
+外部通讯 prose 的唯一来源为 `commands/assets/communication-instructions.md`（Codex、Claude Code、内建 ACP 与第三方 `plugin` 适配器均统一通过 `renderCommunicationInstructions` 渲染）。模板按公共、MCP/command、被动输入和主动收件片段组合，不在 common 或各适配器中维护另一份文案。只在 enabled 时生成；模板或安装资源缺失按 runtime resource 错误失败，不退回旧固定文案。native 不注入这些外部桥指令。
 
 MCP 片段使用实际注册工具名；command 片段供非 MCP 第三方 `adapter: "plugin"` 适配器使用 `runtime.communication.script`（`message.mjs` + `--bridge <binding.json>`）生成完整 send/receive 调用：@@SEND@@ 使用 send --text MESSAGE_TEXT，@@SENDFILE@@ 使用 send --text-file MESSAGE_FILE；保留私有 binding，不要求模型填 run ID 或路径。按实际命令工具 shell 正确引用；未知 shell 不使用伪通用引用。in-turn 明确当前上下文自动输入，turn-boundary 明确等当前轮结束，none 不承诺自动输入。通信启用时按实际载体分别选用 `active-receive-mcp` 或 `active-receive-command` 主动收件片段，要求子代理发送阻塞问题后**立即调用 `receive_parent` / `receive` 等待回复**（默认 600000、最高 1800000 ms），没有待处理输入及必要答复时通过 `idle` / `drain` 正常关闭，不增加 idle 保活或周期拉取。
 
