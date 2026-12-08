@@ -87,14 +87,21 @@ async function prepareRoot(context) {
   await verifyPrivatePath(context.root, 'directory', context.owner);
 }
 
+export function generateOpaqueId(byteLength, nextBytes = randomBytes) {
+  let id;
+  do {
+    id = nextBytes(byteLength).toString('base64url');
+  } while (id.startsWith('-'));
+  return id;
+}
+
 export async function createRun(context, name, workspace, installedIdentity = context.sourceIdentity, { executor, model, communication = false } = {}) {
   if (!absolutePath(workspace) || !identifier(executor) || model !== undefined && !identifier(model)
       || name != null && !label(name) || typeof communication !== 'boolean' || !sameSourceIdentity(installedIdentity, installedIdentity)) {
     fail('runUnavailable', 'The supplied execution selection or installed identity is invalid.');
   }
   await prepareRoot(context);
-  let id;
-  do { id = randomBytes(8).toString('base64url'); } while (id.startsWith('-'));
+  const id = generateOpaqueId(8);
   const key = randomBytes(16).toString('base64url');
   const handle = `aw8-${id}-${key}`;
   const entryDirectory = path.join(context.root, id);
@@ -105,8 +112,7 @@ export async function createRun(context, name, workspace, installedIdentity = co
 }
 
 async function prepareExecution(context, stable, paths, communication) {
-  let executionId;
-  do { executionId = randomBytes(16).toString('base64url'); } while (executionId.startsWith('-'));
+  const executionId = generateOpaqueId(16);
   const directory = path.join(paths.containerDirectory, executionId);
   await privateDirectory(directory);
   const children = [...(communication ? ['events', 'outbox', 'gaps'] : []), 'adapter'].map((part) => path.join(directory, part));

@@ -760,6 +760,38 @@ test('ACP v8 binds without resume and publishes only cumulative agent text befor
   assert.equal(answer.text, 'final message');
 });
 
+// Test Value Gate: the managed adapter must distinguish failed or blank
+// output from a completed answer, even when ACP sends visible text chunks.
+for (const [name, chunks, stopReason, code] of [
+  ['partial failed turn', ['Partial failure text.'], 'max_tokens', 'backendFailed'],
+  ['blank turn', ['', ' \r\n\t'], 'end_turn', 'backendOutputEmpty'],
+]) test(`ACP v8 does not publish an answer for a ${name}`, async (t) => {
+  const backend = `
+import { createInterface } from 'node:readline';
+const emit = (frame) => console.log(JSON.stringify({ jsonrpc: '2.0', ...frame }));
+const sessionId = 'fixture-session';
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const { id, method } = JSON.parse(line);
+  if (method === 'initialize') emit({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (method === 'session/new') emit({ id, result: { sessionId } });
+  if (method === 'session/prompt') {
+    for (const text of ${JSON.stringify(chunks)}) emit({ method: 'session/update', params: { sessionId, update: {
+      sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+    } } });
+    emit({ id, result: { stopReason: ${JSON.stringify(stopReason)} } });
+  }
+}
+`;
+  const run = harness(t, { overrides: { args: ['--input-type=module', '--eval', backend] } });
+  const result = await run.done();
+  assert.equal(result.state, 'failed');
+  assert.equal(result.code, code);
+  assert.equal(result.backendExitCode, 0);
+  assert.equal(result.text.trim(), chunks.join('').trim());
+  assert.ok(!run.frames.some(({ type }) => type === 'answer'));
+  assert.ok(run.frames.filter(({ type }) => type === 'draft').every(({ text }) => text.length > 0));
+});
+
 test('ACP v8 fails an empty second turn instead of republishing the first turn text', async (t) => {
   const run = harness(t, {
     settings: { version: 2, emptySecondTurn: true },

@@ -88,6 +88,8 @@ Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当
 
 通用插件测试入口为 `pnpm plugin:test <plugin>`（单插件）或 `pnpm plugin:test --all`（全部插件）。 已完成正式 build 后可使用 `pnpm plugin:test:built` 及相同参数直接运行已有产物，不重复编译；日常入口仍先编译。
 
+- **全新 `git worktree` 独立插件依赖**：`pnpm-workspace.yaml` 仅包含 `packages/*`；在未跑 `pnpm build` / `pnpm plugin:test` 的全新 worktree 中直接运行插件 `node --test` 前，先执行 `pnpm plugins:install -- --offline`（为各插件 manifest 声明的 `scripts.node.packageRoot` 执行 `--ignore-workspace --frozen-lockfile` 安装，避免被根 workspace 接管导致缺 `esbuild` 等依赖）。静态校验全部 `plugins/**/*.mjs`（及最近 `package.json` 声明 `"type": "module"` 的相对 `.js` 目标）语法与相对 ESM 命名导出可执行 `pnpm check:plugin-esm`。
+
 - **目标平台与原生后端是两条独立轴**：未声明的文件按所选目标平台全部执行（默认 `codex`、`claude`，受 staging manifest 支持平台约束）。只有确认不消费目标平台上下文或投影差异的文件，才能在源码插件的 `.agents-plugin/test-platform-agnostic.json` 中列出，例如 `["scripts/runtime.test.mjs"]`。清单为已声明 Node 测试入口的精确插件相对路径数组（使用正斜杠、不带 `./`），不允许 glob；无清单或未列出的新文件仍全平台执行。错列或已删除的路径失败。独立批次只执行一次，不生成或注入目标平台上下文；实际读取 `process.env.AW_PLUGIN_CONTEXT` 或 `process.env.AW_PLUGIN_PLATFORM` 会使对应文件失败，即使捕获错误或试图使用默认值。独立子进程自己提供的测试环境不受此读取限制。日志使用 `platform: "target-platform-agnostic"`。
 - **原生后端不得随目标平台去重**：对 Windows `preferred` 且就绪的原生工具，适用的 native 与 portable 两组都必须运行，目标平台无关批次仍执行两组；`required` 继续要求本次真实 native 工具。此声明只供源端测试 runner 使用，不改变发布 manifest 或运行时合同。
 

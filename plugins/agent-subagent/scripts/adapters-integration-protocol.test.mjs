@@ -1,7 +1,10 @@
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { fixture, supported, testTimeoutMs } from './fixtures/adapter-v8.mjs';
+import path from 'node:path';
+import { configureParentCodex, fixture, supported, testTimeoutMs, windows } from './fixtures/adapter-v8.mjs';
+import { adapterDescriptor, fixtureCommandHost } from './fixtures/managed-adapter.mjs';
+import { eventually, fixture as parentFixture, successful, testTimeoutMs as parentTimeoutMs } from './fixtures/subagent-integration.mjs';
 
 for (const backend of ['codex', 'claude']) for (const scenario of ['no terminal', 'nonzero', 'diagnostic overflow']) test(`${backend}: ${scenario} cannot become completed`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, backend, scenario); const run = f.start(); run.send(f.request);
@@ -105,3 +108,156 @@ test('Codex does not emit a draft for an empty failed turn', { skip: !supported,
   assert.equal((await run.exit).code, 0);
   assert.ok(!run.frames.some(({ type }) => type === 'draft'));
 });
+
+async function protocolBackend(backend) {
+  if (process.argv.at(-1) === '--version') {
+    console.log(backend === 'codex' ? 'codex-cli 0.153.0' : '1.4.12');
+    return;
+  }
+  const { createInterface } = await import('node:readline');
+  const { access } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const release = join(process.env.FIXTURE_RUN_DIRECTORY, 'finish');
+  const failed = process.env.FIXTURE_PROTOCOL_CASE === 'partial failure';
+  const first = 'First turn text.';
+  const partial = 'Partial failure text.';
+  const emit = (value) => process.stdout.write(JSON.stringify(value) + '\n');
+  const codex = (method, params) => emit({ method, params: { threadId: 'fixture-session', ...params } });
+  const step = (step_index, step_type, text_delta) => emit({ event: 'step_update', step_update: {
+    conversation_id: 'fixture-session', step_index, step_type, state: 'DONE', text_delta,
+  } });
+  let turns = 0;
+  const complete = (text) => {
+    if (backend === 'codex') codex('turn/completed', { turn: { id: 'turn-1', status: failed ? 'failed' : 'completed', items: [
+      { id: 'message', type: 'agentMessage', phase: 'final_answer', text },
+    ] } });
+    else if (backend === 'claude-code') emit({ type: 'result', subtype: failed ? 'error_during_execution' : 'success', is_error: failed, num_turns: 1, session_id: 'fixture-session', result: text });
+    else emit({ event: 'result', result: { conversation_id: 'fixture-session', status: failed ? 'ERROR' : 'SUCCESS', response: text, num_turns: 1 } });
+  };
+  if (backend === 'antigravity') emit({ event: 'init', conversation_id: 'fixture-session', init: { tools: ['run_command'] } });
+  setTimeout(() => process.exit(9), process.platform === 'win32' ? 90000 : 25000).unref();
+  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+    const value = JSON.parse(line);
+    const respond = (result) => emit({ id: value.id, result });
+    if (backend === 'codex' && value.method !== 'turn/start') {
+      if (value.method === 'thread/start') respond({ thread: { id: 'fixture-session' } });
+      else if (value.method === 'turn/steer') {
+        complete(first);
+        emit({ id: value.id, error: { code: -32602, message: 'no active turn to steer' } });
+      } else if (value.id !== undefined) respond({});
+      continue;
+    }
+    if (backend === 'claude-code' && value.type !== 'user' || backend === 'antigravity' && value.event !== 'user') continue;
+
+    const turnId = `turn-${++turns}`;
+    if (backend === 'codex') {
+      respond({ turn: { id: turnId, status: 'inProgress' } });
+      codex('turn/started', { turn: { id: turnId } });
+    } else if (backend === 'claude-code') {
+      if (turns === 1) emit({ type: 'system', subtype: 'init', session_id: 'fixture-session' });
+      emit({ ...value, session_id: 'fixture-session' });
+    } else step(turns * 2, 'user_input');
+
+    if (failed) { complete(partial); continue; }
+    const delta = (text) => {
+      if (backend === 'codex') codex('item/agentMessage/delta', { turnId, itemId: 'message', delta: text });
+      else if (backend === 'claude-code') emit({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+      else step(turns * 2 + 1, 'agent_response', text);
+    };
+    if (turns === 2) {
+      delta('');
+      delta(' \r\n\t');
+      // Let stdout flush, then end the backend without confirming this turn.
+      await new Promise((resolve) => process.stdout.write('', resolve));
+      process.exit(0);
+    }
+    delta(first);
+    if (backend !== 'codex') {
+      while (!await access(release).then(() => true, () => false)) await delay(10);
+      complete(first);
+    }
+  }
+}
+
+async function protocolFixture(t, backend, command) {
+  const f = await parentFixture(t);
+  const builtIn = await fixture(t, backend === 'codex' ? 'codex' : 'claude');
+  const env = backend === 'codex'
+    ? await configureParentCodex(f, builtIn)
+    : { PATH: builtIn.environment.PATH };
+  if (backend !== 'codex') {
+    f.snapshot.values.subagentCommands = [{
+      key: 'fixture', adapter: backend, ...(backend === 'antigravity' ? { permissionMode: 'full-access' } : {}),
+    }];
+    await f.save();
+  }
+  if (backend === 'antigravity') {
+    const { pluginId, pluginVersion, sourceContentDigest, platform } = f.snapshot.installedIdentity;
+    const descriptor = { ...adapterDescriptor(f.installed, { plugin: pluginId }), pluginVersion, sourceContentDigest,
+      requiresPlatformContext: true, runtimeConfigPlatforms: [platform], routes: { subcommands: [
+        { name: 'message', runner: 'node', entry: 'scripts/message.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' },
+      ] } };
+    Object.assign(env, (await fixtureCommandHost(f.directory, { descriptor })).env);
+  }
+  const [bin] = env.PATH.split(path.delimiter);
+  let executable = path.join(bin, command);
+  if (windows) {
+    const pkg = backend === 'codex' ? '@openai/codex' : '@anthropic-ai/claude-code';
+    const packageRoot = path.join(bin, 'node_modules', pkg);
+    executable = path.join(packageRoot, 'backend.mjs');
+    if (command === 'agy') {
+      await fs.copyFile(path.join(bin, 'claude.cmd'), path.join(bin, 'agy.cmd'));
+      await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({ name: pkg, type: 'module', bin: { agy: 'backend.mjs' } }));
+    }
+  }
+  await fs.writeFile(executable, `#!${process.execPath}\n(${protocolBackend.toString()})(${JSON.stringify(backend)}).catch((error) => { console.error(error); process.exitCode = 2; });\n`, { mode: 0o700 });
+  return { f, env };
+}
+
+for (const [backend, command] of [['codex', 'codex'], ['claude-code', 'claude'], ['antigravity', 'agy']]) {
+  // Test Value Gate: each native failure carrying text must reach the worker
+  // as a draft without creating an answer or touching the requested mirror.
+  test(`${backend}: failed result text stays a draft`, { skip: !supported, timeout: parentTimeoutMs }, async (t) => {
+    const { f, env } = await protocolFixture(t, backend, command);
+    const mirror = path.join(f.workspace, 'mirror.md');
+    const run = await f.run({}, { env: { ...env, FIXTURE_PROTOCOL_CASE: 'partial failure' }, extra: ['--output-file', mirror] });
+    successful(run, 'run');
+    const { directory } = await f.stopped(run.run);
+    const read = await f.command(['read', '--run', run.run, '--json']);
+    successful(read, 'read');
+    const result = JSON.parse(read.stdout);
+    assert.equal(result.state, 'failed', read.stdout);
+    assert.equal(result.code, 'backendFailed', read.stdout);
+    assert.equal(result.answer, 'draft');
+    assert.equal(await fs.readFile(path.join(directory, 'draft.md'), 'utf8'), 'Partial failure text.');
+    await assert.rejects(fs.lstat(path.join(directory, 'answer.md')), { code: 'ENOENT' });
+    await assert.rejects(fs.lstat(mirror), { code: 'ENOENT' });
+  });
+
+  // Test Value Gate: once an accepted second turn produces only whitespace
+  // and loses its backend, neither the old terminal nor its text may survive.
+  test(`${backend}: blank second turn does not inherit the first turn`, { skip: !supported, timeout: parentTimeoutMs }, async (t) => {
+    const { f, env } = await protocolFixture(t, backend, command);
+    const mirror = path.join(f.workspace, 'first-turn.md');
+    const run = await f.run({}, { env, extra: ['--interactive', '--output-file', mirror] });
+    successful(run, 'run');
+    const { directory } = await f.evidence(run.run);
+    const draft = path.join(directory, 'draft.md');
+    await eventually(async () => await fs.readFile(draft, 'utf8') === 'First turn text.', 'first turn draft');
+    successful(await f.command(['send', '--run', run.run, '--text', 'Begin a second turn.']), 'send');
+    if (backend !== 'codex') await run.finish();
+    await f.stopped(run.run);
+    const read = await f.command(['read', '--run', run.run, '--json']);
+    successful(read, 'read');
+    const result = JSON.parse(read.stdout);
+    assert.equal(result.state, 'unknown');
+    assert.equal(result.code, 'serviceTerminalUnconfirmed');
+    assert.equal(result.answer, 'missing');
+    assert.equal(result.bytes, 0);
+    assert.equal(result.text, undefined);
+    assert.equal(await fs.readFile(mirror, 'utf8'), 'First turn text.');
+    await assert.rejects(fs.lstat(draft), { code: 'ENOENT' });
+    await assert.rejects(fs.lstat(path.join(directory, 'answer.md')), { code: 'ENOENT' });
+  });
+}

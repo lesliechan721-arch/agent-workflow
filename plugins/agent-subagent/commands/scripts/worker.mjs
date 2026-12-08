@@ -354,8 +354,13 @@ export async function runWorker(directory) {
         void closeBridge(stopReason === 'channelError' ? 'error' : 'cancelled');
       }
       if (!stopReason && snapshot.state === 'running' && communicationEnabled && !draining) {
-        await flushOutbox();
-        if (adapterIdle) await maybeDrain();
+        // Idle handling also flushes the outbox. Serialize both scans before either can claim the same record.
+        const polled = writes.then(async () => {
+          await flushOutbox();
+          if (adapterIdle) await maybeDrain();
+        });
+        writes = polled.catch(() => {});
+        await polled;
       }
       if (now - lastObservation >= 1000) {
         run.meta.processes = await observeTree(child.pid, run.meta.processes, run.meta.token);

@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { store, files, processes, setNativeStorageHost } from './fixtures/storage-runtime.mjs';
 
 import { safeSpawn } from '../commands/scripts/runtime/platform.mjs';
@@ -773,15 +774,32 @@ test('saved execution rejects credential rotation only for recovery', async (t) 
   );
 });
 
-// Test Value Gate: generated run and execution IDs must never start with '-'
-// so CLI callers can pass `--execution <id>` directly without flag ambiguity.
-test('generated run and execution IDs never start with a leading dash', async (t) => {
-  const { homeRoot, context } = await contextFixture(t, 0);
-  const workspace = path.join(homeRoot, 'id-check-workspace');
-  await fs.mkdir(workspace);
-  for (let index = 0; index < 200; index += 1) {
-    const run = await store.createRun(context, 'fixture', workspace, identity, { executor: 'fake' });
-    assert.equal(run.meta.id.startsWith('-'), false);
-    assert.equal(run.meta.executionId.startsWith('-'), false);
+// Test Value Gate: exercise bytes that would create a CLI flag and confirm
+// the generator accepts the first usable ID for both supported lengths.
+test('opaque IDs skip every leading dash and accept the first usable ID', () => {
+  for (const [byteLength, expected] of [[8, 'AAAAAAAAAAA'], [16, 'AAAAAAAAAAAAAAAAAAAAAA']]) {
+    const firstBytes = [0xf8, 0xfb, 0x00];
+    const id = store.generateOpaqueId(byteLength, (length) => {
+      assert.equal(length, byteLength);
+      assert.ok(firstBytes.length > 0, 'The first usable candidate should be accepted.');
+      const bytes = Buffer.alloc(length);
+      bytes[0] = firstBytes.shift();
+      return bytes;
+    });
+    assert.equal(id, expected);
+  }
+});
+
+// Test Value Gate: real store IDs retain their format and can be passed as
+// separate CLI argument values without being mistaken for flags.
+test('stored run and execution IDs can be passed to --execution', async (t) => {
+  const { context, run } = await fixture(t);
+  const resumed = await store.createExecution(context, run);
+  assert.equal(resumed.meta.id, run.meta.id);
+  for (const [id, length] of [[run.meta.id, 11], [run.meta.executionId, 22], [resumed.meta.executionId, 22]]) {
+    assert.match(id[0], /^[A-Za-z0-9_]$/);
+    assert.match(id, /^[A-Za-z0-9_-]+$/);
+    assert.equal(id.length, length);
+    assert.equal(parseArgs({ args: ['--execution', id], options: { execution: { type: 'string' } } }).values.execution, id);
   }
 });

@@ -58,4 +58,4 @@ aw plugin config reset agent-subagent --platform <target> --yes   # 如曾在特
 
 - 外部执行与动态自省会使用对应 CLI 的真实认证与配置并可能访问网络；外部任务可能产生模型费用，须仅注册可信且已获准的执行器。
 - 仅保存配置须 `apply` 才更新命令包快照；升级、重装或删除前先结束或 `stop` 活跃任务。
-- 详细协议与适配器开发见 `skills/spawn-subagent/docs/README.md`。
+- 详细协议与适配器开发见 [skills/spawn-subagent/docs/README.md](skills/spawn-subagent/docs/README.md)；源码按 `commands/scripts/`（运行时与适配器）与 `scripts/`（渲染器与测试）划分，入口表见 [skills/spawn-subagent/docs/configuration.md#职责与源码入口](skills/spawn-subagent/docs/configuration.md#职责与源码入口)。
