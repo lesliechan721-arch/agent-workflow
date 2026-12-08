@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { validateConfiguredModels } from '../introspection/models.mjs';
 import { resolveModelPolicy } from '../introspection/model-policy.mjs';
-import { cleanString, fail, isPermissionMode } from './contracts.mjs';
+import { cleanString, configuredAcp, fail, isPermissionMode } from './contracts.mjs';
 import { checkCodexArguments } from '../adapters/codex-arguments.mjs';
 
 export const ADAPTERS = Object.freeze({
@@ -29,7 +29,8 @@ export function selectExecution(snapshot, request) {
   if (!Array.isArray(commands) || commands.some((entry) => !plainObject(entry) || !cleanString(entry.key) || entry.key === 'native') || new Set(commands.map((entry) => entry.key)).size !== commands.length) fail('registryInvalid', 'The installed command registry has invalid or duplicate keys. Correct the registry and sync.', ['config', 'sync']);
   const executor = commands.find((entry) => entry.key === executorKey);
   if (!executor) fail('executorUnknown', 'The selected executor is missing. Correct the registry and sync.', ['config', 'sync']);
-  const acp = validateConfiguredModels(executor);
+  validateConfiguredModels(executor);
+  const acp = configuredAcp(executor);
   if (execution.model !== undefined) {
     const policy = resolveModelPolicy(execution.model, executor);
     if (policy.invalidWildcard) {

@@ -48,7 +48,7 @@
 | `auto` | 检查会话实报的 `configOptions`（`category: "mode"`）或 v1 `modes.availableModes` 是否包含 `"auto"`（如 `agy acp`）：包含则通过 `session/set_config_option` / `session/set_mode` 切换并验证生效；后端未暴露或未确认 `"auto"` 时在首次提交前失败并返回 `permissionModeUnavailable`。 |
 | `full-access` | 在 `session/request_permission` 回调中放行后端审批请求；`agy` 预设同时自动附加 `--dangerously-skip-permissions`。 |
 
-模型与推理强度通过 `session/set_config_option` 分别应用到 `category: "model"`（v1 兜底 `session/set_model`）与 `category: "thought_level"`；无法应用时分别返回 `modelUnavailable` 或 `reasoningEffortUnavailable`。
+模型与推理强度通过 `session/set_config_option` 分别应用到 `category: "model"`（v1 兜底 `session/set_model`）与 `category: "thought_level"`；无法应用时分别返回 `modelUnavailable` 或 `reasoningEffortUnavailable`。结果帧在后端提供当前模型 ID 时附带 `model`，包括未指定模型时的后端默认值。
 
 ## 模型自省（`acpInspectMode`）
 

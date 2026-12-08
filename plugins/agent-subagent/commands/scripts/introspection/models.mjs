@@ -57,7 +57,6 @@ export function validateConfiguredModels(executor) {
     fail('executorInvalid', 'Plugin bindings and options require the plugin adapter.', ['config', 'sync']);
   }
   validateModelSettings(executor);
-  return configuredAcp(executor);
 }
 
 function validateModelSettings(executor) {
@@ -130,7 +129,8 @@ export function hasModelOverride(executor) {
 }
 
 export async function introspectExecutor(executor, options) {
-  const acp = validateConfiguredModels(executor);
+  validateConfiguredModels(executor);
+  const acp = configuredAcp(executor);
   return inspectDirectory(executor, { ...options, acp });
 }
 

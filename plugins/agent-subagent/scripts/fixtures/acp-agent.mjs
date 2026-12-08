@@ -9,7 +9,7 @@ const trace = (entry) => appendFileSync(process.env.ACP_TEST_TRACE, JSON.stringi
 trace({ kind: 'spawn', args: process.argv.slice(2) });
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 const ok = (id, result) => send({ id, result });
-const reject = (id, code, message) => send({ id, error: { code, message } });
+const reject = (id, code, message, data) => send({ id, error: { code, message, data } });
 const v2 = [2, '2-preview'].includes(settings.version);
 const sessionId = 'acp-session-id';
 const update = (payload, id = sessionId) => send({ method: 'session/update', params: { sessionId: id, update: payload } });
@@ -128,6 +128,9 @@ async function receive(message) {
   }
   if (['session/new', 'session/load', 'session/resume'].includes(method)) {
     if (method !== 'session/new' && settings.badResume) return reject(id, -32002, 'Session missing');
+    if (settings.rejectWorkspace && params.mcpServers.length) {
+      return reject(id, -32602, 'Invalid cwd /workspace/mcp', settings.rejectWorkspace);
+    }
     if (settings.rejectMcp && params.mcpServers.length) return reject(id, -32602, 'MCP stdio server unsupported');
     [server] = params.mcpServers;
     if (v2) {
@@ -255,6 +258,29 @@ async function receive(message) {
     }
     if (turn > 1) {
       await pendingTool;
+      if (settings.secondTurnEvidence === 'update') {
+        update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hidden reasoning' } });
+      } else if (settings.secondTurnEvidence === 'permission') {
+        send({
+          id: 'second-turn-permission', method: 'session/request_permission',
+          params: { sessionId, options: [{ kind: 'allow_once', optionId: 'once' }] },
+        });
+      }
+      if (['bridge', 'receive'].includes(settings.secondTurnEvidence)) {
+        const mcp = openMcpClient();
+        try {
+          await mcp.init();
+          if (settings.secondTurnEvidence === 'bridge') await mcp.tool('send_parent', { text: 'Question from turn two' });
+          chunk(extractReceivedMessage(await mcp.tool('receive_parent', {})));
+        } finally {
+          await mcp.close();
+        }
+        return finish();
+      }
+      if (settings.secondTurnEvidence) {
+        const flag = path.join(path.dirname(process.env.ACP_TEST_TRACE), 'finish-turn-2.flag');
+        while (!existsSync(flag)) await delay(5);
+      }
       chunk(params.prompt[0].text);
       return finish();
     }

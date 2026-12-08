@@ -341,6 +341,30 @@ test('wait any reports a handle error before the timeout', { timeout: testTimeou
   assert.equal(JSON.parse(allMixed.stdout).status, 'error');
 });
 
+test('blocking runs collect expired answers and standalone wait leaves them on disk', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  f.snapshot.values.subagentRetentionHours = 0;
+  await f.save();
+  const clock = await f.clock(['worker', 'run'], { now: Date.now() - 2 * 60 * 60 * 1000 });
+  const expired = await f.run({ finishImmediately: true }, { env: clock.environment, extra: ['--wait'] });
+  successful(expired, 'run');
+  const { directory } = await f.stopped(expired.run);
+  const answer = path.join(directory, 'answer.md');
+
+  f.snapshot.values.subagentRetentionHours = 1;
+  await f.save();
+  const waited = await f.command(['wait', '--run', expired.run, '--timeout-ms', '0', '--json']);
+  assert.equal(waited.code, 1);
+  assert.equal(JSON.parse(waited.stdout).runs[0].code, 'runExpired');
+  await fs.access(answer);
+
+  const next = await f.run({ finishImmediately: true }, { extra: ['--wait'] });
+  successful(next, 'run');
+  const kept = await f.stopped(next.run);
+  await eventually(() => fs.access(answer).then(() => false, (error) => error.code === 'ENOENT'), 'expired answer removed');
+  await fs.access(path.join(kept.directory, 'answer.md'));
+});
+
 // Test Value Gate: a failed generation with no usable text must remain
 // answer=missing, including when an external adapter sends a whitespace frame.
 for (const backend of ['codex', 'managed fixture']) test(`blank draft leaves no saved answer (${backend})`, { timeout: testTimeoutMs }, async (t) => {

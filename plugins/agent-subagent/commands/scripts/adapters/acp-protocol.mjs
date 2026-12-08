@@ -40,10 +40,10 @@ export async function initialize(rpc) {
 }
 
 export function isMcpRejection(error) {
-  return error instanceof RpcError && (
-    error.data?.field === 'mcpServers' ||
-    /\b(?:mcp|mcpServers|stdio server)\b/iu.test(error.message) && /reject|unsupported|not support|disabled|invalid|failed|forbidden/iu.test(error.message)
-  );
+  if (!(error instanceof RpcError)) return false;
+  if (error.data?.field !== undefined) return error.data.field === 'mcpServers';
+  return /(?<![/\\])\b(?:mcp|mcpServers|stdio server)\b(?![/\\])/iu.test(error.message) &&
+    /reject|unsupported|not support|disabled|invalid|failed|forbidden/iu.test(error.message);
 }
 
 function configOption(session, category) {
@@ -95,26 +95,32 @@ export async function configure(rpc, dialect, session, sessionId, { acpMode, mod
           if (effective?.currentValue !== value) throw new Error('Value not applied');
         }
       } else if (dialect.version === 1 && setting.legacy && object(session?.[setting.legacy[0]])) {
-        const [, method, field] = setting.legacy;
+        const [details, method, field] = setting.legacy;
         await rpc.request(method, { sessionId, [field]: value });
+        if (field === 'modelId') session = { ...session, [details]: { ...session[details], currentModelId: value } };
       } else throw new Error('Option not available');
     } catch (error) {
       if (error instanceof AdapterError) throw error;
       throw new AdapterError(setting.error, `The ACP agent could not apply the requested ${setting.label}.`);
     }
   }
+  return session;
 }
 
 function bounded(value, size) {
   return text(value) && value ? [...value].slice(0, size).join('') : undefined;
 }
 
+export function currentModel(session, dialect) {
+  const value = configOption(session, 'model')?.currentValue ?? (dialect.version === 1 ? session?.models?.currentModelId : undefined);
+  return identifier(value) ? value : undefined;
+}
+
 export function describeModels(session, dialect) {
   const modelOption = configOption(session, 'model');
   const effortOption = configOption(session, 'thought_level');
   const legacy = dialect.version === 1 ? session?.models : undefined;
-  const modelId = modelOption?.currentValue ?? legacy?.currentModelId;
-  const defaultModel = identifier(modelId) ? modelId : undefined;
+  const defaultModel = currentModel(session, dialect);
   const choices = modelOption ? choiceList(modelOption) : array(legacy?.availableModels);
   const unique = new Map();
   for (const choice of choices) {

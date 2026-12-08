@@ -338,6 +338,14 @@ test('external agy ACP suggestions use independent reasoning efforts and a stati
   const staticResult = await suggest(input(request, { acpInspectMode: 'static', models: [{ id: 'local-only' }] }),
     { env: { ...env, ACP_TEST_TRACE: path.join(cwd, 'static.jsonl') } });
   assert.deepEqual(staticResult.items.map(({ value, source }) => [value, source]), [['local-only', 'configured']]);
+  const levels = ['low', 'medium', 'high', 'xhigh'];
+  const staticProfiles = await suggest(input(objectRequest, {
+    acpInspectMode: 'static', models: [{ id: 'local-only', efforts: levels, defaultEffort: 'high' }],
+  }), { env });
+  assert.deepEqual(recommendations(staticProfiles), {
+    fast: ['local-only', ['low']], standard: ['local-only', ['medium']],
+    strong: ['local-only', ['high']], frontier: ['local-only', ['xhigh']],
+  });
   await assert.rejects(readFile(path.join(cwd, 'static.jsonl')), { code: 'ENOENT' });
   const conflict = await suggest(input(request, { acpMode: 'review', permissionMode: 'auto' }), { env });
   assert.equal(conflict.status, 'unavailable');

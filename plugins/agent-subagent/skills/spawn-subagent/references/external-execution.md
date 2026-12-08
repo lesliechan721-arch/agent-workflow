@@ -55,7 +55,7 @@
 {{aw.command}} wait --run "<run-a>" --run "<run-b>" --mode all
 ```
 
-- **遇阻自动唤醒（无需 `--since`）**：未传 `--since` 时，无论单句柄、多句柄、`--mode any` 还是 `--mode all`，只要任一运行中目标阻塞等待父回复（`awaiting_parent=true`）且无排队输入，`wait` 立即返回 `status=events`（`exit=0`），并在该目标行下输出 `awaiting_parent=true`、`next_since=<SEQ>` 与全部未答复 `event` 行。先 `send` 回复再继续 `wait`。
+- **遇阻自动唤醒（无需 `--since`）**：未传 `--since` 时，无论单句柄、多句柄、`--mode any` 还是 `--mode all`，只要任一运行中目标阻塞等待父回复（`awaiting_parent=true`）且无排队输入，`wait` 立即返回 `status=events`（同批其他句柄出错时 `exit=1`），并在该目标行下输出 `awaiting_parent=true`、`next_since=<SEQ>` 与全部未答复 `event` 行。先 `send` 回复再继续 `wait`。
 - `--mode any`（默认，单句柄首行省略输出 `wait status=<...>`）：任一目标到达终态、出错或（带 `--since` 时）出现新事件即返回；返回 `status=ready` 后，续等时移除已终态句柄避免空转。
 - `--mode all`：多席扇出首选，等全员终态返回 `status=settled`（遇阻仍会提前以 `status=events` 唤醒；超时返回 `status=timeout` 与各目标当前状态）。多句柄每条 `run` 行保留 `name=<name>`，恒不内联正文。
 - `--timeout-ms N`：默认 `600000`（`0..1800000`），应小于宿主命令超时；到期不终止任务，续等即可。

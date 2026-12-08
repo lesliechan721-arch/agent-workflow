@@ -6,7 +6,7 @@ import { connect, deferred, RpcError, within } from './acp-transport.mjs';
 const DRAFT_INTERVAL_MS = 2000;
 const UNSAFE_PRIVATE_TOOL_KINDS = new Set(['execute', 'edit', 'delete', 'move']);
 const sameMcpOrigin = (left, right) => Boolean(left && right && left.serverName === right.serverName && left.toolName === right.toolName);
-const hasOrigin = (call) => Object.hasOwn(call, 'source') || object(call._meta) && Object.hasOwn(call._meta, 'mcp');
+const hasOrigin = (call) => call.source != null || call._meta?.mcp != null;
 const agyToolName = (serverName, toolName) => `mcp_${serverName}_${toolName}`;
 
 class Output {
@@ -165,7 +165,7 @@ export class AcpSession {
   #privateOrigin(call, recorded) {
     const kind = call.kind ?? recorded?.kind;
     if (UNSAFE_PRIVATE_TOOL_KINDS.has(kind) ||
-        recorded?.kind !== undefined && Object.hasOwn(call, 'kind') && call.kind !== recorded.kind) return null;
+        recorded?.kind !== undefined && call.kind != null && call.kind !== recorded.kind) return null;
     const agy = this.#options.preset === 'agy' && kind === 'other';
     let origin = hasOrigin(call) ? mcpTool(call) : recorded?.origin;
     if (!hasOrigin(call) && !origin && agy) {
@@ -174,7 +174,7 @@ export class AcpSession {
     }
     if (!this.mcpMounted || !origin || origin.serverName !== this.#serverName || !this.#allowedTools.includes(origin.toolName) ||
         recorded && !sameMcpOrigin(origin, recorded.origin)) return null;
-    if (Object.hasOwn(call, 'name') && call.name !== origin.toolName &&
+    if (call.name != null && call.name !== origin.toolName &&
         !(agy && call.name === agyToolName(origin.serverName, origin.toolName))) return null;
     return { origin, kind };
   }
@@ -182,11 +182,13 @@ export class AcpSession {
   #update(params) {
     const { update, sessionId } = params ?? {};
     if (!object(update) || sessionId !== this.sessionId || !identifier(sessionId)) return;
+    const turn = this.#current;
+    const inActiveTurn = !this.#setupInFlight && turn && !turn.ended;
+    if (this.dialect.version === 1 && inActiveTurn && identifier(update.sessionUpdate)) this.#acknowledgeTurn(turn);
     if (this.dialect.version === 1 && update.sessionUpdate === 'current_mode_update' && identifier(update.currentModeId)) {
       this.#legacyModeUpdate?.resolve(update.currentModeId);
       return;
     }
-    const turn = this.#current;
     if (this.dialect?.version === 2 && update.sessionUpdate === 'state_update') {
       this.#foreground = update.state;
       this.#foregroundChanged.resolve();
@@ -200,7 +202,7 @@ export class AcpSession {
       }
       return;
     }
-    if (this.#setupInFlight || !turn || turn.ended) return;
+    if (!inActiveTurn) return;
     if (this.dialect.version === 1 && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && identifier(update.toolCallId)) {
       // ACP v1 permissions refer to a live call. Updates can invalidate its
       // identity but cannot promote an unknown or rejected call.
@@ -237,9 +239,12 @@ export class AcpSession {
     if (this.dialect?.version === 2) {
       const subjectCall = subject?.type === 'tool_call' && subject.toolCall;
       if (identifier(subjectCall?.toolCallId)) isPrivate = Boolean(this.#privateOrigin(subjectCall));
-    } else if (object(toolCall) && identifier(toolCall.toolCallId)) {
-      const recorded = this.#toolCalls.get(toolCall.toolCallId);
-      if (recorded) isPrivate = Boolean(this.#privateOrigin(toolCall, recorded));
+    } else {
+      this.#acknowledgeTurn(this.#current);
+      if (object(toolCall) && identifier(toolCall.toolCallId)) {
+        const recorded = this.#toolCalls.get(toolCall.toolCallId);
+        if (recorded) isPrivate = Boolean(this.#privateOrigin(toolCall, recorded));
+      }
     }
     const decision = permissionDecision(options, this.#permissionMode, isPrivate);
     if (!decision.allowed) this.#onDenied?.();
@@ -250,17 +255,27 @@ export class AcpSession {
     return Promise.race([promise, this.rpc.broken.then((error) => { throw error; })]);
   }
 
-  #sendPrompt(prompt, onAccepted, isPrimary = false) {
+  #acknowledgeTurn(turn) {
+    if (turn.acknowledged) return;
+    turn.acknowledged = true;
+    this.#generation = true;
+    turn.onAccepted?.();
+  }
+
+  #sendPrompt(prompt, onSteerAccepted) {
     const turn = this.#current;
+    const isPrimary = onSteerAccepted === undefined;
     const params = { sessionId: this.sessionId, prompt: [{ type: 'text', text: prompt }] };
     const request = this.rpc.request('session/prompt', params, (result) => {
       if (this.dialect.version === 2 && !identifier(result?.messageId)) {
         if (isPrimary) turn.terminal.reject(new AdapterError('backendOutputInvalid', 'The ACP prompt response has no message ID.'));
         return;
       }
-      turn.acknowledged = true;
-      this.#generation = true;
-      onAccepted?.();
+      if (isPrimary) this.#acknowledgeTurn(turn);
+      else {
+        this.#generation = true;
+        onSteerAccepted();
+      }
       if (isPrimary && this.dialect.version === 1) {
         turn.ended = true;
         if (this.#cancelSent && result?.stopReason === 'cancelled') this.#confirmedStop = true;
@@ -280,12 +295,12 @@ export class AcpSession {
     this.#lastDraft = undefined;
     const turn = {
       terminal: deferred(), before: this.#generation, foreground: false, acknowledged: false, ended: false,
-      maxBytes: LIMITS.outputBytes,
+      maxBytes: LIMITS.outputBytes, onAccepted,
     };
     this.#current = turn;
     this.#toolCalls.clear();
     this.#generation ||= null;
-    const request = this.#sendPrompt(prompt, onAccepted, true);
+    const request = this.#sendPrompt(prompt);
     return Promise.all([request, this.#whileConnected(turn.terminal.promise)]).then(([, reason]) => {
       if (reason === 'cancelled') return reason;
       if (reason !== 'end_turn') throw new AdapterError('backendFailed', 'The ACP agent ended the turn without completing it.');

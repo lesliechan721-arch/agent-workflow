@@ -28,7 +28,7 @@ test('text receipts show only delivery details and exceptional values', () => {
     const text = response({ ...request, ...detail }, completed, 0, presentation).text;
     assert.match(text, /execution=new-execution name=slice/);
     assert.match(text, /source=live .*generation_started=true backend_exit_code=0/);
-    assert.doesNotMatch(text, /\bread=/);
+    assert.match(text, /\bread="read --run handle"/);
   }
   const normal = { ...completed, model: 'requested', local_stopped: true, communication: true, resume: true };
   assert.equal(response(request, { ...normal, text: 'body' }, 0, { requestedModel: 'requested' }).text,

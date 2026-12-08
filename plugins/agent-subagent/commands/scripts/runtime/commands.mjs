@@ -5,7 +5,7 @@ import { LIMITS, fail, safeError, identifier, redact } from './contracts.mjs';
 import { safeSpawn } from './platform.mjs';
 import { processTable, stopOwnedTree } from './processes.mjs';
 import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
-  readEvents, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
+  latestEventSequence, readEvents, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
   workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
 import { executionConfiguration, prepareResume, prepareRecover } from './runner.mjs';
 import { createProtocolState, createFrameDecoder } from './protocol.mjs';
@@ -187,12 +187,12 @@ async function eventReport(run, request, data, { includeGaps = false } = {}) {
 }
 
 async function awaitingParentSnapshot(run) {
-  if (run.result || !run.meta.communication || run.snapshot.awaitingParent !== true) return;
+  if (run.result || !run.meta.communication || run.snapshot.state !== 'running' || run.snapshot.awaitingParent !== true) return;
   if ((await recordFiles(run, 'outbox')).length) return;
   // A successful delivery writes its cursor before unlinking the outbox record.
   // Read after checking the outbox so an older snapshot cannot wake the caller.
   const snapshot = await readSnapshot(run);
-  if (snapshot.awaitingParent === true && !terminal(snapshot.state)) return snapshot;
+  if (snapshot.state === 'running' && snapshot.awaitingParent === true) return snapshot;
 }
 
 async function reportAwaitingParent(run, snapshot, data) {
@@ -233,7 +233,7 @@ export async function waitRuns(context, request) {
         errors++;
       }
     }
-    if (awaitingParent) return response(request, { mode, status: 'events', runs }, 0, presentation);
+    if (awaitingParent) return response(request, { mode, status: 'events', runs }, errors ? 1 : 0, presentation);
     const status = settled === runs.length ? 'settled'
       : errors === runs.length ? 'error'
         : mode === 'any' && settled ? 'ready'
@@ -355,7 +355,8 @@ export async function sendInput(context, request) {
   }
   const id = randomBytes(16).toString('hex');
   const name = `${String(Date.now()).padStart(16, '0')}-${process.hrtime.bigint()}-${id}.json`;
-  await atomicJson(path.join(run.directory, 'outbox', name), { id, text: request.text, phase: 'queued' });
+  const ackSeq = await latestEventSequence(run);
+  await atomicJson(path.join(run.directory, 'outbox', name), { id, text: request.text, phase: 'queued', ackSeq });
   const after = await readJson(path.join(run.directory, 'snapshot.json'), 16384).catch(() => null);
   const delivery = after?.state === 'running' ? 'queued' : 'unknown';
   return response(request, { run: run.handle, id, delivery });

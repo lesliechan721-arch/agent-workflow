@@ -234,7 +234,9 @@ test('model, effort and mode are applied before the first prompt in both protoco
       settings,
       overrides: { execution: { executor: 'test', model: 'small', reasoningEffort: 'low' }, acp: { acpMode: 'reviewer' } },
     });
-    assert.equal((await run.done()).state, 'completed');
+    const result = await run.done();
+    assert.equal(result.state, 'completed');
+    assert.equal(result.model, 'small');
     const trace = run.trace();
     const changes = requests(trace, 'session/set_config_option');
     assert.deepEqual(changes.map(({ params }) => [params.sessionId, params.configId, params.value]), [
@@ -251,9 +253,19 @@ test('v1 legacy selections use the native mode and model methods', async (t) => 
     settings: { legacy: true },
     overrides: { execution: { executor: 'test', model: 'small' }, acp: { acpMode: 'reviewer' } },
   });
-  assert.equal((await run.done()).state, 'completed');
+  const result = await run.done();
+  assert.equal(result.state, 'completed');
+  assert.equal(result.model, 'small');
   assert.equal(requests(run.trace(), 'session/set_mode')[0].params.modeId, 'reviewer');
   assert.equal(requests(run.trace(), 'session/set_model')[0].params.modelId, 'small');
+});
+
+test('ACP results expose the backend default model when no override was requested', async (t) => {
+  for (const settings of [{ legacy: true }, { version: 2 }]) {
+    const result = await harness(t, { settings }).done();
+    assert.equal(result.state, 'completed');
+    assert.equal(result.model, 'large');
+  }
 });
 
 test('auto mode advertised by the backend is applied before sending the prompt', async (t) => {
@@ -320,6 +332,9 @@ test('agy requests eager MCP for new and restored sessions only when mounting th
 test('agy name-only permissions require exact private names and safe live calls', async (t) => {
   for (const [preset, version, namedTool, allowed] of [
     ['agy', 1, { update: {} }, true],
+    ['agy', 1, { request: { source: null, _meta: { mcp: null }, name: null, kind: null } }, true],
+    ['agy', 1, { update: { source: null, _meta: { mcp: null }, name: null, kind: null } }, true],
+    ['agy', 2, { request: { source: null, _meta: { mcp: null } } }, true],
     ['agy', 2, { tool: 'receive_parent' }, true],
     ['custom', 1, {}, false],
     ['agy', 1, { tool: 'send_parent_extra' }, false],
@@ -413,6 +428,30 @@ test('queued parent input gets its own turn via idle unless the backend advertis
   }
 });
 
+test('ACP v1 acknowledges a queued turn exactly once before its prompt returns', async (t) => {
+  for (const secondTurnEvidence of ['update', 'permission']) {
+    await t.test(secondTurnEvidence, async (t) => {
+      const run = harness(t, {
+        settings: { version: 1, secondTurnEvidence },
+        overrides: { communication: true, permissionMode: 'full-access' },
+        onIdle: ({ count, send }) => {
+          if (count !== 1) return false;
+          send('message', { id: inputId, text: 'parent continuation' });
+          return true;
+        },
+      });
+      const delivery = await run.waitFor(() => run.frames.find(({ type }) => type === 'delivery'));
+      assert.equal(delivery.id, inputId);
+      assert.equal(delivery.status, 'submitted');
+      writeFileSync(path.join(run.directory, 'finish-turn-2.flag'), '');
+      const result = await run.done();
+      assert.equal(result.state, 'completed');
+      assert.match(result.text, /parent continuation/u);
+      assert.deepEqual(run.frames.filter(({ type }) => type === 'delivery'), [delivery]);
+    });
+  }
+});
+
 test('missing or explicitly rejected MCP support degrades and still submits a task', async (t) => {
   for (const [settings, mounts, diagnostic] of [
     [{ version: 2, noStdio: true }, [0], 'communicationUnsupported'],
@@ -427,6 +466,17 @@ test('missing or explicitly rejected MCP support degrades and still submits a ta
     assert.deepEqual(requests(run.trace(), 'session/new').map(({ params }) => params.mcpServers.length), mounts);
     assert.equal(requests(run.trace(), 'session/set_config_option')[0].params.value, 'auto');
     assert.equal(requests(run.trace(), 'session/prompt')[0].params.prompt[0].text, 'The user task.');
+  }
+});
+
+test('a workspace error containing an MCP path never retries without communication', async (t) => {
+  for (const rejectWorkspace of [{ field: 'cwd' }, {}]) {
+    const run = harness(t, { settings: { rejectWorkspace }, overrides: { communication: true } });
+    const result = await run.done();
+    assert.equal(result.state, 'failed');
+    assert.equal(result.generationStarted, false);
+    assert.deepEqual(requests(run.trace(), 'session/new').map(({ params }) => params.mcpServers.length), [1]);
+    assert.deepEqual(requests(run.trace(), 'session/prompt'), []);
   }
 });
 

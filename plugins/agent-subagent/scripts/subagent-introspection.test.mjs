@@ -210,6 +210,29 @@ test('inspect validates routingScope before probing', async () => {
   }
 });
 
+test('inspect reports invalid ACP targets alongside a healthy executor in batch output', async () => {
+  const commands = [
+    { ...configured, key: 'healthy' },
+    { key: 'missing-command', adapter: 'acp', acpPreset: 'custom' },
+    { key: 'mode-conflict', adapter: 'acp', acpPreset: 'agy', permissionMode: 'auto', acpMode: 'review' },
+  ];
+  const options = { platform: 'codex', env: { API_KEY: 'custom preset' }, probe: assert.fail };
+  const inspect = (...args) => inspectRegistry(commands, parseCommand(['inspect', ...args]), options);
+  const { results: [healthy, missing, conflict] } = JSON.parse(await inspect('--all', '--json'));
+  assert.deepEqual(healthy.models.map(({ id }) => id), ['first']);
+  for (const [target, code] of [[missing, 'executorInvalid'], [conflict, 'adapterArgumentConflict']]) {
+    assert.equal(target.source, 'unavailable');
+    assert.equal(target.environment, 'unavailable');
+    assert.deepEqual(target.models, []);
+    assert.equal(target.diagnostics[0].code, code);
+    await assert.rejects(inspect('--executor', target.executor), { code });
+  }
+  assert.doesNotMatch(missing.diagnostics[0].message, /custom preset/);
+  const display = await inspect('--all');
+  assert.match(display, /key="healthy"[^\n]*default_model="first"/);
+  assert.match(display, /key="missing-command"[^\n]*source="unavailable" environment="unavailable">\n<diagnostic code="executorInvalid">/);
+});
+
 test('static overrides and an offline registry listing never start a probe', async () => {
   const options = { env, probe: assert.fail };
   const result = await introspectExecutor(configured, options);
@@ -591,6 +614,19 @@ test('inspect chooses the first equally common effort menu in single and batch o
   const json = JSON.parse(await inspectRegistry(configs, { executors: ['local'], json: true }, options));
   assert.deepEqual(json.models.map(({ efforts }) => efforts), [['low'], ['high'], ['high'], ['low'], []]);
   assert.deepEqual(json.models[0].tierEfforts, { fast: 'low', standard: 'low', strong: 'low', frontier: 'low' });
+});
+
+test('inspect keeps a full directory when a shared effort menu would add more labels', async () => {
+  const description = 'This model reviews database migrations, tests rollback behavior, and checks the storage contract. ';
+  const models = Array.from({ length: 64 }, (_, i) => ({
+    id: `engine-${String(i + 1).padStart(2, '0')}`, description: description.repeat(6).slice(0, 470),
+    ...(i < 2 && { efforts: ['low', 'high'] }),
+  }));
+  const catalog = { key: 'catalog', adapter: 'claude-code', modelsPolicy: 'override', models };
+  const text = await inspectRegistry([catalog], { executors: ['catalog'] }, { env, probe: assert.fail });
+  assert.equal(text.match(/^engine-/gm)?.length, 64);
+  assert.match(text, /^engine-01 .*\[efforts=low,high\]/m);
+  assert.doesNotMatch(text, /\[efforts=unknown\]|introspectionTruncated/);
 });
 
 test('inspect keeps text and parseable JSON under the receipt budget and preserves the default model', async () => {

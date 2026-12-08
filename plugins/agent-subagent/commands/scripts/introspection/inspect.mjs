@@ -1,4 +1,4 @@
-import { cleanString, fail, object } from '../runtime/contracts.mjs';
+import { cleanString, fail, object, RuntimeError } from '../runtime/contracts.mjs';
 import { introspectExecutor, validateConfiguredModels } from './models.mjs';
 import { CAPABILITY_TIERS, matchModelPattern } from './model-policy.mjs';
 import { effectiveModelEfforts, executorPresentation } from './presentation.mjs';
@@ -60,9 +60,13 @@ function modelEffortMenu(model, result) {
 
 function commonEffortMenu(models, result) {
   const counts = new Map();
+  let unknownCount = 0;
   for (const model of models) {
     const menu = modelEffortMenu(model, result);
-    if (!menu.efforts && !menu.tierEfforts) continue;
+    if (!menu.efforts && !menu.tierEfforts) {
+      if (model.effortSupport !== 'none') unknownCount++;
+      continue;
+    }
     const key = JSON.stringify(menu);
     const entry = counts.get(key);
     if (entry) entry.count++;
@@ -72,7 +76,7 @@ function commonEffortMenu(models, result) {
   for (const entry of counts.values()) {
     if (entry.count > (common?.count ?? 1)) common = entry;
   }
-  return common?.menu;
+  return common && common.count > unknownCount ? common.menu : undefined;
 }
 
 function formatModelLine(model, result, { includeOrigin, scopeTag, maxDesc, common }) {
@@ -355,11 +359,14 @@ export async function inspectRegistry(commands, request, options) {
   const settled = await Promise.allSettled(targets.map((target) => introspectExecutor(target, probeOptions)));
   const results = settled.map((outcome, i) => {
     const target = targets[i];
-    const result = outcome.status === 'fulfilled' ? outcome.value
-      : { executor: executorPresentation(target, env).display(target.key), adapter: target.adapter,
-        source: 'unavailable', environment: 'unavailable', models: [],
-        diagnostics: [{ code: 'introspectionFailed', message: 'The backend probe could not finish.' }] };
-    return { ...result, routingScope: target.routingScope ?? 'auto' };
+    const routingScope = target.routingScope ?? 'auto';
+    if (outcome.status === 'fulfilled') return { ...outcome.value, routingScope };
+    const { display } = executorPresentation(target, env);
+    const diagnostic = outcome.reason instanceof RuntimeError
+      ? { code: outcome.reason.code, message: display(outcome.reason.message) }
+      : { code: 'introspectionFailed', message: 'The backend probe could not finish.' };
+    return { executor: display(target.key), adapter: target.adapter, routingScope,
+      source: 'unavailable', environment: 'unavailable', models: [], diagnostics: [diagnostic] };
   });
   return boundedBatch(platform, results, request.json, includeExplicit);
 }

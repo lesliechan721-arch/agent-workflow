@@ -98,6 +98,27 @@ test('installed adapter rejects the previous protocol version before negotiation
   await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
 });
 
+test('Claude rejects ACP configuration on both start and recovery', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t, 'claude', 'success');
+  const acp = { preset: 'custom', command: process.execPath, inspectMode: 'static' };
+  const start = f.start();
+  start.send({ ...f.request, acp });
+  const result = await start.waitFor('result');
+  assert.equal(result.state, 'failed');
+  assert.equal(result.code, 'protocolInvalid');
+  assert.equal(result.generationStarted, false);
+  await start.exit;
+
+  const recover = f.start({ detached: false });
+  recover.child.stdin.end(JSON.stringify({
+    protocolVersion: 8, type: 'recover', executor: 'fixture', workspace: f.workspace,
+    args: [], binding: { sessionId: 'saved-session' }, acp,
+  }) + '\n');
+  const response = await recover.exit;
+  assert.deepEqual(response.frames, [{ protocolVersion: 8, type: 'recovery', status: 'failed', code: 'recoveryFailed' }]);
+  await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
+});
+
 // Test Value Gate: an empty backend delta must not publish a draft frame to
 // any adapter protocol consumer, even when closing flushes pending output.
 test('Codex does not emit a draft for an empty failed turn', { skip: !supported, timeout: testTimeoutMs }, async (t) => {

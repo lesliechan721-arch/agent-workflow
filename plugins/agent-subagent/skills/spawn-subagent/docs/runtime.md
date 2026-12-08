@@ -17,13 +17,13 @@
 | 命令 | 紧凑文本输出形态 | 关键行为 |
 | --- | --- | --- |
 | `run` | 异步：`run <handle> state=starting [prev_execution=<execId>]`；`--wait`/`--wait-ms`：`run <handle> state=<state> [answer=<kind> bytes=<N>] [exported=<abs>\|path=<abs>] ...` | 默认 `--wait-ms 0` 确认 worker 身份后立即返回（`exit=0`，`--resume` 附 `prev_execution`）；`--wait`（600000 ms）或 `--wait-ms N`（`0..1800000`）等待终态，遇子代理阻塞提问（`awaitingParent`）立即以 `state=running awaiting_parent=true next_since=<N>` 与未答复 `event` 行唤醒（`exit=0`）；窗口到期同样返回 `state=running`（`exit=0`）；等待中被 `SIGINT`/`SIGTERM` 中断时先输出句柄并保持后台运行、再以 `130`/`143` 退出；达到终态时 `completed` 退出 `0`、其余退出 `1`。 |
-| `wait` | 单句柄：`wait status=<settled\|ready\|events\|error\|timeout>`；多句柄：`wait mode=<any\|all> status=<...>`，后接每个目标的 `run <handle> [name=<name>] ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；未传 `--since` 时两种模式遇任意目标 `awaitingParent && outbox 空` 均立即返回 `status=events`（`exit=0`）并附未答复 `event` 行；单句柄传 `--since SEQ` 按精确游标 `seq > SEQ` 重放事件；多句柄与非终态恒不内联正文。 |
+| `wait` | 单句柄：`wait status=<settled\|ready\|events\|error\|timeout>`；多句柄：`wait mode=<any\|all> status=<...>`，后接每个目标的 `run <handle> [name=<name>] ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；未传 `--since` 时两种模式遇任意运行中目标进入阻塞且 `outbox/` 为空时，立即返回 `status=events` 并附未答复 `event` 行。若同批其他句柄出错，退出码为 `1`；单句柄传 `--since SEQ` 按精确游标 `seq > SEQ` 重放事件；多句柄与非终态恒不内联正文。 |
 | `read` | `run <handle> state=<state> [answer=<kind> bytes=<N>] ...`，满足内联条件或分页切片时在 `---` 分隔行后输出原文 | 幂等读取最佳已存正文（`answer.md` > `recovered.md` > `draft.md` > `missing`）；支持 `--execution EXEC_ID`、`--meta`（完整字段）、`--offset N --limit N`（返回 `slice`/`next_offset`/`eof` 并省 `path`）、`--output-file PATH`（显式导出不内联，仅显 `exported=<abs>`）、`--since SEQ`、`--recover`。终态未传 `--since`/`--meta`/`--offset` 时附未交付缺口 `input` 行。 |
 | `stop` | `stop <handle> local_stopped=<true\|false> remote_stop_confirmed=<true\|false\|unknown>` | 最多等待 30 秒确认所属本地进程树停止；未确认时附 `code=localStopUnconfirmed`、`exit=1`。 |
 | `list` | 首行 `list`，后接按最近更新降序排列的 `run <handle> name=<name> state=<state> answer=<kind> [bytes=<N> path=<abs>] [executor=<k>] [model=<m>] [source=recovered] [local_stopped=false] [workspace=<dir>]` | 批量校验归属（最多扫描 256 目录，默认返回 20 条、当前工作区，可用 `--all-workspaces`、`--state`、`--limit`）。省略 `execution`、`source=live`、`local_stopped=true` 与毫秒时间戳 `updated_at`（`--json` 仍保留）。损坏或他属目录静默跳过。 |
 | `send` | `send <handle> id=<hex32> delivery=<queued\|unknown>` | 仅限运行中且通信已启用的任务；终态返回 `runEnded`（`exit=1`）并引导 `run --resume <handle>`。 |
 
-- **紧凑文本投影与异常凸显**：常规 `run --wait`、`wait`、`read` 仅报增量与异常，并去重交付路径——已内联正文时省略私有 `path`（若同时 `run --output-file` 导出成功保留 `exported=<abs>`）；未内联但导出成功时仅显 `exported=<abs>`；未内联且未导出（或镜像失败带 `diagnostic code=mirrorOutputFailed`）时显 `path=<abs>`；不输出命令提示字段。凡终态且 `localTreeStopped !== true` 必显 `local_stopped=false`（终态 `true` 与非终态省略）；仅在回拉正文显 `source=recovered`、`read --recover` 显 `recovery_status`、未传 `--model` 或实际不一致显 `model=<actual>`、请求通信被策略/平台降级显 `communication=unsupported`、确认不支持续跑显 `resume=false`，非 `completed` 终态显 `generation_started`/`backend_exit_code`/`remote_stop_confirmed`/`code`/`message`。
+- **紧凑文本投影与异常凸显**：常规 `run --wait`、`wait`、`read` 仅报增量与异常，并去重交付路径——已内联正文时省略私有 `path`（若同时 `run --output-file` 导出成功保留 `exported=<abs>`）；未内联但导出成功时仅显 `exported=<abs>`；未内联且未导出时显 `path=<abs>`。镜像失败（`mirrorOutputFailed`）时始终显示私有正文路径。正文未内联时，`--diagnostics` 与 `--json`（非 `--meta`）回执可包含分页读取提示 `read=`。凡终态且 `localTreeStopped !== true` 必显 `local_stopped=false`（终态 `true` 与非终态省略）；仅在回拉正文显 `source=recovered`、`read --recover` 显 `recovery_status`、未传 `--model` 或实际不一致显 `model=<actual>`、请求通信被策略/平台降级显 `communication=unsupported`、确认不支持续跑显 `resume=false`，非 `completed` 终态显 `generation_started`/`backend_exit_code`/`remote_stop_confirmed`/`code`/`message`。
 - **单任务短回答自动内联与导出保内联**：单句柄终态 `run --wait` 与单句柄终态 `wait --run X` 即使经 `run --output-file PATH` 成功写出了导出文件，只要正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且调用方未显式传 `--inline-bytes 0`，**仍照常在 `---\n` 后内联正文**，避免父代理再多跑一轮 `read_file`；常规 `read --run X`（未传 `--meta`/`--output-file`）同样默认内联，而显式导出动作 `read --output-file PATH` 继续不内联。**调用方约束：单席需要阅读结果时不要传 `--inline-bytes 0`；回执已在 `---` 后内联正文时直接使用，不再二次 `read_file` 导出文件。**超限、非终态 `run --wait`/`wait` 或多句柄 `wait` 绝不内联，仅返回交付路径与 `bytes`。
 - **附加记录行**：在 `run ...` 元数据行之后、`---` 之前，按需输出 `initialization <JSON>`、`diagnostic code=...`、`event seq=... type=...` 与未交付缺口 `input id=... status=... code=...`。
 - **三项正交证据**：`state`（`starting`/`running`/`closing`/`completed`/`failed`/`cancelled`/`unknown`）、`answer`（`complete`/`draft`/`missing` + `source=live|recovered`）与 `local_stopped`（`true`/`false`）独立存储与展示。操作失败的文本诊断写 stderr，退出码 `0` 受理/成功、`1` 操作失败、`2` 输入参数无效。
@@ -40,10 +40,10 @@ Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执�
 
 ## 非破坏性读取、遇阻自动唤醒与交互游标
 
-`wait` 与 `run --wait`、`read` **保持纯只读，绝不写盘或删除 `events/`、`answer.md`、`recovered.md`、`draft.md` 或 `final.json`**，不维护破坏性消费游标：
+`wait` 保持只读。`run --wait` 的等待阶段也只观察已启动的执行记录。事件重放保留原始记录和游标，可重复读取。
 
 1. 运行中交互事件（子代理 `message` 与父输入 `delivery` 缺口）按递增序号落盘在 `<execDir>/events/<16位序号>-<随机hex>.json`，保留至该执行目录随 TTL 回收。
-2. **遇阻自动唤醒（`awaitingParent`）**：子代理调用 `receive_parent` / `receive` 进入阻塞等待且无待投递输入时，`worker.mjs` 原子更新 `snapshot.json` 的 `awaitingParent: true`；当父侧 `send` 投递成功后，`worker.mjs` **先**原子写入 `snapshot.json`（`awaitingParent: false, lastDeliveredSeq: eventSequence`），**再**删除对应 `outbox/` 记录。父侧 `run --wait` 与 `wait`（1–16 个句柄，无论 `--mode any` 还是 `--mode all`）在未显式传 `--since` 时，若观察到任意非终态目标满足 `snapshot.awaitingParent === true && outbox/` 为空，即刻返回（`exit=0`；`wait` 为 `status=events`，`run --wait` 为 `state=running`），输出 `awaiting_parent=true`、`next_since=<最新序号>` 及 `seq > (snapshot.lastDeliveredSeq ?? 0)` 的全部未答复 `event` 行。即使输出被宿主截断，只要子代理仍在等待，重跑 `wait` 仍完整复现。
+2. **遇阻自动唤醒（`awaitingParent`）**：子代理调用 `receive_parent` / `receive` 进入阻塞等待且无待投递输入时，`worker.mjs` 原子更新 `snapshot.json` 的 `awaitingParent: true`。父侧 `send` 入队时记录当前最高事件序号 `ackSeq`（没有事件时为 `0`）。投递成功后，`worker.mjs` **先**原子写入 `snapshot.json`（`awaitingParent: false, lastDeliveredSeq: Math.max(lastDeliveredSeq, ackSeq)`），**再**删除对应 `outbox/` 记录。父侧 `run --wait` 与 `wait`（1–16 个句柄，无论 `--mode any` 还是 `--mode all`）在未显式传 `--since` 时，若观察到任意 `running` 目标满足 `snapshot.awaitingParent === true` 且 `outbox/` 为空，即刻返回（`wait` 为 `status=events`，`run --wait` 为 `state=running`），输出 `awaiting_parent=true`、`next_since=<最新序号>` 及 `seq > (snapshot.lastDeliveredSeq ?? 0)` 的全部未答复 `event` 行。即使输出被宿主截断，只要子代理仍在等待，重跑 `wait` 仍完整复现。
 3. **精确游标重放（`--since <SEQ>`）**：单句柄显式传 `wait --run <handle> --since <SEQ>` 或 `read --run <handle> --since <SEQ>` 仍按 `seq > SEQ` 精确过滤并输出新的 `next_since`（首次 `0`，重传原值可无损重读）。
 4. 同一批多句柄 `wait` 中，单个句柄的读取或归属错误输出 `code`/`message` 并使该次命令返回 `exit=1`，不影响同批其他有效句柄返回状态与路径。读取 `failed`/`cancelled`/`unknown` 终态本身仍 `exit=0`。
 
@@ -101,7 +101,7 @@ Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执�
 
 **保留期与独立过期扫描**：`subagentRetentionHours` 默认 **72 小时**（允许 `0` 至 `floor(Number.MAX_SAFE_INTEGER / 3,600,000)` 整数，`0` 表示永不过期且不扫描）。正 TTL 从每个执行目录自身的 `terminalAt` 起算，各轮历史执行独立过期；读取、`list`、拒绝的 `send` 与重复 `stop` 均不续期。入口元数据 `current.json` 仅在 `executions/` 容器为空且其 mtime 严格超过 `max(2 × TTL, 24 小时)`（默认 72 小时对应严格超过 144 小时）时清理。
 
-有效运行命令（`run`/`wait`/`read`/`stop`/`list`/`send`）在参数通过后以独立短扫描子进程异步触发 `scan-expired.mjs`（共用根目录 `.scan-lock` 非阻塞独占，单轮最多检查 128 个 run，逐执行目录核验归属、过期与本地已停后回收；所有清理失败静默跳过，绝不影响前台或删除 foreign/shared/symlink 资源）。
+有效运行命令（`run`，包括 `run --wait`，以及 `read`/`stop`/`list`/`send`）在参数通过后以独立短扫描子进程异步触发 `scan-expired.mjs`（共用根目录 `.scan-lock` 非阻塞独占，单轮最多检查 128 个 run，逐执行目录核验归属、过期与本地已停后回收；所有清理失败静默跳过，绝不影响前台或删除 foreign/shared/symlink 资源）。
 
 ### 2. stop 与任务状态
 
@@ -120,7 +120,7 @@ Codex、Claude Code 与内建 ACP（含 `agy` 等 9 预设）均使用每次执�
 
 父侧命令通过 `aw command run <来源>/agent-subagent/<平台> -- <子命令>` 选择已应用的平台快照。当前平台的 TTL 仅用于该平台的运行记录。异平台句柄可用于 `wait`/`read` 或本机 `stop`；运行中异平台 `send` 返回 `platformMismatch`，异平台 `run --resume` 返回 `resumeExecutionChanged`。
 
-`inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--include-explicit] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`；文本模式将 ≥2 个模型共享的最频 `(efforts, tier_efforts)` 折叠至执行器头部，`--json` 保持逐模型完整字段）。此调用不创建 run，不触发过期扫描。`inspect` 与 `read --recover` 中断时先清理子进程树，`run --wait` 中断时尽量先向 stdout 输出已启动句柄回执并保持后台 worker 继续运行；三者收到 `SIGINT`/`SIGTERM` 退出码分别为 `130`/`143`，POSIX 上收到 `SIGHUP` 以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议suggestions-v2native-规则与-4-档预算预计算)。
+`inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--include-explicit] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`；文本模式仅在共享菜单的模型数至少为 2 且多于档位未知的模型数时，将最常见的 `(efforts, tier_efforts)` 提到执行器头部。`--json` 保持逐模型完整字段）。批量查询时，ACP 配置错误会在对应执行器下显示诊断，其余执行器继续返回各自的目录。此调用不创建 run，不触发过期扫描。`inspect` 与 `read --recover` 中断时先清理子进程树，`run --wait` 中断时尽量先向 stdout 输出已启动句柄回执并保持后台 worker 继续运行；三者收到 `SIGINT`/`SIGTERM` 退出码分别为 `130`/`143`，POSIX 上收到 `SIGHUP` 以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议suggestions-v2native-规则与-4-档预算预计算)。
 
 ## 操作系统与安装闭包
 

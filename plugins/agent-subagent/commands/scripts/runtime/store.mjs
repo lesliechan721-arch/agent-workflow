@@ -549,14 +549,22 @@ export async function observeRun(context, run, { allowExpired = false, workerChi
   return { ...run, snapshot, result, answer: await readExecutionAnswer(run) };
 }
 
+function eventSequence(name) {
+  const seq = Number(name.match(/^([0-9]{16})-[a-f0-9]{16}\.json$/)?.[1]);
+  if (!epochMs(seq) || seq === 0) fail('runStateUnavailable', 'The event sequence is invalid.');
+  return seq;
+}
+
+export async function latestEventSequence(run) {
+  const last = (await recordFiles(run, 'events')).at(-1);
+  return last === undefined ? 0 : eventSequence(last);
+}
+
 export async function readEvents(run, { sinceSeq = 0 } = {}) {
   if (!epochMs(sinceSeq)) fail('sequenceInvalid', 'The event cursor must be a nonnegative integer.');
   if (!run.meta.communication) return [];
-  const pending = (await recordFiles(run, 'events')).map((name) => {
-    const seq = Number(name.match(/^([0-9]{16})-[a-f0-9]{16}\.json$/)?.[1]);
-    if (!epochMs(seq) || seq === 0) fail('runStateUnavailable', 'The event sequence is invalid.');
-    return { name, seq };
-  }).filter(({ seq }) => seq > sinceSeq);
+  const pending = (await recordFiles(run, 'events')).map((name) => ({ name, seq: eventSequence(name) }))
+    .filter(({ seq }) => seq > sinceSeq);
   const directory = path.join(run.directory, 'events');
   await verifyPrivatePaths([{ target: directory, kind: 'directory' }, ...pending.map(({ name }) => ({
     target: path.join(directory, name), kind: 'file',

@@ -1,7 +1,9 @@
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
 import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bounded, successful, windows } from './fixtures/subagent-integration.mjs';
@@ -474,6 +476,80 @@ test('completed command communication retains its question and final result', { 
   assert.equal(send.code, 1); assert.equal(field(send.stderr, 'code'), 'runEnded');
 });
 
+test('installed ACP v1 can receive again in a second turn without ACP updates', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  f.snapshot.values.subagentCommands = [{
+    key: 'fixture', adapter: 'acp', acpPreset: 'custom', acpCommand: process.execPath,
+    args: [fileURLToPath(new URL('./fixtures/acp-agent.mjs', import.meta.url))],
+  }];
+  await f.save();
+  const waitMs = windows ? '30000' : '7500';
+  for (const secondTurnEvidence of ['bridge', 'receive']) {
+    const stateDir = path.join(f.directory, secondTurnEvidence);
+    await fs.mkdir(stateDir);
+    const started = await f.run({}, { env: {
+      ACP_TEST_TRACE: path.join(stateDir, 'acp.jsonl'),
+      ACP_TEST_CASE: JSON.stringify({ version: 1, bridge: 'passive', secondTurnEvidence }),
+    } });
+    successful(started, 'run');
+    const { directory } = await f.evidence(started.run);
+    const waitArgs = ['wait', '--run', started.run, '--timeout-ms', waitMs];
+    const first = await f.command([...waitArgs, '--since', '0']);
+    assert.deepEqual(blocks(first.stdout, 'MESSAGE'), ['blocked on the parent'], first.stdout + first.stderr);
+    successful(await f.command(['send', '--run', started.run, '--text', 'Start another turn.']), 'send');
+    await fs.writeFile(path.join(stateDir, 'finish-turn-1.flag'), '');
+
+    const second = await f.command(waitArgs);
+    successful(second, 'wait');
+    assert.equal(field(second.stdout, 'awaiting_parent'), 'true');
+    assert.deepEqual(blocks(second.stdout, 'MESSAGE'), secondTurnEvidence === 'bridge' ? ['Question from turn two'] : []);
+    await assert.rejects(fs.access(path.join(directory, 'answer.md')), { code: 'ENOENT' });
+    successful(await f.command(['send', '--run', started.run, '--text', 'Answer from the parent.']), 'send');
+    const { result, snapshot } = await f.stopped(started.run);
+    assert.equal(result.state, 'completed');
+    assert.equal(snapshot.awaitingParent, false);
+    assert.equal(await fs.readFile(path.join(directory, 'answer.md'), 'utf8'), 'Answer from the parent.');
+  }
+});
+
+test('wait ignores stale awaiting flags outside running and closing clears a live receive', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const started = await f.run({ readyGate: true, closingBeforeGate: true, answerGate: true });
+  successful(started, 'run');
+  const observed = await started.observed();
+  const wait = (...options) => f.command(['wait', '--run', started.run, '--json', ...options]);
+  const checkStaleFlag = async (state) => {
+    const { directory, snapshot } = await f.evidence(started.run);
+    assert.equal(snapshot.state, state);
+    assert.equal(snapshot.awaitingParent, false);
+    const target = path.join(directory, 'snapshot.json');
+    await fs.writeFile(target, JSON.stringify({ ...snapshot, awaitingParent: true }));
+    try {
+      const receipt = await wait('--timeout-ms', '0');
+      const data = JSON.parse(receipt.stdout);
+      assert.equal(data.status, 'timeout');
+      assert.equal(data.runs[0].state, state);
+      assert.equal(data.runs[0].awaiting_parent, undefined);
+    } finally {
+      await fs.writeFile(target, JSON.stringify(snapshot));
+    }
+  };
+  await checkStaleFlag('starting');
+  await f.initialized(started);
+
+  const { command, args } = observed.request.runtime.communication.script;
+  const receive = spawn(command, [...args, 'receive'], { cwd: f.workspace, stdio: 'ignore', windowsHide: true });
+  const closed = new Promise((resolve, reject) => { receive.once('close', resolve); receive.once('error', reject); });
+  t.after(() => { if (receive.exitCode === null) receive.kill(); });
+  assert.equal(JSON.parse((await wait('--timeout-ms', windows ? '30000' : '5000')).stdout).runs[0].awaiting_parent, true);
+  await started.finish();
+  await eventually(async () => (await f.evidence(started.run)).snapshot.state === 'closing', 'worker enters closing');
+  await checkStaleFlag('closing');
+  assert.equal(await closed, 0);
+  await fs.writeFile(path.join(started.runDirectory, 'answer'), '');
+  assert.equal((await f.stopped(started.run)).snapshot.awaitingParent, false);
+});
+
 // Test Value Gate: a zero-bridge plugin adapter mounts worker-owned
 // start.runtime.communication.mcpServer verbatim and coordinates turn-boundary
 // follow-ups solely via idle/drain without implementing MCP or file-bridge code.
@@ -593,10 +669,12 @@ lines.on('line', (line) => {
       const followUp = await receive();
       await fs.writeFile(path.join(stateDir, 'midturn.json'), JSON.stringify({ midTurn, followUp }));
       await waitFile('end-turn-1');
+      await emit({ type: 'message', text: 'A question that arrived after the reply was queued.' });
       await emit({ type: 'idle' });
       const turn2Signal = await nextTurnOrDrain();
       if (turn2Signal.type !== 'message') throw new Error('Expected message after first idle, got ' + turn2Signal.type);
       await emit({ type: 'delivery', id: turn2Signal.id, status: 'submitted' });
+      const lateReply = await receive();
       await emit({ type: 'idle' });
       const drainSignal = await nextTurnOrDrain();
       if (drainSignal.type !== 'drain') throw new Error('Expected drain after second idle, got ' + drainSignal.type);
@@ -607,7 +685,7 @@ lines.on('line', (line) => {
         state: 'completed',
         generationStarted: true,
         backendExitCode: 0,
-        text: JSON.stringify({ midTurn, followUp, turn2: turn2Signal.text }),
+        text: JSON.stringify({ midTurn, followUp, turn2: turn2Signal.text, lateReply }),
       });
       process.exit(0);
     })().catch(async (error) => {
@@ -658,6 +736,15 @@ if (process.argv[3] === 'show') {
     assert.equal(field(output, 'next_since'), '1');
     assert.deepEqual(blocks(output, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
   }
+  const missing = 'aw8-' + 'z'.repeat(11) + '-' + 'z'.repeat(22);
+  for (const mode of ['any', 'all']) {
+    const mixed = await f.command(['wait', '--run', started.run, '--run', missing, '--mode', mode, '--timeout-ms', '0', '--json'], { env });
+    assert.equal(mixed.code, 1);
+    const receipt = JSON.parse(mixed.stdout);
+    assert.equal(receipt.status, 'events');
+    assert.equal(receipt.runs[0].awaiting_parent, true);
+    assert.equal(receipt.runs[1].code, 'runUnavailable');
+  }
   try {
     successful(await f.command(['send', '--run', started.run, '--text', '-'], { env, stdin: 'Mid-turn reply via MCP.' }), 'send');
     const beforeUnlink = await eventually(async () => JSON.parse(await fs.readFile(path.join(runStateDir, 'before-unlink.json'), 'utf8')),
@@ -694,6 +781,11 @@ if (process.argv[3] === 'show') {
   await new Promise((resolve) => setTimeout(resolve, 120));
   assert.equal(await fs.stat(path.join(runStateDir, 'v8-messages.jsonl')).catch(() => null), null);
   await fs.writeFile(path.join(runStateDir, 'end-turn-1'), '');
+  const lateQuestion = await wait();
+  assert.equal(field(lateQuestion, 'awaiting_parent'), 'true');
+  assert.equal(field(lateQuestion, 'next_since'), '3');
+  assert.deepEqual(blocks(lateQuestion, 'MESSAGE'), ['A question that arrived after the reply was queued.']);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Answer the new question.'], { env }), 'send');
   await f.waitTerminal(started.run);
   const result = await f.command(['read', '--run', started.run], { env });
   successful(result, 'read');
@@ -702,6 +794,7 @@ if (process.argv[3] === 'show') {
     midTurn: 'Mid-turn reply via MCP.',
     followUp: 'Second MCP reply.',
     turn2: 'Turn-2 follow-up via idle.',
+    lateReply: 'Answer the new question.',
   });
   const evidence = await f.stopped(started.run);
   assert.equal(await fs.stat(path.join(evidence.directory, 'bridge')).catch(() => null), null);

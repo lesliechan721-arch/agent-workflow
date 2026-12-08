@@ -35,12 +35,13 @@ export function runDiagnostics(run, recovery, showDiagnostics) {
 function compactFields(data, { multiRun, requestedModel, communicationUnsupported, recover, includeCursor }) {
   const ended = terminal(data.state);
   const failed = ended && data.state !== 'completed';
+  const mirrorFailed = data.diagnostics?.some(({ code }) => code === 'mirrorOutputFailed');
   return {
     name: multiRun ? data.name : undefined,
     state: data.state,
     answer: ended || data.answer !== 'missing' ? data.answer : undefined,
     bytes: data.bytes > 0 ? data.bytes : undefined,
-    path: data.text === undefined && data.slice === undefined && !data.exported ? data.path : undefined,
+    path: mirrorFailed || (data.text === undefined && data.slice === undefined && !data.exported) ? data.path : undefined,
     exported: data.exported,
     slice: data.slice, next_offset: data.next_offset, eof: data.eof,
     local_stopped: ended && data.local_stopped !== true ? false : undefined,
@@ -71,7 +72,7 @@ function listFields(data, allWorkspaces) {
 }
 
 function formatRunText(receipt, options) {
-  const { run, text, events, gaps, diagnostics, initialization, read: _read, ...metadata } = receipt;
+  const { run, text, events, gaps, diagnostics, initialization, ...metadata } = receipt;
   if (options.starting) return `run ${run}${fields({ state: metadata.state, prev_execution: options.prevExecution })}\n`;
   const projected = options.mode === 'meta' ? metadata
     : options.mode === 'list' ? listFields(metadata, options.allWorkspaces) : compactFields(receipt, options);

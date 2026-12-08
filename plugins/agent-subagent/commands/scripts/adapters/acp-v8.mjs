@@ -1,5 +1,5 @@
 import { AdapterError, executableAvailable, resolveLaunch } from './acp-presets.mjs';
-import { configure, describeModels, selectAutoMode } from './acp-protocol.mjs';
+import { configure, currentModel, describeModels, selectAutoMode } from './acp-protocol.mjs';
 import { AcpSession } from './acp-session.mjs';
 import { deferred, readLines, within } from './acp-transport.mjs';
 import { ADAPTER_PROTOCOL_VERSION, LIMITS, messageId, object, RuntimeError, text, validateAcpPermission,
@@ -25,6 +25,7 @@ const privateInstructions = (server, inTurn) => [
 
 async function runStart(request, control) {
   let session;
+  let model;
   let initialization;
   let backendExitCode = null;
   let closing = false;
@@ -164,7 +165,8 @@ async function runStart(request, control) {
       await session.waitForIdle();
       if (failure) throw failure;
       const configured = request.permissionMode === 'auto' ? await selectAutoMode(session, details) : details;
-      await configure(session.rpc, dialect, configured, session.sessionId, { ...request.execution, acpMode: request.acp.acpMode });
+      const effective = await configure(session.rpc, dialect, configured, session.sessionId, { ...request.execution, acpMode: request.acp.acpMode });
+      model = currentModel(effective, dialect);
     };
     await within(wait(prepare()), 10000, timedOut);
     if (failure) throw failure;
@@ -250,6 +252,7 @@ async function runStart(request, control) {
   const generationStarted = session ? session.generationStarted : false;
   emit('result', {
     ...outcome, generationStarted, backendExitCode, text: session?.text ?? '',
+    ...(model ? { model } : {}),
     ...(session?.sessionId ? { sessionId: session.sessionId } : {}),
     ...(stopReason ? { remoteStopConfirmed: session?.remoteStopConfirmed ?? false } : {}),
     ...(initialization ? { initialization } : outcome.code === 'backendUnavailable'

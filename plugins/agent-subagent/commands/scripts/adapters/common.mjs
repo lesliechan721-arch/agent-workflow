@@ -246,7 +246,7 @@ async function recoverAdapter(request, descriptor, signal) {
   context.spawn = (command, args) => launchBackend(context, command, args);
   let result;
   try {
-    if (Object.hasOwn(request, 'codex') !== (descriptor.codex === true) || Object.hasOwn(request, 'options')) {
+    if (Object.hasOwn(request, 'codex') !== (descriptor.codex === true) || Object.hasOwn(request, 'options') || Object.hasOwn(request, 'acp')) {
       fail('protocolInvalid', 'The recovery configuration must match the built-in adapter.');
     }
     result = descriptor.recover
@@ -452,6 +452,7 @@ export function adapterMain(moduleUrl, descriptor, help) {
     try {
       if (!/^[a-f0-9]{48}$/.test(process.env.AW_SUBAGENT_PROCESS_TOKEN ?? '')) fail('processMarkerMissing', 'Run this adapter through the agent-subagent runner.');
       if (Object.hasOwn(request, 'options')) fail('protocolInvalid', 'Plugin options are unavailable for built-in adapters.');
+      if (Object.hasOwn(request, 'acp')) fail('protocolInvalid', 'ACP configuration requires the ACP adapter.');
       if (descriptor.codex === true ? !Object.hasOwn(request, 'codex') : Object.hasOwn(request, 'codex')) fail('protocolInvalid', 'The Codex configuration must match the selected adapter.');
       await safePath(request.workspace, 'directory');
       await safePath(request.runtime.directory, 'directory');

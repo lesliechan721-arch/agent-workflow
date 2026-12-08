@@ -286,7 +286,7 @@ export async function executeCommand(request, dependencies = {}) {
     ? await prepareRun(selectExecution(snapshot, request), request, dependencies) : undefined;
   const context = await storeContext({ ...dependencies, retentionHours: snapshot.values.subagentRetentionHours,
     sourceIdentity: snapshot.installedIdentity });
-  if (request.operation !== 'wait' && !(request.operation === 'run' && request.waitMs > 0)) launchExpiryScan(context);
+  if (request.operation !== 'wait') launchExpiryScan(context);
   dependencies.runtimeSnapshot = snapshot;
   switch (request.operation) {
     case 'run': return runTask(context, request, prepared, dependencies);
