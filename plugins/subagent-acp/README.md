@@ -30,7 +30,7 @@ aw plugin install official/subagent-acp --scope user --yes
 
 ```bash
 aw command run official/agent-subagent/codex -- inspect --executor opencode-acp
-aw command run official/agent-subagent/codex -- run --executor opencode-acp --prompt "阅读当前仓库的测试说明，列出需要执行的检查。"
+aw command run official/agent-subagent/codex -- run --executor opencode-acp --wait --prompt "阅读当前仓库的测试说明，列出需要执行的检查。"
 ```
 
 使用自备 ACP 程序时，可以在 `subagentCommands` 中添加以下执行器，再用 `--executor local-acp` 调用。
@@ -57,5 +57,5 @@ aw command run official/agent-subagent/codex -- run --executor opencode-acp --pr
 - Agent 在本地工作区启动，可使用自身配置、凭据与工具。按所选 Agent 的行为，任务可能访问网络或修改工作区。
 - 探测会在 Agent 支持时删除探测会话，否则会在支持关闭时请求关闭。Agent 可能保留会话记录。
 - `permissionMode: "default"` 只自动批准可核验为本次私有通信工具的一次性授权。其它审批会中止任务。`full-access` 自动批准 Agent 的授权请求。`auto` 会在提交前报错。
-- Agent 支持 stdio MCP 时可以和父代理通信。通过 `run --resume` 继续会话时，Agent 需要支持 ACP 会话续跑。Adapter v8 会保存会话绑定、定期发送可见文本草稿，并在收尾前交付最终回答。`read --recover` 的只读回拉在 ACP 中不可用。
+- Agent 支持 stdio MCP 时可以和父代理通信（启动时需显式传 `run --interactive`）。通过 `run --resume` 继续会话时，Agent 需要支持 ACP 会话续跑。Adapter v8 会保存会话绑定、定期发送可见文本草稿，并在收尾前交付最终回答。`read --recover` 的只读回拉在 ACP 中不可用。
 - Grok 预设固定使用 `--no-leader`。传入 `--leader` 会在提交前报错。

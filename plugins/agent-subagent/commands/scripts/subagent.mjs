@@ -37,13 +37,13 @@ Usage: run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PAT
 
 --prompt - reads UTF-8 from stdin. The task must be nonblank, without NUL, and at most 256 KiB.
 New runs prepend the installed default instructions and up to 16 optional instructions files.
-Use --interactive to enable communication. By default it is disabled.
+Use --interactive to enable communication (disabled by default, including on --resume). Avoid combining --interactive with --wait; use async run followed by wait --since 0 so interactive events wake the caller.
 By default the command returns as soon as the worker identity is recorded.
 --wait is equivalent to --wait-ms 600000. Range: 0-1800000. Keep --wait-ms shorter than any host command timeout, or use default async run followed by wait.
 Reaching the wait window returns the handle with exit 0 and leaves the execution running; non-completed terminal states exit 1 while keeping any saved answer.
 --deadline-ms applies to the execution itself. Use a positive integer.
 --output-file creates a new file with the complete answer when available.
---resume uses the original executor configuration and requires confirmed local stopping and a bound session.
+--resume uses the original executor configuration (inheriting --deadline-ms unless overridden; pass --interactive or --output-file explicitly if needed) and requires confirmed local stopping and a bound session.
 `,
   wait: `Wait for terminal evidence or interactive events.
 Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]

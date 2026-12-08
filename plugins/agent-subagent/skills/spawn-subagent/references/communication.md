@@ -4,7 +4,7 @@
 
 ## 运行中双向交互（`--interactive` / `send` / `wait --since`）
 
-普通一次性委派默认不建立通信桥；需要运行中纠偏、补料或子代理主动提问时，必须在启动时显式传 `run --interactive`（且执行器未配置 `communication=false`）。
+普通一次性委派默认不建立通信桥；需要运行中纠偏、补料或子代理主动提问时，必须在启动时显式传 `run --interactive`（且执行器未配置 `communication=false`）。**启用后不要使用 `run --wait`、不带 `--since` 的 `wait` 或多句柄 `wait --mode all`**（均不输出交互事件，子代理阻塞提问时会挂起）；应异步 `run --interactive` 后用单句柄 `wait --run "<run>" --since <SEQ>` 等待（并发交互须逐句柄轮换 `--since` 等待并设置 `--deadline-ms`）。
 
 ```text
 {{aw.command}} send --run "<run>" --text "<msg>"
@@ -26,7 +26,7 @@
 {{aw.command}} run --resume "<run>" --prompt "<text>"
 ```
 
-- **前提与边界**：原执行必须已达终态、确认本地进程树已停止（`local_stopped=true`，否则先 `stop` 确认）、`resume=true` 且已有绑定 session；沿用原冻结执行配置，不可再传 `--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`。支持 `--prompt -`、`--prompt-file`、`--wait`/`--wait-ms`、`--interactive`、`--output-file`、`--inline-bytes`、`--deadline-ms`。
+- **前提与边界**：原执行必须已达终态、确认本地进程树已停止（`local_stopped=true`，否则先 `stop` 确认）、`resume=true` 且已有绑定 session；沿用原冻结执行配置，不可再传 `--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`。**`--interactive` 与 `--output-file` 不继承上轮设置，默认仍为关闭（续跑需交互或导出须本次重新显式传入）；`--deadline-ms` 省略时沿用原值。**支持 `--prompt -`、`--prompt-file`、`--wait`/`--wait-ms`、`--interactive`、`--output-file`、`--inline-bytes`、`--deadline-ms`。
 - **历史保留**：续跑切换当前指针到新执行目录，**不删除旧执行目录**；历次执行各自从本轮结束时间起独立计算保留期（默认 **72 小时**，以已应用配置为准）。`list` 仅显示最新一轮，若计划事后回看旧轮结果，需保留该轮回执中的 `execution=<execId>`，过期前用 `read --run "<run>" --execution "<execId>"` 只读回看。
 
 ## 失联零费用只读回拉（`read --recover`）
@@ -39,4 +39,4 @@
 
 - **零费用与严格防串轮**：发起一次性只读短连接（15 秒上限，**零模型生成**），按该轮已绑定的精确轮次标识校验匹配（当前仅支持非 `--ephemeral` 的 Codex 执行，其余后端与 `--ephemeral` 显式报 `recoveryUnsupported`）。无法证明唯一轮次归属时拒绝并返回 `recoveryAmbiguous`，绝不回退读取上一轮回答。
 - **幂等与不降级**：若本地已有完整 `answer.md`，直接返回原回答并标 `recovery_status=already_complete`（不连接后端）；成功回拉独立落盘且不覆盖原草稿，返回 `answer=complete source=recovered recovery_status=recovered`，且**不改写原执行的 `local_stopped` 状态与停止门禁**（续跑前仍须确认本地已停）。
-- **失败处理**：`recoveryWorkerAlive`（先等结束或 `stop`）、`recoveryNotFound`、`recoveryAmbiguous`、`recoveryUnsupported`、`recoveryFailed` 均返回 `exit=1` 并保留已有 `draft.md`，绝不自动重发任务。
+- **失败处理**：`recoveryWorkerAlive`（先等结束或 `stop`）、`recoveryNotFound`、`recoveryAmbiguous`、`recoveryUnsupported`、`recoveryFailed` 均以 `exit=1` 写 stderr 且无常规回执（需要查看已保留的 `draft.md` 路径或内容时另执行普通 `read --run "<run>"`），绝不自动重发任务；确需继续交付时，先确认 `local_stopped=true` 并核对已有产物与副作用，再在授权与预算内显式决定是否另派新子代理。

@@ -23,7 +23,7 @@
 | `list` | 首行 `list`，后接按 `updated_at` 降序排列的 `run <handle> ...` 行 | 批量校验归属（最多扫描 256 目录，默认返回 20 条、当前工作区，可用 `--all-workspaces`、`--state`、`--limit`）。损坏或他属目录静默跳过。 |
 | `send` | `send <handle> id=<hex32> delivery=<queued\|unknown>` | 仅限运行中 `--interactive` 任务；终态返回 `runEnded`（`exit=1`）并引导 `run --resume <handle>`。 |
 
-- **单任务短回答自动内联**：单句柄终态 `run --wait`、单句柄终态 `wait --run X` 或 `read --run X` 在正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且未传 `--meta`/`--output-file` 时，在 `---\n` 后输出正文；超限、非终态或多句柄 `wait` 绝不内联，仅返回绝对路径 `path`、`bytes` 与分段读提示 `read="read --run <handle> --execution <execId> --offset 0 --limit 6144"`。
+- **单任务短回答自动内联**：单句柄终态 `run --wait`、单句柄终态 `wait --run X` 或 `read --run X` 在正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且未传 `--meta`/`--output-file` 时，在 `---\n` 后输出正文；超限、非终态 `run --wait`/`wait` 或多句柄 `wait` 绝不内联，仅返回绝对路径 `path`、`bytes` 与分段读提示 `read="read --run <handle> --execution <execId> --offset 0 --limit 6144"`。
 - **附加记录行**：在 `run ...` 元数据行之后、`---` 之前，按需输出 `initialization <JSON>`、`diagnostic code=...`、`event seq=... type=...` 与未交付缺口 `input id=... status=... code=...`。
 - **三项正交证据**：`state`（`starting`/`running`/`closing`/`completed`/`failed`/`cancelled`/`unknown`）、`answer`（`complete`/`draft`/`missing` + `source=live|recovered`）与 `local_stopped`（`true`/`false`）独立存储与展示。操作失败的文本诊断写 stderr，退出码 `0` 受理/成功、`1` 操作失败、`2` 输入参数无效。
 

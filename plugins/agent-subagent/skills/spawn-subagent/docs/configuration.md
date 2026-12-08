@@ -94,7 +94,7 @@ Config Definition v5 的有限对象分支（含二层嵌套对象数组 `varian
 
 run 资料放在用户 home 下的 `~/.aw-subagent`。`run --resume` 切换当前指针到新执行目录并**保留历次历史执行目录**，每轮执行各自按其 `terminalAt + TTL` 独立过期，到期前可用 `read --run <handle> --execution <execId>` 回看；入口元数据另用严格超过 `max(2 × TTL, 24 小时)` 的 mtime 间隔。扫描是静默的独立子进程，同 run 分轮清理，不影响调度。完整目录、续跑提交与清理边界见 [用户目录、恢复与过期](runtime.md#1-用户目录恢复与过期)。
 
-首次 `run` 保存 `executor`、`adapter`、来源、插件版本、内容摘要、平台及本次执行配置，包括 `workspace`、显式 `model`/`effort`、`args`、权限和 Codex 设置、通信与恢复开关、`env`/`envFrom` 和执行期限。`run --resume` 复用这些配置和原后端 session。配置快照切换后，只要来源和代码一致，续跑会重新绑定当前包中的 worker、内建 adapter 和通信入口；版本或内容摘要变化时返回 `resumeExecutionChanged`。续跑时重新解析 `envFrom` 引用的宿主值，并按本次或原 `deadlineMs` 计算时限。
+首次 `run` 保存 `executor`、`adapter`、来源、插件版本、内容摘要、平台及本次执行配置，包括 `workspace`、显式 `model`/`effort`、`args`、权限和 Codex 设置、执行器级通信允许开关与恢复开关、`env`/`envFrom` 和执行期限。`run --resume` 复用上述冻结配置（`--deadline-ms` 省略时沿用原值）和原后端 session，但单次运行的 `--interactive` 与 `--output-file` 不继承上轮设置，默认仍为关闭，需要时须在本次 `run --resume` 显式传入。配置快照切换后，只要来源和代码一致，续跑会重新绑定当前包中的 worker、内建 adapter 和通信入口；版本或内容摘要变化时返回 `resumeExecutionChanged`。续跑时重新解析 `envFrom` 引用的宿主值，并按本次或原 `deadlineMs` 计算时限。
 
 ## 插件执行器绑定
 

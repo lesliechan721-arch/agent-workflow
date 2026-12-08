@@ -4,16 +4,20 @@
 
 ## 共用回执与交付规则
 
-6 个运行控制与读取动词（`run`/`wait`/`read`/`stop`/`list`/`send`）默认输出紧凑键值文本，均支持 `--json` 输出等价单行 JSON 与 `--diagnostics` 展开完整诊断（定向 `inspect --executor`/`--all` 的 `--json` 用法见 `references/executor-selection.md`）。每条执行回执含唯一句柄 `aw8-<id>-<key>`（区分大小写，不可用展示名代替）与当轮执行标识 `execution=<execId>`。
+6 个运行控制与读取动词（`run`/`wait`/`read`/`stop`/`list`/`send`）默认输出紧凑键值文本，均支持 `--json` 输出等价单行 JSON 与 `--diagnostics` 展开完整诊断（`inspect` 仅在 `--executor`/`--all` 探针时支持 `--json`，详见 `inspect --help`）。每条执行回执含不透明句柄 `aw8-…`（区分大小写，不可用展示名代替）与当轮执行标识 `execution=<execId>`。
 
-- **文件优先与短回答内联**：完整回答落盘至私有运行目录 `answer.md`，过程草稿落盘为 `draft.md`，后置收尾故障不清空已有正文。仅单句柄终态 `run --wait`、单句柄终态 `wait` 或 `read` 在正文 `bytes <= 6144`（可用 `--inline-bytes 0..32768` 覆盖）时于 `---` 分隔行后输出正文（`answer=draft` 仅为未完成草稿，不可当作最终回答）；超限、非终态或多句柄 `wait` 绝不内联，只给 `path`、`bytes` 与分段读提示 `read="read --run ..."`。
-- **退出码与诊断通道**：`0` 已受理或读取成功（含 `run` 异步返回、`wait`/`run --wait` 窗口到期仍在运行、`read` 读到非完成终态）；`1` 操作失败、`run --wait` 落入非 `completed` 终态或停止未确认；`2` 参数或输入校验无效。命令执行前报错写 stderr（`--json` 时写入 stdout 的 `error` 对象）；已进入命令且返回结构化回执的 `exit=1`（如 `run --wait` 非 `completed` 终态、`stop` 未确认或多句柄 `wait` 局部错误）仍在 stdout 输出常规回执与 `code`/`message`（必要告警另以 `diagnostic code=… message=…` 输出）。
+- **文件优先与短回答内联**：完整回答落盘至私有运行目录 `answer.md`，过程草稿落盘为 `draft.md`，后置收尾故障不清空已有正文。仅单句柄终态 `run --wait`、单句柄终态 `wait` 或 `read` 在正文 `bytes <= 6144`（可用 `--inline-bytes 0..32768` 覆盖）时于 `---` 分隔行后输出正文；超限、非终态 `run --wait`/`wait` 或多句柄 `wait` 绝不内联，只给 `path`、`bytes` 与分段读提示 `read="read --run ..."`。
+- **退出码与通道**：
+  - `0`：已受理或读取成功（含 `run` 异步返回、`wait`/`run --wait` 窗口到期仍在运行、`wait`/`read` 读到非完成终态）。
+  - `1`：操作失败、`run --wait` 落入非 `completed` 终态、多句柄 `wait` 局部错误或停止未确认。
+  - `2`：参数或输入校验无效；`130`/`143`：`run --wait` 被宿主信号中断（已尽量先输出句柄且后台继续运行，按原句柄续等不重跑）。
+  - **输出通道**：无结构化回执的失败（参数校验、前置拒收及 `send`/`read --recover` 失败等）写 stderr（`--json` 时写入 stdout 的 `error` 对象）；已返回结构化回执的 `exit=1`（如 `run --wait` 非 `completed` 终态、`stop` 未确认或多句柄 `wait` 局部错误）仍在 stdout 输出常规回执与 `code`/`message`（必要告警另以 `diagnostic code=… message=…` 输出）。
 - **三项正交事实与下一步动作**：回执分别报告 `state`（`starting`/`running`/`closing`/`completed`/`failed`/`cancelled`/`unknown`）、`answer`（`complete`/`draft`/`missing`，附 `source=live|recovered`）与 `local_stopped`（`true`/`false`）；非 `completed` 终态附 `generation_started`、`backend_exit_code`、`code` 与 `message`。判断下一步动作时按以下规则交叉读取，不要仅凭 `exit=1` 或 `state=unknown` 丢弃已落盘结果：
 
 | 回执信号 | 正确下一步动作 |
 | --- | --- |
-| `answer=complete`（即使 `state=unknown`、`exit=1` 或后置收尾报错） | 正文已完整保存，直接采用（按 `path` / 内联 / `read` 读取），不要重跑；若同时 `local_stopped=false`，在续跑或复用同一写范围前另行 `stop`。 |
-| 终态且 `answer=draft\|missing`（如 `code=workerLost`） | 不可把 `draft` 当最终结论，也不自动重跑；需找回原轮最终回答时执行 `read --run "<run>" --recover`（详见 `references/communication.md`）。 |
+| 终态 `answer=complete`（即使 `state=unknown`、`exit=1` 或后置收尾报错；`--interactive` 任务以终态为准） | 正文已完整保存，直接采用（按 `path` / 内联 / `read` 读取），不要重跑；若同时 `local_stopped=false`，在续跑或复用同一写范围前另行 `stop`。 |
+| 终态且 `answer=draft\|missing` | 不可把 `draft` 当最终结论，也绝不自动重跑。因 `code=workerLost` 或收尾异常丢失完整回答时（当前仅非 `--ephemeral` Codex 支持），先试 `read --run "<run>" --recover`（详见 `references/communication.md`）；若回拉失败或不适用（如 `cancelled`、启动/后端明确报错或非 Codex），保留 `draft.md` 与诊断报告缺口，仅在确认 `local_stopped=true`、核对既有产物与副作用且在授权与预算内时，由主代理显式决定是否另派新子代理。 |
 | `state=starting\|running\|closing`（含 `run --wait` / `wait` 窗口到期） | 任务仍在运行，继续等待或按原句柄 `read`，不要重复发起新 `run`。 |
 | 终态且 `local_stopped=false`（含 `workerLost` 残留进程） | 残留本地进程可能仍在写盘；在 `run --resume` 或把同一工作区写范围交给新子代理前，先执行 `stop` 确认 `local_stopped=true`。 |
 
@@ -32,7 +36,7 @@
 | `--wait` / `--wait-ms N` | 可选，默认 `0` | `--wait` 等价 `--wait-ms 600000`（范围 `0..1800000`）；窗口到期仍返回句柄与 `state=running`（`exit=0`），不中断任务。`--wait-ms` 须明显小于宿主命令工具超时（中途收到终止信号会尽量先输出句柄并保持后台运行）；不确定宿主超时或预计耗时更长时，先用默认异步 `run` 取句柄再分次 `wait`。 |
 | `--output-file PATH` | 可选 | 启动前校验父目录存在、目标不存在且非 symlink；`answer.md` 落盘后以独占新建（不覆盖已有文件，权限 0600）同步写入目标；镜像失败保留 `answer.md` 并记 `mirrorOutputFailed`。 |
 | `--inline-bytes N` | 可选，默认 `6144` | 单任务自动内联上限（`0..32768`）；`0` 禁用内联，仅返回路径。 |
-| `--interactive` | 可选，默认关闭 | 显式启用双向通信桥（运行中发消息与收事件见 `references/communication.md`）；若执行器配置 `communication=false` 则在建句柄前拒绝（`communicationDisabled`，`exit=1`）。 |
+| `--interactive` | 可选，默认关闭 | 显式启用双向通信桥（配置 `communication=false` 在建句柄前报 `communicationDisabled`，`exit=1`）。**不要与 `--wait` 或多句柄 `wait --mode all` 联用**（均不会因交互事件唤醒）；应默认异步启动后用单句柄 `wait --since <SEQ>` 等待（详见 `references/communication.md`）。 |
 | `--workspace DIR` | 可选，默认当前目录 | 工作目录；需要子代理关注的相对或绝对路径直接写入提示。 |
 | `--instructions-file FILE` | 可选（可重复，最多 16 个） | 自动前置内置中性底线（`assets/task-instructions.md`），按序逐个读取普通 UTF-8 文件（禁末段 symlink 及 `-`）并以 `\n\n` 附加（合计 ≤256 KiB，不插文件名头）；任一项无效或超限在建句柄前报错。 |
 | `--model MODEL` / `--reasoning-effort EFFORT` | 可选 | 传入具体非通配模型 ID 与强度；`inspect` 标明 `[efforts=none]` 或外部变体 ID 已含强度后缀（如 `*-high`）时省略 `--reasoning-effort`。 |
@@ -51,14 +55,14 @@
 {{aw.command}} wait --run "<run-a>" --run "<run-b>" --mode all
 ```
 
-- `--mode any`（默认）：任一目标到达终态或出错即返回；若需单句柄在运行中因新交互事件提前唤醒（`status=events`），**必须同时传 `--since <SEQ>`**（首次传 `0`，多句柄拒绝 `--since`；返回 `status=ready|events|settled|error|timeout`）。
-- `--mode all`：并行扇出首选，等全部目标到达终态后返回 `status=settled`（不因交互事件提前返回；超时返回 `status=timeout` 与各目标当前状态，已完成目标直接带 `path` 与 `bytes`）。
+- `--mode any`（默认）：任一目标到达终态或出错即返回（返回 `status=ready` 后，续等时移除已终态句柄，避免立即空转）；若需单句柄在运行中因新交互事件提前唤醒（`status=events`），**必须同时传 `--since <SEQ>`**（首次传 `0`，多句柄拒绝 `--since`；返回 `status=ready|events|settled|error|timeout`）。
+- `--mode all`：非交互并行扇出首选，等全部目标到达终态后返回 `status=settled`（不因交互事件提前返回；超时返回 `status=timeout` 与各目标当前状态，已完成目标直接带 `path` 与 `bytes`）。
 - `--timeout-ms N`：默认 `600000`（范围 `0..1800000`）；应小于宿主命令超时，到期不终止任务，续等原句柄即可。
-- 多句柄 `wait` 与非终态 `wait`（`timeout`/`events`）恒不内联正文；仅单句柄到达终态且 `bytes <= inlineBytes` 时在 `---` 后内联正文（`answer=draft` 仍仅为未完成草稿）。
+- 多句柄与非终态 `wait`（`timeout`/`events`）恒不内联正文；单句柄终态按顶部内联规则交付。
 
 ## read：读取、分段或导出结果
 
-幂等读取当前或历史执行的最佳已存正文（优先级 `answer.md` > `recovered.md` > `draft.md` > `missing`），不提交新模型输入，也不消费或删除既有结果与事件；保留期内（默认 72 小时，以已应用配置为准）可随时重读。若返回 `answer=draft`，仅表示部分草稿而非最终结论。
+幂等读取当前或历史执行的最佳已存正文（优先级 `answer.md` > `recovered.md` > `draft.md` > `missing`），不提交新模型输入，也不消费或删除既有结果与事件；保留期内（默认 72 小时，以已应用配置为准）可随时重读。
 
 ```text
 {{aw.command}} read --run "<run>"
