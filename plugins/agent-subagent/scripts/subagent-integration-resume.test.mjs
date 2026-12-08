@@ -4,25 +4,26 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fixture, testTimeoutMs, blocks, field, bounded, successful } from './fixtures/subagent-integration.mjs';
 
-// Test Value Gate: the public send command must resume the same bound session
+// Test Value Gate: the explicit resume must continue the same bound session
 // with frozen AW choices and fresh host values, without mixing old output or queues.
-test('terminal send resumes the same run in an independent execution with frozen choices', { timeout: testTimeoutMs }, async (t) => {
+test('explicit resume continues the same run in an independent execution with frozen choices', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  // Force the legal pending return on every host. Only the caller's clock
-  // advances; the real worker, backend and native observers keep real time.
-  const clock = await f.clock(['start', 'send'], { stepMs: 1000 });
   Object.assign(f.snapshot.values.subagentCommands[0], { args: ['original-option'], env: { EMPTY: '' }, envFrom: { SERVICE_DATA: 'SOURCE' } });
   await f.save();
-  const first = await f.start({ resume: true, readyGate: true, messages: ['Old unread message.'], finalText: 'Old final.' }, {
+  const first = await f.run({ resume: true, readyGate: true, messages: ['Old unread message.'], finalText: 'Old final.' }, {
     // The execution deadline must leave room for native Windows setup and
     // assertions. The test itself still has the normal fixture deadline.
-    env: { ...clock.environment, SOURCE: 'original-host-value' }, extra: ['--model', 'original-model', '--reasoning-effort', 'original-effort', '--deadline-ms', '120000'],
+    env: { SOURCE: 'original-host-value' }, extra: ['--interactive', '--model', 'original-model', '--reasoning-effort', 'original-effort', '--deadline-ms', '120000'],
   });
-  assert.equal(first.code, 1); assert.match(first.stdout, /^starting /);
+  assert.equal(first.code, 0); assert.equal(field(first.stdout, 'state'), 'starting');
   await f.initialized(first);
   assert.equal((await f.evidence(first.run)).snapshot.initialization.capabilities.resume.status, 'enabled');
   await first.published(); await first.finish();
   const before = await f.stopped(first.run);
+  const ended = await f.command(['send', '--run', first.run, '--text', 'Do not submit.', '--json']);
+  assert.equal(ended.code, 1);
+  assert.deepEqual(JSON.parse(ended.stdout).error.code, 'runEnded');
+  assert.ok(JSON.parse(ended.stdout).error.message.includes(`run --resume ${first.run}`));
   const noEnvironment = await f.resume(first, 'Do not submit without the host reference.', { resume: true });
   assert.equal(field(noEnvironment.stderr, 'code'), 'environmentSourceMissing');
   assert.equal((await f.evidence(first.run)).directory, before.directory);
@@ -39,7 +40,7 @@ test('terminal send resumes the same run in an independent execution with frozen
   }
   await f.rotate();
   const text = 'Only the new task.\r\n继续检查。\n';
-  const resumed = await f.resume(first, text, { resume: true, readyGate: true, finalText: 'New final.' }, { env: { ...clock.environment, SOURCE: 'current-host-value' } });
+  const resumed = await f.resume(first, text, { resume: true, readyGate: true, finalText: 'New final.' }, { env: { SOURCE: 'current-host-value' }, extra: ['--interactive'] });
   await f.initialized(resumed); assert.equal(field(resumed.stdout, 'run'), first.run);
   const observed = await resumed.observed();
   assert.equal(observed.request.prompt, text); assert.equal(observed.request.sessionId, 'fixture-session');
@@ -49,15 +50,20 @@ test('terminal send resumes the same run in an independent execution with frozen
   assert.notEqual(current.directory, before.directory); assert.notEqual(current.meta.token, before.meta.token);
   assert.equal(current.meta.terminalAt, null); assert.equal(current.meta.localTreeStopped, false);
   assert.ok(observed.request.run.deadlineAt > current.meta.createdAt);
-  assert.equal(await fs.stat(before.directory).catch(() => null), null);
+  const historical = await f.command(['read', '--run', first.run, '--execution', before.meta.executionId]);
+  successful(historical, 'read');
+  assert.deepEqual(blocks(historical.stdout, 'FINAL'), ['Old final.']);
+  assert.deepEqual(blocks(historical.stdout, 'MESSAGE'), ['Old unread message.']);
+  assert.deepEqual(blocks(historical.stdout, 'INPUT'), ['Old gap.']);
+  assert.equal(await fs.readFile(path.join(before.directory, 'answer.md'), 'utf8'), 'Old final.');
   assert.deepEqual(await fs.readdir(path.join(current.directory, 'outbox')), []);
   assert.deepEqual(await fs.readdir(path.join(current.directory, 'gaps')), []);
   const configuration = JSON.parse(await fs.readFile(path.join(current.directory, 'execution.json'), 'utf8'));
   assert.deepEqual(configuration.selected.executor.envFrom, { SERVICE_DATA: 'SOURCE' });
   assert.equal(Object.hasOwn(configuration, 'environment'), false);
   await resumed.finish(); await f.stopped(first.run);
-  const result = await f.command(['result', '--run', first.run]);
-  successful(result, 'result'); bounded(result);
+  const result = await f.command(['read', '--run', first.run]);
+  successful(result, 'read'); bounded(result);
   assert.deepEqual(blocks(result.stdout, 'MESSAGE'), []); assert.deepEqual(blocks(result.stdout, 'INPUT'), []);
   assert.deepEqual(blocks(result.stdout, 'FINAL'), ['New final.']);
   assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\ngeneration\n');
@@ -67,16 +73,16 @@ test('terminal send resumes the same run in an independent execution with frozen
 // Repeated failures must retain that session and capability for a later send.
 test('session before ready survives repeated failed executions and remains resumable', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const first = await f.start({ resume: true, exitAfterSession: true });
-  assert.equal(first.code, 1); assert.match(first.stdout, /^(?:start_failed|starting) /);
+  const first = await f.run({ resume: true, exitAfterSession: true });
+  assert.equal(first.code, 0); assert.equal(field(first.stdout, 'state'), 'starting');
   await f.stopped(first.run);
-  const firstResult = await f.command(['result', '--run', first.run]);
-  successful(firstResult, 'result'); assert.equal(field(firstResult.stdout, 'resume'), 'true');
+  const firstResult = await f.command(['read', '--run', first.run]);
+  successful(firstResult, 'read'); assert.equal(field(firstResult.stdout, 'resume'), 'pending');
   const failed = await f.resume(first, 'Retry original session.', { initializationFailure: true });
-  assert.equal(failed.code, 1); assert.match(failed.stdout, /^(?:start_failed|starting) /);
+  assert.equal(failed.code, 0); assert.equal(field(failed.stdout, 'state'), 'starting');
   await f.stopped(first.run);
-  const secondResult = await f.command(['result', '--run', first.run]);
-  assert.equal(field(secondResult.stdout, 'resume'), 'true');
+  const secondResult = await f.command(['read', '--run', first.run]);
+  assert.equal(field(secondResult.stdout, 'state'), 'failed');
   const resumed = await f.resume(first, 'Continue after failed initialization.', { resume: true });
   await f.initialized(resumed); assert.equal((await resumed.observed()).request.sessionId, 'fixture-session');
   await resumed.finish(); await f.stopped(first.run);
@@ -86,7 +92,7 @@ test('session before ready survives repeated failed executions and remains resum
 // adapter unsupported conclusion must replace the previous enabled capability.
 test('failed and cancelled executions resume and a new unsupported conclusion closes resume', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const first = await f.start({ resume: true, state: 'failed', finishImmediately: true });
+  const first = await f.run({ resume: true, state: 'failed', finishImmediately: true });
   assert.equal((await f.stopped(first.run)).result.state, 'failed');
   const running = await f.resume(first, 'Resume failed execution.', { resume: true });
   await f.initialized(running);
@@ -101,4 +107,24 @@ test('failed and cancelled executions resume and a new unsupported conclusion cl
   const refused = await f.resume(first, 'Do not restart.', { resume: true });
   assert.equal(field(refused.stderr, 'code'), 'resumeUnsupported');
   assert.equal(await fs.readFile(f.generations, 'utf8'), 'generation\ngeneration\ngeneration\n');
+});
+
+// Test Value Gate: waiting for a newly spawned resumed worker must observe its
+// own process identity and deliver the new execution's completed answer.
+test('resuming with a positive wait observes the new worker on POSIX', { timeout: testTimeoutMs, skip: process.platform === 'win32' }, async (t) => {
+  const f = await fixture(t);
+  const first = await f.run({ resume: true, finishImmediately: true });
+  successful(first, 'run');
+  await f.stopped(first.run);
+  for (const extra of [['--wait'], ['--wait-ms', '10000']]) {
+    const resumed = await f.resume(first, 'Continue the bound session.', {
+      resume: true, finishImmediately: true, readyDelay: 250, finalText: 'Resumed answer.',
+    }, { extra: [...extra, '--json'] });
+    successful(resumed, 'run');
+    const data = JSON.parse(resumed.stdout);
+    assert.equal(data.state, 'completed');
+    assert.equal(data.answer, 'complete');
+    assert.equal(data.text, 'Resumed answer.');
+    await f.stopped(first.run);
+  }
 });

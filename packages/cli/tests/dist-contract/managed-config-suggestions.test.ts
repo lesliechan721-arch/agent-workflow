@@ -43,14 +43,14 @@ for await (const chunk of process.stdin) input += chunk;
 const request = JSON.parse(input);
 await fs.appendFile(${JSON.stringify(adapterObserved)}, JSON.stringify({ request, home: process.env.AW_HOME }) + ${JSON.stringify('\n')});
 if (request.executor === 'stalled') setInterval(() => {}, 1000);
-else console.log(JSON.stringify({ protocolVersion: 7, type: 'introspection', status: 'supported',
+else console.log(JSON.stringify({ protocolVersion: 8, type: 'introspection', status: 'supported',
   environment: { status: 'available' }, models: [{ id: 'fixture-live', displayName: 'Fixture Live', isDefault: true,
     efforts: ['medium', 'high'], defaultEffort: 'high' }] }));
 `);
   await createCatalogSnapshotFixture(executorCatalog, 'probe', [], 'Executor fixture', (manifest) => {
     manifest.kind = 'command';
     manifest.command = normalizePluginCommand({ sourceDir: './commands', mode: 'static', routes: {
-      subcommands: [{ name: 'inspect', runner: 'node', entry: 'adapter.mjs', contracts: [{ id: 'aw.subagent-adapter.v7' }] }],
+      subcommands: [{ name: 'inspect', runner: 'node', entry: 'adapter.mjs', contracts: [{ id: 'aw.subagent-adapter.v8' }] }],
     } }, manifest);
   });
 
@@ -108,7 +108,7 @@ else console.log(JSON.stringify({ protocolVersion: 7, type: 'introspection', sta
     ] } });
   const observed = (await fs.readFile(adapterObserved, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   expect(observed).toEqual(['managed', 'stalled', 'managed'].map((executor) => ({ home: layout.awHomeDir, request: {
-    protocolVersion: 7, type: 'introspect', executor, workspace: cwd, args: [],
+    protocolVersion: 8, type: 'introspect', executor, workspace: cwd, args: [],
   } })));
   expect(await fs.pathExists(shadowAwUsed)).toBe(false);
 });

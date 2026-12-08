@@ -4,8 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { executeCodex } from '../commands/scripts/adapters/codex-v7.mjs';
-import { claudeArguments, executeClaude, negotiateClaudeCommunication } from '../commands/scripts/adapters/claude-code-v7.mjs';
+import { executeCodex } from '../commands/scripts/adapters/codex-v8.mjs';
+import { claudeArguments, executeClaude, negotiateClaudeCommunication } from '../commands/scripts/adapters/claude-code-v8.mjs';
 import { deferred } from '../commands/scripts/adapters/common.mjs';
 
 const id = 'communication1';
@@ -46,7 +46,7 @@ async function codexRun(overrides = {}, inherited = {}, rejection) {
     async prepareCommunication() { if (selected.communication) return { mcpServer: { command: '/fixed/node', args: ['/fixed/message-mcp.mjs', '--bridge', 'current'] } }; },
     hasPendingInput: () => false,
     async requestDrain(reason) { await this.beginClosing(reason); return true; },
-    async spawn() { return backend; }, async bindSession() {}, async ready() {}, async beginClosing() {},
+    async spawn() { return backend; }, async emitBinding() {}, emitDraft() {}, emitAnswer() {}, async ready() {}, async beginClosing() {},
   };
   let result, error;
   try { result = await executeCodex(context); } catch (value) { error = value; }
@@ -81,7 +81,7 @@ async function claudeRun(selected) {
     hasPendingInput: () => false,
     async requestDrain(reason) { await this.beginClosing(reason); return true; },
     async spawn(_command, args) { assert.equal(inputs.length, 0); argv = args; return backend; },
-    async ready() {}, async beginClosing() {}, async bindSession() {},
+    async ready() {}, async beginClosing() {}, async emitBinding() {}, emitDraft() {}, emitAnswer() {},
   };
   await negotiateClaudeCommunication(context);
   const result = await executeClaude(context);

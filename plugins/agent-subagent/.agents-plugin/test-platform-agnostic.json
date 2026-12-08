@@ -13,7 +13,7 @@
   "scripts/communication-permissions.test.mjs",
   "scripts/lifecycle-evals.test.mjs",
   "scripts/subagent-adapter-common.test.mjs",
-  "scripts/subagent-bridge-v7.test.mjs",
+  "scripts/subagent-bridge-v8.test.mjs",
   "scripts/subagent-integration-communication.test.mjs",
   "scripts/subagent-integration-initialization.test.mjs",
   "scripts/subagent-integration-recovery.test.mjs",
@@ -25,7 +25,7 @@
   "scripts/subagent-plan.test.mjs",
   "scripts/subagent-platform-failures.test.mjs",
   "scripts/subagent-platform.test.mjs",
-  "scripts/subagent-protocol-v7.test.mjs",
+  "scripts/subagent-protocol-v8.test.mjs",
   "scripts/subagent-runtime-logic.test.mjs",
   "scripts/subagent-storage.test.mjs"
 ]

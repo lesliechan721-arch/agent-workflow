@@ -11,7 +11,65 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import { protectPrivatePath } from '../commands/scripts/runtime/platform.mjs';
-import { fixture, scripts, supported, testTimeoutMs } from './fixtures/adapter-v7.mjs';
+import { fixture, scripts, supported, testTimeoutMs, readCapturedSoFar } from './fixtures/adapter-v8.mjs';
+
+async function recover(t, { backend = 'codex', scenario = 'recovery history', turnId, args = [] } = {}) {
+  const f = await fixture(t, backend, scenario);
+  const run = f.start({ detached: false });
+  run.child.stdin.end(JSON.stringify({
+    protocolVersion: 8, type: 'recover', executor: 'fixture', workspace: f.workspace, args,
+    ...(backend === 'codex' ? { codex: f.request.codex } : {}),
+    binding: { sessionId: 'thread-fixture', ...(turnId ? { turnId } : {}) },
+  }) + '\n');
+  const { code, frames, diagnostic } = await run.exit;
+  assert.equal(code, 0, diagnostic);
+  assert.equal(frames.length, 1, diagnostic);
+  const { protocolVersion, type, ...result } = frames[0];
+  assert.equal(protocolVersion, 8);
+  assert.equal(type, 'recovery');
+  const requests = (await readCapturedSoFar(f.capture)).flatMap((entry) => entry.input ?? []);
+  return { result, requests };
+}
+
+// Test Value Gate: actual adapter JSONL and captured backend RPC distinguish
+// an earlier or incomplete turn from a plausible but unrelated last answer.
+for (const [scenario, paginated] of [
+  ['recovery history', false], ['recovery paginated', true], ['recovery unsupported includeTurns', true],
+  ['recovery empty history', true],
+]) test(`Codex recover reads the exact earlier turn without submitting input (${scenario})`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const { result, requests } = await recover(t, { scenario, turnId: 'turn-original' });
+  assert.deepEqual(result, { status: 'recovered', turnStatus: 'completed', text: 'Original answer' });
+  assert.deepEqual(requests.map(({ method }) => method), [
+    'initialize', 'initialized', 'thread/read',
+    ...(paginated ? ['thread/turns/list', 'thread/turns/list', 'thread/items/list', 'thread/items/list'] : []),
+  ]);
+  assert.deepEqual(requests[2].params, { threadId: 'thread-fixture', includeTurns: true });
+  if (paginated) {
+    assert.equal(requests[4].params.cursor, 'turn-page-2');
+    assert.deepEqual(requests[5].params, { threadId: 'thread-fixture', turnId: 'turn-original' });
+    assert.deepEqual(requests[6].params, { threadId: 'thread-fixture', turnId: 'turn-original', cursor: 'item-page-2' });
+  }
+});
+
+for (const [name, options, expected, reads] of [
+  ['missing turn ID', {}, { status: 'ambiguous', code: 'recoveryAmbiguous' }, false],
+  ['wrong turn ID', { turnId: 'turn-missing' }, { status: 'not_found', code: 'recoveryNotFound' }, true],
+  ['duplicate turn ID', { scenario: 'recovery duplicate', turnId: 'turn-original' }, { status: 'ambiguous', code: 'recoveryAmbiguous' }, true],
+  ['incomplete turn', { turnId: 'turn-running' }, { status: 'incomplete', turnStatus: 'in_progress', code: 'recoveryIncomplete' }, true],
+  ['completed turn without a final answer', { turnId: 'turn-no-answer' }, { status: 'not_found', code: 'recoveryNotFound' }, true],
+  ['missing thread', { scenario: 'recovery missing thread', turnId: 'turn-original' }, { status: 'not_found', code: 'recoveryNotFound' }, true],
+  ['ephemeral thread', { args: ['--ephemeral'], turnId: 'turn-original' }, { status: 'unsupported', code: 'recoveryUnsupported' }, false],
+]) test(`Codex recover classifies ${name} without submitting input`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const { result, requests } = await recover(t, options);
+  assert.deepEqual(result, expected);
+  assert.deepEqual(requests.map(({ method }) => method), reads ? ['initialize', 'initialized', 'thread/read'] : []);
+});
+
+test('Claude recover reports unsupported without starting a backend', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const { result, requests } = await recover(t, { backend: 'claude', turnId: 'turn-original' });
+  assert.deepEqual(result, { status: 'unsupported', code: 'recoveryUnsupported' });
+  assert.deepEqual(requests, []);
+});
 
 const moduleTimeoutMs = 30000;
 const require = createRequire(import.meta.url);
@@ -78,7 +136,7 @@ async function moduleFixture(t, backend, scenario = 'success', environment = {})
   lines.on('line', (line) => {
     const frame = JSON.parse(line);
     frames.push(frame);
-    if (frame.type === 'idle') child.stdin.write(`${JSON.stringify({ protocolVersion: 7, type: 'drain' })}\n`);
+    if (frame.type === 'idle') child.stdin.write(`${JSON.stringify({ protocolVersion: 8, type: 'drain' })}\n`);
     for (const check of waiters) check();
   });
   const exit = new Promise((resolve, reject) => {
@@ -103,7 +161,7 @@ async function moduleFixture(t, backend, scenario = 'success', environment = {})
   });
   const runId = randomBytes(8).toString('base64url');
   const request = {
-    protocolVersion: 7, type: 'start', communication: true, resume: true,
+    protocolVersion: 8, type: 'start', communication: true, resume: true,
     permissionMode: 'default',
     ...(backend === 'codex' ? { codex: { cliSource: 'cli', bypassHookTrust: false } } : {}),
     run: { id: runId, name: 'recovery-fixture', deadlineAt: null },
@@ -128,7 +186,7 @@ async function moduleFixture(t, backend, scenario = 'success', environment = {})
 for (const backend of ['codex', 'claude']) test(`${backend}: resume preserves the session and uses only the new message and bridge`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, backend);
   const first = f.start(); first.send(f.request);
-  const session = await first.waitFor('session');
+  const session = await first.waitFor('binding');
   assert.equal((await first.waitFor('ready')).initialization.capabilities.resume.status, 'enabled');
   assert.equal((await first.waitFor('result')).state, 'completed');
   assert.equal((await first.exit).code, 0);
@@ -139,7 +197,7 @@ for (const backend of ['codex', 'claude']) test(`${backend}: resume preserves th
   const resumedCommunication = await f.createCommunication(path.join(directory, 'bridge'), f.request.run.id);
   const request = { ...f.request, sessionId: session.sessionId, prompt: 'Only the follow-up message.', runtime: { directory, communication: resumedCommunication } };
   const second = f.start(); second.send(request);
-  assert.equal((await second.waitFor('session')).sessionId, session.sessionId);
+  assert.equal((await second.waitFor('binding')).sessionId, session.sessionId);
   const result = await second.waitFor('result');
   assert.equal(result.state, 'completed', JSON.stringify(result));
   assert.equal(result.sessionId, session.sessionId);
@@ -181,25 +239,27 @@ for (const scenario of ['resume rejection', 'resume mismatch', 'resume active'])
   const values = run.values;
   assert.equal(values.filter((value) => value.input?.method === 'thread/resume').length, 1);
   assert.equal(values.some((value) => ['thread/start', 'thread/fork', 'turn/start'].includes(value.input?.method)), false);
-  assert.equal(run.frames.some((frame) => ['ready', 'session'].includes(frame.type)), false);
+  assert.equal(run.frames.some((frame) => ['ready', 'binding'].includes(frame.type)), false);
 });
 
-for (const [backend, args] of [['codex', ['--ephemeral']], ['claude', ['--no-session-persistence']]]) test(`${backend}: nonpersistent execution reports unsupported without a session event`, { timeout: moduleTimeoutMs }, async (t) => {
+for (const [backend, args] of [['codex', ['--ephemeral']], ['claude', ['--no-session-persistence']]]) test(`${backend}: nonpersistent execution reports unsupported and still publishes a binding`, { timeout: moduleTimeoutMs }, async (t) => {
   const run = await moduleFixture(t, backend);
   run.send({ ...run.request, args });
-  assert.deepEqual((await run.waitFor('ready')).initialization.capabilities.resume, { status: 'unsupported' });
+  const { capabilities } = (await run.waitFor('ready')).initialization;
+  assert.deepEqual(capabilities.resume, { status: 'unsupported' });
+  assert.deepEqual(capabilities.recovery, { status: 'unsupported' });
   assert.equal((await run.waitFor('result')).state, 'completed'); assert.equal((await run.exit).code, 0);
-  assert.equal(run.frames.some((frame) => frame.type === 'session'), false);
+  assert.ok(run.frames.find((frame) => frame.type === 'binding' && frame.sessionId));
 });
 
-for (const backend of ['codex', 'claude']) test(`${backend}: disabled resume keeps communication available and publishes no binding`, { timeout: moduleTimeoutMs }, async (t) => {
+for (const backend of ['codex', 'claude']) test(`${backend}: disabled resume keeps communication available and publishes a binding`, { timeout: moduleTimeoutMs }, async (t) => {
   const run = await moduleFixture(t, backend);
   run.send({ ...run.request, resume: false });
   const ready = await run.waitFor('ready');
   assert.equal(ready.initialization.capabilities.communication.status, 'enabled');
   assert.equal(ready.initialization.capabilities.resume.status, 'disabled');
   assert.equal((await run.waitFor('result')).state, 'completed'); assert.equal((await run.exit).code, 0);
-  assert.equal(run.frames.some((frame) => frame.type === 'session'), false);
+  assert.ok(run.frames.find((frame) => frame.type === 'binding' && frame.sessionId));
 });
 
 test('Claude: disabled persistence through the backend environment prevents resume before input', { timeout: moduleTimeoutMs }, async (t) => {
@@ -208,6 +268,6 @@ test('Claude: disabled persistence through the backend environment prevents resu
   const result = await run.waitFor('result');
   assert.equal(result.state, 'failed');
   assert.equal(result.code, 'resumeUnsupported'); assert.equal(result.generationStarted, false); assert.equal((await run.exit).code, 0);
-  assert.equal(run.frames.some((frame) => ['ready', 'session'].includes(frame.type)), false);
+  assert.equal(run.frames.some((frame) => ['ready', 'binding'].includes(frame.type)), false);
   assert.deepEqual(run.values, []);
 });

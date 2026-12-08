@@ -137,12 +137,13 @@ async function ownedExecution(root, owner, id, overrides = {}) {
   const directory = path.join(containerDirectory, executionId);
   await fs.mkdir(directory, { recursive: true });
   for (const part of ['events', 'outbox', 'gaps', 'adapter']) await fs.mkdir(path.join(directory, part));
-  const meta = { schema: 6, id, key: 'd'.repeat(22), name: 'fixture', executionId, installedIdentity: sourceIdentity,
+  const meta = { schema: 8, id, key: 'd'.repeat(22), name: 'fixture', executionId, installedIdentity: sourceIdentity,
+    workspace: root, executor: 'fixture', communication: true, createdAt: Date.now(),
     token: 'e'.repeat(48), owner, processes: [], terminalAt: Date.now(), ...overrides };
-  const { key, name, installedIdentity } = meta;
-  await fs.writeFile(path.join(entryDirectory, 'current.json'), JSON.stringify({ schema: 6, id, key, name, installedIdentity, owner, executionId }));
+  const { key, name, installedIdentity, workspace, executor, createdAt } = meta;
+  await fs.writeFile(path.join(entryDirectory, 'current.json'), JSON.stringify({ schema: 8, id, key, name, installedIdentity, owner, executionId, workspace, executor, createdAt, updatedAt: createdAt }));
   await fs.writeFile(path.join(directory, 'owner.json'), JSON.stringify(meta));
-  return { directory, entryDirectory, containerDirectory, meta, handle: `aw6-${id}-${key}` };
+  return { directory, entryDirectory, containerDirectory, meta, handle: `aw8-${id}-${key}` };
 }
 
 // Test Value Gate: one transient identity failure must not poison later callers.
@@ -401,7 +402,7 @@ test('large owner scans bound native stdin batches and the number of runs', asyn
 });
 
 // Test Value Gate: wait must revalidate after sleeping. A newly unsafe target
-// must fail independently while a healthy target's unread message is delivered.
+// must fail independently while the healthy target's answer stays available.
 test('multi-target wait rechecks permissions after a polling delay', async (t) => {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-wait-owner-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -412,7 +413,11 @@ test('multi-target wait rechecks permissions after a polling delay', async (t) =
     const input = request.input;
     if (input.resources?.filter(({ target }) => path.basename(target) === 'current.json').length === 2) {
       batches++;
-      if (batches === 2) await fs.writeFile(path.join(runs[0].directory, 'events', 'message.json'), JSON.stringify({ type: 'message', text: 'Healthy target message.' }));
+      if (batches === 2) {
+        await fs.writeFile(path.join(runs[0].directory, 'answer.md'), 'Healthy target answer.');
+        await fs.writeFile(path.join(runs[0].directory, 'final.json'), JSON.stringify({ schema: 8, state: 'completed',
+          generationStarted: true, backendExitCode: 0, answerKind: 'complete', answerBytes: 22, localTreeStopped: true }));
+      }
     }
     if (batches >= 2 && input.resources?.some(({ target }) => target === path.join(runs[1].directory, 'owner.json'))) throw new Error('changed ACL');
     return { result: true };
@@ -421,17 +426,16 @@ test('multi-target wait rechecks permissions after a polling delay', async (t) =
   for (const id of ['a'.repeat(11), 'b'.repeat(11)]) {
     const run = await ownedExecution(root, owner, id, { terminalAt: null, worker: { pid: process.pid, started: '1' } });
     await fs.writeFile(path.join(run.directory, 'snapshot.json'), JSON.stringify({ state: 'running', sequence: 2, ready: true, initialization: null, initializationSequence: 0 }));
-    await fs.writeFile(path.join(run.directory, 'observed.json'), JSON.stringify({ sequence: 2, initializationSequence: 0, terminalConsumed: false }));
     runs.push(run);
   }
   const { waitRuns } = await import('../commands/scripts/runtime/commands.mjs');
-  const result = await waitRuns({ root, owner }, { runs: runs.map(({ handle }) => handle), timeoutMs: 5000 });
+  const result = await waitRuns({ root, owner }, { operation: 'wait', json: true, runs: runs.map(({ handle }) => handle), timeoutMs: 5000 });
   assert.equal(result.exitCode, 1);
-  assert.match(result.text, /Healthy target message\./);
-  assert.match(result.diagnostic, /<diagnostic [^>]*code="runUnavailable"/);
-  assert.doesNotMatch(result.text, /runUnavailable/);
+  const outcomes = JSON.parse(result.text).runs;
+  assert.equal(await fs.readFile(outcomes[0].path, 'utf8'), 'Healthy target answer.');
+  assert.equal(outcomes[0].text, undefined);
+  assert.equal(outcomes[1].code, 'runUnavailable');
   assert.equal(batches, 2);
-  assert.deepEqual(await fs.readdir(path.join(runs[0].directory, 'events')), []);
   assert.ok(await fs.stat(path.join(runs[1].directory, 'owner.json')));
 });
 
@@ -450,13 +454,13 @@ test('run creation protects prepared resources before entry publication', async 
   const owner = await api.currentUserIdentity();
   const { createRun, readOwner, publishRun } = await import('../commands/scripts/runtime/store.mjs');
   const context = { root, owner, sourceIdentity };
-  const run = await createRun(context, 'fixture', root, sourceIdentity);
+  const run = await createRun(context, 'fixture', root, sourceIdentity, { executor: 'fixture', communication: true });
   await assert.rejects(readOwner(context, run.meta.id), { code: 'runUnavailable' });
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(run.directory, 'snapshot.json'), 'utf8')), run.snapshot);
-  assert.deepEqual(JSON.parse(await fs.readFile(path.join(run.directory, 'observed.json'), 'utf8')), { sequence: 0, initializationSequence: 0, terminalConsumed: false });
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(run.directory, 'owner.json'), 'utf8')), run.meta);
   assert.equal((await fs.readdir(run.directory)).some((name) => name.endsWith('.tmp')), false);
   assert.ok(operations.some((input) => input.resources?.length === 4 && input.resources.every(({ kind }) => kind === 'directory')));
-  assert.ok(operations.some((input) => input.resources?.length === 3 && input.resources.every(({ target, kind }) => target.endsWith('.tmp') && kind === 'file')));
+  assert.ok(operations.some((input) => input.resources?.length === 2 && input.resources.every(({ target, kind }) => target.endsWith('.tmp') && kind === 'file')));
   await publishRun(context, run);
   assert.deepEqual((await readOwner(context, run.meta.id)).meta, run.meta);
   const protectedTargets = new Set(operations.flatMap(({ resources = [] }) => resources.map(({ target }) => target)));
@@ -715,9 +719,9 @@ test('required process identities remain mandatory through observation and expir
   assert.ok(await fs.stat(path.join(run.directory, 'owner.json')));
 });
 
-// Test Value Gate: Windows startup can track the detached worker across polls
-// and recognize its exit without repeatedly launching the native process observer.
-test('Windows initialization observes the launched worker without rescanning processes', async (t) => {
+// Test Value Gate: Windows async startup publishes the native worker identity
+// without polling for adapter readiness.
+test('Windows async run records the worker without waiting for readiness', async (t) => {
   const homeRoot = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-start-process-'));
   t.after(() => fs.rm(homeRoot, { recursive: true, force: true }));
   const fixtureExecutable = path.join(homeRoot, 'node.exe');
@@ -748,29 +752,18 @@ test('Windows initialization observes the launched worker without rescanning pro
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const realTimeout = globalThis.setTimeout;
-  let polls = 0;
-  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
-    if (ms > 100) return realTimeout(callback, ms, ...args);
-    return realTimeout(() => {
-      if (++polls === 2) {
-        worker.exitCode = 1;
-        worker.emit('exit', 1, null);
-      }
-      callback(...args);
-    }, 0);
-  });
-  const { startRun } = await import('../commands/scripts/runtime/commands.mjs');
-  const { storeContext } = await import('../commands/scripts/runtime/store.mjs');
+  const { runTask } = await import('../commands/scripts/runtime/commands.mjs');
+  const { storeContext, openRun } = await import('../commands/scripts/runtime/store.mjs');
   const context = await storeContext({ homeRoot, sourceIdentity });
-  const response = await startRun(context, { configuration: {}, environment: {},
-    request: { workspace: homeRoot },
+  const response = await runTask(context, { operation: 'run', name: 'fixture', waitMs: 0, json: true }, {
+    environment: {}, request: { workspace: homeRoot, communication: false, execution: { executor: 'fixture' } },
     selected: { resourceRoot: homeRoot, installedIdentity: sourceIdentity, executor: { adapter: 'plugin' } },
-  }, { name: 'fixture' });
+  });
 
-  assert.equal(response.exitCode, 1);
-  assert.match(response.text, /^start_failed .* state=unknown code=workerLost\n$/);
-  assert.equal(polls, 2);
+  assert.equal(response.exitCode, 0);
+  const accepted = JSON.parse(response.text);
+  assert.equal(accepted.state, 'starting');
+  assert.equal((await openRun(context, accepted.run)).meta.worker.pid, identity.pid);
   assert.deepEqual(tableRequests, [[process.pid]], 'Only preflight needs the full process observer.');
 });
 
@@ -783,8 +776,8 @@ test('stop waits for worker exit after a final result', async (t) => {
       const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-stop-process-'));
       t.after(() => fs.rm(root, { recursive: true, force: true }));
       const worker = { pid: 424242, ppid: process.pid, pgid: null, started: '10' };
-      const final = { protocolVersion: 7, type: 'result', state: 'cancelled', generationStarted: true, backendExitCode: 0,
-        text: '', code: 'fixtureStopped', remoteStopConfirmed: true };
+      const final = { schema: 8, state: 'cancelled', generationStarted: true, backendExitCode: 0,
+        localTreeStopped: true, answerKind: 'missing', answerBytes: 0, code: 'fixtureStopped', remoteStopConfirmed: true };
       let workerAlive = true;
       const api = windowsHostFixture(t, async (_command, _args, _options, request) => {
         if (!request) return { stdout: '"fixture","S-1-5-21-123-456-789-1001"\r\n' };
@@ -800,7 +793,6 @@ test('stop waits for worker exit after a final result', async (t) => {
       await Promise.all([
         fs.writeFile(path.join(run.directory, 'final.json'), JSON.stringify(final)),
         fs.writeFile(path.join(run.directory, 'snapshot.json'), JSON.stringify({ state: 'closing', sequence: 3, ready: false, initialization: null, initializationSequence: 0 })),
-        fs.writeFile(path.join(run.directory, 'observed.json'), JSON.stringify({ sequence: 0, initializationSequence: 0, terminalConsumed: false })),
       ]);
       const realTimeout = globalThis.setTimeout;
       let now = Date.now();
@@ -814,13 +806,14 @@ test('stop waits for worker exit after a final result', async (t) => {
         }, 0);
       });
       const context = { root, owner };
-      const request = { runs: [run.handle] };
+      const request = { operation: 'stop', json: true, runs: [run.handle] };
       let response = await stopRun(context, request);
 
       if (!exits) {
         assert.equal(response.exitCode, 1);
-        assert.match(response.text, /^stopping .* remote_stop_confirmed=true\n$/);
-        assert.match(response.diagnostic, /code="localStopUnconfirmed"/);
+        assert.equal(JSON.parse(response.text).local_stopped, false);
+        assert.equal(JSON.parse(response.text).remote_stop_confirmed, true);
+        assert.equal(JSON.parse(response.text).code, 'localStopUnconfirmed');
         assert.ok((await fs.stat(path.join(run.directory, 'adapter'))).isDirectory());
         assert.deepEqual(JSON.parse(await fs.readFile(path.join(run.directory, 'final.json'), 'utf8')), final);
         workerAlive = false;
@@ -828,7 +821,39 @@ test('stop waits for worker exit after a final result', async (t) => {
       }
       assert.equal(workerAlive, false);
       assert.equal(response.exitCode, 0);
-      assert.match(response.text, /^stopped .* remote_stop_confirmed=true\n$/);
+      assert.equal(JSON.parse(response.text).local_stopped, true);
+      assert.equal(JSON.parse(response.text).remote_stop_confirmed, true);
     });
   }
+});
+
+// Test Value Gate: exclusive exports keep an occupied path and remove only
+// their own incomplete file when the write itself fails.
+test('exclusive export keeps the old file and removes an incomplete new file', async (t) => {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-export-files-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  windowsHostFixture(t, async () => ({ result: true }));
+  const { writeExclusiveText } = await import('../commands/scripts/runtime/files.mjs');
+  const existing = path.join(directory, 'existing.md');
+  const failed = path.join(directory, 'failed.md');
+  await fs.writeFile(existing, 'Keep this.');
+  await assert.rejects(writeExclusiveText(existing, 'Replacement.'), { code: 'outputFileExists' });
+  assert.equal(await fs.readFile(existing, 'utf8'), 'Keep this.');
+  const open = fs.open;
+  const failure = t.mock.method(fs, 'open', async (target, ...args) => {
+    const file = await open(target, ...args);
+    if (target === failed) {
+      const write = file.writeFile.bind(file);
+      file.writeFile = async () => {
+        await write('Partial');
+        throw Object.assign(new Error('Injected write failure'), { code: 'EIO' });
+      };
+    }
+    return file;
+  });
+  try { await assert.rejects(writeExclusiveText(failed, 'Complete.'), { code: 'EIO' }); }
+  finally { failure.mock.restore(); }
+  await assert.rejects(fs.stat(failed), { code: 'ENOENT' });
+  await writeExclusiveText(failed, 'Complete.');
+  assert.equal(await fs.readFile(failed, 'utf8'), 'Complete.');
 });

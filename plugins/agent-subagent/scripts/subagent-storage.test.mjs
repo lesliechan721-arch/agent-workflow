@@ -8,7 +8,12 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { store, files, processes, setNativeStorageHost } from './fixtures/storage-runtime.mjs';
+
+import { safeSpawn } from '../commands/scripts/runtime/platform.mjs';
+import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
+import { executionConfiguration, prepareRun, prepareResume, prepareRecover } from '../commands/scripts/runtime/runner.mjs';
 
 const require = createRequire(import.meta.url);
 const scanEntrypoint = require.resolve('../commands/scripts/scan-expired.mjs');
@@ -35,7 +40,7 @@ async function contextFixture(t, retentionHours, nativeHost = false) {
 
 async function fixture(t, retentionHours = 24, nativeHost = false) {
   const { homeRoot, context } = await contextFixture(t, retentionHours, nativeHost);
-  const run = await store.createRun(context, 'fixture', homeRoot, identity);
+  const run = await store.createRun(context, 'fixture', homeRoot, identity, { executor: 'fake' });
   await store.publishRun(context, run);
   return { homeRoot, context, run };
 }
@@ -46,7 +51,7 @@ async function emptyEntry(t, retentionHours = 24) {
   const entryDirectory = path.join(context.root, id);
   const containerDirectory = path.join(entryDirectory, 'executions');
   for (const directory of [context.root, entryDirectory, containerDirectory]) await fs.mkdir(directory, { mode: 0o700 });
-  await atomicJson(path.join(entryDirectory, 'current.json'), { schema: 6, id, key, name: 'fixture', owner: context.owner, installedIdentity: identity, executionId });
+  await atomicJson(path.join(entryDirectory, 'current.json'), { schema: 8, id, key, name: 'fixture', owner: context.owner, installedIdentity: identity, executionId, workspace: homeRoot, executor: 'fake', createdAt: 1, updatedAt: 1 });
   return { homeRoot, context, run: { entryDirectory, containerDirectory } };
 }
 
@@ -319,4 +324,482 @@ test('queue reads accept 256 KiB containers and reject one byte beyond', async (
   assert.deepEqual(await store.readRecord(run, 'events', 'message.json'), record);
   await fs.writeFile(path.join(run.directory, 'events', 'large.json'), ' '.repeat(262145));
   await assert.rejects(store.readRecord(run, 'events', 'large.json'), { code: 'inputTooLarge' });
+});
+
+test('publishes v8 run metadata and defaults to 72-hour retention', async (t) => {
+  const { homeRoot, context } = await contextFixture(t);
+  assert.equal(context.retentionHours, 72);
+  const run = await store.createRun(context, 'fixture', homeRoot, identity, { executor: 'fake', model: 'fixture-model' });
+  await store.publishRun(context, run);
+  assert.match(run.handle, /^aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/);
+  assert.throws(() => store.parseHandle(run.handle.replace('aw8-', 'aw6-')), { code: 'runUnavailable' });
+  const current = await readJson(path.join(run.entryDirectory, 'current.json'));
+  assert.deepEqual({ schema: current.schema, workspace: current.workspace, executor: current.executor, model: current.model },
+    { schema: 8, workspace: homeRoot, executor: 'fake', model: 'fixture-model' });
+  assert.ok(current.createdAt <= current.updatedAt);
+  assert.equal(await absent(path.join(run.directory, 'observed.json')), true);
+});
+
+const adapterSource = String.raw`
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+const version = 8;
+const send = (type, fields = {}) => new Promise((resolve, reject) => process.stdout.write(
+  JSON.stringify({ protocolVersion: version, type, ...fields }) + '\n', (error) => error ? reject(error) : resolve()));
+for await (const line of readline.createInterface({ input: process.stdin })) {
+  const frame = JSON.parse(line);
+  if (frame.type === 'recover') {
+    if (frame.binding.sessionId !== 'fixture-session' || frame.binding.turnId !== 'fixture-turn') process.exit(3);
+    await send('recovery', { status: 'recovered', turnStatus: 'completed', text: '回拉完成' });
+    break;
+  }
+  if (frame.type !== 'start' || frame.communication || frame.runtime.communication) process.exit(4);
+  const mode = process.env.FIXTURE_MODE;
+  const prefix = 'credential-fixture';
+  const suffix = '-across-boundary';
+  await send('binding', { sessionId: 'fixture-session' });
+  await send('ready', { initialization: { environment: { status: 'available' }, capabilities: {
+    communication: { status: 'disabled' }, resume: { status: frame.resume ? 'enabled' : 'disabled' },
+    recovery: { status: 'enabled' },
+  } } });
+  await send('binding', { turnId: 'fixture-turn', turnBaseline: 0 });
+  await send('draft', { text: '进行中 ' + prefix });
+  await send('draft', { text: '草稿 ' + prefix + suffix });
+  if (mode !== 'lost' && mode !== 'fallback') await send('answer', { text: '答案 ' + prefix + suffix, turnId: 'fixture-turn' });
+  const release = path.join(frame.workspace, 'release');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !await fs.stat(release).catch(() => null)) await new Promise((resolve) => setTimeout(resolve, 15));
+  if (mode === 'lost' || mode === 'lost-after-answer') process.exit(0);
+  if (mode === 'stderr') await new Promise((resolve) => process.stderr.write(Buffer.alloc(8 * 1024 * 1024 + 1, 46), resolve));
+  if (mode === 'scratch') await fs.writeFile(path.join(path.dirname(frame.runtime.directory), 'bridge'), 'invalid scratch node');
+  await send('closing', { reason: 'completed' });
+  await send('result', { state: 'completed', generationStarted: true, backendExitCode: 0,
+    ...(mode === 'fallback' ? { text: '答案 ' + prefix + suffix } : {}),
+    ...(mode === 'invalid-final' ? { message: 'x'.repeat(4096) } : {}) });
+  if (mode === 'timeout') await new Promise((resolve) => setTimeout(resolve, 60000));
+  process.exit(mode === 'nonzero' ? 12 : 0);
+}
+`;
+
+async function installWorkerFixture(t) {
+  const homeRoot = await temporaryHome(t);
+  const runtime = path.join(homeRoot, 'runtime');
+  const workspace = path.join(homeRoot, 'work');
+  const adapter = path.join(runtime, 'scripts', 'adapters', 'codex-v8.mjs');
+  await Promise.all([path.dirname(adapter), path.join(runtime, 'assets'), workspace].map((dir) => fs.mkdir(dir, { recursive: true })));
+  await fs.writeFile(adapter, adapterSource);
+  const worker = path.join(runtime, 'scripts', 'worker.mjs');
+  const workerModule = new URL('../commands/scripts/worker.mjs', import.meta.url).href;
+  await fs.writeFile(worker, `import { runWorker } from ${JSON.stringify(workerModule)};
+process.umask(0o077);
+await runWorker(process.argv[3]);
+`);
+  await fs.writeFile(path.join(runtime, 'assets', 'task-instructions.md'), 'Fixture instructions.');
+  const runtimeSnapshot = { resourceRoot: runtime, installedIdentity: identity, values: { subagentCommands: [
+    { key: 'fixture', adapter: 'codex', resume: false }, { key: 'blocked', adapter: 'codex', communication: false },
+    { key: 'resumable', adapter: 'codex', args: ['preserved'] },
+  ] } };
+  const context = await store.storeContext({ homeRoot, sourceIdentity: identity });
+  return { context, workspace, runtimeSnapshot, worker, adapter };
+}
+
+async function waitForText(target, expected) {
+  const deadline = Date.now() + 4500;
+  while (Date.now() < deadline) {
+    const current = await fs.readFile(target, 'utf8').catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
+    if (current === expected) return current;
+    await store.delay(25);
+  }
+  assert.equal(await fs.readFile(target, 'utf8').catch(() => null), expected, path.basename(target));
+}
+
+const adapterSecret = 'credential-fixture-across-boundary';
+
+async function launchFixture(t, setup, mode) {
+  const { context, workspace, runtimeSnapshot, worker } = setup;
+  const selected = selectExecution(runtimeSnapshot, { executor: 'fixture' });
+  const outputFile = path.join(workspace, 'mirror.md');
+  const prepared = await prepareRun(selected, { prompt: 'task', workspace, outputFile }, {
+    environment: { ...process.env, FIXTURE_MODE: mode, FIXTURE_SECRET: adapterSecret,
+      ...(mode === 'invalid-final' ? { FIXTURE_SECRET_SHORT: 'x' } : {}) },
+  });
+  const run = await store.createRun(context, 'fixture', workspace, identity,
+    { ...selected.execution, communication: prepared.request.communication });
+  await atomicJson(path.join(run.directory, 'execution.json'), executionConfiguration(prepared));
+  await atomicJson(path.join(run.directory, 'launch.json'), {
+    request: prepared.request, executable: prepared.executable, environment: prepared.environment, secretValues: prepared.secretValues,
+    resourceRoot: selected.resourceRoot, adapter: selected.executor.adapter, outputFile: prepared.outputFile,
+  });
+  await store.publishRun(context, run);
+  if (mode === 'mirror') await fs.writeFile(outputFile, 'separately created');
+  const child = await safeSpawn(process.execPath, [worker, '--directory', run.directory], {
+    cwd: workspace, detached: true, stdio: 'ignore', env: { ...prepared.environment, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
+  });
+  const exited = once(child, 'exit');
+  exited.catch(() => {});
+  const release = () => fs.writeFile(path.join(workspace, 'release'), '');
+  t.after(async () => {
+    await release().catch(() => {});
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited.catch(() => {});
+  });
+  run.meta.worker = await child.identityReady;
+  assert.ok(run.meta.worker);
+  await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+  return { run, child, exited, outputFile, release };
+}
+
+// The real worker must publish full redacted files while the adapter is still
+// blocked at its pre-closing barrier.
+nativeTest('worker publishes redacted draft and answer before adapter closing', { timeout: 15000 }, async (t) => {
+  const setup = await installWorkerFixture(t);
+  const { run, exited, outputFile, release } = await launchFixture(t, setup, 'normal');
+  await waitForText(path.join(run.directory, 'draft.md'), '草稿 [redacted]');
+  await waitForText(path.join(run.directory, 'answer.md'), '答案 [redacted]');
+  await waitForText(outputFile, '答案 [redacted]');
+  assert.equal(await absent(path.join(run.directory, 'final.json')), true);
+  assert.deepEqual(await store.readExecutionBinding(run), { sessionId: 'fixture-session', turnId: 'fixture-turn', turnBaseline: 0, recoverable: true });
+  assert.equal(await absent(path.join(run.directory, 'bridge')), true);
+  assert.equal(await absent(path.join(run.directory, 'events')), true);
+  await release();
+  assert.deepEqual(await exited, [0, null]);
+  const observed = await store.observeRun(setup.context, await store.openRun(setup.context, run.handle));
+  assert.equal(observed.result.state, 'completed');
+  assert.equal(observed.result.answerKind, 'complete');
+  assert.equal(observed.result.localTreeStopped, true);
+  assert.equal(observed.result.mirrorOutputWritten, true);
+  assert.equal(Object.hasOwn(observed.result, 'text'), false);
+});
+
+nativeTest('runner prepares an explicit interactive run, isolated resume, and read-only recovery', async (t) => {
+  const { workspace, runtimeSnapshot, adapter } = await installWorkerFixture(t);
+  const selected = selectExecution(runtimeSnapshot, { executor: 'resumable', model: 'fixture-model' });
+  assert.equal(selected.entrypoint, adapter);
+  const request = { prompt: 'first task', workspace, outputFile: './mirror.md' };
+  const options = { callerCwd: workspace, runtimeSnapshot };
+  const prepared = await prepareRun(selected, request, options);
+  assert.equal(prepared.request.communication, false);
+  assert.equal(prepared.outputFile, path.join(workspace, 'mirror.md'));
+  assert.equal(Object.hasOwn(prepared.request, 'outputFile'), false);
+  assert.equal((await prepareRun(selected, { ...request, interactive: true }, options)).request.communication, true);
+  const disabled = selectExecution(runtimeSnapshot, { executor: 'blocked' });
+  await assert.rejects(prepareRun(disabled, { ...request, interactive: true }, options), { code: 'communicationDisabled' });
+  await fs.writeFile(prepared.outputFile, 'untouched');
+  await assert.rejects(prepareRun(selected, request, options), { code: 'outputFileExists' });
+  assert.equal(await fs.readFile(prepared.outputFile, 'utf8'), 'untouched');
+
+  const frozen = executionConfiguration(prepared);
+  const resumed = await prepareResume(frozen, 'second task', 'fixture-session', { ...options, interactive: true });
+  assert.equal(resumed.request.prompt, 'second task');
+  assert.equal(resumed.request.sessionId, 'fixture-session');
+  assert.equal(resumed.request.communication, true);
+  assert.deepEqual(resumed.request.args, ['preserved']);
+  assert.equal(Object.hasOwn(resumed, 'outputFile'), false);
+  const binding = { sessionId: 'fixture-session', turnId: 'fixture-turn', recoverable: true };
+  const recovered = await prepareRecover(frozen, binding, options);
+  assert.equal(recovered.timeoutMs, 15000);
+  assert.deepEqual(recovered.request, { protocolVersion: 8, type: 'recover', executor: 'resumable', workspace, args: ['preserved'],
+    codex: { cliSource: 'auto', bypassHookTrust: false }, binding: { sessionId: 'fixture-session', turnId: 'fixture-turn' } });
+  assert.deepEqual((await prepareRecover(selected, binding, { ...options, workspace })).request, recovered.request);
+  await assert.rejects(prepareRecover(frozen, { ...binding, recoverable: false }, options), { code: 'recoveryUnsupported' });
+  await assert.rejects(prepareRecover(frozen, { recoverable: true }, options), { code: 'recoveryNotFound' });
+  const child = spawn(recovered.executable.command, [recovered.executable.entrypoint], {
+    cwd: workspace, env: recovered.environment, stdio: ['pipe', 'pipe', 'ignore'], timeout: recovered.timeoutMs,
+  });
+  const output = [];
+  child.stdout.on('data', (chunk) => output.push(chunk));
+  child.stdin.end(JSON.stringify(recovered.request) + '\n');
+  assert.deepEqual(await once(child, 'close'), [0, null]);
+  assert.deepEqual(JSON.parse(Buffer.concat(output)), { protocolVersion: 8, type: 'recovery',
+    status: 'recovered', turnStatus: 'completed', text: '回拉完成' });
+});
+
+nativeTest('worker keeps the complete answer through independent close failures', { timeout: 65000 }, async (t) => {
+  const cases = [
+    ['stderr', 'diagnosticLimitExceeded'], ['nonzero', 'adapterExitNonzero'], ['timeout', 'localStopTimeout'],
+    ['scratch', 'scratchCleanupFailed'], ['invalid-final', 'adapterResultInvalid'], ['mirror', 'mirrorOutputFailed'],
+    ['fallback', undefined],
+  ];
+  await Promise.all(cases.map(([mode, code]) => t.test(mode, async (sub) => {
+    const setup = await installWorkerFixture(sub);
+    const { run, exited, outputFile, release } = await launchFixture(sub, setup, mode);
+    await waitForText(path.join(run.directory, 'draft.md'), '草稿 [redacted]');
+    const answerPath = path.join(run.directory, 'answer.md');
+    if (mode !== 'fallback') await waitForText(answerPath, '答案 [redacted]');
+    else assert.equal(await absent(answerPath), true);
+    await release();
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(await fs.readFile(answerPath, 'utf8'), '答案 [redacted]');
+    const observed = await store.observeRun(setup.context, await store.openRun(setup.context, run.handle));
+    const { result, answer } = observed;
+    assert.equal(result.state, ['fallback', 'mirror'].includes(mode) ? 'completed' : 'unknown');
+    assert.equal(result.answerKind, 'complete');
+    assert.equal(result.answerBytes, Buffer.byteLength('答案 [redacted]'));
+    assert.equal(result.localTreeStopped, true);
+    assert.equal(result.code, mode === 'mirror' ? undefined : code);
+    assert.equal(Object.hasOwn(result, 'text'), false);
+    assert.deepEqual(answer, { path: answerPath, kind: 'complete', source: 'live', bytes: result.answerBytes });
+    if (mode === 'mirror') {
+      assert.equal(result.mirrorOutputWritten, false);
+      assert.ok(result.diagnostics.some((entry) => entry.code === code));
+      assert.equal(await fs.readFile(outputFile, 'utf8'), 'separately created');
+    }
+  })));
+});
+
+nativeTest('lost worker keeps the draft and offline recovery cannot replace a live answer', { timeout: 15000 }, async (t) => {
+  const setup = await installWorkerFixture(t);
+  const { run, child, exited, release } = await launchFixture(t, setup, 'lost');
+  await waitForText(path.join(run.directory, 'draft.md'), '草稿 [redacted]');
+  const recover = { protocolVersion: 8, type: 'recovery', status: 'recovered', turnStatus: 'completed',
+    text: '回拉 ' + adapterSecret };
+  await assert.rejects(store.saveRecovery(setup.context, run, recover), { code: 'recoveryWorkerAlive' });
+  assert.equal(await absent(path.join(run.directory, 'recovery.json')), true);
+  child.kill('SIGKILL');
+  await exited;
+  await release();
+  const opened = await store.openRun(setup.context, run.handle);
+  const observed = await store.observeRun(setup.context, opened);
+  assert.equal(observed.result.state, 'unknown');
+  assert.equal(observed.result.code, 'workerLost');
+  assert.equal(observed.result.answerKind, 'draft');
+  assert.equal(observed.result.answerBytes, Buffer.byteLength('草稿 [redacted]'));
+  assert.equal(observed.result.localTreeStopped, false);
+  assert.equal(await fs.readFile(observed.answer.path, 'utf8'), '草稿 [redacted]');
+
+  const recovery = await store.saveRecovery(setup.context, opened, recover, { secretValues: [adapterSecret] });
+  assert.deepEqual(recovery, { kind: 'complete', source: 'recovered', bytes: Buffer.byteLength('回拉 [redacted]'),
+    path: path.join(run.directory, 'recovered.md') });
+  assert.equal(await fs.readFile(recovery.path, 'utf8'), '回拉 [redacted]');
+  const receipt = await store.readExecutionRecovery(opened);
+  assert.equal(receipt.turnId, 'fixture-turn');
+  assert.equal(receipt.turnStatus, 'completed');
+  assert.equal(receipt.bytes, recovery.bytes);
+  assert.deepEqual(await store.saveRecovery(setup.context, opened, { ...recover, text: 'different' }), recovery);
+  assert.equal(await fs.readFile(recovery.path, 'utf8'), '回拉 [redacted]');
+  await files.atomicText(path.join(run.directory, 'answer.md'), '本地已完成');
+  const liveAnswer = await store.saveRecovery(setup.context, opened, recover);
+  assert.equal(liveAnswer.source, 'live');
+  assert.equal(await fs.readFile(liveAnswer.path, 'utf8'), '本地已完成');
+  assert.equal((await readJson(path.join(run.directory, 'owner.json'))).localTreeStopped, false);
+});
+
+test('lists owned workspace runs and rereads append-only events using a cursor', async (t) => {
+  const { homeRoot, context } = await contextFixture(t);
+  const otherWorkspace = path.join(homeRoot, 'other');
+  await fs.mkdir(otherWorkspace);
+  const create = async (name, workspace, installedIdentity = identity) => {
+    const run = await store.createRun(context, name, workspace, installedIdentity, { executor: 'fake', communication: true });
+    await store.publishRun(context, run);
+    return run;
+  };
+  const first = await create('first', homeRoot);
+  const second = await create('second', homeRoot);
+  const other = await create('other', otherWorkspace);
+  const foreign = await create('foreign', homeRoot, { ...identity, sourceIdentity: 'foreign' });
+  const alternatePlatform = await create('platform', homeRoot, { ...identity, platform: 'claude' });
+  const corrupt = await create('corrupt', homeRoot);
+  await atomicJson(path.join(corrupt.entryDirectory, 'current.json'), { schema: 8 });
+  for (const [run, updatedAt] of [[first, 100], [second, 200], [other, 300]]) {
+    const target = path.join(run.entryDirectory, 'current.json');
+    const entry = await readJson(target);
+    await atomicJson(target, { ...entry, updatedAt: entry.createdAt + updatedAt });
+  }
+  await files.atomicText(path.join(second.directory, 'draft.md'), '草稿');
+  assert.deepEqual((await store.listRuns(context, { workspace: homeRoot })).map(({ handle }) => handle), [second.handle, first.handle]);
+  const resumed = await store.createExecution(context, second, { communication: false });
+  await store.publishRun(context, resumed);
+  const historical = await store.openRun(context, second.handle, { executionId: second.meta.executionId });
+  assert.equal(historical.directory, second.directory);
+  assert.equal((await store.readExecutionAnswer(historical)).bytes, 6);
+  const current = await store.openRun(context, second.handle);
+  assert.equal(current.directory, resumed.directory);
+  await atomicJson(path.join(second.entryDirectory, 'current.json'), {
+    ...(await readJson(path.join(second.entryDirectory, 'current.json'))),
+    executionId: second.meta.executionId,
+    updatedAt: (await readJson(path.join(first.entryDirectory, 'current.json'))).updatedAt + 100,
+  });
+  const runs = await store.listRuns(context, { allWorkspaces: true, state: 'starting', limit: 2 });
+  assert.deepEqual(runs.map(({ handle }) => handle), [other.handle, second.handle]);
+  assert.deepEqual(runs[1], { ...runs[1], answerKind: 'draft', answerBytes: 6, source: 'live', answerPath: path.join(second.directory, 'draft.md') });
+  assert.ok(await fs.stat(foreign.directory));
+  assert.ok(await fs.stat(alternatePlatform.directory));
+
+  const events = path.join(second.directory, 'events');
+  for (const seq of [1, 2]) await atomicJson(path.join(events, String(seq).padStart(16, '0') + '-' + '1'.repeat(16) + '.json'),
+    { type: 'message', text: String(seq) });
+  const expected = [{ seq: 2, type: 'message', text: '2' }];
+  assert.deepEqual(await store.readEvents(second, { sinceSeq: 1 }), expected);
+  assert.deepEqual(await store.readEvents(second, { sinceSeq: 1 }), expected);
+  assert.equal((await fs.readdir(events)).length, 2);
+});
+
+test('UTF-8 byte slices back up to character boundaries and exclusive exports preserve existing files', async (t) => {
+  const { homeRoot } = await contextFixture(t);
+  const target = path.join(homeRoot, 'result.md');
+  await files.writeExclusiveText(target, 'A中😀收');
+  if (process.platform !== 'win32') assert.equal((await fs.stat(target)).mode & 0o777, 0o600);
+  await assert.rejects(files.writeExclusiveText(target, 'replacement'), { code: 'outputFileExists' });
+  assert.deepEqual(await files.readUtf8Slice(target, 0, 3),
+    { text: 'A', offset: 0, endOffset: 1, nextOffset: 1, totalBytes: 11, eof: false });
+  assert.deepEqual(await files.readUtf8Slice(target, 1, 6),
+    { text: '中', offset: 1, endOffset: 4, nextOffset: 4, totalBytes: 11, eof: false });
+  assert.deepEqual(await files.readUtf8Slice(target, 4, 7),
+    { text: '😀收', offset: 4, endOffset: 11, nextOffset: 11, totalBytes: 11, eof: true });
+  for (const offset of [2, 3, 5, 6, 7, 12]) await assert.rejects(files.readUtf8Slice(target, offset, 5), { code: 'offsetInvalid' });
+  await assert.rejects(files.readUtf8Slice(target, 1, 2), { code: 'limitInvalid' });
+  assert.equal(await fs.readFile(target, 'utf8'), 'A中😀收');
+});
+
+nativeTest('an abrupt worker exit keeps an answer already published before closing', { timeout: 15000 }, async (t) => {
+  const setup = await installWorkerFixture(t);
+  const { run, child, exited, release } = await launchFixture(t, setup, 'lost-after-answer');
+  await waitForText(path.join(run.directory, 'answer.md'), '答案 [redacted]');
+  assert.equal(await absent(path.join(run.directory, 'final.json')), true);
+  child.kill('SIGKILL');
+  await exited;
+  await release();
+  const observed = await store.observeRun(setup.context, await store.openRun(setup.context, run.handle));
+  assert.deepEqual({ state: observed.result.state, code: observed.result.code, answerKind: observed.result.answerKind,
+    localTreeStopped: observed.result.localTreeStopped }, { state: 'unknown', code: 'workerLost', answerKind: 'complete', localTreeStopped: false });
+  assert.equal(await fs.readFile(observed.answer.path, 'utf8'), '答案 [redacted]');
+});
+
+// Test Value Gate: old entries from other workspaces must not crowd a newly
+// published local run out of the bounded ownership verification.
+test('list chooses recently published entries before the 256-candidate cap', async (t) => {
+  const { homeRoot, context } = await contextFixture(t, 0);
+  const runs = new Map();
+  for (let offset = 0; offset < 260; offset += 10) {
+    await Promise.all(Array.from({ length: 10 }, async (_, index) => {
+      const workspace = path.join(homeRoot, `workspace-${offset + index}`);
+      await fs.mkdir(workspace);
+      const run = await store.createRun(context, 'fixture', workspace, identity, { executor: 'fake' });
+      await store.publishRun(context, run);
+      await ageEntry(run, 24);
+      runs.set(path.basename(run.entryDirectory), run);
+    }));
+  }
+  // Pick a run past the cap in the filesystem order, then make its current
+  // pointer newer than every other entry.
+  const ids = await fs.readdir(context.root);
+  const recent = runs.get(ids.at(-1));
+  const now = new Date();
+  await fs.utimes(path.join(recent.entryDirectory, 'current.json'), now, now);
+  const listed = await store.listRuns(context, { workspace: recent.meta.workspace });
+  assert.deepEqual(listed.map(({ handle }) => handle), [recent.handle]);
+
+  // A long-running entry started earliest but finished last updates its entry
+  // directory activity time and survives the 256-candidate cap.
+  const sameWorkspace = path.join(homeRoot, 'shared-workspace');
+  await fs.mkdir(sameWorkspace);
+  const earliest = await store.createRun(context, 'earliest-completed', sameWorkspace, identity, { executor: 'fake' });
+  await store.publishRun(context, earliest);
+  await ageEntry(earliest, 48);
+  earliest.meta.terminalAt = Date.now();
+  earliest.meta.localTreeStopped = true;
+  await files.atomicJson(path.join(earliest.directory, 'owner.json'), earliest.meta);
+  await files.atomicJson(path.join(earliest.directory, 'final.json'), {
+    schema: store.RUN_SCHEMA, state: 'completed', answerKind: 'complete', answerBytes: 2,
+    generationStarted: true, backendExitCode: 0, localTreeStopped: true,
+  });
+  await files.atomicText(path.join(earliest.directory, 'answer.md'), 'ok');
+  const finishedAt = new Date(Date.now() + 5000);
+  await fs.utimes(earliest.entryDirectory, finishedAt, finishedAt);
+  const completedOnly = await store.listRuns(context, { workspace: sameWorkspace, state: 'completed', limit: 1 });
+  assert.deepEqual(completedOnly.map(({ handle }) => handle), [earliest.handle]);
+});
+
+// Test Value Gate: updateOwnedText writes through a verified open file descriptor
+// so a foreign file atomically replaced onto owner.path is never overwritten.
+test('updateOwnedText preserves a foreign file replaced at the same path', async (t) => {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-owned-mirror-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const target = path.join(directory, 'mirror.md');
+  const owner = await files.writeExclusiveText(target, 'Turn 1');
+  await files.updateOwnedText(owner, 'Turn 2');
+  assert.equal(await fs.readFile(target, 'utf8'), 'Turn 2');
+  const replacement = path.join(directory, 'foreign.tmp');
+  await fs.writeFile(replacement, 'User edited atomically', { mode: 0o600 });
+  await fs.rename(replacement, target);
+  await assert.rejects(files.updateOwnedText(owner, 'Turn 3'), { code: 'outputFileChanged' });
+  assert.equal(await fs.readFile(target, 'utf8'), 'User edited atomically');
+});
+
+// Test Value Gate: recovery cannot safely redact text from an old credential
+// environment after rotation. Resume may submit a new turn with fresh values.
+test('saved execution rejects credential rotation only for recovery', async (t) => {
+  const { workspace, runtimeSnapshot } = await installWorkerFixture(t);
+  const original = 'synthetic-original-credential';
+  const rotated = 'synthetic-rotated-credential';
+  const executor = runtimeSnapshot.values.subagentCommands.find(({ key }) => key === 'resumable');
+  executor.envFrom = { SERVICE_DATA: 'SOURCE' };
+  const selected = selectExecution(runtimeSnapshot, { executor: 'resumable' });
+  const options = { runtimeSnapshot, environment: { SOURCE: original } };
+  const prepared = await prepareRun(selected, { prompt: 'Original task.', workspace }, options);
+  const file = path.join(workspace, 'execution.json');
+  await fs.writeFile(file, JSON.stringify(executionConfiguration(prepared)));
+  const savedText = await fs.readFile(file, 'utf8');
+  const configuration = JSON.parse(savedText);
+  assert.ok(!savedText.includes(original));
+  assert.ok(!Object.hasOwn(configuration, 'environment'));
+
+  const binding = { sessionId: 'session-fixture', turnId: 'turn-fixture', recoverable: true };
+  assert.deepEqual((await prepareRecover(configuration, binding, options)).secretValues, [original]);
+  const changed = { ...options, environment: { SOURCE: rotated } };
+  await assert.rejects(prepareRecover(configuration, binding, changed), { code: 'recoveryFailed' });
+  assert.equal((await prepareResume(configuration, 'Next turn.', binding.sessionId, changed)).environment.SERVICE_DATA, rotated);
+  await assert.rejects(prepareRecover({ ...configuration, redactionDigest: null }, binding, options), { code: 'recoveryFailed' });
+  delete configuration.redactionDigest;
+  await assert.rejects(prepareRecover(configuration, binding, options), { code: 'recoveryFailed' });
+
+  // Inherited credential-named environment variables (e.g. SERVICE_AUTH) share
+  // the exact redaction needle set and also fail closed on rotation.
+  delete executor.envFrom;
+  const inheritedSelected = selectExecution(runtimeSnapshot, { executor: 'resumable' });
+  const inheritedOptions = { runtimeSnapshot, environment: { SERVICE_AUTH: original } };
+  const inheritedPrepared = await prepareRun(inheritedSelected, { prompt: 'Inherited task.', workspace }, inheritedOptions);
+  const inheritedConfig = executionConfiguration(inheritedPrepared);
+  assert.ok(inheritedConfig.redactionDigest);
+  assert.ok(!JSON.stringify(inheritedConfig).includes(original));
+  await prepareRecover(inheritedConfig, binding, inheritedOptions);
+  await assert.rejects(
+    prepareRecover(inheritedConfig, binding, { runtimeSnapshot, environment: { SERVICE_AUTH: rotated } }),
+    { code: 'recoveryFailed' },
+  );
+  await assert.rejects(
+    prepareRecover(inheritedConfig, binding, { runtimeSnapshot, environment: {} }),
+    { code: 'recoveryFailed' },
+  );
+});
+
+// Test Value Gate: exercise bytes that would create a CLI flag and confirm
+// the generator accepts the first usable ID for both supported lengths.
+test('opaque IDs skip every leading dash and accept the first usable ID', () => {
+  for (const [byteLength, expected] of [[8, 'AAAAAAAAAAA'], [16, 'AAAAAAAAAAAAAAAAAAAAAA']]) {
+    const firstBytes = [0xf8, 0xfb, 0x00];
+    const id = store.generateOpaqueId(byteLength, (length) => {
+      assert.equal(length, byteLength);
+      assert.ok(firstBytes.length > 0, 'The first usable candidate should be accepted.');
+      const bytes = Buffer.alloc(length);
+      bytes[0] = firstBytes.shift();
+      return bytes;
+    });
+    assert.equal(id, expected);
+  }
+});
+
+// Test Value Gate: real store IDs retain their format and can be passed as
+// separate CLI argument values without being mistaken for flags.
+test('stored run and execution IDs can be passed to --execution', async (t) => {
+  const { context, run } = await fixture(t);
+  const resumed = await store.createExecution(context, run);
+  assert.equal(resumed.meta.id, run.meta.id);
+  for (const [id, length] of [[run.meta.id, 11], [run.meta.executionId, 22], [resumed.meta.executionId, 22]]) {
+    assert.match(id[0], /^[A-Za-z0-9_]$/);
+    assert.match(id, /^[A-Za-z0-9_-]+$/);
+    assert.equal(id.length, length);
+    assert.equal(parseArgs({ args: ['--execution', id], options: { execution: { type: 'string' } } }).values.execution, id);
+  }
 });

@@ -6,9 +6,10 @@
  *   doctor          Verify repo identity, build freshness, built CLI vs PATH aw, and staged catalog.
  *   cli-lifecycle   Run full isolated CLI help, target policy reset, authoring, config, deploy, confirmation, and cleanup loop.
  *   command-plugin  Run isolated hostless command-plugin (kind: "command") authoring, install, execution, TOCTOU guard, and removal loop.
+ *   subagent-v8     Verify official staged subagent-acp + agent-subagent Adapter v8 protocol, 7-verb runtime, durable files, recovery, and resume.
  *   tui-pty         Drive real built Ink TUI in isolated POSIX PTY sessions.
  *   delivery        Run selected repo delivery smoke gates serially with persisted logs.
- *   all             Run doctor -> cli-lifecycle -> command-plugin -> tui-pty under one unified evidence directory.
+ *   all             Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> tui-pty under one unified evidence directory.
  *
  * Exit codes:
  *   0  All executed checks passed
@@ -32,9 +33,15 @@ const EXIT_BLOCKED = 3;
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TUI_SCRIPT = path.join(SCRIPT_DIR, 'tui-pty-verify.py');
 
-const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'tui-pty', 'delivery', 'all']);
+const ALLOWED_COMMANDS = new Set(['doctor', 'cli-lifecycle', 'command-plugin', 'subagent-v8', 'tui-pty', 'delivery', 'all']);
 const EXPECTED_PLATFORMS = Object.freeze([
   'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok', 'generic',
+]);
+const NATIVE_PLATFORMS = Object.freeze([
+  'codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok',
+]);
+const PREFERRED_SUBAGENT_NATIVE_TARGETS = Object.freeze([
+  'codex', 'claude', 'opencode', 'antigravity', 'pi', 'copilot', 'grok',
 ]);
 const ALLOWED_FORMATS = new Set(['json', 'text']);
 const ALLOWED_TUI_SCENARIOS = new Set([
@@ -47,11 +54,12 @@ const ALLOWED_TUI_SCENARIOS = new Set([
 const DELIVERY_GATES = Object.freeze({
   'dist': { cmd: 'pnpm', args: ['run', 'test:dist'], description: 'Formal build + Eval/Core/CLI dist contracts & build smoke' },
   'runtime-owner': { cmd: 'pnpm', args: ['run', 'eval:runtime-owner:verify'], description: 'Eval runtime-owner public command-surface & closure check' },
+  'shipped-catalog': { cmd: process.execPath, args: ['scripts/qualification/shipped-catalog-user.mjs'], description: 'Shipped official Catalog 8-platform capability matrix & agent-subagent v8 projection check' },
   'pack': { cmd: 'pnpm', args: ['run', 'test:smoke:pack:cli'], description: 'CLI tarball content & isolated dependency closure smoke' },
   'authoring': { cmd: 'pnpm', args: ['run', 'test:smoke:authoring:external'], description: 'External Workspace v1 authoring -> catalog -> project install smoke' },
   'plugin-scripts': { cmd: 'pnpm', args: ['run', 'test:smoke:plugin-scripts'], description: 'Plugin scripts staging & bundle dependency closure smoke' },
   'publish-catalog': { cmd: 'pnpm', args: ['run', 'test:smoke:publish:catalog'], description: 'Local bare Git remote catalog publish/fetch/provider smoke' },
-  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + deterministic cross-scope/cold-start perf budget gate' },
+  'perf-gate': { cmd: 'pnpm', args: ['run', 'test:perf:gate'], description: 'Process-lifecycle + 17 deterministic cross-scope/cold-start perf budget checks + fast unit wall gate' },
 });
 
 function printHelp() {
@@ -62,9 +70,10 @@ Commands:
   doctor           Verify build freshness, built CLI identity vs PATH aw, and official plugins-dist
   cli-lifecycle    Run isolated CLI help, target policy reset, authoring, config gate, deploy, confirmation, and cleanup loop
   command-plugin   Run isolated hostless command-plugin (kind: "command") authoring, user-only install, command run, and cleanup loop
+  subagent-v8      Verify official staged subagent-acp + agent-subagent Adapter v8 protocol, 7-verb runtime, durable files, recovery, and resume
   tui-pty          Drive real built Ink TUI in isolated POSIX PTY sessions
   delivery         Run selected repo delivery smoke gates serially
-  all              Run doctor -> cli-lifecycle -> command-plugin -> tui-pty into one evidence directory
+  all              Run doctor -> cli-lifecycle -> command-plugin -> subagent-v8 -> tui-pty into one evidence directory
 
 Options:
   --repo-root <dir>         Repository root (default: auto-detected from script/cwd)
@@ -74,10 +83,12 @@ Options:
   --build                   Run 'pnpm build' before doctor check
   --ensure-build            Run 'pnpm build:ensure' before doctor check
   --allow-stale-build       Do not block if build-stamp.json differs from working tree
+  --native-target <name>    For subagent-v8/all: force native host target (${NATIVE_PLATFORMS.join('|')})
+  --require-native-host     For subagent-v8/all: exit 3 (blocked) instead of verified-unreachable if no native host CLI is on PATH
   --tui-scenario <name>     For tui-pty/all: all | onboarding-nonrepo | configured-browse | repo-entry-nonrepo | repo-fixtures (default: all)
   --gates <csv>             For delivery: comma list from ${Object.keys(DELIVERY_GATES).join(',')}
                             (default: dist,runtime-owner)
-  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/tui-pty for debugging
+  --keep-sandbox            Keep isolated temp sandbox after cli-lifecycle/command-plugin/subagent-v8/tui-pty for debugging
   -h, --help                Show this help
 
 Exit codes:
@@ -106,6 +117,8 @@ function parseArgs(argv) {
     build: false,
     ensureBuild: false,
     allowStaleBuild: false,
+    nativeTarget: null,
+    requireNativeHost: false,
     tuiScenario: 'all',
     gates: ['dist', 'runtime-owner'],
     keepSandbox: false,
@@ -127,6 +140,13 @@ function parseArgs(argv) {
     } else if (arg === '--build') opts.build = true;
     else if (arg === '--ensure-build') opts.ensureBuild = true;
     else if (arg === '--allow-stale-build') opts.allowStaleBuild = true;
+    else if (arg === '--native-target') {
+      const v = next();
+      if (!NATIVE_PLATFORMS.includes(v)) {
+        throw new UsageError(`Invalid --native-target "${v}". Expected one of: ${NATIVE_PLATFORMS.join(', ')}`);
+      }
+      opts.nativeTarget = v;
+    } else if (arg === '--require-native-host') opts.requireNativeHost = true;
     else if (arg === '--tui-scenario') {
       const v = next();
       if (!ALLOWED_TUI_SCENARIOS.has(v)) {
@@ -274,6 +294,11 @@ function createIsolatedSandbox(prefix, runId, repoRoot) {
     NO_COLOR: '1',
     FORCE_COLOR: '0',
     CI: '1',
+    COPILOT_OFFLINE: 'true',
+    COPILOT_AUTO_UPDATE: 'false',
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+    DISABLE_AUTOUPDATER: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   };
   return { root: realRoot, sentinelPath, env, workspace: path.join(realRoot, 'workspace'), project: path.join(realRoot, 'project') };
 }
@@ -1044,6 +1069,1017 @@ async function runCommandPlugin(ctx) {
   }
 }
 
+function findMultiByteMidpoint(buf) {
+  for (let i = 0; i < buf.length; i += 1) {
+    const b = buf[i];
+    if (b >= 0xe0 && b <= 0xef && i + 2 < buf.length) {
+      return { start: i, mid: i + 1, end: i + 3 };
+    }
+    if (b >= 0xf0 && b <= 0xf4 && i + 3 < buf.length) {
+      return { start: i, mid: i + 1, end: i + 4 };
+    }
+  }
+  return null;
+}
+
+function parseJsonlFrames(stepLabel, stdout) {
+  const rawLines = stdout.split('\n').filter((line) => line.length > 0);
+  if (rawLines.length === 0) {
+    throw new AssertionFailure(`${stepLabel}: expected Adapter v8 JSONL output on stdout, got empty stdout`);
+  }
+  return rawLines.map((line, index) => {
+    try {
+      return JSON.parse(line);
+    } catch (err) {
+      throw new AssertionFailure(`${stepLabel}: line ${index + 1} is not valid JSON (${err.message})`, {
+        line: line.slice(0, 300),
+      });
+    }
+  });
+}
+
+function writeOfflineAcpResponder(filePath) {
+  const source = `import { createInterface } from 'node:readline';
+
+const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\\n');
+const ok = (id, result) => send({ id, result });
+const sessionId = 'acp-verify-session';
+const update = (payload) => send({ method: 'session/update', params: { sessionId, update: payload } });
+const configOptions = [
+  {
+    id: 'config-model',
+    name: 'model',
+    type: 'select',
+    category: 'model',
+    currentValue: 'acp-probe-fast',
+    options: [{ value: 'acp-probe-fast', name: 'ACP Probe Fast' }],
+  },
+  {
+    id: 'config-thought_level',
+    name: 'thought_level',
+    type: 'select',
+    category: 'thought_level',
+    currentValue: 'low',
+    options: [
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+    ],
+  },
+];
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  const { id, method, params } = msg;
+  if (method === 'initialize') {
+    ok(id, {
+      protocolVersion: 1,
+      agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
+    });
+  } else if (method === 'session/new' || method === 'session/load') {
+    ok(id, { ...(method === 'session/new' ? { sessionId } : {}), configOptions });
+  } else if (method === 'session/set_config_option') {
+    const item = configOptions.find((entry) => entry.id === params?.configId);
+    if (item && typeof params?.value === 'string') item.currentValue = params.value;
+    ok(id, { configOptions });
+  } else if (['session/set_model', 'session/set_mode', 'session/close', 'session/delete'].includes(method)) {
+    ok(id, {});
+  } else if (method === 'session/prompt') {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP_DRAFT ' } });
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'HIDDEN_REASONING_MUST_NOT_LEAK' } });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP_VERIFIED_中文_OK' } });
+    ok(id, { stopReason: 'end_turn' });
+  }
+});
+rl.on('close', () => process.exit(0));
+`;
+  fs.writeFileSync(filePath, source, 'utf8');
+}
+
+function writeProbeV8AdapterSource(filePath) {
+  const source = `import fs from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const V = 8;
+const emit = (type, payload = {}) => process.stdout.write(JSON.stringify({ protocolVersion: V, type, ...payload }) + '\\n');
+
+function readLedger(ledgerPath) {
+  try {
+    return JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+  } catch {
+    return { nextTurn: 1, recoverCalls: 0, turns: {} };
+  }
+}
+
+function writeLedger(ledgerPath, ledger) {
+  fs.writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2) + '\\n', 'utf8');
+}
+
+function extractTaskText(prompt) {
+  const marker = '\\n\\nTask:\\n';
+  const idx = prompt.indexOf(marker);
+  return (idx >= 0 ? prompt.slice(idx + marker.length) : prompt).trim();
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let mode = null;
+let interactiveCtx = null;
+let safetyTimer = null;
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const frame = JSON.parse(line);
+  if (mode === null) {
+    mode = frame.type;
+    if (frame.type === 'introspect') {
+      emit('introspection', {
+        status: 'supported',
+        environment: { status: 'available' },
+        defaultModel: 'probe-fast',
+        defaultEffort: 'low',
+        models: [
+          {
+            id: 'probe-fast',
+            efforts: ['low', 'medium'],
+            defaultEffort: 'low',
+            isDefault: true,
+            displayName: 'Probe Fast',
+          },
+        ],
+      });
+      rl.close();
+      process.exit(0);
+    }
+    if (frame.type === 'recover') {
+      const ledgerPath = frame.args?.[0];
+      const ledger = ledgerPath ? readLedger(ledgerPath) : { nextTurn: 1, recoverCalls: 0, turns: {} };
+      ledger.recoverCalls = (ledger.recoverCalls ?? 0) + 1;
+      if (ledgerPath) writeLedger(ledgerPath, ledger);
+      const key = frame.binding?.sessionId + '::' + (frame.binding?.turnId ?? '');
+      const text = ledger.turns?.[key];
+      if (typeof text === 'string' && text.trim()) {
+        emit('recovery', { status: 'recovered', turnStatus: 'completed', text });
+      } else {
+        emit('recovery', { status: 'not_found', code: 'recoveryNotFound', message: 'Turn not found in ledger.' });
+      }
+      rl.close();
+      process.exit(0);
+    }
+    if (frame.type === 'start') {
+      const ledgerPath = frame.args?.[0];
+      const ledger = ledgerPath ? readLedger(ledgerPath) : { nextTurn: 1, recoverCalls: 0, turns: {} };
+      const sessionId = frame.sessionId ?? ('probe-sess-' + frame.run.id);
+      const turnId = 'probe-turn-' + String(ledger.nextTurn++);
+      const model = frame.execution?.model ?? 'probe-fast';
+      const taskText = extractTaskText(frame.prompt);
+
+      if (!frame.communication) {
+        ledger.turns[sessionId + '::' + turnId] = taskText;
+        if (ledgerPath) writeLedger(ledgerPath, ledger);
+        emit('binding', { sessionId, turnId });
+        emit('ready', {
+          initialization: {
+            environment: { status: 'available' },
+            capabilities: {
+              communication: { status: 'disabled' },
+              resume: { status: frame.resume ? 'enabled' : 'disabled' },
+              recovery: { status: 'enabled' },
+            },
+          },
+        });
+        emit('draft', { text: 'Draft: ' + taskText.slice(0, 12) });
+        emit('answer', { text: taskText, turnId });
+        emit('closing', { reason: 'completed' });
+        emit('result', {
+          state: 'completed',
+          generationStarted: true,
+          backendExitCode: 0,
+          text: taskText,
+          sessionId,
+          model,
+        });
+        rl.close();
+        process.exit(0);
+      }
+
+      if (ledgerPath) writeLedger(ledgerPath, ledger);
+      interactiveCtx = { ledgerPath, sessionId, turnId, model, finalText: null };
+      safetyTimer = setTimeout(() => process.exit(1), 25_000);
+      safetyTimer.unref();
+      emit('binding', { sessionId, turnId });
+      emit('ready', {
+        initialization: {
+          environment: { status: 'available' },
+          capabilities: {
+            communication: { status: 'enabled', transport: 'command', passiveDelivery: 'in-turn' },
+            resume: { status: frame.resume ? 'enabled' : 'disabled' },
+            recovery: { status: 'enabled' },
+          },
+        },
+      });
+      emit('draft', { text: 'Interactive draft 初始草稿' });
+      emit('message', { text: 'READY_FOR_PARENT_INPUT' });
+      return;
+    }
+    process.exit(1);
+  }
+
+  if (mode === 'start' && interactiveCtx) {
+    if (frame.type === 'message') {
+      emit('delivery', { id: frame.id, status: 'submitted' });
+      emit('message', { text: 'CHILD_ACK:' + frame.text });
+      interactiveCtx.finalText = 'INTERACTIVE_FINAL:' + frame.text;
+      if (interactiveCtx.ledgerPath) {
+        const ledger = readLedger(interactiveCtx.ledgerPath);
+        ledger.turns[interactiveCtx.sessionId + '::' + interactiveCtx.turnId] = interactiveCtx.finalText;
+        writeLedger(interactiveCtx.ledgerPath, ledger);
+      }
+      emit('answer', { text: interactiveCtx.finalText, turnId: interactiveCtx.turnId });
+      emit('idle', {});
+    } else if (frame.type === 'drain') {
+      clearTimeout(safetyTimer);
+      emit('closing', { reason: 'completed' });
+      emit('result', {
+        state: 'completed',
+        generationStarted: true,
+        backendExitCode: 0,
+        text: interactiveCtx.finalText ?? 'INTERACTIVE_EMPTY',
+        sessionId: interactiveCtx.sessionId,
+        model: interactiveCtx.model,
+      });
+      rl.close();
+      process.exit(0);
+    } else if (frame.type === 'stop') {
+      clearTimeout(safetyTimer);
+      emit('closing', { reason: 'cancelled' });
+      emit('result', {
+        state: 'cancelled',
+        generationStarted: true,
+        backendExitCode: 0,
+        remoteStopConfirmed: true,
+        code: 'cancelled',
+      });
+      rl.close();
+      process.exit(0);
+    }
+  }
+});
+`;
+  fs.writeFileSync(filePath, source, 'utf8');
+}
+
+async function runSubagentV8(ctx) {
+  const evidenceSubdir = path.join(ctx.evidenceDir, 'subagent-v8');
+  fs.mkdirSync(evidenceSubdir, { recursive: true });
+  const stagedCatalogSrc = path.join(ctx.repoRoot, 'packages/cli/plugins-dist');
+  if (!fs.existsSync(path.join(stagedCatalogSrc, 'catalog-manifest.json'))) {
+    throw new BlockedError(`Staged official catalog missing: ${stagedCatalogSrc}. Run 'pnpm build' first.`);
+  }
+
+  const sandbox = createIsolatedSandbox('aw-verify-subagent-', ctx.runId, ctx.repoRoot);
+  const steps = [];
+  const tempCleanupPaths = [];
+
+  const execAw = (id, args, { cwd = sandbox.project, input, timeoutMs = 60_000, expectedExit, expectedStatus, expectedCommand } = {}) => {
+    const res = runCmd(process.execPath, [ctx.cliEntry, ...args], { cwd, env: sandbox.env, input, timeoutMs });
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stdout.log`), res.stdout, 'utf8');
+    fs.writeFileSync(path.join(evidenceSubdir, `${id}.stderr.log`), res.stderr, 'utf8');
+    let json = null;
+    if (args.includes('--json') && !args.includes('--')) {
+      json = parseStrictJsonEnvelope(id, res);
+    }
+    const record = {
+      id,
+      args,
+      exitCode: res.exitCode,
+      durationMs: res.durationMs,
+      status: json?.status ?? null,
+      command: json?.command ?? null,
+      diagnosticCodes: json?.diagnostics?.map((d) => d.code) ?? [],
+    };
+    steps.push(record);
+    if (expectedExit !== undefined && res.exitCode !== expectedExit) {
+      throw new AssertionFailure(
+        `${id}: expected exit code ${expectedExit}, got ${res.exitCode}`,
+        { record, stderr: res.stderr.slice(0, 600), stdout: res.stdout.slice(0, 600) },
+      );
+    }
+    if (expectedStatus !== undefined && json?.status !== expectedStatus) {
+      throw new AssertionFailure(`${id}: expected JSON status "${expectedStatus}", got "${json?.status}"`, record);
+    }
+    if (expectedCommand !== undefined && json?.command !== expectedCommand) {
+      throw new AssertionFailure(`${id}: expected JSON command "${expectedCommand}", got "${json?.command}"`, record);
+    }
+    return { res, json };
+  };
+
+  let cleanupResult = null;
+  try {
+    // Initialize isolated git repository outside checkout
+    const gitInit = runCmd('git', ['init', '-q'], { cwd: sandbox.project, env: sandbox.env });
+    if (gitInit.exitCode !== 0) throw new BlockedError(`git init failed in sandbox: ${gitInit.stderr}`);
+    runCmd('git', ['config', 'user.name', 'AW Verify'], { cwd: sandbox.project, env: sandbox.env });
+    runCmd('git', ['config', 'user.email', 'verify@example.invalid'], { cwd: sandbox.project, env: sandbox.env });
+    fs.writeFileSync(path.join(sandbox.project, 'README.md'), '# Subagent v8 Verify Sandbox\n', 'utf8');
+    runCmd('git', ['add', 'README.md'], { cwd: sandbox.project, env: sandbox.env });
+    runCmd('git', ['commit', '-q', '-m', 'init'], { cwd: sandbox.project, env: sandbox.env });
+
+    // Copy real built official staged catalog into sandbox
+    const stagedCatalog = path.join(sandbox.root, 'staged-catalog');
+    fs.cpSync(stagedCatalogSrc, stagedCatalog, { recursive: true });
+    const stagedIdentity = `sha256:${'1'.repeat(64)}`;
+    writeJson(path.join(stagedCatalog, '.aw-generated.json'), {
+      schemaVersion: 1,
+      kind: 'catalog',
+      workspaceIdentity: stagedIdentity,
+      sourceIdentity: stagedIdentity,
+    });
+
+    // V01-V02: Register & sync official staged catalog
+    execAw('V01-source-add-staged', [
+      'source', 'add', 'staged', '--path', stagedCatalog, '--primary', '--no-auto-check', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+    execAw('V02-source-sync-staged', [
+      'source', 'sync', 'staged', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+
+    // =========================================================================
+    // Part A: Always-offline official staged subagent-acp + agent-subagent generic surface
+    // =========================================================================
+    execAw('V03-install-subagent-acp', [
+      'plugin', 'install', 'staged/subagent-acp', '--scope', 'user', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+
+    const acpShow = execAw('V04-show-subagent-acp', [
+      'command', 'show', 'staged/subagent-acp', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+    const acpCmd = acpShow.json.data?.commands?.[0];
+    const expectedAcpSubcommands = ['acp', 'agy', 'copilot', 'gemini', 'grok', 'kimi', 'kiro', 'opencode', 'qwen'];
+    const acpContractNames = (acpCmd?.contracts ?? [])
+      .filter((entry) => entry.contract?.id === 'aw.subagent-adapter.v8' && entry.route?.kind === 'subcommand')
+      .map((entry) => entry.route.name)
+      .sort();
+    if (!acpCmd || acpCmd.availability !== 'ready' || acpCmd.pluginKind !== 'command'
+      || !acpCmd.revision || !acpCmd.resourceRoot || !fs.existsSync(acpCmd.resourceRoot)
+      || acpContractNames.join(',') !== expectedAcpSubcommands.join(',')) {
+      throw new AssertionFailure('V04 staged/subagent-acp did not expose all 9 aw.subagent-adapter.v8 subcommands or disk resourceRoot', {
+        acpCmd,
+        acpContractNames,
+      });
+    }
+
+    // Write minimal local ACP JSON-RPC stdio responder for offline subagent-acp v8 protocol proof
+    const acpResponderPath = path.join(sandbox.root, 'acp-responder.mjs');
+    writeOfflineAcpResponder(acpResponderPath);
+
+    // V05a: Real staged/subagent-acp introspect frame
+    const acpIntrospectReq = JSON.stringify({
+      protocolVersion: 8,
+      type: 'introspect',
+      executor: 'acp-offline',
+      workspace: sandbox.project,
+      args: [acpResponderPath],
+      options: { command: process.execPath, inspectMode: 'probe' },
+    }) + '\n';
+    const acpIntrospect = execAw('V05a-acp-v8-introspect', [
+      'command', 'run', 'staged/subagent-acp', '--contract', 'aw.subagent-adapter.v8', '--revision', acpCmd.revision, '--', 'acp',
+    ], { input: acpIntrospectReq, expectedExit: 0 });
+    const introspectFrames = parseJsonlFrames('V05a-acp-v8-introspect', acpIntrospect.res.stdout);
+    const introspectResp = introspectFrames[0];
+    if (introspectFrames.length !== 1 || introspectResp.protocolVersion !== 8
+      || introspectResp.type !== 'introspection' || introspectResp.status !== 'supported'
+      || introspectResp.environment?.status !== 'available'
+      || !introspectResp.models?.some((m) => m.id === 'acp-probe-fast')) {
+      throw new AssertionFailure('V05a staged/subagent-acp introspect frame did not return expected Adapter v8 models', introspectFrames);
+    }
+
+    // V05b: Real staged/subagent-acp start frame lifecycle
+    const acpRuntimeDir = path.join(sandbox.root, 'acp-runtime');
+    fs.mkdirSync(acpRuntimeDir, { recursive: true });
+    const acpStartReq = JSON.stringify({
+      protocolVersion: 8,
+      type: 'start',
+      run: { id: 'verifyAcp01', name: 'verify-acp', deadlineAt: null },
+      execution: { executor: 'acp-offline', model: 'acp-probe-fast', reasoningEffort: 'low' },
+      workspace: sandbox.project,
+      prompt: 'Run offline ACP v8 probe.',
+      args: [acpResponderPath],
+      options: { command: process.execPath },
+      communication: false,
+      resume: true,
+      permissionMode: 'default',
+      runtime: { directory: acpRuntimeDir },
+    }) + '\n';
+    const acpStart = execAw('V05b-acp-v8-start', [
+      'command', 'run', 'staged/subagent-acp', '--contract', 'aw.subagent-adapter.v8', '--revision', acpCmd.revision, '--', 'acp',
+    ], { input: acpStartReq, expectedExit: 0 });
+    const startFrames = parseJsonlFrames('V05b-acp-v8-start', acpStart.res.stdout);
+    const readyFrame = startFrames.find((f) => f.type === 'ready');
+    const bindingFrame = startFrames.find((f) => f.type === 'binding');
+    const answerFrame = startFrames.find((f) => f.type === 'answer');
+    const closingFrame = startFrames.find((f) => f.type === 'closing');
+    const resultFrame = startFrames.find((f) => f.type === 'result');
+    if (!readyFrame || readyFrame.initialization?.capabilities?.recovery?.status !== 'unsupported'
+      || bindingFrame?.sessionId !== 'acp-verify-session'
+      || !answerFrame?.text?.includes('ACP_VERIFIED_中文_OK')
+      || answerFrame.text.includes('HIDDEN_REASONING_MUST_NOT_LEAK')
+      || closingFrame?.reason !== 'completed'
+      || resultFrame?.state !== 'completed' || resultFrame.generationStarted !== true || resultFrame.backendExitCode !== 0) {
+      throw new AssertionFailure('V05b staged/subagent-acp start lifecycle frames did not satisfy Adapter v8 contract', startFrames);
+    }
+
+    // V05c: Real staged/subagent-acp recover -> recoveryUnsupported
+    const acpRecoverReq = JSON.stringify({
+      protocolVersion: 8,
+      type: 'recover',
+      executor: 'acp-offline',
+      workspace: sandbox.project,
+      args: [acpResponderPath],
+      options: { command: process.execPath },
+      binding: { sessionId: 'acp-verify-session' },
+    }) + '\n';
+    const acpRecover = execAw('V05c-acp-v8-recover-unsupported', [
+      'command', 'run', 'staged/subagent-acp', '--contract', 'aw.subagent-adapter.v8', '--revision', acpCmd.revision, '--', 'acp',
+    ], { input: acpRecoverReq, expectedExit: 0 });
+    const recoverFrames = parseJsonlFrames('V05c-acp-v8-recover-unsupported', acpRecover.res.stdout);
+    if (recoverFrames.length !== 1 || recoverFrames[0].protocolVersion !== 8
+      || recoverFrames[0].type !== 'recovery'
+      || recoverFrames[0].status !== 'unsupported'
+      || recoverFrames[0].code !== 'recoveryUnsupported') {
+      throw new AssertionFailure('V05c staged/subagent-acp recover did not return recoveryUnsupported', recoverFrames);
+    }
+
+    // V06-V08: Official staged/agent-subagent generic offline surface (portable skills only; no managed commands)
+    execAw('V06a-target-set-generic', [
+      'target', 'set', 'generic', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+    const genericInstall = execAw('V06b-install-subagent-generic', [
+      'plugin', 'install', 'staged/agent-subagent', '--scope', 'project', '--target', 'generic', '--yes', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+
+    const genericSkillPath = path.join(sandbox.project, '.agents/skills/spawn-subagent/SKILL.md');
+    const genericInstructionsPath = path.join(sandbox.project, '.agents/skills/spawn-subagent/assets/task-instructions.md');
+    const genericOwnerPath = path.join(sandbox.project, '.agents/skills/spawn-subagent/.agent-workflows-owner.json');
+    if (!fs.existsSync(genericSkillPath) || !fs.existsSync(genericInstructionsPath) || !fs.existsSync(genericOwnerPath)) {
+      throw new AssertionFailure('V06b staged/agent-subagent generic install missed SKILL.md, task-instructions.md, or owner marker on disk');
+    }
+    if ((genericInstall.json.data?.commandResults?.length ?? -1) !== 0) {
+      throw new AssertionFailure('V06b generic-only install should not materialize managed command packages', genericInstall.json.data?.commandResults);
+    }
+
+    const genericNoCmd = execAw('V07-generic-no-managed-command', [
+      'command', 'show', 'staged/agent-subagent', '--json',
+    ], { expectedExit: 3, expectedStatus: 'blocked', expectedCommand: 'command.show' });
+    if (!genericNoCmd.json.diagnostics.some((d) => d.code === 'commandNotFound')) {
+      throw new AssertionFailure('V07 expected commandNotFound when agent-subagent is installed only on generic target', genericNoCmd.json);
+    }
+
+    const retentionCfg = execAw('V08-config-retention-default', [
+      'plugin', 'config', 'get', 'staged/agent-subagent', '--context', 'project', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.get' });
+    const retentionField = retentionCfg.json.data?.fields?.find((f) => f.key === 'subagentRetentionHours')
+      ?? retentionCfg.json.data?.values?.subagentRetentionHours;
+    const effectiveRetention = typeof retentionField === 'number'
+      ? retentionField
+      : (retentionField?.effectiveValue ?? retentionField?.value ?? retentionCfg.json.data?.effectiveValues?.subagentRetentionHours);
+    if (effectiveRetention !== 72) {
+      throw new AssertionFailure(`V08 expected default subagentRetentionHours=72, got ${JSON.stringify(effectiveRetention)}`, retentionCfg.json.data);
+    }
+
+    const partAReport = {
+      status: 'pass',
+      acpRevision: acpCmd.revision,
+      acpV8Subcommands: acpContractNames,
+      genericSkillDeployed: true,
+      genericManagedCommandOmitted: true,
+      subagentRetentionHoursDefault: effectiveRetention,
+    };
+
+    // =========================================================================
+    // Part B: Full 7-verb runtime & agent-subagent -> subagent-acp linkage
+    // Requires a real detected native host CLI on PATH (zero auth / zero network / zero paid tokens)
+    // =========================================================================
+    const targetList = execAw('V10-detect-native-host', [
+      'target', 'list', '--json',
+    ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.list' });
+    const availabilityById = new Map(
+      (targetList.json.data?.availability ?? []).map((entry) => [entry.id, entry.availability]),
+    );
+    let selectedNativeTarget = null;
+    if (ctx.opts.nativeTarget) {
+      if (availabilityById.get(ctx.opts.nativeTarget) !== 'available') {
+        throw new BlockedError(
+          `Requested --native-target "${ctx.opts.nativeTarget}" is not available on PATH (status=${availabilityById.get(ctx.opts.nativeTarget) ?? 'missing'}).`,
+        );
+      }
+      selectedNativeTarget = ctx.opts.nativeTarget;
+    } else {
+      selectedNativeTarget = PREFERRED_SUBAGENT_NATIVE_TARGETS.find((id) => availabilityById.get(id) === 'available') ?? null;
+    }
+
+    let partBReport = null;
+    if (!selectedNativeTarget) {
+      const reason = 'No real native host CLI (codex/pi/opencode/claude/antigravity/copilot/grok) detected on PATH; 7-verb runtime snapshot requires a native platform installation.';
+      if (ctx.opts.requireNativeHost) {
+        throw new BlockedError(reason);
+      }
+      partBReport = {
+        status: 'verified-unreachable',
+        nativeTarget: null,
+        reason,
+      };
+    } else {
+      // If using Codex, trust the isolated sandbox workspace in isolated CODEX_HOME/config.toml (zero auth.json, zero network)
+      if (selectedNativeTarget === 'codex') {
+        const codexCfgPath = path.join(sandbox.env.CODEX_HOME, 'config.toml');
+        fs.writeFileSync(
+          codexCfgPath,
+          `[projects.${JSON.stringify(sandbox.project)}]\ntrust_level = "trusted"\n`,
+          { mode: 0o600 },
+        );
+      }
+
+      // V11: Author & install local kind: "command" Adapter v8 probe plugin (probe-local/probe-v8-adapter)
+      execAw('V11a-probe-catalog-create', [
+        'dev', 'catalog', 'create', '--workspace-root', sandbox.workspace,
+        '--owner-name', 'AW Verify', '--display-name', 'AW Probe V8 Catalog', '--json',
+      ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.create' });
+
+      const probeDir = path.join(sandbox.workspace, 'plugins', 'probe-v8-adapter');
+      fs.mkdirSync(path.join(probeDir, '.agents-plugin'), { recursive: true });
+      fs.mkdirSync(path.join(probeDir, 'commands'), { recursive: true });
+      writeJson(path.join(probeDir, '.agents-plugin', 'plugin.json'), {
+        schemaVersion: 4,
+        kind: 'command',
+        name: 'probe-v8-adapter',
+        version: '0.1.0',
+        description: 'Offline deterministic Adapter v8 verification probe',
+        marketplace: {
+          category: 'workflow',
+          strict: true,
+          policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+        },
+        requires: {
+          aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] },
+        },
+        command: {
+          sourceDir: './commands',
+          mode: 'static',
+          routes: {
+            subcommands: [
+              {
+                name: 'serve',
+                runner: 'node',
+                entry: 'adapter.mjs',
+                args: [],
+                contracts: [{ id: 'aw.subagent-adapter.v8', title: 'Probe V8 Adapter', defaultKey: 'probe-v8' }],
+              },
+            ],
+          },
+        },
+      });
+      writeProbeV8AdapterSource(path.join(probeDir, 'commands', 'adapter.mjs'));
+      fs.writeFileSync(path.join(probeDir, 'README.md'), '# Probe V8 Adapter\n\nDeterministic Adapter v8 probe.\n', 'utf8');
+
+      execAw('V11b-probe-validate', [
+        'dev', 'plugin', 'validate', probeDir, '--workspace-root', sandbox.workspace, '--json',
+      ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.plugin.validate' });
+      const probeBuild = execAw('V11c-probe-catalog-build', [
+        'dev', 'catalog', 'build', '--workspace-root', sandbox.workspace, '--json',
+      ], { cwd: sandbox.workspace, expectedExit: 0, expectedStatus: 'success', expectedCommand: 'dev.catalog.build' });
+      const probeSnap = probeBuild.json.data?.outputRoot;
+      if (!probeSnap || !fs.existsSync(probeSnap)) {
+        throw new AssertionFailure('V11c probe-v8-adapter catalog build did not produce outputRoot');
+      }
+      execAw('V11d-probe-source-add', [
+        'source', 'add', 'probe-local', '--path', probeSnap, '--no-auto-check', '--yes', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.add' });
+      execAw('V11e-probe-source-sync', [
+        'source', 'sync', 'probe-local', '--yes', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'source.sync' });
+      execAw('V11f-probe-install', [
+        'plugin', 'install', 'probe-local/probe-v8-adapter', '--scope', 'user', '--yes', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+
+      // V12: Install staged/agent-subagent on the real detected native target (offline, zero auth)
+      const nativeScope = ['copilot', 'grok'].includes(selectedNativeTarget) ? 'user' : 'project';
+      execAw('V12a-target-set-native', [
+        'target', 'set', selectedNativeTarget, '--context', nativeScope, '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'target.set' });
+      execAw('V12b-install-subagent-native', [
+        'plugin', 'install', 'staged/agent-subagent', '--scope', nativeScope, '--target', selectedNativeTarget, '--yes', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.install' });
+
+      // V12c: Verify staged/agent-subagent command package materialized with all 8 v8 routes & 7-verb help
+      const guideShow = execAw('V12c-show-subagent-command', [
+        'command', 'show', 'staged/agent-subagent', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'command.show' });
+      const guideCmd = guideShow.json.data?.commands?.[0];
+      const expectedGuideSubcommands = ['inspect', 'list', 'message', 'read', 'run', 'send', 'stop', 'wait'];
+      if (!guideCmd || guideCmd.availability !== 'ready' || !guideCmd.resourceRoot || !fs.existsSync(guideCmd.resourceRoot)
+        || [...(guideCmd.subcommands ?? [])].sort().join(',') !== expectedGuideSubcommands.join(',')
+        || !guideCmd.runtimeConfigPlatforms?.includes(selectedNativeTarget)) {
+        throw new AssertionFailure('V12c staged/agent-subagent command show did not expose 8 v8 routes and native runtimeConfigPlatform', guideCmd);
+      }
+      const v7Removed = execAw('V12d-neg-v7-route-removed', [
+        'command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', 'start',
+      ], { expectedExit: 2 });
+      if (!v7Removed.res.stderr.includes('commandRouteNotFound')) {
+        throw new AssertionFailure('V12d expected commandRouteNotFound for removed v7 "start" subcommand', { stderr: v7Removed.res.stderr });
+      }
+      const runHelp = execAw('V12e-subagent-run-help', [
+        'command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', 'run', '--help',
+      ], { expectedExit: 0 });
+      for (const flag of ['--executor', '--resume', '--interactive', '--wait', '--output-file']) {
+        if (!runHelp.res.stdout.includes(flag)) {
+          throw new AssertionFailure(`V12e subagent run --help output missing "${flag}"`, { stdout: runHelp.res.stdout });
+        }
+      }
+
+      // Verify dual permission split projection on disk when target projects permissions (codex / claude)
+      let permissionsVerified = 'not-projected-on-target';
+      if (selectedNativeTarget === 'codex') {
+        const rulesDir = path.join(sandbox.project, '.codex', 'rules');
+        const ruleFiles = fs.existsSync(rulesDir) ? fs.readdirSync(rulesDir).sort() : [];
+        const expectedFiles = [
+          'aw-staged-agent-subagent-subagent-control.rules',
+          'aw-staged-agent-subagent-subagent-read.rules',
+        ];
+        if (ruleFiles.join(',') !== expectedFiles.join(',')) {
+          throw new AssertionFailure('V12b Codex rules files did not match dual permission split', { ruleFiles, expectedFiles });
+        }
+        const parseRules = (name) => [...fs.readFileSync(path.join(rulesDir, name), 'utf8')
+          .matchAll(/prefix_rule\(pattern = (\[.*\]), decision = "allow"\)/gu)].map(([, p]) => JSON.parse(p));
+        const readPrefixes = parseRules(expectedFiles[1]);
+        const controlPrefixes = parseRules(expectedFiles[0]);
+        const prefixBase = ['aw', 'command', 'run', 'staged/agent-subagent/codex', '--'];
+        const readVerbs = readPrefixes.map((p) => p.slice(prefixBase.length).join(' ')).sort();
+        const controlVerbs = controlPrefixes.map((p) => p.slice(prefixBase.length).join(' ')).sort();
+        if (readVerbs.join(',') !== 'inspect,list,read,wait' || controlVerbs.join(',') !== 'run,send,stop') {
+          throw new AssertionFailure('V12b Codex permission prefixes drifted from 4-read / 3-control split', {
+            readVerbs,
+            controlVerbs,
+          });
+        }
+        permissionsVerified = 'codex-dual-rules-split';
+      } else if (selectedNativeTarget === 'claude') {
+        const settingsPath = path.join(sandbox.project, '.claude', 'settings.local.json');
+        const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        const allow = settings.permissions?.allow ?? [];
+        if (!allow.includes('Bash(aw command run staged/agent-subagent/claude -- run *)')
+          || !allow.includes('Bash(aw command run staged/agent-subagent/claude -- read *)')
+          || allow.includes('Bash(aw command run staged/agent-subagent/claude -- message *)')) {
+          throw new AssertionFailure('V12b Claude settings.local.json permissions drifted', { allow });
+        }
+        permissionsVerified = 'claude-allowlist-split';
+      }
+
+      // V13: Configure subagentCommands with probe-v8, probe-no-comm, and real staged/subagent-acp
+      const ledgerPath = path.join(sandbox.root, 'probe-v8-ledger.json');
+      const subagentCommands = [
+        {
+          key: 'probe-v8',
+          adapter: 'plugin',
+          plugin: 'probe-local/probe-v8-adapter',
+          subcommand: 'serve',
+          args: [ledgerPath],
+          description: 'Offline deterministic Adapter v8 probe executor',
+        },
+        {
+          key: 'probe-no-comm',
+          adapter: 'plugin',
+          plugin: 'probe-local/probe-v8-adapter',
+          subcommand: 'serve',
+          args: [ledgerPath],
+          communication: false,
+          description: 'Probe executor with communication disabled',
+        },
+        {
+          key: 'acp-offline',
+          adapter: 'plugin',
+          plugin: 'staged/subagent-acp',
+          subcommand: 'acp',
+          args: [acpResponderPath],
+          options: { command: process.execPath, inspectMode: 'probe' },
+          description: 'Official staged/subagent-acp offline linkage executor',
+        },
+      ];
+      execAw('V13-config-set-executors', [
+        'plugin', 'config', 'set', 'staged/agent-subagent', 'subagentCommands',
+        '--context', nativeScope, '--platform', selectedNativeTarget,
+        '--value-json', JSON.stringify(subagentCommands), '--apply', '--yes', '--json',
+      ], { expectedExit: 0, expectedStatus: 'success', expectedCommand: 'plugin.config.set' });
+
+      const sub = (id, subArgs, opts = {}) => {
+        const out = execAw(id, ['command', 'run', `staged/agent-subagent/${selectedNativeTarget}`, '--', ...subArgs], opts);
+        let payload = null;
+        if (subArgs.includes('--json')) {
+          try {
+            payload = JSON.parse(out.res.stdout);
+          } catch (err) {
+            throw new AssertionFailure(`${id}: subagent --json stdout was not valid JSON (${err.message})`, {
+              stdout: out.res.stdout.slice(0, 500),
+              stderr: out.res.stderr.slice(0, 500),
+            });
+          }
+        }
+        return { ...out, payload };
+      };
+
+      // V14: Verb inspect (offline table + probe-v8 JSON + real staged/subagent-acp JSON)
+      const inspectText = sub('V14a-verb-inspect-text', ['inspect'], { expectedExit: 0 });
+      for (const key of ['probe-v8', 'probe-no-comm', 'acp-offline']) {
+        if (!inspectText.res.stdout.includes(key)) {
+          throw new AssertionFailure(`V14a inspect text missing configured executor "${key}"`, { stdout: inspectText.res.stdout });
+        }
+      }
+      const inspectProbe = sub('V14b-verb-inspect-probe-json', ['inspect', '--executor', 'probe-v8', '--json'], { expectedExit: 0 });
+      if (inspectProbe.payload.source !== 'dynamic' || inspectProbe.payload.environment !== 'available'
+        || !inspectProbe.payload.models?.some((m) => m.id === 'probe-fast')) {
+        throw new AssertionFailure('V14b inspect --executor probe-v8 did not return expected probe-fast model', inspectProbe.payload);
+      }
+      const inspectAcp = sub('V14c-verb-inspect-acp-json', ['inspect', '--executor', 'acp-offline', '--json'], { expectedExit: 0 });
+      if (inspectAcp.payload.source !== 'dynamic' || inspectAcp.payload.environment !== 'available'
+        || !inspectAcp.payload.models?.some((m) => m.id === 'acp-probe-fast')) {
+        throw new AssertionFailure('V14c inspect --executor acp-offline did not link through staged/subagent-acp', inspectAcp.payload);
+      }
+
+      // V15: Negative --interactive on communication:false executor
+      const negComm = sub('V15-neg-comm-disabled', [
+        'run', '--executor', 'probe-no-comm', '--interactive', '--prompt', 'hello', '--json',
+      ], { expectedExit: 1 });
+      if (negComm.payload.error?.code !== 'communicationDisabled') {
+        throw new AssertionFailure('V15 expected communicationDisabled error code', negComm.payload);
+      }
+
+      // V16: Verb run --wait --output-file + durable file layout & 0600 permissions
+      const mirrorPath = path.join(sandbox.project, 'mirrored-answer.md');
+      const expectedAnswer = 'VERIFIED_OK_中文边界测试_12345';
+      const runWait = sub('V16-verb-run-wait-mirror', [
+        'run', '--executor', 'probe-v8', '--model', 'probe-fast', '--reasoning-effort', 'low',
+        '--name', 'verify-v8', '--prompt', expectedAnswer, '--wait', '--output-file', mirrorPath, '--json',
+      ], { expectedExit: 0 });
+      const handle = runWait.payload.run;
+      const execA = runWait.payload.execution;
+      const answerPath = runWait.payload.path;
+      if (!/^aw8-[A-Za-z0-9_][A-Za-z0-9_-]{10}-[A-Za-z0-9_-]{22}$/.test(handle)
+        || !/^[A-Za-z0-9_][A-Za-z0-9_-]{21}$/.test(execA)
+        || runWait.payload.state !== 'completed' || runWait.payload.answer !== 'complete'
+        || runWait.payload.communication !== false || runWait.payload.local_stopped !== true
+        || runWait.payload.exported !== fs.realpathSync(mirrorPath)) {
+        throw new AssertionFailure('V16 run --wait --output-file response did not satisfy v8 contract', runWait.payload);
+      }
+      const execDirA = path.dirname(answerPath);
+      const answerBuf = fs.readFileSync(answerPath);
+      const mirrorBuf = fs.readFileSync(mirrorPath);
+      if (Buffer.compare(answerBuf, mirrorBuf) !== 0 || answerBuf.toString('utf8') !== expectedAnswer) {
+        throw new AssertionFailure('V16 answer.md or mirrored --output-file content mismatch');
+      }
+      if (process.platform !== 'win32') {
+        const answerMode = fs.statSync(answerPath).mode & 0o777;
+        const mirrorMode = fs.statSync(mirrorPath).mode & 0o777;
+        if (answerMode !== 0o600 || mirrorMode !== 0o600) {
+          throw new AssertionFailure(`V16 expected 0600 permissions on answer.md (${answerMode.toString(8)}) and mirror (${mirrorMode.toString(8)})`);
+        }
+      }
+      const bindingA = JSON.parse(fs.readFileSync(path.join(execDirA, 'binding.json'), 'utf8'));
+      const finalA = JSON.parse(fs.readFileSync(path.join(execDirA, 'final.json'), 'utf8'));
+      if (!bindingA.sessionId || !bindingA.turnId || bindingA.recoverable !== true
+        || finalA.schema !== 8 || finalA.state !== 'completed' || finalA.answerKind !== 'complete' || finalA.localTreeStopped !== true) {
+        throw new AssertionFailure('V16 durable binding.json or final.json schema/fields mismatch', { bindingA, finalA });
+      }
+
+      // V17: Verb list (text + JSON)
+      const listText = sub('V17a-verb-list-text', ['list'], { expectedExit: 0 });
+      if (!listText.res.stdout.includes(handle)) {
+        throw new AssertionFailure('V17a list text missing completed handle', { handle, stdout: listText.res.stdout });
+      }
+      const listJson = sub('V17b-verb-list-json', ['list', '--json'], { expectedExit: 0 });
+      const listedA = listJson.payload.runs?.find((r) => r.run === handle);
+      if (!listedA || listedA.execution !== execA || listedA.model !== 'probe-fast'
+        || listedA.state !== 'completed' || listedA.answer !== 'complete' || listedA.local_stopped !== true) {
+        throw new AssertionFailure('V17b list --json entry mismatch', listJson.payload);
+      }
+
+      // V18: Verb read (--meta, full, UTF-8 multi-byte boundary backoff, negative offsetInvalid)
+      const readMeta = sub('V18a-verb-read-meta', ['read', '--run', handle, '--meta', '--json'], { expectedExit: 0 });
+      if (readMeta.payload.text !== undefined || readMeta.payload.bytes !== answerBuf.length) {
+        throw new AssertionFailure('V18a read --meta unexpectedly inlined text or reported wrong bytes', readMeta.payload);
+      }
+      const readFull = sub('V18b-verb-read-full', ['read', '--run', handle, '--json'], { expectedExit: 0 });
+      if (readFull.payload.source !== 'live' || readFull.payload.text !== expectedAnswer) {
+        throw new AssertionFailure('V18b read --json did not return expected live text', readFull.payload);
+      }
+      const mb = findMultiByteMidpoint(answerBuf);
+      if (!mb) throw new AssertionFailure('V18c expected multi-byte UTF-8 sequence in answer');
+      const slice1 = sub('V18c-verb-read-utf8-slice1', [
+        'read', '--run', handle, '--offset', '0', '--limit', String(mb.mid), '--json',
+      ], { expectedExit: 0 });
+      if (slice1.payload.next_offset > mb.start || slice1.payload.eof !== false || slice1.payload.text.includes('\uFFFD')) {
+        throw new AssertionFailure('V18c read slice1 failed UTF-8 boundary backoff', slice1.payload);
+      }
+      const slice2 = sub('V18d-verb-read-utf8-slice2', [
+        'read', '--run', handle, '--offset', String(slice1.payload.next_offset), '--limit', '6144', '--json',
+      ], { expectedExit: 0 });
+      if (slice2.payload.eof !== true || (slice1.payload.text + slice2.payload.text) !== expectedAnswer) {
+        throw new AssertionFailure('V18d concatenated UTF-8 slices did not reconstruct exact answer', { slice1: slice1.payload, slice2: slice2.payload });
+      }
+      const badOffset = sub('V18e-neg-read-offset-invalid', [
+        'read', '--run', handle, '--offset', String(mb.mid), '--limit', '10', '--json',
+      ], { expectedExit: 2 });
+      if (badOffset.payload.error?.code !== 'offsetInvalid') {
+        throw new AssertionFailure('V18e expected offsetInvalid (exit 2) for mid-UTF-8 offset', badOffset.payload);
+      }
+
+      // V19: Negative send on ended run -> runEnded (exit 1)
+      const sendEnded = sub('V19-neg-send-ended', ['send', '--run', handle, '--text', 'ping', '--json'], { expectedExit: 1 });
+      if (sendEnded.payload.error?.code !== 'runEnded') {
+        throw new AssertionFailure('V19 expected runEnded error code for send on completed run', sendEnded.payload);
+      }
+
+      // V20: read --recover (already_complete -> disconnect recovery -> idempotent repeat)
+      const recoverAlready = sub('V20a-read-recover-already-complete', ['read', '--run', handle, '--recover', '--json'], { expectedExit: 0 });
+      if (recoverAlready.payload.recovery_status !== 'already_complete' || recoverAlready.payload.source !== 'live'
+        || fs.existsSync(path.join(execDirA, 'recovery.json'))) {
+        throw new AssertionFailure('V20a read --recover should be no-op already_complete when answer.md exists', recoverAlready.payload);
+      }
+      const ledgerBeforeRecover = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+      if (ledgerBeforeRecover.recoverCalls !== 0) {
+        throw new AssertionFailure('V20a adapter recover was unexpectedly invoked when answer.md already existed', ledgerBeforeRecover);
+      }
+
+      const backupAnswer = path.join(sandbox.root, 'answer-backup.md');
+      fs.renameSync(answerPath, backupAnswer);
+      const recoverAfter = sub('V20b-read-recover-after-disconnect', ['read', '--run', handle, '--recover', '--json'], { expectedExit: 0 });
+      if (recoverAfter.payload.recovery_status !== 'recovered' || recoverAfter.payload.answer !== 'complete'
+        || recoverAfter.payload.source !== 'recovered') {
+        throw new AssertionFailure('V20b read --recover after disconnect did not recover answer', recoverAfter.payload);
+      }
+      const recoveryJson1 = JSON.parse(fs.readFileSync(path.join(execDirA, 'recovery.json'), 'utf8'));
+      const recoveredBuf = fs.readFileSync(path.join(execDirA, 'recovered.md'));
+      const ledgerAfterRecover1 = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+      if (recoveryJson1.schema !== 8 || recoveryJson1.status !== 'recovered'
+        || recoveryJson1.turnId !== bindingA.turnId
+        || Buffer.compare(recoveredBuf, answerBuf) !== 0
+        || ledgerAfterRecover1.recoverCalls !== 1) {
+        throw new AssertionFailure('V20b recovered.md or recovery.json mismatch', { recoveryJson1, ledgerAfterRecover1 });
+      }
+
+      const recoverRepeat = sub('V20c-read-recover-idempotent', ['read', '--run', handle, '--recover', '--json'], { expectedExit: 0 });
+      const recoveryJson2 = JSON.parse(fs.readFileSync(path.join(execDirA, 'recovery.json'), 'utf8'));
+      const ledgerAfterRecover2 = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+      if (recoverRepeat.payload.recovery_status !== 'recovered'
+        || JSON.stringify(recoveryJson2) !== JSON.stringify(recoveryJson1)
+        || ledgerAfterRecover2.recoverCalls !== 1) {
+        throw new AssertionFailure('V20c repeat read --recover was not strictly idempotent', { recoveryJson2, ledgerAfterRecover2 });
+      }
+
+      // V21: Verb stop on settled run
+      const stopSettled = sub('V21-verb-stop-settled', ['stop', '--run', handle, '--json'], { expectedExit: 0 });
+      if (stopSettled.payload.local_stopped !== true) {
+        throw new AssertionFailure('V21 stop on settled run expected local_stopped=true', stopSettled.payload);
+      }
+
+      // V22a: Async run --resume + wait --mode all + historical --execution read
+      const resumeAsync = sub('V22a-verb-resume-async', [
+        'run', '--resume', handle, '--prompt', 'RESUME_ASYNC_OK', '--json',
+      ], { expectedExit: 0 });
+      const execB = resumeAsync.payload.execution;
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_-]{21}$/.test(execB) || execB === execA) {
+        throw new AssertionFailure('V22a run --resume did not create a distinct valid execution ID', resumeAsync.payload);
+      }
+      const waitAll = sub('V22b-verb-wait-mode-all', [
+        'wait', '--run', handle, '--mode', 'all', '--timeout-ms', '30000', '--json',
+      ], { expectedExit: 0 });
+      if (waitAll.payload.mode !== 'all' || waitAll.payload.status !== 'settled'
+        || waitAll.payload.runs?.[0]?.state !== 'completed' || waitAll.payload.runs?.[0]?.text !== 'RESUME_ASYNC_OK') {
+        throw new AssertionFailure('V22b wait --mode all did not settle resumed execution', waitAll.payload);
+      }
+      const readHistorical = sub('V22c-read-historical-execA', [
+        'read', '--run', handle, '--execution', execA, '--json',
+      ], { expectedExit: 0 });
+      if (readHistorical.payload.execution !== execA || readHistorical.payload.source !== 'recovered'
+        || readHistorical.payload.text !== expectedAnswer) {
+        throw new AssertionFailure('V22c historical execution A was not preserved or readable via --execution', readHistorical.payload);
+      }
+
+      // V22d: run --resume --wait --output-file via /tmp symlink path (macOS /tmp -> /private/tmp) + list updated_at
+      const symlinkBase = process.platform === 'win32' ? os.tmpdir() : '/tmp';
+      const symlinkExportDir = path.join(symlinkBase, `aw-verify-subagent-sym-${ctx.runId}`);
+      fs.mkdirSync(symlinkExportDir, { recursive: true });
+      tempCleanupPaths.push(symlinkExportDir);
+      const symlinkExportPath = path.join(symlinkExportDir, 'resumed-sync.md');
+      const resumeWait = sub('V22d-resume-wait-symlink-export', [
+        'run', '--resume', handle, '--prompt', 'RESUME_SYMLINK_OK', '--wait', '--output-file', symlinkExportPath, '--json',
+      ], { expectedExit: 0 });
+      const execC = resumeWait.payload.execution;
+      if (resumeWait.payload.state !== 'completed' || resumeWait.payload.answer !== 'complete'
+        || resumeWait.payload.exported !== fs.realpathSync(symlinkExportPath)
+        || fs.readFileSync(symlinkExportPath, 'utf8') !== 'RESUME_SYMLINK_OK') {
+        throw new AssertionFailure('V22d run --resume --wait --output-file symlink export failed', resumeWait.payload);
+      }
+      const ownerC = JSON.parse(fs.readFileSync(path.join(path.dirname(resumeWait.payload.path), 'owner.json'), 'utf8'));
+      const listPostResume = sub('V22e-list-post-resume', ['list', '--json'], { expectedExit: 0 });
+      const listedC = listPostResume.payload.runs?.find((r) => r.run === handle);
+      if (!listedC || listedC.execution !== execC || listedC.updated_at < ownerC.terminalAt) {
+        throw new AssertionFailure('V22e list after resume did not reflect latest execution and terminalAt', { listedC, ownerC });
+      }
+
+      // V23: Interactive run --interactive + wait --since + live send + non-destructive events/ & draft.md
+      const interactiveRun = sub('V23a-interactive-start', [
+        'run', '--executor', 'probe-v8', '--interactive', '--name', 'verify-interactive', '--prompt', 'INTERACTIVE_INIT', '--json',
+      ], { expectedExit: 0 });
+      const handle2 = interactiveRun.payload.run;
+      const waitChildReady = sub('V23b-interactive-wait-ready', [
+        'wait', '--run', handle2, '--since', '0', '--timeout-ms', '15000', '--json',
+      ], { expectedExit: 0 });
+      const readyRun = waitChildReady.payload.runs?.[0];
+      const childEvent = readyRun?.events?.find((ev) => ev.text === 'READY_FOR_PARENT_INPUT');
+      const nextSince = readyRun?.next_since;
+      if (waitChildReady.payload.status !== 'events' || readyRun?.text !== undefined || !childEvent || typeof nextSince !== 'number') {
+        throw new AssertionFailure('V23b interactive non-terminal wait did not return status=events without inline text or missed READY_FOR_PARENT_INPUT', waitChildReady.payload);
+      }
+      const sendLive = sub('V23c-interactive-send-live', [
+        'send', '--run', handle2, '--text', 'PARENT_MSG_42', '--json',
+      ], { expectedExit: 0 });
+      if (sendLive.payload.delivery !== 'queued') {
+        throw new AssertionFailure('V23c live send did not return delivery=queued', sendLive.payload);
+      }
+      const waitInteractiveDone = sub('V23d-interactive-wait-done', [
+        'wait', '--run', handle2, '--mode', 'all', '--since', String(nextSince), '--timeout-ms', '20000', '--json',
+      ], { expectedExit: 0 });
+      const run2 = waitInteractiveDone.payload.runs?.[0];
+      if (waitInteractiveDone.payload.status !== 'settled'
+        || run2?.state !== 'completed'
+        || run2?.text !== 'INTERACTIVE_FINAL:PARENT_MSG_42'
+        || !run2?.events?.some((ev) => ev.text === 'CHILD_ACK:PARENT_MSG_42')) {
+        throw new AssertionFailure('V23d interactive run did not settle with parent message & child ack', waitInteractiveDone.payload);
+      }
+      const execDir2 = path.dirname(run2.path);
+      const eventsDir2 = path.join(execDir2, 'events');
+      const eventFiles2 = fs.existsSync(eventsDir2) ? fs.readdirSync(eventsDir2) : [];
+      if (eventFiles2.length < 2 || !fs.existsSync(path.join(execDir2, 'draft.md'))) {
+        throw new AssertionFailure('V23d expected non-destructive events/ retention and draft.md on disk', {
+          eventFiles2,
+          hasDraft: fs.existsSync(path.join(execDir2, 'draft.md')),
+        });
+      }
+
+      // V24: Real staged/agent-subagent -> staged/subagent-acp linkage run + recoveryUnsupported
+      const acpRun = sub('V24a-acp-linkage-run-wait', [
+        'run', '--executor', 'acp-offline', '--name', 'verify-acp-link', '--prompt', 'Run ACP linkage', '--wait', '--json',
+      ], { expectedExit: 0 });
+      if (acpRun.payload.state !== 'completed' || acpRun.payload.answer !== 'complete'
+        || !acpRun.payload.text?.includes('ACP_VERIFIED_中文_OK')
+        || acpRun.payload.text.includes('HIDDEN_REASONING_MUST_NOT_LEAK')) {
+        throw new AssertionFailure('V24a staged/agent-subagent -> staged/subagent-acp run failed', acpRun.payload);
+      }
+      const acpExecDir = path.dirname(acpRun.payload.path);
+      fs.unlinkSync(acpRun.payload.path);
+      const acpRecoverUnsupported = sub('V24b-acp-linkage-recover-unsupported', [
+        'read', '--run', acpRun.payload.run, '--recover', '--json',
+      ], { expectedExit: 1 });
+      if (acpRecoverUnsupported.payload.error?.code !== 'recoveryUnsupported') {
+        throw new AssertionFailure('V24b expected recoveryUnsupported from staged/subagent-acp recovery', acpRecoverUnsupported.payload);
+      }
+
+      partBReport = {
+        status: 'pass',
+        nativeTarget: selectedNativeTarget,
+        permissionsVerified,
+        handle,
+        executions: [execA, execB, execC],
+        interactiveHandle: handle2,
+        acpLinkageHandle: acpRun.payload.run,
+        recoverCallsRecorded: ledgerAfterRecover2.recoverCalls,
+      };
+    }
+
+    for (const dir of tempCleanupPaths) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    cleanupResult = cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+    const report = {
+      status: 'pass',
+      stepCount: steps.length,
+      partA: partAReport,
+      partB: partBReport,
+      steps,
+      sandboxCleanup: cleanupResult,
+    };
+    writeJson(path.join(evidenceSubdir, 'subagent-v8.json'), report);
+    return report;
+  } finally {
+    for (const dir of tempCleanupPaths) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    if (cleanupResult === null) {
+      cleanupIsolatedSandbox(sandbox, ctx.runId, ctx.opts.keepSandbox);
+    }
+  }
+}
+
 function runTuiPty(ctx) {
   const evidenceSubdir = path.join(ctx.evidenceDir, 'tui-pty');
   fs.mkdirSync(evidenceSubdir, { recursive: true });
@@ -1162,7 +2198,10 @@ function formatTextSummary(summary) {
   ];
   if (summary.error) lines.push(`error: ${summary.error}`);
   for (const [key, val] of Object.entries(summary.sections ?? {})) {
-    lines.push(`- ${key}: ${val?.status ?? 'unknown'}`);
+    const extra = key === 'subagentV8' && val?.partB
+      ? ` (partA=${val.partA?.status ?? 'unknown'}, partB=${val.partB.status}${val.partB.nativeTarget ? `:${val.partB.nativeTarget}` : ''})`
+      : '';
+    lines.push(`- ${key}: ${val?.status ?? 'unknown'}${extra}`);
   }
   lines.push(`evidencePersistedAfterCleanup: ${summary.evidencePersistedAfterCleanup}`);
   return lines.join('\n') + '\n';
@@ -1228,6 +2267,9 @@ async function main() {
     } else if (opts.command === 'command-plugin') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.commandPlugin = await runCommandPlugin(ctx);
+    } else if (opts.command === 'subagent-v8') {
+      summary.sections.doctor = await runDoctor(ctx);
+      summary.sections.subagentV8 = await runSubagentV8(ctx);
     } else if (opts.command === 'tui-pty') {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.tuiPty = runTuiPty(ctx);
@@ -1238,6 +2280,7 @@ async function main() {
       summary.sections.doctor = await runDoctor(ctx);
       summary.sections.cliLifecycle = await runCliLifecycle(ctx);
       summary.sections.commandPlugin = await runCommandPlugin(ctx);
+      summary.sections.subagentV8 = await runSubagentV8(ctx);
       summary.sections.tuiPty = runTuiPty(ctx);
     }
   } catch (err) {

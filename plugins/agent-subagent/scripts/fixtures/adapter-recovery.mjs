@@ -1,7 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { adapterMain, deferred } from '../../commands/scripts/adapters/common.mjs';
-import { executeCodex, negotiateCodex } from '../../commands/scripts/adapters/codex-v7.mjs';
-import { executeClaude, negotiateClaude } from '../../commands/scripts/adapters/claude-code-v7.mjs';
+import { executeCodex, negotiateCodex } from '../../commands/scripts/adapters/codex-v8.mjs';
+import { executeClaude, negotiateClaude } from '../../commands/scripts/adapters/claude-code-v8.mjs';
 
 // The adapter, negotiation, JSONL frames and session binding are real. Only the
 // external backend and the file transport are controlled. Native recovery tests

@@ -150,7 +150,7 @@ export async function executeClaude(context) {
   // Validate explicit options before allocating communication resources.
   claudeArguments(context.request);
   let backend, active = false, terminal, text = '', sessionId, model, scheduled = false;
-  let firstSent = false;
+  let draft = '', turnId;
   const settled = deferred();
   const acknowledgements = new Map();
   const maybeComplete = () => {
@@ -174,6 +174,9 @@ export async function executeClaude(context) {
     acknowledgements.set(uuid, acknowledgement);
     active = true;
     terminal = undefined;
+    turnId = undefined;
+    draft = '';
+    text = '';
     try {
       await backend.write({ type: 'user', uuid, session_id: sessionId ?? '', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text: input }] } });
       return await acknowledgement.promise;
@@ -195,21 +198,34 @@ export async function executeClaude(context) {
       if (permissionMode(context.request) === 'auto' && value.permissionMode !== undefined && value.permissionMode !== 'auto') { context.abort('permissionModeUnavailable'); return; }
       if (typeof value.session_id !== 'string' || !value.session_id || sessionId && sessionId !== value.session_id || context.request.sessionId && context.request.sessionId !== value.session_id) { context.abort('backendSessionMismatch'); return; }
       sessionId = value.session_id;
-      void context.bindSession(sessionId).catch((error) => context.abort(error.code ?? 'backendSessionMismatch'));
+      void context.emitBinding({ sessionId }).catch((error) => context.abort(error.code ?? 'backendSessionMismatch'));
       if (typeof value.model === 'string') model = value.model;
     } else if (value.type === 'user' && acknowledgements.has(value.uuid)) {
+      turnId = value.uuid;
+      void context.emitBinding({ turnId }).catch((error) => context.abort(error.code ?? 'channelWriteFailed'));
       acknowledgements.get(value.uuid).resolve({ status: 'submitted' });
-    } else if (value.type === 'assistant') context.generationStarted = true;
-    else if (value.type === 'result') {
+    } else if (value.type === 'assistant') {
+      context.generationStarted = true;
+      if (active && value.parent_tool_use_id == null && Array.isArray(value.message?.content)) {
+        const visible = value.message.content
+          .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+          .map((block) => block.text).join('');
+        if (visible) {
+          draft += visible;
+          context.emitDraft(draft, { boundary: true });
+        }
+      }
+    } else if (value.type === 'result') {
       if (typeof value.is_error !== 'boolean' || !Number.isSafeInteger(value.num_turns) || value.num_turns < 0 || typeof value.session_id !== 'string' || !value.session_id || typeof value.subtype !== 'string' || terminal && !active) { context.abort('backendOutputInvalid'); return; }
       if (sessionId && sessionId !== value.session_id) { context.abort('backendSessionMismatch'); return; }
       sessionId = value.session_id;
-      void context.bindSession(sessionId).catch((error) => context.abort(error.code ?? 'backendSessionMismatch'));
+      void context.emitBinding({ sessionId }).catch((error) => context.abort(error.code ?? 'backendSessionMismatch'));
       terminal = value;
       active = false;
       if (value.num_turns > 0) context.generationStarted = true;
       text = typeof value.result === 'string' ? value.result : '';
       if (Buffer.byteLength(text) > LIMITS.outputBytes) { context.abort('adapterOutputTooLarge'); return; }
+      if (value.subtype === 'success' && !value.is_error && value.num_turns > 0) context.emitAnswer(text, turnId);
       maybeComplete();
     } else if (value.type === 'control_request') {
       // Preserve the user's permission policy; never grant permission here.
@@ -231,7 +247,6 @@ export async function executeClaude(context) {
   // Initial prompt acceptance is not a parent delivery, but keep its rejection
   // observable. The readiness gate also prevents input before this first turn.
   const initial = sendInput(context.prompt);
-  firstSent = true;
   void initial.then((delivery) => { if (delivery.status !== 'submitted' && !terminal) context.abort(delivery.code); });
   await Promise.race([settled.promise, backend.done, context.stopped.promise, new Promise((resolve) => context.signal.addEventListener('abort', resolve, { once: true }))]);
   if (!backend.exited) await backend.end();
@@ -244,4 +259,4 @@ export async function executeClaude(context) {
   return { ...common, state: 'completed' };
 }
 
-adapterMain(import.meta.url, { introspection: 'claude-code', negotiate: negotiateClaude, execute: executeClaude }, 'Claude Code Adapter v7\nUsage: node claude-code-v7.mjs\nReads one persistent v7 JSONL connection. Uses PATH claude with streaming input, private parent MCP tools, and service results.\nNormal configuration and permissions apply. No implicit approval, default execution deadline, or automatic retry.\n');
+adapterMain(import.meta.url, { introspection: 'claude-code', negotiate: negotiateClaude, execute: executeClaude }, 'Claude Code Adapter v8\nUsage: node claude-code-v8.mjs\nReads one persistent v8 JSONL connection. Uses PATH claude with streaming input, private parent MCP tools, and service results.\nNormal configuration and permissions apply. No implicit approval, default execution deadline, or automatic retry.\n');

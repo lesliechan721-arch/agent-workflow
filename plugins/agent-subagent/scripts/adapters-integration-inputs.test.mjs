@@ -6,11 +6,11 @@ import os from 'node:os';
 import { PassThrough } from 'node:stream';
 import { protectPrivatePath } from '../commands/scripts/runtime/platform.mjs';
 import { createChildBridge, invokeChildTool } from '../commands/scripts/runtime/adapter-channel.mjs';
-import { executeClaude, negotiateClaudeCommunication, claudeArguments } from '../commands/scripts/adapters/claude-code-v7.mjs';
+import { executeClaude, negotiateClaudeCommunication, claudeArguments } from '../commands/scripts/adapters/claude-code-v8.mjs';
 import { deferred } from '../commands/scripts/adapters/common.mjs';
-import { fixture, supported, testTimeoutMs, answer, scripts, sourceEntries } from './fixtures/adapter-v7.mjs';
+import { fixture, supported, testTimeoutMs, answer, scripts, sourceEntries } from './fixtures/adapter-v8.mjs';
 
-for (const backend of ['codex', 'claude']) test(`${backend}: installed v7 preserves input, configuration and real exit`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+for (const backend of ['codex', 'claude']) test(`${backend}: installed v8 preserves input, configuration and real exit`, { skip: !supported, timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t, backend);
   f.request.execution = { ...f.request.execution, model: 'chosen-model', reasoningEffort: 'high' };
   f.request.args = backend === 'codex' ? ['-c', 'shell_environment_policy.inherit="all"', '--sandbox', 'workspace-write', '--ask-for-approval', 'on-request'] : ['--permission-mode', 'default', '--settings', '{"env":{"SETTING":"value"}}'];
@@ -108,7 +108,7 @@ for (const order of ['parent first', 'receive first']) test(`Claude: ${order} re
     hasPendingInput: () => pendingInputs > 0,
     abort(code) { this.errorCode = code; controller.abort(); stopped.resolve(); },
     async ready() {},
-    async bindSession() {},
+    async emitBinding() {}, emitDraft() {}, emitAnswer() {},
     async beginClosing(reason) { await this.bridge.close(reason); },
     async requestDrain(reason) {
       adapterIdle = true;
@@ -264,4 +264,45 @@ for (const backend of ['codex', 'claude']) test(`${backend}: rejects misplaced C
   assert.equal(run.frames.some((frame) => frame.type === 'ready'), false);
   await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
   assert.equal((await run.exit).code, 0);
+});
+
+// Test Value Gate: read a full draft during generation and the final answer
+// while the real adapter is still waiting to close its backend.
+test('Codex v8 streams only cumulative user text and answers before closing', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t, 'codex', 'streaming');
+  const run = f.start();
+  run.send({ ...f.request, communication: false, resume: false });
+  const draft = await run.waitFor('draft');
+  const firstDelta = (await f.captured()).find(({ firstDeltaAt }) => firstDeltaAt);
+  assert.ok(Date.now() - firstDelta.firstDeltaAt >= 2000);
+  assert.equal(draft.text, 'Draft text');
+  assert.equal(run.frames.some((frame) => ['answer', 'closing', 'result'].includes(frame.type)), false);
+  await fs.writeFile(f.capture + '.release', '');
+  await run.waitFor('result');
+  const { frames, code } = await run.exit;
+  assert.equal(code, 0);
+  assert.equal(frames.find((frame) => frame.type === 'ready').initialization.capabilities.recovery.status, 'enabled');
+  assert.deepEqual(frames.filter((frame) => frame.type === 'binding').map(({ sessionId, turnId }) => sessionId ?? turnId), ['thread-fixture', 'turn-1']);
+  assert.deepEqual(frames.filter((frame) => frame.type === 'draft').map(({ text }) => text), ['Draft text', answer]);
+  const answerIndex = frames.findIndex((frame) => frame.type === 'answer');
+  assert.deepEqual(frames[answerIndex], { protocolVersion: 8, type: 'answer', turnId: 'turn-1', text: answer });
+  assert.ok(answerIndex < frames.findIndex((frame) => frame.type === 'closing'));
+  assert.equal(frames.some((frame) => frame.type === 'idle'), false);
+});
+
+test('Claude v8 binds the echoed user UUID and publishes user-visible text before closing', { skip: !supported, timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t, 'claude', 'streaming');
+  const run = f.start();
+  run.send({ ...f.request, communication: false, resume: false });
+  await run.waitFor('result');
+  const { frames, code } = await run.exit;
+  assert.equal(code, 0);
+  const user = (await f.captured()).find(({ input }) => input?.type === 'user').input;
+  assert.equal(frames.find((frame) => frame.type === 'ready').initialization.capabilities.recovery.status, 'unsupported');
+  assert.deepEqual(frames.filter((frame) => frame.type === 'binding').map(({ sessionId, turnId }) => sessionId ?? turnId), ['session-fixture', user.uuid]);
+  assert.deepEqual(frames.filter((frame) => frame.type === 'draft').map(({ text }) => text), ['First ', 'First second']);
+  const answerIndex = frames.findIndex((frame) => frame.type === 'answer');
+  assert.deepEqual(frames[answerIndex], { protocolVersion: 8, type: 'answer', turnId: user.uuid, text: answer });
+  assert.ok(answerIndex < frames.findIndex((frame) => frame.type === 'closing'));
+  assert.equal(frames.some((frame) => frame.type === 'idle'), false);
 });

@@ -2,6 +2,9 @@ import { AdapterError, identifier, object, text } from './presets.mjs';
 import { initialize, isMcpRejection, mcpTool, permissionDecision } from './acp.mjs';
 import { connect, deferred, RpcError, within } from './transport.mjs';
 
+export const PROTOCOL_VERSION = 8;
+
+const DRAFT_INTERVAL_MS = 2000;
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const UNSAFE_PRIVATE_TOOL_KINDS = new Set(['execute', 'edit', 'delete', 'move']);
 const sameMcpOrigin = (left, right) => Boolean(left && right && left.serverName === right.serverName && left.toolName === right.toolName);
@@ -10,14 +13,14 @@ class Output {
   #messages = new Map();
   #bytes = 0;
 
-  add(id, content, replace = false) {
+  add(id, content, replace, maxBytes) {
     const blocks = Array.isArray(content) ? content : [content];
     const value = blocks.map((block) => block?.type === 'text' && text(block.text) ? block.text : '').join('');
     if (!value) return;
     const previous = this.#messages.get(id) ?? { chunks: [], bytes: 0 };
     const bytes = Buffer.byteLength(value);
     const total = this.#bytes + bytes - (replace ? previous.bytes : 0);
-    if (total > MAX_OUTPUT) throw new AdapterError('backendOutputTooLarge', 'The ACP response exceeds the output limit.');
+    if (total > maxBytes) throw new AdapterError('backendOutputTooLarge', 'The ACP response exceeds the output limit.');
     if (replace) {
       previous.chunks = [];
       previous.bytes = 0;
@@ -26,6 +29,7 @@ class Output {
     previous.bytes += bytes;
     this.#messages.set(id, previous);
     this.#bytes = total;
+    return true;
   }
 
   get text() {
@@ -41,6 +45,8 @@ export class AcpSession {
   #options;
   #permissionMode;
   #onDenied;
+  #onDraft;
+  #onAnswer;
   #serverName;
   #allowedTools = ['send_parent', 'receive_parent'];
   #toolCalls = new Map();
@@ -52,11 +58,15 @@ export class AcpSession {
   #confirmedStop = false;
   #cancelSent = false;
   #output = new Output();
+  #draftTimer;
+  #lastDraft;
 
-  constructor(launch, { permissionMode, onDenied } = {}) {
+  constructor(launch, { permissionMode, onDenied, onDraft, onAnswer } = {}) {
     this.#options = launch;
     this.#permissionMode = permissionMode;
     this.#onDenied = onDenied;
+    this.#onDraft = onDraft;
+    this.#onAnswer = onAnswer;
     this.rpc = connect(launch, (method, params) => {
       if (method === 'session/update') this.#update(params);
     }, (method, params) => {
@@ -66,6 +76,16 @@ export class AcpSession {
   }
 
   get text() { return this.#output.text; }
+
+  flushDraft() {
+    clearTimeout(this.#draftTimer);
+    this.#draftTimer = undefined;
+    const text = this.#output.text;
+    if (text && text !== this.#lastDraft) {
+      this.#lastDraft = text;
+      this.#onDraft?.(text);
+    }
+  }
   get generationStarted() { return this.#generation; }
   get remoteStopConfirmed() { return this.#confirmedStop; }
   get activeTurn() { return Boolean(this.#current); }
@@ -178,7 +198,11 @@ export class AcpSession {
       if (this.dialect.version === 2 && !turn.foreground && !turn.acknowledged) return;
       this.#generation = true;
       try {
-        this.#output.add(update.messageId ?? turn, update.content, update.sessionUpdate === 'agent_message');
+        const boundary = update.sessionUpdate === 'agent_message';
+        if (this.#output.add(update.messageId ?? turn, update.content, boundary, turn.maxBytes)) {
+          if (boundary) this.flushDraft();
+          else this.#draftTimer ??= setTimeout(() => this.flushDraft(), DRAFT_INTERVAL_MS);
+        }
       } catch (error) {
         turn.terminal.reject(error);
       }
@@ -247,7 +271,12 @@ export class AcpSession {
 
   prompt(prompt, onAccepted) {
     if (this.activeTurn) throw new AdapterError('backendInputUnavailable', 'A session turn is already active.');
-    const turn = { terminal: deferred(), before: this.#generation, foreground: false, acknowledged: false, ended: false };
+    this.#output = new Output();
+    this.#lastDraft = undefined;
+    const turn = {
+      terminal: deferred(), before: this.#generation, foreground: false, acknowledged: false, ended: false,
+      maxBytes: MAX_OUTPUT,
+    };
     this.#current = turn;
     this.#toolCalls.clear();
     this.#generation ||= null;
@@ -255,8 +284,14 @@ export class AcpSession {
     return Promise.all([request, this.#whileConnected(turn.terminal.promise)]).then(([, reason]) => {
       if (reason === 'cancelled') return reason;
       if (reason !== 'end_turn') throw new AdapterError('backendFailed', 'The ACP agent ended the turn without completing it.');
+      this.flushDraft();
+      const answer = this.#output.text;
+      if (answer.trim()) this.#onAnswer?.(answer);
       return reason;
-    }).finally(() => { this.#current = undefined; });
+    }).finally(() => {
+      this.flushDraft();
+      this.#current = undefined;
+    });
   }
 
   async steer(prompt) {

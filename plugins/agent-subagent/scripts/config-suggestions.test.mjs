@@ -12,7 +12,7 @@ const request = { schemaVersion: 2, kind: 'scalar', provider: 'executor-models',
   dependencyValues: {}, providerConfigValues: {}, cwd: process.cwd() };
 const effortRequest = { ...request, kind: 'set', provider: 'executor-efforts' };
 const objectRequest = { ...request, kind: 'object', provider: 'executor-model-profile', targets: ['model', 'efforts'] };
-const frame = (models, extra) => ({ protocolVersion: 7, type: 'introspection', status: 'supported',
+const frame = (models, extra) => ({ protocolVersion: 8, type: 'introspection', status: 'supported',
   environment: { status: 'available' }, models, ...extra });
 const native = (platform, overrides = {}) => ({ ...objectRequest, profile: platform, platform, ...overrides });
 
@@ -40,7 +40,7 @@ test('native directory probes are limited to supported host profiles', async () 
     ...['opencode', 'pi', 'copilot', 'grok'].map((platform) => [platform, platform])]) {
     const result = await suggest({ ...request, profile: platform, platform }, { env: {}, probe: (e) => {
       assert.equal(e.adapter, adapter);
-      return { protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: [{ id: 'sample' }] };
+      return { protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: [{ id: 'sample' }] };
     } });
     assert.deepEqual(result.items.map((m) => m.value), ['sample']);
   }
@@ -142,7 +142,7 @@ test('the script honors longer AW deadlines and reserves time for its response',
   t.mock.method(Date, 'now', () => 1000);
   const timeout = t.mock.method(AbortSignal, 'timeout');
   const probe = () => ({
-    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models: [{ id: 'sample' }],
   });
   const nativeReq = { ...request, platform: 'codex', profile: 'codex' };
@@ -160,7 +160,7 @@ test('the script honors longer AW deadlines and reserves time for its response',
 // verify which effort levels a manually entered model supports.
 test('effort suggestions use the general menu when the model catalog is empty', async () => {
   const options = { env: {}, probe: () => ({
-    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models: [], supportedEfforts: ['low', 'high'], defaultEffort: 'high',
   }) };
   const nativeReq = { ...request, profile: 'codex', platform: 'codex', dependencyValues: { model: 'manual' } };
@@ -467,7 +467,7 @@ test('large directories remain within the item limits without discarding an elig
   const model = result.items.find((item) => item.set?.model === 'last');
   assert.equal(model.children.items.length, 32);
   assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['last', ['effort-63']]));
-  // An executor-wide menu is compact in Adapter v7, but each object-profile
+  // An executor-wide menu is compact in Adapter v8, but each object-profile
   // model expands that same menu, potentially exceeding AW's byte limit.
   const menu = Array.from({ length: 128 }, (_, i) => `effort-${i}-${'x'.repeat(230)}`);
   const expanded = await suggest(native('codex'), { env: {}, probe: () => frame(

@@ -967,7 +967,7 @@ describe('pack smoke', () => {
       schemaVersion: 4, kind: 'command', name: 'packed-executor', version: '1.0.0', description: 'External command plugin.',
       marketplace: { category: 'workflow', strict: true, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' } },
       command: { sourceDir: './commands', mode: 'static', routes: { subcommands: [
-        { name: 'inspect', runner: 'node', entry: 'inspect.mjs', contracts: [{ id: 'aw.subagent-adapter.v7' }] },
+        { name: 'inspect', runner: 'node', entry: 'inspect.mjs', contracts: [{ id: 'aw.subagent-adapter.v8' }] },
       ] } },
     });
     await fs.outputFile(path.join(executorRoot, 'README.md'), '# Packed executor\n');
@@ -1007,7 +1007,7 @@ describe('pack smoke', () => {
     expect(readCommandResult(executorInstall.stdout, 'plugin.install')).toMatchObject({
       status: 'success', data: { request: { targets: [] }, commandResults: [{ selector: executorSelector, action: 'created' }] },
     });
-    const executorDiscovery = await execAw(['command', 'list', '--contract', 'aw.subagent-adapter.v7', '--json'],
+    const executorDiscovery = await execAw(['command', 'list', '--contract', 'aw.subagent-adapter.v8', '--json'],
       { cwd: standaloneWorkspace, env: externalAuthoringEnv });
     expect(readCommandResult(executorDiscovery.stdout, 'command.list')).toMatchObject({
       status: 'success', data: { packages: [expect.objectContaining({

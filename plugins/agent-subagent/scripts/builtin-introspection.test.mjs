@@ -66,8 +66,8 @@ async function installCli(bin, name, packageName, body) {
 }
 
 async function runAdapter(fixture, adapter, overrides, { scripts = sourceScripts, raw } = {}) {
-  const invocation = { command: process.execPath, args: [path.join(scripts, 'adapters', `${adapter}-v7.mjs`)] };
-  const request = { protocolVersion: 7, type: 'introspect', executor: 'fixture', workspace: fixture.root, args: [], ...overrides };
+  const invocation = { command: process.execPath, args: [path.join(scripts, 'adapters', `${adapter}-v8.mjs`)] };
+  const request = { protocolVersion: 8, type: 'introspect', executor: 'fixture', workspace: fixture.root, args: [], ...overrides };
   const input = raw?.(request) ?? JSON.stringify(request) + '\n';
   return runProbeProcess(invocation, { cwd: fixture.root, env: fixture.env, input });
 }
@@ -81,7 +81,7 @@ function startClaudeAdapter(t, state, { injectStreamFaults = false, collectOutpu
     process.on('message', (stream) => process[stream].emit('error', new Error('fixture stream failure')));
   `;
   const args = injectStreamFaults ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : [];
-  const child = spawn(process.execPath, [...args, path.join(sourceScripts, 'adapters/claude-code-v7.mjs')], {
+  const child = spawn(process.execPath, [...args, path.join(sourceScripts, 'adapters/claude-code-v8.mjs')], {
     cwd: state.root, env: state.env, stdio: ['pipe', 'pipe', 'pipe', ...(injectStreamFaults ? ['ipc'] : [])],
   });
   let stdout = '', stderr = '';
@@ -89,7 +89,7 @@ function startClaudeAdapter(t, state, { injectStreamFaults = false, collectOutpu
   child.stderr.setEncoding('utf8').on('data', (data) => { stderr += data; });
   const exit = once(child, 'close').then(([code, signal]) => ({ code, signal, stdout, stderr }));
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await exit; });
-  const request = { protocolVersion: 7, type: 'introspect', executor: 'fixture', workspace: state.root, args: [] };
+  const request = { protocolVersion: 8, type: 'introspect', executor: 'fixture', workspace: state.root, args: [] };
   return { child, exit, request };
 }
 
@@ -154,7 +154,7 @@ test('introspection response counts LF in its wire size and preserves the overfl
   const description = '[redacted]'.repeat(51);
   for (const bodyBytes of [cap - 1, cap]) {
     const models = Array.from({ length: 128 }, (_, i) => ({ id: `model-${i}`, displayName: 'x', description, efforts }));
-    const expected = { protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' }, models };
+    const expected = { protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' }, models };
     let remaining = bodyBytes - Buffer.byteLength(JSON.stringify(expected));
     for (const model of models) {
       const padding = Math.min(remaining, 255);
@@ -258,7 +258,7 @@ test('Codex lists all model pages with effective launch settings and closes its 
   const result = await runAdapter(state, 'codex', { codex, args }, { scripts });
   assert.equal(result.code, 0);
   assert.deepEqual(JSON.parse(result.stdout), {
-    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models: [
       { id: 'visible', displayName: 'Visible', description: 'Model', efforts: ['low', 'high'], defaultEffort: 'high', isDefault: true },
       { id: 'fallback' },
@@ -356,7 +356,7 @@ test('Antigravity checks agy and parses only model rows', async (t) => {
   const result = await runAdapter(state, 'antigravity', { args: ['--model', 'must-not-pass'] });
   assert.equal(result.code, 0);
   assert.deepEqual(JSON.parse(result.stdout), {
-    protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
+    protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
     models,
   });
   state.env.FIXTURE_EMPTY = '1';

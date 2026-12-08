@@ -250,7 +250,7 @@ async function testQualificationCandidateBindings() {
     const skills = path.join(workspace, '.agents', 'skills');
     const guide = path.join(skills, 'spawn-subagent', 'references');
     await mkdir(guide, { recursive: true });
-    await writeFile(path.join(guide, 'external-execution.md'), 'aw command run fixture/agent-subagent/codex -- start --executor EXAMPLE\n');
+    await writeFile(path.join(guide, 'external-execution.md'), 'aw command run fixture/agent-subagent/codex -- run --executor EXAMPLE\n');
     const table = [
       '', '| key | adapter | routingScope | 说明 |', '| --- | --- | --- | --- |',
       '| `native` | 宿主原生 | `auto` | 原生 |',

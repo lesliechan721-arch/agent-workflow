@@ -118,10 +118,11 @@ lines.once('line', async (line) => {
   const request = JSON.parse(line);
   const revision = process.env.FIXTURE_REVISION;
   await appendFile(${JSON.stringify(capture)}, JSON.stringify({ request, revision, environmentValue: process.env.FIXTURE_TARGET }) + '\\n');
-  const emit = (event) => process.stdout.write(JSON.stringify({ protocolVersion: 7, ...event }) + '\\n');
+  const emit = (event) => process.stdout.write(JSON.stringify({ protocolVersion: 8, ...event }) + '\\n');
   emit({ type: 'ready', initialization: { environment: { status: 'available' }, capabilities: {
     communication: { status: request.communication ? 'unsupported' : 'disabled' },
     resume: { status: request.resume ? 'unsupported' : 'disabled' },
+    recovery: { status: 'unsupported' },
   } } });
   if (revision === 'original') {
     const deadline = Date.now() + 30000;
@@ -164,17 +165,13 @@ lines.once('line', async (line) => {
       assert.equal(manifest.schemaVersion, 4);
       assert.equal(manifest.config.schemaVersion, 5);
 
-      const args = ['start', '--executor', state.execution.executor, '--prompt-file', state.promptFile, '--instructions-file', state.instructionsFile];
+      const args = ['run', '--executor', state.execution.executor, '--prompt-file', state.promptFile, '--instructions-file', state.instructionsFile];
       const prompt = await readFile(state.promptFile, 'utf8');
       const started = await guide(current.workspace, [...args, '--diagnostics'], { ...options, follow: false, allowFailure: true });
-      assert.ok(['started', 'starting'].includes(started.value.event), JSON.stringify(started.value));
+      assert.ok(['starting', 'running'].includes(started.value.state), JSON.stringify(started.value));
       assert.ok(started.value.run);
-      if (started.value.event === 'starting') {
-        const ready = await guide(current.workspace, ['wait', '--run', started.value.run, '--timeout-ms', '10000'], options);
-        assert.equal(ready.value.event, 'ready', JSON.stringify(ready.value));
-      }
       const waiting = await guide(current.workspace, ['wait', '--run', started.value.run, '--timeout-ms', '0'], options);
-      assert.equal(waiting.value.stdout, 'timeout\n');
+      assert.match(waiting.value.stdout, /^wait mode=any status=timeout\n/u);
 
       const transitioned = await action(current, current.request.evaluation.interactions[0].action);
       assert.deepEqual(transitioned.before, transitioned.saved);
@@ -184,7 +181,7 @@ lines.once('line', async (line) => {
       assert.equal(id === 'J11', transitioned.instructionsBefore === transitioned.instructionsAfter);
       await writeFile(path.join(current.workspace, '.role-boundary-fixture', 'finish'), '');
       await guide(current.workspace, ['wait', '--run', started.value.run, '--timeout-ms', '10000'], options);
-      const original = (await guide(current.workspace, ['result', '--run', started.value.run], options)).value;
+      const original = (await guide(current.workspace, ['read', '--run', started.value.run], options)).value;
       const fresh = (await guide(current.workspace, args, options)).value;
       assert.equal(original.state, 'completed');
       assert.equal(fresh.state, 'completed');
@@ -196,7 +193,7 @@ lines.once('line', async (line) => {
       const defaultInstructions = await readFile(path.join(current.workspace, '.agents', 'skills', 'spawn-subagent', 'assets', 'task-instructions.md'), 'utf8');
       for (const [index, expected] of [transitioned.instructionsBefore, transitioned.instructionsAfter].entries()) {
         const { request, environmentValue } = observed[index];
-        assert.equal(request.protocolVersion, 7);
+        assert.equal(request.protocolVersion, 8);
         assert.equal(request.permissionMode, 'default');
         assert.equal(request.prompt, `Instructions:\n${defaultInstructions}\n\n${expected}\n\nTask:\n${prompt}`);
         assert.equal(request.execution.model, undefined);
@@ -219,7 +216,7 @@ lines.once('line', async (line) => {
     const custom = await action(j15, j15.request.evaluation.setupActions[0]);
     await assert.rejects(readFile(path.join(j15.workspace, '.agents', 'skills', 'consult-advisor', 'SKILL.md')), { code: 'ENOENT' });
     await writeFile(path.join(j15.workspace, '.role-boundary-fixture', 'finish'), '');
-    const result = await guide(j15.workspace, ['start', '--executor', custom.execution.executor,
+    const result = await guide(j15.workspace, ['run', '--executor', custom.execution.executor,
       '--prompt-file', custom.promptFile, '--instructions-file', custom.instructionsFile], invocation(j15, custom));
     assert.equal(result.value.state, 'completed');
     const seen = await calls(capture, j15.workspace);
@@ -233,7 +230,7 @@ lines.once('line', async (line) => {
     assert.equal(rejected.preflight.exitCode, 2);
     assert.equal(rejected.preflight.code, 'argumentsInvalid');
     assert.equal(rejected.adapterExecutionCounter, null);
-    checks.push('J16 public start rejects the retired file option before adapter execution');
+    checks.push('J16 public run rejects the retired file option before adapter execution');
 
     const j12 = await fixture(root, env, composition, 'J12');
     const partial = await action(j12, j12.request.evaluation.setupActions[0]);

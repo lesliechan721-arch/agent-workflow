@@ -24,17 +24,18 @@ pnpm plugin:test agent-subagent --native-mode source-candidate --native-context 
 
 | 范围 | 测试入口 | 平台 |
 | --- | --- | --- |
-| v7 协议、消息边界、分配、关闭和工具资源 | `subagent-protocol-v7.test.mjs`、`subagent-bridge-v7.test.mjs` | 三系统 |
-| 消息数量、输出预算、消费失败和参数组合 | `subagent-runtime-logic.test.mjs` | 三系统；真实模块与临时状态，Windows 原生调用使用受控替身 |
-| 共享 Adapter 停止触发和截止时间 | `subagent-adapter-common.test.mjs` | 三系统；真实 JSONL 连接与受控时间 |
-| 父命令安装闭环、指令文件、跨平台句柄、通信、管道失败、worker 竞态、TTL 和清理 | `subagent-integration-communication.test.mjs`、`subagent-integration-results.test.mjs`、`subagent-integration-recovery.test.mjs` | 三系统；根目录无覆盖发布包含 Windows 专属断言 |
+| v8 协议、草稿/正文/回拉帧、消息边界、分配、关闭和工具资源 | `subagent-protocol-v8.test.mjs`、`subagent-bridge-v8.test.mjs` | 三系统 |
+| 7 动词参数组合、UTF-8 分页、`--json`、文件导出与输出格式 | `subagent-runtime-logic.test.mjs` | 三系统；真实模块与临时状态，Windows 原生调用使用受控替身 |
+| 共享 Adapter 停止触发、草稿节流与截止时间 | `subagent-adapter-common.test.mjs` | 三系统；真实 JSONL 连接与受控时间 |
+| 分文件所有权、72h 默认留存、历次历史保留、整块脱敏、`list` 批量校验与回拉不降级 | `subagent-storage.test.mjs` | 三系统 |
+| 父命令安装闭环、指令文件、跨平台句柄、通信、断点保正文、worker 竞态、TTL 和清理 | `subagent-integration-communication.test.mjs`、`subagent-integration-results.test.mjs`、`subagent-integration-recovery.test.mjs`、`subagent-integration-resume.test.mjs`、`subagent-integration-resume-output.test.mjs` | 三系统；根目录无覆盖发布包含 Windows 专属断言 |
 | 初始化观察窗口、能力补报与启动失败后的固定结果 | `subagent-integration-initialization.test.mjs` | 三系统 |
-| 诊断脱敏、输出预算及完整导出 | `subagent-integration-reports.test.mjs` | 三系统 |
-| Antigravity 通信状态与真实文件桥接 | `antigravity-adapter.test.mjs` | 三系统；状态分支使用真实内存通道，代表用例使用真实文件扫描与投递 |
-| 私有权限、链接拒绝、参数保真、所属进程与孤儿清理 | `subagent-platform.test.mjs` | 三系统 |
+| 诊断脱敏、内联预算、UTF-8 分页及完整导出 | `subagent-integration-reports.test.mjs` | 三系统 |
+| Antigravity 通信状态、草稿帧与真实文件桥接 | `antigravity-adapter.test.mjs` | 三系统；状态分支使用真实内存通道，代表用例使用真实文件扫描与投递 |
+| 私有权限、链接拒绝、参数保真、所属进程与孤儿清理 | `subagent-platform.test.mjs`、`subagent-platform-failures.test.mjs` | 三系统 |
 | 包管理器 shim、Job 环境、隔离 home 与系统 API | `subagent-platform.test.mjs` | Windows |
 | 共享进程组保护、停止后保留调用者 | `subagent-platform.test.mjs` | macOS、Linux |
-| 内建适配器的输入、协议、停止与安装资源闭包 | `adapters-integration-inputs.test.mjs`、`adapters-integration-protocol.test.mjs`、`adapters-integration-control.test.mjs` | 三系统 |
+| 内建适配器的输入、协议、停止、精确 `turnId` 回拉与安装资源闭包 | `adapters-integration-inputs.test.mjs`、`adapters-integration-protocol.test.mjs`、`adapters-integration-control.test.mjs`、`adapters-integration-recovery.test.mjs` | 三系统 |
 | 确定性 Eval 消费者 | manifest 中其余测试入口 | 按各用例的平台条件执行 |
 
 ## Windows 文件占用与跨卷资格
@@ -47,7 +48,7 @@ node <prepared-plugin>/scripts/subagent-windows-file-boundaries.mjs
 
 使用 AW 已构建的临时插件，继承资格 runner 按当前候选准备的 `AW_NATIVE_TOOL_CONTEXT`。不从源码目录直接启动，也不在该脚本中下载工具。
 
-覆盖真实 `FileShare.None` 占用时原子更新失败、原值保留与解锁恢复，以及跨卷的 start/send/wait/result/export、中文与 CRLF 保真、主动停止和所属进程清理。运行目录或 `%SystemRoot%/Temp` 中至少一处必须与系统临时目录位于不同卷。脚本检查原生卷身份；没有所需卷时失败，不用另一个目录冒充跨卷。
+覆盖真实 `FileShare.None` 占用时原子更新失败、原值保留与解锁恢复，以及跨卷的 run/send/wait/read/export、中文与 CRLF 保真、主动停止和所属进程清理。运行目录或 `%SystemRoot%/Temp` 中至少一处必须与系统临时目录位于不同卷。脚本检查原生卷身份；没有所需卷时失败，不用另一个目录冒充跨卷。
 
 发布 CI 的 Windows 资格步骤可直接调用此入口。成功须有 `qualification.complete` 且 `pass: true`；非 Windows 的 `notApplicable` 不构成成功证据。
 

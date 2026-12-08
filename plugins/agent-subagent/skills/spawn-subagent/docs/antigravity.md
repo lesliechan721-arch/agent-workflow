@@ -1,6 +1,6 @@
 # Antigravity 适配器
 
-公共要求见 [配置与接入](configuration.md)、[Adapter v7](protocol.md) 和 [运行生命周期](runtime.md)。
+公共要求见 [配置与接入](configuration.md)、[Adapter v8](protocol.md) 和 [运行生命周期](runtime.md)。
 
 > 注：本文件描述外部执行器 `adapter: "antigravity"`（基于无头 `agy` CLI）。Antigravity 宿主的**原生**子代理委派（顶层交互会话优先 `swarm`、受限时回退 `invoke_subagent`）由 `scripts/render-artifacts.mjs` 渲染至 `SKILL.md` 的 Antigravity 原生分支，不经过本外部适配器。
 
@@ -33,7 +33,7 @@ Guide 使用 `AW_COMMAND_HOST` 中核验过的 Node、AW CLI 和 `AW_HOME` 运�
 
 实际调用使用固定的 Node、AW CLI entry 和 `command run <来源>/agent-subagent/<平台> -- message`，随后传 `--bridge <当前私有绑定>` 及 `send`/`receive` 参数。提示和 allow 使用同一前缀。每次调用仍校验桥接文件、归属、关闭和大小。
 
-授权规则只在本次 `agy` 进程的 `--settings <私有执行目录>/antigravity-settings.json` 生效。token 前缀规则和整行 regex 规则均匹配到 `-- message`，支持裸写、单引号、双引号和后续字面量参数。规则校验拒绝更换调用目标、插入 Node 选项及 shell 展开、重定向、管道或串联动作。`start`、`stop` 等父侧动作保留宿主的原有权限检查。复杂主机路径及未验证平台返回 `communicationPermissionUnsupported`。
+授权规则只在本次 `agy` 进程的 `--settings <私有执行目录>/antigravity-settings.json` 生效。token 前缀规则和整行 regex 规则均匹配到 `-- message`，支持裸写、单引号、双引号和后续字面量参数。规则校验拒绝更换调用目标、插入 Node 选项及 shell 展开、重定向、管道或串联动作。`run`、`stop` 等父侧动作保留宿主的原有权限检查。复杂主机路径及未验证平台返回 `communicationPermissionUnsupported`。
 
 只读校验有效后端用户目录的 `~/.gemini/antigravity-cli/settings.json`。agy 的会话配置会替换显式提供的 allow 数组，因此先保留原 allow 的顺序，再去重补齐本次两条规则。私有文件仅包含 `permissions.allow`；不复制其它用户字段、凭据或限制。未指定的 ask/deny、strict、项目和管理策略仍由 agy 原生加载。重复启动或恢复重新生成当前执行文件，不向用户配置追加规则；raw args 中 `--settings` 及其等号形式由 adapter 拒绝。
 
@@ -45,12 +45,14 @@ Guide 使用 `AW_COMMAND_HOST` 中核验过的 Node、AW CLI 和 `AW_HOME` 运�
 
 首条及后续输入均为 user NDJSON。活动轮不自动开始下一轮；父输入留在共享队列，已有 `receive` 优先。result 只结束当前轮；边界处同一输入只通过自动输入或 `receive` 其中一条路径消费，至多一个自动提交等待确认。`stdin.write` 成功只证明写管道，submitted 需要同一 conversation 中新增且可关联的 `user_input`/`DONE`；旧事件或重复 step 不作确认。写后断线且无确认保留 `unknown`，确定未接受才为 `notSubmitted`，不按回答猜测、不自动重发。该映射未获真实证据时不能发布自动交付能力。
 
-原生 `result.status` 为 `ERROR` 时，初始化失败和运行中失败均返回 `backendFailed`，并将有效文本 `result.error` 作为故障说明放入 `message`，由正常 `wait`/`result` 输出 diagnostic。说明先按现有凭据规则脱敏，再按 Unicode 字符边界限制为 512 UTF-8 字节，为启动回执的恢复提示预留展示预算，超长时标明截断；缺失或无效的 error 使用简短替代说明，不转交原始 stderr。恢复会话可能带出历史错误，该说明只表示后端报告的原因，不证明错误发生在本轮，也不以退出 0 或非空正文覆盖 `ERROR`。
+原生 `result.status` 为 `ERROR` 时，初始化失败和运行中失败均返回 `backendFailed`，并将有效文本 `result.error` 作为故障说明放入 `message`，由正常 `wait`/`read` 输出 diagnostic。说明先按现有凭据规则脱敏，再按 Unicode 字符边界限制为 512 UTF-8 字节，为启动回执的恢复提示预留展示预算，超长时标明截断；缺失或无效的 error 使用简短替代说明，不转交原始 stderr。续跑会话可能带出历史错误，该说明只表示后端报告的原因，不证明错误发生在本轮，也不以退出 0 或非空正文覆盖 `ERROR`。
+
+适配器消费 `step_update.text_delta` 累计用户可见文本并按节流或步边界发 `draft` 帧，在最终回答就绪时先发 `answer` 帧；同时通过 `binding` 帧保存 `conversation_id` 与基线 `step_index`，`capabilities.recovery` 声明为 `unsupported`。
 
 后端 `num_turns` 是会话累计统计，只验证其类型和非负安全整数，不与本次输入数比较。result 仍须有活动输入、无 pending、本次 `acceptedCount=inputCount`、正确会话及唯一终态；成功还需要至少一条输入、`SUCCESS`、退出 0 和非空正文。run 使用最后一个已确认成功轮次的完整 `result.response`，不默认拼接所有轮。后续轮失败时不能以旧回答宣布成功，可明确保留部分结果。关闭前分类已接受输入，停止子侧发送，发 closing，再关闭 stdin 并取得本进程退出及所属后代证据；迟到输入不开新轮，无待办则自然结束。关闭 stdin 不等于取消；`stop`/deadline 只处理可证明归属的进程树，不发 Claude `control_request`，不按进程名杀其它 `agy` 或共享服务。exit 0、部分正文或单轮 `SUCCESS` 均不足以证明 run 成功，停止或清理不明保留 `unknown`。
 
-## 恢复与工具重绑
+## 续跑与工具重绑
 
-恢复通过 `--conversation <sessionId>` 选择绑定 conversation，实际 init 返回的 `conversation_id` 必须相同；获得真实 ID 后及时发送 session 帧。每次新建当前 command bridge，重新检查 `run_command` 能力和必要权限，并把当前工具调用说明加入本次新消息，不重复初始任务或旧输入。会话不存在、ID 不符或不接受输入时明确失败，不使用 `--continue` 选择其它会话、不 fork、不新建回退，也不重试不明投递。用户正常会话根及认证设置保留，后端会话不存于 AW 的临时 `adapter/` 中。
+续跑通过 `--conversation <sessionId>` 选择绑定 conversation，实际 init 返回的 `conversation_id` 必须相同；获得真实 ID 后及时发送 `binding` 帧。仅在 `--interactive` 开启时新建当前 command bridge，重新检查 `run_command` 能力和必要权限，并把当前工具调用说明加入本次新消息，不重复初始任务或旧输入。会话不存在、ID 不符或不接受输入时明确失败，不使用 `--continue` 选择其它会话、不 fork、不新建回退，也不重试不明投递。用户正常会话根及认证设置保留，后端会话不存于 AW 的临时 `adapter/` 中。
 
 该路径仍须在实际 `agy`、账户、权限模式和原生操作系统上验证；协议实现与公开 CLI 说明不构成真实恢复或工具交付验收。没有实际运行证据时保留此限制，不从其它后端通过外推。

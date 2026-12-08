@@ -237,7 +237,7 @@ describe('plugin scripts staging smoke', () => {
       const component = projected.components.find((item) => item.id === 'spawn-subagent-skill')!;
       const skill = path.join(projected.bundle!.stagingRoot, 'skills', component.nativeName);
       expect(await fs.readFile(path.join(skill, 'references/external-execution.md'), 'utf8'))
-        .toContain('aw command run fixture/agent-subagent/codex -- start --executor');
+        .toContain('aw command run fixture/agent-subagent/codex -- run --executor');
       expect(await fs.readFile(path.join(skill, 'references/executor-selection.md'), 'utf8'))
         .toContain('aw command run fixture/agent-subagent/codex -- inspect --executor');
       await expect(fs.pathExists(path.join(skill, 'scripts/subagent.mjs'))).resolves.toBe(false);
@@ -280,7 +280,7 @@ describe('plugin scripts staging smoke', () => {
       ], { env: { ...env, AW_COMMAND_RUNTIME_CONFIG: JSON.stringify({
         schemaVersion: 1, packageId: command.packageId, revision: path.basename(resourceRoot), scope: 'platform', platform: 'codex',
       }) } });
-      expect(JSON.parse(installedConfig.stdout)).toMatchObject({ platform: 'codex', values: { subagentCommands, subagentRetentionHours: 24 } });
+      expect(JSON.parse(installedConfig.stdout)).toMatchObject({ platform: 'codex', values: { subagentCommands, subagentRetentionHours: 72 } });
       async function assertNoPe(directory: string): Promise<void> {
         for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
           const target = path.join(directory, entry.name);

@@ -8,13 +8,27 @@ import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
 import { communicationCommand } from '../commands/scripts/runtime/managed-host.mjs';
 import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
 
-const resourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
+const sourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
 const selector = 'one/agent-subagent';
 const digest = (hex) => `sha256:${hex.repeat(64)}`;
+
+async function installResources(resourceRoot) {
+  await fs.mkdir(path.join(resourceRoot, 'scripts', 'adapters'), { recursive: true });
+  await fs.mkdir(path.join(resourceRoot, 'assets'), { recursive: true });
+  for (const file of ['worker.mjs', 'adapters/antigravity-v8.mjs']) {
+    await fs.copyFile(path.join(sourceRoot, 'scripts', file), path.join(resourceRoot, 'scripts', file));
+  }
+  const taskInstructions = process.env.AW_PLUGIN_EVENT === 'test'
+    ? path.join(sourceRoot, 'assets/task-instructions.md')
+    : path.join(sourceRoot, '../shared/task-instructions.md');
+  await fs.copyFile(taskInstructions, path.join(resourceRoot, 'assets/task-instructions.md'));
+  return resourceRoot;
+}
 
 async function fixture(t, platform = 'codex') {
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-communication-host-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const resourceRoot = await installResources(path.join(directory, 'installed'));
   const producer = { sourceId: 'one', sourceIdentity: digest('a'), pluginName: 'agent-subagent' };
   const installedIdentity = { ...producer, pluginId: selector, platform, pluginVersion: '1.0.0', sourceContentDigest: digest('b') };
   const route = { name: 'message', runner: 'node', entry: 'scripts/message.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' };
@@ -41,7 +55,7 @@ process.exitCode=partial?4:0;`);
   await save();
   return { directory, target, route, host, environment, snapshot, selected, save,
     calls: async () => (await fs.readFile(capture, 'utf8')).trim().split('\n').map(JSON.parse),
-    prepare: () => prepareRun(selected(), { prompt: 'task', workspace: directory }, { environment }) };
+    prepare: () => prepareRun(selected(), { prompt: 'task', workspace: directory, interactive: true }, { environment }) };
 }
 
 // Test Value Gate: public command show evidence and exact AW argv protect the
@@ -98,22 +112,13 @@ test('communication requires the verified owner, code, revision and exact named 
     await f.save(commands);
     await assert.rejects(f.prepare(), { code: 'managedCommandUnavailable' }, name);
   }
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: {} }), { code: 'managedCommandHostMissing' });
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: { ...f.environment, AW_HOME: '/other-home' } }), { code: 'managedCommandHostInvalid' });
+  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory, interactive: true }, { environment: {} }), { code: 'managedCommandHostMissing' });
+  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory, interactive: true }, { environment: { ...f.environment, AW_HOME: '/other-home' } }), { code: 'managedCommandHostInvalid' });
 });
 
 test('communication resume follows a snapshot-only revision switch and rejects changed execution evidence', async (t) => {
   const f = await fixture(t);
-  const revision = async (name) => {
-    const root = path.join(f.directory, name);
-    await fs.mkdir(path.join(root, 'scripts', 'adapters'), { recursive: true });
-    for (const file of ['worker.mjs', 'adapters/antigravity-v7.mjs']) {
-      await fs.copyFile(path.join(resourceRoot, 'scripts', file), path.join(root, 'scripts', file));
-    }
-    await fs.mkdir(path.join(root, 'assets'), { recursive: true });
-    await fs.copyFile(path.join(resourceRoot, 'assets/task-instructions.md'), path.join(root, 'assets/task-instructions.md'));
-    return root;
-  };
+  const revision = (name) => installResources(path.join(f.directory, name));
   f.snapshot.resourceRoot = await revision('previous');
   await f.save([{ ...f.target, resourceRoot: f.snapshot.resourceRoot }]);
   const prepared = await f.prepare();
@@ -122,11 +127,11 @@ test('communication resume follows a snapshot-only revision switch and rejects c
   await f.save([{ ...f.target, resourceRoot: nextRoot }]);
   await fs.rm(f.snapshot.resourceRoot, { recursive: true });
   const runtimeSnapshot = { ...f.snapshot, resourceRoot: nextRoot };
-  const options = { runtimeSnapshot, environment: f.environment };
+  const options = { runtimeSnapshot, environment: f.environment, interactive: true };
   const resumed = await prepareResume(configuration, 'next task', 'same-session', options);
   assert.equal(resumed.request.sessionId, 'same-session');
   assert.equal(resumed.request.prompt, 'next task');
-  assert.equal(resumed.executable.entrypoint, path.join(nextRoot, 'scripts/adapters/antigravity-v7.mjs'));
+  assert.equal(resumed.executable.entrypoint, path.join(nextRoot, 'scripts/adapters/antigravity-v8.mjs'));
   assert.deepEqual(resumed.communicationLaunch, prepared.communicationLaunch);
   assert.deepEqual(await communicationCommand(resumed.environment), await communicationCommand(prepared.environment));
   for (const replacement of [{ sourceIdentity: digest('c') }, { pluginVersion: '2.0.0' }, { sourceContentDigest: digest('d') }]) {
@@ -159,7 +164,7 @@ test('communication rejects unrelated plugin identities and unsupported Guide pl
   ]) {
     const changed = { ...f.snapshot, installedIdentity: { ...f.snapshot.installedIdentity, ...replacement } };
     const selected = selectExecution(changed, { executor: 'agy' });
-    await assert.rejects(prepareRun(selected, { prompt: 'task', workspace: f.directory },
+    await assert.rejects(prepareRun(selected, { prompt: 'task', workspace: f.directory, interactive: true },
       { environment: f.environment }), { code: 'managedCommandUnavailable' });
   }
   await assert.rejects(f.calls(), { code: 'ENOENT' });

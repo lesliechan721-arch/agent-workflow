@@ -21,7 +21,7 @@ const staticCommand = { sourceDir: './tools', mode: 'static', routes: {} };
 const dynamicCommand = { sourceDir: './tools', mode: 'dynamic', refreshKeys: [] };
 const scripts = { artifacts: { render: { runner: 'node', path: './render.mjs' } } };
 const launch = { runner: 'node', entry: 'bin/check.mjs' };
-const adapterContract = { id: 'aw.subagent-adapter.v7', title: 'ACP', description: 'Adapter', defaultKey: 'acp-1' };
+const adapterContract = { id: 'aw.subagent-adapter.v8', title: 'ACP', description: 'Adapter', defaultKey: 'acp-1' };
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     schemaVersion: 4, name: 'example-plugin', version: '1.0.0', description: 'Test',

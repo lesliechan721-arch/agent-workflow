@@ -12,7 +12,7 @@ import { fixtureCommandHost, pluginBinding, adapterDescriptor } from './fixtures
 import { eventually, sleep } from './fixtures/subagent-integration.mjs';
 
 const configured = { key: 'offline', ...pluginBinding, modelsPolicy: 'override', models: [{ id: 'first', default: true }] };
-const dynamic = { protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
+const dynamic = { protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
   models: [{ id: 'first', isDefault: true, efforts: ['low'], description: 'from probe' }, { id: 'second' }] };
 const env = { API_KEY: 'private-api-key' };
 
@@ -189,9 +189,9 @@ test('target-scoped validation isolates malformed external executors and warns o
   ]);
 });
 
-test('start reads only the external registry and retention, not native model annotations', async () => {
+test('run reads only the external registry and retention, not native model annotations', async () => {
   const calls = [];
-  await assert.rejects(executeCommand(parseCommand(['start', '--executor', 'missing', '--prompt', 'sample task']), {
+  await assert.rejects(executeCommand(parseCommand(['run', '--executor', 'missing', '--prompt', 'sample task']), {
     readCommandRuntimeConfig: ({ keys }) => {
       calls.push(keys);
       return { platform: 'codex', installedIdentity: { platform: 'codex' }, resourceRoot: process.cwd(),
@@ -229,13 +229,13 @@ test('static overrides and an offline registry listing never start a probe', asy
   assert.deepEqual(multiDefault.diagnostics.map((d) => [d.code, d.severity]), [['introspectionMultipleDefaultModels', 'warning']]);
 });
 
-test('a plugin adapter receives one v7 no-task frame and the merged directory preserves order and masks credentials', async (t) => {
+test('a plugin adapter receives one v8 no-task frame and the merged directory preserves order and masks credentials', async (t) => {
   const workspace = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-introspect-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const entrypoint = path.join(workspace, 'adapter.mjs');
   await writeFile(entrypoint, `import assert from 'node:assert/strict';
     const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
-    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), ${JSON.stringify({ protocolVersion: 7, type: 'introspect', executor: 'local', workspace, args: ['fixture'], options: { inspectMode: 'probe' } })});
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), ${JSON.stringify({ protocolVersion: 8, type: 'introspect', executor: 'local', workspace, args: ['fixture'], options: { inspectMode: 'probe' } })});
     assert.equal(process.env.EXTRA, 'private-api-key');
     assert.equal(process.env.AW_COMMAND_RUNTIME_CONFIG, undefined);
     console.log(JSON.stringify(${JSON.stringify(dynamic)}));`);
@@ -381,13 +381,13 @@ test('inspect CLI accepts batches and maps argument, key and output-budget failu
     const rejected = await run(...args);
     assert.equal(rejected.code, 2);
     assert.equal(rejected.stdout, '');
-    assert.ok(rejected.stderr.includes(`code="${code}"`));
+    assert.ok(rejected.stderr.includes(`code=${code}`));
   }
   await save([{ ...configured, key: 'x'.repeat(32 * 1024) }]);
   const oversized = await run('--all', '--json');
   assert.equal(oversized.code, 1);
   assert.equal(oversized.stdout, '');
-  assert.match(oversized.stderr, /code="introspectionOutputTooLarge"/u);
+  assert.match(oversized.stderr, /code=introspectionOutputTooLarge/u);
 });
 
 // Test Value Gate: the CLI must wait for probe cleanup and leave no regular
@@ -662,7 +662,7 @@ test('batch output trims optional supportedEfforts to stay within budget in both
   const supportedEfforts = Array.from({ length: 128 }, (_, i) => `effort-${String(i).padStart(3, '0')}-${'x'.repeat(245)}`);
   const commands = [{ key: 'local', ...pluginBinding }];
   for (const models of [[], [{ id: 'default-only', isDefault: true }]]) {
-    const frame = { protocolVersion: 7, type: 'introspection', status: 'supported',
+    const frame = { protocolVersion: 8, type: 'introspection', status: 'supported',
       environment: { status: 'available' }, models, supportedEfforts };
     for (const json of [true, false]) {
       const output = await inspectRegistry(commands, parseCommand(['inspect', '--all', ...(json ? ['--json'] : [])]),
@@ -722,7 +722,7 @@ test('inspect filters routingScope, honors --include-explicit, and computes symm
   };
   const probes = {
     'codex-ext': {
-      protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
+      protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
       models: [
         { id: 'gpt-5-mini', efforts: ['low', 'medium'], description: 'fast helper' },
         { id: 'gpt-5.4', efforts: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
@@ -731,7 +731,7 @@ test('inspect filters routingScope, honors --include-explicit, and computes symm
       ],
     },
     'agy-ext': {
-      protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' },
+      protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' },
       models: [
         { id: 'gemini-pro-orchestrator', displayName: 'Gemini Pro Orchestrator', efforts: [] },
         { id: 'gemini-4-carbon-low', displayName: 'Gemini 4 Carbon (Low)', efforts: [] },
@@ -790,7 +790,7 @@ test('inspect filters routingScope, honors --include-explicit, and computes symm
   const bigAgy = { key: 'big-agy', adapter: 'antigravity', routingScope: 'auto' };
   const agyJsonOut = await inspectRegistry([bigAgy], parseCommand(['inspect', '--executor', 'big-agy', '--json']), {
     env: {}, platform: 'antigravity', budgetProfile: 'balanced',
-    probe: () => ({ protocolVersion: 7, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: manyAgyModels }),
+    probe: () => ({ protocolVersion: 8, type: 'introspection', status: 'supported', environment: { status: 'available' }, models: manyAgyModels }),
   });
   assert.ok(Buffer.byteLength(agyJsonOut) <= 32 * 1024);
   const parsedAgy = JSON.parse(agyJsonOut);

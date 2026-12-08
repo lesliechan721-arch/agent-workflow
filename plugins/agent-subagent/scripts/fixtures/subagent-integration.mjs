@@ -18,14 +18,14 @@ const sourceScripts = guideRuntimeScripts(new URL('../', import.meta.url));
 const sourceEntry = path.join(sourceScripts, path.basename(registeredEntry));
 const sourceWorker = path.join(sourceScripts, path.basename(registeredWorker));
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-const terminalPattern = /^(?:<result(?:_[0-9]+)?\b[^\n]*\bstate="(?:completed|failed|cancelled|unknown)"|deferred \S+ state=(?:completed|failed|cancelled|unknown)\b)/m;
+const terminalPattern = /^run \S+ .*\bstate=(?:completed|failed|cancelled|unknown)\b/m;
 const displayLimit = 32768;
 const windows = process.platform === 'win32';
 const batchObservationMs = windows ? 120000 : 5000;
 const testTimeoutMs = windows ? 180000 : 35000;
 const cleanupTimeoutMs = windows ? 45000 : 10000;
 
-// This external v7 adapter owns a separate, bounded local backend process. Every
+// This external v8 adapter owns a separate, bounded local backend process. Every
 // completion uses the observed backend exit code. No model runs in these tests.
 const fakeAdapter = String.raw`
 import fs from 'node:fs/promises';
@@ -52,7 +52,7 @@ const signal = (name) => new Promise((resolve, reject) => {
   void check();
 });
 const emit = (event) => new Promise((resolve, reject) => {
-  process.stdout.write(JSON.stringify({ protocolVersion: 7, ...event }) + '\n', (error) => error ? reject(error) : resolve());
+  process.stdout.write(JSON.stringify({ protocolVersion: 8, ...event }) + '\n', (error) => error ? reject(error) : resolve());
 });
 async function finish(stopped = false) {
   if (finishing) return;
@@ -66,19 +66,26 @@ async function finish(stopped = false) {
     backendExitCode = await backendExit;
   }
   await phase('backendExited');
-  if (ready) await emit({ type: 'closing', reason: stopped ? 'cancelled' : 'completed' });
   const state = stopped ? 'cancelled' : scenario.state ?? 'completed';
   const finalText = scenario.secretOutput ? JSON.stringify({ serviceData: process.env.SERVICE_DATA }) : scenario.finalText ?? 'Complete final answer.';
   if (scenario.secretOutput) process.stderr.write(finalText);
+  if (ready && !stopped && !scenario.skipAnswer) await emit({ type: 'answer', text: finalText });
+  if (scenario.stderrAfterAnswer) {
+    await new Promise((resolve) => process.stderr.write('x'.repeat(8 * 1024 * 1024 + 1), resolve));
+  }
+  if (ready && scenario.closingBeforeGate) await emit({ type: 'closing', reason: 'completed' });
+  if (scenario.answerGate && !stopped) { await phase('answerGateWaiting'); await signal('answer'); }
+  if (ready && !scenario.closingBeforeGate) await emit({ type: 'closing', reason: stopped ? 'cancelled' : 'completed' });
   await emit({ type: 'result', state, generationStarted: ready, backendExitCode,
-    text: stopped ? '' : finalText,
+    ...(scenario.resultText !== undefined ? { text: scenario.resultText } : !ready || stopped || scenario.skipAnswer ? {} : { text: finalText }),
     ...(scenario.resultDiagnostics ? { diagnostics: scenario.resultDiagnostics } : {}),
+    ...(scenario.finalModel ? { model: scenario.finalModel } : {}),
     ...(state === 'completed' ? {} : { code: stopped ? 'fixtureStopped' : 'fixtureFailed' }),
     ...(stopped ? { remoteStopConfirmed: true } : {}) });
   await fs.writeFile(root + '/finished.json', JSON.stringify({ backendExitCode }));
   await phase('resultSent');
   clearTimeout(hardStop);
-  process.exit(0);
+  process.exit(scenario.adapterExitCode ?? 0);
 }
 async function start(frame) {
   await phase('startReceived');
@@ -86,8 +93,8 @@ async function start(frame) {
   const environment = Object.fromEntries(['SOURCE', 'SERVICE_DATA', 'EMPTY', 'EMPTY_REFERENCE', 'ORDINARY_HOST',
     'AW_PLUGIN_CONTEXT', 'AW_SUBAGENT_TEMP_DIR'].map((key) => [key, process.env[key]]));
   const observed = { request: frame, pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), environment };
-  if (scenario.resume && frame.resume && !scenario.sessionAfterReady) {
-    await emit({ type: 'session', sessionId: scenario.sessionId ?? frame.sessionId ?? 'fixture-session' });
+  if ((scenario.resume && frame.resume || frame.sessionId || scenario.recovery) && !scenario.sessionAfterReady) {
+    await emit({ type: 'binding', sessionId: scenario.sessionId ?? frame.sessionId ?? 'fixture-session', turnId: scenario.turnId ?? 'fixture-turn' });
     if (scenario.exitAfterSession) {
       await fs.writeFile(root + '/observed.json', JSON.stringify(observed));
       process.exit(2);
@@ -114,26 +121,43 @@ async function start(frame) {
   if (scenario.readyGate) { await phase('readyGateWaiting'); await signal('ready'); }
   if (scenario.readyDelay) await new Promise((resolve) => setTimeout(resolve, scenario.readyDelay));
   if (finishing) return;
-  await emit({ type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: !frame.communication ? { status: 'disabled' } : scenario.communication === false ? { status: 'unsupported' } : scenario.descriptor ?? { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' }, resume: { status: !frame.resume ? 'disabled' : scenario.resume ? 'enabled' : 'unsupported' } } }, ...(scenario.diagnostics ? { diagnostics: scenario.diagnostics } : {}) });
+  await emit({ type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: !frame.communication ? { status: 'disabled' } : scenario.communication === false ? { status: 'unsupported' } : scenario.descriptor ?? { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' }, resume: { status: !frame.resume ? 'disabled' : scenario.resume ? 'enabled' : 'unsupported' }, recovery: { status: scenario.recovery ? 'enabled' : 'unsupported' } } }, ...(scenario.diagnostics ? { diagnostics: scenario.diagnostics } : {}) });
   ready = true;
   await phase('readySent');
-  for (const text of scenario.messages ?? []) await emit({ type: 'message', text });
+  if (scenario.sessionAfterReady && !scenario.repeatSessionOnInput) await emit({ type: 'binding', sessionId: scenario.sessionId ?? frame.sessionId ?? 'fixture-session' });
+  for (const frame of scenario.initialTurnFrames ?? []) await emit(frame);
+  for (const text of scenario.drafts ?? []) await emit({ type: 'draft', text });
+  if (frame.communication) for (const text of scenario.messages ?? []) await emit({ type: 'message', text });
   await fs.writeFile(root + '/published.json', '{}');
   await phase('published');
   if (scenario.finishImmediately) { await finish(); return; }
   void signal('finish').then(() => finish()).catch(() => process.exit(2));
 }
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-for await (const line of lines) {
+const input = lines[Symbol.asyncIterator]();
+for await (const line of input) {
   const frame = JSON.parse(line);
+  if (frame.type === 'recover') {
+    const second = await input.next();
+    if (!second.done) process.exit(2);
+    await fs.appendFile(root + '/recoveries.jsonl', JSON.stringify(frame) + '\n');
+    const status = frame.binding.turnId !== (scenario.recoveryTurn ?? scenario.turnId ?? 'fixture-turn') ? 'ambiguous' : scenario.recoveryStatus ?? 'recovered';
+    await emit({ type: 'recovery', status, ...(status === 'recovered'
+      ? { turnStatus: 'completed', text: scenario.recoveryText ?? 'Recovered exact turn.' } : { code: 'fixtureRecovery' }) });
+    clearTimeout(hardStop);
+    finishing = true;
+    break;
+  }
   if (frame.type === 'start') { void start(frame).catch(() => process.exit(2)); continue; }
   if (frame.type === 'stop') { void finish(true).catch(() => process.exit(2)); continue; }
   if (frame.type === 'message') {
     await fs.appendFile(root + '/inputs.jsonl', JSON.stringify(frame) + '\n');
-    if (scenario.repeatSessionOnInput) await emit({ type: 'session', sessionId: scenario.sessionId ?? 'fixture-session' });
+    if (scenario.repeatSessionOnInput) await emit({ type: 'binding', sessionId: scenario.sessionId ?? 'fixture-session' });
+    for (const event of scenario.beforeDelivery ?? []) await emit(event);
     const status = scenario.delivery ?? 'submitted';
     await emit({ type: 'delivery', id: frame.id, status,
       ...(status === 'submitted' ? {} : { code: 'fixtureDeliveryUnknown', message: 'Fixture input submission is unknown.' }) });
+    for (const event of scenario.afterDelivery ?? []) await emit(event);
     if (scenario.echo) await emit({ type: 'message', text: frame.text });
   }
 }
@@ -150,40 +174,67 @@ async function eventually(read, description, milliseconds = windows ? 30000 : 50
   } while (Date.now() < end);
   throw new Error(`Timed out waiting for ${description}.`, { cause: latest });
 }
-const blockPattern = /^<((?:message|input|result|diagnostic)(?:_[0-9]+)?)([^>\n]*)>\n([\s\S]*?)\n<\/\1>\n/gm;
-const decodeAttribute = (value) => value.replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&');
+const inlineBody = (output) => {
+  const start = output.indexOf('\n---\n');
+  return start < 0 ? undefined : output.slice(start + 5);
+};
+const controlLines = (output) => output.split('\n---\n', 1)[0].split('\n');
+function attributes(line) {
+  return Object.fromEntries([...line.matchAll(/(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|[^\s"]+)/g)].map(([, key, value]) =>
+    [key, value.startsWith('"') ? JSON.parse(value) : value]));
+}
 function records(output) {
-  return [...output.matchAll(blockPattern)].map((match) => ({
-    kind: match[1].replace(/_[0-9]+$/, ''), text: match[3],
-    attributes: Object.fromEntries([...match[2].matchAll(/([a-z_]+)="([^"]*)"/g)].map((entry) => [entry[1], decodeAttribute(entry[2])])),
-  }));
+  return controlLines(output).flatMap((line) => {
+    const values = attributes(line);
+    if (line.startsWith('diagnostic ')) return [{ kind: 'diagnostic', text: values.message, attributes: values }];
+    if (line.startsWith('event ') && values.type === 'message') return [{ kind: 'message', text: values.text, attributes: values }];
+    if (line.startsWith('input ') || line.startsWith('event ') && values.type === 'delivery') {
+      return [{ kind: 'input', text: values.text, attributes: values }];
+    }
+    return [];
+  });
 }
 function blocks(output, kind) {
-  const name = kind === 'FINAL' ? 'result' : kind.toLowerCase();
-  return records(output).filter((record) => record.kind === name).map((record) => record.text);
+  if (kind === 'FINAL') {
+    const body = inlineBody(output);
+    return body === undefined ? [] : [body];
+  }
+  return records(output).filter((record) => record.kind === kind.toLowerCase()).map(({ text }) => text);
 }
 function field(output, key) {
-  const controls = output.replace(blockPattern, '');
-  const attribute = controls.match(new RegExp(`(?:^| )${key}=([^ \\n]+)`, 'm'))?.[1];
-  if (attribute !== undefined) return attribute;
-  if (key === 'run') {
-    const handle = controls.match(/^(?:started|starting|start_failed|ready|queued|stopped|stopping|deferred|exported) (aw6-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22})(?=\s|$)/m)?.[1];
-    if (handle) return handle;
+  if (output.startsWith('{')) {
+    const data = JSON.parse(output);
+    return data[key] ?? data.error?.[key];
   }
-  for (const kind of ['result', 'input', 'message', 'diagnostic']) {
-    const value = records(output).find((record) => record.kind === kind && Object.hasOwn(record.attributes, key))?.attributes[key];
+  for (const line of controlLines(output)) {
+    if (key === 'run') {
+      const handle = /^(?:run|send|stop) (aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22})(?=\s|$)/.exec(line)?.[1];
+      if (handle) return handle;
+    }
+    const value = attributes(line)[key];
     if (value !== undefined) return value;
   }
 }
 function bounded(result) {
   assert.ok(Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr) <= displayLimit, 'Response exceeds 32768 bytes.');
-  assert.ok(Buffer.byteLength(result.stderr) <= 1024, 'Diagnostics exceed 1024 bytes.');
 }
 function successful(result, command) {
   assert.equal(result.code, 0, `${command}: ${result.stdout}\n${result.stderr}`);
-  const expected = { start: /^started /m, send: /^queued /, wait: /^(?:ready |more=true$|<(?:message|input|result|diagnostic)|deferred |timeout$|settled$)/m,
-    result: /^(?:<(?:message|input|result|diagnostic)|exported )/, stop: /^stopp(?:ed|ing) / };
-  assert.match(result.stdout, expected[command]);
+  const expected = { run: /^run /m, send: /^send /, wait: /^wait /m, read: /^run /, stop: /^stop / };
+  if (result.stdout.startsWith('{')) assert.equal(JSON.parse(result.stdout).operation, command);
+  else assert.match(result.stdout, expected[command]);
+}
+
+// Staged tests already have the materialized reader. A source-tree fixture
+// copies the canonical reader into its isolated installation instead.
+export async function copyRuntimeScripts(destination) {
+  await fs.cp(sourceScripts, destination, { recursive: true });
+  const reader = path.join(destination, 'runtime', 'native-tool-reader.mjs');
+  try { await fs.access(reader); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    await fs.copyFile(new URL('../../../../packages/native-runtime/src/reader-runtime.mjs', import.meta.url), reader);
+  }
 }
 
 async function fixture(t, { diagnostics = false } = {}) {
@@ -200,8 +251,16 @@ async function fixture(t, { diagnostics = false } = {}) {
   let installed = path.join(directory, 'installed guide 中文');
   const generations = path.join(directory, 'generations.log');
   await Promise.all([fs.mkdir(temporaryRoot), fs.mkdir(workspace), fs.mkdir(installed)]);
-  await fs.cp(sourceScripts, path.join(installed, 'scripts'), { recursive: true });
-  await fs.cp(path.join(sourceScripts, '../assets'), path.join(installed, 'assets'), { recursive: true });
+  await copyRuntimeScripts(path.join(installed, 'scripts'));
+  const assets = path.join(installed, 'assets');
+  await fs.cp(path.join(sourceScripts, '../assets'), assets, { recursive: true });
+  // Source runs use the same shared task instructions the build materializes.
+  const taskInstructions = path.join(assets, 'task-instructions.md');
+  try { await fs.access(taskInstructions); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    await fs.copyFile(new URL('../../shared/task-instructions.md', import.meta.url), taskInstructions);
+  }
   await fs.access(path.join(installed, 'scripts', path.relative(sourceScripts, sourceWorker)));
   const adapter = path.join(directory, 'fake-adapter.mjs');
   await fs.writeFile(adapter, fakeAdapter);
@@ -231,7 +290,7 @@ async function fixture(t, { diagnostics = false } = {}) {
 let reads = 0;
 export async function readCommandRuntimeConfig({from, keys, ...extra}) {
   if (++reads !== 1 || from !== new URL('../scripts/subagent.mjs', import.meta.url).href || Object.keys(extra).length) throw new Error('Unexpected reader call');
-  const expected = process.argv[2] === 'start' ? ['subagentCommands', 'subagentRetentionHours']
+  const expected = process.argv[2] === 'run' && !process.argv.includes('--resume') ? ['subagentCommands', 'subagentRetentionHours']
     : process.argv[2] === 'inspect' ? ['subagentCommands', 'budgetProfile'] : ['subagentRetentionHours'];
   if (JSON.stringify(keys) !== JSON.stringify(expected)) throw new Error('Unexpected keys');
   const platform = process.env.FIXTURE_AW_PLATFORM;
@@ -277,7 +336,7 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
         signal.removeEventListener('abort', abort);
         const stdout = Buffer.concat(output).toString('utf8');
         const handle = field(stdout, 'run');
-        if (/^aw6-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/.test(handle ?? '')) handles.add(handle);
+        if (/^aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/.test(handle ?? '')) handles.add(handle);
         let nativeTiming;
         const stderr = Buffer.concat(diagnostics).toString('utf8').split('\n').filter((line) => {
           if (!line.startsWith('AW_SUBAGENT_NATIVE_TIMING ')) return true;
@@ -293,7 +352,7 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
       child.stdin.on('error', () => {}); if (!keepStdinOpen) child.stdin.end(stdin);
     });
   }
-  async function start(scenario = {}, { platform = 'codex', prompt = 'Assigned fixture task.', promptFile, extra = [], env = {}, stdin, cwd } = {}) {
+  async function run(scenario = {}, { platform = 'codex', runWorkspace = workspace, prompt = 'Assigned fixture task.', promptFile, extra = [], env = {}, stdin, cwd } = {}) {
     const runDirectory = path.join(directory, `scenario-${++nextScenario}`);
     const index = nextScenario;
     scenarios.push({ index, directory: runDirectory });
@@ -301,11 +360,12 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
     const scenarioFile = path.join(runDirectory, 'scenario.json');
     await fs.writeFile(scenarioFile, JSON.stringify(scenario));
     const input = promptFile === undefined ? ['--prompt', prompt] : ['--prompt-file', promptFile];
-    const response = await command(['start', '--executor', 'fixture', '--workspace', workspace, ...input, ...extra],
+    const response = await command(['run', '--executor', 'fixture', '--workspace', runWorkspace, ...input, ...extra],
       { env: { ...env, FIXTURE_SCENARIO_FILE: scenarioFile, FIXTURE_RUN_DIRECTORY: runDirectory, FIXTURE_GENERATIONS: generations }, stdin, cwd, platform });
     const run = field(response.stdout, 'run');
     phase('startReturned', { scenario: index, code: response.code, state: field(response.stdout, 'state'), communication: field(response.stdout, 'communication') });
     return { ...response, run, runDirectory, scenario, showDiagnostics: extra.includes('--diagnostics'),
+      env: { FIXTURE_SCENARIO_FILE: scenarioFile, FIXTURE_RUN_DIRECTORY: runDirectory, FIXTURE_GENERATIONS: generations },
       observed: () => eventually(async () => JSON.parse(await fs.readFile(path.join(runDirectory, 'observed.json'), 'utf8')), 'adapter start'),
       published: () => eventually(() => fs.stat(path.join(runDirectory, 'published.json')), 'adapter ready and messages', windows ? 120000 : 15000),
       releaseReady: async () => { phase('releaseReady', { scenario: index }); await fs.writeFile(path.join(runDirectory, 'ready'), ''); },
@@ -318,12 +378,8 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
     };
   }
   async function initialized(started) {
-    assert.match(started.run ?? '', /^aw6-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/, started.stdout + started.stderr);
-    if (started.code === 0) { successful(started, 'start'); return; }
-    assert.equal(started.code, 1, started.stdout + started.stderr);
-    assert.match(started.stdout, /^starting aw6-/);
-    assert.equal(field(started.stderr, 'code'), started.showDiagnostics ? 'startupNotReady' : undefined);
-    t.diagnostic(`AW_SUBAGENT_PARENT_PHASE ${JSON.stringify({ phase: 'continueSamePendingRun', elapsedMs: started.elapsedMs })}`);
+    assert.match(started.run ?? '', /^aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/, started.stdout + started.stderr);
+    successful(started, 'run');
     if (started.scenario.readyGate) await started.releaseReady();
     await started.published();
     // Check the saved ready state without consuming public messages or ready.
@@ -339,10 +395,11 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
     await fs.mkdir(runDirectory);
     const scenarioFile = path.join(runDirectory, 'scenario.json');
     await fs.writeFile(scenarioFile, JSON.stringify(scenario));
-    const response = await command(['send', '--run', previous.run, '--text', text, ...extra], {
+    const response = await command(['run', '--resume', previous.run, '--prompt', text, ...extra], {
       env: { ...env, FIXTURE_SCENARIO_FILE: scenarioFile, FIXTURE_RUN_DIRECTORY: runDirectory, FIXTURE_GENERATIONS: generations },
     });
     return { ...response, run: previous.run, runDirectory, scenario,
+      env: { FIXTURE_SCENARIO_FILE: scenarioFile, FIXTURE_RUN_DIRECTORY: runDirectory, FIXTURE_GENERATIONS: generations },
       observed: () => eventually(async () => JSON.parse(await fs.readFile(path.join(runDirectory, 'observed.json'), 'utf8')), 'resumed adapter start'),
       published: () => eventually(() => fs.stat(path.join(runDirectory, 'published.json')), 'resumed adapter ready', windows ? 120000 : 15000),
       finish: () => fs.writeFile(path.join(runDirectory, 'finish'), ''),
@@ -400,11 +457,12 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
     }, 'fixed terminal evidence and worker exit', windows ? 120000 : 10000);
   }
   async function exportResult(run, { target = path.join(directory, `report-${++nextExport}.txt`), showDiagnostics = false, ...options } = {}) {
-    const response = await command(['result', '--run', run, '--output-file', target, ...(showDiagnostics ? ['--diagnostics'] : [])], options);
-    successful(response, 'result');
+    const response = await command(['read', '--run', run, '--output-file', target, ...(showDiagnostics ? ['--diagnostics'] : [])], options);
+    successful(response, 'read');
     const destination = path.resolve(options.cwd ?? workspace, target);
     const bytes = await fs.readFile(destination);
-    assert.equal(response.stdout, `exported ${run} path=${JSON.stringify(destination)} bytes=${bytes.length} consumed=true\n`);
+    assert.equal(field(response.stdout, 'exported'), destination);
+    assert.equal(Number(field(response.stdout, 'bytes')), bytes.length);
     return { ...response, report: bytes.toString('utf8'), target: destination };
   }
   t.after(async () => {
@@ -428,7 +486,7 @@ export async function readCommandRuntimeConfig({from, keys, ...extra}) {
       finally { await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); phase('cleanupEnd'); }
     }
   }, { timeout: cleanupTimeoutMs + 5000 });
-  return { directory, homeRoot: directory, temporaryRoot, workspace, get installed() { return installed; }, generations, snapshot, snapshots, get config() { return path.join(installed, 'codex.json'); }, save, rotate, command, start, resume, initialized, clock, waitTerminal, evidence, stopped, exportResult, phase };
+  return { directory, homeRoot: directory, temporaryRoot, workspace, environment, get installed() { return installed; }, generations, snapshot, snapshots, get config() { return path.join(installed, 'codex.json'); }, save, rotate, command, run, resume, initialized, clock, waitTerminal, evidence, stopped, exportResult, phase };
 }
 
 

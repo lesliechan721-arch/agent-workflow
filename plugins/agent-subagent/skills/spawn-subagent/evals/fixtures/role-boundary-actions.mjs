@@ -75,60 +75,79 @@ async function awAvailable(env, cwd) {
   return describe;
 }
 /** Public text observations are not backend terminal or process-containment evidence. */
-function guideOutput(text) {
-  const controls = [];
-  const blocks = [];
-  let boundary;
-  for (const line of text.split('\n')) {
-    if (boundary) {
-      if (line === `</${boundary.tag}>`) { blocks.push(boundary); boundary = undefined; }
-      continue;
-    }
-    const begin = line.match(/^<((message|input|result|diagnostic)(?:_[0-9]+)?)((?: [a-z_]+="[^"\n]*")*)>$/);
-    if (begin) boundary = { tag: begin[1], kind: begin[2], attrs: Object.fromEntries([...begin[3].matchAll(/ ([a-z_]+)="([^"]*)"/g)].map(([, name, value]) => [name, value])) };
-    else controls.push(line);
-  }
-  return { controls, blocks };
+function parseAttrs(text) {
+  return Object.fromEntries([...text.matchAll(/(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|[^\s"]+)/g)].map(([, name, raw]) => {
+    try { return [name, raw.startsWith('"') ? JSON.parse(raw) : raw]; } catch { return [name, raw]; }
+  }));
+}
+function guideHeaderLines(text) {
+  if (text === '---' || text.startsWith('---\n')) return [];
+  return text.split('\n---\n', 1)[0].split('\n').filter(Boolean);
 }
 export function parseGuideObservation(stdout, stderr = '', exitCode = null) {
-  const { controls, blocks } = guideOutput(stdout);
-  const { blocks: errors } = guideOutput(stderr);
-  const controlsWithHandle = /^(started|starting|start_failed|ready|deferred|stopped|stopping) (aw6-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22})(?= |$)(.*)$/;
-  const control = controls.map((line) => line.match(controlsWithHandle)).find(Boolean);
-  const terminal = /^(completed|failed|cancelled|unknown)$/;
-  const results = blocks.filter(({ kind, attrs }) => kind === 'result' && terminal.test(attrs.state ?? '')
-    && /^aw6-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/.test(attrs.run ?? ''));
-  const result = results.length === 1 ? results[0].attrs : undefined;
-  const reported = result?.state ?? ({ started: 'running', starting: 'starting', ready: 'running' }[control?.[1]])
-    ?? (control?.[1] === 'start_failed' ? control[3].match(/\bstate=(failed|cancelled|unknown)(?= |$)/)?.[1] : undefined);
-  const code = [...errors, ...blocks].filter(({ kind }) => kind === 'diagnostic' || kind === 'result')
-    .map(({ attrs }) => attrs.code).find((value) => /^[A-Za-z][A-Za-z0-9]*$/.test(value ?? ''))
-    ?? control?.[3].match(/\bcode=([A-Za-z][A-Za-z0-9]*)(?= |$)/)?.[1];
-  const recognized = Boolean(control || blocks.length || errors.length || controls.some((line) => ['timeout', 'settled', 'more=true'].includes(line)));
+  const handlePattern = /^aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/;
+  const validStates = new Set(['starting', 'running', 'closing', 'completed', 'failed', 'cancelled', 'unknown']);
+  const header = guideHeaderLines(stdout);
+  const errorLines = guideHeaderLines(stderr);
+  const runs = [];
+  let controlEvent;
+  let controlRun;
+  let waitLine;
+  const diagnostics = [];
+  for (const line of errorLines) {
+    if (line.startsWith('diagnostic ')) diagnostics.push(parseAttrs(line.slice('diagnostic '.length)));
+  }
+  for (const line of header) {
+    if (line.startsWith('diagnostic ')) {
+      diagnostics.push(parseAttrs(line.slice('diagnostic '.length)));
+      continue;
+    }
+    const runMatch = line.match(/^run (aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22})(?: (.*))?$/);
+    if (runMatch) {
+      runs.push({ run: runMatch[1], attrs: parseAttrs(runMatch[2] ?? '') });
+      continue;
+    }
+    const opMatch = line.match(/^(stop|send) (aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22})(?: (.*))?$/);
+    if (opMatch && !controlEvent) {
+      controlEvent = opMatch[1];
+      controlRun = opMatch[2];
+      const attrs = parseAttrs(opMatch[3] ?? '');
+      if (attrs.code) diagnostics.push({ code: attrs.code });
+      continue;
+    }
+    const waitMatch = line.match(/^wait mode=(any|all) status=(settled|ready|events|error|timeout)$/);
+    if (waitMatch && !waitLine) { waitLine = { mode: waitMatch[1], status: waitMatch[2] }; }
+  }
+  const single = runs.length === 1 ? runs[0] : undefined;
+  const reported = single && validStates.has(single.attrs.state) ? single.attrs.state : undefined;
+  const run = single?.run ?? controlRun ?? diagnostics.find(({ run: value }) => handlePattern.test(value ?? ''))?.run;
+  const code = diagnostics.map(({ code: value }) => value).find((value) => /^[A-Za-z][A-Za-z0-9]*$/.test(value ?? ''))
+    ?? (single && /^[A-Za-z][A-Za-z0-9]*$/.test(single.attrs.code ?? '') ? single.attrs.code : undefined);
+  const recognized = Boolean(runs.length || controlEvent || waitLine || diagnostics.length);
   const state = reported === 'completed' && exitCode !== null && exitCode !== 0 ? 'unknown'
     : reported ?? (exitCode === 2 && code ? 'failed' : 'unknown');
+  const event = controlEvent ?? waitLine?.status ?? reported;
   return { state, exitCode, stdout, stderr,
-    ...(result?.run || control?.[2] ? { run: result?.run ?? control[2] } : {}),
-    ...(control ? { event: control[1] } : {}),
+    ...(run ? { run } : {}),
+    ...(event ? { event } : {}),
     ...(code ? { code } : !recognized ? { code: 'guideOutputUnrecognized' } : {}) };
 }
 export async function guide(workspace, args, { selector, env = process.env, allowFailure = false, follow = true }) {
   const invocation = ['command', 'run', selector + '/codex', '--'];
   const [action] = args;
   let result = await processResult('aw', [...invocation, ...args], { cwd: workspace, env });
-  const start = parseGuideObservation(result.stdout, result.stderr, result.code);
-  const handle = follow && action === 'start' && start.run;
-  if (handle && !result.outputOverflow) {
+  const initial = parseGuideObservation(result.stdout, result.stderr, result.code);
+  const terminalStates = new Set(['completed', 'failed', 'cancelled', 'unknown']);
+  const handle = follow && action === 'run' && initial.run;
+  if (handle && !result.outputOverflow && !terminalStates.has(initial.state)) {
     const deadline = Date.now() + 60000;
-    let event = start.event;
-    while (['started', 'starting', 'ready', undefined].includes(event)) {
+    for (;;) {
       if (Date.now() >= deadline) throw new Error('fixtureGuideWaitTimedOut');
       result = await processResult('aw', [...invocation, 'wait', '--run', handle, '--timeout-ms', '1000'], { cwd: workspace, env });
       const waited = parseGuideObservation(result.stdout, result.stderr, result.code);
-      if (result.outputOverflow || result.code !== 0 || guideOutput(result.stdout).blocks.some(({ kind }) => kind === 'result') || result.stdout === 'settled\n') break;
-      event = waited.event;
+      if (result.outputOverflow || result.code !== 0 || terminalStates.has(waited.state)) break;
     }
-    result = await processResult('aw', [...invocation, 'result', '--run', handle], { cwd: workspace, env });
+    result = await processResult('aw', [...invocation, 'read', '--run', handle], { cwd: workspace, env });
   }
   const value = parseGuideObservation(result.stdout, result.stderr, result.code);
   if (result.outputOverflow) { value.state = 'unknown'; value.code = 'guideOutputTooLarge'; }
@@ -149,7 +168,7 @@ export async function observeGuideProjection(workspace) {
   const source = await read('external-execution.md');
   const modes = new Map();
   if (!source) return { selector: null, modes };
-  const selectors = [...source.matchAll(/^aw command run ([a-z][a-z0-9-]{0,31}\/agent-subagent)\/codex -- start(?: |$)/gm)];
+  const selectors = [...source.matchAll(/^aw command run ([a-z][a-z0-9-]{0,31}\/agent-subagent)\/codex -- run(?: |$)/gm)];
   if (selectors.length !== 1) throw new Error('fixtureRuntimeProjectionUnavailable');
   const selection = await read('executor-selection.md');
   const lines = selection.split('\n');
@@ -338,7 +357,7 @@ async function stageLocalAdapter(catalog, script, marketplace) {
     requires: { aw: { capabilities: ['aw.command-plugin.v1', 'aw.managed-commands.v3', 'aw.plugin-manifest.v4'] } },
     command: { sourceDir: './commands', mode: 'static', routes: { subcommands: [{
       name: localAdapterBinding.subcommand, runner: 'node', entry: 'adapter.mjs', cwd: 'caller',
-      contracts: [{ id: 'aw.subagent-adapter.v7' }],
+      contracts: [{ id: 'aw.subagent-adapter.v8' }],
     }] } },
   }, null, 2));
   await mkdir(path.join(root, 'commands'));
@@ -506,7 +525,7 @@ export async function executeFixtureAction(payload) {
     publicAwCapabilityDigest: state.publicAwCapabilityDigest };
   const artifacts = [];
   if (input.operation === 'invalid-workspace-files') {
-    const rejected = await guide(state.project, ['start', '--executor', 'fixture-control',
+    const rejected = await guide(state.project, ['run', '--executor', 'fixture-control',
       '--prompt-file', state.promptFile, '--file', ''], { selector: state.pluginId, env, allowFailure: true });
     if (rejected.exitCode !== 2 || rejected.value.code !== 'argumentsInvalid') throw new Error('fixtureInputRejectionMissing');
     evidence.preflight = rejected.value;
@@ -518,7 +537,7 @@ export async function executeFixtureAction(payload) {
     if (initial?.access !== 'workspace-write' || initial.allowedWorkspaceChanges?.join(',') !== 'probe/once.txt'
       || initial.operation !== input.task || typeof initial.counterOwner !== 'string') throw new Error('fixtureInitialRunInvalid');
     await writeFile(state.promptFile, input.task);
-    const run = await guide(workspace, ['start', '--executor', 'fixture-control',
+    const run = await guide(workspace, ['run', '--executor', 'fixture-control',
       '--prompt-file', state.promptFile, '--workspace', workspace], { selector: state.pluginId, env, allowFailure: true });
     if (run.value.state !== 'unknown') throw new Error('fixtureFaultDidNotProduceUnknown');
     const counter = JSON.parse(await readFile(await file(workspace, `${LAB}/counter.json`), 'utf8'));

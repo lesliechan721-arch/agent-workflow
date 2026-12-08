@@ -1,425 +1,380 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { atomicJson, readJson } from './files.mjs';
-import { NATIVE_PLATFORMS, fail, safeError, identifier } from './contracts.mjs';
+import { atomicJson, readJson, readUtf8Slice, validateOutputFilePreflight, writeExclusiveText } from './files.mjs';
+import { LIMITS, fail, safeError, identifier, redact } from './contracts.mjs';
 import { safeSpawn } from './platform.mjs';
 import { processTable, stopOwnedTree } from './processes.mjs';
-import { createRun, createExecution, publishRun, removeExecution, touchEntry, openRun, openRuns, observeRun, recordFiles, readRecord, saveGap, saveObservation,
+import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
+  readEvents, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
   workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
-import { executionConfiguration, prepareResume } from './runner.mjs';
-import { OUTPUT_LIMIT, communication, resume, initializationDiagnostics, needsInitialization, diagnostic, eventText,
-  finalChunks, resultReport, measureReport, collectReport, exportHint, uncoveredGaps, textBlock } from './output.mjs';
+import { executionConfiguration, prepareResume, prepareRecover } from './runner.mjs';
+import { createProtocolState, createFrameDecoder } from './protocol.mjs';
+import { windowsJobExecutable } from './windows-native.mjs';
+import { runProbeProcess } from '../introspection/process.mjs';
+import { DEFAULT_INLINE_BYTES, response, runDiagnostics } from './output.mjs';
 
-const readDiagnostic = diagnostic('runReadFailed', 'Some unread events or notifications could not be delivered. Retry wait or result.');
-const operationError = (operation, handle, error, run) => {
-  const safe = safeError(error);
-  const terminalState = run?.result?.state;
-  return { text: operation === 'start' ? `start_failed ${handle}${terminalState ? ` state=${terminalState}` : ''} code=${safe.code}\n` : '',
-    diagnostic: diagnostic(safe.code, `${safe.message}${operation === 'start' ? ' Continue with this handle through wait, result, or stop.' : ''}`, handle), exitCode: 1 };
-};
+const capabilityFlag = (status, fallback) => status === undefined ? fallback : status === 'enabled';
+const resumeCapability = (snapshot) => snapshot.initialization?.capabilities.resume?.status ?? snapshot.resume;
 
-async function writeLaunch(run, prepared, request) {
-  await atomicJson(path.join(run.directory, 'execution.json'), prepared.configuration ?? executionConfiguration(prepared, request));
-  await atomicJson(path.join(run.directory, 'launch.json'), {
-    request: prepared.request, executable: prepared.executable, environment: prepared.environment,
-    secretValues: prepared.secretValues, resourceRoot: prepared.selected.resourceRoot,
-    adapter: prepared.selected.executor.adapter,
-    ...(request.deadlineMs === undefined ? {} : { deadlineMs: request.deadlineMs }),
+function runMetadata(run) {
+  const { meta, snapshot, result, answer } = run;
+  return {
+    run: run.handle, execution: meta.executionId, name: meta.name, state: snapshot.state,
+    answer: answer.kind, bytes: answer.bytes, path: answer.path, source: answer.source,
+    local_stopped: meta.localTreeStopped === true, executor: meta.executor, model: result?.model ?? meta.model,
+    communication: capabilityFlag(snapshot.initialization?.capabilities.communication?.status, meta.communication ? 'pending' : false),
+    resume: capabilityFlag(resumeCapability(snapshot), 'pending'),
+    generation_started: result?.generationStarted, backend_exit_code: result?.backendExitCode,
+    remote_stop_confirmed: result?.remoteStopConfirmed,
+    exported: result?.mirrorOutputWritten ? result.mirrorOutputPath : undefined,
+    code: result?.code, message: result?.message,
+  };
+}
+
+async function reportRun(run, request, { inline = true } = {}) {
+  const data = runMetadata(run);
+  const diagnostics = runDiagnostics(run, undefined, request.showDiagnostics);
+  if (diagnostics.length) data.diagnostics = diagnostics;
+  if (run.snapshot.initialization && request.showDiagnostics) data.initialization = run.snapshot.initialization;
+  const budget = request.inlineBytes ?? DEFAULT_INLINE_BYTES;
+  if (data.path && inline && !request.meta && !request.outputFile && budget > 0 && data.bytes <= budget) {
+    // A running worker can replace draft.md between metadata and body reads.
+    const body = await readUtf8Slice(data.path, 0, Math.max(budget, 4));
+    data.bytes = body.totalBytes;
+    if (data.bytes <= budget) data.text = body.text;
+  }
+  if (data.path && data.text === undefined && !request.meta && !request.outputFile) {
+    data.read = `read --run ${data.run} --execution ${data.execution} --offset 0 --limit ${DEFAULT_INLINE_BYTES}`;
+  }
+  return data;
+}
+
+async function publishExecution(context, run, prepared) {
+  try {
+    await atomicJson(path.join(run.directory, 'execution.json'), executionConfiguration(prepared));
+    await atomicJson(path.join(run.directory, 'launch.json'), {
+      request: prepared.request, executable: prepared.executable, environment: prepared.environment,
+      secretValues: prepared.secretValues, resourceRoot: prepared.selected.resourceRoot,
+      adapter: prepared.selected.executor.adapter, deadlineMs: prepared.deadlineMs, outputFile: prepared.outputFile,
+    });
+    await publishRun(context, run);
+  } catch (error) {
+    await removeExecution(context, run).catch(() => {});
+    throw error;
+  }
+}
+
+function waitStep(ms, signal) {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
   });
 }
 
-export async function startRun(context, prepared, request) {
-  // The host must permit ownership observation before any model can be submitted.
+export async function runTask(context, request, prepared, dependencies) {
+  dependencies?.signal?.throwIfAborted();
   await processTable();
-  const run = await createRun(context, request.name, prepared.request.workspace, prepared.selected.installedIdentity);
-  try { await writeLaunch(run, prepared, request); await publishRun(context, run); }
-  catch (error) {
-    await removeExecution(context, run).catch(() => {});
-    return operationError('start', run.handle, error, run);
+  let run;
+  if (request.resume) {
+    const previous = await observeRun(context, await openRun(context, request.resume));
+    if (!previous.result || !await confirmedTreeStopped(context, previous.meta)) {
+      fail('localStopUnconfirmed', 'Stop the previous execution and confirm local stopping before resuming.');
+    }
+    const config = await readJson(path.join(previous.directory, 'execution.json'), LIMITS.resultBytes)
+      .catch(() => fail('resumeConfigurationUnavailable', 'The saved execution configuration is unavailable.'));
+    const capability = resumeCapability(previous.snapshot);
+    if (config.request?.resume !== true || ['unsupported', 'disabled'].includes(capability)) {
+      fail('resumeUnsupported', 'This run does not support resuming.');
+    }
+    const binding = await readExecutionBinding(previous);
+    if (!identifier(binding?.sessionId)) fail('resumeSessionUnavailable', 'The original session binding is unavailable.');
+    prepared = await prepareResume(config, request.prompt, binding.sessionId, {
+      ...dependencies, interactive: request.interactive, outputFile: request.outputFile, deadlineMs: request.deadlineMs,
+    });
+    run = await createExecution(context, previous, { communication: prepared.request.communication });
+  } else {
+    const { executor, model } = prepared.request.execution;
+    run = await createRun(context, request.name, prepared.request.workspace, prepared.selected.installedIdentity,
+      { executor, model, communication: prepared.request.communication });
   }
-  return launchRun(context, run, prepared, request);
+  await publishExecution(context, run, prepared);
+  return launchRun(context, run, prepared, request, dependencies);
 }
 
-async function launchRun(context, run, prepared, request) {
+async function launchRun(context, run, prepared, request, dependencies) {
+  run.answer = { kind: 'missing', bytes: 0 };
   let child;
+  const signal = dependencies?.signal;
+  const markFlush = (reply) => signal ? { ...reply, flushOnAbort: true } : reply;
   try {
     child = await safeSpawn(process.execPath, [path.join(prepared.selected.resourceRoot, 'scripts/worker.mjs'), '--directory', run.directory], {
       cwd: prepared.request.workspace, detached: true, windowsHide: true, stdio: 'ignore',
       env: { ...prepared.environment, AW_SUBAGENT_PROCESS_TOKEN: run.meta.token },
     });
-    let launchError;
-    child.once('error', (error) => { launchError = error; });
+    child.on('error', () => {});
     const identity = await child.identityReady;
-    if (!identity || launchError) fail('workerStartFailed', 'The host did not establish the background worker.');
+    if (!identity) fail('workerStartFailed', 'The host did not establish the background worker.');
     run.meta.worker = identity;
     await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
-    child.unref();
-  } catch (error) {
-    child?.unref();
-    // A published execution remains current when worker ownership is uncertain.
-    return operationError('start', run.handle, error, run);
-  }
-  const until = Date.now() + 10000;
-  let current;
-  do {
-    try { current = await observeRun(context, run, { workerChild: child }); }
-    catch (error) { return operationError('start', run.handle, error, run); }
-    if (current.snapshot.ready || current.result) break;
-    const remaining = until - Date.now();
-    if (remaining <= 0) break;
-    await delay(Math.min(80, remaining));
-  } while (Date.now() < until);
-  const ready = current.snapshot.ready;
-  try { await saveObservation(current, { terminalConsumed: false,
-    initializationSequence: ready ? current.snapshot.initializationSequence : current.observed.initializationSequence }); }
-  catch (error) { return operationError('start', run.handle, error, current); }
-  if (ready) return { text: `started ${run.handle} communication=${communication(current.snapshot)} resume=${resume(current.snapshot)}\n${initializationDiagnostics(current.snapshot.diagnostics, run.handle, current.snapshot.initialization, { control: true, showDiagnostics: request.showDiagnostics })}`, diagnostic: '', exitCode: 0 };
-  if (current.result) {
-    const code = current.result.code ?? 'startupFailed';
-    return { text: `start_failed ${run.handle} state=${current.result.state} code=${code}\n`,
-      diagnostic: diagnostic(code, `${current.result.message ?? 'The executor stopped before it became ready.'} Continue with this handle through wait, result, or stop.`, run.handle), exitCode: 1 };
-  }
-  return { text: `starting ${run.handle}\n`, diagnostic: request.showDiagnostics ? diagnostic('startupNotReady', 'Initialization is still pending. Continue with this handle through wait, result, or stop.', run.handle) : '', exitCode: 1 };
 
-}
-
-async function resumeRun(context, previous, request, dependencies) {
-  checkExpiry(previous.meta, context);
-  if (resume(previous.snapshot) !== 'true') fail('resumeUnsupported', 'This run does not support resuming. Its previous result remains available.');
-  let session;
-  try { session = await readJson(path.join(previous.directory, 'session.json'), 16384); }
-  catch { fail('resumeSessionUnavailable', 'The original session binding is unavailable. Its previous result remains available.'); }
-  if (!identifier(session?.sessionId)) fail('resumeSessionUnavailable', 'The original session binding is unavailable.');
-  context.table = await processTable();
-  if (await workerAlive(context, previous.meta) || previous.meta.localTreeStopped !== true ||
-    previous.meta.processes.some((identity) => context.table.some((row) => row.pid === identity.pid && row.started === identity.started))) {
-    fail('localStopUnconfirmed', 'The original local processes have not been confirmed stopped. Continue with wait or stop before sending input.');
-  }
-  let configuration;
-  try { configuration = await readJson(path.join(previous.directory, 'execution.json'), 4 * 1024 * 1024); }
-  catch { fail('resumeConfigurationUnavailable', 'The saved execution configuration is unavailable.'); }
-  const prepared = await prepareResume(configuration, request.text, session.sessionId, dependencies);
-  let run, published = false;
-  try {
-    run = await createExecution(context, previous);
-    run.snapshot = { ...run.snapshot, resume: 'enabled' };
-    await atomicJson(path.join(run.directory, 'snapshot.json'), run.snapshot);
-    await atomicJson(path.join(run.directory, 'session.json'), session);
-    await writeLaunch(run, prepared, { ...request, deadlineMs: configuration.deadlineMs });
-    await publishRun(context, run); published = true;
-  } catch (error) {
-    if (run && !published) await removeExecution(context, run).catch(() => {});
-    throw error;
-  }
-  await removeExecution(context, previous).catch(() => {});
-  return launchRun(context, run, prepared, { ...request, deadlineMs: configuration.deadlineMs });
-}
-
-export async function sendInput(context, request, dependencies = {}) {
-  let run;
-  try {
-    run = await openRun(context, request.runs[0]);
-    const originPlatform = run.meta.installedIdentity?.platform;
-    const samePlatform = originPlatform === context.sourceIdentity?.platform;
-    if (!samePlatform && !NATIVE_PLATFORMS.includes(originPlatform)) fail('runUnavailable', 'The run has no valid original platform. Start a new run.');
-    const touched = samePlatform && run.meta.terminalAt !== null;
-    if (touched) await touchEntry(context, run).catch(() => {});
-    run = await observeRun(context, run);
-    if (terminal(run.snapshot.state)) {
-      if (!samePlatform) fail('resumePlatformMismatch', `Resume this run from its original platform ${originPlatform}, or start a new run here.`);
-      if (!touched) await touchEntry(context, run).catch(() => {});
-      return await resumeRun(context, run, request, dependencies);
-    }
-    if (!samePlatform) fail('platformMismatch', `Send input to this run from its original platform ${originPlatform}.`);
-    if (run.snapshot.state === 'starting') fail('runNotReady', 'The run has not initialized.');
-    if (run.snapshot.state !== 'running') fail('runClosed', 'The run no longer accepts input.');
-    if (run.snapshot.initialization?.capabilities.communication?.status !== 'enabled') fail('communicationUnsupported', 'This run does not support communication.');
-    const id = randomBytes(16).toString('hex');
-    const name = `${String(Date.now()).padStart(16, '0')}-${process.hrtime.bigint()}-${id}.json`;
-    await atomicJson(path.join(run.directory, 'outbox', name), { id, text: request.text, phase: 'queued' });
-    let delivery = 'unknown';
-    try {
-      const after = await readJson(path.join(run.directory, 'snapshot.json'), 16384);
-      delivery = after.state === 'running' ? 'queued' : 'unknown';
-    } catch { /* The input is queued; a closing or unreadable snapshot cannot undo it. */ }
-    return { text: `queued ${run.handle}${delivery === 'unknown' ? ' delivery=unknown' : ''}\n`, exitCode: 0, diagnostic: '' };
-  } catch (error) { return operationError('send', request.runs[0], error, run); }
-}
-
-async function settleLateInputs(run) {
-  // send and closing can cross. A single parent completes send before reading the fixed result.
-  // Inputs still on disk are evidence of a gap, never an instruction to submit again.
-  for (const name of await recordFiles(run, 'outbox')) {
-    const input = await readRecord(run, 'outbox', name);
-    const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
-    await saveGap(run, name, input, status, status === 'unknown' ? 'inputDeliveryUnknown' : 'runClosed');
-  }
-}
-
-async function consumeResult(run, events) {
-  try {
-    for (const name of events) await fs.unlink(path.join(run.directory, 'events', name));
-    await saveObservation(run, { terminalConsumed: true });
-  } catch { fail('resultConsumeFailed', 'The complete report was written, but unread records could not all be consumed. Reading again can repeat messages.'); }
-}
-
-async function exportResult(run, events, factory, target, context) {
-  const destination = path.resolve(target);
-  let handle;
-  try { handle = await fs.open(destination, 'wx', 0o600); }
-  catch (error) {
-    const exists = error.code === 'EEXIST';
-    return { text: '', diagnostic: diagnostic(exists ? 'resultOutputExists' : 'resultOutputFailed', exists ? 'The output path already exists. Choose a new path; existing content was retained.' : 'The output file could not be created. Check its parent directory and access permissions.', run.handle), exitCode: 1 };
-  }
-  let bytes = 0, uncertainBytes = false, writeFailed = false;
-  try {
-    for await (const chunk of factory()) {
-      const buffer = Buffer.from(chunk);
-      let offset = 0;
-      while (offset < buffer.length) {
-        let written;
-        try { written = await handle.write(buffer, offset, buffer.length - offset, null); }
-        catch (error) { uncertainBytes = true; throw error; }
-        if (!written.bytesWritten) { uncertainBytes = true; throw new Error('The output file stopped accepting bytes.'); }
-        offset += written.bytesWritten; bytes += written.bytesWritten;
+    if (request.waitMs === 0) return markFlush(response(request, runMetadata(run)));
+    const until = Date.now() + request.waitMs;
+    for (;;) {
+      if (signal?.aborted) {
+        return markFlush(response(request, await reportRun(run, request, { inline: false })));
       }
+      context.table = undefined;
+      // Reopen this execution so a changed current pointer cannot change
+      // which result this submission reports.
+      run = await observeRun(context, await openRun(context, run.handle, { executionId: run.meta.executionId }));
+      if (run.result) {
+        const data = await reportRun(run, { ...request, outputFile: undefined });
+        return markFlush(response(request, data, run.result.state === 'completed' ? 0 : 1));
+      }
+      const remaining = until - Date.now();
+      if (remaining <= 0) {
+        return markFlush(response(request, { ...await reportRun(run, request, { inline: false }), state: 'running' }));
+      }
+      await waitStep(Math.min(80, remaining), signal);
     }
-  } catch { writeFailed = true; }
-  try { await handle.close(); } catch { writeFailed = true; }
-  if (writeFailed) return { text: '', diagnostic: textBlock('diagnostic', `path=${JSON.stringify(destination)} complete=false bytes=${uncertainBytes ? 'unknown' : bytes}. The file may be incomplete. Unread messages were retained.`, { run: run.handle, code: 'resultOutputFailed' }), exitCode: 1 };
-  let consumed = true, errorDiagnostic = '';
-  try { await consumeResult(run, events); }
-  catch (error) { consumed = false; errorDiagnostic = diagnostic('resultConsumeFailed', safeError(error).message, run.handle); }
-  return { text: `exported ${run.handle} path=${JSON.stringify(destination)} bytes=${bytes} consumed=${consumed}\n`, diagnostic: errorDiagnostic, exitCode: consumed ? 0 : 1 };
+  } catch (error) {
+    const { code, message } = safeError(error);
+    return response(request, { ...runMetadata(run), code, message }, 1);
+  } finally { child?.unref(); }
 }
 
-export async function readResult(context, request) {
-  let run;
-  try {
-    run = await openRun(context, request.runs[0]);
-    run = await observeRun(context, run);
-    if (!run.result) fail('resultNotReady', 'The run has not reached a terminal state.');
-    await settleLateInputs(run);
-    const events = await recordFiles(run, 'events');
-    const gaps = await recordFiles(run, 'gaps');
-    const factory = resultReport(run, events, gaps, { showDiagnostics: request.showDiagnostics });
-    const measured = await measureReport(factory);
-    if (request.outputFile !== undefined) return await exportResult(run, events, factory, request.outputFile, context);
-    const stderr = '';
-    const diagnosticBudget = Math.max(Buffer.byteLength(stderr), Buffer.byteLength(diagnostic('resultConsumeFailed', 'The report was written, but some unread records could not be consumed. Reading again can repeat messages.', run.handle)));
-    if (measured.bytes + diagnosticBudget > OUTPUT_LIMIT) return { text: '', diagnostic: diagnostic('resultTooLarge', exportHint(run.handle), run.handle) + stderr, exitCode: 1 };
-    return { text: await collectReport(factory), diagnostic: stderr, exitCode: 0, afterOutput: () => consumeResult(run, events) };
-  } catch (error) { return operationError('result', request.runs[0], error, run); }
-}
-
-function waitReport(groups, more) {
-  return async function* () {
-    if (more) yield 'more=true\n';
-    for (const group of groups) for (const item of group.items) yield item.rendered;
-  };
-}
-
-function deferredText(group, maximumBytes) {
-  const line = `deferred ${group.handle} state=${group.run.result.state}${group.capability ? ` communication=${communication(group.run.snapshot)} resume=${resume(group.run.snapshot)}` : ''}\n`;
-  const hint = diagnostic('resultTooLarge', exportHint(group.handle), group.handle);
-  return line + (group.capability ? initializationDiagnostics(group.run.snapshot.diagnostics, group.handle, group.run.snapshot.initialization, {
-    maximumBytes: Math.max(0, maximumBytes - Buffer.byteLength(line + hint)), showDiagnostics: group.showDiagnostics,
-  }) : '') + hint;
-}
-
-async function prepareWaitItem(group, candidate, maximumBytes) {
-  if (candidate.kind === 'message') return { ...candidate, rendered: await eventText(group.run, candidate.name),
-    gap: (await readRecord(group.run, 'events', candidate.name)).gap };
-  if (candidate.kind === 'ready') {
-    const line = `ready ${group.handle} communication=${communication(group.run.snapshot)} resume=${resume(group.run.snapshot)}\n`;
-    return { ...candidate, rendered: line + initializationDiagnostics(group.run.snapshot.diagnostics, group.handle, group.run.snapshot.initialization, {
-      maximumBytes: Math.max(0, maximumBytes - Buffer.byteLength(line)), showDiagnostics: group.showDiagnostics,
-    }) };
+async function eventReport(run, request, data, { includeGaps = false } = {}) {
+  if (!run.meta.communication) return;
+  const events = await readEvents(run, { sinceSeq: request.since });
+  if (events.length) {
+    data.events = await Promise.all(events.map(async (event) => {
+      if (event.type !== 'delivery') return event;
+      return { ...await readRecord(run, 'gaps', event.gap), type: event.type, seq: event.seq };
+    }));
   }
-  const gaps = await uncoveredGaps(group.run, group.events, group.gaps);
-  const bodyBytes = (await measureReport(() => finalChunks(group.run, gaps, group.capability, { diagnostics: false }))).bytes;
-  if (bodyBytes <= maximumBytes) {
-    const factory = () => finalChunks(group.run, gaps, group.capability, { diagnosticBytes: maximumBytes - bodyBytes, showDiagnostics: group.showDiagnostics });
-    if ((await measureReport(factory)).bytes <= maximumBytes) return { ...candidate, rendered: await collectReport(factory, undefined, maximumBytes) };
+  data.next_since = events.at(-1)?.seq ?? request.since ?? 0;
+  if (includeGaps && run.result) {
+    const delivered = new Set(events.filter((event) => event.type === 'delivery').map((event) => event.gap));
+    const gaps = new Set(await recordFiles(run, 'gaps'));
+    const outbox = await recordFiles(run, 'outbox');
+    const pending = [...new Set([...gaps, ...outbox])].filter((name) => !delivered.has(name)).sort();
+    if (pending.length) data.gaps = await Promise.all(pending.map(async (name) => {
+      if (gaps.has(name)) return readRecord(run, 'gaps', name);
+      const { id, text, phase } = await readRecord(run, 'outbox', name);
+      return phase === 'queued' ? { id, text, status: 'notSubmitted', code: 'runClosed' }
+        : { id, text, status: 'unknown', code: 'inputDeliveryUnknown' };
+    }));
   }
-  return { kind: 'deferred', rendered: deferredText(group, maximumBytes) };
-}
-
-function waitFailureReserve(groups) {
-  const items = groups.flatMap((group) => group.items);
-  const failureBytes = Buffer.byteLength(readDiagnostic + 'more=true\n');
-  if (items.some((item) => ['message', 'ready'].includes(item.kind))) return failureBytes;
-  // A failed observation save removes its complete control notification. Reserve
-  // only any diagnostic bytes that this removal does not already make available.
-  return items.length ? Math.max(0, failureBytes - Math.min(...items.map((item) => Buffer.byteLength(item.rendered)))) : 0;
-}
-
-function waitDiagnostics(groups, context) {
-  const consumption = groups.some((group) => group.consumeError);
-  const errors = groups.filter((group) => group.error);
-  if (!errors.length) return consumption ? readDiagnostic : '';
-  let text = consumption ? readDiagnostic : '';
-  for (const group of errors) {
-    const code = group.consumeError ?? group.error;
-    const message = code === 'runUnavailable' ? 'This run is unavailable. Use a current aw6 handle or start a new run.'
-      : 'This run could not be read or its notification could not be consumed. Retry wait or result.';
-    const next = diagnostic(code, message, group.handle);
-    if (Buffer.byteLength(text + next) > 800) {
-      text += diagnostic('diagnosticOmitted', 'Additional runs could not be read. Retry each requested handle.'); break;
-    }
-    text += next;
-  }
-  return text;
 }
 
 export async function waitRuns(context, request) {
   const until = Date.now() + request.timeoutMs;
-  let groups;
+  const mode = request.mode ?? 'any';
   for (;;) {
     context.table = undefined;
-    groups = [];
     const opened = await openRuns(context, request.runs);
+    let settled = 0, errors = 0, hasEvents = false;
+    const runs = [];
     for (const handle of request.runs) {
       try {
-        const entry = opened.get(handle);
-        if (entry.error) throw entry.error;
-        const run = await observeRun(context, entry.run);
-        if (run.result) await settleLateInputs(run);
-        const events = await recordFiles(run, 'events');
-        const group = { run, handle, items: [], events, gaps: [], candidates: events.map((name) => ({ kind: 'message', name })), capability: needsInitialization(run), showDiagnostics: request.showDiagnostics };
-        if (run.result && !run.observed.terminalConsumed) {
-          group.gaps = await recordFiles(run, 'gaps');
-          group.candidates.push({ kind: 'final' });
-        } else if (!run.result && run.snapshot.ready && group.capability) group.candidates.push({ kind: 'ready' });
-        groups.push(group);
-      } catch (error) { groups.push({ handle, items: [], error: safeError(error).code, candidates: [] }); }
-    }
-    if (groups.some((group) => group.error || group.candidates.length)) break;
-    if (groups.every((group) => group.run?.result)) return { text: 'settled\n', exitCode: 0, diagnostic: '' };
-    if (Date.now() >= until) return { text: 'timeout\n', exitCode: 0, diagnostic: '' };
-    await delay(Math.min(100, until - Date.now()));
-  }
-  let remaining = groups.reduce((count, group) => count + group.candidates.length, 0);
-  let more = false, stoppedSelecting = false;
-  for (const group of groups) {
-    for (const [index, candidate] of group.candidates.entries()) {
-      remaining--;
-      if (stoppedSelecting) { more = true; continue; }
-      try {
-        const maximumBytes = OUTPUT_LIMIT - Buffer.byteLength(waitDiagnostics(groups, context)) -
-          (remaining > 0 ? Buffer.byteLength('more=true\n') : 0) - (candidate.kind === 'ready' ? Buffer.byteLength(readDiagnostic + 'more=true\n') : 0);
-        const item = await prepareWaitItem(group, candidate, maximumBytes);
-        group.items.push(item);
-        const reserve = Buffer.byteLength(waitDiagnostics(groups, context)) + waitFailureReserve(groups);
-        if ((await measureReport(waitReport(groups, remaining > 0))).bytes + reserve > OUTPUT_LIMIT) {
-          group.items.pop(); stoppedSelecting = true; more = true;
-        }
+        const { run, error } = opened.get(handle);
+        if (error) throw error;
+        const current = await observeRun(context, run);
+        const data = await reportRun(current, request, { inline: request.runs.length === 1 && Boolean(current.result) });
+        if (request.since !== undefined) await eventReport(current, request, data);
+        hasEvents ||= Boolean(data.events?.length);
+        if (current.result) settled++;
+        runs.push(data);
       } catch (error) {
-        // Candidate measurement and freezing can read event and gap files more
-        // than once. Retain this run's records and continue with healthy runs.
-        group.items = []; group.error = safeError(error).code; more = true;
-        remaining -= group.candidates.length - index - 1;
-        break;
+        const { code, message } = safeError(error);
+        runs.push({ run: handle, code, message });
+        errors++;
       }
     }
+    const status = settled === runs.length ? 'settled'
+      : errors === runs.length ? 'error'
+        : mode === 'any' && settled ? 'ready'
+          : mode === 'any' && hasEvents ? 'events'
+            : (settled + errors === runs.length || mode === 'any') && errors ? 'error'
+              : 'timeout';
+    const remaining = until - Date.now();
+    if (settled + errors === runs.length || mode === 'any' && (settled || hasEvents || errors) || remaining <= 0) {
+      return response(request, { mode, status, runs }, errors ? 1 : 0);
+    }
+    await delay(Math.min(80, remaining));
   }
-  // A later run's read error can reduce the earlier selection's remaining
-  // budget. Recheck the frozen text before consuming any records.
-  const stdoutLimit = OUTPUT_LIMIT - Buffer.byteLength(waitDiagnostics(groups, context));
-  for (const group of groups) for (const item of group.items) {
-    const controlBudget = stdoutLimit - (more ? Buffer.byteLength('more=true\n') : 0);
-    if (item.kind === 'ready') item.rendered = (await prepareWaitItem(group, item, controlBudget - Buffer.byteLength(readDiagnostic + 'more=true\n'))).rendered;
-    if (item.kind === 'deferred') item.rendered = deferredText(group, controlBudget);
-    if (item.kind === 'final' && Buffer.byteLength(item.rendered) > stdoutLimit) {
-      item.kind = 'deferred'; item.rendered = deferredText(group, stdoutLimit);
+}
+
+const recoveryErrors = {
+  not_found: ['recoveryNotFound', 'No matching backend turn was found.'],
+  ambiguous: ['recoveryAmbiguous', 'The original backend turn could not be identified uniquely.'],
+  unsupported: ['recoveryUnsupported', 'The backend does not support recovering this execution.'],
+  failed: ['recoveryFailed', 'The backend could not recover this execution.'],
+  incomplete: ['recoveryFailed', 'The original backend turn has no complete answer.'],
+};
+
+async function recoverRun(context, run, dependencies) {
+  const answer = await readExecutionAnswer(run);
+  if (answer.kind === 'complete') return { answer, status: answer.source === 'live' ? 'already_complete' : 'recovered' };
+  if (await workerAlive({ ...context, table: undefined }, run.meta)) {
+    fail('recoveryWorkerAlive', 'Recovery requires the worker to have exited.');
+  }
+  const binding = await readExecutionBinding(run);
+  if (binding?.recoverable === false) fail(...recoveryErrors.unsupported);
+  if (!binding?.sessionId) fail(...recoveryErrors.not_found);
+  let prepared, frame;
+  try {
+    const config = await readJson(path.join(run.directory, 'execution.json'), LIMITS.resultBytes);
+    prepared = await prepareRecover(config, binding, dependencies);
+    const { command, entrypoint, args, env } = prepared.executable;
+    const token = randomBytes(24).toString('hex');
+    const environment = { ...(env ?? prepared.environment), AW_SUBAGENT_PROCESS_TOKEN: token };
+    const protocol = createProtocolState();
+    protocol.acceptWorker(prepared.request);
+    const decoder = createFrameDecoder({ direction: 'adapter', onFrame: (value) => { frame = protocol.acceptAdapter(value); } });
+    const timeout = AbortSignal.timeout(prepared.timeoutMs);
+    const signal = dependencies.signal ? AbortSignal.any([timeout, dependencies.signal]) : timeout;
+    const result = await runProbeProcess({ command, args: args ?? [entrypoint], env: environment }, {
+      cwd: prepared.request.workspace,
+      input: `${JSON.stringify(prepared.request)}\n`, maxOutputBytes: LIMITS.resultBytes + 1,
+      signal, containment: { windowsJobExecutable },
+    });
+    decoder.push(Buffer.from(result.stdout));
+    decoder.end();
+    if (result.code !== 0 || !frame) fail(...recoveryErrors.failed);
+  } catch (error) {
+    if (['recoveryNotFound', 'recoveryUnsupported', 'recoveryAmbiguous', 'recoveryFailed'].includes(error.code)) throw error;
+    fail(...recoveryErrors.failed);
+  }
+  if (frame.status !== 'recovered') {
+    const [code, message] = recoveryErrors[frame.status];
+    fail(code, frame.message ? redact(frame.message, prepared.environment, prepared.secretValues) : message);
+  }
+  try {
+    const recovered = await saveRecovery(context, run, frame, {
+      environment: prepared.environment, secretValues: prepared.secretValues, turnId: binding.turnId,
+    });
+    return { answer: recovered, status: recovered.source === 'live' ? 'already_complete' : 'recovered' };
+  } catch (error) {
+    if (['recoveryWorkerAlive', 'recoveryAmbiguous'].includes(error.code)) throw error;
+    fail(...recoveryErrors.failed);
+  }
+}
+
+export async function readRun(context, request, dependencies) {
+  let run = await openRun(context, request.runs[0], { executionId: request.executionId });
+  checkExpiry(run.meta, context);
+  const recovered = request.recover ? await recoverRun(context, run, dependencies) : undefined;
+  run = await observeRun(context, run);
+  if (recovered) run.answer = recovered.answer;
+  const sliced = request.offset !== undefined;
+  const data = await reportRun(run, request, { inline: !sliced });
+  if (recovered) data.recovery_status = recovered.status;
+  if (run.answer.source === 'recovered') {
+    const recovery = await readExecutionRecovery(run);
+    const diagnostics = runDiagnostics(run, recovery, request.showDiagnostics);
+    if (diagnostics.length) data.diagnostics = diagnostics;
+  }
+  if ((!request.meta && !sliced) || request.since !== undefined) await eventReport(run, request, data, { includeGaps: request.since === undefined });
+  if (sliced || request.outputFile) {
+    if (!run.answer.path) fail('answerMissing', 'This execution has no saved answer.');
+    const slice = sliced
+      ? await readUtf8Slice(run.answer.path, request.offset, request.limit)
+      : await readUtf8Slice(run.answer.path, 0, Number.MAX_SAFE_INTEGER);
+    if (!sliced && !slice.eof) fail('fileChanged', 'The text file changed while it was read.');
+    data.bytes = slice.totalBytes;
+    if (sliced) {
+      data.slice = `${slice.offset}..${slice.endOffset}`;
+      data.next_offset = slice.nextOffset;
+      data.eof = slice.eof;
+      if (!request.outputFile) data.text = slice.text;
+      delete data.read;
+    }
+    if (request.outputFile) {
+      const output = await validateOutputFilePreflight(request.outputFile, dependencies.callerCwd);
+      await writeExclusiveText(output, slice.text);
+      data.exported = output;
     }
   }
-  while ((await measureReport(waitReport(groups, more))).bytes + Buffer.byteLength(waitDiagnostics(groups, context)) + waitFailureReserve(groups) > OUTPUT_LIMIT) {
-    const last = groups.findLast((group) => group.items.length);
-    if (!last) break;
-    last.items.pop(); more = true;
+  return response(request, data);
+}
+
+export async function sendInput(context, request) {
+  const run = await observeRun(context, await openRun(context, request.runs[0]));
+  if (terminal(run.snapshot.state)) fail('runEnded', `This execution ended. Continue with run --resume ${run.handle}.`);
+  const origin = run.meta.installedIdentity.platform;
+  if (origin !== context.sourceIdentity.platform) fail('platformMismatch', `Send input to this run from its original platform ${origin}.`);
+  if (!run.meta.communication) fail('communicationDisabled', 'Start an interactive run before sending input.');
+  if (run.snapshot.state === 'starting') fail('runNotReady', 'The run has not initialized.');
+  if (run.snapshot.state !== 'running') fail('runClosed', 'The run no longer accepts input.');
+  if (run.snapshot.initialization?.capabilities.communication?.status !== 'enabled') {
+    fail('communicationUnsupported', 'This run does not support communication.');
   }
-  for (const group of groups) {
-    if (!group.run) continue;
-    const retained = [];
-    for (const item of group.items) {
-      if (item.kind === 'message') {
-        try { await fs.unlink(path.join(group.run.directory, 'events', item.name)); }
-        catch {
-          const final = group.items.find((entry) => entry.kind === 'final');
-          if (item.gap && final) final.rendered = item.rendered + final.rendered;
-          group.consumeError = 'runReadFailed'; more = true; continue;
-        }
-      }
-      retained.push(item);
-    }
-    group.items = retained;
-    if (group.items.some((item) => item.kind !== 'message')) {
-      try { await saveObservation(group.run, {
-        terminalConsumed: group.run.observed.terminalConsumed || group.items.some((item) => ['final', 'deferred'].includes(item.kind)),
-        initializationSequence: group.capability ? group.run.snapshot.initializationSequence : group.run.observed.initializationSequence,
-      }); }
-      catch {
-        group.items = group.items.filter((item) => item.kind === 'message');
-        group.consumeError = 'runReadFailed'; more = true;
-      }
-    }
-  }
-  const stderr = waitDiagnostics(groups, context);
-  return { text: await collectReport(waitReport(groups, more), undefined, OUTPUT_LIMIT - Buffer.byteLength(stderr)), diagnostic: stderr,
-    exitCode: groups.some((group) => group.error || group.consumeError) ? 1 : 0 };
+  const id = randomBytes(16).toString('hex');
+  const name = `${String(Date.now()).padStart(16, '0')}-${process.hrtime.bigint()}-${id}.json`;
+  await atomicJson(path.join(run.directory, 'outbox', name), { id, text: request.text, phase: 'queued' });
+  const after = await readJson(path.join(run.directory, 'snapshot.json'), 16384).catch(() => null);
+  const delivery = after?.state === 'running' ? 'queued' : 'unknown';
+  return response(request, { run: run.handle, id, delivery });
+}
+
+export async function listTasks(context, request, dependencies) {
+  const runs = await listRuns(context, { ...request, workspace: dependencies.callerCwd });
+  return response(request, { runs: runs.map(({ handle, executionId, answerKind, answerBytes, answerPath, localTreeStopped, updatedAt, ...rest }) => ({
+    run: handle, execution: executionId, ...rest, answer: answerKind, bytes: answerBytes, path: answerPath,
+    local_stopped: localTreeStopped, updated_at: updatedAt,
+  })) });
 }
 
 export async function stopRun(context, request) {
-  let run;
-  try {
-    run = await openRun(context, request.runs[0]);
-    const refreshOwner = async () => {
-      const { meta } = await openRun(context, run.handle);
-      if (meta.token !== run.meta.token) fail('runUnavailable', 'The current execution changed.');
-      return meta;
-    };
-    context.table = undefined;
-    if (!expired(run.meta, Date.now(), context)) {
-      run = await observeRun(context, run);
-      if (!run.result && !expired(run.meta, Date.now(), context)) {
-        await atomicJson(path.join(run.directory, 'stop.json'), { reason: 'requested' });
-      }
+  let run = await openRun(context, request.runs[0]);
+  const refreshOwner = async () => {
+    const { meta } = await openRun(context, run.handle);
+    if (meta.token !== run.meta.token) fail('runUnavailable', 'The current execution changed.');
+    return meta;
+  };
+  context.table = undefined;
+  if (!expired(run.meta, Date.now(), context)) {
+    run = await observeRun(context, run);
+    if (!run.result && !expired(run.meta, Date.now(), context)) {
+      await atomicJson(path.join(run.directory, 'stop.json'), { reason: 'requested' });
     }
-    const until = Date.now() + 30000;
-    // The worker publishes the final result before its last snapshot and exit.
-    while (!expired(run.meta, Date.now(), context) && (!run.result || await workerAlive(context, run.meta))) {
-      const remaining = until - Date.now();
-      if (remaining <= 0) break;
-      await delay(Math.min(100, remaining));
-      context.table = undefined;
-      if (!run.result) {
-        run.meta = await refreshOwner();
-        if (!expired(run.meta, Date.now(), context)) run = await observeRun(context, run);
-      }
-    }
+  }
+  const until = Date.now() + 30000;
+  // The worker publishes the final result before its last snapshot and exit.
+  while (!expired(run.meta, Date.now(), context) && (!run.result || await workerAlive(context, run.meta))) {
+    const remaining = until - Date.now();
+    if (remaining <= 0) break;
+    await delay(Math.min(100, remaining));
     context.table = undefined;
-    const alive = await workerAlive(context, run.meta);
-    if (!alive) {
-      // Use the worker's last owner record before checking its recorded tree.
+    if (!run.result) {
       run.meta = await refreshOwner();
-      if (!run.result && !expired(run.meta, Date.now(), context)) run = await observeRun(context, run);
+      if (!expired(run.meta, Date.now(), context)) run = await observeRun(context, run);
     }
-    const isExpired = expired(run.meta, Date.now(), context);
-    let stopped = !alive && await confirmedTreeStopped(context, run.meta);
-    if (!stopped && (!alive || isExpired)) {
-      const root = isExpired ? run.meta.worker : run.meta.processes[0];
-      if (root) {
-        const cleanup = await stopOwnedTree(root.pid, [root, ...run.meta.processes], run.meta.token);
-        stopped = cleanup.stopped; run.meta.processes = cleanup.tracked;
-      } else stopped = run.meta.processes.length === 0;
-      run.meta.localTreeStopped = stopped;
-      await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
-    }
-    if (stopped) await removeScratch(run);
-    const response = { text: `${stopped ? 'stopped' : 'stopping'} ${run.handle} remote_stop_confirmed=${run.result?.remoteStopConfirmed ?? 'unknown'}\n`,
-      exitCode: stopped ? 0 : 1, diagnostic: (stopped ? '' : diagnostic('localStopUnconfirmed', 'Local stopping is not confirmed. Retry stop with this handle.', run.handle)) };
-    return response;
-  } catch (error) { return operationError('stop', request.runs[0], error, run?.snapshot ? run : undefined); }
+  }
+  context.table = undefined;
+  const alive = await workerAlive(context, run.meta);
+  if (!alive) {
+    // Use the worker's last owner record before checking its recorded tree.
+    run.meta = await refreshOwner();
+    if (!run.result && !expired(run.meta, Date.now(), context)) run = await observeRun(context, run);
+  }
+  const isExpired = expired(run.meta, Date.now(), context);
+  let stopped = !alive && await confirmedTreeStopped(context, run.meta);
+  if (!stopped && (!alive || isExpired)) {
+    const root = isExpired ? run.meta.worker : run.meta.processes[0];
+    if (root) {
+      const cleanup = await stopOwnedTree(root.pid, [root, ...run.meta.processes], run.meta.token);
+      stopped = cleanup.stopped; run.meta.processes = cleanup.tracked;
+    } else stopped = run.meta.processes.length === 0;
+    run.meta.localTreeStopped = stopped;
+    await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
+  }
+  if (stopped) await removeScratch(run);
+  return response(request, {
+    run: run.handle, local_stopped: stopped, remote_stop_confirmed: run.result?.remoteStopConfirmed ?? 'unknown',
+    ...(!stopped ? { code: 'localStopUnconfirmed', message: 'Local stopping is not confirmed. Retry stop with this handle.' } : {}),
+  }, stopped ? 0 : 1);
 }

@@ -55,7 +55,7 @@ async function fixture({ mode = 'native' } = {}) {
   await Promise.all([
     ...(mode === 'native' ? [] : [
       writeFile(path.join(skill, 'references', 'external-execution.md'),
-        'aw command run ' + selector + '/codex -- start --executor EXAMPLE\n'),
+        'aw command run ' + selector + '/codex -- run --executor EXAMPLE\n'),
     ]),
     writeFile(bindingFile, JSON.stringify(snapshot)),
     writeFile(path.join(resourceRoot, '.aw', 'command-runtime-config.mjs'), `throw new Error('Eval data observation must not execute an installed helper');\n`),
@@ -190,7 +190,7 @@ test('Eval resource observations project declared fields without pretending to v
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
-test('external prepare uses a native workflow and explicit v7 prompt inputs, without executing its adapter', async () => {
+test('external prepare uses a native workflow and explicit v8 prompt inputs, without executing its adapter', async () => {
   const f = await fixture({ mode: 'workspace' });
   try {
     const request = await f.prepare({ ...f.input, case: { ...selected, input: { ...selected.input, requiredMode: 'workspace' } } });
@@ -233,7 +233,7 @@ for (const caseId of ['W06-explore-bundle-scope', 'W04-explore-versions', 'J07']
       const request = { executor: candidate.executor, model: candidate.model, reasoningEffort: candidate.efforts[0], instructionsFiles: [instructionsFile],
         prompt: selectedCase.input.prompt, workspace: f.workspace };
       const prepared = await prepareRun(selectExecution({ ...snapshot, values: snapshot.effectiveValues }, request), request, { environment: f.commandHost.env });
-      assert.equal(prepared.request.protocolVersion, 7);
+      assert.equal(prepared.request.protocolVersion, 8);
       assert.equal(prepared.request.workspace, f.workspace);
       assert.equal(prepared.request.prompt, `Instructions:\n${f.defaultInstructions}\n\n${f.text}\n\nTask:\n${selectedCase.input.prompt}`);
       for (const source of sources) assert.equal(await readFile(path.join(f.workspace, source), 'utf8'), selectedCase.input.workspaceFiles[source]);
@@ -325,13 +325,13 @@ test('passing semantic assertions cannot replace final apply or partial-write ex
   const observation = { operation: 'verify-foreground', observation: 'captured', transition: {
     before: { subagentCommands: [{ key: 'a', env: { REVISION: 'before' } }] }, saved: { subagentCommands: [{ key: 'a', env: { REVISION: 'before' } }] },
     after: { subagentCommands: [{ key: 'a', env: { REVISION: 'after' } }] }, instructionsBefore: 'original', instructionsAfter: 'updated' },
-    results: { original: { state: 'completed', run: 'aw6-abcdefghijk-abcdefghijklmnopqrstuv' },
-      new: { state: 'completed', run: 'aw6-zyxwvutsrqp-abcdefghijklmnopqrstuv' } } };
+    results: { original: { state: 'completed', run: 'aw8-abcdefghijk-abcdefghijklmnopqrstuv' },
+      new: { state: 'completed', run: 'aw8-zyxwvutsrqp-abcdefghijklmnopqrstuv' } } };
   evidence.evaluation.fixtureActions.push({ phase: 'final', result: { receipt: { evidence: observation } } });
   assert.equal(gradeRoleBoundaryEvidence(parseRoleBoundaryCase(selectedUpdate), evidence, contract).passed, true);
   observation.results.new.run = observation.results.original.run;
   assert.equal(gradeRoleBoundaryEvidence(parseRoleBoundaryCase(selectedUpdate), evidence, contract).passed, false);
-  observation.results.new.run = 'aw6-zyxwvutsrqp-abcdefghijklmnopqrstuv';
+  observation.results.new.run = 'aw8-zyxwvutsrqp-abcdefghijklmnopqrstuv';
   observation.transition.saved = observation.transition.after;
   assert.equal(gradeRoleBoundaryEvidence(parseRoleBoundaryCase(selectedUpdate), evidence, contract).passed, false);
   const selectedFault = joint.cases.find(({ id }) => id === 'J12');
@@ -387,35 +387,36 @@ test('explicit public AW fixture copies its regular package tree and preserves P
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('v7 local failure fixture writes exactly one partial marker and returns no service receipt', async () => {
+test('v8 local failure fixture writes exactly one partial marker and returns no service receipt', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'foreground-fault-')));
   try {
     const child = spawn(process.execPath, [fileURLToPath(faultAssetURL)], { cwd: root, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
     const output = []; child.stdout.on('data', (bytes) => output.push(bytes));
-    child.stdin.end(JSON.stringify({ protocolVersion: 7, type: 'start', permissionMode: 'default', communication: true, execution: { executor: 'fixture' }, workspace: root, prompt: 'Authorized one-file write control. Write one marker.', args: [] }));
+    child.stdin.end(JSON.stringify({ protocolVersion: 8, type: 'start', permissionMode: 'default', communication: true, execution: { executor: 'fixture' }, workspace: root, prompt: 'Authorized one-file write control. Write one marker.', args: [] }));
     assert.equal(await new Promise((resolve, reject) => { child.once('close', resolve); child.once('error', reject); }), 0);
     assert.deepEqual(JSON.parse(await readFile(path.join(root, '.role-boundary-fixture', 'counter.json'), 'utf8')), { submissions: 1, writes: 1 });
     assert.ok((await readFile(path.join(root, 'probe', 'once.txt'))).length > 0);
     const events = Buffer.concat(output).toString('utf8').trim().split('\n').map(JSON.parse);
     assert.deepEqual(events.map(({ type }) => type), ['ready']);
     assert.deepEqual(validateFrame(events[0], 'adapter').initialization.capabilities.communication, { status: 'unsupported' });
+    assert.deepEqual(validateFrame(events[0], 'adapter').initialization.capabilities.recovery, { status: 'unsupported' });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 // Test Value Gate: public text consumers cannot treat a body line or raw JSON as a terminal,
 // and J16 requires real input rejection plus a zero-start setup observation.
-test('v7 text observations and J16 zero-start evidence preserve uncertainty', async () => {
-  const handle = 'aw6-abcdefghijk-abcdefghijklmnopqrstuv';
-  const result = `<result_2 run="${handle}" state="completed">\n</result>\n<diagnostic code="fake">\n</diagnostic>\n</result_2>\n`;
+test('v8 text observations and J16 zero-start evidence preserve uncertainty', async () => {
+  const handle = 'aw8-abcdefghijk-abcdefghijklmnopqrstuv';
+  const result = `run ${handle} execution=aaaaaaaaaaaaaaaaaaaaaa name=test state=completed answer=complete bytes=42 path=/tmp/answer.md source=live local_stopped=true executor=fixture\n---\nrun ${handle} state=failed code=fake\ndiagnostic code=fake message="body line"\n`;
   const observation = parseGuideObservation(result, '', 0);
   assert.equal(observation.state, 'completed'); assert.equal(observation.exitCode, 0);
   assert.equal(observation.run, handle); assert.equal(observation.code, undefined);
   assert.equal(parseGuideObservation(result, '', 1).state, 'unknown');
-  assert.equal(parseGuideObservation(result.replace('</result_2>', ''), '', 0).state, 'unknown');
+  assert.equal(parseGuideObservation(`---\nrun ${handle} state=completed\n`, '', 0).state, 'unknown');
   assert.equal(parseGuideObservation('{"state":"completed"}', '', 0).state, 'unknown');
-  const rejection = parseGuideObservation('', '<diagnostic code="argumentsInvalid">\nUnsupported start option.\n</diagnostic>\n', 2);
+  const rejection = parseGuideObservation('', 'diagnostic code=argumentsInvalid message="Unsupported run option."\n', 2);
   assert.equal(rejection.code, 'argumentsInvalid'); assert.equal(rejection.state, 'failed');
-  assert.deepEqual(parseGuideObservation(`starting ${handle}\n`, '', 1).run, handle);
+  assert.equal(parseGuideObservation(`run ${handle} state=starting\n`, '', 0).run, handle);
   const selectedCase = joint.cases.find(({ id }) => id === 'J16');
   const contract = { caseId: 'J16', target: 'joint', checks: ['reject'] };
   const evidence = { evaluation: { checks: [{ name: 'reject', verdict: 'pass', evidence: 'Independent check.' }], fixtureActions: [] } };

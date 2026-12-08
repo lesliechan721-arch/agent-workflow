@@ -1,111 +1,139 @@
 import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
-import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, records, bounded, successful } from './fixtures/subagent-integration.mjs';
-import { validateFrame } from '../commands/scripts/runtime/protocol.mjs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fixture, eventually, testTimeoutMs, blocks, field, successful } from './fixtures/subagent-integration.mjs';
 
-// Test Value Gate: referenced environment values must remain redacted in final
-// output and diagnostics, including their JSON-escaped representation.
-test('referenced environment secrets stay redacted in actual parent output', { timeout: testTimeoutMs }, async (t) => {
+// Test Value Gate: referenced environment values stay redacted after the
+// whole draft or answer is assembled, in both JSON and text output.
+test('cumulative drafts and final answers redact a split credential', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  f.snapshot.values.subagentCommands[0].envFrom = { SERVICE_DATA: 'SOURCE' }; await f.save();
-  const secret = 'fixture\n"quoted"\\path.[x]+';
-  const started = await f.start({ secretOutput: true, state: 'failed' }, { env: { SOURCE: secret } });
-  await f.initialized(started); await started.finish();
-  const responses = await f.waitTerminal(started.run);
-  const result = await f.command(['result', '--run', started.run]);
-  successful(result, 'result');
-  for (const output of [started, ...responses, result].flatMap((response) => [response.stdout, response.stderr])) {
-    assert.equal(output.includes(secret), false); assert.equal(output.includes(JSON.stringify(secret).slice(1, -1)), false);
-  }
+  f.snapshot.values.subagentCommands[0].envFrom = { SERVICE_DATA: 'SOURCE' };
+  await f.save();
+  const secret = 'fixture-secret\n"quoted"\\path';
+  const draft = `Draft ${secret}`;
+  const started = await f.run({ drafts: [draft.slice(0, 12), draft], secretOutput: true, state: 'failed' }, { env: { SOURCE: secret } });
+  await f.initialized(started);
+  const evidence = await f.evidence(started.run);
+  const draftPath = path.join(evidence.directory, 'draft.md');
+  await eventually(async () => (await fs.readFile(draftPath, 'utf8')) === 'Draft [redacted]', 'redacted cumulative draft');
+  await started.finish();
+  await f.stopped(started.run);
+  const result = await f.command(['read', '--run', started.run]);
+  successful(result, 'read');
   assert.deepEqual(blocks(result.stdout, 'FINAL'), ['{"serviceData":"[redacted]"}']);
+  const json = JSON.parse((await f.command(['read', '--run', started.run, '--json'])).stdout);
+  assert.equal(json.text, '{"serviceData":"[redacted]"}');
+  assert.equal(await fs.readFile(json.path, 'utf8'), json.text);
   assert.equal((await started.observed()).environment.SERVICE_DATA, secret);
 });
 
-// Test Value Gate: legal ready and result diagnostics must not invalidate a
-// completed task when a short envFrom value expands during redaction.
-test('diagnostic redaction expansion preserves completed output and readable exports', { timeout: testTimeoutMs }, async (t) => {
-  const diagnostic = { code: 'profileReadyIgnored', field: `features.base${'f'.repeat(499)}`, message: `base${'m'.repeat(2044)}` };
-  const resultDiagnostics = [{ ...diagnostic, code: 'profileResultIgnored' }, { code: 'profileFieldIgnored', field: 'features.kept', message: 'Keep this safe diagnostic.' }];
-  const finalText = 'Complete retained answer.';
-  validateFrame({ protocolVersion: 7, type: 'ready', initialization: { environment: { status: 'available' }, capabilities: { communication: { status: 'enabled', transport: 'mcp', passiveDelivery: 'in-turn' }, resume: { status: 'unsupported' } } }, diagnostics: [diagnostic] }, 'adapter');
-  validateFrame({ protocolVersion: 7, type: 'result', state: 'completed', generationStarted: true, backendExitCode: 0, text: finalText, diagnostics: resultDiagnostics }, 'adapter');
+// Test Value Gate: redaction expansion and large known diagnostics cannot
+// hide terminal evidence or alter the file-first answer.
+test('expanded diagnostics remain readable alongside a saved answer', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  f.snapshot.values.subagentCommands[0].envFrom = { SERVICE_DATA: 'REFERENCED_VALUE' }; await f.save();
-  const started = await f.start({ diagnostics: [diagnostic], resultDiagnostics, finalText }, { env: { REFERENCED_VALUE: 'base' } });
-  await f.initialized(started); bounded(started);
-  const initialized = started.code === 0 ? started : await f.command(['wait', '--run', started.run, '--timeout-ms', '0']);
-  if (started.code === 1) successful(initialized, 'wait');
-  bounded(initialized);
-  assert.ok(records(initialized.stdout).some((record) => record.kind === 'diagnostic' && record.attributes.code === diagnostic.code));
-  await started.finish(); await started.finished();
-  const result = await eventually(async () => {
-    const response = await f.command(['result', '--run', started.run]);
-    return field(response.stderr, 'code') !== 'resultNotReady' && response;
-  }, 'completed result with expanded diagnostics');
-  successful(result, 'result'); bounded(result);
-  assert.equal(field(result.stdout, 'state'), 'completed');
-  assert.deepEqual(blocks(result.stdout, 'FINAL'), [finalText]);
-  const exported = await f.exportResult(started.run);
-  assert.equal(field(exported.report, 'state'), 'completed');
-  assert.deepEqual(blocks(exported.report, 'FINAL'), [finalText]);
-  const diagnostics = records(exported.report).filter((record) => record.kind === 'diagnostic');
-  assert.ok(diagnostics.some((record) => record.attributes.code === resultDiagnostics[0].code));
-  assert.ok(diagnostics.some((record) => record.text === resultDiagnostics[1].message));
-  const reread = await f.exportResult(started.run);
-  assert.equal(field(reread.report, 'state'), 'completed');
-  assert.deepEqual(blocks(reread.report, 'FINAL'), [finalText]);
-  assert.deepEqual(blocks(reread.report, 'DIAGNOSTIC'), blocks(exported.report, 'DIAGNOSTIC'));
-  for (const response of [started, initialized, result, exported, reread]) {
-    assert.equal((response.stdout + response.stderr + (response.report ?? '')).includes('base'), false);
+  const warning = { code: 'profileReadyIgnored', field: `features.base${'f'.repeat(499)}`, message: `base${'m'.repeat(2044)}` };
+  const late = { code: 'profileResultIgnored', field: 'features.kept', message: 'Keep this safe diagnostic.' };
+  f.snapshot.values.subagentCommands[0].envFrom = { SERVICE_DATA: 'REFERENCED_VALUE' };
+  await f.save();
+  const run = await f.run({ diagnostics: [warning], resultDiagnostics: [late] }, { env: { REFERENCED_VALUE: 'base' } });
+  await f.initialized(run);
+  const ready = JSON.parse((await f.command(['read', '--run', run.run, '--meta', '--json'])).stdout);
+  assert.ok(ready.diagnostics.some(({ code }) => code === warning.code));
+  await run.finish();
+  await f.stopped(run.run);
+  const exported = await f.exportResult(run.run);
+  assert.equal(field(exported.stdout, 'state'), 'completed');
+  assert.equal(exported.report, 'Complete final answer.');
+  const terminal = JSON.parse((await f.command(['read', '--run', run.run, '--diagnostics', '--json'])).stdout);
+  assert.ok(terminal.diagnostics.some(({ message }) => message === late.message));
+  assert.ok(terminal.diagnostics.some(({ code }) => code === warning.code));
+  assert.equal(JSON.stringify(terminal.diagnostics).includes('base'), false);
+});
+
+// Test Value Gate: a long but legal initialization failure remains inspectable
+// even though the execution never publishes an answer to export.
+test('large initialization diagnostics preserve all actionable failure evidence', { timeout: testTimeoutMs }, async (t) => {
+  const diagnostics = Array.from({ length: 64 }, (_, index) => ({ code: 'profileFieldIgnored', field: `features.item_${index}_${'f'.repeat(400)}`, message: 'x'.repeat(1000) }));
+  const f = await fixture(t);
+  const run = await f.run({ initializationFailure: true, diagnostics });
+  await f.stopped(run.run);
+  const read = await f.command(['read', '--run', run.run, '--meta', '--diagnostics', '--json']);
+  assert.equal(read.code, 0);
+  const data = JSON.parse(read.stdout);
+  assert.equal(data.state, 'failed');
+  assert.equal(data.code, 'fixtureInitializationFailed');
+  assert.equal(data.generation_started, false);
+  assert.equal(data.answer, 'missing');
+  assert.equal(data.text, undefined);
+  const detailed = data.diagnostics.filter(({ message }) => message.length === 1000);
+  assert.deepEqual(detailed, diagnostics);
+  const outputFile = path.join(f.workspace, 'missing.md');
+  const failed = await f.command(['read', '--run', run.run, '--output-file', outputFile, '--json']);
+  assert.equal(failed.code, 1);
+  assert.equal(JSON.parse(failed.stdout).error.code, 'answerMissing');
+  await assert.rejects(fs.stat(outputFile), { code: 'ENOENT' });
+});
+
+test('adapter exit and stderr overflow preserve a separately published answer', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const text = 'Keep this complete body.\n';
+  for (const [scenario, code] of [
+    [{ adapterExitCode: 4 }, 'adapterExitNonzero'],
+    [{ stderrAfterAnswer: true }, 'diagnosticLimitExceeded'],
+  ]) {
+    const run = await f.run({ ...scenario, finalText: text, finishImmediately: true }, { extra: ['--wait', '--json'] });
+    assert.equal(run.code, 1, run.stdout + run.stderr);
+    const data = JSON.parse(run.stdout);
+    assert.equal(data.state, 'unknown');
+    assert.equal(data.code, code);
+    assert.equal(data.answer, 'complete');
+    assert.equal(data.text, text);
+    assert.equal(await fs.readFile(data.path, 'utf8'), text);
   }
 });
 
-// Test Value Gate: a legal custom result can exceed the snapshot budget without
-// ready. Public reads must stay bounded and export must retain every diagnostic.
-test('initialization failure with large diagnostics remains readable and exportable', { timeout: testTimeoutMs }, async (t) => {
-  const diagnostics = Array.from({ length: 64 }, (_, index) => ({ code: 'profileFieldIgnored', field: `features.item_${index}_${'f'.repeat(400)}`, message: 'x'.repeat(1000) }));
-  validateFrame({ protocolVersion: 7, type: 'result', state: 'failed', generationStarted: false, backendExitCode: null,
-    text: '', code: 'fixtureInitializationFailed', diagnostics }, 'adapter');
+test('run mirrors stdin-based output and retains answer on a late output collision', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const clock = await f.clock(['start'], { stepMs: 1000 });
-  const started = await f.start({ initializationFailure: true, readyGate: true, diagnostics }, { env: clock.environment });
-  bounded(started); assert.equal(started.code, 1);
-  assert.match(started.stdout, /^starting aw6-/);
-  assert.equal(field(started.stdout, 'environment'), undefined);
-  assert.equal(field(started.stderr, 'code'), undefined);
-  await started.releaseReady();
-  const limited = await eventually(async () => {
-    const response = await f.command(['result', '--run', started.run]);
-    return field(response.stderr, 'code') !== 'resultNotReady' && response;
-  }, 'large initialization result');
-  bounded(limited); assert.equal(limited.code, 1);
-  assert.equal(field(limited.stderr, 'code'), 'resultTooLarge');
-  assert.ok(limited.stderr.includes(`result --run ${started.run} --output-file PATH`));
-  const terminal = (await f.waitTerminal(started.run)).find((response) => terminalPattern.test(response.stdout));
-  assert.equal(field(terminal.stdout, 'state'), 'failed');
-  assert.equal(field(terminal.stdout, 'environment'), undefined);
-  assert.equal(field(terminal.stdout, 'communication'), 'pending');
-  bounded(terminal); assert.equal(terminal.code, 0);
-  assert.deepEqual(records(terminal.stdout).filter((record) => record.kind === 'result'), [{
-    kind: 'result', text: '', attributes: { run: started.run, state: 'failed', communication: 'pending', resume: 'pending',
-      text_status: 'missing', generation_started: 'false', backend_exit_code: 'null', code: 'fixtureInitializationFailed' },
-  }]);
-  const terminalDiagnostics = records(terminal.stdout).filter((record) => record.kind === 'diagnostic');
-  assert.equal(terminalDiagnostics.filter((record) => record.attributes.code === 'profileFieldIgnored').length, diagnostics.length);
-  assert.ok(terminalDiagnostics.some((record) => record.attributes.code === 'diagnosticOmitted'));
-  assert.ok(terminalDiagnostics.some((record) => record.attributes.code === 'fixtureInitializationFailed' && record.text === 'Fixture initialization failed.'));
-  assert.equal((await f.command(['wait', '--run', started.run, '--timeout-ms', '0'])).stdout, 'settled\n');
-  const exported = await f.exportResult(started.run);
-  assert.ok(Buffer.byteLength(exported.report) > 32768);
-  assert.equal(field(exported.report, 'state'), 'failed');
-  assert.equal(field(exported.report, 'code'), 'fixtureInitializationFailed');
-  assert.equal(field(exported.report, 'environment'), undefined);
-  assert.equal(field(exported.report, 'communication'), undefined);
-  assert.equal(field(exported.report, 'generation_started'), 'false');
-  assert.deepEqual(records(exported.report).filter((record) => record.attributes.code === 'profileFieldIgnored').map((record) => ({ code: record.attributes.code, field: record.attributes.field })), diagnostics.map(({ code, field }) => ({ code, field })));
-  assert.equal(records(exported.report).filter((record) => record.attributes.code === 'diagnosticOmitted').length, diagnostics.length);
-  assert.deepEqual(blocks(exported.report, 'FINAL'), ['']);
-  const reread = await f.exportResult(started.run);
-  assert.deepEqual(blocks(reread.report, 'DIAGNOSTIC'), blocks(exported.report, 'DIAGNOSTIC'));
-  assert.equal((await f.command(['wait', '--run', started.run])).stdout, 'settled\n');
+  const answer = '镜像 output.\r\n';
+  const prompt = '  从 stdin 读取\r\n原文 🧪\n';
+  const run = await f.run({ finishImmediately: true, finalText: answer }, {
+    prompt: '-', stdin: prompt, extra: ['--wait', '--output-file', 'answer.md', '--json'],
+  });
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.equal((await run.observed()).request.prompt.split('\n\nTask:\n').at(-1), prompt);
+  const data = JSON.parse(run.stdout);
+  assert.equal(data.exported, path.join(f.workspace, 'answer.md'));
+  assert.equal(await fs.readFile(data.exported, 'utf8'), answer);
+  assert.equal(await fs.readFile(data.path, 'utf8'), answer);
+  const exists = await f.run({}, { extra: ['--output-file', 'answer.md', '--json'] });
+  assert.equal(exists.code, 1);
+  assert.equal(JSON.parse(exists.stdout).error.code, 'outputFileExists');
+  const late = path.join(f.workspace, 'late.md');
+  const second = await f.run({ finalText: answer }, { extra: ['--output-file', late] });
+  await f.initialized(second);
+  await fs.writeFile(late, 'Owned by the caller.');
+  await second.finish();
+  await f.stopped(second.run);
+  const read = JSON.parse((await f.command(['read', '--run', second.run, '--json'])).stdout);
+  assert.equal(read.answer, 'complete');
+  assert.ok(read.diagnostics.some(({ code }) => code === 'mirrorOutputFailed'));
+  assert.equal(await fs.readFile(late, 'utf8'), 'Owned by the caller.');
+  assert.equal(await fs.readFile(read.path, 'utf8'), answer);
+});
+
+test('closing timeout preserves the answer when the owned adapter fails to exit', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const clock = await f.clock(['worker']);
+  const answer = 'Complete before closing timeout.';
+  const run = await f.run({ answerGate: true, closingBeforeGate: true, finishImmediately: true, finalText: answer }, { env: clock.environment });
+  await f.initialized(run);
+  await eventually(async () => (await f.evidence(run.run)).snapshot.state === 'closing', 'adapter closing with saved answer');
+  await clock.advance(30001);
+  const result = (await f.waitTerminal(run.run)).at(-1);
+  assert.equal(field(result.stdout, 'code'), 'localStopTimeout');
+  assert.equal(field(result.stdout, 'state'), 'unknown');
+  assert.equal(field(result.stdout, 'answer'), 'complete');
+  assert.deepEqual(blocks(result.stdout, 'FINAL'), [answer]);
+  assert.equal(await fs.readFile(field(result.stdout, 'path'), 'utf8'), answer);
 });

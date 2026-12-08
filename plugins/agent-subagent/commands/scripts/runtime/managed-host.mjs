@@ -14,7 +14,7 @@ export function pluginAdapterRoutes(pkg) {
 }
 
 const sha256 = (value) => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/u.test(value);
-const unavailable = () => fail('managedCommandUnavailable', 'The installed command or its Adapter v7 contract could not be verified. Reinstall the executor plugin or update its binding.');
+const unavailable = () => fail('managedCommandUnavailable', 'The installed command or its Adapter v8 contract could not be verified. Reinstall the executor plugin or update its binding.');
 const invalidHost = () => fail('managedCommandHostInvalid', 'The managed command host is invalid. Use the generated AW command with its fixed AW_HOME.');
 
 export async function validateCommandHost(environment) {

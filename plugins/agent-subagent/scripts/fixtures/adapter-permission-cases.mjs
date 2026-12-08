@@ -4,11 +4,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { antigravityArguments, antigravityFullAccess } from '../../commands/scripts/adapters/antigravity-arguments.mjs';
-import { claudeArguments, negotiateClaude, executeClaude } from '../../commands/scripts/adapters/claude-code-v7.mjs';
-import { checkCodexArguments, negotiateCodex, codexConfiguration } from '../../commands/scripts/adapters/codex-v7.mjs';
+import { claudeArguments, negotiateClaude, executeClaude } from '../../commands/scripts/adapters/claude-code-v8.mjs';
+import { checkCodexArguments, negotiateCodex, codexConfiguration } from '../../commands/scripts/adapters/codex-v8.mjs';
 import { PassThrough } from 'node:stream';
 import { deferred } from '../../commands/scripts/adapters/common.mjs';
-import { negotiateAntigravity } from '../../commands/scripts/adapters/antigravity-v7.mjs';
+import { negotiateAntigravity } from '../../commands/scripts/adapters/antigravity-v8.mjs';
 import { permissionModeFallback } from '../../commands/scripts/adapters/permission-mode.mjs';
 
 // Test Value Gate: selected permissions must reach the native control surface,

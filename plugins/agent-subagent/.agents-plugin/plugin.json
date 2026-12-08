@@ -69,8 +69,8 @@
         "./scripts/codex-profile.test.mjs",
         "./scripts/antigravity-adapter.test.mjs",
         "./scripts/subagent-adapter-common.test.mjs",
-        "./scripts/subagent-protocol-v7.test.mjs",
-        "./scripts/subagent-bridge-v7.test.mjs",
+        "./scripts/subagent-protocol-v8.test.mjs",
+        "./scripts/subagent-bridge-v8.test.mjs",
         "./scripts/subagent-introspection.test.mjs",
         "./scripts/builtin-introspection.test.mjs",
         "./scripts/config-suggestions.test.mjs",
@@ -718,12 +718,12 @@
             "communication": {
               "type": "boolean",
               "title": "父子通讯",
-              "description": "省略时开启；设为 false 时不建立 AW 通讯桥，也不注入通讯工具和指令。开启仍须通过本次适配器能力检查。"
+              "description": "省略时允许；仅在 run 显式传入 --interactive 时建立 AW 通讯桥并注入通讯工具与指令；设为 false 时禁止该执行器启用交互通信。"
             },
             "resume": {
               "type": "boolean",
               "title": "恢复执行",
-              "description": "省略时开启；允许向已结束的代理发送新消息来恢复原会话。与父子通讯独立，开启仍须通过适配器能力检查。"
+              "description": "省略时允许；允许对已结束且确认本地停止的任务使用 run --resume 续跑原会话并保留历次执行。与父子通讯独立，开启仍须通过适配器能力检查。"
             },
             "args": {
               "type": "array",
@@ -906,7 +906,7 @@
               "description"
             ],
             "title": "选择已安装的执行器",
-            "description": "从声明 Adapter v7 契约的已安装插件中选择，同时填写插件、子命令、实例 key 和说明。"
+            "description": "从声明 Adapter v8 契约的已安装插件中选择，同时填写插件、子命令、实例 key 和说明。"
           }
         },
         "validation": {
@@ -918,13 +918,13 @@
       "subagentRetentionHours": {
         "type": "number",
         "title": "执行记录保留小时数",
-        "description": "从执行结束计算，默认保留 24 小时；0 表示永不过期且不进行过期扫描。配置 apply 后从下次命令生效。",
+        "description": "从执行结束计算，默认保留 72 小时；0 表示永不过期且不进行过期扫描。配置 apply 后从下次命令生效。",
         "validation": {
           "integer": true,
           "minimum": 0,
           "maximum": 2501999792
         },
-        "default": 24,
+        "default": 72,
         "required": true
       }
     },
@@ -1181,19 +1181,11 @@
     "routes": {
       "subcommands": [
         {
-          "name": "start",
+          "name": "run",
           "runner": "node",
           "entry": "scripts/subagent.mjs",
           "args": [
-            "start"
-          ]
-        },
-        {
-          "name": "send",
-          "runner": "node",
-          "entry": "scripts/subagent.mjs",
-          "args": [
-            "send"
+            "run"
           ]
         },
         {
@@ -1205,11 +1197,11 @@
           ]
         },
         {
-          "name": "result",
+          "name": "read",
           "runner": "node",
           "entry": "scripts/subagent.mjs",
           "args": [
-            "result"
+            "read"
           ]
         },
         {
@@ -1218,6 +1210,22 @@
           "entry": "scripts/subagent.mjs",
           "args": [
             "stop"
+          ]
+        },
+        {
+          "name": "list",
+          "runner": "node",
+          "entry": "scripts/subagent.mjs",
+          "args": [
+            "list"
+          ]
+        },
+        {
+          "name": "send",
+          "runner": "node",
+          "entry": "scripts/subagent.mjs",
+          "args": [
+            "send"
           ]
         },
         {
@@ -1240,16 +1248,16 @@
   "extensions": {
     "permissions": [
       {
-        "name": "subagent-commands",
+        "name": "subagent-read",
         "allow": [
           {
             "argsPrefix": [
-              "start"
+              "inspect"
             ]
           },
           {
             "argsPrefix": [
-              "send"
+              "list"
             ]
           },
           {
@@ -1259,17 +1267,27 @@
           },
           {
             "argsPrefix": [
-              "result"
+              "read"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "subagent-control",
+        "allow": [
+          {
+            "argsPrefix": [
+              "run"
+            ]
+          },
+          {
+            "argsPrefix": [
+              "send"
             ]
           },
           {
             "argsPrefix": [
               "stop"
-            ]
-          },
-          {
-            "argsPrefix": [
-              "inspect"
             ]
           }
         ]

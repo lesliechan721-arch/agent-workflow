@@ -13,8 +13,8 @@ import { guideRuntimeScripts } from './guide-runtime-resources.mjs';
 
 const require = createRequire(import.meta.url);
 const registeredEntries = {
-  codex: require.resolve('../../commands/scripts/adapters/codex-v7.mjs'),
-  claude: require.resolve('../../commands/scripts/adapters/claude-code-v7.mjs'),
+  codex: require.resolve('../../commands/scripts/adapters/codex-v8.mjs'),
+  claude: require.resolve('../../commands/scripts/adapters/claude-code-v8.mjs'),
   message: require.resolve('../../commands/scripts/message.mjs'),
   mcp: require.resolve('../../commands/scripts/message-mcp.mjs'),
 };
@@ -52,7 +52,7 @@ async function waitForCaptured(capture, predicate) {
 // Test Value Gate: real adapter and backend processes protect actual JSONL,
 // input acceptance, configuration, exit evidence, cancellation and install closure.
 async function fixture(t, backend = 'codex', scenario = 'success') {
-  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-adapter-v7-'));
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-adapter-v8-'));
   const bridges = [];
   t.after(async () => {
     try { for (const bridge of bridges) await bridge.close('cancelled').catch(() => {}); }
@@ -94,7 +94,8 @@ import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 const args = process.argv.slice(2), scenario = process.env.FIXTURE_CASE, backend = process.env.FIXTURE_BACKEND;
-const capture = async (value) => fs.appendFile(process.env.FIXTURE_CAPTURE, JSON.stringify(value)+'\\n');
+let captureTail = Promise.resolve();
+const capture = (value) => captureTail = captureTail.then(() => fs.appendFile(process.env.FIXTURE_CAPTURE, JSON.stringify(value)+'\\n'));
 if(backend==='codex' && args.length===1 && args[0]==='--version'){
  if(scenario==='hold version'){
   await capture({versionProbe:process.pid});
@@ -103,7 +104,7 @@ if(backend==='codex' && args.length===1 && args[0]==='--version'){
  }
  process.stdout.write('codex-cli 0.153.0\\n');process.exit(0);
 }
-const answer = ${JSON.stringify(answer)};
+const answer = process.env.FIXTURE_ANSWER_FILE ? await fs.readFile(process.env.FIXTURE_ANSWER_FILE, 'utf8') : ${JSON.stringify(answer)};
 await capture({args,cwd:process.cwd(),communicationDirectory:await fs.stat(path.join(process.env.FIXTURE_RUNTIME,'communication')).then(()=>true,()=>false),environment:{HOME:process.env.HOME,NORMAL_SETTING:process.env.NORMAL_SETTING,OPENAI_API_KEY:process.env.OPENAI_API_KEY,marker:process.env.AW_SUBAGENT_PROCESS_TOKEN}});
 setTimeout(()=>process.exit(9),${windows ? 90000 : 12000}).unref();
 const emit = value => process.stdout.write(JSON.stringify(value)+'\\n');
@@ -133,6 +134,40 @@ input.on('line',async line=>{
     respond({});
    }
   }
+  else if(value.method==='thread/read'){
+   if(scenario==='recovery stalls'){
+    const child=spawn(process.execPath,['-e','setTimeout(() => process.exit(9), 12000)'],{stdio:'ignore'});
+    await capture({ recoveryPids: [process.ppid, process.pid, child.pid] });
+    return;
+   }
+   const original={id:'turn-original',status:'completed',items:[
+    {type:'agentMessage',phase:'commentary',text:'Progress report'},
+    {type:'agentMessage',phase:'final_answer',text:'Original answer'},
+    {type:'commandExecution',phase:'final_answer',text:'hidden tool output'},
+    {type:'agentMessage',text:'An unclassified trailing message'},
+   ]};
+   const latest={id:'turn-latest',status:'completed',items:[{type:'agentMessage',phase:'final_answer',text:'Latest answer'}]};
+   if(scenario==='recovery missing thread')emit({id:value.id,error:{code:-32600,message:'thread not loaded: thread-fixture'}});
+   else if(scenario==='recovery unsupported includeTurns')emit({id:value.id,error:{code:-32602,message:'Unknown field includeTurns'}});
+   else if(scenario==='recovery paginated')respond({thread:{id:'thread-fixture',historyMode:'paginated',turns:[latest]}});
+   else if(scenario==='recovery empty history')respond({thread:{id:'thread-fixture',turns:[]}});
+   else respond({thread:{id:'thread-fixture',turns:[
+    original, latest,
+    {id:'turn-running',status:'inProgress',items:latest.items},
+    {id:'turn-no-answer',status:'completed',items:[{type:'agentMessage',phase:'commentary',text:'Progress only'}]},
+    ...scenario==='recovery duplicate' ? [{...latest,id:original.id}] : [],
+   ]}});
+  }
+  else if(value.method==='thread/turns/list'){
+   respond(value.params.cursor==='turn-page-2'
+    ? {data:[{id:'turn-original',status:'completed',items:[],itemsView:'summary'}]}
+    : {data:[{id:'turn-latest',status:'completed'}],nextCursor:'turn-page-2'});
+  }
+  else if(value.method==='thread/items/list'){
+   respond(value.params.cursor==='item-page-2'
+    ? {data:[{turnId:value.params.turnId,item:{type:'agentMessage',phase:'final_answer',text:'Original answer'}}]}
+    : {data:[{turnId:value.params.turnId,item:{type:'agentMessage',phase:'commentary',text:'Progress only'}}],nextCursor:'item-page-2'});
+  }
   else if(value.method==='config/read')respond({config:{}});
   else if(value.method==='thread/start'||value.method==='thread/resume') {
    communicationServer = Object.entries(value.params.config?.mcp_servers ?? {}).find(([key]) => key.startsWith('aw_parent_'))?.[1]
@@ -145,6 +180,25 @@ input.on('line',async line=>{
   } else if(value.method==='turn/start') {
    count++;active='turn-'+count;respond({turn:{id:active,status:'inProgress',items:[]}});
    emit({method:'turn/started',params:{threadId:'thread-fixture',turn:{id:active}}});
+   if(scenario==='empty failed turn'){
+    emit({method:'item/agentMessage/delta',params:{threadId:'thread-fixture',turnId:active,itemId:'answer-'+active,delta:''}});
+    emit({method:'turn/completed',params:{threadId:'thread-fixture',turn:{id:active,status:'failed',items:[]}}});
+    active=undefined;
+    return;
+   }
+   if(scenario==='streaming'){
+    const params={threadId:'thread-fixture',turnId:active,itemId:'answer-'+active};
+    await capture({firstDeltaAt:Date.now()});
+    emit({method:'item/reasoning/textDelta',params:{...params,delta:'hidden reasoning'}});
+    emit({method:'item/commandExecution/outputDelta',params:{...params,delta:'hidden tool output'}});
+    emit({method:'item/agentMessage/delta',params:{...params,delta:'Draft ' }});
+    emit({method:'item/agentMessage/delta',params:{...params,delta:'text'}});
+    while(!await fs.stat(process.env.FIXTURE_CAPTURE+'.release').then(()=>true,()=>false)) {
+     await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    finish();
+    return;
+   }
    if(scenario==='child tool'){
     const mcp=communicationServer.args;
     const child=spawn(process.execPath,[path.join(path.dirname(mcp[0]),'message.mjs'),...mcp.slice(1),'send','--text','Child question 父消息?'],{stdio:['ignore','pipe','pipe']});
@@ -153,10 +207,16 @@ input.on('line',async line=>{
     await capture({toolOutput:output,toolExitCode});releaseTool();return;
    }
    if(scenario==='approval'){emit({id:'approval-request',method:'item/commandExecution/requestApproval',params:{}});return;}
+   if(scenario==='second turn drops before terminal'&&count===1)return;
+   if(scenario==='second turn drops before terminal'&&count===2){
+    setTimeout(()=>process.exit(0),40);
+    return;
+   }
    if(scenario==='hold'||scenario==='many inputs'&&count===1||scenario==='parent input'&&count===1||scenario==='turn race'&&count===1||scenario==='lost response'&&count===1)return;
    queueMicrotask(finish);
   } else if(value.method==='turn/steer') {
    steeringCount++;
+   if(scenario==='second turn drops before terminal'){finish();emit({id:value.id,error:{code:-32602,message:'no active turn to steer'}});return;}
    if(scenario==='hold'){respond({turnId:active});return;}
    if(scenario==='many inputs'&&steeringCount<80){respond({turnId:active});return;}
    if(scenario==='lost response'){process.exit(0);return;}
@@ -175,7 +235,11 @@ input.on('line',async line=>{
    count++;
    emit({type:'system',subtype:'init',session_id:'session-fixture',model:'model-fixture'});
    emit({type:'user',uuid:value.uuid,message:value.message,session_id:'session-fixture'});
-   emit({type:'assistant',message:{role:'assistant',content:[]}});
+   emit({type:'assistant',message:{role:'assistant',content:scenario==='streaming' ? [
+    {type:'text',text:'First '},{type:'thinking',text:'hidden reasoning'},
+    {type:'tool_use',text:'hidden tool input'},{type:'tool_result',text:'hidden tool result'},
+   ] : []}});
+   if(scenario==='streaming')emit({type:'assistant',message:{role:'assistant',content:[{type:'text',text:'second'}]}});
    if(scenario!=='hold'){
     if(scenario==='parent input'&&count===1)timer=setTimeout(finish,160);
     else queueMicrotask(finish);
@@ -224,14 +288,14 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
   };
   const initialCommunication = await createCommunication(path.join(directory, 'bridge'), runId);
   const request = {
-    protocolVersion: 7, type: 'start', communication: true, resume: true, permissionMode: 'default', ...(backend === 'codex' ? { codex: { cliSource: 'auto', bypassHookTrust: false } } : {}), run: { id: runId, name: 'agent-fixture', deadlineAt: null },
+    protocolVersion: 8, type: 'start', communication: true, resume: true, permissionMode: 'default', ...(backend === 'codex' ? { codex: { cliSource: 'auto', bypassHookTrust: false } } : {}), run: { id: runId, name: 'agent-fixture', deadlineAt: null },
     execution: { executor: 'fixture' },
     workspace, prompt: ' 原始任务\nQuotes: " ` $() \\n\n', args: [],
     runtime: { directory: runtime, communication: initialCommunication },
   };
   const entry = installedEntry(sourceEntries[backend]);
-  const start = () => {
-    const child = spawn(process.execPath, [entry], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'], detached: !windows });
+  const start = ({ detached = !windows } = {}) => {
+    const child = spawn(process.execPath, [entry], { cwd: workspace, env: environment, stdio: ['pipe', 'pipe', 'pipe'], detached });
     t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
     const frames = [];
     const frameWaiters = new Set();
@@ -243,7 +307,7 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
     let drained = false;
     const pendingDeliveries = new Map();
     const notifyWaiters = () => { for (const notify of frameWaiters) notify(); };
-    const writeRaw = (value) => child.stdin.write(`${JSON.stringify({ protocolVersion: 7, ...value })}\n`);
+    const writeRaw = (value) => child.stdin.write(`${JSON.stringify({ protocolVersion: 8, ...value })}\n`);
     const maybeDrain = () => {
       if (closed || !adapterIdle || drained || !bridge || bridge.hasPendingInput() || pendingDeliveries.size > 0) return;
       drained = true;
@@ -252,7 +316,7 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
     };
     const runController = {
       onChildMessage(text) {
-        frames.push({ protocolVersion: 7, type: 'message', text });
+        frames.push({ protocolVersion: 8, type: 'message', text });
         notifyWaiters();
       },
       canSubmitInput() {
@@ -311,7 +375,7 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
       resolve({ code, frames, diagnostic });
     }));
     const send = (value) => {
-      if (value.type === 'start' && (value.protocolVersion ?? 7) === 7) {
+      if (value.type === 'start' && (value.protocolVersion ?? 8) === 8) {
         const wire = structuredClone(value);
         if (wire.communication === false) {
           if (wire.runtime) delete wire.runtime.communication;
@@ -348,8 +412,16 @@ input.on('close',()=>{clearTimeout(timer);setImmediate(()=>process.exit(scenario
     return { child, send, waitFor, frames, exit };
   };
   const captured = async () => (await fs.readFile(capture, 'utf8')).trim().split('\n').map(JSON.parse);
-  return { request, createCommunication, start, captured, environment, waitForCaptured: (predicate) => waitForCaptured(capture, predicate), capture, workspace, home };
+  return { request, createCommunication, start, captured, environment, entry, waitForCaptured: (predicate) => waitForCaptured(capture, predicate), capture, workspace, home };
 }
 
 
 export { fixture, windows, supported, testTimeoutMs, answer, scripts, sourceEntries, readCapturedSoFar, waitForCaptured };
+
+export async function configureParentCodex(parent, adapter, executor = {}) {
+  const profile = 'codex-profile.mjs';
+  await fs.copyFile(path.join(path.dirname(adapter.entry), profile), path.join(parent.installed, 'scripts/adapters', profile));
+  parent.snapshot.values.subagentCommands = [{ key: 'fixture', adapter: 'codex', ...executor }];
+  await parent.save();
+  return { ...adapter.environment, HOME: parent.homeRoot, USERPROFILE: parent.homeRoot };
+}
