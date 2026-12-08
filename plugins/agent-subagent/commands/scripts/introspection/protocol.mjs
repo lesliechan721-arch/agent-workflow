@@ -11,7 +11,7 @@ export function validateIntrospectionRequest(frame) {
       !identifier(frame.executor) || !absolutePath(frame.workspace) ||
       Object.hasOwn(frame, 'options') && (!validAdapterOptions(frame.options) || Object.hasOwn(frame, 'codex')) ||
       !Array.isArray(frame.args) || frame.args.some((arg) => !text(arg))) {
-    fail('protocolInvalid', 'Use an Adapter v7 introspect frame with an executor, workspace, and args.');
+    fail('protocolInvalid', 'Use an Adapter v8 introspect frame with an executor, workspace, and args.');
   }
   if (Object.hasOwn(frame, 'codex')) {
     const codex = frame.codex;

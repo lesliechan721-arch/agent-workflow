@@ -1,68 +1,75 @@
 import {
   ADAPTER_PROTOCOL_VERSION, LIMITS, fields, fail, messageId, identifier, validateDelivery, validateMessageText,
-  validateRequest, validateResult, validateInitialization, validateDiagnostics,
+  validateRequest, validateResult, validateInitialization, validateDiagnostics, validateBinding,
+  validateRecoverRequest, validateRecovery, answerText,
 } from './contracts.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { INTROSPECTION_MAX_BYTES, validateIntrospectionRequest } from '../introspection/protocol.mjs';
 
 const required = (value, keys, optional = []) => fields(value, [...keys, ...optional]) && keys.every((key) => Object.hasOwn(value, key));
 const invalid = (message) => fail('protocolInvalid', message);
-const frameLimit = (type) => type === 'start' ? LIMITS.requestBytes : type === 'result' ? LIMITS.resultBytes : type === 'message' ? LIMITS.messageFrameBytes : type === 'delivery' ? LIMITS.deliveryFrameBytes : type === 'introspect' ? INTROSPECTION_MAX_BYTES : LIMITS.controlFrameBytes;
+const frameLimits = {
+  start: LIMITS.requestBytes, recover: LIMITS.requestBytes, introspect: INTROSPECTION_MAX_BYTES,
+  result: LIMITS.resultBytes, draft: LIMITS.resultBytes, answer: LIMITS.resultBytes, recovery: LIMITS.resultBytes,
+  message: LIMITS.messageFrameBytes, delivery: LIMITS.deliveryFrameBytes,
+};
 
 /** direction identifies the sender: worker inputs or adapter events. */
 export function validateFrame(frame, direction) {
   if (!['worker', 'adapter'].includes(direction)) invalid('The frame direction must be worker or adapter.');
-  if (!fields(frame, Object.keys(frame ?? {})) || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || typeof frame.type !== 'string') invalid('Use an Adapter v7 object frame.');
-  let maximum;
+  if (!fields(frame, Object.keys(frame ?? {})) || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || typeof frame.type !== 'string') invalid('Use an Adapter v8 object frame.');
   if (direction === 'worker' && frame.type === 'start') {
-    validateRequest(frame); maximum = LIMITS.requestBytes;
+    validateRequest(frame);
+  } else if (direction === 'worker' && frame.type === 'recover') {
+    validateRecoverRequest(frame);
   } else if (direction === 'worker' && frame.type === 'introspect') {
-    validateIntrospectionRequest(frame); maximum = INTROSPECTION_MAX_BYTES;
+    validateIntrospectionRequest(frame);
   } else if (frame.type === 'message') {
     const keys = direction === 'worker' ? ['protocolVersion', 'type', 'id', 'text'] : ['protocolVersion', 'type', 'text'];
     if (!required(frame, keys) || (direction === 'worker' && !messageId(frame.id))) invalid('The message frame identity or fields are invalid.');
-    validateMessageText(frame.text); maximum = LIMITS.messageFrameBytes;
+    validateMessageText(frame.text);
   } else if (direction === 'worker' && frame.type === 'stop') {
     if (!required(frame, ['protocolVersion', 'type', 'reason']) || !['requested', 'deadline', 'channelError'].includes(frame.reason)) invalid('The stop frame is invalid.');
-    maximum = LIMITS.controlFrameBytes;
   } else if (direction === 'worker' && frame.type === 'drain') {
     if (!required(frame, ['protocolVersion', 'type'])) invalid('The drain frame is invalid.');
-    maximum = LIMITS.controlFrameBytes;
   } else if (direction === 'adapter' && frame.type === 'ready') {
     if (!required(frame, ['protocolVersion', 'type', 'initialization'], ['diagnostics'])) invalid('The ready frame is invalid.');
     validateInitialization(frame.initialization, { ready: true });
     if (Object.hasOwn(frame, 'diagnostics')) validateDiagnostics(frame.diagnostics);
-    maximum = LIMITS.controlFrameBytes;
-  } else if (direction === 'adapter' && frame.type === 'session') {
-    if (!required(frame, ['protocolVersion', 'type', 'sessionId']) || !identifier(frame.sessionId)) invalid('The session frame is invalid.');
-    maximum = LIMITS.controlFrameBytes;
+  } else if (direction === 'adapter' && frame.type === 'binding') {
+    const { protocolVersion, type, ...binding } = frame;
+    validateBinding(binding);
+  } else if (direction === 'adapter' && (frame.type === 'draft' || frame.type === 'answer')) {
+    const answer = frame.type === 'answer';
+    if (!required(frame, ['protocolVersion', 'type', 'text'], answer ? ['turnId'] : [])
+        || !answerText(frame.text) || answer && !frame.text.trim()
+        || Object.hasOwn(frame, 'turnId') && !identifier(frame.turnId)) invalid('The answer or draft frame is invalid.');
+  } else if (direction === 'adapter' && frame.type === 'recovery') {
+    validateRecovery(frame);
   } else if (direction === 'adapter' && frame.type === 'idle') {
     if (!required(frame, ['protocolVersion', 'type'])) invalid('The idle frame is invalid.');
-    maximum = LIMITS.controlFrameBytes;
   } else if (direction === 'adapter' && frame.type === 'delivery') {
     if (!required(frame, ['protocolVersion', 'type', 'id', 'status'], ['code', 'message']) || !messageId(frame.id)) invalid('The delivery frame is invalid.');
     const { protocolVersion, type, id, ...delivery } = frame;
-    validateDelivery(delivery); maximum = LIMITS.deliveryFrameBytes;
+    validateDelivery(delivery);
   } else if (direction === 'adapter' && frame.type === 'closing') {
     if (!required(frame, ['protocolVersion', 'type', 'reason']) || !['completed', 'failed', 'cancelled', 'error'].includes(frame.reason)) invalid('The closing frame is invalid.');
-    maximum = LIMITS.controlFrameBytes;
   } else if (direction === 'adapter' && frame.type === 'result') {
-    validateResult(frame); maximum = LIMITS.resultBytes;
+    validateResult(frame, { answerPublished: true });
   } else invalid('The frame type is not valid for this sender.');
-  if (Buffer.byteLength(JSON.stringify(frame)) > maximum) fail('protocolTooLarge', 'The frame exceeds its encoded byte limit.');
+  if (Buffer.byteLength(JSON.stringify(frame)) > (frameLimits[frame.type] ?? LIMITS.controlFrameBytes)) fail('protocolTooLarge', 'The frame exceeds its encoded byte limit.');
   return frame;
 }
 
 /** One connection owns one state. Validate before committing each frame. */
 export function createProtocolState() {
-  let started = false; let ready = false; let closing = false; let drained = false; let result = false;
+  let mode; let answerPublished = false; let ready = false; let closing = false; let drained = false; let result = false;
   let initialization = null; let requestedCommunication; let requestedResume; let expectedSession; let sessionId = null; let resume = null; let stopReason = null;
   const seenInputs = new Set(); const awaitingDelivery = new Set();
   const checkResume = (value) => {
     const capability = value.capabilities.resume;
     if (!capability) return;
     if (!requestedResume && capability.status !== 'disabled' || requestedResume && capability.status === 'disabled') invalid('Initialization must preserve the requested resume setting.');
-    if (sessionId && capability.status !== 'enabled') invalid('A bound session requires resume enabled.');
   };
   const checkCommunication = (value) => {
     checkResume(value);
@@ -71,7 +78,7 @@ export function createProtocolState() {
     if (!requestedCommunication && communication.status !== 'disabled' || requestedCommunication && communication.status === 'disabled') invalid('Initialization must preserve the requested communication setting.');
   };
   return {
-    get phase() { return result ? 'terminal' : closing ? 'closing' : ready ? 'running' : started ? 'starting' : 'initial'; },
+    get phase() { return result ? 'terminal' : closing ? 'closing' : ready ? 'running' : mode ? 'starting' : 'initial'; },
     get initialization() { return initialization; },
     get communication() { return initialization?.capabilities.communication ?? null; },
     get resume() { return resume; },
@@ -80,12 +87,13 @@ export function createProtocolState() {
     acceptWorker(frame) {
       validateFrame(frame, 'worker');
       if (result) invalid('Task input is not allowed after the result.');
-      if (!started) {
-        if (frame.type !== 'start') invalid('The first worker frame must be start.');
-        started = true; requestedCommunication = frame.communication; requestedResume = frame.resume; expectedSession = frame.sessionId; return frame;
+      if (!mode) {
+        if (!['start', 'recover'].includes(frame.type)) invalid('The first worker frame must be start or recover.');
+        mode = frame.type;
+        requestedCommunication = frame.communication; requestedResume = frame.resume; expectedSession = frame.sessionId;
+        return frame;
       }
-      if (frame.type === 'start') invalid('Start must occur exactly once.');
-      if (frame.type === 'introspect') invalid('Introspection requires a separate connection.');
+      if (mode === 'recover' || ['start', 'recover', 'introspect'].includes(frame.type)) invalid('Each connection accepts a single opening frame.');
       if (frame.type === 'stop') { stopReason ??= frame.reason; return frame; }
       if (frame.type === 'drain') {
         if (!ready || drained || initialization.capabilities.communication.status !== 'enabled'
@@ -101,16 +109,25 @@ export function createProtocolState() {
     },
     acceptAdapter(frame) {
       validateFrame(frame, 'adapter');
-      if (!started || result) invalid('Adapter events require start and cannot follow result.');
-      if (frame.type === 'session') {
-        if (closing || !requestedResume || resume && resume.status !== 'enabled') invalid('Session binding requires an open resume-enabled run.');
-        if (sessionId && sessionId !== frame.sessionId || expectedSession && expectedSession !== frame.sessionId) invalid('The session cannot change within a run or on resume.');
-        sessionId = frame.sessionId; resume = { status: 'enabled' };
+      if (!mode || result) invalid('Adapter events require an open connection.');
+      if (mode === 'recover') {
+        if (frame.type !== 'recovery') invalid('A recover connection accepts a single recovery result.');
+        result = true;
+        return frame;
+      }
+      if (frame.type === 'recovery') invalid('A recovery result requires a recover connection.');
+      if (frame.type === 'binding') {
+        if (closing) invalid('Binding requires an open run.');
+        if (frame.sessionId) {
+          if (sessionId && sessionId !== frame.sessionId || expectedSession && expectedSession !== frame.sessionId) invalid('The session cannot change within a run or on resume.');
+          sessionId = frame.sessionId;
+        }
       } else if (frame.type === 'ready') {
         if (ready || closing) invalid('Ready must occur once before closing.');
         checkCommunication(frame.initialization);
         ready = true; initialization = structuredClone(frame.initialization); resume = structuredClone(initialization.capabilities.resume);
       } else if (frame.type === 'result') {
+        validateResult(frame, { answerPublished });
         if (frame.sessionId && (sessionId && sessionId !== frame.sessionId || expectedSession && expectedSession !== frame.sessionId)) invalid('The result session must preserve the session binding.');
         if (!ready) {
           const provenUnsubmitted = ['failed', 'cancelled'].includes(frame.state) && frame.generationStarted === false;
@@ -127,7 +144,11 @@ export function createProtocolState() {
         }
         result = true;
       } else if (!ready) invalid('The first adapter event must be ready or an initialization result.');
-      else if (frame.type === 'closing') {
+      else if (frame.type === 'answer') {
+        answerPublished = true;
+      } else if (frame.type === 'draft') {
+        if (closing) invalid('A draft requires an open run.');
+      } else if (frame.type === 'closing') {
         if (closing) invalid('Closing must occur exactly once.');
         closing = true;
       } else if (frame.type === 'idle') {
@@ -158,7 +179,7 @@ export function createFrameDecoder({ direction, onFrame, onError } = {}) {
     try { frame = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)); }
     catch { invalid('The JSONL frame must contain valid UTF-8 JSON without a BOM.'); }
     validateFrame(frame, direction);
-    if (bytes.length > frameLimit(frame.type)) fail('protocolTooLarge', 'The JSONL frame exceeds its encoded byte limit.');
+    if (bytes.length > (frameLimits[frame.type] ?? LIMITS.controlFrameBytes)) fail('protocolTooLarge', 'The JSONL frame exceeds its encoded byte limit.');
     const pending = onFrame(frame);
     if (pending && typeof pending.then === 'function') {
       // Callers with asynchronous handlers must provide an error sink.

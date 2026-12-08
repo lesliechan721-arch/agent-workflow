@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.107",
+  "catalogVersion": "0.1.0-beta.108",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "8d22ac90916a54b045ebd8af79abd8895dc0a097"
+    "sourceHead": "3553a08964f858938e17ad418190a93123ba6a4a"
   },
   "entries": [
     {
@@ -347,7 +347,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.6",
+      "version": "0.4.0-beta.7",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -386,9 +386,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:8a6f723cecea0065acc3d4af0d6d73a7563731416d0c8217a231122a4b7e422c",
-      "manifestDigest": "sha256:4763cc1a13818108b1ca631d74be9baa95151b9d6617c054731e74d26dee71bb",
-      "contentDigest": "sha256:3b5f0be6b47fe97b773568b0f77239e287094a478d61b7bb49b8d8a08cab6904"
+      "artifactDigest": "sha256:282812272390eefd40a570b24fb30bc4d23af0546d70b50d669780031d165606",
+      "manifestDigest": "sha256:6df98f3d4ecce08d8467cbb935d16e472ebeff02cebd63ad0150cf79304ff055",
+      "contentDigest": "sha256:524de0fd1cbb5ab62409fc68df2dfc3f1e5a4224363d014d0bbbade2e3471a40"
     },
     {
       "name": "aw-development-toolkit",
@@ -791,7 +791,7 @@
         "products": []
       },
       "kind": "command",
-      "version": "0.1.0-beta.1",
+      "version": "0.1.0-beta.2",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -802,9 +802,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:8b3477063a1381d6b09a9088604baf2f9ef4cc82cb5ac7cb4e3d84ccc726691f",
-      "manifestDigest": "sha256:2cfe3a59a04695d1bfa85ccaa3a674df62e45c3b6fa09d75d25791689c346984",
-      "contentDigest": "sha256:4166d77680bca2e0d39b1bd4165d6cc8081588dc02e4011e67f2bc79d486c615"
+      "artifactDigest": "sha256:dcd0417fffe17ac83f2bf0c79db709859970cef7c981df6a628abf87a69d81b2",
+      "manifestDigest": "sha256:7ef2bda7fc721e35d4962d04a356b283295a03343c11376fdb52b3854488b78c",
+      "contentDigest": "sha256:a4b6a8c21202b391b78bce916e68ce88e332646d6bb53237cefd6d3281952794"
     }
   ]
 }

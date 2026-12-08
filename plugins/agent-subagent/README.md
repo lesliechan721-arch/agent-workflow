@@ -38,11 +38,12 @@ aw plugin install agent-subagent --scope user
   - `native`（可选，仅按平台配置，`platformOnly: true`）：原生模型策略对象 `{ modelsPolicy?: "merge" | "override", models?: ModelCatalogRule[] }`，支持精确模型 ID 与 `*` 通配的三态 `routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers` 档位画像、`efforts`、`defaultEffort`、`default` 与专长说明；Antigravity 平台默认预置 `claude-*`（`explicit-only`）与 `gemini-pro-orchestrator*`（`disabled`）。
 - **外部执行器注册表（`subagentCommands[]`）**：
   - 内建 `codex`、`claude-code`、`antigravity` 及已安装的 `plugin` 适配器，全部基于工作区目录运行；支持 `description`、`routingScope`（`auto` | `explicit-only`）、`modelsPolicy`（`merge` | `override`）、`models[]`（同 `modelCatalogRule` 规则合同，支持通配与三态 `routingScope`）、`communication`、`resume`、`permissionMode` 等。
-  - 在配置界面选择已安装的 Adapter v7 插件子命令即可填充绑定。例如安装 `official/subagent-acp` 后选择 `grok`。可通过本地开发 Catalog 分发自己的独立命令插件。
+  - 在配置界面选择已安装的 Adapter v8 插件子命令即可填充绑定。例如安装 `official/subagent-acp` 后选择 `grok`。可通过本地开发 Catalog 分发自己的独立命令插件。
 - **外部执行器懒加载定向自省（`inspect`）**：
   - 绝不为 `prefer` 池预先扫描池外执行器；仅对进入本轮范围且省略模型/强度或含家族通配的外部执行器去重后定向并发查询（单次最多 16 个不同 key，支持 `inspect --all`、多 `--executor` 与 `--include-explicit`；自动输出 `[tier_efforts]` 或 Antigravity 聚合家族 `[tier_variants]`；配置期原生建议结合宿主模型探针与静态 `native` 规则）。
+- **外部命令与权限分组**：共享命令包提供 7 个公开子命令，宿主权限按是否触发外部执行与运行变更拆分为只读组 `subagent-read`（`inspect`、`list`、`wait`、`read`；其中 `read --output-file` 在显式指定时导出至不存在的新文件，`read --recover` 做零生成只读回拉）与有副作用组 `subagent-control`（`run`、`send`、`stop`）；内部子代理桥接路由 `message` 不进入父侧允许列表。外部执行采用结果即时脱敏落盘、默认免通信桥（需交互传 `--interactive`）、文件优先交付、`run --resume` 保留历次执行与 Codex 精确轮次只读回拉（`read --recover`）。
 - **跨插件配置与片段共享**：导出候选池 schema 定义、摘要模板及运行时 `candidate-pool` 片段提供方，供 `agent-explore`、`agent-advisor`、`dev-workflow` 等下游插件直接复用，无需各插件复制渲染脚本。
-- **运行留存**：运行记录存于 `~/.aw-subagent`，保留期由 `subagentRetentionHours` 控制（默认 24 小时，`0` 表示永不过期）。
+- **运行留存**：运行记录存于 `~/.aw-subagent`，保留期由 `subagentRetentionHours` 控制（默认 72 小时，`0` 表示永不过期；`run --resume` 保留历史执行并各自独立过期）。
 
 ## 升级说明
 
@@ -57,4 +58,4 @@ aw plugin config reset agent-subagent --platform <target> --yes   # 如曾在特
 
 - 外部执行与动态自省会使用对应 CLI 的真实认证与配置并可能访问网络；外部任务可能产生模型费用，须仅注册可信且已获准的执行器。
 - 仅保存配置须 `apply` 才更新命令包快照；升级、重装或删除前先结束或 `stop` 活跃任务。
-- 详细协议与适配器开发见 `skills/spawn-subagent/docs/README.md`。
+- 详细协议与适配器开发见 [skills/spawn-subagent/docs/README.md](skills/spawn-subagent/docs/README.md)；源码按 `commands/scripts/`（运行时与适配器）与 `scripts/`（渲染器与测试）划分，入口表见 [skills/spawn-subagent/docs/configuration.md#职责与源码入口](skills/spawn-subagent/docs/configuration.md#职责与源码入口)。

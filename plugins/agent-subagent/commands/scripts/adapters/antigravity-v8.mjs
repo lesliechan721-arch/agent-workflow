@@ -67,7 +67,7 @@ export async function negotiateAntigravity(context) {
 export async function executeAntigravity(context) {
   const args = antigravityArguments(context.request);
   const initialized = deferred(), completed = deferred();
-  let backend, sessionId, terminal, response = '', active = false, pending, stopping;
+  let backend, sessionId, terminal, response = '', draft = '', active = false, pending, stopping;
   let firstSent = false, scheduled = false, maxStep = -1, lastUserStep = -1, inputCount = 0, acceptedCount = 0, deniedActions = 0;
   const terminalSucceeded = () => terminal?.status === 'SUCCESS' && Boolean(response.trim());
   const invalid = (code = 'backendOutputInvalid') => context.abort(code);
@@ -97,6 +97,8 @@ export async function executeAntigravity(context) {
     pending = submitted;
     active = true;
     terminal = undefined;
+    draft = '';
+    response = '';
     deniedActions = 0;
     inputCount++;
     try {
@@ -129,7 +131,7 @@ export async function executeAntigravity(context) {
       if (sessionId || !identifier(value.conversation_id) || !object(value.init)) return invalid();
       if (context.request.sessionId && context.request.sessionId !== value.conversation_id) return invalid('backendSessionMismatch');
       sessionId = value.conversation_id;
-      void context.bindSession(sessionId).catch((error) => invalid(error.code ?? 'backendSessionMismatch'));
+      void context.emitBinding({ sessionId }).catch((error) => invalid(error.code ?? 'backendSessionMismatch'));
       if (channel && (!Array.isArray(value.init.tools) || !value.init.tools.includes('run_command'))) return invalid('communicationToolUnavailable');
       if (channel && value.init.permission_mode === 'strict') return invalid('communicationPermissionDenied');
       initialized.resolve();
@@ -144,12 +146,17 @@ export async function executeAntigravity(context) {
         if (step.step_index === lastUserStep) return;
         if (!pending || step.step_index <= pending.baseline) return invalid('backendInputAcceptanceInvalid');
         lastUserStep = step.step_index;
+        void context.emitBinding({ turnBaseline: lastUserStep }).catch((error) => invalid(error.code ?? 'channelWriteFailed'));
         acceptedCount++;
         context.generationStarted = true;
         const accepted = pending;
         pending = undefined;
         accepted.acknowledgement.resolve({ status: 'submitted' });
-      } else if (step.step_type === 'agent_response' || step.step_type === 'tool') context.generationStarted = true;
+      } else if (step.step_type === 'agent_response') {
+        context.generationStarted = true;
+        if (typeof step.text_delta === 'string') draft += step.text_delta;
+        if (draft) context.emitDraft(draft, { boundary: step.state === 'DONE' });
+      } else if (step.step_type === 'tool') context.generationStarted = true;
     } else if (value.event === 'result') {
       const result = value.result;
       if (terminal || !object(result) || typeof result.status !== 'string' || !validText(result.response) || !Number.isSafeInteger(result.num_turns) || result.num_turns < 0) return invalid();
@@ -165,6 +172,7 @@ export async function executeAntigravity(context) {
       if (deniedActions) context.diagnostics.push({ code: 'backendActionDenied', message: `Antigravity reported ${deniedActions} denied tool action${deniedActions === 1 ? '' : 's'}.` });
       active = false;
       if (result.status !== 'SUCCESS') { completed.resolve(); return; }
+      context.emitAnswer(response);
       // Signal idle to the worker at the turn boundary so queued parent inputs
       // can start a new turn or drain cleanly after active receive finishes.
       maybeComplete();
@@ -214,4 +222,4 @@ export async function executeAntigravity(context) {
 adapterMain(import.meta.url, {
   introspection: 'antigravity', negotiate: negotiateAntigravity,
   execute: executeAntigravity,
-}, 'Antigravity Adapter v7\nUsage: node antigravity-v7.mjs\nReads one persistent v7 JSONL connection and uses PATH agy stream-json.\nCommunication uses command tools, turn-boundary parent input, and active receive. Normal configuration and exact command permissions apply.\nNo implicit approval, default execution deadline, or automatic retry.\n');
+}, 'Antigravity Adapter v8\nUsage: node antigravity-v8.mjs\nReads one persistent v8 JSONL connection and uses PATH agy stream-json.\nCommunication uses command tools, turn-boundary parent input, and active receive. Normal configuration and exact command permissions apply.\nNo implicit approval, default execution deadline, or automatic retry.\n');

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { ADAPTER_PROTOCOL_VERSION, fail, LIMITS } from '../runtime/contracts.mjs';
+import { ADAPTER_PROTOCOL_VERSION, fail, LIMITS, answerText, object, identifier } from '../runtime/contracts.mjs';
 import { mapHookState } from './codex-hooks.mjs';
 import { resolveCodexExecutable } from './codex-executable.mjs';
 import { assertNoReparsePath, resolveSafeCommand } from '../runtime/platform.mjs';
@@ -16,18 +16,19 @@ export async function codexConfiguration(request, environment = process.env, dia
   const { readCodexConfiguration, splitConfiguration, buildCodexLaunchArgs } = await import('./codex-profile.mjs');
   const { merged, defaults, raw, extras, ephemeral, profilePath } = await readCodexConfiguration(request.args, {
     profile: request.codex.profile, workspace: request.workspace, environment, diagnostics,
-    privateMcpServer: request.communication === false ? undefined : `aw_parent_${request.run.id}`,
+    privateMcpServer: request.communication !== false && request.run ? `aw_parent_${request.run.id}` : undefined,
     permissionMode: permissionMode(request),
-    model: request.execution.model, reasoningEffort: request.execution.reasoningEffort,
+    model: request.execution?.model, reasoningEffort: request.execution?.reasoningEffort,
   });
   const thread = { cwd: request.workspace, ...(ephemeral ? { ephemeral: true } : {}) };
   const turn = {};
   if (permissionMode(request) === 'auto') { merged.approval_policy = 'on-request'; merged.approvals_reviewer = 'auto_review'; }
   else if (permissionMode(request) === 'full-access') { merged.approval_policy = 'never'; merged.sandbox_mode = 'danger-full-access'; }
-  if (request.execution.model !== undefined) merged.model = request.execution.model;
-  if (request.execution.reasoningEffort !== undefined) {
-    merged.model_reasoning_effort = request.execution.reasoningEffort;
-    turn.effort = request.execution.reasoningEffort;
+  const { model, reasoningEffort } = request.execution ?? {};
+  if (model !== undefined) merged.model = model;
+  if (reasoningEffort !== undefined) {
+    merged.model_reasoning_effort = reasoningEffort;
+    turn.effort = reasoningEffort;
   }
   if (Object.hasOwn(merged, 'model')) { thread.model = merged.model; delete merged.model; }
   const split = splitConfiguration(merged, { diagnostics });
@@ -48,9 +49,15 @@ function createRpc(backend, context, onNotification) {
       if (!pending) { context.abort('backendOutputInvalid'); return; }
       waiting.delete(value.id);
       if (value.error) pending.reject(Object.assign(new Error('The backend rejected the request.'), { code: 'backendRequestRejected', rpcError: value.error }));
-      else if (Object.hasOwn(value, 'result')) pending.resolve(value.result);
+      else if (Object.hasOwn(value, 'result')) {
+        try {
+          pending.onResult?.(value.result);
+          pending.resolve(value.result);
+        } catch (error) { pending.reject(error); }
+      }
       else pending.reject(Object.assign(new Error('Invalid backend response.'), { code: 'backendOutputInvalid' }));
     } else if (value.method && Object.hasOwn(value, 'id')) {
+      if (context.request.type === 'recover') { context.abort('backendInteractionRequired'); return; }
       // User approvals belong to the user. There is no implicit approval from
       // parent collaboration input, and this adapter has no approval UI.
       void backend.write({ id: value.id, error: { code: -32000, message: 'The external adapter cannot answer interactive approvals or user questions.' } }).catch(() => {});
@@ -65,11 +72,11 @@ function createRpc(backend, context, onNotification) {
     waiting.clear();
   });
   return {
-    async call(method, params) {
+    async call(method, params, onResult) {
       if (backend.exited) throw Object.assign(new Error('The backend has exited.'), { code: 'backendResponseUnknown' });
       const id = ++next;
       const pending = deferred();
-      waiting.set(id, pending);
+      waiting.set(id, { ...pending, onResult });
       try { await backend.write({ id, method, params }); }
       catch (error) { waiting.delete(id); pending.reject(error); throw error; }
       return pending.promise;
@@ -78,14 +85,131 @@ function createRpc(backend, context, onNotification) {
   };
 }
 
+async function initialize(rpc) {
+  await rpc.call('initialize', { clientInfo: { name: 'aw-subagent', version: String(ADAPTER_PROTOCOL_VERSION) }, capabilities: {} });
+  await rpc.notify('initialized');
+}
+
+function finalAgentMessage(...itemLists) {
+  for (const phase of ['final_answer', null]) {
+    for (const items of itemLists) {
+      const message = items.findLast((item) => item?.type === 'agentMessage' && (item.phase ?? null) === phase
+        && typeof item.text === 'string' && item.text.trim());
+      if (message) return message.text;
+    }
+  }
+}
+
+async function* readPages(call, method, params) {
+  const seen = new Set();
+  let cursor;
+  do {
+    const page = await call(method, { ...params, ...(cursor ? { cursor } : {}) });
+    if (!Array.isArray(page?.data) || page.nextCursor != null && !identifier(page.nextCursor) || seen.has(page.nextCursor)) {
+      fail('backendOutputInvalid', 'The backend returned invalid recovery pagination.');
+    }
+    yield* page.data;
+    cursor = page.nextCursor;
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+}
+
+function threadMissing(error) {
+  const message = error.rpcError?.message;
+  return typeof message === 'string' && /thread not (?:found|loaded)|no rollout found|no session found|unknown thread/i.test(message);
+}
+
+async function recoverCodex(context) {
+  const { binding: { sessionId: threadId, turnId }, args } = context.request;
+  if (args.includes('--ephemeral')) return { status: 'unsupported', code: 'recoveryUnsupported' };
+  if (!turnId) return { status: 'ambiguous', code: 'recoveryAmbiguous' };
+  const notFound = { status: 'not_found', code: 'recoveryNotFound' };
+  const ambiguous = { status: 'ambiguous', code: 'recoveryAmbiguous' };
+  const configuration = await codexConfiguration(context.request, context.environment, context.diagnostics);
+  const { executable } = await negotiateCodex(context, { reportVersion: false });
+  context.executable = executable;
+  context.signal.throwIfAborted();
+  const backend = await context.spawn(executable.command, [...executable.args, ...configuration.argv]);
+  const rpc = createRpc(backend, context, () => {});
+  const stop = () => { void backend.cleanup(true); };
+  context.signal.addEventListener('abort', stop, { once: true });
+  try {
+    context.signal.throwIfAborted();
+    await initialize(rpc);
+    const call = (method, params) => {
+      context.signal.throwIfAborted();
+      return rpc.call(method, params);
+    };
+    let thread, paginate = false;
+    try {
+      const response = await call('thread/read', { threadId, includeTurns: true });
+      thread = response?.thread;
+      if (!object(thread) || thread.id !== threadId) fail('backendOutputInvalid', 'The backend did not return the requested thread.');
+      if (thread.ephemeral === true) return { status: 'unsupported', code: 'recoveryUnsupported' };
+      paginate = thread.historyMode === 'paginated' || Boolean(response.nextCursor || thread.nextCursor) || !Array.isArray(thread.turns);
+    } catch (error) {
+      if (threadMissing(error)) return notFound;
+      if (![-32601, -32602].includes(error.rpcError?.code) && !/include[_ ]?turns|paginat/i.test(error.rpcError?.message ?? '')) throw error;
+      paginate = true;
+    }
+    // Some versions omit history when they do not understand includeTurns.
+    const emptyRead = !paginate && thread.turns.length === 0;
+    paginate ||= emptyRead;
+    let matched;
+    const turns = paginate ? readPages(call, 'thread/turns/list', { threadId }) : thread.turns;
+    try {
+      for await (const turn of turns) {
+        if (turn?.id !== turnId) continue;
+        if (matched) return ambiguous;
+        matched = turn;
+      }
+    } catch (error) {
+      if (emptyRead && error.rpcError?.code === -32601) return notFound;
+      throw error;
+    }
+    if (!matched) return notFound;
+    if (matched.status !== 'completed') {
+      const turnStatus = matched.status === 'inProgress' ? 'in_progress'
+        : ['failed', 'interrupted'].includes(matched.status) ? matched.status : 'unknown';
+      return { status: 'incomplete', turnStatus, code: 'recoveryIncomplete' };
+    }
+    let items = matched.items;
+    if (paginate || !Array.isArray(items) || matched.itemsView && matched.itemsView !== 'full') {
+      items = [];
+      for await (const entry of readPages(call, 'thread/items/list', { threadId, turnId })) {
+        if (entry?.turnId !== turnId || !object(entry.item)) fail('backendOutputInvalid', 'The backend returned an item from outside the requested turn.');
+        if (entry.item.type === 'agentMessage') items.push(entry.item);
+      }
+    }
+    context.signal.throwIfAborted();
+    const text = finalAgentMessage(items);
+    if (!text) return notFound;
+    if (!answerText(text)) fail('adapterOutputTooLarge', 'The recovered answer is invalid or exceeds its limit.');
+    return { status: 'recovered', turnStatus: 'completed', text };
+  } catch (error) {
+    if (threadMissing(error)) return notFound;
+    throw error;
+  } finally {
+    context.signal.removeEventListener('abort', stop);
+    await backend.end();
+  }
+}
+
 export async function executeCodex(context) {
   const configuration = await codexConfiguration(context.request, context.environment, context.diagnostics);
-  let rpc, threadId, activeTurn, model, finalText = '', terminal, initialAccepted = deferred();
+  let rpc, threadId, activeTurn, expectedTurnId, model, finalText = '', terminal, initialAccepted = deferred();
   let starting = false, completeScheduled = false, failureCode;
   const terminalTurns = new Set();
   const knownTurns = new Set();
   let turnStarts = 0;
-  const texts = new Map();
+  const messagesByTurn = new Map();
+  const messagesFor = (turnId) => {
+    if (!messagesByTurn.has(turnId)) messagesByTurn.set(turnId, new Map());
+    return messagesByTurn.get(turnId);
+  };
+  const draft = (messages, boundary) => context.emitDraft(
+    [...messages.values()].map(({ text }) => text).filter(Boolean).join('\n\n'), { boundary },
+  );
   const completed = deferred();
   const maybeComplete = () => {
     if (completeScheduled || !terminal || activeTurn || starting || context.signal.aborted || context.hasPendingInput()) return;
@@ -107,12 +231,20 @@ export async function executeCodex(context) {
     starting = true;
     const beforeStarts = turnStarts;
     try {
-      const response = await rpc.call('turn/start', { threadId, input: [{ type: 'text', text }], ...configuration.turn });
-      const id = response?.turn?.id;
-      if (typeof id !== 'string' || !id) fail('backendOutputInvalid', 'The backend did not return a turn ID.');
-      context.generationStarted = true;
-      knownTurns.add(id);
-      if (!terminalTurns.has(id)) activeTurn = id;
+      await rpc.call('turn/start', { threadId, input: [{ type: 'text', text }], ...configuration.turn }, (response) => {
+        const id = response?.turn?.id;
+        if (!identifier(id)) fail('backendOutputInvalid', 'The backend did not return a valid turn ID.');
+        context.generationStarted = true;
+        knownTurns.add(id);
+        if (expectedTurnId !== id) {
+          expectedTurnId = id;
+          terminal = undefined;
+          finalText = '';
+          failureCode = undefined;
+        }
+        if (!terminalTurns.has(id)) activeTurn = id;
+        void context.emitBinding({ turnId: id }).catch((error) => context.abort(error.code ?? 'channelWriteFailed'));
+      });
       return { status: 'submitted' };
     } catch (error) {
       if (error.rpcError && turnStarts === beforeStarts) return { status: 'notSubmitted', code: 'backendInputRejected' };
@@ -151,22 +283,47 @@ export async function executeCodex(context) {
       return;
     }
     if (params.threadId && threadId && params.threadId !== threadId) { context.abort('backendSessionMismatch'); return; }
-    if (['turn/started', 'item/completed', 'turn/completed'].includes(method) && params.threadId !== threadId) { context.abort('backendSessionMismatch'); return; }
-    if (method === 'turn/started' && typeof params.turn?.id === 'string') { activeTurn = params.turn.id; knownTurns.add(activeTurn); turnStarts++; context.generationStarted = true; }
-    else if (method === 'item/completed' && params.item?.type === 'agentMessage') {
-      const text = params.item.text;
-      if (typeof text !== 'string' || Buffer.byteLength(text) > LIMITS.outputBytes) { context.abort('adapterOutputTooLarge'); return; }
-      if (params.item.phase === 'final_answer' || params.item.phase == null) texts.set(params.turnId, text);
+    if (['turn/started', 'item/agentMessage/delta', 'item/completed', 'turn/completed'].includes(method) && params.threadId !== threadId) { context.abort('backendSessionMismatch'); return; }
+    if (method === 'turn/started' && identifier(params.turn?.id)) {
+      if (!terminalTurns.has(params.turn.id)) {
+        if (expectedTurnId !== params.turn.id) {
+          expectedTurnId = params.turn.id;
+          terminal = undefined;
+          finalText = '';
+          failureCode = undefined;
+        }
+        activeTurn = params.turn.id;
+      }
+      knownTurns.add(params.turn.id);
+      turnStarts++;
+      context.generationStarted = true;
+    } else if (method === 'item/agentMessage/delta') {
+      if (params.turnId !== activeTurn || !identifier(params.itemId) || typeof params.delta !== 'string') return;
+      const messages = messagesFor(params.turnId);
+      const previous = messages.get(params.itemId)?.text ?? '';
+      messages.set(params.itemId, { type: 'agentMessage', text: previous + params.delta, streaming: true });
+      draft(messages, false);
+    } else if (method === 'item/completed' && params.item?.type === 'agentMessage') {
+      if (!knownTurns.has(params.turnId) || terminalTurns.has(params.turnId)) return;
+      const { item } = params;
+      if (!answerText(item.text)) { context.abort('adapterOutputTooLarge'); return; }
+      const messages = messagesFor(params.turnId);
+      messages.set(item.id, item);
+      draft(messages, true);
     } else if (method === 'turn/completed') {
       const turn = params.turn;
-      if (!turn || typeof turn.id !== 'string' || !['completed', 'failed', 'interrupted'].includes(turn.status) || !knownTurns.has(turn.id) || terminalTurns.has(turn.id)) { context.abort('backendOutputInvalid'); return; }
+      if (!turn || !identifier(turn.id) || !['completed', 'failed', 'interrupted'].includes(turn.status) || !knownTurns.has(turn.id) || terminalTurns.has(turn.id)) { context.abort('backendOutputInvalid'); return; }
       terminalTurns.add(turn.id);
       terminal = turn;
       if (activeTurn === turn.id) activeTurn = undefined;
-      const message = Array.isArray(turn.items) ? turn.items.filter((item) => item.type === 'agentMessage' && (item.phase === 'final_answer' || item.phase == null)).at(-1) : undefined;
-      finalText = message?.text ?? texts.get(turn.id) ?? '';
-      texts.delete(turn.id);
-      if (Buffer.byteLength(finalText) > LIMITS.outputBytes) { context.abort('adapterOutputTooLarge'); return; }
+      const messages = messagesByTurn.get(turn.id);
+      finalText = finalAgentMessage(
+        Array.isArray(turn.items) ? turn.items : [],
+        [...(messages?.values() ?? [])].filter((item) => !item.streaming),
+      ) ?? '';
+      messagesByTurn.delete(turn.id);
+      if (!answerText(finalText)) { context.abort('adapterOutputTooLarge'); return; }
+      if (turn.status === 'completed') context.emitAnswer(finalText, turn.id);
       if (turn.status === 'failed') failureCode = 'backendFailed';
       maybeComplete();
     }
@@ -178,8 +335,7 @@ export async function executeCodex(context) {
     await backend.end();
   };
   try {
-    await rpc.call('initialize', { clientInfo: { name: 'aw-subagent', version: String(ADAPTER_PROTOCOL_VERSION) }, capabilities: {} });
-    await rpc.notify('initialized');
+    await initialize(rpc);
     let inherited;
     if (configuration.thread.config.hooks) {
       let layers;
@@ -215,7 +371,7 @@ export async function executeCodex(context) {
     threadId = response?.thread?.id;
     if (typeof threadId !== 'string' || !threadId) fail('backendOutputInvalid', 'The backend did not return a thread ID.');
     if (context.request.sessionId && (response.thread.status?.type === 'active' || response.thread.turns?.some((turn) => turn.status === 'inProgress'))) fail('backendInputUnavailable', 'The original backend thread still has an active turn.');
-    await context.bindSession(threadId);
+    await context.emitBinding({ sessionId: threadId });
     if (typeof response.model === 'string') model = response.model;
     if (context.signal.aborted) return { state: 'cancelled', code: context.errorCode, text: '' };
     await context.ready();
@@ -232,10 +388,11 @@ export async function executeCodex(context) {
       await backend.end().catch(() => {});
     }
     await Promise.race([backend.done, context.stopped.promise]);
-    const common = { text: finalText, ...(threadId ? { sessionId: threadId } : {}), ...(model ? { model } : {}) };
+    const currentTerminal = terminal?.id === expectedTurnId ? terminal : undefined;
+    const common = { text: currentTerminal ? finalText : '', ...(threadId ? { sessionId: threadId } : {}), ...(model ? { model } : {}) };
     if (context.signal.aborted) return { ...common, state: 'unknown', code: context.errorCode };
-    if (terminal?.status === 'failed') return { ...common, state: 'failed', code: failureCode ?? 'backendFailed' };
-    if (terminal?.status !== 'completed' || !finalText.trim() || backend.exitCode !== 0) return { ...common, state: 'unknown', code: 'serviceTerminalUnconfirmed' };
+    if (currentTerminal?.status === 'failed') return { ...common, state: 'failed', code: failureCode ?? 'backendFailed' };
+    if (currentTerminal?.status !== 'completed' || !finalText.trim() || backend.exitCode !== 0) return { ...common, state: 'unknown', code: 'serviceTerminalUnconfirmed' };
     return { ...common, state: 'completed' };
   } finally {
     initialAccepted.resolve();
@@ -245,14 +402,14 @@ export async function executeCodex(context) {
 
 export async function negotiateCodexCommunication() { return { supported: true, transport: 'mcp', passiveDelivery: 'in-turn' }; }
 
-export async function negotiateCodex(context) {
+export async function negotiateCodex(context, { reportVersion = true } = {}) {
   checkCodexArguments(context.request);
   if (!context.request.codex || !['auto', 'cli', 'app'].includes(context.request.codex.cliSource) || typeof context.request.codex.bypassHookTrust !== 'boolean') fail('adapterProtocolInvalid', 'Codex requires an explicit CLI source and hook bypass setting.');
   let executable;
   try {
     executable = await resolveCodexExecutable({
       source: context.request.codex.cliSource, environment: context.environment, cwd: context.request.workspace,
-      resolveCommand: resolveSafeCommand, checkWindowsPath: assertNoReparsePath, signal: context.signal,
+      resolveCommand: resolveSafeCommand, checkWindowsPath: assertNoReparsePath, signal: context.signal, reportVersion,
     });
   }
   catch (error) {
@@ -264,7 +421,7 @@ export async function negotiateCodex(context) {
   context.initialization = { environment: { status: 'available' }, capabilities: {} };
   if (executable.diagnostic) context.diagnostics.push(executable.diagnostic);
   const { diagnostic: _diagnostic, ...invocation } = executable;
-  return { environment: { status: 'available' }, executable: invocation, capabilities: { communication: { supported: true, transport: 'mcp', passiveDelivery: 'in-turn' }, resume: { supported: !context.request.args.includes('--ephemeral') } } };
+  return { environment: { status: 'available' }, executable: invocation, capabilities: { communication: { supported: true, transport: 'mcp', passiveDelivery: 'in-turn' }, resume: { supported: !context.request.args.includes('--ephemeral') }, recovery: { status: context.request.args.includes('--ephemeral') ? 'unsupported' : 'enabled' } } };
 }
 
-adapterMain(import.meta.url, { codex: true, introspection: 'codex', negotiate: negotiateCodex, execute: executeCodex }, 'Codex Adapter v7\nUsage: node codex-v7.mjs\nReads one persistent v7 JSONL connection. Uses PATH codex app-server, private parent tools, and automatic input.\nNormal backend configuration and approvals apply. Unsupported explicit options fail before model submission.\nNo default execution deadline or automatic retry. Backend process exit and service terminal are required.\n');
+adapterMain(import.meta.url, { codex: true, introspection: 'codex', negotiate: negotiateCodex, execute: executeCodex, recover: recoverCodex }, 'Codex Adapter v8\nUsage: node codex-v8.mjs\nReads one persistent v8 JSONL connection. Uses PATH codex app-server, private parent tools, and automatic input.\nNormal backend configuration and approvals apply. Unsupported explicit options fail before model submission.\nNo default execution deadline or automatic retry. Backend process exit and service terminal are required.\n');

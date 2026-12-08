@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "kind": "command",
   "name": "subagent-acp",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "通过 Agent Client Protocol 运行外部子代理并探测可用模型",
   "marketplace": {
     "category": "workflow",
@@ -46,7 +46,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "OpenCode (ACP)",
               "description": "通过 OpenCode 运行 ACP 子代理",
               "defaultKey": "opencode-acp"
@@ -66,7 +66,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "GitHub Copilot (ACP)",
               "description": "通过 GitHub Copilot CLI 运行 ACP 子代理",
               "defaultKey": "copilot-acp"
@@ -86,7 +86,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "Grok Build (ACP)",
               "description": "通过 Grok Build 运行 ACP 子代理",
               "defaultKey": "grok-acp"
@@ -106,7 +106,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "Antigravity (ACP)",
               "description": "通过 Antigravity CLI 运行 ACP 子代理",
               "defaultKey": "agy-acp"
@@ -126,7 +126,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "Gemini CLI (ACP)",
               "description": "通过 Gemini CLI 运行 ACP 子代理",
               "defaultKey": "gemini-acp"
@@ -146,7 +146,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "Kimi Code (ACP)",
               "description": "通过 Kimi Code 运行 ACP 子代理",
               "defaultKey": "kimi-acp"
@@ -166,7 +166,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "Qwen Code (ACP)",
               "description": "通过 Qwen Code 运行 ACP 子代理",
               "defaultKey": "qwen-acp"
@@ -186,7 +186,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "Kiro CLI (ACP)",
               "description": "通过 Kiro CLI 运行 ACP 子代理",
               "defaultKey": "kiro-acp"
@@ -206,7 +206,7 @@
           "cwd": "caller",
           "contracts": [
             {
-              "id": "aw.subagent-adapter.v7",
+              "id": "aw.subagent-adapter.v8",
               "title": "Generic ACP Agent",
               "description": "通过指定的 ACP stdio 程序运行子代理",
               "defaultKey": "acp"

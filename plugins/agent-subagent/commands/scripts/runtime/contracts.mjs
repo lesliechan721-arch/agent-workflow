@@ -1,7 +1,7 @@
 import path from 'node:path';
 
-export const ADAPTER_PROTOCOL_VERSION = 7;
-export const SUBAGENT_ADAPTER_CONTRACT = 'aw.subagent-adapter.v7';
+export const ADAPTER_PROTOCOL_VERSION = 8;
+export const SUBAGENT_ADAPTER_CONTRACT = 'aw.subagent-adapter.v8';
 export const BUILTIN_EXECUTION_ADAPTERS = new Set(['codex', 'claude-code', 'antigravity']);
 export const isCommandSubcommand = (value) => typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(value);
 export const isPluginCommandSelector = (value) => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
@@ -46,7 +46,7 @@ export function validateCommunicationChannel(value) {
       || !Array.isArray(value.tools) || value.tools.length !== 2
       || value.tools[0] !== 'send_parent' || value.tools[1] !== 'receive_parent'
       || !validCommand(value.mcpServer) || !validCommand(value.script)) {
-    fail('protocolInvalid', 'The Adapter v7 communication channel is invalid.');
+    fail('protocolInvalid', 'The Adapter v8 communication channel is invalid.');
   }
   return value;
 }
@@ -85,12 +85,14 @@ export function validateInitialization(value, { ready = false } = {}) {
   if (!requiredFields(value, ['environment', 'capabilities'])
       || !(requiredFields(value.environment, ['status']) && value.environment.status === 'available'
         || requiredFields(value.environment, ['status', 'code']) && value.environment.status === 'unavailable' && code(value.environment.code))
-      || !fields(value.capabilities, ['communication', 'resume'])
-      || ready && (value.environment.status !== 'available' || !Object.hasOwn(value.capabilities, 'communication') || !Object.hasOwn(value.capabilities, 'resume'))) {
+      || !fields(value.capabilities, ['communication', 'resume', 'recovery'])
+      || ready && (value.environment.status !== 'available' || !Object.hasOwn(value.capabilities, 'communication') || !Object.hasOwn(value.capabilities, 'resume') || !Object.hasOwn(value.capabilities, 'recovery'))) {
     fail('protocolInvalid', 'The initialization descriptor is invalid.');
   }
   if (Object.hasOwn(value.capabilities, 'communication')) validateCommunication(value.capabilities.communication);
   if (Object.hasOwn(value.capabilities, 'resume')) validateResume(value.capabilities.resume);
+  if (Object.hasOwn(value.capabilities, 'recovery') && (!requiredFields(value.capabilities.recovery, ['status'])
+      || !['enabled', 'unsupported'].includes(value.capabilities.recovery.status))) fail('protocolInvalid', 'The recovery descriptor is invalid.');
   if (value.environment.status === 'unavailable' && value.capabilities.communication?.status === 'enabled') fail('protocolInvalid', 'An unavailable environment cannot enable communication.');
   return value;
 }
@@ -109,34 +111,79 @@ export function validateRequest(request) {
   const required = ['protocolVersion', 'type', 'run', 'execution', 'workspace', 'prompt', 'args', 'communication', 'resume', 'permissionMode', 'runtime'];
   if (!requiredFields(request, required, ['codex', 'options', 'sessionId']) || request.protocolVersion !== ADAPTER_PROTOCOL_VERSION || request.type !== 'start' || typeof request.communication !== 'boolean' || typeof request.resume !== 'boolean'
       || Object.hasOwn(request, 'sessionId') && (!request.resume || !identifier(request.sessionId))
-      || !isPermissionMode(request.permissionMode)
-      || Object.hasOwn(request, 'options') && (!validAdapterOptions(request.options) || Object.hasOwn(request, 'codex'))) fail('protocolInvalid', 'Use an Adapter v7 start frame.');
-  if (!requiredFields(request.run, ['id', 'name', 'deadlineAt']) || !runId(request.run.id) || !label(request.run.name) || !(request.run.deadlineAt === null || epochMs(request.run.deadlineAt))) fail('protocolInvalid', 'The Adapter v7 run identity or deadline is invalid.');
-  if (!requiredFields(request.execution, ['executor'], ['model', 'reasoningEffort']) || !identifier(request.execution.executor) || ['model', 'reasoningEffort'].some((key) => Object.hasOwn(request.execution, key) && !identifier(request.execution[key]))) fail('protocolInvalid', 'The Adapter v7 execution selection is invalid.');
-  if (Object.hasOwn(request, 'codex') && (!requiredFields(request.codex, ['cliSource', 'bypassHookTrust'], ['profile'])
-      || !['auto', 'cli', 'app'].includes(request.codex.cliSource) || typeof request.codex.bypassHookTrust !== 'boolean'
-      || Object.hasOwn(request.codex, 'profile') && !identifier(request.codex.profile))) fail('protocolInvalid', 'The Codex adapter configuration is invalid.');
-  if (!absolutePath(request.workspace) || !text(request.prompt) || !request.prompt.trim() || byteLength(request.prompt) > LIMITS.promptBytes || !Array.isArray(request.args) || request.args.some((value) => !text(value))) fail('protocolInvalid', 'The Adapter v7 workspace, prompt, or args is invalid.');
+      || !isPermissionMode(request.permissionMode)) fail('protocolInvalid', 'Use an Adapter v8 start frame.');
+  if (!requiredFields(request.run, ['id', 'name', 'deadlineAt']) || !runId(request.run.id) || !label(request.run.name) || !(request.run.deadlineAt === null || epochMs(request.run.deadlineAt))) fail('protocolInvalid', 'The Adapter v8 run identity or deadline is invalid.');
+  if (!requiredFields(request.execution, ['executor'], ['model', 'reasoningEffort']) || !identifier(request.execution.executor) || ['model', 'reasoningEffort'].some((key) => Object.hasOwn(request.execution, key) && !identifier(request.execution[key]))) fail('protocolInvalid', 'The Adapter v8 execution selection is invalid.');
+  validateBackendOptions(request);
+  if (!absolutePath(request.workspace) || !text(request.prompt) || !request.prompt.trim() || byteLength(request.prompt) > LIMITS.promptBytes || !Array.isArray(request.args) || request.args.some((value) => !text(value))) fail('protocolInvalid', 'The Adapter v8 workspace, prompt, or args is invalid.');
   if (!requiredFields(request.runtime, ['directory'], ['communication']) || !absolutePath(request.runtime.directory)
       || Object.hasOwn(request.runtime, 'communication') !== request.communication) {
-    fail('protocolInvalid', 'The Adapter v7 private runtime or communication channel is invalid.');
+    fail('protocolInvalid', 'The Adapter v8 private runtime or communication channel is invalid.');
   }
   if (Object.hasOwn(request.runtime, 'communication')) validateCommunicationChannel(request.runtime.communication);
-  if (byteLength(JSON.stringify(request)) > LIMITS.requestBytes) fail('protocolTooLarge', 'The Adapter v7 start frame exceeds the 8 MiB limit.');
+  if (byteLength(JSON.stringify(request)) > LIMITS.requestBytes) fail('protocolTooLarge', 'The Adapter v8 start frame exceeds the 8 MiB limit.');
   return request;
 }
 
-export function validateResult(result) {
-  const required = ['protocolVersion', 'type', 'state', 'generationStarted', 'backendExitCode', 'text'];
-  if (result?.protocolVersion !== ADAPTER_PROTOCOL_VERSION) fail('protocolInvalid', 'Use an Adapter v7 result frame.');
-  if (!requiredFields(result, required, ['code', 'message', 'sessionId', 'model', 'remoteStopConfirmed', 'diagnostics', 'initialization']) || result.type !== 'result' || !STATES.includes(result.state) || ![true, false, null].includes(result.generationStarted) || !(result.backendExitCode === null || Number.isSafeInteger(result.backendExitCode)) || !text(result.text) || byteLength(result.text) > LIMITS.outputBytes
+function validateBackendOptions(request) {
+  if (Object.hasOwn(request, 'options') && (!validAdapterOptions(request.options) || Object.hasOwn(request, 'codex'))) {
+    fail('protocolInvalid', 'The adapter options are invalid.');
+  }
+  if (Object.hasOwn(request, 'codex') && (!requiredFields(request.codex, ['cliSource', 'bypassHookTrust'], ['profile'])
+      || !['auto', 'cli', 'app'].includes(request.codex.cliSource) || typeof request.codex.bypassHookTrust !== 'boolean'
+      || Object.hasOwn(request.codex, 'profile') && !identifier(request.codex.profile))) fail('protocolInvalid', 'The Codex adapter configuration is invalid.');
+}
+
+export function validateBinding(binding, { requireSession = false } = {}) {
+  if (!fields(binding, ['sessionId', 'turnId', 'turnBaseline']) || !Object.keys(binding).length
+      || requireSession && !Object.hasOwn(binding, 'sessionId')
+      || ['sessionId', 'turnId'].some((key) => Object.hasOwn(binding, key) && !identifier(binding[key]))
+      || Object.hasOwn(binding, 'turnBaseline') && !epochMs(binding.turnBaseline)) {
+    fail('protocolInvalid', 'The session or turn binding is invalid.');
+  }
+  return binding;
+}
+
+export function validateRecoverRequest(frame) {
+  if (!requiredFields(frame, ['protocolVersion', 'type', 'executor', 'workspace', 'args', 'binding'], ['codex', 'options'])
+      || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || frame.type !== 'recover'
+      || !identifier(frame.executor) || !absolutePath(frame.workspace) || !Array.isArray(frame.args) || !frame.args.every(text)) {
+    fail('protocolInvalid', 'Use an Adapter v8 recover frame.');
+  }
+  validateBackendOptions(frame);
+  validateBinding(frame.binding, { requireSession: true });
+  return frame;
+}
+
+export const TURN_STATUSES = Object.freeze(['completed', 'in_progress', 'failed', 'interrupted', 'unknown']);
+export const answerText = (value) => text(value) && byteLength(value) <= LIMITS.outputBytes;
+
+export function validateRecovery(frame) {
+  if (!requiredFields(frame, ['protocolVersion', 'type', 'status'], ['turnStatus', 'text', 'code', 'message', 'diagnostics'])
+      || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || frame.type !== 'recovery'
+      || !['recovered', 'incomplete', 'not_found', 'ambiguous', 'unsupported', 'failed'].includes(frame.status)
+      || Object.hasOwn(frame, 'turnStatus') && !TURN_STATUSES.includes(frame.turnStatus)
+      || Object.hasOwn(frame, 'text') && !answerText(frame.text)
+      || Object.hasOwn(frame, 'code') && !code(frame.code)
+      || Object.hasOwn(frame, 'message') && (!text(frame.message) || byteLength(frame.message) > LIMITS.messageBytes)
+      || (frame.status === 'recovered' ? !frame.text?.trim() : !code(frame.code))) {
+    fail('protocolInvalid', 'The recovery result is invalid.');
+  }
+  if (Object.hasOwn(frame, 'diagnostics')) validateDiagnostics(frame.diagnostics);
+  return frame;
+}
+
+export function validateResult(result, { answerPublished = false } = {}) {
+  const required = ['protocolVersion', 'type', 'state', 'generationStarted', 'backendExitCode'];
+  if (result?.protocolVersion !== ADAPTER_PROTOCOL_VERSION) fail('protocolInvalid', 'Use an Adapter v8 result frame.');
+  if (!requiredFields(result, required, ['text', 'code', 'message', 'sessionId', 'model', 'remoteStopConfirmed', 'diagnostics', 'initialization']) || result.type !== 'result' || !STATES.includes(result.state) || ![true, false, null].includes(result.generationStarted) || !(result.backendExitCode === null || Number.isSafeInteger(result.backendExitCode)) || Object.hasOwn(result, 'text') && !answerText(result.text)
       || (Object.hasOwn(result, 'code') && !code(result.code))
       || (result.state !== 'completed' && !code(result.code))
       || (Object.hasOwn(result, 'message') && (!text(result.message) || byteLength(result.message) > LIMITS.messageBytes))
       || ['sessionId', 'model'].some((key) => Object.hasOwn(result, key) && !identifier(result[key]))
       || (Object.hasOwn(result, 'remoteStopConfirmed') && typeof result.remoteStopConfirmed !== 'boolean')
-      || (result.state === 'completed' && (result.generationStarted !== true || result.backendExitCode !== 0 || !result.text.trim()))
-      || byteLength(JSON.stringify(result)) > LIMITS.resultBytes) fail('adapterResultInvalid', 'The Adapter v7 result is missing, invalid, or exceeds its limit.');
+      || (result.state === 'completed' && (result.generationStarted !== true || result.backendExitCode !== 0 || (!answerPublished && !result.text?.trim())))
+      || byteLength(JSON.stringify(result)) > LIMITS.resultBytes) fail('adapterResultInvalid', 'The Adapter v8 result is missing, invalid, or exceeds its limit.');
   if (Object.hasOwn(result, 'diagnostics')) validateDiagnostics(result.diagnostics);
   if (Object.hasOwn(result, 'initialization')) {
     validateInitialization(result.initialization);
@@ -159,8 +206,7 @@ export function safeError(error) {
     recoveryActions: Array.isArray(error?.recoveryActions) ? error.recoveryActions : [],
   };
 }
-export function redact(text, environment = {}, secretValues = []) {
-  let result = String(text);
+export function redactionNeedles(environment = {}, secretValues = []) {
   const values = [...secretValues, ...Object.entries(environment).filter(([key]) => /KEY|TOKEN|SECRET|PASSWORD|AUTH/i.test(key)).map(([, value]) => value)];
   const needles = new Set();
   for (const value of values) {
@@ -168,7 +214,12 @@ export function redact(text, environment = {}, secretValues = []) {
     needles.add(value);
     needles.add(JSON.stringify(value).slice(1, -1));
   }
-  if (needles.size) {
+  return [...needles].sort();
+}
+export function redact(text, environment = {}, secretValues = []) {
+  let result = String(text);
+  const needles = redactionNeedles(environment, secretValues);
+  if (needles.length) {
     // Match the complete value first, including its JSON string representation.
     // One replacement pass does not rewrite the inserted redaction marker.
     const pattern = [...needles].sort((left, right) => right.length - left.length)
