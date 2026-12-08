@@ -17,4 +17,4 @@ aw plugin install agent-skill-toolkit --scope user
 
 例如：“按这些真实踩坑记录创建部署检查 Skill，不运行模型。”、“重构这组 Skill，去掉抽象空话并合并薄壳入口。”、“只读评审这个插件的 Skill 边界和触发描述，不修改文件。”或“审核这套 Eval 用例的 Oracle 是否成立。”
 
-`agent-skill` 按请求遵守写入或只读边界；`audit-agent-skill-evals` 始终保持对生产 Skill 与用例只读；`reflect-agent-skill` 仅支持用户显式调用，提案阶段严格只读且严禁原地修改已安装插件缓存。模型运行需要兼容运行器、独立准入和明确预算；不会自动安装、提交或发布。
+`agent-skill` 按请求遵守写入或只读边界；`audit-agent-skill-evals` 始终保持对生产 Skill 与用例只读；`reflect-agent-skill` 仅支持用户显式调用，提案阶段严格只读，经确认后仅改权威源码和/或本地 `.dev-workflows/backlog.md`（支持可写外部仓删行），严禁原地修改已安装插件缓存。模型运行需要兼容运行器、独立准入和明确预算；不会自动安装、提交或发布。

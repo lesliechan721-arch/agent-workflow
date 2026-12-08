@@ -219,6 +219,41 @@
         "skill": "dev-implement",
         "target": "assets/implementation-task-template.md",
         "source": "./shared/implement/assets/implementation-task-template.md"
+      },
+      {
+        "skill": "dev-workflow",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-implement",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-retro",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-verify-author",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-formal-verify-author",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-verify",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
+      },
+      {
+        "skill": "dev-review",
+        "target": "references/feedback-backlog.md",
+        "source": "./shared/references/feedback-backlog.md"
       }
     ]
   },

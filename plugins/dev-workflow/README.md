@@ -95,3 +95,4 @@ aw plugin install dev-workflow --scope user
 - **过程目录与 Git 边界**：`dev-implement` / `dev-workflow` 的 `.dev-workflows/<task>/` 过程目录默认不自动 `git add` 或提交且完成后保留；同波并发写入才创建临时 worktree 并于合回后清理；显式暂停默认不在主分支自动创建 `wip:` commit，实施中绝不自动 `git push` 或建 PR。
 - **外部传输边界**：遵循 `agent-subagent` 统一裁决优先级——任务明确禁止外发时绝对限定宿主原生，基座将 `routingMode` 设为 `native-only` 时同样全局限定原生。
 - **验证与防呆边界**：长期项目运行验证 Skill 由手动 `$dev-verify-author` 建设与维护，高危形式化验证 Skill 由手动 `$dev-formal-verify-author` 建设与维护（两者维护期均严禁修改产品源码）；`$dev-retro` 统一两阶段审批，仅对重复出现 ≥2 次的系统性错误类启动架构级硬化；部署、删真实数据、强推共享分支、对外发信等不可逆动作仍需明确授权。
+- **跨会话收件箱**：参与入口经用户确认后可选读写主工作树 `.dev-workflows/backlog.md`（消费即删行并回显；子代理禁写；`debt` 仅点名读取）。

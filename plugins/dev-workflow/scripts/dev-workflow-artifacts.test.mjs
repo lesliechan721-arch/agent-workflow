@@ -322,6 +322,19 @@ if (testContext) {
       assert.ok(outputs['dev-review']['references/adversarial-interrogate.md'].includes('{{aw.fragment:review-adversarial}}'));
       assert.ok(Object.hasOwn(outputs['dev-review'], 'references/code-smells.md'));
       assert.ok(!Object.hasOwn(outputs['dev-retro'], 'references/systemic-hardening.md'));
+
+      assert.deepEqual(
+        entries.filter((name) => Object.hasOwn(outputs[name], 'references/feedback-backlog.md')),
+        [
+          'dev-formal-verify-author',
+          'dev-implement',
+          'dev-retro',
+          'dev-review',
+          'dev-verify',
+          'dev-verify-author',
+          'dev-workflow',
+        ],
+      );
     });
   }
 }
