@@ -292,23 +292,13 @@ function nativeStopCondition(cfg, hasDisabled) {
   return `明确要求外部执行器${disabledPart}、不可用硬约束或生效的 \`scope: strict\` 池无可用匹配项`;
 }
 
-function buildFamilyWildcardRule(platform, commands, isNativeOverride) {
+function buildFamilyWildcardRule(platform, isNativeOverride) {
   const isAgyHost = platform === 'antigravity';
-  const hasExternalAgy = commands.some((c) => c.adapter === 'antigravity');
-  if (isAgyHost && isNativeOverride && hasExternalAgy) {
-    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，原生仅从下方精确白名单匹配完整变体 ID（不借宿主实时枚举扩充），外部 Antigravity 从 `inspect` 的 `[variants=...]`/`[tier_variants=...]` 取完整变体 ID 传入且不传 `--reasoning-effort`；无匹配变体时停报缺口。';
-  }
   if (isAgyHost && isNativeOverride) {
     return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，仅从下方原生精确白名单匹配完整变体 ID（不借宿主实时枚举扩充）；无匹配变体时停报缺口。';
   }
-  if (isAgyHost && hasExternalAgy) {
-    return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，按执行器从 `swarm models`（原生）或 `inspect` 的 `[variants=...]`/`[tier_variants=...]`（外部 Antigravity）取完整变体 ID（如 `gemini-4-carbon-high`）传入且不传 `--reasoning-effort`；无匹配变体时停报缺口。';
-  }
   if (isAgyHost) {
     return '- **Antigravity 家族通配解析**：命中带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，从 `swarm models` 目录取完整变体 ID（如 `gemini-4-carbon-high`）传入且不传额外推理强度参数；无匹配变体时停报缺口。';
-  }
-  if (hasExternalAgy) {
-    return '- **外部 Antigravity 家族通配解析**：命中外部 Antigravity 带 `*` 的变体家族模式（如 `gemini-4-carbon-*`）时，确定目标强度后，从 `inspect` 的 `[variants=...]`/`[tier_variants=...]` 取完整变体 ID（如 `gemini-4-carbon-high`）传入且不传 `--reasoning-effort`；无匹配变体时停报缺口。';
   }
   return '- **家族变体通配解析**：命中带 `*` 的变体家族模式时，确定目标强度后从目标目录取精确完整变体 ID 传入；无唯一匹配项时停报缺口。';
 }
@@ -421,7 +411,6 @@ export async function renderArtifactPlan(context) {
     const isNativeOnlyExternal = hasExternal && routingMode === 'native-only';
     const isNativeOverride = nativeConfig?.modelsPolicy === 'override';
     const hasAnyOverride = isNativeOverride || commands.some((c) => c.modelsPolicy === 'override');
-    const hasExternalAgy = commands.some((c) => c.adapter === 'antigravity');
 
     const summary = isGeneric
       ? '当前执行器：`native`（通用宿主原生，不含 AW 托管外部执行器）。'
@@ -452,8 +441,7 @@ export async function renderArtifactPlan(context) {
     const tierQuickTable = renderSection(sections, 'tier-quick-table');
     const redline = renderNativeRedlineBlock(nativeConfig);
     const hasAnyDisabled = redline.hasDisabled
-      || commands.some((c) => (c.models ?? []).some((m) => m.routingScope === 'disabled'))
-      || hasExternalAgy;
+      || commands.some((c) => (c.models ?? []).some((m) => m.routingScope === 'disabled'));
     const strictPoolLabel = isNativeOnlyExternal ? '生效的纯原生 `scope: strict` 池' : '生效的 `scope: strict` 池';
 
     let executorRouting;
@@ -601,9 +589,9 @@ export async function renderArtifactPlan(context) {
           ? '仅 1 项直接采用（0 判断）；模型 ID 已含固定强度后缀（如 `*-high`）或 `[efforts=none]`（非通配）直接调用并省略 `--reasoning-effort`。'
           : '仅 1 项直接采用（0 判断）；模型 ID 已含固定强度后缀（如 `*-high`）或无独立推理强度（非通配）直接调用并省略独立强度参数。',
         ADAPTIVE_EFFORT_RULE: hasExternal
-          ? `外部直接读取 \`inspect\` 预计算的 \`[tier_efforts=fast:...,standard:...,strong:...,frontier:...]\`${hasExternalAgy ? ' 或 Antigravity 家族 `[tier_variants=...]`' : ''}；原生按下方预算锚点在宿主支持强度中选定`
+          ? '外部直接读取 `inspect` 预计算的 `tier_efforts`（执行器头部共用值或模型行 `[tier_efforts=...]` 覆盖）；原生按下方预算锚点在宿主支持强度中选定'
           : '按下方预算锚点在宿主支持强度中选定',
-        FAMILY_WILDCARD_RULE: buildFamilyWildcardRule(platform, commands, isNativeOverride),
+        FAMILY_WILDCARD_RULE: buildFamilyWildcardRule(platform, isNativeOverride),
       });
 
       const hasNativeRules = cfg.nativeModels.length > 0;

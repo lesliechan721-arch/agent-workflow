@@ -17,9 +17,9 @@ Codex 固定 workspace，通过 app-server 管理本次 thread/turn、流式草�
 - 若缺少 `turnId` 或无法唯一识别目标轮，返回 `status: "ambiguous"`，**严禁回退读取 `lastTurn`**；
 - 目标轮不存在返回 `not_found`，未完成返回 `incomplete`，仅当目标轮 `status === "completed"` 且存在非空最终 `agentMessage`（优先 `final_answer` 阶段）时返回 `status: "recovered"` 与原文。
 
-每次续跑（且开启 `--interactive`）以同一 run 的私有 AW MCP server key 替换为当前 bridge 的 command/args，重新注入必要通信说明，避免模型调用旧绑定；不复制聊天历史或重复初始任务。私有 receive_parent 始终保留 tools.receive_parent.output_token_limit=32768，不改其它工具预算。真实 CLI 必须支持所用 API、持久化及工具预算；本地协议或 fake 通过不构成真实会话续跑、回拉和完整工具交付验收。
+每次续跑（在通信开启时）以同一 run 的私有 AW MCP server key 替换为当前 bridge 的 command/args，重新注入必要通信说明，避免模型调用旧绑定；不复制聊天历史或重复初始任务。私有 MCP 绑定固定设置 `tool_timeout_sec=1860`（避免 Codex 默认 60 秒 MCP 超时提前中断阻塞中的 `receive_parent`），私有 `receive_parent` 始终保留 `tools.receive_parent.output_token_limit=32768`，不改其它工具预算。真实 CLI 必须支持所用 API、持久化及工具预算；本地协议或 fake 通过不构成真实会话续跑、回拉和完整工具交付验收。
 
-通信开启且不能可靠确认完整权限时，在首次 thread/start.config 或 thread/resume.config 中，仅为当前 `aw_parent_<runId>` 的 send_parent、receive_parent 设置 `approval_mode="approve"`。已有 MCP 表和用户字段保持原合并方式；不设置全局 approval_policy=never 或扩大沙箱。通信关闭时不注入私有 server、不为通信读取配置或准备许可。
+默认通信开启（传 `--no-interactive` 或配置 `communication: false` 时关闭）且不能可靠确认完整权限时，在首次 thread/start.config 或 thread/resume.config 中，仅为当前 `aw_parent_<runId>` 的 send_parent、receive_parent 设置 `approval_mode="approve"`。已有 MCP 表和用户字段保持原合并方式；不设置全局 approval_policy=never 或扩大沙箱。通信关闭时不注入私有 server、不为通信读取配置或准备许可。
 
 executor full-access 或 args/profile 同时明确 approval_policy=never、sandbox_mode=danger-full-access 时，跳过工具 approval_mode；单独 never 和 auto 不算完整权限。新线程可通过正常 config/read 取得有效继承配置，并与本次覆盖合并判断。恢复的持久会话策略可能不同于 cwd 当前配置，不能以 config/read 推断原线程策略；没有本次明确完整设置时按无法预先确认处理，保留精确许可。不读取 rollout 猜策略，不二次 resume 或在活动 turn 中更新权限。
 

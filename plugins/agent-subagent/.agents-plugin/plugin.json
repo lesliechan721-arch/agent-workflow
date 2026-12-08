@@ -717,7 +717,7 @@
             "communication": {
               "type": "boolean",
               "title": "父子通讯",
-              "description": "省略时允许；仅在 run 显式传入 --interactive 时建立 AW 通讯桥并注入通讯工具与指令；设为 false 时禁止该执行器启用交互通信。"
+              "description": "省略时允许并默认在 run 与 run --resume 中开启双向通信（单次可传 --no-interactive 关闭）；设为 false 时该执行器静默关闭通信桥。"
             },
             "resume": {
               "type": "boolean",

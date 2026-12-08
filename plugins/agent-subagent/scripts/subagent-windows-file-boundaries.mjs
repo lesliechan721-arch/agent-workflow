@@ -203,7 +203,7 @@ export async function readCommandRuntimeConfig({ from, keys }) {
     const final = '跨卷最终答案。\r\n第二行。\n';
     const promptFile = path.join(directory, 'prompt.txt'), messageFile = path.join(directory, 'message.txt');
     await fs.writeFile(promptFile, prompt); await fs.writeFile(messageFile, message);
-    const startArgs = ['run', '--executor', 'fixture', '--interactive', '--workspace', workspace, '--prompt-file', promptFile];
+    const startArgs = ['run', '--executor', 'fixture', '--workspace', workspace, '--prompt-file', promptFile];
     const started = await command(startArgs);
     requireTrue(!!started.handle);
     const handle = started.handle;

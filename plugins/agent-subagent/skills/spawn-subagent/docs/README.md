@@ -9,6 +9,6 @@
 | [运行生命周期与平台支持](runtime.md) | 维护 7 动词命令输出、单写者分文件存储、非破坏性读取、只读回拉、停止、72h 默认保留与异步清理、macOS/Linux/Windows 及安装闭包；核对验证要求。 |
 | [Codex](codex.md) | 维护 app-server、CLI 来源、精确 `turnId` 只读回拉、profile 阶段路由、黑名单、路径与 hooks 信任。 |
 | [Claude Code](claude-code.md) | 维护持续会话、流式草稿与 `user uuid` 绑定、MCP 通讯及工具权限检查。 |
-| [Antigravity](antigravity.md) | 维护 stream-json、`step_update.text_delta` 草稿、命令通讯、精确权限和多轮输入确认。 |
+| [ACP（含 agy 等 9 预设）](acp.md) | 维护内建 ACP 适配器（9 预设、`agy` eager MCP / `auto` / 私有工具识别、`acpInspectMode` / `acpMode`、stdio MCP 降级与 `plugin` 扩展边界）。 |
 
 公共协议与平台约束对所有适配器生效；后端文档补充各自差异。实际后端、调用工具和原生操作系统的支持范围须分别取得运行证据，不能以协议声明代替。

@@ -153,6 +153,8 @@ test('declares v5.2 candidate pool, native rules, fragment provider and shared c
   assert.equal(fields.subagentCommands.validation.uniqueBy, 'key');
   const scope = fields.subagentCommands.items.properties.routingScope;
   assert.deepEqual(scope.choices.presets.map(({ value }) => value), ['auto', 'explicit-only']);
+  assert.match(fields.subagentCommands.items.properties.communication.description, /--no-interactive/u);
+  assert.doesNotMatch(fields.subagentCommands.items.properties.communication.description, /--interactive\b/u);
   const executorField = definitions?.agentExecutor ?? candidateEntry.properties.executor;
   assert.deepEqual(executorField.valueRef, { field: 'subagentCommands', key: 'key', include: ['native'] });
   assert.deepEqual(executorField.clearsOnChange, ['model', 'efforts']);
@@ -288,7 +290,18 @@ for (const { id, platform, basis, config, selection = false, external = false, c
         assert.match(selectionText, /inspect --executor "<k1>" --executor "<k2>"/u);
       }
       assert.doesNotMatch(selectionText, /PRIVATE_TOKEN|\/private\/adapter/u);
+      assert.match(selectionText, /tier_efforts`（执行器头部共用值或模型行/u);
       assert.match(output[executionPath], /\[efforts=none\][^\n]*省略 `--reasoning-effort`/u);
+      assert.equal(Object.hasOwn(output, 'docs/acp.md'), true);
+      assert.equal(Object.hasOwn(output, 'docs/antigravity.md'), false);
+      const commText = output['references/communication.md'];
+      assert.match(output[executionPath], /--no-interactive/u);
+      assert.match(output[executionPath], /awaiting_parent=true/u);
+      assert.match(output[executionPath], /不要传 `--inline-bytes 0`/u);
+      assert.match(output[executionPath], /不要再二次 `read_file` 导出文件/u);
+      assert.match(commText, /--no-interactive/u);
+      assert.match(commText, /awaiting_parent=true/u);
+      assert.doesNotMatch(skillText + output[executionPath] + commText, /(?<!no)-interactive\b|read="/u);
     } else {
       assert.equal(Object.values(output).some((body) => body.includes('{{aw.command}}')), false);
       assert.doesNotMatch(skillText + selectionText, /removed-executor|codex-local|agy-local/u);

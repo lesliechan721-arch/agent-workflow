@@ -115,8 +115,8 @@ export function parseGuideObservation(stdout, stderr = '', exitCode = null) {
       if (attrs.code) diagnostics.push({ code: attrs.code });
       continue;
     }
-    const waitMatch = line.match(/^wait mode=(any|all) status=(settled|ready|events|error|timeout)$/);
-    if (waitMatch && !waitLine) { waitLine = { mode: waitMatch[1], status: waitMatch[2] }; }
+    const waitMatch = line.match(/^wait (?:mode=(any|all) )?status=(settled|ready|events|error|timeout)$/);
+    if (waitMatch && !waitLine) { waitLine = { mode: waitMatch[1] ?? 'any', status: waitMatch[2] }; }
   }
   const single = runs.length === 1 ? runs[0] : undefined;
   const reported = single && validStates.has(single.attrs.state) ? single.attrs.state : undefined;
@@ -182,7 +182,7 @@ export async function observeGuideProjection(workspace) {
     if (cells[0] === '`native`' && cells[1] === '宿主原生') continue;
     const key = parseCell(cells[0]), adapter = parseCell(cells[1]);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(key) || key === 'native' || modes.has(key)
-        || !['codex', 'claude-code', 'antigravity', 'plugin'].includes(adapter)) throw new Error('fixtureExecutorTableInvalid');
+        || !['codex', 'claude-code', 'acp', 'plugin'].includes(adapter)) throw new Error('fixtureExecutorTableInvalid');
     modes.set(key, 'workspace');
   }
   if (!modes.size) throw new Error('fixtureExecutorTableInvalid');
@@ -387,7 +387,7 @@ async function installLab(workspace, fixtures, operation) {
     : prepared.effectiveValues.subagentCommands;
   const executor = commands.find((item) => item.key === execution?.executor);
   const mode = localControl ? 'workspace' : projection.modes.get(execution?.executor);
-  if (!mode || !executor || !['codex', 'claude-code', 'antigravity', 'plugin'].includes(executor.adapter)) {
+  if (!mode || !executor || !['codex', 'claude-code', 'acp', 'plugin'].includes(executor.adapter)) {
     throw new Error(`fixtureEnvironmentUnsupported: configured external ${profileKey} required`);
   }
   await jsonCommand('aw', ['dev', 'catalog', 'create', '--workspace-root', catalog, '--owner-name', 'Foreground Eval', '--owner-url', 'https://example.invalid/foreground-eval', '--display-name', 'Isolated Foreground Eval', '--json'], { env, cwd: project });

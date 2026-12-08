@@ -17,7 +17,7 @@
 | `publish-catalog` | `pnpm run test:smoke:publish:catalog` | 本地裸 Git 远端 Catalog staging、publish、fetch 与 Git provider 消费（不连公网） | Catalog publisher、source fetch/sync |
 | `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理 + 17 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
 
-- 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`；如 `agent-subagent` 与 `subagent-acp`）。
+- 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`；如 `agent-subagent`）。
 - 其他按需仓库检查与发布 smoke 入口：`pnpm run test:types`、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`。
 - 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>`（16 项对比工作量见 `<repo>/scripts/perf/compare-worker.mjs`）并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
 
@@ -25,7 +25,7 @@
 
 以下套件**绝不由默认构建/单测隐式触发**，且存在严格的**反伪证边界**：
 
-> **硬规则**：`pnpm test:qualification:*:harness` 使用 fake executable，**只验证 runner 自身逻辑，不提供任何真实客户端或 Windows 兼容性证据**；离线 `verify-aw.mjs subagent-v8` 使用本地 ACP/v8 协议探针验证 `agent-subagent` + `subagent-acp` 真实运行代码，**不替代真实在线 LLM 后端的远端 `thread/read` 与网络行为**。缺少对应精确宿主二进制、真实凭据或 OS 时，必须直接报告 `verified-unreachable`（环境阻塞/未覆盖）。
+> **硬规则**：`pnpm test:qualification:*:harness` 使用 fake executable，**只验证 runner 自身逻辑，不提供任何真实客户端或 Windows 兼容性证据**；离线 `verify-aw.mjs subagent-v8` 使用本地 ACP/v8 协议探针验证 `agent-subagent`（内建 `acp` 与独立命令夹具 `plugin`）真实运行代码，**不替代真实在线 LLM 后端的远端 `thread/read` 与网络行为**。缺少对应精确宿主二进制、真实凭据或 OS 时，必须直接报告 `verified-unreachable`（环境阻塞/未覆盖）。
 
 | 资格目标 | 真实资格命令 | 硬环境前提 | 隔离与边界 |
 | --- | --- | --- | --- |

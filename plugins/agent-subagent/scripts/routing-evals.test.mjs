@@ -11,6 +11,7 @@ import routingManifestDocument from '../skills/spawn-subagent/evals/manifest.jso
 import routingCorpusDocument from '../skills/spawn-subagent/evals/provider-evals.json' with { type: 'json' };
 import selectionCorpusDocument from '../skills/spawn-subagent/evals/routing-selection-cases.json' with { type: 'json' };
 import { inspectRegistry } from '../commands/scripts/introspection/inspect.mjs';
+import { introspectNativeExecutor, nativeExecutor } from '../commands/scripts/introspection/models.mjs';
 import { routingDirectoryProbe } from '../skills/spawn-subagent/evals/fixtures/routing-directory-fixture.mjs';
 import { fixtureProfileSources } from '../skills/spawn-subagent/evals/fixtures/role-boundary-actions.mjs';
 import { prepareRoleBoundary } from '../skills/spawn-subagent/evals/run-role-boundary-evals.mjs';
@@ -213,13 +214,46 @@ async function testV52SyntheticRoutingSuites() {
     'agy_family_wildcard_no_matching_variant_stops',
     'non_agy_isolation_preserves_separate_effort',
   ]);
-  const agyCommands = agy.profile.plugins['agent-subagent'].subagentCommands;
-  const expectedAgy = await inspectRegistry(agyCommands, { executors: ['eval-agy'] }, effProbeOpts);
-  assert.match(expectedAgy, /gemini-4-carbon-\* \[family\] \[variants=low:gemini-4-carbon-low,medium:gemini-4-carbon-medium,high:gemini-4-carbon-high\] \[tier_variants=fast:gemini-4-carbon-low,standard:gemini-4-carbon-medium,strong:gemini-4-carbon-high,frontier:gemini-4-carbon-high\]/u);
-  assert.doesNotMatch(expectedAgy, /gemini-pro-orchestrator/u);
-  assert.match(expectedAgy, /explicit_only_models: claude-opus-thinking/u);
-  assert.equal(agy.corpus.cases[0].input.workspaceFiles['provided/agy-directory.txt'], expectedAgy);
-  assert.equal(agy.corpus.cases[1].input.workspaceFiles['provided/agy-directory.txt'], expectedAgy);
+  const agyPlugin = agy.profile.plugins['agent-subagent'];
+  const agyNative = await introspectNativeExecutor(nativeExecutor('antigravity', agyPlugin.native), {
+    ...effProbeOpts,
+    platform: 'antigravity',
+  });
+  assert.equal(agyNative.families?.length, 1);
+  assert.equal(agyNative.families[0].pattern, 'gemini-4-carbon-*');
+  assert.deepEqual(agyNative.families[0].variants.map(({ effort, model }) => [effort, model.id]), [
+    ['low', 'gemini-4-carbon-low'],
+    ['medium', 'gemini-4-carbon-medium'],
+    ['high', 'gemini-4-carbon-high'],
+  ]);
+  assert.deepEqual(agyNative.families[0].tierVariants, {
+    fast: 'gemini-4-carbon-low',
+    standard: 'gemini-4-carbon-medium',
+    strong: 'gemini-4-carbon-high',
+    frontier: 'gemini-4-carbon-high',
+  });
+  assert.equal(agyNative.models.some(({ id }) => id.startsWith('gemini-pro-orchestrator')), false);
+  assert.deepEqual(agyNative.explicitOnlyModels?.map(({ id }) => id), ['claude-opus-thinking']);
+  const expectedNativeDirectory = [
+    ...agyNative.models.map(({ id, displayName }) => `${id} — ${displayName}`),
+    `explicit_only_models: ${agyNative.explicitOnlyModels.map(({ id }) => id).join(', ')}`,
+    '',
+  ].join('\n');
+  assert.equal(agy.corpus.cases[0].input.workspaceFiles['provided/agy-native-models.txt'], expectedNativeDirectory);
+  assert.equal(agy.corpus.cases[1].input.workspaceFiles['provided/agy-native-models.txt'], expectedNativeDirectory);
+
+  const agyCommands = agyPlugin.subagentCommands;
+  const expectedAcpAgy = await inspectRegistry(agyCommands, { executors: ['eval-acp-agy'] }, {
+    ...effProbeOpts,
+    platform: 'antigravity',
+  });
+  assert.match(expectedAcpAgy, /^executor eval-acp-agy adapter=acp source=dynamic environment=available default_model=gemini-4-neon default_effort=high$/m);
+  assert.match(expectedAcpAgy, /^efforts: low, medium, high, xhigh$/m);
+  assert.match(expectedAcpAgy, /^tier_efforts: fast:low,standard:medium,strong:high,frontier:xhigh$/m);
+  assert.match(expectedAcpAgy, /^gemini-4-neon \[default\] — Gemini 4 Neon$/m);
+  assert.match(expectedAcpAgy, /^gemini-4-pulse — Gemini 4 Pulse$/m);
+  assert.doesNotMatch(expectedAcpAgy, /\[family\]|\[variants=|\[tier_variants=/u);
+  assert.doesNotMatch(expectedAcpAgy, /^gemini-4-(?:neon|pulse).*\[(?:efforts|tier_efforts|default_effort)=/m);
   const expectedCodex = await inspectRegistry(agyCommands, { executors: ['eval-codex'] }, effProbeOpts);
   assert.equal(agy.corpus.cases[2].input.workspaceFiles['provided/codex-directory.txt'], expectedCodex);
 

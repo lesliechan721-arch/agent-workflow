@@ -12,7 +12,7 @@
 | 无宿主独立命令插件与托管命令运行面 | `node scripts/verify-aw.mjs command-plugin` | [4. 无宿主独立命令插件与托管命令运行面](#4-无宿主独立命令插件与托管命令运行面) | 仓库外隔离沙箱、空 `targets`（离线无需宿主 CLI） | 已实跑通过（`179e00b1b`，C01–C14b 共 16 步全过） |
 | 真实 Ink TUI 终端交互（引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty` | [5. 真实 CLI POSIX TUI PTY](#5-真实-cli-posix-tui-pty) | POSIX + Python 3（macOS 启用 `sandbox-exec` 断网）；Windows 不适用 | 已实跑通过（`179e00b1b`，macOS：真实 CLI 3 会话 + `repo-entry-nonrepo` 2 会话全过；`repo-fixtures` 本轮未重跑） |
 | Eval runtime-owner、官方 Catalog 能力矩阵与打包/发布交付 smoke 门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | [6. 构建与打包交付链路](#6-构建与打包交付链路) | 串行执行；完整 8 门禁见 `references/extended-gates.md` | 部分已实跑通过（`179e00b1b`，`runtime-owner` 与 `shipped-catalog` 通过；其余 6 项重型门禁按需串行执行） |
-| 官方 `agent-subagent` + `subagent-acp` 联动、Adapter v8 协议与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理联动与 Adapter v8 运行面](#7-官方子代理联动与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 已实跑通过（`179e00b1b`，52 步：Part A + Part B `codex` 双 `.rules` 与 `claude` 允许清单均通过 + 零宿主降级/`--require-native-host` 退 3/`V18e` 故障垫片负例报红） |
+| 官方 `agent-subagent` 内建 ACP、独立命令 Adapter v8 联动、默认通信与 7 动词耐久运行面 | `node scripts/verify-aw.mjs subagent-v8` | [7. 官方子代理内建 ACP 与 Adapter v8 运行面](#7-官方子代理内建-acp-与-adapter-v8-运行面) | 仓库外隔离沙箱、零网络/零凭据；Part B 需本机 PATH 存在任一受支持原生宿主 CLI（缺则标 `verified-unreachable`） | 场景已同步至内建 ACP + 独立夹具 `adapter: "plugin"` + 默认通信/遇阻唤醒/极简回执（待本轮正式构建后实跑更新证据） |
 | 真实宿主原生资格、Windows Job 资格与实时外部后端联调 | 见 `references/extended-gates.md` | `references/extended-gates.md` | 精确外部客户端 binary、真实凭据或真实 Windows x64/arm64 主机 | `verified-unreachable`（`179e00b1b`，Darwin arm64 非 Windows 主机，且离线维护不调用付费在线 LLM 后端或下载精确版本客户端） |
 
 ---
@@ -127,7 +127,7 @@
 
 ### How to get to it (user POV)
 
-- 用户无需启用任何宿主 Agent 目标，在本地安装一个独立命令插件（如 `subagent-acp` 同类包），通过 `aw command show/list` 发现其 `revision` 与 `contract`，再经 `aw command run <source/plugin> --contract <id> --revision <uuid> -- <subcommand> [args...]` 安全调用并在不用时完整卸载。
+- 用户无需启用任何宿主 Agent 目标，在本地安装一个独立命令插件（`kind: "command"`），通过 `aw command show/list` 发现其 `revision` 与 `contract`，再经 `aw command run <source/plugin> --contract <id> --revision <uuid> -- <subcommand> [args...]` 安全调用并在不用时完整卸载。
 
 ### Driving it with `verify-aw.mjs`
 
@@ -216,30 +216,30 @@
 
 ---
 
-## 7. 官方子代理联动与 Adapter v8 运行面
+## 7. 官方子代理内建 ACP 与 Adapter v8 运行面
 
-- **契约来源**：`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md`、`<repo>/docs/reference/managed-commands.md`
-- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/输出/退出码、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）或 `subagent-acp` 9 预设路由变更。
+- **契约来源**：`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/protocol.md`、`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/runtime.md`、`<repo>/plugins/agent-subagent/skills/spawn-subagent/docs/acp.md`、`<repo>/docs/reference/managed-commands.md`
+- **维护触发**：`aw.subagent-adapter.v8` JSONL 帧契约、`agent-subagent` 7 动词（`run`/`wait`/`read`/`stop`/`list`/`send`/`inspect`）参数/默认通信/`--no-interactive`/`awaitingParent` 自动唤醒/极简回执与导出保内联/退出码、`inspect` 头部公共强度折叠、`~/.aw-subagent` 耐久分文件存储布局（`binding.json`/`draft.md`/`answer.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`）、`subagentRetentionHours` 默认值（`72`）、双权限切分（`subagent-read`/`subagent-control`）或内建 `acp` 9 预设与 `adapter: "plugin"` 联动变更。
 
 ### Sub-features
 
 - **Part A（零宿主 CLI 恒可离线运行）**：
-  - 官方 `staged/subagent-acp` 无宿主安装（空 `targets`）、`command show` 暴露全部 9 条 `aw.subagent-adapter.v8` 预设子命令，以及直接通过 `aw command run ... --contract aw.subagent-adapter.v8 --revision <rev> -- acp` 驱动真实 Adapter v8 JSONL 协议（`introspect` 模型探测、`start` `binding → ready → draft → answer → closing → result` 且不泄露 `agent_thought_chunk`、`recover` 返回 `recoveryUnsupported`）。
+  - 核验官方 `staged/agent-subagent` 制品摘要、内建 `commands/scripts/adapters/acp-v8.mjs` 入口与全部 9 个 `acpPreset` 预设（`agy`/`opencode`/`copilot`/`grok`/`gemini`/`kimi`/`qwen`/`kiro`/`custom`），并直接驱动真实内建 ACP Adapter v8 JSONL 协议（`introspect` 模型探测、`start` `binding → ready → draft → answer → closing → result` 且不泄露 `agent_thought_chunk`、`recover` 返回 `recoveryUnsupported`）。
   - 官方 `staged/agent-subagent` 在 `--target generic` 下的离线可移植 Skill 部署（`.agents/skills/spawn-subagent/SKILL.md`、`.agents/skills/spawn-subagent/assets/task-instructions.md` 与 owner marker）、不物化托管命令边界（`commandNotFound`）及 `subagentRetentionHours` 默认 `72` 核验。
 - **Part B（本机存在任一受支持原生宿主 CLI 时零凭据离线运行；缺宿主 CLI 时如实记 `verified-unreachable`）**：
-  - 安装 `staged/agent-subagent` 到自动检测（或 `--native-target` 指定）的真实原生平台，核验 8 路由物化、旧版 `start` 路由移除（`commandRouteNotFound` 退出码 `2`），并在 `codex`/`claude` 平台核验双权限切分（`subagent-read` 4 条读前缀 + `subagent-control` 3 条控制前缀，均不含内部 `message`）。
-  - 通过隔离自建 `kind: "command"` Adapter v8 探针与真实 `staged/subagent-acp` 联动配置，覆盖全部 7 动词：`inspect`（文本 + 探针 JSON + ACP 联动 JSON）、`communication: false` 传 `--interactive` 建柄前拒（`communicationDisabled` 退出码 `1`）、`run --wait --output-file` 耐久落盘（`aw8-` 无前导 `-`、`0600` `answer.md` 与镜像、`binding.json`、`final.json` schema 8）、`list`、`read`（`--meta`、多字节 UTF-8 边界回退拼接与非法中间偏移 `offsetInvalid` 退出码 `2`）、终态 `send` 阻断（`runEnded` 退出码 `1`）、`read --recover`（已有答案 `already_complete` 不调用适配器 → 模拟断连回拉逐字节复原 → 重复调用严格幂等零二次拉取）、`stop`、异步 `run --resume` + `wait --mode all` + 历史 `--execution` 读取 + macOS `/tmp` 符号链接导出、`run --interactive` + 非终态 `wait --since`（`status: "events"` 且不内联正文）+ 活进程 `send` + 非破坏 `events/` 与 `draft.md` 留存，以及 `staged/agent-subagent → staged/subagent-acp` 端到端 `run` 与 `read --recover`（`recoveryUnsupported`）。
+  - 安装独立夹具 `kind: "command"` Adapter v8 命令插件（`probe-local/probe-v8-adapter`）并核验 `command show` 暴露 `aw.subagent-adapter.v8` 契约与磁盘 `resourceRoot`；安装 `staged/agent-subagent` 到自动检测（或 `--native-target` 指定）的真实原生平台，核验 7 条公开路由物化、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、`run --help` 暴露 `--no-interactive`，并在 `codex`/`claude` 平台核验双权限切分（`subagent-read` 4 条读前缀 + `subagent-control` 3 条控制前缀）。
+  - 通过独立夹具 `adapter: "plugin"`（`probe-v8`、`probe-no-comm`）与内建 `adapter: "acp"`（`acp-offline`）联动配置，覆盖全部 7 动词与新契约：`inspect`（离线表 + 探针 JSON + 内建 ACP JSON + 头部折叠 `efforts:`/`tier_efforts:` 文本）、拒绝已退役 `--interactive`（`argumentsInvalid` 退出码 `2`）及 `communication: false` 静默关桥、`run --wait --output-file` 耐久落盘（`aw8-`、`0600` `answer.md` 与镜像、`binding.json`、`final.json` schema 8）与导出保内联 / 异步极简 `run <handle> state=starting` / `wait` 单句柄省略 `mode=any` 及 `--inline-bytes 0` 关闭内联、紧凑 `list`、`read`（`--meta`、多字节 UTF-8 边界回退拼接、非法中间偏移 `offsetInvalid` 退出码 `2` 与显式 `--output-file` 非内联导出）、终态 `send` 阻断（`runEnded` 退出码 `1`）、`read --recover`（已有答案 `already_complete` 不调用适配器 → 模拟断连回拉逐字节复原 → 重复调用严格幂等零二次拉取）、`stop`、异步 `run --resume`（`prev_execution`）+ `wait --mode all` + 历史 `--execution` 读取 + macOS `/tmp` 符号链接导出、默认开启通信（`V23a`–`V23h`：活进程 `send`、`wait --since` 非破坏重放、`events/` 与 `draft.md` 留存，以及子代理经 `message.mjs` `send`+`receive` 阻塞等待时 `run --wait` 与 `wait --mode all` 无需 `--since` 自动以 `awaiting_parent=true` 唤醒并经 `send` 补料收敛），以及内建 `adapter: "acp"` 端到端 `run` 与 `read --recover`（`recoveryUnsupported`）。
 
 ### How to get to it (user POV)
 
-- 用户在隔离工作区安装官方 `subagent-acp` 与 `agent-subagent`，按 `subagentCommands` 配置外部执行器，使用 7 个正交动词通过 `aw command run <source>/agent-subagent/<platform> -- <verb>` 执行、等待、分段读取、恢复、续跑与交互。
+- 用户在隔离工作区安装官方 `agent-subagent`（及按需安装独立 `kind: "command"` Adapter v8 扩展插件），通过 `subagentCommands` 配置内建 `acp` 与第三方 `plugin` 执行器，使用 7 个正交动词通过 `aw command run <source>/agent-subagent/<platform> -- <verb>` 执行、等待（含遇阻自动唤醒）、分段读取、恢复、续跑与交互。
 
 ### Driving it with `verify-aw.mjs subagent-v8`
 
 - **驱动步骤**：`node scripts/verify-aw.mjs subagent-v8 --format text`（强制指定原生宿主用 `--native-target <platform>`；无原生宿主 CLI 时要求以退出码 `3` 阻塞而非标 `verified-unreachable` 时加 `--require-native-host`）。
 - **可观察通过终态**：
-  - `V01`–`V08`（Part A）：`staged/subagent-acp` 9 路由均为 `aw.subagent-adapter.v8` 且 `introspect`/`start`/`recover` 帧契约通过；`staged/agent-subagent` `generic` 仅部署 Skill 不物化托管命令且 `subagentRetentionHours === 72`。
-  - `V10`–`V24b`（Part B）：真实原生平台安装通过（`codex`/`claude` 双权限切分完整且无 `message`）、v7 `start` 路由报 `commandRouteNotFound`（退出码 `2`）、7 动词与耐久落盘/恢复幂等/续跑/交互/ACP 联动全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
+  - `V01`–`V08`（Part A）：`staged/agent-subagent` 制品与 9 个内建 ACP 预设完整且 `introspect`/`start`/`recover` 帧契约通过；`staged/agent-subagent` `generic` 仅部署 Skill 不物化托管命令且 `subagentRetentionHours === 72`。
+  - `V10`–`V24b`（Part B）：独立 `kind: "command"` 探针与真实原生平台 `agent-subagent` 安装通过（`codex`/`claude` 双权限切分完整）、已移除 `start`/`message` 路由报 `commandRouteNotFound`（退出码 `2`）、7 动词与默认通信/遇阻唤醒/极简回执/导出保内联/头部折叠/恢复幂等/续跑/内建 ACP 联动全部通过；无原生宿主 CLI 时 `partB.status === "verified-unreachable"` 且不伪造宿主。
 - **证据采集**：`<evidence-dir>/subagent-v8/V01-*.log` 至 `V24b-*.log`、`subagent-v8.json` 与 `summary.json`。
 - **安全负例**：通过 `--cli-entry` 临时故障垫片在 `V20b` 篡改 `recovered.md` 字节或在 `V18e` 放行中间字节偏移（退出码 `0`），`verify-aw.mjs subagent-v8` 必须以退出码 `1` 报红并保留失败证据。
 
