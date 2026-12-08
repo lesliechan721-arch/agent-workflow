@@ -6,7 +6,7 @@
 
 `run` 与 `run --resume` 默认开启双向通信（传 `--no-interactive` 或执行器配置 `communication: false` 时关闭；后端受策略或平台限制无法建桥时自动降级为 `communication=unsupported` 并按原权限模式继续运行）。
 
-- **遇阻自动唤醒**：`run --wait`、`run --wait-ms` 与 `wait`（含单句柄和多句柄 `--mode any` / `--mode all`）在未传 `--since` 时，只要任一子代理阻塞等待回复且无排队输入，即刻返回 `awaiting_parent=true`、`next_since=<SEQ>` 与全部未答复 `event` 行（`wait` 返回 `status=events`，`run --wait` 返回 `state=running`，均 `exit=0`）。阅读 `event` 行后用 `send` 补料，再继续 `wait`。
+- **遇阻自动唤醒**：`run --wait`、`run --wait-ms` 与 `wait`（含单句柄和多句柄 `--mode any` / `--mode all`）在未传 `--since` 时，只要任一运行中子代理阻塞等待回复且无排队输入，即刻返回 `awaiting_parent=true`、`next_since=<SEQ>` 与全部未答复 `event` 行（`wait` 返回 `status=events`，`run --wait` 返回 `state=running`；多句柄混有局部句柄错误时仍按公开合同返回 `exit=1`）。阅读 `event` 行后用 `send` 补料，再继续 `wait`。
 
 ```text
 {{aw.command}} send --run "<run>" --text "<msg>"

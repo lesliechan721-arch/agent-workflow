@@ -129,7 +129,7 @@ async function receive(message) {
   if (['session/new', 'session/load', 'session/resume'].includes(method)) {
     if (method !== 'session/new' && settings.badResume) return reject(id, -32002, 'Session missing');
     if (settings.rejectWorkspace && params.mcpServers.length) {
-      return reject(id, -32602, 'Invalid cwd /workspace/mcp', settings.rejectWorkspace);
+      return reject(id, -32602, settings.rejectWorkspace.message ?? 'Invalid cwd /workspace/mcp', settings.rejectWorkspace.data);
     }
     if (settings.rejectMcp && params.mcpServers.length) return reject(id, -32602, 'MCP stdio server unsupported');
     [server] = params.mcpServers;
@@ -191,6 +191,11 @@ async function receive(message) {
       const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: ['ignore', 'inherit', 'ignore'] });
       trace({ kind: 'descendant', pid: child.pid });
       child.unref();
+    }
+    if (settings.rejectSecondTurnAfterModeUpdate && turn === 2) {
+      update({ sessionUpdate: 'current_mode_update', currentModeId: 'auto' });
+      reject(id, -32602, 'Prompt rejected');
+      return;
     }
     if (settings.emptySecondTurn && turn === 2) {
       finish();

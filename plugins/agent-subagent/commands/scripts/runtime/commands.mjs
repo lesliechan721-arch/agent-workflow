@@ -31,10 +31,11 @@ function runMetadata(run) {
   };
 }
 
-function runPresentation({ meta, snapshot }) {
+function runPresentation({ meta, snapshot, result }) {
   return {
     requestedModel: meta.model,
     communicationUnsupported: meta.communication && snapshot.initialization?.capabilities.communication?.status === 'unsupported',
+    mirrorOutputFailed: result?.mirrorOutputWritten === false,
   };
 }
 

@@ -29,13 +29,17 @@ export function runDiagnostics(run, recovery, showDiagnostics) {
     seen.add(key);
     return true;
   });
-  return showDiagnostics ? selected : summarizeDiagnostics(selected);
+  if (showDiagnostics) return selected;
+  const summary = summarizeDiagnostics(selected);
+  const mirror = selected.find(({ code }) => code === 'mirrorOutputFailed');
+  if (!mirror || !summary.some(({ code }) => code === 'diagnosticsSummarized')) return summary;
+  return [mirror, ...summary.filter(({ code }) => code !== 'mirrorOutputFailed')];
 }
 
-function compactFields(data, { multiRun, requestedModel, communicationUnsupported, recover, includeCursor }) {
+function compactFields(data, { multiRun, requestedModel, communicationUnsupported, mirrorOutputFailed, recover, includeCursor }) {
   const ended = terminal(data.state);
   const failed = ended && data.state !== 'completed';
-  const mirrorFailed = data.diagnostics?.some(({ code }) => code === 'mirrorOutputFailed');
+  const mirrorFailed = mirrorOutputFailed || data.diagnostics?.some(({ code }) => code === 'mirrorOutputFailed');
   return {
     name: multiRun ? data.name : undefined,
     state: data.state,

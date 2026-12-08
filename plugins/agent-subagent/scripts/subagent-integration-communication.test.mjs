@@ -799,3 +799,49 @@ if (process.argv[3] === 'show') {
   const evidence = await f.stopped(started.run);
   assert.equal(await fs.stat(path.join(evidence.directory, 'bridge')).catch(() => null), null);
 });
+
+test('legacy outbox records without ackSeq fall back to 0 instead of swallowing later questions', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const started = await f.run({
+    readyGate: true,
+    descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'none' },
+  });
+  successful(started, 'run');
+  const observed = await started.observed();
+  await f.initialized(started);
+  const { directory } = await f.evidence(started.run);
+  const legacyId = 'a'.repeat(32);
+  await fs.writeFile(
+    path.join(directory, 'outbox', `${String(Date.now()).padStart(16, '0')}-0-${legacyId}.json`),
+    JSON.stringify({ id: legacyId, text: 'Legacy reply without ackSeq', phase: 'queued' }),
+    { mode: 0o600 },
+  );
+  const { command, args } = observed.request.runtime.communication.script;
+  const runBridge = (bridgeArgs) => new Promise((resolve, reject) => {
+    const child = spawn(command, [...args, ...bridgeArgs], { cwd: f.workspace, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.once('error', reject);
+    child.once('close', (code) => resolve({ code, stdout }));
+  });
+  const sent = await runBridge(['send', '--text', 'Question after legacy enqueue']);
+  assert.equal(sent.code, 0);
+  const first = await runBridge(['receive', '--timeout-ms', windows ? '30000' : '5000']);
+  assert.equal(first.code, 0);
+  assert.match(first.stdout, /Legacy reply without ackSeq/);
+  const second = spawn(command, [...args, 'receive', '--timeout-ms', windows ? '30000' : '5000'], {
+    cwd: f.workspace, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const secondDone = new Promise((resolve, reject) => { second.once('close', resolve); second.once('error', reject); });
+  t.after(() => { if (second.exitCode === null) second.kill(); });
+  const woke = await f.command(['wait', '--run', started.run, '--timeout-ms', windows ? '30000' : '5000']);
+  successful(woke, 'wait');
+  assert.equal(field(woke.stdout, 'status'), 'events');
+  assert.equal(field(woke.stdout, 'awaiting_parent'), 'true');
+  assert.deepEqual(blocks(woke.stdout, 'MESSAGE'), ['Question after legacy enqueue']);
+  assert.equal((await f.evidence(started.run)).snapshot.lastDeliveredSeq, 0);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Second reply']), 'send');
+  assert.equal(await secondDone, 0);
+  await started.finish();
+  assert.equal((await f.stopped(started.run)).result.state, 'completed');
+});

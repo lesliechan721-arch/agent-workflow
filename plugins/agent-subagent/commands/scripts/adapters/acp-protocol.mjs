@@ -42,7 +42,7 @@ export async function initialize(rpc) {
 export function isMcpRejection(error) {
   if (!(error instanceof RpcError)) return false;
   if (error.data?.field !== undefined) return error.data.field === 'mcpServers';
-  return /(?<![/\\])\b(?:mcp|mcpServers|stdio server)\b(?![/\\])/iu.test(error.message) &&
+  return /(?<![\w/\\.-])(?:mcp|mcpServers|stdio server)(?![\w/\\.-])/iu.test(error.message) &&
     /reject|unsupported|not support|disabled|invalid|failed|forbidden/iu.test(error.message);
 }
 

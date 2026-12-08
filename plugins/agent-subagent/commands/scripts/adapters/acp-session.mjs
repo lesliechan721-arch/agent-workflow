@@ -184,7 +184,6 @@ export class AcpSession {
     if (!object(update) || sessionId !== this.sessionId || !identifier(sessionId)) return;
     const turn = this.#current;
     const inActiveTurn = !this.#setupInFlight && turn && !turn.ended;
-    if (this.dialect.version === 1 && inActiveTurn && identifier(update.sessionUpdate)) this.#acknowledgeTurn(turn);
     if (this.dialect.version === 1 && update.sessionUpdate === 'current_mode_update' && identifier(update.currentModeId)) {
       this.#legacyModeUpdate?.resolve(update.currentModeId);
       return;
@@ -204,6 +203,7 @@ export class AcpSession {
     }
     if (!inActiveTurn) return;
     if (this.dialect.version === 1 && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && identifier(update.toolCallId)) {
+      this.#acknowledgeTurn(turn);
       // ACP v1 permissions refer to a live call. Updates can invalidate its
       // identity but cannot promote an unknown or rejected call.
       const id = update.toolCallId;
@@ -212,8 +212,13 @@ export class AcpSession {
       this.#toolCalls.set(id, eligible ? this.#privateOrigin(update, recorded) : null);
       return;
     }
+    if (this.dialect.version === 1 && update.sessionUpdate === 'agent_thought_chunk') {
+      this.#acknowledgeTurn(turn);
+      return;
+    }
     if (['agent_message_chunk', 'agent_message'].includes(update.sessionUpdate)) {
       if (this.dialect.version === 2 && !turn.foreground && !turn.acknowledged) return;
+      if (this.dialect.version === 1) this.#acknowledgeTurn(turn);
       this.#generation = true;
       try {
         const boundary = update.sessionUpdate === 'agent_message';

@@ -103,7 +103,7 @@ export async function runWorker(directory) {
   const settleOutbox = async (name, input, delivery) => {
     if (delivery.status === 'submitted') {
       await eventWrites;
-      const ackSeq = Number.isSafeInteger(input.ackSeq) ? input.ackSeq : eventSequence;
+      const ackSeq = Number.isSafeInteger(input.ackSeq) && input.ackSeq >= 0 ? input.ackSeq : 0;
       await state(undefined, ({ lastDeliveredSeq }) => ({
         awaitingParent: false, lastDeliveredSeq: Math.max(lastDeliveredSeq ?? 0, ackSeq),
       }));

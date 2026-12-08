@@ -470,7 +470,11 @@ test('missing or explicitly rejected MCP support degrades and still submits a ta
 });
 
 test('a workspace error containing an MCP path never retries without communication', async (t) => {
-  for (const rejectWorkspace of [{ field: 'cwd' }, {}]) {
+  for (const rejectWorkspace of [
+    { data: { field: 'cwd' } },
+    { message: 'Invalid cwd /workspace/mcp' },
+    { message: 'Invalid cwd /workspace/demo-mcp-project' },
+  ]) {
     const run = harness(t, { settings: { rejectWorkspace }, overrides: { communication: true } });
     const result = await run.done();
     assert.equal(result.state, 'failed');
@@ -903,6 +907,26 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
   assert.equal(result.text.trim(), chunks.join('').trim());
   assert.ok(!run.frames.some(({ type }) => type === 'answer'));
   assert.ok(run.frames.filter(({ type }) => type === 'draft').every(({ text }) => text.length > 0));
+});
+
+test('ACP v1 session-level mode update never falsely confirms a rejected second turn', async (t) => {
+  const run = harness(t, {
+    settings: { version: 1, rejectSecondTurnAfterModeUpdate: true },
+    overrides: { communication: true },
+    onIdle: ({ count, send }) => {
+      if (count === 1) {
+        send('message', { id: inputId, text: 'second turn' });
+        return true;
+      }
+      return false;
+    },
+  });
+  const result = await run.done();
+  assert.equal(result.state, 'failed');
+  assert.deepEqual(run.frames.filter(({ type }) => type === 'delivery'), [
+    { protocolVersion: 8, type: 'delivery', id: inputId, status: 'unknown', code: 'backendInputUncertain' },
+  ]);
+  assert.deepEqual(run.frames.filter(({ type }) => type === 'answer').map(({ text }) => text), ['first second']);
 });
 
 test('ACP v8 fails an empty second turn instead of republishing the first turn text', async (t) => {

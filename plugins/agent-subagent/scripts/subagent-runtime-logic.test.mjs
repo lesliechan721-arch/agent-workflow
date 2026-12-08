@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseCommand, executeCommand } from '../commands/scripts/subagent.mjs';
 import { readInputFile } from '../commands/scripts/runtime/files.mjs';
-import { response } from '../commands/scripts/runtime/output.mjs';
+import { response, runDiagnostics } from '../commands/scripts/runtime/output.mjs';
 
 const cli = { parseCommand };
 const messageLimit = 24576;
@@ -46,6 +46,23 @@ test('text receipts show only delivery details and exceptional values', () => {
     `list\nrun ${handle} name=slice state=completed answer=complete bytes=11 path=/saved.md executor=fixture model=requested\n`);
   assert.match(response({ operation: 'list', allWorkspaces: true }, { runs: [listed] }).text, / workspace=\/workspace\n$/);
   assert.deepEqual(JSON.parse(response({ operation: 'list', json: true }, { runs: [listed] }).text).runs, [listed]);
+
+  const manyInit = Array.from({ length: 22 }, (_, i) => ({
+    code: 'initNotice', field: `section${i}`, message: `Initialization diagnostic ${i} with enough detail to trigger summarization.`,
+  }));
+  const mirrorEntry = { code: 'mirrorOutputFailed', message: 'The final answer is available inside the execution directory.' };
+  const summarized = runDiagnostics({
+    snapshot: { diagnostics: manyInit },
+    result: { mirrorOutputWritten: false, diagnostics: [mirrorEntry, ...manyInit] },
+  }, undefined, false);
+  assert.equal(summarized[0].code, 'mirrorOutputFailed');
+  assert.equal(summarized[0].message, mirrorEntry.message);
+  assert.ok(summarized.some(({ code }) => code === 'diagnosticsSummarized'));
+  const failedMirrorText = response(request, { ...normal, text: 'short body', diagnostics: summarized }, 0,
+    { requestedModel: 'requested', mirrorOutputFailed: true }).text;
+  assert.match(failedMirrorText, / path=\/saved\.md\b/);
+  assert.match(failedMirrorText, /^diagnostic code=mirrorOutputFailed\b/m);
+  assert.match(failedMirrorText, /\n---\nshort body$/);
 });
 
 // Test Value Gate: callers depend on asynchronous acceptance by default and
