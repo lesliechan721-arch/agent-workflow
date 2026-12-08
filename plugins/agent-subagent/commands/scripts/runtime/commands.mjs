@@ -64,7 +64,17 @@ async function publishExecution(context, run, prepared) {
   }
 }
 
+function waitStep(ms, signal) {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
 export async function runTask(context, request, prepared, dependencies) {
+  dependencies?.signal?.throwIfAborted();
   await processTable();
   let run;
   if (request.resume) {
@@ -90,12 +100,14 @@ export async function runTask(context, request, prepared, dependencies) {
       { executor, model, communication: prepared.request.communication });
   }
   await publishExecution(context, run, prepared);
-  return launchRun(context, run, prepared, request);
+  return launchRun(context, run, prepared, request, dependencies);
 }
 
-async function launchRun(context, run, prepared, request) {
+async function launchRun(context, run, prepared, request, dependencies) {
   run.answer = { kind: 'missing', bytes: 0 };
   let child;
+  const signal = dependencies?.signal;
+  const markFlush = (reply) => signal ? { ...reply, flushOnAbort: true } : reply;
   try {
     child = await safeSpawn(process.execPath, [path.join(prepared.selected.resourceRoot, 'scripts/worker.mjs'), '--directory', run.directory], {
       cwd: prepared.request.workspace, detached: true, windowsHide: true, stdio: 'ignore',
@@ -107,22 +119,25 @@ async function launchRun(context, run, prepared, request) {
     run.meta.worker = identity;
     await atomicJson(path.join(run.directory, 'owner.json'), run.meta);
 
-    if (request.waitMs === 0) return response(request, runMetadata(run));
+    if (request.waitMs === 0) return markFlush(response(request, runMetadata(run)));
     const until = Date.now() + request.waitMs;
     for (;;) {
+      if (signal?.aborted) {
+        return markFlush(response(request, await reportRun(run, request, { inline: false })));
+      }
       context.table = undefined;
       // Reopen this execution so a changed current pointer cannot change
       // which result this submission reports.
       run = await observeRun(context, await openRun(context, run.handle, { executionId: run.meta.executionId }));
       if (run.result) {
         const data = await reportRun(run, { ...request, outputFile: undefined });
-        return response(request, data, run.result.state === 'completed' ? 0 : 1);
+        return markFlush(response(request, data, run.result.state === 'completed' ? 0 : 1));
       }
       const remaining = until - Date.now();
       if (remaining <= 0) {
-        return response(request, { ...await reportRun(run, request, { inline: false }), state: 'running' });
+        return markFlush(response(request, { ...await reportRun(run, request, { inline: false }), state: 'running' }));
       }
-      await delay(Math.min(80, remaining));
+      await waitStep(Math.min(80, remaining), signal);
     }
   } catch (error) {
     const { code, message } = safeError(error);
@@ -167,7 +182,7 @@ export async function waitRuns(context, request) {
         const { run, error } = opened.get(handle);
         if (error) throw error;
         const current = await observeRun(context, run);
-        const data = await reportRun(current, request, { inline: request.runs.length === 1 });
+        const data = await reportRun(current, request, { inline: request.runs.length === 1 && Boolean(current.result) });
         if (request.since !== undefined) await eventReport(current, request, data);
         hasEvents ||= Boolean(data.events?.length);
         if (current.result) settled++;

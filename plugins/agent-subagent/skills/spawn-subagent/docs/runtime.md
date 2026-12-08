@@ -16,14 +16,14 @@
 
 | 命令 | 文本输出形态 | 关键行为 |
 | --- | --- | --- |
-| `run` | `run <handle> execution=<execId> name=<name> state=<state> answer=<kind> bytes=<N> [path=<abs>] ...` | 默认 `--wait-ms 0` 确认 worker 身份后立即返回（`exit=0`）；`--wait`（600000 ms）或 `--wait-ms N`（`0..1800000`）等待终态，窗口到期仍返回 `state=running`（`exit=0`），达到终态时 `completed` 退出 `0`、其余退出 `1`。 |
-| `wait` | 首行 `wait mode=<any\|all> status=<settled\|ready\|events\|error\|timeout>`，后接每个目标的 `run <handle> ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；单句柄可附 `--since SEQ` 非破坏性读取交互事件；多句柄恒不内联正文。 |
-| `read` | `run <handle> ...`，满足内联条件或分页切片时在 `---` 分隔行后输出原文 | 幂等读取最佳已存正文（`answer.md` > `recovered.md` > `draft.md` > `missing`）；支持 `--execution EXEC_ID`、`--meta`、`--offset N --limit N`（返回 `slice`/`next_offset`/`eof`）、`--output-file PATH`、`--since SEQ`、`--recover`。 |
+| `run` | `run <handle> execution=<execId> name=<name> state=<state> answer=<kind> bytes=<N> [path=<abs>] ...` | 默认 `--wait-ms 0` 确认 worker 身份后立即返回（`exit=0`）；`--wait`（600000 ms）或 `--wait-ms N`（`0..1800000`）等待终态，窗口到期仍返回 `state=running`（`exit=0`），等待中被 `SIGINT`/`SIGTERM` 中断时先输出已启动句柄回执并保持后台 worker 继续运行、再以 `130`/`143` 退出；达到终态时 `completed` 退出 `0`、其余退出 `1`。 |
+| `wait` | 首行 `wait mode=<any\|all> status=<settled\|ready\|events\|error\|timeout>`，后接每个目标的 `run <handle> ...` | 接受 1–16 个不同句柄；`--mode any`（默认）或 `--mode all`；单句柄传 `--since SEQ` 可非破坏性读取交互事件并在 `--mode any` 下以 `status=events` 提前唤醒；多句柄与非终态恒不内联正文。 |
+| `read` | `run <handle> ...`，满足内联条件或分页切片时在 `---` 分隔行后输出原文 | 幂等读取最佳已存正文（`answer.md` > `recovered.md` > `draft.md` > `missing`）；支持 `--execution EXEC_ID`、`--meta`、`--offset N --limit N`（返回 `slice`/`next_offset`/`eof`）、`--output-file PATH`、`--since SEQ`、`--recover`。终态未传 `--since`/`--meta`/`--offset` 时附未交付缺口 `input` 行。 |
 | `stop` | `stop <handle> local_stopped=<true\|false> remote_stop_confirmed=<true\|false\|unknown>` | 最多等待 30 秒确认所属本地进程树停止；未确认时附 `code=localStopUnconfirmed`、`exit=1`。 |
 | `list` | 首行 `list`，后接按 `updated_at` 降序排列的 `run <handle> ...` 行 | 批量校验归属（最多扫描 256 目录，默认返回 20 条、当前工作区，可用 `--all-workspaces`、`--state`、`--limit`）。损坏或他属目录静默跳过。 |
 | `send` | `send <handle> id=<hex32> delivery=<queued\|unknown>` | 仅限运行中 `--interactive` 任务；终态返回 `runEnded`（`exit=1`）并引导 `run --resume <handle>`。 |
 
-- **单任务短回答自动内联**：单句柄 `run --wait`、`wait --run X` 或 `read --run X` 在正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且未传 `--meta`/`--output-file` 时，在 `---\n` 后输出完整原文；超过阈值或多句柄 `wait` 绝不内联，仅返回绝对路径 `path`、`bytes` 与分段读提示 `read="read --run <handle> --execution <execId> --offset 0 --limit 6144"`。
+- **单任务短回答自动内联**：单句柄终态 `run --wait`、单句柄终态 `wait --run X` 或 `read --run X` 在正文 `bytes <= inlineBytes`（默认 `6144` UTF-8 字节，范围 `0..32768`）且未传 `--meta`/`--output-file` 时，在 `---\n` 后输出正文；超限、非终态或多句柄 `wait` 绝不内联，仅返回绝对路径 `path`、`bytes` 与分段读提示 `read="read --run <handle> --execution <execId> --offset 0 --limit 6144"`。
 - **附加记录行**：在 `run ...` 元数据行之后、`---` 之前，按需输出 `initialization <JSON>`、`diagnostic code=...`、`event seq=... type=...` 与未交付缺口 `input id=... status=... code=...`。
 - **三项正交证据**：`state`（`starting`/`running`/`closing`/`completed`/`failed`/`cancelled`/`unknown`）、`answer`（`complete`/`draft`/`missing` + `source=live|recovered`）与 `local_stopped`（`true`/`false`）独立存储与展示。操作失败的文本诊断写 stderr，退出码 `0` 受理/成功、`1` 操作失败、`2` 输入参数无效。
 
@@ -118,7 +118,7 @@ agy 通过已核验的 `CommandHost` 调用同一 Guide 命令包的内部 `mess
 
 父侧命令通过 `aw command run <来源>/agent-subagent/<平台> -- <子命令>` 选择已应用的平台快照。当前平台的 TTL 仅用于该平台的运行记录。异平台句柄可用于 `wait`/`read` 或本机 `stop`；运行中异平台 `send` 返回 `platformMismatch`，异平台 `run --resume` 返回 `resumeExecutionChanged`。
 
-`inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--include-explicit] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`）。此调用不创建 run，不触发过期扫描。`inspect` 与 `read --recover` 中断时先清理子进程树，`SIGINT`/`SIGTERM` 退出码分别为 `130`/`143`，POSIX 上收到 `SIGHUP` 以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议)。
+`inspect` 离线列出当前平台已配置的外部执行器及其自动路由范围。`inspect --all` 并行探测全部 `auto` 外部执行器；`inspect --executor <key> [--executor <key> ...] [--include-explicit] [--json]` 精确查询外部执行器的可用模型、推理强度和环境（`native` 返回 `nativeUnsupported`）。此调用不创建 run，不触发过期扫描。`inspect` 与 `read --recover` 中断时先清理子进程树，`run --wait` 中断时尽量先向 stdout 输出已启动句柄回执并保持后台 worker 继续运行；三者收到 `SIGINT`/`SIGTERM` 退出码分别为 `130`/`143`，POSIX 上收到 `SIGHUP` 以该信号退出。详见 [配置与接入](configuration.md#自省和模型建议)。
 
 ## 操作系统与安装闭包
 

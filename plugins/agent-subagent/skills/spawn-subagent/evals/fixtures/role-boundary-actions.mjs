@@ -115,7 +115,7 @@ export function parseGuideObservation(stdout, stderr = '', exitCode = null) {
       if (attrs.code) diagnostics.push({ code: attrs.code });
       continue;
     }
-    const waitMatch = line.match(/^wait mode=(any|all) status=(settled|ready|events|timeout)$/);
+    const waitMatch = line.match(/^wait mode=(any|all) status=(settled|ready|events|error|timeout)$/);
     if (waitMatch && !waitLine) { waitLine = { mode: waitMatch[1], status: waitMatch[2] }; }
   }
   const single = runs.length === 1 ? runs[0] : undefined;

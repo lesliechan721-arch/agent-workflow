@@ -39,7 +39,8 @@ Usage: run (--executor KEY | --resume HANDLE) (--prompt TEXT | --prompt-file PAT
 New runs prepend the installed default instructions and up to 16 optional instructions files.
 Use --interactive to enable communication. By default it is disabled.
 By default the command returns as soon as the worker identity is recorded.
---wait is equivalent to --wait-ms 600000. Range: 0-1800000. Reaching this window returns the handle and leaves the execution running.
+--wait is equivalent to --wait-ms 600000. Range: 0-1800000. Keep --wait-ms shorter than any host command timeout, or use default async run followed by wait.
+Reaching the wait window returns the handle with exit 0 and leaves the execution running; non-completed terminal states exit 1 while keeping any saved answer.
 --deadline-ms applies to the execution itself. Use a positive integer.
 --output-file creates a new file with the complete answer when available.
 --resume uses the original executor configuration and requires confirmed local stopping and a bound session.
@@ -48,8 +49,8 @@ By default the command returns as soon as the worker identity is recorded.
 Usage: wait --run HANDLE [--run HANDLE]... [--mode any|all] [--timeout-ms N] [--since SEQ] [--inline-bytes N] [--json] [--diagnostics]
 
 Provide 1-16 distinct handles. --mode defaults to any. --timeout-ms defaults to 600000. Range: 0-1800000.
-For one run, --since SEQ reads interactive events after SEQ; start with 0 and reuse next_since. Events remain available to reread.
-Multiple runs return paths and byte counts.
+For one run, --since SEQ reads interactive events after SEQ and wakes early with status=events under --mode any; start with 0 and reuse next_since. Events remain available to reread.
+Non-terminal waits and multiple runs return paths and byte counts without inlining body text.
 `,
   read: `Read or export the best saved answer for an execution.
 Usage: read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [--output-file PATH]
@@ -58,6 +59,7 @@ Usage: read --run HANDLE [--execution EXEC_ID] [--meta | --offset N --limit N] [
 --offset and --limit read UTF-8 bytes up to a character boundary. Use next_offset to continue.
 --meta shows metadata. --output-file creates a new file without overwriting.
 --recover requests read-only backend recovery when the worker has exited and there is no complete answer.
+Terminal delivery gaps (input lines) appear when reading without --since, --meta, or --offset.
 Automatic inlining defaults to 6144 bytes. Use --inline-bytes 0 to disable it, or up to 32768 to increase it.
 `,
   stop: `Stop a task's proven owned local processes.
@@ -68,7 +70,7 @@ Waits at most 30 seconds for the worker. remote_stop_confirmed separately report
   list: `List recent runs owned by this installation.
 Usage: list [--all-workspaces] [--state STATE] [--limit N] [--json] [--diagnostics]
 
-Defaults to the caller workspace and the 20 most recently updated runs.
+Defaults to runs whose workspace matches the current directory (20 most recently updated). Use --all-workspaces to include runs started with --workspace elsewhere.
 `,
   send: `Queue input to a running interactive execution.
 Usage: send --run HANDLE (--text TEXT | --text-file PATH) [--json] [--diagnostics]
@@ -313,7 +315,7 @@ async function main() {
   let request, reply;
   try {
     request = parseCommand(argv);
-    if (request.operation === 'inspect' || request.recover) {
+    if (request.operation === 'inspect' || request.recover || (request.operation === 'run' && request.waitMs > 0)) {
       process.on('SIGINT', onSigint);
       process.on('SIGTERM', onSigterm);
       if (process.platform !== 'win32') process.on('SIGHUP', onSighup);
@@ -329,6 +331,9 @@ async function main() {
     if (process.platform !== 'win32') process.off('SIGHUP', onSighup);
   }
   if (cancel.signal.aborted) {
+    if (reply?.flushOnAbort && reply.text) {
+      await writeChunk(process.stdout, reply.text).catch(() => {});
+    }
     if (cancel.signal.reason === 'SIGHUP') process.kill(process.pid, 'SIGHUP');
     else process.exitCode = cancel.signal.reason === 'SIGINT' ? 130 : 143;
     return;

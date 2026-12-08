@@ -1,6 +1,6 @@
 # 通讯与恢复
 
-共用输出格式、文件优先规则、退出码与保留边界见 外部执行协议（`references/external-execution.md`）。
+需要查阅完整 `run` 启动参数、分段读/导出大结果或退出码细则时，读取 外部执行协议（`references/external-execution.md`）。
 
 ## 运行中双向交互（`--interactive` / `send` / `wait --since`）
 
@@ -13,9 +13,10 @@
 - **输入形式与上限**：`--text TEXT`、`--text-file PATH` 或 `--text -`（stdin）三选一，非空 UTF-8 无 NUL，单条上限 **24,576 UTF-8 字节**；超限重新精简必要信息，不截断或自动拆分。
 - **仅限运行中交互任务**：要求任务处于 `running` 且 `communication=true`（`starting` 报 `runNotReady`，关闭中报 `runClosed`，未开交互报 `communicationDisabled` / `communicationUnsupported`）。**目标已达终态时直接报 `runEnded`（`exit=1`）并引导 `run --resume <handle>`，绝不暗中续跑或删除旧结果。**
 - **入队不等于送达**：返回 `send <run> id=<id> delivery=queued`（关闭竞态可能为 `delivery=unknown`）；回执丢失或 `unknown` 时不自动重发，先读取事件与投递缺口核对。
-- **非破坏性事件游标**：对单句柄用 `wait --run "<run>" --since <SEQ>` 或 `read --run "<run>" --since <SEQ>` 读取 `seq > SEQ` 的 `event` 行（首次传 `0`，后续复用回执中的 `next_since`）。事件文件保留至该执行 TTL 到期，可随时重读。
+- **非破坏性事件游标（运行中与增量事件）**：对单句柄用 `wait --run "<run>" --since <SEQ>`（配合默认 `--mode any` 可在出现新事件时提前以 `status=events` 唤醒）或 `read --run "<run>" --since <SEQ>` 读取 `seq > SEQ` 的 `event` 行（首次传 `0`，后续复用回执中的 `next_since`）。事件保留至该轮过期，可随时重读。
   - `event type=message`：子代理过程消息，不替代最终结果。
-  - `event type=delivery` / `input status=notSubmitted|unknown`：投递缺口。`notSubmitted` 确认未提交，核对任务仍开放且支持通信后再决定是否补发；`unknown` 保留缺口上报，不自动重发。`state=completed` 不证明滞后或未确认的追加输入已送达。
+  - `event type=delivery`：运行期间已记录的投递缺口（`notSubmitted` 确认未提交，核对任务仍开放且支持通信后再决定是否补发；`unknown` 保留缺口上报，不自动重发）。
+- **终态投递缺口核对**：任务结束或 worker 失联时滞留的未提交/未确认追加消息，不会出现在 `--since` 事件流中，也不会由 `wait` 输出；仅在终态执行**不带 `--since`、`--meta`、`--offset`** 的 `read --run "<run>"` 时以 `input status=notSubmitted|unknown` 行呈现（正文较大时可加 `--inline-bytes 0` 只看状态与缺口）。`state=completed` 不证明滞后或未确认的追加输入已送达。
 
 ## 终态显式续跑（`run --resume`）
 
@@ -26,16 +27,16 @@
 ```
 
 - **前提与边界**：原执行必须已达终态、确认本地进程树已停止（`local_stopped=true`，否则先 `stop` 确认）、`resume=true` 且已有绑定 session；沿用原冻结执行配置，不可再传 `--executor`/`--model`/`--reasoning-effort`/`--workspace`/`--name`/`--instructions-file`。支持 `--prompt -`、`--prompt-file`、`--wait`/`--wait-ms`、`--interactive`、`--output-file`、`--inline-bytes`、`--deadline-ms`。
-- **历史保留**：续跑切换当前指针到新执行目录，**不删除旧执行目录**；历次执行各自按 `terminalAt + subagentRetentionHours`（默认 **72 小时**）独立过期，过期前可用 `read --run "<run>" --execution "<execId>"` 只读回看旧轮结果。
+- **历史保留**：续跑切换当前指针到新执行目录，**不删除旧执行目录**；历次执行各自从本轮结束时间起独立计算保留期（默认 **72 小时**，以已应用配置为准）。`list` 仅显示最新一轮，若计划事后回看旧轮结果，需保留该轮回执中的 `execution=<execId>`，过期前用 `read --run "<run>" --execution "<execId>"` 只读回看。
 
 ## 失联零费用只读回拉（`read --recover`）
 
-当后台 worker 意外退出（`!workerAlive`，如 `code=workerLost`）且本地无完整 `answer.md`（仅留 `draft.md` 或 `missing`）时，尝试从外部后端只读拉回该轮最终回答：
+当后台 worker 已退出（如 `code=workerLost`）且本地无完整 `answer.md`（仅留 `draft.md` 或 `missing`）时，尝试从外部后端只读拉回该轮最终回答：
 
 ```text
 {{aw.command}} read --run "<run>" --recover
 ```
 
-- **零费用与严格防串轮**：启动一次性只读短连接（15 秒上限，**零模型生成**），严格按 `binding.json` 中绑定的精确轮次定位匹配（Codex 首发通过 `thread/read` 匹配精确 `turnId`；其余后端与 `--ephemeral` 显式报不支持）。无法证明唯一轮次归属时拒绝并返回 `recoveryAmbiguous`，绝不回退读取上一轮回答。
-- **幂等与不降级**：若本地已有完整 `answer.md`，直接返回原回答并标 `recovery_status=already_complete`（不拉起后端）；成功回拉写入独立的 `recovered.md` 与 `recovery.json`，返回 `answer=complete source=recovered recovery_status=recovered`，且**不改写原执行的 `local_stopped` 状态与停止门禁**（续跑前仍须确认本地已停）。
+- **零费用与严格防串轮**：发起一次性只读短连接（15 秒上限，**零模型生成**），按该轮已绑定的精确轮次标识校验匹配（当前仅支持非 `--ephemeral` 的 Codex 执行，其余后端与 `--ephemeral` 显式报 `recoveryUnsupported`）。无法证明唯一轮次归属时拒绝并返回 `recoveryAmbiguous`，绝不回退读取上一轮回答。
+- **幂等与不降级**：若本地已有完整 `answer.md`，直接返回原回答并标 `recovery_status=already_complete`（不连接后端）；成功回拉独立落盘且不覆盖原草稿，返回 `answer=complete source=recovered recovery_status=recovered`，且**不改写原执行的 `local_stopped` 状态与停止门禁**（续跑前仍须确认本地已停）。
 - **失败处理**：`recoveryWorkerAlive`（先等结束或 `stop`）、`recoveryNotFound`、`recoveryAmbiguous`、`recoveryUnsupported`、`recoveryFailed` 均返回 `exit=1` 并保留已有 `draft.md`，绝不自动重发任务。

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { spawn } from 'node:child_process';
 import { fixture as adapterFixture, configureParentCodex } from './fixtures/adapter-v8.mjs';
 import { fixture, eventually, testTimeoutMs, blocks, field, successful } from './fixtures/subagent-integration.mjs';
 
@@ -356,4 +357,93 @@ for (const backend of ['codex', 'managed fixture']) test(`blank draft leaves no 
   assert.equal(data.answer, 'missing');
   assert.equal(data.bytes, 0);
   await assert.rejects(fs.lstat(path.join(directory, 'draft.md')), { code: 'ENOENT' });
+});
+
+// Test Value Gate: a single-handle wait before terminal completion must not
+// inline partial draft.md text, while explicit read and terminal wait keep their
+// documented inline behavior.
+test('wait does not inline draft text before a run reaches a terminal state', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const run = await f.run({ drafts: ['Partial draft only.'], finalText: 'Final answer.' });
+  await f.initialized(run);
+  const { directory } = await f.evidence(run.run);
+  await eventually(() => fs.stat(path.join(directory, 'draft.md')), 'saved draft.md');
+  const waited = await f.command(['wait', '--run', run.run, '--timeout-ms', '0', '--json']);
+  successful(waited, 'wait');
+  const running = JSON.parse(waited.stdout);
+  assert.equal(running.status, 'timeout');
+  assert.equal(running.runs[0].state, 'running');
+  assert.equal(running.runs[0].answer, 'draft');
+  assert.equal(running.runs[0].text, undefined);
+  assert.equal(running.runs[0].path, path.join(directory, 'draft.md'));
+  assert.match(running.runs[0].read, /^read --run aw8-/);
+
+  const drafted = await f.command(['read', '--run', run.run, '--json']);
+  successful(drafted, 'read');
+  assert.equal(JSON.parse(drafted.stdout).text, 'Partial draft only.');
+
+  await run.finish();
+  await f.stopped(run.run);
+  const settled = await f.command(['wait', '--run', run.run, '--timeout-ms', '0', '--json']);
+  successful(settled, 'wait');
+  const final = JSON.parse(settled.stdout);
+  assert.equal(final.status, 'settled');
+  assert.equal(final.runs[0].answer, 'complete');
+  assert.equal(final.runs[0].text, 'Final answer.');
+});
+
+// Test Value Gate: interrupting run --wait with SIGTERM after worker launch
+// must print the launched handle receipt before exiting 143 and keep the
+// detached worker running for follow-up wait/read/stop.
+test('run --wait interrupted by SIGTERM prints the handle and leaves worker running', { timeout: testTimeoutMs, skip: process.platform === 'win32' }, async (t) => {
+  const f = await fixture(t);
+  const runDirectory = path.join(f.directory, 'sigterm-wait');
+  await fs.mkdir(runDirectory);
+  const scenarioFile = path.join(runDirectory, 'scenario.json');
+  await fs.writeFile(scenarioFile, JSON.stringify({ finalText: 'Finished after signal.' }));
+  const child = spawn(process.execPath, [
+    path.join(f.installed, 'scripts', 'subagent.mjs'),
+    'run', '--executor', 'fixture', '--workspace', f.workspace,
+    '--prompt', 'Long running task.', '--wait-ms', '60000', '--json',
+  ], {
+    cwd: f.workspace,
+    env: {
+      ...f.environment, FIXTURE_AW_PLATFORM: 'codex',
+      FIXTURE_SCENARIO_FILE: scenarioFile, FIXTURE_RUN_DIRECTORY: runDirectory, FIXTURE_GENERATIONS: f.generations,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const out = [];
+  const err = [];
+  child.stdout.on('data', (chunk) => out.push(chunk));
+  child.stderr.on('data', (chunk) => err.push(chunk));
+  const exited = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  let handle;
+  try {
+    await eventually(() => fs.stat(path.join(runDirectory, 'published.json')), 'detached worker running');
+    child.kill('SIGTERM');
+    const result = await exited;
+    assert.equal(result.code, 143, Buffer.concat(err).toString('utf8'));
+    const data = JSON.parse(Buffer.concat(out).toString('utf8'));
+    handle = data.run;
+    assert.match(handle ?? '', /^aw8-[A-Za-z0-9_-]{11}-[A-Za-z0-9_-]{22}$/);
+    assert.ok(['starting', 'running'].includes(data.state));
+
+    const live = await f.command(['read', '--run', handle, '--json']);
+    successful(live, 'read');
+    assert.equal(JSON.parse(live.stdout).state, 'running');
+
+    await fs.writeFile(path.join(runDirectory, 'finish'), '');
+    const done = await f.command(['wait', '--run', handle, '--timeout-ms', '10000', '--json']);
+    successful(done, 'wait');
+    const settled = JSON.parse(done.stdout);
+    assert.equal(settled.status, 'settled');
+    assert.equal(settled.runs[0].text, 'Finished after signal.');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    if (handle) await f.command(['stop', '--run', handle]).catch(() => {});
+  }
 });

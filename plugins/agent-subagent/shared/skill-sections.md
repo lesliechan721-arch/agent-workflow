@@ -101,8 +101,8 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 <!-- aw:delegation-external -->
 ### 非 `native` 外部委派
 
-- **启动、等待、读取或停止（`run` / `wait` / `read` / `stop`，丢句柄用 `list`）**：读取外部执行协议（`references/external-execution.md`），通过 AW 托管命令执行；默认异步免桥、文件优先交付（单席一步直出加 `--wait`）。
-- **运行中交互（`--interactive` / `send` / `wait --since`）、终态续跑（`run --resume`）或失联回拉（`read --recover`）**：直接读取通讯与恢复（`references/communication.md`）。
+- **启动（含 `run --interactive`）、等待、读取、停止或找回句柄（`run` / `wait` / `read` / `stop` / `list`）**：读取外部执行协议（`references/external-execution.md`），通过 AW 托管命令执行；默认异步免桥、文件优先交付（单席一步直出加 `--wait`）。
+- **运行中发消息与收事件（`send` / `wait --since`）、终态续跑（`run --resume`）或失联回拉（`read --recover`）**：读取通讯与恢复（`references/communication.md`）。
 <!-- /aw:delegation-external -->
 
 <!-- aw:selection-intro-native -->
@@ -338,7 +338,7 @@ short-description: 按任务复杂度/档位确定原生执行方案、组织隔
 完整执行规范见 [SKILL.md](SKILL.md)；按决策阶段按需读取资料，命中 0 跳快路径时无需预读选型文档：
 
 - 需要按默认候选池、目录画像、4 档能力或自适应 `efforts` 选型，或运行 `inspect` 自省时，读取 [选型与自省](references/executor-selection.md)。
-- 选定非 `native` 外部执行器后，读取 [外部执行协议](references/external-execution.md)：`run`/`wait`/`read`/`stop`/`list`、文件优先交付、分段读与导出、默认底线与附加 `--instructions-file` 及运行边界。
-- 需要运行中双向交互（`--interactive` / `send` / `wait --since`）、终态续跑（`run --resume`）或失联零费用只读回拉（`read --recover`）时，读取 [通讯与恢复](references/communication.md)。
+- 选定非 `native` 外部执行器后，读取 [外部执行协议](references/external-execution.md)：`run`（含 `--interactive`）/`wait`/`read`/`stop`/`list`、文件优先交付、分段读与导出、默认底线与附加 `--instructions-file` 及运行边界。
+- 需要运行中发消息与收事件（`send` / `wait --since`）、终态续跑（`run --resume`）或失联零费用只读回拉（`read --recover`）时，读取 [通讯与恢复](references/communication.md)。
 - [任务指令](assets/task-instructions.md) 为通用中性底线完整文本，所有外部委派均自动前置注入，可按序重复传入 `--instructions-file` 在其后原样附加（原生委派的 4 条核心底线已直接内联在 `SKILL.md`）。
 <!-- /aw:readme-references-external -->
