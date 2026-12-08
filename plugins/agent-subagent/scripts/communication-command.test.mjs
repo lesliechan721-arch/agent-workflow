@@ -1,171 +1,62 @@
-import test from 'node:test';
+import { nativeTest as test } from './fixtures/native-test.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
-import { prepareRun, prepareResume, executionConfiguration } from '../commands/scripts/runtime/runner.mjs';
-import { selectExecution } from '../commands/scripts/runtime/plan.mjs';
-import { communicationCommand } from '../commands/scripts/runtime/managed-host.mjs';
-import { guideRuntimeScripts } from './fixtures/guide-runtime-resources.mjs';
+import { fixtureCommandHost } from './fixtures/managed-adapter.mjs';
+import { blocks, fixture, successful, testTimeoutMs } from './fixtures/subagent-integration.mjs';
 
-const sourceRoot = path.dirname(guideRuntimeScripts(import.meta.url));
-const selector = 'one/agent-subagent';
-const digest = (hex) => `sha256:${hex.repeat(64)}`;
+// The adapter is external, but the private command, bridge, worker, durable
+// event, and public parent commands all come from the installed Guide.
+test('a managed plugin exchanges parent messages using runtime.communication.script', { timeout: testTimeoutMs }, async (t) => {
+  const f = await fixture(t);
+  const entrypoint = path.join(f.directory, 'command-only-adapter.mjs');
+  await fs.writeFile(entrypoint, String.raw`
+import { execFile } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 
-async function installResources(resourceRoot) {
-  await fs.mkdir(path.join(resourceRoot, 'scripts', 'adapters'), { recursive: true });
-  await fs.mkdir(path.join(resourceRoot, 'assets'), { recursive: true });
-  for (const file of ['worker.mjs', 'adapters/antigravity-v8.mjs']) {
-    await fs.copyFile(path.join(sourceRoot, 'scripts', file), path.join(resourceRoot, 'scripts', file));
-  }
-  const taskInstructions = process.env.AW_PLUGIN_EVENT === 'test'
-    ? path.join(sourceRoot, 'assets/task-instructions.md')
-    : path.join(sourceRoot, '../shared/task-instructions.md');
-  await fs.copyFile(taskInstructions, path.join(resourceRoot, 'assets/task-instructions.md'));
-  return resourceRoot;
+const runTool = promisify(execFile);
+const lines = createInterface({ input: process.stdin });
+const read = lines[Symbol.asyncIterator]();
+const request = JSON.parse((await read.next()).value);
+const { command, args } = request.runtime.communication.script;
+const emit = (type, body) => console.log(JSON.stringify({ protocolVersion: 8, type, ...body }));
+const initialization = {
+  environment: { status: 'available' },
+  capabilities: {
+    communication: { status: 'enabled', transport: 'command', passiveDelivery: 'none' },
+    resume: { status: 'unsupported' },
+    recovery: { status: 'unsupported' },
+  },
+};
+emit('ready', { initialization });
+try {
+  await runTool(command, [...args, 'send', '--text', 'Which fixture mode should I use?']);
+  const { stdout } = await runTool(command, [...args, 'receive', '--timeout-ms', '15000']);
+  emit('answer', { text: stdout });
+  emit('closing', { reason: 'completed' });
+  emit('result', { state: 'completed', generationStarted: true, backendExitCode: 0, text: stdout, initialization });
+} catch (error) {
+  emit('closing', { reason: 'failed' });
+  emit('result', { state: 'failed', generationStarted: true, backendExitCode: error.code,
+    code: 'fixtureCommandFailed', message: String(error.stderr ?? error.message), initialization });
+} finally {
+  lines.close();
+  process.stdin.pause();
 }
-
-async function fixture(t, platform = 'codex') {
-  const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-communication-host-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const resourceRoot = await installResources(path.join(directory, 'installed'));
-  const producer = { sourceId: 'one', sourceIdentity: digest('a'), pluginName: 'agent-subagent' };
-  const installedIdentity = { ...producer, pluginId: selector, platform, pluginVersion: '1.0.0', sourceContentDigest: digest('b') };
-  const route = { name: 'message', runner: 'node', entry: 'scripts/message.mjs', args: [], env: {}, envFrom: {}, cwd: 'caller' };
-  const target = { selector, owner: { kind: 'plugin', producer }, availability: 'ready', requiresPlatformContext: true, runtimeConfigPlatforms: [platform], resourceRoot,
-    pluginVersion: installedIdentity.pluginVersion, sourceContentDigest: installedIdentity.sourceContentDigest,
-    routes: { subcommands: [route] }, errors: [], recoveryActions: [] };
-  const stateFile = path.join(directory, 'commands.json'), capture = path.join(directory, 'calls.jsonl');
-  const cliEntry = path.join(directory, 'aw.mjs');
-  // Replace only the public AW boundary. Observe exact argv and protected home.
-  await fs.writeFile(cliEntry, `import fs from 'node:fs/promises';
-const args=process.argv.slice(2), state=JSON.parse(await fs.readFile(${JSON.stringify(stateFile)},'utf8'));
-await fs.appendFile(${JSON.stringify(capture)},JSON.stringify({args,home:process.env.AW_HOME})+'\\n');
-if(args[0]!=='command'||args[1]!=='show'||args[3]!=='--json'||args.length!==4)process.exit(2);
-const commands=state.commands.filter(c=>c.selector===args[2]);
-const partial=commands.some(c=>c.availability==='unavailable');
-process.stdout.write(JSON.stringify({schemaVersion:state.schemaVersion,command:'command.show',status:partial?'partial':'success',data:{commands,packages:[],changes:[]},diagnostics:[],nextActions:[]}));
-process.exitCode=partial?4:0;`);
-  const host = { schemaVersion: 1, nodeExecutable: process.execPath, cliEntry, awHome: directory };
-  const environment = { AW_HOME: directory, AW_COMMAND_HOST: JSON.stringify(host), SOURCE_HOME: '/foreign' };
-  const snapshot = { installedIdentity, platform, resourceRoot, values: { subagentCommands: [{ key: 'agy', adapter: 'antigravity',
-    envFrom: { ORDINARY: 'SOURCE_HOME' } }] } };
-  const selected = () => selectExecution(snapshot, { executor: 'agy' });
-  const save = (commands = [target], schemaVersion = 2) => fs.writeFile(stateFile, JSON.stringify({ commands, schemaVersion }));
-  await save();
-  return { directory, target, route, host, environment, snapshot, selected, save,
-    calls: async () => (await fs.readFile(capture, 'utf8')).trim().split('\n').map(JSON.parse),
-    prepare: () => prepareRun(selected(), { prompt: 'task', workspace: directory, interactive: true }, { environment }) };
-}
-
-// Test Value Gate: public command show evidence and exact AW argv protect the
-// communication route before the adapter receives any backend input.
-test('communication selects the same installed producer for every native platform', async (t) => {
-  for (const platform of ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok']) {
-    const f = await fixture(t, platform);
-    const prepared = await f.prepare();
-    assert.equal(prepared.communicationLaunch.selector, selector + '/' + platform);
-    assert.deepEqual(prepared.commandHost, f.host);
-    assert.equal(prepared.environment.AW_HOME, f.directory);
-    assert.equal(prepared.environment.ORDINARY, '/foreign');
-    const invocation = { command: process.execPath, args: [f.host.cliEntry, 'command', 'run', selector + '/' + platform, '--', 'message'] };
-    assert.deepEqual(await communicationCommand(prepared.environment), invocation);
-    for (const args of [invocation.args.slice(0, -1), [...invocation.args.slice(0, -1), 'start'],
-      [f.host.cliEntry, 'command', 'run', 'cmdp_0123456789abcdef', '--', 'message'],
-      ['/wrong/cli.mjs', ...invocation.args.slice(1)]]) {
-      const invalid = JSON.stringify({ ...invocation, args });
-      await assert.rejects(communicationCommand({ ...prepared.environment, AW_SUBAGENT_COMMUNICATION_COMMAND: invalid }),
-        { code: 'managedCommandUnavailable' });
-    }
-    assert.deepEqual(await f.calls(), [{ args: ['command', 'show', selector, '--json'], home: f.directory }]);
-    assert.equal(JSON.stringify(prepared.request).includes(f.host.cliEntry), false);
-    assert.equal(Object.hasOwn(prepared.request, 'communicationLaunch'), false);
-  }
-});
-
-test('communication rejects an otherwise valid v1 AW result', async (t) => {
-  const f = await fixture(t);
-  await f.save([f.target], 1);
-  await assert.rejects(f.prepare(), { code: 'managedCommandUnavailable' });
-});
-
-test('communication requires the verified owner, code, revision and exact named message route', async (t) => {
-  const f = await fixture(t);
-  const { target, route } = f;
-  const owner = (producer) => ({ kind: 'plugin', producer: { ...target.owner.producer, ...producer } });
-  for (const [name, commands] of [
-    ['missing', []],
-    ['ambiguous', [target, target]],
-    ['unavailable', [{ ...target, availability: 'unavailable' }]],
-    ['wrong source', [{ ...target, owner: owner({ sourceId: 'two' }) }]],
-    ['rebound source', [{ ...target, owner: owner({ sourceIdentity: digest('c') }) }]],
-    ['no platform context', [{ ...target, requiresPlatformContext: false }]],
-    ['unpublished platform', [{ ...target, runtimeConfigPlatforms: [] }]],
-    ['wrong version', [{ ...target, pluginVersion: '2.0.0' }]],
-    ['wrong source content', [{ ...target, sourceContentDigest: digest('c') }]],
-    ['wrong revision', [{ ...target, resourceRoot: f.directory }]],
-    ['missing route', [{ ...target, routes: { subcommands: [] } }]],
-    ['duplicate route', [{ ...target, routes: { subcommands: [route, route] } }]],
-    ['different script', [{ ...target, routes: { subcommands: [{ ...route, entry: 'scripts/subagent.mjs' }] } }]],
-    ['different fixed argv', [{ ...target, routes: { subcommands: [{ ...route, args: ['start'] }] } }]],
-  ]) {
-    await f.save(commands);
-    await assert.rejects(f.prepare(), { code: 'managedCommandUnavailable' }, name);
-  }
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory, interactive: true }, { environment: {} }), { code: 'managedCommandHostMissing' });
-  await assert.rejects(prepareRun(f.selected(), { prompt: 'task', workspace: f.directory, interactive: true }, { environment: { ...f.environment, AW_HOME: '/other-home' } }), { code: 'managedCommandHostInvalid' });
-});
-
-test('communication resume follows a snapshot-only revision switch and rejects changed execution evidence', async (t) => {
-  const f = await fixture(t);
-  const revision = (name) => installResources(path.join(f.directory, name));
-  f.snapshot.resourceRoot = await revision('previous');
-  await f.save([{ ...f.target, resourceRoot: f.snapshot.resourceRoot }]);
-  const prepared = await f.prepare();
-  const configuration = executionConfiguration(prepared, {});
-  const nextRoot = await revision('current');
-  await f.save([{ ...f.target, resourceRoot: nextRoot }]);
-  await fs.rm(f.snapshot.resourceRoot, { recursive: true });
-  const runtimeSnapshot = { ...f.snapshot, resourceRoot: nextRoot };
-  const options = { runtimeSnapshot, environment: f.environment, interactive: true };
-  const resumed = await prepareResume(configuration, 'next task', 'same-session', options);
-  assert.equal(resumed.request.sessionId, 'same-session');
-  assert.equal(resumed.request.prompt, 'next task');
-  assert.equal(resumed.executable.entrypoint, path.join(nextRoot, 'scripts/adapters/antigravity-v8.mjs'));
-  assert.deepEqual(resumed.communicationLaunch, prepared.communicationLaunch);
-  assert.deepEqual(await communicationCommand(resumed.environment), await communicationCommand(prepared.environment));
-  for (const replacement of [{ sourceIdentity: digest('c') }, { pluginVersion: '2.0.0' }, { sourceContentDigest: digest('d') }]) {
-    await assert.rejects(prepareResume(configuration, 'next', 'same-session', { ...options,
-      runtimeSnapshot: { ...runtimeSnapshot, installedIdentity: { ...runtimeSnapshot.installedIdentity, ...replacement } } }),
-    { code: 'resumeExecutionChanged' });
-  }
-  await f.save([{ ...f.target, resourceRoot: nextRoot, routes: { subcommands: [] } }]);
-  await assert.rejects(prepareResume(configuration, 'next', 'same-session', options), { code: 'resumeExecutionChanged' });
-  await fs.unlink(f.host.cliEntry);
-  await assert.rejects(prepareResume(configuration, 'next', 'same-session', options), { code: 'managedCommandHostInvalid' });
-});
-
-test('communication=false does not require a host or inspect managed commands', async (t) => {
-  const f = await fixture(t);
-  f.snapshot.values.subagentCommands[0].communication = false;
-  const prepared = await prepareRun(f.selected(), { prompt: 'task', workspace: f.directory }, { environment: { SOURCE_HOME: '' } });
-  assert.equal(prepared.communicationLaunch, undefined);
-  assert.equal(prepared.commandHost, undefined);
-  assert.equal(prepared.environment.AW_SUBAGENT_COMMUNICATION_COMMAND, undefined);
-  await assert.rejects(f.calls(), { code: 'ENOENT' });
-});
-
-test('communication rejects unrelated plugin identities and unsupported Guide platforms before AW inspection', async (t) => {
-  const f = await fixture(t);
-  for (const replacement of [
-    { pluginName: 'other-plugin', pluginId: 'one/other-plugin' },
-    { pluginId: 'two/agent-subagent' },
-    { platform: 'generic' },
-  ]) {
-    const changed = { ...f.snapshot, installedIdentity: { ...f.snapshot.installedIdentity, ...replacement } };
-    const selected = selectExecution(changed, { executor: 'agy' });
-    await assert.rejects(prepareRun(selected, { prompt: 'task', workspace: f.directory, interactive: true },
-      { environment: f.environment }), { code: 'managedCommandUnavailable' });
-  }
-  await assert.rejects(f.calls(), { code: 'ENOENT' });
+`);
+  const { env } = await fixtureCommandHost(f.directory, { entrypoint });
+  const started = await f.run({}, { env, extra: ['--interactive'] });
+  successful(started, 'run');
+  const event = await f.command(['wait', '--run', started.run, '--since', '0', '--timeout-ms', '10000']);
+  successful(event, 'wait');
+  assert.deepEqual(blocks(event.stdout, 'MESSAGE'), ['Which fixture mode should I use?']);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Use the exact reply.']), 'send');
+  await f.stopped(started.run);
+  const read = await f.command(['read', '--run', started.run, '--json']);
+  successful(read, 'read');
+  const result = JSON.parse(read.stdout);
+  assert.equal(result.state, 'completed');
+  assert.equal(result.communication, true);
+  assert.match(result.text, /^receive_parent: received\nBEGIN_MESSAGE:([a-f0-9]{8})\nUse the exact reply\.\nEND_MESSAGE:\1\n$/u);
 });

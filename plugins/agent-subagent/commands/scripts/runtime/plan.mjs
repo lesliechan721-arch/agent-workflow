@@ -7,7 +7,7 @@ import { checkCodexArguments } from '../adapters/codex-arguments.mjs';
 export const ADAPTERS = Object.freeze({
   codex: { entrypoint: 'codex-v8.mjs' },
   'claude-code': { entrypoint: 'claude-code-v8.mjs' },
-  antigravity: { entrypoint: 'antigravity-v8.mjs' },
+  acp: { entrypoint: 'acp-v8.mjs' },
 });
 import { validateEnvironmentConfig } from './adapter-environment.mjs';
 export { validateEnvironmentConfig } from './adapter-environment.mjs';
@@ -29,7 +29,7 @@ export function selectExecution(snapshot, request) {
   if (!Array.isArray(commands) || commands.some((entry) => !plainObject(entry) || !cleanString(entry.key) || entry.key === 'native') || new Set(commands.map((entry) => entry.key)).size !== commands.length) fail('registryInvalid', 'The installed command registry has invalid or duplicate keys. Correct the registry and sync.', ['config', 'sync']);
   const executor = commands.find((entry) => entry.key === executorKey);
   if (!executor) fail('executorUnknown', 'The selected executor is missing. Correct the registry and sync.', ['config', 'sync']);
-  validateConfiguredModels(executor);
+  const acp = validateConfiguredModels(executor);
   if (execution.model !== undefined) {
     const policy = resolveModelPolicy(execution.model, executor);
     if (policy.invalidWildcard) {
@@ -39,7 +39,7 @@ export function selectExecution(snapshot, request) {
       fail('modelDisabled', 'The requested model is disabled by the executor model policy.');
     }
   }
-  const allowed = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'routingScope', 'plugin', 'subcommand', 'options', 'args', 'env', 'envFrom', 'communication', 'resume', 'codexProfile', 'codexCliSource', 'codexBypassHookTrust', 'permissionMode'];
+  const allowed = ['key', 'adapter', 'description', 'models', 'modelsPolicy', 'routingScope', 'plugin', 'subcommand', 'options', 'args', 'env', 'envFrom', 'communication', 'resume', 'codexProfile', 'codexCliSource', 'codexBypassHookTrust', 'acpPreset', 'acpCommand', 'acpInspectMode', 'acpMode', 'permissionMode'];
   if (Object.keys(executor).some((key) => !allowed.includes(key))) fail('executorInvalid', 'Update the executor to the current adapter configuration and sync.', ['config', 'sync']);
   for (const field of ['communication', 'resume']) {
     if (Object.hasOwn(executor, field) && typeof executor[field] !== 'boolean') fail('executorInvalid', `${field} must be a boolean.`, ['config', 'sync']);
@@ -65,6 +65,6 @@ export function selectExecution(snapshot, request) {
   } : undefined;
   return { execution, communication: executor.communication ?? true, resume: executor.resume ?? true,
     permissionMode: executor.permissionMode ?? 'default',
-    ...(codex ? { codex } : {}), resourceRoot: snapshot.resourceRoot, installedIdentity: snapshot.installedIdentity,
+    ...(codex ? { codex } : {}), ...(acp ? { acp } : {}), resourceRoot: snapshot.resourceRoot, installedIdentity: snapshot.installedIdentity,
     executor: { ...executor, args }, command, entrypoint };
 }

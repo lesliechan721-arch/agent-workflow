@@ -519,7 +519,7 @@ export async function suggest(request, options = {}) {
       platform: request.platform,
     });
   } catch (error) {
-    if (!(error instanceof RuntimeError) || error.code !== 'executorInvalid') throw error;
+    if (!(error instanceof RuntimeError) || !['executorInvalid', 'adapterArgumentConflict'].includes(error.code)) throw error;
     return response('unavailable', [], undefined, [{ code: error.code, message: error.message }]);
   }
 

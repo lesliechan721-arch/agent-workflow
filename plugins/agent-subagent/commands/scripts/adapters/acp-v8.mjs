@@ -1,36 +1,18 @@
-import path from 'node:path';
-import { AdapterError, executableAvailable, identifier, object, resolveLaunch, text } from './presets.mjs';
-import { configure, describeModels } from './acp.mjs';
-import { AcpSession, PROTOCOL_VERSION } from './session.mjs';
-import { deferred, readLines, within } from './transport.mjs';
+import { AdapterError, executableAvailable, resolveLaunch } from './acp-presets.mjs';
+import { configure, describeModels, selectAutoMode } from './acp-protocol.mjs';
+import { AcpSession } from './acp-session.mjs';
+import { deferred, readLines, within } from './acp-transport.mjs';
+import { ADAPTER_PROTOCOL_VERSION, LIMITS, messageId, object, RuntimeError, text, validateAcpPermission,
+  validateRecoverRequest, validateRequest } from '../runtime/contracts.mjs';
+import { validateIntrospectionRequest } from '../introspection/protocol.mjs';
 
-const INSPECT_BYTES = 1024 * 1024;
+const requireAcp = (request) => {
+  if (!request.acp) throw new AdapterError('protocolInvalid', 'This Adapter v8 entrypoint requires an ACP configuration.');
+};
+
 const STOP_GRACE = 1500;
-const isPath = (value) => text(value) && path.isAbsolute(value);
-const isCommand = (value) => object(value) && isPath(value.command)
-  && Array.isArray(value.args) && value.args.length > 0 && value.args.every(text);
-const isCommunication = (value) => object(value) && identifier(value.serverName)
-  && Array.isArray(value.tools) && value.tools.length === 2
-  && value.tools[0] === 'send_parent' && value.tools[1] === 'receive_parent'
-  && isCommand(value.mcpServer) && isCommand(value.script);
-const messageText = (value) => text(value) && value.trim() && Buffer.byteLength(value) <= 24576;
-const emit = (type, data) => process.stdout.write(`${JSON.stringify({ protocolVersion: PROTOCOL_VERSION, type, ...data })}\n`);
+const emit = (type, data) => process.stdout.write(`${JSON.stringify({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type, ...data })}\n`);
 const timedOut = () => { throw new AdapterError('backendTimeout', 'The ACP executable did not respond in time.'); };
-
-function validateStart(request) {
-  const { run, execution, prompt, communication, resume, permissionMode, sessionId, runtime } = request;
-  if (!/^[A-Za-z0-9_-]{11}$/u.test(run?.id ?? '') || !identifier(run?.name) ||
-      !(run.deadlineAt === null || Number.isSafeInteger(run.deadlineAt) && run.deadlineAt >= 0) ||
-      !identifier(execution?.executor) || ['model', 'reasoningEffort'].some((key) => Object.hasOwn(execution, key) && !identifier(execution[key])) ||
-      !text(prompt) || !prompt.trim() || Buffer.byteLength(prompt) > 524352 ||
-      typeof communication !== 'boolean' || typeof resume !== 'boolean' || !['default', 'auto', 'full-access'].includes(permissionMode) ||
-      Object.hasOwn(request, 'sessionId') && (!resume || !identifier(sessionId)) ||
-      !object(runtime) || !isPath(runtime.directory) ||
-      Object.hasOwn(runtime, 'communication') !== communication ||
-      (communication && !isCommunication(runtime.communication))) {
-    throw new AdapterError('protocolInvalid', 'Expected a complete Adapter v8 start frame.');
-  }
-}
 
 const privateInstructions = (server, inTurn) => [
   'Work with the parent through the private MCP server ' + server + '.',
@@ -99,7 +81,7 @@ async function runStart(request, control) {
     } else if (frame.type === 'drain' && initialization?.capabilities.communication.status === 'enabled' && !drained) {
       drained = true;
       resolveIdle(true);
-    } else if (frame.type === 'message' && /^[a-f0-9]{32}$/u.test(frame.id ?? '') && messageText(frame.text)
+    } else if (frame.type === 'message' && messageId(frame.id) && text(frame.text) && frame.text.trim() && Buffer.byteLength(frame.text) <= LIMITS.messageBodyBytes
         && initialization?.capabilities.communication.status === 'enabled' && !drained) {
       resolveIdle(false);
       pendingInputs++;
@@ -126,9 +108,10 @@ async function runStart(request, control) {
     if (idleWait && !closing) stop('channelError');
   };
   try {
-    validateStart(request);
-    const launch = resolveLaunch(process.argv.slice(2), request);
-    if (request.permissionMode === 'auto') throw new AdapterError('permissionModeUnavailable', 'ACP does not support permissionMode auto.');
+    validateRequest(request);
+    requireAcp(request);
+    validateAcpPermission(request);
+    const launch = resolveLaunch(request);
     if (request.run.deadlineAt !== null) {
       const setDeadline = () => {
         const remaining = request.run.deadlineAt - Date.now();
@@ -180,7 +163,8 @@ async function runStart(request, control) {
       emit('binding', { sessionId: session.sessionId });
       await session.waitForIdle();
       if (failure) throw failure;
-      await configure(session.rpc, dialect, details, session.sessionId, { ...request.execution, acpMode: launch.acpMode });
+      const configured = request.permissionMode === 'auto' ? await selectAutoMode(session, details) : details;
+      await configure(session.rpc, dialect, configured, session.sessionId, { ...request.execution, acpMode: request.acp.acpMode });
     };
     await within(wait(prepare()), 10000, timedOut);
     if (failure) throw failure;
@@ -226,8 +210,8 @@ async function runStart(request, control) {
     if (error?.code === 'backendTimeout') interrupt(error);
     outcome = {
       state: 'failed',
-      code: error instanceof AdapterError ? error.code : 'backendFailed',
-      message: error instanceof AdapterError ? error.message : 'The ACP execution failed.',
+      code: (error instanceof AdapterError || error instanceof RuntimeError) ? error.code : 'backendFailed',
+      message: (error instanceof AdapterError || error instanceof RuntimeError) ? error.message : 'The ACP execution failed.',
     };
   } finally {
     session?.flushDraft();
@@ -274,11 +258,10 @@ async function runProbe(request) {
   let result = { status: 'unsupported' };
   let session;
   try {
-    if (!identifier(request.executor) || Buffer.byteLength(JSON.stringify(request)) > INSPECT_BYTES) {
-      throw new AdapterError('protocolInvalid', 'Expected a bounded Adapter v8 introspect frame.');
-    }
-    const launch = resolveLaunch(process.argv.slice(2), request);
-    if (launch.inspectMode === 'static') {
+    validateIntrospectionRequest(request);
+    requireAcp(request);
+    const launch = resolveLaunch(request);
+    if (request.acp.inspectMode === 'static') {
       if (!await executableAvailable(launch)) environment = { status: 'unavailable', code: 'backendUnavailable' };
     } else {
       session = new AcpSession(launch);
@@ -289,7 +272,7 @@ async function runProbe(request) {
       })(), 7500, timedOut);
     }
   } catch (error) {
-    environment = { status: 'unavailable', code: error instanceof AdapterError ? error.code : 'backendInitializationFailed' };
+    environment = { status: 'unavailable', code: (error instanceof AdapterError || error instanceof RuntimeError) ? error.code : 'backendInitializationFailed' };
   } finally {
     if (session) {
       const { exitCode, pipesClosed } = await session.shutdown({ probe: true, methodTimeout: 200 });
@@ -304,17 +287,6 @@ async function runProbe(request) {
 
 const control = Object.create(null);
 let operation, recovery;
-const validRecovery = ({ executor, workspace, args, binding, ...rest }) =>
-  Object.keys(rest).every((key) => ['type', 'protocolVersion', 'options'].includes(key))
-  && identifier(executor) && isPath(workspace) && path.normalize(workspace) === workspace
-  && Array.isArray(args) && args.every(text)
-  && object(binding) && identifier(binding.sessionId)
-  && Object.keys(binding).every((key) => ['sessionId', 'turnId', 'turnBaseline'].includes(key))
-  && (!Object.hasOwn(binding, 'turnId') || identifier(binding.turnId))
-  && (!Object.hasOwn(binding, 'turnBaseline') || Number.isSafeInteger(binding.turnBaseline) && binding.turnBaseline >= 0)
-  && (!Object.hasOwn(rest, 'options') || object(rest.options)
-    && Object.keys(rest.options).length <= 32 && Object.entries(rest.options).every(([key, value]) =>
-      /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(key) && text(value) && [...value].length <= 4096));
 const badFrame = () => new AdapterError('protocolInvalid', 'Use Adapter v8 JSONL input.');
 const rejectInput = () => {
   if (recovery) {
@@ -326,15 +298,18 @@ const rejectInput = () => {
   }));
 };
 const done = deferred();
-const read = readLines(process.stdin, 8 * 1024 * 1024, (frame) => {
-  if (!object(frame) || frame.protocolVersion !== PROTOCOL_VERSION || recovery) return rejectInput();
+const read = readLines(process.stdin, LIMITS.requestBytes, (frame) => {
+  if (!object(frame) || frame.protocolVersion !== ADAPTER_PROTOCOL_VERSION || recovery) return rejectInput();
   if (operation) control.receive?.(frame);
   else if (frame.type === 'start') operation = runStart(frame, control);
   else if (frame.type === 'introspect') operation = runProbe(frame);
   else if (frame.type === 'recover') {
     recovery = frame;
-    if (!validRecovery(frame)) rejectInput();
-    else return;
+    try {
+      validateRecoverRequest(frame);
+      requireAcp(frame);
+      return;
+    } catch { rejectInput(); }
   } else rejectInput();
   done.resolve();
 }, () => { rejectInput(); done.resolve(); }, () => {

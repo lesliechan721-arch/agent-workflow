@@ -38,7 +38,6 @@ const EXPECTED_PLUGIN_PLATFORMS = {
   'aw-skill-eval-runner': EXPECTED_PLATFORMS,
   'agent-skill-toolkit': EXPECTED_PLATFORMS,
   'agent-subagent': EXPECTED_PLATFORMS,
-  'subagent-acp': [],
   'decision-kit': EXPECTED_PLATFORMS,
   'aw-development-toolkit': EXPECTED_PLATFORMS,
   'browser-use': EXPECTED_PLATFORMS,
@@ -561,9 +560,7 @@ describe('build smoke', () => {
       'aw.catalog-shared-platform-bundle.v1',
       'aw.catalog-snapshot.v7',
     ]);
-    expect(catalogManifest.entries.find(({ name }) => name === 'subagent-acp')).toMatchObject({
-      kind: 'command', requires: { aw: { capabilities: expect.arrayContaining(['aw.command-plugin.v1', 'aw.managed-commands.v3']) } },
-    });
+    expect(catalogManifest.entries.map(({ name }) => name)).not.toContain('subagent-acp');
     expect(claudeMarketplace.plugins.map(({ name }: { name: string }) => name)).not.toContain('subagent-acp');
     expect(codexMarketplace.plugins.map(({ name }: { name: string }) => name)).not.toContain('subagent-acp');
     expect(catalogManifest.entries.every((entry) =>

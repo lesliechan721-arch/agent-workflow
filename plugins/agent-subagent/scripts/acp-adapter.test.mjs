@@ -7,47 +7,25 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
-import { mcpTool } from '../commands/acp.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mcpTool } from '../commands/scripts/adapters/acp-protocol.mjs';
+import { configuredAcp } from '../commands/scripts/runtime/contracts.mjs';
 
-const manifest = JSON.parse(readFileSync(new URL('../.agents-plugin/plugin.json', import.meta.url)));
 const presets = [
-  ['opencode', 'opencode', ['acp'], 'opencode-acp', 'OpenCode (ACP)'],
-  ['copilot', 'copilot', ['--acp'], 'copilot-acp', 'GitHub Copilot (ACP)'],
-  ['grok', 'grok', ['agent', '--no-leader', 'stdio'], 'grok-acp', 'Grok Build (ACP)'],
-  ['agy', 'agy', ['acp'], 'agy-acp', 'Antigravity (ACP)'],
-  ['gemini', 'gemini', ['--acp'], 'gemini-acp', 'Gemini CLI (ACP)'],
-  ['kimi', 'kimi', ['acp'], 'kimi-acp', 'Kimi Code (ACP)'],
-  ['qwen', 'qwen', ['--acp'], 'qwen-acp', 'Qwen Code (ACP)'],
-  ['kiro', 'kiro-cli', ['acp'], 'kiro-acp', 'Kiro CLI (ACP)'],
-  ['acp', null, [], 'acp', 'Generic ACP Agent'],
+  ['agy', 'agy', ['acp']],
+  ['opencode', 'opencode', ['acp']],
+  ['copilot', 'copilot', ['--acp']],
+  ['grok', 'grok', ['agent', '--no-leader', 'stdio']],
+  ['gemini', 'gemini', ['--acp']],
+  ['kimi', 'kimi', ['acp']],
+  ['qwen', 'qwen', ['--acp']],
+  ['kiro', 'kiro-cli', ['acp']],
 ];
-
-test('publishes exactly nine discoverable named v8 routes in a standalone command plugin', () => {
-  assert.equal(manifest.kind, 'command');
-  assert.equal(manifest.command.mode, 'static');
-  assert.equal(manifest.command.sourceDir, './commands');
-  assert.deepEqual(Object.keys(manifest.command.routes), ['subcommands']);
-  for (const field of ['platforms', 'skills', 'extensions', 'config', 'mcpServers']) assert.equal(Object.hasOwn(manifest, field), false);
-  assert.equal(Object.hasOwn(manifest.command, 'platforms'), false);
-  assert.deepEqual(manifest.command.routes.subcommands.map((route) => route.name), presets.map(([name]) => name));
-  assert.equal(new Set(manifest.command.routes.subcommands.map((route) => route.entry)).size, 1);
-  for (const [name, , , defaultKey, title] of presets) {
-    const route = manifest.command.routes.subcommands.find((candidate) => candidate.name === name);
-    assert.equal(route.runner, 'node');
-    assert.deepEqual(route.args, ['--preset', name]);
-    assert.equal(route.contracts.length, 1);
-    const { id, description, ...preset } = route.contracts[0];
-    assert.equal(id, 'aw.subagent-adapter.v8');
-    assert.ok(description.trim());
-    assert.deepEqual(preset, { defaultKey, title });
-  }
-});
 
 const require = createRequire(import.meta.url);
 const script = (name) => fileURLToPath(new URL(name, import.meta.url));
-const agent = require.resolve('./fixtures/agent.mjs');
-const mockMcp = require.resolve('./fixtures/mock-mcp.mjs');
+const agent = require.resolve('./fixtures/acp-agent.mjs');
+const mockMcp = require.resolve('./fixtures/acp-mock-mcp.mjs');
 const frame = (type, fields) => ({ protocolVersion: 8, type, ...fields });
 const inputId = '1234567890abcdef1234567890abcdef';
 const serverName = 'aw_parent_V8TestRun01';
@@ -59,15 +37,14 @@ const commChannel = (directory, sentLog = path.join(directory, 'mcp-sent.log'), 
   script: { command: process.execPath, args: [mockMcp, sentLog, replyFile] },
 });
 
-function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, inspect = false, recover = false, onIdle } = {}) {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-'));
+function harness(t, { preset = 'custom', overrides = {}, settings = {}, binary, inspect = false, recover = false, onIdle } = {}) {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-acp-'));
   const traceFile = path.join(directory, 'trace.jsonl');
   const sentLog = path.join(directory, 'mcp-sent.log');
   const replyFile = path.join(directory, 'mcp-reply.txt');
   writeFileSync(traceFile, '');
   writeFileSync(sentLog, '');
-  const route = manifest.command.routes.subcommands.find((candidate) => candidate.name === preset);
-  const entry = script('../commands/' + route.entry);
+  const entry = script('../commands/scripts/adapters/acp-v8.mjs');
   const defaultArgs = ['acp', ...(inspect ? [] : ['--test-arg'])];
   let command = process.execPath;
   let args = [agent, ...defaultArgs];
@@ -76,8 +53,12 @@ function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, ins
     writeFileSync(executable, '#!/bin/sh\nexec ' + quote(process.execPath) + ' ' + quote(agent) + ' "$@"\n', { mode: 0o700 });
     command = binary.usePath ? executable : undefined;
     args = defaultArgs;
+  } else if (preset === 'agy') {
+    // Node treats the preset's first argument as the fixture script.
+    writeFileSync(path.join(directory, 'acp'), `import(${JSON.stringify(pathToFileURL(agent).href)});`);
+    args = defaultArgs;
   }
-  const child = spawn(process.execPath, [entry, ...route.args], {
+  const child = spawn(process.execPath, [entry], {
     cwd: directory,
     env: { ...process.env, PATH: directory + path.delimiter + process.env.PATH, ACP_TEST_TRACE: traceFile, ACP_TEST_CASE: JSON.stringify(settings) },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -106,8 +87,9 @@ function harness(t, { preset = 'acp', overrides = {}, settings = {}, binary, ins
     await exited;
     rmSync(directory, { recursive: true, force: true });
   });
-  const options = { ...(command ? { command } : {}), ...overrides.options };
-  const common = { workspace: directory, args, ...overrides, options };
+  const { acp: acpOverrides, ...fields } = overrides;
+  const acp = { ...configuredAcp({ adapter: 'acp', acpPreset: preset, acpCommand: command }), ...acpOverrides };
+  const common = { workspace: directory, args, ...fields, acp };
   const communication = overrides.communication ?? false;
   if (recover) {
     child.stdin.end(JSON.stringify({ ...common, protocolVersion: 8, type: 'recover', executor: 'test-executor', binding: { sessionId: 'saved-acp' } }) + '\n');
@@ -183,13 +165,13 @@ test('an absolute binary override retains preset flags and a generic command has
 
 test('invalid executor options and process isolation flags fail before spawn', async (t) => {
   const cases = [
-    ['acp', { options: { command: null } }, 'executorInvalid'],
-    ['acp', { options: { command: '' } }, 'executorInvalid'],
-    ['acp', { options: { command: 'relative/file' } }, 'executorInvalid'],
-    ['acp', { options: { command: 'node --flag' } }, 'executorInvalid'],
-    ['acp', { options: { extra: 'x' } }, 'adapterArgumentConflict'],
-    ['acp', { options: { inspectMode: 'other' } }, 'adapterArgumentConflict'],
-    ['acp', { options: { acpMode: ' ' } }, 'adapterArgumentConflict'],
+    ['custom', { acp: { command: null } }, 'protocolInvalid'],
+    ['custom', { acp: { command: '' } }, 'protocolInvalid'],
+    ['custom', { acp: { command: 'relative/file' } }, 'protocolInvalid'],
+    ['custom', { acp: { command: 'node --flag' } }, 'protocolInvalid'],
+    ['custom', { acp: { extra: 'x' } }, 'protocolInvalid'],
+    ['custom', { acp: { inspectMode: 'other' } }, 'protocolInvalid'],
+    ['custom', { acp: { acpMode: ' ' } }, 'protocolInvalid'],
     ['grok', { args: ['--leader'] }, 'adapterArgumentConflict'],
     ['grok', { args: ['--leader=1'] }, 'adapterArgumentConflict'],
   ];
@@ -201,11 +183,10 @@ test('invalid executor options and process isolation flags fail before spawn', a
     assert.equal(result.backendExitCode, null);
     assert.deepEqual(run.trace(), []);
   }
-  if (process.platform !== 'win32') {
-    const missing = harness(t, { binary: { name: 'unused' } });
-    assert.equal((await missing.done()).code, 'executorInvalid');
-    assert.deepEqual(missing.trace(), []);
-  }
+  const missing = harness(t, { overrides: { acp: { command: undefined } } });
+  assert.equal((await missing.done()).code, 'protocolInvalid');
+  assert.deepEqual(missing.trace(), []);
+  assert.throws(() => configuredAcp({ adapter: 'acp', acpPreset: 'custom' }), { code: 'executorInvalid' });
 });
 
 for (const settings of [{}, { requireV1: true }, { version: 2, earlyIdle: true }, { version: '2-preview', lateAck: true }]) {
@@ -251,7 +232,7 @@ test('model, effort and mode are applied before the first prompt in both protoco
   for (const settings of [{}, { version: 2 }]) {
     const run = harness(t, {
       settings,
-      overrides: { execution: { executor: 'test', model: 'small', reasoningEffort: 'low' }, options: { acpMode: 'reviewer' } },
+      overrides: { execution: { executor: 'test', model: 'small', reasoningEffort: 'low' }, acp: { acpMode: 'reviewer' } },
     });
     assert.equal((await run.done()).state, 'completed');
     const trace = run.trace();
@@ -268,20 +249,38 @@ test('model, effort and mode are applied before the first prompt in both protoco
 test('v1 legacy selections use the native mode and model methods', async (t) => {
   const run = harness(t, {
     settings: { legacy: true },
-    overrides: { execution: { executor: 'test', model: 'small' }, options: { acpMode: 'reviewer' } },
+    overrides: { execution: { executor: 'test', model: 'small' }, acp: { acpMode: 'reviewer' } },
   });
   assert.equal((await run.done()).state, 'completed');
   assert.equal(requests(run.trace(), 'session/set_mode')[0].params.modeId, 'reviewer');
   assert.equal(requests(run.trace(), 'session/set_model')[0].params.modelId, 'small');
 });
 
-test('auto permission and refused or unconfirmed selections are explicit pre-submit failures', async (t) => {
+test('auto mode advertised by the backend is applied before sending the prompt', async (t) => {
+  for (const [settings, method, field] of [
+    [{}, 'session/set_config_option', 'value'],
+    [{ version: 2 }, 'session/set_config_option', 'value'],
+    [{ legacy: true }, 'session/set_mode', 'modeId'],
+  ]) {
+    const run = harness(t, { settings: { autoMode: true, ...settings }, overrides: { permissionMode: 'auto' } });
+    const result = await run.done();
+    assert.equal(result.state, 'completed', result.code);
+    const trace = run.trace();
+    assert.deepEqual(requests(trace, method).map(({ params }) => params[field]), ['auto']);
+    assert.ok(trace.findIndex((packet) => packet.method === method) < trace.findIndex((packet) => packet.method === 'session/prompt'));
+  }
+});
+
+test('unavailable auto and refused or unconfirmed selections are explicit pre-submit failures', async (t) => {
   const cases = [
     [{}, { permissionMode: 'auto' }, 'permissionModeUnavailable'],
-    [{ rejectConfig: 'config-mode' }, { options: { acpMode: 'reviewer' } }, 'permissionModeUnavailable'],
+    [{ autoMode: true, ignoreConfig: true }, { permissionMode: 'auto' }, 'permissionModeUnavailable'],
+    [{ autoMode: true, legacy: true, wrongMode: true }, { permissionMode: 'auto' }, 'permissionModeUnavailable'],
+    [{ autoMode: true, legacy: true, ignoreMode: true }, { permissionMode: 'auto' }, 'permissionModeUnavailable'],
+    [{ rejectConfig: 'config-mode' }, { acp: { acpMode: 'reviewer' } }, 'permissionModeUnavailable'],
     [{ rejectConfig: 'config-model' }, { execution: { executor: 'test', model: 'small' } }, 'modelUnavailable'],
     [{ rejectConfig: 'config-thought_level' }, { execution: { executor: 'test', reasoningEffort: 'low' } }, 'reasoningEffortUnavailable'],
-    [{ ignoreConfig: true }, { options: { acpMode: 'reviewer' } }, 'permissionModeUnavailable'],
+    [{ ignoreConfig: true }, { acp: { acpMode: 'reviewer' } }, 'permissionModeUnavailable'],
   ];
   for (const [settings, overrides, code] of cases) {
     const run = harness(t, { settings, overrides });
@@ -290,8 +289,64 @@ test('auto permission and refused or unconfirmed selections are explicit pre-sub
     assert.equal(result.code, code);
     assert.equal(result.generationStarted, false);
     assert.deepEqual(requests(run.trace(), 'session/prompt'), []);
-    if (overrides.permissionMode === 'auto') assert.deepEqual(run.trace(), []);
+    if (overrides.permissionMode === 'auto' && !settings.autoMode) {
+      assert.deepEqual(requests(run.trace(), 'session/set_config_option'), []);
+      assert.deepEqual(requests(run.trace(), 'session/set_mode'), []);
+    }
   }
+});
+
+test('agy requests eager MCP for new and restored sessions only when mounting the bridge', async (t) => {
+  for (const [method, overrides] of [
+    ['session/new', { communication: true }],
+    ['session/load', { communication: true, sessionId: 'acp-session-id' }],
+    ['session/new', { communication: false }],
+  ]) {
+    const run = harness(t, { preset: 'agy', overrides, settings: { version: 1 } });
+    assert.equal((await run.done()).state, 'completed');
+    const [call] = requests(run.trace(), method);
+    assert.deepEqual(call.params._meta, overrides.communication ? {
+      antigravity: { eagerMcpServers: [serverName] },
+    } : undefined);
+  }
+});
+
+test('agy name-only permissions require exact private names and safe live calls', async (t) => {
+  for (const [preset, version, namedTool, allowed] of [
+    ['agy', 1, { update: {} }, true],
+    ['agy', 2, { tool: 'receive_parent' }, true],
+    ['custom', 1, {}, false],
+    ['agy', 1, { tool: 'send_parent_extra' }, false],
+    ['agy', 1, { source: { type: 'builtin' } }, false],
+    ['agy', 1, { update: { name: 'other' } }, false],
+    ['agy', 1, { request: { name: 'other' } }, false],
+    ['agy', 1, { update: { kind: 'execute' } }, false],
+    ['agy', 1, { request: { kind: 'edit' } }, false],
+    ['agy', 1, { kind: 'delete' }, false],
+    ['agy', 2, { kind: 'move' }, false],
+  ]) {
+    const run = harness(t, { preset,
+      settings: { version, permission: 'private', namedTool }, overrides: { communication: true } });
+    const result = await run.done();
+    assert.equal(result.state, allowed ? 'completed' : 'failed', JSON.stringify({ preset, version, namedTool, result }));
+    if (!allowed) assert.equal(result.code, 'backendApprovalRequired');
+    const decision = run.trace().find((packet) => packet.kind === 'rpc' && packet.id === 'permission-1' && !packet.method);
+    assert.equal(decision?.result?.outcome?.optionId, allowed ? 'once' : 'reject');
+  }
+});
+
+test('ACP rejects conflicting explicit modes and agy full-access sets the launch flag', async (t) => {
+  for (const permissionMode of ['auto', 'full-access']) {
+    const conflict = harness(t, { preset: 'agy',
+      overrides: { permissionMode, acp: { acpMode: 'reviewer' } } });
+    assert.equal((await conflict.done()).code, 'adapterArgumentConflict');
+    assert.deepEqual(conflict.trace(), []);
+  }
+  const run = harness(t, { preset: 'agy',
+    overrides: { permissionMode: 'full-access', communication: true },
+    settings: { permission: 'always', namedTool: { kind: 'execute' } } });
+  assert.equal((await run.done()).state, 'completed');
+  assert.deepEqual(run.trace()[0].args, ['--dangerously-skip-permissions', 'acp', '--test-arg']);
 });
 
 test('mounts host-owned private MCP server verbatim for ACP v1 and v2 and drains via idle', async (t) => {
@@ -461,7 +516,7 @@ test('a failed restore never silently opens a new session', async (t) => {
 test('static introspection reports availability without starting the backend', async (t) => {
   for (const available of [true, false]) {
     const run = harness(t, { inspect: true, overrides: {
-      options: { inspectMode: 'static', ...(available ? {} : { command: path.join(os.tmpdir(), 'aw-fake-acp-executable-is-missing') }) },
+      acp: { inspectMode: 'static', ...(available ? {} : { command: path.join(os.tmpdir(), 'aw-fake-acp-executable-is-missing') }) },
     } });
     const result = await run.done();
     assert.equal(result.status, 'unsupported');
@@ -484,7 +539,7 @@ test('probe returns model and effort choices and cleans the probe session', asyn
     assert.deepEqual(result.environment, { status: 'available' });
     assert.deepEqual(result.models, [
       { id: 'small', displayName: 'Label small' },
-      { id: 'large', displayName: 'Label large', isDefault: true },
+      { id: 'large', displayName: 'Label large', isDefault: true, ...(settings.legacy ? {} : { defaultEffort: 'high' }) },
     ]);
     assert.equal(result.defaultModel, 'large');
     assert.deepEqual(result.supportedEfforts, settings.legacy ? [] : ['low', 'high']);
@@ -571,7 +626,7 @@ test('mcpTool rejects explicit non-MCP source even when _meta.mcp matches privat
 });
 
 test('permission boundaries reject conflicting origins, v1 tool_call upgrades/mutations, and full-access foreign/setup requests', async (t) => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-perm-'));
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-acp-perm-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const mockAgent = path.join(directory, 'mock-perm.mjs');
   writeFileSync(mockAgent, [
@@ -634,7 +689,7 @@ test('permission boundaries reject conflicting origins, v1 tool_call upgrades/mu
     '  } else if (msg.method === "session/close") send({ id: msg.id, result: {} });',
     '});',
   ].join('\n'));
-  const entry = script('../commands/adapter.mjs');
+  const entry = script('../commands/scripts/adapters/acp-v8.mjs');
   for (const [mode, permissionMode, expectDeniedResult] of [
     ['v1-conflict-source', 'default', true],
     ['v2-conflict-source', 'default', true],
@@ -650,7 +705,7 @@ test('permission boundaries reject conflicting origins, v1 tool_call upgrades/mu
     const req = frame('start', {
       run: { id: 'V8TestRun01', name: 't', deadlineAt: null },
       execution: { executor: 'acp' },
-      options: { command: process.execPath },
+      acp: { preset: 'custom', command: process.execPath, inspectMode: 'probe' },
       args: [mockAgent],
       workspace: runDir,
       prompt: 'hi',
@@ -659,7 +714,7 @@ test('permission boundaries reject conflicting origins, v1 tool_call upgrades/mu
       permissionMode,
       runtime: { directory: runDir, communication: commChannel(runDir) },
     });
-    const out = spawnSync(process.execPath, [entry, '--preset', 'acp'], {
+    const out = spawnSync(process.execPath, [entry], {
       input: `${JSON.stringify(req)}\n`,
       encoding: 'utf8',
       env: { ...process.env, CASE_MODE: mode, CASE_LOG: logFile },
@@ -676,7 +731,7 @@ test('permission boundaries reject conflicting origins, v1 tool_call upgrades/mu
 });
 
 test('ACP v1 hybrid configOptions plus legacy models allows selecting discovered models', async (t) => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-hybrid-'));
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-acp-hybrid-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const mockAgent = path.join(directory, 'hybrid.mjs');
   const setModelLog = path.join(directory, 'model.txt');
@@ -693,18 +748,18 @@ test('ACP v1 hybrid configOptions plus legacy models allows selecting discovered
     '  else if (msg.method === "session/close") send({ id: msg.id, result: {} });',
     '});',
   ].join('\n'));
-  const entry = script('../commands/adapter.mjs');
-  const intro = JSON.parse(spawnSync(process.execPath, [entry, '--preset', 'acp'], {
-    input: `${JSON.stringify(frame('introspect', { executor: 'acp', workspace: directory, args: [mockAgent], options: { command: process.execPath } }))}\n`,
+  const entry = script('../commands/scripts/adapters/acp-v8.mjs');
+  const intro = JSON.parse(spawnSync(process.execPath, [entry], {
+    input: `${JSON.stringify(frame('introspect', { executor: 'acp', workspace: directory, args: [mockAgent], acp: { preset: 'custom', command: process.execPath, inspectMode: 'probe' } }))}\n`,
     encoding: 'utf8',
   }).stdout.trim());
   assert.equal(intro.status, 'supported');
   assert.deepEqual(intro.models.map((m) => m.id), ['small', 'large']);
-  const started = spawnSync(process.execPath, [entry, '--preset', 'acp'], {
+  const started = spawnSync(process.execPath, [entry], {
     input: `${JSON.stringify(frame('start', {
       run: { id: 'V8TestRun01', name: 't', deadlineAt: null },
       execution: { executor: 'acp', model: 'large' },
-      options: { command: process.execPath },
+      acp: { preset: 'custom', command: process.execPath, inspectMode: 'probe' },
       args: [mockAgent],
       workspace: directory,
       prompt: 'hi',
@@ -722,13 +777,13 @@ test('ACP v1 hybrid configOptions plus legacy models allows selecting discovered
 });
 
 test('static introspection does not resolve bare command names from workspace when PATH is unset', (t) => {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-subagent-acp-nopath-'));
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'aw-acp-nopath-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(path.join(directory, 'local-only-acp'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const entry = script('../commands/adapter.mjs');
-  const out = spawnSync(process.execPath, [entry, '--preset', 'acp'], {
+  const entry = script('../commands/scripts/adapters/acp-v8.mjs');
+  const out = spawnSync(process.execPath, [entry], {
     input: `${JSON.stringify(frame('introspect', {
-      executor: 'acp', workspace: directory, args: [], options: { command: 'local-only-acp', inspectMode: 'static' },
+      executor: 'acp', workspace: directory, args: [], acp: { preset: 'custom', command: 'local-only-acp', inspectMode: 'static' },
     }))}\n`,
     encoding: 'utf8',
     env: { HOME: process.env.HOME ?? directory },

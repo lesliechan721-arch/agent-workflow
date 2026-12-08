@@ -67,7 +67,7 @@
         "./scripts/subagent-plan.test.mjs",
         "./scripts/codex-executable.test.mjs",
         "./scripts/codex-profile.test.mjs",
-        "./scripts/antigravity-adapter.test.mjs",
+        "./scripts/acp-adapter.test.mjs",
         "./scripts/subagent-adapter-common.test.mjs",
         "./scripts/subagent-protocol-v8.test.mjs",
         "./scripts/subagent-bridge-v8.test.mjs",
@@ -84,7 +84,6 @@
         "./scripts/adapters-integration-control.test.mjs",
         "./scripts/adapters-integration-recovery.test.mjs",
         "./scripts/adapter-permissions.test.mjs",
-        "./scripts/antigravity-permissions.test.mjs",
         "./scripts/communication-command.test.mjs",
         "./scripts/communication-permissions.test.mjs"
       ]
@@ -658,9 +657,9 @@
                     "value": "claude-code"
                   },
                   {
-                    "id": "antigravity",
-                    "title": "antigravity",
-                    "value": "antigravity"
+                    "id": "acp",
+                    "title": "acp",
+                    "value": "acp"
                   },
                   {
                     "id": "plugin",
@@ -830,8 +829,100 @@
                   }
                 }
               },
-              "antigravity": {
+              "acp": {
                 "properties": {
+                  "acpPreset": {
+                    "type": "string",
+                    "title": "ACP 预设",
+                    "required": true,
+                    "choices": {
+                      "allowCustom": false,
+                      "presets": [
+                        {
+                          "id": "agy",
+                          "title": "agy",
+                          "value": "agy"
+                        },
+                        {
+                          "id": "opencode",
+                          "title": "opencode",
+                          "value": "opencode"
+                        },
+                        {
+                          "id": "copilot",
+                          "title": "copilot",
+                          "value": "copilot"
+                        },
+                        {
+                          "id": "grok",
+                          "title": "grok",
+                          "value": "grok"
+                        },
+                        {
+                          "id": "gemini",
+                          "title": "gemini",
+                          "value": "gemini"
+                        },
+                        {
+                          "id": "kimi",
+                          "title": "kimi",
+                          "value": "kimi"
+                        },
+                        {
+                          "id": "qwen",
+                          "title": "qwen",
+                          "value": "qwen"
+                        },
+                        {
+                          "id": "kiro",
+                          "title": "kiro",
+                          "value": "kiro"
+                        },
+                        {
+                          "id": "custom",
+                          "title": "custom",
+                          "value": "custom"
+                        }
+                      ]
+                    }
+                  },
+                  "acpCommand": {
+                    "type": "string",
+                    "title": "ACP 可执行命令",
+                    "description": "填写可执行文件名或绝对路径。custom 预设必填，其他预设可用它覆盖默认命令。",
+                    "validation": {
+                      "minLength": 1
+                    }
+                  },
+                  "acpInspectMode": {
+                    "type": "string",
+                    "title": "ACP 模型自省",
+                    "description": "probe 使用 ACP 能力探针（默认）。static 仅检查可执行文件并使用配置中的模型。",
+                    "choices": {
+                      "allowCustom": false,
+                      "presets": [
+                        {
+                          "id": "probe",
+                          "title": "probe",
+                          "value": "probe"
+                        },
+                        {
+                          "id": "static",
+                          "title": "static",
+                          "value": "static"
+                        }
+                      ]
+                    }
+                  },
+                  "acpMode": {
+                    "type": "string",
+                    "title": "ACP 会话模式",
+                    "description": "仅在权限模式为 default 时可设置。",
+                    "validation": {
+                      "minLength": 1,
+                      "maxLength": 256
+                    }
+                  },
                   "permissionMode": {
                     "$ref": "#/config/definitions/permissionMode"
                   }
@@ -1081,10 +1172,10 @@
               "path": "/adapter"
             },
             {
-              "path": "/plugin"
+              "path": "/acpPreset"
             },
             {
-              "path": "/subcommand"
+              "path": "/plugin"
             }
           ],
           "separator": " / ",
@@ -1235,12 +1326,6 @@
           "args": [
             "inspect"
           ]
-        },
-        {
-          "name": "message",
-          "runner": "node",
-          "entry": "scripts/message.mjs",
-          "cwd": "caller"
         }
       ]
     }

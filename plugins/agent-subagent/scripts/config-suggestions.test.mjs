@@ -314,11 +314,34 @@ test('Antigravity groups families with adaptive wildcard first child, excludes o
     ['low', true], ['medium', true], ['high', true], ['xhigh', true],
   ]);
 
-  const external = await suggest({ ...objectRequest, dependencyValues: { executor: 'agy' }, providerConfigValues: {
-    subagentCommands: [{ key: 'agy', adapter: 'antigravity' }],
-  } }, opts);
-  assert.equal(external.items[0].title, '自动自省/默认');
-  assert.deepEqual(recommendations(external), recommendations(result));
+
+});
+
+test('external agy ACP suggestions use independent reasoning efforts and a static directory', async (t) => {
+  const cwd = await mkdtemp(path.join(await realpath(tmpdir()), 'aw-acp-suggestions-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const trace = path.join(cwd, 'acp.jsonl');
+  const agent = new URL('./fixtures/acp-agent.mjs', import.meta.url).href;
+  await writeFile(path.join(cwd, 'acp'), `import(${JSON.stringify(agent)});`);
+  const env = { ...process.env, ACP_TEST_TRACE: trace, ACP_TEST_CASE: '{"agyModels":true}' };
+  const input = (req, settings = {}) => ({
+    ...req, cwd, profile: 'antigravity', platform: 'antigravity',
+    dependencyValues: { executor: 'agy', model: 'gemini-4-neon' },
+    providerConfigValues: { subagentCommands: [{
+      key: 'agy', adapter: 'acp', acpPreset: 'agy', acpCommand: process.execPath, ...settings,
+    }] },
+  });
+  const models = await suggest(input(request), { env });
+  assert.deepEqual(models.items.map(({ value }) => value), ['gemini-flash', 'gemini-4-neon']);
+  const efforts = await suggest(input(effortRequest), { env });
+  assert.deepEqual(efforts.items.map(({ value }) => value), ['low', 'medium', 'high', 'xhigh']);
+  const staticResult = await suggest(input(request, { acpInspectMode: 'static', models: [{ id: 'local-only' }] }),
+    { env: { ...env, ACP_TEST_TRACE: path.join(cwd, 'static.jsonl') } });
+  assert.deepEqual(staticResult.items.map(({ value, source }) => [value, source]), [['local-only', 'configured']]);
+  await assert.rejects(readFile(path.join(cwd, 'static.jsonl')), { code: 'ENOENT' });
+  const conflict = await suggest(input(request, { acpMode: 'review', permissionMode: 'auto' }), { env });
+  assert.equal(conflict.status, 'unavailable');
+  assert.equal(conflict.diagnostics[0].code, 'adapterArgumentConflict');
 });
 
 test('Claude recommendations use only the online alias directory and share the same offline policy across consumers', async () => {
@@ -404,11 +427,9 @@ test('custom profiles recommend a static default and preserve unknown effort whi
   assert.equal(result.items[1].unset, undefined);
   assert.deepEqual(result.items[2].unset, ['efforts']);
   assert.deepEqual(Object.values(recommendations(result)), Array(4).fill(['preferred', ['high']]));
-  const agy = { ...req, providerConfigValues: { subagentCommands: [{
-    key: 'custom', adapter: 'antigravity', modelsPolicy: 'override', models: [
-      { id: 'gemini-orchestrator', default: true, efforts: [] }, { id: 'normal', efforts: [] },
-    ],
-  }] } };
+  const agy = native('antigravity', { providerConfigValues: { native: { modelsPolicy: 'override', models: [
+    { id: 'gemini-orchestrator', default: true, efforts: [] }, { id: 'normal', efforts: [] },
+  ] } } });
   assert.deepEqual(Object.values(recommendations(await suggest(agy, { env: {}, probe: assert.fail }))), Array(4).fill(['normal', undefined]));
 });
 
@@ -547,7 +568,7 @@ test('plugin discovery uses only contract metadata and fills a complete noncolli
   const entry = (name, extra) => ({ route: { kind: 'subcommand', name }, contract: { id: contractId, ...extra } });
   const pkg = (selector, contracts, extra) => ({ selector, availability: 'ready', requiresPlatformContext: false, contracts, ...extra });
   const packages = [
-    pkg('official/subagent-acp', [entry('grok', { defaultKey: 'grok', title: 'Grok ACP', description: 'Grok preset' }), entry('copilot')]),
+    pkg('fixture/remote-acp', [entry('grok', { defaultKey: 'grok', title: 'Grok ACP', description: 'Grok preset' }), entry('copilot')]),
     pkg('local/adapter', [entry('execute', { defaultKey: 'chosen', title: 'Local executor' })]),
     pkg('local/fallback', [{ route: { kind: 'fallback' }, contract: { id: contractId } }]),
     pkg('local/scoped', [entry('run')], { requiresPlatformContext: true }),
@@ -564,20 +585,20 @@ test('plugin discovery uses only contract metadata and fills a complete noncolli
   `);
   const presets = { ...request, cwd, commandHost, kind: 'object', provider: 'plugin-adapter-presets',
     fieldPath: ['subagentCommands', 1], targets: ['plugin', 'subcommand', 'key', 'description'],
-    providerConfigValues: { subagentCommands: [{ key: 'grok' }, { key: 'chosen' }, { key: 'subagent-acp-grok' }] } };
+    providerConfigValues: { subagentCommands: [{ key: 'grok' }, { key: 'chosen' }, { key: 'remote-acp-grok' }] } };
   assert.deepEqual(await suggest({ ...presets, dependencyValues: { adapter: 'codex' } }), { schemaVersion: 2, status: 'not-applicable', items: [] });
   await assert.rejects(readFile(calls), { code: 'ENOENT' });
   const result = await suggest({ ...presets, dependencyValues: { adapter: 'plugin' } });
   assert.equal(result.status, 'ok');
   assert.deepEqual(result.items.map(({ set }) => set), [
-    { plugin: 'official/subagent-acp', subcommand: 'grok', key: 'grok-2', description: 'Grok preset' },
-    { plugin: 'official/subagent-acp', subcommand: 'copilot', key: 'subagent-acp-copilot', description: 'official/subagent-acp / copilot' },
+    { plugin: 'fixture/remote-acp', subcommand: 'grok', key: 'grok-2', description: 'Grok preset' },
+    { plugin: 'fixture/remote-acp', subcommand: 'copilot', key: 'remote-acp-copilot', description: 'fixture/remote-acp / copilot' },
     { plugin: 'local/adapter', subcommand: 'execute', key: 'chosen', description: 'Local executor' },
   ]);
   const scalar = { ...request, cwd, commandHost };
   assert.deepEqual((await suggest({ ...scalar, provider: 'plugin-adapter-plugins' })).items.map(({ value }) => value),
-    ['official/subagent-acp', 'local/adapter']);
-  for (const [plugin, expected] of [['official/subagent-acp', ['grok', 'copilot']], ['local/scoped', []]]) {
+    ['fixture/remote-acp', 'local/adapter']);
+  for (const [plugin, expected] of [['fixture/remote-acp', ['grok', 'copilot']], ['local/scoped', []]]) {
     assert.deepEqual((await suggest({ ...scalar, provider: 'plugin-adapter-subcommands', dependencyValues: { plugin } }))
       .items.map(({ value }) => value), expected);
   }

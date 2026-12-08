@@ -24,7 +24,8 @@ const option = (category, currentValue, options) => ({
   options,
 });
 const choices = (values) => values.map((value) => ({ value, name: 'Label ' + value }));
-const modelChoices = settings.large ? Array.from({ length: 160 }, (_, index) => 'model-' + index) : ['small', 'large'];
+const modelChoices = settings.large ? Array.from({ length: 160 }, (_, index) => 'model-' + index)
+  : settings.agyModels ? ['gemini-flash', 'gemini-4-neon'] : ['small', 'large'];
 const models = {
   currentModelId: modelChoices.at(-1),
   availableModels: modelChoices.map((modelId) => ({ modelId, name: 'Label ' + modelId })),
@@ -33,10 +34,12 @@ const configOptions = [
   ...(settings.noModels ? [] : [option('model', models.currentModelId, settings.large
     ? [{ groupId: 'all', name: 'All models', options: choices(modelChoices) }]
     : choices(modelChoices))]),
-  option('thought_level', 'high', choices(['low', 'high'])),
-  option('mode', 'worker', choices(['worker', 'reviewer'])),
+  option('thought_level', 'high', choices(settings.agyModels ? ['low', 'medium', 'high', 'xhigh'] : ['low', 'high'])),
+  option('mode', 'worker', choices(['worker', 'reviewer', ...(settings.autoMode ? ['auto'] : [])])),
 ];
-const modes = { currentModeId: 'worker', availableModes: [{ id: 'worker', name: 'Worker' }] };
+const modes = { currentModeId: 'worker', availableModes: [
+  { id: 'worker', name: 'Worker' }, ...(settings.autoMode ? [{ id: 'auto', name: 'Auto' }] : []),
+] };
 let server;
 let promptId;
 let permissionId;
@@ -155,7 +158,13 @@ async function receive(message) {
     if (item && !settings.ignoreConfig) item.currentValue = params.value;
     return ok(id, { configOptions });
   }
-  if (['session/set_model', 'session/set_mode', 'session/close', 'session/delete'].includes(method)) {
+  if (method === 'session/set_mode') {
+    if (params.modeId === 'auto' && !settings.ignoreMode) {
+      update({ sessionUpdate: 'current_mode_update', currentModeId: settings.wrongMode ? 'worker' : 'auto' });
+    }
+    return ok(id, {});
+  }
+  if (['session/set_model', 'session/close', 'session/delete'].includes(method)) {
     if (method === 'session/delete' && settings.rejectDelete) return reject(id, -32601, 'delete unsupported');
     return ok(id, {});
   }
@@ -190,15 +199,24 @@ async function receive(message) {
       const origin = { serverName: settings.permission === 'foreignServer' ? 'other_server' : expected, toolName: 'send_parent' };
       const call = {
         toolCallId: 'permission-tool', title: `mcp__${expected}__send_parent`,
-        ...(settings.permission === 'title' ? {} : { _meta: { mcp: origin } }),
+        ...(settings.namedTool
+          ? { name: `mcp_${expected}_${settings.namedTool.tool ?? 'send_parent'}`, kind: settings.namedTool.kind ?? 'other',
+            ...(settings.namedTool.source ? { source: settings.namedTool.source } : {}) }
+          : settings.permission === 'title' ? {} : { _meta: { mcp: origin } }),
       };
-      if (!v2 && !['history', 'requestOnly'].includes(settings.permission)) update({ sessionUpdate: 'tool_call', ...call });
+      if (!v2 && !['history', 'requestOnly'].includes(settings.permission)) {
+        update({ sessionUpdate: 'tool_call', ...call });
+        if (settings.namedTool?.update) {
+          update({ sessionUpdate: 'tool_call_update', ...call, ...settings.namedTool.update });
+        }
+      }
+      const requestCall = { ...call, ...settings.namedTool?.request };
       permissionId = 'permission-' + turn;
       send({
         id: permissionId, method: 'session/request_permission',
         params: {
           sessionId: settings.permission === 'foreignSession' ? 'foreign-session' : sessionId,
-          ...(v2 ? { subject: { type: 'tool_call', toolCall: call } } : { toolCall: call }),
+          ...(v2 ? { subject: { type: 'tool_call', toolCall: requestCall } } : { toolCall: requestCall }),
           options: [
             { kind: 'allow_always', optionId: 'persist' },
             ...(settings.permission === 'always' ? [] : [{ kind: 'allow_once', optionId: 'once' }]),

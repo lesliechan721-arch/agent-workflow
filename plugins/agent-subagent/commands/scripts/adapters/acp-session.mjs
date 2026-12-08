@@ -1,13 +1,13 @@
-import { AdapterError, identifier, object, text } from './presets.mjs';
-import { initialize, isMcpRejection, mcpTool, permissionDecision } from './acp.mjs';
-import { connect, deferred, RpcError, within } from './transport.mjs';
-
-export const PROTOCOL_VERSION = 8;
+import { AdapterError } from './acp-presets.mjs';
+import { identifier, object, text, LIMITS } from '../runtime/contracts.mjs';
+import { initialize, isMcpRejection, mcpTool, permissionDecision } from './acp-protocol.mjs';
+import { connect, deferred, RpcError, within } from './acp-transport.mjs';
 
 const DRAFT_INTERVAL_MS = 2000;
-const MAX_OUTPUT = 4 * 1024 * 1024;
 const UNSAFE_PRIVATE_TOOL_KINDS = new Set(['execute', 'edit', 'delete', 'move']);
 const sameMcpOrigin = (left, right) => Boolean(left && right && left.serverName === right.serverName && left.toolName === right.toolName);
+const hasOrigin = (call) => Object.hasOwn(call, 'source') || object(call._meta) && Object.hasOwn(call._meta, 'mcp');
+const agyToolName = (serverName, toolName) => `mcp_${serverName}_${toolName}`;
 
 class Output {
   #messages = new Map();
@@ -50,6 +50,7 @@ export class AcpSession {
   #serverName;
   #allowedTools = ['send_parent', 'receive_parent'];
   #toolCalls = new Map();
+  #legacyModeUpdate;
   #setupInFlight = false;
   #foreground;
   #foregroundChanged = deferred();
@@ -109,6 +110,9 @@ export class AcpSession {
       this.#foreground = undefined;
       return this.rpc.request(method, {
         cwd: this.#options.cwd, mcpServers, ...(sessionId ? { sessionId } : {}),
+        ...(this.#options.preset === 'agy' && mcpServers.length ? {
+          _meta: { antigravity: { eagerMcpServers: [server.name] } },
+        } : {}),
       }, (response) => {
         // The v1 session/load response can be null. It still binds the requested ID.
         const returned = response?.sessionId;
@@ -147,9 +151,41 @@ export class AcpSession {
     }
   }
 
+  async setLegacyAutoMode() {
+    const update = this.#legacyModeUpdate = deferred();
+    try {
+      const reply = await this.rpc.request('session/set_mode', { sessionId: this.sessionId, modeId: 'auto' });
+      const mode = reply?.currentModeId ?? await within(this.#whileConnected(update.promise), 1000, () => undefined);
+      return mode === 'auto';
+    } finally {
+      this.#legacyModeUpdate = undefined;
+    }
+  }
+
+  #privateOrigin(call, recorded) {
+    const kind = call.kind ?? recorded?.kind;
+    if (UNSAFE_PRIVATE_TOOL_KINDS.has(kind) ||
+        recorded?.kind !== undefined && Object.hasOwn(call, 'kind') && call.kind !== recorded.kind) return null;
+    const agy = this.#options.preset === 'agy' && kind === 'other';
+    let origin = hasOrigin(call) ? mcpTool(call) : recorded?.origin;
+    if (!hasOrigin(call) && !origin && agy) {
+      const toolName = this.#allowedTools.find((name) => call.name === agyToolName(this.#serverName, name));
+      if (toolName) origin = { serverName: this.#serverName, toolName };
+    }
+    if (!this.mcpMounted || !origin || origin.serverName !== this.#serverName || !this.#allowedTools.includes(origin.toolName) ||
+        recorded && !sameMcpOrigin(origin, recorded.origin)) return null;
+    if (Object.hasOwn(call, 'name') && call.name !== origin.toolName &&
+        !(agy && call.name === agyToolName(origin.serverName, origin.toolName))) return null;
+    return { origin, kind };
+  }
+
   #update(params) {
     const { update, sessionId } = params ?? {};
     if (!object(update) || sessionId !== this.sessionId || !identifier(sessionId)) return;
+    if (this.dialect.version === 1 && update.sessionUpdate === 'current_mode_update' && identifier(update.currentModeId)) {
+      this.#legacyModeUpdate?.resolve(update.currentModeId);
+      return;
+    }
     const turn = this.#current;
     if (this.dialect?.version === 2 && update.sessionUpdate === 'state_update') {
       this.#foreground = update.state;
@@ -166,32 +202,12 @@ export class AcpSession {
     }
     if (this.#setupInFlight || !turn || turn.ended) return;
     if (this.dialect.version === 1 && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && identifier(update.toolCallId)) {
-      // ACP v1 permissions refer to a prior tool-call update, never to the display title or raw input.
+      // ACP v1 permissions refer to a live call. Updates can invalidate its
+      // identity but cannot promote an unknown or rejected call.
       const id = update.toolCallId;
-      if (update.sessionUpdate === 'tool_call') {
-        const origin = mcpTool(update);
-        if (!origin || UNSAFE_PRIVATE_TOOL_KINDS.has(update.kind) || this.#toolCalls.has(id)) {
-          this.#toolCalls.set(id, null);
-        } else {
-          this.#toolCalls.set(id, { origin, kind: update.kind });
-        }
-      } else {
-        const existing = this.#toolCalls.get(id);
-        if (!existing) {
-          this.#toolCalls.set(id, null);
-          return;
-        }
-        const originChanged = (Object.hasOwn(update, 'source') || Object.hasOwn(update, '_meta'))
-          && !sameMcpOrigin(mcpTool(update), existing.origin);
-        const nameChanged = Object.hasOwn(update, 'name') && update.name !== existing.origin.toolName;
-        const kindChanged = Object.hasOwn(update, 'kind') && update.kind !== undefined
-          && (UNSAFE_PRIVATE_TOOL_KINDS.has(update.kind) || (existing.kind !== undefined && update.kind !== existing.kind));
-        if (originChanged || nameChanged || kindChanged) {
-          this.#toolCalls.set(id, null);
-        } else if (Object.hasOwn(update, 'kind') && update.kind !== undefined && existing.kind === undefined) {
-          existing.kind = update.kind;
-        }
-      }
+      const recorded = this.#toolCalls.get(id);
+      const eligible = update.sessionUpdate === 'tool_call' ? !this.#toolCalls.has(id) : Boolean(recorded);
+      this.#toolCalls.set(id, eligible ? this.#privateOrigin(update, recorded) : null);
       return;
     }
     if (['agent_message_chunk', 'agent_message'].includes(update.sessionUpdate)) {
@@ -211,31 +227,20 @@ export class AcpSession {
 
   #permission(params) {
     const { sessionId, options, subject, toolCall } = params ?? {};
-    const inActiveSession = Boolean(this.#current && !this.#setupInFlight && identifier(sessionId) && sessionId === this.sessionId);
+    const inActiveSession = Boolean(this.#current && !this.#current.ended && !this.#setupInFlight && identifier(sessionId) && sessionId === this.sessionId);
     if (!inActiveSession) {
       const rejected = permissionDecision(options, 'default', false);
       this.#onDenied?.();
       return { result: { outcome: rejected.outcome } };
     }
-    let origin = null;
+    let isPrivate = false;
     if (this.dialect?.version === 2) {
       const subjectCall = subject?.type === 'tool_call' && subject.toolCall;
-      if (identifier(subjectCall?.toolCallId) && !UNSAFE_PRIVATE_TOOL_KINDS.has(subjectCall?.kind)) {
-        origin = mcpTool(subjectCall);
-      }
+      if (identifier(subjectCall?.toolCallId)) isPrivate = Boolean(this.#privateOrigin(subjectCall));
     } else if (object(toolCall) && identifier(toolCall.toolCallId)) {
       const recorded = this.#toolCalls.get(toolCall.toolCallId);
-      if (recorded) {
-        const inlineConflict = (Object.hasOwn(toolCall, 'source') || Object.hasOwn(toolCall, '_meta'))
-          && !sameMcpOrigin(mcpTool(toolCall), recorded.origin);
-        const nameConflict = Object.hasOwn(toolCall, 'name') && toolCall.name !== recorded.origin.toolName;
-        const kindConflict = UNSAFE_PRIVATE_TOOL_KINDS.has(toolCall.kind)
-          || (toolCall.kind !== undefined && recorded.kind !== undefined && toolCall.kind !== recorded.kind);
-        if (!inlineConflict && !nameConflict && !kindConflict) origin = recorded.origin;
-      }
+      if (recorded) isPrivate = Boolean(this.#privateOrigin(toolCall, recorded));
     }
-    const isPrivate = Boolean(this.mcpMounted && origin && origin.serverName === this.#serverName
-      && this.#allowedTools.includes(origin.toolName));
     const decision = permissionDecision(options, this.#permissionMode, isPrivate);
     if (!decision.allowed) this.#onDenied?.();
     return { result: { outcome: decision.outcome } };
@@ -275,7 +280,7 @@ export class AcpSession {
     this.#lastDraft = undefined;
     const turn = {
       terminal: deferred(), before: this.#generation, foreground: false, acknowledged: false, ended: false,
-      maxBytes: MAX_OUTPUT,
+      maxBytes: LIMITS.outputBytes,
     };
     this.#current = turn;
     this.#toolCalls.clear();

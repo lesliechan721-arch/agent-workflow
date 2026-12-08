@@ -8,12 +8,11 @@ import { ADAPTERS } from './plan.mjs';
 import { resolveAdapterEnvironment } from './adapter-environment.mjs';
 export { resolveAdapterEnvironment, adapterEnvironment } from './adapter-environment.mjs';
 import { sameSourceIdentity } from './store.mjs';
-import { validateCommandHost, managedLaunch, managedCommandInvocation, resolveCommunicationLaunch, communicationEnvironment } from './managed-host.mjs';
+import { validateCommandHost, managedLaunch, managedCommandInvocation } from './managed-host.mjs';
 
 export { validateRequest, validateRecoverRequest } from './contracts.mjs';
 export { validateOutputFilePreflight } from './files.mjs';
 export { validateCommandHost } from './managed-host.mjs';
-const needsCommunicationCommand = (selected) => selected.executor.adapter === 'antigravity' && selected.communication;
 const EXECUTION_CONFIGURATION_SCHEMA = 3;
 export const RECOVERY_TIMEOUT_MS = 15000;
 
@@ -43,7 +42,6 @@ export function executionConfiguration(prepared, request = prepared) {
   return { schema: EXECUTION_CONFIGURATION_SCHEMA, selected: prepared.selected, request: configuration,
     ...(prepared.commandHost ? { commandHost: prepared.commandHost } : {}),
     ...(prepared.managedLaunch ? { managedLaunch: prepared.managedLaunch } : {}),
-    ...(prepared.communicationLaunch ? { communicationLaunch: prepared.communicationLaunch } : {}),
     ...(fingerprint.count ? { redactionDigest: { salt: fingerprint.salt, digest: fingerprint.digest } } : {}),
     ...(deadlineMs === undefined ? {} : { deadlineMs }) };
 }
@@ -82,11 +80,9 @@ async function prepareSaved(configuration, options, purpose) {
   await safePath(configuration.request.workspace, 'directory');
   const source = { ...(options.environment ?? process.env) };
   let host;
-  if (selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected) && configuration.commandHost) {
+  if (selected.executor.adapter === 'plugin') {
     host = await validateCommandHost({ ...source, AW_HOME: configuration.commandHost?.awHome,
       AW_COMMAND_HOST: JSON.stringify(configuration.commandHost) });
-  } else if (needsCommunicationCommand(selected)) {
-    host = await validateCommandHost(source);
   }
   const resolved = resolveAdapterEnvironment(source, selected.executor);
   if (purpose === 'recover') {
@@ -101,24 +97,19 @@ async function prepareSaved(configuration, options, purpose) {
     }
   }
   if (host) Object.assign(resolved.environment, { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome });
-  let frozenLaunch, communicationLaunch;
+  let frozenLaunch;
   try {
     if (selected.executor.adapter === 'plugin') {
       frozenLaunch = await managedLaunch(host, selected.executor.plugin, resolved.environment, configuration.request.workspace, selected.executor.subcommand, options);
-    }
-    if (needsCommunicationCommand(selected)) {
-      communicationLaunch = await resolveCommunicationLaunch(selected, host, resolved.environment, configuration.request.workspace);
     }
   } catch (error) {
     if (!['managedCommandUnavailable', 'executorInvalid'].includes(error.code)) throw error;
     fail(changed, 'The original managed command route is unavailable. Start a new run after sync or reinstall.');
   }
-  if (!isDeepStrictEqual(frozenLaunch, configuration.managedLaunch) ||
-    communicationLaunch && configuration.communicationLaunch && !isDeepStrictEqual(communicationLaunch, configuration.communicationLaunch)) fail(changed, 'The original managed command launch changed. Start a new run with the intended configuration.');
+  if (!isDeepStrictEqual(frozenLaunch, configuration.managedLaunch)) fail(changed, 'The original managed command launch changed. Start a new run with the intended configuration.');
   const executable = frozenLaunch ? managedCommandInvocation(host, frozenLaunch) : await executablePaths(selected.command, selected.entrypoint);
-  if (communicationLaunch) Object.assign(resolved.environment, communicationEnvironment(host, communicationLaunch));
   return { selected, executable, ...resolved, ...(host ? { commandHost: host } : {}),
-    ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}), ...(communicationLaunch ? { communicationLaunch } : {}) };
+    ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}) };
 }
 
 async function composePrompt(selected, instructionsFiles = [], task, callerCwd) {
@@ -172,6 +163,7 @@ export async function prepareRun(selected, request, options = {}) {
     permissionMode: selected.permissionMode,
     ...(selected.executor.adapter === 'plugin' && selected.executor.options !== undefined ? { options: { ...selected.executor.options } } : {}),
     ...(selected.codex ? { codex: { ...selected.codex } } : {}),
+    ...(selected.acp ? { acp: { ...selected.acp } } : {}),
   };
   return { ...launch, originalWorkspace: workspace, request: wire, ...output,
     ...(request.deadlineMs === undefined ? {} : { deadlineMs: request.deadlineMs }) };
@@ -179,7 +171,7 @@ export async function prepareRun(selected, request, options = {}) {
 
 async function prepareLaunch(selected, workspace, options) {
   const source = { ...(options.environment ?? process.env) };
-  const host = selected.executor.adapter === 'plugin' || needsCommunicationCommand(selected) ? await validateCommandHost(source) : undefined;
+  const host = selected.executor.adapter === 'plugin' ? await validateCommandHost(source) : undefined;
   const resolved = resolveAdapterEnvironment(source, selected.executor);
   if (host) Object.assign(resolved.environment, { AW_COMMAND_HOST: JSON.stringify(host), AW_HOME: host.awHome });
   const frozenLaunch = selected.executor.adapter === 'plugin'
@@ -191,10 +183,8 @@ async function prepareLaunch(selected, workspace, options) {
     try { executable = await executablePaths(selected.command, selected.entrypoint); }
     catch { fail('installedRuntimeMissing', 'The installed adapter resource is missing or unreadable. Sync or reinstall agent-subagent.', ['sync', 'reinstall']); }
   }
-  const communicationLaunch = needsCommunicationCommand(selected) ? await resolveCommunicationLaunch(selected, host, resolved.environment, workspace) : undefined;
-  if (communicationLaunch) Object.assign(resolved.environment, communicationEnvironment(host, communicationLaunch));
   return { selected, executable, ...resolved, ...(host ? { commandHost: host } : {}),
-    ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}), ...(communicationLaunch ? { communicationLaunch } : {}) };
+    ...(frozenLaunch ? { managedLaunch: frozenLaunch } : {}) };
 }
 
 export async function prepareRecover(selectedOrConfig, binding, options = {}) {
@@ -210,7 +200,8 @@ export async function prepareRecover(selectedOrConfig, binding, options = {}) {
     workspace, args: [...selected.executor.args],
     binding: { sessionId, ...(turnId === undefined ? {} : { turnId }), ...(turnBaseline === undefined ? {} : { turnBaseline }) },
     ...(selected.codex ? { codex: { ...selected.codex } } : {}),
-    ...(selected.executor.options ? { options: { ...selected.executor.options } } : {}),
+    ...(selected.acp ? { acp: { ...selected.acp } } : {}),
+    ...(selected.executor.adapter === 'plugin' && selected.executor.options ? { options: { ...selected.executor.options } } : {}),
   });
   const launch = saved ? await prepareSaved(selectedOrConfig, options, 'recover')
     : await prepareLaunch(withCommunication(selected, false), workspace, options);

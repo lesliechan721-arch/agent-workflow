@@ -12,7 +12,7 @@ const defaults = Object.fromEntries(Object.entries(manifest.config.fields)
 const nativePlatforms = ['codex', 'claude', 'antigravity', 'opencode', 'pi', 'copilot', 'grok'];
 const externalCommands = [
   { key: 'codex-local', adapter: 'codex', description: '复杂重构与排查' },
-  { key: 'agy-local', adapter: 'antigravity', routingScope: 'explicit-only', modelsPolicy: 'override', models: [{ id: 'fixture-model' }] },
+  { key: 'agy-local', adapter: 'acp', acpPreset: 'agy', routingScope: 'explicit-only', modelsPolicy: 'override', models: [{ id: 'fixture-model' }] },
   { key: 'local-custom', adapter: 'plugin', plugin: 'fixture/adapter', subcommand: 'execute', options: { command: '/private/adapter' }, envFrom: { TOKEN: 'PRIVATE_TOKEN' } },
 ];
 const externalConfig = { subagentCommands: externalCommands };
@@ -170,7 +170,7 @@ test('declares v5.2 candidate pool, native rules, fragment provider and shared c
   );
   assert.equal(routes.fallback, undefined);
   const publicRoutes = ['run', 'wait', 'read', 'stop', 'list', 'send', 'inspect'];
-  assert.deepEqual(routes.subcommands.map(({ name }) => name), [...publicRoutes, 'message']);
+  assert.deepEqual(routes.subcommands.map(({ name }) => name), publicRoutes);
   assert.deepEqual(manifest.extensions.permissions, [
     { name: 'subagent-read', allow: ['inspect', 'list', 'wait', 'read'].map((route) => ({ argsPrefix: [route] })) },
     { name: 'subagent-control', allow: ['run', 'send', 'stop'].map((route) => ({ argsPrefix: [route] })) },
@@ -283,7 +283,7 @@ for (const { id, platform, basis, config, selection = false, external = false, c
         assert.match(skillText, /省略 `efforts` 不走快路径/u);
         assert.match(skillText, /允许自动选用已启用外部执行器/u);
         assert.match(selectionText, /\| key \| adapter \| routingScope \| 说明 \|/u);
-        assert.match(selectionText, /\| `agy-local` \| `antigravity` \| `explicit-only` \| 仅限静态白名单 \|/u);
+        assert.match(selectionText, /\| `agy-local` \| `acp` \| `explicit-only` \| 仅限静态白名单 \|/u);
         assert.match(selectionText, /inspect --all/u);
         assert.match(selectionText, /inspect --executor "<k1>" --executor "<k2>"/u);
       }

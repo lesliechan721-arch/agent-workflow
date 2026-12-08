@@ -1,4 +1,4 @@
-import { ADAPTER_PROTOCOL_VERSION, BUILTIN_EXECUTION_ADAPTERS, code, fail, fields, identifier,
+import { ADAPTER_PROTOCOL_VERSION, BUILTIN_EXECUTION_ADAPTERS, code, configuredAcp, fail, fields, identifier,
   isCommandSubcommand, isPluginCommandSelector, object, RuntimeError, validAdapterOptions } from '../runtime/contracts.mjs';
 import { resolveAdapterEnvironment } from '../runtime/adapter-environment.mjs';
 import { managedCommandInvocation, managedLaunch, validateCommandHost, validateCommandHostCoordinates } from '../runtime/managed-host.mjs';
@@ -57,6 +57,7 @@ export function validateConfiguredModels(executor) {
     fail('executorInvalid', 'Plugin bindings and options require the plugin adapter.', ['config', 'sync']);
   }
   validateModelSettings(executor);
+  return configuredAcp(executor);
 }
 
 function validateModelSettings(executor) {
@@ -108,6 +109,7 @@ async function probeExecutor(executor, workspace, environment, hostEnvironment, 
       ...(executor.codexProfile ? { profile: executor.codexProfile } : {}),
     };
   }
+  if (executor.adapter === 'acp') request.acp = options.acp;
   if (BUILTIN_EXECUTION_ADAPTERS.has(executor.adapter)) return runBuiltinIntrospection(executor.adapter, request, environment, options);
   if (executor.options !== undefined) request.options = executor.options;
   validateIntrospectionRequest(request);
@@ -128,13 +130,13 @@ export function hasModelOverride(executor) {
 }
 
 export async function introspectExecutor(executor, options) {
-  validateConfiguredModels(executor);
-  return inspectDirectory(executor, options);
+  const acp = validateConfiguredModels(executor);
+  return inspectDirectory(executor, { ...options, acp });
 }
 
 async function inspectDirectory(executor, {
   workspace = process.cwd(), env = process.env, probe = probeExecutor, containment, signal, commandHost,
-  timeoutMs = INTROSPECTION_TIMEOUT_MS, budgetProfile = 'balanced',
+  timeoutMs = INTROSPECTION_TIMEOUT_MS, budgetProfile = 'balanced', acp,
 } = {}) {
   let frame;
   let failure;
@@ -146,7 +148,7 @@ async function inspectDirectory(executor, {
       if (timeoutMs <= 0) fail('introspectionTimeout', 'The read-only probe deadline has already been reached.');
       const deadline = AbortSignal.timeout(Math.min(timeoutMs, MAXIMUM_INTROSPECTION_TIMEOUT_MS));
       frame = await probe(executor, workspace, childEnv, env, {
-        containment, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, commandHost,
+        containment, signal: signal ? AbortSignal.any([signal, deadline]) : deadline, commandHost, acp,
       });
       if (!isIntrospectionResponse(frame)) {
         frame = undefined;
@@ -154,7 +156,7 @@ async function inspectDirectory(executor, {
       } else if (frame.environment.status === 'unavailable') {
         environment = 'unavailable';
         failure = diagnostic(frame.environment.code, 'The backend environment is unavailable.');
-      } else if (frame.status === 'unsupported') {
+      } else if (frame.status === 'unsupported' && acp?.inspectMode !== 'static') {
         failure = diagnostic('introspectionUnsupported', 'The adapter does not support model inspection.');
       } else environment = 'available';
     } catch (error) {
