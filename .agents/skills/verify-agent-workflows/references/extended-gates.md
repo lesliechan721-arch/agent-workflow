@@ -10,27 +10,31 @@
 | --- | --- | --- | --- |
 | `dist` | `pnpm run test:dist` | 正式构建一次 + Eval/Core/CLI dist 契约 + build smoke（含 `--strict-requirements`） | 任意 `packages/*`、构建脚本、公开 schema/导出 |
 | `runtime-owner` | `pnpm run eval:runtime-owner:verify` | Eval runtime-owner Skill 允许文件、命令形态与反符号链接边界 | `plugins/aw-skill-eval-runner`、Eval CLI 入口 |
+| `shipped-catalog` | `node scripts/qualification/shipped-catalog-user.mjs` | 官方 `packages/cli/plugins-dist` 8 平台能力矩阵、动态渲染与 `agent-subagent` v8 投影（离线确定性；加 `--static-only` 仅做静态结构校核） | 官方插件、manifest/schema、adapter 投影、Catalog staging |
 | `pack` | `pnpm run test:smoke:pack:cli` | CLI tarball 内容与隔离依赖闭包（真实 bin + ESM import） | `package.json` 依赖/exports、CLI 打包与入口 |
 | `authoring` | `pnpm run test:smoke:authoring:external` | 外部全新 Workspace v1 创建→插件构建→Catalog 构建→安装完整闭环（脱离 monorepo 依赖解析） | 作者工具、Catalog/Plugin manifest、安装器 |
 | `plugin-scripts` | `pnpm run test:smoke:plugin-scripts` | 真实插件脚本 staging、隔离 store 依赖闭包与 bundle 布局 | 插件脚本、`buildImports`、bundler |
 | `publish-catalog` | `pnpm run test:smoke:publish:catalog` | 本地裸 Git 远端 Catalog staging、publish、fetch 与 Git provider 消费（不连公网） | Catalog publisher、source fetch/sync |
-| `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理 + 16 项确定性工作量/跨作用域/冷启动模块边界预算 + fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
+| `perf-gate` | `pnpm run test:perf:gate` | 进程生命周期清理 + 17 项确定性工作量/跨作用域/冷启动模块边界预算（`<repo>/scripts/perf/run-perf-gate.mjs` `EXPECTED_PERF_SUMMARY_NAMES`）+ fast unit 2-worker 墙钟基线（性能段串行 1 worker） | 并发/锁/跨作用域状态、启动加载边界、TUI Review 性能、进程树清理 |
 
-- 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`）。
-- 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>` 并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
+- 单插件确定性测试直接运行 `pnpm plugin:test <plugin>`（已完成正式构建时可用 `pnpm plugin:test:built <plugin>`；如 `agent-subagent` 与 `subagent-acp`）。
+- 其他按需仓库检查与发布 smoke 入口：`pnpm run test:types`、`pnpm --filter @lesliechan721/aw-plugin-core run generate:check`、`pnpm run test:smoke:publish:release`、`pnpm run test:smoke:bootstrap:catalog`、`pnpm run test:smoke:fetch`、`pnpm run test:release:automation`，以及 `pnpm run qualification:project-skills-provider` / `pnpm run qualification:project-consumers`。
+- 需要对比两份正式构建的离线 A/B 性能退坡时，使用 `pnpm perf:compare --base <A> --candidate <B>`（16 项对比工作量见 `<repo>/scripts/perf/compare-worker.mjs`）并按 `dev-benchmark` 方法审查结论（不纳入常规 `delivery` 功能门禁）。
 
-## 2. 条件分支：真实宿主原生资格与 Windows Job
+## 2. 条件分支：真实宿主原生资格、Windows Job 与实时外部后端联调
 
 以下套件**绝不由默认构建/单测隐式触发**，且存在严格的**反伪证边界**：
 
-> **硬规则**：`pnpm test:qualification:*:harness` 使用 fake executable，**只验证 runner 自身逻辑，不提供任何真实客户端或 Windows 兼容性证据**。缺少对应精确宿主二进制或 OS 时，必须直接报告 `verified-unreachable`（环境阻塞/未覆盖）。
+> **硬规则**：`pnpm test:qualification:*:harness` 使用 fake executable，**只验证 runner 自身逻辑，不提供任何真实客户端或 Windows 兼容性证据**；离线 `verify-aw.mjs subagent-v8` 使用本地 ACP/v8 协议探针验证 `agent-subagent` + `subagent-acp` 真实运行代码，**不替代真实在线 LLM 后端的远端 `thread/read` 与网络行为**。缺少对应精确宿主二进制、真实凭据或 OS 时，必须直接报告 `verified-unreachable`（环境阻塞/未覆盖）。
 
 | 资格目标 | 真实资格命令 | 硬环境前提 | 隔离与边界 |
 | --- | --- | --- | --- |
 | Codex shared native 与 project activation | `pnpm qualification:codex-project-native` | `PATH` 中具备精确 `codex-cli 0.151.0` | 离线本地、隔离临时 home 与 marketplace；macOS 结果不代表 Windows |
 | Codex native 安装性能（5 次中位数 `<15000ms`） | `CODEX_QUALIFICATION_VERSION=0.151.0\|0.153.0 CODEX_QUALIFICATION_CLI=<path> pnpm qualification:codex-native-performance` | 本机已安装对应精确版本 binary（不自动下载） | 每次 sample 独立临时 home/项目；缺 binary 时报未运行 |
-| 多平台无认证 Native 托管资格 | `pnpm qualification:native-platforms` | 本机具备对应精确客户端 binary（当前 7 个原生平台，不含已移除的 Cursor；详见 `<repo>/docs/maintainers/ci.md`） | 分别记录宿主发现、scope 隔离与生命周期，历史版本不外推当前版本 |
+| 多平台无认证 Native 托管资格（6 个 CLI 客户端） | `pnpm qualification:native-platforms` | 本机具备 `<repo>/scripts/qualification/native-platform-runtime.mjs` 固定的 6 个精确 CLI binary（`codex`, `pi`, `claude`, `copilot`, `grok`, `opencode`，不含已移除的 Cursor） | 分别记录宿主发现、scope 隔离与生命周期，历史版本不外推当前版本 |
+| Antigravity 原生托管资格（第 7 个原生平台） | `node scripts/qualification/native-platform-antigravity-user.mjs`（项目级见同目录 `native-platform-antigravity-project.mjs`） | 本机具备对应 `agy` CLI / Antigravity 环境（固定基线详见 `<repo>/docs/maintainers/ci.md`） | 独立于 6-CLI 套件，不可仅凭 6-CLI 套件结果推断 Antigravity 兼容 |
 | Windows Job 17 项生产资格 | `pnpm native:windows-job:prepare && pnpm native:windows-job:reproduce && pnpm qualification:windows-job` | **真实 Windows x64/arm64 主机** + 固定 Go 工具链 | 交叉编译、macOS/Linux 运行或 fake harness 均不能关闭 Windows 资格缺口 |
+| 真实外部子代理在线联调（Codex `app-server` 精确 `turnId` 回拉 / Claude / Antigravity / 远程 ACP） | 需显式使用隔离 `HOME`/`AW_HOME`/`CODEX_HOME`（仅复制最小 `auth.json` + 脱敏 `config.toml` 且写入 `[projects.<workspace>] trust_level = "trusted"`）实跑 `aw command run staged/agent-subagent/<target> -- run/read --recover/run --resume` | 本机已登录对应真实后端 CLI + 网络可达 + 接受真实模型调用费用 | 不纳入默认离线 `verify-aw.mjs`；未实跑的后端（如 Claude/Antigravity/远程 ACP）必须原样标为 `verified-unreachable` |
 | 真实客户端端到端安装耗时复测 | `node <repo>/scripts/qualification/plugin-install-latency.mjs --build-root <repo> --catalog <本地快照目录> --target <平台> --plugin <插件名>` | 已构建仓库 + 固定本地快照 + 真实目标客户端 | 涉及多构建对照统计时同步按 `dev-benchmark` 方法核验 |
 
 详细测试层级、CI 矩阵与发布自动化核验规则继续以仓库权威文档 `<repo>/docs/maintainers/testing.md`、`<repo>/docs/maintainers/ci.md` 与 `<repo>/docs/maintainers/release.md` 为准。

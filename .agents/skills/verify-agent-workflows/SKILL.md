@@ -1,10 +1,10 @@
 ---
 name: verify-agent-workflows
 description: >-
-  在 agent-workflows 仓库的真实运行表面（本地构建 CLI、宿主与独立命令插件隔离生命周期、POSIX TUI PTY、作者与打包交付链路，及按需真实宿主资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
-compatibility: Node.js >=22、pnpm 10.33.0；TUI PTY 验证需要 POSIX 与 Python 3（macOS 额外使用 sandbox-exec 断网隔离）；原生宿主资格按需依赖对应精确客户端或 Windows 主机。
+  在 agent-workflows 仓库的真实运行表面（本地构建 CLI、宿主与独立命令插件隔离生命周期、官方 agent-subagent + subagent-acp Adapter v8 与 7 动词耐久运行面、POSIX TUI PTY、作者与打包交付链路，及按需真实宿主资格）执行端到端验证并留证时使用，也是在本仓库运行 dev-verify 的项目验证入口。写单元测试改用 dev-tdd，代码审查改用 dev-review，性能基准改用 dev-benchmark，验证其它外部项目不使用。
+compatibility: Node.js >=22、pnpm 10.33.0；TUI PTY 验证需要 POSIX 与 Python 3（macOS 额外使用 sandbox-exec 断网隔离）；`subagent-v8` 的 7 动词运行面分支依赖本机 PATH 存在任一受支持原生宿主 CLI（零凭据离线），无宿主 CLI 时如实报 `verified-unreachable`；原生宿主资格与真实在线后端联调按需依赖精确客户端、凭据或 Windows 主机。
 metadata:
-  short-description: 在 agent-workflows 真实运行表面执行隔离构建、CLI、命令插件、TUI 与交付验证并留证
+  short-description: 在 agent-workflows 真实运行表面执行隔离构建、CLI、命令插件、子代理 v8、TUI 与交付验证并留证
 ---
 
 # Verify Agent Workflows
@@ -22,9 +22,9 @@ metadata:
 ## Launch
 
 - **构建与启动**：短生命周期 CLI/TUI；未构建或源码已改动时执行 `pnpm build`（或在 `scripts/verify-aw.mjs` 传 `--build` / `--ensure-build`），直接以 `node <repo>/packages/cli/dist/index.js` 启动，不启动常驻后台服务。
-- **空数据初始化**：脚本每次在 `realpath(os.tmpdir())` 创建全新仓库外沙箱并写入 `.aw-verify-sandbox.json` 哨兵；`cli-lifecycle` 与 `command-plugin` 在沙箱内 `git init` 并通过真实 `dev catalog create` / `dev plugin create` / `source add` / `source sync` 从空 `AW_HOME` 初始化。
+- **空数据初始化**：脚本每次在 `realpath(os.tmpdir())` 创建全新仓库外沙箱并写入 `.aw-verify-sandbox.json` 哨兵；`cli-lifecycle` 与 `command-plugin` 在沙箱内 `git init` 并通过真实 `dev catalog create` / `dev plugin create` / `source add` / `source sync` 从空 `AW_HOME` 初始化；`subagent-v8` 复制仓库正式构建的 `packages/cli/plugins-dist` 并在沙箱内构建确定性 `kind: "command"` Adapter v8 探针插件（零网络、零真实凭据、零付费模型调用）。
 - **就绪判据**：`doctor` 通过 10 项必需产物完整性、`build-stamp.json` 三摘要新鲜度、`self describe --json`（`schemaVersion: 2` 且具备 `aw.cli-output.v2` 与 `aw.plugin-recovery.v3`）及官方 `packages/cli/plugins-dist` schema 7 校验。
-- **隔离边界**：每次 CLI/命令插件/TUI 运行均使用独立沙箱与从零构造的环境字典（不继承宿主用户目录与平台配置变量；TUI 在 macOS 上额外通过 `sandbox-exec` 断网），可并行运行；`delivery` 及涉及 `pnpm build` 的门禁共享仓库构建锁与 `dist`，必须串行执行。
+- **隔离边界**：每次 CLI/命令插件/子代理 v8/TUI 运行均使用独立沙箱与从零构造的环境字典（不继承宿主用户目录与平台配置变量；TUI 在 macOS 上额外通过 `sandbox-exec` 断网），可并行运行；`delivery` 及涉及 `pnpm build` 的门禁共享仓库构建锁与 `dist`，必须串行执行。
 
 ## Doctor
 
@@ -48,14 +48,15 @@ node scripts/verify-aw.mjs doctor --format text
 | 宿主生命周期、Agent-First Help、8 平台偏好重置、确认重试与 foreign 保护 | `node scripts/verify-aw.mjs cli-lifecycle` | `references/feature-map.md#3-隔离宿主生命周期偏好重置与所有权保护` | 快；离线 `generic` target |
 | 无宿主独立命令插件（`kind: "command"`）与 `aw command` 运行面/TOCTOU 门禁 | `node scripts/verify-aw.mjs command-plugin` | `references/feature-map.md#4-无宿主独立命令插件与托管命令运行面` | 快；离线，空 `targets` 可跑 |
 | 交互式 Ink TUI（首次引导、非仓库清单/范围切换、本地浏览与自然退出） | `node scripts/verify-aw.mjs tui-pty`（按需加 `--tui-scenario repo-entry-nonrepo` 或 `repo-fixtures`） | `references/feature-map.md#5-真实-cli-posix-tui-pty` | 中；POSIX + Python 3（Windows 阻塞退 3） |
-| 构建/打包 tarball 闭包、外部作者闭环、插件脚本、Catalog 发布/拉取、Eval runtime-owner 或性能门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | `references/feature-map.md#6-构建与打包交付链路` 与 `references/extended-gates.md` | 重；必须串行执行 |
-| 真实宿主原生资格或 Windows Job 资格 | 按条件核对前提后执行对应资格命令 | `references/extended-gates.md` | 环境门控；需精确宿主 binary 或真 Windows 主机 |
-| 冷启动冒烟 / 改动共享底座或公开契约的全量回扫（Doctor + CLI + 命令插件 + 真实 TUI PTY） | `node scripts/verify-aw.mjs all --format text` | `references/feature-map.md` 全部核心能力 | 中；本地构建 + POSIX PTY |
+| 构建/打包 tarball 闭包、外部作者闭环、官方 Catalog 能力矩阵、插件脚本、Catalog 发布/拉取、Eval runtime-owner 或性能门禁 | `node scripts/verify-aw.mjs delivery --gates <csv>` | `references/feature-map.md#6-构建与打包交付链路` 与 `references/extended-gates.md` | 重；必须串行执行 |
+| 官方 `agent-subagent` + `subagent-acp` 联动、Adapter v8 帧协议、7 动词耐久落盘、UTF-8 切片、只读恢复、续跑与权限切分 | `node scripts/verify-aw.mjs subagent-v8`（按需加 `--native-target <id>` / `--require-native-host`） | `references/feature-map.md#7-官方子代理联动与-adapter-v8-运行面` | 快；零网络/零凭据；Part B 需本机存在任一受支持原生宿主 CLI（缺则记 `verified-unreachable`） |
+| 真实宿主原生资格、Windows Job 资格与真实在线外部后端联调 | 按条件核对前提后执行对应资格命令 | `references/extended-gates.md` | 环境门控；需精确宿主 binary、真实凭据或真 Windows 主机 |
+| 冷启动冒烟 / 改动共享底座或公开契约的全量回扫（Doctor + CLI + 命令插件 + 子代理 v8 + 真实 TUI PTY） | `node scripts/verify-aw.mjs all --format text` | `references/feature-map.md` 全部核心能力 | 中；本地构建 + POSIX PTY |
 
 ## Evidence
 
 - **采集内容与目录**：所有步骤的原始 `stdout`/`stderr`、结构化 JSON 回执、磁盘文件快照（`files-after-*.json`）、TUI `.ansi`/`.txt`/`.stages.txt` 抓屏与汇总 `summary.json` 固定落盘到 `--evidence-dir`（默认 `<repo>/.tmp/verify-aw/<run-id>/`，位于待清理沙箱外且受 `.gitignore` 忽略）。
-- **证明标准**：一律走真实编译入口；同时核对 CLI/TUI 可见结果与持久化磁盘副作用（`plugin-intents.json`、`SKILL.md`、owner marker、`foreign-keep` 逐字节完整、`resourceRoot` 增删与 `deployment-preferences.json` 重置）；阻断与负向路径须实测确认零未授权落盘且子进程未启动。
+- **证明标准**：一律走真实编译入口；同时核对 CLI/TUI 可见结果与持久化磁盘副作用（`plugin-intents.json`、`SKILL.md`、owner marker、`foreign-keep` 逐字节完整、`resourceRoot` 增删、`deployment-preferences.json` 重置，以及 `~/.aw-subagent` 下的 `binding.json`/`answer.md`/`draft.md`/`final.json`/`recovery.json`/`recovered.md`/`events/`、镜像导出 `0600` 权限与双 `.rules`/允许清单切分）；阻断与负向路径须实测确认零未授权落盘且子进程未启动。
 
 ## Cleanup
 
@@ -65,9 +66,9 @@ node scripts/verify-aw.mjs doctor --format text
 ## Helpers
 
 - `scripts/verify-aw.mjs`：主验证执行器（可执行 Node ESM 脚本）。
-  - 常用调用：`node scripts/verify-aw.mjs <doctor|cli-lifecycle|command-plugin|tui-pty|delivery|all> [--ensure-build|--build] [--format json|text] [--tui-scenario all|onboarding-nonrepo|configured-browse|repo-entry-nonrepo|repo-fixtures] [--gates <csv>] [--cli-entry <path>] [--evidence-dir <dir>] [--keep-sandbox]`。
+  - 常用调用：`node scripts/verify-aw.mjs <doctor|cli-lifecycle|command-plugin|subagent-v8|tui-pty|delivery|all> [--ensure-build|--build] [--format json|text] [--native-target <platform>] [--require-native-host] [--tui-scenario all|onboarding-nonrepo|configured-browse|repo-entry-nonrepo|repo-fixtures] [--gates <csv>] [--cli-entry <path>] [--evidence-dir <dir>] [--keep-sandbox]`。
   - 帮助入口：`node scripts/verify-aw.mjs --help`。
-  - 退出码契约：`0` 通过、`1` 断言/产品失败、`2` 参数错误、`3` 环境前提阻塞（缺失/陈旧构建、非 POSIX PTY、缺工具等）。
+  - 退出码契约：`0` 通过、`1` 断言/产品失败、`2` 参数错误、`3` 环境前提阻塞（缺失/陈旧构建、非 POSIX PTY、缺工具、显式 `--native-target`/`--require-native-host` 宿主缺失等）。
 - `scripts/tui-pty-verify.py`：真实构建 Ink TUI 的独立 POSIX PTY 驱动脚本（可执行 Python 3 脚本，默认由 `verify-aw.mjs tui-pty` 调用，也可单独排障）。
   - 常用调用：`python3 scripts/tui-pty-verify.py --cli-entry <repo>/packages/cli/dist/index.js --repo-root <repo> [--scenario all|onboarding-nonrepo|configured-browse] [--timeout 20] [--evidence-dir <dir>] [--keep-sandbox]`。
   - 帮助入口：`python3 scripts/tui-pty-verify.py --help`。
