@@ -222,7 +222,7 @@ for (const [backend, command] of [['codex', 'codex'], ['claude-code', 'claude']]
   test(`${backend}: blank second turn does not inherit the first turn`, { skip: !supported, timeout: parentTimeoutMs }, async (t) => {
     const { f, env } = await protocolFixture(t, backend, command);
     const mirror = path.join(f.workspace, 'first-turn.md');
-    const run = await f.run({}, { env, extra: ['--interactive', '--output-file', mirror] });
+    const run = await f.run({}, { env, extra: ['--output-file', mirror] });
     successful(run, 'run');
     const { directory } = await f.evidence(run.run);
     const draft = path.join(directory, 'draft.md');

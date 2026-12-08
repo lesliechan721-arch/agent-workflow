@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { adapterDescriptor, pluginBinding, contractId, revision } from './fixtures/managed-adapter.mjs';
 import { pathToFileURL } from 'node:url';
-import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bounded, successful } from './fixtures/subagent-integration.mjs';
+import { fixture, eventually, terminalPattern, testTimeoutMs, blocks, field, bounded, successful, windows } from './fixtures/subagent-integration.mjs';
 
 // Test Value Gate: a copied installation must preserve caller text, argv, installed
 // helpers and captured configuration after the short start command exits.
@@ -20,7 +20,7 @@ test('installed run preserves UTF-8 input, environment and one captured executio
   const prompt = '  原始任务 🧪\r\n$(touch escaped); `literal`\n';
   await fs.writeFile(path.join(f.directory, 'prompt.txt'), prompt);
   const started = await f.run({ communication: false, readyGate: true }, { promptFile: 'prompt.txt', cwd: f.directory,
-    extra: ['--interactive', '--name', 'api-review_2.1', '--instructions-file', 'instructions.md', '--model', 'explicit-model', '--reasoning-effort', 'high'],
+    extra: ['--name', 'api-review_2.1', '--instructions-file', 'instructions.md', '--model', 'explicit-model', '--reasoning-effort', 'high'],
     env: { SOURCE: 'host-value', EMPTY_HOST: '', ORDINARY_HOST: 'inherited', AW_PLUGIN_CONTEXT: 'private', AW_SUBAGENT_TEMP_DIR: 'foreign' } });
   await f.initialized(started);
   assert.equal(started.code, 0);
@@ -272,7 +272,7 @@ await import(${JSON.stringify(pathToFileURL(path.join(f.directory, 'fake-adapter
 `);
   f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding, args, options: { command: 'agt-fixture' } }];
   await f.save();
-  const started = await f.run({ echo: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) }, extra: ['--interactive'] });
+  const started = await f.run({ echo: true }, { env: { AW_COMMAND_HOST: JSON.stringify(host) } });
   await f.initialized(started);
   const observed = await started.observed();
   const hostObserved = JSON.parse(await fs.readFile(observedFile, 'utf8'));
@@ -331,7 +331,7 @@ test('unsupported communication rejects send and explicit deadline stops one bac
   const f = await fixture(t);
   const clock = await f.clock(['worker']);
   const deadlineMs = 1200;
-  const started = await f.run({ communication: false }, { extra: ['--interactive', '--deadline-ms', String(deadlineMs)], env: clock.environment });
+  const started = await f.run({ communication: false }, { extra: ['--deadline-ms', String(deadlineMs)], env: clock.environment });
   await f.initialized(started);
   const observed = await started.observed();
   assert.deepEqual(observed.request.execution, { executor: 'fixture' });
@@ -353,7 +353,7 @@ test('unsupported communication rejects send and explicit deadline stops one bac
 // result after a parent has read the corresponding process event.
 test('completed read retains unresolved input delivery exactly once per receipt', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const started = await f.run({ delivery: 'unknown' }, { extra: ['--interactive'] });
+  const started = await f.run({ delivery: 'unknown' });
   await f.initialized(started);
   const input = '  追加检查。\r\nDo not retry automatically.\n';
   await fs.writeFile(path.join(f.workspace, 'reply.txt'), input);
@@ -418,15 +418,19 @@ test('installed CLI rejects invalid arguments and stdin before side effects', { 
 
 // Test Value Gate: installed configuration must carry explicit false through
 // plan, runner, worker and wire while public send and lifecycle remain correct.
-test('installed communication false rejects send and preserves result and stop', { timeout: testTimeoutMs }, async (t) => {
+test('installed communication opt-outs reject send and preserve result, resume and stop', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  f.snapshot.values.subagentCommands[0].communication = false; await f.save();
   const refused = await f.run({}, { extra: ['--interactive'] });
-  assert.equal(refused.code, 1);
-  assert.equal(field(refused.stderr, 'code'), 'communicationDisabled');
+  assert.equal(refused.code, 2);
+  assert.equal(field(refused.stderr, 'code'), 'argumentsInvalid');
   assert.equal(refused.run, undefined);
   assert.equal(await fs.stat(f.generations).catch(() => null), null);
-  const started = await f.run(); await f.initialized(started);
+  const optedOut = await f.run({ finishImmediately: true }, { extra: ['--no-interactive'] });
+  await f.initialized(optedOut);
+  assert.equal((await optedOut.observed()).request.communication, false);
+  await f.stopped(optedOut.run);
+  f.snapshot.values.subagentCommands[0].communication = false; await f.save();
+  const started = await f.run({ resume: true }); await f.initialized(started);
   const observed = await started.observed();
   assert.equal(observed.request.communication, false);
   assert.equal(observed.request.runtime.communication, undefined);
@@ -441,6 +445,10 @@ test('installed communication false rejects send and preserves result and stop',
   const result = await f.command(['read', '--run', started.run]);
   successful(result, 'read'); assert.deepEqual(blocks(result.stdout, 'FINAL'), ['Complete final answer.']);
   successful(await f.command(['stop', '--run', started.run]), 'stop');
+  const resumed = await f.resume(started, 'Continue without communication.', { resume: true, finishImmediately: true });
+  await f.initialized(resumed);
+  assert.equal((await resumed.observed()).request.communication, false);
+  await f.stopped(started.run);
 });
 
 // Test Value Gate: command communication must retain process messages and a
@@ -448,7 +456,7 @@ test('installed communication false rejects send and preserves result and stop',
 test('completed command communication retains its question and final result', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const finalText = 'Unfinished: the required parent answer is not available.';
-  const started = await f.run({ descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, messages: ['Which target is required?'], finishImmediately: true, finalText }, { extra: ['--interactive'] });
+  const started = await f.run({ descriptor: { status: 'enabled', transport: 'command', passiveDelivery: 'turn-boundary' }, messages: ['Which target is required?'], finishImmediately: true, finalText });
   await f.initialized(started); await f.waitTerminal(started.run);
   const result = await f.command(['read', '--run', started.run]);
   successful(result, 'read'); assert.equal(field(result.stdout, 'state'), 'completed');
@@ -463,8 +471,30 @@ test('completed command communication retains its question and final result', { 
 // follow-ups solely via idle/drain without implementing MCP or file-bridge code.
 test('worker-owned communication channel serves MCP tools and idle/drain turn-boundary end-to-end', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
+  const other = await f.run({ readyGate: true, communication: false });
   const runStateDir = path.join(f.directory, 'zero-bridge-state');
   await fs.mkdir(runStateDir);
+  const preload = path.join(f.directory, 'observe-outbox-unlink.mjs');
+  await fs.writeFile(preload, `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+if (path.basename(process.argv[1] ?? '') === 'worker.mjs') {
+  const unlink = fs.unlink;
+  const stateDir = process.env.ZERO_BRIDGE_STATE;
+  let observed = false;
+  fs.unlink = async (target) => {
+    const parent = path.dirname(target);
+    if (!observed && path.basename(parent) === 'outbox' && path.extname(target) === '.json') {
+      observed = true;
+      const snapshot = await fs.readFile(path.join(path.dirname(parent), 'snapshot.json'), 'utf8');
+      await fs.writeFile(path.join(stateDir, 'before-unlink.json'), snapshot);
+      while (!await fs.stat(path.join(stateDir, 'release-outbox')).catch(() => null)) await delay(10);
+    }
+    return unlink(target);
+  };
+}
+`);
   const thinAdapter = path.join(f.directory, 'zero-bridge-adapter.mjs');
   await fs.writeFile(thinAdapter, String.raw`
 import fs from 'node:fs/promises';
@@ -541,12 +571,19 @@ lines.on('line', (line) => {
       });
       const sent = await callMcp('tools/call', { name: 'send_parent', arguments: { text: 'Need parent clarification via worker MCP.' } });
       if (sent.result.isError) throw new Error('send_parent failed: ' + JSON.stringify(sent));
-      const received = await callMcp('tools/call', { name: 'receive_parent', arguments: { timeoutMs: 10000 } });
-      const raw = received.result.content[0].text;
-      const match = /^receive_parent: received\nBEGIN_MESSAGE:([0-9a-f]{8})\n([\s\S]*)\nEND_MESSAGE:\1\n$/.exec(raw);
-      if (!match) throw new Error('Unexpected receive_parent response: ' + raw);
-      const midTurn = match[2];
-      await fs.writeFile(path.join(stateDir, 'midturn.json'), JSON.stringify({ midTurn }));
+      const receive = async () => {
+        const received = await callMcp('tools/call', { name: 'receive_parent', arguments: { timeoutMs: 180000 } });
+        const raw = received.result.content[0].text;
+        const match = /^receive_parent: received\nBEGIN_MESSAGE:([0-9a-f]{8})\n([\s\S]*)\nEND_MESSAGE:\1\n$/.exec(raw);
+        if (!match) throw new Error('Unexpected receive_parent response: ' + raw);
+        return match[2];
+      };
+      const midTurn = await receive();
+      await fs.writeFile(path.join(stateDir, 'first-response'), '');
+      const second = await callMcp('tools/call', { name: 'send_parent', arguments: { text: 'Need a second clarification.' } });
+      if (second.result.isError) throw new Error('send_parent failed: ' + JSON.stringify(second));
+      const followUp = await receive();
+      await fs.writeFile(path.join(stateDir, 'midturn.json'), JSON.stringify({ midTurn, followUp }));
       await waitFile('end-turn-1');
       await emit({ type: 'idle' });
       const turn2Signal = await nextTurnOrDrain();
@@ -562,7 +599,7 @@ lines.on('line', (line) => {
         state: 'completed',
         generationStarted: true,
         backendExitCode: 0,
-        text: JSON.stringify({ midTurn, turn2: turn2Signal.text }),
+        text: JSON.stringify({ midTurn, followUp, turn2: turn2Signal.text }),
       });
       process.exit(0);
     })().catch(async (error) => {
@@ -593,18 +630,56 @@ if (process.argv[3] === 'show') {
 `);
   f.snapshot.values.subagentCommands = [{ key: 'fixture', ...pluginBinding }];
   await f.save();
-  const env = { AW_COMMAND_HOST: JSON.stringify(host), ZERO_BRIDGE_STATE: runStateDir };
-  const started = await f.run({}, { env, extra: ['--interactive'] });
+  const env = { AW_COMMAND_HOST: JSON.stringify(host), ZERO_BRIDGE_STATE: runStateDir, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+  const waitMs = windows ? '30000' : '10000';
+  const started = await f.run({}, { env, extra: ['--wait-ms', waitMs] });
   successful(started, 'run');
-  const waited = await f.command(['wait', '--run', started.run, '--timeout-ms', '5000', '--since', '0'], { env });
-  successful(waited, 'wait');
-  assert.deepEqual(blocks(waited.stdout, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
-  successful(await f.command(['send', '--run', started.run, '--text', '-'], { env, stdin: 'Mid-turn reply via MCP.' }), 'send');
+  assert.equal(field(started.stdout, 'state'), 'running');
+  assert.equal(field(started.stdout, 'awaiting_parent'), 'true');
+  assert.equal(field(started.stdout, 'next_since'), '1');
+  assert.deepEqual(blocks(started.stdout, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
+  const wait = async (options = []) => {
+    const response = await f.command(['wait', '--run', started.run, '--timeout-ms', waitMs, ...options], { env });
+    successful(response, 'wait');
+    assert.equal(field(response.stdout, 'status'), 'events');
+    return response.stdout;
+  };
+  for (const options of [[], ['--mode', 'all', '--run', other.run], []]) {
+    const output = await wait(options);
+    assert.equal(field(output, 'awaiting_parent'), 'true');
+    assert.equal(field(output, 'next_since'), '1');
+    assert.deepEqual(blocks(output, 'MESSAGE'), ['Need parent clarification via worker MCP.']);
+  }
+  try {
+    successful(await f.command(['send', '--run', started.run, '--text', '-'], { env, stdin: 'Mid-turn reply via MCP.' }), 'send');
+    const beforeUnlink = await eventually(async () => JSON.parse(await fs.readFile(path.join(runStateDir, 'before-unlink.json'), 'utf8')),
+      'delivery snapshot before outbox unlink');
+    assert.equal(beforeUnlink.awaitingParent, false);
+    assert.equal(beforeUnlink.lastDeliveredSeq, 1);
+    await eventually(() => fs.stat(path.join(runStateDir, 'first-response')), 'child observing its receive response');
+    const pending = await f.command(['wait', '--run', started.run, '--timeout-ms', '0'], { env });
+    successful(pending, 'wait');
+    assert.equal(field(pending.stdout, 'status'), 'timeout');
+    assert.deepEqual(blocks(pending.stdout, 'MESSAGE'), []);
+  } finally { await fs.writeFile(path.join(runStateDir, 'release-outbox'), ''); }
+  const followUp = await wait();
+  assert.equal(field(followUp, 'awaiting_parent'), 'true');
+  assert.equal(field(followUp, 'next_since'), '2');
+  assert.deepEqual(blocks(followUp, 'MESSAGE'), ['Need a second clarification.']);
+  const replay = await wait(['--since', '0']);
+  assert.equal(field(replay, 'awaiting_parent'), undefined);
+  assert.deepEqual(blocks(replay, 'MESSAGE'), ['Need parent clarification via worker MCP.', 'Need a second clarification.']);
+  assert.deepEqual(blocks(await wait(['--since', '1']), 'MESSAGE'), ['Need a second clarification.']);
+  successful(await f.command(['send', '--run', started.run, '--text', 'Second MCP reply.'], { env }), 'send');
   const midTurnObserved = await eventually(
     async () => JSON.parse(await fs.readFile(path.join(runStateDir, 'midturn.json'), 'utf8')),
     'mid-turn MCP receive_parent',
   );
   assert.equal(midTurnObserved.midTurn, 'Mid-turn reply via MCP.');
+  assert.equal(midTurnObserved.followUp, 'Second MCP reply.');
+  const noWake = await f.command(['wait', '--run', started.run, '--timeout-ms', '0'], { env });
+  assert.equal(field(noWake.stdout, 'status'), 'timeout');
+  assert.equal(field(noWake.stdout, 'awaiting_parent'), undefined);
   // Send a second parent message while Turn 1 is still active (no receive_parent waiting).
   // Worker must hold it until the adapter emits idle!
   successful(await f.command(['send', '--run', started.run, '--text', 'Turn-2 follow-up via idle.'], { env }), 'send');
@@ -617,6 +692,7 @@ if (process.argv[3] === 'show') {
   assert.equal(field(result.stdout, 'state'), 'completed');
   assert.deepEqual(JSON.parse(blocks(result.stdout, 'FINAL')[0]), {
     midTurn: 'Mid-turn reply via MCP.',
+    followUp: 'Second MCP reply.',
     turn2: 'Turn-2 follow-up via idle.',
   });
   const evidence = await f.stopped(started.run);

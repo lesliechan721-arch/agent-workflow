@@ -40,11 +40,11 @@ The permission covers only this exact AW host and communication command ID. Keep
 <!-- /aw:command-argument -->
 
 <!-- aw:in-turn -->
-Parent input can enter the current context automatically and is consumed once delivered (not replayed by receive). Continue working normally without calling receive; only keep the task open and call receive when you asked a blocking question that requires a reply before continuing.
+Parent input can enter the current context automatically and is consumed once delivered (not replayed by receive). Continue working normally until you need a reply to proceed.
 <!-- /aw:in-turn -->
 
 <!-- aw:turn-boundary -->
-Parent input can enter automatically after the current turn ends (it does not interrupt the current turn) and is consumed once delivered (not replayed by receive). Continue working normally without calling receive; only keep the task open and call receive when you asked a blocking question that requires a reply before continuing.
+Parent input can enter automatically after the current turn ends (it does not interrupt the current turn) and is consumed once delivered (not replayed by receive). Continue working normally until you need a reply to proceed.
 <!-- /aw:turn-boundary -->
 
 <!-- aw:none -->
@@ -52,13 +52,13 @@ Parent input does not enter context automatically. Call the active receive entry
 <!-- /aw:none -->
 
 <!-- aw:active-receive-mcp -->
-Use the registered MCP tool `@@RECEIVE@@` (optional `timeoutMs`, default `600000`, max `1800000`) to wait for a reply. Run at most one receive call at a time.
+After sending a blocking question, immediately call the registered MCP tool `@@RECEIVE@@` to wait for the reply (optional `timeoutMs`, default `600000`, max `1800000`). Run at most one receive call at a time.
 
 Input or closure returns early; a timeout does not end the task (a configured execution deadline can shorten the wait). When still blocked after a timeout, call receive again; obtain each required answer before returning the final result. On closure, report the available result and unresolved questions without waiting for reopen.
 <!-- /aw:active-receive-mcp -->
 
 <!-- aw:active-receive-command -->
-Run the supplied receive command to wait for a reply:
+After sending a blocking question, immediately run the supplied receive command to wait for the reply.
 
 ```text
 @@RECEIVE@@

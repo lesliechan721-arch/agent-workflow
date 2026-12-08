@@ -57,6 +57,7 @@ function choiceList(option) {
 
 export async function selectAutoMode(session, details) {
   const { rpc, sessionId, dialect } = session;
+  if (dialect.version === 1 && details?.modes?.currentModeId === 'auto') return details;
   const option = configOption(details, 'mode');
   try {
     if (choiceList(option).some((choice) => choice?.value === 'auto')) {

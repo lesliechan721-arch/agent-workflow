@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mcpTool } from '../commands/scripts/adapters/acp-protocol.mjs';
+import { mcpTool, selectAutoMode } from '../commands/scripts/adapters/acp-protocol.mjs';
 import { configuredAcp } from '../commands/scripts/runtime/contracts.mjs';
 
 const presets = [
@@ -271,6 +271,12 @@ test('auto mode advertised by the backend is applied before sending the prompt',
   }
 });
 
+test('legacy ACP auto mode already active needs no further confirmation', async () => {
+  const details = { modes: { currentModeId: 'auto', availableModes: [{ id: 'auto' }] } };
+  const session = { dialect: { version: 1 }, async setLegacyAutoMode() { return false; } };
+  assert.deepEqual(await selectAutoMode(session, details), details);
+});
+
 test('unavailable auto and refused or unconfirmed selections are explicit pre-submit failures', async (t) => {
   const cases = [
     [{}, { permissionMode: 'auto' }, 'permissionModeUnavailable'],
@@ -408,16 +414,18 @@ test('queued parent input gets its own turn via idle unless the backend advertis
 });
 
 test('missing or explicitly rejected MCP support degrades and still submits a task', async (t) => {
-  for (const [settings, mounts] of [
-    [{ version: 2, noStdio: true }, [0]],
-    [{ version: 2, rejectMcp: true }, [1, 0]],
-    [{ version: 1, rejectMcp: true }, [1, 0]],
+  for (const [settings, mounts, diagnostic] of [
+    [{ version: 2, noStdio: true }, [0], 'communicationUnsupported'],
+    [{ version: 2, rejectMcp: true }, [1, 0], 'communicationMcpRejected'],
+    [{ version: 1, rejectMcp: true }, [1, 0], 'communicationMcpRejected'],
   ]) {
-    const run = harness(t, { settings, overrides: { communication: true } });
+    const run = harness(t, { settings: { ...settings, autoMode: true }, overrides: { communication: true, permissionMode: 'auto' } });
     const result = await run.done();
     assert.equal(result.state, 'completed');
     assert.equal(status(result, 'communication'), 'unsupported');
+    assert.deepEqual(run.frames.find(({ type }) => type === 'ready').diagnostics?.map(({ code }) => code), [diagnostic]);
     assert.deepEqual(requests(run.trace(), 'session/new').map(({ params }) => params.mcpServers.length), mounts);
+    assert.equal(requests(run.trace(), 'session/set_config_option')[0].params.value, 'auto');
     assert.equal(requests(run.trace(), 'session/prompt')[0].params.prompt[0].text, 'The user task.');
   }
 });

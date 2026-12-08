@@ -5,7 +5,7 @@ import { LIMITS, fail, safeError, identifier, redact } from './contracts.mjs';
 import { safeSpawn } from './platform.mjs';
 import { processTable, stopOwnedTree } from './processes.mjs';
 import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
-  readEvents, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
+  readEvents, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
   workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
 import { executionConfiguration, prepareResume, prepareRecover } from './runner.mjs';
 import { createProtocolState, createFrameDecoder } from './protocol.mjs';
@@ -91,7 +91,7 @@ export async function runTask(context, request, prepared, dependencies) {
     const binding = await readExecutionBinding(previous);
     if (!identifier(binding?.sessionId)) fail('resumeSessionUnavailable', 'The original session binding is unavailable.');
     prepared = await prepareResume(config, request.prompt, binding.sessionId, {
-      ...dependencies, interactive: request.interactive, outputFile: request.outputFile, deadlineMs: request.deadlineMs,
+      ...dependencies, noInteractive: request.noInteractive, outputFile: request.outputFile, deadlineMs: request.deadlineMs,
     });
     run = await createExecution(context, previous, { communication: prepared.request.communication });
   } else {
@@ -128,10 +128,16 @@ async function launchRun(context, run, prepared, request, dependencies) {
       context.table = undefined;
       // Reopen this execution so a changed current pointer cannot change
       // which result this submission reports.
-      run = await observeRun(context, await openRun(context, run.handle, { executionId: run.meta.executionId }));
+      run = await observeRun(context, await openRun(context, run.handle, { executionId: run.meta.executionId }), { readOnly: true });
       if (run.result) {
         const data = await reportRun(run, { ...request, outputFile: undefined });
         return markFlush(response(request, data, run.result.state === 'completed' ? 0 : 1));
+      }
+      const awaiting = await awaitingParentSnapshot(run);
+      if (awaiting) {
+        const data = await reportRun({ ...run, snapshot: awaiting }, request, { inline: false });
+        await reportAwaitingParent(run, awaiting, data);
+        return markFlush(response(request, { ...data, state: 'running' }));
       }
       const remaining = until - Date.now();
       if (remaining <= 0) {
@@ -169,20 +175,40 @@ async function eventReport(run, request, data, { includeGaps = false } = {}) {
   }
 }
 
+async function awaitingParentSnapshot(run) {
+  if (run.result || !run.meta.communication || run.snapshot.awaitingParent !== true) return;
+  if ((await recordFiles(run, 'outbox')).length) return;
+  // A successful delivery writes its cursor before unlinking the outbox record.
+  // Read after checking the outbox so an older snapshot cannot wake the caller.
+  const snapshot = await readSnapshot(run);
+  if (snapshot.awaitingParent === true && !terminal(snapshot.state)) return snapshot;
+}
+
+async function reportAwaitingParent(run, snapshot, data) {
+  data.awaiting_parent = true;
+  await eventReport(run, { since: snapshot.lastDeliveredSeq ?? 0 }, data);
+}
+
 export async function waitRuns(context, request) {
   const until = Date.now() + request.timeoutMs;
   const mode = request.mode ?? 'any';
   for (;;) {
     context.table = undefined;
     const opened = await openRuns(context, request.runs);
-    let settled = 0, errors = 0, hasEvents = false;
+    let settled = 0, errors = 0, hasEvents = false, awaitingParent = false;
     const runs = [];
     for (const handle of request.runs) {
       try {
         const { run, error } = opened.get(handle);
         if (error) throw error;
-        const current = await observeRun(context, run);
-        const data = await reportRun(current, request, { inline: request.runs.length === 1 && Boolean(current.result) });
+        const current = await observeRun(context, run, { readOnly: true });
+        const awaiting = request.since === undefined ? await awaitingParentSnapshot(current) : undefined;
+        const data = await reportRun(awaiting ? { ...current, snapshot: awaiting } : current, request,
+          { inline: request.runs.length === 1 && Boolean(current.result) });
+        if (awaiting) {
+          await reportAwaitingParent(current, awaiting, data);
+          awaitingParent = true;
+        }
         if (request.since !== undefined) await eventReport(current, request, data);
         hasEvents ||= Boolean(data.events?.length);
         if (current.result) settled++;
@@ -193,6 +219,7 @@ export async function waitRuns(context, request) {
         errors++;
       }
     }
+    if (awaitingParent) return response(request, { mode, status: 'events', runs });
     const status = settled === runs.length ? 'settled'
       : errors === runs.length ? 'error'
         : mode === 'any' && settled ? 'ready'
@@ -306,7 +333,7 @@ export async function sendInput(context, request) {
   if (terminal(run.snapshot.state)) fail('runEnded', `This execution ended. Continue with run --resume ${run.handle}.`);
   const origin = run.meta.installedIdentity.platform;
   if (origin !== context.sourceIdentity.platform) fail('platformMismatch', `Send input to this run from its original platform ${origin}.`);
-  if (!run.meta.communication) fail('communicationDisabled', 'Start an interactive run before sending input.');
+  if (!run.meta.communication) fail('communicationDisabled', 'Start a run with communication enabled before sending input.');
   if (run.snapshot.state === 'starting') fail('runNotReady', 'The run has not initialized.');
   if (run.snapshot.state !== 'running') fail('runClosed', 'The run no longer accepts input.');
   if (run.snapshot.initialization?.capabilities.communication?.status !== 'enabled') {

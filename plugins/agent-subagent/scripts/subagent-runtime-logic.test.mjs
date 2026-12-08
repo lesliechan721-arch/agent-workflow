@@ -18,7 +18,8 @@ test('run accepts stdin and defaults to an asynchronous receipt', () => {
   const run = cli.parseCommand(args);
   assert.equal(run.prompt, '-');
   assert.equal(run.waitMs, 0);
-  assert.equal(run.interactive, false);
+  assert.equal(run.noInteractive, false);
+  assert.equal(cli.parseCommand([...args, '--no-interactive']).noInteractive, true);
   assert.equal(cli.parseCommand([...args, '--wait']).waitMs, 600000);
   assert.throws(() => cli.parseCommand([...args, '--wait', '--wait-ms', '5']), { code: 'argumentsInvalid' });
 });
@@ -30,7 +31,7 @@ test('seven public commands reject invalid flags and preserve the explicit contr
     ['run'], [...run, '--resume', handle], [...run, '--executor', 'other'],
     [...run, '--prompt-file', 'task.txt'], [...run, '--instructions-file', '-'],
     [...run, ...Array.from({ length: 17 }, (_, i) => ['--instructions-file', `${i}.md`]).flat()],
-    [...run, '--mode', 'all'], [...run, '--platform', 'codex'], [...run, '--file', 'task.txt'],
+    [...run, '--mode', 'all'], [...run, '--platform', 'codex'], [...run, '--file', 'task.txt'], [...run, '--interactive'],
     [...run, '--wait-ms', '1800001'], [...run, '--wait-ms', '-1'], [...run, '--inline-bytes', '32769'],
     ['run', '--resume', handle, '--prompt', 'task', '--model', 'changed'],
     ['send', '--run', handle, '--text-file', '-'],

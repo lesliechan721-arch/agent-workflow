@@ -57,8 +57,6 @@ export async function negotiateClaudeCommunication(context) {
   if (context.request.communication === false) return { supported: false };
   const capability = { supported: true, transport: 'mcp', passiveDelivery: 'turn-boundary' };
   const restrictions = permissionOptions(context.request.args);
-  context.claudeCommunicationFullAccess = claudeFullAccess(context.request, restrictions);
-  if (context.claudeCommunicationFullAccess) return capability;
   const server = `mcp__aw_parent_${context.request.run.id}`;
   const tools = [`${server}__send_parent`, `${server}__receive_parent`];
   let settings;
@@ -69,14 +67,11 @@ export async function negotiateClaudeCommunication(context) {
       settings = JSON.parse(json);
       if (!settings || Array.isArray(settings) || typeof settings !== 'object') throw new Error('Invalid settings.');
     } catch { fail('claudeSettingsInvalid', 'The explicit Claude --settings value must be a readable JSON object.'); }
-    context.claudeCommunicationFullAccess = claudeFullAccess(context.request, restrictions, settings);
-    if (context.claudeCommunicationFullAccess) return capability;
     for (const kind of ['deny', 'ask']) {
       const rules = settings.permissions?.[kind];
       if (rules !== undefined && (!Array.isArray(rules) || rules.some((rule) => typeof rule !== 'string'))) fail('claudeSettingsInvalid', 'The explicit Claude --settings permissions.deny and permissions.ask must contain string rules.');
     }
-    // Claude ignores settings-file MCP rules with input specifiers. Only whole
-    // tool-name denies establish an unavailable communication entry here.
+    // Claude ignores settings-file MCP rules with input specifiers.
     restrictions.rules.push(...(settings.permissions?.deny ?? []));
   }
   // Claude's documented bare-name deny rules use full-name '*' matching and
@@ -86,8 +81,12 @@ export async function negotiateClaudeCommunication(context) {
   for (const { rule, kind } of conflicts) {
     if (rule.includes('(')) continue;
     const pattern = new RegExp(`^${rule.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
-    if (rule === server || tools.some((tool) => pattern.test(tool))) fail(kind === 'deny' ? 'communicationToolDenied' : 'communicationToolApprovalRequired', 'A Claude deny or ask rule blocks an AW parent send or receive tool. Remove that restriction or set communication:false.');
+    if (rule === server || tools.some((tool) => pattern.test(tool))) {
+      if (kind === 'deny') fail('communicationToolDenied', 'An explicit Claude rule denies an AW parent communication tool.');
+      fail('communicationToolApprovalRequired', 'An explicit Claude rule requires approval for an AW parent communication tool.');
+    }
   }
+  context.claudeCommunicationFullAccess = claudeFullAccess(context.request, restrictions, settings);
   return capability;
 }
 
@@ -140,7 +139,14 @@ export function claudeArguments(request, mcpServer, { fullAccess } = {}) {
 export async function negotiateClaude(context) {
   claudeArguments(context.request);
   const executable = await negotiateExecutable(context, 'claude', [], { packageName: '@anthropic-ai/claude-code', binName: 'claude' });
-  const communication = context.request.communication ? await negotiateClaudeCommunication(context) : { supported: false };
+  let communication = { supported: false };
+  if (context.request.communication) {
+    try { communication = await negotiateClaudeCommunication(context); }
+    catch (error) {
+      if (!['communicationToolDenied', 'communicationToolApprovalRequired'].includes(error.code)) throw error;
+      context.diagnostics.push({ code: error.code, message: `${error.message} The task will continue with its original permission mode.` });
+    }
+  }
   const skipHistory = context.environment.CLAUDE_CODE_SKIP_PROMPT_HISTORY;
   const persistence = !context.request.args.includes('--no-session-persistence') && (!skipHistory || ['0', 'false'].includes(skipHistory.toLowerCase()));
   return { environment: { status: 'available' }, executable, capabilities: { communication, resume: { supported: persistence } } };

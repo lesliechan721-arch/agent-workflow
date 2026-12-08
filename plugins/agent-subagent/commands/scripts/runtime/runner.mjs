@@ -16,11 +16,8 @@ export { validateCommandHost } from './managed-host.mjs';
 const EXECUTION_CONFIGURATION_SCHEMA = 3;
 export const RECOVERY_TIMEOUT_MS = 15000;
 
-function withCommunication(selected, interactive) {
-  if (interactive === true && selected.executor.communication === false) {
-    fail('communicationDisabled', 'Enable communication for the selected executor before requesting an interactive run.');
-  }
-  return { ...selected, communication: interactive === true };
+function withCommunication(selected, noInteractive) {
+  return { ...selected, communication: !noInteractive && selected.executor.communication !== false };
 }
 
 async function outputFileFor(request, options) {
@@ -74,7 +71,7 @@ async function prepareSaved(configuration, options, purpose) {
   const builtin = ADAPTERS[saved.executor.adapter];
   const selected = withCommunication({ ...saved, resourceRoot: installed.resourceRoot,
     ...(builtin ? { entrypoint: path.join(installed.resourceRoot, 'scripts', 'adapters', builtin.entrypoint) } : {}) },
-  resume && options.interactive);
+  !resume || options.noInteractive);
   await safePath(selected.resourceRoot, 'directory');
   if (resume) await safePath(path.join(selected.resourceRoot, 'scripts', 'worker.mjs'));
   await safePath(configuration.request.workspace, 'directory');
@@ -139,7 +136,7 @@ async function composePrompt(selected, instructionsFiles = [], task, callerCwd) 
 }
 
 export async function prepareRun(selected, request, options = {}) {
-  selected = withCommunication(selected, request.interactive);
+  selected = withCommunication(selected, request.noInteractive);
   const output = await outputFileFor(request, options);
   const hasText = request.prompt !== undefined, hasFile = request.promptFile !== undefined;
   if (request.promptFile === '-' || request.instructionsFiles?.includes('-')) fail('argumentsInvalid', 'File options require a regular file path.');
@@ -204,6 +201,6 @@ export async function prepareRecover(selectedOrConfig, binding, options = {}) {
     ...(selected.executor.adapter === 'plugin' && selected.executor.options ? { options: { ...selected.executor.options } } : {}),
   });
   const launch = saved ? await prepareSaved(selectedOrConfig, options, 'recover')
-    : await prepareLaunch(withCommunication(selected, false), workspace, options);
+    : await prepareLaunch(withCommunication(selected, true), workspace, options);
   return { ...launch, request, timeoutMs: RECOVERY_TIMEOUT_MS };
 }

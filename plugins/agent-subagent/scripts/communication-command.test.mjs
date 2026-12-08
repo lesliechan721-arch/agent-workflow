@@ -46,7 +46,7 @@ try {
 }
 `);
   const { env } = await fixtureCommandHost(f.directory, { entrypoint });
-  const started = await f.run({}, { env, extra: ['--interactive'] });
+  const started = await f.run({}, { env });
   successful(started, 'run');
   const event = await f.command(['wait', '--run', started.run, '--since', '0', '--timeout-ms', '10000']);
   successful(event, 'wait');

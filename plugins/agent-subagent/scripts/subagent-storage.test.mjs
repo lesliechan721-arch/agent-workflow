@@ -420,7 +420,7 @@ async function launchFixture(t, setup, mode) {
   const { context, workspace, runtimeSnapshot, worker } = setup;
   const selected = selectExecution(runtimeSnapshot, { executor: 'fixture' });
   const outputFile = path.join(workspace, 'mirror.md');
-  const prepared = await prepareRun(selected, { prompt: 'task', workspace, outputFile }, {
+  const prepared = await prepareRun(selected, { prompt: 'task', workspace, outputFile, noInteractive: true }, {
     environment: { ...process.env, FIXTURE_MODE: mode, FIXTURE_SECRET: adapterSecret,
       ...(mode === 'invalid-final' ? { FIXTURE_SECRET_SHORT: 'x' } : {}) },
   });
@@ -472,28 +472,30 @@ nativeTest('worker publishes redacted draft and answer before adapter closing', 
   assert.equal(Object.hasOwn(observed.result, 'text'), false);
 });
 
-nativeTest('runner prepares an explicit interactive run, isolated resume, and read-only recovery', async (t) => {
+nativeTest('runner applies communication defaults independently to run and resume and prepares read-only recovery', async (t) => {
   const { workspace, runtimeSnapshot, adapter } = await installWorkerFixture(t);
   const selected = selectExecution(runtimeSnapshot, { executor: 'resumable', model: 'fixture-model' });
   assert.equal(selected.entrypoint, adapter);
   const request = { prompt: 'first task', workspace, outputFile: './mirror.md' };
   const options = { callerCwd: workspace, runtimeSnapshot };
   const prepared = await prepareRun(selected, request, options);
-  assert.equal(prepared.request.communication, false);
+  assert.equal(prepared.request.communication, true);
   assert.equal(prepared.outputFile, path.join(workspace, 'mirror.md'));
   assert.equal(Object.hasOwn(prepared.request, 'outputFile'), false);
-  assert.equal((await prepareRun(selected, { ...request, interactive: true }, options)).request.communication, true);
+  const optedOut = await prepareRun(selected, { ...request, noInteractive: true }, options);
+  assert.equal(optedOut.request.communication, false);
   const disabled = selectExecution(runtimeSnapshot, { executor: 'blocked' });
-  await assert.rejects(prepareRun(disabled, { ...request, interactive: true }, options), { code: 'communicationDisabled' });
+  assert.equal((await prepareRun(disabled, request, options)).request.communication, false);
   await fs.writeFile(prepared.outputFile, 'untouched');
   await assert.rejects(prepareRun(selected, request, options), { code: 'outputFileExists' });
   assert.equal(await fs.readFile(prepared.outputFile, 'utf8'), 'untouched');
 
-  const frozen = executionConfiguration(prepared);
-  const resumed = await prepareResume(frozen, 'second task', 'fixture-session', { ...options, interactive: true });
+  const frozen = executionConfiguration(optedOut);
+  const resumed = await prepareResume(frozen, 'second task', 'fixture-session', options);
   assert.equal(resumed.request.prompt, 'second task');
   assert.equal(resumed.request.sessionId, 'fixture-session');
   assert.equal(resumed.request.communication, true);
+  assert.equal((await prepareResume(frozen, 'second task', 'fixture-session', { ...options, noInteractive: true })).request.communication, false);
   assert.deepEqual(resumed.request.args, ['preserved']);
   assert.equal(Object.hasOwn(resumed, 'outputFile'), false);
   const binding = { sessionId: 'fixture-session', turnId: 'fixture-turn', recoverable: true };

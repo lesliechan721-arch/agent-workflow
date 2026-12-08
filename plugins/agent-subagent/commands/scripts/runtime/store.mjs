@@ -122,7 +122,7 @@ async function prepareExecution(context, stable, paths, communication) {
     token: randomBytes(24).toString('hex'), worker: null, processes: [],
     terminalAt: null, localTreeStopped: false };
   const snapshot = { state: 'starting', sequence: 1, ready: false, initialization: null, initializationSequence: 0,
-    answerKind: 'missing', answerBytes: 0 };
+    answerKind: 'missing', answerBytes: 0, awaitingParent: false, lastDeliveredSeq: 0 };
   await atomicJsonFiles([
     { target: path.join(directory, 'owner.json'), value: meta },
     { target: path.join(directory, 'snapshot.json'), value: snapshot },
@@ -359,14 +359,14 @@ export async function confirmedTreeStopped(context, meta) {
     !table.some((row) => row.pid === identity.pid && row.started === identity.started));
 }
 
-async function fixLostTime(context, run) {
+async function fixLostTime(context, run, readOnly) {
   if (run.meta.terminalAt !== null) return;
   // The worker can commit its clock while the parent observes its exit. Its
   // last owner record is authoritative once that worker is no longer alive.
   const latest = await readExecution(context, run.directory);
   if (latest.meta.key !== run.meta.key || latest.meta.token !== run.meta.token) fail('runUnavailable', 'The run ownership changed.');
   run.meta = latest.meta;
-  if (run.meta.terminalAt !== null) return;
+  if (run.meta.terminalAt !== null || readOnly) return;
   run.meta.terminalAt = Date.now();
   try { await atomicJson(path.join(run.directory, 'owner.json'), run.meta); }
   catch { fail('runStateUnavailable', 'The fixed terminal time could not be saved.'); }
@@ -494,18 +494,20 @@ async function readFinal(run) {
   return file && validateExecutionFinal(await readJson(file.path, 262144));
 }
 
-async function readSnapshot(run) {
+export async function readSnapshot(run) {
   const file = await privateFile(run, 'snapshot.json');
   const snapshot = file && await readJson(file.path, 16384);
   if (!snapshot || !['starting', 'running', 'closing', ...STATES].includes(snapshot.state)
       || !epochMs(snapshot.sequence) || typeof snapshot.ready !== 'boolean'
       || !(snapshot.initialization === null || validateInitialization(snapshot.initialization))
-      || !epochMs(snapshot.initializationSequence)) fail('runStateUnavailable', 'The execution snapshot is invalid.');
+      || !epochMs(snapshot.initializationSequence)
+      || Object.hasOwn(snapshot, 'awaitingParent') && typeof snapshot.awaitingParent !== 'boolean'
+      || Object.hasOwn(snapshot, 'lastDeliveredSeq') && !epochMs(snapshot.lastDeliveredSeq)) fail('runStateUnavailable', 'The execution snapshot is invalid.');
   if (snapshot.diagnostics !== undefined) validateDiagnostics(snapshot.diagnostics);
   return snapshot;
 }
 
-export async function observeRun(context, run, { allowExpired = false, workerChild } = {}) {
+export async function observeRun(context, run, { allowExpired = false, workerChild, readOnly = false } = {}) {
   if (!allowExpired) checkExpiry(run.meta, context);
   const isWorkerAlive = () => workerChild?.processIdentity && workerChild.processIdentity === run.meta.worker
     ? workerChild.exitCode === null && workerChild.signalCode === null
@@ -513,13 +515,13 @@ export async function observeRun(context, run, { allowExpired = false, workerChi
   let snapshot = await readSnapshot(run);
   let result = await readFinal(run).catch(() => null);
   if (!result && !expired(run.meta, Date.now(), context) && !await isWorkerAlive()) {
-    await fixLostTime(context, run);
+    await fixLostTime(context, run, readOnly);
     if (!allowExpired) checkExpiry(run.meta, context);
     if (!expired(run.meta, Date.now(), context)) {
       // After exit, the worker can no longer race this final metadata read.
       result = await readFinal(run).catch(() => null);
       if (!result) {
-        if (run.meta.communication) {
+        if (!readOnly && run.meta.communication) {
           for (const name of await recordFiles(run, 'outbox')) {
             const input = await readRecord(run, 'outbox', name);
             const status = input.phase === 'queued' ? 'notSubmitted' : 'unknown';
@@ -532,9 +534,11 @@ export async function observeRun(context, run, { allowExpired = false, workerChi
           localTreeStopped: run.meta.localTreeStopped, answerKind: complete ? 'complete' : draft ? 'draft' : 'missing',
           answerBytes: complete?.bytes ?? draft?.bytes ?? 0,
           code: 'workerLost', message: 'The worker exited before publishing final metadata.' };
-        await atomicJson(path.join(run.directory, 'final.json'), validateExecutionFinal(result));
-        const touched = new Date();
-        await fs.utimes(run.entryDirectory, touched, touched).catch(() => {});
+        if (!readOnly) {
+          await atomicJson(path.join(run.directory, 'final.json'), validateExecutionFinal(result));
+          const touched = new Date();
+          await fs.utimes(run.entryDirectory, touched, touched).catch(() => {});
+        }
       }
     }
   }

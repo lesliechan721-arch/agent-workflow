@@ -40,6 +40,7 @@ export async function runWorker(directory) {
   let snapshot = await readJson(path.join(directory, 'snapshot.json'), 16384);
   let child, writer, candidate, readyDiagnostics, fault, faultDiagnostic, exited = false, closed = false, adapterExitCode = null;
   let stopReason, stoppingAt, eventSequence = 0, stderrBytes = 0, writes = Promise.resolve(), eventWrites = Promise.resolve();
+  let snapshotWrites = Promise.resolve();
   let binding = { recoverable: false };
   let answer = { kind: 'missing', bytes: 0 };
   let answerGeneration = 0, bindingTurnVersion = 0;
@@ -48,9 +49,15 @@ export async function runWorker(directory) {
   let adapterIdle = false, draining = false, closingStarted = false;
   const protocol = createProtocolState();
   const sanitize = (value) => redact(value, prepared.environment, prepared.secretValues);
-  const state = async (next, extra = {}) => {
-    snapshot = { ...snapshot, ...extra, state: next, sequence: snapshot.sequence + 1 };
-    await atomicJson(path.join(directory, 'snapshot.json'), snapshot);
+  const state = (next, extra = {}) => {
+    const operation = snapshotWrites.then(async () => {
+      const updated = { ...snapshot, ...extra, state: next ?? snapshot.state, sequence: snapshot.sequence + 1 };
+      if (extra.ready) updated.initializationSequence = updated.sequence;
+      await atomicJson(path.join(directory, 'snapshot.json'), updated);
+      snapshot = updated;
+    });
+    snapshotWrites = operation.catch(() => {});
+    return operation;
   };
   const event = (value) => {
     const operation = eventWrites.then(async () => {
@@ -94,13 +101,16 @@ export async function runWorker(directory) {
   };
   const settleOutbox = async (name, input, delivery) => {
     if (delivery.status === 'submitted') {
+      await eventWrites;
+      await state(undefined, { awaitingParent: false, lastDeliveredSeq: eventSequence });
       await fs.unlink(path.join(directory, 'outbox', name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+      // A passive delivery can overlap a new explicit receive call.
+      if (bridge.isAwaitingParent()) await state(undefined, { awaitingParent: true });
     } else {
       await saveGap(run, name, input, delivery.status, delivery.code, delivery.message ? sanitize(delivery.message) : undefined);
       await event({ type: 'delivery', gap: name });
     }
     outboxInFlight.delete(name);
-    if (adapterIdle) await maybeDrain();
   };
   const flushOutbox = async () => {
     if (!bridge || stopReason || draining || closingStarted || !ready || !communicationEnabled) return;
@@ -169,7 +179,7 @@ export async function runWorker(directory) {
     }
     answer = { kind: 'missing', bytes: 0 };
     mirrorOutputWritten = undefined;
-    await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+    await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
   };
   const saveAnswer = async (rawText) => {
     const content = sanitize(rawText);
@@ -186,7 +196,7 @@ export async function runWorker(directory) {
         mirrorOutputWritten = false;
       }
     }
-    await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+    await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
   };
   const saveDraft = async (rawText) => {
     const content = sanitize(rawText);
@@ -194,7 +204,7 @@ export async function runWorker(directory) {
     await atomicText(path.join(directory, 'draft.md'), content);
     if (answer.kind !== 'complete') {
       answer = { kind: 'draft', bytes: Buffer.byteLength(content) };
-      await state(snapshot.state, { answerKind: answer.kind, answerBytes: answer.bytes });
+      await state(undefined, { answerKind: answer.kind, answerBytes: answer.bytes });
     }
   };
   const acceptEvent = async (frame) => {
@@ -228,8 +238,7 @@ export async function runWorker(directory) {
       readyDiagnostics = frame.diagnostics ? sanitizeDiagnostics(frame.diagnostics, prepared.environment, prepared.secretValues) : undefined;
       await state(stopReason ? 'closing' : 'running', { ready: true, initialization: frame.initialization,
         resume: frame.initialization.capabilities.resume.status,
-        ...(readyDiagnostics ? { diagnostics: summarizeDiagnostics(readyDiagnostics) } : {}),
-        initializationSequence: snapshot.sequence + 1 });
+        ...(readyDiagnostics ? { diagnostics: summarizeDiagnostics(readyDiagnostics) } : {}) });
     } else if (frame.type === 'message') {
       await recordChildMessage(frame.text);
     } else if (frame.type === 'delivery') {
@@ -271,7 +280,7 @@ export async function runWorker(directory) {
       candidate = { ...metadata };
       if (candidate.message) candidate.message = sanitize(candidate.message);
       if (candidate.model) candidate.model = sanitize(candidate.model);
-      if (candidate.initialization?.capabilities.resume) await state(snapshot.state, { resume: candidate.initialization.capabilities.resume.status });
+      if (candidate.initialization?.capabilities.resume) await state(undefined, { resume: candidate.initialization.capabilities.resume.status });
       stoppingAt ??= Date.now();
     }
   };
@@ -294,6 +303,10 @@ export async function runWorker(directory) {
           await recordChildMessage(text);
         },
         submitInput,
+        onAwaitingParentChange: (awaitingParent) => {
+          void state(undefined, { awaitingParent }).catch((error) => markFault('runStateUnavailable', error));
+        },
+        onReceiveDelivered: (id) => outboxSettleById.get(id),
         canSubmitInput: () => {
           if (!ready || !communicationEnabled || draining || closingStarted || stopReason) return false;
           if (passiveDelivery === 'in-turn') return true;

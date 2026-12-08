@@ -13,7 +13,7 @@ import { executeCommand, parseCommand } from '../commands/scripts/subagent.mjs';
 test('parent send and worker output preserve complete 24 KiB messages and reject one extra byte', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
   const finalText = 'START-' + 'x'.repeat(31800) + '-END';
-  const first = await f.run({ echo: true, finalText }, { extra: ['--interactive'] }); await f.initialized(first); await first.published();
+  const first = await f.run({ echo: true, finalText }); await f.initialized(first); await first.published();
   for (const [index, text] of messageBodies.entries()) {
     const file = path.join(f.directory, `message-${index}.txt`); await fs.writeFile(file, text);
     const sent = await f.command(['send', '--run', first.run, ...(index ? ['--text-file', file] : ['--text', text])]);
@@ -172,7 +172,7 @@ else {
 // create another public ready notification. One worker exercises both events.
 test('first and repeated session confirmations do not repeat the ready notification', { timeout: testTimeoutMs }, async (t) => {
   const f = await fixture(t);
-  const first = await f.run({ resume: true, sessionAfterReady: true, repeatSessionOnInput: true }, { extra: ['--interactive'] });
+  const first = await f.run({ resume: true, sessionAfterReady: true, repeatSessionOnInput: true });
   await f.initialized(first); await first.published();
   successful(await f.command(['wait', '--run', first.run, '--timeout-ms', '0']), 'wait');
   const run = await f.evidence(first.run);
@@ -197,7 +197,7 @@ test('a fast second interactive answer replaces the owned output file', { timeou
     skipAnswer: true,
     initialTurnFrames: [{ type: 'answer', text: 'First turn.', turnId: 'turn-1' }],
     beforeDelivery: [{ type: 'binding', turnId: 'turn-2' }, { type: 'answer', text: 'Second turn.', turnId: 'turn-2' }],
-  }, { extra: ['--interactive', '--output-file', output] });
+  }, { extra: ['--output-file', output] });
   await f.initialized(run);
   await eventually(async () => await fs.readFile(output, 'utf8') === 'First turn.', 'first answer mirror');
   successful(await f.command(['send', '--run', run.run, '--text', 'Continue.']), 'send');
@@ -221,7 +221,7 @@ test('a second interactive answer preserves an externally replaced output file',
     skipAnswer: true,
     initialTurnFrames: [{ type: 'answer', text: 'First turn.' }],
     afterDelivery: [{ type: 'answer', text: 'Second turn.' }],
-  }, { extra: ['--interactive', '--output-file', output] });
+  }, { extra: ['--output-file', output] });
   await f.initialized(run);
   await eventually(async () => await fs.readFile(output, 'utf8') === 'First turn.', 'first answer mirror');
   await fs.rename(output, path.join(f.workspace, 'old-mirror.md'));
