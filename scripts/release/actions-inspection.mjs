@@ -211,6 +211,16 @@ export async function readRemoteCompletion(candidate, options = {}) {
   }
 }
 
+function publishJobEnteredPublication(job) {
+  if (!/publish/iu.test(job.name)) return false;
+  // GitHub Actions populates started_at even on jobs skipped before runner
+  // assignment. Fail closed unless the job is explicitly skipped with no
+  // assigned runner and no executed steps.
+  return !(job.status === 'completed' && job.conclusion === 'skipped'
+    && Array.isArray(job.steps) && job.steps.length === 0
+    && job.runner_id === null);
+}
+
 // A rerun of only the failed publish job does not execute inspect again. Check
 // the previous attempts here too, before granting the saved initial write intent.
 export async function assertFirstPublication(candidate, options = {}) {
@@ -225,7 +235,7 @@ export async function assertFirstPublication(candidate, options = {}) {
     const previousAttempts = current ? Number(env.GITHUB_RUN_ATTEMPT ?? 1) - 1 : Number(run.run_attempt ?? 1);
     for (let attempt = 1; attempt <= previousAttempts; attempt += 1) {
       const jobs = await pages(`/repos/${repository(options)}/actions/runs/${run.id}/attempts/${attempt}/jobs`, 'jobs', options);
-      if (jobs.some((job) => /publish/iu.test(job.name) && job.started_at !== null && job.started_at !== undefined)) {
+      if (jobs.some(publishJobEnteredPublication)) {
         throw new Error('This candidate entered publication in a previous attempt. Use explicit repair with its unchanged artifact, or publish a new version.');
       }
     }

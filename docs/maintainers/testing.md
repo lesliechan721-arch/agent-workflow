@@ -80,7 +80,7 @@ Windows 工具的确定性测试使用显式 reader context、隔离的包依赖
 
 Windows Job 显式生产资格使用 `pnpm native:windows-job:prepare` 构建当前 CLI 版本的两架构候选，`pnpm native:windows-job:reproduce` 按固定 Go 版本、固定环境和隔离 Go cache 重建，逐字节比较。真实 x64/arm64 runner 从本次 candidate 解包适用平台包，运行 `pnpm qualification:windows-job` 及 source-candidate 原生插件测试。timeout、AbortSignal、forced helper exit、ACL、Job 分配、进程身份和后代回收均须通过对应真实入口；交叉编译、合成 fixture 或 fake 不能关闭 Windows 资格缺口。平台包随本次 CLI 产品统一发布，没有消费者文本锁或独立发布验证。
 
-发布自动化通过隔离 registry 或受控远端边界验证首次发布五包、部分发布与显式 repair，以及 repair 校验的短暂 metadata/归档不可见和时限失败。普通发布在五包上传成功后创建完成 tag 并允许同批 Catalog 继续，不等待远端下载校验。显式 repair 仍须核验已有远端包。可见性重试只能读取。Catalog 工具链测试区分同批本地五包、beta-only 和 stable-only，验证恢复使用固定版本与 tarball、渠道错误提前失败、CLI 成功后 Catalog 失败保留 CLI 成功；普通测试不访问真实 registry。
+发布自动化通过隔离 registry 或受控远端边界验证首次发布五包、部分发布与显式 repair，以及 repair 校验的短暂 metadata/归档不可见和时限失败。普通发布与显式 repair 在上传成功补齐缺失包后均不等待新上传包的远端下载校验；显式 repair 仍须核验已有远端包及上传结果不确定的包，`--repair-cli-tag` 核验全部五包。可见性重试只能读取。Catalog 工具链测试区分同批本地五包、beta-only 和 stable-only，验证恢复使用固定版本与 tarball、渠道错误提前失败、CLI 成功后 Catalog 失败保留 CLI 成功；普通测试不访问真实 registry。
 
 含 `buildImports` 或 `skillRuntimeFiles.import` 的 synthetic fixture 必须显式构造同一 source set 的 catalog runtime resolver。`plugin:test` 和 eval materialization 通过真实入口验证 resolver 注入；单插件 helper 缺 resolver 的 fail-closed 行为在最低 unit 层验证，不建立 sibling layout fallback。
 

@@ -40,6 +40,51 @@ test('failed-job reruns cannot reuse a pre-write intent after a publisher starte
   await assert.rejects(assertFirstPublication(candidate, { env: {} }), /exact workflow run identity/u);
 });
 
+test('skipped publish jobs from earlier failed-candidate attempts do not block first publication', async () => {
+  const skippedPublish = {
+    name: 'publish',
+    status: 'completed',
+    conclusion: 'skipped',
+    started_at: '2026-12-07T15:28:38Z',
+    completed_at: '2026-12-07T15:28:38Z',
+    steps: [],
+    runner_id: null,
+  };
+  await assertFirstPublication(candidate, {
+    env: { ...env, GITHUB_RUN_ATTEMPT: '2' },
+    githubRequest: api([], [skippedPublish]),
+  });
+
+  for (const unsafeJob of [
+    { ...skippedPublish, steps: [{ name: 'Set up job' }] },
+    { ...skippedPublish, steps: undefined },
+    { ...skippedPublish, runner_id: undefined },
+    { ...skippedPublish, runner_id: 1000008070 },
+    { ...skippedPublish, runner_id: 0 },
+    { ...skippedPublish, status: 'in_progress' },
+    { ...skippedPublish, conclusion: 'cancelled', runner_id: 0 },
+    { ...skippedPublish, conclusion: 'failure', steps: [{ name: 'Set up job' }], runner_id: 1000008070 },
+    { ...skippedPublish, conclusion: 'failure', started_at: null, steps: [{ name: 'Set up job' }], runner_id: 1000008070 },
+    { ...skippedPublish, conclusion: 'failure', started_at: undefined, steps: [{ name: 'Set up job' }], runner_id: 1000008070 },
+  ]) {
+    await assert.rejects(
+      assertFirstPublication(candidate, { env: { ...env, GITHUB_RUN_ATTEMPT: '2' }, githubRequest: api([], [unsafeJob]) }),
+      /explicit repair/u,
+    );
+  }
+
+  // Attempt 1 skipped, attempt 2 actually ran and failed -> attempt 3 must still require explicit repair.
+  const githubRequest = async (endpoint) => ({
+    json: async () => endpoint.includes('/attempts/1/jobs') ? { jobs: [skippedPublish] }
+      : endpoint.includes('/attempts/2/jobs') ? { jobs: [{ ...skippedPublish, conclusion: 'failure', steps: [{ name: 'Set up job' }], runner_id: 1000008070 }] }
+        : { workflow_runs: endpoint.includes('event=workflow_dispatch') ? [] : [{ ...run, run_attempt: 3 }] },
+  });
+  await assert.rejects(
+    assertFirstPublication(candidate, { env: { ...env, GITHUB_RUN_ATTEMPT: '3' }, githubRequest }),
+    /explicit repair/u,
+  );
+});
+
 test('manual repairs contribute their final archive and block a later ordinary publication', async () => {
   const manual = { ...run, id: 13, event: 'workflow_dispatch', head_sha: 'd'.repeat(40), head_branch: 'main' };
   const artifacts = new Map([

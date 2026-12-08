@@ -238,7 +238,7 @@ pnpm release -- beta --all --cli-bump patch --catalog-bump patch --plugin <plugi
   ```bash
   pnpm release -- --repair-cli
   ```
-  命令严格绑定未变化的 prepared descriptor 和 attempt 记录，核验 source、artifact 和 registry 中已存在的包，只补缺失包，最后核验五包并补 CLI 完成 tag。
+  命令严格绑定未变化的 prepared descriptor 和 attempt 记录，按序核验 source、artifact 和 registry 中已存在的包，只补缺失包（本次明确上传成功的包不再二次从远端回源下载，仅在上传结果不确定时探测远端），五包确认后补 CLI 完成 tag。
 - **查询不确定时的停止与重试**：
   若在查询 npm registry 时结果不确定或遇到暂时性网络失败，**命令停止本次执行，但绝不强制提升版本**。维护者可在 registry 或网络恢复后，使用未变化的 prepared release 再次运行 `pnpm release -- --repair-cli` 重新查询并恢复；维护者亦可根据需要主动选择放弃修复并发布新版本。不能将普通发布的强制 bump 扩大到显式 repair。
 - **内容冲突严格停机**：

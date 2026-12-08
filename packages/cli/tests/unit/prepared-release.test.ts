@@ -782,14 +782,148 @@ describe('local prepared release', () => {
     });
 
     expect(runNpmCommand).toHaveBeenCalledTimes(1);
-    expect(verified).toEqual([...CLI_RELEASE_PACKAGES.map((entry: { name: string }) => entry.name),
+    expect(verified).toEqual([
       '@lesliechan721/aw-windows-job-win32-x64',
       '@lesliechan721/aw-windows-job-win32-arm64',
       '@lesliechan721/agent-skill-eval',
       '@lesliechan721/aw-plugin-core',
-      '@lesliechan721/aw',
     ]);
     expect(publishCliTag).toHaveBeenCalledOnce();
+  });
+
+  it('completes CLI repair without downloading newly published packages when npm propagation lags', async () => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    await fs.writeFile(path.join(fixture.root, 'attempted.json'), JSON.stringify({
+      schemaVersion: 1,
+      targetsDigest: fixture.descriptor.source.targetsDigest,
+      candidates: { cli: fixture.descriptor.candidates.cli },
+      descriptorDigest: calculateCanonicalDigest(fixture.descriptor),
+    }));
+    const preexisting = new Set(['@lesliechan721/aw-windows-job-win32-x64']);
+    const uploaded: string[] = [];
+    const verified: string[] = [];
+    const publishCliTag = vi.fn(async () => ({
+      version: fixture.descriptor.candidates.cli,
+      sourceHead: fixture.descriptor.source.head,
+      status: 'published',
+    }));
+
+    await expect(repairPreparedCliRelease({
+      ...publishOptions(fixture),
+      readPackageVersions: async (name: string) => preexisting.has(name)
+        ? [fixture.descriptor.candidates.cli]
+        : [],
+      readPackageChannelVersion: async (name: string) => preexisting.has(name)
+        ? fixture.descriptor.candidates.cli
+        : '1.1.9',
+      runNpmCommand: async (_command: string, args: string[]) => {
+        uploaded.push(path.basename(args[1]!));
+      },
+      assertPublishedPackageMatches: async (name: string) => {
+        if (!preexisting.has(name)) {
+          throw new Error(`npm error code E404 for ${name}@${fixture.descriptor.candidates.cli}`);
+        }
+        verified.push(name);
+      },
+      publishCliTag,
+    })).resolves.toMatchObject({
+      version: fixture.descriptor.candidates.cli,
+      status: 'published',
+    });
+
+    expect(verified).toEqual(['@lesliechan721/aw-windows-job-win32-x64']);
+    expect(uploaded).toEqual(['windows-arm64.tgz', 'eval.tgz', 'core.tgz', 'cli.tgz']);
+    expect(publishCliTag).toHaveBeenCalledOnce();
+  });
+
+  it('still probes the registry and recovers when a repair publish throws after landing remotely', async () => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    await fs.writeFile(path.join(fixture.root, 'attempted.json'), JSON.stringify({
+      schemaVersion: 1,
+      targetsDigest: fixture.descriptor.source.targetsDigest,
+      candidates: { cli: fixture.descriptor.candidates.cli },
+      descriptorDigest: calculateCanonicalDigest(fixture.descriptor),
+    }));
+    const probed: string[] = [];
+    const publishCliTag = vi.fn(async () => ({
+      version: fixture.descriptor.candidates.cli,
+      sourceHead: fixture.descriptor.source.head,
+      status: 'published',
+    }));
+
+    await expect(repairPreparedCliRelease({
+      ...publishOptions(fixture),
+      readPackageVersions: async () => [],
+      readPackageChannelVersion: async () => '1.1.9',
+      runNpmCommand: async (_command: string, args: string[]) => {
+        if (path.basename(args[1]!) === 'eval.tgz') throw new Error('socket hang up');
+      },
+      assertPublishedPackageMatches: async (name: string) => {
+        probed.push(name);
+      },
+      publishCliTag,
+    })).resolves.toMatchObject({ status: 'published' });
+
+    expect(probed).toEqual(['@lesliechan721/agent-skill-eval']);
+    expect(publishCliTag).toHaveBeenCalledOnce();
+
+    const mismatch = Object.assign(new Error('Published package differs from candidate.'), { code: 'releasePackageMismatch' });
+    await expect(repairPreparedCliRelease({
+      ...publishOptions(fixture),
+      readPackageVersions: async () => [],
+      readPackageChannelVersion: async () => '1.1.9',
+      runNpmCommand: async () => { throw new Error('HTTP 403 version conflict'); },
+      assertPublishedPackageMatches: async () => { throw mismatch; },
+      publishCliTag,
+    })).rejects.toBe(mismatch);
+  });
+
+  it('refuses CLI publication and repair when npm dry-run is enabled via env or npmrc', async () => {
+    const fixture = await publicationFixture({ cli: true, catalog: false });
+    const runNpmCommand = vi.fn();
+    const publishCliTag = vi.fn();
+    for (const envPatch of [
+      { npm_config_dry_run: 'true' },
+      { NPM_CONFIG_DRY_RUN: 'true' },
+      { npm_config_dry_run: '0' },
+      { 'npm_config_dry-run': 'true' },
+    ]) {
+      await expect(publishPreparedRelease({
+        ...publishOptions(fixture),
+        env: { ...process.env, ...envPatch },
+        runNpmCommand,
+        publishCliTag,
+      })).rejects.toThrow('dry-run');
+    }
+    expect(runNpmCommand).not.toHaveBeenCalled();
+    expect(publishCliTag).not.toHaveBeenCalled();
+    await expect(fs.stat(path.join(fixture.root, 'attempted.json'))).rejects.toThrow();
+
+    await fs.writeFile(path.join(fixture.root, 'attempted.json'), JSON.stringify({
+      schemaVersion: 1,
+      targetsDigest: fixture.descriptor.source.targetsDigest,
+      candidates: { cli: fixture.descriptor.candidates.cli },
+      descriptorDigest: calculateCanonicalDigest(fixture.descriptor),
+    }));
+    await expect(repairPreparedCliRelease({
+      ...publishOptions(fixture),
+      env: { ...process.env, npm_config_dry_run: 'true' },
+      readPackageVersions: async () => [],
+      runNpmCommand,
+      publishCliTag,
+    })).rejects.toThrow('dry-run');
+
+    const npmrc = path.join(fixture.root, '.npmrc');
+    await fs.writeFile(npmrc, 'dry-run=true\n');
+    await expect(repairPreparedCliRelease({
+      ...publishOptions(fixture),
+      npmCommand: 'npm',
+      env: { ...process.env, NPM_CONFIG_USERCONFIG: npmrc },
+      readPackageVersions: async () => [],
+      publishCliTag,
+    })).rejects.toThrow('dry-run');
+    expect(runNpmCommand).not.toHaveBeenCalled();
+    expect(publishCliTag).not.toHaveBeenCalled();
   });
 
   it('stops CLI repair when an existing package differs from the prepared artifact', async () => {

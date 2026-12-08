@@ -35,7 +35,6 @@ import {
 } from './catalog-publication.mjs';
 import {
   assertCliTagAvailable,
-  assertPublishedCliArtifactsMatch,
   ensureCliTag,
 } from './cli-git-tag.mjs';
 import { calculateCanonicalDigest } from './release-model.mjs';
@@ -681,6 +680,26 @@ async function assertCliChannelNotNewer(descriptor, options = {}) {
   }
 }
 
+async function assertNpmDryRunDisabled(repoRoot, options = {}) {
+  const env = options.env ?? process.env;
+  for (const [key, value] of Object.entries(env)) {
+    if (/^npm_config_dry[_-]run$/iu.test(key) && typeof value === 'string' && value !== '' && value !== 'false') {
+      throw new Error('CLI publication cannot run with npm dry-run enabled; disable dry-run before publishing or repairing.');
+    }
+  }
+  if (options.runNpmCommand !== undefined || options.runCommand !== undefined) return;
+  const command = options.npmCommand ?? 'pnpm';
+  if (!['npm', 'pnpm'].includes(command)) throw new Error('npmCommand must be npm or pnpm.');
+  const { stdout } = await (options.captureCommand ?? captureCommand)(command, ['config', 'get', 'dry-run'], {
+    cwd: repoRoot,
+    env,
+  });
+  const value = stdout.trim();
+  if (value !== '' && value !== 'false' && value !== 'undefined') {
+    throw new Error('CLI publication cannot run with npm dry-run enabled; disable dry-run before publishing or repairing.');
+  }
+}
+
 async function publishNpm(packageName, tarballPath, version, channel, options = {}) {
   await options.beforeRemoteWrite?.(packageName);
   const registryUrl = options.registryUrl ?? await resolveRegistryUrl(
@@ -779,6 +798,7 @@ export async function repairPreparedCliRelease(options = {}) {
   await assertLiveSourceBinding(descriptor, repoRoot, options);
   await assertPreparedBuildBinding(root, descriptor, repoRoot, options);
   await assertPreparedCliArtifacts(root, descriptor, options);
+  await assertNpmDryRunDisabled(repoRoot, options);
 
   const publicationOptions = {
     ...options,
@@ -790,34 +810,34 @@ export async function repairPreparedCliRelease(options = {}) {
   const readVersions = options.readPackageVersions ?? readPackageVersions;
   for (const [index, artifact] of descriptor.npm.packages.entries()) {
     const versions = await readVersions(artifact.name, options);
-    if (!versions.includes(descriptor.candidates.cli)) {
-      await assertCliChannelNotNewer(descriptor, options);
+    if (versions.includes(descriptor.candidates.cli)) {
+      await assertPublishedCliArtifact(root, descriptor, artifact, index, options);
+      continue;
+    }
+    await assertCliChannelNotNewer(descriptor, options);
+    try {
+      await publishNpm(
+        artifact.name,
+        resolvePreparedPath(root, artifact.path),
+        descriptor.candidates.cli,
+        descriptor.channel,
+        publicationOptions,
+      );
+    } catch (error) {
       try {
-        await publishNpm(
-          artifact.name,
-          resolvePreparedPath(root, artifact.path),
-          descriptor.candidates.cli,
-          descriptor.channel,
-          publicationOptions,
+        await assertPublishedCliArtifact(root, descriptor, artifact, index, options);
+      } catch (verificationError) {
+        if (verificationError?.code === 'releasePackageMismatch') throw verificationError;
+        throw new Error(
+          `${artifact.name}@${descriptor.candidates.cli} repair publish failed or remains uncertain. ` +
+          'Run pnpm release -- --repair-cli again with the unchanged prepared release, ' +
+          'or publish a new version.',
+          { cause: error },
         );
-      } catch (error) {
-        try {
-          await assertPublishedCliArtifact(root, descriptor, artifact, index, options);
-        } catch {
-          throw new Error(
-            `${artifact.name}@${descriptor.candidates.cli} repair publish failed or remains uncertain. ` +
-            'Run pnpm release -- --repair-cli again with the unchanged prepared release, ' +
-            'or publish a new version.',
-            { cause: error },
-          );
-        }
-        continue;
       }
     }
-    await assertPublishedCliArtifact(root, descriptor, artifact, index, options);
   }
 
-  await (options.assertPublishedCliArtifactsMatch ?? assertPublishedCliArtifactsMatch)(root, descriptor, options);
   await assertLiveSourceBinding(descriptor, repoRoot, options);
   return (options.publishCliTag ?? ensureCliTag)(
     descriptor.candidates.cli,
@@ -863,6 +883,7 @@ export async function publishPreparedRelease(options = {}) {
   };
 
   if (descriptor.axes.cli) {
+    await assertNpmDryRunDisabled(repoRoot, options);
     await (options.consumeCandidate ?? consumePreparedCandidate)(descriptor, 'cli', options);
     for (const artifact of descriptor.npm.packages) {
       await assertCliChannelNotNewer(descriptor, options);
