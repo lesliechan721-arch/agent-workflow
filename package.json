@@ -11,7 +11,7 @@
     "build:dev": "node scripts/build/run-dev-build.mjs",
     "test": "pnpm --filter @lesliechan721/aw-native-runtime test && pnpm --filter @lesliechan721/agent-skill-eval test && pnpm --filter @lesliechan721/aw-plugin-core test && pnpm --filter @lesliechan721/aw test && pnpm test:workers",
     "test:unit": "pnpm --filter @lesliechan721/aw-native-runtime test && pnpm --filter @lesliechan721/agent-skill-eval test:unit && pnpm --filter @lesliechan721/aw-plugin-core test:unit && pnpm --filter @lesliechan721/aw test:unit && pnpm test:workers",
-    "test:workers": "node --test --test-concurrency=1 scripts/test/test-workers.test.mjs scripts/test/integration-shards.test.mjs scripts/test/refresh-integration-durations.test.mjs scripts/perf/compare-worktrees.test.mjs scripts/dev/install-plugin-deps.test.mjs scripts/check-plugin-esm.test.mjs",
+    "test:workers": "node --test --test-concurrency=1 scripts/test/test-workers.test.mjs scripts/test/integration-shards.test.mjs scripts/test/refresh-integration-durations.test.mjs scripts/test/root-test-coverage.test.mjs scripts/perf/compare-worktrees.test.mjs scripts/dev/install-plugin-deps.test.mjs scripts/check-plugin-esm.test.mjs",
     "test:unit:fast": "pnpm --filter @lesliechan721/aw test:unit:fast",
     "test:types": "pnpm --filter @lesliechan721/aw-plugin-core test:types",
     "check:plugin-esm": "node scripts/check-plugin-esm.mjs",
