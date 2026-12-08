@@ -70,10 +70,13 @@ for (;;) {
 }
 process.exit(0);
 `);
-  const failed = await f.resume(first, 'Published failed execution.', { resume: true });
-  await fs.writeFile(worker, original);
-  assert.equal(failed.code, 0); assert.equal(field(failed.stdout, 'state'), 'starting');
-  await f.waitTerminal(first.run);
+  try {
+    const failed = await f.resume(first, 'Published failed execution.', { resume: true });
+    assert.equal(failed.code, 0); assert.equal(field(failed.stdout, 'state'), 'starting');
+    await f.waitTerminal(first.run);
+  } finally {
+    await fs.writeFile(worker, original);
+  }
   const failedResult = await f.command(['read', '--run', first.run]);
   successful(failedResult, 'read');
   const current = await f.evidence(first.run);
