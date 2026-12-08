@@ -113,7 +113,7 @@ describe('CLI JSON recovery and independent command harness', () => {
       ...process.env, AW_HOME: path.join(root, 'aw-home'),
       CODEX_HOME: path.join(root, 'codex'), CLAUDE_CONFIG_DIR: path.join(root, 'claude')
     };
-    const result = await runCliEntry(['plugin', command, '--context', 'user', '--json', '--verbose'], { cwd: root, env });
+    const result = await runCliEntry(['plugin', command, '--context', 'user', '--json', '--verbose', '--no-progress'], { cwd: root, env });
     expect(result.exitCode).toBe(0);
     expect(result.parseJsonStdout()).toMatchObject({
       schemaVersion: 2, command: `plugin.${command}`, status: 'success',
