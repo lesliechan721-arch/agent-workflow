@@ -20,6 +20,6 @@
 
 - **工作方式**：阶段 1 严格只读，覆盖 7 类环境维度（Navigation、Automated checks、Coding standards vs Deterministic checks、Root agent instructions 审计瘦身［已强拦删文字、可强拦提硬化、判断型移审查文档］、Tool economy、No-ops、Information access）与跨提交重复错归类，按杠杆排序输出提案并暂停；阶段 2 仅落地用户逐项批准的仓库改动（首次轻量检查可直接补齐；≥2 次系统性错误按局部视野 Agent 模型逐级硬化并附行旁特例约束），每条新增机械防线均须经坏样本跑红、恢复基线跑绿验证。
 - **不适合使用**：可复用 Skill 自身的触发或正文缺陷归入 `Skill Backlog` 并交由专门的 Skill 复盘/维护入口处理（如已安装 `$reflect-agent-skill`）。
-- **权限与副作用**：提案阶段零写入；仅批准后修改仓库文件并运行本地校验；外部日志按不可信数据处理；严禁修改 Skill 源码与已安装插件缓存，绝不自动 `git commit`、`git push` 或建 PR。
+- **权限与副作用**：提案阶段零写入；可选只读加载主工作树 `.dev-workflows/backlog.md`，经用户逐项确认后修改仓库文件和/或更新该文件（落地/关闭删行回显）并运行本地校验；外部日志与收件箱均按不可信数据处理；严禁修改 Skill 源码与已安装插件缓存，绝不自动 `git commit`、`git push` 或建 PR。
 
 详细执行说明见 [SKILL.md](SKILL.md)。
