@@ -430,26 +430,23 @@ describe('authoring tools', () => {
         });
         expect(modelBehaviorCases.cases[0]?.assertions.length).toBeGreaterThan(0);
         expect(modelBehaviorCases.cases[0]?.audit).toBeUndefined();
-        const evalCaseValidatorPath = path.join(
+        const evalCliPath = path.join(
           repoRoot(),
-          'plugins',
-          'aw-skill-eval-runner',
-          'skills',
-          'run-aw-skill-evals',
-          'scripts',
-          'validate-eval-cases.mjs',
+          'packages',
+          'agent-skill-eval',
+          'dist',
+          'bin.js',
         );
         for (const evalCasesPath of [modelTriggerCasesPath, modelBehaviorCasesPath]) {
           const validation = await execFileAsync(
             'node',
-            [evalCaseValidatorPath, evalCasesPath, '--strict', '--format', 'json'],
+            [evalCliPath, 'cases', 'validate', evalCasesPath, '--strict'],
             { cwd: repoRoot(), env: process.env },
           );
           expect(JSON.parse(validation.stdout)).toMatchObject({
             valid: true,
-            summary: {
-              errors: 0,
-            },
+            errors: [],
+            strict: true,
           });
         }
         expect(scaffoldManifest).not.toHaveProperty('apps');

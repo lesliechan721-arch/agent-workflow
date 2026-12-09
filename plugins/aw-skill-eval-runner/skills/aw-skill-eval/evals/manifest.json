@@ -6,8 +6,6 @@
       "platform": "codex",
       "scope": "project",
       "plugins": {
-        "agent-content-toolkit": {},
-        "agent-skill-toolkit": {},
         "aw-skill-eval-runner": {}
       }
     }

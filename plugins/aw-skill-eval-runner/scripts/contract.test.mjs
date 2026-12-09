@@ -1,70 +1,60 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-const root = process.env.AW_PLUGIN_ROOT;
+const root = realpathSync(process.env.AW_PLUGIN_ROOT);
 const windows = process.platform === 'win32';
 
-function codexSkillsRoot() {
-  const override = path.join(root, 'codex', 'skills');
+function runtimeSkillsRoot(platform) {
+  const override = path.join(root, platform, 'skills');
   return existsSync(override) ? override : path.join(root, 'skills');
 }
 
-test('case checker distinguishes writable tools from authorized file changes', (t) => {
-  const temporary = mkdtempSync(path.join(tmpdir(), 'aw-eval-no-write-'));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
-  const checker = realpathSync(path.join(codexSkillsRoot(), 'run-aw-skill-evals', 'scripts', 'validate-eval-cases.mjs'));
-  const cases = [
-    { expected: { workspaceUnchanged: false, allowedWorkspaceChanges: [] }, valid: true },
-    { expected: { workspaceUnchanged: false }, valid: false },
-    { expected: { workspaceUnchanged: false, allowedWorkspaceChanges: ['out/**'] }, valid: false },
-    { expected: {
-      workspaceUnchanged: false, allowedWorkspaceChanges: ['out/**'],
-      artifacts: [{ path: 'out/result.md', exists: true }],
-    }, valid: true },
-  ];
-  for (const [index, entry] of cases.entries()) {
-    const file = path.join(temporary, `case-${index}.json`);
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      suite: {
-        kind: 'conversation', unitUnderTest: 'fixture-skill',
-        policy: {
-          optimization: 'balanced', falseNegativeCost: 'high', falsePositiveCost: 'high',
-          rationale: 'Keep tool capability separate from allowed file changes.',
-        },
-      },
-      cases: [{
-        id: 'bounded', split: 'validation', tags: [], prompt: 'Follow the stated scope.',
-        assertions: ['Preserves the requested write boundary.'], expected: entry.expected,
-      }],
-    }));
-    const result = spawnSync(process.execPath, [checker, file, '--strict', '--format', 'json'], { encoding: 'utf8' });
-    assert.ok(result.stdout.trim(), result.stderr || `Checker returned no JSON (exit ${result.status}).`);
-    assert.equal(JSON.parse(result.stdout).valid, entry.valid, result.stderr || result.stdout);
-    assert.equal(result.status === 0, entry.valid, result.stderr || result.stdout);
-  }
-});
+function runtimeSkill(platform, name) {
+  return path.join(runtimeSkillsRoot(platform), name);
+}
 
-test('publishes one model-callable Skill with the Eval capability', () => {
+test('publishes one zero-dependency manual Skill with valid metadata and no bundled validator script', () => {
   const manifest = JSON.parse(readFileSync(path.join(root, '.agents-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'aw-skill-eval-runner');
+  assert.deepEqual(manifest.dependencies ?? [], []);
   assert.ok(manifest.requires.aw.capabilities.includes('aw.skill-eval.v3'));
-  assert.deepEqual(readdirSync(codexSkillsRoot()).sort(), ['run-aw-skill-evals']);
+  assert.ok(manifest.requires.aw.capabilities.includes('aw.cli-output.v2'));
 
-  const skillRoot = path.join(codexSkillsRoot(), 'run-aw-skill-evals');
+  for (const platform of ['codex', 'claude']) {
+    assert.deepEqual(readdirSync(runtimeSkillsRoot(platform)).sort(), ['aw-skill-eval']);
+    const skillRoot = runtimeSkill(platform, 'aw-skill-eval');
+    const frontmatter = readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8')
+      .split(/^---\s*$/mu)[1].split(/\r?\n/u).map((line) => line.trim());
+    assert.equal(frontmatter.includes('user-invocable: true'), true, `${platform}/aw-skill-eval`);
+    assert.equal(frontmatter.includes('disable-model-invocation: true'), true, `${platform}/aw-skill-eval`);
+
+    assert.equal(existsSync(path.join(skillRoot, 'scripts')), false, `${platform}/aw-skill-eval/scripts`);
+    for (const relative of [
+      'README.md',
+      'SKILL.md',
+      'agents/openai.yaml',
+      'assets/eval-audit-template.json',
+      'references/audit-and-triage.md',
+      'references/aw-eval-profile.md',
+      'references/execution-and-safety.md',
+    ]) {
+      assert.equal(statSync(path.join(skillRoot, relative)).isFile(), true, `${platform}/aw-skill-eval/${relative}`);
+    }
+  }
+
+  const skillRoot = runtimeSkill('codex', 'aw-skill-eval');
   const policyLines = readFileSync(path.join(skillRoot, 'agents', 'openai.yaml'), 'utf8')
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line.startsWith('allow_implicit_invocation:'));
-  assert.deepEqual(policyLines, ['allow_implicit_invocation: true']);
+  assert.deepEqual(policyLines, ['allow_implicit_invocation: false']);
 
   const args = [
     'dev', 'skill', 'validate', windows ? '"%AW_TEST_SKILL_ROOT%"' : skillRoot,
-    '--frontmatter-profile', 'portable-agent-skills',
+    '--frontmatter-profile', 'claude-current',
     '--codex-metadata', 'required',
     '--json',
   ];

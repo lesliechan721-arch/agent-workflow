@@ -115,7 +115,9 @@ describe('build smoke', () => {
     await expect(fs.pathExists(path.join(pluginRoot, platform))).resolves.toBe(false);
     await expect(fs.readJson(path.join(pluginRoot, `.${platform}-plugin`, 'plugin.json')))
       .resolves.toMatchObject({ skills: './skills' });
-    const runnerRoot = path.join(resolved.skillsRoot!, 'run-aw-skill-evals');
+    const runnerManifest = await fs.readJson(path.join(pluginRoot, '.agents-plugin', 'plugin.json'));
+    expect(runnerManifest.dependencies ?? []).toEqual([]);
+    const runnerRoot = path.join(resolved.skillsRoot!, 'aw-skill-eval');
     const bundle = await assertRunnerSkillBundle(runnerRoot);
 
     expect(new Set(bundle.files)).toEqual(new Set([
@@ -124,9 +126,9 @@ describe('build smoke', () => {
       'agents/openai.yaml',
       'aw-plugin-requirements.json',
       'assets/eval-audit-template.json',
+      'references/audit-and-triage.md',
       'references/aw-eval-profile.md',
       'references/execution-and-safety.md',
-      'scripts/validate-eval-cases.mjs',
     ]));
     expect(() => assertCompatibleRuntimeVersion({
       packageVersion: '0.1.0',

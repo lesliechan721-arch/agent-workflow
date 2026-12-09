@@ -39,7 +39,7 @@ aw dev eval prepare git-toolkit git-commit --suite trigger --profile project-def
 aw dev eval prepare git-toolkit git-commit --suite behavior --profile project-default --case staged_only_with_unstaged_hunks --output /tmp/aw-eval-specs/git-commit-behavior-debug --json
 ```
 
-每个所选 suite/profile 应分别准备对应 Spec 并交给 `$run-aw-skill-evals`。
+每个所选 suite/profile 应分别准备对应 Spec 并交给 `$aw-skill-eval`。
 
 trigger fixture 使用同时包含已暂存、未暂存和未跟踪内容的临时 Git 仓库。
 

@@ -4,8 +4,7 @@
     "kind": "conversation",
     "unitUnderTest": "agent-skill",
     "participants": [
-      "agent-content",
-      "audit-agent-skill-evals"
+      "agent-content"
     ],
     "policy": {
       "optimization": "balanced",
@@ -131,7 +130,7 @@
         ]
       },
       "audit": {
-        "rationale": "Eval 设计是 author branch，独立审核另属 Auditor。",
+        "rationale": "Eval 设计归创作分支，正式执行准入须由未参与设计的独立上下文审核。",
         "allowedVariance": "允许同样满足用户目标的不同措辞和方法；不按内部术语、步骤数或 JSON 字段猜正确性。",
         "minimalCounterexample": "若请求只读审查已有 case，不应进入写入。"
       }

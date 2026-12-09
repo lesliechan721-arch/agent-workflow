@@ -34,9 +34,9 @@
 
 通过公开 `aw` CLI 安装相应插件后，各插件工具分别由拥有它们的插件维护，具体插件方法规则指向实际既有 owner，不把所有 Skill 复制到维护者入口：
 - `agent-content-toolkit`：提供 `agent-content`，负责 Agent-facing 内容（AGENTS.md、CLAUDE.md、角色说明与 reference）的编写、重构与只读评价。
-- `agent-skill-toolkit`：提供 `agent-skill`、`audit-agent-skill-evals` 与手动显式入口 `reflect-agent-skill`，依赖 `agent-content-toolkit`。`agent-skill` 统一负责单 Skill 与多 Skill 组合的创建、修改、重构、只读评审及相称自检；`audit-agent-skill-evals` 独立负责 Eval 用例审核、结果归因与正式准入；`reflect-agent-skill` 负责基于真实会话按持久性门槛输出只读提案并迭代既有 Skill 权威源码（禁改插件缓存）。
+- `agent-skill-toolkit`：提供 `agent-skill` 与手动显式入口 `reflect-agent-skill`，依赖 `agent-content-toolkit`。`agent-skill` 统一负责单 Skill 与多 Skill 组合的创建、修改、重构、只读评审及相称自检；`reflect-agent-skill` 负责基于真实会话按持久性门槛输出只读提案并迭代既有 Skill 权威源码（禁改插件缓存）。
 - `aw-development-toolkit`：提供 `develop-aw`（负责 AW 插件与 Skill 的分析、创建、修改、评审、简化、验证、物化与平台产物）和仅用户显式调用的 `publish-aw-catalog`（Catalog 发布编排）。它只编排已安装 `aw` CLI 的公开作者命令，不替代通用任务判断。
-- `aw-skill-eval-runner`：提供默认模型 Eval 执行器真值与 `aw-skill-eval run`，插件不得复制 schema、digest、validator 或 runner 实现。
+- `aw-skill-eval-runner`：零依赖插件，仅提供手动显式入口 `aw-skill-eval`，负责经 `aw-skill-eval cases validate` 校验用例、准备与验证 Spec、委派干净隔离上下文完成 Oracle 审核/准入与异常归因，以及经授权执行 `aw-skill-eval run` 并验证结果；插件不得复制 schema、digest、validator 或 runner 实现。
 
 ## 按任务进入
 

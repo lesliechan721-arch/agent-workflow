@@ -19,14 +19,13 @@ const runnerSkillFiles = new Set([
   'aw-plugin-requirements.json',
   'agents/openai.yaml',
   'assets/eval-audit-template.json',
+  'references/audit-and-triage.md',
   'references/aw-eval-profile.md',
   'references/execution-and-safety.md',
-  'scripts/validate-eval-cases.mjs',
 ])
-const runnerSkillDirectories = new Set(['agents', 'assets', 'references', 'scripts'])
+const runnerSkillDirectories = new Set(['agents', 'assets', 'references'])
 const allowedRunnerResourceReferences = new Set([
   'assets/eval-audit-template.json',
-  'scripts/validate-eval-cases.mjs',
 ])
 const allowedAwCommands = [
   /^aw dev eval prepare --help$/u,
@@ -34,6 +33,8 @@ const allowedAwCommands = [
   /^aw dev eval check --json$/u,
 ]
 const allowedEvalCommands = [
+  /^aw-skill-eval cases validate <cases\.json>(?: (?:--strict|\[--strict\]))?$/u,
+  /^aw-skill-eval cases validate <cases>(?: (?:--strict|\[--strict\]))?$/u,
   /^aw-skill-eval spec validate <spec\.json>$/u,
   /^aw-skill-eval spec validate <spec>$/u,
   /^aw-skill-eval audit validate <audit\.json> --spec <spec\.json>$/u,
@@ -296,7 +297,7 @@ export async function verifyEvalRuntimeOwner() {
   const runnerBundles = []
   for (const platform of ['claude', 'codex']) {
     const resolved = await layoutHelper.resolveBundlePlatformRoot(runnerRoot, platform, { skills: './skills' })
-    const skillRoot = path.join(resolved.skillsRoot, 'run-aw-skill-evals')
+    const skillRoot = path.join(resolved.skillsRoot, 'aw-skill-eval')
     await closureValidator.validateRuntimeSkillClosure(skillRoot)
     const result = await assertRunnerSkillBundle(skillRoot)
     runnerBundles.push({
