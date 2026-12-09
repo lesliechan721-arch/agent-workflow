@@ -18,6 +18,7 @@ import { readJsonFile } from './json.js';
 import { readMarketplaceManifestAtPath } from './marketplace.js';
 import {
   hasBundlePlatformOverride,
+  readPluginGuideFile,
   resolveBundlePlatformRoot,
   resolveCatalogBundleLayoutMode,
   type CatalogBundleLayoutMode,
@@ -654,6 +655,7 @@ export async function validateBundleLayout(
       manifestPath: sourceManifestPath,
       manifest: sourceManifest,
     });
+    if (sourceManifest.agentGuide !== undefined) await readPluginGuideFile(pluginRoot, sourceManifest.agentGuide);
     await validateAwRuntimeLayout(pluginRoot, sourceManifest, layoutMode);
 
     const supportedPlatforms = resolveSupportedPlatforms(sourceManifest);

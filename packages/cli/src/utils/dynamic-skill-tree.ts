@@ -52,7 +52,10 @@ function normalizeYamlError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function validateCodexOpenAiYaml(rawContent: string): void {
+export function parseCodexOpenAiYaml(rawContent: string): {
+  interface?: Record<string, unknown>;
+  policy?: Record<string, unknown>;
+} {
   let parsed: unknown;
   try {
     parsed = YAML.parse(rawContent);
@@ -63,10 +66,17 @@ export function validateCodexOpenAiYaml(rawContent: string): void {
   if (!isRecord(parsed)) {
     throw new Error('openai.yaml 根节点必须是 object。');
   }
-  if (!isRecord(parsed.policy)) {
+  return {
+    interface: isRecord(parsed.interface) ? parsed.interface : undefined,
+    policy: isRecord(parsed.policy) ? parsed.policy : undefined,
+  };
+}
+
+export function validateCodexOpenAiYaml(rawContent: string): void {
+  const { policy } = parseCodexOpenAiYaml(rawContent);
+  if (!policy) {
     throw new Error('openai.yaml 的 policy 必须是 object。');
   }
-  const policy = parsed.policy;
   if (typeof policy.allow_implicit_invocation !== 'boolean') {
     throw new Error('openai.yaml 的 policy.allow_implicit_invocation 必须是 boolean。');
   }

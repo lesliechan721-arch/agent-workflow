@@ -1,10 +1,15 @@
 import { createHash } from 'node:crypto'
 
+import type { CatalogManifestV7Entry } from './types.js'
+
+export const PLUGIN_AGENT_GUIDE_CAPABILITY = 'aw.plugin-agent-guide.v1' as const
 export const CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY = 'aw.catalog-shared-platform-bundle.v1' as const
 
 export const AW_CAPABILITY_IDS = [
   'aw.cli-output.v2',
   'aw.plugin-manifest.v4',
+  'aw.dev-guide.v1',
+  PLUGIN_AGENT_GUIDE_CAPABILITY,
   'aw.plugin-skills.v1',
   'aw.skill-agent-placeholder.v1',
   'aw.plugin-build-config.v1',
@@ -57,6 +62,17 @@ export const AW_CAPABILITY_IDS = [
   'aw.self-check.v2',
   'aw.plugin-recovery.v3',
 ] as const
+
+export function getCatalogBuildCapabilities(entries: readonly Pick<CatalogManifestV7Entry, 'requires'>[]): AwCapabilityId[] {
+  // Some older installation paths read bundle manifests before checking entry capabilities.
+  // Advertise the new manifest field in the Catalog header before those readers open a bundle.
+  return normalizeAwCapabilities([
+    'aw.catalog-snapshot.v7',
+    CATALOG_SHARED_PLATFORM_BUNDLE_CAPABILITY,
+    ...(entries.some((entry) => entry.requires.aw.capabilities?.includes(PLUGIN_AGENT_GUIDE_CAPABILITY))
+      ? [PLUGIN_AGENT_GUIDE_CAPABILITY] : []),
+  ])
+}
 
 export type RegisteredAwCapabilityId = typeof AW_CAPABILITY_IDS[number]
 export type AwCapabilityId = string

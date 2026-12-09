@@ -10,6 +10,7 @@ import {
   normalizeAwCapabilities,
   type AwCapabilityId,
   type RegisteredAwCapabilityId,
+  PLUGIN_AGENT_GUIDE_CAPABILITY,
 } from './aw-capabilities.js'
 import { resolvePlatformHookDefinitions } from './hooks-contract.js'
 import { scanSkillCollectionAgentReferences } from './skill-agent-source.js'
@@ -89,6 +90,7 @@ export function deriveAwCapabilitiesFromManifest(
 ): AwCapabilityId[] {
   const capabilities: RegisteredAwCapabilityId[] = []
   if ((manifest as { schemaVersion?: number }).schemaVersion === 4) capabilities.push('aw.plugin-manifest.v4')
+  if (manifest.agentGuide !== undefined) capabilities.push(PLUGIN_AGENT_GUIDE_CAPABILITY)
   if (manifest.skills) capabilities.push('aw.plugin-skills.v1')
   if (manifest.nativeTools) capabilities.push('aw.native-tools.v3')
   if (manifest.buildConfig) capabilities.push('aw.plugin-build-config.v1')
@@ -193,6 +195,8 @@ export function deriveAwCapabilitiesFromManifest(
 }
 
 const COMMAND_CAPABILITIES: Readonly<Record<string, RegisteredAwCapabilityId>> = {
+  'dev guide': 'aw.dev-guide.v1',
+  'plugin guide': PLUGIN_AGENT_GUIDE_CAPABILITY,
   'self describe': 'aw.self-check.v2',
   'self check': 'aw.self-check.v2',
   'dev skill validate': 'aw.skill-validation.v2',
@@ -210,7 +214,7 @@ function commandCapabilities(group: string, command: string | undefined, tail: s
   const subcommand = tail.trim().split(/\s/u)[0] ?? ''
   let capability: RegisteredAwCapabilityId | undefined
   if (group === 'dev') {
-    capability = COMMAND_CAPABILITIES[`dev ${command} ${subcommand}`]
+    capability = COMMAND_CAPABILITIES[`dev ${command} ${subcommand}`] ?? COMMAND_CAPABILITIES[`dev ${command}`]
     if (!capability && command === 'plugin'
       && ['capabilities', 'create', 'remove', 'validate', 'test', 'build', 'status', 'requirements'].includes(subcommand)) {
       capability = 'aw.plugin-authoring.v2'

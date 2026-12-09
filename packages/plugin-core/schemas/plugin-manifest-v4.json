@@ -33,6 +33,10 @@
       "type": "string",
       "minLength": 1
     },
+    "agentGuide": {
+      "type": "string",
+      "pattern": "^\\./docs/.+\\.md$"
+    },
     "platforms": {
       "type": "array",
       "uniqueItems": true,

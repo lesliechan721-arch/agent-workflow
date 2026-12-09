@@ -19,6 +19,7 @@ import {
   isSkillIncludeMarkdown,
   loadDeclaredSkillIncludes,
   normalizeSkillRuntimeTarget,
+  readPluginGuideFile,
   preparePluginNativeTools, PLATFORM_TARGETS, type PlatformTarget, resolveBundlePlatformRoot,
   replaceIncludePlaceholders,
   scanPluginAwCliRequirements,
@@ -2163,6 +2164,10 @@ export async function bundleLocalPlugin(
 
     if (await fs.pathExists(path.join(plugin.rootDir, 'README.md'))) {
       await copyBundleRootFile(plugin.rootDir, outputRoot, 'README.md');
+    }
+    if (plugin.manifest.agentGuide !== undefined) {
+      const guide = await readPluginGuideFile(plugin.rootDir, plugin.manifest.agentGuide);
+      await fs.outputFile(path.join(outputRoot, guide.relativePath), guide.bytes);
     }
     for (const filePath of await collectAwRuntimeFiles(plugin)) {
       await copyBundleRootFile(plugin.rootDir, outputRoot, filePath);

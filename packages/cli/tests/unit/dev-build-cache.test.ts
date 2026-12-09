@@ -115,6 +115,23 @@ describe('development build cache', () => {
     expect(builds).toEqual(devBuildCacheContract.targets.map((target) => `${target.id}:clean`));
   });
 
+  it('invalidates the CLI TypeScript target when only a shipped guide changes', async () => {
+    const repoRoot = await createRepo();
+    const directory = path.join(repoRoot, 'packages/cli/guides/dev');
+    await fs.mkdir(directory, { recursive: true });
+    const guide = path.join(directory, 'projection.md');
+    await fs.writeFile(guide, '# First revision\n');
+    const builders = createBuilders(repoRoot, [], new Map());
+    await buildDevWithCache(repoRoot, { builders });
+    await fs.writeFile(guide, '# Other revision\n');
+    const { targets } = await buildDevWithCache(repoRoot, { builders });
+    expect(targets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ target: 'cli-typescript', reused: false }),
+      expect.objectContaining({ target: 'agent-skill-eval', reused: true }),
+      expect.objectContaining({ target: 'plugin-core', reused: true }),
+    ]));
+  });
+
   it('excludes tests, Vitest config, docs, evals, reports, and changes from all dev keys', async () => {
     const repoRoot = await createRepo();
     const builds: string[] = [];

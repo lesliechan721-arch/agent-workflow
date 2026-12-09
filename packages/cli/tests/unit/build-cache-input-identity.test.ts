@@ -27,6 +27,17 @@ import {
   writeRequiredOutputs,
 } from './build-cache.test-helper.js';
 describe('build cache input and environment identity', () => {
+  it('changes the full build fingerprint when only a shipped guide changes', async () => {
+    const repoRoot = await createRepo();
+    const directory = path.join(repoRoot, 'packages/cli/guides/dev');
+    await fs.mkdir(directory, { recursive: true });
+    const guide = path.join(directory, 'projection.md');
+    await fs.writeFile(guide, '# First revision\n');
+    const before = await computeBuildInputDigest(repoRoot);
+    await fs.writeFile(guide, '# Other revision\n');
+    expect(await computeBuildInputDigest(repoRoot)).not.toBe(before);
+  });
+
   it('keeps input and output entry boundaries unambiguous', async () => {
     const repoRoot = await createRepo();
     const inputRoot = path.join(repoRoot, 'collision-input');

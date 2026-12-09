@@ -2751,6 +2751,22 @@ function configurePublicCommands(program: Command, options: ProgramOptions, io: 
       const action = context('plugin.list', raw);
       io.result?.(await runActionWithContext(action, () => runPublicPluginList({ ...raw, cwd: options.cwd ?? process.cwd(), env: options.env, cliVersion: resolveCliVersion() }, action)));
     });
+  dev.command('guide').argument('[topic]')
+    .option('--list', 'List available guide topics')
+    .option('--with-capabilities', 'Include the topic’s authoring capabilities')
+    .action(async (topic: string | undefined, raw: { list?: boolean; withCapabilities?: boolean }) => {
+      const { runDevGuide } = await import('./commands/dev-guide.js');
+      const result = await runDevGuide({ topic, ...raw, awVersion: resolveCliVersion() });
+      writeJsonReceipt(io.stdout, result);
+      exit.exitCode = publicExitCode(result, result.diagnostics.some(({ code }) => code === 'unknownGuideTopic' || code === 'invalidArguments'));
+    });
+  plugin.command('guide').argument('<plugin>')
+    .action(async (selector: string) => {
+      const { runPluginGuide } = await import('./commands/plugin-guide.js');
+      const result = await runPluginGuide(selector, options.env);
+      writeJsonReceipt(io.stdout, result);
+      exit.exitCode = publicExitCode(result, result.status === 'failed');
+    });
   plugin.command('show').argument('<plugin>')
     .action(async (selector: string, raw: RawDiagnosticsOptions) => {
       const { runPublicPluginShow } = await import('./commands/public-plugin-query.js');
@@ -3184,7 +3200,8 @@ export async function runCli(argv: string[], options: CliRuntimeOptions = {}): P
       result.nextActions.push({ kind: 'command', argv: ['aw', 'dev', 'catalog', 'build'], reason: 'Build the Catalog after checking the source.', requiresConfirmation: false });
     }
     const invalid = id === 'plugin.config.suggestions' ? exitCode === 2
-      : result.diagnostics.some((diagnostic) => /invalidArguments|invalidOption|missingArgument|sensitiveConfigInputUnsupported/u.test(diagnostic.code));
+      : result.diagnostics.some(({ code }) => code === 'unknownGuideTopic'
+        || /invalidArguments|invalidOption|missingArgument|sensitiveConfigInputUnsupported/u.test(code));
     if (invalid && result.status !== 'partial') { result.status = 'failed'; result.data = {}; }
     return emit(result, invalid);
   } catch (error) {

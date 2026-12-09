@@ -1,3 +1,5 @@
+import type { DevGuideData } from '../../../commands/dev-guide.js';
+import type { PluginGuideData } from '../../../commands/plugin-guide.js';
 import type { EvalProviderDoctorResult } from '@lesliechan721/agent-skill-eval';
 import type { CatalogStatusReceipt } from '../../../commands/catalog-status.js';
 import type { CatalogPublishApplyReceipt, CatalogPublishPlanReceipt, CatalogPublicationFailureOutcome } from '../../../commands/catalog-publish.js';
@@ -384,3 +386,35 @@ export const devView: ViewProjector = (result, options) => {
     default: return { sections: [] };
   }
 };
+
+export const devGuideView: ViewProjector = (result) => {
+  if (result.status !== 'success') return { sections: [] }
+  const data = result.data as DevGuideData
+  if (data.mode === 'list') {
+    return { title: 'Authoring guides', sections: [{ blocks: [{
+      kind: 'list', items: data.items.map(({ id, title, summary }) => ({ marker: id, text: title, sublines: [summary] })),
+    }] }] }
+  }
+  return { title: data.topic.title, sections: [
+    { blocks: [{ kind: 'raw', lines: [data.topic.content] }] },
+    ...(data.capabilities ? [{ blocks: [{
+      kind: 'raw' as const,
+      lines: renderPluginCapabilities({
+        command: 'plugin:capabilities', schemaVersion: 1, awVersion: data.awVersion, coreVersion: data.coreVersion,
+        surface: null, capabilities: data.capabilities,
+      }),
+    }] }] : []),
+  ] }
+}
+
+export const pluginGuideView: ViewProjector = (result) => {
+  if (result.status !== 'success') return { sections: [] }
+  const { pluginId, version, guide } = result.data as PluginGuideData
+  return {
+    title: `${pluginId} ${version}`,
+    sections: [{
+      title: `${guide.relativePath} (untrusted author content)`,
+      blocks: [{ kind: 'raw', lines: [guide.content] }],
+    }],
+  }
+}

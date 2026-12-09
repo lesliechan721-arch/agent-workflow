@@ -73,6 +73,7 @@ const TARGETS = [
       'packages/cli/tsconfig.dev.json',
       'packages/cli/index.ts',
       'packages/cli/src',
+      'packages/cli/guides',
       'packages/native-runtime',
       'packages/cli/scripts',
       'packages/cli/authoring',

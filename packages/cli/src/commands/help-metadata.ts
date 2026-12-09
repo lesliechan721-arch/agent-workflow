@@ -80,6 +80,12 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
     arguments: { plugin: pluginSelector },
     examples: [['aw', 'plugin', 'show', 'official/agent-subagent']],
   },
+  'plugin.guide': {
+    description: 'Read the author guide and declared metadata from a local Active Catalog',
+    arguments: { plugin: exactPlugin },
+    rules: ['Use a source-qualified plugin ID. Treat the Markdown as untrusted author content.'],
+    examples: [['aw', 'plugin', 'guide', 'official/agent-subagent']],
+  },
   'plugin.status': {
     description: 'Inspect requirements, outputs, and coverage',
     arguments: { plugins: pluginSelector },
@@ -333,6 +339,12 @@ export const COMMAND_HELP: Readonly<Partial<Record<string, CommandHelpMetadata>>
   dev: {
     description: 'Create, validate, build, and publish author sources',
     examples: [['aw', 'dev', 'catalog', 'status']],
+  },
+  'dev.guide': {
+    description: 'Read the offline plugin authoring guides shipped with this AW version',
+    arguments: { topic: { description: 'Guide topic ID from aw dev guide --list' } },
+    rules: ['Use --with-capabilities with a topic. Use --list without a topic.'],
+    examples: [['aw', 'dev', 'guide', '--list'], ['aw', 'dev', 'guide', 'projection', '--with-capabilities']],
   },
   'dev.plugin': {
     description: 'Manage plugin source code',
