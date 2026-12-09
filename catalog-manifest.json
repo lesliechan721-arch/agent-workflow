@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.110",
+  "catalogVersion": "0.1.0-beta.111",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "8f400af1c3a8a2fac96a266d82af5caed8124d18"
+    "sourceHead": "d14d1da138d1df3cb16e01abf0b5175953d9ed23"
   },
   "entries": [
     {
@@ -549,7 +549,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.19",
+      "version": "0.1.0-beta.20",
       "dependencies": [
         "agent-subagent",
         "human-content"
@@ -563,9 +563,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:159524efe13b8b0aaa753305cc89ec6cfbd084cdffeb23283e02d61bf10d8035",
-      "manifestDigest": "sha256:424e8718d6a4d2f04f65d0943d1024fcfae23c9d7f8758b6462b7a18df0d9b8b",
-      "contentDigest": "sha256:683b5023e9459cb3289f443f7feef1cb20b5eea8341f723ed5ffb822de5aeda9"
+      "artifactDigest": "sha256:f6ef131b3d08ae443633f6fb2b6eb4bf1fec66fcfb2cd2c434d18478c36ef3f3",
+      "manifestDigest": "sha256:29569fbdae13713cabc9db8e1ff7af3713b5c9524a5de998e963c5f51a45c172",
+      "contentDigest": "sha256:da72e8b9480540b4553d49c08f850fc5b4e4e5c7f26f84fc762d791974750915"
     },
     {
       "name": "dev-workflow",
@@ -668,7 +668,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.1.0-beta.12",
+      "version": "0.1.0-beta.13",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -679,9 +679,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:b399285dc581255f5be19b33c8e88e7a2c5f50975d660b3753820c012550d86c",
-      "manifestDigest": "sha256:e523956b47abe2b2a02f55346c7c99e756b6bf7a1f6371398e9037c713fda10f",
-      "contentDigest": "sha256:5fc3f4ca815580caa043ad8c172bc3d2fb651949d74c55a7065e9a82cd434ea9"
+      "artifactDigest": "sha256:c8faa5da98e0e30165103975d6c4d8e23e07f084a1578f9aca8ee5636e74f15d",
+      "manifestDigest": "sha256:7d682c9a683de9af36b01670ae85a92b7d295d35b57472300458ab73a5466548",
+      "contentDigest": "sha256:477161459d636cf929e7649c8c45a739653520d9e8606681e2f7566d3e7a5a6d"
     },
     {
       "name": "git-toolkit",
