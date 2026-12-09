@@ -22,6 +22,7 @@ import { assertNoSensitiveConfigValues, calculateFileDigest } from './plugin-scr
 import { artifactValueDigest } from './artifact-plan.js';
 import { validateRuntimeSkillClosure } from './runtime-skill-closure.js';
 import { scanNodeImportContract } from './plugin-script-contract.js';
+import { realpathNative } from './state-paths.js';
 
 export interface VerifiedComponentFile {
   componentId: string;
@@ -140,7 +141,7 @@ async function directoryDigest(root: string): Promise<string> {
 }
 
 export async function resolvePlatformComponentResources(plugin: PluginMeta): Promise<PlatformRenderContextV3['resources']> {
-  const root = await fs.realpath(plugin.rootDir);
+  const root = await realpathNative(plugin.rootDir);
   const resources: PlatformRenderContextV3['resources'] = [];
   for (const sourceDir of plugin.manifest.artifacts?.sourceDirs ?? []) {
     const directory = await regularPath(root, sourceDir, true);
@@ -163,7 +164,7 @@ export async function resolveStaticPlatformResourceRoot(pluginRoot: string, plat
 export async function readStaticComponentResourceInputs(options: {
   plugin: PluginMeta; expected: ExpectedComponentSet; staticResourceRoot: string; capabilities: PlatformCapabilitiesV3;
 }): Promise<unknown> {
-  const root = await fs.realpath(options.plugin.rootDir);
+  const root = await realpathNative(options.plugin.rootDir);
   const skillSources = await Promise.all(options.expected.components.flatMap((component) =>
     component.kind === 'skill' ? Object.entries(component.content.files).flatMap(([file, resource]) =>
       'source' in resource && resource.source.kind === 'bundle' ? [{ componentId: component.id, file, source: resource.source.path }] : []) : [])
@@ -188,7 +189,7 @@ export async function verifyPlatformComponentResources(options: {
   plugin: PluginMeta; expected: ExpectedComponentSet; resources: PlatformRenderContextV3['resources'];
   capabilities: PlatformCapabilitiesV3; sensitiveValues: readonly string[]; staticResourceRoot?: string;
 }): Promise<VerifiedResourceClosure> {
-  const bundleRoot = await fs.realpath(options.plugin.rootDir);
+  const bundleRoot = await realpathNative(options.plugin.rootDir);
   const files: VerifiedComponentFile[] = [];
   const { bundleFiles, commandResources } = await collectBundleResources(options);
   const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'aw-component-closure-'));
@@ -293,7 +294,7 @@ async function collectBundleResources(options: {
   plugin: PluginMeta; expected: ExpectedComponentSet; resources: PlatformRenderContextV3['resources'];
   sensitiveValues: readonly string[]; staticResourceRoot?: string; capabilities: PlatformCapabilitiesV3;
 }): Promise<Pick<VerifiedResourceClosure, 'bundleFiles' | 'commandResources'>> {
-  const root = await fs.realpath(options.plugin.rootDir);
+  const root = await realpathNative(options.plugin.rootDir);
   const output = new Map<string, { path: string; bytes: Buffer; mode?: number; componentIds: string[] }>();
   const commandResources: VerifiedCommandResource[] = [];
   const requests = options.expected.components.flatMap((component) => {

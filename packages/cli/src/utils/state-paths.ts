@@ -90,13 +90,43 @@ export function resolveAwHome(
   );
 }
 
+function matchesNativeRealpathFastPath(resolved: string, native: string): boolean {
+  return native === resolved
+    || (process.platform === 'darwin'
+      && !resolved.startsWith('/private/')
+      && resolved !== '/private'
+      && native === `/private${resolved}`);
+}
+
+export function realpathNativeSync(inputPath: string): string {
+  const nativeRealpath = fs.realpathSync.native;
+  if (!nativeRealpath) return fs.realpathSync(inputPath);
+  const resolved = path.resolve(inputPath);
+  const native = nativeRealpath(resolved);
+  if (matchesNativeRealpathFastPath(resolved, native)) return native;
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? fs.realpathSync(resolved)
+    : native;
+}
+
+export async function realpathNative(inputPath: string): Promise<string> {
+  const nativeRealpath = fs.realpath.native;
+  if (!nativeRealpath) return fs.realpath(inputPath);
+  const resolved = path.resolve(inputPath);
+  const native = await nativeRealpath(resolved);
+  if (matchesNativeRealpathFastPath(resolved, native)) return native;
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? fs.realpath(resolved)
+    : native;
+}
+
 export function canonicalizePathThroughExistingAncestorSync(inputPath: string): string {
   const resolved = path.resolve(inputPath);
   let current = resolved;
   const missingSegments: string[] = [];
   while (true) {
     try {
-      return path.join(fs.realpathSync(current), ...missingSegments);
+      return path.join(realpathNativeSync(current), ...missingSegments);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       const parent = path.dirname(current);
@@ -113,7 +143,7 @@ export async function canonicalizePathThroughExistingAncestor(inputPath: string)
   const missingSegments: string[] = [];
   while (true) {
     try {
-      return path.join(await fs.realpath(current), ...missingSegments);
+      return path.join(await realpathNative(current), ...missingSegments);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       const parent = path.dirname(current);
@@ -190,7 +220,7 @@ export function createProjectLocationKey(projectKey: string): string {
 export async function resolveCanonicalRepoProjectKey(cwd: string): Promise<string> {
   const repoRoot = await resolveRepoRoot(cwd);
   try {
-    return await fs.realpath(repoRoot);
+    return await realpathNative(repoRoot);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;

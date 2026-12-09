@@ -87,7 +87,10 @@ export async function inspectGrokInstalledCopy(copyRoot: string, hostRoot: strin
 /** 1.0.77's list is an install inventory; inspect.enabled is not load evidence. */
 export async function inspectGrokDeployment(ctx: ReadContext, binding: DeploymentBinding, layout: DeploymentLayout,
   result: DeploymentObservation): Promise<void> {
-  const workspace = binding.scope.kind === 'user' ? await grokUserWorkspace(ctx.env ?? process.env) : undefined;
+  const env = ctx.env ?? process.env;
+  const workspace = binding.scope.kind === 'user'
+    ? await (ctx.nativeQuerySession ? ctx.nativeQuerySession.grokUserWorkspace(env) : grokUserWorkspace(env))
+    : undefined;
   const list = rows(JSON.parse(await queryNativeDeployment(ctx, binding, ['plugin', 'list', '--json'], workspace)));
   const name = layout.nativeIdentity.packageId;
   const matches = list.filter((row) => row.name === name);

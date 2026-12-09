@@ -1,5 +1,5 @@
 import { createCodexObservationWindow, type CodexNativeObservationSession } from '../utils/codex-native-observation.js';
-import { createSafeNeutralCwd } from '../intent/scope-context.js';
+import { createSafeNeutralCwd, grokUserWorkspace } from '../intent/scope-context.js';
 import { bindNativeCliRunnerSignal, getDefaultNativeCliRunner, runNativeCliChecked, type CodexManager, type NativeCliRunner } from '../utils/native-cli.js';
 import { installationInvocation, selectNativeProduct } from './discovery.js';
 import { canRetryReadOnlyProbeTimeout, resolveReadOnlyProbeBudget } from './read-only-retry-policy.js';
@@ -7,6 +7,7 @@ import type { DeploymentBinding, ReadContext } from './contracts.js';
 
 export interface NativeQuerySession {
   userCwd(env: NodeJS.ProcessEnv, forGrok?: boolean): Promise<string>;
+  grokUserWorkspace(env: NodeJS.ProcessEnv): Promise<string | undefined>;
   read(key: string, ctx: ReadContext, action: () => Promise<string>): Promise<string>;
   dispose(): Promise<void>;
 }
@@ -139,6 +140,7 @@ export async function withNativeObservationBatch<T>(options: BatchOptions,
 /** One read-only snapshot owns its neutral contexts and completed or failed inventories. */
 export function createNativeQuerySession(): NativeQuerySession {
   const neutral = new Map<string, Promise<Awaited<ReturnType<typeof createSafeNeutralCwd>>>>();
+  const grokWorkspaces = new Map<string, Promise<string | undefined>>();
   const reads = new Map<string, Array<{ runner: ReadContext['runner']; signal: ReadContext['signal']; result: Promise<string> }>>();
   let disposal: Promise<void> | undefined;
   const assertOpen = (): void => { if (disposal) throw new Error('nativeQuerySessionDisposed'); };
@@ -149,6 +151,26 @@ export function createNativeQuerySession(): NativeQuerySession {
       let cwd = neutral.get(key);
       if (!cwd) { cwd = createSafeNeutralCwd(env, forGrok); neutral.set(key, cwd); }
       return (await cwd).executionCwd;
+    },
+    async grokUserWorkspace(env) {
+      assertOpen();
+      const key = JSON.stringify(Object.entries(env).sort(([a], [b]) => a.localeCompare(b)));
+      let workspace = grokWorkspaces.get(key);
+      if (!workspace) {
+        const pending = grokUserWorkspace(env).then((resolved) => {
+          // Do not cache an absent workspace: createScopeContext({ readOnly: false })
+          // can materialize AW_HOME/runtime/user between read-only planning and
+          // rebuild preparation within the same ordinary observation window.
+          if (resolved === undefined && grokWorkspaces.get(key) === pending) grokWorkspaces.delete(key);
+          return resolved;
+        }, (error) => {
+          if (grokWorkspaces.get(key) === pending) grokWorkspaces.delete(key);
+          throw error;
+        });
+        workspace = pending;
+        grokWorkspaces.set(key, workspace);
+      }
+      return workspace;
     },
     async read(key, ctx, action) {
       assertOpen();
@@ -164,11 +186,14 @@ export function createNativeQuerySession(): NativeQuerySession {
     dispose() {
       disposal ??= (async () => {
         try {
-          await Promise.allSettled([...reads.values()].flatMap((entries) => entries.map((entry) => entry.result)));
+          await Promise.allSettled([
+            ...[...reads.values()].flatMap((entries) => entries.map((entry) => entry.result)),
+            ...grokWorkspaces.values(),
+          ]);
           const contexts = await Promise.allSettled(neutral.values());
           await Promise.all(contexts.map((context) => context.status === 'fulfilled' ? context.value.dispose() : undefined));
         } finally {
-          reads.clear(); neutral.clear();
+          reads.clear(); neutral.clear(); grokWorkspaces.clear();
         }
       })();
       return disposal;

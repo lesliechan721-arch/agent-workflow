@@ -245,7 +245,9 @@ export type RebuildCommandRuntime = Partial<RebuildExecutionContext> & {
   awaitSharedNativePreparation?: () => Promise<void>;
   nativeInstallBlockers?: ReadonlyMap<string, string>;
   /** Recheck inherited independent-directory providers when reviewed inputs change. */
-  recheckInheritedProviders?: (identity: RebuildTargetIdentity) => Promise<void>;
+  recheckInheritedProviders?: (identity: RebuildTargetIdentity, signal?: AbortSignal) => Promise<number | undefined>;
+  /** Current inputs mutation epoch used to detect queueing TOCTOU before leaf writes. */
+  inheritedProviderInputEpoch?: () => number;
   onInstallProgress?: (progress: InstallTaskProgress) => void;
   onInstallTargetState?: (identity: Pick<RebuildTargetIdentity, 'pluginId' | 'scope'> & { platform: PlatformTarget },
     state: 'running' | 'completed') => void;
@@ -4917,18 +4919,24 @@ async function runRebuildCommandInSession(
         visit(key);
         return providers;
       };
-      const verifyProviders = async (selection: ExecutionSelection, key: string) => {
+      const recheckInheritedProviders = async (
+        selection: ExecutionSelection,
+        key: string,
+        recheckSignal?: AbortSignal,
+      ): Promise<number | undefined> => {
+        const target = preparedTargets.get(key)?.target;
+        if (!target || !options.runtime?.recheckInheritedProviders || operationPreparationFailures.has(key)) return undefined;
+        try { return await options.runtime.recheckInheritedProviders(target.identity, recheckSignal); }
+        catch (error) {
+          if (recoveryInterruptionCode(error, recheckSignal ?? executionContext.signal)) throw error;
+          operationPreparationFailures.set(key, failedResult(selection.requestedMethod ?? options.command, target.identity,
+            error instanceof Error ? error.message : 'userProviderNotSatisfied'));
+          return undefined;
+        }
+      };
+      const verifyLocalProviders = async (selection: ExecutionSelection, key: string) => {
         const generation = currentGeneration();
         const target = preparedTargets.get(key)?.target;
-        if (target && options.runtime?.recheckInheritedProviders && !operationPreparationFailures.has(key)) {
-          try { await options.runtime.recheckInheritedProviders(target.identity); }
-          catch (error) {
-            if (recoveryInterruptionCode(error, executionContext.signal)) throw error;
-            operationPreparationFailures.set(key, failedResult(selection.requestedMethod ?? options.command, target.identity,
-              error instanceof Error ? error.message : 'userProviderNotSatisfied'));
-            return;
-          }
-        }
         if (generation === initialGeneration || !directProviders.get(key)?.length
           || !target || !providersReady(key) || operationPreparationFailures.has(key)) return;
         for (const provider of providerClosure(key)) {
@@ -5415,8 +5423,42 @@ async function runRebuildCommandInSession(
           }
           return resources;
         };
+        // Run full-tree inherited-provider inventory checks before acquiring the
+        // leaf write slot so read admission never conflicts with or deadlocks on it,
+        // and recheck if operation inputs advance while waiting for the write slot.
+        const runLeafWithInheritedRecheck = async (
+          selection: ExecutionSelection,
+          key: string,
+          index: number,
+          resources: InstallResource[],
+          callSignal?: AbortSignal,
+        ): Promise<void> => {
+          while (true) {
+            callSignal?.throwIfAborted();
+            const verifiedEpoch = await recheckInheritedProviders(selection, key, callSignal);
+            let retryForInputEpoch = false;
+            const execute = async () => {
+              if (verifiedEpoch !== undefined
+                && !operationPreparationFailures.has(key)
+                && options.runtime?.inheritedProviderInputEpoch
+                && options.runtime.inheritedProviderInputEpoch() !== verifiedEpoch) {
+                retryForInputEpoch = true;
+                return;
+              }
+              await verifyLocalProviders(selection, key);
+              await runSelection(selection, index);
+            };
+            if (admission) await admission.run(resources, execute, callSignal);
+            else await execute();
+            if (!retryForInputEpoch) return;
+          }
+        };
         if (admission && options.runtime?.batchInstallPlatform) {
           const selectedKeys = new Set(executionSelections.map((selection) => executionKey(selection, lockedPlan)));
+          const batchStop = new AbortController();
+          const batchSignal = executionContext.signal
+            ? AbortSignal.any([executionContext.signal, batchStop.signal])
+            : batchStop.signal;
           const tasks = executionSelections.flatMap((selection, index): InstallTask<void>[] => {
             const id = executionKey(selection, lockedPlan);
             const dependencies = directProviders.get(id)!.filter((key) => selectedKeys.has(key));
@@ -5430,34 +5472,46 @@ async function runRebuildCommandInSession(
               privatePackages.push(staging);
               const stage = `package-staging:\0${id}`;
               leaves.push({ id: stage, dependencies: prerequisites, resources: [], run: async () => {
-                if (!providersReady(id) || operationPreparationFailures.has(id)) return;
-                reportTargetState(selection, 'running');
-                try { await staging.prepare(); }
-                catch (error) {
-                  if (recoveryInterruptionCode(error, executionContext.signal)) throw error;
-                  operationPreparationFailures.set(id, failedResult(options.command, target!.identity,
-                    error instanceof Error ? error.message : String(error)));
+                try {
+                  await admission.run([], async () => {
+                    if (!providersReady(id) || operationPreparationFailures.has(id)) return;
+                    reportTargetState(selection, 'running');
+                    try { await staging.prepare(); }
+                    catch (error) {
+                      if (recoveryInterruptionCode(error, executionContext.signal)) throw error;
+                      operationPreparationFailures.set(id, failedResult(options.command, target!.identity,
+                        error instanceof Error ? error.message : String(error)));
+                    }
+                  }, batchSignal);
+                } catch (error) {
+                  batchStop.abort(error);
+                  throw error;
                 }
               } });
               prerequisites = [stage];
             }
-            leaves.push({ id, dependencies: prerequisites, resources, run: async () => {
-              await verifyProviders(selection, id);
-              await runSelection(selection, index);
+            leaves.push({ id, dependencies: prerequisites, resources: [], run: async () => {
+              try {
+                await runLeafWithInheritedRecheck(selection, id, index, resources, batchSignal);
+              } catch (error) {
+                batchStop.abort(error);
+                throw error;
+              }
             } });
             return leaves;
           });
-          await runInstallTasks(tasks, { admission, signal: executionContext.signal });
+          await runInstallTasks(tasks, { admission: null, signal: batchSignal });
         } else {
           for (const [index, selection] of executionSelections.entries()) {
             if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();
             const key = executionKey(selection, lockedPlan);
-            const execute = async () => {
-              await verifyProviders(selection, key);
-              await runSelection(selection, index);
-            };
-            if (admission) await admission.run(selectionWriteResources(key), execute, executionContext.signal);
-            else await execute();
+            await runLeafWithInheritedRecheck(
+              selection,
+              key,
+              index,
+              admission ? selectionWriteResources(key) : [],
+              executionContext.signal,
+            );
           }
         }
         if (options.runtime?.batchInstallPlatform) executionContext.signal?.throwIfAborted();

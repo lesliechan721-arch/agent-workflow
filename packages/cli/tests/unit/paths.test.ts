@@ -15,7 +15,13 @@ import {
   resolveCodexProjectKey,
 } from '../../src/utils/paths.js';
 import { setTestPathFenceHookForTests } from '../../src/utils/test-path-fence.js';
-import { resolveUserHome } from '../../src/utils/state-paths.js';
+import {
+  canonicalizePathThroughExistingAncestor,
+  canonicalizePathThroughExistingAncestorSync,
+  realpathNative,
+  realpathNativeSync,
+  resolveUserHome,
+} from '../../src/utils/state-paths.js';
 import { expectPathFenceViolation } from '../helpers/test-isolation.js';
 import {
   getCurrentSourceTestIsolation,
@@ -190,5 +196,68 @@ describe('project key paths', () => {
 
     expect(paths.configDir).toBe(path.join(repoRoot, '.codex'));
     expect(paths.configTomlPath).toBe(path.join(repoRoot, '.codex', 'config.toml'));
+  });
+
+  // Test Value Gate: realpathNative fast path must preserve caller letter-casing on
+  // case-insensitive macOS/Windows directories (like JS fs.realpath) while still
+  // resolving real symlinks so namespace safety, ownership physicalKey, and bundle roots match baseline.
+  it('preserves caller casing for non-symlink directories while still resolving real symlinks', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aw-case-paths-')));
+    tempDirs.push(root);
+
+    const actualDir = path.join(root, 'Config');
+    const nestedFile = path.join(actualDir, 'plugins', 'manifest.json');
+    await fs.outputFile(nestedFile, '{}');
+    const aliasLink = path.join(root, 'linked-config');
+    await fs.symlink(actualDir, aliasLink);
+
+    expect(realpathNativeSync(aliasLink)).toBe(fs.realpathSync(aliasLink));
+    expect(await realpathNative(aliasLink)).toBe(await fs.realpath(aliasLink));
+    expect(canonicalizePathThroughExistingAncestorSync(path.join(aliasLink, 'missing'))).toBe(
+      path.join(fs.realpathSync(actualDir), 'missing'),
+    );
+
+    const lowerDir = path.join(root, 'config');
+    if (await fs.pathExists(lowerDir)) {
+      const lowerNested = path.join(lowerDir, 'plugins', 'manifest.json');
+      const lowerMissing = path.join(lowerDir, 'plugins', 'future-child');
+      expect(realpathNativeSync(lowerDir)).toBe(fs.realpathSync(lowerDir));
+      expect(await realpathNative(lowerDir)).toBe(await fs.realpath(lowerDir));
+      expect(realpathNativeSync(lowerNested)).toBe(fs.realpathSync(lowerNested));
+      expect(await realpathNative(lowerNested)).toBe(await fs.realpath(lowerNested));
+      expect(canonicalizePathThroughExistingAncestorSync(lowerDir)).toBe(path.resolve(lowerDir));
+      expect(await canonicalizePathThroughExistingAncestor(lowerDir)).toBe(path.resolve(lowerDir));
+      expect(canonicalizePathThroughExistingAncestorSync(lowerMissing)).toBe(path.resolve(lowerMissing));
+      expect(await canonicalizePathThroughExistingAncestor(lowerMissing)).toBe(path.resolve(lowerMissing));
+
+      // Symlink pointing to a case-alias directory preserves JS fs.realpath target spelling.
+      const linkToLower = path.join(root, 'alias-to-lower');
+      await fs.symlink(lowerDir, linkToLower);
+      expect(realpathNativeSync(linkToLower)).toBe(fs.realpathSync(linkToLower));
+      expect(await realpathNative(linkToLower)).toBe(await fs.realpath(linkToLower));
+    }
+
+    // Non-ASCII case-folding (e.g. Greek Σ vs ς on macOS APFS) matches JS fs.realpath.
+    const sigmaDir = path.join(root, 'Σ');
+    await fs.ensureDir(sigmaDir);
+    const finalSigmaDir = path.join(root, 'ς');
+    if (await fs.pathExists(finalSigmaDir)) {
+      expect(realpathNativeSync(finalSigmaDir)).toBe(fs.realpathSync(finalSigmaDir));
+      expect(await realpathNative(finalSigmaDir)).toBe(await fs.realpath(finalSigmaDir));
+      expect(canonicalizePathThroughExistingAncestorSync(finalSigmaDir)).toBe(path.resolve(finalSigmaDir));
+      expect(await canonicalizePathThroughExistingAncestor(finalSigmaDir)).toBe(path.resolve(finalSigmaDir));
+    }
+
+    // Dot-dot normalization matches Node JS fs.realpath (lexical path.resolve first).
+    const rootNote = path.join(root, 'note.txt');
+    const nestedNote = path.join(actualDir, 'note.txt');
+    await fs.outputFile(rootNote, 'root');
+    await fs.outputFile(nestedNote, 'nested');
+    const viaLinkDotDot = path.join(aliasLink, '..', 'note.txt');
+    const viaMissingDotDot = path.join(root, 'does-not-exist', '..', 'note.txt');
+    expect(realpathNativeSync(viaLinkDotDot)).toBe(fs.realpathSync(viaLinkDotDot));
+    expect(await realpathNative(viaLinkDotDot)).toBe(await fs.realpath(viaLinkDotDot));
+    expect(realpathNativeSync(viaMissingDotDot)).toBe(fs.realpathSync(viaMissingDotDot));
+    expect(await realpathNative(viaMissingDotDot)).toBe(await fs.realpath(viaMissingDotDot));
   });
 });

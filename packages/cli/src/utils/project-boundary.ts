@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'fs-extra';
 
 import { resolveAwProjectRoot } from './plugin-config.js';
+import { realpathNative } from './state-paths.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,7 +20,7 @@ export async function assertCanonicalProjectManagedRoots(options: {
   managedPaths?: readonly string[];
 }): Promise<string> {
   const resolvedRepoRoot = path.resolve(resolveAwProjectRoot(options.cwd));
-  const canonicalRepoRoot = await fs.realpath(resolvedRepoRoot).catch(() => resolvedRepoRoot);
+  const canonicalRepoRoot = await realpathNative(resolvedRepoRoot).catch(() => resolvedRepoRoot);
 
   const managedPaths = new Set<string>([
     ...options.rootNames,
@@ -43,7 +44,7 @@ export async function assertCanonicalProjectManagedRoots(options: {
       }
       if (!stats) break;
     }
-    const realTarget = await fs.realpath(targetRoot).catch(() => targetRoot);
+    const realTarget = await realpathNative(targetRoot).catch(() => targetRoot);
     if (!isInsidePath(realTarget, canonicalRepoRoot)) {
       throw new Error(`Project managed root realpath 越界：${targetRoot}`);
     }

@@ -17,6 +17,7 @@ import {
   getClaudeHome,
   getCodexHome,
   canonicalizePathThroughExistingAncestorSync,
+  realpathNative,
   resolveAwHome,
   resolveAwHomeCanonical,
   resolveRepoRootSync,
@@ -1743,7 +1744,7 @@ export async function inventoryCatalogSourceReferences(options: {
   const references: CatalogSourceReference[] = [];
   const errors: CatalogSourceInventoryError[] = [];
   const canonicalProjectRoot = await inventoryRead({
-    operation: () => fs.realpath(repoRoot),
+    operation: () => realpathNative(repoRoot),
     absent: path.resolve(repoRoot),
     errors,
     location: repoRoot,

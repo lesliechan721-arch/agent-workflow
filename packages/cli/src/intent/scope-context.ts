@@ -7,7 +7,7 @@ import type { Scope } from '../types.js';
 import {
   canonicalizePathThroughExistingAncestor,
   createProjectLocationKey, ensureRegularDirectoryPath, getClaudeHome, getCodexHome,
-  readEnvironmentValue, resolveAbsoluteAwHome, resolveRequiredCanonicalRepoRoot, resolveUserHome,
+  readEnvironmentValue, realpathNative, resolveAbsoluteAwHome, resolveRequiredCanonicalRepoRoot, resolveUserHome,
 } from '../utils/state-paths.js';
 import { assertTestWritablePath } from '../utils/test-path-fence.js';
 
@@ -59,25 +59,27 @@ export async function assertNeutralAncestorChain(candidate: string, grokUserHome
     if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) {
       throw new Error(`userNeutralCwdUnsafe: non-directory ancestor ${current}`);
     }
-    // These markers can change backend configuration through upward discovery.
-    const globalDirs = ['.codex', '.claude', ...(grokUserHome ? ['.grok', '.agents'] : [])];
-    const globalFiles = ['AGENTS.md', 'CLAUDE.md', ...(grokUserHome ? ['GROK.md'] : [])];
-    const markers = ['.git', '.agent-workflows', '.aw-workspace.json', 'pnpm-workspace.yaml', ...globalDirs, ...globalFiles,
-      ...(grokUserHome && current === canonical ? ['.mcp.json'] : [])];
-    const markerStats = await Promise.all(markers.map((marker) =>
-      fs.lstat(path.join(current, marker)).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
-      })));
-    const markerIndex = markerStats.findIndex((markerStat, index) => {
-      if (!markerStat) return false;
-      // Grok reads ordinary global configuration at HOME from every cwd.
-      // Project markers, links and configuration at any other ancestor still block it.
-      const name = markers[index]!;
-      return current !== grokUserHome || !(globalDirs.includes(name) && markerStat.isDirectory()
-        || globalFiles.includes(name) && markerStat.isFile());
-    });
-    if (markerIndex !== -1) throw new Error(`userNeutralCwdUnsafe: ancestor marker ${path.join(current, markers[markerIndex]!)}`);
+    if (stat) {
+      // These markers can change backend configuration through upward discovery.
+      const globalDirs = ['.codex', '.claude', ...(grokUserHome ? ['.grok', '.agents'] : [])];
+      const globalFiles = ['AGENTS.md', 'CLAUDE.md', ...(grokUserHome ? ['GROK.md'] : [])];
+      const markers = ['.git', '.agent-workflows', '.aw-workspace.json', 'pnpm-workspace.yaml', ...globalDirs, ...globalFiles,
+        ...(grokUserHome && current === canonical ? ['.mcp.json'] : [])];
+      const markerStats = await Promise.all(markers.map((marker) =>
+        fs.lstat(path.join(current, marker)).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        })));
+      const markerIndex = markerStats.findIndex((markerStat, index) => {
+        if (!markerStat) return false;
+        // Grok reads ordinary global configuration at HOME from every cwd.
+        // Project markers, links and configuration at any other ancestor still block it.
+        const name = markers[index]!;
+        return current !== grokUserHome || !(globalDirs.includes(name) && markerStat.isDirectory()
+          || globalFiles.includes(name) && markerStat.isFile());
+      });
+      if (markerIndex !== -1) throw new Error(`userNeutralCwdUnsafe: ancestor marker ${path.join(current, markers[markerIndex]!)}`);
+    }
     const parent = path.dirname(current);
     if (parent === current) return canonical;
     current = parent;
@@ -91,12 +93,13 @@ export async function grokUserWorkspace(env: NodeJS.ProcessEnv, create = false):
   ]);
   const workspace = path.join(awHome, 'runtime', 'user');
   try {
+    if (!create && await realpathNative(workspace) !== workspace) return undefined;
     if (await assertNeutralAncestorChain(workspace, userHome) !== workspace) return undefined;
     if (create) {
       assertTestWritablePath(workspace, 'Grok User neutral cwd', '用隔离 AW_HOME 登记可写路径。');
       await ensureRegularDirectoryPath(workspace, 'Grok User neutral cwd');
     }
-    return await fs.realpath(workspace) === workspace ? workspace : undefined;
+    return await realpathNative(workspace) === workspace ? workspace : undefined;
   } catch {
     return undefined;
   }
