@@ -21,6 +21,7 @@ import {
   type EvalAudit,
   type EvalSpec,
 } from '../../src/index.js'
+import { sha256 } from '../../src/common.js'
 import { adaptConversationProviderCase } from '../../src/eval-run.js'
 
 const execFileAsync = promisify(execFile)
@@ -2037,5 +2038,35 @@ describe('EvalSpec v1 execution', () => {
       })
       await expect(readdir(path.join(data.root, 'output'))).rejects.toThrow()
     }
+  })
+
+  it('decodes UTF-8 BOM selected cases consistently across validate and run while preserving raw-byte digest', async () => {
+    const data = await fixture()
+    const casesPath = path.join(data.root, 'cases.json')
+    const original = await readFile(casesPath)
+    const bomBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), original])
+    await writeFile(casesPath, bomBytes)
+    const digest = await computeEvalFileDigest(casesPath)
+    expect(digest).toBe(sha256(bomBytes))
+    data.spec.cases.digest = digest
+    data.audit.caseDigest = digest
+    await Promise.all([
+      writeFile(data.specPath, `${JSON.stringify(data.spec, null, 2)}\n`),
+      writeFile(data.auditPath, `${JSON.stringify(data.audit, null, 2)}\n`),
+    ])
+
+    const casesCli = await execFileAsync(process.execPath, evalCliArgs('cases', 'validate', casesPath))
+    expect(JSON.parse(casesCli.stdout)).toMatchObject({
+      valid: true,
+      calculated: { casesDigest: digest, caseIds: ['case-1'] },
+    })
+
+    const execute = vi.fn(async () => ({ usage: null, grade: { passed: true, score: 1 } }))
+    const executed = await runManagedEval(data.specPath, {
+      auditPath: data.auditPath,
+      executeCustomProvider: execute as never,
+    })
+    expect(execute).toHaveBeenCalledOnce()
+    expect(executed.result.caseDigest).toBe(digest)
   })
 })

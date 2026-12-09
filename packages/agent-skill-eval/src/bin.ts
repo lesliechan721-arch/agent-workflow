@@ -2,7 +2,7 @@
 import path from 'node:path'
 import process from 'node:process'
 import { sha256 } from './common.js'
-import { readEvalContractFileBytes } from './eval-file.js'
+import { decodeEvalContractUtf8, readEvalContractFileBytes } from './eval-file.js'
 import {
   createEvalResultBinding,
   doctorEvalProviders,
@@ -60,7 +60,7 @@ async function validateCasesCommand(
   let output: CasesValidateOutput
   try {
     const { valid, errors, calculated } = await validateSelectedCases(
-      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
+      JSON.parse(decodeEvalContractUtf8(bytes)),
       { strict },
     )
     output = {

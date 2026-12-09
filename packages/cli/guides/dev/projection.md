@@ -54,4 +54,4 @@ aw dev review prepare plugins/demo --platform codex --scope user --out ./tmp-rev
 aw dev skill export team/demo --platform generic --scope user --out ./tmp-export --json
 ```
 
-注意两条命令的参数语义不同：`aw dev review prepare` 接收插件源码目录路径（如 `plugins/demo`），而 `aw dev skill export` 接收本地 Active Catalog 插件 ID（`<source/plugin>`，如 `team/demo`）。逐目标核对最终组件集合、调用元数据、命令/资源闭包与 `unmet` 缺口；一个 Native 平台通过不能替代另一平台或 `generic` 导出验证。
+注意两条命令的参数语义不同：`aw dev review prepare` 接收插件源码目录路径（如 `plugins/demo`），而 `aw dev skill export` 接收本地 Active Catalog 插件 ID（`<source/plugin>`，如 `team/demo`）且目标插件须声明支持该平台（默认脚手架仅含 `codex`、`claude`，验证 `generic` 前先在 manifest 移除或扩展 `platforms`）。逐目标核对最终组件集合、调用元数据、命令/资源闭包与 `unmet` 缺口；一个 Native 平台通过不能替代另一平台或 `generic` 导出验证。

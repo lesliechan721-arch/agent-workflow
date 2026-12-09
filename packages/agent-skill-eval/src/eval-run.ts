@@ -15,6 +15,7 @@ import {
   type EvalProviderVariant,
 } from './custom-process.js'
 import { validateEvalAuditFile } from './eval-audit.js'
+import { decodeEvalContractUtf8 } from './eval-file.js'
 import {
   computeEvalResultSummary,
   createEvalResultBinding,
@@ -470,7 +471,7 @@ export async function runEvalSpec(
   if (sha256(casesBytes) !== calculated.caseDigest) {
     throw new BoundInputChangedError('Selected cases changed after EvalSpec validation.')
   }
-  const document = parseSelectedCases(JSON.parse(casesBytes.toString('utf8')))
+  const document = parseSelectedCases(JSON.parse(decodeEvalContractUtf8(casesBytes)))
   if (document.suite.unitUnderTest !== calculated.spec.source.skill) {
     throw new Error('Selected cases unitUnderTest does not match EvalSpec source.skill.')
   }

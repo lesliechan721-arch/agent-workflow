@@ -84,6 +84,8 @@ const registry = new URL('../../dist/src/commands/aw-capabilities.js', import.me
 const guidePath = './docs/usage.md'
 const platformTargets = ['codex', 'generic']
 
+// Exercises the current CLI with guide capabilities removed to verify both Catalog-header
+// and per-entry (host + command) enforcement; shipped 0.1.0-beta.117 predates command-plugin entry checks.
 function runWithoutGuideCapabilities(args: string[], cwd: string, env: NodeJS.ProcessEnv) {
   const script = [
     'const { IMPLEMENTED_AW_CAPABILITIES: registry } = await import(process.argv[1]);',

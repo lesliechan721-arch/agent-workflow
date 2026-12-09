@@ -17,10 +17,14 @@ export async function readEvalContractFileBytes(filePath: string, label: string)
   return readFile(filePath)
 }
 
+export function decodeEvalContractUtf8(bytes: Uint8Array): string {
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+
 export async function readEvalContractFile(filePath: string, label: string): Promise<EvalContractFile> {
   const requestedPath = path.resolve(filePath)
   const bytes = await readEvalContractFileBytes(requestedPath, label)
-  const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  const raw = decodeEvalContractUtf8(bytes)
   return { path: requestedPath, raw, digest: sha256(bytes), value: JSON.parse(raw) as unknown }
 }
 
