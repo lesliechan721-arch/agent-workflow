@@ -58,7 +58,7 @@ var init_native_tool_reader = __esm({
 // commands/scripts/runtime/windows-native.mjs
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { fail } from "./contracts.mjs";
+import { fail, RuntimeError } from "./contracts.mjs";
 var spawnNative = spawn;
 var windowsJobTool;
 var inputLimit = 256 * 1024;
@@ -142,7 +142,10 @@ async function windowsNativeOperation(operation, input = {}) {
   const executable = await windowsJobExecutable();
   const started = performance.now();
   const failure = (reason, code = null, signal = null) => {
-    fail("platformOperationFailed", `A native Windows identity, access-control, or process operation failed. ${JSON.stringify({ operation, reason, elapsedMs: Math.round(performance.now() - started), timeoutMs, exitCode: Number.isSafeInteger(code) ? code : null, signal: ["SIGTERM", "SIGKILL", "SIGINT", "SIGABRT", "SIGBREAK"].includes(signal) ? signal : null })}`);
+    const exitCode = Number.isSafeInteger(code) ? code : null;
+    const error = new RuntimeError("platformOperationFailed", `A native Windows identity, access-control, or process operation failed. ${JSON.stringify({ operation, reason, elapsedMs: Math.round(performance.now() - started), timeoutMs, exitCode, signal: ["SIGTERM", "SIGKILL", "SIGINT", "SIGABRT", "SIGBREAK"].includes(signal) ? signal : null })}`);
+    error.nativeFailure = { operation, reason, exitCode };
+    throw error;
   };
   let bytes;
   try {

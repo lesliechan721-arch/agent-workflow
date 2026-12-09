@@ -6,7 +6,7 @@ import { safeSpawn } from './platform.mjs';
 import { processTable, stopOwnedTree } from './processes.mjs';
 import { createRun, createExecution, publishRun, removeExecution, openRun, openRuns, observeRun, recordFiles, readRecord,
   latestEventSequence, readEvents, readSnapshot, listRuns, readExecutionAnswer, readExecutionBinding, readExecutionRecovery, saveRecovery,
-  workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
+  classifyVanishedFileError, workerAlive, confirmedTreeStopped, expired, checkExpiry, removeScratch, terminal, delay } from './store.mjs';
 import { executionConfiguration, prepareResume, prepareRecover } from './runner.mjs';
 import { createProtocolState, createFrameDecoder } from './protocol.mjs';
 import { windowsJobExecutable } from './windows-native.mjs';
@@ -45,11 +45,24 @@ async function reportRun(run, request, { inline = true, fileOnly = Boolean(reque
   if (diagnostics.length) data.diagnostics = diagnostics;
   if (run.snapshot.initialization && request.showDiagnostics) data.initialization = run.snapshot.initialization;
   const budget = request.inlineBytes ?? DEFAULT_INLINE_BYTES;
-  if (data.path && inline && !request.meta && !fileOnly && budget > 0 && data.bytes <= budget) {
-    // A running worker can replace draft.md between metadata and body reads.
-    const body = await readUtf8Slice(data.path, 0, Math.max(budget, 4));
-    data.bytes = body.totalBytes;
-    if (data.bytes <= budget) data.text = body.text;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!data.path || !inline || request.meta || fileOnly || budget <= 0 || data.bytes > budget) break;
+    try {
+      // A running worker can replace or invalidate answer.md/draft.md between metadata and body reads.
+      const body = await readUtf8Slice(data.path, 0, Math.max(budget, 4));
+      data.bytes = body.totalBytes;
+      if (data.bytes <= budget) data.text = body.text;
+      break;
+    } catch (error) {
+      if (run.result || data.source !== 'live' || attempt === 2) throw error;
+      if (await classifyVanishedFileError(data.path, error, run.meta.owner, { nativeOperation: 'pathCheck' }) === 'rethrow') throw error;
+      const refreshed = await readExecutionAnswer(run, { allowVanished: true });
+      run.answer = refreshed;
+      data.answer = refreshed.kind;
+      data.bytes = refreshed.bytes;
+      data.path = refreshed.path;
+      data.source = refreshed.source;
+    }
   }
   if (data.path && data.text === undefined && !request.meta && !fileOnly) {
     data.read = `read --run ${data.run} --execution ${data.execution} --offset 0 --limit ${DEFAULT_INLINE_BYTES}`;
