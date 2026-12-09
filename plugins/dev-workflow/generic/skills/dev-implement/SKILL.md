@@ -22,7 +22,8 @@ metadata:
 - **消费者闭合与反假想抽象**：沿真实消费者同步更新接口、配置、导出、生成源与说明；不为假想未来加抽象、配置或兼容层；严禁放宽有效断言换绿灯。
 - **证据标注与不转嫁检查**：自己能跑的验证绝不推给用户；回复以对用户的实际变化开头，关键结论标注依据（实测输出 / 推断 / 未验证）。
 - **停止与累计预算**：优先按真实信号停止（目标达成、触发 `Attack the Premise` 前提被推翻、连续无新信息或遇真实权限/产品缺口）；同时继承调用方预算或默认设立明确上限（失败、重试与复跑均计入，换会话或换子代理不重置）。
-- **延后线索与旧债**：常规启动不读 `.dev-workflows/backlog.md`；仅用户点名清债/指定 `ID` 时按 `references/feedback-backlog.md` 读取（修完验证或转 Issue 后删行）；交付存在延后处理的维护线索或有实证的延后旧债/核心漏测时（无发现静默，不收猜测与风格偏好），末尾一句询问是否记入本地 `.dev-workflows/backlog.md`，确认后由主会话按同文件写入。
+- **写范围与硬化防扩围**：仅在当前任务写范围内做最小结构修复，超出写范围的仓库级硬化不在实现任务内越权扩围。
+- **延后线索与旧债**：常规启动零读取 `.dev-workflows/backlog.md`；仅用户点名特定卡片 `ID` 时按 `references/feedback-backlog.md` 读取核实（完成实现与验证后按同协议删卡回显并附计数尾行）。交付收口实际发现延后维护线索、有实证的延后旧债/核心漏测或同类重复摩擦时（无发现静默，不收猜测与风格偏好），末尾附一句轻量询问是否记入 `.dev-workflows/backlog.md` 卡片（经确认由主会话按 `references/feedback-backlog.md` 写入并附计数提醒）；需要仓库级复盘硬化时提示用户显式启动 `dev-retro` 或经 `dev-workflow` 复盘。
 
 ## 跨阶段工程判据（0 跳速查 + 按需单文件展开）
 
@@ -44,7 +45,7 @@ metadata:
 | 多步批量编辑、迁移或提交排序 | **Sequence Verifiable Units**：每小单元闭环验绿再推下一步；先失败测试再修复、先减法再重塑、先基线再优化 | `principles/sequence-verifiable-units.md` |
 | 非平凡编辑、迁移、分析或比对 | **Build the Lever**：确定性脚本胜过扇出子代理；手工做完第 1 份后写最小可复跑脚本检验（长期检查入 diff；一次性迁移脚本落 `<task>/tmp/` 或仓外临时目录；只读路线仅落仓外临时目录） | `principles/build-the-lever.md` |
 | 连续两次同前提修复失败同一检查 | **Attack the Premise（硬停）**：立刻停手不再打同类补丁，一句话写下共同前提并跑直接证伪实验 | `principles/attack-the-premise.md` |
-| 同一指令或纠正第 2 次出现 | **Encode Lessons in Structure**：在当前任务写范围内优先做最小结构修复；超出当前任务的仓库级硬化记收口并提示用户显式启动 `dev-retro` 审批，不在本任务内扩围 | `principles/encode-lessons-in-structure.md` |
+| 同一指令或纠正第 2 次出现 | **Encode Lessons in Structure**：优先把规则编码为结构与机械检查而非叠文字（架构消除 → 类型/Lint/CI 强拦 → 行为测试 → 文档）；新防线须先用坏样本跑红再删被替代文字 | `principles/encode-lessons-in-structure.md` |
 | 大输出、大文件、批量读或阶段切换 | **Guard the Context Window**：大负载外移子代理/文件，主线程传指针；阶段边界先分流是否留在当前会话（切环境提示启动 `dev-handoff` / 独立子任务派子代理），留本会话按 `继续 > 建议用户清空（先留指针）> 建议用户压缩` | `principles/guard-the-context-window.md` |
 
 ---
@@ -121,9 +122,9 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
      - **`dev-review`（聚焦盲区与质量）**：`dev-verify` 通过（或次要环境受阻但核心面已验）后，由主协调者直接加载执行，传入累计改动、主要实现模型家族、`dev-verify` 的 Delta 对账/实测结果/未覆盖盲区及 `spec.md` §4 与 Out of Scope（无 `spec.md` 传原始请求与 `plan.md`/`tasks/`），完成独立双轴审查、主控分诊及按需对抗实测。
 3. **Spec 疑点分流、阻塞修复与收敛硬停**：
    - **`需求/Spec 疑点` 分层处置**：属 `工程默认(可改)` 或技术基线失实的，主控回流架构/修订 `spec.md` §5 并推进；属 `用户已确认` 产品规则、体验或边界冲突的，**立即暂停**并将运行/代码证据交用户裁决。
-   - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（传冲突证据与目标不变量，不逐字口述新增正文以免架空干净上下文；`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理，有实证的延后旧债或核心漏测可在末尾经确认记入 `.dev-workflows/backlog.md`）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；命中 `dev-review` 完整复审门槛时，同步重跑完整独立 `dev-verify` + `dev-review`。
+   - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（传冲突证据与目标不变量，不逐字口述新增正文以免架空干净上下文；`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理，有实证的延后旧债或核心漏测可在末尾经确认记入 `.dev-workflows/backlog.md` 卡片）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；命中 `dev-review` 完整复审门槛时，同步重跑完整独立 `dev-verify` + `dev-review`。
    - **收敛硬停**：遵循 `dev-review` 完整审查 ≤ 2 轮上限；达上限仍阻塞，或同前提修复连败 2 次触发 `Attack the Premise` 证伪后仍未收拢时，立即硬停并交付证据给用户。
-4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，或本轮暴露同类重复缺陷，交付末尾分别一句话提示落地脚本/启动 `dev-verify-author` 或后续用 `dev-retro` 复盘硬化防线。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
+4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，末尾一句话提示落地脚本或启动 `dev-verify-author`；延后线索记卡、复盘衔接及点名卡片消费后删卡（若当前入口支持）按入口铁律与账本/分诊路线处理。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
 
 ## 安全暂停出口
 

@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-retro"
-  short_description: "复盘会话环境摩擦与历史重复错，先只读提案、批准后逐级硬化仓库。"
+  short_description: "复盘会话摩擦与重复错，先只读提案、批准后硬化仓库或本仓一手 Skill。"
   default_prompt: "$dev-retro 复盘当前会话与近期历史暴露的仓库摩擦和重复错，先输出只读分级提案待我批准。"
 policy:
   allow_implicit_invocation: false
