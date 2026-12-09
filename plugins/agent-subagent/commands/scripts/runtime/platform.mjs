@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
-import { fail } from './contracts.mjs';
+import { fail, RuntimeError } from './contracts.mjs';
 import { readWindowsShim, windowsPowerShellEnvironment, windowsShimEnvironment } from '../introspection/executable.mjs';
 import { windowsJobExecutable, windowsNativeOperation } from './windows-native.mjs';
 
@@ -107,7 +107,11 @@ async function checkedPathChain(target, kind) {
   const chain = [current];
   for (const part of path.relative(current, target).split(path.sep).filter(Boolean)) { current = path.join(current, part); chain.push(current); }
   for (const item of chain) {
-    const stat = await fs.lstat(item).catch(() => fail('pathMissing', 'A required runtime path is missing or unreadable.'));
+    const stat = await fs.lstat(item).catch((error) => {
+      const failure = new RuntimeError('pathMissing', 'A required runtime path is missing or unreadable.');
+      failure.missingLeaf = item === target && error?.code === 'ENOENT';
+      throw failure;
+    });
     if (stat.isSymbolicLink()) fail('pathSymlink', 'Links are not allowed in private runtime resources.');
     if (item === target ? (kind === 'file' ? !stat.isFile() : !stat.isDirectory()) : !stat.isDirectory()) fail('pathInvalid', 'A runtime path has an unsupported node type.');
   }

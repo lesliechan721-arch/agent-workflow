@@ -857,3 +857,57 @@ test('exclusive export keeps the old file and removes an incomplete new file', a
   await writeExclusiveText(failed, 'Complete.');
   assert.equal(await fs.readFile(failed, 'utf8'), 'Complete.');
 });
+
+// Test Value Gate: Windows aclVerify exit 250 on answer.md/draft.md means
+// missing only when lstat confirms ENOENT; present, replaced, invalidJson,
+// and EACCES failures must preserve platformOperationFailed.
+test('Windows answer verification distinguishes vanished turn files from native ACL failures', async (t) => {
+  const { readExecutionAnswer } = await import('../commands/scripts/runtime/store.mjs');
+  for (const scenario of ['vanished', 'dirRemoved', 'present', 'invalidJson', 'invalidJsonVanished', 'exit1Vanished', 'EACCES', 'replacement']) {
+    await t.test(scenario, async (t) => {
+      const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'aw-answer-acl-'));
+      t.after(() => fs.rm(root, { recursive: true, force: true }));
+      const origLstat = fs.lstat.bind(fs);
+      let failed = false;
+      let answerPath;
+      let runDirectory;
+      if (scenario === 'EACCES' || scenario === 'dirRemoved') {
+        t.mock.method(fs, 'lstat', async (target, ...args) => {
+          if (failed && target === answerPath) {
+            if (scenario === 'EACCES') throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+            await fs.rm(runDirectory, { recursive: true, force: true });
+          }
+          return origLstat(target, ...args);
+        });
+      }
+      const api = windowsHostFixture(t, async (_command, _args, _options, request) => {
+        if (!request) return { stdout: '"fixture","S-1-5-21-123-456-789-1001"\r\n' };
+        if (request.operation === 'aclVerify' && request.input.resources.some(({ target }) => target === answerPath)) {
+          if (['vanished', 'invalidJsonVanished', 'exit1Vanished'].includes(scenario)) await fs.unlink(answerPath);
+          else if (scenario === 'replacement') { await fs.unlink(answerPath); await fs.mkdir(answerPath); }
+          failed = true;
+          if (['invalidJson', 'invalidJsonVanished'].includes(scenario)) return { stdout: 'invalid JSON' };
+          return { code: scenario === 'exit1Vanished' ? 1 : 250 };
+        }
+        return { result: true };
+      });
+      const owner = await api.currentUserIdentity();
+      const run = await ownedExecution(root, owner, 'a'.repeat(11));
+      runDirectory = run.directory;
+      answerPath = path.join(run.directory, 'answer.md');
+      await fs.writeFile(answerPath, 'turn one');
+      if (scenario === 'vanished') {
+        assert.deepEqual(await readExecutionAnswer(run, { allowVanished: true }), { kind: 'missing', bytes: 0 });
+      } else {
+        await assert.rejects(readExecutionAnswer(run, { allowVanished: true }), (error) => {
+          assert.equal(error.code, 'platformOperationFailed');
+          const diagnostic = JSON.parse(error.message.slice(error.message.indexOf('{')));
+          assert.equal(diagnostic.operation, 'aclVerify');
+          assert.equal(diagnostic.reason, ['invalidJson', 'invalidJsonVanished'].includes(scenario) ? 'invalidJson' : 'processExit');
+          return true;
+        });
+      }
+      assert.equal(failed, true);
+    });
+  }
+});
