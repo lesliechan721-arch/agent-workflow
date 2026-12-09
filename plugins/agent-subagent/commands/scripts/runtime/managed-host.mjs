@@ -99,6 +99,7 @@ async function inspectCommand(host, selector, environment, workspace, options) {
 }
 
 async function commandMetadata(host, operation, args, environment, workspace, { signal } = {}) {
+  signal?.throwIfAborted();
   return await new Promise((resolve, reject) => {
     const child = spawn(host.nodeExecutable, [host.cliEntry, 'command', operation, ...args, '--json'], {
       cwd: workspace, env: { ...environment, AW_HOME: host.awHome, AW_COMMAND_HOST: JSON.stringify(host) },
@@ -106,10 +107,10 @@ async function commandMetadata(host, operation, args, environment, workspace, { 
     });
     const chunks = []; let bytes = 0;
     const maxBytes = (operation === 'list' ? 8 : 1) * 1024 * 1024;
-    const timer = setTimeout(() => { child.kill(); reject(new Error('Command inspection timed out.')); }, 10000);
+    const timer = signal ? null : setTimeout(() => { child.kill(); reject(new Error('Command inspection timed out.')); }, 10000);
     child.stdout.on('data', (chunk) => {
       bytes += chunk.length;
-      if (bytes > maxBytes) { child.kill(); reject(new Error('Command inspection exceeded its limit.')); }
+      if (bytes > maxBytes) { clearTimeout(timer); child.kill(); reject(new Error('Command inspection exceeded its limit.')); }
       else chunks.push(chunk);
     });
     child.once('error', (error) => { clearTimeout(timer); reject(error); });

@@ -5,6 +5,7 @@ import { deferred, readLines, within } from './acp-transport.mjs';
 import { renderCommunicationInstructions } from './common.mjs';
 import { ADAPTER_PROTOCOL_VERSION, LIMITS, messageId, object, RuntimeError, text, validateAcpPermission,
   validateRecoverRequest, validateRequest } from '../runtime/contracts.mjs';
+import { INTROSPECTION_TIMEOUT_MS } from '../introspection/process.mjs';
 import { validateIntrospectionRequest } from '../introspection/protocol.mjs';
 
 const requireAcp = (request) => {
@@ -12,6 +13,7 @@ const requireAcp = (request) => {
 };
 
 const STOP_GRACE = 1500;
+const PROBE_TIMEOUT_MS = INTROSPECTION_TIMEOUT_MS - 2500;
 const emit = (type, data) => process.stdout.write(`${JSON.stringify({ protocolVersion: ADAPTER_PROTOCOL_VERSION, type, ...data })}\n`);
 const timedOut = () => { throw new AdapterError('backendTimeout', 'The ACP executable did not respond in time.'); };
 
@@ -277,7 +279,7 @@ async function runProbe(request) {
         const dialect = await session.initialize();
         const details = await session.open();
         return describeModels(details, dialect);
-      })(), 7500, timedOut);
+      })(), PROBE_TIMEOUT_MS, timedOut);
     }
   } catch (error) {
     environment = { status: 'unavailable', code: (error instanceof AdapterError || error instanceof RuntimeError) ? error.code : 'backendInitializationFailed' };

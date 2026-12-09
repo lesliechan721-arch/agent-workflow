@@ -1,6 +1,6 @@
 {
   "schemaVersion": 7,
-  "catalogVersion": "0.1.0-beta.113",
+  "catalogVersion": "0.1.0-beta.114",
   "channel": "beta",
   "requires": {
     "aw": {
@@ -21,7 +21,7 @@
   },
   "release": {
     "state": "published",
-    "sourceHead": "e49e69cdfa393b64bba079ffab78cab7d059dc71"
+    "sourceHead": "84256e891ff51898b9b81d63f1200a0859c094ac"
   },
   "entries": [
     {
@@ -165,7 +165,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.3.0-beta.5",
+      "version": "0.3.0-beta.6",
       "dependencies": [
         "agent-subagent"
       ],
@@ -202,9 +202,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:bf2a23a207ff742b76275fb96eb268187f197c6c1e5120df14ead142f3bd8cb6",
-      "manifestDigest": "sha256:d3ea88104100f0c4785418540c519a057fd5106476bc2bd629892ce0eb4603d2",
-      "contentDigest": "sha256:2c4d45fea5ac65a228749c84d77d399e54c82153d4907e5f5e7020285a7605a0"
+      "artifactDigest": "sha256:624eb78659398b3860c050cfff43bc41f6be9667e40e056eeaa88fa9929ef540",
+      "manifestDigest": "sha256:8747543433091d6082651329e9dc62e3eb3731f9add08b0f4847b341989f4f31",
+      "contentDigest": "sha256:79f329cf27dae641a3a0e1f97589a090c725a9960e4d28982456659853d9badb"
     },
     {
       "name": "agent-orchestrate",
@@ -347,7 +347,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.9",
+      "version": "0.4.0-beta.10",
       "dependencies": [],
       "requires": {
         "aw": {
@@ -386,9 +386,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:5f5ef25c0408e5c3e152aa78e134c870209d9a420ac777239551afa1f6887307",
-      "manifestDigest": "sha256:58c74cbdf1d20b38278866aa8f3fcaee25d09b252be28861678b742a8a12d77c",
-      "contentDigest": "sha256:2fe4f98642c2820ad9710be11197d524746fdc41af71d4dc5b57e80d595635c2"
+      "artifactDigest": "sha256:9e40f385c17bd5391503682694a1209fba0704c5465a6055f85b4608099c414f",
+      "manifestDigest": "sha256:d685656d4b9b85df32466e4e73aba7fccb98cd9d0401511355f0352d3dc17c54",
+      "contentDigest": "sha256:b238a62e9ee772ab2bfb70e3bd2554241b598b9ab4af24958f91d7b2d4690266"
     },
     {
       "name": "aw-development-toolkit",
@@ -600,7 +600,7 @@
         ]
       },
       "kind": "host",
-      "version": "0.4.0-beta.8",
+      "version": "0.4.0-beta.9",
       "dependencies": [
         "agent-content-toolkit",
         "agent-orchestrate",
@@ -642,9 +642,9 @@
           ]
         }
       },
-      "artifactDigest": "sha256:548f5e807291fa01c49838487145a9ae15e9de3190d374bcfe2bcc9640b1bee7",
-      "manifestDigest": "sha256:fe927813771e9933847d9799155d019f59972719ec69fef59f8b4a2269bb12f7",
-      "contentDigest": "sha256:bc8ecd46e68073dd5c9a8f4f4b873f892ada3bec8493b15c81c14782a5fbd5e0"
+      "artifactDigest": "sha256:ddbd0d82a360c210ba19684a6c756a2a7df624012dd2c1242a8818c986a37c21",
+      "manifestDigest": "sha256:a797928470b141379a67d6e51cbb4ba4b311ba1e5e2235f94b18dcd8bf94e89a",
+      "contentDigest": "sha256:887a0a981a9753e9a6f10ae119a7b9297dc7bfab1810e8deb34cccaa61e9a49c"
     },
     {
       "name": "frontend-design",
