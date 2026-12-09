@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import path from 'node:path'
 import process from 'node:process'
+import { sha256 } from './common.js'
+import { readEvalContractFileBytes } from './eval-file.js'
 import {
   createEvalResultBinding,
   doctorEvalProviders,
@@ -9,13 +11,17 @@ import {
   validateEvalResultFile,
   validateEvalSpecFile,
   validateEvalProviderSuiteKind,
+  validateSelectedCases,
   validateSelectedCasesFile,
+  type CasesValidateOutput,
 } from './index.js'
 
+const casesValidateUsage = 'cases validate <cases.json> [--strict]'
 const help = `Usage: aw-skill-eval <command>
 
 Commands:
   spec validate <spec.json>
+  ${casesValidateUsage}
   audit validate <audit.json> --spec <spec.json>
   run <spec.json> --audit <audit.json> [--allow-unmanaged-processes]
   result validate <result.json> --spec <spec.json> --audit <audit.json>
@@ -32,6 +38,53 @@ function optionPath(argv: string[], name: string, usage: string): string {
   const index = argv.indexOf(name)
   if (index < 0 || !argv[index + 1] || argv.indexOf(name, index + 1) >= 0) throw new Error(usage)
   return requirePath(argv[index + 1], usage)
+}
+
+async function validateCasesCommand(
+  action: string | undefined,
+  value: string | undefined,
+  extra: string[],
+): Promise<void> {
+  const strict = extra[0] === '--strict'
+  let bytes: Buffer
+  try {
+    if (action !== 'validate' || !value || value.startsWith('-') || extra.length !== Number(strict)) {
+      throw new Error(`Usage: aw-skill-eval ${casesValidateUsage}`)
+    }
+    bytes = await readEvalContractFileBytes(path.resolve(value), 'selected cases')
+  } catch (error) {
+    process.exitCode = 2
+    throw error
+  }
+
+  let output: CasesValidateOutput
+  try {
+    const { valid, errors, calculated } = await validateSelectedCases(
+      JSON.parse(bytes.toString('utf8')),
+      { strict },
+    )
+    output = {
+      valid,
+      errors,
+      strict,
+      calculated: calculated && {
+        version: calculated.version,
+        suite: {
+          kind: calculated.suite.kind,
+          unitUnderTest: calculated.suite.unitUnderTest,
+          hasPolicy: Object.keys(calculated.suite.policy ?? {}).length > 0,
+        },
+        caseCount: calculated.cases.length,
+        caseIds: calculated.cases.map((entry) => entry.id),
+        casesDigest: sha256(bytes),
+      },
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    output = { valid: false, errors: [`Invalid JSON: ${error.message}`], strict, calculated: null }
+  }
+  process.stdout.write(`${JSON.stringify(output, null, 2)}\n`)
+  if (!output.valid) process.exitCode = 1
 }
 
 async function boundSpec(specPath: string): Promise<{
@@ -79,6 +132,10 @@ async function main(argv: string[]): Promise<void> {
     return
   }
   const [command, action, value, ...extra] = argv
+  if (command === 'cases') {
+    await validateCasesCommand(action, value, extra)
+    return
+  }
   if (command === 'doctor') {
     if (action !== '--json' || value !== undefined || extra.length !== 0) {
       throw new Error('Usage: aw-skill-eval doctor --json')

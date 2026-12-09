@@ -197,10 +197,12 @@ export {
   validateSelectedCasesFile,
 } from './selected-cases.js'
 export type {
+  CasesValidateOutput,
   SelectedCasesDocument,
   SelectedCaseSuite,
   SelectedCaseSuiteKind,
   SelectedEvalCase,
+  ValidateSelectedCasesOptions,
 } from './selected-cases.js'
 export {
   inspectTriggerAppServerConfigWarning,
