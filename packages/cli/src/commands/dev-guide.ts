@@ -13,14 +13,14 @@ interface DevGuideTopic {
 }
 
 const topics: readonly DevGuideTopic[] = [
-  { id: 'plugin-basics', title: 'Plugin basics', summary: 'Create, validate, and build a plugin.', surfaces: ['manifest', 'scripts'] },
-  { id: 'components', title: 'Plugin components', summary: 'Choose and declare Skills, agents, hooks, instructions, and MCP servers.', surfaces: ['extensions', 'mcp', 'hook-handlers'] },
-  { id: 'config', title: 'Plugin configuration', summary: 'Declare fields, profiles, configuration references, and suggestions.', surfaces: ['config', 'scripts'] },
-  { id: 'projection', title: 'Platform projection', summary: 'Choose static assembly, fragments, or dynamic component rendering.', surfaces: ['artifacts', 'platform-components', 'platform-capabilities'] },
-  { id: 'managed-commands', title: 'Managed commands', summary: 'Expose static or dynamic routes from a managed command package.', surfaces: ['managed-commands', 'extensions'] },
-  { id: 'native-tools', title: 'Native tools', summary: 'Declare host tool definitions and bind their consumers.', surfaces: ['native-tools'] },
-  { id: 'build-sharing', title: 'Build and resource sharing', summary: 'Assemble Skills and share build or runtime resources between plugins.', surfaces: ['build-config'] },
-  { id: 'catalog-release', title: 'Catalog releases', summary: 'Build, validate, and publish a Catalog snapshot.', surfaces: ['manifest'] },
+  { id: 'plugin-basics', title: 'Plugin basics', summary: 'Create, validate, build, or remove a plugin; declare Manifest v4 (host vs command), agentGuide, requirements, and review inspect/prepare.', surfaces: ['manifest', 'scripts'] },
+  { id: 'components', title: 'Plugin components', summary: 'Declare Skills (manual vs model invocation), Agents (agentOverrides & aw.agent), Hooks, Instructions, MCP servers, and command Permissions.', surfaces: ['extensions', 'mcp', 'hook-handlers'] },
+  { id: 'config', title: 'Plugin configuration', summary: 'Declare Config v5 fields, platformOnly v1-v4, local/cross-plugin $ref and valueRef, Suggestions v2, summaries, sensitive rules, and runtimeConfig.', surfaces: ['config', 'scripts'] },
+  { id: 'projection', title: 'Platform projection', summary: 'Adapt across 8 platforms; choose static buildConfig/skillIncludes, cross-plugin fragments, or dynamic artifacts Renderer (Context/Plan v3).', surfaces: ['artifacts', 'platform-components', 'platform-capabilities'] },
+  { id: 'managed-commands', title: 'Managed commands', summary: 'Expose static or dynamic routes, versioned contracts, runtimeConfig, standalone kind="command" packages, aw.command, and host command permissions.', surfaces: ['managed-commands', 'extensions'] },
+  { id: 'native-tools', title: 'Native tools', summary: 'Declare host nativeTools protocols (aw.windows-job.v1), controlled consumers, offline reader integration, and --native-mode verification.', surfaces: ['native-tools'] },
+  { id: 'build-sharing', title: 'Build and resource sharing', summary: 'Configure Node builds, cacheable, static Skill assembly (skillIncludes/skillRuntimeFiles/generated), runtimeExports/buildImports, and capability propagation.', surfaces: ['build-config'] },
+  { id: 'catalog-release', title: 'Catalog releases', summary: 'Create/version Catalog Workspaces, activate/sync local dev sources, generate GitHub Actions CI (init-ci), run publish ci or plan/apply, and export portable Skills.', surfaces: ['manifest'] },
 ]
 
 interface DevGuideVersion {

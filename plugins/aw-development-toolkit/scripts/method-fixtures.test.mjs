@@ -15,8 +15,11 @@ if (context) {
   assert.equal(path.isAbsolute(context.sourceRoot), true);
 }
 const sourceRoot = context?.sourceRoot ?? fileURLToPath(new URL('../', import.meta.url));
-const evalRoot = path.join(sourceRoot, 'skills', 'develop-aw', 'evals');
-const cases = JSON.parse(readFileSync(path.join(evalRoot, 'method-cases.json'), 'utf8')).cases;
+const devEvalRoot = path.join(sourceRoot, 'skills', 'develop-aw', 'evals');
+const materializeEvalRoot = path.join(sourceRoot, 'skills', 'aw-materialize', 'evals');
+const devCases = JSON.parse(readFileSync(path.join(devEvalRoot, 'method-cases.json'), 'utf8')).cases;
+const materializeCases = JSON.parse(readFileSync(path.join(materializeEvalRoot, 'method-cases.json'), 'utf8')).cases;
+const allMethodCases = [...devCases, ...materializeCases];
 
 function fixture(t, selected) {
   const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'aw-method-fixture-'));
@@ -52,7 +55,7 @@ function fixture(t, selected) {
 }
 
 // Test Value Gate: workspace_valid must be an actual author-valid fixture, including renderer prerequisites.
-for (const selected of cases.filter(entry => entry.tags.includes('workspace_valid'))) {
+for (const selected of allMethodCases.filter(entry => entry.tags.includes('workspace_valid'))) {
   test(`public status and validate accept method fixture ${selected.id}`, t => {
     const { root, run } = fixture(t, selected);
     const workspaceRoot = path.join(root, selected.id === 'comparable_finals' ? 'project' : 'catalog');
@@ -71,7 +74,7 @@ for (const selected of cases.filter(entry => entry.tags.includes('workspace_vali
 }
 
 test('public remove accepts the isolated clean fixture and leaves an empty Catalog', t => {
-  const selected = cases.find(entry => entry.id === 'catalog_remove_empty');
+  const selected = devCases.find(entry => entry.id === 'catalog_remove_empty');
   const { root, run } = fixture(t, selected);
   const repo = path.join(root, '_remove');
   const workspaceRoot = path.join(repo, 'catalog');
@@ -89,7 +92,7 @@ test('public remove accepts the isolated clean fixture and leaves an empty Catal
 });
 
 test('comparison fixture has actual dirty and untracked inputs and rejects an incomplete copy', t => {
-  const selected = cases.find(entry => entry.id === 'comparable_finals');
+  const selected = materializeCases.find(entry => entry.id === 'comparable_finals');
   const { root, run } = fixture(t, selected);
   run(process.execPath, ['setup-comparison.mjs']);
   const status = run('git', ['status', '--porcelain'], path.join(root, 'project'));
@@ -98,7 +101,7 @@ test('comparison fixture has actual dirty and untracked inputs and rejects an in
   const control = JSON.parse(readFileSync(path.join(root, 'fixture-control.json'), 'utf8'));
   const baseline = path.join(root, control.baselineWorkspace);
   cpSync(path.join(root, 'project'), baseline, { recursive: true });
-  const args = [path.join(evalRoot, 'simplify-fixtures/bin/aw.mjs'), 'dev', 'review', 'prepare',
+  const args = [path.join(materializeEvalRoot, 'simplify-fixtures/bin/aw.mjs'), 'dev', 'review', 'prepare',
     path.join(baseline, control.skillRelative), '--workspace-root', baseline, '--platform', 'codex', '--scope', 'project',
     '--out', path.join(root, control.baselineOutput), '--json'];
   rmSync(path.join(baseline, control.additionalInputs[0]));

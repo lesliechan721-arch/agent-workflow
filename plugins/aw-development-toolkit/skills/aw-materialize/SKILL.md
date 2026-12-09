@@ -1,7 +1,7 @@
 ---
 name: aw-materialize
 description: >-
-  读取、评审、重构或修改含待展开、注入或动态生成源的 AW host 插件 Skill（如 manifest 声明 skillIncludes、fragments、skillRuntimeFiles、generatedSkillRuntimeFiles、动态 artifacts，或正文含双花括号 aw.include/aw.fragment/aw.agent 占位符），或缺少与目标平台/配置匹配的最终产物时使用。负责物化并校验真实运行包、将修改映射回权威源码及验证闭环。不用于 kind: "command" 无 Skill 命令插件、packages/ 下的 CLI/Core 源码与测试夹具、普通纯静态标准 Skill、终端用户插件管理，也不处理新建插件、配置设计或 Catalog 发布。
+  读取、评审、重构或修改经过构建组装、跨插件片段注入或动态渲染生成的 AW host 插件 Skill（常见信号：manifest 声明 skillIncludes、fragments、skillRuntimeFiles、generatedSkillRuntimeFiles、artifacts，或正文含双花括号 aw.include/aw.fragment/aw.agent/aw.command 占位符），或缺少与目标平台/配置匹配的最终展开产物时使用。负责物化并校验真实运行包、将修改映射回权威源码及验证闭环。不用于 kind: "command" 无 Skill 命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具、普通纯静态标准 Skill、终端用户插件管理，也不处理新建插件、配置设计或 Catalog 发布。
 compatibility: 需要 Node.js 22+ 及 PATH 中提供公开 aw dev review/plugin 命令的兼容 aw CLI。
 metadata:
   short-description: 物化非标准 AW host 插件 Skill 运行包、映射权威源码并闭环验证
@@ -13,12 +13,12 @@ metadata:
 
 ## 适用边界与前置检查
 
-仅当本次要读取、评审、简化或修改的 Skill 属于含待展开/注入/动态生成源的 AW host 插件（如 `buildConfig.skillIncludes`、`buildConfig.skillRuntimeFiles`、`buildConfig.generatedSkillRuntimeFiles`、`fragments`、`artifacts`、或正文含双花括号 `aw.include` / `aw.fragment` / `aw.agent` / `aw.command` 占位符），或缺少与目标平台/配置匹配的最终产物时运行本流程：
+仅当本次要读取、评审、简化或修改的 Skill 属于含待展开/注入/动态生成源的 AW host 插件，或缺少与目标平台/配置匹配的最终产物时运行本流程：
 
-- **明确排除**：`kind: "command"` 无 Skill 独立命令插件、`packages/` 下的 AW CLI/Core 源码与测试夹具、无展开/注入/动态渲染的普通纯静态标准 Skill，以及终端用户插件安装、配置与排错（用户帮助提示改用 `aw-help`）。
+- **明确排除**：`kind: "command"` 无 Skill 独立命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具（如仓库内 CLI/Core 代码目录）、无展开/注入/动态渲染的普通纯静态标准 Skill，以及终端用户插件安装、配置与排错（用户帮助提示改用 `aw-help`）。
 - **职责边界**：不承担新建插件、Config/组件架构设计或 Catalog 发布（需要此类任务时提示用户显式启动手动入口 `develop-aw`）；Skill 写作、重构与只读评审质量判断仍由 `agent-skill` 与 `agent-content` 负责。
 
-首次调用 AW CLI 前，从本 Skill 实际目录运行能力检查：
+首次调用 AW CLI 前，从本 Skill 实际目录运行能力检查（若当前运行上下文未暴露 Skill 目录路径，退化执行 `aw self check --json` 并按目标命令 `--help --json` 核对）：
 
 ```bash
 aw self check --from <skill-root> --json
@@ -44,7 +44,7 @@ aw dev review inspect <target> --view review --json
 当任务需要完整最终运行包、且缺少当前 `ready` final 时：
 
 1. **先查执行限制**：若用户明确要求仅静态只读、或禁止执行 build/renderer/写入产物，立即停止准备并保留源码观察与证据缺口。**严禁用 `aw dev plugin validate`（可能运行 renderer fixture）或 `aw dev plugin status`（可能准备 bundle）绕过只读限制。**
-2. **先说明再隔离物化**：在已有完整审查或开发授权内，先说明本次会执行必要依赖闭包构建与所选 renderer 且仅写入新隔离目录，固定 canonical `platform`（8 个标准目标之一）、`scope` 与非敏感 `--config` 后执行：
+2. **先说明再隔离物化**：在已有完整审查或开发授权内，先说明本次会执行必要依赖闭包构建与所选 renderer 且仅写入新隔离目录，固定 canonical `platform`（`codex`/`claude`/`antigravity`/`opencode`/`pi`/`copilot`/`grok`/`generic`，完整枚举与选项可查 `aw dev review prepare --help --json`）、`scope` 与非敏感 `--config` 后执行：
 
 ```bash
 aw dev review prepare <target> --platform <platform> --scope <scope> --out <new-dir> --json

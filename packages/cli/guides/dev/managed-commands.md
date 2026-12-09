@@ -1,12 +1,6 @@
 # 托管命令、独立命令插件与宿主权限
 
-为 Skill、终端用户或外部程序提供稳定跨平台命令入口、版本化契约或无宿主独立命令包时使用。完整路由、运行配置与权限字段以本机 CLI 为准：
-
-```sh
-aw dev guide managed-commands --with-capabilities --json
-aw dev plugin capabilities --surface managed-commands --json
-aw dev plugin capabilities --surface extensions --json
-```
+为 Skill、终端用户或外部程序提供稳定跨平台命令入口、版本化契约或无宿主独立命令包时使用。完整路由、运行配置与权限字段以本机 CLI 为准——若本次读取未附带 `capabilities`，补跑 `aw dev guide managed-commands --with-capabilities --json`（或按需单查 `aw dev plugin capabilities --surface managed-commands --json` / `--surface extensions`）。
 
 ## 独立命令插件（`kind: "command"`）vs 宿主伴生命令
 

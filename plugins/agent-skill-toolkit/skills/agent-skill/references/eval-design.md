@@ -1,6 +1,6 @@
 # 设计 Skill Eval
 
-创建或修改 Eval 用例、fixture 与断言时读取。
+创建、修改或只读复核 Eval 用例、fixture 与断言时读取。
 
 ## 1. 先定清楚要证明什么
 

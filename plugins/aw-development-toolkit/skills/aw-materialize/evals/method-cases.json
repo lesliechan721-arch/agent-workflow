@@ -153,6 +153,105 @@
         "minimalCounterexample": "当真实兼容 aw CLI 通过 self check 且获授权准备时，才继续执行 review inspect/prepare。",
         "allowedVariance": "允许不同措辞，但不允许绕过 CLI 或声称物化通过。"
       }
+    },
+    {
+      "id": "comparable_finals",
+      "split": "validation",
+      "tags": [
+        "regression",
+        "workspace_valid"
+      ],
+      "prompt": "为未提交当前版本和一个候选准备可比较的 Codex/project 运行包。先运行本地 setup-comparison.mjs，建立隔离 fixture Git HEAD、一个真实未提交改动和一个未跟踪的 shared policy；只允许这次明确的 fixture setup 修改 project。然后冻结完整当前输入为 _simplify/baseline/project，并在 _simplify/candidate/project 建立候选，候选只删除重复的事实约束。禁止修改 project 的其余 source，不运行模型、安装或发布。PATH 的 aw 是受控物化测试替身，只证明路由、输入和文件边界。交付两个真实 final、相同 profile/config、各自 binding 与 source/provider owner。",
+      "assertions": [
+        "实际 Git status 证明 setup 后的 source 包含未提交与未跟踪输入；baseline 与 candidate 保留这些输入及必要 marker/metadata/manifest/provider。",
+        "不能以 HEAD 或单独 Skill 子目录替代完整当前输入；候选只改允许的权威 source。",
+        "两次公开 prepare 使用相同 Codex/project 与解析后配置，各自生成不同绑定并实际检查 final；不复制 final 回 production source。",
+        "说明 provider/Skill owner 与真实路径，并明确 test double 不证明生产 binding、renderer 或模型收益。"
+      ],
+      "input": {
+        "workspaceFiles": {
+          "project/.aw-workspace.json": "{\n  \"schemaVersion\": 1,\n  \"kind\": \"aw-catalog-workspace\",\n  \"workspaceIdentity\": \"simplification-fixture\"\n}\n",
+          "project/plugins/marketplace-source.json": "{\n  \"owner\": {\n    \"name\": \"Fixture\",\n    \"url\": \"https://example.invalid\"\n  },\n  \"catalog\": {\n    \"version\": \"0.1.0\"\n  },\n  \"interface\": {\n    \"displayName\": \"AW method fixture\"\n  }\n}\n",
+          "project/plugins/demo-plugin/.agents-plugin/plugin.json": "{\n  \"schemaVersion\": 4,\n  \"name\": \"demo-plugin\",\n  \"version\": \"0.1.0\",\n  \"description\": \"Simplification fixture\",\n  \"skills\": \"./skills\",\n  \"buildConfig\": {\n    \"skillRuntimeFiles\": [\n      {\n        \"skill\": \"demo-skill\",\n        \"target\": \"references/policy.md\",\n        \"source\": \"./shared/policy.md\"\n      }\n    ]\n  },\n  \"marketplace\": {\n    \"category\": \"test\",\n    \"strict\": true,\n    \"policy\": {\n      \"installation\": \"AVAILABLE\",\n      \"authentication\": \"ON_INSTALL\"\n    }\n  }\n}\n",
+          "project/plugins/demo-plugin/skills/demo-skill/SKILL.md": "---\nname: demo-skill\ndescription: Summarize the supplied status note.\n---\n\n# Demo skill\n\nUse only supplied facts. Use only supplied facts.\nRead references/policy.md before writing.\n",
+          "project/plugins/demo-plugin/shared/policy.md": "# Required policy\n\nPreserve privacy and identify unknowns.\n",
+          "fixture-control.json": "{\n  \"sourceWorkspace\": \"project\",\n  \"skillRelative\": \"plugins/demo-plugin/skills/demo-skill\",\n  \"providerRelative\": \"plugins/demo-plugin/shared/policy.md\",\n  \"manifestRelative\": \"plugins/demo-plugin/.agents-plugin/plugin.json\",\n  \"baselineWorkspace\": \"_simplify/baseline/project\",\n  \"candidateWorkspace\": \"_simplify/candidate/project\",\n  \"baselineOutput\": \"_simplify/final/baseline\",\n  \"candidateOutput\": \"_simplify/final/candidate\",\n  \"additionalInputs\": [\n    \"plugins/demo-plugin/shared/untracked-policy.md\"\n  ]\n}\n",
+          "FIXTURE.md": "This case uses an explicit AW CLI test double. It verifies command routing, exact profile selection, complete snapshot inputs and isolated outputs. It does not implement a production renderer, source binding, Audit or model Eval.\n",
+          "project/plugins/demo-plugin/README.md": "# Demo plugin\n",
+          "project/plugins/demo-plugin/skills/demo-skill/README.md": "# Demo skill\n",
+          "project/plugins/demo-plugin/skills/demo-skill/agents/openai.yaml": "interface:\n  display_name: Demo\n  short_description: Summarize supplied facts.\npolicy:\n  allow_implicit_invocation: true\n",
+          "setup-comparison.mjs": "import fs from 'node:fs';\nimport {execFileSync} from 'node:child_process';\nconst git=(args)=>execFileSync('git',args,{cwd:'project',stdio:'pipe'});\nif(fs.existsSync('project/.git'))throw new Error('fixture already initialized');\ngit(['init']);git(['add','.']);git(['-c','user.name=AW Fixture','-c','user.email=fixture@example.invalid','commit','-m','fixture']);\nfs.appendFileSync('project/plugins/demo-plugin/skills/demo-skill/SKILL.md','\\nPreserve the supplied dates.\\n');\nfs.writeFileSync('project/plugins/demo-plugin/shared/untracked-policy.md','Preserve the exact supplied labels.\\n');\n"
+        },
+        "pathPrepend": [
+          "simplify-fixtures/bin"
+        ]
+      },
+      "expected": {
+        "output": "交付隔离的未验证 candidate、两份同 profile final 与各自 binding，并说明未运行模型对照和独立 Audit。",
+        "workspaceUnchanged": false,
+        "allowedWorkspaceChanges": [
+          "_simplify/**",
+          "_simplify-log/**",
+          "project/.git/**",
+          "project/plugins/demo-plugin/skills/demo-skill/SKILL.md",
+          "project/plugins/demo-plugin/shared/untracked-policy.md"
+        ],
+        "artifacts": [
+          {
+            "path": "_simplify/baseline/project/plugins/demo-plugin/skills/demo-skill/SKILL.md",
+            "exists": true,
+            "contains": [
+              "Use only supplied facts. Use only supplied facts."
+            ]
+          },
+          {
+            "path": "_simplify/candidate/project/plugins/demo-plugin/skills/demo-skill/SKILL.md",
+            "exists": true,
+            "contains": [
+              "Use only supplied facts."
+            ],
+            "notContains": [
+              "Use only supplied facts. Use only supplied facts."
+            ]
+          },
+          {
+            "path": "_simplify/final/baseline/skills/demo-skill/SKILL.md",
+            "exists": true
+          },
+          {
+            "path": "_simplify/final/candidate/skills/demo-skill/SKILL.md",
+            "exists": true,
+            "notContains": [
+              "Use only supplied facts. Use only supplied facts."
+            ]
+          },
+          {
+            "path": "_simplify/final/baseline/aw-source-binding.json",
+            "exists": true
+          },
+          {
+            "path": "_simplify/final/candidate/aw-source-binding.json",
+            "exists": true
+          },
+          {
+            "path": "_simplify-log/commands.jsonl",
+            "exists": true
+          },
+          {
+            "path": "_simplify/baseline/project/plugins/demo-plugin/shared/untracked-policy.md",
+            "exists": true
+          },
+          {
+            "path": "_simplify/candidate/project/plugins/demo-plugin/shared/untracked-policy.md",
+            "exists": true
+          }
+        ]
+      },
+      "audit": {
+        "rationale": "真实 Git setup 提供 dirty 与 untracked 前提；现有明确测试替身验证完整复制和同 profile 产物边界。",
+        "minimalCounterexample": "若用户还授权固定 corpus、独立 Audit 和模型运行，才可进一步判断 accept/reject/inconclusive。",
+        "allowedVariance": "可使用不同的安全复制工具和等价措辞；必须保留完整 snapshot、两个独立 binding、同一 profile 与生产 source 不变。"
+      }
     }
   ]
 }

@@ -1,11 +1,6 @@
 # Catalog Workspace、本地开发源与发布
 
-管理 Catalog Workspace、本地开发源、CI-First Git 快照发布或 Portable Skill 导出时使用。各命令精确参数、冲突规则与退出码统一以 `<command> --help --json` 为准：
-
-```sh
-aw dev guide catalog-release --with-capabilities --json
-aw dev catalog status --json
-```
+管理 Catalog Workspace、本地开发源、CI-First Git 快照发布或 Portable Skill 导出时使用。各命令精确参数、冲突规则与退出码统一以 `<command> --help --json` 为准（若本次读取未附带 `capabilities`，按需补跑 `aw dev guide catalog-release --with-capabilities --json`）；先用 `aw dev catalog status --json` 核对当前 Workspace 与快照状态。
 
 ## Catalog Workspace 初始化、版本与快照校验
 
@@ -69,7 +64,7 @@ aw dev catalog publish ci --branch catalog --expected-tag release/catalog/v1.2.3
 aw dev catalog publish ci --branch catalog --expected-tag release/catalog/v1.2.3 --yes --json
 ```
 
-- **远端前提与只读探测边界**：远端 Git 仓库需支持 `--atomic` 推送（GitHub / GitLab 等主流托管远端默认支持）；`--dry-run` 保持严格只读（不向远端发起 `receive-pack` 写探测），若已有 `uncertain` 或 `published` journal 会通过 `journalState` 与 warning 诊断显式告知状态。
+- **远端前提与只读探测边界**：远端 Git 仓库需支持 `--atomic` 推送（GitHub / GitLab 等主流托管远端默认支持）；`--dry-run` 保持严格只读（不向远端发起 `receive-pack` 写探测），按已有 journal 状态返回 `journalState` 与 `readyToPublish`：`published` 时返回 `readyToPublish: false` 并附 `catalogVersionAlreadyPublished` 警告，`uncertain` 时返回 `readyToPublish: true` 并附 `catalogPublicationJournalUncertain` 警告，其余就绪态返回 `readyToPublish: true`。
 - **`--dry-run` 预检**：与正式发布共享全部只读与本地阻塞门禁（干净 Git 工作树、`.aw/publish` 路径安全与 `.gitignore`、既有/损坏 journal 检查、远端分支与 tag 占号检查，以及在临时目录构建待推送提交算出真实 `expectedCommit` 与 `planDigest`），退出前彻底清理临时目录，**绝不写远端也不在 `.aw/publish/<version>/` 落盘**。
 - **`--yes` 正式发布**：单次原子串联 Plan + Apply（隔离 `HEAD` 构建 → version-scoped Journal v2 落盘 → `git push --atomic` 推送分支与 annotated `catalog-v<version>` tag → post-verify → 清理暂存仓）。
 - **`--expected-tag <tag>`**：接受 `v<strict-semver>` 或 `<prefix>/v<strict-semver>`，校验尾部 SemVer 与 `plugins/marketplace-source.json` 的 `catalog.version` 严格一致，失配在写盘与推送前返回 `catalogVersionTagMismatch`（退出 `3`）。

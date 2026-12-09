@@ -26,7 +26,7 @@ metadata:
 
 ## 动态获取同源指南与能力事实
 
-首次调用 AW CLI 前，从本 Skill 实际目录核对本机 CLI 能力，并按需发现当前 CLI 内置开发主题：
+- 首次调用 AW CLI 前，核对本机 CLI 能力，并按需发现当前 CLI 内置开发主题（从本 Skill 实际目录传入 `--from <skill-root>`；运行时上下文未暴露 Skill 目录路径时退化执行 `aw self check --json` 并按目标命令 `--help --json` 核对）：
 
 ```bash
 aw self check --from <skill-root> --json
@@ -50,9 +50,8 @@ aw dev guide catalog-release --json
 
 1. **已配置 CI 发布工作流时禁止绕过 CI 本地强推**：若目标仓库已配置 Catalog CI 发布工作流（如 `.github/workflows/catalog.yml` 或仓库官方发布工作流），必须走版本变更提交 + Tag 或工作流触发路径；**严禁绕过 CI 在本地强推远端发布分支或手工改写远端发布 refs**。
 2. **凡涉及远端变更或本地直推，必须先展示完整目标与计划并获当次明确确认**：凡执行远端推送（`git push`）、打远端发布 tag、触发远端发布工作流，或罕见的本地直推两阶段 `publish apply`，**必须先向用户完整展示本次目标与计划并获得当次明确确认**（不得复用之前或宽泛授权）：
-   - 罕见本地直推两阶段必须先生成 `status === "success"` 的 `publish plan` 回执，并从同一结果的 `data` 完整展示 `workspaceRoot`、`workspaceIdentity`、`sourceHead`、`catalogVersion`、`channel`、`pluginCount`、`remote`（安全 fetch/push URL 与 remote identity digest）、`branch`、`parent`、`tag`、`expectedCommit`、`snapshotDigest`、`state` 与**完整 `planDigest`**；**缺少任一必需字段即刻停止，严禁猜测或自行重算 `planDigest`**。
-   - 获得当次明确同意后，`publish apply` 必须显式传入 plan 解析出的目标与 `--expected-plan-digest <planDigest> --yes --json`，不再次依赖缺省解析。
-- 仅以已核验的远端 refs 与 `published` journal 确认远端发布成功（预检或 `plan` 成功不等于远端已发布）；遇 `partial` 或 `prepared`/`uncertain` 状态时保留恢复证据并按 CLI 恢复合同处置，严禁手工删除 journal 或覆盖远端 immutable tag。
+   - 罕见本地直推两阶段必须先取得同次 `status === "success"` 的 `publish plan` 回执，按 `catalog-release` 指南逐项核对并展示全部必需计划字段与**完整 `planDigest`**（缺必需字段即停，严禁猜测或自行重算 `planDigest`）；获当次明确同意后，再向 `publish apply` 显式传入 plan 解析目标与 `--expected-plan-digest <planDigest> --yes --json`。
+- 仅以已核验的远端 refs 与 `published` journal 确认远端发布成功；遇 `partial` / `prepared` / `uncertain` 或远端冲突按 `catalog-release` 指南的恢复合同处置，严禁手工删除 journal 或覆盖远端 immutable tag。
 
 ## 交付
 

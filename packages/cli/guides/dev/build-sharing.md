@@ -1,11 +1,6 @@
 # 构建配置、静态组装与跨插件资源共享
 
-配置 Node 构建、向静态 Skill 内联片段或注入目录、声明构建生成物，或在同源插件间共享导出资源时使用。完整 `buildConfig` 字段定义由本机 CLI 提供：
-
-```sh
-aw dev guide build-sharing --with-capabilities --json
-aw dev plugin capabilities --surface build-config --json
-```
+配置 Node 构建、向静态 Skill 内联片段或注入目录、声明构建生成物，或在同源插件间共享导出资源时使用。完整 `buildConfig` 字段定义由本机 CLI 提供——若本次读取未附带 `capabilities`，补跑 `aw dev guide build-sharing --with-capabilities --json`（或单查 `aw dev plugin capabilities --surface build-config --json`）。
 
 ## 按消费方式选机制
 

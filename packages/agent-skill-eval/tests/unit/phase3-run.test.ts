@@ -122,7 +122,7 @@ async function reviewEvalFixture(): Promise<{
     'plugins',
     'aw-development-toolkit',
     'skills',
-    'develop-aw',
+    'aw-materialize',
     'evals',
   )
   const document = JSON.parse(await readFile(
@@ -174,7 +174,7 @@ async function simplificationEvalFixture(): Promise<{
     'plugins',
     'aw-development-toolkit',
     'skills',
-    'develop-aw',
+    'aw-materialize',
     'evals',
   )
   const document = JSON.parse(await readFile(

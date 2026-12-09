@@ -10,7 +10,7 @@
 
 ## 不适合使用
 
-- `kind: "command"` 无 Skill 独立命令插件，或 `packages/` 下的 AW CLI/Core 源码与测试夹具。
+- `kind: "command"` 无 Skill 独立命令插件，或非插件 Skill 的常规应用/CLI/Core 源码与测试夹具。
 - 不含展开、注入或动态渲染的普通纯静态标准 Skill（直接读源码或使用 `agent-skill` 即可）。
 - 终端用户查询、安装、配置或排错 AW 插件（改用手动入口 `aw-help`）。
 - 新建插件、设计配置 Schema 或发布 Catalog（改用手动入口 `develop-aw`）。

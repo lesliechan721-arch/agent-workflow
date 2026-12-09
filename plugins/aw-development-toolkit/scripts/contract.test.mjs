@@ -15,10 +15,9 @@ const EXPECTED_CAPABILITIES = [
   'aw.self-check.v2',
   'aw.dev-guide.v1',
   'aw.plugin-authoring.v2',
-  'aw.portable-skills.v1',
   'aw.catalog-authoring.v2',
-  'aw.catalog-dev-source.v2',
-  'aw.catalog-publication.v2',
+  'aw.catalog-dev-source.v3',
+  'aw.catalog-publication.v3',
   'aw.review-preparation.v2',
   'aw.review-inspection.v3',
   'aw.skill-validation.v2',
@@ -71,8 +70,17 @@ test('publishes pure-static 8-platform aw-materialize (model) and develop-aw (ma
   for (const capability of EXPECTED_CAPABILITIES) {
     assert.ok(capabilities.includes(capability), `missing capability ${capability}`);
   }
-  for (const deprecated of ['aw.review-inspection.v1', 'aw.review-publication.v1']) {
-    assert.equal(capabilities.includes(deprecated), false, `deprecated capability ${deprecated}`);
+  for (const unexpected of [
+    'aw.review-inspection.v1',
+    'aw.review-publication.v1',
+    'aw.catalog-dev-source.v2',
+    'aw.catalog-publication.v2',
+    'aw.command-plugin.v1',
+    'aw.managed-commands.v3',
+    'aw.native-tools.v3',
+    'aw.claude.sandbox-exclusions.v1',
+  ]) {
+    assert.equal(capabilities.includes(unexpected), false, `unexpected capability ${unexpected}`);
   }
 
   for (const platform of EXPECTED_PLATFORMS) {

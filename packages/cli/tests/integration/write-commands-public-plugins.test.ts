@@ -93,7 +93,13 @@ describe('five namespaced write commands', () => {
       capabilities: expect.arrayContaining(['aw.managed-commands.v3', 'aw.native-tools.v3']),
     } } };
     const toolkitCapabilities = { requires: { aw: {
-      capabilities: expect.arrayContaining(['aw.dev-guide.v1', 'aw.managed-commands.v3', 'aw.native-tools.v3']),
+      capabilities: expect.arrayContaining([
+        'aw.dev-guide.v1',
+        'aw.catalog-dev-source.v3',
+        'aw.catalog-publication.v3',
+        'aw.review-inspection.v3',
+        'aw.review-preparation.v2',
+      ]),
     } } };
     for (const [pluginId, expected] of [
       [content, { dependencies: [] }],

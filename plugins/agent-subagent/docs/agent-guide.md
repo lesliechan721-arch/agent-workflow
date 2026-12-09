@@ -14,7 +14,7 @@
 | --- | --- | --- | --- |
 | `routingMode` | `common`（可按平台覆写） | `"auto"` | `"auto"` 允许在异构/专长/外部池场景启用外部执行器；`"native-only"` 为**全局默认禁外发护栏**，压倒全部插件候选池中的外部条目（仅任务允许外发且用户当轮口头点名外部执行器时放行） |
 | `budgetProfile` | `common`（可按平台覆写） | `"balanced"` | `"economy"` / `"balanced"` / `"quality"`，驱动 4 档（`fast` / `standard` / `strong` / `frontier`）默认推理强度梯次与 `inspect` 的 `tier_efforts` 预计算（前两档不自动开 `ultra`） |
-| `defaultPool` | `common`（`native` 模型/强度须按平台） | 省略 | `{ scope: "prefer" \| "strict", candidates: CandidateEntry[1..32] }`；`tiers` 与 `useWhen` 做 AND 硬过滤；推荐 `"prefer"`；设为 `"strict"` 且需宿主兜底时须在池内显式加入 `{ "executor": "native" }` |
+| `defaultPool` | `common`（`native` 模型/强度须按平台） | 省略 | `{ scope: "prefer" \| "strict", candidates: CandidateEntry[1..32] }`；`tiers` 与 `useWhen` 做 AND 硬过滤；推荐 `"prefer"`；设为 `"strict"` 且需宿主兜底时须在池内显式加入 `{ "executor": "native" }`。若希望各类只读探索（`explore-facts`、开发维护流与直接 `spawn-subagent` 只读调查）共用同一探索/快查模型，优先在此配 `tiers: ["fast"]` 候选并留空消费技能专属池 |
 | `native` | **`platformOnly: true`**（必带 `--platform`） | Antigravity 预置红线 | `{ modelsPolicy?: "merge" \| "override", models?: ModelCatalogRule[] }`，控制宿主原生模型的 `routingScope`（`auto` / `explicit-only` / `disabled`）、`tiers` 与 `efforts`；Antigravity 默认预置 `claude-*` 为 `explicit-only`、`gemini-pro-orchestrator*` 为 `disabled`（显式存 `[]` 不回退默认） |
 | `subagentCommands` | `common`（可按平台覆写） | `[]` | 外部执行器注册表；`key` 区分大小写唯一且禁止 `"native"`；支持 `routingScope`（`auto` / `explicit-only`）、`modelsPolicy`、`models[]`、`communication`（默认 `true`）、`resume`（默认 `true`）、`permissionMode`、`args`、`env`、`envFrom` |
 | `subagentRetentionHours` | `common`（可按平台覆写） | `72` | `~/.aw-subagent` 运行记录保留小时数（整数，`0` 永不过期；`run --resume` 保留历次执行并各自独立过期） |
@@ -61,7 +61,7 @@ aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --pl
 ## 凭据安全与跨插件拓扑
 
 - **凭据传递**：本插件配置字段全部非敏感。**API Key、Token 及任何凭据严禁写入 `env` 或 `options`**，必须通过 `envFrom: { TARGET_VAR: "HOST_ENV_VAR" }` 从宿主环境变量引用；目标名与来源名禁止覆盖 `AW_PLUGIN_*`、`AW_SUBAGENT_*`、`AW_NATIVE_*`、`AW_COMMAND_*`、`AW_HOME`、`AW_CODEX_HOME`、`AW_CLAUDE_HOME` 等受保护变量，且同一键不可同时出现在 `env` 与 `envFrom`。
-- **作为上游提供方**：本插件导出配置定义、摘要模板与运行时 `fragmentProviders["candidate-pool"]`，供 `agent-explore`、`agent-advisor`、`agent-orchestrate`、`dev-workflow` 经跨插件 `$ref` / `valueRef` / `fragments` 消费。修改 `subagentCommands` 后必须先保存并 `apply`，下游插件的 `valueRef` 校验与候选池才可见新 `key`。
+- **作为上游提供方**：本插件导出配置定义、摘要模板与运行时 `fragmentProviders["candidate-pool"]`，供 `agent-explore`、`agent-advisor`、`agent-orchestrate`、`dev-workflow` 经跨插件 `$ref` / `valueRef` / `fragments` 消费。修改 `subagentCommands` 后，先保存（下游插件的 `valueRef` 校验读取上游已保存配置，不读草稿）并执行 `apply`（刷新 `agent-subagent` 运行态托管命令包），下游候选池才可同时通过校验并在运行期调度新 `key`。
 - **升级与命令包维护**：升级、重装或移除命令包前先结束或 `stop` 活跃任务。
 
 ## 常见故障排错
@@ -74,4 +74,5 @@ aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --pl
 | `permissionModeUnavailable` | 后端（如部分 ACP 端点）未暴露 `"auto"` 模式 | 改用 `"default"`（可选合法 `acpMode`）或 `"full-access"` |
 | `modelPatternNotResolved` / `modelDisabled` | 运行时传入未展开的 `*` 通配，或命中 `disabled` 规则（即使 `override` 模式通配禁用仍拦截） | 检查 `models[]` 中的 `disabled` 规则或先跑 `inspect` 取具体模型 ID |
 | `inspect --executor native` 报 `nativeUnsupported` | `inspect` 仅探测外部执行器 | 外部执行器跑 `aw command run <source/agent-subagent>/<platform> -- inspect --all`；原生模型规则看 `native` 配置或宿主原生列表 |
+| `inspect` 只读探针超时或返回 `unavailable` | 单次只读探针上限 15 秒（ACP 内部探针 12.5 秒），总预算 30 秒内仅对未取消的超时故障自动重探一次；后端冷启动慢、未登录或命令不可达仍会失败 | 按返回诊断检查 CLI/登录/网络状态；若后端暂不支持实时探测，可配置静态 `models[]`（ACP 外部执行器可设 `acpInspectMode: "static"`）作为保底目录 |
 | `nativePackageUnavailable`（Windows） | 缺少当前架构的 Windows Job optional dependency | 含 optional dependencies 重装当前 `@lesliechan721/aw`（或 `@lesliechan721/agent-skill-eval`） |

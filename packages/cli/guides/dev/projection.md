@@ -1,13 +1,6 @@
 # 平台投影、跨插件片段与动态 Renderer
 
-在 8 个标准目标平台间适配组件、选择静态组装/跨插件片段/动态渲染器，或实现动态组件 Renderer 时使用。完整 schema 与平台能力矩阵由本机 CLI 提供：
-
-```sh
-aw dev guide projection --with-capabilities --json
-aw dev plugin capabilities --surface artifacts --json
-aw dev plugin capabilities --surface platform-components --json
-aw dev plugin capabilities --surface platform-capabilities --json
-```
+在 8 个标准目标平台间适配组件、选择静态组装/跨插件片段/动态渲染器，或实现动态组件 Renderer 时使用。完整 schema 与平台能力矩阵由本机 CLI 提供——若本次读取未附带 `capabilities`，补跑 `aw dev guide projection --with-capabilities --json`（或按需单查 `aw dev plugin capabilities --surface artifacts --json` / `--surface platform-components` / `--surface platform-capabilities`）。
 
 ## 8 平台能力模型与物理 Render Scope
 

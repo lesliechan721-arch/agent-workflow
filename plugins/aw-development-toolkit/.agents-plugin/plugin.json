@@ -39,17 +39,12 @@
         "aw.self-check.v2",
         "aw.dev-guide.v1",
         "aw.plugin-authoring.v2",
-        "aw.portable-skills.v1",
         "aw.catalog-authoring.v2",
-        "aw.catalog-dev-source.v2",
-        "aw.catalog-publication.v2",
+        "aw.catalog-dev-source.v3",
+        "aw.catalog-publication.v3",
         "aw.review-preparation.v2",
         "aw.review-inspection.v3",
         "aw.skill-validation.v2",
-        "aw.command-plugin.v1",
-        "aw.managed-commands.v3",
-        "aw.native-tools.v3",
-        "aw.claude.sandbox-exclusions.v1",
         "aw.cli-output.v2"
       ]
     }

@@ -1,12 +1,6 @@
 # Plugin 配置声明、引用、建议与运行读取
 
-为插件声明 Config Definition v5、平台分层、复用引用、动态建议或读取已应用配置时使用。字段语法、约束上限与合法取值由本机 CLI 提供：
-
-```sh
-aw dev guide config --with-capabilities --json
-aw dev plugin capabilities --surface config --json
-aw dev plugin capabilities --surface scripts --json
-```
+为插件声明 Config Definition v5、平台分层、复用引用、动态建议或读取已应用配置时使用。字段语法、约束上限与合法取值由本机 CLI 提供——若本次读取未附带 `capabilities`，补跑 `aw dev guide config --with-capabilities --json`（或按需单查 `aw dev plugin capabilities --surface config --json` / `--surface scripts`）。
 
 ## Config v5 分层模型与 `platformOnly` v1–v4
 

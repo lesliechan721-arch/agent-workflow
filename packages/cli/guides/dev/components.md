@@ -1,13 +1,6 @@
 # Plugin 五类组件、调用控制与权限
 
-为宿主插件选择并声明 Skills、Agents、Hooks、Instructions、MCP Servers 或 Permissions 时使用。字段结构与原生 Hook 映射表以本机 CLI 为准：
-
-```sh
-aw dev guide components --with-capabilities --json
-aw dev plugin capabilities --surface extensions --json
-aw dev plugin capabilities --surface mcp --json
-aw dev plugin capabilities --surface hook-handlers --json
-```
+为宿主插件选择并声明 Skills、Agents、Hooks、Instructions、MCP Servers 或 Permissions 时使用。字段结构与原生 Hook 映射表以本机 CLI 为准——若本次读取未附带 `capabilities`，补跑 `aw dev guide components --with-capabilities --json`（或按需单查 `aw dev plugin capabilities --surface extensions --json` / `--surface mcp` / `--surface hook-handlers`）。
 
 ## 五类组件与权限选型
 

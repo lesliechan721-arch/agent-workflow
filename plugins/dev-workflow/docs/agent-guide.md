@@ -1,36 +1,27 @@
 # Dev Workflow 使用与配置指南
 
-本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**纯静态、零必填配置**的 15-Skill 开发工作流与工程验证插件，支持全 8 平台（`generic` 仅交付通用 Skills）。
+本指南面向协助用户选型、配置与排错 `dev-workflow` 的 Agent。本插件为**纯静态、零必填配置**的开发工作流与工程验证插件，支持全 8 平台（`generic` 仅交付通用 Skills）。
 
 - **同源直接依赖**：`decision-kit`、`human-content`、`agent-subagent`、`agent-orchestrate`、`agent-content-toolkit`。
 - **跨插件片段绑定（`fragments`）**：消费 `agent-subagent` 的 `candidate-pool` 提供方，分别向 `dev-verify`（`verify-independent`）与 `dev-review`（`review-independent`、`review-adversarial`）渲染候选池规则。
 
-## 15 个 Skill 入口分工
+## 入口触发分层与易混边界
 
-### 显式手动入口（8 个，关闭模型自动触发，需用户显式点名调用）
+各 Skill 的基础名称、简介与 `manualOnly` 标记直接以 `aw plugin guide` 的 `skills.staticItems` 为准；选型与引导时重点把握两层分工和易混边界：
 
-| Skill | 适用场景与核心边界 |
+- **主流程与资产维护入口（仅用户显式手动调用，不自动触发）**：
+  - `dev-workflow` 为一站式总控，按目标路由至 8 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（切片实现）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线）；需求模糊时自动先过前置设计。
+  - `dev-research`（对话直答不落 `spec.md`）、`dev-design`（严格停在写代码前）、`dev-implement`（分级切片与多代理收口，支持只拆片停开工前与中断续跑）为对应单阶段直达入口。
+  - `dev-retro`（只读分级提案 → 逐项批准硬化）、`dev-handoff`（脱敏交接单默认写 `$TMPDIR`）、`dev-verify-author`（建/维长期 `verify-*` 资产，维护期禁改产品源码）与 `dev-formal-verify-author`（建/维 `verify-formal-*` 形式化验证资产）须由用户主动点名启动。
+- **专项工程与验证入口（模型可自动触发，也可显式调用）的高频易混分流**：
+
+| 易混对 | 选型分界 |
 | --- | --- |
-| `dev-workflow` | 一站式总控入口，按目标自动路由至 8 条正交 Playbook：**`research`**（调研）、**`design`**（设计）、**`implement`**（切片实现）、**`bug-fix`**（故障修复）、**`refactor`**（重构简化）、**`perf`**（单次性能优化）、**`hillclimb`**（预算内持续寻优）、**`compose`**（自定义多阶段元路线），需求模糊自动先过前置设计 |
-| `dev-research` | 只读方案调研与选型建议，默认对话直答、不落 `spec.md`（按需写 `<task>/research/<topic>.md`） |
-| `dev-design` | 事实摸底、需求对齐、原型校准与轻锚点 `spec.md` 落盘，**严格停在写代码之前** |
-| `dev-implement` | 从已确认 `spec.md` 或清晰需求分级切片（Tier 0/1/2）、按需隔离多代理并行实施与独立验真/审查收口；支持只拆切片停在开工前与中断零返工续跑 |
-| `dev-retro` | 排查会话与 Git 历史中的重复（`>= 2` 次）环境摩擦与系统性错误类；先输出只读分级提案，逐项批准后按“架构 → 类型/Lint/CI → 测试 → 规范”硬化 |
-| `dev-handoff` | 将当前会话浓缩为含时间戳与 `<REDACTED>` 脱敏的便携交接单，默认写入 `$TMPDIR`（不覆写活跃 `plan.md`） |
-| `dev-verify-author` | 为项目创建或维护冷启动可复跑的长期运行验证 Skill（如 `.agents/skills/verify-<app>/`，含 Launch/Doctor/Drive/Evidence/Cleanup 五段闭环与功能地图）；维护期严禁改产品源码 |
-| `dev-formal-verify-author` | 为并发交错、锁租约、乱序状态机或关键解析器创建或维护形式化验证 Skill（如 `.agents/skills/verify-formal-<area>/`，TLA+/TLC、代码级验证器或属性测试）；严禁削弱属性换通过 |
-
-### 主动工程与验证能力（7 个，模型可自动触发，也可显式调用）
-
-| Skill | 适用场景 | 易混边界 |
-| --- | --- | --- |
-| `dev-investigate` | 只读解释代码机制、状态权威、历史设计理由或 profile/trace | 仅调查分析，不改代码 |
-| `dev-debug` | 亲手复现故障、二分假设并用运行证据锁定根因 | 与 `dev-investigate` 区分：聚焦故障复现与修复 |
-| `dev-architect` | 跨模块/接口改动写代码前用调用示例与两套类型签名定清边界 | 局部单文件实现无需调用 |
-| `dev-tdd` | 新增/修改自动化测试或先红后绿回归保护 | 过滤只锁内部实现或自证 mock 的伪测试 |
-| `dev-review` | 只读双轴审查（轴 A 规格反盲从 + 轴 B 代码质量与影响面），高危可运行变更自动升级 2 席对抗实测破防 | 只读不改代码；仅验证功能是否跑通用 `dev-verify` |
-| `dev-verify` | 在真实 CLI/API/UI/存储/异步表面执行四象限行为实测，按 Delta-First 映射项目 `verify-*` 为 `Hit`/`Gap`/`Stale` | 性能数字核验转 `dev-benchmark`；建长期资产用 `dev-verify-author` |
-| `dev-benchmark` | 按 7 项硬核检验核查延迟、吞吐与提速/回归声明 | 拦截单次计时或无基线宣称提速 |
+| `dev-investigate` vs `dev-debug` | 只读查机制、历史设计或 profile/trace 用 `dev-investigate`；需要复现故障并二分定位根因改用 `dev-debug` |
+| `dev-review` vs `dev-verify` | 只读双轴代码/规格审查（高危自动升级 2 席对抗实测）用 `dev-review`；在真实 CLI/API/UI/存储表面核验功能行为用 `dev-verify` |
+| `dev-verify` vs `dev-verify-author` | 消费既有 `verify-*` 核验当前改动用 `dev-verify`（不自动改写资产）；新建或系统维护项目 `verify-*` 须显式调用 `dev-verify-author` |
+| `dev-benchmark` vs `dev-verify` / `dev-tdd` | 延迟/吞吐/提速声明核验用 `dev-benchmark`；功能正确性验收用 `dev-verify`；新增/评估自动化回归测试用 `dev-tdd` |
+| `dev-architect` | 仅跨函数/模块边界或公开接口改动前定类型签名与边界形状；局部单文件小改无需触发 |
 
 ## 验证与审查候选池配置（`verifyPool` & `reviewPool`）
 
@@ -42,7 +33,7 @@
 | `reviewPool` | `dev-review` 常规独立视角审查（**1 席**，与作者异构）与对抗实测破防（**2 席**，跨家族异构） | 常规偏向 `strong`；对抗偏向 `frontier` | **若设 `scope: "strict"` 且条目填了 `tiers`，必须同时覆盖 `strong` 与 `frontier`**（或留空 `tiers`），否则升级对抗实测时无可用条目；多席异构补位条目请留空 `useWhen` |
 
 - **配置顺序与动态建议**：
-  1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存并 `apply` 该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿）。
+  1. 若要在候选池使用外部执行器，必须先在 `agent-subagent` 的 `subagentCommands` 中保存该 `key`（跨插件 `valueRef` 只读上游已保存配置，不读草稿），并执行 `agent-subagent` 的 `apply` 使其运行态命令包生效。
   2. 可用 `aw plugin config suggestions <source/dev-workflow> verifyPool.candidates --platform <target> --json` 与 `reviewPool.candidates` 查询推荐组合。
   3. 保存后必须运行 `aw plugin config apply <source/dev-workflow>`，AW 才会通过 `agent-subagent` 的 `candidate-pool` 片段提供方重新渲染 `dev-verify` 与 `dev-review` 的物化正文。
 - **不归本插件配置的路由**：常规切片编码/调试委派沿用 `agent-subagent`（`routingMode`、`budgetProfile`、`defaultPool`、`native`）；平行扇出（`swarmPool`）与多方案竞争（`arenaPool`、`arenaJudgePool`）在依赖插件 `agent-orchestrate` 中配置。
@@ -61,4 +52,4 @@
 | 改完 `verifyPool` / `reviewPool` 但审查或验证仍沿用旧路由 | 保存后未 `apply`，或 `agent-subagent` 未同步 | 执行 `aw plugin config apply <source/dev-workflow>`；若片段渲染报错，先同步 `agent-subagent` |
 | 候选池配了外部执行器却始终只走宿主原生 | 基座开启全局禁外发，或当前目标为 `generic` | 检查 `aw plugin config get <source/agent-subagent> routingMode --json` 是否为 `"native-only"`，以及 `aw target list --json` |
 | `dev-review` 升级对抗实测时无可用候选 | `reviewPool.scope: "strict"` 且条目 `tiers` 未覆盖 `frontier`（或全部条目填了互斥 `useWhen`） | 放宽为 `"prefer"`，或补充覆盖 `frontier` 且留空 `useWhen` 的异构候选 |
-| 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` | 8 个主流程入口按设计关闭了模型隐式调用 | 提示用户显式调用（如 `$dev-workflow` 或 `/dev-design`） |
+| 日常对话未自动触发 `dev-workflow` / `dev-design` / `dev-implement` | 主流程与资产维护入口按设计关闭了模型隐式调用 | 提示用户显式调用（如 `$dev-workflow` 或 `/dev-design`） |

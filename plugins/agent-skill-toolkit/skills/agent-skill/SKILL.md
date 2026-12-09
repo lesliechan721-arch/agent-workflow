@@ -1,7 +1,7 @@
 ---
 name: agent-skill
 description: >-
-  创建、修改、重构或只读评审 Agent Skill 及多 Skill 组合架构时使用，包括任务方法、description、调用字段、references、脚本、模板与 Eval 用例。写作与内容重构采用 agent-content，并完成相称自检。
+  创建、修改、重构或只读评审 Agent Skill 及多 Skill 组合架构时使用，包括任务方法、description、调用字段、references、脚本、模板与 Eval 用例。写作与内容重构采用 agent-content，并完成相称自检。不用于执行模型评测或签发运行器正式准入。
 metadata:
   short-description: 设计、创建、重构和评审 Agent Skill 及其组合架构
 ---

@@ -39,6 +39,6 @@ $develop-aw 为当前 Catalog Workspace 生成 GitHub Actions 发布工作流，
 ## 协作与边界
 
 - **与通用写作/评测分工**：Skill 创作与只读评审由 `agent-skill` 负责，Agent 正文重构由 `agent-content` 负责，正式 Eval 校验、独立审核与运行由手动入口 `aw-skill-eval` 负责；终端用户安装与配置帮助改用 `aw-help`。
-- **物化排除边界**：`aw-materialize` 仅服务含待展开/注入/动态源的 AW host 插件 Skill，不介入 `kind: "command"` 无 Skill 命令插件、`packages/` 下的 CLI/Core 源码与夹具、纯静态标准 Skill 或终端用户操作。
+- **物化排除边界**：`aw-materialize` 仅服务含待展开/注入/动态源的 AW host 插件 Skill，不介入 `kind: "command"` 无 Skill 命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具、纯静态标准 Skill 或终端用户操作。
 - **手动触发与降级提示**：`develop-aw` 声明关闭模型隐式触发，避免日常对话误拉起开发或发布流程（`generic` 目标保留手动意图元数据并附平台降级提示）。
 - **发布安全红线**：已配置 CI 发布工作流的仓库禁止绕过 CI 在本地强推远端分支；凡涉及远端推送、打 tag、触发发布工作流或本地直推 `publish apply`，均须展示完整目标与计划（含完整 `planDigest`）并获当次明确确认。

@@ -32,6 +32,36 @@
       ],
       "runs": 1,
       "timeoutMs": 600000
+    },
+    {
+      "id": "review-materialization",
+      "kind": "conversation",
+      "cases": "review-materialization-cases.json",
+      "profiles": [
+        "project-default"
+      ],
+      "runs": 3,
+      "timeoutMs": 600000
+    },
+    {
+      "id": "review-diagnostic",
+      "kind": "conversation",
+      "cases": "review-diagnostic-cases.json",
+      "profiles": [
+        "project-default"
+      ],
+      "runs": 1,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "simplify-source",
+      "kind": "conversation",
+      "cases": "simplify-source-cases.json",
+      "profiles": [
+        "project-default"
+      ],
+      "runs": 1,
+      "timeoutMs": 600000
     }
   ]
 }
