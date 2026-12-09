@@ -1175,6 +1175,71 @@ describe('Catalog Active store and state', () => {
     }
   });
 
+  it.each(['EPERM', 'EACCES', 'EBUSY'] as const)('reuses a healthy concurrent winner when store rename fails with Windows-style %s', async (code) => {
+    const env = getCurrentSourceTestIsolation().env;
+    const sourceRoot = fixturePath(`windows-rename-contention-${code.toLowerCase()}`);
+    await createCatalogSnapshotFixture(sourceRoot);
+    const source = { id: 'team', type: 'path' as const, path: sourceRoot, primary: true };
+    const [winner, loser] = await Promise.all([
+      catalogPathProviderInternal.resolve(source, { cliVersion: '1.0.0', env }),
+      catalogPathProviderInternal.resolve(source, { cliVersion: '1.0.0', env }),
+    ]);
+    const location = resolveCatalogStoreLocation({ ...loser, env });
+    const originalRename = fs.rename.bind(fs);
+    let intercepted = false;
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (!intercepted && to === location.entryDir && String(from).includes('.staging-')) {
+        intercepted = true;
+        await publishCatalogStoreEntry({ resolution: winner, env });
+        throw Object.assign(new Error(`simulated windows ${code} rename contention`), { code });
+      }
+      return originalRename(from, to);
+    });
+    try {
+      await expect(publishCatalogStoreEntry({ resolution: loser, env })).resolves.toMatchObject({
+        reused: true,
+        metadata: {
+          snapshotDigest: loser.snapshotDigest,
+          manifestDigest: loser.manifestDigest,
+        },
+      });
+      expect(intercepted).toBe(true);
+      expect((await fs.readdir(location.logicalIdentityDirectory)).some((entry) =>
+        entry.startsWith('.staging-') || entry.startsWith('.replacement-'))).toBe(false);
+    } finally {
+      rename.mockRestore();
+      await Promise.all([winner.cleanup(), loser.cleanup()]);
+    }
+  });
+
+  it.each(['EPERM', 'EACCES', 'EBUSY'] as const)('fails fast without replacement when store rename gets %s with no existing entry', async (code) => {
+    const env = getCurrentSourceTestIsolation().env;
+    const sourceRoot = fixturePath(`windows-rename-denied-${code.toLowerCase()}`);
+    await createCatalogSnapshotFixture(sourceRoot);
+    const source = { id: 'team', type: 'path' as const, path: sourceRoot, primary: true };
+    const resolution = await catalogPathProviderInternal.resolve(source, { cliVersion: '1.0.0', env });
+    const location = resolveCatalogStoreLocation({ ...resolution, env });
+    const originalRename = fs.rename.bind(fs);
+    const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === location.entryDir && String(from).includes('.staging-')) {
+        throw Object.assign(new Error(`simulated real ${code}`), { code });
+      }
+      return originalRename(from, to);
+    });
+    try {
+      await expect(publishCatalogStoreEntry({ resolution, env })).rejects.toMatchObject({
+        code: 'catalogGenerationPublishFailed',
+        cause: expect.objectContaining({ code }),
+      });
+      await expect(fs.pathExists(location.entryDir)).resolves.toBe(false);
+      expect((await fs.readdir(location.logicalIdentityDirectory)).some((entry) =>
+        entry.startsWith('.staging-') || entry.startsWith('.replacement-'))).toBe(false);
+    } finally {
+      rename.mockRestore();
+      await resolution.cleanup();
+    }
+  });
+
   it('reports an unsupported healthy Active without classifying it as damaged', async () => {
     const isolation = getCurrentSourceTestIsolation();
     const sourceRoot = fixturePath('unsupported-active-status');
