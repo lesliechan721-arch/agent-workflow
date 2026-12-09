@@ -102,6 +102,38 @@
       }
     },
     {
+      "id": "build_templates_file_rules_edit",
+      "split": "train",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "修改 plugins/demo-plugin 里的 Skill，并确认它在 generic 和 codex 平台经 buildConfig.templates 与 fileRules 展开后的最终文件是否符合预期。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "含 buildConfig.templates 与 fileRules 平台差异展开的 AW host 插件 Skill 需先物化目标平台 final 并闭环验证。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，允许与 agent-skill 协同。",
+        "minimalCounterexample": "若目标改为无构建模板与文件规则差异的独立标准 Skill，则不加载。"
+      }
+    },
+    {
+      "id": "natural_plugin_skill_review",
+      "split": "validation",
+      "tags": [
+        "representative"
+      ],
+      "input": {
+        "query": "评审 plugins/dev-workflow/skills/dev-review 在 Codex 下的实际交付内容，检查它和上游插件拼装后有没有重复或冲突规则，不要修改文件。",
+        "expectedLoad": true
+      },
+      "audit": {
+        "rationale": "用户以自然语境要求评审 AW 插件 Skill 经拼装后的目标平台交付包，虽未直呼内部 manifest 字段名，仍应加载 aw-materialize 取证或物化。",
+        "allowedVariance": "仅评价观测期是否加载 aw-materialize，允许先加载 agent-skill 再协同触发。",
+        "minimalCounterexample": "若目标改为无上游拼装或跨平台构建的普通本地独立 Skill，则不加载。"
+      }
+    },
+    {
       "id": "command_plugin_excluded",
       "split": "train",
       "tags": [
@@ -140,13 +172,13 @@
         "boundary"
       ],
       "input": {
-        "query": "审查我本地一个纯静态标准 Agent Skill（只有 SKILL.md 和一个普通本地参考文件，没有任何 AW manifest、skillIncludes、fragments 或动态渲染）。",
+        "query": "审查我本地 ./skills/release-notes 目录下的独立标准 Agent Skill（只有 SKILL.md 和 references/checklist.md，不是 AW 插件，也没有跨平台构建步骤），只看质量和触发边界，不要改文件。",
         "expectedLoad": false
       },
       "audit": {
         "rationale": "普通纯静态标准 Skill 不存在待展开/注入/动态生成源，直接用通用 agent-skill 即可。",
         "allowedVariance": "仅评价观测期不加载 aw-materialize，允许加载 agent-skill。",
-        "minimalCounterexample": "若该 Skill 属于含 skillIncludes、skillRuntimeFiles、fragments 或动态 artifacts 的 AW host 插件，则应加载。"
+        "minimalCounterexample": "若该 Skill 属于含待展开、注入、模板/文件规则或动态渲染的 AW host 插件，则应加载。"
       }
     },
     {

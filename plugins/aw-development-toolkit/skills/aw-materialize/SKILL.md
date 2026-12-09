@@ -1,7 +1,7 @@
 ---
 name: aw-materialize
 description: >-
-  读取、评审、重构或修改经过构建组装、跨插件片段注入或动态渲染生成的 AW host 插件 Skill（常见信号：manifest 声明 skillIncludes、fragments、skillRuntimeFiles、generatedSkillRuntimeFiles、artifacts，或正文含双花括号 aw.include/aw.fragment/aw.agent/aw.command 占位符），或缺少与目标平台/配置匹配的最终展开产物时使用。负责物化并校验真实运行包、将修改映射回权威源码及验证闭环。不用于 kind: "command" 无 Skill 命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具、普通纯静态标准 Skill、终端用户插件管理，也不处理新建插件、配置设计或 Catalog 发布。
+  读取、评审、重构或修改经过构建组装、跨插件片段注入或动态渲染生成的 AW host 插件 Skill（常见信号：仓库含 .agents-plugin/plugin.json 且声明 skillIncludes、fragments、skillRuntimeFiles、generatedSkillRuntimeFiles、templates、fileRules、artifacts，或正文含双花括号 aw.include/aw.fragment/aw.agent/aw.command 占位符），或需要按目标平台/配置核对最终交付包而本地缺少匹配产物时使用。负责物化并校验真实运行包、将修改映射回权威源码及验证闭环。不用于 kind: "command" 无 Skill 命令插件、非插件 Skill 的常规应用/CLI/Core 源码与测试夹具、普通纯静态标准 Skill、终端用户插件管理，也不处理新建插件、配置设计或 Catalog 发布。
 compatibility: 需要 Node.js 22+ 及 PATH 中提供公开 aw dev review/plugin 命令的兼容 aw CLI。
 metadata:
   short-description: 物化非标准 AW host 插件 Skill 运行包、映射权威源码并闭环验证
@@ -34,10 +34,10 @@ aw self check --from <skill-root> --json
 - **需要核对已有最终运行包**时，执行纯静态取证（不运行插件代码、build 或 renderer）：
 
 ```bash
-aw dev review inspect <target> --view review --json
+aw dev review inspect <target> --view review --skill <name> --platform <platform> --scope <scope> --json
 ```
 
-按需追加 `--skill`、`--platform`、`--scope`、`--config` 与 `--materialization`。**仅 `state === "ready"` 且 profile/config 与当前请求完全匹配的 final 才代表当前产物**；`stale`、`invalid`、`unsupported`、文件存在但未绑定，或另一平台的成功结果，均不得当作当前 profile 通过。
+审查单个 Skill 或固定 profile 时，优先传该 Skill 目录为 `<target>` 或显式附带 `--skill`、`--platform`、`--scope`（仅全插件盘点时省略过滤，避免多 Skill 插件展开全部 `skills × 8 平台 × 2 作用域` 产生大量无关诊断）；按需追加 `--config` 与 `--materialization`。**仅 `state === "ready"` 且 profile/config 与当前请求完全匹配的 final 才代表当前产物**；`stale`、`invalid`、`unsupported`、文件存在但未绑定，或另一平台的成功结果，均不得当作当前 profile 通过。
 
 ## 2. 按授权物化固定 Profile 运行包
 
@@ -58,7 +58,7 @@ aw dev review prepare <target> --platform <platform> --scope <scope> --out <new-
 ## 3. 读取完整运行包并将修改映射回权威源码
 
 - 在当前 `ready` final（`finalPath`）上核对展开后的正文、注入文件、调用元数据与引用闭包；同一源码在不同 platform/scope/config 下可能产出不同内容或权限，一平台通过不替代另一平台核验。比较源码精简收益时以实际 `final` 变化为准（源码变短但 `final` 逐字相同不代表运行上下文下降）。
-- 发现缺陷或执行改动时，沿 manifest（`skillIncludes`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`、`fragments`、`artifacts`）与提供方关系追溯到唯一权威源：
+- 发现缺陷或执行改动时，沿 manifest（`skillIncludes`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`、`templates`、`fileRules`、`fragments`、`artifacts`）与提供方关系追溯到唯一权威源：
   - **修改必须落在权威源码**（源 Skill、共享 include/runtime provider、上游 `fragmentProviders` 或动态 renderer/manifest）。
   - **严禁直接编辑 `final` 或把 `final` 复制回源码目录**；仅有 `final` 而缺少可追踪源码映射时，保留 owner 未确认并停止生产修改。
   - 修改共享 provider 或跨插件导出前，核对受影响消费者与当前写入授权范围。

@@ -95,7 +95,7 @@ aw dev catalog publish apply --expected-plan-digest <planDigest> --yes --json
 只需交付标准 Agent Skills 目录而不走完整 Catalog 安装时，运行：
 
 ```sh
-aw dev skill export <plugin-or-source-selector> --platform generic --scope user --out ./skill-export --json
+aw dev skill export <source/plugin> --platform generic --scope user --out ./skill-export --json
 ```
 
-`--platform` 必填并锁定目标能力与配置 profile；`generic` 不交付 Native 托管命令；导出不修改宿主安装态，且依赖 Skill 仍归属其真实 provider 插件。
+`<source/plugin>` 接受本地 Active Catalog 插件 ID（或唯一插件名），`--platform` 必填并锁定目标能力与配置 profile；`generic` 不交付 Native 托管命令；导出不修改宿主安装态，且依赖 Skill 仍归属其真实 provider 插件。

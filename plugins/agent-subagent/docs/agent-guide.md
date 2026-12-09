@@ -75,4 +75,4 @@ aw plugin config suggestions <source/agent-subagent> defaultPool.candidates --pl
 | `modelPatternNotResolved` / `modelDisabled` | 运行时传入未展开的 `*` 通配，或命中 `disabled` 规则（即使 `override` 模式通配禁用仍拦截） | 检查 `models[]` 中的 `disabled` 规则或先跑 `inspect` 取具体模型 ID |
 | `inspect --executor native` 报 `nativeUnsupported` | `inspect` 仅探测外部执行器 | 外部执行器跑 `aw command run <source/agent-subagent>/<platform> -- inspect --all`；原生模型规则看 `native` 配置或宿主原生列表 |
 | `inspect` 只读探针超时或返回 `unavailable` | 单次只读探针上限 15 秒（ACP 内部探针 12.5 秒），总预算 30 秒内仅对未取消的超时故障自动重探一次；后端冷启动慢、未登录或命令不可达仍会失败 | 按返回诊断检查 CLI/登录/网络状态；若后端暂不支持实时探测，可配置静态 `models[]`（ACP 外部执行器可设 `acpInspectMode: "static"`）作为保底目录 |
-| `nativePackageUnavailable`（Windows） | 缺少当前架构的 Windows Job optional dependency | 含 optional dependencies 重装当前 `@lesliechan721/aw`（或 `@lesliechan721/agent-skill-eval`） |
+| `nativePackageUnavailable`（Windows） | 缺少当前架构的 Windows Job optional dependency | 含 optional dependencies 重装当前 `@lesliechan721/aw` |

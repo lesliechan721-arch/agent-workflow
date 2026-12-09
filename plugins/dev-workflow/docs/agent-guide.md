@@ -21,7 +21,7 @@
 | `dev-review` vs `dev-verify` | 只读双轴代码/规格审查（高危自动升级 2 席对抗实测）用 `dev-review`；在真实 CLI/API/UI/存储表面核验功能行为用 `dev-verify` |
 | `dev-verify` vs `dev-verify-author` | 消费既有 `verify-*` 核验当前改动用 `dev-verify`（不自动改写资产）；新建或系统维护项目 `verify-*` 须显式调用 `dev-verify-author` |
 | `dev-benchmark` vs `dev-verify` / `dev-tdd` | 延迟/吞吐/提速声明核验用 `dev-benchmark`；功能正确性验收用 `dev-verify`；新增/评估自动化回归测试用 `dev-tdd` |
-| `dev-architect` | 仅跨函数/模块边界或公开接口改动前定类型签名与边界形状；局部单文件小改无需触发 |
+| `dev-architect` vs `dev-design` / 局部小改 | 需求已明但改动跨函数/模块边界或公开接口，写实现前定类型签名与边界形状用 `dev-architect`；需求模糊需对齐规格用 `dev-design`；单文件局部小改无需触发 |
 
 ## 验证与审查候选池配置（`verifyPool` & `reviewPool`）
 

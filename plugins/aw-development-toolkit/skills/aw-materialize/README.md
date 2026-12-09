@@ -4,7 +4,7 @@
 
 ## 适合使用
 
-- 评审或修改使用了 `skillIncludes`、`fragments`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`、Agent 占位符或动态 `artifacts` 渲染器的 AW host 插件 Skill。
+- 评审或修改使用了 `skillIncludes`、`fragments`、`skillRuntimeFiles`、`generatedSkillRuntimeFiles`、`templates`、`fileRules`、Agent 占位符或动态 `artifacts` 渲染器的 AW host 插件 Skill。
 - 缺少与目标平台（8 个标准目标之一）、作用域或配置匹配的最终运行包，需要准备隔离副本核对真实交付内容。
 - 比较基线与候选改动时，需要保留完整工作区输入并在相同 profile 下生成可对照的运行包与来源绑定。
 

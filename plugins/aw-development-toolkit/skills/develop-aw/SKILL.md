@@ -31,16 +31,17 @@ metadata:
 ```bash
 aw self check --from <skill-root> --json
 aw dev guide --list --json
-aw dev guide <topic> --with-capabilities --json
+aw dev guide <topic> --json
+aw dev plugin capabilities --surface <surface> --json
 ```
 
 - 命令缺失、退出非零、`status !== "success"` 或缺少 `aw.dev-guide.v1` 时立即停止依赖该能力的步骤，报告缺口并提示升级 `@lesliechan721/aw`（仅继续可完成的纯静态分析，不伪造回执）。
-- 按当前任务从 `--list` 输出选取精确主题，并用 `--with-capabilities` 同次取回该主题全部关联 authoring surfaces 的当前 Schema 与能力定义；需要确认任意命令精确选项、参数冲突或退出码时，实时查询对应命令的 `` `aw <cmd> --help --json` ``。
+- 先按当前任务从 `--list` 输出选取精确主题运行 `aw dev guide <topic> --json`；仅在需要精确字段定义、约束或枚举时，按该主题返回的 `surfaces` 单查 `aw dev plugin capabilities --surface <surface> --json`（仅小主题或确需全量 Schema 时再对 `aw dev guide <topic>` 附加 `--with-capabilities`，避免 `components` 与 `projection` 一次拉回过量能力表）；需要确认任意命令精确选项、参数冲突或退出码时，实时查询对应命令的 `aw <cmd> --help --json`。
 - 所有 AW JSON 输出先核对 `status`，从 `data` 读取业务字段并保留 `diagnostics` 与 `nextActions`。完成修改后按影响范围运行对应插件的 `validate` / `test` / `build`（涉及共享提供方时一并核验受影响消费者）。
 
 ## Catalog 发布与不可覆写安全红线
 
-处理本地开发源刷新、CI 工作流初始化或 Catalog 远端发布前，先从本机 CLI 读取当前发布指南并按需查询对应命令的 `` `aw <cmd> --help --json` ``：
+处理本地开发源刷新、CI 工作流初始化或 Catalog 远端发布前，先从本机 CLI 读取当前发布指南并按需查询对应命令的 `aw <cmd> --help --json`：
 
 ```bash
 aw dev guide catalog-release --json

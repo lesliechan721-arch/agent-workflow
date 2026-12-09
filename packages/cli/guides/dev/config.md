@@ -36,7 +36,7 @@
   - 验证建议提供方使用真实公开命令：`aw plugin config suggestions <source/plugin> <field-path> --platform <platform> --json`。
 - **摘要只影响展示**：
   - `summaries` / `fieldViews` → `aw.plugin-config-summary.v1`；
-  - `join.omitMissing: true`（跳过缺失或隐藏属性）→ `aw.plugin-config-summary.v2`；
+  - `summaries.<name>.omitMissing: true`（`kind: "join"` 摘要跳过缺失或隐藏属性）→ `aw.plugin-config-summary.v2`；
   - `parts[].format: "count"` 或 `fieldViews.<key>.propertyViews.<prop>.itemSummary` → `aw.plugin-config-summary.v3`；
   - `parts[].format: "list"`（按规范序以 `, ` 拼接 `set` / 标量数组）→ `aw.plugin-config-summary.v4`。
 

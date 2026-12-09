@@ -64,10 +64,12 @@ aw dev plugin build plugins/demo --json
 
 ## 后续主题指针
 
-- 选型与声明五类宿主组件、调用控制与权限 → `aw dev guide components --with-capabilities --json`
-- 设计 Config v5、平台分层、引用与动态建议 → `aw dev guide config --with-capabilities --json`
-- 选择静态组装、`fragments` 或动态 Renderer → `aw dev guide projection --with-capabilities --json`
-- 声明托管命令包、契约路由与宿主权限 → `aw dev guide managed-commands --with-capabilities --json`
-- 声明宿主原生工具协议与消费者 → `aw dev guide native-tools --with-capabilities --json`
-- 配置 Node 构建、静态组装与跨插件资源共享 → `aw dev guide build-sharing --with-capabilities --json`
-- 管理 Catalog Workspace、本地开发源与发布 → `aw dev guide catalog-release --with-capabilities --json`
+先读目标主题指南正文；确需精确字段定义与枚举时，按该主题返回的 `surfaces` 单查 `aw dev plugin capabilities --surface <surface> --json`（仅小主题或确需全量 Schema 时再附带 `--with-capabilities`，避免 `components`/`projection` 一次拉回过量能力表）：
+
+- 选型与声明五类宿主组件、调用控制与权限 → `aw dev guide components --json`
+- 设计 Config v5、平台分层、引用与动态建议 → `aw dev guide config --json`
+- 选择静态组装、`fragments` 或动态 Renderer → `aw dev guide projection --json`
+- 声明托管命令包、契约路由与宿主权限 → `aw dev guide managed-commands --json`
+- 声明宿主原生工具协议与消费者 → `aw dev guide native-tools --json`
+- 配置 Node 构建、静态组装与跨插件资源共享 → `aw dev guide build-sharing --json`
+- 管理 Catalog Workspace、本地开发源与发布 → `aw dev guide catalog-release --json`
