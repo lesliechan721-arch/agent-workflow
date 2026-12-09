@@ -197,8 +197,15 @@ test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, r
   assert.equal(manifest.fragments['verify-independent'].params.noneEnding, '。');
   assert.equal(manifest.fragments['review-independent'].params.noneEnding, '。');
 
+  assert.deepEqual(sourceManifest.buildConfig.runtimeExports, [
+    {
+      name: 'feedback-backlog-protocol',
+      source: './shared/references/feedback-backlog.md',
+      requires: { aw: { capabilities: [] } },
+    },
+  ]);
   assert.deepEqual(Object.keys(sourceManifest.buildConfig.skillIncludes).sort(), [
-    'core-rules', 'design-playbook', 'implement-playbook', 'principles-design', 'principles-execution', 'research-playbook',
+    'core-rules', 'design-playbook', 'implement-playbook', 'principles-design', 'principles-execution', 'research-playbook', 'retro-playbook',
   ]);
   if (testContext) {
     assert.equal(manifest.buildConfig?.skillIncludes, undefined);
@@ -209,7 +216,7 @@ test('declares the pure-static 15-Skill dev-workflow manifest with verifyPool, r
 const coreRules = (await readFile(path.join(sourceRoot, 'shared/core-rules.md'), 'utf8')).trimEnd();
 const principlesDesign = (await readFile(path.join(sourceRoot, 'shared/principles-design.md'), 'utf8')).trimEnd();
 const principlesExecution = (await readFile(path.join(sourceRoot, 'shared/principles-execution.md'), 'utf8')).trimEnd();
-const coreDiscipline = `${coreRules}\n\n## 跨阶段工程判据（0 跳速查 + 按需单文件展开）\n\n${principlesDesign}\n${principlesExecution}`;
+const allPrinciplesSection = `## 跨阶段工程判据（0 跳速查 + 按需单文件展开）\n\n${principlesDesign}\n${principlesExecution}`;
 const designPrinciplesSection = `## 设计期工程判据（0 跳速查 + 按需单文件展开）\n\n${principlesDesign}`;
 const designPrincipleFiles = (await readdir(path.join(sourceRoot, 'shared/principles/design')))
   .map((name) => `principles/${name}`).sort();
@@ -219,6 +226,8 @@ const allPrincipleFiles = [...designPrincipleFiles, ...executionPrincipleFiles].
 const sharedResearch = await readFile(path.join(sourceRoot, 'shared/research/playbooks/research.md'), 'utf8');
 const sharedDesign = await readFile(path.join(sourceRoot, 'shared/design/playbooks/design.md'), 'utf8');
 const sharedImplement = await readFile(path.join(sourceRoot, 'shared/implement/playbooks/implement.md'), 'utf8');
+const sharedRetro = await readFile(path.join(sourceRoot, 'shared/retro/playbooks/retro.md'), 'utf8');
+const sharedBacklog = await readFile(path.join(sourceRoot, 'shared/references/feedback-backlog.md'), 'utf8');
 
 if (testContext) {
   for (const [label, skillsRoot, isGeneric] of [
@@ -244,6 +253,7 @@ if (testContext) {
       const research = outputs['dev-research'];
       const design = outputs['dev-design'];
       const implement = outputs['dev-implement'];
+      const retro = outputs['dev-retro'];
 
       assert.equal(designPrincipleFiles.length, 11);
       assert.equal(executionPrincipleFiles.length, 5);
@@ -257,15 +267,53 @@ if (testContext) {
       assert.deepEqual(Object.keys(research).filter((name) => name.startsWith('references/')), [], 'dev-research must not ship references/');
       assert.equal(workflow['playbooks/research.md'], sharedResearch);
 
-      assert.ok(workflow['SKILL.md'].includes(coreDiscipline), 'dev-workflow must inline shared core-rules and 16 principles');
-      assert.ok(implement['SKILL.md'].includes(coreDiscipline), 'dev-implement must inline shared core-rules and 16 principles');
+      const workflowCorePos = workflow['SKILL.md'].indexOf(coreRules);
+      const workflowPrinciplesPos = workflow['SKILL.md'].indexOf(allPrinciplesSection);
+      assert.ok(workflowCorePos >= 0 && workflowPrinciplesPos > workflowCorePos, 'dev-workflow must inline shared core-rules before 16 principles');
+      assert.match(workflow['SKILL.md'], /不在开发内越权扩围/u, 'dev-workflow must carry dev-task hardening scope fence in entry rule');
+      assert.doesNotMatch(workflow['SKILL.md'], /当前入口(?:自带|无)复盘路线|否则提示用户显式启动 `dev-retro`/u);
 
       const implementBody = sharedImplement.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
-      const implementCorePos = implement['SKILL.md'].indexOf(coreDiscipline);
+      const implementCorePos = implement['SKILL.md'].indexOf(coreRules);
+      const implementPrinciplesPos = implement['SKILL.md'].indexOf(allPrinciplesSection);
       const implementBodyPos = implement['SKILL.md'].indexOf(implementBody);
-      assert.ok(implementBodyPos > implementCorePos, 'dev-implement must inline implement playbook after core discipline');
+      assert.ok(implementCorePos >= 0 && implementPrinciplesPos > implementCorePos, 'dev-implement must inline shared core-rules before 16 principles');
+      assert.ok(implementBodyPos > implementPrinciplesPos, 'dev-implement must inline implement playbook after 16 principles');
+      assert.match(implement['SKILL.md'], /不在实现任务内越权扩围/u, 'dev-implement must carry implementation hardening scope fence in entry rule');
+      assert.match(implement['SKILL.md'], /点名特定卡片 `ID`[\s\S]*删卡回显/u, 'dev-implement must retain named-card deletion closeout');
+      assert.doesNotMatch(implement['SKILL.md'], /当前入口(?:自带|无)复盘路线/u);
       assert.ok(!Object.hasOwn(implement, 'playbooks/implement.md'));
       assert.equal(workflow['playbooks/implement.md'], sharedImplement);
+
+      const retroBody = sharedRetro.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
+      const retroDisciplinePos = retro['SKILL.md'].indexOf('## 核心纪律');
+      const retroPrinciplesPos = retro['SKILL.md'].indexOf(allPrinciplesSection);
+      const retroBodyPos = retro['SKILL.md'].indexOf(retroBody);
+      assert.ok(retroDisciplinePos >= 0 && retroPrinciplesPos > retroDisciplinePos, 'dev-retro must place tailored core discipline before 16 principles');
+      assert.ok(retroBodyPos > retroPrinciplesPos, 'dev-retro must inline retro playbook after 16 principles');
+      assert.doesNotMatch(
+        retro['SKILL.md'],
+        /授权内可逆工程实施直接推进|高于任何默认自主推进条款|不在(?:本|实现)任务内(?:越权)?扩围|提示用户(?:经 `dev-workflow` 复盘或|否则)?显式启动 `dev-retro`|由积压分诊路线进入|且与本轮相关|全量 5 类整理提示使用/u,
+        'dev-retro must not inline conflicting autonomous-dev, dangling override, unreachable route, or self-referential rules',
+      );
+      assert.match(retro['SKILL.md'], /按确认更新既有卡片状态/u, 'retro stage 2 must cover existing-card state transitions');
+      assert.match(
+        workflow['playbooks/backlog.md'],
+        /刷新条件中的 `<base-sha>` 为当前 `HEAD`/u,
+        'backlog triage must refresh base-sha for undelivered spec-anchored deferred cards',
+      );
+      assert.doesNotMatch(
+        retro['principles/encode-lessons-in-structure.md'],
+        /dev-retro|dev-workflow|不在(?:本|实现)任务内(?:越权)?扩围/u,
+        'encode-lessons-in-structure principle must remain entry-agnostic without workflow routing',
+      );
+      assert.match(
+        retro['principles/encode-lessons-in-structure.md'],
+        /克制线与写范围边界/u,
+        'encode-lessons-in-structure must co-locate entry-agnostic write-scope restraint',
+      );
+      assert.ok(!Object.hasOwn(retro, 'playbooks/retro.md'), 'dev-retro must not ship duplicate playbooks/retro.md');
+      assert.equal(workflow['playbooks/retro.md'], sharedRetro);
 
       const designBody = sharedDesign.replace(/^#[^\r\n]*\r?\n+/u, '').trimEnd();
       const designPos = design['SKILL.md'].indexOf(designBody);
@@ -277,6 +325,7 @@ if (testContext) {
 
       assert.deepEqual(Object.keys(workflow).filter((name) => name.startsWith('principles/')).sort(), allPrincipleFiles);
       assert.deepEqual(Object.keys(implement).filter((name) => name.startsWith('principles/')).sort(), allPrincipleFiles);
+      assert.deepEqual(Object.keys(retro).filter((name) => name.startsWith('principles/')).sort(), allPrincipleFiles);
       assert.deepEqual(Object.keys(design).filter((name) => name.startsWith('principles/')).sort(), designPrincipleFiles);
       for (const file of executionPrincipleFiles) {
         assert.ok(!Object.hasOwn(design, file), `dev-design must exclude execution-only ${file}`);
@@ -285,6 +334,7 @@ if (testContext) {
       assert.deepEqual(
         Object.keys(workflow).filter((name) => name.startsWith('playbooks/')).sort(),
         [
+          'playbooks/backlog.md',
           'playbooks/bug-fix.md',
           'playbooks/compose.md',
           'playbooks/design.md',
@@ -293,6 +343,7 @@ if (testContext) {
           'playbooks/perf.md',
           'playbooks/refactor.md',
           'playbooks/research.md',
+          'playbooks/retro.md',
         ],
       );
 
@@ -335,6 +386,24 @@ if (testContext) {
           'dev-workflow',
         ],
       );
+      assert.doesNotMatch(sharedBacklog, /\|\s*ID\s*\|\s*日期\s*\|\s*来源\s*\|/u);
+      assert.match(sharedBacklog, /<open \| deferred>/u);
+      assert.match(sharedBacklog, /重看条件/u);
+      assert.match(sharedBacklog, /复核谓词/u);
+      assert.match(sharedBacklog, /中性语义：`retro`[\s\S]*`skill`[\s\S]*`verify`[\s\S]*`formal`[\s\S]*`debt`/u);
+      assert.match(sharedBacklog, /不静默改写卡头/u);
+      assert.match(sharedBacklog, /后续可通过工程工作流（如 dev-workflow 整理 backlog）/u);
+      for (const consumer of [
+        'dev-formal-verify-author',
+        'dev-implement',
+        'dev-retro',
+        'dev-review',
+        'dev-verify',
+        'dev-verify-author',
+        'dev-workflow',
+      ]) {
+        assert.equal(outputs[consumer]['references/feedback-backlog.md'], sharedBacklog, `${consumer} backlog protocol mismatch`);
+      }
     });
   }
 }

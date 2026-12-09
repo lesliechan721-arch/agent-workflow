@@ -72,9 +72,9 @@ node scripts/decision-log.mjs append <logfile> --phase implement --decision "<�
      - **`dev-review`（聚焦盲区与质量）**：`dev-verify` 通过（或次要环境受阻但核心面已验）后，由主协调者直接加载执行，传入累计改动、主要实现模型家族、`dev-verify` 的 Delta 对账/实测结果/未覆盖盲区及 `spec.md` §4 与 Out of Scope（无 `spec.md` 传原始请求与 `plan.md`/`tasks/`），完成独立双轴审查、主控分诊及按需对抗实测。
 3. **Spec 疑点分流、阻塞修复与收敛硬停**：
    - **`需求/Spec 疑点` 分层处置**：属 `工程默认(可改)` 或技术基线失实的，主控回流架构/修订 `spec.md` §5 并推进；属 `用户已确认` 产品规则、体验或边界冲突的，**立即暂停**并将运行/代码证据交用户裁决。
-   - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（传冲突证据与目标不变量，不逐字口述新增正文以免架空干净上下文；`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理，有实证的延后旧债或核心漏测可在末尾经确认记入 `.dev-workflows/backlog.md`）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；命中 `dev-review` 完整复审门槛时，同步重跑完整独立 `dev-verify` + `dev-review`。
+   - **阻塞修复与分级重验**：仅 `dev-review` 判为 `阻塞` 的项交全新干净上下文的 fresh implementer 修复（传冲突证据与目标不变量，不逐字口述新增正文以免架空干净上下文；`非阻塞建议` 与 `基线旧债` 不拦交付、不开新审查轮，可顺手处理，有实证的延后旧债或核心漏测可在末尾经确认记入 `.dev-workflows/backlog.md` 卡片）。局部小修/单点守卫只重跑**失效验证项 + 相关回归门禁**；命中 `dev-review` 完整复审门槛时，同步重跑完整独立 `dev-verify` + `dev-review`。
    - **收敛硬停**：遵循 `dev-review` 完整审查 ≤ 2 轮上限；达上限仍阻塞，或同前提修复连败 2 次触发 `Attack the Premise` 证伪后仍未收拢时，立即硬停并交付证据给用户。
-4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，或本轮暴露同类重复缺陷，交付末尾分别一句话提示落地脚本/启动 `dev-verify-author` 或后续用 `dev-retro` 复盘硬化防线。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
+4. **收口、台账抽查与清理**：Tier 2 收口抽查 `decisions.tsv` 确认关键 evidence 路径可达；确认 `git worktree list` 无残留临时 worktree/分支，存在 `plan.md` 则置 `Stage: delivered`；若 `dev-verify` 提出沉淀、既有 `verify-*` 补录或 `Stale` 同步建议，末尾一句话提示落地脚本或启动 `dev-verify-author`；延后线索记卡、复盘衔接及点名卡片消费后删卡（若当前入口支持）按入口铁律与账本/分诊路线处理。保留 `.dev-workflows/<task>/` 过程目录供追溯（不自动 `git add`/提交，绝不自动 `git push` 或建 PR）。
 
 ## 安全暂停出口
 

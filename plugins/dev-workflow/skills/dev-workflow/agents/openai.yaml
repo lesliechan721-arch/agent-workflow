@@ -1,6 +1,6 @@
 interface:
   display_name: "dev-workflow"
-  short_description: "按用户目标选择专业开发路线，内置工程判据并完成验证闭环。"
-  default_prompt: "$dev-workflow 按已接受目标完成迁移并验证。"
+  short_description: "按目标选入开发、积压分诊或复盘路线，内置工程判据并完成验证闭环。"
+  default_prompt: "$dev-workflow 按已接受目标完成开发验证、整理 backlog 或复盘会话。"
 policy:
   allow_implicit_invocation: false

@@ -34,6 +34,16 @@
   },
   "buildConfig": {
     "cacheable": true,
+    "skillRuntimeFiles": [
+      {
+        "skill": "reflect-agent-skill",
+        "target": "references/feedback-backlog.md",
+        "import": {
+          "plugin": "dev-workflow",
+          "export": "feedback-backlog-protocol"
+        }
+      }
+    ],
     "generatedSkillRuntimeFiles": [
       {
         "skill": "agent-skill",
